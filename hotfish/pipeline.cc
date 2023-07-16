@@ -174,7 +174,7 @@ private:
         VkShaderModuleCreateInfo createInfo{};
         createInfo.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
         createInfo.codeSize = shader.size();
-        createInfo.pCode = reinterpret_cast<const uint32_t*>(shader.data());
+        createInfo.pCode = shader.data();
         VkShaderModule shaderModule;
         if (vkCreateShaderModule(this->device, &createInfo, nullptr, &shaderModule) != VK_SUCCESS)
             throw std::runtime_error("failed to create shader module");
