@@ -6,15 +6,3 @@
 	path = extern/shaderc
 	url = ../../google/shaderc
 	branch = main
-[submodule "extern/SPIRV-Tools"]
-	path = extern/SPIRV-Tools
-	url = ../../KhronosGroup/SPIRV-Tools
-	branch = sdk-1.3.250
-[submodule "extern/SPIRV-Headers"]
-	path = extern/SPIRV-Headers
-	url = ../../KhronosGroup/SPIRV-Headers
-	branch = sdk-1.3.250
-[submodule "extern/glslang"]
-	path = extern/glslang
-	url = ../../KhronosGroup/glslang
-	branch = sdk-1.3.250

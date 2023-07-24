@@ -1,60 +1,155 @@
-#include <algorithm>
-#include <iostream>
-#include <vector>
-#include <set>
-#include <optional>
-#include <memory>
-#include <math.h>
-#define GLFW_INCLUDE_VULKAN
-#include <GLFW/glfw3.h>
-#include <hotfish/hotfish.hpp>
 #define HOTFISH_SAUCE
 #include "common.hpp"
 
 
-class VulkanWindow : public hotfish::Window, public IResourcePool {
+template<typename Base, typename Derived>
+class BaseResourceGroup : public Base, public IResourceOwner, public IResourceGroup {
+public:
+    void ensureValidState() {
+        if (disposed())
+            throw std::runtime_error("resource group has been disposed");
+    }
+
+    std::unique_ptr<hotfish::ResourceGroup> addResourceGroup();
+
+    std::unique_ptr<hotfish::PipelineBuilder> addPipeline() override
+    {
+        ensureValidState();
+        return std::unique_ptr<hotfish::PipelineBuilder>(_newBuilder(window(), this));
+    }
+
+    hotfish::RenderPass& addRenderPass() override
+    {
+        ensureValidState();
+        auto rp = _newRenderPass(window(), this);
+        attach(rp);
+        deleteWithGroup(rp);
+        return *rp;
+    }
+
+private:
+    inline IVulkanWindow* window() {
+        return Derived::getWindow(static_cast<Derived *>(this));
+    }
+};
+
+
+class SubResourceGroup : public BaseResourceGroup<hotfish::ResourceGroup, SubResourceGroup>
+{
+public:
+    SubResourceGroup(hotfish::ResourceGroup *parent, IVulkanWindow *window)
+    {
+        this->parentGroup = parent;
+        this->window = window;
+    }
+
+    virtual ~SubResourceGroup() {
+        static_cast<IResourceOwner*>(this)->dispose();
+    }
+
+    const hotfish::ResourceGroup *parent() const override
+    {
+        return this->parentGroup;
+    }
+
+    inline static IVulkanWindow* getWindow(SubResourceGroup* self) {
+        return self->window;
+    }
+
+protected:
+    void dispose(bool disposing) override
+    {
+    }
+
+private:
+    hotfish::ResourceGroup *parentGroup;
+    IVulkanWindow *window;
+};
+
+
+template <typename Base, typename Derived>
+std::unique_ptr<hotfish::ResourceGroup> BaseResourceGroup<Base, Derived>::addResourceGroup()
+{
+    ensureValidState();
+    auto rg = new SubResourceGroup(this, window());
+    attach(rg);
+    return std::unique_ptr<hotfish::ResourceGroup>(rg);
+}
+
+
+class VulkanWindow : public BaseResourceGroup<IVulkanWindow, VulkanWindow> {
 public:
     VulkanWindow() {
-    }
-
-    ~VulkanWindow() override {
-        static_cast<IResourcePool*>(this)->dispose();
-    }
-
-    void build() {
         initVulkan();
         pickPhysicalDevice();
+    }
+
+    virtual ~VulkanWindow()
+    {
+        vkDeviceWaitIdle(device);
+        static_cast<IResourceOwner*>(this)->dispose();
     }
 
     bool shouldClose() override {
         return glfwWindowShouldClose(window);
     }
 
-    void update() override {
-        drawFrame();
+    void pollEvents() override {
+        //drawFrame();
         glfwPollEvents();
     }
 
     void close() override {
-        static_cast<IResourcePool*>(this)->dispose();
+        vkDeviceWaitIdle(device);
+        static_cast<IResourceOwner*>(this)->dispose();
     }
 
-    std::unique_ptr<hotfish::PipelineBuilder> newPipeline() override {
-        return std::unique_ptr<hotfish::PipelineBuilder>(_newBuilder(
-            this->device, this->swapChainImageFormat, this->swapChainExtent));
+    hotfish::DrawContext& drawContext() override {
+        auto dc = dcPool[dcIndex];
+        ++dcIndex;
+        if (dcIndex >= dcPool.size())
+            dcIndex = 0;
+        dc->beginRecording();
+        return *dc;
     }
 
-    void outputPipeline(std::shared_ptr<hotfish::Pipeline> pipeline) override {
-        this->renderPipeline = std::dynamic_pointer_cast<IVulkanPipeline>(pipeline);
-        createFramebuffers(this->renderPipeline->vkRenderPass());
+    const hotfish::ResourceGroup* parent() const override {
+        return nullptr;
+    }
+
+    //void outputPipeline(std::shared_ptr<hotfish::Pipeline> pipeline) override {
+    //    this->renderPipeline = std::dynamic_pointer_cast<IVulkanPipeline>(pipeline);
+    //    createFramebuffers(this->renderPipeline->vkRenderPass());
+    //}
+
+    VkDevice vkDevice() override { return device; }
+    VkPhysicalDevice vkPhysicalDevice() override { return physicalDevice; }
+    VkSurfaceKHR vkSurface() override { return surface; }
+    const QueueFamilyIndices& vkQueueIndices() override { return queueIndices; }
+    VkQueue vkGraphicsQueue() override { return graphicsQueue; }
+    VkQueue vkPresentQueue() override { return presentQueue; }
+
+    const SwapchainSupportDetails& vkSwapchainSupport() override {
+        return swapchainSupport;
+    }
+
+    ISwapchain* swapchain() override {
+        if (disposed())
+            throw std::runtime_error("window is disposed, cannot use swapchain");
+        if (currentSwapchain.get() == nullptr)
+            recreateSwapchain();
+        return currentSwapchain.get();
+    }
+
+
+    inline static VulkanWindow *getWindow(VulkanWindow *self)
+    {
+        return self;
     }
 
 protected:
     void dispose(bool disposing) override {
-        cleanupSwapchain();
-        vkDestroySemaphore(device, imageAvailableSemaphore, nullptr);
-        vkDestroySemaphore(device, renderFinishedSemaphore, nullptr);
-        vkDestroyFence(device, inFlightFence, nullptr);
+        currentSwapchain.reset();
         vkDestroyCommandPool(device, gfxCmdPool, nullptr);
         vkDestroySurfaceKHR(vulkan, surface, nullptr);
         vkDestroyDevice(device, nullptr);
@@ -64,22 +159,6 @@ protected:
     }
 
 private:
-    struct QueueFamilyIndices {
-        std::optional<uint32_t> graphicsFamily;
-        std::optional<uint32_t> presentFamily;
-
-        bool isComplete() {
-            return graphicsFamily.has_value()
-                && presentFamily.has_value();
-        }
-    };
-
-    struct SwapChainSupportDetails {
-        VkSurfaceCapabilitiesKHR capabilities;
-        std::vector<VkSurfaceFormatKHR> formats;
-        std::vector<VkPresentModeKHR> presentModes;
-    };
-
     const std::vector<const char*> deviceExtensions = {
         VK_KHR_SWAPCHAIN_EXTENSION_NAME
     };
@@ -91,19 +170,12 @@ private:
     QueueFamilyIndices queueIndices;
     VkQueue graphicsQueue;
     VkQueue presentQueue;
+    SwapchainSupportDetails swapchainSupport;
+    std::unique_ptr<ISwapchain> currentSwapchain;
     VkSurfaceKHR surface;
-    VkSwapchainKHR swapChain;
-    std::vector<VkImage> swapChainImages;
-    std::vector<VkImageView> swapChainImageViews;
-    std::vector<VkFramebuffer> swapChainFramebuffers;
-    VkFormat swapChainImageFormat;
-    VkExtent2D swapChainExtent;
     VkCommandPool gfxCmdPool;
-    VkCommandBuffer renderCmdBuf;
-    std::shared_ptr<IVulkanPipeline> renderPipeline;
-    VkSemaphore imageAvailableSemaphore;
-    VkSemaphore renderFinishedSemaphore;
-    VkFence inFlightFence;
+    std::vector<IDrawContext*> dcPool;
+    int dcIndex;
 
     void initVulkan() {
         glfwInit();
@@ -188,91 +260,23 @@ private:
         vkGetDeviceQueue(this->device, indices.graphicsFamily.value(), 0, &this->graphicsQueue);
         vkGetDeviceQueue(this->device, indices.presentFamily.value(), 0, &this->presentQueue);
 
+        this->swapchainSupport = querySwapchainSupport(physicalDevice);
+        recreateSwapchain();
 
-        createSwapchain();
         VkCommandPoolCreateInfo poolInfo{};
         poolInfo.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
         poolInfo.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
         poolInfo.queueFamilyIndex = indices.graphicsFamily.value();
         if (vkCreateCommandPool(device, &poolInfo, nullptr, &this->gfxCmdPool) != VK_SUCCESS)
             throw std::runtime_error("failed to create command pool");
-        VkCommandBufferAllocateInfo allocInfo{};
-        allocInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
-        allocInfo.commandPool = this->gfxCmdPool;
-        allocInfo.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
-        allocInfo.commandBufferCount = 1;
-        if (vkAllocateCommandBuffers(device, &allocInfo, &this->renderCmdBuf) != VK_SUCCESS)
-            throw std::runtime_error("failed to allocate command buffers");
 
-        VkSemaphoreCreateInfo semaphoreInfo{};
-        semaphoreInfo.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
-        VkFenceCreateInfo fenceInfo{};
-        fenceInfo.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
-        fenceInfo.flags = VK_FENCE_CREATE_SIGNALED_BIT;
-        if (vkCreateSemaphore(device, &semaphoreInfo, nullptr, &imageAvailableSemaphore) != VK_SUCCESS ||
-            vkCreateSemaphore(device, &semaphoreInfo, nullptr, &renderFinishedSemaphore) != VK_SUCCESS ||
-            vkCreateFence(device, &fenceInfo, nullptr, &inFlightFence) != VK_SUCCESS)
-            throw std::runtime_error("failed to create semaphores!");
-    }
-
-    void createSwapchain() {
-        SwapChainSupportDetails swapChainSupport = querySwapChainSupport(physicalDevice);
-        VkSurfaceFormatKHR surfaceFormat = chooseSwapSurfaceFormat(swapChainSupport.formats);
-        VkPresentModeKHR presentMode = chooseSwapPresentMode(swapChainSupport.presentModes);
-        VkExtent2D extent = chooseSwapExtent(swapChainSupport.capabilities);
-        uint32_t imageCount = swapChainSupport.capabilities.minImageCount + 1;
-        if (swapChainSupport.capabilities.maxImageCount > 0 && imageCount > swapChainSupport.capabilities.maxImageCount)
-            imageCount = swapChainSupport.capabilities.maxImageCount;
-        VkSwapchainCreateInfoKHR createSwapchainInfo{};
-        createSwapchainInfo.sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR;
-        createSwapchainInfo.surface = surface;
-        createSwapchainInfo.minImageCount = imageCount;
-        createSwapchainInfo.imageFormat = surfaceFormat.format;
-        createSwapchainInfo.imageColorSpace = surfaceFormat.colorSpace;
-        createSwapchainInfo.imageExtent = extent;
-        createSwapchainInfo.imageArrayLayers = 1;
-        createSwapchainInfo.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
-        uint32_t queueFamilyIndices[] = {this->queueIndices.graphicsFamily.value(), this->queueIndices.presentFamily.value()};
-        if (this->queueIndices.graphicsFamily != this->queueIndices.presentFamily) {
-            createSwapchainInfo.imageSharingMode = VK_SHARING_MODE_CONCURRENT;
-            createSwapchainInfo.queueFamilyIndexCount = 2;
-            createSwapchainInfo.pQueueFamilyIndices = queueFamilyIndices;
-        } else {
-            createSwapchainInfo.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
-            createSwapchainInfo.queueFamilyIndexCount = 0; // Optional
-            createSwapchainInfo.pQueueFamilyIndices = nullptr; // Optional
-        }
-        createSwapchainInfo.preTransform = swapChainSupport.capabilities.currentTransform;
-        createSwapchainInfo.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
-        createSwapchainInfo.presentMode = presentMode;
-        createSwapchainInfo.clipped = VK_TRUE;
-        createSwapchainInfo.oldSwapchain = VK_NULL_HANDLE;
-        if (vkCreateSwapchainKHR(device, &createSwapchainInfo, nullptr, &this->swapChain) != VK_SUCCESS)
-            throw std::runtime_error("failed to create swap chain");
-        vkGetSwapchainImagesKHR(device, swapChain, &imageCount, nullptr);
-        this->swapChainImages.resize(imageCount);
-        vkGetSwapchainImagesKHR(device, swapChain, &imageCount, this->swapChainImages.data());
-        this->swapChainImageFormat = surfaceFormat.format;
-        this->swapChainExtent = extent;
-        this->swapChainImageViews.resize(swapChainImages.size());
-        for (size_t i = 0; i < swapChainImages.size(); i++) {
-            VkImageViewCreateInfo createInfo{};
-            createInfo.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
-            createInfo.image = swapChainImages[i];
-            createInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
-            createInfo.format = swapChainImageFormat;
-            createInfo.components.r = VK_COMPONENT_SWIZZLE_IDENTITY;
-            createInfo.components.g = VK_COMPONENT_SWIZZLE_IDENTITY;
-            createInfo.components.b = VK_COMPONENT_SWIZZLE_IDENTITY;
-            createInfo.components.a = VK_COMPONENT_SWIZZLE_IDENTITY;
-            createInfo.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-            createInfo.subresourceRange.baseMipLevel = 0;
-            createInfo.subresourceRange.levelCount = 1;
-            createInfo.subresourceRange.baseArrayLayer = 0;
-            createInfo.subresourceRange.layerCount = 1;
-            if (vkCreateImageView(device, &createInfo, nullptr, &this->swapChainImageViews[i]) != VK_SUCCESS)
-               throw std::runtime_error("failed to create image views!");
-        }
+        int frameCount = std::max(
+            std::min(swapchainSupport.capabilities.maxImageCount, uint32_t(3)),
+            swapchainSupport.capabilities.minImageCount);
+        dcPool.resize(frameCount);
+        for (int i = 0; i < frameCount; ++ i)
+            dcPool[i] = _newDrawContext(this, gfxCmdPool);
+        dcIndex = 0;
     }
 
     bool isDeviceSuitable(VkPhysicalDevice device) {
@@ -298,10 +302,28 @@ private:
         if (!requiredExtensions.empty())
             return false;
 
-        SwapChainSupportDetails swapChainSupport = querySwapChainSupport(device);
-        if (swapChainSupport.formats.empty()  || swapChainSupport.presentModes.empty())
+        SwapchainSupportDetails swapchainSupport = querySwapchainSupport(device);
+        if (swapchainSupport.formats.empty()  || swapchainSupport.presentModes.empty())
             return false;       
         return true;
+    }
+
+    SwapchainSupportDetails querySwapchainSupport(VkPhysicalDevice device) {
+        SwapchainSupportDetails details;
+        vkGetPhysicalDeviceSurfaceCapabilitiesKHR(device, surface, &details.capabilities);
+        uint32_t formatCount;
+        vkGetPhysicalDeviceSurfaceFormatsKHR(device, surface, &formatCount, nullptr);
+        if (formatCount != 0) {
+            details.formats.resize(formatCount);
+            vkGetPhysicalDeviceSurfaceFormatsKHR(device, surface, &formatCount, details.formats.data());
+        }
+        uint32_t presentModeCount;
+        vkGetPhysicalDeviceSurfacePresentModesKHR(device, surface, &presentModeCount, nullptr);
+        if (presentModeCount != 0) {
+            details.presentModes.resize(presentModeCount);
+            vkGetPhysicalDeviceSurfacePresentModesKHR(device, surface, &presentModeCount, details.presentModes.data());
+        }
+        return details;
     }
 
     QueueFamilyIndices findQueueFamilies(VkPhysicalDevice device) {
@@ -325,177 +347,15 @@ private:
         return indices;
     }
 
-    SwapChainSupportDetails querySwapChainSupport(VkPhysicalDevice device) {
-        SwapChainSupportDetails details;
-        vkGetPhysicalDeviceSurfaceCapabilitiesKHR(device, surface, &details.capabilities);
-        uint32_t formatCount;
-        vkGetPhysicalDeviceSurfaceFormatsKHR(device, surface, &formatCount, nullptr);
-        if (formatCount != 0) {
-            details.formats.resize(formatCount);
-            vkGetPhysicalDeviceSurfaceFormatsKHR(device, surface, &formatCount, details.formats.data());
-        }
-        uint32_t presentModeCount;
-        vkGetPhysicalDeviceSurfacePresentModesKHR(device, surface, &presentModeCount, nullptr);
-        if (presentModeCount != 0) {
-            details.presentModes.resize(presentModeCount);
-            vkGetPhysicalDeviceSurfacePresentModesKHR(device, surface, &presentModeCount, details.presentModes.data());
-        }
-        return details;
-    }
-
-    VkSurfaceFormatKHR chooseSwapSurfaceFormat(const std::vector<VkSurfaceFormatKHR>& availableFormats) {
-        for (const auto& availableFormat : availableFormats) {
-            if (availableFormat.format == VK_FORMAT_B8G8R8A8_SRGB && availableFormat.colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR) {
-                return availableFormat;
-            }
-        }
-        return availableFormats[0];
-    }
-
-    VkPresentModeKHR chooseSwapPresentMode(const std::vector<VkPresentModeKHR>& availablePresentModes) {
-        for (const auto& availablePresentMode : availablePresentModes) {
-            if (availablePresentMode == VK_PRESENT_MODE_MAILBOX_KHR) {
-                return availablePresentMode;
-            }
-        }
-
-        return VK_PRESENT_MODE_FIFO_KHR;
-    }
-
-    VkExtent2D chooseSwapExtent(const VkSurfaceCapabilitiesKHR& capabilities) {
-        if (capabilities.currentExtent.width != std::numeric_limits<uint32_t>::max()) {
-            return capabilities.currentExtent;
-        } else {
-            int width, height;
-            glfwGetFramebufferSize(window, &width, &height);
-
-            VkExtent2D actualExtent = {
-                static_cast<uint32_t>(width),
-                static_cast<uint32_t>(height)
-            };
-
-            actualExtent.width = std::clamp(actualExtent.width, capabilities.minImageExtent.width, capabilities.maxImageExtent.width);
-            actualExtent.height = std::clamp(actualExtent.height, capabilities.minImageExtent.height, capabilities.maxImageExtent.height);
-
-            return actualExtent;
-        }
-    }
-
-    void createFramebuffers(const VkRenderPass renderPass) {
-        swapChainFramebuffers.resize(swapChainImageViews.size());
-        for (size_t i = 0; i < swapChainImageViews.size(); i++) {
-            VkImageView attachments[] = { swapChainImageViews[i] };
-
-            VkFramebufferCreateInfo framebufferInfo{};
-            framebufferInfo.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
-            framebufferInfo.renderPass = renderPass;
-            framebufferInfo.attachmentCount = 1;
-            framebufferInfo.pAttachments = attachments;
-            framebufferInfo.width = swapChainExtent.width;
-            framebufferInfo.height = swapChainExtent.height;
-            framebufferInfo.layers = 1;
-
-            if (vkCreateFramebuffer(device, &framebufferInfo, nullptr, &swapChainFramebuffers[i]) != VK_SUCCESS)
-            {
-                throw std::runtime_error("failed to create framebuffer!");
-            }
-        }
-    }
-
-    void recordRenderCommands(uint32_t imageIndex) {
-        VkCommandBufferBeginInfo beginInfo{};
-        beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
-        beginInfo.flags = 0;                  // Optional
-        beginInfo.pInheritanceInfo = nullptr; // Optional
-
-        if (vkBeginCommandBuffer(this->renderCmdBuf, &beginInfo) != VK_SUCCESS)
-            throw std::runtime_error("failed to begin recording command buffer!");
-        VkRenderPassBeginInfo renderPassInfo{};
-        renderPassInfo.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
-        renderPassInfo.renderPass = this->renderPipeline->vkRenderPass();
-        renderPassInfo.framebuffer = swapChainFramebuffers[imageIndex];
-        renderPassInfo.renderArea.offset = {0, 0};
-        renderPassInfo.renderArea.extent = swapChainExtent;
-
-        VkClearValue clearColor = {{{0.0f, 0.0f, 0.0f, 1.0f}}};
-        renderPassInfo.clearValueCount = 1;
-        renderPassInfo.pClearValues = &clearColor;
-        vkCmdBeginRenderPass(renderCmdBuf, &renderPassInfo, VK_SUBPASS_CONTENTS_INLINE);
-        vkCmdBindPipeline(renderCmdBuf, VK_PIPELINE_BIND_POINT_GRAPHICS, this->renderPipeline->vkPipeline());
-        VkViewport viewport{};
-        viewport.x = 0.0f;
-        viewport.y = 0.0f;
-        viewport.width = static_cast<float>(swapChainExtent.width);
-        viewport.height = static_cast<float>(swapChainExtent.height);
-        viewport.minDepth = 0.0f;
-        viewport.maxDepth = 1.0f;
-        vkCmdSetViewport(renderCmdBuf, 0, 1, &viewport);
-
-        VkRect2D scissor{};
-        scissor.offset = {0, 0};
-        scissor.extent = swapChainExtent;
-        vkCmdSetScissor(renderCmdBuf, 0, 1, &scissor);
-
-        vkCmdDraw(renderCmdBuf, 3, 1, 0, 0);
-        
-        vkCmdEndRenderPass(renderCmdBuf);
-        if (vkEndCommandBuffer(renderCmdBuf) != VK_SUCCESS)
-            throw std::runtime_error("failed to record command buffer");
-    }
-
-    void drawFrame() {
-        vkWaitForFences(device, 1, &inFlightFence, VK_TRUE, UINT64_MAX);
-        uint32_t imageIndex;
-        vkAcquireNextImageKHR(device, swapChain, UINT64_MAX, imageAvailableSemaphore, VK_NULL_HANDLE, &imageIndex);
-        vkResetCommandBuffer(renderCmdBuf, 0);
-        recordRenderCommands(imageIndex);
-        VkSubmitInfo submitInfo{};
-        submitInfo.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
-
-        VkSemaphore waitSemaphores[] = {imageAvailableSemaphore};
-        VkPipelineStageFlags waitStages[] = {VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT};
-        submitInfo.waitSemaphoreCount = 1;
-        submitInfo.pWaitSemaphores = waitSemaphores;
-        submitInfo.pWaitDstStageMask = waitStages;
-        submitInfo.commandBufferCount = 1;
-        submitInfo.pCommandBuffers = &renderCmdBuf;
-        VkSemaphore signalSemaphores[] = {renderFinishedSemaphore};
-        submitInfo.signalSemaphoreCount = 1;
-        submitInfo.pSignalSemaphores = signalSemaphores;
-        if (vkQueueSubmit(graphicsQueue, 1, &submitInfo, inFlightFence) != VK_SUCCESS)
-            throw std::runtime_error("failed to submit draw command buffer!");
-
-        VkPresentInfoKHR presentInfo{};
-        presentInfo.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
-        presentInfo.waitSemaphoreCount = 1;
-        presentInfo.pWaitSemaphores = signalSemaphores;
-        VkSwapchainKHR swapChains[] = {swapChain};
-        presentInfo.swapchainCount = 1;
-        presentInfo.pSwapchains = swapChains;
-        presentInfo.pImageIndices = &imageIndex;
-        presentInfo.pResults = nullptr; // Optional
-        vkQueuePresentKHR(presentQueue, &presentInfo);
-    }
-
-    void cleanupFramebuffers() {
-        for (auto framebuffer : swapChainFramebuffers)
-            vkDestroyFramebuffer(device, framebuffer, nullptr);
-        swapChainFramebuffers.clear();
-    }
-
-    void cleanupSwapchain() {
-        cleanupFramebuffers();
-        for (auto imageView : swapChainImageViews)
-            vkDestroyImageView(device, imageView, nullptr);
-        swapChainImageViews.clear();
-        vkDestroySwapchainKHR(device, swapChain, nullptr);
+    void recreateSwapchain() {
+        int width, height;
+        glfwGetFramebufferSize(window, &width, &height);
+        currentSwapchain = std::unique_ptr<ISwapchain>(_newSwapchain(this, width, height));
     }
 };
 
 namespace hotfish {
-    std::shared_ptr<Window> Window::create() {
-        std::shared_ptr<VulkanWindow> window(new VulkanWindow);
-        window->build();
-        return window;
+    std::unique_ptr<Window> Window::create() {
+        return std::unique_ptr<Window>(new VulkanWindow());
     }
 }

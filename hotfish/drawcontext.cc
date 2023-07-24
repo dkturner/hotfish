@@ -1,0 +1,161 @@
+#define HOTFISH_SAUCE
+#include "common.hpp"
+
+class VulkanDrawContext : public IDrawContext {
+public:
+    VulkanDrawContext(IVulkanWindow* window, VkCommandPool gfxCmdPool) {
+        this->window = window;
+        this->recording = false;
+        VkCommandBufferAllocateInfo allocInfo{};
+        allocInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+        allocInfo.commandPool = gfxCmdPool;
+        allocInfo.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+        allocInfo.commandBufferCount = 1;
+        if (vkAllocateCommandBuffers(window->vkDevice(), &allocInfo, &this->renderCmdBuf) != VK_SUCCESS)
+            throw std::runtime_error("failed to allocate command buffers");
+        VkSemaphoreCreateInfo semaphoreInfo{};
+        semaphoreInfo.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
+        if (vkCreateSemaphore(window->vkDevice(), &semaphoreInfo, nullptr,
+                              &imageAvailableSemaphore) != VK_SUCCESS ||
+            vkCreateSemaphore(window->vkDevice(), &semaphoreInfo, nullptr,
+                              &renderFinishedSemaphore) != VK_SUCCESS)
+            throw std::runtime_error("failed to create semaphores");
+        VkFenceCreateInfo fenceInfo{};
+        fenceInfo.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+        fenceInfo.flags = VK_FENCE_CREATE_SIGNALED_BIT;
+        if (vkCreateFence(window->vkDevice(), &fenceInfo, nullptr, &inFlightFence) !=
+            VK_SUCCESS)
+            throw std::runtime_error("failed to create semaphores!");
+    }
+
+    void beginRecording() override {
+        this->extent = window->swapchain()->vkExtent();
+        this->currentPass = nullptr;
+        vkWaitForFences(window->vkDevice(), 1, &inFlightFence, VK_TRUE, UINT64_MAX);
+        vkResetFences(window->vkDevice(), 1, &inFlightFence);
+        vkAcquireNextImageKHR(
+            window->vkDevice(), window->swapchain()->vkSwapchain(), UINT64_MAX,
+            imageAvailableSemaphore, VK_NULL_HANDLE, &imageIndex);
+        vkResetCommandBuffer(renderCmdBuf, 0);
+        VkCommandBufferBeginInfo beginInfo{};
+        beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+        beginInfo.flags = 0;                   // Optional
+        beginInfo.pInheritanceInfo = nullptr;  // Optional
+
+        if (vkBeginCommandBuffer(this->renderCmdBuf, &beginInfo) != VK_SUCCESS)
+            throw std::runtime_error(
+                "failed to begin recording command buffer");
+        this->recording = true;
+    }
+
+    void present() override { 
+        guardRecordMode();
+        this->recording = false;
+        if (this->currentPass != nullptr) 
+            vkCmdEndRenderPass(renderCmdBuf);
+        if (vkEndCommandBuffer(renderCmdBuf) != VK_SUCCESS)
+            throw std::runtime_error("failed to record command buffer");
+        VkSubmitInfo submitInfo{};
+        submitInfo.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+
+        VkSemaphore waitSemaphores[] = {imageAvailableSemaphore};
+        VkPipelineStageFlags waitStages[] = {
+            VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT};
+        submitInfo.waitSemaphoreCount = 1;
+        submitInfo.pWaitSemaphores = waitSemaphores;
+        submitInfo.pWaitDstStageMask = waitStages;
+        submitInfo.commandBufferCount = 1;
+        submitInfo.pCommandBuffers = &renderCmdBuf;
+
+        VkSemaphore signalSemaphores[] = {renderFinishedSemaphore};
+        submitInfo.signalSemaphoreCount = 1;
+        submitInfo.pSignalSemaphores = signalSemaphores;
+        if (vkQueueSubmit(window->vkGraphicsQueue(), 1, &submitInfo, inFlightFence) != VK_SUCCESS)
+            throw std::runtime_error("failed to submit draw command buffer");
+
+        VkPresentInfoKHR presentInfo{};
+        presentInfo.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
+        presentInfo.waitSemaphoreCount = 1;
+        presentInfo.pWaitSemaphores = signalSemaphores;
+        VkSwapchainKHR swapChains[] = { window->swapchain()->vkSwapchain() };
+        presentInfo.swapchainCount = 1;
+        presentInfo.pSwapchains = swapChains;
+        presentInfo.pImageIndices = &imageIndex;
+        presentInfo.pResults = nullptr;  // Optional
+        vkQueuePresentKHR(window->vkPresentQueue(), &presentInfo);
+    }
+
+    void renderPass(hotfish::RenderPass& renderPass) override {
+        guardRecordMode();
+        if (this->currentPass != nullptr)
+            vkCmdEndRenderPass(renderCmdBuf);
+        this->currentPass = static_cast<IRenderPass*>(&renderPass);
+        VkRenderPassBeginInfo renderPassInfo{};
+        renderPassInfo.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
+        renderPassInfo.renderPass = currentPass->vkRenderPass();
+        renderPassInfo.framebuffer = currentPass->vkFramebuffer(imageIndex);
+        renderPassInfo.renderArea.offset = {0, 0};
+        renderPassInfo.renderArea.extent = extent;
+
+        VkClearValue clearColor = {{{0.0f, 0.0f, 0.0f, 1.0f}}};
+        renderPassInfo.clearValueCount = 1;
+        renderPassInfo.pClearValues = &clearColor;
+        vkCmdBeginRenderPass(renderCmdBuf, &renderPassInfo,
+                             VK_SUBPASS_CONTENTS_INLINE);
+    }
+
+    void pipeline(hotfish::Pipeline& pipeline) override { 
+        guardRecordMode();
+        auto pl = static_cast<IVulkanPipeline*>(&pipeline);
+        if (currentPass == nullptr)
+            renderPass(*pl->renderPass);
+        vkCmdBindPipeline(renderCmdBuf, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                          pl->vkPipeline);
+        VkViewport viewport{};
+        viewport.x = 0.0f;
+        viewport.y = 0.0f;
+        viewport.width = static_cast<float>(extent.width);
+        viewport.height = static_cast<float>(extent.height);
+        viewport.minDepth = 0.0f;
+        viewport.maxDepth = 1.0f;
+        vkCmdSetViewport(renderCmdBuf, 0, 1, &viewport);
+
+        VkRect2D scissor{};
+        scissor.offset = {0, 0};
+        scissor.extent = extent;
+        vkCmdSetScissor(renderCmdBuf, 0, 1, &scissor);
+    }
+
+    void draw() override {
+        guardRecordMode();
+        vkCmdDraw(renderCmdBuf, 3, 1, 0, 0);
+    }
+
+   protected:
+    void dispose(bool disposing) override {
+        vkDestroySemaphore(window->vkDevice(), imageAvailableSemaphore, nullptr);
+        vkDestroySemaphore(window->vkDevice(), renderFinishedSemaphore, nullptr);
+        vkDestroyFence(window->vkDevice(), inFlightFence, nullptr);
+    }
+
+private:
+    IVulkanWindow* window;
+    VkCommandBuffer renderCmdBuf;
+    bool recording;
+    VkExtent2D extent;
+    VkSemaphore imageAvailableSemaphore;
+    VkSemaphore renderFinishedSemaphore;
+    VkFence inFlightFence;
+    uint32_t imageIndex;
+    IRenderPass* currentPass;
+    IVulkanPipeline* currentPipeline;
+
+    inline void guardRecordMode() {
+        if (!recording)
+            throw std::runtime_error("DrawContext used after being presented");
+    }
+};
+
+IDrawContext *_newDrawContext(IVulkanWindow *window, VkCommandPool gfxCmdPool) {
+    return new VulkanDrawContext(window, gfxCmdPool);
+}

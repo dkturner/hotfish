@@ -1,3 +1,3 @@
-add_library(hotfish util.cc window.cc pipeline.cc)
-target_include_directories(hotfish PUBLIC ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/extern/libshaderc/include)
-target_link_libraries(hotfish PUBLIC ${Vulkan_LIBRARIES} glfw shaderc)
+add_library(hotfish SHARED util.cc window.cc pipeline.cc swapchain.cc renderpass.cc drawcontext.cc)
+target_include_directories(hotfish PUBLIC ${PROJECT_SOURCE_DIR}/include shaderc)
+target_link_libraries(hotfish PUBLIC ${Vulkan_LIBRARIES} PRIVATE glfw shaderc)

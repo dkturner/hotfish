@@ -1,9 +1,5 @@
-#include <algorithm>
 #include <iostream>
-#include <vector>
-#include <set>
-#include <optional>
-#include <math.h>
+#include <ctime>
 #include <hotfish/hotfish.hpp>
 
 const char* vertexShader = R"SHADER(
@@ -41,21 +37,35 @@ void main() {
 }
 )SHADER";
 
-int main() {
-    auto vs = hotfish::Shader::compile(vertexShader, hotfish::ShaderType::vertex);
-    auto vs2 = hotfish::Shader::fromFile("/home/david/src/bpmsim/build/Debug/default.vert.bin");
-    std::shared_ptr<hotfish::Window> app(hotfish::Window::create());
-    auto pb = app->newPipeline();
-    pb->vertexShader(hotfish::Shader::compile(vertexShader, hotfish::ShaderType::vertex));
-    pb->fragmentShader(hotfish::Shader::compile(fragmentShader, hotfish::ShaderType::fragment));
-    auto pipeline = pb->build();
-    app->outputPipeline(pipeline);
-    try {
-        app->mainLoop();
-    } catch (const std::exception& e) {
-        std::cerr << e.what() << std::endl;
-        return EXIT_FAILURE;
-    }
+const char* spinner = "-\\|/-\\|/";
+int framecount = 0;
+time_t lasttime = 0;
 
+void printFramecount() {
+  ++framecount;
+  time_t nowtime = std::time(nullptr);
+  if (nowtime != lasttime) {
+    lasttime = nowtime;
+    std::cout << "\r" << (spinner[nowtime & 7]) << " " << framecount
+              << std::flush;
+    framecount = 0;
+  }
+}
+
+int main() {
+    auto app = hotfish::Window::create();
+    auto pb = app->addPipeline();
+    pb->vertexShader(vertexShader);
+    pb->fragmentShader(fragmentShader);
+    hotfish::Pipeline& pipeline = pb->attach(*app);
+
+    while (!app->shouldClose()) {
+        app->pollEvents();
+        hotfish::DrawScope d(*app);
+        d->pipeline(pipeline);
+        d->draw();
+        printFramecount();
+    }
+    std::cout << "\rExited cleanly" << std::endl;
     return EXIT_SUCCESS;
 }

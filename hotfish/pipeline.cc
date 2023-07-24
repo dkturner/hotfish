@@ -1,5 +1,3 @@
-#include <vulkan/vulkan.h>
-#include <hotfish/hotfish.hpp>
 #define HOTFISH_SAUCE
 #include "common.hpp"
 
@@ -7,46 +5,39 @@
 
 class VulkanPipeline : public IVulkanPipeline {
 public:
-    VulkanPipeline(VkDevice device, VkPipeline pipeline, VkPipelineLayout layout, VkRenderPass renderPass) {
+    VulkanPipeline(VkDevice device, VkPipeline pipeline, VkPipelineLayout layout, IRenderPass* renderPass) {
         this->device = device;
-        this->pipeline = pipeline;
+        this->vkPipeline = pipeline;
         this->layout = layout;
         this->renderPass = renderPass;
+        this->vkRenderPass = renderPass->vkRenderPass();
     }
 
     ~VulkanPipeline() override {
-        vkDestroyPipeline(device, pipeline, nullptr);
+        static_cast<IResourceOwner*>(this)->dispose();
+    }
+
+    void dispose(bool disposing) {
+        vkDestroyPipeline(device, vkPipeline, nullptr);
         vkDestroyPipelineLayout(device, layout, nullptr);
-        vkDestroyRenderPass(device, renderPass, nullptr);
-    }
-
-    VkRenderPass vkRenderPass() const override {
-        return this->renderPass;
-    }
-
-    VkPipeline vkPipeline() const override {
-        return this->pipeline;
     }
 
 private:
     VkDevice device;
-    VkPipeline pipeline;
     VkPipelineLayout layout;
-    VkRenderPass renderPass;
 };
 
 
 class VulkanPipelineBuilder : public hotfish::PipelineBuilder {
 public:
-    VulkanPipelineBuilder(VkDevice device, VkFormat swapChainImageFormat, VkExtent2D swapChainExtent) {
-        this->device = device;
-        this->swapChainImageFormat = swapChainImageFormat;
-        this->swapChainExtent = swapChainExtent;
+    VulkanPipelineBuilder(IVulkanWindow* window, IResourceOwner* owner) {
+        this->window = window;
+        this->owner = owner;
     }
 
     ~VulkanPipelineBuilder() override {
         for (auto shader : shaders)
-            vkDestroyShaderModule(this->device, shader, nullptr);
+            vkDestroyShaderModule(window->vkDevice(), shader, nullptr);
     }
 
     void vertexShader(const hotfish::Shader& shader) override {
@@ -57,7 +48,24 @@ public:
         createStage(shader, VK_SHADER_STAGE_FRAGMENT_BIT);
     }
 
-    std::shared_ptr<hotfish::Pipeline> build() override {
+    hotfish::Pipeline& attach(hotfish::Subpass& subpass) override {
+        auto vsubpass = dynamic_cast<ISubpass*>(&subpass);
+        auto pipeline = build(vsubpass->renderPass, vsubpass->subpassIndex);
+        vsubpass->renderPass->attach(pipeline);
+        vsubpass->renderPass->resourceGroup->deleteWithGroup(pipeline);
+        return *pipeline;
+    }
+
+    hotfish::Pipeline& attach(hotfish::RenderPass& renderPass) override {
+        return attach(renderPass.addSubpass());
+    }
+
+    hotfish::Pipeline& attach(hotfish::Window& window) override
+    {
+        return attach(window.addRenderPass());
+    }
+
+    VulkanPipeline* build(IRenderPass* renderPass, int subpassIndex) {
         std::vector<VkDynamicState> dynamicStates = {
             VK_DYNAMIC_STATE_VIEWPORT,
             VK_DYNAMIC_STATE_SCISSOR
@@ -77,16 +85,6 @@ public:
         inputAssembly.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
         inputAssembly.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
         inputAssembly.primitiveRestartEnable = VK_FALSE;
-        // VkViewport viewport{};
-        // viewport.x = 0.0f;
-        // viewport.y = 0.0f;
-        // viewport.width = (float) swapChainExtent.width;
-        // viewport.height = (float) swapChainExtent.height;
-        // viewport.minDepth = 0.0f;
-        // viewport.maxDepth = 1.0f;
-        // VkRect2D scissor{};
-        // scissor.offset = {0, 0};
-        // scissor.extent = swapChainExtent;
         VkPipelineViewportStateCreateInfo viewportState{};
         viewportState.sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO;
         viewportState.viewportCount = 1;
@@ -137,9 +135,8 @@ public:
         pipelineLayoutInfo.pSetLayouts = nullptr; // Optional
         pipelineLayoutInfo.pushConstantRangeCount = 0; // Optional
         pipelineLayoutInfo.pPushConstantRanges = nullptr; // Optional
-        if (vkCreatePipelineLayout(device, &pipelineLayoutInfo, nullptr, &pipelineLayout) != VK_SUCCESS)
+        if (vkCreatePipelineLayout(window->vkDevice(), &pipelineLayoutInfo, nullptr, &pipelineLayout) != VK_SUCCESS)
             throw std::runtime_error("failed to create pipeline layout");
-        auto renderPass = createRenderPass();
         VkGraphicsPipelineCreateInfo pipelineInfo{};
         pipelineInfo.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
         pipelineInfo.stageCount = 2;
@@ -153,30 +150,29 @@ public:
         pipelineInfo.pColorBlendState = &colorBlending;
         pipelineInfo.pDynamicState = &dynamicState;
         pipelineInfo.layout = pipelineLayout;
-        pipelineInfo.renderPass = renderPass;
-        pipelineInfo.subpass = 0;
+        pipelineInfo.renderPass = renderPass->vkRenderPass();
+        pipelineInfo.subpass = subpassIndex;
         pipelineInfo.basePipelineHandle = VK_NULL_HANDLE; // Optional
         pipelineInfo.basePipelineIndex = -1;              // Optional
         VkPipeline pipeline;
-        if (vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &pipelineInfo, nullptr, &pipeline) != VK_SUCCESS)
+        if (vkCreateGraphicsPipelines(window->vkDevice(), VK_NULL_HANDLE, 1, &pipelineInfo, nullptr, &pipeline) != VK_SUCCESS)
             throw std::runtime_error("failed to create graphics pipeline");
-        return std::shared_ptr<hotfish::Pipeline>(new VulkanPipeline(device, pipeline, pipelineLayout, renderPass));
+        return new VulkanPipeline(window->vkDevice(), pipeline, pipelineLayout, renderPass);
     }
 
 private:
-    VkDevice device;
-    VkFormat swapChainImageFormat;
-    VkExtent2D swapChainExtent;
+    IVulkanWindow* window;
+    IResourceOwner* owner;
     std::vector<VkPipelineShaderStageCreateInfo> stages;
     std::vector<VkShaderModule> shaders;
 
     VkShaderModule createStage(const hotfish::Shader& shader, VkShaderStageFlagBits flags) {
         VkShaderModuleCreateInfo createInfo{};
         createInfo.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
-        createInfo.codeSize = shader.size();
+        createInfo.codeSize = shader.sizeBytes();
         createInfo.pCode = shader.data();
         VkShaderModule shaderModule;
-        if (vkCreateShaderModule(this->device, &createInfo, nullptr, &shaderModule) != VK_SUCCESS)
+        if (vkCreateShaderModule(window->vkDevice(), &createInfo, nullptr, &shaderModule) != VK_SUCCESS)
             throw std::runtime_error("failed to create shader module");
         shaders.push_back(shaderModule);
         VkPipelineShaderStageCreateInfo stageInfo{};
@@ -187,47 +183,9 @@ private:
         stages.push_back(stageInfo);
         return shaderModule;
     }
-
-    VkRenderPass createRenderPass() {
-        VkAttachmentDescription colorAttachment{};
-        colorAttachment.format = swapChainImageFormat;
-        colorAttachment.samples = VK_SAMPLE_COUNT_1_BIT;
-        colorAttachment.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
-        colorAttachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-        colorAttachment.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
-        colorAttachment.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
-        colorAttachment.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-        colorAttachment.finalLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
-        VkAttachmentReference colorAttachmentRef{};
-        colorAttachmentRef.attachment = 0;
-        colorAttachmentRef.layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-        VkSubpassDescription subpass{};
-        subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
-        subpass.colorAttachmentCount = 1;
-        subpass.pColorAttachments = &colorAttachmentRef;
-        VkSubpassDependency dependency{};
-        dependency.srcSubpass = VK_SUBPASS_EXTERNAL;
-        dependency.dstSubpass = 0;
-        dependency.srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
-        dependency.srcAccessMask = 0;
-        dependency.dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
-        dependency.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
-        VkRenderPassCreateInfo renderPassInfo{};
-        renderPassInfo.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
-        renderPassInfo.attachmentCount = 1;
-        renderPassInfo.pAttachments = &colorAttachment;
-        renderPassInfo.subpassCount = 1;
-        renderPassInfo.pSubpasses = &subpass;
-        renderPassInfo.dependencyCount = 1;
-        renderPassInfo.pDependencies = &dependency;
-        VkRenderPass renderPass;
-        if (vkCreateRenderPass(device, &renderPassInfo, nullptr, &renderPass) != VK_SUCCESS)
-            throw std::runtime_error("failed to create render pass!");
-        return renderPass;
-    }
 };
 
 
-hotfish::PipelineBuilder* _newBuilder(VkDevice device, VkFormat swapChainImageFormat, VkExtent2D swapChainExtent) {
-    return new VulkanPipelineBuilder(device, swapChainImageFormat, swapChainExtent);
+hotfish::PipelineBuilder* _newBuilder(IVulkanWindow* window, IResourceOwner* owner) {
+    return new VulkanPipelineBuilder(window, owner);
 }

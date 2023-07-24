@@ -2,36 +2,37 @@
 #include <fstream>
 #include <sstream>
 #include <cassert>
-#include <hotfish/hotfish.hpp>
 #define HOTFISH_SAUCE
 #include "common.hpp"
 #include <shaderc/shaderc.hpp>
 
-IResourcePool::~IResourcePool() {
-    assert("object destructed without being disposed" && !this->isDisposed);
+IResourceOwner::~IResourceOwner() {
+    assert(this->isDisposed && "object destructed without being disposed");
 }
 
-void IResourcePool::dispose()  {
-    std::list<IResourcePool*> childrenToDispose(this->children.begin(), this->children.end());
+void IResourceOwner::dispose()  {
+    if (this->isDisposed)
+        return;
+    this->isDisposed = true;
+    std::list<IResourceOwner*> childrenToDispose(this->children.begin(),
+                                                 this->children.end());
     for (auto child : childrenToDispose)
         child->dispose();
-    if (!this->isDisposed)
-        this->dispose(true);
-    this->isDisposed = true;
+    this->dispose(true);
     if (this->parent != nullptr) {
         this->parent->detach(this);
         this->parent = nullptr;
     }
 }
 
-void IResourcePool::attach(IResourcePool* child) {
+void IResourceOwner::attach(IResourceOwner* child) {
     if (this->isDisposed)
         throw std::runtime_error("cannot attached to disposed resource pool");
     this->children.insert(child);
     child->parent = this;
 }
 
-void IResourcePool::detach(IResourcePool* child) {
+void IResourceOwner::detach(IResourceOwner* child) {
     child->parent = nullptr;
     this->children.erase(child);
 }
@@ -50,15 +51,15 @@ namespace hotfish {
         this->array = std::vector<uint32_t>(begin, end);
     }
 
-    Shader Shader::fromFile(const std::string& filename)
+    Shader Shader::fromFile(std::string_view filename)
     {
-        std::ifstream file(filename);
+        std::ifstream file(filename.data());
         if (file.rdstate() & std::ios_base::failbit)
             throw std::runtime_error("file not found");
         return Shader(file);
     }
 
-    Shader Shader::compile(const std::string& source, ShaderType type)
+    Shader Shader::compile(std::string_view source, ShaderType type)
     {
         auto compiler = shaderc::Compiler();
         auto options = shaderc::CompileOptions();
@@ -68,16 +69,17 @@ namespace hotfish {
             case ShaderType::fragment: kind = shaderc_shader_kind::shaderc_fragment_shader; break;
             case ShaderType::geometry: kind = shaderc_shader_kind::shaderc_geometry_shader; break;
             case ShaderType::compute: kind = shaderc_shader_kind::shaderc_compute_shader; break;
+            default: throw std::runtime_error("unexpected ShaderType argument");
         }
         options.SetTargetSpirv(shaderc_spirv_version::shaderc_spirv_version_1_6);
         options.SetTargetEnvironment(shaderc_target_env::shaderc_target_env_vulkan, shaderc_env_version::shaderc_env_version_vulkan_1_3);
         options.SetOptimizationLevel(shaderc_optimization_level::shaderc_optimization_level_performance);
-        options.SetAutoBindUniforms(true);
-        options.SetAutoMapLocations(true);
-        options.SetAutoSampledTextures(true);
-        auto result = compiler.CompileGlslToSpv(source, kind, "source", options);
+        //options.SetAutoBindUniforms(true);
+        //options.SetAutoMapLocations(true);
+        //options.SetAutoSampledTextures(true);
+        auto result = compiler.CompileGlslToSpv(source.data(), kind, "source", options);
         if (result.GetCompilationStatus() != shaderc_compilation_status::shaderc_compilation_status_success)
             throw ShaderCompileError(result.GetErrorMessage());
-        return Shader(result.begin(), result.end());
+        return Shader(result.cbegin(), result.cend());
     }
 }

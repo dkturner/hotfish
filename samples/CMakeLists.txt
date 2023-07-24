@@ -1,2 +1,2 @@
 add_executable(hello_triangle hello_triangle.cc)
-target_link_libraries(hello_triangle hotfish)
+target_link_libraries(hello_triangle PRIVATE hotfish)

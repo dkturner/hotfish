@@ -11,25 +11,31 @@ enable_testing()
 
 find_package(Vulkan REQUIRED)
 
+# Assuming a system-wide install of glslang and SPIRV-Tools. If you really
+# want to build them from source change the imports below.
+find_package(glslang REQUIRED)
+find_package(SPIRV-Tools REQUIRED)  
+find_package(SPIRV-Headers REQUIRED)
+find_package(Threads REQUIRED)
+
+add_library(SPIRV-Tools ALIAS SPIRV-Tools-static)
+add_library(glslang ALIAS glslang::glslang)
+
+# have to do some patchy stuff to work around some sketchy stuff in shaderc
+get_target_property(GLSL_Include_Base glslang::glslang INTERFACE_INCLUDE_DIRECTORIES)
+target_include_directories(glslang::glslang INTERFACE "${GLSL_Include_Base}/glslang")
+set(spirv-tools_SOURCE_DIR "${PROJECT_SOURCE_DIR}/extern/shaderc")  # for the build-version.inc updater
+set(glslang_SOURCE_DIR "${PROJECT_SOURCE_DIR}/extern/shaderc")
+# End glslang and SPIRV imports
+
 set(GLFW_BUILD_DOCS OFF CACHE BOOL "" FORCE)
 set(GLFW_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 set(GLFW_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
 add_subdirectory(extern/glfw3)
 
-set(SKIP_SPIRV_TOOLS_INSTALL ON CACHE BOOL "" FORCE)
-set(SPIRV_SKIP_EXECUTABLES ON CACHE BOOL "" FORCE)
-set(SPIRV_SKIP_TESTS ON CACHE BOOL "" FORCE)
-set(SPIRV-Headers_SOURCE_DIR ${PROJECT_SOURCE_DIR}/extern/SPIRV-Headers)
-add_subdirectory(extern/SPIRV-Tools)
-
-set(SKIP_GLSLANG_INSTALL ON CACHE BOOL "" FORCE)
-set(ENABLE_GLSLANG_BINARIES OFF CACHE BOOL "" FORCE)
-set(ENABLE_CTEST OFF CACHE BOOL "" FORCE)
-add_subdirectory(extern/glslang)
-
 set(SHADERC_SKIP_TESTS ON CACHE BOOL "" FORCE)
-set(SHADERC_SKIP_INSTALL ON CACHE BOOL "" FORCE)
 set(SHADERC_SKIP_EXAMPLES ON CACHE BOOL "" FORCE)
+set(SHADERC_SKIP_INSTALL ON CACHE BOOL "" FORCE)
 add_subdirectory(extern/shaderc)
 
 add_subdirectory(hotfish)

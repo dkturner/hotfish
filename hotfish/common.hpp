@@ -1,36 +1,136 @@
 #ifdef HOTFISH_SAUCE
 
 #include <set>
-#include <vulkan/vulkan.h>
+#include <optional>
+#include <algorithm>
+#include <functional>
+#include <iostream>
+#include <vector>
+#include <list>
+#include <memory>
+#include <math.h>
+#define GLFW_INCLUDE_VULKAN
+#include <GLFW/glfw3.h>
+#include <hotfish/hotfish.hpp>
 
-class IResourcePool {
+
+class IResourceOwner {
 public:
-    virtual ~IResourcePool();
+    IResourceOwner() {
+        isDisposed = false;
+        parent = nullptr;
+    }
+    
+    virtual ~IResourceOwner();
 
     bool disposed() const {
         return this->isDisposed;
     }
 
     void dispose();
-    void attach(IResourcePool* child);
-    void detach(IResourcePool* child);
+    void attach(IResourceOwner* child);
+    void detach(IResourceOwner* child);
 
 protected:
     virtual void dispose(bool disposing) = 0;
 
 private:
     bool isDisposed;
-    IResourcePool* parent;
-    std::set<IResourcePool*> children;
+    IResourceOwner* parent;
+    std::set<IResourceOwner*> children;
 };
 
 
-class IVulkanPipeline : public hotfish::Pipeline {
+class IResourceGroup
+{
 public:
-    virtual VkRenderPass vkRenderPass() const = 0;
-    virtual VkPipeline vkPipeline() const = 0;
+    virtual ~IResourceGroup() {
+        for (auto deleter: deletables)
+            deleter();
+    }
+
+    template<typename T>
+    void deleteWithGroup(T* object) {
+        deletables.push_back([object]() { delete object; });
+    }
+
+private:
+    std::vector<std::function<void()>> deletables;
 };
 
-hotfish::PipelineBuilder* _newBuilder(VkDevice device,  VkFormat swapChainImageFormat, VkExtent2D swapChainExtent);
+
+class IRenderPass : public hotfish::RenderPass, public IResourceOwner {
+   public:
+    IResourceGroup* resourceGroup;
+    virtual VkRenderPass vkRenderPass() = 0;
+    virtual VkFramebuffer vkFramebuffer(int imageIndex) = 0;
+};
+
+
+class IVulkanPipeline : public hotfish::Pipeline, public IResourceOwner {
+   public:
+    IRenderPass* renderPass;
+    VkRenderPass vkRenderPass;
+    VkPipeline vkPipeline;
+};
+
+
+class ISubpass : public hotfish::Subpass {
+   public:
+    int subpassIndex;
+    IRenderPass* renderPass;
+};
+
+class ISwapchain : public IResourceOwner {
+public:
+    virtual VkFormat vkImageFormat() const = 0;
+    virtual const VkExtent2D& vkExtent() const = 0;
+    virtual VkSwapchainKHR vkSwapchain() = 0;
+    virtual size_t size() = 0;
+    virtual VkImageView vkImageView(int imageIndex) = 0;
+};
+
+
+class IDrawContext : public hotfish::DrawContext, public IResourceOwner {
+public:
+    virtual void beginRecording() = 0;
+};
+
+
+struct QueueFamilyIndices {
+    std::optional<uint32_t> graphicsFamily;
+    std::optional<uint32_t> presentFamily;
+
+    bool isComplete() {
+        return graphicsFamily.has_value()
+            && presentFamily.has_value();
+    }
+};
+
+
+struct SwapchainSupportDetails {
+    VkSurfaceCapabilitiesKHR capabilities;
+    std::vector<VkSurfaceFormatKHR> formats;
+    std::vector<VkPresentModeKHR> presentModes;
+};
+
+
+class IVulkanWindow : public hotfish::Window {
+public:
+    virtual VkDevice vkDevice() = 0;
+    virtual VkPhysicalDevice vkPhysicalDevice() = 0;
+    virtual VkSurfaceKHR vkSurface() = 0;
+    virtual const QueueFamilyIndices& vkQueueIndices() = 0;
+    virtual const SwapchainSupportDetails& vkSwapchainSupport() = 0;
+    virtual ISwapchain* swapchain() = 0;
+    virtual VkQueue vkGraphicsQueue() = 0;
+    virtual VkQueue vkPresentQueue() = 0;
+};
+
+
+hotfish::PipelineBuilder* _newBuilder(IVulkanWindow* window, IResourceOwner* owner);
+ISwapchain* _newSwapchain(IVulkanWindow* window, int width, int height);
+IRenderPass* _newRenderPass(IVulkanWindow* window, IResourceGroup* resourceGroup);
+IDrawContext* _newDrawContext(IVulkanWindow* window, VkCommandPool gfxCmdPool);
 
 #endif
