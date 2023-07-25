@@ -4,11 +4,12 @@
 
 class VulkanSwapchain : public ISwapchain {
 public:
-    VulkanSwapchain(IVulkanWindow* window, int width, int height) {
+    VulkanSwapchain(IVulkanWindow* window, int width, int height,
+                    ISwapchain* retiredSwapchain) {
         this->window = window;
         this->swapChainExtent.width = width;
         this->swapChainExtent.height = height;
-        createSwapchain();
+        createSwapchain(retiredSwapchain);
     }
 
     virtual ~VulkanSwapchain() {
@@ -56,7 +57,7 @@ private:
     VkFormat swapChainImageFormat;
     VkExtent2D swapChainExtent;
 
-    void createSwapchain() {
+    void createSwapchain(ISwapchain* retiredSwapchain) {
         auto surface = window->vkSurface();
         const SwapchainSupportDetails& swapChainSupport = window->vkSwapchainSupport();
         VkSurfaceFormatKHR surfaceFormat = chooseSwapSurfaceFormat(swapChainSupport.formats);
@@ -89,7 +90,10 @@ private:
         createSwapchainInfo.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
         createSwapchainInfo.presentMode = presentMode;
         createSwapchainInfo.clipped = VK_TRUE;
-        createSwapchainInfo.oldSwapchain = VK_NULL_HANDLE;
+        if (retiredSwapchain == nullptr)
+            createSwapchainInfo.oldSwapchain = VK_NULL_HANDLE;
+        else
+            createSwapchainInfo.oldSwapchain = retiredSwapchain->vkSwapchain();
         auto device = window->vkDevice();
         if (vkCreateSwapchainKHR(device, &createSwapchainInfo, nullptr, &this->swapChain) != VK_SUCCESS)
             throw std::runtime_error("failed to create swap chain");
@@ -152,6 +156,7 @@ private:
     }
 };
 
-ISwapchain* _newSwapchain(IVulkanWindow* window, int width, int height) {
-    return new VulkanSwapchain(window, width, height);
+ISwapchain* _newSwapchain(IVulkanWindow* window, int width, int height,
+                          ISwapchain* retiredSwapchain) {
+    return new VulkanSwapchain(window, width, height, retiredSwapchain);
 }

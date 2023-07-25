@@ -28,14 +28,16 @@ public:
             throw std::runtime_error("failed to create semaphores!");
     }
 
-    void beginRecording() override {
+    bool beginRecording() override {
         this->extent = window->swapchain()->vkExtent();
         this->currentPass = nullptr;
         vkWaitForFences(window->vkDevice(), 1, &inFlightFence, VK_TRUE, UINT64_MAX);
-        vkResetFences(window->vkDevice(), 1, &inFlightFence);
-        vkAcquireNextImageKHR(
+        auto result = vkAcquireNextImageKHR(
             window->vkDevice(), window->swapchain()->vkSwapchain(), UINT64_MAX,
             imageAvailableSemaphore, VK_NULL_HANDLE, &imageIndex);
+        if (result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_SUBOPTIMAL_KHR)
+            return false;
+        vkResetFences(window->vkDevice(), 1, &inFlightFence);
         vkResetCommandBuffer(renderCmdBuf, 0);
         VkCommandBufferBeginInfo beginInfo{};
         beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
@@ -46,6 +48,7 @@ public:
             throw std::runtime_error(
                 "failed to begin recording command buffer");
         this->recording = true;
+        return true;
     }
 
     void present() override { 
@@ -82,7 +85,9 @@ public:
         presentInfo.pSwapchains = swapChains;
         presentInfo.pImageIndices = &imageIndex;
         presentInfo.pResults = nullptr;  // Optional
-        vkQueuePresentKHR(window->vkPresentQueue(), &presentInfo);
+        auto result = vkQueuePresentKHR(window->vkPresentQueue(), &presentInfo);
+        if (result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_SUBOPTIMAL_KHR)
+            window->invalidateSwapchain();
     }
 
     void renderPass(hotfish::RenderPass& renderPass) override {

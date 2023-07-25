@@ -14,26 +14,28 @@ void IResourceOwner::dispose()  {
     if (this->isDisposed)
         return;
     this->isDisposed = true;
-    std::list<IResourceOwner*> childrenToDispose(this->children.begin(),
-                                                 this->children.end());
+    auto childrenToDispose = std::move(children);
+    auto parentsToDetach = std::move(parents);
+    children.clear();
+    parents.clear();
     for (auto child : childrenToDispose)
         child->dispose();
     this->dispose(true);
-    if (this->parent != nullptr) {
-        this->parent->detach(this);
-        this->parent = nullptr;
-    }
+    for (auto parent : parentsToDetach)
+        parent->detach(this);
+    parents.clear();
+    children.clear();
 }
 
 void IResourceOwner::attach(IResourceOwner* child) {
     if (this->isDisposed)
         throw std::runtime_error("cannot attached to disposed resource pool");
     this->children.insert(child);
-    child->parent = this;
+    child->parents.insert(this);
 }
 
 void IResourceOwner::detach(IResourceOwner* child) {
-    child->parent = nullptr;
+    child->parents.erase(this);
     this->children.erase(child);
 }
 

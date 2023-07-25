@@ -66,6 +66,6 @@ int main() {
         d->draw();
         printFramecount();
     }
-    std::cout << "\rExited cleanly" << std::endl;
+    std::cout << "\rExiting" << std::endl;
     return EXIT_SUCCESS;
 }

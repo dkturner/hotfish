@@ -16,9 +16,10 @@
 
 class IResourceOwner {
 public:
-    IResourceOwner() {
+    IResourceOwner()
+    : parents(), children()
+    {
         isDisposed = false;
-        parent = nullptr;
     }
     
     virtual ~IResourceOwner();
@@ -36,7 +37,7 @@ protected:
 
 private:
     bool isDisposed;
-    IResourceOwner* parent;
+    std::set<IResourceOwner*> parents;
     std::set<IResourceOwner*> children;
 };
 
@@ -93,7 +94,7 @@ public:
 
 class IDrawContext : public hotfish::DrawContext, public IResourceOwner {
 public:
-    virtual void beginRecording() = 0;
+    virtual bool beginRecording() = 0;
 };
 
 
@@ -123,13 +124,14 @@ public:
     virtual const QueueFamilyIndices& vkQueueIndices() = 0;
     virtual const SwapchainSupportDetails& vkSwapchainSupport() = 0;
     virtual ISwapchain* swapchain() = 0;
+    virtual void invalidateSwapchain() = 0;
     virtual VkQueue vkGraphicsQueue() = 0;
     virtual VkQueue vkPresentQueue() = 0;
 };
 
 
 hotfish::PipelineBuilder* _newBuilder(IVulkanWindow* window, IResourceOwner* owner);
-ISwapchain* _newSwapchain(IVulkanWindow* window, int width, int height);
+ISwapchain* _newSwapchain(IVulkanWindow* window, int width, int height, ISwapchain* retiredSwapchain);
 IRenderPass* _newRenderPass(IVulkanWindow* window, IResourceGroup* resourceGroup);
 IDrawContext* _newDrawContext(IVulkanWindow* window, VkCommandPool gfxCmdPool);
 

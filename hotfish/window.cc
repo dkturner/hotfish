@@ -57,8 +57,7 @@ public:
     }
 
 protected:
-    void dispose(bool disposing) override
-    {
+    void dispose(bool disposing) override {
     }
 
 private:
@@ -105,11 +104,22 @@ public:
     }
 
     hotfish::DrawContext& drawContext() override {
+        if (currentSwapchain == nullptr)
+            recreateSwapchain();
+        int width, height;
+        glfwGetFramebufferSize(window, &width, &height);
+        auto extent = currentSwapchain->vkExtent();
+        if (extent.width != width || extent.height != height)
+            recreateSwapchain();
         auto dc = dcPool[dcIndex];
+        if (!dc->beginRecording()) {
+            recreateSwapchain();
+            if (!dc->beginRecording())
+                throw std::runtime_error("cannot start frame");
+        }
         ++dcIndex;
         if (dcIndex >= dcPool.size())
             dcIndex = 0;
-        dc->beginRecording();
         return *dc;
     }
 
@@ -139,6 +149,10 @@ public:
         if (currentSwapchain.get() == nullptr)
             recreateSwapchain();
         return currentSwapchain.get();
+    }
+
+    void invalidateSwapchain() override {
+        currentSwapchain.reset();
     }
 
 
@@ -350,7 +364,13 @@ private:
     void recreateSwapchain() {
         int width, height;
         glfwGetFramebufferSize(window, &width, &height);
-        currentSwapchain = std::unique_ptr<ISwapchain>(_newSwapchain(this, width, height));
+        while (width == 0 || height == 0) {
+            glfwGetFramebufferSize(window, &width, &height);
+            glfwWaitEvents();
+        }
+        swapchainSupport = querySwapchainSupport(physicalDevice);
+        vkDeviceWaitIdle(device);
+        currentSwapchain = std::unique_ptr<ISwapchain>(_newSwapchain(this, width, height, currentSwapchain.get()));
     }
 };
 

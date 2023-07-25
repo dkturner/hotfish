@@ -17,7 +17,7 @@ public:
         static_cast<IResourceOwner*>(this)->dispose();
     }
 
-    void dispose(bool disposing) {
+    void dispose(bool disposing) override {
         vkDestroyPipeline(device, vkPipeline, nullptr);
         vkDestroyPipelineLayout(device, layout, nullptr);
     }
