@@ -6,3 +6,9 @@
 	path = extern/shaderc
 	url = ../../google/shaderc
 	branch = main
+[submodule "extern/glm"]
+	path = extern/glm
+	url = ../../g-truc/glm
+[submodule "extern/VulkanMemoryAllocator"]
+	path = extern/VulkanMemoryAllocator
+	url = ../../GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator
