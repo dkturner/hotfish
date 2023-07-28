@@ -38,6 +38,9 @@ set(SHADERC_SKIP_EXAMPLES ON CACHE BOOL "" FORCE)
 set(SHADERC_SKIP_INSTALL ON CACHE BOOL "" FORCE)
 add_subdirectory(extern/shaderc)
 
+add_subdirectory(extern/glm)
+add_subdirectory(extern/VulkanMemoryAllocator)
+
 add_subdirectory(hotfish)
 add_subdirectory(samples)
 

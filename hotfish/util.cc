@@ -3,6 +3,7 @@
 #include <sstream>
 #include <cassert>
 #define HOTFISH_SAUCE
+#define VMA_IMPLEMENTATION
 #include "common.hpp"
 #include <shaderc/shaderc.hpp>
 

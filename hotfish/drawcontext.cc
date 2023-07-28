@@ -1,6 +1,7 @@
 #define HOTFISH_SAUCE
 #include "common.hpp"
 
+
 class VulkanDrawContext : public IDrawContext {
 public:
     VulkanDrawContext(IVulkanWindow* window, VkCommandPool gfxCmdPool) {

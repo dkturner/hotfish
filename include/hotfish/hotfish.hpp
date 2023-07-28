@@ -1,149 +1,238 @@
 #ifndef __INC_HOTFISH_HPP__
 #define __INC_HOTFISH_HPP__
 
+#include <functional>
+#include <map>
 #include <memory>
-#include <vector>
 #include <string>
-
+#include <vector>
 
 namespace hotfish {
-    class Resource {
-    protected:
-        virtual ~Resource() = default;
-    };
 
+namespace future {
 
-    typedef enum {
-        vertex,
-        fragment,
-        geometry,
-        compute
-    } ShaderType;
+// Polyfills for C++20 features
 
+#if __cpp_lib_to_address == 201711L
+using std::to_address;
+#else
+template <typename T>
+constexpr T* to_address(T* p) noexcept {
+    static_assert(!std::is_function_v<T>);
+    return p;
+}
 
-    class Shader {
-    public:
-        Shader(const Shader& other) : array(other.array) { }
-        Shader(const std::vector<uint32_t>& other) : array(other) { }
-        Shader(const uint32_t* begin, const uint32_t* end) : array(begin, end)  { }
-        Shader(const std::istream& stream);
-        static Shader fromFile(std::string_view filename);
-        static Shader compile(std::string_view source, ShaderType type);
+template <typename T>
+constexpr auto to_address(const T& p) noexcept
+    -> decltype(std::pointer_traits<T>::to_address(p)) {
+    return std::pointer_traits<T>::to_address(p);
+}
 
-        std::size_t sizeBytes() const {
-            return array.size() * sizeof(uint32_t);
-        }
+template <typename T, typename... U>
+constexpr auto to_address(const T& p, U...) noexcept {
+    return to_address(p.operator->());
+}
+#endif
 
-        const uint32_t* data() const {
-            return array.data();
-        }
+}  // namespace future
 
-    private:
-        std::vector<uint32_t> array;
-    };
+class Resource {
+   protected:
+    virtual ~Resource() = default;
+};
 
+typedef enum { vertex, fragment, geometry, compute } ShaderType;
 
-    class ShaderCompileError : std::exception {
-    public:
-        ShaderCompileError(const std::string& message) {
-            this->message = message;
-        }
+class Shader {
+   public:
+    Shader(const Shader& other) : array(other.array) {}
+    Shader(const std::vector<uint32_t>& other) : array(other) {}
+    Shader(const uint32_t* begin, const uint32_t* end) : array(begin, end) {}
+    Shader(const std::istream& stream);
+    static Shader fromFile(std::string_view filename);
+    static Shader compile(std::string_view source, ShaderType type);
 
-        operator const std::string& () const {
-            return this->message;
-        }
+    std::size_t sizeBytes() const { return array.size() * sizeof(uint32_t); }
 
-    private:
-        std::string message;
-    };
+    const uint32_t* data() const { return array.data(); }
 
+   private:
+    std::vector<uint32_t> array;
+};
 
-    class Subpass : public Resource {
-    protected:
-        virtual ~Subpass() = default;
-    };
+class ShaderCompileError : std::exception {
+   public:
+    ShaderCompileError(const std::string& message) { this->message = message; }
 
+    operator const std::string&() const { return this->message; }
 
-    class RenderPass : public Resource {
-    public:
-        virtual Subpass& addSubpass() = 0;
+   private:
+    std::string message;
+};
 
-    protected:
-        virtual ~RenderPass() = default;
-    };
+class Subpass : public Resource {
+   protected:
+    virtual ~Subpass() = default;
+};
 
+class RenderPass : public Resource {
+   public:
+    virtual Subpass& addSubpass() = 0;
 
-    class Pipeline : public Resource {
-    protected:
-        virtual ~Pipeline() = default;
-    };
+   protected:
+    virtual ~RenderPass() = default;
+};
 
+class Pipeline : public Resource {
+   protected:
+    virtual ~Pipeline() = default;
+};
 
-    class Window;
+class Window;
 
+class PipelineBuilder {
+   public:
+    virtual ~PipelineBuilder() = default;
+    virtual void vertexShader(const Shader& shader) = 0;
+    virtual void fragmentShader(const Shader& shader) = 0;
+    virtual Pipeline& attach(Subpass& subpass) = 0;
+    virtual Pipeline& attach(RenderPass& renderPass) = 0;
+    virtual Pipeline& attach(Window& window) = 0;
 
-    class PipelineBuilder {
-    public:
-        virtual ~PipelineBuilder() = default;
-        virtual void vertexShader(const Shader& shader) = 0;
-        virtual void fragmentShader(const Shader& shader) = 0;
-        virtual Pipeline& attach(Subpass& subpass) = 0;
-        virtual Pipeline& attach(RenderPass& renderPass) = 0;
-        virtual Pipeline& attach(Window& window) = 0;
+    void vertexShader(std::string_view shader) {
+        vertexShader(Shader::compile(shader, ShaderType::vertex));
+    }
 
-        void vertexShader(std::string_view shader) {
-            vertexShader(Shader::compile(shader, ShaderType::vertex));
-        }
+    void fragmentShader(std::string_view shader) {
+        fragmentShader(Shader::compile(shader, ShaderType::fragment));
+    }
+};
 
-        void fragmentShader(std::string_view shader) {
-            fragmentShader(Shader::compile(shader, ShaderType::fragment));
-        }
-    };
+class Buffer : public Resource {
+   public:
+    Buffer(size_t bufferSize) : bufferSize(bufferSize) {}
 
-    class ResourceGroup {
-    public:
-        virtual ~ResourceGroup() = default;
-        virtual std::unique_ptr<ResourceGroup> addResourceGroup() = 0;
-        virtual std::unique_ptr<PipelineBuilder> addPipeline() = 0;
-        virtual RenderPass& addRenderPass() = 0;
+    template <typename It>
+    void setData(It start, It end) {
+        auto n = std::distance(start, end);
+        size_t byteCount = sizeof(typename std::iterator_traits<It>::value_type) * n;
+        auto ptr = future::to_address(start);
+        setData(reinterpret_cast<const uint8_t*>(ptr), byteCount);
+    }
 
-        virtual const ResourceGroup* parent() const = 0;
-    };
+   protected:
+    size_t bufferSize;
+    virtual ~Buffer() = default;
+    virtual void setData(const uint8_t* bytes, size_t byteCount) = 0;
+};
 
+class ResourceGroup {
+   public:
+    virtual ~ResourceGroup() = default;
+    virtual std::unique_ptr<ResourceGroup> addResourceGroup() = 0;
+    virtual std::unique_ptr<PipelineBuilder> addPipeline() = 0;
+    virtual RenderPass& addRenderPass() = 0;
+    virtual Buffer& allocateBuffer(size_t size, bool shared) = 0;
 
-    class DrawContext {
-    public:
-        virtual void renderPass(RenderPass& renderPass) = 0;
-        virtual void pipeline(Pipeline& pipeline) = 0;
-        virtual void draw() = 0;
-        virtual void present() = 0;
-    };
+    virtual const ResourceGroup* parent() const = 0;
+};
 
+class DrawContext {
+   public:
+    virtual void renderPass(RenderPass& renderPass) = 0;
+    virtual void pipeline(Pipeline& pipeline) = 0;
+    virtual void draw() = 0;
+    virtual void present() = 0;
+};
 
-    class Window : public ResourceGroup {
-    public:
-        virtual ~Window() = default;
-        virtual bool shouldClose() = 0;
-        virtual void pollEvents() = 0;
-        virtual void close() = 0;
-        virtual DrawContext& drawContext() = 0;
+class Window : public ResourceGroup {
+   public:
+    virtual ~Window() = default;
+    virtual bool shouldClose() = 0;
+    virtual void pollEvents() = 0;
+    virtual void close() = 0;
+    virtual DrawContext& drawContext() = 0;
 
-        void mainLoop() {
-            while (!shouldClose())
-                pollEvents();
-        }
+    void mainLoop() {
+        while (!shouldClose()) pollEvents();
+    }
 
-        static std::unique_ptr<Window> create();
-    };
+    static std::unique_ptr<Window> create();
+};
 
+struct DrawScope {
+    DrawScope(Window& window) : context(window.drawContext()) {}
+    ~DrawScope() { context.present(); }
+    DrawContext* operator->() { return &context; }
 
-    struct DrawScope {
-        DrawScope(Window& window) : context(window.drawContext()) { }
-        ~DrawScope() { context.present(); }
-        DrawContext* operator ->() { return &context; }
-    private:
-        DrawContext& context;
-    };
+   private:
+    DrawContext& context;
+};
+
+namespace helpers {
+class SceneNodeVisitorBase {
+   public:
+    virtual void visitMesh() = 0;
+    virtual void visitLight() = 0;
+};
+}  // namespace helpers
+
+class SceneNode {
+   public:
+    std::map<std::string, SceneNode*> children;
+    std::vector<SceneNode*> parents;
+
+    virtual ~SceneNode() = default;
+    template <typename Visitor, typename... Args>
+    void accept(Visitor& visitor, Args... args);
+
+   protected:
+    virtual void acceptImpl(helpers::SceneNodeVisitorBase& visitor) = 0;
+};
+
+class Mesh : public SceneNode {
+   public:
+    void acceptImpl(helpers::SceneNodeVisitorBase& visitor) {
+        visitor.visitMesh();
+    }
+};
+
+class Light : public SceneNode {
+    void acceptImpl(helpers::SceneNodeVisitorBase& visitor) {
+        visitor.visitLight();
+    }
+};
+
+namespace helpers {
+template <typename Visitor, typename... Args>
+class SceneNodeVisitor : public SceneNodeVisitorBase {
+   public:
+    void visitMesh() override {
+        invoke = [](Visitor& visitor, SceneNode& node, Args... args) {
+            visitor.visit(static_cast<Mesh&>(node), args...);
+        };
+    }
+    void visitLight() override {
+        invoke = [](Visitor& visitor, SceneNode& node, Args... args) {
+            visitor.visit(static_cast<Light&>(node), args...);
+        };
+    }
+    std::function<void(Visitor&, SceneNode&, Args...)> invoke;
+};
+}  // namespace helpers
+
+template <typename Visitor, typename... Args>
+inline void SceneNode::accept(Visitor& visitor, Args... args) {
+    helpers::SceneNodeVisitor<Visitor, Args...> wrapper;
+    acceptImpl(wrapper);
+    wrapper.invoke(visitor, *this, args...);
+}
+
+class Scene {
+   public:
+    static std::unique_ptr<Scene> loadObj(std::istream& stream);
+    static std::unique_ptr<Scene> loadObj(std::string_view filename);
+};
 }  // namespace hotfish
 
 #endif

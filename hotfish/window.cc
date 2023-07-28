@@ -12,14 +12,13 @@ public:
 
     std::unique_ptr<hotfish::ResourceGroup> addResourceGroup();
 
-    std::unique_ptr<hotfish::PipelineBuilder> addPipeline() override
-    {
+    std::unique_ptr<hotfish::PipelineBuilder> addPipeline() override {
         ensureValidState();
-        return std::unique_ptr<hotfish::PipelineBuilder>(_newBuilder(window(), this));
+        return std::unique_ptr<hotfish::PipelineBuilder>(
+            _newBuilder(window(), this));
     }
 
-    hotfish::RenderPass& addRenderPass() override
-    {
+    hotfish::RenderPass& addRenderPass() override {
         ensureValidState();
         auto rp = _newRenderPass(window(), this);
         attach(rp);
@@ -27,7 +26,15 @@ public:
         return *rp;
     }
 
-private:
+    hotfish::Buffer& allocateBuffer(size_t size, bool shared) override {
+        ensureValidState();
+        auto buf = _newBuffer(window(), this, size, shared);
+        attach(buf);
+        deleteWithGroup(buf);
+        return *buf;
+    }
+
+   private:
     inline IVulkanWindow* window() {
         return Derived::getWindow(static_cast<Derived *>(this));
     }
@@ -81,6 +88,7 @@ public:
     VulkanWindow() {
         initVulkan();
         pickPhysicalDevice();
+        createAllocator();
     }
 
     virtual ~VulkanWindow()
@@ -155,6 +163,9 @@ public:
         currentSwapchain.reset();
     }
 
+    AllocationManager* allocMgr() override {
+        return allocator.get();
+    }
 
     inline static VulkanWindow *getWindow(VulkanWindow *self)
     {
@@ -163,6 +174,7 @@ public:
 
 protected:
     void dispose(bool disposing) override {
+        allocator.reset();
         currentSwapchain.reset();
         vkDestroyCommandPool(device, gfxCmdPool, nullptr);
         vkDestroySurfaceKHR(vulkan, surface, nullptr);
@@ -181,6 +193,7 @@ private:
     VkInstance vulkan;
     VkPhysicalDevice physicalDevice = VK_NULL_HANDLE;
     VkDevice device = VK_NULL_HANDLE;
+    std::unique_ptr<AllocationManager> allocator;
     QueueFamilyIndices queueIndices;
     VkQueue graphicsQueue;
     VkQueue presentQueue;
@@ -203,7 +216,7 @@ private:
         appInfo.applicationVersion = VK_MAKE_VERSION(1, 0, 0);
         appInfo.pEngineName = "No engine";
         appInfo.engineVersion = VK_MAKE_VERSION(1, 0, 0);
-        appInfo.apiVersion = VK_API_VERSION_1_0;
+        appInfo.apiVersion = VK_API_VERSION_1_3;
 
         VkInstanceCreateInfo createInfo{};
         createInfo.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
@@ -371,6 +384,11 @@ private:
         swapchainSupport = querySwapchainSupport(physicalDevice);
         vkDeviceWaitIdle(device);
         currentSwapchain = std::unique_ptr<ISwapchain>(_newSwapchain(this, width, height, currentSwapchain.get()));
+    }
+
+    void createAllocator() {
+        allocator = std::unique_ptr<AllocationManager>(new AllocationManager(
+            vulkan, device, physicalDevice, graphicsQueue, gfxCmdPool));
     }
 };
 

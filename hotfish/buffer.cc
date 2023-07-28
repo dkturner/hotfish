@@ -1,0 +1,129 @@
+#define HOTFISH_SAUCE
+#include "common.hpp"
+#include <cstring>
+
+AllocationManager::AllocationManager(VkInstance instance, VkDevice device,
+                                     VkPhysicalDevice physicalDevice,
+                                     VkQueue graphicsQueue,
+                                     VkCommandPool commandPool) {
+    VmaAllocatorCreateInfo createInfo{};
+    createInfo.instance = instance;
+    createInfo.device = device;
+    createInfo.physicalDevice = physicalDevice;
+    createInfo.vulkanApiVersion = VK_API_VERSION_1_3;
+    vmaCreateAllocator(&createInfo, &this->allocator);
+    this->device = device;
+    this->graphicsQueue = graphicsQueue;
+    this->commandPool = commandPool;
+    this->transferBuffer = nullptr;
+    this->transferBufferSize = 0;
+}
+
+AllocationManager::~AllocationManager() {
+    if (this->transferBuffer != nullptr) 
+        vmaDestroyBuffer(allocator, transferBuffer, transferAllocation);
+    vmaDestroyAllocator(this->allocator);
+}
+
+void AllocationManager::stageData(VkBuffer target, const void* source, size_t size) {
+    if (this->transferBufferSize < size) {
+        if (this->transferBuffer != nullptr) 
+            vmaDestroyBuffer(allocator, transferBuffer, transferAllocation);
+        this->transferBufferSize = 0;
+        VkBufferCreateInfo bufferInfo{};
+        bufferInfo.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+        bufferInfo.size = size;
+        bufferInfo.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+        bufferInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+        VmaAllocationCreateInfo allocInfo{};
+        allocInfo.usage = VMA_MEMORY_USAGE_AUTO;
+        allocInfo.flags =
+                VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT |
+                VMA_ALLOCATION_CREATE_MAPPED_BIT;
+        VmaAllocationInfo resultInfo;
+        if (vmaCreateBuffer(allocator, &bufferInfo, &allocInfo, &transferBuffer,
+                            &transferAllocation, &resultInfo) < 0)
+            throw std::runtime_error("failed to allocate device memory");
+        this->transferBufferSize = size;
+        this->transferData = resultInfo.pMappedData;
+    }
+    std::memcpy(transferData, source, size);
+    VkCommandBufferAllocateInfo allocInfo{};
+    allocInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+    allocInfo.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+    allocInfo.commandPool = commandPool;
+    allocInfo.commandBufferCount = 1;
+    VkCommandBuffer commandBuffer;
+    vkAllocateCommandBuffers(device, &allocInfo, &commandBuffer);
+    VkCommandBufferBeginInfo beginInfo{};
+    beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+    beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    vkBeginCommandBuffer(commandBuffer, &beginInfo);
+    VkBufferCopy copyRegion{};
+    copyRegion.srcOffset = 0;  // Optional
+    copyRegion.dstOffset = 0;  // Optional
+    copyRegion.size = size;
+    vkCmdCopyBuffer(commandBuffer, transferBuffer, target, 1, &copyRegion);
+    vkEndCommandBuffer(commandBuffer);
+    VkSubmitInfo submitInfo{};
+    submitInfo.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+    submitInfo.commandBufferCount = 1;
+    submitInfo.pCommandBuffers = &commandBuffer;
+    vkQueueSubmit(graphicsQueue, 1, &submitInfo, VK_NULL_HANDLE);
+    vkQueueWaitIdle(graphicsQueue); // TODO: multi-transfer
+    vkFreeCommandBuffers(device, commandPool, 1, &commandBuffer);
+}
+
+class VulkanBuffer : public IBuffer {
+public:
+    VulkanBuffer(IVulkanWindow* window, size_t size, bool shared) : IBuffer(size) {
+        this->window = window;
+        this->allocMgr = window->allocMgr();
+        VkBufferCreateInfo bufferInfo{};
+        bufferInfo.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+        bufferInfo.size = size;
+        bufferInfo.usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT |
+                           VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+        bufferInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+        VmaAllocationCreateInfo allocInfo {};
+        allocInfo.usage = VMA_MEMORY_USAGE_AUTO;
+        if (shared)
+            allocInfo.flags =
+                VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT |
+                VMA_ALLOCATION_CREATE_MAPPED_BIT;
+        VmaAllocationInfo resultInfo;
+        if (vmaCreateBuffer(allocMgr->allocator, &bufferInfo,
+                            &allocInfo, &buffer, &allocation, &resultInfo) < 0)
+            throw std::runtime_error("failed to allocate device memory");
+        this->pData = resultInfo.pMappedData;
+    }
+
+    virtual ~VulkanBuffer() {
+        static_cast<IResourceOwner*>(this)->dispose();
+    }
+
+protected:
+    void dispose(bool disposing) override {
+        vmaDestroyBuffer(allocMgr->allocator, buffer, allocation);
+    }
+
+    void setData(const uint8_t* bytes, size_t byteCount) override {
+        if (pData != nullptr)
+            std::memcpy(pData, bytes, byteCount);
+        else
+            allocMgr->stageData(buffer, bytes, byteCount);
+    }
+
+private:
+    IVulkanWindow* window;
+    AllocationManager* allocMgr;
+    VkBuffer buffer;
+    VmaAllocation allocation;
+    void* pData;
+};
+
+
+IBuffer* _newBuffer(IVulkanWindow* window, IResourceGroup* resourceGroup,
+                    size_t size, bool shared) {
+    return new VulkanBuffer(window, size, shared);
+}

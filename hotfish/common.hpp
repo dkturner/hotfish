@@ -12,6 +12,7 @@
 #define GLFW_INCLUDE_VULKAN
 #include <GLFW/glfw3.h>
 #include <hotfish/hotfish.hpp>
+#include <vk_mem_alloc.h>
 
 
 class IResourceOwner {
@@ -98,6 +99,12 @@ public:
 };
 
 
+class IBuffer : public hotfish::Buffer, public IResourceOwner {
+public:
+    IBuffer(size_t size) : hotfish::Buffer(size) {}
+};
+
+
 struct QueueFamilyIndices {
     std::optional<uint32_t> graphicsFamily;
     std::optional<uint32_t> presentFamily;
@@ -116,6 +123,25 @@ struct SwapchainSupportDetails {
 };
 
 
+class AllocationManager {
+public:
+    VmaAllocator allocator;
+    AllocationManager(VkInstance instance, VkDevice device,
+                      VkPhysicalDevice physicalDevice, VkQueue graphicsQueue,
+                      VkCommandPool commandPool);
+    ~AllocationManager();
+    void stageData(VkBuffer target, const void* source, size_t size);
+private:
+    VkDevice device;
+    VkQueue graphicsQueue;
+    VkCommandPool commandPool;
+    VkBuffer transferBuffer;
+    VmaAllocation transferAllocation;
+    void* transferData;
+    size_t transferBufferSize;
+};
+
+
 class IVulkanWindow : public hotfish::Window {
 public:
     virtual VkDevice vkDevice() = 0;
@@ -127,6 +153,7 @@ public:
     virtual void invalidateSwapchain() = 0;
     virtual VkQueue vkGraphicsQueue() = 0;
     virtual VkQueue vkPresentQueue() = 0;
+    virtual AllocationManager* allocMgr() = 0;
 };
 
 
@@ -134,5 +161,6 @@ hotfish::PipelineBuilder* _newBuilder(IVulkanWindow* window, IResourceOwner* own
 ISwapchain* _newSwapchain(IVulkanWindow* window, int width, int height, ISwapchain* retiredSwapchain);
 IRenderPass* _newRenderPass(IVulkanWindow* window, IResourceGroup* resourceGroup);
 IDrawContext* _newDrawContext(IVulkanWindow* window, VkCommandPool gfxCmdPool);
+IBuffer* _newBuffer(IVulkanWindow* window, IResourceGroup* resourceGroup, size_t size, bool shared);
 
 #endif
