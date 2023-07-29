@@ -132,6 +132,14 @@ public:
         vkCmdSetScissor(renderCmdBuf, 0, 1, &scissor);
     }
 
+    void buffer(hotfish::Buffer& buffer, size_t offset) override {
+        guardRecordMode();
+        auto vb = static_cast<IBuffer*>(&buffer);
+        VkBuffer vertexBuffer = vb->vkBuffer;
+        VkDeviceSize deviceOffset = offset;
+        vkCmdBindVertexBuffers(renderCmdBuf, 0, 1, &vertexBuffer, &deviceOffset);
+    }
+
     void draw() override {
         guardRecordMode();
         vkCmdDraw(renderCmdBuf, 3, 1, 0, 0);

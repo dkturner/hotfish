@@ -101,6 +101,7 @@ public:
 
 class IBuffer : public hotfish::Buffer, public IResourceOwner {
 public:
+    VkBuffer vkBuffer;
     IBuffer(size_t size) : hotfish::Buffer(size) {}
 };
 

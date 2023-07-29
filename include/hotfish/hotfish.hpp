@@ -90,11 +90,52 @@ class Pipeline : public Resource {
 
 class Window;
 
+typedef int binding_t;
+
+enum DType {
+    float32 = 0x02,
+    float64 = 0x03,
+    int32 = 0x12,
+    int64 = 0x13,
+};
+
+inline size_t dtype_size(DType dtype) {
+    return 1 << (dtype & 3);
+}
+
+struct VertexAttribute {
+    int location;
+    int offset;
+    int size;
+    DType dtype;
+};
+
 class PipelineBuilder {
    public:
     virtual ~PipelineBuilder() = default;
     virtual void vertexShader(const Shader& shader) = 0;
+    virtual binding_t addVertexBinding(int stride, int numAttributes,
+                                       const VertexAttribute* attributes) = 0;
+    inline binding_t addVertexBinding(int stride, std::initializer_list<VertexAttribute> attributes) {
+        return addVertexBinding(stride, std::size(attributes), std::data(attributes));
+    }
+    inline binding_t addVertexBinding(DType dtype, std::initializer_list<int> sizes) {
+        VertexAttribute attrs[std::size(sizes)];
+        int loc = 0;
+        int ofs = 0;
+        for (int size : sizes) {
+            attrs[loc].location = loc;
+            attrs[loc].offset = ofs;
+            attrs[loc].size = size;
+            attrs[loc].dtype = dtype;
+            ofs += size * dtype_size(dtype);
+            ++ loc;
+        }
+        return addVertexBinding(ofs, std::size(sizes), attrs);
+    }
+
     virtual void fragmentShader(const Shader& shader) = 0;
+
     virtual Pipeline& attach(Subpass& subpass) = 0;
     virtual Pipeline& attach(RenderPass& renderPass) = 0;
     virtual Pipeline& attach(Window& window) = 0;
@@ -141,6 +182,8 @@ class DrawContext {
    public:
     virtual void renderPass(RenderPass& renderPass) = 0;
     virtual void pipeline(Pipeline& pipeline) = 0;
+    virtual void buffer(Buffer& buffer, size_t offset) = 0;
+    inline void buffer(Buffer& buffer) { this->buffer(buffer, 0); }
     virtual void draw() = 0;
     virtual void present() = 0;
 };

@@ -5,13 +5,8 @@
 const char* vertexShader = R"SHADER(
 #version 450
 
+layout(location = 0) in vec3 position;
 layout(location = 0) out vec3 fragColor;
-
-vec2 positions[3] = vec2[](
-    vec2(0.0, -0.5),
-    vec2(0.5, 0.5),
-    vec2(-0.5, 0.5)
-);
 
 vec3 colors[3] = vec3[](
     vec3(1.0, 0.0, 0.0),
@@ -20,7 +15,7 @@ vec3 colors[3] = vec3[](
 );
 
 void main() {
-    gl_Position = vec4(positions[gl_VertexIndex], 0.0, 1.0);
+    gl_Position = vec4(position, 1.0);
     fragColor = colors[gl_VertexIndex];
 }
 )SHADER";
@@ -58,14 +53,17 @@ int main() {
     auto pb = app->addPipeline();
     pb->vertexShader(vertexShader);
     pb->fragmentShader(fragmentShader);
+    pb->addVertexBinding(hotfish::DType::float32, { 3 });
     hotfish::Pipeline& pipeline = pb->attach(*app);
-    hotfish::Buffer& buf = app->allocateBuffer(1024*1024, false);
-    std::string test = "Hello world, what are we?";
-    buf.setData(std::begin(test), std::end(test));
+    hotfish::Buffer& buf = app->allocateBuffer(1024 * 1024, false);
+    float vertexData[] = {0.0f, -0.5f, 0.0f, 0.5f, 0.5f,
+                          0.0f, -0.8f, 0.5f, 0.0f};
+    buf.setData(std::begin(vertexData), std::end(vertexData));
     while (!app->shouldClose()) {
         app->pollEvents();
         hotfish::DrawScope d(*app);
         d->pipeline(pipeline);
+        d->buffer(buf);
         d->draw();
         printFramecount();
     }

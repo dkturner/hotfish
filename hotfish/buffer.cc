@@ -93,7 +93,7 @@ public:
                 VMA_ALLOCATION_CREATE_MAPPED_BIT;
         VmaAllocationInfo resultInfo;
         if (vmaCreateBuffer(allocMgr->allocator, &bufferInfo,
-                            &allocInfo, &buffer, &allocation, &resultInfo) < 0)
+                            &allocInfo, &vkBuffer, &allocation, &resultInfo) < 0)
             throw std::runtime_error("failed to allocate device memory");
         this->pData = resultInfo.pMappedData;
     }
@@ -104,20 +104,19 @@ public:
 
 protected:
     void dispose(bool disposing) override {
-        vmaDestroyBuffer(allocMgr->allocator, buffer, allocation);
+        vmaDestroyBuffer(allocMgr->allocator, vkBuffer, allocation);
     }
 
     void setData(const uint8_t* bytes, size_t byteCount) override {
         if (pData != nullptr)
             std::memcpy(pData, bytes, byteCount);
         else
-            allocMgr->stageData(buffer, bytes, byteCount);
+            allocMgr->stageData(vkBuffer, bytes, byteCount);
     }
 
 private:
     IVulkanWindow* window;
     AllocationManager* allocMgr;
-    VkBuffer buffer;
     VmaAllocation allocation;
     void* pData;
 };
