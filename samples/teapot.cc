@@ -1,6 +1,7 @@
 #include <ctime>
 #include <hotfish/hotfish.hpp>
 #include <iostream>
+#include <sstream>
 
 const char* vertexShader = R"SHADER(
 #version 450
@@ -24,7 +25,6 @@ const char* fragmentShader = R"SHADER(
 #version 450
 
 layout(location = 0) in vec3 fragColor;
-
 layout(location = 0) out vec4 outColor;
 
 void main() {
@@ -47,23 +47,50 @@ void printFramecount() {
     }
 }
 
+struct SceneNodeDescriber {
+    std::string visit(hotfish::SceneNode& node) { return "(A SceneNode we don't care about)"; }
+
+    std::string visit(hotfish::Mesh& mesh) {
+        std::ostringstream ss;
+        int numVertices = mesh.getVertexResource().size / (3 * 4) /
+                          std::size(mesh.vertexAttributes);
+        ss << "A mesh with " << numVertices << " vertices";
+        return ss.str();
+    }
+};
+
+std::string describe(hotfish::SceneNode* node) {
+    SceneNodeDescriber visitor;
+    return node->accept<std::string>(visitor);
+}
+
 int main() {
-    hotfish::Scene::loadObj("teapot.obj");
+    auto scene = hotfish::Scene::loadObj("teapot.obj");
+    std::cout << "Loaded teapot.obj, which contains:" << std::endl;
+    for (auto x : scene->nodes) {
+        std::cout << " - " << x.first << ": " << describe(x.second) << std::endl;
+    }
+
     auto app = hotfish::Window::create();
+    // instead of the below, create a SceneRenderer
+    // should have nodes to create the pipeline
     auto pb = app->addPipeline();
     pb->vertexShader(vertexShader);
     pb->fragmentShader(fragmentShader);
     pb->addVertexBinding(hotfish::DType::float32, { 3 });
     hotfish::Pipeline& pipeline = pb->attach(*app);
-    hotfish::Buffer& buf = app->allocateBuffer(1024 * 1024, false);
+    hotfish::Buffer& buf = app->allocateBuffer(4096, false);
     float vertexData[] = {0.0f, -0.5f, 0.0f, 0.5f, 0.5f,
                           0.0f, -0.8f, 0.5f, 0.0f};
     buf.setData(std::begin(vertexData), std::end(vertexData));
+    int indexData[] = {0, 1, 2};
+    buf.setData(9*4, std::begin(indexData), std::end(indexData));
     while (!app->shouldClose()) {
         app->pollEvents();
         hotfish::DrawScope d(*app);
         d->pipeline(pipeline);
-        d->buffer(buf);
+        d->vertexBuffer(buf);
+        d->indexBuffer(buf, 4*9);
         d->draw();
         printFramecount();
     }

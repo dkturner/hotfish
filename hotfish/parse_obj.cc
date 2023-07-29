@@ -17,14 +17,51 @@ class WavefrontObjReader {
     int vertexCount() const { return vertices.size(); }
     int faceCount() const { return faces.size(); }
 
+    std::unique_ptr<hotfish::Scene> toScene() const {
+        std::unique_ptr<hotfish::Scene> scene(new hotfish::Scene());
+        std::map<std::string, MeshBuilder> meshes;
+        extractMeshBuilders(meshes);
+        for (auto kv : meshes) {
+            auto mesh = scene->add<hotfish::Mesh>();
+            scene->nodes[kv.first] = mesh;
+            mesh->vertexResource = scene->addResource(
+                kv.second.meshData.begin(), kv.second.meshData.end());
+            mesh->indexResource = scene->addResource(
+                kv.second.triangles.begin(), kv.second.triangles.end());
+            mesh->stride = kv.second.stride;
+            int nAttrs = mesh->stride / (3 * 4);
+            for (int i = 0; i < nAttrs; ++i) {
+                mesh->vertexAttributes.push_back(hotfish::VertexAttribute{
+                    location : i,
+                    offset : i * (3 * 4),
+                    size : 3 * 4,
+                    dtype : hotfish::DType::float32
+                });
+            }
+        }
+        return scene;
+    }
+
    private:
     struct FaceDef {
+        std::string group;
         std::vector<int> vertices;
         std::optional<std::vector<int>> texCoords;
-        std::optional<std::vector<int>> normalCoords;
+        std::optional<std::vector<int>> normals;
     };
-    std::vector<glm::vec4> vertices;
+
+    struct MeshBuilder {
+        std::vector<glm::vec3> meshData;
+        std::vector<uint32_t> triangles;
+        std::map<std::tuple<int, int, int>, int> bufLoc;
+        int locsUsed;
+        int stride;
+    };
+    std::vector<glm::vec3> vertices;
+    std::vector<glm::vec3> texCoords;
+    std::vector<glm::vec3> normals;
     std::vector<FaceDef> faces;
+    std::string currentGroup = "object";
 
     void parse(std::istream &stream) {
         std::string line;
@@ -32,27 +69,30 @@ class WavefrontObjReader {
             if (line.length() == 0) continue;
             std::istringstream iss(line);
             std::string cmd;
-            iss >> cmd;
+            iss >> cmd >> std::ws;
             if (cmd.length() == 0 || cmd[0] == '#') continue;
             if (cmd == "v")
-                readVertex(iss);
+                readVertex(vertices, iss);
+            else if (cmd == "vt")
+                readVertex(texCoords, iss);
+            else if (cmd == "vn")
+                readVertex(normals, iss);
             else if (cmd == "f")
                 readFace(iss);
+            else if (cmd == "g")
+                std::getline(iss, currentGroup);
         }
     }
 
-    void readVertex(std::istream &stream) {
-        glm::vec4 vertex;
+    void readVertex(std::vector<glm::vec3>& list, std::istream &stream) {
+        glm::vec3 vertex;
         stream >> vertex.x >> vertex.y >> vertex.z;
-        if (stream.eof())
-            vertex.w = 1;
-        else
-            stream >> vertex.w;
-        vertices.push_back(vertex);
+        list.push_back(vertex);
     }
 
     void readFace(std::istream &stream) {
         FaceDef face;
+        face.group = currentGroup;
         int index = -1;
         while (!stream.eof()) {
             ++index;
@@ -67,7 +107,7 @@ class WavefrontObjReader {
             if (stream.eof()) break;
             if (stream.peek() != '/') {
                 stream >> v;
-                if (v < 0) v += vertices.size();
+                if (v < 0) v += texCoords.size();
                 if (!face.texCoords.has_value()) {
                     face.texCoords = std::vector<int>();
                     face.texCoords->resize(index + 1);
@@ -79,21 +119,74 @@ class WavefrontObjReader {
             stream >> ch;
             if (stream.eof()) break;
             stream >> v;
-            if (v < 0) v += vertices.size();
-            if (!face.normalCoords.has_value()) {
-                face.normalCoords = std::vector<int>();
-                face.normalCoords->resize(index + 1);
+            if (v < 0) v += normals.size();
+            if (!face.normals.has_value()) {
+                face.normals = std::vector<int>();
+                face.normals->resize(index + 1);
             }
-            face.normalCoords.value()[index] = v;
+            face.normals.value()[index] = v;
         }
         faces.push_back(face);
+    }
+
+    void extractMeshBuilders(std::map<std::string, MeshBuilder>& meshes) const {
+        int created = 0;
+        int reused = 0;
+        for (auto fd : faces) {
+            int n = std::size(fd.vertices);
+            if (n != 3)
+                throw std::runtime_error(
+                    "don't yet support non-triangular faces for OBJ files");
+            auto mesh = &meshes.try_emplace(fd.group).first->second;
+            for (int i = 0; i < n; ++i) {
+                auto key = std::tuple(
+                    fd.vertices[i],
+                    fd.texCoords.has_value() ? fd.texCoords.value()[i] : 0,
+                    fd.normals.has_value() ? fd.normals.value()[i] : 0);
+                auto locPtr = mesh->bufLoc.find(key);
+                int loc;
+                if (locPtr == mesh->bufLoc.end()) {
+                    loc = mesh->locsUsed;
+                    ++mesh->locsUsed;
+                    mesh->bufLoc[key] = loc;
+                    int stride = 3 * 4;
+                    mesh->meshData.push_back(vertices[fd.vertices[i]]);
+                    if (fd.texCoords.has_value()) {
+                        stride += 3 * 4;
+                        mesh->meshData.push_back(
+                            texCoords[fd.texCoords.value()[i]]);
+                    }
+                    if (fd.normals.has_value()) {
+                        stride += 3 * 4;
+                        mesh->meshData.push_back(
+                            normals[fd.normals.value()[i]]);
+                    }
+                    if (stride != mesh->stride && mesh->stride > 0) {
+                        int nOld = mesh->stride / (3 * 4);
+                        int nInsert = (stride - mesh->stride) / (3 * 4);
+                        for (int j = loc - 1; j >= 0; --j)
+                            for (int k = 0; k < nInsert; ++k)
+                                mesh->meshData.insert(
+                                    mesh->meshData.begin() + (j * nOld + 1),
+                                    glm::vec3(0));
+                    }
+                    mesh->stride = stride;
+                    ++created;
+                } else {
+                    ++reused;
+                    loc = locPtr->second;
+                }
+                mesh->triangles.push_back(loc);
+            }
+        }
+        // std::cout << created << " / " << reused << std::endl;
     }
 };
 
 namespace hotfish {
 std::unique_ptr<Scene> Scene::loadObj(std::istream &stream) {
     auto reader = WavefrontObjReader(stream);
-    return nullptr;
+    return reader.toScene();
 }
 
 std::unique_ptr<Scene> Scene::loadObj(std::string_view filename) {

@@ -6,6 +6,7 @@
 #include <memory>
 #include <string>
 #include <vector>
+#include <stdexcept>
 
 namespace hotfish {
 
@@ -154,17 +155,21 @@ class Buffer : public Resource {
     Buffer(size_t bufferSize) : bufferSize(bufferSize) {}
 
     template <typename It>
-    void setData(It start, It end) {
+    inline void setData(size_t offset, It start, It end) {
         auto n = std::distance(start, end);
         size_t byteCount = sizeof(typename std::iterator_traits<It>::value_type) * n;
         auto ptr = future::to_address(start);
-        setData(reinterpret_cast<const uint8_t*>(ptr), byteCount);
+        setData(offset, reinterpret_cast<const uint8_t*>(ptr), byteCount);
+    }
+    template <typename It>
+    inline void setData(It start, It end) {
+        setData(0, start, end);
     }
 
    protected:
     size_t bufferSize;
     virtual ~Buffer() = default;
-    virtual void setData(const uint8_t* bytes, size_t byteCount) = 0;
+    virtual void setData(size_t offset, const uint8_t* bytes, size_t byteCount) = 0;
 };
 
 class ResourceGroup {
@@ -182,8 +187,10 @@ class DrawContext {
    public:
     virtual void renderPass(RenderPass& renderPass) = 0;
     virtual void pipeline(Pipeline& pipeline) = 0;
-    virtual void buffer(Buffer& buffer, size_t offset) = 0;
-    inline void buffer(Buffer& buffer) { this->buffer(buffer, 0); }
+    virtual void vertexBuffer(Buffer& buffer, size_t offset) = 0;
+    inline void vertexBuffer(Buffer& buffer) { vertexBuffer(buffer, 0); }
+    virtual void indexBuffer(Buffer& buffer, size_t offset) = 0;
+    inline void indexBuffer(Buffer& buffer) { indexBuffer(buffer, 0); }
     virtual void draw() = 0;
     virtual void present() = 0;
 };
@@ -220,62 +227,228 @@ class SceneNodeVisitorBase {
 };
 }  // namespace helpers
 
+template<typename Collection>
+struct CollectionView {
+    CollectionView(Collection& collection) : collection(collection) { }
+    typedef typename Collection::iterator iterator;
+    typedef typename Collection::const_iterator const_iterator;
+
+    iterator begin() { return std::begin(collection); }
+    iterator end() { return std::end(collection); }
+    const_iterator cbegin() const { return std::cbegin(collection); }
+    const_iterator cend() const { return std::cend(collection); }
+    template<typename T>
+    CollectionView& operator =(T ignored) { return *this; }
+
+   private:
+    Collection& collection;
+};
+
+class Scene;
+typedef int resource_t;
+
 class SceneNode {
    public:
-    std::map<std::string, SceneNode*> children;
-    std::vector<SceneNode*> parents;
+    struct Indexer {
+        Indexer(SceneNode* container, const char* name)
+            : container(container), name(name) {}
+
+        inline operator SceneNode*() { return container->m_children.at(name); }
+        inline SceneNode* operator = (SceneNode* replacement) {
+            container->m_children[name] = replacement;
+            return replacement;
+        }
+
+       private:
+        std::string name;
+        SceneNode* container;
+    };
+    CollectionView<std::map<std::string, SceneNode*>> children;
+    CollectionView<std::vector<SceneNode*>> parents;
 
     virtual ~SceneNode() = default;
     template <typename Visitor, typename... Args>
     void accept(Visitor& visitor, Args... args);
+    template <typename RetVal, typename Visitor, typename... Args>
+    RetVal accept(Visitor& visitor, Args... args);
+    inline Indexer operator [](std::string_view name) { return Indexer(this, name.data()); }
+    inline SceneNode* operator [](std::string_view name) const { return m_children.at(name.data()); }
 
    protected:
+    Scene* scene;
+    std::map<std::string, SceneNode*> m_children;
+    std::vector<SceneNode*> m_parents;
+
+    SceneNode(Scene* scene)
+        : scene(scene), children(m_children), parents(m_parents) {}
     virtual void acceptImpl(helpers::SceneNodeVisitorBase& visitor) = 0;
+};
+
+class Scene {
+   public:
+    struct Indexer {
+        Indexer(Scene* container, const char* name)
+            : container(container), name(name) {}
+
+        inline operator SceneNode*() { return container->rootNodes.at(name); }
+        inline SceneNode* operator=(SceneNode* replacement) {
+            container->rootNodes[name] = replacement;
+            return replacement;
+        }
+
+       private:
+        std::string name;
+        Scene* container;
+    };
+
+    struct RootNodesView : public CollectionView<std::map<std::string, SceneNode*>> {
+        RootNodesView(Scene* scene) : scene(scene), CollectionView(scene->rootNodes) {}
+        inline Indexer operator[](std::string_view name) {
+            return Indexer(scene, name.data());
+        }
+        inline SceneNode* operator[](std::string_view name) const {
+            return scene->rootNodes.at(name.data());
+        }
+       private:
+        Scene* scene;
+    };
+
+    struct Resource {
+        Resource(uint8_t* data, size_t size) : data(data), size(size) {}
+        const uint8_t* data;
+        const size_t size;
+    };
+
+    struct Resources {
+        template<typename T> class _Iterator {
+            Scene& scene;
+            resource_t index;
+           public:
+            using iterator_category = std::forward_iterator_tag;
+            using value_type = T;
+            using difference_type = std::ptrdiff_t;
+            using pointer = T*;
+            using reference = T&;
+            explicit _Iterator(Scene& scene, resource_t index) : scene(scene), index(index) {}
+            inline _Iterator& operator ++() { ++index; return *this; }
+            inline _Iterator& operator++(int) { auto retval = *this; ++(*this); return retval; }
+            inline bool operator ==(_Iterator other) const { return &scene = &other.scene && index == other.index; }
+            inline bool operator !=(_Iterator other) const { return !(*this == other); }
+            inline value_type operator *() const { 
+                return Resource(
+                    scene.m_resources[index].data(),
+                    std::size(scene.m_resources[index])
+                );
+            }
+        };
+        using iterator = _Iterator<Resource>;
+        using const_iterator = _Iterator<const Resource>;
+        Resources(Scene& scene) : scene(scene) {}
+        Resource operator[](resource_t index) const {
+            return Resource(scene.m_resources[index].data(),
+                            std::size(scene.m_resources[index]));
+        }
+
+       private:
+        Scene& scene;
+    };
+
+    const Resources resources;
+    RootNodesView nodes;
+
+    Scene() : nodes(this), resources(*this) { }
+    inline ~Scene() {
+        for (auto node : allNodes)
+            delete node;
+    }
+
+    template <typename It>
+    inline resource_t addResource(It start, It end) {
+        resource_t resourceIdx = std::size(m_resources);
+        auto n = std::distance(start, end);
+        size_t byteCount =
+            sizeof(typename std::iterator_traits<It>::value_type) * n;
+        auto ptr = future::to_address(start);
+        auto base = reinterpret_cast<const uint8_t*>(ptr);
+        m_resources.push_back(std::vector<uint8_t>(base, base + byteCount));
+        return resourceIdx;
+    }
+
+    inline void releaseResources() { m_resources.clear(); }
+
+    template <typename Node, typename... Args>
+    inline Node* add(Args... args) {
+        SceneNode* node = new Node(this, args...);
+        allNodes.push_back(node);
+        return static_cast<Node*>(node);
+    }
+
+    static std::unique_ptr<Scene> loadObj(std::istream& stream);
+    static std::unique_ptr<Scene> loadObj(std::string_view filename);
+
+   private:
+    friend class SceneNode;
+    std::vector<std::vector<uint8_t>> m_resources;
+    std::map<std::string, SceneNode*> rootNodes;
+    std::vector<SceneNode*> allNodes;
 };
 
 class Mesh : public SceneNode {
    public:
+    resource_t vertexResource;
+    resource_t indexResource;
+    size_t stride;
+    std::vector<VertexAttribute> vertexAttributes;
+    Scene::Resource getVertexResource() const { return scene->resources[vertexResource]; }
+
+   protected:
+    friend class Scene;
+    Mesh(Scene* scene) : SceneNode(scene) {}
     void acceptImpl(helpers::SceneNodeVisitorBase& visitor) {
         visitor.visitMesh();
     }
 };
 
 class Light : public SceneNode {
+   protected:
+    friend class Scene;
+    Light(Scene* scene) : SceneNode(scene) {}
     void acceptImpl(helpers::SceneNodeVisitorBase& visitor) {
         visitor.visitLight();
     }
 };
 
 namespace helpers {
-template <typename Visitor, typename... Args>
+template <typename RetVal, typename Visitor, typename... Args>
 class SceneNodeVisitor : public SceneNodeVisitorBase {
    public:
     void visitMesh() override {
         invoke = [](Visitor& visitor, SceneNode& node, Args... args) {
-            visitor.visit(static_cast<Mesh&>(node), args...);
+            return visitor.visit(static_cast<Mesh&>(node), args...);
         };
     }
     void visitLight() override {
         invoke = [](Visitor& visitor, SceneNode& node, Args... args) {
-            visitor.visit(static_cast<Light&>(node), args...);
+            return visitor.visit(static_cast<Light&>(node), args...);
         };
     }
-    std::function<void(Visitor&, SceneNode&, Args...)> invoke;
+    std::function<RetVal(Visitor&, SceneNode&, Args...)> invoke;
 };
 }  // namespace helpers
 
 template <typename Visitor, typename... Args>
 inline void SceneNode::accept(Visitor& visitor, Args... args) {
-    helpers::SceneNodeVisitor<Visitor, Args...> wrapper;
+    helpers::SceneNodeVisitor<void, Visitor, Args...> wrapper;
     acceptImpl(wrapper);
     wrapper.invoke(visitor, *this, args...);
 }
+template <typename RetVal, typename Visitor, typename... Args>
+inline RetVal SceneNode::accept(Visitor& visitor, Args... args) {
+    helpers::SceneNodeVisitor<RetVal, Visitor, Args...> wrapper;
+    acceptImpl(wrapper);
+    return wrapper.invoke(visitor, *this, args...);
+}
 
-class Scene {
-   public:
-    static std::unique_ptr<Scene> loadObj(std::istream& stream);
-    static std::unique_ptr<Scene> loadObj(std::string_view filename);
-};
 }  // namespace hotfish
 
 #endif

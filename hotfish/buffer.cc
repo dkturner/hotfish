@@ -25,7 +25,7 @@ AllocationManager::~AllocationManager() {
     vmaDestroyAllocator(this->allocator);
 }
 
-void AllocationManager::stageData(VkBuffer target, const void* source, size_t size) {
+void AllocationManager::stageData(VkBuffer target, size_t offset, const void* source, size_t size) {
     if (this->transferBufferSize < size) {
         if (this->transferBuffer != nullptr) 
             vmaDestroyBuffer(allocator, transferBuffer, transferAllocation);
@@ -60,8 +60,8 @@ void AllocationManager::stageData(VkBuffer target, const void* source, size_t si
     beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     vkBeginCommandBuffer(commandBuffer, &beginInfo);
     VkBufferCopy copyRegion{};
-    copyRegion.srcOffset = 0;  // Optional
-    copyRegion.dstOffset = 0;  // Optional
+    copyRegion.srcOffset = 0;
+    copyRegion.dstOffset = offset;
     copyRegion.size = size;
     vkCmdCopyBuffer(commandBuffer, transferBuffer, target, 1, &copyRegion);
     vkEndCommandBuffer(commandBuffer);
@@ -83,6 +83,7 @@ public:
         bufferInfo.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
         bufferInfo.size = size;
         bufferInfo.usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT |
+                           VK_BUFFER_USAGE_INDEX_BUFFER_BIT |
                            VK_BUFFER_USAGE_TRANSFER_DST_BIT;
         bufferInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
         VmaAllocationCreateInfo allocInfo {};
@@ -95,7 +96,7 @@ public:
         if (vmaCreateBuffer(allocMgr->allocator, &bufferInfo,
                             &allocInfo, &vkBuffer, &allocation, &resultInfo) < 0)
             throw std::runtime_error("failed to allocate device memory");
-        this->pData = resultInfo.pMappedData;
+        this->pData = reinterpret_cast<uint8_t*>(resultInfo.pMappedData);
     }
 
     virtual ~VulkanBuffer() {
@@ -107,18 +108,18 @@ protected:
         vmaDestroyBuffer(allocMgr->allocator, vkBuffer, allocation);
     }
 
-    void setData(const uint8_t* bytes, size_t byteCount) override {
+    void setData(size_t offset, const uint8_t* bytes, size_t byteCount) override {
         if (pData != nullptr)
-            std::memcpy(pData, bytes, byteCount);
+            std::memcpy(pData + offset, bytes, byteCount);
         else
-            allocMgr->stageData(vkBuffer, bytes, byteCount);
+            allocMgr->stageData(vkBuffer, offset, bytes, byteCount);
     }
 
 private:
     IVulkanWindow* window;
     AllocationManager* allocMgr;
     VmaAllocation allocation;
-    void* pData;
+    uint8_t* pData;
 };
 
 

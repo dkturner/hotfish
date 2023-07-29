@@ -131,7 +131,7 @@ public:
                       VkPhysicalDevice physicalDevice, VkQueue graphicsQueue,
                       VkCommandPool commandPool);
     ~AllocationManager();
-    void stageData(VkBuffer target, const void* source, size_t size);
+    void stageData(VkBuffer target, size_t offset, const void* source, size_t size);
 private:
     VkDevice device;
     VkQueue graphicsQueue;
