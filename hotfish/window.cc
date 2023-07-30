@@ -1,5 +1,6 @@
 #define HOTFISH_SAUCE
 #include "common.hpp"
+#include <cstring>
 
 
 template<typename Base, typename Derived>
@@ -15,7 +16,13 @@ public:
     std::unique_ptr<hotfish::PipelineBuilder> addPipeline() override {
         ensureValidState();
         return std::unique_ptr<hotfish::PipelineBuilder>(
-            _newBuilder(window(), this));
+            _newPipelineBuilder(window(), this));
+    }
+
+    std::unique_ptr<hotfish::DescriptorSetBuilder> addDescriptorSet() override {
+        ensureValidState();
+        return std::unique_ptr<hotfish::DescriptorSetBuilder>(
+            _newDescriptorSetBuilder(window(), this, this));
     }
 
     hotfish::RenderPass& addRenderPass() override {
@@ -85,9 +92,9 @@ std::unique_ptr<hotfish::ResourceGroup> BaseResourceGroup<Base, Derived>::addRes
 
 class VulkanWindow : public BaseResourceGroup<IVulkanWindow, VulkanWindow> {
 public:
-    VulkanWindow() {
-        initVulkan();
-        pickPhysicalDevice();
+    VulkanWindow(const char* title, int desiredWidth, int desiredHeight, hotfish::WindowCreateFlags flags) {
+        initVulkan(title, desiredWidth, desiredHeight, flags);
+        pickPhysicalDevice(flags);
         createAllocator();
     }
 
@@ -95,6 +102,8 @@ public:
     {
         vkDeviceWaitIdle(device);
         static_cast<IResourceOwner*>(this)->dispose();
+        for (auto dc : dcPool)
+            delete dc;
     }
 
     bool shouldClose() override {
@@ -175,6 +184,8 @@ public:
 protected:
     void dispose(bool disposing) override {
         allocator.reset();
+        for (auto dc : dcPool)
+            dc->dispose();
         currentSwapchain.reset();
         vkDestroyCommandPool(device, gfxCmdPool, nullptr);
         vkDestroySurfaceKHR(vulkan, surface, nullptr);
@@ -204,17 +215,27 @@ private:
     std::vector<IDrawContext*> dcPool;
     int dcIndex;
 
-    void initVulkan() {
+    void initVulkan(const char* title, int desiredWidth, int desiredHeight,
+                    hotfish::WindowCreateFlags flags) {
         glfwInit();
         glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
-        this->window = glfwCreateWindow(800, 600, "Vulkan", nullptr, nullptr);
+        int width = desiredWidth;
+        int height = desiredHeight;
+        if ((flags & hotfish::WindowCreateFlags::HOTFISH_WINDOW_SIZE_UNSCALED_DPI) == 0) {
+            auto monitor = glfwGetPrimaryMonitor();
+            float xscale, yscale;
+            glfwGetMonitorContentScale(monitor, &xscale, &yscale);
+            width = (int)(width * xscale);
+            height = (int)(height * yscale);
+        }
+        this->window = glfwCreateWindow(width, height, title, nullptr, nullptr);
 
 
         VkApplicationInfo appInfo{};
         appInfo.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
-        appInfo.pApplicationName = "Hello triangle";
+        appInfo.pApplicationName = title;
         appInfo.applicationVersion = VK_MAKE_VERSION(1, 0, 0);
-        appInfo.pEngineName = "No engine";
+        appInfo.pEngineName = "hotfish";
         appInfo.engineVersion = VK_MAKE_VERSION(1, 0, 0);
         appInfo.apiVersion = VK_API_VERSION_1_3;
 
@@ -231,6 +252,23 @@ private:
         createInfo.ppEnabledExtensionNames = glfwExtensions;
 
         createInfo.enabledLayerCount = 0;
+        if ((flags & hotfish::WindowCreateFlags::HOTFISH_WINDOW_ENABLE_VALIDATION) != 0) {
+            uint32_t layerCount;
+            const char* validationLayer = "VK_LAYER_KHRONOS_validation";
+            vkEnumerateInstanceLayerProperties(&layerCount, nullptr);
+            std::vector<VkLayerProperties> availableLayers(layerCount);
+            vkEnumerateInstanceLayerProperties(&layerCount, availableLayers.data());
+            bool validationSupported = false;
+            for (const auto& layerProperties : availableLayers) {
+                if (strncmp(layerProperties.layerName,
+                            validationLayer, 27) == 0)
+                    validationSupported = true;
+            }
+            if (validationSupported) {
+                createInfo.enabledLayerCount = 1;
+                createInfo.ppEnabledLayerNames = &validationLayer;
+            }
+        }
 
         if (vkCreateInstance(&createInfo, nullptr, &vulkan) != VK_SUCCESS)
             throw std::runtime_error("failed to create instance!");
@@ -238,7 +276,7 @@ private:
             throw std::runtime_error("failed to create window surface");
     }
 
-    void pickPhysicalDevice() {
+    void pickPhysicalDevice(hotfish::WindowCreateFlags flags) {
         uint32_t deviceCount = 0;
         vkEnumeratePhysicalDevices(vulkan, &deviceCount, nullptr);
         if (deviceCount == 0)
@@ -393,7 +431,9 @@ private:
 };
 
 namespace hotfish {
-    std::unique_ptr<Window> Window::create() {
-        return std::unique_ptr<Window>(new VulkanWindow());
-    }
+std::unique_ptr<Window> Window::create(WindowCreateFlags flags, std::string_view title,
+                                       int width, int height) {
+    return std::unique_ptr<Window>(
+        new VulkanWindow(title.data(), width, height, flags));
 }
+}  // namespace hotfish

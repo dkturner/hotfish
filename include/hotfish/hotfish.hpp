@@ -92,6 +92,7 @@ class Pipeline : public Resource {
 class Window;
 
 typedef int binding_t;
+typedef int set_t;
 
 enum DType {
     float32 = 0x02,
@@ -111,45 +112,6 @@ struct VertexAttribute {
     DType dtype;
 };
 
-class PipelineBuilder {
-   public:
-    virtual ~PipelineBuilder() = default;
-    virtual void vertexShader(const Shader& shader) = 0;
-    virtual binding_t addVertexBinding(int stride, int numAttributes,
-                                       const VertexAttribute* attributes) = 0;
-    inline binding_t addVertexBinding(int stride, std::initializer_list<VertexAttribute> attributes) {
-        return addVertexBinding(stride, std::size(attributes), std::data(attributes));
-    }
-    inline binding_t addVertexBinding(DType dtype, std::initializer_list<int> sizes) {
-        VertexAttribute attrs[std::size(sizes)];
-        int loc = 0;
-        int ofs = 0;
-        for (int size : sizes) {
-            attrs[loc].location = loc;
-            attrs[loc].offset = ofs;
-            attrs[loc].size = size;
-            attrs[loc].dtype = dtype;
-            ofs += size * dtype_size(dtype);
-            ++ loc;
-        }
-        return addVertexBinding(ofs, std::size(sizes), attrs);
-    }
-
-    virtual void fragmentShader(const Shader& shader) = 0;
-
-    virtual Pipeline& attach(Subpass& subpass) = 0;
-    virtual Pipeline& attach(RenderPass& renderPass) = 0;
-    virtual Pipeline& attach(Window& window) = 0;
-
-    void vertexShader(std::string_view shader) {
-        vertexShader(Shader::compile(shader, ShaderType::vertex));
-    }
-
-    void fragmentShader(std::string_view shader) {
-        fragmentShader(Shader::compile(shader, ShaderType::fragment));
-    }
-};
-
 class Buffer : public Resource {
    public:
     Buffer(size_t bufferSize) : bufferSize(bufferSize) {}
@@ -165,21 +127,103 @@ class Buffer : public Resource {
     inline void setData(It start, It end) {
         setData(0, start, end);
     }
+    virtual void setData(size_t offset, const uint8_t* bytes,
+                         size_t byteCount) = 0;
 
    protected:
     size_t bufferSize;
     virtual ~Buffer() = default;
-    virtual void setData(size_t offset, const uint8_t* bytes, size_t byteCount) = 0;
+};
+
+class DrawContext;
+
+class DescriptorSet : public Resource {
+   public:
+    template <typename TUniform>
+    void setUniform(DrawContext* dc, binding_t binding, const TUniform& uniform) {
+        setUniform(dc, binding, reinterpret_cast<const uint8_t*>(&uniform),
+                   sizeof(TUniform));
+    }
+    virtual void setUniform(DrawContext* dc, binding_t binding,
+                            const uint8_t* data, size_t byteCount) = 0;
+
+   protected:
+    virtual ~DescriptorSet() = default;
+};
+
+class DescriptorSetBuilder {
+   public:
+    template <typename TUniform>
+    inline binding_t addUniform() {
+        return addUniform(sizeof(TUniform));
+    }
+    virtual binding_t addUniform(size_t size) = 0;
+    template <typename TElement>
+    inline binding_t addData(Buffer& buffer, size_t offset, int elementCount) {
+        return addData(buffer, offset, sizeof(TElement) * elementCount);
+    }
+    virtual binding_t addData(Buffer& buffer, size_t offset,
+                                  size_t byteCount) = 0;
+    virtual DescriptorSet& create() = 0;
+};
+
+class PipelineBuilder {
+   public:
+    virtual ~PipelineBuilder() = default;
+    virtual void vertexShader(const Shader& shader) = 0;
+    virtual binding_t addVertexBinding(int stride, int numAttributes,
+                                       const VertexAttribute* attributes) = 0;
+    inline binding_t addVertexBinding(
+        int stride, std::initializer_list<VertexAttribute> attributes) {
+        return addVertexBinding(stride, std::size(attributes),
+                                std::data(attributes));
+    }
+    inline binding_t addVertexBinding(DType dtype,
+                                      std::initializer_list<int> sizes) {
+        VertexAttribute attrs[std::size(sizes)];
+        int loc = 0;
+        int ofs = 0;
+        for (int size : sizes) {
+            attrs[loc].location = loc;
+            attrs[loc].offset = ofs;
+            attrs[loc].size = size;
+            attrs[loc].dtype = dtype;
+            ofs += size * dtype_size(dtype);
+            ++loc;
+        }
+        return addVertexBinding(ofs, std::size(sizes), attrs);
+    }
+    virtual void fragmentShader(const Shader& shader) = 0;
+    virtual set_t addDescriptorSet(const DescriptorSet& descriptorSet) = 0;
+
+    virtual Pipeline& attach(Subpass& subpass) = 0;
+    virtual Pipeline& attach(RenderPass& renderPass) = 0;
+    virtual Pipeline& attach(Window& window) = 0;
+
+    void vertexShader(std::string_view shader) {
+        vertexShader(Shader::compile(shader, ShaderType::vertex));
+    }
+
+    void fragmentShader(std::string_view shader) {
+        fragmentShader(Shader::compile(shader, ShaderType::fragment));
+    }
 };
 
 class ResourceGroup {
    public:
+    template <typename TUniform>
+    class UniformBinding {
+        friend class ResourceGroup;
+        ResourceGroup* group;
+        binding_t binding;
+        UniformBinding(ResourceGroup* group, binding_t binding) : group(group), binding(binding) { }
+    };
     virtual ~ResourceGroup() = default;
     virtual std::unique_ptr<ResourceGroup> addResourceGroup() = 0;
     virtual std::unique_ptr<PipelineBuilder> addPipeline() = 0;
+    virtual std::unique_ptr<DescriptorSetBuilder> addDescriptorSet() = 0;
     virtual RenderPass& addRenderPass() = 0;
-    virtual Buffer& allocateBuffer(size_t size, bool shared) = 0;
-
+    virtual Buffer& allocateBuffer(size_t size, bool shared = false) = 0;
     virtual const ResourceGroup* parent() const = 0;
 };
 
@@ -191,9 +235,30 @@ class DrawContext {
     inline void vertexBuffer(Buffer& buffer) { vertexBuffer(buffer, 0); }
     virtual void indexBuffer(Buffer& buffer, size_t offset) = 0;
     inline void indexBuffer(Buffer& buffer) { indexBuffer(buffer, 0); }
-    virtual void draw() = 0;
+    virtual void drawVertices(int vertexCount) = 0;
+    virtual void drawIndices(int indexCount) = 0;
     virtual void present() = 0;
+    template <typename TUniform>
+    void setUniform(DescriptorSet& ds, binding_t binding,
+                    const TUniform& uniform) {
+        ds.setUniform(this, binding, reinterpret_cast<const uint8_t*>(&uniform),
+                      sizeof(TUniform));
+    }
 };
+
+enum WindowCreateFlags {
+    HOTFISH_WINDOW_DEFAULT = 0x00,
+    HOTFISH_WINDOW_FULLSCREEN = 0x01,
+    HOTFISH_WINDOW_SIZE_UNSCALED_DPI = 0x02,
+    HOTFISH_WINDOW_ENABLE_VALIDATION = 0x100,
+};
+
+inline WindowCreateFlags operator | (WindowCreateFlags a, WindowCreateFlags b) {
+    return static_cast<WindowCreateFlags>(static_cast<int>(a) | static_cast<int>(b));
+}
+inline WindowCreateFlags operator & (WindowCreateFlags a, WindowCreateFlags b) {
+    return static_cast<WindowCreateFlags>(static_cast<int>(a) & static_cast<int>(b));
+}
 
 class Window : public ResourceGroup {
    public:
@@ -207,7 +272,9 @@ class Window : public ResourceGroup {
         while (!shouldClose()) pollEvents();
     }
 
-    static std::unique_ptr<Window> create();
+    static std::unique_ptr<Window> create(
+        WindowCreateFlags flags = WindowCreateFlags::HOTFISH_WINDOW_DEFAULT,
+        std::string_view title = "Hotfish demo", int width = 800, int height = 600);
 };
 
 struct DrawScope {
@@ -294,6 +361,10 @@ class Scene {
         inline SceneNode* operator=(SceneNode* replacement) {
             container->rootNodes[name] = replacement;
             return replacement;
+        }
+        template <typename ConcreteNode>
+        ConcreteNode* as() {
+            return static_cast<ConcreteNode*>(container->rootNodes.at(name));
         }
 
        private:
@@ -399,7 +470,10 @@ class Mesh : public SceneNode {
     resource_t indexResource;
     size_t stride;
     std::vector<VertexAttribute> vertexAttributes;
-    Scene::Resource getVertexResource() const { return scene->resources[vertexResource]; }
+    inline Scene::Resource getVertexResource() const { return scene->resources[vertexResource]; }
+    inline Scene::Resource getIndexResource() const { return scene->resources[indexResource]; }
+    inline int vertexCount() const { return scene->resources[vertexResource].size / stride; }
+    inline int indexCount() const { return scene->resources[indexResource].size / 4; }
 
    protected:
     friend class Scene;
@@ -423,16 +497,16 @@ template <typename RetVal, typename Visitor, typename... Args>
 class SceneNodeVisitor : public SceneNodeVisitorBase {
    public:
     void visitMesh() override {
-        invoke = [](Visitor& visitor, SceneNode& node, Args... args) {
-            return visitor.visit(static_cast<Mesh&>(node), args...);
+        invoke = [](Visitor& visitor, SceneNode* node, Args... args) {
+            return visitor.visit(static_cast<Mesh*>(node), args...);
         };
     }
     void visitLight() override {
-        invoke = [](Visitor& visitor, SceneNode& node, Args... args) {
-            return visitor.visit(static_cast<Light&>(node), args...);
+        invoke = [](Visitor& visitor, SceneNode* node, Args... args) {
+            return visitor.visit(static_cast<Light*>(node), args...);
         };
     }
-    std::function<RetVal(Visitor&, SceneNode&, Args...)> invoke;
+    std::function<RetVal(Visitor&, SceneNode*, Args...)> invoke;
 };
 }  // namespace helpers
 
@@ -440,13 +514,13 @@ template <typename Visitor, typename... Args>
 inline void SceneNode::accept(Visitor& visitor, Args... args) {
     helpers::SceneNodeVisitor<void, Visitor, Args...> wrapper;
     acceptImpl(wrapper);
-    wrapper.invoke(visitor, *this, args...);
+    wrapper.invoke(visitor, this, args...);
 }
 template <typename RetVal, typename Visitor, typename... Args>
 inline RetVal SceneNode::accept(Visitor& visitor, Args... args) {
     helpers::SceneNodeVisitor<RetVal, Visitor, Args...> wrapper;
     acceptImpl(wrapper);
-    return wrapper.invoke(visitor, *this, args...);
+    return wrapper.invoke(visitor, this, args...);
 }
 
 }  // namespace hotfish

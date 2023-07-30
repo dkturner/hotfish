@@ -1,0 +1,145 @@
+#define HOTFISH_SAUCE
+#include "common.hpp"
+
+struct UniformBuffer {
+    hotfish::binding_t binding;
+    size_t size;
+    hotfish::Buffer* buffer;
+    std::vector<size_t> swapchainOffsets;
+};
+
+class VulkanDescriptorSet : public IDescriptorSet {
+   public:
+    VulkanDescriptorSet(IVulkanWindow* window, VkDescriptorPool pool,
+                        VkDescriptorSetLayout layout,
+                        std::vector<UniformBuffer>&& ubos)
+        : ubos(ubos) {
+        this->window = window;
+        this->vkDescriptorPool = pool;
+        this->vkDescriptorSetLayout = layout;
+    }
+
+    virtual ~VulkanDescriptorSet() {
+        static_cast<IResourceOwner*>(this)->dispose();
+    }
+
+    void setUniform(hotfish::DrawContext* dc, hotfish::binding_t binding, const uint8_t* data,
+                    size_t byteCount) override {
+        auto idc = static_cast<IDrawContext*>(dc);
+        for (int i = 0; i < std::size(ubos); ++ i) {
+            if (ubos[i].binding != binding)
+                continue;
+            size_t offset = ubos[i].swapchainOffsets[idc->imageIndex];
+            ubos[i].buffer->setData(offset, data, byteCount);
+            return;
+        }
+        throw std::logic_error("attempt to set a uniform at a binding that doesn't exist");
+    }
+
+   protected:
+    void dispose(bool disposing) override {
+        vkDestroyDescriptorSetLayout(this->window->vkDevice(),
+                                     this->vkDescriptorSetLayout, nullptr);
+        vkDestroyDescriptorPool(this->window->vkDevice(),
+                                this->vkDescriptorPool, nullptr);
+    }
+
+   private:
+    IVulkanWindow* window;
+    std::vector<UniformBuffer> ubos;
+};
+
+class VulkanDescriptorSetBuilder : public hotfish::DescriptorSetBuilder {
+   public:
+    VulkanDescriptorSetBuilder(IVulkanWindow* window, IResourceOwner* owner,
+                               hotfish::ResourceGroup* resourceGroup) {
+        this->window = window;
+        this->owner = owner;
+        this->resourceGroup = resourceGroup;
+    }
+
+    hotfish::binding_t addUniform(size_t size) override {
+        hotfish::binding_t binding = std::size(layoutBindings);
+        VkDescriptorSetLayoutBinding layoutBinding{};
+        layoutBinding.binding = binding;
+        layoutBinding.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+        layoutBinding.descriptorCount = 1;
+        layoutBinding.stageFlags = VK_SHADER_STAGE_ALL_GRAPHICS;
+        layoutBinding.pImmutableSamplers = nullptr;
+        layoutBindings.push_back(layoutBinding);
+        VkDescriptorPoolSize poolSize{};
+        poolSize.type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+        poolSize.descriptorCount = window->swapchain()->size();
+        poolSizes.push_back(poolSize);
+        uniformSizes[binding] = size;
+        return binding;
+    }
+
+    hotfish::binding_t addData(hotfish::Buffer& buffer, size_t offset,
+                               size_t byteCount) override {
+        hotfish::binding_t binding = std::size(layoutBindings);
+        VkDescriptorSetLayoutBinding layoutBinding{};
+        layoutBinding.binding = binding;
+        layoutBinding.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        layoutBinding.descriptorCount = 1;
+        layoutBinding.stageFlags = VK_SHADER_STAGE_ALL_GRAPHICS;
+        layoutBinding.pImmutableSamplers = nullptr;
+        layoutBindings.push_back(layoutBinding);
+        VkDescriptorPoolSize poolSize{};
+        poolSize.type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        poolSize.descriptorCount = 1;
+        poolSizes.push_back(poolSize);
+        return binding;
+    }
+
+    hotfish::DescriptorSet& create() override {
+        int swapchainSize = window->swapchain()->size();
+        std::vector<UniformBuffer> ubos;
+        for (auto ub : uniformSizes) {
+            UniformBuffer ubo;
+            ubo.binding = ub.first;
+            ubo.size = ub.second;
+            ubo.buffer = &resourceGroup->allocateBuffer(
+                ub.second * swapchainSize, true);
+            for (int i = 0; i < swapchainSize; ++ i)
+                ubo.swapchainOffsets.push_back(i * ub.second);
+            ubos.push_back(std::move(ubo));
+        }
+        VkDescriptorSetLayoutCreateInfo layoutInfo{};
+        layoutInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+        layoutInfo.bindingCount = std::size(layoutBindings);
+        layoutInfo.pBindings = layoutBindings.data();
+        VkDescriptorSetLayout descriptorSetLayout;
+        if (vkCreateDescriptorSetLayout(window->vkDevice(), &layoutInfo, nullptr,
+                                        &descriptorSetLayout) != VK_SUCCESS)
+            throw std::runtime_error("failed to create descriptor set layout!");
+        VkDescriptorPoolCreateInfo poolInfo{};
+        poolInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
+        poolInfo.poolSizeCount = std::size(poolSizes);
+        poolInfo.pPoolSizes = poolSizes.data();
+        poolInfo.maxSets = window->swapchain()->size();
+        VkDescriptorPool descriptorPool;
+        if (vkCreateDescriptorPool(window->vkDevice(), &poolInfo, nullptr,
+                                   &descriptorPool) != VK_SUCCESS) {
+            vkDestroyDescriptorSetLayout(window->vkDevice(), descriptorSetLayout, nullptr);
+            throw std::runtime_error("failed to create descriptor pool!");
+        }
+        auto ds = new VulkanDescriptorSet(window, descriptorPool, descriptorSetLayout, std::move(ubos));
+        owner->attach(ds);
+        return *ds;
+    }
+
+   private:
+    IVulkanWindow* window;
+    IResourceOwner* owner;
+    hotfish::ResourceGroup* resourceGroup;
+    std::vector<VkDescriptorSetLayoutBinding> layoutBindings;
+    std::vector<VkDescriptorPoolSize> poolSizes;
+    std::map<hotfish::binding_t, size_t> uniformSizes;
+};
+
+hotfish::DescriptorSetBuilder* _newDescriptorSetBuilder(
+    IVulkanWindow* window, IResourceOwner* owner,
+    hotfish::ResourceGroup* resourceGroup) {
+    return new VulkanDescriptorSetBuilder(window, owner, resourceGroup);
+}

@@ -145,10 +145,14 @@ public:
         vkCmdBindIndexBuffer(renderCmdBuf, vb->vkBuffer, offset, VK_INDEX_TYPE_UINT32);
     }
 
-    void draw() override {
+    void drawVertices(int vertexCount) override {
         guardRecordMode();
-        //vkCmdDraw(renderCmdBuf, 3, 1, 0, 0);
-        vkCmdDrawIndexed(renderCmdBuf, 3, 1, 0, 0, 0);
+        vkCmdDraw(renderCmdBuf, vertexCount, 1, 0, 0);
+    }
+
+    void drawIndices(int indexCount) override {
+        guardRecordMode();
+        vkCmdDrawIndexed(renderCmdBuf, indexCount, 1, 0, 0, 0);
     }
 
    protected:
@@ -166,9 +170,6 @@ private:
     VkSemaphore imageAvailableSemaphore;
     VkSemaphore renderFinishedSemaphore;
     VkFence inFlightFence;
-    uint32_t imageIndex;
-    IRenderPass* currentPass;
-    IVulkanPipeline* currentPipeline;
 
     inline void guardRecordMode() {
         if (!recording)

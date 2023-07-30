@@ -2,22 +2,21 @@
 #include <hotfish/hotfish.hpp>
 #include <iostream>
 #include <sstream>
+#include <glm/glm.hpp>
+
+using namespace hotfish;
 
 const char* vertexShader = R"SHADER(
 #version 450
 
 layout(location = 0) in vec3 position;
+layout(location = 1) in vec3 texCoord;
+layout(location = 2) in vec3 normal;
 layout(location = 0) out vec3 fragColor;
 
-vec3 colors[3] = vec3[](
-    vec3(1.0, 0.0, 0.0),
-    vec3(0.0, 1.0, 0.0),
-    vec3(0.0, 0.0, 1.0)
-);
-
 void main() {
-    gl_Position = vec4(position, 1.0);
-    fragColor = colors[gl_VertexIndex];
+    gl_Position = vec4(position, position.z + 20);
+    fragColor = vec3(abs(texCoord.x), abs(texCoord.y), abs(normal.z));
 }
 )SHADER";
 
@@ -32,68 +31,64 @@ void main() {
 }
 )SHADER";
 
-const char* spinner = "-\\|/-\\|/";
-int framecount = 0;
-time_t lasttime = 0;
-
-void printFramecount() {
-    ++framecount;
-    time_t nowtime = std::time(nullptr);
-    if (nowtime != lasttime) {
-        lasttime = nowtime;
-        std::cout << "\r" << (spinner[nowtime & 7]) << " " << framecount
-                  << std::flush;
-        framecount = 0;
-    }
-}
-
 struct SceneNodeDescriber {
-    std::string visit(hotfish::SceneNode& node) { return "(A SceneNode we don't care about)"; }
+    std::string visit(SceneNode* node) { return "(A SceneNode we don't care about)"; }
 
-    std::string visit(hotfish::Mesh& mesh) {
+    std::string visit(Mesh* mesh) {
         std::ostringstream ss;
-        int numVertices = mesh.getVertexResource().size / (3 * 4) /
-                          std::size(mesh.vertexAttributes);
-        ss << "A mesh with " << numVertices << " vertices";
+        ss << "A mesh with " << mesh->vertexCount() << " vertices";
         return ss.str();
     }
 };
 
-std::string describe(hotfish::SceneNode* node) {
+std::string describe(SceneNode* node) {
     SceneNodeDescriber visitor;
     return node->accept<std::string>(visitor);
 }
 
+struct Uniforms {
+    glm::mat4 model;
+    glm::mat4 view;
+    glm::mat4 proj;
+};
+
 int main() {
-    auto scene = hotfish::Scene::loadObj("teapot.obj");
+    auto scene = Scene::loadObj("teapot.obj");
     std::cout << "Loaded teapot.obj, which contains:" << std::endl;
     for (auto x : scene->nodes) {
         std::cout << " - " << x.first << ": " << describe(x.second) << std::endl;
     }
 
-    auto app = hotfish::Window::create();
-    // instead of the below, create a SceneRenderer
-    // should have nodes to create the pipeline
+    auto app = Window::create(HOTFISH_WINDOW_ENABLE_VALIDATION);
+    // The preferred approach is to create a SceneRenderer, but
+    // here we show the underlying steps the SceneRenderer would
+    // perform using the imperative API.
+    auto db = app->addDescriptorSet();
+    auto ubo = db->addUniform<Uniforms>();
+    DescriptorSet& ds = db->create();
     auto pb = app->addPipeline();
     pb->vertexShader(vertexShader);
     pb->fragmentShader(fragmentShader);
-    pb->addVertexBinding(hotfish::DType::float32, { 3 });
-    hotfish::Pipeline& pipeline = pb->attach(*app);
-    hotfish::Buffer& buf = app->allocateBuffer(4096, false);
-    float vertexData[] = {0.0f, -0.5f, 0.0f, 0.5f, 0.5f,
-                          0.0f, -0.8f, 0.5f, 0.0f};
-    buf.setData(std::begin(vertexData), std::end(vertexData));
-    int indexData[] = {0, 1, 2};
-    buf.setData(9*4, std::begin(indexData), std::end(indexData));
+    pb->addVertexBinding(DType::float32, {3, 3, 3});
+    pb->addDescriptorSet(ds);
+    Pipeline& pipeline = pb->attach(*app);
+    auto mesh = scene->nodes["Teapot01"].as<Mesh>();
+    auto vertices = mesh->getVertexResource();
+    auto indices = mesh->getIndexResource();
+    int bufSize = vertices.size + indices.size;
+    int indexDataOffset = vertices.size;
+    Buffer& buf = app->allocateBuffer(bufSize);
+    buf.setData(vertices.data, vertices.data + vertices.size);
+    buf.setData(indexDataOffset, indices.data, indices.data + indices.size);
+    Uniforms mvp;
     while (!app->shouldClose()) {
         app->pollEvents();
-        hotfish::DrawScope d(*app);
+        DrawScope d(*app);
+        d->setUniform(ds, ubo, &mvp);
         d->pipeline(pipeline);
         d->vertexBuffer(buf);
-        d->indexBuffer(buf, 4*9);
-        d->draw();
-        printFramecount();
+        d->indexBuffer(buf, indexDataOffset);
+        d->drawIndices(mesh->indexCount());
     }
-    std::cout << "\rExiting" << std::endl;
     return EXIT_SUCCESS;
 }

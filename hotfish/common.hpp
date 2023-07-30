@@ -77,6 +77,13 @@ class IVulkanPipeline : public hotfish::Pipeline, public IResourceOwner {
 };
 
 
+class IDescriptorSet : public hotfish::DescriptorSet, public IResourceOwner {
+   public:
+    VkDescriptorPool vkDescriptorPool;
+    VkDescriptorSetLayout vkDescriptorSetLayout;
+};
+
+
 class ISubpass : public hotfish::Subpass {
    public:
     int subpassIndex;
@@ -92,12 +99,13 @@ public:
     virtual VkImageView vkImageView(int imageIndex) = 0;
 };
 
-
 class IDrawContext : public hotfish::DrawContext, public IResourceOwner {
-public:
+   public:
+    uint32_t imageIndex;
+    IRenderPass* currentPass;
+    IVulkanPipeline* currentPipeline;
     virtual bool beginRecording() = 0;
 };
-
 
 class IBuffer : public hotfish::Buffer, public IResourceOwner {
 public:
@@ -158,8 +166,10 @@ public:
 };
 
 
-hotfish::PipelineBuilder* _newBuilder(IVulkanWindow* window, IResourceOwner* owner);
-ISwapchain* _newSwapchain(IVulkanWindow* window, int width, int height, ISwapchain* retiredSwapchain);
+hotfish::PipelineBuilder* _newPipelineBuilder(IVulkanWindow* window, IResourceOwner* owner);
+hotfish::DescriptorSetBuilder* _newDescriptorSetBuilder(IVulkanWindow* window, IResourceOwner* owner, hotfish::ResourceGroup* resourceGroup);
+ISwapchain* _newSwapchain(IVulkanWindow* window, int width, int height,
+                          ISwapchain* retiredSwapchain);
 IRenderPass* _newRenderPass(IVulkanWindow* window, IResourceGroup* resourceGroup);
 IDrawContext* _newDrawContext(IVulkanWindow* window, VkCommandPool gfxCmdPool);
 IBuffer* _newBuffer(IVulkanWindow* window, IResourceGroup* resourceGroup, size_t size, bool shared);

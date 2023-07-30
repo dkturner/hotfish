@@ -63,7 +63,7 @@ int main() {
         app->pollEvents();
         hotfish::DrawScope d(*app);
         d->pipeline(pipeline);
-        d->draw();
+        d->drawVertices(3);
         printFramecount();
     }
     std::cout << "\rExiting" << std::endl;

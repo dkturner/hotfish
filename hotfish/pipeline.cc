@@ -81,6 +81,14 @@ class VulkanPipelineBuilder : public hotfish::PipelineBuilder {
         createStage(shader, VK_SHADER_STAGE_FRAGMENT_BIT);
     }
 
+    hotfish::set_t addDescriptorSet(const hotfish::DescriptorSet& descriptorSet) override {
+        hotfish::set_t set = std::size(descriptorSets);
+        auto ds = static_cast<const IDescriptorSet*>(&descriptorSet);
+        descriptorSets.push_back(ds->vkDescriptorSetLayout);
+        return set;
+
+    }
+
     hotfish::Pipeline& attach(hotfish::Subpass& subpass) override {
         auto vsubpass = dynamic_cast<ISubpass*>(&subpass);
         auto pipeline = build(vsubpass->renderPass, vsubpass->subpassIndex);
@@ -176,8 +184,8 @@ class VulkanPipelineBuilder : public hotfish::PipelineBuilder {
         VkPipelineLayoutCreateInfo pipelineLayoutInfo{};
         pipelineLayoutInfo.sType =
             VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
-        pipelineLayoutInfo.setLayoutCount = 0;             // Optional
-        pipelineLayoutInfo.pSetLayouts = nullptr;          // Optional
+        pipelineLayoutInfo.setLayoutCount = std::size(descriptorSets);
+        pipelineLayoutInfo.pSetLayouts = descriptorSets.data();
         pipelineLayoutInfo.pushConstantRangeCount = 0;     // Optional
         pipelineLayoutInfo.pPushConstantRanges = nullptr;  // Optional
         if (vkCreatePipelineLayout(window->vkDevice(), &pipelineLayoutInfo,
@@ -216,6 +224,7 @@ class VulkanPipelineBuilder : public hotfish::PipelineBuilder {
     std::vector<VkShaderModule> shaders;
     std::vector<VkVertexInputBindingDescription> vertexBindings;
     std::vector<VkVertexInputAttributeDescription> vertexAttributes;
+    std::vector<VkDescriptorSetLayout> descriptorSets;
 
     VkShaderModule createStage(const hotfish::Shader& shader,
                                VkShaderStageFlagBits flags) {
@@ -256,7 +265,7 @@ class VulkanPipelineBuilder : public hotfish::PipelineBuilder {
     }
 };
 
-hotfish::PipelineBuilder* _newBuilder(IVulkanWindow* window,
+hotfish::PipelineBuilder* _newPipelineBuilder(IVulkanWindow* window,
                                       IResourceOwner* owner) {
     return new VulkanPipelineBuilder(window, owner);
 }
