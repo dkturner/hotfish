@@ -231,6 +231,7 @@ class DrawContext {
    public:
     virtual void renderPass(RenderPass* renderPass) = 0;
     virtual void pipeline(Pipeline* pipeline) = 0;
+    virtual void descriptorSet(set_t set, DescriptorSet* descriptorSet) = 0;
     virtual void vertexBuffer(Buffer* buffer, size_t offset) = 0;
     inline void vertexBuffer(Buffer* buffer) { vertexBuffer(buffer, 0); }
     virtual void indexBuffer(Buffer* buffer, size_t offset) = 0;

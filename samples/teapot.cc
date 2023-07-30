@@ -1,8 +1,11 @@
+#include <chrono>
 #include <ctime>
 #include <hotfish/hotfish.hpp>
 #include <iostream>
 #include <sstream>
+#define GLM_FORCE_RADIANS
 #include <glm/glm.hpp>
+#include <glm/gtc/matrix_transform.hpp>
 
 using namespace hotfish;
 
@@ -12,10 +15,15 @@ const char* vertexShader = R"SHADER(
 layout(location = 0) in vec3 position;
 layout(location = 1) in vec3 texCoord;
 layout(location = 2) in vec3 normal;
+layout(binding = 0) uniform UniformBufferObject {
+    mat4 model;
+    mat4 view;
+    mat4 proj;
+} ubo;
 layout(location = 0) out vec3 fragColor;
 
 void main() {
-    gl_Position = vec4(position, position.z + 20);
+    gl_Position = ubo.proj * ubo.view * ubo.model * vec4(position, position.z + 20);
     fragColor = vec3(abs(texCoord.x), abs(texCoord.y), abs(normal.z));
 }
 )SHADER";
@@ -81,11 +89,25 @@ int main() {
     buf->setData(vertices.data, vertices.data + vertices.size);
     buf->setData(indexDataOffset, indices.data, indices.data + indices.size);
     Uniforms mvp;
+    mvp.view =
+        glm::lookAt(glm::vec3(2.0f, 2.0f, 2.0f), glm::vec3(0.0f, 0.0f, 0.0f),
+                    glm::vec3(0.0f, 0.0f, 1.0f));
+    mvp.proj = glm::perspective(
+        glm::radians(45.0f),
+        800 / (float)600, 0.1f, 10.0f);
+    auto startTime = std::chrono::high_resolution_clock::now();
     while (!app->shouldClose()) {
         app->pollEvents();
         DrawScope d(app.get());
-        d->setUniform(ds, ubo, &mvp);
+        auto currentTime = std::chrono::high_resolution_clock::now();
+        float time = std::chrono::duration<float, std::chrono::seconds::period>(
+                         currentTime - startTime)
+                         .count();
+        mvp.model = glm::rotate(glm::mat4(1.0f), time * glm::radians(90.0f),
+                                glm::vec3(0.0f, 0.0f, 1.0f));
+        d->setUniform(ds, ubo, mvp);
         d->pipeline(pipeline);
+        d->descriptorSet(0, ds);
         d->vertexBuffer(buf);
         d->indexBuffer(buf, indexDataOffset);
         d->drawIndices(mesh->indexCount());

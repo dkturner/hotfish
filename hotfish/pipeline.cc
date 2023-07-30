@@ -9,7 +9,7 @@ class VulkanPipeline : public IVulkanPipeline {
                    VkPipelineLayout layout, IRenderPass* renderPass) {
         this->device = device;
         this->vkPipeline = pipeline;
-        this->layout = layout;
+        this->vkPipelineLayout = layout;
         this->renderPass = renderPass;
         this->vkRenderPass = renderPass->vkRenderPass();
     }
@@ -20,12 +20,11 @@ class VulkanPipeline : public IVulkanPipeline {
 
     void dispose(bool disposing) override {
         vkDestroyPipeline(device, vkPipeline, nullptr);
-        vkDestroyPipelineLayout(device, layout, nullptr);
+        vkDestroyPipelineLayout(device, vkPipelineLayout, nullptr);
     }
 
    private:
     VkDevice device;
-    VkPipelineLayout layout;
 };
 
 static VkFormat float32Formats[] = {

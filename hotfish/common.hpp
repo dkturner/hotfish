@@ -74,13 +74,14 @@ class IVulkanPipeline : public hotfish::Pipeline, public IResourceOwner {
     IRenderPass* renderPass;
     VkRenderPass vkRenderPass;
     VkPipeline vkPipeline;
+    VkPipelineLayout vkPipelineLayout;
 };
-
 
 class IDescriptorSet : public hotfish::DescriptorSet, public IResourceOwner {
    public:
     VkDescriptorPool vkDescriptorPool;
     VkDescriptorSetLayout vkDescriptorSetLayout;
+    virtual VkDescriptorSet descriptorSet(int imageIndex) = 0;
 };
 
 

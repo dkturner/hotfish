@@ -115,6 +115,7 @@ public:
         auto pl = static_cast<IVulkanPipeline*>(pipeline);
         if (currentPass == nullptr)
             renderPass(pl->renderPass);
+        currentPipeline = pl;
         vkCmdBindPipeline(renderCmdBuf, VK_PIPELINE_BIND_POINT_GRAPHICS,
                           pl->vkPipeline);
         VkViewport viewport{};
@@ -130,6 +131,16 @@ public:
         scissor.offset = {0, 0};
         scissor.extent = extent;
         vkCmdSetScissor(renderCmdBuf, 0, 1, &scissor);
+    }
+    
+    void descriptorSet(hotfish::set_t set, hotfish::DescriptorSet* descriptorSet) override {
+        if (currentPipeline == nullptr)
+            return;
+        auto ds = static_cast<IDescriptorSet*>(descriptorSet);
+        auto vkDs = ds->descriptorSet(imageIndex);
+        vkCmdBindDescriptorSets(renderCmdBuf, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                                currentPipeline->vkPipelineLayout, 0, 1, &vkDs,
+                                0, nullptr);
     }
 
     void vertexBuffer(hotfish::Buffer* buffer, size_t offset) override {

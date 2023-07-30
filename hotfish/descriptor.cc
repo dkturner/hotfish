@@ -4,7 +4,7 @@
 struct UniformBuffer {
     hotfish::binding_t binding;
     size_t size;
-    hotfish::Buffer* buffer;
+    IBuffer* buffer;
     std::vector<size_t> swapchainOffsets;
 };
 
@@ -17,6 +17,38 @@ class VulkanDescriptorSet : public IDescriptorSet {
         this->window = window;
         this->vkDescriptorPool = pool;
         this->vkDescriptorSetLayout = layout;
+        int swapchainSize = window->swapchain()->size();
+        std::vector<VkDescriptorSetLayout> layouts(swapchainSize, layout);
+        VkDescriptorSetAllocateInfo allocInfo{};
+        allocInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+        allocInfo.descriptorPool = pool;
+        allocInfo.descriptorSetCount = swapchainSize;
+        allocInfo.pSetLayouts = layouts.data();
+        descriptorSets.resize(swapchainSize);
+        if (vkAllocateDescriptorSets(window->vkDevice(), &allocInfo,
+                                     descriptorSets.data()) != VK_SUCCESS)
+            throw std::runtime_error("failed to allocate descriptor sets");
+        for (int i = 0; i < swapchainSize; ++ i) {
+            std::vector<VkDescriptorBufferInfo> bufferInfos;
+            for (int j = 0; j < ubos.size(); ++j) {
+                VkDescriptorBufferInfo bufferInfo;
+                bufferInfo.buffer = ubos[j].buffer->vkBuffer;
+                bufferInfo.offset = ubos[j].swapchainOffsets[i];
+                bufferInfo.range = ubos[j].size;
+                bufferInfos.push_back(std::move(bufferInfo));
+            }
+            VkWriteDescriptorSet descriptorWrite{};
+            descriptorWrite.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            descriptorWrite.dstSet = descriptorSets[i];
+            descriptorWrite.dstBinding = 0;
+            descriptorWrite.dstArrayElement = 0;
+            descriptorWrite.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+            descriptorWrite.descriptorCount = bufferInfos.size();
+            descriptorWrite.pBufferInfo = bufferInfos.data();
+            descriptorWrite.pImageInfo = nullptr;        // Optional
+            descriptorWrite.pTexelBufferView = nullptr;  // Optional
+            vkUpdateDescriptorSets(window->vkDevice(), 1, &descriptorWrite, 0, nullptr);
+        }
     }
 
     virtual ~VulkanDescriptorSet() {
@@ -36,6 +68,10 @@ class VulkanDescriptorSet : public IDescriptorSet {
         throw std::logic_error("attempt to set a uniform at a binding that doesn't exist");
     }
 
+    VkDescriptorSet descriptorSet(int imageIndex) override {
+        return descriptorSets[imageIndex];
+    }
+
    protected:
     void dispose(bool disposing) override {
         vkDestroyDescriptorSetLayout(this->window->vkDevice(),
@@ -47,6 +83,7 @@ class VulkanDescriptorSet : public IDescriptorSet {
    private:
     IVulkanWindow* window;
     std::vector<UniformBuffer> ubos;
+    std::vector<VkDescriptorSet> descriptorSets;
 };
 
 class VulkanDescriptorSetBuilder : public hotfish::DescriptorSetBuilder {
@@ -71,7 +108,15 @@ class VulkanDescriptorSetBuilder : public hotfish::DescriptorSetBuilder {
         poolSize.type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
         poolSize.descriptorCount = window->swapchain()->size();
         poolSizes.push_back(poolSize);
-        uniformSizes[binding] = size;
+        int swapchainSize = window->swapchain()->size();
+        UniformBuffer ubo;
+        ubo.binding = binding;
+        ubo.size = size;
+        ubo.buffer = static_cast<IBuffer*>(
+            resourceGroup->allocateBuffer(size * swapchainSize, true));
+        for (int i = 0; i < swapchainSize; ++i)
+            ubo.swapchainOffsets.push_back(i * size);
+        ubos.push_back(std::move(ubo));
         return binding;
     }
 
@@ -89,22 +134,18 @@ class VulkanDescriptorSetBuilder : public hotfish::DescriptorSetBuilder {
         poolSize.type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
         poolSize.descriptorCount = 1;
         poolSizes.push_back(poolSize);
+        int swapchainSize = window->swapchain()->size();
+        UniformBuffer ubo;
+        ubo.binding = binding;
+        ubo.size = byteCount;
+        ubo.buffer = static_cast<IBuffer*>(buffer);
+        for (int i = 0; i < swapchainSize; ++i)
+            ubo.swapchainOffsets.push_back(offset);
+        ubos.push_back(std::move(ubo));
         return binding;
     }
 
     hotfish::DescriptorSet* create() override {
-        int swapchainSize = window->swapchain()->size();
-        std::vector<UniformBuffer> ubos;
-        for (auto ub : uniformSizes) {
-            UniformBuffer ubo;
-            ubo.binding = ub.first;
-            ubo.size = ub.second;
-            ubo.buffer = resourceGroup->allocateBuffer(
-                ub.second * swapchainSize, true);
-            for (int i = 0; i < swapchainSize; ++ i)
-                ubo.swapchainOffsets.push_back(i * ub.second);
-            ubos.push_back(std::move(ubo));
-        }
         VkDescriptorSetLayoutCreateInfo layoutInfo{};
         layoutInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
         layoutInfo.bindingCount = std::size(layoutBindings);
@@ -135,7 +176,7 @@ class VulkanDescriptorSetBuilder : public hotfish::DescriptorSetBuilder {
     hotfish::ResourceGroup* resourceGroup;
     std::vector<VkDescriptorSetLayoutBinding> layoutBindings;
     std::vector<VkDescriptorPoolSize> poolSizes;
-    std::map<hotfish::binding_t, size_t> uniformSizes;
+    std::vector<UniformBuffer> ubos;
 };
 
 hotfish::DescriptorSetBuilder* _newDescriptorSetBuilder(
