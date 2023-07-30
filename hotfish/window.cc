@@ -25,20 +25,20 @@ public:
             _newDescriptorSetBuilder(window(), this, this));
     }
 
-    hotfish::RenderPass& addRenderPass() override {
+    hotfish::RenderPass* addRenderPass() override {
         ensureValidState();
         auto rp = _newRenderPass(window(), this);
         attach(rp);
         deleteWithGroup(rp);
-        return *rp;
+        return rp;
     }
 
-    hotfish::Buffer& allocateBuffer(size_t size, bool shared) override {
+    hotfish::Buffer* allocateBuffer(size_t size, bool shared) override {
         ensureValidState();
         auto buf = _newBuffer(window(), this, size, shared);
         attach(buf);
         deleteWithGroup(buf);
-        return *buf;
+        return buf;
     }
 
    private:
@@ -120,7 +120,7 @@ public:
         static_cast<IResourceOwner*>(this)->dispose();
     }
 
-    hotfish::DrawContext& drawContext() override {
+    hotfish::DrawContext* drawContext() override {
         if (currentSwapchain == nullptr)
             recreateSwapchain();
         int width, height;
@@ -137,7 +137,7 @@ public:
         ++dcIndex;
         if (dcIndex >= dcPool.size())
             dcIndex = 0;
-        return *dc;
+        return dc;
     }
 
     const hotfish::ResourceGroup* parent() const override {

@@ -81,28 +81,28 @@ class VulkanPipelineBuilder : public hotfish::PipelineBuilder {
         createStage(shader, VK_SHADER_STAGE_FRAGMENT_BIT);
     }
 
-    hotfish::set_t addDescriptorSet(const hotfish::DescriptorSet& descriptorSet) override {
+    hotfish::set_t addDescriptorSet(const hotfish::DescriptorSet* descriptorSet) override {
         hotfish::set_t set = std::size(descriptorSets);
-        auto ds = static_cast<const IDescriptorSet*>(&descriptorSet);
+        auto ds = static_cast<const IDescriptorSet*>(descriptorSet);
         descriptorSets.push_back(ds->vkDescriptorSetLayout);
         return set;
 
     }
 
-    hotfish::Pipeline& attach(hotfish::Subpass& subpass) override {
-        auto vsubpass = dynamic_cast<ISubpass*>(&subpass);
+    hotfish::Pipeline* attach(hotfish::Subpass* subpass) override {
+        auto vsubpass = dynamic_cast<ISubpass*>(subpass);
         auto pipeline = build(vsubpass->renderPass, vsubpass->subpassIndex);
         vsubpass->renderPass->attach(pipeline);
         vsubpass->renderPass->resourceGroup->deleteWithGroup(pipeline);
-        return *pipeline;
+        return pipeline;
     }
 
-    hotfish::Pipeline& attach(hotfish::RenderPass& renderPass) override {
-        return attach(renderPass.addSubpass());
+    hotfish::Pipeline* attach(hotfish::RenderPass* renderPass) override {
+        return attach(renderPass->addSubpass());
     }
 
-    hotfish::Pipeline& attach(hotfish::Window& window) override {
-        return attach(window.addRenderPass());
+    hotfish::Pipeline* attach(hotfish::Window* window) override {
+        return attach(window->addRenderPass());
     }
 
     VulkanPipeline* build(IRenderPass* renderPass, int subpassIndex) {

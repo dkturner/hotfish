@@ -65,25 +65,25 @@ int main() {
     // perform using the imperative API.
     auto db = app->addDescriptorSet();
     auto ubo = db->addUniform<Uniforms>();
-    DescriptorSet& ds = db->create();
+    auto ds = db->create();
     auto pb = app->addPipeline();
     pb->vertexShader(vertexShader);
     pb->fragmentShader(fragmentShader);
     pb->addVertexBinding(DType::float32, {3, 3, 3});
     pb->addDescriptorSet(ds);
-    Pipeline& pipeline = pb->attach(*app);
+    auto pipeline = pb->attach(app.get());
     auto mesh = scene->nodes["Teapot01"].as<Mesh>();
     auto vertices = mesh->getVertexResource();
     auto indices = mesh->getIndexResource();
     int bufSize = vertices.size + indices.size;
     int indexDataOffset = vertices.size;
-    Buffer& buf = app->allocateBuffer(bufSize);
-    buf.setData(vertices.data, vertices.data + vertices.size);
-    buf.setData(indexDataOffset, indices.data, indices.data + indices.size);
+    auto buf = app->allocateBuffer(bufSize);
+    buf->setData(vertices.data, vertices.data + vertices.size);
+    buf->setData(indexDataOffset, indices.data, indices.data + indices.size);
     Uniforms mvp;
     while (!app->shouldClose()) {
         app->pollEvents();
-        DrawScope d(*app);
+        DrawScope d(app.get());
         d->setUniform(ds, ubo, &mvp);
         d->pipeline(pipeline);
         d->vertexBuffer(buf);

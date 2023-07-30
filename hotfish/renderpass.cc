@@ -19,10 +19,10 @@ public:
         this->renderPass = createRenderPass();
     }
 
-    hotfish::Subpass& addSubpass() override {
+    hotfish::Subpass* addSubpass() override {
         int index = subpasses.size();
         subpasses.push_back(VulkanSubpass(this, index));
-        return subpasses.back();
+        return &subpasses.back();
     }
 
     VkRenderPass vkRenderPass() override {

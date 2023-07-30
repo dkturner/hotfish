@@ -57,11 +57,11 @@ int main() {
     auto pb = app->addPipeline();
     pb->vertexShader(vertexShader);
     pb->fragmentShader(fragmentShader);
-    hotfish::Pipeline& pipeline = pb->attach(*app);
+    hotfish::Pipeline* pipeline = pb->attach(app.get());
 
     while (!app->shouldClose()) {
         app->pollEvents();
-        hotfish::DrawScope d(*app);
+        hotfish::DrawScope d(app.get());
         d->pipeline(pipeline);
         d->drawVertices(3);
         printFramecount();

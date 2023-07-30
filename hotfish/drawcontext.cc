@@ -91,11 +91,11 @@ public:
             window->invalidateSwapchain();
     }
 
-    void renderPass(hotfish::RenderPass& renderPass) override {
+    void renderPass(hotfish::RenderPass* renderPass) override {
         guardRecordMode();
         if (this->currentPass != nullptr)
             vkCmdEndRenderPass(renderCmdBuf);
-        this->currentPass = static_cast<IRenderPass*>(&renderPass);
+        this->currentPass = static_cast<IRenderPass*>(renderPass);
         VkRenderPassBeginInfo renderPassInfo{};
         renderPassInfo.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
         renderPassInfo.renderPass = currentPass->vkRenderPass();
@@ -110,11 +110,11 @@ public:
                              VK_SUBPASS_CONTENTS_INLINE);
     }
 
-    void pipeline(hotfish::Pipeline& pipeline) override { 
+    void pipeline(hotfish::Pipeline* pipeline) override { 
         guardRecordMode();
-        auto pl = static_cast<IVulkanPipeline*>(&pipeline);
+        auto pl = static_cast<IVulkanPipeline*>(pipeline);
         if (currentPass == nullptr)
-            renderPass(*pl->renderPass);
+            renderPass(pl->renderPass);
         vkCmdBindPipeline(renderCmdBuf, VK_PIPELINE_BIND_POINT_GRAPHICS,
                           pl->vkPipeline);
         VkViewport viewport{};
@@ -132,16 +132,16 @@ public:
         vkCmdSetScissor(renderCmdBuf, 0, 1, &scissor);
     }
 
-    void vertexBuffer(hotfish::Buffer& buffer, size_t offset) override {
+    void vertexBuffer(hotfish::Buffer* buffer, size_t offset) override {
         guardRecordMode();
-        auto vb = static_cast<IBuffer*>(&buffer);
+        auto vb = static_cast<IBuffer*>(buffer);
         VkDeviceSize deviceOffset = offset;
         vkCmdBindVertexBuffers(renderCmdBuf, 0, 1, &vb->vkBuffer, &deviceOffset);
     }
 
-    void indexBuffer(hotfish::Buffer& buffer, size_t offset) override {
+    void indexBuffer(hotfish::Buffer* buffer, size_t offset) override {
         guardRecordMode();
-        auto vb = static_cast<IBuffer*>(&buffer);
+        auto vb = static_cast<IBuffer*>(buffer);
         vkCmdBindIndexBuffer(renderCmdBuf, vb->vkBuffer, offset, VK_INDEX_TYPE_UINT32);
     }
 

@@ -78,7 +78,7 @@ class Subpass : public Resource {
 
 class RenderPass : public Resource {
    public:
-    virtual Subpass& addSubpass() = 0;
+    virtual Subpass* addSubpass() = 0;
 
    protected:
     virtual ~RenderPass() = default;
@@ -159,12 +159,12 @@ class DescriptorSetBuilder {
     }
     virtual binding_t addUniform(size_t size) = 0;
     template <typename TElement>
-    inline binding_t addData(Buffer& buffer, size_t offset, int elementCount) {
+    inline binding_t addData(Buffer* buffer, size_t offset, int elementCount) {
         return addData(buffer, offset, sizeof(TElement) * elementCount);
     }
-    virtual binding_t addData(Buffer& buffer, size_t offset,
+    virtual binding_t addData(Buffer* buffer, size_t offset,
                                   size_t byteCount) = 0;
-    virtual DescriptorSet& create() = 0;
+    virtual DescriptorSet* create() = 0;
 };
 
 class PipelineBuilder {
@@ -194,11 +194,11 @@ class PipelineBuilder {
         return addVertexBinding(ofs, std::size(sizes), attrs);
     }
     virtual void fragmentShader(const Shader& shader) = 0;
-    virtual set_t addDescriptorSet(const DescriptorSet& descriptorSet) = 0;
+    virtual set_t addDescriptorSet(const DescriptorSet* descriptorSet) = 0;
 
-    virtual Pipeline& attach(Subpass& subpass) = 0;
-    virtual Pipeline& attach(RenderPass& renderPass) = 0;
-    virtual Pipeline& attach(Window& window) = 0;
+    virtual Pipeline* attach(Subpass* subpass) = 0;
+    virtual Pipeline* attach(RenderPass* renderPass) = 0;
+    virtual Pipeline* attach(Window* window) = 0;
 
     void vertexShader(std::string_view shader) {
         vertexShader(Shader::compile(shader, ShaderType::vertex));
@@ -222,26 +222,26 @@ class ResourceGroup {
     virtual std::unique_ptr<ResourceGroup> addResourceGroup() = 0;
     virtual std::unique_ptr<PipelineBuilder> addPipeline() = 0;
     virtual std::unique_ptr<DescriptorSetBuilder> addDescriptorSet() = 0;
-    virtual RenderPass& addRenderPass() = 0;
-    virtual Buffer& allocateBuffer(size_t size, bool shared = false) = 0;
+    virtual RenderPass* addRenderPass() = 0;
+    virtual Buffer* allocateBuffer(size_t size, bool shared = false) = 0;
     virtual const ResourceGroup* parent() const = 0;
 };
 
 class DrawContext {
    public:
-    virtual void renderPass(RenderPass& renderPass) = 0;
-    virtual void pipeline(Pipeline& pipeline) = 0;
-    virtual void vertexBuffer(Buffer& buffer, size_t offset) = 0;
-    inline void vertexBuffer(Buffer& buffer) { vertexBuffer(buffer, 0); }
-    virtual void indexBuffer(Buffer& buffer, size_t offset) = 0;
-    inline void indexBuffer(Buffer& buffer) { indexBuffer(buffer, 0); }
+    virtual void renderPass(RenderPass* renderPass) = 0;
+    virtual void pipeline(Pipeline* pipeline) = 0;
+    virtual void vertexBuffer(Buffer* buffer, size_t offset) = 0;
+    inline void vertexBuffer(Buffer* buffer) { vertexBuffer(buffer, 0); }
+    virtual void indexBuffer(Buffer* buffer, size_t offset) = 0;
+    inline void indexBuffer(Buffer* buffer) { indexBuffer(buffer, 0); }
     virtual void drawVertices(int vertexCount) = 0;
     virtual void drawIndices(int indexCount) = 0;
     virtual void present() = 0;
     template <typename TUniform>
-    void setUniform(DescriptorSet& ds, binding_t binding,
+    void setUniform(DescriptorSet* ds, binding_t binding,
                     const TUniform& uniform) {
-        ds.setUniform(this, binding, reinterpret_cast<const uint8_t*>(&uniform),
+        ds->setUniform(this, binding, reinterpret_cast<const uint8_t*>(&uniform),
                       sizeof(TUniform));
     }
 };
@@ -266,7 +266,7 @@ class Window : public ResourceGroup {
     virtual bool shouldClose() = 0;
     virtual void pollEvents() = 0;
     virtual void close() = 0;
-    virtual DrawContext& drawContext() = 0;
+    virtual DrawContext* drawContext() = 0;
 
     void mainLoop() {
         while (!shouldClose()) pollEvents();
@@ -278,12 +278,12 @@ class Window : public ResourceGroup {
 };
 
 struct DrawScope {
-    DrawScope(Window& window) : context(window.drawContext()) {}
-    ~DrawScope() { context.present(); }
-    DrawContext* operator->() { return &context; }
+    DrawScope(Window* window) : context(window->drawContext()) {}
+    ~DrawScope() { context->present(); }
+    DrawContext* operator->() { return context; }
 
    private:
-    DrawContext& context;
+    DrawContext* context;
 };
 
 namespace helpers {

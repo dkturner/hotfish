@@ -75,7 +75,7 @@ class VulkanDescriptorSetBuilder : public hotfish::DescriptorSetBuilder {
         return binding;
     }
 
-    hotfish::binding_t addData(hotfish::Buffer& buffer, size_t offset,
+    hotfish::binding_t addData(hotfish::Buffer* buffer, size_t offset,
                                size_t byteCount) override {
         hotfish::binding_t binding = std::size(layoutBindings);
         VkDescriptorSetLayoutBinding layoutBinding{};
@@ -92,14 +92,14 @@ class VulkanDescriptorSetBuilder : public hotfish::DescriptorSetBuilder {
         return binding;
     }
 
-    hotfish::DescriptorSet& create() override {
+    hotfish::DescriptorSet* create() override {
         int swapchainSize = window->swapchain()->size();
         std::vector<UniformBuffer> ubos;
         for (auto ub : uniformSizes) {
             UniformBuffer ubo;
             ubo.binding = ub.first;
             ubo.size = ub.second;
-            ubo.buffer = &resourceGroup->allocateBuffer(
+            ubo.buffer = resourceGroup->allocateBuffer(
                 ub.second * swapchainSize, true);
             for (int i = 0; i < swapchainSize; ++ i)
                 ubo.swapchainOffsets.push_back(i * ub.second);
@@ -126,7 +126,7 @@ class VulkanDescriptorSetBuilder : public hotfish::DescriptorSetBuilder {
         }
         auto ds = new VulkanDescriptorSet(window, descriptorPool, descriptorSetLayout, std::move(ubos));
         owner->attach(ds);
-        return *ds;
+        return ds;
     }
 
    private:
