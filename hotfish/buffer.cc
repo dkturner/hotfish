@@ -25,29 +25,7 @@ AllocationManager::~AllocationManager() {
     vmaDestroyAllocator(this->allocator);
 }
 
-void AllocationManager::stageData(VkBuffer target, size_t offset, const void* source, size_t size) {
-    if (this->transferBufferSize < size) {
-        if (this->transferBuffer != nullptr) 
-            vmaDestroyBuffer(allocator, transferBuffer, transferAllocation);
-        this->transferBufferSize = 0;
-        VkBufferCreateInfo bufferInfo{};
-        bufferInfo.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
-        bufferInfo.size = size;
-        bufferInfo.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
-        bufferInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-        VmaAllocationCreateInfo allocInfo{};
-        allocInfo.usage = VMA_MEMORY_USAGE_AUTO;
-        allocInfo.flags =
-                VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT |
-                VMA_ALLOCATION_CREATE_MAPPED_BIT;
-        VmaAllocationInfo resultInfo;
-        if (vmaCreateBuffer(allocator, &bufferInfo, &allocInfo, &transferBuffer,
-                            &transferAllocation, &resultInfo) < 0)
-            throw std::runtime_error("failed to allocate device memory");
-        this->transferBufferSize = size;
-        this->transferData = resultInfo.pMappedData;
-    }
-    std::memcpy(transferData, source, size);
+VkCommandBuffer AllocationManager::beginOnceCommands() {
     VkCommandBufferAllocateInfo allocInfo{};
     allocInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
     allocInfo.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
@@ -59,19 +37,54 @@ void AllocationManager::stageData(VkBuffer target, size_t offset, const void* so
     beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
     beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     vkBeginCommandBuffer(commandBuffer, &beginInfo);
-    VkBufferCopy copyRegion{};
-    copyRegion.srcOffset = 0;
-    copyRegion.dstOffset = offset;
-    copyRegion.size = size;
-    vkCmdCopyBuffer(commandBuffer, transferBuffer, target, 1, &copyRegion);
+    return commandBuffer;
+}
+
+void AllocationManager::endOnceCommands(VkCommandBuffer commandBuffer) {
     vkEndCommandBuffer(commandBuffer);
     VkSubmitInfo submitInfo{};
     submitInfo.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
     submitInfo.commandBufferCount = 1;
     submitInfo.pCommandBuffers = &commandBuffer;
     vkQueueSubmit(graphicsQueue, 1, &submitInfo, VK_NULL_HANDLE);
-    vkQueueWaitIdle(graphicsQueue); // TODO: multi-transfer
+    vkQueueWaitIdle(graphicsQueue);  // TODO: multi-transfer
     vkFreeCommandBuffers(device, commandPool, 1, &commandBuffer);
+}
+
+void AllocationManager::ensureStagingCapacity(size_t size) {
+    if (this->transferBufferSize < size) {
+        if (this->transferBuffer != nullptr)
+            vmaDestroyBuffer(allocator, transferBuffer, transferAllocation);
+        this->transferBufferSize = 0;
+        VkBufferCreateInfo bufferInfo{};
+        bufferInfo.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+        bufferInfo.size = size;
+        bufferInfo.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+        bufferInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+        VmaAllocationCreateInfo allocInfo{};
+        allocInfo.usage = VMA_MEMORY_USAGE_AUTO;
+        allocInfo.flags =
+            VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT |
+            VMA_ALLOCATION_CREATE_MAPPED_BIT;
+        VmaAllocationInfo resultInfo;
+        if (vmaCreateBuffer(allocator, &bufferInfo, &allocInfo, &transferBuffer,
+                            &transferAllocation, &resultInfo) < 0)
+            throw std::runtime_error("failed to allocate device memory");
+        this->transferBufferSize = size;
+        this->transferData = resultInfo.pMappedData;
+    }
+}
+
+void AllocationManager::stageData(VkBuffer target, size_t offset, const void* source, size_t size) {
+    ensureStagingCapacity(size);
+    std::memcpy(transferData, source, size);
+    auto commandBuffer = beginOnceCommands();
+    VkBufferCopy copyRegion{};
+    copyRegion.srcOffset = 0;
+    copyRegion.dstOffset = offset;
+    copyRegion.size = size;
+    vkCmdCopyBuffer(commandBuffer, transferBuffer, target, 1, &copyRegion);
+    endOnceCommands(commandBuffer);
 }
 
 class VulkanBuffer : public IBuffer {

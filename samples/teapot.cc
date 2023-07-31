@@ -102,6 +102,7 @@ int main() {
     auto buf = app->allocateBuffer(bufSize);
     buf->setData(vertices.data, vertices.data + vertices.size);
     buf->setData(indexDataOffset, indices.data, indices.data + indices.size);
+    auto tex = app->loadImage("dragon.jpg");
     Uniforms mvp;
     mvp.view =
         glm::lookAt(glm::vec3(5.0f, -50.0f, 15.0f), glm::vec3(0.0f, 0.0f, 0.0f),

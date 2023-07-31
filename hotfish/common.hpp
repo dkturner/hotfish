@@ -14,6 +14,19 @@
 #include <hotfish/hotfish.hpp>
 #include <vk_mem_alloc.h>
 
+class ImageData {
+   public:
+    int width;
+    int height;
+    int channels;
+    uint8_t* pixels;
+};
+
+class ImageReader : public ImageData {
+   public:
+    ImageReader(std::istream& stream);
+    ~ImageReader();
+};
 
 class IResourceOwner {
 public:
@@ -114,6 +127,10 @@ public:
     IBuffer(size_t size) : hotfish::Buffer(size) {}
 };
 
+class IVulkanImage : public hotfish::Image, public IResourceOwner {
+public:
+    VkImage vkImage;
+};
 
 struct QueueFamilyIndices {
     std::optional<uint32_t> graphicsFamily;
@@ -141,6 +158,7 @@ public:
                       VkCommandPool commandPool);
     ~AllocationManager();
     void stageData(VkBuffer target, size_t offset, const void* source, size_t size);
+    void stageImage(VkImage target, const ImageData* source);
 private:
     VkDevice device;
     VkQueue graphicsQueue;
@@ -149,6 +167,11 @@ private:
     VmaAllocation transferAllocation;
     void* transferData;
     size_t transferBufferSize;
+
+    VkCommandBuffer beginOnceCommands();
+    void endOnceCommands(VkCommandBuffer commandBuffer);
+    void ensureStagingCapacity(size_t size);
+    void transitionImageLayout(VkImage image, VkFormat format, VkImageLayout oldLayout, VkImageLayout newLayout);
 };
 
 
@@ -174,5 +197,6 @@ ISwapchain* _newSwapchain(IVulkanWindow* window, int width, int height,
 IRenderPass* _newRenderPass(IVulkanWindow* window, IResourceGroup* resourceGroup);
 IDrawContext* _newDrawContext(IVulkanWindow* window, VkCommandPool gfxCmdPool);
 IBuffer* _newBuffer(IVulkanWindow* window, IResourceGroup* resourceGroup, size_t size, bool shared);
+IVulkanImage* _newImage(IVulkanWindow* window, IResourceGroup* resourceGroup, const ImageData* image);
 
 #endif

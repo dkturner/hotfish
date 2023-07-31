@@ -41,6 +41,14 @@ public:
         return buf;
     }
 
+    hotfish::Image* loadImage(std::istream& stream) override {
+        ImageReader image(stream);
+        auto img = _newImage(window(), this, &image);
+        attach(img);
+        deleteWithGroup(img);
+        return img;
+    }
+
    private:
     inline IVulkanWindow* window() {
         return Derived::getWindow(static_cast<Derived *>(this));

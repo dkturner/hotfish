@@ -6,6 +6,8 @@
 #define VMA_IMPLEMENTATION
 #include "common.hpp"
 #include <shaderc/shaderc.hpp>
+#define STB_IMAGE_IMPLEMENTATION
+#include <stb_image.h>
 
 IResourceOwner::~IResourceOwner() {
     assert(this->isDisposed && "object destructed without being disposed");
@@ -40,6 +42,40 @@ void IResourceOwner::detach(IResourceOwner* child) {
     this->children.erase(child);
 }
 
+static int stb_read(void* user, char* data, int size) {
+    std::istream* stream = reinterpret_cast<std::istream*>(user);
+    stream->read(data, size);
+    return stream->gcount();
+}
+
+static void stb_skip(void* user, int n) {
+    std::istream* stream = reinterpret_cast<std::istream*>(user);
+    stream->seekg(n, std::_S_cur);
+}
+
+static int stb_eof(void* user) {
+    std::istream* stream = reinterpret_cast<std::istream*>(user);
+    return stream->eof();
+}
+
+inline stbi_io_callbacks stb_stream(std::istream& stream) {
+    void* user = reinterpret_cast<void*>(&stream);
+    return stbi_io_callbacks {
+        read: &stb_read,
+        skip: &stb_skip,
+        eof: &stb_eof
+    };
+}
+
+ImageReader::ImageReader(std::istream& stream) {
+    auto stbs = stb_stream(stream);
+    pixels = stbi_load_from_callbacks(&stbs, &stream, &width, &height,
+                                      &channels, STBI_rgb_alpha);
+}
+
+ImageReader::~ImageReader() {
+    stbi_image_free(pixels);
+}
 
 namespace hotfish {
     Shader::Shader(const std::istream& stream)
@@ -84,5 +120,10 @@ namespace hotfish {
         if (result.GetCompilationStatus() != shaderc_compilation_status::shaderc_compilation_status_success)
             throw ShaderCompileError(result.GetErrorMessage());
         return Shader(result.cbegin(), result.cend());
+    }
+
+    Image* ResourceGroup::loadImage(std::string_view filename) {
+        std::ifstream stream(filename.data());
+        return loadImage(stream);
     }
 }

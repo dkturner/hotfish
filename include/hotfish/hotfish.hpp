@@ -135,6 +135,19 @@ class Buffer : public Resource {
     virtual ~Buffer() = default;
 };
 
+class Image : public Resource {
+   public:
+    int width() const { return imgWidth; }
+    int height() const { return imgHeight; }
+    int depth() const { return imgDepth; }
+
+   protected:
+    int imgWidth;
+    int imgHeight;
+    int imgDepth;
+    virtual ~Image() = default;
+};
+
 class DrawContext;
 
 class DescriptorSet : public Resource {
@@ -224,6 +237,8 @@ class ResourceGroup {
     virtual std::unique_ptr<DescriptorSetBuilder> addDescriptorSet() = 0;
     virtual RenderPass* addRenderPass() = 0;
     virtual Buffer* allocateBuffer(size_t size, bool shared = false) = 0;
+    virtual Image* loadImage(std::istream& stream) = 0;
+    Image* loadImage(std::string_view filename);
     virtual const ResourceGroup* parent() const = 0;
 };
 
