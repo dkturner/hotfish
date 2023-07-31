@@ -21,10 +21,12 @@ layout(binding = 0) uniform UniformBufferObject {
     mat4 proj;
 } ubo;
 layout(location = 0) out vec3 fragColor;
+layout(location = 1) out vec2 fragTexCoord;
 
 void main() {
     gl_Position = ubo.proj * ubo.view * ubo.model * vec4(position, 1);
     fragColor = normal;
+    fragTexCoord = vec2(texCoord.x, texCoord.y);
 }
 )SHADER";
 
@@ -32,10 +34,14 @@ const char* fragmentShader = R"SHADER(
 #version 450
 
 layout(location = 0) in vec3 fragColor;
+layout(location = 1) in vec2 fragTexCoord;
+layout(binding = 1) uniform sampler2D texSampler;
 layout(location = 0) out vec4 outColor;
 
 void main() {
-    outColor = vec4(fragColor, 1.0);
+    //outColor = vec4(fragColor, 1.0);
+    //outColor = vec4(fragTexCoord, 0.0, 1.0);
+    outColor = texture(texSampler, fragTexCoord);
 }
 )SHADER";
 
@@ -85,12 +91,20 @@ int main() {
     // The preferred approach is to create a SceneRenderer, but
     // here we show the underlying steps the SceneRenderer would
     // perform using the imperative API.
+    auto teximg = app->loadImage("dragon.jpg");
     auto db = app->addDescriptorSet();
     auto ubo = db->addUniform<Uniforms>();
+    auto tex = db->addTexture(teximg);
     auto ds = db->create();
     auto pb = app->addPipeline();
-    pb->vertexShader(vertexShader);
-    pb->fragmentShader(fragmentShader);
+    try {
+        pb->vertexShader(vertexShader);
+        pb->fragmentShader(fragmentShader);
+    }
+    catch (hotfish::ShaderCompileError error) {
+        std::cerr << error << std::endl;
+        return EXIT_FAILURE; 
+    }
     pb->addVertexBinding(DType::float32, {3, 3, 3});
     pb->addDescriptorSet(ds);
     auto pipeline = pb->attach(app.get());
@@ -102,7 +116,6 @@ int main() {
     auto buf = app->allocateBuffer(bufSize);
     buf->setData(vertices.data, vertices.data + vertices.size);
     buf->setData(indexDataOffset, indices.data, indices.data + indices.size);
-    auto tex = app->loadImage("dragon.jpg");
     Uniforms mvp;
     mvp.view =
         glm::lookAt(glm::vec3(5.0f, -50.0f, 15.0f), glm::vec3(0.0f, 0.0f, 0.0f),
@@ -118,7 +131,7 @@ int main() {
         float time = std::chrono::duration<float, std::chrono::seconds::period>(
                          currentTime - startTime)
                          .count();
-        mvp.model = glm::rotate(glm::mat4(1.0f), time * glm::radians(90.0f),
+        mvp.model = glm::rotate(glm::mat4(1.0f), time * glm::radians(9.0f),
                                 glm::vec3(0.0f, 0.0f, 1.0f));
         d->setUniform(ds, ubo, mvp);
         d->pipeline(pipeline);

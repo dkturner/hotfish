@@ -8,11 +8,20 @@ struct UniformBuffer {
     std::vector<size_t> swapchainOffsets;
 };
 
+struct TextureBuffer {
+    hotfish::binding_t binding;
+    VkImageViewCreateInfo imageViewCreateInfo;
+    VkSamplerCreateInfo samplerCreateInfo;
+    VkImageView imageView;
+    VkSampler sampler;
+};
+
 class VulkanDescriptorSet : public IDescriptorSet {
    public:
     VulkanDescriptorSet(IVulkanWindow* window, VkDescriptorPool pool,
                         VkDescriptorSetLayout layout,
-                        std::vector<UniformBuffer>&& ubos)
+                        std::vector<UniformBuffer>&& ubos,
+                        std::vector<TextureBuffer>&& textures)
         : ubos(ubos) {
         this->window = window;
         this->vkDescriptorPool = pool;
@@ -28,7 +37,12 @@ class VulkanDescriptorSet : public IDescriptorSet {
         if (vkAllocateDescriptorSets(window->vkDevice(), &allocInfo,
                                      descriptorSets.data()) != VK_SUCCESS)
             throw std::runtime_error("failed to allocate descriptor sets");
+        for (int j = 0; j < textures.size(); ++ j) {
+            samplers.push_back(textures[j].sampler);
+            imageViews.push_back(textures[j].imageView);
+        }
         for (int i = 0; i < swapchainSize; ++ i) {
+            std::vector<VkWriteDescriptorSet> descriptorWrites;
             std::vector<VkDescriptorBufferInfo> bufferInfos;
             for (int j = 0; j < ubos.size(); ++j) {
                 VkDescriptorBufferInfo bufferInfo;
@@ -36,18 +50,39 @@ class VulkanDescriptorSet : public IDescriptorSet {
                 bufferInfo.offset = ubos[j].swapchainOffsets[i];
                 bufferInfo.range = ubos[j].size;
                 bufferInfos.push_back(std::move(bufferInfo));
+                descriptorWrites.push_back(VkWriteDescriptorSet{
+                    sType : VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+                    dstSet : descriptorSets[i],
+                    dstBinding : ubos[j].binding,
+                    dstArrayElement : 0,
+                    descriptorCount : 1,
+                    descriptorType : VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+                    pImageInfo : nullptr,
+                    pBufferInfo : &bufferInfos.back(),
+                    pTexelBufferView : nullptr
+                });
             }
-            VkWriteDescriptorSet descriptorWrite{};
-            descriptorWrite.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-            descriptorWrite.dstSet = descriptorSets[i];
-            descriptorWrite.dstBinding = 0;
-            descriptorWrite.dstArrayElement = 0;
-            descriptorWrite.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
-            descriptorWrite.descriptorCount = bufferInfos.size();
-            descriptorWrite.pBufferInfo = bufferInfos.data();
-            descriptorWrite.pImageInfo = nullptr;        // Optional
-            descriptorWrite.pTexelBufferView = nullptr;  // Optional
-            vkUpdateDescriptorSets(window->vkDevice(), 1, &descriptorWrite, 0, nullptr);
+            std::vector<VkDescriptorImageInfo> imageInfos;
+            for (int j = 0; j < textures.size(); ++ j) {
+                VkDescriptorImageInfo imageInfo;
+                imageInfo.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+                imageInfo.imageView = textures[j].imageView;
+                imageInfo.sampler = textures[j].sampler;
+                imageInfos.push_back(std::move(imageInfo));
+                descriptorWrites.push_back(VkWriteDescriptorSet{
+                    sType : VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+                    dstSet : descriptorSets[i],
+                    dstBinding : textures[j].binding,
+                    dstArrayElement : 0,
+                    descriptorCount : 1,
+                    descriptorType : VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                    pImageInfo : &imageInfos.back(),
+                    pBufferInfo : nullptr,
+                    pTexelBufferView : nullptr
+                });
+            }
+            vkUpdateDescriptorSets(window->vkDevice(), descriptorWrites.size(),
+                                   descriptorWrites.data(), 0, nullptr);
         }
     }
 
@@ -74,6 +109,10 @@ class VulkanDescriptorSet : public IDescriptorSet {
 
    protected:
     void dispose(bool disposing) override {
+        for (int i = 0; i < samplers.size(); ++ i)
+            vkDestroySampler(this->window->vkDevice(), samplers[i], nullptr);
+        for (int i = 0; i < imageViews.size(); ++i)
+            vkDestroyImageView(this->window->vkDevice(), imageViews[i], nullptr);
         vkDestroyDescriptorSetLayout(this->window->vkDevice(),
                                      this->vkDescriptorSetLayout, nullptr);
         vkDestroyDescriptorPool(this->window->vkDevice(),
@@ -83,6 +122,8 @@ class VulkanDescriptorSet : public IDescriptorSet {
    private:
     IVulkanWindow* window;
     std::vector<UniformBuffer> ubos;
+    std::vector<VkImageView> imageViews;
+    std::vector<VkSampler> samplers;
     std::vector<VkDescriptorSet> descriptorSets;
 };
 
@@ -147,6 +188,7 @@ class VulkanDescriptorSetBuilder : public hotfish::DescriptorSetBuilder {
 
     hotfish::binding_t addTexture(hotfish::Image* image) override {
         auto vimg = static_cast<IVulkanImage*>(image);
+        hotfish::binding_t binding = std::size(layoutBindings);
         VkImageViewCreateInfo viewInfo{};
         viewInfo.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
         viewInfo.image = vimg->vkImage;
@@ -157,11 +199,6 @@ class VulkanDescriptorSetBuilder : public hotfish::DescriptorSetBuilder {
         viewInfo.subresourceRange.levelCount = 1;
         viewInfo.subresourceRange.baseArrayLayer = 0;
         viewInfo.subresourceRange.layerCount = 1;
-        VkImageView imageView;
-        if (vkCreateImageView(window->vkDevice(), &viewInfo, nullptr, &imageView) !=
-            VK_SUCCESS) {
-            throw std::runtime_error("failed to create texture image view!");
-        }
         VkSamplerCreateInfo samplerInfo{};
         samplerInfo.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
         samplerInfo.magFilter = VK_FILTER_LINEAR;
@@ -179,14 +216,42 @@ class VulkanDescriptorSetBuilder : public hotfish::DescriptorSetBuilder {
         samplerInfo.mipLodBias = 0.0f;
         samplerInfo.minLod = 0.0f;
         samplerInfo.maxLod = 0.0f;
-        VkSampler textureSampler;
-        // move the creation stuff to create()
-        if (vkCreateSampler(window->vkDevice(), &samplerInfo, nullptr,
-                            &textureSampler) != VK_SUCCESS)
-            throw std::runtime_error("failed to create texture sampler!");
+        textures.push_back(TextureBuffer {
+            binding: binding,
+            imageViewCreateInfo: viewInfo,
+            samplerCreateInfo: samplerInfo
+        });
+        VkDescriptorSetLayoutBinding samplerLayoutBinding{};
+        samplerLayoutBinding.binding = binding;
+        samplerLayoutBinding.descriptorCount = 1;
+        samplerLayoutBinding.descriptorType =
+            VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        samplerLayoutBinding.pImmutableSamplers = nullptr;
+        samplerLayoutBinding.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+        layoutBindings.push_back(samplerLayoutBinding);
+        return binding;
+    }
+
+    void disposeTextureResources() {
+        for (int i = 0; i < textures.size(); ++ i) {
+            if (textures[i].imageView != nullptr)
+                vkDestroyImageView(window->vkDevice(), textures[i].imageView, nullptr);
+            if (textures[i].sampler != nullptr)
+                vkDestroySampler(window->vkDevice(), textures[i].sampler, nullptr);
+        }
     }
 
     hotfish::DescriptorSet* create() override {
+        DisposalGuard disposer;
+        disposer.guard(std::bind(&VulkanDescriptorSetBuilder::disposeTextureResources, this));
+        for (int i = 0; i < textures.size(); ++ i) {
+            if (vkCreateImageView(window->vkDevice(), &textures[i].imageViewCreateInfo, nullptr,
+                                  &textures[i].imageView) != VK_SUCCESS)
+                throw std::runtime_error("failed to create texture image view!");
+            if (vkCreateSampler(window->vkDevice(), &textures[i].samplerCreateInfo, nullptr,
+                                &textures[i].sampler) != VK_SUCCESS)
+                throw std::runtime_error("failed to create texture sampler!");
+        }
         VkDescriptorSetLayoutCreateInfo layoutInfo{};
         layoutInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
         layoutInfo.bindingCount = std::size(layoutBindings);
@@ -195,6 +260,10 @@ class VulkanDescriptorSetBuilder : public hotfish::DescriptorSetBuilder {
         if (vkCreateDescriptorSetLayout(window->vkDevice(), &layoutInfo, nullptr,
                                         &descriptorSetLayout) != VK_SUCCESS)
             throw std::runtime_error("failed to create descriptor set layout!");
+        disposer.guard([this, descriptorSetLayout]() {
+            vkDestroyDescriptorSetLayout(window->vkDevice(),
+                                         descriptorSetLayout, nullptr);
+        });
         VkDescriptorPoolCreateInfo poolInfo{};
         poolInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
         poolInfo.poolSizeCount = std::size(poolSizes);
@@ -202,12 +271,13 @@ class VulkanDescriptorSetBuilder : public hotfish::DescriptorSetBuilder {
         poolInfo.maxSets = window->swapchain()->size();
         VkDescriptorPool descriptorPool;
         if (vkCreateDescriptorPool(window->vkDevice(), &poolInfo, nullptr,
-                                   &descriptorPool) != VK_SUCCESS) {
-            vkDestroyDescriptorSetLayout(window->vkDevice(), descriptorSetLayout, nullptr);
-            throw std::runtime_error("failed to create descriptor pool!");
-        }
-        auto ds = new VulkanDescriptorSet(window, descriptorPool, descriptorSetLayout, std::move(ubos));
+                                   &descriptorPool) != VK_SUCCESS)
+            throw std::runtime_error("failed to create descriptor pool");
+        auto ds =
+            new VulkanDescriptorSet(window, descriptorPool, descriptorSetLayout,
+                                    std::move(ubos), std::move(textures));
         owner->attach(ds);
+        disposer.reset();
         return ds;
     }
 
@@ -218,6 +288,7 @@ class VulkanDescriptorSetBuilder : public hotfish::DescriptorSetBuilder {
     std::vector<VkDescriptorSetLayoutBinding> layoutBindings;
     std::vector<VkDescriptorPoolSize> poolSizes;
     std::vector<UniformBuffer> ubos;
+    std::vector<TextureBuffer> textures;
 };
 
 hotfish::DescriptorSetBuilder* _newDescriptorSetBuilder(

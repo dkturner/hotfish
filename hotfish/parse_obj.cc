@@ -84,6 +84,8 @@ class WavefrontObjReader {
         }
         transformVertices(vertices);
         transformVertices(normals);
+        for (int i = 0; i < texCoords.size(); ++ i)
+            texCoords[i].y = 1 - texCoords[i].y;
     }
 
     void transformVertices(std::vector<glm::vec3>& list) {
@@ -125,9 +127,9 @@ class WavefrontObjReader {
                     v -= 1;
                 if (!face.texCoords.has_value()) {
                     face.texCoords = std::vector<int>();
-                    face.texCoords->resize(index + 1);
+                    face.texCoords->resize(index);
                 }
-                face.texCoords.value()[index] = v;
+                face.texCoords->push_back(v);
             }
             if (stream.eof()) break;
             if (stream.peek() != '/') continue;
@@ -140,9 +142,9 @@ class WavefrontObjReader {
                 v -= 1;
             if (!face.normals.has_value()) {
                 face.normals = std::vector<int>();
-                face.normals->resize(index + 1);
+                face.normals->resize(index);
             }
-            face.normals.value()[index] = v;
+            face.normals->push_back(v);
         }
         faces.push_back(face);
     }

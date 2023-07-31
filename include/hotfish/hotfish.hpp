@@ -65,7 +65,7 @@ class ShaderCompileError : std::exception {
    public:
     ShaderCompileError(const std::string& message) { this->message = message; }
 
-    operator const std::string&() const { return this->message; }
+    operator const char*() const { return this->message.data(); }
 
    private:
     std::string message;
@@ -91,8 +91,8 @@ class Pipeline : public Resource {
 
 class Window;
 
-typedef int binding_t;
-typedef int set_t;
+typedef uint32_t binding_t;
+typedef uint32_t set_t;
 
 enum DType {
     float32 = 0x02,

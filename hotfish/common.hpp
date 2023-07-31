@@ -28,6 +28,16 @@ class ImageReader : public ImageData {
     ~ImageReader();
 };
 
+struct DisposalGuard {
+    inline ~DisposalGuard() {
+        for (auto d : disposers)
+            d();
+    }
+    inline void reset() { disposers.resize(0); }
+    inline void guard(std::function<void()> d) { disposers.push_back(d); }
+    std::vector<std::function<void()>> disposers;
+};
+
 class IResourceOwner {
 public:
     IResourceOwner()
