@@ -187,6 +187,7 @@ public:
     virtual VkQueue vkGraphicsQueue() = 0;
     virtual VkQueue vkPresentQueue() = 0;
     virtual AllocationManager* allocMgr() = 0;
+    virtual VkPhysicalDeviceProperties* vkDeviceProperties() = 0;
 };
 
 

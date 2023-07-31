@@ -82,22 +82,20 @@ class WavefrontObjReader {
             else if (cmd == "g")
                 std::getline(iss, currentGroup);
         }
-        //transformVertices(vertices);
-        //transformVertices(normals);
+        transformVertices(vertices);
+        transformVertices(normals);
     }
 
-/*
     void transformVertices(std::vector<glm::vec3>& list) {
         for (int i = 0; i < list.size(); ++ i) {
             auto v = list[i];
-            list[i] = glm::vec3(v.x, v.z, -v.y);
+            list[i] = glm::vec3(v.x, -v.z, v.y);
         }
     }
-*/
+
     void readVertex(std::vector<glm::vec3>& list, std::istream &stream) {
         glm::vec3 vertex;
-        stream >> vertex.x >> vertex.z >> vertex.y;
-        vertex.y = -vertex.y;
+        stream >> vertex.x >> vertex.y >> vertex.z;
         list.push_back(vertex);
     }
 

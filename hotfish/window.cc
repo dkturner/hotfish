@@ -163,6 +163,7 @@ public:
     const QueueFamilyIndices& vkQueueIndices() override { return queueIndices; }
     VkQueue vkGraphicsQueue() override { return graphicsQueue; }
     VkQueue vkPresentQueue() override { return presentQueue; }
+    VkPhysicalDeviceProperties* vkDeviceProperties() override { return &deviceProperties; }
 
     const SwapchainSupportDetails& vkSwapchainSupport() override {
         return swapchainSupport;
@@ -211,6 +212,8 @@ private:
     GLFWwindow* window;
     VkInstance vulkan;
     VkPhysicalDevice physicalDevice = VK_NULL_HANDLE;
+    VkPhysicalDeviceProperties deviceProperties;
+    VkPhysicalDeviceFeatures deviceFeatures;
     VkDevice device = VK_NULL_HANDLE;
     std::unique_ptr<AllocationManager> allocator;
     QueueFamilyIndices queueIndices;
@@ -317,8 +320,9 @@ private:
             queueCreateInfos.push_back(queueCreateInfo);
         }
 
-        VkPhysicalDeviceFeatures deviceFeatures{};
-
+        vkGetPhysicalDeviceProperties(physicalDevice, &deviceProperties);
+        deviceFeatures = {};
+        deviceFeatures.samplerAnisotropy = VK_TRUE;
         VkDeviceCreateInfo createInfo{};
         createInfo.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
         createInfo.pQueueCreateInfos = queueCreateInfos.data();
@@ -360,6 +364,8 @@ private:
         VkPhysicalDeviceFeatures deviceFeatures;
         vkGetPhysicalDeviceFeatures(device, &deviceFeatures);
         if (!deviceFeatures.geometryShader)
+            return false;
+        if (!deviceFeatures.samplerAnisotropy)
             return false;
 
         uint32_t extensionCount;

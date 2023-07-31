@@ -177,6 +177,7 @@ class DescriptorSetBuilder {
     }
     virtual binding_t addData(Buffer* buffer, size_t offset,
                                   size_t byteCount) = 0;
+    virtual binding_t addTexture(Image* image) = 0;
     virtual DescriptorSet* create() = 0;
 };
 
