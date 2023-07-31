@@ -12,3 +12,6 @@
 [submodule "extern/VulkanMemoryAllocator"]
 	path = extern/VulkanMemoryAllocator
 	url = ../../GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator
+[submodule "extern/stb"]
+	path = extern/stb
+	url = ../../nothings/stb
