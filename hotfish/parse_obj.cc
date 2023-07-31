@@ -82,11 +82,22 @@ class WavefrontObjReader {
             else if (cmd == "g")
                 std::getline(iss, currentGroup);
         }
+        //transformVertices(vertices);
+        //transformVertices(normals);
     }
 
+/*
+    void transformVertices(std::vector<glm::vec3>& list) {
+        for (int i = 0; i < list.size(); ++ i) {
+            auto v = list[i];
+            list[i] = glm::vec3(v.x, v.z, -v.y);
+        }
+    }
+*/
     void readVertex(std::vector<glm::vec3>& list, std::istream &stream) {
         glm::vec3 vertex;
-        stream >> vertex.x >> vertex.y >> vertex.z;
+        stream >> vertex.x >> vertex.z >> vertex.y;
+        vertex.y = -vertex.y;
         list.push_back(vertex);
     }
 
@@ -98,7 +109,10 @@ class WavefrontObjReader {
             ++index;
             int v;
             stream >> v;
-            if (v < 0) v += vertices.size();
+            if (v < 0)
+                v += vertices.size();
+            else
+                v -= 1;
             face.vertices.push_back(v);
             if (stream.eof()) break;
             if (stream.peek() != '/') continue;
@@ -107,7 +121,10 @@ class WavefrontObjReader {
             if (stream.eof()) break;
             if (stream.peek() != '/') {
                 stream >> v;
-                if (v < 0) v += texCoords.size();
+                if (v < 0)
+                    v += texCoords.size();
+                else
+                    v -= 1;
                 if (!face.texCoords.has_value()) {
                     face.texCoords = std::vector<int>();
                     face.texCoords->resize(index + 1);
@@ -119,7 +136,10 @@ class WavefrontObjReader {
             stream >> ch;
             if (stream.eof()) break;
             stream >> v;
-            if (v < 0) v += normals.size();
+            if (v < 0)
+                v += normals.size();
+            else
+                v -= 1;
             if (!face.normals.has_value()) {
                 face.normals = std::vector<int>();
                 face.normals->resize(index + 1);

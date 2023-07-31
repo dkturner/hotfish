@@ -23,8 +23,8 @@ layout(binding = 0) uniform UniformBufferObject {
 layout(location = 0) out vec3 fragColor;
 
 void main() {
-    gl_Position = ubo.proj * ubo.view * ubo.model * vec4(position, position.z + 20);
-    fragColor = vec3(abs(texCoord.x), abs(texCoord.y), abs(normal.z));
+    gl_Position = ubo.proj * ubo.view * ubo.model * vec4(position, 1);
+    fragColor = normal;
 }
 )SHADER";
 
@@ -60,6 +60,20 @@ struct Uniforms {
     glm::mat4 proj;
 };
 
+// Helpful coordinate transforms. Note column-major format per GLSL.
+static const glm::mat4 BlenderToOpenGL(
+    1.0f, 0.0f, 0.0f, 0.0f,
+    0.0f, 0.0f,-1.0f, 0.0f,
+    0.0f, 1.0f, 0.0f, 0.0f,
+    0.0f, 0.0f, 0.0f, 1.0f
+);
+static const glm::mat4 OpenGLToVulkan(
+    1.0f, 0.0f, 0.0f, 0.0f,
+    0.0f,-1.0f, 0.0f, 0.0f,
+    0.0f, 0.0f, 1.0f, 0.0f,
+    0.0f, 0.0f, 0.0f, 1.0f
+);
+
 int main() {
     auto scene = Scene::loadObj("teapot.obj");
     std::cout << "Loaded teapot.obj, which contains:" << std::endl;
@@ -90,11 +104,11 @@ int main() {
     buf->setData(indexDataOffset, indices.data, indices.data + indices.size);
     Uniforms mvp;
     mvp.view =
-        glm::lookAt(glm::vec3(2.0f, 2.0f, 2.0f), glm::vec3(0.0f, 0.0f, 0.0f),
+        glm::lookAt(glm::vec3(5.0f, -50.0f, 15.0f), glm::vec3(0.0f, 0.0f, 0.0f),
                     glm::vec3(0.0f, 0.0f, 1.0f));
-    mvp.proj = glm::perspective(
+    mvp.proj = OpenGLToVulkan * glm::perspective(
         glm::radians(45.0f),
-        800 / (float)600, 0.1f, 10.0f);
+        800 / (float)600, 0.1f, 1000.0f);
     auto startTime = std::chrono::high_resolution_clock::now();
     while (!app->shouldClose()) {
         app->pollEvents();
