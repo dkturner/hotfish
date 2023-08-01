@@ -19,13 +19,20 @@ layout(binding = 0) uniform UniformBufferObject {
     mat4 model;
     mat4 view;
     mat4 proj;
+    mat4 viewInv;
 } ubo;
-layout(location = 0) out vec3 fragColor;
+layout(location = 0) out vec3 fragNormal;
 layout(location = 1) out vec2 fragTexCoord;
+layout(location = 2) out vec3 eyePosition;
+layout(location = 3) out vec3 vertexPosition;
 
 void main() {
     gl_Position = ubo.proj * ubo.view * ubo.model * vec4(position, 1);
-    fragColor = normal;
+    eyePosition = vec3(ubo.viewInv[3].x, ubo.viewInv[3].y, ubo.viewInv[3].z);
+    vec4 normalWorldRay = ubo.model * vec4(normal, 0);
+    fragNormal = vec3(normalWorldRay.x, normalWorldRay.y, normalWorldRay.z);
+    vec4 vxWorldPos = ubo.model * vec4(position, 1);
+    vertexPosition = vxWorldPos.xyz;
     fragTexCoord = vec2(texCoord.x, texCoord.y);
 }
 )SHADER";
@@ -33,15 +40,67 @@ void main() {
 const char* fragmentShader = R"SHADER(
 #version 450
 
-layout(location = 0) in vec3 fragColor;
+layout(location = 0) in vec3 fragNormal;
 layout(location = 1) in vec2 fragTexCoord;
+layout(location = 2) in vec3 eyePosition;
+layout(location = 3) in vec3 vertexPosition;
 layout(binding = 1) uniform sampler2D texSampler;
 layout(location = 0) out vec4 outColor;
 
+const vec4 matWhiteTile = vec4(0.3, 0.4, 0.7, 7.0);
+const vec4 matBlackTile = vec4(0.0, 0.1, 0.5, 5.0);
+
+float phongShading(vec4 material, vec3 eyeDir, vec3 lightDir, vec3 normal) {
+    vec3 refl = 2 * dot(normal, lightDir) * normal - lightDir;
+    return material.x + material.y * dot(lightDir, normal) + material.z * pow(dot(refl, eyeDir), material.w);
+}
+
+// borrowed the PBR method from https://alextardif.com/PhysicallyBasedRendering.html
+
+float fresnelReflectance(vec3 eyeDir, vec3 lightDir, float specular) {
+    eyeDir = normalize(eyeDir);
+    lightDir = normalize(lightDir);
+    vec3 halfway = normalize(eyeDir + lightDir);
+    return specular + (1.0 - specular) * pow(1.0 - dot(halfway, eyeDir), 5.0);
+}
+
+float SmithGGXGeometry(float roughness, float nDotL, float nDotV) {
+    float r2 = roughness * roughness;
+    float viewTerm = nDotV + sqrt((nDotV - nDotV*r2) * nDotV + r2);
+    float lightTerm = nDotL + sqrt((nDotL - nDotL*r2) * nDotL + r2);
+    return 1 / (viewTerm * lightTerm);
+}
+
 void main() {
-    //outColor = vec4(fragColor, 1.0);
+    vec3 n = normalize(fragNormal);
+    vec3 eyeDir = normalize(eyePosition - vertexPosition);
+    float nDotV = dot(eyeDir, n);
+    vec3 reflDir = 2 * nDotV * n - eyeDir;
+    float s = -vertexPosition.z / reflDir.z;
+    vec3 lightDir = vec3(0, 0, 1);
+    float fresnel = fresnelReflectance(eyeDir, lightDir, 0.6);
+    float geometry = SmithGGXGeometry(0.3, dot(n, lightDir), nDotV);
+    float toplight = fresnel * geometry * 0.9;
+    float reflectedComponent = 0;
+    float directComponent = 0;
+    if (reflDir.z < 0) {
+        vec3 ground = vertexPosition + s * reflDir;
+        int checker = (int(ground.x/5) ^ int(ground.y/5)) & 1;
+        vec4 groundMaterial = checker > 0 ? matWhiteTile : matBlackTile;
+        float lightIntensity = phongShading(groundMaterial, -reflDir, lightDir, vec3(0, 0, 1));
+        float fresnel = fresnelReflectance(eyeDir, reflDir, 0.6);
+        float geometry = SmithGGXGeometry(0.3, dot(n, reflDir), nDotV);
+        reflectedComponent = fresnel * geometry * lightIntensity;
+    } else {
+        directComponent = toplight;
+    }
+    reflectedComponent += toplight * exp(-10*reflDir.z*reflDir.z);
+    //float intensity = phongShading(vec4(0.5, directComponent, reflectedComponent, 5), eyeDir, lightDir, n);
+    float intensity = 0.4 + directComponent + reflectedComponent;
+    outColor = vec4(vec3(intensity), 1) * texture(texSampler, fragTexCoord);
+    //outColor = vec4(n, 1.0);
     //outColor = vec4(fragTexCoord, 0.0, 1.0);
-    outColor = texture(texSampler, fragTexCoord);
+    //outColor = texture(texSampler, fragTexCoord);
 }
 )SHADER";
 
@@ -64,6 +123,7 @@ struct Uniforms {
     glm::mat4 model;
     glm::mat4 view;
     glm::mat4 proj;
+    glm::mat4 viewInv;
 };
 
 // Helpful coordinate transforms. Note column-major format per GLSL.
@@ -118,8 +178,9 @@ int main() {
     buf->setData(indexDataOffset, indices.data, indices.data + indices.size);
     Uniforms mvp;
     mvp.view =
-        glm::lookAt(glm::vec3(5.0f, -50.0f, 15.0f), glm::vec3(0.0f, 0.0f, 0.0f),
+        glm::lookAt(glm::vec3(5.0f, -40.0f, 25.0f), glm::vec3(0.0f, 10.0f, 0.0f),
                     glm::vec3(0.0f, 0.0f, 1.0f));
+    mvp.viewInv = glm::inverse(mvp.view);
     mvp.proj = OpenGLToVulkan * glm::perspective(
         glm::radians(45.0f),
         800 / (float)600, 0.1f, 1000.0f);
@@ -131,8 +192,8 @@ int main() {
         float time = std::chrono::duration<float, std::chrono::seconds::period>(
                          currentTime - startTime)
                          .count();
-        mvp.model = glm::rotate(glm::mat4(1.0f), time * glm::radians(9.0f),
-                                glm::vec3(0.0f, 0.0f, 1.0f));
+        mvp.model = glm::translate(glm::rotate(glm::mat4(1.0f), time * glm::radians(9.0f),
+                                glm::vec3(0.0f, 0.0f, 1.0f)), glm::vec3(0.0f, 0.0f, 7.875f));
         d->setUniform(ds, ubo, mvp);
         d->pipeline(pipeline);
         d->descriptorSet(0, ds);
