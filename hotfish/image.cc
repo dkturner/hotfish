@@ -99,7 +99,7 @@ class VulkanImage : public IVulkanImage {
         VmaAllocationCreateInfo allocInfo{};
         allocInfo.usage = VMA_MEMORY_USAGE_AUTO;
         if (vmaCreateImage(allocMgr->allocator, &imageInfo, &allocInfo, &vkImage, &vmaAllocation, nullptr) < 0)
-            throw std::runtime_error("failed to allocated image memory");
+            throw std::runtime_error("failed to allocate image memory");
         allocMgr->stageImage(vkImage, image);
     }
 

@@ -198,6 +198,7 @@ public:
     virtual VkQueue vkPresentQueue() = 0;
     virtual AllocationManager* allocMgr() = 0;
     virtual VkPhysicalDeviceProperties* vkDeviceProperties() = 0;
+    virtual VkFormat preferredDepthFormat() = 0;
 };
 
 

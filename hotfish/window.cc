@@ -164,6 +164,7 @@ public:
     VkQueue vkGraphicsQueue() override { return graphicsQueue; }
     VkQueue vkPresentQueue() override { return presentQueue; }
     VkPhysicalDeviceProperties* vkDeviceProperties() override { return &deviceProperties; }
+    VkFormat preferredDepthFormat() override { return depthFormat; }
 
     const SwapchainSupportDetails& vkSwapchainSupport() override {
         return swapchainSupport;
@@ -225,6 +226,7 @@ private:
     VkCommandPool gfxCmdPool;
     std::vector<IDrawContext*> dcPool;
     int dcIndex;
+    VkFormat depthFormat;
 
     void initVulkan(const char* title, int desiredWidth, int desiredHeight,
                     hotfish::WindowCreateFlags flags) {
@@ -334,6 +336,9 @@ private:
         createInfo.ppEnabledExtensionNames = deviceExtensions.data();
         if (vkCreateDevice(physicalDevice, &createInfo, nullptr, &this->device) != VK_SUCCESS)
             throw std::runtime_error("failed to create logical device");
+
+        depthFormat = chooseDepthFormat();
+
         vkGetDeviceQueue(this->device, indices.graphicsFamily.value(), 0, &this->graphicsQueue);
         vkGetDeviceQueue(this->device, indices.presentFamily.value(), 0, &this->presentQueue);
 
@@ -424,6 +429,21 @@ private:
             i++;
         }
         return indices;
+    }
+
+    VkFormat chooseDepthFormat() {
+        VkFormat candidates[] = {
+            VK_FORMAT_D32_SFLOAT,
+            VK_FORMAT_D32_SFLOAT_S8_UINT,
+            VK_FORMAT_D24_UNORM_S8_UINT
+        };
+        for (auto format : candidates) {
+            VkFormatProperties props;
+            vkGetPhysicalDeviceFormatProperties(physicalDevice, format, &props);
+            if ((props.optimalTilingFeatures & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT) != 0)
+                return format;
+        }
+        return VK_FORMAT_UNDEFINED;
     }
 
     void recreateSwapchain() {
