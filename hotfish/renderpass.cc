@@ -78,15 +78,16 @@ class VulkanRenderPass : public IRenderPass {
     class FramebufferArray : public IResourceOwner {
        public:
         VulkanRenderPass* owner;
-        ISwapchain* swapchain;
         std::vector<VkFramebuffer> framebuffers;
 
         FramebufferArray(VulkanRenderPass* owner) {
             ltrace();
             this->owner = owner;
-            this->swapchain = owner->window->swapchain();
+            auto swapchain = owner->window->acquireSwapchain();
+            swapchain->attach(this);
             this->owner->attach(this);
-            this->swapchain->attach(this);
+            this->extents = swapchain->vkExtent();
+            this->imageFormat = swapchain->vkImageFormat();
             this->multisampleBits = getMultisampleBits(owner->multisampleLevel);
             createMultisampleImage();
             createDepthImage();
@@ -153,6 +154,8 @@ class VulkanRenderPass : public IRenderPass {
         VmaAllocation multisampleAllocation;
         VkImageView multisampleImageView;
         VkSampleCountFlagBits multisampleBits;
+        VkExtent2D extents;
+        VkFormat imageFormat;
 
         void createMultisampleImage() {
             ltrace();
@@ -160,7 +163,6 @@ class VulkanRenderPass : public IRenderPass {
                 multisampleImage = nullptr;
                 return;
             }
-            auto extents = swapchain->vkExtent();
             VkImageCreateInfo imageInfo{};
             imageInfo.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
             imageInfo.imageType = VK_IMAGE_TYPE_2D;
@@ -169,7 +171,7 @@ class VulkanRenderPass : public IRenderPass {
             imageInfo.extent.depth = 1;
             imageInfo.mipLevels = 1;
             imageInfo.arrayLayers = 1;
-            imageInfo.format = swapchain->vkImageFormat();
+            imageInfo.format = imageFormat;
             imageInfo.tiling = VK_IMAGE_TILING_OPTIMAL;
             imageInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
             imageInfo.usage = VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
@@ -199,7 +201,6 @@ class VulkanRenderPass : public IRenderPass {
 
         void createDepthImage() {
             ltrace();
-            auto extents = swapchain->vkExtent();
             VkImageCreateInfo imageInfo{};
             imageInfo.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
             imageInfo.imageType = VK_IMAGE_TYPE_2D;

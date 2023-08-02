@@ -33,7 +33,7 @@ public:
         return swapChain;
     }
 
-    size_t size() override {
+    size_t size() const override {
         return swapChainImages.size();
     }
 

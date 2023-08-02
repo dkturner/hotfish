@@ -181,11 +181,19 @@ public:
         return swapchainSupport;
     }
 
-    ISwapchain* swapchain() override {
+    const ISwapchain* swapchain() override {
         if (disposed())
             throw std::runtime_error("window is disposed, cannot use swapchain");
         ensureValidSwapchain();
         return currentSwapchain.get();
+    }
+
+    std::shared_ptr<ISwapchain> acquireSwapchain() override {
+        if (disposed())
+            throw std::runtime_error(
+                "window is disposed, cannot use swapchain");
+        ensureValidSwapchain();
+        return currentSwapchain;
     }
 
     void invalidateSwapchain() override {
@@ -232,7 +240,7 @@ private:
     VkQueue graphicsQueue;
     VkQueue presentQueue;
     SwapchainSupportDetails swapchainSupport;
-    std::unique_ptr<ISwapchain> currentSwapchain;
+    std::shared_ptr<ISwapchain> currentSwapchain;
     VkSurfaceKHR surface;
     VkCommandPool gfxCmdPool;
     std::vector<IDrawContext*> dcPool;

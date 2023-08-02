@@ -158,8 +158,8 @@ public:
     int id;
     virtual VkFormat vkImageFormat() const = 0;
     virtual const VkExtent2D& vkExtent() const = 0;
+    virtual size_t size() const = 0;
     virtual VkSwapchainKHR vkSwapchain() = 0;
-    virtual size_t size() = 0;
     virtual VkImageView vkImageView(int imageIndex) = 0;
 };
 
@@ -232,7 +232,8 @@ public:
     virtual VkSurfaceKHR vkSurface() = 0;
     virtual const QueueFamilyIndices& vkQueueIndices() = 0;
     virtual const SwapchainSupportDetails& vkSwapchainSupport() = 0;
-    virtual ISwapchain* swapchain() = 0;
+    virtual const ISwapchain* swapchain() = 0;
+    virtual std::shared_ptr<ISwapchain> acquireSwapchain() = 0;
     virtual void invalidateSwapchain() = 0;
     virtual VkQueue vkGraphicsQueue() = 0;
     virtual VkQueue vkPresentQueue() = 0;

@@ -32,11 +32,12 @@ public:
 
     bool beginRecording() override {
         ftrace();
-        this->extent = window->swapchain()->vkExtent();
         this->currentPass = nullptr;
         vkWaitForFences(window->vkDevice(), 1, &inFlightFence, VK_TRUE, UINT64_MAX);
+        this->renderSwapchain = window->acquireSwapchain();
+        this->extent = renderSwapchain->vkExtent();
         auto result = vkAcquireNextImageKHR(
-            window->vkDevice(), window->swapchain()->vkSwapchain(), UINT64_MAX,
+            window->vkDevice(), renderSwapchain->vkSwapchain(), UINT64_MAX,
             imageAvailableSemaphore, VK_NULL_HANDLE, &imageIndex);
         //if (result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_SUBOPTIMAL_KHR)
         if (result != VK_SUCCESS)
@@ -85,7 +86,7 @@ public:
         presentInfo.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
         presentInfo.waitSemaphoreCount = 1;
         presentInfo.pWaitSemaphores = signalSemaphores;
-        VkSwapchainKHR swapChains[] = { window->swapchain()->vkSwapchain() };
+        VkSwapchainKHR swapChains[] = { renderSwapchain->vkSwapchain() };
         presentInfo.swapchainCount = 1;
         presentInfo.pSwapchains = swapChains;
         presentInfo.pImageIndices = &imageIndex;
@@ -93,6 +94,7 @@ public:
         auto result = vkQueuePresentKHR(window->vkPresentQueue(), &presentInfo);
         if (result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_SUBOPTIMAL_KHR)
             window->invalidateSwapchain();
+        this->renderSwapchain.reset();
     }
 
     void renderPass(hotfish::RenderPass* renderPass) override {
@@ -189,6 +191,7 @@ private:
     VkSemaphore imageAvailableSemaphore;
     VkSemaphore renderFinishedSemaphore;
     VkFence inFlightFence;
+    std::shared_ptr<ISwapchain> renderSwapchain;
 
     inline void guardRecordMode() {
         if (!recording)
