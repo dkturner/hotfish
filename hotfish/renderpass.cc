@@ -26,6 +26,7 @@ class VulkanRenderPass : public IRenderPass {
    public:
     VulkanRenderPass(IVulkanWindow* window, IResourceGroup* resourceGroup,
                      int multisampleLevel) {
+        ltrace();
         this->resourceGroup = resourceGroup;
         this->window = window;
         this->multisampleLevel =
@@ -52,11 +53,13 @@ class VulkanRenderPass : public IRenderPass {
     }
 
     virtual ~VulkanRenderPass() {
+        ltrace();
         static_cast<IResourceOwner*>(this)->dispose();
     }
 
    protected:
     void dispose(bool disposing) override {
+        ltrace();
         vkDestroyRenderPass(window->vkDevice(), renderPass, nullptr);
     }
 
@@ -68,6 +71,7 @@ class VulkanRenderPass : public IRenderPass {
         std::vector<VkFramebuffer> framebuffers;
 
         FramebufferArray(VulkanRenderPass* owner) {
+            ltrace();
             this->owner = owner;
             this->swapchain = owner->window->swapchain();
             this->owner->attach(this);
@@ -108,11 +112,13 @@ class VulkanRenderPass : public IRenderPass {
         inline VkFramebuffer get(int index) { return framebuffers[index]; }
 
         virtual ~FramebufferArray() {
+            ltrace();
             static_cast<IResourceOwner*>(this)->dispose();
         }
 
        protected:
         void dispose(bool disposing) override {
+            ltrace();
             if (multisampleImage != nullptr) {
                 vkDestroyImageView(owner->window->vkDevice(), 
                                    multisampleImageView, nullptr);
@@ -138,6 +144,7 @@ class VulkanRenderPass : public IRenderPass {
         VkSampleCountFlagBits multisampleBits;
 
         void createMultisampleImage() {
+            ltrace();
             if (owner->multisampleLevel == 0) {
                 multisampleImage = nullptr;
                 return;
@@ -180,6 +187,7 @@ class VulkanRenderPass : public IRenderPass {
         }
 
         void createDepthImage() {
+            ltrace();
             auto extents = swapchain->vkExtent();
             VkImageCreateInfo imageInfo{};
             imageInfo.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
@@ -224,6 +232,7 @@ class VulkanRenderPass : public IRenderPass {
     int multisampleLevel;
 
     void createRenderPass() {
+        ltrace();
         auto swapchain = window->swapchain();
         auto msaaSamples = getMultisampleBits(multisampleLevel);
         VkAttachmentDescription colorAttachment{};

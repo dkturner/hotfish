@@ -6,6 +6,7 @@ AllocationManager::AllocationManager(VkInstance instance, VkDevice device,
                                      VkPhysicalDevice physicalDevice,
                                      VkQueue graphicsQueue,
                                      VkCommandPool commandPool) {
+    ltrace();
     VmaAllocatorCreateInfo createInfo{};
     createInfo.instance = instance;
     createInfo.device = device;
@@ -20,7 +21,8 @@ AllocationManager::AllocationManager(VkInstance instance, VkDevice device,
 }
 
 AllocationManager::~AllocationManager() {
-    if (this->transferBuffer != nullptr) 
+    ltrace();
+    if (this->transferBuffer != nullptr)
         vmaDestroyBuffer(allocator, transferBuffer, transferAllocation);
     vmaDestroyAllocator(this->allocator);
 }
@@ -90,6 +92,7 @@ void AllocationManager::stageData(VkBuffer target, size_t offset, const void* so
 class VulkanBuffer : public IBuffer {
 public:
     VulkanBuffer(IVulkanWindow* window, size_t size, bool shared) : IBuffer(size) {
+        ltrace();
         this->window = window;
         this->allocMgr = window->allocMgr();
         VkBufferCreateInfo bufferInfo{};
@@ -115,11 +118,13 @@ public:
     }
 
     virtual ~VulkanBuffer() {
+        ltrace();
         static_cast<IResourceOwner*>(this)->dispose();
     }
 
 protected:
     void dispose(bool disposing) override {
+        ltrace();
         vmaDestroyBuffer(allocMgr->allocator, vkBuffer, allocation);
     }
 

@@ -7,6 +7,7 @@ class VulkanPipeline : public IVulkanPipeline {
    public:
     VulkanPipeline(VkDevice device, VkPipeline pipeline,
                    VkPipelineLayout layout, IRenderPass* renderPass) {
+        ltrace();
         this->device = device;
         this->vkPipeline = pipeline;
         this->vkPipelineLayout = layout;
@@ -15,10 +16,12 @@ class VulkanPipeline : public IVulkanPipeline {
     }
 
     ~VulkanPipeline() override {
+        ltrace();
         static_cast<IResourceOwner*>(this)->dispose();
     }
 
     void dispose(bool disposing) override {
+        ltrace();
         vkDestroyPipeline(device, vkPipeline, nullptr);
         vkDestroyPipelineLayout(device, vkPipelineLayout, nullptr);
     }
@@ -43,11 +46,13 @@ static VkFormat int64Formats[] = {
 class VulkanPipelineBuilder : public hotfish::PipelineBuilder {
    public:
     VulkanPipelineBuilder(IVulkanWindow* window, IResourceOwner* owner) {
+        ltrace();
         this->window = window;
         this->owner = owner;
     }
 
     ~VulkanPipelineBuilder() override {
+        ltrace();
         for (auto shader : shaders)
             vkDestroyShaderModule(window->vkDevice(), shader, nullptr);
     }
@@ -109,6 +114,7 @@ class VulkanPipelineBuilder : public hotfish::PipelineBuilder {
     }
 
     VulkanPipeline* build(IRenderPass* renderPass, int subpassIndex) {
+        ltrace();
         std::vector<VkDynamicState> dynamicStates = {VK_DYNAMIC_STATE_VIEWPORT,
                                                      VK_DYNAMIC_STATE_SCISSOR};
 

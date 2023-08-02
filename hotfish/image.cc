@@ -78,6 +78,7 @@ void AllocationManager::stageImage(VkImage target, const ImageData* image) {
 class VulkanImage : public IVulkanImage {
    public:
     VulkanImage(IVulkanWindow* window, IResourceGroup* resourceGroup, const ImageData* image) {
+        ltrace();
         this->window = window;
         this->allocMgr = window->allocMgr();
         VkImageCreateInfo imageInfo{};
@@ -103,10 +104,14 @@ class VulkanImage : public IVulkanImage {
         allocMgr->stageImage(vkImage, image);
     }
 
-    virtual ~VulkanImage() { static_cast<IResourceOwner*>(this)->dispose(); }
+    virtual ~VulkanImage() {
+        ltrace();
+        static_cast<IResourceOwner*>(this)->dispose();
+    }
 
    protected:
     void dispose(bool disposing) {
+        ltrace();
         vmaDestroyImage(allocMgr->allocator, vkImage, vmaAllocation);
     }
 

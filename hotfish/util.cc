@@ -8,6 +8,42 @@
 #include <shaderc/shaderc.hpp>
 #define STB_IMAGE_IMPLEMENTATION
 #include <stb_image.h>
+#include <iomanip>
+
+#if !defined(NDEBUG) && defined(HOTFISH_TRACE)
+static int hf__trace_indent = 0;
+
+FunctionTracer::FunctionTracer(const char* name, const char* id) {
+    m_name = name;
+    m_id = id;
+    std::cout << std::setfill(' ') << std::setw(2*hf__trace_indent + 1) << ' '
+              << "->" << name << "[#" << id << ']' << std::endl;
+    ++hf__trace_indent;
+}
+
+FunctionTracer::~FunctionTracer() {
+    --hf__trace_indent;
+    std::cout << std::setfill(' ') << std::setw(2*hf__trace_indent + 1) << ' '
+              << "<-" << m_name << "[#" << m_id << ']' << std::endl;
+}
+
+void ldebug(const char* message) {
+    std::cout << message << std::endl;
+}
+
+static std::map<void*, std::string> hf__trace_ids;
+
+const char* hf__trace_getid(void* obj) {
+    auto it = hf__trace_ids.find(obj);
+    if (it != hf__trace_ids.end())
+        return it->second.data();
+    int id = std::size(hf__trace_ids);
+    auto str = std::to_string(id);
+    hf__trace_ids[obj] = str;
+    return hf__trace_ids[obj].data();
+}
+
+#endif
 
 IResourceOwner::~IResourceOwner() {
     assert(this->isDisposed && "object destructed without being disposed");

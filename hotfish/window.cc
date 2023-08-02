@@ -101,6 +101,7 @@ std::unique_ptr<hotfish::ResourceGroup> BaseResourceGroup<Base, Derived>::addRes
 class VulkanWindow : public BaseResourceGroup<IVulkanWindow, VulkanWindow> {
 public:
     VulkanWindow(const char* title, int desiredWidth, int desiredHeight, hotfish::WindowCreateFlags flags) {
+        ltrace();
         initVulkan(title, desiredWidth, desiredHeight, flags);
         pickPhysicalDevice(flags);
         createAllocator();
@@ -108,6 +109,7 @@ public:
 
     virtual ~VulkanWindow()
     {
+        ltrace();
         vkDeviceWaitIdle(device);
         static_cast<IResourceOwner*>(this)->dispose();
         for (auto dc : dcPool)
@@ -142,15 +144,11 @@ public:
     }
 
     hotfish::DrawContext* drawContext() override {
-        if (currentSwapchain == nullptr)
-            recreateSwapchain();
-        int width, height;
-        glfwGetFramebufferSize(window, &width, &height);
-        auto extent = currentSwapchain->vkExtent();
-        if (extent.width != width || extent.height != height)
-            recreateSwapchain();
+        ftrace();
+        ensureValidSwapchain();
         auto dc = dcPool[dcIndex];
         if (!dc->beginRecording()) {
+            ldebug("drawContext: No swapchain after starting recording");
             recreateSwapchain();
             if (!dc->beginRecording())
                 throw std::runtime_error("cannot start frame");
@@ -186,13 +184,12 @@ public:
     ISwapchain* swapchain() override {
         if (disposed())
             throw std::runtime_error("window is disposed, cannot use swapchain");
-        if (currentSwapchain.get() == nullptr)
-            recreateSwapchain();
+        ensureValidSwapchain();
         return currentSwapchain.get();
     }
 
     void invalidateSwapchain() override {
-        currentSwapchain.reset();
+        swapchainInvalid = true;
     }
 
     AllocationManager* allocMgr() override {
@@ -206,6 +203,7 @@ public:
 
 protected:
     void dispose(bool disposing) override {
+        ltrace();
         allocator.reset();
         for (auto dc : dcPool)
             dc->dispose();
@@ -240,6 +238,7 @@ private:
     std::vector<IDrawContext*> dcPool;
     int dcIndex;
     VkFormat depthFormat;
+    bool swapchainInvalid;
 
     void initVulkan(const char* title, int desiredWidth, int desiredHeight,
                     hotfish::WindowCreateFlags flags) {
@@ -459,7 +458,18 @@ private:
         return VK_FORMAT_UNDEFINED;
     }
 
+    void ensureValidSwapchain() {
+        int width, height;
+        glfwGetFramebufferSize(window, &width, &height);
+        auto extent = currentSwapchain->vkExtent();
+        if (swapchainInvalid || currentSwapchain.get() == nullptr ||
+            extent.width != width || extent.height != height)
+            recreateSwapchain();
+        swapchainInvalid = false;
+    }
+
     void recreateSwapchain() {
+        ltrace();
         int width, height;
         glfwGetFramebufferSize(window, &width, &height);
         while (width == 0 || height == 0) {

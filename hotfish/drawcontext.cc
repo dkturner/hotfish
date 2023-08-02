@@ -5,6 +5,7 @@
 class VulkanDrawContext : public IDrawContext {
 public:
     VulkanDrawContext(IVulkanWindow* window, VkCommandPool gfxCmdPool) {
+        ftrace();
         this->window = window;
         this->recording = false;
         VkCommandBufferAllocateInfo allocInfo{};
@@ -30,13 +31,15 @@ public:
     }
 
     bool beginRecording() override {
+        ftrace();
         this->extent = window->swapchain()->vkExtent();
         this->currentPass = nullptr;
         vkWaitForFences(window->vkDevice(), 1, &inFlightFence, VK_TRUE, UINT64_MAX);
         auto result = vkAcquireNextImageKHR(
             window->vkDevice(), window->swapchain()->vkSwapchain(), UINT64_MAX,
             imageAvailableSemaphore, VK_NULL_HANDLE, &imageIndex);
-        if (result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_SUBOPTIMAL_KHR)
+        //if (result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_SUBOPTIMAL_KHR)
+        if (result != VK_SUCCESS)
             return false;
         vkResetFences(window->vkDevice(), 1, &inFlightFence);
         vkResetCommandBuffer(renderCmdBuf, 0);
@@ -52,7 +55,8 @@ public:
         return true;
     }
 
-    void present() override { 
+    void present() override {
+        ftrace();
         guardRecordMode();
         this->recording = false;
         if (this->currentPass != nullptr) 
@@ -92,6 +96,7 @@ public:
     }
 
     void renderPass(hotfish::RenderPass* renderPass) override {
+        ftrace();
         guardRecordMode();
         if (this->currentPass != nullptr)
             vkCmdEndRenderPass(renderCmdBuf);
@@ -112,7 +117,8 @@ public:
                              VK_SUBPASS_CONTENTS_INLINE);
     }
 
-    void pipeline(hotfish::Pipeline* pipeline) override { 
+    void pipeline(hotfish::Pipeline* pipeline) override {
+        ftrace();
         guardRecordMode();
         auto pl = static_cast<IVulkanPipeline*>(pipeline);
         if (currentPass == nullptr)

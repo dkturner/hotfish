@@ -23,6 +23,7 @@ class VulkanDescriptorSet : public IDescriptorSet {
                         std::vector<UniformBuffer>&& ubos,
                         std::vector<TextureBuffer>&& textures)
         : ubos(ubos) {
+        ltrace();
         this->window = window;
         this->vkDescriptorPool = pool;
         this->vkDescriptorSetLayout = layout;
@@ -87,6 +88,7 @@ class VulkanDescriptorSet : public IDescriptorSet {
     }
 
     virtual ~VulkanDescriptorSet() {
+        ltrace();
         static_cast<IResourceOwner*>(this)->dispose();
     }
 
@@ -109,7 +111,8 @@ class VulkanDescriptorSet : public IDescriptorSet {
 
    protected:
     void dispose(bool disposing) override {
-        for (int i = 0; i < samplers.size(); ++ i)
+        ltrace();
+        for (int i = 0; i < samplers.size(); ++i)
             vkDestroySampler(this->window->vkDevice(), samplers[i], nullptr);
         for (int i = 0; i < imageViews.size(); ++i)
             vkDestroyImageView(this->window->vkDevice(), imageViews[i], nullptr);

@@ -14,6 +14,43 @@
 #include <hotfish/hotfish.hpp>
 #include <vk_mem_alloc.h>
 
+#if defined(NDEBUG) || !defined(HOTFISH_TRACE)
+#define ftrace()
+#define ltrace()
+#define ldebug(text)
+#else
+
+#if defined(__GNUC__)
+#define HOTFISH_FUNC_NAME __PRETTY_FUNCTION__
+#elif defined(__FUNCSIG__)
+#define HOTFISH_FUNC_NAME __FUNCSIG__
+#elif defined(__FUNCTION__)
+#define HOTFISH_FUNC_NAME __FUNCTION__
+#elif defined(__cplusplus) && (__cplusplus >= 201103)
+#define HOTFISH_FUNC_NAME __PRETTY_FUNCTION__
+#else
+#define HOTFISH_FUNC_NAME "undefined"
+#endif
+
+struct FunctionTracer {
+    FunctionTracer(const char* name, const char* id);
+    ~FunctionTracer();
+    const char* m_name;
+    const char* m_id;
+};
+
+const char* hf__trace_getid(void* obj);
+void ldebug(const char* message);
+
+#define ltrace() FunctionTracer hf__trace(HOTFISH_FUNC_NAME, hf__trace_getid(this))
+#ifdef HOTFISH_TRACE_DRAW
+#define ftrace() FunctionTracer hf__trace(HOTFISH_FUNC_NAME, hf__trace_getid(this))
+#else
+#define ftrace()
+#endif
+
+#endif
+
 class ImageData {
    public:
     int width;

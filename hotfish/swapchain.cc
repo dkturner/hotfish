@@ -6,6 +6,7 @@ class VulkanSwapchain : public ISwapchain {
 public:
     VulkanSwapchain(IVulkanWindow* window, int width, int height,
                     ISwapchain* retiredSwapchain) {
+        ltrace();
         this->window = window;
         this->swapChainExtent.width = width;
         this->swapChainExtent.height = height;
@@ -13,6 +14,7 @@ public:
     }
 
     virtual ~VulkanSwapchain() {
+        ltrace();
         static_cast<IResourceOwner*>(this)->dispose();
     }
 
@@ -38,6 +40,7 @@ public:
 
    protected:
     void dispose(bool disposing) override {
+        ltrace();
         auto device = window->vkDevice();
         vkDeviceWaitIdle(device);
         for (auto imageView : swapChainImageViews)
@@ -58,6 +61,7 @@ private:
     VkExtent2D swapChainExtent;
 
     void createSwapchain(ISwapchain* retiredSwapchain) {
+        ltrace();
         auto surface = window->vkSurface();
         const SwapchainSupportDetails& swapChainSupport = window->vkSwapchainSupport();
         VkSurfaceFormatKHR surfaceFormat = chooseSwapSurfaceFormat(swapChainSupport.formats);
