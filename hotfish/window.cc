@@ -110,10 +110,11 @@ public:
     virtual ~VulkanWindow()
     {
         ltrace();
-        vkDeviceWaitIdle(device);
-        static_cast<IResourceOwner*>(this)->dispose();
-        for (auto dc : dcPool)
-            delete dc;
+        if (!disposed()) {
+            vkDeviceWaitIdle(device);
+            static_cast<IResourceOwner*>(this)->dispose();
+        }
+        for (auto dc : dcPool) delete dc;
     }
 
     bool shouldClose() override {
@@ -121,7 +122,6 @@ public:
     }
 
     void pollEvents() override {
-        //drawFrame();
         glfwPollEvents();
     }
 

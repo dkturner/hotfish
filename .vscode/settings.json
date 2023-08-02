@@ -97,5 +97,9 @@
         "queue": "cpp",
         "stack": "cpp",
         "target": "cpp"
-    }
+    },
+    "[python]": {
+        "editor.defaultFormatter": "ms-python.black-formatter"
+    },
+    "python.formatting.provider": "none"
 }

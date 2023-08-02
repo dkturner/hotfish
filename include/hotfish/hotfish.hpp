@@ -274,6 +274,8 @@ class DrawContext {
         ds->setUniform(this, binding, reinterpret_cast<const uint8_t*>(&uniform),
                       sizeof(TUniform));
     }
+   protected:
+    virtual ~DrawContext() {}
 };
 
 enum WindowCreateFlags {

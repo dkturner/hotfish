@@ -9,6 +9,7 @@ project(hotfish VERSION 0.1.0 LANGUAGES CXX)
 include(CTest)
 enable_testing()
 
+find_package(Python COMPONENTS Interpreter Development)
 find_package(Vulkan REQUIRED)
 
 # Assuming a system-wide install of glslang and SPIRV-Tools. If you really
@@ -40,6 +41,9 @@ add_subdirectory(extern/shaderc)
 
 add_subdirectory(extern/glm)
 add_subdirectory(extern/VulkanMemoryAllocator)
+if(Python_FOUND)
+    add_subdirectory(extern/pybind11)
+endif()
 
 add_subdirectory(hotfish)
 add_subdirectory(samples)

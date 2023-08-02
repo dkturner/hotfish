@@ -1,0 +1,67 @@
+from hotfish.direct import *
+
+VERTEX_SHADER = """
+#version 450
+
+layout(location = 0) out vec3 fragColor;
+
+vec2 positions[3] = vec2[](
+    vec2(0.0, -0.5),
+    vec2(-0.5, 0.5),
+    vec2(0.5, 0.5)
+);
+
+vec3 colors[3] = vec3[](
+    vec3(1.0, 0.0, 0.0),
+    vec3(0.0, 0.0, 1.0),
+    vec3(0.0, 1.0, 0.0)
+);
+
+void main() {
+    gl_Position = vec4(positions[gl_VertexIndex], 0.0, 1.0);
+    fragColor = colors[gl_VertexIndex];
+}
+"""
+
+FRAGMENT_SHADER ="""
+#version 450
+
+layout(location = 0) in vec3 fragColor;
+
+layout(location = 0) out vec4 outColor;
+
+void main() {
+    outColor = vec4(fragColor, 1.0);
+}
+"""
+
+
+if __name__ == "__main__":
+    w = Window(title="Hello, triangle!")
+    pb = w.addPipeline()
+    pb.depthTest(False)
+    pb.vertexShader(VERTEX_SHADER)
+    pb.fragmentShader(FRAGMENT_SHADER)
+    pipeline = pb.attach(w)
+    while not w.shouldClose():
+        w.pollEvents()
+        dc = w.drawContext()
+        dc.pipeline(pipeline)
+        dc.drawVertices(3)
+        dc.present()
+
+    """
+        auto pb = app->addPipeline();
+    pb->depthTest(false);
+    pb->vertexShader(vertexShader);
+    pb->fragmentShader(fragmentShader);
+    hotfish::Pipeline* pipeline = pb->attach(app.get());
+
+    while (!app->shouldClose()) {
+        app->pollEvents();
+        hotfish::DrawScope d(app.get());
+        d->pipeline(pipeline);
+        d->drawVertices(3);
+        printFramecount();
+    }
+"""

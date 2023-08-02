@@ -1,4 +1,4 @@
-add_library(hotfish SHARED 
+set(hotfish_SOURCES
     util.cc 
     window.cc 
     pipeline.cc 
@@ -10,7 +10,26 @@ add_library(hotfish SHARED
     descriptor.cc
     image.cc
 )
+if(Python_FOUND)
+set(hotfish_SOURCES ${hotfish_SOURCES} python.cc)
+else()
+message(WARNING "Building hotfish without Python bindings. If this isn't what you wanted, check whether the Python headers are installed.")
+endif()
+add_library(hotfish SHARED ${hotfish_SOURCES})
 set_property(TARGET hotfish PROPERTY CXX_STANDARD 17)
 # target_compile_definitions(hotfish PRIVATE HOTFISH_TRACE)
 target_include_directories(hotfish PUBLIC ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/extern/stb shaderc)
-target_link_libraries(hotfish PUBLIC ${Vulkan_LIBRARIES} PRIVATE glfw shaderc glm::glm GPUOpen::VulkanMemoryAllocator)
+target_link_libraries(hotfish 
+    PUBLIC ${Vulkan_LIBRARIES}
+    PRIVATE 
+        glfw
+        shaderc
+        glm::glm
+        GPUOpen::VulkanMemoryAllocator
+        Python::Python
+        pybind11::headers
+)
+
+add_custom_command(TARGET hotfish POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:hotfish> ${PROJECT_BINARY_DIR}/samples/hotfish.so
+)
