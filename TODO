@@ -1,0 +1,14 @@
+# Aspect ratio
+# Resize logic
+# SceneGraph / renderer
+# Shader libraries
+# Shader reflection
+# Tesselation and compute shaders
+# Mipmaps
+# Common model formats
+# More access to Vulkan configuration
+# Subpasses
+# Python bindings
+# PBR common routines
+# 2D UI
+# Pipeline cache
