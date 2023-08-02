@@ -15,3 +15,6 @@
 [submodule "extern/stb"]
 	path = extern/stb
 	url = ../../nothings/stb
+[submodule "extern/pybind11"]
+	path = extern/pybind11
+	url = ../../pybind/pybind11
