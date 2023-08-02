@@ -2,11 +2,14 @@
 #include "common.hpp"
 
 
+static int nextSwapchainId = 0;
+
 class VulkanSwapchain : public ISwapchain {
 public:
     VulkanSwapchain(IVulkanWindow* window, int width, int height,
                     ISwapchain* retiredSwapchain) {
         ltrace();
+        this->id = ++nextSwapchainId;
         this->window = window;
         this->swapChainExtent.width = width;
         this->swapChainExtent.height = height;
