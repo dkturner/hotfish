@@ -290,6 +290,16 @@ inline WindowCreateFlags operator & (WindowCreateFlags a, WindowCreateFlags b) {
     return static_cast<WindowCreateFlags>(static_cast<int>(a) & static_cast<int>(b));
 }
 
+struct Size2D {
+    int width;
+    int height;
+
+    inline bool operator == (const Size2D& other) {
+        return width == other.width && height == other.height;
+    }
+    inline bool operator != (const Size2D& other) { return !(*this == other); }
+};
+
 class Window : public ResourceGroup {
    public:
     virtual ~Window() = default;
@@ -298,6 +308,7 @@ class Window : public ResourceGroup {
     virtual void close() = 0;
     virtual DrawContext* drawContext() = 0;
     virtual int maxMultisampleLevel() = 0;
+    virtual Size2D windowSize() = 0;
 
     void mainLoop() {
         while (!shouldClose()) pollEvents();

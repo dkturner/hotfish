@@ -177,6 +177,12 @@ public:
     VkPhysicalDeviceProperties* vkDeviceProperties() override { return &deviceProperties; }
     VkFormat preferredDepthFormat() override { return depthFormat; }
 
+    virtual hotfish::Size2D windowSize() {
+        hotfish::Size2D size;
+        glfwGetWindowSize(window, &size.width, &size.height);
+        return size;
+    }
+
     const SwapchainSupportDetails& vkSwapchainSupport() override {
         return swapchainSupport;
     }

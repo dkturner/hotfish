@@ -248,10 +248,6 @@ int main() {
     buf->setData(indexDataOffset, indices.data, indices.data + indices.size);
 
     Uniforms mvp;
-    mvp.proj = OpenGLToVulkan * glm::perspective(
-        glm::radians(45.0f),
-        800 / (float)600, 0.1f, 1000.0f);
-    mvp.projInv = glm::inverse(mvp.proj);
     glm::mat4 viewA =
         glm::lookAt(glm::vec3(5.0f, -40.0f, 25.0f),
                     glm::vec3(0.0f, 10.0f, 0.0f), glm::vec3(0.0f, 0.0f, 1.0f));
@@ -264,8 +260,19 @@ int main() {
     glm::vec4 tranB = viewB[3];
 
     auto startTime = std::chrono::high_resolution_clock::now();
+    Size2D lastWindowSize { 0, 0 };
     while (!app->shouldClose()) {
         app->pollEvents();
+        auto windowSize = app->windowSize();
+        if (windowSize != lastWindowSize) {
+            mvp.proj = OpenGLToVulkan *
+                glm::perspective(
+                    glm::radians(45.0f),
+                    windowSize.width / (float)windowSize.height,
+                    0.1f, 1000.0f);
+            mvp.projInv = glm::inverse(mvp.proj);
+            lastWindowSize = windowSize;
+        }
         DrawScope d(app.get());
         auto currentTime = std::chrono::high_resolution_clock::now();
         float time = std::chrono::duration<float, std::chrono::seconds::period>(

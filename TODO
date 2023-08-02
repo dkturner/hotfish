@@ -1,5 +1,4 @@
-# Aspect ratio
-# Resize logic
+# Resize logic - final bugs / race-conditions
 # SceneGraph / renderer
 # Shader libraries
 # Shader reflection
