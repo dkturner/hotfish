@@ -1,5 +1,6 @@
 #ifdef HOTFISH_SAUCE
 
+#include <atomic>
 #include <set>
 #include <optional>
 #include <algorithm>
@@ -154,6 +155,7 @@ class ISubpass : public hotfish::Subpass {
 
 class ISwapchain : public IResourceOwner {
 public:
+    int id;
     virtual VkFormat vkImageFormat() const = 0;
     virtual const VkExtent2D& vkExtent() const = 0;
     virtual VkSwapchainKHR vkSwapchain() = 0;

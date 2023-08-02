@@ -2,7 +2,7 @@
 #include "common.hpp"
 
 
-static int nextSwapchainId = 0;
+static std::atomic_int32_t nextSwapchainId = 0;
 
 class VulkanSwapchain : public ISwapchain {
 public:
