@@ -89,6 +89,7 @@ class IRenderPass : public hotfish::RenderPass, public IResourceOwner {
     IResourceGroup* resourceGroup;
     virtual VkRenderPass vkRenderPass() = 0;
     virtual VkFramebuffer vkFramebuffer(int imageIndex) = 0;
+    virtual VkSampleCountFlagBits multisampleBits() = 0;
 };
 
 
@@ -206,7 +207,7 @@ hotfish::PipelineBuilder* _newPipelineBuilder(IVulkanWindow* window, IResourceOw
 hotfish::DescriptorSetBuilder* _newDescriptorSetBuilder(IVulkanWindow* window, IResourceOwner* owner, hotfish::ResourceGroup* resourceGroup);
 ISwapchain* _newSwapchain(IVulkanWindow* window, int width, int height,
                           ISwapchain* retiredSwapchain);
-IRenderPass* _newRenderPass(IVulkanWindow* window, IResourceGroup* resourceGroup);
+IRenderPass* _newRenderPass(IVulkanWindow* window, IResourceGroup* resourceGroup, int multisampleLevel);
 IDrawContext* _newDrawContext(IVulkanWindow* window, VkCommandPool gfxCmdPool);
 IBuffer* _newBuffer(IVulkanWindow* window, IResourceGroup* resourceGroup, size_t size, bool shared);
 IVulkanImage* _newImage(IVulkanWindow* window, IResourceGroup* resourceGroup, const ImageData* image);

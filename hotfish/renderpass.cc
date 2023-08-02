@@ -1,6 +1,19 @@
 #define HOTFISH_SAUCE
 #include "common.hpp"
 
+static VkSampleCountFlagBits getMultisampleBits(int multisampleLevel) {
+    switch (multisampleLevel) {
+        case 0: return VK_SAMPLE_COUNT_1_BIT;
+        case 1: return VK_SAMPLE_COUNT_2_BIT;
+        case 2: return VK_SAMPLE_COUNT_4_BIT;
+        case 3: return VK_SAMPLE_COUNT_8_BIT;
+        case 4: return VK_SAMPLE_COUNT_16_BIT;
+        case 5: return VK_SAMPLE_COUNT_32_BIT;
+        default:
+        case 6: return VK_SAMPLE_COUNT_64_BIT;
+    }
+}
+
 class VulkanSubpass : public ISubpass {
    public:
     VulkanSubpass(IRenderPass* renderPass, int subpassIndex) {
@@ -11,9 +24,12 @@ class VulkanSubpass : public ISubpass {
 
 class VulkanRenderPass : public IRenderPass {
    public:
-    VulkanRenderPass(IVulkanWindow* window, IResourceGroup* resourceGroup) {
+    VulkanRenderPass(IVulkanWindow* window, IResourceGroup* resourceGroup,
+                     int multisampleLevel) {
         this->resourceGroup = resourceGroup;
         this->window = window;
+        this->multisampleLevel =
+            std::clamp(multisampleLevel, 0, window->maxMultisampleLevel());
         createRenderPass();
     }
 
@@ -29,6 +45,10 @@ class VulkanRenderPass : public IRenderPass {
         if (framebuffers == nullptr)
             framebuffers.reset(new FramebufferArray(this));
         return framebuffers->get(imageIndex);
+    }
+
+    VkSampleCountFlagBits multisampleBits() override {
+        return getMultisampleBits(multisampleLevel);
     }
 
     virtual ~VulkanRenderPass() {
@@ -52,12 +72,21 @@ class VulkanRenderPass : public IRenderPass {
             this->swapchain = owner->window->swapchain();
             this->owner->attach(this);
             this->swapchain->attach(this);
+            this->multisampleBits = getMultisampleBits(owner->multisampleLevel);
+            createMultisampleImage();
             createDepthImage();
             auto extent = swapchain->vkExtent();
             framebuffers.resize(swapchain->size());
             for (size_t i = 0; i < swapchain->size(); i++) {
-                std::array<VkImageView, 2> attachments = {
-                    swapchain->vkImageView(i), depthImageView};
+                std::vector<VkImageView> attachments;
+                if (owner->multisampleLevel > 0) {
+                    attachments.push_back(multisampleImageView);
+                    attachments.push_back(depthImageView);
+                    attachments.push_back(swapchain->vkImageView(i));
+                } else {
+                    attachments.push_back(swapchain->vkImageView(i));
+                    attachments.push_back(depthImageView);
+                }
 
                 VkFramebufferCreateInfo framebufferInfo{};
                 framebufferInfo.sType =
@@ -84,6 +113,12 @@ class VulkanRenderPass : public IRenderPass {
 
        protected:
         void dispose(bool disposing) override {
+            if (multisampleImage != nullptr) {
+                vkDestroyImageView(owner->window->vkDevice(), 
+                                   multisampleImageView, nullptr);
+                vmaDestroyImage(owner->window->allocMgr()->allocator,
+                                multisampleImage, multisampleAllocation);
+            }
             vkDestroyImageView(owner->window->vkDevice(), depthImageView,
                                nullptr);
             vmaDestroyImage(owner->window->allocMgr()->allocator, depthImage,
@@ -97,6 +132,52 @@ class VulkanRenderPass : public IRenderPass {
         VkImage depthImage;
         VmaAllocation depthImageAllocation;
         VkImageView depthImageView;
+        VkImage multisampleImage;
+        VmaAllocation multisampleAllocation;
+        VkImageView multisampleImageView;
+        VkSampleCountFlagBits multisampleBits;
+
+        void createMultisampleImage() {
+            if (owner->multisampleLevel == 0) {
+                multisampleImage = nullptr;
+                return;
+            }
+            auto extents = swapchain->vkExtent();
+            VkImageCreateInfo imageInfo{};
+            imageInfo.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+            imageInfo.imageType = VK_IMAGE_TYPE_2D;
+            imageInfo.extent.width = extents.width;
+            imageInfo.extent.height = extents.height;
+            imageInfo.extent.depth = 1;
+            imageInfo.mipLevels = 1;
+            imageInfo.arrayLayers = 1;
+            imageInfo.format = swapchain->vkImageFormat();
+            imageInfo.tiling = VK_IMAGE_TILING_OPTIMAL;
+            imageInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+            imageInfo.usage = VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+            imageInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+            imageInfo.samples = multisampleBits;
+            imageInfo.flags = 0;
+            VmaAllocationCreateInfo allocInfo{};
+            allocInfo.usage = VMA_MEMORY_USAGE_AUTO;
+            if (vmaCreateImage(owner->window->allocMgr()->allocator, &imageInfo,
+                               &allocInfo, &multisampleImage, &multisampleAllocation,
+                               nullptr) < 0)
+                throw std::runtime_error("failed to allocate image memory");
+            VkImageViewCreateInfo viewInfo{};
+            viewInfo.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+            viewInfo.image = multisampleImage;
+            viewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
+            viewInfo.format = imageInfo.format;
+            viewInfo.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+            viewInfo.subresourceRange.baseMipLevel = 0;
+            viewInfo.subresourceRange.levelCount = 1;
+            viewInfo.subresourceRange.baseArrayLayer = 0;
+            viewInfo.subresourceRange.layerCount = 1;
+            if (vkCreateImageView(owner->window->vkDevice(), &viewInfo, nullptr,
+                                  &multisampleImageView) != VK_SUCCESS)
+                throw std::runtime_error("failed to create image view");
+        }
 
         void createDepthImage() {
             auto extents = swapchain->vkExtent();
@@ -113,7 +194,7 @@ class VulkanRenderPass : public IRenderPass {
             imageInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
             imageInfo.usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
             imageInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-            imageInfo.samples = VK_SAMPLE_COUNT_1_BIT;
+            imageInfo.samples = multisampleBits;
             imageInfo.flags = 0;
             VmaAllocationCreateInfo allocInfo{};
             allocInfo.usage = VMA_MEMORY_USAGE_AUTO;
@@ -140,24 +221,26 @@ class VulkanRenderPass : public IRenderPass {
     VkRenderPass renderPass;
     std::list<VulkanSubpass> subpasses;
     std::unique_ptr<FramebufferArray> framebuffers;
+    int multisampleLevel;
 
     void createRenderPass() {
         auto swapchain = window->swapchain();
+        auto msaaSamples = getMultisampleBits(multisampleLevel);
         VkAttachmentDescription colorAttachment{};
         colorAttachment.format = swapchain->vkImageFormat();
-        colorAttachment.samples = VK_SAMPLE_COUNT_1_BIT;
+        colorAttachment.samples = msaaSamples;
         colorAttachment.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
         colorAttachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
         colorAttachment.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
         colorAttachment.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
         colorAttachment.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-        colorAttachment.finalLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+        colorAttachment.finalLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
         VkAttachmentReference colorAttachmentRef{};
         colorAttachmentRef.attachment = 0;
         colorAttachmentRef.layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
         VkAttachmentDescription depthAttachment{};
         depthAttachment.format = window->preferredDepthFormat();
-        depthAttachment.samples = VK_SAMPLE_COUNT_1_BIT;
+        depthAttachment.samples = msaaSamples;
         depthAttachment.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
         depthAttachment.storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
         depthAttachment.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
@@ -167,11 +250,25 @@ class VulkanRenderPass : public IRenderPass {
         VkAttachmentReference depthAttachmentRef{};
         depthAttachmentRef.attachment = 1;
         depthAttachmentRef.layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+        VkAttachmentDescription colorAttachmentResolve{};
+        colorAttachmentResolve.format = swapchain->vkImageFormat();
+        colorAttachmentResolve.samples = VK_SAMPLE_COUNT_1_BIT;
+        colorAttachmentResolve.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+        colorAttachmentResolve.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        colorAttachmentResolve.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+        colorAttachmentResolve.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+        colorAttachmentResolve.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        colorAttachmentResolve.finalLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+        VkAttachmentReference colorAttachmentResolveRef{};
+        colorAttachmentResolveRef.attachment = 2;
+        colorAttachmentResolveRef.layout =
+            VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
         VkSubpassDescription subpass{};
         subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
         subpass.colorAttachmentCount = 1;
         subpass.pColorAttachments = &colorAttachmentRef;
         subpass.pDepthStencilAttachment = &depthAttachmentRef;
+        subpass.pResolveAttachments = multisampleLevel > 0 ? &colorAttachmentResolveRef : nullptr;
         VkSubpassDependency dependency{};
         dependency.srcSubpass = VK_SUBPASS_EXTERNAL;
         dependency.dstSubpass = 0;
@@ -184,10 +281,11 @@ class VulkanRenderPass : public IRenderPass {
             VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT;
         dependency.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
                                    VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
-        VkAttachmentDescription attachments[] = {colorAttachment, depthAttachment};
+        VkAttachmentDescription attachments[] = {
+            colorAttachment, depthAttachment, colorAttachmentResolve};
         VkRenderPassCreateInfo renderPassInfo{};
         renderPassInfo.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
-        renderPassInfo.attachmentCount = 2;
+        renderPassInfo.attachmentCount = multisampleLevel > 0 ? 3 : 2;
         renderPassInfo.pAttachments = attachments;
         renderPassInfo.subpassCount = 1;
         renderPassInfo.pSubpasses = &subpass;
@@ -200,6 +298,7 @@ class VulkanRenderPass : public IRenderPass {
 };
 
 IRenderPass* _newRenderPass(IVulkanWindow* window,
-                            IResourceGroup* resourceGroup) {
-    return new VulkanRenderPass(window, resourceGroup);
+                            IResourceGroup* resourceGroup,
+                            int multisampleLevel) {
+    return new VulkanRenderPass(window, resourceGroup, multisampleLevel);
 }

@@ -88,6 +88,10 @@ class VulkanPipelineBuilder : public hotfish::PipelineBuilder {
 
     }
 
+    void depthTest(bool enabled) override {
+        this->depthTesting = enabled;
+    }
+
     hotfish::Pipeline* attach(hotfish::Subpass* subpass) override {
         auto vsubpass = dynamic_cast<ISubpass*>(subpass);
         auto pipeline = build(vsubpass->renderPass, vsubpass->subpassIndex);
@@ -160,7 +164,7 @@ class VulkanPipelineBuilder : public hotfish::PipelineBuilder {
         multisampling.sType =
             VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;
         multisampling.sampleShadingEnable = VK_FALSE;
-        multisampling.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+        multisampling.rasterizationSamples = renderPass->multisampleBits();
         multisampling.minSampleShading = 1.0f;           // Optional
         multisampling.pSampleMask = nullptr;             // Optional
         multisampling.alphaToCoverageEnable = VK_FALSE;  // Optional
@@ -204,14 +208,14 @@ class VulkanPipelineBuilder : public hotfish::PipelineBuilder {
             throw std::runtime_error("failed to create pipeline layout");
         VkGraphicsPipelineCreateInfo pipelineInfo{};
         pipelineInfo.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
-        pipelineInfo.stageCount = 2;
+        pipelineInfo.stageCount = this->stages.size();
         pipelineInfo.pStages = this->stages.data();
         pipelineInfo.pVertexInputState = &vertexInputInfo;
         pipelineInfo.pInputAssemblyState = &inputAssembly;
         pipelineInfo.pViewportState = &viewportState;
         pipelineInfo.pRasterizationState = &rasterizer;
         pipelineInfo.pMultisampleState = &multisampling;
-        pipelineInfo.pDepthStencilState = &depthStencil;
+        pipelineInfo.pDepthStencilState = depthTesting ? &depthStencil : nullptr;
         pipelineInfo.pColorBlendState = &colorBlending;
         pipelineInfo.pDynamicState = &dynamicState;
         pipelineInfo.layout = pipelineLayout;
@@ -236,6 +240,7 @@ class VulkanPipelineBuilder : public hotfish::PipelineBuilder {
     std::vector<VkVertexInputBindingDescription> vertexBindings;
     std::vector<VkVertexInputAttributeDescription> vertexAttributes;
     std::vector<VkDescriptorSetLayout> descriptorSets;
+    bool depthTesting = true;
 
     VkShaderModule createStage(const hotfish::Shader& shader,
                                VkShaderStageFlagBits flags) {

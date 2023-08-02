@@ -156,6 +156,8 @@ int main() {
     auto ubo = db->addUniform<Uniforms>();
     auto tex = db->addTexture(teximg);
     auto ds = db->create();
+
+    auto renderPass = app->addRenderPass(hotfish::MSAA_8X);
     auto pb = app->addPipeline();
     try {
         pb->vertexShader(vertexShader);
@@ -167,7 +169,8 @@ int main() {
     }
     pb->addVertexBinding(DType::float32, {3, 3, 3});
     pb->addDescriptorSet(ds);
-    auto pipeline = pb->attach(app.get());
+    auto pipeline = pb->attach(renderPass);
+
     auto mesh = scene->nodes["Teapot01"].as<Mesh>();
     auto vertices = mesh->getVertexResource();
     auto indices = mesh->getIndexResource();
@@ -176,6 +179,7 @@ int main() {
     auto buf = app->allocateBuffer(bufSize);
     buf->setData(vertices.data, vertices.data + vertices.size);
     buf->setData(indexDataOffset, indices.data, indices.data + indices.size);
+
     Uniforms mvp;
     mvp.view =
         glm::lookAt(glm::vec3(5.0f, -40.0f, 25.0f), glm::vec3(0.0f, 10.0f, 0.0f),
@@ -183,7 +187,8 @@ int main() {
     mvp.viewInv = glm::inverse(mvp.view);
     mvp.proj = OpenGLToVulkan * glm::perspective(
         glm::radians(45.0f),
-        800 / (float)600, 0.1f, 1000.0f);
+        800 / (float)600, 0.1f, 100.0f);
+
     auto startTime = std::chrono::high_resolution_clock::now();
     while (!app->shouldClose()) {
         app->pollEvents();

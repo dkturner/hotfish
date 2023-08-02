@@ -76,6 +76,16 @@ class Subpass : public Resource {
     virtual ~Subpass() = default;
 };
 
+enum MultisampleLevel {
+    MSAA_NONE = 0,
+    MSAA_2X = 1,
+    MSAA_4X = 2,
+    MSAA_8X = 3,
+    MSAA_16X = 4,
+    MSAA_32X = 5,
+    MSAA_64X = 6
+};
+
 class RenderPass : public Resource {
    public:
     virtual Subpass* addSubpass() = 0;
@@ -209,6 +219,7 @@ class PipelineBuilder {
     }
     virtual void fragmentShader(const Shader& shader) = 0;
     virtual set_t addDescriptorSet(const DescriptorSet* descriptorSet) = 0;
+    virtual void depthTest(bool enabled) = 0;
 
     virtual Pipeline* attach(Subpass* subpass) = 0;
     virtual Pipeline* attach(RenderPass* renderPass) = 0;
@@ -236,7 +247,7 @@ class ResourceGroup {
     virtual std::unique_ptr<ResourceGroup> addResourceGroup() = 0;
     virtual std::unique_ptr<PipelineBuilder> addPipeline() = 0;
     virtual std::unique_ptr<DescriptorSetBuilder> addDescriptorSet() = 0;
-    virtual RenderPass* addRenderPass() = 0;
+    virtual RenderPass* addRenderPass(int multisampleLevel = 0) = 0;
     virtual Buffer* allocateBuffer(size_t size, bool shared = false) = 0;
     virtual Image* loadImage(std::istream& stream) = 0;
     Image* loadImage(std::string_view filename);
@@ -284,6 +295,7 @@ class Window : public ResourceGroup {
     virtual void pollEvents() = 0;
     virtual void close() = 0;
     virtual DrawContext* drawContext() = 0;
+    virtual int maxMultisampleLevel() = 0;
 
     void mainLoop() {
         while (!shouldClose()) pollEvents();

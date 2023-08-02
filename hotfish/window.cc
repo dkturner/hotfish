@@ -25,9 +25,9 @@ public:
             _newDescriptorSetBuilder(window(), this, this));
     }
 
-    hotfish::RenderPass* addRenderPass() override {
+    hotfish::RenderPass* addRenderPass(int multisampleLevel) override {
         ensureValidState();
-        auto rp = _newRenderPass(window(), this);
+        auto rp = _newRenderPass(window(), this, multisampleLevel);
         attach(rp);
         deleteWithGroup(rp);
         return rp;
@@ -126,6 +126,19 @@ public:
     void close() override {
         vkDeviceWaitIdle(device);
         static_cast<IResourceOwner*>(this)->dispose();
+    }
+
+    int maxMultisampleLevel() override {
+        VkSampleCountFlags counts =
+            deviceProperties.limits.framebufferColorSampleCounts &
+            deviceProperties.limits.framebufferDepthSampleCounts;
+        if (counts & VK_SAMPLE_COUNT_64_BIT) return 6;
+        if (counts & VK_SAMPLE_COUNT_32_BIT) return 5;
+        if (counts & VK_SAMPLE_COUNT_16_BIT) return 4;
+        if (counts & VK_SAMPLE_COUNT_8_BIT) return 3;
+        if (counts & VK_SAMPLE_COUNT_4_BIT) return 2;
+        if (counts & VK_SAMPLE_COUNT_2_BIT) return 1;
+        return 0;
     }
 
     hotfish::DrawContext* drawContext() override {
