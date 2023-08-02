@@ -89,6 +89,8 @@ enum MultisampleLevel {
 class RenderPass : public Resource {
    public:
     virtual Subpass* addSubpass() = 0;
+    virtual Subpass* getSubpass(int i) = 0;
+    virtual int subpassCount() = 0;
 
    protected:
     virtual ~RenderPass() = default;

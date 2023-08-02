@@ -6,6 +6,7 @@
 #define GLM_FORCE_RADIANS
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
+#include <glm/gtc/quaternion.hpp>
 
 using namespace hotfish;
 
@@ -20,6 +21,7 @@ layout(binding = 0) uniform UniformBufferObject {
     mat4 view;
     mat4 proj;
     mat4 viewInv;
+    mat4 projInv;
 } ubo;
 layout(location = 0) out vec3 fragNormal;
 layout(location = 1) out vec2 fragTexCoord;
@@ -28,7 +30,7 @@ layout(location = 3) out vec3 vertexPosition;
 
 void main() {
     gl_Position = ubo.proj * ubo.view * ubo.model * vec4(position, 1);
-    eyePosition = vec3(ubo.viewInv[3].x, ubo.viewInv[3].y, ubo.viewInv[3].z);
+    eyePosition = ubo.viewInv[3].xyz;
     vec4 normalWorldRay = ubo.model * vec4(normal, 0);
     fragNormal = vec3(normalWorldRay.x, normalWorldRay.y, normalWorldRay.z);
     vec4 vxWorldPos = ubo.model * vec4(position, 1);
@@ -86,6 +88,10 @@ void main() {
     if (reflDir.z < 0) {
         vec3 ground = vertexPosition + s * reflDir;
         int checker = (int(ground.x/5) ^ int(ground.y/5)) & 1;
+        if (ground.x < 0)
+            checker = 1 - checker;
+        if (ground.y < 0)
+            checker = 1 - checker;
         vec4 groundMaterial = checker > 0 ? matWhiteTile : matBlackTile;
         float lightIntensity = phongShading(groundMaterial, -reflDir, lightDir, vec3(0, 0, 1));
         float fresnel = fresnelReflectance(eyeDir, reflDir, 0.6);
@@ -97,10 +103,61 @@ void main() {
     reflectedComponent += toplight * exp(-10*reflDir.z*reflDir.z);
     //float intensity = phongShading(vec4(0.5, directComponent, reflectedComponent, 5), eyeDir, lightDir, n);
     float intensity = 0.4 + directComponent + reflectedComponent;
-    outColor = vec4(vec3(intensity), 1) * texture(texSampler, fragTexCoord);
+    vec4 specular = 0.2 * vec4(vec3(pow(clamp(reflectedComponent, 0, 1), 3.2)), 1);
+    outColor = vec4(vec3(intensity), 1) * (texture(texSampler, fragTexCoord) + specular);
     //outColor = vec4(n, 1.0);
     //outColor = vec4(fragTexCoord, 0.0, 1.0);
     //outColor = texture(texSampler, fragTexCoord);
+}
+)SHADER";
+
+const char* floorVtxShader = R"SHADER(
+#version 450
+
+vec2 positions[6] = vec2[](
+    vec2(-1, -1), vec2(-1,  1), vec2( 1,  1),
+    vec2( 1,  1), vec2( 1, -1), vec2(-1, -1)
+);
+layout(location = 0) out vec2 position;
+
+void main() {
+    position = positions[gl_VertexIndex];
+    gl_Position = vec4(position, 0.0, 1.0);
+}
+)SHADER";
+
+const char* floorFragShader = R"SHADER(
+#version 450
+
+layout(binding = 0) uniform UniformBufferObject {
+    mat4 model;
+    mat4 view;
+    mat4 proj;
+    mat4 viewInv;
+    mat4 projInv;
+} ubo;
+layout(location = 0) in vec2 position;
+layout(location = 0) out vec4 outColor;
+
+void main() {
+    vec3 eyePosition = ubo.viewInv[3].xyz;
+    vec4 unproject = ubo.viewInv * ubo.projInv * vec4(position, 1, 1);
+    vec3 pixelPosition = unproject.xyz / unproject.w;
+    vec3 eyeRay = normalize(pixelPosition - eyePosition);
+    float s = -eyePosition.z / eyeRay.z;
+    vec3 ground = eyePosition + s * eyeRay;
+    int checker = (int(ground.x/5) ^ int(ground.y/5)) & 1;
+    if (ground.x < 0)
+        checker = 1 - checker;
+    if (ground.y < 0)
+        checker = 1 - checker;
+    vec4 groundProj = ubo.proj * ubo.view * vec4(ground, 1);
+    float depth = groundProj.z / groundProj.w;
+    gl_FragDepth = depth;
+    vec3 eyeDir = normalize(eyePosition - ground);
+    float intensity = 1.8 * eyeDir.z * eyeDir.z;
+    float c = intensity * checker;
+    outColor = vec4(c, c, c, 1);
 }
 )SHADER";
 
@@ -124,6 +181,7 @@ struct Uniforms {
     glm::mat4 view;
     glm::mat4 proj;
     glm::mat4 viewInv;
+    glm::mat4 projInv;
 };
 
 // Helpful coordinate transforms. Note column-major format per GLSL.
@@ -162,14 +220,23 @@ int main() {
     try {
         pb->vertexShader(vertexShader);
         pb->fragmentShader(fragmentShader);
-    }
-    catch (hotfish::ShaderCompileError error) {
+    } catch (hotfish::ShaderCompileError error) {
         std::cerr << error << std::endl;
-        return EXIT_FAILURE; 
+        return EXIT_FAILURE;
     }
     pb->addVertexBinding(DType::float32, {3, 3, 3});
     pb->addDescriptorSet(ds);
-    auto pipeline = pb->attach(renderPass);
+    auto teapotPipeline = pb->attach(renderPass);
+    pb = app->addPipeline();
+    try {
+        pb->vertexShader(floorVtxShader);
+        pb->fragmentShader(floorFragShader);
+    } catch (hotfish::ShaderCompileError error) {
+        std::cerr << error << std::endl;
+        return EXIT_FAILURE;
+    }
+    pb->addDescriptorSet(ds);
+    auto floorPipeline = pb->attach(renderPass);
 
     auto mesh = scene->nodes["Teapot01"].as<Mesh>();
     auto vertices = mesh->getVertexResource();
@@ -181,13 +248,20 @@ int main() {
     buf->setData(indexDataOffset, indices.data, indices.data + indices.size);
 
     Uniforms mvp;
-    mvp.view =
-        glm::lookAt(glm::vec3(5.0f, -40.0f, 25.0f), glm::vec3(0.0f, 10.0f, 0.0f),
-                    glm::vec3(0.0f, 0.0f, 1.0f));
-    mvp.viewInv = glm::inverse(mvp.view);
     mvp.proj = OpenGLToVulkan * glm::perspective(
         glm::radians(45.0f),
-        800 / (float)600, 0.1f, 100.0f);
+        800 / (float)600, 0.1f, 1000.0f);
+    mvp.projInv = glm::inverse(mvp.proj);
+    glm::mat4 viewA =
+        glm::lookAt(glm::vec3(5.0f, -40.0f, 25.0f),
+                    glm::vec3(0.0f, 10.0f, 0.0f), glm::vec3(0.0f, 0.0f, 1.0f));
+    glm::mat4 viewB =
+        glm::lookAt(glm::vec3(-5.0f, 10.0f, 50.0f),
+                    glm::vec3(2.0f, -5.0f, 0.0f), glm::vec3(0.0f, 0.0f, 1.0f));
+    glm::quat quatA = glm::quat_cast(viewA);
+    glm::quat quatB = glm::quat_cast(viewB);
+    glm::vec4 tranA = viewA[3];
+    glm::vec4 tranB = viewB[3];
 
     auto startTime = std::chrono::high_resolution_clock::now();
     while (!app->shouldClose()) {
@@ -197,10 +271,22 @@ int main() {
         float time = std::chrono::duration<float, std::chrono::seconds::period>(
                          currentTime - startTime)
                          .count();
-        mvp.model = glm::translate(glm::rotate(glm::mat4(1.0f), time * glm::radians(9.0f),
-                                glm::vec3(0.0f, 0.0f, 1.0f)), glm::vec3(0.0f, 0.0f, 7.875f));
+        float u = glm::cos(2*glm::pi<float>() * time / 60);
+        u = 1 - u*u;
+        auto q = glm::slerp(quatA, quatB, u);
+        auto t = glm::mix(tranA, tranB, u);
+        mvp.view = glm::mat4_cast(q);
+        mvp.view[3] = t;
+        mvp.viewInv = glm::inverse(mvp.view);
+        mvp.model = glm::translate(
+            glm::rotate(glm::mat4(1.0f), time * glm::radians(45.0f),
+                        glm::vec3(0.0f, 0.0f, 1.0f)),
+            glm::vec3(0.0f, 0.0f, 7.875f));
         d->setUniform(ds, ubo, mvp);
-        d->pipeline(pipeline);
+        d->pipeline(floorPipeline);
+        d->descriptorSet(0, ds);
+        d->drawVertices(6);
+        d->pipeline(teapotPipeline);
         d->descriptorSet(0, ds);
         d->vertexBuffer(buf);
         d->indexBuffer(buf, indexDataOffset);

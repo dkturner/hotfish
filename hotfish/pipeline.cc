@@ -106,7 +106,12 @@ class VulkanPipelineBuilder : public hotfish::PipelineBuilder {
     }
 
     hotfish::Pipeline* attach(hotfish::RenderPass* renderPass) override {
-        return attach(renderPass->addSubpass());
+        hotfish::Subpass* subpass;
+        if (renderPass->subpassCount() == 0)
+            subpass = renderPass->addSubpass();
+        else
+            subpass = renderPass->getSubpass(0);
+        return attach(subpass);
     }
 
     hotfish::Pipeline* attach(hotfish::Window* window) override {

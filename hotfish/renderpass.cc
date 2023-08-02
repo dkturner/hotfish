@@ -40,6 +40,17 @@ class VulkanRenderPass : public IRenderPass {
         return &subpasses.back();
     }
 
+    hotfish::Subpass* getSubpass(int i) override {
+        for (auto it = subpasses.begin(); it != subpasses.end(); ++ it)
+            if (i == it->subpassIndex)
+                return hotfish::future::to_address(it);
+        return nullptr;
+    }
+
+    int subpassCount() override { 
+        return subpasses.size();
+    }
+
     VkRenderPass vkRenderPass() override { return renderPass; }
 
     VkFramebuffer vkFramebuffer(int imageIndex) override {
