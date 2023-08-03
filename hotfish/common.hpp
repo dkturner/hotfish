@@ -52,7 +52,36 @@ void ldebug(const char* message);
 
 #endif
 
-class ImageData {
+#if defined _WIN32 || defined __CYGWIN__
+#ifdef BUILDING_DLL
+#ifdef __GNUC__
+#define DLL_PUBLIC __attribute__((dllexport))
+#else
+#define DLL_PUBLIC \
+    __declspec(    \
+        dllexport)  // Note: actually gcc seems to also supports this syntax.
+#endif
+#else
+#ifdef __GNUC__
+#define DLL_PUBLIC __attribute__((dllimport))
+#else
+#define DLL_PUBLIC \
+    __declspec(    \
+        dllimport)  // Note: actually gcc seems to also supports this syntax.
+#endif
+#endif
+#define DLL_LOCAL
+#else
+#if __GNUC__ >= 4
+#define DLL_PUBLIC __attribute__((visibility("default")))
+#define DLL_LOCAL __attribute__((visibility("hidden")))
+#else
+#define DLL_PUBLIC
+#define DLL_LOCAL
+#endif
+#endif
+
+class DLL_LOCAL ImageData {
    public:
     int width;
     int height;
@@ -60,13 +89,13 @@ class ImageData {
     uint8_t* pixels;
 };
 
-class ImageReader : public ImageData {
+class DLL_LOCAL ImageReader : public ImageData {
    public:
     ImageReader(std::istream& stream);
     ~ImageReader();
 };
 
-struct DisposalGuard {
+struct DLL_LOCAL DisposalGuard {
     inline ~DisposalGuard() {
         for (auto d : disposers)
             d();
@@ -76,8 +105,8 @@ struct DisposalGuard {
     std::vector<std::function<void()>> disposers;
 };
 
-class IResourceOwner {
-public:
+class DLL_LOCAL IResourceOwner {
+   public:
     IResourceOwner()
     : parents(), children()
     {
@@ -103,10 +132,8 @@ private:
     std::set<IResourceOwner*> children;
 };
 
-
-class IResourceGroup
-{
-public:
+class DLL_LOCAL IResourceGroup {
+   public:
     virtual ~IResourceGroup() {
         for (auto deleter: deletables)
             deleter();
@@ -121,8 +148,8 @@ private:
     std::vector<std::function<void()>> deletables;
 };
 
-
-class IRenderPass : public hotfish::RenderPass, public IResourceOwner {
+class DLL_LOCAL IRenderPass : public hotfish::RenderPass,
+                              public IResourceOwner {
    public:
     IResourceGroup* resourceGroup;
     virtual VkRenderPass vkRenderPass() = 0;
@@ -130,8 +157,8 @@ class IRenderPass : public hotfish::RenderPass, public IResourceOwner {
     virtual VkSampleCountFlagBits multisampleBits() = 0;
 };
 
-
-class IVulkanPipeline : public hotfish::Pipeline, public IResourceOwner {
+class DLL_LOCAL IVulkanPipeline : public hotfish::Pipeline,
+                                  public IResourceOwner {
    public:
     IRenderPass* renderPass;
     VkRenderPass vkRenderPass;
@@ -139,25 +166,25 @@ class IVulkanPipeline : public hotfish::Pipeline, public IResourceOwner {
     VkPipelineLayout vkPipelineLayout;
 };
 
-class IVulkanPipelineBuilder : public hotfish::PipelineBuilder, public IResourceOwner {
-};
+class DLL_LOCAL IVulkanPipelineBuilder : public hotfish::PipelineBuilder,
+                                         public IResourceOwner {};
 
-class IDescriptorSet : public hotfish::DescriptorSet, public IResourceOwner {
+class DLL_LOCAL IDescriptorSet : public hotfish::DescriptorSet,
+                                 public IResourceOwner {
    public:
     VkDescriptorPool vkDescriptorPool;
     VkDescriptorSetLayout vkDescriptorSetLayout;
     virtual VkDescriptorSet descriptorSet(int imageIndex) = 0;
 };
 
-
-class ISubpass : public hotfish::Subpass {
+class DLL_LOCAL ISubpass : public hotfish::Subpass {
    public:
     int subpassIndex;
     IRenderPass* renderPass;
 };
 
-class ISwapchain : public IResourceOwner {
-public:
+class DLL_LOCAL ISwapchain : public IResourceOwner {
+   public:
     int id;
     virtual VkFormat vkImageFormat() const = 0;
     virtual const VkExtent2D& vkExtent() const = 0;
@@ -166,7 +193,8 @@ public:
     virtual VkImageView vkImageView(int imageIndex) = 0;
 };
 
-class IDrawContext : public hotfish::DrawContext, public IResourceOwner {
+class DLL_LOCAL IDrawContext : public hotfish::DrawContext,
+                               public IResourceOwner {
    public:
     uint32_t imageIndex;
     IRenderPass* currentPass;
@@ -174,18 +202,18 @@ class IDrawContext : public hotfish::DrawContext, public IResourceOwner {
     virtual bool beginRecording() = 0;
 };
 
-class IBuffer : public hotfish::Buffer, public IResourceOwner {
-public:
+class DLL_LOCAL IBuffer : public hotfish::Buffer, public IResourceOwner {
+   public:
     VkBuffer vkBuffer;
     IBuffer(size_t size) : hotfish::Buffer(size) {}
 };
 
-class IVulkanImage : public hotfish::Image, public IResourceOwner {
-public:
+class DLL_LOCAL IVulkanImage : public hotfish::Image, public IResourceOwner {
+   public:
     VkImage vkImage;
 };
 
-struct QueueFamilyIndices {
+struct DLL_LOCAL QueueFamilyIndices {
     std::optional<uint32_t> graphicsFamily;
     std::optional<uint32_t> presentFamily;
 
@@ -195,16 +223,14 @@ struct QueueFamilyIndices {
     }
 };
 
-
-struct SwapchainSupportDetails {
+struct DLL_LOCAL SwapchainSupportDetails {
     VkSurfaceCapabilitiesKHR capabilities;
     std::vector<VkSurfaceFormatKHR> formats;
     std::vector<VkPresentModeKHR> presentModes;
 };
 
-
-class AllocationManager {
-public:
+class DLL_LOCAL AllocationManager {
+   public:
     VmaAllocator allocator;
     AllocationManager(VkInstance instance, VkDevice device,
                       VkPhysicalDevice physicalDevice, VkQueue graphicsQueue,
@@ -227,9 +253,8 @@ private:
     void transitionImageLayout(VkImage image, VkFormat format, VkImageLayout oldLayout, VkImageLayout newLayout);
 };
 
-
-class IVulkanWindow : public hotfish::Window {
-public:
+class DLL_LOCAL IVulkanWindow : public hotfish::Window {
+   public:
     virtual VkDevice vkDevice() = 0;
     virtual VkPhysicalDevice vkPhysicalDevice() = 0;
     virtual VkSurfaceKHR vkSurface() = 0;
@@ -245,14 +270,20 @@ public:
     virtual VkFormat preferredDepthFormat() = 0;
 };
 
-
-IVulkanPipelineBuilder* _newPipelineBuilder(IVulkanWindow* window, IResourceOwner* owner);
-hotfish::DescriptorSetBuilder* _newDescriptorSetBuilder(IVulkanWindow* window, IResourceOwner* owner, hotfish::ResourceGroup* resourceGroup);
-ISwapchain* _newSwapchain(IVulkanWindow* window, int width, int height,
-                          ISwapchain* retiredSwapchain);
-IRenderPass* _newRenderPass(IVulkanWindow* window, IResourceGroup* resourceGroup, int multisampleLevel);
-IDrawContext* _newDrawContext(IVulkanWindow* window, VkCommandPool gfxCmdPool);
-IBuffer* _newBuffer(IVulkanWindow* window, IResourceGroup* resourceGroup, size_t size, bool shared);
-IVulkanImage* _newImage(IVulkanWindow* window, IResourceGroup* resourceGroup, const ImageData* image);
+DLL_LOCAL IVulkanPipelineBuilder* _newPipelineBuilder(IVulkanWindow* window,
+                                                     IResourceOwner* owner);
+DLL_LOCAL hotfish::DescriptorSetBuilder* _newDescriptorSetBuilder(IVulkanWindow* window, IResourceOwner* owner, hotfish::ResourceGroup* resourceGroup);
+DLL_LOCAL ISwapchain* _newSwapchain(IVulkanWindow* window, int width,
+                                    int height, ISwapchain* retiredSwapchain);
+DLL_LOCAL IRenderPass* _newRenderPass(IVulkanWindow* window,
+                                      IResourceGroup* resourceGroup,
+                                      int multisampleLevel);
+DLL_LOCAL IDrawContext* _newDrawContext(IVulkanWindow* window, VkCommandPool gfxCmdPool);
+DLL_LOCAL IBuffer* _newBuffer(IVulkanWindow* window,
+                              IResourceGroup* resourceGroup, size_t size,
+                              bool shared);
+DLL_LOCAL IVulkanImage* _newImage(IVulkanWindow* window,
+                                  IResourceGroup* resourceGroup,
+                                  const ImageData* image);
 
 #endif

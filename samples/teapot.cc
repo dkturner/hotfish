@@ -185,6 +185,7 @@ struct Uniforms {
 };
 
 // Helpful coordinate transforms. Note column-major format per GLSL.
+// The Python matrix library implementation does things the Vulkan way.
 static const glm::mat4 BlenderToOpenGL(
     1.0f, 0.0f, 0.0f, 0.0f,
     0.0f, 0.0f,-1.0f, 0.0f,

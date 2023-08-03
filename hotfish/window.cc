@@ -509,7 +509,7 @@ private:
 };
 
 namespace hotfish {
-std::unique_ptr<Window> Window::create(WindowCreateFlags flags, std::string_view title,
+DLL_PUBLIC std::unique_ptr<Window> Window::create(WindowCreateFlags flags, std::string_view title,
                                        int width, int height) {
     return std::unique_ptr<Window>(
         new VulkanWindow(title.data(), width, height, flags));

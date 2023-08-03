@@ -204,12 +204,12 @@ class WavefrontObjReader {
 };
 
 namespace hotfish {
-std::unique_ptr<Scene> Scene::loadObj(std::istream &stream) {
+DLL_PUBLIC std::unique_ptr<Scene> Scene::loadObj(std::istream &stream) {
     auto reader = WavefrontObjReader(stream);
     return reader.toScene();
 }
 
-std::unique_ptr<Scene> Scene::loadObj(std::string_view filename) {
+DLL_PUBLIC std::unique_ptr<Scene> Scene::loadObj(std::string_view filename) {
     std::ifstream stream(filename.data());
     return loadObj(stream);
 }

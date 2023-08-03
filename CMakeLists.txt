@@ -5,6 +5,7 @@ if(${CMAKE_VERSION} VERSION_LESS 3.12)
 endif()
 
 project(hotfish VERSION 0.1.0 LANGUAGES CXX)
+set(CMAKE_CXX_VISIBILITY_PRESET hidden)
 
 include(CTest)
 enable_testing()
