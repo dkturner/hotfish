@@ -15,14 +15,15 @@ public:
 
     std::unique_ptr<hotfish::PipelineBuilder> addPipeline() override {
         ensureValidState();
-        return std::unique_ptr<hotfish::PipelineBuilder>(
-            _newPipelineBuilder(window(), this));
+        auto pb = _newPipelineBuilder(window(), this);
+        attach(pb);
+        return std::unique_ptr<hotfish::PipelineBuilder>(pb);
     }
 
     std::unique_ptr<hotfish::DescriptorSetBuilder> addDescriptorSet() override {
         ensureValidState();
-        return std::unique_ptr<hotfish::DescriptorSetBuilder>(
-            _newDescriptorSetBuilder(window(), this, this));
+        auto db = _newDescriptorSetBuilder(window(), this, this);
+        return std::unique_ptr<hotfish::DescriptorSetBuilder>(db);
     }
 
     hotfish::RenderPass* addRenderPass(int multisampleLevel) override {
@@ -309,8 +310,14 @@ private:
             }
         }
 
-        if (vkCreateInstance(&createInfo, nullptr, &vulkan) != VK_SUCCESS)
-            throw std::runtime_error("failed to create instance!");
+        auto result = vkCreateInstance(&createInfo, nullptr, &vulkan);
+        if (result != VK_SUCCESS) {
+            // Try without validation - pybind11 seems to break this?
+            createInfo.enabledLayerCount = 0;
+            result = vkCreateInstance(&createInfo, nullptr, &vulkan);
+            if (result != VK_SUCCESS)
+                throw std::runtime_error("failed to create instance!");
+        }
         if (glfwCreateWindowSurface(this->vulkan, this->window, nullptr, &this->surface) != VK_SUCCESS)
             throw std::runtime_error("failed to create window surface");
     }

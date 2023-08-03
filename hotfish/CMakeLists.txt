@@ -26,9 +26,10 @@ target_link_libraries(hotfish
         shaderc
         glm::glm
         GPUOpen::VulkanMemoryAllocator
-        Python::Python
-        pybind11::headers
 )
+if(Python_FOUND)
+target_link_libraries(hotfish PRIVATE Python::Python pybind11::headers)
+endif()
 
 add_custom_command(TARGET hotfish POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:hotfish> ${PROJECT_BINARY_DIR}/samples/hotfish.so

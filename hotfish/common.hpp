@@ -139,6 +139,9 @@ class IVulkanPipeline : public hotfish::Pipeline, public IResourceOwner {
     VkPipelineLayout vkPipelineLayout;
 };
 
+class IVulkanPipelineBuilder : public hotfish::PipelineBuilder, public IResourceOwner {
+};
+
 class IDescriptorSet : public hotfish::DescriptorSet, public IResourceOwner {
    public:
     VkDescriptorPool vkDescriptorPool;
@@ -243,7 +246,7 @@ public:
 };
 
 
-hotfish::PipelineBuilder* _newPipelineBuilder(IVulkanWindow* window, IResourceOwner* owner);
+IVulkanPipelineBuilder* _newPipelineBuilder(IVulkanWindow* window, IResourceOwner* owner);
 hotfish::DescriptorSetBuilder* _newDescriptorSetBuilder(IVulkanWindow* window, IResourceOwner* owner, hotfish::ResourceGroup* resourceGroup);
 ISwapchain* _newSwapchain(IVulkanWindow* window, int width, int height,
                           ISwapchain* retiredSwapchain);

@@ -1,3 +1,4 @@
+# pybind11 clobbering Vulkan validation layers??
 # Resize logic - final bugs / race-conditions
 # SceneGraph / renderer
 # Shader libraries

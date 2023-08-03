@@ -43,7 +43,7 @@ static VkFormat int64Formats[] = {
     VK_FORMAT_R64_SINT, VK_FORMAT_R64G64_SINT, VK_FORMAT_R64G64B64_SINT,
     VK_FORMAT_R64G64B64A64_SINT};
 
-class VulkanPipelineBuilder : public hotfish::PipelineBuilder {
+class VulkanPipelineBuilder : public IVulkanPipelineBuilder {
    public:
     VulkanPipelineBuilder(IVulkanWindow* window, IResourceOwner* owner) {
         ltrace();
@@ -53,8 +53,7 @@ class VulkanPipelineBuilder : public hotfish::PipelineBuilder {
 
     ~VulkanPipelineBuilder() override {
         ltrace();
-        for (auto shader : shaders)
-            vkDestroyShaderModule(window->vkDevice(), shader, nullptr);
+        static_cast<IResourceOwner*>(this)->dispose();
     }
 
     void vertexShader(const hotfish::Shader& shader) override {
@@ -243,6 +242,13 @@ class VulkanPipelineBuilder : public hotfish::PipelineBuilder {
                                   renderPass);
     }
 
+   protected:
+    void dispose(bool disposing) {
+        ltrace();
+        for (auto shader : shaders)
+            vkDestroyShaderModule(window->vkDevice(), shader, nullptr);
+    }
+
    private:
     IVulkanWindow* window;
     IResourceOwner* owner;
@@ -292,7 +298,7 @@ class VulkanPipelineBuilder : public hotfish::PipelineBuilder {
     }
 };
 
-hotfish::PipelineBuilder* _newPipelineBuilder(IVulkanWindow* window,
+IVulkanPipelineBuilder* _newPipelineBuilder(IVulkanWindow* window,
                                       IResourceOwner* owner) {
     return new VulkanPipelineBuilder(window, owner);
 }
