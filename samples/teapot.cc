@@ -200,9 +200,10 @@ static const glm::mat4 OpenGLToVulkan(
 );
 
 int main() {
-    auto scene = Scene::loadObj("teapot.obj");
+    auto scene = std::make_unique<Scene>();
+    auto model = scene->loadWavefrontObj("teapot.obj");
     std::cout << "Loaded teapot.obj, which contains:" << std::endl;
-    for (auto x : scene->nodes) {
+    for (auto x : model->children) {
         std::cout << " - " << x.first << ": " << describe(x.second) << std::endl;
     }
 
@@ -239,7 +240,7 @@ int main() {
     pb->addDescriptorSet(ds);
     auto floorPipeline = pb->attach(renderPass);
 
-    auto mesh = scene->nodes["Teapot01"].as<Mesh>();
+    auto mesh = model->get<Mesh>("Teapot01");
     auto vertices = mesh->getVertexResource();
     auto indices = mesh->getIndexResource();
     int bufSize = vertices.size + indices.size;

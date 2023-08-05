@@ -42,7 +42,7 @@ class Resource {
     virtual ~Resource() = default;
 };
 
-typedef enum { vertex, fragment, geometry, compute } ShaderType;
+enum ShaderType { vertex, fragment, tesselation, geometry, compute };
 
 class Shader {
    public:
@@ -141,6 +141,7 @@ class Buffer : public Resource {
     }
     virtual void setData(size_t offset, const uint8_t* bytes,
                          size_t byteCount) = 0;
+    virtual void setData(size_t offset, std::istream& stream) = 0;
 
    protected:
     size_t bufferSize;
@@ -171,6 +172,8 @@ class DescriptorSet : public Resource {
     }
     virtual void setUniform(DrawContext* dc, binding_t binding,
                             const uint8_t* data, size_t byteCount) = 0;
+    virtual void setUniform(DrawContext* dc, binding_t binding,
+                            std::istream& stream) = 0;
 
    protected:
     virtual ~DescriptorSet() = default;
@@ -190,6 +193,8 @@ class DescriptorSetBuilder {
     virtual binding_t addData(Buffer* buffer, size_t offset,
                                   size_t byteCount) = 0;
     virtual binding_t addTexture(Image* image) = 0;
+    virtual void addDisposalCallback(
+        std::function<void(DescriptorSet*)> onDispose) = 0;
     virtual DescriptorSet* create() = 0;
 };
 
@@ -199,6 +204,20 @@ class PipelineBuilder {
     virtual void vertexShader(const Shader& shader) = 0;
     virtual binding_t addVertexBinding(int stride, int numAttributes,
                                        const VertexAttribute* attributes) = 0;
+    inline binding_t addVertexBinding(DType dtype, int numAttributes, const int* sizes) {
+        VertexAttribute attrs[numAttributes];
+        int loc = 0;
+        int ofs = 0;
+        for (int i = 0; i < numAttributes; ++ i) {
+            attrs[loc].location = loc;
+            attrs[loc].offset = ofs;
+            attrs[loc].size = sizes[i];
+            attrs[loc].dtype = dtype;
+            ofs += sizes[i] * dtype_size(dtype);
+            ++loc;
+        }
+        return addVertexBinding(ofs, numAttributes, attrs);
+    }
     inline binding_t addVertexBinding(
         int stride, std::initializer_list<VertexAttribute> attributes) {
         return addVertexBinding(stride, std::size(attributes),
@@ -206,22 +225,13 @@ class PipelineBuilder {
     }
     inline binding_t addVertexBinding(DType dtype,
                                       std::initializer_list<int> sizes) {
-        VertexAttribute attrs[std::size(sizes)];
-        int loc = 0;
-        int ofs = 0;
-        for (int size : sizes) {
-            attrs[loc].location = loc;
-            attrs[loc].offset = ofs;
-            attrs[loc].size = size;
-            attrs[loc].dtype = dtype;
-            ofs += size * dtype_size(dtype);
-            ++loc;
-        }
-        return addVertexBinding(ofs, std::size(sizes), attrs);
+        return addVertexBinding(dtype, sizes.size(), sizes.begin());
     }
     virtual void fragmentShader(const Shader& shader) = 0;
     virtual set_t addDescriptorSet(const DescriptorSet* descriptorSet) = 0;
     virtual void depthTest(bool enabled) = 0;
+    virtual void addDisposalCallback(
+        std::function<void(Pipeline*)> onDispose) = 0;
 
     virtual Pipeline* attach(Subpass* subpass) = 0;
     virtual Pipeline* attach(RenderPass* renderPass) = 0;
@@ -331,11 +341,35 @@ struct DrawScope {
 };
 
 namespace helpers {
+
 class SceneNodeVisitorBase {
    public:
+    virtual void visitContainer() = 0;
+    virtual void visitSequence() = 0;
     virtual void visitMesh() = 0;
     virtual void visitLight() = 0;
 };
+
+template<typename T>
+T* dict_set(std::map<std::string, T*>& dict, std::string_view name, T* newValue) {
+    auto it = dict.find(name.data());
+    if (it != dict.end()) {
+        auto old = it->second;
+        it->second = newValue;
+        return old;
+    } else {
+        dict.emplace(name.data(), newValue);
+        return nullptr;
+    }
+}
+
+template<typename T>
+T* dict_get(const std::map<std::string, T*>& dict, std::string_view name) {
+    auto it = dict.find(name.data());
+    if (it == dict.end())
+        return nullptr;
+    return it->second;
+}
 }  // namespace helpers
 
 template<typename Collection>
@@ -364,10 +398,9 @@ class SceneNode {
         Indexer(SceneNode* container, const char* name)
             : container(container), name(name) {}
 
-        inline operator SceneNode*() { return container->m_children.at(name); }
+        inline operator SceneNode*() { return container->get(name); }
         inline SceneNode* operator = (SceneNode* replacement) {
-            container->m_children[name] = replacement;
-            return replacement;
+            return container->set(name, replacement);
         }
 
        private:
@@ -384,6 +417,25 @@ class SceneNode {
     RetVal accept(Visitor& visitor, Args... args);
     inline Indexer operator [](std::string_view name) { return Indexer(this, name.data()); }
     inline SceneNode* operator [](std::string_view name) const { return m_children.at(name.data()); }
+    inline SceneNode* set(std::string_view name, SceneNode* node) {
+        auto old = helpers::dict_set(m_children, name, node);
+        if (old != nullptr) {
+            for (auto it = old->m_parents.begin(); it != old->m_parents.end(); ++ it) {
+                if (*it == this) {
+                    old->m_parents.erase(it);
+                    break;
+                }
+            }
+        }
+        return node;
+     }
+     inline SceneNode* get(std::string_view name) const {
+        return helpers::dict_get(m_children, name);
+     }
+     template<typename TNode>
+     inline TNode* get(std::string_view name) {
+        return static_cast<TNode*>(get(name));
+     }
 
    protected:
     Scene* scene;
@@ -403,12 +455,12 @@ class Scene {
 
         inline operator SceneNode*() { return container->rootNodes.at(name); }
         inline SceneNode* operator=(SceneNode* replacement) {
-            container->rootNodes[name] = replacement;
+            helpers::dict_set(container->rootNodes, name, replacement);
             return replacement;
         }
         template <typename ConcreteNode>
         ConcreteNode* as() {
-            return static_cast<ConcreteNode*>(container->rootNodes.at(name));
+            return static_cast<ConcreteNode*>(helpers::dict_get(container->rootNodes, name));
         }
 
        private:
@@ -470,8 +522,9 @@ class Scene {
 
     const Resources resources;
     RootNodesView nodes;
+    CollectionView<std::vector<SceneNode*>> all;
 
-    Scene() : nodes(this), resources(*this) { }
+    Scene() : nodes(this), all(allNodes), resources(*this) { }
     inline ~Scene() {
         for (auto node : allNodes)
             delete node;
@@ -498,14 +551,32 @@ class Scene {
         return static_cast<Node*>(node);
     }
 
-    static std::unique_ptr<Scene> loadObj(std::istream& stream);
-    static std::unique_ptr<Scene> loadObj(std::string_view filename);
+    SceneNode* loadWavefrontObj(std::istream& stream);
+    SceneNode* loadWavefrontObj(std::string_view filename);
 
    private:
     friend class SceneNode;
     std::vector<std::vector<uint8_t>> m_resources;
     std::map<std::string, SceneNode*> rootNodes;
     std::vector<SceneNode*> allNodes;
+};
+
+class Container : public SceneNode {
+   protected:
+    friend class Scene;
+    Container(Scene* scene) : SceneNode(scene) {}
+    void acceptImpl(helpers::SceneNodeVisitorBase& visitor) {
+        visitor.visitContainer();
+    }
+};
+
+class Sequence : public SceneNode {
+   protected:
+    friend class Scene;
+    Sequence(Scene* scene) : SceneNode(scene) {}
+    void acceptImpl(helpers::SceneNodeVisitorBase& visitor) {
+        visitor.visitSequence();
+    }
 };
 
 class Mesh : public SceneNode {
@@ -540,6 +611,16 @@ namespace helpers {
 template <typename RetVal, typename Visitor, typename... Args>
 class SceneNodeVisitor : public SceneNodeVisitorBase {
    public:
+    void visitContainer() override {
+        invoke = [](Visitor& visitor, SceneNode* node, Args... args) {
+            return visitor.visit(static_cast<Sequence*>(node), args...);
+        };
+    }
+    void visitSequence() override {
+        invoke = [](Visitor& visitor, SceneNode* node, Args... args) {
+            return visitor.visit(static_cast<Sequence*>(node), args...);
+        };
+    }
     void visitMesh() override {
         invoke = [](Visitor& visitor, SceneNode* node, Args... args) {
             return visitor.visit(static_cast<Mesh*>(node), args...);

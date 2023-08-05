@@ -97,7 +97,8 @@
         "queue": "cpp",
         "stack": "cpp",
         "target": "cpp",
-        "forward_list": "cpp"
+        "forward_list": "cpp",
+        "__string": "cpp"
     },
     "[python]": {
         "editor.defaultFormatter": "ms-python.black-formatter"

@@ -1,6 +1,14 @@
 import numpy as np
 from hotfish.direct import *
-from glm import *
+from hotfish.pyscene import *
+import glm
+from glm import vec3, mat4
+from time import perf_counter
+
+# Using PyGLM https://pypi.org/project/PyGLM/ for matrix transforms.
+# You can use numpy instead (or anything that supports the buffer
+# protocol), but be aware that hotfish expects matrices in column-
+# major format.
 
 TEAPOT_VERTEX_SHADER = """
 #version 450
@@ -153,8 +161,79 @@ void main() {
 }
 """
 
+class Uniforms:
+    model = mat4(1)
+    view = mat4(1)
+    proj = mat4(1)
+    viewInv = mat4(1)
+    projInv = mat4(1)
+
 if __name__ == "__main__":
-    #w = Window(title="Hello, triangle!")
-    m = lookAt(vec3(5,-40,15), vec3(0,5,5), vec3(0,0,1))
-    m = np.array(m)
-    print(m)
+    scene = Scene()
+    model = scene.loadWavefrontObj("teapot.obj")
+    window = Window()
+    texture = window.loadImage("dragon.jpg")
+    dsb = window.addDescriptorSet()
+    ubo = dsb.addUniform(Uniforms)
+    dsb.addTexture(texture)
+    ds = dsb.create()
+    rp = window.addRenderPass(MultisampleLevel.X8)
+    plb = window.addPipeline()
+    plb.vertexShader(TEAPOT_VERTEX_SHADER)
+    plb.fragmentShader(TEAPOT_FRAG_SHADER)
+    plb.addVertexBinding(DType.float32, (3, 3, 3))
+    plb.addDescriptorSet(ds)
+    teapotPipeline = plb.attach(rp)
+    plb = window.addPipeline()
+    plb.vertexShader(FLOOR_VERTEX_SHADER)
+    plb.fragmentShader(FLOOR_FRAG_SHADER)
+    plb.addDescriptorSet(ds)
+    floorPipeline = plb.attach(rp)
+    mesh = model["Teapot01"]
+    vertices = mesh.getVertexResource()
+    indices = mesh.getIndexResource()
+    buf = window.allocateBuffer(vertices.size + indices.size)
+    indexDataOffset = vertices.size
+    buf.setData(0, vertices)
+    buf.setData(indexDataOffset, indices)
+    
+    viewA = glm.lookAt(vec3(5.0, -40.0, 25.0), vec3(0.0, 10.0, 0.0), vec3(0.0, 0.0, 1.0))
+    viewB = glm.lookAt(vec3(-5.0, 10.0, 50.0), vec3(2.0, -5.0, 0.0), vec3(0.0, 0.0, 1.0))
+    quatA = glm.quat_cast(viewA)
+    quatB = glm.quat_cast(viewB)
+    tranA = viewA[3]
+    tranB = viewB[3]
+    startTime = perf_counter()
+    lastSize = Size2D()
+    while not window.shouldClose():
+        window.pollEvents()
+        if window.size != lastSize:
+            Uniforms.proj = glm.perspective(
+                glm.radians(45.0),
+                window.size.width / window.size.height,
+                0.1, 1000.)
+            Uniforms.proj[1,1] *= -1
+            Uniforms.projInv = glm.inverse(Uniforms.proj)
+            lastSize = window.size
+        with DrawScope(window) as dc:
+            time = perf_counter() - startTime
+            u = glm.cos(2*glm.pi() * time / 60)
+            u = 1 - u*u
+            q = glm.slerp(quatA, quatB, u)
+            t = glm.mix(tranA, tranB, u)
+            Uniforms.view = glm.mat4_cast(q)
+            Uniforms.view[3] = t
+            Uniforms.viewInv = glm.inverse(Uniforms.view)
+            Uniforms.model = glm.translate(
+                glm.rotate(mat4(1), time*glm.radians(45.0), vec3(0, 0, 1)),
+                vec3(0, 0, 7.875)
+            )
+            dc.setUniform(ds, ubo, Uniforms)
+            dc.pipeline(floorPipeline)
+            dc.descriptorSet(0, ds)
+            dc.drawVertices(6)
+            dc.pipeline(teapotPipeline)
+            dc.descriptorSet(0, ds)
+            dc.vertexBuffer(buf)
+            dc.indexBuffer(buf, indexDataOffset)
+            dc.drawIndices(mesh.indexCount)

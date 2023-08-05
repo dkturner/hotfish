@@ -21,8 +21,9 @@ class VulkanDescriptorSet : public IDescriptorSet {
     VulkanDescriptorSet(IVulkanWindow* window, VkDescriptorPool pool,
                         VkDescriptorSetLayout layout,
                         std::vector<UniformBuffer>&& ubos,
-                        std::vector<TextureBuffer>&& textures)
-        : ubos(ubos) {
+                        std::vector<TextureBuffer>&& textures,
+                        std::list<std::function<void(hotfish::DescriptorSet*)>>&& disposeCallbacks)
+        : ubos(ubos), disposeCallbacks(disposeCallbacks) {
         ltrace();
         this->window = window;
         this->vkDescriptorPool = pool;
@@ -105,6 +106,18 @@ class VulkanDescriptorSet : public IDescriptorSet {
         throw std::logic_error("attempt to set a uniform at a binding that doesn't exist");
     }
 
+    void setUniform(hotfish::DrawContext* dc, hotfish::binding_t binding, std::istream& stream) {
+        auto idc = static_cast<IDrawContext*>(dc);
+        for (int i = 0; i < std::size(ubos); ++i) {
+            if (ubos[i].binding != binding) continue;
+            size_t offset = ubos[i].swapchainOffsets[idc->imageIndex];
+            ubos[i].buffer->setData(offset, stream);
+            return;
+        }
+        throw std::logic_error(
+            "attempt to set a uniform at a binding that doesn't exist");
+    }
+
     VkDescriptorSet descriptorSet(int imageIndex) override {
         return descriptorSets[imageIndex];
     }
@@ -112,6 +125,8 @@ class VulkanDescriptorSet : public IDescriptorSet {
    protected:
     void dispose(bool disposing) override {
         ltrace();
+        for (auto cb : disposeCallbacks)
+            cb(this);
         for (int i = 0; i < samplers.size(); ++i)
             vkDestroySampler(this->window->vkDevice(), samplers[i], nullptr);
         for (int i = 0; i < imageViews.size(); ++i)
@@ -128,6 +143,7 @@ class VulkanDescriptorSet : public IDescriptorSet {
     std::vector<VkImageView> imageViews;
     std::vector<VkSampler> samplers;
     std::vector<VkDescriptorSet> descriptorSets;
+    std::list<std::function<void(hotfish::DescriptorSet*)>> disposeCallbacks;
 };
 
 class VulkanDescriptorSetBuilder : public hotfish::DescriptorSetBuilder {
@@ -235,6 +251,10 @@ class VulkanDescriptorSetBuilder : public hotfish::DescriptorSetBuilder {
         return binding;
     }
 
+    void addDisposalCallback(std::function<void (hotfish::DescriptorSet*)> callback) override {
+        disposeCallbacks.push_back(callback);
+    }
+
     void disposeTextureResources() {
         for (int i = 0; i < textures.size(); ++ i) {
             if (textures[i].imageView != nullptr)
@@ -278,7 +298,8 @@ class VulkanDescriptorSetBuilder : public hotfish::DescriptorSetBuilder {
             throw std::runtime_error("failed to create descriptor pool");
         auto ds =
             new VulkanDescriptorSet(window, descriptorPool, descriptorSetLayout,
-                                    std::move(ubos), std::move(textures));
+                                    std::move(ubos), std::move(textures),
+                                    std::move(disposeCallbacks));
         owner->attach(ds);
         disposer.reset();
         return ds;
@@ -292,6 +313,7 @@ class VulkanDescriptorSetBuilder : public hotfish::DescriptorSetBuilder {
     std::vector<VkDescriptorPoolSize> poolSizes;
     std::vector<UniformBuffer> ubos;
     std::vector<TextureBuffer> textures;
+    std::list<std::function<void (hotfish::DescriptorSet*)>> disposeCallbacks;
 };
 
 hotfish::DescriptorSetBuilder* _newDescriptorSetBuilder(

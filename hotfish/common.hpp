@@ -237,6 +237,7 @@ class DLL_LOCAL AllocationManager {
                       VkCommandPool commandPool);
     ~AllocationManager();
     void stageData(VkBuffer target, size_t offset, const void* source, size_t size);
+    void stageData(VkBuffer target, size_t offset, std::istream& stream, size_t maxSize);
     void stageImage(VkImage target, const ImageData* source);
 private:
     VkDevice device;

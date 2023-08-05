@@ -89,11 +89,25 @@ void AllocationManager::stageData(VkBuffer target, size_t offset, const void* so
     endOnceCommands(commandBuffer);
 }
 
+void AllocationManager::stageData(VkBuffer target, size_t offset, std::istream& stream, size_t maxSize) {
+    ensureStagingCapacity(maxSize);
+    stream.read(reinterpret_cast<char*>(transferData), maxSize);
+    size_t size = stream.gcount();
+    auto commandBuffer = beginOnceCommands();
+    VkBufferCopy copyRegion{};
+    copyRegion.srcOffset = 0;
+    copyRegion.dstOffset = offset;
+    copyRegion.size = size;
+    vkCmdCopyBuffer(commandBuffer, transferBuffer, target, 1, &copyRegion);
+    endOnceCommands(commandBuffer);
+}
+
 class VulkanBuffer : public IBuffer {
 public:
     VulkanBuffer(IVulkanWindow* window, size_t size, bool shared) : IBuffer(size) {
         ltrace();
         this->window = window;
+        this->bufferSize = size;
         this->allocMgr = window->allocMgr();
         VkBufferCreateInfo bufferInfo{};
         bufferInfo.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
@@ -135,11 +149,22 @@ protected:
             allocMgr->stageData(vkBuffer, offset, bytes, byteCount);
     }
 
+    void setData(size_t offset, std::istream& stream) override {
+        if (offset >= bufferSize)
+            return; // TODO: log warning
+        size_t maxSize = bufferSize - offset;
+        if (pData != nullptr)
+            stream.read(reinterpret_cast<char*>(pData + offset), maxSize);
+        else
+            allocMgr->stageData(vkBuffer, offset, stream, maxSize);
+    }
+
 private:
     IVulkanWindow* window;
     AllocationManager* allocMgr;
     VmaAllocation allocation;
     uint8_t* pData;
+    size_t bufferSize;
 };
 
 

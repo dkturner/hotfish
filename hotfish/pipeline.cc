@@ -6,7 +6,9 @@
 class VulkanPipeline : public IVulkanPipeline {
    public:
     VulkanPipeline(VkDevice device, VkPipeline pipeline,
-                   VkPipelineLayout layout, IRenderPass* renderPass) {
+                   VkPipelineLayout layout, IRenderPass* renderPass,
+                   std::list<std::function<void (hotfish::Pipeline*)>>&& disposeCallbacks)
+        : disposeCallbacks(disposeCallbacks) {
         ltrace();
         this->device = device;
         this->vkPipeline = pipeline;
@@ -22,12 +24,15 @@ class VulkanPipeline : public IVulkanPipeline {
 
     void dispose(bool disposing) override {
         ltrace();
+        for (auto cb : disposeCallbacks)
+            cb(this);
         vkDestroyPipeline(device, vkPipeline, nullptr);
         vkDestroyPipelineLayout(device, vkPipelineLayout, nullptr);
     }
 
    private:
     VkDevice device;
+    std::list<std::function<void(hotfish::Pipeline*)>> disposeCallbacks;
 };
 
 static VkFormat float32Formats[] = {
@@ -94,6 +99,10 @@ class VulkanPipelineBuilder : public IVulkanPipelineBuilder {
 
     void depthTest(bool enabled) override {
         this->depthTesting = enabled;
+    }
+
+    void addDisposalCallback(std::function<void (hotfish::Pipeline*)> callback) override {
+        disposeCallbacks.push_back(callback);
     }
 
     hotfish::Pipeline* attach(hotfish::Subpass* subpass) override {
@@ -239,7 +248,7 @@ class VulkanPipelineBuilder : public IVulkanPipelineBuilder {
                                       &pipeline) != VK_SUCCESS)
             throw std::runtime_error("failed to create graphics pipeline");
         return new VulkanPipeline(window->vkDevice(), pipeline, pipelineLayout,
-                                  renderPass);
+                                  renderPass, std::move(disposeCallbacks));
     }
 
    protected:
@@ -258,6 +267,7 @@ class VulkanPipelineBuilder : public IVulkanPipelineBuilder {
     std::vector<VkVertexInputAttributeDescription> vertexAttributes;
     std::vector<VkDescriptorSetLayout> descriptorSets;
     bool depthTesting = true;
+    std::list<std::function<void (hotfish::Pipeline*)>> disposeCallbacks;
 
     VkShaderModule createStage(const hotfish::Shader& shader,
                                VkShaderStageFlagBits flags) {

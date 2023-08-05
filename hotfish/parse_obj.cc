@@ -17,13 +17,13 @@ class WavefrontObjReader {
     int vertexCount() const { return vertices.size(); }
     int faceCount() const { return faces.size(); }
 
-    std::unique_ptr<hotfish::Scene> toScene() const {
-        std::unique_ptr<hotfish::Scene> scene(new hotfish::Scene());
+    hotfish::SceneNode* addToScene(hotfish::Scene* scene) const {
         std::map<std::string, MeshBuilder> meshes;
         extractMeshBuilders(meshes);
+        auto container = scene->add<hotfish::Container>();
         for (auto kv : meshes) {
             auto mesh = scene->add<hotfish::Mesh>();
-            scene->nodes[kv.first] = mesh;
+            container->set(kv.first, mesh);
             mesh->vertexResource = scene->addResource(
                 kv.second.meshData.begin(), kv.second.meshData.end());
             mesh->indexResource = scene->addResource(
@@ -39,7 +39,7 @@ class WavefrontObjReader {
                 });
             }
         }
-        return scene;
+        return container;
     }
 
    private:
@@ -204,14 +204,14 @@ class WavefrontObjReader {
 };
 
 namespace hotfish {
-DLL_PUBLIC std::unique_ptr<Scene> Scene::loadObj(std::istream &stream) {
+DLL_PUBLIC SceneNode* Scene::loadWavefrontObj(std::istream &stream) {
     auto reader = WavefrontObjReader(stream);
-    return reader.toScene();
+    return reader.addToScene(this);
 }
 
-DLL_PUBLIC std::unique_ptr<Scene> Scene::loadObj(std::string_view filename) {
+DLL_PUBLIC SceneNode* Scene::loadWavefrontObj(std::string_view filename) {
     std::ifstream stream(filename.data());
-    return loadObj(stream);
+    return loadWavefrontObj(stream);
 }
 
 }  // namespace hotfish
