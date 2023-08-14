@@ -436,14 +436,15 @@ class SceneNode {
      inline TNode* get(std::string_view name) {
         return static_cast<TNode*>(get(name));
      }
+     inline Scene* scene() { return m_scene; }
 
    protected:
-    Scene* scene;
+    Scene* m_scene;
     std::map<std::string, SceneNode*> m_children;
     std::vector<SceneNode*> m_parents;
 
     SceneNode(Scene* scene)
-        : scene(scene), children(m_children), parents(m_parents) {}
+        : m_scene(scene), children(m_children), parents(m_parents) {}
     virtual void acceptImpl(helpers::SceneNodeVisitorBase& visitor) = 0;
 };
 
@@ -553,6 +554,8 @@ class Scene {
 
     SceneNode* loadWavefrontObj(std::istream& stream);
     SceneNode* loadWavefrontObj(std::string_view filename);
+    SceneNode* loadBlender(std::istream& stream);
+    SceneNode* loadBlender(std::string_view filename);
 
    private:
     friend class SceneNode;
@@ -585,10 +588,10 @@ class Mesh : public SceneNode {
     resource_t indexResource;
     size_t stride;
     std::vector<VertexAttribute> vertexAttributes;
-    inline Scene::Resource getVertexResource() const { return scene->resources[vertexResource]; }
-    inline Scene::Resource getIndexResource() const { return scene->resources[indexResource]; }
-    inline int vertexCount() const { return scene->resources[vertexResource].size / stride; }
-    inline int indexCount() const { return scene->resources[indexResource].size / 4; }
+    inline Scene::Resource getVertexResource() const { return m_scene->resources[vertexResource]; }
+    inline Scene::Resource getIndexResource() const { return m_scene->resources[indexResource]; }
+    inline int vertexCount() const { return m_scene->resources[vertexResource].size / stride; }
+    inline int indexCount() const { return m_scene->resources[indexResource].size / 4; }
 
    protected:
     friend class Scene;
@@ -613,7 +616,7 @@ class SceneNodeVisitor : public SceneNodeVisitorBase {
    public:
     void visitContainer() override {
         invoke = [](Visitor& visitor, SceneNode* node, Args... args) {
-            return visitor.visit(static_cast<Sequence*>(node), args...);
+            return visitor.visit(static_cast<Container*>(node), args...);
         };
     }
     void visitSequence() override {

@@ -10,7 +10,7 @@ set(CMAKE_CXX_VISIBILITY_PRESET hidden)
 include(CTest)
 enable_testing()
 
-find_package(Python COMPONENTS Interpreter Development)
+# find_package(Python COMPONENTS Interpreter Development)
 find_package(Vulkan REQUIRED)
 
 # Assuming a system-wide install of glslang and SPIRV-Tools. If you really

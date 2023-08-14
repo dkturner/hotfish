@@ -5,10 +5,11 @@ set(hotfish_SOURCES
     swapchain.cc 
     renderpass.cc 
     drawcontext.cc 
-    parse_obj.cc 
     buffer.cc
     descriptor.cc
     image.cc
+    parse_obj.cc 
+    blender.cc
 )
 if(Python_FOUND)
 set(hotfish_SOURCES ${hotfish_SOURCES} python.cc)
