@@ -924,8 +924,9 @@ static void printType(const BlenderObject& object) {
 }
 
 static void readMesh(hotfish::Container* container, const BlenderObject& ob, const BlenderObject& data) {
-    auto mesh = container->scene()->add<hotfish::Mesh>();
-    container->set(ob.obj("id")["name"].str().substr(3), mesh);
+    auto mesh = container->scene->add<hotfish::Mesh>();
+    mesh->name = ob.obj("id")["name"].str().substr(3);
+    container->add(mesh);
     int totvert = data["totvert"];
     int totedge = data["totedge"];
     int totpoly = data["totpoly"];
@@ -942,7 +943,7 @@ static void readMesh(hotfish::Container* container, const BlenderObject& ob, con
         for (int k = 0; k < 3; ++ k)
             vertexData[j++] = co.floatAt({k});
     }
-    mesh->vertexResource = mesh->scene()->addResource(vertexData.begin(), vertexData.end());
+    mesh->vertexResource = mesh->scene->addResource(vertexData.begin(), vertexData.end());
     std::vector<int> polyData;
     polyData.reserve(3 * totpoly); // min 3 vertices per poly
     for (int i = 0; i < totpoly; ++ i) {
@@ -967,7 +968,7 @@ static void readMesh(hotfish::Container* container, const BlenderObject& ob, con
                 polyData.push_back(mloop[loopidx+j]["v"]);
         }
     }
-    mesh->indexResource = mesh->scene()->addResource(polyData.begin(), polyData.end());
+    mesh->indexResource = mesh->scene->addResource(polyData.begin(), polyData.end());
     mesh->vertexAttributes.push_back(hotfish::VertexAttribute { 0, 0, 3, hotfish::float32 });
 }
 
@@ -987,8 +988,9 @@ static void walkCollection(hotfish::Container* container, const BlenderObject& o
     BlenderList children = collection["children"];
     for (const BlenderObject& child : children) {
         if (child.hasAttr("collection")) {
-            auto cont = container->scene()->add<hotfish::Container>();
-            container->set(child.obj("collection").obj("id")["name"].str().substr(3), cont);
+            auto cont = container->scene->add<hotfish::Container>();
+            cont->name = child.obj("collection").obj("id")["name"].str().substr(3);
+            container->add(cont);
             walkCollection(cont, child);
         }
     }
@@ -1005,8 +1007,9 @@ DLL_PUBLIC SceneNode* Scene::loadBlender(std::istream& stream) {
     int count = 0;
     for (const BlenderObject& obj : collections) {
         auto cont = this->add<Container>();
+        cont->name = obj.obj("collection").obj("id")["name"].str().substr(3);
+        root->add(cont);
         walkCollection(cont, obj);
-        root->set(obj.obj("collection").obj("id")["name"].str().substr(3), cont);
     }
     return root;
 }

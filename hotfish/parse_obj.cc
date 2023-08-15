@@ -23,7 +23,8 @@ class WavefrontObjReader {
         auto container = scene->add<hotfish::Container>();
         for (auto kv : meshes) {
             auto mesh = scene->add<hotfish::Mesh>();
-            container->set(kv.first, mesh);
+            mesh->name = kv.first;
+            container->add(mesh);
             mesh->vertexResource = scene->addResource(
                 kv.second.meshData.begin(), kv.second.meshData.end());
             mesh->indexResource = scene->addResource(

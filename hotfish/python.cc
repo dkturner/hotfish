@@ -320,8 +320,11 @@ PYBIND11_MODULE(hotfish, hf) {
     handle_class<SceneNode> sceneNode(ms, "SceneNode",
         R"DOC(Abstract base class for all SceneNode objects.)DOC");
     sceneNode
-        .def("__getitem__", static_cast<SceneNode* (SceneNode::*)(std::string_view)>(&SceneNode::get))
-        .def("__setitem__", &SceneNode::set)
+        .def_readwrite("name", &SceneNode::name)
+        .def_readonly("properties", &SceneNode::properties)
+        .def("__getitem__", [](SceneNode* self, std::string_view name) {
+            return self->find(name);
+        });
     ;
 
     handle_class<Container> container(ms, "Container", sceneNode,

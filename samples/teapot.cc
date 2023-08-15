@@ -203,9 +203,6 @@ int main() {
     auto scene = std::make_unique<Scene>();
     auto model = scene->loadWavefrontObj("teapot.obj");
     std::cout << "Loaded teapot.obj, which contains:" << std::endl;
-    for (auto x : model->children) {
-        std::cout << " - " << x.first << ": " << describe(x.second) << std::endl;
-    }
 
     auto app = Window::create(HOTFISH_WINDOW_ENABLE_VALIDATION);
     // The preferred approach is to create a SceneRenderer, but
@@ -240,7 +237,7 @@ int main() {
     pb->addDescriptorSet(ds);
     auto floorPipeline = pb->attach(renderPass);
 
-    auto mesh = model->get<Mesh>("Teapot01");
+    auto mesh = model->find<Mesh>("Teapot01");
     auto vertices = mesh->getVertexResource();
     auto indices = mesh->getIndexResource();
     int bufSize = vertices.size + indices.size;

@@ -389,62 +389,40 @@ struct CollectionView {
     Collection& collection;
 };
 
+template<typename T>
+class ReadOnly {
+   public:
+    ReadOnly(const T& value): m_value(value) {}
+    inline operator T& () { return m_value; }
+    inline operator const T& () const { return m_value; }
+    template<typename X> inline const X& operator = (const X& rhs) { return rhs; }
+    inline T operator ->() { return m_value; }
+    inline const T& operator ->() const { return m_value; }
+
+   private:
+    T m_value;
+};
+
 class Scene;
 typedef int resource_t;
 
 class SceneNode {
    public:
-    struct Indexer {
-        Indexer(SceneNode* container, const char* name)
-            : container(container), name(name) {}
-
-        inline operator SceneNode*() { return container->get(name); }
-        inline SceneNode* operator = (SceneNode* replacement) {
-            return container->set(name, replacement);
-        }
-
-       private:
-        std::string name;
-        SceneNode* container;
-    };
-    CollectionView<std::map<std::string, SceneNode*>> children;
-    CollectionView<std::vector<SceneNode*>> parents;
+    std::string name;
+    std::map<std::string, std::string> properties;
+    ReadOnly<Scene*> scene;
 
     virtual ~SceneNode() = default;
     template <typename Visitor, typename... Args>
     void accept(Visitor& visitor, Args... args);
     template <typename RetVal, typename Visitor, typename... Args>
     RetVal accept(Visitor& visitor, Args... args);
-    inline Indexer operator [](std::string_view name) { return Indexer(this, name.data()); }
-    inline SceneNode* operator [](std::string_view name) const { return m_children.at(name.data()); }
-    inline SceneNode* set(std::string_view name, SceneNode* node) {
-        auto old = helpers::dict_set(m_children, name, node);
-        if (old != nullptr) {
-            for (auto it = old->m_parents.begin(); it != old->m_parents.end(); ++ it) {
-                if (*it == this) {
-                    old->m_parents.erase(it);
-                    break;
-                }
-            }
-        }
-        return node;
-     }
-     inline SceneNode* get(std::string_view name) const {
-        return helpers::dict_get(m_children, name);
-     }
-     template<typename TNode>
-     inline TNode* get(std::string_view name) {
-        return static_cast<TNode*>(get(name));
-     }
-     inline Scene* scene() { return m_scene; }
+    template <typename NodeType>
+    NodeType* find(std::string_view name);
+    inline SceneNode* find(std::string_view name) { return find<SceneNode>(name); }
 
    protected:
-    Scene* m_scene;
-    std::map<std::string, SceneNode*> m_children;
-    std::vector<SceneNode*> m_parents;
-
-    SceneNode(Scene* scene)
-        : m_scene(scene), children(m_children), parents(m_parents) {}
+    SceneNode(Scene* scene) : scene(scene) {}
     virtual void acceptImpl(helpers::SceneNodeVisitorBase& visitor) = 0;
 };
 
@@ -564,19 +542,52 @@ class Scene {
     std::vector<SceneNode*> allNodes;
 };
 
-class Container : public SceneNode {
+class ContainerBase : public SceneNode {
+   public:
+    CollectionView<std::vector<SceneNode*>> children;
+
+   protected:
+    std::vector<SceneNode*> m_children;
+    friend class Scene;
+    ContainerBase(Scene* scene) : SceneNode(scene), children(m_children) {}
+    virtual void insertChild(int index, SceneNode* child) {
+        auto it = m_children.begin();
+        std::advance(it, index);
+        m_children.insert(it, child);
+    }
+    virtual void removeChild(int index) {
+        auto it = m_children.begin();
+        std::advance(it, index);
+        m_children.erase(it);
+    }
+};
+
+class Container : public ContainerBase {
+   public:
+    void add(SceneNode* child) {
+        insertChild(m_children.size(), child);
+    }
+    void remove(SceneNode* child) {
+        for (int i = 0; i < m_children.size();) {
+            if (m_children[i] == child)
+                removeChild(i);
+            else
+                ++i;
+        }
+    }
+
    protected:
     friend class Scene;
-    Container(Scene* scene) : SceneNode(scene) {}
+    Container(Scene* scene) : ContainerBase(scene) { }
     void acceptImpl(helpers::SceneNodeVisitorBase& visitor) {
         visitor.visitContainer();
     }
 };
 
-class Sequence : public SceneNode {
+class Sequence : public ContainerBase {
    protected:
     friend class Scene;
-    Sequence(Scene* scene) : SceneNode(scene) {}
+    Sequence(Scene* scene) : ContainerBase(scene) {}
     void acceptImpl(helpers::SceneNodeVisitorBase& visitor) {
         visitor.visitSequence();
     }
@@ -588,10 +599,10 @@ class Mesh : public SceneNode {
     resource_t indexResource;
     size_t stride;
     std::vector<VertexAttribute> vertexAttributes;
-    inline Scene::Resource getVertexResource() const { return m_scene->resources[vertexResource]; }
-    inline Scene::Resource getIndexResource() const { return m_scene->resources[indexResource]; }
-    inline int vertexCount() const { return m_scene->resources[vertexResource].size / stride; }
-    inline int indexCount() const { return m_scene->resources[indexResource].size / 4; }
+    inline Scene::Resource getVertexResource() const { return scene->resources[vertexResource]; }
+    inline Scene::Resource getIndexResource() const { return scene->resources[indexResource]; }
+    inline int vertexCount() const { return scene->resources[vertexResource].size / stride; }
+    inline int indexCount() const { return scene->resources[indexResource].size / 4; }
 
    protected:
     friend class Scene;
@@ -636,6 +647,24 @@ class SceneNodeVisitor : public SceneNodeVisitorBase {
     }
     std::function<RetVal(Visitor&, SceneNode*, Args...)> invoke;
 };
+
+template<typename NodeType>
+struct Finder {
+    NodeType* visit(SceneNode* node, const std::string_view& name) {
+        if (name.compare(node->name) == 0)
+            return dynamic_cast<NodeType*>(node);
+        return nullptr;
+    }
+    NodeType* visit(ContainerBase* node, const std::string_view& name) {
+        for (auto child: node->children) {
+            auto result = child->accept<NodeType*>(*this, name);
+            if (result != nullptr)
+                return result;
+        }
+        return nullptr;
+    }
+};
+
 }  // namespace helpers
 
 template <typename Visitor, typename... Args>
@@ -649,6 +678,11 @@ inline RetVal SceneNode::accept(Visitor& visitor, Args... args) {
     helpers::SceneNodeVisitor<RetVal, Visitor, Args...> wrapper;
     acceptImpl(wrapper);
     return wrapper.invoke(visitor, this, args...);
+}
+template <typename NodeType>
+inline NodeType* SceneNode::find(std::string_view name) {
+    helpers::Finder<NodeType> visitor;
+    return accept<NodeType*>(visitor, name);
 }
 
 }  // namespace hotfish

@@ -73,7 +73,7 @@ struct DrawListBuilder {
     }
 
     void visit(Container* container) {
-        for (auto [k, v] : container->children) v->accept(*this);
+        for (auto child : container->children) child->accept(*this);
     }
 };
 
