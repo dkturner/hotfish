@@ -346,6 +346,8 @@ class SceneNodeVisitorBase {
    public:
     virtual void visitContainer() = 0;
     virtual void visitSequence() = 0;
+    virtual void visitApply() = 0;
+    virtual void visitTransform() = 0;
     virtual void visitMesh() = 0;
     virtual void visitLight() = 0;
 };
@@ -419,7 +421,9 @@ class SceneNode {
     RetVal accept(Visitor& visitor, Args... args);
     template <typename NodeType>
     NodeType* find(std::string_view name);
-    inline SceneNode* find(std::string_view name) { return find<SceneNode>(name); }
+    inline SceneNode* find(std::string_view name) {
+        return find<SceneNode>(name);
+    }
 
    protected:
     SceneNode(Scene* scene) : scene(scene) {}
@@ -593,6 +597,111 @@ class Sequence : public ContainerBase {
     }
 };
 
+class Apply : public ContainerBase {
+   public:
+    Apply* state(SceneNode* state) {
+        if (hasState)
+            removeChild(0);
+        hasState = (state != nullptr);
+        if (hasState)
+            insertChild(0, state);
+        return this;
+    }
+    SceneNode* state() {
+        if (!hasState)
+            return nullptr;
+        return m_children[0];
+    }
+    template<typename Node>
+    Node* then(Node* next) {
+        if (hasState) {
+            if (m_children.size() == 2)
+                removeChild(1);
+            if (next != nullptr)
+                insertChild(1, next);
+        } else {
+            if (m_children.size() == 1)
+                removeChild(0);
+            if (next != nullptr)
+                insertChild(0, next);
+        }
+        return next;
+    }
+    SceneNode* then() {
+        if (hasState) {
+            if (m_children.size() == 1)
+                return nullptr;
+            return m_children[1];
+        } else {
+            if (m_children.size() == 0)
+                return nullptr;
+            return m_children[0];
+        }
+    }
+
+   protected:
+    friend class Scene;
+    bool hasState;
+    Apply(Scene* scene) : ContainerBase(scene) {}
+    void acceptImpl(helpers::SceneNodeVisitorBase& visitor) {
+        visitor.visitApply();
+    }
+};
+
+class Transform : public SceneNode {
+   public:
+    float matrix[4][4];
+
+    template<typename T>
+    void set(const T& otherMatrix) {
+        for (int i = 0; i < 4; ++ i)
+            for (int j = 0; j < 4; ++ j)
+                matrix[i][j] = otherMatrix[i][j];
+    }
+
+    template<typename T>
+    T get() {
+        return T(matrix[0][0], matrix[0][1], matrix[0][2], matrix[0][3],
+                 matrix[1][0], matrix[1][2], matrix[1][2], matrix[1][3],
+                 matrix[2][0], matrix[2][2], matrix[2][2], matrix[2][3],
+                 matrix[3][0], matrix[3][2], matrix[3][2], matrix[3][3]);
+    }
+
+   protected:
+    friend class Scene;
+    Transform(Scene* scene) : SceneNode(scene) {
+        for (int i = 0; i < 4; ++i)
+            for (int j = 0; j < 4; ++j) matrix[i][j] = 0.0f;
+        for (int i = 0; i < 4; ++i) matrix[i][i] = 1.0f;
+    }
+    Transform(Scene* scene, float data[4][4]) : SceneNode(scene) {
+        for (int i = 0; i < 4; ++i)
+            for (int j = 0; j < 4; ++j) matrix[i][j] = data[i][j];
+    }
+    Transform(Scene* scene, float col0[4], float col1[4], float col2[4], float col3[4])
+     : SceneNode(scene) {
+        for (int i = 0; i < 4; ++i) {
+            matrix[0][i] = col0[i];
+            matrix[1][i] = col1[i];
+            matrix[2][i] = col2[i];
+            matrix[3][i] = col3[i];
+        }
+    }
+    Transform(Scene* scene, float m00, float m01, float m02, float m03,
+                            float m10, float m11, float m12, float m13,
+                            float m20, float m21, float m22, float m23,
+                            float m30, float m31, float m32, float m33)
+     : SceneNode(scene) {
+        matrix[0][0] = m00; matrix[0][1] = m01; matrix[0][2] = m02; matrix[0][3] = m03;
+        matrix[1][0] = m10; matrix[1][1] = m11; matrix[1][2] = m12; matrix[1][3] = m13;
+        matrix[2][0] = m20; matrix[2][1] = m21; matrix[2][2] = m22; matrix[2][3] = m23;
+        matrix[3][0] = m30; matrix[3][1] = m31; matrix[3][2] = m32; matrix[3][3] = m33;
+    }
+    void acceptImpl(helpers::SceneNodeVisitorBase& visitor) {
+        visitor.visitTransform();
+    }
+};
+
 class Mesh : public SceneNode {
    public:
     resource_t vertexResource;
@@ -633,6 +742,16 @@ class SceneNodeVisitor : public SceneNodeVisitorBase {
     void visitSequence() override {
         invoke = [](Visitor& visitor, SceneNode* node, Args... args) {
             return visitor.visit(static_cast<Sequence*>(node), args...);
+        };
+    }
+    void visitApply() override {
+        invoke = [](Visitor& visitor, SceneNode* node, Args... args) {
+            return visitor.visit(static_cast<Apply*>(node), args...);
+        };
+    }
+    void visitTransform() override {
+        invoke = [](Visitor& visitor, SceneNode* node, Args... args) {
+            return visitor.visit(static_cast<Transform*>(node), args...);
         };
     }
     void visitMesh() override {

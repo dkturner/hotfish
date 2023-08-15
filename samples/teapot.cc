@@ -202,7 +202,6 @@ static const glm::mat4 OpenGLToVulkan(
 int main() {
     auto scene = std::make_unique<Scene>();
     auto model = scene->loadWavefrontObj("teapot.obj");
-    std::cout << "Loaded teapot.obj, which contains:" << std::endl;
 
     auto app = Window::create(HOTFISH_WINDOW_ENABLE_VALIDATION);
     // The preferred approach is to create a SceneRenderer, but
