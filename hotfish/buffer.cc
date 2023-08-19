@@ -142,14 +142,14 @@ protected:
         vmaDestroyBuffer(allocMgr->allocator, vkBuffer, allocation);
     }
 
-    void setData(size_t offset, const uint8_t* bytes, size_t byteCount) override {
+    void setData(const char* bytes, size_t byteCount, size_t offset) override {
         if (pData != nullptr)
             std::memcpy(pData + offset, bytes, byteCount);
         else
             allocMgr->stageData(vkBuffer, offset, bytes, byteCount);
     }
 
-    void setData(size_t offset, std::istream& stream) override {
+    void setData(std::istream& stream, size_t offset) override {
         if (offset >= bufferSize)
             return; // TODO: log warning
         size_t maxSize = bufferSize - offset;

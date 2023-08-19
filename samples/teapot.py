@@ -194,8 +194,8 @@ if __name__ == "__main__":
     indices = mesh.getIndexResource()
     buf = window.allocateBuffer(vertices.size + indices.size)
     indexDataOffset = vertices.size
-    buf.setData(0, vertices)
-    buf.setData(indexDataOffset, indices)
+    buf.setData(vertices, 0)
+    buf.setData(indices, indexDataOffset)
     
     viewA = glm.lookAt(vec3(5.0, -40.0, 25.0), vec3(0.0, 10.0, 0.0), vec3(0.0, 0.0, 1.0))
     viewB = glm.lookAt(vec3(-5.0, 10.0, 50.0), vec3(2.0, -5.0, 0.0), vec3(0.0, 0.0, 1.0))

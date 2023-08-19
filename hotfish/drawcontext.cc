@@ -145,12 +145,19 @@ public:
     
     void descriptorSet(hotfish::set_t set, hotfish::DescriptorSet* descriptorSet) override {
         if (currentPipeline == nullptr)
-            return;
+            return; // TODO: error tracing
         auto ds = static_cast<IDescriptorSet*>(descriptorSet);
         auto vkDs = ds->descriptorSet(imageIndex);
         vkCmdBindDescriptorSets(renderCmdBuf, VK_PIPELINE_BIND_POINT_GRAPHICS,
                                 currentPipeline->vkPipelineLayout, 0, 1, &vkDs,
                                 0, nullptr);
+    }
+
+    void pushConstants(const char* data, size_t size, size_t offset) override {
+        if (currentPipeline == nullptr)
+            return; // TODO: error tracing
+        vkCmdPushConstants(renderCmdBuf, currentPipeline->vkPipelineLayout,
+                           VK_SHADER_STAGE_ALL, offset, size, data);
     }
 
     void vertexBuffer(hotfish::Buffer* buffer, size_t offset) override {

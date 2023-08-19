@@ -9,7 +9,7 @@ struct BlenderType;
 
 struct BlenderField { // because BlenderMember was just too much
     const char* name;
-    BlenderType* type;
+    const BlenderType* type;
     const char* decl;
     std::vector<int> shape;
     int indirection;
@@ -171,6 +171,7 @@ class BlenderObject {
         operator int() const {
             return primitiveInt(m_field->type, m_data);
         }
+        BlenderArray asArray(std::string_view type, int size);
 
         inline bool isNull() const { return m_data == nullptr; }
 
@@ -394,7 +395,7 @@ class BlenderArray {
         return obj.m_arraySize;
     }
 
-    inline float floatAt(std::initializer_list<int> indices) {
+    inline float floatAt(std::initializer_list<int> indices) const {
         if (indices.size() != field->shape.size())
             throw std::out_of_range("wrong number of indices");
         int index = 0;
@@ -408,21 +409,38 @@ class BlenderArray {
         return primitiveFloat(field->type, data);
     }
 
+    static BlenderArray Null;
+
    private:
     friend class BlenderObject::FieldValue;
     BlenderObject obj;
     const BlenderField* field;
     std::vector<int> reverseStrides;
+    std::shared_ptr<BlenderField> polyField;
+
+    BlenderArray() { }
 
     BlenderArray(const BlenderField* field, const BlenderObject& obj): obj(obj), field(field) {
+        initStrides();
+    }
+
+    BlenderArray(const BlenderField& field, const BlenderObject& obj): obj(obj) {
+        polyField = std::make_shared<BlenderField>(field);
+        this->field = polyField.get();
+        initStrides();
+    }
+
+    void initStrides() {
         reverseStrides.resize(field->shape.size());
         int stride = 1;
-        for (int i = 0; i < field->shape.size(); ++ i) {
+        for (int i = 0; i < field->shape.size(); ++i) {
             reverseStrides[reverseStrides.size() - 1 - i] = stride;
             stride *= field->shape[i];
         }
     }
 };
+
+BlenderArray BlenderArray::Null;
 
 BlenderObject::FieldValue::operator BlenderArray() {
     BlenderObject obj = *this;
@@ -537,6 +555,13 @@ class BlenderFile {
         readTypes();
         globals = decodeBlock(globAddress);
         decodeUnreferencedBlocks();
+    }
+
+    const BlenderType* getType(std::string_view typeName) const {
+        for (int i = 0; i < typeNames.size(); ++ i)
+            if (typeName == typeNames[i])
+                return &types.find(typeNames[i].data())->second;
+        return nullptr;
     }
 
     BlenderObject objectFromFilePtr(const char* ptrAddress, const BlenderField* asField = nullptr) const {
@@ -751,7 +776,7 @@ class BlenderFile {
         }
     }
 
-    BlenderObject decodeBlock(uint64_t blockAddress, BlenderField* refField = nullptr) {
+    BlenderObject decodeBlock(uint64_t blockAddress, const BlenderField* refField = nullptr) {
         auto cur = objects.find(blockAddress);
         if (cur != objects.end())
             return cur->second;
@@ -773,7 +798,7 @@ class BlenderFile {
             return it->second;
         }
         Block& blk = blkIt->second;
-        BlenderType* type;
+        const BlenderType* type;
         if (blk.type == 0) {
             if (refField == nullptr)
                 return BlenderObject::Null;
@@ -799,7 +824,7 @@ class BlenderFile {
         char* data = blk.data.data();
         for (int instanceNumber = 0; instanceNumber < blk.count; ++ instanceNumber) {
             for (int i = 0; i < type->fields.size(); ++i) {
-                BlenderField* field = &type->fields[i];
+                const BlenderField* field = &type->fields[i];
                 if (field->indirection > 0)  // pointer
                     decodeObjectPtr(data, field);
                 else if (field->type->primitiveType == 0) // inline struct
@@ -813,8 +838,8 @@ class BlenderFile {
         return it->second;
     }
 
-    void decodeObjectInline(Block* block, char*& data, BlenderField* structField) {
-        BlenderType* type = structField->type;
+    void decodeObjectInline(Block* block, char*& data, const BlenderField* structField) {
+        const BlenderType* type = structField->type;
         uint64_t subblockAddress = block->address + (data - block->data.data());
         BlenderObject* obj;
         auto [it, success] = objects.emplace(subblockAddress, BlenderObject(this, type, data, 1));
@@ -826,7 +851,7 @@ class BlenderFile {
             obj = &it->second;
         }
         for (int i = 0; i < type->fields.size(); ++i) {
-            BlenderField* field = &type->fields[i];
+            const BlenderField* field = &type->fields[i];
             if (field->indirection > 0)  // pointer
                 decodeObjectPtr(data, field);
             else if (field->type->primitiveType == 0)  // inline struct
@@ -838,7 +863,7 @@ class BlenderFile {
         }
     }
 
-    void decodeObjectPtr(char*& data, BlenderField* field) {
+    void decodeObjectPtr(char*& data, const BlenderField* field) {
         uint64_t address;
         if (ptr32bit) {
             uint32_t addr32 = *reinterpret_cast<uint32_t*>(data);
@@ -860,7 +885,7 @@ class BlenderFile {
             decodeBlock(address, field);
     }
 
-    void decodePrimitive(char*& data, BlenderField* field) {
+    void decodePrimitive(char*& data, const BlenderField* field) {
         char* src = data;
         if (endianSwap) {
             char temp;
@@ -873,7 +898,7 @@ class BlenderFile {
         }
     }
 
-    void decodeArray(char*& data, BlenderField* field) {
+    void decodeArray(char*& data, const BlenderField* field) {
         int nelem = 1;
         for (int i = 0; i < field->shape.size(); ++ i)
             nelem *= field->shape[i];
@@ -916,6 +941,19 @@ BlenderObject::FieldValue::operator BlenderObject() {
     return m_object->m_file->objectFromFilePtr(m_data, nullptr);
 }
 
+BlenderArray BlenderObject::FieldValue::asArray(std::string_view type, int size) {
+    if (m_field->indirection == 0)
+        throw std::bad_cast();
+    const BlenderType* btype = m_object->m_file->getType(type);
+    BlenderField polyField;
+    polyField.type = btype;
+    polyField.indirection = 0;
+    polyField.totalSize = size * btype->size;
+    polyField.shape = {size};
+    auto obj = m_object->m_file->objectFromFilePtr(m_data, &polyField);
+    return BlenderArray(polyField, obj);
+}
+
 static void printType(const BlenderObject& object) {
     std::cout << "TYPE " << object.type()->name << std::endl;
     for (auto [k, v] : object.attributes()) {
@@ -923,18 +961,44 @@ static void printType(const BlenderObject& object) {
     }
 }
 
-static void readMesh(hotfish::Container* container, const BlenderObject& ob, const BlenderObject& data) {
+static int cycle(int index, int size) {
+    if (index >= size)
+        return index - size;
+    return index;
+}
+
+struct CustomDataType {
+    int typeId;
+    const char* typeName;
+};
+static CustomDataType CD_MVERT { 0, "MVert" };
+static CustomDataType CD_MPOLY { 25, "MPoly" };
+static CustomDataType CD_MLOOP { 26, "MLoop" };
+
+static BlenderArray getLayer(BlenderObject customData, const CustomDataType& type, int size) {
+    BlenderArray layers = customData["layers"];
+    for (int i = 0; i < layers.size(); ++ i) {
+        BlenderObject layer = layers[i];
+        if (layer["type"] == type.typeId)
+            return layer["data"].asArray(type.typeName, size);
+    }
+    return BlenderArray::Null;
+}
+
+static hotfish::Mesh* readMesh(hotfish::Container* container, const BlenderObject& ob, const BlenderObject& data) {
     auto mesh = container->scene->add<hotfish::Mesh>();
     mesh->name = ob.obj("id")["name"].str().substr(3);
-    container->add(mesh);
     int totvert = data["totvert"];
     int totedge = data["totedge"];
     int totpoly = data["totpoly"];
     int totloop = data["totloop"];
-    auto mvert = data.array("mvert");
-    auto medge = data.array("medge");
-    auto mpoly = data.array("mpoly");
-    auto mloop = data.array("mloop");
+    //auto mvert = data.array("mvert");
+    //auto medge = data.array("medge");
+    //auto mpoly = data.array("mpoly");
+    //auto mloop = data.array("mloop");
+    auto mvert = getLayer(data["vdata"], CD_MVERT, totvert);
+    auto mloop = getLayer(data["ldata"], CD_MLOOP, totloop);
+    auto mpoly = getLayer(data["pdata"], CD_MPOLY, totpoly);
     std::vector<float> vertexData;
     vertexData.resize(3 * totvert);
     for (int i = 0, j=0; i < totvert; ++ i) {
@@ -950,18 +1014,20 @@ static void readMesh(hotfish::Container* container, const BlenderObject& ob, con
         auto p = mpoly[i];
         int loopidx = p["loopstart"];
         int ploop = p["totloop"];
-        if (loopidx + ploop > totloop) // ??? do we need to take a modulus?
+        if (loopidx >= totloop) {
+            std::cout << loopidx << "/" << totloop << std::endl;
             continue;
+        }
         if (ploop > 3) {
             // just assume convex and build a fan for now!
             // we will replace this with proper PolyMesh support
             int j;
             for (j = 0; j < 3; ++j)
-                polyData.push_back(mloop[loopidx+j]["v"]);
+                polyData.push_back(mloop[cycle(loopidx+j, totloop)]["v"]);
             for (; j < ploop; ++j) {
-                polyData.push_back(mloop[loopidx]["v"]);
-                polyData.push_back(mloop[loopidx + j - 1]["v"]);
-                polyData.push_back(mloop[loopidx + j]["v"]);
+                polyData.push_back(mloop[cycle(loopidx, totloop)]["v"]);
+                polyData.push_back(mloop[cycle(loopidx + j - 1, totloop)]["v"]);
+                polyData.push_back(mloop[cycle(loopidx + j, totloop)]["v"]);
             }
         } else {
             for (int j = 0; j < 3; ++ j)
@@ -970,6 +1036,32 @@ static void readMesh(hotfish::Container* container, const BlenderObject& ob, con
     }
     mesh->indexResource = mesh->scene->addResource(polyData.begin(), polyData.end());
     mesh->vertexAttributes.push_back(hotfish::VertexAttribute { 0, 0, 3, hotfish::float32 });
+    return mesh;
+}
+
+static void matmul(float L[4][4], float R[4][4], float (&M)[4][4]) {
+    M[0][0] = L[0][0]*R[0][0] + L[1][0]*R[0][1] + L[2][0]*R[0][2] + L[3][0]*R[0][3];
+    M[0][1] = L[0][1]*R[0][0] + L[1][1]*R[0][1] + L[2][1]*R[0][2] + L[3][1]*R[0][3];
+    M[0][2] = L[0][2]*R[0][0] + L[1][2]*R[0][1] + L[2][2]*R[0][2] + L[3][2]*R[0][3];
+    M[0][3] = L[0][3]*R[0][0] + L[1][3]*R[0][1] + L[2][3]*R[0][2] + L[3][3]*R[0][3];
+    M[1][0] = L[0][0]*R[1][0] + L[1][0]*R[1][1] + L[2][0]*R[1][2] + L[3][0]*R[1][3];
+    M[1][1] = L[0][1]*R[1][0] + L[1][1]*R[1][1] + L[2][1]*R[1][2] + L[3][1]*R[1][3];
+    M[1][2] = L[0][2]*R[1][0] + L[1][2]*R[1][1] + L[2][2]*R[1][2] + L[3][2]*R[1][3];
+    M[1][3] = L[0][3]*R[1][0] + L[1][3]*R[1][1] + L[2][3]*R[1][2] + L[3][3]*R[1][3];
+    M[2][0] = L[0][0]*R[2][0] + L[1][0]*R[2][1] + L[2][0]*R[2][2] + L[3][0]*R[2][3];
+    M[2][1] = L[0][1]*R[2][0] + L[1][1]*R[2][1] + L[2][1]*R[2][2] + L[3][1]*R[2][3];
+    M[2][2] = L[0][2]*R[2][0] + L[1][2]*R[2][1] + L[2][2]*R[2][2] + L[3][2]*R[2][3];
+    M[2][3] = L[0][3]*R[2][0] + L[1][3]*R[2][1] + L[2][3]*R[2][2] + L[3][3]*R[2][3];
+    M[3][0] = L[0][0]*R[3][0] + L[1][0]*R[3][1] + L[2][0]*R[3][2] + L[3][0]*R[3][3];
+    M[3][1] = L[0][1]*R[3][0] + L[1][1]*R[3][1] + L[2][1]*R[3][2] + L[3][1]*R[3][3];
+    M[3][2] = L[0][2]*R[3][0] + L[1][2]*R[3][1] + L[2][2]*R[3][2] + L[3][2]*R[3][3];
+    M[3][3] = L[0][3]*R[3][0] + L[1][3]*R[3][1] + L[2][3]*R[3][2] + L[3][3]*R[3][3];
+}
+
+static void copyMatrix(float (&M)[4][4], const BlenderArray& array) {
+    for (int i = 0; i < 4; ++i)
+        for (int j = 0; j < 4; ++j)
+            M[i][j] = array.floatAt({i, j});
 }
 
 static void walkCollection(hotfish::Container* container, const BlenderObject& object) {
@@ -979,9 +1071,20 @@ static void walkCollection(hotfish::Container* container, const BlenderObject& o
         if (gobj.hasAttr("ob")) {
             BlenderObject ob = gobj["ob"];
             if (ob.hasAttr("data")) {
+                auto apply = container->scene->add<hotfish::Apply>();
+                container->add(apply);
+                auto xf = container->scene->add<hotfish::Transform>();
+                float obmat[4][4];
+                float parentinv[4][4];
+                copyMatrix(obmat, ob.array("obmat"));
+                copyMatrix(parentinv, ob.array("parentinv"));
+                float M[4][4];
+                matmul(parentinv, obmat, M);
+                xf->set(M);
+                apply->state(xf);
                 BlenderObject data = ob["data"];
                 if (data.isType("Mesh"))
-                    readMesh(container, ob, data);
+                    apply->then(readMesh(container, ob, data));
             }
         }
     }

@@ -93,14 +93,14 @@ class VulkanDescriptorSet : public IDescriptorSet {
         static_cast<IResourceOwner*>(this)->dispose();
     }
 
-    void setUniform(hotfish::DrawContext* dc, hotfish::binding_t binding, const uint8_t* data,
-                    size_t byteCount) override {
+    void setUniform(hotfish::DrawContext* dc, hotfish::binding_t binding,
+                    const char* data, size_t byteCount) override {
         auto idc = static_cast<IDrawContext*>(dc);
         for (int i = 0; i < std::size(ubos); ++ i) {
             if (ubos[i].binding != binding)
                 continue;
             size_t offset = ubos[i].swapchainOffsets[idc->imageIndex];
-            ubos[i].buffer->setData(offset, data, byteCount);
+            ubos[i].buffer->setData(data, byteCount, offset);
             return;
         }
         throw std::logic_error("attempt to set a uniform at a binding that doesn't exist");
@@ -111,7 +111,7 @@ class VulkanDescriptorSet : public IDescriptorSet {
         for (int i = 0; i < std::size(ubos); ++i) {
             if (ubos[i].binding != binding) continue;
             size_t offset = ubos[i].swapchainOffsets[idc->imageIndex];
-            ubos[i].buffer->setData(offset, stream);
+            ubos[i].buffer->setData(stream, offset);
             return;
         }
         throw std::logic_error(

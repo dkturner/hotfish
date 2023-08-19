@@ -105,6 +105,7 @@ class Window;
 
 typedef uint32_t binding_t;
 typedef uint32_t set_t;
+typedef int32_t offset_t;
 
 enum DType {
     float32 = 0x02,
@@ -129,19 +130,18 @@ class Buffer : public Resource {
     Buffer(size_t bufferSize) : bufferSize(bufferSize) {}
 
     template <typename It>
-    inline void setData(size_t offset, It start, It end) {
+    inline void setData(It start, It end, size_t offset) {
         auto n = std::distance(start, end);
         size_t byteCount = sizeof(typename std::iterator_traits<It>::value_type) * n;
         auto ptr = future::to_address(start);
-        setData(offset, reinterpret_cast<const uint8_t*>(ptr), byteCount);
+        setData(reinterpret_cast<const char*>(ptr), byteCount, offset);
     }
     template <typename It>
     inline void setData(It start, It end) {
-        setData(0, start, end);
+        setData(start, end, 0);
     }
-    virtual void setData(size_t offset, const uint8_t* bytes,
-                         size_t byteCount) = 0;
-    virtual void setData(size_t offset, std::istream& stream) = 0;
+    virtual void setData(const char* bytes, size_t byteCount, size_t offset) = 0;
+    virtual void setData(std::istream& stream, size_t offset) = 0;
 
    protected:
     size_t bufferSize;
@@ -167,11 +167,12 @@ class DescriptorSet : public Resource {
    public:
     template <typename TUniform>
     void setUniform(DrawContext* dc, binding_t binding, const TUniform& uniform) {
-        setUniform(dc, binding, reinterpret_cast<const uint8_t*>(&uniform),
+        setUniform(dc, binding,
+                   reinterpret_cast<const char*>(&uniform),
                    sizeof(TUniform));
     }
     virtual void setUniform(DrawContext* dc, binding_t binding,
-                            const uint8_t* data, size_t byteCount) = 0;
+                            const char* data, size_t byteCount) = 0;
     virtual void setUniform(DrawContext* dc, binding_t binding,
                             std::istream& stream) = 0;
 
@@ -187,11 +188,10 @@ class DescriptorSetBuilder {
     }
     virtual binding_t addUniform(size_t size) = 0;
     template <typename TElement>
-    inline binding_t addData(Buffer* buffer, size_t offset, int elementCount) {
-        return addData(buffer, offset, sizeof(TElement) * elementCount);
+    inline binding_t addData(Buffer* buffer, int elementCount, size_t offset) {
+        return addData(buffer, sizeof(TElement) * elementCount, offset);
     }
-    virtual binding_t addData(Buffer* buffer, size_t offset,
-                                  size_t byteCount) = 0;
+    virtual binding_t addData(Buffer* buffer, size_t byteCount, size_t offset) = 0;
     virtual binding_t addTexture(Image* image) = 0;
     virtual void addDisposalCallback(
         std::function<void(DescriptorSet*)> onDispose) = 0;
@@ -229,6 +229,8 @@ class PipelineBuilder {
     }
     virtual void fragmentShader(const Shader& shader) = 0;
     virtual set_t addDescriptorSet(const DescriptorSet* descriptorSet) = 0;
+    virtual offset_t addPushConstants(size_t size) = 0;
+    template<typename T> offset_t addPushConstants() { return addPushConstants(sizeof(T)); }
     virtual void depthTest(bool enabled) = 0;
     virtual void addDisposalCallback(
         std::function<void(Pipeline*)> onDispose) = 0;
@@ -275,13 +277,17 @@ class DrawContext {
     inline void vertexBuffer(Buffer* buffer) { vertexBuffer(buffer, 0); }
     virtual void indexBuffer(Buffer* buffer, size_t offset) = 0;
     inline void indexBuffer(Buffer* buffer) { indexBuffer(buffer, 0); }
+    virtual void pushConstants(const char* data, size_t size, size_t offset) = 0;
+    template<typename T> inline void pushConstants(const T& data, size_t offset = 0) {
+        pushConstants(reinterpret_cast<const char*>(&data), sizeof(T), offset);
+    }
     virtual void drawVertices(int vertexCount) = 0;
     virtual void drawIndices(int indexCount) = 0;
     virtual void present() = 0;
     template <typename TUniform>
     void setUniform(DescriptorSet* ds, binding_t binding,
                     const TUniform& uniform) {
-        ds->setUniform(this, binding, reinterpret_cast<const uint8_t*>(&uniform),
+        ds->setUniform(this, binding, reinterpret_cast<const char*>(&uniform),
                       sizeof(TUniform));
     }
    protected:
@@ -464,8 +470,8 @@ class Scene {
     };
 
     struct Resource {
-        Resource(uint8_t* data, size_t size) : data(data), size(size) {}
-        const uint8_t* data;
+        Resource(char* data, size_t size) : data(data), size(size) {}
+        const char* data;
         const size_t size;
     };
 
@@ -520,8 +526,8 @@ class Scene {
         size_t byteCount =
             sizeof(typename std::iterator_traits<It>::value_type) * n;
         auto ptr = future::to_address(start);
-        auto base = reinterpret_cast<const uint8_t*>(ptr);
-        m_resources.push_back(std::vector<uint8_t>(base, base + byteCount));
+        auto base = reinterpret_cast<const char*>(ptr);
+        m_resources.push_back(std::vector<char>(base, base + byteCount));
         return resourceIdx;
     }
 
@@ -541,7 +547,7 @@ class Scene {
 
    private:
     friend class SceneNode;
-    std::vector<std::vector<uint8_t>> m_resources;
+    std::vector<std::vector<char>> m_resources;
     std::map<std::string, SceneNode*> rootNodes;
     std::vector<SceneNode*> allNodes;
 };
@@ -642,7 +648,7 @@ class Apply : public ContainerBase {
    protected:
     friend class Scene;
     bool hasState;
-    Apply(Scene* scene) : ContainerBase(scene) {}
+    Apply(Scene* scene) : ContainerBase(scene), hasState(false) {}
     void acceptImpl(helpers::SceneNodeVisitorBase& visitor) {
         visitor.visitApply();
     }

@@ -243,7 +243,7 @@ int main() {
     int indexDataOffset = vertices.size;
     auto buf = app->allocateBuffer(bufSize);
     buf->setData(vertices.data, vertices.data + vertices.size);
-    buf->setData(indexDataOffset, indices.data, indices.data + indices.size);
+    buf->setData(indices.data, indices.data + indices.size, indexDataOffset);
 
     Uniforms mvp;
     glm::mat4 viewA =

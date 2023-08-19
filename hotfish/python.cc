@@ -156,6 +156,11 @@ PYBIND11_MODULE(hotfish, hf) {
             return self->addVertexBinding(dtype, sizes.size(), sizes.data());
         }, py::arg("dtype"), py::arg("sizes"))
         .def("addDescriptorSet", &PipelineBuilder::addDescriptorSet)
+        .def("addPushConstants", py::overload_cast<size_t>(&PipelineBuilder::addPushConstants))
+        .def("addPushConstants", [](PipelineBuilder* self, py::object pc) {
+            PyObjectReader reader(pc);
+            return self->addPushConstants(reader.byteCount);
+        })
         .def("fragmentShader", py::overload_cast<std::string_view>(&PipelineBuilder::fragmentShader))
         .def("fragmentShader", py::overload_cast<const Shader&>(&PipelineBuilder::fragmentShader))
         .def("attach", py::overload_cast<Window*>(&PipelineBuilder::attach), py::return_value_policy::reference)
@@ -209,7 +214,7 @@ PYBIND11_MODULE(hotfish, hf) {
         [](DescriptorSet* ds, DrawContext* dc, int binding, std::string data) {
             ds->setUniform(
                 dc, binding,
-                reinterpret_cast<uint8_t*>(data.data()), data.size());
+                reinterpret_cast<char*>(data.data()), data.size());
         },
         py::arg("drawingContext"), py::arg("binding"), py::arg("data"))
     ;
@@ -225,13 +230,13 @@ PYBIND11_MODULE(hotfish, hf) {
     handle_class<Buffer> buffer(md, "Buffer",
         R"DOC(A device memory buffer for raw data.)DOC");
     buffer
-        .def("setData", [](Buffer* buffer, int offset, const Scene::Resource& resource) {
-            buffer->setData(offset, resource.data, resource.size);
+        .def("setData", [](Buffer* buffer, const Scene::Resource& resource, int offset) {
+            buffer->setData(resource.data, resource.size, offset);
         })
         .def("setData", [](Buffer* buffer, int offset, py::object object) {
             PyObjectReader reader(object);
             std::istream stream = reader;
-            buffer->setData(offset, stream);
+            buffer->setData(stream, offset);
         })
     ;
 
@@ -263,6 +268,13 @@ PYBIND11_MODULE(hotfish, hf) {
             py::arg("buffer"), py::arg("offset") = 0)
         .def("indexBuffer", py::overload_cast<Buffer*, size_t>(&DrawContext::indexBuffer),
             py::arg("buffer"), py::arg("offset") = 0)
+        .def("pushConstants", [](DrawContext* dc, py::object object, int offset) {
+            PyObjectReader reader(object);
+            std::istream stream = reader;
+            auto buf = std::make_unique<char>(reader.byteCount);
+            stream.read(buf.get(), reader.byteCount);
+            dc->pushConstants(buf.get(), reader.byteCount, offset);
+        }, py::arg("data"), py::arg("offset")=0)
         .def("drawVertices", &DrawContext::drawVertices)
         .def("drawIndices", &DrawContext::drawIndices)
         .def("present", &DrawContext::present)

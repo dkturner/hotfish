@@ -97,6 +97,17 @@ class VulkanPipelineBuilder : public IVulkanPipelineBuilder {
 
     }
 
+    hotfish::offset_t addPushConstants(size_t size) override {
+        int offset = pushConstantSize;
+        pushConstantSize += size;
+        VkPushConstantRange range;
+        range.offset = offset;
+        range.size = size;
+        range.stageFlags = VK_SHADER_STAGE_ALL;
+        pushConstants.push_back(range);
+        return offset;
+    }
+
     void depthTest(bool enabled) override {
         this->depthTesting = enabled;
     }
@@ -220,8 +231,8 @@ class VulkanPipelineBuilder : public IVulkanPipelineBuilder {
             VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
         pipelineLayoutInfo.setLayoutCount = std::size(descriptorSets);
         pipelineLayoutInfo.pSetLayouts = descriptorSets.data();
-        pipelineLayoutInfo.pushConstantRangeCount = 0;     // Optional
-        pipelineLayoutInfo.pPushConstantRanges = nullptr;  // Optional
+        pipelineLayoutInfo.pushConstantRangeCount = pushConstants.size();
+        pipelineLayoutInfo.pPushConstantRanges = pushConstants.data();
         if (vkCreatePipelineLayout(window->vkDevice(), &pipelineLayoutInfo,
                                    nullptr, &pipelineLayout) != VK_SUCCESS)
             throw std::runtime_error("failed to create pipeline layout");
@@ -267,6 +278,8 @@ class VulkanPipelineBuilder : public IVulkanPipelineBuilder {
     std::vector<VkVertexInputAttributeDescription> vertexAttributes;
     std::vector<VkDescriptorSetLayout> descriptorSets;
     bool depthTesting = true;
+    int pushConstantSize = 0;
+    std::vector<VkPushConstantRange> pushConstants;
     std::list<std::function<void (hotfish::Pipeline*)>> disposeCallbacks;
 
     VkShaderModule createStage(const hotfish::Shader& shader,
