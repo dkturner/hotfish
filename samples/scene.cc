@@ -38,7 +38,7 @@ layout(location = 0) in vec3 fragColor;
 layout(location = 0) out vec4 outColor;
 
 void main() {
-    outColor = vec4(fragColor, 1.0);
+    outColor = vec4(fragColor, .25);
 }
 )SHADER";
 
@@ -120,11 +120,13 @@ int main(void) {
     pb->addVertexBinding(DType::float32, {3});
     pb->addDescriptorSet(ds);
     pb->addPushConstants<PushConstants>();
+    pb->backfaceCull(false);
+    pb->colorBlend();
+    auto pipeline = pb->attach(app.get());
 
     DrawListBuilder dlb(app.get());
     node->accept(dlb);
 
-    auto pipeline = pb->attach(app.get());
     PushConstants pc;
     pc.model = glm::mat4(1.0f);
     Uniforms vp;

@@ -147,6 +147,8 @@ PYBIND11_MODULE(hotfish, hf) {
 
     pipelineBuilder
         .def("depthTest", &PipelineBuilder::depthTest)
+        .def("backfaceCull", &PipelineBuilder::backfaceCull)
+        .def("colorBlend", &PipelineBuilder::colorBlend)
         .def("vertexShader", py::overload_cast<std::string_view>(&PipelineBuilder::vertexShader))
         .def("vertexShader", py::overload_cast<const Shader&>(&PipelineBuilder::vertexShader))
         .def("addVertexBinding", [](PipelineBuilder* self, int stride, const std::vector<VertexAttribute>& attributes) {

@@ -988,6 +988,7 @@ static BlenderArray getLayer(BlenderObject customData, const CustomDataType& typ
 static hotfish::Mesh* readMesh(hotfish::Container* container, const BlenderObject& ob, const BlenderObject& data) {
     auto mesh = container->scene->add<hotfish::Mesh>();
     mesh->name = ob.obj("id")["name"].str().substr(3);
+    std::cout << mesh->name << "| " << (int)ob["type"] << std::endl;
     int totvert = data["totvert"];
     int totedge = data["totedge"];
     int totpoly = data["totpoly"];

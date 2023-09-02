@@ -54,6 +54,7 @@ class VulkanPipelineBuilder : public IVulkanPipelineBuilder {
         ltrace();
         this->window = window;
         this->owner = owner;
+        initDefaults();
     }
 
     ~VulkanPipelineBuilder() override {
@@ -112,8 +113,26 @@ class VulkanPipelineBuilder : public IVulkanPipelineBuilder {
         this->depthTesting = enabled;
     }
 
+    void backfaceCull(bool enabled, bool clockwise) override {
+        rasterizer.cullMode = enabled ? VK_CULL_MODE_BACK_BIT : VK_CULL_MODE_NONE;
+        rasterizer.frontFace = clockwise ? VK_FRONT_FACE_CLOCKWISE : VK_FRONT_FACE_COUNTER_CLOCKWISE;
+    }
+
     void addDisposalCallback(std::function<void (hotfish::Pipeline*)> callback) override {
         disposeCallbacks.push_back(callback);
+    }
+
+    void colorBlend(
+        hotfish::BlendOp colorOp, hotfish::BlendFactor colorSrcFactor, hotfish::BlendFactor colorDstFactor,
+        hotfish::BlendOp alphaOp, hotfish::BlendFactor alphaSrcFactor, hotfish::BlendFactor alphaDstFactor) override {
+        colorBlendAttachment.blendEnable = VK_TRUE;
+        // note relying on our enumerations using Vulkan constants
+        colorBlendAttachment.colorBlendOp = (VkBlendOp)colorOp;
+        colorBlendAttachment.srcColorBlendFactor = (VkBlendFactor)colorSrcFactor;
+        colorBlendAttachment.dstColorBlendFactor = (VkBlendFactor)colorDstFactor;
+        colorBlendAttachment.alphaBlendOp = (VkBlendOp)alphaOp;
+        colorBlendAttachment.srcAlphaBlendFactor = (VkBlendFactor)alphaSrcFactor;
+        colorBlendAttachment.dstAlphaBlendFactor = (VkBlendFactor)alphaDstFactor;
     }
 
     hotfish::Pipeline* attach(hotfish::Subpass* subpass) override {
@@ -141,7 +160,6 @@ class VulkanPipelineBuilder : public IVulkanPipelineBuilder {
         ltrace();
         std::vector<VkDynamicState> dynamicStates = {VK_DYNAMIC_STATE_VIEWPORT,
                                                      VK_DYNAMIC_STATE_SCISSOR};
-
         VkPipelineDynamicStateCreateInfo dynamicState{};
         dynamicState.sType =
             VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO;
@@ -155,76 +173,9 @@ class VulkanPipelineBuilder : public IVulkanPipelineBuilder {
         vertexInputInfo.pVertexBindingDescriptions = vertexBindings.data();
         vertexInputInfo.vertexAttributeDescriptionCount = std::size(vertexAttributes);
         vertexInputInfo.pVertexAttributeDescriptions = vertexAttributes.data();
-        VkPipelineInputAssemblyStateCreateInfo inputAssembly{};
-        inputAssembly.sType =
-            VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
-        inputAssembly.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
-        inputAssembly.primitiveRestartEnable = VK_FALSE;
-        VkPipelineViewportStateCreateInfo viewportState{};
-        viewportState.sType =
-            VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO;
-        viewportState.viewportCount = 1;
-        viewportState.scissorCount = 1;
-        VkPipelineRasterizationStateCreateInfo rasterizer{};
-        rasterizer.sType =
-            VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
-        rasterizer.depthClampEnable = VK_FALSE;
-        rasterizer.rasterizerDiscardEnable = VK_FALSE;
-        rasterizer.polygonMode = VK_POLYGON_MODE_FILL;
-        rasterizer.lineWidth = 1.0f;
-        rasterizer.cullMode = VK_CULL_MODE_BACK_BIT;
-        rasterizer.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
-        rasterizer.depthBiasEnable = VK_FALSE;
-        rasterizer.depthBiasConstantFactor = 0.0f;  // Optional
-        rasterizer.depthBiasClamp = 0.0f;           // Optional
-        rasterizer.depthBiasSlopeFactor = 0.0f;     // Optional
-        VkPipelineDepthStencilStateCreateInfo depthStencil{};
-        depthStencil.sType =
-            VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO;
-        depthStencil.depthTestEnable = VK_TRUE;
-        depthStencil.depthWriteEnable = VK_TRUE;
-        depthStencil.depthCompareOp = VK_COMPARE_OP_LESS;
-        depthStencil.depthBoundsTestEnable = VK_FALSE;
-        depthStencil.minDepthBounds = 0.0f;  // Optional
-        depthStencil.maxDepthBounds = 1.0f;  // Optional
-        depthStencil.stencilTestEnable = VK_FALSE;
-        depthStencil.front = {};  // Optional
-        depthStencil.back = {};   // Optional
-        VkPipelineMultisampleStateCreateInfo multisampling{};
-        multisampling.sType =
-            VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;
-        multisampling.sampleShadingEnable = VK_FALSE;
+
         multisampling.rasterizationSamples = renderPass->multisampleBits();
-        multisampling.minSampleShading = 1.0f;           // Optional
-        multisampling.pSampleMask = nullptr;             // Optional
-        multisampling.alphaToCoverageEnable = VK_FALSE;  // Optional
-        multisampling.alphaToOneEnable = VK_FALSE;       // Optional
-        VkPipelineColorBlendAttachmentState colorBlendAttachment{};
-        colorBlendAttachment.colorWriteMask =
-            VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
-            VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
-        colorBlendAttachment.blendEnable = VK_FALSE;
-        colorBlendAttachment.srcColorBlendFactor =
-            VK_BLEND_FACTOR_ONE;  // Optional
-        colorBlendAttachment.dstColorBlendFactor =
-            VK_BLEND_FACTOR_ZERO;                             // Optional
-        colorBlendAttachment.colorBlendOp = VK_BLEND_OP_ADD;  // Optional
-        colorBlendAttachment.srcAlphaBlendFactor =
-            VK_BLEND_FACTOR_ONE;  // Optional
-        colorBlendAttachment.dstAlphaBlendFactor =
-            VK_BLEND_FACTOR_ZERO;                             // Optional
-        colorBlendAttachment.alphaBlendOp = VK_BLEND_OP_ADD;  // Optional
-        VkPipelineColorBlendStateCreateInfo colorBlending{};
-        colorBlending.sType =
-            VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
-        colorBlending.logicOpEnable = VK_FALSE;
-        colorBlending.logicOp = VK_LOGIC_OP_COPY;  // Optional
-        colorBlending.attachmentCount = 1;
-        colorBlending.pAttachments = &colorBlendAttachment;
-        colorBlending.blendConstants[0] = 0.0f;  // Optional
-        colorBlending.blendConstants[1] = 0.0f;  // Optional
-        colorBlending.blendConstants[2] = 0.0f;  // Optional
-        colorBlending.blendConstants[3] = 0.0f;  // Optional
+
         VkPipelineLayout pipelineLayout;
         VkPipelineLayoutCreateInfo pipelineLayoutInfo{};
         pipelineLayoutInfo.sType =
@@ -281,6 +232,13 @@ class VulkanPipelineBuilder : public IVulkanPipelineBuilder {
     int pushConstantSize = 0;
     std::vector<VkPushConstantRange> pushConstants;
     std::list<std::function<void (hotfish::Pipeline*)>> disposeCallbacks;
+    VkPipelineInputAssemblyStateCreateInfo inputAssembly;
+    VkPipelineViewportStateCreateInfo viewportState;
+    VkPipelineRasterizationStateCreateInfo rasterizer;
+    VkPipelineDepthStencilStateCreateInfo depthStencil;
+    VkPipelineMultisampleStateCreateInfo multisampling;
+    VkPipelineColorBlendAttachmentState colorBlendAttachment;
+    VkPipelineColorBlendStateCreateInfo colorBlending;
 
     VkShaderModule createStage(const hotfish::Shader& shader,
                                VkShaderStageFlagBits flags) {
@@ -318,6 +276,72 @@ class VulkanPipelineBuilder : public IVulkanPipelineBuilder {
                 return int64Formats[size - 1];
         }
         throw std::runtime_error("unrecognized dtype in attribute format");
+    }
+
+    void initDefaults() {
+        inputAssembly = VkPipelineInputAssemblyStateCreateInfo {
+            sType : VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO,
+            topology : VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST,
+            primitiveRestartEnable : VK_FALSE,
+        };
+        viewportState = VkPipelineViewportStateCreateInfo {
+            sType : VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO,
+            viewportCount : 1,
+            scissorCount : 1,
+        };
+        rasterizer = VkPipelineRasterizationStateCreateInfo {
+            sType : VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO,
+            depthClampEnable : VK_FALSE,
+            rasterizerDiscardEnable : VK_FALSE,
+            polygonMode : VK_POLYGON_MODE_FILL,
+            cullMode : VK_CULL_MODE_BACK_BIT,
+            frontFace : VK_FRONT_FACE_COUNTER_CLOCKWISE,
+            depthBiasEnable : VK_FALSE,
+            depthBiasConstantFactor : 0.0f,
+            depthBiasClamp : 0.0f,
+            depthBiasSlopeFactor : 0.0f,
+            lineWidth : 1.0f,
+        };
+        depthStencil = VkPipelineDepthStencilStateCreateInfo {
+            sType : VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO,
+            depthTestEnable : VK_TRUE,
+            depthWriteEnable : VK_TRUE,
+            depthCompareOp : VK_COMPARE_OP_LESS,
+            depthBoundsTestEnable : VK_FALSE,
+            stencilTestEnable : VK_FALSE,
+            front : {},
+            back : {},
+            minDepthBounds : 0.0f,
+            maxDepthBounds : 1.0f,
+        };
+        multisampling = VkPipelineMultisampleStateCreateInfo {
+            sType : VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO,
+            sampleShadingEnable : VK_FALSE,
+            minSampleShading : 1.0f,
+            pSampleMask : nullptr,
+            alphaToCoverageEnable : VK_FALSE,
+            alphaToOneEnable : VK_FALSE,
+        };
+        colorBlendAttachment = VkPipelineColorBlendAttachmentState{
+            blendEnable : VK_FALSE,
+            srcColorBlendFactor : VK_BLEND_FACTOR_SRC_ALPHA,
+            dstColorBlendFactor : VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
+            colorBlendOp : VK_BLEND_OP_ADD,
+            srcAlphaBlendFactor : VK_BLEND_FACTOR_ONE,
+            dstAlphaBlendFactor : VK_BLEND_FACTOR_ZERO,
+            alphaBlendOp : VK_BLEND_OP_ADD,
+            colorWriteMask :
+                VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
+                VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT,
+        };
+        colorBlending = VkPipelineColorBlendStateCreateInfo {
+            sType : VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
+            logicOpEnable : VK_FALSE,
+            logicOp : VK_LOGIC_OP_COPY,
+            attachmentCount : 1,
+            pAttachments : &colorBlendAttachment,
+            blendConstants : {0.0f, 0.0f, 0.0f, 0.0f},
+        };
     }
 };
 

@@ -107,6 +107,36 @@ typedef uint32_t binding_t;
 typedef uint32_t set_t;
 typedef int32_t offset_t;
 
+enum BlendOp {
+    OP_ADD = 0,
+    OP_SUBTRACT = 1,
+    OP_REVERSE_SUBTRACT = 2,
+    OP_MIN = 3,
+    OP_MAX = 4,
+};
+
+enum BlendFactor {
+    BF_ZERO = 0,
+    BF_ONE = 1,
+    BF_SRC_COLOR = 2,
+    BF_ONE_MINUS_SRC_COLOR = 3,
+    BF_DST_COLOR = 4,
+    BF_ONE_MINUS_DST_COLOR = 5,
+    BF_SRC_ALPHA = 6,
+    BF_ONE_MINUS_SRC_ALPHA = 7,
+    BF_DST_ALPHA = 8,
+    BF_ONE_MINUS_DST_ALPHA = 9,
+    BF_CONSTANT_COLOR = 10,
+    BF_ONE_MINUS_CONSTANT_COLOR = 11,
+    BF_CONSTANT_ALPHA = 12,
+    BF_ONE_MINUS_CONSTANT_ALPHA = 13,
+    BF_SRC_ALPHA_SATURATE = 14,
+    BF_SRC1_COLOR = 15,
+    BF_ONE_MINUS_SRC1_COLOR = 16,
+    BF_SRC1_ALPHA = 17,
+    BF_ONE_MINUS_SRC1_ALPHA = 18,
+};
+
 enum DType {
     float32 = 0x02,
     float64 = 0x03,
@@ -232,6 +262,14 @@ class PipelineBuilder {
     virtual offset_t addPushConstants(size_t size) = 0;
     template<typename T> offset_t addPushConstants() { return addPushConstants(sizeof(T)); }
     virtual void depthTest(bool enabled) = 0;
+    virtual void backfaceCull(bool enabled, bool clockwise=false) = 0;
+    virtual void colorBlend(
+        BlendOp colorOp=OP_ADD, 
+        BlendFactor colorSrcFactor=BF_SRC_ALPHA, 
+        BlendFactor colorDstFactor=BF_ONE_MINUS_SRC_ALPHA,
+        BlendOp alphaOp=OP_ADD,
+        BlendFactor alphaSrcFactor=BF_ONE,
+        BlendFactor alphaDstFactor=BF_ZERO) = 0;
     virtual void addDisposalCallback(
         std::function<void(Pipeline*)> onDispose) = 0;
 
