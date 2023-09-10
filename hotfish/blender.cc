@@ -526,12 +526,19 @@ struct Header {
     char version[3];
 };
 
+struct TypedPtr {
+    const BlenderType* type;
+    int arraySize;
+    char* data;
+};
+
 struct Block {
     char code[4];
     uint32_t size;
     uint64_t address;
     uint32_t type;
     uint32_t count;
+    TypedPtr decoded;
     std::vector<char> data;
 };
 
@@ -547,14 +554,16 @@ class BlenderFile {
             throw std::runtime_error("Not a valid Blender file");
         endianSwap = is_big_endian() != (header.byteOrder == 'V');
         ptr32bit = (header.pointerSize == '_');
+        if (ptr32bit)
+            ptr32Map.push_back(nullptr);
         readBlocks(stream);
-        if (globAddress < 0)
+        if (globBlock == blocks.end())
             throw std::runtime_error("No globals block in Blender file");
-        if (sdnaAddress < 0)
+        if (sdnaBlock == blocks.end())
             throw std::runtime_error("No type information in Blender file");
         readTypes();
-        globals = decodeBlock(globAddress);
-        decodeUnreferencedBlocks();
+        for (auto it : idBlocks) decodeBlock(it);
+        globals = decodeBlock(globBlock);
     }
 
     const BlenderType* getType(std::string_view typeName) const {
@@ -565,40 +574,41 @@ class BlenderFile {
     }
 
     BlenderObject objectFromFilePtr(const char* ptrAddress, const BlenderField* asField = nullptr) const {
-        uint64_t address;
+        TypedPtr* typed;
         if (ptr32bit) {
             uint32_t addr32 = *reinterpret_cast<const uint32_t*>(ptrAddress);
-            address = addr32;
+            typed = ptr32Map[addr32];
         } else {
-            address = *reinterpret_cast<const uint64_t*>(ptrAddress);
+            typed = *reinterpret_cast<TypedPtr* const*>(ptrAddress);
         }
-        auto it = objects.find(address);
-        if (it == objects.end())
+        if (typed == nullptr)
             return BlenderObject::Null;
-        if (asField != nullptr && asField->type != it->second.type()) {
+        if (asField != nullptr) {
             // TODO: some cast validation here
-            int arraySize = 1;
-            for (int i = 0; i < asField->shape.size(); ++ i)
-                arraySize *= asField->shape[i];
-            return BlenderObject(this, asField->type, it->second.m_baseData, arraySize);
+            int arraySize = product(asField->shape);
+            if (arraySize != typed->arraySize)
+                throw std::runtime_error("cast reinterprets array length");
+            return BlenderObject(this, asField->type, typed->data, arraySize);
         }
-        return it->second;
+        return BlenderObject(this, typed->type, typed->data, typed->arraySize);
     }
 
    private:
+    using blkit = std::list<Block>::iterator;
     bool endianSwap;
     bool ptr32bit;
-    uint64_t sdnaAddress;
-    uint64_t globAddress;
-    std::vector<uint64_t> blockAddresses;
-    std::map<uint64_t, Block> blocks;
+    std::list<Block> blocks;
+    std::list<TypedPtr> virtualBlocks;
+    std::vector<blkit> idBlocks;
+    blkit sdnaBlock;
+    blkit globBlock;
+    std::vector<TypedPtr*> ptr32Map;
+    std::vector<blkit> curLibElem;
     std::vector<std::string> names;
     std::vector<std::string> typeNames;
     std::vector<int> structTypes;
     std::list<std::string> memberNames;
     std::map<const char*, BlenderType> types;
-    std::map<uint64_t, BlenderObject> objects;
-    std::list<BlenderObject> aliasedObjects;
 
     template<typename T>
     inline T fetch(const char* data) {
@@ -615,11 +625,12 @@ class BlenderFile {
     }
 
     void readBlocks(std::istream& stream) {
-        globAddress = -1;
-        sdnaAddress = -1;
+        globBlock = blocks.end();
+        sdnaBlock = blocks.end();
         char scratch[4];
         while (!stream.eof()) {
-            Block blk;
+            auto it = blocks.emplace(blocks.end());
+            Block& blk = *it;
             stream.read(blk.code, 4);
             if (code_is(blk.code, "ENDB"))
                 return;
@@ -635,7 +646,6 @@ class BlenderFile {
                 if (endianSwap)
                     swapEndian(blk.address);
             }
-            blockAddresses.push_back(blk.address);
             read_binary(stream, blk.type);
             read_binary(stream, blk.count);
             if (endianSwap) {
@@ -644,23 +654,18 @@ class BlenderFile {
                 swapEndian(blk.count);
             }
             if (code_is(blk.code, "DNA1"))
-                sdnaAddress = blk.address;
+                sdnaBlock = it;
             if (code_is(blk.code, "GLOB"))
-                globAddress = blk.address;
+                globBlock = it;
+            if (blk.code[2] == 0 && blk.code[3] == 0)
+                idBlocks.push_back(it);
             blk.data.resize(blk.size);
             stream.read(blk.data.data(), blk.size);
             if ((blk.size & 3) != 0)
                 stream.read(scratch, 4 - (blk.size & 3));
-            // if (blocks.find(blk.address) != blocks.end()) {
-            //     std::cout << "Address " << blk.address << " duplicated" << std::endl;
-            //     auto prev = blocks[blk.address];
-            //     std::cout << "  code: " << prev.code[0] << prev.code[1] << prev.code[2] << prev.code[3] << std::endl;
-            //     std::cout << "  type: " << prev.type << std::endl;
-            //     std::cout << "Overlaps:" << std::endl;
-            //     std::cout << "  code: " << blk.code[0] << blk.code[1] << blk.code[2] << blk.code[3] << std::endl;
-            //     std::cout << "  type: " << blk.type << std::endl;
-            // }
-            blocks[blk.address] = std::move(blk);
+            blk.decoded.type = nullptr;
+            blk.decoded.arraySize = blk.count;
+            blk.decoded.data = blk.data.data();
         }
     }
 
@@ -695,7 +700,7 @@ class BlenderFile {
     }
 
     void readTypes() {
-        Block& block = blocks[sdnaAddress];
+        Block& block = *sdnaBlock;
         char* ptr = block.data.data() + 8;
         uint32_t namesLen = fetch<uint32_t>(ptr);
         ptr += 4;
@@ -776,28 +781,8 @@ class BlenderFile {
         }
     }
 
-    BlenderObject decodeBlock(uint64_t blockAddress, const BlenderField* refField = nullptr) {
-        auto cur = objects.find(blockAddress);
-        if (cur != objects.end())
-            return cur->second;
-        auto blkIt = blocks.find(blockAddress);
-        if (blkIt == blocks.end()) {
-            for (auto x : blocks) {
-                if (blockAddress > x.first && blockAddress < x.first + x.second.size) {
-                    decodeBlock(x.first);
-                    cur = objects.find(blockAddress);
-                    if (cur != objects.end())
-                        return cur->second;
-                    char* data = x.second.data.data() + blockAddress - x.first;
-                    auto [it, success] = objects.emplace(blockAddress, BlenderObject(this, refField->type, data, 1));
-                    return it->second;
-                }
-            }
-            // pointer to invalid memory, treat as null pointer
-            auto [it, success] = objects.emplace(blockAddress, BlenderObject(this, refField->type, nullptr, 0));
-            return it->second;
-        }
-        Block& blk = blkIt->second;
+    BlenderObject decodeBlock(blkit blkIt, const BlenderField* refField = nullptr) {
+        Block& blk = *blkIt;
         const BlenderType* type;
         if (blk.type == 0) {
             if (refField == nullptr)
@@ -812,44 +797,55 @@ class BlenderFile {
                     else if (refField->type->size == 2)
                         swapEndianArray<uint16_t>(blk.data.data(), blk.size);
                 }
-                auto [it, success] = objects.emplace(blockAddress, BlenderObject(this, refField->type, blk.data.data(), blk.count));
-                return it->second;
+                return BlenderObject(this, refField->type, blk.data.data(), blk.count);
+            } else {
+                if (refField->indirection < 2 && refField->shape.size() > 0)
+                    throw std::runtime_error("pointer to array not implemented");
+                if (refField->indirection > 1) {
+                    // field is pointer-to-pointer, so block represents a pointer
+                    if (blk.size != (ptr32bit ? 4 : 8))
+                        throw std::runtime_error("pointer indirection block of unexpected size");
+                    if (blk.decoded.type == nullptr) {
+                        // todo: should really provide dereferenced type
+                        blk.decoded.type = refField->type;
+                        char* data = blk.data.data();
+                        decodeObjectPtr(data, nullptr);
+                    }
+                    return BlenderObject(this, refField->type, blk.data.data(), blk.count);
+                }
+                type = refField->type;
             }
-            // else
-            type = refField->type;
         } else {
             type = &types[typeNames[structTypes[blk.type]].data()];
         }
-        auto [it, success] = objects.emplace(blockAddress, BlenderObject(this, type, blk.data.data(), blk.count));
-        char* data = blk.data.data();
-        for (int instanceNumber = 0; instanceNumber < blk.count; ++ instanceNumber) {
-            for (int i = 0; i < type->fields.size(); ++i) {
-                const BlenderField* field = &type->fields[i];
-                if (field->indirection > 0)  // pointer
-                    decodeObjectPtr(data, field);
-                else if (field->type->primitiveType == 0) // inline struct
-                    decodeObjectInline(&blk, data, field);
-                else if (field->shape.size() == 0) // simple value
-                    decodePrimitive(data, field);
-                else // array
-                    decodeArray(data, field);
+        if (blk.size != type->size * blk.count)
+            throw std::runtime_error("block size doesn't match type size");
+        if (blk.decoded.type == nullptr) {
+            if (blk.code[2] == 0 && blk.code[3] == 0)
+                curLibElem.push_back(blkIt);
+            blk.decoded.type = type;
+            char* data = blk.data.data();
+            for (int instanceNumber = 0; instanceNumber < blk.count; ++ instanceNumber) {
+                for (int i = 0; i < type->fields.size(); ++i) {
+                    const BlenderField* field = &type->fields[i];
+                    if (field->indirection > 0)  // pointer
+                        decodeObjectPtr(data, field);
+                    else if (field->type->primitiveType == 0) // inline struct
+                        decodeObjectInline(&blk, data, field);
+                    else if (field->shape.size() == 0) // simple value
+                        decodePrimitive(data, field);
+                    else // array
+                        decodeArray(data, field);
+                }
             }
+            if (blk.code[2] == 0 && blk.code[3] == 0)
+                curLibElem.pop_back();
         }
-        return it->second;
+        return BlenderObject(this, type, blk.data.data(), blk.count);
     }
 
     void decodeObjectInline(Block* block, char*& data, const BlenderField* structField) {
         const BlenderType* type = structField->type;
-        uint64_t subblockAddress = block->address + (data - block->data.data());
-        BlenderObject* obj;
-        auto [it, success] = objects.emplace(subblockAddress, BlenderObject(this, type, data, 1));
-        if (!success) {
-            // this happens when the first member is a struct
-            aliasedObjects.push_back(BlenderObject(this, type, data, 1));
-            obj = &aliasedObjects.back();
-        } else {
-            obj = &it->second;
-        }
         for (int i = 0; i < type->fields.size(); ++i) {
             const BlenderField* field = &type->fields[i];
             if (field->indirection > 0)  // pointer
@@ -863,26 +859,65 @@ class BlenderFile {
         }
     }
 
-    void decodeObjectPtr(char*& data, const BlenderField* field) {
-        uint64_t address;
+    TypedPtr* mapPointer(uint64_t oldAddress, const BlenderField* refField) {
+        if (oldAddress == 0)
+            return nullptr;
+        blkit it;
+        // look for a local data block belonging to the current library element first
+        if (curLibElem.size() > 0) {
+            it = curLibElem.back();
+            do {
+                if (oldAddress >= it->address && oldAddress < it->address + it->size) {
+                    if (it->decoded.type == nullptr)
+                        decodeBlock(it, refField);
+                    if (oldAddress == it->address)
+                        return &it->decoded;
+                    virtualBlocks.push_back(TypedPtr {
+                        type : refField->type,
+                        arraySize : product(refField->shape),
+                        data : it->data.data() + (oldAddress - it->address)
+                    });
+                    return &virtualBlocks.back();
+                }
+                ++it;
+            } while (code_is(it->code, "DATA"));
+        }
+        // global search if we didn't find local data
+        for (it = blocks.begin(); it != blocks.end(); ++it) {
+            if (oldAddress >= it->address && oldAddress < it->address + it->size) {
+                if (it->decoded.type == nullptr) decodeBlock(it, refField);
+                if (oldAddress == it->address)
+                    return &it->decoded;
+                virtualBlocks.push_back(TypedPtr{
+                    type : refField->type,
+                    arraySize : product(refField->shape),
+                    data : it->data.data() + (oldAddress - it->address)
+                });
+                return &virtualBlocks.back();
+            }
+        }
+        return nullptr;
+    }
+
+    TypedPtr* decodeObjectPtr(char*& data, const BlenderField* field) {
+        TypedPtr* ptr;
         if (ptr32bit) {
             uint32_t addr32 = *reinterpret_cast<uint32_t*>(data);
-            if (endianSwap) {
+            if (endianSwap)
                 swapEndian(addr32);
-                *reinterpret_cast<uint32_t*>(data) = addr32;
-            }
+            *reinterpret_cast<uint32_t*>(data) = ptr32Map.size();
+            ptr = mapPointer(addr32, field);
+            ptr32Map.push_back(ptr);
             data += 4;
-            address = addr32;
         } else {
-            address = *reinterpret_cast<uint64_t*>(data);
-            if (endianSwap) {
-                swapEndian(address);
-                *reinterpret_cast<uint64_t*>(data) = address;
-            }
+            uint64_t* addr64 = reinterpret_cast<uint64_t*>(data);
+            if (endianSwap)
+                swapEndian(*addr64);
+            ptr = mapPointer(*addr64, field);
+            *addr64 = reinterpret_cast<uint64_t>(ptr);
             data += 8;
         }
-        if (address != 0)
-            decodeBlock(address, field);
+        return ptr;
     }
 
     void decodePrimitive(char*& data, const BlenderField* field) {
@@ -894,8 +929,8 @@ class BlenderFile {
                 data[i] = data[j];
                 data[j] = temp;
             }
-            data += field->type->size;
         }
+        data += field->type->size;
     }
 
     void decodeArray(char*& data, const BlenderField* field) {
@@ -913,17 +948,6 @@ class BlenderFile {
                 data[i] = tmp;
             }
             data += field->type->size;
-        }
-    }
-
-    void decodeUnreferencedBlocks() {
-        for (auto address : blockAddresses) {
-            if (objects.find(address) != objects.end())
-                continue;
-            auto obj = decodeBlock(address);
-            if (!obj.isNull()) {
-                rootObjects.push_back(std::move(obj));
-            }
         }
     }
 };
@@ -985,10 +1009,30 @@ static BlenderArray getLayer(BlenderObject customData, const CustomDataType& typ
     return BlenderArray::Null;
 }
 
+static void triangulate(const std::vector<int>& indices,
+                        const std::vector<float>& vertices,
+                        std::vector<int>& triangles) {
+    if (indices.size() < 3)
+        return;
+    if (indices.size() == 3) {
+        triangles.insert(triangles.end(), indices.begin(), indices.end());
+        return;
+    }
+    if (indices.size() == 4) {
+        triangles.push_back(indices[0]);
+        triangles.push_back(indices[1]);
+        triangles.push_back(indices[2]);
+        triangles.push_back(indices[0]);
+        triangles.push_back(indices[2]);
+        triangles.push_back(indices[3]);
+        return;
+    }
+    std::cout << indices.size() << " indices - not handled" << std::endl;
+}
+
 static hotfish::Mesh* readMesh(hotfish::Container* container, const BlenderObject& ob, const BlenderObject& data) {
     auto mesh = container->scene->add<hotfish::Mesh>();
-    mesh->name = ob.obj("id")["name"].str().substr(3);
-    std::cout << mesh->name << "| " << (int)ob["type"] << std::endl;
+    mesh->name = ob.obj("id")["name"].str();
     int totvert = data["totvert"];
     int totedge = data["totedge"];
     int totpoly = data["totpoly"];
@@ -1011,29 +1055,26 @@ static hotfish::Mesh* readMesh(hotfish::Container* container, const BlenderObjec
     mesh->vertexResource = mesh->scene->addResource(vertexData.begin(), vertexData.end());
     std::vector<int> polyData;
     polyData.reserve(3 * totpoly); // min 3 vertices per poly
+    std::vector<int> vertices;
     for (int i = 0; i < totpoly; ++ i) {
-        auto p = mpoly[i];
-        int loopidx = p["loopstart"];
-        int ploop = p["totloop"];
-        if (loopidx >= totloop) {
-            std::cout << loopidx << "/" << totloop << std::endl;
-            continue;
+        auto poly = mpoly[i];
+        int loopstart = poly["loopstart"];
+        int n = poly["totloop"];
+        if (n > 10)
+        continue;
+        for (int j = 0; j < n; ++ j) {
+            auto lp = mloop[loopstart + j];
+            int v = lp["v"];
+            vertices.push_back(v);
+            // int e = lp["e"];
+            // auto edge = medge[e];
+            // int v_next = edge["v1"];
+            // if (v_next == v) v_next = edge["v2"];
+            // if (v_next == vertices[0])
+            //     break;
         }
-        if (ploop > 3) {
-            // just assume convex and build a fan for now!
-            // we will replace this with proper PolyMesh support
-            int j;
-            for (j = 0; j < 3; ++j)
-                polyData.push_back(mloop[cycle(loopidx+j, totloop)]["v"]);
-            for (; j < ploop; ++j) {
-                polyData.push_back(mloop[cycle(loopidx, totloop)]["v"]);
-                polyData.push_back(mloop[cycle(loopidx + j - 1, totloop)]["v"]);
-                polyData.push_back(mloop[cycle(loopidx + j, totloop)]["v"]);
-            }
-        } else {
-            for (int j = 0; j < 3; ++ j)
-                polyData.push_back(mloop[loopidx+j]["v"]);
-        }
+        triangulate(vertices, vertexData, polyData);
+        vertices.clear();
     }
     mesh->indexResource = mesh->scene->addResource(polyData.begin(), polyData.end());
     mesh->vertexAttributes.push_back(hotfish::VertexAttribute { 0, 0, 3, hotfish::float32 });
