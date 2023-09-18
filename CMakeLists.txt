@@ -15,7 +15,7 @@ find_package(Vulkan REQUIRED)
 
 # Assuming a system-wide install of glslang and SPIRV-Tools. If you really
 # want to build them from source change the imports below.
-find_package(glslang REQUIRED)
+find_package(glslang CONFIG REQUIRED)
 find_package(SPIRV-Tools REQUIRED)  
 find_package(SPIRV-Headers REQUIRED)
 find_package(Threads REQUIRED)
