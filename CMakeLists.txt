@@ -57,7 +57,9 @@ target_include_directories(shaderc_util PUBLIC "${glslang_INCLUDE_DIRS}/glslang"
 
 add_subdirectory(extern/glm)
 add_subdirectory(extern/VulkanMemoryAllocator)
-target_compile_options(VulkanMemoryAllocator INTERFACE -Wno-nullability-completeness)
+if (CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+    target_compile_options(VulkanMemoryAllocator INTERFACE -Wno-nullability-completeness)
+endif()
 if(Python_FOUND)
     add_subdirectory(extern/pybind11)
 endif()
