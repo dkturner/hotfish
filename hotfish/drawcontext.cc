@@ -30,6 +30,10 @@ public:
             throw std::runtime_error("failed to create semaphores!");
     }
 
+    virtual ~VulkanDrawContext() {
+        static_cast<IResourceOwner*>(this)->dispose();
+    }
+
     bool beginRecording() override {
         ftrace();
         this->currentPass = nullptr;

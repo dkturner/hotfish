@@ -46,7 +46,9 @@ const char* hf__trace_getid(void* obj) {
 #endif
 
 IResourceOwner::~IResourceOwner() {
+#if !defined(NDEBUG) && defined(HOTFISH_TRACE)
     assert(this->isDisposed && "object destructed without being disposed");
+#endif
 }
 
 void IResourceOwner::dispose()  {

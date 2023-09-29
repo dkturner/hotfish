@@ -11,11 +11,13 @@ set(hotfish_SOURCES
     parse_obj.cc 
     blender.cc
 )
+
 if(Python_FOUND)
-set(hotfish_SOURCES ${hotfish_SOURCES} python.cc)
+    set(hotfish_SOURCES ${hotfish_SOURCES} python.cc)
 else()
-message(WARNING "Building hotfish without Python bindings. If this isn't what you wanted, check whether the Python headers are installed.")
+    message(WARNING "Building hotfish without Python bindings. If this isn't what you wanted, check whether the Python headers are installed.")
 endif()
+
 add_library(hotfish SHARED ${hotfish_SOURCES})
 set_property(TARGET hotfish PROPERTY CXX_STANDARD 17)
 set_target_properties(hotfish PROPERTIES PREFIX "")
@@ -34,7 +36,12 @@ target_link_libraries(hotfish
         GPUOpen::VulkanMemoryAllocator
 )
 if(Python_FOUND)
-target_link_libraries(hotfish PRIVATE Python::Python pybind11::headers)
+    target_link_libraries(hotfish PRIVATE Python::Python pybind11::headers)
+    if(WIN32)
+        add_custom_command(TARGET hotfish POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:hotfish> ${PROJECT_BINARY_DIR}/samples/hotfish.pyd
+        )
+    endif()
 endif()
 
 add_custom_command(TARGET hotfish POST_BUILD
