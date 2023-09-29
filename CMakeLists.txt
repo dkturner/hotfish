@@ -10,18 +10,14 @@ set(CMAKE_CXX_VISIBILITY_PRESET hidden)
 include(CTest)
 enable_testing()
 
+list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_LIST_DIR}/cmake")
+
 find_package(Python COMPONENTS Interpreter Development)
 find_package(Vulkan REQUIRED)
 
 # Assuming a system-wide install of glslang and SPIRV-Tools. If you really
 # want to build them from source change the imports below.
-find_package(glslang CONFIG REQUIRED)
-find_package(SPIRV-Tools REQUIRED)  
-find_package(SPIRV-Headers REQUIRED)
-find_package(Threads REQUIRED)
-
-add_library(SPIRV-Tools ALIAS SPIRV-Tools-static)
-add_library(glslang ALIAS glslang::glslang)
+find_package(glslang REQUIRED)
 
 # have to do some patchy stuff to work around some sketchy stuff in shaderc
 get_target_property(GLSL_Include_Base glslang::glslang INTERFACE_INCLUDE_DIRECTORIES)
