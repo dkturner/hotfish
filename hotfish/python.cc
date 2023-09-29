@@ -158,7 +158,7 @@ PYBIND11_MODULE(hotfish, hf) {
             return self->addVertexBinding(dtype, sizes.size(), sizes.data());
         }, py::arg("dtype"), py::arg("sizes"))
         .def("addDescriptorSet", &PipelineBuilder::addDescriptorSet)
-        .def("addPushConstants", py::overload_cast<size_t>(&PipelineBuilder::addPushConstants))
+        .def("addPushConstants", static_cast<hotfish::offset_t (PipelineBuilder::*)(size_t)>(&PipelineBuilder::addPushConstants))
         .def("addPushConstants", [](PipelineBuilder* self, py::object pc) {
             PyObjectReader reader(pc);
             return self->addPushConstants(reader.byteCount);
@@ -195,8 +195,8 @@ PYBIND11_MODULE(hotfish, hf) {
                 throw std::invalid_argument("Cannot interpret object as a uniform");
             return dsb->addUniform(reader.byteCount);
         })
-        .def("addUniform", py::overload_cast<size_t>(&DescriptorSetBuilder::addUniform))
-        .def("addData", py::overload_cast<Buffer*, size_t, size_t>(&DescriptorSetBuilder::addData))
+        .def("addUniform", static_cast<hotfish::binding_t (DescriptorSetBuilder::*)(size_t)>(&DescriptorSetBuilder::addUniform))
+        .def("addData", static_cast<hotfish::binding_t (DescriptorSetBuilder::*)(Buffer*, size_t, size_t)>(&DescriptorSetBuilder::addData))
         .def("addTexture", &DescriptorSetBuilder::addTexture)
         .def("create", &DescriptorSetBuilder::create)
     ;

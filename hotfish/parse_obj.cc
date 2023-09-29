@@ -33,10 +33,10 @@ class WavefrontObjReader {
             int nAttrs = mesh->stride / (3 * 4);
             for (int i = 0; i < nAttrs; ++i) {
                 mesh->vertexAttributes.push_back(hotfish::VertexAttribute{
-                    location : i,
-                    offset : i * (3 * 4),
-                    size : 3 * 4,
-                    dtype : hotfish::DType::float32
+                    .location = i,
+                    .offset = i * (3 * 4),
+                    .size = 3 * 4,
+                    .dtype = hotfish::DType::float32
                 });
             }
         }
@@ -205,12 +205,12 @@ class WavefrontObjReader {
 };
 
 namespace hotfish {
-DLL_PUBLIC SceneNode* Scene::loadWavefrontObj(std::istream &stream) {
+HOTFISH_PUBLIC SceneNode* Scene::loadWavefrontObj(std::istream &stream) {
     auto reader = WavefrontObjReader(stream);
     return reader.addToScene(this);
 }
 
-DLL_PUBLIC SceneNode* Scene::loadWavefrontObj(std::string_view filename) {
+HOTFISH_PUBLIC SceneNode* Scene::loadWavefrontObj(std::string_view filename) {
     std::ifstream stream(filename.data());
     return loadWavefrontObj(stream);
 }

@@ -11,7 +11,7 @@ public:
             throw std::runtime_error("resource group has been disposed");
     }
 
-    std::unique_ptr<hotfish::ResourceGroup> addResourceGroup();
+    std::unique_ptr<hotfish::ResourceGroup> addResourceGroup() override;
 
     std::unique_ptr<hotfish::PipelineBuilder> addPipeline() override {
         ensureValidState();
@@ -178,7 +178,7 @@ public:
     VkPhysicalDeviceProperties* vkDeviceProperties() override { return &deviceProperties; }
     VkFormat preferredDepthFormat() override { return depthFormat; }
 
-    virtual hotfish::Size2D windowSize() {
+    virtual hotfish::Size2D windowSize() override {
         hotfish::Size2D size;
         glfwGetWindowSize(window, &size.width, &size.height);
         return size;
@@ -397,7 +397,7 @@ private:
     bool isDeviceSuitable(VkPhysicalDevice device) {
         VkPhysicalDeviceProperties deviceProperties;
         vkGetPhysicalDeviceProperties(device, &deviceProperties);
-        if (!deviceProperties.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU)
+        if (deviceProperties.deviceType != VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU)
             return false;
         VkPhysicalDeviceFeatures deviceFeatures;
         vkGetPhysicalDeviceFeatures(device, &deviceFeatures);
@@ -509,7 +509,7 @@ private:
 };
 
 namespace hotfish {
-DLL_PUBLIC std::unique_ptr<Window> Window::create(WindowCreateFlags flags, std::string_view title,
+HOTFISH_PUBLIC std::unique_ptr<Window> Window::create(WindowCreateFlags flags, std::string_view title,
                                        int width, int height) {
     return std::unique_ptr<Window>(
         new VulkanWindow(title.data(), width, height, flags));

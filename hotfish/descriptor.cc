@@ -53,15 +53,15 @@ class VulkanDescriptorSet : public IDescriptorSet {
                 bufferInfo.range = ubos[j].size;
                 bufferInfos.push_back(std::move(bufferInfo));
                 descriptorWrites.push_back(VkWriteDescriptorSet{
-                    sType : VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-                    dstSet : descriptorSets[i],
-                    dstBinding : ubos[j].binding,
-                    dstArrayElement : 0,
-                    descriptorCount : 1,
-                    descriptorType : VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
-                    pImageInfo : nullptr,
-                    pBufferInfo : &bufferInfos.back(),
-                    pTexelBufferView : nullptr
+                    .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+                    .dstSet = descriptorSets[i],
+                    .dstBinding = ubos[j].binding,
+                    .dstArrayElement = 0,
+                    .descriptorCount = 1,
+                    .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+                    .pImageInfo = nullptr,
+                    .pBufferInfo = &bufferInfos.back(),
+                    .pTexelBufferView = nullptr
                 });
             }
             std::vector<VkDescriptorImageInfo> imageInfos;
@@ -72,15 +72,15 @@ class VulkanDescriptorSet : public IDescriptorSet {
                 imageInfo.sampler = textures[j].sampler;
                 imageInfos.push_back(std::move(imageInfo));
                 descriptorWrites.push_back(VkWriteDescriptorSet{
-                    sType : VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-                    dstSet : descriptorSets[i],
-                    dstBinding : textures[j].binding,
-                    dstArrayElement : 0,
-                    descriptorCount : 1,
-                    descriptorType : VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-                    pImageInfo : &imageInfos.back(),
-                    pBufferInfo : nullptr,
-                    pTexelBufferView : nullptr
+                    .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+                    .dstSet = descriptorSets[i],
+                    .dstBinding = textures[j].binding,
+                    .dstArrayElement = 0,
+                    .descriptorCount = 1,
+                    .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                    .pImageInfo = &imageInfos.back(),
+                    .pBufferInfo = nullptr,
+                    .pTexelBufferView = nullptr
                 });
             }
             vkUpdateDescriptorSets(window->vkDevice(), descriptorWrites.size(),
@@ -106,7 +106,7 @@ class VulkanDescriptorSet : public IDescriptorSet {
         throw std::logic_error("attempt to set a uniform at a binding that doesn't exist");
     }
 
-    void setUniform(hotfish::DrawContext* dc, hotfish::binding_t binding, std::istream& stream) {
+    void setUniform(hotfish::DrawContext* dc, hotfish::binding_t binding, std::istream& stream) override {
         auto idc = static_cast<IDrawContext*>(dc);
         for (int i = 0; i < std::size(ubos); ++i) {
             if (ubos[i].binding != binding) continue;
@@ -236,9 +236,9 @@ class VulkanDescriptorSetBuilder : public hotfish::DescriptorSetBuilder {
         samplerInfo.minLod = 0.0f;
         samplerInfo.maxLod = 0.0f;
         textures.push_back(TextureBuffer {
-            binding: binding,
-            imageViewCreateInfo: viewInfo,
-            samplerCreateInfo: samplerInfo
+            .binding = binding,
+            .imageViewCreateInfo = viewInfo,
+            .samplerCreateInfo = samplerInfo
         });
         VkDescriptorSetLayoutBinding samplerLayoutBinding{};
         samplerLayoutBinding.binding = binding;

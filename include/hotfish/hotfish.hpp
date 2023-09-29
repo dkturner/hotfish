@@ -8,6 +8,36 @@
 #include <vector>
 #include <stdexcept>
 
+#if defined _WIN32 || defined __CYGWIN__
+#ifdef BUILDING_HOTFISH_DLL
+#ifdef __GNUC__
+#define HOTFISH_PUBLIC __attribute__((dllexport))
+#else
+#define HOTFISH_PUBLIC \
+    __declspec(    \
+        dllexport)  // Note: actually gcc seems to also supports this syntax.
+#endif
+#else
+#ifdef __GNUC__
+#define HOTFISH_PUBLIC __attribute__((dllimport))
+#else
+#define HOTFISH_PUBLIC \
+    __declspec(    \
+        dllimport)  // Note: actually gcc seems to also supports this syntax.
+#endif
+#endif
+#define HOTFISH_LOCAL
+#else
+#if __GNUC__ >= 4
+#define HOTFISH_PUBLIC __attribute__((visibility("default")))
+#define HOTFISH_LOCAL __attribute__((visibility("hidden")))
+#else
+#define HOTFISH_PUBLIC
+#define HOTFISH_LOCAL
+#endif
+#endif
+
+
 namespace hotfish {
 
 namespace future {
@@ -49,9 +79,9 @@ class Shader {
     Shader(const Shader& other) : array(other.array) {}
     Shader(const std::vector<uint32_t>& other) : array(other) {}
     Shader(const uint32_t* begin, const uint32_t* end) : array(begin, end) {}
-    Shader(const std::istream& stream);
-    static Shader fromFile(std::string_view filename);
-    static Shader compile(std::string_view source, ShaderType type);
+    HOTFISH_PUBLIC Shader(const std::istream& stream);
+    static Shader HOTFISH_PUBLIC fromFile(std::string_view filename);
+    static Shader HOTFISH_PUBLIC compile(std::string_view source, ShaderType type);
 
     std::size_t sizeBytes() const { return array.size() * sizeof(uint32_t); }
 
@@ -212,6 +242,7 @@ class DescriptorSet : public Resource {
 
 class DescriptorSetBuilder {
    public:
+    virtual ~DescriptorSetBuilder() = default;
     template <typename TUniform>
     inline binding_t addUniform() {
         return addUniform(sizeof(TUniform));
@@ -302,7 +333,7 @@ class ResourceGroup {
     virtual RenderPass* addRenderPass(int multisampleLevel = 0) = 0;
     virtual Buffer* allocateBuffer(size_t size, bool shared = false) = 0;
     virtual Image* loadImage(std::istream& stream) = 0;
-    Image* loadImage(std::string_view filename);
+    Image* HOTFISH_PUBLIC loadImage(std::string_view filename);
     virtual const ResourceGroup* parent() const = 0;
 };
 
@@ -370,7 +401,7 @@ class Window : public ResourceGroup {
         while (!shouldClose()) pollEvents();
     }
 
-    static std::unique_ptr<Window> create(
+    static std::unique_ptr<Window> HOTFISH_PUBLIC create(
         WindowCreateFlags flags = WindowCreateFlags::HOTFISH_WINDOW_DEFAULT,
         std::string_view title = "Hotfish demo", int width = 800, int height = 600);
 };
@@ -578,10 +609,10 @@ class Scene {
         return static_cast<Node*>(node);
     }
 
-    SceneNode* loadWavefrontObj(std::istream& stream);
-    SceneNode* loadWavefrontObj(std::string_view filename);
-    SceneNode* loadBlender(std::istream& stream);
-    SceneNode* loadBlender(std::string_view filename);
+    SceneNode* HOTFISH_PUBLIC loadWavefrontObj(std::istream& stream);
+    SceneNode* HOTFISH_PUBLIC loadWavefrontObj(std::string_view filename);
+    SceneNode* HOTFISH_PUBLIC loadBlender(std::istream& stream);
+    SceneNode* HOTFISH_PUBLIC loadBlender(std::string_view filename);
 
    private:
     friend class SceneNode;

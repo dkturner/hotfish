@@ -97,9 +97,9 @@ static int stb_eof(void* user) {
 inline stbi_io_callbacks stb_stream(std::istream& stream) {
     void* user = reinterpret_cast<void*>(&stream);
     return stbi_io_callbacks {
-        read: &stb_read,
-        skip: &stb_skip,
-        eof: &stb_eof
+        .read = &stb_read,
+        .skip = &stb_skip,
+        .eof = &stb_eof
     };
 }
 
@@ -115,7 +115,7 @@ ImageReader::~ImageReader() {
 
 namespace hotfish {
 
-DLL_PUBLIC Shader::Shader(const std::istream& stream) {
+HOTFISH_PUBLIC Shader::Shader(const std::istream& stream) {
     std::ostringstream ss;
     ss << stream.rdbuf();
     const std::string& str = ss.str();
@@ -127,14 +127,14 @@ DLL_PUBLIC Shader::Shader(const std::istream& stream) {
     this->array = std::vector<uint32_t>(begin, end);
 }
 
-DLL_PUBLIC Shader Shader::fromFile(std::string_view filename) {
+HOTFISH_PUBLIC Shader Shader::fromFile(std::string_view filename) {
     std::ifstream file(filename.data());
     if (file.rdstate() & std::ios_base::failbit)
         throw std::runtime_error("file not found");
     return Shader(file);
 }
 
-DLL_PUBLIC Shader Shader::compile(std::string_view source, ShaderType type) {
+HOTFISH_PUBLIC Shader Shader::compile(std::string_view source, ShaderType type) {
     auto compiler = shaderc::Compiler();
     auto options = shaderc::CompileOptions();
     auto kind = shaderc_shader_kind::shaderc_glsl_infer_from_source;
@@ -171,7 +171,7 @@ DLL_PUBLIC Shader Shader::compile(std::string_view source, ShaderType type) {
     return Shader(result.cbegin(), result.cend());
 }
 
-DLL_PUBLIC Image* ResourceGroup::loadImage(std::string_view filename) {
+HOTFISH_PUBLIC Image* ResourceGroup::loadImage(std::string_view filename) {
     std::ifstream stream(filename.data());
     return loadImage(stream);
 }

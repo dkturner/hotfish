@@ -57,7 +57,7 @@ class PyBufferReaderImpl : public PyObjectReaderImpl {
         }
     }
 
-    std::streamsize xsgetn(char* s, std::streamsize n) {
+    std::streamsize xsgetn(char* s, std::streamsize n) override {
         std::streamsize total = 0;
         while (ptr != end && n > 0) {
             int chunkSize = std::min(n, len[0] - pos[0]);
@@ -72,12 +72,12 @@ class PyBufferReaderImpl : public PyObjectReaderImpl {
         return total;
     }
 
-    PyObjectReaderImpl::int_type underflow() {
+    PyObjectReaderImpl::int_type underflow() override {
         if (ptr == end) return traits_type::eof();
         return traits_type::to_int_type(*ptr);
     }
 
-    PyObjectReaderImpl::int_type uflow() {
+    PyObjectReaderImpl::int_type uflow() override {
         if (ptr == end) return traits_type::eof();
         auto result = traits_type::to_int_type(*ptr);
         ++pos[0];
@@ -85,7 +85,7 @@ class PyBufferReaderImpl : public PyObjectReaderImpl {
         return result;
     }
 
-    PyObjectReaderImpl::int_type pbackfail(int_type ch) {
+    PyObjectReaderImpl::int_type pbackfail(int_type ch) override {
         if (ptr == reinterpret_cast<uint8_t*>(bufInfo.ptr))
             return traits_type::eof();
         --ptr;
@@ -107,7 +107,7 @@ class PyBufferReaderImpl : public PyObjectReaderImpl {
         return traits_type::to_int_type(*ptr);
     }
 
-    std::streamsize showmanyc() {
+    std::streamsize showmanyc() override {
         int s = 1;
         std::streamsize total = 0;
         for (int i = 0; i < pos.size(); ++i) {
@@ -141,7 +141,7 @@ class PyClassReaderImpl : public PyObjectReaderImpl {
     std::vector<PyBufferReaderImpl> bufReaders;
     int index;
 
-    std::streamsize xsgetn(char* s, std::streamsize n) {
+    std::streamsize xsgetn(char* s, std::streamsize n) override {
         std::streamsize total = 0;
         while (index < bufReaders.size() && n > 0) {
             auto inc = bufReaders[index].sgetn(s, n);
@@ -153,17 +153,17 @@ class PyClassReaderImpl : public PyObjectReaderImpl {
         return total;
     }
 
-    PyObjectReaderImpl::int_type underflow() {
+    PyObjectReaderImpl::int_type underflow() override {
         if (index == bufReaders.size()) return traits_type::eof();
         return bufReaders[index].sgetc();
     }
 
-    PyObjectReaderImpl::int_type uflow() {
+    PyObjectReaderImpl::int_type uflow() override {
         if (index == bufReaders.size()) return traits_type::eof();
         return bufReaders[index].sbumpc();
     }
 
-    PyObjectReaderImpl::int_type pbackfail(int_type ch) {
+    PyObjectReaderImpl::int_type pbackfail(int_type ch) override {
         if (index == bufReaders.size()) {
             if (index == 0) return traits_type::eof();
             --index;
@@ -174,7 +174,7 @@ class PyClassReaderImpl : public PyObjectReaderImpl {
         return bufReaders[index].sputbackc(ch);
     }
 
-    std::streamsize showmanyc() {
+    std::streamsize showmanyc() override {
         std::streamsize total = 0;
         for (int i = index; i < bufReaders.size(); ++i)
             total += bufReaders[i].in_avail();

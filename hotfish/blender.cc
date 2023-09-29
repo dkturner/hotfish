@@ -736,8 +736,8 @@ class BlenderFile {
         for (int i = 0; i < typesLen; ++ i) {
             auto typeLen = fetch<uint16_t>(ptr);
             types.emplace(typeNames[i].data(), BlenderType {
-                name: typeNames[i].data(),
-                size: typeLen
+                .name = typeNames[i].data(),
+                .size = typeLen
             });
             ptr += 2;
             count += 2;
@@ -873,9 +873,9 @@ class BlenderFile {
                     if (oldAddress == it->address)
                         return &it->decoded;
                     virtualBlocks.push_back(TypedPtr {
-                        type : refField->type,
-                        arraySize : product(refField->shape),
-                        data : it->data.data() + (oldAddress - it->address)
+                        .type = refField->type,
+                        .arraySize = product(refField->shape),
+                        .data = it->data.data() + (oldAddress - it->address)
                     });
                     return &virtualBlocks.back();
                 }
@@ -889,9 +889,9 @@ class BlenderFile {
                 if (oldAddress == it->address)
                     return &it->decoded;
                 virtualBlocks.push_back(TypedPtr{
-                    type : refField->type,
-                    arraySize : product(refField->shape),
-                    data : it->data.data() + (oldAddress - it->address)
+                    .type = refField->type,
+                    .arraySize = product(refField->shape),
+                    .data = it->data.data() + (oldAddress - it->address)
                 });
                 return &virtualBlocks.back();
             }
@@ -1142,7 +1142,7 @@ static void walkCollection(hotfish::Container* container, const BlenderObject& o
 }
 
 namespace hotfish {
-DLL_PUBLIC SceneNode* Scene::loadBlender(std::istream& stream) {
+HOTFISH_PUBLIC SceneNode* Scene::loadBlender(std::istream& stream) {
     auto reader = std::make_unique<BlenderFile>(stream);
     BlenderObject view = reader->globals.obj("cur_view_layer");
     BlenderObject coll = view.obj("layer_collections");
@@ -1159,7 +1159,7 @@ DLL_PUBLIC SceneNode* Scene::loadBlender(std::istream& stream) {
     return root;
 }
 
-DLL_PUBLIC SceneNode* Scene::loadBlender(std::string_view filename) {
+HOTFISH_PUBLIC SceneNode* Scene::loadBlender(std::string_view filename) {
     std::ifstream stream(filename.data());
     return loadBlender(stream);
 }

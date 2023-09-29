@@ -18,6 +18,9 @@ message(WARNING "Building hotfish without Python bindings. If this isn't what yo
 endif()
 add_library(hotfish SHARED ${hotfish_SOURCES})
 set_property(TARGET hotfish PROPERTY CXX_STANDARD 17)
+if(WIN32)
+    target_compile_definitions(hotfish PUBLIC BUILDING_HOTFISH_DLL)
+endif()
 # target_compile_definitions(hotfish PRIVATE HOTFISH_TRACE)
 target_include_directories(hotfish PUBLIC ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/extern/stb shaderc)
 target_link_libraries(hotfish 

@@ -14,7 +14,7 @@ static VkSampleCountFlagBits getMultisampleBits(int multisampleLevel) {
     }
 }
 
-class DLL_LOCAL VulkanSubpass : public ISubpass {
+class HOTFISH_LOCAL VulkanSubpass : public ISubpass {
    public:
     VulkanSubpass(IRenderPass* renderPass, int subpassIndex) {
         this->renderPass = renderPass;
@@ -22,7 +22,7 @@ class DLL_LOCAL VulkanSubpass : public ISubpass {
     }
 };
 
-class DLL_LOCAL VulkanRenderPass : public IRenderPass {
+class HOTFISH_LOCAL VulkanRenderPass : public IRenderPass {
    public:
     VulkanRenderPass(IVulkanWindow* window, IResourceGroup* resourceGroup,
                      int multisampleLevel) {
