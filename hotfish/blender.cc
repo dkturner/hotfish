@@ -1160,7 +1160,7 @@ HOTFISH_PUBLIC SceneNode* Scene::loadBlender(std::istream& stream) {
 }
 
 HOTFISH_PUBLIC SceneNode* Scene::loadBlender(std::string_view filename) {
-    std::ifstream stream(filename.data());
+    std::ifstream stream(filename.data(), std::ios::in | std::ios::binary);
     return loadBlender(stream);
 }
 }

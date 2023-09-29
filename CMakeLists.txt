@@ -12,7 +12,7 @@ enable_testing()
 
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_LIST_DIR}/cmake")
 
-find_package(Python COMPONENTS Interpreter Development)
+find_package(Python ${TARGET_PYTHON_VERSION} COMPONENTS Interpreter Development)
 find_package(Vulkan REQUIRED)
 
 # Assuming a system-wide install of glslang and SPIRV-Tools. If you really
@@ -57,6 +57,7 @@ target_include_directories(shaderc_util PUBLIC "${glslang_INCLUDE_DIRS}/glslang"
 
 add_subdirectory(extern/glm)
 add_subdirectory(extern/VulkanMemoryAllocator)
+target_compile_options(VulkanMemoryAllocator INTERFACE -Wno-nullability-completeness)
 if(Python_FOUND)
     add_subdirectory(extern/pybind11)
 endif()

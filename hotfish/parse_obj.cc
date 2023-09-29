@@ -10,7 +10,7 @@ class WavefrontObjReader {
     WavefrontObjReader(std::istream &stream) { parse(stream); }
 
     WavefrontObjReader(std::string_view filename) {
-        auto stream = std::ifstream(filename.data());
+        auto stream = std::ifstream(filename.data(), std::ios::in);
         parse(stream);
     }
 
@@ -211,7 +211,7 @@ HOTFISH_PUBLIC SceneNode* Scene::loadWavefrontObj(std::istream &stream) {
 }
 
 HOTFISH_PUBLIC SceneNode* Scene::loadWavefrontObj(std::string_view filename) {
-    std::ifstream stream(filename.data());
+    std::ifstream stream(filename.data(), std::ios::in);
     return loadWavefrontObj(stream);
 }
 

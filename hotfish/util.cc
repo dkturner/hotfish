@@ -50,8 +50,7 @@ IResourceOwner::~IResourceOwner() {
 }
 
 void IResourceOwner::dispose()  {
-    if (this->isDisposed)
-        return;
+    if (this->isDisposed) return;
     this->isDisposed = true;
     auto childrenToDispose = std::move(children);
     auto parentsToDetach = std::move(parents);
@@ -62,8 +61,6 @@ void IResourceOwner::dispose()  {
     this->dispose(true);
     for (auto parent : parentsToDetach)
         parent->detach(this);
-    parents.clear();
-    children.clear();
 }
 
 void IResourceOwner::attach(IResourceOwner* child) {
@@ -74,8 +71,9 @@ void IResourceOwner::attach(IResourceOwner* child) {
 }
 
 void IResourceOwner::detach(IResourceOwner* child) {
-    child->parents.erase(this);
-    this->children.erase(child);
+    if (!child->isDisposed) child->parents.erase(this);
+    if (!this->isDisposed)
+        this->children.erase(child);
 }
 
 static int stb_read(void* user, char* data, int size) {
@@ -128,7 +126,7 @@ HOTFISH_PUBLIC Shader::Shader(const std::istream& stream) {
 }
 
 HOTFISH_PUBLIC Shader Shader::fromFile(std::string_view filename) {
-    std::ifstream file(filename.data());
+    std::ifstream file(filename.data(), std::ios::in);
     if (file.rdstate() & std::ios_base::failbit)
         throw std::runtime_error("file not found");
     return Shader(file);
@@ -172,7 +170,7 @@ HOTFISH_PUBLIC Shader Shader::compile(std::string_view source, ShaderType type) 
 }
 
 HOTFISH_PUBLIC Image* ResourceGroup::loadImage(std::string_view filename) {
-    std::ifstream stream(filename.data());
+    std::ifstream stream(filename.data(), std::ios::in | std::ios::binary);
     return loadImage(stream);
 }
 } // namespace hotfish

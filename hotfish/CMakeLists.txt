@@ -18,6 +18,7 @@ message(WARNING "Building hotfish without Python bindings. If this isn't what yo
 endif()
 add_library(hotfish SHARED ${hotfish_SOURCES})
 set_property(TARGET hotfish PROPERTY CXX_STANDARD 17)
+set_target_properties(hotfish PROPERTIES PREFIX "")
 if(WIN32)
     target_compile_definitions(hotfish PUBLIC BUILDING_HOTFISH_DLL)
 endif()
@@ -36,5 +37,5 @@ target_link_libraries(hotfish PRIVATE Python::Python pybind11::headers)
 endif()
 
 add_custom_command(TARGET hotfish POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:hotfish> ${PROJECT_BINARY_DIR}/samples/hotfish.so
+    COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:hotfish> ${PROJECT_BINARY_DIR}/samples/hotfish${CMAKE_SHARED_LIBRARY_SUFFIX}
 )

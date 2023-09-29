@@ -1,5 +1,8 @@
 {
     "cmake.configureOnOpen": true,
+    "cmake.configureArgs": [
+        "-DTARGET_PYTHON_VERSION=3.11"
+    ],
     "files.associations": {
         "cctype": "cpp",
         "clocale": "cpp",

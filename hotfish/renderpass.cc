@@ -54,8 +54,10 @@ class HOTFISH_LOCAL VulkanRenderPass : public IRenderPass {
     VkRenderPass vkRenderPass() override { return renderPass; }
 
     VkFramebuffer vkFramebuffer(int imageIndex) override {
-        if (framebuffers == nullptr)
+        if (framebuffers == nullptr || framebufferDisposed) {
             framebuffers.reset(new FramebufferArray(this));
+            framebufferDisposed = false;
+        }
         return framebuffers->get(imageIndex);
     }
 
@@ -143,7 +145,7 @@ class HOTFISH_LOCAL VulkanRenderPass : public IRenderPass {
                             depthImageAllocation);
             for (auto fb : framebuffers)
                 vkDestroyFramebuffer(owner->window->vkDevice(), fb, nullptr);
-            owner->framebuffers = nullptr;
+            owner->framebufferDisposed = true;
         }
 
        private:
@@ -241,6 +243,7 @@ class HOTFISH_LOCAL VulkanRenderPass : public IRenderPass {
     VkRenderPass renderPass;
     std::list<VulkanSubpass> subpasses;
     std::unique_ptr<FramebufferArray> framebuffers;
+    bool framebufferDisposed;
     int multisampleLevel;
 
     void createRenderPass() {
