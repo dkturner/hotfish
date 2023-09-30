@@ -661,8 +661,8 @@ class BlenderFile {
                 idBlocks.push_back(it);
             blk.data.resize(blk.size);
             stream.read(blk.data.data(), blk.size);
-            if ((blk.size & 3) != 0)
-                stream.read(scratch, 4 - (blk.size & 3));
+            //if ((blk.size & 3) != 0)
+            //    stream.read(scratch, 4 - (blk.size & 3));
             blk.decoded.type = nullptr;
             blk.decoded.arraySize = blk.count;
             blk.decoded.data = blk.data.data();
@@ -818,7 +818,7 @@ class BlenderFile {
         } else {
             type = &types[typeNames[structTypes[blk.type]].data()];
         }
-        if (blk.size != type->size * blk.count)
+        if (type->size != 0 && blk.size != type->size * blk.count)
             throw std::runtime_error("block size doesn't match type size");
         if (blk.decoded.type == nullptr) {
             if (blk.code[2] == 0 && blk.code[3] == 0)
