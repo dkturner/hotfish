@@ -1,5 +1,6 @@
 #define HOTFISH_SAUCE
 #include "common.hpp"
+#include <hotfish/scenegraph.hpp>
 #include <glm/glm.hpp>
 #include <glm/gtc/type_ptr.hpp>
 #include <stdexcept>

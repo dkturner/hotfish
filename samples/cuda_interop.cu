@@ -1,5 +1,6 @@
 #include <ctime>
 #include <hotfish/hotfish.hpp>
+#include <hotfish/buffers.hpp>
 #include <iostream>
 #include <random>
 

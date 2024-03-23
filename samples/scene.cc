@@ -1,5 +1,6 @@
 #include <chrono>
 #include <hotfish/hotfish.hpp>
+#include <hotfish/scenegraph.hpp>
 #include <typeinfo>
 #include <iostream>
 #include <iomanip>

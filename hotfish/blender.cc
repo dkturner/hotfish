@@ -1,5 +1,6 @@
 #define HOTFISH_SAUCE
 #include "common.hpp"
+#include <hotfish/scenegraph.hpp>
 #include <cstring>
 #include <fstream>
 #include <sstream>
