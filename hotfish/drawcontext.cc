@@ -56,6 +56,10 @@ public:
         if (vkBeginCommandBuffer(this->renderCmdBuf, &beginInfo) != VK_SUCCESS)
             throw std::runtime_error(
                 "failed to begin recording command buffer");
+        
+        // set some default state
+        vkCmdSetPrimitiveTopology(renderCmdBuf, VkPrimitiveTopology::VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST);
+
         this->recording = true;
         waitSemaphores.clear();
         waitSemaphores.push_back(imageAvailableSemaphore);

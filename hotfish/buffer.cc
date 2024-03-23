@@ -15,11 +15,21 @@ AllocationManager::AllocationManager(VkInstance instance, VkDevice device,
     };
     VkPhysicalDeviceMemoryProperties memProps;
     vkGetPhysicalDeviceMemoryProperties(physicalDevice, &memProps);
-    std::vector<VkExternalMemoryHandleTypeFlagsKHR> exportFlags(
-        // TODO: win64
-        VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT_KHR,
-        memProps.memoryTypeCount
-    );
+    VkExternalMemoryHandleTypeFlagsKHR exportable = 0;
+#ifdef _WIN64
+    if (IsWindows8Point1OrGreater())
+        exportable = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32_BIT;
+    else
+        exportable = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32_KMT_BIT;
+#else
+    exportable = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT_KHR;
+#endif
+    std::vector<VkExternalMemoryHandleTypeFlagsKHR> exportFlags(memProps.memoryTypeCount);
+    for (int i = 0; i < memProps.memoryTypeCount; ++ i)
+        exportFlags.push_back(
+            (memProps.memoryTypes[i].propertyFlags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) != 0 ?
+                exportable : 0
+        );
     createInfo.pTypeExternalMemoryHandleTypes = exportFlags.data();
     vmaCreateAllocator(&createInfo, &this->allocator);
     this->device = device;

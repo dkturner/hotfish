@@ -59,12 +59,10 @@ class VulkanDescriptorSet : public IDescriptorSet {
                         descrType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC;
                     dynamicOffsets[ubos[j].binding] = 0;
                     bufferInfo.offset = 0;
-                    bufferInfo.range = ubos[j].size;
                 } else {
                     bufferInfo.offset = ubos[j].swapchainOffsets[i];
-                    // TODO: better than this.
-                    bufferInfo.range = ubos[j].size - ubos[j].swapchainOffsets[i];
                 }
+                bufferInfo.range = ubos[j].size;
                 bufferInfos.push_back(std::move(bufferInfo));
                 descriptorWrites.push_back(VkWriteDescriptorSet{
                     .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
