@@ -101,7 +101,8 @@
         "stack": "cpp",
         "target": "cpp",
         "forward_list": "cpp",
-        "__string": "cpp"
+        "__string": "cpp",
+        "format": "cpp"
     },
     "[python]": {
         "editor.defaultFormatter": "ms-python.black-formatter"

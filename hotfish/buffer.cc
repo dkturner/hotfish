@@ -7,11 +7,20 @@ AllocationManager::AllocationManager(VkInstance instance, VkDevice device,
                                      VkQueue graphicsQueue,
                                      VkCommandPool commandPool) {
     ltrace();
-    VmaAllocatorCreateInfo createInfo{};
-    createInfo.instance = instance;
-    createInfo.device = device;
-    createInfo.physicalDevice = physicalDevice;
-    createInfo.vulkanApiVersion = VK_API_VERSION_1_3;
+    VmaAllocatorCreateInfo createInfo{
+        .physicalDevice = physicalDevice,
+        .device = device,
+        .instance = instance,
+        .vulkanApiVersion = VK_API_VERSION_1_3,
+    };
+    VkPhysicalDeviceMemoryProperties memProps;
+    vkGetPhysicalDeviceMemoryProperties(physicalDevice, &memProps);
+    std::vector<VkExternalMemoryHandleTypeFlagsKHR> exportFlags(
+        // TODO: win64
+        VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT_KHR,
+        memProps.memoryTypeCount
+    );
+    createInfo.pTypeExternalMemoryHandleTypes = exportFlags.data();
     vmaCreateAllocator(&createInfo, &this->allocator);
     this->device = device;
     this->graphicsQueue = graphicsQueue;
@@ -109,14 +118,18 @@ public:
         this->window = window;
         this->bufferSize = size;
         this->allocMgr = window->allocMgr();
+        this->vkDescriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
         VkBufferCreateInfo bufferInfo{};
         bufferInfo.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
         bufferInfo.size = size;
         bufferInfo.usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT |
                            VK_BUFFER_USAGE_INDEX_BUFFER_BIT |
+                           VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
                            VK_BUFFER_USAGE_TRANSFER_DST_BIT;
-        if (shared)
+        if (shared) {
             bufferInfo.usage |= VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT;
+            this->vkDescriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+        }
         bufferInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
         VmaAllocationCreateInfo allocInfo {};
         allocInfo.usage = VMA_MEMORY_USAGE_AUTO;
@@ -134,6 +147,12 @@ public:
     virtual ~VulkanBuffer() {
         ltrace();
         static_cast<IResourceOwner*>(this)->dispose();
+    }
+
+    VkDeviceMemory deviceMemory() override {
+        VmaAllocationInfo info;
+        vmaGetAllocationInfo(allocMgr->allocator, allocation, &info);
+        return info.deviceMemory;
     }
 
 protected:

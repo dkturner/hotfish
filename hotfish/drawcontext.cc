@@ -57,6 +57,15 @@ public:
             throw std::runtime_error(
                 "failed to begin recording command buffer");
         this->recording = true;
+        waitSemaphores.clear();
+        waitSemaphores.push_back(imageAvailableSemaphore);
+        waitValues.clear();
+        waitValues.push_back(1);
+        waitStages.push_back(VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
+        signalSemaphores.clear();
+        signalSemaphores.push_back(renderFinishedSemaphore);
+        signalValues.clear();
+        signalValues.push_back(1);
         return true;
     }
 
@@ -68,28 +77,34 @@ public:
             vkCmdEndRenderPass(renderCmdBuf);
         if (vkEndCommandBuffer(renderCmdBuf) != VK_SUCCESS)
             throw std::runtime_error("failed to record command buffer");
-        VkSubmitInfo submitInfo{};
-        submitInfo.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
 
-        VkSemaphore waitSemaphores[] = {imageAvailableSemaphore};
-        VkPipelineStageFlags waitStages[] = {
-            VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT};
-        submitInfo.waitSemaphoreCount = 1;
-        submitInfo.pWaitSemaphores = waitSemaphores;
-        submitInfo.pWaitDstStageMask = waitStages;
-        submitInfo.commandBufferCount = 1;
-        submitInfo.pCommandBuffers = &renderCmdBuf;
+        VkTimelineSemaphoreSubmitInfo timelineInfo {
+            .sType = VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO,
+            .pNext = nullptr,
+            .waitSemaphoreValueCount = (uint32_t)waitValues.size(),
+            .pWaitSemaphoreValues = waitValues.data(),
+            .signalSemaphoreValueCount = (uint32_t)signalValues.size(),
+            .pSignalSemaphoreValues = signalValues.data(),
+        };
 
-        VkSemaphore signalSemaphores[] = {renderFinishedSemaphore};
-        submitInfo.signalSemaphoreCount = 1;
-        submitInfo.pSignalSemaphores = signalSemaphores;
+        VkSubmitInfo submitInfo{
+            .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
+            .pNext = &timelineInfo,
+            .waitSemaphoreCount = (uint32_t)waitSemaphores.size(),
+            .pWaitSemaphores = waitSemaphores.data(),
+            .pWaitDstStageMask = waitStages.data(),
+            .commandBufferCount = 1,
+            .pCommandBuffers = &renderCmdBuf,
+            .signalSemaphoreCount = (uint32_t)signalSemaphores.size(),
+            .pSignalSemaphores = signalSemaphores.data(),
+        };
         if (vkQueueSubmit(window->vkGraphicsQueue(), 1, &submitInfo, inFlightFence) != VK_SUCCESS)
             throw std::runtime_error("failed to submit draw command buffer");
 
         VkPresentInfoKHR presentInfo{};
         presentInfo.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
         presentInfo.waitSemaphoreCount = 1;
-        presentInfo.pWaitSemaphores = signalSemaphores;
+        presentInfo.pWaitSemaphores = signalSemaphores.data();
         VkSwapchainKHR swapChains[] = { renderSwapchain->vkSwapchain() };
         presentInfo.swapchainCount = 1;
         presentInfo.pSwapchains = swapChains;
@@ -152,9 +167,10 @@ public:
             return; // TODO: error tracing
         auto ds = static_cast<IDescriptorSet*>(descriptorSet);
         auto vkDs = ds->descriptorSet(imageIndex);
+        auto offsets = ds->getDynamicOffsets();
         vkCmdBindDescriptorSets(renderCmdBuf, VK_PIPELINE_BIND_POINT_GRAPHICS,
                                 currentPipeline->vkPipelineLayout, 0, 1, &vkDs,
-                                0, nullptr);
+                                offsets.size(), offsets.data());
     }
 
     void pushConstants(const char* data, size_t size, size_t offset) override {
@@ -177,6 +193,10 @@ public:
         vkCmdBindIndexBuffer(renderCmdBuf, vb->vkBuffer, offset, VK_INDEX_TYPE_UINT32);
     }
 
+    void primitiveTopology(hotfish::PrimitiveTopology topology) override {
+        vkCmdSetPrimitiveTopology(renderCmdBuf, (VkPrimitiveTopology)topology);
+    }
+
     void drawVertices(int vertexCount) override {
         guardRecordMode();
         vkCmdDraw(renderCmdBuf, vertexCount, 1, 0, 0);
@@ -185,6 +205,17 @@ public:
     void drawIndices(int indexCount) override {
         guardRecordMode();
         vkCmdDrawIndexed(renderCmdBuf, indexCount, 1, 0, 0, 0);
+    }
+
+    void wait(hotfish::Semaphore* semaphore, uint64_t value) override {
+        waitStages.push_back(VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
+        waitSemaphores.push_back(static_cast<ISemaphore*>(semaphore)->vkSemaphore);
+        waitValues.push_back(value);
+    }
+
+    void signal(hotfish::Semaphore* semaphore, uint64_t value) override {
+        signalSemaphores.push_back(static_cast<ISemaphore*>(semaphore)->vkSemaphore);
+        signalValues.push_back(value);
     }
 
    protected:
@@ -203,6 +234,11 @@ private:
     VkSemaphore renderFinishedSemaphore;
     VkFence inFlightFence;
     std::shared_ptr<ISwapchain> renderSwapchain;
+    std::vector<VkSemaphore> waitSemaphores;
+    std::vector<VkSemaphore> signalSemaphores;
+    std::vector<uint64_t> waitValues;
+    std::vector<uint64_t> signalValues;
+    std::vector<VkPipelineStageFlags> waitStages;
 
     inline void guardRecordMode() {
         if (!recording)

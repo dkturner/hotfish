@@ -1,6 +1,7 @@
 set(hotfish_SOURCES
     util.cc 
-    window.cc 
+    window.cc
+    cuda.cc 
     pipeline.cc 
     swapchain.cc 
     renderpass.cc 
@@ -8,6 +9,7 @@ set(hotfish_SOURCES
     buffer.cc
     descriptor.cc
     image.cc
+    semaphore.cc
     parse_obj.cc 
     blender.cc
 )
@@ -35,6 +37,10 @@ target_link_libraries(hotfish
         glm::glm
         GPUOpen::VulkanMemoryAllocator
 )
+if(CUDAToolkit_FOUND)
+    target_compile_definitions(hotfish PUBLIC BUILD_CUDA_SUPPORT)
+    target_link_libraries(hotfish PRIVATE CUDA::cudart_static)
+endif()
 if(Python_FOUND)
     target_link_libraries(hotfish PRIVATE Python::Python pybind11::headers)
     if(WIN32)

@@ -80,10 +80,35 @@
             "preLaunchTask": "CMake: build"
         },
         {
+            "name": "CUDA Interop",
+            "type": "cppdbg",
+            "request": "launch",
+            "program": "${workspaceFolder}/build/samples/cuda_interop",
+            "args": [],
+            "stopAtEntry": false,
+            "cwd": "${workspaceFolder}/build/samples",
+            "environment": [],
+            "externalConsole": false,
+            "MIMode": "gdb",
+            "setupCommands": [
+                {
+                    "description": "Enable pretty-printing for gdb",
+                    "text": "-enable-pretty-printing",
+                    "ignoreFailures": true
+                },
+                {
+                    "description": "Set Disassembly Flavor to Intel",
+                    "text": "-gdb-set disassembly-flavor intel",
+                    "ignoreFailures": true
+                }
+            ],
+            "preLaunchTask": "CMake: build"
+        },
+        {
             "name": "Hello Triangle (Python)",
             "type": "cppdbg",
             "request": "launch",
-            "program": "/home/david/miniconda3/bin/python",
+            "program": "${userHome}/miniconda3/envs/3.11/bin/python",
             "args": ["hello_triangle.py"],
             "stopAtEntry": false,
             "cwd": "${workspaceFolder}/build/samples",
@@ -108,7 +133,7 @@
             "name": "Teapot (Python)",
             "type": "cppdbg",
             "request": "launch",
-            "program": "/home/david/miniconda3/envs/tf2/bin/python",
+            "program": "${userHome}/miniconda3/envs/3.11/bin/python",
             "args": [
                 "teapot.py"
             ],

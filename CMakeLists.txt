@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.10...3.26)
+cmake_minimum_required(VERSION 3.11...3.26)
 
 if(${CMAKE_VERSION} VERSION_LESS 3.12)
     cmake_policy(VERSION ${CMAKE_MAJOR_VERSION}.${CMAKE_MINOR_VERSION})
@@ -7,6 +7,14 @@ endif()
 project(hotfish VERSION 0.1.0 LANGUAGES CXX)
 set(CMAKE_CXX_VISIBILITY_PRESET hidden)
 
+include(CheckLanguage)
+check_language(CUDA)
+if(CMAKE_CUDA_COMPILER)
+    enable_language(CUDA)
+else()
+    message(STATUS "No CUDA compiler detected, will not build CUDA samples")
+endif()
+
 include(CTest)
 enable_testing()
 
@@ -14,6 +22,7 @@ list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_LIST_DIR}/cmake")
 
 find_package(Python ${TARGET_PYTHON_VERSION} COMPONENTS Interpreter Development)
 find_package(Vulkan REQUIRED)
+find_package(CUDAToolkit)
 
 # Assuming a system-wide install of glslang and SPIRV-Tools. If you really
 # want to build them from source change the imports below.

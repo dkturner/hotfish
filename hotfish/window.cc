@@ -43,11 +43,20 @@ public:
     }
 
     hotfish::Image* loadImage(std::istream& stream) override {
+        ensureValidState();
         ImageReader image(stream);
         auto img = _newImage(window(), this, &image);
         attach(img);
         deleteWithGroup(img);
         return img;
+    }
+
+    hotfish::Semaphore* createSemaphore(uint64_t initialValue) override {
+        ensureValidState();
+        auto sema = _newSemaphore(window(), this, initialValue);
+        attach(sema);
+        deleteWithGroup(sema);
+        return sema;
     }
 
    private:
@@ -106,6 +115,7 @@ public:
         initVulkan(title, desiredWidth, desiredHeight, flags);
         pickPhysicalDevice(flags);
         createAllocator();
+        this->cudaSupport = _findCudaDevice(this);
     }
 
     virtual ~VulkanWindow()
@@ -170,6 +180,7 @@ public:
     //}
 
     VkDevice vkDevice() override { return device; }
+    uint8_t* vkDeviceUUID() override { return deviceUUID; }
     VkPhysicalDevice vkPhysicalDevice() override { return physicalDevice; }
     VkSurfaceKHR vkSurface() override { return surface; }
     const QueueFamilyIndices& vkQueueIndices() override { return queueIndices; }
@@ -182,6 +193,14 @@ public:
         hotfish::Size2D size;
         glfwGetWindowSize(window, &size.width, &size.height);
         return size;
+    }
+
+    virtual void waitIdle() override {
+        vkDeviceWaitIdle(device);
+    }
+
+    virtual hotfish::CudaDevice* cudaDevice() override {
+        return cudaSupport;
     }
 
     const SwapchainSupportDetails& vkSwapchainSupport() override {
@@ -233,7 +252,19 @@ protected:
 
 private:
     const std::vector<const char*> deviceExtensions = {
-        VK_KHR_SWAPCHAIN_EXTENSION_NAME
+        VK_KHR_SWAPCHAIN_EXTENSION_NAME,
+        VK_KHR_EXTERNAL_MEMORY_EXTENSION_NAME,
+        VK_KHR_EXTERNAL_SEMAPHORE_EXTENSION_NAME,
+        VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME,
+#ifdef BUILD_CUDA_SUPPORT
+#ifdef _WIN64
+        VK_KHR_EXTERNAL_MEMORY_WIN32_EXTENSION_NAME,
+        VK_KHR_EXTERNAL_SEMAPHORE_WIN32_EXTENSION_NAME,
+#else
+        VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME,
+        VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME,
+#endif
+#endif
     };
 
     GLFWwindow* window;
@@ -242,6 +273,7 @@ private:
     VkPhysicalDeviceProperties deviceProperties;
     VkPhysicalDeviceFeatures deviceFeatures;
     VkDevice device = VK_NULL_HANDLE;
+    uint8_t deviceUUID[VK_UUID_SIZE];
     std::unique_ptr<AllocationManager> allocator;
     QueueFamilyIndices queueIndices;
     VkQueue graphicsQueue;
@@ -254,6 +286,7 @@ private:
     int dcIndex;
     VkFormat depthFormat;
     bool swapchainInvalid;
+    ICudaDevice* cudaSupport;
 
     void initVulkan(const char* title, int desiredWidth, int desiredHeight,
                     hotfish::WindowCreateFlags flags) {
@@ -356,6 +389,8 @@ private:
         }
 
         vkGetPhysicalDeviceProperties(physicalDevice, &deviceProperties);
+        fetchDeviceUUID();
+
         deviceFeatures = {};
         deviceFeatures.samplerAnisotropy = VK_TRUE;
         VkDeviceCreateInfo createInfo{};
@@ -392,6 +427,32 @@ private:
         for (int i = 0; i < frameCount; ++ i)
             dcPool[i] = _newDrawContext(this, gfxCmdPool);
         dcIndex = 0;
+    }
+
+    void fetchDeviceUUID() {
+        VkPhysicalDeviceIDProperties vkPhysicalDeviceIDProperties = {};
+        vkPhysicalDeviceIDProperties.sType =
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES;
+        vkPhysicalDeviceIDProperties.pNext = NULL;
+
+        VkPhysicalDeviceProperties2 vkPhysicalDeviceProperties2 = {};
+        vkPhysicalDeviceProperties2.sType =
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
+        vkPhysicalDeviceProperties2.pNext = &vkPhysicalDeviceIDProperties;
+
+        PFN_vkGetPhysicalDeviceProperties2 fpGetPhysicalDeviceProperties2;
+        fpGetPhysicalDeviceProperties2 =
+            (PFN_vkGetPhysicalDeviceProperties2)vkGetInstanceProcAddr(
+                vulkan, "vkGetPhysicalDeviceProperties2");
+        if (fpGetPhysicalDeviceProperties2 != nullptr) {
+            fpGetPhysicalDeviceProperties2(physicalDevice,
+                                           &vkPhysicalDeviceProperties2);
+
+            memcpy(deviceUUID, vkPhysicalDeviceIDProperties.deviceUUID,
+                   VK_UUID_SIZE);
+        } else {
+            memset(deviceUUID, 0, VK_UUID_SIZE);
+        }
     }
 
     bool isDeviceSuitable(VkPhysicalDevice device) {

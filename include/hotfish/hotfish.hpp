@@ -7,6 +7,8 @@
 #include <string>
 #include <vector>
 #include <stdexcept>
+#include <atomic>
+#include <mutex>
 
 #if defined _WIN32 || defined __CYGWIN__
 #ifdef BUILDING_HOTFISH_DLL
@@ -134,6 +136,7 @@ class Pipeline : public Resource {
 class Window;
 
 typedef uint32_t binding_t;
+typedef uint32_t dynamic_binding_t;
 typedef uint32_t set_t;
 typedef int32_t offset_t;
 
@@ -174,6 +177,20 @@ enum DType {
     int64 = 0x13,
 };
 
+enum PrimitiveTopology {
+    POINT_LIST = 0,
+    LINE_LIST = 1,
+    LINE_STRIP = 2,
+    TRIANGLE_LIST = 3,
+    TRIANGLE_STRIP = 4,
+    TRIANGLE_FAN = 5,
+    LINE_LIST_WITH_ADJACENCY = 6,
+    LINE_STRIP_WITH_ADJACENCY = 7,
+    TRIANGLE_LIST_WITH_ADJACENCY = 8,
+    TRIANGLE_STRIP_WITH_ADJACENCY = 9,
+    PATCH_LIST = 10
+};
+
 inline size_t dtype_size(DType dtype) {
     return 1 << (dtype & 3);
 }
@@ -202,6 +219,7 @@ class Buffer : public Resource {
     }
     virtual void setData(const char* bytes, size_t byteCount, size_t offset) = 0;
     virtual void setData(std::istream& stream, size_t offset) = 0;
+    size_t size() const { return bufferSize; }
 
    protected:
     size_t bufferSize;
@@ -221,6 +239,63 @@ class Image : public Resource {
     virtual ~Image() = default;
 };
 
+class Semaphore : public Resource {
+   public:
+    virtual void signal(uint64_t value) = 0;
+    virtual uint64_t value() const = 0;
+
+    inline void wait(uint64_t value) {
+        Semaphore* self = this;
+        wait(&self, &value, 1, false, UINT64_MAX);
+    }
+    template <typename It>
+    inline static void wait(It first, It last, uint64_t value) {
+        std::vector<Semaphore*> list(first, last);
+        std::vector<uint64_t > values(value, list.size());
+        wait(list.data(), values.data(), list.size(), false, UINT64_MAX);
+    }
+    template<typename It>
+    inline static void waitAny(It first, It last, uint64_t value) {
+        std::vector<Semaphore*> list(first, last);
+        std::vector<uint64_t> values(value, list.size());
+        wait(list.data(), values.data(), list.size(), true, UINT64_MAX);
+    }
+
+   private:
+    static bool wait(Semaphore** semaphores, uint64_t* values, size_t count,
+                     bool wait_any, uint64_t timeout_ns);
+    friend class SemaphoreScope;
+};
+
+class ResourceGroup;
+
+class TripleBuffer {
+   public:
+    struct Region {
+        size_t offset;
+        Semaphore* semaphore;
+        uint64_t value;
+    };
+
+    TripleBuffer(ResourceGroup* rg, size_t size);
+
+    inline operator Buffer*() { return buffer; }
+
+    Region* next() {
+        std::lock_guard g(lock);
+        if (++index == 3)
+            index = 0;
+        return &regions[index];
+    }
+
+   private:
+    Buffer* buffer;
+    size_t pageSize;
+    std::vector<Region> regions;
+    std::mutex lock;
+    std::atomic<int> index;
+};
+
 class DrawContext;
 
 class DescriptorSet : public Resource {
@@ -235,6 +310,7 @@ class DescriptorSet : public Resource {
                             const char* data, size_t byteCount) = 0;
     virtual void setUniform(DrawContext* dc, binding_t binding,
                             std::istream& stream) = 0;
+    virtual void setOffset(dynamic_binding_t binding, int offset) = 0;
 
    protected:
     virtual ~DescriptorSet() = default;
@@ -253,6 +329,11 @@ class DescriptorSetBuilder {
         return addData(buffer, sizeof(TElement) * elementCount, offset);
     }
     virtual binding_t addData(Buffer* buffer, size_t byteCount, size_t offset) = 0;
+    inline dynamic_binding_t addData(TripleBuffer& buffer) {
+        Buffer* innerBuf = buffer;
+        return addDynamicBuffer(innerBuf, innerBuf->size());
+    }
+    virtual dynamic_binding_t addDynamicBuffer(Buffer* buffer, size_t byteCount) = 0;
     virtual binding_t addTexture(Image* image) = 0;
     virtual void addDisposalCallback(
         std::function<void(DescriptorSet*)> onDispose) = 0;
@@ -327,6 +408,7 @@ class ResourceGroup {
         UniformBinding(ResourceGroup* group, binding_t binding) : group(group), binding(binding) { }
     };
     virtual ~ResourceGroup() = default;
+    virtual const ResourceGroup* parent() const = 0;
     virtual std::unique_ptr<ResourceGroup> addResourceGroup() = 0;
     virtual std::unique_ptr<PipelineBuilder> addPipeline() = 0;
     virtual std::unique_ptr<DescriptorSetBuilder> addDescriptorSet() = 0;
@@ -334,8 +416,21 @@ class ResourceGroup {
     virtual Buffer* allocateBuffer(size_t size, bool shared = false) = 0;
     virtual Image* loadImage(std::istream& stream) = 0;
     Image* HOTFISH_PUBLIC loadImage(std::string_view filename);
-    virtual const ResourceGroup* parent() const = 0;
+    virtual Semaphore* createSemaphore(uint64_t initialValue = 0) = 0;
 };
+
+inline TripleBuffer::TripleBuffer(ResourceGroup* rg, size_t size) {
+    buffer = rg->allocateBuffer(3 * size);
+    pageSize = size;
+    for (int i = 0; i < 3; ++i) {
+        regions.push_back(Region {
+            .offset = pageSize * i,
+            .semaphore = rg->createSemaphore(),
+            .value = 0,
+        });
+    }
+    index = -1;
+}
 
 class DrawContext {
    public:
@@ -350,9 +445,12 @@ class DrawContext {
     template<typename T> inline void pushConstants(const T& data, size_t offset = 0) {
         pushConstants(reinterpret_cast<const char*>(&data), sizeof(T), offset);
     }
+    virtual void primitiveTopology(PrimitiveTopology topology) = 0;
     virtual void drawVertices(int vertexCount) = 0;
     virtual void drawIndices(int indexCount) = 0;
     virtual void present() = 0;
+    virtual void wait(Semaphore* semaphore, uint64_t value) = 0;
+    virtual void signal(Semaphore* semaphore, uint64_t value) = 0;
     template <typename TUniform>
     void setUniform(DescriptorSet* ds, binding_t binding,
                     const TUniform& uniform) {
@@ -361,6 +459,76 @@ class DrawContext {
     }
    protected:
     virtual ~DrawContext() {}
+};
+
+typedef void* cuda_mapped_semaphore_t;
+typedef void* cuda_stream_t;
+
+class CudaDevice {
+   public:
+    virtual int deviceIndex() const = 0;
+    bool valid() const { return deviceIndex() >= 0; }
+    virtual std::pair<int, int> computeCapability() const = 0;
+    virtual void* mapBuffer(Buffer* buffer) = 0;
+    virtual cuda_mapped_semaphore_t mapSemaphore(Semaphore* semaphore) = 0;
+    void queueSignal(Semaphore* semaphore, uint64_t value, cuda_stream_t stream = 0) {
+        auto cudaSem = mapSemaphore(semaphore);
+        queueSignal(stream, &cudaSem, &value, 1);
+    }
+    void queueWait(Semaphore* semaphore, uint64_t value, cuda_stream_t stream = 0) {
+        auto cudaSem = mapSemaphore(semaphore);
+        queueWait(stream, &cudaSem, &value, 1);
+    }
+    void queueSignal(cuda_mapped_semaphore_t semaphore, uint64_t value, cuda_stream_t stream = 0) {
+        queueSignal(stream, &semaphore, &value, 1);
+    }
+    void queueWait(cuda_mapped_semaphore_t semaphore, uint64_t value, cuda_stream_t stream = 0) {
+        queueWait(stream, &semaphore, &value, 1);
+    }
+    template <typename TIter>
+    void queueSignal(TIter begin, TIter end, uint64_t value, cuda_stream_t stream = 0) {
+        std::vector<cuda_mapped_semaphore_t> arr(begin, end);
+        std::vector<uint64_t> values(value, arr.size());
+        queueSignal(stream, arr.data(), values.data(), arr.size());
+    }
+    template <typename TIter>
+    void queueWait(TIter begin, TIter end, uint64_t value, cuda_stream_t stream = 0) {
+        std::vector<cuda_mapped_semaphore_t> arr(begin, end);
+        std::vector<uint64_t> values(value, arr.size());
+        queueWait(stream, arr.data(), values.data(), arr.size());
+    }
+    template<typename It>
+    void queueSignal(It begin, It end, cuda_stream_t stream = 0) {
+        std::vector<cuda_mapped_semaphore_t> arr;
+        std::vector<uint64_t> values;
+        int i = 0;
+        for (It it = begin; it != end; ++it) {
+            arr[i] = it->signalSemaphore;
+            values[i] = it->signalValue;
+        }
+        queueSignal(stream, arr.data(), values.data(), arr.size());
+    }
+    template <typename It>
+    void queueWait(It begin, It end, cuda_stream_t stream = 0) {
+        std::vector<cuda_mapped_semaphore_t> arr;
+        std::vector<uint64_t> values;
+        int i = 0;
+        for (It it = begin; it != end; ++it) {
+            arr[i] = it->waitSemaphore;
+            values[i] = it->waitValue;
+        }
+        queueSignal(stream, arr.data(), values.data(), arr.size());
+    }
+    virtual void deviceSynchronize() = 0;
+
+   protected:
+    virtual ~CudaDevice() {}
+    virtual void queueSignal(cuda_stream_t stream,
+                             cuda_mapped_semaphore_t* semaphores,
+                             uint64_t* values, size_t count) = 0;
+    virtual void queueWait(cuda_stream_t stream,
+                           cuda_mapped_semaphore_t* semaphores,
+                           uint64_t* values, size_t count) = 0;
 };
 
 enum WindowCreateFlags {
@@ -393,9 +561,11 @@ class Window : public ResourceGroup {
     virtual bool shouldClose() = 0;
     virtual void pollEvents() = 0;
     virtual void close() = 0;
+    virtual void waitIdle() = 0;
     virtual DrawContext* drawContext() = 0;
     virtual int maxMultisampleLevel() = 0;
     virtual Size2D windowSize() = 0;
+    virtual CudaDevice* cudaDevice() = 0;
 
     void mainLoop() {
         while (!shouldClose()) pollEvents();
@@ -557,7 +727,7 @@ class Scene {
             explicit _Iterator(Scene& scene, resource_t index) : scene(scene), index(index) {}
             inline _Iterator& operator ++() { ++index; return *this; }
             inline _Iterator& operator++(int) { auto retval = *this; ++(*this); return retval; }
-            inline bool operator ==(_Iterator other) const { return &scene = &other.scene && index == other.index; }
+            inline bool operator ==(_Iterator other) const { return &scene == &other.scene && index == other.index; }
             inline bool operator !=(_Iterator other) const { return !(*this == other); }
             inline value_type operator *() const { 
                 return Resource(

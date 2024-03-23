@@ -146,6 +146,7 @@ class HOTFISH_LOCAL IDescriptorSet : public hotfish::DescriptorSet,
     VkDescriptorPool vkDescriptorPool;
     VkDescriptorSetLayout vkDescriptorSetLayout;
     virtual VkDescriptorSet descriptorSet(int imageIndex) = 0;
+    virtual std::vector<uint32_t> getDynamicOffsets() = 0;
 };
 
 class HOTFISH_LOCAL ISubpass : public hotfish::Subpass {
@@ -176,7 +177,9 @@ class HOTFISH_LOCAL IDrawContext : public hotfish::DrawContext,
 class HOTFISH_LOCAL IBuffer : public hotfish::Buffer, public IResourceOwner {
    public:
     VkBuffer vkBuffer;
+    VkDescriptorType vkDescriptorType;
     IBuffer(size_t size) : hotfish::Buffer(size) {}
+    virtual VkDeviceMemory deviceMemory() = 0;
 };
 
 class HOTFISH_LOCAL IVulkanImage : public hotfish::Image, public IResourceOwner {
@@ -228,6 +231,7 @@ private:
 class HOTFISH_LOCAL IVulkanWindow : public hotfish::Window {
    public:
     virtual VkDevice vkDevice() = 0;
+    virtual uint8_t* vkDeviceUUID() = 0;
     virtual VkPhysicalDevice vkPhysicalDevice() = 0;
     virtual VkSurfaceKHR vkSurface() = 0;
     virtual const QueueFamilyIndices& vkQueueIndices() = 0;
@@ -242,20 +246,38 @@ class HOTFISH_LOCAL IVulkanWindow : public hotfish::Window {
     virtual VkFormat preferredDepthFormat() = 0;
 };
 
-HOTFISH_LOCAL IVulkanPipelineBuilder* _newPipelineBuilder(IVulkanWindow* window,
-                                                          IResourceOwner* owner);
-HOTFISH_LOCAL hotfish::DescriptorSetBuilder* _newDescriptorSetBuilder(IVulkanWindow* window, IResourceOwner* owner, hotfish::ResourceGroup* resourceGroup);
+class HOTFISH_LOCAL ICudaDevice : public hotfish::CudaDevice, public IResourceOwner {
+
+};
+
+class HOTFISH_LOCAL ISemaphore : public hotfish::Semaphore, public IResourceOwner {
+   public:
+    IVulkanWindow* window;
+    VkSemaphore vkSemaphore;
+};
+
+HOTFISH_LOCAL ICudaDevice* _findCudaDevice(IVulkanWindow* window);
+HOTFISH_LOCAL IVulkanPipelineBuilder* _newPipelineBuilder(
+    IVulkanWindow* window, IResourceOwner* owner);
+HOTFISH_LOCAL hotfish::DescriptorSetBuilder* _newDescriptorSetBuilder(
+    IVulkanWindow* window, IResourceOwner* owner,
+    hotfish::ResourceGroup* resourceGroup);
 HOTFISH_LOCAL ISwapchain* _newSwapchain(IVulkanWindow* window, int width,
-                                        int height, ISwapchain* retiredSwapchain);
+                                        int height,
+                                        ISwapchain* retiredSwapchain);
 HOTFISH_LOCAL IRenderPass* _newRenderPass(IVulkanWindow* window,
                                           IResourceGroup* resourceGroup,
                                           int multisampleLevel);
-HOTFISH_LOCAL IDrawContext* _newDrawContext(IVulkanWindow* window, VkCommandPool gfxCmdPool);
+HOTFISH_LOCAL IDrawContext* _newDrawContext(IVulkanWindow* window,
+                                            VkCommandPool gfxCmdPool);
 HOTFISH_LOCAL IBuffer* _newBuffer(IVulkanWindow* window,
                                   IResourceGroup* resourceGroup, size_t size,
                                   bool shared);
 HOTFISH_LOCAL IVulkanImage* _newImage(IVulkanWindow* window,
                                       IResourceGroup* resourceGroup,
                                       const ImageData* image);
+HOTFISH_LOCAL ISemaphore* _newSemaphore(IVulkanWindow* window,
+                                        IResourceGroup* resourceGroup,
+                                        uint64_t initialValue);
 
 #endif

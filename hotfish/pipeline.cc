@@ -159,7 +159,8 @@ class VulkanPipelineBuilder : public IVulkanPipelineBuilder {
     VulkanPipeline* build(IRenderPass* renderPass, int subpassIndex) {
         ltrace();
         std::vector<VkDynamicState> dynamicStates = {VK_DYNAMIC_STATE_VIEWPORT,
-                                                     VK_DYNAMIC_STATE_SCISSOR};
+                                                     VK_DYNAMIC_STATE_SCISSOR,
+                                                     VK_DYNAMIC_STATE_PRIMITIVE_TOPOLOGY};
         VkPipelineDynamicStateCreateInfo dynamicState{};
         dynamicState.sType =
             VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO;
