@@ -115,7 +115,6 @@ public:
         initVulkan(title, desiredWidth, desiredHeight, flags);
         pickPhysicalDevice(flags);
         createAllocator();
-        this->cudaSupport = _findCudaDevice(this);
     }
 
     virtual ~VulkanWindow()
@@ -200,6 +199,9 @@ public:
     }
 
     virtual hotfish::CudaDevice* cudaDevice() override {
+        if (cudaSupport == nullptr) {
+            cudaSupport = _findCudaDevice(this);
+        }
         return cudaSupport;
     }
 
@@ -286,7 +288,7 @@ private:
     int dcIndex;
     VkFormat depthFormat;
     bool swapchainInvalid;
-    ICudaDevice* cudaSupport;
+    ICudaDevice* cudaSupport = nullptr;
 
     void initVulkan(const char* title, int desiredWidth, int desiredHeight,
                     hotfish::WindowCreateFlags flags) {
