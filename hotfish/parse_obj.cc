@@ -4,6 +4,7 @@
 #include <sstream>
 
 #include "common.hpp"
+#include <hotfish/scenegraph.hpp>
 
 class WavefrontObjReader {
    public:

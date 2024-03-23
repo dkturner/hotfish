@@ -1,6 +1,7 @@
 #include <chrono>
 #include <ctime>
 #include <hotfish/hotfish.hpp>
+#include <hotfish/scenegraph.hpp>
 #include <iostream>
 #include <sstream>
 #define GLM_FORCE_RADIANS
