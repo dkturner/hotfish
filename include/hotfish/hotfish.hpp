@@ -389,6 +389,12 @@ class ResourceGroup {
     virtual Semaphore* createSemaphore(uint64_t initialValue = 0) = 0;
 };
 
+struct BufferRegion {
+    Buffer* buffer;
+    size_t offset;
+    size_t size;
+};
+
 class DrawContext {
    public:
     virtual void renderPass(RenderPass* renderPass) = 0;
@@ -396,8 +402,14 @@ class DrawContext {
     virtual void descriptorSet(set_t set, DescriptorSet* descriptorSet) = 0;
     virtual void vertexBuffer(Buffer* buffer, size_t offset) = 0;
     inline void vertexBuffer(Buffer* buffer) { vertexBuffer(buffer, 0); }
+    inline void vertexBuffer(BufferRegion region) {
+        vertexBuffer(region.buffer, region.offset);
+    }
     virtual void indexBuffer(Buffer* buffer, size_t offset) = 0;
     inline void indexBuffer(Buffer* buffer) { indexBuffer(buffer, 0); }
+    inline void indexBuffer(BufferRegion region) {
+        indexBuffer(region.buffer, region.offset);
+    }
     virtual void pushConstants(const char* data, size_t size, size_t offset) = 0;
     template<typename T> inline void pushConstants(const T& data, size_t offset = 0) {
         pushConstants(reinterpret_cast<const char*>(&data), sizeof(T), offset);

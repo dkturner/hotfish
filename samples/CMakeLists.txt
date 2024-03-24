@@ -12,7 +12,7 @@ if(CMAKE_CUDA_COMPILER)
     target_link_libraries(cuda_interop PRIVATE hotfish)
 
     add_executable(runge_kutte runge_kutte.cu)
-    target_link_libraries(runge_kutte PRIVATE hotfish)
+    target_link_libraries(runge_kutte PRIVATE hotfish glm::glm)
 endif()
 
 set(FILES_TO_COPY

@@ -81,7 +81,6 @@ float *noiseRe;
 float *noiseIm;
 
 __global__ void cudaDraw(float* noiseRe, float* noiseIm, float* heightMap, int width, int height, float time) {
-    const float freq = 4.0f;
     const size_t stride = gridDim.x * blockDim.x;
 
     for (size_t tid = blockIdx.x * blockDim.x + threadIdx.x; tid < width * height; tid += stride) {

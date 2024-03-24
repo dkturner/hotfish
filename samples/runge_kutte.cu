@@ -4,19 +4,33 @@
 #include <iostream>
 #include <random>
 #include <chrono>
+#include <thread>
+
+#define GLM_FORCE_RADIANS
+#include <glm/glm.hpp>
+#include <glm/gtc/matrix_transform.hpp>
 
 const char* vertexShader = R"SHADER(
 #version 450
 
 layout(location = 0) in vec4 inPosition;
 layout(location = 0) out vec3 fragColor;
+layout(binding = 0) uniform UniformBufferObject {
+    mat4 model;
+    mat4 view;
+    mat4 proj;
+} ubo;
+
 
 void main() {
-    gl_PointSize = 14.0;
-    float z = (inPosition.z + 4) / 16 + 0.2;
-    gl_Position = vec4(inPosition.xy / 16 / z, 1.0, 1.0);
-    float k = (inPosition.z + 4) / 8;
-    fragColor = vec3(k, 1-k, 1);
+    gl_Position = ubo.proj * ubo.view * ubo.model * vec4(inPosition.xyz, 1);
+    gl_PointSize = 14.0 * inPosition.w;
+    float k = (inPosition.z + 15) / 30;
+    float d = length(inPosition.xyz) / 30;
+    if (d > 1)
+        fragColor = vec3(1, 1, 1);
+    else
+        fragColor = vec3(1 - d, 0, d);
 }
 )SHADER";
 
@@ -77,18 +91,21 @@ struct ParticleState {
 struct SharedState {
     float time;
     float dt;
+    float variance;
+    float psiNorm;
 } *cudaShared, *hostShared;
 
 struct SystemState {
     ParticleState psi[numberOfParticles];
     ParticleState rk[rkSteps][numberOfParticles];
     ParticleState psiNext[numberOfParticles];
-    ParticleState error[numberOfParticles];
+    float reduceScratch[2][numberOfParticles];
     float tableau[rkSteps][rkSteps];
     float t_rk[rkSteps];
 } *cudaState;
 
 int cudaDeviceIndex;
+cudaDeviceProp cudaProp;
 cudaStream_t cudaStream;
 cudaGraph_t updateStateGraph;
 cudaGraphExec_t updateStateInstance;
@@ -107,7 +124,7 @@ __global__ void computeDerivative(SystemState* state, SharedState* shared, int r
     const float k = 1.00f;
     const float r = 0.15f;
     const float s = 0.07f;
-    const float R = 4.00f;
+    const float R = 30.00f;
     const float Rsq = R*R;
     const size_t stride = gridDim.x * blockDim.x;
 
@@ -124,12 +141,12 @@ __global__ void computeDerivative(SystemState* state, SharedState* shared, int r
         dxdt[i].y = x[i].py / x[i].mass;
         dxdt[i].z = x[i].pz / x[i].mass;
         float dsq = (x[i].x*x[i].x + x[i].y*x[i].y + x[i].z*x[i].z - Rsq);
-        float B = dsq < -1 ? 0 : (dsq > 1 ? expf(4) : expf(4*dsq));
-        float dpx = B * 8 * x[i].x;
-        float dpy = B * 8 * x[i].y;
-        float dpz = B * 8 * x[i].z;
+        float B = dsq < -10 ? 0 : (dsq > 4 ? expf(40) : expf(10*dsq));
+        float dpx = B * 20 * x[i].x;
+        float dpy = B * 20 * x[i].y;
+        float dpz = B * 20 * x[i].z;
 
-        for (int j = 0; j < 0/*numberOfParticles*/; ++ j) {
+        for (int j = 0; j < numberOfParticles; ++ j) {
             if (j == i)
                 continue;
             u[0] = x[i].x - x[j].x;
@@ -144,11 +161,12 @@ __global__ void computeDerivative(SystemState* state, SharedState* shared, int r
             }
         }
         u[0] = dpx; u[1] = dpy; u[2] = dpz;
+        const float maxdp = 100;
         float dp = normf(3, u);
-        if (dp > 10) {
-            dpx /= (dp/10);
-            dpy /= (dp/10);
-            dpz /= (dp/10);
+        if (dp > maxdp) {
+            dpx /= (dp/maxdp);
+            dpy /= (dp/maxdp);
+            dpz /= (dp/maxdp);
         }
         dxdt[i].px = -dpx;
         dxdt[i].py = -dpy;
@@ -178,32 +196,123 @@ __global__ void rkComputeError(SystemState* state, SharedState* shared, int rkSi
     const size_t stride = gridDim.x * blockDim.x;
     float dt = shared->dt;
     for (size_t i = blockIdx.x * blockDim.x + threadIdx.x; i < numberOfParticles; i += stride) {
-        ParticleState tmp = state->psi[i];
-        state->psi[i] = state->psiNext[i];
-        state->psiNext[i] = tmp;
-        ParticleState y_i {};
+        // switch psi and psiNext (psiNext becomes psiPrev in case we need to subdivide)
+        ParticleState y_e = state->psi[i];
+        ParticleState psi = state->psiNext[i];
+        state->psiNext[i] = y_e;
+        state->psi[i] = psi;
         for (int j = 0; j < rkSize; ++ j) {
             float w = dt * state->tableau[rkSize - 1][j];
-            y_i.x += w * state->rk[j][i].x;
-            y_i.y += w * state->rk[j][i].y;
-            y_i.z += w * state->rk[j][i].z;
-            y_i.px += w * state->rk[j][i].px;
-            y_i.py += w * state->rk[j][i].py;
-            y_i.pz += w * state->rk[j][i].pz;
+            y_e.x += w * state->rk[j][i].x;
+            y_e.y += w * state->rk[j][i].y;
+            y_e.z += w * state->rk[j][i].z;
+            y_e.px += w * state->rk[j][i].px;
+            y_e.py += w * state->rk[j][i].py;
+            y_e.pz += w * state->rk[j][i].pz;
         }
-        state->error[i] = y_i;
+        state->reduceScratch[0][i] =
+              (y_e.x - psi.x)*(y_e.x - psi.x)
+            + (y_e.y - psi.y)*(y_e.y - psi.y)
+            + (y_e.z - psi.z)*(y_e.z - psi.z)
+            + (y_e.px - psi.px)*(y_e.px - psi.px)
+            + (y_e.py - psi.py)*(y_e.py - psi.py)
+            + (y_e.pz - psi.pz)*(y_e.pz - psi.pz);
     }
 }
 
-__global__ void copyVertices(Vertex* vertexBuf, SystemState* state, SharedState* shared) {
+__global__ void computePsiNorm(SystemState* state, SharedState* shared) {
+    const size_t stride = gridDim.x * blockDim.x;
+    float dt = shared->dt;
+    for (size_t i = blockIdx.x * blockDim.x + threadIdx.x; i < numberOfParticles; i += stride) {
+        state->reduceScratch[0][i] =
+              state->psi[i].x*state->psi[i].x
+            + state->psi[i].y*state->psi[i].y
+            + state->psi[i].z*state->psi[i].z
+            + state->psi[i].px*state->psi[i].px
+            + state->psi[i].py*state->psi[i].py
+            + state->psi[i].pz*state->psi[i].pz;
+    }
+}
+
+__global__ void copyFloat(float* dst, float* src) {
+     *dst = *src;
+}
+
+__global__ void copyVertices(Vertex* dst, SystemState* state) {
     const size_t stride = gridDim.x * blockDim.x;
     for (size_t i = blockIdx.x * blockDim.x + threadIdx.x; i < numberOfParticles; i += stride) {
-        vertexBuf[i] = Vertex {
+        dst[i] = Vertex {
             .x = state->psi[i].x,
             .y = state->psi[i].y,
             .z = state->psi[i].z,
+            .w = state->psi[i].mass,
         };
     }
+}
+
+__global__ void revertStep(SystemState* state) {
+    const size_t stride = gridDim.x * blockDim.x;
+    for (size_t i = blockIdx.x * blockDim.x + threadIdx.x; i < numberOfParticles; i += stride) {
+        state->psi[i] = state->psiNext[i];
+    }
+}
+
+// Credit to Mark Harris for this parallel reduction code. Slightly modded.
+// https://developer.download.nvidia.com/assets/cuda/files/reduction.pdf
+template <unsigned int blockSize>
+__device__ void warpReduce(volatile float *sdata, unsigned int tid) {
+    if (blockSize >= 64) sdata[tid] += sdata[tid + 32];
+    if (blockSize >= 32) sdata[tid] += sdata[tid + 16];
+    if (blockSize >= 16) sdata[tid] += sdata[tid + 8];
+    if (blockSize >= 8) sdata[tid] += sdata[tid + 4];
+    if (blockSize >= 4) sdata[tid] += sdata[tid + 2];
+    if (blockSize >= 2) sdata[tid] += sdata[tid + 1];
+}
+
+template <unsigned int blockSize>
+__global__ void reduce6(float *g_idata, float *g_odata, unsigned int n) {
+    extern __shared__ float sdata[];
+    unsigned int tid = threadIdx.x;
+    unsigned int i = blockIdx.x*(blockSize*2) + tid;
+    unsigned int gridSize = blockSize*2*gridDim.x;
+    sdata[tid] = 0;
+    while (i + blockSize < n) { sdata[tid] += g_idata[i] + g_idata[i+blockSize]; i += gridSize; }
+    if (i < n) { sdata[tid] += g_idata[i]; }
+    __syncthreads();
+    if (blockSize >= 512) { if (tid < 256) { sdata[tid] += sdata[tid + 256]; } __syncthreads(); }
+    if (blockSize >= 256) { if (tid < 128) { sdata[tid] += sdata[tid + 128]; } __syncthreads(); }
+    if (blockSize >= 128) { if (tid < 64) { sdata[tid] += sdata[tid + 64]; } __syncthreads(); }
+    if (tid < 32) warpReduce<blockSize>(sdata, tid);
+    if (tid == 0) g_odata[blockIdx.x] = sdata[0];
+}
+
+template <typename FunctionType>
+int calcNumBlocks(FunctionType function, int threads, int workAmount = numberOfParticles) {
+    int numBlocks;
+    cudaOccupancyMaxActiveBlocksPerMultiprocessor(&numBlocks, computeDerivative, threads, 0);
+    numBlocks *= cudaProp.multiProcessorCount;
+    numBlocks = std::min(numBlocks, (workAmount + threads - 1) / threads);
+    return numBlocks;
+}
+
+int reduce() {
+    int blkReduce = calcNumBlocks(reduce6<512>, 512);
+    int reduceIndex = 0;
+    int countToReduce = numberOfParticles;
+    while (true) {
+        reduce6<512><<<blkReduce, 512, 512*sizeof(float), cudaStream>>>(
+            cudaState->reduceScratch[reduceIndex],
+            cudaState->reduceScratch[reduceIndex ^ 1],
+            countToReduce
+        );
+        reduceIndex ^= 1;
+        if (blkReduce == 1)
+            break;
+        int nextReduce = (blkReduce + 511) / 512;
+        countToReduce = blkReduce;
+        blkReduce = nextReduce;
+    }
+    return reduceIndex;
 }
 
 void initParticles() {
@@ -230,16 +339,9 @@ void initParticles() {
     hostShared->time = std::clock() * 1.0 / CLOCKS_PER_SEC;
     hostShared->dt = 0;
 
-    cudaDeviceProp prop {};
-    cudaGetDeviceProperties(&prop, cudaDeviceIndex);
-    int threads = prop.warpSize;
-    int blkDeriv, blkSum;
-    cudaOccupancyMaxActiveBlocksPerMultiprocessor(&blkDeriv, computeDerivative, prop.warpSize, 0);
-    cudaOccupancyMaxActiveBlocksPerMultiprocessor(&blkSum, rkSum, prop.warpSize, 0);
-    blkDeriv *= prop.multiProcessorCount;
-    blkDeriv = std::min(blkDeriv, (numberOfParticles + threads - 1) / threads);
-    blkSum *= prop.multiProcessorCount;
-    blkSum = std::min(blkSum, (numberOfParticles + threads - 1) / threads);
+    int threads = 128;
+    int blkDeriv = calcNumBlocks(computeDerivative, threads);
+    int blkSum = calcNumBlocks(rkSum, threads);
 
     cudaStreamCreateWithFlags(&cudaStream, cudaStreamNonBlocking);
     cudaStreamBeginCapture(cudaStream, cudaStreamCaptureModeGlobal);
@@ -248,31 +350,73 @@ void initParticles() {
         rkSum<<<blkSum, threads, 0, cudaStream>>>(cudaState, cudaShared, i);
     }
     rkComputeError<<<blkSum, threads, 0, cudaStream>>>(cudaState, cudaShared, rkSteps);
-    copyVertices<<<blkSum, threads, 0, cudaStream>>>(cudaVertex, cudaState, cudaShared);
+    int reduceIndex = reduce();
+    copyFloat<<<1, 1, 0, cudaStream>>>(&cudaShared->variance, &cudaState->reduceScratch[reduceIndex][0]);
+    computePsiNorm<<<blkSum, threads, 0, cudaStream>>>(cudaState, cudaShared);
+    reduceIndex = reduce();
+    copyFloat<<<1, 1, 0, cudaStream>>>(&cudaShared->psiNorm, &cudaState->reduceScratch[reduceIndex][0]);
     cudaStreamEndCapture(cudaStream, &updateStateGraph);
     cudaGraphInstantiate(&updateStateInstance, updateStateGraph, nullptr, nullptr, 0);
 }
 
-void updateState() {
-    cudaStreamSynchronize(cudaStream);
-    hostShared->time += hostShared->dt;
-    float now = std::clock() * 1.0 / CLOCKS_PER_SEC;
-    float dt = now - hostShared->time;
-    if (dt > 1)
-        dt = 1;
-    hostShared->dt = dt;
-    cudaGraphLaunch(updateStateInstance, cudaStream);
+std::atomic<bool> timeToQuit = false;
+
+void updateState(hotfish::CudaDevice* cuda, hotfish::TimedBuffer<>& vertexBuf) {
+    const float defaultStep = 1.0f / 60;
+    const float maxAhead = 3*defaultStep;
+    const float subdivideThreshold = 0.00001;
+    float lastFrameTime = 0;
+    char* mappedVertexBuf = (char*)cuda->mapBuffer(vertexBuf);
+    int numBlocks = calcNumBlocks(copyVertices, 128);
+    while (!timeToQuit) {
+        auto region = vertexBuf.beginWrite();
+        float now = vertexBuf.timer().toSeconds();
+        float sleepSeconds = (lastFrameTime - now + defaultStep) - maxAhead;
+        if (sleepSeconds > 0) {
+            std::this_thread::sleep_for(
+                std::chrono::milliseconds((int)(sleepSeconds*1000))
+            );
+            now = vertexBuf.timer().toSeconds();
+        }
+        float frameTime = lastFrameTime + defaultStep;
+        float dt = frameTime - hostShared->time;
+        if (dt > 1)
+            dt = 1;
+        hostShared->dt = dt;
+        cuda->queueWait(region.semaphore, region.value);
+        for (int subdiv = 0; subdiv < 10; ++ subdiv) {
+            cudaGraphLaunch(updateStateInstance, cudaStream);
+            cudaStreamSynchronize(cudaStream);
+            float relVariance = hostShared->variance / hostShared->psiNorm;
+            if (relVariance < subdivideThreshold)
+                break;
+            revertStep<<<numBlocks, 128, 0, cudaStream>>>(cudaState);
+            dt /= 2;
+            hostShared->dt = dt;
+        }
+        lastFrameTime = hostShared->time + dt;
+        region.timestamp = vertexBuf.timer().fromSeconds(lastFrameTime);
+        hostShared->time = lastFrameTime;
+        copyVertices<<<numBlocks, 128, 0, cudaStream>>>((Vertex*)(mappedVertexBuf + region.offset), cudaState);
+        cuda->queueSignal(region.semaphore, ++region.value);
+        vertexBuf.endWrite(region);
+    }
 }
 
+struct Uniforms {
+    glm::mat4 model;
+    glm::mat4 view;
+    glm::mat4 proj;
+};
+
+static const glm::mat4 OpenGLToVulkan(
+    1.0f, 0.0f, 0.0f, 0.0f,
+    0.0f,-1.0f, 0.0f, 0.0f,
+    0.0f, 0.0f, 1.0f, 0.0f,
+    0.0f, 0.0f, 0.0f, 1.0f
+);
+
 int main() {
-    auto timer = hotfish::Timer();
-    while (true) {
-        auto t = timer();
-        std::cout << "\r" << t;
-        if (t > 240*5)
-            break;
-    }
-    return;
     auto app = hotfish::Window::create();
     auto cuda = app->cudaDevice();
     if (!cuda->valid()) {
@@ -280,28 +424,12 @@ int main() {
         return 0;
     }
     cudaDeviceIndex = cuda->deviceIndex();
-    auto vertexBuf = app->allocateBuffer(sizeof(Vertex) * numberOfParticles);
+    cudaGetDeviceProperties(&cudaProp, cudaDeviceIndex);
+    auto vertexBuf = hotfish::TimedBuffer(app.get(), hotfish::Timer(), sizeof(Vertex) * numberOfParticles);
     cudaVertex = (Vertex*)cuda->mapBuffer(vertexBuf);
     initParticles();
-#if false
-    for (int i = 0; i < 100000; ++ i) {
-        updateState();
-        ParticleState psi[numberOfParticles];
-        ParticleState dx[numberOfParticles];
-        cudaMemcpy(psi, cudaState->psiNext, sizeof(psi), cudaMemcpyDeviceToHost);
-        cudaMemcpy(dx, cudaState->psi, sizeof(dx), cudaMemcpyDeviceToHost);
-        for (int i = 0; i < 1 /*numberOfParticles*/; ++ i) {
-            std::cout << "("
-                << psi[i].x << ", " << psi[i].y << ", " << psi[i].z << "), ("
-                << psi[i].px << ", " << psi[i].py << ", " << psi[i].pz << ")  ==> ("
-                << dx[i].x << ", " << dx[i].y << ", " << dx[i].z << "), ("
-                << dx[i].px << ", " << dx[i].py << ", " << dx[i].pz << ")" << "\r";// std::endl;
-        }
-    }
-    std::cout << std::endl;
-    return;
-#endif
     auto db = app->addDescriptorSet();
+    auto ubo = db->addUniform<Uniforms>();
     auto ds = db->create();
     auto pb = app->addPipeline();
     pb->addDescriptorSet(ds);
@@ -311,24 +439,44 @@ int main() {
     pb->addVertexBinding(hotfish::DType::float32, {4});
     hotfish::Pipeline* pipeline = pb->attach(app.get());
 
-    auto sema = app->createSemaphore();
-    uint64_t count = 0;
+    Uniforms view {
+        .model = glm::mat4(1.0f),
+        .view = glm::lookAt(
+            glm::vec3(0.0f, -100.0f, 0.0f),
+            glm::vec3(0.0f, 0.0f, 0.0f),
+            glm::vec3(0.0f, 0.0f, 1.0f)),
+    };
+
+    auto worker = std::thread(updateState, cuda, std::ref(vertexBuf));
+
+    hotfish::Size2D lastWindowSize { 0, 0 };
     while (!app->shouldClose()) {
         app->pollEvents();
-        sema->wait(count);
-        updateState();
-        cuda->queueSignal(sema, ++count, cudaStream);
+        auto windowSize = app->windowSize();
+        if (windowSize != lastWindowSize) {
+            view.proj = OpenGLToVulkan *
+                glm::perspective(
+                    glm::radians(45.0f),
+                    windowSize.width / (float)windowSize.height,
+                    0.1f, 1000.0f);
+        }
         hotfish::DrawScope d(app.get());
-        d->wait(sema, count);
         d->pipeline(pipeline);
         d->descriptorSet(0, ds);
-        d->vertexBuffer(vertexBuf);
+        d->setUniform(ds, ubo, view);
+        auto now = vertexBuf.now();
+        auto region = vertexBuf.beginRead(now, std::min(0ul, now - 60));
+        d->wait(region.semaphore, region.value);
+        d->vertexBuffer(region);
+        d->signal(region.semaphore, ++region.value);
+        vertexBuf.endRead(region);
         d->primitiveTopology(hotfish::PrimitiveTopology::POINT_LIST);
         d->drawVertices(numberOfParticles);
-        d->signal(sema, ++count);
         printFramecount();
     }
     std::cout << "\rExiting" << std::endl;
+    timeToQuit = true;
+    worker.join();
     cudaStreamDestroy(cudaStream);
     return EXIT_SUCCESS;
 }

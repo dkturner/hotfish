@@ -1,6 +1,10 @@
 #ifndef INC_HOTFISH_BUFFERS_HPP
 #define INC_HOTFISH_BUFFERS_HPP
 
+#include <condition_variable>
+#include <mutex>
+#include <deque>
+#include <queue>
 #include <hotfish/hotfish.hpp>
 
 namespace hotfish {
@@ -8,9 +12,18 @@ namespace hotfish {
 class TripleBuffer {
    public:
     struct Region {
+        TripleBuffer* owner;
         size_t offset;
         Semaphore* semaphore;
         uint64_t value;
+
+        inline operator BufferRegion () const {
+            return BufferRegion {
+                .buffer = owner->buffer,
+                .offset = offset,
+                .size = owner->pageSize,
+            };
+        }
     };
 
     TripleBuffer(ResourceGroup* rg, size_t size) {
@@ -18,6 +31,7 @@ class TripleBuffer {
         pageSize = size;
         for (int i = 0; i < 3; ++i) {
             regions.push_back(Region{
+                .owner = this,
                 .offset = pageSize * i,
                 .semaphore = rg->createSemaphore(),
                 .value = 0,
@@ -61,8 +75,18 @@ class Timer {
     }
 
     template <typename FloatType = float>
-    FloatType seconds() const {
+    FloatType toSeconds() const {
         return (*this)() * 1.0f / FramesPerSecond;
+    }
+
+    template <typename FloatType = float>
+    FloatType toSeconds(tick_t tick) const {
+        return tick * 1.0f / FramesPerSecond;
+    }
+
+    template <typename FloatType>
+    tick_t fromSeconds(FloatType seconds) const {
+        return std::round(seconds * FramesPerSecond);
     }
 
    private:
@@ -71,7 +95,7 @@ class Timer {
 
 /**
  * A `TimedBuffer` is a producer-consumer buffer that's useful where the content
- * tagged with a specific timestamp. For example, this should be used when a
+ * is tagged with a specific timestamp. For example, this should be used when a
  * physics engine is generating state information ahead of time to avoid jitter.
  * The consumer (typically the drawing loop) will be provided the nearest frame
  * to its requested timestamp. In other respects this buffer acts like a typical
@@ -79,25 +103,213 @@ class Timer {
  * buffer space for further frames, and block the consumer if there are no
  * frames available that match the requested criteria.
  */
-template <typename Timer>
+template <typename Timer = Timer<>>
 class TimedBuffer {
    public:
     typedef typename Timer::tick_t tick_t;
+
+    inline static tick_t absdelta(tick_t a, tick_t b) {
+        if (a > b)
+            return a - b;
+        return b - a;
+    }
+
+    struct Region {
+        TimedBuffer* owner;
+        tick_t timestamp;
+        size_t offset;
+        Semaphore* semaphore;
+        uint64_t value;
+
+        inline bool operator<(const Region& right) const {
+            return this->timestamp > right.timestamp;
+        }
+
+        inline operator BufferRegion () const {
+            return BufferRegion {
+                .buffer = owner->buffer,
+                .offset = offset,
+                .size = owner->pageSize,
+            };
+        }
+    };
 
     /**
      * Allocates a buffer of `count` * `size` divided into `count` regions. For
      * best performance, `count` should be at least 5: two being used for
      * drawing, one being written to, one in the past, and one in the future.
      * The `timer` can be any resolution, but because the drawing loop will use
-     * the "nearest frame", it's recommended to use a timer resolution of at
+     * the nearest frame, it's recommended to use a timer resolution of at
      * least twice the targeted frames-per-second to avoid perceptual jerkiness.
      */
-    TimedBuffer(ResourceGroup* rg, const Timer& timer, size_t size,
-                int count = 5)
-        : timer(timer) {}
+    TimedBuffer(ResourceGroup* rg, const Timer& timer, size_t size, int count = 5)
+        : m_timer(timer) {
+        buffer = rg->allocateBuffer(size * count);
+        pageSize = size;
+        for (int i = 0; i < count; ++ i) {
+            unused.push_back(Region {
+                .owner = this,
+                .timestamp = 0,
+                .offset = i*size,
+                .semaphore = rg->createSemaphore(),
+                .value = 0,
+            });
+        }
+    }
+
+    const Timer& timer() const {
+        return m_timer;
+    }
+
+    const tick_t now() const {
+        return m_timer();
+    }
+
+    inline Buffer* storage() { return buffer; }
+
+    /**
+     * Acquire a buffer region for reading, closest to `desiredTime`. Any frames
+     * as old or older than `earliestTime` will be ignored. Any frames in the
+     * buffer that are older than the closest match to `desiredTime` will be
+     * discarded and recycled.
+     *
+     * This function will block the CPU until a region of the buffer is available
+     * for reading. However, "available for reading" does not necessarily mean that
+     * writing to the buffer is complete. The reader MUST wait on the semaphore
+     * associated with the region before actually reading bits. Generally this wait
+     * happens asynchronously on the GPU.
+     *
+     * Once the reader has finished with the frame, it MUST signal the semaphore to
+     * `Region::value` + 1, increment the value, and then return the region to the
+     * buffer with `TimedBuffer::endRead`. Idiomatically:
+     *
+     * \code
+     * auto region = buffer.beginRead(buffer.now());
+     * drawContext->wait(region.semaphore, region.value);
+     * descriptorSet->setOffset(dynamic_buffer_object, region.offset);
+     * drawContext->signal(region.semaphore, ++region.value);
+     * buffer.endRead(region);
+     * \endcode
+     *
+     * The rendering pipeline will wait (on the GPU) until the semaphore signals that
+     * the region has been completely written before using it. Once the pipeline has
+     * finished rendering its queue, the region will be released back into the pool
+     * for writing.
+     *
+     * Note that synchronous reading is also possible, in which case the caller
+     * should still wait on the semaphore, but need not signal it or update its value.
+     * In either case, `TimedBuffer::endRead` should still be called to return
+     * the region to the pool.
+     */
+    Region beginRead(tick_t desiredTime, tick_t earliestTime = 0) {
+        std::unique_lock takeLock(stateLock);
+        while (true) {
+            while (ready.size() > 0) {
+                Region region = ready.top();
+                ready.pop();
+                auto delta = absdelta(region.timestamp, desiredTime);
+                if (region.timestamp <= earliestTime ||
+                    ready.size() > 0 &&
+                        absdelta(ready.top().timestamp, desiredTime) < delta) {
+                    unused.push_back(region);
+                    continue;
+                }
+                else {
+                    return region;
+                }
+            }
+            readBufsAvailable.wait(takeLock);
+        }
+    }
+
+    /**
+     * Indicates that the region has been used for reading, with all semaphore
+     * waits and signals properly submitted, and `Region::value` reflects the
+     * correct value to wait on for reading to be considered complete.
+     *
+     * See `TimedBuffer::beginRead` for an example of how to use this function.
+     */
+    void endRead(Region region) {
+        {
+            std::lock_guard lock(stateLock);
+            reading.push_back(region);
+        }
+        writeBufsAvailable.notify_one();
+    }
+
+    /**
+     * Acquires a region suitable for writing a new frame. Note that the acquired
+     * region may still be being read by another thread; therefore the caller
+     * MUST wait on the associated semaphore before any actual writes to the
+     * region occur. If writing is asynchronous, the semaphore MUST be signalled
+     * at the next value when writing is complete, and `Region::value` must be set
+     * to the value to be signalled before it is returned to the buffer. In all
+     * cases the region MUST be returned using `TimedBuffer::endWrite` once all
+     * all waits, signals, and writes are queued or complete. Idiomatically:
+     *
+     * \code
+     * // asynchronous, worker is on the GPU or on another thread
+     * auto region = buffer.beginWrite();
+     * worker->queueWait(region.semaphore, region.value);
+     * worker->queueWork(buffer.storage(), region.offset);
+     * worker->queueSignal(region.semaphore, ++region.value);
+     * buffer.endWrite(region);
+     * \endcode
+     *
+     * \code
+     * // synchronous
+     * auto region = buffer.beginWrite();
+     * region.semaphore->wait(region.value);
+     * doWork(buffer.storage(), region.offset);
+     * buffer.endWrite(region);
+     * \endcode
+     */
+    Region beginWrite() {
+        std::unique_lock takeLock(stateLock);
+        while (true) {
+            // Take unused regions in preference to ones that
+            // might still be being read.
+            if (unused.size() > 0) {
+                Region region = unused.front();
+                unused.pop_front();
+                return region;
+            }
+            if (reading.size() > 0) {
+                Region region = reading.front();
+                reading.pop_front();
+                return region;
+            }
+            // No buffers available, wait until one is returned.
+            writeBufsAvailable.wait(takeLock);
+        }
+    }
+
+    /**
+     * Indicates that the region has been used for writing, with all semaphore
+     * waits and signals properly queued, and `Region::value` reflects the
+     * correct value to wait on for writing to be considered complete.
+     *
+     * See `TimedBuffer::beginWrite` for an example of how to use this function.
+     */
+
+    void endWrite(Region written) {
+        {
+            std::lock_guard lock(stateLock);
+            ready.push(written);
+        }
+        readBufsAvailable.notify_one();
+    }
 
    private:
-    Timer timer;
+    Timer m_timer;
+    Buffer* buffer;
+    size_t pageSize;
+    std::mutex stateLock;
+    std::condition_variable readBufsAvailable;
+    std::condition_variable writeBufsAvailable;
+    std::priority_queue<Region> ready;
+    std::deque<Region> reading;
+    std::deque<Region> unused;
 };
 
 } // namespace hotfish
