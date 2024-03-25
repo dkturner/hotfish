@@ -613,7 +613,7 @@ class Window : public ResourceGroup {
     virtual Size2D windowSize() = 0;
     virtual CudaDevice* cudaDevice() = 0;
     virtual bool rawMouseMotion(bool on = true) = 0;
-    virtual bool cursorMode(CursorMode mode) = 0;
+    virtual void cursorMode(CursorMode mode) = 0;
     virtual WindowCoordinate mousePosition() = 0;
     virtual MouseButtonState mouseButtons() = 0;
 

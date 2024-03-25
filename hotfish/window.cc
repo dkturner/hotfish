@@ -147,7 +147,7 @@ public:
         return true;
     }
 
-    bool cursorMode(hotfish::CursorMode mode) override {
+    void cursorMode(hotfish::CursorMode mode) override {
         glfwSetInputMode(window, GLFW_CURSOR, mode);
     }
 
