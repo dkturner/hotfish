@@ -24,13 +24,15 @@ layout(binding = 0) uniform UniformBufferObject {
 
 void main() {
     gl_Position = ubo.proj * ubo.view * ubo.model * vec4(inPosition.xyz, 1);
-    gl_PointSize = 14.0 * inPosition.w;
-    float k = (inPosition.z + 15) / 30;
-    float d = length(inPosition.xyz) / 30;
-    if (d > 1)
+    gl_PointSize = 10.0 * abs(inPosition.w);
+    float d = (inPosition.y + 20) / 60;
+    float r = length(inPosition.xyz) / 30;
+    if (r > 1)
         fragColor = vec3(1, 1, 1);
+    else if (inPosition.w > 0)
+        fragColor = vec3(1, d / 2, d / 2) * sqrt(1 - d);
     else
-        fragColor = vec3(1 - d, 0, d);
+        fragColor = vec3(d / 2, d / 2, 1) * sqrt(1 - d);
 }
 )SHADER";
 
@@ -65,7 +67,7 @@ void printFramecount() {
     }
 }
 
-constexpr int numberOfParticles = 10;
+constexpr int numberOfParticles = 100; //5000;
 constexpr int rkSteps = 7;
 const float dormandPrince[rkSteps][rkSteps] = {
     {     1/5.0f    ,     1/5.0f   ,       0        ,      0       ,       0         ,      0        ,   0      },
@@ -85,7 +87,7 @@ struct Vertex {
 struct ParticleState {
     float x, y, z;
     float px, py, pz;
-    float mass, _pad;
+    float mass, charge;
 };
 
 struct SharedState {
@@ -110,11 +112,28 @@ cudaStream_t cudaStream;
 cudaGraph_t updateStateGraph;
 cudaGraphExec_t updateStateInstance;
 
+__device__ float regularizedInvsq(float x) {
+    // Taylor series of 1/x^2 fitted at a=1, rebased to a=0 by applying zeta regularization to
+    // the resulting (divergent series) coefficients.
+    const float coefficients[] {
+        1.0f/100000000, -5.0f/85022341, 92.0f/57986809, 1178.0f/32626301, 1128.0f/11232131, 
+        -616107.0f/90065135, -166879.0f/1510684, 3755626.0f/78236915, -1688987.0f/34629245, 
+        3680725.0f/74212616, -3843837.0f/76144819, 5062319.0f/98427528, -2272089.0f/43310680, 
+        4583790.0f/85555831, -2717116.0f/49587495, 1507645.0f/26859888, -3108689.0f/53966898, 
+        4671.0f/78848, -3250433.0f/53222400, 8183.0f/129600, -33953.0f/518400, 275.0f/4032, 
+        -863.0f/12096, 3.0f/40, -19.0f/240, 1.0f/12, -1.0f/12 + 7943728.0f/7004819
+    };
+    const int taylorTerms = 28;
+    float sum = 0;
+    for (int i = 0; i < taylorTerms; ++ i)
+        sum = sum * x + coefficients[i];
+    return sum;
+}
+
 __global__ void computeDerivative(SystemState* state, SharedState* shared, int rkIndex) {
-    // Our Hamiltonian is H = M + P + B
+    // Our Hamiltonian is H = M + P
     // where M = sum(p^2/2m) is the kinetic energy term
     //       P = sum_ij(a / d_ij - k exp{-(d_ij - r)^2/s^2}) is the inter-particle potential
-    //       B = sum_i(exp{4(|x|^2 - R^2)}) is the boundary potential
     //    d_ij = sqrt(|x_i - x_j|^2)
     // The particles repel each other with an inverse square law, but have a little well
     // of low energy at distance r from each other, allowing them to bind together.
@@ -127,6 +146,7 @@ __global__ void computeDerivative(SystemState* state, SharedState* shared, int r
     const float R = 30.00f;
     const float Rsq = R*R;
     const size_t stride = gridDim.x * blockDim.x;
+    const float invsq_thresh = 1.0;
 
     float t0 = shared->time;
     float dt = shared->dt;
@@ -140,11 +160,12 @@ __global__ void computeDerivative(SystemState* state, SharedState* shared, int r
         dxdt[i].x = x[i].px / x[i].mass;
         dxdt[i].y = x[i].py / x[i].mass;
         dxdt[i].z = x[i].pz / x[i].mass;
-        float dsq = (x[i].x*x[i].x + x[i].y*x[i].y + x[i].z*x[i].z - Rsq);
-        float B = dsq < -10 ? 0 : (dsq > 4 ? expf(40) : expf(10*dsq));
-        float dpx = B * 20 * x[i].x;
-        float dpy = B * 20 * x[i].y;
-        float dpz = B * 20 * x[i].z;
+        float dsq = x[i].x*x[i].x + x[i].y*x[i].y + x[i].z*x[i].z - Rsq;
+        //float B = dsq < -10 ? 0 : (dsq > 4 ? expf(40) : expf(10*dsq));
+        //float B = dsq < 0 ? 0 : 2 * dsq;
+        float dpx = 0;//B * 20 * x[i].x;
+        float dpy = 0;//B * 20 * x[i].y;
+        float dpz = 0;//B * 20 * x[i].z;
 
         for (int j = 0; j < numberOfParticles; ++ j) {
             if (j == i)
@@ -152,9 +173,12 @@ __global__ void computeDerivative(SystemState* state, SharedState* shared, int r
             u[0] = x[i].x - x[j].x;
             u[1] = x[i].y - x[j].y;
             u[2] = x[i].z - x[j].z;
-            float d = normf(3, u);
-            float F = (k*exp(-((d-r)*(d-r)/(s*s))) * (2*(d-r)/s) - 2*a/(d*d*d)) / d;
-            if (!isnan(F)) {
+            // work in distance units 1/1000th of the display units so that
+            // the regularization cutoff occurs at a (visual) distance of 0.001
+            float d = normf(3, u) / 1000;
+            float invsq = d < 1 ? regularizedInvsq(d) : 1/(d*d);
+            float F = 100 * x[i].charge * x[j].charge * invsq;
+            if (!isnan(F) && abs(F) < 1e10) {
                 dpx += F * u[0];
                 dpy += F * u[1];
                 dpz += F * u[2];
@@ -168,13 +192,15 @@ __global__ void computeDerivative(SystemState* state, SharedState* shared, int r
             dpy /= (dp/maxdp);
             dpz /= (dp/maxdp);
         }
-        dxdt[i].px = -dpx;
-        dxdt[i].py = -dpy;
-        dxdt[i].pz = -dpz;
+        dxdt[i].px = dpx;
+        dxdt[i].py = dpy;
+        dxdt[i].pz = dpz;
     }
 }
 
 __global__ void rkSum(SystemState* state, SharedState* shared, int rkIndex) {
+    const float R = 30.00f;
+    const float Rsq = R*R;
     const size_t stride = gridDim.x * blockDim.x;
     float dt = shared->dt;
     for (size_t i = blockIdx.x * blockDim.x + threadIdx.x; i < numberOfParticles; i += stride) {
@@ -190,6 +216,60 @@ __global__ void rkSum(SystemState* state, SharedState* shared, int rkIndex) {
         }
         state->psiNext[i] = y_i;
     }
+}
+
+__global__ void reflectOffBarriers(SystemState* state) {
+    const float R = 30.00f;
+    const float Rsq = R*R;
+    const size_t stride = gridDim.x * blockDim.x;
+    for (size_t i = blockIdx.x * blockDim.x + threadIdx.x; i < numberOfParticles; i += stride) {
+        ParticleState y_i = state->psi[i];
+        float dsq = y_i.x*y_i.x + y_i.y*y_i.y + y_i.z*y_i.z;
+        if (dsq > Rsq) {
+            float a = y_i.px*y_i.px + y_i.py*y_i.py + y_i.pz*y_i.pz;
+            float b = -2*(y_i.x*y_i.px + y_i.y*y_i.py + y_i.z*y_i.pz);
+            float c = dsq - Rsq;
+            float d = sqrt(b*b - 4*a*c);
+            float s = (b < 0) ? (-b - d)/(2*a) : (-b + d)/(2*a);
+            float x = (y_i.x - s*y_i.px)/R;
+            float y = (y_i.y - s*y_i.py)/R;
+            float z = (y_i.z - s*y_i.pz)/R;
+            float dot2 = 2 * (x*y_i.px + y*y_i.py + z*y_i.pz);
+            y_i.px = y_i.px - dot2 * x;
+            y_i.py = y_i.py - dot2 * y;
+            y_i.pz = y_i.pz - dot2 * z;
+            y_i.x = R*x + s*y_i.px;
+            y_i.y = R*y + s*y_i.py;
+            y_i.z = R*z + s*y_i.pz;
+            state->psi[i] = y_i;
+        }
+    }
+}
+
+void testy() {
+        const float R = 30.00f;
+    const float Rsq = R*R;
+    ParticleState y_i {
+        .x=30.2,.y=0, .z=0,
+        .px=5,.py=-1, .pz=1
+    };
+        float dsq = y_i.x*y_i.x + y_i.y*y_i.y + y_i.z*y_i.z;
+
+    float a = y_i.px*y_i.px + y_i.py*y_i.py + y_i.pz*y_i.pz;
+    float b = -2*(y_i.x*y_i.px + y_i.y*y_i.py + y_i.z*y_i.pz);
+    float c = dsq - Rsq;
+    float d = sqrt(b*b - 4*a*c);
+    float s = (b < 0) ? (-b - d)/(2*a) : (-b + d)/(2*a);
+    float x = (y_i.x - s*y_i.px)/R;
+    float y = (y_i.y - s*y_i.py)/R;
+    float z = (y_i.z - s*y_i.pz)/R;
+    float dot2 = 2 * (x*y_i.px + y*y_i.py + z*y_i.pz);
+    y_i.px = y_i.px - dot2 * x;
+    y_i.py = y_i.py - dot2 * y;
+    y_i.pz = y_i.pz - dot2 * z;
+    y_i.x = R*x + s*y_i.px;
+    y_i.y = R*y + s*y_i.py;
+    y_i.z = R*z + s*y_i.pz;
 }
 
 __global__ void rkComputeError(SystemState* state, SharedState* shared, int rkSize) {
@@ -245,7 +325,7 @@ __global__ void copyVertices(Vertex* dst, SystemState* state) {
             .x = state->psi[i].x,
             .y = state->psi[i].y,
             .z = state->psi[i].z,
-            .w = state->psi[i].mass,
+            .w = state->psi[i].mass * state->psi[i].charge,
         };
     }
 }
@@ -319,17 +399,18 @@ void initParticles() {
     std::array<ParticleState, numberOfParticles> x;
     std::mt19937 g;
     std::normal_distribution N(0.0f, 1.0f);
-    std::uniform_real_distribution U(-4.0f, 4.0f);
+    std::uniform_real_distribution U(-1.0f, 1.0f);
     for (int i = 0; i < numberOfParticles; ++ i) {
         do {
-            x[i].x = U(g); 
-            x[i].y = U(g);
-            x[i].z = U(g);
-        } while (x[i].x*x[i].x + x[i].y*x[i].y + x[i].z*x[i].z >= 16);
+            x[i].x = 30*U(g); 
+            x[i].y = 30*U(g);
+            x[i].z = 30*U(g);
+        } while (x[i].x*x[i].x + x[i].y*x[i].y + x[i].z*x[i].z >= 400);
         x[i].px = 8 * N(g);
         x[i].py = 8 * N(g);
         x[i].pz = 8 * N(g);
         do { x[i].mass = exp(N(g)/5); } while (x[i].mass < 0.3f);
+        x[i].charge = (U(g) < 0) ? -1 : 1;
     }
     cudaMalloc(&cudaState, sizeof(SystemState));
     cudaMemcpy(&cudaState->psi, x.data(), numberOfParticles*sizeof(ParticleState), cudaMemcpyHostToDevice);
@@ -365,6 +446,7 @@ void updateState(hotfish::CudaDevice* cuda, hotfish::TimedBuffer<>& vertexBuf) {
     const float defaultStep = 1.0f / 60;
     const float maxAhead = 3*defaultStep;
     const float subdivideThreshold = 0.00001;
+    float dt = defaultStep;
     float lastFrameTime = 0;
     char* mappedVertexBuf = (char*)cuda->mapBuffer(vertexBuf);
     int numBlocks = calcNumBlocks(copyVertices, 128);
@@ -378,10 +460,9 @@ void updateState(hotfish::CudaDevice* cuda, hotfish::TimedBuffer<>& vertexBuf) {
             );
             now = vertexBuf.timer().toSeconds();
         }
-        float frameTime = lastFrameTime + defaultStep;
-        float dt = frameTime - hostShared->time;
-        if (dt > 1)
-            dt = 1;
+        if (2*dt <= defaultStep)
+            dt = 2*dt;
+        float frameTime = lastFrameTime + dt;
         hostShared->dt = dt;
         cuda->queueWait(region.semaphore, region.value);
         for (int subdiv = 0; subdiv < 10; ++ subdiv) {
@@ -397,6 +478,7 @@ void updateState(hotfish::CudaDevice* cuda, hotfish::TimedBuffer<>& vertexBuf) {
         lastFrameTime = hostShared->time + dt;
         region.timestamp = vertexBuf.timer().fromSeconds(lastFrameTime);
         hostShared->time = lastFrameTime;
+        reflectOffBarriers<<<numBlocks, 128, 0, cudaStream>>>(cudaState);
         copyVertices<<<numBlocks, 128, 0, cudaStream>>>((Vertex*)(mappedVertexBuf + region.offset), cudaState);
         cuda->queueSignal(region.semaphore, ++region.value);
         vertexBuf.endWrite(region);
@@ -433,7 +515,6 @@ int main() {
     auto ds = db->create();
     auto pb = app->addPipeline();
     pb->addDescriptorSet(ds);
-    pb->depthTest(false);
     pb->vertexShader(vertexShader);
     pb->fragmentShader(fragmentShader);
     pb->addVertexBinding(hotfish::DType::float32, {4});
