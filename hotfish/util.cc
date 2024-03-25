@@ -139,16 +139,16 @@ HOTFISH_PUBLIC Shader Shader::compile(std::string_view source, ShaderType type) 
     auto options = shaderc::CompileOptions();
     auto kind = shaderc_shader_kind::shaderc_glsl_infer_from_source;
     switch (type) {
-        case ShaderType::vertex:
+        case vertexShader:
             kind = shaderc_shader_kind::shaderc_vertex_shader;
             break;
-        case ShaderType::fragment:
+        case fragmentShader:
             kind = shaderc_shader_kind::shaderc_fragment_shader;
             break;
-        case ShaderType::geometry:
+        case geometryShader:
             kind = shaderc_shader_kind::shaderc_geometry_shader;
             break;
-        case ShaderType::compute:
+        case computeShader:
             kind = shaderc_shader_kind::shaderc_compute_shader;
             break;
         default:

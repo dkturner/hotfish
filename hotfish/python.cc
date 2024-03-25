@@ -54,10 +54,10 @@ PYBIND11_MODULE(hotfish, hf) {
 
     py::enum_<WindowCreateFlags>(md, "WindowCreateFlags",
                                  "Flags for hints to use when creating the window")
-        .value("DEFAULT", HOTFISH_WINDOW_DEFAULT)
-        .value("FULLSCREEN", HOTFISH_WINDOW_DEFAULT)
-        .value("SIZE_UNSCALED_DPI", HOTFISH_WINDOW_DEFAULT)
-        .value("ENABLE_VALIDATION", HOTFISH_WINDOW_DEFAULT)
+        .value("DEFAULT", defaultWindowStyle)
+        .value("FULLSCREEN", fullscreenWindow)
+        .value("SIZE_UNSCALED_DPI", unscaledDPI)
+        .value("ENABLE_VALIDATION", validationEnabled)
     ;
 
     py::class_<ResourceGroup> resourceGroup(md, "ResourceGroup",
@@ -99,7 +99,7 @@ PYBIND11_MODULE(hotfish, hf) {
 
     window
         .def(py::init(&Window::create),
-             py::arg("flags") = HOTFISH_WINDOW_DEFAULT,
+             py::arg("flags") = defaultWindowStyle,
              py::arg("title") = "hotfish python demo",
              py::arg("width") = 800, py::arg("height") = 600)
         .def("close", &Window::close)

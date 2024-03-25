@@ -11,7 +11,7 @@
 
 using namespace hotfish;
 
-const char* vertexShader = R"SHADER(
+const char* vertexShaderCode = R"SHADER(
 #version 450
 
 layout(location = 0) in vec3 position;
@@ -40,7 +40,7 @@ void main() {
 }
 )SHADER";
 
-const char* fragmentShader = R"SHADER(
+const char* fragmentShaderCode = R"SHADER(
 #version 450
 
 layout(location = 0) in vec3 fragNormal;
@@ -204,7 +204,7 @@ int main() {
     auto scene = std::make_unique<Scene>();
     auto model = scene->loadWavefrontObj("teapot.obj");
 
-    auto app = Window::create(HOTFISH_WINDOW_ENABLE_VALIDATION);
+    auto app = Window::create(validationEnabled);
     // The preferred approach is to create a SceneRenderer, but
     // here we show the underlying steps the SceneRenderer would
     // perform using the imperative API.
@@ -217,8 +217,8 @@ int main() {
     auto renderPass = app->addRenderPass(hotfish::MSAA_8X);
     auto pb = app->addPipeline();
     try {
-        pb->vertexShader(vertexShader);
-        pb->fragmentShader(fragmentShader);
+        pb->vertexShader(vertexShaderCode);
+        pb->fragmentShader(fragmentShaderCode);
     } catch (hotfish::ShaderCompileError error) {
         std::cerr << error << std::endl;
         return EXIT_FAILURE;

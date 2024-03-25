@@ -140,6 +140,30 @@ public:
         static_cast<IResourceOwner*>(this)->dispose();
     }
 
+    bool rawMouseMotion(bool on = true) override {
+        if (!glfwRawMouseMotionSupported())
+            return false;
+        glfwSetInputMode(window, GLFW_RAW_MOUSE_MOTION, on ? GLFW_TRUE : GLFW_FALSE);
+        return true;
+    }
+
+    bool cursorMode(hotfish::CursorMode mode) override {
+        glfwSetInputMode(window, GLFW_CURSOR, mode);
+    }
+
+    hotfish::WindowCoordinate mousePosition() override {
+        hotfish::WindowCoordinate result {};
+        glfwGetCursorPos(window, &result.x, &result.y);
+        return result;
+    }
+    
+    hotfish::MouseButtonState mouseButtons() override {
+        hotfish::MouseButtonState state {};
+        if (glfwGetMouseButton(window, GLFW_MOUSE_BUTTON_LEFT) == GLFW_PRESS)   
+            state |= hotfish::MouseButtonState::LEFT_PRESSED;
+        return state;
+    }
+
     int maxMultisampleLevel() override {
         VkSampleCountFlags counts =
             deviceProperties.limits.framebufferColorSampleCounts &
@@ -296,7 +320,7 @@ private:
         glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
         int width = desiredWidth;
         int height = desiredHeight;
-        if ((flags & hotfish::WindowCreateFlags::HOTFISH_WINDOW_SIZE_UNSCALED_DPI) == 0) {
+        if ((flags & hotfish::unscaledDPI) == 0) {
             auto monitor = glfwGetPrimaryMonitor();
             float xscale, yscale;
             glfwGetMonitorContentScale(monitor, &xscale, &yscale);
@@ -327,7 +351,7 @@ private:
         createInfo.ppEnabledExtensionNames = glfwExtensions;
 
         createInfo.enabledLayerCount = 0;
-        if ((flags & hotfish::WindowCreateFlags::HOTFISH_WINDOW_ENABLE_VALIDATION) != 0) {
+        if ((flags & hotfish::validationEnabled) != 0) {
             uint32_t layerCount;
             const char* validationLayer = "VK_LAYER_KHRONOS_validation";
             vkEnumerateInstanceLayerProperties(&layerCount, nullptr);

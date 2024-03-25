@@ -127,12 +127,12 @@ class VulkanPipelineBuilder : public IVulkanPipelineBuilder {
         hotfish::BlendOp alphaOp, hotfish::BlendFactor alphaSrcFactor, hotfish::BlendFactor alphaDstFactor) override {
         colorBlendAttachment.blendEnable = VK_TRUE;
         // note relying on our enumerations using Vulkan constants
-        colorBlendAttachment.colorBlendOp = (VkBlendOp)colorOp;
-        colorBlendAttachment.srcColorBlendFactor = (VkBlendFactor)colorSrcFactor;
-        colorBlendAttachment.dstColorBlendFactor = (VkBlendFactor)colorDstFactor;
-        colorBlendAttachment.alphaBlendOp = (VkBlendOp)alphaOp;
-        colorBlendAttachment.srcAlphaBlendFactor = (VkBlendFactor)alphaSrcFactor;
-        colorBlendAttachment.dstAlphaBlendFactor = (VkBlendFactor)alphaDstFactor;
+        colorBlendAttachment.colorBlendOp = colorOp.as<VkBlendOp>();
+        colorBlendAttachment.srcColorBlendFactor = colorSrcFactor.as<VkBlendFactor>();
+        colorBlendAttachment.dstColorBlendFactor = colorDstFactor.as<VkBlendFactor>();
+        colorBlendAttachment.alphaBlendOp = alphaOp.as<VkBlendOp>();
+        colorBlendAttachment.srcAlphaBlendFactor = alphaSrcFactor.as<VkBlendFactor>();
+        colorBlendAttachment.dstAlphaBlendFactor = alphaDstFactor.as<VkBlendFactor>();
     }
 
     hotfish::Pipeline* attach(hotfish::Subpass* subpass) override {
