@@ -199,8 +199,14 @@ class BlendFactor {
 enum DType {
     float32 = 0x02,
     float64 = 0x03,
-    int32 = 0x12,
-    int64 = 0x13,
+    int8    = 0x10,
+    int16   = 0x11,
+    int32   = 0x12,
+    int64   = 0x13,
+    uint8   = 0x20,
+    uint16  = 0x21,
+    uint32  = 0x22,
+    uint64  = 0x23
 };
 
 inline size_t dtype_size(DType dtype) { return 1 << (dtype & 3); }

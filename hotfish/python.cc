@@ -373,9 +373,7 @@ PYBIND11_MODULE(hotfish, hf) {
         ordering on the front face.
         )DOC");
     mesh
-        .def("getVertexResource", &Mesh::getVertexResource)
         .def("getIndexResource", &Mesh::getIndexResource)
-        .def_property_readonly("vertexCount", &Mesh::vertexCount)
         .def_property_readonly("indexCount", &Mesh::indexCount)
     ;
 }

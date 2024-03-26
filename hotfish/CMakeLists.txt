@@ -1,5 +1,6 @@
 set(hotfish_SOURCES
     util.cc 
+    base64.cc
     window.cc
     cuda.cc 
     pipeline.cc 
@@ -11,6 +12,7 @@ set(hotfish_SOURCES
     image.cc
     semaphore.cc
     parse_obj.cc 
+    parse_gltf.cc
     blender.cc
 )
 
@@ -28,7 +30,13 @@ if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
     target_compile_options(hotfish PUBLIC -Wno-attributes)
 endif()
 # target_compile_definitions(hotfish PRIVATE HOTFISH_TRACE)
-target_include_directories(hotfish PUBLIC ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/extern/stb shaderc)
+target_include_directories(hotfish 
+    PUBLIC 
+        ${PROJECT_SOURCE_DIR}/include 
+        ${PROJECT_SOURCE_DIR}/extern/stb 
+        shaderc
+        ${json_SOURCE_DIR}/include
+)
 target_link_libraries(hotfish 
     PUBLIC ${Vulkan_LIBRARIES}
     PRIVATE 

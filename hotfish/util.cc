@@ -1,14 +1,18 @@
-#include <list>
-#include <fstream>
-#include <sstream>
 #include <cassert>
+#include <fstream>
+#include <filesystem>
+#include <functional>
+#include <iomanip>
+#include <list>
+#include <sstream>
+
 #define HOTFISH_SAUCE
 #define VMA_IMPLEMENTATION
 #include "common.hpp"
+#include <hotfish/scenegraph.hpp>
 #include <shaderc/shaderc.hpp>
 #define STB_IMAGE_IMPLEMENTATION
 #include <stb_image.h>
-#include <iomanip>
 
 #if !defined(NDEBUG) && defined(HOTFISH_TRACE)
 static int hf__trace_indent = 0;
@@ -175,4 +179,16 @@ HOTFISH_PUBLIC Image* ResourceGroup::loadImage(std::string_view filename) {
     std::ifstream stream(filename.data(), std::ios::in | std::ios::binary);
     return loadImage(stream);
 }
+
+std::unique_ptr<std::istream> openFile(std::string_view path, std::string_view filename) {
+    std::filesystem::path dir(path);
+    std::filesystem::path file(filename);
+    auto fullpath = dir / file;
+    return std::make_unique<std::ifstream>(fullpath);
+}
+
+HOTFISH_PUBLIC resource_resolver_t Scene::fileResolver(std::string_view path) {
+    return std::bind(openFile, path, std::placeholders::_1);
+}
+
 } // namespace hotfish

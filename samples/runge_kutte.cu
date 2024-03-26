@@ -1,6 +1,7 @@
 #include <ctime>
 #include <hotfish/hotfish.hpp>
 #include <hotfish/buffers.hpp>
+#include <hotfish/scenegraph.hpp>
 #include <iostream>
 #include <random>
 #include <chrono>
@@ -67,7 +68,7 @@ void printFramecount() {
     }
 }
 
-constexpr int numberOfParticles = 100; //5000;
+constexpr int numberOfParticles = 1000; //5000;
 constexpr int rkSteps = 7;
 const float dormandPrince[rkSteps][rkSteps] = {
     {     1/5.0f    ,     1/5.0f   ,       0        ,      0       ,       0         ,      0        ,   0      },
@@ -112,9 +113,11 @@ cudaStream_t cudaStream;
 cudaGraph_t updateStateGraph;
 cudaGraphExec_t updateStateInstance;
 
-__device__ float regularizedInvsq(float x) {
-    // Taylor series of 1/x^2 fitted at a=1, rebased to a=0 by applying zeta regularization to
-    // the resulting (divergent series) coefficients.
+// Taylor series of 1/x^2 fitted at a=1, rebased to a=0 by applying zeta regularization to
+// the resulting (divergent series) coefficients. This behaves a lot better than the
+// `smoothInvsq` k-continuous polynomial version and is first-order smooth except at the
+// origin.
+__device__ float zetaregInvsq(float x) {
     const float coefficients[] {
         1.0f/100000000, -5.0f/85022341, 92.0f/57986809, 1178.0f/32626301, 1128.0f/11232131, 
         -616107.0f/90065135, -166879.0f/1510684, 3755626.0f/78236915, -1688987.0f/34629245, 
@@ -124,8 +127,28 @@ __device__ float regularizedInvsq(float x) {
         -863.0f/12096, 3.0f/40, -19.0f/240, 1.0f/12, -1.0f/12 + 7943728.0f/7004819
     };
     const int taylorTerms = 28;
+
+    if (abs(x) >= 1)
+        return 1/(x*x);
+
     float sum = 0;
     for (int i = 0; i < taylorTerms; ++ i)
+        sum = sum * x + coefficients[i];
+    return sum;
+}
+
+// Fitted polynomial that matches 1/x^2 and its derivatives to 3rd order at x=1,
+// and meets the origin at f(x) = 1/2 with vanishing gradient.
+__device__ float smoothInvsq(float x) {
+    const float coefficients[] { -18, 125.0f/2, -74, 30, 0, 1.0f/2 };
+    const int terms = 6;
+
+    x = abs(x);
+    if (x >= 1)
+        return 1/(x*x);
+
+    float sum = 0;
+    for (int i = 0; i < terms; ++ i)
         sum = sum * x + coefficients[i];
     return sum;
 }
@@ -175,9 +198,9 @@ __global__ void computeDerivative(SystemState* state, SharedState* shared, int r
             u[2] = x[i].z - x[j].z;
             // work in distance units 1/1000th of the display units so that
             // the regularization cutoff occurs at a (visual) distance of 0.001
-            float d = normf(3, u) / 1000;
-            float invsq = d < 1 ? regularizedInvsq(d) : 1/(d*d);
-            float F = 100 * x[i].charge * x[j].charge * invsq;
+            float d = normf(3, u) * 1;
+            float invsq = smoothInvsq(d);
+            float F = x[i].charge * x[j].charge * invsq;
             if (!isnan(F) && abs(F) < 1e10) {
                 dpx += F * u[0];
                 dpy += F * u[1];
@@ -499,6 +522,8 @@ static const glm::mat4 OpenGLToVulkan(
 );
 
 int main() {
+    auto scene = std::make_unique<hotfish::Scene>();
+    auto hand = scene->loadglTF("hand.gltf");
     auto app = hotfish::Window::create();
     auto cuda = app->cudaDevice();
     if (!cuda->valid()) {

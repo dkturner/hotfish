@@ -280,4 +280,8 @@ HOTFISH_LOCAL ISemaphore* _newSemaphore(IVulkanWindow* window,
                                         IResourceGroup* resourceGroup,
                                         uint64_t initialValue);
 
+HOTFISH_LOCAL std::string base64_encode(const unsigned char* src, size_t len);
+HOTFISH_LOCAL std::string base64_decode(std::string_view data, const size_t len);
+HOTFISH_LOCAL std::string decode_data_uri(std::string_view uri);
+
 #endif

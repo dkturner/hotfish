@@ -102,7 +102,9 @@
         "target": "cpp",
         "forward_list": "cpp",
         "__string": "cpp",
-        "format": "cpp"
+        "format": "cpp",
+        "charconv": "cpp",
+        "span": "cpp"
     },
     "[python]": {
         "editor.defaultFormatter": "ms-python.black-formatter"

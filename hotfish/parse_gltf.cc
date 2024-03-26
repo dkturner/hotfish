@@ -1,0 +1,230 @@
+#define HOTFISH_SAUCE
+#include "common.hpp"
+#include <hotfish/scenegraph.hpp>
+#include <nlohmann/json.hpp>
+
+using json = nlohmann::json;
+using namespace hotfish;
+
+class Reader {
+   public:
+    Reader(Scene* scene, json& document, resource_resolver_t resolver) :
+        scene(scene), document(document), resolver(resolver) {        
+    }
+
+    SceneNode* buildGraph() {
+        readBuffers();
+        readMeshes();
+        readNodes();
+        for (auto it : document["scenes"]) {
+            auto node = scene->add<Container>();
+            node->name = it["name"];
+            for (auto ci : it["nodes"]) {
+                node->add(nodes[ci]);
+            }
+            return node;
+        }
+        return nullptr;
+    }
+
+    void readBuffers() {
+        for (auto buf : document["buffers"]) {
+            std::string uri = buf["uri"];
+            if (uri.compare(0, 5, "data:") == 0) {
+                auto content = decode_data_uri(uri);
+                auto res = scene->addResource(content.begin(), content.end());
+                buffers.push_back(res);
+            } else {
+                auto file = resolver(uri, binary);
+                std::istreambuf_iterator<char> start{*file}, end;
+                auto res = scene->addResource(start, end);
+                buffers.push_back(res);
+            }
+        }
+    }
+
+    void readNodes() {
+        for (auto n : document["nodes"]) {
+            bool hasXform = n.contains("matrix") || n.contains("translation") 
+                         || n.contains("rotation") || n.contains("scale");
+            bool hasMesh = n.contains("mesh");
+            bool hasCamera = n.contains("camera");
+            bool hasSkin = n.contains("skin");
+            bool hasWeights = n.contains("weights");
+            if (hasSkin || hasWeights)
+                throw std::runtime_error("skins and weights not implemented");
+            auto content = scene->add<Container>();
+            nodes.push_back(content);
+            if (n.contains("name")) content->name = n["name"];
+            if (hasCamera)
+                throw std::runtime_error("camera not implemented");
+            if (hasXform) {
+                if (n.contains("matrix")) {
+                    auto m = n["matrix"];
+                    content->add(scene->add<Transform>(m));
+                } else {
+                    auto t = scene->add<Transform>();
+                    if (n.contains("scale"))
+                        t->scale(n["scale"][0], n["scale"][1], n["scale"][2]);
+                    if (n.contains("rotation"))
+                        t->rotate(n["rotation"][0], n["rotation"][1],
+                                  n["rotation"][2], n["rotation"][3]);
+                    if (n.contains("translation"))
+                        t->translate(n["translation"][0], n["translation"][1],
+                                     n["translation"][2]);
+                    content->add(t);
+                }
+            }
+            if (hasMesh) {
+                content->add(meshes[n["mesh"]]);
+            }
+        }
+        auto it = nodes.begin();
+        for (auto n : document["nodes"]) {
+            if (n.contains("children") && n["children"].size() > 0) {
+                auto children = scene->add<Container>();
+                children->name = "children";
+                (*it)->add(children);
+                for (auto idx : n["children"])
+                    children->add(nodes[idx]);
+            }
+            ++it;
+        }
+    }
+
+    void readMeshes() {
+        for (auto mesh : document["meshes"]) {
+            Container* container = nullptr;
+            if (mesh["primitives"].size() > 1) {
+                container = scene->add<Container>();
+                container->name = mesh["name"];
+                meshes.push_back(container);
+            }
+            for (auto prim : mesh["primitives"]) {
+                auto m = readPrimitive(prim);
+                if (container == nullptr) {
+                    m->name = mesh["name"];
+                    meshes.push_back(m);
+                } else {
+                    container->add(m);
+                }
+            }
+        }
+    }
+
+    Mesh* readPrimitive(json data) {
+        auto mesh = scene->add<Mesh>();
+        std::map<int, int> bindingIndices;
+        for (auto& a : data["attributes"].items()) {
+            int bufferView, count;
+            auto attr = readVertexAccessor(a.value(), bufferView, count);
+            auto it = bindingIndices.find(bufferView);
+            if (it == bindingIndices.end()) {
+                int index = mesh->vertexBindings.size();
+                bindingIndices[bufferView] = index;
+                mesh->vertexBindings.emplace_back(VertexBinding{});
+                VertexBinding& binding = mesh->vertexBindings[index];
+                auto bv = document["bufferViews"][bufferView];
+                binding.resource = buffers[bv["buffer"]];
+                binding.length = bv["byteLength"];
+                binding.offset = bv["byteOffset"];
+                binding.stride = bv.contains("byteStride") ? (int)bv["byteStride"] : 0;
+                binding.attributes.push_back(attr);
+                binding.attributeNames.push_back(a.key());
+            } else {
+                VertexBinding& binding = mesh->vertexBindings[it->second];
+                binding.attributes.push_back(attr);
+                binding.attributeNames.push_back(a.key());
+            }
+        }
+        if (data.contains("mode"))
+            mesh->topology = modeToTopology(data["mode"]);
+        // TODO: material
+        return mesh;
+    }
+
+    VertexAttribute readVertexAccessor(int idx, int& bufferView, int& count) {
+        auto acc = document["accessors"][idx];
+        VertexAttribute va {};
+        switch ((int)acc["componentType"]) {
+            case 5120: va.dtype = hotfish::int8; break;
+            case 5121: va.dtype = hotfish::uint8; break;
+            case 5122: va.dtype = hotfish::int16; break;
+            case 5123: va.dtype = hotfish::uint16; break;
+            case 5124: va.dtype = hotfish::int32; break;
+            case 5125: va.dtype = hotfish::uint32; break;
+            case 5126: va.dtype = hotfish::float32; break;
+            default: throw std::runtime_error("invalid componentType");
+        }
+        if (acc["type"] == "SCALAR")
+            va.size = 1;
+        else if (acc["type"] == "VEC2")
+            va.size = 2;
+        else if (acc["type"] == "VEC3")
+            va.size = 3;
+        else if (acc["type"] == "VEC4" || acc["type"] == "MAT2")
+            va.size = 4;
+        else if (acc["type"] == "MAT3")
+            va.size = 9;
+        else if (acc["type"] == "MAT4")
+            va.size = 16;
+        bufferView = acc["bufferView"];
+        count = acc["count"];
+        if (acc.contains("byteOffset"))
+            va.offset = acc["byteOffset"];
+        if (acc.contains("sparse"))
+            throw std::runtime_error("sparse not implemented");
+        // TODO: bbox?
+        return va;
+
+        /*
+    {
+      "bufferView": 1,
+      "componentType": 5126,
+      "count": 1572,
+      "max": [
+        -126.97132873535156,
+        -302.76168823242188,
+        30.550861358642578
+      ],
+      "min": [
+        -185.09550476074219,
+        -398.29177856445312,
+        -31.817121505737305
+      ],
+      "type": "VEC3"
+    },
+
+        */
+    }
+
+    static hotfish::PrimitiveTopology modeToTopology(int mode) {
+        switch (mode) {
+            case 0: return hotfish::POINT_LIST;
+            case 1: return hotfish::LINE_LIST;
+            case 2: throw std::runtime_error("line loops not supported");
+            case 3: return hotfish::LINE_STRIP;
+            case 4: return hotfish::TRIANGLE_LIST;
+            case 5: return hotfish::TRIANGLE_STRIP;
+            case 6: return hotfish::TRIANGLE_FAN;
+            default: throw std::runtime_error("unrecognized topology mode");
+        }
+    }
+
+    Scene* scene;
+    json& document;
+    resource_resolver_t resolver;
+    std::vector<resource_t> buffers;
+    std::vector<SceneNode*> meshes;
+    std::vector<Container*> nodes;
+};
+
+namespace hotfish {
+
+HOTFISH_PUBLIC SceneNode* Scene::loadglTF(std::istream& stream, resource_resolver_t resolver) {
+    json data = json::parse(stream);
+    Reader reader(this, data, resolver);
+    return reader.buildGraph();
+}
+
+} // namespace hotfish

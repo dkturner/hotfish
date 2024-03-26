@@ -167,7 +167,7 @@ struct SceneNodeDescriber {
 
     std::string visit(Mesh* mesh) {
         std::ostringstream ss;
-        ss << "A mesh with " << mesh->vertexCount() << " vertices";
+        ss << "A mesh with " << mesh->indexCount() << " indices";
         return ss.str();
     }
 };
@@ -238,7 +238,7 @@ int main() {
     auto floorPipeline = pb->attach(renderPass);
 
     auto mesh = model->find<Mesh>("Teapot01");
-    auto vertices = mesh->getVertexResource();
+    auto vertices = mesh->getVertexResource(0);
     auto indices = mesh->getIndexResource();
     int bufSize = vertices.size + indices.size;
     int indexDataOffset = vertices.size;

@@ -67,7 +67,7 @@ struct DrawListBuilder {
     }
 
     void visit(Mesh* mesh) {
-        auto vertices = mesh->getVertexResource();
+        auto vertices = mesh->getVertexResource(0);
         auto indices = mesh->getIndexResource();
         int bufSize = vertices.size + indices.size;
         int indexDataOffset = vertices.size;

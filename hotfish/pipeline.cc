@@ -41,12 +41,30 @@ static VkFormat float32Formats[] = {
 static VkFormat float64Formats[] = {
     VK_FORMAT_R64_SFLOAT, VK_FORMAT_R64G64_SFLOAT, VK_FORMAT_R64G64B64_SFLOAT,
     VK_FORMAT_R64G64B64A64_SFLOAT};
+static VkFormat int8Formats[] = {
+    VK_FORMAT_R8_SINT, VK_FORMAT_R8G8_SINT, VK_FORMAT_R8G8B8_SINT,
+    VK_FORMAT_R8G8B8A8_SINT};
+static VkFormat int16Formats[] = {
+    VK_FORMAT_R16_SINT, VK_FORMAT_R16G16_SINT, VK_FORMAT_R16G16B16_SINT,
+    VK_FORMAT_R16G16B16A16_SINT};
 static VkFormat int32Formats[] = {
     VK_FORMAT_R32_SINT, VK_FORMAT_R32G32_SINT, VK_FORMAT_R32G32B32_SINT,
     VK_FORMAT_R32G32B32A32_SINT};
 static VkFormat int64Formats[] = {
     VK_FORMAT_R64_SINT, VK_FORMAT_R64G64_SINT, VK_FORMAT_R64G64B64_SINT,
     VK_FORMAT_R64G64B64A64_SINT};
+static VkFormat uint8Formats[] = {
+    VK_FORMAT_R8_UINT, VK_FORMAT_R8G8_UINT, VK_FORMAT_R8G8B8_UINT,
+    VK_FORMAT_R8G8B8A8_UINT};
+static VkFormat uint16Formats[] = {
+    VK_FORMAT_R16_UINT, VK_FORMAT_R16G16_UINT, VK_FORMAT_R16G16B16_UINT,
+    VK_FORMAT_R16G16B16A16_UINT};
+static VkFormat uint32Formats[] = {
+    VK_FORMAT_R32_UINT, VK_FORMAT_R32G32_UINT, VK_FORMAT_R32G32B32_UINT,
+    VK_FORMAT_R32G32B32A32_UINT};
+static VkFormat uint64Formats[] = {
+    VK_FORMAT_R64_UINT, VK_FORMAT_R64G64_UINT, VK_FORMAT_R64G64B64_UINT,
+    VK_FORMAT_R64G64B64A64_UINT};
 
 class VulkanPipelineBuilder : public IVulkanPipelineBuilder {
    public:
@@ -271,10 +289,22 @@ class VulkanPipelineBuilder : public IVulkanPipelineBuilder {
                 return float32Formats[size - 1];
             case hotfish::DType::float64:
                 return float64Formats[size - 1];
+            case hotfish::DType::int8:
+                return int8Formats[size - 1];
+            case hotfish::DType::int16:
+                return int16Formats[size - 1];
             case hotfish::DType::int32:
                 return int32Formats[size - 1];
             case hotfish::DType::int64:
                 return int64Formats[size - 1];
+            case hotfish::DType::uint8:
+                return uint8Formats[size - 1];
+            case hotfish::DType::uint16:
+                return uint16Formats[size - 1];
+            case hotfish::DType::uint32:
+                return uint32Formats[size - 1];
+            case hotfish::DType::uint64:
+                return uint64Formats[size - 1];
         }
         throw std::runtime_error("unrecognized dtype in attribute format");
     }

@@ -1,6 +1,7 @@
 #ifndef INC_HOTFISH_SCENEGRAPH_HPP
 #define INC_HOTFISH_SCENEGRAPH_HPP
 
+#include <type_traits>
 #include <hotfish/hotfish.hpp>
 
 namespace hotfish {
@@ -99,6 +100,15 @@ class SceneNode {
     SceneNode(Scene* scene) : scene(scene) {}
     virtual void acceptImpl(helpers::SceneNodeVisitorBase& visitor) = 0;
 };
+
+enum ResourceResolveMode {
+    binary,
+    text
+};
+
+typedef std::function<
+    std::unique_ptr<std::istream> (std::string_view, ResourceResolveMode mode)
+> resource_resolver_t;
 
 class Scene {
    public:
@@ -205,8 +215,19 @@ class Scene {
         size_t byteCount =
             sizeof(typename std::iterator_traits<It>::value_type) * n;
         auto ptr = future::to_address(start);
+        auto ptrEnd = ptr + n;
         auto base = reinterpret_cast<const char*>(ptr);
+        auto charEnd = reinterpret_cast<const char*>(ptrEnd);
+        if (charEnd - base != byteCount)
+            throw std::invalid_argument("Iterator is not contiguous");
         m_resources.push_back(std::vector<char>(base, base + byteCount));
+        return resourceIdx;
+    }
+
+    template<typename T>
+    inline resource_t addResource(std::istreambuf_iterator<T> start, std::istreambuf_iterator<T> end) {
+        resource_t resourceIdx = std::size(m_resources);
+        m_resources.push_back(std::vector<char>(start, end));
         return resourceIdx;
     }
 
@@ -219,10 +240,18 @@ class Scene {
         return static_cast<Node*>(node);
     }
 
+    resource_resolver_t fileResolver(std::string_view path = "");
     SceneNode* HOTFISH_PUBLIC loadWavefrontObj(std::istream& stream);
     SceneNode* HOTFISH_PUBLIC loadWavefrontObj(std::string_view filename);
     SceneNode* HOTFISH_PUBLIC loadBlender(std::istream& stream);
     SceneNode* HOTFISH_PUBLIC loadBlender(std::string_view filename);
+    SceneNode* HOTFISH_PUBLIC loadglTF(std::istream& stream, resource_resolver_t resolver);
+    inline SceneNode* loadglTF(std::istream& stream) { return loadglTF(stream, fileResolver()); }
+    inline SceneNode* loadglTF(std::string_view filename) {
+        auto resolver = fileResolver();
+        auto file = resolver(filename, text);
+        return loadglTF(*file, resolver);
+    }
 
    private:
     friend class SceneNode;
@@ -322,6 +351,59 @@ class Apply : public ContainerBase {
     }
 };
 
+namespace detail {
+template <typename T>
+static constexpr auto implements_double_index(int) -> std::enable_if_t<
+    std::is_same_v<float&,
+                   decltype(std::declval<decltype(std::declval<T>()[0])>()[0])>,
+    bool> {
+    return true;
+}
+
+template <typename T>
+static constexpr bool implements_double_index(double) {
+    return false;
+}
+};
+
+template <typename T>
+static constexpr bool implements_double_index() {
+    return detail::implements_double_index<T>(1);
+}
+
+namespace detail {
+template <typename T, typename Float = float, typename enable_t = void>
+struct MaybeMatrixIterator {
+    MaybeMatrixIterator(const T& arr) : arr(arr), k(0) {}
+    Float operator*() const { return arr[k]; }
+    MaybeMatrixIterator operator++(int) {
+        MaybeMatrixIterator result(*this);
+        ++k;
+        return result;
+    }
+    const T& arr;
+    int k;
+};
+
+template <typename T, typename Float>
+struct MaybeMatrixIterator<
+    T, Float, std::enable_if_t<hotfish::implements_double_index<T, Float>(1)>>
+    final {
+    MaybeMatrixIterator(const T& arr) : arr(arr), i(0), j(0) {}
+    Float operator*() const { return arr[j][i]; }
+    MaybeMatrixIterator operator++(int) {
+        MaybeMatrixIterator result(*this);
+        if (++i == 4) {
+            i = 0;
+            ++j;
+        };
+        return result;
+    }
+    const T& arr;
+    int i, j;
+};
+} // namespace detail
+
 class Transform : public SceneNode {
    public:
     float matrix[4][4];
@@ -338,6 +420,50 @@ class Transform : public SceneNode {
                  matrix[1][0], matrix[1][2], matrix[1][2], matrix[1][3],
                  matrix[2][0], matrix[2][2], matrix[2][2], matrix[2][3],
                  matrix[3][0], matrix[3][2], matrix[3][2], matrix[3][3]);
+    }
+
+    template<typename Matrix>
+    void multiply(const Matrix& other) {
+        for (int j = 0; j < 4; ++ j) {
+            float i0 = other[0][0] * matrix[j][0] + other[1][0] * matrix[j][1] +
+                       other[2][0] * matrix[j][0] + other[3][0] * matrix[j][0];
+            float i1 = other[0][1] * matrix[j][0] + other[1][1] * matrix[j][1] +
+                       other[2][1] * matrix[j][0] + other[3][1] * matrix[j][0];
+            float i2 = other[0][2] * matrix[j][0] + other[1][2] * matrix[j][1] +
+                       other[2][2] * matrix[j][0] + other[3][2] * matrix[j][0];
+            float i3 = other[0][3] * matrix[j][0] + other[1][3] * matrix[j][1] +
+                       other[2][3] * matrix[j][0] + other[3][3] * matrix[j][0];
+            matrix[j][0] = i0;
+            matrix[j][1] = i1;
+            matrix[j][2] = i2;
+            matrix[j][3] = i3;
+        }
+    }
+
+    void rotate(float x, float y, float z, float w) {
+        float xx = x*x, yy = y*y, zz=z*z, ww=w*w;
+        float s = 2/(xx + yy + zz + ww);
+        float r[4][4] = {
+            {1 - s*(yy + zz),   s*(x*y + z*w),   s*(x*z - y*w), 0},
+            {  s*(x*y - z*w), 1 - s*(xx + zz),   s*(y*z - x*w), 0},
+            {  s*(x*z + y*w),   s*(y*z - x*w), 1 - s*(xx + yy), 0},
+            {        0      ,         0      ,         0      , 1},
+        };
+        multiply(r);
+    }
+    void translate(float x, float y, float z) {
+        for (int j = 0; j < 4; ++ j) {
+            matrix[j][0] += matrix[j][3] * x;
+            matrix[j][1] += matrix[j][3] * y;
+            matrix[j][2] += matrix[j][3] * z;
+        }
+    }
+    void scale(float x, float y, float z) {
+        for (int j = 0; j < 4; ++j) {
+            matrix[j][0] *= x;
+            matrix[j][1] *= y;
+            matrix[j][2] *= z;
+        }
     }
 
    protected:
@@ -360,6 +486,13 @@ class Transform : public SceneNode {
             matrix[2][i] = col2[i];
             matrix[3][i] = col3[i];
         }
+    }
+    template<typename Array>
+    Transform(Scene* scene, const Array& arr) : SceneNode(scene) {
+        detail::MaybeMatrixIterator it(arr);
+        for (int j = 0; j < 4; ++j)
+            for (int i = 0; i < 4; ++i)
+                matrix[j][i] = *it++;
     }
     Transform(Scene* scene, float m00, float m01, float m02, float m03,
               float m10, float m11, float m12, float m13, float m20, float m21,
@@ -387,20 +520,27 @@ class Transform : public SceneNode {
     }
 };
 
+struct VertexBinding {
+    resource_t resource;
+    size_t stride;
+    size_t offset;
+    size_t length;
+    std::vector<VertexAttribute> attributes;
+    std::vector<std::string> attributeNames;
+};
+
 class Mesh : public SceneNode {
    public:
-    resource_t vertexResource;
+    std::vector<VertexBinding> vertexBindings;
     resource_t indexResource;
-    size_t stride;
-    std::vector<VertexAttribute> vertexAttributes;
-    inline Scene::Resource getVertexResource() const {
-        return scene->resources[vertexResource];
+    PrimitiveTopology topology;
+
+    inline Scene::Resource getVertexResource(int bindingIndex) {
+        return scene->resources[vertexBindings[bindingIndex].resource];
     }
+
     inline Scene::Resource getIndexResource() const {
         return scene->resources[indexResource];
-    }
-    inline int vertexCount() const {
-        return scene->resources[vertexResource].size / stride;
     }
     inline int indexCount() const {
         return scene->resources[indexResource].size / 4;
@@ -408,7 +548,7 @@ class Mesh : public SceneNode {
 
    protected:
     friend class Scene;
-    Mesh(Scene* scene) : SceneNode(scene) {}
+    Mesh(Scene* scene) : SceneNode(scene), topology(TRIANGLE_LIST) {}
     void acceptImpl(helpers::SceneNodeVisitorBase& visitor) {
         visitor.visitMesh();
     }

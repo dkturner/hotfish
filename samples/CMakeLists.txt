@@ -18,6 +18,8 @@ endif()
 set(FILES_TO_COPY
     teapot.obj
     dragon.jpg
+    hand.gltf
+    hand.bin
     hello_triangle.py
     teapot.py
 )

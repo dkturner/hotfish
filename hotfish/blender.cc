@@ -1053,7 +1053,8 @@ static hotfish::Mesh* readMesh(hotfish::Container* container, const BlenderObjec
         for (int k = 0; k < 3; ++ k)
             vertexData[j++] = co.floatAt({k});
     }
-    mesh->vertexResource = mesh->scene->addResource(vertexData.begin(), vertexData.end());
+    hotfish::VertexBinding vb {};
+    vb.resource = mesh->scene->addResource(vertexData.begin(), vertexData.end());
     std::vector<int> polyData;
     polyData.reserve(3 * totpoly); // min 3 vertices per poly
     std::vector<int> vertices;
@@ -1078,7 +1079,8 @@ static hotfish::Mesh* readMesh(hotfish::Container* container, const BlenderObjec
         vertices.clear();
     }
     mesh->indexResource = mesh->scene->addResource(polyData.begin(), polyData.end());
-    mesh->vertexAttributes.push_back(hotfish::VertexAttribute { 0, 0, 3, hotfish::float32 });
+    vb.attributes.push_back(hotfish::VertexAttribute { 0, 0, 3, hotfish::float32 });
+    mesh->vertexBindings.emplace_back(std::move(vb));
     return mesh;
 }
 
