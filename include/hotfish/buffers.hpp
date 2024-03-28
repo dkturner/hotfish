@@ -56,43 +56,6 @@ class TripleBuffer {
     std::atomic<int> index;
 };
 
-template <int FramesPerSecond = 240>
-class Timer {
-   public:
-    typedef uint64_t tick_t;
-    typedef std::chrono::high_resolution_clock clock_t;
-    typedef std::chrono::time_point<clock_t> time_point_t;
-    typedef std::chrono::duration<uint64_t, std::ratio<1, FramesPerSecond>>
-        interval_t;
-    static constexpr int framesPerSecond = FramesPerSecond;
-
-    Timer() { start = clock_t::now(); }
-
-    tick_t operator()() const {
-        interval_t elapsed =
-            std::chrono::duration_cast<interval_t>(clock_t::now() - start);
-        return elapsed.count();
-    }
-
-    template <typename FloatType = float>
-    FloatType toSeconds() const {
-        return (*this)() * 1.0f / FramesPerSecond;
-    }
-
-    template <typename FloatType = float>
-    FloatType toSeconds(tick_t tick) const {
-        return tick * 1.0f / FramesPerSecond;
-    }
-
-    template <typename FloatType>
-    tick_t fromSeconds(FloatType seconds) const {
-        return std::round(seconds * FramesPerSecond);
-    }
-
-   private:
-    time_point_t start;
-};
-
 /**
  * A `TimedBuffer` is a producer-consumer buffer that's useful where the content
  * is tagged with a specific timestamp. For example, this should be used when a

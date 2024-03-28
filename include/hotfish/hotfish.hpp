@@ -1,14 +1,16 @@
 #ifndef INC_HOTFISH_HOTFISH_HPP
 #define INC_HOTFISH_HOTFISH_HPP
 
+#include <atomic>
+#include <chrono>
+#include <cmath>
 #include <functional>
 #include <map>
 #include <memory>
+#include <mutex>
+#include <stdexcept>
 #include <string>
 #include <vector>
-#include <stdexcept>
-#include <atomic>
-#include <mutex>
 
 #if defined _WIN32 || defined __CYGWIN__
 #ifdef BUILDING_HOTFISH_DLL
@@ -676,6 +678,43 @@ struct DrawScope {
 
    private:
     DrawContext* context;
+};
+
+template <int FramesPerSecond = 240>
+class Timer {
+   public:
+    typedef uint64_t tick_t;
+    typedef std::chrono::high_resolution_clock clock_t;
+    typedef std::chrono::time_point<clock_t> time_point_t;
+    typedef std::chrono::duration<uint64_t, std::ratio<1, FramesPerSecond>>
+        interval_t;
+    static constexpr int framesPerSecond = FramesPerSecond;
+
+    Timer() { start = clock_t::now(); }
+
+    tick_t operator()() const {
+        interval_t elapsed =
+            std::chrono::duration_cast<interval_t>(clock_t::now() - start);
+        return elapsed.count();
+    }
+
+    template <typename FloatType = float>
+    FloatType toSeconds() const {
+        return (*this)() * 1.0f / FramesPerSecond;
+    }
+
+    template <typename FloatType = float>
+    FloatType toSeconds(tick_t tick) const {
+        return tick * 1.0f / FramesPerSecond;
+    }
+
+    template <typename FloatType>
+    tick_t fromSeconds(FloatType seconds) const {
+        return std::round(seconds * FramesPerSecond);
+    }
+
+   private:
+    time_point_t start;
 };
 
 }  // namespace hotfish
