@@ -1,0 +1,322 @@
+#include <functional>
+#include <utility>
+
+#define HOTFISH_SAUCE
+#include "common.hpp"
+#include <hotfish/scenegraph.hpp>
+#define GLM_FORCE_RADIANS
+#include <glm/glm.hpp>
+#include <glm/gtc/matrix_transform.hpp>
+#include <glm/gtc/quaternion.hpp>
+
+extern "C" uint8_t default_frag_spv_data[];
+extern "C" unsigned default_frag_spv_size;
+extern "C" uint8_t default_vert_spv_data[];
+extern "C" unsigned default_vert_spv_size;
+extern "C" uint8_t checker_png_data[];
+extern "C" unsigned checker_png_size;
+
+namespace hotfish {
+
+struct Uniforms {
+    glm::mat4 view;
+    glm::mat4 proj;
+    glm::mat4 viewInv;
+    glm::mat4 projInv;
+    float time;
+};
+
+struct DefaultPushConstants {
+    glm::mat4 model;
+    int textureIndex;
+};
+
+// Helpful coordinate transforms. Note column-major format per GLSL.
+// The Python matrix library implementation does things the Vulkan way.
+static const glm::mat4 OpenGLToVulkan(1.0f, 0.0f, 0.0f, 0.0f, 0.0f, -1.0f, 0.0f,
+                                      0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f,
+                                      0.0f, 1.0f);
+
+template <typename Item, typename Comparator>
+inline int indexOf(const std::vector<Item>& vec, const Comparator& value) {
+    for (int i = 0; i < vec.size(); ++ i)
+        if (vec[i] == value) return i;
+    return -1;
+}
+
+struct Drawable::impl {
+    std::function<void(DrawContext*)> invoke;
+};
+
+HOTFISH_PUBLIC Drawable::Drawable() : pImpl(std::make_unique<impl>()) {}
+HOTFISH_PUBLIC Drawable::~Drawable() {}
+
+HOTFISH_PUBLIC void Drawable::draw(DrawContext* dc) {
+    if (pImpl->invoke != nullptr)
+        pImpl->invoke(dc);
+}
+
+struct ShaderLayout {
+    std::vector<std::string_view> vertexBindings;
+    std::vector<int> vertexSizes;
+};
+
+static ShaderLayout defaultShaderLayout = {
+    .vertexBindings { VERTEX_POSITION, VERTEX_NORMAL, VERTEX_TEXCOORD_0 },
+    .vertexSizes { sizeof(float)*3, sizeof(float)*3, sizeof(float)*2 },
+};
+
+struct BuildState {
+    ShaderLayout* layout;
+};
+
+struct DrawState {
+    DefaultPushConstants pcs;
+    PrimitiveTopology topology;
+    bool pcsDirty;
+};
+
+struct RenderGraph::impl {
+    using drawfn_t = std::function<void (DrawState&, DrawContext*)>;
+    Scene* scene;
+    std::unordered_map<Texture*, int> texIndices;
+    std::unordered_map<resource_t, Buffer*> buffers;
+    std::unique_ptr<ResourceGroup> rg;
+    Uniforms uniforms;
+    DefaultPushConstants pushConstants;
+    Size2D lastWindowSize;
+    Pipeline* defaultPipeline;
+    DescriptorSet* descriptorSet;
+    binding_t uniformBinding;
+    std::unordered_map<SceneNode*, Drawable*> drawables;
+
+    impl(ResourceGroup* rg) : rg(rg->addResourceGroup()) {
+        lastWindowSize = {};
+    }
+
+    ~impl() {
+        for (auto d : drawables)
+            delete d.second;
+    }
+
+    void buildDefaultPipeline(Scene* scene) {
+        this->scene = scene;
+        auto dsb = rg->addDescriptorSet();
+        uniformBinding = dsb->addUniform<Uniforms>();
+        std::vector<Image*> images;
+        for (auto node : scene->all) {
+            auto tex = dynamic_cast<Texture*>(node);
+            if (tex != nullptr) {
+                texIndices[tex] = images.size();
+                auto view = scene->resources[tex->imageResource];
+                images.push_back(rg->loadImage(view.data + tex->offset, tex->size));
+            }
+        }
+        if (images.size() == 0)
+            images.push_back(rg->loadImage((char*)checker_png_data, checker_png_size));
+        dsb->addTextureArray(images);
+        descriptorSet = dsb->create();
+        auto renderPass = rg->addRenderPass(MSAA_4X);
+        auto pb = rg->addPipeline();
+        pb->vertexShader(Shader(default_vert_spv_data, default_vert_spv_size));
+        pb->fragmentShader(Shader(default_frag_spv_data, default_frag_spv_size));
+        pb->addVertexBinding(0, DType::float32, {3});
+        pb->addVertexBinding(1, DType::float32, {3});
+        pb->addVertexBinding(2, DType::float32, {2});
+        pb->addDescriptorSet(descriptorSet);
+        pb->addPushConstants<DefaultPushConstants>();
+        defaultPipeline = pb->attach(renderPass);
+        uniforms.view = glm::lookAt(glm::vec3(0.0f, -40.0f, 25.0f),
+                                    glm::vec3(0.0f, 0.0f, 5.0f),
+                                    glm::vec3(0.0f, 0.0f, 1.0f));
+        DefaultPushConstants pcs{
+            .model = glm::mat4(1.0f), 
+            .textureIndex = -1
+        };
+        //root.first(call(&RenderGraph::impl::setDefaultPipeline));
+        //scene->accept(*this, std::ref(buildData), std::ref(root));
+        // dc->vertexBuffer(buf);
+        // dc->indexBuffer(buf, indexDataOffset);
+        // dc->drawIndices(mesh->indexCount());
+    }
+
+    Buffer* getBuffer(resource_t resource) {
+        auto it = buffers.find(resource);
+        if (it != buffers.end())
+            return it->second;
+        auto view = scene->resources[resource];
+        auto buf = rg->allocateBuffer(view.size);
+        buf->setData(view.data, view.size, 0);
+        buffers[resource] = buf;
+        return buf;
+    }
+
+    void setDefaultPipeline(DrawContext* dc) {
+        auto windowSize = rg->window()->windowSize();
+        if (windowSize != lastWindowSize) {
+            uniforms.proj =
+                OpenGLToVulkan *
+                glm::perspective(glm::radians(45.0f),
+                                 windowSize.width / (float)windowSize.height,
+                                 0.1f, 1000.0f);
+            uniforms.projInv = glm::inverse(uniforms.proj);
+            lastWindowSize = windowSize;
+        }
+        dc->pipeline(defaultPipeline);
+        dc->descriptorSet(0, descriptorSet);
+        dc->setUniform(descriptorSet, uniformBinding, uniforms);
+    }
+
+    Drawable* createDrawable(SceneNode* node) {
+        auto it = drawables.find(node);
+        if (it != drawables.end())
+            return it->second;
+        BuildState buildData {
+            .layout = &defaultShaderLayout
+        };
+        auto fn = node->accept<drawfn_t>(*this, buildData);
+        auto draw = new Drawable();
+        if (fn != nullptr) {
+            draw->pImpl->invoke = [this, fn](DrawContext* dc) {
+                setDefaultPipeline(dc);
+                DrawState state {
+                    .pcs = {
+                        .model = glm::mat4(1.0f),
+                        .textureIndex = -1
+                    },
+                };
+                dc->pushConstants(state.pcs);
+                fn(state, dc);
+            };
+        }
+        drawables[node] = draw;
+        return draw;
+    }
+
+    drawfn_t visit(SceneNode* unknown, BuildState& pcs) {
+        return nullptr;
+    }
+
+    drawfn_t visit(Container* container, BuildState& pcs) {
+        std::vector<drawfn_t> drawlist;
+        for (auto it : container->children) {
+            drawfn_t draw = it->accept<drawfn_t>(*this, pcs);
+            if (draw != nullptr)
+                drawlist.push_back(draw);
+        }
+        if (drawlist.size() == 0)
+            return nullptr;
+        return [drawlist](DrawState& state, DrawContext* dc) {
+            for (auto d : drawlist) {
+                DrawState childState(state);
+                d(childState, dc);
+            }
+        };
+    }
+
+    drawfn_t visit(Sequence* container, BuildState& pcs) {
+        std::vector<drawfn_t> drawlist;
+        for (auto it : container->children) {
+            drawfn_t draw = it->accept<drawfn_t>(*this, pcs);
+            if (draw != nullptr) drawlist.push_back(draw);
+        }
+        if (drawlist.size() == 0) return nullptr;
+        return [drawlist](DrawState& state, DrawContext* dc) {
+            DrawState childState(state);
+            for (auto d : drawlist) d(childState, dc);
+        };
+    }
+
+    drawfn_t visit(Apply* container, BuildState& pcs) {
+        std::vector<drawfn_t> statelist;
+        std::vector<drawfn_t> drawlist;
+        for (auto it : container->state()) {
+            drawfn_t state = it->accept<drawfn_t>(*this, pcs);
+            if (state != nullptr) statelist.push_back(state);
+        } 
+        for (auto it : container->actions()) {
+            drawfn_t draw = it->accept<drawfn_t>(*this, pcs);
+            if (draw != nullptr) drawlist.push_back(draw);
+        }
+        if (statelist.size() == 0 && drawlist.size() == 0) return nullptr;
+        return [statelist, drawlist](DrawState& state, DrawContext* dc) {
+            DrawState appliedState(state);
+            if (state.pcsDirty) {
+                dc->pushConstants(state.pcs);
+                state.pcsDirty = false;
+            }
+            for (auto d : statelist) d(appliedState, dc);
+            for (auto d : drawlist) {
+                DrawState childState(appliedState);
+                d(childState, dc);
+            }
+        };
+    }
+
+    drawfn_t visit(Transform* transform, BuildState& pcs) { return nullptr; }
+
+    drawfn_t visit(Texture* texture, BuildState& pcs) {
+        int textureIndex = texIndices[texture];
+        return [textureIndex](DrawState& state, DrawContext* dc) {
+            state.pcs.textureIndex = textureIndex;
+            state.pcsDirty = true;
+        };
+    }
+
+    drawfn_t visit(Mesh* mesh, BuildState& pcs) {
+        auto& vertexBindings = pcs.layout->vertexBindings;
+        std::vector<BufferRegion> vertexBuffers(vertexBindings.size());
+        for (auto vb : mesh->vertexBindings) {
+            for (auto va : vb.attributes) {
+                int binding = indexOf(vertexBindings, va.name);
+                if (binding >= 0) {
+                    if (vb.stride != pcs.layout->vertexSizes[binding])
+                        throw std::runtime_error("not implemented - restride data");
+                    size_t offset = vb.offset;
+                    auto buf = getBuffer(vb.resource);
+                    vertexBuffers[binding] = {
+                        .buffer = buf,
+                        .offset = vb.offset,
+                        .size = vb.length,
+                    };
+                }
+            }
+        }
+        if (mesh->indexCount == 0)
+            throw std::runtime_error("not implemented - unindexed meshes");
+        BufferRegion indexBuf = {
+            .buffer = getBuffer(mesh->indexResource),
+            .offset = mesh->indexOffset,
+            .size = mesh->indexCount * sizeof(int32_t)
+        };
+        int indexCount = mesh->indexCount;
+        auto topo = mesh->topology;
+
+        return [vertexBuffers, indexBuf, indexCount, topo](DrawState& state, DrawContext* dc) {
+            if (state.topology != topo) {
+                dc->primitiveTopology(topo);
+                state.topology = topo;
+            }
+            if (state.pcsDirty) {
+                dc->pushConstants(state.pcs);
+                state.pcsDirty = false;
+            }
+            dc->vertexBuffers(0, vertexBuffers.data(), vertexBuffers.size());
+            dc->indexBuffer(indexBuf);
+            dc->drawIndices(indexCount);
+        };
+    }
+};
+
+HOTFISH_PUBLIC RenderGraph::RenderGraph(ResourceGroup* rg, Scene* scene) :
+    pImpl(std::make_unique<impl>(rg)) {
+    pImpl->buildDefaultPipeline(scene);
+}
+
+HOTFISH_PUBLIC RenderGraph::~RenderGraph() {}
+
+HOTFISH_PUBLIC Drawable* RenderGraph::drawable(SceneNode* node) {
+    return pImpl->createDrawable(node);
+}
+
+} // namespace hotfish

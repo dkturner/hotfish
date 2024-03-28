@@ -1,22 +1,19 @@
 #ifndef INC_HOTFISH_SCENEGRAPH_HPP
 #define INC_HOTFISH_SCENEGRAPH_HPP
 
+#include <list>
+#include <iterator>
 #include <type_traits>
 #include <hotfish/hotfish.hpp>
 
 namespace hotfish {
 
+#define HOTFISH_ACCEPTS_VISITORS(Namespace, ClassName) \
+    void acceptImpl(hotfish::helpers::SceneNodeVisitorBase& visitor);
+
 namespace helpers {
 
-class SceneNodeVisitorBase {
-   public:
-    virtual void visitContainer() = 0;
-    virtual void visitSequence() = 0;
-    virtual void visitApply() = 0;
-    virtual void visitTransform() = 0;
-    virtual void visitMesh() = 0;
-    virtual void visitLight() = 0;
-};
+class SceneNodeVisitorBase;
 
 template <typename T>
 T* dict_set(std::map<std::string, T*>& dict, std::string_view name,
@@ -40,23 +37,51 @@ T* dict_get(const std::map<std::string, T*>& dict, std::string_view name) {
 }
 }  // namespace helpers
 
+// oh bring us span already
 template <typename Collection>
 struct CollectionView {
     CollectionView(Collection& collection) : collection(collection) {}
+    CollectionView(Collection& collection, int begin, int end)
+        : collection(collection), m_begin(begin), m_end(end) {}
     typedef typename Collection::iterator iterator;
     typedef typename Collection::const_iterator const_iterator;
 
-    iterator begin() { return std::begin(collection); }
-    iterator end() { return std::end(collection); }
-    const_iterator cbegin() const { return std::cbegin(collection); }
-    const_iterator cend() const { return std::cend(collection); }
+    iterator begin() {
+        auto it = std::begin(collection);
+        std::advance(it, m_begin);
+        return it;
+    }
+    iterator end() {
+        if (m_end > m_begin) {
+            auto it = begin();
+            std::advance(it, m_end - m_begin);
+            return it;
+        }
+        return std::end(collection);
+    }
+    const_iterator cbegin() const {
+        auto it = std::cbegin(collection);
+        std::advance(it, m_begin);
+        return it;
+    }
+    const_iterator cend() const { 
+        if (m_end > m_begin) {
+            auto it = cbegin();
+            std::advance(it, m_end - m_begin);
+            return it;
+        }
+        return std::cend(collection);
+    }
     template <typename T>
-    CollectionView& operator=(T ignored) {
+    CollectionView& operator=(T) {
         return *this;
     }
+    size_t size() const { return std::size(collection); }
 
    private:
     Collection& collection;
+    int m_begin = 0;
+    int m_end = -1;
 };
 
 template <typename T>
@@ -77,7 +102,30 @@ class ReadOnly {
 };
 
 class Scene;
+class SceneNode;
 typedef int resource_t;
+
+class Drawable {
+   public:
+    ~Drawable();
+    void draw(DrawContext* context);
+   private:
+    struct impl;
+    std::unique_ptr<impl> pImpl;
+    friend class RenderGraph;
+    Drawable();
+};
+
+class RenderGraph {
+   public:
+    RenderGraph(ResourceGroup* resourceGroup, Scene* scene);
+    ~RenderGraph();
+    Drawable* drawable(SceneNode* node);
+
+   private:
+    struct impl;
+    std::unique_ptr<impl> pImpl;
+};
 
 class SceneNode {
    public:
@@ -87,9 +135,9 @@ class SceneNode {
 
     virtual ~SceneNode() = default;
     template <typename Visitor, typename... Args>
-    void accept(Visitor& visitor, Args... args);
+    void accept(Visitor& visitor, Args&& ... args);
     template <typename RetVal, typename Visitor, typename... Args>
-    RetVal accept(Visitor& visitor, Args... args);
+    RetVal accept(Visitor& visitor, Args&& ... args);
     template <typename NodeType>
     NodeType* find(std::string_view name);
     inline SceneNode* find(std::string_view name) {
@@ -231,14 +279,29 @@ class Scene {
         return resourceIdx;
     }
 
+    inline resource_t addResourceFromFile(std::string_view filename) {
+        auto fileReader = fileResolver();
+        auto data = fileReader(filename, binary);
+        auto begin = std::istreambuf_iterator<char>(*data);
+        auto end = std::istreambuf_iterator<char>();
+        return addResource(begin, end);
+    }
+
     inline void releaseResources() { m_resources.clear(); }
 
     template <typename Node, typename... Args>
-    inline Node* add(Args... args) {
-        SceneNode* node = new Node(this, args...);
+    inline Node* add(Args&& ... args) {
+        SceneNode* node = new Node(this, std::forward<Args>(args)...);
         allNodes.push_back(node);
         return static_cast<Node*>(node);
     }
+
+    inline std::unique_ptr<RenderGraph> createRenderer(
+        ResourceGroup* resourceGroup) {
+        return std::make_unique<RenderGraph>(resourceGroup, this);
+    }
+
+    // TODO: tidy up resource handling. It's a mess.
 
     resource_resolver_t fileResolver(std::string_view path = "");
     SceneNode* HOTFISH_PUBLIC loadWavefrontObj(std::istream& stream);
@@ -262,7 +325,11 @@ class Scene {
 
 class ContainerBase : public SceneNode {
    public:
-    CollectionView<std::vector<SceneNode*>> children;
+    using collection_type = CollectionView<std::vector<SceneNode*>>;
+    
+    collection_type children;
+
+    size_t size() const { return m_children.size(); }
 
    protected:
     std::vector<SceneNode*> m_children;
@@ -277,6 +344,9 @@ class ContainerBase : public SceneNode {
         auto it = m_children.begin();
         std::advance(it, index);
         m_children.erase(it);
+    }
+    collection_type childSpan(int begin, int end) {
+        return collection_type(m_children, begin, end);
     }
 };
 
@@ -295,63 +365,45 @@ class Container : public ContainerBase {
    protected:
     friend class Scene;
     Container(Scene* scene) : ContainerBase(scene) {}
-    void acceptImpl(helpers::SceneNodeVisitorBase& visitor) {
-        visitor.visitContainer();
-    }
+    HOTFISH_ACCEPTS_VISITORS(hotfish, Container)
 };
 
 class Sequence : public ContainerBase {
    protected:
     friend class Scene;
     Sequence(Scene* scene) : ContainerBase(scene) {}
-    void acceptImpl(helpers::SceneNodeVisitorBase& visitor) {
-        visitor.visitSequence();
-    }
+    HOTFISH_ACCEPTS_VISITORS(hotfish, Sequence)
 };
 
 class Apply : public ContainerBase {
    public:
-    Apply* state(SceneNode* state) {
-        if (hasState) removeChild(0);
-        hasState = (state != nullptr);
-        if (hasState) insertChild(0, state);
+    Apply* set(SceneNode* state) {
+        insertChild(stateCount++, state);
         return this;
     }
-    SceneNode* state() {
-        if (!hasState) return nullptr;
-        return m_children[0];
-    }
     template <typename Node>
-    Node* then(Node* next) {
-        if (hasState) {
-            if (m_children.size() == 2) removeChild(1);
-            if (next != nullptr) insertChild(1, next);
-        } else {
-            if (m_children.size() == 1) removeChild(0);
-            if (next != nullptr) insertChild(0, next);
-        }
-        return next;
+    Apply* then(Node* next) {
+        return this;
     }
-    SceneNode* then() {
-        if (hasState) {
-            if (m_children.size() == 1) return nullptr;
-            return m_children[1];
-        } else {
-            if (m_children.size() == 0) return nullptr;
-            return m_children[0];
-        }
+    collection_type state() {
+        return childSpan(0, stateCount);
+    }
+    collection_type actions() {
+        return childSpan(stateCount, size());
     }
 
    protected:
     friend class Scene;
-    bool hasState;
-    Apply(Scene* scene) : ContainerBase(scene), hasState(false) {}
-    void acceptImpl(helpers::SceneNodeVisitorBase& visitor) {
-        visitor.visitApply();
+    int stateCount;
+    Apply(Scene* scene) : ContainerBase(scene), stateCount(0) {}
+    Apply(Scene* scene, SceneNode* transform, SceneNode* target) : ContainerBase(scene), stateCount(1) {
+        insertChild(0, transform);
+        insertChild(1, target);
     }
+    HOTFISH_ACCEPTS_VISITORS(hotfish, Apply)
 };
 
-namespace detail {
+namespace helpers {
 template <typename T>
 static constexpr auto implements_double_index(int) -> std::enable_if_t<
     std::is_same_v<float&,
@@ -368,10 +420,10 @@ static constexpr bool implements_double_index(double) {
 
 template <typename T>
 static constexpr bool implements_double_index() {
-    return detail::implements_double_index<T>(1);
+    return helpers::implements_double_index<T>(1);
 }
 
-namespace detail {
+namespace helpers {
 template <typename T, typename Float = float, typename enable_t = void>
 struct MaybeMatrixIterator {
     MaybeMatrixIterator(const T& arr) : arr(arr), k(0) {}
@@ -402,7 +454,7 @@ struct MaybeMatrixIterator<
     const T& arr;
     int i, j;
 };
-} // namespace detail
+}  // namespace helpers
 
 class Transform : public SceneNode {
    public:
@@ -489,7 +541,7 @@ class Transform : public SceneNode {
     }
     template<typename Array>
     Transform(Scene* scene, const Array& arr) : SceneNode(scene) {
-        detail::MaybeMatrixIterator it(arr);
+        helpers::MaybeMatrixIterator it(arr);
         for (int j = 0; j < 4; ++j)
             for (int i = 0; i < 4; ++i)
                 matrix[j][i] = *it++;
@@ -515,24 +567,53 @@ class Transform : public SceneNode {
         matrix[3][2] = m32;
         matrix[3][3] = m33;
     }
-    void acceptImpl(helpers::SceneNodeVisitorBase& visitor) {
-        visitor.visitTransform();
-    }
+    HOTFISH_ACCEPTS_VISITORS(hotfish, Transform)
 };
+
+class Texture : public SceneNode {
+   public:
+    resource_t imageResource;
+    size_t offset;
+    size_t size;
+
+   protected:
+    friend class Scene;
+    Texture(Scene* scene, std::string_view filename) : SceneNode(scene) {
+        imageResource = scene->addResourceFromFile(filename);
+        offset = 0;
+        size = scene->resources[imageResource].size;
+    }
+    Texture(Scene* scene, resource_t imageResource, size_t size, size_t offset = 0)
+        : SceneNode(scene), imageResource(imageResource), size(size), offset(offset) {}
+
+    HOTFISH_ACCEPTS_VISITORS(hotfish, Texture)
+};
+
+struct NamedVertexAttribute {
+    VertexAttribute attribute;
+    std::string name;
+    operator VertexAttribute& () { return attribute; }
+    operator const VertexAttribute& () const { return attribute; }
+};
+
+constexpr auto VERTEX_POSITION = "POSITION";
+constexpr auto VERTEX_NORMAL = "NORMAL";
+constexpr auto VERTEX_TEXCOORD_0 = "TEXCOORD_0";
 
 struct VertexBinding {
     resource_t resource;
     size_t stride;
     size_t offset;
     size_t length;
-    std::vector<VertexAttribute> attributes;
-    std::vector<std::string> attributeNames;
+    std::vector<NamedVertexAttribute> attributes;
 };
 
 class Mesh : public SceneNode {
    public:
     std::vector<VertexBinding> vertexBindings;
     resource_t indexResource;
+    size_t indexOffset;
+    int indexCount;
     PrimitiveTopology topology;
 
     inline Scene::Resource getVertexResource(int bindingIndex) {
@@ -542,66 +623,97 @@ class Mesh : public SceneNode {
     inline Scene::Resource getIndexResource() const {
         return scene->resources[indexResource];
     }
-    inline int indexCount() const {
-        return scene->resources[indexResource].size / 4;
-    }
 
    protected:
     friend class Scene;
     Mesh(Scene* scene) : SceneNode(scene), topology(TRIANGLE_LIST) {}
-    void acceptImpl(helpers::SceneNodeVisitorBase& visitor) {
-        visitor.visitMesh();
-    }
+
+    HOTFISH_ACCEPTS_VISITORS(hotfish, Mesh)
 };
 
 class Light : public SceneNode {
    protected:
     friend class Scene;
     Light(Scene* scene) : SceneNode(scene) {}
-    void acceptImpl(helpers::SceneNodeVisitorBase& visitor) {
-        visitor.visitLight();
-    }
+
+    HOTFISH_ACCEPTS_VISITORS(hotfish, Light)
 };
 
 namespace helpers {
+
+#define HOTFISH_VISITS(Type)                                                    \
+    void visit##Type() override {                                               \
+        this->invoke = [](Visitor& visitor, SceneNode* node, Args&& ... args) { \
+            return visitor.visit(static_cast<Type*>(node),                      \
+                std::forward<Args>(args)...);                                   \
+        };                                                                      \
+    }
+
+class SceneNodeVisitorBase {
+   public:
+    virtual void visitContainer() = 0;
+    virtual void visitSequence() = 0;
+    virtual void visitApply() = 0;
+    virtual void visitTexture() = 0;
+    virtual void visitTransform() = 0;
+    virtual void visitMesh() = 0;
+    virtual void visitLight() = 0;
+};
+
 template <typename RetVal, typename Visitor, typename... Args>
 class SceneNodeVisitor : public SceneNodeVisitorBase {
    public:
-    void visitContainer() override {
-        invoke = [](Visitor& visitor, SceneNode* node, Args... args) {
-            return visitor.visit(static_cast<Container*>(node), args...);
-        };
-    }
-    void visitSequence() override {
-        invoke = [](Visitor& visitor, SceneNode* node, Args... args) {
-            return visitor.visit(static_cast<Sequence*>(node), args...);
-        };
-    }
-    void visitApply() override {
-        invoke = [](Visitor& visitor, SceneNode* node, Args... args) {
-            return visitor.visit(static_cast<Apply*>(node), args...);
-        };
-    }
-    void visitTransform() override {
-        invoke = [](Visitor& visitor, SceneNode* node, Args... args) {
-            return visitor.visit(static_cast<Transform*>(node), args...);
-        };
-    }
-    void visitMesh() override {
-        invoke = [](Visitor& visitor, SceneNode* node, Args... args) {
-            return visitor.visit(static_cast<Mesh*>(node), args...);
-        };
-    }
-    void visitLight() override {
-        invoke = [](Visitor& visitor, SceneNode* node, Args... args) {
-            return visitor.visit(static_cast<Light*>(node), args...);
-        };
-    }
+    HOTFISH_VISITS(Container)
+    HOTFISH_VISITS(Sequence)
+    HOTFISH_VISITS(Apply)
+    HOTFISH_VISITS(Transform)
+    HOTFISH_VISITS(Texture)
+    HOTFISH_VISITS(Mesh)
+    HOTFISH_VISITS(Light)
     std::function<RetVal(Visitor&, SceneNode*, Args...)> invoke;
 };
 
+#undef HOTFISH_VISITS
+} // namespace helpers
+} // namespace hotfish
+
+#define HOTFISH_ACCEPT_IMPL(Namespace, ClassName)          \
+    inline void Namespace::ClassName::acceptImpl(          \
+        hotfish::helpers::SceneNodeVisitorBase& visitor) { \
+        visitor.visit##ClassName();                        \
+    }
+
+HOTFISH_ACCEPT_IMPL(hotfish, Container)
+HOTFISH_ACCEPT_IMPL(hotfish, Sequence)
+HOTFISH_ACCEPT_IMPL(hotfish, Apply)
+HOTFISH_ACCEPT_IMPL(hotfish, Transform)
+HOTFISH_ACCEPT_IMPL(hotfish, Texture)
+HOTFISH_ACCEPT_IMPL(hotfish, Mesh)
+HOTFISH_ACCEPT_IMPL(hotfish, Light)
+
+namespace hotfish {
+
+template <typename Visitor, typename... Args>
+inline void SceneNode::accept(Visitor& visitor, Args&& ... args) {
+    helpers::SceneNodeVisitor<void, Visitor, Args...> wrapper;
+    acceptImpl(wrapper);
+    wrapper.invoke(visitor, this, std::forward<Args>(args)...);
+}
+template <typename RetVal, typename Visitor, typename... Args>
+inline RetVal SceneNode::accept(Visitor& visitor, Args&& ... args) {
+    helpers::SceneNodeVisitor<RetVal, Visitor, Args...> wrapper;
+    acceptImpl(wrapper);
+    return wrapper.invoke(visitor, this, std::forward<Args>(args)...);
+}
+
 template <typename NodeType>
-struct Finder {
+struct FindByName {
+    FindByName() : found(nullptr) {}
+    FindByName(SceneNode* node, std::string_view name) {
+        found = node->accept<NodeType*>(*this, name);
+    }
+    operator NodeType* () { return found; }
+    operator const NodeType* () const { return found; }
     NodeType* visit(SceneNode* node, const std::string_view& name) {
         if (name.compare(node->name) == 0) return dynamic_cast<NodeType*>(node);
         return nullptr;
@@ -613,28 +725,105 @@ struct Finder {
         }
         return nullptr;
     }
+
+    NodeType* found;
 };
 
-}  // namespace helpers
+namespace helpers {
+    template<typename NodeType>
+    inline bool yieldContainer(ContainerBase* node, NodeType*& current) {
+        return false;
+    }
+    inline bool yieldContainer(ContainerBase* node, ContainerBase*& current) {
+        current = node;
+        return true;
+    }
+}
 
-template <typename Visitor, typename... Args>
-inline void SceneNode::accept(Visitor& visitor, Args... args) {
-    helpers::SceneNodeVisitor<void, Visitor, Args...> wrapper;
-    acceptImpl(wrapper);
-    wrapper.invoke(visitor, this, args...);
-}
-template <typename RetVal, typename Visitor, typename... Args>
-inline RetVal SceneNode::accept(Visitor& visitor, Args... args) {
-    helpers::SceneNodeVisitor<RetVal, Visitor, Args...> wrapper;
-    acceptImpl(wrapper);
-    return wrapper.invoke(visitor, this, args...);
-}
 template <typename NodeType>
+class FindAll {
+   public:
+    template<typename DerefType, typename PointerType>
+    struct Iterator {
+        using iterator_category = std::forward_iterator_tag;
+        using difference_type = std::ptrdiff_t;
+        using value_type = NodeType*;
+        using pointer = NodeType**;
+        using reference = NodeType*&;
+
+        Iterator(SceneNode* node) {
+        }
+
+        void visit(SceneNode*) {}
+        void visit(ContainerBase* node) {
+            collection.push_front(std::make_pair(node, node->children.begin()));
+            if (helpers::yieldContainer(node, current))
+                return;
+            ++(*this);
+        }
+
+        void visit(NodeType* node) { 
+            current = node;
+        }
+
+        DerefType operator *() const { return const_cast<DerefType>(current); }
+        PointerType operator ->() { return current; }
+        friend bool operator==(const Iterator& a, const Iterator& b) {
+            return a.current == b.current && a.collection == b.collection;
+        }
+        friend bool operator!=(const Iterator& a, const Iterator& b) {
+            return !(a == b);
+        }
+        Iterator& operator ++() {
+            auto old = current;
+            while (collection.size() > 0) {
+                auto& col = collection.front();
+                while (col.second != col.first->children.end()) {
+                    (*col.second)->accept(*this);
+                    ++col.second;
+                    if (old != current)
+                        return *this;
+                }
+                collection.pop_front();
+            }
+            current = nullptr;
+            return *this;
+        }
+        Iterator operator ++(int) {
+            iterator tmp = *this;
+            ++(*this);
+            return tmp;
+        }
+
+       private:
+        NodeType* current;
+        typedef CollectionView<std::vector<SceneNode*>>::iterator col_iter_t;
+        std::list<std::pair<ContainerBase*, col_iter_t>> collection;
+    };
+
+    typedef Iterator<NodeType*&, NodeType**> iterator;
+    typedef Iterator<const NodeType*&, const NodeType**> const_iterator;
+
+    FindAll(SceneNode* node) : searchRoot(node) { }
+
+    iterator begin() noexcept { return iterator(searchRoot); }
+    iterator end() noexcept { return iterator(nullptr); }
+    const_iterator begin() const noexcept { return const_iterator(searchRoot); }
+    const_iterator end() const noexcept { return const_iterator(nullptr); }
+    const_iterator cbegin() const noexcept { return const_iterator(searchRoot); }
+    const_iterator cend() const noexcept { return const_iterator(nullptr); }
+
+   private:
+    SceneNode* searchRoot;
+};
+
+template<typename NodeType>
 inline NodeType* SceneNode::find(std::string_view name) {
-    helpers::Finder<NodeType> visitor;
-    return accept<NodeType*>(visitor, name);
+    return FindByName<NodeType>(this, name);
 }
 
 } // namespace hotfish
+
+#undef HOTFISH_ACCEPT_IMPL
 
 #endif // INC_HOTFISH_SCENEGRAPH_HPP

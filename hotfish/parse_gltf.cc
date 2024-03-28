@@ -129,13 +129,12 @@ class Reader {
                 binding.length = bv["byteLength"];
                 binding.offset = bv["byteOffset"];
                 binding.stride = bv.contains("byteStride") ? (int)bv["byteStride"] : 0;
-                binding.attributes.push_back(attr);
-                binding.attributeNames.push_back(a.key());
+                binding.attributes.push_back({.attribute=attr, .name=a.key()});
             } else {
                 VertexBinding& binding = mesh->vertexBindings[it->second];
-                binding.attributes.push_back(attr);
-                binding.attributeNames.push_back(a.key());
+                binding.attributes.push_back({.attribute=attr, .name=a.key()});
             }
+            throw std::runtime_error("not implemented - indices");
         }
         if (data.contains("mode"))
             mesh->topology = modeToTopology(data["mode"]);

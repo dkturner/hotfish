@@ -522,9 +522,13 @@ static const glm::mat4 OpenGLToVulkan(
 );
 
 int main() {
-    auto scene = std::make_unique<hotfish::Scene>();
-    auto hand = scene->loadglTF("hand.gltf");
     auto app = hotfish::Window::create();
+
+    auto scene = std::make_unique<hotfish::Scene>();
+    auto handGraph = scene->loadglTF("hand.gltf");
+    auto renderer = scene->createRenderer(app.get());
+    auto hand = renderer->drawable(handGraph);
+
     auto cuda = app->cudaDevice();
     if (!cuda->valid()) {
         std::cout << "No supported CUDA device" << std::endl;
@@ -542,7 +546,7 @@ int main() {
     pb->addDescriptorSet(ds);
     pb->vertexShader(vertexShader);
     pb->fragmentShader(fragmentShader);
-    pb->addVertexBinding(hotfish::DType::float32, {4});
+    pb->addVertexBinding(0, hotfish::DType::float32, {4});
     hotfish::Pipeline* pipeline = pb->attach(app.get());
 
     Uniforms view {
@@ -578,6 +582,7 @@ int main() {
         vertexBuf.endRead(region);
         d->primitiveTopology(hotfish::PrimitiveTopology::POINT_LIST);
         d->drawVertices(numberOfParticles);
+        hand->draw(d);
         printFramecount();
     }
     std::cout << "\rExiting" << std::endl;

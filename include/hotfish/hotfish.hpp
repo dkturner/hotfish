@@ -86,7 +86,10 @@ class Shader {
    public:
     Shader(const Shader& other) : array(other.array) {}
     Shader(const std::vector<uint32_t>& other) : array(other) {}
-    Shader(const uint32_t* begin, const uint32_t* end) : array(begin, end) {}
+    template<typename Iterator>
+    Shader(Iterator begin, Iterator end) : array(begin, end) {}
+    Shader(const char* data, size_t size) { fromBytes(data, size); }
+    Shader(const uint8_t* data, size_t size) { fromBytes((const char*)data, size); }
     HOTFISH_PUBLIC Shader(const std::istream& stream);
     static Shader HOTFISH_PUBLIC fromFile(std::string_view filename);
     static Shader HOTFISH_PUBLIC compile(std::string_view source, ShaderType type);
@@ -97,6 +100,30 @@ class Shader {
 
    private:
     std::vector<uint32_t> array;
+
+    inline void fromBytes(const char* data, size_t size) {
+        array.reserve(size);
+        // SPIR-V is somewhat annoying in defining the code as a stream of
+        // words, not bytes. We may need to endian-swap.
+        if (size < 8 || (size & 3) != 0)
+            throw std::runtime_error("not a valid SPIR-V binary");
+        const uint32_t* wordPtr = reinterpret_cast<const uint32_t*>(data);
+        size_t wordSize = size >> 2;
+        uint32_t magic = *wordPtr;
+        if (magic == 0x07230203) {
+            // endianness is good, pass it straight through
+            array.insert(array.begin(), wordPtr, wordPtr + wordSize);
+        } else if (magic == 0x03022307) {
+            for (int i = 0; i < wordSize; ++i) {
+                array.push_back(((wordPtr[i] & 0xff000000) >> 24) |
+                                ((wordPtr[i] & 0x00ff0000) >> 8) |
+                                ((wordPtr[i] & 0x0000ff00) << 8) |
+                                ((wordPtr[i] & 0x000000ff) << 24));
+            }
+        } else {
+            throw std::runtime_error("not a valid SPIR-V binary");
+        }
+    }
 };
 
 class ShaderCompileError : std::exception {
@@ -227,8 +254,8 @@ enum PrimitiveTopology {
 
 struct VertexAttribute {
     int location;
-    int offset;
-    int size;
+    size_t offset;
+    size_t size;
     DType dtype;
 };
 
@@ -337,6 +364,12 @@ class DescriptorSetBuilder {
     }
     virtual dynamic_binding_t addDynamicBuffer(Buffer* buffer, size_t byteCount) = 0;
     virtual binding_t addTexture(Image* image) = 0;
+    virtual binding_t addTextureArray(const std::vector<Image*>& images) = 0;
+    template<typename Iterator>
+    inline binding_t addTextureArray(Iterator begin, Iterator end) {
+        std::vector<Image*> images(begin, end);
+        return addTextureArray(images);
+    }
     virtual void addDisposalCallback(
         std::function<void(DescriptorSet*)> onDispose) = 0;
     virtual DescriptorSet* create() = 0;
@@ -348,15 +381,14 @@ class PipelineBuilder {
     virtual void vertexShader(const Shader& shader) = 0;
     virtual binding_t addVertexBinding(int stride, int numAttributes,
                                        const VertexAttribute* attributes) = 0;
-    inline binding_t addVertexBinding(DType dtype, int numAttributes, const int* sizes) {
+    inline binding_t addVertexBinding(int loc, DType dtype, int numAttributes, const int* sizes) {
         VertexAttribute attrs[numAttributes];
-        int loc = 0;
         int ofs = 0;
         for (int i = 0; i < numAttributes; ++ i) {
-            attrs[loc].location = loc;
-            attrs[loc].offset = ofs;
-            attrs[loc].size = sizes[i];
-            attrs[loc].dtype = dtype;
+            attrs[i].location = loc;
+            attrs[i].offset = ofs;
+            attrs[i].size = sizes[i];
+            attrs[i].dtype = dtype;
             ofs += sizes[i] * dtype_size(dtype);
             ++loc;
         }
@@ -367,9 +399,9 @@ class PipelineBuilder {
         return addVertexBinding(stride, std::size(attributes),
                                 std::data(attributes));
     }
-    inline binding_t addVertexBinding(DType dtype,
+    inline binding_t addVertexBinding(int loc, DType dtype,
                                       std::initializer_list<int> sizes) {
-        return addVertexBinding(dtype, sizes.size(), sizes.begin());
+        return addVertexBinding(loc, dtype, sizes.size(), sizes.begin());
     }
     virtual void fragmentShader(const Shader& shader) = 0;
     virtual set_t addDescriptorSet(const DescriptorSet* descriptorSet) = 0;
@@ -417,8 +449,10 @@ class ResourceGroup {
     virtual RenderPass* addRenderPass(int multisampleLevel = 0) = 0;
     virtual Buffer* allocateBuffer(size_t size, bool shared = false) = 0;
     virtual Image* loadImage(std::istream& stream) = 0;
-    Image* HOTFISH_PUBLIC loadImage(std::string_view filename);
+    virtual Image* loadImage(const char* data, size_t size) = 0;
+    Image* HOTFISH_PUBLIC loadImageFromFile(std::string_view filename);
     virtual Semaphore* createSemaphore(uint64_t initialValue = 0) = 0;
+    virtual Window* window() = 0;
 };
 
 struct BufferRegion {
@@ -432,10 +466,12 @@ class DrawContext {
     virtual void renderPass(RenderPass* renderPass) = 0;
     virtual void pipeline(Pipeline* pipeline) = 0;
     virtual void descriptorSet(set_t set, DescriptorSet* descriptorSet) = 0;
-    virtual void vertexBuffer(Buffer* buffer, size_t offset) = 0;
-    inline void vertexBuffer(Buffer* buffer) { vertexBuffer(buffer, 0); }
+    virtual void vertexBuffer(binding_t binding, Buffer* buffer, size_t offset) = 0;
+    virtual void vertexBuffers(binding_t binding, const BufferRegion* buffers, size_t count) = 0;
+    inline void vertexBuffer(binding_t binding, Buffer* buffer) { vertexBuffer(binding, buffer, 0); }
+    inline void vertexBuffer(Buffer* buffer) { vertexBuffer(0, buffer, 0); }
     inline void vertexBuffer(BufferRegion region) {
-        vertexBuffer(region.buffer, region.offset);
+        vertexBuffer(0, region.buffer, region.offset);
     }
     virtual void indexBuffer(Buffer* buffer, size_t offset) = 0;
     inline void indexBuffer(Buffer* buffer) { indexBuffer(buffer, 0); }
@@ -636,6 +672,7 @@ struct DrawScope {
     DrawScope(Window* window) : context(window->drawContext()) {}
     ~DrawScope() { context->present(); }
     DrawContext* operator->() { return context; }
+    operator DrawContext* () { return context; }
 
    private:
     DrawContext* context;

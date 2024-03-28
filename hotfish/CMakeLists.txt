@@ -11,10 +11,32 @@ set(hotfish_SOURCES
     descriptor.cc
     image.cc
     semaphore.cc
+    rendergraph.cc
+    default.vert
+    default.frag
     parse_obj.cc 
     parse_gltf.cc
     blender.cc
 )
+
+file(GLOB SHADERS *.vert *.frag *.comp)
+foreach(SHADER IN LISTS SHADERS)
+    get_filename_component(FILENAME ${SHADER} NAME)
+    add_custom_command(OUTPUT ${PROJECT_BINARY_DIR}/hotfish/${FILENAME}.spv
+        COMMAND ${Vulkan_GLSLC_EXECUTABLE} ${SHADER} -o ${PROJECT_BINARY_DIR}/hotfish/${FILENAME}.spv
+        DEPENDS ${SHADER}
+        COMMENT "Compiling shader {$FILENAME}")
+    list(APPEND SPV_SHADERS ${PROJECT_BINARY_DIR}/hotfish/${FILENAME}.spv)
+endforeach()
+add_custom_target(spv_shaders ALL DEPENDS ${SPV_SHADERS})
+
+include(FileEmbed)
+FileEmbedSetup()
+add_dependencies(file_embed spv_shaders)
+foreach(SPV IN LISTS SPV_SHADERS)
+    FileEmbedAdd(${SPV})
+endforeach()
+FileEmbedAdd(${CMAKE_CURRENT_SOURCE_DIR}/checker.png spv_shaders)
 
 if(Python_FOUND)
     set(hotfish_SOURCES ${hotfish_SOURCES} python.cc)
@@ -44,7 +66,10 @@ target_link_libraries(hotfish
         shaderc
         glm::glm
         GPUOpen::VulkanMemoryAllocator
+        file_embed
 )
+add_dependencies(hotfish spv_shaders ${file_embed_SOURCES})
+
 if(CUDAToolkit_FOUND)
     target_compile_definitions(hotfish PUBLIC BUILD_CUDA_SUPPORT)
     target_link_libraries(hotfish PRIVATE CUDA::cudart_static)

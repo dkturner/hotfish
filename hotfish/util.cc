@@ -113,6 +113,11 @@ ImageReader::ImageReader(std::istream& stream) {
                                       &channels, STBI_rgb_alpha);
 }
 
+ImageReader::ImageReader(const char* data, size_t size) {
+    pixels = stbi_load_from_memory(reinterpret_cast<const stbi_uc*>(data), size,
+                                   &width, &height, &channels, STBI_rgb_alpha);
+}
+
 ImageReader::~ImageReader() {
     stbi_image_free(pixels);
 }
@@ -126,9 +131,7 @@ HOTFISH_PUBLIC Shader::Shader(const std::istream& stream) {
     if ((str.length() & 3) != 0)
         throw std::runtime_error(
             "shader binary length must be a multiple of four");
-    const uint32_t* begin = reinterpret_cast<const uint32_t*>(str.data());
-    const uint32_t* end = begin + (str.length() >> 2);
-    this->array = std::vector<uint32_t>(begin, end);
+    fromBytes(str.data(), str.length());
 }
 
 HOTFISH_PUBLIC Shader Shader::fromFile(std::string_view filename) {
@@ -175,7 +178,7 @@ HOTFISH_PUBLIC Shader Shader::compile(std::string_view source, ShaderType type) 
     return Shader(result.cbegin(), result.cend());
 }
 
-HOTFISH_PUBLIC Image* ResourceGroup::loadImage(std::string_view filename) {
+HOTFISH_PUBLIC Image* ResourceGroup::loadImageFromFile(std::string_view filename) {
     std::ifstream stream(filename.data(), std::ios::in | std::ios::binary);
     return loadImage(stream);
 }

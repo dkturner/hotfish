@@ -63,6 +63,7 @@ class HOTFISH_LOCAL ImageData {
 class HOTFISH_LOCAL ImageReader : public ImageData {
    public:
     ImageReader(std::istream& stream);
+    ImageReader(const char* data, size_t size);
     ~ImageReader();
 };
 

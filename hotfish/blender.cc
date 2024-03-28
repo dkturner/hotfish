@@ -1079,7 +1079,10 @@ static hotfish::Mesh* readMesh(hotfish::Container* container, const BlenderObjec
         vertices.clear();
     }
     mesh->indexResource = mesh->scene->addResource(polyData.begin(), polyData.end());
-    vb.attributes.push_back(hotfish::VertexAttribute { 0, 0, 3, hotfish::float32 });
+    vb.attributes.push_back(hotfish::NamedVertexAttribute {
+        .attribute = { 0, 0, 3, hotfish::float32 },
+        .name = hotfish::VERTEX_POSITION
+    });
     mesh->vertexBindings.emplace_back(std::move(vb));
     return mesh;
 }
@@ -1126,7 +1129,7 @@ static void walkCollection(hotfish::Container* container, const BlenderObject& o
                 float M[4][4];
                 matmul(parentinv, obmat, M);
                 xf->set(M);
-                apply->state(xf);
+                apply->set(xf);
                 BlenderObject data = ob["data"];
                 if (data.isType("Mesh"))
                     apply->then(readMesh(container, ob, data));

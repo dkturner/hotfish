@@ -21,27 +21,66 @@ class WavefrontObjReader {
     hotfish::SceneNode* addToScene(hotfish::Scene* scene) const {
         std::map<std::string, MeshBuilder> meshes;
         extractMeshBuilders(meshes);
+        auto resource = createBuffer(scene, meshes);
         auto container = scene->add<hotfish::Container>();
         for (auto kv : meshes) {
             auto mesh = scene->add<hotfish::Mesh>();
             mesh->name = kv.first;
             container->add(mesh);
-            hotfish::VertexBinding vb {};
-            vb.resource = scene->addResource(
-                kv.second.meshData.begin(), kv.second.meshData.end());
             mesh->indexResource = scene->addResource(
                 kv.second.triangles.begin(), kv.second.triangles.end());
-            vb.stride = kv.second.stride;
-            int nAttrs = vb.stride / (3 * 4);
-            for (int i = 0; i < nAttrs; ++i) {
-                vb.attributes.push_back(hotfish::VertexAttribute{
-                    .location = i,
-                    .offset = i * (3 * 4),
-                    .size = 3 * 4,
-                    .dtype = hotfish::DType::float32
+            mesh->indexCount = kv.second.triangles.size();
+            mesh->indexOffset = 0;
+            mesh->vertexBindings.emplace_back(hotfish::VertexBinding {
+                .resource = resource,
+                .stride = 3 * sizeof(float),
+                .offset = kv.second.vertexOffset,
+                .length = kv.second.vertexData.size() * 3 * 4,
+                .attributes = { {
+                    .attribute = { 
+                        .location = 0,
+                        .offset = 0,
+                        .size = 3*4,
+                        .dtype=hotfish::DType::float32
+                    },
+                    .name = hotfish::VERTEX_POSITION
+                } }
+            });
+            if (kv.second.normalData.size() > 0) {
+                mesh->vertexBindings.emplace_back(hotfish::VertexBinding {
+                    .resource = resource,
+                    .stride = 3 * sizeof(float),
+                    .offset = kv.second.normalOffset,
+                    .length = kv.second.normalData.size() * 3 * 4,
+                    .attributes = { {
+                        .attribute = { 
+                            .location = 1,
+                            .offset = 0,
+                            .size = 3*4,
+                            .dtype=hotfish::DType::float32
+                        },
+                        .name = hotfish::VERTEX_NORMAL
+                    } }
                 });
             }
-            mesh->vertexBindings.emplace_back(std::move(vb));
+            size_t texCoordSize = tex2 ? 2 * 4 : 3 * 4;
+            if (kv.second.textureData.size() > 0) {
+                mesh->vertexBindings.emplace_back(hotfish::VertexBinding {
+                    .resource = resource,
+                    .stride = texCoordSize,
+                    .offset = kv.second.textureOffset,
+                    .length = kv.second.textureData.size() * texCoordSize,
+                    .attributes = { {
+                        .attribute = { 
+                            .location = 2,
+                            .offset = 0,
+                            .size = texCoordSize,
+                            .dtype=hotfish::DType::float32
+                        },
+                        .name = hotfish::VERTEX_TEXCOORD_0
+                    } }
+                });
+            }
         }
         return container;
     }
@@ -55,17 +94,22 @@ class WavefrontObjReader {
     };
 
     struct MeshBuilder {
-        std::vector<glm::vec3> meshData;
+        std::vector<float> vertexData;
+        std::vector<float> normalData;
+        std::vector<float> textureData;
         std::vector<uint32_t> triangles;
         std::map<std::tuple<int, int, int>, int> bufLoc;
         int locsUsed;
-        int stride;
+        size_t vertexOffset;
+        size_t normalOffset;
+        size_t textureOffset;
     };
     std::vector<glm::vec3> vertices;
     std::vector<glm::vec3> texCoords;
     std::vector<glm::vec3> normals;
     std::vector<FaceDef> faces;
     std::string currentGroup = "object";
+    bool tex2 = true;
 
     void parse(std::istream &stream) {
         std::string line;
@@ -88,8 +132,11 @@ class WavefrontObjReader {
         }
         transformVertices(vertices);
         transformVertices(normals);
-        for (int i = 0; i < texCoords.size(); ++ i)
+        for (int i = 0; i < texCoords.size(); ++ i) {
             texCoords[i].y = 1 - texCoords[i].y;
+            if (texCoords[i].z != 0)
+                tex2 = false;
+        }
     }
 
     void transformVertices(std::vector<glm::vec3>& list) {
@@ -153,6 +200,21 @@ class WavefrontObjReader {
         faces.push_back(face);
     }
 
+    hotfish::resource_t createBuffer(hotfish::Scene* scene, std::map<std::string, MeshBuilder>& meshes) const {
+        std::vector<float> data;
+        for (auto it = meshes.begin(); it != meshes.end(); ++ it) {
+            it->second.vertexOffset = data.size() * 4;
+            data.insert(data.end(), it->second.vertexData.begin(), it->second.vertexData.end());
+            it->second.normalOffset = data.size() * 4;
+            if (it->second.normalData.size() > 0)
+                data.insert(data.end(), it->second.normalData.begin(), it->second.normalData.end());
+            it->second.textureOffset = data.size() * 4;
+            if (it->second.textureData.size() > 0)
+                data.insert(data.end(), it->second.textureData.begin(), it->second.textureData.end());
+        }
+        return scene->addResource(data.begin(), data.end());
+    }
+
     void extractMeshBuilders(std::map<std::string, MeshBuilder>& meshes) const {
         int created = 0;
         int reused = 0;
@@ -173,28 +235,33 @@ class WavefrontObjReader {
                     loc = mesh->locsUsed;
                     ++mesh->locsUsed;
                     mesh->bufLoc[key] = loc;
-                    int stride = 3 * 4;
-                    mesh->meshData.push_back(vertices[fd.vertices[i]]);
-                    if (fd.texCoords.has_value()) {
-                        stride += 3 * 4;
-                        mesh->meshData.push_back(
-                            texCoords[fd.texCoords.value()[i]]);
-                    }
+                    auto& vtx = vertices[fd.vertices[i]];
+                    mesh->vertexData.push_back(vtx.x);
+                    mesh->vertexData.push_back(vtx.y);
+                    mesh->vertexData.push_back(vtx.z);
                     if (fd.normals.has_value()) {
-                        stride += 3 * 4;
-                        mesh->meshData.push_back(
-                            normals[fd.normals.value()[i]]);
+                        auto& nml = normals[fd.normals.value()[i]];
+                        mesh->normalData.push_back(nml.x);
+                        mesh->normalData.push_back(nml.y);
+                        mesh->normalData.push_back(nml.z);
                     }
-                    if (stride != mesh->stride && mesh->stride > 0) {
-                        int nOld = mesh->stride / (3 * 4);
-                        int nInsert = (stride - mesh->stride) / (3 * 4);
-                        for (int j = loc - 1; j >= 0; --j)
-                            for (int k = 0; k < nInsert; ++k)
-                                mesh->meshData.insert(
-                                    mesh->meshData.begin() + (j * nOld + 1),
-                                    glm::vec3(0));
+                    if (fd.texCoords.has_value()) {
+                        auto& tuv = texCoords[fd.texCoords.value()[i]];
+                        mesh->textureData.push_back(tuv.x);
+                        mesh->textureData.push_back(tuv.y);
+                        if (!tex2)
+                            mesh->textureData.push_back(tuv.z);
                     }
-                    mesh->stride = stride;
+                    // if (stride != mesh->stride && mesh->stride > 0) {
+                    //     int nOld = mesh->stride / (3 * 4);
+                    //     int nInsert = (stride - mesh->stride) / (3 * 4);
+                    //     for (int j = loc - 1; j >= 0; --j)
+                    //         for (int k = 0; k < nInsert; ++k)
+                    //             mesh->meshData.insert(
+                    //                 mesh->meshData.begin() + (j * nOld + 1),
+                    //                 glm::vec3(0));
+                    // }
+                    // mesh->stride = stride;
                     ++created;
                 } else {
                     ++reused;

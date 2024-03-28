@@ -51,6 +51,15 @@ public:
         return img;
     }
 
+    hotfish::Image* loadImage(const char* data, size_t size) override {
+        ensureValidState();
+        ImageReader image(data, size);
+        auto img = _newImage(window(), this, &image);
+        attach(img);
+        deleteWithGroup(img);
+        return img;
+    }
+
     hotfish::Semaphore* createSemaphore(uint64_t initialValue) override {
         ensureValidState();
         auto sema = _newSemaphore(window(), this, initialValue);
@@ -107,6 +116,49 @@ std::unique_ptr<hotfish::ResourceGroup> BaseResourceGroup<Base, Derived>::addRes
     return std::unique_ptr<hotfish::ResourceGroup>(rg);
 }
 
+class HostAllocator {
+   public:
+    HostAllocator() {
+        callbacks = {
+            .pUserData = this,
+            .pfnAllocation = &HostAllocator::malloc,
+            .pfnReallocation = &HostAllocator::realloc,
+            .pfnFree = &HostAllocator::free
+        };
+    }
+    ~HostAllocator() {
+        for (auto it : chunks)
+            std::free(it.first);
+    }
+    operator VkAllocationCallbacks*() { return &callbacks; }
+
+   private:
+    VkAllocationCallbacks callbacks;
+    std::map<void*, size_t> chunks;
+
+    static void* malloc(void* userData, size_t size, size_t alignment,
+                        VkSystemAllocationScope scope) {
+        HostAllocator* self = static_cast<HostAllocator*>(userData);
+        void* p = std::malloc(size);
+        self->chunks[p] = size;
+        return p;
+    }
+    static void* realloc(void* userData, void* original, size_t size, size_t alignment, VkSystemAllocationScope scope) {
+        HostAllocator* self = static_cast<HostAllocator*>(userData);
+        void* p = std::malloc(size);
+        auto it = self->chunks.find(original);
+        std::memcpy(p, original, it->second);
+        self->chunks[p] = size;
+        self->chunks.erase(it);
+        return p;
+    }
+    static void free(void* userData, void* hostData) {
+        HostAllocator* self = static_cast<HostAllocator*>(userData);
+        auto it = self->chunks.find(hostData);
+        std::free(hostData);
+        self->chunks.erase(it);
+    }
+};
 
 class VulkanWindow : public BaseResourceGroup<IVulkanWindow, VulkanWindow> {
 public:
@@ -180,6 +232,10 @@ public:
     hotfish::DrawContext* drawContext() override {
         ftrace();
         ensureValidSwapchain();
+        if (firstShow) {
+            glfwShowWindow(window);
+            firstShow = false;
+        }
         auto dc = dcPool[dcIndex];
         if (!dc->beginRecording()) {
             ldebug("drawContext: No swapchain after starting recording");
@@ -297,7 +353,8 @@ private:
     VkInstance vulkan;
     VkPhysicalDevice physicalDevice = VK_NULL_HANDLE;
     VkPhysicalDeviceProperties deviceProperties;
-    VkPhysicalDeviceFeatures deviceFeatures;
+    VkPhysicalDeviceFeatures2 deviceFeatures;
+    VkPhysicalDeviceDescriptorIndexingFeatures indexingFeatures;
     VkDevice device = VK_NULL_HANDLE;
     uint8_t deviceUUID[VK_UUID_SIZE];
     std::unique_ptr<AllocationManager> allocator;
@@ -313,11 +370,13 @@ private:
     VkFormat depthFormat;
     bool swapchainInvalid;
     ICudaDevice* cudaSupport = nullptr;
+    bool firstShow = true;
 
     void initVulkan(const char* title, int desiredWidth, int desiredHeight,
                     hotfish::WindowCreateFlags flags) {
         glfwInit();
         glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
+        glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
         int width = desiredWidth;
         int height = desiredHeight;
         if ((flags & hotfish::unscaledDPI) == 0) {
@@ -417,17 +476,34 @@ private:
         vkGetPhysicalDeviceProperties(physicalDevice, &deviceProperties);
         fetchDeviceUUID();
 
-        deviceFeatures = {};
-        deviceFeatures.samplerAnisotropy = VK_TRUE;
-        VkDeviceCreateInfo createInfo{};
-        createInfo.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
-        createInfo.pQueueCreateInfos = queueCreateInfos.data();
-        createInfo.queueCreateInfoCount = static_cast<uint32_t>(queueCreateInfos.size());;
-        createInfo.pEnabledFeatures = &deviceFeatures;
-        createInfo.enabledExtensionCount = 0;
-        createInfo.enabledLayerCount = 0;
-        createInfo.enabledExtensionCount = static_cast<uint32_t>(deviceExtensions.size());
-        createInfo.ppEnabledExtensionNames = deviceExtensions.data();
+        HostAllocator hostMem;
+        deviceFeatures.pNext = nullptr;
+        VkPhysicalDeviceRobustness2FeaturesEXT enabledRobustness {
+            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT,
+            .nullDescriptor = VK_TRUE
+        };
+        VkPhysicalDeviceDescriptorIndexingFeatures enabledIndexing {
+            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_FEATURES,
+            .pNext = &enabledRobustness,
+            .descriptorBindingPartiallyBound = VK_TRUE,
+            .runtimeDescriptorArray = VK_TRUE,
+        };
+        VkPhysicalDeviceFeatures2 enabledFeatures {
+            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
+            .pNext = &enabledIndexing,
+            .features = {
+                .samplerAnisotropy = VK_TRUE
+            },
+        };
+        VkDeviceCreateInfo createInfo {
+            .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
+            .pNext = &enabledFeatures,
+            .queueCreateInfoCount = static_cast<uint32_t>(queueCreateInfos.size()),
+            .pQueueCreateInfos = queueCreateInfos.data(),
+            .enabledLayerCount = 0,
+            .enabledExtensionCount = static_cast<uint32_t>(deviceExtensions.size()),
+            .ppEnabledExtensionNames = deviceExtensions.data(),
+        };
         if (vkCreateDevice(physicalDevice, &createInfo, nullptr, &this->device) != VK_SUCCESS)
             throw std::runtime_error("failed to create logical device");
 
@@ -486,13 +562,28 @@ private:
         vkGetPhysicalDeviceProperties(device, &deviceProperties);
         if (deviceProperties.deviceType != VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU)
             return false;
-        VkPhysicalDeviceFeatures deviceFeatures;
-        vkGetPhysicalDeviceFeatures(device, &deviceFeatures);
-        if (!deviceFeatures.geometryShader)
+        VkPhysicalDeviceRobustness2FeaturesEXT robustnessFeatures {
+            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT,
+        };
+        indexingFeatures = {
+            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_FEATURES,
+            .pNext = &robustnessFeatures,
+        };
+        deviceFeatures = {
+            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
+            .pNext = &indexingFeatures,
+        };
+        vkGetPhysicalDeviceFeatures2(device, &deviceFeatures);
+        if (!deviceFeatures.features.geometryShader)
             return false;
-        if (!deviceFeatures.samplerAnisotropy)
+        if (!deviceFeatures.features.samplerAnisotropy)
             return false;
-
+        if (!indexingFeatures.descriptorBindingPartiallyBound)
+            return false;
+        if (!indexingFeatures.runtimeDescriptorArray)
+            return false;
+        if (!robustnessFeatures.nullDescriptor)
+            return false;
         uint32_t extensionCount;
         vkEnumerateDeviceExtensionProperties(device, nullptr, &extensionCount, nullptr);
         std::vector<VkExtensionProperties> availableExtensions(extensionCount);

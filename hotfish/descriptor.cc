@@ -48,6 +48,7 @@ class VulkanDescriptorSet : public IDescriptorSet {
         for (int i = 0; i < swapchainSize; ++ i) {
             std::vector<VkWriteDescriptorSet> descriptorWrites;
             std::vector<VkDescriptorBufferInfo> bufferInfos;
+            bufferInfos.reserve(ubos.size());
             for (int j = 0; j < ubos.size(); ++j) {
                 VkDescriptorBufferInfo bufferInfo;
                 bufferInfo.buffer = ubos[j].buffer->vkBuffer;
@@ -77,23 +78,28 @@ class VulkanDescriptorSet : public IDescriptorSet {
                 });
             }
             std::vector<VkDescriptorImageInfo> imageInfos;
+            imageInfos.reserve(textures.size());
             for (int j = 0; j < textures.size(); ++ j) {
                 VkDescriptorImageInfo imageInfo;
                 imageInfo.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
                 imageInfo.imageView = textures[j].imageView;
                 imageInfo.sampler = textures[j].sampler;
                 imageInfos.push_back(std::move(imageInfo));
-                descriptorWrites.push_back(VkWriteDescriptorSet{
-                    .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-                    .dstSet = descriptorSets[i],
-                    .dstBinding = textures[j].binding,
-                    .dstArrayElement = 0,
-                    .descriptorCount = 1,
-                    .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-                    .pImageInfo = &imageInfos.back(),
-                    .pBufferInfo = nullptr,
-                    .pTexelBufferView = nullptr
-                });
+                if (j > 0 && descriptorWrites.back().dstBinding == textures[j].binding) {
+                    ++descriptorWrites.back().descriptorCount;
+                } else {
+                    descriptorWrites.push_back(VkWriteDescriptorSet{
+                        .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+                        .dstSet = descriptorSets[i],
+                        .dstBinding = textures[j].binding,
+                        .dstArrayElement = 0,
+                        .descriptorCount = 1,
+                        .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                        .pImageInfo = &imageInfos.back(),
+                        .pBufferInfo = nullptr,
+                        .pTexelBufferView = nullptr
+                    });
+                }
             }
             vkUpdateDescriptorSets(window->vkDevice(), descriptorWrites.size(),
                                    descriptorWrites.data(), 0, nullptr);
@@ -180,6 +186,9 @@ class VulkanDescriptorSetBuilder : public hotfish::DescriptorSetBuilder {
     }
 
     hotfish::binding_t addUniform(size_t size) override {
+        // todo - should get minUniformAlignment from device limits
+        if ((size & 0x3f) != 0)
+            size = (size & ~0x3f) + 0x40;
         hotfish::binding_t binding = std::size(layoutBindings);
         VkDescriptorSetLayoutBinding layoutBinding{};
         layoutBinding.binding = binding;
@@ -254,41 +263,25 @@ class VulkanDescriptorSetBuilder : public hotfish::DescriptorSetBuilder {
     hotfish::binding_t addTexture(hotfish::Image* image) override {
         auto vimg = static_cast<IVulkanImage*>(image);
         hotfish::binding_t binding = std::size(layoutBindings);
-        VkImageViewCreateInfo viewInfo{};
-        viewInfo.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
-        viewInfo.image = vimg->vkImage;
-        viewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
-        viewInfo.format = VK_FORMAT_R8G8B8A8_SRGB;
-        viewInfo.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-        viewInfo.subresourceRange.baseMipLevel = 0;
-        viewInfo.subresourceRange.levelCount = 1;
-        viewInfo.subresourceRange.baseArrayLayer = 0;
-        viewInfo.subresourceRange.layerCount = 1;
-        VkSamplerCreateInfo samplerInfo{};
-        samplerInfo.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
-        samplerInfo.magFilter = VK_FILTER_LINEAR;
-        samplerInfo.minFilter = VK_FILTER_LINEAR;
-        samplerInfo.addressModeU = VK_SAMPLER_ADDRESS_MODE_REPEAT;
-        samplerInfo.addressModeV = VK_SAMPLER_ADDRESS_MODE_REPEAT;
-        samplerInfo.addressModeW = VK_SAMPLER_ADDRESS_MODE_REPEAT;
-        samplerInfo.anisotropyEnable = VK_TRUE;
-        samplerInfo.maxAnisotropy = window->vkDeviceProperties()->limits.maxSamplerAnisotropy;
-        samplerInfo.borderColor = VK_BORDER_COLOR_INT_OPAQUE_BLACK;
-        samplerInfo.unnormalizedCoordinates = VK_FALSE;
-        samplerInfo.compareEnable = VK_FALSE;
-        samplerInfo.compareOp = VK_COMPARE_OP_ALWAYS;
-        samplerInfo.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
-        samplerInfo.mipLodBias = 0.0f;
-        samplerInfo.minLod = 0.0f;
-        samplerInfo.maxLod = 0.0f;
-        textures.push_back(TextureBuffer {
-            .binding = binding,
-            .imageViewCreateInfo = viewInfo,
-            .samplerCreateInfo = samplerInfo
-        });
+        addTextureViewAndSampler(vimg, binding);
         VkDescriptorSetLayoutBinding samplerLayoutBinding{};
         samplerLayoutBinding.binding = binding;
         samplerLayoutBinding.descriptorCount = 1;
+        samplerLayoutBinding.descriptorType =
+            VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        samplerLayoutBinding.pImmutableSamplers = nullptr;
+        samplerLayoutBinding.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+        layoutBindings.push_back(samplerLayoutBinding);
+        return binding;
+    }
+
+    hotfish::binding_t addTextureArray(const std::vector<hotfish::Image*>& images) override {
+        hotfish::binding_t binding = std::size(layoutBindings);
+        for (auto im : images)
+            addTextureViewAndSampler(static_cast<IVulkanImage*>(im), binding);
+        VkDescriptorSetLayoutBinding samplerLayoutBinding{};
+        samplerLayoutBinding.binding = binding;
+        samplerLayoutBinding.descriptorCount = images.size();
         samplerLayoutBinding.descriptorType =
             VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
         samplerLayoutBinding.pImmutableSamplers = nullptr;
@@ -360,6 +353,41 @@ class VulkanDescriptorSetBuilder : public hotfish::DescriptorSetBuilder {
     std::vector<UniformBuffer> ubos;
     std::vector<TextureBuffer> textures;
     std::list<std::function<void (hotfish::DescriptorSet*)>> disposeCallbacks;
+
+    void addTextureViewAndSampler(IVulkanImage* vimg,
+                                  hotfish::binding_t binding) {
+        VkImageViewCreateInfo viewInfo{};
+        viewInfo.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+        viewInfo.image = vimg->vkImage;
+        viewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
+        viewInfo.format = VK_FORMAT_R8G8B8A8_SRGB;
+        viewInfo.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+        viewInfo.subresourceRange.baseMipLevel = 0;
+        viewInfo.subresourceRange.levelCount = 1;
+        viewInfo.subresourceRange.baseArrayLayer = 0;
+        viewInfo.subresourceRange.layerCount = 1;
+        VkSamplerCreateInfo samplerInfo{};
+        samplerInfo.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
+        samplerInfo.magFilter = VK_FILTER_LINEAR;
+        samplerInfo.minFilter = VK_FILTER_LINEAR;
+        samplerInfo.addressModeU = VK_SAMPLER_ADDRESS_MODE_REPEAT;
+        samplerInfo.addressModeV = VK_SAMPLER_ADDRESS_MODE_REPEAT;
+        samplerInfo.addressModeW = VK_SAMPLER_ADDRESS_MODE_REPEAT;
+        samplerInfo.anisotropyEnable = VK_TRUE;
+        samplerInfo.maxAnisotropy =
+            window->vkDeviceProperties()->limits.maxSamplerAnisotropy;
+        samplerInfo.borderColor = VK_BORDER_COLOR_INT_OPAQUE_BLACK;
+        samplerInfo.unnormalizedCoordinates = VK_FALSE;
+        samplerInfo.compareEnable = VK_FALSE;
+        samplerInfo.compareOp = VK_COMPARE_OP_ALWAYS;
+        samplerInfo.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
+        samplerInfo.mipLodBias = 0.0f;
+        samplerInfo.minLod = 0.0f;
+        samplerInfo.maxLod = 0.0f;
+        textures.push_back(TextureBuffer{.binding = binding,
+                                         .imageViewCreateInfo = viewInfo,
+                                         .samplerCreateInfo = samplerInfo});
+    }
 };
 
 hotfish::DescriptorSetBuilder* _newDescriptorSetBuilder(

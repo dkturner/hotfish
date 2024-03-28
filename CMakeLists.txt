@@ -4,7 +4,7 @@ if(${CMAKE_VERSION} VERSION_LESS 3.12)
     cmake_policy(VERSION ${CMAKE_MAJOR_VERSION}.${CMAKE_MINOR_VERSION})
 endif()
 
-project(hotfish VERSION 0.1.0 LANGUAGES CXX)
+project(hotfish VERSION 0.1.0 LANGUAGES CXX C)
 set(CMAKE_CXX_VISIBILITY_PRESET hidden)
 
 include(CheckLanguage)

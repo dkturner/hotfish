@@ -15,8 +15,8 @@ const char* vertexShaderCode = R"SHADER(
 #version 450
 
 layout(location = 0) in vec3 position;
-layout(location = 1) in vec3 texCoord;
-layout(location = 2) in vec3 normal;
+layout(location = 1) in vec3 normal;
+layout(location = 2) in vec2 texCoord;
 layout(binding = 0) uniform UniformBufferObject {
     mat4 model;
     mat4 view;
@@ -167,7 +167,7 @@ struct SceneNodeDescriber {
 
     std::string visit(Mesh* mesh) {
         std::ostringstream ss;
-        ss << "A mesh with " << mesh->indexCount() << " indices";
+        ss << "A mesh with " << mesh->indexCount << " indices";
         return ss.str();
     }
 };
@@ -201,14 +201,13 @@ static const glm::mat4 OpenGLToVulkan(
 );
 
 int main() {
+    auto app = Window::create(validationEnabled);
     auto scene = std::make_unique<Scene>();
     auto model = scene->loadWavefrontObj("teapot.obj");
-
-    auto app = Window::create(validationEnabled);
-    // The preferred approach is to create a SceneRenderer, but
-    // here we show the underlying steps the SceneRenderer would
-    // perform using the imperative API.
-    auto teximg = app->loadImage("dragon.jpg");
+    // The preferred approach is to create a RenderGraph from a Scene, but
+    // here we show the underlying steps the RenderGraph would perform
+    // using the imperative API.
+    auto teximg = app->loadImageFromFile("dragon.jpg");
     auto db = app->addDescriptorSet();
     auto ubo = db->addUniform<Uniforms>();
     auto tex = db->addTexture(teximg);
@@ -223,9 +222,16 @@ int main() {
         std::cerr << error << std::endl;
         return EXIT_FAILURE;
     }
-    pb->addVertexBinding(DType::float32, {3, 3, 3});
+    // Three separate bindings. We could alternatively have packed the
+    // vertex attributes together, but by default the .obj loader will 
+    // keep them separate to better support generic shaders, and we don't
+    // want to repack them.
+    pb->addVertexBinding(0, DType::float32, {3}); // vertex
+    pb->addVertexBinding(1, DType::float32, {3}); // normal
+    pb->addVertexBinding(2, DType::float32, {2}); // texture
     pb->addDescriptorSet(ds);
     auto teapotPipeline = pb->attach(renderPass);
+
     pb = app->addPipeline();
     try {
         pb->vertexShader(floorVtxShader);
@@ -245,6 +251,17 @@ int main() {
     auto buf = app->allocateBuffer(bufSize);
     buf->setData(vertices.data, vertices.data + vertices.size);
     buf->setData(indices.data, indices.data + indices.size, indexDataOffset);
+    std::array<BufferRegion, 3> vertexRegions = {
+        BufferRegion{.buffer = buf,
+                     .offset = mesh->vertexBindings[0].offset,
+                     .size = mesh->vertexBindings[0].length},
+        BufferRegion{.buffer = buf,
+                     .offset = mesh->vertexBindings[1].offset,
+                     .size = mesh->vertexBindings[1].length},
+        BufferRegion{.buffer = buf,
+                     .offset = mesh->vertexBindings[2].offset,
+                     .size = mesh->vertexBindings[2].length},
+    };
 
     Uniforms mvp;
     glm::mat4 viewA =
@@ -294,9 +311,9 @@ int main() {
         d->drawVertices(6);
         d->pipeline(teapotPipeline);
         d->descriptorSet(0, ds);
-        d->vertexBuffer(buf);
+        d->vertexBuffers(0, vertexRegions.data(), vertexRegions.size());
         d->indexBuffer(buf, indexDataOffset);
-        d->drawIndices(mesh->indexCount());
+        d->drawIndices(mesh->indexCount);
     }
     return EXIT_SUCCESS;
 }

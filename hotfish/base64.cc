@@ -1,4 +1,4 @@
-#include <strstream>
+#include <sstream>
 #define HOTFISH_SAUCE
 #include "common.hpp"
 

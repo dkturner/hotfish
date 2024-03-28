@@ -184,11 +184,35 @@ public:
                            VK_SHADER_STAGE_ALL, offset, size, data);
     }
 
-    void vertexBuffer(hotfish::Buffer* buffer, size_t offset) override {
+    void vertexBuffer(hotfish::binding_t binding, hotfish::Buffer* buffer, size_t offset) override {
         guardRecordMode();
-        auto vb = static_cast<IBuffer*>(buffer);
         VkDeviceSize deviceOffset = offset;
-        vkCmdBindVertexBuffers(renderCmdBuf, 0, 1, &vb->vkBuffer, &deviceOffset);
+        if (buffer == nullptr) {
+            VkBuffer nullbuf = VK_NULL_HANDLE;
+            vkCmdBindVertexBuffers(renderCmdBuf, binding, 1, &nullbuf, &deviceOffset);
+        } else {
+            auto vb = static_cast<IBuffer*>(buffer);
+            vkCmdBindVertexBuffers(renderCmdBuf, binding, 1, &vb->vkBuffer, &deviceOffset);
+        }
+    }
+
+    void vertexBuffers(hotfish::binding_t binding, const hotfish::BufferRegion* buffers, size_t count) override {
+        guardRecordMode();
+        std::vector<VkBuffer> bufs;
+        std::vector<VkDeviceSize> offsets;
+        bufs.reserve(count);
+        offsets.reserve(count);
+        for (int i = 0; i < count; ++ i) {
+            if (buffers[i].buffer == nullptr) {
+                bufs.push_back(VK_NULL_HANDLE);
+                offsets.push_back(0);
+            } else {
+                auto vb = static_cast<IBuffer*>(buffers[i].buffer);
+                bufs.push_back(vb->vkBuffer);
+                offsets.push_back(buffers[i].offset);
+            }
+        }
+        vkCmdBindVertexBuffers(renderCmdBuf, binding, count, bufs.data(), offsets.data());
     }
 
     void indexBuffer(hotfish::Buffer* buffer, size_t offset) override {

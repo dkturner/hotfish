@@ -75,7 +75,7 @@ PYBIND11_MODULE(hotfish, hf) {
         .def("addDescriptorSet", &ResourceGroup::addDescriptorSet)
         .def("addRenderPass", &ResourceGroup::addRenderPass)
         .def("allocateBuffer", &ResourceGroup::allocateBuffer, py::arg("size"), py::arg("shared") = false)
-        .def("loadImage", py::overload_cast<std::string_view>(&ResourceGroup::loadImage), py::arg("filename"))
+        .def("loadImageFromFile", py::overload_cast<std::string_view>(&ResourceGroup::loadImageFromFile), py::arg("filename"))
         .def("loadImage", [](ResourceGroup* self, streambuf& buffer) {
             streambuf::istream is(buffer);
             return self->loadImage(is);
@@ -155,9 +155,9 @@ PYBIND11_MODULE(hotfish, hf) {
         .def("addVertexBinding", [](PipelineBuilder* self, int stride, const std::vector<VertexAttribute>& attributes) {
             return self->addVertexBinding(stride, attributes.size(), attributes.data());
         }, "Add a new binding to a list of vertex attributes", py::arg("stride"), py::arg("attributes"))
-        .def("addVertexBinding", [](PipelineBuilder* self, DType dtype, std::vector<int> sizes) {
-            return self->addVertexBinding(dtype, sizes.size(), sizes.data());
-        }, py::arg("dtype"), py::arg("sizes"))
+        .def("addVertexBinding", [](PipelineBuilder* self, int loc, DType dtype, std::vector<int> sizes) {
+            return self->addVertexBinding(loc, dtype, sizes.size(), sizes.data());
+        }, py::arg("location"), py::arg("dtype"), py::arg("sizes"))
         .def("addDescriptorSet", &PipelineBuilder::addDescriptorSet)
         .def("addPushConstants", static_cast<hotfish::offset_t (PipelineBuilder::*)(size_t)>(&PipelineBuilder::addPushConstants))
         .def("addPushConstants", [](PipelineBuilder* self, py::object pc) {
@@ -267,8 +267,8 @@ PYBIND11_MODULE(hotfish, hf) {
                     class with array-like members.
             )DOC",
             py::arg("descriptorSet"), py::arg("binding"), py::arg("uniform"))
-        .def("vertexBuffer", py::overload_cast<Buffer*, size_t>(&DrawContext::vertexBuffer),
-            py::arg("buffer"), py::arg("offset") = 0)
+        .def("vertexBuffer", py::overload_cast<binding_t, Buffer*, size_t>(&DrawContext::vertexBuffer),
+            py::arg("binding"), py::arg("buffer"), py::arg("offset") = 0)
         .def("indexBuffer", py::overload_cast<Buffer*, size_t>(&DrawContext::indexBuffer),
             py::arg("buffer"), py::arg("offset") = 0)
         .def("pushConstants", [](DrawContext* dc, py::object object, int offset) {
@@ -374,6 +374,6 @@ PYBIND11_MODULE(hotfish, hf) {
         )DOC");
     mesh
         .def("getIndexResource", &Mesh::getIndexResource)
-        .def_property_readonly("indexCount", &Mesh::indexCount)
+        .def_readwrite("indexCount", &Mesh::indexCount)
     ;
 }

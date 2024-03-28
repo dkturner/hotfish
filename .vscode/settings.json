@@ -104,7 +104,9 @@
         "__string": "cpp",
         "format": "cpp",
         "charconv": "cpp",
-        "span": "cpp"
+        "span": "cpp",
+        "default_frag_spv.h": "c",
+        "ranges": "cpp"
     },
     "[python]": {
         "editor.defaultFormatter": "ms-python.black-formatter"
