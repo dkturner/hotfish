@@ -81,7 +81,7 @@ void main() {
         vec4(1) :
         texture(samplers[pc.textureIndex], fragTexCoord);
     outColor = vec4(vec3(intensity), 1) * (texColor + specular);
-    outColor = vec4(1,0,0,1);
+    //outColor = vec4(1,0,0,1);
     //outColor = vec4(n, 1.0);
     //outColor = vec4(fragTexCoord, 0.0, 1.0);
     //outColor = texture(texSampler, fragTexCoord);

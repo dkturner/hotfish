@@ -28,12 +28,13 @@ function(FileEmbedAdd file)
             COMMAND ${CMAKE_COMMAND}
             -DRUN_FILE_EMBED_GENERATE=1
             -DFILE_EMBED_GENERATE_PATH=${file}
+            -DFILE_EMBED_OUTPUT_DIR=${CMAKE_BINARY_DIR}/file_embed
             -P ${CMAKE_SOURCE_DIR}/cmake/FileEmbed.cmake
             MAIN_DEPENDENCY ${file}
     )
 endfunction()
 
-function(FileEmbedGenerate file generated_c)
+function(FileEmbedGenerate file output_dir generated_c)
     get_filename_component(base_filename ${file} NAME)
     set(output_filename "${base_filename}.c")
     string(MAKE_C_IDENTIFIER ${base_filename} c_name)
@@ -72,23 +73,23 @@ extern unsigned ${c_name}_size\;
     ")
 
 
-    if (NOT EXISTS ${CMAKE_BINARY_DIR}/file_embed)
-        file(MAKE_DIRECTORY ${CMAKE_BINARY_DIR}file_embed)
+    if (NOT EXISTS ${output_dir})
+        file(MAKE_DIRECTORY ${output_dir})
     endif ()
 
 
-    file(WRITE ${CMAKE_BINARY_DIR}/file_embed/${c_name}.c
+    file(WRITE ${output_dir}/${c_name}.c
             ${output_c})
 
-    file(WRITE ${CMAKE_BINARY_DIR}/file_embed/${c_name}.h
+    file(WRITE ${output_dir}/${c_name}.h
             ${output_h})
 
-    message("file_embed: ${file} ----> ${CMAKE_BINARY_DIR}/file_embed/${c_name}.c")
+    message("file_embed: ${file} ----> ${output_dir}/${c_name}.c")
 
-    set(${generated_c} ${CMAKE_BINARY_DIR}/file_embed/${c_name}.c PARENT_SCOPE)
+    set(${generated_c} ${output_dir}/${c_name}.c PARENT_SCOPE)
 
 endfunction()
 
 if (RUN_FILE_EMBED_GENERATE)
-    FileEmbedGenerate(${FILE_EMBED_GENERATE_PATH} var)
+    FileEmbedGenerate(${FILE_EMBED_GENERATE_PATH} ${FILE_EMBED_OUTPUT_DIR} var)
 endif ()
