@@ -26,9 +26,39 @@ struct Uniforms {
     float time;
 };
 
+struct TextureRef {
+    int index = -1;
+    int texCoord = -1;
+};
+
+struct PbrMaterial {
+  glm::vec4 baseColor;
+  glm::vec4 diffuse;
+  glm::vec3 specular;
+  float roughness;
+  glm::vec3 emissive;
+  float glossiness;
+  float metallic;
+  float normalTextureScale;
+  TextureRef baseColorTexture;
+  TextureRef metallicRoughnessTexture;
+  TextureRef normalTexture;
+};
+
+static const PbrMaterial defaultMaterial {
+    .baseColor { 0.5765, 0.3804, 0.1059, 1.0},
+    .diffuse { 0.4, 0.4, 0.4, 1.0 },
+    .specular { 1.0f, 1.0f, 1.0f },
+    .roughness = 0.4f,
+    .emissive { 0, 0, 0 },
+    .glossiness = 0.2f,
+    .metallic = 0.2f,
+};
+
 struct DefaultPushConstants {
     glm::mat4 model;
     int textureIndex;
+    int materialIndex;
 };
 
 // Helpful coordinate transforms. Note column-major format per GLSL.
@@ -80,6 +110,7 @@ struct RenderGraph::impl {
     using drawfn_t = std::function<void (DrawState&, DrawContext*)>;
     Scene* scene;
     std::unordered_map<Texture*, int> texIndices;
+    std::unordered_map<Material*, int> matIndices;
     std::unordered_map<resource_t, Buffer*> buffers;
     std::unique_ptr<ResourceGroup> rg;
     Uniforms uniforms;
@@ -88,6 +119,8 @@ struct RenderGraph::impl {
     Pipeline* defaultPipeline;
     DescriptorSet* descriptorSet;
     binding_t uniformBinding;
+    binding_t materialsBinding;
+    Buffer* materialsBuffer;
     std::unordered_map<SceneNode*, Drawable*> drawables;
 
     impl(ResourceGroup* rg) : rg(rg->addResourceGroup()) {
@@ -104,6 +137,8 @@ struct RenderGraph::impl {
         auto dsb = rg->addDescriptorSet();
         uniformBinding = dsb->addUniform<Uniforms>();
         std::vector<Image*> images;
+        std::vector<PbrMaterial> pbrMaterials;
+        pbrMaterials.push_back(defaultMaterial);
         for (auto node : scene->all) {
             auto tex = dynamic_cast<Texture*>(node);
             if (tex != nullptr) {
@@ -111,10 +146,19 @@ struct RenderGraph::impl {
                 auto view = scene->resources[tex->imageResource];
                 images.push_back(rg->loadImage(view.data + tex->offset, tex->size));
             }
+            auto mat = dynamic_cast<Material*>(node);
+            if (mat != nullptr) {
+                // TODO
+                matIndices[mat] = pbrMaterials.size();
+            }
         }
         if (images.size() == 0)
             images.push_back(rg->loadImage((char*)checker_png_data, checker_png_size));
         dsb->addTextureArray(images);
+        size_t materialsBytes = sizeof(PbrMaterial) * pbrMaterials.size();
+        materialsBuffer = rg->allocateBuffer(materialsBytes);
+        materialsBuffer->setData(pbrMaterials.begin(), pbrMaterials.end());
+        materialsBinding = dsb->addUniform(materialsBuffer);
         descriptorSet = dsb->create();
         auto renderPass = rg->addRenderPass(MSAA_4X);
         auto pb = rg->addPipeline();
@@ -133,11 +177,6 @@ struct RenderGraph::impl {
             .model = glm::mat4(1.0f), 
             .textureIndex = -1
         };
-        //root.first(call(&RenderGraph::impl::setDefaultPipeline));
-        //scene->accept(*this, std::ref(buildData), std::ref(root));
-        // dc->vertexBuffer(buf);
-        // dc->indexBuffer(buf, indexDataOffset);
-        // dc->drawIndices(mesh->indexCount());
     }
 
     Buffer* getBuffer(resource_t resource) {
@@ -181,6 +220,7 @@ struct RenderGraph::impl {
         dc->pipeline(defaultPipeline);
         dc->descriptorSet(0, descriptorSet);
         dc->setUniform(descriptorSet, uniformBinding, uniforms);
+        //dc->setUniform(descriptorSet, materialsBinding, materialsBuffer);
     }
 
     Drawable* createDrawable(SceneNode* node) {
@@ -283,6 +323,14 @@ struct RenderGraph::impl {
         int textureIndex = texIndices[texture];
         return [textureIndex](DrawState& state, DrawContext* dc) {
             state.pcs.textureIndex = textureIndex;
+            state.pcsDirty = true;
+        };
+    }
+
+    drawfn_t visit(Material* material, BuildState& pcs) {
+        int materialIndex = matIndices[material];
+        return [materialIndex](DrawState& state, DrawContext* dc) {
+            state.pcs.materialIndex = materialIndex;
             state.pcsDirty = true;
         };
     }

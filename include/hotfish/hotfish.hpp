@@ -367,6 +367,13 @@ class DescriptorSetBuilder {
         return addUniform(sizeof(TUniform));
     }
     virtual binding_t addUniform(size_t size) = 0;
+    virtual binding_t addUniform(Buffer* buffer, size_t byteCount, size_t offset) = 0;
+    inline binding_t addUniform(BufferRegion region) {
+        return addUniform(region.buffer, region.byteSize, region.byteOffset);
+    }
+    inline binding_t addUniform(Buffer* buffer) {
+        return addUniform(buffer, buffer->size(), 0);
+    }
     template <typename TElement>
     inline binding_t addData(Buffer* buffer, int elementCount, size_t offset) {
         return addData(buffer, sizeof(TElement) * elementCount, offset);

@@ -662,6 +662,15 @@ struct NamedVertexAttribute {
     operator const VertexAttribute& () const { return attribute; }
 };
 
+class Material : public SceneNode {
+   public:
+   protected:
+    friend class Scene;
+    Material(Scene* scene) : SceneNode(scene) {}
+
+    HOTFISH_ACCEPTS_VISITORS(hotfish, Material)
+};
+
 constexpr auto VERTEX_POSITION = "POSITION";
 constexpr auto VERTEX_NORMAL = "NORMAL";
 constexpr auto VERTEX_TEXCOORD_0 = "TEXCOORD_0";
@@ -723,6 +732,7 @@ class SceneNodeVisitorBase {
     virtual void visitApply() = 0;
     virtual void visitTexture() = 0;
     virtual void visitTransform() = 0;
+    virtual void visitMaterial() = 0;
     virtual void visitMesh() = 0;
     virtual void visitLight() = 0;
 };
@@ -735,6 +745,7 @@ class SceneNodeVisitor : public SceneNodeVisitorBase {
     HOTFISH_VISITS(Apply)
     HOTFISH_VISITS(Transform)
     HOTFISH_VISITS(Texture)
+    HOTFISH_VISITS(Material)
     HOTFISH_VISITS(Mesh)
     HOTFISH_VISITS(Light)
     std::function<RetVal(Visitor&, SceneNode*, Args...)> invoke;
@@ -755,6 +766,7 @@ HOTFISH_ACCEPT_IMPL(hotfish, Parallel)
 HOTFISH_ACCEPT_IMPL(hotfish, Apply)
 HOTFISH_ACCEPT_IMPL(hotfish, Transform)
 HOTFISH_ACCEPT_IMPL(hotfish, Texture)
+HOTFISH_ACCEPT_IMPL(hotfish, Material)
 HOTFISH_ACCEPT_IMPL(hotfish, Mesh)
 HOTFISH_ACCEPT_IMPL(hotfish, Light)
 

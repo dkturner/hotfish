@@ -13,7 +13,6 @@ layout(binding = 0) uniform UniformBufferObject {
 
 layout(push_constant) uniform PER_OBJECT {
     mat4 model;
-    int textureIndex;
 } pc;
 
 layout(location = 0) out vec3 fragNormal;

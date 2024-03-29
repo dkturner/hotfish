@@ -178,7 +178,6 @@ class HOTFISH_LOCAL IDrawContext : public hotfish::DrawContext,
 class HOTFISH_LOCAL IBuffer : public hotfish::Buffer, public IResourceOwner {
    public:
     VkBuffer vkBuffer;
-    VkDescriptorType vkDescriptorType;
     IBuffer(size_t size) : hotfish::Buffer(size) {}
     virtual VkDeviceMemory deviceMemory() = 0;
 };

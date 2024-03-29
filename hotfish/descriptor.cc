@@ -5,6 +5,7 @@ struct UniformBuffer {
     hotfish::binding_t binding;
     size_t size;
     IBuffer* buffer;
+    VkDescriptorType descriptorType;
     std::vector<size_t> swapchainOffsets;
 
     bool isDynamic() const { return swapchainOffsets.size() == 0; }
@@ -52,7 +53,7 @@ class VulkanDescriptorSet : public IDescriptorSet {
             for (int j = 0; j < ubos.size(); ++j) {
                 VkDescriptorBufferInfo bufferInfo;
                 bufferInfo.buffer = ubos[j].buffer->vkBuffer;
-                auto descrType = ubos[j].buffer->vkDescriptorType;
+                auto descrType = ubos[j].descriptorType;
                 if (ubos[j].isDynamic()) {
                     if (descrType == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER)
                         descrType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
@@ -204,11 +205,38 @@ class VulkanDescriptorSetBuilder : public hotfish::DescriptorSetBuilder {
         int swapchainSize = window->swapchain()->size();
         UniformBuffer ubo;
         ubo.binding = binding;
+        ubo.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
         ubo.size = size;
         ubo.buffer = static_cast<IBuffer*>(
             resourceGroup->allocateBuffer(size * swapchainSize, true));
         for (int i = 0; i < swapchainSize; ++i)
             ubo.swapchainOffsets.push_back(i * size);
+        ubos.push_back(std::move(ubo));
+        return binding;
+    }
+
+    hotfish::binding_t addUniform(hotfish::Buffer* buffer, size_t byteCount,
+                                  size_t offset) override {
+        hotfish::binding_t binding = std::size(layoutBindings);
+        VkDescriptorSetLayoutBinding layoutBinding{};
+        layoutBinding.binding = binding;
+        layoutBinding.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+        layoutBinding.descriptorCount = 1;
+        layoutBinding.stageFlags = VK_SHADER_STAGE_ALL_GRAPHICS;
+        layoutBinding.pImmutableSamplers = nullptr;
+        layoutBindings.push_back(layoutBinding);
+        VkDescriptorPoolSize poolSize{};
+        poolSize.type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+        poolSize.descriptorCount = 1;
+        poolSizes.push_back(poolSize);
+        int swapchainSize = window->swapchain()->size();
+        UniformBuffer ubo;
+        ubo.binding = binding;
+        ubo.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+        ubo.size = byteCount;
+        ubo.buffer = static_cast<IBuffer*>(buffer);
+        for (int i = 0; i < swapchainSize; ++i)
+            ubo.swapchainOffsets.push_back(offset);
         ubos.push_back(std::move(ubo));
         return binding;
     }
@@ -230,6 +258,7 @@ class VulkanDescriptorSetBuilder : public hotfish::DescriptorSetBuilder {
         int swapchainSize = window->swapchain()->size();
         UniformBuffer ubo;
         ubo.binding = binding;
+        ubo.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
         ubo.size = byteCount;
         ubo.buffer = static_cast<IBuffer*>(buffer);
         for (int i = 0; i < swapchainSize; ++i)
@@ -254,6 +283,7 @@ class VulkanDescriptorSetBuilder : public hotfish::DescriptorSetBuilder {
         int swapchainSize = window->swapchain()->size();
         UniformBuffer ubo;
         ubo.binding = binding;
+        ubo.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC;
         ubo.size = byteCount;
         ubo.buffer = static_cast<IBuffer*>(buffer);
         ubos.push_back(std::move(ubo));
