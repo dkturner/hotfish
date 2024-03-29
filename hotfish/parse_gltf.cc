@@ -126,8 +126,8 @@ class Reader {
                 VertexBinding& binding = mesh->vertexBindings[index];
                 auto bv = document["bufferViews"][bufferView];
                 binding.resource = buffers[bv["buffer"]];
-                binding.length = bv["byteLength"];
-                binding.offset = bv["byteOffset"];
+                binding.byteLength = bv["byteLength"];
+                binding.byteOffset = bv["byteOffset"];
                 binding.stride =
                     bv.contains("byteStride")
                         ? (int)bv["byteStride"]

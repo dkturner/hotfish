@@ -253,14 +253,14 @@ int main() {
     buf->setData(indices.data, indices.data + indices.size, indexDataOffset);
     std::array<BufferRegion, 3> vertexRegions = {
         BufferRegion{.buffer = buf,
-                     .byteOffset = mesh->vertexBindings[0].offset,
-                     .byteSize = mesh->vertexBindings[0].length},
+                     .byteOffset = mesh->vertexBindings[0].byteOffset,
+                     .byteSize = mesh->vertexBindings[0].byteLength},
         BufferRegion{.buffer = buf,
-                     .byteOffset = mesh->vertexBindings[1].offset,
-                     .byteSize = mesh->vertexBindings[1].length},
+                     .byteOffset = mesh->vertexBindings[1].byteOffset,
+                     .byteSize = mesh->vertexBindings[1].byteLength},
         BufferRegion{.buffer = buf,
-                     .byteOffset = mesh->vertexBindings[2].offset,
-                     .byteSize = mesh->vertexBindings[2].length},
+                     .byteOffset = mesh->vertexBindings[2].byteOffset,
+                     .byteSize = mesh->vertexBindings[2].byteLength},
     };
 
     Uniforms mvp;

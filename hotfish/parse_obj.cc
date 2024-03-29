@@ -34,8 +34,8 @@ class WavefrontObjReader {
             mesh->vertexBindings.emplace_back(hotfish::VertexBinding {
                 .resource = resource,
                 .stride = 3 * sizeof(float),
-                .offset = kv.second.vertexOffset,
-                .length = kv.second.vertexData.size() * 3 * 4,
+                .byteOffset = kv.second.vertexOffset,
+                .byteLength = kv.second.vertexData.size() * 3 * 4,
                 .attributes = { {
                     .attribute = { 
                         .location = 0,
@@ -50,8 +50,8 @@ class WavefrontObjReader {
                 mesh->vertexBindings.emplace_back(hotfish::VertexBinding {
                     .resource = resource,
                     .stride = 3 * sizeof(float),
-                    .offset = kv.second.normalOffset,
-                    .length = kv.second.normalData.size() * 3 * 4,
+                    .byteOffset = kv.second.normalOffset,
+                    .byteLength = kv.second.normalData.size() * 3 * 4,
                     .attributes = { {
                         .attribute = { 
                             .location = 1,
@@ -68,8 +68,8 @@ class WavefrontObjReader {
                 mesh->vertexBindings.emplace_back(hotfish::VertexBinding {
                     .resource = resource,
                     .stride = texCoordSize,
-                    .offset = kv.second.textureOffset,
-                    .length = kv.second.textureData.size() * texCoordSize,
+                    .byteOffset = kv.second.textureOffset,
+                    .byteLength = kv.second.textureData.size() * texCoordSize,
                     .attributes = { {
                         .attribute = { 
                             .location = 2,

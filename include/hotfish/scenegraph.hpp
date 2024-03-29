@@ -669,8 +669,8 @@ constexpr auto VERTEX_TEXCOORD_0 = "TEXCOORD_0";
 struct VertexBinding {
     resource_t resource;
     size_t stride;
-    size_t offset;
-    size_t length;
+    size_t byteOffset;
+    size_t byteLength;
     std::vector<NamedVertexAttribute> attributes;
 };
 

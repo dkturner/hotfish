@@ -294,19 +294,19 @@ struct RenderGraph::impl {
             for (auto va : vb.attributes) {
                 int binding = indexOf(vertexBindings, va.name);
                 if (binding >= 0) {
-                    size_t offset = vb.offset;
+                    size_t offset = vb.byteOffset;
                     Buffer* buf;
                     if (vb.stride != pcs.layout->vertexSizes[binding]) {
                         buf = getStridedBuffer(
-                            vb.resource, vb.offset, vb.stride, vb.length,
+                            vb.resource, vb.byteOffset, vb.stride, vb.byteLength,
                             pcs.layout->vertexSizes[binding]);
                     } else {
                         buf = getBuffer(vb.resource);
                     }
                     vertexBuffers[binding] = {
                         .buffer = buf,
-                        .byteOffset = vb.offset,
-                        .byteSize = vb.length,
+                        .byteOffset = vb.byteOffset,
+                        .byteSize = vb.byteLength,
                     };
                 }
             }
