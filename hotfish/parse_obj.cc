@@ -27,10 +27,13 @@ class WavefrontObjReader {
             auto mesh = scene->add<hotfish::Mesh>();
             mesh->name = kv.first;
             container->add(mesh);
-            mesh->indexResource = scene->addResource(
-                kv.second.triangles.begin(), kv.second.triangles.end());
-            mesh->indexCount = kv.second.triangles.size();
-            mesh->indexOffset = 0;
+            mesh->indexBinding = {
+                .resource = scene->addResource(kv.second.triangles.begin(),
+                                               kv.second.triangles.end()),
+                .byteOffset = 0,
+                .indexCount = kv.second.triangles.size(),
+                .dtype = hotfish::int32
+            };
             mesh->vertexBindings.emplace_back(hotfish::VertexBinding {
                 .resource = resource,
                 .stride = 3 * sizeof(float),

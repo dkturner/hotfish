@@ -162,20 +162,23 @@ void main() {
 }
 )SHADER";
 
-struct SceneNodeDescriber {
+struct Describe {
+    Describe(SceneNode* node) {
+        result = node->accept<std::string>(*this);
+    }
+
+    const std::string& operator !() const { return result; }
+
     std::string visit(SceneNode* node) { return "(A SceneNode we don't care about)"; }
 
     std::string visit(Mesh* mesh) {
         std::ostringstream ss;
-        ss << "A mesh with " << mesh->indexCount << " indices";
+        ss << "A mesh with " << mesh->indexBinding.indexCount << " indices";
         return ss.str();
     }
-};
 
-std::string describe(SceneNode* node) {
-    SceneNodeDescriber visitor;
-    return node->accept<std::string>(visitor);
-}
+    std::string result;
+};
 
 struct Uniforms {
     glm::mat4 model;
@@ -204,6 +207,8 @@ int main() {
     auto app = Window::create(validationEnabled);
     auto scene = std::make_unique<Scene>();
     auto model = scene->loadWavefrontObj("teapot.obj");
+    std::cout << "Teapot.obj contains: " << std::endl;
+    std::cout << !Describe(model);
     // The preferred approach is to create a RenderGraph from a Scene, but
     // here we show the underlying steps the RenderGraph would perform
     // using the imperative API.
@@ -313,7 +318,7 @@ int main() {
         d->descriptorSet(0, ds);
         d->vertexBuffers(0, vertexRegions.data(), vertexRegions.size());
         d->indexBuffer(buf, indexDataOffset);
-        d->drawIndices(mesh->indexCount);
+        d->drawIndices(mesh->indexBinding.indexCount);
     }
     return EXIT_SUCCESS;
 }

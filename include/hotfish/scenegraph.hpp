@@ -2,11 +2,97 @@
 #define INC_HOTFISH_SCENEGRAPH_HPP
 
 #include <list>
+#include <istream>
 #include <iterator>
 #include <type_traits>
 #include <hotfish/hotfish.hpp>
 
 namespace hotfish {
+
+// These MinimalXXX structs are used as shims to ensure we don't depend too heavily on
+// which matrix library is being used. As the name implies, they implement the minimal
+// functionality we need from the vec and mat classes.
+struct MinimalVec3 {
+    MinimalVec3() : x(0), y(0), z(0) {}
+    MinimalVec3(float x, float y, float z) : x(x), y(y), z(z) {}
+
+    float operator [](int index) const {
+        switch(index) {
+            case 0: return x;
+            case 1: return y;
+            case 2: return z;
+            default: throw std::out_of_range("index");
+        }
+    }
+
+   private:
+    float x, y, z;
+};
+
+struct MinimalVec4 {
+    MinimalVec4() : x(0), y(0), z(0), w(0) {}
+    MinimalVec4(float x, float y, float z, float w) : x(x), y(y), z(z), w(w) {}
+
+    float operator [](int index) const {
+        switch(index) {
+            case 0: return x;
+            case 1: return y;
+            case 2: return z;
+            case 3: return w;
+            default: throw std::out_of_range("index");
+        }
+    }
+
+   private:
+    float x, y, z, w;
+};
+
+struct MinimalMat4 {
+    using vec4 = MinimalVec4;
+    MinimalMat4() {}
+    MinimalMat4(const vec4& col0, const vec4& col1, const vec4& col2, const vec4& col3) :
+        cols { col0, col1, col2, col3 } {}
+    MinimalMat4(float m00, float m01, float m02, float m03, float m10,
+                float m11, float m12, float m13, float m20, float m21,
+                float m22, float m23, float m30, float m31, float m32,
+                float m33)
+        : cols{vec4(m00, m01, m02, m03), vec4(m10, m11, m12, m13),
+               vec4(m20, m21, m22, m23), vec4(m30, m31, m32, m33)} {}
+
+    const vec4& operator[](int index) const {
+        if (index < 4 && index >= 0) return cols[index];
+        throw std::out_of_range("index");
+    }
+    vec4& operator[](int index) {
+        if (index < 4 && index >= 0) return cols[index];
+            throw std::out_of_range("index");
+    }
+
+   private:
+    MinimalVec4 cols[4];
+};
+
+template<typename Mat4>
+inline Mat4 rotationFromQuaternion(float x, float y, float z, float w) {
+    // Epsilon here seems large, but the difference between the errors
+    // in the "normalized" vector and the original error would be less
+    // than float32 precision below this threshold.
+    constexpr float eps = 1/4096.0f;
+    float xx = x*x, yy = y*y, zz = z*z, ww = w*w;
+    float n2 = xx + yy + zz + ww;
+    if(std::abs(n2 - 1) > eps) {
+        float n = std::sqrt(n2);
+        xx /= n2, yy /= n2, zz /= n2, ww /= n2;
+        x /= n, y /= n, z /= n, w /= n;
+    }
+    const float s = 2;
+    return Mat4(
+        1 - s*(yy + zz), s*(x*y + z*w), s*(x*z - y*w), 0,
+        s*(x*y - z*w), 1 - s*(xx + zz), s*(y*z + x*w), 0,
+        s*(x*z + y*w), s*(y*z - x*w), 1 - s*(xx + yy), 0,
+        0, 0, 0, 1
+    );
+}
 
 #define HOTFISH_ACCEPTS_VISITORS(Namespace, ClassName) \
     void acceptImpl(hotfish::helpers::SceneNodeVisitorBase& visitor);
@@ -109,6 +195,12 @@ class Drawable {
    public:
     ~Drawable();
     void draw(DrawContext* context);
+    template <typename GLmat4>
+    inline void draw(DrawContext* context, const GLmat4& transform) {
+        draw(context, &transform[0].x);
+    }
+    void draw(DrawContext* context, const float transform[16]);
+
    private:
     struct impl;
     std::unique_ptr<impl> pImpl;
@@ -120,11 +212,26 @@ class RenderGraph {
    public:
     RenderGraph(ResourceGroup* resourceGroup, Scene* scene);
     ~RenderGraph();
+
+    Window* window() const;
     Drawable* drawable(SceneNode* node);
+
+    template <typename Vec3>
+    std::tuple<Vec3, Vec3> worldRay(WindowCoordinate coord) {
+        float ray[2][3];
+        worldRay(coord, ray);
+        return std::make_tuple<Vec3, Vec3>(
+            Vec3 { ray[0][0], ray[0][1], ray[0][2] },
+            Vec3 { ray[1][0], ray[1][1], ray[1][2] });
+    }
+
+    WindowCoordinate screenCoordinate(float x, float y, float z);
 
    private:
     struct impl;
     std::unique_ptr<impl> pImpl;
+
+    void worldRay(WindowCoordinate coord, float result[2][3]);
 };
 
 class SceneNode {
@@ -420,8 +527,15 @@ class Apply : public ContainerBase {
         insertChild(stateCount++, state);
         return this;
     }
+    // template<typename Node, typename... Args>
+    // Apply* set(Args&& ...args) {
+    //     Node* state = scene->add<Node>(std::forward(args)...);
+    //     insertChild(stateCount++, state);
+    //     return this;
+    // }
     template <typename Node>
     Apply* then(Node* next) {
+        insertChild(size(), next);
         return this;
     }
     collection_type state() {
@@ -559,15 +673,17 @@ class Transform : public SceneNode {
     }
 
     void rotate(float x, float y, float z, float w) {
-        float xx = x*x, yy = y*y, zz=z*z, ww=w*w;
-        float s = 2/(xx + yy + zz + ww);
-        float r[4][4] = {
-            {1 - s*(yy + zz),   s*(x*y + z*w),   s*(x*z - y*w), 0},
-            {  s*(x*y - z*w), 1 - s*(xx + zz),   s*(y*z - x*w), 0},
-            {  s*(x*z + y*w),   s*(y*z - x*w), 1 - s*(xx + yy), 0},
-            {        0      ,         0      ,         0      , 1},
-        };
-        multiply(r);
+        auto R = rotationFromQuaternion<MinimalMat4>(x, y, z, w);
+        multiply(R);
+        // float xx = x*x, yy = y*y, zz=z*z, ww=w*w;
+        // float s = 2/(xx + yy + zz + ww);
+        // float r[4][4] = {
+        //     {1 - s*(yy + zz),   s*(x*y + z*w),   s*(x*z - y*w), 0},
+        //     {  s*(x*y - z*w), 1 - s*(xx + zz),   s*(y*z + x*w), 0},
+        //     {  s*(x*z + y*w),   s*(y*z - x*w), 1 - s*(xx + yy), 0},
+        //     {        0      ,         0      ,         0      , 1},
+        // };
+        // multiply(r);
     }
     void translate(float x, float y, float z) {
         for (int j = 0; j < 4; ++ j) {
@@ -683,13 +799,17 @@ struct VertexBinding {
     std::vector<NamedVertexAttribute> attributes;
 };
 
+struct IndexBinding {
+    resource_t resource;
+    size_t byteOffset;
+    size_t indexCount;
+    DType dtype = DType::uint32;
+};
+
 class Mesh : public SceneNode {
    public:
     std::vector<VertexBinding> vertexBindings;
-    resource_t indexResource;
-    size_t indexOffset;
-    int indexCount;
-    DType indexType;
+    IndexBinding indexBinding;
     PrimitiveTopology topology;
 
     inline Scene::Resource getVertexResource(int bindingIndex) {
@@ -697,7 +817,7 @@ class Mesh : public SceneNode {
     }
 
     inline Scene::Resource getIndexResource() const {
-        return scene->resources[indexResource];
+        return scene->resources[indexBinding.resource];
     }
 
    protected:
@@ -901,8 +1021,170 @@ inline NodeType* SceneNode::find(std::string_view name) {
     return FindByName<NodeType>(this, name);
 }
 
-} // namespace hotfish
-
 #undef HOTFISH_ACCEPT_IMPL
+
+/**
+ * Helper class that represents a sphere. It can calculate great circle rotations given
+ * two points, and it can find the intersection point of a ray. Used by `Arcball` to
+ * calculate drag rotations.
+ */
+class Sphere {
+   public:
+    Sphere(float x, float y, float z, float radius) :
+        position{x, y, z}, radius(radius), radiusSquare(radius*radius) {
+    }
+    template <typename Vec3>
+    Sphere(Vec3 position, float radius)
+        : position{position[0], position[1], position[2]},
+          radius(radius),
+          radiusSquare(radius * radius) {}
+
+    template <typename Vec3>
+    bool intersectedBy(const Vec3& rayOrigin, const Vec3& rayDirection, Vec3& intersection) const {
+        Vec3 pos = Vec3(position[0], position[1], position[2]);
+        float u[3] = { rayOrigin[0] - position[0], rayOrigin[1] - position[1], rayOrigin[2] - position[2] };
+        Vec3 v = rayDirection;
+        float a = rayDirection[0]*rayDirection[0] + rayDirection[1]*rayDirection[1] + rayDirection[2]*rayDirection[2];
+        float b = 2 * (u[0]*rayDirection[0] + u[1]*rayDirection[1] + u[2]*rayDirection[2]);
+        float c = (u[0]*u[0] + u[1]*u[1] + u[2]*u[2]) - radiusSquare;
+        float D = b * b - 4 * a * c;
+        if (D < 0) {
+            float ri = std::sqrt(c + radiusSquare - (b * b - D) / (4 * a));
+            float s = -b / (2 * a);
+            float t = ri / radius;
+            intersection = Vec3(
+                ((rayOrigin[0] + s*rayDirection[0]) - position[0]) * t + position[0],
+                ((rayOrigin[1] + s*rayDirection[1]) - position[1]) * t + position[1],
+                ((rayOrigin[2] + s*rayDirection[2]) - position[2]) * t + position[2]
+            );
+            return false;
+        } else {
+            float s = (-b - std::sqrt(D)) / (2 * a);
+            intersection = Vec3(
+                rayOrigin[0] + s*rayDirection[0],
+                rayOrigin[1] + s*rayDirection[1],
+                rayOrigin[2] + s*rayDirection[2]
+            );
+            return true;
+        }
+    }
+
+    template <typename Vec3>
+    std::tuple<Vec3, float> rotation(const Vec3& anchor, const Vec3& intersection) const {
+        float Hx = anchor[0] + intersection[0] - 2 * position[0];
+        float Hy = anchor[1] + intersection[1] - 2 * position[1];
+        float Hz = anchor[2] + intersection[2] - 2 * position[2];
+        float len = std::sqrt(Hx * Hx + Hy * Hy + Hz * Hz);
+        Hx /= len;
+        Hy /= len;
+        Hz /= len;
+        float Ax = anchor[0] - position[0];
+        float Ay = anchor[1] - position[1];
+        float Az = anchor[2] - position[2];
+        len = std::sqrt(Ax * Ax + Ay * Ay + Az * Az);
+        Ax /= len;
+        Ay /= len;
+        Az /= len;
+        float w = Hx * Ax + Hy * Ay + Hz * Az;
+        float Rx = Ay * Hz - Az * Hy;
+        float Ry = Az * Hx - Ax * Hz;
+        float Rz = Ax * Hy - Ay * Hx;
+        return std::make_tuple(Vec3(Rx, Ry, Rz), w);
+    }
+
+    template <typename Mat4, typename Vec3>
+    Mat4 rotation(const Vec3& anchor, const Vec3& intersection) const {
+        auto [vec, w] = rotation(anchor, intersection);
+        return rotationFromQuaternion<Mat4>(vec[0], vec[1], vec[2], w);
+    }
+
+    template <typename Vec3>
+    Vec3 centroid() const {
+        return Vec3(position[0], position[1], position[2]);
+    }
+
+   private:
+    float position[3];
+    float radius, radiusSquare;
+};
+
+template <typename Surface = Sphere>
+class Arcball {
+   public:
+    Arcball(RenderGraph* renderGraph, float x, float y, float z, float r) :
+        renderGraph(renderGraph), surface(x, y, z, r) {
+    }
+
+    template<typename Vec3>
+    bool cursorIsHovering(Vec3& intersection) const {
+        auto mousePos = renderGraph->window()->mousePosition();
+        auto [rayO, ray] = renderGraph->worldRay<Vec3>(mousePos);
+        return surface.intersectedBy(rayO, ray, intersection);
+    }
+
+    bool cursorIsHovering() const {
+        MinimalVec3 intersection;
+        return cursorIsHovering(intersection);
+    }
+
+    bool dragInProgress() {
+        if (renderGraph->window()->mouseButtons().leftPressed()) {
+            if (!dragging && cursorIsHovering(anchor)) {
+                dragging = true;
+                renderGraph->window()->cursorMode(lockedCursor);
+            }
+        }
+        if (dragging) {
+            MinimalVec3 intersection;
+            cursorIsHovering(intersection);
+            auto [vec, w] = surface.rotation(anchor, intersection);
+            rotation[0] = vec[0], rotation[1] = vec[1], rotation[2] = vec[2], rotation[3] = w;
+        }
+        return dragging;
+    }
+
+    bool dragCompleted() {
+        if (!renderGraph->window()->mouseButtons().leftPressed()) {
+            if (dragging) {
+                dragging = false;
+                renderGraph->window()->cursorMode(hiddenCursor);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    template<typename Quaternion>
+    Quaternion dragQuaternion() const {
+        return Quaternion(rotation[0], rotation[1], rotation[2], rotation[3]);
+    }
+
+    template<typename Mat4>
+    Mat4 dragMatrix() const {
+        return rotationFromQuaternion<Mat4>(rotation[0], rotation[1], rotation[2], rotation[3]);
+    }
+
+    template<typename Mat4, typename Vec3>
+    Mat4 viewOrientation(Vec3& intersection) const {
+        MinimalVec3 ctr = surface.template centroid<MinimalVec3>();
+        auto screenCoord = renderGraph->screenCoordinate(ctr[0], ctr[1], ctr[2]);
+        MinimalVec3 origin;
+        auto [rayO, ray] = renderGraph->worldRay<MinimalVec3>(screenCoord);
+        surface.intersectedBy(rayO, ray, origin);
+        MinimalVec3 cursorPos;
+        bool hovering = cursorIsHovering(cursorPos);
+        intersection = Vec3(cursorPos[0], cursorPos[1], cursorPos[2]);
+        return surface.template rotation<Mat4>(origin, cursorPos);
+    }
+
+   private:
+    RenderGraph* renderGraph;
+    Surface surface;
+    MinimalVec3 anchor;
+    float rotation[4];
+    bool dragging;
+};
+
+} // namespace hotfish
 
 #endif // INC_HOTFISH_SCENEGRAPH_HPP

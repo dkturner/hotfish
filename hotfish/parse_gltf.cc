@@ -8,8 +8,8 @@ using namespace hotfish;
 
 class Reader {
    public:
-    Reader(Scene* scene, json& document, resource_resolver_t resolver) :
-        scene(scene), document(document), resolver(resolver) {        
+    Reader(Scene* scene, json& document, resource_resolver_t resolver, bool flipCoordinates=true) :
+        scene(scene), document(document), resolver(resolver), flipCoordinates(flipCoordinates) {
     }
 
     SceneNode* buildGraph() {
@@ -144,14 +144,16 @@ class Reader {
         if (data.contains("indices")) {
             auto acc = document["accessors"][(int)data["indices"]];
             auto bv = document["bufferViews"][(int)acc["bufferView"]];
-            mesh->indexResource = buffers[bv["buffer"]];
-            mesh->indexOffset = 0;
+            mesh->indexBinding = {
+                .resource = buffers[bv["buffer"]],
+                .byteOffset = 0,
+                .indexCount = acc["count"],
+                .dtype = componentTypeToDType(acc["componentType"])
+            };
             if (bv.contains("byteOffset"))
-                mesh->indexOffset += (int)bv["byteOffset"];
+                mesh->indexBinding.byteOffset += (int)bv["byteOffset"];
             if (acc.contains("byteOffset"))
-                mesh->indexOffset += (int)acc["byteOffset"];
-            mesh->indexCount = acc["count"];
-            mesh->indexType = componentTypeToDType(acc["componentType"]);
+                mesh->indexBinding.byteOffset += (int)acc["byteOffset"];
         }
         // TODO: material
         return mesh;
@@ -241,6 +243,7 @@ class Reader {
     std::vector<resource_t> buffers;
     std::vector<SceneNode*> meshes;
     std::vector<Container*> nodes;
+    bool flipCoordinates;
 };
 
 namespace hotfish {

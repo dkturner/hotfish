@@ -1078,7 +1078,12 @@ static hotfish::Mesh* readMesh(hotfish::Container* container, const BlenderObjec
         triangulate(vertices, vertexData, polyData);
         vertices.clear();
     }
-    mesh->indexResource = mesh->scene->addResource(polyData.begin(), polyData.end());
+    mesh->indexBinding = {
+        .resource = mesh->scene->addResource(polyData.begin(), polyData.end()),
+        .byteOffset = 0,
+        .indexCount = polyData.size(),
+        .dtype = hotfish::int32,
+    };
     vb.attributes.push_back(hotfish::NamedVertexAttribute {
         .attribute = { 0, 0, 3, hotfish::float32 },
         .name = hotfish::VERTEX_POSITION

@@ -389,6 +389,5 @@ PYBIND11_MODULE(hotfish, hf) {
         )DOC");
     mesh
         .def("getIndexResource", &Mesh::getIndexResource)
-        .def_readwrite("indexCount", &Mesh::indexCount)
     ;
 }

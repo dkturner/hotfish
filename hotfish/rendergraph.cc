@@ -6,6 +6,7 @@
 #include <hotfish/scenegraph.hpp>
 #define GLM_FORCE_RADIANS
 #include <glm/glm.hpp>
+#include <glm/gtc/type_ptr.hpp>
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/quaternion.hpp>
 
@@ -74,8 +75,23 @@ inline int indexOf(const std::vector<Item>& vec, const Comparator& value) {
     return -1;
 }
 
+struct DrawState {
+    DefaultPushConstants pcs;
+    PrimitiveTopology topology;
+    bool pcsDirty;
+};
+
 struct Drawable::impl {
-    std::function<void(DrawContext*)> invoke;
+    DrawState state{
+        .pcs{
+            .model = glm::mat4(1.0f),
+            .textureIndex = -1,
+            .materialIndex = 0,
+        },
+        .topology = TRIANGLE_LIST,
+        .pcsDirty = true,
+    };
+    std::function<void(DrawContext*, const DrawState&)> invoke;
 };
 
 HOTFISH_PUBLIC Drawable::Drawable() : pImpl(std::make_unique<impl>()) {}
@@ -83,7 +99,15 @@ HOTFISH_PUBLIC Drawable::~Drawable() {}
 
 HOTFISH_PUBLIC void Drawable::draw(DrawContext* dc) {
     if (pImpl->invoke != nullptr)
-        pImpl->invoke(dc);
+        pImpl->invoke(dc, pImpl->state);
+}
+
+HOTFISH_PUBLIC void Drawable::draw(DrawContext* dc, const float transform[16]) {
+    if (pImpl->invoke != nullptr) {
+        DrawState state(pImpl->state);
+        state.pcs.model = glm::make_mat4(transform);
+        pImpl->invoke(dc, state);
+    }
 }
 
 struct ShaderLayout {
@@ -98,12 +122,6 @@ static ShaderLayout defaultShaderLayout = {
 
 struct BuildState {
     ShaderLayout* layout;
-};
-
-struct DrawState {
-    DefaultPushConstants pcs;
-    PrimitiveTopology topology;
-    bool pcsDirty;
 };
 
 struct RenderGraph::impl {
@@ -173,6 +191,7 @@ struct RenderGraph::impl {
         uniforms.view = glm::lookAt(glm::vec3(0.0f, -40.0f, 25.0f),
                                     glm::vec3(0.0f, 0.0f, 5.0f),
                                     glm::vec3(0.0f, 0.0f, 1.0f));
+        uniforms.viewInv = glm::inverse(uniforms.view);
         DefaultPushConstants pcs{
             .model = glm::mat4(1.0f), 
             .textureIndex = -1
@@ -233,15 +252,10 @@ struct RenderGraph::impl {
         auto fn = node->accept<drawfn_t>(*this, buildData);
         auto draw = new Drawable();
         if (fn != nullptr) {
-            draw->pImpl->invoke = [this, fn](DrawContext* dc) {
+            draw->pImpl->invoke = [this, fn](DrawContext* dc, const DrawState& initialState) {
                 setDefaultPipeline(dc);
-                DrawState state {
-                    .pcs = {
-                        .model = glm::mat4(1.0f),
-                        .textureIndex = -1
-                    },
-                };
-                dc->pushConstants(state.pcs);
+                DrawState state(initialState);
+                state.pcsDirty = true;
                 fn(state, dc);
             };
         }
@@ -312,9 +326,10 @@ struct RenderGraph::impl {
     }
 
     drawfn_t visit(Transform* transform, BuildState& pcs) { 
+        // TODO: precompute transforms at build time where possible
         glm::mat4 M = transform->asGL<glm::mat4>();
         return [M](DrawState& state, DrawContext* dc) {
-            state.pcs.model = M * state.pcs.model;
+            state.pcs.model = state.pcs.model * M;
             state.pcsDirty = true;
         };
     }
@@ -359,16 +374,16 @@ struct RenderGraph::impl {
                 }
             }
         }
-        if (mesh->indexCount == 0)
+        if (mesh->indexBinding.indexCount == 0)
             throw std::runtime_error("not implemented - unindexed meshes");
-        auto dtype = mesh->indexType;
+        auto dtype = mesh->indexBinding.dtype;
         auto topo = mesh->topology;
+        int indexCount = mesh->indexBinding.indexCount;
         BufferRegion indexBuf = {
-            .buffer = getBuffer(mesh->indexResource),
-            .byteOffset = mesh->indexOffset,
-            .byteSize = mesh->indexCount * dtype_size(dtype)
+            .buffer = getBuffer(mesh->indexBinding.resource),
+            .byteOffset = mesh->indexBinding.byteOffset,
+            .byteSize = indexCount * dtype_size(dtype)
         };
-        int indexCount = mesh->indexCount;
 
         return [vertexBuffers, indexBuf, indexCount, topo, dtype](DrawState& state, DrawContext* dc) {
             if (state.topology != topo) {
@@ -395,6 +410,42 @@ HOTFISH_PUBLIC RenderGraph::~RenderGraph() {}
 
 HOTFISH_PUBLIC Drawable* RenderGraph::drawable(SceneNode* node) {
     return pImpl->createDrawable(node);
+}
+
+HOTFISH_PUBLIC Window* RenderGraph::window() const {
+    return pImpl->rg->window();
+}
+
+HOTFISH_PUBLIC void RenderGraph::worldRay(WindowCoordinate coord, float result[2][3]) {
+    auto ws = pImpl->rg->window()->windowSize();
+    glm::vec4 ndc = glm::vec4(
+        glm::clamp<float>(coord.x / ws.width * 2 - 1, -1, 1),
+        glm::clamp<float>(2 * coord.y / ws.height - 1, -1, 1),
+        0,
+        1);
+    glm::vec4 pixel_w = pImpl->uniforms.viewInv * (pImpl->uniforms.projInv * ndc);
+    pixel_w /= pixel_w.w;
+    glm::vec4 ndc_far = glm::vec4(ndc.x, ndc.y, 1, 1);
+    glm::vec4 far_w = pImpl->uniforms.viewInv * (pImpl->uniforms.projInv * ndc_far);
+    far_w /= far_w.w;
+    glm::vec4 ray = glm::normalize(far_w - pixel_w);
+    result[0][0] = pixel_w.x;
+    result[0][1] = pixel_w.y;
+    result[0][2] = pixel_w.z;
+    result[1][0] = ray.x;
+    result[1][1] = ray.y;
+    result[1][2] = ray.z;
+}
+
+HOTFISH_PUBLIC WindowCoordinate RenderGraph::screenCoordinate(float x, float y, float z) {
+    auto xyz = glm::vec4(x, y, z, 1);
+    xyz = pImpl->uniforms.proj * (pImpl->uniforms.view * xyz);
+    xyz /= xyz.w;
+    auto ws = pImpl->rg->window()->windowSize();
+    return WindowCoordinate {
+        .x = (xyz.x+1)/2 * ws.width,
+        .y = (xyz.y+1)/2 * ws.height
+    };
 }
 
 } // namespace hotfish
