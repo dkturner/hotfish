@@ -135,9 +135,9 @@ PYBIND11_MODULE(hotfish, hf) {
         R"DOC(Vertex attribute for a shader (location, offset, size, type))DOC");
     vertexAttribute
         .def_readwrite("location", &VertexAttribute::location, "Location binding for shader")
-        .def_readwrite("offset", &VertexAttribute::offset, "Offset (in bytes) within the buffer")
-        .def_readwrite("size", &VertexAttribute::size, "Size in bytes")
-        .def_readwrite("dtype", &VertexAttribute::dtype, "Data type")
+        .def_readwrite("byteOffset", &VertexAttribute::byteOffset, "Offset in bytes within the buffer")
+        .def_readwrite("elementCount", &VertexAttribute::elementCount, "Number of elements in the attribute, e.g. a vec4 has 4 elements")
+        .def_readwrite("dtype", &VertexAttribute::dtype, "Data type of each element, e.g. float for vec4")
     ;
 
     py::class_<PipelineBuilder> pipelineBuilder(md, "PipelineBuilder", R"DOC(Constructor for graphics pipelines.

@@ -20,8 +20,8 @@ class TripleBuffer {
         inline operator BufferRegion () const {
             return BufferRegion {
                 .buffer = owner->buffer,
-                .offset = offset,
-                .size = owner->pageSize,
+                .byteOffset = offset,
+                .byteSize = owner->pageSize,
             };
         }
     };
@@ -91,8 +91,8 @@ class TimedBuffer {
         inline operator BufferRegion () const {
             return BufferRegion {
                 .buffer = owner->buffer,
-                .offset = offset,
-                .size = owner->pageSize,
+                .byteOffset = offset,
+                .byteSize = owner->pageSize,
             };
         }
     };

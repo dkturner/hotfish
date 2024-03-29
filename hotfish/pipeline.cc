@@ -97,8 +97,8 @@ class VulkanPipelineBuilder : public IVulkanPipelineBuilder {
             VkVertexInputAttributeDescription attr {};
             attr.binding = bindingNumber;
             attr.location = attributes[i].location;
-            attr.offset = attributes[i].offset;
-            attr.format = getVulkanFormat(attributes[i].dtype, attributes[i].size);
+            attr.offset = attributes[i].byteOffset;
+            attr.format = getVulkanFormat(attributes[i].dtype, attributes[i].elementCount);
             vertexAttributes.push_back(std::move(attr));
         }
         return bindingNumber;

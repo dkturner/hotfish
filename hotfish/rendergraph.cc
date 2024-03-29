@@ -305,22 +305,22 @@ struct RenderGraph::impl {
                     }
                     vertexBuffers[binding] = {
                         .buffer = buf,
-                        .offset = vb.offset,
-                        .size = vb.length,
+                        .byteOffset = vb.offset,
+                        .byteSize = vb.length,
                     };
                 }
             }
         }
         if (mesh->indexCount == 0)
             throw std::runtime_error("not implemented - unindexed meshes");
+        auto dtype = mesh->indexType;
+        auto topo = mesh->topology;
         BufferRegion indexBuf = {
             .buffer = getBuffer(mesh->indexResource),
-            .offset = mesh->indexOffset,
-            .size = mesh->indexCount * sizeof(int32_t)
+            .byteOffset = mesh->indexOffset,
+            .byteSize = mesh->indexCount * dtype_size(dtype)
         };
         int indexCount = mesh->indexCount;
-        auto topo = mesh->topology;
-        auto dtype = mesh->indexType;
 
         return [vertexBuffers, indexBuf, indexCount, topo, dtype](DrawState& state, DrawContext* dc) {
             if (state.topology != topo) {

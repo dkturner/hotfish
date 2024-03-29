@@ -255,10 +255,16 @@ enum PrimitiveTopology {
     PATCH_LIST = 10
 };
 
+struct AttributeLayout {
+    size_t byteOffset;
+    size_t stride;
+    DType dtype;
+};
+
 struct VertexAttribute {
     int location;
-    size_t offset;
-    size_t size;
+    size_t byteOffset;
+    size_t elementCount;
     DType dtype;
 };
 
@@ -284,6 +290,12 @@ class Buffer : public Resource {
    protected:
     size_t bufferSize;
     virtual ~Buffer() = default;
+};
+
+struct BufferRegion {
+    Buffer* buffer;
+    size_t byteOffset;
+    size_t byteSize;
 };
 
 class Image : public Resource {
@@ -384,15 +396,15 @@ class PipelineBuilder {
     virtual void vertexShader(const Shader& shader) = 0;
     virtual binding_t addVertexBinding(int stride, int numAttributes,
                                        const VertexAttribute* attributes) = 0;
-    inline binding_t addVertexBinding(int loc, DType dtype, int numAttributes, const int* sizes) {
+    inline binding_t addVertexBinding(int loc, DType dtype, int numAttributes, const int* elementCounts) {
         VertexAttribute attrs[numAttributes];
         int ofs = 0;
         for (int i = 0; i < numAttributes; ++ i) {
             attrs[i].location = loc;
-            attrs[i].offset = ofs;
-            attrs[i].size = sizes[i];
+            attrs[i].byteOffset = ofs;
+            attrs[i].elementCount = elementCounts[i];
             attrs[i].dtype = dtype;
-            ofs += sizes[i] * dtype_size(dtype);
+            ofs += elementCounts[i] * dtype_size(dtype);
             ++loc;
         }
         return addVertexBinding(ofs, numAttributes, attrs);
@@ -458,12 +470,6 @@ class ResourceGroup {
     virtual Window* window() = 0;
 };
 
-struct BufferRegion {
-    Buffer* buffer;
-    size_t offset;
-    size_t size;
-};
-
 class DrawContext {
    public:
     virtual void renderPass(RenderPass* renderPass) = 0;
@@ -474,12 +480,12 @@ class DrawContext {
     inline void vertexBuffer(binding_t binding, Buffer* buffer) { vertexBuffer(binding, buffer, 0); }
     inline void vertexBuffer(Buffer* buffer) { vertexBuffer(0, buffer, 0); }
     inline void vertexBuffer(BufferRegion region) {
-        vertexBuffer(0, region.buffer, region.offset);
+        vertexBuffer(0, region.buffer, region.byteOffset);
     }
     virtual void indexBuffer(Buffer* buffer, size_t offset, DType dtype=uint32) = 0;
     inline void indexBuffer(Buffer* buffer) { indexBuffer(buffer, 0); }
     inline void indexBuffer(BufferRegion region, DType dtype=uint32) {
-        indexBuffer(region.buffer, region.offset, dtype);
+        indexBuffer(region.buffer, region.byteOffset, dtype);
     }
     virtual void pushConstants(const char* data, size_t size, size_t offset) = 0;
     template<typename T> inline void pushConstants(const T& data, size_t offset = 0) {

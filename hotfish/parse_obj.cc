@@ -39,8 +39,8 @@ class WavefrontObjReader {
                 .attributes = { {
                     .attribute = { 
                         .location = 0,
-                        .offset = 0,
-                        .size = 3*4,
+                        .byteOffset = 0,
+                        .elementCount = 3,
                         .dtype=hotfish::DType::float32
                     },
                     .name = hotfish::VERTEX_POSITION
@@ -55,8 +55,8 @@ class WavefrontObjReader {
                     .attributes = { {
                         .attribute = { 
                             .location = 1,
-                            .offset = 0,
-                            .size = 3*4,
+                            .byteOffset = 0,
+                            .elementCount = 3,
                             .dtype=hotfish::DType::float32
                         },
                         .name = hotfish::VERTEX_NORMAL
@@ -73,9 +73,9 @@ class WavefrontObjReader {
                     .attributes = { {
                         .attribute = { 
                             .location = 2,
-                            .offset = 0,
-                            .size = texCoordSize,
-                            .dtype=hotfish::DType::float32
+                            .byteOffset = 0,
+                            .elementCount = texCoordSize,
+                            .dtype = hotfish::DType::float32
                         },
                         .name = hotfish::VERTEX_TEXCOORD_0
                     } }

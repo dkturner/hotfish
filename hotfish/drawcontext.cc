@@ -209,7 +209,7 @@ public:
             } else {
                 auto vb = static_cast<IBuffer*>(buffers[i].buffer);
                 bufs.push_back(vb->vkBuffer);
-                offsets.push_back(buffers[i].offset);
+                offsets.push_back(buffers[i].byteOffset);
             }
         }
         vkCmdBindVertexBuffers(renderCmdBuf, binding, count, bufs.data(), offsets.data());

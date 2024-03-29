@@ -128,8 +128,12 @@ class Reader {
                 binding.resource = buffers[bv["buffer"]];
                 binding.length = bv["byteLength"];
                 binding.offset = bv["byteOffset"];
-                binding.stride = bv.contains("byteStride") ? (int)bv["byteStride"] : attr.size;
-                binding.attributes.push_back({.attribute=attr, .name=a.key()});
+                binding.stride =
+                    bv.contains("byteStride")
+                        ? (int)bv["byteStride"]
+                        : attr.elementCount * dtype_size(attr.dtype);
+                binding.attributes.push_back(
+                    {.attribute = attr, .name = a.key()});
             } else {
                 VertexBinding& binding = mesh->vertexBindings[it->second];
                 binding.attributes.push_back({.attribute=attr, .name=a.key()});
@@ -187,11 +191,11 @@ class Reader {
         VertexAttribute va {};
         va.dtype = componentTypeToDType(acc["componentType"]);
         std::string type = acc["type"];
-        va.size = typeToSize(type) * sizeof(float);
+        va.elementCount = typeToSize(type);
         bufferView = acc["bufferView"];
         count = acc["count"];
         if (acc.contains("byteOffset"))
-            va.offset = acc["byteOffset"];
+            va.byteOffset = acc["byteOffset"];
         if (acc.contains("sparse"))
             throw std::runtime_error("sparse not implemented");
         // TODO: bbox?
