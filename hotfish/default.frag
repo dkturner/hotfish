@@ -8,11 +8,6 @@ layout(location = 1) in vec2 fragTexCoord;
 layout(location = 2) in vec3 eyePosition;
 layout(location = 3) in vec3 vertexPosition;
 
-struct TextureRef {
-    int index;
-    int texCoord;
-};
-
 layout(set = 0, binding = 0) uniform UniformBufferObject {
     mat4 view;
     mat4 proj;
@@ -23,19 +18,26 @@ layout(set = 0, binding = 0) uniform UniformBufferObject {
 
 layout(set = 0, binding = 1) uniform sampler2D samplers[];
 
-layout(set = 0, binding = 2) uniform Material {
-    vec4 baseColor;
-    vec4 diffuse;
-    vec3 specular;
-    float roughness;
-    vec3 emissive;
-    float glossiness;
-    float metallic;
-    float normalTextureScale;
-    TextureRef baseColorTexture;
-    TextureRef metallicRoughnessTexture;
-    TextureRef normalTexture;
-} materials[];
+struct Material {                          // align    // aligned offset
+    vec4 baseColor;                        // 16       // 0
+    vec4 diffuse;                          // 16       // 16
+    vec3 specular;                         // 16       // 32
+    float roughness;                       // 4        // 44
+    vec3 emissive;                         // 16       // 48
+    float glossiness;                      // 4        // 60
+    float metallic;                        // 4        // 64
+    float normalTextureScale;              // 4        // 68
+    int baseColorTexture;                  // 4        // 72
+    int metallicRoughnessTexture;          // 4        // 76
+    int normalTexture;                     // 4        // 80
+    int pad1;                              // 4        // 84
+    int pad2;                              // 4        // 88
+    int pad3;                              // 4        // 92
+};                                         // 16       // 96
+
+layout(set = 0, binding = 2) uniform MaterialUbo {
+    Material mat[100];
+} ma;
 
 layout(push_constant) uniform PER_OBJECT {
     mat4 model;
@@ -75,18 +77,20 @@ vec4 pbr(vec3 V, vec3 N, vec3 L, vec2 uv, int materialIndex) {
     float NoH = dot(N, H);
     float VoH = dot(V, H);
     float chiNH = step(0, NoH);
-    float roughness = materials[materialIndex].roughness;
-    float metalness = materials[materialIndex].metallic;
-    if (materials[materialIndex].metallicRoughnessTexture.index >= 0) {
-        vec4 mrn = texture(samplers[materials[materialIndex].metallicRoughnessTexture.index], uv);
+    float roughness = ma.mat[materialIndex].roughness;
+    float metalness = ma.mat[materialIndex].metallic;
+    if (ma.mat[materialIndex].metallicRoughnessTexture >= 0) {
+        vec4 mrn = texture(samplers[ma.mat[materialIndex].metallicRoughnessTexture], uv);
         roughness *= mrn.g;
         metalness *= mrn.b;
     }
-    vec4 baseColor = materials[materialIndex].baseColor;
-    vec4 diffuseColor = materials[materialIndex].diffuse;
-    vec3 specularColor = materials[materialIndex].specular;
-    if (materials[materialIndex].baseColorTexture.index >= 0)
-        baseColor *= texture(samplers[materials[materialIndex].baseColorTexture.index], uv);
+    vec4 baseColor = ma.mat[materialIndex].baseColor;
+    vec4 diffuseColor = ma.mat[materialIndex].diffuse;
+    vec3 specularColor = ma.mat[materialIndex].specular;
+    if (ma.mat[materialIndex].baseColorTexture >= 0)
+        baseColor *= texture(samplers[ma.mat[materialIndex].baseColorTexture], uv);
+    else if(pc.textureIndex >= 0)
+        baseColor *= texture(samplers[pc.textureIndex], uv);
 
     float r2 = roughness * roughness;
     float Gv = NoV + sqrt((NoV - NoV*r2) * NoV + r2);

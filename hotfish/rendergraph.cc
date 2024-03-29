@@ -27,11 +27,6 @@ struct Uniforms {
     float time;
 };
 
-struct TextureRef {
-    int index = -1;
-    int texCoord = -1;
-};
-
 struct PbrMaterial {
   glm::vec4 baseColor;
   glm::vec4 diffuse;
@@ -41,10 +36,23 @@ struct PbrMaterial {
   float glossiness;
   float metallic;
   float normalTextureScale;
-  TextureRef baseColorTexture;
-  TextureRef metallicRoughnessTexture;
-  TextureRef normalTexture;
+  int baseColorTexture;
+  int metallicRoughnessTexture;
+  int normalTexture;
+  int _pad1[3];
 };
+
+inline glm::vec4 rgba(const RGBA& clr) {
+    return glm::vec4(clr.r, clr.g, clr.b, clr.a);
+}
+
+inline glm::vec4 rgba(const RGB& clr, float alpha) {
+    return glm::vec4(clr.r, clr.g, clr.b, alpha);
+}
+
+inline glm::vec3 rgb(const RGB& clr) {
+    return glm::vec3(clr.r, clr.g, clr.b);
+}
 
 static const PbrMaterial defaultMaterial {
     .baseColor { 0.5765, 0.3804, 0.1059, 1.0},
@@ -164,10 +172,34 @@ struct RenderGraph::impl {
                 auto view = scene->resources[tex->imageResource];
                 images.push_back(rg->loadImage(view.data + tex->offset, tex->size));
             }
+        }
+        for (auto node : scene->all) {
             auto mat = dynamic_cast<Material*>(node);
             if (mat != nullptr) {
-                // TODO
                 matIndices[mat] = pbrMaterials.size();
+                PbrMaterial cfg{
+                    .baseColorTexture = -1,
+                    .metallicRoughnessTexture = -1,
+                };
+                auto pbr = mat->get<PhysicallyBasedMaterial>();
+                if (pbr != nullptr) {
+                    cfg.baseColor = rgba(pbr->baseColor);
+                    cfg.diffuse = rgba(pbr->diffuse, 1);
+                    cfg.specular = rgb(pbr->specular);
+                    cfg.roughness = pbr->roughness;
+                    cfg.metallic = pbr->metallic;
+                    if (pbr->metallicRoughnessTexture.size() > 0) {
+                        auto tex = mat->getTexture(pbr->metallicRoughnessTexture);
+                        if (tex != nullptr)
+                            cfg.metallicRoughnessTexture = texIndices[tex];
+                    }
+                    if (pbr->baseColorTexture.size() > 0) {
+                        auto tex = mat->getTexture(pbr->metallicRoughnessTexture);
+                        if (tex != nullptr)
+                            cfg.baseColorTexture = texIndices[tex];
+                    }
+                }
+                pbrMaterials.push_back(cfg);
             }
         }
         if (images.size() == 0)
@@ -313,11 +345,12 @@ struct RenderGraph::impl {
         if (statelist.size() == 0 && drawlist.size() == 0) return nullptr;
         return [statelist, drawlist](DrawState& state, DrawContext* dc) {
             DrawState appliedState(state);
+            for (auto d : statelist)
+                d(appliedState, dc);
             if (state.pcsDirty) {
                 dc->pushConstants(state.pcs);
                 state.pcsDirty = false;
             }
-            for (auto d : statelist) d(appliedState, dc);
             for (auto d : drawlist) {
                 DrawState childState(appliedState);
                 d(childState, dc);
@@ -390,7 +423,7 @@ struct RenderGraph::impl {
                 dc->primitiveTopology(topo);
                 state.topology = topo;
             }
-            if (state.pcsDirty) {
+            if (true || state.pcsDirty) {
                 dc->pushConstants(state.pcs);
                 state.pcsDirty = false;
             }

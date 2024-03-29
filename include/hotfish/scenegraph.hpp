@@ -5,6 +5,7 @@
 #include <istream>
 #include <iterator>
 #include <type_traits>
+#include <typeindex>
 #include <hotfish/hotfish.hpp>
 
 namespace hotfish {
@@ -93,6 +94,31 @@ inline Mat4 rotationFromQuaternion(float x, float y, float z, float w) {
         0, 0, 0, 1
     );
 }
+
+struct RGB {
+    float r, g, b;
+};
+
+struct RGBA {
+    float r, g, b, a;
+};
+
+struct PhysicallyBasedMaterial {
+    RGBA baseColor;
+    RGB diffuse;
+    RGB specular;
+    float roughness;
+    float metallic;
+    std::string baseColorTexture;
+    std::string metallicRoughnessTexture;
+    std::string normalTexture;
+};
+
+struct SpecularGlossiness {
+    RGBA diffuseFactor;
+    RGB specularFactor;
+    float glossinessFactor;
+};
 
 #define HOTFISH_ACCEPTS_VISITORS(Namespace, ClassName) \
     void acceptImpl(hotfish::helpers::SceneNodeVisitorBase& visitor);
@@ -452,6 +478,12 @@ class ContainerBase : public SceneNode {
         std::advance(it, index);
         m_children.erase(it);
     }
+    void removeChild(SceneNode* node) {
+        auto it = m_children.begin();
+        for (int i = 0; it != m_children.end(); ++i, ++it)
+            if (*it == node)
+                removeChild(i);
+    }
     collection_type childSpan(int begin, int end) {
         return collection_type(m_children, begin, end);
     }
@@ -556,6 +588,13 @@ class Apply : public ContainerBase {
         insertChild(0, transform);
         insertChild(1, target);
     }
+
+    void removeChild(int index) override {
+        if (index < stateCount)
+            --stateCount;
+        ContainerBase::removeChild(index);
+    }
+
     HOTFISH_ACCEPTS_VISITORS(hotfish, Apply)
 };
 
@@ -781,11 +820,64 @@ struct NamedVertexAttribute {
     operator const VertexAttribute& () const { return attribute; }
 };
 
-class Material : public SceneNode {
+class Material : public ContainerBase {
    public:
+    template <typename Parameters>
+    const Parameters* get() const {
+        auto it = map.find(std::type_index(typeid(Parameters)));
+        if (it == map.end()) return nullptr;
+        return &static_cast<Wrapper<Parameters>*>(it->second)->value;
+    }
+
+    template <typename Parameters>
+    Parameters* set(const Parameters& value) {
+        auto idx = std::type_index(typeid(Parameters));
+        map[idx] = new Wrapper<Parameters>(value);
+        return &static_cast<Wrapper<Parameters>*>(map[idx])->value;
+    }
+
+    Texture* getTexture(std::string_view name) {
+        auto existing = textures.find(name.data());
+        if (existing == textures.end())
+            return nullptr;
+        return existing->second;
+    }
+
+    void setTexture(std::string_view name, Texture* texture) {
+        auto existing = textures.find(name.data());
+        if (existing != textures.end()) {
+            removeChild(existing->second);
+            textures.erase(existing);
+        }
+        if (texture != nullptr) {
+            insertChild(size(), texture);
+            textures[name.data()] = texture;
+        }
+    }
+
+    ~Material() {
+        for (auto it : map) delete it.second;
+    }
+
    protected:
+    struct WrapperBase {
+        virtual ~WrapperBase() {}
+    };
+    template <typename D>
+    struct Wrapper : WrapperBase {
+        Wrapper(const D& value) : value(value) {}
+        D value;
+    };
+    std::unordered_map<std::type_index, WrapperBase*> map;
+    std::unordered_map<std::string, Texture*> textures;
+
     friend class Scene;
-    Material(Scene* scene) : SceneNode(scene) {}
+    Material(Scene* scene) : ContainerBase(scene) {}
+
+    template<typename ...Args>
+    Material(Scene* scene, Args... args) : ContainerBase(scene) {
+        void* results[] = { set(args)... };
+    }
 
     HOTFISH_ACCEPTS_VISITORS(hotfish, Material)
 };

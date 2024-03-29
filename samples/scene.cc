@@ -7,15 +7,29 @@
 
 using namespace hotfish;
 
+const PhysicallyBasedMaterial teapotMaterial{
+    .baseColor = RGBA{1, 1, 1, 1},
+    .diffuse = RGB{1, 0.9, 0.9},
+    .specular = RGB{0.9, 0.9, 1},
+    .roughness = 0.01,
+    .metallic = 0.4,
+};
+
 int main(void) {
     auto app = Window::create(validationEnabled);
     auto scene = std::make_unique<Scene>();
     auto teapotMesh = scene->loadWavefrontObj("teapot.obj");
     auto translation = glm::translate(glm::mat4(1), glm::vec3(1.1745, 0, 2));
-    auto teapotGraph = scene->add<Apply>()
+    SceneNode* teapotGraph = scene->add<Apply>()
         ->set<Texture>("dragon.jpg")
-        //->set<Transform>(translation)
+        ->set<Transform>(translation)
+        //->set<Material>(teapotMaterial)
         ->then(teapotMesh);
+    auto m = scene->add<Material>(teapotMaterial);
+    auto c = scene->add<Container>();
+    c->add(m);
+    c->add(teapotGraph);
+    teapotGraph = c;
 
     auto handGraph = scene->loadglTF("hand.gltf");
 
