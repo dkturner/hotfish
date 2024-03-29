@@ -151,6 +151,22 @@ struct RenderGraph::impl {
         return buf;
     }
 
+    Buffer* getStridedBuffer(resource_t resource, size_t offset, size_t stride, size_t byteLength, size_t attributeSize) {
+        size_t count = (byteLength / stride);
+        size_t outputSize = count * attributeSize;
+        std::vector<char> bytes;
+        bytes.reserve(outputSize);
+        auto view = scene->resources[resource];
+        for (int i = 0; i < count; ++ i) {
+            bytes.insert(bytes.end(), view.data + offset, view.data + offset + attributeSize);
+            offset += stride;
+        }
+        auto buf = rg->allocateBuffer(outputSize);
+        buf->setData(bytes.data(), bytes.size(), 0);
+        return buf;
+
+    }
+
     void setDefaultPipeline(DrawContext* dc) {
         auto windowSize = rg->window()->windowSize();
         if (windowSize != lastWindowSize) {
@@ -207,14 +223,14 @@ struct RenderGraph::impl {
         if (drawlist.size() == 0)
             return nullptr;
         return [drawlist](DrawState& state, DrawContext* dc) {
+            DrawState childState(state);
             for (auto d : drawlist) {
-                DrawState childState(state);
                 d(childState, dc);
             }
         };
     }
 
-    drawfn_t visit(Sequence* container, BuildState& pcs) {
+    drawfn_t visit(Parallel* container, BuildState& pcs) {
         std::vector<drawfn_t> drawlist;
         for (auto it : container->children) {
             drawfn_t draw = it->accept<drawfn_t>(*this, pcs);
@@ -222,8 +238,10 @@ struct RenderGraph::impl {
         }
         if (drawlist.size() == 0) return nullptr;
         return [drawlist](DrawState& state, DrawContext* dc) {
-            DrawState childState(state);
-            for (auto d : drawlist) d(childState, dc);
+            for (auto d : drawlist) {
+                DrawState childState(state);
+                d(childState, dc);
+            }
         };
     }
 
@@ -253,7 +271,13 @@ struct RenderGraph::impl {
         };
     }
 
-    drawfn_t visit(Transform* transform, BuildState& pcs) { return nullptr; }
+    drawfn_t visit(Transform* transform, BuildState& pcs) { 
+        glm::mat4 M = transform->asGL<glm::mat4>();
+        return [M](DrawState& state, DrawContext* dc) {
+            state.pcs.model = M * state.pcs.model;
+            state.pcsDirty = true;
+        };
+    }
 
     drawfn_t visit(Texture* texture, BuildState& pcs) {
         int textureIndex = texIndices[texture];
@@ -270,10 +294,15 @@ struct RenderGraph::impl {
             for (auto va : vb.attributes) {
                 int binding = indexOf(vertexBindings, va.name);
                 if (binding >= 0) {
-                    if (vb.stride != pcs.layout->vertexSizes[binding])
-                        throw std::runtime_error("not implemented - restride data");
                     size_t offset = vb.offset;
-                    auto buf = getBuffer(vb.resource);
+                    Buffer* buf;
+                    if (vb.stride != pcs.layout->vertexSizes[binding]) {
+                        buf = getStridedBuffer(
+                            vb.resource, vb.offset, vb.stride, vb.length,
+                            pcs.layout->vertexSizes[binding]);
+                    } else {
+                        buf = getBuffer(vb.resource);
+                    }
                     vertexBuffers[binding] = {
                         .buffer = buf,
                         .offset = vb.offset,
@@ -291,8 +320,9 @@ struct RenderGraph::impl {
         };
         int indexCount = mesh->indexCount;
         auto topo = mesh->topology;
+        auto dtype = mesh->indexType;
 
-        return [vertexBuffers, indexBuf, indexCount, topo](DrawState& state, DrawContext* dc) {
+        return [vertexBuffers, indexBuf, indexCount, topo, dtype](DrawState& state, DrawContext* dc) {
             if (state.topology != topo) {
                 dc->primitiveTopology(topo);
                 state.topology = topo;
@@ -302,7 +332,7 @@ struct RenderGraph::impl {
                 state.pcsDirty = false;
             }
             dc->vertexBuffers(0, vertexBuffers.data(), vertexBuffers.size());
-            dc->indexBuffer(indexBuf);
+            dc->indexBuffer(indexBuf, dtype);
             dc->drawIndices(indexCount);
         };
     }

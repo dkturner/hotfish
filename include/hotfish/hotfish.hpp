@@ -239,6 +239,7 @@ enum DType {
 };
 
 inline size_t dtype_size(DType dtype) { return 1 << (dtype & 3); }
+inline bool dtype_is_float(DType dtype) { return (dtype & 0xf0) == 0; }
 
 enum PrimitiveTopology {
     POINT_LIST = 0,
@@ -475,10 +476,10 @@ class DrawContext {
     inline void vertexBuffer(BufferRegion region) {
         vertexBuffer(0, region.buffer, region.offset);
     }
-    virtual void indexBuffer(Buffer* buffer, size_t offset) = 0;
+    virtual void indexBuffer(Buffer* buffer, size_t offset, DType dtype=uint32) = 0;
     inline void indexBuffer(Buffer* buffer) { indexBuffer(buffer, 0); }
-    inline void indexBuffer(BufferRegion region) {
-        indexBuffer(region.buffer, region.offset);
+    inline void indexBuffer(BufferRegion region, DType dtype=uint32) {
+        indexBuffer(region.buffer, region.offset, dtype);
     }
     virtual void pushConstants(const char* data, size_t size, size_t offset) = 0;
     template<typename T> inline void pushConstants(const T& data, size_t offset = 0) {

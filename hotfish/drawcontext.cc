@@ -215,10 +215,17 @@ public:
         vkCmdBindVertexBuffers(renderCmdBuf, binding, count, bufs.data(), offsets.data());
     }
 
-    void indexBuffer(hotfish::Buffer* buffer, size_t offset) override {
+    const VkIndexType indexTypes[3] = { VK_INDEX_TYPE_UINT8_EXT, VK_INDEX_TYPE_UINT16, VK_INDEX_TYPE_UINT32 };
+
+    void indexBuffer(hotfish::Buffer* buffer, size_t offset, hotfish::DType dtype) override {
         guardRecordMode();
         auto vb = static_cast<IBuffer*>(buffer);
-        vkCmdBindIndexBuffer(renderCmdBuf, vb->vkBuffer, offset, VK_INDEX_TYPE_UINT32);
+        if (dtype_is_float(dtype))
+            throw std::runtime_error("floating point indices are not supported");
+        if ((dtype & 0x0f) > 2)
+            throw std::runtime_error("64-bit indices are not supported");
+        auto indexType = indexTypes[dtype & 0x0f];
+        vkCmdBindIndexBuffer(renderCmdBuf, vb->vkBuffer, offset, indexType);
     }
 
     void primitiveTopology(hotfish::PrimitiveTopology topology) override {

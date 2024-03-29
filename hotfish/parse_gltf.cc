@@ -36,7 +36,7 @@ class Reader {
                 buffers.push_back(res);
             } else {
                 auto file = resolver(uri, binary);
-                std::istreambuf_iterator<char> start{*file}, end;
+                std::istreambuf_iterator<char> start(*file), end;
                 auto res = scene->addResource(start, end);
                 buffers.push_back(res);
             }
@@ -128,45 +128,66 @@ class Reader {
                 binding.resource = buffers[bv["buffer"]];
                 binding.length = bv["byteLength"];
                 binding.offset = bv["byteOffset"];
-                binding.stride = bv.contains("byteStride") ? (int)bv["byteStride"] : 0;
+                binding.stride = bv.contains("byteStride") ? (int)bv["byteStride"] : attr.size;
                 binding.attributes.push_back({.attribute=attr, .name=a.key()});
             } else {
                 VertexBinding& binding = mesh->vertexBindings[it->second];
                 binding.attributes.push_back({.attribute=attr, .name=a.key()});
             }
-            throw std::runtime_error("not implemented - indices");
         }
         if (data.contains("mode"))
             mesh->topology = modeToTopology(data["mode"]);
+        if (data.contains("indices")) {
+            auto acc = document["accessors"][(int)data["indices"]];
+            auto bv = document["bufferViews"][(int)acc["bufferView"]];
+            mesh->indexResource = buffers[bv["buffer"]];
+            mesh->indexOffset = 0;
+            if (bv.contains("byteOffset"))
+                mesh->indexOffset += (int)bv["byteOffset"];
+            if (acc.contains("byteOffset"))
+                mesh->indexOffset += (int)acc["byteOffset"];
+            mesh->indexCount = acc["count"];
+            mesh->indexType = componentTypeToDType(acc["componentType"]);
+        }
         // TODO: material
         return mesh;
+    }
+
+    DType componentTypeToDType(int componentType) {
+        switch (componentType) {
+            case 5120: return hotfish::int8;
+            case 5121: return hotfish::uint8;
+            case 5122: return hotfish::int16;
+            case 5123: return hotfish::uint16;
+            case 5124: return hotfish::int32;
+            case 5125: return hotfish::uint32;
+            case 5126: return hotfish::float32;
+            default: throw std::runtime_error("invalid componentType");
+        }
+    }
+
+    int typeToSize(std::string_view type) {
+        if (type == "SCALAR")
+            return 1;
+        else if (type == "VEC2")
+            return 2;
+        else if (type == "VEC3")
+            return 3;
+        else if (type == "VEC4" || type == "MAT2")
+            return 4;
+        else if (type == "MAT3")
+            return 9;
+        else if (type == "MAT4")
+            return 16;
+        throw std::runtime_error("invalid data type");
     }
 
     VertexAttribute readVertexAccessor(int idx, int& bufferView, int& count) {
         auto acc = document["accessors"][idx];
         VertexAttribute va {};
-        switch ((int)acc["componentType"]) {
-            case 5120: va.dtype = hotfish::int8; break;
-            case 5121: va.dtype = hotfish::uint8; break;
-            case 5122: va.dtype = hotfish::int16; break;
-            case 5123: va.dtype = hotfish::uint16; break;
-            case 5124: va.dtype = hotfish::int32; break;
-            case 5125: va.dtype = hotfish::uint32; break;
-            case 5126: va.dtype = hotfish::float32; break;
-            default: throw std::runtime_error("invalid componentType");
-        }
-        if (acc["type"] == "SCALAR")
-            va.size = 1;
-        else if (acc["type"] == "VEC2")
-            va.size = 2;
-        else if (acc["type"] == "VEC3")
-            va.size = 3;
-        else if (acc["type"] == "VEC4" || acc["type"] == "MAT2")
-            va.size = 4;
-        else if (acc["type"] == "MAT3")
-            va.size = 9;
-        else if (acc["type"] == "MAT4")
-            va.size = 16;
+        va.dtype = componentTypeToDType(acc["componentType"]);
+        std::string type = acc["type"];
+        va.size = typeToSize(type) * sizeof(float);
         bufferView = acc["bufferView"];
         count = acc["count"];
         if (acc.contains("byteOffset"))

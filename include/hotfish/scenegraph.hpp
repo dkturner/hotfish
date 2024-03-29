@@ -350,6 +350,27 @@ class ContainerBase : public SceneNode {
     }
 };
 
+/**
+ * Containers are the 'classic' scene graph nodes, which contain any number of
+ * child nodes drawn in sequence. Child nodes can modify the appearance of
+ * subsequent nodes (siblings and their descendants). The container restores
+ * the original state after all the child nodes are drawn. This means child
+ * nodes cannot affect the state of their cousins or more distant relations.
+ * 
+ * Typically a container will contain a list of transforms or other state
+ * mutators, followed by a list of drawables. For example:
+ *
+ * \code
+ * auto texturedMesh = scene->add<Container>();
+ * texturedMesh->add(texture);
+ * texturedMesh->add(material);
+ * texturedMesh->add(mesh);
+ * // drawing `texturedMesh` will apply `texture` and `material` before
+ * // drawing `mesh`.
+ * \endcode
+ * 
+ * \see Apply, Parallel
+ */
 class Container : public ContainerBase {
    public:
     void add(SceneNode* child) { insertChild(m_children.size(), child); }
@@ -368,13 +389,31 @@ class Container : public ContainerBase {
     HOTFISH_ACCEPTS_VISITORS(hotfish, Container)
 };
 
-class Sequence : public ContainerBase {
+/**
+ * Parallel containers draw their children in parallel, each with its own
+ * state. Unlike classic scene graph `Container` nodes, children of a
+ * `Parallel` collection do not have any effect on each other. The rendering
+ * back-end may elect to draw the children in any order and/or simultaneously.
+ * This makes parallel containers a poor choice when the order of drawing matters.
+ * 
+ * \see Apply, Container
+ */
+class Parallel : public ContainerBase {
    protected:
     friend class Scene;
-    Sequence(Scene* scene) : ContainerBase(scene) {}
-    HOTFISH_ACCEPTS_VISITORS(hotfish, Sequence)
+    Parallel(Scene* scene) : ContainerBase(scene) {}
+    HOTFISH_ACCEPTS_VISITORS(hotfish, Parallel)
 };
 
+/**
+ * Apply containers are a hybrid of parallel and serial containers. The list
+ * of children is divided into two sections: the state mutators, and the
+ * drawing actions. All state mutators will be completed (in sequence) before
+ * any of the drawing actions are performed. However, the drawing actions
+ * will progress in parallel, without impacting each other's state. Conceptually,
+ * each drawable gets an independent copy of the state to work with, and they
+ * run on parallel threads.
+ */
 class Apply : public ContainerBase {
    public:
     Apply* set(SceneNode* state) {
@@ -456,6 +495,23 @@ struct MaybeMatrixIterator<
 };
 }  // namespace helpers
 
+/**
+ * Transform nodes alter the current Model matrix with a general affine
+ * transformation. For convenience, they can be constructed from and converted
+ * to any objects that follow the GLSL conventions for mat4 objects (note that
+ * this means data is in column- major order!)
+ *
+ * For example, using the GLM library (https://github.com/g-truc/glm):
+ *
+ * \code
+ * glm::mat4 view = glm::lookAt(
+ *     glm::vec3(0f,-10f,2f),   // camera is at (0, -10, 2)
+ *     glm::vec3(0f, 0f, 0f),   // looking at the origin
+ *     glm::vec3(0f, 0f, 1f));  // z+ is up
+ * Transform* transformNode = scene->add<Transform>(view);
+ * glm::mat4 viewCopy = transformNode->asGL<glm::mat4>();
+ * \endcode
+ */
 class Transform : public SceneNode {
    public:
     float matrix[4][4];
@@ -478,18 +534,28 @@ class Transform : public SceneNode {
     void multiply(const Matrix& other) {
         for (int j = 0; j < 4; ++ j) {
             float i0 = other[0][0] * matrix[j][0] + other[1][0] * matrix[j][1] +
-                       other[2][0] * matrix[j][0] + other[3][0] * matrix[j][0];
+                       other[2][0] * matrix[j][2] + other[3][0] * matrix[j][3];
             float i1 = other[0][1] * matrix[j][0] + other[1][1] * matrix[j][1] +
-                       other[2][1] * matrix[j][0] + other[3][1] * matrix[j][0];
+                       other[2][1] * matrix[j][2] + other[3][1] * matrix[j][3];
             float i2 = other[0][2] * matrix[j][0] + other[1][2] * matrix[j][1] +
-                       other[2][2] * matrix[j][0] + other[3][2] * matrix[j][0];
+                       other[2][2] * matrix[j][2] + other[3][2] * matrix[j][3];
             float i3 = other[0][3] * matrix[j][0] + other[1][3] * matrix[j][1] +
-                       other[2][3] * matrix[j][0] + other[3][3] * matrix[j][0];
+                       other[2][3] * matrix[j][2] + other[3][3] * matrix[j][3];
             matrix[j][0] = i0;
             matrix[j][1] = i1;
             matrix[j][2] = i2;
             matrix[j][3] = i3;
         }
+    }
+
+    template<typename GLM>
+    GLM asGL() const {
+        return GLM(
+            matrix[0][0], matrix[0][1], matrix[0][2], matrix[0][3],
+            matrix[1][0], matrix[1][1], matrix[1][2], matrix[1][3],
+            matrix[2][0], matrix[2][1], matrix[2][2], matrix[2][3],
+            matrix[3][0], matrix[3][1], matrix[3][2], matrix[3][3]
+        );
     }
 
     void rotate(float x, float y, float z, float w) {
@@ -614,6 +680,7 @@ class Mesh : public SceneNode {
     resource_t indexResource;
     size_t indexOffset;
     int indexCount;
+    DType indexType;
     PrimitiveTopology topology;
 
     inline Scene::Resource getVertexResource(int bindingIndex) {
@@ -652,7 +719,7 @@ namespace helpers {
 class SceneNodeVisitorBase {
    public:
     virtual void visitContainer() = 0;
-    virtual void visitSequence() = 0;
+    virtual void visitParallel() = 0;
     virtual void visitApply() = 0;
     virtual void visitTexture() = 0;
     virtual void visitTransform() = 0;
@@ -664,7 +731,7 @@ template <typename RetVal, typename Visitor, typename... Args>
 class SceneNodeVisitor : public SceneNodeVisitorBase {
    public:
     HOTFISH_VISITS(Container)
-    HOTFISH_VISITS(Sequence)
+    HOTFISH_VISITS(Parallel)
     HOTFISH_VISITS(Apply)
     HOTFISH_VISITS(Transform)
     HOTFISH_VISITS(Texture)
@@ -684,7 +751,7 @@ class SceneNodeVisitor : public SceneNodeVisitorBase {
     }
 
 HOTFISH_ACCEPT_IMPL(hotfish, Container)
-HOTFISH_ACCEPT_IMPL(hotfish, Sequence)
+HOTFISH_ACCEPT_IMPL(hotfish, Parallel)
 HOTFISH_ACCEPT_IMPL(hotfish, Apply)
 HOTFISH_ACCEPT_IMPL(hotfish, Transform)
 HOTFISH_ACCEPT_IMPL(hotfish, Texture)

@@ -1,265 +1,139 @@
 {
-  "accessors": [
-    {
-      "bufferView": 1,
-      "componentType": 5126,
-      "count": 1572,
-      "max": [
-        -126.97132873535156,
-        -302.76168823242188,
-        30.550861358642578
-      ],
-      "min": [
-        -185.09550476074219,
-        -398.29177856445312,
-        -31.817121505737305
-      ],
-      "type": "VEC3"
-    },
-    {
-      "bufferView": 1,
-      "byteOffset": 18864,
-      "componentType": 5126,
-      "count": 1572,
-      "max": [
-        0.9989473819732666,
-        0.77272504568099976,
-        0.9645085334777832
-      ],
-      "min": [
-        -0.99936050176620483,
-        -0.9934731125831604,
-        -0.99989867210388184
-      ],
-      "type": "VEC3"
-    },
-    {
-      "bufferView": 2,
-      "componentType": 5126,
-      "count": 1572,
-      "max": [
-        0.71077835559844971,
-        0.67269468307495117,
-        0.9338565468788147,
-        1
-      ],
-      "min": [
-        -0.80555015802383423,
-        -0.70430803298950195,
-        -0.20561142265796661,
-        -1
-      ],
-      "type": "VEC4"
-    },
-    {
-      "bufferView": 0,
-      "componentType": 5125,
-      "count": 2358,
-      "max": [
-        1571
-      ],
-      "min": [
-        0
-      ],
-      "type": "SCALAR"
-    }
-  ],
-  "asset": {
-    "generator": "Sketchfab (OSG glTF plugin)",
-    "version": "2.0"
-  },
-  "bufferViews": [
-    {
-      "buffer": 0,
-      "byteLength": 9432,
-      "byteOffset": 0,
-      "name": "ScalarBufferView",
-      "target": 34963
-    },
-    {
-      "buffer": 0,
-      "byteLength": 37728,
-      "byteOffset": 9432,
-      "byteStride": 12,
-      "name": "Vec4BufferView",
-      "target": 34962
-    },
-    {
-      "buffer": 0,
-      "byteLength": 25152,
-      "byteOffset": 47160,
-      "byteStride": 16,
-      "name": "MatrixBufferView",
-      "target": 34962
-    }
-  ],
-  "buffers": [
-    {
-      "byteLength": 72312,
-      "uri": "scene.bin"
-    }
-  ],
-  "extensionsRequired": [
-    "KHR_materials_pbrSpecularGlossiness"
-  ],
-  "extensionsUsed": [
-    "KHR_materials_pbrSpecularGlossiness"
-  ],
-  "materials": [
-    {
-      "doubleSided": true,
-      "emissiveFactor": [
-        0,
-        0,
-        0
-      ],
-      "extensions": {
-        "KHR_materials_pbrSpecularGlossiness": {
-          "diffuseFactor": [
-            0.58799999999999997,
-            0.58799999999999997,
-            0.58799999999999997,
-            1
-          ],
-          "glossinessFactor": 0,
-          "specularFactor": [
-            0,
-            0,
-            0
-          ]
-        }
-      },
-      "name": "Material #46",
-      "occlusionFactor": 1
-    }
-  ],
-  "meshes": [
-    {
-      "name": "Plane005",
-      "primitives": [
-        {
-          "attributes": {
-            "NORMAL": 1,
-            "POSITION": 0,
-            "TANGENT": 2
-          },
-          "indices": 3,
-          "material": 0,
-          "mode": 4
-        }
-      ]
-    }
-  ],
-  "nodes": [
-    {
-      "children": [
-        1
-      ],
-      "name": "RootNode (gltf orientation matrix)",
-      "rotation": [
-        -0.70710678118654746,
-        -0,
-        -0,
-        0.70710678118654757
-      ]
-    },
-    {
-      "children": [
-        2
-      ],
-      "name": "RootNode (model correction matrix)"
-    },
-    {
-      "children": [
-        3
-      ],
-      "matrix": [
-        1,
-        0,
-        0,
-        0,
-        0,
-        0,
-        1,
-        0,
-        0,
-        -1,
-        0,
-        0,
-        0,
-        0,
-        0,
-        1
-      ],
-      "name": "c91a83ef237948fea3f49a9bfb12c2f0.fbx"
-    },
-    {
-      "children": [
-        4
-      ],
-      "name": "RootNode"
-    },
-    {
-      "children": [
-        5
-      ],
-      "matrix": [
-        1,
-        0,
-        0,
-        0,
-        0,
-        0.99999999999998668,
-        1.6292068505396828e-07,
-        0,
-        0,
-        -1.6292068505396828e-07,
-        0.99999999999998668,
-        0,
-        0.0085239410400390625,
-        470.4088134765625,
-        -15.558354377746582,
-        1
-      ],
-      "name": "Plane005"
-    },
-    {
-      "children": [
-        6
-      ],
-      "matrix": [
-        1,
-        0,
-        -0,
-        0,
-        0,
-        1,
-        0,
-        0,
-        0,
-        0,
-        1,
-        0,
-        -44.801368713378906,
-        340.07598876953125,
-        13.907699584960938,
-        1
-      ],
-      "name": ""
-    },
-    {
-      "mesh": 0,
-      "name": "Plane005"
-    }
-  ],
-  "scene": 0,
-  "scenes": [
-    {
-      "name": "OSG_Scene",
-      "nodes": [
-        0
-      ]
-    }
-  ]
+	"asset":{
+		"generator":"Khronos glTF Blender I/O v4.1.62",
+		"version":"2.0"
+	},
+	"extensionsUsed":[
+		"KHR_materials_specular",
+		"KHR_materials_ior"
+	],
+	"scene":0,
+	"scenes":[
+		{
+			"name":"Scene",
+			"nodes":[
+				0
+			]
+		}
+	],
+	"nodes":[
+		{
+			"mesh":0,
+			"name":"Hand_Transform",
+			"rotation":[
+				0.5982629656791687,
+				-0.25791135430336,
+				-0.7459824085235596,
+				0.13810652494430542
+			],
+			"scale":[
+				0.02246691845357418,
+				0.02246692217886448,
+				0.02246691845357418
+			],
+			"translation":[
+				0.04877138137817383,
+				-0.03754150867462158,
+				-0.08086562156677246
+			]
+		}
+	],
+	"materials":[
+		{
+			"doubleSided":true,
+			"extensions":{
+				"KHR_materials_specular":{
+					"specularColorFactor":[
+						0.0,
+						0.0,
+						0.0
+					]
+				},
+				"KHR_materials_ior":{
+					"ior":1000
+				}
+			},
+			"name":"Hand_Material",
+			"pbrMetallicRoughness":{
+				"baseColorFactor":[
+					0.5879999995231628,
+					0.5879999995231628,
+					0.5879999995231628,
+					1
+				],
+				"metallicFactor":0
+			}
+		}
+	],
+	"meshes":[
+		{
+			"name":"Hand_Mesh",
+			"primitives":[
+				{
+					"attributes":{
+						"POSITION":0,
+						"NORMAL":1
+					},
+					"indices":2,
+					"material":0
+				}
+			]
+		}
+	],
+	"accessors":[
+		{
+			"bufferView":0,
+			"componentType":5126,
+			"count":1578,
+			"max":[
+				50.61573028564453,
+				83.5056381225586,
+				30.653539657592773
+			],
+			"min":[
+				-7.50842809677124,
+				-12.024454116821289,
+				-31.71449851989746
+			],
+			"type":"VEC3"
+		},
+		{
+			"bufferView":1,
+			"componentType":5126,
+			"count":1578,
+			"type":"VEC3"
+		},
+		{
+			"bufferView":2,
+			"componentType":5123,
+			"count":2358,
+			"type":"SCALAR"
+		}
+	],
+	"bufferViews":[
+		{
+			"buffer":0,
+			"byteLength":18936,
+			"byteOffset":0,
+			"target":34962
+		},
+		{
+			"buffer":0,
+			"byteLength":18936,
+			"byteOffset":18936,
+			"target":34962
+		},
+		{
+			"buffer":0,
+			"byteLength":4716,
+			"byteOffset":37872,
+			"target":34963
+		}
+	],
+	"buffers":[
+		{
+			"byteLength":42588,
+			"uri":"hand.bin"
+		}
+	]
 }
-

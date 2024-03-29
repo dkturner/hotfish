@@ -78,7 +78,7 @@ void main() {
     float intensity = (0.2 + directComponent + reflectedComponent) / 3;
     vec4 specular = 0.2 * vec4(vec3(pow(clamp(reflectedComponent, 0, 1), 3.2)), 1);
     vec4 texColor = pc.textureIndex < 0 ?
-        vec4(1) :
+        vec4(0.8) :
         texture(samplers[pc.textureIndex], fragTexCoord);
     outColor = texColor; //vec4(vec3(intensity), 1) * (texColor + specular);
     //outColor = vec4(1,0,0,1);

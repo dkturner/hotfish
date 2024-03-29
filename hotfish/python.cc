@@ -269,8 +269,8 @@ PYBIND11_MODULE(hotfish, hf) {
             py::arg("descriptorSet"), py::arg("binding"), py::arg("uniform"))
         .def("vertexBuffer", py::overload_cast<binding_t, Buffer*, size_t>(&DrawContext::vertexBuffer),
             py::arg("binding"), py::arg("buffer"), py::arg("offset") = 0)
-        .def("indexBuffer", py::overload_cast<Buffer*, size_t>(&DrawContext::indexBuffer),
-            py::arg("buffer"), py::arg("offset") = 0)
+        .def("indexBuffer", py::overload_cast<Buffer*, size_t, DType>(&DrawContext::indexBuffer),
+            py::arg("buffer"), py::arg("offset") = 0, py::arg("dtype") = DType::uint32)
         .def("pushConstants", [](DrawContext* dc, py::object object, int offset) {
             PyObjectReader reader(object);
             std::istream stream = reader;
@@ -342,21 +342,36 @@ PYBIND11_MODULE(hotfish, hf) {
         });
     ;
 
-    handle_class<Container> container(ms, "Container", sceneNode,
-        R"DOC(A container of nodes which is a drawing no-op.
+    handle_class<Container> container(
+        ms, "Container", sceneNode,
+        R"DOC(Classic scene graph container.
 
-        This is a convenience class to bundle nodes together. It has no impact
-        on rendering.)DOC");
+        Containers are the 'classic' scene graph nodes, which contain any number of
+        child nodes drawn in sequence. Child nodes can modify the appearance of
+        subsequent nodes (siblings and their descendants). The container restores
+        the original state after all the child nodes are drawn. This means child
+        nodes cannot affect the state of their cousins or more distant relations.
 
-    handle_class<Sequence> sequence(ms, "Sequence", sceneNode,
-        R"DOC(An ordered sequence of nodes.
+        Typically a container will contain a list of transforms or other state
+        mutators, followed by a list of drawables. For example:
+
+            texturedMesh = Container(scene)
+            texturedMesh.add(texture)
+            texturedMesh.add(material)
+            texturedMesh. add(mesh)
+            # drawing `texturedMesh` will apply `texture` and `material` before
+            # drawing `mesh`.
+        \endcode)DOC");
+
+    handle_class<Parallel> parallel(
+        ms, "Parallel", sceneNode,
+        R"DOC(A collection of nodes to be executed in parallel.
         
-        Sub-nodes are guaranteed to execute sequentially. This class can be used
-        when an explicit draw-order dependency exists which cannot be inferred from
-        the graph. Note that in most cases the engine can infer implicit
-        dependencies (e.g. when a render target is used as a texture), and so
-        this class should be used sparingly, if at all. For most purposes, the
-        Container class serves the purpose of a no-op for grouping nodes together.
+        Parallel containers draw their children in parallel, each with its own
+        state. Unlike classic scene graph `Container` nodes, children of a
+        `Parallel` collection do not have any effect on each other. The rendering
+        back-end may elect to draw the children in any order and/or simultaneously.
+        This makes parallel containers a poor choice when the order of drawing matters.
         )DOC");
 
     py::class_<Scene::Resource> sceneResource(ms, "SceneResource",
