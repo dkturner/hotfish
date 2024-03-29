@@ -11,12 +11,11 @@ int main(void) {
     auto app = Window::create(validationEnabled);
     auto scene = std::make_unique<Scene>();
     auto teapotMesh = scene->loadWavefrontObj("teapot.obj");
-    auto texture = scene->add<Texture>("dragon.jpg");
     auto translation = glm::translate(glm::mat4(1), glm::vec3(1.1745, 0, 2));
-    auto transform = scene->add<Transform>();
-    transform->multiply(translation);
-    auto teapotGraph = scene->add<Apply>();
-    teapotGraph->set(texture)->set(transform)->then(teapotMesh);
+    auto teapotGraph = scene->add<Apply>()
+        ->set<Texture>("dragon.jpg")
+        //->set<Transform>(translation)
+        ->then(teapotMesh);
 
     auto handGraph = scene->loadglTF("hand.gltf");
 

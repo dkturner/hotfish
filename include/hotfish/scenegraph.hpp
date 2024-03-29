@@ -527,20 +527,23 @@ class Apply : public ContainerBase {
         insertChild(stateCount++, state);
         return this;
     }
-    // template<typename Node, typename... Args>
-    // Apply* set(Args&& ...args) {
-    //     Node* state = scene->add<Node>(std::forward(args)...);
-    //     insertChild(stateCount++, state);
-    //     return this;
-    // }
-    template <typename Node>
-    Apply* then(Node* next) {
+    template<typename Node, typename... Args>
+    Apply* set(Args ...args) {
+        Node* state = scene->add<Node>(args...);
+        insertChild(stateCount++, state);
+        return this;
+    }
+    Apply* then(SceneNode* next) {
         insertChild(size(), next);
         return this;
     }
-    collection_type state() {
-        return childSpan(0, stateCount);
+    template <typename Node, typename... Args>
+    Apply* then(Args... args) {
+        Node* action = scene->add<Node>(args...);
+        insertChild(size(), action);
+        return this;
     }
+    collection_type state() { return childSpan(0, stateCount); }
     collection_type actions() {
         return childSpan(stateCount, size());
     }
@@ -577,25 +580,25 @@ static constexpr bool implements_double_index() {
 }
 
 namespace helpers {
-template <typename T, typename Float = float, typename enable_t = void>
+template <typename ArrayLike, typename enable_t = void>
 struct MaybeMatrixIterator {
-    MaybeMatrixIterator(const T& arr) : arr(arr), k(0) {}
-    Float operator*() const { return arr[k]; }
+    MaybeMatrixIterator(const ArrayLike& arr) : arr(arr), k(0) {}
+    float operator*() const { return arr[k]; }
     MaybeMatrixIterator operator++(int) {
         MaybeMatrixIterator result(*this);
         ++k;
         return result;
     }
-    const T& arr;
+    const ArrayLike& arr;
     int k;
 };
 
-template <typename T, typename Float>
-struct MaybeMatrixIterator<
-    T, Float, std::enable_if_t<hotfish::implements_double_index<T, Float>(1)>>
-    final {
-    MaybeMatrixIterator(const T& arr) : arr(arr), i(0), j(0) {}
-    Float operator*() const { return arr[j][i]; }
+template <typename MatrixLike>
+struct MaybeMatrixIterator
+        <MatrixLike, typename std::enable_if<hotfish::implements_double_index<MatrixLike>()>::type>
+{
+    MaybeMatrixIterator(const MatrixLike& arr) : arr(arr), i(0), j(0) {}
+    float operator*() const { return arr[j][i]; }
     MaybeMatrixIterator operator++(int) {
         MaybeMatrixIterator result(*this);
         if (++i == 4) {
@@ -604,7 +607,7 @@ struct MaybeMatrixIterator<
         };
         return result;
     }
-    const T& arr;
+    const MatrixLike& arr;
     int i, j;
 };
 }  // namespace helpers
