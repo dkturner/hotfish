@@ -300,13 +300,52 @@ class Drawable {
     Drawable();
 };
 
+namespace helpers {
+
+template <typename Mat4A, typename Mat4B>
+inline Mat4A cons(const Mat4B& m) {
+    return Mat4A(m[0][0], m[0][1], m[0][2], m[0][3], m[1][0], m[1][1], m[1][2],
+                 m[1][3], m[2][0], m[2][1], m[2][2], m[2][3], m[0][0], m[0][0],
+                 m[0][0], m[0][0]);
+}
+
+template <typename Mat4A>
+inline Mat4A cons(float* m) {
+    return Mat4A(m[0], m[1], m[2], m[3], m[4], m[5], m[6], m[7], m[8], m[9],
+                 m[10], m[11], m[12], m[13], m[14], m[15]);
+}
+
+}
+
 class RenderGraph {
    public:
-    RenderGraph(ResourceGroup* resourceGroup, Scene* scene);
+    RenderGraph(ResourceGroup* resourceGroup, RenderPass* renderPass, Scene* scene);
     ~RenderGraph();
 
     Window* window() const;
     Drawable* drawable(SceneNode* node);
+
+    template <typename Mat4>
+    Mat4 view() const {
+        float *view, *viewInv, *proj, *projInv;
+        PVptrs(view, viewInv, proj, projInv);
+        return helpers::cons<Mat4>(view);
+    }
+
+    template <typename Mat4>
+    Mat4 projection() const {
+        float *view, *viewInv, *proj, *projInv;
+        PVptrs(view, viewInv, proj, projInv);
+        return helpers::cons<Mat4>(proj);
+    }
+
+    template <typename Vec3>
+    void camera(const Vec3& cameraPosition, const Vec3& focalPoint, const Vec3& upVector, float transitionSeconds = 0) {
+        float cpos[3] { cameraPosition[0], cameraPosition[1], cameraPosition[2] };
+        float fp[3] { focalPoint[0], focalPoint[1], focalPoint[2] };
+        float up[3] { upVector[0], upVector[1], upVector[2] };
+        slerpCamera(cpos, fp, up, transitionSeconds);
+    }
 
     template <typename Vec3>
     std::tuple<Vec3, Vec3> worldRay(WindowCoordinate coord) {
@@ -324,6 +363,8 @@ class RenderGraph {
     std::unique_ptr<impl> pImpl;
 
     void worldRay(WindowCoordinate coord, float result[2][3]);
+    void slerpCamera(float cpos[3], float fp[3], float up[3], float transitionTime);
+    void PVptrs(float*& view, float*& viewInv, float*& proj, float*& projInv) const;
 };
 
 class SceneNode {
@@ -496,8 +537,8 @@ class Scene {
     }
 
     inline std::unique_ptr<RenderGraph> createRenderer(
-        ResourceGroup* resourceGroup) {
-        return std::make_unique<RenderGraph>(resourceGroup, this);
+        ResourceGroup* resourceGroup, RenderPass* renderPass = nullptr) {
+        return std::make_unique<RenderGraph>(resourceGroup, renderPass, this);
     }
 
     // TODO: tidy up resource handling. It's a mess.

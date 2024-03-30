@@ -162,14 +162,7 @@ __global__ void computeDerivative(SystemState* state, SharedState* shared, int r
     // of low energy at distance r from each other, allowing them to bind together.
     // They're constrained to live within a sphere of radius R by a steep potential wall.
 
-    const float a = 0.01f;
-    const float k = 1.00f;
-    const float r = 0.15f;
-    const float s = 0.07f;
-    const float R = 30.00f;
-    const float Rsq = R*R;
     const size_t stride = gridDim.x * blockDim.x;
-    const float invsq_thresh = 1.0;
 
     float t0 = shared->time;
     float dt = shared->dt;
@@ -178,12 +171,13 @@ __global__ void computeDerivative(SystemState* state, SharedState* shared, int r
     ParticleState* dxdt = state->rk[rkIndex];
 
     float u[3];
+    u[0] = t; // compiler warning, has no effect, we don't need t but want to illustrate it
 
     for (size_t i = blockIdx.x * blockDim.x + threadIdx.x; i < numberOfParticles; i += stride) {
         dxdt[i].x = x[i].px / x[i].mass;
         dxdt[i].y = x[i].py / x[i].mass;
         dxdt[i].z = x[i].pz / x[i].mass;
-        float dsq = x[i].x*x[i].x + x[i].y*x[i].y + x[i].z*x[i].z - Rsq;
+        //float dsq = x[i].x*x[i].x + x[i].y*x[i].y + x[i].z*x[i].z - Rsq;
         //float B = dsq < -10 ? 0 : (dsq > 4 ? expf(40) : expf(10*dsq));
         //float B = dsq < 0 ? 0 : 2 * dsq;
         float dpx = 0;//B * 20 * x[i].x;
@@ -222,8 +216,6 @@ __global__ void computeDerivative(SystemState* state, SharedState* shared, int r
 }
 
 __global__ void rkSum(SystemState* state, SharedState* shared, int rkIndex) {
-    const float R = 30.00f;
-    const float Rsq = R*R;
     const size_t stride = gridDim.x * blockDim.x;
     float dt = shared->dt;
     for (size_t i = blockIdx.x * blockDim.x + threadIdx.x; i < numberOfParticles; i += stride) {
@@ -325,7 +317,6 @@ __global__ void rkComputeError(SystemState* state, SharedState* shared, int rkSi
 
 __global__ void computePsiNorm(SystemState* state, SharedState* shared) {
     const size_t stride = gridDim.x * blockDim.x;
-    float dt = shared->dt;
     for (size_t i = blockIdx.x * blockDim.x + threadIdx.x; i < numberOfParticles; i += stride) {
         state->reduceScratch[0][i] =
               state->psi[i].x*state->psi[i].x
@@ -514,21 +505,8 @@ struct Uniforms {
     glm::mat4 proj;
 };
 
-static const glm::mat4 OpenGLToVulkan(
-    1.0f, 0.0f, 0.0f, 0.0f,
-    0.0f,-1.0f, 0.0f, 0.0f,
-    0.0f, 0.0f, 1.0f, 0.0f,
-    0.0f, 0.0f, 0.0f, 1.0f
-);
-
 int main() {
     auto app = hotfish::Window::create();
-
-    auto scene = std::make_unique<hotfish::Scene>();
-    auto handGraph = scene->loadglTF("hand.gltf");
-    auto renderer = scene->createRenderer(app.get());
-    auto hand = renderer->drawable(handGraph);
-
     auto cuda = app->cudaDevice();
     if (!cuda->valid()) {
         std::cout << "No supported CUDA device" << std::endl;
@@ -539,6 +517,8 @@ int main() {
     auto vertexBuf = hotfish::TimedBuffer(app.get(), hotfish::Timer(), sizeof(Vertex) * numberOfParticles);
     cudaVertex = (Vertex*)cuda->mapBuffer(vertexBuf);
     initParticles();
+
+    auto renderPass = app->addRenderPass();
     auto db = app->addDescriptorSet();
     auto ubo = db->addUniform<Uniforms>();
     auto ds = db->create();
@@ -547,7 +527,7 @@ int main() {
     pb->vertexShader(vertexShader);
     pb->fragmentShader(fragmentShader);
     pb->addVertexBinding(0, hotfish::DType::float32, {4});
-    hotfish::Pipeline* pipeline = pb->attach(app.get());
+    hotfish::Pipeline* pipeline = pb->attach(renderPass);
 
     Uniforms view {
         .model = glm::mat4(1.0f),
@@ -557,20 +537,36 @@ int main() {
             glm::vec3(0.0f, 0.0f, 1.0f)),
     };
 
+    glm::mat4 simRotation = glm::mat4(1.0f);
+
+    auto scene = std::make_unique<hotfish::Scene>();
+    auto handGraph = scene->loadglTF("hand.gltf");
+    auto renderer = scene->createRenderer(app.get(), renderPass);
+    auto hand = renderer->drawable(handGraph);
+    renderer->camera(glm::vec3(0,-100,0), glm::vec3(0,0,0), glm::vec3(0,0,1));
+
     auto worker = std::thread(updateState, cuda, std::ref(vertexBuf));
 
-    hotfish::Size2D lastWindowSize { 0, 0 };
+    hotfish::Arcball<hotfish::Sphere> arcball(renderer.get(), 0, 0, 0, 40);
+    app->cursorMode(hotfish::hiddenCursor);
+
     while (!app->shouldClose()) {
         app->pollEvents();
-        auto windowSize = app->windowSize();
-        if (windowSize != lastWindowSize) {
-            view.proj = OpenGLToVulkan *
-                glm::perspective(
-                    glm::radians(45.0f),
-                    windowSize.width / (float)windowSize.height,
-                    0.1f, 1000.0f);
+
+        glm::mat4 dragRotation = glm::mat4(1);
+        if (arcball.dragInProgress())
+            dragRotation = arcball.dragMatrix<glm::mat4>();
+        if (arcball.dragCompleted()) {
+            simRotation = dragRotation * simRotation;
+            dragRotation = glm::mat4(1);
         }
+        view.view = renderer->view<glm::mat4>();
+        view.proj = renderer->projection<glm::mat4>();
+        view.model = dragRotation * simRotation;
+        auto cursorTransform = arcball.cursorOrientation<glm::mat4>();
+
         hotfish::DrawScope d(app.get());
+        hand->draw(d, cursorTransform);
         d->pipeline(pipeline);
         d->descriptorSet(0, ds);
         d->setUniform(ds, ubo, view);
@@ -582,12 +578,12 @@ int main() {
         vertexBuf.endRead(region);
         d->primitiveTopology(hotfish::PrimitiveTopology::POINT_LIST);
         d->drawVertices(numberOfParticles);
-        hand->draw(d);
         printFramecount();
     }
     std::cout << "\rExiting" << std::endl;
     timeToQuit = true;
     worker.join();
     cudaStreamDestroy(cudaStream);
+    app->waitIdle();
     return EXIT_SUCCESS;
 }

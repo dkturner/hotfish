@@ -135,6 +135,7 @@ struct BuildState {
 struct RenderGraph::impl {
     using drawfn_t = std::function<void (DrawState&, DrawContext*)>;
     Scene* scene;
+    RenderPass* renderPass = nullptr;
     std::unordered_map<Texture*, int> texIndices;
     std::unordered_map<Material*, int> matIndices;
     std::unordered_map<resource_t, Buffer*> buffers;
@@ -210,7 +211,8 @@ struct RenderGraph::impl {
         materialsBuffer->setData(pbrMaterials.begin(), pbrMaterials.end());
         materialsBinding = dsb->addUniform(materialsBuffer);
         descriptorSet = dsb->create();
-        auto renderPass = rg->addRenderPass(MSAA_4X);
+        if (renderPass == nullptr)
+            renderPass = rg->addRenderPass(MSAA_4X);
         auto pb = rg->addPipeline();
         pb->vertexShader(Shader(default_vert_spv_data, default_vert_spv_size));
         pb->fragmentShader(Shader(default_frag_spv_data, default_frag_spv_size));
@@ -287,6 +289,7 @@ struct RenderGraph::impl {
         if (fn != nullptr) {
             draw->pImpl->invoke = [this, fn](DrawContext* dc, const DrawState& initialState) {
                 setDefaultPipeline(dc);
+                dc->primitiveTopology(TRIANGLE_LIST);
                 DrawState state(initialState);
                 state.pcsDirty = true;
                 fn(state, dc);
@@ -435,8 +438,9 @@ struct RenderGraph::impl {
     }
 };
 
-HOTFISH_PUBLIC RenderGraph::RenderGraph(ResourceGroup* rg, Scene* scene) :
+HOTFISH_PUBLIC RenderGraph::RenderGraph(ResourceGroup* rg, RenderPass* renderPass, Scene* scene) :
     pImpl(std::make_unique<impl>(rg)) {
+    pImpl->renderPass = renderPass;
     pImpl->buildDefaultPipeline(scene);
 }
 
@@ -480,6 +484,23 @@ HOTFISH_PUBLIC WindowCoordinate RenderGraph::screenCoordinate(float x, float y, 
         .x = (xyz.x+1)/2 * ws.width,
         .y = (xyz.y+1)/2 * ws.height
     };
+}
+
+HOTFISH_PUBLIC void RenderGraph::slerpCamera(float cpos[3], float fp[3], float up[3], float transitionTime) {
+    // TODO
+    pImpl->uniforms.view = glm::lookAt(
+        glm::vec3(cpos[0], cpos[1], cpos[2]),
+        glm::vec3(fp[0], fp[1], fp[2]),
+        glm::vec3(up[0], up[1], up[2])
+    );
+    pImpl->uniforms.viewInv = glm::inverse(pImpl->uniforms.view);
+}
+
+HOTFISH_PUBLIC void RenderGraph::PVptrs(float*& view, float*& viewInv, float*& proj, float*& projInv) const {
+    view = glm::value_ptr(pImpl->uniforms.view);
+    viewInv = glm::value_ptr(pImpl->uniforms.viewInv);
+    proj = glm::value_ptr(pImpl->uniforms.proj);
+    projInv = glm::value_ptr(pImpl->uniforms.projInv);
 }
 
 } // namespace hotfish
