@@ -60,18 +60,34 @@ class Reader {
                 throw std::runtime_error("camera not implemented");
             if (hasXform) {
                 if (n.contains("matrix")) {
-                    auto m = n["matrix"];
-                    content->add(scene->add<Transform>(m));
+                    std::vector<float> m = n["matrix"];
+                    if (flipCoordinates) {
+                        content->add(scene->add<Transform>(
+                            m[0], -m[2], m[1], m[3], -m[8], m[10], -m[9], -m[11],
+                            m[4], -m[6], m[5], m[7], m[12], -m[14], m[13], m[15]
+                        ));
+                    } else {
+                        content->add(scene->add<Transform>(m));
+                    }
                 } else {
                     auto t = scene->add<Transform>();
-                    if (n.contains("scale"))
-                        t->scale(n["scale"][0], n["scale"][1], n["scale"][2]);
-                    if (n.contains("rotation"))
-                        t->rotate(n["rotation"][0], n["rotation"][1],
-                                  n["rotation"][2], n["rotation"][3]);
-                    if (n.contains("translation"))
-                        t->translate(n["translation"][0], n["translation"][1],
-                                     n["translation"][2]);
+                    if (flipCoordinates) {
+                        if (n.contains("scale"))
+                            t->scale(n["scale"][0], n["scale"][2], n["scale"][1]);
+                        if (n.contains("rotation"))
+                            t->rotate(n["rotation"][0], -(float)n["rotation"][2], n["rotation"][1], n["rotation"][3]);
+                        if (n.contains("translation"))
+                            t->translate(n["translation"][0], -(float)n["translation"][2], n["translation"][1]);
+                    } else {
+                        if (n.contains("scale"))
+                            t->scale(n["scale"][0], n["scale"][1], n["scale"][2]);
+                        if (n.contains("rotation"))
+                            t->rotate(n["rotation"][0], n["rotation"][1],
+                                    n["rotation"][2], n["rotation"][3]);
+                        if (n.contains("translation"))
+                            t->translate(n["translation"][0], n["translation"][1],
+                                        n["translation"][2]);
+                    }
                     content->add(t);
                 }
             }
@@ -117,7 +133,7 @@ class Reader {
         std::map<int, int> bindingIndices;
         for (auto& a : data["attributes"].items()) {
             int bufferView, count;
-            auto attr = readVertexAccessor(a.value(), bufferView, count);
+            auto attr = readVertexAccessor(a.key(), a.value(), bufferView, count);
             auto it = bindingIndices.find(bufferView);
             if (it == bindingIndices.end()) {
                 int index = mesh->vertexBindings.size();
@@ -188,11 +204,12 @@ class Reader {
         throw std::runtime_error("invalid data type");
     }
 
-    VertexAttribute readVertexAccessor(int idx, int& bufferView, int& count) {
+    VertexAttribute readVertexAccessor(const std::string& vertexType, int idx, int& bufferView, int& count) {
         auto acc = document["accessors"][idx];
         VertexAttribute va {};
         va.dtype = componentTypeToDType(acc["componentType"]);
         std::string type = acc["type"];
+        bool isVec3or4 = (type == "VEC3") || (type == "VEC4");
         va.elementCount = typeToSize(type);
         bufferView = acc["bufferView"];
         count = acc["count"];
@@ -200,28 +217,12 @@ class Reader {
             va.byteOffset = acc["byteOffset"];
         if (acc.contains("sparse"))
             throw std::runtime_error("sparse not implemented");
+        if (flipCoordinates && isVec3or4 && flippedAccessors.find(idx) == flippedAccessors.end()) {
+            if (vertexType == VERTEX_NORMAL || vertexType == VERTEX_POSITION || vertexType == VERTEX_TANGENT)
+                flipAccessorVertices(idx, bufferView, va.byteOffset, va.elementCount, va.dtype); // TODO: can accessors overlap? spec is unclear on this
+        }
         // TODO: bbox?
         return va;
-
-        /*
-    {
-      "bufferView": 1,
-      "componentType": 5126,
-      "count": 1572,
-      "max": [
-        -126.97132873535156,
-        -302.76168823242188,
-        30.550861358642578
-      ],
-      "min": [
-        -185.09550476074219,
-        -398.29177856445312,
-        -31.817121505737305
-      ],
-      "type": "VEC3"
-    },
-
-        */
     }
 
     static hotfish::PrimitiveTopology modeToTopology(int mode) {
@@ -237,12 +238,43 @@ class Reader {
         }
     }
 
+    void flipAccessorVertices(int accIdx, int bvIdx, size_t byteOffset,
+                              int elementCount, DType dtype) {
+        if (!dtype_is_float(dtype))
+            throw std::runtime_error("vertices of non-float type are not supported");
+        void (*flip)(char*);
+        switch (dtype_size(dtype)) {
+            case 4: flip = flipVertex<float>; break;
+            case 8: flip = flipVertex<double>; break;
+            default: throw std::runtime_error("only float and double vertex types are supported");
+        }
+        flippedAccessors.emplace(accIdx);
+        auto bv = document["bufferViews"][bvIdx];
+        int stride = elementCount * dtype_size(dtype);
+        if (bv.contains("byteStride")) stride = bv["byteStride"];
+        int bufIdx = bv["buffer"];
+        auto view = scene->resources[buffers[bufIdx]];
+        for (int i = 0; i < elementCount; ++ i) {
+            flip(const_cast<char*>(view.data) + byteOffset);
+            byteOffset += stride;
+        }
+    }
+
+    template<typename T>
+    static void flipVertex(char* data) {
+        T* v = reinterpret_cast<T*>(data);
+        T t = v[1];
+        v[1] = -v[2];
+        v[2] = t;
+    }
+
     Scene* scene;
     json& document;
     resource_resolver_t resolver;
     std::vector<resource_t> buffers;
     std::vector<SceneNode*> meshes;
     std::vector<Container*> nodes;
+    std::set<int> flippedAccessors;
     bool flipCoordinates;
 };
 
@@ -250,7 +282,7 @@ namespace hotfish {
 
 HOTFISH_PUBLIC SceneNode* Scene::loadglTF(std::istream& stream, resource_resolver_t resolver) {
     json data = json::parse(stream);
-    Reader reader(this, data, resolver);
+    Reader reader(this, data, resolver, false);
     return reader.buildGraph();
 }
 

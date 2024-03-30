@@ -20,6 +20,8 @@ set(FILES_TO_COPY
     dragon.jpg
     hand.gltf
     hand.bin
+    ball.gltf
+    ball.bin
     hello_triangle.py
     teapot.py
 )

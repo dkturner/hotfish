@@ -991,7 +991,14 @@ class Material : public ContainerBase {
 
 constexpr auto VERTEX_POSITION = "POSITION";
 constexpr auto VERTEX_NORMAL = "NORMAL";
+constexpr auto VERTEX_TANGENT = "TANGENT";
 constexpr auto VERTEX_TEXCOORD_0 = "TEXCOORD_0";
+constexpr auto VERTEX_TEXCOORD_1 = "TEXCOORD_1";
+constexpr auto VERTEX_TEXCOORD_2 = "TEXCOORD_2";
+constexpr auto VERTEX_TEXCOORD_3 = "TEXCOORD_3";
+constexpr auto VERTEX_TEXCOORD_4 = "TEXCOORD_4";
+constexpr auto VERTEX_TEXCOORD_5 = "TEXCOORD_5";
+constexpr auto VERTEX_TEXCOORD_6 = "TEXCOORD_6";
 
 struct VertexBinding {
     resource_t resource;

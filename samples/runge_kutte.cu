@@ -541,8 +541,14 @@ int main() {
 
     auto scene = std::make_unique<hotfish::Scene>();
     auto handGraph = scene->loadglTF("hand.gltf");
+    auto ballGraph = scene->loadglTF("ball.gltf");
+    ballGraph = scene->add<hotfish::Apply>()
+        ->set<hotfish::Transform>(glm::scale(glm::mat4(1), glm::vec3(31.8)))
+        ->set<hotfish::Transform>(glm::rotate(glm::mat4(1), 30.0f, glm::vec3(1)))
+        ->then(ballGraph);
     auto renderer = scene->createRenderer(app.get(), renderPass);
     auto hand = renderer->drawable(handGraph);
+    auto ball = renderer->drawable(ballGraph);
     renderer->camera(glm::vec3(0,-100,0), glm::vec3(0,0,0), glm::vec3(0,0,1));
 
     auto worker = std::thread(updateState, cuda, std::ref(vertexBuf));
@@ -567,6 +573,7 @@ int main() {
 
         hotfish::DrawScope d(app.get());
         hand->draw(d, cursorTransform);
+        ball->draw(d);
         d->pipeline(pipeline);
         d->descriptorSet(0, ds);
         d->setUniform(ds, ubo, view);
