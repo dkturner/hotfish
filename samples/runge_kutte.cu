@@ -540,6 +540,7 @@ int main() {
     glm::mat4 simRotation = glm::mat4(1.0f);
 
     auto scene = std::make_unique<hotfish::Scene>();
+    scene->add<hotfish::Horizon>();
     auto handGraph = scene->loadglTF("hand.gltf");
     auto ballGraph = scene->loadglTF("ball.gltf");
     ballGraph = scene->add<hotfish::Apply>()
@@ -571,6 +572,7 @@ int main() {
         auto cursorTransform = arcball.cursorOrientation<glm::mat4>();
 
         hotfish::DrawScope d(app.get());
+        renderer->drawBackground(d);
         hand->draw(d, cursorTransform);
         ball->draw(d);
         d->pipeline(pipeline);

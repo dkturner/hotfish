@@ -139,6 +139,8 @@ class ShaderCompileError : std::exception {
 };
 
 class Subpass : public Resource {
+   public:
+    
    protected:
     virtual ~Subpass() = default;
 };

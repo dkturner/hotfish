@@ -14,6 +14,10 @@ extern "C" uint8_t default_frag_spv_data[];
 extern "C" unsigned default_frag_spv_size;
 extern "C" uint8_t default_vert_spv_data[];
 extern "C" unsigned default_vert_spv_size;
+extern "C" uint8_t horizon_frag_spv_data[];
+extern "C" unsigned horizon_frag_spv_size;
+extern "C" uint8_t horizon_vert_spv_data[];
+extern "C" unsigned horizon_vert_spv_size;
 extern "C" uint8_t checker_png_data[];
 extern "C" unsigned checker_png_size;
 
@@ -28,6 +32,13 @@ struct Uniforms {
     glm::mat4 viewInv;
     glm::mat4 projInv;
     float time;
+};
+
+struct HorizonUniforms {
+    float floorAltitude;
+    float fog;
+    float humidity;
+    float timeOfDay;
 };
 
 struct PbrMaterial {
@@ -144,11 +155,15 @@ struct RenderGraph::impl {
     std::unordered_map<resource_t, Buffer*> buffers;
     std::unique_ptr<ResourceGroup> rg;
     Uniforms uniforms;
+    HorizonUniforms horizonUniforms;
     DefaultPushConstants pushConstants;
     Size2D lastWindowSize;
     Pipeline* defaultPipeline;
-    DescriptorSet* descriptorSet;
+    DescriptorSet* baseDescriptorSet;
+    Pipeline* horizonPipeline = nullptr;
+    DescriptorSet* horizonDescriptorSet;
     binding_t uniformBinding;
+    binding_t horizonBinding;
     binding_t materialsBinding;
     Buffer* materialsBuffer;
     std::unordered_map<SceneNode*, Drawable*> drawables;
@@ -162,21 +177,91 @@ struct RenderGraph::impl {
             delete d.second;
     }
 
-    void buildDefaultPipeline(Scene* scene) {
+    void buildPipelines(Scene* scene) {
         this->scene = scene;
+        if (renderPass == nullptr)
+            renderPass = rg->addRenderPass(MSAA_4X);
+        buildDescriptorSets();
+        buildDefaultPipeline();
+        buildHorizonPipeline();
+        uniforms.view = glm::lookAt(glm::vec3(0.0f, -40.0f, 25.0f),
+                                    glm::vec3(0.0f, 0.0f, 5.0f),
+                                    glm::vec3(0.0f, 0.0f, 1.0f));
+        uniforms.viewInv = glm::inverse(uniforms.view);
+        DefaultPushConstants pcs{
+            .model = glm::mat4(1.0f), 
+            .textureIndex = -1
+        };
+    }
+
+    void buildDescriptorSets() {
         auto dsb = rg->addDescriptorSet();
         uniformBinding = dsb->addUniform<Uniforms>();
+        buildTextures(scene, dsb.get());
+        buildMaterials(scene, dsb.get());
+        baseDescriptorSet = dsb->create();
+    }
+
+    void buildDefaultPipeline() {
+        auto pb = rg->addPipeline();
+        pb->vertexShader(Shader(default_vert_spv_data, default_vert_spv_size));
+        pb->fragmentShader(
+            Shader(default_frag_spv_data, default_frag_spv_size));
+        pb->addVertexBinding(0, DType::float32, {3});
+        pb->addVertexBinding(1, DType::float32, {3});
+        pb->addVertexBinding(2, DType::float32, {2});
+        pb->addDescriptorSet(baseDescriptorSet);
+        pb->addPushConstants<DefaultPushConstants>();
+        defaultPipeline = pb->attach(renderPass);
+    }
+
+    void buildHorizonPipeline() {
+        Horizon* horizon = nullptr;
+        for (auto it : scene->nodesOfType<Horizon>()) {
+            if (horizon == nullptr)
+                horizon = it;
+        }
+        if (horizon == nullptr) {
+            horizonPipeline = nullptr;
+            return; // no need for this pipeline
+        }
+        horizonUniforms = {
+            .floorAltitude = horizon->floorAltitude,
+            .fog = horizon->fog,
+            .humidity = horizon->humidity,
+            .timeOfDay = horizon->timeOfDay
+        };
+        auto dsb = rg->addDescriptorSet();
+        dsb->addUniform<Uniforms>();
+        horizonBinding = dsb->addUniform<HorizonUniforms>();
+        horizonDescriptorSet = dsb->create();
+        auto pb = rg->addPipeline();
+        pb->vertexShader(Shader(horizon_vert_spv_data, horizon_vert_spv_size));
+        pb->fragmentShader(Shader(horizon_frag_spv_data, horizon_frag_spv_size));
+        pb->addDescriptorSet(horizonDescriptorSet);
+        horizonPipeline = pb->attach(renderPass);
+    }
+
+    void buildTextures(hotfish::Scene* scene, DescriptorSetBuilder* dsb) {
         std::vector<Image*> images;
-        std::vector<PbrMaterial> pbrMaterials;
-        pbrMaterials.push_back(defaultMaterial);
         for (auto node : scene->all) {
             auto tex = dynamic_cast<Texture*>(node);
             if (tex != nullptr) {
                 texIndices[tex] = images.size();
                 auto view = scene->resources[tex->imageResource];
-                images.push_back(rg->loadImage(view.data + tex->offset, tex->size));
+                images.push_back(
+                    rg->loadImage(view.data + tex->offset, tex->size));
             }
         }
+        if (images.size() == 0)
+            images.push_back(
+                rg->loadImage((char*)checker_png_data, checker_png_size));
+        dsb->addTextureArray(images);
+    }
+
+    void buildMaterials(hotfish::Scene* scene, DescriptorSetBuilder* dsb) {
+        std::vector<PbrMaterial> pbrMaterials;
+        pbrMaterials.push_back(defaultMaterial);
         for (auto node : scene->all) {
             auto mat = dynamic_cast<Material*>(node);
             if (mat != nullptr) {
@@ -192,12 +277,14 @@ struct RenderGraph::impl {
                     cfg.roughness = pbr->roughness;
                     cfg.metallic = pbr->metallic;
                     if (pbr->metallicRoughnessTexture.size() > 0) {
-                        auto tex = mat->getTexture(pbr->metallicRoughnessTexture);
+                        auto tex =
+                            mat->getTexture(pbr->metallicRoughnessTexture);
                         if (tex != nullptr)
                             cfg.metallicRoughnessTexture = texIndices[tex];
                     }
                     if (pbr->baseColorTexture.size() > 0) {
-                        auto tex = mat->getTexture(pbr->metallicRoughnessTexture);
+                        auto tex =
+                            mat->getTexture(pbr->metallicRoughnessTexture);
                         if (tex != nullptr)
                             cfg.baseColorTexture = texIndices[tex];
                     }
@@ -205,33 +292,10 @@ struct RenderGraph::impl {
                 pbrMaterials.push_back(cfg);
             }
         }
-        if (images.size() == 0)
-            images.push_back(rg->loadImage((char*)checker_png_data, checker_png_size));
-        dsb->addTextureArray(images);
         size_t materialsBytes = sizeof(PbrMaterial) * pbrMaterials.size();
         materialsBuffer = rg->allocateBuffer(materialsBytes);
         materialsBuffer->setData(pbrMaterials.begin(), pbrMaterials.end());
         materialsBinding = dsb->addUniform(materialsBuffer);
-        descriptorSet = dsb->create();
-        if (renderPass == nullptr)
-            renderPass = rg->addRenderPass(MSAA_4X);
-        auto pb = rg->addPipeline();
-        pb->vertexShader(Shader(default_vert_spv_data, default_vert_spv_size));
-        pb->fragmentShader(Shader(default_frag_spv_data, default_frag_spv_size));
-        pb->addVertexBinding(0, DType::float32, {3});
-        pb->addVertexBinding(1, DType::float32, {3});
-        pb->addVertexBinding(2, DType::float32, {2});
-        pb->addDescriptorSet(descriptorSet);
-        pb->addPushConstants<DefaultPushConstants>();
-        defaultPipeline = pb->attach(renderPass);
-        uniforms.view = glm::lookAt(glm::vec3(0.0f, -40.0f, 25.0f),
-                                    glm::vec3(0.0f, 0.0f, 5.0f),
-                                    glm::vec3(0.0f, 0.0f, 1.0f));
-        uniforms.viewInv = glm::inverse(uniforms.view);
-        DefaultPushConstants pcs{
-            .model = glm::mat4(1.0f), 
-            .textureIndex = -1
-        };
     }
 
     Buffer* getBuffer(resource_t resource) {
@@ -261,6 +325,17 @@ struct RenderGraph::impl {
 
     }
 
+    void drawBackground(DrawContext* dc) {
+        if (horizonPipeline == nullptr)
+            return;
+        dc->pipeline(horizonPipeline);
+        dc->descriptorSet(0, horizonDescriptorSet);
+        dc->setUniform(horizonDescriptorSet, uniformBinding, uniforms);
+        dc->setUniform(horizonDescriptorSet, horizonBinding, horizonUniforms);
+        dc->primitiveTopology(TRIANGLE_FAN);
+        dc->drawVertices(4);
+    }
+
     void setDefaultPipeline(DrawContext* dc) {
         auto windowSize = rg->window()->windowSize();
         if (windowSize != lastWindowSize) {
@@ -273,10 +348,10 @@ struct RenderGraph::impl {
             lastWindowSize = windowSize;
         }
         dc->pipeline(defaultPipeline);
-        dc->descriptorSet(0, descriptorSet);
-        dc->setUniform(descriptorSet, uniformBinding, uniforms);
+        dc->descriptorSet(0, baseDescriptorSet);
+        dc->setUniform(baseDescriptorSet, uniformBinding, uniforms);
         // not needed since we have frozen the materials at pipeline build time
-        // dc->setUniform(descriptorSet, materialsBinding, materialsBuffer);
+        // dc->setUniform(baseDescriptorSet, materialsBinding, materialsBuffer);
     }
 
     Drawable* createDrawable(SceneNode* node) {
@@ -443,13 +518,17 @@ struct RenderGraph::impl {
 HOTFISH_PUBLIC RenderGraph::RenderGraph(ResourceGroup* rg, RenderPass* renderPass, Scene* scene) :
     pImpl(std::make_unique<impl>(rg)) {
     pImpl->renderPass = renderPass;
-    pImpl->buildDefaultPipeline(scene);
+    pImpl->buildPipelines(scene);
 }
 
 HOTFISH_PUBLIC RenderGraph::~RenderGraph() {}
 
 HOTFISH_PUBLIC Drawable* RenderGraph::drawable(SceneNode* node) {
     return pImpl->createDrawable(node);
+}
+
+HOTFISH_PUBLIC void RenderGraph::drawBackground(DrawContext* dc) {
+    pImpl->drawBackground(dc);
 }
 
 HOTFISH_PUBLIC Window* RenderGraph::window() const {

@@ -333,6 +333,7 @@ class RenderGraph {
 
     Window* window() const;
     Drawable* drawable(SceneNode* node);
+    void drawBackground(DrawContext* dc);
 
     template <typename Mat4>
     Mat4 view() const {
@@ -406,6 +407,51 @@ enum ResourceResolveMode {
 typedef std::function<
     std::unique_ptr<std::istream> (std::string_view, ResourceResolveMode mode)
 > resource_resolver_t;
+
+template <typename Node, typename Iterator>
+class polymorphic_type_search {
+   public:
+    using iterator_category = std::forward_iterator_tag;
+    using difference_type = std::ptrdiff_t;
+    using value_type = Node*;
+    using pointer = Node**;
+    using reference = Node*;
+
+    polymorphic_type_search(Iterator begin, Iterator end): iterator(begin), end(end) {
+        if (iterator != end && dynamic_cast<Node*>(*iterator) == nullptr)
+            ++ (*this);
+    }
+
+    Node* operator*() {
+        SceneNode* node = *iterator;
+        auto current = dynamic_cast<Node*>(node);
+        return current;
+    }
+    Node* operator->() { return &*iterator; }
+    inline bool operator==(const polymorphic_type_search& b) const {
+        return iterator == b.iterator;
+    }
+    inline bool operator!=(const polymorphic_type_search& b) const {
+        return !(*this == b);
+    }
+    polymorphic_type_search& operator++() {
+        while (++iterator != end) {
+            if (dynamic_cast<Node*>(*iterator) != nullptr) {
+                break;
+            }
+        }
+        return *this;
+    }
+    polymorphic_type_search operator++(int) {
+        polymorphic_type_search tmp = *this;
+        ++(*this);
+        return tmp;
+    }
+
+   private:
+    Iterator iterator;
+    Iterator end;
+};
 
 class Scene {
    public:
@@ -503,6 +549,24 @@ class Scene {
     Scene() : nodes(this), all(allNodes), resources(*this) {}
     inline ~Scene() {
         for (auto node : allNodes) delete node;
+    }
+
+    template <typename Node>
+    class IterateByType {
+       public:
+        using iterator = polymorphic_type_search<Node, std::vector<SceneNode*>::iterator>;
+
+        IterateByType(Scene* scene) : scene(scene) { }
+        iterator begin() { return iterator(scene->allNodes.begin(), scene->allNodes.end()); }
+        iterator end() { return iterator(scene->allNodes.end(), scene->allNodes.end()); }
+
+       private:
+        Scene* scene;
+    };
+
+    template <typename Node>
+    IterateByType<Node> nodesOfType() {
+        return IterateByType<Node>(this);
     }
 
     template <typename It>
@@ -1045,6 +1109,24 @@ class Mesh : public SceneNode {
     HOTFISH_ACCEPTS_VISITORS(hotfish, Mesh)
 };
 
+class Horizon : public SceneNode {
+   public:
+    float floorAltitude;
+    float fog;
+    float humidity;
+    float timeOfDay;
+   protected:
+    friend class Scene;
+    Horizon(Scene* scene) : SceneNode(scene) {
+        floorAltitude = 0;
+        fog = 0.1;
+        humidity = 0.2;
+        timeOfDay = 11;
+    }
+
+    HOTFISH_ACCEPTS_VISITORS(hotfish, Horizon)
+};
+
 class Light : public SceneNode {
    protected:
     friend class Scene;
@@ -1072,6 +1154,7 @@ class SceneNodeVisitorBase {
     virtual void visitTransform() = 0;
     virtual void visitMaterial() = 0;
     virtual void visitMesh() = 0;
+    virtual void visitHorizon() = 0;
     virtual void visitLight() = 0;
 };
 
@@ -1085,6 +1168,7 @@ class SceneNodeVisitor : public SceneNodeVisitorBase {
     HOTFISH_VISITS(Texture)
     HOTFISH_VISITS(Material)
     HOTFISH_VISITS(Mesh)
+    HOTFISH_VISITS(Horizon)
     HOTFISH_VISITS(Light)
     std::function<RetVal(Visitor&, SceneNode*, Args...)> invoke;
 };
@@ -1106,6 +1190,7 @@ HOTFISH_ACCEPT_IMPL(hotfish, Transform)
 HOTFISH_ACCEPT_IMPL(hotfish, Texture)
 HOTFISH_ACCEPT_IMPL(hotfish, Material)
 HOTFISH_ACCEPT_IMPL(hotfish, Mesh)
+HOTFISH_ACCEPT_IMPL(hotfish, Horizon)
 HOTFISH_ACCEPT_IMPL(hotfish, Light)
 
 namespace hotfish {
