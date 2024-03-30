@@ -32,7 +32,7 @@ int main(void) {
     auto teapot = renderer->drawable(teapotGraph);
     auto hand = renderer->drawable(handGraph);
 
-    Arcball arcball(renderer.get(), 0, 0, 0, 12);
+    Arcball<Sphereperbola> arcball(renderer.get(), 0, 0, 0, 12);
     app->cursorMode(hiddenCursor);
     glm::mat4 teapotRotation = glm::mat4(1);
 

@@ -1202,9 +1202,7 @@ class Sphere {
 
     template <typename Vec3>
     bool intersectedBy(const Vec3& rayOrigin, const Vec3& rayDirection, Vec3& intersection) const {
-        Vec3 pos = Vec3(position[0], position[1], position[2]);
         float u[3] = { rayOrigin[0] - position[0], rayOrigin[1] - position[1], rayOrigin[2] - position[2] };
-        Vec3 v = rayDirection;
         float a = rayDirection[0]*rayDirection[0] + rayDirection[1]*rayDirection[1] + rayDirection[2]*rayDirection[2];
         float b = 2 * (u[0]*rayDirection[0] + u[1]*rayDirection[1] + u[2]*rayDirection[2]);
         float c = (u[0]*u[0] + u[1]*u[1] + u[2]*u[2]) - radiusSquare;
@@ -1233,6 +1231,78 @@ class Sphere {
     template <typename Vec3>
     std::tuple<Vec3, float> rotation(const Vec3& anchor, const Vec3& intersection) const {
         return quaternion(anchor, intersection, Vec3(position[0], position[1], position[2]));
+    }
+
+    template <typename Mat4, typename Vec3>
+    Mat4 rotation(const Vec3& anchor, const Vec3& intersection) const {
+        auto [vec, w] = rotation(anchor, intersection);
+        return rotationFromQuaternion<Mat4>(vec[0], vec[1], vec[2], w);
+    }
+
+    template <typename Vec3>
+    Vec3 centroid() const {
+        return Vec3(position[0], position[1], position[2]);
+    }
+
+   private:
+    float position[3];
+    float radius, radiusSquare;
+};
+
+/**
+ * A "sphereperbola" surface. This is a hemisphere glued to a hyperbola where they
+ * intersect with C^1 continuity (with the inner part of the hyperbola cut out). It's
+ * a frequently used alternative to spherical geometry for Arcball implementations.
+ * Note that this surface implicitly rotates with the direction of the camera. The
+ * hyperbolic part can be thought of as "unwrapping" the invisible side of the sphere
+ * such that the pole opposite the view direction becomes the point ["circle"] at
+ * infinity.
+ * 
+ * Used by `Arcball` to calculate drag rotations.
+ */
+class Sphereperbola {
+   public:
+    Sphereperbola(float x, float y, float z, float radius)
+        : position{x, y, z}, radius(radius), radiusSquare(radius * radius) {}
+    template <typename Vec3>
+    Sphereperbola(Vec3 position, float radius)
+        : position{position[0], position[1], position[2]},
+          radius(radius),
+          radiusSquare(radius * radius) {}
+
+    template <typename Vec3>
+    bool intersectedBy(const Vec3& rayOrigin, const Vec3& rayDirection,
+                       Vec3& intersection) const {
+        float u[3] = {rayOrigin[0] - position[0], rayOrigin[1] - position[1],
+                      rayOrigin[2] - position[2]};
+        float a = rayDirection[0] * rayDirection[0] +
+                  rayDirection[1] * rayDirection[1] +
+                  rayDirection[2] * rayDirection[2];
+        float b = u[0] * rayDirection[0] + 
+                  u[1] * rayDirection[1] +
+                  u[2] * rayDirection[2];
+        float s = -b / a;
+        float x = rayOrigin[0] + s*rayDirection[0] - position[0],
+              y = rayOrigin[1] + s*rayDirection[1] - position[1],
+              z = rayOrigin[2] + s*rayDirection[2] - position[2];
+        float r2 = x*x + y*y + z*z;
+        float h = (r2 >= radiusSquare / 2)
+                    ? radiusSquare / 2 / std::sqrt(r2)
+                    : std::sqrt(radiusSquare - r2);
+        float rayN = std::sqrt(a);
+        intersection = Vec3(
+            x - h*rayDirection[0] / rayN,
+            y - h*rayDirection[1] / rayN,
+            z - h*rayDirection[2] / rayN
+        );
+        return true; // every ray intersects this surface
+    }
+
+    template <typename Vec3>
+    std::tuple<Vec3, float> rotation(const Vec3& anchor,
+                                     const Vec3& intersection) const {
+        return quaternion(anchor, intersection,
+                          Vec3(position[0], position[1], position[2]));
     }
 
     template <typename Mat4, typename Vec3>
