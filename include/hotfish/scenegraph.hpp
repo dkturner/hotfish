@@ -1207,7 +1207,7 @@ template <typename Surface = Sphere>
 class Arcball {
    public:
     Arcball(RenderGraph* renderGraph, float x, float y, float z, float r) :
-        renderGraph(renderGraph), surface(x, y, z, r) {
+        renderGraph(renderGraph), surface(x, y, z, r), dragging(false) {
     }
 
     template<typename Vec3>

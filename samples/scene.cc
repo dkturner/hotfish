@@ -23,13 +23,8 @@ int main(void) {
     SceneNode* teapotGraph = scene->add<Apply>()
         ->set<Texture>("dragon.jpg")
         ->set<Transform>(translation)
-        //->set<Material>(teapotMaterial)
+        ->set<Material>(teapotMaterial)
         ->then(teapotMesh);
-    auto m = scene->add<Material>(teapotMaterial);
-    auto c = scene->add<Container>();
-    c->add(m);
-    c->add(teapotGraph);
-    teapotGraph = c;
 
     auto handGraph = scene->loadglTF("hand.gltf");
 
@@ -42,6 +37,7 @@ int main(void) {
     glm::mat4 teapotRotation = glm::mat4(1);
     glm::mat4 dragRotation = glm::mat4(1);
 
+    int count = 0;
     while (!app->shouldClose()) {
         app->pollEvents();
         DrawScope d(app.get());

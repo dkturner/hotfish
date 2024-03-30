@@ -271,7 +271,8 @@ struct RenderGraph::impl {
         dc->pipeline(defaultPipeline);
         dc->descriptorSet(0, descriptorSet);
         dc->setUniform(descriptorSet, uniformBinding, uniforms);
-        //dc->setUniform(descriptorSet, materialsBinding, materialsBuffer);
+        // not needed since we have frozen the materials at pipeline build time
+        // dc->setUniform(descriptorSet, materialsBinding, materialsBuffer);
     }
 
     Drawable* createDrawable(SceneNode* node) {
