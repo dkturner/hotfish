@@ -95,6 +95,72 @@ inline Mat4 rotationFromQuaternion(float x, float y, float z, float w) {
     );
 }
 
+template <typename Vec3>
+inline std::tuple<Vec3, float> quaternion(const Vec3& start, const Vec3& end, const Vec3& origin) {
+    const float eps = 1e-7;
+    float Ax = start[0] - origin[0];
+    float Ay = start[1] - origin[1];
+    float Az = start[2] - origin[2];
+    float Hx = Ax + (end[0] - origin[0]);
+    float Hy = Ay + (end[1] - origin[1]);
+    float Hz = Az + (end[2] - origin[2]);
+    float lenA = std::sqrt(Ax * Ax + Ay * Ay + Az * Az);
+    if (std::abs(lenA) < eps) {
+        // Start is at the origin, no amount of rotation will make the ends meet.
+        return std::make_tuple(Vec3(0,0,0), 1);
+    }
+    Ax /= lenA;
+    Ay /= lenA;
+    Az /= lenA;
+    float len = std::sqrt(Hx * Hx + Hy * Hy + Hz * Hz);
+    if (std::abs(len) < eps) {
+        // Start and end must be antiparallel, need to find a perpendicular vector. We
+        // try to be somewhat consistent in how we do this, but there are infinitely
+        // many solutions.
+        float aAx = std::abs(Ax), aAy = std::abs(Ay), aAz = std::abs(Az);
+        float px, py, pz;
+        if (aAx < aAy) {
+            if (aAx < aAz)
+                px = 1, py = 0, pz = 0;
+            else
+                px = 0, py = 0, pz = 1;
+        } else {
+            if (aAy < aAz)
+                px = 0, py = 1, pz = 0;
+            else
+                px = 0, py = 0, pz = 1;
+        }
+        float dot = px*Ax + py*Ay + pz*Az;
+        px -= dot*Ax, py -= dot*Ay, pz -= dot*Az;
+        len = px*px + py*py + pz*pz;
+        return std::make_tuple(Vec3(px, py, pz), 0);
+    }
+    Hx /= len;
+    Hy /= len;
+    Hz /= len;
+    float w = Hx * Ax + Hy * Ay + Hz * Az;
+    float Rx = Ay * Hz - Az * Hy;
+    float Ry = Az * Hx - Ax * Hz;
+    float Rz = Ax * Hy - Ay * Hx;
+    return std::make_tuple(Vec3(Rx, Ry, Rz), w);
+}
+
+template <typename Vec4, typename Vec3>
+inline Vec4 quaternion(const Vec3& start, const Vec3& end, const Vec3& origin) {
+    auto [r, w] = quaternion<Vec3>(start, end, origin);
+    return Vec4(r[0], r[1], r[2], w);
+}
+
+template <typename Mat4>
+inline Mat4 translate(const Mat4& mat, float x, float y, float z) {
+    return Mat4(
+        mat[0][0]+mat[0][3]*x, mat[0][1]+mat[0][3]*y, mat[0][2]+mat[0][3]*z, mat[0][3],
+        mat[1][0]+mat[1][3]*x, mat[1][1]+mat[1][3]*y, mat[1][2]+mat[1][3]*z, mat[1][3],
+        mat[2][0]+mat[2][3]*x, mat[2][1]+mat[2][3]*y, mat[2][2]+mat[2][3]*z, mat[2][3],
+        mat[3][0]+mat[3][3]*x, mat[3][1]+mat[3][3]*y, mat[3][2]+mat[3][3]*z, mat[3][3]
+    );
+}
+
 struct RGB {
     float r, g, b;
 };
@@ -1166,25 +1232,7 @@ class Sphere {
 
     template <typename Vec3>
     std::tuple<Vec3, float> rotation(const Vec3& anchor, const Vec3& intersection) const {
-        float Hx = anchor[0] + intersection[0] - 2 * position[0];
-        float Hy = anchor[1] + intersection[1] - 2 * position[1];
-        float Hz = anchor[2] + intersection[2] - 2 * position[2];
-        float len = std::sqrt(Hx * Hx + Hy * Hy + Hz * Hz);
-        Hx /= len;
-        Hy /= len;
-        Hz /= len;
-        float Ax = anchor[0] - position[0];
-        float Ay = anchor[1] - position[1];
-        float Az = anchor[2] - position[2];
-        len = std::sqrt(Ax * Ax + Ay * Ay + Az * Az);
-        Ax /= len;
-        Ay /= len;
-        Az /= len;
-        float w = Hx * Ax + Hy * Ay + Hz * Az;
-        float Rx = Ay * Hz - Az * Hy;
-        float Ry = Az * Hx - Ax * Hz;
-        float Rz = Ax * Hy - Ay * Hx;
-        return std::make_tuple(Vec3(Rx, Ry, Rz), w);
+        return quaternion(anchor, intersection, Vec3(position[0], position[1], position[2]));
     }
 
     template <typename Mat4, typename Vec3>
@@ -1203,6 +1251,10 @@ class Sphere {
     float radius, radiusSquare;
 };
 
+/**
+ * A compsci classic - the Arcball by Ken Shoemake. Implements an intuitive
+ * draggable UX for rotating objects which mimics a trackball in feel.
+ */
 template <typename Surface = Sphere>
 class Arcball {
    public:
@@ -1210,6 +1262,10 @@ class Arcball {
         renderGraph(renderGraph), surface(x, y, z, r), dragging(false) {
     }
 
+    /**
+     * Returns true if the cursor is over the surface, and in any event
+     * returns the closest point of intersection on the surface.
+     */
     template<typename Vec3>
     bool cursorIsHovering(Vec3& intersection) const {
         auto mousePos = renderGraph->window()->mousePosition();
@@ -1222,6 +1278,28 @@ class Arcball {
         return cursorIsHovering(intersection);
     }
 
+    /**
+     * Returns true if a drag operation is in progress (this call may
+     * initiate a drag process if one isn't already underway). This
+     * should be called in conjunction with dragCompleted, typically
+     * as follows:
+     *
+     * \code
+     * dragRotation = glm::mat4(1);   // make sure to initialize
+     * if (arcball.dragInProgress())
+     *      dragRotation = arcball.dragMatrix<glm::mat4>();
+     * if (arcball.dragCompleted()) {
+     *      // Only apply the rotation once dragging is complete,
+     *      // otherwise cumulative numerical errors mean you're
+     *      // gonna have a bad time.
+     *      sceneRotation = dragRotation * sceneRotation;
+     *      dragRotation = glm::mat4(1);
+     * }
+     * // apply temporary rotation from drag during rendering, if
+     * // applicable
+     * scene->draw(dc, dragRotation * sceneRotation);
+     * \endcode
+     */
     bool dragInProgress() {
         if (renderGraph->window()->mouseButtons().leftPressed()) {
             if (!dragging && cursorIsHovering(anchor)) {
@@ -1238,6 +1316,10 @@ class Arcball {
         return dragging;
     }
 
+    /**
+     * Indicated whether a drag operation has been completed since the last call,
+     * in which case the caller should apply any effects arising from the drag.
+     */
     bool dragCompleted() {
         if (!renderGraph->window()->mouseButtons().leftPressed()) {
             if (dragging) {
@@ -1249,18 +1331,33 @@ class Arcball {
         return false;
     }
 
+    /**
+     * Drag rotation in the form of a quaternion.
+     */
     template<typename Quaternion>
     Quaternion dragQuaternion() const {
         return Quaternion(rotation[0], rotation[1], rotation[2], rotation[3]);
     }
 
+    /**
+     * Drag rotation in the form of a matrix.
+     */
     template<typename Mat4>
     Mat4 dragMatrix() const {
         return rotationFromQuaternion<Mat4>(rotation[0], rotation[1], rotation[2], rotation[3]);
     }
 
-    template<typename Mat4, typename Vec3>
-    Mat4 viewOrientation(Vec3& intersection) const {
+    /**
+     * Returns an orientation matrix for the cursor, with both a rotation and
+     * a transation to keep the cursor on the surface, oriented such that its
+     * tangent vectors remain tangent to the surface with the identity rotation
+     * resulting when the cursor is directly over the centroid of the surface.
+     * 
+     * If you only want the cursor position and don't care about orientation,
+     * you should use `cursorIsHovering(Vec3& intersection)` instead.
+     */
+    template<typename Mat4>
+    Mat4 cursorOrientation() const {
         MinimalVec3 ctr = surface.template centroid<MinimalVec3>();
         auto screenCoord = renderGraph->screenCoordinate(ctr[0], ctr[1], ctr[2]);
         MinimalVec3 origin;
@@ -1268,8 +1365,8 @@ class Arcball {
         surface.intersectedBy(rayO, ray, origin);
         MinimalVec3 cursorPos;
         bool hovering = cursorIsHovering(cursorPos);
-        intersection = Vec3(cursorPos[0], cursorPos[1], cursorPos[2]);
-        return surface.template rotation<Mat4>(origin, cursorPos);
+        auto rotation = surface.template rotation<Mat4>(origin, cursorPos);
+        return translate(rotation, cursorPos[0], cursorPos[1], cursorPos[2]);
     }
 
    private:

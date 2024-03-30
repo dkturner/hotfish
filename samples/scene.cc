@@ -35,25 +35,24 @@ int main(void) {
     Arcball arcball(renderer.get(), 0, 0, 0, 12);
     app->cursorMode(hiddenCursor);
     glm::mat4 teapotRotation = glm::mat4(1);
-    glm::mat4 dragRotation = glm::mat4(1);
 
     int count = 0;
     while (!app->shouldClose()) {
         app->pollEvents();
         DrawScope d(app.get());
-        teapot->draw(d, dragRotation * teapotRotation);
 
+        glm::mat4 dragRotation = glm::mat4(1);
         if (arcball.dragInProgress())
             dragRotation = arcball.dragMatrix<glm::mat4>();
         if (arcball.dragCompleted()) {
             teapotRotation = dragRotation * teapotRotation;
             dragRotation = glm::mat4(1);
         }
-        
-        glm::vec3 handPosition;
-        auto handRotation = arcball.viewOrientation<glm::mat4>(handPosition);
-        auto xf = glm::translate(glm::mat4(1), handPosition) * handRotation;
-        hand->draw(d, xf);
+
+        teapot->draw(d, dragRotation * teapotRotation);
+
+        auto cursorTransform = arcball.cursorOrientation<glm::mat4>();
+        hand->draw(d, cursorTransform);
     }
 
     app->waitIdle();
