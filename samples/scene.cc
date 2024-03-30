@@ -9,8 +9,6 @@ using namespace hotfish;
 
 const PhysicallyBasedMaterial teapotMaterial{
     .baseColor = RGBA{1, 1, 1, 1},
-    .diffuse = RGB{1, 0.9, 0.9},
-    .specular = RGB{0.9, 0.9, 1},
     .roughness = 0.01,
     .metallic = 0.4,
 };

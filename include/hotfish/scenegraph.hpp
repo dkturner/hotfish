@@ -171,13 +171,22 @@ struct RGBA {
 
 struct PhysicallyBasedMaterial {
     RGBA baseColor;
-    RGB diffuse;
-    RGB specular;
+    RGB emissive;
     float roughness;
     float metallic;
+    float IOR;
     std::string baseColorTexture;
+    int baseColorTextureUV;
     std::string metallicRoughnessTexture;
+    int metallicRoughnessTextureUV;
     std::string normalTexture;
+    int normalTextureUV;
+};
+
+struct TransmissiveMaterial {
+    float transmission;
+    std::string transmissionTexture;
+    int transmissionTextureUV;
 };
 
 struct SpecularGlossiness {

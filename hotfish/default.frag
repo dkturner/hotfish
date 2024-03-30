@@ -68,15 +68,22 @@ float smithGGX(float roughness, float NoL, float NoV) {
     return 1 / (viewTerm * lightTerm);
 }
 
+float avoidDivideByZero (float value) {
+  float signValue = sign(value);
+  return (1. * abs(sign(value))) / (value + (abs(sign(value)) - 1.));
+}
+
 // Based on glTF reference implementation
 
-vec4 pbr(vec3 V, vec3 N, vec3 L, vec2 uv, int materialIndex) {
+vec4 pbr(vec3 V, vec3 N, vec3 L, vec3 diffuseColor, vec3 specularColor, vec2 uv, int materialIndex) {
     vec3 H = normalize(L + V);
     float NoV = dot(N, V);
     float NoL = dot(N, L);
     float NoH = dot(N, H);
-    float VoH = dot(V, H);
-    float chiNH = step(0, NoH);
+    float HoV = dot(V, H);
+    float HoL = dot(H, L);
+    float chi = step(0, NoH) * step(0, HoV) * step(0, HoL);
+
     float roughness = ma.mat[materialIndex].roughness;
     float metalness = ma.mat[materialIndex].metallic;
     if (ma.mat[materialIndex].metallicRoughnessTexture >= 0) {
@@ -85,8 +92,6 @@ vec4 pbr(vec3 V, vec3 N, vec3 L, vec2 uv, int materialIndex) {
         metalness *= mrn.b;
     }
     vec4 baseColor = ma.mat[materialIndex].baseColor;
-    vec4 diffuseColor = ma.mat[materialIndex].diffuse;
-    vec3 specularColor = ma.mat[materialIndex].specular;
     if (ma.mat[materialIndex].baseColorTexture >= 0)
         baseColor *= texture(samplers[ma.mat[materialIndex].baseColorTexture], uv);
     else if(pc.textureIndex >= 0)
@@ -96,8 +101,8 @@ vec4 pbr(vec3 V, vec3 N, vec3 L, vec2 uv, int materialIndex) {
     float Gv = NoV + sqrt((NoV - NoV*r2) * NoV + r2);
     float Gl = NoL + sqrt((NoL - NoL*r2) * NoL + r2);
     float dd = NoH*NoH * (r2 - 1) + 1;
-    float D = r2 * NoH / (M_PI * dd * dd);
-    float GGX = chiNH * D / (Gv * Gl);
+    float D = r2 * NoH * avoidDivideByZero(M_PI * dd * dd);
+    float GGX = chi * D * avoidDivideByZero(Gv * Gl);
 
     // float schlick = pow(1 - VoH, 5);
     // vec4 metal_brdf = GGX * vec4(baseColor.rgb + (1 - baseColor.rgb) * schlick, baseColor.a);
@@ -110,8 +115,8 @@ vec4 pbr(vec3 V, vec3 N, vec3 L, vec2 uv, int materialIndex) {
     const vec3 dial = vec3(0.04);
     vec3 c_diff = mix(baseColor.rgb, black, metalness);
     vec3 f0 = mix(dial, baseColor.rgb, metalness);
-    vec3 F = f0 + (1 - f0) * pow(1 - abs(VoH), 5);
-    vec3 f_diffuse = diffuseColor.rgb * (1 - F) / M_PI * c_diff;
+    vec3 F = f0 + (1 - f0) * pow(1 - abs(HoV), 5);
+    vec3 f_diffuse = diffuseColor * (1 - F) / M_PI * c_diff;
     vec3 f_specular = specularColor * F * GGX;
     return vec4(f_diffuse + f_specular, baseColor.a);
 }
@@ -119,9 +124,9 @@ vec4 pbr(vec3 V, vec3 N, vec3 L, vec2 uv, int materialIndex) {
 void main() {
     vec3 N = normalize(fragNormal);
     vec3 V = normalize(eyePosition - vertexPosition);
-    vec3 L = vec3(0, 0, 1);
-    outColor = pbr(V, N, L, fragTexCoord, pc.materialIndex);
-    //float NoV = dot(eyeDir, n);
-    //vec3 reflDir = 2 * NoV * n - eyeDir;
-    //float s = -vertexPosition.z / reflDir.z;
+    vec3 L = vec3(0, -0.2, 1);
+    // TODO: get these from lights
+    vec3 diffuseColor = vec3(1.0,1.0,1.0);
+    vec3 specularColor = vec3(1.0,1.0,1.0);
+    outColor = pbr(V, N, L, diffuseColor, specularColor, fragTexCoord, pc.materialIndex);
 }

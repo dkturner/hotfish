@@ -14,6 +14,9 @@ class Reader {
 
     SceneNode* buildGraph() {
         readBuffers();
+        readImages();
+        readTextures();
+        readMaterials();
         readMeshes();
         readNodes();
         for (auto it : document["scenes"]) {
@@ -41,6 +44,102 @@ class Reader {
                 buffers.push_back(res);
             }
         }
+    }
+
+    void readImages() {
+        if (!document.contains("images"))
+            return;
+        for (auto img : document["images"]) {
+            std::string uri = img["uri"];
+            if (uri.compare(0, 5, "data:") == 0) {
+                auto content = decode_data_uri(uri);
+                auto res = scene->addResource(content.begin(), content.end());
+                images.push_back(res);
+            } else {
+                auto file = resolver(uri, binary);
+                std::istreambuf_iterator<char> start(*file), end;
+                auto res = scene->addResource(start, end);
+                images.push_back(res);
+            }
+        }
+    }
+
+    void readTextures() {
+        for (auto t : document["textures"]) {
+            if (t.contains("source")) {
+                auto res = images[t["source"]];
+                auto view = scene->resources[res];
+                auto node = scene->add<Texture>(res, view.size);
+                textures.push_back(node);
+            }
+        }
+    }
+
+    void readMaterials() {
+        for (auto m : document["materials"]) {
+            auto node = scene->add<Material>();
+            auto pbr = PhysicallyBasedMaterial {};
+            // pbrMetallicRoughness
+            auto p = m["pbrMetallicRoughness"];
+            if (p.contains("baseColorFactor"))
+                pbr.baseColor = readRGBA(p["baseColorFactor"]);
+            if (p.contains("metallicFactor"))
+                pbr.metallic = p["metallicFactor"];
+            if (p.contains("roughnessFactor"))
+                pbr.roughness = p["roughnessFactor"];
+            if (p.contains("baseColorTexture")) {
+                pbr.baseColorTextureUV = p["baseColorTexture"]["texCoord"];
+                pbr.baseColorTexture = "baseColor";
+                node->setTexture("baseColor", textures[p["baseColorTexture"]["index"]]);
+            }
+            if (p.contains("metallicRoughnessTexture")) {
+                pbr.metallicRoughnessTextureUV = p["metallicRoughnessTexture"]["texCoord"];
+                pbr.metallicRoughnessTexture = "metallicRoughness";
+                node->setTexture("metallicRoughness", textures[p["metallicRoughnessTexture"]["index"]]);
+            }
+            // normal texture and emissive factor
+            if (m.contains("normalTexture")) {
+                pbr.normalTextureUV = m["normalTexture"]["texCoord"];
+                pbr.baseColorTexture = "normal";
+                node->setTexture("normal", textures[m["normalTexture"]["index"]]);
+            }
+            if (m.contains("emissiveFactor"))
+                pbr.emissive = readRGB(m["emissiveFactor"]);
+
+            node->set(pbr);
+
+            // KHR_materials_transmission
+            if (m.contains("KHR_materials_transmission")) {
+                p = m["KHR_materials_transmission"];
+                TransmissiveMaterial tr {};
+                tr.transmission = p["transmissionFactor"];
+                if (p.contains("transmissionTexture")) {
+                    if (p["transmissionTexture"].contains("texCoord"))
+                        tr.transmissionTextureUV = p["transmissionTexture"]["texCoord"];
+                    tr.transmissionTexture = "transmission";
+                    node->setTexture("transmission", textures[p["transmissionTexture"]["index"]]);
+                }
+                node->set(tr);
+            }
+            materials.push_back(node);
+        }
+    }
+
+    RGBA readRGBA(const json& node) {
+        return RGBA {
+            .r = node[0],
+            .g = node[1],
+            .b = node[2],
+            .a = node[3]
+        };
+    }
+
+    RGB readRGB(const json& node) {
+        return RGB {
+            .r = node[0],
+            .g = node[1],
+            .b = node[2]
+        };
     }
 
     void readNodes() {
@@ -128,7 +227,7 @@ class Reader {
         }
     }
 
-    Mesh* readPrimitive(json data) {
+    SceneNode* readPrimitive(json data) {
         auto mesh = scene->add<Mesh>();
         std::map<int, int> bindingIndices;
         for (auto& a : data["attributes"].items()) {
@@ -171,8 +270,10 @@ class Reader {
             if (acc.contains("byteOffset"))
                 mesh->indexBinding.byteOffset += (int)acc["byteOffset"];
         }
-        // TODO: material
-        return mesh;
+        SceneNode* result = mesh;
+        if (data.contains("material"))
+            result = scene->add<Apply>()->set(materials[data["material"]])->then(result);
+        return result;
     }
 
     DType componentTypeToDType(int componentType) {
@@ -272,6 +373,9 @@ class Reader {
     json& document;
     resource_resolver_t resolver;
     std::vector<resource_t> buffers;
+    std::vector<resource_t> images;
+    std::vector<Texture*> textures;
+    std::vector<Material*> materials;
     std::vector<SceneNode*> meshes;
     std::vector<Container*> nodes;
     std::set<int> flippedAccessors;

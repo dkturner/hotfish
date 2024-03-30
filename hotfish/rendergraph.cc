@@ -19,6 +19,9 @@ extern "C" unsigned checker_png_size;
 
 namespace hotfish {
 
+/**
+ * Uniform structs. LAYOUT MATTERS - don't alter without recalculating alignments.
+ */
 struct Uniforms {
     glm::mat4 view;
     glm::mat4 proj;
@@ -181,12 +184,11 @@ struct RenderGraph::impl {
                 PbrMaterial cfg{
                     .baseColorTexture = -1,
                     .metallicRoughnessTexture = -1,
+                    .normalTexture = -1,
                 };
                 auto pbr = mat->get<PhysicallyBasedMaterial>();
                 if (pbr != nullptr) {
                     cfg.baseColor = rgba(pbr->baseColor);
-                    cfg.diffuse = rgba(pbr->diffuse, 1);
-                    cfg.specular = rgb(pbr->specular);
                     cfg.roughness = pbr->roughness;
                     cfg.metallic = pbr->metallic;
                     if (pbr->metallicRoughnessTexture.size() > 0) {
