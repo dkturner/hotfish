@@ -13,19 +13,19 @@ public:
         allocInfo.commandPool = gfxCmdPool;
         allocInfo.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
         allocInfo.commandBufferCount = 1;
-        if (vkAllocateCommandBuffers(window->vkDevice(), &allocInfo, &this->renderCmdBuf) != VK_SUCCESS)
+        if (vkAllocateCommandBuffers(window->vkDevice, &allocInfo, &this->renderCmdBuf) != VK_SUCCESS)
             throw std::runtime_error("failed to allocate command buffers");
         VkSemaphoreCreateInfo semaphoreInfo{};
         semaphoreInfo.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
-        if (vkCreateSemaphore(window->vkDevice(), &semaphoreInfo, nullptr,
+        if (vkCreateSemaphore(window->vkDevice, &semaphoreInfo, nullptr,
                               &imageAvailableSemaphore) != VK_SUCCESS ||
-            vkCreateSemaphore(window->vkDevice(), &semaphoreInfo, nullptr,
+            vkCreateSemaphore(window->vkDevice, &semaphoreInfo, nullptr,
                               &renderFinishedSemaphore) != VK_SUCCESS)
             throw std::runtime_error("failed to create semaphores");
         VkFenceCreateInfo fenceInfo{};
         fenceInfo.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
         fenceInfo.flags = VK_FENCE_CREATE_SIGNALED_BIT;
-        if (vkCreateFence(window->vkDevice(), &fenceInfo, nullptr, &inFlightFence) !=
+        if (vkCreateFence(window->vkDevice, &fenceInfo, nullptr, &inFlightFence) !=
             VK_SUCCESS)
             throw std::runtime_error("failed to create semaphores!");
     }
@@ -37,16 +37,16 @@ public:
     bool beginRecording() override {
         ftrace();
         this->currentPass = nullptr;
-        vkWaitForFences(window->vkDevice(), 1, &inFlightFence, VK_TRUE, UINT64_MAX);
+        vkWaitForFences(window->vkDevice, 1, &inFlightFence, VK_TRUE, UINT64_MAX);
         this->renderSwapchain = window->acquireSwapchain();
         this->extent = renderSwapchain->vkExtent();
         auto result = vkAcquireNextImageKHR(
-            window->vkDevice(), renderSwapchain->vkSwapchain(), UINT64_MAX,
+            window->vkDevice, renderSwapchain->vkSwapchain(), UINT64_MAX,
             imageAvailableSemaphore, VK_NULL_HANDLE, &imageIndex);
         //if (result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_SUBOPTIMAL_KHR)
         if (result != VK_SUCCESS)
             return false;
-        vkResetFences(window->vkDevice(), 1, &inFlightFence);
+        vkResetFences(window->vkDevice, 1, &inFlightFence);
         vkResetCommandBuffer(renderCmdBuf, 0);
         VkCommandBufferBeginInfo beginInfo{};
         beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
@@ -123,9 +123,12 @@ public:
     void renderPass(hotfish::RenderPass* renderPass) override {
         ftrace();
         guardRecordMode();
+        if (this->currentPass == renderPass)
+            return;
         if (this->currentPass != nullptr)
             vkCmdEndRenderPass(renderCmdBuf);
         this->currentPass = static_cast<IRenderPass*>(renderPass);
+        this->currentPass->ensureFinalized();
         VkRenderPassBeginInfo renderPassInfo{};
         renderPassInfo.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
         renderPassInfo.renderPass = currentPass->vkRenderPass();
@@ -146,8 +149,8 @@ public:
         ftrace();
         guardRecordMode();
         auto pl = static_cast<IVulkanPipeline*>(pipeline);
-        if (currentPass == nullptr)
-            renderPass(pl->renderPass);
+        if (currentPass != pl->internalRenderPass)
+            renderPass(pl->internalRenderPass);
         currentPipeline = pl;
         vkCmdBindPipeline(renderCmdBuf, VK_PIPELINE_BIND_POINT_GRAPHICS,
                           pl->vkPipeline);
@@ -255,9 +258,9 @@ public:
 
    protected:
     void dispose(bool disposing) override {
-        vkDestroySemaphore(window->vkDevice(), imageAvailableSemaphore, nullptr);
-        vkDestroySemaphore(window->vkDevice(), renderFinishedSemaphore, nullptr);
-        vkDestroyFence(window->vkDevice(), inFlightFence, nullptr);
+        vkDestroySemaphore(window->vkDevice, imageAvailableSemaphore, nullptr);
+        vkDestroySemaphore(window->vkDevice, renderFinishedSemaphore, nullptr);
+        vkDestroyFence(window->vkDevice, inFlightFence, nullptr);
     }
 
 private:

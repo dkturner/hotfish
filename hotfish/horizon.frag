@@ -33,7 +33,7 @@ void main() {
     vec3 bluesky_clr = mix(vec3(0.2235, 0.5333, 0.9412), vec3(0.6627, 0.7843, 0.8431), scatter_mix);
     float ground_dist = (horz.floorAltitude - eyePosition.z) * avoidDivideByZero(fragRay.z);
     float fog_mix = 2 / (1 + exp(-ground_dist / 200 * horz.fog)) - 1;
-    vec3 ground_clr = mix(vec3(0.6706, 0.9529, 0.7137), vec3(0.3451, 0.3647, 0.3804), fog_mix);
+    vec3 ground_clr = mix(vec3(0.9176, 0.8314, 0.5529), vec3(0.3451, 0.3647, 0.3804), fog_mix);
     float gs_mix = 1 / (1 + exp((-fragRay.z+0.02)*60));
     vec3 final_clr = mix(ground_clr, bluesky_clr, gs_mix);
 

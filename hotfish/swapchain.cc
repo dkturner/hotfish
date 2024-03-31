@@ -44,7 +44,7 @@ public:
    protected:
     void dispose(bool disposing) override {
         ltrace();
-        auto device = window->vkDevice();
+        auto device = window->vkDevice;
         vkDeviceWaitIdle(device);
         for (auto imageView : swapChainImageViews)
             vkDestroyImageView(device, imageView, nullptr);
@@ -101,7 +101,7 @@ private:
             createSwapchainInfo.oldSwapchain = VK_NULL_HANDLE;
         else
             createSwapchainInfo.oldSwapchain = retiredSwapchain->vkSwapchain();
-        auto device = window->vkDevice();
+        auto device = window->vkDevice;
         if (vkCreateSwapchainKHR(device, &createSwapchainInfo, nullptr, &this->swapChain) != VK_SUCCESS)
             throw std::runtime_error("failed to create swap chain");
         vkGetSwapchainImagesKHR(device, swapChain, &imageCount, nullptr);

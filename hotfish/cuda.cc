@@ -104,7 +104,7 @@ class CudaDevice : public ICudaDevice {
         cudaExternalSemaphore_t cudaSem = nullptr;
         cudaExternalSemaphoreHandleDesc desc {};
         VkSemaphore vkSem = static_cast<ISemaphore*>(semaphore)->vkSemaphore;
-        VkDevice device = window->vkDevice();
+        VkDevice device = window->vkDevice;
 #ifdef _WIN64
         VkExternalSemaphoreHandleTypeFlagBits handleType;
 
@@ -227,12 +227,12 @@ class CudaDevice : public ICudaDevice {
         PFN_vkGetMemoryWin32HandleKHR fpGetMemoryWin32HandleKHR;
         fpGetMemoryWin32HandleKHR =
             (PFN_vkGetMemoryWin32HandleKHR)vkGetDeviceProcAddr(
-                window->vkDevice(), "vkGetMemoryWin32HandleKHR");
+                window->vkDevice, "vkGetMemoryWin32HandleKHR");
         if (!fpGetMemoryWin32HandleKHR) {
             throw std::runtime_error(
                 "Failed to retrieve vkGetMemoryWin32HandleKHR!");
         }
-        if (fpGetMemoryWin32HandleKHR(window->vkDevice(),
+        if (fpGetMemoryWin32HandleKHR(window->vkDevice,
                                       &vkMemoryGetWin32HandleInfoKHR,
                                       &handle) != VK_SUCCESS) {
             throw std::runtime_error("Failed to retrieve handle for buffer!");
@@ -249,12 +249,12 @@ class CudaDevice : public ICudaDevice {
 
         PFN_vkGetMemoryFdKHR fpGetMemoryFdKHR;
         fpGetMemoryFdKHR = (PFN_vkGetMemoryFdKHR)vkGetDeviceProcAddr(
-            window->vkDevice(), "vkGetMemoryFdKHR");
+            window->vkDevice, "vkGetMemoryFdKHR");
         if (!fpGetMemoryFdKHR) {
             throw std::runtime_error(
                 "Failed to retrieve vkGetMemoryFdKHR!");
         }
-        if (fpGetMemoryFdKHR(window->vkDevice(), &vkMemoryGetFdInfoKHR, &fd) !=
+        if (fpGetMemoryFdKHR(window->vkDevice, &vkMemoryGetFdInfoKHR, &fd) !=
             VK_SUCCESS) {
             throw std::runtime_error("Failed to retrieve handle for buffer!");
         }

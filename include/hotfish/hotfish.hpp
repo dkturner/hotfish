@@ -71,6 +71,22 @@ constexpr auto to_address(const T& p, U...) noexcept {
 
 }  // namespace future
 
+class hotfish_runtime_error : public std::runtime_error {
+   public:
+    int error_code;
+    hotfish_runtime_error(const char* message, int error_code): std::runtime_error(message) {}
+};
+
+class configuration_error : public hotfish_runtime_error {
+   public:
+    configuration_error(const char* message, int error_code): hotfish_runtime_error(message, error_code) {}
+};
+
+class feature_not_available : public hotfish_runtime_error {
+   public:
+    feature_not_available(const char* message, int error_code): hotfish_runtime_error(message, error_code) {}
+};
+
 class Resource {
    protected:
     virtual ~Resource() = default;
@@ -138,34 +154,78 @@ class ShaderCompileError : std::exception {
     std::string message;
 };
 
-class Subpass : public Resource {
-   public:
-    
-   protected:
-    virtual ~Subpass() = default;
+class RenderPass;
+
+/**
+ * This enum aligns with VkPipelineStageFlagBits.
+ */
+enum SubpassDependencyStage {
+    NONE = 0,
+    TOP_OF_PIPE = 0x00000001,
+    DRAW_INDIRECT = 0x00000002,
+    VERTEX_INPUT = 0x00000004,
+    VERTEX_SHADER = 0x00000008,
+    TESSELLATION_CONTROL_SHADER = 0x00000010,
+    TESSELLATION_EVALUATION_SHADER = 0x00000020,
+    GEOMETRY_SHADER = 0x00000040,
+    FRAGMENT_SHADER = 0x00000080,
+    EARLY_FRAGMENT_TESTS = 0x00000100,
+    COLOR_ATTACHMENT_OUTPUT = 0x00000400,
+    COMPUTE_SHADER = 0x00000800,
+    BOTTOM_OF_PIPE = 0x00002000,
+    ALL_GRAPHICS = 0x00008000,
 };
 
-enum MultisampleLevel {
-    MSAA_NONE = 0,
-    MSAA_2X = 1,
-    MSAA_4X = 2,
-    MSAA_8X = 3,
-    MSAA_16X = 4,
-    MSAA_32X = 5,
-    MSAA_64X = 6
+class Subpass : public Resource {
+   public:
+    struct DepBuilder {
+        Subpass* subpass;
+        SubpassDependencyStage stage;
+
+        void dependsOn(Subpass* predecessor, SubpassDependencyStage predecessorStage) {
+            subpass->stageDependency(stage, predecessor, predecessorStage);
+        }
+    };
+    virtual RenderPass* renderPass() = 0;
+    virtual int index() const = 0;
+    virtual void stageDependency(
+        SubpassDependencyStage stageToWait,
+        Subpass* passToWaitFor,
+        SubpassDependencyStage stageToWaitFor) = 0;
+    /**
+     * Waits to start fragment shading until the previous pass has output the
+     * colour attachment (i.e. this pass will use pixels drawn by the previous
+     * pass, the most common case).
+     */
+    inline void waitFor(Subpass* predecessor) {
+        stageDependency(FRAGMENT_SHADER, predecessor, COLOR_ATTACHMENT_OUTPUT);
+    }
+    /**
+     * Convenience method so that you can write 
+     * `subpass->stage(FRAGMENT_SHADER).dependsOn(otherSubpass, COLOR_ATTACHMENT_OUTPUT)`.
+     */
+    inline DepBuilder stage(SubpassDependencyStage stage) {
+        return DepBuilder { .subpass=this, .stage=stage };
+    }
+   protected:
+    virtual ~Subpass() = default;
 };
 
 class RenderPass : public Resource {
    public:
     virtual Subpass* addSubpass() = 0;
     virtual Subpass* getSubpass(int i) = 0;
-    virtual int subpassCount() = 0;
+    virtual int subpassCount() const = 0;
+    virtual bool finalized() const = 0;
+    virtual void finalize() = 0;
 
    protected:
     virtual ~RenderPass() = default;
 };
 
 class Pipeline : public Resource {
+   public:
+    virtual RenderPass* renderPass() = 0;
    protected:
     virtual ~Pipeline() = default;
 };
@@ -193,6 +253,16 @@ class BlendOp {
     template<typename T> T as() const { return static_cast<T>(value); }
    private:
     Value value;
+};
+
+enum MultisampleLevel {
+    MSAA_NONE = 0,
+    MSAA_2X = 1,
+    MSAA_4X = 2,
+    MSAA_8X = 3,
+    MSAA_16X = 4,
+    MSAA_32X = 5,
+    MSAA_64X = 6
 };
 
 class BlendFactor {
@@ -361,6 +431,11 @@ class DescriptorSet : public Resource {
     virtual ~DescriptorSet() = default;
 };
 
+enum PipelineAttachmentType {
+    colorAttachment = 2,
+    depthAttachment = 3,
+};
+
 class DescriptorSetBuilder {
    public:
     virtual ~DescriptorSetBuilder() = default;
@@ -394,6 +469,7 @@ class DescriptorSetBuilder {
         std::vector<Image*> images(begin, end);
         return addTextureArray(images);
     }
+    virtual binding_t addInputAttachment(PipelineAttachmentType type) = 0;
     virtual void addDisposalCallback(
         std::function<void(DescriptorSet*)> onDispose) = 0;
     virtual DescriptorSet* create() = 0;

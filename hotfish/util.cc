@@ -194,4 +194,52 @@ HOTFISH_PUBLIC resource_resolver_t Scene::fileResolver(std::string_view path) {
     return std::bind(openFile, path, std::placeholders::_1);
 }
 
-} // namespace hotfish
+}  // namespace hotfish
+
+
+static const char* vulkanErrorCodeFriendly(VkResult result) {
+    switch (result) {
+        case VK_NOT_READY: return "device not ready (VK_NOT_READY)";
+        case VK_TIMEOUT: return "timed out (VK_TIMEOUT)";
+        case VK_ERROR_OUT_OF_HOST_MEMORY: return "out of main memory (VK_ERROR_OUT_OF_HOST_MEMORY)";
+        case VK_ERROR_OUT_OF_DEVICE_MEMORY: return "out of GPU memory (VK_ERROR_OUT_OF_DEVICE_MEMORY)";
+        case VK_ERROR_INITIALIZATION_FAILED: return "initialization failed (VK_ERROR_INITIALIZATION_FAILED)";
+        case VK_ERROR_DEVICE_LOST: return "device lost (VK_ERROR_DEVICE_LOST)";
+        case VK_ERROR_MEMORY_MAP_FAILED: return "memory map failed (VK_ERROR_MEMORY_MAP_FAILED)";
+        case VK_ERROR_LAYER_NOT_PRESENT: return "layer not present (VK_ERROR_LAYER_NOT_PRESENT)";
+        case VK_ERROR_EXTENSION_NOT_PRESENT: return "extension not present (VK_ERROR_EXTENSION_NOT_PRESENT)";
+        case VK_ERROR_FEATURE_NOT_PRESENT: return "feature not present (VK_ERROR_FEATURE_NOT_PRESENT)";
+        case VK_ERROR_INCOMPATIBLE_DRIVER: return "incompatible driver (VK_ERROR_INCOMPATIBLE_DRIVER)";
+        case VK_ERROR_TOO_MANY_OBJECTS: return "too many objects (VK_ERROR_TOO_MANY_OBJECTS)";
+        case VK_ERROR_FORMAT_NOT_SUPPORTED: return "format not supported (VK_ERROR_FORMAT_NOT_SUPPORTED)";
+        case VK_ERROR_FRAGMENTED_POOL: return "fragmented pool (VK_ERROR_FRAGMENTED_POOL)";
+        case VK_ERROR_UNKNOWN: return "unknown (VK_ERROR_UNKNOWN)";
+        case VK_ERROR_OUT_OF_POOL_MEMORY: return "out of pool memory (VK_ERROR_OUT_OF_POOL_MEMORY)";
+        case VK_ERROR_INVALID_EXTERNAL_HANDLE: return "invalid external handle (VK_ERROR_INVALID_EXTERNAL_HANDLE)";
+        case VK_ERROR_FRAGMENTATION: return "memory fragmentation (VK_ERROR_FRAGMENTATION)";
+        case VK_ERROR_INVALID_OPAQUE_CAPTURE_ADDRESS: return "capture address is invalid (VK_ERROR_INVALID_OPAQUE_CAPTURE_ADDRESS)";
+        case VK_PIPELINE_COMPILE_REQUIRED: return "pipeline must be compiled (VK_PIPELINE_COMPILE_REQUIRED)";
+        case VK_ERROR_SURFACE_LOST_KHR: return "surface lost (VK_ERROR_SURFACE_LOST_KHR)";
+        case VK_ERROR_NATIVE_WINDOW_IN_USE_KHR: return "window is already in use (VK_ERROR_NATIVE_WINDOW_IN_USE_KHR)";
+        case VK_SUBOPTIMAL_KHR: return "image format is suboptimal for display (VK_SUBOPTIMAL_KHR)";
+        case VK_ERROR_OUT_OF_DATE_KHR: return "frame buffer is out of date (VK_ERROR_OUT_OF_DATE_KHR)";
+        case VK_ERROR_INCOMPATIBLE_DISPLAY_KHR: return "display is incompatible with command (VK_ERROR_INCOMPATIBLE_DISPLAY_KHR)";
+        case VK_ERROR_VALIDATION_FAILED_EXT: return "validation failed (VK_ERROR_VALIDATION_FAILED_EXT)";
+        case VK_ERROR_INVALID_SHADER_NV: return "invalid shader (VK_ERROR_INVALID_SHADER_NV)";
+        case VK_ERROR_IMAGE_USAGE_NOT_SUPPORTED_KHR: return "unsupported use of image (VK_ERROR_IMAGE_USAGE_NOT_SUPPORTED_KHR)";
+        case VK_ERROR_FULL_SCREEN_EXCLUSIVE_MODE_LOST_EXT: return "full screen exclusive mode was lost (VK_ERROR_FULL_SCREEN_EXCLUSIVE_MODE_LOST_EXT)";
+        default : return nullptr;
+    }
+}
+
+HOTFISH_LOCAL std::string _formatExceptionMessage(const char* whileDoing,
+                                                  VkResult result) {
+    auto vulkanError = vulkanErrorCodeFriendly(result);
+    std::ostringstream message;
+    message << "While " << whileDoing;
+    if (vulkanError == nullptr)
+        message << ", Vulkan error code " << (int)result << " occurred.";
+    else
+        message << ", Vulkan error '" << vulkanError << "' occurred.";
+    return message.str();
+}

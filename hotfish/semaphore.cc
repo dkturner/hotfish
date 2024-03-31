@@ -26,7 +26,7 @@ class VulkanTimelineSemaphore : public ISemaphore {
             .pNext = &tci,
             .flags = 0
         };
-        if (vkCreateSemaphore(window->vkDevice(), &ci, nullptr, &this->vkSemaphore) != VK_SUCCESS)
+        if (vkCreateSemaphore(window->vkDevice, &ci, nullptr, &this->vkSemaphore) != VK_SUCCESS)
             throw std::runtime_error("Failed to create semaphore");
         this->window = window;
     }
@@ -38,19 +38,19 @@ class VulkanTimelineSemaphore : public ISemaphore {
             .semaphore = vkSemaphore,
             .value = value
         };
-        vkSignalSemaphore(window->vkDevice(), &signalInfo);
+        vkSignalSemaphore(window->vkDevice, &signalInfo);
     }
 
     uint64_t value() const override {
         uint64_t value;
-        if (vkGetSemaphoreCounterValue(window->vkDevice(), vkSemaphore, &value) != VK_SUCCESS)
+        if (vkGetSemaphoreCounterValue(window->vkDevice, vkSemaphore, &value) != VK_SUCCESS)
             throw std::runtime_error("error fetching semaphore value");
         return value;
     }
 
     void dispose(bool disposing) override {
         ltrace();
-        vkDestroySemaphore(window->vkDevice(), vkSemaphore, nullptr);
+        vkDestroySemaphore(window->vkDevice, vkSemaphore, nullptr);
     }
 
     virtual ~VulkanTimelineSemaphore() {
@@ -82,7 +82,7 @@ namespace hotfish {
             .pValues = values
         };
         auto result = vkWaitSemaphores(
-            static_cast<ISemaphore*>(semaphores[0])->window->vkDevice(),
+            static_cast<ISemaphore*>(semaphores[0])->window->vkDevice,
              &waitInfo, timeout_ns);
         if (result == VK_SUCCESS)
             return true;

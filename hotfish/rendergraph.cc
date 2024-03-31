@@ -18,6 +18,10 @@ extern "C" uint8_t horizon_frag_spv_data[];
 extern "C" unsigned horizon_frag_spv_size;
 extern "C" uint8_t horizon_vert_spv_data[];
 extern "C" unsigned horizon_vert_spv_size;
+extern "C" uint8_t transparent_frag_spv_data[];
+extern "C" unsigned transparent_frag_spv_size;
+extern "C" uint8_t transparent_vert_spv_data[];
+extern "C" unsigned transparent_vert_spv_size;
 extern "C" uint8_t checker_png_data[];
 extern "C" unsigned checker_png_size;
 
@@ -144,12 +148,75 @@ static ShaderLayout defaultShaderLayout = {
 
 struct BuildState {
     ShaderLayout* layout;
+    Material* material;
+
+    void push() {
+
+    }
 };
 
 struct RenderGraph::impl {
+    struct TransparencyPass {
+        RenderGraph::impl* graph;
+        Subpass* subpass;
+        DescriptorSet* descriptorSet;
+        binding_t uniformBinding;
+        binding_t inputColorBinding;
+        Pipeline* pipeline;
+        TransparencyPass* m_next;
+
+        TransparencyPass(RenderGraph::impl* graph) : graph(graph) {
+            m_next = nullptr;
+            build();
+        }
+
+        ~TransparencyPass() {
+            if (m_next != nullptr)
+                delete m_next;
+        }
+
+        void build() {
+            subpass = graph->renderPass->addSubpass();
+            auto dsb = graph->rg->addDescriptorSet();
+            uniformBinding = dsb->addUniform<Uniforms>();
+            inputColorBinding = dsb->addInputAttachment(colorAttachment);
+            descriptorSet = dsb->create();
+            auto transparentSubpass = graph->renderPass->addSubpass();
+            //transparentSubpass->waitFor(graph->geometrySubpass);
+            auto pb = graph->rg->addPipeline();
+            pb->vertexShader(
+                Shader(transparent_vert_spv_data, transparent_vert_spv_size));
+            pb->fragmentShader(
+                Shader(transparent_frag_spv_data, transparent_frag_spv_size));
+            pb->addVertexBinding(0, DType::float32, {3});
+            pb->addVertexBinding(1, DType::float32, {3});
+            pb->addVertexBinding(2, DType::float32, {2});
+            pb->addDescriptorSet(descriptorSet);
+            pb->addPushConstants<DefaultPushConstants>();
+            pipeline = pb->attach(transparentSubpass);
+        }
+
+        void initPipeline(DrawContext* dc) {
+            dc->pipeline(pipeline);
+            dc->descriptorSet(0, descriptorSet);
+
+        }
+
+        TransparencyPass* next() { return nullptr; }
+
+        void append(TransparencyPass* pass) {
+            if (m_next == nullptr) {
+                m_next = pass;
+                m_next->subpass->waitFor(this->subpass);
+            } else
+                m_next->append(pass);
+        }
+    };
+
     using drawfn_t = std::function<void (DrawState&, DrawContext*)>;
     Scene* scene;
     RenderPass* renderPass = nullptr;
+    Subpass* geometrySubpass;
     std::unordered_map<Texture*, int> texIndices;
     std::unordered_map<Material*, int> matIndices;
     std::unordered_map<resource_t, Buffer*> buffers;
@@ -167,6 +234,8 @@ struct RenderGraph::impl {
     binding_t materialsBinding;
     Buffer* materialsBuffer;
     std::unordered_map<SceneNode*, Drawable*> drawables;
+    std::vector<Mesh*> transparents;
+    TransparencyPass* transparencyPasses;
 
     impl(ResourceGroup* rg) : rg(rg->addResourceGroup()) {
         lastWindowSize = {};
@@ -203,6 +272,7 @@ struct RenderGraph::impl {
     }
 
     void buildDefaultPipeline() {
+        geometrySubpass = renderPass->addSubpass();
         auto pb = rg->addPipeline();
         pb->vertexShader(Shader(default_vert_spv_data, default_vert_spv_size));
         pb->fragmentShader(
@@ -212,7 +282,7 @@ struct RenderGraph::impl {
         pb->addVertexBinding(2, DType::float32, {2});
         pb->addDescriptorSet(baseDescriptorSet);
         pb->addPushConstants<DefaultPushConstants>();
-        defaultPipeline = pb->attach(renderPass);
+        defaultPipeline = pb->attach(geometrySubpass);
     }
 
     void buildHorizonPipeline() {
@@ -354,6 +424,17 @@ struct RenderGraph::impl {
         // dc->setUniform(baseDescriptorSet, materialsBinding, materialsBuffer);
     }
 
+    TransparencyPass* addTransparentPasses(int first, int count) {
+        // TODO: some kind of space partitioning scheme to draw them in the correct order.
+        // For now we just draw all the transparent objects in a Drawable in a single pass
+        // and don't create dependencies between passes.
+        if (transparencyPasses == nullptr) {
+            transparencyPasses = new TransparencyPass(this);
+            transparencyPasses->subpass->waitFor(geometrySubpass);
+        }
+        return transparencyPasses;
+    }
+
     Drawable* createDrawable(SceneNode* node) {
         auto it = drawables.find(node);
         if (it != drawables.end())
@@ -361,7 +442,13 @@ struct RenderGraph::impl {
         BuildState buildData {
             .layout = &defaultShaderLayout
         };
+        int firstTransparent = transparents.size();
         auto fn = node->accept<drawfn_t>(*this, buildData);
+        int lastTransparent = transparents.size();
+        TransparencyPass* transparency = nullptr;
+        if (lastTransparent - firstTransparent > 0)
+            transparency = addTransparentPasses(firstTransparent, lastTransparent - firstTransparent);
+        // TODO: actually execute the transparent passes in the draw callback
         auto draw = new Drawable();
         if (fn != nullptr) {
             draw->pImpl->invoke = [this, fn](DrawContext* dc, const DrawState& initialState) {
@@ -382,8 +469,9 @@ struct RenderGraph::impl {
 
     drawfn_t visit(Container* container, BuildState& pcs) {
         std::vector<drawfn_t> drawlist;
+        BuildState childState(pcs);
         for (auto it : container->children) {
-            drawfn_t draw = it->accept<drawfn_t>(*this, pcs);
+            drawfn_t draw = it->accept<drawfn_t>(*this, childState);
             if (draw != nullptr)
                 drawlist.push_back(draw);
         }
@@ -400,7 +488,8 @@ struct RenderGraph::impl {
     drawfn_t visit(Parallel* container, BuildState& pcs) {
         std::vector<drawfn_t> drawlist;
         for (auto it : container->children) {
-            drawfn_t draw = it->accept<drawfn_t>(*this, pcs);
+            BuildState childState(pcs);
+            drawfn_t draw = it->accept<drawfn_t>(*this, childState);
             if (draw != nullptr) drawlist.push_back(draw);
         }
         if (drawlist.size() == 0) return nullptr;
@@ -415,12 +504,14 @@ struct RenderGraph::impl {
     drawfn_t visit(Apply* container, BuildState& pcs) {
         std::vector<drawfn_t> statelist;
         std::vector<drawfn_t> drawlist;
+        BuildState applied(pcs);
         for (auto it : container->state()) {
-            drawfn_t state = it->accept<drawfn_t>(*this, pcs);
+            drawfn_t state = it->accept<drawfn_t>(*this, applied);
             if (state != nullptr) statelist.push_back(state);
         } 
         for (auto it : container->actions()) {
-            drawfn_t draw = it->accept<drawfn_t>(*this, pcs);
+            BuildState child(applied);
+            drawfn_t draw = it->accept<drawfn_t>(*this, child);
             if (draw != nullptr) drawlist.push_back(draw);
         }
         if (statelist.size() == 0 && drawlist.size() == 0) return nullptr;
@@ -458,6 +549,7 @@ struct RenderGraph::impl {
 
     drawfn_t visit(Material* material, BuildState& pcs) {
         int materialIndex = matIndices[material];
+        pcs.material = material;
         return [materialIndex](DrawState& state, DrawContext* dc) {
             state.pcs.materialIndex = materialIndex;
             state.pcsDirty = true;
@@ -465,6 +557,8 @@ struct RenderGraph::impl {
     }
 
     drawfn_t visit(Mesh* mesh, BuildState& pcs) {
+        if (pcs.material != nullptr && pcs.material->get<TransmissiveMaterial>() != nullptr)
+            transparents.push_back(mesh);
         auto& vertexBindings = pcs.layout->vertexBindings;
         std::vector<BufferRegion> vertexBuffers(vertexBindings.size());
         for (auto vb : mesh->vertexBindings) {

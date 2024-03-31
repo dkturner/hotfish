@@ -6,6 +6,8 @@
 template<typename Base, typename Derived>
 class BaseResourceGroup : public Base, public IResourceOwner, public IResourceGroup {
 public:
+    BaseResourceGroup(IVulkanWindow* window) : IResourceGroup(window) {}
+
     void ensureValidState() {
         if (disposed())
             throw std::runtime_error("resource group has been disposed");
@@ -78,10 +80,10 @@ public:
 class SubResourceGroup : public BaseResourceGroup<hotfish::ResourceGroup, SubResourceGroup>
 {
 public:
-    SubResourceGroup(hotfish::ResourceGroup *parent, IVulkanWindow *window)
+    SubResourceGroup(hotfish::ResourceGroup *parent, IVulkanWindow *window) :
+        BaseResourceGroup(window)
     {
         this->parentGroup = parent;
-        this->window = window;
     }
 
     virtual ~SubResourceGroup() {
@@ -94,7 +96,7 @@ public:
     }
 
     inline static IVulkanWindow* getWindow(SubResourceGroup* self) {
-        return self->window;
+        return static_cast<IResourceGroup*>(self)->window;
     }
 
 protected:
@@ -103,7 +105,6 @@ protected:
 
 private:
     hotfish::ResourceGroup *parentGroup;
-    IVulkanWindow *window;
 };
 
 
@@ -162,7 +163,8 @@ class HostAllocator {
 
 class VulkanWindow : public BaseResourceGroup<IVulkanWindow, VulkanWindow> {
 public:
-    VulkanWindow(const char* title, int desiredWidth, int desiredHeight, hotfish::WindowCreateFlags flags) {
+    VulkanWindow(const char* title, int desiredWidth, int desiredHeight, hotfish::WindowCreateFlags flags) :
+        BaseResourceGroup(this) {
         ltrace();
         initVulkan(title, desiredWidth, desiredHeight, flags);
         pickPhysicalDevice(flags);
@@ -173,7 +175,7 @@ public:
     {
         ltrace();
         if (!disposed()) {
-            vkDeviceWaitIdle(device);
+            vkDeviceWaitIdle(vkDevice);
             static_cast<IResourceOwner*>(this)->dispose();
         }
         for (auto dc : dcPool) delete dc;
@@ -188,7 +190,7 @@ public:
     }
 
     void close() override {
-        vkDeviceWaitIdle(device);
+        vkDeviceWaitIdle(vkDevice);
         static_cast<IResourceOwner*>(this)->dispose();
     }
 
@@ -258,7 +260,6 @@ public:
     //    createFramebuffers(this->renderPipeline->vkRenderPass());
     //}
 
-    VkDevice vkDevice() override { return device; }
     uint8_t* vkDeviceUUID() override { return deviceUUID; }
     VkPhysicalDevice vkPhysicalDevice() override { return physicalDevice; }
     VkSurfaceKHR vkSurface() override { return surface; }
@@ -275,7 +276,7 @@ public:
     }
 
     virtual void waitIdle() override {
-        vkDeviceWaitIdle(device);
+        vkDeviceWaitIdle(vkDevice);
     }
 
     virtual hotfish::CudaDevice* cudaDevice() override {
@@ -324,9 +325,9 @@ protected:
         for (auto dc : dcPool)
             dc->dispose();
         currentSwapchain.reset();
-        vkDestroyCommandPool(device, gfxCmdPool, nullptr);
+        vkDestroyCommandPool(vkDevice, gfxCmdPool, nullptr);
         vkDestroySurfaceKHR(vulkan, surface, nullptr);
-        vkDestroyDevice(device, nullptr);
+        vkDestroyDevice(vkDevice, nullptr);
         vkDestroyInstance(vulkan, nullptr);
         glfwDestroyWindow(window);
         glfwTerminate();
@@ -355,7 +356,6 @@ private:
     VkPhysicalDeviceProperties deviceProperties;
     VkPhysicalDeviceFeatures2 deviceFeatures;
     VkPhysicalDeviceDescriptorIndexingFeatures indexingFeatures;
-    VkDevice device = VK_NULL_HANDLE;
     uint8_t deviceUUID[VK_UUID_SIZE];
     std::unique_ptr<AllocationManager> allocator;
     QueueFamilyIndices queueIndices;
@@ -504,13 +504,13 @@ private:
             .enabledExtensionCount = static_cast<uint32_t>(deviceExtensions.size()),
             .ppEnabledExtensionNames = deviceExtensions.data(),
         };
-        if (vkCreateDevice(physicalDevice, &createInfo, nullptr, &this->device) != VK_SUCCESS)
+        if (vkCreateDevice(physicalDevice, &createInfo, nullptr, &this->vkDevice) != VK_SUCCESS)
             throw std::runtime_error("failed to create logical device");
 
         depthFormat = chooseDepthFormat();
 
-        vkGetDeviceQueue(this->device, indices.graphicsFamily.value(), 0, &this->graphicsQueue);
-        vkGetDeviceQueue(this->device, indices.presentFamily.value(), 0, &this->presentQueue);
+        vkGetDeviceQueue(this->vkDevice, indices.graphicsFamily.value(), 0, &this->graphicsQueue);
+        vkGetDeviceQueue(this->vkDevice, indices.presentFamily.value(), 0, &this->presentQueue);
 
         this->swapchainSupport = querySwapchainSupport(physicalDevice);
         recreateSwapchain();
@@ -519,7 +519,7 @@ private:
         poolInfo.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
         poolInfo.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
         poolInfo.queueFamilyIndex = indices.graphicsFamily.value();
-        if (vkCreateCommandPool(device, &poolInfo, nullptr, &this->gfxCmdPool) != VK_SUCCESS)
+        if (vkCreateCommandPool(vkDevice, &poolInfo, nullptr, &this->gfxCmdPool) != VK_SUCCESS)
             throw std::runtime_error("failed to create command pool");
 
         int frameCount = std::max(
@@ -676,13 +676,13 @@ private:
             glfwWaitEvents();
         }
         swapchainSupport = querySwapchainSupport(physicalDevice);
-        vkDeviceWaitIdle(device);
+        vkDeviceWaitIdle(vkDevice);
         currentSwapchain = std::unique_ptr<ISwapchain>(_newSwapchain(this, width, height, currentSwapchain.get()));
     }
 
     void createAllocator() {
         allocator = std::unique_ptr<AllocationManager>(new AllocationManager(
-            vulkan, device, physicalDevice, graphicsQueue, gfxCmdPool));
+            vulkan, vkDevice, physicalDevice, graphicsQueue, gfxCmdPool));
     }
 };
 

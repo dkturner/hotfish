@@ -104,8 +104,13 @@ private:
     std::set<IResourceOwner*> children;
 };
 
+class IVulkanWindow;
+
 class HOTFISH_LOCAL IResourceGroup {
    public:
+    IVulkanWindow* window;
+
+    IResourceGroup(IVulkanWindow* window): window(window) {}
     virtual ~IResourceGroup() {
         for (auto deleter: deletables)
             deleter();
@@ -120,22 +125,30 @@ private:
     std::vector<std::function<void()>> deletables;
 };
 
+class IVulkanPipeline;
+
 class HOTFISH_LOCAL IRenderPass : public hotfish::RenderPass,
                               public IResourceOwner {
    public:
     IResourceGroup* resourceGroup;
+    virtual void ensureFinalized() = 0;
+    virtual void addPipeline(IVulkanPipeline* pipeline) = 0;
     virtual VkRenderPass vkRenderPass() = 0;
     virtual VkFramebuffer vkFramebuffer(int imageIndex) = 0;
+    virtual VkImageView swapchainColorAttachment(int imageIndex) = 0;
+    virtual VkImageView swapchainDepthAttachment(int imageIndex) = 0;
     virtual VkSampleCountFlagBits multisampleBits() = 0;
 };
 
 class HOTFISH_LOCAL IVulkanPipeline : public hotfish::Pipeline,
                                   public IResourceOwner {
    public:
-    IRenderPass* renderPass;
-    VkRenderPass vkRenderPass;
+    IRenderPass* internalRenderPass;
     VkPipeline vkPipeline;
     VkPipelineLayout vkPipelineLayout;
+
+    virtual void construct() = 0;
+    virtual void swapchainRecreated() = 0;
 };
 
 class HOTFISH_LOCAL IVulkanPipelineBuilder : public hotfish::PipelineBuilder,
@@ -148,12 +161,14 @@ class HOTFISH_LOCAL IDescriptorSet : public hotfish::DescriptorSet,
     VkDescriptorSetLayout vkDescriptorSetLayout;
     virtual VkDescriptorSet descriptorSet(int imageIndex) = 0;
     virtual std::vector<uint32_t> getDynamicOffsets() = 0;
+    virtual void swapchainRecreated() = 0;
+    virtual void bindToPipeline(IVulkanPipeline* pipeline) = 0;
 };
 
 class HOTFISH_LOCAL ISubpass : public hotfish::Subpass {
    public:
-    int subpassIndex;
-    IRenderPass* renderPass;
+    uint32_t subpassIndex;
+    IRenderPass* internalRenderPass;
 };
 
 class HOTFISH_LOCAL ISwapchain : public IResourceOwner {
@@ -230,7 +245,8 @@ private:
 
 class HOTFISH_LOCAL IVulkanWindow : public hotfish::Window {
    public:
-    virtual VkDevice vkDevice() = 0;
+    VkDevice vkDevice = VK_NULL_HANDLE;
+
     virtual uint8_t* vkDeviceUUID() = 0;
     virtual VkPhysicalDevice vkPhysicalDevice() = 0;
     virtual VkSurfaceKHR vkSurface() = 0;
@@ -255,6 +271,26 @@ class HOTFISH_LOCAL ISemaphore : public hotfish::Semaphore, public IResourceOwne
     IVulkanWindow* window;
     VkSemaphore vkSemaphore;
 };
+
+HOTFISH_LOCAL std::string _formatExceptionMessage(const char* whileDoing, VkResult result);
+
+inline void guard_config(const char* whileDoing, VkResult result) {
+    if (result != VK_SUCCESS && result != VK_INCOMPLETE) {
+        auto msg = _formatExceptionMessage(whileDoing, result);
+        switch (result) {
+            case VK_ERROR_LAYER_NOT_PRESENT:
+            case VK_ERROR_EXTENSION_NOT_PRESENT:
+            case VK_ERROR_FEATURE_NOT_PRESENT:
+            case VK_ERROR_INCOMPATIBLE_DISPLAY_KHR:
+            case VK_ERROR_INCOMPATIBLE_DRIVER:
+            case VK_ERROR_INCOMPATIBLE_SHADER_BINARY_EXT:
+            case VK_ERROR_TOO_MANY_OBJECTS:
+                throw hotfish::feature_not_available(msg.c_str(), result);
+            default:
+                throw hotfish::configuration_error(msg.c_str(), result);
+        }
+    }
+}
 
 HOTFISH_LOCAL ICudaDevice* _findCudaDevice(IVulkanWindow* window);
 HOTFISH_LOCAL IVulkanPipelineBuilder* _newPipelineBuilder(
