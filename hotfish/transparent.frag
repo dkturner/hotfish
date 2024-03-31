@@ -16,7 +16,8 @@ layout(set = 0, binding = 0) uniform UniformBufferObject {
     float time;
 } ubo;
 
-layout(set = 0, binding = 1) uniform sampler2D samplers[];
+layout (input_attachment_index = 0, set = 0, binding = 1) uniform subpassInput inputColor;
+layout (input_attachment_index = 1, set = 1, binding = 2) uniform subpassInput inputDepth;
 
 struct Material {                          // align    // aligned offset
     vec4 baseColor;                        // 16       // 0
@@ -86,17 +87,8 @@ vec4 pbr(vec3 V, vec3 N, vec3 L, vec3 diffuseColor, vec3 specularColor, vec2 uv,
 
     float roughness = ma.mat[materialIndex].roughness;
     float metalness = ma.mat[materialIndex].metallic;
-    if (ma.mat[materialIndex].metallicRoughnessTexture >= 0) {
-        vec4 mrn = texture(samplers[ma.mat[materialIndex].metallicRoughnessTexture], uv);
-        roughness *= mrn.g;
-        metalness *= mrn.b;
-    }
     vec4 baseColor = ma.mat[materialIndex].baseColor;
-    if (ma.mat[materialIndex].baseColorTexture >= 0)
-        baseColor *= texture(samplers[ma.mat[materialIndex].baseColorTexture], uv);
-    else if(pc.textureIndex >= 0)
-        baseColor *= texture(samplers[pc.textureIndex], uv);
-
+ 
     float r2 = roughness * roughness;
     float Gv = NoV + sqrt((NoV - NoV*r2) * NoV + r2);
     float Gl = NoL + sqrt((NoL - NoL*r2) * NoL + r2);
@@ -129,5 +121,6 @@ void main() {
     vec3 diffuseColor = vec3(1.0,1.0,1.0);
     vec3 specularColor = vec3(1.0,1.0,1.0);
     //outColor = pbr(V, N, L, diffuseColor, specularColor, fragTexCoord, pc.materialIndex);
-    outColor = vec4(1,0,0,1);
+    vec4 color = subpassLoad(inputColor);
+    outColor = mix(vec4(1,0,0,1), color, 0.9);
 }

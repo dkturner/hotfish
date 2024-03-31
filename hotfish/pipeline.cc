@@ -100,10 +100,9 @@ class VulkanPipeline : public IVulkanPipeline {
         ltrace();
         this->vkPipeline = VK_NULL_HANDLE;
         this->vkPipelineLayout = VK_NULL_HANDLE;
+        this->subpassIndex = subpass->subpassIndex;
         this->internalRenderPass = subpass->internalRenderPass;
         this->internalRenderPass->addPipeline(this);
-        for (auto ds : this->descriptorSets)
-            ds->bindToPipeline(this);
     }
 
     ~VulkanPipeline() override {
@@ -125,6 +124,7 @@ class VulkanPipeline : public IVulkanPipeline {
         for (auto shader : constructor->shaders)
             vkDestroyShaderModule(window->vkDevice, shader, nullptr);
         constructor.reset();
+        for (auto ds : this->descriptorSets) ds->bindToPipeline(this);
     }
 
     void swapchainRecreated() override {
@@ -265,6 +265,10 @@ class VulkanPipelineBuilder : public IVulkanPipelineBuilder {
         def->colorBlendAttachment.alphaBlendOp = alphaOp.as<VkBlendOp>();
         def->colorBlendAttachment.srcAlphaBlendFactor = alphaSrcFactor.as<VkBlendFactor>();
         def->colorBlendAttachment.dstAlphaBlendFactor = alphaDstFactor.as<VkBlendFactor>();
+    }
+    
+    void topology(hotfish::PrimitiveTopology topology) override {
+        def->inputAssembly.topology = (VkPrimitiveTopology)topology;
     }
 
     hotfish::Pipeline* attach(hotfish::Subpass* subpass) override {

@@ -1,4 +1,5 @@
 #include <functional>
+#include <mutex>
 #include <utility>
 
 #define HOTFISH_SAUCE
@@ -101,10 +102,25 @@ inline int indexOf(const std::vector<Item>& vec, const Comparator& value) {
     return -1;
 }
 
+struct TransparentObject {
+    int index;
+    glm::vec4 bboxMin;
+    glm::vec4 bboxMax;
+    Mesh* mesh;
+};
+
+struct TransparentObjectPassInfo {
+    glm::vec3 bboxProjMin;
+    glm::vec3 bboxProjMax;
+    bool drawing;
+};
+
 struct DrawState {
     DefaultPushConstants pcs;
     PrimitiveTopology topology;
+    bool geometryPass;
     bool pcsDirty;
+    std::vector<TransparentObjectPassInfo>* topi;
 };
 
 struct Drawable::impl {
@@ -115,6 +131,7 @@ struct Drawable::impl {
             .materialIndex = 0,
         },
         .topology = TRIANGLE_LIST,
+        .geometryPass = true,
         .pcsDirty = true,
     };
     std::function<void(DrawContext*, const DrawState&)> invoke;
@@ -155,6 +172,27 @@ struct BuildState {
     }
 };
 
+template <typename Data>
+class DrawCache {
+    std::mutex lock;
+    std::list<Data> cache;
+
+   public:
+    bool acquire(Data& result) {
+        std::lock_guard guard(lock);
+        if (cache.size() == 0)
+            return false;
+        result = std::move(cache.front());
+        cache.pop_front();
+        return true;
+    }
+
+    void release(Data&& result) {
+        std::lock_guard guard(lock);
+        cache.emplace_front(std::move(result));
+    }
+};
+
 struct RenderGraph::impl {
     struct TransparencyPass {
         RenderGraph::impl* graph;
@@ -177,12 +215,11 @@ struct RenderGraph::impl {
 
         void build() {
             subpass = graph->renderPass->addSubpass();
+            subpass->waitFor(graph->geometrySubpass);
             auto dsb = graph->rg->addDescriptorSet();
             uniformBinding = dsb->addUniform<Uniforms>();
             inputColorBinding = dsb->addInputAttachment(colorAttachment);
             descriptorSet = dsb->create();
-            auto transparentSubpass = graph->renderPass->addSubpass();
-            //transparentSubpass->waitFor(graph->geometrySubpass);
             auto pb = graph->rg->addPipeline();
             pb->vertexShader(
                 Shader(transparent_vert_spv_data, transparent_vert_spv_size));
@@ -193,13 +230,14 @@ struct RenderGraph::impl {
             pb->addVertexBinding(2, DType::float32, {2});
             pb->addDescriptorSet(descriptorSet);
             pb->addPushConstants<DefaultPushConstants>();
-            pipeline = pb->attach(transparentSubpass);
+            pipeline = pb->attach(subpass);
         }
 
         void initPipeline(DrawContext* dc) {
+            dc->primitiveTopology(TRIANGLE_LIST);
             dc->pipeline(pipeline);
             dc->descriptorSet(0, descriptorSet);
-
+            dc->setUniform(descriptorSet, uniformBinding, graph->uniforms);
         }
 
         TransparencyPass* next() { return nullptr; }
@@ -234,8 +272,9 @@ struct RenderGraph::impl {
     binding_t materialsBinding;
     Buffer* materialsBuffer;
     std::unordered_map<SceneNode*, Drawable*> drawables;
-    std::vector<Mesh*> transparents;
+    std::list<TransparentObject> transparents;
     TransparencyPass* transparencyPasses;
+    DrawCache<std::vector<TransparentObjectPassInfo>> topiCache;
 
     impl(ResourceGroup* rg) : rg(rg->addResourceGroup()) {
         lastWindowSize = {};
@@ -448,7 +487,6 @@ struct RenderGraph::impl {
         TransparencyPass* transparency = nullptr;
         if (lastTransparent - firstTransparent > 0)
             transparency = addTransparentPasses(firstTransparent, lastTransparent - firstTransparent);
-        // TODO: actually execute the transparent passes in the draw callback
         auto draw = new Drawable();
         if (fn != nullptr) {
             draw->pImpl->invoke = [this, fn](DrawContext* dc, const DrawState& initialState) {
@@ -456,7 +494,28 @@ struct RenderGraph::impl {
                 dc->primitiveTopology(TRIANGLE_LIST);
                 DrawState state(initialState);
                 state.pcsDirty = true;
+                std::vector<TransparentObjectPassInfo> topi;
+                if (transparencyPasses != nullptr) {
+                    if (!topiCache.acquire(topi))
+                        topi.resize(transparents.size(), TransparentObjectPassInfo{});
+                    state.topi = &topi;
+                    for (auto& tp : topi) tp.drawing = false;
+                }
                 fn(state, dc);
+                if (transparencyPasses != nullptr) {
+                    // todo - depth sorting etc.
+                    for (auto& tp : topi)
+                        tp.drawing = true;
+                    for (auto tp = transparencyPasses; tp != nullptr; tp = tp->m_next) {
+                        tp->initPipeline(dc);
+                        state = initialState;
+                        state.geometryPass = false;
+                        state.pcsDirty = true;
+                        state.topi = &topi;
+                        fn(state, dc);
+                    }
+                    topiCache.release(std::move(topi));
+                }
             };
         }
         drawables[node] = draw;
@@ -557,8 +616,17 @@ struct RenderGraph::impl {
     }
 
     drawfn_t visit(Mesh* mesh, BuildState& pcs) {
-        if (pcs.material != nullptr && pcs.material->get<TransmissiveMaterial>() != nullptr)
-            transparents.push_back(mesh);
+        bool isTransparent = pcs.material != nullptr && pcs.material->get<TransmissiveMaterial>() != nullptr;
+        TransparentObject* tpo = nullptr;
+        if (isTransparent) {
+            int index = transparents.size();
+            tpo = &transparents.emplace_back(TransparentObject {
+                .index = index,
+                .bboxMin = glm::vec4(mesh->bbox[0][0], mesh->bbox[0][1], mesh->bbox[0][2], 1),
+                .bboxMax = glm::vec4(mesh->bbox[1][0], mesh->bbox[1][1], mesh->bbox[1][2], 1),
+                .mesh = mesh,
+            });
+        }
         auto& vertexBindings = pcs.layout->vertexBindings;
         std::vector<BufferRegion> vertexBuffers(vertexBindings.size());
         for (auto vb : mesh->vertexBindings) {
@@ -592,8 +660,24 @@ struct RenderGraph::impl {
             .byteOffset = mesh->indexBinding.byteOffset,
             .byteSize = indexCount * dtype_size(dtype)
         };
-
-        return [vertexBuffers, indexBuf, indexCount, topo, dtype](DrawState& state, DrawContext* dc) {
+        Uniforms* uni = &uniforms;
+        return [uni, vertexBuffers, indexBuf, indexCount, topo, dtype, tpo](DrawState& state, DrawContext* dc) {
+            if (tpo != nullptr) {
+                auto& topi = (*state.topi)[tpo->index];
+                if (!topi.drawing) {
+                    if (state.geometryPass) {
+                        auto xf = uni->proj * uni->view * state.pcs.model;
+                        auto bbmin = xf * tpo->bboxMin;
+                        auto bbmax = xf * tpo->bboxMax;
+                        bbmin /= bbmin.w;
+                        bbmax /= bbmax.w;
+                        topi.bboxProjMin = bbmin;
+                        topi.bboxProjMax = bbmax;
+                    }
+                    return; 
+                }
+            } else if (!state.geometryPass)
+                return;
             if (state.topology != topo) {
                 dc->primitiveTopology(topo);
                 state.topology = topo;

@@ -81,7 +81,8 @@ private:
         createSwapchainInfo.imageColorSpace = surfaceFormat.colorSpace;
         createSwapchainInfo.imageExtent = extent;
         createSwapchainInfo.imageArrayLayers = 1;
-        createSwapchainInfo.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+        createSwapchainInfo.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
+                                         VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT;
         auto queueIndices = window->vkQueueIndices();
         if (queueIndices.graphicsFamily != queueIndices.presentFamily) {
             uint32_t queueFamilyIndices[] = {queueIndices.graphicsFamily.value(), queueIndices.presentFamily.value()};

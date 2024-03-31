@@ -506,7 +506,7 @@ struct Uniforms {
 };
 
 int main() {
-    auto app = hotfish::Window::create();
+    auto app = hotfish::Window::create(hotfish::validationEnabled);
     auto cuda = app->cudaDevice();
     if (!cuda->valid()) {
         std::cout << "No supported CUDA device" << std::endl;
@@ -526,6 +526,7 @@ int main() {
     pb->addDescriptorSet(ds);
     pb->vertexShader(vertexShader);
     pb->fragmentShader(fragmentShader);
+    pb->topology(hotfish::POINT_LIST);
     pb->addVertexBinding(0, hotfish::DType::float32, {4});
     hotfish::Pipeline* pipeline = pb->attach(renderPass);
 

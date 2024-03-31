@@ -176,6 +176,10 @@ enum SubpassDependencyStage {
     ALL_GRAPHICS = 0x00008000,
 };
 
+inline SubpassDependencyStage operator | (SubpassDependencyStage a, SubpassDependencyStage b) {
+    return (SubpassDependencyStage)(((int)a) | ((int)b));
+}
+
 class Subpass : public Resource {
    public:
     struct DepBuilder {
@@ -198,7 +202,10 @@ class Subpass : public Resource {
      * pass, the most common case).
      */
     inline void waitFor(Subpass* predecessor) {
-        stageDependency(FRAGMENT_SHADER, predecessor, COLOR_ATTACHMENT_OUTPUT);
+        stageDependency(
+            FRAGMENT_SHADER | COLOR_ATTACHMENT_OUTPUT | EARLY_FRAGMENT_TESTS | ALL_GRAPHICS,
+            predecessor,
+            COLOR_ATTACHMENT_OUTPUT | ALL_GRAPHICS);
     }
     /**
      * Convenience method so that you can write 
@@ -516,6 +523,7 @@ class PipelineBuilder {
         BlendOp alphaOp=BlendOp::add,
         BlendFactor alphaSrcFactor=BlendFactor::one,
         BlendFactor alphaDstFactor=BlendFactor::zero) = 0;
+    virtual void topology(PrimitiveTopology topology) = 0;
     virtual void addDisposalCallback(
         std::function<void(Pipeline*)> onDispose) = 0;
 

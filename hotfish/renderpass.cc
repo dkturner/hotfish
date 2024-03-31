@@ -291,7 +291,8 @@ class HOTFISH_LOCAL VulkanRenderPass : public IRenderPass {
             imageInfo.format = owner->window->preferredDepthFormat();
             imageInfo.tiling = VK_IMAGE_TILING_OPTIMAL;
             imageInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-            imageInfo.usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
+            imageInfo.usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT
+                            | VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT;
             imageInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
             imageInfo.samples = multisampleBits;
             imageInfo.flags = 0;
@@ -364,24 +365,26 @@ class HOTFISH_LOCAL VulkanRenderPass : public IRenderPass {
                 .finalLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
             });
         }
+        // TODO: check if we have subpasses that read from the attachment
         VkAttachmentReference colorAttachmentRef{
             .attachment = 0,
-            .layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+            .layout = VK_IMAGE_LAYOUT_GENERAL //VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
         };
         VkAttachmentReference depthAttachmentRef {
             .attachment = 1,
-            .layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+            .layout = VK_IMAGE_LAYOUT_GENERAL // VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
         };
         VkAttachmentReference colorAttachmentResolveRef {
             .attachment = 2,
             .layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
         };
         std::array<VkAttachmentReference, 2> inputRefs = {
-            colorAttachmentResolveRef, depthAttachmentRef};
+            msaaSamples > 1 ? colorAttachmentResolveRef : colorAttachmentRef, depthAttachmentRef};
         std::vector<VkSubpassDescription> spdesc;
         std::vector<VkSubpassDependency> spdeps;
         spdesc.reserve(subpassCount());
         spdeps.reserve(subpassCount());
+        std::vector<bool> hasdeps(subpasses.size());
         for (auto sp : subpasses) {
             auto& d = spdesc.emplace_back(VkSubpassDescription{
                 .pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS,
@@ -391,13 +394,34 @@ class HOTFISH_LOCAL VulkanRenderPass : public IRenderPass {
                     multisampleLevel > 0 ? &colorAttachmentResolveRef : nullptr,
                 .pDepthStencilAttachment = &depthAttachmentRef,
             });
-            if (sp.dependencies.size() == 0) {
-                spdeps.emplace_back(VkSubpassDependency {
-                    .srcSubpass = VK_SUBPASS_EXTERNAL,
-                    .dstSubpass = sp.subpassIndex,
-                    .srcStageMask =
-                        VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
-                        VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT,
+            if (sp.dependencies.size() > 0) {
+                hasdeps[sp.subpassIndex] = true;
+                for (auto& spd : sp.dependencies) {
+                    spdeps.emplace_back(VkSubpassDependency{
+                        .srcSubpass = spd.sourcePass->subpassIndex,
+                        .dstSubpass = spd.destPass->subpassIndex,
+                        .srcStageMask = spd.sourceStage,
+                        .dstStageMask = spd.destStage,
+                        .srcAccessMask =  // TODO: better than a default here
+                            VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
+                            VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT,
+                        .dstAccessMask =
+                            VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
+                            VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT});
+                }
+                d.inputAttachmentCount = 2;
+                d.pInputAttachments = inputRefs.data();
+                requireSelfInput = true;
+            }
+        }
+        // completed missing dependencies in subpass dependency chain
+        uint32_t prev = VK_SUBPASS_EXTERNAL;
+        for (uint32_t i = 0; i < hasdeps.size(); ++ i) {
+            if (!hasdeps[i]) {
+                spdeps.emplace_back(VkSubpassDependency{
+                    .srcSubpass = prev,
+                    .dstSubpass = i,
+                    .srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
                     .dstStageMask =
                         VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
                         VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT,
@@ -406,26 +430,10 @@ class HOTFISH_LOCAL VulkanRenderPass : public IRenderPass {
                         VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
                         VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
                 });
-            } else {
-                for (auto& spd : sp.dependencies) {
-                    spdeps.emplace_back(VkSubpassDependency{
-                        .srcSubpass = spd.sourcePass->subpassIndex,
-                        .dstSubpass = spd.destPass->subpassIndex,
-                        .srcStageMask = spd.sourceStage,
-                        .dstStageMask = spd.destStage,
-                        .srcAccessMask =    // TODO: better than a default here
-                            VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
-                            VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT,
-                        .dstAccessMask =
-                            VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
-                            VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
-                    });
-                }
-                d.inputAttachmentCount = 2;
-                d.pInputAttachments = inputRefs.data();
-                requireSelfInput = true;
             }
+            prev = i;
         }
+
         VkRenderPassCreateInfo renderPassInfo{
             .sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO,
             .attachmentCount = (uint32_t)attachments.size(),

@@ -478,8 +478,13 @@ private:
 
         HostAllocator hostMem;
         deviceFeatures.pNext = nullptr;
+        VkPhysicalDeviceTimelineSemaphoreFeatures enabledTimelineSemaphore {
+            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES,
+            .timelineSemaphore = true
+        };
         VkPhysicalDeviceRobustness2FeaturesEXT enabledRobustness {
             .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT,
+            .pNext = &enabledTimelineSemaphore,
             .nullDescriptor = VK_TRUE
         };
         VkPhysicalDeviceDescriptorIndexingFeatures enabledIndexing {
@@ -492,7 +497,7 @@ private:
             .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
             .pNext = &enabledIndexing,
             .features = {
-                .samplerAnisotropy = VK_TRUE
+                .samplerAnisotropy = VK_TRUE,
             },
         };
         VkDeviceCreateInfo createInfo {

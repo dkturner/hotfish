@@ -144,7 +144,7 @@ class VulkanDescriptorSet : public IDescriptorSet {
                                   ->swapchainColorAttachment(i))
                             : (pipeline->internalRenderPass
                                   ->swapchainDepthAttachment(i)),
-                    .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                    .imageLayout = VK_IMAGE_LAYOUT_GENERAL,
                 });
                 descriptorWrites.push_back(VkWriteDescriptorSet{
                     .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,

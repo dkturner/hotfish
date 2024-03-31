@@ -31,6 +31,9 @@
 				],
 				"metallicFactor": 0.3,
 				"roughnessFactor": 0.2
+			},
+			"KHR_materials_transmission": {
+				"transmissionFactor": 0.9
 			}
 		}
 	],

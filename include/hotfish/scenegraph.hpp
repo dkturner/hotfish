@@ -1093,6 +1093,7 @@ class Mesh : public SceneNode {
     std::vector<VertexBinding> vertexBindings;
     IndexBinding indexBinding;
     PrimitiveTopology topology;
+    float bbox[2][3];
 
     inline Scene::Resource getVertexResource(int bindingIndex) {
         return scene->resources[vertexBindings[bindingIndex].resource];

@@ -144,6 +144,7 @@ class HOTFISH_LOCAL IVulkanPipeline : public hotfish::Pipeline,
                                   public IResourceOwner {
    public:
     IRenderPass* internalRenderPass;
+    uint32_t subpassIndex;
     VkPipeline vkPipeline;
     VkPipelineLayout vkPipelineLayout;
 
