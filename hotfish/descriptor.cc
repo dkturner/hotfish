@@ -137,13 +137,12 @@ class VulkanDescriptorSet : public IDescriptorSet {
                 }
             }
             for (int j = 0; j < creationData->attachments.size(); ++j) {
-                auto& imageInfo = imageInfos.emplace_back(VkDescriptorImageInfo {
+                auto subpass = static_cast<ISubpass*>(pipeline->internalRenderPass->getSubpass(pipeline->subpassIndex));
+                auto type = creationData->attachments[j].type;
+                auto& imageInfo = imageInfos.emplace_back(VkDescriptorImageInfo{
                     .imageView =
-                        (creationData->attachments[i].type == hotfish::colorAttachment)
-                            ? (pipeline->internalRenderPass
-                                  ->swapchainColorAttachment(i))
-                            : (pipeline->internalRenderPass
-                                  ->swapchainDepthAttachment(i)),
+                        pipeline->internalRenderPass->swapchainInputAttachment(
+                            subpass, type, i),
                     .imageLayout = VK_IMAGE_LAYOUT_GENERAL,
                 });
                 descriptorWrites.push_back(VkWriteDescriptorSet{

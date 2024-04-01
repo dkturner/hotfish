@@ -11,19 +11,23 @@
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/quaternion.hpp>
 
-extern "C" uint8_t default_frag_spv_data[];
+extern "C" uint8_t  default_frag_spv_data[];
 extern "C" unsigned default_frag_spv_size;
-extern "C" uint8_t default_vert_spv_data[];
+extern "C" uint8_t  default_vert_spv_data[];
 extern "C" unsigned default_vert_spv_size;
-extern "C" uint8_t horizon_frag_spv_data[];
+extern "C" uint8_t  horizon_frag_spv_data[];
 extern "C" unsigned horizon_frag_spv_size;
-extern "C" uint8_t horizon_vert_spv_data[];
+extern "C" uint8_t  horizon_vert_spv_data[];
 extern "C" unsigned horizon_vert_spv_size;
-extern "C" uint8_t transparent_frag_spv_data[];
+extern "C" uint8_t  transparent_frag_spv_data[];
 extern "C" unsigned transparent_frag_spv_size;
-extern "C" uint8_t transparent_vert_spv_data[];
+extern "C" uint8_t  transparent_vert_spv_data[];
 extern "C" unsigned transparent_vert_spv_size;
-extern "C" uint8_t checker_png_data[];
+extern "C" uint8_t  interpass_frag_spv_data[];
+extern "C" unsigned interpass_frag_spv_size;
+extern "C" uint8_t  interpass_vert_spv_data[];
+extern "C" unsigned interpass_vert_spv_size;
+extern "C" uint8_t  checker_png_data[];
 extern "C" unsigned checker_png_size;
 
 namespace hotfish {
@@ -218,6 +222,8 @@ struct RenderGraph::impl {
             subpass->waitFor(graph->geometrySubpass);
             auto dsb = graph->rg->addDescriptorSet();
             uniformBinding = dsb->addUniform<Uniforms>();
+            dsb->addTextureArray(graph->images);
+            dsb->addUniform(graph->materialsBuffer);
             inputColorBinding = dsb->addInputAttachment(colorAttachment);
             descriptorSet = dsb->create();
             auto pb = graph->rg->addPipeline();
@@ -270,14 +276,18 @@ struct RenderGraph::impl {
     binding_t uniformBinding;
     binding_t horizonBinding;
     binding_t materialsBinding;
+    std::vector<Image*> images;
     Buffer* materialsBuffer;
     std::unordered_map<SceneNode*, Drawable*> drawables;
     std::list<TransparentObject> transparents;
     TransparencyPass* transparencyPasses;
     DrawCache<std::vector<TransparentObjectPassInfo>> topiCache;
+    Pipeline* copyPixels;
+    DescriptorSet* copyPixelsDs;
 
     impl(ResourceGroup* rg) : rg(rg->addResourceGroup()) {
         lastWindowSize = {};
+        transparencyPasses = nullptr;
     }
 
     ~impl() {
@@ -352,7 +362,6 @@ struct RenderGraph::impl {
     }
 
     void buildTextures(hotfish::Scene* scene, DescriptorSetBuilder* dsb) {
-        std::vector<Image*> images;
         for (auto node : scene->all) {
             auto tex = dynamic_cast<Texture*>(node);
             if (tex != nullptr) {
@@ -468,6 +477,18 @@ struct RenderGraph::impl {
         // For now we just draw all the transparent objects in a Drawable in a single pass
         // and don't create dependencies between passes.
         if (transparencyPasses == nullptr) {
+            auto copySubpass = renderPass->addSubpass();
+            copySubpass->shader(fragmentShader).dependsOn(geometrySubpass, colorAttachmentOutput);
+            auto dsb = rg->addDescriptorSet();
+            dsb->addInputAttachment(colorAttachment);
+            copyPixelsDs = dsb->create();
+            auto pb = rg->addPipeline();
+            pb->vertexShader(Shader(interpass_vert_spv_data, interpass_vert_spv_size));
+            pb->fragmentShader(Shader(interpass_frag_spv_data, interpass_frag_spv_size));
+            pb->addDescriptorSet(copyPixelsDs);
+            pb->depthTest(false);
+            pb->topology(TRIANGLE_FAN);
+            copyPixels = pb->attach(copySubpass);
             transparencyPasses = new TransparencyPass(this);
             transparencyPasses->subpass->waitFor(geometrySubpass);
         }
@@ -504,6 +525,9 @@ struct RenderGraph::impl {
                 fn(state, dc);
                 if (transparencyPasses != nullptr) {
                     // todo - depth sorting etc.
+                    dc->pipeline(copyPixels);
+                    dc->descriptorSet(0, copyPixelsDs);
+                    dc->drawVertices(4);
                     for (auto& tp : topi)
                         tp.drawing = true;
                     for (auto tp = transparencyPasses; tp != nullptr; tp = tp->m_next) {

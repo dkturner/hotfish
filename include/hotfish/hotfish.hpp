@@ -92,12 +92,16 @@ class Resource {
     virtual ~Resource() = default;
 };
 
+/**
+ * This enum aligns with VkPipelineStageFlagBits.
+ */
 enum ShaderType {
-    vertexShader,
-    fragmentShader,
-    tesselationShader,
-    geometryShader,
-    computeShader
+    vertexShader = 0x00000008,
+    tesselationControlShader = 0x00000010,
+    tesselationEvaluationShader = 0x00000020,
+    geometryShader = 0x00000040,
+    fragmentShader = 0x00000080,
+    computeShader = 0x00000800,
 };
 
 class Shader {
@@ -159,43 +163,28 @@ class RenderPass;
 /**
  * This enum aligns with VkPipelineStageFlagBits.
  */
-enum SubpassDependencyStage {
-    NONE = 0,
-    TOP_OF_PIPE = 0x00000001,
-    DRAW_INDIRECT = 0x00000002,
-    VERTEX_INPUT = 0x00000004,
-    VERTEX_SHADER = 0x00000008,
-    TESSELLATION_CONTROL_SHADER = 0x00000010,
-    TESSELLATION_EVALUATION_SHADER = 0x00000020,
-    GEOMETRY_SHADER = 0x00000040,
-    FRAGMENT_SHADER = 0x00000080,
-    EARLY_FRAGMENT_TESTS = 0x00000100,
-    COLOR_ATTACHMENT_OUTPUT = 0x00000400,
-    COMPUTE_SHADER = 0x00000800,
-    BOTTOM_OF_PIPE = 0x00002000,
-    ALL_GRAPHICS = 0x00008000,
+enum SubpassDependencyInput {
+    colorAttachmentOutput = 0x00000400,
+    computeShaderOutput = 0x00000800,
+    completePassOutput = 0x00002000,
 };
-
-inline SubpassDependencyStage operator | (SubpassDependencyStage a, SubpassDependencyStage b) {
-    return (SubpassDependencyStage)(((int)a) | ((int)b));
-}
 
 class Subpass : public Resource {
    public:
     struct DepBuilder {
         Subpass* subpass;
-        SubpassDependencyStage stage;
+        ShaderType stage;
 
-        void dependsOn(Subpass* predecessor, SubpassDependencyStage predecessorStage) {
-            subpass->stageDependency(stage, predecessor, predecessorStage);
+        void dependsOn(Subpass* predecessor, SubpassDependencyInput predecessorOutput) {
+            subpass->stageDependency(stage, predecessor, predecessorOutput);
         }
     };
     virtual RenderPass* renderPass() = 0;
     virtual int index() const = 0;
     virtual void stageDependency(
-        SubpassDependencyStage stageToWait,
+        ShaderType stageToWait,
         Subpass* passToWaitFor,
-        SubpassDependencyStage stageToWaitFor) = 0;
+        SubpassDependencyInput outputToBeUsed) = 0;
     /**
      * Waits to start fragment shading until the previous pass has output the
      * colour attachment (i.e. this pass will use pixels drawn by the previous
@@ -203,15 +192,15 @@ class Subpass : public Resource {
      */
     inline void waitFor(Subpass* predecessor) {
         stageDependency(
-            FRAGMENT_SHADER | COLOR_ATTACHMENT_OUTPUT | EARLY_FRAGMENT_TESTS | ALL_GRAPHICS,
+            fragmentShader,
             predecessor,
-            COLOR_ATTACHMENT_OUTPUT | ALL_GRAPHICS);
+            colorAttachmentOutput);
     }
     /**
      * Convenience method so that you can write 
-     * `subpass->stage(FRAGMENT_SHADER).dependsOn(otherSubpass, COLOR_ATTACHMENT_OUTPUT)`.
+     * `subpass->shader(fragmentShader).dependsOn(otherSubpass, colorAttachmentOutput)`.
      */
-    inline DepBuilder stage(SubpassDependencyStage stage) {
+    inline DepBuilder shader(ShaderType stage) {
         return DepBuilder { .subpass=this, .stage=stage };
     }
    protected:

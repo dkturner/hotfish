@@ -101,6 +101,7 @@ class VulkanPipeline : public IVulkanPipeline {
         this->vkPipeline = VK_NULL_HANDLE;
         this->vkPipelineLayout = VK_NULL_HANDLE;
         this->subpassIndex = subpass->subpassIndex;
+        this->topology = this->constructor->inputAssembly.topology;
         this->internalRenderPass = subpass->internalRenderPass;
         this->internalRenderPass->addPipeline(this);
     }

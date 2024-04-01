@@ -28,6 +28,7 @@ class HOTFISH_LOCAL VulkanSubpass : public ISubpass {
     VulkanSubpass(IRenderPass* renderPass, int subpassIndex) {
         this->internalRenderPass = renderPass;
         this->subpassIndex = subpassIndex;
+        this->outputShaderAttachments = false;
     }
 
     hotfish::RenderPass* renderPass() override {
@@ -39,9 +40,9 @@ class HOTFISH_LOCAL VulkanSubpass : public ISubpass {
     }
 
     void stageDependency(
-        hotfish::SubpassDependencyStage stageToWait,
+        hotfish::ShaderType stageToWait,
         hotfish::Subpass* predecessor,
-        hotfish::SubpassDependencyStage predecessorStageToComplete) override {
+        hotfish::SubpassDependencyInput predecessorStageToComplete) override {
         auto prev = static_cast<VulkanSubpass*>(predecessor);
         dependencies.push_back(SubpassDependency{
             .sourcePass = static_cast<VulkanSubpass*>(predecessor),
@@ -49,9 +50,12 @@ class HOTFISH_LOCAL VulkanSubpass : public ISubpass {
             .destPass = this,
             .destStage = (VkPipelineStageFlags)stageToWait
         });
+        // TODO: replace this with a proper spec of stage outputs
+        prev->outputShaderAttachments = true;
     }
 
     std::vector<SubpassDependency> dependencies;
+    std::vector<int> inputAttachmentRefs;
 };
 
 class HOTFISH_LOCAL VulkanRenderPass : public IRenderPass {
@@ -114,14 +118,22 @@ class HOTFISH_LOCAL VulkanRenderPass : public IRenderPass {
         return framebuffers->get(imageIndex);
     }
 
-    VkImageView swapchainColorAttachment(int imageIndex) override {
+    VkImageView swapchainInputAttachment(ISubpass* subpass,
+                                         hotfish::PipelineAttachmentType type,
+                                         int swapchainIndex) override {
         ensureFramebuffer();
-        return framebuffers->getColorAttachment(imageIndex);
-    }
-
-    VkImageView swapchainDepthAttachment(int imageIndex) override {
-        ensureFramebuffer();
-        return framebuffers->getDepthAttachment(imageIndex);
+        auto& inputAttachments = subpassInputAttachments[subpass->subpassIndex];
+        VkImageLayout expectedLayout =
+            type == hotfish::colorAttachment
+                ? VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL
+                : VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+        for (int attachmentIndex : inputAttachments) {
+            //if (attachments[attachmentIndex].finalLayout == expectedLayout)
+            // TODO: THIS IS WRONG
+                return framebuffers->swapchainInputAttachment(subpass, attachmentIndex,
+                                                              swapchainIndex);
+        }
+        return VK_NULL_HANDLE;
     }
 
     VkSampleCountFlagBits multisampleBits() override {
@@ -145,11 +157,21 @@ class HOTFISH_LOCAL VulkanRenderPass : public IRenderPass {
 
    private:
     class FramebufferArray : public IResourceOwner {
+        struct ImageAlloc {
+            VkImage image;
+            VkFormat format;
+            VkImageView view;
+            VmaAllocation allocation;
+        };
+        std::list<ImageAlloc> images;
+        VkExtent2D extents;
+        VkFormat imageFormat;
+
        public:
         VulkanRenderPass* owner;
         std::vector<VkFramebuffer> framebuffers;
-        std::vector<VkImageView> colorAttachments;
-        std::vector<VkImageView> depthAttachments;
+        std::vector<VkImageView> attachments;
+        std::map<VkAttachmentDescription*, ImageAlloc*> attMap;
 
         FramebufferArray(VulkanRenderPass* owner) {
             ltrace();
@@ -159,28 +181,24 @@ class HOTFISH_LOCAL VulkanRenderPass : public IRenderPass {
             this->owner->attach(this);
             this->extents = swapchain->vkExtent();
             this->imageFormat = swapchain->vkImageFormat();
-            this->multisampleBits = getMultisampleBits(owner->multisampleLevel);
-            createMultisampleImage();
-            createDepthImage();
             auto extent = swapchain->vkExtent();
+            for (auto& att : owner->attachments) {
+                if (att.finalLayout != VK_IMAGE_LAYOUT_PRESENT_SRC_KHR)
+                    attMap[&att] = createTransientImage(&att);
+            }
             framebuffers.resize(swapchain->size());
             for (size_t i = 0; i < swapchain->size(); i++) {
                 std::vector<VkImageView> attachments;
-                auto color = swapchain->vkImageView(i);
-                auto depth = depthImageView;  // ?? shouldn't we have multiple??
-                if (owner->multisampleLevel > 0) {
-                    attachments.push_back(multisampleImageView);
-                    attachments.push_back(depth);
-                    attachments.push_back(color);
-                    colorAttachments.push_back(color);
-                    depthAttachments.push_back(depth);
-                } else {
-                    attachments.push_back(color);
-                    attachments.push_back(depth);
-                    colorAttachments.push_back(color);
-                    depthAttachments.push_back(depth);
+                for (auto& att : owner->attachments) {
+                    VkImageView view;
+                    if (att.finalLayout == VK_IMAGE_LAYOUT_PRESENT_SRC_KHR) {
+                        view = swapchain->vkImageView(i);
+                    } else {
+                        auto it = attMap.find(&att);
+                        view = it->second->view;
+                    }
+                    attachments.push_back(view);
                 }
-
                 VkFramebufferCreateInfo framebufferInfo{};
                 framebufferInfo.sType =
                     VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
@@ -199,8 +217,16 @@ class HOTFISH_LOCAL VulkanRenderPass : public IRenderPass {
         }
 
         inline VkFramebuffer get(int index) { return framebuffers[index]; }
-        inline VkImageView getColorAttachment(int index) {return colorAttachments[index]; }
-        inline VkImageView getDepthAttachment(int index) {return depthAttachments[index]; }
+        inline VkImageView swapchainInputAttachment(
+            ISubpass* subpass, int attachmentIndex,
+            int swapchainIndex) {
+            auto attPtr = &owner->attachments[attachmentIndex];
+            auto it = attMap.find(attPtr);
+            if (it != attMap.end())
+                return it->second->view;
+            auto swapchain = owner->window->acquireSwapchain();
+            return swapchain->vkImageView(swapchainIndex);
+        }
 
         virtual ~FramebufferArray() {
             ltrace();
@@ -210,110 +236,70 @@ class HOTFISH_LOCAL VulkanRenderPass : public IRenderPass {
        protected:
         void dispose(bool disposing) override {
             ltrace();
-            if (multisampleImage != nullptr) {
-                vkDestroyImageView(owner->window->vkDevice, 
-                                   multisampleImageView, nullptr);
-                vmaDestroyImage(owner->window->allocMgr()->allocator,
-                                multisampleImage, multisampleAllocation);
+            for (auto& alloc : images) {
+                if (alloc.image != nullptr) {
+                    vkDestroyImageView(owner->window->vkDevice, 
+                                    alloc.view, nullptr);
+                    vmaDestroyImage(owner->window->allocMgr()->allocator,
+                                    alloc.image, alloc.allocation);
+                }
             }
-            vkDestroyImageView(owner->window->vkDevice, depthImageView,
-                               nullptr);
-            vmaDestroyImage(owner->window->allocMgr()->allocator, depthImage,
-                            depthImageAllocation);
             for (auto fb : framebuffers)
                 vkDestroyFramebuffer(owner->window->vkDevice, fb, nullptr);
             owner->framebufferDisposed = true;
         }
 
        private:
-        VkImage depthImage;
-        VmaAllocation depthImageAllocation;
-        VkImageView depthImageView;
-        VkImage multisampleImage;
-        VmaAllocation multisampleAllocation;
-        VkImageView multisampleImageView;
-        VkSampleCountFlagBits multisampleBits;
-        VkExtent2D extents;
-        VkFormat imageFormat;
-
-        void createMultisampleImage() {
+        ImageAlloc* createTransientImage(VkAttachmentDescription* attachment) {
             ltrace();
-            if (owner->multisampleLevel == 0) {
-                multisampleImage = nullptr;
-                return;
-            }
-            VkImageCreateInfo imageInfo{};
-            imageInfo.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
-            imageInfo.imageType = VK_IMAGE_TYPE_2D;
-            imageInfo.extent.width = extents.width;
-            imageInfo.extent.height = extents.height;
-            imageInfo.extent.depth = 1;
-            imageInfo.mipLevels = 1;
-            imageInfo.arrayLayers = 1;
-            imageInfo.format = imageFormat;
-            imageInfo.tiling = VK_IMAGE_TILING_OPTIMAL;
-            imageInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-            imageInfo.usage = VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
-            imageInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-            imageInfo.samples = multisampleBits;
-            imageInfo.flags = 0;
+            int index = attachment - owner->attachments.data();
+            VkImageUsageFlags usage = owner->attachmentUsage[index];
+            VkImageAspectFlags aspectFlags =
+                usage == VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT
+                    ? VK_IMAGE_ASPECT_COLOR_BIT
+                    : VK_IMAGE_ASPECT_DEPTH_BIT;
+            usage = usage | VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT |
+                    VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT;
+            VkImageCreateInfo imageInfo{
+                .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+                .flags = 0,
+                .imageType = VK_IMAGE_TYPE_2D,
+                .format = attachment->format,
+                .extent{
+                    .width = extents.width,
+                    .height = extents.height,
+                    .depth = 1,
+                },
+                .mipLevels = 1,
+                .arrayLayers = 1,
+                .samples = attachment->samples,
+                .tiling = VK_IMAGE_TILING_OPTIMAL,
+                .usage = usage,
+                .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+                .initialLayout = attachment->initialLayout,
+            };
+            ImageAlloc& alloc = images.emplace_back();
+            alloc.format = imageInfo.format;
             VmaAllocationCreateInfo allocInfo{};
             allocInfo.usage = VMA_MEMORY_USAGE_AUTO;
-            if (vmaCreateImage(owner->window->allocMgr()->allocator, &imageInfo,
-                               &allocInfo, &multisampleImage, &multisampleAllocation,
-                               nullptr) < 0)
-                throw std::runtime_error("failed to allocate image memory");
+            guard_config("creating transient image for render pass (vmaCreateImage)",
+                vmaCreateImage(owner->resourceGroup->window->allocMgr()->allocator, &imageInfo,
+                               &allocInfo, &alloc.image, &alloc.allocation,
+                               nullptr));
             VkImageViewCreateInfo viewInfo{};
             viewInfo.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
-            viewInfo.image = multisampleImage;
+            viewInfo.image = alloc.image;
             viewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
             viewInfo.format = imageInfo.format;
-            viewInfo.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+            viewInfo.subresourceRange.aspectMask = aspectFlags;
             viewInfo.subresourceRange.baseMipLevel = 0;
             viewInfo.subresourceRange.levelCount = 1;
             viewInfo.subresourceRange.baseArrayLayer = 0;
             viewInfo.subresourceRange.layerCount = 1;
-            if (vkCreateImageView(owner->window->vkDevice, &viewInfo, nullptr,
-                                  &multisampleImageView) != VK_SUCCESS)
-                throw std::runtime_error("failed to create image view");
-        }
-
-        void createDepthImage() {
-            ltrace();
-            VkImageCreateInfo imageInfo{};
-            imageInfo.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
-            imageInfo.imageType = VK_IMAGE_TYPE_2D;
-            imageInfo.extent.width = extents.width;
-            imageInfo.extent.height = extents.height;
-            imageInfo.extent.depth = 1;
-            imageInfo.mipLevels = 1;
-            imageInfo.arrayLayers = 1;
-            imageInfo.format = owner->window->preferredDepthFormat();
-            imageInfo.tiling = VK_IMAGE_TILING_OPTIMAL;
-            imageInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-            imageInfo.usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT
-                            | VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT;
-            imageInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-            imageInfo.samples = multisampleBits;
-            imageInfo.flags = 0;
-            VmaAllocationCreateInfo allocInfo{};
-            allocInfo.usage = VMA_MEMORY_USAGE_AUTO;
-            if (vmaCreateImage(owner->window->allocMgr()->allocator, &imageInfo,
-                               &allocInfo, &depthImage, &depthImageAllocation,
-                               nullptr) < 0)
-                throw std::runtime_error("failed to allocate image memory");
-            VkImageViewCreateInfo viewInfo{};
-            viewInfo.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
-            viewInfo.image = depthImage;
-            viewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
-            viewInfo.format = imageInfo.format;
-            viewInfo.subresourceRange.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
-            viewInfo.subresourceRange.baseMipLevel = 0;
-            viewInfo.subresourceRange.levelCount = 1;
-            viewInfo.subresourceRange.baseArrayLayer = 0;
-            viewInfo.subresourceRange.layerCount = 1;
-            if (vkCreateImageView(owner->window->vkDevice, &viewInfo, nullptr, &depthImageView) != VK_SUCCESS)
-                throw std::runtime_error("failed to create image view");
+            guard_config("creating view for transient image for render pass (vkCreateImageView)",
+                vkCreateImageView(owner->resourceGroup->window->vkDevice, &viewInfo, nullptr,
+                                  &alloc.view));
+            return &alloc;
         }
     };
 
@@ -322,11 +308,185 @@ class HOTFISH_LOCAL VulkanRenderPass : public IRenderPass {
     std::list<VulkanSubpass> subpasses;
     std::vector<IVulkanPipeline*> pipelines;
     std::unique_ptr<FramebufferArray> framebuffers;
+    std::vector<VkAttachmentDescription> attachments;
+    std::vector<VkImageUsageFlags> attachmentUsage;
+    std::map<int, std::vector<int>> subpassInputAttachments;
     bool framebufferDisposed;
     bool requireSelfInput = false;
     int multisampleLevel;
 
     void createRenderPass() {
+        ltrace();
+        auto swapchain = window->swapchain();
+        auto msaaSamples = getMultisampleBits(multisampleLevel);
+        std::vector<VkSubpassDescription> descriptions;
+        std::vector<VkSubpassDependency> dependencies;
+        std::vector<VkAttachmentReference> references;
+        int depCount = this->subpasses.size();
+        int refCount = 2 * depCount;
+        int attCount = 2;
+        // first pass to count deps and refs so that we can pre-allocated the arrays
+        for (auto& sp : this->subpasses) {
+            for (auto& dep : sp.dependencies) {
+                ++depCount;
+                ++refCount;
+            }
+            if (sp.outputShaderAttachments)
+                attCount += 2;
+        }
+        ++attCount;  // +1 in case we need a resolve attachment
+        ++refCount;  // ditto
+        attachments.reserve(attCount); 
+        descriptions.reserve(this->subpasses.size());
+        dependencies.reserve(depCount);
+        references.reserve(refCount);
+        // second pass fills out the structures
+        auto colorAttachment = &attachments.emplace_back(VkAttachmentDescription{
+            .format = swapchain->vkImageFormat(),
+            .samples = msaaSamples,
+            .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
+            .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
+            .stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE,
+            .stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
+            .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+            .finalLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR
+        });
+        attachmentUsage.push_back(VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
+        auto depthAttachment = &attachments.emplace_back(VkAttachmentDescription {
+            .format = window->preferredDepthFormat(),
+            .samples = msaaSamples,
+            .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
+            .storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
+            .stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE,
+            .stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
+            .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+            .finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+        });
+        attachmentUsage.push_back(VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT);
+        uint32_t caIdx = 0, daIdx = 1, prevSubpass = VK_SUBPASS_EXTERNAL;
+        for (auto& sp : this->subpasses) {
+            auto caRef = &references.emplace_back(VkAttachmentReference {
+                .attachment = caIdx,
+                .layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+            });
+            auto daRef = &references.emplace_back(VkAttachmentReference {
+                .attachment = daIdx,
+                .layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+            });
+            auto& descr = descriptions.emplace_back(VkSubpassDescription {
+                .pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS,
+                .colorAttachmentCount = 1,
+                .pColorAttachments = caRef,
+                .pDepthStencilAttachment = daRef,
+            });
+            dependencies.emplace_back(VkSubpassDependency {
+                .srcSubpass = prevSubpass,
+                .dstSubpass = sp.subpassIndex,
+                .srcStageMask =
+                    VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
+                    VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT,
+                .dstStageMask =
+                    VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
+                    VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT,
+                .srcAccessMask = 0,
+                .dstAccessMask =
+                    VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
+                    VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+            });
+            prevSubpass = sp.subpassIndex;
+            int firstInputIdx = references.size();
+            for (auto& dep : sp.dependencies) {
+                dependencies.emplace_back(VkSubpassDependency {
+                    .srcSubpass = dep.sourcePass->subpassIndex,
+                    .dstSubpass = dep.destPass->subpassIndex,
+                    .srcStageMask = dep.sourceStage,
+                    .dstStageMask = dep.destStage,
+                    .srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                    .dstAccessMask = VK_ACCESS_INPUT_ATTACHMENT_READ_BIT,
+                });
+                int inputRefIdx = references.size();
+                auto pInputs = descriptions[dep.sourcePass->subpassIndex].pColorAttachments;
+                int inputCount = descriptions[dep.sourcePass->subpassIndex].colorAttachmentCount;
+                int refNum = pInputs->attachment; // TODO: THIS IS WRONG
+                dep.destPass->inputAttachmentRefs.push_back(refNum);
+                auto inputRef = &references.emplace_back(VkAttachmentReference {
+                    .attachment = (uint32_t)refNum,
+                    .layout = VK_IMAGE_LAYOUT_GENERAL//SHADER_READ_ONLY_OPTIMAL,
+                });
+                subpassInputAttachments[sp.subpassIndex].push_back(refNum);
+            }
+            int inputCount = references.size() - firstInputIdx;
+            if (inputCount > 0) {
+                descr.pInputAttachments = &references[firstInputIdx];
+                descr.inputAttachmentCount = inputCount;
+            }
+            if (sp.outputShaderAttachments) {
+                colorAttachment->finalLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;//SHADER_READ_ONLY_OPTIMAL;
+                colorAttachment->storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+                depthAttachment->finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;//SHADER_READ_ONLY_OPTIMAL;
+                depthAttachment->storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+                colorAttachment = &attachments.emplace_back(VkAttachmentDescription{
+                    .format = swapchain->vkImageFormat(),
+                    .samples = msaaSamples,
+                    .loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE,
+                    .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
+                    .stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE,
+                    .stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
+                    .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+                    .finalLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR
+                });
+                attachmentUsage.push_back(VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
+                // depthAttachment = &attachments.emplace_back(VkAttachmentDescription {
+                //     .format = window->preferredDepthFormat(),
+                //     .samples = msaaSamples,
+                //     .loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE,
+                //     .storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
+                //     .stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE,
+                //     .stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
+                //     .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+                //     .finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+                // });
+                // attachmentUsage.push_back(VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT);
+                // caIdx += 2; // TODO
+                // daIdx += 2;
+                caIdx = attachmentUsage.size() - 1;
+            }
+        }
+        if (colorAttachment->samples > 1) {
+            colorAttachment->finalLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+            auto raRef = &references.emplace_back(VkAttachmentReference {
+                .attachment = (uint32_t)attachments.size(),
+                .layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+            });
+            auto resolveAttachment = &attachments.emplace_back(VkAttachmentDescription {
+                .format = swapchain->vkImageFormat(),
+                .samples = VK_SAMPLE_COUNT_1_BIT,
+                .loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE,
+                .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
+                .stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE,
+                .stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
+                .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+                .finalLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR
+            });
+            descriptions.back().pResolveAttachments = raRef;
+        }
+
+        VkRenderPassCreateInfo renderPassInfo {
+            .sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO,
+            .attachmentCount = (uint32_t)attachments.size(),
+            .pAttachments = attachments.data(),
+            .subpassCount = (uint32_t)descriptions.size(),
+            .pSubpasses = descriptions.data(),
+            .dependencyCount = (uint32_t)dependencies.size(),
+            .pDependencies = dependencies.data(),
+        };
+        guard_config("creating render pass (vkCreateRenderPass)",
+            vkCreateRenderPass(window->vkDevice, &renderPassInfo, nullptr,
+                               &this->renderPass));
+    }
+
+/*
+    void createRenderPassOld() {
         ltrace();
         auto swapchain = window->swapchain();
         auto msaaSamples = getMultisampleBits(multisampleLevel);
@@ -365,21 +525,28 @@ class HOTFISH_LOCAL VulkanRenderPass : public IRenderPass {
                 .finalLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
             });
         }
-        // TODO: check if we have subpasses that read from the attachment
         VkAttachmentReference colorAttachmentRef{
             .attachment = 0,
-            .layout = VK_IMAGE_LAYOUT_GENERAL //VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+            .layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
         };
         VkAttachmentReference depthAttachmentRef {
             .attachment = 1,
-            .layout = VK_IMAGE_LAYOUT_GENERAL // VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+            .layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
         };
         VkAttachmentReference colorAttachmentResolveRef {
             .attachment = 2,
             .layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
         };
+        VkAttachmentReference inputColorRef {
+            .attachment = msaaSamples > 1 ? 2 : 0,
+            .layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
+        };
+        VkAttachmentReference inputDepthRef {
+            .attachment = 1,
+            .layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
+        };
         std::array<VkAttachmentReference, 2> inputRefs = {
-            msaaSamples > 1 ? colorAttachmentResolveRef : colorAttachmentRef, depthAttachmentRef};
+            inputColorRef, inputDepthRef };
         std::vector<VkSubpassDescription> spdesc;
         std::vector<VkSubpassDependency> spdeps;
         spdesc.reserve(subpassCount());
@@ -400,12 +567,19 @@ class HOTFISH_LOCAL VulkanRenderPass : public IRenderPass {
                     spdeps.emplace_back(VkSubpassDependency{
                         .srcSubpass = spd.sourcePass->subpassIndex,
                         .dstSubpass = spd.destPass->subpassIndex,
-                        .srcStageMask = spd.sourceStage,
-                        .dstStageMask = spd.destStage,
+                        .srcStageMask = //spd.sourceStage,
+                        VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
+                        VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT,
+
+                        .dstStageMask = //spd.destStage,
+                        VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
+                        VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
+                        VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT,
                         .srcAccessMask =  // TODO: better than a default here
                             VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
                             VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT,
                         .dstAccessMask =
+                        VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT |
                             VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
                             VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT});
                 }
@@ -421,7 +595,9 @@ class HOTFISH_LOCAL VulkanRenderPass : public IRenderPass {
                 spdeps.emplace_back(VkSubpassDependency{
                     .srcSubpass = prev,
                     .dstSubpass = i,
-                    .srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                    .srcStageMask =
+                        VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
+                        VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT,
                     .dstStageMask =
                         VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
                         VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT,
@@ -447,7 +623,7 @@ class HOTFISH_LOCAL VulkanRenderPass : public IRenderPass {
                                &this->renderPass) != VK_SUCCESS)
             throw std::runtime_error("failed to create render pass");
     }
-
+*/
     void createPipelines() {
         for (auto it : pipelines)
             it->construct();

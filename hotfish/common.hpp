@@ -126,6 +126,7 @@ private:
 };
 
 class IVulkanPipeline;
+class ISubpass;
 
 class HOTFISH_LOCAL IRenderPass : public hotfish::RenderPass,
                               public IResourceOwner {
@@ -135,8 +136,9 @@ class HOTFISH_LOCAL IRenderPass : public hotfish::RenderPass,
     virtual void addPipeline(IVulkanPipeline* pipeline) = 0;
     virtual VkRenderPass vkRenderPass() = 0;
     virtual VkFramebuffer vkFramebuffer(int imageIndex) = 0;
-    virtual VkImageView swapchainColorAttachment(int imageIndex) = 0;
-    virtual VkImageView swapchainDepthAttachment(int imageIndex) = 0;
+    virtual VkImageView swapchainInputAttachment(
+        ISubpass* subpass, hotfish::PipelineAttachmentType type,
+        int swapchainIndex) = 0;
     virtual VkSampleCountFlagBits multisampleBits() = 0;
 };
 
@@ -145,6 +147,7 @@ class HOTFISH_LOCAL IVulkanPipeline : public hotfish::Pipeline,
    public:
     IRenderPass* internalRenderPass;
     uint32_t subpassIndex;
+    VkPrimitiveTopology topology;
     VkPipeline vkPipeline;
     VkPipelineLayout vkPipelineLayout;
 
@@ -170,6 +173,10 @@ class HOTFISH_LOCAL ISubpass : public hotfish::Subpass {
    public:
     uint32_t subpassIndex;
     IRenderPass* internalRenderPass;
+    // TODO: outputShaderAttachments will need to be an
+    // array when we implement more complex cases like
+    // G-Buffering.
+    bool outputShaderAttachments;
 };
 
 class HOTFISH_LOCAL ISwapchain : public IResourceOwner {

@@ -16,8 +16,7 @@ layout(set = 0, binding = 0) uniform UniformBufferObject {
     float time;
 } ubo;
 
-layout (input_attachment_index = 0, set = 0, binding = 1) uniform subpassInput inputColor;
-layout (input_attachment_index = 1, set = 1, binding = 2) uniform subpassInput inputDepth;
+layout(set = 0, binding = 1) uniform sampler2D samplers[];
 
 struct Material {                          // align    // aligned offset
     vec4 baseColor;                        // 16       // 0
@@ -40,6 +39,8 @@ layout(set = 0, binding = 2) uniform MaterialUbo {
     Material mat[100];
 } ma;
 
+layout (input_attachment_index = 0, set = 0, binding = 3) uniform subpassInput inputColor;
+
 layout(push_constant) uniform PER_OBJECT {
     mat4 model;
     int textureIndex;
@@ -47,13 +48,6 @@ layout(push_constant) uniform PER_OBJECT {
 } pc;
 
 layout(location = 0) out vec4 outColor;
-
-float phongShading(vec4 material, vec3 eyeDir, vec3 lightDir, vec3 normal) {
-    vec3 refl = 2 * dot(normal, lightDir) * normal - lightDir;
-    return material.x + material.y * dot(lightDir, normal) + material.z * pow(dot(refl, eyeDir), material.w);
-}
-
-// PBR methods from https://alextardif.com/PhysicallyBasedRendering.html
 
 float fresnelReflectance(vec3 eyeDir, vec3 lightDir, float specular) {
     eyeDir = normalize(eyeDir);
@@ -87,8 +81,17 @@ vec4 pbr(vec3 V, vec3 N, vec3 L, vec3 diffuseColor, vec3 specularColor, vec2 uv,
 
     float roughness = ma.mat[materialIndex].roughness;
     float metalness = ma.mat[materialIndex].metallic;
+    if (ma.mat[materialIndex].metallicRoughnessTexture >= 0) {
+        vec4 mrn = texture(samplers[ma.mat[materialIndex].metallicRoughnessTexture], uv);
+        roughness *= mrn.g;
+        metalness *= mrn.b;
+    }
     vec4 baseColor = ma.mat[materialIndex].baseColor;
- 
+    if (ma.mat[materialIndex].baseColorTexture >= 0)
+        baseColor *= texture(samplers[ma.mat[materialIndex].baseColorTexture], uv);
+    else if(pc.textureIndex >= 0)
+        baseColor *= texture(samplers[pc.textureIndex], uv);
+
     float r2 = roughness * roughness;
     float Gv = NoV + sqrt((NoV - NoV*r2) * NoV + r2);
     float Gl = NoL + sqrt((NoL - NoL*r2) * NoL + r2);
@@ -105,22 +108,25 @@ vec4 pbr(vec3 V, vec3 N, vec3 L, vec3 diffuseColor, vec3 specularColor, vec2 uv,
     // return mix(dialectric_brdf, metal_brdf, metalness);
     const vec3 black = vec3(0);
     const vec3 dial = vec3(0.04);
-    vec3 c_diff = mix(baseColor.rgb, black, metalness);
-    vec3 f0 = mix(dial, baseColor.rgb, metalness);
+    vec3 ft = mix(dial, diffuseColor.rgb, metalness);
+    vec3 Ft = ft + (1 - ft) * pow(1 - abs(HoV), 5);
+    // TODO: change the material struct
+    vec3 transmissionBase = mix(diffuseColor.rgb / M_PI, specularColor * Ft * GGX, 0.8);
+    vec3 c_diff = mix(transmissionBase, black, metalness);
+    vec3 f0 = mix(dial, transmissionBase, metalness);
     vec3 F = f0 + (1 - f0) * pow(1 - abs(HoV), 5);
-    vec3 f_diffuse = diffuseColor * (1 - F) / M_PI * c_diff;
+    vec3 f_diffuse = diffuseColor * (1 - F) * c_diff;
     vec3 f_specular = specularColor * F * GGX;
-    return vec4(f_diffuse + f_specular, baseColor.a);
+    //return vec4(f_diffuse + f_specular, baseColor.a);
+    return vec4(mix(f_diffuse, diffuseColor, 0.8) + f_specular, 1);
 }
 
 void main() {
+    vec4 transmissionColor = subpassLoad(inputColor);
     vec3 N = normalize(fragNormal);
     vec3 V = normalize(eyePosition - vertexPosition);
     vec3 L = vec3(0, -0.2, 1);
     // TODO: get these from lights
-    vec3 diffuseColor = vec3(1.0,1.0,1.0);
     vec3 specularColor = vec3(1.0,1.0,1.0);
-    //outColor = pbr(V, N, L, diffuseColor, specularColor, fragTexCoord, pc.materialIndex);
-    vec4 color = subpassLoad(inputColor);
-    outColor = mix(vec4(1,0,0,1), color, 0.9);
+    outColor = pbr(V, N, L, transmissionColor.rgb, specularColor, fragTexCoord, pc.materialIndex);
 }

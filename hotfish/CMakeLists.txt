@@ -18,6 +18,8 @@ set(hotfish_SOURCES
     horizon.frag
     transparent.vert
     transparent.frag
+    interpass.vert
+    interpass.frag
     parse_obj.cc 
     parse_gltf.cc
     blender.cc

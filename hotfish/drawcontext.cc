@@ -170,9 +170,12 @@ public:
         currentPipeline = pl;
         currentSubpass = pl->subpassIndex;
         auto cmdBuf = subpassBuffer();  //!
+        // TODO: optimization possible here, we may have switched
+        // subpass, and the pipeline we're binding may already be
+        // bound on that subpass. In fact this is very likely.
         vkCmdBindPipeline(cmdBuf, VK_PIPELINE_BIND_POINT_GRAPHICS,
                           pl->vkPipeline);
-        vkCmdSetPrimitiveTopology(cmdBuf, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST);
+        vkCmdSetPrimitiveTopology(cmdBuf, pl->topology);
         VkViewport viewport{};
         viewport.x = 0.0f;
         viewport.y = 0.0f;
