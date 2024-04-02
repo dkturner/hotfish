@@ -32,6 +32,8 @@ void main() {
 const char* fragmentShader = R"SHADER(
 #version 450
 
+#define M_PI 3.1415926535897932384626433832795
+
 struct WaveData {
     vec3 pos;
     int n;
@@ -67,6 +69,37 @@ vec3 oklab_to_linear_rgb(float L, float a, float b) {
     );
 }
 
+float avoidDivideByZero (float value) {
+  float signValue = sign(value);
+  return (1. * abs(sign(value))) / (value + (abs(sign(value)) - 1.));
+}
+
+vec3 pbr(vec3 V, vec3 N, vec3 L, vec3 baseColor, vec3 diffuseColor, vec3 specularColor, float roughness, float metalness) {
+    vec3 H = normalize(L + V);
+    float NoV = dot(N, V);
+    float NoL = dot(N, L);
+    float NoH = dot(N, H);
+    float HoV = dot(V, H);
+    float HoL = dot(H, L);
+    float chi = step(0, NoH) * step(0, HoV) * step(0, HoL);
+
+    float r2 = roughness * roughness;
+    float Gv = NoV + sqrt((NoV - NoV*r2) * NoV + r2);
+    float Gl = NoL + sqrt((NoL - NoL*r2) * NoL + r2);
+    float dd = NoH*NoH * (r2 - 1) + 1;
+    float D = r2 * NoH * avoidDivideByZero(M_PI * dd * dd);
+    float GGX = chi * D * avoidDivideByZero(Gv * Gl);
+
+    const vec3 black = vec3(0);
+    const vec3 dial = vec3(0.04);
+    vec3 c_diff = mix(baseColor.rgb, black, metalness);
+    vec3 f0 = mix(dial, baseColor.rgb, metalness);
+    vec3 F = f0 + (1 - f0) * pow(1 - abs(HoV), 5);
+    vec3 f_diffuse = diffuseColor * (1 - F) / M_PI * c_diff;
+    vec3 f_specular = specularColor * F * GGX;
+    return f_diffuse + f_specular;
+}
+
 void main() {
     const float R = 40;
     float a = dot(eyeRay, eyeRay);
@@ -80,7 +113,7 @@ void main() {
     for (int i = 0; i < 50; ++ i) {
         float cos_t = clamp(dot(X, ubo.waves[i].pos) / R, 0, 1);
         float theta = acos(cos_t);
-        float L = sqrt(ubo.waves[i].E) * (cos(ubo.waves[i].n * theta) + 1) / 10;
+        float L = sqrt(ubo.waves[i].E) * (cos(ubo.waves[i].n * theta) + 1) / 8;
         float T0 = ubo.waves[i].T0;
         float T1 = ubo.waves[i].T1;
         float t = clamp((ubo.time - T0) / (T1 - T0), 0, 1);
@@ -89,7 +122,12 @@ void main() {
         vec3 waveContrib = oklab_to_linear_rgb(L, 0.8*L*cos(hue), 0.8*L*sin(hue));
         rgb = rgb + waveContrib;
     }
-    outColor = vec4(mask * rgb + (1-mask)*vec3(pow(eyeRay.y+0.5, 3)), 1.0);
+    vec3 V = -eyeRay;
+    vec3 N = normalize(X);
+    vec3 L = vec3(-0.13,-0.96,0.248);
+    rgb = pbr(V, N, L, rgb, vec3(1, 1, 1), vec3(0.4, 0.4, 0.4), 0.05, 0.2);
+    vec3 bg = pbr(V, N, L, vec3(pow(eyeRay.y+0.5, 3)), vec3(1, 1, 1), vec3(0.4, 0.4, 0.4), 0.2, 0.8);
+    outColor = vec4(mask * rgb + (1-mask) * bg, 1);
 }
 )SHADER";
 
@@ -137,7 +175,7 @@ void randomWave(float t0, WaveData& data) {
     data.E = data.E / data.n;
     data.T0 = t0;
     data.T1 = t0 + normal_dist(30, 5)(rng);
-    data.hue = uniform_dist(-M_PI, M_PI)(rng);
+    data.hue = uniform_dist(0, 2*M_PI)(rng);
     data.dir = glm::vec4(randomDirection(), normal_dist(0.5, 0.02)(rng));
 }
 
