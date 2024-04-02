@@ -802,6 +802,10 @@ class Timer {
         return std::round(seconds * FramesPerSecond);
     }
 
+    void reset() {
+        start = clock_t::now();
+    }
+
    private:
     time_point_t start;
 };

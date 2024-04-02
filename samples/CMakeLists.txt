@@ -7,6 +7,9 @@ target_link_libraries(teapot PRIVATE hotfish glm::glm)
 add_executable(scene scene.cc)
 target_link_libraries(scene PRIVATE hotfish glm::glm)
 
+add_executable(custom_shader custom_shader.cc)
+target_link_libraries(custom_shader PRIVATE hotfish glm::glm)
+
 if(CMAKE_CUDA_COMPILER)
     add_executable(cuda_interop cuda_interop.cu)
     target_link_libraries(cuda_interop PRIVATE hotfish)

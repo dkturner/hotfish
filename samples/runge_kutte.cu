@@ -244,15 +244,15 @@ __global__ void reflectOffBarriers(SystemState* state) {
             float a = y_i.px*y_i.px + y_i.py*y_i.py + y_i.pz*y_i.pz;
             float b = -2*(y_i.x*y_i.px + y_i.y*y_i.py + y_i.z*y_i.pz);
             float c = dsq - Rsq;
-            float d = sqrt(b*b - 4*a*c);
+            float d = sqrt(fmaxf(0, b*b - 4*a*c));
             float s = (b < 0) ? (-b - d)/(2*a) : (-b + d)/(2*a);
             float x = (y_i.x - s*y_i.px)/R;
             float y = (y_i.y - s*y_i.py)/R;
             float z = (y_i.z - s*y_i.pz)/R;
             float dot2 = 2 * (x*y_i.px + y*y_i.py + z*y_i.pz);
-            y_i.px = y_i.px - dot2 * x;
-            y_i.py = y_i.py - dot2 * y;
-            y_i.pz = y_i.pz - dot2 * z;
+            y_i.px = 0.99 * (y_i.px - dot2 * x);
+            y_i.py = 0.99 * (y_i.py - dot2 * y);
+            y_i.pz = 0.99 * (y_i.pz - dot2 * z);
             y_i.x = R*x + s*y_i.px;
             y_i.y = R*y + s*y_i.py;
             y_i.z = R*z + s*y_i.pz;
@@ -483,6 +483,7 @@ void updateState(hotfish::CudaDevice* cuda, hotfish::TimedBuffer<>& vertexBuf) {
             cudaGraphLaunch(updateStateInstance, cudaStream);
             cudaStreamSynchronize(cudaStream);
             float relVariance = hostShared->variance / hostShared->psiNorm;
+            std::cout << "\rpsinorm = " << hostShared->psiNorm << "                ";
             if (relVariance < subdivideThreshold)
                 break;
             revertStep<<<numBlocks, 128, 0, cudaStream>>>(cudaState);
