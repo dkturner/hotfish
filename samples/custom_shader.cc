@@ -42,6 +42,7 @@ struct WaveData {
     float T0;
     float T1;
     vec4 dir;
+    float k;
 };
 
 layout(binding = 0) uniform Uniforms {
@@ -110,14 +111,19 @@ void main() {
     float s = (-b-sqrt(abs(D))) / (2*a);
     vec3 X = s*eyeRay + eyePos;
     vec3 rgb = vec3(0);
+    float pressure = 0;
     for (int i = 0; i < 50; ++ i) {
-        float cos_t = clamp(dot(X, ubo.waves[i].pos) / R, 0, 1);
-        float theta = acos(cos_t);
-        float L = sqrt(ubo.waves[i].E) * (cos(ubo.waves[i].n * theta) + 1) / 8;
         float T0 = ubo.waves[i].T0;
         float T1 = ubo.waves[i].T1;
         float t = clamp((ubo.time - T0) / (T1 - T0), 0, 1);
-        L = L * pow(t, 0.2) * pow(1 - t, 0.2) / 0.75786;
+        float E = sqrt(ubo.waves[i].E) * sqrt(t * (1 - t)) / 0.5;
+        float cos_t = clamp(dot(X, ubo.waves[i].pos) / R, 0, 1);
+        float theta = acos(cos_t);
+        float sqrtp = sin(ubo.waves[i].k * (ubo.time - T0));
+        float p = sqrtp * sqrtp;
+        pressure += E * p;
+        float diff = sqrt(1 - p);
+        float L = E * diff * (cos(ubo.waves[i].n * theta) + 1) / 8;
         float hue = ubo.waves[i].hue;
         vec3 waveContrib = oklab_to_linear_rgb(L, 0.8*L*cos(hue), 0.8*L*sin(hue));
         rgb = rgb + waveContrib;
@@ -125,7 +131,7 @@ void main() {
     vec3 V = -eyeRay;
     vec3 N = normalize(X);
     vec3 L = vec3(-0.13,-0.96,0.248);
-    rgb = pbr(V, N, L, rgb, vec3(1, 1, 1), vec3(0.4, 0.4, 0.4), 0.05, 0.2);
+    rgb = pbr(V, N, L, rgb, vec3(1, 1, 1), vec3(0.4, 0.4, 0.4), 0.2 / (pressure + 0.01), 0.2 + 0.8*pressure/20);
     vec3 bg = pbr(V, N, L, vec3(pow(eyeRay.y+0.5, 3)), vec3(1, 1, 1), vec3(0.4, 0.4, 0.4), 0.2, 0.8);
     outColor = vec4(mask * rgb + (1-mask) * bg, 1);
 }
@@ -139,6 +145,8 @@ struct WaveData {
     float T0;
     float T1;
     glm::vec4 dir;
+    float k;
+    float _pad[3];
 };
 
 struct Uniforms {
@@ -177,6 +185,7 @@ void randomWave(float t0, WaveData& data) {
     data.T1 = t0 + normal_dist(30, 5)(rng);
     data.hue = uniform_dist(0, 2*M_PI)(rng);
     data.dir = glm::vec4(randomDirection(), normal_dist(0.5, 0.02)(rng));
+    data.k = pow(normal_dist(0.0, 0.2)(rng), 3);
 }
 
 void initWaves() {
