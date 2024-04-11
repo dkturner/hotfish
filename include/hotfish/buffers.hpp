@@ -174,6 +174,7 @@ class TimedBuffer {
                 if (region.timestamp <= earliestTime ||
                     ready.size() > 0 &&
                         absdelta(ready.top().timestamp, desiredTime) < delta) {
+                    region.timestamp = 0;
                     unused.push_back(region);
                     continue;
                 }
@@ -235,11 +236,13 @@ class TimedBuffer {
             if (unused.size() > 0) {
                 Region region = unused.front();
                 unused.pop_front();
+                region.timestamp = ~0ul;
                 return region;
             }
             if (reading.size() > 0) {
                 Region region = reading.front();
                 reading.pop_front();
+                region.timestamp = ~0ul;
                 return region;
             }
             // No buffers available, wait until one is returned.
@@ -256,6 +259,8 @@ class TimedBuffer {
      */
 
     void endWrite(Region written) {
+        if (written.timestamp == ~0ul)
+            throw std::domain_error("buffer written with no timestamp");
         {
             std::lock_guard lock(stateLock);
             ready.push(written);
