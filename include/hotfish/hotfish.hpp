@@ -769,7 +769,7 @@ struct DrawScope {
     DrawContext* context;
 };
 
-template <int FramesPerSecond = 240>
+template <int FramesPerSecond = 120>
 class Timer {
    public:
     typedef uint64_t tick_t;

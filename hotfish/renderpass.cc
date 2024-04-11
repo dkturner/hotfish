@@ -108,8 +108,8 @@ class HOTFISH_LOCAL VulkanRenderPass : public IRenderPass {
     void ensureFramebuffer() {
         if (framebuffers == nullptr || framebufferDisposed) {
             framebuffers.reset(new FramebufferArray(this));
-            for (auto p : pipelines) p->swapchainRecreated();
             framebufferDisposed = false;
+            for (auto p : pipelines) p->swapchainRecreated();
         }
     }
 
