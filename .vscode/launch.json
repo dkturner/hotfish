@@ -155,6 +155,31 @@
             "preLaunchTask": "CMake: build"
         },
         {
+            "name": "Rigging",
+            "type": "cppdbg",
+            "request": "launch",
+            "program": "${workspaceFolder}/build/samples/rigging",
+            "args": [],
+            "stopAtEntry": false,
+            "cwd": "${workspaceFolder}/build/samples",
+            "environment": [],
+            "externalConsole": false,
+            "MIMode": "gdb",
+            "setupCommands": [
+                {
+                    "description": "Enable pretty-printing for gdb",
+                    "text": "-enable-pretty-printing",
+                    "ignoreFailures": true
+                },
+                {
+                    "description": "Set Disassembly Flavor to Intel",
+                    "text": "-gdb-set disassembly-flavor intel",
+                    "ignoreFailures": true
+                }
+            ],
+            "preLaunchTask": "CMake: build"
+        },
+        {
             "name": "Hello Triangle (Python)",
             "type": "cppdbg",
             "request": "launch",

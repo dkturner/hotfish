@@ -644,6 +644,18 @@ class ContainerBase : public SceneNode {
 
     size_t size() const { return m_children.size(); }
 
+    template <typename Node>
+    Node* child(std::string_view name) {
+        for (auto c : m_children) {
+            if (c->name == name) {
+                auto typed = dynamic_cast<Node*>(c);
+                if (typed != nullptr)
+                    return typed;
+            }
+        }
+        return nullptr;
+    }
+
    protected:
     std::vector<SceneNode*> m_children;
     friend class Scene;
@@ -692,19 +704,31 @@ class ContainerBase : public SceneNode {
  */
 class Container : public ContainerBase {
    public:
-    void add(SceneNode* child) { insertChild(m_children.size(), child); }
-    void remove(SceneNode* child) {
-        for (int i = 0; i < m_children.size();) {
-            if (m_children[i] == child)
-                removeChild(i);
-            else
-                ++i;
-        }
-    }
+    void add(SceneNode* child) { insertChild(size(), child); }
+    void remove(SceneNode* child) { removeChild(child); }
 
    protected:
     friend class Scene;
+    
     Container(Scene* scene) : ContainerBase(scene) {}
+    
+    template <typename ...Node>
+    Container(Scene* scene, Node... children) : ContainerBase(scene) {
+        (add(children), ...);
+    }
+
+    template <typename Iterator>
+    Container(Scene* scene, Iterator begin, Iterator end) : ContainerBase(scene) {
+        for (auto it = begin; it != end; ++it)
+            add(*it);
+    }
+
+    template <typename List>
+    Container(Scene* scene, const List& list) : ContainerBase(scene) {
+        for (SceneNode* it : list)
+            add(it);
+    }
+
     HOTFISH_ACCEPTS_VISITORS(hotfish, Container)
 };
 
@@ -835,7 +859,7 @@ struct MaybeMatrixIterator
  * Transform nodes alter the current Model matrix with a general affine
  * transformation. For convenience, they can be constructed from and converted
  * to any objects that follow the GLSL conventions for mat4 objects (note that
- * this means data is in column- major order!)
+ * this means data is in column-major order!)
  *
  * For example, using the GLM library (https://github.com/g-truc/glm):
  *
@@ -1069,6 +1093,42 @@ class Material : public ContainerBase {
     HOTFISH_ACCEPTS_VISITORS(hotfish, Material)
 };
 
+class Skin : public ContainerBase {
+   public:
+    SceneNode* pivot; // can be null
+
+    int addJoint(SceneNode* joint, Transform* inverseBind = nullptr) {
+        insertChild(size(), joint);
+        if (inverseBind != nullptr)
+            insertChild(size(), inverseBind);
+        int index = joints.size();
+        joints.emplace_back(Joint { joint, inverseBind });
+        return index;
+    }
+
+    void removeJoint(int index) {
+        removeChild(joints[index].joint);
+        if (joints[index].inverseBind != nullptr)
+            removeChild(joints[index].inverseBind);
+        joints.erase(joints.begin() + index);
+    }
+
+    int jointCount() const { return joints.size(); }
+    SceneNode* joint(int index) const { return joints[index].joint; }
+    Transform* inverseBind(int index) const { return joints[index].inverseBind; }
+
+   protected:
+    struct Joint {
+        SceneNode* joint;
+        Transform* inverseBind;
+    };
+    std::vector<Joint> joints;
+
+    friend class Scene;
+    Skin(Scene* scene) : ContainerBase(scene) {}
+    HOTFISH_ACCEPTS_VISITORS(hotfish, Skin)
+};
+
 constexpr auto VERTEX_POSITION = "POSITION";
 constexpr auto VERTEX_NORMAL = "NORMAL";
 constexpr auto VERTEX_TANGENT = "TANGENT";
@@ -1079,6 +1139,10 @@ constexpr auto VERTEX_TEXCOORD_3 = "TEXCOORD_3";
 constexpr auto VERTEX_TEXCOORD_4 = "TEXCOORD_4";
 constexpr auto VERTEX_TEXCOORD_5 = "TEXCOORD_5";
 constexpr auto VERTEX_TEXCOORD_6 = "TEXCOORD_6";
+constexpr auto VERTEX_JOINTS_0 = "JOINTS_0";
+constexpr auto VERTEX_JOINTS_1 = "JOINTS_1";
+constexpr auto VERTEX_WEIGHTS_0 = "WEIGHTS_0";
+constexpr auto VERTEX_WEIGHTS_1 = "WEIGHTS_1";
 
 struct VertexBinding {
     resource_t resource;
@@ -1161,6 +1225,7 @@ class SceneNodeVisitorBase {
     virtual void visitTexture() = 0;
     virtual void visitTransform() = 0;
     virtual void visitMaterial() = 0;
+    virtual void visitSkin() = 0;
     virtual void visitMesh() = 0;
     virtual void visitHorizon() = 0;
     virtual void visitLight() = 0;
@@ -1175,6 +1240,7 @@ class SceneNodeVisitor : public SceneNodeVisitorBase {
     HOTFISH_VISITS(Transform)
     HOTFISH_VISITS(Texture)
     HOTFISH_VISITS(Material)
+    HOTFISH_VISITS(Skin)
     HOTFISH_VISITS(Mesh)
     HOTFISH_VISITS(Horizon)
     HOTFISH_VISITS(Light)
@@ -1197,6 +1263,7 @@ HOTFISH_ACCEPT_IMPL(hotfish, Apply)
 HOTFISH_ACCEPT_IMPL(hotfish, Transform)
 HOTFISH_ACCEPT_IMPL(hotfish, Texture)
 HOTFISH_ACCEPT_IMPL(hotfish, Material)
+HOTFISH_ACCEPT_IMPL(hotfish, Skin)
 HOTFISH_ACCEPT_IMPL(hotfish, Mesh)
 HOTFISH_ACCEPT_IMPL(hotfish, Horizon)
 HOTFISH_ACCEPT_IMPL(hotfish, Light)

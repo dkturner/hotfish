@@ -10,6 +10,9 @@ target_link_libraries(scene PRIVATE hotfish glm::glm)
 add_executable(custom_shader custom_shader.cc)
 target_link_libraries(custom_shader PRIVATE hotfish glm::glm)
 
+add_executable(rigging rigging.cc)
+target_link_libraries(rigging PRIVATE hotfish glm::glm)
+
 if(CMAKE_CUDA_COMPILER)
     add_executable(cuda_interop cuda_interop.cu)
     target_link_libraries(cuda_interop PRIVATE hotfish)
@@ -28,6 +31,7 @@ set(FILES_TO_COPY
     rkmodes.gltf
     rkmodes.bin
     physicsModes.png
+    low_poly_rigged_human.glb
     hello_triangle.py
     teapot.py
 )

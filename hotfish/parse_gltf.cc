@@ -56,7 +56,9 @@ class Reader {
         readTextures();
         readMaterials();
         readMeshes();
+        readSkins();
         readNodes();
+        resolveSkins();
         for (auto it : document["scenes"]) {
             auto node = scene->add<Container>();
             node->name = it["name"];
@@ -185,6 +187,44 @@ class Reader {
         };
     }
 
+    void readSkins() {
+        // called before the nodes list is populated
+        if (!document.contains("skins"))
+            return;
+        for (auto skin : document["skins"]) {
+            skins.emplace_back(scene->add<Skin>());
+        }
+    }
+
+    struct SkinRefs {
+        SceneNode* joint;
+        Transform* inverseBind;
+    };
+    void resolveSkins() {
+        // called after the nodes list is populated
+        if (!document.contains("skins")) return;
+        int i = 0;
+        for (auto skin : document["skins"]) {
+            auto skinNode = skins[i];
+            std::vector<SkinRefs> refs;
+            for (int j : skin["joints"])
+                refs.emplace_back(SkinRefs {.joint = nodes[j]});
+            if (skin.contains("inverseBindMatrices")) {
+                int ibm = skin["inverseBindMatrices"];
+                auto xf = readMatrixAccessor(ibm);
+                if (xf.size() < refs.size())
+                    throw std::runtime_error("inverse bind matrix list smaller than joint list");
+                for (int j = 0; j < refs.size(); ++j)
+                    refs[j].inverseBind = xf[j];
+            }
+            for (auto& sr : refs)
+                skinNode->addJoint(sr.joint, sr.inverseBind);
+            if (skin.contains("skeleton"))
+                skinNode->pivot = nodes[skin["skeleton"]];
+            ++i;
+        }
+    }
+
     void readNodes() {
         for (auto n : document["nodes"]) {
             bool hasXform = n.contains("matrix") || n.contains("translation") 
@@ -193,24 +233,19 @@ class Reader {
             bool hasCamera = n.contains("camera");
             bool hasSkin = n.contains("skin");
             bool hasWeights = n.contains("weights");
-            //if (hasSkin || hasWeights)
-            //    throw std::runtime_error("skins and weights not implemented");
-            auto content = scene->add<Container>();
-            nodes.push_back(content);
-            if (n.contains("name")) content->name = n["name"];
+            bool hasChildren = n.contains("children") && n["children"].size() > 0;
+            if (hasWeights)
+                throw std::runtime_error("morph targets not implemented");
+            std::vector<SceneNode*> states;
+            std::vector<SceneNode*> actions;
+            std::string name;
+            if (n.contains("name")) name = n["name"];
             if (hasCamera)
                 throw std::runtime_error("camera not implemented");
             if (hasXform) {
                 if (n.contains("matrix")) {
                     std::vector<float> m = n["matrix"];
-                    if (flipCoordinates) {
-                        content->add(scene->add<Transform>(
-                            m[0], -m[2], m[1], m[3], -m[8], m[10], -m[9], -m[11],
-                            m[4], -m[6], m[5], m[7], m[12], -m[14], m[13], m[15]
-                        ));
-                    } else {
-                        content->add(scene->add<Transform>(m));
-                    }
+                    states.push_back(createMatrix(m.data()));
                 } else {
                     auto t = scene->add<Transform>();
                     if (flipCoordinates) {
@@ -230,19 +265,54 @@ class Reader {
                             t->translate(n["translation"][0], n["translation"][1],
                                         n["translation"][2]);
                     }
-                    content->add(t);
+                    states.push_back(t);
                 }
             }
-            if (hasMesh) {
-                content->add(meshes[n["mesh"]]);
+            if (hasMesh)
+                actions.push_back(meshes[n["mesh"]]);
+            if (hasSkin)
+                states.push_back(skins[n["skin"]]);
+            if (hasChildren) {
+                auto cc = scene->add<Container>();
+                cc->name = "children";
+                actions.push_back(cc);
+            }
+            if (states.size() > 0 && actions.size() > 0) {
+                auto n = scene->add<Apply>();
+                for (auto s : states) n->set(s);
+                for (auto a : actions) n->then(a);
+                n->name = name;
+                nodes.push_back(n);
+            } else if (states.size() > 0) {
+                if (states.size() == 1) {
+                    states[0]->name = name;
+                    nodes.push_back(states[0]);
+                } else  { // unusual case...
+                    auto n = scene->add<Container>(states);
+                    n->name = name;
+                    nodes.push_back(n);
+                }
+            } else {
+                if (actions.size() == 1) {
+                    actions[0]->name = name;
+                    nodes.push_back(actions[0]);
+                } else {
+                    auto n = scene->add<Container>(actions);
+                    n->name = name;
+                    nodes.push_back(n);
+                }
             }
         }
         auto it = nodes.begin();
         for (auto n : document["nodes"]) {
             if (n.contains("children") && n["children"].size() > 0) {
-                auto children = scene->add<Container>();
-                children->name = "children";
-                (*it)->add(children);
+                SceneNode* sn = *it;
+                auto cc = dynamic_cast<ContainerBase*>(sn);
+                Container* children;
+                if (cc->size() == 0)
+                    children = dynamic_cast<Container*>(cc);
+                else
+                    children = cc->child<Container>("children");
                 for (auto idx : n["children"])
                     children->add(nodes[idx]);
             }
@@ -369,6 +439,43 @@ class Reader {
         return va;
     }
 
+    std::vector<Transform*> readMatrixAccessor(int idx) {
+        auto acc = document["accessors"][idx];
+        auto dtype = componentTypeToDType(acc["componentType"]);
+        std::string type = acc["type"];
+        if (type != "MAT4")
+            throw std::runtime_error("expected a matrix accessor, found type " + type);
+        int count = acc["count"];
+        auto bufferView = document["bufferViews"][int(acc["bufferView"])];
+        size_t byteOffset = bufferView["byteOffset"];
+        if (acc.contains("byteOffset")) byteOffset = acc["byteOffset"];
+        if (acc.contains("sparse"))
+            throw std::runtime_error("sparse not implemented");
+        size_t stride = dtype_size(dtype) * 16;
+        auto view = scene->resources[buffers[bufferView["buffer"]]];
+        auto data = view.data + byteOffset;
+        std::vector<Transform*> transforms;
+        for (int i = 0; i < count; ++ i) {
+            if (dtype == DType::float32)
+                transforms.push_back(createMatrix(reinterpret_cast<const float*>(data)));
+            else
+                transforms.push_back(createMatrix(reinterpret_cast<const double*>(data)));
+            data += stride;
+        }
+        return std::move(transforms);
+    }
+
+    template <typename Float>
+    Transform* createMatrix(const Float* m) {
+        if (flipCoordinates) {
+            return scene->add<Transform>(
+                m[0], -m[2], m[1], m[3], -m[8], m[10], -m[9], -m[11], m[4],
+                -m[6], m[5], m[7], m[12], -m[14], m[13], m[15]);
+        } else {
+            return scene->add<Transform>(m);
+        }
+    }
+
     static hotfish::PrimitiveTopology modeToTopology(int mode) {
         switch (mode) {
             case 0: return hotfish::POINT_LIST;
@@ -422,7 +529,8 @@ class Reader {
     std::vector<Texture*> textures;
     std::vector<Material*> materials;
     std::vector<SceneNode*> meshes;
-    std::vector<Container*> nodes;
+    std::vector<SceneNode*> nodes;
+    std::vector<Skin*> skins;
     std::set<int> flippedAccessors;
     bool flipCoordinates;
 };
