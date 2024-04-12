@@ -201,8 +201,14 @@ public:
         return true;
     }
 
-    void cursorMode(hotfish::CursorMode mode) override {
+    hotfish::CursorMode cursorMode() override {
+        return hotfish::CursorMode(glfwGetInputMode(window, GLFW_CURSOR));
+    }
+
+    hotfish::CursorMode cursorMode(hotfish::CursorMode mode) override {
+        auto oldMode = hotfish::CursorMode(glfwGetInputMode(window, GLFW_CURSOR));
         glfwSetInputMode(window, GLFW_CURSOR, mode);
+        return oldMode;
     }
 
     hotfish::WindowCoordinate mousePosition() override {

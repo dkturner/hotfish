@@ -1524,7 +1524,7 @@ class Arcball {
         if (renderGraph->window()->mouseButtons().leftPressed()) {
             if (!dragging && cursorIsHovering(anchor)) {
                 dragging = true;
-                renderGraph->window()->cursorMode(lockedCursor);
+                prevCursorMode = renderGraph->window()->cursorMode(lockedCursor);
             }
         }
         if (dragging) {
@@ -1544,7 +1544,7 @@ class Arcball {
         if (!renderGraph->window()->mouseButtons().leftPressed()) {
             if (dragging) {
                 dragging = false;
-                renderGraph->window()->cursorMode(hiddenCursor);
+                renderGraph->window()->cursorMode(prevCursorMode);
                 return true;
             }
         }
@@ -1595,6 +1595,7 @@ class Arcball {
     MinimalVec3 anchor;
     float rotation[4];
     bool dragging;
+    CursorMode prevCursorMode;
 };
 
 } // namespace hotfish
