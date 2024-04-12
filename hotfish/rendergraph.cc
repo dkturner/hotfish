@@ -641,13 +641,7 @@ struct RenderGraph::impl {
     drawfn_t visit(Material* material, BuildState& pcs) {
         int materialIndex = matIndices[material];
         pcs.material = material;
-        int baseTexture = -1;
-        Texture* bt = material->getTexture(TextureName::baseColor);
-        if (bt != nullptr)
-            baseTexture = texIndices[bt];
-        return [materialIndex, baseTexture](DrawState& state, DrawContext* dc) {
-            if (baseTexture >= 0)
-                state.pcs.textureIndex = baseTexture;
+        return [materialIndex](DrawState& state, DrawContext* dc) {
             state.pcs.materialIndex = materialIndex;
             state.pcsDirty = true;
         };
