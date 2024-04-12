@@ -1000,6 +1000,13 @@ struct NamedVertexAttribute {
     operator const VertexAttribute& () const { return attribute; }
 };
 
+struct TextureName {
+    static constexpr auto baseColor = "baseColor";
+    static constexpr auto metallicRoughness = "metallicRoughness";
+    static constexpr auto normal = "normal";
+    static constexpr auto transmission = "transmission";
+};
+
 class Material : public ContainerBase {
    public:
     template <typename Parameters>

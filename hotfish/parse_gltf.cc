@@ -88,19 +88,22 @@ class Reader {
             if (p.contains("roughnessFactor"))
                 pbr.roughness = p["roughnessFactor"];
             if (p.contains("baseColorTexture")) {
-                pbr.baseColorTextureUV = p["baseColorTexture"]["texCoord"];
-                pbr.baseColorTexture = "baseColor";
+                if (p["baseColorTexture"].contains("texCoord"))
+                    pbr.baseColorTextureUV = p["baseColorTexture"]["texCoord"];
+                pbr.baseColorTexture = TextureName::baseColor;
                 node->setTexture("baseColor", textures[p["baseColorTexture"]["index"]]);
             }
             if (p.contains("metallicRoughnessTexture")) {
-                pbr.metallicRoughnessTextureUV = p["metallicRoughnessTexture"]["texCoord"];
-                pbr.metallicRoughnessTexture = "metallicRoughness";
+                if (p["metallicRoughnessTexture"].contains("texCoord"))
+                    pbr.metallicRoughnessTextureUV = p["metallicRoughnessTexture"]["texCoord"];
+                pbr.metallicRoughnessTexture = TextureName::metallicRoughness;
                 node->setTexture("metallicRoughness", textures[p["metallicRoughnessTexture"]["index"]]);
             }
             // normal texture and emissive factor
             if (m.contains("normalTexture")) {
-                pbr.normalTextureUV = m["normalTexture"]["texCoord"];
-                pbr.baseColorTexture = "normal";
+                if (m["normalTexture"].contains("texCoord"))
+                    pbr.normalTextureUV = m["normalTexture"]["texCoord"];
+                pbr.baseColorTexture = TextureName::normal;
                 node->setTexture("normal", textures[m["normalTexture"]["index"]]);
             }
             if (m.contains("emissiveFactor"))
@@ -116,7 +119,7 @@ class Reader {
                 if (p.contains("transmissionTexture")) {
                     if (p["transmissionTexture"].contains("texCoord"))
                         tr.transmissionTextureUV = p["transmissionTexture"]["texCoord"];
-                    tr.transmissionTexture = "transmission";
+                    tr.transmissionTexture = TextureName::transmission;
                     node->setTexture("transmission", textures[p["transmissionTexture"]["index"]]);
                 }
                 node->set(tr);
@@ -320,7 +323,7 @@ class Reader {
             throw std::runtime_error("sparse not implemented");
         if (flipCoordinates && isVec3or4 && flippedAccessors.find(idx) == flippedAccessors.end()) {
             if (vertexType == VERTEX_NORMAL || vertexType == VERTEX_POSITION || vertexType == VERTEX_TANGENT)
-                flipAccessorVertices(idx, bufferView, va.byteOffset, va.elementCount, va.dtype); // TODO: can accessors overlap? spec is unclear on this
+                flipAccessorVertices(idx, bufferView, va.byteOffset, count, va.elementCount, va.dtype); // TODO: can accessors overlap? spec is unclear on this
         }
         // TODO: bbox?
         return va;
@@ -340,7 +343,7 @@ class Reader {
     }
 
     void flipAccessorVertices(int accIdx, int bvIdx, size_t byteOffset,
-                              int elementCount, DType dtype) {
+                              int count, int elementCount, DType dtype) {
         if (!dtype_is_float(dtype))
             throw std::runtime_error("vertices of non-float type are not supported");
         void (*flip)(char*);
@@ -353,9 +356,10 @@ class Reader {
         auto bv = document["bufferViews"][bvIdx];
         int stride = elementCount * dtype_size(dtype);
         if (bv.contains("byteStride")) stride = bv["byteStride"];
+        if (bv.contains("byteOffset")) byteOffset += (int)bv["byteOffset"];
         int bufIdx = bv["buffer"];
         auto view = scene->resources[buffers[bufIdx]];
-        for (int i = 0; i < elementCount; ++ i) {
+        for (int i = 0; i < count; ++i) {
             flip(const_cast<char*>(view.data) + byteOffset);
             byteOffset += stride;
         }
@@ -364,9 +368,10 @@ class Reader {
     template<typename T>
     static void flipVertex(char* data) {
         T* v = reinterpret_cast<T*>(data);
-        T t = v[1];
-        v[1] = -v[2];
-        v[2] = t;
+        T x = v[0], y = -v[2], z = v[1];
+        v[0] = x;
+        v[1] = y;
+        v[2] = z;
     }
 
     Scene* scene;
@@ -386,7 +391,7 @@ namespace hotfish {
 
 HOTFISH_PUBLIC SceneNode* Scene::loadglTF(std::istream& stream, resource_resolver_t resolver) {
     json data = json::parse(stream);
-    Reader reader(this, data, resolver, false);
+    Reader reader(this, data, resolver, true);
     return reader.buildGraph();
 }
 

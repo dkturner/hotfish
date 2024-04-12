@@ -137,11 +137,22 @@ CPUGPU auto objectVariance(const ParticleState& a, const ParticleState& b) {
     );
 }
 
+struct SharedState {
+    Vertex* targetBuffer;
+    float absForceFactor;
+    float signedForceFactor;
+};
+
 struct ParticleInteraction {
+    SharedState* state;
+
+    ParticleInteraction(SharedState* state): state(state) { }
+
     CPUGPU ParticleDerivative operator ()(const ParticleState& a, const ParticleState& b) {
         float dx = a.x - b.x,  dy = a.y - b.y,  dz = a.z - b.z;
         float rsq = dx*dx + dy*dy + dz*dz;
         float F = hotfish::safeDivide(a.charge * b.charge, rsq);
+        F = state->absForceFactor * abs(F) + state->signedForceFactor * F;
         return ParticleDerivative {
             .dx = 0, .dy = 0, .dz = 0,
             .dpx = F * dx, .dpy = F * dy, .dpz = F * dz
@@ -175,10 +186,6 @@ struct ReflectOffSphere {
     }
 };
 
-struct SharedState {
-    Vertex* targetBuffer;
-};
-
 struct CopyTo {
     SharedState* sharedState;
     int objectIndex;
@@ -194,13 +201,16 @@ struct CopyTo {
 };
 
 std::atomic<bool> timeToQuit = false;
+SharedState *physicsState;
 
 void updateState(hotfish::CudaDevice* cuda, hotfish::TimedBuffer<>& vertexBuf) {
-    SharedState *hs, *cs;
-    cudaHostAlloc(&hs, sizeof(SharedState), cudaHostAllocMapped);
-    cudaHostGetDevicePointer(&cs, hs, 0);
+    SharedState *cs;
+    cudaHostAlloc(&physicsState, sizeof(SharedState), cudaHostAllocMapped);
+    physicsState->signedForceFactor = 50.0f;
+    physicsState->absForceFactor = 0.0f;
+    cudaHostGetDevicePointer(&cs, physicsState, 0);
     auto engine = hotfish::CudaPhysicsEngine();
-    engine.addInteraction(ParticleInteraction());
+    engine.addInteraction(ParticleInteraction(cs));
     engine.addPostprocess(ReflectOffSphere());
     engine.addPostprocess(CopyTo(cs));
     for (int i = 0; i < numberOfParticles; ++ i)
@@ -220,10 +230,11 @@ void updateState(hotfish::CudaDevice* cuda, hotfish::TimedBuffer<>& vertexBuf) {
             );
             now = vertexBuf.timer().toSeconds();
         }
-        hs->targetBuffer = (Vertex*)(mappedVertexBuf + region.offset);
+        physicsState->targetBuffer = (Vertex*)(mappedVertexBuf + region.offset);
         cuda->queueWait(region.semaphore, region.value);
         engine.step(dt);
         cuda->queueSignal(region.semaphore, ++region.value);
+        cudaDeviceSynchronize();
         lastFrameTime = lastFrameTime + dt;
         region.timestamp = vertexBuf.timer().fromSeconds(lastFrameTime);
         vertexBuf.endWrite(region);
@@ -261,7 +272,7 @@ int main() {
     Uniforms view {
         .model = glm::mat4(1.0f),
         .view = glm::lookAt(
-            glm::vec3(0.0f, -100.0f, 0.0f),
+            glm::vec3(0.0f, -100.0f, 30.0f),
             glm::vec3(0.0f, 0.0f, 0.0f),
             glm::vec3(0.0f, 0.0f, 1.0f)),
     };
@@ -272,38 +283,70 @@ int main() {
     scene->add<hotfish::Horizon>();
     auto handGraph = scene->loadglTF("hand.gltf");
     auto ballGraph = scene->loadglTF("ball.gltf");
+    auto modeGraph = scene->loadglTF("rkmodes.gltf");
     ballGraph = scene->add<hotfish::Apply>()
         ->set<hotfish::Transform>(glm::scale(glm::mat4(1), glm::vec3(31.8)))
         ->then(ballGraph);
     auto renderer = scene->createRenderer(app.get(), renderPass);
     auto hand = renderer->drawable(handGraph);
     auto ball = renderer->drawable(ballGraph);
+    auto mode = renderer->drawable(modeGraph);
     renderer->camera(glm::vec3(0,-100,30), glm::vec3(0,0,0), glm::vec3(0,0,1));
 
     auto worker = std::thread(updateState, cuda, std::ref(vertexBuf));
 
+    auto modePos = glm::vec3(7.5,-80,30);
+    auto modeXf = glm::rotate(glm::translate(glm::mat4(1), modePos), -0.17f, glm::vec3(0, 0, 1));
+    int modeSetting = 0;
     hotfish::Arcball<hotfish::Sphere> arcball(renderer.get(), 0, 0, 0, 40);
+    hotfish::Arcball<hotfish::Sphere> modeball(renderer.get(), modePos.x, modePos.y, modePos.z, sqrt(3.0f));
     app->cursorMode(hotfish::hiddenCursor);
 
     while (!app->shouldClose()) {
         app->pollEvents();
 
         glm::mat4 dragRotation = glm::mat4(1);
+        glm::mat4 modeDragRotation = glm::mat4(1);
         if (arcball.dragInProgress())
             dragRotation = arcball.dragMatrix<glm::mat4>();
         if (arcball.dragCompleted()) {
             simRotation = dragRotation * simRotation;
             dragRotation = glm::mat4(1);
         }
+        auto cursorTransform = arcball.cursorOrientation<glm::mat4>();
+        if (modeball.cursorIsHovering())
+            cursorTransform = modeball.cursorOrientation<glm::mat4>();
+        if (modeball.dragInProgress()) {
+            cursorTransform = modeball.cursorOrientation<glm::mat4>();
+            auto rot = modeball.dragMatrix<glm::mat4>();
+            auto x = rot * glm::vec4(0,-1,0,1);
+            auto a = std::atan2(x.x, -x.y);
+            modeDragRotation = glm::rotate(glm::mat4(1), a, glm::vec3(0, 0, 1));
+        }
+        if (modeball.dragCompleted()) {
+            auto x = modeDragRotation * glm::vec4(0,-1,0,1);
+            auto a = (int)std::round(std::atan2(x.x, -x.y) / (M_PI/2));
+            modeSetting = (modeSetting + a) & 3;
+            modeXf = glm::rotate(
+                glm::translate(glm::mat4(1), modePos),
+                float(-0.17 + modeSetting * M_PI/2), glm::vec3(0, 0, 1));
+            switch (modeSetting) {
+                case 0: physicsState->signedForceFactor = 50; physicsState->absForceFactor = 0; break;
+                case 1: physicsState->signedForceFactor = 0; physicsState->absForceFactor = 0; break;
+                case 2: physicsState->signedForceFactor = 0; physicsState->absForceFactor = 1; break;
+                case 3: physicsState->signedForceFactor = 0; physicsState->absForceFactor = -1; break;
+            }
+            modeDragRotation = glm::mat4(1);
+        }
         view.view = renderer->view<glm::mat4>();
         view.proj = renderer->projection<glm::mat4>();
         view.model = dragRotation * simRotation;
-        auto cursorTransform = arcball.cursorOrientation<glm::mat4>();
 
         hotfish::DrawScope d(app.get());
         renderer->drawBackground(d);
         hand->draw(d, cursorTransform);
         ball->draw(d);
+        mode->draw(d, modeXf * modeDragRotation);
         d->pipeline(pipeline);
         d->descriptorSet(0, ds);
         d->setUniform(ds, ubo, view);

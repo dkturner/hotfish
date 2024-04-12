@@ -95,9 +95,10 @@ struct DefaultPushConstants {
 
 // Helpful coordinate transforms. Note column-major format per GLSL.
 // The Python matrix library implementation does things the Vulkan way.
-static const glm::mat4 OpenGLToVulkan(1.0f, 0.0f, 0.0f, 0.0f, 0.0f, -1.0f, 0.0f,
-                                      0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f,
-                                      0.0f, 1.0f);
+static const glm::mat4 OpenGLToVulkan(1.0f,  0.0f, 0.0f, 0.0f,
+                                      0.0f, -1.0f, 0.0f, 0.0f,
+                                      0.0f,  0.0f, 1.0f, 0.0f,
+                                      0.0f,  0.0f, 0.0f, 1.0f);
 
 template <typename Item, typename Comparator>
 inline int indexOf(const std::vector<Item>& vec, const Comparator& value) {
@@ -377,6 +378,13 @@ struct RenderGraph::impl {
         dsb->addTextureArray(images);
     }
 
+    int materialTextureIndex(hotfish::Material* material, const char* name) {
+        auto tex = material->getTexture(name);
+        if (tex == nullptr)
+            return -1;
+        return texIndices[tex];
+    }
+
     void buildMaterials(hotfish::Scene* scene, DescriptorSetBuilder* dsb) {
         std::vector<PbrMaterial> pbrMaterials;
         pbrMaterials.push_back(defaultMaterial);
@@ -385,9 +393,9 @@ struct RenderGraph::impl {
             if (mat != nullptr) {
                 matIndices[mat] = pbrMaterials.size();
                 PbrMaterial cfg{
-                    .baseColorTexture = -1,
-                    .metallicRoughnessTexture = -1,
-                    .normalTexture = -1,
+                    .baseColorTexture = materialTextureIndex(mat, TextureName::baseColor),
+                    .metallicRoughnessTexture = materialTextureIndex(mat, TextureName::metallicRoughness),
+                    .normalTexture = materialTextureIndex(mat, TextureName::normal),
                 };
                 auto pbr = mat->get<PhysicallyBasedMaterial>();
                 if (pbr != nullptr) {
@@ -633,7 +641,13 @@ struct RenderGraph::impl {
     drawfn_t visit(Material* material, BuildState& pcs) {
         int materialIndex = matIndices[material];
         pcs.material = material;
-        return [materialIndex](DrawState& state, DrawContext* dc) {
+        int baseTexture = -1;
+        Texture* bt = material->getTexture(TextureName::baseColor);
+        if (bt != nullptr)
+            baseTexture = texIndices[bt];
+        return [materialIndex, baseTexture](DrawState& state, DrawContext* dc) {
+            if (baseTexture >= 0)
+                state.pcs.textureIndex = baseTexture;
             state.pcs.materialIndex = materialIndex;
             state.pcsDirty = true;
         };

@@ -407,7 +407,7 @@ class CudaPhysicsInteraction
     const std::vector<InteractorWrapper>& interactorList;
     const ObjectWrapperPtr& cudaObjects;
     const InteractorWrapperPtr& cudaInteractors;
-    const InteractionFunctor& interaction;
+    InteractionFunctor interaction;
     cudaStream_t stream;
 
     void ensureScratch() {

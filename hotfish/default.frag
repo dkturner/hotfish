@@ -52,22 +52,6 @@ float phongShading(vec4 material, vec3 eyeDir, vec3 lightDir, vec3 normal) {
     return material.x + material.y * dot(lightDir, normal) + material.z * pow(dot(refl, eyeDir), material.w);
 }
 
-// PBR methods from https://alextardif.com/PhysicallyBasedRendering.html
-
-float fresnelReflectance(vec3 eyeDir, vec3 lightDir, float specular) {
-    eyeDir = normalize(eyeDir);
-    lightDir = normalize(lightDir);
-    vec3 halfway = normalize(eyeDir + lightDir);
-    return specular + (1.0 - specular) * pow(1.0 - dot(halfway, eyeDir), 5.0);
-}
-
-float smithGGX(float roughness, float NoL, float NoV) {
-    float r2 = roughness * roughness;
-    float viewTerm = NoV + sqrt((NoV - NoV*r2) * NoV + r2);
-    float lightTerm = NoL + sqrt((NoL - NoL*r2) * NoL + r2);
-    return 1 / (viewTerm * lightTerm);
-}
-
 float avoidDivideByZero (float value) {
   float signValue = sign(value);
   return (1. * abs(sign(value))) / (value + (abs(sign(value)) - 1.));
@@ -92,8 +76,11 @@ vec4 pbr(vec3 V, vec3 N, vec3 L, vec3 diffuseColor, vec3 specularColor, vec2 uv,
         metalness *= mrn.b;
     }
     vec4 baseColor = ma.mat[materialIndex].baseColor;
-    if (ma.mat[materialIndex].baseColorTexture >= 0)
-        baseColor *= texture(samplers[ma.mat[materialIndex].baseColorTexture], uv);
+    if (ma.mat[materialIndex].baseColorTexture >= 0) { 
+        baseColor = texture(samplers[ma.mat[materialIndex].baseColorTexture], uv);
+        //baseColor = vec4(1,uv.x,uv.y,1);
+        //baseColor = vec4(N, 1);
+    }
     else if(pc.textureIndex >= 0)
         baseColor *= texture(samplers[pc.textureIndex], uv);
 

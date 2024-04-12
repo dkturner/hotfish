@@ -25,6 +25,9 @@ set(FILES_TO_COPY
     hand.bin
     ball.gltf
     ball.bin
+    rkmodes.gltf
+    rkmodes.bin
+    physicsModes.png
     hello_triangle.py
     teapot.py
 )
