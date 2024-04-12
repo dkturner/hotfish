@@ -13,6 +13,7 @@ public:
         this->window = window;
         this->swapChainExtent.width = width;
         this->swapChainExtent.height = height;
+        this->valid = true;
         createSwapchain(retiredSwapchain);
     }
 

@@ -98,7 +98,7 @@ public:
         guard_config("ending command buffer (vkEndCommandBuffer)",
             vkEndCommandBuffer(renderCmdBuf));
 
-        VkTimelineSemaphoreSubmitInfo timelineInfo {
+        VkTimelineSemaphoreSubmitInfo timelineInfo{
             .sType = VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO,
             .pNext = nullptr,
             .waitSemaphoreValueCount = (uint32_t)waitValues.size(),
@@ -106,7 +106,6 @@ public:
             .signalSemaphoreValueCount = (uint32_t)signalValues.size(),
             .pSignalSemaphoreValues = signalValues.data(),
         };
-
         VkSubmitInfo submitInfo{
             .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
             .pNext = &timelineInfo,
@@ -118,21 +117,24 @@ public:
             .signalSemaphoreCount = (uint32_t)signalSemaphores.size(),
             .pSignalSemaphores = signalSemaphores.data(),
         };
-        if (vkQueueSubmit(window->vkGraphicsQueue(), 1, &submitInfo, inFlightFence) != VK_SUCCESS)
+        if (vkQueueSubmit(window->vkGraphicsQueue(), 1, &submitInfo,
+                          inFlightFence) != VK_SUCCESS)
             throw std::runtime_error("failed to submit draw command buffer");
 
-        VkPresentInfoKHR presentInfo{};
-        presentInfo.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
-        presentInfo.waitSemaphoreCount = 1;
-        presentInfo.pWaitSemaphores = signalSemaphores.data();
-        VkSwapchainKHR swapChains[] = { renderSwapchain->vkSwapchain() };
-        presentInfo.swapchainCount = 1;
-        presentInfo.pSwapchains = swapChains;
-        presentInfo.pImageIndices = &imageIndex;
-        presentInfo.pResults = nullptr;  // Optional
-        auto result = vkQueuePresentKHR(window->vkPresentQueue(), &presentInfo);
-        if (result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_SUBOPTIMAL_KHR)
-            window->invalidateSwapchain();
+        if (renderSwapchain->valid) {
+            VkPresentInfoKHR presentInfo{};
+            presentInfo.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
+            presentInfo.waitSemaphoreCount = 1;
+            presentInfo.pWaitSemaphores = signalSemaphores.data();
+            VkSwapchainKHR swapChains[] = { renderSwapchain->vkSwapchain() };
+            presentInfo.swapchainCount = 1;
+            presentInfo.pSwapchains = swapChains;
+            presentInfo.pImageIndices = &imageIndex;
+            presentInfo.pResults = nullptr;  // Optional
+            auto result = vkQueuePresentKHR(window->vkPresentQueue(), &presentInfo);
+            if (result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_SUBOPTIMAL_KHR)
+                window->invalidateSwapchain();
+        }
         this->renderSwapchain.reset();
     }
 

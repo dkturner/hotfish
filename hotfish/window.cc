@@ -682,6 +682,8 @@ private:
         }
         swapchainSupport = querySwapchainSupport(physicalDevice);
         vkDeviceWaitIdle(vkDevice);
+        if (currentSwapchain)
+            currentSwapchain->valid = false;
         currentSwapchain = std::unique_ptr<ISwapchain>(_newSwapchain(this, width, height, currentSwapchain.get()));
     }
 
