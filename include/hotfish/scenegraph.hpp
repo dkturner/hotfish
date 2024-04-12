@@ -625,7 +625,7 @@ class Scene {
     inline SceneNode* loadglTF(std::istream& stream) { return loadglTF(stream, fileResolver()); }
     inline SceneNode* loadglTF(std::string_view filename) {
         auto resolver = fileResolver();
-        auto file = resolver(filename, text);
+        auto file = resolver(filename, binary);
         return loadglTF(*file, resolver);
     }
 

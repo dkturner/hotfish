@@ -8,8 +8,46 @@ using namespace hotfish;
 
 class Reader {
    public:
-    Reader(Scene* scene, json& document, resource_resolver_t resolver, bool flipCoordinates=true) :
-        scene(scene), document(document), resolver(resolver), flipCoordinates(flipCoordinates) {
+    Reader(Scene* scene, std::istream& stream, resource_resolver_t resolver, bool flipCoordinates=true) :
+        scene(scene), resolver(resolver), flipCoordinates(flipCoordinates) {
+        if (stream.peek() == 'g')
+            readGlb(stream);
+        else
+            this->document = json::parse(stream);
+    }
+
+    union CharOrUint {
+        char chars[4];
+        uint32_t value;
+    };
+
+    void readGlb(std::istream& stream) {
+        CharOrUint token;
+        stream.read(token.chars, 4);
+        if (token.value != 0x46546C67)
+            throw std::runtime_error("unrecognized file format");
+        stream.read(token.chars, 4); // version
+        stream.read(token.chars, 4);
+        auto totalLength = token.value;
+        stream.read(token.chars, 4);
+        auto jsonLength = token.value;
+        stream.read(token.chars, 4);
+        if (token.value != 0x4E4F534A)
+            throw std::runtime_error("unrecognized file format");
+        std::string jsonText;
+        jsonText.resize(jsonLength);
+        stream.read(jsonText.data(), jsonLength);
+        if (totalLength - jsonLength > 20) {
+            stream.read(token.chars, 4);
+            auto binaryLength = token.value;
+            stream.read(token.chars, 4);
+            if (token.value != 0x004E4942)
+                throw std::runtime_error("unrecognized file format");
+            std::istreambuf_iterator<char> start(stream), end;
+            auto res = scene->addResource(start, end);
+            buffers.push_back(res);
+        }
+        this->document = json::parse(jsonText);
     }
 
     SceneNode* buildGraph() {
@@ -32,6 +70,8 @@ class Reader {
 
     void readBuffers() {
         for (auto buf : document["buffers"]) {
+            if (!buf.contains("uri"))
+                continue; // GLB first buffer is pre-defined
             std::string uri = buf["uri"];
             if (uri.compare(0, 5, "data:") == 0) {
                 auto content = decode_data_uri(uri);
@@ -153,8 +193,8 @@ class Reader {
             bool hasCamera = n.contains("camera");
             bool hasSkin = n.contains("skin");
             bool hasWeights = n.contains("weights");
-            if (hasSkin || hasWeights)
-                throw std::runtime_error("skins and weights not implemented");
+            //if (hasSkin || hasWeights)
+            //    throw std::runtime_error("skins and weights not implemented");
             auto content = scene->add<Container>();
             nodes.push_back(content);
             if (n.contains("name")) content->name = n["name"];
@@ -375,7 +415,7 @@ class Reader {
     }
 
     Scene* scene;
-    json& document;
+    json document;
     resource_resolver_t resolver;
     std::vector<resource_t> buffers;
     std::vector<resource_t> images;
@@ -390,8 +430,7 @@ class Reader {
 namespace hotfish {
 
 HOTFISH_PUBLIC SceneNode* Scene::loadglTF(std::istream& stream, resource_resolver_t resolver) {
-    json data = json::parse(stream);
-    Reader reader(this, data, resolver, true);
+    Reader reader(this, stream, resolver, true);
     return reader.buildGraph();
 }
 
