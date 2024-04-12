@@ -109,6 +109,7 @@ class TimedBuffer {
         : m_timer(timer) {
         buffer = rg->allocateBuffer(size * count);
         pageSize = size;
+        lastPresented = 0;
         for (int i = 0; i < count; ++ i) {
             unused.push_back(Region {
                 .owner = this,
@@ -179,6 +180,7 @@ class TimedBuffer {
                     continue;
                 }
                 else {
+                    lastPresented = region.timestamp;
                     return region;
                 }
             }
@@ -261,6 +263,8 @@ class TimedBuffer {
     void endWrite(Region written) {
         if (written.timestamp == ~0ul)
             throw std::domain_error("buffer written with no timestamp");
+        if (written.timestamp < lastPresented)
+            return;
         {
             std::lock_guard lock(stateLock);
             ready.push(written);
@@ -272,6 +276,7 @@ class TimedBuffer {
     Timer m_timer;
     Buffer* buffer;
     size_t pageSize;
+    tick_t lastPresented;
     std::mutex stateLock;
     std::condition_variable readBufsAvailable;
     std::condition_variable writeBufsAvailable;
