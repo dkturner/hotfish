@@ -44,7 +44,6 @@ int main() {
     auto scene = std::make_unique<Scene>();
     auto riggedModel = scene->loadglTF("low_poly_rigged_human.glb");
     !Describe(riggedModel);
-    return 0;
     auto window = Window::create(defaultWindowStyle, "Rigging demo", 800, 600);
     auto renderer = scene->createRenderer(window.get());
     auto model = renderer->drawable(riggedModel);

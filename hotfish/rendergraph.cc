@@ -91,6 +91,9 @@ struct DefaultPushConstants {
     glm::mat4 model;
     int textureIndex;
     int materialIndex;
+    int jointTableIndex;
+    int inverseBindIndex;
+    int pad[1];
 };
 
 // Helpful coordinate transforms. Note column-major format per GLSL.
@@ -171,10 +174,7 @@ static ShaderLayout defaultShaderLayout = {
 struct BuildState {
     ShaderLayout* layout;
     Material* material;
-
-    void push() {
-
-    }
+    std::vector<SceneNode*> dependencies;
 };
 
 template <typename Data>
@@ -259,13 +259,20 @@ struct RenderGraph::impl {
     };
 
     using drawfn_t = std::function<void (DrawState&, DrawContext*)>;
+    // build data
     Scene* scene;
-    RenderPass* renderPass = nullptr;
-    Subpass* geometrySubpass;
     std::unordered_map<Texture*, int> texIndices;
     std::unordered_map<Material*, int> matIndices;
     std::unordered_map<resource_t, Buffer*> buffers;
+    std::unordered_map<SceneNode*, int> jointIndices;
+    std::vector<uint16_t> jointTable;
+    std::vector<Image*> images;
+    std::unordered_map<SceneNode*, Drawable*> drawables;
+    std::list<TransparentObject> transparents;
+    // render data
     std::unique_ptr<ResourceGroup> rg;
+    RenderPass* renderPass = nullptr;
+    Subpass* geometrySubpass;
     Uniforms uniforms;
     HorizonUniforms horizonUniforms;
     DefaultPushConstants pushConstants;
@@ -277,10 +284,7 @@ struct RenderGraph::impl {
     binding_t uniformBinding;
     binding_t horizonBinding;
     binding_t materialsBinding;
-    std::vector<Image*> images;
     Buffer* materialsBuffer;
-    std::unordered_map<SceneNode*, Drawable*> drawables;
-    std::list<TransparentObject> transparents;
     TransparencyPass* transparencyPasses;
     DrawCache<std::vector<TransparentObjectPassInfo>> topiCache;
     Pipeline* copyPixels;
@@ -619,6 +623,20 @@ struct RenderGraph::impl {
                 d(childState, dc);
             }
         };
+    }
+
+    drawfn_t visit(Skin* skin, BuildState& pcs) {
+        return [](DrawState& state, DrawContext* dc) {};
+        // int jointTableIdx = jointTable.size();
+        // for (int i = 0; i < skin->jointCount(); ++ i) {
+        //     int j = addJoint(skin->joint(i), skin->inverseBind(i));
+        //     jointTable.push_back(j);
+        //     //pcs.dependencies.push_back(skin->joint(i));
+        // }
+        // return [jointTableIdx](DrawState& state, DrawContext* dc) {
+        //     state.pcs.jointTableIndex = jointTableIdx;
+        //     state.pcsDirty = true;
+        // };
     }
 
     drawfn_t visit(Transform* transform, BuildState& pcs) { 
