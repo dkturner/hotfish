@@ -287,10 +287,7 @@ int main() {
     ballGraph = scene->add<hotfish::Apply>()
         ->set<hotfish::Transform>(glm::scale(glm::mat4(1), glm::vec3(31.8)))
         ->then(ballGraph);
-    auto renderer = scene->createRenderer(app.get(), renderPass);
-    auto hand = renderer->drawable(handGraph);
-    auto ball = renderer->drawable(ballGraph);
-    auto mode = renderer->drawable(modeGraph);
+    auto [renderer, hand, ball, mode] = scene->createDrawables(app.get(), renderPass, handGraph, ballGraph, modeGraph);
     renderer->camera(glm::vec3(0,-100,30), glm::vec3(0,0,0), glm::vec3(0,0,1));
 
     auto worker = std::thread(updateState, cuda, std::ref(vertexBuf));

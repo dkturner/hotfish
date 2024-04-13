@@ -43,6 +43,8 @@ layout(push_constant) uniform PER_OBJECT {
     mat4 model;
     int textureIndex;
     int materialIndex;
+    int jointTableIndex;
+    int inverseBindIndex;
 } pc;
 
 layout(location = 0) out vec4 outColor;

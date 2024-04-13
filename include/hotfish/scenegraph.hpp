@@ -305,7 +305,7 @@ class Drawable {
    private:
     struct impl;
     std::unique_ptr<impl> pImpl;
-    friend class RenderGraph;
+    friend class RenderGraphBuilder;
     Drawable();
 };
 
@@ -326,14 +326,27 @@ inline Mat4A cons(float* m) {
 
 }
 
+typedef int drawable_id;
+
 class RenderGraph {
    public:
-    RenderGraph(ResourceGroup* resourceGroup, RenderPass* renderPass, Scene* scene);
     ~RenderGraph();
 
     Window* window() const;
-    Drawable* drawable(SceneNode* node);
+    Drawable* drawable(drawable_id node);
     void drawBackground(DrawContext* dc);
+
+    template <typename ...Ids>
+    auto drawables(Ids ...args) {
+        return std::make_tuple(drawable(args)...);
+    }
+
+    template <typename ...Ids>
+    auto drawables(std::tuple<Ids...> ids) {
+        return std::apply(
+            [this](auto &&... args) { return drawables(args...); },
+            ids);
+    }
 
     template <typename Mat4>
     Mat4 view() const {
@@ -369,12 +382,32 @@ class RenderGraph {
     WindowCoordinate screenCoordinate(float x, float y, float z);
 
    private:
+    friend class RenderGraphBuilder;
+
     struct impl;
     std::unique_ptr<impl> pImpl;
 
+    RenderGraph(std::unique_ptr<impl> pImpl);
     void worldRay(WindowCoordinate coord, float result[2][3]);
     void slerpCamera(float cpos[3], float fp[3], float up[3], float transitionTime);
     void PVptrs(float*& view, float*& viewInv, float*& proj, float*& projInv) const;
+};
+
+class RenderGraphBuilder {
+   public:
+    RenderGraphBuilder(Scene* scene);
+    ~RenderGraphBuilder();
+    drawable_id addDrawable(SceneNode* node);
+    std::unique_ptr<RenderGraph> create(ResourceGroup* resourceGroup,
+                                        RenderPass* renderPass = nullptr);
+
+    template <typename ...Nodes>
+    auto addDrawables(Nodes ...args) {
+        return std::make_tuple(addDrawable(args)...);
+    }
+   private:
+    struct impl;
+    std::unique_ptr<impl> pImpl;
 };
 
 class SceneNode {
@@ -393,6 +426,8 @@ class SceneNode {
     inline SceneNode* find(std::string_view name) {
         return find<SceneNode>(name);
     }
+    template <typename NodeType>
+    auto find();
 
    protected:
     SceneNode(Scene* scene) : scene(scene) {}
@@ -609,9 +644,26 @@ class Scene {
         return static_cast<Node*>(node);
     }
 
-    inline std::unique_ptr<RenderGraph> createRenderer(
-        ResourceGroup* resourceGroup, RenderPass* renderPass = nullptr) {
-        return std::make_unique<RenderGraph>(resourceGroup, renderPass, this);
+    inline std::unique_ptr<RenderGraphBuilder> addRenderer() {
+        return std::make_unique<RenderGraphBuilder>(this);
+    }
+
+    template <typename ...Nodes>
+    auto createDrawables(ResourceGroup* resourceGroup, Nodes ...nodes) {
+        auto rgb = addRenderer();
+        auto ids = rgb->addDrawables(nodes...);
+        auto rg = rgb->create(resourceGroup, nullptr);
+        auto drawables = rg->drawables(ids);
+        return std::tuple_cat(std::make_tuple(std::move(rg)), drawables);
+    }
+
+    template <typename... Nodes>
+    auto createDrawables(ResourceGroup* resourceGroup, RenderPass* renderPass, Nodes... nodes) {
+        auto rgb = addRenderer();
+        auto ids = rgb->addDrawables(nodes...);
+        auto rg = rgb->create(resourceGroup, renderPass);
+        auto drawables = rg->drawables(ids);
+        return std::tuple_cat(std::make_tuple(std::move(rg)), drawables);
     }
 
     // TODO: tidy up resource handling. It's a mess.
@@ -1125,7 +1177,7 @@ class Skin : public ContainerBase {
     std::vector<Joint> joints;
 
     friend class Scene;
-    Skin(Scene* scene) : ContainerBase(scene) {}
+    Skin(Scene* scene) : ContainerBase(scene), pivot(nullptr) {}
     HOTFISH_ACCEPTS_VISITORS(hotfish, Skin)
 };
 
@@ -1329,6 +1381,8 @@ class FindAll {
         using reference = NodeType*&;
 
         Iterator(SceneNode* node) {
+            current = nullptr;
+            if (node != nullptr) node->accept(*this);
         }
 
         void visit(SceneNode*) {}
@@ -1355,13 +1409,13 @@ class FindAll {
             auto old = current;
             while (collection.size() > 0) {
                 auto& col = collection.front();
-                while (col.second != col.first->children.end()) {
-                    (*col.second)->accept(*this);
-                    ++col.second;
+                if (col.second != col.first->children.end()) {
+                    (*col.second++)->accept(*this);
                     if (old != current)
                         return *this;
+                } else {
+                    collection.pop_front();
                 }
-                collection.pop_front();
             }
             current = nullptr;
             return *this;
@@ -1397,6 +1451,11 @@ class FindAll {
 template<typename NodeType>
 inline NodeType* SceneNode::find(std::string_view name) {
     return FindByName<NodeType>(this, name);
+}
+
+template <typename NodeType>
+inline auto SceneNode::find() {
+    return FindAll<NodeType>(this);
 }
 
 #undef HOTFISH_ACCEPT_IMPL

@@ -26,9 +26,10 @@ int main(void) {
 
     auto handGraph = scene->loadglTF("hand.gltf");
 
-    auto renderer = scene->createRenderer(app.get());
-    auto teapot = renderer->drawable(teapotGraph);
-    auto hand = renderer->drawable(handGraph);
+    auto [renderer, teapot, hand] = scene->createDrawables(app.get(), teapotGraph, handGraph);
+    // auto renderer = scene->createRenderer(app.get());
+    // auto teapot = renderer->drawable(teapotGraph);
+    // auto hand = renderer->drawable(handGraph);
 
     Arcball<Sphereperbola> arcball(renderer.get(), 0, 0, 0, 12);
     app->cursorMode(hiddenCursor);

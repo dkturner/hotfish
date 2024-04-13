@@ -40,15 +40,27 @@ struct Describe {
     }
 };
 
+class Graphics {
+   public:
+    std::unique_ptr<RenderGraph> scene;
+    Drawable* riggedFigure;
+
+    Graphics(ResourceGroup* rg) {
+        auto scene = std::make_unique<Scene>();
+        auto riggedModel = scene->loadglTF("low_poly_rigged_human.glb");
+        !Describe(riggedModel);
+        auto rgb = scene->addRenderer();
+        auto riggedFigurelId = rgb->addDrawable(riggedModel);
+        this->scene = rgb->create(rg);
+        riggedFigure = this->scene->drawable(riggedFigurelId);
+    }
+};
+
 int main() {
-    auto scene = std::make_unique<Scene>();
-    auto riggedModel = scene->loadglTF("low_poly_rigged_human.glb");
-    !Describe(riggedModel);
     auto window = Window::create(defaultWindowStyle, "Rigging demo", 800, 600);
-    auto renderer = scene->createRenderer(window.get());
-    auto model = renderer->drawable(riggedModel);
-    renderer->camera(vec3(0,-5,2), vec3(0,0,1), vec3(0,0,1));
-    Arcball arcball(renderer.get(), 0, 0, 1, 1);
+    Graphics gfx(window.get());
+    gfx.scene->camera(vec3(0,-5,2), vec3(0,0,1), vec3(0,0,1));
+    Arcball arcball(gfx.scene.get(), 0, 0, 1, 1);
     mat4 modelRotation(1);
     while (!window->shouldClose()) {
         window->pollEvents();
@@ -60,7 +72,7 @@ int main() {
             dragRotation = mat4(1);
         }
         DrawScope dc(window.get());
-        model->draw(dc, dragRotation * modelRotation);
+        gfx.riggedFigure->draw(dc, dragRotation * modelRotation);
     }
     window->waitIdle();
     return EXIT_SUCCESS;
