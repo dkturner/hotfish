@@ -40,7 +40,7 @@ struct BuildJoints {
         for (auto skin : skins) build.skinLutIndex(skin);
         RigNode* parent = nullptr;
         glm::mat4 xf(1);
-        node->accept(*this, xf, parent);
+        node->accept<RigNode*>(*this, xf, parent);
     }
 
     RigNode* current(SceneNode* self, const glm::mat4& transform,
@@ -52,7 +52,9 @@ struct BuildJoints {
                     .MinvMjoint = transform,
                     .animation = glm::mat4(1)};
         if (parent != nullptr)
-            cur.MinvMjoint = glm::inverse(parent->MinvMjoint) * transform;
+            cur.MinvMjoint =
+                glm::inverse(build.jointMatrices[parent->jointMatrixIndex]) *
+                transform;
         build.jointMatrices[it->second] = transform;
         RigNode* node;
         if (parent == nullptr)
@@ -62,34 +64,37 @@ struct BuildJoints {
         return node;
     }
 
-    void visit(SceneNode* node, glm::mat4& transform, RigNode* parent) {
-        current(node, transform, parent);
+    RigNode* visit(SceneNode* node, glm::mat4& transform, RigNode* parent) {
+        return current(node, transform, parent);
     }
-    void visit(Skin* skin, glm::mat4& transform, RigNode* parent) {}
-    void visit(Container* container, glm::mat4& transform, RigNode* parent) {
+    RigNode* visit(Skin* skin, glm::mat4& transform, RigNode* parent) { return nullptr; }
+    RigNode* visit(Container* container, glm::mat4& transform, RigNode* parent) {
         auto cur = current(container, transform, parent);
         glm::mat4 xf = transform;
-        for (auto child : container->children) child->accept(*this, xf, cur);
+        for (auto child : container->children) cur = child->accept<RigNode*>(*this, xf, cur);
+        return cur;
     }
-    void visit(Parallel* container, glm::mat4& transform, RigNode* parent) {
+    RigNode* visit(Parallel* container, glm::mat4& transform, RigNode* parent) {
         auto cur = current(container, transform, parent);
         for (auto child : container->children) {
             glm::mat4 xf = transform;
-            child->accept(*this, xf, cur);
+            child->accept<RigNode*>(*this, xf, cur);
         }
+        return cur;
     }
-    void visit(Apply* container, glm::mat4& transform, RigNode* parent) {
+    RigNode* visit(Apply* container, glm::mat4& transform, RigNode* parent) {
         auto cur = current(container, transform, parent);
         glm::mat4 xf = transform;
-        for (auto child : container->state()) child->accept(*this, xf, cur);
+        for (auto child : container->state()) cur = child->accept<RigNode*>(*this, xf, cur);
         for (auto child : container->actions()) {
             glm::mat4 childCopy = xf;
             child->accept(*this, childCopy, cur);
         }
+        return cur;
     }
-    void visit(Transform* xf, glm::mat4& transform, RigNode* parent) {
+    RigNode* visit(Transform* xf, glm::mat4& transform, RigNode* parent) {
         transform = transform * xf->asGL<glm::mat4>();
-        auto cur = current(xf, transform, parent);
+        return current(xf, transform, parent);
     }
 };
 
@@ -312,6 +317,26 @@ HOTFISH_PUBLIC drawable_id RenderGraphBuilder::addDrawable(SceneNode* node) {
     return index;
 }
 
+HOTFISH_PUBLIC bone_id RenderGraphBuilder::findBone(SceneNode* node, std::string_view name) {
+    auto named = node->find(name);
+    if (named == nullptr)
+        return invalidBone;
+    auto it = pImpl->build.jointIndices.find(named);
+    if (it != pImpl->build.jointIndices.end())
+        return it->second;
+    auto cont = dynamic_cast<ContainerBase*>(named);
+    if (cont == nullptr)
+        return invalidBone;
+    for (auto child : cont->children) {
+        if (child->name.length() == 0) {
+            it = pImpl->build.jointIndices.find(child);
+            if (it != pImpl->build.jointIndices.end())
+                return it->second;
+        }
+    }
+    return invalidBone;
+}
+
 HOTFISH_PUBLIC std::unique_ptr<RenderGraph> RenderGraphBuilder::create(
     ResourceGroup* parentResourceGroup, RenderPass* renderPass) {
     auto rgImpl =
@@ -375,6 +400,7 @@ HOTFISH_PUBLIC std::unique_ptr<RenderGraph> RenderGraphBuilder::create(
         drawable->pImpl->commands = std::move(d.drawCommands);
         drawable->pImpl->rr = g;
         drawable->pImpl->rigRoots = d.rigRoots;
+        drawable->pImpl->initBones();
         g->drawables.emplace_back(drawable);
     }
     std::unique_ptr<RenderGraph> result;

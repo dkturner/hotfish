@@ -233,9 +233,15 @@ static void setJointMatrices(std::list<RigNode>& rigs,
                              glm::mat4* matrices) {
     for (auto& rig : rigs) {
         //rig.animation = glm::rotate(glm::mat4(1), 0.2f * sin(0.00001f*(float)clock()) * (1 + rig.jointMatrixIndex), glm::vec3(0,1,0));
-        matrices[rig.jointMatrixIndex] = baseTransform * rig.animation * rig.MinvMjoint;
+        matrices[rig.jointMatrixIndex] = baseTransform * rig.MinvMjoint * rig.animation;
         setJointMatrices(rig.children, matrices[rig.jointMatrixIndex], matrices);
     }
+}
+
+HOTFISH_PUBLIC void Bone::setRotation(float m[3][3]) {
+    for (int i = 0; i < 3; ++ i)
+        for (int j = 0; j < 3; ++ j)
+            node->animation[i][j] = m[i][j];
 }
 
 static void drawDrawable(DrawContext* dc, const DrawState& initialState,
@@ -262,6 +268,10 @@ HOTFISH_PUBLIC void Drawable::draw(DrawContext* dc, const float transform[16]) {
         drawDrawable(dc, state, pImpl->commands.get(), pImpl->rr,
                      state.pcs.model, pImpl->rigRoots);
     }
+}
+
+HOTFISH_PUBLIC Bone* Drawable::bone(bone_id id) {
+    return &pImpl->bones[id];
 }
 
 HOTFISH_PUBLIC RenderGraph::RenderGraph(std::unique_ptr<impl> pImpl)

@@ -288,27 +288,6 @@ class ReadOnly {
     T m_value;
 };
 
-class Scene;
-class SceneNode;
-typedef int resource_t;
-
-class Drawable {
-   public:
-    ~Drawable();
-    void draw(DrawContext* context);
-    template <typename GLmat4>
-    inline void draw(DrawContext* context, const GLmat4& transform) {
-        draw(context, &transform[0].x);
-    }
-    void draw(DrawContext* context, const float transform[16]);
-
-   private:
-    struct impl;
-    std::unique_ptr<impl> pImpl;
-    friend class RenderGraphBuilder;
-    Drawable();
-};
-
 namespace helpers {
 
 template <typename Mat4A, typename Mat4B>
@@ -324,9 +303,51 @@ inline Mat4A cons(float* m) {
                  m[10], m[11], m[12], m[13], m[14], m[15]);
 }
 
-}
+}  // namespace helpers
 
+class Scene;
+class SceneNode;
+typedef int resource_t;
 typedef int drawable_id;
+typedef int bone_id;
+constexpr bone_id invalidBone = -1;
+
+class Bone {
+   public:
+    Bone() : node(nullptr) {}
+    template <typename MatrixLike>
+    void setRotation(const MatrixLike& rotation) {
+        float r[3][3] = {
+            {rotation[0][0], rotation[0][1], rotation[0][2]},
+            {rotation[1][0], rotation[1][1], rotation[1][2]},
+            {rotation[2][0], rotation[2][1], rotation[2][2]},
+        };
+        setRotation(r);
+    }
+    void setRotation(float m[3][3]);
+   private:
+    friend class Drawable;
+    Bone(struct RigNode* node): node(node) {}
+    struct RigNode* node;
+};
+
+class Drawable {
+   public:
+    ~Drawable();
+    void draw(DrawContext* context);
+    template <typename GLmat4>
+    inline void draw(DrawContext* context, const GLmat4& transform) {
+        draw(context, &transform[0].x);
+    }
+    void draw(DrawContext* context, const float transform[16]);
+    Bone* bone(bone_id id);
+
+   private:
+    struct impl;
+    std::unique_ptr<impl> pImpl;
+    friend class RenderGraphBuilder;
+    Drawable();
+};
 
 class RenderGraph {
    public:
@@ -398,6 +419,7 @@ class RenderGraphBuilder {
     RenderGraphBuilder(Scene* scene);
     ~RenderGraphBuilder();
     drawable_id addDrawable(SceneNode* node);
+    bone_id findBone(SceneNode* node, std::string_view name);
     std::unique_ptr<RenderGraph> create(ResourceGroup* resourceGroup,
                                         RenderPass* renderPass = nullptr);
 
@@ -1344,10 +1366,17 @@ struct FindByName {
     operator NodeType* () { return found; }
     operator const NodeType* () const { return found; }
     NodeType* visit(SceneNode* node, const std::string_view& name) {
-        if (name.compare(node->name) == 0) return dynamic_cast<NodeType*>(node);
+        if (name.compare(node->name) == 0) {
+            auto typed = dynamic_cast<NodeType*>(node);
+            if (typed != nullptr) return typed;
+        }
         return nullptr;
     }
     NodeType* visit(ContainerBase* node, const std::string_view& name) {
+        if (name.compare(node->name) == 0) {
+            auto typed = dynamic_cast<NodeType*>(node);
+            if (typed != nullptr) return typed;
+        }
         for (auto child : node->children) {
             auto result = child->accept<NodeType*>(*this, name);
             if (result != nullptr) return result;

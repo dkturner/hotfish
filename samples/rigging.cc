@@ -44,6 +44,8 @@ class Graphics {
    public:
     std::unique_ptr<RenderGraph> scene;
     Drawable* riggedFigure;
+    Bone* rightUpperArm;
+    Bone* rightLowerArm;
 
     Graphics(ResourceGroup* rg) {
         auto scene = std::make_unique<Scene>();
@@ -51,8 +53,12 @@ class Graphics {
         !Describe(riggedModel);
         auto rgb = scene->addRenderer();
         auto riggedFigurelId = rgb->addDrawable(riggedModel);
+        auto rightUpperArm = rgb->findBone(riggedModel, "UpperArm_R");
+        auto rightLowerArm = rgb->findBone(riggedModel, "LowerArm_R");
         this->scene = rgb->create(rg);
-        riggedFigure = this->scene->drawable(riggedFigurelId);
+        this->riggedFigure = this->scene->drawable(riggedFigurelId);
+        this->rightUpperArm = riggedFigure->bone(rightUpperArm);
+        this->rightLowerArm = riggedFigure->bone(rightLowerArm);
     }
 };
 
@@ -72,6 +78,10 @@ int main() {
             dragRotation = mat4(1);
         }
         DrawScope dc(window.get());
+        gfx.rightUpperArm->setRotation(glm::mat3(glm::rotate(
+            glm::mat4(1), -0.2f+0.8f*sin(float(clock()) / 10000), glm::vec3(0, 1, 0))));
+        gfx.rightLowerArm->setRotation(glm::mat3(glm::rotate(
+            glm::mat4(1), -0.2f+0.3f*sin(float(clock()) / 17183), glm::vec3(0, 1, 0))));
         gfx.riggedFigure->draw(dc, dragRotation * modelRotation);
     }
     window->waitIdle();

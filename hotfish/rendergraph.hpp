@@ -100,6 +100,7 @@ struct ShaderLayout {
     std::vector<int> vertexElementCounts;
 };
 
+namespace hotfish {
 struct RigNode {
     RigNode* parent;
     int jointMatrixIndex;
@@ -107,6 +108,7 @@ struct RigNode {
     glm::mat4 animation;
     std::list<RigNode> children;
 };
+}
 
 template <typename Data>
 class DrawCache {
@@ -202,7 +204,19 @@ struct Drawable::impl {
     };
     DrawCommandPtr commands;
     std::list<RigNode> rigRoots;
+    std::unordered_map<bone_id, Bone> bones;
     RenderResources* rr;
+
+    void initBones() {
+        for (auto& node : rigRoots)
+            initBones(node);
+    }
+
+    void initBones(RigNode& node) {
+        bones.emplace(node.jointMatrixIndex, Bone(&node));
+        for (auto& child : node.children)
+            initBones(child);
+    }
 };
 
 #endif // INC_HOTFISH_RENDERGRAPH_HPP
