@@ -57,7 +57,7 @@ class Graphics {
 };
 
 int main() {
-    auto window = Window::create(defaultWindowStyle, "Rigging demo", 800, 600);
+    auto window = Window::create(validationEnabled, "Rigging demo", 800, 600);
     Graphics gfx(window.get());
     gfx.scene->camera(vec3(0,-5,2), vec3(0,0,1), vec3(0,0,1));
     Arcball arcball(gfx.scene.get(), 0, 0, 1, 1);

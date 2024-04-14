@@ -184,6 +184,10 @@ protected:
             allocMgr->stageData(vkBuffer, offset, stream, maxSize);
     }
 
+    char* hostPointer() override {
+        return (char*)pData;
+    }
+
 private:
     IVulkanWindow* window;
     AllocationManager* allocMgr;

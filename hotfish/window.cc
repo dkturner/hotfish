@@ -36,9 +36,9 @@ public:
         return rp;
     }
 
-    hotfish::Buffer* allocateBuffer(size_t size, bool shared) override {
+    hotfish::Buffer* allocateBuffer(size_t size, hotfish::BufferMapping memory) override {
         ensureValidState();
-        auto buf = _newBuffer(window(), this, size, shared);
+        auto buf = _newBuffer(window(), this, size, memory == hotfish::sharedMemory);
         attach(buf);
         deleteWithGroup(buf);
         return buf;
@@ -345,6 +345,9 @@ private:
         VK_KHR_EXTERNAL_MEMORY_EXTENSION_NAME,
         VK_KHR_EXTERNAL_SEMAPHORE_EXTENSION_NAME,
         VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME,
+        VK_KHR_STORAGE_BUFFER_STORAGE_CLASS_EXTENSION_NAME,
+        VK_KHR_16BIT_STORAGE_EXTENSION_NAME,
+        VK_KHR_SHADER_FLOAT16_INT8_EXTENSION_NAME,
 #ifdef BUILD_CUDA_SUPPORT
 #ifdef _WIN64
         VK_KHR_EXTERNAL_MEMORY_WIN32_EXTENSION_NAME,
@@ -484,9 +487,25 @@ private:
 
         HostAllocator hostMem;
         deviceFeatures.pNext = nullptr;
+        VkPhysicalDeviceShaderFloat16Int8Features enabledShaderf16i8 {
+            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES,
+            .shaderFloat16 = VK_TRUE,
+            .shaderInt8 = VK_TRUE,
+        };
+        // VkPhysicalDeviceVulkan11Features enabledVulkan11{
+        //     .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES,
+        //     .pNext = &enabledShaderf16i8,
+        //     .uniformAndStorageBuffer16BitAccess = VK_TRUE,
+        // };
+        VkPhysicalDevice16BitStorageFeatures enabled16BitStorage{
+            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_16BIT_STORAGE_FEATURES,
+            .pNext = &enabledShaderf16i8,
+            .uniformAndStorageBuffer16BitAccess = VK_TRUE,
+        };
         VkPhysicalDeviceTimelineSemaphoreFeatures enabledTimelineSemaphore {
             .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES,
-            .timelineSemaphore = true
+            .pNext = &enabled16BitStorage,
+            .timelineSemaphore = VK_TRUE
         };
         VkPhysicalDeviceRobustness2FeaturesEXT enabledRobustness {
             .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT,
@@ -504,6 +523,7 @@ private:
             .pNext = &enabledIndexing,
             .features = {
                 .samplerAnisotropy = VK_TRUE,
+                .shaderInt16 = VK_TRUE,
             },
         };
         VkDeviceCreateInfo createInfo {

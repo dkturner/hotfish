@@ -66,11 +66,11 @@ class WavefrontObjReader {
                     } }
                 });
             }
-            size_t texCoordSize = tex2 ? 2 * 4 : 3 * 4;
+            size_t texCoordSize = tex2 ? 2 : 3;
             if (kv.second.textureData.size() > 0) {
                 mesh->vertexBindings.emplace_back(hotfish::VertexBinding {
                     .resource = resource,
-                    .stride = texCoordSize,
+                    .stride = texCoordSize * sizeof(float),
                     .byteOffset = kv.second.textureOffset,
                     .byteLength = kv.second.textureData.size() * texCoordSize,
                     .attributes = { {

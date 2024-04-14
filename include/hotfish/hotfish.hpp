@@ -336,6 +336,11 @@ struct VertexAttribute {
     DType dtype;
 };
 
+enum BufferMapping {
+    deviceMemory = 0,
+    sharedMemory = 1,
+};
+
 class Buffer : public Resource {
    public:
     Buffer(size_t bufferSize) : bufferSize(bufferSize) {}
@@ -421,6 +426,13 @@ class DescriptorSet : public Resource {
                             const char* data, size_t byteCount) = 0;
     virtual void setUniform(DrawContext* dc, binding_t binding,
                             std::istream& stream) = 0;
+    virtual void setPerFrameData(DrawContext* dc, binding_t binding,
+                                 const char* data, size_t byteCount) = 0;
+    template <typename Element>
+    inline Element* getPerFrameDataPointer(DrawContext* dc, binding_t binding) {
+        return reinterpret_cast<Element*>(getPerFrameDataPointer(dc, binding));
+    }
+    virtual char* getPerFrameDataPointer(DrawContext* dc, binding_t binding) = 0;
     virtual void setOffset(dynamic_binding_t binding, int offset) = 0;
 
    protected:
@@ -446,7 +458,12 @@ class DescriptorSetBuilder {
     }
     inline binding_t addUniform(Buffer* buffer) {
         return addUniform(buffer, buffer->size(), 0);
+    }   
+    template <typename TElement>
+    inline binding_t addData(class ResourceGroup* rg, const TElement* data, size_t count) {
+        return addData(rg, reinterpret_cast<const char*>(data), count * sizeof(TElement));
     }
+    inline binding_t addData(class ResourceGroup* rg, const char* data, size_t byteCount);
     template <typename TElement>
     inline binding_t addData(Buffer* buffer, int elementCount, size_t offset) {
         return addData(buffer, sizeof(TElement) * elementCount, offset);
@@ -457,6 +474,7 @@ class DescriptorSetBuilder {
         Buffer* innerBuf = buffer.storage();
         return addDynamicBuffer(innerBuf, innerBuf->size());
     }
+    virtual binding_t addPerFrameData(size_t byteCount, BufferMapping memory = sharedMemory) = 0;
     virtual dynamic_binding_t addDynamicBuffer(Buffer* buffer, size_t byteCount) = 0;
     virtual binding_t addTexture(Image* image) = 0;
     virtual binding_t addTextureArray(const std::vector<Image*>& images) = 0;
@@ -544,13 +562,23 @@ class ResourceGroup {
     virtual std::unique_ptr<PipelineBuilder> addPipeline() = 0;
     virtual std::unique_ptr<DescriptorSetBuilder> addDescriptorSet() = 0;
     virtual RenderPass* addRenderPass(int multisampleLevel = 0) = 0;
-    virtual Buffer* allocateBuffer(size_t size, bool shared = false) = 0;
+    virtual Buffer* allocateBuffer(size_t size, BufferMapping memory = deviceMemory) = 0;
     virtual Image* loadImage(std::istream& stream) = 0;
     virtual Image* loadImage(const char* data, size_t size) = 0;
     Image* HOTFISH_PUBLIC loadImageFromFile(std::string_view filename);
     virtual Semaphore* createSemaphore(uint64_t initialValue = 0) = 0;
     virtual Window* window() = 0;
 };
+
+inline binding_t DescriptorSetBuilder::addData(
+    ResourceGroup* rg, const char* data, size_t byteCount) {
+    Buffer* buf = nullptr;
+    if (byteCount != 0) { 
+        buf = rg->allocateBuffer(byteCount);
+        buf->setData(data, byteCount, 0);
+    }
+    return addData(buf, byteCount, 0);
+}
 
 class DrawContext {
    public:
@@ -585,6 +613,11 @@ class DrawContext {
         ds->setUniform(this, binding, reinterpret_cast<const char*>(&uniform),
                       sizeof(TUniform));
     }
+    inline void setPerFrameData(DescriptorSet* ds, binding_t binding,
+                         const char* data, size_t byteLength) {
+        ds->setPerFrameData(this, binding, data, byteLength);
+    }
+
    protected:
     virtual ~DrawContext() {}
 };

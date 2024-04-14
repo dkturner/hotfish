@@ -204,6 +204,7 @@ class HOTFISH_LOCAL IBuffer : public hotfish::Buffer, public IResourceOwner {
     VkBuffer vkBuffer;
     IBuffer(size_t size) : hotfish::Buffer(size) {}
     virtual VkDeviceMemory deviceMemory() = 0;
+    virtual char* hostPointer() = 0;
 };
 
 class HOTFISH_LOCAL IVulkanImage : public hotfish::Image, public IResourceOwner {
@@ -328,5 +329,9 @@ HOTFISH_LOCAL ISemaphore* _newSemaphore(IVulkanWindow* window,
 HOTFISH_LOCAL std::string base64_encode(const unsigned char* src, size_t len);
 HOTFISH_LOCAL std::string base64_decode(std::string_view data, const size_t len);
 HOTFISH_LOCAL std::string decode_data_uri(std::string_view uri);
+
+HOTFISH_LOCAL std::vector<char> repack(const char* src, size_t stride, size_t count,
+                                       hotfish::DType srcType, size_t srcDim,
+                                       hotfish::DType dstType, size_t dstDim);
 
 #endif

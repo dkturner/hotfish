@@ -61,7 +61,7 @@ class Reader {
         resolveSkins();
         for (auto it : document["scenes"]) {
             auto node = scene->add<Container>();
-            node->name = it["name"];
+            node->name = it.contains("name") ? std::string(it["name"]) : std::string();
             for (auto ci : it["nodes"]) {
                 node->add(nodes[ci]);
             }
@@ -208,7 +208,7 @@ class Reader {
             auto skinNode = skins[i];
             std::vector<SkinRefs> refs;
             for (int j : skin["joints"])
-                refs.emplace_back(SkinRefs {.joint = nodes[j]});
+                refs.emplace_back(SkinRefs {.joint = transformNodes[j]});
             if (skin.contains("inverseBindMatrices")) {
                 int ibm = skin["inverseBindMatrices"];
                 auto xf = readMatrixAccessor(ibm);
@@ -236,6 +236,7 @@ class Reader {
             bool hasChildren = n.contains("children") && n["children"].size() > 0;
             if (hasWeights)
                 throw std::runtime_error("morph targets not implemented");
+            Transform* xformNode = nullptr;
             std::vector<SceneNode*> states;
             std::vector<SceneNode*> actions;
             std::string name;
@@ -245,9 +246,9 @@ class Reader {
             if (hasXform) {
                 if (n.contains("matrix")) {
                     std::vector<float> m = n["matrix"];
-                    states.push_back(createMatrix(m.data()));
+                    states.push_back(xformNode = createMatrix(m.data()));
                 } else {
-                    auto t = scene->add<Transform>();
+                    auto t = xformNode = scene->add<Transform>();
                     if (flipCoordinates) {
                         if (n.contains("scale"))
                             t->scale(n["scale"][0], n["scale"][2], n["scale"][1]);
@@ -302,6 +303,10 @@ class Reader {
                     nodes.push_back(n);
                 }
             }
+            if (xformNode == nullptr) // keep track of the transform nodes for skinning
+                transformNodes.push_back(nodes.back());
+            else
+                transformNodes.push_back(xformNode);
         }
         auto it = nodes.begin();
         for (auto n : document["nodes"]) {
@@ -331,7 +336,7 @@ class Reader {
             for (auto prim : mesh["primitives"]) {
                 auto m = readPrimitive(prim);
                 if (container == nullptr) {
-                    m->name = mesh["name"];
+                    m->name = mesh.contains("name") ? std::string(mesh["name"]) : std::string();
                     meshes.push_back(m);
                 } else {
                     container->add(m);
@@ -355,7 +360,7 @@ class Reader {
                 auto bv = document["bufferViews"][bufferView];
                 binding.resource = buffers[bv["buffer"]];
                 binding.byteLength = bv["byteLength"];
-                binding.byteOffset = bv["byteOffset"];
+                binding.byteOffset = bv.contains("byteOffset") ? (int)bv["byteOffset"] : 0;
                 binding.stride =
                     bv.contains("byteStride")
                         ? (int)bv["byteStride"]
@@ -447,7 +452,7 @@ class Reader {
             throw std::runtime_error("expected a matrix accessor, found type " + type);
         int count = acc["count"];
         auto bufferView = document["bufferViews"][int(acc["bufferView"])];
-        size_t byteOffset = bufferView["byteOffset"];
+        size_t byteOffset = bufferView.contains("byteOffset") ? int(bufferView["byteOffset"]) : 0;
         if (acc.contains("byteOffset")) byteOffset = acc["byteOffset"];
         if (acc.contains("sparse"))
             throw std::runtime_error("sparse not implemented");
@@ -530,6 +535,7 @@ class Reader {
     std::vector<Material*> materials;
     std::vector<SceneNode*> meshes;
     std::vector<SceneNode*> nodes;
+    std::vector<SceneNode*> transformNodes;
     std::vector<Skin*> skins;
     std::set<int> flippedAccessors;
     bool flipCoordinates;

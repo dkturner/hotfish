@@ -92,7 +92,6 @@ struct DefaultPushConstants {
     int textureIndex;
     int materialIndex;
     int jointTableIndex;
-    int inverseBindIndex;
 };
 
 static const glm::mat4 OpenGLToVulkan(1.0f,  0.0f, 0.0f, 0.0f,
@@ -126,16 +125,19 @@ struct DrawState {
     bool geometryPass;
     bool pcsDirty;
     std::vector<TransparentObjectPassInfo>* topi;
+    glm::mat4* jointMatrices;
 };
 
 struct ShaderLayout {
     std::vector<std::string_view> vertexBindings;
-    std::vector<int> vertexSizes;
+    std::vector<DType> vertexTypes;
+    std::vector<int> vertexElementCounts;
 };
 
 static ShaderLayout defaultShaderLayout = {
-    .vertexBindings { VERTEX_POSITION, VERTEX_NORMAL, VERTEX_TEXCOORD_0 },
-    .vertexSizes { sizeof(float)*3, sizeof(float)*3, sizeof(float)*2 },
+    .vertexBindings { VERTEX_POSITION, VERTEX_NORMAL, VERTEX_TEXCOORD_0, VERTEX_JOINTS_0, VERTEX_WEIGHTS_0 },
+    .vertexTypes { DType::float32, DType::float32, DType::float32, DType::uint8, DType::float32 },
+    .vertexElementCounts {   3,             3,               2,             4,              4 },
 };
 
 template <typename Data>
@@ -179,6 +181,9 @@ struct RenderResources {
     binding_t uniformBinding;
     binding_t horizonBinding;
     binding_t materialsBinding;
+    binding_t jointsMatrixBinding;
+    binding_t jointsLutBinding;
+    binding_t jointsIbBinding;
     Buffer* materialsBuffer;
     struct TransparencyPass* transparencyPasses;
     DrawCache<std::vector<TransparentObjectPassInfo>> topiCache;
@@ -200,8 +205,12 @@ struct RenderResources {
                                     glm::vec3(0.0f, 0.0f, 5.0f),
                                     glm::vec3(0.0f, 0.0f, 1.0f));
         uniforms.viewInv = glm::inverse(uniforms.view);
-        pushConstants =
-            DefaultPushConstants{.model = glm::mat4(1.0f), .textureIndex = -1};
+        pushConstants = DefaultPushConstants{
+            .model = glm::mat4(1.0f),
+            .textureIndex = -1,
+            .materialIndex = 0,
+            .jointTableIndex = -1,
+        };
     }
 
     ~RenderResources() {
@@ -217,18 +226,13 @@ struct RenderResources {
 
     Buffer* createStridedBuffer(Scene* scene, resource_t resource,
                                 size_t offset, size_t stride, size_t byteLength,
-                                size_t attributeSize) {
+                                DType sourceDType, size_t sourceDim,
+                                DType targetDType, size_t targetDim) {
         size_t count = (byteLength / stride);
-        size_t outputSize = count * attributeSize;
-        std::vector<char> bytes;
-        bytes.reserve(outputSize);
         auto view = scene->resources[resource];
-        for (int i = 0; i < count; ++i) {
-            bytes.insert(bytes.end(), view.data + offset,
-                         view.data + offset + attributeSize);
-            offset += stride;
-        }
-        auto buf = rg->allocateBuffer(outputSize);
+        auto bytes = repack(view.data + offset, stride, count,
+                            sourceDType, sourceDim, targetDType, targetDim);
+        auto buf = rg->allocateBuffer(bytes.size());
         buf->setData(bytes.data(), bytes.size(), 0);
         return buf;
     }
@@ -243,7 +247,8 @@ struct RenderResources {
         dc->drawVertices(4);
     }
 
-    void draw(DrawContext* dc, class DrawCommand* command, DrawState& state);
+    void startDraw(DrawContext* dc, DrawState& state);
+    void executeDraw(DrawContext* dc, class DrawCommand* command, DrawState& state);
 
     TransparencyPass* addTransparentPasses(int objectCount) {
         // TODO: some kind of space partitioning scheme to draw them in the
@@ -321,6 +326,8 @@ struct TransparencyPass {
         pb->addVertexBinding(0, DType::float32, {3});
         pb->addVertexBinding(1, DType::float32, {3});
         pb->addVertexBinding(2, DType::float32, {2});
+        pb->addVertexBinding(3, DType::uint8,   {4});
+        pb->addVertexBinding(4, DType::float32, {4});
         pb->addDescriptorSet(descriptorSet);
         pb->addPushConstants<DefaultPushConstants>();
         pipeline = pb->attach(subpass);
@@ -422,6 +429,14 @@ HOTFISH_PUBLIC void RenderGraph::PVptrs(float*& view, float*& viewInv,
     projInv = glm::value_ptr(pImpl->resources.uniforms.projInv);
 }
 
+struct RigNode {
+    RigNode* parent;
+    int jointMatrixIndex;
+    glm::mat4 MinvMjoint;
+    glm::mat4 animation;
+    std::list<RigNode> children;
+};
+
 class DrawCommand {
    public:
     virtual ~DrawCommand() = default;
@@ -456,17 +471,41 @@ class DrawList : public DrawCommand {
     }
 };
 
-template <typename MemberType>
-class DrawSetPushConstant : public DrawCommand {
+class DrawSetTextureIndex : public DrawCommand {
    public:
-    MemberType DefaultPushConstants::*member;
-    MemberType value;
+    int textureIndex;
 
-    DrawSetPushConstant(MemberType DefaultPushConstants::*member,
-                        MemberType value)
-        : member(member), value(value) {}
+    DrawSetTextureIndex(int textureIndex)
+        : textureIndex(textureIndex) {}
+
     void draw(DrawState& state, DrawContext* dc) override {
-        state.pcs.*member = value;
+        state.pcs.textureIndex = textureIndex;
+        state.pcsDirty = true;
+    }
+};
+
+class DrawSetMaterialIndex : public DrawCommand {
+   public:
+    int materialIndex;
+
+    DrawSetMaterialIndex(int materialIndex) : materialIndex(materialIndex) {}
+
+    void draw(DrawState& state, DrawContext* dc) override {
+        state.pcs.materialIndex = materialIndex;
+        state.pcsDirty = true;
+    }
+};
+
+class DrawSetSkin : public DrawCommand {
+   public:
+    int jointTableIndex;
+
+    DrawSetSkin(int jointTableIndex) {
+        this->jointTableIndex = jointTableIndex;
+    }
+
+    void draw(DrawState& state, DrawContext* dc) override {
+        state.pcs.jointTableIndex = jointTableIndex;
         state.pcsDirty = true;
     }
 };
@@ -481,6 +520,21 @@ class DrawTransform : public DrawCommand {
     void draw(DrawState& state, DrawContext* dc) override {
         state.pcs.model = state.pcs.model * transform;
         state.pcsDirty = true;
+    }
+};
+
+class DrawJointTransform : public DrawCommand {
+   public:
+    int jointIndex;
+    DrawCommandPtr next;
+
+    DrawJointTransform(int jointIndex, DrawCommandPtr next) :
+        jointIndex(jointIndex), next(std::move(next)) {
+    }
+    void draw(DrawState& state, DrawContext* dc) override {
+        state.pcs.model = state.pcs.model * state.jointMatrices[jointIndex];
+        state.pcsDirty = true;
+        next->draw(state, dc);
     }
 };
 
@@ -557,7 +611,7 @@ class DrawMesh : public DrawCommand {
     }
 };
 
-void RenderResources::draw(DrawContext* dc, class DrawCommand* command, DrawState& state) {
+void RenderResources::startDraw(DrawContext* dc, DrawState& state) {
     auto windowSize = rg->window()->windowSize();
     if (windowSize != lastWindowSize) {
         uniforms.proj =
@@ -571,11 +625,13 @@ void RenderResources::draw(DrawContext* dc, class DrawCommand* command, DrawStat
     dc->pipeline(defaultPipeline);
     dc->descriptorSet(0, baseDescriptorSet);
     dc->setUniform(baseDescriptorSet, uniformBinding, uniforms);
+}
+
+void RenderResources::executeDraw(DrawContext* dc, class DrawCommand* command, DrawState& state) {
     std::vector<TransparentObjectPassInfo> topi;
     if (transparencyPasses != nullptr) {
         if (!topiCache.acquire(topi))
-            topi.resize(transparentCount,
-                        TransparentObjectPassInfo{});
+            topi.resize(transparentCount, TransparentObjectPassInfo{});
         state.topi = &topi;
         for (auto& tp : topi) {
             tp.drawing = false;
@@ -602,34 +658,59 @@ void RenderResources::draw(DrawContext* dc, class DrawCommand* command, DrawStat
 }
 
 struct Drawable::impl {
-    DrawState initialState {
+    DrawState initialState{
         .pcs{
             .model = glm::mat4(1.0f),
             .textureIndex = -1,
             .materialIndex = 0,
+            .jointTableIndex = -1,
         },
         .topology = TRIANGLE_LIST,
         .geometryPass = true,
         .pcsDirty = true,
+        .jointMatrices = nullptr,
     };
     DrawCommandPtr commands;
+    std::list<RigNode> rigRoots;
     RenderResources* rr;
 };
 
 HOTFISH_PUBLIC Drawable::Drawable() : pImpl(std::make_unique<impl>()) {}
 HOTFISH_PUBLIC Drawable::~Drawable() {}
 
-HOTFISH_PUBLIC void Drawable::draw(DrawContext* dc) {
-    if (pImpl->commands != nullptr) {
-        pImpl->rr->draw(dc, pImpl->commands.get(), pImpl->initialState);
+static void setJointMatrices(std::list<RigNode>& rigs, 
+                             const glm::mat4& baseTransform, 
+                             glm::mat4* matrices) {
+    for (auto& rig : rigs) {
+        //rig.animation = glm::rotate(glm::mat4(1), 0.2f * sin(0.00001f*(float)clock()) * (1 + rig.jointMatrixIndex), glm::vec3(0,1,0));
+        matrices[rig.jointMatrixIndex] = baseTransform * rig.animation * rig.MinvMjoint;
+        setJointMatrices(rig.children, matrices[rig.jointMatrixIndex], matrices);
     }
+}
+
+static void drawDrawable(DrawContext* dc, const DrawState& initialState,
+                         DrawCommand* command, RenderResources* rr,
+                         const glm::mat4& baseTransform, std::list<RigNode>& rigs) {
+    DrawState state = initialState;
+    state.jointMatrices = 
+        rr->baseDescriptorSet->getPerFrameDataPointer<glm::mat4>(dc, rr->jointsMatrixBinding);
+    setJointMatrices(rigs, baseTransform, state.jointMatrices);
+    rr->startDraw(dc, state);
+    rr->executeDraw(dc, command, state);
+}
+
+HOTFISH_PUBLIC void Drawable::draw(DrawContext* dc) {
+    if (pImpl->commands != nullptr)
+        drawDrawable(dc, pImpl->initialState, pImpl->commands.get(), pImpl->rr,
+                     glm::mat4(1), pImpl->rigRoots);
 }
 
 HOTFISH_PUBLIC void Drawable::draw(DrawContext* dc, const float transform[16]) {
     if (pImpl->commands != nullptr) {
         DrawState state(pImpl->initialState);
         state.pcs.model = glm::make_mat4(transform);
-        pImpl->rr->draw(dc, pImpl->commands.get(), state);
+        drawDrawable(dc, state, pImpl->commands.get(), pImpl->rr,
+                     state.pcs.model, pImpl->rigRoots);
     }
 }
 
@@ -638,7 +719,10 @@ struct BufferBuildData {
     size_t byteOffset;
     size_t stride;
     size_t byteLength;
-    size_t elementSize;
+    DType sourceDType;
+    size_t sourceDim;
+    DType destDType;
+    size_t destDim;
 };
 
 struct ImageDataRef {
@@ -647,20 +731,9 @@ struct ImageDataRef {
 };
 
 struct DrawableBuildData {
-    std::unordered_map<Skin*, int> skinJointListBegin;
-    std::unordered_map<SceneNode*, int> jointIndices;
-    std::vector<uint16_t> jointLut;
-    std::vector<glm::mat4> jointInverseBinds;
+    std::list<RigNode> rigRoots;
     int transparentsStart, transparentsCount;
     DrawCommandPtr drawCommands;
-
-    int jointIndex(SceneNode* joint) {
-        auto it = jointIndices.find(joint);
-        if (it != jointIndices.end()) return it->second;
-        int index = jointIndices.size();
-        jointIndices[joint] = index;
-        return index;
-    }
 
     void compile(std::vector<Buffer*>& bufs) {
         auto rd = compile(drawCommands.get(), bufs);
@@ -681,6 +754,8 @@ struct DrawableBuildData {
         if (nslist != nullptr) return compileList(nslist, bufs);
         auto meshph = dynamic_cast<DrawMeshPlaceholder*>(cmd);
         if (meshph != nullptr) return compileMesh(meshph, bufs);
+        auto jxf = dynamic_cast<DrawJointTransform*>(cmd);
+        if (jxf != nullptr) return compileJointTransform(jxf, bufs);
         return ReplacementData {};
     }
 
@@ -697,6 +772,13 @@ struct DrawableBuildData {
         return selfRp;
     }
 
+    ReplacementData compileJointTransform(DrawJointTransform* xf, std::vector<Buffer*>& bufs) {
+        auto childRp = compile(xf->next.get(), bufs);
+        if (childRp.replacement)
+            xf->next = std::move(childRp.replacement);
+        return ReplacementData { .anyGeometry = childRp.anyGeometry };
+    }
+
     ReplacementData compileMesh(DrawMeshPlaceholder* mesh, std::vector<Buffer*>& bufs) {
         return ReplacementData {
             .replacement = std::make_unique<DrawMesh>(mesh, bufs),
@@ -710,11 +792,16 @@ struct RenderGraphBuildData {
     std::unordered_map<Texture*, int> texIndices;
     std::unordered_map<Material*, int> matIndices;
     std::unordered_map<resource_t, int> resourceBuffers;
+    std::unordered_map<Skin*, int> skinJointListBegin;
+    std::unordered_map<SceneNode*, int> jointIndices;
     std::vector<ImageDataRef> images;
     std::vector<PbrMaterial> pbrMaterials;
     std::vector<BufferBuildData> buffers;
     std::unordered_map<DrawMeshPlaceholder*, TransparentObject> transparents;
     std::vector<HorizonUniforms> horizons;
+    std::vector<glm::mat4> jointMatrices;
+    std::vector<glm::mat4> inverseBinds;
+    std::vector<uint32_t> jointLut;
 
     RenderGraphBuildData(Scene* scene) {
         this->scene = scene;
@@ -778,15 +865,43 @@ struct RenderGraphBuildData {
         return index;
     }
 
-    int bufferIndex(resource_t resource, size_t byteOffset, size_t stride, size_t byteLength, size_t elementSize) {
+    int bufferIndex(resource_t resource, size_t byteOffset, size_t stride,
+                    size_t byteLength, DType sourceDType, size_t sourceDim,
+                     DType destDType, size_t destDim) {
         int index = buffers.size();
         buffers.emplace_back(BufferBuildData {
             .resource = resource,
             .byteOffset = byteOffset,
             .stride = stride,
             .byteLength = byteLength,
-            .elementSize = elementSize
+            .sourceDType = sourceDType,
+            .sourceDim = sourceDim,
+            .destDType = destDType,
+            .destDim = destDim
         });
+        return index;
+    }
+
+    int jointIndex(SceneNode* joint) {
+        auto it = jointIndices.find(joint);
+        if (it != jointIndices.end()) return it->second;
+        int index = jointIndices.size();
+        jointIndices[joint] = index;
+        jointMatrices.push_back(glm::mat4(1));
+        return index;
+    }
+
+    int skinLutIndex(Skin* skin) {
+        auto it = skinJointListBegin.find(skin);
+        if (it != skinJointListBegin.end()) return it->second;
+        int index = jointLut.size();
+        skinJointListBegin[skin] = index;
+        for (int i = 0; i < skin->jointCount(); ++i) {
+            int j = jointIndex(skin->joint(i));
+            jointLut.push_back(j);
+            inverseBinds.push_back(
+                skin->inverseBind(j)->asGL<glm::mat4>());
+        }
         return index;
     }
 
@@ -802,56 +917,72 @@ struct RenderGraphBuildData {
 };
 
 struct BuildJoints {
-    struct SkeletonNode {
-        SkeletonNode* parent;
-        SceneNode* node;
-        glm::mat4 transform;
-        std::list<SkeletonNode> children;
-    };
-
     RenderGraphBuildData& build;
     DrawableBuildData& drawable;
-    std::list<SkeletonNode> roots;
 
     BuildJoints(RenderGraphBuildData& build, DrawableBuildData& drawable)
         : build(build), drawable(drawable) {}
 
     void scan(SceneNode* node) {
         auto skins = node->find<Skin>();
-        for (auto skin : skins) {
-            // a skin gets a contiguous set of entries in the joints LUT, which
-            // are the indices of the corresponding joint matrices
-            drawable.skinJointListBegin[skin] = drawable.jointLut.size();
-            for (int i = 0; i < skin->jointCount(); ++ i) {
-                int j = drawable.jointIndex(skin->joint(i));
-                drawable.jointLut.push_back(j);
-                drawable.jointInverseBinds.push_back(
-                    skin->inverseBind(j)->asGL<glm::mat4>());
-            }
-        }
-        SkeletonNode* parent = nullptr;
-        node->accept(*this, parent);
+        for (auto skin : skins)
+            build.skinLutIndex(skin);
+        RigNode* parent = nullptr;
+        glm::mat4 xf(1);
+        node->accept(*this, xf, parent);
     }
 
-    SkeletonNode* current(SceneNode* self, SkeletonNode* parent) {
-        if (drawable.jointIndices.find(self) == drawable.jointIndices.end())
+    RigNode* current(SceneNode* self, const glm::mat4& transform, RigNode* parent) {
+        auto it = build.jointIndices.find(self);
+        if (it == build.jointIndices.end())
             return parent;
-        SkeletonNode cur { .parent = parent, .node = self, .transform = glm::mat4(1) };
+        RigNode cur {
+            .parent = parent,
+            .jointMatrixIndex = it->second,
+            .MinvMjoint = transform,
+            .animation = glm::mat4(1)
+        };
+        if (parent != nullptr)
+            cur.MinvMjoint = glm::inverse(parent->MinvMjoint) * transform;
+        build.jointMatrices[it->second] = transform;
+        RigNode* node;
         if (parent == nullptr)
-            return &roots.emplace_back(std::move(cur));
+            node = &drawable.rigRoots.emplace_back(std::move(cur));
         else
-            return &parent->children.emplace_back(std::move(cur));
+            node = &parent->children.emplace_back(std::move(cur));
+        return node;
     }
 
-    void visit(SceneNode* node, SkeletonNode* parent) { current(node, parent); }
-    void visit(Transform* transform, SkeletonNode* parent) {
-        auto cur = current(transform, parent);
-        if (cur != nullptr) cur->transform *= transform->asGL<glm::mat4>();
+    void visit(SceneNode* node, glm::mat4& transform, RigNode* parent) {
+        current(node, transform, parent);
     }
-    void visit(ContainerBase* container, SkeletonNode* parent) {
-        auto cur = current(container, parent);
+    void visit(Skin* skin, glm::mat4& transform, RigNode* parent) {}
+    void visit(Container* container, glm::mat4& transform, RigNode* parent) {
+        auto cur = current(container, transform, parent);
+        glm::mat4 xf = transform;
         for (auto child : container->children)
-            child->accept(*this, cur);
+            child->accept(*this, xf, cur);
+    }
+    void visit(Parallel* container, glm::mat4& transform, RigNode* parent) {
+        auto cur = current(container, transform, parent);
+        for (auto child : container->children) {
+            glm::mat4 xf = transform;
+            child->accept(*this, xf, cur);
+        }
+    }
+    void visit(Apply* container, glm::mat4& transform, RigNode* parent) {
+        auto cur = current(container, transform, parent);
+        glm::mat4 xf = transform;
+        for (auto child : container->state())
+            child->accept(*this, xf, cur);
+        for (auto child : container->actions()) {
+            glm::mat4 childCopy = xf;
+            child->accept(*this, childCopy, cur);
+        }
+    }
+    void visit(Transform* xf, glm::mat4& transform, RigNode* parent) {
+        transform = transform * xf->asGL<glm::mat4>();
+        auto cur = current(xf, transform, parent);
     }
 };
 
@@ -921,9 +1052,8 @@ struct BuildGeometry {
     }
 
     DrawCommandPtr visit(Skin* skin, BuildState& pcs) {
-        int jointTableIndex = drawable.skinJointListBegin[skin];
-        return std::make_unique<DrawSetPushConstant<int>>(
-            &DefaultPushConstants::jointTableIndex, jointTableIndex);
+        int jointTableIndex = build.skinJointListBegin[skin];
+        return std::make_unique<DrawSetSkin>(jointTableIndex);
     }
 
     DrawCommandPtr visit(Transform* transform, BuildState& pcs) {
@@ -932,15 +1062,13 @@ struct BuildGeometry {
 
     DrawCommandPtr visit(Texture* texture, BuildState& pcs) {
         int textureIndex = build.textureIndex(texture);
-        return std::make_unique<DrawSetPushConstant<int>>(
-            &DefaultPushConstants::textureIndex, textureIndex);
+        return std::make_unique<DrawSetTextureIndex>(textureIndex);
     }
 
     DrawCommandPtr visit(Material* material, BuildState& pcs) {
         int materialIndex = build.materialIndex(material);
         pcs.material = material;
-        return std::make_unique<DrawSetPushConstant<int>>(
-            &DefaultPushConstants::materialIndex, materialIndex);
+        return std::make_unique<DrawSetMaterialIndex>(materialIndex);
     }
 
     DrawCommandPtr visit(Mesh* mesh, BuildState& pcs) {
@@ -968,21 +1096,23 @@ struct BuildGeometry {
                 int binding = indexOf(vertexBindings, va.name);
                 if (binding >= 0) {
                     int buf;
-                    if (vb.stride != pcs.layout->vertexSizes[binding]) {
+                    DType shaderType = pcs.layout->vertexTypes[binding];
+                    int shaderDim = pcs.layout->vertexElementCounts[binding];
+                    int shaderStride = shaderDim * dtype_size(shaderType);
+                    if (vb.stride != shaderStride || va.attribute.dtype != shaderType || va.attribute.elementCount != shaderDim) {
                         buf = build.bufferIndex(
-                            vb.resource, vb.byteOffset, vb.stride,
-                            vb.byteLength, pcs.layout->vertexSizes[binding]);
+                            vb.resource, vb.byteOffset + va.attribute.byteOffset, vb.stride, vb.byteLength,
+                            va.attribute.dtype, va.attribute.elementCount, shaderType, shaderDim);
                         draw->vertexBuffers[binding] = {
                             .buffer = nullptr,
                             .byteOffset = 0,
-                            .byteSize = (vb.byteLength / vb.stride) *
-                                        pcs.layout->vertexSizes[binding],
+                            .byteSize = (vb.byteLength / vb.stride) * shaderStride,
                         };
                     } else {
                         buf = build.bufferIndex(vb.resource);
                         draw->vertexBuffers[binding] = {
                             .buffer = nullptr,
-                            .byteOffset = vb.byteOffset,
+                            .byteOffset = vb.byteOffset + va.attribute.byteOffset,
                             .byteSize = vb.byteLength,
                         };
                     }
@@ -1050,6 +1180,12 @@ HOTFISH_PUBLIC std::unique_ptr<RenderGraph> RenderGraphBuilder::create(
     g->uniformBinding = dsb->addUniform<Uniforms>();
     dsb->addTextureArray(g->images);
     g->materialsBinding = dsb->addUniform(g->materialsBuffer);
+    g->jointsMatrixBinding = dsb->addPerFrameData(
+        pImpl->build.jointMatrices.size() * sizeof(glm::mat4));
+    g->jointsLutBinding = dsb->addData(g->rg.get(),
+        pImpl->build.jointLut.data(), pImpl->build.jointLut.size());
+    g->jointsIbBinding = dsb->addData(g->rg.get(),
+        pImpl->build.inverseBinds.data(), pImpl->build.inverseBinds.size());
     g->baseDescriptorSet = dsb->create();
     g->geometrySubpass = g->renderPass->addSubpass();
     auto pb = g->rg->addPipeline();
@@ -1058,8 +1194,11 @@ HOTFISH_PUBLIC std::unique_ptr<RenderGraph> RenderGraphBuilder::create(
     pb->addVertexBinding(0, DType::float32, {3});
     pb->addVertexBinding(1, DType::float32, {3});
     pb->addVertexBinding(2, DType::float32, {2});
+    pb->addVertexBinding(3, DType::uint8,   {4});
+    pb->addVertexBinding(4, DType::float32, {4});
     pb->addDescriptorSet(g->baseDescriptorSet);
     pb->addPushConstants<DefaultPushConstants>();
+    pb->backfaceCull(false);
     g->defaultPipeline = pb->attach(g->geometrySubpass);
     std::vector<Buffer*> bufs;
     for (auto& b : pImpl->build.buffers) {
@@ -1068,7 +1207,7 @@ HOTFISH_PUBLIC std::unique_ptr<RenderGraph> RenderGraphBuilder::create(
         else
             bufs.push_back(g->createStridedBuffer(
                 pImpl->build.scene, b.resource, b.byteOffset, b.stride,
-                b.byteLength, b.elementSize));
+                b.byteLength, b.sourceDType, b.sourceDim, b.destDType, b.destDim));
     }
     if (pImpl->build.horizons.size() > 0) {
         g->horizonUniforms = pImpl->build.horizons;
@@ -1081,6 +1220,7 @@ HOTFISH_PUBLIC std::unique_ptr<RenderGraph> RenderGraphBuilder::create(
         auto drawable = new Drawable();
         drawable->pImpl->commands = std::move(d.drawCommands);
         drawable->pImpl->rr = g;
+        drawable->pImpl->rigRoots = d.rigRoots;
         g->drawables.emplace_back(drawable);
     }
     std::unique_ptr<RenderGraph> result;

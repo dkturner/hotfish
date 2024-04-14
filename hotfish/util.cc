@@ -243,3 +243,73 @@ HOTFISH_LOCAL std::string _formatExceptionMessage(const char* whileDoing,
         message << ", Vulkan error '" << vulkanError << "' occurred.";
     return message.str();
 }
+
+template <typename TIn, typename TOut, long scaleUp = 1, long scaleDown = 1>
+static inline void ct(const char* src, size_t srcStride, char* dst,
+               size_t dstStride, int count, int elementCount) {
+    for (int i = 0; i < count; ++i) {
+        for (int j = 0; j < elementCount; ++j) {
+            auto x = reinterpret_cast<const TIn*>(src)[j];
+            reinterpret_cast<TOut*>(dst)[j] = TOut(scaleUp * x) / scaleDown;
+        }
+        src += srcStride;
+        dst += dstStride;
+    }
+}
+
+static inline void bad_convert(const char*, size_t, char*, size_t, int, int) {
+    throw std::runtime_error("unsupported type conversion");
+}
+
+using namespace hotfish;
+typedef void (*converter_fn)(const char*, size_t, char*, size_t, int, int);
+
+constexpr static std::array dtypeList = {
+    float32, float64, int8, int16, int32, int64, uint8, uint16, uint32, uint64
+};
+
+static inline int dtypeIndex(DType dtype) {
+    for (int i = 0; i < dtypeList.size(); ++ i)
+        if (dtypeList[i] == dtype)
+            return i;
+    throw std::runtime_error("unsupported type conversion");
+}
+
+constexpr static converter_fn converters[10][10] = {
+    { nullptr, &ct<float, double>, &ct<float, int8_t, 127>, &ct<float, int16_t, 32767>, &ct<float, int32_t, 2147483647>, &bad_convert, &ct<float, uint8_t, 255>, &ct<float, uint16_t, 65535>, &ct<float, uint32_t, 4294967295>, &bad_convert },
+    { &ct<double, float>, nullptr, &ct<double, int8_t, 127>, &ct<double, int16_t, 32767>, &ct<double, int32_t, 2147483647>, &bad_convert, &ct<double, uint8_t, 255>, &ct<double, uint16_t, 65535>, &ct<double, uint32_t, 4294967295>, &bad_convert },
+    { &ct<int8_t,  float,1,127>, &ct<int8_t,  double,1,127>, &ct<int8_t,  int8_t>, &ct<int8_t,  int16_t>, &ct<int8_t,  int32_t>, &ct<int8_t,  int64_t>, &ct<int8_t,  uint8_t>, &ct<int8_t,  uint16_t>, &ct<int8_t,  uint32_t>, &ct<int8_t,  uint64_t> },
+    { &ct<int16_t, float,1,32767>, &ct<int16_t, double,1,32767>, &ct<int16_t, int8_t>, &ct<int16_t, int16_t>, &ct<int16_t, int32_t>, &ct<int16_t, int64_t>, &ct<int16_t, uint8_t>, &ct<int16_t, uint16_t>, &ct<int16_t, uint32_t>, &ct<int16_t, uint64_t> },
+    { &ct<int32_t, float,1,2147483647>, &ct<int32_t, double,1,2147483647>, &ct<int32_t, int8_t>, &ct<int32_t, int16_t>, &ct<int32_t, int32_t>, &ct<int32_t, int64_t>, &ct<int32_t, uint8_t>, &ct<int32_t, uint16_t>, &ct<int32_t, uint32_t>, &ct<int32_t, uint64_t> },
+    { &bad_convert, &bad_convert, &ct<int64_t, int8_t>, &ct<int64_t, int16_t>, &ct<int64_t, int32_t>, &ct<int64_t, int64_t>, &ct<int64_t, uint8_t>, &ct<int64_t, uint16_t>, &ct<int64_t, uint32_t>, &ct<int64_t, uint64_t> },
+    { &ct<uint8_t,  float,1,255>, &ct<uint8_t,  double,1,255>, &ct<uint8_t, int8_t>, &ct<uint8_t,  int16_t>, &ct<uint8_t,  int32_t>, &ct<uint8_t,  int64_t>, &ct<uint8_t,  uint8_t>, &ct<uint8_t,  uint16_t>, &ct<uint8_t,  uint32_t>, &ct<uint8_t,  uint64_t> },
+    { &ct<uint16_t, float,1,65535>, &ct<uint16_t, double,1,65535>, &ct<uint16_t, int8_t>, &ct<uint16_t, int16_t>, &ct<uint16_t, int32_t>, &ct<uint16_t, int64_t>, &ct<uint16_t, uint8_t>, &ct<uint16_t, uint16_t>, &ct<uint16_t, uint32_t>, &ct<uint16_t, uint64_t> },
+    { &ct<uint32_t, float,1,4294967295>, &ct<uint32_t, double,1,4294967295>, &ct<uint32_t, int8_t>, &ct<uint32_t, int16_t>, &ct<uint32_t, int32_t>, &ct<uint32_t, int64_t>, &ct<uint32_t, uint8_t>, &ct<uint32_t, uint16_t>, &ct<uint32_t, uint32_t>, &ct<uint32_t, uint64_t> },
+    { &bad_convert, &bad_convert, &ct<uint64_t, int8_t>, &ct<uint64_t, int16_t>, &ct<uint64_t, int32_t>, &ct<uint64_t, int64_t>, &ct<uint64_t, uint8_t>, &ct<uint64_t, uint16_t>, &ct<uint64_t, uint32_t>, &ct<uint64_t, uint64_t> },
+};
+
+HOTFISH_LOCAL std::vector<char> repack(const char* src, size_t stride, size_t count,
+                                       hotfish::DType srcType, size_t srcDim,
+                                       hotfish::DType dstType, size_t dstDim) {
+    size_t dstElemSize = dtype_size(dstType);
+    size_t dstAttrSize = dstElemSize * dstDim;
+    size_t outputSize = count * dstAttrSize;
+    std::vector<char> bytes;
+    if (srcType == dstType && srcDim == dstDim) {
+        bytes.reserve(outputSize);
+        for (int i = 0; i < count; ++i) {
+            bytes.insert(bytes.end(), src,
+                         src + dstAttrSize);
+            src += stride;
+        }
+    } else {
+        if (srcDim != dstDim)
+            throw std::runtime_error("dimension conversion not implemented");
+        bytes.resize(outputSize);
+        int i = dtypeIndex(srcType);
+        int j = dtypeIndex(dstType);
+        auto convert = converters[i][j];
+        convert(src, stride, bytes.data(), dstAttrSize, count, dstDim);
+    }
+    return std::move(bytes);
+}
