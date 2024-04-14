@@ -12,6 +12,7 @@ set(hotfish_SOURCES
     image.cc
     semaphore.cc
     rendergraph.cc
+    rendergraph_build.cc
     default.vert
     default.frag
     horizon.vert

@@ -1,0 +1,171 @@
+#ifndef INC_HOTFISH_RENDERGRAPH_BUILD_HPP
+#define INC_HOTFISH_RENDERGRAPH_BUILD_HPP
+
+#include <map>
+#include <vector>
+#include "rendergraph.hpp"
+#include "rendergraph_drawcommand.hpp"
+
+struct BufferBuildData {
+    resource_t resource;
+    size_t byteOffset;
+    size_t stride;
+    size_t byteLength;
+    DType sourceDType;
+    size_t sourceDim;
+    DType destDType;
+    size_t destDim;
+};
+
+struct ImageDataRef {
+    const char* data;
+    size_t size;
+};
+
+struct DrawableBuildData {
+    std::list<RigNode> rigRoots;
+    int transparentsStart, transparentsCount;
+    DrawCommandPtr drawCommands;
+
+    void compile(std::vector<Buffer*>& bufs) {
+        auto rd = compile(drawCommands.get(), bufs);
+        if (rd.replacement) drawCommands = std::move(rd.replacement);
+    }
+
+   private:
+    struct ReplacementData {
+        DrawCommandPtr replacement;
+        bool anyGeometry;
+    };
+
+    ReplacementData compile(DrawCommand* cmd, std::vector<Buffer*>& bufs);
+
+    template <typename List>
+    ReplacementData compileList(List* list, std::vector<Buffer*>& bufs);
+
+    ReplacementData compileJointTransform(DrawJointTransform* xf,
+                                          std::vector<Buffer*>& bufs);
+
+    ReplacementData compileMesh(DrawMeshPlaceholder* mesh,
+                                std::vector<Buffer*>& bufs);
+};
+
+struct RenderGraphBuildData {
+    Scene* scene;
+    std::unordered_map<Texture*, int> texIndices;
+    std::unordered_map<Material*, int> matIndices;
+    std::unordered_map<resource_t, int> resourceBuffers;
+    std::unordered_map<Skin*, int> skinJointListBegin;
+    std::unordered_map<SceneNode*, int> jointIndices;
+    std::vector<ImageDataRef> images;
+    std::vector<PbrMaterial> pbrMaterials;
+    std::vector<BufferBuildData> buffers;
+    std::unordered_map<DrawMeshPlaceholder*, TransparentObject> transparents;
+    std::vector<HorizonUniforms> horizons;
+    std::vector<glm::mat4> jointMatrices;
+    std::vector<glm::mat4> inverseBinds;
+    std::vector<uint32_t> jointLut;
+
+    RenderGraphBuildData(Scene* scene);
+    
+    int textureIndex(Texture* tex) {
+        auto it = texIndices.find(tex);
+        if (it != texIndices.end()) return it->second;
+        int idx = images.size();
+        texIndices[tex] = idx;
+        auto view = scene->resources[tex->imageResource];
+        images.push_back(ImageDataRef{view.data + tex->offset, tex->size});
+        return idx;
+    }
+
+    int textureIndex(Material* material, std::string_view name) {
+        auto tex = material->getTexture(name);
+        if (tex == nullptr) return -1;
+        return textureIndex(tex);
+    }
+
+    int materialIndex(Material* mat) {
+        auto it = matIndices.find(mat);
+        if (it != matIndices.end()) return it->second;
+        int idx = pbrMaterials.size();
+        matIndices[mat] = idx;
+        PbrMaterial cfg{
+            .baseColorTexture = textureIndex(mat, TextureName::baseColor),
+            .metallicRoughnessTexture =
+                textureIndex(mat, TextureName::metallicRoughness),
+            .normalTexture = textureIndex(mat, TextureName::normal),
+        };
+        auto pbr = mat->get<PhysicallyBasedMaterial>();
+        if (pbr != nullptr) {
+            cfg.baseColor = rgba(pbr->baseColor);
+            cfg.roughness = pbr->roughness;
+            cfg.metallic = pbr->metallic;
+            if (pbr->metallicRoughnessTexture.size() > 0)
+                cfg.metallicRoughnessTexture =
+                    textureIndex(mat, pbr->metallicRoughnessTexture);
+            if (pbr->baseColorTexture.size() > 0)
+                cfg.baseColorTexture = textureIndex(mat, pbr->baseColorTexture);
+        }
+        pbrMaterials.push_back(cfg);
+        matIndices[mat] = idx;
+        return idx;
+    }
+
+    int bufferIndex(resource_t resource) {
+        auto it = resourceBuffers.find(resource);
+        if (it != resourceBuffers.end()) return it->second;
+        int index = buffers.size();
+        buffers.emplace_back(BufferBuildData{
+            .resource = resource,
+        });
+        resourceBuffers[resource] = index;
+        return index;
+    }
+
+    int bufferIndex(resource_t resource, size_t byteOffset, size_t stride,
+                    size_t byteLength, DType sourceDType, size_t sourceDim,
+                    DType destDType, size_t destDim) {
+        int index = buffers.size();
+        buffers.emplace_back(BufferBuildData{.resource = resource,
+                                             .byteOffset = byteOffset,
+                                             .stride = stride,
+                                             .byteLength = byteLength,
+                                             .sourceDType = sourceDType,
+                                             .sourceDim = sourceDim,
+                                             .destDType = destDType,
+                                             .destDim = destDim});
+        return index;
+    }
+
+    int jointIndex(SceneNode* joint) {
+        auto it = jointIndices.find(joint);
+        if (it != jointIndices.end()) return it->second;
+        int index = jointIndices.size();
+        jointIndices[joint] = index;
+        jointMatrices.push_back(glm::mat4(1));
+        return index;
+    }
+
+    int skinLutIndex(Skin* skin) {
+        auto it = skinJointListBegin.find(skin);
+        if (it != skinJointListBegin.end()) return it->second;
+        int index = jointLut.size();
+        skinJointListBegin[skin] = index;
+        for (int i = 0; i < skin->jointCount(); ++i) {
+            int j = jointIndex(skin->joint(i));
+            jointLut.push_back(j);
+            inverseBinds.push_back(skin->inverseBind(j)->asGL<glm::mat4>());
+        }
+        return index;
+    }
+
+    int setTransparency(DrawMeshPlaceholder* drawCmd, const glm::vec4& bboxMin,
+                        const glm::vec4& bboxMax) {
+        int index = transparents.size();
+        transparents[drawCmd] = TransparentObject{
+            .index = index, .bboxMin = bboxMin, .bboxMax = bboxMax};
+        return index;
+    }
+};
+
+#endif  // INC_HOTFISH_RENDERGRAPH_BUILD_HPP
