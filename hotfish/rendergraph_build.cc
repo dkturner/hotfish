@@ -371,6 +371,10 @@ HOTFISH_PUBLIC std::string RenderGraphBuilder::jointName(joint_id joint) {
     return std::string();
 }
 
+HOTFISH_PUBLIC std::map<std::string, joint_id> RenderGraphBuilder::jointNames() {
+    return pImpl->build.jointNames;
+}
+
 HOTFISH_PUBLIC joint_id RenderGraphBuilder::findJoint(SceneNode* node, std::string_view name) {
     auto it = pImpl->build.jointNames.find(name.data());
     if (it == pImpl->build.jointNames.end())

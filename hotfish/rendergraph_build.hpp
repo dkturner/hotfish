@@ -57,7 +57,7 @@ struct RenderGraphBuildData {
     std::unordered_map<resource_t, int> resourceBuffers;
     std::unordered_map<Skin*, int> skinJointListBegin;
     std::unordered_map<SceneNode*, int> jointIndices;
-    std::unordered_map<std::string, int> jointNames;
+    std::map<std::string, int> jointNames;
     std::vector<ImageDataRef> images;
     std::vector<PbrMaterial> pbrMaterials;
     std::vector<BufferBuildData> buffers;

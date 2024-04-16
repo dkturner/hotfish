@@ -446,6 +446,7 @@ class RenderGraphBuilder {
         return helpers::cons<MatrixLike>(m);
     }
     std::string jointName(joint_id joint);
+    std::map<std::string, joint_id> jointNames();
    private:
     friend class Marionette;
     struct impl;
