@@ -204,7 +204,7 @@ struct Drawable::impl {
     };
     DrawCommandPtr commands;
     std::list<RigNode> rigRoots;
-    std::unordered_map<bone_id, Bone> bones;
+    std::unordered_map<joint_id, Joint> joints;
     RenderResources* rr;
 
     void initBones() {
@@ -213,7 +213,7 @@ struct Drawable::impl {
     }
 
     void initBones(RigNode& node) {
-        bones.emplace(node.jointMatrixIndex, Bone(&node));
+        joints.emplace(node.jointMatrixIndex, Joint(&node));
         for (auto& child : node.children)
             initBones(child);
     }

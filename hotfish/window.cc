@@ -221,6 +221,10 @@ public:
         hotfish::MouseButtonState state {};
         if (glfwGetMouseButton(window, GLFW_MOUSE_BUTTON_LEFT) == GLFW_PRESS)   
             state |= hotfish::MouseButtonState::LEFT_PRESSED;
+        if (glfwGetMouseButton(window, GLFW_MOUSE_BUTTON_RIGHT) == GLFW_PRESS)
+            state |= hotfish::MouseButtonState::RIGHT_PRESSED;
+        if (glfwGetMouseButton(window, GLFW_MOUSE_BUTTON_MIDDLE) == GLFW_PRESS)
+            state |= hotfish::MouseButtonState::MIDDLE_PRESSED;
         return state;
     }
 

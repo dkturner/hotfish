@@ -105,10 +105,10 @@
             "preLaunchTask": "CMake: build"
         },
         {
-            "name": "Runge-Kutte",
+            "name": "Runge-Kutta",
             "type": "cppdbg",
             "request": "launch",
-            "program": "${workspaceFolder}/build/samples/runge_kutte",
+            "program": "${workspaceFolder}/build/samples/runge_kutta",
             "args": [],
             "stopAtEntry": false,
             "cwd": "${workspaceFolder}/build/samples",
@@ -159,6 +159,31 @@
             "type": "cppdbg",
             "request": "launch",
             "program": "${workspaceFolder}/build/samples/rigging",
+            "args": [],
+            "stopAtEntry": false,
+            "cwd": "${workspaceFolder}/build/samples",
+            "environment": [],
+            "externalConsole": false,
+            "MIMode": "gdb",
+            "setupCommands": [
+                {
+                    "description": "Enable pretty-printing for gdb",
+                    "text": "-enable-pretty-printing",
+                    "ignoreFailures": true
+                },
+                {
+                    "description": "Set Disassembly Flavor to Intel",
+                    "text": "-gdb-set disassembly-flavor intel",
+                    "ignoreFailures": true
+                }
+            ],
+            "preLaunchTask": "CMake: build"
+        },
+        {
+            "name": "Marionette",
+            "type": "cppdbg",
+            "request": "launch",
+            "program": "${workspaceFolder}/build/samples/marionette",
             "args": [],
             "stopAtEntry": false,
             "cwd": "${workspaceFolder}/build/samples",

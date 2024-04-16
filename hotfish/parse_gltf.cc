@@ -274,7 +274,7 @@ class Reader {
             if (hasSkin)
                 states.push_back(skins[n["skin"]]);
             if (hasChildren) {
-                auto cc = scene->add<Container>();
+                auto cc = scene->add<Parallel>();
                 cc->name = "children";
                 actions.push_back(cc);
             }
@@ -298,7 +298,7 @@ class Reader {
                     actions[0]->name = name;
                     nodes.push_back(actions[0]);
                 } else {
-                    auto n = scene->add<Container>(actions);
+                    auto n = scene->add<Parallel>(actions);
                     n->name = name;
                     nodes.push_back(n);
                 }
@@ -313,11 +313,11 @@ class Reader {
             if (n.contains("children") && n["children"].size() > 0) {
                 SceneNode* sn = *it;
                 auto cc = dynamic_cast<ContainerBase*>(sn);
-                Container* children;
+                Parallel* children;
                 if (cc->size() == 0)
-                    children = dynamic_cast<Container*>(cc);
+                    children = dynamic_cast<Parallel*>(cc);
                 else
-                    children = cc->child<Container>("children");
+                    children = cc->child<Parallel>("children");
                 for (auto idx : n["children"])
                     children->add(nodes[idx]);
             }

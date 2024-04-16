@@ -293,8 +293,8 @@ namespace helpers {
 template <typename Mat4A, typename Mat4B>
 inline Mat4A cons(const Mat4B& m) {
     return Mat4A(m[0][0], m[0][1], m[0][2], m[0][3], m[1][0], m[1][1], m[1][2],
-                 m[1][3], m[2][0], m[2][1], m[2][2], m[2][3], m[0][0], m[0][0],
-                 m[0][0], m[0][0]);
+                 m[1][3], m[2][0], m[2][1], m[2][2], m[2][3], m[3][0], m[3][1],
+                 m[3][2], m[3][3]);
 }
 
 template <typename Mat4A>
@@ -309,12 +309,12 @@ class Scene;
 class SceneNode;
 typedef int resource_t;
 typedef int drawable_id;
-typedef int bone_id;
-constexpr bone_id invalidBone = -1;
+typedef int joint_id;
+constexpr joint_id invalidJoint = -1;
 
-class Bone {
+class Joint {
    public:
-    Bone() : node(nullptr) {}
+    Joint() : node(nullptr) {}
     template <typename MatrixLike>
     void setRotation(const MatrixLike& rotation) {
         float r[3][3] = {
@@ -327,8 +327,18 @@ class Bone {
     void setRotation(float m[3][3]);
    private:
     friend class Drawable;
-    Bone(struct RigNode* node): node(node) {}
+    Joint(struct RigNode* node): node(node) {}
     struct RigNode* node;
+};
+
+class Marionette {
+   public:
+    ~Marionette();
+   private:
+    struct impl;
+    std::unique_ptr<impl> pImpl;
+    friend class RenderGraphBuilder;
+    Marionette();
 };
 
 class Drawable {
@@ -340,7 +350,7 @@ class Drawable {
         draw(context, &transform[0].x);
     }
     void draw(DrawContext* context, const float transform[16]);
-    Bone* bone(bone_id id);
+    Joint* joint(joint_id id);
 
    private:
     struct impl;
@@ -418,16 +428,26 @@ class RenderGraphBuilder {
    public:
     RenderGraphBuilder(Scene* scene);
     ~RenderGraphBuilder();
-    drawable_id addDrawable(SceneNode* node);
-    bone_id findBone(SceneNode* node, std::string_view name);
     std::unique_ptr<RenderGraph> create(ResourceGroup* resourceGroup,
                                         RenderPass* renderPass = nullptr);
-
+    drawable_id addDrawable(SceneNode* node);
     template <typename ...Nodes>
     auto addDrawables(Nodes ...args) {
         return std::make_tuple(addDrawable(args)...);
     }
+    joint_id findJoint(SceneNode* node, std::string_view name);
+    std::vector<joint_id> rootJoints(drawable_id drawable);
+    std::vector<joint_id> childJoints(joint_id parentJoint);
+    void jointTransform(joint_id joint, float m[4][4]);
+    template <typename MatrixLike>
+    inline MatrixLike jointTransform(joint_id joint) {
+        float m[4][4];
+        jointTransform(joint, m);
+        return helpers::cons<MatrixLike>(m);
+    }
+    std::string jointName(joint_id joint);
    private:
+    friend class Marionette;
     struct impl;
     std::unique_ptr<impl> pImpl;
 };
@@ -816,9 +836,30 @@ class Container : public ContainerBase {
  * \see Apply, Container
  */
 class Parallel : public ContainerBase {
+   public:
+    void add(SceneNode* child) { insertChild(size(), child); }
+    void remove(SceneNode* child) { removeChild(child); }
+
    protected:
     friend class Scene;
     Parallel(Scene* scene) : ContainerBase(scene) {}
+
+    template <typename... Node>
+    Parallel(Scene* scene, Node... children) : ContainerBase(scene) {
+        (add(children), ...);
+    }
+
+    template <typename Iterator>
+    Parallel(Scene* scene, Iterator begin, Iterator end)
+        : ContainerBase(scene) {
+        for (auto it = begin; it != end; ++it) add(*it);
+    }
+
+    template <typename List>
+    Parallel(Scene* scene, const List& list) : ContainerBase(scene) {
+        for (SceneNode* it : list) add(it);
+    }
+
     HOTFISH_ACCEPTS_VISITORS(hotfish, Parallel)
 };
 
@@ -951,9 +992,10 @@ class Transform : public SceneNode {
     float matrix[4][4];
 
     template <typename T>
-    void set(const T& otherMatrix) {
+    Transform* set(const T& otherMatrix) {
         for (int i = 0; i < 4; ++i)
             for (int j = 0; j < 4; ++j) matrix[i][j] = otherMatrix[i][j];
+        return this;
     }
 
     template <typename T>
@@ -965,7 +1007,7 @@ class Transform : public SceneNode {
     }
 
     template<typename Matrix>
-    void multiply(const Matrix& other) {
+    Transform* multiply(const Matrix& other) {
         for (int j = 0; j < 4; ++ j) {
             float i0 = other[0][0] * matrix[j][0] + other[1][0] * matrix[j][1] +
                        other[2][0] * matrix[j][2] + other[3][0] * matrix[j][3];
@@ -980,6 +1022,7 @@ class Transform : public SceneNode {
             matrix[j][2] = i2;
             matrix[j][3] = i3;
         }
+        return this;
     }
 
     template<typename GLM>
@@ -992,33 +1035,28 @@ class Transform : public SceneNode {
         );
     }
 
-    void rotate(float x, float y, float z, float w) {
+    Transform* rotate(float x, float y, float z, float w) {
         auto R = rotationFromQuaternion<MinimalMat4>(x, y, z, w);
         multiply(R);
-        // float xx = x*x, yy = y*y, zz=z*z, ww=w*w;
-        // float s = 2/(xx + yy + zz + ww);
-        // float r[4][4] = {
-        //     {1 - s*(yy + zz),   s*(x*y + z*w),   s*(x*z - y*w), 0},
-        //     {  s*(x*y - z*w), 1 - s*(xx + zz),   s*(y*z + x*w), 0},
-        //     {  s*(x*z + y*w),   s*(y*z - x*w), 1 - s*(xx + yy), 0},
-        //     {        0      ,         0      ,         0      , 1},
-        // };
-        // multiply(r);
+        return this;
     }
-    void translate(float x, float y, float z) {
+    Transform* translate(float x, float y, float z) {
         for (int j = 0; j < 4; ++ j) {
             matrix[j][0] += matrix[j][3] * x;
             matrix[j][1] += matrix[j][3] * y;
             matrix[j][2] += matrix[j][3] * z;
         }
+        return this;
     }
-    void scale(float x, float y, float z) {
+    Transform* scale(float x, float y, float z) {
         for (int j = 0; j < 4; ++j) {
             matrix[j][0] *= x;
             matrix[j][1] *= y;
             matrix[j][2] *= z;
         }
+        return this;
     }
+    inline Transform* scale(float s) { return scale(s, s, s); }
 
    protected:
     friend class Scene;

@@ -1,3 +1,4 @@
+#include <deque>
 #include "rendergraph_build.hpp"
 
 static const PbrMaterial defaultMaterial {
@@ -31,6 +32,7 @@ RenderGraphBuildData::RenderGraphBuildData(Scene* scene) {
 struct BuildJoints {
     RenderGraphBuildData& build;
     DrawableBuildData& drawable;
+    std::deque<SceneNode*> stack;
 
     BuildJoints(RenderGraphBuildData& build, DrawableBuildData& drawable)
         : build(build), drawable(drawable) {}
@@ -43,24 +45,39 @@ struct BuildJoints {
         node->accept<RigNode*>(*this, xf, parent);
     }
 
-    RigNode* current(SceneNode* self, const glm::mat4& transform,
-                     RigNode* parent) {
+    RigNode* current(SceneNode* self, const glm::mat4& transform, RigNode* parent) {
         auto it = build.jointIndices.find(self);
         if (it == build.jointIndices.end()) return parent;
         RigNode cur{.parent = parent,
                     .jointMatrixIndex = it->second,
                     .MinvMjoint = transform,
                     .animation = glm::mat4(1)};
+        std::string name = self->name;
+        if (name.length() == 0) {
+            for (auto s : stack) {
+                if (s->name.length() > 0) {
+                    name = s->name;
+                    break;
+                }
+            }
+        }
+        // if (parent == nullptr)
+        //     std::cout << "root: " << name << " " << it->second << std::endl;
+        // else
+        //     std::cout << name << " " << it->second << " child of " << parent->jointMatrixIndex << std::endl;
+        build.jointNames[name] = it->second;
         if (parent != nullptr)
             cur.MinvMjoint =
                 glm::inverse(build.jointMatrices[parent->jointMatrixIndex]) *
                 transform;
         build.jointMatrices[it->second] = transform;
         RigNode* node;
-        if (parent == nullptr)
+        if (parent == nullptr) {
             node = &drawable.rigRoots.emplace_back(std::move(cur));
-        else
+        } else {
             node = &parent->children.emplace_back(std::move(cur));
+            build.jointParents[node->jointMatrixIndex] = parent->jointMatrixIndex;
+        }
         return node;
     }
 
@@ -69,20 +86,25 @@ struct BuildJoints {
     }
     RigNode* visit(Skin* skin, glm::mat4& transform, RigNode* parent) { return nullptr; }
     RigNode* visit(Container* container, glm::mat4& transform, RigNode* parent) {
+        stack.push_front(container);
         auto cur = current(container, transform, parent);
         glm::mat4 xf = transform;
         for (auto child : container->children) cur = child->accept<RigNode*>(*this, xf, cur);
+        stack.pop_front();
         return cur;
     }
     RigNode* visit(Parallel* container, glm::mat4& transform, RigNode* parent) {
+        stack.push_front(container);
         auto cur = current(container, transform, parent);
         for (auto child : container->children) {
             glm::mat4 xf = transform;
             child->accept<RigNode*>(*this, xf, cur);
         }
+        stack.pop_front();
         return cur;
     }
     RigNode* visit(Apply* container, glm::mat4& transform, RigNode* parent) {
+        stack.push_front(container);
         auto cur = current(container, transform, parent);
         glm::mat4 xf = transform;
         for (auto child : container->state()) cur = child->accept<RigNode*>(*this, xf, cur);
@@ -90,6 +112,7 @@ struct BuildJoints {
             glm::mat4 childCopy = xf;
             child->accept(*this, childCopy, cur);
         }
+        stack.pop_front();
         return cur;
     }
     RigNode* visit(Transform* xf, glm::mat4& transform, RigNode* parent) {
@@ -317,24 +340,42 @@ HOTFISH_PUBLIC drawable_id RenderGraphBuilder::addDrawable(SceneNode* node) {
     return index;
 }
 
-HOTFISH_PUBLIC bone_id RenderGraphBuilder::findBone(SceneNode* node, std::string_view name) {
-    auto named = node->find(name);
-    if (named == nullptr)
-        return invalidBone;
-    auto it = pImpl->build.jointIndices.find(named);
-    if (it != pImpl->build.jointIndices.end())
-        return it->second;
-    auto cont = dynamic_cast<ContainerBase*>(named);
-    if (cont == nullptr)
-        return invalidBone;
-    for (auto child : cont->children) {
-        if (child->name.length() == 0) {
-            it = pImpl->build.jointIndices.find(child);
-            if (it != pImpl->build.jointIndices.end())
-                return it->second;
-        }
+HOTFISH_PUBLIC std::vector<joint_id> RenderGraphBuilder::rootJoints(drawable_id drawable) {
+    std::vector<joint_id> result;
+    for (auto& rn : pImpl->drawables[drawable].rigRoots)
+        result.push_back(rn.jointMatrixIndex);
+    return std::move(result);
+}
+
+HOTFISH_PUBLIC std::vector<joint_id> RenderGraphBuilder::childJoints(joint_id parentId) {
+    std::vector<joint_id> result;
+    for (int i = 0; i < pImpl->build.jointParents.size(); ++ i) {
+        if (pImpl->build.jointParents[i] == parentId)
+            result.push_back(i);
     }
-    return invalidBone;
+    return std::move(result);
+}
+
+HOTFISH_PUBLIC void RenderGraphBuilder::jointTransform(joint_id joint, float m[4][4]) {
+    auto& t = pImpl->build.jointMatrices[joint];
+    for (int i = 0; i < 4; ++i)
+        for (int j = 0; j < 4; ++j)
+            m[i][j] = t[i][j];
+}
+
+HOTFISH_PUBLIC std::string RenderGraphBuilder::jointName(joint_id joint) {
+    for (auto kv : pImpl->build.jointNames) {
+        if (kv.second == joint)
+            return kv.first;
+    }
+    return std::string();
+}
+
+HOTFISH_PUBLIC joint_id RenderGraphBuilder::findJoint(SceneNode* node, std::string_view name) {
+    auto it = pImpl->build.jointNames.find(name.data());
+    if (it == pImpl->build.jointNames.end())
+        return invalidJoint;
+    return it->second;
 }
 
 HOTFISH_PUBLIC std::unique_ptr<RenderGraph> RenderGraphBuilder::create(

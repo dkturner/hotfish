@@ -57,12 +57,14 @@ struct RenderGraphBuildData {
     std::unordered_map<resource_t, int> resourceBuffers;
     std::unordered_map<Skin*, int> skinJointListBegin;
     std::unordered_map<SceneNode*, int> jointIndices;
+    std::unordered_map<std::string, int> jointNames;
     std::vector<ImageDataRef> images;
     std::vector<PbrMaterial> pbrMaterials;
     std::vector<BufferBuildData> buffers;
     std::unordered_map<DrawMeshPlaceholder*, TransparentObject> transparents;
     std::vector<HorizonUniforms> horizons;
     std::vector<glm::mat4> jointMatrices;
+    std::vector<joint_id> jointParents;
     std::vector<glm::mat4> inverseBinds;
     std::vector<uint32_t> jointLut;
 
@@ -143,6 +145,7 @@ struct RenderGraphBuildData {
         int index = jointIndices.size();
         jointIndices[joint] = index;
         jointMatrices.push_back(glm::mat4(1));
+        jointParents.push_back(invalidJoint);
         return index;
     }
 

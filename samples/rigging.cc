@@ -44,8 +44,8 @@ class Graphics {
    public:
     std::unique_ptr<RenderGraph> scene;
     Drawable* riggedFigure;
-    Bone* rightUpperArm;
-    Bone* rightLowerArm;
+    Joint* rightUpperArm;
+    Joint* rightLowerArm;
 
     Graphics(ResourceGroup* rg) {
         auto scene = std::make_unique<Scene>();
@@ -53,12 +53,12 @@ class Graphics {
         !Describe(riggedModel);
         auto rgb = scene->addRenderer();
         auto riggedFigurelId = rgb->addDrawable(riggedModel);
-        auto rightUpperArm = rgb->findBone(riggedModel, "UpperArm_R");
-        auto rightLowerArm = rgb->findBone(riggedModel, "LowerArm_R");
+        auto rightUpperArm = rgb->findJoint(riggedModel, "UpperLeg_L");
+        auto rightLowerArm = rgb->findJoint(riggedModel, "LowerArm_R");
         this->scene = rgb->create(rg);
         this->riggedFigure = this->scene->drawable(riggedFigurelId);
-        this->rightUpperArm = riggedFigure->bone(rightUpperArm);
-        this->rightLowerArm = riggedFigure->bone(rightLowerArm);
+        this->rightUpperArm = riggedFigure->joint(rightUpperArm);
+        this->rightLowerArm = riggedFigure->joint(rightLowerArm);
     }
 };
 
@@ -81,7 +81,7 @@ int main() {
         gfx.rightUpperArm->setRotation(glm::mat3(glm::rotate(
             glm::mat4(1), -0.2f+0.8f*sin(float(clock()) / 10000), glm::vec3(0, 1, 0))));
         gfx.rightLowerArm->setRotation(glm::mat3(glm::rotate(
-            glm::mat4(1), -0.2f+0.3f*sin(float(clock()) / 17183), glm::vec3(0, 1, 0))));
+            glm::mat4(1), 0.5f*sin(float(clock()) / 17183), glm::vec3(0, 0, 1))));
         gfx.riggedFigure->draw(dc, dragRotation * modelRotation);
     }
     window->waitIdle();

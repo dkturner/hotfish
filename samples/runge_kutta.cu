@@ -254,6 +254,7 @@ int main() {
         std::cout << "No supported CUDA device" << std::endl;
         return 0;
     }
+    cudaSetDeviceFlags(cudaDeviceScheduleBlockingSync);
     auto vertexBuf = hotfish::TimedBuffer(app.get(), hotfish::Timer(), sizeof(Vertex) * numberOfParticles);
     cudaVertex = (Vertex*)cuda->mapBuffer(vertexBuf);
 

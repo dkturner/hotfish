@@ -238,7 +238,7 @@ static void setJointMatrices(std::list<RigNode>& rigs,
     }
 }
 
-HOTFISH_PUBLIC void Bone::setRotation(float m[3][3]) {
+HOTFISH_PUBLIC void Joint::setRotation(float m[3][3]) {
     for (int i = 0; i < 3; ++ i)
         for (int j = 0; j < 3; ++ j)
             node->animation[i][j] = m[i][j];
@@ -270,8 +270,8 @@ HOTFISH_PUBLIC void Drawable::draw(DrawContext* dc, const float transform[16]) {
     }
 }
 
-HOTFISH_PUBLIC Bone* Drawable::bone(bone_id id) {
-    return &pImpl->bones[id];
+HOTFISH_PUBLIC Joint* Drawable::joint(joint_id id) {
+    return &pImpl->joints[id];
 }
 
 HOTFISH_PUBLIC RenderGraph::RenderGraph(std::unique_ptr<impl> pImpl)
