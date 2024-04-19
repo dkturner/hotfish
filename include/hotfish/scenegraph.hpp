@@ -73,7 +73,9 @@ struct MinimalMat4 {
     MinimalVec4 cols[4];
 };
 
-template<typename Mat4>
+// Builds a 4x4 rotation matrix of your choice from a quaternion. The
+// quaternion need not be normalized.
+template <typename Mat4>
 inline Mat4 rotationFromQuaternion(float x, float y, float z, float w) {
     // Epsilon here seems large, but the difference between the errors
     // in the "normalized" vector and the original error would be less
@@ -91,6 +93,31 @@ inline Mat4 rotationFromQuaternion(float x, float y, float z, float w) {
         1 - s*(yy + zz), s*(x*y + z*w), s*(x*z - y*w), 0,
         s*(x*y - z*w), 1 - s*(xx + zz), s*(y*z + x*w), 0,
         s*(x*z + y*w), s*(y*z - x*w), 1 - s*(xx + yy), 0,
+        0, 0, 0, 1
+    );
+}
+
+// Builds a 4x4 rotation matrix of your choice from Lie algebra coordinates.
+// The 3x3 rotation submatrix R is
+//
+//          (  0 -z  y )
+//   R = exp{  z  0 -x }
+//          ( -y  x  0 )
+//
+template <typename Mat4>
+inline Mat4 rotationFromLieCoordinates(float x, float y, float z) {
+    constexpr float eps = 1/4096.0f;
+    float x2 = x*x, y2=y*y, z2=z*z;
+    float s2 = x2 + y2 + z2;
+    if (s2 < eps) return Mat4(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1);
+    float s = std::sqrt(s2);
+    float k = 1 / s2;
+    float cos_s = std::cos(s), sin_s = std::sin(s);
+    float ccos = 1 - cos_s;
+    return Mat4(
+        k*(x2 + cos_s*(y2 + z2)), k*(x*y*ccos + s*z*sin_s), k*(x*z*ccos - s*y*sin_s), 0,
+        k*(x*y*ccos - s*z*sin_s), k*(y2 + cos_s*(x2 + z2)), k*(y*z*ccos + s*x*sin_s), 0,
+        k*(x*z*ccos + s*y*sin_s), k*(y*z*ccos - s*x*sin_s), k*(z2 + cos_s*(x2 + y2)), 0,
         0, 0, 0, 1
     );
 }

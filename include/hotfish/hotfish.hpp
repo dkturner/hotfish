@@ -41,6 +41,11 @@
 #endif
 #endif
 
+#ifdef __CUDACC__
+#define HOTFISH_CUDASHAREDFN __host__ __device__
+#else
+#define HOTFISH_CUDASHAREDFN
+#endif
 
 namespace hotfish {
 

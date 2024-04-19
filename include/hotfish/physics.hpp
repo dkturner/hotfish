@@ -12,12 +12,6 @@
 
 namespace hotfish {
 
-#ifdef __CUDACC__
-#define HOTFISH_CUDASHAREDFN __host__ __device__
-#else
-#define HOTFISH_CUDASHAREDFN
-#endif
-
 template <typename Float>
 inline HOTFISH_CUDASHAREDFN Float lerp(Float t, Float v0, Float v1) {
 #ifdef __CUDACC__

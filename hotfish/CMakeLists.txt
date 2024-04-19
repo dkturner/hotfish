@@ -11,6 +11,8 @@ set(hotfish_SOURCES
     descriptor.cc
     image.cc
     semaphore.cc
+    marionette.cc
+    marionette_physics.cc
     rendergraph.cc
     rendergraph_build.cc
     default.vert
@@ -25,6 +27,11 @@ set(hotfish_SOURCES
     parse_gltf.cc
     blender.cc
 )
+
+if(CMAKE_CUDA_COMPILER)
+    list(APPEND hotfish_SOURCES
+        marionette_physics.cu)
+endif()
 
 file(GLOB SHADERS *.vert *.frag *.comp)
 foreach(SHADER IN LISTS SHADERS)
@@ -57,6 +64,9 @@ set_target_properties(hotfish PROPERTIES PREFIX "")
 target_compile_definitions(hotfish PUBLIC BUILDING_HOTFISH_DLL)
 if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
     target_compile_options(hotfish PUBLIC -Wno-attributes)
+endif()
+if(CMAKE_CUDA_COMPILER)
+    target_compile_definitions(hotfish PUBLIC BUILDING_HOTFISH_CUDA_SUPPORT)
 endif()
 # target_compile_definitions(hotfish PRIVATE HOTFISH_TRACE)
 target_include_directories(hotfish 
