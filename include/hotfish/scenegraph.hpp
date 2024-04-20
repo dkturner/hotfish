@@ -1359,6 +1359,7 @@ class Horizon : public SceneNode {
     float fog;
     float humidity;
     float timeOfDay;
+    float scale; // world units per metre
     FloorPattern floorPattern;
    protected:
     friend class Scene;
@@ -1367,6 +1368,7 @@ class Horizon : public SceneNode {
         fog = 0.1;
         humidity = 0.2;
         timeOfDay = 11;
+        scale = 1;
         floorPattern = FloorPattern::sand;
     }
 

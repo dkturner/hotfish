@@ -281,7 +281,9 @@ int main() {
     glm::mat4 simRotation = glm::mat4(1.0f);
 
     auto scene = std::make_unique<hotfish::Scene>();
-    scene->add<hotfish::Horizon>();
+    auto horz = scene->add<hotfish::Horizon>();
+    horz->floorAltitude = -30;
+    horz->scale = 10;
     auto handGraph = scene->loadglTF("hand.gltf");
     auto ballGraph = scene->loadglTF("ball.gltf");
     auto modeGraph = scene->loadglTF("rkmodes.gltf");

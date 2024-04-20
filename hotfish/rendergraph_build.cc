@@ -327,7 +327,8 @@ HOTFISH_PUBLIC RenderGraphBuilder::RenderGraphBuilder(Scene* scene)
                 .fog = horizon->fog,
                 .humidity = horizon->humidity,
                 .timeOfDay = horizon->timeOfDay,
-                .floorPattern = horizon->floorPattern
+                .scale = horizon->scale,
+                .floorPattern = horizon->floorPattern,
         });
     }
 }

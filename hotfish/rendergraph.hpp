@@ -29,6 +29,7 @@ struct HorizonUniforms {
     float fog;
     float humidity;
     float timeOfDay;
+    float scale;
     int floorPattern;
 };
 
