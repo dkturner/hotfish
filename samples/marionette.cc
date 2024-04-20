@@ -141,30 +141,53 @@ class Graphics {
 int main() {
     auto window = Window::create(validationEnabled, "Marionette demo", 800, 600);
     Graphics gfx(window.get());
-    gfx.scene->camera(vec3(0, -5, 2), vec3(0, 0, 1), vec3(0, 0, 1));
-    Arcball arcball(gfx.scene.get(), 0, 0, 1, 1);
-    mat4 modelRotation(1);
+    vec3 cameraOriginalPos = vec3(0, -5, 2);
+    float cameraRotate = 0, cameraPitch = 0, cameraZoom = 1;
     std::array names = { "UpperArm_R", "LowerArm_R", "UpperArm_L", "LowerArm_L", "UpperLeg_L", "UpperLeg_R" };
     int idx = 0;
     bool mouseDown = false;
+    bool dragging;
+    WindowCoordinate dragStart;
     while (!window->shouldClose()) {
         window->pollEvents();
-        mat4 dragRotation(1);
-        if (arcball.dragInProgress())
-            dragRotation = arcball.dragMatrix<mat4>();
-        if (arcball.dragCompleted()) {
-            modelRotation = dragRotation * modelRotation;
-            dragRotation = mat4(1);
+        float dcR = 0, dcP = 0, dcZ = 0;
+        if (window->mouseButtons().leftPressed()) {
+            if (!dragging) {
+                dragStart = window->mousePosition();
+                dragging = true;
+                window->cursorMode(lockedCursor);
+            }
         }
+        if (dragging) {
+            auto pos = window->mousePosition();
+            dcR = (dragStart.x - pos.x) * M_PI / 300;
+            dcP = (dragStart.y - pos.y) * M_PI / 300;
+        }
+        if (!window->mouseButtons().leftPressed()) {
+            if (dragging) {
+                cameraRotate += dcR;
+                cameraPitch += dcP;
+                dcR = dcP = dcZ = 0;
+                dragging = false;
+                window->cursorMode(normalCursor);
+            }
+        }
+        vec3 cameraPos = vec3(
+            scale(
+                rotate(
+                    rotate(mat4(1), cameraRotate + dcR, vec3(0, 0, 1)),
+                    cameraPitch + dcP, vec3(1, 0, 0)),
+                vec3(cameraZoom + dcZ)) * vec4(cameraOriginalPos, 1)
+        );
+        gfx.scene->camera(cameraPos, vec3(0, 0, 1), vec3(0, 0, 1));
         DrawScope dc(window.get());
         gfx.scene->drawBackground(dc);
-        auto M = dragRotation * modelRotation;
-        gfx.riggedFigure->draw(dc, M);
-        gfx.axes->draw(dc, M);
+        gfx.riggedFigure->draw(dc);
+        gfx.axes->draw(dc);
         for (auto& j : gfx.joints) {
             if (j.name == names[idx]) {
                 gfx.pitch(&j, 0.5 * sin(clock() / 10000.0f));
-                gfx.axes->draw(dc, M * j.L);
+                gfx.axes->draw(dc, j.L);
             }
         }
         if (window->mouseButtons().rightPressed()) {

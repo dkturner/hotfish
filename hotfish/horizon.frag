@@ -56,7 +56,7 @@ vec3 pbr(vec3 V, vec3 N, vec3 L, vec3 baseColor, vec3 diffuseColor, vec3 specula
 }
 
 void main() {
-    vec3 light_dir = vec3(0,0,1); // TODO
+    vec3 light_dir = vec3(-0.13,0.55,0.825); // TODO
     float cos_zen = fragRay.z;
     float atmo_km = sqrt(40589641*cos_zen*cos_zen + 1284200) - 6371*cos_zen;
     float scatter_mix = 2 / (1 + exp(-atmo_km / 1200)) - 1;
@@ -72,8 +72,8 @@ void main() {
         if (ground.y < 0)
             checker = 1 - checker;
         vec3 baseColor = checker > 0 ? vec3(1) : vec3(0);
-        ground_clr = pbr(fragRay, vec3(0,0,1), light_dir, baseColor, vec3(1), vec3(1), 0.1, 0.8);
-        float haze_mix = (2 / (1 + exp(-ground.y / 50)) - 1) * step(0, -sign(fragRay.z)) + step(0, sign(fragRay.z));
+        ground_clr = pbr(-fragRay, vec3(0,0,1), light_dir, baseColor, vec3(1), vec3(1), 0.1, 0.05);
+        float haze_mix = (1 / (1 + exp(10 - ground_dist / 5)) ) * step(0, -sign(fragRay.z)) + step(0, sign(fragRay.z));
         ground_clr = mix(ground_clr, vec3(0.5), haze_mix);
     } else {
         ground_clr = mix(vec3(0.9176, 0.8314, 0.5529), vec3(0.3451, 0.3647, 0.3804), fog_mix);
@@ -84,7 +84,11 @@ void main() {
     outColor = vec4(final_clr, 1);
     //outColor = vec4(-fragRay.z,0,fragRay.z,1);
 
-    vec4 groundProj = ubo.proj * ubo.view * vec4(ground, 1);
-    float depth = groundProj.z / groundProj.w * step(0.01, -fragRay.z) + 0.999*step(0.01, fragRay.z);
-    gl_FragDepth = depth;
+    if (fragRay.z < -0.01) {
+        vec4 groundProj = ubo.proj * ubo.view * vec4(ground, 1);
+        float depth = groundProj.z / groundProj.w;
+        gl_FragDepth = depth;
+    } else {
+        gl_FragDepth = 0.9999;
+    }
 }

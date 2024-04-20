@@ -743,7 +743,7 @@ struct WindowCoordinate {
 enum CursorMode {
     normalCursor = 0x00034001,
     hiddenCursor = 0x00034002,
-    lockedCursor = 0x00034002,
+    lockedCursor = 0x00034003,
 };
 
 class MouseButtonState {
