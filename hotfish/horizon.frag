@@ -63,9 +63,9 @@ void main() {
     vec3 bluesky_clr = mix(vec3(0.2235, 0.5333, 0.9412), vec3(0.6627, 0.7843, 0.8431), scatter_mix);
     float ground_dist = (horz.floorAltitude - eyePosition.z) * avoidDivideByZero(fragRay.z);
     float fog_mix = 2 / (1 + exp(-ground_dist / 200 * horz.fog)) - 1;
+    vec3 ground = eyePosition + ground_dist * fragRay;
     vec3 ground_clr;
     if (horz.floorPattern == 1) {
-        vec3 ground = eyePosition + ground_dist * fragRay;
         int checker = (int(ground.x) ^ int(ground.y)) & 1;
         if (ground.x < 0)
             checker = 1 - checker;
@@ -83,4 +83,8 @@ void main() {
 
     outColor = vec4(final_clr, 1);
     //outColor = vec4(-fragRay.z,0,fragRay.z,1);
+
+    vec4 groundProj = ubo.proj * ubo.view * vec4(ground, 1);
+    float depth = groundProj.z / groundProj.w * step(0.01, -fragRay.z) + 0.999*step(0.01, fragRay.z);
+    gl_FragDepth = depth;
 }
