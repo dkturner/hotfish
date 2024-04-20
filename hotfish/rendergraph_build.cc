@@ -322,10 +322,13 @@ HOTFISH_PUBLIC RenderGraphBuilder::RenderGraphBuilder(Scene* scene)
     : pImpl(std::make_unique<impl>(scene)) {
     for (auto horizon : scene->nodesOfType<Horizon>()) {
         pImpl->build.horizons.emplace_back(
-            HorizonUniforms{.floorAltitude = horizon->floorAltitude,
-                            .fog = horizon->fog,
-                            .humidity = horizon->humidity,
-                            .timeOfDay = horizon->timeOfDay});
+            HorizonUniforms{
+                .floorAltitude = horizon->floorAltitude,
+                .fog = horizon->fog,
+                .humidity = horizon->humidity,
+                .timeOfDay = horizon->timeOfDay,
+                .floorPattern = horizon->floorPattern
+        });
     }
 }
 

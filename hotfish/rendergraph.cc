@@ -335,6 +335,14 @@ HOTFISH_PUBLIC void RenderGraph::slerpCamera(float cpos[3], float fp[3],
         glm::inverse(pImpl->resources.uniforms.view);
 }
 
+HOTFISH_PUBLIC void RenderGraph::setCamera(float m[4][4]) {
+    pImpl->resources.uniforms.view = glm::mat4(
+        m[0][0], m[0][1], m[0][2], m[0][3], m[1][0], m[1][1], m[1][2], m[1][3],
+        m[2][0], m[2][1], m[2][2], m[2][3], m[3][0], m[3][1], m[3][2], m[3][3]);
+    pImpl->resources.uniforms.viewInv =
+        glm::inverse(pImpl->resources.uniforms.view);
+}
+
 HOTFISH_PUBLIC void RenderGraph::PVptrs(float*& view, float*& viewInv,
                                         float*& proj, float*& projInv) const {
     view = glm::value_ptr(pImpl->resources.uniforms.view);

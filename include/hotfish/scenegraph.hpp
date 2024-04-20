@@ -428,6 +428,18 @@ class RenderGraph {
         slerpCamera(cpos, fp, up, transitionSeconds);
     }
 
+    template <typename Mat4>
+    void camera(const Mat4& viewtransform) {
+        const Mat4& m = viewtransform;
+        float mij[4][4] = { 
+            { m[0][0], m[0][1], m[0][2], m[0][3] },
+            { m[1][0], m[1][1], m[1][2], m[1][3] },
+            { m[2][0], m[2][1], m[2][2], m[2][3] },
+            { m[3][0], m[3][1], m[3][2], m[3][3] },
+        };
+        setCamera(mij);
+    }
+
     template <typename Vec3>
     std::tuple<Vec3, Vec3> worldRay(WindowCoordinate coord) {
         float ray[2][3];
@@ -448,6 +460,7 @@ class RenderGraph {
     RenderGraph(std::unique_ptr<impl> pImpl);
     void worldRay(WindowCoordinate coord, float result[2][3]);
     void slerpCamera(float cpos[3], float fp[3], float up[3], float transitionTime);
+    void setCamera(float m[4][4]);
     void PVptrs(float*& view, float*& viewInv, float*& proj, float*& projInv) const;
 };
 
@@ -1321,12 +1334,32 @@ class Mesh : public SceneNode {
     HOTFISH_ACCEPTS_VISITORS(hotfish, Mesh)
 };
 
+class FloorPattern {
+   public:
+    enum Value {
+        sand = 0,
+        checkerboard = 1,
+    };
+    FloorPattern() = default;
+    constexpr FloorPattern(Value value) : value(value) {}
+    constexpr operator Value() const { return value; }
+    explicit operator bool() const = delete;
+    template <typename T>
+    T as() const {
+        return static_cast<T>(value);
+    }
+
+   private:
+    Value value;
+};
+
 class Horizon : public SceneNode {
    public:
     float floorAltitude;
     float fog;
     float humidity;
     float timeOfDay;
+    FloorPattern floorPattern;
    protected:
     friend class Scene;
     Horizon(Scene* scene) : SceneNode(scene) {
@@ -1334,6 +1367,7 @@ class Horizon : public SceneNode {
         fog = 0.1;
         humidity = 0.2;
         timeOfDay = 11;
+        floorPattern = FloorPattern::sand;
     }
 
     HOTFISH_ACCEPTS_VISITORS(hotfish, Horizon)
