@@ -132,8 +132,8 @@ target_link_libraries(SPIRV-Tools-link   INTERFACE SPIRV-Tools-opt)
 set(THREADS_PREFER_PTHREAD_FLAG ON)
 find_package(Threads)
 target_link_libraries(OSDependent        INTERFACE Threads::Threads)
-target_link_libraries(MachineIndependent INTERFACE OGLCompiler OSDependent GenericCodeGen)
-target_link_libraries(glslang            INTERFACE OGLCompiler OSDependent MachineIndependent)
+target_link_libraries(MachineIndependent INTERFACE OSDependent GenericCodeGen)
+target_link_libraries(glslang            INTERFACE OSDependent MachineIndependent)
 
 target_link_libraries(SPIRV              INTERFACE MachineIndependent SPIRV-Tools-opt)
 

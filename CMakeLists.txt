@@ -31,12 +31,12 @@ if(NOT SPIRV-Tools)
     add_library(SPIRV-Tools ALIAS SPIRV-Tools-static)
 endif()
 
-# have to do some patchy stuff to work around some sketchy stuff in shaderc
-# get_target_property(GLSL_Include_Base glslang::glslang INTERFACE_INCLUDE_DIRECTORIES)
-# target_include_directories(glslang::glslang INTERFACE "${GLSL_Include_Base}/glslang")
-set(spirv-tools_SOURCE_DIR "${PROJECT_SOURCE_DIR}/extern/shaderc")  # for the build-version.inc updater
-set(glslang_SOURCE_DIR "${PROJECT_SOURCE_DIR}/extern/shaderc")
-# End glslang and SPIRV imports
+# # have to do some patchy stuff to work around some sketchy stuff in shaderc
+# # get_target_property(GLSL_Include_Base glslang::glslang INTERFACE_INCLUDE_DIRECTORIES)
+# # target_include_directories(glslang::glslang INTERFACE "${GLSL_Include_Base}/glslang")
+# set(spirv-tools_SOURCE_DIR "${PROJECT_SOURCE_DIR}/extern/shaderc")  # for the build-version.inc updater
+# set(glslang_SOURCE_DIR "${PROJECT_SOURCE_DIR}/extern/shaderc")
+# # End glslang and SPIRV imports
 
 # download submodules
 find_package(Git QUIET)
@@ -63,11 +63,11 @@ set(GLFW_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 set(GLFW_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
 add_subdirectory(extern/glfw3)
 
-set(SHADERC_SKIP_TESTS ON CACHE BOOL "" FORCE)
-set(SHADERC_SKIP_EXAMPLES ON CACHE BOOL "" FORCE)
-set(SHADERC_SKIP_INSTALL ON CACHE BOOL "" FORCE)
-add_subdirectory(extern/shaderc)
-target_include_directories(shaderc_util PUBLIC "${glslang_INCLUDE_DIRS}/glslang")
+# set(SHADERC_SKIP_TESTS ON CACHE BOOL "" FORCE)
+# set(SHADERC_SKIP_EXAMPLES ON CACHE BOOL "" FORCE)
+# set(SHADERC_SKIP_INSTALL ON CACHE BOOL "" FORCE)
+# add_subdirectory(extern/shaderc)
+# target_include_directories(shaderc_util PUBLIC "${glslang_INCLUDE_DIRS}/glslang")
 
 add_subdirectory(extern/glm)
 add_subdirectory(extern/VulkanMemoryAllocator)
