@@ -91,17 +91,32 @@ class Reader {
     void readImages() {
         if (!document.contains("images"))
             return;
+        auto dump = document["images"].dump();
         for (auto img : document["images"]) {
-            std::string uri = img["uri"];
-            if (uri.compare(0, 5, "data:") == 0) {
-                auto content = decode_data_uri(uri);
-                auto res = scene->addResource(content.begin(), content.end());
-                images.push_back(res);
+            if (img.contains("uri")) {
+                std::string uri = img["uri"];
+                if (uri.compare(0, 5, "data:") == 0) {
+                    auto content = decode_data_uri(uri);
+                    auto res = scene->addResource(content.begin(), content.end());
+                    images.push_back(res);
+                } else {
+                    auto file = resolver(uri, binary);
+                    std::istreambuf_iterator<char> start(*file), end;
+                    auto res = scene->addResource(start, end);
+                    images.push_back(res);
+                }
+            } else if (img.contains("bufferView")) {
+                int i = img["bufferView"];
+                auto bv = document["bufferViews"][i];
+                int bufidx = bv["buffer"];
+                int byteofs = bv["byteOffset"];
+                int bytelen = bv["byteLength"];
+                if (byteofs == 0)
+                    images.push_back(buffers[bufidx]);
+                else
+                    images.push_back(scene->addResourceView(buffers[bufidx], byteofs, bytelen));
             } else {
-                auto file = resolver(uri, binary);
-                std::istreambuf_iterator<char> start(*file), end;
-                auto res = scene->addResource(start, end);
-                images.push_back(res);
+                throw std::logic_error("unrecognized image node: " + img.dump());
             }
         }
     }
@@ -145,7 +160,7 @@ class Reader {
             if (m.contains("normalTexture")) {
                 if (m["normalTexture"].contains("texCoord"))
                     pbr.normalTextureUV = m["normalTexture"]["texCoord"];
-                pbr.baseColorTexture = TextureName::normal;
+                pbr.normalTexture = TextureName::normal;
                 node->setTexture("normal", textures[m["normalTexture"]["index"]]);
             }
             if (m.contains("emissiveFactor"))

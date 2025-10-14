@@ -703,6 +703,14 @@ class Scene {
         return resourceIdx;
     }
 
+    inline resource_t addResourceView(resource_t resource, size_t offset, size_t length) {
+        // TODO: this is inefficient
+        resource_t resourceIdx = std::size(m_resources);
+        auto& buf = m_resources[resource];
+        m_resources.push_back(std::vector<char>(buf.begin() + offset, buf.begin() + offset + length));
+        return resourceIdx;
+    }
+
     template<typename T>
     inline resource_t addResource(std::istreambuf_iterator<T> start, std::istreambuf_iterator<T> end) {
         resource_t resourceIdx = std::size(m_resources);
