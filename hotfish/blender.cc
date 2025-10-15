@@ -1031,8 +1031,8 @@ static void triangulate(const std::vector<int>& indices,
     std::cout << indices.size() << " indices - not handled" << std::endl;
 }
 
-static hotfish::Mesh* readMesh(hotfish::Container* container, const BlenderObject& ob, const BlenderObject& data) {
-    auto mesh = container->scene->add<hotfish::Mesh>();
+static hotfish::scene::Mesh* readMesh(hotfish::scene::Container* container, const BlenderObject& ob, const BlenderObject& data) {
+    auto mesh = container->scene->add<hotfish::scene::Mesh>();
     mesh->name = ob.obj("id")["name"].str();
     int totvert = data["totvert"];
     int totedge = data["totedge"];
@@ -1053,7 +1053,7 @@ static hotfish::Mesh* readMesh(hotfish::Container* container, const BlenderObjec
         for (int k = 0; k < 3; ++ k)
             vertexData[j++] = co.floatAt({k});
     }
-    hotfish::VertexBinding vb {};
+    hotfish::scene::VertexBinding vb {};
     vb.resource = mesh->scene->addResource(vertexData.begin(), vertexData.end());
     std::vector<int> polyData;
     polyData.reserve(3 * totpoly); // min 3 vertices per poly
@@ -1084,9 +1084,9 @@ static hotfish::Mesh* readMesh(hotfish::Container* container, const BlenderObjec
         .indexCount = polyData.size(),
         .dtype = hotfish::int32,
     };
-    vb.attributes.push_back(hotfish::NamedVertexAttribute {
-        .attribute = { 0, 0, 3, hotfish::float32 },
-        .name = hotfish::VERTEX_POSITION
+    vb.attributes.push_back(hotfish::scene::NamedVertexAttribute {
+        .attribute = {0, 0, 3, hotfish::float32},
+        .name = hotfish::scene::VERTEX_POSITION
     });
     mesh->vertexBindings.emplace_back(std::move(vb));
     return mesh;
@@ -1117,16 +1117,16 @@ static void copyMatrix(float (&M)[4][4], const BlenderArray& array) {
             M[i][j] = array.floatAt({i, j});
 }
 
-static void walkCollection(hotfish::Container* container, const BlenderObject& object) {
+static void walkCollection(hotfish::scene::Container* container, const BlenderObject& object) {
     BlenderObject collection = object["collection"];
     BlenderList objects = collection["gobject"];
     for (const BlenderObject& gobj : objects) {
         if (gobj.hasAttr("ob")) {
             BlenderObject ob = gobj["ob"];
             if (ob.hasAttr("data")) {
-                auto apply = container->scene->add<hotfish::Apply>();
+                auto apply = container->scene->add<hotfish::scene::Apply>();
                 container->add(apply);
-                auto xf = container->scene->add<hotfish::Transform>();
+                auto xf = container->scene->add<hotfish::scene::Transform>();
                 float obmat[4][4];
                 float parentinv[4][4];
                 copyMatrix(obmat, ob.array("obmat"));
@@ -1144,7 +1144,7 @@ static void walkCollection(hotfish::Container* container, const BlenderObject& o
     BlenderList children = collection["children"];
     for (const BlenderObject& child : children) {
         if (child.hasAttr("collection")) {
-            auto cont = container->scene->add<hotfish::Container>();
+            auto cont = container->scene->add<hotfish::scene::Container>();
             cont->name = child.obj("collection").obj("id")["name"].str().substr(3);
             container->add(cont);
             walkCollection(cont, child);
@@ -1153,6 +1153,7 @@ static void walkCollection(hotfish::Container* container, const BlenderObject& o
 }
 
 namespace hotfish {
+namespace scene {
 HOTFISH_PUBLIC SceneNode* Scene::loadBlender(std::istream& stream) {
     auto reader = std::make_unique<BlenderFile>(stream);
     BlenderObject view = reader->globals.obj("cur_view_layer");
@@ -1173,5 +1174,7 @@ HOTFISH_PUBLIC SceneNode* Scene::loadBlender(std::istream& stream) {
 HOTFISH_PUBLIC SceneNode* Scene::loadBlender(std::string_view filename) {
     std::ifstream stream(filename.data(), std::ios::in | std::ios::binary);
     return loadBlender(stream);
+}
+
 }
 }

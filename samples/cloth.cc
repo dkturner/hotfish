@@ -8,6 +8,7 @@
 
 using namespace glm;
 using namespace hotfish;
+using namespace hotfish::scene;
 
 struct Describe {
     int indent;
@@ -41,9 +42,7 @@ struct Describe {
 class Graphics {
    public:
     std::unique_ptr<RenderGraph> scene;
-    Drawable* riggedFigure;
-    Joint* rightUpperArm;
-    Joint* rightLowerArm;
+    Drawable* model;
 
     Graphics(ResourceGroup* rg) {
         auto scene = std::make_unique<Scene>();
@@ -51,12 +50,8 @@ class Graphics {
         !Describe(riggedModel);
         auto rgb = scene->addRenderer();
         auto riggedFigurelId = rgb->addDrawable(riggedModel);
-        // auto rightUpperArm = rgb->findJoint(riggedModel, "thigh.L");
-        // auto rightLowerArm = rgb->findJoint(riggedModel, "forearm.R");
         this->scene = rgb->create(rg);
-        this->riggedFigure = this->scene->drawable(riggedFigurelId);
-        // this->rightUpperArm = riggedFigure->joint(rightUpperArm);
-        // this->rightLowerArm = riggedFigure->joint(rightLowerArm);
+        this->model = this->scene->drawable(riggedFigurelId);
     }
 };
 
@@ -76,13 +71,7 @@ int main() {
             dragRotation = mat4(1);
         }
         DrawScope dc(window.get());
-        // gfx.rightUpperArm->setRotation(glm::mat3(glm::rotate(
-        //     glm::mat4(1), -0.2f + 0.8f * sin(float(clock()) / 10000),
-        //     glm::vec3(0, 1, 0))));
-        // gfx.rightLowerArm->setRotation(glm::mat3(
-        //     glm::rotate(glm::mat4(1), 0.5f * sin(float(clock()) / 17183),
-        //                 glm::vec3(0, 0, 1))));
-        gfx.riggedFigure->draw(dc, dragRotation * modelRotation);
+        gfx.model->draw(dc, dragRotation * modelRotation);
     }
     window->waitIdle();
     return EXIT_SUCCESS;

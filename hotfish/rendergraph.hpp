@@ -12,6 +12,7 @@
 #include <glm/gtc/type_ptr.hpp>
 
 using namespace hotfish;
+using namespace hotfish::scene;
 
 /**
  * Uniform structs. LAYOUT MATTERS - don't alter without recalculating alignments.
@@ -48,15 +49,15 @@ struct PbrMaterial {
   int _pad1[3];
 };
 
-inline glm::vec4 rgba(const hotfish::RGBA& clr) {
+inline glm::vec4 rgba(const RGBA& clr) {
     return glm::vec4(clr.r, clr.g, clr.b, clr.a);
 }
 
-inline glm::vec4 rgba(const hotfish::RGB& clr, float alpha) {
+inline glm::vec4 rgba(const RGB& clr, float alpha) {
     return glm::vec4(clr.r, clr.g, clr.b, alpha);
 }
 
-inline glm::vec3 rgb(const hotfish::RGB& clr) {
+inline glm::vec3 rgb(const RGB& clr) {
     return glm::vec3(clr.r, clr.g, clr.b);
 }
 
@@ -103,6 +104,7 @@ struct ShaderLayout {
 };
 
 namespace hotfish {
+namespace scene {
 struct RigNode {
     RigNode* parent;
     int jointMatrixIndex;
@@ -110,6 +112,7 @@ struct RigNode {
     glm::mat4 animation;
     std::list<RigNode> children;
 };
+}
 }
 
 template <typename Data>

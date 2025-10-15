@@ -8,6 +8,7 @@
 
 using namespace glm;
 using namespace hotfish;
+using namespace hotfish::scene;
 
 std::string str(const mat4& m) {
     std::stringstream s;

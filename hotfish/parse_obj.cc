@@ -18,13 +18,13 @@ class WavefrontObjReader {
     int vertexCount() const { return vertices.size(); }
     int faceCount() const { return faces.size(); }
 
-    hotfish::SceneNode* addToScene(hotfish::Scene* scene) const {
+    hotfish::scene::SceneNode* addToScene(hotfish::scene::Scene* scene) const {
         std::map<std::string, MeshBuilder> meshes;
         extractMeshBuilders(meshes);
         auto resource = createBuffer(scene, meshes);
-        auto container = scene->add<hotfish::Container>();
+        auto container = scene->add<hotfish::scene::Container>();
         for (auto kv : meshes) {
-            auto mesh = scene->add<hotfish::Mesh>();
+            auto mesh = scene->add<hotfish::scene::Mesh>();
             mesh->name = kv.first;
             container->add(mesh);
             mesh->indexBinding = {
@@ -34,7 +34,7 @@ class WavefrontObjReader {
                 .indexCount = kv.second.triangles.size(),
                 .dtype = hotfish::int32
             };
-            mesh->vertexBindings.emplace_back(hotfish::VertexBinding {
+            mesh->vertexBindings.emplace_back(hotfish::scene::VertexBinding {
                 .resource = resource,
                 .stride = 3 * sizeof(float),
                 .byteOffset = kv.second.vertexOffset,
@@ -46,11 +46,11 @@ class WavefrontObjReader {
                         .elementCount = 3,
                         .dtype=hotfish::DType::float32
                     },
-                    .name = hotfish::VERTEX_POSITION
+                    .name = hotfish::scene::VERTEX_POSITION
                 } }
             });
             if (kv.second.normalData.size() > 0) {
-                mesh->vertexBindings.emplace_back(hotfish::VertexBinding {
+                mesh->vertexBindings.emplace_back(hotfish::scene::VertexBinding {
                     .resource = resource,
                     .stride = 3 * sizeof(float),
                     .byteOffset = kv.second.normalOffset,
@@ -62,13 +62,13 @@ class WavefrontObjReader {
                             .elementCount = 3,
                             .dtype=hotfish::DType::float32
                         },
-                        .name = hotfish::VERTEX_NORMAL
+                        .name = hotfish::scene::VERTEX_NORMAL
                     } }
                 });
             }
             size_t texCoordSize = tex2 ? 2 : 3;
             if (kv.second.textureData.size() > 0) {
-                mesh->vertexBindings.emplace_back(hotfish::VertexBinding {
+                mesh->vertexBindings.emplace_back(hotfish::scene::VertexBinding {
                     .resource = resource,
                     .stride = texCoordSize * sizeof(float),
                     .byteOffset = kv.second.textureOffset,
@@ -80,7 +80,7 @@ class WavefrontObjReader {
                             .elementCount = texCoordSize,
                             .dtype = hotfish::DType::float32
                         },
-                        .name = hotfish::VERTEX_TEXCOORD_0
+                        .name = hotfish::scene::VERTEX_TEXCOORD_0
                     } }
                 });
             }
@@ -203,7 +203,7 @@ class WavefrontObjReader {
         faces.push_back(face);
     }
 
-    hotfish::resource_t createBuffer(hotfish::Scene* scene, std::map<std::string, MeshBuilder>& meshes) const {
+    hotfish::scene::resource_t createBuffer(hotfish::scene::Scene* scene, std::map<std::string, MeshBuilder>& meshes) const {
         std::vector<float> data;
         for (auto it = meshes.begin(); it != meshes.end(); ++ it) {
             it->second.vertexOffset = data.size() * 4;
@@ -278,6 +278,8 @@ class WavefrontObjReader {
 };
 
 namespace hotfish {
+namespace scene {
+
 HOTFISH_PUBLIC SceneNode* Scene::loadWavefrontObj(std::istream &stream) {
     auto reader = WavefrontObjReader(stream);
     return reader.addToScene(this);
@@ -288,4 +290,5 @@ HOTFISH_PUBLIC SceneNode* Scene::loadWavefrontObj(std::string_view filename) {
     return loadWavefrontObj(stream);
 }
 
+}  // namespace scene
 }  // namespace hotfish

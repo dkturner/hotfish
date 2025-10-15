@@ -280,15 +280,15 @@ int main() {
 
     glm::mat4 simRotation = glm::mat4(1.0f);
 
-    auto scene = std::make_unique<hotfish::Scene>();
-    auto horz = scene->add<hotfish::Horizon>();
+    auto scene = std::make_unique<hotfish::scene::Scene>();
+    auto horz = scene->add<hotfish::scene::Horizon>();
     horz->floorAltitude = -30;
     horz->scale = 10;
     auto handGraph = scene->loadglTF("hand.gltf");
     auto ballGraph = scene->loadglTF("ball.gltf");
     auto modeGraph = scene->loadglTF("rkmodes.gltf");
-    ballGraph = scene->add<hotfish::Apply>()
-        ->set<hotfish::Transform>(glm::scale(glm::mat4(1), glm::vec3(31.8)))
+    ballGraph = scene->add<hotfish::scene::Apply>()
+        ->set<hotfish::scene::Transform>(glm::scale(glm::mat4(1), glm::vec3(31.8)))
         ->then(ballGraph);
     auto [renderer, hand, ball, mode] = scene->createDrawables(app.get(), renderPass, handGraph, ballGraph, modeGraph);
     renderer->camera(glm::vec3(0,-100,30), glm::vec3(0,0,0), glm::vec3(0,0,1));
@@ -298,8 +298,8 @@ int main() {
     auto modePos = glm::vec3(7.5,-80,30);
     auto modeXf = glm::rotate(glm::translate(glm::mat4(1), modePos), -0.17f, glm::vec3(0, 0, 1));
     int modeSetting = 0;
-    hotfish::Arcball<hotfish::Sphere> arcball(renderer.get(), 0, 0, 0, 40);
-    hotfish::Arcball<hotfish::Sphere> modeball(renderer.get(), modePos.x, modePos.y, modePos.z, sqrt(3.0f));
+    hotfish::scene::Arcball<hotfish::scene::Sphere> arcball(renderer.get(), 0, 0, 0, 40);
+    hotfish::scene::Arcball<hotfish::scene::Sphere> modeball(renderer.get(), modePos.x, modePos.y, modePos.z, sqrt(3.0f));
     app->cursorMode(hotfish::hiddenCursor);
 
     while (!app->shouldClose()) {

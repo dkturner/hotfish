@@ -10,6 +10,7 @@
 #include "pyobjectreader.hpp"
 
 using namespace hotfish;
+using namespace hotfish::scene;
 namespace py = pybind11;
 
 template<typename Class>
