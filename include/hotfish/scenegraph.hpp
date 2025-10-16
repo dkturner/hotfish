@@ -223,7 +223,7 @@ struct SpecularGlossiness {
 };
 
 #define HOTFISH_ACCEPTS_VISITORS(Namespace, ClassName) \
-    void acceptImpl(hotfish::helpers::SceneNodeVisitorBase& visitor);
+    void acceptImpl(hotfish::helpers::SceneNodeVisitorBase& visitor) override;
 
 namespace helpers {
 
@@ -351,7 +351,8 @@ class Joint {
         };
         setRotation(r);
     }
-    void setRotation(float m[3][3]);
+    void HOTFISH_PUBLIC setRotation(float m[3][3]);
+
    private:
     friend class Drawable;
     Joint(struct RigNode* node): node(node) {}
@@ -360,39 +361,39 @@ class Joint {
 
 class Marionette {
    public:
-    ~Marionette();
+    HOTFISH_PUBLIC ~Marionette();
    private:
     struct impl;
     std::unique_ptr<impl> pImpl;
     friend class RenderGraphBuilder;
-    Marionette();
+    HOTFISH_PUBLIC Marionette();
 };
 
 class Drawable {
    public:
-    ~Drawable();
-    void draw(DrawContext* context);
+    HOTFISH_PUBLIC ~Drawable();
+    void HOTFISH_PUBLIC draw(DrawContext* context);
     template <typename GLmat4>
     inline void draw(DrawContext* context, const GLmat4& transform) {
         draw(context, &transform[0].x);
     }
-    void draw(DrawContext* context, const float transform[16]);
-    Joint* joint(joint_id id);
+    void HOTFISH_PUBLIC draw(DrawContext* context, const float transform[16]);
+    Joint* HOTFISH_PUBLIC joint(joint_id id);
 
    private:
     struct impl;
     std::unique_ptr<impl> pImpl;
     friend class RenderGraphBuilder;
-    Drawable();
+    HOTFISH_PUBLIC Drawable();
 };
 
 class RenderGraph {
    public:
-    ~RenderGraph();
+    HOTFISH_PUBLIC ~RenderGraph();
 
-    Window* window() const;
-    Drawable* drawable(drawable_id node);
-    void drawBackground(DrawContext* dc);
+    Window* HOTFISH_PUBLIC window() const;
+    Drawable* HOTFISH_PUBLIC drawable(drawable_id node);
+    void HOTFISH_PUBLIC drawBackground(DrawContext* dc);
 
     template <typename ...Ids>
     auto drawables(Ids ...args) {
@@ -449,7 +450,7 @@ class RenderGraph {
             Vec3 { ray[1][0], ray[1][1], ray[1][2] });
     }
 
-    WindowCoordinate screenCoordinate(float x, float y, float z);
+    WindowCoordinate HOTFISH_PUBLIC screenCoordinate(float x, float y, float z);
 
    private:
     friend class RenderGraphBuilder;
@@ -457,36 +458,37 @@ class RenderGraph {
     struct impl;
     std::unique_ptr<impl> pImpl;
 
-    RenderGraph(std::unique_ptr<impl> pImpl);
-    void worldRay(WindowCoordinate coord, float result[2][3]);
-    void slerpCamera(float cpos[3], float fp[3], float up[3], float transitionTime);
-    void setCamera(float m[4][4]);
-    void PVptrs(float*& view, float*& viewInv, float*& proj, float*& projInv) const;
+    HOTFISH_PUBLIC RenderGraph(std::unique_ptr<impl> pImpl);
+    void HOTFISH_PUBLIC worldRay(WindowCoordinate coord, float result[2][3]);
+    void HOTFISH_PUBLIC slerpCamera(float cpos[3], float fp[3], float up[3], float transitionTime);
+    void HOTFISH_PUBLIC setCamera(float m[4][4]);
+    void HOTFISH_PUBLIC PVptrs(float*& view, float*& viewInv, float*& proj, float*& projInv) const;
 };
 
 class RenderGraphBuilder {
    public:
-    RenderGraphBuilder(Scene* scene);
-    ~RenderGraphBuilder();
-    std::unique_ptr<RenderGraph> create(ResourceGroup* resourceGroup,
-                                        RenderPass* renderPass = nullptr);
-    drawable_id addDrawable(SceneNode* node);
+    HOTFISH_PUBLIC RenderGraphBuilder(Scene* scene);
+    HOTFISH_PUBLIC ~RenderGraphBuilder();
+    std::unique_ptr<RenderGraph> HOTFISH_PUBLIC create(
+        ResourceGroup* resourceGroup, RenderPass* renderPass = nullptr);
+    drawable_id HOTFISH_PUBLIC addDrawable(SceneNode* node);
     template <typename ...Nodes>
     auto addDrawables(Nodes ...args) {
         return std::make_tuple(addDrawable(args)...);
     }
-    joint_id findJoint(SceneNode* node, std::string_view name);
-    std::vector<joint_id> rootJoints(drawable_id drawable);
-    std::vector<joint_id> childJoints(joint_id parentJoint);
-    void jointTransform(joint_id joint, float m[4][4]);
+    joint_id HOTFISH_PUBLIC findJoint(SceneNode* node, std::string_view name);
+    std::vector<joint_id> HOTFISH_PUBLIC rootJoints(drawable_id drawable);
+    std::vector<joint_id> HOTFISH_PUBLIC childJoints(joint_id parentJoint);
+    void HOTFISH_PUBLIC jointTransform(joint_id joint, float m[4][4]);
     template <typename MatrixLike>
     inline MatrixLike jointTransform(joint_id joint) {
         float m[4][4];
         jointTransform(joint, m);
         return helpers::cons<MatrixLike>(m);
     }
-    std::string jointName(joint_id joint);
-    std::map<std::string, joint_id> jointNames();
+    std::string HOTFISH_PUBLIC jointName(joint_id joint);
+    std::map<std::string, joint_id> HOTFISH_PUBLIC jointNames();
+
    private:
     friend class Marionette;
     struct impl;
@@ -759,7 +761,7 @@ class Scene {
 
     // TODO: tidy up resource handling. It's a mess.
 
-    resource_resolver_t fileResolver(std::string_view path = "");
+    resource_resolver_t HOTFISH_PUBLIC fileResolver(std::string_view path = "");
     SceneNode* HOTFISH_PUBLIC loadWavefrontObj(std::istream& stream);
     SceneNode* HOTFISH_PUBLIC loadWavefrontObj(std::string_view filename);
     SceneNode* HOTFISH_PUBLIC loadBlender(std::istream& stream);

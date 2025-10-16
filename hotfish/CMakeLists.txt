@@ -88,7 +88,7 @@ target_link_libraries(hotfish
 )
 add_dependencies(hotfish spv_shaders ${file_embed_SOURCES})
 
-if(CUDAToolkit_FOUND)
+if(CUDAToolkit_FOUND AND NOT MINGW)
     target_compile_definitions(hotfish PUBLIC BUILD_CUDA_SUPPORT)
     target_link_libraries(hotfish PRIVATE CUDA::cudart_static)
 endif()

@@ -95,7 +95,7 @@ template <int n, typename Functor>
 struct FunctorArg {
     using Function = decltype(&Functor::operator());
     using FunctionType =
-        typename MemberInspector<Functor>::FunctionType<Function>;
+        typename MemberInspector<Functor>::template FunctionType<Function>;
     using ArgType = std::tuple_element_t<0, typename FunctionType::Args>;
     using ArgTypeBare = typename std::remove_cv<
         typename std::remove_reference<ArgType>::type>::type;

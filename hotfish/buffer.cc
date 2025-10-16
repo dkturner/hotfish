@@ -1,6 +1,10 @@
 #define HOTFISH_SAUCE
 #include "common.hpp"
 #include <cstring>
+#ifdef _WIN64
+#include <windows.h>
+#include <versionhelpers.h>
+#endif
 
 AllocationManager::AllocationManager(VkInstance instance, VkDevice device,
                                      VkPhysicalDevice physicalDevice,

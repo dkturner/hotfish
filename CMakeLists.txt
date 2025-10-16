@@ -21,7 +21,7 @@ enable_testing()
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_LIST_DIR}/cmake")
 
 find_package(Python ${TARGET_PYTHON_VERSION} COMPONENTS Interpreter Development)
-find_package(Vulkan REQUIRED)
+find_package(Vulkan REQUIRED COMPONENTS glslang)
 find_package(CUDAToolkit)
 
 # Assuming a system-wide install of glslang and SPIRV-Tools. If you really

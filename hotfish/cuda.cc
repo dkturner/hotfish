@@ -6,6 +6,7 @@
 #include <cuda_runtime_api.h>
 #include <cstring>
 #ifdef _WIN64
+#include <Windows.h>
 #include <VersionHelpers.h>
 #endif
 
@@ -121,7 +122,7 @@ class CudaDevice : public ICudaDevice {
         semaphoreGetWin32HandleInfoKHR.handleType = handleType;
         PFN_vkGetSemaphoreWin32HandleKHR fpGetSemaphoreWin32HandleKHR =
             (PFN_vkGetSemaphoreWin32HandleKHR)vkGetDeviceProcAddr(
-                m_device, "vkGetSemaphoreWin32HandleKHR");
+                device, "vkGetSemaphoreWin32HandleKHR");
         if (fpGetSemaphoreWin32HandleKHR == nullptr)
             throw std::runtime_error("vkGetSemaphoreWin32HandleKHR not available");
         if (fpGetSemaphoreWin32HandleKHR(
@@ -272,6 +273,16 @@ ICudaDevice* _findCudaDevice(IVulkanWindow* window) {
 class NoCudaDevice : public ICudaDevice {
     std::pair<int, int> computeCapability() const override { return std::pair<int, int>(0, 0); }
     void* mapBuffer(hotfish::Buffer* buffer) override { return nullptr; }
+    int deviceIndex() const override { return 0; }
+    hotfish::cuda_mapped_semaphore_t mapSemaphore(hotfish::Semaphore* semaphore) override { return 0; }
+    void dispose(bool disposing) override {}
+    void queueSignal(hotfish::cuda_stream_t stream,
+                     hotfish::cuda_mapped_semaphore_t* semaphores,
+                     uint64_t* values, size_t count) override {}
+    void queueWait(hotfish::cuda_stream_t stream,
+                   hotfish::cuda_mapped_semaphore_t* semaphores,
+                   uint64_t* values, size_t count) override {}
+    void deviceSynchronize() override {}
 };
 
 ICudaDevice* _findCudaDevice(IVulkanWindow* window) {

@@ -412,7 +412,7 @@ class Semaphore : public Resource {
     }
 
    private:
-    static bool wait(Semaphore** semaphores, uint64_t* values, size_t count,
+    static bool HOTFISH_PUBLIC wait(Semaphore** semaphores, uint64_t* values, size_t count,
                      bool wait_any, uint64_t timeout_ns);
     friend class SemaphoreScope;
 };

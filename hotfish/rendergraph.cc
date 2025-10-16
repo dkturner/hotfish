@@ -179,7 +179,7 @@ void RenderResources::buildHorizonPipeline() {
     horizonPipeline = pb->attach(renderPass);
 }
 
-void RenderResources::startDraw(DrawContext* dc, DrawState& state) {
+void RenderResources::startDraw(DrawContext* dc, RgDrawState& state) {
     auto windowSize = rg->window()->windowSize();
     if (windowSize != lastWindowSize) {
         uniforms.proj =
@@ -195,7 +195,7 @@ void RenderResources::startDraw(DrawContext* dc, DrawState& state) {
     dc->setUniform(baseDescriptorSet, uniformBinding, uniforms);
 }
 
-void RenderResources::executeDraw(DrawContext* dc, class DrawCommand* command, DrawState& state) {
+void RenderResources::executeDraw(DrawContext* dc, class DrawCommand* command, RgDrawState& state) {
     std::vector<TransparentObjectPassInfo> topi;
     if (transparencyPasses != nullptr) {
         if (!topiCache.acquire(topi))
@@ -244,10 +244,10 @@ HOTFISH_PUBLIC void Joint::setRotation(float m[3][3]) {
             node->animation[i][j] = m[i][j];
 }
 
-static void drawDrawable(DrawContext* dc, const DrawState& initialState,
+static void drawDrawable(DrawContext* dc, const RgDrawState& initialState,
                          DrawCommand* command, RenderResources* rr,
                          const glm::mat4& baseTransform, std::list<RigNode>& rigs) {
-    DrawState state = initialState;
+    RgDrawState state = initialState;
     state.jointMatrices = 
         rr->baseDescriptorSet->getPerFrameDataPointer<glm::mat4>(dc, rr->jointsMatrixBinding);
     setJointMatrices(rigs, baseTransform, state.jointMatrices);
@@ -263,7 +263,7 @@ HOTFISH_PUBLIC void Drawable::draw(DrawContext* dc) {
 
 HOTFISH_PUBLIC void Drawable::draw(DrawContext* dc, const float transform[16]) {
     if (pImpl->commands != nullptr) {
-        DrawState state(pImpl->initialState);
+        RgDrawState state(pImpl->initialState);
         state.pcs.model = glm::make_mat4(transform);
         drawDrawable(dc, state, pImpl->commands.get(), pImpl->rr,
                      state.pcs.model, pImpl->rigRoots);

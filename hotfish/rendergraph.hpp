@@ -87,7 +87,7 @@ struct TransparentObjectPassInfo {
     bool drawing;
 };
 
-struct DrawState {
+struct RgDrawState {
     DefaultPushConstants pcs;
     hotfish::PrimitiveTopology topology;
     bool geometryPass;
@@ -136,7 +136,7 @@ class DrawCache {
 class DrawCommand {
    public:
     virtual ~DrawCommand() = default;
-    virtual void draw(DrawState& state, DrawContext* dc) = 0;
+    virtual void draw(RgDrawState& state, DrawContext* dc) = 0;
 };
 
 using DrawCommandPtr = std::unique_ptr<DrawCommand>;
@@ -178,9 +178,9 @@ struct RenderResources {
                                 DType sourceDType, size_t sourceDim,
                                 DType targetDType, size_t targetDim);
     void drawBackground(int horizonIdx, DrawContext* dc);
-    void startDraw(DrawContext* dc, DrawState& state);
+    void startDraw(DrawContext* dc, RgDrawState& state);
     void executeDraw(DrawContext* dc, class DrawCommand* command,
-                     DrawState& state);
+                     RgDrawState& state);
     TransparencyPass* addTransparentPasses(int objectCount);
     void buildHorizonPipeline();
 };
@@ -192,7 +192,7 @@ struct RenderGraph::impl {
 };
 
 struct Drawable::impl {
-    DrawState initialState{
+    RgDrawState initialState{
         .pcs{
             .model = glm::mat4(1.0f),
             .textureIndex = -1,

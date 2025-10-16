@@ -71,7 +71,7 @@ public:
     }
 
    private:
-    inline IVulkanWindow* window() {
+    inline IVulkanWindow* window() override {
         return Derived::getWindow(static_cast<Derived *>(this));
     }
 };
