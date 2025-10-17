@@ -11,24 +11,24 @@ namespace geom {
 
 // data structs
 
-struct Vec3 {
-    Vec3() : x(0), y(0), z(0) {}
-    Vec3(float k) : x(k), y(k), z(k) {}
-    Vec3(float x, float y, float z) : x(x), y(y), z(z) {}
+struct Point {
+    Point() : x(0), y(0), z(0) {}
+    Point(float k) : x(k), y(k), z(k) {}
+    Point(float x, float y, float z) : x(x), y(y), z(z) {}
     float& operator [](int idx) { return (&x)[idx]; }
     const float& operator [](int idx) const { return (&x)[idx]; }
 
     float x, y, z;
 };
 
-struct Vec2 {
-    Vec2() : x(0), y(0) {}
-    Vec2(float k) : x(k), y(k) {}
-    Vec2(float x, float y) : x(x), y(y) {}
-    float& operator[](int idx) { return (&x)[idx]; }
-    const float& operator[](int idx) const { return (&x)[idx]; }
+struct UV {
+    UV() : u(0), v(0) {}
+    UV(float k) : u(k), v(k) {}
+    UV(float u, float v) : u(u), v(v) {}
+    float& operator[](int idx) { return (&u)[idx]; }
+    const float& operator[](int idx) const { return (&u)[idx]; }
 
-    float x, y;
+    float u, v;
 };
 
 struct TriangleIndices {
@@ -36,9 +36,9 @@ struct TriangleIndices {
 };
 
 struct VertexData {
-    std::vector<Vec3> positions;
-    std::vector<Vec3> c_normals;  // associated with corners
-    std::vector<Vec2> c_uvs;      // associated with corners
+    std::vector<Point> positions;
+    std::vector<Point> c_normals;  // associated with corners
+    std::vector<UV> c_uvs;      // associated with corners
 };
 
 // polygon topology (compressed sparse row layout)
@@ -152,8 +152,8 @@ class Corner {
     inline Corner next() const noexcept;
     inline Corner prev() const noexcept;
     inline Corner opp() const noexcept;
-    inline const Vec3& normal() const noexcept;
-    inline const Vec2& uv() const noexcept;
+    inline const Point& normal() const noexcept;
+    inline const UV& uv() const noexcept;
 };
 
 class Loop {
@@ -237,7 +237,7 @@ struct SurfaceMesh : SurfaceMeshData {
                 mesh->rebuildConnectivity();
         }
         
-        Vertex addVertex(const Vec3& p) {
+        Vertex addVertex(const Point& p) {
             mesh->positions.push_back(p);
             mesh->v2c_ofs.push_back(
                 mesh->v2c_ofs.empty() ? 0 : mesh->v2c_ofs.back());
@@ -268,8 +268,8 @@ struct SurfaceMesh : SurfaceMeshData {
                 int i = v2i(v);
                 assert(0 <= 0 && i < mesh->positions.size() && "invalid vertex index");
                 mesh->c2v.push_back(v2i(v));
-                mesh->c_normals.push_back(Vec3{});
-                mesh->c_uvs.push_back(Vec2{});
+                mesh->c_normals.push_back(Point{});
+                mesh->c_uvs.push_back(UV{});
             }
             return Face(mesh, f);
         }
@@ -290,8 +290,8 @@ inline Vertex Corner::vertex() const noexcept { return Vertex(m, m->c2v[c]); }
 inline Corner Corner::next() const noexcept { return Corner(m, m->c_next[c]); }
 inline Corner Corner::prev() const noexcept { return Corner(m, m->c_prev[c]); }
 inline Corner Corner::opp() const noexcept { return Corner(m, m->c_opp[c]); }
-inline const Vec3& Corner::normal() const noexcept { return m->c_normals[c]; }
-inline const Vec2& Corner::uv() const noexcept { return m->c_uvs[c]; }
+inline const Point& Corner::normal() const noexcept { return m->c_normals[c]; }
+inline const UV& Corner::uv() const noexcept { return m->c_uvs[c]; }
 
 inline auto Loop::corners() const noexcept {
     int b = m->l2c_ofs[l], e = m->l2c_ofs[l + 1];

@@ -129,6 +129,7 @@ class Shader {
     std::vector<uint32_t> array;
 
     inline void fromBytes(const char* data, size_t size) {
+        array.clear();
         array.reserve(size);
         // SPIR-V is somewhat annoying in defining the code as a stream of
         // words, not bytes. We may need to endian-swap.

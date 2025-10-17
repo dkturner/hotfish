@@ -86,6 +86,7 @@ target_link_libraries(hotfish
         file_embed
         glslang
         SPIRV
+        ShaderWriter
 )
 add_dependencies(hotfish spv_shaders ${file_embed_SOURCES})
 

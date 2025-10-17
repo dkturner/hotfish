@@ -97,30 +97,30 @@ void HOTFISH_PUBLIC SurfaceMesh::rebuildConnectivity() {
 }
 
 // ---------- small 2D helpers ----------
-inline double crossz(const Vec2& a, const Vec2& b, const Vec2& c) {
-    return (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+inline double crossz(const UV& a, const UV& b, const UV& c) {
+    return (b.u - a.u) * (c.v - a.v) - (b.v - a.v) * (c.u - a.u);
 }
-inline double area2(const std::vector<Vec2>& poly) {
+inline double area2(const std::vector<UV>& poly) {
     double A = 0;
     size_t n = poly.size();
     for (size_t i = 0; i < n; ++i) {
         const auto& p = poly[i];
         const auto& q = poly[(i + 1) % n];
-        A += p.x * q.y - p.y * q.x;
+        A += p.u * q.v - p.v * q.u;
     }
     return A;
 }
-inline bool is_ccw(const std::vector<Vec2>& poly) { return area2(poly) > 0; }
+inline bool is_ccw(const std::vector<UV>& poly) { return area2(poly) > 0; }
 
-inline bool point_in_tri(const Vec2& p, const Vec2& a, const Vec2& b,
-                         const Vec2& c) {
+inline bool point_in_tri(const UV& p, const UV& a, const UV& b,
+                         const UV& c) {
     double c1 = crossz(a, b, p), c2 = crossz(b, c, p), c3 = crossz(c, a, p);
     bool has_neg = (c1 < 0) || (c2 < 0) || (c3 < 0);
     bool has_pos = (c1 > 0) || (c2 > 0) || (c3 > 0);
     return !(has_neg && has_pos);
 }
 
-inline void prune_collinear(std::vector<int>& loop, const std::vector<Vec2>& P,
+inline void prune_collinear(std::vector<int>& loop, const std::vector<UV>& P,
                             double eps = 1e-12) {
     if (loop.size() <= 3) return;
     std::vector<int> out;
@@ -135,7 +135,7 @@ inline void prune_collinear(std::vector<int>& loop, const std::vector<Vec2>& P,
 }
 
 // ---------- face plane + projection ----------
-inline Vec3 newell(const SurfaceMesh* mesh, const std::vector<int>& r) {
+inline Point newell(const SurfaceMesh* mesh, const std::vector<int>& r) {
     double nx = 0, ny = 0, nz = 0;
     size_t n = r.size();
     for (size_t i = 0; i < n; ++i) {
@@ -150,17 +150,17 @@ inline Vec3 newell(const SurfaceMesh* mesh, const std::vector<int>& r) {
     return {float(nx / L), float(ny / L), float(nz / L)};
 }
 
-inline void basis_from_n(const Vec3& n, Vec3& t, Vec3& b) {
-    Vec3 a = (std::fabs(n.z) < 0.9) ? Vec3{0, 0, 1} : Vec3{1, 0, 0};
-    Vec3 tx{a.y * n.z - a.z * n.y, a.z * n.x - a.x * n.z,
+inline void basis_from_n(const Point& n, Point& t, Point& b) {
+    Point a = (std::fabs(n.z) < 0.9) ? Point{0, 0, 1} : Point{1, 0, 0};
+    Point tx{a.y * n.z - a.z * n.y, a.z * n.x - a.x * n.z,
             a.x * n.y - a.y * n.x};
     double L = std::sqrt(tx.x * tx.x + tx.y * tx.y + tx.z * tx.z);
     if (L == 0) tx = {1, 0, 0}, L = 1;
     t = {float(tx.x / L), float(tx.y / L), float(tx.z / L)};
     b = {n.y * t.z - n.z * t.y, n.z * t.x - n.x * t.z, n.x * t.y - n.y * t.x};
 }
-inline Vec2 proj(const Vec3& p, const Vec3& p0, const Vec3& t, const Vec3& b) {
-    Vec3 d{p.x - p0.x, p.y - p0.y, p.z - p0.z};
+inline UV proj(const Point& p, const Point& p0, const Point& t, const Point& b) {
+    Point d{p.x - p0.x, p.y - p0.y, p.z - p0.z};
     return {d.x * t.x + d.y * t.y + d.z * t.z,
             d.x * b.x + d.y * b.y + d.z * b.z};
 }
@@ -168,7 +168,7 @@ inline Vec2 proj(const Vec3& p, const Vec3& p0, const Vec3& t, const Vec3& b) {
 // ---------- hole bridging (rightmost from each hole) ----------
 inline std::vector<int> bridge_holes(std::vector<int> outer,
                                      std::vector<std::vector<int>> holes,
-                                     const std::vector<Vec2>& P) {
+                                     const std::vector<UV>& P) {
     auto insert_path = [&](std::vector<int>& poly, size_t pos,
                            const std::vector<int>& path) {
         poly.insert(poly.begin() + pos, path.begin(), path.end());
@@ -180,7 +180,7 @@ inline std::vector<int> bridge_holes(std::vector<int> outer,
         size_t hr_k = 0;
         for (size_t k = 1; k < H.size(); ++k) {
             int v = H[k];
-            if (P[v].x > P[hr].x || (P[v].x == P[hr].x && P[v].y < P[hr].y)) {
+            if (P[v].u > P[hr].u || (P[v].u == P[hr].u && P[v].v < P[hr].v)) {
                 hr = v;
                 hr_k = k;
             }
@@ -190,24 +190,24 @@ inline std::vector<int> bridge_holes(std::vector<int> outer,
         double bestX = std::numeric_limits<double>::infinity();
         for (size_t i = 0; i < outer.size(); ++i) {
             int v = outer[i];
-            if (P[v].x <= P[hr].x) continue;
+            if (P[v].u <= P[hr].u) continue;
 
             // visibility test vs outer edges
             bool ok = true;
-            const Vec2 U = P[hr], V = P[v];
-            auto orient = [&](const Vec2& u, const Vec2& v, const Vec2& w) {
+            const UV U = P[hr], V = P[v];
+            auto orient = [&](const UV& u, const UV& v, const UV& w) {
                 double s = crossz(u, v, w);
                 return (s > 0) - (s < 0);
             };
-            auto onSeg = [&](const Vec2& u, const Vec2& v, const Vec2& w) {
-                return std::min(u.x, v.x) <= w.x && w.x <= std::max(u.x, v.x) &&
-                       std::min(u.y, v.y) <= w.y && w.y <= std::max(u.y, v.y);
+            auto onSeg = [&](const UV& u, const UV& v, const UV& w) {
+                return std::min(u.u, v.u) <= w.u && w.u <= std::max(u.u, v.u) &&
+                       std::min(u.v, v.v) <= w.v && w.v <= std::max(u.v, v.v);
             };
             for (size_t e = 0; e < outer.size(); ++e) {
                 int a = outer[e], b = outer[(e + 1) % outer.size()];
                 if (a == v || b == v) continue;
-                const Vec2& A = P[a];
-                const Vec2& B = P[b];
+                const UV& A = P[a];
+                const UV& B = P[b];
                 int o1 = orient(U, V, A), o2 = orient(U, V, B);
                 int o3 = orient(A, B, U), o4 = orient(A, B, V);
                 bool inter = (o1 != o2 && o3 != o4);
@@ -220,16 +220,16 @@ inline std::vector<int> bridge_holes(std::vector<int> outer,
                     break;
                 }
             }
-            if (ok && P[v].x < bestX) {
+            if (ok && P[v].u < bestX) {
                 best = v;
-                bestX = P[v].x;
+                bestX = P[v].u;
             }
         }
         if (best == -1) {
             // fallback: nearest outer
             double d2_best = std::numeric_limits<double>::infinity();
             for (int v : outer) {
-                double dx = P[v].x - P[hr].x, dy = P[v].y - P[hr].y,
+                double dx = P[v].u - P[hr].u, dy = P[v].v - P[hr].v,
                        d2 = dx * dx + dy * dy;
                 if (d2 < d2_best) {
                     d2_best = d2;
@@ -262,14 +262,14 @@ inline std::vector<int> bridge_holes(std::vector<int> outer,
 }
 
 // ---------- ear clipping on simple polygon (indices into P) ----------
-inline void earclip(const std::vector<Vec2>& P, std::vector<int> loop,
+inline void earclip(const std::vector<UV>& P, std::vector<int> loop,
                     std::vector<std::array<int, 3>>& outTris) {
     prune_collinear(loop, P);
     if (loop.size() < 3) return;
 
     // enforce CCW
     {
-        std::vector<Vec2> tmp;
+        std::vector<UV> tmp;
         tmp.reserve(loop.size());
         for (int i : loop) tmp.push_back(P[i]);
         if (!is_ccw(tmp)) std::reverse(loop.begin(), loop.end());
@@ -336,7 +336,7 @@ inline std::vector<std::vector<int>> gatherFaceRings(const SurfaceMesh* mesh, in
     int outer_idx = 0;
     double outer_len2 = -1.0;
     for (int i = 0; i < (int)rings.size(); ++i) {
-        Vec3 n = newell(mesh, rings[i]);
+        Point n = newell(mesh, rings[i]);
         double len2 = n.x * n.x + n.y * n.y + n.z * n.z;
         if (len2 > outer_len2) {
             outer_len2 = len2;
@@ -360,12 +360,12 @@ std::vector<TriangleIndices> HOTFISH_PUBLIC SurfaceMesh::triangulate(bool force_
         if (rings.empty() || rings[0].size() < 3) continue;
 
         // 2) face plane from outer ring; basis
-        std::vector<Vec3> outer3;
+        std::vector<Point> outer3;
         outer3.reserve(rings[0].size());
         for (int v : rings[0]) outer3.push_back(positions[v]);
-        Vec3 n = newell(this, rings[0]), t, b;
+        Point n = newell(this, rings[0]), t, b;
         basis_from_n(n, t, b);
-        Vec3 p0 = outer3[0];
+        Point p0 = outer3[0];
 
         // 3) compact map global vid -> local id (per face) and project
         size_t total = 0;
@@ -387,7 +387,7 @@ std::vector<TriangleIndices> HOTFISH_PUBLIC SurfaceMesh::triangulate(bool force_
         for (auto& r : rings)
             for (int v : r) (void)map_vid(v);
 
-        std::vector<Vec2> P(l2g.size());
+        std::vector<UV> P(l2g.size());
         for (size_t li = 0; li < l2g.size(); ++li)
             P[li] = proj(positions[l2g[li]], p0, t, b);
 
@@ -401,7 +401,7 @@ std::vector<TriangleIndices> HOTFISH_PUBLIC SurfaceMesh::triangulate(bool force_
 
         std::vector<int> outer = to_local(rings[0]);
         {
-            std::vector<Vec2> tmp;
+            std::vector<UV> tmp;
             tmp.reserve(outer.size());
             for (int i : outer) tmp.push_back(P[i]);
             if (!is_ccw(tmp)) std::reverse(outer.begin(), outer.end());
@@ -412,7 +412,7 @@ std::vector<TriangleIndices> HOTFISH_PUBLIC SurfaceMesh::triangulate(bool force_
         holes.reserve(rings.size() - 1);
         for (size_t h = 1; h < rings.size(); ++h) {
             auto H = to_local(rings[h]);
-            std::vector<Vec2> tmp;
+            std::vector<UV> tmp;
             tmp.reserve(H.size());
             for (int i : H) tmp.push_back(P[i]);
             if (is_ccw(tmp)) std::reverse(H.begin(), H.end());  // holes CW

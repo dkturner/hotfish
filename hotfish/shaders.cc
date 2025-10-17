@@ -1,3 +1,5 @@
+#include <hotfish/shaders.hpp>
+
 #include <cassert>
 #include <filesystem>
 #include <fstream>
@@ -10,6 +12,7 @@
 #include "common.hpp"
 #include <glslang/Public/ShaderLang.h>
 #include <glslang/SPIRV/GlslangToSpv.h>
+#include <ShaderWriter/FragmentWriter.hpp>
 
 using namespace glslang;
 
@@ -240,4 +243,19 @@ HOTFISH_PUBLIC Shader Shader::compile(std::string_view source, ShaderType type) 
     return shader.link();
 }
 
+namespace shader {
+
+thread_local HOTFISH_PUBLIC ShaderBase* ShaderBase::cur;
+
+Shader HOTFISH_PUBLIC FragmentShader::compile() {
+    sdw::FragmentWriter w;
+    int idx = 0;
+    for (auto in : inputs) {
+        switch (in.glTypeId) {
+            case Float::glTypeId(): w.declInput<sdw::Float>(in.name, idx++); break;
+        }
+    }
 }
+
+} // namespace shader
+} // namespace hotfish

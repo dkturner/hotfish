@@ -78,6 +78,10 @@ if(Python_FOUND)
     add_subdirectory(extern/pybind11)
 endif()
 
+list(PREPEND CMAKE_MODULE_PATH
+     "${CMAKE_CURRENT_SOURCE_DIR}/extern/CMakeUtils")
+add_subdirectory(extern/ShaderWriter)
+
 add_subdirectory(hotfish)
 add_subdirectory(samples)
 
