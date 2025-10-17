@@ -14,3 +14,9 @@
 [submodule "extern/pybind11"]
 	path = extern/pybind11
 	url = ../../pybind/pybind11
+[submodule "extern/ShaderWriter"]
+	path = extern/ShaderWriter
+	url = https://github.com/DragonJoker/ShaderWriter.git
+[submodule "extern/CMakeUtils"]
+	path = extern/CMakeUtils
+	url = https://github.com/DragonJoker/CMakeUtils
