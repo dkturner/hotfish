@@ -5,6 +5,7 @@
 
 using json = nlohmann::json;
 using namespace hotfish;
+using namespace hotfish::scene;
 
 class Reader {
    public:

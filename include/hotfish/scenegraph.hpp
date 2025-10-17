@@ -9,6 +9,7 @@
 #include <hotfish/hotfish.hpp>
 
 namespace hotfish {
+namespace scene {
 
 // These MinimalXXX structs are used as shims to ensure we don't depend too heavily on
 // which matrix library is being used. As the name implies, they implement the minimal
@@ -223,7 +224,7 @@ struct SpecularGlossiness {
 };
 
 #define HOTFISH_ACCEPTS_VISITORS(Namespace, ClassName) \
-    void acceptImpl(hotfish::helpers::SceneNodeVisitorBase& visitor) override;
+    void acceptImpl(hotfish::scene::helpers::SceneNodeVisitorBase& visitor) override;
 
 namespace helpers {
 
@@ -1004,7 +1005,7 @@ struct MaybeMatrixIterator {
 
 template <typename MatrixLike>
 struct MaybeMatrixIterator
-        <MatrixLike, typename std::enable_if<hotfish::implements_double_index<MatrixLike>()>::type>
+        <MatrixLike, typename std::enable_if<hotfish::scene::implements_double_index<MatrixLike>()>::type>
 {
     MaybeMatrixIterator(const MatrixLike& arr) : arr(arr), i(0), j(0) {}
     float operator*() const { return arr[j][i]; }
@@ -1435,26 +1436,28 @@ class SceneNodeVisitor : public SceneNodeVisitorBase {
 
 #undef HOTFISH_VISITS
 } // namespace helpers
+} // namespace scene
 } // namespace hotfish
 
 #define HOTFISH_ACCEPT_IMPL(Namespace, ClassName)          \
     inline void Namespace::ClassName::acceptImpl(          \
-        hotfish::helpers::SceneNodeVisitorBase& visitor) { \
+        hotfish::scene::helpers::SceneNodeVisitorBase& visitor) { \
         visitor.visit##ClassName();                        \
     }
 
-HOTFISH_ACCEPT_IMPL(hotfish, Container)
-HOTFISH_ACCEPT_IMPL(hotfish, Parallel)
-HOTFISH_ACCEPT_IMPL(hotfish, Apply)
-HOTFISH_ACCEPT_IMPL(hotfish, Transform)
-HOTFISH_ACCEPT_IMPL(hotfish, Texture)
-HOTFISH_ACCEPT_IMPL(hotfish, Material)
-HOTFISH_ACCEPT_IMPL(hotfish, Skin)
-HOTFISH_ACCEPT_IMPL(hotfish, Mesh)
-HOTFISH_ACCEPT_IMPL(hotfish, Horizon)
-HOTFISH_ACCEPT_IMPL(hotfish, Light)
+HOTFISH_ACCEPT_IMPL(hotfish::scene, Container)
+HOTFISH_ACCEPT_IMPL(hotfish::scene, Parallel)
+HOTFISH_ACCEPT_IMPL(hotfish::scene, Apply)
+HOTFISH_ACCEPT_IMPL(hotfish::scene, Transform)
+HOTFISH_ACCEPT_IMPL(hotfish::scene, Texture)
+HOTFISH_ACCEPT_IMPL(hotfish::scene, Material)
+HOTFISH_ACCEPT_IMPL(hotfish::scene, Skin)
+HOTFISH_ACCEPT_IMPL(hotfish::scene, Mesh)
+HOTFISH_ACCEPT_IMPL(hotfish::scene, Horizon)
+HOTFISH_ACCEPT_IMPL(hotfish::scene, Light)
 
 namespace hotfish {
+namespace scene {
 
 template <typename Visitor, typename... Args>
 inline void SceneNode::accept(Visitor& visitor, Args&& ... args) {
@@ -1865,6 +1868,7 @@ class Arcball {
     CursorMode prevCursorMode;
 };
 
+} // namespace scene
 } // namespace hotfish
 
 #endif // INC_HOTFISH_SCENEGRAPH_HPP

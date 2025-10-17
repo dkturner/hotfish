@@ -1,5 +1,6 @@
 #include <hotfish/hotfish.hpp>
 #include <hotfish/scenegraph.hpp>
+#include <hotfish/geometry.hpp>
 #define GLM_FORCE_RADIANS
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
@@ -8,32 +9,45 @@
 
 using namespace glm;
 using namespace hotfish;
+using namespace hotfish::scene;
+using namespace hotfish::geom;
 
 class Graphics {
    public:
     std::unique_ptr<RenderGraph> scene;
-    Drawable* riggedFigure;
-    Joint* rightUpperArm;
-    Joint* rightLowerArm;
+    Drawable* model;
 
     Graphics(ResourceGroup* rg) {
         auto scene = std::make_unique<Scene>();
         auto riggedModel = scene->loadBlender("basic-male-cc.blend");
         auto rgb = scene->addRenderer();
         auto riggedFigurelId = rgb->addDrawable(riggedModel);
-        // auto rightUpperArm = rgb->findJoint(riggedModel, "thigh.L");
-        // auto rightLowerArm = rgb->findJoint(riggedModel, "forearm.R");
         this->scene = rgb->create(rg);
-        this->riggedFigure = this->scene->drawable(riggedFigurelId);
-        // this->rightUpperArm = riggedFigure->joint(rightUpperArm);
-        // this->rightLowerArm = riggedFigure->joint(rightLowerArm);
+        this->model = this->scene->drawable(riggedFigurelId);
     }
 };
+
+std::unique_ptr<SurfaceMesh> createCloth() {
+    auto mesh = std::make_unique<SurfaceMesh>();
+    auto edit = mesh->beginEdit();
+    const int width = 40;
+    const int height = 40;
+    const int fstride = height + 1;
+    for (int x = 0; x <= width; ++ x)
+        for (int y = 0; y <= height; ++ y)
+            edit.addVertex(Vec3 { float(2*x - width)/2, float(2*y - height)/2, 0 });
+    for (int x = 0; x < width; ++ x)
+        for (int y = 0; y < height; ++ y)
+            edit.addFace(x * fstride + y, (x + 1) * fstride + y, (x + 1) * fstride + (y + 1), x * fstride + (y + 1));
+    return mesh;
+}
 
 int main() {
     auto window = Window::create(validationEnabled, "Cloth demo", 1600, 900);
     Graphics gfx(window.get());
     gfx.scene->camera(vec3(0, -5, 2), vec3(0, 0, 1), vec3(0, 0, 1));
+    auto cloth = createCloth();
+    auto tris = cloth->triangulate();
     Arcball arcball(gfx.scene.get(), 0, 0, 1, 1);
     mat4 modelRotation(1);
     while (!window->shouldClose()) {
@@ -46,13 +60,7 @@ int main() {
             dragRotation = mat4(1);
         }
         DrawScope dc(window.get());
-        // gfx.rightUpperArm->setRotation(glm::mat3(glm::rotate(
-        //     glm::mat4(1), -0.2f + 0.8f * sin(float(clock()) / 10000),
-        //     glm::vec3(0, 1, 0))));
-        // gfx.rightLowerArm->setRotation(glm::mat3(
-        //     glm::rotate(glm::mat4(1), 0.5f * sin(float(clock()) / 17183),
-        //                 glm::vec3(0, 0, 1))));
-        gfx.riggedFigure->draw(dc, dragRotation * modelRotation);
+        gfx.model->draw(dc, dragRotation * modelRotation);
     }
     window->waitIdle();
     return EXIT_SUCCESS;

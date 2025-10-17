@@ -10,6 +10,7 @@
 #include <glm/gtc/quaternion.hpp>
 
 using namespace hotfish;
+using namespace hotfish::scene;
 
 const char* vertexShaderCode = R"SHADER(
 #version 450

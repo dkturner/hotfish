@@ -6,6 +6,7 @@
 #include <iostream>
 
 using namespace hotfish;
+using namespace hotfish::scene;
 
 const PhysicallyBasedMaterial teapotMaterial{
     .baseColor = RGBA{1, 1, 1, 1},

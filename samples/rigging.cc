@@ -10,6 +10,7 @@
 
 using namespace glm;
 using namespace hotfish;
+using namespace hotfish::scene;
 
 struct Describe {
     int indent;

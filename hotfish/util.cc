@@ -135,8 +135,12 @@ std::unique_ptr<std::istream> openFile(std::string_view path, std::string_view f
     return std::make_unique<std::ifstream>(fullpath);
 }
 
+namespace scene {
+
 HOTFISH_PUBLIC resource_resolver_t Scene::fileResolver(std::string_view path) {
     return std::bind(openFile, path, std::placeholders::_1);
+}
+
 }
 
 }  // namespace hotfish
