@@ -38,6 +38,7 @@ set(FILES_TO_COPY
     rkmodes.bin
     physicsModes.png
     low_poly_rigged_human.glb
+    basic-male-cc.blend
     hello_triangle.py
     teapot.py
 )

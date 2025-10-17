@@ -392,6 +392,10 @@ class BlenderArray {
         return BlenderObject(obj.m_file, field->type, obj.m_baseData + index * field->type->size, 1);
     }
 
+    inline bool isNull() const {
+        return field == nullptr;
+    }
+
     inline int size() const {
         return obj.m_arraySize;
     }
@@ -449,6 +453,8 @@ BlenderObject::FieldValue::operator BlenderArray() {
 }
 
 BlenderArray BlenderObject::array(std::string_view fieldName) const {
+    if (!hasAttr(fieldName))
+        return BlenderArray::Null;
     return attr(fieldName);
 }
 
@@ -1004,6 +1010,9 @@ static BlenderArray getLayer(BlenderObject customData, const CustomDataType& typ
     BlenderArray layers = customData["layers"];
     for (int i = 0; i < layers.size(); ++ i) {
         BlenderObject layer = layers[i];
+        int tt = layer["type"];
+        std::string name = layer["name"];
+        std::cout << tt << " " << name << std::endl;
         if (layer["type"] == type.typeId)
             return layer["data"].asArray(type.typeName, size);
     }
@@ -1038,13 +1047,15 @@ static hotfish::Mesh* readMesh(hotfish::Container* container, const BlenderObjec
     int totedge = data["totedge"];
     int totpoly = data["totpoly"];
     int totloop = data["totloop"];
-    //auto mvert = data.array("mvert");
-    //auto medge = data.array("medge");
-    //auto mpoly = data.array("mpoly");
-    //auto mloop = data.array("mloop");
     auto mvert = getLayer(data["vdata"], CD_MVERT, totvert);
     auto mloop = getLayer(data["ldata"], CD_MLOOP, totloop);
     auto mpoly = getLayer(data["pdata"], CD_MPOLY, totpoly);
+    if (mvert.isNull())
+        mvert = data.array("mvert");
+    if (mloop.isNull())
+        mloop = data.array("mloop");
+    if (mpoly.isNull())
+        mpoly = data.array("mpoly");
     std::vector<float> vertexData;
     vertexData.resize(3 * totvert);
     for (int i = 0, j=0; i < totvert; ++ i) {
@@ -1112,9 +1123,15 @@ static void matmul(float L[4][4], float R[4][4], float (&M)[4][4]) {
 }
 
 static void copyMatrix(float (&M)[4][4], const BlenderArray& array) {
-    for (int i = 0; i < 4; ++i)
-        for (int j = 0; j < 4; ++j)
-            M[i][j] = array.floatAt({i, j});
+    if (array.isNull()) {
+        for (int i = 0; i < 4; ++ i)
+            for (int j = 0; j < 4; ++ j)
+                M[i][j] = (i == j) ? 1 : 0;
+    } else {
+        for (int i = 0; i < 4; ++i)
+            for (int j = 0; j < 4; ++j)
+                M[i][j] = array.floatAt({i, j});
+    }
 }
 
 static void walkCollection(hotfish::Container* container, const BlenderObject& object) {

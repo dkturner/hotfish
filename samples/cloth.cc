@@ -9,35 +9,6 @@
 using namespace glm;
 using namespace hotfish;
 
-struct Describe {
-    int indent;
-
-    Describe(SceneNode* node) {
-        indent = 0;
-        node->accept(*this);
-    }
-
-    void visit(SceneNode* node) {
-        std::cout << std::setw(2 * indent) << " " << typeid(*node).name()
-                  << ": " << node->name << std::endl;
-    }
-
-    void visit(ContainerBase* node) {
-        std::cout << std::setw(2 * indent) << " " << typeid(*node).name()
-                  << ": " << node->name << std::endl;
-        indent += 1;
-        for (auto child : node->children) child->accept(*this);
-        indent -= 1;
-    }
-
-    void visit(Skin* node) {
-        std::cout << std::setw(2 * indent) << " "
-                  << "Apply Skin: " << node->name << std::endl;
-    }
-
-    Describe& operator!() { return *this; }
-};
-
 class Graphics {
    public:
     std::unique_ptr<RenderGraph> scene;
@@ -47,8 +18,7 @@ class Graphics {
 
     Graphics(ResourceGroup* rg) {
         auto scene = std::make_unique<Scene>();
-        auto riggedModel = scene->loadglTF("/home/david/3dart/FemaleBase(Blender)/FemaleBase.glb");
-        !Describe(riggedModel);
+        auto riggedModel = scene->loadBlender("basic-male-cc.blend");
         auto rgb = scene->addRenderer();
         auto riggedFigurelId = rgb->addDrawable(riggedModel);
         // auto rightUpperArm = rgb->findJoint(riggedModel, "thigh.L");
