@@ -131,6 +131,30 @@ public:
         }
     }
 
+    DynamicArray(DynamicArray&& other) noexcept : n(other.n), a(std::move(other.a)), m(std::move(other.m)) { }
+
+    DynamicArray& operator =(const DynamicArray& other) {
+        if (this != &other) {
+            n = other.n;
+            a.clear();
+            m.clear();
+            for (int i = 0; i < other.a.size(); ++ i) {
+                a.push_back(other.a[i]->copy());
+                m.insert_or_assign(a[i]->name, i);
+            }
+        }
+        return *this;
+    }
+
+    DynamicArray& operator =(DynamicArray&& other) noexcept {
+        if (this != &other) {
+            n = other.n;
+            a = std::move(other.a);
+            m = std::move(other.m);
+        }
+        return *this;
+    }
+
     int size() const noexcept { return n; }
 
     void resize(int n) {
@@ -153,14 +177,27 @@ public:
     }
 
     template <typename T>
-    void addProperty(std::string_view name) {
+    T* addProperty(std::string_view name) {
         int i = a.size();
         a.push_back(std::make_unique<TypedArray<T>>(name, n, T{}));
         m.insert_or_assign(a.back()->name, i);
+        return dynamic_cast<TypedArray<T>*>(a.back().get())->data.data();
     }
 
     bool hasProperty(std::string_view name) const {
         return m.find(name) != m.end();
+    }
+
+    void renameProperty(std::string_view oldName, std::string_view newName) {
+        auto it = m.find(oldName);
+        if (it == m.end())
+            throw std::out_of_range(
+                std::string("DynamicArray does not contain property ") +
+                std::string(oldName));
+        int index = it->second;
+        a[index]->name = std::string(newName);
+        m.erase(it);
+        m.insert_or_assign(newName, index);
     }
 
     bool deleteProperty(std::string_view name) {
@@ -202,19 +239,21 @@ struct SurfaceMeshData {
     static constexpr int INVALID = -1;
 
     DynamicArray vertices;
+    DynamicArray corners;
     DynamicArray loops;
-    DynamicArray faces;
-    std::vector<int> f2l_ofs;     // len = F+1; face f's loops at indices [f2l_ofs[f], f2l_ofs[f+1]]
+    DynamicArray polygons;
+    std::vector<int> p2l_ofs;     // len = P+1; polygon p's loops at indices [p2l_ofs[f], p2l_ofs[f+1]]
     std::vector<int> l2c_ofs;     // len = L+1; loop l's corners at indices [l2c_ofs[l], l2c_ofs[l+1]]
-    std::vector<int> c2v;         // vertex index per corner
 
     SurfaceMeshData() {
         vertices.addProperty<Vec3>("position");
-        f2l_ofs.push_back(0);
+        corners.addProperty<int>("vertex");
+        p2l_ofs.push_back(0);
         l2c_ofs.push_back(0);
     }
 
     const Vec3* positions() const { return vertices.data<Vec3>("position"); }
+    const int* c2v() const { return corners.data<int>("vertex"); }
 };
 
 
@@ -257,7 +296,7 @@ struct SurfaceMesh;
 class Vertex;
 class Corner;
 class Loop;
-class Face;
+class Polygon;
 
 template <typename F, typename MapFn>
 class MapRange {
@@ -287,7 +326,7 @@ class Vertex {
     friend struct SurfaceMesh;
     friend class Corner;
     friend class Loop;
-    friend class Face;
+    friend class Polygon;
 
     const SurfaceMesh* m{};
     int v{-1};
@@ -308,7 +347,7 @@ class Corner {
     friend struct SurfaceMesh;
     friend class Vertex;
     friend class Loop;
-    friend class Face;
+    friend class Polygon;
 
     const SurfaceMesh* m{};
     int c {-1};
@@ -326,7 +365,7 @@ class Loop {
     friend struct SurfaceMesh;
     friend class Vertex;
     friend class Corner;
-    friend class Face;
+    friend class Polygon;
 
     const SurfaceMesh* m{};
     int l{-1};
@@ -337,18 +376,18 @@ public:
     auto corners() const noexcept;
 };
 
-class Face {
+class Polygon {
     friend struct SurfaceMesh;
     friend class Vertex;
     friend class Corner;
     friend class Loop;
 
     const SurfaceMesh* m{};
-    int f{-1};
-    Face(const SurfaceMesh* m, int f) : m(m), f(f) {}
+    int p{-1};
+    Polygon(const SurfaceMesh* m, int p) : m(m), p(p) {}
 
-public:
-    constexpr int index() const noexcept { return f; }
+   public:
+    constexpr int index() const noexcept { return p; }
     auto loops() const noexcept;
     auto corners() const noexcept;
 };
@@ -357,7 +396,7 @@ struct SurfaceMesh : SurfaceMeshData {
     friend class Vertex;
     friend class Corner;
     friend class Loop;
-    friend class Face;
+    friend class Polygon;
     // vertex -> incident corners
     std::vector<int> v2c_ofs; // len = V+1
     std::vector<int> v2c_idx; // len = C (number of corners)
@@ -368,7 +407,12 @@ struct SurfaceMesh : SurfaceMeshData {
     std::vector<int> v2c_any; // len = V; one of the corners at v
 
     SurfaceMesh(const SurfaceMesh& other) = default;
-    SurfaceMesh(const SurfaceMeshData& data);
+    SurfaceMesh(const SurfaceMeshData& data) : SurfaceMeshData(data) {
+        rebuildConnectivity();
+    }
+    SurfaceMesh(SurfaceMeshData&& data) noexcept : SurfaceMeshData(std::move(data)) {
+        rebuildConnectivity();
+    }
     SurfaceMesh() : SurfaceMeshData() {
         v2c_ofs.push_back(0);
     }
@@ -377,13 +421,13 @@ struct SurfaceMesh : SurfaceMeshData {
     void rebuildConnectivity();
 
     int numVertices() const { return vertices.size(); }
-    int numFaces() const { return std::size(f2l_ofs) - 1; }
-    int numLoops() const { return std::size(l2c_ofs) - 1; }
-    int numCorners() const { return std::size(c2v); }
+    int numPolygons() const { return polygons.size(); }
+    int numLoops() const { return loops.size(); }
+    int numCorners() const { return corners.size(); }
     Vertex vertex(int v) const { return Vertex(this, v); }
     Corner corner(int c) const { return Corner(this, c); }
     Loop loop(int l) const { return Loop(this, l); }
-    Face face(int f) const { return Face(this, f); }
+    Polygon poly(int f) const { return Polygon(this, f); }
 
     std::vector<TriangleIndices> triangulate(bool force_ccw = true) const;
 
@@ -426,17 +470,18 @@ struct SurfaceMesh : SurfaceMeshData {
         }
 
         template <typename... Args>
-        Face addFace(Args&&... vertices) {
+        Polygon addPoly(Args&&... vertices) {
             dirty = true;
-            int f = mesh->f2l_ofs.size() - 1;
-            mesh->f2l_ofs.push_back(mesh->f2l_ofs.back() + 1);
+            int p = mesh->p2l_ofs.size() - 1;
+            mesh->p2l_ofs.push_back(mesh->p2l_ofs.back() + 1);
             mesh->l2c_ofs.push_back(mesh->l2c_ofs.back() + sizeof...(vertices));
             for (const auto& v : {vertices...}) {
                 int i = v2i(v);
                 assert(0 <= 0 && i < mesh->vertices.size() && "invalid vertex index");
-                mesh->c2v.push_back(v2i(v));
+                mesh->corners.append().set("vertex", i);
             }
-            return Face(mesh, f);
+            mesh->polygons.append();
+            return Polygon(mesh, p);
         }
     };
 
@@ -451,7 +496,7 @@ inline auto Vertex::corners() const noexcept {
     return mapRange(b, e, [mesh](int i) { return Corner(mesh, mesh->v2c_idx[i]); });
 }
 
-inline Vertex Corner::vertex() const noexcept { return Vertex(m, m->c2v[c]); }
+inline Vertex Corner::vertex() const noexcept { return Vertex(m, m->c2v()[c]); }
 inline Corner Corner::next() const noexcept { return Corner(m, m->c_next[c]); }
 inline Corner Corner::prev() const noexcept { return Corner(m, m->c_prev[c]); }
 inline Corner Corner::opp() const noexcept { return Corner(m, m->c_opp[c]); }
@@ -462,16 +507,16 @@ inline auto Loop::corners() const noexcept {
     return mapRange(b, e, [mesh](int i) { return Corner(mesh, i); });
 }
 
-inline auto Face::loops() const noexcept {
-    int b = m->f2l_ofs[f], e = m->f2l_ofs[f + 1];
+inline auto Polygon::loops() const noexcept {
+    int b = m->p2l_ofs[p], e = m->p2l_ofs[p + 1];
     auto mesh = m;
     return mapRange(b, e, [mesh](int i) { return Loop(mesh, i); });
 }
 
-inline auto Face::corners() const noexcept {
+inline auto Polygon::corners() const noexcept {
     struct Flat {
         const SurfaceMesh* m;
-        int f;
+        int p;
         struct It {
             const SurfaceMesh* m;
             int li, lc, le;  // [li .. le)
@@ -491,16 +536,16 @@ inline auto Face::corners() const noexcept {
             }
         };
         It begin() const {
-            int lb = m->f2l_ofs[f], le = m->f2l_ofs[f + 1];
+            int lb = m->p2l_ofs[p], le = m->p2l_ofs[p + 1];
             while (lb < le && m->l2c_ofs[lb] == m->l2c_ofs[lb + 1]) ++lb;
             return {m, lb, 0, le};
         }
         It end() const {
-            int le = m->f2l_ofs[f + 1];
+            int le = m->p2l_ofs[p + 1];
             return {m, le, 0, le};
         }
     };
-    return Flat{m, f};
+    return Flat{m, p};
 }
 
 }  // namespace geom

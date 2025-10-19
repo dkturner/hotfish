@@ -38,7 +38,7 @@ std::unique_ptr<SurfaceMesh> createCloth() {
             edit.addVertex(Vec3 { float(2*x - width)/2, float(2*y - height)/2, 0 });
     for (int x = 0; x < width; ++ x)
         for (int y = 0; y < height; ++ y)
-            edit.addFace(x * fstride + y, (x + 1) * fstride + y, (x + 1) * fstride + (y + 1), x * fstride + (y + 1));
+            edit.addPoly(x * fstride + y, (x + 1) * fstride + y, (x + 1) * fstride + (y + 1), x * fstride + (y + 1));
     return mesh;
 }
 

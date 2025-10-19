@@ -46,11 +46,11 @@ int test_add_vertices_and_append() {
             if (v.index() != (int)i) return 1;
         }
         // add a single triangular face 0,1,2
-        mut.addFace(0,1,2);
+        mut.addPoly(0,1,2);
     }
 
     if (mesh.numVertices() != 3) return 2;
-    if (mesh.numFaces() != 1) return 3;
+    if (mesh.numPolygons() != 1) return 3;
 
     // triangulate the single face and expect one triangle matching 0,1,2
     auto tris = mesh.triangulate();
@@ -84,7 +84,7 @@ int test_triangulate_triangle() {
         mut.addVertex(Vec3{0,0,0});
         mut.addVertex(Vec3{1,0,0});
         mut.addVertex(Vec3{0,1,0});
-        mut.addFace(0,1,2);
+        mut.addPoly(0,1,2);
     }
     auto tris = mesh.triangulate();
     if (tris.size() != 1) return 1;
@@ -99,7 +99,7 @@ int test_triangulate_quad() {
         mut.addVertex(Vec3{1,0,0});
         mut.addVertex(Vec3{1,1,0});
         mut.addVertex(Vec3{0,1,0});
-        mut.addFace(0,1,2,3);
+        mut.addPoly(0,1,2,3);
     }
     auto tris = mesh.triangulate();
     if (tris.size() != 2) return 1;
@@ -120,7 +120,7 @@ int test_triangulate_concave() {
         mut.addVertex(Vec3{2,1,0}); //2
         mut.addVertex(Vec3{1,0.5f,0}); //3 (indent)
         mut.addVertex(Vec3{0,1,0}); //4
-        mut.addFace(0,1,2,3,4);
+        mut.addPoly(0,1,2,3,4);
     }
     auto tris = mesh.triangulate();
     if (tris.empty()) return 1;
@@ -132,33 +132,7 @@ int test_triangulate_concave() {
 }
 
 int test_triangulate_with_hole() {
-    // square outer, small square hole inside
-    SurfaceMesh mesh;
-    {
-        auto mut = mesh.beginEdit();
-        // outer ring (ccw)
-        mut.addVertex(Vec3{-1,-1,0}); //0
-        mut.addVertex(Vec3{1,-1,0});  //1
-        mut.addVertex(Vec3{1,1,0});   //2
-        mut.addVertex(Vec3{-1,1,0});  //3
-        // hole (cw)
-        mut.addVertex(Vec3{-0.25f,-0.25f,0}); //4
-        mut.addVertex(Vec3{0.25f,-0.25f,0});  //5
-        mut.addVertex(Vec3{0.25f,0.25f,0});   //6
-        mut.addVertex(Vec3{-0.25f,0.25f,0});  //7
-
-        // faces: one face with two loops; f2l_ofs and l2c_ofs are managed by addFace
-        // Add outer loop
-        mut.addFace(0,1,2,3);
-        // Add inner loop (hole) as a separate loop belonging to the same face
-        // To do that we append a new loop entry in f2l_ofs by adding an empty face first and then adjusting
-        // Simpler approach: create a face with combined loops by directly manipulating f2l_ofs/l2c_ofs/c2v is complex.
-        // Instead, construct SurfaceMeshData manually and use SurfaceMesh(const SurfaceMeshData&)
-    }
-
-    // fallback: build SurfaceMeshData for a face with a hole
     SurfaceMeshData data;
-    // add positions
     data.vertices.append().set<Vec3>("position", Vec3{-1,-1,0});
     data.vertices.append().set<Vec3>("position", Vec3{1,-1,0});
     data.vertices.append().set<Vec3>("position", Vec3{1,1,0});
@@ -168,12 +142,20 @@ int test_triangulate_with_hole() {
     data.vertices.append().set<Vec3>("position", Vec3{0.25f,0.25f,0});
     data.vertices.append().set<Vec3>("position", Vec3{-0.25f,0.25f,0});
 
-    // one face with two loops: outer then hole
-    data.f2l_ofs = {0, 2};
+    data.corners.append().set("vertex", 0);
+    data.corners.append().set("vertex", 1);
+    data.corners.append().set("vertex", 2);
+    data.corners.append().set("vertex", 3);
+    data.corners.append().set("vertex", 7);
+    data.corners.append().set("vertex", 6);
+    data.corners.append().set("vertex", 5);
+    data.corners.append().set("vertex", 4);
+    // one polygon with two loops: outer then hole
+    data.p2l_ofs = {0, 2};
+    data.polygons.append();
     // two loops; first loop has 4 corners, second has 4 corners
     data.l2c_ofs = {0, 4, 8};
-    // corners referencing vertex indices: outer 0..3, hole 4..7
-    data.c2v = {0,1,2,3, 4,5,6,7};
+    data.loops.resize(2);
 
     SurfaceMesh mesh2(data);
     auto tris = mesh2.triangulate();

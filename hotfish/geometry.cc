@@ -23,14 +23,10 @@ struct EdgeHash {
     }
 };
 
-HOTFISH_PUBLIC SurfaceMesh::SurfaceMesh(const SurfaceMeshData& src) : SurfaceMeshData(src) {
-    rebuildConnectivity();
-}
-
 void HOTFISH_PUBLIC SurfaceMesh::rebuildConnectivity() {
     const int INVALID = SurfaceMeshData::INVALID;
     const int V = static_cast<int>(vertices.size());
-    const int C = static_cast<int>(c2v.size());
+    const int C = static_cast<int>(corners.size());
     const int L = static_cast<int>(l2c_ofs.size()) - 1;
 
     // --- 1. c_next / c_prev within each loop ---
@@ -46,6 +42,7 @@ void HOTFISH_PUBLIC SurfaceMesh::rebuildConnectivity() {
     }
 
     // --- 2. Build vertex -> incident corners CSR ---
+    auto c2v = this->c2v();
     v2c_ofs.assign(V + 1, 0);
     for (int c = 0; c < C; ++c) {
         int v = c2v[c];
@@ -315,9 +312,9 @@ inline void earclip(const std::vector<Vec2>& P, std::vector<int> loop,
     if (V.size() == 3) outTris.push_back({V[0], V[1], V[2]});
 }
 
-inline std::vector<std::vector<int>> gatherFaceRings(const SurfaceMesh* mesh, int f) {
-    const int ls = mesh->f2l_ofs[f];
-    const int le = mesh->f2l_ofs[f + 1];
+inline std::vector<std::vector<int>> gatherFaceRings(const SurfaceMesh* mesh, int p) {
+    const int ls = mesh->p2l_ofs[p];
+    const int le = mesh->p2l_ofs[p + 1];
 
     std::vector<std::vector<int>> rings;
     rings.reserve(std::max(0, le - ls));
@@ -355,10 +352,10 @@ inline std::vector<std::vector<int>> gatherFaceRings(const SurfaceMesh* mesh, in
 std::vector<TriangleIndices> HOTFISH_PUBLIC SurfaceMesh::triangulate(bool force_ccw) const {
     auto pos = positions();
     std::vector<TriangleIndices> indices;
-    indices.reserve(numFaces() * 6);
-    for (int f = 0; f < numFaces(); ++f) {
+    indices.reserve(numPolygons() * 6);
+    for (int p = 0; p < numPolygons(); ++p) {
         // 1) collect rings
-        auto rings = gatherFaceRings(this, f);
+        auto rings = gatherFaceRings(this, p);
         if (rings.empty() || rings[0].size() < 3) continue;
 
         // 2) face plane from outer ring; basis

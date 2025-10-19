@@ -1,10 +1,13 @@
 #define HOTFISH_SAUCE
 #include "common.hpp"
 #include <hotfish/scenegraph.hpp>
+#include <hotfish/geometry.hpp>
 #include <cstring>
 #include <fstream>
 #include <sstream>
 #include <iomanip>
+
+namespace g = hotfish::geom;
 
 struct BlenderType;
 
@@ -150,15 +153,17 @@ class BlenderObject {
        public:
         std::string str() const {
             if (m_field == nullptr)
-                return "null";
+                return std::string();
             if (m_field->indirection > 0) {
                 if (m_field->type->primitiveType == bdChar) {
                     if (m_data == nullptr)
-                        return "null";
-                    return "\"" + std::string(reinterpret_cast<const char*>(m_data)) + "\"";
+                        return std::string();
+                    return std::string(reinterpret_cast<const char*>(m_data));
                 }
                 return std::string("*") + m_field->type->name + "=" + ptrToHex(m_data);
             }
+            if (m_field->shape.size() == 1 && m_field->type->primitiveType == bdChar)
+                return std::string(reinterpret_cast<const char*>(m_data));
             if (m_field->shape.size() > 0) return arrayStr(m_field, m_data);
             if (m_field->type->primitiveType > 0)
                 return primitiveStr(m_field->type, m_data);
@@ -173,6 +178,12 @@ class BlenderObject {
             return primitiveInt(m_field->type, m_data);
         }
         BlenderArray asArray(std::string_view type, int size);
+        template <typename T>
+        T* asArray() {
+            if (m_field->indirection == 0)
+                return nullptr;
+            return reinterpret_cast<T*>(const_cast<char*>(m_data));
+        }
 
         inline bool isNull() const { return m_data == nullptr; }
 
@@ -304,6 +315,10 @@ class BlenderObject {
         return std::string("{ ") + m_type->name + " }";
     }
 
+    inline int32_t intValue() const {
+        return primitiveInt(m_type, m_baseData);
+    }
+
     operator std::string () const {
         return str();
     }
@@ -400,6 +415,13 @@ class BlenderArray {
         return obj.m_arraySize;
     }
 
+    template <typename T>
+    T* asArray() {
+        if (field->indirection == 0)
+            return nullptr;
+        return reinterpret_cast<T*>(const_cast<char*>(obj.m_baseData));
+    }
+
     inline float floatAt(std::initializer_list<int> indices) const {
         if (indices.size() != field->shape.size())
             throw std::out_of_range("wrong number of indices");
@@ -412,6 +434,19 @@ class BlenderArray {
         index *= field->type->size;
         const char* data = obj.m_baseData + index;
         return primitiveFloat(field->type, data);
+    }
+
+    inline int32_t intAt(std::initializer_list<int> indices) const {
+        if (indices.size() != field->shape.size())
+            throw std::out_of_range("wrong number of indices");
+        int index = 0;
+        int j = 0;
+        for (auto i : indices) index += reverseStrides[j++] * i;
+        if (field->type->primitiveType == bdInt)
+            return *(reinterpret_cast<const int32_t*>(obj.m_baseData) + index);
+        index *= field->type->size;
+        const char* data = obj.m_baseData + index;
+        return primitiveInt(field->type, data);
     }
 
     static BlenderArray Null;
@@ -1006,38 +1041,50 @@ static CustomDataType CD_MVERT { 0, "MVert" };
 static CustomDataType CD_MPOLY { 25, "MPoly" };
 static CustomDataType CD_MLOOP { 26, "MLoop" };
 
-static BlenderArray getLayer(BlenderObject customData, const CustomDataType& type, int size) {
+static void copyMvert(BlenderArray src, std::string_view name, g::DynamicArray& dst) {
+    g::Vec3* d = dst.addProperty<g::Vec3>(name);
+    for (int i = 0; i < src.size(); ++ i) {
+        BlenderObject v = src[i];
+        BlenderArray co = v["co"];
+        for (int j = 0; j < 3; ++ j)
+            d[i][j] = co.floatAt({j});
+    }
+}
+
+static void copyVec3(BlenderArray src, std::string_view name, g::DynamicArray& dst) {
+    g::Vec3* d = dst.addProperty<g::Vec3>(name);
+    float* s = src.asArray<float>();
+    for (int i = 0; i < src.size(); ++i) {
+        d[i][0] = s[3*i + 0];
+        d[i][1] = s[3*i + 1];
+        d[i][2] = s[3*i + 2];
+    }
+}
+
+static void copyInt32(BlenderArray src, std::string_view name, g::DynamicArray& dst) {
+    int32_t* d = dst.addProperty<int32_t>(name);
+    int32_t* s = src.asArray<int32_t>();
+    for (int i = 0; i < src.size(); ++ i) {
+        d[i] = s[i];
+    }
+}
+
+static g::DynamicArray getLayers(BlenderObject customData, int size) {
+    g::DynamicArray result;
+    result.resize(size);
     BlenderArray layers = customData["layers"];
     for (int i = 0; i < layers.size(); ++ i) {
         BlenderObject layer = layers[i];
         int tt = layer["type"];
         std::string name = layer["name"];
         std::cout << tt << " " << name << std::endl;
-        if (layer["type"] == type.typeId)
-            return layer["data"].asArray(type.typeName, size);
+        switch (tt) {
+            case 0:  /* CD_MVERT */       copyMvert(layer["data"], name, result); break;
+            case 48: /* CD_PROP_FLOAT3 */ copyVec3(layer["data"], name, result); break;
+            case 11: /* CD_PROP_INT32 */  copyInt32(layer["data"], name, result); break;
+        }
     }
-    return BlenderArray::Null;
-}
-
-static void triangulate(const std::vector<int>& indices,
-                        const std::vector<float>& vertices,
-                        std::vector<int>& triangles) {
-    if (indices.size() < 3)
-        return;
-    if (indices.size() == 3) {
-        triangles.insert(triangles.end(), indices.begin(), indices.end());
-        return;
-    }
-    if (indices.size() == 4) {
-        triangles.push_back(indices[0]);
-        triangles.push_back(indices[1]);
-        triangles.push_back(indices[2]);
-        triangles.push_back(indices[0]);
-        triangles.push_back(indices[2]);
-        triangles.push_back(indices[3]);
-        return;
-    }
-    std::cout << indices.size() << " indices - not handled" << std::endl;
+    return result;
 }
 
 static hotfish::scene::Mesh* readMesh(hotfish::scene::Container* container, const BlenderObject& ob, const BlenderObject& data) {
@@ -1047,15 +1094,59 @@ static hotfish::scene::Mesh* readMesh(hotfish::scene::Container* container, cons
     int totedge = data["totedge"];
     int totpoly = data["totpoly"];
     int totloop = data["totloop"];
-    auto mvert = getLayer(data["vdata"], CD_MVERT, totvert);
-    auto mloop = getLayer(data["ldata"], CD_MLOOP, totloop);
-    auto mpoly = getLayer(data["pdata"], CD_MPOLY, totpoly);
-    if (mvert.isNull())
-        mvert = data.array("mvert");
-    if (mloop.isNull())
-        mloop = data.array("mloop");
-    if (mpoly.isNull())
-        mpoly = data.array("mpoly");
+    g::SurfaceMesh meshData;
+    if (data.hasAttr("vdata"))
+        meshData.vertices = getLayers(data["vdata"], totvert);
+    else if (data.hasAttr("mvert"))
+        copyMvert(data.array("mvert"), "position", meshData.vertices);
+    else
+        throw std::runtime_error("no vertex data in mesh");
+    if (data.hasAttr("ldata")) {
+        auto ld = getLayers(data["ldata"], totloop);
+        if (!ld.hasProperty(".corner_vert"))
+            throw std::runtime_error("no corner_vert in loop data");
+        ld.renameProperty(".corner_vert", "vertex");
+        if (ld.hasProperty(".corner_edge"))
+            ld.renameProperty(".corner_edge", "edge");
+        meshData.corners = ld;
+    } else if (data.hasAttr("mloop")) {
+        BlenderArray mloop = data.array("mloop");
+        g::DynamicArray cornerData;
+        cornerData.resize(totloop);
+        int32_t* cornerVert = cornerData.addProperty<int32_t>("vertex");
+        int32_t* cornerEdge = cornerData.addProperty<int32_t>("edge");
+        for (int i = 0; i < totloop; ++ i) {
+            BlenderObject lp = mloop[i];
+            cornerVert[i] = lp["v"];
+            cornerEdge[i] = lp["e"];
+        }
+        meshData.corners = cornerData;
+    } else {
+        throw std::runtime_error("no loop data in mesh");
+    }
+    if (data.hasAttr("pdata"))
+        meshData.polygons = getLayers(data["pdata"], totpoly);
+    else
+        meshData.polygons.resize(totpoly);
+    // vertex_group_names
+    // fdata / totface -- future work
+    if (data.hasAttr("poly_offset_indices")) {
+        auto off = data.array("poly_offset_indices").asArray<int32_t>();
+        meshData.p2l_ofs.insert(meshData.p2l_ofs.end(), off, off + totpoly + 1);
+    } else {
+        // compute offsets from totloop in mpoly
+        BlenderArray mpoly = data.array("mpoly");
+        int offset = 0;
+        for (int i = 0; i < totpoly; ++ i) {
+            BlenderObject poly = mpoly[i];
+            meshData.p2l_ofs.push_back(offset);
+            offset += poly["totloop"];
+        }
+        meshData.p2l_ofs.push_back(offset);
+    }
+    meshData.rebuildConnectivity();
+    return nullptr;
+    #if false
     std::vector<float> vertexData;
     vertexData.resize(3 * totvert);
     for (int i = 0, j=0; i < totvert; ++ i) {
@@ -1101,6 +1192,7 @@ static hotfish::scene::Mesh* readMesh(hotfish::scene::Container* container, cons
     });
     mesh->vertexBindings.emplace_back(std::move(vb));
     return mesh;
+    #endif
 }
 
 static void matmul(float L[4][4], float R[4][4], float (&M)[4][4]) {
@@ -1181,7 +1273,7 @@ HOTFISH_PUBLIC SceneNode* Scene::loadBlender(std::istream& stream) {
     int count = 0;
     for (const BlenderObject& obj : collections) {
         auto cont = this->add<Container>();
-        cont->name = obj.obj("collection").obj("id")["name"].str().substr(3);
+        cont->name = obj.obj("collection").obj("id")["name"].str();
         root->add(cont);
         walkCollection(cont, obj);
     }
