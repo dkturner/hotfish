@@ -29,7 +29,7 @@ HOTFISH_PUBLIC SurfaceMesh::SurfaceMesh(const SurfaceMeshData& src) : SurfaceMes
 
 void HOTFISH_PUBLIC SurfaceMesh::rebuildConnectivity() {
     const int INVALID = SurfaceMeshData::INVALID;
-    const int V = static_cast<int>(positions.size());
+    const int V = static_cast<int>(vertices.size());
     const int C = static_cast<int>(c2v.size());
     const int L = static_cast<int>(l2c_ofs.size()) - 1;
 
@@ -136,11 +136,12 @@ inline void prune_collinear(std::vector<int>& loop, const std::vector<Vec2>& P,
 
 // ---------- face plane + projection ----------
 inline Vec3 newell(const SurfaceMesh* mesh, const std::vector<int>& r) {
+    const Vec3* positions = mesh->vertices.data<Vec3>("position");
     double nx = 0, ny = 0, nz = 0;
     size_t n = r.size();
     for (size_t i = 0; i < n; ++i) {
-        const auto& p = mesh->positions[r[i]];
-        const auto& q = (i == n) ? mesh->positions[r[0]] : mesh->positions[r[i + 1]];
+        const auto& p = positions[r[i]];
+        const auto& q = (i + 1 == n) ? positions[r[0]] : positions[r[i + 1]];
         nx += (p.y - q.y) * (p.z + q.z);
         ny += (p.z - q.z) * (p.x + q.x);
         nz += (p.x - q.x) * (p.y + q.y);
@@ -352,6 +353,7 @@ inline std::vector<std::vector<int>> gatherFaceRings(const SurfaceMesh* mesh, in
 }
 
 std::vector<TriangleIndices> HOTFISH_PUBLIC SurfaceMesh::triangulate(bool force_ccw) const {
+    auto pos = positions();
     std::vector<TriangleIndices> indices;
     indices.reserve(numFaces() * 6);
     for (int f = 0; f < numFaces(); ++f) {
@@ -362,7 +364,7 @@ std::vector<TriangleIndices> HOTFISH_PUBLIC SurfaceMesh::triangulate(bool force_
         // 2) face plane from outer ring; basis
         std::vector<Vec3> outer3;
         outer3.reserve(rings[0].size());
-        for (int v : rings[0]) outer3.push_back(positions[v]);
+        for (int v : rings[0]) outer3.push_back(pos[v]);
         Vec3 n = newell(this, rings[0]), t, b;
         basis_from_n(n, t, b);
         Vec3 p0 = outer3[0];
@@ -389,7 +391,7 @@ std::vector<TriangleIndices> HOTFISH_PUBLIC SurfaceMesh::triangulate(bool force_
 
         std::vector<Vec2> P(l2g.size());
         for (size_t li = 0; li < l2g.size(); ++li)
-            P[li] = proj(positions[l2g[li]], p0, t, b);
+            P[li] = proj(pos[l2g[li]], p0, t, b);
 
         // 4) normalize windings + prune
         auto to_local = [&](const std::vector<int>& r) {

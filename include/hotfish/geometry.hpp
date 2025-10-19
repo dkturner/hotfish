@@ -2,9 +2,12 @@
 #define INC_HOTFISH_GEOMETRY_HPP
 
 #include <set>
+#include <string>
 #include <vector>
 #include <iterator>
 #include <cassert>
+#include <typeindex>
+#include <unordered_map>
 
 namespace hotfish {
 namespace geom {
@@ -35,24 +38,183 @@ struct TriangleIndices {
     int i0, i1, i2;
 };
 
-struct VertexData {
-    std::vector<Vec3> positions;
-    std::vector<Vec3> c_normals;  // associated with corners
-    std::vector<Vec2> c_uvs;      // associated with corners
+class DynamicArray {
+    struct ArrayBase {
+        std::string name;
+        ArrayBase(std::string_view name) : name(name) {}
+        virtual ~ArrayBase() = default;
+        virtual std::type_index type() const noexcept = 0;
+        virtual void resize(std::size_t n) = 0;
+        virtual std::size_t dataByteLength() const noexcept = 0;
+        virtual std::unique_ptr<ArrayBase> copy() const noexcept = 0;
+        virtual void insert(int i, int n) = 0;
+    };
+
+    template <typename T>
+    struct TypedArray final : ArrayBase {
+        std::vector<T> data;
+        explicit TypedArray(std::string_view name, std::size_t n, const T& init = T{}) : ArrayBase(name), data(n, init) {}
+        std::type_index type() const noexcept override { return typeid(T); }
+        void resize(std::size_t n) override { data.resize(n); }
+        std::size_t dataByteLength() const noexcept override { return sizeof(T) * data.size(); }
+        std::unique_ptr<ArrayBase> copy() const noexcept override {
+            return std::unique_ptr<ArrayBase>(new TypedArray<T>(*this));
+        }
+        void insert(int i, int n) override { data.insert(data.begin() + i, n, T {}); }
+    };
+
+    typedef std::unique_ptr<ArrayBase> ArrayPtr;
+
+    std::vector<ArrayPtr> a;
+    std::unordered_map<std::string_view, int> m;
+    int n;
+
+public:
+    class ObjectRef {
+        friend class DynamicArray;
+        DynamicArray* a;
+        int i;
+        ObjectRef(DynamicArray* array, int index) : a(array), i(index) {}
+    public:
+        using value_type = ObjectRef;
+        using difference_type = void;
+        using pointer = value_type*;
+        using reference = const value_type&;
+        using iterator_category = std::forward_iterator_tag;
+        
+        template <typename T>
+        T& get(std::string_view name) {
+            auto it = a->m.find(name);
+            if (it == a->m.end())
+                throw std::out_of_range(
+                    std::string("DynamicArray does not contain property ") +
+                    std::string(name));
+            auto& bp = a->a[it->second];
+            if (bp->type() != typeid(T))
+                throw std::out_of_range(
+                    std::string("DynamicArray property " + std::string(name) +
+                                " is not of type " + typeid(T).name()));
+            auto p = dynamic_cast<TypedArray<T>*>(bp.get());
+            return p->data[this->i];
+        }
+
+        template <typename T>
+        T& set(std::string_view name, const T& value) {
+            return get<T>(name) = value;
+        }
+
+        bool operator == (const ObjectRef& other) { return a == other.a && i == other.i; }
+        bool operator != (const ObjectRef& other) { return a != other.a || i != other.i; }
+        reference operator *() { return *this; }
+        pointer operator ->() { return this; }
+        ObjectRef& operator ++() { ++i; return *this; }
+        ObjectRef operator ++(int) { auto tmp = *this; ++i; return tmp; }
+    };
+
+    ObjectRef append() {
+        resize(n + 1);
+        return ObjectRef(this, n - 1);
+    }
+
+    ObjectRef begin() { return ObjectRef(this, 0); }
+    ObjectRef end() { return ObjectRef(this, n); }
+
+    ObjectRef operator [](int index) noexcept { return ObjectRef(this, index); }
+
+    DynamicArray() : n(0), a(), m() {}
+
+    DynamicArray(const DynamicArray& other) : a(), m() {
+        n = other.n;
+        for (int i = 0; i < other.a.size(); ++ i) {
+            a.push_back(other.a[i]->copy());
+            m.insert_or_assign(a[i]->name, i);
+        }
+    }
+
+    int size() const noexcept { return n; }
+
+    void resize(int n) {
+        this->n = n;
+        for (auto& it : a) it->resize(n);
+    }
+
+    template <typename It, typename Ins>
+    void insert(ObjectRef location, It begin, It end, Ins inserter) {
+        auto m = std::distance(begin, end);
+        for (auto& p : a)
+            p->insert(location.i, m);
+        auto b = begin() + location.i;
+        auto e = b + m;
+        auto it = begin;
+        for (auto x = b; x != e; ++ x) {
+            inserter(x, *it);
+            ++it;
+        }
+    }
+
+    template <typename T>
+    void addProperty(std::string_view name) {
+        int i = a.size();
+        a.push_back(std::make_unique<TypedArray<T>>(name, n, T{}));
+        m.insert_or_assign(a.back()->name, i);
+    }
+
+    bool hasProperty(std::string_view name) const {
+        return m.find(name) != m.end();
+    }
+
+    bool deleteProperty(std::string_view name) {
+        auto it = m.find(name);
+        if (it == m.end())
+            return false;
+        a.erase(a.begin() + it->second);
+        m.erase(it);
+        return true;
+    }
+
+    template <typename T>
+    T* data(std::string_view name) {
+        auto it = m.find(name);
+        if (it == m.end() || a[it->second]->type() != typeid(T))
+            return nullptr;
+        auto p = dynamic_cast<TypedArray<T>*>(a[it->second].get());
+        return p->data.data();
+    }
+
+    template <typename T>
+    const T* data(std::string_view name) const {
+        auto it = m.find(name);
+        if (it == m.end() || a[it->second]->type() != typeid(T)) return nullptr;
+        auto p = dynamic_cast<const TypedArray<T>*>(a[it->second].get());
+        return p->data.data();
+    }
+
+    std::size_t dataByteLength(std::string_view name) const {
+        auto it = m.find(name);
+        if (it == m.end())
+            return 0;
+        return a[it->second]->dataByteLength();
+    }
 };
 
 // polygon topology (compressed sparse row layout)
-struct SurfaceMeshData : public VertexData {
+struct SurfaceMeshData {
     static constexpr int INVALID = -1;
 
+    DynamicArray vertices;
+    DynamicArray loops;
+    DynamicArray faces;
     std::vector<int> f2l_ofs;     // len = F+1; face f's loops at indices [f2l_ofs[f], f2l_ofs[f+1]]
     std::vector<int> l2c_ofs;     // len = L+1; loop l's corners at indices [l2c_ofs[l], l2c_ofs[l+1]]
     std::vector<int> c2v;         // vertex index per corner
 
     SurfaceMeshData() {
+        vertices.addProperty<Vec3>("position");
         f2l_ofs.push_back(0);
         l2c_ofs.push_back(0);
     }
+
+    const Vec3* positions() const { return vertices.data<Vec3>("position"); }
 };
 
 
@@ -136,6 +298,12 @@ public:
     auto corners() const noexcept;
 };
 
+struct VertexFromVec3 {
+    void operator ()(DynamicArray::ObjectRef obj, const Vec3& vec) {
+        obj.set("position", vec);
+    }
+};
+
 class Corner {
     friend struct SurfaceMesh;
     friend class Vertex;
@@ -152,8 +320,6 @@ class Corner {
     inline Corner next() const noexcept;
     inline Corner prev() const noexcept;
     inline Corner opp() const noexcept;
-    inline const Vec3& normal() const noexcept;
-    inline const Vec2& uv() const noexcept;
 };
 
 class Loop {
@@ -210,7 +376,7 @@ struct SurfaceMesh : SurfaceMeshData {
     const SurfaceMeshData& operator ()() const { return *this; }
     void rebuildConnectivity();
 
-    int numVertices() const { return std::size(positions); }
+    int numVertices() const { return vertices.size(); }
     int numFaces() const { return std::size(f2l_ofs) - 1; }
     int numLoops() const { return std::size(l2c_ofs) - 1; }
     int numCorners() const { return std::size(c2v); }
@@ -238,18 +404,19 @@ struct SurfaceMesh : SurfaceMeshData {
         }
         
         Vertex addVertex(const Vec3& p) {
-            mesh->positions.push_back(p);
+            auto v = mesh->vertices.append();
+            v.set("position", p);
             mesh->v2c_ofs.push_back(
                 mesh->v2c_ofs.empty() ? 0 : mesh->v2c_ofs.back());
             mesh->v2c_any.push_back(SurfaceMeshData::INVALID);
-            return Vertex(mesh, int(mesh->positions.size()) - 1);
+            return Vertex(mesh, int(mesh->vertices.size()) - 1);
         }
 
-        template <typename It>
-        auto addVertices(It begin, It end) {
-            int i0 = mesh->positions.size();
-            mesh->positions.insert(mesh->positions.end(), begin, end);
-            int i1 = mesh->positions.size();
+        template <typename It, typename Inserter = VertexFromVec3>
+        auto addVertices(It begin, It end, Inserter ins = Inserter {}) {
+            int i0 = mesh->vertices.size();
+            mesh->vertices.insert(mesh->vertices.end(), begin, end, ins);
+            int i1 = mesh->vertices.size();
             int n = i1 - i0;
             // new vertices have no corners yet
             int ci = mesh->v2c_ofs.empty() ? 0 : mesh->v2c_ofs.back();
@@ -266,10 +433,8 @@ struct SurfaceMesh : SurfaceMeshData {
             mesh->l2c_ofs.push_back(mesh->l2c_ofs.back() + sizeof...(vertices));
             for (const auto& v : {vertices...}) {
                 int i = v2i(v);
-                assert(0 <= 0 && i < mesh->positions.size() && "invalid vertex index");
+                assert(0 <= 0 && i < mesh->vertices.size() && "invalid vertex index");
                 mesh->c2v.push_back(v2i(v));
-                mesh->c_normals.push_back(Vec3{});
-                mesh->c_uvs.push_back(Vec2{});
             }
             return Face(mesh, f);
         }
@@ -290,8 +455,6 @@ inline Vertex Corner::vertex() const noexcept { return Vertex(m, m->c2v[c]); }
 inline Corner Corner::next() const noexcept { return Corner(m, m->c_next[c]); }
 inline Corner Corner::prev() const noexcept { return Corner(m, m->c_prev[c]); }
 inline Corner Corner::opp() const noexcept { return Corner(m, m->c_opp[c]); }
-inline const Vec3& Corner::normal() const noexcept { return m->c_normals[c]; }
-inline const Vec2& Corner::uv() const noexcept { return m->c_uvs[c]; }
 
 inline auto Loop::corners() const noexcept {
     int b = m->l2c_ofs[l], e = m->l2c_ofs[l + 1];
