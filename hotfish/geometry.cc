@@ -94,10 +94,10 @@ void HOTFISH_PUBLIC SurfaceMesh::rebuildConnectivity() {
 }
 
 // ---------- small 2D helpers ----------
-inline double crossz(const Vec2& a, const Vec2& b, const Vec2& c) {
+static inline double crossz(const Vec2& a, const Vec2& b, const Vec2& c) {
     return (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
 }
-inline double area2(const std::vector<Vec2>& poly) {
+static inline double area2(const std::vector<Vec2>& poly) {
     double A = 0;
     size_t n = poly.size();
     for (size_t i = 0; i < n; ++i) {
@@ -107,7 +107,25 @@ inline double area2(const std::vector<Vec2>& poly) {
     }
     return A;
 }
-inline bool is_ccw(const std::vector<Vec2>& poly) { return area2(poly) > 0; }
+static inline double area2(const Vec2& a, const Vec2& b, const Vec2& c) {
+    return (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+}
+static inline bool is_ccw(const std::vector<Vec2>& poly) { return area2(poly) > 0; }
+
+static inline bool is_ccw_poly(const std::vector<int>& loop,
+                               const std::vector<Vec2>& P, double eps = 1e-12) {
+    double A = 0;
+    int n = (int)loop.size();
+    for (int i = 0; i < n; i++) {
+        const Vec2 &p = P[loop[i]], &q = P[loop[(i + 1) % n]];
+        A += (p.x * q.y - q.x * p.y);
+    }
+    return A > eps;
+}
+
+static inline bool near_zero(double x, double eps = 1e-12) {
+    return std::abs(x) <= eps;
+}
 
 inline bool point_in_tri(const Vec2& p, const Vec2& a, const Vec2& b,
                          const Vec2& c) {
@@ -164,152 +182,270 @@ inline Vec2 proj(const Vec3& p, const Vec3& p0, const Vec3& t, const Vec3& b) {
 }
 
 // ---------- hole bridging (rightmost from each hole) ----------
-inline std::vector<int> bridge_holes(std::vector<int> outer,
-                                     std::vector<std::vector<int>> holes,
-                                     const std::vector<Vec2>& P) {
-    auto insert_path = [&](std::vector<int>& poly, size_t pos,
-                           const std::vector<int>& path) {
-        poly.insert(poly.begin() + pos, path.begin(), path.end());
-    };
-
-    for (auto& H : holes) {
-        // rightmost (max x, tiebreak min y)
-        int hr = H[0];
-        size_t hr_k = 0;
-        for (size_t k = 1; k < H.size(); ++k) {
-            int v = H[k];
-            if (P[v].x > P[hr].x || (P[v].x == P[hr].x && P[v].y < P[hr].y)) {
-                hr = v;
-                hr_k = k;
-            }
-        }
-
-        int best = -1;
-        double bestX = std::numeric_limits<double>::infinity();
-        for (size_t i = 0; i < outer.size(); ++i) {
-            int v = outer[i];
-            if (P[v].x <= P[hr].x) continue;
-
-            // visibility test vs outer edges
-            bool ok = true;
-            const Vec2 U = P[hr], V = P[v];
-            auto orient = [&](const Vec2& u, const Vec2& v, const Vec2& w) {
-                double s = crossz(u, v, w);
-                return (s > 0) - (s < 0);
-            };
-            auto onSeg = [&](const Vec2& u, const Vec2& v, const Vec2& w) {
-                return std::min(u.x, v.x) <= w.x && w.x <= std::max(u.x, v.x) &&
-                       std::min(u.y, v.y) <= w.y && w.y <= std::max(u.y, v.y);
-            };
-            for (size_t e = 0; e < outer.size(); ++e) {
-                int a = outer[e], b = outer[(e + 1) % outer.size()];
-                if (a == v || b == v) continue;
-                const Vec2& A = P[a];
-                const Vec2& B = P[b];
-                int o1 = orient(U, V, A), o2 = orient(U, V, B);
-                int o3 = orient(A, B, U), o4 = orient(A, B, V);
-                bool inter = (o1 != o2 && o3 != o4);
-                if (!inter && o1 == 0 && onSeg(U, V, A)) inter = true;
-                if (!inter && o2 == 0 && onSeg(U, V, B)) inter = true;
-                if (!inter && o3 == 0 && onSeg(A, B, U)) inter = true;
-                if (!inter && o4 == 0 && onSeg(A, B, V)) inter = true;
-                if (inter) {
-                    ok = false;
-                    break;
-                }
-            }
-            if (ok && P[v].x < bestX) {
-                best = v;
-                bestX = P[v].x;
-            }
-        }
-        if (best == -1) {
-            // fallback: nearest outer
-            double d2_best = std::numeric_limits<double>::infinity();
-            for (int v : outer) {
-                double dx = P[v].x - P[hr].x, dy = P[v].y - P[hr].y,
-                       d2 = dx * dx + dy * dy;
-                if (d2 < d2_best) {
-                    d2_best = d2;
-                    best = v;
-                }
-            }
-        }
-
-        // splice: best -> hole (from hr CW) -> best
-        size_t pos = 0;
-        while (pos < outer.size() && outer[pos] != best) ++pos;
-        std::vector<int> path;
-        path.reserve(H.size() + 2);
-        path.push_back(best);
-        for (size_t s = 0; s < H.size(); ++s)
-            path.push_back(H[(hr_k + s) % H.size()]);
-        path.push_back(best);
-        insert_path(outer, (pos + 1) % (outer.size() + 1), path);
-
-        // compact (remove duplicated consecutive bests)
-        std::vector<int> compact;
-        compact.reserve(outer.size());
-        for (size_t i = 0; i < outer.size(); ++i) {
-            if (i && outer[i] == outer[i - 1]) continue;
-            compact.push_back(outer[i]);
-        }
-        outer.swap(compact);
+static inline bool segments_strictly_intersect(const Vec2& a, const Vec2& b,
+                                               const Vec2& c, const Vec2& d,
+                                               double eps = 1e-12) {
+    auto s1 = area2(a, b, c), s2 = area2(a, b, d), s3 = area2(c, d, a),
+         s4 = area2(c, d, b);
+    if ((s1 > eps && s2 < -eps) || (s1 < -eps && s2 > eps)) {
+        if ((s3 > eps && s4 < -eps) || (s3 < -eps && s4 > eps)) return true;
     }
-    return outer;
+    return false;
+}
+
+static void sanitize_ring(std::vector<int>& loop, const std::vector<Vec2>& P,
+                          double eps = 1e-12) {
+    // drop repeated closing vertex
+    if (loop.size() >= 2 && loop.front() == loop.back()) loop.pop_back();
+
+    // drop consecutive duplicates
+    std::vector<int> tmp;
+    tmp.reserve(loop.size());
+    for (int i = 0; i < (int)loop.size(); ++i) {
+        if (i == 0 || loop[i] != loop[i - 1]) tmp.push_back(loop[i]);
+    }
+    loop.swap(tmp);
+
+    // drop nearly collinear vertices
+    if (loop.size() >= 3) {
+        std::vector<int> keep;
+        keep.reserve(loop.size());
+        int n = (int)loop.size();
+        for (int i = 0; i < n; ++i) {
+            int a = loop[(i + n - 1) % n], b = loop[i], c = loop[(i + 1) % n];
+            double A = std::abs(area2(P[a], P[b], P[c]));
+            if (A > eps) keep.push_back(b);
+        }
+        loop.swap(keep);
+    }
+}
+
+static int rightmost_vertex(const std::vector<int>& loop,
+                            const std::vector<Vec2>& P) {
+    int k = 0;
+    for (int i = 1; i < (int)loop.size(); ++i) {
+        const Vec2& pi = P[loop[i]];
+        const Vec2& pk = P[loop[k]];
+        if (pi.x > pk.x || (pi.x == pk.x && pi.y < pk.y)) k = i;
+    }
+    return k;
+}
+
+static bool visible_to_outer(const Vec2& h, const Vec2& v,
+                             const std::vector<int>& merged,
+                             const std::vector<Vec2>& P) {
+    // Check segment (h,v) doesn’t strictly intersect any edge of 'merged'
+    int n = (int)merged.size();
+    for (int i = 0; i < n; ++i) {
+        int a = merged[i], b = merged[(i + 1) % n];
+        if (P[a].x == h.x && P[a].y == h.y) continue;
+        if (P[b].x == h.x && P[b].y == h.y) continue;
+        if (P[a].x == v.x && P[a].y == v.y) continue;
+        if (P[b].x == v.x && P[b].y == v.y) continue;
+        if (segments_strictly_intersect(h, v, P[a], P[b])) return false;
+    }
+    return true;
+}
+
+// merged: CCW outer polygon (vertex indices into P)
+// hole  : CW hole polygon
+// mk    : index into 'merged' where we attach
+// hk    : index into 'hole' where we attach
+static void splice_bridge(std::vector<int>& merged,
+                          const std::vector<int>& hole, int mk, int hk) {
+    std::vector<int> out;
+    out.reserve(merged.size() + hole.size() + 3);
+
+    // 1) merged up to mk (inclusive)
+    for (int i = 0; i <= mk; ++i) out.push_back(merged[i]);
+
+    // 2) bridge into the hole at hk
+    out.push_back(hole[hk]);
+
+    // 3) walk hole CW from hk+1 back to hk (excluding hk)
+    for (int i = (hk + 1) % hole.size(); i != hk; i = (i + 1) % hole.size())
+        out.push_back(hole[i]);
+
+    // 4) revisit the entry vertex to close the tunnel
+    out.push_back(hole[hk]);
+
+    // 5) bridge back to the same merged vertex
+    out.push_back(merged[mk]);
+
+    // 6) continue with the remainder of merged
+    for (int i = mk + 1; i < (int)merged.size(); ++i) out.push_back(merged[i]);
+
+    // 7) remove only *consecutive* duplicates (keeps the intentional mk and hk
+    // pairs)
+    std::vector<int> clean;
+    clean.reserve(out.size());
+    for (int i = 0; i < (int)out.size(); ++i) {
+        if (i == 0 || out[i] != out[i - 1]) clean.push_back(out[i]);
+    }
+    merged.swap(clean);
+}
+
+inline std::vector<int> bridge_holes(std::vector<int> outer_ccw,
+                                     std::vector<std::vector<int>> holes_cw,
+                                     const std::vector<Vec2>& P) {
+    // Start with CCW simple polygon
+    std::vector<int> merged = std::move(outer_ccw);
+
+    // For each hole (CW), connect its rightmost vertex to a visible vertex on
+    // 'merged'
+    for (auto& H : holes_cw) {
+        if (H.size() < 3) continue;
+        int hk = rightmost_vertex(H, P);
+        const Vec2& Hk = P[H[hk]];
+
+        // pick candidate merged vertex with max x that is visible
+        int mk_best = -1;
+        double best_dx = -1e300;
+
+        for (int mk = 0; mk < (int)merged.size(); ++mk) {
+            const Vec2& V = P[merged[mk]];
+            if (V.x + 1e-12 < Hk.x) continue;  // prefer rightward or align
+            if (!visible_to_outer(Hk, V, merged, P)) continue;
+
+            double dx = V.x - Hk.x;
+            if (dx > best_dx) {
+                best_dx = dx;
+                mk_best = mk;
+            }
+        }
+
+        // Fallback: if none visible to the right, relax to any visible
+        if (mk_best < 0) {
+            for (int mk = 0; mk < (int)merged.size(); ++mk) {
+                const Vec2& V = P[merged[mk]];
+                if (!visible_to_outer(Hk, V, merged, P)) continue;
+                mk_best = mk;
+                break;
+            }
+        }
+
+        // If still nothing (extreme degeneracy), pick the nearest that doesn’t
+        // intersect
+        if (mk_best < 0) {
+            double best_d2 = 1e300;
+            for (int mk = 0; mk < (int)merged.size(); ++mk) {
+                const Vec2& V = P[merged[mk]];
+                if (!visible_to_outer(Hk, V, merged, P)) continue;
+                double d2 =
+                    (V.x - Hk.x) * (V.x - Hk.x) + (V.y - Hk.y) * (V.y - Hk.y);
+                if (d2 < best_d2) {
+                    best_d2 = d2;
+                    mk_best = mk;
+                }
+            }
+        }
+
+        // splice
+        splice_bridge(merged, H, mk_best, hk);
+
+        // keep polygon CCW and simple via sanitization
+        sanitize_ring(merged, P);
+        if (!is_ccw_poly(merged, P))
+            std::reverse(merged.begin(), merged.end());
+    }
+    return merged;
 }
 
 // ---------- ear clipping on simple polygon (indices into P) ----------
-inline void earclip(const std::vector<Vec2>& P, std::vector<int> loop,
-                    std::vector<std::array<int, 3>>& outTris) {
-    prune_collinear(loop, P);
+static inline void earclip_ccw(const std::vector<Vec2>& P,
+                        std::vector<int> loop,  // will be modified
+                        std::vector<std::array<int, 3>>& outTris,
+                        double eps = 1e-12) {
+    prune_collinear(loop, P, eps);
     if (loop.size() < 3) return;
 
-    // enforce CCW
-    {
-        std::vector<Vec2> tmp;
-        tmp.reserve(loop.size());
-        for (int i : loop) tmp.push_back(P[i]);
-        if (!is_ccw(tmp)) std::reverse(loop.begin(), loop.end());
-    }
+    // Enforce CCW polygon winding in 2D
+    if (!is_ccw_poly(loop, P, eps)) std::reverse(loop.begin(), loop.end());
 
+    // Working index list
     std::vector<int> V = loop;
-    size_t guard = 0, limit = loop.size() * loop.size();
-    while (V.size() > 3 && guard++ < limit) {
-        bool clipped = false;
-        for (size_t i = 0; i < V.size(); ++i) {
-            int ia = V[(i + V.size() - 1) % V.size()];
-            int ib = V[i];
-            int ic = V[(i + 1) % V.size()];
-            const auto& A = P[ia];
-            const auto& B = P[ib];
-            const auto& C = P[ic];
-            if (crossz(A, B, C) <= 0) continue;  // reflex
+    int n = (int)V.size();
+    int guard = 0, max_guard = 4 * n;
 
+    auto convex_ccw = [&](int i0, int i1, int i2) {
+        return area2(P[i0], P[i1], P[i2]) > eps;
+    };
+
+    while (n >= 3 && guard++ < max_guard) {
+        bool clipped = false;
+
+        for (int k = 0; k < n; ++k) {
+            int i0 = V[(k + n - 1) % n];
+            int i1 = V[k];
+            int i2 = V[(k + 1) % n];
+
+            // Must be a CCW (convex) corner
+            double A = area2(P[i0], P[i1], P[i2]);
+            if (A <= eps) continue;  // reflex or degenerate
+
+            // Check that no other polygon vertex lies inside the ear triangle
             bool contains = false;
-            for (size_t k = 0; k < V.size(); ++k) {
-                if (k == i || k == (i + 1) % V.size() ||
-                    k == (i + V.size() - 1) % V.size())
-                    continue;
-                if (point_in_tri(P[V[k]], A, B, C)) {
+            for (int m = 0; m < n; ++m) {
+                int im = V[m];
+                if (im == i0 || im == i1 || im == i2) continue;
+                if (point_in_tri(P[im], P[i0], P[i1], P[i2])) {
                     contains = true;
                     break;
                 }
             }
             if (contains) continue;
 
-            outTris.push_back({ia, ib, ic});
-            V.erase(V.begin() + i);
+            // Emit CCW triangle; double-check & fix orientation just in case
+            if (A > 0)
+                outTris.push_back({i0, i1, i2});
+            else
+                outTris.push_back(
+                    {i0, i2, i1});  // shouldn’t happen after checks
+
+            // Remove ear tip
+            V.erase(V.begin() + k);
+            --n;
             clipped = true;
             break;
         }
+
         if (!clipped) {
-            // numeric fallback
-            outTris.push_back({V[0], V[1], V[2]});
-            V.erase(V.begin() + 1);
+            // Stuck due to numeric degeneracy: drop one nearly-collinear vertex
+            // and continue
+            bool dropped = false;
+            for (int k = 0; k < n; ++k) {
+                int i0 = V[(k + n - 1) % n];
+                int i1 = V[k];
+                int i2 = V[(k + 1) % n];
+                if (std::abs(area2(P[i0], P[i1], P[i2])) <= eps) {
+                    V.erase(V.begin() + k);
+                    --n;
+                    dropped = true;
+                    break;
+                }
+            }
+            if (!dropped) {
+                // Final safety: fan triangulate remaining polygon with CCW
+                // guard
+                for (int k = 1; k + 1 < n; ++k) {
+                    double A = area2(P[V[0]], P[V[k]], P[V[k + 1]]);
+                    if (A >= 0)
+                        outTris.push_back({V[0], V[k], V[k + 1]});
+                    else
+                        outTris.push_back({V[0], V[k + 1], V[k]});
+                }
+                return;
+            }
         }
     }
-    if (V.size() == 3) outTris.push_back({V[0], V[1], V[2]});
+
+    if (n == 3) {
+        double A = area2(P[V[0]], P[V[1]], P[V[2]]);
+        if (A >= 0)
+            outTris.push_back({V[0], V[1], V[2]});
+        else
+            outTris.push_back({V[0], V[2], V[1]});
+    }
 }
 
 inline std::vector<std::vector<int>> gatherFaceRings(const SurfaceMesh* mesh, int p) {
@@ -424,7 +560,7 @@ std::vector<TriangleIndices> HOTFISH_PUBLIC SurfaceMesh::triangulate(bool force_
 
         // 6) ear-clip
         std::vector<std::array<int, 3>> local_tris;
-        earclip(P, loop, local_tris);
+        earclip_ccw(P, loop, local_tris);
 
         // 7) map local -> global and append (optional consistent winding)
         // We already enforced CCW in the face plane; if you want backface
