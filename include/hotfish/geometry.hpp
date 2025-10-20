@@ -44,6 +44,7 @@ class DynamicArray {
         ArrayBase(std::string_view name) : name(name) {}
         virtual ~ArrayBase() = default;
         virtual std::type_index type() const noexcept = 0;
+        virtual std::size_t size() const noexcept = 0;
         virtual void resize(std::size_t n) = 0;
         virtual std::size_t dataByteLength() const noexcept = 0;
         virtual std::unique_ptr<ArrayBase> copy() const noexcept = 0;
@@ -53,8 +54,12 @@ class DynamicArray {
     template <typename T>
     struct TypedArray final : ArrayBase {
         std::vector<T> data;
+        using iterator = typename std::vector<T>::iterator;
         explicit TypedArray(std::string_view name, std::size_t n, const T& init = T{}) : ArrayBase(name), data(n, init) {}
+        template <typename TIt>
+        TypedArray(std::string_view name, TIt begin, TIt end) : ArrayBase(name), data(begin, end) {}
         std::type_index type() const noexcept override { return typeid(T); }
+        std::size_t size() const noexcept override { return data.size(); }
         void resize(std::size_t n) override { data.resize(n); }
         std::size_t dataByteLength() const noexcept override { return sizeof(T) * data.size(); }
         std::unique_ptr<ArrayBase> copy() const noexcept override {
@@ -109,6 +114,30 @@ public:
         pointer operator ->() { return this; }
         ObjectRef& operator ++() { ++i; return *this; }
         ObjectRef operator ++(int) { auto tmp = *this; ++i; return tmp; }
+        ObjectRef operator +(int ofs) { return ObjectRef(a, i + ofs); }
+    };
+
+    template <typename T>
+    class PropArrayRef {
+        friend class DynamicArray;
+
+        DynamicArray* a;
+        TypedArray<T>* t;
+        int p;
+
+        PropArrayRef(DynamicArray* a, int p) : a(a), p(p) {
+            t = dynamic_cast<TypedArray<T>*>(a->a[p].get());
+        }
+    public:
+        auto begin() { return t->data.begin(); }
+        auto end() { return t->data.end(); }
+        template <typename It>
+        void insert(typename TypedArray<T>::iterator pos, It b, It e) {
+            a->insert((*a)[pos - begin()], b, e, [this](ObjectRef o, const T& v){
+                t->data[o.i] = v;
+            });
+        }
+        T* data() { return t->data.data(); }
     };
 
     ObjectRef append() {
@@ -132,6 +161,13 @@ public:
     }
 
     DynamicArray(DynamicArray&& other) noexcept : n(other.n), a(std::move(other.a)), m(std::move(other.m)) { }
+
+    template <typename TItem, typename TIt>
+    DynamicArray(std::string_view propName, TIt begin, TIt end) {
+        a.push_back(std::make_unique<TypedArray<TItem>>(propName, begin, end));
+        m.insert_or_assign(a[0]->name, 0);
+        n = a[0]->size();
+    }
 
     DynamicArray& operator =(const DynamicArray& other) {
         if (this != &other) {
@@ -167,25 +203,42 @@ public:
         auto m = std::distance(begin, end);
         for (auto& p : a)
             p->insert(location.i, m);
-        auto b = begin() + location.i;
+        auto b = location;
         auto e = b + m;
         auto it = begin;
         for (auto x = b; x != e; ++ x) {
             inserter(x, *it);
             ++it;
         }
+        n += m;
+    }
+
+    ObjectRef insert(int index, int count) {
+        for (auto& p : a)
+            p->insert(index, count);
+        n += count;
+        return ObjectRef(this, index);
     }
 
     template <typename T>
-    T* addProperty(std::string_view name) {
+    PropArrayRef<T> addProperty(std::string_view name) {
         int i = a.size();
         a.push_back(std::make_unique<TypedArray<T>>(name, n, T{}));
         m.insert_or_assign(a.back()->name, i);
-        return dynamic_cast<TypedArray<T>*>(a.back().get())->data.data();
+        return PropArrayRef<T>(this, i);
     }
 
     bool hasProperty(std::string_view name) const {
         return m.find(name) != m.end();
+    }
+
+    template <typename T>
+    PropArrayRef<T> property(std::string_view name) {
+        auto it = m.find(name);
+        if (it == m.end())
+            throw std::range_error(std::string("no property ") +
+                                   std::string(name));
+        return PropArrayRef<T>(this, it->second);
     }
 
     void renameProperty(std::string_view oldName, std::string_view newName) {
@@ -250,6 +303,23 @@ struct SurfaceMeshData {
         corners.addProperty<int>("vertex");
         p2l_ofs.push_back(0);
         l2c_ofs.push_back(0);
+    }
+
+    SurfaceMeshData(std::initializer_list<Vec3> v, std::initializer_list<std::initializer_list<int>> p) {
+        auto x = vertices.addProperty<Vec3>("position");
+        vertices.resize(v.size());
+        x.insert(x.begin(), v.begin(), v.end());
+        auto c = corners.addProperty<int>("vertex");
+        p2l_ofs.push_back(0);
+        l2c_ofs.push_back(0);
+        loops.resize(p.size());
+        polygons.resize(p.size());
+        for (auto& l : p) {
+            p2l_ofs.push_back(p2l_ofs.back() + 1);
+            l2c_ofs.push_back(l2c_ofs.back() + l.size());
+            c.insert(c.end(), l.begin(), l.end());
+        }
+        corners.resize(c.end() - c.begin());
     }
 
     const Vec3* positions() const { return vertices.data<Vec3>("position"); }
@@ -416,6 +486,11 @@ struct SurfaceMesh : SurfaceMeshData {
     SurfaceMesh() : SurfaceMeshData() {
         v2c_ofs.push_back(0);
     }
+    SurfaceMesh(std::initializer_list<Vec3> v,
+                std::initializer_list<std::initializer_list<int>> p)
+        : SurfaceMeshData(v, p) {
+        rebuildConnectivity();
+    }
 
     const SurfaceMeshData& operator ()() const { return *this; }
     void rebuildConnectivity();
@@ -482,6 +557,26 @@ struct SurfaceMesh : SurfaceMeshData {
             }
             mesh->polygons.append();
             return Polygon(mesh, p);
+        }
+
+        void addLoop(Polygon p, std::initializer_list<int> vertices) {
+            const int n = vertices.size();
+            dirty = true;
+            int li = mesh->p2l_ofs[p.index() + 1];
+            for (int k = p.index() + 1; k < mesh->p2l_ofs.size(); ++ k)
+                ++mesh->p2l_ofs[k];
+            mesh->loops.insert(li, 1);
+            int ci = mesh->l2c_ofs[li];
+            mesh->l2c_ofs.insert(mesh->l2c_ofs.begin() + li + 1, ci);
+            for (int k = li + 1; k < mesh->l2c_ofs.size(); ++ k)
+                mesh->l2c_ofs[k] += n;
+            mesh->corners.insert(ci, n);
+            auto d = mesh->corners.property<int>("vertex").data();
+            auto vi = vertices.begin();
+            for (int i = 0; i < n; ++ i) {
+                d[ci + i] = *vi;
+                ++vi;
+            }
         }
     };
 

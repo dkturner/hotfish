@@ -229,4 +229,37 @@ int main() {
         // all 8 vertices should appear in the triangulation mapping
         expect(verts.size() == 8_i) << "not all vertices used in triangulation";
     };
+
+    "complex_triangulation"_test = [] {
+        auto m1 = SurfaceMesh({ {0, 0, 0}, {10, 0, 0}, {10, 0.000001, 0}, {0, 0.000001, 0} }, { { 0,1,2,3 } });
+        auto t1 = m1.triangulate();
+        expect(t1.size() == 2_i);
+        auto m2 = SurfaceMesh({
+            {0, 3, 0}, {0.7, 0.7, 0}, {3, 0, 0}, {0.7, -0.7, 0}, {0, -3, 0}, {-0.7, -0.7, 0}, {-3, 0, 0}, {-0.7, 0.7, 0},  // star pts
+            {0.0, 0.8, 0}, {0.4, 0.0, 0}, {0.0, -0.8, 0}, {-0.4, 0.0, 0}
+        },
+        { {0,1,2,3,4,5,6,7 } });
+        {
+            auto e = m2.beginEdit();
+            e.addLoop(m2.poly(0), { 10,9,8,11 });
+        }
+        auto t2 = m2.triangulate();
+        auto inner_poly = std::vector<Vec2>({{0.0f, 0.8f},
+                                             {0.4f, 0.0f},
+                                             {0.0f, -0.8f},
+                                             {-0.4f, 0.0f}});
+        auto v2 = m2.vertices.data<Vec3>("position");
+        for (auto& t : t2) {
+            expect(!segment_intersects_convex({v2[t.i0].x, v2[t.i0].y},
+                                              {v2[t.i1].x, v2[t.i1].y},
+                                              inner_poly) and
+                   !segment_intersects_convex({v2[t.i1].x, v2[t.i1].y},
+                                              {v2[t.i2].x, v2[t.i2].y},
+                                              inner_poly) and
+                   !segment_intersects_convex({v2[t.i2].x, v2[t.i2].y},
+                                              {v2[t.i0].x, v2[t.i0].y},
+                                              inner_poly))
+                << "triangulation edge penetrates hole in polygon";
+        }
+    };
 }

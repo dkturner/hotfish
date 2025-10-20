@@ -1042,7 +1042,7 @@ static CustomDataType CD_MPOLY { 25, "MPoly" };
 static CustomDataType CD_MLOOP { 26, "MLoop" };
 
 static void copyMvert(BlenderArray src, std::string_view name, g::DynamicArray& dst) {
-    g::Vec3* d = dst.addProperty<g::Vec3>(name);
+    g::Vec3* d = dst.addProperty<g::Vec3>(name).data();
     for (int i = 0; i < src.size(); ++ i) {
         BlenderObject v = src[i];
         BlenderArray co = v["co"];
@@ -1052,7 +1052,7 @@ static void copyMvert(BlenderArray src, std::string_view name, g::DynamicArray& 
 }
 
 static void copyVec3(BlenderArray src, std::string_view name, g::DynamicArray& dst) {
-    g::Vec3* d = dst.addProperty<g::Vec3>(name);
+    g::Vec3* d = dst.addProperty<g::Vec3>(name).data();
     float* s = src.asArray<float>();
     for (int i = 0; i < src.size(); ++i) {
         d[i][0] = s[3*i + 0];
@@ -1062,7 +1062,7 @@ static void copyVec3(BlenderArray src, std::string_view name, g::DynamicArray& d
 }
 
 static void copyInt32(BlenderArray src, std::string_view name, g::DynamicArray& dst) {
-    int32_t* d = dst.addProperty<int32_t>(name);
+    int32_t* d = dst.addProperty<int32_t>(name).data();
     int32_t* s = src.asArray<int32_t>();
     for (int i = 0; i < src.size(); ++ i) {
         d[i] = s[i];
@@ -1113,8 +1113,8 @@ static hotfish::scene::Mesh* readMesh(hotfish::scene::Container* container, cons
         BlenderArray mloop = data.array("mloop");
         g::DynamicArray cornerData;
         cornerData.resize(totloop);
-        int32_t* cornerVert = cornerData.addProperty<int32_t>("vertex");
-        int32_t* cornerEdge = cornerData.addProperty<int32_t>("edge");
+        int32_t* cornerVert = cornerData.addProperty<int32_t>("vertex").data();
+        int32_t* cornerEdge = cornerData.addProperty<int32_t>("edge").data();
         for (int i = 0; i < totloop; ++ i) {
             BlenderObject lp = mloop[i];
             cornerVert[i] = lp["v"];
