@@ -61,7 +61,7 @@ else()
 endif()
 
 add_library(hotfish SHARED ${hotfish_SOURCES})
-set_property(TARGET hotfish PROPERTY CXX_STANDARD 17)
+set_property(TARGET hotfish PROPERTY CXX_STANDARD 20)
 set_target_properties(hotfish PROPERTIES PREFIX "")
 target_compile_definitions(hotfish PUBLIC BUILDING_HOTFISH_DLL)
 if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
