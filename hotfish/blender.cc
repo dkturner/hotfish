@@ -2,11 +2,13 @@
 #include "common.hpp"
 #include <hotfish/scenegraph.hpp>
 #include <hotfish/geometry.hpp>
+#include <array>
 #include <cstring>
 #include <fstream>
 #include <sstream>
 #include <iomanip>
 
+namespace s = hotfish::scene;
 namespace g = hotfish::geom;
 
 struct BlenderType;
@@ -105,6 +107,13 @@ float primitiveFloat(const BlenderType* type, const char* data) {
     }
 }
 
+void* primitivePointer(const BlenderType* type, const char* data) {
+    std::array<char, sizeof(void*)> ch {};
+    for (int i = 0; i < type->size && i < sizeof(void*); ++ i)
+        ch[i] = data[i];
+    return *reinterpret_cast<void**>(ch.data());
+}
+
 static const char* hex = "0123456789ABCDEF";
 
 std::string ptrToHex(const void* ptr) {
@@ -176,6 +185,9 @@ class BlenderObject {
         operator BlenderList();
         operator int() const {
             return primitiveInt(m_field->type, m_data);
+        }
+        operator void*() const {
+            return primitivePointer(m_field->type, m_data);
         }
         BlenderArray asArray(std::string_view type, int size);
         template <typename T>
@@ -322,6 +334,8 @@ class BlenderObject {
     operator std::string () const {
         return str();
     }
+
+    inline const void* objPtr() const { return m_baseData; }
     
     static const BlenderObject Null;
 
@@ -400,7 +414,7 @@ BlenderObject::FieldValue::operator BlenderList() {
 }
 
 class BlenderArray {
-   public:
+public:
     BlenderObject operator[] (int index) {
         if (index < 0 || index >= obj.m_arraySize)
             throw std::out_of_range("bad index");
@@ -417,10 +431,12 @@ class BlenderArray {
 
     template <typename T>
     T* asArray() {
-        if (field->indirection == 0)
+        if (field->indirection == 0 && field->shape.size() != 1)
             return nullptr;
         return reinterpret_cast<T*>(const_cast<char*>(obj.m_baseData));
     }
+
+    BlenderObject objectAt(int index) const;
 
     inline float floatAt(std::initializer_list<int> indices) const {
         if (indices.size() != field->shape.size())
@@ -862,6 +878,8 @@ class BlenderFile {
         }
         if (type->size != 0 && blk.size != type->size * blk.count)
             throw std::runtime_error("block size doesn't match type size");
+        if (strncmp(type->name, "Scene", 5) == 0)
+            std::cout << "Scene" << std::endl;
         if (blk.decoded.type == nullptr) {
             if (blk.code[2] == 0 && blk.code[3] == 0)
                 curLibElem.push_back(blkIt);
@@ -870,6 +888,8 @@ class BlenderFile {
             for (int instanceNumber = 0; instanceNumber < blk.count; ++ instanceNumber) {
                 for (int i = 0; i < type->fields.size(); ++i) {
                     const BlenderField* field = &type->fields[i];
+                    if (strncmp(field->name, "view_layers", 11) == 0)
+                        std::cout << "view_layers" << std::endl;
                     if (field->indirection > 0)  // pointer
                         decodeObjectPtr(data, field);
                     else if (field->type->primitiveType == 0) // inline struct
@@ -994,6 +1014,11 @@ class BlenderFile {
     }
 };
 
+inline BlenderObject BlenderArray::objectAt(int index) const {
+    if (field->indirection != 2) throw std::logic_error("not supported");
+    return obj.m_file->objectFromFilePtr(obj.m_baseData + index * sizeof(void*));
+}
+
 BlenderObject::FieldValue::operator BlenderObject() {
     if (m_field == nullptr) return BlenderObject::Null;
     if (m_field->indirection == 0) {
@@ -1061,6 +1086,23 @@ static void copyVec3(BlenderArray src, std::string_view name, g::DynamicArray& d
     }
 }
 
+static void copyVec2(BlenderArray src, std::string_view name, g::DynamicArray& dst) {
+    g::Vec2* d = dst.addProperty<g::Vec2>(name).data();
+    float* s = src.asArray<float>();
+    for (int i = 0; i < src.size(); ++i) {
+        d[i][0] = s[2*i + 0];
+        d[i][1] = s[2*i + 1];
+    }
+}
+
+static void copyVec2i(BlenderArray src, std::string_view name, g::DynamicArray& dst) {
+    g::Vec2i* d = dst.addProperty<g::Vec2i>(name).data();
+    int* s = src.asArray<int>();
+    for (int i = 0; i < src.size(); ++i) {
+        d[i] = { s[2*i + 0], s[2*i + 1] };
+    }
+}
+
 static void copyInt32(BlenderArray src, std::string_view name, g::DynamicArray& dst) {
     int32_t* d = dst.addProperty<int32_t>(name).data();
     int32_t* s = src.asArray<int32_t>();
@@ -1068,6 +1110,60 @@ static void copyInt32(BlenderArray src, std::string_view name, g::DynamicArray& 
         d[i] = s[i];
     }
 }
+
+static void copyBool(BlenderArray src, std::string_view name, g::DynamicArray& dst) {
+    auto d = dst.addProperty<g::Boolean>(name).data();
+    auto s = src.asArray<char>();
+    for (int i = 0; i < src.size(); ++ i)
+        d[i] = s[i];
+}
+
+struct Node;
+
+struct NodeLink {
+    Node* node;
+    std::string name;
+};
+
+struct Node {
+    std::string idname;
+    std::unordered_map<std::string, NodeLink> inputLinks;
+    std::unordered_map<std::string, NodeLink> outputLinks;
+    BlenderObject id;
+    BlenderObject storage;
+};
+
+struct NodeTree {
+    std::list<Node> nodes;
+    std::unordered_map<const void*, Node*> m;
+
+    NodeTree(BlenderObject bNodeTree) {
+        BlenderList ln = bNodeTree["nodes"];
+        for (auto n : ln) {
+            nodes.emplace_back(Node {
+                .idname = n["idname"].str(),
+                .id = n.obj("id"),
+                .storage = n.obj("storage")
+            });
+            m.insert_or_assign(n.objPtr(), &nodes.back());
+        }
+        BlenderList ll = bNodeTree["links"];
+        for (auto l : ll) {
+            Node* fn = m[l.obj("fromnode").objPtr()];
+            Node* tn = m[l.obj("tonode").objPtr()];
+            auto fs = l.obj("fromsock")["name"].str();
+            auto ts = l.obj("tosock")["name"].str();
+            fn->outputLinks[fs] = NodeLink {
+                .node = tn,
+                .name = ts
+            };
+            tn->inputLinks[ts] = NodeLink {
+                .node = fn,
+                .name = fs
+            };
+        }
+    }
+};
 
 static g::DynamicArray getLayers(BlenderObject customData, int size) {
     g::DynamicArray result;
@@ -1079,120 +1175,15 @@ static g::DynamicArray getLayers(BlenderObject customData, int size) {
         std::string name = layer["name"];
         std::cout << tt << " " << name << std::endl;
         switch (tt) {
-            case 0:  /* CD_MVERT */       copyMvert(layer["data"], name, result); break;
-            case 48: /* CD_PROP_FLOAT3 */ copyVec3(layer["data"], name, result); break;
-            case 11: /* CD_PROP_INT32 */  copyInt32(layer["data"], name, result); break;
+            case 0:  /* CD_MVERT */         copyMvert(layer["data"], name, result); break;
+            case 46: /* CD_PROP_INT32_2D */ copyVec2i(layer["data"], name, result); break;
+            case 48: /* CD_PROP_FLOAT3 */   copyVec3(layer["data"], name, result); break;
+            case 49: /* CD_PROP_FLOAT2 */   copyVec2(layer["data"], name, result); break;
+            case 50: /* CD_PROP_BOOL */     copyBool(layer["data"], name, result); break;
+            case 11: /* CD_PROP_INT32 */    copyInt32(layer["data"], name, result); break;
         }
     }
     return result;
-}
-
-static hotfish::scene::Mesh* readMesh(hotfish::scene::Container* container, const BlenderObject& ob, const BlenderObject& data) {
-    auto mesh = container->scene->add<hotfish::scene::Mesh>();
-    mesh->name = ob.obj("id")["name"].str();
-    int totvert = data["totvert"];
-    int totedge = data["totedge"];
-    int totpoly = data["totpoly"];
-    int totloop = data["totloop"];
-    g::SurfaceMesh meshData;
-    if (data.hasAttr("vdata"))
-        meshData.vertices = getLayers(data["vdata"], totvert);
-    else if (data.hasAttr("mvert"))
-        copyMvert(data.array("mvert"), "position", meshData.vertices);
-    else
-        throw std::runtime_error("no vertex data in mesh");
-    if (data.hasAttr("ldata")) {
-        auto ld = getLayers(data["ldata"], totloop);
-        if (!ld.hasProperty(".corner_vert"))
-            throw std::runtime_error("no corner_vert in loop data");
-        ld.renameProperty(".corner_vert", "vertex");
-        if (ld.hasProperty(".corner_edge"))
-            ld.renameProperty(".corner_edge", "edge");
-        meshData.corners = ld;
-    } else if (data.hasAttr("mloop")) {
-        BlenderArray mloop = data.array("mloop");
-        g::DynamicArray cornerData;
-        cornerData.resize(totloop);
-        int32_t* cornerVert = cornerData.addProperty<int32_t>("vertex").data();
-        int32_t* cornerEdge = cornerData.addProperty<int32_t>("edge").data();
-        for (int i = 0; i < totloop; ++ i) {
-            BlenderObject lp = mloop[i];
-            cornerVert[i] = lp["v"];
-            cornerEdge[i] = lp["e"];
-        }
-        meshData.corners = cornerData;
-    } else {
-        throw std::runtime_error("no loop data in mesh");
-    }
-    if (data.hasAttr("pdata"))
-        meshData.polygons = getLayers(data["pdata"], totpoly);
-    else
-        meshData.polygons.resize(totpoly);
-    // vertex_group_names
-    // fdata / totface -- future work
-    if (data.hasAttr("poly_offset_indices")) {
-        auto off = data.array("poly_offset_indices").asArray<int32_t>();
-        meshData.p2l_ofs.insert(meshData.p2l_ofs.end(), off, off + totpoly + 1);
-    } else {
-        // compute offsets from totloop in mpoly
-        BlenderArray mpoly = data.array("mpoly");
-        int offset = 0;
-        for (int i = 0; i < totpoly; ++ i) {
-            BlenderObject poly = mpoly[i];
-            meshData.p2l_ofs.push_back(offset);
-            offset += poly["totloop"];
-        }
-        meshData.p2l_ofs.push_back(offset);
-    }
-    meshData.rebuildConnectivity();
-    return nullptr;
-    #if false
-    std::vector<float> vertexData;
-    vertexData.resize(3 * totvert);
-    for (int i = 0, j=0; i < totvert; ++ i) {
-        auto v = mvert[i];
-        auto co = v.array("co");
-        for (int k = 0; k < 3; ++ k)
-            vertexData[j++] = co.floatAt({k});
-    }
-    hotfish::scene::VertexBinding vb {};
-    vb.resource = mesh->scene->addResource(vertexData.begin(), vertexData.end());
-    std::vector<int> polyData;
-    polyData.reserve(3 * totpoly); // min 3 vertices per poly
-    std::vector<int> vertices;
-    for (int i = 0; i < totpoly; ++ i) {
-        auto poly = mpoly[i];
-        int loopstart = poly["loopstart"];
-        int n = poly["totloop"];
-        if (n > 10)
-        continue;
-        for (int j = 0; j < n; ++ j) {
-            auto lp = mloop[loopstart + j];
-            int v = lp["v"];
-            vertices.push_back(v);
-            // int e = lp["e"];
-            // auto edge = medge[e];
-            // int v_next = edge["v1"];
-            // if (v_next == v) v_next = edge["v2"];
-            // if (v_next == vertices[0])
-            //     break;
-        }
-        triangulate(vertices, vertexData, polyData);
-        vertices.clear();
-    }
-    mesh->indexBinding = {
-        .resource = mesh->scene->addResource(polyData.begin(), polyData.end()),
-        .byteOffset = 0,
-        .indexCount = polyData.size(),
-        .dtype = hotfish::int32,
-    };
-    vb.attributes.push_back(hotfish::scene::NamedVertexAttribute {
-        .attribute = {0, 0, 3, hotfish::float32},
-        .name = hotfish::scene::VERTEX_POSITION
-    });
-    mesh->vertexBindings.emplace_back(std::move(vb));
-    return mesh;
-    #endif
 }
 
 static void matmul(float L[4][4], float R[4][4], float (&M)[4][4]) {
@@ -1226,58 +1217,338 @@ static void copyMatrix(float (&M)[4][4], const BlenderArray& array) {
     }
 }
 
-static void walkCollection(hotfish::scene::Container* container, const BlenderObject& object) {
-    BlenderObject collection = object["collection"];
-    BlenderList objects = collection["gobject"];
-    for (const BlenderObject& gobj : objects) {
-        if (gobj.hasAttr("ob")) {
-            BlenderObject ob = gobj["ob"];
-            if (ob.hasAttr("data")) {
-                auto apply = container->scene->add<hotfish::scene::Apply>();
-                container->add(apply);
-                auto xf = container->scene->add<hotfish::scene::Transform>();
-                float obmat[4][4];
-                float parentinv[4][4];
-                copyMatrix(obmat, ob.array("obmat"));
-                copyMatrix(parentinv, ob.array("parentinv"));
-                float M[4][4];
-                matmul(parentinv, obmat, M);
-                xf->set(M);
-                apply->set(xf);
-                BlenderObject data = ob["data"];
-                if (data.isType("Mesh"))
-                    apply->then(readMesh(container, ob, data));
-            }
-        }
-    }
-    BlenderList children = collection["children"];
-    for (const BlenderObject& child : children) {
-        if (child.hasAttr("collection")) {
-            auto cont = container->scene->add<hotfish::scene::Container>();
-            cont->name = child.obj("collection").obj("id")["name"].str().substr(3);
-            container->add(cont);
-            walkCollection(cont, child);
-        }
+static void rotateQuat(float (&M)[4][4], const float* q) {
+    throw std::logic_error("not implemented");
+}
+
+static void rotateCols(float (&M)[4][4], int j1, int j2, float a) {
+    auto c = std::cos(a);
+    auto s = std::sin(a);
+    for (int i = 0; i < 4; ++ i) {
+        float c1 =  c * M[j1][i] + s * M[j2][i];
+        float c2 = -s * M[j1][i] + c * M[j2][i];
+        M[j1][i] = c1;
+        M[j2][i] = c2;
     }
 }
+
+static void rotateAxisAngle(float (&M)[4][4], float a, const float* x) {
+    throw std::logic_error("not implemented");
+}
+
+struct SceneReader {
+    s::Scene* scene;
+    std::unordered_map<const void*, s::Apply*> gobjects;
+    std::unordered_map<const void*, const void*> parents;
+    std::unordered_map<const void*, s::Material*> materials;
+    s::Apply* curObject;
+    s::Material* curMat;
+    std::vector<s::Material*> obMats;
+    const char* matbits;
+
+    SceneReader(s::Scene* scene) : scene(scene) {
+    }
+
+    s::Texture* readTexture(const BlenderObject& ima, const BlenderObject& iuser) {
+        int source = ima["source"];
+        BlenderList files = ima["packedfiles"];
+        for (auto& f : files) {
+            char* data = f["data"].asArray<char>();
+            int size = f["size"];
+            int seek = f["seek"];
+            auto rid = scene->addResource(data + seek, data + seek + size);
+            return scene->add<s::Texture>(rid, size);
+        }
+        return nullptr;
+    }
+
+    s::Material* readMaterial(const BlenderObject& data) {
+        if (data.isNull())
+            return nullptr;
+        auto it = materials.find(data.objPtr());
+        if (it != materials.end())
+            return it->second;
+        curMat = scene->add<s::Material>();
+        s::PhysicallyBasedMaterial props {
+            .baseColor = { 0.8, 0.7, 0.6, 1.0 }
+        };
+        materials.insert_or_assign(data.objPtr(), curMat);
+        auto nt = data.obj("nodetree");
+        BlenderList nodes = nt["nodes"];
+        if (!nt.isNull()) {
+            auto tree = NodeTree(nt);
+            for (auto& n : tree.nodes) {
+                if (n.idname == "ShaderNodeTexImage") {
+                    auto tex = readTexture(n.id, n.storage["iuser"]);
+                    auto link = n.outputLinks["Color"];
+                    std::cout << "link to " << link.name << std::endl;
+                    curMat->setTexture(s::TextureName::baseColor, tex);
+                    props.baseColorTexture = s::TextureName::baseColor;
+                }
+            }
+        } else {
+            // todo
+        }
+        curMat->set(props);
+        return curMat;
+    }
+
+    s::Mesh* readMesh(s::Apply* owner, const BlenderObject& data) {
+        auto matarr = data.array("mat");
+        std::vector<s::Material*> mats;
+        mats.resize(matarr.size());
+        for (int i = 0; i < matarr.size(); ++ i) {
+            auto matdef = matarr.objectAt(i);
+            if (matdef.isNull() || matbits[i])
+                mats[i] = obMats[i];
+            else if (!matdef.isNull())
+                mats[i] = readMaterial(matdef);
+        }
+        if (mats.size() > 0 && mats[0] != nullptr)
+            owner->set(mats[0]);
+        auto mesh = scene->add<hotfish::scene::Mesh>();
+        int totvert = data["totvert"];
+        int totedge = data["totedge"];
+        int totpoly = data["totpoly"];
+        int totloop = data["totloop"];
+        g::SurfaceMesh meshData;
+        if (data.hasAttr("vdata"))
+            meshData.vertices = getLayers(data["vdata"], totvert);
+        else if (data.hasAttr("mvert"))
+            copyMvert(data.array("mvert"), "position", meshData.vertices);
+        else
+            throw std::runtime_error("no vertex data in mesh");
+        if (data.hasAttr("ldata")) {
+            auto ld = getLayers(data["ldata"], totloop);
+            if (!ld.hasProperty(".corner_vert"))
+                throw std::runtime_error("no corner_vert in loop data");
+            ld.renameProperty(".corner_vert", "vertex");
+            if (ld.hasProperty(".corner_edge"))
+                ld.renameProperty(".corner_edge", "edge");
+            meshData.corners = ld;
+        } else if (data.hasAttr("mloop")) {
+            BlenderArray mloop = data.array("mloop");
+            g::DynamicArray cornerData;
+            cornerData.resize(totloop);
+            int32_t* cornerVert =
+                cornerData.addProperty<int32_t>("vertex").data();
+            int32_t* cornerEdge =
+                cornerData.addProperty<int32_t>("edge").data();
+            for (int i = 0; i < totloop; ++i) {
+                BlenderObject lp = mloop[i];
+                cornerVert[i] = lp["v"];
+                cornerEdge[i] = lp["e"];
+            }
+            meshData.corners = cornerData;
+        } else {
+            throw std::runtime_error("no loop data in mesh");
+        }
+        if (data.hasAttr("pdata"))
+            meshData.polygons = getLayers(data["pdata"], totpoly);
+        else
+            meshData.polygons.resize(totpoly);
+        if (data.hasAttr("edata"))
+            meshData.edges = getLayers(data["edata"], totedge);
+        // vertex_group_names
+        if (data.hasAttr("poly_offset_indices")) {
+            auto off = data.array("poly_offset_indices").asArray<int32_t>();
+            meshData.loops.resize(totpoly);
+            meshData.p2l_ofs.resize(totpoly + 1);
+            for (int i = 0; i < totpoly + 1; ++i) meshData.p2l_ofs[i] = i;
+            meshData.l2c_ofs.insert(meshData.l2c_ofs.end(), off + 1,
+                                    off + totpoly + 2);
+        } else {
+            // compute offsets from totloop in mpoly
+            BlenderArray mpoly = data.array("mpoly");
+            meshData.loops.resize(totpoly);
+            int offset = 0;
+            for (int i = 0; i < totpoly; ++i) {
+                BlenderObject poly = mpoly[i];
+                meshData.p2l_ofs.push_back(i);
+                meshData.l2c_ofs.push_back(offset);
+                offset += poly["totloop"];
+            }
+            meshData.p2l_ofs.push_back(totpoly);
+            meshData.l2c_ofs.push_back(offset);
+        }
+        meshData.rebuildConnectivity();
+
+        // legacy code that generates hard triangulated meshes
+        auto tris = meshData.triangulate();
+        auto varr = meshData.vertices.property<g::Vec3>("position").data();
+        std::vector<float> vertexData;
+        vertexData.resize(3 * totvert);
+        for (int i = 0, j = 0; i < totvert; ++i) {
+            auto v = varr[i];
+            vertexData[j++] = v.x;
+            vertexData[j++] = v.y;
+            vertexData[j++] = v.z;
+        }
+        hotfish::scene::VertexBinding vb{};
+        vb.resource =
+            mesh->scene->addResource(vertexData.begin(), vertexData.end());
+        std::vector<int> polyData;
+        polyData.resize(3 * tris.size());
+        for (int i = 0, j = 0; i < tris.size(); ++i) {
+            polyData[j++] = tris[i].i0;
+            polyData[j++] = tris[i].i1;
+            polyData[j++] = tris[i].i2;
+        }
+        mesh->indexBinding = {
+            .resource =
+                mesh->scene->addResource(polyData.begin(), polyData.end()),
+            .byteOffset = 0,
+            .indexCount = polyData.size(),
+            .dtype = hotfish::int32,
+        };
+        vb.attributes.push_back(hotfish::scene::NamedVertexAttribute{
+            .attribute = {0, 0, 3, hotfish::float32},
+            .name = hotfish::scene::VERTEX_POSITION});
+        vb.stride = 3 * 4;
+        vb.byteLength = vb.stride * totvert;
+        mesh->vertexBindings.emplace_back(std::move(vb));
+        // UV bindings - hack until we do this properly and separate seams
+        if (meshData.corners.hasProperty("UVMap")) {
+            hotfish::scene::VertexBinding ub{};
+            std::vector<g::Vec2> uvs;
+            auto uv_data = meshData.corners.property<g::Vec2>("UVMap").data();
+            uvs.resize(totvert);
+            for (int i = 0; i < totvert; ++i)
+                uvs[i] = uv_data[meshData.v2c_any[i]];
+            ub.resource = mesh->scene->addResource(uvs.begin(), uvs.end());
+            ub.attributes.push_back(hotfish::scene::NamedVertexAttribute{
+                .attribute = {0, 0, 2, hotfish::float32},
+                .name = hotfish::scene::VERTEX_TEXCOORD_0});
+            ub.stride = 2 * 4;
+            ub.byteLength = ub.stride * totvert;
+            mesh->vertexBindings.emplace_back(std::move(ub));
+        }
+        std::cout << "  mesh with " << tris.size() << " triangles" << std::endl;
+        return mesh;
+    }
+
+    void readObject(const BlenderObject& gobj) {
+        if (gobj.hasAttr("ob")) {
+            BlenderObject ob = gobj["ob"];
+            auto apply = scene->add<hotfish::scene::Apply>();
+            auto id = ob.obj("id");
+            apply->name = id["name"].str().substr(2);
+            auto mats = ob.array("mat");
+            obMats.clear();
+            obMats.resize(mats.size());
+            for (int i = 0; i < mats.size(); ++ i) {
+                auto mat = mats.objectAt({i});
+                if (!mat.isNull())
+                    obMats[i] = readMaterial(mat);
+            }
+            matbits = ob.array("matbits").asArray<char>();
+            auto xf = scene->add<hotfish::scene::Transform>();
+            float obmat[4][4];
+            float parentinv[4][4];
+            for (int i = 0; i < 4; ++ i)
+                for (int j = 0; j < 4; ++ j)
+                    obmat[i][j] = (i == j) ? 1 : 0;
+            auto loc = ob.array("loc");
+            obmat[3][0] = loc.floatAt({0});
+            obmat[3][1] = loc.floatAt({1});
+            obmat[3][2] = loc.floatAt({2});
+            int rotMode = ob["rotmode"];
+            auto rot = ob.array("rot");
+            switch (rotMode) {
+                case 0:
+                    rotateQuat(obmat, ob.array("quat").asArray<float>());
+                    break;
+                case 1:  // xyz
+                    rotateCols(obmat, 1, 2, rot.floatAt({0}));
+                    rotateCols(obmat, 0, 2, rot.floatAt({1}));
+                    rotateCols(obmat, 0, 1, rot.floatAt({2}));
+                    break;
+                case 2:  // xzy
+                    rotateCols(obmat, 1, 2, rot.floatAt({0}));
+                    rotateCols(obmat, 0, 1, rot.floatAt({1}));
+                    rotateCols(obmat, 0, 2, rot.floatAt({2}));
+                    break;
+                case 3:  // yxz
+                    rotateCols(obmat, 0, 2, rot.floatAt({0}));
+                    rotateCols(obmat, 1, 2, rot.floatAt({1}));
+                    rotateCols(obmat, 0, 1, rot.floatAt({2}));
+                    break;
+                case 4:  // yzx
+                    rotateCols(obmat, 0, 2, rot.floatAt({0}));
+                    rotateCols(obmat, 0, 1, rot.floatAt({1}));
+                    rotateCols(obmat, 1, 2, rot.floatAt({2}));
+                    break;
+                case 5:  // zxy
+                    rotateCols(obmat, 1, 2, rot.floatAt({0}));
+                    rotateCols(obmat, 0, 2, rot.floatAt({1}));
+                    rotateCols(obmat, 0, 1, rot.floatAt({2}));
+                    break;
+                case 6:  // zyx
+                    rotateCols(obmat, 0, 1, rot.floatAt({0}));
+                    rotateCols(obmat, 0, 2, rot.floatAt({1}));
+                    rotateCols(obmat, 1, 2, rot.floatAt({2}));
+                    break;
+                case -1:
+                    rotateAxisAngle(obmat, ob["rotAngle"], ob.array("rotAxis").asArray<float>());
+                    break;
+            }
+            auto scale = ob.array("size").asArray<float>();
+            for (int j = 0; j < 3; ++ j)
+                for (int i = 0; i < 4; ++ i)
+                    obmat[j][i] *= scale[j];
+            // todo: delta transform?
+            copyMatrix(parentinv, ob.array("parentinv"));
+            float M[4][4];
+            matmul(parentinv, obmat, M);
+            xf->set(M);
+            apply->set(xf);
+            if (ob.hasAttr("data")) {
+                BlenderObject data = ob["data"];
+                if (data.isType("Mesh"))
+                    apply->then(readMesh(apply, data));
+            }
+            gobjects.insert_or_assign(ob.objPtr(), apply);
+            parents.insert_or_assign(ob.objPtr(), ob.obj("parent").objPtr());
+
+            std::cout << "read object " << apply->name << std::endl;
+        }
+    }
+
+    void readCollection(const BlenderObject& collection) {
+        BlenderList objects = collection["gobject"];
+        for (const BlenderObject& gobj : objects)
+            readObject(gobj);
+        BlenderList children = collection["children"];
+        for (const BlenderObject& child : children) {
+            if (child.hasAttr("collection"))
+                readCollection(child["collection"]);
+        }
+    }
+
+    s::SceneNode* readFile(std::istream& stream) {
+        auto reader = std::make_unique<BlenderFile>(stream);
+        BlenderObject curViewLayer = reader->globals.obj("cur_view_layer");
+        BlenderList layerCollections = curViewLayer["layer_collections"];
+        //BlenderList viewLayers = curscene["view_layers"];
+        for (const BlenderObject& co : layerCollections) {
+            auto collection = co.obj("collection");
+            readCollection(collection);
+        }
+        auto root = scene->add<s::Parallel>();
+        for (auto p : parents)
+            if (p.second == nullptr)
+                root->add(gobjects[p.first]);
+            else
+                gobjects[p.second]->then(gobjects[p.first]);
+        return root;
+    }
+};
 
 namespace hotfish {
 namespace scene {
 HOTFISH_PUBLIC SceneNode* Scene::loadBlender(std::istream& stream) {
-    auto reader = std::make_unique<BlenderFile>(stream);
-    BlenderObject view = reader->globals.obj("cur_view_layer");
-    BlenderObject coll = view.obj("layer_collections");
-    BlenderObject first = coll["first"];
-    BlenderList collections = view["layer_collections"];
-    Container* root = this->add<Container>();
-    int count = 0;
-    for (const BlenderObject& obj : collections) {
-        auto cont = this->add<Container>();
-        cont->name = obj.obj("collection").obj("id")["name"].str();
-        root->add(cont);
-        walkCollection(cont, obj);
-    }
-    return root;
+    auto reader = SceneReader(this);
+    return reader.readFile(stream);
 }
 
 HOTFISH_PUBLIC SceneNode* Scene::loadBlender(std::string_view filename) {
