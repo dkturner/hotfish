@@ -262,4 +262,18 @@ int main() {
                 << "triangulation edge penetrates hole in polygon";
         }
     };
+
+    "edges"_test = [] {
+        auto m = SurfaceMesh({{0,0,0},{1,0,0},{1,1,0},{0,1,0}}, {{0,1,2},{2,3,0}});
+        expect(m.numEdges() == 5_i) << "wrong edge count";
+        {
+            auto ed = m.beginEdit();
+            auto v3 = ed.addVertex({0.5,1.5,0}).index();
+            ed.addPoly(2, v3, 3);
+        }
+        expect(m.numVertices() == 5_i) << "addVertex resulted in wrong number of vertices";
+        expect(m.numPolygons() == 3_i) << "addPoly resulted in wrong number of polys";
+        expect(m.numEdges() == 7_i) << "addPoly resulted in incorrect edges";
+        expect(m.corner(3).opp().index() == 8_i) << "addPoly mismatched half-edges";
+    };
 }

@@ -70,6 +70,9 @@ void HOTFISH_PUBLIC SurfaceMesh::rebuildConnectivity() {
     c_opp.assign(C, INVALID);
     std::unordered_map<EdgeKey, int, EdgeHash> edge_map;
     edge_map.reserve(C * 2);
+    c2e.resize(C);
+    e2c_first.clear();
+    e2c_first.reserve(C / 2 + C / 8);
 
     for (int l = 0; l < L; ++l) {
         int b = l2c_ofs[l];
@@ -83,10 +86,13 @@ void HOTFISH_PUBLIC SurfaceMesh::rebuildConnectivity() {
             auto it = edge_map.find(key);
             if (it == edge_map.end()) {
                 edge_map[{v0, v1}] = c;
+                c2e[c] = e2c_first.size();
+                e2c_first.push_back(c);
             } else {
                 int d = it->second;
                 c_opp[c] = d;
                 c_opp[d] = c;
+                c2e[c] = c2e[d];
                 edge_map.erase(it);
             }
         }
@@ -485,9 +491,9 @@ inline std::vector<std::vector<int>> gatherFaceRings(const SurfaceMesh* mesh, in
     return rings;  // outer first; orientation handled later
 }
 
-std::vector<TriangleIndices> HOTFISH_PUBLIC SurfaceMesh::triangulate(bool force_ccw) const {
+std::vector<Vec3i> HOTFISH_PUBLIC SurfaceMesh::triangulate(bool force_ccw) const {
     auto pos = positions();
-    std::vector<TriangleIndices> indices;
+    std::vector<Vec3i> indices;
     indices.reserve(numPolygons() * 6);
     for (int p = 0; p < numPolygons(); ++p) {
         // 1) collect rings

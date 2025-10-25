@@ -10,34 +10,218 @@
 #include <unordered_map>
 
 namespace hotfish {
+
+/**
+ * \namespace geom
+ * \brief Classes for manipulating geometry using high-level abstractions (polygon, edge, loop, corner)
+ *
+ * This namespace implements @ref hotfish::geom::SurfaceMesh, which is a container for complex geometry.
+ * The geometry is stored in a relatively efficient sparse row layout, and supports dynamic properties
+ * for vertices, corners, edges, loops, and polygons through the @ref hotfish::geom::DynamicArray class.
+ * Surface meshes do not support non-manifold topology (that is, every edge must have at most two
+ * incident polygons). An overview of the definitions used is given in the diagram below.
+ *
+ * \image html surface-geometry.svg "Surface Geometry Definitions and Conventions" width=80%
+ *
+ * ----------------------------------------------------------------------------
+ * \section topo_primitives Topological primitives
+ *
+ * \subsection topo_vertex Vertex
+ * A **vertex** represents a unique point in 3-space shared by one or more corners.
+ * - Each vertex \f$v_i\f$ has a position \f$\mathbf{p}(v_i)\in\mathbb{R}^3\f$.
+ * - Let \f$C(v_i)\f$ be the set of corners incident to \f$v_i\f$.
+ * - In a 2-manifold surface the incident faces around \f$v_i\f$ form either
+ *   (i) one cyclic fan (interior vertex) or (ii) one open fan bounded by the boundary (boundary vertex).
+ *
+ * See @ref hotfish::geom::Vertex
+ *
+ * \subsection topo_corner Corner
+ * A **corner** is the atomic oriented unit: the association of one polygon, one loop of that polygon,
+ * and one vertex at a single position on the polygon boundary.
+ * - Each corner \f$c\f$ belongs to exactly one polygon \f$f(c)\f$ and one loop \f$l(c)\f$.
+ * - Each corner references exactly one vertex \f$v(c)\f$.
+ * - Corners in a loop form a simple directed cycle via
+ *   \f$c_{\mathrm{next}}(c)\f$ and \f$c_{\mathrm{prev}}(c)\f$ with \f$c_{\mathrm{prev}}(c_{\mathrm{next}}(c))=c\f$.
+ * - (Manifold) A corner has at most one **opposite corner** \f$c_{\mathrm{opp}}(c)\f$ such that
+ *   \f[
+ *     v\!\left(c_{\mathrm{opp}}(c)\right) = v\!\left(c_{\mathrm{next}}(c)\right),\qquad
+ *     v\!\left(c_{\mathrm{next}}\!\left(c_{\mathrm{opp}}(c)\right)\right) = v(c).
+ *   \f]
+ *
+ * See @ref hotfish::geom::Corner
+ *
+ * \subsection topo_loop Loop
+ * A **loop** is one boundary component of a polygon: an ordered cyclic sequence of \f$\ge 3\f$ corners.
+ * - Each loop \f$l\f$ is associated with exactly one polygon \f$f(l)\f$.
+ * - There exists a minimal \f$k\ge 3\f$ and a corner \f$c_0\in l\f$ such that \f$c_{\mathrm{next}}^{\,k}(c_0)=c_0\f$.
+ * - The vertices of consecutive corners are distinct: \f$v(c)\neq v(c_{\mathrm{next}}(c))\f$ for all \f$c\in l\f$.
+ * - Orientation convention: outer loops wind CCW (front-facing); inner loops (holes) wind CW.
+ *
+ * See @ref hotfish::geom::Loop
+ *
+ * \subsection topo_polygon Polygon (Face)
+ * A **polygon** is a planar region bounded by one outer loop and zero or more inner loops (holes).
+ * - Let \f$L(f)=\{\,l_0,\ldots,l_n\,\}\f$ be the disjoint loops of polygon \f$f\f$, with \f$l_0\f$ the outer loop.
+ * - The oriented boundary of \f$f\f$ is
+ *   \f[
+ *     \partial f \;=\; l_0 \;-\; \sum_{i=1}^{n} l_i ,
+ *   \f]
+ *   which preserves the front-face orientation.
+ *
+ * See @ref hotfish::geom::Polygon
+ *
+ * \subsection topo_edge Edge
+ * An **edge** is the undirected connection between two distinct vertices that are consecutive along one or more loops.
+ * - For an unordered pair \f$e=\{v_a,v_b\}\f$, the edge corresponds to the set
+ *   \f[
+ *     E(e)=\bigl\{(c,\,c_{\mathrm{next}}(c))\; \big|\;
+ *       \{\,v(c),\,v(c_{\mathrm{next}}(c))\,\}=\{v_a,v_b\}\bigr\}.
+ *   \f]
+ * - In a 2-manifold surface, each edge is incident to either one polygon (boundary edge) or two polygons (interior edge);
+ *   hence each corner has at most one opposite corner across the edge.
+ *
+ * See @ref hotfish::geom::Edge
+ * 
+ * ----------------------------------------------------------------------------
+ * \section manifold_cond Surface manifold condition
+ * A polygonal surface mesh \f$M=(V,C,L,F)\f$ is a (possibly with boundary) **2-manifold** iff:
+ * 1. (**Edge incidence**) Every topological edge is incident to at most two polygons.
+ * 2. (**Vertex neighborhood**) For each vertex \f$v\f$, the incident faces form a single disk-like fan
+ *    (interior) or a single half-disk-like fan (boundary).
+ * 3. (**Loop simplicity**) Every loop is a simple, non-self-intersecting closed chain of distinct vertices.
+ *
+ * For **closed/watertight** manifolds (no boundary), every edge has exactly two incident polygons and
+ * every boundary loop of a polygon must coincide (with opposite orientation) with a loop of an adjacent polygon.
+ *
+ * ----------------------------------------------------------------------------
+ * \section mesh_data As-stored data
+ * See @ref hotfish::geom::SurfaceMeshData for details of how surfaces are stored internally.
+ *  The following symbolic links are used in the implementation.
+ * - Corner navigation: `c_next[c]`, `c_prev[c]`, optional `c_opp[c]`
+ * - Corner → Vertex:  `c2v[c]`
+ * - Face → Loops:     CSR offsets `f2l_ofs[f..f+1)` indexing loop ids
+ * - Loop → Corners:   CSR offsets `l2c_ofs[l..l+1)` indexing corner ids
+ * - Vertex → Corners: CSR offsets `v2c_ofs[v..v+1)` with indices in `v2c_idx`
+ * - Per-corner attributes: `c_uvs[c]`, `c_normals[c]`, etc.
+ *
+ * ----------------------------------------------------------------------------
+ * \section ownership Ownership & containment
+ * \htmlonly
+ * <table>
+ *   <tr><th>Entity</th><th>Owned by</th><th>Contains</th><th>Key links</th></tr>
+ *   <tr><td>Polygon</td><td>—</td><td>One or more Loops</td><td>f2l_ofs</td></tr>
+ *   <tr><td>Loop</td><td>One Polygon</td><td>&ge;3 Corners</td><td>l2c_ofs, c_next, c_prev</td></tr>
+ *   <tr><td>Corner</td><td>One Loop</td><td>One Vertex</td><td>c2v, c_next, c_prev, c_opp</td></tr>
+ *   <tr><td>Vertex</td><td>—</td><td>Referenced by &ge;1 Corners</td><td>v2c_ofs, v2c_idx</td></tr>
+ *   <tr><td>Edge</td><td>Implicit</td><td>Pairs of adjacent corners</td><td>derived via c_opp</td></tr>
+ * </table>
+ * \endhtmlonly
+ *
+ * ----------------------------------------------------------------------------
+ * \section notes Notes
+ * - Polygons with holes are supported: inner loops wind CW. This is compatible with the manifold rule.
+ * - For closed meshes, every edge must have exactly two incident polygons (no boundary).
+ * - UVs, normals, and other attributes are stored per corner and are averaged/processed within a sheet
+ *   defined by the opposite-corner pairing (no averaging across non-manifold splits).
+ *
+ * @see hotfish::geom::SurfaceMesh
+ */
 namespace geom {
 
 // data structs
 
+/// @brief A 3-vector
 struct Vec3 {
     Vec3() : x(0), y(0), z(0) {}
+    /// @brief Initialize all coordinates with the same value
+    /// @param k Value for x, y and z
     Vec3(float k) : x(k), y(k), z(k) {}
+    /// @brief Initialize explicitly
+    /// @param x x-coordinate
+    /// @param y y-coordinate
+    /// @param z z-coordinate
     Vec3(float x, float y, float z) : x(x), y(y), z(z) {}
+    /// @brief Index-based access to coordinates
+    /// @param idx Zero-based index
+    /// @return The `idx`'th coordinate
     float& operator [](int idx) { return (&x)[idx]; }
-    const float& operator [](int idx) const { return (&x)[idx]; }
-
-    float x, y, z;
-};
-
-struct Vec2 {
-    Vec2() : x(0), y(0) {}
-    Vec2(float k) : x(k), y(k) {}
-    Vec2(float x, float y) : x(x), y(y) {}
-    float& operator[](int idx) { return (&x)[idx]; }
+    /// @brief Read-only index-based access to coordinates
+    /// @param idx Zero-based index
+    /// @return The `idx`'th coordinate
     const float& operator[](int idx) const { return (&x)[idx]; }
 
-    float x, y;
+    /// @brief x-coordinate
+    float x;
+    /// @brief y-coordinate
+    float y;
+    /// @brief z-coordinate
+    float z;
 };
 
-struct TriangleIndices {
-    int i0, i1, i2;
+/// @brief A 2-vector
+struct Vec2 {
+    Vec2() : x(0), y(0) {}
+    /// @brief Initialize all coordinates with the same value
+    /// @param k Value for x and y
+    Vec2(float k) : x(k), y(k) {}
+    /// @brief Initialize explicitly
+    /// @param x x-coordinate
+    /// @param y y-coordinate
+    Vec2(float x, float y) : x(x), y(y) {}
+    /// @brief Index-based access to coordinates
+    /// @param idx Zero-based index
+    /// @return The `idx`'th coordinate
+    float& operator[](int idx) { return (&x)[idx]; }
+    /// @brief Read-only index-based access to coordinates
+    /// @param idx Zero-based index
+    /// @return The `idx`'th coordinate
+    const float& operator[](int idx) const { return (&x)[idx]; }
+
+    /// @brief x-coordinate
+    float x;
+    /// @brief y-coordinate
+    float y;
 };
 
+/// @brief Integer 2-vector (a pair of indices)
+struct Vec2i {
+    /// @brief First index
+    int i0;
+    /// @brief Second index
+    int i1;
+};
+
+/// @brief Integer 3-vector (a triple of indices)
+struct Vec3i {
+    /// @brief First index
+    int i0;
+    /// @brief Second index
+    int i1;
+    /// @brief Third index
+    int i2;
+};
+
+// 
+
+/// @brief Boolean wrapper
+/// This structure primarily exists to avoid the std::vector<bool> specialization 
+struct Boolean {
+    /// @brief Value storage (0 = false, 1 = true)
+    char value;
+    Boolean() : value(0) {}
+    /// @brief Initialize `false` if `v` == 0, `true` otherwise.
+    /// @param v Initializer
+    Boolean(char v) : value(v != 0 ? 1 : 0) {}
+    /// @brief Initialize from a `bool` value
+    /// @param v Initializer
+    Boolean(bool v) : value(v ? 1 : 0) {}
+    /// @brief Implicit conversion to `bool`
+    operator bool() const noexcept { return value != 0; }
+};
+
+/// @brief Implements a resizable array with a mutable set of properties
+/// Properties can be accessed as typed arrays, and elements can be accessed as a bundle
+/// of properties.
 class DynamicArray {
     struct ArrayBase {
         std::string name;
@@ -75,18 +259,28 @@ class DynamicArray {
     int n;
 
 public:
+    /// @brief Reference to an array element
     class ObjectRef {
         friend class DynamicArray;
         DynamicArray* a;
         int i;
         ObjectRef(DynamicArray* array, int index) : a(array), i(index) {}
     public:
+        /// @brief Iterator pattern `value_type`
         using value_type = ObjectRef;
+        /// @brief Iterator pattern `difference_type`
         using difference_type = void;
+        /// @brief Iterator pattern `pointer` type
         using pointer = value_type*;
+        /// @brief Iterator pattern `reference` type
         using reference = const value_type&;
+        /// @brief Iterator category
         using iterator_category = std::forward_iterator_tag;
-        
+
+        /// @brief Gets a reference to a property value
+        /// @tparam T Type of the property
+        /// @param name Name of the property
+        /// @return A reference to that property's value for this element
         template <typename T>
         T& get(std::string_view name) {
             auto it = a->m.find(name);
@@ -103,20 +297,44 @@ public:
             return p->data[this->i];
         }
 
+        /// @brief Sets the value of a property
+        /// @tparam T Type of the property
+        /// @param name Name of the property
+        /// @param value Value to set
+        /// @return A reference to the property value that was set
         template <typename T>
         T& set(std::string_view name, const T& value) {
             return get<T>(name) = value;
         }
 
+        /// @brief Reference-equality
+        /// @param other Element to compare with
+        /// @return `true` if this element is reference-equal to `other`
         bool operator == (const ObjectRef& other) { return a == other.a && i == other.i; }
+        /// @brief Reference-inequality
+        /// @param other Element to compare with
+        /// @return `true` if this element is not reference-equal to `other`
         bool operator != (const ObjectRef& other) { return a != other.a || i != other.i; }
+        /// @brief A reference to the element (used for iteration)
+        /// @return A reference to `*this`
         reference operator *() { return *this; }
+        /// @brief A pointer to the element (used for iteration)
+        /// @return `this`
         pointer operator ->() { return this; }
+        /// @brief Increments the element index (moves to the next element in the array)
+        /// @return `*this`
         ObjectRef& operator ++() { ++i; return *this; }
+        /// @brief Increments the element index and returns a reference to the previous element
+        /// @return A reference to the previous element in the array
         ObjectRef operator ++(int) { auto tmp = *this; ++i; return tmp; }
+        /// @brief Returns a reference to an element at a relative position in the array
+        /// @param ofs The relative position
+        /// @return A reference to the element at `i + ofs`
         ObjectRef operator +(int ofs) { return ObjectRef(a, i + ofs); }
     };
 
+    /// @brief A reference to the array storage for a specific property
+    /// @tparam T Type of the property
     template <typename T>
     class PropArrayRef {
         friend class DynamicArray;
@@ -129,29 +347,55 @@ public:
             t = dynamic_cast<TypedArray<T>*>(a->a[p].get());
         }
     public:
+        /// @brief Returns an iterator pointing to the first value in the property array
+        /// @return An iterator of the underlying property storage
         auto begin() { return t->data.begin(); }
+        /// @brief Returns an iterator point to the end of the property array
+        /// @return An iterator for the end of the underlying property storage
         auto end() { return t->data.end(); }
+        /// @brief Insert multiple elements into the array
+        /// Note that this will default-construct the other properties for the new elements.
+        /// @tparam It Iterator type for the array values to be inserted
+        /// @param pos Position to insert at
+        /// @param b First value to copy
+        /// @param e End of the values to copy
         template <typename It>
         void insert(typename TypedArray<T>::iterator pos, It b, It e) {
             a->insert((*a)[pos - begin()], b, e, [this](ObjectRef o, const T& v){
                 t->data[o.i] = v;
             });
         }
+        /// @brief Gets a pointer to the underlying data for this property
+        /// @return A pointer to the property storage
         T* data() { return t->data.data(); }
+        /// @brief Access the element at `idx`
+        T& operator [](int idx) { return t->data[idx]; }
     };
 
+    /// @brief Append a new element to the array
+    /// @return A reference to the newly-appended element
     ObjectRef append() {
         resize(n + 1);
         return ObjectRef(this, n - 1);
     }
 
+    /// @brief Iterator for the first element in the array
+    /// @return An `ObjectRef` iterator
     ObjectRef begin() { return ObjectRef(this, 0); }
+
+    /// @brief Iterator for the end of the array
+    /// @return An `ObjectRef` iterator
     ObjectRef end() { return ObjectRef(this, n); }
 
+    /// @brief Returns a reference to the element at a specific index
+    /// @param index Index of the element
+    /// @return A reference to the element
     ObjectRef operator [](int index) noexcept { return ObjectRef(this, index); }
 
     DynamicArray() : n(0), a(), m() {}
 
+    /// @brief Copy constructor
+    /// @param other `DynamicArray` to copy
     DynamicArray(const DynamicArray& other) : a(), m() {
         n = other.n;
         for (int i = 0; i < other.a.size(); ++ i) {
@@ -160,8 +404,16 @@ public:
         }
     }
 
+    /// @brief Move constructor
+    /// @param other `DynamicArray` from which to move data (will be left in an invalid state)
     DynamicArray(DynamicArray&& other) noexcept : n(other.n), a(std::move(other.a)), m(std::move(other.m)) { }
 
+    /// @brief Construct a new `DynamicArray` with a single property
+    /// @tparam TItem Property type
+    /// @tparam TIt Iterator type for the initial values to copy to the array
+    /// @param propName Name of the property
+    /// @param begin Iterator for the first value to copy
+    /// @param end Iterator for the end of the values to copy
     template <typename TItem, typename TIt>
     DynamicArray(std::string_view propName, TIt begin, TIt end) {
         a.push_back(std::make_unique<TypedArray<TItem>>(propName, begin, end));
@@ -169,6 +421,9 @@ public:
         n = a[0]->size();
     }
 
+    /// @brief Copy-assignment
+    /// @param other `DynamicArray` to copy
+    /// @return A reference to this array
     DynamicArray& operator =(const DynamicArray& other) {
         if (this != &other) {
             n = other.n;
@@ -182,6 +437,9 @@ public:
         return *this;
     }
 
+    /// @brief Move-assignment
+    /// @param other `DynamicArray` to move (will be left in an invalid state)
+    /// @return A reference to this array
     DynamicArray& operator =(DynamicArray&& other) noexcept {
         if (this != &other) {
             n = other.n;
@@ -191,13 +449,24 @@ public:
         return *this;
     }
 
+    /// @brief Returns the size of the array
+    /// @return The size of the array
     int size() const noexcept { return n; }
 
+    /// @brief Resizes the array, default-initializing any new properties
+    /// @param n The new size of the array
     void resize(int n) {
         this->n = n;
         for (auto& it : a) it->resize(n);
     }
 
+    /// @brief Inserts new elements using a custom inserter
+    /// @tparam It Iterator for the elements to insert
+    /// @tparam Ins Functor that copies a new element into the array
+    /// @param location Position at which to insert
+    /// @param begin Iterator for the first value to insert
+    /// @param end Iterator for the end of the values to insert
+    /// @param inserter Functor with signature `void (ObjectRef, It::reference)`
     template <typename It, typename Ins>
     void insert(ObjectRef location, It begin, It end, Ins inserter) {
         auto m = std::distance(begin, end);
@@ -213,6 +482,10 @@ public:
         n += m;
     }
 
+    /// @brief Inserts `count` element at `index`
+    /// @param index First index to insert at
+    /// @param count Number of elements to insert
+    /// @return A reference to the first newly-inserted element
     ObjectRef insert(int index, int count) {
         for (auto& p : a)
             p->insert(index, count);
@@ -220,6 +493,10 @@ public:
         return ObjectRef(this, index);
     }
 
+    /// @brief Add a property to the array
+    /// @tparam T Type of the property
+    /// @param name Name of the property
+    /// @return A reference to the property array
     template <typename T>
     PropArrayRef<T> addProperty(std::string_view name) {
         int i = a.size();
@@ -228,10 +505,17 @@ public:
         return PropArrayRef<T>(this, i);
     }
 
+    /// @brief Checks whether this array has a named property
+    /// @param name Name of the property
+    /// @return `true` if the array has a property of that name
     bool hasProperty(std::string_view name) const {
         return m.find(name) != m.end();
     }
 
+    /// @brief Gets a reference to the typed array for a property
+    /// @tparam T Type of the property
+    /// @param name Name of the property
+    /// @return A reference to the typed property array
     template <typename T>
     PropArrayRef<T> property(std::string_view name) {
         auto it = m.find(name);
@@ -241,6 +525,9 @@ public:
         return PropArrayRef<T>(this, it->second);
     }
 
+    /// @brief Renames a property
+    /// @param oldName Old property name
+    /// @param newName New property name
     void renameProperty(std::string_view oldName, std::string_view newName) {
         auto it = m.find(oldName);
         if (it == m.end())
@@ -253,6 +540,9 @@ public:
         m.insert_or_assign(newName, index);
     }
 
+    /// @brief Removes a property from the array
+    /// @param name Name of the property to remove
+    /// @return `true` if the property was removed; `false` otherwise
     bool deleteProperty(std::string_view name) {
         auto it = m.find(name);
         if (it == m.end())
@@ -262,6 +552,10 @@ public:
         return true;
     }
 
+    /// @brief Gets a pointer to the storage for a property
+    /// @tparam T The property type
+    /// @param name Name of the property
+    /// @return A pointer to a (contiguous) array of `T` of at least length `size()`
     template <typename T>
     T* data(std::string_view name) {
         auto it = m.find(name);
@@ -271,6 +565,10 @@ public:
         return p->data.data();
     }
 
+    /// @brief Gets a pointer to the storage for a property
+    /// @tparam T The property type
+    /// @param name Name of the property
+    /// @return A pointer to a (contiguous) array of `T` of at least length `size()`
     template <typename T>
     const T* data(std::string_view name) const {
         auto it = m.find(name);
@@ -279,24 +577,55 @@ public:
         return p->data.data();
     }
 
+    /// @brief Gets the byte-length of the storage for a property
+    /// @param name Name of the property
+    /// @return The number of bytes required to store the value of this property for
+    /// all array elements
     std::size_t dataByteLength(std::string_view name) const {
         auto it = m.find(name);
         if (it == m.end())
             return 0;
         return a[it->second]->dataByteLength();
     }
+    // polygon topology (compressed sparse row layout)
 };
 
-// polygon topology (compressed sparse row layout)
+/// @brief Data storage for a @ref SurfaceMesh.
+///
+/// This is the subset of surface mesh data that actually needs to be stored; a surface mesh
+/// can be entirely reconstructed from an object of this type. Note that edges are stored in order
+/// of the lower of their corner indices.
+/// \see hotfish::geom for definitions of the primitive types and a description of their relationships
 struct SurfaceMeshData {
+    /// @brief An invalid index
     static constexpr int INVALID = -1;
 
+    /// @brief Dynamic properties for the vertices
+    /// Must contain at least a "position" property of type @ref Vec3
     DynamicArray vertices;
+    /// @brief Dynamic properties for the corners
+    /// Must contain at least a "vertex" property of type `int`, giving the associated vertex index
     DynamicArray corners;
+    /// @brief Dynamic properties for the edges; might have zero properties
+    DynamicArray edges;
+    /// @brief Dynamic properties for the loops; might have zero properties
     DynamicArray loops;
+    /// @brief Dynamic properties for the polygons; might have zero properties
     DynamicArray polygons;
-    std::vector<int> p2l_ofs;     // len = P+1; polygon p's loops at indices [p2l_ofs[f], p2l_ofs[f+1]]
-    std::vector<int> l2c_ofs;     // len = L+1; loop l's corners at indices [l2c_ofs[l], l2c_ofs[l+1]]
+    /// @brief A compressed sparse row (CSR) layout of a polygon's loops
+    /// This vector has length `P + 1` where `P = polygons.size()` is the number of polygons.
+    /// Polygon `p`'s loop indices range over [`p2l_ofs[p]`, `p2l_ofs[p+1]`). That is,
+    /// `p2l_ofs[p]` indexes the first loop in the polygon, and `p2l_ofs[p+1]` indexes
+    /// the first loop of the next polygon, and a polygon's loop indices are always
+    /// contiguous.
+    std::vector<int> p2l_ofs; 
+    /// @brief A compressed sparse row (CSR) layout of a loop's corners
+    /// This vector has length `L + 1` where `L = loops.size()` is the number of loops.
+    /// Loop `l`'s corner indices range over [`l2c_ofs[l]`, `l2c_ofs[l+1]`).
+    /// That is, `l2c_ofs[l]` indexes the first corner in the loop, and
+    /// `l2c_ofs[l+1]` indexes the first corner of the next loop, and a
+    /// loop's corner indices are always contiguous.
+    std::vector<int> l2c_ofs;
 
     SurfaceMeshData() {
         vertices.addProperty<Vec3>("position");
@@ -305,9 +634,11 @@ struct SurfaceMeshData {
         l2c_ofs.push_back(0);
     }
 
+    /// @brief Initialize surface mesh data from a list of vertices and simple polygons
+    /// @param v A list of vertices
+    /// @param p A list of polygons, each of which is a list of vertex indices
     SurfaceMeshData(std::initializer_list<Vec3> v, std::initializer_list<std::initializer_list<int>> p) {
         auto x = vertices.addProperty<Vec3>("position");
-        vertices.resize(v.size());
         x.insert(x.begin(), v.begin(), v.end());
         auto c = corners.addProperty<int>("vertex");
         p2l_ofs.push_back(0);
@@ -320,54 +651,109 @@ struct SurfaceMeshData {
             c.insert(c.end(), l.begin(), l.end());
         }
         corners.resize(c.end() - c.begin());
+        std::set<std::pair<int, int>> ev {};
+        auto c2v = c.data();
+        int c_i = 0;
+        int n_e = 0;
+        for (auto& l : p) {
+            for (int i = 0; i < l.size(); ++ i) {
+                int c_n = (i + 1 == l.size()) ? c_i + 1 - l.size() : c_i + 1;
+                int v1 = c2v[c_i];
+                int v2 = c2v[c_n];
+                if (v2 < v1)
+                    std::swap(v1, v2);
+                if (ev.find({v1, v2}) == ev.end()) {
+                    ++ n_e;
+                    ev.insert({v1, v2});
+                }
+                ++c_i;
+            }
+        }
+        edges.resize(n_e);
     }
 
+    /// @return A pointer to the array of vertex positions
     const Vec3* positions() const { return vertices.data<Vec3>("position"); }
+    /// @return A pointer to the vertex indices corresponding to the corners
     const int* c2v() const { return corners.data<int>("vertex"); }
 };
 
 
-// user classes
-
+/// @brief Helper class to iterate over related geometric structures using their indices
+/// @tparam Indexed Type of structure being iterated over
+/// @tparam MapFn Functor to map an index to the required structure type or proxy
 template <typename Indexed, typename MapFn>
 struct IndexIterator {
+    /// @brief Iterator pattern - values iterated over
     using value_type = Indexed;
+    /// @brief Iterator pattern - difference between two iterators
     using difference_type = int;
+    /// @brief Iterator pattern - pointer to value
     using pointer = value_type*;
+    /// @brief Iterator pattern - reference to value
     using reference = const value_type&;
+    /// @brief Iterator category
     using iterator_category = std::random_access_iterator_tag;
 
+    /// @brief index of the element
     int i {};
+    /// @brief Functor to map elements to desired structure or proxy
     MapFn map {};
+    /// @brief Current element being pointed to
     Indexed cur {};
 
+    /// @brief Initialize from an index and a mapping function
+    /// @param i Element index
+    /// @param map Mapping function
     IndexIterator(int i, const MapFn& map = MapFn()) : i(i), map(map), cur(map(i)) {}
+    /// @return Reference to the current element
     reference operator *() const { return cur; }
+    /// @return Pointer to the current element
     pointer operator ->() { return &cur; }
+    /// @brief Move to the next element
     IndexIterator& operator ++() { ++i; cur = map(i); return *this; }
+    /// @brief Move to the next element
     IndexIterator operator ++(int) { auto tmp = *this; ++(*this); return tmp; }
+    /// @brief Move to the previous element
     IndexIterator& operator --() { --i; cur = map(i); return *this; }
+    /// @brief Move to the previous element
     IndexIterator operator --(int) { auto tmp = *this; --(*this); return tmp; }
+    /// @brief Skip `n` elements
     IndexIterator& operator += (difference_type n) { i += n; cur = map(i); return *this; }
+    /// @brief Skip backward `n` elements
     IndexIterator& operator -= (difference_type n) { i -= n; cur = map(i); return *this; }
+    /// @return True if the iterators point to the same element
     friend bool operator ==(const IndexIterator& a, const IndexIterator& b) { return a.i == b.i; }
+    /// @return False if the iterators point to the same element
     friend bool operator !=(const IndexIterator& a, const IndexIterator& b) { return a.i != b.i; }
+    /// @return True if `a` comes before `b`
     friend bool operator <(const IndexIterator& a, const IndexIterator& b) { return a.i < b.i; }
+    /// @return True if `a` comes after `b`
     friend bool operator >(const IndexIterator& a, const IndexIterator& b) { return a.i > b.i; }
+    /// @return True if `a` comes before or is at the same position as `b`
     friend bool operator <=(const IndexIterator& a, const IndexIterator& b) { return a.i <= b.i; }
+    /// @return True if `a` comes after or is at the same position as `b`
     friend bool operator >=(const IndexIterator& a, const IndexIterator& b) { return a.i >= b.i; }
+    /// @return An iterator `n` elements after `a`
     friend IndexIterator operator +(const IndexIterator& a, difference_type n) { auto tmp = a; tmp += n; return tmp; }
+    /// @return An iterator `n` elements after `a`
     friend IndexIterator operator +(difference_type n, const IndexIterator& a) { auto tmp = a; tmp += n; return tmp; }
+    /// @return An iterator `n` elements before `a`
     friend IndexIterator operator -(const IndexIterator& a, difference_type n) { auto tmp = a; tmp += n; return tmp; }
+    /// @return The distance between `a` and `b`
     friend difference_type operator - (const IndexIterator& a, const IndexIterator& b) { return a.i - b.i; }
 };
 
 struct SurfaceMesh;
 class Vertex;
 class Corner;
+class Edge;
 class Loop;
 class Polygon;
 
+/// @brief Helper class to map a range of geometric objects
+/// @tparam F Object type being mapped
+/// @tparam MapFn Functor to convert indices into object proxies
 template <typename F, typename MapFn>
 class MapRange {
     using iterator = IndexIterator<F, MapFn>;
@@ -375,14 +761,22 @@ class MapRange {
     iterator b{}, e{};
 
 public:
+    /// @brief Construct a `MapRange` from a range of indices with a mapping functor
+    /// @param beginIndex First index in the range
+    /// @param endIndex End index (first index outside the range)
+    /// @param map Functor to map an index to an object proxy
     MapRange(int beginIndex, int endIndex, MapFn map) :
         b(beginIndex, map),
         e(endIndex, map) {
     }
 
+    /// @brief Beginning of the range
     iterator begin() const { return b; }
+    /// @brief End of the range
     iterator end() const { return e; }
+    /// @brief Size of the range
     int size() const { return e.i - b.i; }
+    /// @return True if the range is empty
     bool empty() const { return size() == 0; }
 };
 
@@ -392,9 +786,12 @@ inline auto mapRange(int begin, int end, MapFn map) {
     return MapRange<R, MapFn>(begin, end, map);
 }
 
+/// @brief A surface mesh vertex
+/// \see @ref geom "hotfish::geom" for definitions of the geometry primitives
 class Vertex {
     friend struct SurfaceMesh;
     friend class Corner;
+    friend class Edge;
     friend class Loop;
     friend class Polygon;
 
@@ -403,9 +800,14 @@ class Vertex {
     constexpr Vertex(const SurfaceMesh* m, int v) : m(m), v(v) {}
 
 public:
+    /// @brief Index of the vertex
     constexpr int index() const noexcept { return v; }
+    /// @brief The corners associated with this vertex
+    /// @return An iterable `MapRange<Corner>`
     auto corners() const noexcept;
 };
+
+namespace {
 
 struct VertexFromVec3 {
     void operator ()(DynamicArray::ObjectRef obj, const Vec3& vec) {
@@ -413,9 +815,27 @@ struct VertexFromVec3 {
     }
 };
 
+inline int csr_find_segment(const std::vector<int>& ofs, int i) {
+    int lo = 0;
+    int hi = static_cast<int>(ofs.size()) - 1;  // N
+    while (lo + 1 < hi) {
+        int mid = (lo + hi) >> 1;
+        if (ofs[mid] <= i)
+            lo = mid;
+        else
+            hi = mid;
+    }
+    return lo;
+}
+
+}
+
+/// @brief A surface mesh corner
+/// \see @ref geom "hotfish::geom" for definitions of the geometry primitives
 class Corner {
     friend struct SurfaceMesh;
     friend class Vertex;
+    friend class Edge;
     friend class Loop;
     friend class Polygon;
 
@@ -423,18 +843,54 @@ class Corner {
     int c {-1};
     constexpr Corner(const SurfaceMesh* m, int c) : m(m), c(c) {}
 
-   public:
+public:
+    /// @brief Index of the corner
     constexpr int index() const noexcept { return c; }
+    /// @brief `true` if this is a valid corner
+    constexpr bool isValid() const noexcept { return c >= 0; }
+    /// @brief The vertex associated with this corner
     inline Vertex vertex() const noexcept;
+    /// @brief The loop this corner belongs to
+    inline Loop loop() const noexcept;
+    /// @brief The polygon this corner belongs to
+    inline Polygon polygon() const noexcept;
+    /// @brief The next corner in the loop
     inline Corner next() const noexcept;
+    /// @brief The previous corner in the loop
     inline Corner prev() const noexcept;
+    /// @brief The first corner in the opposite half-edge
+    /// Note that this may be invalid if this loop is at the boundary of the polygon
+    /// \see @ref geom "hotfish::geom"
     inline Corner opp() const noexcept;
+    /// @brief The associated edge (which is between `vertex()` and `next().vertex()`)
+    inline Edge edge() const noexcept;
 };
 
+/// @brief A surface mesh (full-) edge
+/// \see @ref geom "hotfish::geom" for definitions of the geometry primitives
+class Edge {
+    friend struct SurfaceMesh;
+    friend class Vertex;
+    friend class Corner;
+    friend class Loop;
+    friend class Polygon;
+
+    const SurfaceMesh* m{};
+    int e {-1};
+    constexpr Edge(const SurfaceMesh* m, int e): m(m), e(e) {}
+public:
+    /// @brief Index of the edge
+    constexpr int index() const noexcept { return e; }
+    // todo: access to corners
+};
+
+/// @brief A surface mesh loop
+/// \see @ref geom "hotfish::geom" for definitions of the geometry primitives
 class Loop {
     friend struct SurfaceMesh;
     friend class Vertex;
     friend class Corner;
+    friend class Edge;
     friend class Polygon;
 
     const SurfaceMesh* m{};
@@ -442,79 +898,161 @@ class Loop {
     Loop(const SurfaceMesh* m, int l) : m(m), l(l) {}
 
 public:
+    /// @brief Index of the loop
     constexpr int index() const noexcept { return l; }
+    /// @brief The corners in the loop
+    /// @return An iterable `MapRange<Corner>`
     auto corners() const noexcept;
+    /// @brief The polygon this loop belongs to
+    Polygon polygon() const noexcept;
 };
 
+/// @brief A surface mesh polygon
+/// \see @ref geom "hotfish::geom" for definitions of the geometry primitives
 class Polygon {
     friend struct SurfaceMesh;
     friend class Vertex;
     friend class Corner;
+    friend class Edge;
     friend class Loop;
 
     const SurfaceMesh* m{};
     int p{-1};
     Polygon(const SurfaceMesh* m, int p) : m(m), p(p) {}
 
-   public:
+public:
+    /// @brief The index of the polygon
     constexpr int index() const noexcept { return p; }
+    /// @brief The loops making up the polygon
+    /// The first loop is always the outer loop
+    /// @return An iterable `MapRange<Loop>`
     auto loops() const noexcept;
+    /// @brief The corners in the polygon
+    /// @return An iterable `MapRange<Corner>`
     auto corners() const noexcept;
 };
 
+/// @brief A 2-manifold surface mesh.
+/// \see @ref geom "hotfish::geom" for definitions of primitives
 struct SurfaceMesh : SurfaceMeshData {
     friend class Vertex;
     friend class Corner;
+    friend class Edge;
     friend class Loop;
     friend class Polygon;
-    // vertex -> incident corners
-    std::vector<int> v2c_ofs; // len = V+1
-    std::vector<int> v2c_idx; // len = C (number of corners)
-    // packed halfedges via corners
-    std::vector<int> c_next;  // len = C; next corner in face loop
-    std::vector<int> c_prev;  // len = C; previous corner in face loop
-    std::vector<int> c_opp;   // len = C; opposite corner across edge (or INVALID)
-    std::vector<int> v2c_any; // len = V; one of the corners at v
+    /// @brief A compressed sparse row (CSR) layout of corners associated with a vertex
+    ///
+    /// This vector is of length `V + 1`, where `V = vertices.size()` is the number of vertices.
+    /// The first corner associated with a vertex `v` is at `v2c_idx[v2c_ofs[v]]`.
+    /// The number of corners associated with a vertex is `v2c_ofs[v+1] - v2c_ofs[v]`.
+    std::vector<int> v2c_ofs;
+    /// @brief Indices of the corners associated with an edge
+    ///
+    /// This vector is of length `C = corners.size()`
+    /// \see @ref v2c_ofs
+    std::vector<int> v2c_idx;
+    /// @brief For each vertex, indexes one of the corners associated with it
+    /// (which corner is arbitrary)
+    std::vector<int> v2c_any;
+    /// @brief For each corner, indexes the next corner in the loop
+    std::vector<int> c_next;
+    /// @brief For each corner, indexes the previous corner in the loop
+    std::vector<int> c_prev;
+    /// @brief For each corner, indexes the opposite corner across the edge (may be `INVALID`)
+    std::vector<int> c_opp;
+    /// @brief For each corner, indexes its associated edge
+    std::vector<int> c2e;
+    /// @brief For each edge, indexes its lower-indexed corner
+    std::vector<int> e2c_first;
 
+    /// @brief Copy constructor
     SurfaceMesh(const SurfaceMesh& other) = default;
+    /// @brief Construct a `SurfaceMesh` from `SurfaceMeshData`
     SurfaceMesh(const SurfaceMeshData& data) : SurfaceMeshData(data) {
         rebuildConnectivity();
     }
+    /// @brief Move constructor
     SurfaceMesh(SurfaceMeshData&& data) noexcept : SurfaceMeshData(std::move(data)) {
         rebuildConnectivity();
     }
     SurfaceMesh() : SurfaceMeshData() {
         v2c_ofs.push_back(0);
     }
+    /// @brief Construct a surface mesh from a list of vertices and simple polygons
+    /// @param v The list of vertices
+    /// @param p The list of polygons, each of which is a list of vertex indices
     SurfaceMesh(std::initializer_list<Vec3> v,
                 std::initializer_list<std::initializer_list<int>> p)
         : SurfaceMeshData(v, p) {
         rebuildConnectivity();
     }
 
+    /// @brief Implicit conversion to `SurfaceMeshData` for copying
     const SurfaceMeshData& operator ()() const { return *this; }
+
+    /// @brief Rebuilds the connectivity information from the underlying `SurfaceMeshData`
     void rebuildConnectivity();
 
-    int numVertices() const { return vertices.size(); }
-    int numPolygons() const { return polygons.size(); }
-    int numLoops() const { return loops.size(); }
+    /// @brief Number of vertices
+    int numVertices() const noexcept { return vertices.size(); }
+    /// @brief Number of polygons
+    int numPolygons() const noexcept { return polygons.size(); }
+    /// @brief Number of loops
+    int numLoops() const noexcept { return loops.size(); }
+    /// @brief Number of edges
+    int numEdges() const noexcept { return edges.size(); }
+    /// @brief Number of corners
     int numCorners() const { return corners.size(); }
+    /// @brief Get the vertex at index `v`
     Vertex vertex(int v) const { return Vertex(this, v); }
+    /// @brief Get the corner at index `c`
     Corner corner(int c) const { return Corner(this, c); }
+    /// @brief Get the loop at index `l`
     Loop loop(int l) const { return Loop(this, l); }
+    /// @brief Get the polygon at index `p`
     Polygon poly(int f) const { return Polygon(this, f); }
+    /// @brief Get the edge at index `e`
+    Edge edge(int e) const noexcept { return Edge(this, e); }
+    /// @brief Triangulates the mesh
+    ///
+    /// Note that the returned triangulation is over the corners, not the vertices!
+    /// @param force_ccw Force counter-clockwise winding for the triangles
+    /// @return A vector of triangles represented by corner indices
+    std::vector<Vec3i> triangulate(bool force_ccw = true) const;
 
-    std::vector<TriangleIndices> triangulate(bool force_ccw = true) const;
-
+    /// @brief Helper RAII class to safely make modifications to the mesh
+    ///
+    /// While a mesh is being mutated, it is not guaranteed that geometry traversal
+    /// is correct. Callers should avoid using primitive relations (e.g. `corner.next()`)
+    /// until the edit operation is completed.
     class Mutator {
         friend class SurfaceMesh;
 
         SurfaceMesh* mesh;
+        DynamicArray::PropArrayRef<int> c2v;
         bool dirty = false;
-        Mutator(SurfaceMesh* mesh) : mesh(mesh) {}
+        Mutator(SurfaceMesh* mesh) : mesh(mesh), c2v(mesh->corners.property<int>("vertex")) {}
 
         static inline int v2i(const Vertex& v) { return v.index(); }
         static inline int v2i(int i) { return i; }
+
+        inline int findHalfedge(int v1, int v2) noexcept {
+            for (int i = mesh->v2c_ofs[v1]; i < mesh->v2c_ofs[v1 + 1]; ++ i) {
+                int c = mesh->v2c_idx[i];
+                int c_n = mesh->c_next[c];
+                if (c2v[c_n] == v2)
+                    return mesh->c2e[c];
+            }
+            return INVALID;
+        }
+
+        inline void insertVertexCorner(int v, int c) {
+            int idx_pos = mesh->v2c_ofs[v + 1];
+            for (int i = v + 1; i < mesh->v2c_ofs.size(); ++ i)
+                ++mesh->v2c_ofs[i];
+            mesh->v2c_idx.insert(mesh->v2c_idx.begin() + idx_pos, c);
+            mesh->v2c_any[v] = c;
+        }
 
     public:
         ~Mutator() {
@@ -522,6 +1060,9 @@ struct SurfaceMesh : SurfaceMeshData {
                 mesh->rebuildConnectivity();
         }
         
+        /// @brief Add a vertex
+        /// @param p Vertex to add
+        /// @return Reference to the newly-added vertex
         Vertex addVertex(const Vec3& p) {
             auto v = mesh->vertices.append();
             v.set("position", p);
@@ -531,6 +1072,13 @@ struct SurfaceMesh : SurfaceMeshData {
             return Vertex(mesh, int(mesh->vertices.size()) - 1);
         }
 
+        /// @brief Add multiple vertices
+        /// @tparam It Iterator of the vertices to add
+        /// @tparam Inserter Functor to insert new vertices into the mesh
+        /// @param begin Start of the range of vertices to add
+        /// @param end End of the range of vertices to add
+        /// @param ins Inserter functor with signature `void (DynamicArray::ObjectRef, It::reference)`
+        /// @return An iterable `MapRange<Vertex>` of the newly-inserted vertices
         template <typename It, typename Inserter = VertexFromVec3>
         auto addVertices(It begin, It end, Inserter ins = Inserter {}) {
             int i0 = mesh->vertices.size();
@@ -544,22 +1092,52 @@ struct SurfaceMesh : SurfaceMeshData {
             return mapRange(i0, i1, [this](int i) { return Vertex(mesh, i); });
         }
 
+        /// @brief Add a simple polygon given a list of vertices
+        /// @tparam ...Args Variadic argument types
+        /// @param ...vertices Vertex objects (can be integer indices or `Vertex` proxies)
+        /// @return A reference to the added polygon
         template <typename... Args>
         Polygon addPoly(Args&&... vertices) {
-            dirty = true;
+            const int nvert = sizeof...(vertices);
             int p = mesh->p2l_ofs.size() - 1;
             mesh->p2l_ofs.push_back(mesh->p2l_ofs.back() + 1);
-            mesh->l2c_ofs.push_back(mesh->l2c_ofs.back() + sizeof...(vertices));
-            for (const auto& v : {vertices...}) {
-                int i = v2i(v);
-                assert(0 <= 0 && i < mesh->vertices.size() && "invalid vertex index");
-                mesh->corners.append().set("vertex", i);
+            mesh->l2c_ofs.push_back(mesh->l2c_ofs.back() + nvert);
+            std::array<int, nvert> vi = { v2i(vertices)... };
+            for (int i = 0; i < nvert; ++ i)
+                assert(0 <= vi[i] && vi[i] < mesh->vertices.size() && "invalid vertex index");
+            int c0 = mesh->numCorners();
+            const int C_new = c0 + nvert;
+            c2v.insert(c2v.end(), vi.begin(), vi.end());
+            mesh->c_next.resize(C_new);
+            mesh->c_prev.resize(C_new);
+            mesh->c_opp.resize(C_new);
+            mesh->c2e.resize(C_new);
+            for (int i = 0; i < nvert; ++ i) {
+                int j = (i + 1 == nvert) ? 0 : i + 1;
+                int e = findHalfedge(vi[j], vi[i]);
+                insertVertexCorner(vi[i], c0 + i);
+                mesh->c_next[c0 + i] = c0 + j;
+                mesh->c_prev[c0 + j] = c0 + i;
+                if (e == INVALID) {
+                    mesh->c_opp[c0 + i] = INVALID;
+                    e = mesh->numEdges();
+                    mesh->edges.append();
+                    mesh->e2c_first.push_back(c0 + i);
+                } else {
+                    int co = mesh->e2c_first[e];
+                    mesh->c_opp[c0 + i] = co;
+                    mesh->c_opp[co] = c0 + i;
+                }
+                mesh->c2e[c0 + i] = e;
             }
             mesh->polygons.append();
             return Polygon(mesh, p);
         }
 
-        void addLoop(Polygon p, std::initializer_list<int> vertices) {
+        /// @brief Adds a loop to a polygon, cutting out part of its interior
+        /// @param p Polygon to cut
+        /// @param vertices Indices of the vertices to use to cut the polygon
+        Loop addLoop(Polygon p, std::initializer_list<int> vertices) {
             const int n = vertices.size();
             dirty = true;
             int li = mesh->p2l_ofs[p.index() + 1];
@@ -577,9 +1155,12 @@ struct SurfaceMesh : SurfaceMeshData {
                 d[ci + i] = *vi;
                 ++vi;
             }
+            return Loop(mesh, li);
         }
     };
 
+    /// @brief Begins an edit operation on the mesh
+    /// @return A `Mutator` RAII object that allows editing operations to be performed
     Mutator beginEdit() {
         return Mutator(this);
     }
@@ -595,6 +1176,16 @@ inline Vertex Corner::vertex() const noexcept { return Vertex(m, m->c2v()[c]); }
 inline Corner Corner::next() const noexcept { return Corner(m, m->c_next[c]); }
 inline Corner Corner::prev() const noexcept { return Corner(m, m->c_prev[c]); }
 inline Corner Corner::opp() const noexcept { return Corner(m, m->c_opp[c]); }
+inline Polygon Corner::polygon() const noexcept { return loop().polygon(); }
+inline Edge Corner::edge() const noexcept { return Edge(m, m->c2e[c]); }
+
+inline Loop Corner::loop() const noexcept {
+    return Loop(m, csr_find_segment(m->l2c_ofs, c));
+}
+
+inline Polygon Loop::polygon() const noexcept {
+    return Polygon(m, csr_find_segment(m->p2l_ofs, l));
+}
 
 inline auto Loop::corners() const noexcept {
     int b = m->l2c_ofs[l], e = m->l2c_ofs[l + 1];
