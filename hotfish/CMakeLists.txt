@@ -102,6 +102,12 @@ if(Python_FOUND)
     endif()
 endif()
 
+if(Doxygen_FOUND)
+    set(DOXYGEN_IMAGE_PATH ${CMAKE_CURRENT_SOURCE_DIR}/../doc/diagrams)
+    set(DOXYGEN_USE_MATHJAX YES)
+    doxygen_add_docs(hotfish-docs ${CMAKE_CURRENT_SOURCE_DIR}/../include/hotfish ALL)
+endif()
+
 add_custom_command(TARGET hotfish POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:hotfish> ${PROJECT_BINARY_DIR}/samples/hotfish${CMAKE_SHARED_LIBRARY_SUFFIX}
 )
