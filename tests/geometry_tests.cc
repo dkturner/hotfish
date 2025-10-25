@@ -139,14 +139,14 @@ int main() {
         }
         auto tris = mesh.triangulate();
         expect(tris.size() == 2_i) << "wrong number of triangles";
-        // check the triangles reference the four vertices
+        // check the triangles reference the four corners
         std::set<int> verts;
         for (auto& t : tris) {
             verts.insert(t.i0);
             verts.insert(t.i1);
             verts.insert(t.i2);
         }
-        expect(verts.size() == 4_i) << "not all vertices used in triangulation";
+        expect(verts.size() == 4_i) << "not all corners used in triangulation";
     };
 
     "triangulate_concave"_test = [] {
@@ -209,15 +209,16 @@ int main() {
                                              {0.25f, -0.25f},
                                              {0.25f, 0.25f},
                                              {-0.25f, 0.25f}});
-        auto v = data.vertices.data<Vec3>("position");
+        auto v = data.positions();
+        auto c2v = data.c2v();
         for (auto& t : tris) {
             expect(
-                !segment_intersects_convex({v[t.i0].x, v[t.i0].y},
-                                           {v[t.i1].x, v[t.i1].y}, inner_poly) and
-                !segment_intersects_convex({v[t.i1].x, v[t.i1].y},
-                                           {v[t.i2].x, v[t.i2].y}, inner_poly) and
-                !segment_intersects_convex({v[t.i2].x, v[t.i2].y},
-                                           {v[t.i0].x, v[t.i0].y}, inner_poly))
+                !segment_intersects_convex({v[c2v[t.i0]].x, v[c2v[t.i0]].y},
+                                           {v[c2v[t.i1]].x, v[c2v[t.i1]].y}, inner_poly) and
+                !segment_intersects_convex({v[c2v[t.i1]].x, v[c2v[t.i1]].y},
+                                           {v[c2v[t.i2]].x, v[c2v[t.i2]].y}, inner_poly) and
+                !segment_intersects_convex({v[c2v[t.i2]].x, v[c2v[t.i2]].y},
+                                           {v[c2v[t.i0]].x, v[c2v[t.i0]].y}, inner_poly))
                 << "triangulation edge penetrates hole in polygon";
         }
         std::set<int> verts;
@@ -227,7 +228,7 @@ int main() {
             verts.insert(t.i2);
         }
         // all 8 vertices should appear in the triangulation mapping
-        expect(verts.size() == 8_i) << "not all vertices used in triangulation";
+        expect(verts.size() == 8_i) << "not all corners used in triangulation";
     };
 
     "complex_triangulation"_test = [] {
@@ -248,16 +249,17 @@ int main() {
                                              {0.4f, 0.0f},
                                              {0.0f, -0.8f},
                                              {-0.4f, 0.0f}});
-        auto v2 = m2.vertices.data<Vec3>("position");
+        auto v2 = m2.positions();
+        auto c2v2 = m2.c2v();
         for (auto& t : t2) {
-            expect(!segment_intersects_convex({v2[t.i0].x, v2[t.i0].y},
-                                              {v2[t.i1].x, v2[t.i1].y},
+            expect(!segment_intersects_convex({v2[c2v2[t.i0]].x, v2[c2v2[t.i0]].y},
+                                              {v2[c2v2[t.i1]].x, v2[c2v2[t.i1]].y},
                                               inner_poly) and
-                   !segment_intersects_convex({v2[t.i1].x, v2[t.i1].y},
-                                              {v2[t.i2].x, v2[t.i2].y},
+                   !segment_intersects_convex({v2[c2v2[t.i1]].x, v2[c2v2[t.i1]].y},
+                                              {v2[c2v2[t.i2]].x, v2[c2v2[t.i2]].y},
                                               inner_poly) and
-                   !segment_intersects_convex({v2[t.i2].x, v2[t.i2].y},
-                                              {v2[t.i0].x, v2[t.i0].y},
+                   !segment_intersects_convex({v2[c2v2[t.i2]].x, v2[c2v2[t.i2]].y},
+                                              {v2[c2v2[t.i0]].x, v2[c2v2[t.i0]].y},
                                               inner_poly))
                 << "triangulation edge penetrates hole in polygon";
         }

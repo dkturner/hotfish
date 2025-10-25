@@ -1374,8 +1374,13 @@ struct SceneReader {
         meshData.rebuildConnectivity();
 
         // legacy code that generates hard triangulated meshes
-        auto tris = meshData.triangulate();
-        auto varr = meshData.vertices.property<g::Vec3>("position").data();
+        auto tris_corners = meshData.triangulate();
+        auto c2v = meshData.c2v();
+        auto varr = meshData.positions();
+        std::vector<g::Vec3i> tris;
+        tris.reserve(tris_corners.size());
+        for (auto& t : tris_corners)
+            tris.push_back({ c2v[t.i0], c2v[t.i1], c2v[t.i2] });
         std::vector<float> vertexData;
         vertexData.resize(3 * totvert);
         for (int i = 0, j = 0; i < totvert; ++i) {
