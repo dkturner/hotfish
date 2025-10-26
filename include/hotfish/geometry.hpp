@@ -1,6 +1,7 @@
 #ifndef INC_HOTFISH_GEOMETRY_HPP
 #define INC_HOTFISH_GEOMETRY_HPP
 
+#include <cmath>
 #include <set>
 #include <string>
 #include <vector>
@@ -156,6 +157,29 @@ struct Vec3 {
     float y;
     /// @brief z-coordinate
     float z;
+
+    /// @brief In-place addition
+    Vec3& operator+=(const Vec3& other) { x += other.x; y += other.y; z += other.z; return *this; }
+    /// @brief In-place subtraction
+    Vec3& operator-=(const Vec3& other) { x -= other.x; y -= other.y; z -= other.z; return *this; }
+    /// @brief In-place scalar multiplication
+    Vec3& operator *=(float s) { x *= s; y *= s; z *= s; return *this; }
+    /// @brief In-place scalar division
+    Vec3& operator /=(float s) { x /= s; y /= s; z /= s; return *this; }
+    /// @brief Vector norm
+    inline float norm() const noexcept { return std::sqrt(x*x + y*y + z*z); }
+    /// @brief Returns a normalized vector (of length one, unless the vector is currently of length zero)
+    inline Vec3 normalized() const noexcept { float L = norm(); if (L > 0) return *this / L; return *this; }
+    /// @brief Vector addition
+    friend Vec3 operator +(const Vec3& a, const Vec3& b) { return { a.x + b.x, a.y + b.y, a.z + b.z }; }
+    /// @brief Vector subtraction
+    friend Vec3 operator -(const Vec3& a, const Vec3& b) { return { a.x - b.x, a.y - b.y, a.z - b.z }; }
+    /// @brief Scalar multiplication
+    friend Vec3 operator *(const Vec3& v, float s) { return { v.x * s, v.y * s, v.z * s }; }
+    /// @brief Scalar multiplication
+    friend Vec3 operator *(float s, const Vec3& v) { return { v.x * s, v.y * s, v.z * s }; }
+    /// @brief Scalar division
+    friend Vec3 operator /(const Vec3& v, float s) { return { v.x / s, v.y / s, v.z / s }; }
 };
 
 /// @brief A 2-vector
@@ -181,6 +205,29 @@ struct Vec2 {
     float x;
     /// @brief y-coordinate
     float y;
+
+        /// @brief In-place addition
+    Vec2& operator+=(const Vec2& other) { x += other.x; y += other.y; return *this; }
+    /// @brief In-place subtraction
+    Vec2& operator-=(const Vec2& other) { x -= other.x; y -= other.y; return *this; }
+    /// @brief In-place scalar multiplication
+    Vec2& operator *=(float s) { x *= s; y *= s; return *this; }
+    /// @brief In-place scalar division
+    Vec2& operator /=(float s) { x /= s; y /= s; return *this; }
+    /// @brief Vector norm
+    inline float norm() const noexcept { return std::sqrt(x*x + y*y); }
+    /// @brief Returns a normalized vector (of length one, unless the vector is currently of length zero)
+    inline Vec2 normalized() const noexcept { float L = norm(); if (L > 0) return *this / L; return *this; }
+    /// @brief Vector addition
+    friend Vec2 operator +(const Vec2& a, const Vec2& b) { return { a.x + b.x, a.y + b.y }; }
+    /// @brief Vector subtraction
+    friend Vec2 operator -(const Vec2& a, const Vec2& b) { return { a.x - b.x, a.y - b.y }; }
+    /// @brief Scalar multiplication
+    friend Vec2 operator *(const Vec2& v, float s) { return { v.x * s, v.y * s }; }
+    /// @brief Scalar multiplication
+    friend Vec2 operator *(float s, const Vec2& v) { return { v.x * s, v.y * s }; }
+    /// @brief Scalar division
+    friend Vec2 operator /(const Vec2& v, float s) { return { v.x / s, v.y / s }; }
 };
 
 /// @brief Integer 2-vector (a pair of indices)
@@ -347,6 +394,11 @@ public:
             t = dynamic_cast<TypedArray<T>*>(a->a[p].get());
         }
     public:
+        /// @brief Copy constructor
+        PropArrayRef(const PropArrayRef& other) = default;
+        /// @brief Move constructor
+        PropArrayRef(PropArrayRef&& other) = default;
+
         /// @brief Returns an iterator pointing to the first value in the property array
         /// @return An iterator of the underlying property storage
         auto begin() { return t->data.begin(); }
@@ -366,8 +418,9 @@ public:
             });
         }
         /// @brief Gets a pointer to the underlying data for this property
-        /// @return A pointer to the property storage
         T* data() { return t->data.data(); }
+        /// @brief Gets a constant pointer to the underlying data for this property
+        const T* data() const noexcept { return t->data.data(); }
         /// @brief Access the element at `idx`
         T& operator [](int idx) { return t->data[idx]; }
     };
@@ -627,6 +680,7 @@ struct SurfaceMeshData {
     /// loop's corner indices are always contiguous.
     std::vector<int> l2c_ofs;
 
+public:
     SurfaceMeshData() {
         vertices.addProperty<Vec3>("position");
         corners.addProperty<int>("vertex");
@@ -638,9 +692,9 @@ struct SurfaceMeshData {
     /// @param v A list of vertices
     /// @param p A list of polygons, each of which is a list of vertex indices
     SurfaceMeshData(std::initializer_list<Vec3> v, std::initializer_list<std::initializer_list<int>> p) {
-        auto x = vertices.addProperty<Vec3>("position");
-        x.insert(x.begin(), v.begin(), v.end());
-        auto c = corners.addProperty<int>("vertex");
+        auto m_v_pos = vertices.addProperty<Vec3>("position");
+        auto m_c_v = corners.addProperty<int>("vertex");
+        m_v_pos.insert(m_v_pos.begin(), v.begin(), v.end());
         p2l_ofs.push_back(0);
         l2c_ofs.push_back(0);
         loops.resize(p.size());
@@ -648,11 +702,10 @@ struct SurfaceMeshData {
         for (auto& l : p) {
             p2l_ofs.push_back(p2l_ofs.back() + 1);
             l2c_ofs.push_back(l2c_ofs.back() + l.size());
-            c.insert(c.end(), l.begin(), l.end());
+            m_c_v.insert(m_c_v.end(), l.begin(), l.end());
         }
-        corners.resize(c.end() - c.begin());
         std::set<std::pair<int, int>> ev {};
-        auto c2v = c.data();
+        auto c2v = m_c_v.data();
         int c_i = 0;
         int n_e = 0;
         for (auto& l : p) {
@@ -673,9 +726,9 @@ struct SurfaceMeshData {
     }
 
     /// @return A pointer to the array of vertex positions
-    const Vec3* positions() const { return vertices.data<Vec3>("position"); }
+    const Vec3* positions() const noexcept { return vertices.data<Vec3>("position"); }
     /// @return A pointer to the vertex indices corresponding to the corners
-    const int* c2v() const { return corners.data<int>("vertex"); }
+    const int* c2v() const noexcept { return corners.data<int>("vertex"); }
 };
 
 
@@ -1028,6 +1081,31 @@ struct SurfaceMesh : SurfaceMeshData {
     /// @param force_ccw Force counter-clockwise winding for the triangles
     /// @return A vector of triangles represented by corner indices
     std::vector<Vec3i> triangulate(bool force_ccw = true) const;
+
+    /// @brief Calculates the normal for each polygon in the mesh
+    ///
+    /// If the polygons array has a property `normal`, then this will be returned.
+    /// Otherwise, the Newell normal of the polygon's outer loop will be used.
+    /// @return A vector of unit-length normals, one for each polygon
+    std::vector<Vec3> calculatePolygonNormals() const;
+
+    /// @brief Calculates the normal for each vertex of the mesh
+    ///
+    /// If the vertex array has a property `normal`, then this will be returned.
+    /// Otherwise, the average of the incident polygons' normals (as per
+    /// `calculatePolygonNormals`) will be used.
+    /// @return A vector of unit-length normals, one for each vertex
+    std::vector<Vec3> calculateVertexNormals() const;
+
+    /// @brief Calculates the normal for each corner of the mesh
+    ///
+    /// If the corners array has a property `normal`, then this will be returned.
+    /// Otherwise, each corner will either have the polygon normal (if sharp), or
+    /// the vertex normal as computed by `calculateVertexNormals` (if smoothed).
+    /// This method will respect the `Boolean` property `sharp` on edges and polygons,
+    /// if it exists.
+    /// @return A vector of unit-length normals, one for each corner
+    std::vector<Vec3> calculateCornerNormals() const;
 
     /// @brief Helper RAII class to safely make modifications to the mesh
     ///

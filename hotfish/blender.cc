@@ -1251,15 +1251,40 @@ struct SceneReader {
 
     s::Texture* readTexture(const BlenderObject& ima, const BlenderObject& iuser) {
         int source = ima["source"];
+        BlenderList tiles = ima["tiles"];
+        for (auto& t : tiles) {
+            std::cout << t["name"].str() << std::endl;
+        }
+        std::cout << "Texture source: " << source << " | " << ima["name"].str() << std::endl;
         BlenderList files = ima["packedfiles"];
+        s::Texture* last = nullptr;
+        auto pf = ima.obj("packedfile");
+        if (!pf.isNull()) {
+            char* data = pf["data"].asArray<char>();
+            int size = pf["size"];
+            int seek = pf["seek"];
+            auto rid = scene->addResource(data + seek, data + seek + size);
+            std::cout << "  size = " << size << std::endl;
+            return scene->add<s::Texture>(rid, size);
+        }
         for (auto& f : files) {
             char* data = f["data"].asArray<char>();
             int size = f["size"];
             int seek = f["seek"];
             auto rid = scene->addResource(data + seek, data + seek + size);
-            return scene->add<s::Texture>(rid, size);
+            std::cout << "  size = " << size << std::endl;
+            last = scene->add<s::Texture>(rid, size);
         }
-        return nullptr;
+        if (last == nullptr) {
+            // egregious hack until I work out the fucking blender file structure
+            auto bname = ima["name"].str();
+            if (bname.size() > 0) {
+                auto fname = "/home/david" + ima["name"].str().substr(4);
+                auto rid = scene->addResourceFromFile(fname);
+                last = scene->add<s::Texture>(rid, scene->resources[rid].size);
+            }
+        }
+        return last;
     }
 
     s::Material* readMaterial(const BlenderObject& data) {
@@ -1270,7 +1295,11 @@ struct SceneReader {
             return it->second;
         curMat = scene->add<s::Material>();
         s::PhysicallyBasedMaterial props {
-            .baseColor = { 0.8, 0.7, 0.6, 1.0 }
+            .baseColor = { 0.8, 0.7, 0.6, 1.0 },
+            .roughness = 0.12,
+            .metallic = 0.55,
+            .IOR = 1.2,
+            .baseColorTextureUV = 0,
         };
         materials.insert_or_assign(data.objPtr(), curMat);
         auto nt = data.obj("nodetree");
@@ -1284,6 +1313,7 @@ struct SceneReader {
                     std::cout << "link to " << link.name << std::endl;
                     curMat->setTexture(s::TextureName::baseColor, tex);
                     props.baseColorTexture = s::TextureName::baseColor;
+                    break;
                 }
             }
         } else {
@@ -1375,6 +1405,7 @@ struct SceneReader {
 
         // legacy code that generates hard triangulated meshes
         auto tris_corners = meshData.triangulate();
+        auto vnorms = meshData.calculateVertexNormals();
         auto c2v = meshData.c2v();
         auto varr = meshData.positions();
         std::vector<g::Vec3i> tris;
@@ -1382,16 +1413,38 @@ struct SceneReader {
         for (auto& t : tris_corners)
             tris.push_back({ c2v[t.i0], c2v[t.i1], c2v[t.i2] });
         std::vector<float> vertexData;
+        std::vector<float> normalData;
         vertexData.resize(3 * totvert);
+        normalData.resize(3 * totvert);
         for (int i = 0, j = 0; i < totvert; ++i) {
-            auto v = varr[i];
-            vertexData[j++] = v.x;
-            vertexData[j++] = v.y;
-            vertexData[j++] = v.z;
+            normalData[j+0] = vnorms[i].x;
+            normalData[j+1] = vnorms[i].y;
+            normalData[j+2] = vnorms[i].z;
+            vertexData[j+0] = varr[i].x;
+            vertexData[j+1] = varr[i].y;
+            vertexData[j+2] = varr[i].z;
+            j += 3;
         }
-        hotfish::scene::VertexBinding vb{};
-        vb.resource =
-            mesh->scene->addResource(vertexData.begin(), vertexData.end());
+        {
+            hotfish::scene::VertexBinding vb{};
+            vb.resource = mesh->scene->addResource(vertexData.begin(), vertexData.end());
+            vb.stride = 3 * 4;
+            vb.attributes.push_back(hotfish::scene::NamedVertexAttribute{
+                .attribute = {0, 0, 3, hotfish::float32},
+                .name = hotfish::scene::VERTEX_POSITION});
+            vb.byteLength = vb.stride * totvert;
+            mesh->vertexBindings.emplace_back(std::move(vb));
+        }
+        {
+            hotfish::scene::VertexBinding vb{};
+            vb.resource = mesh->scene->addResource(normalData.begin(), normalData.end());
+            vb.stride = 3 * 4;
+            vb.attributes.push_back(hotfish::scene::NamedVertexAttribute{
+                .attribute = {1, 0, 3, hotfish::float32},
+                .name = hotfish::scene::VERTEX_NORMAL});
+            vb.byteLength = vb.stride * totvert;
+            mesh->vertexBindings.emplace_back(std::move(vb));
+        }
         std::vector<int> polyData;
         polyData.resize(3 * tris.size());
         for (int i = 0, j = 0; i < tris.size(); ++i) {
@@ -1406,12 +1459,6 @@ struct SceneReader {
             .indexCount = polyData.size(),
             .dtype = hotfish::int32,
         };
-        vb.attributes.push_back(hotfish::scene::NamedVertexAttribute{
-            .attribute = {0, 0, 3, hotfish::float32},
-            .name = hotfish::scene::VERTEX_POSITION});
-        vb.stride = 3 * 4;
-        vb.byteLength = vb.stride * totvert;
-        mesh->vertexBindings.emplace_back(std::move(vb));
         // UV bindings - hack until we do this properly and separate seams
         if (meshData.corners.hasProperty("UVMap")) {
             hotfish::scene::VertexBinding ub{};
@@ -1422,7 +1469,7 @@ struct SceneReader {
                 uvs[i] = uv_data[meshData.v2c_any[i]];
             ub.resource = mesh->scene->addResource(uvs.begin(), uvs.end());
             ub.attributes.push_back(hotfish::scene::NamedVertexAttribute{
-                .attribute = {0, 0, 2, hotfish::float32},
+                .attribute = {2, 0, 2, hotfish::float32},
                 .name = hotfish::scene::VERTEX_TEXCOORD_0});
             ub.stride = 2 * 4;
             ub.byteLength = ub.stride * totvert;
@@ -1435,9 +1482,10 @@ struct SceneReader {
     void readObject(const BlenderObject& gobj) {
         if (gobj.hasAttr("ob")) {
             BlenderObject ob = gobj["ob"];
-            auto apply = scene->add<hotfish::scene::Apply>();
             auto id = ob.obj("id");
-            apply->name = id["name"].str().substr(2);
+            std::string name = id["name"].str().substr(2);
+            auto apply = scene->add<hotfish::scene::Apply>();
+            apply->name = name;
             auto mats = ob.array("mat");
             obMats.clear();
             obMats.resize(mats.size());

@@ -582,4 +582,70 @@ std::vector<Vec3i> HOTFISH_PUBLIC SurfaceMesh::triangulate(bool force_ccw) const
     return indices;
 }
 
+// -------------------------- normal calculation --------------------------------------
+
+static inline void calcNormals(const SurfaceMesh* m, std::vector<Vec3>* N_p, std::vector<Vec3>* N_v) {
+    std::vector<Vec3> N_poly;
+    std::vector<Vec3> N_vertex;
+    auto c2v = m->c2v();
+    auto p_normal = m->polygons.data<Vec3>("normal");
+    if (p_normal != nullptr) {
+        N_poly = std::vector<Vec3>(p_normal, p_normal + m->numPolygons());
+    } else {
+        if (N_p != nullptr)
+            N_poly.resize(m->numPolygons());
+    }
+    if (N_v != nullptr) N_vertex.resize(m->numVertices());
+    for (int p = 0; p < m->numPolygons(); ++p) {
+        auto rings = gatherFaceRings(m, p);
+        auto N = (p_normal == nullptr) ? newell(m, rings[0]) : p_normal[p];
+        if (p_normal == nullptr && N_p != nullptr)
+            N_poly.push_back(N);
+        if (N_v != nullptr) {
+            for (auto& r : rings)
+                for (int c : r)
+                    N_vertex[c2v[c]] += N;
+        }
+    }
+    for (auto& v : N_vertex)
+        v = v.normalized();
+    if (N_p != nullptr)
+        *N_p = N_poly;
+    if (N_v != nullptr)
+        *N_v = N_vertex;
+}
+
+std::vector<Vec3> SurfaceMesh::calculatePolygonNormals() const {
+    std::vector<Vec3> result;
+    calcNormals(this, &result, nullptr);
+    return result;
+}
+
+std::vector<Vec3> SurfaceMesh::calculateVertexNormals() const {
+    std::vector<Vec3> result;
+    calcNormals(this, nullptr, &result);
+    return result;
+}
+
+std::vector<Vec3> SurfaceMesh::calculateCornerNormals() const {
+    auto c2v = this->c2v();
+    auto N_vert = calculateVertexNormals();
+    auto edgeSharp = edges.data<Boolean>("sharp");
+    auto polySharp = polygons.data<Boolean>("sharp");
+    std::vector<Vec3> N_corner;
+    N_corner.resize(numCorners());
+    for (int p = 0; p < numPolygons(); ++ p) {
+        if (polySharp != nullptr && polySharp[p])
+            continue;
+        for (int l = p2l_ofs[p]; l < p2l_ofs[p+1]; ++ l) {
+            for (int c = l2c_ofs[l]; c < l2c_ofs[l+1]; ++ c) {
+                if (edgeSharp != nullptr && edgeSharp[c2e[c]])
+                    continue;
+                N_corner[c] = N_vert[c2v[c]];
+            }
+        }
+    }
+    return N_corner;
+}
+
 }  // namespace hotfish::geom
