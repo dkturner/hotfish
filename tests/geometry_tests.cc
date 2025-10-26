@@ -229,6 +229,8 @@ int main() {
         }
         // all 8 vertices should appear in the triangulation mapping
         expect(verts.size() == 8_i) << "not all corners used in triangulation";
+        expect(mesh2.loop(0).isInterior() == false) << "outer loop marked as interior";
+        expect(mesh2.loop(1).isInterior() == true) << "inner loop not marked as interior";
     };
 
     "complex_triangulation"_test = [] {

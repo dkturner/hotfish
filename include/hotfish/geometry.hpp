@@ -881,7 +881,14 @@ class Edge {
 public:
     /// @brief Index of the edge
     constexpr int index() const noexcept { return e; }
-    // todo: access to corners
+    /// @brief First corner of the edge
+    Corner firstCorner() const noexcept;
+    /// @brief Second corner of the edge (or INVALID if it is a boundary)
+    Corner secondCorner() const noexcept;
+    /// @brief True if this is an outer boundary of the polygon (only one corner)
+    bool isOuterBoundary() const noexcept;
+    /// @brief True if this is an inner boundary of the polygon (one of the corners is on an interior loop)
+    bool isInnerBoundary() const noexcept;
 };
 
 /// @brief A surface mesh loop
@@ -905,6 +912,8 @@ public:
     auto corners() const noexcept;
     /// @brief The polygon this loop belongs to
     Polygon polygon() const noexcept;
+    /// @brief True if the loop is an interior loop (encloses a hole in a polygon)
+    bool isInterior() const noexcept;
 };
 
 /// @brief A surface mesh polygon
@@ -1183,6 +1192,14 @@ inline Loop Corner::loop() const noexcept {
     return Loop(m, csr_find_segment(m->l2c_ofs, c));
 }
 
+inline Corner Edge::firstCorner() const noexcept { return Corner(m, m->e2c_first[e]); }
+inline Corner Edge::secondCorner() const noexcept { return firstCorner().opp(); }
+inline bool Edge::isOuterBoundary() const noexcept { return !secondCorner().isValid(); }
+inline bool Edge::isInnerBoundary() const noexcept {
+    return firstCorner().loop().isInterior() ||
+           secondCorner().isValid() && secondCorner().loop().isInterior();
+}
+
 inline Polygon Loop::polygon() const noexcept {
     return Polygon(m, csr_find_segment(m->p2l_ofs, l));
 }
@@ -1197,6 +1214,10 @@ inline auto Polygon::loops() const noexcept {
     int b = m->p2l_ofs[p], e = m->p2l_ofs[p + 1];
     auto mesh = m;
     return mapRange(b, e, [mesh](int i) { return Loop(mesh, i); });
+}
+
+inline bool Loop::isInterior() const noexcept {
+    return polygon().loops().begin().i != index();
 }
 
 inline auto Polygon::corners() const noexcept {
