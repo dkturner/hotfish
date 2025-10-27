@@ -27,7 +27,15 @@ struct MinimalVec3 {
         }
     }
 
-   private:
+    float& operator [](int index) {
+        switch(index) {
+            case 0: return x;
+            case 1: return y;
+            case 2: return z;
+            default: throw std::out_of_range("index");
+        }
+    }
+
     float x, y, z;
 };
 
@@ -45,7 +53,16 @@ struct MinimalVec4 {
         }
     }
 
-   private:
+    float& operator [](int index) {
+        switch(index) {
+            case 0: return x;
+            case 1: return y;
+            case 2: return z;
+            case 3: return w;
+            default: throw std::out_of_range("index");
+        }
+    }
+
     float x, y, z, w;
 };
 
@@ -67,12 +84,47 @@ struct MinimalMat4 {
     }
     vec4& operator[](int index) {
         if (index < 4 && index >= 0) return cols[index];
-            throw std::out_of_range("index");
+        throw std::out_of_range("index");
     }
 
-   private:
+private:
     MinimalVec4 cols[4];
 };
+
+template <typename Mat4>
+inline Mat4 matmul(const Mat4& L, const Mat4& R) {
+    return Mat4(
+        L[0][0]*R[0][0]+L[1][0]*R[0][1]+L[2][0]*R[0][2]+L[3][0]*R[0][3],  //r1c1
+        L[0][1]*R[0][0]+L[1][1]*R[0][1]+L[2][1]*R[0][2]+L[3][1]*R[0][3],  //r2c1
+        L[0][2]*R[0][0]+L[1][2]*R[0][1]+L[2][2]*R[0][2]+L[3][2]*R[0][3],  //r3c1
+        L[0][3]*R[0][0]+L[1][3]*R[0][1]+L[2][3]*R[0][2]+L[3][3]*R[0][3],  //r4c1
+        L[0][0]*R[1][0]+L[1][0]*R[1][1]+L[2][0]*R[1][2]+L[3][0]*R[1][3],  //r1c2
+        L[0][1]*R[1][0]+L[1][1]*R[1][1]+L[2][1]*R[1][2]+L[3][1]*R[1][3],  //r2c2
+        L[0][2]*R[1][0]+L[1][2]*R[1][1]+L[2][2]*R[1][2]+L[3][2]*R[1][3],  //r3c2
+        L[0][3]*R[1][0]+L[1][3]*R[1][1]+L[2][3]*R[1][2]+L[3][3]*R[1][3],  //r4c2
+        L[0][0]*R[2][0]+L[1][0]*R[2][1]+L[2][0]*R[2][2]+L[3][0]*R[2][3],  //r1c3
+        L[0][1]*R[2][0]+L[1][1]*R[2][1]+L[2][1]*R[2][2]+L[3][1]*R[2][3],  //r2c3
+        L[0][2]*R[2][0]+L[1][2]*R[2][1]+L[2][2]*R[2][2]+L[3][2]*R[2][3],  //r3c3
+        L[0][3]*R[2][0]+L[1][3]*R[2][1]+L[2][3]*R[2][2]+L[3][3]*R[2][3],  //r4c3
+        L[0][0]*R[3][0]+L[1][0]*R[3][1]+L[2][0]*R[3][2]+L[3][0]*R[3][3],  //r1c4
+        L[0][1]*R[3][0]+L[1][1]*R[3][1]+L[2][1]*R[3][2]+L[3][1]*R[3][3],  //r2c4
+        L[0][2]*R[3][0]+L[1][2]*R[3][1]+L[2][2]*R[3][2]+L[3][2]*R[3][3],  //r3c4
+        L[0][3]*R[3][0]+L[1][3]*R[3][1]+L[2][3]*R[3][2]+L[3][3]*R[3][3]   //r4c4
+    );
+}
+
+template <typename Mat4>
+inline Mat4 affineInverse(const Mat4& M) {
+    Mat4 R {};
+    for (int i = 0; i < 3; ++ i)
+        for (int j = 0; j < 3; ++ j)
+            R[j][i] = M[i][j];
+    R[3][0] = -(R[0][0] * M[3][0] + R[1][0] * M[3][1] + R[2][0] * M[3][2]);
+    R[3][1] = -(R[0][1] * M[3][0] + R[1][1] * M[3][1] + R[2][1] * M[3][2]);
+    R[3][2] = -(R[0][2] * M[3][0] + R[1][2] * M[3][1] + R[2][2] * M[3][2]);
+    R[3][3] = 1;
+    return R;
+}
 
 // Builds a 4x4 rotation matrix of your choice from a quaternion. The
 // quaternion need not be normalized.
@@ -1866,6 +1918,113 @@ class Arcball {
     float rotation[4];
     bool dragging;
     CursorMode prevCursorMode;
+};
+
+
+/// @brief Implements orbit camera control
+///
+/// The camera is considered to be `viewDistance` away from a target. Dragging with the middle
+/// mouse button will adjust the altitude (angle between the XY plane of the target and the camera)
+/// and the azimuth (rotation about the target in the XY plane).
+///
+/// TODO: panning and zooming
+class OrbitControl {
+    RenderGraph* rg;
+    enum { NONE, ROTATE, PAN } dragmode = NONE;
+    CursorMode prevCursorMode;
+    WindowCoordinate dragStart;
+    MinimalMat4 initialView;
+    float viewDistance;
+    MinimalVec3 focalPoint;
+    MinimalVec3 eye;
+    MinimalVec3 up;
+    MinimalVec3 right;
+    float alt0, azi0;
+    Timer<> slerpTimer;
+    bool slerp = false;
+
+public:
+    /// @brief Initialize with current view matrix assuming `viewDistance` from target
+    /// @param rg RenderGraph to control
+    /// @param viewDistance Distance to the target
+    OrbitControl(RenderGraph* rg, float viewDistance)
+        : rg(rg), viewDistance(viewDistance) {}
+
+    /// @brief Call this once per frame to update the view based on user input
+    void update() {
+        auto b = rg->window()->mouseButtons();
+        if (dragmode == NONE) {
+            if (slerp) {
+                auto t = slerpTimer.toSeconds() / 0.25f;
+                if (t > 1) {
+                    slerp = false;
+                    t = 1;
+                }
+                t = t * t * (3.0f - 2.0f * t);
+                t = (t - 0.5f) * M_PI;
+                float c = std::cos(t);
+                float s = std::sin(t);
+                MinimalVec3 cup = {right[0] * c + up[0] * s,
+                                   right[1] * c + up[1] * s,
+                                   right[2] * c + up[2] * s};
+                rg->camera(eye, focalPoint, cup);
+            }
+            if (b.middlePressed()) {
+                dragmode = ROTATE;
+                dragStart = rg->window()->mousePosition();
+                prevCursorMode = rg->window()->cursorMode(lockedCursor);
+                initialView = rg->view<MinimalMat4>();
+                auto cam = affineInverse(initialView);
+                auto r = cam[0];
+                auto u = cam[1];
+                auto z = cam[2];
+                eye = {cam[3][0], cam[3][1], cam[3][2]};
+                auto s = viewDistance;
+                focalPoint = {eye[0] - z[0] * s, eye[1] - z[1] * s,
+                              eye[2] - z[2] * s};
+                alt0 = std::asin(z[2]);
+                azi0 = std::atan2(z[1], z[0]);
+            }
+        } else {
+            auto pos = rg->window()->mousePosition();
+            auto alt = alt0 + float(pos.y - dragStart.y) / 360;
+            auto azi = azi0 - float(pos.x - dragStart.x) / 360;
+            bool inverted = false;
+            alt -= 2 * M_PI * int(alt / (2 * M_PI));
+            if (alt > M_PI_2) {
+                alt = M_PI - alt;
+                azi += M_PI;
+                inverted = true;
+            } else if (alt < -M_PI_2) {
+                alt = -M_PI - alt;
+                azi += M_PI;
+                inverted = true;
+            }
+            eye = {focalPoint[0] + viewDistance * std::cos(azi) * std::cos(alt),
+                   focalPoint[1] + viewDistance * std::sin(azi) * std::cos(alt),
+                   focalPoint[2] + viewDistance * std::sin(alt)};
+            rg->camera(eye, focalPoint, {0, 0, inverted ? -1.0f : 1.0f});
+            if (!b.middlePressed()) {
+                dragmode = NONE;
+                rg->window()->cursorMode(prevCursorMode);
+                if (inverted) {
+                    slerpTimer = Timer<>();
+                    slerp = true;
+                    auto fwd = MinimalVec3{focalPoint[0] - eye[0],
+                                           focalPoint[1] - eye[1],
+                                           focalPoint[2] - eye[2]};
+                    auto L = std::sqrt(fwd[0] * fwd[0] + fwd[1] * fwd[1] +
+                                       fwd[2] * fwd[2]);
+                    fwd[0] /= L;
+                    fwd[1] /= L;
+                    fwd[2] /= L;
+                    right = {fwd[1], -fwd[0], 0};
+                    up = {right[1] * fwd[2], -right[0] * fwd[2],
+                          right[0] * fwd[1] - right[1] * fwd[0]};
+                }
+            }
+        }
+    }
 };
 
 } // namespace scene

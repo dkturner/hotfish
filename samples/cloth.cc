@@ -48,7 +48,9 @@ int main() {
     gfx.scene->camera(vec3(0, -5, 2), vec3(0, 0, 1), vec3(0, 0, 1));
     auto cloth = createCloth();
     auto tris = cloth->triangulate();
+
     Arcball arcball(gfx.scene.get(), 0, 0, 1, 1);
+    OrbitControl vc(gfx.scene.get(), std::sqrt(26.0));
     mat4 modelRotation(1);
     while (!window->shouldClose()) {
         window->pollEvents();
@@ -59,6 +61,7 @@ int main() {
             modelRotation = dragRotation * modelRotation;
             dragRotation = mat4(1);
         }
+        vc.update();
         DrawScope dc(window.get());
         gfx.model->draw(dc, dragRotation * modelRotation);
     }
