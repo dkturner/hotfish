@@ -336,7 +336,8 @@ class BlenderObject {
     }
 
     inline const void* objPtr() const { return m_baseData; }
-    
+    inline const char* rawData() const { return m_baseData; }
+
     static const BlenderObject Null;
 
    private:
@@ -614,6 +615,8 @@ class BlenderFile {
         ptr32bit = (header.pointerSize == '_');
         if (ptr32bit)
             ptr32Map.push_back(nullptr);
+        //descr = std::make_unique<std::ofstream>("bmap.xml");
+        //*descr << "<blender>";
         readBlocks(stream);
         if (globBlock == blocks.end())
             throw std::runtime_error("No globals block in Blender file");
@@ -622,6 +625,8 @@ class BlenderFile {
         readTypes();
         for (auto it : idBlocks) decodeBlock(it);
         globals = decodeBlock(globBlock);
+        //*descr << "</blender>";
+        //descr.reset();
     }
 
     const BlenderType* getType(std::string_view typeName) const {
@@ -667,6 +672,7 @@ class BlenderFile {
     std::vector<int> structTypes;
     std::list<std::string> memberNames;
     std::map<const char*, BlenderType> types;
+    std::unique_ptr<std::ofstream> descr;
 
     template<typename T>
     inline T fetch(const char* data) {
@@ -690,8 +696,11 @@ class BlenderFile {
             auto it = blocks.emplace(blocks.end());
             Block& blk = *it;
             stream.read(blk.code, 4);
-            if (code_is(blk.code, "ENDB"))
+            if (descr) { *descr << "<block code='" << blk.code[0] << blk.code[1]; if(blk.code[2]) *descr << blk.code[2] << blk.code[3]; }
+            if (code_is(blk.code, "ENDB")) {
+                if (descr) *descr << "'/>" << std::endl;
                 return;
+            }
             read_binary(stream, blk.size);
             if (ptr32bit) {
                 uint32_t addressShort;
@@ -711,6 +720,11 @@ class BlenderFile {
                 swapEndian(blk.type);
                 swapEndian(blk.count);
             }
+            if (descr) {
+                *descr << "' size='" << blk.size;
+                *descr << "' address='" << std::hex << blk.address << std::dec;
+                *descr << "' type='" << blk.type << "' count='" << blk.count << "'/>" << std::endl;
+            }
             if (code_is(blk.code, "DNA1"))
                 sdnaBlock = it;
             if (code_is(blk.code, "GLOB"))
@@ -728,6 +742,11 @@ class BlenderFile {
     }
 
     const char* parseDecl(const std::string& decl, BlenderField* field) {
+        if (decl[decl.size() - 1] == ')') {
+            // function pointer
+            field->indirection = 1;
+            return decl.data();
+        }
         while (field->indirection < decl.size() &&
                decl[field->indirection] == '*')
             ++field->indirection;
@@ -749,9 +768,9 @@ class BlenderFile {
     }
 
     int fieldSize(BlenderField* field) {
-        if (field->indirection > 0)
-            return ptr32bit ? 4 : 8;
         int size = field->type->size;
+        if (field->indirection > 0)
+            size = ptr32bit ? 4 : 8;
         for (int i = 0; i < field->shape.size(); ++ i)
             size *= field->shape[i];
         return size;
@@ -878,18 +897,17 @@ class BlenderFile {
         }
         if (type->size != 0 && blk.size != type->size * blk.count)
             throw std::runtime_error("block size doesn't match type size");
-        if (strncmp(type->name, "Scene", 5) == 0)
-            std::cout << "Scene" << std::endl;
         if (blk.decoded.type == nullptr) {
             if (blk.code[2] == 0 && blk.code[3] == 0)
                 curLibElem.push_back(blkIt);
             blk.decoded.type = type;
             char* data = blk.data.data();
+            if (descr) *descr << "<content type='" << type->name << "' address='" << std::hex << blk.address << std::dec << "'>";
             for (int instanceNumber = 0; instanceNumber < blk.count; ++ instanceNumber) {
                 for (int i = 0; i < type->fields.size(); ++i) {
                     const BlenderField* field = &type->fields[i];
-                    if (strncmp(field->name, "view_layers", 11) == 0)
-                        std::cout << "view_layers" << std::endl;
+                    char* oldData = data;
+                    if (descr) *descr << "<field decl='" << field->decl << "'>";
                     if (field->indirection > 0)  // pointer
                         decodeObjectPtr(data, field);
                     else if (field->type->primitiveType == 0) // inline struct
@@ -898,8 +916,19 @@ class BlenderFile {
                         decodePrimitive(data, field);
                     else // array
                         decodeArray(data, field);
+                    if (descr) *descr << "</field>" << std::endl;
+                    if (data - oldData != field->totalSize) {
+                        throw std::logic_error(
+                            std::string("Unable to decode .blend file - calculated field size did not match decoded data size for field ")
+                            + field->name + std::string(" of type ") + field->type->name + std::string(" declared in type ") + type->name
+                        );
+                        // std::cout << "field decode did not advanced by expected number of bytes: " << field->type->name << " " << field->name << std::endl;
+                        // data = oldData;
+                        // --i;
+                    }
                 }
             }
+            if (descr) *descr << "</content>" << std::endl;
             if (blk.code[2] == 0 && blk.code[3] == 0)
                 curLibElem.pop_back();
         }
@@ -908,16 +937,27 @@ class BlenderFile {
 
     void decodeObjectInline(Block* block, char*& data, const BlenderField* structField) {
         const BlenderType* type = structField->type;
-        for (int i = 0; i < type->fields.size(); ++i) {
-            const BlenderField* field = &type->fields[i];
-            if (field->indirection > 0)  // pointer
-                decodeObjectPtr(data, field);
-            else if (field->type->primitiveType == 0)  // inline struct
-                decodeObjectInline(block, data, field);
-            else if (field->shape.size() == 0)  // simple value
-                decodePrimitive(data, field);
-            else  // array
-                decodeArray(data, field);
+        int nelem = 1;
+        if (structField != nullptr) {
+            for (int i = 0; i < structField->shape.size(); ++i)
+                nelem *= structField->shape[i];
+        }
+        for (int k = 0; k < nelem; ++ k) {
+            if (descr) *descr << "<struct type='" << type->name << "'>";
+            for (int i = 0; i < type->fields.size(); ++i) {
+                const BlenderField* field = &type->fields[i];
+                if (descr) *descr << "<field decl='" << field->decl << "'>";
+                if (field->indirection > 0)  // pointer
+                    decodeObjectPtr(data, field);
+                else if (field->type->primitiveType == 0)  // inline struct
+                    decodeObjectInline(block, data, field);
+                else if (field->shape.size() == 0)  // simple value
+                    decodePrimitive(data, field);
+                else  // array
+                    decodeArray(data, field);
+                if (descr) *descr << "</field>" << std::endl;
+            }
+            if (descr) *descr << "</struct>" << std::endl;
         }
     }
 
@@ -962,22 +1002,34 @@ class BlenderFile {
     }
 
     TypedPtr* decodeObjectPtr(char*& data, const BlenderField* field) {
-        TypedPtr* ptr;
+        int nelem = 1;
+        if (field != nullptr) {
+            for (int i = 0; i < field->shape.size(); ++i)
+                nelem *= field->shape[i];
+        }
+        
+        TypedPtr* ptr = nullptr;
         if (ptr32bit) {
-            uint32_t addr32 = *reinterpret_cast<uint32_t*>(data);
-            if (endianSwap)
-                swapEndian(addr32);
-            *reinterpret_cast<uint32_t*>(data) = ptr32Map.size();
-            ptr = mapPointer(addr32, field);
-            ptr32Map.push_back(ptr);
-            data += 4;
+            for (int i = 0; i < nelem; ++ i) {
+                uint32_t addr32 = *reinterpret_cast<uint32_t*>(data);
+                if (endianSwap)
+                    swapEndian(addr32);
+                *reinterpret_cast<uint32_t*>(data) = ptr32Map.size();
+                if (descr) *descr << "<pointer addr='" << std::hex << addr32 << std::dec << "'/>";
+                ptr = mapPointer(addr32, field);
+                ptr32Map.push_back(ptr);
+                data += 4;
+            }
         } else {
-            uint64_t* addr64 = reinterpret_cast<uint64_t*>(data);
-            if (endianSwap)
-                swapEndian(*addr64);
-            ptr = mapPointer(*addr64, field);
-            *addr64 = reinterpret_cast<uint64_t>(ptr);
-            data += 8;
+            for (int i = 0; i < nelem; ++ i) {
+                uint64_t* addr64 = reinterpret_cast<uint64_t*>(data);
+                if (endianSwap)
+                    swapEndian(*addr64);
+                if (descr) *descr << "<pointer addr='" << std::hex << *addr64 << std::dec << "'/>";
+                ptr = mapPointer(*addr64, field);
+                *addr64 = reinterpret_cast<uint64_t>(ptr);
+                data += 8;
+            }
         }
         return ptr;
     }
@@ -991,6 +1043,12 @@ class BlenderFile {
                 data[i] = data[j];
                 data[j] = temp;
             }
+        }
+        if (descr) {
+            *descr << std::hex;
+            for (int i = field->type->size - 1; i >= 0; --i)
+                *descr << std::setfill('0') << std::setw(2) << (int)data[i];
+            *descr << std::dec;
         }
         data += field->type->size;
     }
@@ -1260,7 +1318,7 @@ struct SceneReader {
         s::Texture* last = nullptr;
         auto pf = ima.obj("packedfile");
         if (!pf.isNull()) {
-            char* data = pf["data"].asArray<char>();
+            const char* data = pf.obj("data").rawData();
             int size = pf["size"];
             int seek = pf["seek"];
             auto rid = scene->addResource(data + seek, data + seek + size);
@@ -1268,7 +1326,7 @@ struct SceneReader {
             return scene->add<s::Texture>(rid, size);
         }
         for (auto& f : files) {
-            char* data = f["data"].asArray<char>();
+            const char* data = pf.obj("data").rawData();
             int size = f["size"];
             int seek = f["seek"];
             auto rid = scene->addResource(data + seek, data + seek + size);
@@ -1580,12 +1638,18 @@ struct SceneReader {
 
     s::SceneNode* readFile(std::istream& stream) {
         auto reader = std::make_unique<BlenderFile>(stream);
-        BlenderObject curViewLayer = reader->globals.obj("cur_view_layer");
-        BlenderList layerCollections = curViewLayer["layer_collections"];
-        //BlenderList viewLayers = curscene["view_layers"];
-        for (const BlenderObject& co : layerCollections) {
-            auto collection = co.obj("collection");
-            readCollection(collection);
+        //BlenderObject curViewLayer = reader->globals.obj("cur_view_layer");
+        BlenderObject curScene = reader->globals.obj("curscene");
+        BlenderObject vll = curScene["view_layers"];
+        BlenderList viewLayers = curScene["view_layers"];
+        auto first = curScene.obj("view_layers").attr("first");
+        BlenderObject fobj = first;
+        for (const BlenderObject& curViewLayer : viewLayers) {
+            BlenderList layerCollections = curViewLayer["layer_collections"];
+            for (const BlenderObject& co : layerCollections) {
+                auto collection = co.obj("collection");
+                readCollection(collection);
+            }
         }
         auto root = scene->add<s::Parallel>();
         for (auto p : parents)
