@@ -128,17 +128,20 @@ HOTFISH_PUBLIC Image* ResourceGroup::loadImageFromFile(std::string_view filename
     return loadImage(stream);
 }
 
-std::unique_ptr<std::istream> openFile(std::string_view path, std::string_view filename) {
+std::unique_ptr<std::istream> openFile(std::string_view path, std::string_view filename, std::ios_base::openmode mode) {
     std::filesystem::path dir(path);
     std::filesystem::path file(filename);
     auto fullpath = dir / file;
-    return std::make_unique<std::ifstream>(fullpath);
+    return std::make_unique<std::ifstream>(fullpath, mode);
 }
 
 namespace scene {
 
 HOTFISH_PUBLIC resource_resolver_t Scene::fileResolver(std::string_view path) {
-    return std::bind(openFile, path, std::placeholders::_1);
+    return [path](std::string_view filename, ResourceResolveMode mode) {
+        auto fmode = (mode == ResourceResolveMode::binary) ? (std::ios::in | std::ios::binary) : (std::ios::in);
+        return openFile(path, filename, fmode);
+    };
 }
 
 }

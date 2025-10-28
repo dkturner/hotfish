@@ -519,6 +519,8 @@ class Reader {
         int bufIdx = bv["buffer"];
         auto view = scene->resources[buffers[bufIdx]];
         for (int i = 0; i < count; ++i) {
+            if (byteOffset >= view.size)
+                throw std::runtime_error("gltf binary resource is too small");
             flip(const_cast<char*>(view.data) + byteOffset);
             byteOffset += stride;
         }
