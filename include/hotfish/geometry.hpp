@@ -9,6 +9,7 @@
 #include <cassert>
 #include <typeindex>
 #include <unordered_map>
+#include <hotfish/platform.hpp>
 #include <hotfish/linalg.hpp>
 
 namespace hotfish {
@@ -938,7 +939,7 @@ struct SurfaceMesh : SurfaceMeshData {
     const SurfaceMeshData& operator ()() const { return *this; }
 
     /// @brief Rebuilds the connectivity information from the underlying `SurfaceMeshData`
-    void rebuildConnectivity();
+    HOTFISH_PUBLIC void rebuildConnectivity();
 
     /// @brief Number of vertices
     int numVertices() const noexcept { return vertices.size(); }
@@ -965,14 +966,14 @@ struct SurfaceMesh : SurfaceMeshData {
     /// Note that the returned triangulation is over the corners, not the vertices!
     /// @param force_ccw Force counter-clockwise winding for the triangles
     /// @return A vector of triangles represented by corner indices
-    std::vector<Vec3i> triangulate(bool force_ccw = true) const;
+    HOTFISH_PUBLIC std::vector<Vec3i> triangulate(bool force_ccw = true) const;
 
     /// @brief Calculates the normal for each polygon in the mesh
     ///
     /// If the polygons array has a property `normal`, then this will be returned.
     /// Otherwise, the Newell normal of the polygon's outer loop will be used.
     /// @return A vector of unit-length normals, one for each polygon
-    std::vector<Vec3> calculatePolygonNormals() const;
+    HOTFISH_PUBLIC std::vector<Vec3> calculatePolygonNormals() const;
 
     /// @brief Calculates the normal for each vertex of the mesh
     ///
@@ -980,7 +981,7 @@ struct SurfaceMesh : SurfaceMeshData {
     /// Otherwise, the average of the incident polygons' normals (as per
     /// `calculatePolygonNormals`) will be used.
     /// @return A vector of unit-length normals, one for each vertex
-    std::vector<Vec3> calculateVertexNormals() const;
+    HOTFISH_PUBLIC std::vector<Vec3> calculateVertexNormals() const;
 
     /// @brief Calculates the normal for each corner of the mesh
     ///
@@ -990,7 +991,7 @@ struct SurfaceMesh : SurfaceMeshData {
     /// This method will respect the `Boolean` property `sharp` on edges and polygons,
     /// if it exists.
     /// @return A vector of unit-length normals, one for each corner
-    std::vector<Vec3> calculateCornerNormals() const;
+    HOTFISH_PUBLIC std::vector<Vec3> calculateCornerNormals() const;
 
     /// @brief Helper RAII class to safely make modifications to the mesh
     ///

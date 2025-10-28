@@ -1553,7 +1553,7 @@ struct SceneReader {
             obMats.clear();
             obMats.resize(mats.size());
             for (int i = 0; i < mats.size(); ++ i) {
-                auto mat = mats.objectAt({i});
+                auto mat = mats.objectAt(i);
                 if (!mat.isNull())
                     obMats[i] = readMaterial(mat);
             }
