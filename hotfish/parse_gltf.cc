@@ -187,20 +187,11 @@ class Reader {
     }
 
     RGBA readRGBA(const json& node) {
-        return RGBA {
-            .r = node[0],
-            .g = node[1],
-            .b = node[2],
-            .a = node[3]
-        };
+        return RGBA { node[0], node[1], node[2], node[3] };
     }
 
     RGB readRGB(const json& node) {
-        return RGB {
-            .r = node[0],
-            .g = node[1],
-            .b = node[2]
-        };
+        return RGB { node[0], node[1], node[2] };
     }
 
     void readSkins() {

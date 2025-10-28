@@ -1348,6 +1348,7 @@ struct SceneReader {
     s::Material* readMaterial(const BlenderObject& data) {
         if (data.isNull())
             return nullptr;
+        std::cout << "read material " << data["name"].str() << std::endl;
         auto it = materials.find(data.objPtr());
         if (it != materials.end())
             return it->second;
@@ -1364,14 +1365,17 @@ struct SceneReader {
         BlenderList nodes = nt["nodes"];
         if (!nt.isNull()) {
             auto tree = NodeTree(nt);
+            bool setBaseColor = false;
             for (auto& n : tree.nodes) {
                 if (n.idname == "ShaderNodeTexImage") {
                     auto tex = readTexture(n.id, n.storage["iuser"]);
                     auto link = n.outputLinks["Color"];
                     std::cout << "link to " << link.name << std::endl;
-                    curMat->setTexture(s::TextureName::baseColor, tex);
-                    props.baseColorTexture = s::TextureName::baseColor;
-                    break;
+                    if (!setBaseColor) {
+                        props.baseColorTexture = s::TextureName::baseColor;
+                        curMat->setTexture(s::TextureName::baseColor, tex);
+                        setBaseColor = true;
+                    }
                 }
             }
         } else {
@@ -1544,6 +1548,7 @@ struct SceneReader {
             std::string name = id["name"].str().substr(2);
             auto apply = scene->add<hotfish::scene::Apply>();
             apply->name = name;
+            std::cout << "read object " << apply->name << std::endl;
             auto mats = ob.array("mat");
             obMats.clear();
             obMats.resize(mats.size());
@@ -1620,8 +1625,6 @@ struct SceneReader {
             }
             gobjects.insert_or_assign(ob.objPtr(), apply);
             parents.insert_or_assign(ob.objPtr(), ob.obj("parent").objPtr());
-
-            std::cout << "read object " << apply->name << std::endl;
         }
     }
 

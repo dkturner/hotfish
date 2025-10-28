@@ -7,247 +7,13 @@
 #include <type_traits>
 #include <typeindex>
 #include <hotfish/hotfish.hpp>
+#include <hotfish/linalg.hpp>
 
 namespace hotfish {
 namespace scene {
 
-// These MinimalXXX structs are used as shims to ensure we don't depend too heavily on
-// which matrix library is being used. As the name implies, they implement the minimal
-// functionality we need from the vec and mat classes.
-struct MinimalVec3 {
-    MinimalVec3() : x(0), y(0), z(0) {}
-    MinimalVec3(float x, float y, float z) : x(x), y(y), z(z) {}
-
-    float operator [](int index) const {
-        switch(index) {
-            case 0: return x;
-            case 1: return y;
-            case 2: return z;
-            default: throw std::out_of_range("index");
-        }
-    }
-
-    float& operator [](int index) {
-        switch(index) {
-            case 0: return x;
-            case 1: return y;
-            case 2: return z;
-            default: throw std::out_of_range("index");
-        }
-    }
-
-    float x, y, z;
-};
-
-struct MinimalVec4 {
-    MinimalVec4() : x(0), y(0), z(0), w(0) {}
-    MinimalVec4(float x, float y, float z, float w) : x(x), y(y), z(z), w(w) {}
-
-    float operator [](int index) const {
-        switch(index) {
-            case 0: return x;
-            case 1: return y;
-            case 2: return z;
-            case 3: return w;
-            default: throw std::out_of_range("index");
-        }
-    }
-
-    float& operator [](int index) {
-        switch(index) {
-            case 0: return x;
-            case 1: return y;
-            case 2: return z;
-            case 3: return w;
-            default: throw std::out_of_range("index");
-        }
-    }
-
-    float x, y, z, w;
-};
-
-struct MinimalMat4 {
-    using vec4 = MinimalVec4;
-    MinimalMat4() {}
-    MinimalMat4(const vec4& col0, const vec4& col1, const vec4& col2, const vec4& col3) :
-        cols { col0, col1, col2, col3 } {}
-    MinimalMat4(float m00, float m01, float m02, float m03, float m10,
-                float m11, float m12, float m13, float m20, float m21,
-                float m22, float m23, float m30, float m31, float m32,
-                float m33)
-        : cols{vec4(m00, m01, m02, m03), vec4(m10, m11, m12, m13),
-               vec4(m20, m21, m22, m23), vec4(m30, m31, m32, m33)} {}
-
-    const vec4& operator[](int index) const {
-        if (index < 4 && index >= 0) return cols[index];
-        throw std::out_of_range("index");
-    }
-    vec4& operator[](int index) {
-        if (index < 4 && index >= 0) return cols[index];
-        throw std::out_of_range("index");
-    }
-
-private:
-    MinimalVec4 cols[4];
-};
-
-template <typename Mat4>
-inline Mat4 matmul(const Mat4& L, const Mat4& R) {
-    return Mat4(
-        L[0][0]*R[0][0]+L[1][0]*R[0][1]+L[2][0]*R[0][2]+L[3][0]*R[0][3],  //r1c1
-        L[0][1]*R[0][0]+L[1][1]*R[0][1]+L[2][1]*R[0][2]+L[3][1]*R[0][3],  //r2c1
-        L[0][2]*R[0][0]+L[1][2]*R[0][1]+L[2][2]*R[0][2]+L[3][2]*R[0][3],  //r3c1
-        L[0][3]*R[0][0]+L[1][3]*R[0][1]+L[2][3]*R[0][2]+L[3][3]*R[0][3],  //r4c1
-        L[0][0]*R[1][0]+L[1][0]*R[1][1]+L[2][0]*R[1][2]+L[3][0]*R[1][3],  //r1c2
-        L[0][1]*R[1][0]+L[1][1]*R[1][1]+L[2][1]*R[1][2]+L[3][1]*R[1][3],  //r2c2
-        L[0][2]*R[1][0]+L[1][2]*R[1][1]+L[2][2]*R[1][2]+L[3][2]*R[1][3],  //r3c2
-        L[0][3]*R[1][0]+L[1][3]*R[1][1]+L[2][3]*R[1][2]+L[3][3]*R[1][3],  //r4c2
-        L[0][0]*R[2][0]+L[1][0]*R[2][1]+L[2][0]*R[2][2]+L[3][0]*R[2][3],  //r1c3
-        L[0][1]*R[2][0]+L[1][1]*R[2][1]+L[2][1]*R[2][2]+L[3][1]*R[2][3],  //r2c3
-        L[0][2]*R[2][0]+L[1][2]*R[2][1]+L[2][2]*R[2][2]+L[3][2]*R[2][3],  //r3c3
-        L[0][3]*R[2][0]+L[1][3]*R[2][1]+L[2][3]*R[2][2]+L[3][3]*R[2][3],  //r4c3
-        L[0][0]*R[3][0]+L[1][0]*R[3][1]+L[2][0]*R[3][2]+L[3][0]*R[3][3],  //r1c4
-        L[0][1]*R[3][0]+L[1][1]*R[3][1]+L[2][1]*R[3][2]+L[3][1]*R[3][3],  //r2c4
-        L[0][2]*R[3][0]+L[1][2]*R[3][1]+L[2][2]*R[3][2]+L[3][2]*R[3][3],  //r3c4
-        L[0][3]*R[3][0]+L[1][3]*R[3][1]+L[2][3]*R[3][2]+L[3][3]*R[3][3]   //r4c4
-    );
-}
-
-template <typename Mat4>
-inline Mat4 affineInverse(const Mat4& M) {
-    Mat4 R {};
-    for (int i = 0; i < 3; ++ i)
-        for (int j = 0; j < 3; ++ j)
-            R[j][i] = M[i][j];
-    R[3][0] = -(R[0][0] * M[3][0] + R[1][0] * M[3][1] + R[2][0] * M[3][2]);
-    R[3][1] = -(R[0][1] * M[3][0] + R[1][1] * M[3][1] + R[2][1] * M[3][2]);
-    R[3][2] = -(R[0][2] * M[3][0] + R[1][2] * M[3][1] + R[2][2] * M[3][2]);
-    R[3][3] = 1;
-    return R;
-}
-
-// Builds a 4x4 rotation matrix of your choice from a quaternion. The
-// quaternion need not be normalized.
-template <typename Mat4>
-inline Mat4 rotationFromQuaternion(float x, float y, float z, float w) {
-    // Epsilon here seems large, but the difference between the errors
-    // in the "normalized" vector and the original error would be less
-    // than float32 precision below this threshold.
-    constexpr float eps = 1/4096.0f;
-    float xx = x*x, yy = y*y, zz = z*z, ww = w*w;
-    float n2 = xx + yy + zz + ww;
-    if(std::abs(n2 - 1) > eps) {
-        float n = std::sqrt(n2);
-        xx /= n2, yy /= n2, zz /= n2, ww /= n2;
-        x /= n, y /= n, z /= n, w /= n;
-    }
-    const float s = 2;
-    return Mat4(
-        1 - s*(yy + zz), s*(x*y + z*w), s*(x*z - y*w), 0,
-        s*(x*y - z*w), 1 - s*(xx + zz), s*(y*z + x*w), 0,
-        s*(x*z + y*w), s*(y*z - x*w), 1 - s*(xx + yy), 0,
-        0, 0, 0, 1
-    );
-}
-
-// Builds a 4x4 rotation matrix of your choice from Lie algebra coordinates.
-// The 3x3 rotation submatrix R is
-//
-//          (  0 -z  y )
-//   R = exp{  z  0 -x }
-//          ( -y  x  0 )
-//
-template <typename Mat4>
-inline Mat4 rotationFromLieCoordinates(float x, float y, float z) {
-    constexpr float eps = 1/4096.0f;
-    float x2 = x*x, y2=y*y, z2=z*z;
-    float s2 = x2 + y2 + z2;
-    if (s2 < eps) return Mat4(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1);
-    float s = std::sqrt(s2);
-    float k = 1 / s2;
-    float cos_s = std::cos(s), sin_s = std::sin(s);
-    float ccos = 1 - cos_s;
-    return Mat4(
-        k*(x2 + cos_s*(y2 + z2)), k*(x*y*ccos + s*z*sin_s), k*(x*z*ccos - s*y*sin_s), 0,
-        k*(x*y*ccos - s*z*sin_s), k*(y2 + cos_s*(x2 + z2)), k*(y*z*ccos + s*x*sin_s), 0,
-        k*(x*z*ccos + s*y*sin_s), k*(y*z*ccos - s*x*sin_s), k*(z2 + cos_s*(x2 + y2)), 0,
-        0, 0, 0, 1
-    );
-}
-
-template <typename Vec3>
-inline std::tuple<Vec3, float> quaternion(const Vec3& start, const Vec3& end, const Vec3& origin) {
-    const float eps = 1e-7;
-    float Ax = start[0] - origin[0];
-    float Ay = start[1] - origin[1];
-    float Az = start[2] - origin[2];
-    float Hx = Ax + (end[0] - origin[0]);
-    float Hy = Ay + (end[1] - origin[1]);
-    float Hz = Az + (end[2] - origin[2]);
-    float lenA = std::sqrt(Ax * Ax + Ay * Ay + Az * Az);
-    if (std::abs(lenA) < eps) {
-        // Start is at the origin, no amount of rotation will make the ends meet.
-        return std::make_tuple(Vec3(0,0,0), 1);
-    }
-    Ax /= lenA;
-    Ay /= lenA;
-    Az /= lenA;
-    float len = std::sqrt(Hx * Hx + Hy * Hy + Hz * Hz);
-    if (std::abs(len) < eps) {
-        // Start and end must be antiparallel, need to find a perpendicular vector. We
-        // try to be somewhat consistent in how we do this, but there are infinitely
-        // many solutions.
-        float aAx = std::abs(Ax), aAy = std::abs(Ay), aAz = std::abs(Az);
-        float px, py, pz;
-        if (aAx < aAy) {
-            if (aAx < aAz)
-                px = 1, py = 0, pz = 0;
-            else
-                px = 0, py = 0, pz = 1;
-        } else {
-            if (aAy < aAz)
-                px = 0, py = 1, pz = 0;
-            else
-                px = 0, py = 0, pz = 1;
-        }
-        float dot = px*Ax + py*Ay + pz*Az;
-        px -= dot*Ax, py -= dot*Ay, pz -= dot*Az;
-        len = px*px + py*py + pz*pz;
-        return std::make_tuple(Vec3(px, py, pz), 0);
-    }
-    Hx /= len;
-    Hy /= len;
-    Hz /= len;
-    float w = Hx * Ax + Hy * Ay + Hz * Az;
-    float Rx = Ay * Hz - Az * Hy;
-    float Ry = Az * Hx - Ax * Hz;
-    float Rz = Ax * Hy - Ay * Hx;
-    return std::make_tuple(Vec3(Rx, Ry, Rz), w);
-}
-
-template <typename Vec4, typename Vec3>
-inline Vec4 quaternion(const Vec3& start, const Vec3& end, const Vec3& origin) {
-    auto [r, w] = quaternion<Vec3>(start, end, origin);
-    return Vec4(r[0], r[1], r[2], w);
-}
-
-template <typename Mat4>
-inline Mat4 translate(const Mat4& mat, float x, float y, float z) {
-    return Mat4(
-        mat[0][0]+mat[0][3]*x, mat[0][1]+mat[0][3]*y, mat[0][2]+mat[0][3]*z, mat[0][3],
-        mat[1][0]+mat[1][3]*x, mat[1][1]+mat[1][3]*y, mat[1][2]+mat[1][3]*z, mat[1][3],
-        mat[2][0]+mat[2][3]*x, mat[2][1]+mat[2][3]*y, mat[2][2]+mat[2][3]*z, mat[2][3],
-        mat[3][0]+mat[3][3]*x, mat[3][1]+mat[3][3]*y, mat[3][2]+mat[3][3]*z, mat[3][3]
-    );
-}
-
-struct RGB {
-    float r, g, b;
-};
-
-struct RGBA {
-    float r, g, b, a;
-};
+typedef linalg::Vec3f RGB;
+typedef linalg::Vec4f RGBA;
 
 struct PhysicallyBasedMaterial {
     RGBA baseColor;
@@ -1140,7 +906,7 @@ class Transform : public SceneNode {
     }
 
     Transform* rotate(float x, float y, float z, float w) {
-        auto R = rotationFromQuaternion<MinimalMat4>(x, y, z, w);
+        auto R = linalg::rotationFromQuaternion(x, y, z, w);
         multiply(R);
         return this;
     }
@@ -1700,15 +1466,9 @@ class Sphere {
         }
     }
 
-    template <typename Vec3>
-    std::tuple<Vec3, float> rotation(const Vec3& anchor, const Vec3& intersection) const {
-        return quaternion(anchor, intersection, Vec3(position[0], position[1], position[2]));
-    }
-
-    template <typename Mat4, typename Vec3>
-    Mat4 rotation(const Vec3& anchor, const Vec3& intersection) const {
-        auto [vec, w] = rotation(anchor, intersection);
-        return rotationFromQuaternion<Mat4>(vec[0], vec[1], vec[2], w);
+    template <typename Vec4, typename Vec3>
+    Vec4 rotation(const Vec3& anchor, const Vec3& intersection) const {
+        return linalg::quaternion<Vec4>(anchor, intersection, Vec3(position[0], position[1], position[2]));
     }
 
     template <typename Vec3>
@@ -1770,17 +1530,10 @@ class Sphereperbola {
         return true; // every ray intersects this surface
     }
 
-    template <typename Vec3>
-    std::tuple<Vec3, float> rotation(const Vec3& anchor,
-                                     const Vec3& intersection) const {
-        return quaternion(anchor, intersection,
-                          Vec3(position[0], position[1], position[2]));
-    }
-
-    template <typename Mat4, typename Vec3>
-    Mat4 rotation(const Vec3& anchor, const Vec3& intersection) const {
-        auto [vec, w] = rotation(anchor, intersection);
-        return rotationFromQuaternion<Mat4>(vec[0], vec[1], vec[2], w);
+    template <typename Vec4, typename Vec3>
+    Vec4 rotation(const Vec3& anchor, const Vec3& intersection) const {
+        return linalg::quaternion<Vec4, Vec3>(anchor, intersection,
+                    Vec3(position[0], position[1], position[2]));
     }
 
     template <typename Vec3>
@@ -1800,6 +1553,7 @@ class Sphereperbola {
 template <typename Surface = Sphere>
 class Arcball {
    public:
+    /// @brief Construct an arcball with a given center and radius
     Arcball(RenderGraph* renderGraph, float x, float y, float z, float r) :
         renderGraph(renderGraph), surface(x, y, z, r), dragging(false) {
     }
@@ -1815,8 +1569,9 @@ class Arcball {
         return surface.intersectedBy(rayO, ray, intersection);
     }
 
+    /// @brief Returns `true` if the cursor is over the surface
     bool cursorIsHovering() const {
-        MinimalVec3 intersection;
+        linalg::Vec3f intersection;
         return cursorIsHovering(intersection);
     }
 
@@ -1850,10 +1605,9 @@ class Arcball {
             }
         }
         if (dragging) {
-            MinimalVec3 intersection;
+            linalg::Vec3f intersection;
             cursorIsHovering(intersection);
-            auto [vec, w] = surface.rotation(anchor, intersection);
-            rotation[0] = vec[0], rotation[1] = vec[1], rotation[2] = vec[2], rotation[3] = w;
+            rotation = surface.template rotation<linalg::Vec4f>(anchor, intersection);
         }
         return dragging;
     }
@@ -1886,7 +1640,7 @@ class Arcball {
      */
     template<typename Mat4>
     Mat4 dragMatrix() const {
-        return rotationFromQuaternion<Mat4>(rotation[0], rotation[1], rotation[2], rotation[3]);
+        return linalg::rotationFromQuaternion<Mat4>(rotation[0], rotation[1], rotation[2], rotation[3]);
     }
 
     /**
@@ -1900,22 +1654,23 @@ class Arcball {
      */
     template<typename Mat4>
     Mat4 cursorOrientation() const {
-        MinimalVec3 ctr = surface.template centroid<MinimalVec3>();
+        linalg::Vec3f ctr = surface.template centroid<linalg::Vec3f>();
         auto screenCoord = renderGraph->screenCoordinate(ctr[0], ctr[1], ctr[2]);
-        MinimalVec3 origin;
-        auto [rayO, ray] = renderGraph->worldRay<MinimalVec3>(screenCoord);
+        linalg::Vec3f origin;
+        auto [rayO, ray] = renderGraph->worldRay<linalg::Vec3f>(screenCoord);
         surface.intersectedBy(rayO, ray, origin);
-        MinimalVec3 cursorPos;
+        linalg::Vec3f cursorPos;
         bool hovering = cursorIsHovering(cursorPos);
-        auto rotation = surface.template rotation<Mat4>(origin, cursorPos);
-        return translate(rotation, cursorPos[0], cursorPos[1], cursorPos[2]);
+        auto rotq = surface.template rotation<linalg::Vec4f>(origin, cursorPos);
+        auto rotation = linalg::rotationFromQuaternion<Mat4>(rotq);
+        return linalg::translate(rotation, cursorPos[0], cursorPos[1], cursorPos[2]);
     }
 
    private:
     RenderGraph* renderGraph;
     Surface surface;
-    MinimalVec3 anchor;
-    float rotation[4];
+    linalg::Vec3f anchor;
+    linalg::Vec4f rotation;
     bool dragging;
     CursorMode prevCursorMode;
 };
@@ -1933,12 +1688,12 @@ class OrbitControl {
     enum { NONE, ROTATE, PAN } dragmode = NONE;
     CursorMode prevCursorMode;
     WindowCoordinate dragStart;
-    MinimalMat4 initialView;
+    linalg::Mat4f initialView;
     float viewDistance;
-    MinimalVec3 focalPoint;
-    MinimalVec3 eye;
-    MinimalVec3 up;
-    MinimalVec3 right;
+    linalg::Vec3f focalPoint;
+    linalg::Vec3f eye;
+    linalg::Vec3f up;
+    linalg::Vec3f right;
     float alt0, azi0;
     Timer<> slerpTimer;
     bool slerp = false;
@@ -1964,24 +1719,29 @@ public:
                 t = (t - 0.5f) * M_PI;
                 float c = std::cos(t);
                 float s = std::sin(t);
-                MinimalVec3 cup = {right[0] * c + up[0] * s,
-                                   right[1] * c + up[1] * s,
-                                   right[2] * c + up[2] * s};
+                linalg::Vec3f cup = {
+                    right[0] * c + up[0] * s,
+                    right[1] * c + up[1] * s,
+                    right[2] * c + up[2] * s
+                };
                 rg->camera(eye, focalPoint, cup);
             }
             if (b.middlePressed()) {
                 dragmode = ROTATE;
                 dragStart = rg->window()->mousePosition();
                 prevCursorMode = rg->window()->cursorMode(lockedCursor);
-                initialView = rg->view<MinimalMat4>();
-                auto cam = affineInverse(initialView);
+                initialView = rg->view<linalg::Mat4f>();
+                auto cam = linalg::affineInverse(initialView);
                 auto r = cam[0];
                 auto u = cam[1];
                 auto z = cam[2];
                 eye = {cam[3][0], cam[3][1], cam[3][2]};
                 auto s = viewDistance;
-                focalPoint = {eye[0] - z[0] * s, eye[1] - z[1] * s,
-                              eye[2] - z[2] * s};
+                focalPoint = {
+                    eye[0] - z[0] * s, 
+                    eye[1] - z[1] * s,
+                    eye[2] - z[2] * s
+                };
                 alt0 = std::asin(z[2]);
                 azi0 = std::atan2(z[1], z[0]);
             }
@@ -2010,9 +1770,11 @@ public:
                 if (inverted) {
                     slerpTimer = Timer<>();
                     slerp = true;
-                    auto fwd = MinimalVec3{focalPoint[0] - eye[0],
-                                           focalPoint[1] - eye[1],
-                                           focalPoint[2] - eye[2]};
+                    auto fwd = linalg::Vec3f{
+                        focalPoint[0] - eye[0],
+                        focalPoint[1] - eye[1],
+                        focalPoint[2] - eye[2]
+                    };
                     auto L = std::sqrt(fwd[0] * fwd[0] + fwd[1] * fwd[1] +
                                        fwd[2] * fwd[2]);
                     fwd[0] /= L;

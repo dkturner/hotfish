@@ -9,6 +9,7 @@
 #include <cassert>
 #include <typeindex>
 #include <unordered_map>
+#include <hotfish/linalg.hpp>
 
 namespace hotfish {
 
@@ -129,126 +130,10 @@ namespace hotfish {
  */
 namespace geom {
 
-// data structs
-
-/// @brief A 3-vector
-struct Vec3 {
-    Vec3() : x(0), y(0), z(0) {}
-    /// @brief Initialize all coordinates with the same value
-    /// @param k Value for x, y and z
-    Vec3(float k) : x(k), y(k), z(k) {}
-    /// @brief Initialize explicitly
-    /// @param x x-coordinate
-    /// @param y y-coordinate
-    /// @param z z-coordinate
-    Vec3(float x, float y, float z) : x(x), y(y), z(z) {}
-    /// @brief Index-based access to coordinates
-    /// @param idx Zero-based index
-    /// @return The `idx`'th coordinate
-    float& operator [](int idx) { return (&x)[idx]; }
-    /// @brief Read-only index-based access to coordinates
-    /// @param idx Zero-based index
-    /// @return The `idx`'th coordinate
-    const float& operator[](int idx) const { return (&x)[idx]; }
-
-    /// @brief x-coordinate
-    float x;
-    /// @brief y-coordinate
-    float y;
-    /// @brief z-coordinate
-    float z;
-
-    /// @brief In-place addition
-    Vec3& operator+=(const Vec3& other) { x += other.x; y += other.y; z += other.z; return *this; }
-    /// @brief In-place subtraction
-    Vec3& operator-=(const Vec3& other) { x -= other.x; y -= other.y; z -= other.z; return *this; }
-    /// @brief In-place scalar multiplication
-    Vec3& operator *=(float s) { x *= s; y *= s; z *= s; return *this; }
-    /// @brief In-place scalar division
-    Vec3& operator /=(float s) { x /= s; y /= s; z /= s; return *this; }
-    /// @brief Vector norm
-    inline float norm() const noexcept { return std::sqrt(x*x + y*y + z*z); }
-    /// @brief Returns a normalized vector (of length one, unless the vector is currently of length zero)
-    inline Vec3 normalized() const noexcept { float L = norm(); if (L > 0) return *this / L; return *this; }
-    /// @brief Vector addition
-    friend Vec3 operator +(const Vec3& a, const Vec3& b) { return { a.x + b.x, a.y + b.y, a.z + b.z }; }
-    /// @brief Vector subtraction
-    friend Vec3 operator -(const Vec3& a, const Vec3& b) { return { a.x - b.x, a.y - b.y, a.z - b.z }; }
-    /// @brief Scalar multiplication
-    friend Vec3 operator *(const Vec3& v, float s) { return { v.x * s, v.y * s, v.z * s }; }
-    /// @brief Scalar multiplication
-    friend Vec3 operator *(float s, const Vec3& v) { return { v.x * s, v.y * s, v.z * s }; }
-    /// @brief Scalar division
-    friend Vec3 operator /(const Vec3& v, float s) { return { v.x / s, v.y / s, v.z / s }; }
-};
-
-/// @brief A 2-vector
-struct Vec2 {
-    Vec2() : x(0), y(0) {}
-    /// @brief Initialize all coordinates with the same value
-    /// @param k Value for x and y
-    Vec2(float k) : x(k), y(k) {}
-    /// @brief Initialize explicitly
-    /// @param x x-coordinate
-    /// @param y y-coordinate
-    Vec2(float x, float y) : x(x), y(y) {}
-    /// @brief Index-based access to coordinates
-    /// @param idx Zero-based index
-    /// @return The `idx`'th coordinate
-    float& operator[](int idx) { return (&x)[idx]; }
-    /// @brief Read-only index-based access to coordinates
-    /// @param idx Zero-based index
-    /// @return The `idx`'th coordinate
-    const float& operator[](int idx) const { return (&x)[idx]; }
-
-    /// @brief x-coordinate
-    float x;
-    /// @brief y-coordinate
-    float y;
-
-        /// @brief In-place addition
-    Vec2& operator+=(const Vec2& other) { x += other.x; y += other.y; return *this; }
-    /// @brief In-place subtraction
-    Vec2& operator-=(const Vec2& other) { x -= other.x; y -= other.y; return *this; }
-    /// @brief In-place scalar multiplication
-    Vec2& operator *=(float s) { x *= s; y *= s; return *this; }
-    /// @brief In-place scalar division
-    Vec2& operator /=(float s) { x /= s; y /= s; return *this; }
-    /// @brief Vector norm
-    inline float norm() const noexcept { return std::sqrt(x*x + y*y); }
-    /// @brief Returns a normalized vector (of length one, unless the vector is currently of length zero)
-    inline Vec2 normalized() const noexcept { float L = norm(); if (L > 0) return *this / L; return *this; }
-    /// @brief Vector addition
-    friend Vec2 operator +(const Vec2& a, const Vec2& b) { return { a.x + b.x, a.y + b.y }; }
-    /// @brief Vector subtraction
-    friend Vec2 operator -(const Vec2& a, const Vec2& b) { return { a.x - b.x, a.y - b.y }; }
-    /// @brief Scalar multiplication
-    friend Vec2 operator *(const Vec2& v, float s) { return { v.x * s, v.y * s }; }
-    /// @brief Scalar multiplication
-    friend Vec2 operator *(float s, const Vec2& v) { return { v.x * s, v.y * s }; }
-    /// @brief Scalar division
-    friend Vec2 operator /(const Vec2& v, float s) { return { v.x / s, v.y / s }; }
-};
-
-/// @brief Integer 2-vector (a pair of indices)
-struct Vec2i {
-    /// @brief First index
-    int i0;
-    /// @brief Second index
-    int i1;
-};
-
-/// @brief Integer 3-vector (a triple of indices)
-struct Vec3i {
-    /// @brief First index
-    int i0;
-    /// @brief Second index
-    int i1;
-    /// @brief Third index
-    int i2;
-};
-
-// 
+using Vec3 = linalg::Vec3f;
+using Vec2 = linalg::Vec2f;
+using linalg::Vec3i;
+using linalg::Vec2i;
 
 /// @brief Boolean wrapper
 /// This structure primarily exists to avoid the std::vector<bool> specialization 

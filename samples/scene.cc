@@ -2,6 +2,7 @@
 #include <hotfish/scenegraph.hpp>
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
+#include <glm/gtc/quaternion.hpp>
 
 #include <iostream>
 
@@ -51,8 +52,8 @@ int main(void) {
 
         teapot->draw(d, dragRotation * teapotRotation);
 
-        auto cursorTransform = arcball.cursorOrientation<glm::mat4>();
-        hand->draw(d, cursorTransform);
+        auto cursorOrientation = arcball.cursorOrientation<glm::mat4>();
+        hand->draw(d, cursorOrientation);
     }
 
     app->waitIdle();
