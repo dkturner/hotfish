@@ -539,7 +539,8 @@ struct SurfaceMeshData {
     static constexpr int INVALID = -1;
 
     /// @brief Dynamic properties for the vertices
-    /// Must contain at least a "position" property of type @ref Vec3
+    ///
+    /// Must contain at least a "position" property of type @ref linalg::Vec3f
     DynamicArray vertices;
     /// @brief Dynamic properties for the corners
     /// Must contain at least a "vertex" property of type `int`, giving the associated vertex index
