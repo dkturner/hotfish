@@ -15,8 +15,9 @@
 
 namespace hotfish {
 
+/// @brief Base class for all resource-holding classes
 class Resource {
-   protected:
+protected:
     virtual ~Resource() = default;
 };
 
@@ -32,23 +33,47 @@ enum ShaderType {
     computeShader = 0x00000800,
 };
 
+/// @brief A compiled shader that can be used in Vulkan pipelines
 class Shader {
-   public:
+public:
+    /// @brief Copy constructor
     Shader(const Shader& other) : array(other.array) {}
+    /// @brief Move constructor
+    Shader(Shader&& other) : array(std::move(other.array)) {}
+    /// @brief Construct from SPIRV code
     Shader(const std::vector<uint32_t>& other) : array(other) {}
-    template<typename Iterator>
+    /// @brief Construct from SPIRV code
+    Shader(std::vector<uint32_t>&& other) : array(std::move(other)) {}
+
+    /// @brief Construct from an object that can be converted to SPIRV code by calling toSpirv
+    ///
+    /// This constructor calls `toSpirv(provider)` and expects it to return
+    /// a `std::vector<uint32_t>`.
+    template <typename SpirvProvider,
+              typename = std::enable_if_t<std::is_same_v<
+                  decltype(toSpirv(std::declval<SpirvProvider>())),
+                  std::vector<uint32_t>>>>
+    Shader(const SpirvProvider& provider) : array(toSpirv(provider)) {}
+
+    /// @brief Construct from an iterator over uint32_t values
+    template <typename Iterator>
     Shader(Iterator begin, Iterator end) : array(begin, end) {}
+    /// @brief Construct from raw bytes
     Shader(const char* data, size_t size) { fromBytes(data, size); }
+    /// @brief Construct from raw bytes
     Shader(const uint8_t* data, size_t size) { fromBytes((const char*)data, size); }
+    /// @brief Construct from an input stream
     HOTFISH_PUBLIC Shader(const std::istream& stream);
+    /// @brief Load a shader from a file
     static Shader HOTFISH_PUBLIC fromFile(std::string_view filename);
+    /// @brief Compile a shader from source code
     static Shader HOTFISH_PUBLIC compile(std::string_view source, ShaderType type);
-
+    /// @brief Size of the shader code
     std::size_t sizeBytes() const { return array.size() * sizeof(uint32_t); }
-
+    /// @brief Pointer to the shader code
     const uint32_t* data() const { return array.data(); }
 
-   private:
+private:
     std::vector<uint32_t> array;
 
     inline void fromBytes(const char* data, size_t size) {

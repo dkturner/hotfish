@@ -187,6 +187,7 @@ struct Vec4f {
     /// @param x x-coordinate
     /// @param y y-coordinate
     /// @param z z-coordinate
+    /// @param w w-coordinate
     Vec4f(float x, float y, float z, float w) : x(x), y(y), z(z), w(w) {}
     /// @brief Construct from a 3-vector and a w-coordinate
     /// @param v3 3-vector

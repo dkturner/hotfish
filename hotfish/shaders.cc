@@ -5,13 +5,98 @@
 #include <iomanip>
 #include <list>
 #include <sstream>
+#include <queue>
 
 #define HOTFISH_SAUCE
 #include "common.hpp"
+#include <hotfish/shadergraph.hpp>
 #include <glslang/Public/ShaderLang.h>
 #include <glslang/SPIRV/GlslangToSpv.h>
 
 using namespace glslang;
+
+const char* VertexPreamble = R"SHADER(
+#version 450
+#extension GL_EXT_shader_explicit_arithmetic_types_int8 : require
+
+layout(binding = 0) uniform UniformBufferObject {
+    mat4 view;
+    mat4 proj;
+    mat4 viewInv;
+    mat4 projInv;
+} _cam;
+
+)SHADER";
+
+const char* FragmentPreamble = R"SHADER(
+#version 450 core
+#extension GL_EXT_nonuniform_qualifier : enable
+
+#define M_PI 3.1415926535897932384626433832795
+
+float phongShading(vec4 material, vec3 eyeDir, vec3 lightDir, vec3 normal) {
+    vec3 refl = 2 * dot(normal, lightDir) * normal - lightDir;
+    return material.x + material.y * dot(lightDir, normal) + material.z * pow(dot(refl, eyeDir), material.w);
+}
+
+float avoidDivideByZero (float value) {
+  float signValue = sign(value);
+  return (1. * abs(sign(value))) / (value + (abs(sign(value)) - 1.));
+}
+
+// Based on glTF reference implementation
+/*
+vec4 pbr(vec3 V, vec3 N, vec3 L, vec3 diffuseColor, vec3 specularColor, vec2 uv, int materialIndex) {
+    vec3 H = normalize(L + V);
+    float NoV = dot(N, V);
+    float NoL = dot(N, L);
+    float NoH = dot(N, H);
+    float HoV = dot(V, H);
+    float HoL = dot(H, L);
+    float chi = step(0, NoH) * step(0, HoV) * step(0, HoL);
+
+    float roughness = ma.mat[materialIndex].roughness;
+    float metalness = ma.mat[materialIndex].metallic;
+    if (ma.mat[materialIndex].metallicRoughnessTexture >= 0) {
+        vec4 mrn = texture(samplers[ma.mat[materialIndex].metallicRoughnessTexture], uv);
+        roughness *= mrn.g;
+        metalness *= mrn.b;
+    }
+    vec4 baseColor = ma.mat[materialIndex].baseColor;
+    if (ma.mat[materialIndex].baseColorTexture >= 0) { 
+        baseColor = texture(samplers[ma.mat[materialIndex].baseColorTexture], uv);
+        //baseColor = vec4(1,uv.x,uv.y,1);
+        //baseColor = vec4(N, 1);
+    }
+    else if(pc.textureIndex >= 0)
+        baseColor *= texture(samplers[pc.textureIndex], uv);
+
+    float r2 = roughness * roughness;
+    float Gv = NoV + sqrt((NoV - NoV*r2) * NoV + r2);
+    float Gl = NoL + sqrt((NoL - NoL*r2) * NoL + r2);
+    float dd = NoH*NoH * (r2 - 1) + 1;
+    float D = r2 * NoH * avoidDivideByZero(M_PI * dd * dd);
+    float GGX = chi * D * avoidDivideByZero(Gv * Gl);
+
+    // float schlick = pow(1 - VoH, 5);
+    // vec4 metal_brdf = GGX * vec4(baseColor.rgb + (1 - baseColor.rgb) * schlick, baseColor.a);
+    // vec4 diffuse_brdf = vec4(baseColor.rgb / M_PI, baseColor.a);
+    // vec3 f0 = materials[materialIndex].specular;
+    // vec4 specular_brdf = vec4(f0 + (1 - f0) * schlick, baseColor.a); // .a ??
+    // vec4 dialectric_brdf = mix(diffuse_brdf, specular_brdf, 0.04 + (1 - 0.04)*schlick);
+    // return mix(dialectric_brdf, metal_brdf, metalness);
+    const vec3 black = vec3(0);
+    const vec3 dial = vec3(0.04);
+    vec3 c_diff = mix(baseColor.rgb, black, metalness);
+    vec3 f0 = mix(dial, baseColor.rgb, metalness);
+    vec3 F = f0 + (1 - f0) * pow(1 - abs(HoV), 5);
+    vec3 f_diffuse = diffuseColor * (1 - F) / M_PI * c_diff;
+    vec3 f_specular = specularColor * F * GGX;
+    return vec4(f_diffuse + f_specular, baseColor.a);
+}
+*/
+
+)SHADER";
 
 class ShaderCompiler;
 
@@ -27,13 +112,13 @@ private:
     void addOutput(ShaderCompiler* compiler);
 
 public:
-    hotfish::Shader link() {
+    std::vector<uint32_t> link() {
         EShMessages messages = (EShMessages)(EShMsgDefault | EShMsgVulkanRules | EShMsgSpvRules);
         if (!program.link(messages))
             throw hotfish::ShaderCompileError(program.getInfoLog());
         std::vector<uint32_t> spirv;
         GlslangToSpv(*program.getIntermediate(language), spirv);
-        return hotfish::Shader(spirv.begin(), spirv.end());
+        return spirv;
     }
 };
 
@@ -154,18 +239,24 @@ private:
     }
 
 public:
-    void compile(std::string_view source) {
-        const char* ss[1];
-        int ll[1];
-        ss[0] = source.data();
-        ll[0] = source.size();
-        shader.setStringsWithLengths(ss, ll, 1);
+    template <typename... Args>
+    void compile(Args... source) {
+        std::array<std::string_view, sizeof...(source)> sv = { source... };
+        std::array<const char*, sizeof...(source)> ss;
+        std::array<int, sizeof...(source)> ll;
+        for (int i = 0; i < sizeof...(source); ++ i) {
+            ss[i] = sv[i].data();
+            ll[i] = sv[i].size();
+        }
+        shader.setStringsWithLengths(ss.data(), ll.data(), sizeof...(source));
         EShMessages messages = (EShMessages)(EShMsgDefault | EShMsgVulkanRules | EShMsgSpvRules);
-        if (!shader.parse(&resources, 100, false, messages))
-            throw hotfish::ShaderCompileError(shader.getInfoLog());
+        if (!shader.parse(&resources, 100, false, messages)) {
+            auto log = shader.getInfoLog();
+            throw hotfish::ShaderCompileError(log);
+        }
     }
 
-    hotfish::Shader link() {
+    std::vector<uint32_t> link() {
         ProgramLinker linker(language);
         linker.addOutput(this);
         return linker.link();
@@ -238,6 +329,108 @@ HOTFISH_PUBLIC Shader Shader::compile(std::string_view source, ShaderType type) 
     auto shader = ShaderCompilerProvider::glsl(type);
     shader.compile(source);
     return shader.link();
+}
+
+namespace shader {
+
+static thread_local AbstractShaderNode* contextNode;
+
+HOTFISH_PUBLIC AbstractShaderNode::AbstractShaderNode(ShaderGraph* graph) {
+    this->graph = graph;
+    contextNode = this;
+}
+
+HOTFISH_PUBLIC AbstractShaderNode* AbstractShaderNode::context() {
+    return contextNode;
+}
+
+struct DefBuilder {
+    const ShaderGraph* graph;
+    ShaderDef def;
+    std::unordered_map<std::string, std::string> vertexAttributes;
+    std::list<AbstractShaderNode*> vnodes;
+    std::list<NodeLink> links;
+    std::unordered_multimap<std::string, AbstractInput*> bindings;
+    std::stringstream vertexMain;
+    std::stringstream fragmentMain;
+
+    DefBuilder(const ShaderGraph* graph,
+               const std::list<VertexAttributeDecl>& vertexAttributes)
+        : graph(graph) {
+        for (auto& a : vertexAttributes)
+            this->vertexAttributes.insert_or_assign(a.name, a.glType);
+        split_shaders();
+        // add_missing_shaders();
+        //topo_sort();
+        //generate_code();
+    }
+
+    ~DefBuilder() {
+        for (auto n : vnodes)
+            delete n;
+    }
+
+    void split_shaders() {
+        std::vector<AbstractShaderNode*> fragTerms;
+        std::vector<AbstractShaderNode*> vertexTerms;
+        for (auto n : graph->nodes()) {
+            if (dynamic_cast<FragmentOutput*>(n) != nullptr)
+                fragTerms.push_back(n);
+            else if (dynamic_cast<VertexOutput*>(n) != nullptr)
+                vertexTerms.push_back(n);
+        }
+
+    }
+
+    std::vector<AbstractShaderNode*> topo_sort(const std::vector<AbstractShaderNode*>& na) {
+        const int n = na.size();
+        std::vector<int> indeg (n, 0);
+        for (int i = 0; i < n; ++ i) {
+            for (auto in : na[i]->inputs())
+                if (in->source() != nullptr)
+                    ++indeg[i];
+                else if (in->binding() != nullptr)
+                    bindings.emplace(in->binding()->name(), in);
+        }
+        std::queue<int> q;
+        for (int u = 0; u < n; ++ u)
+            if (indeg[u] == 0) q.push(u);
+        std::vector<AbstractShaderNode*> sorted;
+        sorted.reserve(n);
+        while (!q.empty()) {
+            int u = q.front(); q.pop();
+            sorted.push_back(na[u]);
+            for (auto out : na[u]->outputs()) {
+                for (auto dest : out->targets()) {
+                    auto it = std::find(na.begin(), na.end(), dest->node());
+                    if (it == na.end())
+                        throw hotfish::ShaderCompileError("shader node has link to node not in the graph");
+                    int v = it - na.begin();
+                    if (--indeg[v] == 0) q.push(v);
+                }
+            }
+        }
+        if (sorted.size() != n)
+            throw hotfish::ShaderCompileError("shader graph contains a cycle");
+        return sorted;
+    }
+};
+
+HOTFISH_PUBLIC ShaderDef ShaderGraph::compile(const std::list<VertexAttributeDecl>& vertexAttributes) const {
+    auto builder = DefBuilder(this, vertexAttributes);
+    // work out input layout
+    // generate input layout code
+    // generate main code
+    // compile code
+    return builder.def;
+}
+
+HOTFISH_PUBLIC std::vector<uint32_t> ShaderDef::spirv() const noexcept {
+    auto shader = ShaderCompilerProvider::glsl(ShaderType::fragmentShader);
+    shader.compile(FragmentPreamble, "void main() {}");
+    return shader.link();
+}
+
 }
 
 }
