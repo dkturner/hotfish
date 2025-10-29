@@ -56,15 +56,15 @@ class CudaDevice : public ICudaDevice {
             return nullptr;
         cudaExternalMemoryHandleDesc externalMemoryHandleDesc = {};
 
-        if (memoryHandleType & VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_WIN32_BIT) {
+        if (memoryHandleType & VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32_BIT) {
             externalMemoryHandleDesc.type =
                 cudaExternalMemoryHandleTypeOpaqueWin32;
         } else if (memoryHandleType &
-                   VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_WIN32_KMT_BIT) {
+                   VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32_KMT_BIT) {
             externalMemoryHandleDesc.type =
                 cudaExternalMemoryHandleTypeOpaqueWin32Kmt;
         } else if (memoryHandleType &
-                   VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_FD_BIT) {
+                   VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT) {
             externalMemoryHandleDesc.type =
                 cudaExternalMemoryHandleTypeOpaqueFd;
         } else {

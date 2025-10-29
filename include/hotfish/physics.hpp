@@ -148,7 +148,7 @@ struct SampleVariance {
     HOTFISH_CUDASHAREDFN volatile SampleVariance& operator+=(
         const volatile SampleVariance& other) volatile {
         variance += other.variance;
-        N += other.N;
+        N = N + other.N;
         return *this;
     }
 
