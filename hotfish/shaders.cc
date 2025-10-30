@@ -333,69 +333,163 @@ HOTFISH_PUBLIC Shader Shader::compile(std::string_view source, ShaderType type) 
 
 namespace shader {
 
-static thread_local AbstractShaderNode* contextNode;
+using Node = AbstractShaderNode;
+
+static thread_local Node* contextNode;
 
 HOTFISH_PUBLIC AbstractShaderNode::AbstractShaderNode(ShaderGraph* graph) {
     this->graph = graph;
     contextNode = this;
 }
 
-HOTFISH_PUBLIC AbstractShaderNode* AbstractShaderNode::context() {
+HOTFISH_PUBLIC Node* AbstractShaderNode::context() {
     return contextNode;
 }
 
 struct DefBuilder {
-    const ShaderGraph* graph;
+    ShaderGraph graph;
     ShaderDef def;
     std::unordered_map<std::string, std::string> vertexAttributes;
-    std::list<AbstractShaderNode*> vnodes;
-    std::list<NodeLink> links;
-    std::unordered_multimap<std::string, AbstractInput*> bindings;
+    std::unordered_multimap<std::string, AbstractInput*> parameters;
+    std::unordered_multimap<std::string, AbstractInput*> vertexInputs;
+    std::vector<Node*> vertexNodes;
+    std::vector<Node*> fragmentNodes;
     std::stringstream vertexMain;
     std::stringstream fragmentMain;
 
-    DefBuilder(const ShaderGraph* graph,
+    DefBuilder(const ShaderGraph& graph,
                const std::list<VertexAttributeDecl>& vertexAttributes)
         : graph(graph) {
         for (auto& a : vertexAttributes)
             this->vertexAttributes.insert_or_assign(a.name, a.glType);
+        add_default_attributes();
         split_shaders();
+        upcast_inputs(vertexNodes);
+        upcast_inputs(fragmentNodes);
+        topo_sort(vertexNodes);
+        topo_sort(fragmentNodes);
         // add_missing_shaders();
-        //topo_sort();
-        //generate_code();
+        // topo_sort();
+        // generate_code();
     }
 
-    ~DefBuilder() {
-        for (auto n : vnodes)
-            delete n;
+    void add_default_attributes() {
+        vertexAttributes.try_emplace("position", "vec3");
     }
 
     void split_shaders() {
-        std::vector<AbstractShaderNode*> fragTerms;
-        std::vector<AbstractShaderNode*> vertexTerms;
-        for (auto n : graph->nodes()) {
+        std::deque<Node*> fq, vq;
+        for (auto n : graph.nodes()) {
             if (dynamic_cast<FragmentOutput*>(n) != nullptr)
-                fragTerms.push_back(n);
+                fq.push_back(n);
             else if (dynamic_cast<VertexOutput*>(n) != nullptr)
-                vertexTerms.push_back(n);
+                vq.push_back(n);
         }
-
+        if (vq.empty()) {
+            auto glPos = graph.add<VertexPosition>();
+            glPos->position = binding("position");
+            vq.push_back(glPos);
+        }
+        if (fq.empty()) {
+            // this will be a boring shader...
+            auto clr = graph.add<FragmentColor>();
+            auto pbr = graph.add<PhysicallyBasedMaterial>();
+            clr->color = pbr->color;
+            fq.push_back(clr);
+        }
+        vertex_closure(vq);
+        std::set<Node*> fn;
+        while (!fq.empty()) {
+            auto n = fq.front(); fq.pop_front();
+            fn.emplace(n);
+            for (auto i : n->inputs()) {
+                auto src = i->source();
+                if (src == nullptr || fn.contains(src->node())) continue;
+                if (dynamic_cast<StageTransitionNode*>(src->node()) != nullptr) {
+                    fn.emplace(src->node());
+                    vq.push_back(src->node());
+                } else  if (dynamic_cast<VertexOnlyNode*>(src->node()) != nullptr ||
+                    std::find(vertexNodes.begin(), vertexNodes.end(),
+                              src->node()) != vertexNodes.end()) {
+                    auto xn = i->makeTransition();
+                    fn.emplace(xn);
+                    vq.push_back(xn);
+                } else {
+                    fq.push_back(src->node());
+                }
+            }
+        }
+        fragmentNodes.reserve(fn.size());
+        std::copy(fn.begin(), fn.end(), std::back_inserter(fragmentNodes));
+        vertex_closure(vq); // in case we added vertex nodes
     }
 
-    std::vector<AbstractShaderNode*> topo_sort(const std::vector<AbstractShaderNode*>& na) {
+    void vertex_closure(std::deque<Node*> vq) {
+        std::set<Node*> vn;
+        while (!vq.empty()) {
+            auto n = vq.front(); vq.pop_front();
+            if (dynamic_cast<FragmentOnlyNode*>(n) != nullptr)
+                throw ShaderCompileError(
+                    typeid(n).name() +
+                    std::string(": fragment-only node used in vertex logic"));
+            vn.emplace(n);
+            for (auto i : n->inputs()) {
+                auto src = i->source();
+                if (src == nullptr || vn.contains(src->node())) continue;
+                vq.push_back(src->node());
+            }
+        }
+        vertexNodes.reserve(vertexNodes.size() + vn.size());
+        std::copy(vn.begin(), vn.end(), std::back_inserter(vertexNodes));
+    }
+
+    void upcast_inputs(std::vector<Node*>& nodes) {
+        std::vector<Node*> added;
+        for (auto n : nodes) {
+            for (auto i : n->inputs()) {
+                if (i->source() != nullptr)
+                    continue;
+                if (i->binding() != nullptr) {
+                    auto it = vertexAttributes.find(i->binding()->name());
+                    if (it == vertexAttributes.end())
+                        parameters.insert({i->binding()->name(), i});
+                    else
+                        vertexInputs.insert({i->binding()->name(), generate_upcast(added, i, it->second)});
+                }
+            }
+        }
+        nodes.reserve(nodes.size() + added.size());
+        std::copy(added.begin(), added.end(), std::back_inserter(nodes));
+    }
+
+    AbstractInput* generate_upcast(std::vector<Node*> addlist, AbstractInput* in, std::string_view glType) {
+        if (in->glType() == glType)
+            return in;
+        if (in->glType() == "vec4") {
+            if (glType == "vec3") {
+                auto cast = graph.add<Vec4FromVec3>();
+                addlist.push_back(cast);
+                graph.sandwich(&cast->xyz, &cast->xyzw, in);
+                return &cast->xyz;
+            }
+        }
+        throw ShaderCompileError(std::string("Cannot convert ") +
+                                 std::string(glType) + std::string(" to ") +
+                                 std::string(in->glType()));
+    }
+
+    std::vector<Node*> topo_sort(const std::vector<Node*>& na) {
         const int n = na.size();
         std::vector<int> indeg (n, 0);
         for (int i = 0; i < n; ++ i) {
             for (auto in : na[i]->inputs())
                 if (in->source() != nullptr)
                     ++indeg[i];
-                else if (in->binding() != nullptr)
-                    bindings.emplace(in->binding()->name(), in);
         }
         std::queue<int> q;
         for (int u = 0; u < n; ++ u)
             if (indeg[u] == 0) q.push(u);
-        std::vector<AbstractShaderNode*> sorted;
+        std::vector<Node*> sorted;
         sorted.reserve(n);
         while (!q.empty()) {
             int u = q.front(); q.pop();
@@ -417,7 +511,7 @@ struct DefBuilder {
 };
 
 HOTFISH_PUBLIC ShaderDef ShaderGraph::compile(const std::list<VertexAttributeDecl>& vertexAttributes) const {
-    auto builder = DefBuilder(this, vertexAttributes);
+    auto builder = DefBuilder(*this, vertexAttributes);
     // work out input layout
     // generate input layout code
     // generate main code

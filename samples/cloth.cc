@@ -1,4 +1,5 @@
 #include <hotfish/hotfish.hpp>
+#include <hotfish/shadergraph.hpp>
 #include <hotfish/scenegraph.hpp>
 #include <hotfish/geometry.hpp>
 #define GLM_FORCE_RADIANS
@@ -9,6 +10,7 @@
 
 using namespace glm;
 using namespace hotfish;
+using namespace hotfish::shader;
 using namespace hotfish::scene;
 using namespace hotfish::geom;
 
@@ -43,6 +45,13 @@ std::unique_ptr<SurfaceMesh> createCloth() {
 }
 
 int main() {
+    ShaderGraph sg;
+    sg.frag(sg.pbr(RGB(0.8, 0.4, 0.2)));
+    VertexAttributes va;
+    va.add<Vec3>("position");
+    va.add<Vec3>("normal");
+    auto def = sg.compile(va);
+    return 0;
     auto window = Window::create(validationEnabled, "Cloth demo", 1600, 900);
     Graphics gfx(window.get());
     gfx.scene->camera(vec3(0, -5, 2), vec3(0, 0, 1), vec3(0, 0, 1));
