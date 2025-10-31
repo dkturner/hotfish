@@ -1403,7 +1403,7 @@ struct SceneReader {
         int totedge = data["totedge"];
         int totpoly = data["totpoly"];
         int totloop = data["totloop"];
-        g::SurfaceMesh meshData;
+        g::SurfaceMeshData meshData;
         if (data.hasAttr("vdata"))
             meshData.vertices = getLayers(data["vdata"], totvert);
         else if (data.hasAttr("mvert"))
@@ -1463,13 +1463,15 @@ struct SceneReader {
             meshData.p2l_ofs.push_back(totpoly);
             meshData.l2c_ofs.push_back(offset);
         }
-        meshData.rebuildConnectivity();
+        auto sumo = g::SurfaceMesh(meshData);
+        auto bvh = sumo.boundingVolumeHierarchy();
+        auto isect = bvh.intersect(g::Vec3(0,-5,2), g::Vec3(0, 5, -1));
 
         // legacy code that generates hard triangulated meshes
-        auto tris_corners = meshData.triangulate();
-        auto vnorms = meshData.calculateVertexNormals();
-        auto c2v = meshData.c2v();
-        auto varr = meshData.positions();
+        auto [tris_corners, poly_indices] = sumo.triangulate();
+        auto vnorms = sumo.calculateVertexNormals();
+        auto c2v = sumo.c2v();
+        auto varr = sumo.positions();
         std::vector<g::Vec3i> tris;
         tris.reserve(tris_corners.size());
         for (auto& t : tris_corners)
@@ -1522,13 +1524,13 @@ struct SceneReader {
             .dtype = hotfish::int32,
         };
         // UV bindings - hack until we do this properly and separate seams
-        if (meshData.corners.hasProperty("UVMap")) {
+        if (sumo.corners.hasProperty("UVMap")) {
             hotfish::scene::VertexBinding ub{};
             std::vector<g::Vec2> uvs;
-            auto uv_data = meshData.corners.property<g::Vec2>("UVMap").data();
+            auto uv_data = sumo.corners.property<g::Vec2>("UVMap").data();
             uvs.resize(totvert);
             for (int i = 0; i < totvert; ++i)
-                uvs[i] = uv_data[meshData.v2c_any[i]];
+                uvs[i] = uv_data[sumo.v2c_any[i]];
             ub.resource = mesh->scene->addResource(uvs.begin(), uvs.end());
             ub.attributes.push_back(hotfish::scene::NamedVertexAttribute{
                 .attribute = {2, 0, 2, hotfish::float32},

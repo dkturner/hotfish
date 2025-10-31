@@ -93,7 +93,7 @@ int main() {
         expect(mesh.numPolygons() == 1_i) << "wrong number of polys after edit";
 
         // triangulate the single face and expect one triangle matching 0,1,2
-        auto tris = mesh.triangulate();
+        auto [tris, pis] = mesh.triangulate();
         expect(tris.size() == 1_i) << "wrong number of triangles after triangulate";
         const auto& t = tris[0];
         expect(t.i0 + t.i1 + t.i2 == 3_i and t.i1 - t.i2 != 0_i) << "bad triangulation";
@@ -123,7 +123,7 @@ int main() {
             mut.addVertex(Vec3{0, 1, 0});
             mut.addPoly(0, 1, 2);
         }
-        auto tris = mesh.triangulate();
+        auto [tris, pis] = mesh.triangulate();
         expect(tris.size() == 1_i) << "bad triangulation";
     };
 
@@ -137,7 +137,7 @@ int main() {
             mut.addVertex(Vec3{0, 1, 0});
             mut.addPoly(0, 1, 2, 3);
         }
-        auto tris = mesh.triangulate();
+        auto [tris, pis] = mesh.triangulate();
         expect(tris.size() == 2_i) << "wrong number of triangles";
         // check the triangles reference the four corners
         std::set<int> verts;
@@ -161,7 +161,7 @@ int main() {
             mut.addVertex(Vec3{0, 1, 0});     // 4
             mut.addPoly(0, 1, 2, 3, 4);
         }
-        auto tris = mesh.triangulate();
+        auto [tris, pis] = mesh.triangulate();
         expect(!tris.empty()) << "no triangles in triangulation";
         // ensure all vertices are covered by triangles
         std::set<int> verts;
@@ -200,7 +200,7 @@ int main() {
         data.loops.resize(2);
 
         SurfaceMesh mesh2(data);
-        auto tris = mesh2.triangulate();
+        auto [tris, pis] = mesh2.triangulate();
         expect(!tris.empty()) << "no triangles in triangulation";
         // ensure hole vertices are not used as part of outer fill (they should
         // be used in triangulation but not as outer boundary) (exploit the fact
@@ -235,7 +235,7 @@ int main() {
 
     "complex_triangulation"_test = [] {
         auto m1 = SurfaceMesh({ {0, 0, 0}, {10, 0, 0}, {10, 0.000001, 0}, {0, 0.000001, 0} }, { { 0,1,2,3 } });
-        auto t1 = m1.triangulate();
+        auto [t1, p1] = m1.triangulate();
         expect(t1.size() == 2_i);
         auto m2 = SurfaceMesh({
             {0, 3, 0}, {0.7, 0.7, 0}, {3, 0, 0}, {0.7, -0.7, 0}, {0, -3, 0}, {-0.7, -0.7, 0}, {-3, 0, 0}, {-0.7, 0.7, 0},  // star pts
@@ -246,7 +246,7 @@ int main() {
             auto e = m2.beginEdit();
             e.addLoop(m2.poly(0), { 10,9,8,11 });
         }
-        auto t2 = m2.triangulate();
+        auto [t2, p2] = m2.triangulate();
         auto inner_poly = std::vector<Vec2>({{0.0f, 0.8f},
                                              {0.4f, 0.0f},
                                              {0.0f, -0.8f},
