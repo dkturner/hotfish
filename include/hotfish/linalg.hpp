@@ -309,6 +309,18 @@ inline float dot(const Vec4f& a, const Vec4f& b) noexcept {
     return a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w;
 }
 
+/// @brief Calculate a normalized vector
+/// @return A vector with length 0 or 1
+inline Vec2f normalize(const Vec2f& v) noexcept { return v.normalized(); }
+
+/// @brief Calculate a normalized vector
+/// @return A vector with length 0 or 1
+inline Vec3f normalize(const Vec3f& v) noexcept { return v.normalized(); }
+
+/// @brief Calculate a normalized vector
+/// @return A vector with length 0 or 1
+inline Vec4f normalize(const Vec4f& v) noexcept { return v.normalized(); }
+
 /// @brief A three-by-three real matrix
 struct Mat3f {
     Mat3f() : cols {} {}

@@ -280,4 +280,101 @@ int main() {
         expect(m.numEdges() == 7_i) << "addPoly resulted in incorrect edges";
         expect(m.corner(3).opp().index() == 8_i) << "addPoly mismatched half-edges";
     };
+
+    "polygon_intersect"_test = [] {
+        // 1) simple convex polygon: unit quad in z=0
+        SurfaceMesh m({{0, 0, 0}, {1, 0, 0}, {1, 1, 0}, {0, 1, 0}},
+                      {{0, 1, 2, 3}});
+
+        // polygon 0 is the quad
+        auto poly = m.poly(0);
+
+        // ray straight down from z=1 through (0.5,0.5)
+        {
+            Vec3 origin{0.5f, 0.5f, 1.0f};
+            Vec3 dir{0.0f, 0.0f, -1.0f};
+
+            auto t = poly.intersect(origin, dir, 100.0f);
+            expect((bool)t) << "expected hit on simple quad";
+            expect(std::abs(t.value() - 1.0f) < 1e-5f)
+                << "expected t=1, got " << t.value();
+        }
+
+        // 2) miss: above (1.5, 0.5) -> outside quad
+        {
+            Vec3 origin{1.5f, 0.5f, 1.0f};
+            Vec3 dir{0.0f, 0.0f, -1.0f};
+            auto t = poly.intersect(origin, dir, 100.0f);
+            expect(!t) << "ray should have missed polygon";
+        }
+
+        // 3) polygon with a hole: outer square 2x2, inner square 0.5x0.5
+        // outer verts (ccw): ( -1,-1 ), ( 1,-1 ), ( 1,1 ), ( -1,1 )
+        // inner loop (hole): ( -0.25,-0.25 ), ( -0.25,0.25 ), ( 0.25,0.25 ), (
+        // 0.25,-0.25 )
+        SurfaceMesh mh(
+            {
+                {-1, -1, 0},
+                {1, -1, 0},
+                {1, 1, 0},
+                {-1, 1, 0},  // 0..3 outer
+                {-0.25f, -0.25f, 0},
+                {-0.25f, 0.25f, 0},
+                {0.25f, 0.25f, 0},
+                {0.25f, -0.25f, 0}  // 4..7 inner
+            },
+            {{0, 1, 2, 3}});
+        {
+            auto ed = mh.beginEdit();
+            // add inner loop to polygon 0
+            ed.addLoop(mh.poly(0), {4, 5, 6, 7});
+        }
+        auto holePoly = mh.poly(0);
+
+        // 3a) ray through outer region (e.g. 0.8,0) should hit
+        {
+            Vec3 origin{0.8f, 0.0f, 2.0f};
+            Vec3 dir{0.0f, 0.0f, -1.0f};
+            auto t = holePoly.intersect(origin, dir, 100.0f);
+            expect(t.has_value()) << "expected hit on polygon outside the hole";
+            expect(std::abs(t.value() - 2.0f) < 1e-5f);
+        }
+
+        // 3b) ray through the hole center (0,0) should NOT hit
+        {
+            Vec3 origin{0.0f, 0.0f, 2.0f};
+            Vec3 dir{0.0f, 0.0f, -1.0f};
+            auto t = holePoly.intersect(origin, dir, 100.0f);
+            expect(!t) << "ray through hole should have been rejected";
+        }
+
+        // 4) backface / wrong side: same quad as (1), but shoot up
+        // {
+        //     Vec3 origin{0.5f, 0.5f, -1.0f};
+        //     Vec3 dir{0.0f, 0.0f, 1.0f};
+        //     auto t = poly.intersect(origin, dir, 100.0f);
+        //     expect(!t) << "ray from back side should not hit with current "
+        //                   "implementation";
+        // }
+        // Removed test case: polygon intersection assumes two-sided
+
+        // 5) skewed ray: start off to the side, aim at the quad
+        {
+            Vec3 origin{-1.0f, 0.5f, 1.0f};
+            // aim at point (0.5,0.5,0)
+            Vec3 target{0.5f, 0.5f, 0.0f};
+            Vec3 dir = normalize(target - origin);
+
+            auto t = poly.intersect(origin, dir, 100.0f);
+            expect(t.has_value()) << "skewed ray should hit";
+            // check that hit is near z=0
+            Vec3 hit = origin + dir * t.value();
+            expect(std::abs(hit.z) < 1e-4f)
+                << "skewed ray hit should lie on polygon plane, got z="
+                << hit.z;
+            // and that x,y are inside
+            expect(hit.x > -1e-4f && hit.x < 1.0f + 1e-4f);
+            expect(hit.y > -1e-4f && hit.y < 1.0f + 1e-4f);
+        }
+    };
 }
