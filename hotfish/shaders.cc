@@ -34,6 +34,8 @@ const char* FragmentPreamble = R"SHADER(
 
 #define M_PI 3.1415926535897932384626433832795
 
+layout(location = 0) out vec4 outColor;
+
 float phongShading(vec4 material, vec3 eyeDir, vec3 lightDir, vec3 normal) {
     vec3 refl = 2 * dot(normal, lightDir) * normal - lightDir;
     return material.x + material.y * dot(lightDir, normal) + material.z * pow(dot(refl, eyeDir), material.w);
@@ -334,8 +336,19 @@ HOTFISH_PUBLIC Shader Shader::compile(std::string_view source, ShaderType type) 
 namespace shader {
 
 using Node = AbstractShaderNode;
+using SymbolMap = std::unordered_map<AbstractOutput*, std::string>;
 
 static thread_local Node* contextNode;
+
+template <typename T>
+inline bool contains(const std::vector<T>& items, const T& item) {
+    return std::find(items.begin(), items.end(), item) != items.end();
+}
+
+template <typename T>
+inline int index(const std::vector<T>& items, const T& item) {
+    return std::distance(items.begin(), std::find(items.begin(), items.end(), item));
+}
 
 HOTFISH_PUBLIC AbstractShaderNode::AbstractShaderNode(ShaderGraph* graph) {
     this->graph = graph;
@@ -346,14 +359,112 @@ HOTFISH_PUBLIC Node* AbstractShaderNode::context() {
     return contextNode;
 }
 
+class CodeGen : public AbstractShaderNodeVisitor {
+public:
+    std::ostream& str;
+    const std::vector<Node*>& nodes;
+    const std::vector<StageTransitionNode*>& transitions;
+    std::unordered_map<AbstractOutput*, std::string>& symtab;
+
+    static inline bool emit_lit(std::ostream& s, Input<Vec3f>* in) noexcept {
+        if (in == nullptr) return false;
+        auto& v = in->defaultValue();
+        s << "vec3(" << v.x << "," << v.y << "," << v.z << ")";
+        return true;
+    }
+
+    static inline bool emit_lit(std::ostream& s, Input<Vec4f>* in) noexcept {
+        if (in == nullptr) return false;
+        auto& v = in->defaultValue();
+        s << "vec4(" << v.x << "," << v.y << "," << v.z << "," << v.w << ")";
+        return true;
+    }
+
+    static inline bool emit_lit(std::ostream& s, Input<float>* in) noexcept {
+        if (in == nullptr) return false;
+        auto& v = in->defaultValue();
+        s << v;
+        return true;
+    }
+
+    static std::ostream& literal(std::ostream& s, AbstractInput& in) {
+        if (emit_lit(s, dynamic_cast<Input<Vec3f>*>(&in))) return s;
+        if (emit_lit(s, dynamic_cast<Input<Vec4f>*>(&in))) return s;
+        if (emit_lit(s, dynamic_cast<Input<float>*>(&in))) return s;
+        throw std::logic_error("not implemented");
+    }
+
+    struct InputStreamer {
+        CodeGen* cg;
+        AbstractInput& in;
+        InputStreamer(CodeGen* cg, AbstractInput& in) : cg(cg), in(in) {}
+        friend inline std::ostream& operator << (std::ostream& s, const InputStreamer& me) {
+            auto src = me.in.source();
+            if (src != nullptr) return s << me.cg->symtab[src];
+            if (me.in.binding() != nullptr) return s << "binding(" << me.in.binding()->name() << ")"; //throw std::logic_error("not implemented");
+            return literal(s, me.in);
+        }
+    };
+
+    InputStreamer input(AbstractInput& in) { return InputStreamer(this, in); }
+
+    CodeGen(std::ostream& str, const std::vector<Node*>& nodes,
+            const std::vector<StageTransitionNode*>& transitions,
+            std::unordered_map<AbstractOutput*, std::string>& symtab)
+        : str(str), nodes(nodes), transitions(transitions), symtab(symtab) {}
+
+    void visit(PhysicallyBasedMaterial* node) override {
+        str << symtab[&node->color] << " = pbr(" << input(node->baseColor)
+            << "," << input(node->metallic) << "," << input(node->roughness)
+            << "," << input(node->IOR) << "," << input(node->alpha) << ","
+            << input(node->normal) << ");" << std::endl;
+    }
+    void visit(StageTransitionNode* node, std::string_view glType) override {
+        bool isIncoming = false;
+        for (auto in : node->inputs()) {
+            if (!contains(nodes, in->source()->node())) {
+                isIncoming = true;
+                break;
+            }
+        }
+        int id = index(transitions, node);
+        std::string name = "x" + std::to_string(id);
+        if (isIncoming)
+            str << symtab[node->output()] << " = " << name << ";" << std::endl;
+        else
+            str << name << " = " << input(*node->input()) << ";" << std::endl;
+    }
+    void visit(Vec4FromVec3* node) override {
+        str << symtab[&node->xyzw] << " = vec4(" << input(node->xyz) << ","
+            << input(node->w) << ")" << std::endl;
+    }
+    void visit(VertexPosition* node) override {
+        str << "gl_Position = " << input(node->position) << ";" << std::endl;
+    }
+    void visit(FragmentColor* node) override {
+        str << "outColor = " << input(node->color) << ";" << std::endl;
+    }
+    void visit(BindingNode* node) override {
+        str << symtab[node->outputs()[0]] << " = ";
+        switch (node->scope()) {
+            case BindingScope::VERTEX: str << "v_" << node->name(); break;
+            default: throw std::logic_error("not implemented");
+        }
+        str << ";" << std::endl;
+    }
+};
+
 struct DefBuilder {
     ShaderGraph graph;
     ShaderDef def;
     std::unordered_map<std::string, std::string> vertexAttributes;
     std::unordered_multimap<std::string, AbstractInput*> parameters;
     std::unordered_multimap<std::string, AbstractInput*> vertexInputs;
+    std::vector<StageTransitionNode*> transitions;
     std::vector<Node*> vertexNodes;
     std::vector<Node*> fragmentNodes;
+    SymbolMap vertexSyms;
+    SymbolMap fragmentSyms;
     std::stringstream vertexMain;
     std::stringstream fragmentMain;
 
@@ -363,14 +474,42 @@ struct DefBuilder {
         for (auto& a : vertexAttributes)
             this->vertexAttributes.insert_or_assign(a.name, a.glType);
         add_default_attributes();
+        upcast_inputs();
         split_shaders();
-        upcast_inputs(vertexNodes);
-        upcast_inputs(fragmentNodes);
-        topo_sort(vertexNodes);
-        topo_sort(fragmentNodes);
+        vertexNodes = topo_sort(vertexNodes);
+        fragmentNodes = topo_sort(fragmentNodes);
+        vertexMain << "void main() {" << std::endl;
+        fragmentMain << "void main() {" << std::endl;
+        vertexSyms = generate_symbols(vertexNodes, vertexMain);
+        fragmentSyms = generate_symbols(fragmentNodes, fragmentMain);
+        CodeGen vcg(vertexMain, vertexNodes, transitions, vertexSyms);
+        for (auto n : vertexNodes) n->receive(&vcg);
+        CodeGen fcg(fragmentMain, fragmentNodes, transitions, fragmentSyms);
+        for (auto n : fragmentNodes) n->receive(&fcg);
+        vertexMain << "}" << std::endl;
+        fragmentMain << "}" << std::endl;
+        std::cout << fragmentMain.str();
+        std::cout << vertexMain.str();
+        //
+        // we need ParameterBinding and StageInputBinding
+        //
         // add_missing_shaders();
         // topo_sort();
         // generate_code();
+    }
+
+    SymbolMap generate_symbols(std::vector<Node*>& nodes, std::stringstream& main) {
+        int count = 0;
+        SymbolMap map;
+        for (auto n : nodes) {
+            for (auto o : n->outputs()) {
+                auto name = std::string("t") + std::to_string(count);
+                map[o] = name;
+                main << o->glType() << " " << name << ";" << std::endl;
+                ++count;
+            }
+        }
+        return map;
     }
 
     void add_default_attributes() {
@@ -397,8 +536,9 @@ struct DefBuilder {
             clr->color = pbr->color;
             fq.push_back(clr);
         }
-        vertex_closure(vq);
+        std::set<Node*> vn;
         std::set<Node*> fn;
+        vertex_closure(vn, vq);
         while (!fq.empty()) {
             auto n = fq.front(); fq.pop_front();
             fn.emplace(n);
@@ -408,10 +548,11 @@ struct DefBuilder {
                 if (dynamic_cast<StageTransitionNode*>(src->node()) != nullptr) {
                     fn.emplace(src->node());
                     vq.push_back(src->node());
-                } else  if (dynamic_cast<VertexOnlyNode*>(src->node()) != nullptr ||
+                } else if (!src->node()->stageValidity().anySet(NodeStageValidity::FRAGMENT) ||
                     std::find(vertexNodes.begin(), vertexNodes.end(),
                               src->node()) != vertexNodes.end()) {
                     auto xn = i->makeTransition();
+                    transitions.push_back(xn);
                     fn.emplace(xn);
                     vq.push_back(xn);
                 } else {
@@ -419,19 +560,20 @@ struct DefBuilder {
                 }
             }
         }
+        vertex_closure(vn, vq);  // in case we added vertex nodes
+        vertexNodes.reserve(vertexNodes.size() + vn.size());
+        std::copy(vn.begin(), vn.end(), std::back_inserter(vertexNodes));
         fragmentNodes.reserve(fn.size());
         std::copy(fn.begin(), fn.end(), std::back_inserter(fragmentNodes));
-        vertex_closure(vq); // in case we added vertex nodes
     }
 
-    void vertex_closure(std::deque<Node*> vq) {
-        std::set<Node*> vn;
+    void vertex_closure(std::set<Node*>& vn, std::deque<Node*>& vq) {
         while (!vq.empty()) {
             auto n = vq.front(); vq.pop_front();
-            if (dynamic_cast<FragmentOnlyNode*>(n) != nullptr)
+            if (!n->stageValidity().anySet(NodeStageValidity::VERTEX))
                 throw ShaderCompileError(
                     typeid(n).name() +
-                    std::string(": fragment-only node used in vertex logic"));
+                    std::string(": non-vertex node used in vertex logic"));
             vn.emplace(n);
             for (auto i : n->inputs()) {
                 auto src = i->source();
@@ -439,36 +581,53 @@ struct DefBuilder {
                 vq.push_back(src->node());
             }
         }
-        vertexNodes.reserve(vertexNodes.size() + vn.size());
-        std::copy(vn.begin(), vn.end(), std::back_inserter(vertexNodes));
     }
 
-    void upcast_inputs(std::vector<Node*>& nodes) {
-        std::vector<Node*> added;
-        for (auto n : nodes) {
+    template <typename T>
+    BindingNode* cons_binding(BindingScope scope, std::string_view name) {
+        switch (scope) {
+            case BindingScope::VERTEX: return graph.add<VertexAttributeBinding<T>>(name);
+            case BindingScope::MATERIAL: return graph.add<ParameterBinding<T>>(name);
+        }
+        throw std::logic_error("not implemented");
+    }
+
+    BindingNode* create_binding_node(AbstractInput* in, BindingScope scope) {
+        if (in->glType() == "vec3") return cons_binding<Vec3f>(scope, in->binding()->name());
+        else if (in->glType() == "vec4") return cons_binding<Vec4f>(scope, in->binding()->name());
+        else if (in->glType() == "float") return cons_binding<float>(scope, in->binding()->name());
+        throw std::logic_error("not implemented");
+    }
+
+    void upcast_inputs() {
+        for (auto n : graph.nodes()) {
+            auto t = dynamic_cast<StageTransitionNode*>(n);
+            if (t != nullptr) transitions.push_back(t);
             for (auto i : n->inputs()) {
                 if (i->source() != nullptr)
                     continue;
                 if (i->binding() != nullptr) {
                     auto it = vertexAttributes.find(i->binding()->name());
-                    if (it == vertexAttributes.end())
+                    if (it == vertexAttributes.end()) {
+                        auto b = create_binding_node(i, BindingScope::MATERIAL);
+                        graph.link(b->valueOutput(), i);
                         parameters.insert({i->binding()->name(), i});
-                    else
-                        vertexInputs.insert({i->binding()->name(), generate_upcast(added, i, it->second)});
+                    } else {
+                        auto b = create_binding_node(i, BindingScope::VERTEX);
+                        graph.link(b->valueOutput(), i);
+                        vertexInputs.insert({i->binding()->name(), generate_upcast(i, it->second)});
+                    }
                 }
             }
         }
-        nodes.reserve(nodes.size() + added.size());
-        std::copy(added.begin(), added.end(), std::back_inserter(nodes));
     }
 
-    AbstractInput* generate_upcast(std::vector<Node*> addlist, AbstractInput* in, std::string_view glType) {
+    AbstractInput* generate_upcast(AbstractInput* in, std::string_view glType) {
         if (in->glType() == glType)
             return in;
         if (in->glType() == "vec4") {
             if (glType == "vec3") {
                 auto cast = graph.add<Vec4FromVec3>();
-                addlist.push_back(cast);
                 graph.sandwich(&cast->xyz, &cast->xyzw, in);
                 return &cast->xyz;
             }
@@ -483,7 +642,7 @@ struct DefBuilder {
         std::vector<int> indeg (n, 0);
         for (int i = 0; i < n; ++ i) {
             for (auto in : na[i]->inputs())
-                if (in->source() != nullptr)
+                if (in->source() != nullptr && contains(na, in->source()->node()))
                     ++indeg[i];
         }
         std::queue<int> q;
@@ -498,7 +657,7 @@ struct DefBuilder {
                 for (auto dest : out->targets()) {
                     auto it = std::find(na.begin(), na.end(), dest->node());
                     if (it == na.end())
-                        throw hotfish::ShaderCompileError("shader node has link to node not in the graph");
+                        continue; // not in the subgraph
                     int v = it - na.begin();
                     if (--indeg[v] == 0) q.push(v);
                 }

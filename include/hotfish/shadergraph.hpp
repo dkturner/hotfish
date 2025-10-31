@@ -41,15 +41,16 @@ template<> inline std::string_view glType<bool>() { return "bool"; }
 
 class ShaderGraph;
 class AbstractShaderNode;
+class AbstractShaderNodeVisitor;
 
-/// @brief Represents a parameter binding for an @ref Input
-class ParameterBinding {
+/// @brief Represents a binding for an @ref Input
+class InputBinding {
     std::string nm;
 
    public:
-    ParameterBinding() = default;
+    InputBinding() = default;
     /// @brief Construct with the parameter name
-    ParameterBinding(std::string_view name) : nm(name) {}
+    InputBinding(std::string_view name) : nm(name) {}
 
     /// @brief Get the parameter name
     const std::string& name() const noexcept { return nm; }
@@ -58,8 +59,8 @@ class ParameterBinding {
     bool valid() const noexcept { return nm.size() > 0; }
 };
 
-inline ParameterBinding binding(std::string_view name) {
-    return ParameterBinding(name);
+inline InputBinding binding(std::string_view name) {
+    return InputBinding(name);
 }
 
 namespace {
@@ -78,6 +79,7 @@ inline constexpr bool is_missing(const Missing&) {
 }  // namespace
 
 class AbstractOutput;
+class StageTransitionNode;
 
 /// @brief Base class for inputs to allow type-independent handling
 class AbstractInput {
@@ -91,9 +93,9 @@ public:
     virtual AbstractOutput* source() = 0;
     /// @brief Gets the parameter binding for this input
     /// @return A pointer to the binding, or `nullptr`
-    virtual const ParameterBinding* binding() const = 0;
+    virtual const InputBinding* binding() const = 0;
     /// @brief Creates a @ref StageTransition node suitable for this input
-    virtual AbstractShaderNode* makeTransition() = 0;
+    virtual StageTransitionNode* makeTransition() = 0;
 };
 
 /// @brief Base class for outputs to allow type-independent handling
@@ -105,6 +107,45 @@ public:
     virtual AbstractShaderNode* node() = 0;
     /// @brief Gets a vector of the input pins to which this output is connected
     virtual std::vector<AbstractInput*> targets() = 0;
+};
+
+/// @brief Flags indicating which shader stage a node may be used in
+struct NodeStageValidity {
+    /// @brief Internal enumeration
+    enum T {
+        /// @brief Valid for tessellation control
+        TESS_CONTROL = 0x01,
+        /// @brief Valid for tessellation evaluation
+        TESS_EVAL    = 0x02,
+        /// @brief Valid for mesh shaders
+        MESH         = 0x04,
+        /// @brief Valid for vertex shaders
+        VERTEX       = 0x08,
+        /// @brief Valid for fragment shaders
+        FRAGMENT     = 0x10,
+        /// @brief Valid for compute shaders
+        COMPUTE      = 0x20,
+        /// @brief Valid for all stages
+        ALL          = 0xFF
+    } /** @brief enum storage */ t = ALL;
+    /// @brief Construct from enumeration type
+    NodeStageValidity(T t) : t(t) {}
+    /// @brief Implicity convert to enumeration type
+    operator T () const noexcept { return t; }
+    /// @brief Set flags
+    NodeStageValidity& operator |=(const NodeStageValidity& rhs) { t = T(int(t) | int(rhs.t)); return *this; }
+    /// @brief Union flags
+    NodeStageValidity operator |(const NodeStageValidity& rhs) { return T(int(t) | int(rhs.t)); }
+    /// @brief Intersect flags
+    NodeStageValidity& operator &=(const NodeStageValidity& rhs) { t = T(int(t) & int(rhs.t)); return *this; }
+    /// @brief Intersect flags
+    NodeStageValidity operator &(const NodeStageValidity& rhs) { return T(int(t) & int(rhs.t)); }
+    /// @brief `true` if any flags are set
+    operator bool () const noexcept { return t != 0; }
+    /// @brief `true` if any of `flag` are set
+    bool anySet(T flag) const noexcept { return (t & flag) != 0; }
+    /// @brief `true` if all of `flag` are set
+    bool allSet(T flag) const noexcept { return (t & flag) == flag; }
 };
 
 /// @brief Base class for shader nodes
@@ -121,7 +162,7 @@ protected:
     ShaderGraph* graph;
     /// @brief List of inputs
     std::vector<AbstractInput*> ins;
-    /// @brief Lits of outputs
+    /// @brief List of outputs
     std::vector<AbstractOutput*> outs;
     /// @brief Protected constructor
     HOTFISH_PUBLIC AbstractShaderNode(ShaderGraph* graph);
@@ -134,6 +175,10 @@ public:
     const std::vector<AbstractOutput*>& outputs() const { return outs; }
     /// @brief Copy this node to another graph (without links)
     virtual AbstractShaderNode* copy(ShaderGraph* target) const = 0;
+    /// @brief Which shader stages this node can be used in
+    virtual NodeStageValidity stageValidity() const = 0;
+    /// @brief Visitor pattern implementation
+    virtual void receive(AbstractShaderNodeVisitor* visitor) = 0;
 };
 
 /// @brief Wrapper for shader node output properties
@@ -162,7 +207,7 @@ template <typename Value>
 class Input : public AbstractInput {
     AbstractShaderNode* n;
     Value value;
-    ParameterBinding bind;
+    InputBinding bind;
 public:
     Input(const Input& other) : value(other.value), bind(other.bind) {
         n = AbstractShaderNode::context();
@@ -174,12 +219,12 @@ public:
         n->addInput(this);
     }
     /// @brief Define an input with a default binding and no default value
-    Input(ParameterBinding defaultBinding) : bind(defaultBinding) {
+    Input(InputBinding defaultBinding) : bind(defaultBinding) {
         n = AbstractShaderNode::context();
         n->addInput(this);
     }
     /// @brief Define an input with a default binding, and a fall-back default value
-    Input(const Value& defaultValue, ParameterBinding defaultBinding)
+    Input(const Value& defaultValue, InputBinding defaultBinding)
         : value(defaultValue), bind(defaultBinding) {
         n = AbstractShaderNode::context();
         n->addInput(this);
@@ -189,50 +234,91 @@ public:
     /// @brief Gets the node to which this input belongs
     AbstractShaderNode* node() override { return n; }
     /// @brief Gets the binding for this input
-    const ParameterBinding* binding() const override { if (bind.valid()) return &bind; return nullptr; }
+    const InputBinding* binding() const override { if (bind.valid()) return &bind; return nullptr; }
+    /// @brief Get the default value for this input
+    const Value& defaultValue() const noexcept { return value; }
     /// @brief Link this input to another node's output
     inline Output<Value>& operator = (Output<Value>& linkage);
     /// @brief Set this input's default value
     inline Value& operator = (const Value& value) { return this->value = value; }
     /// @brief Bind this input to a shader parameter or input
-    inline ParameterBinding& operator = (const ParameterBinding& binding) { return this->bind = binding; }
+    inline InputBinding& operator=(const InputBinding& binding) { return this->bind = binding; }
     AbstractOutput* source() override;
-    AbstractShaderNode* makeTransition() override;
-};
-
-/// @brief Intermediate class for tagging nodes that can only live in the vertex shader
-class VertexOnlyNode : public AbstractShaderNode {
-protected:
-    /// @brief Pass-through constructor
-    VertexOnlyNode(ShaderGraph* graph) : AbstractShaderNode(graph) {}
+    StageTransitionNode* makeTransition() override;
 };
 
 /// @brief Intermediate class for tagging vertex shader outputs
-class VertexOutput : public VertexOnlyNode {
+class VertexOutput : public AbstractShaderNode {
 protected:
     /// @brief Pass-through constructor
-    VertexOutput(ShaderGraph* graph) : VertexOnlyNode(graph) {}
-};
-
-/// @brief Intermediate class for tagging nodes that can only live in the fragment shader
-class FragmentOnlyNode : public AbstractShaderNode {
-   protected:
-    /// @brief Pass-through constructor
-    FragmentOnlyNode(ShaderGraph* graph) : AbstractShaderNode(graph) {}
+ VertexOutput(ShaderGraph* graph) : AbstractShaderNode(graph) {}
 };
 
 /// @brief Intermediate class for tagging fragment shader outputs
-class FragmentOutput : public FragmentOnlyNode {
+class FragmentOutput : public AbstractShaderNode {
 protected:
     /// @brief Pass-through constructor
-    FragmentOutput(ShaderGraph* graph) : FragmentOnlyNode(graph) {}
+    FragmentOutput(ShaderGraph* graph) : AbstractShaderNode(graph) {}
 };
 
 /// @brief Intermediate class for tagging nodes that transition between shaders
 class StageTransitionNode : public AbstractShaderNode {
-   protected:
+protected:
     /// @brief Pass-through constructor
     StageTransitionNode(ShaderGraph* graph) : AbstractShaderNode(graph) {}
+public:
+    /// @brief The input of this transition
+    virtual AbstractInput* input() = 0;
+    /// @brief The output of this transition
+    virtual AbstractOutput* output() = 0;
+};
+
+/// @brief Represents the scope of a binding based on its intended use case
+struct BindingScope {
+    /// @brief Internal enum type
+    enum T {
+        /// @brief static / texture data
+        TEXTURE  = 0x00,
+        /// @brief large data, typically stored in an SSBO
+        OBJECT   = 0x10,
+        /// @brief frame data, typically stored in a UBO
+        FRAME    = 0x20,
+        /// @brief per-material data, stored in fixed material UBO
+        MATERIAL = 0x30,
+        /// @brief per-vertex data, stored in the vertex attributes
+        VERTEX   = 0x40,
+        /// @brief dynamic / per-draw data, stored in push constants
+        DYNAMIC  = 0x50,
+        /// @brief shared with the CPU, typically for compute
+        SHARED   = 0x60,
+    } /** @brief storage for enum */ t;
+    /// @brief Construct from a enumeration type
+    BindingScope(T t) : t(t) {}
+    /// @brief Implicit conversion to enumeration type
+    operator T () const noexcept { return t; }
+};
+
+/// @brief Intermediate class for tagging nodes that bind to layouts
+class BindingNode : public AbstractShaderNode {
+protected:
+    /// @brief Name to bind to
+    std::string m_name;
+    /// @brief Pass-through constructor
+    BindingNode(ShaderGraph* graph) : AbstractShaderNode(graph) {}
+    /// @brief Copy constructor
+    BindingNode(const BindingNode& other)
+        : AbstractShaderNode(other.graph), m_name(other.m_name) {}
+
+public:
+    /// @brief Name this node binds to
+    std::string_view name() const { return m_name; }
+    /// @brief GLSL type of the value expected
+    virtual std::string_view glType() const = 0;
+    /// @brief Intended scope of the binding
+    virtual BindingScope scope() const = 0;
+    /// @brief Contract is that a BindingNode always has a single output
+    virtual AbstractOutput* valueOutput() = 0;
+    void receive(AbstractShaderNodeVisitor* visitor) override;
 };
 
 /// @brief A vertex attribute declaration (type and name)
@@ -281,6 +367,7 @@ class ShaderGraph {
 public:
     ShaderGraph() = default;
 
+    /// @brief Copy constructor
     ShaderGraph(const ShaderGraph& other) {
         std::unordered_map<AbstractShaderNode*, AbstractShaderNode*> copies;
         for (auto n : other.m_nodes)
@@ -399,6 +486,28 @@ std::vector<AbstractInput*> Output<Value>::targets() {
     return ins;
 }
 
+class StageTransitionNode;
+class PhysicallyBasedMaterial;
+class Vec4FromVec3;
+class VertexPosition;
+class FragmentColor;
+
+/// @brief ABC for a shader node visitor
+class AbstractShaderNodeVisitor {
+public:
+    /// @brief Visit a PBR node
+    virtual void visit(PhysicallyBasedMaterial* node) = 0;
+    /// @brief Visit a stage transition node
+    virtual void visit(StageTransitionNode* node, std::string_view glType) = 0;
+    /// @brief Visit a vec4(vec3, k) node
+    virtual void visit(Vec4FromVec3* node) = 0;
+    /// @brief Visit a gl_Position node
+    virtual void visit(VertexPosition* node) = 0;
+    /// @brief Visit a gl_FragColor node
+    virtual void visit(FragmentColor* node) = 0;
+    /// @brief Visit a binding node
+    virtual void visit(BindingNode* node) = 0;
+};
 
 /// @brief Implements shading based on bidirectional scattering distribution functions (BSDF)
 class PhysicallyBasedMaterial : public AbstractShaderNode {
@@ -434,6 +543,8 @@ class PhysicallyBasedMaterial : public AbstractShaderNode {
     AbstractShaderNode* copy(ShaderGraph* target) const override {
         return target->add<PhysicallyBasedMaterial, const PhysicallyBasedMaterial&>(*this);
     }
+    NodeStageValidity stageValidity() const override { return NodeStageValidity::FRAGMENT; }
+    void receive(AbstractShaderNodeVisitor* visitor) override { visitor->visit(this); };
 };
 
 template <typename BC, typename M, typename R, typename IOR, typename A, typename N>
@@ -464,6 +575,12 @@ public:
     AbstractShaderNode* copy(ShaderGraph* target) const override {
         return target->add<StageTransition, const StageTransition&>(*this);
     }
+    NodeStageValidity stageValidity() const override { return NodeStageValidity::ALL; }
+    void receive(AbstractShaderNodeVisitor* visitor) override {
+        visitor->visit(this, glType<TValue>());
+    };
+    AbstractInput* input() override { return &in; }
+    AbstractOutput* output() override { return &out; }
 };
 
 /// @brief Construct a vec4 from a vec3 plus a w coordinate
@@ -482,6 +599,10 @@ public:
     AbstractShaderNode* copy(ShaderGraph* target) const override {
         return target->add<Vec4FromVec3, const Vec4FromVec3&>(*this);
     }
+    NodeStageValidity stageValidity() const override { return NodeStageValidity::ALL; }
+    void receive(AbstractShaderNodeVisitor* visitor) override {
+        visitor->visit(this);
+    };
 };
 
 /// @brief Terminal node representing the vertex position output from the vertex
@@ -499,6 +620,10 @@ public:
     AbstractShaderNode* copy(ShaderGraph* target) const override {
         return target->add<VertexPosition, const VertexPosition&>(*this);
     }
+    NodeStageValidity stageValidity() const override { return NodeStageValidity::VERTEX; }
+    void receive(AbstractShaderNodeVisitor* visitor) override {
+        visitor->visit(this);
+    };
 };
 
 /// @brief Terminal node representing color output from the fragment shader
@@ -515,6 +640,10 @@ public:
     AbstractShaderNode* copy(ShaderGraph* target) const override {
         return target->add<FragmentColor, const FragmentColor&>(*this);
     }
+    NodeStageValidity stageValidity() const override { return NodeStageValidity::FRAGMENT; }
+    void receive(AbstractShaderNodeVisitor* visitor) override {
+        visitor->visit(this);
+    };
 };
 
 inline Output<Vec4f>& ShaderGraph::frag(Output<Vec4f>& color) {
@@ -522,8 +651,56 @@ inline Output<Vec4f>& ShaderGraph::frag(Output<Vec4f>& color) {
     return node->color = color;
 }
 
+void BindingNode::receive(AbstractShaderNodeVisitor* visitor) {
+    return visitor->visit(this);
+}
+
+/// @brief Binding to a shader parameter
 template <typename Value>
-AbstractShaderNode* Input<Value>::makeTransition() {
+class ParameterBinding : public BindingNode {
+    friend class ShaderGraph;
+    ParameterBinding(ShaderGraph* graph, std::string_view name): BindingNode(graph) { m_name = name; }
+    ParameterBinding(ShaderGraph* graph, const ParameterBinding& other)
+        : BindingNode(graph) { m_name = other.m_name; }
+public:
+    /// @brief Value of the parameter
+    Output<Value> value;
+    AbstractShaderNode* copy(ShaderGraph* target) const override {
+        return target->add<ParameterBinding, const ParameterBinding&>(*this);
+    }
+    /// @brief GLSL type of the value
+    std::string_view glType() const override { return shader::glType<Value>(); }
+    /// @brief Scope of the binding (material parameter)
+    BindingScope scope() const override { return BindingScope::MATERIAL; }
+    /// @brief Output value of the binding
+    AbstractOutput* valueOutput() override { return &value; }
+    NodeStageValidity stageValidity() const override { return NodeStageValidity::ALL; }
+};
+
+/// @brief Binding to a vertex attribute
+template <typename Value>
+class VertexAttributeBinding : public BindingNode {
+    friend class ShaderGraph;
+    VertexAttributeBinding(ShaderGraph* graph, std::string_view name) : BindingNode(graph) { m_name = name; }
+    VertexAttributeBinding(ShaderGraph* graph, const VertexAttributeBinding& other)
+        : BindingNode(graph) { m_name = other.m_name; }
+public:
+    /// @brief Value of the parameter
+    Output<Value> value;
+    AbstractShaderNode* copy(ShaderGraph* target) const override {
+        return target->add<VertexAttributeBinding, const VertexAttributeBinding&>(*this);
+    }
+    /// @brief GLSL type of the value
+    std::string_view glType() const override { return shader::glType<Value>(); }
+    /// @brief Scope of the binding (material parameter)
+    BindingScope scope() const override { return BindingScope::VERTEX; }
+    /// @brief Output value of the binding
+    AbstractOutput* valueOutput() override { return &value; }
+    NodeStageValidity stageValidity() const override { return NodeStageValidity::VERTEX; }
+};
+
+template <typename Value>
+StageTransitionNode* Input<Value>::makeTransition() {
     using TransitionType = StageTransition<Value>;
     auto xn = node()->graph->template add<TransitionType>();
     node()->graph->sandwich(&xn->in, &xn->out, this);

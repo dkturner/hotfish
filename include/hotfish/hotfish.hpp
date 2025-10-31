@@ -101,7 +101,7 @@ private:
     }
 };
 
-class ShaderCompileError : std::exception {
+class ShaderCompileError : public std::exception {
    public:
     ShaderCompileError(const std::string& message) { this->message = message; }
 
