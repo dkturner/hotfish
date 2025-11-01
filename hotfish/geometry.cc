@@ -23,8 +23,8 @@ struct EdgeHash {
     }
 };
 
-void HOTFISH_PUBLIC SurfaceMesh::rebuildConnectivity() {
-    const int INVALID = SurfaceMeshData::INVALID;
+void HOTFISH_PUBLIC PolygonMesh::rebuildConnectivity() {
+    const int INVALID = PolygonMeshData::INVALID;
     const int V = static_cast<int>(vertices.size());
     const int C = static_cast<int>(corners.size());
     const int L = static_cast<int>(l2c_ofs.size()) - 1;
@@ -160,6 +160,20 @@ static inline bool point_in_tri(const Vec2& p, const Vec2& a, const Vec2& b,
     return !(has_neg && has_pos);
 }
 
+static inline bool point_in_poly(const Vec2& p, const std::vector<Vec2>& poly) {
+    const int n = poly.size();
+    bool intersect = false;
+    for (int i = 0; i < n; ++ i) {
+        int j = (i + 1 == n) ? 0 : i + 1;
+        if (std::abs(poly[i].y - poly[j].y) < 1e-12f) continue;
+        float s = (poly[i].y - p.y) / (poly[i].y - poly[j].y);
+        if (s < 0 || s > 1) continue;
+        if (poly[i].x - p.x > s * (poly[i].x - poly[j].x)) continue;
+        intersect = !intersect;
+    }
+    return intersect;
+}
+
 static inline bool segments_strictly_intersect(const Vec2& a, const Vec2& b,
                                                const Vec2& c, const Vec2& d,
                                                float eps = 1e-7) {
@@ -186,7 +200,7 @@ inline void prune_collinear(std::vector<int>& loop, const std::vector<Vec2>& P, 
     if (out.size() >= 3) loop.swap(out);
 }
 
-inline Vec3 newell(const SurfaceMesh* mesh, const std::vector<int>& r) {
+inline Vec3 newell(const PolygonMesh* mesh, const std::vector<int>& r) {
     const Vec3* positions = mesh->positions();
     const int* c2v = mesh->c2v();
     double nx = 0, ny = 0, nz = 0;
@@ -458,7 +472,7 @@ static inline void earclip_ccw(const std::vector<Vec2>& P,
     }
 }
 
-inline std::vector<std::vector<int>> gatherFaceRings(const SurfaceMesh* mesh, int p) {
+inline std::vector<std::vector<int>> gatherFaceRings(const PolygonMesh* mesh, int p) {
     const int ls = mesh->p2l_ofs[p];
     const int le = mesh->p2l_ofs[p + 1];
 
@@ -495,11 +509,13 @@ inline std::vector<std::vector<int>> gatherFaceRings(const SurfaceMesh* mesh, in
     return rings;  // outer first; orientation handled later
 }
 
-std::vector<Vec3i> HOTFISH_PUBLIC SurfaceMesh::triangulate(bool force_ccw) const {
+HOTFISH_PUBLIC std::pair<std::vector<Vec3i>, std::vector<int>> PolygonMesh::triangulate(bool force_ccw) const {
     auto pos = positions();
     auto c2v = this->c2v();
     std::vector<Vec3i> indices;
+    std::vector<int> polyIndices;
     indices.reserve(numPolygons() * 6);
+    polyIndices.reserve(numPolygons() * 6);
     for (int p = 0; p < numPolygons(); ++p) {
         // 1) collect rings
         auto rings = gatherFaceRings(this, p);
@@ -576,15 +592,17 @@ std::vector<Vec3i> HOTFISH_PUBLIC SurfaceMesh::triangulate(bool force_ccw) const
         // We already enforced CCW in the face plane; if you want backface
         // culling to be consistent in world space, you could flip by a global
         // rule here.
-        for (auto& tri : local_tris)
+        for (auto& tri : local_tris) {
             indices.push_back({l2g[tri[0]], l2g[tri[1]], l2g[tri[2]]});
+            polyIndices.push_back(p);
+        }
     }
-    return indices;
+    return { indices, polyIndices };
 }
 
 // -------------------------- normal calculation --------------------------------------
 
-static inline void calcNormals(const SurfaceMesh* m, std::vector<Vec3>* N_p, std::vector<Vec3>* N_v) {
+static inline void calcNormals(const PolygonMesh* m, std::vector<Vec3>* N_p, std::vector<Vec3>* N_v) {
     std::vector<Vec3> N_poly;
     std::vector<Vec3> N_vertex;
     auto c2v = m->c2v();
@@ -615,19 +633,19 @@ static inline void calcNormals(const SurfaceMesh* m, std::vector<Vec3>* N_p, std
         *N_v = N_vertex;
 }
 
-std::vector<Vec3> SurfaceMesh::calculatePolygonNormals() const {
+std::vector<Vec3> PolygonMesh::calculatePolygonNormals() const {
     std::vector<Vec3> result;
     calcNormals(this, &result, nullptr);
     return result;
 }
 
-std::vector<Vec3> SurfaceMesh::calculateVertexNormals() const {
+std::vector<Vec3> PolygonMesh::calculateVertexNormals() const {
     std::vector<Vec3> result;
     calcNormals(this, nullptr, &result);
     return result;
 }
 
-std::vector<Vec3> SurfaceMesh::calculateCornerNormals() const {
+std::vector<Vec3> PolygonMesh::calculateCornerNormals() const {
     auto c2v = this->c2v();
     auto N_vert = calculateVertexNormals();
     auto edgeSharp = edges.data<Boolean>("sharp");
@@ -646,6 +664,37 @@ std::vector<Vec3> SurfaceMesh::calculateCornerNormals() const {
         }
     }
     return N_corner;
+}
+
+using Mat3 = linalg::Mat3f;
+
+std::optional<float> Polygon::intersect(const Vec3& origin, const Vec3& dir, float tmax) const noexcept {
+    auto pos = m->positions();
+    auto c2v = m->c2v();
+    auto rings = gatherFaceRings(m, p);
+    if (rings.empty() || rings[0].size() < 3) return std::nullopt;
+
+    std::vector<Vec3> outer3;
+    outer3.reserve(rings[0].size());
+    for (int v : rings[0]) outer3.push_back(pos[c2v[v]]);
+    Vec3 n = newell(m, rings[0]), t, b;
+    basis_from_n(n, t, b);
+    Vec3 p0 = outer3[0];
+    Mat3 Q;
+    if (!linalg::inverse(Mat3(t, b, -dir), Q)) return std::nullopt;
+    Vec3 stl = Q * (origin - p0);
+    if (stl.z < 1e-7f || stl.z >= tmax) return std::nullopt;
+    Vec2 pi = Vec2(stl.x, stl.y);
+    std::vector<Vec2> xy;
+    xy.reserve(rings[0].size());
+    for (auto& v : outer3) xy.push_back(proj(v, p0, t, b));
+    if (!point_in_poly(pi, xy)) return std::nullopt;
+    for (int i = 1; i < rings.size(); ++ i) {
+        xy.clear(); xy.reserve(rings[i].size());
+        for (int v : rings[i]) xy.push_back(proj(pos[c2v[v]], p0, t, b));
+        if (point_in_poly(pi, xy)) return std::nullopt;
+    }
+    return stl.z;
 }
 
 }  // namespace hotfish::geom

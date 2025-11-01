@@ -29,8 +29,8 @@ class Graphics {
     }
 };
 
-std::unique_ptr<SurfaceMesh> createCloth() {
-    auto mesh = std::make_unique<SurfaceMesh>();
+std::unique_ptr<PolygonMesh> createCloth() {
+    auto mesh = std::make_unique<PolygonMesh>();
     auto edit = mesh->beginEdit();
     const int width = 40;
     const int height = 40;

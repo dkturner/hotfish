@@ -81,6 +81,8 @@ struct Vec2f {
     friend Vec2f operator-(const Vec2f& a, const Vec2f& b) {
         return {a.x - b.x, a.y - b.y};
     }
+    /// @brief Unary negation
+    Vec2f operator -() const noexcept { return { -x, -y }; }
     /// @brief Scalar multiplication
     friend Vec2f operator*(const Vec2f& v, float s) { return {v.x * s, v.y * s}; }
     /// @brief Scalar multiplication
@@ -163,6 +165,8 @@ struct Vec3f {
     friend Vec3f operator-(const Vec3f& a, const Vec3f& b) {
         return {a.x - b.x, a.y - b.y, a.z - b.z};
     }
+    /// @brief Unary negation
+    Vec3f operator-() const noexcept { return {-x, -y, -z}; }
     /// @brief Scalar multiplication
     friend Vec3f operator*(const Vec3f& v, float s) {
         return {v.x * s, v.y * s, v.z * s};
@@ -305,9 +309,130 @@ inline float dot(const Vec4f& a, const Vec4f& b) noexcept {
     return a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w;
 }
 
+/// @brief Calculate a normalized vector
+/// @return A vector with length 0 or 1
+inline Vec2f normalize(const Vec2f& v) noexcept { return v.normalized(); }
+
+/// @brief Calculate a normalized vector
+/// @return A vector with length 0 or 1
+inline Vec3f normalize(const Vec3f& v) noexcept { return v.normalized(); }
+
+/// @brief Calculate a normalized vector
+/// @return A vector with length 0 or 1
+inline Vec4f normalize(const Vec4f& v) noexcept { return v.normalized(); }
+
+/// @brief A three-by-three real matrix
+struct Mat3f {
+    Mat3f() : cols {} {}
+    /// @brief Construct from column vectors
+    Mat3f(const Vec3f& col0, const Vec3f& col1, const Vec3f& col2)
+        : cols{col0, col1, col2} {}
+    /// @brief Construct from matrix elements (column-major indexing)
+    Mat3f(float m00, float m01, float m02, 
+          float m10, float m11, float m12,
+          float m20, float m21, float m22)
+        : cols{Vec3f(m00, m01, m02), Vec3f(m10, m11, m12), Vec3f(m20, m21, m22)} {}
+    /// @brief The identity matrix
+    static inline Mat3f I() noexcept { return Mat3f(1,0,0,0,1,0,0,0,1); }
+    /// @brief Gets the column at `j`
+    const Vec3f& operator[](int j) const { return cols[j]; }
+    /// @brief Gets the column at `j`
+    Vec3f& operator[](int j) { return cols[j]; }
+    /// @brief Gets the element at column `j`, row `i`
+    float& operator()(int j, int i) { return cols[j][i]; }
+    /// @brief Gets the element at column `j`, row `i`
+    float operator()(int j, int i) const { return cols[j][i]; }
+    /// @brief Gets the `i`'th row
+    Vec3f row(int i) const {
+        return { cols[0][i], cols[1][i], cols[2][i] };
+    }
+    /// @brief Returns the transpose of the matrix
+    Mat3f T() const noexcept { return {row(0), row(1), row(2)}; }
+    /// @brief In-place scalar multiplication
+    Mat3f& operator *= (float s) { cols[0] *= s; cols[1] *= s; cols[2] *= s; return *this; }
+    /// @brief In-place scalar division
+    Mat3f& operator /= (float s) { cols[0] /= s; cols[1] /= s; cols[2] /= s; return *this; }
+
+private:
+    Vec3f cols[3];
+};
+
+/// @brief 3x3 matrix multiplication
+inline Mat3f matmul(const Mat3f& L, const Mat3f& R) {
+    return Mat3f(
+        L[0][0] * R[0][0] + L[1][0] * R[0][1] + L[2][0] * R[0][2], // r1c1
+        L[0][1] * R[0][0] + L[1][1] * R[0][1] + L[2][1] * R[0][2], // r2c1
+        L[0][2] * R[0][0] + L[1][2] * R[0][1] + L[2][2] * R[0][2], // r3c1
+        L[0][0] * R[1][0] + L[1][0] * R[1][1] + L[2][0] * R[1][2], // r1c2
+        L[0][1] * R[1][0] + L[1][1] * R[1][1] + L[2][1] * R[1][2], // r2c2
+        L[0][2] * R[1][0] + L[1][2] * R[1][1] + L[2][2] * R[1][2], // r3c2
+        L[0][0] * R[2][0] + L[1][0] * R[2][1] + L[2][0] * R[2][2], // r1c3
+        L[0][1] * R[2][0] + L[1][1] * R[2][1] + L[2][1] * R[2][2], // r2c3
+        L[0][2] * R[2][0] + L[1][2] * R[2][1] + L[2][2] * R[2][2]  // r3c3
+    );
+}
+
+/// @brief Matrix multiplication
+inline Mat3f operator*(const Mat3f& L, const Mat3f& R) noexcept {
+    return matmul(L, R);
+}
+
+/// @brief Matrix multiplication by a scalar
+inline Mat3f operator*(const Mat3f& M, float s) noexcept {
+    return {M[0] * s, M[1] * s, M[2] * s};
+}
+
+/// @brief Matrix multiplication by a scalar
+inline Mat3f operator*(float s, const Mat3f& M) noexcept {
+    return {M[0] * s, M[1] * s, M[2] * s};
+}
+
+/// @brief Matrix division by a scalar
+inline Mat3f operator/(const Mat3f& M, float s) noexcept {
+    return {M[0] / s, M[1] / s, M[2] / s};
+}
+
+/// @brief Matrix left-multiplication of a vector
+inline Vec3f operator *(const Mat3f& M, const Vec3f& v) {
+    return { dot(M.row(0), v), dot(M.row(1), v), dot(M.row(2), v) };
+}
+
+/// @brief Matrix right-multiplication of a (row-) vector
+inline Vec3f operator *(const Vec3f& v, const Mat3f& M) {
+    return { dot(M[0], v), dot(M[1], v), dot(M[2], v) };
+}
+
+/// @brief Calculate the determinant of a 3x3 matrix
+inline float det(const Mat3f& M) noexcept {
+    float c1 =  (M[1][1] * M[2][2] - M[1][2] * M[2][1]);
+    float c2 = -(M[0][1] * M[2][2] - M[0][2] * M[2][0]);
+    float c3 =  (M[0][1] * M[1][2] - M[0][2] * M[1][1]);
+    return M[0][0] * c1 + M[1][0] * c2 + M[2][0] * c3;
+}
+
+/// @brief Calculate the 3x3 inverse, if it exists
+/// @param M Matrix for which inverse is calculate
+/// @param A On output, either the inverse or the adjoint matrix if the determinant is zero
+/// @return `true` if the inverse exists
+inline bool inverse(const Mat3f& M, Mat3f& A) noexcept {
+    A[0][0] =  (M[1][1] * M[2][2] - M[1][2] * M[2][1]);
+    A[0][1] = -(M[0][1] * M[2][2] - M[0][2] * M[2][0]);
+    A[0][2] =  (M[0][1] * M[1][2] - M[0][2] * M[1][1]);
+    A[1][0] = -(M[1][0] * M[2][2] - M[1][2] * M[2][0]);
+    A[1][1] =  (M[0][0] * M[2][2] - M[0][2] * M[2][0]);
+    A[1][2] = -(M[0][0] * M[1][2] - M[0][2] * M[1][0]);
+    A[2][0] =  (M[1][0] * M[2][1] - M[1][1] * M[2][0]);
+    A[2][1] = -(M[0][0] * M[2][1] - M[0][1] * M[2][0]);
+    A[2][2] =  (M[0][0] * M[1][1] - M[0][1] * M[1][0]);
+    float det = M[0][0] * A[0][0] + M[1][0] * A[0][1] + M[2][0] * A[0][2];
+    if (std::abs(det) < 1e-12f) return false;
+    A /= det;
+    return true;
+}
+
 /// @brief A four-by-four real matrix, used for affine transforms
 struct Mat4f {
-    Mat4f() {}
+    Mat4f() : cols {} {}
     /// @brief Construct from column vectors
     Mat4f(const Vec4f& col0, const Vec4f& col1, const Vec4f& col2, const Vec4f& col3)
         : cols{col0, col1, col2, col3} {}
@@ -338,11 +463,14 @@ struct Mat4f {
     }
     /// @brief Returns the transpose of the matrix
     Mat4f T() const noexcept { return { row(0), row(1), row(2), row(3) }; }
+    /// @brief In-place scalar multiplication
+    Mat4f& operator *= (float s) { cols[0] *= s; cols[1] *= s; cols[2] *= s; cols[3] *= s; return *this; }
+    /// @brief In-place scalar division
+    Mat4f& operator /= (float s) { cols[0] /= s; cols[1] /= s; cols[2] /= s; cols[3] /= s; return *this; }
 
 private:
     Vec4f cols[4];
 };
-
 
 /// @brief 4x4 matrix multiplication
 /// @tparam Mat4 matrix type
@@ -379,6 +507,16 @@ inline Mat4f operator * (const Mat4f& M, float s) noexcept {
 /// @brief Matrix multiplication by a scalar
 inline Mat4f operator*(float s, const Mat4f& M) noexcept {
     return {M[0] * s, M[1] * s, M[2] * s, M[3] * s};
+}
+
+/// @brief Matrix left-multiplication of a vector
+inline Vec4f operator*(const Mat4f& M, const Vec4f& v) {
+    return {dot(M.row(0), v), dot(M.row(1), v), dot(M.row(2), v), dot(M.row(3), v)};
+}
+
+/// @brief Matrix right-multiplication of a (row-) vector
+inline Vec4f operator*(const Vec4f& v, const Mat4f& M) {
+    return {dot(M[0], v), dot(M[1], v), dot(M[2], v), dot(M[3], v)};
 }
 
 /// @brief Matrix division by a scalar
@@ -573,6 +711,11 @@ struct Vec2i {
     int i0;
     /// @brief Second index
     int i1;
+
+    /// @brief Access the `idx`th element
+    int& operator[](int idx) { return (&i0)[idx]; }
+    /// @brief Access the `idx`th element
+    const int& operator[](int idx) const { return (&i0)[idx]; }
 };
 
 /// @brief Integer 3-vector (a triple of indices)
@@ -583,8 +726,12 @@ struct Vec3i {
     int i1;
     /// @brief Third index
     int i2;
-};
 
+    /// @brief Access the `idx`th element
+    int& operator [](int idx) { return (&i0)[idx]; }
+    /// @brief Access the `idx`th element
+    const int& operator[](int idx) const { return (&i0)[idx]; }
+};
 }
 
 }

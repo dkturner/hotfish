@@ -51,8 +51,8 @@ int main() {
     using namespace boost::ut;
 
     "dynamic_array_basic"_test = [] {
-        // Use SurfaceMesh which initializes vertex property "position"
-        SurfaceMesh mesh;
+        // Use PolygonMesh which initializes vertex property "position"
+        PolygonMesh mesh;
         auto mut = mesh.beginEdit();
         auto v0 = mut.addVertex(Vec3{1.0f, 2.0f, 3.0f});
         auto v1 = mut.addVertex(Vec3{4.0f, 5.0f, 6.0f});
@@ -78,7 +78,7 @@ int main() {
         // addVertices from a vector
         std::vector<Vec3> verts = {Vec3{0, 0, 0}, Vec3{1, 0, 0}, Vec3{2, 2, 1}};
         // use Mutator::addVertex repeatedly to avoid templated insert
-        SurfaceMesh mesh;
+        PolygonMesh mesh;
         {
             auto mut = mesh.beginEdit();
             for (size_t i = 0; i < verts.size(); ++i) {
@@ -93,7 +93,7 @@ int main() {
         expect(mesh.numPolygons() == 1_i) << "wrong number of polys after edit";
 
         // triangulate the single face and expect one triangle matching 0,1,2
-        auto tris = mesh.triangulate();
+        auto [tris, pis] = mesh.triangulate();
         expect(tris.size() == 1_i) << "wrong number of triangles after triangulate";
         const auto& t = tris[0];
         expect(t.i0 + t.i1 + t.i2 == 3_i and t.i1 - t.i2 != 0_i) << "bad triangulation";
@@ -115,7 +115,7 @@ int main() {
     };
 
     "triangulate_triangle"_test = [] {
-        SurfaceMesh mesh;
+        PolygonMesh mesh;
         {
             auto mut = mesh.beginEdit();
             mut.addVertex(Vec3{0, 0, 0});
@@ -123,12 +123,12 @@ int main() {
             mut.addVertex(Vec3{0, 1, 0});
             mut.addPoly(0, 1, 2);
         }
-        auto tris = mesh.triangulate();
+        auto [tris, pis] = mesh.triangulate();
         expect(tris.size() == 1_i) << "bad triangulation";
     };
 
     "triangulate_quad"_test = [] {
-        SurfaceMesh mesh;
+        PolygonMesh mesh;
         {
             auto mut = mesh.beginEdit();
             mut.addVertex(Vec3{0, 0, 0});
@@ -137,7 +137,7 @@ int main() {
             mut.addVertex(Vec3{0, 1, 0});
             mut.addPoly(0, 1, 2, 3);
         }
-        auto tris = mesh.triangulate();
+        auto [tris, pis] = mesh.triangulate();
         expect(tris.size() == 2_i) << "wrong number of triangles";
         // check the triangles reference the four corners
         std::set<int> verts;
@@ -151,7 +151,7 @@ int main() {
 
     "triangulate_concave"_test = [] {
         // concave polygon shaped like arrow
-        SurfaceMesh mesh;
+        PolygonMesh mesh;
         {
             auto mut = mesh.beginEdit();
             mut.addVertex(Vec3{0, 0, 0});     // 0
@@ -161,7 +161,7 @@ int main() {
             mut.addVertex(Vec3{0, 1, 0});     // 4
             mut.addPoly(0, 1, 2, 3, 4);
         }
-        auto tris = mesh.triangulate();
+        auto [tris, pis] = mesh.triangulate();
         expect(!tris.empty()) << "no triangles in triangulation";
         // ensure all vertices are covered by triangles
         std::set<int> verts;
@@ -174,7 +174,7 @@ int main() {
     };
 
     "triangulate_with_hole"_test = [] {
-        SurfaceMeshData data;
+        PolygonMeshData data;
         data.vertices.append().set<Vec3>("position", Vec3{-1, -1, 0});
         data.vertices.append().set<Vec3>("position", Vec3{1, -1, 0});
         data.vertices.append().set<Vec3>("position", Vec3{1, 1, 0});
@@ -199,8 +199,8 @@ int main() {
         data.l2c_ofs = {0, 4, 8};
         data.loops.resize(2);
 
-        SurfaceMesh mesh2(data);
-        auto tris = mesh2.triangulate();
+        PolygonMesh mesh2(data);
+        auto [tris, pis] = mesh2.triangulate();
         expect(!tris.empty()) << "no triangles in triangulation";
         // ensure hole vertices are not used as part of outer fill (they should
         // be used in triangulation but not as outer boundary) (exploit the fact
@@ -234,10 +234,10 @@ int main() {
     };
 
     "complex_triangulation"_test = [] {
-        auto m1 = SurfaceMesh({ {0, 0, 0}, {10, 0, 0}, {10, 0.000001, 0}, {0, 0.000001, 0} }, { { 0,1,2,3 } });
-        auto t1 = m1.triangulate();
+        auto m1 = PolygonMesh({ {0, 0, 0}, {10, 0, 0}, {10, 0.000001, 0}, {0, 0.000001, 0} }, { { 0,1,2,3 } });
+        auto [t1, p1] = m1.triangulate();
         expect(t1.size() == 2_i);
-        auto m2 = SurfaceMesh({
+        auto m2 = PolygonMesh({
             {0, 3, 0}, {0.7, 0.7, 0}, {3, 0, 0}, {0.7, -0.7, 0}, {0, -3, 0}, {-0.7, -0.7, 0}, {-3, 0, 0}, {-0.7, 0.7, 0},  // star pts
             {0.0, 0.8, 0}, {0.4, 0.0, 0}, {0.0, -0.8, 0}, {-0.4, 0.0, 0}
         },
@@ -246,7 +246,7 @@ int main() {
             auto e = m2.beginEdit();
             e.addLoop(m2.poly(0), { 10,9,8,11 });
         }
-        auto t2 = m2.triangulate();
+        auto [t2, p2] = m2.triangulate();
         auto inner_poly = std::vector<Vec2>({{0.0f, 0.8f},
                                              {0.4f, 0.0f},
                                              {0.0f, -0.8f},
@@ -268,7 +268,7 @@ int main() {
     };
 
     "edges"_test = [] {
-        auto m = SurfaceMesh({{0,0,0},{1,0,0},{1,1,0},{0,1,0}}, {{0,1,2},{2,3,0}});
+        auto m = PolygonMesh({{0,0,0},{1,0,0},{1,1,0},{0,1,0}}, {{0,1,2},{2,3,0}});
         expect(m.numEdges() == 5_i) << "wrong edge count";
         {
             auto ed = m.beginEdit();
@@ -279,5 +279,102 @@ int main() {
         expect(m.numPolygons() == 3_i) << "addPoly resulted in wrong number of polys";
         expect(m.numEdges() == 7_i) << "addPoly resulted in incorrect edges";
         expect(m.corner(3).opp().index() == 8_i) << "addPoly mismatched half-edges";
+    };
+
+    "polygon_intersect"_test = [] {
+        // 1) simple convex polygon: unit quad in z=0
+        PolygonMesh m({{0, 0, 0}, {1, 0, 0}, {1, 1, 0}, {0, 1, 0}},
+                      {{0, 1, 2, 3}});
+
+        // polygon 0 is the quad
+        auto poly = m.poly(0);
+
+        // ray straight down from z=1 through (0.5,0.5)
+        {
+            Vec3 origin{0.5f, 0.5f, 1.0f};
+            Vec3 dir{0.0f, 0.0f, -1.0f};
+
+            auto t = poly.intersect(origin, dir, 100.0f);
+            expect((bool)t) << "expected hit on simple quad";
+            expect(std::abs(t.value() - 1.0f) < 1e-5f)
+                << "expected t=1, got " << t.value();
+        }
+
+        // 2) miss: above (1.5, 0.5) -> outside quad
+        {
+            Vec3 origin{1.5f, 0.5f, 1.0f};
+            Vec3 dir{0.0f, 0.0f, -1.0f};
+            auto t = poly.intersect(origin, dir, 100.0f);
+            expect(!t) << "ray should have missed polygon";
+        }
+
+        // 3) polygon with a hole: outer square 2x2, inner square 0.5x0.5
+        // outer verts (ccw): ( -1,-1 ), ( 1,-1 ), ( 1,1 ), ( -1,1 )
+        // inner loop (hole): ( -0.25,-0.25 ), ( -0.25,0.25 ), ( 0.25,0.25 ), (
+        // 0.25,-0.25 )
+        PolygonMesh mh(
+            {
+                {-1, -1, 0},
+                {1, -1, 0},
+                {1, 1, 0},
+                {-1, 1, 0},  // 0..3 outer
+                {-0.25f, -0.25f, 0},
+                {-0.25f, 0.25f, 0},
+                {0.25f, 0.25f, 0},
+                {0.25f, -0.25f, 0}  // 4..7 inner
+            },
+            {{0, 1, 2, 3}});
+        {
+            auto ed = mh.beginEdit();
+            // add inner loop to polygon 0
+            ed.addLoop(mh.poly(0), {4, 5, 6, 7});
+        }
+        auto holePoly = mh.poly(0);
+
+        // 3a) ray through outer region (e.g. 0.8,0) should hit
+        {
+            Vec3 origin{0.8f, 0.0f, 2.0f};
+            Vec3 dir{0.0f, 0.0f, -1.0f};
+            auto t = holePoly.intersect(origin, dir, 100.0f);
+            expect(t.has_value()) << "expected hit on polygon outside the hole";
+            expect(std::abs(t.value() - 2.0f) < 1e-5f);
+        }
+
+        // 3b) ray through the hole center (0,0) should NOT hit
+        {
+            Vec3 origin{0.0f, 0.0f, 2.0f};
+            Vec3 dir{0.0f, 0.0f, -1.0f};
+            auto t = holePoly.intersect(origin, dir, 100.0f);
+            expect(!t) << "ray through hole should have been rejected";
+        }
+
+        // 4) backface / wrong side: same quad as (1), but shoot up
+        // {
+        //     Vec3 origin{0.5f, 0.5f, -1.0f};
+        //     Vec3 dir{0.0f, 0.0f, 1.0f};
+        //     auto t = poly.intersect(origin, dir, 100.0f);
+        //     expect(!t) << "ray from back side should not hit with current "
+        //                   "implementation";
+        // }
+        // Removed test case: polygon intersection assumes two-sided
+
+        // 5) skewed ray: start off to the side, aim at the quad
+        {
+            Vec3 origin{-1.0f, 0.5f, 1.0f};
+            // aim at point (0.5,0.5,0)
+            Vec3 target{0.5f, 0.5f, 0.0f};
+            Vec3 dir = normalize(target - origin);
+
+            auto t = poly.intersect(origin, dir, 100.0f);
+            expect(t.has_value()) << "skewed ray should hit";
+            // check that hit is near z=0
+            Vec3 hit = origin + dir * t.value();
+            expect(std::abs(hit.z) < 1e-4f)
+                << "skewed ray hit should lie on polygon plane, got z="
+                << hit.z;
+            // and that x,y are inside
+            expect(hit.x > -1e-4f && hit.x < 1.0f + 1e-4f);
+            expect(hit.y > -1e-4f && hit.y < 1.0f + 1e-4f);
+        }
     };
 }
