@@ -870,6 +870,217 @@ public:
     // polygon topology (compressed sparse row layout)
 };
 
+
+/// @brief Helper class to iterate over related geometric structures using their indices
+/// @tparam Indexed Type of structure being iterated over
+/// @tparam MapFn Functor to map an index to the required structure type or proxy
+template <typename Indexed, typename MapFn>
+struct IndexIterator {
+    /// @brief Iterator pattern - values iterated over
+    using value_type = Indexed;
+    /// @brief Iterator pattern - difference between two iterators
+    using difference_type = int;
+    /// @brief Iterator pattern - pointer to value
+    using pointer = value_type*;
+    /// @brief Iterator pattern - reference to value
+    using reference = const value_type&;
+    /// @brief Iterator category
+    using iterator_category = std::random_access_iterator_tag;
+
+    /// @brief index of the element
+    int i {};
+    /// @brief Functor to map elements to desired structure or proxy
+    MapFn map {};
+    /// @brief Current element being pointed to
+    Indexed cur {};
+
+    /// @brief Initialize from an index and a mapping function
+    /// @param i Element index
+    /// @param map Mapping function
+    IndexIterator(int i, const MapFn& map = MapFn()) : i(i), map(map), cur(map(i)) {}
+    /// @return Reference to the current element
+    reference operator *() const { return cur; }
+    /// @return Pointer to the current element
+    pointer operator ->() { return &cur; }
+    /// @brief Move to the next element
+    IndexIterator& operator ++() { ++i; cur = map(i); return *this; }
+    /// @brief Move to the next element
+    IndexIterator operator ++(int) { auto tmp = *this; ++(*this); return tmp; }
+    /// @brief Move to the previous element
+    IndexIterator& operator --() { --i; cur = map(i); return *this; }
+    /// @brief Move to the previous element
+    IndexIterator operator --(int) { auto tmp = *this; --(*this); return tmp; }
+    /// @brief Skip `n` elements
+    IndexIterator& operator += (difference_type n) { i += n; cur = map(i); return *this; }
+    /// @brief Skip backward `n` elements
+    IndexIterator& operator -= (difference_type n) { i -= n; cur = map(i); return *this; }
+    /// @return True if the iterators point to the same element
+    friend bool operator ==(const IndexIterator& a, const IndexIterator& b) { return a.i == b.i; }
+    /// @return False if the iterators point to the same element
+    friend bool operator !=(const IndexIterator& a, const IndexIterator& b) { return a.i != b.i; }
+    /// @return True if `a` comes before `b`
+    friend bool operator <(const IndexIterator& a, const IndexIterator& b) { return a.i < b.i; }
+    /// @return True if `a` comes after `b`
+    friend bool operator >(const IndexIterator& a, const IndexIterator& b) { return a.i > b.i; }
+    /// @return True if `a` comes before or is at the same position as `b`
+    friend bool operator <=(const IndexIterator& a, const IndexIterator& b) { return a.i <= b.i; }
+    /// @return True if `a` comes after or is at the same position as `b`
+    friend bool operator >=(const IndexIterator& a, const IndexIterator& b) { return a.i >= b.i; }
+    /// @return An iterator `n` elements after `a`
+    friend IndexIterator operator +(const IndexIterator& a, difference_type n) { auto tmp = a; tmp += n; return tmp; }
+    /// @return An iterator `n` elements after `a`
+    friend IndexIterator operator +(difference_type n, const IndexIterator& a) { auto tmp = a; tmp += n; return tmp; }
+    /// @return An iterator `n` elements before `a`
+    friend IndexIterator operator -(const IndexIterator& a, difference_type n) { auto tmp = a; tmp += n; return tmp; }
+    /// @return The distance between `a` and `b`
+    friend difference_type operator - (const IndexIterator& a, const IndexIterator& b) { return a.i - b.i; }
+};
+
+/// @brief Helper class to map a range of geometric objects
+/// @tparam F Object type being mapped
+/// @tparam MapFn Functor to convert indices into object proxies
+template <typename F, typename MapFn>
+class MapRange {
+    using iterator = IndexIterator<F, MapFn>;
+
+    iterator b{}, e{};
+
+public:
+    /// @brief Construct a `MapRange` from a range of indices with a mapping functor
+    /// @param beginIndex First index in the range
+    /// @param endIndex End index (first index outside the range)
+    /// @param map Functor to map an index to an object proxy
+    MapRange(int beginIndex, int endIndex, MapFn map) :
+        b(beginIndex, map),
+        e(endIndex, map) {
+    }
+
+    /// @brief Beginning of the range
+    iterator begin() const { return b; }
+    /// @brief End of the range
+    iterator end() const { return e; }
+    /// @brief Size of the range
+    int size() const { return e.i - b.i; }
+    /// @return True if the range is empty
+    bool empty() const { return size() == 0; }
+};
+
+template <typename MapFn>
+inline auto mapRange(int begin, int end, MapFn map) {
+    using R = decltype(std::declval<MapFn>()(std::declval<int>()));
+    return MapRange<R, MapFn>(begin, end, map);
+}
+
+struct TriangleMesh;
+struct SurfaceMesh;
+
+/// @brief A proxy class for a triangle in a @ref TriangleMesh
+class Triangle {
+    friend class TriangleMesh;
+    const TriangleMesh* m;
+    int i;
+    Triangle(const TriangleMesh* m, int i) : m(m), i(i) {}
+public:
+    /// @brief Return the first vertex of the triangle
+    const Vec3& v0() const noexcept;
+    /// @brief Return the second vertex of the triangle
+    const Vec3& v1() const noexcept;
+    /// @brief Return the third vertex of the triangle
+    const Vec3& v2() const noexcept;
+    /// @brief Return the `i`th vertex of the triangle
+    const Vec3& vertex(int i) const noexcept;
+
+    /// @brief Get the bounding box of this triangle
+    inline BoundingBox bbox() const noexcept {
+        auto bb = BoundingBox();
+        bb |= v0(); bb |= v1(); bb |= v2();
+        return bb;
+    }
+
+    /// @brief Get the centroid of this triangle
+    inline Vec3 centroid() const noexcept {
+        return (v0() + v1() + v2()) / 3;
+    }
+
+    /// @brief Intersect a ray with this triangle
+    std::optional<float> intersect(const Vec3& origin, const Vec3& dir, float tmax = 1e12f) const {
+        // Möller–Trumbore
+        Vec3 e1 = v1() - v0();
+        Vec3 e2 = v2() - v0();
+        Vec3 p = cross(dir, e2);
+        float det = dot(e1, p);
+        if (std::abs(det) < 1e-8f) return std::nullopt;  // parallel
+        float invDet = 1.0f / det;
+        Vec3 t = origin - v0();
+        float u = dot(t, p) * invDet;
+        if (u < 0.0f || u > 1.0f) return std::nullopt;
+        Vec3 q = cross(t, e1);
+        float v = dot(dir, q) * invDet;
+        if (v < 0.0f || u + v > 1.0f) return std::nullopt;
+        float tHit = dot(e2, q) * invDet;
+        if (tHit < 1e-12f || tHit > tmax) return std::nullopt;
+        return tHit;
+    }
+};
+
+/// @brief A basic triangle mesh, expandable to multiple vertex and triangle properties
+struct TriangleMesh {
+    /// @brief Array of vertex data - must always contain a `Vec3` `position` property
+    DynamicArray vertices;
+    /// @brief Array of triangle data - must always contain a `Vec3i` `indices` property
+    DynamicArray triangles;
+
+private:
+    DynamicArray::PropArrayRef<Vec3> posData;
+    DynamicArray::PropArrayRef<Vec3i> idxData;
+
+public:
+    TriangleMesh() {
+        posData = vertices.addProperty<Vec3>("position");
+        idxData = vertices.addProperty<Vec3i>("indices");
+    }
+
+    /// @brief Copy constructor
+    TriangleMesh(const TriangleMesh& other) : vertices(other.vertices), triangles(other.triangles) {
+        posData = vertices.property<Vec3>("position");
+        idxData = vertices.property<Vec3i>("indices");
+    }
+
+    /// @brief Move constructor
+    TriangleMesh(TriangleMesh&& other) = default;
+
+    /// @brief Construct a triangle mesh from a surface mesh
+    TriangleMesh(const SurfaceMesh& mesh);
+
+    /// @brief The number of vertices in the mesh
+    const int numVertices() const noexcept { return triangles.size(); }
+    /// @brief The number of triangles in the mesh
+    const int numTriangles() const noexcept { return triangles.size(); }
+
+    /// @return A pointer to the array of vertex positions
+    const Vec3* positions() const noexcept {
+        if (!posData.belongsTo(vertices))
+            const_cast<TriangleMesh*>(this)->posData =
+                const_cast<DynamicArray&>(vertices).property<Vec3>("position");
+        return posData.data();
+    }
+    /// @return A pointer to the vertex indices corresponding to the corners
+    const Vec3i* indices() const noexcept {
+        if (!idxData.belongsTo(triangles))
+            const_cast<TriangleMesh*>(this)->idxData =
+                const_cast<DynamicArray&>(triangles).property<Vec3i>("indices");
+        return idxData.data();
+    }
+
+    /// @brief Construct a bounding volume hierarchy of this mesh
+    BoundingVolumeHierarchy<Triangle> boundingVolumeHierarchy() const;
+};
+
+inline const Vec3& Triangle::v0() const noexcept { return m->positions()[m->indices()[i].i0]; }
+inline const Vec3& Triangle::v1() const noexcept { return m->positions()[m->indices()[i].i1]; }
+inline const Vec3& Triangle::v2() const noexcept { return m->positions()[m->indices()[i].i2]; }
+inline const Vec3& Triangle::vertex(int j) const noexcept { return m->positions()[m->indices()[i][j]]; }
+
 /// @brief Data storage for a @ref SurfaceMesh.
 ///
 /// This is the subset of surface mesh data that actually needs to be stored; a surface mesh
@@ -974,112 +1185,12 @@ public:
 };
 
 
-/// @brief Helper class to iterate over related geometric structures using their indices
-/// @tparam Indexed Type of structure being iterated over
-/// @tparam MapFn Functor to map an index to the required structure type or proxy
-template <typename Indexed, typename MapFn>
-struct IndexIterator {
-    /// @brief Iterator pattern - values iterated over
-    using value_type = Indexed;
-    /// @brief Iterator pattern - difference between two iterators
-    using difference_type = int;
-    /// @brief Iterator pattern - pointer to value
-    using pointer = value_type*;
-    /// @brief Iterator pattern - reference to value
-    using reference = const value_type&;
-    /// @brief Iterator category
-    using iterator_category = std::random_access_iterator_tag;
-
-    /// @brief index of the element
-    int i {};
-    /// @brief Functor to map elements to desired structure or proxy
-    MapFn map {};
-    /// @brief Current element being pointed to
-    Indexed cur {};
-
-    /// @brief Initialize from an index and a mapping function
-    /// @param i Element index
-    /// @param map Mapping function
-    IndexIterator(int i, const MapFn& map = MapFn()) : i(i), map(map), cur(map(i)) {}
-    /// @return Reference to the current element
-    reference operator *() const { return cur; }
-    /// @return Pointer to the current element
-    pointer operator ->() { return &cur; }
-    /// @brief Move to the next element
-    IndexIterator& operator ++() { ++i; cur = map(i); return *this; }
-    /// @brief Move to the next element
-    IndexIterator operator ++(int) { auto tmp = *this; ++(*this); return tmp; }
-    /// @brief Move to the previous element
-    IndexIterator& operator --() { --i; cur = map(i); return *this; }
-    /// @brief Move to the previous element
-    IndexIterator operator --(int) { auto tmp = *this; --(*this); return tmp; }
-    /// @brief Skip `n` elements
-    IndexIterator& operator += (difference_type n) { i += n; cur = map(i); return *this; }
-    /// @brief Skip backward `n` elements
-    IndexIterator& operator -= (difference_type n) { i -= n; cur = map(i); return *this; }
-    /// @return True if the iterators point to the same element
-    friend bool operator ==(const IndexIterator& a, const IndexIterator& b) { return a.i == b.i; }
-    /// @return False if the iterators point to the same element
-    friend bool operator !=(const IndexIterator& a, const IndexIterator& b) { return a.i != b.i; }
-    /// @return True if `a` comes before `b`
-    friend bool operator <(const IndexIterator& a, const IndexIterator& b) { return a.i < b.i; }
-    /// @return True if `a` comes after `b`
-    friend bool operator >(const IndexIterator& a, const IndexIterator& b) { return a.i > b.i; }
-    /// @return True if `a` comes before or is at the same position as `b`
-    friend bool operator <=(const IndexIterator& a, const IndexIterator& b) { return a.i <= b.i; }
-    /// @return True if `a` comes after or is at the same position as `b`
-    friend bool operator >=(const IndexIterator& a, const IndexIterator& b) { return a.i >= b.i; }
-    /// @return An iterator `n` elements after `a`
-    friend IndexIterator operator +(const IndexIterator& a, difference_type n) { auto tmp = a; tmp += n; return tmp; }
-    /// @return An iterator `n` elements after `a`
-    friend IndexIterator operator +(difference_type n, const IndexIterator& a) { auto tmp = a; tmp += n; return tmp; }
-    /// @return An iterator `n` elements before `a`
-    friend IndexIterator operator -(const IndexIterator& a, difference_type n) { auto tmp = a; tmp += n; return tmp; }
-    /// @return The distance between `a` and `b`
-    friend difference_type operator - (const IndexIterator& a, const IndexIterator& b) { return a.i - b.i; }
-};
-
 struct SurfaceMesh;
 class Vertex;
 class Corner;
 class Edge;
 class Loop;
 class Polygon;
-
-/// @brief Helper class to map a range of geometric objects
-/// @tparam F Object type being mapped
-/// @tparam MapFn Functor to convert indices into object proxies
-template <typename F, typename MapFn>
-class MapRange {
-    using iterator = IndexIterator<F, MapFn>;
-
-    iterator b{}, e{};
-
-public:
-    /// @brief Construct a `MapRange` from a range of indices with a mapping functor
-    /// @param beginIndex First index in the range
-    /// @param endIndex End index (first index outside the range)
-    /// @param map Functor to map an index to an object proxy
-    MapRange(int beginIndex, int endIndex, MapFn map) :
-        b(beginIndex, map),
-        e(endIndex, map) {
-    }
-
-    /// @brief Beginning of the range
-    iterator begin() const { return b; }
-    /// @brief End of the range
-    iterator end() const { return e; }
-    /// @brief Size of the range
-    int size() const { return e.i - b.i; }
-    /// @return True if the range is empty
-    bool empty() const { return size() == 0; }
-};
-
-template <typename MapFn>
-inline auto mapRange(int begin, int end, MapFn map) {
-    using R = decltype(std::declval<MapFn>()(std::declval<int>()));
-    return MapRange<R, MapFn>(begin, end, map);
-}
 
 /// @brief A surface mesh vertex
 /// \see @ref geom "hotfish::geom" for definitions of the geometry primitives
@@ -1620,6 +1731,33 @@ inline BoundingVolumeHierarchy<Polygon> SurfaceMesh::boundingVolumeHierarchy() c
         [](const Polygon& p) { return p.bbox(); },
         [](const Polygon& p) { return p.centroid(); },
         [](const Polygon& p, const Vec3& origin, const Vec3& dir) {
+            return p.intersect(origin, dir);
+        });
+}
+
+inline TriangleMesh::TriangleMesh(const SurfaceMesh& mesh) {
+    posData = vertices.addProperty<Vec3>("position");
+    idxData = triangles.addProperty<Vec3i>("indices");
+    auto [tri, pi] = mesh.triangulate();
+    auto ci = triangles.addProperty<Vec3i>("cornerIndices");
+    auto fi = triangles.addProperty<int>("polygonIndices");
+    int V = mesh.numVertices();
+    posData.insert(posData.begin(), mesh.positions(), mesh.positions() + V);
+    ci.insert(ci.begin(), tri.begin(), tri.end());
+    auto c2v = mesh.c2v();
+    for (int i = 0; i < tri.size(); ++ i) {
+        idxData[i] = { c2v[ci[i].i0], c2v[ci[i].i1], c2v[ci[i].i2] };
+        fi[i] = pi[i];
+    }
+}
+
+inline BoundingVolumeHierarchy<Triangle> TriangleMesh::boundingVolumeHierarchy() const {
+    auto allTris = mapRange(0, numTriangles() - 1, [this](int i) { return Triangle(this, i); });
+    return BoundingVolumeHierarchy<Triangle>(
+        allTris.begin(), allTris.end(),
+        [](const Triangle& p) { return p.bbox(); },
+        [](const Triangle& p) { return p.centroid(); },
+        [](const Triangle& p, const Vec3& origin, const Vec3& dir) {
             return p.intersect(origin, dir);
         });
 }

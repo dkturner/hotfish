@@ -711,6 +711,11 @@ struct Vec2i {
     int i0;
     /// @brief Second index
     int i1;
+
+    /// @brief Access the `idx`th element
+    int& operator[](int idx) { return (&i0)[idx]; }
+    /// @brief Access the `idx`th element
+    const int& operator[](int idx) const { return (&i0)[idx]; }
 };
 
 /// @brief Integer 3-vector (a triple of indices)
@@ -721,8 +726,12 @@ struct Vec3i {
     int i1;
     /// @brief Third index
     int i2;
-};
 
+    /// @brief Access the `idx`th element
+    int& operator [](int idx) { return (&i0)[idx]; }
+    /// @brief Access the `idx`th element
+    const int& operator[](int idx) const { return (&i0)[idx]; }
+};
 }
 
 }
