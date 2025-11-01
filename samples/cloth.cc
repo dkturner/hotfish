@@ -1,3 +1,4 @@
+#include <hotfish/physics.hpp>
 #include <hotfish/hotfish.hpp>
 #include <hotfish/scenegraph.hpp>
 #include <hotfish/geometry.hpp>
