@@ -23,8 +23,8 @@ struct EdgeHash {
     }
 };
 
-void HOTFISH_PUBLIC SurfaceMesh::rebuildConnectivity() {
-    const int INVALID = SurfaceMeshData::INVALID;
+void HOTFISH_PUBLIC PolygonMesh::rebuildConnectivity() {
+    const int INVALID = PolygonMeshData::INVALID;
     const int V = static_cast<int>(vertices.size());
     const int C = static_cast<int>(corners.size());
     const int L = static_cast<int>(l2c_ofs.size()) - 1;
@@ -200,7 +200,7 @@ inline void prune_collinear(std::vector<int>& loop, const std::vector<Vec2>& P, 
     if (out.size() >= 3) loop.swap(out);
 }
 
-inline Vec3 newell(const SurfaceMesh* mesh, const std::vector<int>& r) {
+inline Vec3 newell(const PolygonMesh* mesh, const std::vector<int>& r) {
     const Vec3* positions = mesh->positions();
     const int* c2v = mesh->c2v();
     double nx = 0, ny = 0, nz = 0;
@@ -472,7 +472,7 @@ static inline void earclip_ccw(const std::vector<Vec2>& P,
     }
 }
 
-inline std::vector<std::vector<int>> gatherFaceRings(const SurfaceMesh* mesh, int p) {
+inline std::vector<std::vector<int>> gatherFaceRings(const PolygonMesh* mesh, int p) {
     const int ls = mesh->p2l_ofs[p];
     const int le = mesh->p2l_ofs[p + 1];
 
@@ -509,7 +509,7 @@ inline std::vector<std::vector<int>> gatherFaceRings(const SurfaceMesh* mesh, in
     return rings;  // outer first; orientation handled later
 }
 
-HOTFISH_PUBLIC std::pair<std::vector<Vec3i>, std::vector<int>> SurfaceMesh::triangulate(bool force_ccw) const {
+HOTFISH_PUBLIC std::pair<std::vector<Vec3i>, std::vector<int>> PolygonMesh::triangulate(bool force_ccw) const {
     auto pos = positions();
     auto c2v = this->c2v();
     std::vector<Vec3i> indices;
@@ -602,7 +602,7 @@ HOTFISH_PUBLIC std::pair<std::vector<Vec3i>, std::vector<int>> SurfaceMesh::tria
 
 // -------------------------- normal calculation --------------------------------------
 
-static inline void calcNormals(const SurfaceMesh* m, std::vector<Vec3>* N_p, std::vector<Vec3>* N_v) {
+static inline void calcNormals(const PolygonMesh* m, std::vector<Vec3>* N_p, std::vector<Vec3>* N_v) {
     std::vector<Vec3> N_poly;
     std::vector<Vec3> N_vertex;
     auto c2v = m->c2v();
@@ -633,19 +633,19 @@ static inline void calcNormals(const SurfaceMesh* m, std::vector<Vec3>* N_p, std
         *N_v = N_vertex;
 }
 
-std::vector<Vec3> SurfaceMesh::calculatePolygonNormals() const {
+std::vector<Vec3> PolygonMesh::calculatePolygonNormals() const {
     std::vector<Vec3> result;
     calcNormals(this, &result, nullptr);
     return result;
 }
 
-std::vector<Vec3> SurfaceMesh::calculateVertexNormals() const {
+std::vector<Vec3> PolygonMesh::calculateVertexNormals() const {
     std::vector<Vec3> result;
     calcNormals(this, nullptr, &result);
     return result;
 }
 
-std::vector<Vec3> SurfaceMesh::calculateCornerNormals() const {
+std::vector<Vec3> PolygonMesh::calculateCornerNormals() const {
     auto c2v = this->c2v();
     auto N_vert = calculateVertexNormals();
     auto edgeSharp = edges.data<Boolean>("sharp");

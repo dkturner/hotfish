@@ -21,7 +21,7 @@ namespace hotfish {
  * \namespace geom
  * \brief Classes for manipulating geometry using high-level abstractions (polygon, edge, loop, corner)
  *
- * This namespace implements @ref hotfish::geom::SurfaceMesh, which is a container for complex geometry.
+ * This namespace implements @ref hotfish::geom::PolygonMesh, which is a container for complex geometry.
  * The geometry is stored in a relatively efficient sparse row layout, and supports dynamic properties
  * for vertices, corners, edges, loops, and polygons through the @ref hotfish::geom::DynamicArray class.
  * Surface meshes do not support non-manifold topology (that is, every edge must have at most two
@@ -101,7 +101,7 @@ namespace hotfish {
  *
  * ----------------------------------------------------------------------------
  * \section mesh_data As-stored data
- * See @ref hotfish::geom::SurfaceMeshData for details of how surfaces are stored internally.
+ * See @ref hotfish::geom::PolygonMeshData for details of how surfaces are stored internally.
  *  The following symbolic links are used in the implementation.
  * - Corner navigation: `c_next[c]`, `c_prev[c]`, optional `c_opp[c]`
  * - Corner → Vertex:  `c2v[c]`
@@ -130,7 +130,7 @@ namespace hotfish {
  * - UVs, normals, and other attributes are stored per corner and are averaged/processed within a sheet
  *   defined by the opposite-corner pairing (no averaging across non-manifold splits).
  *
- * @see hotfish::geom::SurfaceMesh
+ * @see hotfish::geom::PolygonMesh
  */
 namespace geom {
 
@@ -972,7 +972,7 @@ inline auto mapRange(int begin, int end, MapFn map) {
 }
 
 struct TriangleMesh;
-struct SurfaceMesh;
+struct PolygonMesh;
 
 /// @brief A proxy class for a triangle in a @ref TriangleMesh
 class Triangle {
@@ -1050,7 +1050,7 @@ public:
     TriangleMesh(TriangleMesh&& other) = default;
 
     /// @brief Construct a triangle mesh from a surface mesh
-    TriangleMesh(const SurfaceMesh& mesh);
+    TriangleMesh(const PolygonMesh& mesh);
 
     /// @brief The number of vertices in the mesh
     const int numVertices() const noexcept { return triangles.size(); }
@@ -1081,13 +1081,13 @@ inline const Vec3& Triangle::v1() const noexcept { return m->positions()[m->indi
 inline const Vec3& Triangle::v2() const noexcept { return m->positions()[m->indices()[i].i2]; }
 inline const Vec3& Triangle::vertex(int j) const noexcept { return m->positions()[m->indices()[i][j]]; }
 
-/// @brief Data storage for a @ref SurfaceMesh.
+/// @brief Data storage for a @ref PolygonMesh.
 ///
 /// This is the subset of surface mesh data that actually needs to be stored; a surface mesh
 /// can be entirely reconstructed from an object of this type. Note that edges are stored in order
 /// of the lower of their corner indices.
 /// \see hotfish::geom for definitions of the primitive types and a description of their relationships
-struct SurfaceMeshData {
+struct PolygonMeshData {
     /// @brief An invalid index
     static constexpr int INVALID = -1;
 
@@ -1124,7 +1124,7 @@ private:
     DynamicArray::PropArrayRef<int> vertexData;
 
 public:
-    SurfaceMeshData() {
+    PolygonMeshData() {
         positionData = vertices.addProperty<Vec3>("position");
         vertexData = corners.addProperty<int>("vertex");
         p2l_ofs.push_back(0);
@@ -1134,7 +1134,7 @@ public:
     /// @brief Initialize surface mesh data from a list of vertices and simple polygons
     /// @param v A list of vertices
     /// @param p A list of polygons, each of which is a list of vertex indices
-    SurfaceMeshData(std::initializer_list<Vec3> v, std::initializer_list<std::initializer_list<int>> p) {
+    PolygonMeshData(std::initializer_list<Vec3> v, std::initializer_list<std::initializer_list<int>> p) {
         auto m_v_pos = positionData = vertices.addProperty<Vec3>("position");
         auto m_c_v = vertexData = corners.addProperty<int>("vertex");
         m_v_pos.insert(m_v_pos.begin(), v.begin(), v.end());
@@ -1171,21 +1171,21 @@ public:
     /// @return A pointer to the array of vertex positions
     const Vec3* positions() const noexcept {
         if (!positionData.belongsTo(vertices))
-            const_cast<SurfaceMeshData*>(this)->positionData =
+            const_cast<PolygonMeshData*>(this)->positionData =
                 const_cast<DynamicArray&>(vertices).property<Vec3>("position");
         return positionData.data();
     }
     /// @return A pointer to the vertex indices corresponding to the corners
     const int* c2v() const noexcept {
         if (!vertexData.belongsTo(corners))
-            const_cast<SurfaceMeshData*>(this)->vertexData =
+            const_cast<PolygonMeshData*>(this)->vertexData =
                 const_cast<DynamicArray&>(corners).property<int>("vertex");
         return vertexData.data();
     }
 };
 
 
-struct SurfaceMesh;
+struct PolygonMesh;
 class Vertex;
 class Corner;
 class Edge;
@@ -1195,15 +1195,15 @@ class Polygon;
 /// @brief A surface mesh vertex
 /// \see @ref geom "hotfish::geom" for definitions of the geometry primitives
 class Vertex {
-    friend struct SurfaceMesh;
+    friend struct PolygonMesh;
     friend class Corner;
     friend class Edge;
     friend class Loop;
     friend class Polygon;
 
-    const SurfaceMesh* m{};
+    const PolygonMesh* m{};
     int v{-1};
-    constexpr Vertex(const SurfaceMesh* m, int v) : m(m), v(v) {}
+    constexpr Vertex(const PolygonMesh* m, int v) : m(m), v(v) {}
 
 public:
     /// @brief Index of the vertex
@@ -1219,15 +1219,15 @@ public:
 /// @brief A surface mesh corner
 /// \see @ref geom "hotfish::geom" for definitions of the geometry primitives
 class Corner {
-    friend struct SurfaceMesh;
+    friend struct PolygonMesh;
     friend class Vertex;
     friend class Edge;
     friend class Loop;
     friend class Polygon;
 
-    const SurfaceMesh* m{};
+    const PolygonMesh* m{};
     int c {-1};
-    constexpr Corner(const SurfaceMesh* m, int c) : m(m), c(c) {}
+    constexpr Corner(const PolygonMesh* m, int c) : m(m), c(c) {}
 
 public:
     /// @brief Index of the corner
@@ -1255,15 +1255,15 @@ public:
 /// @brief A surface mesh (full-) edge
 /// \see @ref geom "hotfish::geom" for definitions of the geometry primitives
 class Edge {
-    friend struct SurfaceMesh;
+    friend struct PolygonMesh;
     friend class Vertex;
     friend class Corner;
     friend class Loop;
     friend class Polygon;
 
-    const SurfaceMesh* m{};
+    const PolygonMesh* m{};
     int e {-1};
-    constexpr Edge(const SurfaceMesh* m, int e): m(m), e(e) {}
+    constexpr Edge(const PolygonMesh* m, int e): m(m), e(e) {}
 public:
     /// @brief Index of the edge
     constexpr int index() const noexcept { return e; }
@@ -1280,15 +1280,15 @@ public:
 /// @brief A surface mesh loop
 /// \see @ref geom "hotfish::geom" for definitions of the geometry primitives
 class Loop {
-    friend struct SurfaceMesh;
+    friend struct PolygonMesh;
     friend class Vertex;
     friend class Corner;
     friend class Edge;
     friend class Polygon;
 
-    const SurfaceMesh* m{};
+    const PolygonMesh* m{};
     int l{-1};
-    Loop(const SurfaceMesh* m, int l) : m(m), l(l) {}
+    Loop(const PolygonMesh* m, int l) : m(m), l(l) {}
 
 public:
     /// @brief Index of the loop
@@ -1305,15 +1305,15 @@ public:
 /// @brief A surface mesh polygon
 /// \see @ref geom "hotfish::geom" for definitions of the geometry primitives
 class Polygon {
-    friend struct SurfaceMesh;
+    friend struct PolygonMesh;
     friend class Vertex;
     friend class Corner;
     friend class Edge;
     friend class Loop;
 
-    const SurfaceMesh* m{};
+    const PolygonMesh* m{};
     int p{-1};
-    Polygon(const SurfaceMesh* m, int p) : m(m), p(p) {}
+    Polygon(const PolygonMesh* m, int p) : m(m), p(p) {}
 
 public:
     /// @brief The index of the polygon
@@ -1365,7 +1365,7 @@ inline int csr_find_segment(const std::vector<int>& ofs, int i) {
 
 /// @brief A 2-manifold surface mesh.
 /// \see @ref geom "hotfish::geom" for definitions of primitives
-struct SurfaceMesh : SurfaceMeshData {
+struct PolygonMesh : PolygonMeshData {
     friend class Vertex;
     friend class Corner;
     friend class Edge;
@@ -1397,31 +1397,31 @@ struct SurfaceMesh : SurfaceMeshData {
     std::vector<int> e2c_first;
 
     /// @brief Copy constructor
-    SurfaceMesh(const SurfaceMesh& other) = default;
-    /// @brief Construct a `SurfaceMesh` from `SurfaceMeshData`
-    SurfaceMesh(const SurfaceMeshData& data) : SurfaceMeshData(data) {
+    PolygonMesh(const PolygonMesh& other) = default;
+    /// @brief Construct a `PolygonMesh` from `PolygonMeshData`
+    PolygonMesh(const PolygonMeshData& data) : PolygonMeshData(data) {
         rebuildConnectivity();
     }
     /// @brief Move constructor
-    SurfaceMesh(SurfaceMeshData&& data) noexcept : SurfaceMeshData(std::move(data)) {
+    PolygonMesh(PolygonMeshData&& data) noexcept : PolygonMeshData(std::move(data)) {
         rebuildConnectivity();
     }
-    SurfaceMesh() : SurfaceMeshData() {
+    PolygonMesh() : PolygonMeshData() {
         v2c_ofs.push_back(0);
     }
     /// @brief Construct a surface mesh from a list of vertices and simple polygons
     /// @param v The list of vertices
     /// @param p The list of polygons, each of which is a list of vertex indices
-    SurfaceMesh(std::initializer_list<Vec3> v,
+    PolygonMesh(std::initializer_list<Vec3> v,
                 std::initializer_list<std::initializer_list<int>> p)
-        : SurfaceMeshData(v, p) {
+        : PolygonMeshData(v, p) {
         rebuildConnectivity();
     }
 
-    /// @brief Implicit conversion to `SurfaceMeshData` for copying
-    const SurfaceMeshData& operator ()() const { return *this; }
+    /// @brief Implicit conversion to `PolygonMeshData` for copying
+    const PolygonMeshData& operator ()() const { return *this; }
 
-    /// @brief Rebuilds the connectivity information from the underlying `SurfaceMeshData`
+    /// @brief Rebuilds the connectivity information from the underlying `PolygonMeshData`
     HOTFISH_PUBLIC void rebuildConnectivity();
 
     /// @brief Number of vertices
@@ -1486,12 +1486,12 @@ struct SurfaceMesh : SurfaceMeshData {
     /// is correct. Callers should avoid using primitive relations (e.g. `corner.next()`)
     /// until the edit operation is completed.
     class Mutator {
-        friend class SurfaceMesh;
+        friend class PolygonMesh;
 
-        SurfaceMesh* mesh;
+        PolygonMesh* mesh;
         DynamicArray::PropArrayRef<int> c2v;
         bool dirty = false;
-        Mutator(SurfaceMesh* mesh) : mesh(mesh), c2v(mesh->corners.property<int>("vertex")) {}
+        Mutator(PolygonMesh* mesh) : mesh(mesh), c2v(mesh->corners.property<int>("vertex")) {}
 
         static inline int v2i(const Vertex& v) { return v.index(); }
         static inline int v2i(int i) { return i; }
@@ -1528,7 +1528,7 @@ struct SurfaceMesh : SurfaceMeshData {
             v.set("position", p);
             mesh->v2c_ofs.push_back(
                 mesh->v2c_ofs.empty() ? 0 : mesh->v2c_ofs.back());
-            mesh->v2c_any.push_back(SurfaceMeshData::INVALID);
+            mesh->v2c_any.push_back(PolygonMeshData::INVALID);
             return Vertex(mesh, int(mesh->vertices.size()) - 1);
         }
 
@@ -1674,10 +1674,10 @@ inline bool Loop::isInterior() const noexcept {
 
 inline auto Polygon::corners() const noexcept {
     struct Flat {
-        const SurfaceMesh* m;
+        const PolygonMesh* m;
         int p;
         struct It {
-            const SurfaceMesh* m;
+            const PolygonMesh* m;
             int li, lc, le;  // [li .. le)
             bool operator!=(const It& o) const {
                 return li != o.li || lc != o.lc;
@@ -1723,7 +1723,7 @@ inline Vec3 Polygon::centroid() const noexcept {
     return ctr / n;
 }
 
-inline BoundingVolumeHierarchy<Polygon> SurfaceMesh::boundingVolumeHierarchy() const {
+inline BoundingVolumeHierarchy<Polygon> PolygonMesh::boundingVolumeHierarchy() const {
     auto allPolys = mapRange(0, numPolygons() - 1,
                              [this](int i) { return Polygon(this, i); });
     return BoundingVolumeHierarchy<Polygon>(
@@ -1735,7 +1735,7 @@ inline BoundingVolumeHierarchy<Polygon> SurfaceMesh::boundingVolumeHierarchy() c
         });
 }
 
-inline TriangleMesh::TriangleMesh(const SurfaceMesh& mesh) {
+inline TriangleMesh::TriangleMesh(const PolygonMesh& mesh) {
     posData = vertices.addProperty<Vec3>("position");
     idxData = triangles.addProperty<Vec3i>("indices");
     auto [tri, pi] = mesh.triangulate();

@@ -1403,7 +1403,7 @@ struct SceneReader {
         int totedge = data["totedge"];
         int totpoly = data["totpoly"];
         int totloop = data["totloop"];
-        g::SurfaceMeshData meshData;
+        g::PolygonMeshData meshData;
         if (data.hasAttr("vdata"))
             meshData.vertices = getLayers(data["vdata"], totvert);
         else if (data.hasAttr("mvert"))
@@ -1463,9 +1463,7 @@ struct SceneReader {
             meshData.p2l_ofs.push_back(totpoly);
             meshData.l2c_ofs.push_back(offset);
         }
-        auto sumo = g::SurfaceMesh(meshData);
-        auto bvh = sumo.boundingVolumeHierarchy();
-        auto isect = bvh.intersect(g::Vec3(0,-5,2), g::Vec3(0, 5, -1));
+        auto sumo = g::PolygonMesh(meshData);
 
         // legacy code that generates hard triangulated meshes
         auto [tris_corners, poly_indices] = sumo.triangulate();

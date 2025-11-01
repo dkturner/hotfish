@@ -51,8 +51,8 @@ int main() {
     using namespace boost::ut;
 
     "dynamic_array_basic"_test = [] {
-        // Use SurfaceMesh which initializes vertex property "position"
-        SurfaceMesh mesh;
+        // Use PolygonMesh which initializes vertex property "position"
+        PolygonMesh mesh;
         auto mut = mesh.beginEdit();
         auto v0 = mut.addVertex(Vec3{1.0f, 2.0f, 3.0f});
         auto v1 = mut.addVertex(Vec3{4.0f, 5.0f, 6.0f});
@@ -78,7 +78,7 @@ int main() {
         // addVertices from a vector
         std::vector<Vec3> verts = {Vec3{0, 0, 0}, Vec3{1, 0, 0}, Vec3{2, 2, 1}};
         // use Mutator::addVertex repeatedly to avoid templated insert
-        SurfaceMesh mesh;
+        PolygonMesh mesh;
         {
             auto mut = mesh.beginEdit();
             for (size_t i = 0; i < verts.size(); ++i) {
@@ -115,7 +115,7 @@ int main() {
     };
 
     "triangulate_triangle"_test = [] {
-        SurfaceMesh mesh;
+        PolygonMesh mesh;
         {
             auto mut = mesh.beginEdit();
             mut.addVertex(Vec3{0, 0, 0});
@@ -128,7 +128,7 @@ int main() {
     };
 
     "triangulate_quad"_test = [] {
-        SurfaceMesh mesh;
+        PolygonMesh mesh;
         {
             auto mut = mesh.beginEdit();
             mut.addVertex(Vec3{0, 0, 0});
@@ -151,7 +151,7 @@ int main() {
 
     "triangulate_concave"_test = [] {
         // concave polygon shaped like arrow
-        SurfaceMesh mesh;
+        PolygonMesh mesh;
         {
             auto mut = mesh.beginEdit();
             mut.addVertex(Vec3{0, 0, 0});     // 0
@@ -174,7 +174,7 @@ int main() {
     };
 
     "triangulate_with_hole"_test = [] {
-        SurfaceMeshData data;
+        PolygonMeshData data;
         data.vertices.append().set<Vec3>("position", Vec3{-1, -1, 0});
         data.vertices.append().set<Vec3>("position", Vec3{1, -1, 0});
         data.vertices.append().set<Vec3>("position", Vec3{1, 1, 0});
@@ -199,7 +199,7 @@ int main() {
         data.l2c_ofs = {0, 4, 8};
         data.loops.resize(2);
 
-        SurfaceMesh mesh2(data);
+        PolygonMesh mesh2(data);
         auto [tris, pis] = mesh2.triangulate();
         expect(!tris.empty()) << "no triangles in triangulation";
         // ensure hole vertices are not used as part of outer fill (they should
@@ -234,10 +234,10 @@ int main() {
     };
 
     "complex_triangulation"_test = [] {
-        auto m1 = SurfaceMesh({ {0, 0, 0}, {10, 0, 0}, {10, 0.000001, 0}, {0, 0.000001, 0} }, { { 0,1,2,3 } });
+        auto m1 = PolygonMesh({ {0, 0, 0}, {10, 0, 0}, {10, 0.000001, 0}, {0, 0.000001, 0} }, { { 0,1,2,3 } });
         auto [t1, p1] = m1.triangulate();
         expect(t1.size() == 2_i);
-        auto m2 = SurfaceMesh({
+        auto m2 = PolygonMesh({
             {0, 3, 0}, {0.7, 0.7, 0}, {3, 0, 0}, {0.7, -0.7, 0}, {0, -3, 0}, {-0.7, -0.7, 0}, {-3, 0, 0}, {-0.7, 0.7, 0},  // star pts
             {0.0, 0.8, 0}, {0.4, 0.0, 0}, {0.0, -0.8, 0}, {-0.4, 0.0, 0}
         },
@@ -268,7 +268,7 @@ int main() {
     };
 
     "edges"_test = [] {
-        auto m = SurfaceMesh({{0,0,0},{1,0,0},{1,1,0},{0,1,0}}, {{0,1,2},{2,3,0}});
+        auto m = PolygonMesh({{0,0,0},{1,0,0},{1,1,0},{0,1,0}}, {{0,1,2},{2,3,0}});
         expect(m.numEdges() == 5_i) << "wrong edge count";
         {
             auto ed = m.beginEdit();
@@ -283,7 +283,7 @@ int main() {
 
     "polygon_intersect"_test = [] {
         // 1) simple convex polygon: unit quad in z=0
-        SurfaceMesh m({{0, 0, 0}, {1, 0, 0}, {1, 1, 0}, {0, 1, 0}},
+        PolygonMesh m({{0, 0, 0}, {1, 0, 0}, {1, 1, 0}, {0, 1, 0}},
                       {{0, 1, 2, 3}});
 
         // polygon 0 is the quad
@@ -312,7 +312,7 @@ int main() {
         // outer verts (ccw): ( -1,-1 ), ( 1,-1 ), ( 1,1 ), ( -1,1 )
         // inner loop (hole): ( -0.25,-0.25 ), ( -0.25,0.25 ), ( 0.25,0.25 ), (
         // 0.25,-0.25 )
-        SurfaceMesh mh(
+        PolygonMesh mh(
             {
                 {-1, -1, 0},
                 {1, -1, 0},
