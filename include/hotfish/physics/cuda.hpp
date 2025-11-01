@@ -2,9 +2,10 @@
 #define INC_HOTFISH_PHYSICS_CUDA_HPP
 #ifdef __CUDACC__
 
-#include <hotfish/physics/defs.hpp>
+#include <hotfish/physics/engine.hpp>
 
 namespace hotfish {
+namespace physics {
 
 
 namespace helpers {
@@ -620,6 +621,7 @@ public:
     }
 };
 
+} // namespace physics
 } // namespace hotfish
 
 #endif  // __CUDACC__

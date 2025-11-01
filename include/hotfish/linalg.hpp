@@ -689,8 +689,28 @@ inline Vec4 quaternion(const Vec3& axis, float angle) {
 }
 
 /// @brief Construct a quaternion from an axis and a rotation angle
-inline Vec4f quaternion(const Vec3f& axis, float angle) {
+inline Vec4f quaternion(const Vec3f& axis, float angle) noexcept {
     return quaternion<Vec4f, Vec3f>(axis, angle);
+}
+
+/// @brief Conjugate a quaternion represented as a `Vec4f`
+/// @return A `Vec4f` with the sign of the x, y, and z components flipped
+inline Vec4f conj(const Vec4f& q) noexcept {
+    return { -q.x, -q.y, -q.z, q.w };
+}
+
+/// @brief Quaternion multiplication
+inline Vec4f operator * (const Vec4f& q1, const Vec4f& q2) {
+    return {q1.w * q2.w - q1.x * q2.x - q1.y * q2.y - q1.z * q2.z,
+            q1.w * q2.x + q1.x * q2.w + q1.y * q2.z - q1.x * q2.y,
+            q1.w * q2.y + q1.y * q2.w + q1.z - q2.x - q1.x * q2.z,
+            q1.w * q2.z + q1.z * q2.w + q1.x * q2.y - q1.y * q2.x};
+}
+
+/// @brief Rotate a `Vec3f` by a quaternion represented as a `Vec4f`
+inline Vec3f qrot(const Vec4f& q, const Vec3f& x) noexcept {
+    auto p = q * Vec4f(x, 0) * conj(q);
+    return {p.x, p.y, p.z};
 }
 
 /// @brief Translate a 4x4 matrix in-place
