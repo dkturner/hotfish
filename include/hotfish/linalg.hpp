@@ -749,6 +749,9 @@ struct Vec2i {
     HOTFISH_CUDASHAREDFN const int& operator[](int idx) const { return (&i0)[idx]; }
 };
 
+/// @brief equality comparison
+HOTFISH_CUDASHAREDFN inline bool operator == (const Vec2i& a, const Vec2i& b) { return a.i0 == b.i0 && a.i1 == b.i1; }
+
 /// @brief Integer 3-vector (a triple of indices)
 struct Vec3i {
     /// @brief First index
@@ -763,8 +766,37 @@ struct Vec3i {
     /// @brief Access the `idx`th element
     HOTFISH_CUDASHAREDFN const int& operator[](int idx) const { return (&i0)[idx]; }
 };
+
+/// @brief equality comparison
+HOTFISH_CUDASHAREDFN inline bool operator==(const Vec3i& a, const Vec3i& b) {
+    return a.i0 == b.i0 && a.i1 == b.i1 && a.i2 == b.i2;
 }
 
-}
+} // namespace linalg
+} // namespace hotfish
+
+namespace std {
+
+template<> struct hash<hotfish::linalg::Vec2i> {
+    std::size_t operator ()(const hotfish::linalg::Vec2i& v) const {
+        auto h = std::hash<int>();
+        std::size_t seed = 0;
+        seed ^= h(v.i1) + 0x9e3779b9 + (seed << 6) + (seed >> 2);
+        seed ^= h(v.i0) + 0x9e3779b9 + (seed << 6) + (seed >> 2);
+        return seed;
+    }
+};
+template <> struct hash<hotfish::linalg::Vec3i> {
+    std::size_t operator()(const hotfish::linalg::Vec3i& v) const {
+        auto h = std::hash<int>();
+        std::size_t seed = 0;
+        seed ^= h(v.i2) + 0x9e3779b9 + (seed << 6) + (seed >> 2);
+        seed ^= h(v.i1) + 0x9e3779b9 + (seed << 6) + (seed >> 2);
+        seed ^= h(v.i0) + 0x9e3779b9 + (seed << 6) + (seed >> 2);
+        return seed;
+    }
+};
+
+}  // namespace std
 
 #endif // INC_HOTFISH_LINALG_HPP

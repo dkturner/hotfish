@@ -1142,7 +1142,7 @@ struct IndexBinding {
 };
 
 class Mesh : public SceneNode {
-   public:
+public:
     std::vector<VertexBinding> vertexBindings;
     IndexBinding indexBinding;
     PrimitiveTopology topology;
@@ -1156,9 +1156,20 @@ class Mesh : public SceneNode {
         return scene->resources[indexBinding.resource];
     }
 
-   protected:
+protected:
     friend class Scene;
     Mesh(Scene* scene) : SceneNode(scene), topology(TRIANGLE_LIST) {}
+    // Mesh(Scene* scene, const PolygonMesh& mesh) : SceneNode(scene), topology(TRIANGLE_LIST) {
+    //     auto [tris, pis] = mesh.triangulate();
+    //     auto norms = mesh.calculateCornerNormals();
+    //     std::vector<Vec3i> vi;
+    //     vi.resize(tris.size());
+    //     const auto pos = mesh.positions();
+    //     const auto c2v = mesh.c2v();
+    //     for (int i = 0; i < tris.size(); ++ i)
+    //         vi[i] = { c2v[tris[i].i0], c2v[tris[i].i1], c2v[tris[i].i2] };
+    //     auto ir = scene->addResource(vi.begin(), vi.end());
+    // }
 
     HOTFISH_ACCEPTS_VISITORS(hotfish, Mesh)
 };
