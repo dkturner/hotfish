@@ -11,7 +11,8 @@ inline std::unique_ptr<PhysicsEngine> createCudaEngine() {
 }
 #endif
 
-HOTFISH_PUBLIC std::unique_ptr<PhysicsEngine> PhysicsEngine::create() {
+HOTFISH_PUBLIC std::unique_ptr<PhysicsEngine> PhysicsEngine::create(bool forceCpu) {
+    //if (forceCpu) return std::make_unique<CpuPhysicsEngine<>>();
     auto cuda = createCudaEngine();
     if (cuda) return cuda;
     throw std::logic_error("cpu engine not yet implemented");

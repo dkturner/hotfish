@@ -24,12 +24,35 @@ public:
     /// @param deltaT Time interval to advance
     virtual void step(double deltaT) = 0;
 
+    /// @brief Add a rigid body to the simulation
+    virtual void addObject(const RigidBody& rigid) = 0;
+
     /// @brief Create a new physics engine based on hardware support
+    /// @param forceCpu If `true`, a CPU-only engine will be created
     /// @return A new physics engine which may be GPU or CPU based
-    HOTFISH_PUBLIC static std::unique_ptr<PhysicsEngine> create();
+    HOTFISH_PUBLIC static std::unique_ptr<PhysicsEngine> create(bool forceCpu = false);
 };
 
 /// @brief Base class for physics subsystems at a given precision
+///
+/// A physics subsystem deals with a class of objects, and typically makes
+/// use of knowledge about their internal state. For example, a rigid body
+/// subsystem would queue the appropriate methods to compute their derivatives
+/// and update their state. Hotfish makes heavy use of type inference to
+/// allow generic subsystems to be written, templated on the state POD.
+///
+/// Concrete implementations must implement four methods in addition to
+/// overriding the pure virtual functions:
+/// 1. `template <typename Object> void addObject(const Object& object)`
+/// 2. `template <typename DerivativeFunctor>
+/// void setDerivative(const DerivativeFunctor& derivativeFn)`
+/// 3. `template <typename Interactor, typename Subsystem,
+/// typename InteractionFunctor> void addInteraction(Subsystem& subsystem,
+/// const InteractionFunctor& interaction)`
+/// 4. `template <typename PostprocessFunctor> void addPostprocess(const
+/// PostprocessFunctor& postprocess)`
+///
+/// @see physics
 /// @tparam Float Floating point type
 template <typename Float>
 class PhysicsSubsystemBase {
@@ -37,17 +60,39 @@ class PhysicsSubsystemBase {
     virtual ~PhysicsSubsystemBase() = default;
     /// @brief Compute one Runge-Kutta step
     ///
-    /// Note that this may be called repeatedly with different `dt`; a step
-    /// is not considered to have been taken until `completeRungeKuttaStep` has
-    /// been called
+    /// The implementation should perform a single step of the RK procedure,
+    /// keeping the intermediate result for computation at the next step.
+    /// No changes should be made to object state until `completeRungeKuttaPass`
+    /// is called.
+    ///
+    /// The outer loop will typically call this method once for each row of the
+    /// tableau with a fixed `dt` and then call `errorEstimate`. Note that this
+    /// may be done repeatedly with different `dt` as the engine dynamically adapts
+    /// the step size.
+    ///
+    /// @param dt The time interval to advance
+    /// @param rkStep Which step of the Runge Kutta tableau to compute
     virtual void computeRungeKuttaStep(Float dt, int rkStep) = 0;
-    /// @brief Complete a step, finalizing changes to the models
-    virtual void completeRungeKuttaStep() = 0;
+    /// @brief Complete a Runge Kutta pass, finalizing changes to the models
+    ///
+    /// Implementations should write the current estimate back to the object states.
+    virtual void completeRungeKuttaPass() = 0;
     /// @brief Estimate the error in the current step
+    ///
+    /// 
     virtual SampleVariance<Float> errorEstimate() = 0;
 };
 
 /// @brief Base class for all physics engines
+///
+/// This uses the Curiously Recurring Template pattern to factor out a lot of the
+/// boilerplate for a physics engine. Concrete implementations must:
+/// 1. Declare the base class a friend
+/// 2. Implement `template<typename Object, typename Derivative> auto getSubsystem()`
+/// Where subsystems must derive from `PhysicsSubsystemBase<Float>` and correctly
+/// implement its API.
+///
+/// @see PhysicsSubsystemBase
 /// @tparam Float Floating point type
 /// @tparam Tableau Runge-Kutta Butcher tableau to use
 /// @tparam Implementation The concrete type of the implementation (CRT pattern)
@@ -83,7 +128,7 @@ protected:
 
     /// @brief Commit to the current step
     void rkCommit() {
-        for (auto it : subsystems) it.second->completeRungeKuttaStep();
+        for (auto it : subsystems) it.second->completeRungeKuttaPass();
     }
 
 
@@ -186,6 +231,11 @@ public:
     void addPostprocess(const PostprocessFunctor& postprocess) {
         auto subsys = static_cast<Implementation*>(this)->template getSubsystem<Object, Derivative>();
         subsys->template addPostprocess(postprocess);
+    }
+
+    void addObject(const RigidBody& rigid) override {
+        auto subsys = static_cast<Implementation*>(this)->template getSubsystem<RigidBody, RigidBodyDerivative>();
+        subsys->addObject(rigid);
     }
 };
 

@@ -382,8 +382,7 @@ struct CudaPhysicsSharedState {
     SampleVariance<Float> variance;
 };
 
-template <typename Float, typename Tableau, typename Object,
-          typename Derivative>
+template <typename Float, typename Tableau, typename Object, typename Derivative>
 class CudaPhysicsSubsystem : public PhysicsSubsystemBase<Float> {
     static constexpr int numThreads = 32;
     static constexpr size_t objSize = (sizeof(Object) + 15) & ~15ul;
@@ -540,7 +539,7 @@ class CudaPhysicsSubsystem : public PhysicsSubsystemBase<Float> {
         }
     }
 
-    void completeRungeKuttaStep() override {
+    void completeRungeKuttaPass() override {
         copyObjects<<<gridSize, numThreads, 0, stream>>>(cudaObjects, cudaNext,
                                                          objects.size());
         for (auto& fn : postprocesses) fn();

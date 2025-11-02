@@ -14,7 +14,11 @@ namespace hotfish {
 /// \namespace physics
 /// \brief Contains physics objects and engines
 ///
-///
+/// Object - state (position, momentum, etc.), plain old data suited for GPU, implement derivative(), + Derivative, objectVariance
+/// Derivative - delta to state, computed in stages, initialized to free-body physics, interactors will add terms. Implement *dt and +
+/// Interactor - takes two object states and computes a contribution to the first object's derivative
+/// Postprocess - called after object state has been updated to make any last-minute adjustments
+/// InteractionGenerator - generates Interactor objects on the fly each pass for collision detection etc.
 ///
 namespace physics {
 
@@ -215,7 +219,7 @@ struct SampleVariance {
     /// @brief Add two sample variances together
     HOTFISH_CUDASHAREDFN volatile SampleVariance& operator+=(
         const volatile SampleVariance& other) volatile {
-        variance += other.variance;
+        variance = variance + other.variance;
         N = N + other.N;
         return *this;
     }
