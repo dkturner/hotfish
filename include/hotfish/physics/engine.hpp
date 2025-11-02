@@ -15,10 +15,10 @@ namespace physics {
 /// codepaths for both cases. The templates have been designed to maximise reuse
 /// between platforms.
 class PhysicsEngine {
-   protected:
+protected:
     PhysicsEngine() {}
 
-   public:
+public:
     virtual ~PhysicsEngine() {}
     /// @brief Step the engine by `deltaT`
     /// @param deltaT Time interval to advance
@@ -50,7 +50,7 @@ class PhysicsSubsystemBase {
 template <typename Implementation, typename Float = float,
           typename Tableau = typename Tableaux<Float>::DormandPrince>
 class PhysicsEngineBase : public PhysicsEngine {
-   protected:
+protected:
     /// @brief Base type of all subsystems
     using SubsystemBase = PhysicsSubsystemBase<Float>;
     /// @brief The current collection of subsystems
@@ -82,7 +82,7 @@ class PhysicsEngineBase : public PhysicsEngine {
         for (auto it : subsystems) it.second->completeRungeKuttaStep();
     }
 
-   public:
+public:
     PhysicsEngineBase() : PhysicsEngine() {
         static_assert(Tableau::adaptive,
                       "non-adaptive tableaux not yet implemented");

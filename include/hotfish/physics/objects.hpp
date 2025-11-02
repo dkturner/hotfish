@@ -83,7 +83,7 @@ struct RigidBody {
 ///
 /// This is used by the engine to check error in Runge-Kutta steps
 /// @return A @ref SampleVariance object
-auto objectVariance(const RigidBody& a, const RigidBody& b) {
+inline auto objectVariance(const RigidBody& a, const RigidBody& b) {
     /// quaternion distance - fast and monotone in the angle
     float qdist = std::sqrt(1 - square(dot(a.orientation, b.orientation)));
     auto Ldist = a.angularMomentum - b.angularMomentum;

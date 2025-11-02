@@ -2,6 +2,7 @@
 #define INC_HOTFISH_PHYSICS_HPP
 
 #include <hotfish/physics/defs.hpp>
+#include <hotfish/physics/objects.hpp>
 #include <hotfish/physics/cuda.hpp>
 
 #endif // INC_HOTFISH_PHYSICS_HPP

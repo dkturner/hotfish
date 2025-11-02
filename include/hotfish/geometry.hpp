@@ -5,6 +5,7 @@
 #include <set>
 #include <string>
 #include <vector>
+#include <memory>
 #include <optional>
 #include <iterator>
 #include <functional>
