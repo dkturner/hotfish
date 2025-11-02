@@ -1,6 +1,7 @@
 #ifndef INC_HOTFISH_PHYSICS_DEFS_HPP
 #define INC_HOTFISH_PHYSICS_DEFS_HPP
 
+#include <memory>
 #include <tuple>
 #include <typeindex>
 #include <type_traits>
@@ -78,18 +79,14 @@ struct Tableaux {
         static constexpr bool adaptive = true;
         /// @brief The Butcher tableau for the method
         Float tableau[7][7] = {
-            {1 / 5.0, 1 / 5.0, 0, 0, 0, 0, 0},
-            {3 / 10.0, 3 / 40.0, 9 / 40.0, 0, 0, 0, 0},
-            {4 / 5.0, 44 / 45.0, -56 / 15.0, 32 / 9.0, 0, 0, 0},
-            {8 / 9.0, 19372 / 6561.0, -25360 / 2187.0, 64448 / 6561.0,
-             -212 / 729.0, 0, 0},
-            {1.0, 9017 / 3168.0, -355 / 33.0, 46732 / 5247.0, 49 / 176.0,
-             -5103 / 18656.0, 0},
-            {1.0, 35 / 384.0, 0.0, 500 / 1113.0, 125 / 192.0, -2187 / 6784.0,
-             11 / 84.0},
+            {1 / 5.0,  1 / 5.0,         0,              0,               0,            0,              0},
+            {3 / 10.0, 3 / 40.0,        9 / 40.0,       0,               0,            0,              0},
+            {4 / 5.0,  44 / 45.0,      -56 / 15.0,      32 / 9.0,        0,            0,              0},
+            {8 / 9.0,  19372 / 6561.0, -25360 / 2187.0, 64448 / 6561.0, -212 / 729.0,  0,              0},
+            {1.0,      9017 / 3168.0,  -355 / 33.0,     46732 / 5247.0,  49 / 176.0,  -5103 / 18656.0, 0},
+            {1.0,      35 / 384.0,      0.0,            500 / 1113.0,    125 / 192.0, -2187 / 6784.0,  11 / 84.0},
 
-            {5179 / 57600.0, 0.0, 7571 / 16695.0, 393 / 640.0,
-             -92097 / 339200.0, 187 / 2100.0, 1 / 40.0},
+            {5179 / 57600.0, 0.0, 7571 / 16695.0, 393 / 640.0, -92097 / 339200.0, 187 / 2100.0, 1 / 40.0},
         };
     };
 };
@@ -128,6 +125,7 @@ struct HasObjectIndex<
     T, std::enable_if_t<std::is_integral_v<decltype(T::objectIndex)>>> {
     /// @brief `true` if the object has an `objectIndex`
     static constexpr bool value = true;
+    /// @brief Set the object index on a functor
     HOTFISH_CUDASHAREDFN inline static void setIndex(T& functor, int index) {
         functor.objectIndex = index;
     }

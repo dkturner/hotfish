@@ -1,20 +1,21 @@
 #ifndef INC_HOTFISH_GEOMETRY_HPP
 #define INC_HOTFISH_GEOMETRY_HPP
 
+#include <cassert>
 #include <cmath>
-#include <set>
-#include <string>
-#include <vector>
+#include <functional>
+#include <iterator>
 #include <memory>
 #include <optional>
-#include <iterator>
-#include <functional>
-#include <cassert>
 #include <random>
+#include <set>
+#include <string>
+#include <string_view>
 #include <typeindex>
 #include <unordered_map>
-#include <hotfish/platform.hpp>
+#include <vector>
 #include <hotfish/linalg.hpp>
+#include <hotfish/platform.hpp>
 
 namespace hotfish {
 
@@ -690,13 +691,13 @@ public:
     DynamicArray(DynamicArray&& other) noexcept : n(other.n), a(std::move(other.a)), m(std::move(other.m)) { }
 
     /// @brief Construct a new `DynamicArray` with a single property
-    /// @tparam TItem Property type
     /// @tparam TIt Iterator type for the initial values to copy to the array
     /// @param propName Name of the property
     /// @param begin Iterator for the first value to copy
     /// @param end Iterator for the end of the values to copy
-    template <typename TItem, typename TIt>
+    template <typename TIt>
     DynamicArray(std::string_view propName, TIt begin, TIt end) {
+        using TItem = typename std::iterator_traits<TIt>::value_type;
         a.push_back(std::make_unique<TypedArray<TItem>>(propName, begin, end));
         m.insert_or_assign(a[0]->name, 0);
         n = a[0]->size();
@@ -1054,9 +1055,9 @@ public:
     TriangleMesh(const PolygonMesh& mesh);
 
     /// @brief The number of vertices in the mesh
-    const int numVertices() const noexcept { return triangles.size(); }
+    int numVertices() const noexcept { return triangles.size(); }
     /// @brief The number of triangles in the mesh
-    const int numTriangles() const noexcept { return triangles.size(); }
+    int numTriangles() const noexcept { return triangles.size(); }
 
     /// @return A pointer to the array of vertex positions
     const Vec3* positions() const noexcept {

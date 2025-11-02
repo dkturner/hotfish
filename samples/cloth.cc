@@ -44,6 +44,7 @@ std::unique_ptr<PolygonMesh> createCloth() {
 }
 
 int main() {
+    auto engine = physics::PhysicsEngine::create();
     auto window = Window::create(validationEnabled, "Cloth demo", 1600, 900);
     Graphics gfx(window.get());
     gfx.scene->camera(vec3(0, -5, 2), vec3(0, 0, 1), vec3(0, 0, 1));

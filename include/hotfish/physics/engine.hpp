@@ -23,6 +23,10 @@ public:
     /// @brief Step the engine by `deltaT`
     /// @param deltaT Time interval to advance
     virtual void step(double deltaT) = 0;
+
+    /// @brief Create a new physics engine based on hardware support
+    /// @return A new physics engine which may be GPU or CPU based
+    HOTFISH_PUBLIC static std::unique_ptr<PhysicsEngine> create();
 };
 
 /// @brief Base class for physics subsystems at a given precision
@@ -82,6 +86,8 @@ protected:
         for (auto it : subsystems) it.second->completeRungeKuttaStep();
     }
 
+
+
 public:
     PhysicsEngineBase() : PhysicsEngine() {
         static_assert(Tableau::adaptive,
@@ -126,6 +132,60 @@ public:
             rkCommit();
             progress += dt;
         }
+    }
+
+    /// @brief Add a subsystem for a generic physics object
+    /// @tparam Object Object type
+    /// @tparam DerivativeFunctor Function to compute derivatives
+    /// @param dH 
+    template <typename Object, typename DerivativeFunctor>
+    void addSubsystem(const DerivativeFunctor& dH) {
+        using Derivative = decltype(std::declval<DerivativeFunctor>()(std::declval<Object>()));
+        auto subsys = static_cast<Implementation*>(this)->template getSubsystem<Object, Derivative>();
+        subsys->setDerivative(dH);
+    }
+
+    /// @brief Add an object to the simulation
+    /// @tparam Object Object type
+    /// @tparam Derivative Derivative type
+    /// @param object 
+    template <typename Object,
+              typename Derivative = typename helpers::DerivativeType<Object>::Derivative>
+    void addObject(const Object& object) {
+        auto subsys = static_cast<Implementation*>(this)->template getSubsystem<Object, Derivative>();
+        subsys->addObject(object);
+    }
+
+    /// @brief Add an interaction to the simulation
+    /// @tparam InteractionFunctor Function that computes the interaction
+    /// @tparam Object Object type
+    /// @tparam Derivative Derivative type
+    /// @tparam Interactor Type of the interactor
+    /// @tparam InteractorDerivative Derivative arising from the interaction
+    /// @param interaction 
+    template <
+        typename InteractionFunctor,
+        typename Object = typename helpers::FunctorArg<0, InteractionFunctor>::ArgTypeBare,
+        typename Derivative = typename helpers::DerivativeType<Object>::Derivative,
+        typename Interactor = typename helpers::FunctorArg<1, InteractionFunctor>::ArgTypeBare,
+        typename InteractorDerivative = typename helpers::DerivativeType<Interactor>::Derivative>
+    void addInteraction(const InteractionFunctor& interaction) {
+        auto subsys = static_cast<Implementation*>(this)->template getSubsystem<Object, Derivative>();
+        auto othersys = static_cast<Implementation*>(this)->template getSubsystem<Interactor, InteractorDerivative>();
+        subsys->template addInteraction<Object>(*othersys, interaction);
+    }
+
+    /// @brief Add a post-process stype
+    /// @tparam PostprocessFunctor Function to call for postprocessing
+    /// @tparam Object Object types to process
+    /// @tparam Derivative Derivative type
+    /// @param postprocess 
+    template <typename PostprocessFunctor,
+              typename Object = typename helpers::FunctorArg<0, PostprocessFunctor>::ArgTypeBare,
+              typename Derivative = typename helpers::DerivativeType<Object>::Derivative>
+    void addPostprocess(const PostprocessFunctor& postprocess) {
+        auto subsys = static_cast<Implementation*>(this)->template getSubsystem<Object, Derivative>();
+        subsys->template addPostprocess(postprocess);
     }
 };
 

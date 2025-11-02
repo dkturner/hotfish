@@ -13,6 +13,7 @@ set(hotfish_SOURCES
     descriptor.cc
     image.cc
     semaphore.cc
+    physics.cc
     marionette.cc
     marionette_physics.cc
     rendergraph.cc
@@ -32,7 +33,9 @@ set(hotfish_SOURCES
 
 if(CMAKE_CUDA_COMPILER)
     list(APPEND hotfish_SOURCES
-        marionette_physics.cu)
+        physics.cu
+        marionette_physics.cu
+        )
 endif()
 
 file(GLOB SHADERS *.vert *.frag *.comp)

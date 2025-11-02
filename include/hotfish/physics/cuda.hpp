@@ -2,6 +2,7 @@
 #define INC_HOTFISH_PHYSICS_CUDA_HPP
 #ifdef __CUDACC__
 
+#include <list>
 #include <hotfish/physics/engine.hpp>
 
 namespace hotfish {
@@ -553,11 +554,14 @@ class CudaPhysicsSubsystem : public PhysicsSubsystemBase<Float> {
 
 }  // namespace helpers
 
+/// @brief CUDA-based physics engine
+/// @tparam Float Floating point type
+/// @tparam Tableau Butcher tableau to use
 template <typename Float = float,
           typename Tableau = typename Tableaux<Float>::DormandPrince>
 class CudaPhysicsEngine
-    : public PhysicsEngineBase<CudaPhysicsEngine<Float, Tableau>, 
-                               Float, Tableau> {
+    : public PhysicsEngineBase<CudaPhysicsEngine<Float, Tableau>, Float, Tableau> {
+    friend class PhysicsEngineBase<CudaPhysicsEngine<Float, Tableau>, Float, Tableau>;
     using Base = PhysicsEngineBase<CudaPhysicsEngine<Float, Tableau>, Float, Tableau>;
 
     template <typename Object, typename Derivative>
@@ -572,52 +576,6 @@ class CudaPhysicsEngine
         else
             subsys = dynamic_cast<SubsystemType*>(it->second);
         return subsys;
-    }
-
-public:
-    CudaPhysicsEngine() : Base() {
-    }
-
-    template <typename Object, typename DerivativeFunctor>
-    void addSubsystem(const DerivativeFunctor& dH) {
-        using Derivative =
-            decltype(std::declval<DerivativeFunctor>()(std::declval<Object>()));
-        auto subsys = getSubsystem<Object, Derivative>();
-        subsys->setDerivative(dH);
-    }
-
-    template <typename Object,
-              typename Derivative =
-                  typename helpers::DerivativeType<Object>::Derivative>
-    void addObject(const Object& object) {
-        auto subsys = getSubsystem<Object, Derivative>();
-        subsys->addObject(object);
-    }
-
-    template <
-        typename InteractionFunctor,
-        typename Object =
-            typename helpers::FunctorArg<0, InteractionFunctor>::ArgTypeBare,
-        typename Derivative =
-            typename helpers::DerivativeType<Object>::Derivative,
-        typename Interactor =
-            typename helpers::FunctorArg<1, InteractionFunctor>::ArgTypeBare,
-        typename InteractorDerivative =
-            typename helpers::DerivativeType<Interactor>::Derivative>
-    void addInteraction(const InteractionFunctor& interaction) {
-        auto subsys = getSubsystem<Object, Derivative>();
-        auto othersys = getSubsystem<Interactor, InteractorDerivative>();
-        subsys->template addInteraction<Object>(*othersys, interaction);
-    }
-
-    template <typename PostprocessFunctor,
-              typename Object = typename helpers::FunctorArg<
-                  0, PostprocessFunctor>::ArgTypeBare,
-              typename Derivative =
-                  typename helpers::DerivativeType<Object>::Derivative>
-    void addPostprocess(const PostprocessFunctor& postprocess) {
-        auto subsys = getSubsystem<Object, Derivative>();
-        subsys->template addPostprocess(postprocess);
     }
 };
 
