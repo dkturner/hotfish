@@ -112,7 +112,7 @@ struct JointCoords {
 };
 
 CPUGPU inline auto objectVariance(const JointCoords& a, const JointCoords& b) {
-    return variance(
+    return physics::variance(
         a.qp - b.qp, a.qy - b.qy, a.qr - b.qr,
         a.pp - b.pp, a.py - b.py, a.pr - b.pr
     );

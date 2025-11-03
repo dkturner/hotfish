@@ -19,6 +19,9 @@ target_link_libraries(marionette PRIVATE hotfish glm::glm)
 add_executable(cloth cloth.cc)
 target_link_libraries(cloth PRIVATE hotfish glm::glm)
 
+add_executable(rigidbody rigidbody.cc)
+target_link_libraries(rigidbody PRIVATE hotfish)
+
 if(CMAKE_CUDA_COMPILER)
     add_executable(cuda_interop cuda_interop.cu)
     target_link_libraries(cuda_interop PRIVATE hotfish)

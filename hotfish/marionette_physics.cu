@@ -7,7 +7,7 @@ HOTFISH_LOCAL bool cudaSupported() {
 }
 
 class CudaMarionetteEngine : public MarionetteEngine {
-    CudaPhysicsEngine<float> engine;
+    physics::CudaPhysicsEngine<float> engine;
 
 };
 

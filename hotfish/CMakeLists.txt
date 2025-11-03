@@ -13,6 +13,7 @@ set(hotfish_SOURCES
     descriptor.cc
     image.cc
     semaphore.cc
+    physics.cc
     marionette.cc
     marionette_physics.cc
     rendergraph.cc
@@ -32,7 +33,9 @@ set(hotfish_SOURCES
 
 if(CMAKE_CUDA_COMPILER)
     list(APPEND hotfish_SOURCES
-        marionette_physics.cu)
+        physics.cu
+        marionette_physics.cu
+        )
 endif()
 
 file(GLOB SHADERS *.vert *.frag *.comp)
@@ -100,12 +103,6 @@ if(Python_FOUND)
             COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:hotfish> ${PROJECT_BINARY_DIR}/samples/hotfish.pyd
         )
     endif()
-endif()
-
-if(Doxygen_FOUND)
-    set(DOXYGEN_IMAGE_PATH ${CMAKE_CURRENT_SOURCE_DIR}/../doc/diagrams)
-    set(DOXYGEN_USE_MATHJAX YES)
-    doxygen_add_docs(hotfish-docs ${CMAKE_CURRENT_SOURCE_DIR}/../include/hotfish ALL)
 endif()
 
 add_custom_command(TARGET hotfish POST_BUILD

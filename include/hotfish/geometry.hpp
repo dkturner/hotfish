@@ -1,19 +1,21 @@
 #ifndef INC_HOTFISH_GEOMETRY_HPP
 #define INC_HOTFISH_GEOMETRY_HPP
 
+#include <cassert>
 #include <cmath>
+#include <functional>
+#include <iterator>
+#include <memory>
+#include <optional>
+#include <random>
 #include <set>
 #include <string>
-#include <vector>
-#include <optional>
-#include <iterator>
-#include <functional>
-#include <cassert>
-#include <random>
+#include <string_view>
 #include <typeindex>
 #include <unordered_map>
-#include <hotfish/platform.hpp>
+#include <vector>
 #include <hotfish/linalg.hpp>
+#include <hotfish/platform.hpp>
 
 namespace hotfish {
 
@@ -134,10 +136,195 @@ namespace hotfish {
  */
 namespace geom {
 
+using Vec4 = linalg::Vec4f;
 using Vec3 = linalg::Vec3f;
 using Vec2 = linalg::Vec2f;
 using linalg::Vec3i;
 using linalg::Vec2i;
+
+/// @brief Generic template for a fuzzy hashable key
+/// @tparam T Type of value being hashed
+template <typename T>
+struct FuzzyHashKey {
+    /// @brief Stored value
+    T value;
+    FuzzyHashKey(const T& v) : value(v) {}
+    /// @brief Equality
+    std::size_t hash() const { return std::hash<T>()(value); }
+    /// @brief Hash
+    bool operator == (const FuzzyHashKey& other) const { return value == other.value; }
+};
+
+namespace {
+    template <typename T>
+    struct FuzzyHasher {
+        std::size_t operator ()(const T& obj) const { return obj.hash(); }
+    };
+}
+
+/// @brief Fuzzy hashable key for floats
+template<> struct FuzzyHashKey<float> {
+    std::size_t key;
+    FuzzyHashKey(const float& v) {
+        if (v == 0.0f) {
+            key = 0;
+        } else {
+            int exp;
+            float m = std::frexp(v, &exp);
+            float sm = std::ldexp(std::copysign(1.0f, m), 0);
+            key = static_cast<size_t>(std::lround(std::fabs(m) * 1e5f));
+            if (m < 0) key |= 1ull << 31;
+            key |= exp << 18;
+        }
+    }
+    /// @brief Equality
+    bool operator == (const FuzzyHashKey& other) const { return key == other.key; }
+    /// @brief Hash
+    std::size_t hash() const { return std::hash<std::size_t>()(key); }
+};
+
+/// @brief Fuzzy hashable key for `Vec2`
+template<> struct FuzzyHashKey<Vec2> {
+    FuzzyHashKey<float> x, y;
+    FuzzyHashKey(const Vec2& v) : x(v.x), y(v.y) {}
+    /// @brief Equality
+    bool operator==(const FuzzyHashKey& other) const {
+        return x == other.x && y == other.y;
+    }
+    /// @brief Hash
+    std::size_t hash() const {
+        std::size_t seed = 0;
+        seed ^= x.hash() + 0x9e3779b9 + (seed << 6) + (seed >> 2);
+        seed ^= y.hash() + 0x9e3779b9 + (seed << 6) + (seed >> 2);
+        return seed;
+    }
+};
+
+template<> struct FuzzyHashKey<Vec3> {
+    FuzzyHashKey<float> x, y, z;
+    FuzzyHashKey(const Vec3& v) : x(v.x), y(v.y), z(v.z) {}
+    /// @brief Equality
+    bool operator==(const FuzzyHashKey& other) const {
+        return x == other.x && y == other.y && z == other.z;
+    }
+    /// @brief Hash
+    std::size_t hash() const {
+        std::size_t seed = 0;
+        seed ^= x.hash() + 0x9e3779b9 + (seed << 6) + (seed >> 2);
+        seed ^= y.hash() + 0x9e3779b9 + (seed << 6) + (seed >> 2);
+        seed ^= z.hash() + 0x9e3779b9 + (seed << 6) + (seed >> 2);
+        return seed;
+    }
+};
+
+template <> struct FuzzyHashKey<Vec4> {
+    FuzzyHashKey<float> x, y, z, w;
+    FuzzyHashKey(const Vec4& v) : x(v.x), y(v.y), z(v.z), w(v.w) {}
+    /// @brief Equality
+    bool operator==(const FuzzyHashKey& other) const {
+        return x == other.x && y == other.y && z == other.z && w == other.w;
+    }
+    /// @brief Hash
+    std::size_t hash() const {
+        std::size_t seed = 0;
+        seed ^= x.hash() + 0x9e3779b9 + (seed << 6) + (seed >> 2);
+        seed ^= y.hash() + 0x9e3779b9 + (seed << 6) + (seed >> 2);
+        seed ^= z.hash() + 0x9e3779b9 + (seed << 6) + (seed >> 2);
+        seed ^= w.hash() + 0x9e3779b9 + (seed << 6) + (seed >> 2);
+        return seed;
+    }
+};
+
+template <typename... Elements>
+struct FuzzyTupleKey {
+    std::tuple<FuzzyHashKey<Elements>...> key;
+    FuzzyTupleKey(Elements ...args) : key(FuzzyHashKey<Elements>(args)...) {}
+    FuzzyTupleKey(const std::tuple<Elements...>& t) : key(wraptuple(t, std::index_sequence_for<Elements...>{})) {}
+    /// @brief Equality
+    bool operator ==(const FuzzyTupleKey& other) const {
+        return key == other.key;
+    }
+    /// @brief Hash
+    std::size_t hash() const {
+        return makehash(std::index_sequence_for<Elements...>{});
+    }
+private:
+    template <std::size_t... Is>
+    std::size_t makehash(std::index_sequence<Is...>) const {
+        std::size_t seed = 0;
+        ((seed ^= std::get<Is>(key).hash() + 0x9e3779b9 + (seed << 6) + (seed >> 2)), ...);
+        return seed;
+    }
+    template <std::size_t... Is>
+    std::tuple<FuzzyHashKey<Elements>...> wraptuple(const std::tuple<Elements...>& t, std::index_sequence<Is...>) {
+        return std::tuple<FuzzyHashKey<Elements>...> { FuzzyHashKey<Elements>{ std::get<Is>(t) }... };
+    }
+};
+
+namespace {
+    struct DerefIterator {
+        template <typename It>
+        typename It::value_type operator ()(It it) const {
+            return *it;
+        }
+    };
+    struct Identity {
+        template <typename T>
+        T&& operator ()(T&& t) { return t; }
+    };
+    template <typename Input, typename Output>
+    struct AutoConv {
+        Output&& operator ()(Input&& x) { return x; }
+    };
+}
+
+template <typename Input, typename Output, typename Transformer>
+struct FuzzyMap {
+    using Key = std::decay_t<decltype(FuzzyTupleKey(std::declval<const Input&>()))>;
+    std::unordered_map<Key, Output, FuzzyHasher<Key>> map;
+    Transformer transform;
+    FuzzyMap(Transformer t = AutoConv<Input, Output>()) : transform(t) {}
+    const Output& get(const Input& in) {
+        Key key = FuzzyTupleKey(in);
+        auto it = map.find(key);
+        if (it == map.end())
+            it = map.emplace(key, transform(in)).first;
+        return it->second;
+    }
+};
+
+template <typename Item>
+struct FuzzyList {
+    using Key = std::decay_t<decltype(FuzzyTupleKey(std::declval<const Item&>()))>;
+    std::vector<Item> items;
+    std::unordered_map<Key, int, FuzzyHasher<Key>> map;
+    int getIndex(const Item& item) {
+        Key key = FuzzyTupleKey(item);
+        auto it = map.find(key);
+        if (it == map.end()) {
+            it = map.emplace(key, items.size()).first;
+            items.emplace_back(item);
+        }
+        return it->second;
+    }
+};
+
+template<typename InputIterator, typename OutputIterator, typename Decode = DerefIterator, typename Transform = Identity>
+inline auto transform_fuzzy_unique(InputIterator begin, InputIterator end, OutputIterator out, Decode decode = Decode(), Transform transform = Transform()) {
+    using Decoded = std::invoke_result_t<Decode&, InputIterator>;
+    using KeyRaw = decltype(FuzzyTupleKey(std::declval<const Decoded&>()));
+    using Key = std::decay_t<KeyRaw>;
+    std::unordered_map<Key, OutputIterator, FuzzyHasher<Key>> map;
+    std::vector<std::tuple<InputIterator, OutputIterator>> result;
+    for (auto it = begin; it != end; ++ it) {
+        Decoded item = decode(it);
+        Key key = FuzzyTupleKey(item);
+        auto [pos, inserted] = map.try_emplace(key, out);
+        if (inserted) *out++ = transform(item);
+        result.emplace_back(it, pos->second);
+    }
+    return result;
+}
 
 /// @brief Boolean wrapper
 /// This structure primarily exists to avoid the std::vector<bool> specialization 
@@ -642,6 +829,13 @@ public:
                 t->data[o.i] = v;
             });
         }
+        /// @brief Replace a section of the array with the provided data
+        /// @param idx Index from which to start replacing
+        /// @param data Data to replace with
+        void replace(int idx, std::initializer_list<T> data) {
+            for (auto it = data.begin(); it != data.end(); ++it)
+                t->data[idx++] = *it;
+        }
         /// @brief Gets a pointer to the underlying data for this property
         T* data() { return t->data.data(); }
         /// @brief Gets a constant pointer to the underlying data for this property
@@ -689,13 +883,13 @@ public:
     DynamicArray(DynamicArray&& other) noexcept : n(other.n), a(std::move(other.a)), m(std::move(other.m)) { }
 
     /// @brief Construct a new `DynamicArray` with a single property
-    /// @tparam TItem Property type
     /// @tparam TIt Iterator type for the initial values to copy to the array
     /// @param propName Name of the property
     /// @param begin Iterator for the first value to copy
     /// @param end Iterator for the end of the values to copy
-    template <typename TItem, typename TIt>
+    template <typename TIt>
     DynamicArray(std::string_view propName, TIt begin, TIt end) {
+        using TItem = typename std::iterator_traits<TIt>::value_type;
         a.push_back(std::make_unique<TypedArray<TItem>>(propName, begin, end));
         m.insert_or_assign(a[0]->name, 0);
         n = a[0]->size();
@@ -1053,9 +1247,9 @@ public:
     TriangleMesh(const PolygonMesh& mesh);
 
     /// @brief The number of vertices in the mesh
-    const int numVertices() const noexcept { return triangles.size(); }
+    int numVertices() const noexcept { return triangles.size(); }
     /// @brief The number of triangles in the mesh
-    const int numTriangles() const noexcept { return triangles.size(); }
+    int numTriangles() const noexcept { return triangles.size(); }
 
     /// @return A pointer to the array of vertex positions
     const Vec3* positions() const noexcept {
@@ -1479,6 +1673,29 @@ struct PolygonMesh : PolygonMeshData {
 
     /// @brief Returns a bounding volume hierarchy for this mesh's polygons
     HOTFISH_PUBLIC BoundingVolumeHierarchy<Polygon> boundingVolumeHierarchy() const;
+
+    /// @brief Create a cuboid with edge lengths `x`, `y`, and `z`
+    inline static PolygonMesh cuboid(float x = 1, float y = 1, float z = 1) {
+        auto mesh = PolygonMesh({
+                {-x/2, -y/2, -z/2}, {x/2, -y/2, -z/2}, {x/2, -y/2, z/2}, {-x/2, -y/2, z/2},
+                {-x/2,  y/2, -z/2}, {x/2,  y/2, -z/2}, {x/2,  y/2, z/2}, {-x/2,  y/2, z/2}
+            }, {
+                { 0, 1, 2, 3 }, { 7, 6, 5, 4 },
+                { 1, 5, 6, 2 }, { 0, 3, 7, 4 },
+                { 3, 2, 6, 7 }, { 1, 0, 4, 5 }
+            }
+        );
+        auto s = mesh.polygons.addProperty<Boolean>("sharp");
+        for (int i = 0; i < mesh.numPolygons(); ++ i)
+            s[i] = true;
+        auto uv = mesh.corners.addProperty<Vec2>("uv");
+        float t = 1.0f/8;
+        uv.replace(0, {
+            {3*t,1}, {3*t,6*t},{5*t,6*t},{5*t,1},    {5*t,2*t},{5*t,4*t},{3*t,4*t},{3*t,2*t},
+            {3*t,6*t},{3*t,4*t},{5*t,4*t},{5*t,6*t}, {3*t,0},{5*t,0},{5*t,2*t},{3*t,2*t},
+            {7*t,6*t},{5*t,6*t},{5*t,4*t},{7*t,4*t}, {3*t,6*t},{1*t,6*t},{1*t,4*t},{3*t,4*t}});
+        return mesh;
+    }
 
     /// @brief Helper RAII class to safely make modifications to the mesh
     ///

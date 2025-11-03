@@ -611,7 +611,7 @@ static inline void calcNormals(const PolygonMesh* m, std::vector<Vec3>* N_p, std
         N_poly = std::vector<Vec3>(p_normal, p_normal + m->numPolygons());
     } else {
         if (N_p != nullptr)
-            N_poly.resize(m->numPolygons());
+            N_poly.reserve(m->numPolygons());
     }
     if (N_v != nullptr) N_vertex.resize(m->numVertices());
     for (int p = 0; p < m->numPolygons(); ++p) {
@@ -647,19 +647,20 @@ std::vector<Vec3> PolygonMesh::calculateVertexNormals() const {
 
 std::vector<Vec3> PolygonMesh::calculateCornerNormals() const {
     auto c2v = this->c2v();
-    auto N_vert = calculateVertexNormals();
+    std::vector<Vec3> N_vert, N_poly;
+    calcNormals(this, &N_poly, &N_vert);
     auto edgeSharp = edges.data<Boolean>("sharp");
     auto polySharp = polygons.data<Boolean>("sharp");
     std::vector<Vec3> N_corner;
     N_corner.resize(numCorners());
     for (int p = 0; p < numPolygons(); ++ p) {
-        if (polySharp != nullptr && polySharp[p])
-            continue;
+        bool sharpPoly = polySharp != nullptr && polySharp[p];
         for (int l = p2l_ofs[p]; l < p2l_ofs[p+1]; ++ l) {
             for (int c = l2c_ofs[l]; c < l2c_ofs[l+1]; ++ c) {
-                if (edgeSharp != nullptr && edgeSharp[c2e[c]])
-                    continue;
-                N_corner[c] = N_vert[c2v[c]];
+                if (polySharp || edgeSharp != nullptr && edgeSharp[c2e[c]])
+                    N_corner[c] = N_poly[p];
+                else
+                    N_corner[c] = N_vert[c2v[c]];
             }
         }
     }

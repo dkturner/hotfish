@@ -1,3 +1,4 @@
+#include <hotfish/physics.hpp>
 #include <hotfish/hotfish.hpp>
 #include <hotfish/shadergraph.hpp>
 #include <hotfish/scenegraph.hpp>
@@ -52,6 +53,7 @@ int main() {
     va.add<Vec3>("normal");
     auto def = sg.compile(va);
     return 0;
+    auto engine = physics::PhysicsEngine::create();
     auto window = Window::create(validationEnabled, "Cloth demo", 1600, 900);
     Graphics gfx(window.get());
     gfx.scene->camera(vec3(0, -5, 2), vec3(0, 0, 1), vec3(0, 0, 1));

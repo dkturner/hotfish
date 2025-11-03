@@ -12,6 +12,9 @@
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
 
+using hotfish::physics::variance;
+using hotfish::physics::safeDivide;
+
 const char* vertexShader = R"SHADER(
 #version 450
 
@@ -131,7 +134,7 @@ struct ParticleState {
 };
 
 CPUGPU auto objectVariance(const ParticleState& a, const ParticleState& b) {
-    return hotfish::variance(
+    return variance(
         a.x - b.x, a.y - b.y, a.z - b.z,
         a.px - b.px, a.py - b.py, a.pz - b.pz
     );
@@ -151,7 +154,7 @@ struct ParticleInteraction {
     CPUGPU ParticleDerivative operator ()(const ParticleState& a, const ParticleState& b) {
         float dx = a.x - b.x,  dy = a.y - b.y,  dz = a.z - b.z;
         float rsq = dx*dx + dy*dy + dz*dz;
-        float F = hotfish::safeDivide(a.charge * b.charge, rsq);
+        float F = safeDivide(a.charge * b.charge, rsq);
         F = state->absForceFactor * abs(F) + state->signedForceFactor * F;
         return ParticleDerivative {
             .dx = 0, .dy = 0, .dz = 0,
@@ -209,7 +212,7 @@ void updateState(hotfish::CudaDevice* cuda, hotfish::TimedBuffer<>& vertexBuf) {
     physicsState->signedForceFactor = 50.0f;
     physicsState->absForceFactor = 0.0f;
     cudaHostGetDevicePointer(&cs, physicsState, 0);
-    auto engine = hotfish::CudaPhysicsEngine();
+    auto engine = hotfish::physics::CudaPhysicsEngine();
     engine.addInteraction(ParticleInteraction(cs));
     engine.addPostprocess(ReflectOffSphere());
     engine.addPostprocess(CopyTo(cs));

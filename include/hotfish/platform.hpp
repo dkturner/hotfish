@@ -1,6 +1,8 @@
 #ifndef INC_HOTFISH_PLATFORM_HPP
 #define INC_HOTFISH_PLATFORM_HPP
 
+#include <stdexcept>
+
 #if defined _WIN32 || defined __CYGWIN__
 #ifdef BUILDING_HOTFISH_DLL
 #ifdef __GNUC__
