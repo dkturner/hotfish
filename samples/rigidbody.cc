@@ -16,21 +16,69 @@ int main(int argc, char* argv[]) {
     auto cube = PolygonMesh::cuboid();
     auto [tris, pis] = cube.triangulate();
     auto norms = cube.calculateCornerNormals();
+    auto uvs = cube.corners.property<Vec2>("uv");
     auto pos = cube.positions();
     auto c2v = cube.c2v();
-    FuzzyList<std::tuple<Vec3, Vec3>> vmap;
+    FuzzyList<std::tuple<Vec3, Vec3, Vec2>> vmap;
     std::vector<Vec3i> mappedTris;
     mappedTris.reserve(tris.size());
     std::transform(tris.begin(), tris.end(), std::back_inserter(mappedTris), [&](const Vec3i& tri) {
-        int v1 = vmap.getIndex({pos[c2v[tri.i0]], norms[tri.i0]});
-        int v2 = vmap.getIndex({pos[c2v[tri.i1]], norms[tri.i1]});
-        int v3 = vmap.getIndex({pos[c2v[tri.i2]], norms[tri.i2]});
+        int v1 = vmap.getIndex({pos[c2v[tri.i0]], norms[tri.i0], uvs[tri.i0]});
+        int v2 = vmap.getIndex({pos[c2v[tri.i1]], norms[tri.i1], uvs[tri.i1]});
+        int v3 = vmap.getIndex({pos[c2v[tri.i2]], norms[tri.i2], uvs[tri.i2]});
         return Vec3i { v1, v2, v3 };
     });
-    return 0;
-    //scene->add<Mesh>(cube);
+    std::vector<Vec3f> v;
+    std::vector<Vec3f> n;
+    std::vector<Vec2f> u;
+    v.reserve(vmap.items.size());
+    n.reserve(vmap.items.size());
+    u.reserve(vmap.items.size());
+    std::transform(vmap.items.begin(), vmap.items.end(), std::back_inserter(v), [](const auto& x) { return std::get<0>(x); });
+    std::transform(vmap.items.begin(), vmap.items.end(), std::back_inserter(n), [](const auto& x) { return std::get<1>(x); });
+    std::transform(vmap.items.begin(), vmap.items.end(), std::back_inserter(u), [](const auto& x) { return std::get<2>(x); });
+    for (int i = 0; i < u.size(); ++ i)
+        u[i].y = 1 - u[i].y;
+    auto vb = scene->addResource(v.begin(), v.end());
+    auto nb = scene->addResource(n.begin(), n.end());
+    auto ub = scene->addResource(u.begin(), u.end());
+    auto ib = scene->addResource(mappedTris.begin(), mappedTris.end());
+    auto d1 = scene->add<Apply>();
+    auto mesh = scene->add<Mesh>();
+    auto tex = scene->add<Texture>("cuboid.png");
+    d1->set(tex)->then(mesh);
+    mesh->vertexBindings.emplace_back(VertexBinding {
+        vb, sizeof(Vec3), 0, v.size()*sizeof(Vec3), { {
+            VertexAttribute { 0, 0, 3, DType::float32 },
+            VERTEX_POSITION
+        } }
+    });
+    mesh->vertexBindings.emplace_back(VertexBinding{
+        nb,
+        sizeof(Vec3),
+        0,
+        n.size() * sizeof(Vec3),
+        {{VertexAttribute{0, 0, 3, DType::float32}, VERTEX_NORMAL}}});
+    mesh->vertexBindings.emplace_back(VertexBinding {
+        ub, sizeof(Vec2), 0, n.size()*sizeof(Vec2), { {
+            VertexAttribute { 0, 0, 2, DType::float32 },
+            VERTEX_TEXCOORD_0
+        } }
+    });
+    mesh->indexBinding = {
+        ib, 0, 3*mappedTris.size(), DType::int32
+    };
+    auto rb = scene->addRenderer();
+    auto c1 = rb->addDrawable(d1);
+    auto rend = rb->create(window.get());
+    auto cd = rend->drawable(c1);
+    rend->camera(Vec3(0,-5,2), Vec3(0,0,0), Vec3(0,0,1));
+    OrbitControl vc(rend.get(), std::sqrt(29.0));
     while (!window->shouldClose()) {
         window->pollEvents();
+        DrawScope dc(window.get());
+        vc.update();
+        cd->draw(dc);
     }
     window->waitIdle();
     return EXIT_SUCCESS;

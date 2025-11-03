@@ -739,14 +739,14 @@ HOTFISH_CUDASHAREDFN inline Mat4 translate(const Mat4& mat, float x, float y, fl
 /// @brief Integer 2-vector (a pair of indices)
 struct Vec2i {
     /// @brief First index
-    int i0;
+    int32_t i0;
     /// @brief Second index
-    int i1;
+    int32_t i1;
 
     /// @brief Access the `idx`th element
-    HOTFISH_CUDASHAREDFN int& operator[](int idx) { return (&i0)[idx]; }
+    HOTFISH_CUDASHAREDFN int32_t& operator[](int idx) { return (&i0)[idx]; }
     /// @brief Access the `idx`th element
-    HOTFISH_CUDASHAREDFN const int& operator[](int idx) const { return (&i0)[idx]; }
+    HOTFISH_CUDASHAREDFN const int32_t& operator[](int idx) const { return (&i0)[idx]; }
 };
 
 /// @brief equality comparison
@@ -755,16 +755,16 @@ HOTFISH_CUDASHAREDFN inline bool operator == (const Vec2i& a, const Vec2i& b) { 
 /// @brief Integer 3-vector (a triple of indices)
 struct Vec3i {
     /// @brief First index
-    int i0;
+    int32_t i0;
     /// @brief Second index
-    int i1;
+    int32_t i1;
     /// @brief Third index
-    int i2;
+    int32_t i2;
 
     /// @brief Access the `idx`th element
-    HOTFISH_CUDASHAREDFN int& operator[](int idx) { return (&i0)[idx]; }
+    HOTFISH_CUDASHAREDFN int32_t& operator[](int idx) { return (&i0)[idx]; }
     /// @brief Access the `idx`th element
-    HOTFISH_CUDASHAREDFN const int& operator[](int idx) const { return (&i0)[idx]; }
+    HOTFISH_CUDASHAREDFN const int32_t& operator[](int idx) const { return (&i0)[idx]; }
 };
 
 /// @brief equality comparison

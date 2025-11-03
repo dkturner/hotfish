@@ -829,6 +829,13 @@ public:
                 t->data[o.i] = v;
             });
         }
+        /// @brief Replace a section of the array with the provided data
+        /// @param idx Index from which to start replacing
+        /// @param data Data to replace with
+        void replace(int idx, std::initializer_list<T> data) {
+            for (auto it = data.begin(); it != data.end(); ++it)
+                t->data[idx++] = *it;
+        }
         /// @brief Gets a pointer to the underlying data for this property
         T* data() { return t->data.data(); }
         /// @brief Gets a constant pointer to the underlying data for this property
@@ -1681,6 +1688,12 @@ struct PolygonMesh : PolygonMeshData {
         auto s = mesh.polygons.addProperty<Boolean>("sharp");
         for (int i = 0; i < mesh.numPolygons(); ++ i)
             s[i] = true;
+        auto uv = mesh.corners.addProperty<Vec2>("uv");
+        float t = 1.0f/8;
+        uv.replace(0, {
+            {3*t,1}, {3*t,6*t},{5*t,6*t},{5*t,1},    {5*t,2*t},{5*t,4*t},{3*t,4*t},{3*t,2*t},
+            {3*t,6*t},{3*t,4*t},{5*t,4*t},{5*t,6*t}, {3*t,0},{5*t,0},{5*t,2*t},{3*t,2*t},
+            {7*t,6*t},{5*t,6*t},{5*t,4*t},{7*t,4*t}, {3*t,6*t},{1*t,6*t},{1*t,4*t},{3*t,4*t}});
         return mesh;
     }
 
