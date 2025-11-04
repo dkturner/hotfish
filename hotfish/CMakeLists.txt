@@ -41,11 +41,17 @@ endif()
 file(GLOB SHADERS *.vert *.frag *.comp)
 foreach(SHADER IN LISTS SHADERS)
     get_filename_component(FILENAME ${SHADER} NAME)
-    add_custom_command(OUTPUT ${PROJECT_BINARY_DIR}/hotfish/${FILENAME}.spv
-        COMMAND ${Vulkan_GLSLC_EXECUTABLE} ${SHADER} -o ${PROJECT_BINARY_DIR}/hotfish/${FILENAME}.spv
-        DEPENDS ${SHADER}
-        COMMENT "Compiling shader {$FILENAME}")
-    list(APPEND SPV_SHADERS ${PROJECT_BINARY_DIR}/hotfish/${FILENAME}.spv)
+    if(FILENAME IN_LIST hotfish_SOURCES)
+        message("Will embed SPIRV for ${FILENAME}")
+        add_custom_command(OUTPUT ${PROJECT_BINARY_DIR}/hotfish/${FILENAME}.spv
+            COMMAND ${Vulkan_GLSLC_EXECUTABLE} ${SHADER} -o ${PROJECT_BINARY_DIR}/hotfish/${FILENAME}.spv
+            DEPENDS ${SHADER}
+            COMMENT "Compiling shader {$FILENAME}")
+        list(APPEND SPV_SHADERS ${PROJECT_BINARY_DIR}/hotfish/${FILENAME}.spv)
+    else()
+        message("Will embed source for ${FILENAME}")
+        list(APPEND SHADER_EMBEDDED ${SHADER})
+    endif()
 endforeach()
 add_custom_target(spv_shaders ALL DEPENDS ${SPV_SHADERS})
 
@@ -54,6 +60,9 @@ FileEmbedSetup()
 add_dependencies(file_embed spv_shaders)
 foreach(SPV IN LISTS SPV_SHADERS)
     FileEmbedAdd(${SPV})
+endforeach()
+foreach(TXT IN LISTS SHADER_EMBEDDED)
+    FileEmbedAdd(${TXT})
 endforeach()
 FileEmbedAdd(${CMAKE_CURRENT_SOURCE_DIR}/checker.png spv_shaders)
 

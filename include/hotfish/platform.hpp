@@ -42,7 +42,8 @@ namespace hotfish {
 
 namespace future {
 
-// Polyfills for C++20 features
+// Polyfills for C++20 features - we build internally with C++20 but only require C++17
+// for end-users
 
 #if __cpp_lib_to_address == 201711L
 using std::to_address;

@@ -17,10 +17,28 @@ namespace hotfish {
  */
 namespace shader {
 
+/// @brief A type declaration in GLSL
+struct GLSLType {
+    /// @brief GLSL base type, e.g. "vec3"
+    std::string baseType;
+    /// @brief Array dimensions, e.g. `float x[3][2]` would have dimensions {3, 2}
+    std::vector<int> arrayDims;
+
+    /// @brief Equality comparison
+    inline bool operator ==(const GLSLType& other) const {
+        if (baseType != other.baseType) return false;
+        if (arrayDims.size() != other.arrayDims.size()) return false;
+        for (int i = 0; i < arrayDims.size(); ++ i)
+            if (arrayDims[i] != other.arrayDims[i])
+                return false;
+        return true;
+    }
+};
+
 /// @brief Maps a C++ type to a GLSL type: can be specialized for custom types
-template <typename T> inline std::string_view glType() {
+template <typename T> inline GLSLType glType() {
     static_assert(false, "glType not defined for this type");
-    return nullptr;
+    return {};
 }
 
 using hotfish::linalg::Mat4f;
@@ -29,15 +47,15 @@ using hotfish::linalg::Vec3i;
 using hotfish::linalg::Vec3f;
 using hotfish::linalg::Vec4f;
 
-template<> inline std::string_view glType<Mat4f>() { return "mat4"; }
-template<> inline std::string_view glType<Vec2i>() { return "ivec2"; }
-template<> inline std::string_view glType<Vec3i>() { return "ivec3"; }
-template<> inline std::string_view glType<Vec3f>() { return "vec3"; }
-template<> inline std::string_view glType<Vec4f>() { return "vec4"; }
-template<> inline std::string_view glType<float>() { return "float"; }
-template<> inline std::string_view glType<int32_t>() { return "int"; }
-template<> inline std::string_view glType<uint32_t>() { return "uint"; }
-template<> inline std::string_view glType<bool>() { return "bool"; }
+template<> inline GLSLType glType<Mat4f>() { return { "mat4", {}}; }
+template<> inline GLSLType glType<Vec2i>() { return { "ivec2", {}}; }
+template<> inline GLSLType glType<Vec3i>() { return { "ivec3", {}}; }
+template<> inline GLSLType glType<Vec3f>() { return { "vec3", {}}; }
+template<> inline GLSLType glType<Vec4f>() { return { "vec4", {}}; }
+template<> inline GLSLType glType<float>() { return { "float", {}}; }
+template<> inline GLSLType glType<int32_t>() { return { "int", {}}; }
+template<> inline GLSLType glType<uint32_t>() { return { "uint", {}}; }
+template<> inline GLSLType glType<bool>() { return { "bool", {}}; }
 
 class ShaderGraph;
 class AbstractShaderNode;
@@ -85,7 +103,7 @@ class StageTransitionNode;
 class AbstractInput {
 public:
     /// @brief Gets the type of the input
-    virtual std::string_view glType() const = 0;
+    virtual GLSLType glType() const = 0;
     /// @brief Gets the node to which this input belongs
     virtual AbstractShaderNode* node() = 0;
     /// @brief Gets the output which is connected to this input
@@ -102,7 +120,7 @@ public:
 class AbstractOutput {
 public:
     /// @brief Gets the type of the output
-    virtual std::string_view glType() const = 0;
+    virtual GLSLType glType() const = 0;
     /// @brief Gets the node to which this output belongs
     virtual AbstractShaderNode* node() = 0;
     /// @brief Gets a vector of the input pins to which this output is connected
@@ -130,6 +148,8 @@ struct NodeStageValidity {
     } /** @brief enum storage */ t = ALL;
     /// @brief Construct from enumeration type
     NodeStageValidity(T t) : t(t) {}
+    /// @brief Construct from integer
+    NodeStageValidity(int t) : t(T(t)) {}
     /// @brief Implicity convert to enumeration type
     operator T () const noexcept { return t; }
     /// @brief Set flags
@@ -195,7 +215,7 @@ public:
     /// @brief Copy constructor
     Output(const Output& other) : Output() { }
     /// @brief Gets the type of the output
-    std::string_view glType() const override { return shader::glType<Value>(); }
+    GLSLType glType() const override { return shader::glType<Value>(); }
     /// @brief Gets the node to which this output belongs
     AbstractShaderNode* node() override { return n; }
     std::vector<AbstractInput*> targets() override;
@@ -230,7 +250,7 @@ public:
         n->addInput(this);
     }
     /// @brief Gets the type of the input
-    std::string_view glType() const override { return shader::glType<Value>(); }
+    GLSLType glType() const override { return shader::glType<Value>(); }
     /// @brief Gets the node to which this input belongs
     AbstractShaderNode* node() override { return n; }
     /// @brief Gets the binding for this input
@@ -313,7 +333,7 @@ public:
     /// @brief Name this node binds to
     std::string_view name() const { return m_name; }
     /// @brief GLSL type of the value expected
-    virtual std::string_view glType() const = 0;
+    virtual GLSLType glType() const = 0;
     /// @brief Intended scope of the binding
     virtual BindingScope scope() const = 0;
     /// @brief Contract is that a BindingNode always has a single output
@@ -321,24 +341,24 @@ public:
     void receive(AbstractShaderNodeVisitor* visitor) override;
 };
 
-/// @brief A vertex attribute declaration (type and name)
-struct VertexAttributeDecl {
-    /// @brief GLSL type
-    std::string glType;
-    /// @brief Attribute name
+/// @brief Named variable definition
+struct NameDef {
+    /// @brief Variable type
+    GLSLType type;
+    /// @brief Name of the variable
     std::string name;
 
-    VertexAttributeDecl() = default;
+    NameDef() = default;
     /// @brief Construct from type and name
-    VertexAttributeDecl(std::string_view type, std::string_view name) : glType(type), name(name) {}
+    NameDef(const GLSLType& type, std::string_view name): type(type), name(name) {}
 };
 
 /// @brief A list of vertex attributes
-class VertexAttributes : public std::list<VertexAttributeDecl> {
+class VertexAttributes : public std::list<NameDef> {
 public:
     /// @brief Add a new attribute to the list
     template <typename T> void add(std::string_view name) {
-        emplace_back(VertexAttributeDecl { glType<T>(), name });
+        emplace_back(NameDef { glType<T>(), name });
     }
 };
 
@@ -435,7 +455,7 @@ public:
     const std::list<NodeLink>& links() const { return m_links; }
 
     /// @brief Compile this graph to a shader definition
-    HOTFISH_PUBLIC ShaderDef compile(const std::list<VertexAttributeDecl>& vertexAttributes) const;
+    HOTFISH_PUBLIC ShaderDef compile(const std::list<NameDef>& vertexAttributes) const;
 
     /// @brief Render a fragment
     /// @param color Color to render
@@ -452,19 +472,121 @@ public:
     template <typename BC = Missing, typename M = Missing, typename R = Missing,
               typename IOR = Missing, typename A = Missing, typename N = Missing>
     inline Output<Vec4f>& pbr(BC bc = BC(), M m = M(), R r = R(), IOR ior = IOR(), A a = A(), N n = N());
+
+    /// @brief Convert a vector in local (model) space to world space
+    /// @param vector Input vector
+    /// @return Reference to output pin
+    inline Output<Vec3f>& localToWorld(Input<Vec3f>& vector);
 };
 
-/// @brief A shader definition (compiled multi-stage shader with metadata)
-class ShaderDef {
-public:
+struct ExecutableShaderStage;
+struct ShaderStageDefImpl;
+
+/// @brief Parameter layout - potentially shared across multiple shaders
+struct ParameterLayout {
+    /// @brief The parameters, in order of layout
+    std::vector<NameDef> parameters;
+    /// @brief Optimize the layout for memory consumption by reordering
+    /// parameters
+    HOTFISH_PUBLIC void optimize();
+    /// @brief Get the byte offset of the parameter at `index`
+    ///
+    /// As a special case, passing in `parameters.size()` will return the size
+    /// of the structure.
+    /// @param index Index of the parameter, or `parameters.size()`
+    /// @return The byte-offset of the parameter from the start of the structure
+    HOTFISH_PUBLIC std::size_t offsetOf(int index) const;
+    /// @brief Get the byte offset of the named parameter
+    /// @param name Parameter name
+    /// @return The byte-offset of the parameter from the start of the structure
+    inline std::size_t offsetOf(std::string_view name) const {
+        auto it =
+            std::find_if(parameters.begin(), parameters.end(),
+                         [&name](const auto& it) { return it.name == name; });
+        if (it == parameters.end())
+            throw std::out_of_range(std::string("parameter not found: ") +
+                                    std::string(name));
+        return offsetOf(it - parameters.begin());
+    }
+    /// @brief Return the size of the structure in bytes
+    inline std::size_t byteSize() const { return offsetOf(parameters.size()); }
+    /// @brief Return the padding at the end of the structure in bytes
+    inline std::size_t pad() const {
+        return byteSize() - offsetOf(parameters.size() - 1);
+    }
+};
+
+/// @brief A shader stage definition (e.g. fragment shader) - semi-compiled
+struct ShaderStageDef {
+    /// @brief ShaderType -- note this is duplicative of the definition in the main hotfish header
+    enum ShaderType {
+        vertexShader                = 0x00000008,
+        tesselationControlShader    = 0x00000010,
+        tesselationEvaluationShader = 0x00000020,
+        fragmentShader              = 0x00000080,
+        computeShader               = 0x00000800,
+    } /** @brief Type of shader */ type;
+
+    /// @brief Construct a new stage of a given type
+    HOTFISH_PUBLIC ShaderStageDef(ShaderType type);
+    /// @brief Copy constructor
+    HOTFISH_PUBLIC ShaderStageDef(const ShaderStageDef& other);
+    /// @brief Move constructor
+    ShaderStageDef(ShaderStageDef&& other) = default;
+    /// @brief Destructor
+    HOTFISH_PUBLIC ~ShaderStageDef();
+
+    /// @brief Bind to parameters, producing an executable stage
+    ExecutableShaderStage bind(const ParameterLayout& parameters) const;
+
+    /// @brief Stage inputs
+    std::vector<NameDef> inputs;
+    /// @brief Stage outputs
+    std::vector<NameDef> outputs;
+    /// @brief Stage parameters
+    std::vector<NameDef> parameters;
+    /// @brief Private implementation data
+    std::unique_ptr<ShaderStageDefImpl> impl;
+};
+
+/// @brief A fully-bound shader stage which can be compiled to SPIRV
+///
+/// This object carries references and should not be stored long-term.
+struct ExecutableShaderStage {
+    /// @brief Reference to the stage definition
+    const ShaderStageDef& def;
+    /// @brief Reference to the parameter layout
+    const ParameterLayout& layout;
+
     /// @brief Get the SPIR-V intermediate code
     HOTFISH_PUBLIC std::vector<uint32_t> spirv() const noexcept;
 };
 
-inline std::vector<uint32_t> toSpirv(const ShaderDef& def) {
-    return def.spirv();
+inline ExecutableShaderStage ShaderStageDef::bind(const ParameterLayout& layout) const {
+    return ExecutableShaderStage { *this, layout };
 }
 
+/// @brief A shader definition (semi-compiled multi-stage shader with metadata)
+class ShaderDef {
+public:
+    /// @brief Pointer to a stage
+    using StagePtr = typename std::list<ShaderStageDef>::iterator;
+    /// @brief The stages in this shader
+    std::list<ShaderStageDef> stages;
+
+    /// @brief Add a new stage of a specific type
+    inline StagePtr add(ShaderStageDef::ShaderType type) {
+        stages.emplace_back(type);
+        return --stages.end();
+    }
+};
+
+/// @brief Convenience method to construct @ref hotfish::Shader objects
+inline std::vector<uint32_t> toSpirv(const ExecutableShaderStage& stage) {
+    return stage.spirv();
+}
+
+/// @brief Link an input to an output
 template <typename Value>
 inline Output<Value>& Input<Value>::operator=(Output<Value>& linkage) {
     n->graph->link(&linkage, this);
@@ -489,6 +611,7 @@ std::vector<AbstractInput*> Output<Value>::targets() {
 class StageTransitionNode;
 class PhysicallyBasedMaterial;
 class Vec4FromVec3;
+class LocalToWorld;
 class VertexPosition;
 class FragmentColor;
 
@@ -498,9 +621,11 @@ public:
     /// @brief Visit a PBR node
     virtual void visit(PhysicallyBasedMaterial* node) = 0;
     /// @brief Visit a stage transition node
-    virtual void visit(StageTransitionNode* node, std::string_view glType) = 0;
+    virtual void visit(StageTransitionNode* node, const GLSLType& glType) = 0;
     /// @brief Visit a vec4(vec3, k) node
     virtual void visit(Vec4FromVec3* node) = 0;
+    /// @brief Visit a local-to-world transform
+    virtual void visit(LocalToWorld* node) = 0;
     /// @brief Visit a gl_Position node
     virtual void visit(VertexPosition* node) = 0;
     /// @brief Visit a gl_FragColor node
@@ -593,7 +718,7 @@ public:
     /// @brief The xyz coordinates
     Input<Vec3f> xyz = Vec3f(0, 0, 0);
     /// @brief The w coordinate
-    Input<float> w = 0;
+    Input<float> w = 1;
     /// @brief The vec4 output
     Output<Vec4f> xyzw;
     AbstractShaderNode* copy(ShaderGraph* target) const override {
@@ -604,6 +729,31 @@ public:
         visitor->visit(this);
     };
 };
+
+class LocalToWorld : public AbstractShaderNode {
+    friend class ShaderGraph;
+    LocalToWorld(ShaderGraph* graph) : AbstractShaderNode(graph) {}
+    LocalToWorld(ShaderGraph* graph, const LocalToWorld& other)
+        : AbstractShaderNode(graph), local(other.local), world(other.world) {}
+public:
+    /// @brief Local coordinate
+    Input<Vec3f> local = Vec3f(0, 0, 0);
+    /// @brief World coordinate
+    Output<Vec3f> world;
+    AbstractShaderNode* copy(ShaderGraph* target) const override {
+        return target->add<LocalToWorld, const LocalToWorld&>(*this);
+    }
+    NodeStageValidity stageValidity() const override { return NodeStageValidity::FRAGMENT | NodeStageValidity::VERTEX; }
+    void receive(AbstractShaderNodeVisitor* visitor) override {
+        visitor->visit(this);
+    }
+};
+
+inline Output<Vec3f>& ShaderGraph::localToWorld(Input<Vec3f>& vector) {
+    auto ltw = add<LocalToWorld>();
+    ltw->local = vector;
+    return ltw->world;
+}
 
 /// @brief Terminal node representing the vertex position output from the vertex
 /// shader
@@ -669,7 +819,7 @@ public:
         return target->add<ParameterBinding, const ParameterBinding&>(*this);
     }
     /// @brief GLSL type of the value
-    std::string_view glType() const override { return shader::glType<Value>(); }
+    GLSLType glType() const override { return shader::glType<Value>(); }
     /// @brief Scope of the binding (material parameter)
     BindingScope scope() const override { return BindingScope::MATERIAL; }
     /// @brief Output value of the binding
@@ -691,7 +841,7 @@ public:
         return target->add<VertexAttributeBinding, const VertexAttributeBinding&>(*this);
     }
     /// @brief GLSL type of the value
-    std::string_view glType() const override { return shader::glType<Value>(); }
+    GLSLType glType() const override { return shader::glType<Value>(); }
     /// @brief Scope of the binding (material parameter)
     BindingScope scope() const override { return BindingScope::VERTEX; }
     /// @brief Output value of the binding
@@ -708,7 +858,19 @@ StageTransitionNode* Input<Value>::makeTransition() {
 }
 
 } // namespace shader
-
 } // namespace hotfish
+
+namespace std {
+
+template<> struct hash<hotfish::shader::GLSLType> {
+    std::size_t operator ()(const hotfish::shader::GLSLType& t) const {
+        std::size_t h = std::hash<std::string>()(t.baseType);
+        for (auto d : t.arrayDims)
+            h ^= d + 0x9e3779b9 + (h << 6) + (h >> 2);
+        return h;
+    }
+};
+
+}
 
 #endif // INC_HOTFISH_SHADERGRAPH_HPP

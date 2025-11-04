@@ -51,7 +51,14 @@ int main() {
     VertexAttributes va;
     va.add<Vec3>("position");
     va.add<Vec3>("normal");
+    // note bug --> normal not multiplied by pc.model
+    // 
     auto def = sg.compile(va);
+    for (auto& stg : def.stages) {
+        std::cout << "---------------------------------------------------------------------------" << std::endl;
+        auto exe = stg.bind({});
+        auto sdr = Shader(exe);
+    }
     return 0;
     auto engine = physics::PhysicsEngine::create();
     auto window = Window::create(validationEnabled, "Cloth demo", 1600, 900);

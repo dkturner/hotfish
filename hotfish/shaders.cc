@@ -9,96 +9,19 @@
 
 #define HOTFISH_SAUCE
 #include "common.hpp"
+#include "debug.hpp"
 #include <hotfish/shadergraph.hpp>
 #include <glslang/Public/ShaderLang.h>
 #include <glslang/SPIRV/GlslangToSpv.h>
 
 using namespace glslang;
 
-const char* VertexPreamble = R"SHADER(
-#version 450
-#extension GL_EXT_shader_explicit_arithmetic_types_int8 : require
+#define EMBEDDED_STRING(filename, variable) \
+    extern "C" uint8_t filename##_data[]; extern "C" unsigned filename##_size; \
+    const std::string_view variable = std::string_view(reinterpret_cast<const char*>(filename##_data), filename##_size);
 
-layout(binding = 0) uniform UniformBufferObject {
-    mat4 view;
-    mat4 proj;
-    mat4 viewInv;
-    mat4 projInv;
-} _cam;
-
-)SHADER";
-
-const char* FragmentPreamble = R"SHADER(
-#version 450 core
-#extension GL_EXT_nonuniform_qualifier : enable
-
-#define M_PI 3.1415926535897932384626433832795
-
-layout(location = 0) out vec4 outColor;
-
-float phongShading(vec4 material, vec3 eyeDir, vec3 lightDir, vec3 normal) {
-    vec3 refl = 2 * dot(normal, lightDir) * normal - lightDir;
-    return material.x + material.y * dot(lightDir, normal) + material.z * pow(dot(refl, eyeDir), material.w);
-}
-
-float avoidDivideByZero (float value) {
-  float signValue = sign(value);
-  return (1. * abs(sign(value))) / (value + (abs(sign(value)) - 1.));
-}
-
-// Based on glTF reference implementation
-/*
-vec4 pbr(vec3 V, vec3 N, vec3 L, vec3 diffuseColor, vec3 specularColor, vec2 uv, int materialIndex) {
-    vec3 H = normalize(L + V);
-    float NoV = dot(N, V);
-    float NoL = dot(N, L);
-    float NoH = dot(N, H);
-    float HoV = dot(V, H);
-    float HoL = dot(H, L);
-    float chi = step(0, NoH) * step(0, HoV) * step(0, HoL);
-
-    float roughness = ma.mat[materialIndex].roughness;
-    float metalness = ma.mat[materialIndex].metallic;
-    if (ma.mat[materialIndex].metallicRoughnessTexture >= 0) {
-        vec4 mrn = texture(samplers[ma.mat[materialIndex].metallicRoughnessTexture], uv);
-        roughness *= mrn.g;
-        metalness *= mrn.b;
-    }
-    vec4 baseColor = ma.mat[materialIndex].baseColor;
-    if (ma.mat[materialIndex].baseColorTexture >= 0) { 
-        baseColor = texture(samplers[ma.mat[materialIndex].baseColorTexture], uv);
-        //baseColor = vec4(1,uv.x,uv.y,1);
-        //baseColor = vec4(N, 1);
-    }
-    else if(pc.textureIndex >= 0)
-        baseColor *= texture(samplers[pc.textureIndex], uv);
-
-    float r2 = roughness * roughness;
-    float Gv = NoV + sqrt((NoV - NoV*r2) * NoV + r2);
-    float Gl = NoL + sqrt((NoL - NoL*r2) * NoL + r2);
-    float dd = NoH*NoH * (r2 - 1) + 1;
-    float D = r2 * NoH * avoidDivideByZero(M_PI * dd * dd);
-    float GGX = chi * D * avoidDivideByZero(Gv * Gl);
-
-    // float schlick = pow(1 - VoH, 5);
-    // vec4 metal_brdf = GGX * vec4(baseColor.rgb + (1 - baseColor.rgb) * schlick, baseColor.a);
-    // vec4 diffuse_brdf = vec4(baseColor.rgb / M_PI, baseColor.a);
-    // vec3 f0 = materials[materialIndex].specular;
-    // vec4 specular_brdf = vec4(f0 + (1 - f0) * schlick, baseColor.a); // .a ??
-    // vec4 dialectric_brdf = mix(diffuse_brdf, specular_brdf, 0.04 + (1 - 0.04)*schlick);
-    // return mix(dialectric_brdf, metal_brdf, metalness);
-    const vec3 black = vec3(0);
-    const vec3 dial = vec3(0.04);
-    vec3 c_diff = mix(baseColor.rgb, black, metalness);
-    vec3 f0 = mix(dial, baseColor.rgb, metalness);
-    vec3 F = f0 + (1 - f0) * pow(1 - abs(HoV), 5);
-    vec3 f_diffuse = diffuseColor * (1 - F) / M_PI * c_diff;
-    vec3 f_specular = specularColor * F * GGX;
-    return vec4(f_diffuse + f_specular, baseColor.a);
-}
-*/
-
-)SHADER";
+EMBEDDED_STRING(shaders_preamble_vert, VertexPreamble)
+EMBEDDED_STRING(shaders_preamble_frag, FragmentPreamble)
 
 class ShaderCompiler;
 
@@ -366,6 +289,20 @@ public:
     const std::vector<StageTransitionNode*>& transitions;
     std::unordered_map<AbstractOutput*, std::string>& symtab;
 
+    static inline std::string repr(const std::string& fname) {
+        std::stringstream s;
+        s << "b_";
+        for (auto ch : fname) {
+            if ('a' <= ch && ch <= 'z' || 'A' <= ch && ch <= 'Z' || '0' <= ch && ch <= '9')
+                s << ch;
+            else if (ch == ' ')
+                s << "__";
+            else
+                s << "_" << std::hex << std::setw(2) << std::setfill('0') << ch;
+        }
+        return s.str();
+    }
+
     static inline bool emit_lit(std::ostream& s, Input<Vec3f>* in) noexcept {
         if (in == nullptr) return false;
         auto& v = in->defaultValue();
@@ -401,7 +338,7 @@ public:
         friend inline std::ostream& operator << (std::ostream& s, const InputStreamer& me) {
             auto src = me.in.source();
             if (src != nullptr) return s << me.cg->symtab[src];
-            if (me.in.binding() != nullptr) return s << "binding(" << me.in.binding()->name() << ")"; //throw std::logic_error("not implemented");
+            if (me.in.binding() != nullptr) return s << repr(me.in.binding()->name());
             return literal(s, me.in);
         }
     };
@@ -414,12 +351,19 @@ public:
         : str(str), nodes(nodes), transitions(transitions), symtab(symtab) {}
 
     void visit(PhysicallyBasedMaterial* node) override {
-        str << symtab[&node->color] << " = pbr(" << input(node->baseColor)
-            << "," << input(node->metallic) << "," << input(node->roughness)
-            << "," << input(node->IOR) << "," << input(node->alpha) << ","
-            << input(node->normal) << ");" << std::endl;
+        str << symtab[&node->color] 
+            << " = pbr(" 
+            << "xVertexPosition"
+            << "," << input(node->normal) 
+            << "," << "V"
+            << "," << input(node->baseColor)
+            << "," << input(node->metallic) 
+            << "," << input(node->roughness)
+            << "," << input(node->IOR) 
+            << "," << input(node->alpha) 
+            << ");" << std::endl;
     }
-    void visit(StageTransitionNode* node, std::string_view glType) override {
+    void visit(StageTransitionNode* node, const GLSLType& glType) override {
         bool isIncoming = false;
         for (auto in : node->inputs()) {
             if (!contains(nodes, in->source()->node())) {
@@ -436,10 +380,17 @@ public:
     }
     void visit(Vec4FromVec3* node) override {
         str << symtab[&node->xyzw] << " = vec4(" << input(node->xyz) << ","
-            << input(node->w) << ")" << std::endl;
+            << input(node->w) << ");" << std::endl;
+    }
+    void visit(LocalToWorld* node) override {
+        str << symtab[&node->world] << " = (pc.model * vec4(" << input(node->local) << ", 1)).xyz;" << std::endl;
     }
     void visit(VertexPosition* node) override {
-        str << "gl_Position = " << input(node->position) << ";" << std::endl;
+        // TODO: must figure out a design for the transition between local space and world space
+        str << "vec4 posWS = pc.model * " << input(node->position) << ";" << std::endl;
+        str << "xVertexPosition = posWS.xyz;" << std::endl;
+        str << "gl_Position = _cam.proj * _cam.view * posWS;" << std::endl;
+        str << "xCameraPosition = _cam.viewInv[3].xyz;" << std::endl;
     }
     void visit(FragmentColor* node) override {
         str << "outColor = " << input(node->color) << ";" << std::endl;
@@ -454,48 +405,142 @@ public:
     }
 };
 
+inline std::ostream& operator <<(std::ostream& s, const GLSLType& t) {
+    s << t.baseType;
+    for (auto d : t.arrayDims)
+        s << "[" << d << "]";
+    return s;
+}
+
+void ParameterLayout::optimize() {
+    // TODO: reorder parameters for optimal GLSL layout
+}
+
+static std::size_t baseAlign(std::string_view gltype) {
+    static std::unordered_map<std::string_view, std::size_t> m = {
+        { "float", 8 }, { "int", 8 }, { "bool", 8 },
+        { "vec2", 8 }, { "vec3", 16 }, { "vec4", 16 },
+        { "mat3", 16*3 }, { "mat4", 16*4 }
+    };
+    auto it = m.find(gltype);
+    if (it == m.end()) throw std::logic_error("invalid gltype " + std::string(gltype));
+    return it->second;
+}
+
+static inline std::size_t size(const GLSLType& type) {
+    auto b = baseAlign(type.baseType);
+    if (type.arrayDims.size() > 0) {
+        if (b < 16) b = 16; // std140
+        for (auto d: type.arrayDims)
+            b *= d;
+    }
+    return b;
+}
+
+std::size_t ParameterLayout::offsetOf(int index) const {
+    std::size_t ofs = 0;
+    const int span = index - 1;
+    for (int i = 0; i < span; ++ i)
+        ofs += size(parameters[i].type);
+    if (index == parameters.size())
+        ofs = (ofs + 15) & (~15);
+    return ofs;
+}
+
+std::string stageIO(const std::vector<NameDef>& ins, const std::vector<NameDef>& outs) {
+    std::stringstream s;
+    for (int i = 0; i < ins.size(); ++i)
+        s << "layout(location = " << i << ") in " << ins[i].type
+          << " " << ins[i].name << ";" << std::endl;
+    for (int i = 0; i < outs.size(); ++ i)
+        s << "layout(location = " << i << ") out " << outs[i].type
+          << " " << outs[i].name << ";" << std::endl;
+    return s.str();
+}
+
+std::string structDef(std::string_view structName, const ParameterLayout& layout) {
+    std::stringstream s;
+    s << "struct " << structName << "{" << std::endl;
+    for (auto p : layout.parameters)
+        s << " " << p.type << " " << p.name << ";" << std::endl;
+    int pad = layout.pad();
+    if (pad != 0) {
+        const int n = pad / 4;
+        for (int i = 0; i < n; ++ i)
+            s << " int pad___" << i << ";" << std::endl;
+    }
+    s << "};" << std::endl;
+    return s.str();
+}
+
+struct ShaderStageDefImpl {
+    std::string main;
+    std::vector<NameDef> vertexAttributes;
+};
+
+HOTFISH_PUBLIC ShaderStageDef::ShaderStageDef(ShaderStageDef::ShaderType type)
+    : impl(std::make_unique<ShaderStageDefImpl>()), type(type) {}
+HOTFISH_PUBLIC ShaderStageDef::ShaderStageDef(const ShaderStageDef& other)
+    : impl(std::make_unique<ShaderStageDefImpl>(*other.impl.get())),
+      type(other.type), inputs(other.inputs), outputs(other.outputs), 
+      parameters(other.parameters) {}
+HOTFISH_PUBLIC ShaderStageDef::~ShaderStageDef() {}
+
 struct DefBuilder {
+    using StagePtr = ShaderDef::StagePtr;
     ShaderGraph graph;
     ShaderDef def;
-    std::unordered_map<std::string, std::string> vertexAttributes;
+    std::unordered_map<std::string, GLSLType> vertexAttributes;
     std::unordered_multimap<std::string, AbstractInput*> parameters;
     std::unordered_multimap<std::string, AbstractInput*> vertexInputs;
     std::vector<StageTransitionNode*> transitions;
+    std::vector<Node*> vertexOutputs;
+    std::vector<Node*> fragmentOutputs;
     std::vector<Node*> vertexNodes;
     std::vector<Node*> fragmentNodes;
-    SymbolMap vertexSyms;
-    SymbolMap fragmentSyms;
-    std::stringstream vertexMain;
-    std::stringstream fragmentMain;
+    StagePtr vertex;
+    StagePtr fragment;
 
     DefBuilder(const ShaderGraph& graph,
-               const std::list<VertexAttributeDecl>& vertexAttributes)
+               const std::list<NameDef>& vertexAttributes)
         : graph(graph) {
+        vertex = def.add(ShaderStageDef::vertexShader);
+        fragment = def.add(ShaderStageDef::fragmentShader);
+        vertex->outputs.emplace_back(glType<Vec3f>(), "xVertexPosition");
+        fragment->inputs.emplace_back(glType<Vec3f>(), "xVertexPosition");
+        vertex->outputs.emplace_back(glType<Vec3f>(), "xCameraPosition");
+        fragment->inputs.emplace_back(glType<Vec3f>(), "xCameraPosition");
         for (auto& a : vertexAttributes)
-            this->vertexAttributes.insert_or_assign(a.name, a.glType);
+            this->vertexAttributes.insert_or_assign(a.name, a.type);
         add_default_attributes();
+        for (auto [n, t] : this->vertexAttributes)
+            vertex->impl->vertexAttributes.emplace_back(t, "v_" + n);
+        add_missing_outputs();
         upcast_inputs();
         split_shaders();
         vertexNodes = topo_sort(vertexNodes);
         fragmentNodes = topo_sort(fragmentNodes);
+        for (int i = 0; i < transitions.size(); ++i) {
+            vertex->outputs.emplace_back(transitions[i]->output()->glType(), "x" + std::to_string(i));
+            fragment->inputs.emplace_back(transitions[i]->input()->glType(), "x" + std::to_string(i));
+        }
+        std::stringstream vertexMain;
+        std::stringstream fragmentMain;
         vertexMain << "void main() {" << std::endl;
-        fragmentMain << "void main() {" << std::endl;
-        vertexSyms = generate_symbols(vertexNodes, vertexMain);
-        fragmentSyms = generate_symbols(fragmentNodes, fragmentMain);
-        CodeGen vcg(vertexMain, vertexNodes, transitions, vertexSyms);
+        fragmentMain
+            << "void main() {" << std::endl
+            << " vec3 V = normalize(xCameraPosition - xVertexPosition);"
+            << std::endl;
+        auto vertexSymbols = generate_symbols(vertexNodes, vertexMain);
+        auto fragmentSymbols = generate_symbols(fragmentNodes, fragmentMain);
+        CodeGen vcg(vertexMain, vertexNodes, transitions, vertexSymbols);
         for (auto n : vertexNodes) n->receive(&vcg);
-        CodeGen fcg(fragmentMain, fragmentNodes, transitions, fragmentSyms);
+        CodeGen fcg(fragmentMain, fragmentNodes, transitions, fragmentSymbols);
         for (auto n : fragmentNodes) n->receive(&fcg);
         vertexMain << "}" << std::endl;
         fragmentMain << "}" << std::endl;
-        std::cout << fragmentMain.str();
-        std::cout << vertexMain.str();
-        //
-        // we need ParameterBinding and StageInputBinding
-        //
-        // add_missing_shaders();
-        // topo_sort();
-        // generate_code();
+        vertex->impl->main = vertexMain.str();
+        fragment->impl->main = fragmentMain.str();
     }
 
     SymbolMap generate_symbols(std::vector<Node*>& nodes, std::stringstream& main) {
@@ -516,26 +561,31 @@ struct DefBuilder {
         vertexAttributes.try_emplace("position", "vec3");
     }
 
-    void split_shaders() {
-        std::deque<Node*> fq, vq;
+    void add_missing_outputs() {
         for (auto n : graph.nodes()) {
             if (dynamic_cast<FragmentOutput*>(n) != nullptr)
-                fq.push_back(n);
+                fragmentOutputs.push_back(n);
             else if (dynamic_cast<VertexOutput*>(n) != nullptr)
-                vq.push_back(n);
+                vertexOutputs.push_back(n);
         }
-        if (vq.empty()) {
+        if (vertexOutputs.empty()) {
             auto glPos = graph.add<VertexPosition>();
             glPos->position = binding("position");
-            vq.push_back(glPos);
+            vertexOutputs.push_back(glPos);
         }
-        if (fq.empty()) {
+        if (fragmentOutputs.empty()) {
             // this will be a boring shader...
             auto clr = graph.add<FragmentColor>();
             auto pbr = graph.add<PhysicallyBasedMaterial>();
             clr->color = pbr->color;
-            fq.push_back(clr);
+            fragmentOutputs.push_back(clr);
         }
+    }
+
+    void split_shaders() {
+        std::deque<Node*> fq, vq;
+        std::copy(vertexOutputs.begin(), vertexOutputs.end(), std::back_inserter(vq));
+        std::copy(fragmentOutputs.begin(), fragmentOutputs.end(), std::back_inserter(fq));
         std::set<Node*> vn;
         std::set<Node*> fn;
         vertex_closure(vn, vq);
@@ -555,6 +605,15 @@ struct DefBuilder {
                     transitions.push_back(xn);
                     fn.emplace(xn);
                     vq.push_back(xn);
+                    if (dynamic_cast<VertexAttributeBinding<Vec3f>*>(src->node())) {
+                        // fragment shader operates in world space by default,
+                        // and vertex attributes are in local space by default,
+                        // so we need to convert to world coordinates in the
+                        // vertex shader
+                        auto ltw = graph.add<LocalToWorld>();
+                        graph.sandwich(&ltw->local, &ltw->world, xn->input());
+                        vq.push_back(ltw);
+                    }
                 } else {
                     fq.push_back(src->node());
                 }
@@ -593,9 +652,12 @@ struct DefBuilder {
     }
 
     BindingNode* create_binding_node(AbstractInput* in, BindingScope scope) {
-        if (in->glType() == "vec3") return cons_binding<Vec3f>(scope, in->binding()->name());
-        else if (in->glType() == "vec4") return cons_binding<Vec4f>(scope, in->binding()->name());
-        else if (in->glType() == "float") return cons_binding<float>(scope, in->binding()->name());
+        if (in->glType().arrayDims.size() > 0) throw std::logic_error("array bindings not supported");
+        const auto& glType = (scope == BindingScope::VERTEX) ? vertexAttributes[in->binding()->name()] : in->glType();
+        const auto& type = glType.baseType;
+        if (type == "vec3") return cons_binding<Vec3f>(scope, in->binding()->name());
+        else if (type == "vec4") return cons_binding<Vec4f>(scope, in->binding()->name());
+        else if (type == "float") return cons_binding<float>(scope, in->binding()->name());
         throw std::logic_error("not implemented");
     }
 
@@ -622,19 +684,21 @@ struct DefBuilder {
         }
     }
 
-    AbstractInput* generate_upcast(AbstractInput* in, std::string_view glType) {
+    AbstractInput* generate_upcast(AbstractInput* in, GLSLType glType) {
         if (in->glType() == glType)
             return in;
-        if (in->glType() == "vec4") {
-            if (glType == "vec3") {
+        if (in->glType().arrayDims.size() > 0)
+            throw std::logic_error("array upcasts not implemented");
+        if (in->glType().baseType == "vec4") {
+            if (glType.baseType == "vec3") {
                 auto cast = graph.add<Vec4FromVec3>();
                 graph.sandwich(&cast->xyz, &cast->xyzw, in);
                 return &cast->xyz;
             }
         }
         throw ShaderCompileError(std::string("Cannot convert ") +
-                                 std::string(glType) + std::string(" to ") +
-                                 std::string(in->glType()));
+                                 std::string(glType.baseType) + std::string(" to ") +
+                                 std::string(in->glType().baseType));
     }
 
     std::vector<Node*> topo_sort(const std::vector<Node*>& na) {
@@ -665,22 +729,44 @@ struct DefBuilder {
         }
         if (sorted.size() != n)
             throw hotfish::ShaderCompileError("shader graph contains a cycle");
+#ifndef NDEBUG
+        for (auto n : sorted) {
+            hf_dbg("{0} ({1}):", typeid(*n), n);
+            for (auto i : n->inputs())
+                if (i->source() != nullptr)
+                    hf_dbg("  {0} <-- {1}", i->glType().baseType, i->source()->node());
+            for (auto o : n->outputs()) {
+                const auto t = o->targets();
+                if (t.size() > 0)
+                    hf_dbg("  {0} --> {1}", o->glType().baseType, o);
+            }
+        }
+#endif
         return sorted;
     }
 };
 
-HOTFISH_PUBLIC ShaderDef ShaderGraph::compile(const std::list<VertexAttributeDecl>& vertexAttributes) const {
+HOTFISH_PUBLIC ShaderDef ShaderGraph::compile(const std::list<NameDef>& vertexAttributes) const {
     auto builder = DefBuilder(*this, vertexAttributes);
-    // work out input layout
-    // generate input layout code
-    // generate main code
-    // compile code
     return builder.def;
 }
 
-HOTFISH_PUBLIC std::vector<uint32_t> ShaderDef::spirv() const noexcept {
-    auto shader = ShaderCompilerProvider::glsl(ShaderType::fragmentShader);
-    shader.compile(FragmentPreamble, "void main() {}");
+HOTFISH_PUBLIC std::vector<uint32_t> ExecutableShaderStage::spirv() const noexcept {
+    auto type = ShaderType(this->def.type);
+    auto shader = ShaderCompilerProvider::glsl(type);
+    std::string pre;
+    std::string defs;
+    if (type == ShaderType::vertexShader) {
+        pre = VertexPreamble;
+        defs = stageIO(this->def.impl->vertexAttributes, this->def.outputs);
+    } else {
+        pre = FragmentPreamble;
+        if (this->layout.parameters.size() > 0)
+            defs += structDef("Material", this->layout);
+        defs += stageIO(this->def.inputs, {});
+    }
+    hf_dbg("{0}\n{1}\n{2}", pre, defs, this->def.impl->main);
+    shader.compile(pre, defs, this->def.impl->main);
     return shader.link();
 }
 

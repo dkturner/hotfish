@@ -9,7 +9,6 @@
 # More access to Vulkan configuration
 # Subpasses
 # Python bindings
-# PBR common routines
 # 2D UI
 # Pipeline cache
 # Push constants

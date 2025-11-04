@@ -225,7 +225,7 @@ int main() {
         pb->vertexShader(vertexShaderCode);
         pb->fragmentShader(fragmentShaderCode);
     } catch (hotfish::ShaderCompileError error) {
-        std::cerr << error << std::endl;
+        std::cerr << error.what() << std::endl;
         return EXIT_FAILURE;
     }
     // Three separate bindings. We could alternatively have packed the
@@ -243,7 +243,7 @@ int main() {
         pb->vertexShader(floorVtxShader);
         pb->fragmentShader(floorFragShader);
     } catch (hotfish::ShaderCompileError error) {
-        std::cerr << error << std::endl;
+        std::cerr << error.what() << std::endl;
         return EXIT_FAILURE;
     }
     pb->addDescriptorSet(ds);

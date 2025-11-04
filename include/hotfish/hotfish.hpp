@@ -101,14 +101,9 @@ private:
     }
 };
 
-class ShaderCompileError : public std::exception {
-   public:
-    ShaderCompileError(const std::string& message) { this->message = message; }
-
-    operator const char*() const { return this->message.data(); }
-
-   private:
-    std::string message;
+class ShaderCompileError : public std::runtime_error {
+public:
+    ShaderCompileError(std::string_view message) : std::runtime_error(message.data()) {  }
 };
 
 class RenderPass;
