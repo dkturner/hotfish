@@ -44,18 +44,24 @@ template <typename T> inline GLSLType glType() {
 using hotfish::linalg::Mat4f;
 using hotfish::linalg::Vec2i;
 using hotfish::linalg::Vec3i;
+using hotfish::linalg::Vec2f;
 using hotfish::linalg::Vec3f;
 using hotfish::linalg::Vec4f;
+
+/// @brief Tagging type for image URIs
+class ImageUri : public std::string {};
 
 template<> inline GLSLType glType<Mat4f>() { return { "mat4", {}}; }
 template<> inline GLSLType glType<Vec2i>() { return { "ivec2", {}}; }
 template<> inline GLSLType glType<Vec3i>() { return { "ivec3", {}}; }
+template<> inline GLSLType glType<Vec2f>() { return { "vec2", {}}; }
 template<> inline GLSLType glType<Vec3f>() { return { "vec3", {}}; }
 template<> inline GLSLType glType<Vec4f>() { return { "vec4", {}}; }
 template<> inline GLSLType glType<float>() { return { "float", {}}; }
 template<> inline GLSLType glType<int32_t>() { return { "int", {}}; }
 template<> inline GLSLType glType<uint32_t>() { return { "uint", {}}; }
 template<> inline GLSLType glType<bool>() { return { "bool", {}}; }
+template<> inline GLSLType glType<ImageUri>() { return { "int", {}}; }
 
 class ShaderGraph;
 class AbstractShaderNode;
@@ -125,6 +131,8 @@ public:
     virtual AbstractShaderNode* node() = 0;
     /// @brief Gets a vector of the input pins to which this output is connected
     virtual std::vector<AbstractInput*> targets() = 0;
+    /// @brief `true` if this output is connected to another node
+    virtual bool isConnected() const = 0;
 };
 
 /// @brief Flags indicating which shader stage a node may be used in
@@ -206,19 +214,20 @@ public:
 template <typename Value>
 class Output : public AbstractOutput {
     AbstractShaderNode* n;
+    /// @brief Copy constructor
+    Output(const Output& other) : Output() {}
 
 public:
     Output() {
         n = AbstractShaderNode::context();
         n->addOutput(this);
     }
-    /// @brief Copy constructor
-    Output(const Output& other) : Output() { }
     /// @brief Gets the type of the output
     GLSLType glType() const override { return shader::glType<Value>(); }
     /// @brief Gets the node to which this output belongs
     AbstractShaderNode* node() override { return n; }
     std::vector<AbstractInput*> targets() override;
+    bool isConnected() const override;
 };
 
 /// @brief Wrapper for shader node input properties
@@ -258,7 +267,7 @@ public:
     /// @brief Get the default value for this input
     const Value& defaultValue() const noexcept { return value; }
     /// @brief Link this input to another node's output
-    inline Output<Value>& operator = (Output<Value>& linkage);
+    inline Output<Value>* operator = (Output<Value>* linkage);
     /// @brief Set this input's default value
     inline Value& operator = (const Value& value) { return this->value = value; }
     /// @brief Bind this input to a shader parameter or input
@@ -457,9 +466,15 @@ public:
     /// @brief Compile this graph to a shader definition
     HOTFISH_PUBLIC ShaderDef compile(const std::list<NameDef>& vertexAttributes) const;
 
+    /// @brief Sample a texture
+    /// @param uri Texture image URI
+    /// @param uv UV coordinates
+    template <typename UV = Missing>
+    inline Output<Vec4f>* tex(std::string_view uri, UV uv = UV());
+
     /// @brief Render a fragment
     /// @param color Color to render
-    inline Output<Vec4f>& frag(Output<Vec4f>& color);
+    inline Output<Vec4f>* frag(Output<Vec4f>* color);
 
     /// @brief Physically-based rendering
     /// @param bc Base color
@@ -471,12 +486,15 @@ public:
     /// @return An rgba color
     template <typename BC = Missing, typename M = Missing, typename R = Missing,
               typename IOR = Missing, typename A = Missing, typename N = Missing>
-    inline Output<Vec4f>& pbr(BC bc = BC(), M m = M(), R r = R(), IOR ior = IOR(), A a = A(), N n = N());
+    inline Output<Vec4f>* pbr(BC bc = BC(), M m = M(), R r = R(), IOR ior = IOR(), A a = A(), N n = N());
 
     /// @brief Convert a vector in local (model) space to world space
     /// @param vector Input vector
     /// @return Reference to output pin
-    inline Output<Vec3f>& localToWorld(Input<Vec3f>& vector);
+    inline Output<Vec3f>* localToWorld(Output<Vec3f>* vector);
+
+    /// @brief Convert a vec4 to a vec3
+    inline Output<Vec3f>* vec3(Output<Vec4f>* vector);
 };
 
 struct ExecutableShaderStage;
@@ -545,6 +563,8 @@ struct ShaderStageDef {
     std::vector<NameDef> outputs;
     /// @brief Stage parameters
     std::vector<NameDef> parameters;
+    /// @brief Stage push constants
+    std::vector<NameDef> pushConstants;
     /// @brief Private implementation data
     std::unique_ptr<ShaderStageDefImpl> impl;
 };
@@ -588,8 +608,8 @@ inline std::vector<uint32_t> toSpirv(const ExecutableShaderStage& stage) {
 
 /// @brief Link an input to an output
 template <typename Value>
-inline Output<Value>& Input<Value>::operator=(Output<Value>& linkage) {
-    n->graph->link(&linkage, this);
+inline Output<Value>* Input<Value>::operator=(Output<Value>* linkage) {
+    n->graph->link(linkage, this);
     return linkage;
 }
 
@@ -601,15 +621,24 @@ AbstractOutput* Input<Value>::source() {
 }
 
 template <typename Value>
-std::vector<AbstractInput*> Output<Value>::targets() {
+inline std::vector<AbstractInput*> Output<Value>::targets() {
     std::vector<AbstractInput*> ins;
     for (auto& l : n->graph->links())
         if (l.source == this) ins.push_back(l.target);
     return ins;
 }
 
+template <typename Value>
+inline bool Output<Value>::isConnected() const {
+    for (auto& l : n->graph->links())
+        if (l.source == this) return true;
+    return false;
+}
+
 class StageTransitionNode;
+class TextureSample;
 class PhysicallyBasedMaterial;
+class Vec3FromVec4;
 class Vec4FromVec3;
 class LocalToWorld;
 class VertexPosition;
@@ -618,12 +647,16 @@ class FragmentColor;
 /// @brief ABC for a shader node visitor
 class AbstractShaderNodeVisitor {
 public:
+    /// @brief Visit a texture sample node
+    virtual void visit(TextureSample* node) = 0;
     /// @brief Visit a PBR node
     virtual void visit(PhysicallyBasedMaterial* node) = 0;
     /// @brief Visit a stage transition node
     virtual void visit(StageTransitionNode* node, const GLSLType& glType) = 0;
     /// @brief Visit a vec4(vec3, k) node
     virtual void visit(Vec4FromVec3* node) = 0;
+    /// @brief Visit a v4.xyz node
+    virtual void visit(Vec3FromVec4* node) = 0;
     /// @brief Visit a local-to-world transform
     virtual void visit(LocalToWorld* node) = 0;
     /// @brief Visit a gl_Position node
@@ -633,6 +666,41 @@ public:
     /// @brief Visit a binding node
     virtual void visit(BindingNode* node) = 0;
 };
+
+/// @brief Sample from a texture
+class TextureSample : public AbstractShaderNode {
+    friend class ShaderGraph;
+    TextureSample(ShaderGraph* graph) : AbstractShaderNode(graph) {}
+    TextureSample(ShaderGraph* graph, const TextureSample& other)
+        : AbstractShaderNode(graph),
+          image(other.image),
+          uv(other.uv) {}
+
+   public:
+    /// @brief URI identifying the image
+    Input<ImageUri> image = binding("texture");
+    /// @brief UV coordinates to sample
+    Input<Vec2f> uv = binding("uv");
+    /// @brief The RGBA output
+    Output<Vec4f> rgba;
+    AbstractShaderNode* copy(ShaderGraph* target) const override {
+        return target->add<TextureSample, const TextureSample&>(*this);
+    }
+    NodeStageValidity stageValidity() const override {
+        return NodeStageValidity::FRAGMENT;
+    }
+    void receive(AbstractShaderNodeVisitor* visitor) override {
+        visitor->visit(this);
+    };
+};
+
+template <typename UV>
+inline Output<Vec4f>* ShaderGraph::tex(std::string_view uri, UV uv) {
+    auto tex = add<TextureSample>();
+    tex->image = binding(uri); 
+    if constexpr(!is_missing(uv)) tex->uv = uv;
+    return &tex->rgba;
+}
 
 /// @brief Implements shading based on bidirectional scattering distribution functions (BSDF)
 class PhysicallyBasedMaterial : public AbstractShaderNode {
@@ -646,8 +714,7 @@ class PhysicallyBasedMaterial : public AbstractShaderNode {
           roughness(other.roughness),
           IOR(other.IOR),
           alpha(other.alpha),
-          normal(other.normal),
-          color(other.color) {}
+          normal(other.normal) {}
 
    public:
     /// @brief Material base color
@@ -673,15 +740,19 @@ class PhysicallyBasedMaterial : public AbstractShaderNode {
 };
 
 template <typename BC, typename M, typename R, typename IOR, typename A, typename N>
-inline Output<Vec4f>& ShaderGraph::pbr(BC bc, M m, R r, IOR ior, A a, N n) {
+inline Output<Vec4f>* ShaderGraph::pbr(BC bc, M m, R r, IOR ior, A a, N n) {
     auto node = add<PhysicallyBasedMaterial>();
-    if constexpr (!is_missing(bc)) node->baseColor = bc;
+    if constexpr (!is_missing(bc))
+        if constexpr(std::is_same_v<BC, Vec3f>)
+            node->baseColor = bc;
+        else
+            node->baseColor = vec3(bc);
     if constexpr (!is_missing(m)) node->metallic = m;
     if constexpr (!is_missing(r)) node->roughness = r;
     if constexpr (!is_missing(ior)) node->IOR = ior;
     if constexpr (!is_missing(a)) node->alpha = a;
     if constexpr (!is_missing(n)) node->normal = n;
-    return node->color;
+    return &node->color;
 }
 
 /// @brief Node representing a transition between shader stages
@@ -691,7 +762,7 @@ class StageTransition : public StageTransitionNode {
     friend class ShaderGraph;
     StageTransition(ShaderGraph* graph) : StageTransitionNode(graph) {}
     StageTransition(ShaderGraph* graph, const StageTransition& other)
-        : StageTransitionNode(graph), in(other.in), out(other.out) {}
+        : StageTransitionNode(graph), in(other.in) {}
 public:
     /// @brief Input to the next stage
     Input<TValue> in = TValue();
@@ -730,11 +801,42 @@ public:
     };
 };
 
+/// @brief Construct a vec3 from a vec4
+class Vec3FromVec4 : public AbstractShaderNode {
+    friend class ShaderGraph;
+    Vec3FromVec4(ShaderGraph* graph) : AbstractShaderNode(graph) {}
+    Vec3FromVec4(ShaderGraph* graph, const Vec3FromVec4& other)
+        : AbstractShaderNode(graph), xyzw(other.xyzw) {}
+
+   public:
+    /// @brief The vec4 input
+    Input<Vec4f> xyzw = Vec4f(0, 0, 0, 0);
+    /// @brief The xyz coordinates
+    Output<Vec3f> xyz;
+    /// @brief The w coordinate
+    Output<float> w;
+    AbstractShaderNode* copy(ShaderGraph* target) const override {
+        return target->add<Vec3FromVec4, const Vec3FromVec4&>(*this);
+    }
+    NodeStageValidity stageValidity() const override {
+        return NodeStageValidity::ALL;
+    }
+    void receive(AbstractShaderNodeVisitor* visitor) override {
+        visitor->visit(this);
+    };
+};
+
+inline Output<Vec3f>* ShaderGraph::vec3(Output<Vec4f>* v4) {
+    auto n = add<Vec3FromVec4>();
+    n->xyzw = v4;
+    return &n->xyz;
+}
+
 class LocalToWorld : public AbstractShaderNode {
     friend class ShaderGraph;
     LocalToWorld(ShaderGraph* graph) : AbstractShaderNode(graph) {}
     LocalToWorld(ShaderGraph* graph, const LocalToWorld& other)
-        : AbstractShaderNode(graph), local(other.local), world(other.world) {}
+        : AbstractShaderNode(graph), local(other.local) {}
 public:
     /// @brief Local coordinate
     Input<Vec3f> local = Vec3f(0, 0, 0);
@@ -749,10 +851,10 @@ public:
     }
 };
 
-inline Output<Vec3f>& ShaderGraph::localToWorld(Input<Vec3f>& vector) {
+inline Output<Vec3f>* ShaderGraph::localToWorld(Output<Vec3f>* vector) {
     auto ltw = add<LocalToWorld>();
     ltw->local = vector;
-    return ltw->world;
+    return &ltw->world;
 }
 
 /// @brief Terminal node representing the vertex position output from the vertex
@@ -796,7 +898,7 @@ public:
     };
 };
 
-inline Output<Vec4f>& ShaderGraph::frag(Output<Vec4f>& color) {
+inline Output<Vec4f>* ShaderGraph::frag(Output<Vec4f>* color) {
     auto node = add<FragmentColor>();
     return node->color = color;
 }

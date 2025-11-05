@@ -53,6 +53,9 @@ layout(std430, binding = 1) buffer LightBuffer {
     Light lights[];
 };
 
+layout(binding = 2) uniform sampler2D samplers[];
+
+
 float phongShading(vec4 material, vec3 eyeDir, vec3 lightDir, vec3 normal) {
     vec3 refl = 2 * dot(normal, lightDir) * normal - lightDir;
     return material.x + material.y * dot(lightDir, normal) + material.z * pow(dot(refl, eyeDir), material.w);

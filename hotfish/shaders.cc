@@ -282,26 +282,27 @@ HOTFISH_PUBLIC Node* AbstractShaderNode::context() {
     return contextNode;
 }
 
+static inline std::string repr(const char prefix, std::string_view fname) {
+    std::stringstream s;
+    if (prefix)
+        s << prefix << '_';
+    for (auto ch : fname) {
+        if ('a' <= ch && ch <= 'z' || 'A' <= ch && ch <= 'Z' || '0' <= ch && ch <= '9')
+            s << ch;
+        else if (ch == ' ')
+            s << "__";
+        else
+            s << "_" << std::hex << std::setw(2) << std::setfill('0') << int(ch);
+    }
+    return s.str();
+}
+
 class CodeGen : public AbstractShaderNodeVisitor {
 public:
     std::ostream& str;
     const std::vector<Node*>& nodes;
     const std::vector<StageTransitionNode*>& transitions;
     std::unordered_map<AbstractOutput*, std::string>& symtab;
-
-    static inline std::string repr(const std::string& fname) {
-        std::stringstream s;
-        s << "b_";
-        for (auto ch : fname) {
-            if ('a' <= ch && ch <= 'z' || 'A' <= ch && ch <= 'Z' || '0' <= ch && ch <= '9')
-                s << ch;
-            else if (ch == ' ')
-                s << "__";
-            else
-                s << "_" << std::hex << std::setw(2) << std::setfill('0') << ch;
-        }
-        return s.str();
-    }
 
     static inline bool emit_lit(std::ostream& s, Input<Vec3f>* in) noexcept {
         if (in == nullptr) return false;
@@ -338,7 +339,7 @@ public:
         friend inline std::ostream& operator << (std::ostream& s, const InputStreamer& me) {
             auto src = me.in.source();
             if (src != nullptr) return s << me.cg->symtab[src];
-            if (me.in.binding() != nullptr) return s << repr(me.in.binding()->name());
+            if (me.in.binding() != nullptr) return s << repr('b', me.in.binding()->name());
             return literal(s, me.in);
         }
     };
@@ -350,7 +351,13 @@ public:
             std::unordered_map<AbstractOutput*, std::string>& symtab)
         : str(str), nodes(nodes), transitions(transitions), symtab(symtab) {}
 
+    void visit(TextureSample* node) override {
+        if (!node->rgba.isConnected()) return;
+        str << symtab[&node->rgba] << " = texture(samplers[" << input(node->image)
+            << "], " << input(node->uv) << ");" << std::endl;
+    }
     void visit(PhysicallyBasedMaterial* node) override {
+        if (!node->color.isConnected()) return;
         str << symtab[&node->color] 
             << " = pbr(" 
             << "xVertexPosition"
@@ -379,10 +386,18 @@ public:
             str << name << " = " << input(*node->input()) << ";" << std::endl;
     }
     void visit(Vec4FromVec3* node) override {
-        str << symtab[&node->xyzw] << " = vec4(" << input(node->xyz) << ","
-            << input(node->w) << ");" << std::endl;
+        if (node->xyzw.isConnected())
+            str << symtab[&node->xyzw] << " = vec4(" << input(node->xyz) << ","
+                << input(node->w) << ");" << std::endl;
+    }
+    void visit(Vec3FromVec4* node) override {
+        if (node->xyz.isConnected())
+            str << symtab[&node->xyz] << " = " << input(node->xyzw) << ".xyz;" << std::endl;
+        if (node->w.isConnected())
+            str << symtab[&node->w] << " = " << input(node->xyzw) << ".w;" << std::endl;
     }
     void visit(LocalToWorld* node) override {
+        if (!node->world.isConnected()) return;
         str << symtab[&node->world] << " = (pc.model * vec4(" << input(node->local) << ", 1)).xyz;" << std::endl;
     }
     void visit(VertexPosition* node) override {
@@ -398,7 +413,15 @@ public:
     void visit(BindingNode* node) override {
         str << symtab[node->outputs()[0]] << " = ";
         switch (node->scope()) {
-            case BindingScope::VERTEX: str << "v_" << node->name(); break;
+            case BindingScope::VERTEX: str << repr('v', node->name()); break;
+            case BindingScope::MATERIAL: 
+                str << "materials[pc.materialIndex].";
+                if (node->glType() == glType<ImageUri>())
+                    str << repr('m', node->name());
+//                    throw std::logic_error("not implemented");
+                else
+                    str << repr('m', node->name()); 
+                break;
             default: throw std::logic_error("not implemented");
         }
         str << ";" << std::endl;
@@ -427,10 +450,10 @@ static std::size_t baseAlign(std::string_view gltype) {
     return it->second;
 }
 
-static inline std::size_t size(const GLSLType& type) {
+static inline std::size_t size(const GLSLType& type, bool std430 = true) {
     auto b = baseAlign(type.baseType);
     if (type.arrayDims.size() > 0) {
-        if (b < 16) b = 16; // std140
+        if (!std430 && b < 16) b = 16; // std140
         for (auto d: type.arrayDims)
             b *= d;
     }
@@ -458,11 +481,11 @@ std::string stageIO(const std::vector<NameDef>& ins, const std::vector<NameDef>&
     return s.str();
 }
 
-std::string structDef(std::string_view structName, const ParameterLayout& layout) {
+std::string structDef(std::string_view structName, char prefix, const ParameterLayout& layout) {
     std::stringstream s;
     s << "struct " << structName << "{" << std::endl;
     for (auto p : layout.parameters)
-        s << " " << p.type << " " << p.name << ";" << std::endl;
+        s << " " << p.type << " " << repr(prefix, p.name) << ";" << std::endl;
     int pad = layout.pad();
     if (pad != 0) {
         const int n = pad / 4;
@@ -470,6 +493,15 @@ std::string structDef(std::string_view structName, const ParameterLayout& layout
             s << " int pad___" << i << ";" << std::endl;
     }
     s << "};" << std::endl;
+    return s.str();
+}
+
+std::string structLayout(std::string_view layout, char prefix, const std::vector<NameDef>& defs, std::string_view name) {
+    std::stringstream s;
+    s << layout << " {" << std::endl;
+    for (const auto& d : defs)
+        s << " " << d.type << " " << repr(prefix, d.name) << ";" << std::endl;
+    s << "} " << name << ";" << std::endl;
     return s.str();
 }
 
@@ -483,7 +515,7 @@ HOTFISH_PUBLIC ShaderStageDef::ShaderStageDef(ShaderStageDef::ShaderType type)
 HOTFISH_PUBLIC ShaderStageDef::ShaderStageDef(const ShaderStageDef& other)
     : impl(std::make_unique<ShaderStageDefImpl>(*other.impl.get())),
       type(other.type), inputs(other.inputs), outputs(other.outputs), 
-      parameters(other.parameters) {}
+      parameters(other.parameters), pushConstants(other.pushConstants) {}
 HOTFISH_PUBLIC ShaderStageDef::~ShaderStageDef() {}
 
 struct DefBuilder {
@@ -498,6 +530,7 @@ struct DefBuilder {
     std::vector<Node*> fragmentOutputs;
     std::vector<Node*> vertexNodes;
     std::vector<Node*> fragmentNodes;
+    std::vector<NameDef> pushConstants;
     StagePtr vertex;
     StagePtr fragment;
 
@@ -541,6 +574,14 @@ struct DefBuilder {
         fragmentMain << "}" << std::endl;
         vertex->impl->main = vertexMain.str();
         fragment->impl->main = fragmentMain.str();
+        vertex->pushConstants = pushConstants;
+        fragment->pushConstants = pushConstants;
+        std::vector<NameDef> params;
+        params.reserve(parameters.size());
+        for (auto [k, v] : parameters)
+            params.emplace_back(v->glType(), k);
+        vertex->parameters = params;
+        fragment->parameters = params;
     }
 
     SymbolMap generate_symbols(std::vector<Node*>& nodes, std::stringstream& main) {
@@ -559,6 +600,9 @@ struct DefBuilder {
 
     void add_default_attributes() {
         vertexAttributes.try_emplace("position", "vec3");
+        pushConstants.emplace_back(glType<Mat4f>(), "model");
+        pushConstants.emplace_back(glType<Mat4f>(), "modelInv");
+        pushConstants.emplace_back(glType<int>(), "materialIndex");
     }
 
     void add_missing_outputs() {
@@ -577,7 +621,7 @@ struct DefBuilder {
             // this will be a boring shader...
             auto clr = graph.add<FragmentColor>();
             auto pbr = graph.add<PhysicallyBasedMaterial>();
-            clr->color = pbr->color;
+            clr->color = &pbr->color;
             fragmentOutputs.push_back(clr);
         }
     }
@@ -658,6 +702,8 @@ struct DefBuilder {
         if (type == "vec3") return cons_binding<Vec3f>(scope, in->binding()->name());
         else if (type == "vec4") return cons_binding<Vec4f>(scope, in->binding()->name());
         else if (type == "float") return cons_binding<float>(scope, in->binding()->name());
+        else if (type == "int") return cons_binding<int>(scope, in->binding()->name());
+        else if (type == "vec2") return cons_binding<Vec2f>(scope, in->binding()->name());
         throw std::logic_error("not implemented");
     }
 
@@ -761,12 +807,16 @@ HOTFISH_PUBLIC std::vector<uint32_t> ExecutableShaderStage::spirv() const noexce
         defs = stageIO(this->def.impl->vertexAttributes, this->def.outputs);
     } else {
         pre = FragmentPreamble;
-        if (this->layout.parameters.size() > 0)
-            defs += structDef("Material", this->layout);
         defs += stageIO(this->def.inputs, {});
     }
-    hf_dbg("{0}\n{1}\n{2}", pre, defs, this->def.impl->main);
-    shader.compile(pre, defs, this->def.impl->main);
+    if (this->layout.parameters.size() > 0) {
+        defs += structDef("Material", 'm', this->layout);
+        defs += "layout(std430, binding = 3) buffer MaterialSSBO { Material materials[]; };\n";
+    }
+    std::string pcs = structLayout("layout(push_constant) uniform PER_OBJECT",
+                                   0, this->def.pushConstants, "pc");
+    hf_dbg("{0}\n{1}\n{2}\n{3}", pre, defs, pcs, this->def.impl->main);
+    shader.compile(pre, defs, pcs, this->def.impl->main);
     return shader.link();
 }
 
