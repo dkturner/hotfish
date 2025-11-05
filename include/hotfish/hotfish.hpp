@@ -529,7 +529,8 @@ inline binding_t DescriptorSetBuilder::addData(
 }
 
 class DrawContext {
-   public:
+public:
+    virtual std::chrono::high_resolution_clock::time_point timestamp() const = 0;
     virtual void renderPass(RenderPass* renderPass) = 0;
     virtual void pipeline(Pipeline* pipeline) = 0;
     virtual void descriptorSet(set_t set, DescriptorSet* descriptorSet) = 0;
@@ -566,7 +567,7 @@ class DrawContext {
         ds->setPerFrameData(this, binding, data, byteLength);
     }
 
-   protected:
+protected:
     virtual ~DrawContext() {}
 };
 

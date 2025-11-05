@@ -35,8 +35,13 @@ public:
         static_cast<IResourceOwner*>(this)->dispose();
     }
 
+    std::chrono::high_resolution_clock::time_point timestamp() const override {
+        return t_frame;
+    }
+
     bool beginRecording() override {
         ftrace();
+        this->t_frame = std::chrono::high_resolution_clock::now();
         this->currentPass = nullptr;
         vkWaitForFences(window->vkDevice, 1, &inFlightFence, VK_TRUE, UINT64_MAX);
         this->renderSwapchain = window->acquireSwapchain();
@@ -309,6 +314,7 @@ private:
     std::map<IRenderPass*, std::vector<SecondaryBuffer>> secondaryBuffers;
     VkCommandPool gfxCmdPool;
     int currentSubpass;
+    std::chrono::high_resolution_clock::time_point t_frame;
 
     inline VkCommandBuffer subpassBuffer() {
         return getSubpassBuffer(currentSubpass);

@@ -187,7 +187,7 @@ int main() {
         gfx.axes->draw(dc);
         for (auto& j : gfx.joints) {
             if (j.name == names[idx]) {
-                gfx.pitch(&j, 0.5 * sin(clock() / 10000.0f));
+                gfx.pitch(&j, 0.5 * sin(gfx.scene->elapsedSeconds(dc) * 2.0f));
                 gfx.axes->draw(dc, j.L);
             }
         }

@@ -80,9 +80,9 @@ int main() {
         }
         DrawScope dc(window.get());
         gfx.rightUpperArm->setRotation(glm::mat3(glm::rotate(
-            glm::mat4(1), -0.2f+0.8f*sin(float(clock()) / 10000), glm::vec3(0, 1, 0))));
+            glm::mat4(1), -0.2f+0.8f*sin(gfx.scene->elapsedSeconds(dc) * 1.3f), glm::vec3(0, 1, 0))));
         gfx.rightLowerArm->setRotation(glm::mat3(glm::rotate(
-            glm::mat4(1), 0.5f*sin(float(clock()) / 17183), glm::vec3(0, 0, 1))));
+            glm::mat4(1), 0.5f*sin(gfx.scene->elapsedSeconds(dc) * 2.7f), glm::vec3(0, 0, 1))));
         gfx.riggedFigure->draw(dc, dragRotation * modelRotation);
     }
     window->waitIdle();
