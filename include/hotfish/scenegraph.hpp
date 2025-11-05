@@ -207,7 +207,7 @@ class Drawable {
 };
 
 class RenderGraph {
-   public:
+public:
     HOTFISH_PUBLIC ~RenderGraph();
 
     Window* HOTFISH_PUBLIC window() const;
@@ -269,9 +269,12 @@ class RenderGraph {
             Vec3 { ray[1][0], ray[1][1], ray[1][2] });
     }
 
-    WindowCoordinate HOTFISH_PUBLIC screenCoordinate(float x, float y, float z);
+    /// @brief Convert a world-space coordinate to a screen coordinate
+    HOTFISH_PUBLIC WindowCoordinate screenCoordinate(float x, float y, float z);
 
-   private:
+    HOTFISH_PUBLIC float elapsedSeconds(DrawContext* dc);
+
+private:
     friend class RenderGraphBuilder;
 
     struct impl;

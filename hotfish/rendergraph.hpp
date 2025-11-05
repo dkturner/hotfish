@@ -188,10 +188,14 @@ struct RenderResources {
     void buildHorizonPipeline();
 };
 
+using Clock = std::chrono::high_resolution_clock;
+using Time = std::chrono::time_point<Clock>;
+
 struct RenderGraph::impl {
     RenderResources resources;
+    Time t0;
 
-    impl(ResourceGroup* rg, RenderPass* rp) : resources(rg, rp) {}
+    impl(ResourceGroup* rg, RenderPass* rp) : resources(rg, rp), t0(Clock::now()) {}
 };
 
 struct Drawable::impl {

@@ -324,6 +324,12 @@ HOTFISH_PUBLIC WindowCoordinate RenderGraph::screenCoordinate(float x, float y,
                             .y = (xyz.y + 1) / 2 * ws.height};
 }
 
+HOTFISH_PUBLIC float RenderGraph::elapsedSeconds(DrawContext* dc) {
+    using float_seconds = std::chrono::duration<float>;
+    float_seconds dt = dc->timestamp() - pImpl->t0;
+    return dt.count();
+}
+
 HOTFISH_PUBLIC void RenderGraph::slerpCamera(float cpos[3], float fp[3],
                                              float up[3],
                                              float transitionTime) {
