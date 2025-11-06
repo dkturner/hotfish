@@ -500,10 +500,8 @@ public:
 struct ExecutableShaderStage;
 struct ShaderStageDefImpl;
 
-/// @brief Parameter layout - potentially shared across multiple shaders
-struct ParameterLayout {
-    /// @brief The parameters, in order of layout
-    std::vector<NameDef> parameters;
+/// @brief Layout of a data structure passed to shaders
+struct StructureLayout : std::vector<NameDef> {
     /// @brief Optimize the layout for memory consumption by reordering
     /// parameters
     HOTFISH_PUBLIC void optimize();
@@ -519,23 +517,32 @@ struct ParameterLayout {
     /// @return The byte-offset of the parameter from the start of the structure
     inline std::size_t offsetOf(std::string_view name) const {
         auto it =
-            std::find_if(parameters.begin(), parameters.end(),
+            std::find_if(begin(), end(),
                          [&name](const auto& it) { return it.name == name; });
-        if (it == parameters.end())
+        if (it == end())
             throw std::out_of_range(std::string("parameter not found: ") +
                                     std::string(name));
-        return offsetOf(it - parameters.begin());
+        return offsetOf(it - begin());
     }
     /// @brief Return the size of the structure in bytes
-    inline std::size_t byteSize() const { return offsetOf(parameters.size()); }
+    inline std::size_t byteSize() const { return offsetOf(size()); }
     /// @brief Return the padding at the end of the structure in bytes
     inline std::size_t pad() const {
-        return byteSize() - offsetOf(parameters.size() - 1);
+        return byteSize() - offsetOf(size() - 1);
     }
+};
+
+/// @brief Data structures for a pipeline involving multiple shaders
+struct PipelineConfiguration {
+    StructureLayout parameters;
+    StructureLayout pushConstants;
+    std::vector<std::string> textureSlots;
 };
 
 /// @brief A shader stage definition (e.g. fragment shader) - semi-compiled
 struct ShaderStageDef {
+    ShaderDef* shaderDef;
+
     /// @brief ShaderType -- note this is duplicative of the definition in the main hotfish header
     enum ShaderType {
         vertexShader                = 0x00000008,
@@ -546,7 +553,7 @@ struct ShaderStageDef {
     } /** @brief Type of shader */ type;
 
     /// @brief Construct a new stage of a given type
-    HOTFISH_PUBLIC ShaderStageDef(ShaderType type);
+    HOTFISH_PUBLIC ShaderStageDef(ShaderDef* def, ShaderType type);
     /// @brief Copy constructor
     HOTFISH_PUBLIC ShaderStageDef(const ShaderStageDef& other);
     /// @brief Move constructor
@@ -555,16 +562,12 @@ struct ShaderStageDef {
     HOTFISH_PUBLIC ~ShaderStageDef();
 
     /// @brief Bind to parameters, producing an executable stage
-    ExecutableShaderStage bind(const ParameterLayout& parameters) const;
+    ExecutableShaderStage bind(const PipelineConfiguration& pipeline) const;
 
     /// @brief Stage inputs
     std::vector<NameDef> inputs;
     /// @brief Stage outputs
     std::vector<NameDef> outputs;
-    /// @brief Stage parameters
-    std::vector<NameDef> parameters;
-    /// @brief Stage push constants
-    std::vector<NameDef> pushConstants;
     /// @brief Private implementation data
     std::unique_ptr<ShaderStageDefImpl> impl;
 };
@@ -576,13 +579,13 @@ struct ExecutableShaderStage {
     /// @brief Reference to the stage definition
     const ShaderStageDef& def;
     /// @brief Reference to the parameter layout
-    const ParameterLayout& layout;
+    const PipelineConfiguration& pipeline;
 
     /// @brief Get the SPIR-V intermediate code
     HOTFISH_PUBLIC std::vector<uint32_t> spirv() const noexcept;
 };
 
-inline ExecutableShaderStage ShaderStageDef::bind(const ParameterLayout& layout) const {
+inline ExecutableShaderStage ShaderStageDef::bind(const PipelineConfiguration& layout) const {
     return ExecutableShaderStage { *this, layout };
 }
 
@@ -593,10 +596,16 @@ public:
     using StagePtr = typename std::list<ShaderStageDef>::iterator;
     /// @brief The stages in this shader
     std::list<ShaderStageDef> stages;
+    /// @brief Shader parameters
+    std::vector<NameDef> parameters;
+    /// @brief Shader push constants
+    std::vector<NameDef> pushConstants;
+    /// @brief Texture slots
+    std::vector<std::string> textures;
 
     /// @brief Add a new stage of a specific type
     inline StagePtr add(ShaderStageDef::ShaderType type) {
-        stages.emplace_back(type);
+        stages.emplace_back(this, type);
         return --stages.end();
     }
 };

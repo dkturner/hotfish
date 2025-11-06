@@ -435,7 +435,7 @@ inline std::ostream& operator <<(std::ostream& s, const GLSLType& t) {
     return s;
 }
 
-void ParameterLayout::optimize() {
+void StructureLayout::optimize() {
     // TODO: reorder parameters for optimal GLSL layout
 }
 
@@ -450,7 +450,7 @@ static std::size_t baseAlign(std::string_view gltype) {
     return it->second;
 }
 
-static inline std::size_t size(const GLSLType& type, bool std430 = true) {
+static inline std::size_t glSize(const GLSLType& type, bool std430 = true) {
     auto b = baseAlign(type.baseType);
     if (type.arrayDims.size() > 0) {
         if (!std430 && b < 16) b = 16; // std140
@@ -460,12 +460,12 @@ static inline std::size_t size(const GLSLType& type, bool std430 = true) {
     return b;
 }
 
-std::size_t ParameterLayout::offsetOf(int index) const {
+std::size_t StructureLayout::offsetOf(int index) const {
     std::size_t ofs = 0;
     const int span = index - 1;
     for (int i = 0; i < span; ++ i)
-        ofs += size(parameters[i].type);
-    if (index == parameters.size())
+        ofs += glSize((*this)[i].type);
+    if (index == size())
         ofs = (ofs + 15) & (~15);
     return ofs;
 }
@@ -481,10 +481,10 @@ std::string stageIO(const std::vector<NameDef>& ins, const std::vector<NameDef>&
     return s.str();
 }
 
-std::string structDef(std::string_view structName, char prefix, const ParameterLayout& layout) {
+std::string structDef(std::string_view structName, char prefix, const StructureLayout& layout) {
     std::stringstream s;
     s << "struct " << structName << "{" << std::endl;
-    for (auto p : layout.parameters)
+    for (auto p : layout)
         s << " " << p.type << " " << repr(prefix, p.name) << ";" << std::endl;
     int pad = layout.pad();
     if (pad != 0) {
@@ -510,12 +510,12 @@ struct ShaderStageDefImpl {
     std::vector<NameDef> vertexAttributes;
 };
 
-HOTFISH_PUBLIC ShaderStageDef::ShaderStageDef(ShaderStageDef::ShaderType type)
-    : impl(std::make_unique<ShaderStageDefImpl>()), type(type) {}
+HOTFISH_PUBLIC ShaderStageDef::ShaderStageDef(ShaderDef* def, ShaderStageDef::ShaderType type)
+    : impl(std::make_unique<ShaderStageDefImpl>()), shaderDef(def), type(type) {}
 HOTFISH_PUBLIC ShaderStageDef::ShaderStageDef(const ShaderStageDef& other)
     : impl(std::make_unique<ShaderStageDefImpl>(*other.impl.get())),
-      type(other.type), inputs(other.inputs), outputs(other.outputs), 
-      parameters(other.parameters), pushConstants(other.pushConstants) {}
+      type(other.type), inputs(other.inputs), outputs(other.outputs),
+      shaderDef(other.shaderDef) {}
 HOTFISH_PUBLIC ShaderStageDef::~ShaderStageDef() {}
 
 struct DefBuilder {
@@ -574,14 +574,12 @@ struct DefBuilder {
         fragmentMain << "}" << std::endl;
         vertex->impl->main = vertexMain.str();
         fragment->impl->main = fragmentMain.str();
-        vertex->pushConstants = pushConstants;
-        fragment->pushConstants = pushConstants;
+        def.pushConstants = pushConstants;
         std::vector<NameDef> params;
         params.reserve(parameters.size());
         for (auto [k, v] : parameters)
             params.emplace_back(v->glType(), k);
-        vertex->parameters = params;
-        fragment->parameters = params;
+        def.parameters = params;
     }
 
     SymbolMap generate_symbols(std::vector<Node*>& nodes, std::stringstream& main) {
@@ -798,6 +796,7 @@ HOTFISH_PUBLIC ShaderDef ShaderGraph::compile(const std::list<NameDef>& vertexAt
 }
 
 HOTFISH_PUBLIC std::vector<uint32_t> ExecutableShaderStage::spirv() const noexcept {
+    // TODO: validate pipeline configuration against shader parameters / push constants / etc.
     auto type = ShaderType(this->def.type);
     auto shader = ShaderCompilerProvider::glsl(type);
     std::string pre;
@@ -809,12 +808,12 @@ HOTFISH_PUBLIC std::vector<uint32_t> ExecutableShaderStage::spirv() const noexce
         pre = FragmentPreamble;
         defs += stageIO(this->def.inputs, {});
     }
-    if (this->layout.parameters.size() > 0) {
-        defs += structDef("Material", 'm', this->layout);
+    if (this->pipeline.parameters.size() > 0) {
+        defs += structDef("Material", 'm', this->pipeline.parameters);
         defs += "layout(std430, binding = 3) buffer MaterialSSBO { Material materials[]; };\n";
     }
     std::string pcs = structLayout("layout(push_constant) uniform PER_OBJECT",
-                                   0, this->def.pushConstants, "pc");
+                                   0, this->pipeline.pushConstants, "pc");
     hf_dbg("{0}\n{1}\n{2}\n{3}", pre, defs, pcs, this->def.impl->main);
     shader.compile(pre, defs, pcs, this->def.impl->main);
     return shader.link();

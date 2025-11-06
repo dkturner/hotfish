@@ -47,7 +47,7 @@ std::unique_ptr<PolygonMesh> createCloth() {
 
 int main() {
     ShaderGraph sg;
-    sg.frag(sg.pbr(sg.tex("cuboid.png")));
+    sg.frag(sg.pbr(sg.tex("baseColorTexture")));
     VertexAttributes va;
     va.add<Vec3>("position");
     va.add<Vec3>("normal");
@@ -55,12 +55,15 @@ int main() {
     // note bug --> normal not multiplied by pc.model
     // 
     auto def = sg.compile(va);
-    auto params = ParameterLayout();
-    params.parameters.emplace_back(glType<ImageUri>(), "cuboid.png");
-    params.optimize();
+    auto pc = PipelineConfiguration();
+    pc.parameters.emplace_back(glType<ImageUri>(), "baseColorTexture");
+    pc.pushConstants.insert(pc.pushConstants.begin(), def.pushConstants.begin(), def.pushConstants.end());
+    pc.textureSlots.push_back("baseColorTexture");
+    pc.parameters.optimize();
+    pc.pushConstants.optimize();
     for (auto& stg : def.stages) {
         std::cout << "---------------------------------------------------------------------------" << std::endl;
-        auto exe = stg.bind(params);
+        auto exe = stg.bind(pc);
         auto sdr = Shader(exe);
     }
     return 0;
