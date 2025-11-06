@@ -795,8 +795,59 @@ HOTFISH_PUBLIC ShaderDef ShaderGraph::compile(const std::list<NameDef>& vertexAt
     return builder.def;
 }
 
-HOTFISH_PUBLIC std::vector<uint32_t> ExecutableShaderStage::spirv() const noexcept {
-    // TODO: validate pipeline configuration against shader parameters / push constants / etc.
+static void validatePipelineBinding(const ShaderDef* shaderDef, const ExecutableShaderStage* stage) {
+    auto buildIndex = [](const StructureLayout& layout) {
+        std::unordered_map<std::string_view, const GLSLType*> index;
+        index.reserve(layout.size());
+        for (const auto& entry : layout) index.emplace(entry.name, &entry.type);
+        return index;
+    };
+    const auto parameterIndex = buildIndex(stage->pipeline.parameters);
+    const auto pushConstantIndex = buildIndex(stage->pipeline.pushConstants);
+
+    auto validateLayout = [](const auto& index,
+                             const std::vector<NameDef>& required,
+                             std::string_view label) {
+        for (const auto& req : required) {
+            auto it = index.find(std::string_view(req.name));
+            if (it == index.end()) {
+                throw hotfish::ShaderCompileError(
+                    std::string("pipeline missing ") + std::string(label) +
+                    " '" + req.name + "'");
+            }
+            if (!(*(it->second) == req.type)) {
+                std::ostringstream oss;
+                oss << "pipeline " << label << " '" << req.name
+                    << "' type mismatch (expected " << req.type << ", got "
+                    << *(it->second) << ")";
+                throw hotfish::ShaderCompileError(oss.str());
+            }
+        }
+    };
+
+    validateLayout(parameterIndex, shaderDef->parameters, "parameter");
+    validateLayout(pushConstantIndex, shaderDef->pushConstants,
+                   "push constant");
+
+    if (!shaderDef->textures.empty()) {
+        std::unordered_map<std::string_view, bool> textureSlots;
+        textureSlots.reserve(stage->pipeline.textureSlots.size());
+        for (const auto& slot : stage->pipeline.textureSlots)
+            textureSlots.emplace(slot, true);
+        for (const auto& texture : shaderDef->textures) {
+            if (!textureSlots.contains(texture)) {
+                throw hotfish::ShaderCompileError(
+                    std::string("pipeline missing texture slot '") + texture +
+                    "'");
+            }
+        }
+    }
+}
+
+HOTFISH_PUBLIC std::vector<uint32_t> ExecutableShaderStage::spirv() const {
+    const auto* shaderDef = this->def.shaderDef;
+    if (shaderDef != nullptr)
+        validatePipelineBinding(shaderDef, this);
     auto type = ShaderType(this->def.type);
     auto shader = ShaderCompilerProvider::glsl(type);
     std::string pre;

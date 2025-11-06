@@ -582,7 +582,7 @@ struct ExecutableShaderStage {
     const PipelineConfiguration& pipeline;
 
     /// @brief Get the SPIR-V intermediate code
-    HOTFISH_PUBLIC std::vector<uint32_t> spirv() const noexcept;
+    HOTFISH_PUBLIC std::vector<uint32_t> spirv() const;
 };
 
 inline ExecutableShaderStage ShaderStageDef::bind(const PipelineConfiguration& layout) const {
@@ -607,6 +607,20 @@ public:
     inline StagePtr add(ShaderStageDef::ShaderType type) {
         stages.emplace_back(this, type);
         return --stages.end();
+    }
+
+    ShaderDef() : stages(), parameters(), pushConstants(), textures() {}
+    ShaderDef(const ShaderDef& other)
+        : stages(other.stages),
+          parameters(other.parameters),
+          pushConstants(other.pushConstants) {
+        for (auto& s : stages) s.shaderDef = this;
+    }
+    ShaderDef(ShaderDef&& other)
+        : stages(std::move(other.stages)),
+          parameters(std::move(other.parameters)),
+          pushConstants(std::move(other.pushConstants)) {
+        for (auto& s : stages) s.shaderDef = this;
     }
 };
 
