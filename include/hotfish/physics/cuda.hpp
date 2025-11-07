@@ -63,7 +63,7 @@ __device__ void warpReduce(volatile Data* sdata, unsigned int tid) {
 }
 
 template <typename Data>
-__device__ void warpReduce(volatile Data* sdata, unsigned int tid,
+__device__ void warpReduce(Data* sdata, unsigned int tid,
                            unsigned int blockSize) {
     if (blockSize >= 64) sdata[tid] += sdata[tid + 32];
     if (blockSize >= 32) sdata[tid] += sdata[tid + 16];

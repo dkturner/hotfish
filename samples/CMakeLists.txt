@@ -23,6 +23,8 @@ add_executable(rigidbody rigidbody.cc)
 target_link_libraries(rigidbody PRIVATE hotfish)
 
 if(CMAKE_CUDA_COMPILER)
+    set(CMAKE_CUDA_FLAGS "--expt-relaxed-constexpr")
+    
     add_executable(cuda_interop cuda_interop.cu)
     target_link_libraries(cuda_interop PRIVATE hotfish)
 

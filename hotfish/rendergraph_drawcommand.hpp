@@ -70,7 +70,7 @@ class DrawTransform : public DrawCommand {
     glm::mat4 transform;
 
     DrawTransform(Transform* transform) {
-        this->transform = transform->asGL<glm::mat4>();
+        this->transform = transform->get<glm::mat4>();
     }
     void draw(RgDrawState& state, DrawContext* dc) override {
         state.pcs.model = state.pcs.model * transform;

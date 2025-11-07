@@ -1326,7 +1326,7 @@ struct SceneReader {
             int seek = pf["seek"];
             auto rid = scene->resources.add(data + seek, data + seek + size);
             std::cout << "  size = " << size << std::endl;
-            return scene->add<s::Texture>(rid, size);
+            return scene->add<s::Texture>(rid);
         }
         for (auto& f : files) {
             const char* data = pf.obj("data").rawData();
@@ -1334,7 +1334,7 @@ struct SceneReader {
             int seek = f["seek"];
             auto rid = scene->resources.add(data + seek, data + seek + size);
             std::cout << "  size = " << size << std::endl;
-            last = scene->add<s::Texture>(rid, size);
+            last = scene->add<s::Texture>(rid);
         }
         if (last == nullptr) {
             throw std::logic_error("cannot find blender image resource");

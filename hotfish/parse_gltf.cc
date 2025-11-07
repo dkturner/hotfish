@@ -127,7 +127,7 @@ class Reader {
             if (t.contains("source")) {
                 auto res = images[t["source"]];
                 auto view = scene->resources[res];
-                auto node = scene->add<Texture>(res, view.size);
+                auto node = scene->add<Texture>(res);
                 textures.push_back(node);
             }
         }

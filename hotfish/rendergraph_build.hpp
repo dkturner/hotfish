@@ -75,8 +75,8 @@ struct RenderGraphBuildData {
         if (it != texIndices.end()) return it->second;
         int idx = images.size();
         texIndices[tex] = idx;
-        auto view = scene->resources[tex->imageResource];
-        images.push_back(ImageDataRef{view.data + tex->offset, tex->size});
+        auto view = scene->resources[tex->imageResource()];
+        images.push_back(ImageDataRef{view.data, view.size});
         return idx;
     }
 
@@ -157,7 +157,7 @@ struct RenderGraphBuildData {
         for (int i = 0; i < skin->jointCount(); ++i) {
             int j = jointIndex(skin->joint(i));
             jointLut.push_back(j);
-            inverseBinds.push_back(skin->inverseBind(j)->asGL<glm::mat4>());
+            inverseBinds.push_back(skin->inverseBind(j)->get<glm::mat4>());
         }
         return index;
     }

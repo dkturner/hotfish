@@ -755,14 +755,19 @@ private:
     std::vector<SceneNode*> allNodes;
 };
 
+/// @brief Base class for container-like scene nodes
 class ContainerBase : public SceneNode {
-   public:
+public:
+    /// @brief Node collection type
     using collection_type = CollectionView<std::vector<SceneNode*>>;
     
+    /// @brief View of this node's children
     collection_type children;
 
+    /// @brief Number of children in the collection
     size_t size() const { return m_children.size(); }
 
+    /// @brief Retrieve a child of a specific type by name
     template <typename Node>
     Node* child(std::string_view name) {
         for (auto c : m_children) {
@@ -775,32 +780,44 @@ class ContainerBase : public SceneNode {
         return nullptr;
     }
 
-   protected:
+protected:
+    /// @brief The child collection
     std::vector<SceneNode*> m_children;
     friend class Scene;
+    /// @brief Construct (requires `Scene`)
     ContainerBase(Scene* scene) : SceneNode(scene), children(m_children) {}
+    /// @brief Overridable - insert a new child into the collection at `index`
     virtual void insertChild(int index, SceneNode* child) {
         auto it = m_children.begin();
         std::advance(it, index);
         m_children.insert(it, child);
     }
+    /// @brief Overridable - remove a child from the collection at `index`
     virtual void removeChild(int index) {
         auto it = m_children.begin();
         std::advance(it, index);
         m_children.erase(it);
     }
-    void removeChild(SceneNode* node) {
+    /// @brief Remove a child by its pointer (calls `removeChild(index)`)
+    bool removeChild(SceneNode* node) {
         auto it = m_children.begin();
-        for (int i = 0; it != m_children.end(); ++i, ++it)
-            if (*it == node)
+        for (int i = 0; it != m_children.end(); ++i, ++it) {
+            if (*it == node) {
                 removeChild(i);
+                return true;
+            }
+        }
+        return false;
     }
+    /// @brief Return a collection view spanning a range of children
     collection_type childSpan(int begin, int end) {
         return collection_type(m_children, begin, end);
     }
 };
 
 /**
+ * \brief Container node
+ * 
  * Containers are the 'classic' scene graph nodes, which contain any number of
  * child nodes drawn in sequence. Child nodes can modify the appearance of
  * subsequent nodes (siblings and their descendants). The container restores
@@ -822,26 +839,33 @@ class ContainerBase : public SceneNode {
  * \see Apply, Parallel
  */
 class Container : public ContainerBase {
-   public:
+public:
+    /// @brief Add a child node
     void add(SceneNode* child) { insertChild(size(), child); }
+    /// @brief Remove a child node
     void remove(SceneNode* child) { removeChild(child); }
 
-   protected:
+protected:
     friend class Scene;
     
+    /// @brief Construct (requires a scene)
+    /// @param scene 
     Container(Scene* scene) : ContainerBase(scene) {}
     
+    /// @brief Construct with children
     template <typename ...Node>
     Container(Scene* scene, Node... children) : ContainerBase(scene) {
         (add(children), ...);
     }
 
+    /// @brief Construct with children from an iterable range
     template <typename Iterator>
     Container(Scene* scene, Iterator begin, Iterator end) : ContainerBase(scene) {
         for (auto it = begin; it != end; ++it)
             add(*it);
     }
 
+    /// @brief Construct from a list of children
     template <typename List>
     Container(Scene* scene, const List& list) : ContainerBase(scene) {
         for (SceneNode* it : list)
@@ -852,6 +876,8 @@ class Container : public ContainerBase {
 };
 
 /**
+ * \brief A container whose children are independent of each other
+ * 
  * Parallel containers draw their children in parallel, each with its own
  * state. Unlike classic scene graph `Container` nodes, children of a
  * `Parallel` collection do not have any effect on each other. The rendering
@@ -861,25 +887,31 @@ class Container : public ContainerBase {
  * \see Apply, Container
  */
 class Parallel : public ContainerBase {
-   public:
+public:
+    /// @brief Add a child to the container
     void add(SceneNode* child) { insertChild(size(), child); }
+    /// @brief Remove a child from the container
     void remove(SceneNode* child) { removeChild(child); }
 
-   protected:
+protected:
     friend class Scene;
+    /// @brief Construct (requires a `Scene`)
     Parallel(Scene* scene) : ContainerBase(scene) {}
 
+    /// @brief Construct with a set of children
     template <typename... Node>
     Parallel(Scene* scene, Node... children) : ContainerBase(scene) {
         (add(children), ...);
     }
 
+    /// @brief Construct from an iterable range of children
     template <typename Iterator>
     Parallel(Scene* scene, Iterator begin, Iterator end)
         : ContainerBase(scene) {
         for (auto it = begin; it != end; ++it) add(*it);
     }
 
+    /// @brief Construct from a list of children
     template <typename List>
     Parallel(Scene* scene, const List& list) : ContainerBase(scene) {
         for (SceneNode* it : list) add(it);
@@ -889,6 +921,8 @@ class Parallel : public ContainerBase {
 };
 
 /**
+ * \brief Apply-then-draw container
+ * 
  * Apply containers are a hybrid of parallel and serial containers. The list
  * of children is divided into two sections: the state mutators, and the
  * drawing actions. All state mutators will be completed (in sequence) before
@@ -898,41 +932,50 @@ class Parallel : public ContainerBase {
  * run on parallel threads.
  */
 class Apply : public ContainerBase {
-   public:
+public:
     Apply* set(SceneNode* state) {
         insertChild(stateCount++, state);
         return this;
     }
+    /// @brief Set state prior to drawing other children
     template<typename Node, typename... Args>
     Apply* set(Args ...args) {
         Node* state = scene->add<Node>(args...);
         insertChild(stateCount++, state);
         return this;
     }
+    /// @brief Add a child that is drawn after state is set
     Apply* then(SceneNode* next) {
         insertChild(size(), next);
         return this;
     }
+    /// @brief Add children that are drawn after state is set
     template <typename Node, typename... Args>
     Apply* then(Args... args) {
         Node* action = scene->add<Node>(args...);
         insertChild(size(), action);
         return this;
     }
+    /// @brief The collection of state setters
     collection_type state() { return childSpan(0, stateCount); }
+    /// @brief The collection of actions that happen after state
     collection_type actions() {
         return childSpan(stateCount, size());
     }
 
-   protected:
+protected:
     friend class Scene;
+    /// @brief Number of items in the state collection
     int stateCount;
+    /// @brief Construct (requires a `Scene`)
     Apply(Scene* scene) : ContainerBase(scene), stateCount(0) {}
+    /// @brief Construct with a transform and a target (typical case)
     Apply(Scene* scene, SceneNode* transform, SceneNode* target) : ContainerBase(scene), stateCount(1) {
         insertChild(0, transform);
         insertChild(1, target);
     }
 
+    /// @brief Overridden to ensure `stateCount` is correctly updated
     void removeChild(int index) override {
         if (index < stateCount)
             --stateCount;
@@ -963,25 +1006,37 @@ static constexpr bool implements_double_index() {
 }
 
 namespace helpers {
+
+/// @brief Helper class to iterate over matrix-like objects
 template <typename ArrayLike, typename enable_t = void>
 struct MaybeMatrixIterator {
+    /// @brief Construct with a matrix-like object
     MaybeMatrixIterator(const ArrayLike& arr) : arr(arr), k(0) {}
+    /// @brief Derefeence current element
     float operator*() const { return arr[k]; }
+    /// @brief Move to next element
     MaybeMatrixIterator operator++(int) {
         MaybeMatrixIterator result(*this);
         ++k;
         return result;
     }
+    /// @brief The matrix-like object
     const ArrayLike& arr;
+    /// @brief Current column index
     int k;
 };
 
+/// @brief Iterate over a matrix-like object if it implements double-indexing i.e. M[j][i]
+/// @tparam MatrixLike 
 template <typename MatrixLike>
 struct MaybeMatrixIterator
         <MatrixLike, typename std::enable_if<hotfish::scene::implements_double_index<MatrixLike>()>::type>
 {
+    /// @brief Construct from matrixlike
     MaybeMatrixIterator(const MatrixLike& arr) : arr(arr), i(0), j(0) {}
+    /// @brief Dereference current element
     float operator*() const { return arr[j][i]; }
+    /// @brief Move to next element
     MaybeMatrixIterator operator++(int) {
         MaybeMatrixIterator result(*this);
         if (++i == 4) {
@@ -990,12 +1045,18 @@ struct MaybeMatrixIterator
         };
         return result;
     }
+    /// @brief The matrixlike array
     const MatrixLike& arr;
-    int i, j;
+    /// @brief Row index
+    int i;
+    /// @brief Column index
+    int j;
 };
 }  // namespace helpers
 
 /**
+ * \brief Model-space transform node
+ * 
  * Transform nodes alter the current Model matrix with a general affine
  * transformation. For convenience, they can be constructed from and converted
  * to any objects that follow the GLSL conventions for mat4 objects (note that
@@ -1013,9 +1074,11 @@ struct MaybeMatrixIterator
  * \endcode
  */
 class Transform : public SceneNode {
-   public:
+public:
+    /// @brief Transformation affine matrix
     float matrix[4][4];
 
+    /// @brief Set the transformation from a matrix-like object
     template <typename T>
     Transform* set(const T& otherMatrix) {
         for (int i = 0; i < 4; ++i)
@@ -1023,14 +1086,16 @@ class Transform : public SceneNode {
         return this;
     }
 
+    /// @brief Get the transformation as a specific matrix type
     template <typename T>
-    T get() {
+    T get() const {
         return T(matrix[0][0], matrix[0][1], matrix[0][2], matrix[0][3],
                  matrix[1][0], matrix[1][2], matrix[1][2], matrix[1][3],
                  matrix[2][0], matrix[2][2], matrix[2][2], matrix[2][3],
                  matrix[3][0], matrix[3][2], matrix[3][2], matrix[3][3]);
     }
 
+    /// @brief In-place multiply the transform with a matrixlike object
     template<typename Matrix>
     Transform* multiply(const Matrix& other) {
         for (int j = 0; j < 4; ++ j) {
@@ -1050,21 +1115,14 @@ class Transform : public SceneNode {
         return this;
     }
 
-    template<typename GLM>
-    GLM asGL() const {
-        return GLM(
-            matrix[0][0], matrix[0][1], matrix[0][2], matrix[0][3],
-            matrix[1][0], matrix[1][1], matrix[1][2], matrix[1][3],
-            matrix[2][0], matrix[2][1], matrix[2][2], matrix[2][3],
-            matrix[3][0], matrix[3][1], matrix[3][2], matrix[3][3]
-        );
-    }
-
+    /// @brief Rotate about an axis with angle `w`
     Transform* rotate(float x, float y, float z, float w) {
         auto R = linalg::rotationFromQuaternion(x, y, z, w);
         multiply(R);
         return this;
     }
+
+    /// @brief Translate by `(x, y, z)`
     Transform* translate(float x, float y, float z) {
         for (int j = 0; j < 4; ++ j) {
             matrix[j][0] += matrix[j][3] * x;
@@ -1073,6 +1131,8 @@ class Transform : public SceneNode {
         }
         return this;
     }
+
+    /// @brief Scale by `(x, y, z)`
     Transform* scale(float x, float y, float z) {
         for (int j = 0; j < 4; ++j) {
             matrix[j][0] *= x;
@@ -1081,19 +1141,24 @@ class Transform : public SceneNode {
         }
         return this;
     }
+
+    /// @brief Scale all coordinates by `s`
     inline Transform* scale(float s) { return scale(s, s, s); }
 
-   protected:
+protected:
     friend class Scene;
+    /// @brief Construct (requires a `Scene`)
     Transform(Scene* scene) : SceneNode(scene) {
         for (int i = 0; i < 4; ++i)
             for (int j = 0; j < 4; ++j) matrix[i][j] = 0.0f;
         for (int i = 0; i < 4; ++i) matrix[i][i] = 1.0f;
     }
+    /// @brief Construct with column-major matrix data
     Transform(Scene* scene, float data[4][4]) : SceneNode(scene) {
         for (int i = 0; i < 4; ++i)
             for (int j = 0; j < 4; ++j) matrix[i][j] = data[i][j];
     }
+    /// @brief Construct from columns of an affine matrix
     Transform(Scene* scene, float col0[4], float col1[4], float col2[4],
               float col3[4])
         : SceneNode(scene) {
@@ -1104,6 +1169,7 @@ class Transform : public SceneNode {
             matrix[3][i] = col3[i];
         }
     }
+    /// @brief Construct from a matrix-like object
     template<typename Array>
     Transform(Scene* scene, const Array& arr) : SceneNode(scene) {
         helpers::MaybeMatrixIterator it(arr);
@@ -1111,6 +1177,7 @@ class Transform : public SceneNode {
             for (int i = 0; i < 4; ++i)
                 matrix[j][i] = *it++;
     }
+    /// @brief Construct with explicit matrix entries
     Transform(Scene* scene, float m00, float m01, float m02, float m03,
               float m10, float m11, float m12, float m13, float m20, float m21,
               float m22, float m23, float m30, float m31, float m32, float m33)
@@ -1135,23 +1202,25 @@ class Transform : public SceneNode {
     HOTFISH_ACCEPTS_VISITORS(hotfish, Transform)
 };
 
+/// @brief A texture node
 class Texture : public SceneNode {
-   public:
-    resource_t imageResource;
-    size_t offset;
-    size_t size;
-
-   protected:
+public:
+    /// @brief Gets the resource id for this texture (forces load to memory)
+    resource_t imageResource() const { return resource; }
+protected:
     friend class Scene;
+    /// @brief Load a texture from an image file
     Texture(Scene* scene, std::string_view filename) : SceneNode(scene) {
-        imageResource = scene->resources.addFromFile(filename);
-        offset = 0;
-        size = scene->resources[imageResource].size;
+        resource = scene->resources.addFromFile(filename);
     }
-    Texture(Scene* scene, resource_t imageResource, size_t size, size_t offset = 0)
-        : SceneNode(scene), imageResource(imageResource), size(size), offset(offset) {}
+    /// @brief Load a texture from a resource
+    Texture(Scene* scene, resource_t imageResource)
+        : SceneNode(scene), resource(imageResource) {}
 
     HOTFISH_ACCEPTS_VISITORS(hotfish, Texture)
+
+private:
+    resource_t resource;
 };
 
 struct NamedVertexAttribute {

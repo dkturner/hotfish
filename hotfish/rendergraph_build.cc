@@ -116,7 +116,7 @@ struct BuildJoints {
         return cur;
     }
     RigNode* visit(Transform* xf, glm::mat4& transform, RigNode* parent) {
-        transform = transform * xf->asGL<glm::mat4>();
+        transform = transform * xf->get<glm::mat4>();
         return current(xf, transform, parent);
     }
 };

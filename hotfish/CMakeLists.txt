@@ -32,6 +32,7 @@ set(hotfish_SOURCES
 )
 
 if(CMAKE_CUDA_COMPILER)
+    set(CMAKE_CUDA_FLAGS "--expt-relaxed-constexpr")
     list(APPEND hotfish_SOURCES
         physics.cu
         marionette_physics.cu
