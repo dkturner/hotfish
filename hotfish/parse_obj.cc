@@ -28,12 +28,11 @@ class WavefrontObjReader {
             mesh->name = kv.first;
             container->add(mesh);
             mesh->indexBinding = {
-                .resource = scene->addResource(kv.second.triangles.begin(),
-                                               kv.second.triangles.end()),
+                .resource = scene->resources.add(kv.second.triangles.begin(),
+                                                 kv.second.triangles.end()),
                 .byteOffset = 0,
                 .indexCount = kv.second.triangles.size(),
-                .dtype = hotfish::int32
-            };
+                .dtype = hotfish::int32};
             mesh->vertexBindings.emplace_back(hotfish::scene::VertexBinding {
                 .resource = resource,
                 .stride = 3 * sizeof(float),
@@ -215,7 +214,7 @@ class WavefrontObjReader {
             if (it->second.textureData.size() > 0)
                 data.insert(data.end(), it->second.textureData.begin(), it->second.textureData.end());
         }
-        return scene->addResource(data.begin(), data.end());
+        return scene->resources.add(data.begin(), data.end());
     }
 
     void extractMeshBuilders(std::map<std::string, MeshBuilder>& meshes) const {
@@ -283,11 +282,6 @@ namespace scene {
 HOTFISH_PUBLIC SceneNode* Scene::loadWavefrontObj(std::istream &stream) {
     auto reader = WavefrontObjReader(stream);
     return reader.addToScene(this);
-}
-
-HOTFISH_PUBLIC SceneNode* Scene::loadWavefrontObj(std::string_view filename) {
-    std::ifstream stream(filename.data(), std::ios::in);
-    return loadWavefrontObj(stream);
 }
 
 }  // namespace scene

@@ -39,10 +39,10 @@ int main(int argc, char* argv[]) {
     std::transform(vmap.items.begin(), vmap.items.end(), std::back_inserter(u), [](const auto& x) { return std::get<2>(x); });
     for (int i = 0; i < u.size(); ++ i)
         u[i].y = 1 - u[i].y;
-    auto vb = scene->addResource(v.begin(), v.end());
-    auto nb = scene->addResource(n.begin(), n.end());
-    auto ub = scene->addResource(u.begin(), u.end());
-    auto ib = scene->addResource(mappedTris.begin(), mappedTris.end());
+    auto vb = scene->resources.add(v.begin(), v.end());
+    auto nb = scene->resources.add(n.begin(), n.end());
+    auto ub = scene->resources.add(u.begin(), u.end());
+    auto ib = scene->resources.add(mappedTris.begin(), mappedTris.end());
     auto d1 = scene->add<Apply>();
     auto mesh = scene->add<Mesh>();
     auto tex = scene->add<Texture>("cuboid.png");

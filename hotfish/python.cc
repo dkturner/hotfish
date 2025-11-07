@@ -234,7 +234,7 @@ PYBIND11_MODULE(hotfish, hf) {
     handle_class<Buffer> buffer(md, "Buffer",
         R"DOC(A device memory buffer for raw data.)DOC");
     buffer
-        .def("setData", [](Buffer* buffer, const Scene::Resource& resource, int offset) {
+        .def("setData", [](Buffer* buffer, const scene::Resource& resource, int offset) {
             buffer->setData(resource.data, resource.size, offset);
         })
         .def("setData", [](Buffer* buffer, int offset, py::object object) {
@@ -328,9 +328,9 @@ PYBIND11_MODULE(hotfish, hf) {
         .def(py::init(), "Create a new empty Scene")
         .def("loadWavefrontObj", py::overload_cast<std::string_view>(&Scene::loadWavefrontObj))
         .def("addResource", [](Scene* scene, const std::string& data) {
-            return scene->addResource(std::begin(data), std::end(data));
+            return scene->resources.add(std::begin(data), std::end(data));
         })
-        .def("releaseResources", &Scene::releaseResources)
+        .def("releaseResources", [](Scene* scene) { scene->resources.releaseAll(); })
     ;
 
     handle_class<SceneNode> sceneNode(ms, "SceneNode",
@@ -375,10 +375,10 @@ PYBIND11_MODULE(hotfish, hf) {
         This makes parallel containers a poor choice when the order of drawing matters.
         )DOC");
 
-    py::class_<Scene::Resource> sceneResource(ms, "SceneResource",
+    py::class_<scene::Resource> sceneResource(ms, "SceneResource",
         R"DOC(A resource used by a SceneNode.)DOC");
     sceneResource
-        .def_readonly("size", &Scene::Resource::size)
+        .def_readonly("size", &scene::Resource::size)
     ;
 
     handle_class<Mesh> mesh(ms, "Mesh", sceneNode,

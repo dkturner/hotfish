@@ -1296,6 +1296,7 @@ static void rotateAxisAngle(float (&M)[4][4], float a, const float* x) {
 
 struct SceneReader {
     s::Scene* scene;
+    s::resource_resolver_t resolver;
     std::unordered_map<const void*, s::Apply*> gobjects;
     std::unordered_map<const void*, const void*> parents;
     std::unordered_map<const void*, s::Material*> materials;
@@ -1304,7 +1305,9 @@ struct SceneReader {
     std::vector<s::Material*> obMats;
     const char* matbits;
 
-    SceneReader(s::Scene* scene) : scene(scene) {
+    SceneReader(s::Scene* scene, s::resource_resolver_t resolver) : scene(scene), resolver(resolver) { 
+        if (resolver == nullptr)
+            resolver = s::ResourceCollection::fileResolver();
     }
 
     s::Texture* readTexture(const BlenderObject& ima, const BlenderObject& iuser) {
@@ -1321,7 +1324,7 @@ struct SceneReader {
             const char* data = pf.obj("data").rawData();
             int size = pf["size"];
             int seek = pf["seek"];
-            auto rid = scene->addResource(data + seek, data + seek + size);
+            auto rid = scene->resources.add(data + seek, data + seek + size);
             std::cout << "  size = " << size << std::endl;
             return scene->add<s::Texture>(rid, size);
         }
@@ -1329,18 +1332,12 @@ struct SceneReader {
             const char* data = pf.obj("data").rawData();
             int size = f["size"];
             int seek = f["seek"];
-            auto rid = scene->addResource(data + seek, data + seek + size);
+            auto rid = scene->resources.add(data + seek, data + seek + size);
             std::cout << "  size = " << size << std::endl;
             last = scene->add<s::Texture>(rid, size);
         }
         if (last == nullptr) {
-            // egregious hack until I work out the fucking blender file structure
-            auto bname = ima["name"].str();
-            if (bname.size() > 0) {
-                auto fname = "/home/david" + ima["name"].str().substr(4);
-                auto rid = scene->addResourceFromFile(fname);
-                last = scene->add<s::Texture>(rid, scene->resources[rid].size);
-            }
+            throw std::logic_error("cannot find blender image resource");
         }
         return last;
     }
@@ -1489,7 +1486,7 @@ struct SceneReader {
         }
         {
             hotfish::scene::VertexBinding vb{};
-            vb.resource = mesh->scene->addResource(vertexData.begin(), vertexData.end());
+            vb.resource = mesh->scene->resources.add(vertexData.begin(), vertexData.end());
             vb.stride = 3 * 4;
             vb.attributes.push_back(hotfish::scene::NamedVertexAttribute{
                 .attribute = {0, 0, 3, hotfish::float32},
@@ -1499,7 +1496,7 @@ struct SceneReader {
         }
         {
             hotfish::scene::VertexBinding vb{};
-            vb.resource = mesh->scene->addResource(normalData.begin(), normalData.end());
+            vb.resource = mesh->scene->resources.add(normalData.begin(), normalData.end());
             vb.stride = 3 * 4;
             vb.attributes.push_back(hotfish::scene::NamedVertexAttribute{
                 .attribute = {1, 0, 3, hotfish::float32},
@@ -1516,7 +1513,7 @@ struct SceneReader {
         }
         mesh->indexBinding = {
             .resource =
-                mesh->scene->addResource(polyData.begin(), polyData.end()),
+                mesh->scene->resources.add(polyData.begin(), polyData.end()),
             .byteOffset = 0,
             .indexCount = polyData.size(),
             .dtype = hotfish::int32,
@@ -1529,7 +1526,7 @@ struct SceneReader {
             uvs.resize(totvert);
             for (int i = 0; i < totvert; ++i)
                 uvs[i] = uv_data[sumo.v2c_any[i]];
-            ub.resource = mesh->scene->addResource(uvs.begin(), uvs.end());
+            ub.resource = mesh->scene->resources.add(uvs.begin(), uvs.end());
             ub.attributes.push_back(hotfish::scene::NamedVertexAttribute{
                 .attribute = {2, 0, 2, hotfish::float32},
                 .name = hotfish::scene::VERTEX_TEXCOORD_0});
@@ -1666,14 +1663,9 @@ struct SceneReader {
 
 namespace hotfish {
 namespace scene {
-HOTFISH_PUBLIC SceneNode* Scene::loadBlender(std::istream& stream) {
-    auto reader = SceneReader(this);
+HOTFISH_PUBLIC SceneNode* Scene::loadBlender(std::istream& stream, resource_resolver_t resolver) {
+    auto reader = SceneReader(this, resolver);
     return reader.readFile(stream);
-}
-
-HOTFISH_PUBLIC SceneNode* Scene::loadBlender(std::string_view filename) {
-    std::ifstream stream(filename.data(), std::ios::in | std::ios::binary);
-    return loadBlender(stream);
 }
 
 }

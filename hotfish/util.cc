@@ -137,7 +137,7 @@ std::unique_ptr<std::istream> openFile(std::string_view path, std::string_view f
 
 namespace scene {
 
-HOTFISH_PUBLIC resource_resolver_t Scene::fileResolver(std::string_view path) {
+HOTFISH_PUBLIC resource_resolver_t ResourceCollection::fileResolver(std::string_view path) {
     return [path](std::string_view filename, ResourceResolveMode mode) {
         auto fmode = (mode == ResourceResolveMode::binary) ? (std::ios::in | std::ios::binary) : (std::ios::in);
         return openFile(path, filename, fmode);

@@ -1,6 +1,7 @@
 #ifndef INC_HOTFISH_SCENEGRAPH_HPP
 #define INC_HOTFISH_SCENEGRAPH_HPP
 
+#include <filesystem>
 #include <list>
 #include <istream>
 #include <iterator>
@@ -374,6 +375,7 @@ public:
     std::string name;
     /// @brief A user-defined collection of properties on the node
     std::map<std::string, std::string> properties;
+    /// @brief Back-pointer to the scene that owns this node
     Scene* const scene;
 
     virtual ~SceneNode() = default;
@@ -416,6 +418,109 @@ enum ResourceResolveMode {
 typedef std::function<
     std::unique_ptr<std::istream> (std::string_view, ResourceResolveMode mode)
 > resource_resolver_t;
+
+/// @brief Proxy for an in-memory resource block held by the scene
+struct Resource {
+    /// @brief Construct from byte data
+    Resource(const char* data, size_t size) : data(data), size(size) {}
+    /// @brief Pointer to the data
+    const char* data;
+    /// @brief Size of the data
+    const size_t size;
+};
+
+/// @brief A collection of in-memory resources
+class ResourceCollection {
+public:
+    /// @brief Iterator type
+    using iterator = typename std::vector<Resource>::const_iterator;
+    /// @brief Const iterator type
+    using const_iterator = typename std::vector<Resource>::const_iterator;
+    /// @brief Fetch a resource by index
+    Resource operator[](resource_t index) const {
+        return m_resourceProxies[index];
+    }
+    /// @brief Iterator to the beginning of the collection
+    iterator begin() const { return m_resourceProxies.cbegin(); }
+    /// @brief Iterator to the end of the collection
+    iterator end() const { return m_resourceProxies.cend(); }
+
+    /// @brief Add a resource from a contiguously-iterable range
+    ///
+    /// This respects the underlying type of the collection, so for
+    /// example it can be used on a `vector<Vec3>`. Note however that
+    /// the iterators must be contiguous. We don't currently enforce
+    /// this statically because we don't want to rely on C++20 features yet.
+    /// @tparam It Collection iterator
+    /// @param start Start of the range
+    /// @param end End of the range
+    /// @return The resource index
+    template <typename It>
+    inline resource_t add(It start, It end) {
+        resource_t resourceIdx = std::size(m_resourceProxies);
+        auto n = std::distance(start, end);
+        size_t byteCount =
+            sizeof(typename std::iterator_traits<It>::value_type) * n;
+        auto ptr = future::to_address(start);
+        auto ptrEnd = ptr + n;
+        auto base = reinterpret_cast<const char*>(ptr);
+        auto charEnd = reinterpret_cast<const char*>(ptrEnd);
+        if (charEnd - base != byteCount)
+            throw std::invalid_argument("Iterator is not contiguous");
+        auto& v = m_storedResources.emplace_back(base, base + byteCount);
+        m_resourceProxies.emplace_back(v.data(), v.size());
+        return resourceIdx;
+    }
+
+    /// @brief Add a resource which is a view into an existing resource
+    /// @param resource Existing resource
+    /// @param offset Offset into the existing resource
+    /// @param size Size of the view
+    /// @return The index of the new resource
+    inline resource_t addView(resource_t resource, size_t offset, size_t size) {
+        resource_t resourceIdx = std::size(m_resourceProxies);
+        auto& buf = m_resourceProxies[resource];
+        m_resourceProxies.emplace_back(buf.data + offset, size);
+        return resourceIdx;
+    }
+
+    /// @brief Add a resource from a stream iterator
+    template <typename T>
+    inline resource_t add(std::istreambuf_iterator<T> start,
+                          std::istreambuf_iterator<T> end) {
+        resource_t resourceIdx = std::size(m_resourceProxies);
+        auto& v = m_storedResources.emplace_back(start, end);
+        m_resourceProxies.emplace_back(v.data(), v.size());
+        return resourceIdx;
+    }
+
+    /// @brief Add a resource from a file
+    /// @param filename Name of the file
+    /// @param mode File mode (text or binary, default binary)
+    /// @return Index to the resource
+    inline resource_t addFromFile(std::string_view filename,
+                                  ResourceResolveMode mode = binary) {
+        auto path = std::filesystem::path(filename);
+        auto fileReader = fileResolver(path.parent_path().string());
+        auto data = fileReader(filename, mode);
+        auto begin = std::istreambuf_iterator<char>(*data);
+        auto end = std::istreambuf_iterator<char>();
+        return add(begin, end);
+    }
+
+    /// @brief Create a file resolver, optionally with a folder path
+    static HOTFISH_PUBLIC resource_resolver_t fileResolver(std::string_view path = "");
+
+    /// @brief Release all resources
+    inline void releaseAll() {
+        m_storedResources.clear();
+        m_resourceProxies.clear();
+    }
+
+private:
+    std::list<std::vector<char>> m_storedResources;
+    std::vector<Resource> m_resourceProxies;
+};
 
 /// @brief Polymorphic type search over a collection
 /// @tparam Node Types of nodes to retrieve
@@ -522,87 +627,14 @@ public:
         Scene* scene;
     };
 
-    /// @brief Proxy for an in-memory resource block held by the scene
-    struct Resource {
-        /// @brief Construct from byte data
-        Resource(char* data, size_t size) : data(data), size(size) {}
-        /// @brief Pointer to the data
-        const char* data;
-        /// @brief Size of the data
-        const size_t size;
-    };
-
-    /// @brief A collection of in-memory resources held by the scene
-    struct Resources {
-        /// @brief Iterator for resources
-        template <typename T>
-        class _Iterator {
-            Scene& scene;
-            resource_t index;
-
-        public:
-            /// @brief Iterator category
-            using iterator_category = std::forward_iterator_tag;
-            /// @brief Value type
-            using value_type = T;
-            /// @brief Difference type
-            using difference_type = std::ptrdiff_t;
-            /// @brief Pointer type
-            using pointer = T*;
-            /// @brief Reference type
-            using reference = T&;
-            /// @brief Construct from a scene and a resource index
-            explicit _Iterator(Scene& scene, resource_t index)
-                : scene(scene), index(index) {}
-            /// @brief Move to the next resource
-            inline _Iterator& operator++() {
-                ++index;
-                return *this;
-            }
-            /// @brief Move to the next resource
-            inline _Iterator& operator++(int) {
-                auto retval = *this;
-                ++(*this);
-                return retval;
-            }
-            /// @brief Index equality comparison
-            inline bool operator==(_Iterator other) const {
-                return &scene == &other.scene && index == other.index;
-            }
-            /// @brief Index inequality comparison
-            inline bool operator!=(_Iterator other) const {
-                return !(*this == other);
-            }
-            /// @brief Get the resource
-            inline value_type operator*() const {
-                return Resource(scene.m_resources[index].data(),
-                                std::size(scene.m_resources[index]));
-            }
-        };
-        /// @brief Iterator type
-        using iterator = _Iterator<Resource>;
-        /// @brief Const iterator type
-        using const_iterator = _Iterator<const Resource>;
-        /// @brief Construct with a reference to a scene
-        Resources(Scene& scene) : scene(scene) {}
-        /// @brief Fetch a resource by index
-        Resource operator[](resource_t index) const {
-            return Resource(scene.m_resources[index].data(),
-                            std::size(scene.m_resources[index]));
-        }
-
-    private:
-        Scene& scene;
-    };
-
     /// @brief Scene in-memory resources
-    const Resources resources;
+    ResourceCollection resources;
     /// @brief Scene root nodes (collection of scene graphs)
     RootNodesView nodes;
     /// @brief All nodes in the scene
     CollectionView<std::vector<SceneNode*>> all;
 
-    Scene() : nodes(this), all(allNodes), resources(*this) {}
+    Scene() : nodes(this), all(allNodes), resources() {}
     inline ~Scene() {
         for (auto node : allNodes) delete node;
     }
@@ -631,68 +663,6 @@ public:
     IterateByType<Node> nodesOfType() {
         return IterateByType<Node>(this);
     }
-
-    /// @brief Add a resource from a contiguously-iterable range
-    ///
-    /// This respects the underlying type of the collection, so for
-    /// example it can be used on a `vector<Vec3>`. Note however that
-    /// the iterators must be contiguous. We don't currently enforce
-    /// this because we don't want to rely on C++20 features yet.
-    /// @tparam It Collection iterator
-    /// @param start Start of the range
-    /// @param end End of the range
-    /// @return The resource index
-    template <typename It>
-    inline resource_t addResource(It start, It end) {
-        resource_t resourceIdx = std::size(m_resources);
-        auto n = std::distance(start, end);
-        size_t byteCount =
-            sizeof(typename std::iterator_traits<It>::value_type) * n;
-        auto ptr = future::to_address(start);
-        auto ptrEnd = ptr + n;
-        auto base = reinterpret_cast<const char*>(ptr);
-        auto charEnd = reinterpret_cast<const char*>(ptrEnd);
-        if (charEnd - base != byteCount)
-            throw std::invalid_argument("Iterator is not contiguous");
-        m_resources.push_back(std::vector<char>(base, base + byteCount));
-        return resourceIdx;
-    }
-
-    /// @brief Add a resource which is a view into an existing resource
-    /// @param resource Existing resource
-    /// @param offset Offset into the existing resource
-    /// @param size Size of the view
-    /// @return The index of the new resource
-    inline resource_t addResourceView(resource_t resource, size_t offset, size_t size) {
-        // TODO: this is inefficient
-        resource_t resourceIdx = std::size(m_resources);
-        auto& buf = m_resources[resource];
-        m_resources.emplace_back(buf.begin() + offset, buf.begin() + offset + size);
-        return resourceIdx;
-    }
-
-    /// @brief Add a resource from a stream iterator
-    template<typename T>
-    inline resource_t addResource(std::istreambuf_iterator<T> start, std::istreambuf_iterator<T> end) {
-        resource_t resourceIdx = std::size(m_resources);
-        m_resources.push_back(std::vector<char>(start, end));
-        return resourceIdx;
-    }
-
-    /// @brief Add a resource from a file
-    /// @param filename Name of the file
-    /// @param mode File mode (text or binary, default binary)
-    /// @return Index to the resource
-    inline resource_t addResourceFromFile(std::string_view filename, ResourceResolveMode mode = binary) {
-        auto fileReader = fileResolver();
-        auto data = fileReader(filename, mode);
-        auto begin = std::istreambuf_iterator<char>(*data);
-        auto end = std::istreambuf_iterator<char>();
-        return addResource(begin, end);
-    }
-
-    /// @brief Release all resources
-    inline void releaseResources() { m_resources.clear(); }
 
     /// @brief Add a new node to the scene
     /// @tparam Node Node type
@@ -747,32 +717,40 @@ public:
         return std::tuple_cat(std::make_tuple(std::move(rg)), drawables);
     }
 
-    // TODO: tidy up resource handling. It's a mess.
-
-    /// @brief Create a file resolver, optionally with a folder path
-    resource_resolver_t HOTFISH_PUBLIC fileResolver(std::string_view path = "");
     /// @brief Load a Wavefront .obj file from a stream
-    SceneNode* HOTFISH_PUBLIC loadWavefrontObj(std::istream& stream);
+    HOTFISH_PUBLIC SceneNode* loadWavefrontObj(std::istream& stream);
     /// @brief Load a Wavefront .obj file from a file
-    SceneNode* HOTFISH_PUBLIC loadWavefrontObj(std::string_view filename);
+    SceneNode* loadWavefrontObj(std::string_view filename) {
+        auto path = std::filesystem::path(filename);
+        auto resolver = ResourceCollection::fileResolver(path.parent_path().string());
+        auto file = resolver(filename, text);
+        return loadWavefrontObj(*file);
+    }
+    /// @brief Load a Blender file from a stream, with a resolver for external resources
+    HOTFISH_PUBLIC SceneNode* loadBlender(std::istream& stream, resource_resolver_t resolver);
     /// @brief Load a Blender file from a stream
-    SceneNode* HOTFISH_PUBLIC loadBlender(std::istream& stream);
+    SceneNode* loadBlender(std::istream& stream) { return loadBlender(stream, ResourceCollection::fileResolver()); }
     /// @brief Load a Blender file given a filename
-    SceneNode* HOTFISH_PUBLIC loadBlender(std::string_view filename);
+    SceneNode* HOTFISH_PUBLIC loadBlender(std::string_view filename) {
+        auto path = std::filesystem::path(filename);
+        auto resolver = ResourceCollection::fileResolver(path.parent_path().string());
+        auto file = resolver(filename, binary);
+        return loadBlender(*file, resolver);
+    }
     /// @brief Load a glTF file from a stream, with a resolver for external resources
     SceneNode* HOTFISH_PUBLIC loadglTF(std::istream& stream, resource_resolver_t resolver);
     /// @brief Load a glTF file from a stream
-    inline SceneNode* loadglTF(std::istream& stream) { return loadglTF(stream, fileResolver()); }
+    inline SceneNode* loadglTF(std::istream& stream) { return loadglTF(stream, ResourceCollection::fileResolver()); }
     /// @brief Load a glTF file given a filename
     inline SceneNode* loadglTF(std::string_view filename) {
-        auto resolver = fileResolver();
+        auto path = std::filesystem::path(filename);
+        auto resolver = ResourceCollection::fileResolver(path.parent_path().string());
         auto file = resolver(filename, binary);
         return loadglTF(*file, resolver);
     }
 
-   private:
+private:
     friend class SceneNode;
-    std::vector<std::vector<char>> m_resources;
     std::map<std::string, SceneNode*> rootNodes;
     std::vector<SceneNode*> allNodes;
 };
@@ -1166,7 +1144,7 @@ class Texture : public SceneNode {
    protected:
     friend class Scene;
     Texture(Scene* scene, std::string_view filename) : SceneNode(scene) {
-        imageResource = scene->addResourceFromFile(filename);
+        imageResource = scene->resources.addFromFile(filename);
         offset = 0;
         size = scene->resources[imageResource].size;
     }
@@ -1325,11 +1303,11 @@ public:
     PrimitiveTopology topology;
     float bbox[2][3];
 
-    inline Scene::Resource getVertexResource(int bindingIndex) {
+    inline Resource getVertexResource(int bindingIndex) {
         return scene->resources[vertexBindings[bindingIndex].resource];
     }
 
-    inline Scene::Resource getIndexResource() const {
+    inline Resource getIndexResource() const {
         return scene->resources[indexBinding.resource];
     }
 

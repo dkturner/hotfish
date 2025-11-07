@@ -45,7 +45,7 @@ class Reader {
             if (token.value != 0x004E4942)
                 throw std::runtime_error("unrecognized file format");
             std::istreambuf_iterator<char> start(stream), end;
-            auto res = scene->addResource(start, end);
+            auto res = scene->resources.add(start, end);
             buffers.push_back(res);
         }
         this->document = json::parse(jsonText);
@@ -78,12 +78,12 @@ class Reader {
             std::string uri = buf["uri"];
             if (uri.compare(0, 5, "data:") == 0) {
                 auto content = decode_data_uri(uri);
-                auto res = scene->addResource(content.begin(), content.end());
+                auto res = scene->resources.add(content.begin(), content.end());
                 buffers.push_back(res);
             } else {
                 auto file = resolver(uri, binary);
                 std::istreambuf_iterator<char> start(*file), end;
-                auto res = scene->addResource(start, end);
+                auto res = scene->resources.add(start, end);
                 buffers.push_back(res);
             }
         }
@@ -98,12 +98,12 @@ class Reader {
                 std::string uri = img["uri"];
                 if (uri.compare(0, 5, "data:") == 0) {
                     auto content = decode_data_uri(uri);
-                    auto res = scene->addResource(content.begin(), content.end());
+                    auto res = scene->resources.add(content.begin(), content.end());
                     images.push_back(res);
                 } else {
                     auto file = resolver(uri, binary);
                     std::istreambuf_iterator<char> start(*file), end;
-                    auto res = scene->addResource(start, end);
+                    auto res = scene->resources.add(start, end);
                     images.push_back(res);
                 }
             } else if (img.contains("bufferView")) {
@@ -115,7 +115,7 @@ class Reader {
                 if (byteofs == 0)
                     images.push_back(buffers[bufidx]);
                 else
-                    images.push_back(scene->addResourceView(buffers[bufidx], byteofs, bytelen));
+                    images.push_back(scene->resources.addView(buffers[bufidx], byteofs, bytelen));
             } else {
                 throw std::logic_error("unrecognized image node: " + img.dump());
             }
