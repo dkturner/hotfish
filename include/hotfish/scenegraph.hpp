@@ -48,6 +48,7 @@ namespace helpers {
 
 class SceneNodeVisitorBase;
 
+/// @brief Helper to set dictionary values, returning the old value
 template <typename T>
 T* dict_set(std::map<std::string, T*>& dict, std::string_view name,
             T* newValue) {
@@ -62,6 +63,7 @@ T* dict_set(std::map<std::string, T*>& dict, std::string_view name,
     }
 }
 
+/// @brief Helper to get dictionary values, returning `nullptr` if the key is not found
 template <typename T>
 T* dict_get(const std::map<std::string, T*>& dict, std::string_view name) {
     auto it = dict.find(name.data());
@@ -70,20 +72,28 @@ T* dict_get(const std::map<std::string, T*>& dict, std::string_view name) {
 }
 }  // namespace helpers
 
-// oh bring us span already
+/// @brief A read-only view on a collection
+/// @tparam Collection Underlying collection type
 template <typename Collection>
 struct CollectionView {
+    /// @brief Initialize with a reference to the collection
     CollectionView(Collection& collection) : collection(collection) {}
+    /// @brief Initialize with a reference to the collection and a range to span
     CollectionView(Collection& collection, int begin, int end)
         : collection(collection), m_begin(begin), m_end(end) {}
+    /// @brief Iterator type
     typedef typename Collection::iterator iterator;
+    /// @brief Const iterator type
     typedef typename Collection::const_iterator const_iterator;
 
+    /// @brief Gets an iterator to the beginning of the collection
     iterator begin() {
         auto it = std::begin(collection);
         std::advance(it, m_begin);
         return it;
     }
+
+    /// @brief Gets an iterator to the end of the collection
     iterator end() {
         if (m_end > m_begin) {
             auto it = begin();
@@ -92,11 +102,15 @@ struct CollectionView {
         }
         return std::end(collection);
     }
+
+    /// @brief Gets a constant iterator to the beginning of the collection
     const_iterator cbegin() const {
         auto it = std::cbegin(collection);
         std::advance(it, m_begin);
         return it;
     }
+
+    /// @brief Gets a constant iterator to the end of the collection
     const_iterator cend() const { 
         if (m_end > m_begin) {
             auto it = cbegin();
@@ -105,37 +119,25 @@ struct CollectionView {
         }
         return std::cend(collection);
     }
+
+    /// @brief Do-nothing override of the assignment operator
     template <typename T>
     CollectionView& operator=(T) {
         return *this;
     }
+
+    /// @brief Return the size of the collection
     size_t size() const { return std::size(collection); }
 
-   private:
+private:
     Collection& collection;
     int m_begin = 0;
     int m_end = -1;
 };
 
-template <typename T>
-class ReadOnly {
-   public:
-    ReadOnly(const T& value) : m_value(value) {}
-    inline operator T&() { return m_value; }
-    inline operator const T&() const { return m_value; }
-    template <typename X>
-    inline const X& operator=(const X& rhs) {
-        return rhs;
-    }
-    inline T operator->() { return m_value; }
-    inline const T& operator->() const { return m_value; }
-
-   private:
-    T m_value;
-};
-
 namespace helpers {
 
+/// @brief Copy one 4x4-matrix-like object to another
 template <typename Mat4A, typename Mat4B>
 inline Mat4A cons(const Mat4B& m) {
     return Mat4A(m[0][0], m[0][1], m[0][2], m[0][3], m[1][0], m[1][1], m[1][2],
@@ -143,6 +145,7 @@ inline Mat4A cons(const Mat4B& m) {
                  m[3][2], m[3][3]);
 }
 
+/// @brief Construct a 4x4-matrix-like object from a column-major list of entries
 template <typename Mat4A>
 inline Mat4A cons(float* m) {
     return Mat4A(m[0], m[1], m[2], m[3], m[4], m[5], m[6], m[7], m[8], m[9],
@@ -158,9 +161,12 @@ typedef int drawable_id;
 typedef int joint_id;
 constexpr joint_id invalidJoint = -1;
 
+/// @brief Joint in a skeleton
 class Joint {
-   public:
+public:
     Joint() : node(nullptr) {}
+    /// @brief Set the rotation of the joint from a 3x3-matrix-like object
+    /// @tparam MatrixLike Matrix type (should be column-major)
     template <typename MatrixLike>
     void setRotation(const MatrixLike& rotation) {
         float r[3][3] = {
@@ -170,55 +176,69 @@ class Joint {
         };
         setRotation(r);
     }
+    /// @brief Set the rotation of the joint from a column-major 3x3 matrix
     void HOTFISH_PUBLIC setRotation(float m[3][3]);
 
-   private:
+private:
     friend class Drawable;
     Joint(struct RigNode* node): node(node) {}
     struct RigNode* node;
 };
 
+/// @brief A marionette is an inverse kinematics rig with a collection of effectors
 class Marionette {
-   public:
+public:
     HOTFISH_PUBLIC ~Marionette();
-   private:
+private:
     struct impl;
     std::unique_ptr<impl> pImpl;
     friend class RenderGraphBuilder;
     HOTFISH_PUBLIC Marionette();
 };
 
+/// @brief A drawable collection of objects in a render graph
 class Drawable {
-   public:
+public:
     HOTFISH_PUBLIC ~Drawable();
+    /// @brief Draw to a drawing context
     void HOTFISH_PUBLIC draw(DrawContext* context);
+    /// @brief Draw to a drawing context, applying an affine transform first
     template <typename GLmat4>
     inline void draw(DrawContext* context, const GLmat4& transform) {
         draw(context, &transform[0].x);
     }
+    /// @brief Draw to a drawing context, applying an affine transform first
     void HOTFISH_PUBLIC draw(DrawContext* context, const float transform[16]);
+    /// @brief Retrieve a joint controller for a given joint
+    /// @param id Identifier of the joint
     Joint* HOTFISH_PUBLIC joint(joint_id id);
 
-   private:
+private:
     struct impl;
     std::unique_ptr<impl> pImpl;
     friend class RenderGraphBuilder;
     HOTFISH_PUBLIC Drawable();
 };
 
+/// @brief A render graph, which contains a collection of drawable objects/scenes
 class RenderGraph {
 public:
     HOTFISH_PUBLIC ~RenderGraph();
 
+    /// @brief Hotfish window this render graph is associated with
     Window* HOTFISH_PUBLIC window() const;
+    /// @brief Retrieve a drawable by its ID
     Drawable* HOTFISH_PUBLIC drawable(drawable_id node);
+    /// @brief [Deprecated] Draw the scene background
     void HOTFISH_PUBLIC drawBackground(DrawContext* dc);
 
+    /// @brief Retrieve a set of drawables by their IDs
     template <typename ...Ids>
     auto drawables(Ids ...args) {
         return std::make_tuple(drawable(args)...);
     }
 
+    /// @brief Retrieve a set of drawables by their IDs
     template <typename ...Ids>
     auto drawables(std::tuple<Ids...> ids) {
         return std::apply(
@@ -226,6 +246,8 @@ public:
             ids);
     }
 
+    /// @brief Retrieve the current view matrix
+    /// @tparam Mat4 Matrix type to store the result in
     template <typename Mat4>
     Mat4 view() const {
         float *view, *viewInv, *proj, *projInv;
@@ -233,6 +255,8 @@ public:
         return helpers::cons<Mat4>(view);
     }
 
+    /// @brief Retrieve the current projection matrix
+    /// @tparam Mat4 Matrix type to store the result in
     template <typename Mat4>
     Mat4 projection() const {
         float *view, *viewInv, *proj, *projInv;
@@ -240,6 +264,12 @@ public:
         return helpers::cons<Mat4>(proj);
     }
 
+    /// @brief Set the camera to look at a focal point
+    /// @tparam Vec3 3-vector type
+    /// @param cameraPosition The camera's world position
+    /// @param focalPoint The focal point to look at
+    /// @param upVector The camera's up vector
+    /// @param transitionSeconds Number of seconds over which to perform the camera transition
     template <typename Vec3>
     void camera(const Vec3& cameraPosition, const Vec3& focalPoint, const Vec3& upVector, float transitionSeconds = 0) {
         float cpos[3] { cameraPosition[0], cameraPosition[1], cameraPosition[2] };
@@ -248,6 +278,7 @@ public:
         slerpCamera(cpos, fp, up, transitionSeconds);
     }
 
+    /// @brief Sets the view transform
     template <typename Mat4>
     void camera(const Mat4& viewtransform) {
         const Mat4& m = viewtransform;
@@ -260,6 +291,10 @@ public:
         setCamera(mij);
     }
 
+    /// @brief Gets the world ray for a given window position
+    /// @tparam Vec3 3-vector type to use
+    /// @param coord The window coordinates
+    /// @return A pair of (origin, direction) describing the ray from the window position into the scene
     template <typename Vec3>
     std::tuple<Vec3, Vec3> worldRay(WindowCoordinate coord) {
         float ray[2][3];
@@ -272,6 +307,8 @@ public:
     /// @brief Convert a world-space coordinate to a screen coordinate
     HOTFISH_PUBLIC WindowCoordinate screenCoordinate(float x, float y, float z);
 
+    /// @brief Returns the number of elapsed seconds since the render graph was created for a given frame
+    /// @param dc The draw context identifying the frame
     HOTFISH_PUBLIC float elapsedSeconds(DrawContext* dc);
 
 private:
@@ -287,95 +324,139 @@ private:
     void HOTFISH_PUBLIC PVptrs(float*& view, float*& viewInv, float*& proj, float*& projInv) const;
 };
 
+/// @brief Factory for a render graph, to allow fine-grained control over what 
+/// parts of a scene graph are rendered
 class RenderGraphBuilder {
-   public:
+public:
+    /// @brief Construct a builder for a given scene
     HOTFISH_PUBLIC RenderGraphBuilder(Scene* scene);
     HOTFISH_PUBLIC ~RenderGraphBuilder();
+    /// @brief Create a render graph attached to a specific resource group and (optionally) render pass
     std::unique_ptr<RenderGraph> HOTFISH_PUBLIC create(
         ResourceGroup* resourceGroup, RenderPass* renderPass = nullptr);
+    /// @brief Create a drawable from a scene node and its descendants
     drawable_id HOTFISH_PUBLIC addDrawable(SceneNode* node);
+    /// @brief Add a collection of drawables from scene nodes, returning their IDs
     template <typename ...Nodes>
     auto addDrawables(Nodes ...args) {
         return std::make_tuple(addDrawable(args)...);
     }
+    /// @brief Find a joint by name, starting from a particular scene node
     joint_id HOTFISH_PUBLIC findJoint(SceneNode* node, std::string_view name);
+    /// @brief Get the root joints for a drawable
     std::vector<joint_id> HOTFISH_PUBLIC rootJoints(drawable_id drawable);
+    /// @brief Get the child joints given a parent joint
     std::vector<joint_id> HOTFISH_PUBLIC childJoints(joint_id parentJoint);
+    /// @brief Set the base joint transform
     void HOTFISH_PUBLIC jointTransform(joint_id joint, float m[4][4]);
+    /// @brief Set the base joint transform from a 4x4-matrix-like structure
     template <typename MatrixLike>
     inline MatrixLike jointTransform(joint_id joint) {
         float m[4][4];
         jointTransform(joint, m);
         return helpers::cons<MatrixLike>(m);
     }
+    /// @brief Get the name of a joint
     std::string HOTFISH_PUBLIC jointName(joint_id joint);
+    /// @brief Return a map from joint names to IDs
     std::map<std::string, joint_id> HOTFISH_PUBLIC jointNames();
 
-   private:
+private:
     friend class Marionette;
     struct impl;
     std::unique_ptr<impl> pImpl;
 };
 
+/// @brief Scene node - the abstract base class for all scene graph nodes
 class SceneNode {
-   public:
+public:
+    /// @brief The name of this node
     std::string name;
+    /// @brief A user-defined collection of properties on the node
     std::map<std::string, std::string> properties;
-    ReadOnly<Scene*> scene;
+    Scene* const scene;
 
     virtual ~SceneNode() = default;
+    /// @brief Visitor pattern - accept a visitor of a given type
     template <typename Visitor, typename... Args>
     void accept(Visitor& visitor, Args&& ... args);
+    /// @brief Visitor pattern - accept a visitor of a given type
     template <typename RetVal, typename Visitor, typename... Args>
     RetVal accept(Visitor& visitor, Args&& ... args);
+    /// @brief Find a node of a specific type by name
+    /// @tparam NodeType Type of node to find
+    /// @param name Name of the node
+    /// @return The node, if found; `nullptr` otherwise
     template <typename NodeType>
     NodeType* find(std::string_view name);
+    /// @brief Find a node by name
     inline SceneNode* find(std::string_view name) {
         return find<SceneNode>(name);
     }
+    /// @brief Find all nodes of a given type
     template <typename NodeType>
     auto find();
 
-   protected:
+protected:
+    /// @brief Constructor (requires a `Scene` object)
     SceneNode(Scene* scene) : scene(scene) {}
+    /// @brief Visitor pattern pure virtual function for derived classes to implement
     virtual void acceptImpl(helpers::SceneNodeVisitorBase& visitor) = 0;
 };
 
+/// @brief Mode for retrieving resources from URIs
 enum ResourceResolveMode {
+    /// @brief Read as a binary resource
     binary,
+    /// @brief Read as a text resource
     text
 };
 
+/// @brief A function that can retrieve resources given a URI
 typedef std::function<
     std::unique_ptr<std::istream> (std::string_view, ResourceResolveMode mode)
 > resource_resolver_t;
 
+/// @brief Polymorphic type search over a collection
+/// @tparam Node Types of nodes to retrieve
+/// @tparam Iterator Collection iterator
 template <typename Node, typename Iterator>
 class polymorphic_type_search {
-   public:
+public:
+    /// @brief iterator category
     using iterator_category = std::forward_iterator_tag;
+    /// @brief difference type
     using difference_type = std::ptrdiff_t;
+    /// @brief value type
     using value_type = Node*;
+    /// @brief Pointer type
     using pointer = Node**;
+    /// @brief Reference type
     using reference = Node*;
 
+    /// @brief Construct given a collection range
     polymorphic_type_search(Iterator begin, Iterator end): iterator(begin), end(end) {
         if (iterator != end && dynamic_cast<Node*>(*iterator) == nullptr)
             ++ (*this);
     }
 
+    /// @brief Dereference the iterator
     Node* operator*() {
         SceneNode* node = *iterator;
         auto current = dynamic_cast<Node*>(node);
         return current;
     }
+    /// @brief Dereference the iterator
     Node* operator->() { return &*iterator; }
+    /// @brief Equality comparison
     inline bool operator==(const polymorphic_type_search& b) const {
         return iterator == b.iterator;
     }
+    /// @brief Inequality comparison
     inline bool operator!=(const polymorphic_type_search& b) const {
         return !(*this == b);
     }
+    /// @brief Move to the next search result
     polymorphic_type_search& operator++() {
         while (++iterator != end) {
             if (dynamic_cast<Node*>(*iterator) != nullptr) {
@@ -384,108 +465,141 @@ class polymorphic_type_search {
         }
         return *this;
     }
+    /// @brief Move to the next search result
     polymorphic_type_search operator++(int) {
         polymorphic_type_search tmp = *this;
         ++(*this);
         return tmp;
     }
 
-   private:
+private:
     Iterator iterator;
     Iterator end;
 };
 
+/// @brief A scene: contains one or more scene graphs
 class Scene {
-   public:
+public:
+    /// @brief An index into a collection of scene nodes
     struct Indexer {
+        /// @brief Construct from a container and a node name
         Indexer(Scene* container, const char* name)
             : container(container), name(name) {}
-
+        /// @brief Retrieve the indexed node
         inline operator SceneNode*() { return container->rootNodes.at(name); }
+        /// @brief Replace the indexed node
         inline SceneNode* operator=(SceneNode* replacement) {
             helpers::dict_set(container->rootNodes, name, replacement);
             return replacement;
         }
+        /// @brief Upcase to a concrete node type
         template <typename ConcreteNode>
         ConcreteNode* as() {
-            return static_cast<ConcreteNode*>(
+            return dynamic_cast<ConcreteNode*>(
                 helpers::dict_get(container->rootNodes, name));
         }
 
-       private:
+    private:
         std::string name;
         Scene* container;
     };
 
-    struct RootNodesView
-        : public CollectionView<std::map<std::string, SceneNode*>> {
+    /// @brief View of the root nodes in this scene
+    struct RootNodesView : public CollectionView<std::map<std::string, SceneNode*>> {
+        /// @brief Construct from a scene
         RootNodesView(Scene* scene)
             : scene(scene), CollectionView(scene->rootNodes) {}
+        /// @brief Lookup by name
         inline Indexer operator[](std::string_view name) {
             return Indexer(scene, name.data());
         }
+        /// @brief Const lookup by name
         inline SceneNode* operator[](std::string_view name) const {
             return scene->rootNodes.at(name.data());
         }
 
-       private:
+    private:
         Scene* scene;
     };
 
+    /// @brief Proxy for an in-memory resource block held by the scene
     struct Resource {
+        /// @brief Construct from byte data
         Resource(char* data, size_t size) : data(data), size(size) {}
+        /// @brief Pointer to the data
         const char* data;
+        /// @brief Size of the data
         const size_t size;
     };
 
+    /// @brief A collection of in-memory resources held by the scene
     struct Resources {
+        /// @brief Iterator for resources
         template <typename T>
         class _Iterator {
             Scene& scene;
             resource_t index;
 
-           public:
+        public:
+            /// @brief Iterator category
             using iterator_category = std::forward_iterator_tag;
+            /// @brief Value type
             using value_type = T;
+            /// @brief Difference type
             using difference_type = std::ptrdiff_t;
+            /// @brief Pointer type
             using pointer = T*;
+            /// @brief Reference type
             using reference = T&;
+            /// @brief Construct from a scene and a resource index
             explicit _Iterator(Scene& scene, resource_t index)
                 : scene(scene), index(index) {}
+            /// @brief Move to the next resource
             inline _Iterator& operator++() {
                 ++index;
                 return *this;
             }
+            /// @brief Move to the next resource
             inline _Iterator& operator++(int) {
                 auto retval = *this;
                 ++(*this);
                 return retval;
             }
+            /// @brief Index equality comparison
             inline bool operator==(_Iterator other) const {
                 return &scene == &other.scene && index == other.index;
             }
+            /// @brief Index inequality comparison
             inline bool operator!=(_Iterator other) const {
                 return !(*this == other);
             }
+            /// @brief Get the resource
             inline value_type operator*() const {
                 return Resource(scene.m_resources[index].data(),
                                 std::size(scene.m_resources[index]));
             }
         };
+        /// @brief Iterator type
         using iterator = _Iterator<Resource>;
+        /// @brief Const iterator type
         using const_iterator = _Iterator<const Resource>;
+        /// @brief Construct with a reference to a scene
         Resources(Scene& scene) : scene(scene) {}
+        /// @brief Fetch a resource by index
         Resource operator[](resource_t index) const {
             return Resource(scene.m_resources[index].data(),
                             std::size(scene.m_resources[index]));
         }
 
-       private:
+    private:
         Scene& scene;
     };
 
+    /// @brief Scene in-memory resources
     const Resources resources;
+    /// @brief Scene root nodes (collection of scene graphs)
     RootNodesView nodes;
+    /// @brief All nodes in the scene
     CollectionView<std::vector<SceneNode*>> all;
 
     Scene() : nodes(this), all(allNodes), resources(*this) {}
@@ -493,24 +607,41 @@ class Scene {
         for (auto node : allNodes) delete node;
     }
 
+    /// @brief Typed scene node collection
+    /// @tparam Node Type of node to iterate
     template <typename Node>
     class IterateByType {
-       public:
+    public:
+        /// @brief Iterator type
         using iterator = polymorphic_type_search<Node, std::vector<SceneNode*>::iterator>;
 
+        /// @brief Construct from a scene
         IterateByType(Scene* scene) : scene(scene) { }
+        /// @brief Get an iterator to the first node of type `Node`
         iterator begin() { return iterator(scene->allNodes.begin(), scene->allNodes.end()); }
+        /// @brief Get an iterator to the end of the collection
         iterator end() { return iterator(scene->allNodes.end(), scene->allNodes.end()); }
 
-       private:
+    private:
         Scene* scene;
     };
 
+    /// @brief Get an iterable collection of nodes of a given type
     template <typename Node>
     IterateByType<Node> nodesOfType() {
         return IterateByType<Node>(this);
     }
 
+    /// @brief Add a resource from a contiguously-iterable range
+    ///
+    /// This respects the underlying type of the collection, so for
+    /// example it can be used on a `vector<Vec3>`. Note however that
+    /// the iterators must be contiguous. We don't currently enforce
+    /// this because we don't want to rely on C++20 features yet.
+    /// @tparam It Collection iterator
+    /// @param start Start of the range
+    /// @param end End of the range
+    /// @return The resource index
     template <typename It>
     inline resource_t addResource(It start, It end) {
         resource_t resourceIdx = std::size(m_resources);
@@ -527,14 +658,20 @@ class Scene {
         return resourceIdx;
     }
 
-    inline resource_t addResourceView(resource_t resource, size_t offset, size_t length) {
+    /// @brief Add a resource which is a view into an existing resource
+    /// @param resource Existing resource
+    /// @param offset Offset into the existing resource
+    /// @param size Size of the view
+    /// @return The index of the new resource
+    inline resource_t addResourceView(resource_t resource, size_t offset, size_t size) {
         // TODO: this is inefficient
         resource_t resourceIdx = std::size(m_resources);
         auto& buf = m_resources[resource];
-        m_resources.push_back(std::vector<char>(buf.begin() + offset, buf.begin() + offset + length));
+        m_resources.emplace_back(buf.begin() + offset, buf.begin() + offset + size);
         return resourceIdx;
     }
 
+    /// @brief Add a resource from a stream iterator
     template<typename T>
     inline resource_t addResource(std::istreambuf_iterator<T> start, std::istreambuf_iterator<T> end) {
         resource_t resourceIdx = std::size(m_resources);
@@ -542,16 +679,26 @@ class Scene {
         return resourceIdx;
     }
 
-    inline resource_t addResourceFromFile(std::string_view filename) {
+    /// @brief Add a resource from a file
+    /// @param filename Name of the file
+    /// @param mode File mode (text or binary, default binary)
+    /// @return Index to the resource
+    inline resource_t addResourceFromFile(std::string_view filename, ResourceResolveMode mode = binary) {
         auto fileReader = fileResolver();
-        auto data = fileReader(filename, binary);
+        auto data = fileReader(filename, mode);
         auto begin = std::istreambuf_iterator<char>(*data);
         auto end = std::istreambuf_iterator<char>();
         return addResource(begin, end);
     }
 
+    /// @brief Release all resources
     inline void releaseResources() { m_resources.clear(); }
 
+    /// @brief Add a new node to the scene
+    /// @tparam Node Node type
+    /// @tparam ...Args Constructor argument types
+    /// @param ...args Constructor arguments
+    /// @return A pointer to the added node
     template <typename Node, typename... Args>
     inline Node* add(Args&& ... args) {
         SceneNode* node = new Node(this, std::forward<Args>(args)...);
@@ -559,10 +706,20 @@ class Scene {
         return static_cast<Node*>(node);
     }
 
+    /// @brief Create a render graph for this scene
+    /// @return A unique pointer to a render graph builder
     inline std::unique_ptr<RenderGraphBuilder> addRenderer() {
         return std::make_unique<RenderGraphBuilder>(this);
     }
 
+    /// @brief Create a render graph and a collection of drawables (convenience method)
+    ///
+    /// Example usage:
+    ///   `auto [rg, draw1, draw2] = scene->createDrawables(window.get(), scene->rootNodes["A"], scene->rootNodes["B"]);`
+    /// @tparam ...Nodes Node types of drawable nodes
+    /// @param resourceGroup Resource group (or window) that will own the render graph
+    /// @param ...nodes Nodes for which to create drawables
+    /// @return A tuple with the first element being the render graph, and subsequent elements being the drawables
     template <typename ...Nodes>
     auto createDrawables(ResourceGroup* resourceGroup, Nodes ...nodes) {
         auto rgb = addRenderer();
@@ -572,6 +729,15 @@ class Scene {
         return std::tuple_cat(std::make_tuple(std::move(rg)), drawables);
     }
 
+    /// @brief Create a render graph and a collection of drawables (convenience method)
+    ///
+    /// Example usage:
+    ///   `auto [rg, draw1, draw2] = scene->createDrawables(window.get(), scene->rootNodes["A"], scene->rootNodes["B"]);`
+    /// @tparam ...Nodes Node types of drawable nodes
+    /// @param resourceGroup Resource group (or window) that will own the render graph
+    /// @param renderPass Render pass to bind the render graph to
+    /// @param ...nodes Nodes for which to create drawables
+    /// @return A tuple with the first element being the render graph, and subsequent elements being the drawables
     template <typename... Nodes>
     auto createDrawables(ResourceGroup* resourceGroup, RenderPass* renderPass, Nodes... nodes) {
         auto rgb = addRenderer();
@@ -583,13 +749,21 @@ class Scene {
 
     // TODO: tidy up resource handling. It's a mess.
 
+    /// @brief Create a file resolver, optionally with a folder path
     resource_resolver_t HOTFISH_PUBLIC fileResolver(std::string_view path = "");
+    /// @brief Load a Wavefront .obj file from a stream
     SceneNode* HOTFISH_PUBLIC loadWavefrontObj(std::istream& stream);
+    /// @brief Load a Wavefront .obj file from a file
     SceneNode* HOTFISH_PUBLIC loadWavefrontObj(std::string_view filename);
+    /// @brief Load a Blender file from a stream
     SceneNode* HOTFISH_PUBLIC loadBlender(std::istream& stream);
+    /// @brief Load a Blender file given a filename
     SceneNode* HOTFISH_PUBLIC loadBlender(std::string_view filename);
+    /// @brief Load a glTF file from a stream, with a resolver for external resources
     SceneNode* HOTFISH_PUBLIC loadglTF(std::istream& stream, resource_resolver_t resolver);
+    /// @brief Load a glTF file from a stream
     inline SceneNode* loadglTF(std::istream& stream) { return loadglTF(stream, fileResolver()); }
+    /// @brief Load a glTF file given a filename
     inline SceneNode* loadglTF(std::string_view filename) {
         auto resolver = fileResolver();
         auto file = resolver(filename, binary);
