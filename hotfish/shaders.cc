@@ -353,8 +353,10 @@ public:
 
     void visit(TextureSample* node) override {
         if (!node->rgba.isConnected()) return;
-        str << symtab[&node->rgba] << " = texture(samplers[" << input(node->image)
-            << "], " << input(node->uv) << ");" << std::endl;
+        str << symtab[&node->rgba] << " = (" << input(node->image) << " < 0 ? "
+            << input(node->defaultColor) << " : texture(samplers["
+            << input(node->image) << "], " << input(node->uv) << "));"
+            << std::endl;
     }
     void visit(PhysicallyBasedMaterial* node) override {
         if (!node->color.isConnected()) return;

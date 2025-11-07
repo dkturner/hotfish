@@ -844,6 +844,8 @@ class TextureSample : public AbstractShaderNode {
     Input<ImageUri> image = binding("texture");
     /// @brief UV coordinates to sample
     Input<Vec2f> uv = binding("uv");
+    /// @brief Default color if no texture is set
+    Input<Vec4f> defaultColor = Vec4f(0.5f, 0.5f, 0.5f, 1.0f);
     /// @brief The RGBA output
     Output<Vec4f> rgba;
     AbstractShaderNode* copy(ShaderGraph* target) const override {
