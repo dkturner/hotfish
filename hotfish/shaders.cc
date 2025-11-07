@@ -207,17 +207,17 @@ private:
 
     ShaderCompiler build(hotfish::ShaderType type) {
         switch (type) {
-            case hotfish::ShaderType::computeShader:
+            case hotfish::ShaderType::compute:
                 return ShaderCompiler(EShLangCompute);
-            case hotfish::ShaderType::fragmentShader:
+            case hotfish::ShaderType::fragment:
                 return ShaderCompiler(EShLangFragment);
-            case hotfish::ShaderType::vertexShader:
+            case hotfish::ShaderType::vertex:
                 return ShaderCompiler(EShLangVertex);
-            case hotfish::ShaderType::geometryShader:
+            case hotfish::ShaderType::geometry:
                 return ShaderCompiler(EShLangGeometry);
-            case hotfish::ShaderType::tesselationControlShader:
+            case hotfish::ShaderType::tesselationControl:
                 return ShaderCompiler(EShLangTessControl);
-            case hotfish::ShaderType::tesselationEvaluationShader:
+            case hotfish::ShaderType::tesselationEvaluation:
                 return ShaderCompiler(EShLangTessEvaluation);
             default:
                 throw hotfish::ShaderCompileError("invalid shader type");
@@ -435,10 +435,6 @@ inline std::ostream& operator <<(std::ostream& s, const GLSLType& t) {
     return s;
 }
 
-void StructureLayout::optimize() {
-    // TODO: reorder parameters for optimal GLSL layout
-}
-
 static std::size_t baseAlign(std::string_view gltype) {
     static std::unordered_map<std::string_view, std::size_t> m = {
         { "float", 8 }, { "int", 8 }, { "bool", 8 },
@@ -460,14 +456,16 @@ static inline std::size_t glSize(const GLSLType& type, bool std430 = true) {
     return b;
 }
 
-std::size_t StructureLayout::offsetOf(int index) const {
-    std::size_t ofs = 0;
-    const int span = index - 1;
-    for (int i = 0; i < span; ++ i)
-        ofs += glSize((*this)[i].type);
-    if (index == size())
-        ofs = (ofs + 15) & (~15);
-    return ofs;
+void StructureLayout::add(const GLSLType& type, std::string_view name) {
+    std::size_t ofs = size() == 0 ? 0 : offsetOf(size() - 1) + glSize(m_defs[size() - 1].type);
+    m_defs.emplace_back(type, name);
+    m_offsets.push_back(ofs);
+    m_bytesize = ofs + glSize(type);
+    m_bytesize = (m_bytesize + 15) & (~15);
+}
+
+void StructureLayout::optimize() {
+    // TODO: reorder parameters for optimal GLSL layout
 }
 
 std::string stageIO(const std::vector<NameDef>& ins, const std::vector<NameDef>& outs) {
@@ -852,7 +850,7 @@ HOTFISH_PUBLIC std::vector<uint32_t> ExecutableShaderStage::spirv() const {
     auto shader = ShaderCompilerProvider::glsl(type);
     std::string pre;
     std::string defs;
-    if (type == ShaderType::vertexShader) {
+    if (type == ShaderType::vertex) {
         pre = VertexPreamble;
         defs = stageIO(this->def.impl->vertexAttributes, this->def.outputs);
     } else {

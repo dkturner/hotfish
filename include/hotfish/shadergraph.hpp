@@ -35,9 +35,13 @@ struct GLSLType {
     }
 };
 
+namespace {
+    template <typename T> struct ShouldNotHappen : std::false_type {};
+}
+
 /// @brief Maps a C++ type to a GLSL type: can be specialized for custom types
 template <typename T> inline GLSLType glType() {
-    static_assert(false, "glType not defined for this type");
+    static_assert(ShouldNotHappen<T>::value, "glType not defined for this type");
     return {};
 }
 
@@ -381,7 +385,7 @@ struct NodeLink {
     AbstractInput* target;
 };
 
-/// @brief A graph of shader notes representing a shader computation
+/// @brief A graph of shader nodes representing a pipeline of shader stages
 class ShaderGraph {
     std::list<AbstractShaderNode*> m_nodes;
     std::list<NodeLink> m_links;
@@ -499,48 +503,182 @@ public:
 
 struct ExecutableShaderStage;
 struct ShaderStageDefImpl;
+struct DynamicStructArray;
 
 /// @brief Layout of a data structure passed to shaders
-struct StructureLayout : std::vector<NameDef> {
-    /// @brief Optimize the layout for memory consumption by reordering
-    /// parameters
+struct StructureLayout {
+    /// @brief Iterator type
+    using iterator = typename std::vector<NameDef>::iterator;
+    /// @brief Const iterator type
+    using const_iterator = typename std::vector<NameDef>::const_iterator;
+
+    /// @brief Add a member with the specified type name name
+    HOTFISH_PUBLIC void add(const GLSLType& type, std::string_view name);
+    /// @brief Add a `NameDef`
+    void add(const NameDef& def) { add(def.type, def.name); }
+    /// @brief Add from a tuple
+    template <typename T1, typename T2>
+    void add(const std::tuple<T1, T2>& t) { add(std::get<0>(t), std::get<1>(t)); }
+    /// @brief Add by type
+    template <typename T>
+    void add(std::string_view name) { add(glType<T>(), name); }
+    /// @brief Add from an iterator range
+    template <typename It>
+    void add(It begin, It end) {
+        for (auto it = begin; it != end; ++ it)
+            add(*it);
+    }
+
+    /// @brief Optimize the layout for memory consumption by reordering parameters
     HOTFISH_PUBLIC void optimize();
+
+    /// @brief Get the index of the named member within the structure
+    inline std::size_t indexOf(std::string_view name) const {
+        auto it =
+            std::find_if(m_defs.begin(), m_defs.end(),
+                         [&name](const auto& it) { return it.name == name; });
+        if (it == m_defs.end())
+            throw std::out_of_range(std::string("parameter not found: ") +
+                                    std::string(name));
+        return it - m_defs.begin();
+    }
+
     /// @brief Get the byte offset of the parameter at `index`
     ///
     /// As a special case, passing in `parameters.size()` will return the size
     /// of the structure.
     /// @param index Index of the parameter, or `parameters.size()`
     /// @return The byte-offset of the parameter from the start of the structure
-    HOTFISH_PUBLIC std::size_t offsetOf(int index) const;
+    HOTFISH_PUBLIC std::size_t offsetOf(int index) const {
+        return m_offsets[index];
+    }
     /// @brief Get the byte offset of the named parameter
     /// @param name Parameter name
     /// @return The byte-offset of the parameter from the start of the structure
     inline std::size_t offsetOf(std::string_view name) const {
-        auto it =
-            std::find_if(begin(), end(),
-                         [&name](const auto& it) { return it.name == name; });
-        if (it == end())
-            throw std::out_of_range(std::string("parameter not found: ") +
-                                    std::string(name));
-        return offsetOf(it - begin());
+        return offsetOf(indexOf(name));
     }
+
     /// @brief Return the size of the structure in bytes
-    inline std::size_t byteSize() const { return offsetOf(size()); }
+    inline std::size_t byteSize() const { return m_bytesize; }
+
     /// @brief Return the padding at the end of the structure in bytes
     inline std::size_t pad() const {
         return byteSize() - offsetOf(size() - 1);
     }
+
+    /// @brief Number of members in the structure
+    inline std::size_t size() const { return m_defs.size(); }
+
+    /// @brief Create an in-memory array of this structure
+    DynamicStructArray createArray(std::size_t n) const;
+
+    /// @brief Implicit conversion to a vector of `NameDef`
+    operator const std::vector<NameDef>& () const { return m_defs; }
+
+    /// @brief Beginning of the definitions
+    iterator begin() { return m_defs.begin(); }
+    /// @brief End of the definitions
+    iterator end() { return m_defs.end(); }
+    /// @brief Beginning of the definitions
+    const_iterator begin() const { return m_defs.begin(); }
+    /// @brief End of the definitions
+    const_iterator end() const { return m_defs.end(); }
+    /// @brief Beginning of the definitions
+    const_iterator cbegin() const { return m_defs.begin(); }
+    /// @brief End of the definitions
+    const_iterator cend() const { return m_defs.begin(); }
+
+private:
+    std::vector<NameDef> m_defs;
+    std::vector<std::size_t> m_offsets;
+    std::size_t m_bytesize;
 };
+
+/// @brief An array of in-memory structures, with layout defined by `StructureLayout`
+class DynamicStructArray {
+public:
+    /// @brief Proxy for an element of the array
+    template <typename RefType>
+    class ArrayElementRef {
+        friend class DynamicStructArray;
+        RefType ref;
+        std::size_t baseOfs;
+        ArrayElementRef(RefType ref, std::size_t baseOfs) : ref(ref), baseOfs(baseOfs) {}
+    public:
+        /// @brief Gets the specified member of the indicated type
+        template <typename T>
+        T& as(std::string_view member) {
+            std::size_t ofs = baseOfs + ref.layout.offsetOf(member);
+            return *reinterpret_cast<T*>(ref.data.get() + ofs);
+        }
+    };
+
+    /// @brief Construct a new array with the given layout
+    DynamicStructArray(const StructureLayout& layout, std::size_t n)
+        : layout(layout), data(std::make_shared<char>(layout.byteSize() * n)) {
+    }
+
+    /// @brief Gets the structure at `index`
+    ArrayElementRef<DynamicStructArray&> operator [](int index) {
+        return ArrayElementRef<DynamicStructArray&>(*this, index * layout.byteSize());
+    }
+
+    /// @brief Gets the structure at `index`
+    ArrayElementRef<const DynamicStructArray&> operator[](int index) const {
+        return ArrayElementRef<const DynamicStructArray&>(*this, index * layout.byteSize());
+    }
+
+    /// @brief Get a reference to `member` of the array element at `index`
+    template <typename T>
+    T& operator ()(int index, std::string_view member) {
+        std::size_t ofs = index * layout.byteSize() + layout.offsetOf(member);
+        return *reinterpret_cast<T*>(data.get() + ofs);
+    }
+
+    /// @brief Get a reference to `member` of the array element at `index`
+    template <typename T>
+    const T& operator()(int index, std::string_view member) const {
+        std::size_t ofs = index * layout.byteSize() + layout.offsetOf(member);
+        return *reinterpret_cast<const T*>(data.get() + ofs);
+    }
+
+    /// @brief Get a reference to `member` of the array element at `index`
+    template <typename T>
+    T& operator()(int index, int member) {
+        std::size_t ofs = index * layout.byteSize() + layout.offsetOf(member);
+        return *reinterpret_cast<T*>(data.get() + ofs);
+    }
+
+    /// @brief Get a reference to `member` of the array element at `index`
+    template <typename T>
+    const T& operator()(int index, int member) const {
+        std::size_t ofs = index * layout.byteSize() + layout.offsetOf(member);
+        return *reinterpret_cast<const T*>(data.get() + ofs);
+    }
+
+private:
+    StructureLayout layout;
+    std::shared_ptr<char> data;
+};
+
+inline DynamicStructArray StructureLayout::createArray(std::size_t n) const {
+    return DynamicStructArray(*this, n);
+}
 
 /// @brief Data structures for a pipeline involving multiple shaders
 struct PipelineConfiguration {
+    /// @brief Parameters for the pipeline
     StructureLayout parameters;
+    /// @brief Push constants for the pipeline
     StructureLayout pushConstants;
+    /// @brief Texture slots for the pipeline
     std::vector<std::string> textureSlots;
 };
 
 /// @brief A shader stage definition (e.g. fragment shader) - semi-compiled
 struct ShaderStageDef {
+    /// @brief The shader definition
     ShaderDef* shaderDef;
 
     /// @brief ShaderType -- note this is duplicative of the definition in the main hotfish header
@@ -610,12 +748,14 @@ public:
     }
 
     ShaderDef() : stages(), parameters(), pushConstants(), textures() {}
+    /// @brief Copy constructor
     ShaderDef(const ShaderDef& other)
         : stages(other.stages),
           parameters(other.parameters),
           pushConstants(other.pushConstants) {
         for (auto& s : stages) s.shaderDef = this;
     }
+    /// @brief Move constructor
     ShaderDef(ShaderDef&& other)
         : stages(std::move(other.stages)),
           parameters(std::move(other.parameters)),
@@ -855,6 +995,9 @@ inline Output<Vec3f>* ShaderGraph::vec3(Output<Vec4f>* v4) {
     return &n->xyz;
 }
 
+/// @brief Shader node that converts local coordinates to world coordinates
+///
+/// This is equivalent to multiplying by the Model matrix
 class LocalToWorld : public AbstractShaderNode {
     friend class ShaderGraph;
     LocalToWorld(ShaderGraph* graph) : AbstractShaderNode(graph) {}
@@ -926,7 +1069,7 @@ inline Output<Vec4f>* ShaderGraph::frag(Output<Vec4f>* color) {
     return node->color = color;
 }
 
-void BindingNode::receive(AbstractShaderNodeVisitor* visitor) {
+inline void BindingNode::receive(AbstractShaderNodeVisitor* visitor) {
     return visitor->visit(this);
 }
 
@@ -987,7 +1130,9 @@ StageTransitionNode* Input<Value>::makeTransition() {
 
 namespace std {
 
+/// @brief Hash function for @ref hotfish::shader::GLSLType
 template<> struct hash<hotfish::shader::GLSLType> {
+    /// @brief Gets the hash code for the `GLSLType` object
     std::size_t operator ()(const hotfish::shader::GLSLType& t) const {
         std::size_t h = std::hash<std::string>()(t.baseType);
         for (auto d : t.arrayDims)

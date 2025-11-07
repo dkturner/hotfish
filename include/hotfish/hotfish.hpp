@@ -22,15 +22,17 @@ protected:
 };
 
 /**
- * This enum aligns with VkPipelineStageFlagBits.
+ * \brief Shader type
+ * 
+ * Note: This enum aligns with VkPipelineStageFlagBits.
  */
-enum ShaderType {
-    vertexShader = 0x00000008,
-    tesselationControlShader = 0x00000010,
-    tesselationEvaluationShader = 0x00000020,
-    geometryShader = 0x00000040,
-    fragmentShader = 0x00000080,
-    computeShader = 0x00000800,
+enum class ShaderType {
+    vertex                = 0x00000008,
+    tesselationControl    = 0x00000010,
+    tesselationEvaluation = 0x00000020,
+    geometry              = 0x00000040,
+    fragment              = 0x00000080,
+    compute               = 0x00000800,
 };
 
 /// @brief A compiled shader that can be used in Vulkan pipelines
@@ -101,15 +103,43 @@ private:
     }
 };
 
+/// @brief Exception raised during shader compilation
 class ShaderCompileError : public std::runtime_error {
 public:
+    /// @brief Construct with a message
     ShaderCompileError(std::string_view message) : std::runtime_error(message.data()) {  }
+};
+
+/// @brief Image format
+///
+/// Note: aligns with VkFormat
+enum class ImageFormat {
+    /// @brief Little-endian ARGB with 32-bit pixels
+    BGRA32 = 44,
+    /// @brief Little-endian ARGB with 32-bit pixels, sRGB nonlinear encoding
+    BGRA32_sRGB = 50,
+    /// @brief Big-endian RGBA (first byte is the R channel)
+    RGBA32 = 37,
+    /// @brief Big-endian RGBA (first byte is the R channel), sRGB nonlinear encoding
+    RGBA32_sRGB = 43,
+    /// @brief RGBA order, each component is a 16-bit float
+    RGBA_Float16 = 97,
+    /// @brief RGBA order, each component is a 32-bit float
+    RGBA_Float32 = 109,
+    /// @brief Single 32-bit float, suitable for depth buffers
+    D32_Float = 126,
+    /// @brief Single 8-bit unsigned and normalized
+    R8 = 9,
+    /// @brief Single 8-bit, sRGB nonlinear encoding (e.g. for monochrome images)
+    R8_sRGB = 15
 };
 
 class RenderPass;
 
 /**
- * This enum aligns with VkPipelineStageFlagBits.
+ * \brief Subpass dependency flags
+ * 
+ * Note: This enum aligns with VkPipelineStageFlagBits.
  */
 enum SubpassDependencyInput {
     colorAttachmentOutput = 0x00000400,
@@ -140,7 +170,7 @@ class Subpass : public Resource {
      */
     inline void waitFor(Subpass* predecessor) {
         stageDependency(
-            fragmentShader,
+            ShaderType::fragment,
             predecessor,
             colorAttachmentOutput);
     }
@@ -487,11 +517,11 @@ class PipelineBuilder {
     virtual Pipeline* attach(Window* window) = 0;
 
     void vertexShader(std::string_view shader) {
-        vertexShader(Shader::compile(shader, ShaderType::vertexShader));
+        vertexShader(Shader::compile(shader, ShaderType::vertex));
     }
 
     void fragmentShader(std::string_view shader) {
-        fragmentShader(Shader::compile(shader, ShaderType::fragmentShader));
+        fragmentShader(Shader::compile(shader, ShaderType::fragment));
     }
 };
 

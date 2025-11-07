@@ -148,7 +148,7 @@ TransparencyPass* RenderResources::addTransparentPasses(int objectCount) {
     transparentCount = objectCount;
     if (transparencyPasses == nullptr) {
         auto copySubpass = renderPass->addSubpass();
-        copySubpass->shader(fragmentShader)
+        copySubpass->shader(ShaderType::fragment)
             .dependsOn(geometrySubpass, colorAttachmentOutput);
         auto dsb = rg->addDescriptorSet();
         dsb->addInputAttachment(colorAttachment);

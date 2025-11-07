@@ -9,6 +9,7 @@
 #include <typeindex>
 #include <hotfish/hotfish.hpp>
 #include <hotfish/linalg.hpp>
+#include <hotfish/shadergraph.hpp>
 
 namespace hotfish {
 namespace scene {
@@ -73,67 +74,41 @@ T* dict_get(const std::map<std::string, T*>& dict, std::string_view name) {
 }
 }  // namespace helpers
 
-/// @brief A read-only view on a collection
+/// @brief A read-only view on a collection (similar to a lightweight C++20 span)
 /// @tparam Collection Underlying collection type
 template <typename Collection>
 struct CollectionView {
-    /// @brief Initialize with a reference to the collection
-    CollectionView(Collection& collection) : collection(collection) {}
-    /// @brief Initialize with a reference to the collection and a range to span
-    CollectionView(Collection& collection, int begin, int end)
-        : collection(collection), m_begin(begin), m_end(end) {}
     /// @brief Iterator type
-    typedef typename Collection::iterator iterator;
+    typedef typename Collection::const_iterator iterator;
     /// @brief Const iterator type
     typedef typename Collection::const_iterator const_iterator;
+    /// @brief Initialize with a reference to the collection
+    CollectionView(const Collection& collection)
+        : collection(collection), fullRange(true) {}
+    /// @brief Initialize with a reference to the collection and a range to span
+    CollectionView(const Collection& collection, iterator begin, iterator end)
+        : collection(collection), fullRange(false), m_begin(begin), m_end(end) {}
 
     /// @brief Gets an iterator to the beginning of the collection
-    iterator begin() {
-        auto it = std::begin(collection);
-        std::advance(it, m_begin);
-        return it;
-    }
+    iterator begin() { if (fullRange) return collection.begin(); return m_begin; }
 
     /// @brief Gets an iterator to the end of the collection
-    iterator end() {
-        if (m_end > m_begin) {
-            auto it = begin();
-            std::advance(it, m_end - m_begin);
-            return it;
-        }
-        return std::end(collection);
-    }
+    iterator end() { if (fullRange) return collection.end(); return m_end; }
 
     /// @brief Gets a constant iterator to the beginning of the collection
-    const_iterator cbegin() const {
-        auto it = std::cbegin(collection);
-        std::advance(it, m_begin);
-        return it;
-    }
+    const_iterator cbegin() const { if (fullRange) return collection.begin(); return m_begin; }
 
     /// @brief Gets a constant iterator to the end of the collection
-    const_iterator cend() const { 
-        if (m_end > m_begin) {
-            auto it = cbegin();
-            std::advance(it, m_end - m_begin);
-            return it;
-        }
-        return std::cend(collection);
-    }
-
-    /// @brief Do-nothing override of the assignment operator
-    template <typename T>
-    CollectionView& operator=(T) {
-        return *this;
-    }
+    const_iterator cend() const { if (fullRange) return collection.end(); return m_end; }
 
     /// @brief Return the size of the collection
-    size_t size() const { return std::size(collection); }
+    size_t size() const { if (fullRange) return collection.size(); return std::distance(m_begin, m_end); }
 
 private:
-    Collection& collection;
-    int m_begin = 0;
-    int m_end = -1;
+    const bool fullRange;
+    const Collection& collection;
+    iterator m_begin;
+    iterator m_end;
 };
 
 namespace helpers {
@@ -811,7 +786,9 @@ protected:
     }
     /// @brief Return a collection view spanning a range of children
     collection_type childSpan(int begin, int end) {
-        return collection_type(m_children, begin, end);
+        return collection_type(m_children,
+                               m_children.begin() + begin,
+                               m_children.begin() + end);
     }
 };
 
@@ -1223,6 +1200,66 @@ private:
     resource_t resource;
 };
 
+/// @brief A render buffer (~= Vulkan render pass attachment)
+struct RenderBuffer {
+    /// @brief Name of the buffer
+    std::string name;
+    /// @brief Pixel format of the buffer
+    hotfish::ImageFormat format;
+};
+
+/// @brief A feature of a shader pipeline, describing dependencies between passes
+struct PipelineFeature {
+    /// @brief Feature name
+    std::string name;
+    /// @brief Render buffers read from
+    std::vector<RenderBuffer> reads;
+    /// @brief Render buffers written to
+    std::vector<RenderBuffer> writes;
+    /// @brief Conditions this feature depends upon
+    std::vector<std::string> depends;
+    /// @brief Conditions this feature satisfies
+    std::vector<std::string> satisfies;
+};
+
+/// @brief A shader pipeline configuration
+class ShaderPipeline : public ContainerBase {
+    using ShaderMap = std::unordered_map<hotfish::ShaderType, hotfish::Shader>;
+
+public:
+    /// @brief Iterator type
+    using iterator = typename ShaderMap::const_iterator;
+    /// @brief Pipeline features, used to determine pass dependencies
+    std::vector<PipelineFeature> features;
+    /// @brief Pipeline configuration - parameters, push constants, etc.
+    hotfish::shader::PipelineConfiguration configuration;
+    /// @brief `true` if this pipeline has a shader for the specified stage
+    bool hasShader(hotfish::ShaderType type) const {
+        return m_shaders.find(type) != m_shaders.end();
+    }
+    /// @brief Retrieve the shader for the specified stage
+    /// @throws `std::out_of_range` if there is no shader for that stage
+    const hotfish::Shader& shader(hotfish::ShaderType type) const {
+        auto it = m_shaders.find(type);
+        if (it == m_shaders.end())
+            throw std::out_of_range("no shader of that type");
+        return it->second;
+    }
+    /// @brief Return an iterable collection of the shaders in the pipeline
+    CollectionView<ShaderMap> shaders() const {
+        return CollectionView<ShaderMap>(m_shaders);
+    }
+protected:
+    friend class Scene;
+    /// @brief Construct (requires a `Scene`)
+    ShaderPipeline(Scene* scene) : ContainerBase(scene) {}
+
+    HOTFISH_ACCEPTS_VISITORS(hotfish, Material)
+
+private:
+    ShaderMap m_shaders;
+};
+
 struct NamedVertexAttribute {
     VertexAttribute attribute;
     std::string name;
@@ -1464,6 +1501,7 @@ class SceneNodeVisitorBase {
     virtual void visitApply() = 0;
     virtual void visitTexture() = 0;
     virtual void visitTransform() = 0;
+    virtual void visitShaderPipeline() = 0;
     virtual void visitMaterial() = 0;
     virtual void visitSkin() = 0;
     virtual void visitMesh() = 0;
@@ -1479,6 +1517,7 @@ class SceneNodeVisitor : public SceneNodeVisitorBase {
     HOTFISH_VISITS(Apply)
     HOTFISH_VISITS(Transform)
     HOTFISH_VISITS(Texture)
+    HOTFISH_VISITS(ShaderPipeline)
     HOTFISH_VISITS(Material)
     HOTFISH_VISITS(Skin)
     HOTFISH_VISITS(Mesh)
@@ -1503,6 +1542,7 @@ HOTFISH_ACCEPT_IMPL(hotfish::scene, Parallel)
 HOTFISH_ACCEPT_IMPL(hotfish::scene, Apply)
 HOTFISH_ACCEPT_IMPL(hotfish::scene, Transform)
 HOTFISH_ACCEPT_IMPL(hotfish::scene, Texture)
+HOTFISH_ACCEPT_IMPL(hotfish::scene, ShaderPipeline)
 HOTFISH_ACCEPT_IMPL(hotfish::scene, Material)
 HOTFISH_ACCEPT_IMPL(hotfish::scene, Skin)
 HOTFISH_ACCEPT_IMPL(hotfish::scene, Mesh)

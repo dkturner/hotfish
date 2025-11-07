@@ -56,9 +56,11 @@ int main() {
     // 
     auto def = sg.compile(va);
     auto pc = PipelineConfiguration();
-    pc.parameters.emplace_back(glType<ImageUri>(), "baseColorTexture");
-    pc.pushConstants.insert(pc.pushConstants.begin(), def.pushConstants.begin(), def.pushConstants.end());
+    pc.parameters.add(glType<ImageUri>(), "baseColorTexture");
+    pc.pushConstants.add(def.pushConstants.begin(), def.pushConstants.end());
     pc.textureSlots.push_back("baseColorTexture");
+    auto arr = pc.pushConstants.createArray(5);
+    arr[0].as<int>("materialIndex") = 3;
     pc.parameters.optimize();
     pc.pushConstants.optimize();
     for (auto& stg : def.stages) {
