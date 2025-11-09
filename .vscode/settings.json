@@ -108,7 +108,8 @@
         "default_frag_spv.h": "c",
         "ranges": "cpp",
         "source_location": "cpp",
-        "stdfloat": "cpp"
+        "stdfloat": "cpp",
+        "any": "cpp"
     },
     "[python]": {
         "editor.defaultFormatter": "ms-python.black-formatter"

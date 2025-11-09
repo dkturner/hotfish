@@ -26,7 +26,6 @@ extern "C" unsigned checker_png_size;
 
 RenderGraphBuildData::RenderGraphBuildData(Scene* scene) {
     this->scene = scene;
-    pbrMaterials.push_back(defaultMaterial);
 }
 
 struct BuildJoints {
@@ -210,8 +209,9 @@ struct BuildGeometry {
     DrawCommandPtr visit(Mesh* mesh, BuildState& pcs) {
         auto draw = std::make_unique<DrawMeshPlaceholder>();
         bool isTransparent =
-            pcs.material != nullptr &&
-            pcs.material->get<TransmissiveMaterial>() != nullptr;
+            false; // TODO: transparency from technique features
+            // pcs.material != nullptr &&
+            // pcs.material->get<TransmissiveMaterial>() != nullptr;
         if (isTransparent) {
             auto bboxMin = glm::vec4(mesh->bbox[0][0], mesh->bbox[0][1],
                                      mesh->bbox[0][2], 1);
@@ -396,11 +396,13 @@ HOTFISH_PUBLIC std::unique_ptr<RenderGraph> RenderGraphBuilder::create(
     if (g->images.size() == 0)
         g->images.push_back(
             g->rg->loadImage((char*)checker_png_data, checker_png_size));
-    size_t materialsBytes =
-        sizeof(PbrMaterial) * pImpl->build.pbrMaterials.size();
+    // TODO: techniques and subpasses
+    if (pImpl->build.mas.size() != 1)
+        throw std::logic_error("not implemented - only supporting one pass");
+    const auto& ma = pImpl->build.mas.begin()->second;
+    size_t materialsBytes = ma.byteSize();
     g->materialsBuffer = g->rg->allocateBuffer(materialsBytes);
-    g->materialsBuffer->setData(pImpl->build.pbrMaterials.begin(),
-                                pImpl->build.pbrMaterials.end());
+    g->materialsBuffer->setData(ma.data(), ma.byteSize(), 0);
     auto dsb = g->rg->addDescriptorSet();
     g->uniformBinding = dsb->addUniform<Uniforms>();
     dsb->addTextureArray(g->images);

@@ -113,11 +113,11 @@ struct Vec3f {
     HOTFISH_CUDASHAREDFN const float& operator[](int idx) const { return (&x)[idx]; }
 
     /// @brief x-coordinate
-    union { float x; float r; };
+    float x;
     /// @brief y-coordinate
-    union { float y; float g; };
+    float y;
     /// @brief z-coordinate
-    union { float z; float b; };
+    float z;
 
     /// @brief In-place addition
     HOTFISH_CUDASHAREDFN Vec3f& operator+=(const Vec3f& other) {
@@ -208,13 +208,13 @@ struct Vec4f {
     HOTFISH_CUDASHAREDFN const float& operator[](int idx) const { return (&x)[idx]; }
 
     /// @brief x-coordinate
-    union { float x; float r; };
+    float x;
     /// @brief y-coordinate
-    union { float y; float g; };
+    float y;
     /// @brief z-coordinate
-    union { float z; float b; };
+    float z;
     /// @brief w-coordinate
-    union { float w; float a; };
+    float w;
 
     /// @brief In-place addition
     HOTFISH_CUDASHAREDFN Vec4f& operator+=(const Vec4f& other) {
@@ -777,8 +777,10 @@ HOTFISH_CUDASHAREDFN inline bool operator==(const Vec3i& a, const Vec3i& b) {
 
 namespace std {
 
+/// @brief Hash for Vec2i
 template<> struct hash<hotfish::linalg::Vec2i> {
-    std::size_t operator ()(const hotfish::linalg::Vec2i& v) const {
+    /// @brief Get a hash code
+    std::size_t operator()(const hotfish::linalg::Vec2i& v) const {
         auto h = std::hash<int>();
         std::size_t seed = 0;
         seed ^= h(v.i1) + 0x9e3779b9 + (seed << 6) + (seed >> 2);
@@ -786,7 +788,10 @@ template<> struct hash<hotfish::linalg::Vec2i> {
         return seed;
     }
 };
+
+/// @brief Hash for Vec3i
 template <> struct hash<hotfish::linalg::Vec3i> {
+    /// @brief Get a hash code
     std::size_t operator()(const hotfish::linalg::Vec3i& v) const {
         auto h = std::hash<int>();
         std::size_t seed = 0;

@@ -9,39 +9,11 @@
 #include <typeindex>
 #include <hotfish/hotfish.hpp>
 #include <hotfish/linalg.hpp>
+#include <hotfish/dynstruct.hpp>
 #include <hotfish/shadergraph.hpp>
 
 namespace hotfish {
 namespace scene {
-
-typedef linalg::Vec3f RGB;
-typedef linalg::Vec4f RGBA;
-
-struct PhysicallyBasedMaterial {
-    RGBA baseColor;
-    RGB emissive;
-    float roughness;
-    float metallic;
-    float IOR;
-    std::string baseColorTexture;
-    int baseColorTextureUV;
-    std::string metallicRoughnessTexture;
-    int metallicRoughnessTextureUV;
-    std::string normalTexture;
-    int normalTextureUV;
-};
-
-struct TransmissiveMaterial {
-    float transmission;
-    std::string transmissionTexture;
-    int transmissionTextureUV;
-};
-
-struct SpecularGlossiness {
-    RGBA diffuseFactor;
-    RGB specularFactor;
-    float glossinessFactor;
-};
 
 #define HOTFISH_ACCEPTS_VISITORS(Namespace, ClassName) \
     void acceptImpl(hotfish::scene::helpers::SceneNodeVisitorBase& visitor) override;
@@ -1208,7 +1180,7 @@ struct RenderBuffer {
     hotfish::ImageFormat format;
 };
 
-/// @brief A feature of a shader pipeline, describing dependencies between passes
+/// @brief A feature of a rendering technique, describing dependencies between passes
 struct PipelineFeature {
     /// @brief Feature name
     std::string name;
@@ -1222,8 +1194,8 @@ struct PipelineFeature {
     std::vector<std::string> satisfies;
 };
 
-/// @brief A shader pipeline configuration
-class ShaderPipeline : public ContainerBase {
+/// @brief A rendering technique / shader pipeline configuration
+class Technique : public ContainerBase {
     using ShaderMap = std::unordered_map<hotfish::ShaderType, hotfish::Shader>;
 
 public:
@@ -1236,6 +1208,10 @@ public:
     /// @brief `true` if this pipeline has a shader for the specified stage
     bool hasShader(hotfish::ShaderType type) const {
         return m_shaders.find(type) != m_shaders.end();
+    }
+    /// @brief Set the shader for a specified stage
+    void setShader(hotfish::ShaderType type, const hotfish::Shader& shader) {
+        m_shaders.insert_or_assign(type, shader);
     }
     /// @brief Retrieve the shader for the specified stage
     /// @throws `std::out_of_range` if there is no shader for that stage
@@ -1252,7 +1228,7 @@ public:
 protected:
     friend class Scene;
     /// @brief Construct (requires a `Scene`)
-    ShaderPipeline(Scene* scene) : ContainerBase(scene) {}
+    Technique(Scene* scene) : ContainerBase(scene) {}
 
     HOTFISH_ACCEPTS_VISITORS(hotfish, Material)
 
@@ -1260,80 +1236,112 @@ private:
     ShaderMap m_shaders;
 };
 
-struct NamedVertexAttribute {
-    VertexAttribute attribute;
-    std::string name;
-    operator VertexAttribute& () { return attribute; }
-    operator const VertexAttribute& () const { return attribute; }
-};
-
-struct TextureName {
-    static constexpr auto baseColor = "baseColor";
-    static constexpr auto metallicRoughness = "metallicRoughness";
-    static constexpr auto normal = "normal";
-    static constexpr auto transmission = "transmission";
-};
-
+/// @brief Material parameters
 class Material : public ContainerBase {
-   public:
-    template <typename Parameters>
-    const Parameters* get() const {
-        auto it = map.find(std::type_index(typeid(Parameters)));
-        if (it == map.end()) return nullptr;
-        return &static_cast<Wrapper<Parameters>*>(it->second)->value;
-    }
+public:
+    /// @brief Gets the material technique
+    Technique* technique() const { return m_technique; }
 
-    template <typename Parameters>
-    Parameters* set(const Parameters& value) {
-        auto idx = std::type_index(typeid(Parameters));
-        map[idx] = new Wrapper<Parameters>(value);
-        return &static_cast<Wrapper<Parameters>*>(map[idx])->value;
-    }
-
-    Texture* getTexture(std::string_view name) {
-        auto existing = textures.find(name.data());
-        if (existing == textures.end())
-            return nullptr;
-        return existing->second;
-    }
-
-    void setTexture(std::string_view name, Texture* texture) {
-        auto existing = textures.find(name.data());
-        if (existing != textures.end()) {
-            removeChild(existing->second);
-            textures.erase(existing);
+    /// @brief Sets the material technique, returning the previous value
+    Technique* setTechnique(Technique* technique) {
+        if (technique->scene != this->scene)
+            throw std::logic_error("Cannot reference technique from another scene");
+        auto old = m_technique;
+        auto oldParams = std::move(m_params);
+        auto oldTex = std::move(m_texSlots);
+        m_technique = technique;
+        auto& cfg = m_technique->configuration;
+        m_params = cfg.parameters.createStruct();
+        m_texSlots = std::vector<Texture*>(cfg.textureSlots.size(), nullptr);
+        if (old != nullptr) {
+            auto& oldCfg = old->configuration;
+            m_params.copyFrom(oldParams);
+            for (int i = 0; i < oldCfg.textureSlots.size(); ++ i) {
+                for (int j = 0; j < cfg.textureSlots.size(); ++ j) {
+                    if (oldCfg.textureSlots[i] == cfg.textureSlots[j]) {
+                        m_texSlots[j] = oldTex[i];
+                        break;
+                    }
+                }
+            }
         }
-        if (texture != nullptr) {
-            insertChild(size(), texture);
-            textures[name.data()] = texture;
-        }
+        return old;
     }
 
-    ~Material() {
-        for (auto it : map) delete it.second;
+    /// @brief Access to the dynamic structure for the shader parameters
+    DynamicStruct& params() { return m_params; }
+    /// @brief Access to the dynamic structure for the shader parameters
+    const DynamicStruct& params() const { return m_params; }
+
+    /// @brief Get a reference to a parameter by name
+    template <typename T>
+    const T& param(std::string_view name) const {
+        return m_params.member<T>(name);
     }
 
-   protected:
-    struct WrapperBase {
-        virtual ~WrapperBase() {}
-    };
-    template <typename D>
-    struct Wrapper : WrapperBase {
-        Wrapper(const D& value) : value(value) {}
-        D value;
-    };
-    std::unordered_map<std::type_index, WrapperBase*> map;
-    std::unordered_map<std::string, Texture*> textures;
+    /// @brief Get a reference to a parameter by name
+    template <typename T>
+    void setParam(std::string_view name, const T& value) {
+        m_params.member<T>(name) = value;
+    }
 
+    /// @brief Gets the texture assigned to a named slot
+    Texture* texture(std::string_view slot) const {
+        return m_texSlots[texIndex(slot)];
+    }
+
+    /// @brief Binds a texture to a named slot
+    void bindTexture(std::string_view slot, Texture* tex) {
+        m_texSlots[texIndex(slot)] = tex;
+    }
+
+protected:
     friend class Scene;
-    Material(Scene* scene) : ContainerBase(scene) {}
+    /// @brief Construct with a `Scene` but no technique
+    /// @param scene 
+    Material(Scene* scene) : ContainerBase(scene), m_technique(nullptr), m_params(), m_texSlots() {}
 
-    template<typename ...Args>
-    Material(Scene* scene, Args... args) : ContainerBase(scene) {
-        void* results[] = { set(args)... };
+    /// @brief Construct with a technique
+    Material(Scene* scene, Technique* technique) : Material(scene) {
+        this->setTechnique(technique);
+    }
+
+    /// @brief Construct with a technique and parameters
+    Material(Scene* scene, Technique* technique, const DynamicStruct& params) : Material(scene) {
+        this->setTechnique(technique);
+        this->m_params.copyFrom(params);
+    }
+
+    /// @brief Construct with a technique and a list of parameters (usually `NameDefValue`)
+    template <typename... Args>
+    Material(Scene* scene, Technique* technique, Args&&... args) : Material(scene) {
+        this->setTechnique(technique);
+        auto argStruct = DynamicStruct(std::forward<Args>(args)...);
+        this->m_params.copyFrom(argStruct);
     }
 
     HOTFISH_ACCEPTS_VISITORS(hotfish, Material)
+
+private:
+    Technique* m_technique;
+    DynamicStruct m_params;
+    std::vector<Texture*> m_texSlots;
+
+    int paramIndex(std::string_view name) const {
+        if (m_technique == nullptr) throw std::out_of_range("No such parameter");
+        auto& params = m_technique->configuration.parameters;
+        for (int i = 0; i < params.size(); ++i)
+            if (params[i].name == name) return i;
+        throw std::out_of_range("No such parameter");
+    }
+
+    int texIndex(std::string_view slot) const {
+        if (m_technique == nullptr) throw std::out_of_range("No such slot");
+        auto& slots = m_technique->configuration.textureSlots;
+        for (int i = 0; i < slots.size(); ++i)
+            if (slots[i] == slot) return i;
+        throw std::out_of_range("No such slot");
+    }
 };
 
 class Skin : public ContainerBase {
@@ -1386,6 +1394,13 @@ constexpr auto VERTEX_JOINTS_0 = "JOINTS_0";
 constexpr auto VERTEX_JOINTS_1 = "JOINTS_1";
 constexpr auto VERTEX_WEIGHTS_0 = "WEIGHTS_0";
 constexpr auto VERTEX_WEIGHTS_1 = "WEIGHTS_1";
+
+struct NamedVertexAttribute {
+    VertexAttribute attribute;
+    std::string name;
+    operator VertexAttribute&() { return attribute; }
+    operator const VertexAttribute&() const { return attribute; }
+};
 
 struct VertexBinding {
     resource_t resource;
@@ -1501,7 +1516,7 @@ class SceneNodeVisitorBase {
     virtual void visitApply() = 0;
     virtual void visitTexture() = 0;
     virtual void visitTransform() = 0;
-    virtual void visitShaderPipeline() = 0;
+    virtual void visitTechnique() = 0;
     virtual void visitMaterial() = 0;
     virtual void visitSkin() = 0;
     virtual void visitMesh() = 0;
@@ -1517,7 +1532,7 @@ class SceneNodeVisitor : public SceneNodeVisitorBase {
     HOTFISH_VISITS(Apply)
     HOTFISH_VISITS(Transform)
     HOTFISH_VISITS(Texture)
-    HOTFISH_VISITS(ShaderPipeline)
+    HOTFISH_VISITS(Technique)
     HOTFISH_VISITS(Material)
     HOTFISH_VISITS(Skin)
     HOTFISH_VISITS(Mesh)
@@ -1542,7 +1557,7 @@ HOTFISH_ACCEPT_IMPL(hotfish::scene, Parallel)
 HOTFISH_ACCEPT_IMPL(hotfish::scene, Apply)
 HOTFISH_ACCEPT_IMPL(hotfish::scene, Transform)
 HOTFISH_ACCEPT_IMPL(hotfish::scene, Texture)
-HOTFISH_ACCEPT_IMPL(hotfish::scene, ShaderPipeline)
+HOTFISH_ACCEPT_IMPL(hotfish::scene, Technique)
 HOTFISH_ACCEPT_IMPL(hotfish::scene, Material)
 HOTFISH_ACCEPT_IMPL(hotfish::scene, Skin)
 HOTFISH_ACCEPT_IMPL(hotfish::scene, Mesh)

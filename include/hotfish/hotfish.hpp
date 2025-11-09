@@ -42,6 +42,8 @@ public:
     Shader(const Shader& other) : array(other.array) {}
     /// @brief Move constructor
     Shader(Shader&& other) : array(std::move(other.array)) {}
+    /// @brief Assignment operator
+    Shader& operator = (const Shader& other) { array = other.array; return *this;}
     /// @brief Construct from SPIRV code
     Shader(const std::vector<uint32_t>& other) : array(other) {}
     /// @brief Construct from SPIRV code

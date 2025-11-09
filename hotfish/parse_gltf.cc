@@ -1,16 +1,29 @@
 #define HOTFISH_SAUCE
 #include "common.hpp"
 #include <hotfish/scenegraph.hpp>
+#include <hotfish/shadergraph.hpp>
 #include <nlohmann/json.hpp>
 
 using json = nlohmann::json;
 using namespace hotfish;
 using namespace hotfish::scene;
+using namespace hotfish::shader;
+
+inline static std::string toLower(const std::string& str) {
+    std::string r;
+    r.reserve(str.size());
+    for (int i = 0; i < str.size(); ++ i)
+        r += std::tolower(str[i]);
+    return r;
+}
 
 class Reader {
    public:
     Reader(Scene* scene, std::istream& stream, resource_resolver_t resolver, bool flipCoordinates=true) :
         scene(scene), resolver(resolver), flipCoordinates(flipCoordinates) {
+        pipeline.pushConstants.add<Mat4f>("model");
+        pipeline.pushConstants.add<Mat4f>("modelInv");
+        pipeline.pushConstants.add<int>("materialIndex");
         if (stream.peek() == 'g')
             readGlb(stream);
         else
@@ -53,6 +66,7 @@ class Reader {
 
     SceneNode* buildGraph() {
         readBuffers();
+        readVertexAttributes();
         readImages();
         readTextures();
         readMaterials();
@@ -134,28 +148,26 @@ class Reader {
 
     void readMaterials() {
         for (auto m : document["materials"]) {
-            auto node = scene->add<Material>();
-            auto pbr = PhysicallyBasedMaterial {};
+            auto node = scene->add<Material>(getOpaqueTechnique());
             // pbrMetallicRoughness
             auto p = m["pbrMetallicRoughness"];
             if (p.contains("baseColorFactor"))
-                pbr.baseColor = readRGBA(p["baseColorFactor"]);
+                node->setParam<RGBA>("baseColorFactor", readRGBA(p["baseColorFactor"]));
             if (p.contains("metallicFactor"))
-                pbr.metallic = p["metallicFactor"];
+                node->setParam<float>("metallicFactor", p["metallicFactor"]);
             if (p.contains("roughnessFactor"))
-                pbr.roughness = p["roughnessFactor"];
+                node->setParam<float>("roughnessFactor", p["roughnessFactor"]);
             if (p.contains("baseColorTexture")) {
                 if (p["baseColorTexture"].contains("texCoord"))
-                    pbr.baseColorTextureUV = p["baseColorTexture"]["texCoord"];
-                pbr.baseColorTexture = TextureName::baseColor;
-                node->setTexture("baseColor", textures[p["baseColorTexture"]["index"]]);
+                    node->setParam<int>("baseColorTextureUV", p["baseColorTexture"]["texCoord"]);
+                node->bindTexture("baseColorTexture", textures[p["baseColorTexture"]["index"]]);
             }
             if (p.contains("metallicRoughnessTexture")) {
                 if (p["metallicRoughnessTexture"].contains("texCoord"))
-                    pbr.metallicRoughnessTextureUV = p["metallicRoughnessTexture"]["texCoord"];
-                pbr.metallicRoughnessTexture = TextureName::metallicRoughness;
-                node->setTexture("metallicRoughness", textures[p["metallicRoughnessTexture"]["index"]]);
+                    node->setParam<int>("metallicRoughnessTextureUV", p["metallicRoughnessTexture"]["texCoord"]);
+                node->bindTexture("metallicRoughnessTexture", textures[p["metallicRoughnessTexture"]["index"]]);
             }
+#if false
             // normal texture and emissive factor
             if (m.contains("normalTexture")) {
                 if (m["normalTexture"].contains("texCoord"))
@@ -181,6 +193,7 @@ class Reader {
                 }
                 node->set(tr);
             }
+#endif
             materials.push_back(node);
         }
     }
@@ -331,6 +344,35 @@ class Reader {
         }
     }
 
+    void readVertexAttributes() {
+        bool pos = false, norm = false, tan = false;
+        int n_uv = 0, n_color = 0, n_joints = 0, n_weights = 0;
+        for (auto mesh : document["meshes"]) {
+            for (auto prim : mesh["primitives"]) {
+                for (auto& a : prim["attributes"].items()) {
+                    if (a.key() == "POSITION") pos = true;
+                    else if (a.key() == "NORMAL") norm = true;
+                    else if (a.key() == "TANGENT") tan = true;
+                    else if (a.key().starts_with("TEXCOORD"))
+                        n_uv = std::max(n_uv, std::stoi(a.key().substr(9)) + 1);
+                    else if (a.key().starts_with("COLOR"))
+                        n_color = std::max(n_color, std::stoi(a.key().substr(6)) + 1);
+                    else if (a.key().starts_with("JOINTS"))
+                        n_joints = std::max(n_joints, std::stoi(a.key().substr(7)) + 1);
+                    else if (a.key().starts_with("WEIGHTS"))
+                        n_weights = std::max(n_weights, std::stoi(a.key().substr(8)) + 1);
+                }
+            }
+        }
+        if (pos) vertexAttrs.emplace_back(glType<Vec3f>(), "position");
+        if (norm) vertexAttrs.emplace_back(glType<Vec3f>(), "normal");
+        if (tan) vertexAttrs.emplace_back(glType<Vec4f>(), "tangent");
+        if (n_uv > 0) vertexAttrs.emplace_back(glArray<Vec2f>(n_uv), "texcoord");
+        if (n_color > 0) vertexAttrs.emplace_back(glArray<Vec4f>(n_color), "color");
+        if (n_joints > 0) vertexAttrs.emplace_back(glArray<Vec4f>(n_joints), "joints");
+        if (n_weights > 0) vertexAttrs.emplace_back(glArray<Vec4f>(n_weights), "weights");
+    }
+
     void readMeshes() {
         for (auto mesh : document["meshes"]) {
             Container* container = nullptr;
@@ -372,7 +414,7 @@ class Reader {
                         ? (int)bv["byteStride"]
                         : attr.elementCount * dtype_size(attr.dtype);
                 binding.attributes.push_back(
-                    {.attribute = attr, .name = a.key()});
+                    {.attribute = attr, .name = toLower(a.key())});
             } else {
                 VertexBinding& binding = mesh->vertexBindings[it->second];
                 binding.attributes.push_back({.attribute=attr, .name=a.key()});
@@ -534,6 +576,41 @@ class Reader {
         v[2] = z;
     }
 
+    Technique* getOpaqueTechnique() {
+        if (opaqueTechnique == nullptr) {
+            pipeline.parameters.add<RGBA>("baseColorFactor");
+            pipeline.parameters.add<float>("metallicFactor");
+            pipeline.parameters.add<float>("roughnessFactor");
+            pipeline.parameters.add<int>("baseColorTexture");
+            pipeline.parameters.add<int>("metallicRoughnessTexture");
+            pipeline.parameters.add<int>("baseColorTextureUV");
+            pipeline.parameters.add<int>("metallicRoughnessTextureUV");
+            pipeline.textureSlots.push_back("baseColorTexture");
+            pipeline.textureSlots.push_back("metallicRoughnessTexture");
+            auto g = ShaderGraph();
+            // TODO: change binding to array lookup, same for base color texture
+            auto mrUv = g.lookup<Vec2f>(binding("texcoord"), binding("metallicRoughnessTextureUV"));
+            auto mrTex = g.split(g.tex("metallicRoughnessTexture", mrUv));
+            auto texUv = g.lookup<Vec2f>(binding("texcoord"), binding("baseColorTextureUV"));
+            g.frag(g.pbr(
+                g.mul(g.tex("baseColorTexture", texUv), g.param<RGBA>("baseColorFactor")),
+                g.mul(&mrTex->b, g.param<float>("metallicFactor")),
+                g.mul(&mrTex->g, g.param<float>("roughnessFactor")),
+                1.4f, 1.0f,
+                binding("normal")
+            ));
+            
+            auto def = g.compile(vertexAttrs);
+            auto tq = scene->add<Technique>();
+            tq->configuration = pipeline;
+            for (auto& stg : def.stages)
+                tq->setShader(ShaderType(stg.type), stg.bind(pipeline));
+            std::cout << def.dotGraph() << std::endl;
+            opaqueTechnique = tq;
+        }
+        return opaqueTechnique;
+    }
+
     Scene* scene;
     json document;
     resource_resolver_t resolver;
@@ -547,6 +624,9 @@ class Reader {
     std::vector<Skin*> skins;
     std::set<int> flippedAccessors;
     bool flipCoordinates;
+    PipelineConfiguration pipeline;
+    VertexAttributes vertexAttrs;
+    Technique* opaqueTechnique = nullptr;
 };
 
 namespace hotfish {

@@ -1,12 +1,6 @@
 #ifndef INC_HOTFISH_DEBUG_HPP
 #define INC_HOTFISH_DEBUG_HPP
 
-#ifdef NDEBUG
-
-template<typename... Args>
-inline void hf_dbg(const char* fmt, Args&&... args) {}
-
-#else
 
 #include <iostream>
 #include <sstream>
@@ -35,6 +29,14 @@ std::string demangle(const char* name) { return name; }
 
 #endif
 
+
+#ifdef NDEBUG
+
+template<typename... Args>
+inline void hf_dbg(const char* fmt, Args&&... args) {}
+
+#else
+
 namespace {
     template <typename T>
     inline std::ostream& put(std::ostream& s, const T& x) { return s << x; }
@@ -58,7 +60,7 @@ namespace {
 template <typename... Args>
 inline void hf_dbg(const char* fmt, Args&&... args) {
     std::vector<std::function<void()>> putters({
-        ([&args]() { put(std::cerr, std::forward<Args&&>(args)); })...
+        ([&args]() { put(std::cerr, std::forward<Args>(args)); })...
     });
     while (*fmt != 0) {
         if (*fmt == '{') {

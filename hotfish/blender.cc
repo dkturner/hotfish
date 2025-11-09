@@ -1350,13 +1350,13 @@ struct SceneReader {
         if (it != materials.end())
             return it->second;
         curMat = scene->add<s::Material>();
-        s::PhysicallyBasedMaterial props {
-            .baseColor = { 0.8, 0.7, 0.6, 1.0 },
-            .roughness = 0.12,
-            .metallic = 0.55,
-            .IOR = 1.2,
-            .baseColorTextureUV = 0,
-        };
+        // s::PhysicallyBasedMaterial props {
+        //     .baseColor = { 0.8, 0.7, 0.6, 1.0 },
+        //     .roughness = 0.12,
+        //     .metallic = 0.55,
+        //     .IOR = 1.2,
+        //     .baseColorTextureUV = 0,
+        // };
         materials.insert_or_assign(data.objPtr(), curMat);
         auto nt = data.obj("nodetree");
         BlenderList nodes = nt["nodes"];
@@ -1369,8 +1369,8 @@ struct SceneReader {
                     auto link = n.outputLinks["Color"];
                     std::cout << "link to " << link.name << std::endl;
                     if (!setBaseColor) {
-                        props.baseColorTexture = s::TextureName::baseColor;
-                        curMat->setTexture(s::TextureName::baseColor, tex);
+                        //props.baseColorTexture = "baseColorTexture";
+                        curMat->bindTexture("baseColorTexture", tex);
                         setBaseColor = true;
                     }
                 }
@@ -1378,7 +1378,7 @@ struct SceneReader {
         } else {
             // todo
         }
-        curMat->set(props);
+        //curMat->set(props);
         return curMat;
     }
 

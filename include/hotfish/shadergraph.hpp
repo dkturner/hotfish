@@ -2,10 +2,15 @@
 #define INC_HOTFISH_SHADERGRAPH_HPP
 
 #include <list>
+#include <memory>
 #include <string>
 #include <vector>
 #include <hotfish/platform.hpp>
+#include <hotfish/dynstruct.hpp>
 #include <hotfish/linalg.hpp>
+#include <hotfish/color.hpp>
+
+/// \file shadergraph.hpp
 
 namespace hotfish {
 
@@ -17,55 +22,14 @@ namespace hotfish {
  */
 namespace shader {
 
-/// @brief A type declaration in GLSL
-struct GLSLType {
-    /// @brief GLSL base type, e.g. "vec3"
-    std::string baseType;
-    /// @brief Array dimensions, e.g. `float x[3][2]` would have dimensions {3, 2}
-    std::vector<int> arrayDims;
-
-    /// @brief Equality comparison
-    inline bool operator ==(const GLSLType& other) const {
-        if (baseType != other.baseType) return false;
-        if (arrayDims.size() != other.arrayDims.size()) return false;
-        for (int i = 0; i < arrayDims.size(); ++ i)
-            if (arrayDims[i] != other.arrayDims[i])
-                return false;
-        return true;
-    }
+/// @brief Binary operator types for @ref hotfish::shader::BinaryOperation nodes
+enum class BinaryOperator {
+    multiply = '*',  ///< multiplication
+    divide   = '/',  ///< division
+    add      = '+',  ///< addition
+    subtract = '-',  ///< subtraction
+    pow      = '^'   ///< exponentiation
 };
-
-namespace {
-    template <typename T> struct ShouldNotHappen : std::false_type {};
-}
-
-/// @brief Maps a C++ type to a GLSL type: can be specialized for custom types
-template <typename T> inline GLSLType glType() {
-    static_assert(ShouldNotHappen<T>::value, "glType not defined for this type");
-    return {};
-}
-
-using hotfish::linalg::Mat4f;
-using hotfish::linalg::Vec2i;
-using hotfish::linalg::Vec3i;
-using hotfish::linalg::Vec2f;
-using hotfish::linalg::Vec3f;
-using hotfish::linalg::Vec4f;
-
-/// @brief Tagging type for image URIs
-class ImageUri : public std::string {};
-
-template<> inline GLSLType glType<Mat4f>() { return { "mat4", {}}; }
-template<> inline GLSLType glType<Vec2i>() { return { "ivec2", {}}; }
-template<> inline GLSLType glType<Vec3i>() { return { "ivec3", {}}; }
-template<> inline GLSLType glType<Vec2f>() { return { "vec2", {}}; }
-template<> inline GLSLType glType<Vec3f>() { return { "vec3", {}}; }
-template<> inline GLSLType glType<Vec4f>() { return { "vec4", {}}; }
-template<> inline GLSLType glType<float>() { return { "float", {}}; }
-template<> inline GLSLType glType<int32_t>() { return { "int", {}}; }
-template<> inline GLSLType glType<uint32_t>() { return { "uint", {}}; }
-template<> inline GLSLType glType<bool>() { return { "bool", {}}; }
-template<> inline GLSLType glType<ImageUri>() { return { "int", {}}; }
 
 class ShaderGraph;
 class AbstractShaderNode;
@@ -75,7 +39,7 @@ class AbstractShaderNodeVisitor;
 class InputBinding {
     std::string nm;
 
-   public:
+public:
     InputBinding() = default;
     /// @brief Construct with the parameter name
     InputBinding(std::string_view name) : nm(name) {}
@@ -87,6 +51,9 @@ class InputBinding {
     bool valid() const noexcept { return nm.size() > 0; }
 };
 
+/// @brief Short hand for assigning a default binding to a node input
+/// @param name Parameter name to bind to
+/// @return An @ref hotfish::shader::InputBinding
 inline InputBinding binding(std::string_view name) {
     return InputBinding(name);
 }
@@ -109,8 +76,15 @@ inline constexpr bool is_missing(const Missing&) {
 class AbstractOutput;
 class StageTransitionNode;
 
+/// @brief Abstract base class for inputs and outputs of nodes
+class AbstractNodePin {
+public:
+    /// @brief Get the name of this pin
+    virtual std::string_view name() const = 0;
+};
+
 /// @brief Base class for inputs to allow type-independent handling
-class AbstractInput {
+class AbstractInput : public AbstractNodePin {
 public:
     /// @brief Gets the type of the input
     virtual GLSLType glType() const = 0;
@@ -127,7 +101,7 @@ public:
 };
 
 /// @brief Base class for outputs to allow type-independent handling
-class AbstractOutput {
+class AbstractOutput : public AbstractNodePin {
 public:
     /// @brief Gets the type of the output
     virtual GLSLType glType() const = 0;
@@ -189,6 +163,8 @@ class AbstractShaderNode {
     void addOutput(AbstractOutput* output) { outs.push_back(output); }
     static HOTFISH_PUBLIC AbstractShaderNode* context();
 
+    std::string nodeName;
+
 protected:
     /// @brief Shader graph to which this node belongs
     ShaderGraph* graph;
@@ -197,10 +173,16 @@ protected:
     /// @brief List of outputs
     std::vector<AbstractOutput*> outs;
     /// @brief Protected constructor
-    HOTFISH_PUBLIC AbstractShaderNode(ShaderGraph* graph);
+    HOTFISH_PUBLIC AbstractShaderNode(ShaderGraph* graph, std::string_view name);
 
 public:
+    AbstractShaderNode(const AbstractShaderNode& other) = delete;
     virtual ~AbstractShaderNode() {}
+    /// @brief Get the name of this node
+    const std::string& name() const { return nodeName; }
+    /// @brief Set the name of this node
+    /// @param newName The new name to set
+    virtual void setName(std::string_view newName) { nodeName = newName; }
     /// @brief The node's input pins
     const std::vector<AbstractInput*>& inputs() const { return ins; }
     /// @brief The node's output pins
@@ -218,16 +200,20 @@ public:
 template <typename Value>
 class Output : public AbstractOutput {
     AbstractShaderNode* n;
-    /// @brief Copy constructor
-    Output(const Output& other) : Output() {}
+    std::string pinName;
 
 public:
-    Output() {
+    /// @brief Construct with a name
+    /// @param name pin name
+    Output(std::string_view name) : pinName(name) {
         n = AbstractShaderNode::context();
         n->addOutput(this);
     }
+    /// @brief Copy constructor
+    Output(const Output& other) : Output(other.pinName) {}
+    std::string_view name() const override { return pinName; }
     /// @brief Gets the type of the output
-    GLSLType glType() const override { return shader::glType<Value>(); }
+    GLSLType glType() const override { return hotfish::glType<Value>(); }
     /// @brief Gets the node to which this output belongs
     AbstractShaderNode* node() override { return n; }
     std::vector<AbstractInput*> targets() override;
@@ -239,31 +225,34 @@ public:
 template <typename Value>
 class Input : public AbstractInput {
     AbstractShaderNode* n;
+    std::string pinName;
     Value value;
     InputBinding bind;
 public:
-    Input(const Input& other) : value(other.value), bind(other.bind) {
+    /// @brief Copy constructor
+    Input(const Input& other) : value(other.value), bind(other.bind), pinName(other.pinName) {
         n = AbstractShaderNode::context();
         n->addInput(this);
     }
     /// @brief Define an input with a constant default value
-    Input(const Value& defaultValue) : value(defaultValue) {
+    Input(std::string_view name, const Value& defaultValue) : pinName(name), value(defaultValue) {
         n = AbstractShaderNode::context();
         n->addInput(this);
     }
     /// @brief Define an input with a default binding and no default value
-    Input(InputBinding defaultBinding) : bind(defaultBinding) {
+    Input(std::string_view name, InputBinding defaultBinding) : pinName(name), bind(defaultBinding) {
         n = AbstractShaderNode::context();
         n->addInput(this);
     }
     /// @brief Define an input with a default binding, and a fall-back default value
-    Input(const Value& defaultValue, InputBinding defaultBinding)
-        : value(defaultValue), bind(defaultBinding) {
+    Input(std::string_view name, const Value& defaultValue, InputBinding defaultBinding)
+        : pinName(name), value(defaultValue), bind(defaultBinding) {
         n = AbstractShaderNode::context();
         n->addInput(this);
     }
+    std::string_view name() const override { return pinName; }
     /// @brief Gets the type of the input
-    GLSLType glType() const override { return shader::glType<Value>(); }
+    GLSLType glType() const override { return hotfish::glType<Value>(); }
     /// @brief Gets the node to which this input belongs
     AbstractShaderNode* node() override { return n; }
     /// @brief Gets the binding for this input
@@ -284,22 +273,24 @@ public:
 class VertexOutput : public AbstractShaderNode {
 protected:
     /// @brief Pass-through constructor
- VertexOutput(ShaderGraph* graph) : AbstractShaderNode(graph) {}
+    VertexOutput(ShaderGraph* graph, std::string_view name) : AbstractShaderNode(graph, name) {}
 };
 
 /// @brief Intermediate class for tagging fragment shader outputs
 class FragmentOutput : public AbstractShaderNode {
 protected:
     /// @brief Pass-through constructor
-    FragmentOutput(ShaderGraph* graph) : AbstractShaderNode(graph) {}
+    FragmentOutput(ShaderGraph* graph, std::string_view name) : AbstractShaderNode(graph, name) {}
 };
 
 /// @brief Intermediate class for tagging nodes that transition between shaders
 class StageTransitionNode : public AbstractShaderNode {
 protected:
     /// @brief Pass-through constructor
-    StageTransitionNode(ShaderGraph* graph) : AbstractShaderNode(graph) {}
+    StageTransitionNode(ShaderGraph* graph) : AbstractShaderNode(graph, "Stage Transition") {}
 public:
+    /// @brief ID that can be used to track the variable between stages
+    std::string id = uniqueId();
     /// @brief The input of this transition
     virtual AbstractInput* input() = 0;
     /// @brief The output of this transition
@@ -307,28 +298,14 @@ public:
 };
 
 /// @brief Represents the scope of a binding based on its intended use case
-struct BindingScope {
-    /// @brief Internal enum type
-    enum T {
-        /// @brief static / texture data
-        TEXTURE  = 0x00,
-        /// @brief large data, typically stored in an SSBO
-        OBJECT   = 0x10,
-        /// @brief frame data, typically stored in a UBO
-        FRAME    = 0x20,
-        /// @brief per-material data, stored in fixed material UBO
-        MATERIAL = 0x30,
-        /// @brief per-vertex data, stored in the vertex attributes
-        VERTEX   = 0x40,
-        /// @brief dynamic / per-draw data, stored in push constants
-        DYNAMIC  = 0x50,
-        /// @brief shared with the CPU, typically for compute
-        SHARED   = 0x60,
-    } /** @brief storage for enum */ t;
-    /// @brief Construct from a enumeration type
-    BindingScope(T t) : t(t) {}
-    /// @brief Implicit conversion to enumeration type
-    operator T () const noexcept { return t; }
+enum class BindingScope {
+    TEXTURE  = 0x00, ///< static / texture data
+    OBJECT   = 0x10, ///< large data, typically stored in an SSBO
+    FRAME    = 0x20, ///< frame data, typically stored in a UBO
+    MATERIAL = 0x30, ///< per-material data, stored in fixed material UBO
+    VERTEX   = 0x40, ///< per-vertex data, stored in the vertex attributes
+    DYNAMIC  = 0x50, ///< dynamic / per-draw data, stored in push constants
+    SHARED   = 0x60  ///< shared with the CPU, typically for compute
 };
 
 /// @brief Intermediate class for tagging nodes that bind to layouts
@@ -337,14 +314,14 @@ protected:
     /// @brief Name to bind to
     std::string m_name;
     /// @brief Pass-through constructor
-    BindingNode(ShaderGraph* graph) : AbstractShaderNode(graph) {}
+    BindingNode(ShaderGraph* graph, std::string_view name) : AbstractShaderNode(graph, name) {}
     /// @brief Copy constructor
     BindingNode(const BindingNode& other)
-        : AbstractShaderNode(other.graph), m_name(other.m_name) {}
+        : AbstractShaderNode(other.graph, other.name()), m_name(other.m_name) {}
 
 public:
     /// @brief Name this node binds to
-    std::string_view name() const { return m_name; }
+    std::string_view bindingName() const { return m_name; }
     /// @brief GLSL type of the value expected
     virtual GLSLType glType() const = 0;
     /// @brief Intended scope of the binding
@@ -354,17 +331,173 @@ public:
     void receive(AbstractShaderNodeVisitor* visitor) override;
 };
 
-/// @brief Named variable definition
-struct NameDef {
-    /// @brief Variable type
-    GLSLType type;
-    /// @brief Name of the variable
-    std::string name;
+/// @brief Binary operation
+class BinaryOperation : public AbstractShaderNode {
+    friend class ShaderGraph;
+protected:
+    /// @brief Construct with a graph and operator type
+    BinaryOperation(ShaderGraph* graph, BinaryOperator op) 
+        : AbstractShaderNode(graph, std::string(1, char(op))), op(op) {}
+    /// @brief Construct with a graph and a reference operation to copy
+    BinaryOperation(ShaderGraph* graph, const BinaryOperation& other)
+        : AbstractShaderNode(graph, other.name()), op(other.op) {}
 
-    NameDef() = default;
-    /// @brief Construct from type and name
-    NameDef(const GLSLType& type, std::string_view name): type(type), name(name) {}
+public:
+    /// @brief The operator to apply
+    BinaryOperator op = BinaryOperator::add;
+    NodeStageValidity stageValidity() const override {
+        return NodeStageValidity::ALL;
+    }
+    void receive(AbstractShaderNodeVisitor* visitor) override;
+    /// @brief Get the type of the operands
+    virtual GLSLType operandsType() const = 0;
 };
+
+/// @brief A binary operation on a specific operand type
+/// @tparam Operand The operand type
+template <typename Operand>
+class TypedBinaryOperation : public BinaryOperation {
+    friend class ShaderGraph;
+    TypedBinaryOperation(ShaderGraph* graph, BinaryOperator op)
+        : BinaryOperation(graph, op) {}
+    TypedBinaryOperation(ShaderGraph* graph, const TypedBinaryOperation& other)
+        : BinaryOperation(graph, other) {}
+public:
+    /// @brief The first input
+    Input<Operand> in1 = {"in1", Operand()};
+    /// @brief The second input
+    Input<Operand> in2 = {"in2", Operand()};
+    /// @brief the output
+    Output<Operand> out = {"out"};
+    AbstractShaderNode* copy(ShaderGraph* target) const override;
+    /// @brief Gets the type of the operands
+    GLSLType operandsType() const override { return glType<Operand>(); }
+};
+
+/// @brief An array lookup (indexing) operation
+class ArrayLookup : public AbstractShaderNode {
+    friend class ShaderGraph;
+protected:
+    /// @brief Construct with a graph
+    ArrayLookup(ShaderGraph* graph) : AbstractShaderNode(graph, "Array Lookup") {}
+    /// @brief Construct with a graph and a reference operation to copy
+    ArrayLookup(ShaderGraph* graph, const ArrayLookup& other)
+        : AbstractShaderNode(graph, other.name()) {}
+
+public:
+    NodeStageValidity stageValidity() const override {
+        return NodeStageValidity::ALL;
+    }
+    void receive(AbstractShaderNodeVisitor* visitor);
+    /// @brief Get a reference to the array input
+    inline AbstractInput& array() { return getArray(); }
+    /// @brief Get a reference to the index input
+    inline AbstractInput& index() { return getIndex(); }
+    /// @brief Get a reference to the result output
+    inline AbstractOutput& result() { return getResult(); }
+
+protected:
+    /// @brief Get a reference to the array input
+    virtual AbstractInput& getArray() = 0;
+    /// @brief Get a reference to the index input
+    virtual AbstractInput& getIndex() = 0;
+    /// @brief Get a reference to the result output
+    virtual AbstractOutput& getResult() = 0;
+};
+
+
+/// @brief Tagging type for parameter array references
+class ArrayRef : public std::string {};
+
+} /** @brief glType of array references */
+template<> inline GLSLType glType<shader::ArrayRef>() { return { "_array", {}}; }
+namespace shader {
+
+
+/// @brief Lookup (index) into a typed array
+/// @tparam T Type of elements in the array
+template <typename T>
+class TypedArrayLookup : public ArrayLookup {
+    friend class ShaderGraph;
+    TypedArrayLookup(ShaderGraph* graph) : ArrayLookup(graph) {}
+    TypedArrayLookup(ShaderGraph* graph, const TypedArrayLookup& other)
+        : ArrayLookup(graph, other), array(other.array), index(other.index) {}
+public:
+    /// @brief The array to index
+    Input<ArrayRef> array = {"array", ArrayRef {}};
+    /// @brief The index into the array
+    Input<int> index = {"index", 0};
+    /// @brief The item in `array` at position `index`
+    Output<T> item = {"item"};
+    AbstractShaderNode* copy(ShaderGraph* target) const override;
+protected:
+    AbstractInput& getArray() override { return array; }
+    AbstractInput& getIndex() override { return index; }
+    AbstractOutput& getResult() override { return item; }
+};
+
+// forward declarations of the concrete node types
+class StageTransitionNode;
+class TextureSample;
+class PhysicallyBasedMaterial;
+class Vec4Split;
+class MakeVec4;
+class Vec3Split;
+class MakeVec3;
+class RGBSplit;
+class MakeRGB;
+class RGBASplit;
+class MakeRGBA;
+class LocalToWorld;
+class VertexPosition;
+class FragmentColor;
+
+/// @brief ABC for a shader node visitor
+class AbstractShaderNodeVisitor {
+   public:
+    /// @brief Visit a texture sample node
+    virtual void visit(TextureSample* node) = 0;
+    /// @brief Visit a PBR node
+    virtual void visit(PhysicallyBasedMaterial* node) = 0;
+    /// @brief Visit a stage transition node
+    virtual void visit(StageTransitionNode* node, const GLSLType& glType) = 0;
+    /// @brief Visit a vec4 split-to-components node
+    virtual void visit(Vec4Split* node) = 0;
+    /// @brief Visit a vec4 constructor node
+    virtual void visit(MakeVec4* node) = 0;
+    /// @brief Visit a vec3 split-to-components node
+    virtual void visit(Vec3Split* node) = 0;
+    /// @brief Visit a vec3 constructor node
+    virtual void visit(MakeVec3* node) = 0;
+    /// @brief Visit an RGB split-to-components node
+    virtual void visit(RGBSplit* node) = 0;
+    /// @brief Visit an RGB constructor node
+    virtual void visit(MakeRGB* node) = 0;
+    /// @brief Visit an RGBA split-to-components node
+    virtual void visit(RGBASplit* node) = 0;
+    /// @brief Visit an RGBA constructor node
+    virtual void visit(MakeRGBA* node) = 0;
+    /// @brief Visit a float binary operator
+    virtual void visit(BinaryOperation* node) = 0;
+    /// @brief Visit an array lookup
+    virtual void visit(ArrayLookup* node) = 0;
+    /// @brief Visit a local-to-world transform
+    virtual void visit(LocalToWorld* node) = 0;
+    /// @brief Visit a gl_Position node
+    virtual void visit(VertexPosition* node) = 0;
+    /// @brief Visit a gl_FragColor node
+    virtual void visit(FragmentColor* node) = 0;
+    /// @brief Visit a binding node
+    virtual void visit(BindingNode* node) = 0;
+};
+
+inline void BinaryOperation::receive(AbstractShaderNodeVisitor* visitor) {
+    visitor->visit(this);
+}
+
+inline void ArrayLookup::receive(AbstractShaderNodeVisitor* visitor) {
+    visitor->visit(this);
+}
 
 /// @brief A list of vertex attributes
 class VertexAttributes : public std::list<NameDef> {
@@ -402,18 +535,7 @@ public:
 
     /// @brief Copy constructor
     ShaderGraph(const ShaderGraph& other) {
-        std::unordered_map<AbstractShaderNode*, AbstractShaderNode*> copies;
-        for (auto n : other.m_nodes)
-            copies.insert_or_assign(n, n->copy(this));
-        for (auto& l : other.m_links) {
-            auto sno = l.source->node();
-            auto tno = l.target->node();
-            auto snc = copies[sno];
-            auto tnc = copies[tno];
-            auto sid = findIndex(sno->outputs(), l.source);
-            auto tid = findIndex(tno->inputs(), l.target);
-            m_links.push_back({ snc->outputs()[sid], tnc->inputs()[tid] });
-        }
+        *this = other;
     }
 
     /// @brief Default move constructor
@@ -422,6 +544,22 @@ public:
     ~ShaderGraph() {
         for (auto n : m_nodes)
             delete n;
+    }
+
+    /// @brief Copy assignment
+    ShaderGraph& operator = (const ShaderGraph& other) {
+        std::unordered_map<AbstractShaderNode*, AbstractShaderNode*> copies;
+        for (auto n : other.m_nodes) copies.insert_or_assign(n, n->copy(this));
+        for (auto& l : other.m_links) {
+            auto sno = l.source->node();
+            auto tno = l.target->node();
+            auto snc = copies[sno];
+            auto tnc = copies[tno];
+            auto sid = findIndex(sno->outputs(), l.source);
+            auto tid = findIndex(tno->inputs(), l.target);
+            m_links.push_back({snc->outputs()[sid], tnc->inputs()[tid]});
+        }
+        return *this;
     }
 
     /// @brief Add a new node to the graph
@@ -468,17 +606,25 @@ public:
     const std::list<NodeLink>& links() const { return m_links; }
 
     /// @brief Compile this graph to a shader definition
-    HOTFISH_PUBLIC ShaderDef compile(const std::list<NameDef>& vertexAttributes) const;
+    HOTFISH_PUBLIC ShaderDef compile(const VertexAttributes& vertexAttributes) const;
+
+    /// @brief Compile this graph to a shader definition
+    /// @tparam ...Args Argument types, should be of type `NameDef`
+    /// @param ...args `NameDef`s for each of the vertex attributes
+    /// @return A @see ShaderDef
+    template <typename... Args>
+    auto compile(Args&&... args) const
+        -> std::enable_if_t<(std::is_convertible_v<Args, NameDef> && ...), ShaderDef>;
 
     /// @brief Sample a texture
     /// @param uri Texture image URI
     /// @param uv UV coordinates
     template <typename UV = Missing>
-    inline Output<Vec4f>* tex(std::string_view uri, UV uv = UV());
+    inline Output<RGBA>* tex(std::string_view uri, UV uv = UV());
 
     /// @brief Render a fragment
     /// @param color Color to render
-    inline Output<Vec4f>* frag(Output<Vec4f>* color);
+    inline Output<RGBA>* frag(Output<RGBA>* color);
 
     /// @brief Physically-based rendering
     /// @param bc Base color
@@ -490,181 +636,55 @@ public:
     /// @return An rgba color
     template <typename BC = Missing, typename M = Missing, typename R = Missing,
               typename IOR = Missing, typename A = Missing, typename N = Missing>
-    inline Output<Vec4f>* pbr(BC bc = BC(), M m = M(), R r = R(), IOR ior = IOR(), A a = A(), N n = N());
+    inline Output<RGBA>* pbr(BC bc = BC(), M m = M(), R r = R(), IOR ior = IOR(), A a = A(), N n = N());
+
+    /// @brief Bind to a shader parameter of a given type
+    template <typename Value>
+    inline Output<Value>* param(std::string_view name);
+
+    /// @brief Split a 4-vector into its components
+    inline Vec4Split* split(Output<Vec4f>* output);
+    /// @brief Split a 3-vector into its components
+    inline Vec3Split* split(Output<Vec3f>* output);
+    /// @brief Split a 3-vector into its components
+    inline RGBSplit*  split(Output<RGB>* output);
+    /// @brief Split a 4-vector into its components
+    inline RGBASplit* split(Output<RGBA>* output);
+    /// @brief Make an RGB color from its components
+    inline Output<RGB>* makeRGB(Output<float>* r, Output<float>*g, Output<float>*b);
+    /// @brief Take the RGB components of an RGBA color
+    inline Output<RGB>* toRGB(Output<RGBA>* rgba);
 
     /// @brief Convert a vector in local (model) space to world space
     /// @param vector Input vector
     /// @return Reference to output pin
     inline Output<Vec3f>* localToWorld(Output<Vec3f>* vector);
 
-    /// @brief Convert a vec4 to a vec3
-    inline Output<Vec3f>* vec3(Output<Vec4f>* vector);
+    /// @brief Look up (index) an element of an array
+    template <typename T, typename A, typename I>
+    inline Output<T>* lookup(A array, I index);
+
+    /// @brief Get the value of a vertex attribute
+    /// @tparam T Type of the attribute
+    /// @param name Name of the attribute
+    /// @return A pointer to an output providing the attribute value
+    template <typename T>
+    inline Output<T>* vertexAttr(std::string_view name);
+
+    /// @brief Multiply two values together
+    ///
+    /// For vector types, this means componentwise multiplication
+    template <typename Operand>
+    inline Output<Operand>* mul(Output<Operand>* x1, Output<Operand>* x2) {
+        auto n = add<TypedBinaryOperation<Operand>>(BinaryOperator::multiply);
+        n->in1 = x1;
+        n->in2 = x2;
+        return &n->out;
+    }
 };
 
 struct ExecutableShaderStage;
 struct ShaderStageDefImpl;
-struct DynamicStructArray;
-
-/// @brief Layout of a data structure passed to shaders
-struct StructureLayout {
-    /// @brief Iterator type
-    using iterator = typename std::vector<NameDef>::iterator;
-    /// @brief Const iterator type
-    using const_iterator = typename std::vector<NameDef>::const_iterator;
-
-    /// @brief Add a member with the specified type name name
-    HOTFISH_PUBLIC void add(const GLSLType& type, std::string_view name);
-    /// @brief Add a `NameDef`
-    void add(const NameDef& def) { add(def.type, def.name); }
-    /// @brief Add from a tuple
-    template <typename T1, typename T2>
-    void add(const std::tuple<T1, T2>& t) { add(std::get<0>(t), std::get<1>(t)); }
-    /// @brief Add by type
-    template <typename T>
-    void add(std::string_view name) { add(glType<T>(), name); }
-    /// @brief Add from an iterator range
-    template <typename It>
-    void add(It begin, It end) {
-        for (auto it = begin; it != end; ++ it)
-            add(*it);
-    }
-
-    /// @brief Optimize the layout for memory consumption by reordering parameters
-    HOTFISH_PUBLIC void optimize();
-
-    /// @brief Get the index of the named member within the structure
-    inline std::size_t indexOf(std::string_view name) const {
-        auto it =
-            std::find_if(m_defs.begin(), m_defs.end(),
-                         [&name](const auto& it) { return it.name == name; });
-        if (it == m_defs.end())
-            throw std::out_of_range(std::string("parameter not found: ") +
-                                    std::string(name));
-        return it - m_defs.begin();
-    }
-
-    /// @brief Get the byte offset of the parameter at `index`
-    ///
-    /// As a special case, passing in `parameters.size()` will return the size
-    /// of the structure.
-    /// @param index Index of the parameter, or `parameters.size()`
-    /// @return The byte-offset of the parameter from the start of the structure
-    HOTFISH_PUBLIC std::size_t offsetOf(int index) const {
-        return m_offsets[index];
-    }
-    /// @brief Get the byte offset of the named parameter
-    /// @param name Parameter name
-    /// @return The byte-offset of the parameter from the start of the structure
-    inline std::size_t offsetOf(std::string_view name) const {
-        return offsetOf(indexOf(name));
-    }
-
-    /// @brief Return the size of the structure in bytes
-    inline std::size_t byteSize() const { return m_bytesize; }
-
-    /// @brief Return the padding at the end of the structure in bytes
-    inline std::size_t pad() const {
-        return byteSize() - offsetOf(size() - 1);
-    }
-
-    /// @brief Number of members in the structure
-    inline std::size_t size() const { return m_defs.size(); }
-
-    /// @brief Create an in-memory array of this structure
-    DynamicStructArray createArray(std::size_t n) const;
-
-    /// @brief Implicit conversion to a vector of `NameDef`
-    operator const std::vector<NameDef>& () const { return m_defs; }
-
-    /// @brief Beginning of the definitions
-    iterator begin() { return m_defs.begin(); }
-    /// @brief End of the definitions
-    iterator end() { return m_defs.end(); }
-    /// @brief Beginning of the definitions
-    const_iterator begin() const { return m_defs.begin(); }
-    /// @brief End of the definitions
-    const_iterator end() const { return m_defs.end(); }
-    /// @brief Beginning of the definitions
-    const_iterator cbegin() const { return m_defs.begin(); }
-    /// @brief End of the definitions
-    const_iterator cend() const { return m_defs.begin(); }
-
-private:
-    std::vector<NameDef> m_defs;
-    std::vector<std::size_t> m_offsets;
-    std::size_t m_bytesize;
-};
-
-/// @brief An array of in-memory structures, with layout defined by `StructureLayout`
-class DynamicStructArray {
-public:
-    /// @brief Proxy for an element of the array
-    template <typename RefType>
-    class ArrayElementRef {
-        friend class DynamicStructArray;
-        RefType ref;
-        std::size_t baseOfs;
-        ArrayElementRef(RefType ref, std::size_t baseOfs) : ref(ref), baseOfs(baseOfs) {}
-    public:
-        /// @brief Gets the specified member of the indicated type
-        template <typename T>
-        T& as(std::string_view member) {
-            std::size_t ofs = baseOfs + ref.layout.offsetOf(member);
-            return *reinterpret_cast<T*>(ref.data.get() + ofs);
-        }
-    };
-
-    /// @brief Construct a new array with the given layout
-    DynamicStructArray(const StructureLayout& layout, std::size_t n)
-        : layout(layout), data(std::make_shared<char>(layout.byteSize() * n)) {
-    }
-
-    /// @brief Gets the structure at `index`
-    ArrayElementRef<DynamicStructArray&> operator [](int index) {
-        return ArrayElementRef<DynamicStructArray&>(*this, index * layout.byteSize());
-    }
-
-    /// @brief Gets the structure at `index`
-    ArrayElementRef<const DynamicStructArray&> operator[](int index) const {
-        return ArrayElementRef<const DynamicStructArray&>(*this, index * layout.byteSize());
-    }
-
-    /// @brief Get a reference to `member` of the array element at `index`
-    template <typename T>
-    T& operator ()(int index, std::string_view member) {
-        std::size_t ofs = index * layout.byteSize() + layout.offsetOf(member);
-        return *reinterpret_cast<T*>(data.get() + ofs);
-    }
-
-    /// @brief Get a reference to `member` of the array element at `index`
-    template <typename T>
-    const T& operator()(int index, std::string_view member) const {
-        std::size_t ofs = index * layout.byteSize() + layout.offsetOf(member);
-        return *reinterpret_cast<const T*>(data.get() + ofs);
-    }
-
-    /// @brief Get a reference to `member` of the array element at `index`
-    template <typename T>
-    T& operator()(int index, int member) {
-        std::size_t ofs = index * layout.byteSize() + layout.offsetOf(member);
-        return *reinterpret_cast<T*>(data.get() + ofs);
-    }
-
-    /// @brief Get a reference to `member` of the array element at `index`
-    template <typename T>
-    const T& operator()(int index, int member) const {
-        std::size_t ofs = index * layout.byteSize() + layout.offsetOf(member);
-        return *reinterpret_cast<const T*>(data.get() + ofs);
-    }
-
-private:
-    StructureLayout layout;
-    std::shared_ptr<char> data;
-};
-
-inline DynamicStructArray StructureLayout::createArray(std::size_t n) const {
-    return DynamicStructArray(*this, n);
-}
 
 /// @brief Data structures for a pipeline involving multiple shaders
 struct PipelineConfiguration {
@@ -699,6 +719,9 @@ struct ShaderStageDef {
     /// @brief Destructor
     HOTFISH_PUBLIC ~ShaderStageDef();
 
+    /// @brief Generate DOT code for visualizing the final graph
+    HOTFISH_PUBLIC std::string dotGraph() const;
+
     /// @brief Bind to parameters, producing an executable stage
     ExecutableShaderStage bind(const PipelineConfiguration& pipeline) const;
 
@@ -727,9 +750,14 @@ inline ExecutableShaderStage ShaderStageDef::bind(const PipelineConfiguration& l
     return ExecutableShaderStage { *this, layout };
 }
 
+struct ShaderDefImpl;
+
 /// @brief A shader definition (semi-compiled multi-stage shader with metadata)
 class ShaderDef {
-public:
+    friend class DefBuilder;
+    std::unique_ptr<ShaderDefImpl> impl;
+
+   public:
     /// @brief Pointer to a stage
     using StagePtr = typename std::list<ShaderStageDef>::iterator;
     /// @brief The stages in this shader
@@ -747,22 +775,26 @@ public:
         return --stages.end();
     }
 
-    ShaderDef() : stages(), parameters(), pushConstants(), textures() {}
+    HOTFISH_PUBLIC ShaderDef();
     /// @brief Copy constructor
-    ShaderDef(const ShaderDef& other)
-        : stages(other.stages),
-          parameters(other.parameters),
-          pushConstants(other.pushConstants) {
-        for (auto& s : stages) s.shaderDef = this;
-    }
+    HOTFISH_PUBLIC ShaderDef(const ShaderDef& other);
     /// @brief Move constructor
-    ShaderDef(ShaderDef&& other)
-        : stages(std::move(other.stages)),
-          parameters(std::move(other.parameters)),
-          pushConstants(std::move(other.pushConstants)) {
-        for (auto& s : stages) s.shaderDef = this;
-    }
+    HOTFISH_PUBLIC ShaderDef(ShaderDef&& other);
+    /// @brief Destructor
+    HOTFISH_PUBLIC ~ShaderDef();
+
+    /// @brief Generate DOT code to visualize the shader pipeline
+    HOTFISH_PUBLIC std::string dotGraph() const;
 };
+
+template <typename... Args>
+inline auto ShaderGraph::compile(Args&&... args) const 
+    -> std::enable_if_t<(std::is_convertible_v<Args, NameDef> && ...), ShaderDef>
+{
+    auto arr = std::array<NameDef, sizeof...(Args)> { args... };
+    auto va = VertexAttributes(arr.begin(), arr.end());
+    return compile(va);
+}
 
 /// @brief Convenience method to construct @ref hotfish::Shader objects
 inline std::vector<uint32_t> toSpirv(const ExecutableShaderStage& stage) {
@@ -798,56 +830,43 @@ inline bool Output<Value>::isConnected() const {
     return false;
 }
 
-class StageTransitionNode;
-class TextureSample;
-class PhysicallyBasedMaterial;
-class Vec3FromVec4;
-class Vec4FromVec3;
-class LocalToWorld;
-class VertexPosition;
-class FragmentColor;
+template <typename T>
+inline AbstractShaderNode* TypedBinaryOperation<T>::copy(ShaderGraph* target) const {
+    return target->add<TypedBinaryOperation<T>, const TypedBinaryOperation<T>&>(*this);
+}
 
-/// @brief ABC for a shader node visitor
-class AbstractShaderNodeVisitor {
-public:
-    /// @brief Visit a texture sample node
-    virtual void visit(TextureSample* node) = 0;
-    /// @brief Visit a PBR node
-    virtual void visit(PhysicallyBasedMaterial* node) = 0;
-    /// @brief Visit a stage transition node
-    virtual void visit(StageTransitionNode* node, const GLSLType& glType) = 0;
-    /// @brief Visit a vec4(vec3, k) node
-    virtual void visit(Vec4FromVec3* node) = 0;
-    /// @brief Visit a v4.xyz node
-    virtual void visit(Vec3FromVec4* node) = 0;
-    /// @brief Visit a local-to-world transform
-    virtual void visit(LocalToWorld* node) = 0;
-    /// @brief Visit a gl_Position node
-    virtual void visit(VertexPosition* node) = 0;
-    /// @brief Visit a gl_FragColor node
-    virtual void visit(FragmentColor* node) = 0;
-    /// @brief Visit a binding node
-    virtual void visit(BindingNode* node) = 0;
-};
+template <typename T>
+inline AbstractShaderNode* TypedArrayLookup<T>::copy(ShaderGraph* target) const {
+    return target->add<TypedArrayLookup<T>, const TypedArrayLookup<T>&>(*this);
+}
+
+
+/// @brief Tagging type for image URIs
+class ImageUri : public std::string {};
+
+} /** @brief glType of image references */
+template<> inline GLSLType glType<shader::ImageUri>() { return { "int", {}}; }
+namespace shader {
 
 /// @brief Sample from a texture
 class TextureSample : public AbstractShaderNode {
     friend class ShaderGraph;
-    TextureSample(ShaderGraph* graph) : AbstractShaderNode(graph) {}
+    TextureSample(ShaderGraph* graph) : AbstractShaderNode(graph, "Texture Sample") {}
     TextureSample(ShaderGraph* graph, const TextureSample& other)
-        : AbstractShaderNode(graph),
+        : AbstractShaderNode(graph, other.name()),
           image(other.image),
-          uv(other.uv) {}
+          uv(other.uv),
+          rgba(other.rgba) {}
 
    public:
     /// @brief URI identifying the image
-    Input<ImageUri> image = binding("texture");
+    Input<ImageUri> image = { "image", binding("texture") };
     /// @brief UV coordinates to sample
-    Input<Vec2f> uv = binding("uv");
+    Input<Vec2f> uv = { "uv", binding("uv") };
     /// @brief Default color if no texture is set
-    Input<Vec4f> defaultColor = Vec4f(0.5f, 0.5f, 0.5f, 1.0f);
+    Input<RGBA> defaultColor = { "defaultColor", RGBA(1) };
     /// @brief The RGBA output
-    Output<Vec4f> rgba;
+    Output<RGBA> rgba = { "rgba" };
     AbstractShaderNode* copy(ShaderGraph* target) const override {
         return target->add<TextureSample, const TextureSample&>(*this);
     }
@@ -860,7 +879,7 @@ class TextureSample : public AbstractShaderNode {
 };
 
 template <typename UV>
-inline Output<Vec4f>* ShaderGraph::tex(std::string_view uri, UV uv) {
+inline Output<RGBA>* ShaderGraph::tex(std::string_view uri, UV uv) {
     auto tex = add<TextureSample>();
     tex->image = binding(uri); 
     if constexpr(!is_missing(uv)) tex->uv = uv;
@@ -870,32 +889,33 @@ inline Output<Vec4f>* ShaderGraph::tex(std::string_view uri, UV uv) {
 /// @brief Implements shading based on bidirectional scattering distribution functions (BSDF)
 class PhysicallyBasedMaterial : public AbstractShaderNode {
     friend class ShaderGraph;
-    PhysicallyBasedMaterial(ShaderGraph* graph) : AbstractShaderNode(graph) {}
-    PhysicallyBasedMaterial(ShaderGraph* graph,
-                            const PhysicallyBasedMaterial& other)
-        : AbstractShaderNode(graph),
+    PhysicallyBasedMaterial(ShaderGraph* graph) 
+        : AbstractShaderNode(graph, "Physically Based Material") {}
+    PhysicallyBasedMaterial(ShaderGraph* graph, const PhysicallyBasedMaterial& other)
+        : AbstractShaderNode(graph, other.name()),
           baseColor(other.baseColor),
           metallic(other.metallic),
           roughness(other.roughness),
           IOR(other.IOR),
           alpha(other.alpha),
-          normal(other.normal) {}
+          normal(other.normal),
+          color(other.color) {}
 
    public:
     /// @brief Material base color
-    Input<Vec3f> baseColor = Vec3f({ 0.5f, 0.5f, 0.5f });
+    Input<RGB> baseColor = { "base color", RGB(0.5f, 0.5f, 0.5f) };
     /// @brief Material metallicity factor in range [0, 1]
-    Input<float> metallic = 0.05f;
+    Input<float> metallic = { "metallic", 0.05f };
     /// @brief Material roughness in range [0, 1]
-    Input<float> roughness = 0.5f;
+    Input<float> roughness = { "roughness", 0.5f };
     /// @brief Index of refraction
-    Input<float> IOR = 1.5f;
+    Input<float> IOR = { "IOR", 1.5f };
     /// @brief Alpha channel for the computed color
-    Input<float> alpha = 1.0f;
+    Input<float> alpha = { "alpha", 1.0f };
     /// @brief Surface normal
-    Input<Vec3f> normal = binding("normal");
+    Input<Vec3f> normal = { "normal", binding("normal") };
     /// @brief Output color
-    Output<Vec4f> color;
+    Output<RGBA> color = { "color" };
 
     AbstractShaderNode* copy(ShaderGraph* target) const override {
         return target->add<PhysicallyBasedMaterial, const PhysicallyBasedMaterial&>(*this);
@@ -905,13 +925,13 @@ class PhysicallyBasedMaterial : public AbstractShaderNode {
 };
 
 template <typename BC, typename M, typename R, typename IOR, typename A, typename N>
-inline Output<Vec4f>* ShaderGraph::pbr(BC bc, M m, R r, IOR ior, A a, N n) {
+inline Output<RGBA>* ShaderGraph::pbr(BC bc, M m, R r, IOR ior, A a, N n) {
     auto node = add<PhysicallyBasedMaterial>();
     if constexpr (!is_missing(bc))
-        if constexpr(std::is_same_v<BC, Vec3f>)
+        if constexpr(std::is_same_v<BC, RGB>)
             node->baseColor = bc;
         else
-            node->baseColor = vec3(bc);
+            node->baseColor = toRGB(bc);
     if constexpr (!is_missing(m)) node->metallic = m;
     if constexpr (!is_missing(r)) node->roughness = r;
     if constexpr (!is_missing(ior)) node->IOR = ior;
@@ -930,9 +950,9 @@ class StageTransition : public StageTransitionNode {
         : StageTransitionNode(graph), in(other.in) {}
 public:
     /// @brief Input to the next stage
-    Input<TValue> in = TValue();
+    Input<TValue> in = { "in", TValue() };
     /// @brief Output from the previous stage
-    Output<TValue> out;
+    Output<TValue> out = { "out" };
     AbstractShaderNode* copy(ShaderGraph* target) const override {
         return target->add<StageTransition, const StageTransition&>(*this);
     }
@@ -944,21 +964,26 @@ public:
     AbstractOutput* output() override { return &out; }
 };
 
-/// @brief Construct a vec4 from a vec3 plus a w coordinate
-class Vec4FromVec3 : public AbstractShaderNode {
+/// @brief Construct a vec4
+class MakeVec4 : public AbstractShaderNode {
     friend class ShaderGraph;
-    Vec4FromVec3(ShaderGraph* graph) : AbstractShaderNode(graph) {}
-    Vec4FromVec3(ShaderGraph* graph, const Vec4FromVec3& other)
-        : AbstractShaderNode(graph), xyz(other.xyz), w(other.w) {}
+    MakeVec4(ShaderGraph* graph) : AbstractShaderNode(graph, "Make Vec4") {}
+    MakeVec4(ShaderGraph* graph, const MakeVec4& other)
+        : AbstractShaderNode(graph, other.name()),
+          x(other.x), y(other.y), z(other.z), w(other.w) {}
 public:
-    /// @brief The xyz coordinates
-    Input<Vec3f> xyz = Vec3f(0, 0, 0);
+    /// @brief The x coordinate
+    Input<float> x = {"x", 0};
+    /// @brief The y coordinate
+    Input<float> y = {"y", 0};
+    /// @brief The z coordinate
+    Input<float> z = {"z", 0};
     /// @brief The w coordinate
-    Input<float> w = 1;
+    Input<float> w = {"w", 1};
     /// @brief The vec4 output
-    Output<Vec4f> xyzw;
+    Output<Vec4f> xyzw = { "xyzw" };
     AbstractShaderNode* copy(ShaderGraph* target) const override {
-        return target->add<Vec4FromVec3, const Vec4FromVec3&>(*this);
+        return target->add<MakeVec4, const MakeVec4&>(*this);
     }
     NodeStageValidity stageValidity() const override { return NodeStageValidity::ALL; }
     void receive(AbstractShaderNodeVisitor* visitor) override {
@@ -966,22 +991,118 @@ public:
     };
 };
 
-/// @brief Construct a vec3 from a vec4
-class Vec3FromVec4 : public AbstractShaderNode {
+/// @brief Split a vector into its components
+class Vec4Split : public AbstractShaderNode {
     friend class ShaderGraph;
-    Vec3FromVec4(ShaderGraph* graph) : AbstractShaderNode(graph) {}
-    Vec3FromVec4(ShaderGraph* graph, const Vec3FromVec4& other)
-        : AbstractShaderNode(graph), xyzw(other.xyzw) {}
+    Vec4Split(ShaderGraph* graph) : AbstractShaderNode(graph, "Vec4 Split") {}
+    Vec4Split(ShaderGraph* graph, const Vec4Split& other)
+        : AbstractShaderNode(graph, other.name()), xyzw(other.xyzw) {}
 
    public:
-    /// @brief The vec4 input
-    Input<Vec4f> xyzw = Vec4f(0, 0, 0, 0);
-    /// @brief The xyz coordinates
-    Output<Vec3f> xyz;
-    /// @brief The w coordinate
-    Output<float> w;
+    /// @brief The first vector
+    Input<Vec4f> xyzw = { "xyzw", Vec4f(1, 1, 1, 1) };
+    /// @brief The x-component
+    Output<float> x = {"x"};
+    /// @brief The y-component
+    Output<float> y = {"y"};
+    /// @brief The z-component
+    Output<float> z = {"z"};
+    /// @brief The w-component
+    Output<float> w = {"w"};
     AbstractShaderNode* copy(ShaderGraph* target) const override {
-        return target->add<Vec3FromVec4, const Vec3FromVec4&>(*this);
+        return target->add<Vec4Split, const Vec4Split&>(*this);
+    }
+    NodeStageValidity stageValidity() const override {
+        return NodeStageValidity::ALL;
+    }
+    void receive(AbstractShaderNodeVisitor* visitor) override {
+        visitor->visit(this);
+    }
+};
+
+inline Vec4Split* ShaderGraph::split(Output<Vec4f>* xyzw) {
+    auto n = add<Vec4Split>();
+    n->xyzw = xyzw;
+    return n;
+}
+
+/// @brief Construct a vec3
+class MakeVec3 : public AbstractShaderNode {
+    friend class ShaderGraph;
+    MakeVec3(ShaderGraph* graph) : AbstractShaderNode(graph, "Make Vec3") {}
+    MakeVec3(ShaderGraph* graph, const MakeVec3& other)
+        : AbstractShaderNode(graph, other.name()),
+          x(other.x), y(other.y), z(other.z) {}
+public:
+    /// @brief The x coordinate
+    Input<float> x = {"x", 0};
+    /// @brief The y coordinate
+    Input<float> y = {"y", 0};
+    /// @brief The z coordinate
+    Input<float> z = {"z", 0};
+    /// @brief The vec3 output
+    Output<Vec3f> xyz = { "xyz" };
+    AbstractShaderNode* copy(ShaderGraph* target) const override {
+        return target->add<MakeVec3, const MakeVec3&>(*this);
+    }
+    NodeStageValidity stageValidity() const override { return NodeStageValidity::ALL; }
+    void receive(AbstractShaderNodeVisitor* visitor) override {
+        visitor->visit(this);
+    };
+};
+
+/// @brief Split a vector into its components
+class Vec3Split : public AbstractShaderNode {
+    friend class ShaderGraph;
+    Vec3Split(ShaderGraph* graph) : AbstractShaderNode(graph, "Vec3 Split") {}
+    Vec3Split(ShaderGraph* graph, const Vec3Split& other)
+        : AbstractShaderNode(graph, other.name()), xyz(other.xyz) {}
+
+   public:
+    /// @brief The first vector
+    Input<Vec3f> xyz = { "xyz", Vec3f(1, 1, 1) };
+    /// @brief The x-component
+    Output<float> x = {"x"};
+    /// @brief The y-component
+    Output<float> y = {"y"};
+    /// @brief The z-component
+    Output<float> z = {"z"};
+    AbstractShaderNode* copy(ShaderGraph* target) const override {
+        return target->add<Vec3Split, const Vec3Split&>(*this);
+    }
+    NodeStageValidity stageValidity() const override {
+        return NodeStageValidity::ALL;
+    }
+    void receive(AbstractShaderNodeVisitor* visitor) override {
+        visitor->visit(this);
+    }
+};
+
+inline Vec3Split* ShaderGraph::split(Output<Vec3f>* xyz) {
+    auto n = add<Vec3Split>();
+    n->xyz = xyz;
+    return n;
+}
+
+/// @brief Construct an RGBA color
+class MakeRGBA : public AbstractShaderNode {
+    friend class ShaderGraph;
+    MakeRGBA(ShaderGraph* graph) : AbstractShaderNode(graph, "Make RGBA") {}
+    MakeRGBA(ShaderGraph* graph, const MakeRGBA& other)
+        : AbstractShaderNode(graph, other.name()), r(other.r), g(other.g), b(other.b), a(other.a) {}
+public:
+    /// @brief The red channel
+    Input<float> r = {"r", 0};
+    /// @brief The green channel
+    Input<float> g = {"g", 0};
+    /// @brief The blue channel
+    Input<float> b = {"b", 0};
+    /// @brief The alpha channel
+    Input<float> a = {"a", 1};
+    /// @brief The RGBA output
+    Output<RGBA> rgba = {"rgba"};
+    AbstractShaderNode* copy(ShaderGraph* target) const override {
+        return target->add<MakeRGBA, const MakeRGBA&>(*this);
     }
     NodeStageValidity stageValidity() const override {
         return NodeStageValidity::ALL;
@@ -991,10 +1112,109 @@ class Vec3FromVec4 : public AbstractShaderNode {
     };
 };
 
-inline Output<Vec3f>* ShaderGraph::vec3(Output<Vec4f>* v4) {
-    auto n = add<Vec3FromVec4>();
-    n->xyzw = v4;
-    return &n->xyz;
+/// @brief Split a color into its components
+class RGBASplit : public AbstractShaderNode {
+    friend class ShaderGraph;
+    RGBASplit(ShaderGraph* graph) : AbstractShaderNode(graph, "RGBA Split") {}
+    RGBASplit(ShaderGraph* graph, const RGBASplit& other)
+        : AbstractShaderNode(graph, other.name()), rgba(other.rgba) {}
+public:
+    /// @brief The first vector
+    Input<RGBA> rgba = {"rgba", RGBA()};
+    /// @brief The red channel
+    Output<float> r = {"r"};
+    /// @brief The green channel
+    Output<float> g = {"g"};
+    /// @brief The blue channel
+    Output<float> b = {"b"};
+    /// @brief The alpha channel
+    Output<float> a = {"a"};
+    AbstractShaderNode* copy(ShaderGraph* target) const override {
+        return target->add<RGBASplit, const RGBASplit&>(*this);
+    }
+    NodeStageValidity stageValidity() const override {
+        return NodeStageValidity::ALL;
+    }
+    void receive(AbstractShaderNodeVisitor* visitor) override {
+        visitor->visit(this);
+    }
+};
+
+inline RGBASplit* ShaderGraph::split(Output<RGBA>* rgba) {
+    auto n = add<RGBASplit>();
+    n->rgba = rgba;
+    return n;
+}
+
+/// @brief Construct an RGB color
+class MakeRGB : public AbstractShaderNode {
+    friend class ShaderGraph;
+    MakeRGB(ShaderGraph* graph) : AbstractShaderNode(graph, "Make RGB") {}
+    MakeRGB(ShaderGraph* graph, const MakeRGB& other)
+        : AbstractShaderNode(graph, other.name()), r(other.r), g(other.g), b(other.b) {}
+public:
+    /// @brief The red channel
+    Input<float> r = {"r", 0};
+    /// @brief The green channel
+    Input<float> g = {"g", 0};
+    /// @brief The blue channel
+    Input<float> b = {"b", 0};
+    /// @brief The RGB output
+    Output<RGB> rgb = {"rgb"};
+    AbstractShaderNode* copy(ShaderGraph* target) const override {
+        return target->add<MakeRGB, const MakeRGB&>(*this);
+    }
+    NodeStageValidity stageValidity() const override {
+        return NodeStageValidity::ALL;
+    }
+    void receive(AbstractShaderNodeVisitor* visitor) override {
+        visitor->visit(this);
+    };
+};
+
+inline Output<RGB>* ShaderGraph::makeRGB(Output<float>* r, Output<float>* g, Output<float>* b) {
+    auto n = add<MakeRGB>();
+    n->r = r;
+    n->g = g;
+    n->b = b;
+    return &n->rgb;
+}
+
+inline Output<RGB>* ShaderGraph::toRGB(Output<RGBA>* rgba) {
+    auto s = split(rgba);
+    return makeRGB(&s->r, &s->g, &s->b);
+}
+
+/// @brief Split a color into its components
+class RGBSplit : public AbstractShaderNode {
+    friend class ShaderGraph;
+    RGBSplit(ShaderGraph* graph) : AbstractShaderNode(graph, "RGB Split") {}
+    RGBSplit(ShaderGraph* graph, const RGBSplit& other)
+        : AbstractShaderNode(graph, other.name()), rgb(other.rgb) {}
+public:
+    /// @brief The input color
+    Input<RGB> rgb = {"rgb", RGB()};
+    /// @brief The red channel
+    Output<float> r = {"r"};
+    /// @brief The green channel
+    Output<float> g = {"g"};
+    /// @brief The blue channel
+    Output<float> b = {"b"};
+    AbstractShaderNode* copy(ShaderGraph* target) const override {
+        return target->add<RGBSplit, const RGBSplit&>(*this);
+    }
+    NodeStageValidity stageValidity() const override {
+        return NodeStageValidity::ALL;
+    }
+    void receive(AbstractShaderNodeVisitor* visitor) override {
+        visitor->visit(this);
+    }
+};
+
+inline RGBSplit* ShaderGraph::split(Output<RGB>* rgb) {
+    auto n = add<RGBSplit>();
+    n->rgb = rgb;
+    return n;
 }
 
 /// @brief Shader node that converts local coordinates to world coordinates
@@ -1002,14 +1222,14 @@ inline Output<Vec3f>* ShaderGraph::vec3(Output<Vec4f>* v4) {
 /// This is equivalent to multiplying by the Model matrix
 class LocalToWorld : public AbstractShaderNode {
     friend class ShaderGraph;
-    LocalToWorld(ShaderGraph* graph) : AbstractShaderNode(graph) {}
+    LocalToWorld(ShaderGraph* graph) : AbstractShaderNode(graph, "Local to World") {}
     LocalToWorld(ShaderGraph* graph, const LocalToWorld& other)
-        : AbstractShaderNode(graph), local(other.local) {}
+        : AbstractShaderNode(graph, other.name()), local(other.local) {}
 public:
     /// @brief Local coordinate
-    Input<Vec3f> local = Vec3f(0, 0, 0);
+    Input<Vec3f> local = {"local", Vec3f(0, 0, 0)};
     /// @brief World coordinate
-    Output<Vec3f> world;
+    Output<Vec3f> world = {"world"};
     AbstractShaderNode* copy(ShaderGraph* target) const override {
         return target->add<LocalToWorld, const LocalToWorld&>(*this);
     }
@@ -1029,13 +1249,13 @@ inline Output<Vec3f>* ShaderGraph::localToWorld(Output<Vec3f>* vector) {
 /// shader
 class VertexPosition : public VertexOutput {
     friend class ShaderGraph;
-    VertexPosition(ShaderGraph* graph) : VertexOutput(graph) {}
+    VertexPosition(ShaderGraph* graph) : VertexOutput(graph, "Vertex Position") {}
     VertexPosition(ShaderGraph* graph, const VertexPosition& other) 
-        : VertexOutput(graph), position(other.position) { }
+        : VertexOutput(graph, other.name()), position(other.position) { }
 
 public:
     /// @brief Vertex position
-    Input<Vec4f> position = Vec4f(0, 0, 0, 0);
+    Input<Vec4f> position = {"position", Vec4f(0, 0, 0, 0)};
 
     AbstractShaderNode* copy(ShaderGraph* target) const override {
         return target->add<VertexPosition, const VertexPosition&>(*this);
@@ -1049,13 +1269,13 @@ public:
 /// @brief Terminal node representing color output from the fragment shader
 class FragmentColor : public FragmentOutput {
     friend class ShaderGraph;
-    FragmentColor(ShaderGraph* graph) : FragmentOutput(graph) {}
+    FragmentColor(ShaderGraph* graph) : FragmentOutput(graph, "Fragment Color") {}
     FragmentColor(ShaderGraph* graph, const FragmentColor& other)
-        : FragmentOutput(graph), color(other.color) {}
+        : FragmentOutput(graph, other.name()), color(other.color) {}
 
 public:
     /// @brief Fragment color
-    Input<Vec4f> color = Vec4f(0.5f, 0.5f, 0.5f, 1.0f);
+    Input<RGBA> color = {"color", RGBA()};
 
     AbstractShaderNode* copy(ShaderGraph* target) const override {
         return target->add<FragmentColor, const FragmentColor&>(*this);
@@ -1066,7 +1286,7 @@ public:
     };
 };
 
-inline Output<Vec4f>* ShaderGraph::frag(Output<Vec4f>* color) {
+inline Output<RGBA>* ShaderGraph::frag(Output<RGBA>* color) {
     auto node = add<FragmentColor>();
     return node->color = color;
 }
@@ -1079,17 +1299,18 @@ inline void BindingNode::receive(AbstractShaderNodeVisitor* visitor) {
 template <typename Value>
 class ParameterBinding : public BindingNode {
     friend class ShaderGraph;
-    ParameterBinding(ShaderGraph* graph, std::string_view name): BindingNode(graph) { m_name = name; }
+    ParameterBinding(ShaderGraph* graph, std::string_view name)
+        : BindingNode(graph, std::string("param:") + std::string(name)) { m_name = name; }
     ParameterBinding(ShaderGraph* graph, const ParameterBinding& other)
-        : BindingNode(graph) { m_name = other.m_name; }
+        : BindingNode(graph, other.name()) { m_name = other.m_name; }
 public:
     /// @brief Value of the parameter
-    Output<Value> value;
+    Output<Value> value = {"value"};
     AbstractShaderNode* copy(ShaderGraph* target) const override {
         return target->add<ParameterBinding, const ParameterBinding&>(*this);
     }
     /// @brief GLSL type of the value
-    GLSLType glType() const override { return shader::glType<Value>(); }
+    GLSLType glType() const override { return hotfish::glType<Value>(); }
     /// @brief Scope of the binding (material parameter)
     BindingScope scope() const override { return BindingScope::MATERIAL; }
     /// @brief Output value of the binding
@@ -1097,27 +1318,46 @@ public:
     NodeStageValidity stageValidity() const override { return NodeStageValidity::ALL; }
 };
 
+template <typename Value>
+inline Output<Value>* ShaderGraph::param(std::string_view name) {
+    return &add<ParameterBinding<Value>>(name)->value;
+}
+
+template <typename T, typename A, typename I>
+inline Output<T>* ShaderGraph::lookup(A array, I index) {
+    auto res = add<TypedArrayLookup<T>>();
+    res->index = index;
+    res->array = array;
+    return &res->item;
+}
+
 /// @brief Binding to a vertex attribute
 template <typename Value>
 class VertexAttributeBinding : public BindingNode {
     friend class ShaderGraph;
-    VertexAttributeBinding(ShaderGraph* graph, std::string_view name) : BindingNode(graph) { m_name = name; }
+    VertexAttributeBinding(ShaderGraph* graph, std::string_view name) 
+        : BindingNode(graph, std::string("vertex:") + std::string(name)) { m_name = name; }
     VertexAttributeBinding(ShaderGraph* graph, const VertexAttributeBinding& other)
-        : BindingNode(graph) { m_name = other.m_name; }
+        : BindingNode(graph, other.name()) { m_name = other.m_name; }
 public:
     /// @brief Value of the parameter
-    Output<Value> value;
+    Output<Value> value = {"value"};
     AbstractShaderNode* copy(ShaderGraph* target) const override {
         return target->add<VertexAttributeBinding, const VertexAttributeBinding&>(*this);
     }
     /// @brief GLSL type of the value
-    GLSLType glType() const override { return shader::glType<Value>(); }
+    GLSLType glType() const override { return hotfish::glType<Value>(); }
     /// @brief Scope of the binding (material parameter)
     BindingScope scope() const override { return BindingScope::VERTEX; }
     /// @brief Output value of the binding
     AbstractOutput* valueOutput() override { return &value; }
     NodeStageValidity stageValidity() const override { return NodeStageValidity::VERTEX; }
 };
+
+template <typename T>
+inline Output<T>* ShaderGraph::vertexAttr(std::string_view name) {
+    return &add<VertexAttributeBinding<T>>(name)->value;
+}
 
 template <typename Value>
 StageTransitionNode* Input<Value>::makeTransition() {
@@ -1129,20 +1369,5 @@ StageTransitionNode* Input<Value>::makeTransition() {
 
 } // namespace shader
 } // namespace hotfish
-
-namespace std {
-
-/// @brief Hash function for @ref hotfish::shader::GLSLType
-template<> struct hash<hotfish::shader::GLSLType> {
-    /// @brief Gets the hash code for the `GLSLType` object
-    std::size_t operator ()(const hotfish::shader::GLSLType& t) const {
-        std::size_t h = std::hash<std::string>()(t.baseType);
-        for (auto d : t.arrayDims)
-            h ^= d + 0x9e3779b9 + (h << 6) + (h >> 2);
-        return h;
-    }
-};
-
-}
 
 #endif // INC_HOTFISH_SHADERGRAPH_HPP

@@ -59,7 +59,7 @@ struct RenderGraphBuildData {
     std::unordered_map<SceneNode*, int> jointIndices;
     std::map<std::string, int> jointNames;
     std::vector<ImageDataRef> images;
-    std::vector<PbrMaterial> pbrMaterials;
+    std::unordered_map<Technique*, DynamicStructArray> mas;
     std::vector<BufferBuildData> buffers;
     std::unordered_map<DrawMeshPlaceholder*, TransparentObject> transparents;
     std::vector<HorizonUniforms> horizons;
@@ -81,36 +81,50 @@ struct RenderGraphBuildData {
     }
 
     int textureIndex(Material* material, std::string_view name) {
-        auto tex = material->getTexture(name);
+        auto tex = material->texture(name);
         if (tex == nullptr) return -1;
         return textureIndex(tex);
     }
 
+    DynamicStructArray& materialArray(Technique* technique) {
+        auto it = mas.find(technique);
+        if (it != mas.end()) return it->second;
+        auto [it2, win] = mas.emplace(technique, technique->configuration.parameters);
+        return it2->second;
+    }
+
     int materialIndex(Material* mat) {
+        const auto teq = mat->technique();
+        if (teq == nullptr) return -1;
         auto it = matIndices.find(mat);
         if (it != matIndices.end()) return it->second;
-        int idx = pbrMaterials.size();
+        auto& ma = materialArray(teq);
+        int idx = ma.size();
         matIndices[mat] = idx;
-        PbrMaterial cfg{
-            .baseColorTexture = textureIndex(mat, TextureName::baseColor),
-            .metallicRoughnessTexture =
-                textureIndex(mat, TextureName::metallicRoughness),
-            .normalTexture = textureIndex(mat, TextureName::normal),
-        };
-        auto pbr = mat->get<PhysicallyBasedMaterial>();
-        if (pbr != nullptr) {
-            cfg.baseColor = rgba(pbr->baseColor);
-            cfg.roughness = pbr->roughness;
-            cfg.metallic = pbr->metallic;
-            if (pbr->metallicRoughnessTexture.size() > 0)
-                cfg.metallicRoughnessTexture =
-                    textureIndex(mat, pbr->metallicRoughnessTexture);
-            if (pbr->baseColorTexture.size() > 0)
-                cfg.baseColorTexture = textureIndex(mat, pbr->baseColorTexture);
-        }
-        pbrMaterials.push_back(cfg);
-        matIndices[mat] = idx;
+        ma.append(mat->params());
+        // TODO: texture bindings
         return idx;
+        //props.as<int>("")
+        // PbrMaterial cfg{
+        //     .baseColorTexture = textureIndex(mat, TextureName::baseColor),
+        //     .metallicRoughnessTexture =
+        //         textureIndex(mat, TextureName::metallicRoughness),
+        //     .normalTexture = textureIndex(mat, TextureName::normal),
+        // };
+        // auto pbr = mat->get<PhysicallyBasedMaterial>();
+        // if (pbr != nullptr) {
+        //     cfg.baseColor = rgba(pbr->baseColor);
+        //     cfg.roughness = pbr->roughness;
+        //     cfg.metallic = pbr->metallic;
+        //     if (pbr->metallicRoughnessTexture.size() > 0)
+        //         cfg.metallicRoughnessTexture =
+        //             textureIndex(mat, pbr->metallicRoughnessTexture);
+        //     if (pbr->baseColorTexture.size() > 0)
+        //         cfg.baseColorTexture = textureIndex(mat, pbr->baseColorTexture);
+        // }
+        // pbrMaterials.push_back(cfg);
+        // matIndices[mat] = idx;
+        //return idx;
     }
 
     int bufferIndex(resource_t resource) {

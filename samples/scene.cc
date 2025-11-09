@@ -9,11 +9,11 @@
 using namespace hotfish;
 using namespace hotfish::scene;
 
-const PhysicallyBasedMaterial teapotMaterial{
-    .baseColor = RGBA{1, 1, 1, 1},
-    .roughness = 0.4,
-    .metallic = 0.2,
-    .IOR = 1.4,
+const DynamicStruct teapotMaterial {
+    def<RGBA>("baseColorFactor") <= RGBA(1,1,1,1),
+    def<float>("roughnessFactor") <= 0.4f,
+    def<float>("metallicFactor") <= 0.2f,
+    def<float>("IOR") <= 1.4f
 };
 
 int main(void) {
@@ -25,7 +25,7 @@ int main(void) {
     SceneNode* teapotGraph = scene->add<Apply>()
         ->set<Texture>("dragon.jpg")
         ->set<Transform>(translation)
-        ->set<Material>(teapotMaterial)
+        //->set<Material>(technique, teapotMaterial)
         ->then(teapotMesh);
 
     auto handGraph = scene->loadglTF("hand.gltf");

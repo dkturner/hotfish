@@ -1,6 +1,7 @@
 #ifndef INC_HOTFISH_PLATFORM_HPP
 #define INC_HOTFISH_PLATFORM_HPP
 
+#include <atomic>
 #include <stdexcept>
 
 #if defined _WIN32 || defined __CYGWIN__
@@ -68,24 +69,42 @@ constexpr auto to_address(const T& p, U...) noexcept {
 
 }  // namespace future
 
+/// @brief Error in the hotfish runtime (Vulkan management)
 class hotfish_runtime_error : public std::runtime_error {
-   public:
-    int error_code;
+public:
+    int error_code; ///< Error code
+    /// @brief Construct with a message and a code
     hotfish_runtime_error(const char* message, int error_code)
         : std::runtime_error(message) {}
 };
 
+/// @brief Error in applicaton configuration (e.g. GPU feature mismatch)
 class configuration_error : public hotfish_runtime_error {
-   public:
+public:
+    /// @brief Construct with a message and a code
     configuration_error(const char* message, int error_code)
         : hotfish_runtime_error(message, error_code) {}
 };
 
+/// @brief GPU platform does not support the requested feature
 class feature_not_available : public hotfish_runtime_error {
    public:
+    /// @brief Construct with a message and a code
     feature_not_available(const char* message, int error_code)
         : hotfish_runtime_error(message, error_code) {}
 };
+
+/// @brief Construct a unique ID
+/// @param base Prefix for the ID
+/// @return A unique identifier
+inline std::string uniqueId(std::string_view base = "x") {
+    static std::atomic_uint counter {0};
+    std::string id;
+    id.reserve(base.size() + 12);
+    id += base;
+    id += std::to_string(counter++);
+    return id;
+}
 
 } // namespace hotfish
 
