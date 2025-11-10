@@ -67,7 +67,7 @@ class ShaderDef;
 /// \see Input
 /// \see Output
 class ShaderGraph : public NodeFactory<ShaderGraph> {
-    std::list<AbstractShaderNode*> m_nodes;
+    std::vector<std::unique_ptr<AbstractShaderNode>> m_nodes;
     std::list<NodeLink> m_links;
 
     template <typename Iterable, typename Item>
@@ -88,15 +88,10 @@ public:
     /// @brief Default move constructor
     ShaderGraph(ShaderGraph&& other) = default;
 
-    ~ShaderGraph() {
-        for (auto n : m_nodes)
-            delete n;
-    }
-
     /// @brief Copy assignment
     ShaderGraph& operator = (const ShaderGraph& other) {
         std::unordered_map<AbstractShaderNode*, AbstractShaderNode*> copies;
-        for (auto n : other.m_nodes) copies.insert_or_assign(n, n->copy(this));
+        for (auto& n : other.m_nodes) copies.insert_or_assign(n.get(), n->copy(this));
         for (auto& l : other.m_links) {
             auto sno = l.source->node();
             auto tno = l.target->node();
@@ -110,9 +105,7 @@ public:
     }
 
     inline AbstractShaderNode* add(std::unique_ptr<AbstractShaderNode>&& node) override {
-        auto ptr = node.release();
-        m_nodes.push_back(ptr);
-        return ptr;
+        return m_nodes.emplace_back(std::move(node)).get();
     }
 
     using NodeFactory<ShaderGraph>::add;
@@ -138,7 +131,9 @@ public:
 
     /// @brief List of nodes in the graph
     poly_range<AbstractShaderNode*> nodes() const override {
-        return poly_range<AbstractShaderNode*> { m_nodes.begin(), m_nodes.end() };
+        return poly_range<AbstractShaderNode*> { 
+            ptr_iterator(m_nodes.begin()), 
+            ptr_iterator(m_nodes.end()) };
     }
     /// @brief List of links between nodes
     poly_range<NodeLink&> links() const override {
@@ -223,6 +218,15 @@ struct ExecutableShaderStage {
     const ShaderStageDef& def;
     /// @brief Reference to the parameter layout
     const PipelineConfiguration& pipeline;
+
+    /// @brief Construct from a stage definition and a pipeline configuration
+    ExecutableShaderStage(const ShaderStageDef& def,
+                          const PipelineConfiguration& pipeline) noexcept
+        : def(def), pipeline(pipeline) {}
+    /// @brief Not copy-constructible
+    ExecutableShaderStage(const ExecutableShaderStage&) = delete;
+    /// @brief Not assignable
+    ExecutableShaderStage& operator=(const ExecutableShaderStage&) = delete;
 
     /// @brief Get the GLSL source code
     HOTFISH_PUBLIC std::string glsl() const;

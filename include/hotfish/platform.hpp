@@ -113,7 +113,7 @@ class poly_iter {
     struct concept_t {
         virtual ~concept_t() = default;
         virtual std::unique_ptr<concept_t> clone() const = 0;
-        virtual T& deref() const = 0;
+        virtual T deref() const = 0;
         virtual void incr() = 0;
         virtual bool eq(const concept_t&) const = 0;
     };
@@ -124,7 +124,16 @@ class poly_iter {
         std::unique_ptr<concept_t> clone() const override {
             return std::make_unique<model_t>(*this);
         }
-        T& deref() const override { return const_cast<T&>(*it); }
+        T deref() const override {
+            auto&& ref = *it;
+            if constexpr (std::is_pointer_v<T>) {
+                using P = std::remove_pointer_t<T>;
+                return const_cast<T>(const_cast<P*>(std::addressof(ref)));
+            } else {
+                using R = std::remove_reference_t<T>;
+                return const_cast<R&>(static_cast<const R&>(ref));
+            }
+        }
         void incr() override { ++it; }
         bool eq(const concept_t& o) const override {
             if (auto* m = dynamic_cast<const model_t*>(&o)) return it == m->it;
@@ -168,6 +177,13 @@ public:
         self->incr();
         return *this;
     }
+    /// @brief Move to the next object
+    poly_iter operator++(int) {
+        auto tmp = *this;
+        ++ *this;
+        return tmp;
+    }
+
     /// @brief Equality comparison with another `poly_iter`
     bool operator==(const poly_iter& o) const {
         if (!self && !o.self) return true;
@@ -188,6 +204,51 @@ struct poly_range {
     poly_iter<T> begin() const { return b; }
     /// @brief Get an iterator for the end of the range
     poly_iter<T> end() const { return e; }
+};
+
+/// @brief Iterator adaptor for collections of pointer wrappers (e.g. unique_ptr)
+/// @tparam Iter Native collection iterator type
+template <typename Iter>
+class ptr_iterator {
+    Iter it;
+
+public:
+    /// @brief Iterator contract iterator_category
+    using iterator_category = typename std::iterator_traits<Iter>::iterator_category;
+    /// @brief Iterator contract different_type
+    using difference_type = typename std::iterator_traits<Iter>::difference_type;
+    /// @brief Iterator contract value_type
+    using value_type = typename std::remove_reference_t<decltype(*it)>::element_type;
+    /// @brief Iterator contract pointer
+    using pointer = value_type*;
+    /// @brief Iterator contract reference
+    using reference = value_type&;
+
+    ptr_iterator() = default;
+    /// @brief Construct with an underlying collection iterator
+    explicit ptr_iterator(Iter i) : it(i) {}
+
+    /// @brief Dereference
+    reference operator*() const { return *it->get(); }  // or **it
+    /// @brief Dereference
+    pointer operator->() const { return it->get(); }
+
+    /// @brief Move to the next object
+    ptr_iterator& operator++() {
+        ++it;
+        return *this;
+    }
+    /// @brief Move to the next object
+    ptr_iterator operator++(int) {
+        auto tmp = *this;
+        ++it;
+        return tmp;
+    }
+
+    /// @brief Equality comparison
+    bool operator==(const ptr_iterator& o) const { return it == o.it; }
+    /// @brief Inequality comparison
+    bool operator!=(const ptr_iterator& o) const { return it != o.it; }
 };
 
 } // namespace hotfish
