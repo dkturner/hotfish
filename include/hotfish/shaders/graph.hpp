@@ -67,7 +67,7 @@ class ShaderDef;
 /// \see Input
 /// \see Output
 class ShaderGraph : public NodeFactory<ShaderGraph> {
-    std::vector<std::unique_ptr<AbstractShaderNode>> m_nodes;
+    std::list<std::unique_ptr<AbstractShaderNode>> m_nodes;
     std::list<NodeLink> m_links;
 
     template <typename Iterable, typename Item>
