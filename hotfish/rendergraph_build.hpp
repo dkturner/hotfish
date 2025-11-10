@@ -24,7 +24,6 @@ struct ImageDataRef {
 
 struct DrawableBuildData {
     std::list<RigNode> rigRoots;
-    int transparentsStart, transparentsCount;
     DrawCommandPtr drawCommands;
 
     void compile(std::vector<Buffer*>& bufs) {
@@ -61,8 +60,6 @@ struct RenderGraphBuildData {
     std::vector<ImageDataRef> images;
     std::unordered_map<Technique*, DynamicStructArray> mas;
     std::vector<BufferBuildData> buffers;
-    std::unordered_map<DrawMeshPlaceholder*, TransparentObject> transparents;
-    std::vector<HorizonUniforms> horizons;
     std::vector<glm::mat4> jointMatrices;
     std::vector<joint_id> jointParents;
     std::vector<glm::mat4> inverseBinds;
@@ -173,14 +170,6 @@ struct RenderGraphBuildData {
             jointLut.push_back(j);
             inverseBinds.push_back(skin->inverseBind(j)->get<glm::mat4>());
         }
-        return index;
-    }
-
-    int setTransparency(DrawMeshPlaceholder* drawCmd, const glm::vec4& bboxMin,
-                        const glm::vec4& bboxMax) {
-        int index = transparents.size();
-        transparents[drawCmd] = TransparentObject{
-            .index = index, .bboxMin = bboxMin, .bboxMax = bboxMax};
         return index;
     }
 };

@@ -16,6 +16,7 @@ using namespace hotfish::scene;
 
 /**
  * Uniform structs. LAYOUT MATTERS - don't alter without recalculating alignments.
+ * Note this is currently hard-coded in shaders.preamble.frag
  */
 struct Uniforms {
     glm::mat4 view;
@@ -75,25 +76,11 @@ inline int indexOf(const std::vector<Item>& vec, const Comparator& value) {
     return -1;
 }
 
-struct TransparentObject {
-    int index;
-    glm::vec4 bboxMin;
-    glm::vec4 bboxMax;
-};
-
-struct TransparentObjectPassInfo {
-    Uniforms* uniforms;
-    glm::vec3 bboxProjMin;
-    glm::vec3 bboxProjMax;
-    bool drawing;
-};
-
 struct RgDrawState {
     DefaultPushConstants pcs;
     hotfish::PrimitiveTopology topology;
     bool geometryPass;
     bool pcsDirty;
-    std::vector<TransparentObjectPassInfo>* topi;
     glm::mat4* jointMatrices;
 };
 
@@ -144,8 +131,6 @@ class DrawCommand {
 
 using DrawCommandPtr = std::unique_ptr<DrawCommand>;
 
-struct TransparencyPass;
-
 struct RenderResources {
     std::unique_ptr<ResourceGroup> rg;
     RenderPass* renderPass;
@@ -153,7 +138,6 @@ struct RenderResources {
     std::vector<Drawable*> drawables;
     std::vector<Image*> images;
     Uniforms uniforms;
-    std::vector<HorizonUniforms> horizonUniforms;
     DefaultPushConstants pushConstants;
     Size2D lastWindowSize;
     Pipeline* defaultPipeline;
@@ -161,15 +145,11 @@ struct RenderResources {
     Pipeline* horizonPipeline;
     DescriptorSet* horizonDescriptorSet;
     binding_t uniformBinding;
-    binding_t horizonBinding;
     binding_t materialsBinding;
     binding_t jointsMatrixBinding;
     binding_t jointsLutBinding;
     binding_t jointsIbBinding;
     Buffer* materialsBuffer;
-    TransparencyPass* transparencyPasses;
-    DrawCache<std::vector<TransparentObjectPassInfo>> topiCache;
-    int transparentCount;
     Pipeline* copyPixels;
     DescriptorSet* copyPixelsDs;
 
@@ -184,7 +164,6 @@ struct RenderResources {
     void startDraw(DrawContext* dc, RgDrawState& state);
     void executeDraw(DrawContext* dc, class DrawCommand* command,
                      RgDrawState& state);
-    TransparencyPass* addTransparentPasses(int objectCount);
     void buildHorizonPipeline();
 };
 

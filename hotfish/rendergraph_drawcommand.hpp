@@ -101,7 +101,6 @@ class DrawMeshPlaceholder : public DrawCommand {
     int indexCount;
     BufferRegion indexBuffer;
     int indexBufferIndex;
-    std::optional<TransparentObject> transparent;
 
     void draw(RgDrawState& state, DrawContext* dc) override {
         throw std::runtime_error(
@@ -116,7 +115,6 @@ class DrawMesh : public DrawCommand {
     DType indexDType;
     int indexCount;
     BufferRegion indexBuffer;
-    std::optional<TransparentObject> transparent;
 
     DrawMesh(DrawMeshPlaceholder* ph, std::vector<Buffer*>& bufs) {
         for (int i = 0; i < ph->vertexBuffers.size(); ++i) {
@@ -131,26 +129,10 @@ class DrawMesh : public DrawCommand {
         this->indexCount = ph->indexCount;
         this->indexBuffer = ph->indexBuffer;
         this->indexBuffer.buffer = bufs[ph->indexBufferIndex];
-        this->transparent = ph->transparent;
     }
 
     void draw(RgDrawState& state, DrawContext* dc) override {
-        if (transparent.has_value()) {
-            auto& topi = (*state.topi)[transparent->index];
-            if (!topi.drawing) {
-                if (state.geometryPass) {
-                    auto xf = topi.uniforms->proj * topi.uniforms->view *
-                              state.pcs.model;
-                    auto bbmin = xf * transparent->bboxMin;
-                    auto bbmax = xf * transparent->bboxMax;
-                    bbmin /= bbmin.w;
-                    bbmax /= bbmax.w;
-                    topi.bboxProjMin = bbmin;
-                    topi.bboxProjMax = bbmax;
-                }
-                return;
-            }
-        } else if (!state.geometryPass)
+        if (!state.geometryPass)
             return;
         if (state.topology != topology) {
             dc->primitiveTopology(topology);

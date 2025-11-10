@@ -92,7 +92,6 @@ RenderResources::RenderResources(ResourceGroup* prg, RenderPass* rp) {
     lastWindowSize = {};
     defaultPipeline = nullptr;
     horizonPipeline = nullptr;
-    transparencyPasses = nullptr;
     uniforms.view =
         glm::lookAt(glm::vec3(0.0f, -40.0f, 25.0f), glm::vec3(0.0f, 0.0f, 5.0f),
                     glm::vec3(0.0f, 0.0f, 1.0f));
@@ -131,52 +130,26 @@ Buffer* RenderResources::createStridedBuffer(
 
 void RenderResources::drawBackground(int horizonIdx, DrawContext* dc) {
     if (horizonPipeline == nullptr) return;
-    dc->pipeline(horizonPipeline);
-    dc->descriptorSet(0, horizonDescriptorSet);
-    dc->setUniform(horizonDescriptorSet, uniformBinding, uniforms);
-    dc->setUniform(horizonDescriptorSet, horizonBinding,
-                   horizonUniforms[horizonIdx]);
-    dc->primitiveTopology(TRIANGLE_FAN);
-    dc->drawVertices(4);
-}
-
-TransparencyPass* RenderResources::addTransparentPasses(int objectCount) {
-    // TODO: some kind of space partitioning scheme to draw them in the
-    // correct order. For now we just draw all the transparent objects in a
-    // Drawable in a single pass and don't create dependencies between
-    // passes.
-    transparentCount = objectCount;
-    if (transparencyPasses == nullptr) {
-        auto copySubpass = renderPass->addSubpass();
-        copySubpass->shader(ShaderType::fragment)
-            .dependsOn(geometrySubpass, colorAttachmentOutput);
-        auto dsb = rg->addDescriptorSet();
-        dsb->addInputAttachment(colorAttachment);
-        copyPixelsDs = dsb->create();
-        auto pb = rg->addPipeline();
-        pb->vertexShader(
-            Shader(interpass_vert_spv_data, interpass_vert_spv_size));
-        pb->fragmentShader(
-            Shader(interpass_frag_spv_data, interpass_frag_spv_size));
-        pb->addDescriptorSet(copyPixelsDs);
-        pb->depthTest(false);
-        pb->topology(TRIANGLE_FAN);
-        copyPixels = pb->attach(copySubpass);
-        transparencyPasses = new TransparencyPass(this);
-    }
-    return transparencyPasses;
+    // dc->pipeline(horizonPipeline);
+    // dc->descriptorSet(0, horizonDescriptorSet);
+    // dc->setUniform(horizonDescriptorSet, uniformBinding, uniforms);
+    // dc->setUniform(horizonDescriptorSet, horizonBinding,
+    //                horizonUniforms[horizonIdx]);
+    // dc->primitiveTopology(TRIANGLE_FAN);
+    // dc->drawVertices(4);
 }
 
 void RenderResources::buildHorizonPipeline() {
-    auto dsb = rg->addDescriptorSet();
-    dsb->addUniform<Uniforms>();
-    horizonBinding = dsb->addUniform<HorizonUniforms>();
-    horizonDescriptorSet = dsb->create();
-    auto pb = rg->addPipeline();
-    pb->vertexShader(Shader(horizon_vert_spv_data, horizon_vert_spv_size));
-    pb->fragmentShader(Shader(horizon_frag_spv_data, horizon_frag_spv_size));
-    pb->addDescriptorSet(horizonDescriptorSet);
-    horizonPipeline = pb->attach(renderPass);
+    // auto dsb = rg->addDescriptorSet();
+    // dsb->addUniform<Uniforms>();
+    // horizonBinding = dsb->addUniform<HorizonUniforms>();
+    // horizonDescriptorSet = dsb->create();
+    // auto pb = rg->addPipeline();
+    // pb->vertexShader(Shader(horizon_vert_spv_data, horizon_vert_spv_size));
+    // pb->fragmentShader(Shader(horizon_frag_spv_data, horizon_frag_spv_size));
+    // pb->addDescriptorSet(horizonDescriptorSet);
+    // horizonPipeline = pb->attach(renderPass);
+    horizonPipeline = nullptr;
 }
 
 void RenderResources::startDraw(DrawContext* dc, RgDrawState& state) {
@@ -196,33 +169,7 @@ void RenderResources::startDraw(DrawContext* dc, RgDrawState& state) {
 }
 
 void RenderResources::executeDraw(DrawContext* dc, class DrawCommand* command, RgDrawState& state) {
-    std::vector<TransparentObjectPassInfo> topi;
-    if (transparencyPasses != nullptr) {
-        if (!topiCache.acquire(topi))
-            topi.resize(transparentCount, TransparentObjectPassInfo{});
-        state.topi = &topi;
-        for (auto& tp : topi) {
-            tp.drawing = false;
-            tp.uniforms = &uniforms;
-        }
-    }
     command->draw(state, dc);
-    if (transparencyPasses != nullptr) {
-        // todo - depth sorting etc.
-        dc->pipeline(copyPixels);
-        dc->descriptorSet(0, copyPixelsDs);
-        dc->drawVertices(4);
-        for (auto& tp : topi) tp.drawing = true;
-        for (auto tp = transparencyPasses; tp != nullptr;
-                tp = tp->m_next) {
-            tp->initPipeline(dc);
-            state.geometryPass = false;
-            state.pcsDirty = true;
-            state.topi = &topi;
-            command->draw(state, dc);
-        }
-        topiCache.release(std::move(topi));
-    }
 }
 
 HOTFISH_PUBLIC Drawable::Drawable() : pImpl(std::make_unique<impl>()) {}

@@ -134,10 +134,7 @@ struct BuildGeometry {
 
     void scan(SceneNode* node) {
         BuildState buildData{.layout = &defaultShaderLayout};
-        drawable.transparentsStart = build.transparents.size();
         drawable.drawCommands = node->accept<DrawCommandPtr>(*this, buildData);
-        drawable.transparentsCount =
-            build.transparents.size() - drawable.transparentsCount;
     }
 
     DrawCommandPtr visit(SceneNode* unknown, BuildState& pcs) {
@@ -208,19 +205,6 @@ struct BuildGeometry {
 
     DrawCommandPtr visit(Mesh* mesh, BuildState& pcs) {
         auto draw = std::make_unique<DrawMeshPlaceholder>();
-        bool isTransparent =
-            false; // TODO: transparency from technique features
-            // pcs.material != nullptr &&
-            // pcs.material->get<TransmissiveMaterial>() != nullptr;
-        if (isTransparent) {
-            auto bboxMin = glm::vec4(mesh->bbox[0][0], mesh->bbox[0][1],
-                                     mesh->bbox[0][2], 1);
-            auto bboxMax = glm::vec4(mesh->bbox[1][0], mesh->bbox[1][1],
-                                     mesh->bbox[1][2], 1);
-            int index = build.setTransparency(draw.get(), bboxMin, bboxMax);
-            draw->transparent = TransparentObject{
-                .index = index, .bboxMin = bboxMin, .bboxMax = bboxMax};
-        }
         auto& vertexBindings = pcs.layout->vertexBindings;
         draw->vertexBuffers = std::vector<BufferRegion>(vertexBindings.size());
         draw->vertexBufferIndices = std::vector<int>(vertexBindings.size());
@@ -321,15 +305,15 @@ struct RenderGraphBuilder::impl {
 HOTFISH_PUBLIC RenderGraphBuilder::RenderGraphBuilder(Scene* scene)
     : pImpl(std::make_unique<impl>(scene)) {
     for (auto horizon : scene->nodesOfType<Horizon>()) {
-        pImpl->build.horizons.emplace_back(
-            HorizonUniforms{
-                .floorAltitude = horizon->floorAltitude,
-                .fog = horizon->fog,
-                .humidity = horizon->humidity,
-                .timeOfDay = horizon->timeOfDay,
-                .scale = horizon->scale,
-                .floorPattern = horizon->floorPattern,
-        });
+        // pImpl->build.horizons.emplace_back(
+        //     HorizonUniforms{
+        //         .floorAltitude = horizon->floorAltitude,
+        //         .fog = horizon->fog,
+        //         .humidity = horizon->humidity,
+        //         .timeOfDay = horizon->timeOfDay,
+        //         .scale = horizon->scale,
+        //         .floorPattern = horizon->floorPattern,
+        // });
     }
 }
 
@@ -439,12 +423,12 @@ HOTFISH_PUBLIC std::unique_ptr<RenderGraph> RenderGraphBuilder::create(
                 b.byteLength, b.sourceDType, b.sourceDim, b.destDType,
                 b.destDim));
     }
-    if (pImpl->build.horizons.size() > 0) {
-        g->horizonUniforms = pImpl->build.horizons;
-        g->buildHorizonPipeline();
-    }
-    if (pImpl->build.transparents.size() > 0)
-        g->addTransparentPasses(pImpl->build.transparents.size());
+    // if (pImpl->build.horizons.size() > 0) {
+    //     g->horizonUniforms = pImpl->build.horizons;
+    //     g->buildHorizonPipeline();
+    // }
+    // if (pImpl->build.transparents.size() > 0)
+    //     g->addTransparentPasses(pImpl->build.transparents.size());
     for (auto& d : pImpl->drawables) {
         d.compile(bufs);
         auto drawable = new Drawable();
