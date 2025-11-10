@@ -1,0 +1,298 @@
+#ifndef INC_HOTFISH_SHADERS_GRAPH_HPP
+#define INC_HOTFISH_SHADERS_GRAPH_HPP
+
+#include <list>
+#include <unordered_map>
+#include <hotfish/shaders/nodes.hpp>
+
+namespace hotfish::shader {
+
+
+/// @brief A list of vertex attributes
+class VertexAttributes : public std::list<NameDef> {
+public:
+    /// @brief Add a new attribute to the list
+    template <typename T> void add(std::string_view name) {
+        emplace_back(NameDef { glType<T>(), name });
+    }
+};
+
+class ShaderDef;
+
+/// @brief A graph of shader nodes representing a pipeline of shader stages
+///
+/// "Shader graphs" in hotfish encapsulate several shader stages. A single
+/// graph can represent flow from a compute shader to a vertex shader to
+/// a fragment shader. Graphs may be somewhat loosely defined, and the gaps
+/// will be filled in by the compiler. For example, one may omit the
+/// @ref VertexPosition node altogether, and the compiler will add a suitable
+/// default based on the vertex attributes available.
+///
+/// The idiomatic way to define a shader graph in code is using the convenience
+/// methods defined in @ref NodeFactory, which allow a facsimile of shader code
+/// to be used to define the graph. The following example illustrates.
+///
+/// @code{.cpp}
+/// auto mrUv = g.lookup<Vec2f>(binding("texcoord"), binding("metallicRoughnessTextureUV")); 
+/// auto mrTex = g.split(g.tex("metallicRoughnessTexture", mrUv)); 
+/// auto texUv = g.lookup<Vec2f>(binding("texcoord"), binding("baseColorTextureUV"));
+/// g.frag(g.pbr(
+///     g.tex("baseColorTexture", texUv) * g.param<RGBA>("baseColorFactor"),
+///     g.pin(mrTex->b) * g.param<float>("metallicFactor"),
+///     g.pin(mrTex->g) * g.param<float>("roughnessFactor"),
+///     1.4f, 1.0f,
+///     binding("normal")
+/// ));
+/// @endcode
+///
+/// Each node in the graph has input and output pins, which can be linked together
+/// many-to-one (i.e. one output can go to multiple inputs, but an input can only
+/// connect to a single output). For convenience, this can be done as follows:
+///
+/// @code{.cpp}
+/// nextNode->input = &prevNode->output;
+/// @endcode
+///
+/// Once the graph is assembled, it can be linked to a set of vertex attributes
+/// using @ref ShaderGraph::compile. This produces a @ref ShaderDef, consisting
+/// of multiple @ref ShaderStageDef instances (one for each shader type in the
+/// graph). Shader stages are then bound to a pipeline configuration using
+/// @ref ShaderStageDef::bind. The resulting @ref ExecutableShaderStage can be
+/// converted to GLSL code or SPIRV bytecode.
+///
+/// It can be helpful to visualize the generated shaders, and so @ref ShaderDef
+/// provides a @ref ShaderDef::dotGraph method.
+///
+/// \see NodeFactory
+/// \see Input
+/// \see Output
+class ShaderGraph : public NodeFactory<ShaderGraph> {
+    std::list<AbstractShaderNode*> m_nodes;
+    std::list<NodeLink> m_links;
+
+    template <typename Iterable, typename Item>
+    int findIndex(const Iterable& list, const Item& item) {
+        auto it = std::find(list.begin(), list.end(), item);
+        if (it == list.end()) return -1;
+        return std::distance(list.begin(), it);
+    }
+
+public:
+    ShaderGraph() = default;
+
+    /// @brief Copy constructor
+    ShaderGraph(const ShaderGraph& other) {
+        *this = other;
+    }
+
+    /// @brief Default move constructor
+    ShaderGraph(ShaderGraph&& other) = default;
+
+    ~ShaderGraph() {
+        for (auto n : m_nodes)
+            delete n;
+    }
+
+    /// @brief Copy assignment
+    ShaderGraph& operator = (const ShaderGraph& other) {
+        std::unordered_map<AbstractShaderNode*, AbstractShaderNode*> copies;
+        for (auto n : other.m_nodes) copies.insert_or_assign(n, n->copy(this));
+        for (auto& l : other.m_links) {
+            auto sno = l.source->node();
+            auto tno = l.target->node();
+            auto snc = copies[sno];
+            auto tnc = copies[tno];
+            auto sid = findIndex(sno->outputs(), l.source);
+            auto tid = findIndex(tno->inputs(), l.target);
+            m_links.push_back({snc->outputs()[sid], tnc->inputs()[tid]});
+        }
+        return *this;
+    }
+
+    inline AbstractShaderNode* add(std::unique_ptr<AbstractShaderNode>&& node) override {
+        auto ptr = node.release();
+        m_nodes.push_back(ptr);
+        return ptr;
+    }
+
+    using NodeFactory<ShaderGraph>::add;
+
+    /// @brief Creates a link from an output to an input
+    inline void link(AbstractOutput* from, AbstractInput* to) {
+        for (auto it = m_links.begin(); it != m_links.end(); ++ it) {
+            if (it->target == to) {
+                it->source = from;
+                return;
+            }
+        }
+        m_links.emplace_back(NodeLink { from, to });
+    }
+
+    inline void sandwich(AbstractInput* newInput, AbstractOutput* newOutput, AbstractInput* oldInput) {
+        for (auto& l : m_links) {
+            if (l.target == oldInput)
+                l.target = newInput;
+        }
+        m_links.push_back({ newOutput, oldInput });
+    }
+
+    /// @brief List of nodes in the graph
+    poly_range<AbstractShaderNode*> nodes() const override {
+        return poly_range<AbstractShaderNode*> { m_nodes.begin(), m_nodes.end() };
+    }
+    /// @brief List of links between nodes
+    poly_range<NodeLink&> links() const override {
+        return poly_range<NodeLink&> { m_links.begin(), m_links.end() };
+    }
+
+    /// @brief Compile this graph to a shader definition
+    HOTFISH_PUBLIC ShaderDef compile(const VertexAttributes& vertexAttributes) const;
+
+    /// @brief Compile this graph to a shader definition
+    /// @tparam ...Args Argument types, should be of type `NameDef`
+    /// @param ...args `NameDef`s for each of the vertex attributes
+    /// @return A @ref ShaderDef
+    template <typename... Args>
+    auto compile(Args&&... args) const
+        -> std::enable_if_t<(std::is_convertible_v<Args, NameDef> && ...), ShaderDef>;
+};
+
+struct ExecutableShaderStage;
+struct ShaderStageDefImpl;
+
+/// @brief Data structures for a pipeline involving multiple shaders
+///
+/// This class describes parameters available via a material binding,
+/// per-object push constants, and named texture slots (e.g. "base 
+/// color texture") that can be used by the shader.
+struct PipelineConfiguration {
+    /// @brief Parameters for the pipeline
+    StructureLayout parameters;
+    /// @brief Push constants for the pipeline
+    StructureLayout pushConstants;
+    /// @brief Texture slots for the pipeline
+    std::vector<std::string> textureSlots;
+};
+
+/// @brief A shader stage definition (e.g. fragment shader) - semi-compiled
+struct ShaderStageDef {
+    /// @brief The shader definition
+    ShaderDef* shaderDef;
+
+    /// @brief ShaderType -- note this is duplicative of the definition in the main hotfish header
+    enum ShaderType {
+        vertexShader                = 0x00000008,
+        tesselationControlShader    = 0x00000010,
+        tesselationEvaluationShader = 0x00000020,
+        fragmentShader              = 0x00000080,
+        computeShader               = 0x00000800,
+    } /** @brief Type of shader */ type;
+
+    /// @brief Construct a new stage of a given type
+    HOTFISH_PUBLIC ShaderStageDef(ShaderDef* def, ShaderType type);
+    /// @brief Copy constructor
+    HOTFISH_PUBLIC ShaderStageDef(const ShaderStageDef& other);
+    /// @brief Move constructor
+    ShaderStageDef(ShaderStageDef&& other) = default;
+    /// @brief Destructor
+    HOTFISH_PUBLIC ~ShaderStageDef();
+
+    /// @brief Generate DOT code for visualizing the final graph
+    HOTFISH_PUBLIC std::string dotGraph() const;
+
+    /// @brief Bind to parameters, producing an executable stage
+    ExecutableShaderStage bind(const PipelineConfiguration& pipeline) const;
+
+    /// @brief Stage inputs
+    std::vector<NameDef> inputs;
+    /// @brief Stage outputs
+    std::vector<NameDef> outputs;
+    /// @brief Private implementation data
+    std::unique_ptr<ShaderStageDefImpl> impl;
+};
+
+/// @brief A fully-bound shader stage which can be emitted as SPIRV bytecode
+///
+/// This object carries references and should not be stored long-term. It
+/// represents a binding of a @ref ShaderStageDef to a @ref PipelineConfiguration.
+/// This provides all the information required to generate SPIRV bytecode.
+/// The GLSL code can also be extracted using the @ref ExecutableShaderStage::glsl()
+/// method.
+struct ExecutableShaderStage {
+    /// @brief Reference to the stage definition
+    const ShaderStageDef& def;
+    /// @brief Reference to the parameter layout
+    const PipelineConfiguration& pipeline;
+
+    /// @brief Get the GLSL source code
+    HOTFISH_PUBLIC std::string glsl() const;
+    /// @brief Get the SPIR-V intermediate code
+    HOTFISH_PUBLIC std::vector<uint32_t> spirv() const;
+};
+
+inline ExecutableShaderStage ShaderStageDef::bind(const PipelineConfiguration& layout) const {
+    return ExecutableShaderStage { *this, layout };
+}
+
+struct ShaderDefImpl;
+
+/// @brief A shader definition (semi-compiled multi-stage shader with metadata)
+///
+/// This class contains the result of instantiating a @ref ShaderGraph against a
+/// set of vertex attributes. This results in a strictly-defined execution flow,
+/// broken into multiple shader stages. Each stage in @ref ShaderDef::stages can
+/// be bound to a @ref PipelineConfiguration, which describes buffer objects
+/// available to the stage (for example, materials buffers). Such a binding is
+/// represented by an @ref ExecutableShaderStage, which can be converted to
+/// SPIRV bytecode.
+class ShaderDef {
+    friend class DefBuilder;
+    std::unique_ptr<ShaderDefImpl> impl;
+
+   public:
+    /// @brief Pointer to a stage
+    using StagePtr = typename std::list<ShaderStageDef>::iterator;
+    /// @brief The stages in this shader
+    std::list<ShaderStageDef> stages;
+    /// @brief Shader parameters
+    std::vector<NameDef> parameters;
+    /// @brief Shader push constants
+    std::vector<NameDef> pushConstants;
+    /// @brief Texture slots
+    std::vector<std::string> textures;
+
+    /// @brief Add a new stage of a specific type
+    inline StagePtr add(ShaderStageDef::ShaderType type) {
+        stages.emplace_back(this, type);
+        return --stages.end();
+    }
+
+    HOTFISH_PUBLIC ShaderDef();
+    /// @brief Copy constructor
+    HOTFISH_PUBLIC ShaderDef(const ShaderDef& other);
+    /// @brief Move constructor
+    HOTFISH_PUBLIC ShaderDef(ShaderDef&& other);
+    /// @brief Destructor
+    HOTFISH_PUBLIC ~ShaderDef();
+
+    /// @brief Generate DOT code to visualize the shader pipeline
+    HOTFISH_PUBLIC std::string dotGraph() const;
+};
+
+template <typename... Args>
+inline auto ShaderGraph::compile(Args&&... args) const 
+    -> std::enable_if_t<(std::is_convertible_v<Args, NameDef> && ...), ShaderDef>
+{
+    auto arr = std::array<NameDef, sizeof...(Args)> { args... };
+    auto va = VertexAttributes(arr.begin(), arr.end());
+    return compile(va);
+}
+
+/// @brief Convenience method to construct @ref hotfish::Shader objects
+inline std::vector<uint32_t> toSpirv(const ExecutableShaderStage& stage) {
+    return stage.spirv();
+}
+
+} // namespace hotfish::shader
+
+#endif  // INC_HOTFISH_SHADERS_GRAPH_HPP

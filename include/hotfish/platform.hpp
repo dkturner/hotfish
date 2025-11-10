@@ -106,6 +106,90 @@ inline std::string uniqueId(std::string_view base = "x") {
     return id;
 }
 
+/// @brief Type-erasing polymorphic iterator
+/// @tparam T Reference type of the objects being iterated
+template <class T>
+class poly_iter {
+    struct concept_t {
+        virtual ~concept_t() = default;
+        virtual std::unique_ptr<concept_t> clone() const = 0;
+        virtual T& deref() const = 0;
+        virtual void incr() = 0;
+        virtual bool eq(const concept_t&) const = 0;
+    };
+    template <class It>
+    struct model_t : concept_t {
+        It it;
+        explicit model_t(It i) : it(i) {}
+        std::unique_ptr<concept_t> clone() const override {
+            return std::make_unique<model_t>(*this);
+        }
+        T& deref() const override { return const_cast<T&>(*it); }
+        void incr() override { ++it; }
+        bool eq(const concept_t& o) const override {
+            if (auto* m = dynamic_cast<const model_t*>(&o)) return it == m->it;
+            return false;
+        }
+    };
+    std::unique_ptr<concept_t> self;
+
+public:
+    /// @brief Iterator contract different_type
+    using difference_type = std::ptrdiff_t;
+    /// @brief Iterator contract value_type
+    using value_type = std::remove_reference_t<T>;
+    /// @brief Iterator contract reference
+    using reference = T;
+    /// @brief Iterator contract iterator_category
+    using iterator_category = std::forward_iterator_tag;
+
+    poly_iter() = default;
+    /// @brief Initialize with a concrete iterator
+    /// @tparam It Concrete iterator type
+    /// @param i Concrete iterator
+    template <class It>
+    poly_iter(It i) : self(std::make_unique<model_t<It>>(i)) {}
+    /// @brief Copy constructor
+    /// @param o Iterator to copy
+    poly_iter(const poly_iter& o) : self(o.self ? o.self->clone() : nullptr) {}
+    /// @brief Assignment operator
+    /// @param o Iterator to copy
+    /// @return A reference to *this
+    poly_iter& operator=(poly_iter o) {
+        self = std::move(o.self);
+        return *this;
+    }
+
+    /// @brief Dereference (get a reference to the object the iterator points to)
+    reference operator*() const { return self->deref(); }
+
+    /// @brief Move to the next object
+    poly_iter& operator++() {
+        self->incr();
+        return *this;
+    }
+    /// @brief Equality comparison with another `poly_iter`
+    bool operator==(const poly_iter& o) const {
+        if (!self && !o.self) return true;
+        if (!self || !o.self) return false;
+        return self->eq(*o.self);
+    }
+    /// @brief Inequality comparison with another `poly_iter`
+    bool operator!=(const poly_iter& o) const { return !(*this == o); }
+};
+
+/// @brief Type-erasing polymorphic range
+/// @tparam T Reference type of the objects in the range
+template <class T>
+struct poly_range {
+    poly_iter<T> b; ///< Beginning of the range
+    poly_iter<T> e; ///< End of the range
+    /// @brief Get an iterator for the beginning of the range
+    poly_iter<T> begin() const { return b; }
+    /// @brief Get an iterator for the end of the range
+    poly_iter<T> end() const { return e; }
+};
+
 } // namespace hotfish
 
 #endif // INC_HOTFISH_PLATFORM_HPP

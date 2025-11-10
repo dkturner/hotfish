@@ -354,7 +354,7 @@ inline int index(const std::vector<T>& items, const T& item) {
     return std::distance(items.begin(), std::find(items.begin(), items.end(), item));
 }
 
-HOTFISH_PUBLIC AbstractShaderNode::AbstractShaderNode(ShaderGraph* graph, std::string_view name) {
+HOTFISH_PUBLIC AbstractShaderNode::AbstractShaderNode(AbstractNodeContainer* graph, std::string_view name) {
     this->graph = graph;
     this->nodeName = name;
     contextNode = this;

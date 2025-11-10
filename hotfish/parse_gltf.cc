@@ -593,9 +593,9 @@ class Reader {
             auto mrTex = g.split(g.tex("metallicRoughnessTexture", mrUv));
             auto texUv = g.lookup<Vec2f>(binding("texcoord"), binding("baseColorTextureUV"));
             g.frag(g.pbr(
-                g.mul(g.tex("baseColorTexture", texUv), g.param<RGBA>("baseColorFactor")),
-                g.mul(&mrTex->b, g.param<float>("metallicFactor")),
-                g.mul(&mrTex->g, g.param<float>("roughnessFactor")),
+                g.tex("baseColorTexture", texUv) * g.param<RGBA>("baseColorFactor"),
+                g.pin(mrTex->b) * g.param<float>("metallicFactor"),
+                g.pin(mrTex->g) * g.param<float>("roughnessFactor"),
                 1.4f, 1.0f,
                 binding("normal")
             ));
