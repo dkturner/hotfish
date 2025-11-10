@@ -603,8 +603,12 @@ class Reader {
             auto def = g.compile(vertexAttrs);
             auto tq = scene->add<Technique>();
             tq->configuration = pipeline;
-            for (auto& stg : def.stages)
-                tq->setShader(ShaderType(stg.type), stg.bind(pipeline));
+            for (auto& stg : def.stages) {
+                auto bound = stg.bind(pipeline);
+                std::cout << "//---------------- " << stg.type << " ----------------" << std::endl;
+                std::cout << bound.glsl() << std::endl;
+                tq->setShader(ShaderType(stg.type), bound);
+            }
             std::cout << def.dotGraph() << std::endl;
             opaqueTechnique = tq;
         }

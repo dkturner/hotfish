@@ -742,6 +742,8 @@ struct ExecutableShaderStage {
     /// @brief Reference to the parameter layout
     const PipelineConfiguration& pipeline;
 
+    /// @brief Get the GLSL source code
+    HOTFISH_PUBLIC std::string glsl() const;
     /// @brief Get the SPIR-V intermediate code
     HOTFISH_PUBLIC std::vector<uint32_t> spirv() const;
 };

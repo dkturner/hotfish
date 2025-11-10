@@ -165,6 +165,23 @@ private:
     }
 
 public:
+    void compile(const std::vector<std::string>& texts) {
+        std::vector<const char*> str;
+        std::vector<int> len;
+        str.reserve(texts.size());
+        len.reserve(texts.size());
+        for (int i = 0; i < texts.size(); ++ i) {
+            str.push_back(texts[i].c_str());
+            len.push_back(texts[i].size());
+        }
+        shader.setStringsWithLengths(str.data(), len.data(), texts.size());
+        EShMessages messages = (EShMessages)(EShMsgDefault | EShMsgVulkanRules | EShMsgSpvRules);
+        if (!shader.parse(&resources, 100, false, messages)) {
+            auto log = shader.getInfoLog();
+            throw hotfish::ShaderCompileError(log);
+        }
+    }
+
     template <typename... Args>
     void compile(Args... source) {
         std::array<std::string_view, sizeof...(source)> sv = { source... };
@@ -1083,32 +1100,43 @@ static void validatePipelineBinding(const ShaderDef* shaderDef, const Executable
     }
 }
 
-HOTFISH_PUBLIC std::vector<uint32_t> ExecutableShaderStage::spirv() const {
-    const auto* shaderDef = this->def.shaderDef;
+inline std::vector<std::string> generateGLSL(const ExecutableShaderStage* stage) {
+    const auto* shaderDef = stage->def.shaderDef;
     if (shaderDef != nullptr)
-        validatePipelineBinding(shaderDef, this);
-    auto type = ShaderType(this->def.type);
-    auto shader = ShaderCompilerProvider::glsl(type);
+        validatePipelineBinding(shaderDef, stage);
     std::string pre;
     std::string defs;
-    if (type == ShaderType::vertex) {
+    if (stage->def.type == ShaderStageDef::ShaderType::vertexShader) {
         pre = VertexPreamble;
-        defs = stageIO(this->def.impl->vertexAttributes, this->def.outputs);
+        defs = stageIO(stage->def.impl->vertexAttributes, stage->def.outputs);
     } else {
         pre = FragmentPreamble;
-        defs += stageIO(this->def.inputs, {});
+        defs += stageIO(stage->def.inputs, {});
     }
-    if (this->pipeline.parameters.size() > 0) {
-        defs += structDef("Material", "m", this->pipeline.parameters);
+    if (stage->pipeline.parameters.size() > 0) {
+        defs += structDef("Material", "m", stage->pipeline.parameters);
         defs += "layout(std430, binding = 3) buffer MaterialSSBO { Material materials[]; };\n";
     }
     std::string pcs = structLayout("layout(push_constant) uniform PER_OBJECT",
-                                   "", this->pipeline.pushConstants, "pc");
-    hf_dbg("{1}\n{2}\n{3}", pre, defs, pcs, this->def.impl->main);
-    shader.compile(pre, defs, pcs, this->def.impl->main);
+                                   "", stage->pipeline.pushConstants, "pc");
+    return { pre, defs, pcs, stage->def.impl->main };
+}
+
+HOTFISH_PUBLIC std::vector<uint32_t> ExecutableShaderStage::spirv() const {
+    auto texts = generateGLSL(this);
+    auto type = ShaderType(this->def.type);
+    auto shader = ShaderCompilerProvider::glsl(type);
+    // hf_dbg("{1}\n{2}\n{3}", pre, defs, pcs, this->def.impl->main);
+    shader.compile(texts);
     return shader.link();
 }
 
+HOTFISH_PUBLIC std::string ExecutableShaderStage::glsl() const {
+    auto texts = generateGLSL(this);
+    std::stringstream str;
+    for (auto& s : texts) str << s << std::endl;
+    return str.str();
 }
 
-}
+} // namespace shader
+} // namespace hotfish
