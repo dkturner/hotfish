@@ -205,8 +205,8 @@ struct BuildGeometry {
         // auto& vertexBindings = pcs.layout->vertexBindings;
         int maxLoc = 0;
         for (auto& vi : vins) maxLoc = std::max(maxLoc, vi.location);
-        draw->vertexBuffers.resize(maxLoc);
-        draw->vertexBufferIndices.resize(maxLoc);
+        draw->vertexBuffers.resize(maxLoc + 1);
+        draw->vertexBufferIndices.resize(maxLoc + 1);
         int boundCount = 0;
         for (auto& vb : mesh->vertexData) {
             auto vi = std::find_if(vins.begin(), vins.end(), [&vb](auto& vi) {
@@ -218,7 +218,7 @@ struct BuildGeometry {
             }
             ++boundCount;
             auto dt = dtype(vi->type);
-            int buf;
+            int buf = 0;
             if (vb.stride != dtype_size(dt) || vb.type.type != dt.type || vb.type.nelems != dt.nelems) {
                 buf = build.bufferIndex(
                     vb.resource, vb.byteOffset,
