@@ -48,12 +48,10 @@ std::unique_ptr<PolygonMesh> createCloth() {
 int main() {
     ShaderGraph sg;
     sg.frag(sg.pbr(sg.tex("baseColorTexture")));
-    VertexAttributes va;
-    va.add<Vec3>("position");
-    va.add<Vec3>("normal");
-    va.add<Vec2>("uv");
-    // note bug --> normal not multiplied by pc.model
-    // 
+    VertexParameters va;
+    va.push_back(VertexParameter::position());
+    va.push_back(VertexParameter::normal());
+    va.push_back(VertexParameter::texCoord());
     auto def = sg.compile(va);
     auto pc = PipelineConfiguration();
     pc.parameters.add(glType<ImageUri>(), "baseColorTexture");

@@ -47,27 +47,19 @@ int main(int argc, char* argv[]) {
     auto mesh = scene->add<Mesh>();
     auto tex = scene->add<Texture>("cuboid.png");
     d1->set(tex)->then(mesh);
-    mesh->vertexBindings.emplace_back(VertexBinding {
-        vb, sizeof(Vec3), 0, v.size()*sizeof(Vec3), { {
-            VertexAttribute { 0, 0, 3, DType::float32 },
-            VERTEX_POSITION
-        } }
+    mesh->vertexData.emplace_back(VertexData {
+        DTypes::vec3, "position",
+        vb, 0, sizeof(Vec3), v.size()
     });
-    mesh->vertexBindings.emplace_back(VertexBinding{
-        nb,
-        sizeof(Vec3),
-        0,
-        n.size() * sizeof(Vec3),
-        {{VertexAttribute{0, 0, 3, DType::float32}, VERTEX_NORMAL}}});
-    mesh->vertexBindings.emplace_back(VertexBinding {
-        ub, sizeof(Vec2), 0, n.size()*sizeof(Vec2), { {
-            VertexAttribute { 0, 0, 2, DType::float32 },
-            VERTEX_TEXCOORD_0
-        } }
+    mesh->vertexData.emplace_back(VertexData {
+        DTypes::vec3, "normal",
+        vb, 0, sizeof(Vec3), v.size()
     });
-    mesh->indexBinding = {
-        ib, 0, 3*mappedTris.size(), DType::int32
-    };
+    mesh->vertexData.emplace_back(VertexData {
+        DTypes::vec2, "texcoord",
+        vb, 0, sizeof(Vec3), v.size()
+    });
+    mesh->indexData = {DType::int32, ib, 0, 3 * mappedTris.size()};
     auto rb = scene->addRenderer();
     auto c1 = rb->addDrawable(d1);
     auto rend = rb->create(window.get());

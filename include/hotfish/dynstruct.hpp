@@ -14,7 +14,7 @@ namespace hotfish {
 /// @brief A type declaration in GLSL
 struct GLSLType {
     /// @brief GLSL base type, e.g. "vec3"
-    std::string baseType;
+    std::string_view baseType;
     /// @brief Array dimensions, e.g. `float x[3][2]` would have dimensions {3, 2}
     ///
     /// If a dimension entry is zero, treat it as unsized.
@@ -29,6 +29,23 @@ struct GLSLType {
                 return false;
         return true;
     }
+
+    /// @brief Get the data size of this type
+    inline std::size_t size() const {
+        static std::unordered_map<std::string_view, std::size_t> sizes = {
+            {"mat4", 16*4}, {"mat3", 9*4}, {"ivec2", 2*4}, {"ivec3", 3*4},
+            {"vec2", 2*4}, {"vec3", 3*4}, {"vec4", 4*4},
+            {"float", 4}, {"int", 4}, {"uint", 4}, {"bool", 4}
+        };
+        auto it = sizes.find(baseType);
+        if (it == sizes.end())
+            throw std::logic_error(std::string("Unrecognized GLSL base type ") +
+                                   std::string(baseType));
+        auto n = it->second;
+        for (auto d : arrayDims)
+            n *= d;
+        return n;
+    }
 };
 
 namespace {
@@ -42,27 +59,34 @@ template <typename T> inline GLSLType glType() {
 }
 
 using hotfish::linalg::Mat4f;
+using hotfish::linalg::Mat3f;
 using hotfish::linalg::Vec2i;
 using hotfish::linalg::Vec3i;
 using hotfish::linalg::Vec2f;
 using hotfish::linalg::Vec3f;
 using hotfish::linalg::Vec4f;
 
-template<> inline GLSLType glType<Mat4f>() { return { "mat4", {}}; }
-template<> inline GLSLType glType<Vec2i>() { return { "ivec2", {}}; }
-template<> inline GLSLType glType<Vec3i>() { return { "ivec3", {}}; }
-template<> inline GLSLType glType<Vec2f>() { return { "vec2", {}}; }
-template<> inline GLSLType glType<Vec3f>() { return { "vec3", {}}; }
-template<> inline GLSLType glType<Vec4f>() { return { "vec4", {}}; }
-template<> inline GLSLType glType<RGB>() { return { "vec3", {}}; }
-template<> inline GLSLType glType<RGBA>() { return { "vec4", {}}; }
-template<> inline GLSLType glType<sRGB>() { return { "vec3", {}}; }
-template<> inline GLSLType glType<sRGBA>() { return { "vec4", {}}; }
-template<> inline GLSLType glType<float>() { return { "float", {}}; }
-template<> inline GLSLType glType<int32_t>() { return { "int", {}}; }
+template<> inline GLSLType glType<Mat4f>()    { return { "mat4", {}}; }
+template<> inline GLSLType glType<Mat3f>()    { return { "mat3", {}}; }
+template<> inline GLSLType glType<Vec2i>()    { return { "ivec2", {}}; }
+template<> inline GLSLType glType<Vec3i>()    { return { "ivec3", {}}; }
+template<> inline GLSLType glType<Vec2f>()    { return { "vec2", {}}; }
+template<> inline GLSLType glType<Vec3f>()    { return { "vec3", {}}; }
+template<> inline GLSLType glType<Vec4f>()    { return { "vec4", {}}; }
+template<> inline GLSLType glType<RGB>()      { return { "vec3", {}}; }
+template<> inline GLSLType glType<RGBA>()     { return { "vec4", {}}; }
+template<> inline GLSLType glType<sRGB>()     { return { "vec3", {}}; }
+template<> inline GLSLType glType<sRGBA>()    { return { "vec4", {}}; }
+template<> inline GLSLType glType<float>()    { return { "float", {}}; }
+template<> inline GLSLType glType<int32_t>()  { return { "int", {}}; }
 template<> inline GLSLType glType<uint32_t>() { return { "uint", {}}; }
-template<> inline GLSLType glType<bool>() { return { "bool", {}}; }
+template<> inline GLSLType glType<bool>()     { return { "bool", {}}; }
 
+/// @brief Construct a GLSL array-type
+/// @tparam T Element type
+/// @tparam ...Dims Dimension types (must be convertible to int)
+/// @param ...dims Array dimensions
+/// @return A `GLSLType` which is an array of `T` of the specified dimensions
 template<typename T, typename... Dims>
 inline GLSLType glArray(Dims&&... dims) {
     auto base = glType<T>();
@@ -457,7 +481,7 @@ template <>
 struct hash<hotfish::GLSLType> {
     /// @brief Gets the hash code for the `GLSLType` object
     std::size_t operator()(const hotfish::GLSLType& t) const {
-        std::size_t h = std::hash<std::string>()(t.baseType);
+        std::size_t h = std::hash<std::string_view>()(t.baseType);
         for (auto d : t.arrayDims) h ^= d + 0x9e3779b9 + (h << 6) + (h >> 2);
         return h;
     }

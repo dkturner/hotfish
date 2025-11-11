@@ -49,11 +49,11 @@ layout(set = 0, binding = 0) uniform UniformBufferObject {
     float time;
 } ubo;
 
-layout(std430, binding = 1) buffer LightBuffer {
+layout(std430, set = 0, binding = 1) buffer LightBuffer {
     Light lights[];
 };
 
-layout(binding = 2) uniform sampler2D samplers[];
+layout(set = 0, binding = 2) uniform sampler2D samplers[];
 
 
 float phongShading(vec4 material, vec3 eyeDir, vec3 lightDir, vec3 normal) {

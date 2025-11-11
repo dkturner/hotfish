@@ -64,6 +64,9 @@ struct RenderGraphBuildData {
     std::vector<joint_id> jointParents;
     std::vector<glm::mat4> inverseBinds;
     std::vector<uint32_t> jointLut;
+    std::set<Technique*> techniques;
+    std::vector<LightData> lights;
+    bool requireDefaultTechnique = false;
 
     RenderGraphBuildData(Scene* scene);
     

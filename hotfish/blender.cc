@@ -1485,24 +1485,22 @@ struct SceneReader {
             j += 3;
         }
         {
-            hotfish::scene::VertexBinding vb{};
+            auto& vb = mesh->vertexData.emplace_back();
+            vb.type = hotfish::DTypes::vec3;
+            vb.name = "position";
             vb.resource = mesh->scene->resources.add(vertexData.begin(), vertexData.end());
+            vb.byteOffset = 0;
             vb.stride = 3 * 4;
-            vb.attributes.push_back(hotfish::scene::NamedVertexAttribute{
-                .attribute = {0, 0, 3, hotfish::float32},
-                .name = hotfish::scene::VERTEX_POSITION});
-            vb.byteLength = vb.stride * totvert;
-            mesh->vertexBindings.emplace_back(std::move(vb));
+            vb.count = totvert;
         }
         {
-            hotfish::scene::VertexBinding vb{};
+            auto& vb = mesh->vertexData.emplace_back();
+            vb.type = hotfish::DTypes::vec3;
+            vb.name = "normal";
             vb.resource = mesh->scene->resources.add(normalData.begin(), normalData.end());
+            vb.byteOffset = 0;
             vb.stride = 3 * 4;
-            vb.attributes.push_back(hotfish::scene::NamedVertexAttribute{
-                .attribute = {1, 0, 3, hotfish::float32},
-                .name = hotfish::scene::VERTEX_NORMAL});
-            vb.byteLength = vb.stride * totvert;
-            mesh->vertexBindings.emplace_back(std::move(vb));
+            vb.count = totvert;
         }
         std::vector<int> polyData;
         polyData.resize(3 * tris.size());
@@ -1511,28 +1509,27 @@ struct SceneReader {
             polyData[j++] = tris[i].i1;
             polyData[j++] = tris[i].i2;
         }
-        mesh->indexBinding = {
+        mesh->indexData = {
+            .dtype = hotfish::DType::int32,
             .resource =
                 mesh->scene->resources.add(polyData.begin(), polyData.end()),
             .byteOffset = 0,
-            .indexCount = polyData.size(),
-            .dtype = hotfish::int32,
+            .stride = hotfish::dtype_size(hotfish::DType::int32),
+            .count = polyData.size(),
         };
         // UV bindings - hack until we do this properly and separate seams
         if (sumo.corners.hasProperty("UVMap")) {
-            hotfish::scene::VertexBinding ub{};
-            std::vector<g::Vec2> uvs;
             auto uv_data = sumo.corners.property<g::Vec2>("UVMap").data();
+            std::vector<g::Vec2> uvs;
             uvs.resize(totvert);
-            for (int i = 0; i < totvert; ++i)
-                uvs[i] = uv_data[sumo.v2c_any[i]];
-            ub.resource = mesh->scene->resources.add(uvs.begin(), uvs.end());
-            ub.attributes.push_back(hotfish::scene::NamedVertexAttribute{
-                .attribute = {2, 0, 2, hotfish::float32},
-                .name = hotfish::scene::VERTEX_TEXCOORD_0});
-            ub.stride = 2 * 4;
-            ub.byteLength = ub.stride * totvert;
-            mesh->vertexBindings.emplace_back(std::move(ub));
+            for (int i = 0; i < totvert; ++i) uvs[i] = uv_data[sumo.v2c_any[i]];
+            auto& vb = mesh->vertexData.emplace_back();
+            vb.type = hotfish::DTypes::vec2;
+            vb.name = "texcoord";
+            vb.resource = mesh->scene->resources.add(uvs.begin(), uvs.end());
+            vb.byteOffset = 0;
+            vb.stride = 2 * 4;
+            vb.count = uvs.size();
         }
         std::cout << "  mesh with " << tris.size() << " triangles" << std::endl;
         return mesh;

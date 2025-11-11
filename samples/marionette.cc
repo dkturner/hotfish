@@ -182,7 +182,8 @@ int main() {
         );
         gfx.scene->camera(cameraPos, vec3(0, 0, 1), vec3(0, 0, 1));
         DrawScope dc(window.get());
-        gfx.scene->drawBackground(dc);
+        // TODO
+        // gfx.scene->drawBackground(dc);
         gfx.riggedFigure->draw(dc);
         gfx.axes->draw(dc);
         for (auto& j : gfx.joints) {

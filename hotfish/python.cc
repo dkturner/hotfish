@@ -156,7 +156,7 @@ PYBIND11_MODULE(hotfish, hf) {
         .def("addVertexBinding", [](PipelineBuilder* self, int stride, const std::vector<VertexAttribute>& attributes) {
             return self->addVertexBinding(stride, attributes.size(), attributes.data());
         }, "Add a new binding to a list of vertex attributes", py::arg("stride"), py::arg("attributes"))
-        .def("addVertexBinding", [](PipelineBuilder* self, int loc, DType dtype, std::vector<int> sizes) {
+        .def("addVertexBinding", [](PipelineBuilder* self, int loc, DType dtype, std::vector<std::size_t> sizes) {
             return self->addVertexBinding(loc, dtype, sizes.size(), sizes.data());
         }, py::arg("location"), py::arg("dtype"), py::arg("sizes"))
         .def("addDescriptorSet", &PipelineBuilder::addDescriptorSet)
@@ -388,7 +388,7 @@ PYBIND11_MODULE(hotfish, hf) {
         in the mesh. By convention, meshes assume counter-clockwise vertex
         ordering on the front face.
         )DOC");
-    mesh
-        .def("getIndexResource", &Mesh::getIndexResource)
-    ;
+    // mesh
+    //     .def("getIndexResource", &Mesh::getIndexResource)
+    // ;
 }

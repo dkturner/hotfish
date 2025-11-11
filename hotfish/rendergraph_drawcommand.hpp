@@ -34,7 +34,8 @@ class DrawSetTextureIndex : public DrawCommand {
     DrawSetTextureIndex(int textureIndex) : textureIndex(textureIndex) {}
 
     void draw(RgDrawState& state, DrawContext* dc) override {
-        state.pcs.textureIndex = textureIndex;
+        //state.pcs.textureIndex = textureIndex;
+        // TODO
         state.pcsDirty = true;
     }
 };
@@ -60,7 +61,8 @@ class DrawSetSkin : public DrawCommand {
     }
 
     void draw(RgDrawState& state, DrawContext* dc) override {
-        state.pcs.jointTableIndex = jointTableIndex;
+        // state.pcs.jointTableIndex = jointTableIndex;
+        // TODO
         state.pcsDirty = true;
     }
 };

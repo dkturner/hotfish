@@ -16,8 +16,9 @@ layout(binding = 0) uniform UniformBufferObject {
 
 layout(push_constant) uniform PushConstants {
     mat4 model;
-    int textureIndex;
+    mat4 modelInv;
     int materialIndex;
+    int textureIndex;
     int jointTableIndex;
 } pc;
 

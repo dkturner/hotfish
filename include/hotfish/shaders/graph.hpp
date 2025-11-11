@@ -7,14 +7,84 @@
 
 namespace hotfish::shader {
 
+/// @brief Vector spaces
+///
+/// This is used as metadata for a shader input to indicate which space it lives in.
+enum class VectorSpace {
+    Nonvector,  ///< Input is not a vector
+    Object,     ///< Object (local) space
+    World,      ///< World space
+    Tangent,    ///< Tangent space
+    UV,         ///< UV (texture coordinate) space
+    View,       ///< View space (relative to camera)
+    Clip,       ///< Clip space (homogeneous)
+    NDC         ///< Normalized device coordinates (-1, -1, 0) -> (1, 1, 1)
+};
 
-/// @brief A list of vertex attributes
-class VertexAttributes : public std::list<NameDef> {
-public:
-    /// @brief Add a new attribute to the list
-    template <typename T> void add(std::string_view name) {
-        emplace_back(NameDef { glType<T>(), name });
-    }
+/// @brief Vector transformation class
+///
+/// This is used as metadata for a shader input to indicate how a vector transforms
+/// as its representation changes from space to space.
+enum class VectorTransform {
+    Nontransforming, ///< Does not transform
+    Point,           ///< Point-like (homogenous if a 4-vector)
+    Vector,          ///< Vector-like (magnitude and direction), or a ray if a 4-vector with w=0
+    Covector,        ///< Covector / dual vector - transforms by inverse-transpose
+    UV               ///< Texture space transforms
+};
+
+/// @brief Represents a vertex input to a shader graph
+///
+/// This is a contract for information the shader expects to be able to extract for
+/// each vertex. At later compilation and binding stages, the exact location and layout
+/// will be determined.
+struct VertexParameter {
+    GLSLType type;              ///< GLSL type
+    std::string name;           ///< Name of the parameter
+    VectorSpace space;          ///< Space the vector belongs to (if a vector)
+    VectorTransform transform;  ///< Transformation class (if a vector)
+
+    VertexParameter() = default;
+    /// @brief Construct with a type and name (nonvector, nontransforming)
+    /// @param type Data type
+    /// @param name Parameter name
+    /// @param space Vector space (default is `Nonvector`)
+    /// @param transform Vector transformation class (default is `Nontransforming`)
+    VertexParameter(
+        GLSLType type, std::string_view name,
+        VectorSpace space = VectorSpace::Nonvector,
+        VectorTransform transform = VectorTransform::Nontransforming)
+        : type(type), name(name), space(space), transform(transform) {}
+    /// @brief Construct from a `NameDef`
+    /// @param nameDef Name and type
+    VertexParameter(const NameDef& nameDef)
+        : VertexParameter(nameDef.type, nameDef.name) {}
+    /// @brief Vertex position parameter
+    inline static VertexParameter position() { return { glType<Vec3f>(), "position", VectorSpace::Object, VectorTransform::Point }; }
+    /// @brief Vertex normal parameter
+    inline static VertexParameter normal() { return { glType<Vec3f>(), "normal", VectorSpace::Object, VectorTransform::Covector }; }
+    /// @brief Vertex tangent parameter
+    inline static VertexParameter tangent() { return { glType<Vec4f>(), "tangent", VectorSpace::Object, VectorTransform::Vector }; }
+    /// @brief Vertex bitangent parameter
+    inline static VertexParameter bitangent() { return { glType<Vec4f>(), "bitangent", VectorSpace::Object, VectorTransform::Vector }; }
+    /// @brief Vertex texture coordinate
+    inline static VertexParameter texCoord() { return { glType<Vec2f>(), "texcoord", VectorSpace::UV, VectorTransform::UV }; }
+};
+
+/// @brief A list of vertex parameters
+typedef std::vector<VertexParameter> VertexParameters;
+
+/// @brief A vertex input to a shader pipeline
+///
+/// This resolves the location, uniquely identifying the input to the shader.
+/// `VertexInput` data is generated during compilation of a shader graph.
+///
+/// \see ShaderDef
+/// \see ShaderGraph::compile
+struct VertexInput {
+    GLSLType type;    ///< GLSL type of the input
+    std::string name; ///< (Unique) name of the input
+    int location;     ///< (Unique) location of the input
 };
 
 class ShaderDef;
@@ -26,7 +96,7 @@ class ShaderDef;
 /// a fragment shader. Graphs may be somewhat loosely defined, and the gaps
 /// will be filled in by the compiler. For example, one may omit the
 /// @ref VertexPosition node altogether, and the compiler will add a suitable
-/// default based on the vertex attributes available.
+/// default based on the vertex parameters available.
 ///
 /// The idiomatic way to define a shader graph in code is using the convenience
 /// methods defined in @ref NodeFactory, which allow a facsimile of shader code
@@ -53,7 +123,7 @@ class ShaderDef;
 /// nextNode->input = &prevNode->output;
 /// @endcode
 ///
-/// Once the graph is assembled, it can be linked to a set of vertex attributes
+/// Once the graph is assembled, it can be linked to a set of vertex parameters
 /// using @ref ShaderGraph::compile. This produces a @ref ShaderDef, consisting
 /// of multiple @ref ShaderStageDef instances (one for each shader type in the
 /// graph). Shader stages are then bound to a pipeline configuration using
@@ -141,15 +211,15 @@ public:
     }
 
     /// @brief Compile this graph to a shader definition
-    HOTFISH_PUBLIC ShaderDef compile(const VertexAttributes& vertexAttributes) const;
+    HOTFISH_PUBLIC ShaderDef compile(const VertexParameters& vertexParameters) const;
 
     /// @brief Compile this graph to a shader definition
-    /// @tparam ...Args Argument types, should be of type `NameDef`
-    /// @param ...args `NameDef`s for each of the vertex attributes
+    /// @tparam ...Args Argument types, should be of type `VertexParameter`
+    /// @param ...args `VertexParameter`s for each of the vertex parameters
     /// @return A @ref ShaderDef
     template <typename... Args>
     auto compile(Args&&... args) const
-        -> std::enable_if_t<(std::is_convertible_v<Args, NameDef> && ...), ShaderDef>;
+        -> std::enable_if_t<(std::is_convertible_v<Args, VertexParameter> && ...), ShaderDef>;
 };
 
 struct ExecutableShaderStage;
@@ -253,11 +323,13 @@ class ShaderDef {
     friend class DefBuilder;
     std::unique_ptr<ShaderDefImpl> impl;
 
-   public:
+public:
     /// @brief Pointer to a stage
     using StagePtr = typename std::list<ShaderStageDef>::iterator;
     /// @brief The stages in this shader
     std::list<ShaderStageDef> stages;
+    /// @brief The vertex inputs
+    std::vector<VertexInput> vertexInputs;
     /// @brief Shader parameters
     std::vector<NameDef> parameters;
     /// @brief Shader push constants
@@ -285,10 +357,10 @@ class ShaderDef {
 
 template <typename... Args>
 inline auto ShaderGraph::compile(Args&&... args) const 
-    -> std::enable_if_t<(std::is_convertible_v<Args, NameDef> && ...), ShaderDef>
+    -> std::enable_if_t<(std::is_convertible_v<Args, VertexParameter> && ...), ShaderDef>
 {
-    auto arr = std::array<NameDef, sizeof...(Args)> { args... };
-    auto va = VertexAttributes(arr.begin(), arr.end());
+    auto arr = std::array<VertexParameter, sizeof...(Args)>{args...};
+    auto va = VertexParameters(arr.begin(), arr.end());
     return compile(va);
 }
 

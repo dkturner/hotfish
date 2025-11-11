@@ -642,7 +642,7 @@ std::string structLayout(std::string_view layout, std::string_view prefix, const
 struct ShaderStageDefImpl {
     std::string main;
     std::vector<AbstractShaderNode*> nodes;
-    std::vector<NameDef> vertexAttributes;
+    std::vector<VertexInput> vertexInputs;
 };
 
 HOTFISH_PUBLIC ShaderStageDef::ShaderStageDef(ShaderDef* def, ShaderStageDef::ShaderType type)
@@ -768,7 +768,7 @@ struct DefBuilder {
     using StagePtr = ShaderDef::StagePtr;
     ShaderGraph* graph;
     ShaderDef def;
-    std::unordered_map<std::string, GLSLType> vertexAttributes;
+    std::unordered_map<std::string, VertexParameter> vertexAttributes;
     std::unordered_multimap<std::string, AbstractInput*> parameters;
     std::unordered_multimap<std::string, AbstractInput*> vertexInputs;
     std::vector<StageTransitionNode*> transitions;
@@ -779,12 +779,12 @@ struct DefBuilder {
     StagePtr fragment;
 
     DefBuilder(const ShaderGraph& graph,
-               const std::list<NameDef>& vertexAttributes)
+               const VertexParameters& vertexParameters)
         : def() {
         def.impl->graph = graph; // Make a copy
         this->graph = &def.impl->graph;
-        for (auto& a : vertexAttributes)
-            this->vertexAttributes.insert_or_assign(a.name, a.type);
+        for (auto& a : vertexParameters)
+            this->vertexAttributes.insert_or_assign(a.name, a);
     }
 
     void build() {
@@ -795,8 +795,9 @@ struct DefBuilder {
         vertex->outputs.emplace_back(glType<Vec3f>(), "xCameraPosition");
         fragment->inputs.emplace_back(glType<Vec3f>(), "xCameraPosition");
         add_default_attributes();
+        int loc = 0;
         for (auto [n, t] : this->vertexAttributes)
-            vertex->impl->vertexAttributes.emplace_back(t, "v_" + n);
+            vertex->impl->vertexInputs.emplace_back(t.type, std::string("v_" + n), loc++);
         add_missing_outputs();
         upcast_inputs();
         split_shaders();
@@ -846,7 +847,8 @@ struct DefBuilder {
     }
 
     void add_default_attributes() {
-        vertexAttributes.try_emplace("position", "vec3");
+        for (auto vp : { VertexParameter::position() })
+            vertexAttributes.try_emplace(vp.name, vp);
         pushConstants.emplace_back(glType<Mat4f>(), "model");
         pushConstants.emplace_back(glType<Mat4f>(), "modelInv");
         pushConstants.emplace_back(glType<int>(), "materialIndex");
@@ -955,7 +957,7 @@ struct DefBuilder {
 
     BindingNode* create_binding_node(AbstractInput* in, BindingScope scope) {
         if (in->glType().arrayDims.size() > 0) throw std::logic_error("array bindings not supported");
-        const auto& glType = (scope == BindingScope::VERTEX) ? vertexAttributes[in->binding()->name()] : in->glType();
+        const auto& glType = (scope == BindingScope::VERTEX) ? vertexAttributes[in->binding()->name()].type : in->glType();
         if (glType.arrayDims.size() > 0) 
             return cons_binding<ArrayRef>(scope, in->binding()->name());
         const auto& type = glType.baseType;
@@ -983,7 +985,7 @@ struct DefBuilder {
                     } else {
                         auto b = create_binding_node(i, BindingScope::VERTEX);
                         graph->link(b->valueOutput(), i);
-                        vertexInputs.insert({i->binding()->name(), generate_upcast(i, it->second)});
+                        vertexInputs.insert({i->binding()->name(), generate_upcast(i, it->second.type)});
                     }
                 }
             }
@@ -1045,8 +1047,8 @@ struct DefBuilder {
     }
 };
 
-HOTFISH_PUBLIC ShaderDef ShaderGraph::compile(const VertexAttributes& vertexAttributes) const {
-    auto builder = DefBuilder(*this, vertexAttributes);
+HOTFISH_PUBLIC ShaderDef ShaderGraph::compile(const VertexParameters& vertexParameters) const {
+    auto builder = DefBuilder(*this, vertexParameters);
     builder.build();
     return std::move(builder.def);
 }
@@ -1108,14 +1110,21 @@ inline std::vector<std::string> generateGLSL(const ExecutableShaderStage* stage)
     std::string defs;
     if (stage->def.type == ShaderStageDef::ShaderType::vertexShader) {
         pre = VertexPreamble;
-        defs = stageIO(stage->def.impl->vertexAttributes, stage->def.outputs);
+        auto& vi = stage->def.impl->vertexInputs;
+        std::sort(vi.begin(), vi.end(), [](const auto& a, const auto& b) { 
+            return std::cmp_less(a.location, b.location); });
+        std::vector<NameDef> vinputs;
+        vinputs.reserve(vi.size());
+        std::transform(vi.begin(), vi.end(), std::back_inserter(vinputs),
+                       [](const auto& p) { return NameDef{p.type, p.name}; });
+        defs = stageIO(vinputs, stage->def.outputs);
     } else {
         pre = FragmentPreamble;
         defs += stageIO(stage->def.inputs, {});
     }
     if (stage->pipeline.parameters.size() > 0) {
         defs += structDef("Material", "m", stage->pipeline.parameters);
-        defs += "layout(std430, binding = 3) buffer MaterialSSBO { Material materials[]; };\n";
+        defs += "layout(std430, set = 1, binding = 0) buffer MaterialSSBO { Material materials[]; };\n";
     }
     std::string pcs = structLayout("layout(push_constant) uniform PER_OBJECT",
                                    "", stage->pipeline.pushConstants, "pc");

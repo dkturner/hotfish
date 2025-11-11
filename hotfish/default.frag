@@ -89,8 +89,9 @@ layout(std430, binding = 3) buffer LightBuffer {
 
 layout(push_constant) uniform PER_OBJECT {
     mat4 model;
-    int textureIndex;
+    mat4 modelInv;
     int materialIndex;
+    int textureIndex;
     int jointTableIndex;
 } pc;
 

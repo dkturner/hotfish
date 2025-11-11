@@ -346,7 +346,8 @@ int main() {
         view.model = dragRotation * simRotation;
 
         hotfish::DrawScope d(app.get());
-        renderer->drawBackground(d);
+        // TODO
+        // renderer->drawBackground(d);
         hand->draw(d, cursorTransform);
         ball->draw(d);
         mode->draw(d, modeXf * modeDragRotation);

@@ -273,21 +273,44 @@ class BlendFactor {
     Value value;
 };
 
-enum DType {
-    float32 = 0x02,
-    float64 = 0x03,
-    int8    = 0x10,
-    int16   = 0x11,
-    int32   = 0x12,
-    int64   = 0x13,
-    uint8   = 0x20,
-    uint16  = 0x21,
-    uint32  = 0x22,
-    uint64  = 0x23
+/// @brief Primitive data types
+enum class DType {
+    float8  = 0x00,  ///< 8-bit float
+    float16 = 0x01,  ///< 16-bit float
+    float32 = 0x02,  ///< 32-bit float
+    float64 = 0x03,  ///< 64-bit float
+    int8    = 0x10,  ///< 8-bit signed
+    int16   = 0x11,  ///< 16-bit signed
+    int32   = 0x12,  ///< 32-bit signed
+    int64   = 0x13,  ///< 64-bit signed
+    uint8   = 0x20,  ///< 8-bit unsigned
+    uint16  = 0x21,  ///< 16-bit unsigned
+    uint32  = 0x22,  ///< 32-bit unsigned
+    uint64  = 0x23   ///< 64-bit unsigned
 };
 
-inline size_t dtype_size(DType dtype) { return 1 << (dtype & 3); }
-inline bool dtype_is_float(DType dtype) { return (dtype & 0xf0) == 0; }
+/// @brief Return the size of a data type in bytes
+inline size_t dtype_size(DType dtype) { return 1 << (int(dtype) & 3); }
+/// @brief `true` if the dtype is floating-point
+inline bool dtype_is_float(DType dtype) { return (int(dtype) & 0xf0) == 0; }
+
+/// @brief A vector of primitive types
+struct DTypeVec {
+    DType type;         ///< Primitive type
+    std::size_t nelems; ///< Number of elements in the vector
+};
+
+/// @brief Return the size of a vector data type in bytes
+inline size_t dtype_size(DTypeVec vectype) { return dtype_size(vectype.type) * vectype.nelems; }
+
+/// @brief Convenience constexprs for standard data formats
+struct DTypes {
+    constexpr static DTypeVec vec2 = {DType::float32, 2};   ///< float 2-vector
+    constexpr static DTypeVec vec3 = {DType::float32, 3};   ///< float 3-vector
+    constexpr static DTypeVec vec4 = {DType::float32, 4};   ///< float 4-vector
+    constexpr static DTypeVec mat3 = {DType::float32, 9};   ///< float 3x3 matrix
+    constexpr static DTypeVec mat4 = {DType::float32, 16};  ///< float 4x4 matrix
+};
 
 enum PrimitiveTopology {
     POINT_LIST = 0,
@@ -303,17 +326,17 @@ enum PrimitiveTopology {
     PATCH_LIST = 10
 };
 
-struct AttributeLayout {
-    size_t byteOffset;
-    size_t stride;
-    DType dtype;
-};
-
+/// @brief A vertex attribute defined in a shader
+///
+/// This structure defines a single vertex attribute: there may be multiple
+/// attributes in a single binding (e.g. an interlaced struct of positions
+/// and normals). Each vertex attribute is uniquely identified by its
+/// `location`.
 struct VertexAttribute {
-    int location;
-    size_t byteOffset;
-    size_t elementCount;
-    DType dtype;
+    int location;         ///< Shader input location number
+    size_t byteOffset;    ///< Byte offset within the binding structure
+    size_t elementCount;  ///< Number of elements in the attribute (e.g. 3 for vec3)
+    DType dtype;          ///< Data type of each element (e.g. float for vec3)
 };
 
 enum BufferMapping {
@@ -349,6 +372,7 @@ struct BufferRegion {
     Buffer* buffer;
     size_t byteOffset;
     size_t byteSize;
+    size_t stride;
 };
 
 class Image : public Resource {
@@ -475,7 +499,7 @@ class PipelineBuilder {
     virtual void vertexShader(const Shader& shader) = 0;
     virtual binding_t addVertexBinding(int stride, int numAttributes,
                                        const VertexAttribute* attributes) = 0;
-    inline binding_t addVertexBinding(int loc, DType dtype, int numAttributes, const int* elementCounts) {
+    inline binding_t addVertexBinding(int loc, DType dtype, int numAttributes, const std::size_t* elementCounts) {
         VertexAttribute attrs[numAttributes];
         int ofs = 0;
         for (int i = 0; i < numAttributes; ++ i) {
@@ -494,7 +518,7 @@ class PipelineBuilder {
                                 std::data(attributes));
     }
     inline binding_t addVertexBinding(int loc, DType dtype,
-                                      std::initializer_list<int> sizes) {
+                                      std::initializer_list<std::size_t> sizes) {
         return addVertexBinding(loc, dtype, sizes.size(), sizes.begin());
     }
     virtual void fragmentShader(const Shader& shader) = 0;
@@ -573,9 +597,9 @@ public:
     inline void vertexBuffer(BufferRegion region) {
         vertexBuffer(0, region.buffer, region.byteOffset);
     }
-    virtual void indexBuffer(Buffer* buffer, size_t offset, DType dtype=uint32) = 0;
+    virtual void indexBuffer(Buffer* buffer, size_t offset, DType dtype = DType::uint32) = 0;
     inline void indexBuffer(Buffer* buffer) { indexBuffer(buffer, 0); }
-    inline void indexBuffer(BufferRegion region, DType dtype=uint32) {
+    inline void indexBuffer(BufferRegion region, DType dtype = DType::uint32) {
         indexBuffer(region.buffer, region.byteOffset, dtype);
     }
     virtual void pushConstants(const char* data, size_t size, size_t offset) = 0;

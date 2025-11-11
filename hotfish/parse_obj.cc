@@ -27,60 +27,41 @@ class WavefrontObjReader {
             auto mesh = scene->add<hotfish::scene::Mesh>();
             mesh->name = kv.first;
             container->add(mesh);
-            mesh->indexBinding = {
-                .resource = scene->resources.add(kv.second.triangles.begin(),
-                                                 kv.second.triangles.end()),
+            mesh->indexData = {
+                .dtype = hotfish::DType::int32,
+                .resource = scene->resources.add(
+                    kv.second.triangles.begin(), kv.second.triangles.end()),
                 .byteOffset = 0,
-                .indexCount = kv.second.triangles.size(),
-                .dtype = hotfish::int32};
-            mesh->vertexBindings.emplace_back(hotfish::scene::VertexBinding {
+                .stride = sizeof(int32_t),
+                .count = kv.second.triangles.size(),
+            };
+            mesh->vertexData.emplace_back(hotfish::scene::VertexData {
+                .type = hotfish::DTypes::vec3,
+                .name = "position",
                 .resource = resource,
-                .stride = 3 * sizeof(float),
                 .byteOffset = kv.second.vertexOffset,
-                .byteLength = kv.second.vertexData.size() * 3 * 4,
-                .attributes = { {
-                    .attribute = { 
-                        .location = 0,
-                        .byteOffset = 0,
-                        .elementCount = 3,
-                        .dtype=hotfish::DType::float32
-                    },
-                    .name = hotfish::scene::VERTEX_POSITION
-                } }
+                .stride = 3 * sizeof(float),
+                .count = kv.second.vertexData.size() / 3
             });
             if (kv.second.normalData.size() > 0) {
-                mesh->vertexBindings.emplace_back(hotfish::scene::VertexBinding {
+                mesh->vertexData.emplace_back(hotfish::scene::VertexData{
+                    .type = hotfish::DTypes::vec3,
+                    .name = "normal",
                     .resource = resource,
-                    .stride = 3 * sizeof(float),
                     .byteOffset = kv.second.normalOffset,
-                    .byteLength = kv.second.normalData.size() * 3 * 4,
-                    .attributes = { {
-                        .attribute = { 
-                            .location = 1,
-                            .byteOffset = 0,
-                            .elementCount = 3,
-                            .dtype=hotfish::DType::float32
-                        },
-                        .name = hotfish::scene::VERTEX_NORMAL
-                    } }
+                    .stride = 3 * sizeof(float),
+                    .count = kv.second.normalData.size() / 3
                 });
             }
             size_t texCoordSize = tex2 ? 2 : 3;
             if (kv.second.textureData.size() > 0) {
-                mesh->vertexBindings.emplace_back(hotfish::scene::VertexBinding {
+                mesh->vertexData.emplace_back(hotfish::scene::VertexData{
+                    .type = {hotfish::DType::float32, texCoordSize},
+                    .name = "texcoord",
                     .resource = resource,
-                    .stride = texCoordSize * sizeof(float),
                     .byteOffset = kv.second.textureOffset,
-                    .byteLength = kv.second.textureData.size() * texCoordSize,
-                    .attributes = { {
-                        .attribute = { 
-                            .location = 2,
-                            .byteOffset = 0,
-                            .elementCount = texCoordSize,
-                            .dtype = hotfish::DType::float32
-                        },
-                        .name = hotfish::scene::VERTEX_TEXCOORD_0
-                    } }
+                    .stride = texCoordSize * sizeof(float),
+                    .count = kv.second.textureData.size() / texCoordSize
                 });
             }
         }

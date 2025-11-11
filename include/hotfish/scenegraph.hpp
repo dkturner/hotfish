@@ -5,15 +5,37 @@
 #include <list>
 #include <istream>
 #include <iterator>
+#include <memory>
 #include <type_traits>
 #include <typeindex>
 #include <hotfish/hotfish.hpp>
 #include <hotfish/linalg.hpp>
+#include <hotfish/geometry.hpp>
 #include <hotfish/dynstruct.hpp>
 #include <hotfish/shadergraph.hpp>
 
 namespace hotfish {
 namespace scene {
+
+/// @brief Get the @ref hotfish::DTypeVec equivalent to a @ref hotfish::GLSLType
+inline DTypeVec dtype(const GLSLType& glslType) {
+    static std::unordered_map<std::string_view, DTypeVec> map = {
+        {"mat4", {DType::float32, 16}}, {"mat3", {DType::float32, 9}},
+        {"ivec2", {DType::int32, 2}},   {"ivec3", {DType::int32, 3}},
+        {"vec2", {DType::float32, 2}},  {"vec3", {DType::float32, 3}},
+        {"vec4", {DType::float32, 4}},  {"float", {DType::float32, 1}},
+        {"int", {DType::int32, 1}},     {"uint", {DType::uint32, 1}},
+        {"bool", {DType::uint32, 1}}
+    };
+    auto it = map.find(glslType.baseType);
+    if (it == map.end())
+        throw std::logic_error(std::string("Unrecognized GLSL type ") +
+                               std::string(glslType.baseType));
+    DTypeVec t = it->second;
+    for (auto d : glslType.arrayDims)
+        t.nelems *= d;
+    return t;
+}
 
 #define HOTFISH_ACCEPTS_VISITORS(Namespace, ClassName) \
     void acceptImpl(hotfish::scene::helpers::SceneNodeVisitorBase& visitor) override;
@@ -177,8 +199,6 @@ public:
     Window* HOTFISH_PUBLIC window() const;
     /// @brief Retrieve a drawable by its ID
     Drawable* HOTFISH_PUBLIC drawable(drawable_id node);
-    /// @brief [Deprecated] Draw the scene background
-    void HOTFISH_PUBLIC drawBackground(DrawContext* dc);
 
     /// @brief Retrieve a set of drawables by their IDs
     template <typename ...Ids>
@@ -265,7 +285,7 @@ private:
     struct impl;
     std::unique_ptr<impl> pImpl;
 
-    HOTFISH_PUBLIC RenderGraph(std::unique_ptr<impl> pImpl);
+    HOTFISH_PUBLIC RenderGraph(std::unique_ptr<impl>&& pImpl);
     void HOTFISH_PUBLIC worldRay(WindowCoordinate coord, float result[2][3]);
     void HOTFISH_PUBLIC slerpCamera(float cpos[3], float fp[3], float up[3], float transitionTime);
     void HOTFISH_PUBLIC setCamera(float m[4][4]);
@@ -1204,7 +1224,9 @@ public:
     /// @brief Pipeline features, used to determine pass dependencies
     std::vector<PipelineFeature> features;
     /// @brief Pipeline configuration - parameters, push constants, etc.
-    hotfish::shader::PipelineConfiguration configuration;
+    shader::PipelineConfiguration configuration;
+    /// @brief The vertex inputs
+    std::vector<shader::VertexInput> vertexInputs;
     /// @brief `true` if this pipeline has a shader for the specified stage
     bool hasShader(hotfish::ShaderType type) const {
         return m_shaders.find(type) != m_shaders.end();
@@ -1380,60 +1402,51 @@ class Skin : public ContainerBase {
     HOTFISH_ACCEPTS_VISITORS(hotfish, Skin)
 };
 
-constexpr auto VERTEX_POSITION = "POSITION";
-constexpr auto VERTEX_NORMAL = "NORMAL";
-constexpr auto VERTEX_TANGENT = "TANGENT";
-constexpr auto VERTEX_TEXCOORD_0 = "TEXCOORD_0";
-constexpr auto VERTEX_TEXCOORD_1 = "TEXCOORD_1";
-constexpr auto VERTEX_TEXCOORD_2 = "TEXCOORD_2";
-constexpr auto VERTEX_TEXCOORD_3 = "TEXCOORD_3";
-constexpr auto VERTEX_TEXCOORD_4 = "TEXCOORD_4";
-constexpr auto VERTEX_TEXCOORD_5 = "TEXCOORD_5";
-constexpr auto VERTEX_TEXCOORD_6 = "TEXCOORD_6";
-constexpr auto VERTEX_JOINTS_0 = "JOINTS_0";
-constexpr auto VERTEX_JOINTS_1 = "JOINTS_1";
-constexpr auto VERTEX_WEIGHTS_0 = "WEIGHTS_0";
-constexpr auto VERTEX_WEIGHTS_1 = "WEIGHTS_1";
 
-struct NamedVertexAttribute {
-    VertexAttribute attribute;
-    std::string name;
-    operator VertexAttribute&() { return attribute; }
-    operator const VertexAttribute&() const { return attribute; }
+/// @brief Vertex data associated with a mesh
+///
+/// This represents concrete storage of mesh vertex data in a resource stream.
+/// During render graph construction, vertex data will be matched by name and
+/// type with the vertex inputs expected by a @ref Technique. This allows data
+/// to be streamed to the correct part of the shader pipeline.
+struct VertexData {
+    DTypeVec type;           ///< The type of the elements in the array
+    std::string name;        ///< The name of the vertex data array
+    resource_t resource;     ///< The resource stream that stores the data
+    std::size_t byteOffset;  ///< The byte offset within the stream
+    std::size_t stride;      ///< The stride (bytes between each array entry)
+    std::size_t count;       ///< The number of elements in the array
+
+    /// @brief Get the size (in bytes) of the data, not counting `byteOffset`
+    std::size_t byteSize() const { return stride * count; }
 };
 
-struct VertexBinding {
-    resource_t resource;
-    size_t stride;
-    size_t byteOffset;
-    size_t byteLength;
-    std::vector<NamedVertexAttribute> attributes;
+/// @brief Index data associated with a mesh
+///
+/// This represents concrete storage of mesh index data in a resource stream.
+struct IndexData {
+    DType dtype = DType::uint32; ///< The data type of the indices
+    resource_t resource;         ///< The resource stream that stores the data
+    std::size_t byteOffset;      ///< The byte offset within the stream
+    std::size_t stride;          ///< The stride (bytes between each array entry)
+    std::size_t count;           ///< The number of elements in the array
 };
 
-struct IndexBinding {
-    resource_t resource;
-    size_t byteOffset;
-    size_t indexCount;
-    DType dtype = DType::uint32;
-};
-
+/// @brief Mesh data node
+///
+/// Mesh data is stored as a collection of one of the @see PrimitiveTopology
+/// types. At a minimum it should include indices and vertex positions, but
+/// an arbitrary set of vertex data can also be included.
 class Mesh : public SceneNode {
 public:
-    std::vector<VertexBinding> vertexBindings;
-    IndexBinding indexBinding;
-    PrimitiveTopology topology;
-    float bbox[2][3];
-
-    inline Resource getVertexResource(int bindingIndex) {
-        return scene->resources[vertexBindings[bindingIndex].resource];
-    }
-
-    inline Resource getIndexResource() const {
-        return scene->resources[indexBinding.resource];
-    }
+    std::vector<VertexData> vertexData;  ///< The vertex data streams
+    IndexData indexData;                 ///< The index data stream
+    PrimitiveTopology topology;          ///< The primitive topology
 
 protected:
     friend class Scene;
+    /// @brief Construct an empty `Mesh` object
+    /// @param scene Required scene parameter; see @ref Scene::add
     Mesh(Scene* scene) : SceneNode(scene), topology(TRIANGLE_LIST) {}
     // Mesh(Scene* scene, const PolygonMesh& mesh) : SceneNode(scene), topology(TRIANGLE_LIST) {
     //     auto [tris, pis] = mesh.triangulate();
@@ -1448,6 +1461,10 @@ protected:
     // }
 
     HOTFISH_ACCEPTS_VISITORS(hotfish, Mesh)
+
+private:
+    std::unique_ptr<geom::TriangleMesh> trimesh;
+    std::unique_ptr<geom::PolygonMesh> polymesh;
 };
 
 class FloorPattern {

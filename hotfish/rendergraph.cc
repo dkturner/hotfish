@@ -9,99 +9,20 @@ static const glm::mat4 OpenGLToVulkan(1.0f,  0.0f, 0.0f, 0.0f,
                                       0.0f,  0.0f, 1.0f, 0.0f,
                                       0.0f,  0.0f, 0.0f, 1.0f);
 
-extern "C" uint8_t  transparent_frag_spv_data[];
-extern "C" unsigned transparent_frag_spv_size;
-extern "C" uint8_t  transparent_vert_spv_data[];
-extern "C" unsigned transparent_vert_spv_size;
 extern "C" uint8_t  interpass_frag_spv_data[];
 extern "C" unsigned interpass_frag_spv_size;
 extern "C" uint8_t  interpass_vert_spv_data[];
 extern "C" unsigned interpass_vert_spv_size;
-extern "C" uint8_t  horizon_frag_spv_data[];
-extern "C" unsigned horizon_frag_spv_size;
-extern "C" uint8_t  horizon_vert_spv_data[];
-extern "C" unsigned horizon_vert_spv_size;
 
 
-struct TransparencyPass {
-    RenderResources* graph;
-    Subpass* subpass;
-    DescriptorSet* descriptorSet;
-    binding_t uniformBinding;
-    binding_t inputColorBinding;
-    Pipeline* pipeline;
-    TransparencyPass* m_next;
-
-    TransparencyPass(RenderResources* graph) : graph(graph) {
-        m_next = nullptr;
-        build();
-    }
-
-    ~TransparencyPass() {
-        if (m_next != nullptr) delete m_next;
-    }
-
-    void build() {
-        subpass = graph->renderPass->addSubpass();
-        subpass->waitFor(graph->geometrySubpass);
-        auto dsb = graph->rg->addDescriptorSet();
-        uniformBinding = dsb->addUniform<Uniforms>();
-        dsb->addTextureArray(graph->images);
-        dsb->addUniform(graph->materialsBuffer);
-        inputColorBinding = dsb->addInputAttachment(colorAttachment);
-        descriptorSet = dsb->create();
-        auto pb = graph->rg->addPipeline();
-        pb->vertexShader(
-            Shader(transparent_vert_spv_data, transparent_vert_spv_size));
-        pb->fragmentShader(
-            Shader(transparent_frag_spv_data, transparent_frag_spv_size));
-        pb->addVertexBinding(0, DType::float32, {3});
-        pb->addVertexBinding(1, DType::float32, {3});
-        pb->addVertexBinding(2, DType::float32, {2});
-        pb->addVertexBinding(3, DType::uint8, {4});
-        pb->addVertexBinding(4, DType::float32, {4});
-        pb->addDescriptorSet(descriptorSet);
-        pb->addPushConstants<DefaultPushConstants>();
-        pipeline = pb->attach(subpass);
-    }
-
-    void initPipeline(DrawContext* dc) {
-        dc->primitiveTopology(TRIANGLE_LIST);
-        dc->pipeline(pipeline);
-        dc->descriptorSet(0, descriptorSet);
-        dc->setUniform(descriptorSet, uniformBinding, graph->uniforms);
-    }
-
-    TransparencyPass* next() { return nullptr; }
-
-    void append(TransparencyPass* pass) {
-        if (m_next == nullptr) {
-            m_next = pass;
-            m_next->subpass->waitFor(this->subpass);
-        } else
-            m_next->append(pass);
-    }
-};
-
-RenderResources::RenderResources(ResourceGroup* prg, RenderPass* rp) {
+RenderResources::RenderResources(ResourceGroup* prg) {
     rg = prg->addResourceGroup();
-    if (rp == nullptr)
-        renderPass = this->rg->addRenderPass(MSAA_4X);
-    else
-        renderPass = rp;
+    outputPass = {};
     lastWindowSize = {};
-    defaultPipeline = nullptr;
-    horizonPipeline = nullptr;
     uniforms.view =
         glm::lookAt(glm::vec3(0.0f, -40.0f, 25.0f), glm::vec3(0.0f, 0.0f, 5.0f),
                     glm::vec3(0.0f, 0.0f, 1.0f));
     uniforms.viewInv = glm::inverse(uniforms.view);
-    pushConstants = DefaultPushConstants{
-        .model = glm::mat4(1.0f),
-        .textureIndex = -1,
-        .materialIndex = 0,
-        .jointTableIndex = -1,
-    };
 }
 
 RenderResources::~RenderResources() {
@@ -128,30 +49,6 @@ Buffer* RenderResources::createStridedBuffer(
     return buf;
 }
 
-void RenderResources::drawBackground(int horizonIdx, DrawContext* dc) {
-    if (horizonPipeline == nullptr) return;
-    // dc->pipeline(horizonPipeline);
-    // dc->descriptorSet(0, horizonDescriptorSet);
-    // dc->setUniform(horizonDescriptorSet, uniformBinding, uniforms);
-    // dc->setUniform(horizonDescriptorSet, horizonBinding,
-    //                horizonUniforms[horizonIdx]);
-    // dc->primitiveTopology(TRIANGLE_FAN);
-    // dc->drawVertices(4);
-}
-
-void RenderResources::buildHorizonPipeline() {
-    // auto dsb = rg->addDescriptorSet();
-    // dsb->addUniform<Uniforms>();
-    // horizonBinding = dsb->addUniform<HorizonUniforms>();
-    // horizonDescriptorSet = dsb->create();
-    // auto pb = rg->addPipeline();
-    // pb->vertexShader(Shader(horizon_vert_spv_data, horizon_vert_spv_size));
-    // pb->fragmentShader(Shader(horizon_frag_spv_data, horizon_frag_spv_size));
-    // pb->addDescriptorSet(horizonDescriptorSet);
-    // horizonPipeline = pb->attach(renderPass);
-    horizonPipeline = nullptr;
-}
-
 void RenderResources::startDraw(DrawContext* dc, RgDrawState& state) {
     auto windowSize = rg->window()->windowSize();
     if (windowSize != lastWindowSize) {
@@ -163,7 +60,7 @@ void RenderResources::startDraw(DrawContext* dc, RgDrawState& state) {
         uniforms.projInv = glm::inverse(uniforms.proj);
         lastWindowSize = windowSize;
     }
-    dc->pipeline(defaultPipeline);
+    dc->pipeline(outputPass.subpasses[0].pipeline);
     dc->descriptorSet(0, baseDescriptorSet);
     dc->setUniform(baseDescriptorSet, uniformBinding, uniforms);
 }
@@ -195,8 +92,8 @@ static void drawDrawable(DrawContext* dc, const RgDrawState& initialState,
                          DrawCommand* command, RenderResources* rr,
                          const glm::mat4& baseTransform, std::list<RigNode>& rigs) {
     RgDrawState state = initialState;
-    state.jointMatrices = 
-        rr->baseDescriptorSet->getPerFrameDataPointer<glm::mat4>(dc, rr->jointsMatrixBinding);
+    // state.jointMatrices = 
+    //     rr->baseDescriptorSet->getPerFrameDataPointer<glm::mat4>(dc, rr->jointsMatrixBinding);
     setJointMatrices(rigs, baseTransform, state.jointMatrices);
     rr->startDraw(dc, state);
     rr->executeDraw(dc, command, state);
@@ -221,17 +118,13 @@ HOTFISH_PUBLIC Joint* Drawable::joint(joint_id id) {
     return &pImpl->joints[id];
 }
 
-HOTFISH_PUBLIC RenderGraph::RenderGraph(std::unique_ptr<impl> pImpl)
+HOTFISH_PUBLIC RenderGraph::RenderGraph(std::unique_ptr<impl>&& pImpl)
     : pImpl(std::move(pImpl)) {}
+
 HOTFISH_PUBLIC RenderGraph::~RenderGraph() {}
 
 HOTFISH_PUBLIC Drawable* RenderGraph::drawable(drawable_id id) {
     return pImpl->resources.drawables[id];
-}
-
-HOTFISH_PUBLIC void RenderGraph::drawBackground(DrawContext* dc) {
-    // TODO: better horizons support
-    pImpl->resources.drawBackground(0, dc);
 }
 
 HOTFISH_PUBLIC Window* RenderGraph::window() const {

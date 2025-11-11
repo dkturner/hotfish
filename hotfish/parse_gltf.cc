@@ -364,10 +364,10 @@ class Reader {
                 }
             }
         }
-        if (pos) vertexAttrs.emplace_back(glType<Vec3f>(), "position");
-        if (norm) vertexAttrs.emplace_back(glType<Vec3f>(), "normal");
-        if (tan) vertexAttrs.emplace_back(glType<Vec4f>(), "tangent");
-        if (n_uv > 0) vertexAttrs.emplace_back(glArray<Vec2f>(n_uv), "texcoord");
+        if (pos) vertexAttrs.emplace_back(VertexParameter::position());
+        if (norm) vertexAttrs.emplace_back(VertexParameter::normal());
+        if (tan) vertexAttrs.emplace_back(VertexParameter::tangent());
+        if (n_uv > 0) vertexAttrs.emplace_back(VertexParameter::texCoord());
         if (n_color > 0) vertexAttrs.emplace_back(glArray<Vec4f>(n_color), "color");
         if (n_joints > 0) vertexAttrs.emplace_back(glArray<Vec4f>(n_joints), "joints");
         if (n_weights > 0) vertexAttrs.emplace_back(glArray<Vec4f>(n_weights), "weights");
@@ -395,46 +395,38 @@ class Reader {
 
     SceneNode* readPrimitive(json data) {
         auto mesh = scene->add<Mesh>();
-        std::map<int, int> bindingIndices;
         for (auto& a : data["attributes"].items()) {
             int bufferView, count;
             auto attr = readVertexAccessor(a.key(), a.value(), bufferView, count);
-            auto it = bindingIndices.find(bufferView);
-            if (it == bindingIndices.end()) {
-                int index = mesh->vertexBindings.size();
-                bindingIndices[bufferView] = index;
-                mesh->vertexBindings.emplace_back(VertexBinding{});
-                VertexBinding& binding = mesh->vertexBindings[index];
-                auto bv = document["bufferViews"][bufferView];
-                binding.resource = buffers[bv["buffer"]];
-                binding.byteLength = bv["byteLength"];
-                binding.byteOffset = bv.contains("byteOffset") ? (int)bv["byteOffset"] : 0;
-                binding.stride =
-                    bv.contains("byteStride")
-                        ? (int)bv["byteStride"]
-                        : attr.elementCount * dtype_size(attr.dtype);
-                binding.attributes.push_back(
-                    {.attribute = attr, .name = toLower(a.key())});
-            } else {
-                VertexBinding& binding = mesh->vertexBindings[it->second];
-                binding.attributes.push_back({.attribute=attr, .name=a.key()});
-            }
+            auto& vd = mesh->vertexData.emplace_back();
+            auto bv = document["bufferViews"][bufferView];
+            vd.type = { attr.dtype, attr.elementCount };
+            vd.name = toLower(a.key());
+            vd.resource = buffers[bv["buffer"]];
+            vd.byteOffset = bv.contains("byteOffset") ? (int)bv["byteOffset"] : 0;
+            vd.stride =
+                bv.contains("byteStride")
+                    ? (int)bv["byteStride"]
+                    : attr.elementCount * dtype_size(attr.dtype);
+            vd.count = std::size_t(bv["byteLength"]) / vd.stride;
         }
         if (data.contains("mode"))
             mesh->topology = modeToTopology(data["mode"]);
         if (data.contains("indices")) {
             auto acc = document["accessors"][(int)data["indices"]];
             auto bv = document["bufferViews"][(int)acc["bufferView"]];
-            mesh->indexBinding = {
+            auto dt = componentTypeToDType(acc["componentType"]);
+            mesh->indexData = {
+                .dtype = dt,
                 .resource = buffers[bv["buffer"]],
                 .byteOffset = 0,
-                .indexCount = acc["count"],
-                .dtype = componentTypeToDType(acc["componentType"])
+                .stride = hotfish::dtype_size(dt),
+                .count = acc["count"]
             };
             if (bv.contains("byteOffset"))
-                mesh->indexBinding.byteOffset += (int)bv["byteOffset"];
+                mesh->indexData.byteOffset += (int)bv["byteOffset"];
             if (acc.contains("byteOffset"))
-                mesh->indexBinding.byteOffset += (int)acc["byteOffset"];
+                mesh->indexData.byteOffset += (int)acc["byteOffset"];
         }
         SceneNode* result = mesh;
         if (data.contains("material"))
@@ -444,13 +436,13 @@ class Reader {
 
     DType componentTypeToDType(int componentType) {
         switch (componentType) {
-            case 5120: return hotfish::int8;
-            case 5121: return hotfish::uint8;
-            case 5122: return hotfish::int16;
-            case 5123: return hotfish::uint16;
-            case 5124: return hotfish::int32;
-            case 5125: return hotfish::uint32;
-            case 5126: return hotfish::float32;
+            case 5120: return hotfish::DType::int8;
+            case 5121: return hotfish::DType::uint8;
+            case 5122: return hotfish::DType::int16;
+            case 5123: return hotfish::DType::uint16;
+            case 5124: return hotfish::DType::int32;
+            case 5125: return hotfish::DType::uint32;
+            case 5126: return hotfish::DType::float32;
             default: throw std::runtime_error("invalid componentType");
         }
     }
@@ -485,7 +477,7 @@ class Reader {
         if (acc.contains("sparse"))
             throw std::runtime_error("sparse not implemented");
         if (flipCoordinates && isVec3or4 && flippedAccessors.find(idx) == flippedAccessors.end()) {
-            if (vertexType == VERTEX_NORMAL || vertexType == VERTEX_POSITION || vertexType == VERTEX_TANGENT)
+            if (vertexType == "NORMAL" || vertexType == "POSITION" || vertexType == "TANGENT")
                 flipAccessorVertices(idx, bufferView, va.byteOffset, count, va.elementCount, va.dtype); // TODO: can accessors overlap? spec is unclear on this
         }
         // TODO: bbox?
@@ -629,7 +621,7 @@ class Reader {
     std::set<int> flippedAccessors;
     bool flipCoordinates;
     PipelineConfiguration pipeline;
-    VertexAttributes vertexAttrs;
+    VertexParameters vertexAttrs;
     Technique* opaqueTechnique = nullptr;
 };
 
