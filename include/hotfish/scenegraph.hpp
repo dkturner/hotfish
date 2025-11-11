@@ -46,7 +46,7 @@ class SceneNodeVisitorBase;
 
 /// @brief Helper to set dictionary values, returning the old value
 template <typename T>
-T* dict_set(std::map<std::string, T*>& dict, std::string_view name,
+T* dict_set(std::unordered_map<std::string, T*>& dict, std::string_view name,
             T* newValue) {
     auto it = dict.find(name.data());
     if (it != dict.end()) {
@@ -61,7 +61,7 @@ T* dict_set(std::map<std::string, T*>& dict, std::string_view name,
 
 /// @brief Helper to get dictionary values, returning `nullptr` if the key is not found
 template <typename T>
-T* dict_get(const std::map<std::string, T*>& dict, std::string_view name) {
+T* dict_get(const std::unordered_map<std::string, T*>& dict, std::string_view name) {
     auto it = dict.find(name.data());
     if (it == dict.end()) return nullptr;
     return it->second;
@@ -549,6 +549,12 @@ private:
     Iterator end;
 };
 
+/// @brief Abstract base class for scene metadata objects
+class SceneMetadata {
+public:
+    virtual ~SceneMetadata() = default;
+};
+
 /// @brief A scene: contains one or more scene graphs
 class Scene {
 public:
@@ -577,7 +583,7 @@ public:
     };
 
     /// @brief View of the root nodes in this scene
-    struct RootNodesView : public CollectionView<std::map<std::string, SceneNode*>> {
+    struct RootNodesView : public CollectionView<std::unordered_map<std::string, SceneNode*>> {
         /// @brief Construct from a scene
         RootNodesView(Scene* scene)
             : scene(scene), CollectionView(scene->rootNodes) {}
@@ -684,6 +690,26 @@ public:
         return std::tuple_cat(std::make_tuple(std::move(rg)), drawables);
     }
 
+    /// @brief Set scene metadata
+    /// @tparam T Type of metadata (derived from @ref SceneMetadata)
+    /// @param key Metadata key
+    /// @param metadata Metadata value
+    template <typename T>
+    void setMetadata(std::string_view key, std::unique_ptr<T>&& data) {
+        metadata.insert_or_assign(std::string(key), std::unique_ptr<SceneMetadata>(std::move(data)));
+    }
+
+    /// @brief Get scene metadata
+    /// @tparam T Type of metadata
+    /// @param key Metadata key
+    /// @return Metadata value
+    template <typename T>
+    T* getMetadata(std::string_view key) {
+        auto it = metadata.find(std::string(key));
+        if (it == metadata.end()) return nullptr;
+        return dynamic_cast<T*>(it->second.get());
+    }
+
     /// @brief Load a Wavefront .obj file from a stream
     HOTFISH_PUBLIC SceneNode* loadWavefrontObj(std::istream& stream);
     /// @brief Load a Wavefront .obj file from a file
@@ -718,7 +744,8 @@ public:
 
 private:
     friend class SceneNode;
-    std::map<std::string, SceneNode*> rootNodes;
+    std::unordered_map<std::string, SceneNode*> rootNodes;
+    std::unordered_map<std::string, std::unique_ptr<SceneMetadata>> metadata;
     std::vector<SceneNode*> allNodes;
 };
 

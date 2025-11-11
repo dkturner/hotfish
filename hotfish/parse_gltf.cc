@@ -568,6 +568,18 @@ class Reader {
         v[2] = z;
     }
 
+    bool haveVertexAttr(std::string_view name) {
+        for (auto& va : vertexAttrs)
+            if (va.name == name) return true;
+        return false;
+    }
+
+    class TeqMeta : public SceneMetadata {
+    public:
+        Technique* technique;
+        TeqMeta(Technique* t): technique(t) {}
+    };
+
     Technique* getOpaqueTechnique() {
         if (opaqueTechnique == nullptr) {
             pipeline.parameters.add<RGBA>("baseColorFactor");
@@ -579,11 +591,19 @@ class Reader {
             pipeline.parameters.add<int>("metallicRoughnessTextureUV");
             pipeline.textureSlots.push_back("baseColorTexture");
             pipeline.textureSlots.push_back("metallicRoughnessTexture");
+            std::string metaname = "teq:GLTF_opaque";
+            bool texcoords = haveVertexAttr("texcoord");
+            if (!texcoords) metaname += "_nouv";
+            auto cur = scene->getMetadata<TeqMeta>(metaname);
+            if (cur) return cur->technique;
             auto g = ShaderGraph();
-            // TODO: change binding to array lookup, same for base color texture
-            auto mrUv = g.lookup<Vec2f>(binding("texcoord"), binding("metallicRoughnessTextureUV"));
+            auto mrUv = texcoords ? 
+                  g.lookup<Vec2f>(binding("texcoord"), binding("metallicRoughnessTextureUV"))
+                : g.makeVec2(0, 0);
             auto mrTex = g.split(g.tex("metallicRoughnessTexture", mrUv));
-            auto texUv = g.lookup<Vec2f>(binding("texcoord"), binding("baseColorTextureUV"));
+            auto texUv = texcoords ?
+                  g.lookup<Vec2f>(binding("texcoord"), binding("baseColorTextureUV"))
+                : g.makeVec2(0, 0);
             g.frag(g.pbr(
                 g.tex("baseColorTexture", texUv) * g.param<RGBA>("baseColorFactor"),
                 g.pin(mrTex->b) * g.param<float>("metallicFactor"),
@@ -612,6 +632,7 @@ class Reader {
                 }
             }
             opaqueTechnique = tq;
+            scene->setMetadata(metaname, std::make_unique<TeqMeta>(tq));
         }
         return opaqueTechnique;
     }

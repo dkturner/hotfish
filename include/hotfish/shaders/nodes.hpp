@@ -85,6 +85,8 @@ class Vec4Split;
 class MakeVec4;
 class Vec3Split;
 class MakeVec3;
+class Vec2Split;
+class MakeVec2;
 class RGBSplit;
 class MakeRGB;
 class RGBASplit;
@@ -110,6 +112,10 @@ class AbstractShaderNodeVisitor {
     virtual void visit(Vec3Split* node) = 0;
     /// @brief Visit a vec3 constructor node
     virtual void visit(MakeVec3* node) = 0;
+    /// @brief Visit a vec2 split-to-components node
+    virtual void visit(Vec2Split* node) = 0;
+    /// @brief Visit a vec2 constructor node
+    virtual void visit(MakeVec2* node) = 0;
     /// @brief Visit an RGB split-to-components node
     virtual void visit(RGBSplit* node) = 0;
     /// @brief Visit an RGB constructor node
@@ -788,6 +794,56 @@ class Vec3Split : public AbstractShaderNode {
     }
 };
 
+/// @brief Construct a vec2
+class MakeVec2 : public AbstractShaderNode {
+    template<typename T> friend class NodeFactory;
+    MakeVec2(AbstractNodeContainer* graph) : AbstractShaderNode(graph, "Make Vec2") {}
+    MakeVec2(AbstractNodeContainer* graph, const MakeVec2& other)
+        : AbstractShaderNode(graph, other.name()),
+          x(other.x), y(other.y) {}
+public:
+    /// @brief The x coordinate
+    Input<float> x = {"x", 0};
+    /// @brief The y coordinate
+    Input<float> y = {"y", 0};
+    /// @brief The vec2 output
+    Output<Vec2f> xy = { "xy" };
+    AbstractShaderNode* copy(AbstractNodeContainer* target) const override {
+        return target->add(std::unique_ptr<MakeVec2>(
+            new MakeVec2(target, *this)));
+    }
+    NodeStageValidity stageValidity() const override { return NodeStageValidity::ALL; }
+    void receive(AbstractShaderNodeVisitor* visitor) override {
+        visitor->visit(this);
+    };
+};
+
+/// @brief Split a vector into its components
+class Vec2Split : public AbstractShaderNode {
+    template<typename T> friend class NodeFactory;
+    Vec2Split(AbstractNodeContainer* graph) : AbstractShaderNode(graph, "Vec2 Split") {}
+    Vec2Split(AbstractNodeContainer* graph, const Vec2Split& other)
+        : AbstractShaderNode(graph, other.name()), xy(other.xy) {}
+
+   public:
+    /// @brief The first vector
+    Input<Vec2f> xy = { "xyz", Vec2f(1, 1) };
+    /// @brief The x-component
+    Output<float> x = {"x"};
+    /// @brief The y-component
+    Output<float> y = {"y"};
+    AbstractShaderNode* copy(AbstractNodeContainer* target) const override {
+        return target->add(std::unique_ptr<Vec2Split>(
+            new Vec2Split(target, *this)));
+    }
+    NodeStageValidity stageValidity() const override {
+        return NodeStageValidity::ALL;
+    }
+    void receive(AbstractShaderNodeVisitor* visitor) override {
+        visitor->visit(this);
+    }
+};
+
 /// @brief Construct an RGBA color
 class MakeRGBA : public AbstractShaderNode {
     template<typename T> friend class NodeFactory;
@@ -1152,6 +1208,15 @@ public:
         auto n = add<RGBASplit>();
         n->rgba = rgba;
         return n;
+    }
+
+    /// @brief Make a vec2 from its components
+    template<typename X = Missing, typename Y = Missing>
+    inline OutputRef<Vec2f> makeVec2(X x = X(), Y y = Y()) {
+        auto n = add<MakeVec2>();
+        n->x = x;
+        n->y = y;
+        return &n->xy;
     }
 
     /// @brief Make an RGB color from its components

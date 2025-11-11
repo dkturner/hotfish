@@ -445,7 +445,7 @@ public:
         friend inline std::ostream& operator << (std::ostream& s, const InputStreamer& me) {
             auto src = me.in.source();
             if (src != nullptr) return s << me.cg->symtab[src];
-            if (me.in.binding() != nullptr) return s << repr("b", me.in.binding()->name());
+            //if (me.in.binding() != nullptr) return s << repr("b", me.in.binding()->name());
             return literal(s, me.in);
         }
     };
@@ -555,6 +555,20 @@ public:
         for (auto out : node->outputs()) {
             if (out->isConnected())
                 str << declare(out) << " = " << input(node->xyz) << "[" << i
+                    << "];" << std::endl;
+            ++i;
+        }
+    }
+    void visit(MakeVec2* node) override {
+        if (node->xy.isConnected())
+            str << declare(&node->xy) << " = vec2(" << input(node->x) << ","
+                << input(node->y) << ");" << std::endl;
+    }
+    void visit(Vec2Split* node) override {
+        int i = 0;
+        for (auto out : node->outputs()) {
+            if (out->isConnected())
+                str << declare(out) << " = " << input(node->xy) << "[" << i
                     << "];" << std::endl;
             ++i;
         }
@@ -984,6 +998,8 @@ struct DefBuilder {
                 if (i->binding() != nullptr) {
                     auto it = vertexAttributes.find(i->binding()->name());
                     if (it == vertexAttributes.end()) {
+                        if (i->glType().baseType.starts_with("_"))
+                            continue; // TODO: this isn't quite right
                         auto b = create_binding_node(i, BindingScope::MATERIAL);
                         graph->link(b->valueOutput(), i);
                         parameters.insert({i->binding()->name(), i});
