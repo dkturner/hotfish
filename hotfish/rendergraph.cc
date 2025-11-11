@@ -75,10 +75,12 @@ HOTFISH_PUBLIC Drawable::~Drawable() {}
 static void setJointMatrices(std::list<RigNode>& rigs, 
                              const glm::mat4& baseTransform, 
                              glm::mat4* matrices) {
-    for (auto& rig : rigs) {
-        //rig.animation = glm::rotate(glm::mat4(1), 0.2f * sin(0.00001f*(float)clock()) * (1 + rig.jointMatrixIndex), glm::vec3(0,1,0));
-        matrices[rig.jointMatrixIndex] = baseTransform * rig.MinvMjoint * rig.animation;
-        setJointMatrices(rig.children, matrices[rig.jointMatrixIndex], matrices);
+    if (false) {
+        for (auto& rig : rigs) {
+            //rig.animation = glm::rotate(glm::mat4(1), 0.2f * sin(0.00001f*(float)clock()) * (1 + rig.jointMatrixIndex), glm::vec3(0,1,0));
+            matrices[rig.jointMatrixIndex] = baseTransform * rig.MinvMjoint * rig.animation;
+            setJointMatrices(rig.children, matrices[rig.jointMatrixIndex], matrices);
+        }
     }
 }
 

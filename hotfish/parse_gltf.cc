@@ -367,7 +367,7 @@ class Reader {
         if (pos) vertexAttrs.emplace_back(VertexParameter::position());
         if (norm) vertexAttrs.emplace_back(VertexParameter::normal());
         if (tan) vertexAttrs.emplace_back(VertexParameter::tangent());
-        if (n_uv > 0) vertexAttrs.emplace_back(VertexParameter::texCoord());
+        if (n_uv > 0) vertexAttrs.emplace_back(glArray<Vec2f>(n_uv), "texcoord");
         if (n_color > 0) vertexAttrs.emplace_back(glArray<Vec4f>(n_color), "color");
         if (n_joints > 0) vertexAttrs.emplace_back(glArray<Vec4f>(n_joints), "joints");
         if (n_weights > 0) vertexAttrs.emplace_back(glArray<Vec4f>(n_weights), "weights");
@@ -597,11 +597,18 @@ class Reader {
             tq->configuration = pipeline;
             for (auto& stg : def.stages) {
                 auto bound = stg.bind(pipeline);
-                std::cout << "//---------------- " << stg.type << " ----------------" << std::endl;
-                std::cout << bound.glsl() << std::endl;
-                tq->setShader(ShaderType(stg.type), bound);
+                try {
+                    tq->setShader(ShaderType(stg.type), bound);
+                } catch(const hotfish::ShaderCompileError& err) {
+                    std::cerr << "Shader compile error in stage " << stg.type << ":" << std::endl;
+                    std::cerr << err.what() << std::endl;
+                    std::cerr << std::setfill('-') << std::setw(80) << '-' << std::endl;
+                    std::cout << bound.glsl() << std::endl;
+                    std::cerr << std::setfill('-') << std::setw(80) << '-' << std::endl;
+                    std::cerr << def.dotGraph() << std::endl;
+                    std::terminate();
+                }
             }
-            std::cout << def.dotGraph() << std::endl;
             opaqueTechnique = tq;
         }
         return opaqueTechnique;

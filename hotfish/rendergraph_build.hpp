@@ -89,6 +89,7 @@ struct RenderGraphBuildData {
     DynamicStructArray& materialArray(Technique* technique) {
         auto it = mas.find(technique);
         if (it != mas.end()) return it->second;
+        techniques.emplace(technique);
         auto [it2, win] = mas.emplace(technique, technique->configuration.parameters);
         return it2->second;
     }
