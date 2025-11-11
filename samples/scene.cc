@@ -9,12 +9,12 @@
 using namespace hotfish;
 using namespace hotfish::scene;
 
-const DynamicStruct teapotMaterial {
+const DynamicStruct teapotMaterial = DynamicStruct::make(
     def<RGBA>("baseColorFactor") <= RGBA(1,1,1,1),
     def<float>("roughnessFactor") <= 0.4f,
     def<float>("metallicFactor") <= 0.2f,
     def<float>("IOR") <= 1.4f
-};
+);
 
 int main(void) {
     auto app = Window::create(validationEnabled);

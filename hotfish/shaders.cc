@@ -283,7 +283,7 @@ inline std::ostream& operator <<(std::ostream& s, const GLSLType& t) {
 
 static std::size_t baseAlign(std::string_view gltype) {
     static std::unordered_map<std::string_view, std::size_t> m = {
-        { "float", 8 }, { "int", 8 }, { "bool", 8 },
+        { "float", 4 }, { "int", 4 }, { "bool", 4 },
         { "vec2", 8 }, { "vec3", 16 }, { "vec4", 16 },
         { "mat3", 16*3 }, { "mat4", 16*4 }
     };
@@ -303,10 +303,10 @@ static inline std::size_t glSize(const GLSLType& type, bool std430 = true) {
 }
 
 void StructureLayout::add(const GLSLType& type, std::string_view name) {
-    std::size_t ofs = size() == 0 ? 0 : offsetOf(size() - 1) + glSize(m_defs[size() - 1].type);
+    std::size_t ofs = offsetOf(size());
     m_defs.emplace_back(type, name);
-    m_offsets.push_back(ofs);
     m_bytesize = ofs + glSize(type);
+    m_offsets.push_back(m_bytesize);
     m_bytesize = (m_bytesize + 15) & (~15);
 }
 

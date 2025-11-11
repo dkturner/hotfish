@@ -224,7 +224,7 @@ struct StructureLayout {
     inline std::size_t byteSize() const { return m_bytesize; }
 
     /// @brief Return the padding at the end of the structure in bytes
-    inline std::size_t pad() const { return byteSize() - offsetOf(size() - 1); }
+    inline std::size_t pad() const { return byteSize() - offsetOf(size()); }
 
     /// @brief Number of members in the structure
     inline std::size_t size() const { return m_defs.size(); }
@@ -274,7 +274,7 @@ struct StructureLayout {
 
    private:
     std::vector<NameDef> m_defs;
-    std::vector<std::size_t> m_offsets;
+    std::vector<std::size_t> m_offsets = { 0 };
     std::size_t m_bytesize;
 };
 
@@ -314,6 +314,26 @@ public:
         : layout(layout),
           m_data(layout.byteSize() * n, 0),
           n(n) {}
+
+    /// @brief Copy constructor
+    DynamicStructArray(const DynamicStructArray& other)
+        : layout(other.layout),
+          m_data(other.m_data),
+          n(other.n) {}
+
+    /// @brief Move constructor
+    DynamicStructArray(DynamicStructArray&& other)
+        : layout(std::move(other.layout)),
+          m_data(std::move(other.m_data)),
+          n(other.n) {}
+
+    /// @brief Assignment operator
+    DynamicStructArray& operator =(const DynamicStructArray& other) {
+        layout = other.layout;
+        m_data = other.m_data;
+        n = other.n;
+        return *this;
+    }
 
     /// @brief Gets the structure at `index`
     ArrayElementRef<DynamicStructArray&> operator[](int index) {
@@ -425,20 +445,32 @@ class DynamicStruct : private DynamicStructArray {
         ((member<Args>(Is) = args), ...);
     }
 
-   public:
+public:
     DynamicStruct() : DynamicStructArray() {}
     /// @brief Construct with a given layout
     DynamicStruct(const StructureLayout& layout)
         : DynamicStructArray(layout, 1) {}
+    /// @brief Copy constructor
+    DynamicStruct(const DynamicStruct& other) : DynamicStructArray(other) {}
+    /// @brief Move constructor
+    DynamicStruct(DynamicStruct&& other) : DynamicStructArray(other) {}
     /// @brief Create a dynamic structure from `NameDef` or `NameDefValue`
     /// arguments
     /// @tparam ...Args
     /// @param ...args
     template <typename... Args>
-    DynamicStruct(Args&&... args)
-        : DynamicStructArray(makeLayout(std::forward<Args>(args)...), 1) {
-        setArgs(std::index_sequence_for<Args...>{},
-                std::forward<Args>(args)...);
+    static DynamicStruct make(Args&&... args) {
+        auto layout = makeLayout(std::forward<Args>(args)...);
+        auto st = DynamicStruct(layout);
+        st.setArgs(std::index_sequence_for<Args...>{},
+                   std::forward<Args>(args)...);
+        return st;
+    }
+
+    /// @brief Assignment operator
+    DynamicStruct& operator = (const DynamicStruct& other) {
+        static_cast<DynamicStructArray&>(*this) = other;
+        return *this;
     }
 
     /// @brief Access a member by name

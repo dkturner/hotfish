@@ -102,8 +102,11 @@ struct RenderGraphBuildData {
         auto& ma = materialArray(teq);
         int idx = ma.size();
         matIndices[mat] = idx;
-        ma.append(mat->params());
         // TODO: texture bindings
+        auto mp = mat->params();
+        mp.member<int32_t>("baseColorTexture") = -1;
+        mp.member<int32_t>("metallicRoughnessTexture") = -1;
+        ma.append(mp);
         return idx;
         //props.as<int>("")
         // PbrMaterial cfg{
