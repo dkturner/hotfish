@@ -440,9 +440,15 @@ class DynamicStruct : private DynamicStructArray {
         (addToLayout(layout, std::forward<Args>(args)), ...);
         return layout;
     }
+    void setMember(int i, const NameDef& def) {
+    }
+    template <typename T>
+    void setMember(int i, const NameDefValue<T>& defval) {
+        member<T>(i) = defval.value;
+    }
     template <typename... Args, std::size_t... Is>
     void setArgs(std::index_sequence<Is...>, Args&&... args) {
-        ((member<Args>(Is) = args), ...);
+        (setMember(Is, args), ...);
     }
 
 public:
