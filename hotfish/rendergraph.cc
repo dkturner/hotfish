@@ -62,6 +62,7 @@ void RenderResources::startDraw(DrawContext* dc, RgDrawState& state) {
     }
     dc->pipeline(outputPass.subpasses[0].pipeline);
     dc->descriptorSet(0, baseDescriptorSet);
+    dc->descriptorSet(1, outputPass.subpasses[0].descriptorSet);
     dc->setUniform(baseDescriptorSet, uniformBinding, uniforms);
 }
 
