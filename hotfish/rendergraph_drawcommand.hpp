@@ -41,12 +41,15 @@ class DrawSetTextureIndex : public DrawCommand {
 };
 
 class DrawSetMaterialIndex : public DrawCommand {
-   public:
+public:
+    int subpassId;
     int materialIndex;
 
-    DrawSetMaterialIndex(int materialIndex) : materialIndex(materialIndex) {}
+    DrawSetMaterialIndex(int subpassId, int materialIndex)
+        : subpassId(subpassId), materialIndex(materialIndex) {}
 
     void draw(RgDrawState& state, DrawContext* dc) override {
+        state.geometryPass = (state.curSubpass->subpassId == subpassId);
         state.pcs.materialIndex = materialIndex;
         state.pcsDirty = true;
     }

@@ -53,6 +53,7 @@ struct RenderGraphBuildData {
     Scene* scene;
     std::unordered_map<Texture*, int> texIndices;
     std::unordered_map<Material*, int> matIndices;
+    std::unordered_map<Technique*, int> teqSubpassIds;
     std::unordered_map<resource_t, int> resourceBuffers;
     std::unordered_map<Skin*, int> skinJointListBegin;
     std::unordered_map<SceneNode*, int> jointIndices;
@@ -70,6 +71,11 @@ struct RenderGraphBuildData {
 
     RenderGraphBuildData(Scene* scene);
     
+    static int makeId() {
+        static std::atomic<int> nextId {1};
+        return nextId++;
+    }
+
     int textureIndex(Texture* tex) {
         auto it = texIndices.find(tex);
         if (it != texIndices.end()) return it->second;
@@ -92,6 +98,14 @@ struct RenderGraphBuildData {
         techniques.emplace(technique);
         auto [it2, win] = mas.emplace(technique, technique->configuration.parameters);
         return it2->second;
+    }
+
+    int subpassId(Technique* technique) {
+        if (technique == nullptr) return 0;
+        auto it = teqSubpassIds.find(technique);
+        if (it == teqSubpassIds.end())
+            return teqSubpassIds.emplace(technique, makeId()).second;
+        return it->second;
     }
 
     int materialIndex(Material* mat) {

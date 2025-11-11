@@ -59,7 +59,7 @@ int main(int argc, char* argv[]) {
         DTypes::vec2, "texcoord",
         vb, 0, sizeof(Vec3), v.size()
     });
-    mesh->indexData = {DType::int32, ib, 0, 3 * mappedTris.size()};
+    mesh->indexData = {DType::int32, ib, 0, 3*4, 3*mappedTris.size()};
     auto rb = scene->addRenderer();
     auto c1 = rb->addDrawable(d1);
     auto rend = rb->create(window.get());

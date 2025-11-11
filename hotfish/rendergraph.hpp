@@ -75,7 +75,12 @@ struct DefaultPushConstants : BuiltinPushConstants {
     int jointTableIndex;
 };
 
+class RenderPassConfig;
+class SubpassConfig;
+
 struct RgDrawState {
+    RenderPassConfig* curPass;
+    SubpassConfig* curSubpass;
     BuiltinPushConstants pcs;
     hotfish::PrimitiveTopology topology;
     bool geometryPass;
@@ -125,6 +130,7 @@ class DrawCommand {
 using DrawCommandPtr = std::unique_ptr<DrawCommand>;
 
 struct SubpassConfig {
+    int subpassId;
     Subpass* subpass;
     Pipeline* pipeline;
     DescriptorSet* descriptorSet;
@@ -183,7 +189,7 @@ struct Drawable::impl {
             .materialIndex = 0,
         },
         .topology = TRIANGLE_LIST,
-        .geometryPass = true,
+        .geometryPass = false,
         .pcsDirty = true,
         .jointMatrices = nullptr,
     };

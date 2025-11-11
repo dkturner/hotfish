@@ -60,14 +60,18 @@ void RenderResources::startDraw(DrawContext* dc, RgDrawState& state) {
         uniforms.projInv = glm::inverse(uniforms.proj);
         lastWindowSize = windowSize;
     }
-    dc->pipeline(outputPass.subpasses[0].pipeline);
-    dc->descriptorSet(0, baseDescriptorSet);
-    dc->descriptorSet(1, outputPass.subpasses[0].descriptorSet);
     dc->setUniform(baseDescriptorSet, uniformBinding, uniforms);
 }
 
 void RenderResources::executeDraw(DrawContext* dc, class DrawCommand* command, RgDrawState& state) {
-    command->draw(state, dc);
+    state.curPass = &outputPass;
+    for (auto& subpass : outputPass.subpasses) {
+        state.curSubpass = &subpass;
+        dc->pipeline(subpass.pipeline);
+        dc->descriptorSet(0, baseDescriptorSet);
+        dc->descriptorSet(1, subpass.descriptorSet);
+        command->draw(state, dc);
+    }
 }
 
 HOTFISH_PUBLIC Drawable::Drawable() : pImpl(std::make_unique<impl>()) {}

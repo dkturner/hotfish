@@ -116,6 +116,7 @@ struct BuildGeometry {
     DrawableBuildData& drawable;
 
     struct BuildState {
+        int subpassId;
         Technique* technique;
         Material* material;
         bool requireDefaultTechnique;
@@ -193,9 +194,10 @@ struct BuildGeometry {
 
     DrawCommandPtr visit(Material* material, BuildState& pcs) {
         int materialIndex = build.materialIndex(material);
+        pcs.subpassId = build.subpassId(material->technique());
         pcs.material = material;
         pcs.technique = material->technique();
-        return std::make_unique<DrawSetMaterialIndex>(materialIndex);
+        return std::make_unique<DrawSetMaterialIndex>(pcs.subpassId, materialIndex);
     }
 
     DrawCommandPtr visit(Mesh* mesh, BuildState& pcs) {
@@ -298,6 +300,7 @@ struct RenderGraphBuilder::impl {
         auto renderPass = g->outputPass.renderPass;
         for (auto teq : build.techniques) {
             auto& subpass = g->outputPass.subpasses.emplace_back();
+            subpass.subpassId = build.teqSubpassIds[teq];
             subpass.subpass = renderPass->addSubpass();
             auto pb = g->rg->addPipeline();
             pb->vertexShader(teq->shader(ShaderType::vertex));
@@ -414,9 +417,6 @@ HOTFISH_PUBLIC std::unique_ptr<RenderGraph> RenderGraphBuilder::create(
     if (g->images.size() == 0)
         g->images.push_back(
             g->rg->loadImage((char*)checker_png_data, checker_png_size));
-    // TODO: techniques and subpasses
-    if (pImpl->build.mas.size() != 1)
-        throw std::logic_error("not implemented - only supporting one pass");
     auto dsb = g->rg->addDescriptorSet();
     g->uniformBinding = dsb->addUniform<Uniforms>();
     dsb->addData(g->rg.get(), pImpl->build.lights.data(), pImpl->build.lights.size() * sizeof(Light));
