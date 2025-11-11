@@ -593,8 +593,10 @@ class Reader {
             ));
             
             auto def = g.compile(vertexAttrs);
+            // auto tq = scene->add<Technique>(def, pipeline);
             auto tq = scene->add<Technique>();
             tq->configuration = pipeline;
+            tq->vertexInputs = def.vertexInputs;
             for (auto& stg : def.stages) {
                 auto bound = stg.bind(pipeline);
                 try {

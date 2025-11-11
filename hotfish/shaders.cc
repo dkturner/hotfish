@@ -741,7 +741,8 @@ HOTFISH_PUBLIC ShaderDef::ShaderDef(const ShaderDef& other)
     : impl(std::make_unique<ShaderDefImpl>(*other.impl.get())),
       stages(other.stages),
       parameters(other.parameters),
-      pushConstants(other.pushConstants) {
+      pushConstants(other.pushConstants),
+      vertexInputs(other.vertexInputs) {
     for (auto& s : stages) s.shaderDef = this;
 }
 
@@ -749,7 +750,8 @@ HOTFISH_PUBLIC ShaderDef::ShaderDef(ShaderDef&& other)
     : impl(std::move(other.impl)),
       stages(std::move(other.stages)),
       parameters(std::move(other.parameters)),
-      pushConstants(std::move(other.pushConstants)) {
+      pushConstants(std::move(other.pushConstants)),
+      vertexInputs(std::move(other.vertexInputs)) {
     for (auto& s : stages) s.shaderDef = this;
 }
 
@@ -796,8 +798,11 @@ struct DefBuilder {
         fragment->inputs.emplace_back(glType<Vec3f>(), "xCameraPosition");
         add_default_attributes();
         int loc = 0;
-        for (auto [n, t] : this->vertexAttributes)
-            vertex->impl->vertexInputs.emplace_back(t.type, std::string("v_" + n), loc++);
+        for (auto [n, t] : this->vertexAttributes) {
+            vertex->impl->vertexInputs.emplace_back(t.type, std::string("v_" + n), loc);
+            def.vertexInputs.emplace_back(t.type, n, loc);
+            ++loc;
+        }
         add_missing_outputs();
         upcast_inputs();
         split_shaders();

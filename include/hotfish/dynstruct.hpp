@@ -281,6 +281,11 @@ struct StructureLayout {
 /// @brief An array of in-memory structures, with layout defined by
 /// `StructureLayout`
 class DynamicStructArray {
+    inline void guardBounds(std::size_t ofs, std::size_t memSize) const {
+        if (ofs < 0 || ofs + memSize > m_data.size())
+            throw std::logic_error("Invalid dynamic structure access");
+    }
+
 public:
     /// @brief Proxy for an element of the array
     template <typename RefType>
@@ -291,11 +296,12 @@ public:
         ArrayElementRef(RefType ref, std::size_t baseOfs)
             : ref(ref), baseOfs(baseOfs) {}
 
-       public:
+    public:
         /// @brief Gets the specified member of the indicated type
         template <typename T>
         T& as(std::string_view member) {
             std::size_t ofs = baseOfs + ref.layout.offsetOf(member);
+            ref.guardBounds(ofs, sizeof(T));
             return *reinterpret_cast<T*>(ref.m_data.data() + ofs);
         }
     };
@@ -325,6 +331,7 @@ public:
     template <typename T>
     T& member(int index, std::string_view member) {
         std::size_t ofs = index * layout.byteSize() + layout.offsetOf(member);
+        guardBounds(ofs, sizeof(T));
         return *reinterpret_cast<T*>(m_data.data() + ofs);
     }
 
@@ -332,6 +339,7 @@ public:
     template <typename T>
     const T& member(int index, std::string_view member) const {
         std::size_t ofs = index * layout.byteSize() + layout.offsetOf(member);
+        guardBounds(ofs, sizeof(T));
         return *reinterpret_cast<const T*>(m_data.data() + ofs);
     }
 
@@ -339,6 +347,7 @@ public:
     template <typename T>
     T& member(int index, int member) {
         std::size_t ofs = index * layout.byteSize() + layout.offsetOf(member);
+        guardBounds(ofs, sizeof(T));
         return *reinterpret_cast<T*>(m_data.data() + ofs);
     }
 
@@ -346,6 +355,7 @@ public:
     template <typename T>
     const T& member(int index, int member) const {
         std::size_t ofs = index * layout.byteSize() + layout.offsetOf(member);
+        guardBounds(ofs, sizeof(T));
         return *reinterpret_cast<const T*>(m_data.data() + ofs);
     }
 
@@ -469,7 +479,10 @@ inline void DynamicStructArray::append(const DynamicStruct& s) {
             "trying to append structure of different type");
     auto idx = n;
     resize(n + 1);
-    std::memcpy(m_data.data() + layout.byteSize() * idx, s.m_data.data(), layout.byteSize());
+    const std::size_t bs = layout.byteSize();
+    const std::size_t ofs = bs * idx;
+    guardBounds(ofs, bs);
+    std::memcpy(m_data.data() + ofs, s.m_data.data(), bs);
 }
 
 } // namespace hotfish
