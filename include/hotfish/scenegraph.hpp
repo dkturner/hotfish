@@ -1365,7 +1365,10 @@ public:
     /// @brief Get a reference to a parameter by name
     template <typename T>
     void setParam(std::string_view name, const T& value) {
-        m_params.member<T>(name) = value;
+        if (m_technique == nullptr)
+            m_params.setOrAdd<T>(name, value);
+        else
+            m_params.member<T>(name) = value;
     }
 
     /// @brief Gets the texture assigned to a named slot

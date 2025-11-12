@@ -589,7 +589,9 @@ public:
     }
     void visit(LocalToWorld* node) override {
         if (!node->world.isConnected()) return;
-        str << declare(&node->world) << " = (pc.model * vec4(" << input(node->local) << ", 1)).xyz;" << std::endl;
+        //str << declare(&node->world) << " = (pc.model * vec4(" << input(node->local) << ", 1)).xyz;" << std::endl;
+        // TODO: handle vector transforms correctly
+        str << declare(&node->world) << " = transpose(inverse(mat3(pc.model))) * " << input(node->local) << ";" << std::endl;
     }
     void visit(VertexPosition* node) override {
         str << "const vec4 posWS = pc.model * " << input(node->position) << ";" << std::endl;
@@ -606,7 +608,8 @@ public:
         str << "xVertexPosition = vph.xyz / vph.w;" << std::endl;
     }
     void visit(CameraRay* node) override {
-        str << declare(&node->ray) << " = normalize(xVertexPosition - xCameraPosition);" << std::endl;
+        //str << declare(&node->ray) << " = normalize(xVertexPosition - xCameraPosition);" << std::endl;
+        str << declare(&node->ray) << " = tempHorz(xCameraPosition, normalize(xVertexPosition - xCameraPosition));" << std::endl;
     }
     void visit(FragmentColor* node) override {
         str << "outColor = " << input(node->color) << ";" << std::endl;
@@ -879,8 +882,8 @@ struct DefBuilder {
     }
 
     void add_default_attributes() {
-        for (auto vp : { VertexParameter::position() })
-            vertexAttributes.try_emplace(vp.name, vp);
+        // for (auto vp : { VertexParameter::position() })
+        //     vertexAttributes.try_emplace(vp.name, vp);
         pushConstants.emplace_back(glType<Mat4f>(), "model");
         pushConstants.emplace_back(glType<Mat4f>(), "modelInv");
         pushConstants.emplace_back(glType<int>(), "materialIndex");

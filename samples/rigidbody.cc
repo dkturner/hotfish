@@ -46,7 +46,10 @@ int main(int argc, char* argv[]) {
     auto d1 = scene->add<Apply>();
     auto mesh = scene->add<Mesh>();
     auto tex = scene->add<Texture>("cuboid.png");
-    d1->set(tex)->then(mesh);
+    auto mat = scene->add<Material>();
+    mat->setParam<RGBA>("baseColorFactor", RGBA(1));
+    mat->bindTexture("baseColorTexture", tex);
+    d1->set(mat)->then(mesh);
     mesh->vertexData.emplace_back(VertexData {
         DTypes::vec3, "position",
         vb, 0, sizeof(Vec3), v.size()

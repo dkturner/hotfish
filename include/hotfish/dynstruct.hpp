@@ -683,8 +683,10 @@ public:
     template <typename T>
     void setOrAdd(std::string_view name, const T& value) {
         auto [found, idx] = layout.find(name);
-        if (!found)
+        if (!found) {
             idx = addMember<T>(name);
+            resize(1); // may be needed if the struct was initially empty
+        }
         member<T>(idx) = value;
     }
 

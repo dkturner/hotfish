@@ -70,6 +70,10 @@ float saturate(float x) { return clamp(x, 0.0, 1.0); }
 vec3  saturate(vec3  v) { return clamp(v, 0.0, 1.0); }
 vec3 lerp(vec3 a, vec3 b, float t){ return mix(a, b, t); }
 
+float rayPlaneHit(vec3 ro, vec3 rd, vec4 plane){
+    return dot(vec4(ro, 1.0), plane) / dot(vec4(rd, 1.0), plane);
+}
+
 // Build an ONB from a normal (Frisvad)
 void buildONB(in vec3 n, out vec3 t, out vec3 b){
     float sign_ = n.z >= 0.0 ? 1.0 : -1.0;
@@ -169,6 +173,151 @@ float spotTerm(vec3 L, vec3 d, float cosInner, float cosOuter, float invAngleSca
     float cd = dot(normalize(-L), normalize(d));  // cos(theta)
     float t  = saturate((cd - cosOuter) * invAngleScale);
     return t * t;
+}
+
+
+float hash11(float p){
+    p = fract(p*0.1031);
+    p *= p + 33.33;
+    p *= p + p;
+    return fract(p);
+}
+
+float hash21(vec2 p){
+    vec3 p3 = fract(vec3(p.x,p.y,p.x)*vec3(0.1031,0.11369,0.13787));
+    p3 += dot(p3, p3.yzx + 19.19);
+    return fract((p3.x + p3.y)*p3.z);
+}
+
+vec2 hash22(vec2 p){
+    float n = hash21(p);
+    float m = hash21(p + 17.7);
+    return vec2(n, m);
+}
+
+// 2D Worley (F1, F2) with jitter; returns nearest cell id in 'cid'
+const float uWorleySeed = 37.0;     // random seed
+vec3 worleyF1F2(vec2 p, float jitter, out vec2 cid)
+{
+    vec2 ip = floor(p);
+    vec2 fp = fract(p);
+    float F1 = 1e9, F2 = 1e9; vec2 bestId = vec2(0.0);
+    for(int j=-1;j<=1;++j){
+        for(int i=-1;i<=1;++i){
+            vec2 g = vec2(i,j);
+            vec2 id = ip + g;
+            vec2 rn = hash22(id + uWorleySeed);
+            vec2 off = g + (rn - 0.5) * jitter + 0.5;
+            float d = length(fp - off);
+            if(d < F1){ F2 = F1; F1 = d; bestId = id; }
+            else if(d < F2){ F2 = d; }
+        }
+    }
+    cid = bestId;
+    return vec3(F1, F2, 0.0);
+}
+
+struct GravelMaterial {
+    float gravelScale;      // pebbles per world unit (bigger -> smaller stones)
+    float gravelJitter;     // 0..1: feature point jitter
+    vec3  pebbleHueA;       // light stone
+    vec3  pebbleHueB;       // dark stone
+    vec3  dirtColor;        // filler in joints
+    float jointWidth;       // thickness of dark joints (0..~0.3)
+    float jointContrast;    // how dark joints get (0..1)
+    float pebbleSatVar;     // per-pebble saturation/brightness variation
+    float speckleStrength;  // sub-grain noise on stones
+    float AOAmount;         // soft micro-occlusion near joints
+};
+
+GravelMaterial defaultGravel() {
+    GravelMaterial m;
+    m.gravelScale     = 1.0;//2.0;
+    m.gravelJitter    = 0.8;
+    m.pebbleHueA      = vec3(0.65, 0.62, 0.58);
+    m.pebbleHueB      = vec3(0.40, 0.39, 0.37);
+    m.dirtColor       = vec3(0.18, 0.16, 0.15);
+    m.jointWidth      = 0.15;
+    m.jointContrast   = 0.9;
+    m.pebbleSatVar    = 0.15;
+    m.speckleStrength = 0.06;
+    m.AOAmount        = 0.25;
+    return m;
+}
+
+vec3 pebbleColor(GravelMaterial m, vec2 cellId) {
+    float r  = hash21(cellId + 13.1);
+    float t  = hash21(cellId + 7.7);
+    vec3  c  = lerp(m.pebbleHueA, m.pebbleHueB, r);
+    // Jitter saturation & brightness slightly
+    float satJ = 1.0 - m.pebbleSatVar*0.5 + m.pebbleSatVar*hash21(cellId + 2.3);
+    float briJ = 1.0 - m.pebbleSatVar*0.5 + m.pebbleSatVar*hash21(cellId + 5.9);
+    // Convert to simple “HSV-ish” tweak (approx):
+    float l = dot(c, vec3(0.299,0.587,0.114));
+    vec3  u = c - l;             // chroma-ish
+    c = l*briJ + u*satJ;
+    return saturate(c);
+}
+
+vec3 gravel(GravelMaterial m, vec3 P, vec3 N) {
+    vec3 n = normalize(N);
+    vec3 s = normalize(abs(n.y) > 0.9 ? vec3(1,0,0) : cross(n, vec3(0,1,0)));
+    vec3 t = cross(n, s);
+
+    float u = dot(P, s) * m.gravelScale;
+    float v = dot(P, t) * m.gravelScale;
+    vec2 uv = vec2(u, v);
+
+    vec2 cellId;
+    vec3 ff = worleyF1F2(uv, m.gravelJitter, cellId);
+    float F1 = ff.x, F2 = ff.y;
+
+    // Per-pebble albedo
+    vec3 base = pebbleColor(m, cellId);
+
+    // Dark joints between pebbles: use gap = F2 - F1 (bigger near edges)
+    float gap = F2 - F1;
+    float joints = 1.0 - smoothstep(0.0, m.jointWidth, gap); // 1 at joints, 0 in centers
+    vec3 jointCol = mix(base, m.dirtColor, m.jointContrast);
+    vec3 col = mix(base, jointCol, joints);
+
+    // Add tiny speckles (mineral flecks), masked so joints don’t shimmer
+    float sp = hash21(floor(uv*3.0) + 19.3);           // coarse pattern cell
+    float sp2= hash21(uv*17.0 + 11.1);                 // finer jitter
+    float speck = smoothstep(0.95, 1.0, sp2) * (1.0 - joints);
+    col += (speck - 0.02) * m.speckleStrength * (0.5 + 0.5*sp);
+
+    // Soft micro-occlusion toward joints to give depth
+    float ao = 1.0 - m.AOAmount * smoothstep(0.0, m.jointWidth*0.75, gap);
+    col *= ao;
+
+    // Subtle curvature darkening toward pebble edges
+    float edge = smoothstep(0.0, 0.35, F1);
+    col *= (0.9 + 0.1*edge);
+
+    // Gentle overall contrast
+    col = mix(col*0.95, col, 0.5 + 0.5*saturate(1.0 - m.jointContrast));
+
+    return saturate(col);
+}
+
+vec3 skyMix(vec3 rd, vec3 zenith, vec3 horizon, float sharpness) {
+    float upDot = rd.z; //dot(normalize(uUpWS), rd);
+const vec3  uEnvSkyZenith   = vec3(0.50, 0.65, 1.00); // top of sky
+const vec3  uEnvSkyHorizon  = vec3(0.85, 0.90, 1.00); // horizon tint
+const float uEnvSkyExp      = 1.5;  // curvature of the sky gradient (1 = linear)
+
+    float k = pow(clamp(upDot * 0.5 + 0.5, 0.0, 1.0), sharpness);
+    return mix(horizon, zenith, k);
+
+}
+
+vec3 tempHorz(vec3 ro, vec3 rd) {
+    float s = rayPlaneHit(ro, rd, vec4(0,0,1,0));
+    if (s < 0)
+        return gravel(defaultGravel(), ro + s*rd, vec3(0,0,1));
+    else
+        return skyMix(rd, vec3(0.50, 0.65, 1.00), vec3(0.85, 0.90, 1.00), 5);
 }
 
 Light makeDefaultLight()
