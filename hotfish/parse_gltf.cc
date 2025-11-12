@@ -153,6 +153,8 @@ class Reader {
             auto p = m["pbrMetallicRoughness"];
             if (p.contains("baseColorFactor"))
                 node->setParam<RGBA>("baseColorFactor", readRGBA(p["baseColorFactor"]));
+            else
+                node->setParam<RGBA>("baseColorFactor", RGBA(1));
             if (p.contains("metallicFactor"))
                 node->setParam<float>("metallicFactor", p["metallicFactor"]);
             if (p.contains("roughnessFactor"))

@@ -445,11 +445,10 @@ HOTFISH_PUBLIC std::unique_ptr<RenderGraph> RenderGraphBuilder::create(
     auto rgImpl =
         std::make_unique<RenderGraph::impl>(parentResourceGroup);
     auto g = &rgImpl->resources;
+    g->images.push_back(
+        g->rg->loadImage((char*)checker_png_data, checker_png_size));
     for (auto img : pImpl->build.images)
         g->images.push_back(g->rg->loadImage(img.data, img.size));
-    if (g->images.size() == 0)
-        g->images.push_back(
-            g->rg->loadImage((char*)checker_png_data, checker_png_size));
     auto dsb = g->rg->addDescriptorSet();
     g->uniformBinding = dsb->addUniform<Uniforms>();
     dsb->addData(g->rg.get(), pImpl->build.lights.data(), pImpl->build.lights.size() * sizeof(Light));

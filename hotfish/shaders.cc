@@ -840,7 +840,7 @@ struct DefBuilder {
         CodeGen fcg(fragmentMain, fragment->impl->nodes, transitions, fragmentSymbols);
         for (auto n : fragment->impl->nodes) n->receive(&fcg);
         vertexMain << "}" << std::endl;
-        fragmentMain << "/*outColor = vec4(materials[pc.materialIndex].m_baseColorFactor.rgb, 1);*/}" << std::endl;
+        fragmentMain << "/*outColor = vec4(t14.x, t14.y, t14.z, t14.w);*//*outColor = vec4(materials[pc.materialIndex].m_baseColorFactor.rgb, 1);*/}" << std::endl;
         vertex->impl->main = vertexMain.str();
         fragment->impl->main = fragmentMain.str();
         def.pushConstants = pushConstants;

@@ -22,7 +22,7 @@ int main(void) {
     auto teapotMesh = scene->loadWavefrontObj("teapot.obj");
     auto translation = glm::translate(glm::mat4(1), glm::vec3(1.1745, 0, 4.5));
 
-    SceneNode* teapotGraph = scene->add<Apply>()
+    SceneNode* teapotGraph = scene->add<Apply>("teapot")
         ->set<Texture>("dragon.jpg")
         ->set<Transform>(translation)
         ->set<Material>(nullptr, teapotMaterial)

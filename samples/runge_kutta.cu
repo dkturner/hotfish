@@ -350,7 +350,7 @@ int main() {
         // TODO
         // renderer->drawBackground(d);
         hand->draw(d, cursorTransform);
-        ball->draw(d);
+        //ball->draw(d);
         mode->draw(d, modeXf * modeDragRotation);
         d->pipeline(pipeline);
         d->descriptorSet(0, ds);

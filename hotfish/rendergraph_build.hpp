@@ -80,7 +80,7 @@ struct RenderGraphBuildData {
         if (tex == nullptr) return -1;
         auto it = texIndices.find(tex);
         if (it != texIndices.end()) return it->second;
-        int32_t idx = images.size();
+        int32_t idx = images.size() + 1;
         texIndices[tex] = idx;
         auto view = scene->resources[tex->imageResource()];
         images.push_back(ImageDataRef{view.data, view.size});
@@ -128,7 +128,7 @@ struct RenderGraphBuildData {
             auto& teqSlots = teq->configuration.textureSlots;
             for (int i = 0; i < teqSlots.size(); ++ i) {
                 auto tex = mat->texture(teqSlots[i]);
-                mp.setOrAdd(teqSlots[i], textureIndex(tex));
+                mp.member<int32_t>(teqSlots[i]) = textureIndex(tex);
             }
         }
         if (teq == nullptr)

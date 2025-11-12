@@ -965,6 +965,10 @@ protected:
     int stateCount;
     /// @brief Construct (requires a `Scene`)
     Apply(Scene* scene) : ContainerBase(scene), stateCount(0) {}
+    /// @brief Construct with a name
+    Apply(Scene* scene, std::string_view name) : ContainerBase(scene), stateCount(0) {
+        this->name = name;
+    }
     /// @brief Construct with a transform and a target (typical case)
     Apply(Scene* scene, SceneNode* transform, SceneNode* target) : ContainerBase(scene), stateCount(1) {
         insertChild(0, transform);
