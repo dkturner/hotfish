@@ -30,13 +30,6 @@ inline std::string demangle(const char* name) { return name; }
 #endif
 
 
-#ifdef NDEBUG
-
-template<typename... Args>
-inline void hf_dbg(const char* fmt, Args&&... args) {}
-
-#else
-
 namespace {
     template <typename T>
     inline std::ostream& put(std::ostream& s, const T& x) { return s << x; }
@@ -57,15 +50,23 @@ namespace {
     }
 }
 
+namespace hotfish { extern std::ostream* diagnostic_output; }
+
 template <typename... Args>
-inline void hf_dbg(const char* fmt, Args&&... args) {
+inline void hf_dbg(std::string_view channel, std::string_view format, Args&&... args) {
+    if (hotfish::diagnostic_output == nullptr) return;
+    std::ostream& str = *hotfish::diagnostic_output;
     std::vector<std::function<void()>> putters({
-        ([&args]() { put(std::cerr, std::forward<Args>(args)); })...
+        ([&str, &args]() { put(str, std::forward<Args>(args)); })...
     });
-    while (*fmt != 0) {
+    std::hash<std::string_view> h;
+    str << "\033[" << (31 + h(channel) % 6) << "m" << channel << ": \033[0m";
+    const char* fmt = format.data();
+    const char* end = fmt + format.size();
+    while (fmt < end) {
         if (*fmt == '{') {
             if (*++fmt == '{') {
-                std::cerr << '{';
+                str << '{';
             } else {
                 const char* begin = fmt;
                 while (*fmt != '}' && *fmt != 0) ++fmt;
@@ -76,14 +77,11 @@ inline void hf_dbg(const char* fmt, Args&&... args) {
                     putters[i]();
             }
         } else {
-            std::cerr << *fmt;
+            str << *fmt;
         }
         ++fmt;
     }
-    std::cerr << std::endl;
+    str << std::endl;
 }
-
-#endif
-
 
 #endif // INC_HOTFISH_DEBUG_HPP

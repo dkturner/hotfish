@@ -402,6 +402,14 @@ class Reader {
             auto bv = document["bufferViews"][bufferView];
             vd.type = { attr.dtype, attr.elementCount };
             vd.name = toLower(a.key());
+            if (vd.name.starts_with("texcoord_"))
+                vd.name = "texcoord[" + vd.name.substr(9) + "]";
+            if (vd.name.starts_with("color_"))
+                vd.name = "color[" + vd.name.substr(6) + "]";
+            if (vd.name.starts_with("joints_"))
+                vd.name = "joints[" + vd.name.substr(7) + "]";
+            if (vd.name.starts_with("weights_"))
+                vd.name = "weights[" + vd.name.substr(8) + "]";
             vd.resource = buffers[bv["buffer"]];
             vd.byteOffset = bv.contains("byteOffset") ? (int)bv["byteOffset"] : 0;
             vd.stride =

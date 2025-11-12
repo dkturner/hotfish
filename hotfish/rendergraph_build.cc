@@ -201,6 +201,7 @@ struct BuildGeometry {
     }
 
     DrawCommandPtr visit(Mesh* mesh, BuildState& pcs) {
+        hf_dbg("rendergraph", "Constructing render data for mesh '{0}'", mesh->name);
         auto draw = std::make_unique<DrawMeshPlaceholder>();
         auto& vins = pcs.technique ? pcs.technique->vertexInputs : defaultVertexInputs;
         if (pcs.technique == nullptr) pcs.requireDefaultTechnique = true;
@@ -211,17 +212,34 @@ struct BuildGeometry {
         draw->vertexBufferIndices.resize(maxLoc + 1);
         int boundCount = 0;
         for (auto& vb : mesh->vertexData) {
-            auto vi = std::find_if(vins.begin(), vins.end(), [&vb](auto& vi) {
-                return vi.name == vb.name;
+            std::string name = vb.name;
+            std::size_t arrayOffset = 0;
+            auto it = name.find('[');
+            if (it != std::string::npos) {
+                auto idxstr = name.substr(it + 1, name.size() - it - 2);
+                arrayOffset = std::stoi(idxstr);
+                name = name.substr(0, it);
+            }
+            auto vi = std::find_if(vins.begin(), vins.end(), [&name](auto& vi) {
+                return vi.name == name;
             });
             if (vi == vins.end()) {
-                hf_dbg("Vertex data '{0}' not supported by technique", vb.name);
+                hf_dbg("rendergraph", "\033[91mVertex data '{0}' not supported by technique\033[0m", vb.name);
+                continue;
+            }
+            int arrayDim = 1;
+            for (auto d : vi->type.arrayDims) arrayDim *= d;
+            if (arrayOffset >= arrayDim) {
+                hf_dbg("rendergraph", "\033[91mVertex '{0}' exceeds input array dimension {1}\033[0m", vb.name, arrayDim);
                 continue;
             }
             ++boundCount;
             auto dt = dtype(vi->type);
             int buf = 0;
-            if (vb.stride != dtype_size(dt) || vb.type.type != dt.type || vb.type.nelems != dt.nelems) {
+            if (arrayDim > 1) {
+                throw std::logic_error("not implemented");
+                // single buffer but we have to interlace the data from multiple vertex data entries
+            } else if (vb.stride != dtype_size(dt) || vb.type.type != dt.type || vb.type.nelems != dt.nelems) {
                 buf = build.bufferIndex(
                     vb.resource, vb.byteOffset,
                     vb.stride, vb.stride * vb.count, vb.type.type,
@@ -233,6 +251,8 @@ struct BuildGeometry {
             }
             draw->vertexBufferIndices[vi->location] = buf;
         }
+        if (boundCount < vins.size())
+            hf_dbg("rendergraph", "\033[91mVertex data matched {0}/{1} vertex inputs\033[0m", boundCount, vins.size());
         if (mesh->indexData.count == 0)
             throw std::runtime_error("not implemented - unindexed meshes");
         draw->indexDType = mesh->indexData.dtype;
@@ -296,6 +316,7 @@ struct RenderGraphBuilder::impl {
             g->outputPass.renderPass = attachToPass;
         else
             g->outputPass.renderPass = g->rg->addRenderPass(MSAA_4X);
+        hf_dbg("rendergraph", "Generating {0} technique subpasses", build.techniques.size());
         // TODO: technique feature dependency sorting, attachments, etc.
         auto renderPass = g->outputPass.renderPass;
         for (auto teq : build.techniques) {
@@ -329,10 +350,14 @@ struct RenderGraphBuilder::impl {
             pb->addPushConstants<DefaultPushConstants>();
             pb->backfaceCull(false);
             subpass.pipeline = pb->attach(subpass.subpass);
+            hf_dbg("rendergraph",
+                   "Subpass #{0}: {1} material instances, {2} vertex bindings",
+                   subpass.subpassId, ma.size(), teq->vertexInputs.size());
         }
     }
 
     void buildDefaultTechnique(RenderResources* g) {
+        hf_dbg("rendergraph", "Generating default technique");
         auto& subpass = g->outputPass.subpasses.emplace_back();
         subpass.subpass = g->outputPass.renderPass->addSubpass();
         auto pb = g->rg->addPipeline();

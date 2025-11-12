@@ -72,8 +72,8 @@ struct RenderGraphBuildData {
     RenderGraphBuildData(Scene* scene);
     
     static int makeId() {
-        static std::atomic<int> nextId {1};
-        return nextId++;
+        static std::atomic<int> nextId {0};
+        return ++nextId;
     }
 
     int32_t textureIndex(Texture* tex) {
@@ -112,7 +112,7 @@ struct RenderGraphBuildData {
         if (technique == nullptr) return 0;
         auto it = teqSubpassIds.find(technique);
         if (it == teqSubpassIds.end())
-            return teqSubpassIds.emplace(technique, makeId()).second;
+            return teqSubpassIds.emplace(technique, makeId()).first->second;
         return it->second;
     }
 

@@ -251,6 +251,16 @@ public:
     bool operator!=(const ptr_iterator& o) const { return it != o.it; }
 };
 
+/// @brief Manage output of diagnostic information
+class Diagnostics {
+public:
+    /// @brief Enable diagnostic output
+    /// @param ostr Stream to write to
+    HOTFISH_PUBLIC static void enable(std::ostream& ostr);
+    /// @brief Disable diagnostic output
+    HOTFISH_PUBLIC static void disable();
+};
+
 } // namespace hotfish
 
 #endif // INC_HOTFISH_PLATFORM_HPP

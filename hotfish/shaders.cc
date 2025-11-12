@@ -1156,7 +1156,6 @@ HOTFISH_PUBLIC std::vector<uint32_t> ExecutableShaderStage::spirv() const {
     auto texts = generateGLSL(this);
     auto type = ShaderType(this->def.type);
     auto shader = ShaderCompilerProvider::glsl(type);
-    // hf_dbg("{1}\n{2}\n{3}", pre, defs, pcs, this->def.impl->main);
     shader.compile(texts);
     return shader.link();
 }

@@ -144,6 +144,16 @@ HOTFISH_PUBLIC resource_resolver_t ResourceCollection::fileResolver(std::string_
     };
 }
 
+} // namespace scene
+
+std::ostream* diagnostic_output = nullptr;
+
+HOTFISH_PUBLIC void Diagnostics::enable(std::ostream& ostr = std::cerr) {
+    diagnostic_output = &ostr;
+}
+
+HOTFISH_PUBLIC void Diagnostics::disable() {
+    diagnostic_output = nullptr;
 }
 
 }  // namespace hotfish

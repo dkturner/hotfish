@@ -251,6 +251,7 @@ struct Uniforms {
 };
 
 int main() {
+    hotfish::Diagnostics::enable(std::cerr);
     auto app = hotfish::Window::create(hotfish::validationEnabled);
     auto cuda = app->cudaDevice();
     if (!cuda->valid()) {
