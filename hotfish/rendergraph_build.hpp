@@ -101,7 +101,8 @@ struct RenderGraphBuildData {
             auto [it2, win] = mas.emplace(technique, technique->configuration.parameters);
             return it2->second;
         } else {
-            // built-in technique
+            // default technique
+            requireDefaultTechnique = true;
             auto [it2, win] = mas.emplace(nullptr, defaultTechniqueParameters());
             return it2->second;
         }
@@ -130,7 +131,10 @@ struct RenderGraphBuildData {
                 mp.setOrAdd(teqSlots[i], textureIndex(tex));
             }
         }
-        ma.appendMerge(mp);
+        if (teq == nullptr)
+            ma.appendMatch(mp);
+        else
+            ma.append(mp);
         return idx;
         //props.as<int>("")
         // PbrMaterial cfg{

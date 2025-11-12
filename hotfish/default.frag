@@ -66,7 +66,7 @@ layout(location = 0) in vec3 fragNormal;
 layout(location = 1) in vec2 fragTexCoord;
 layout(location = 2) in vec3 eyePosition;
 layout(location = 3) in vec3 vertexPosition;
-layout(location = 4) in vec4 plotWeight;
+//layout(location = 4) in vec4 plotWeight;
 
 
 layout(set = 0, binding = 0) uniform UniformBufferObject {
@@ -77,15 +77,15 @@ layout(set = 0, binding = 0) uniform UniformBufferObject {
     float time;
 } ubo;
 
-layout(set = 0, binding = 1) uniform sampler2D samplers[];
-
-layout(set = 0, binding = 2) uniform MaterialUbo {
-    Material mat[100];
-} ma;
-
-layout(std430, binding = 3) buffer LightBuffer {
+layout(set = 0, binding = 1, std430) buffer LightBuffer {
     Light lights[];
 };
+
+layout(set = 0, binding = 2) uniform sampler2D samplers[];
+
+layout(set = 1, binding = 0) uniform MaterialUbo {
+    Material mat[100];
+} ma;
 
 layout(push_constant) uniform PER_OBJECT {
     mat4 model;
@@ -592,5 +592,4 @@ void main() {
         alpha = tex.a;
     }
     outColor = pbr(vertexPosition, N, V, baseColor, metalness, roughness, ior, alpha);
-    outColor = vec4(1);
 }

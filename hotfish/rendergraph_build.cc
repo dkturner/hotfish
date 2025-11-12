@@ -336,14 +336,22 @@ struct RenderGraphBuilder::impl {
         auto& subpass = g->outputPass.subpasses.emplace_back();
         subpass.subpass = g->outputPass.renderPass->addSubpass();
         auto pb = g->rg->addPipeline();
-        pb->vertexShader(Shader(default_frag_spv_data, default_frag_spv_size));
-        pb->fragmentShader(Shader(default_vert_spv_data, default_vert_spv_size));
+        pb->vertexShader(Shader(default_vert_spv_data, default_vert_spv_size));
+        pb->fragmentShader(Shader(default_frag_spv_data, default_frag_spv_size));
 
         for (auto& vi : defaultVertexInputs) {
             auto dt = dtype(vi.type);
             pb->addVertexBinding(vi.location, dt.type, {dt.nelems});
         }
         pb->addDescriptorSet(g->baseDescriptorSet);
+        auto dsb = g->rg->addDescriptorSet();
+        const auto& ma = build.mas[nullptr];
+        size_t materialsBytes = ma.byteSize();
+        subpass.materialsBuffer = g->rg->allocateBuffer(materialsBytes);
+        subpass.materialsBuffer->setData(ma.data(), ma.byteSize(), 0);
+        subpass.materialsBinding = dsb->addData(subpass.materialsBuffer, ma.byteSize(), 0);
+        subpass.descriptorSet = dsb->create();
+        pb->addDescriptorSet(subpass.descriptorSet);
         pb->addPushConstants<DefaultPushConstants>();
         pb->backfaceCull(false);
         subpass.pipeline = pb->attach(subpass.subpass);

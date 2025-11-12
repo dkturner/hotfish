@@ -466,6 +466,49 @@ public:
         return idx;
     }
 
+    /// @brief Append to the array, populating matching elements from the source
+    /// @param s The array to append (may be of different type)
+    /// @return The index to the first added element
+    ///
+    /// If the structure is not of the same type, members from `s` that match
+    /// the structure of this array will be copied; the other members will be
+    /// initialized with zero data.
+    std::size_t appendMatch(const DynamicStructArray& s) {
+        if (layout == s.layout) return append(s);
+        auto idx = n;
+        std::vector<std::size_t> ofsmap;
+        for (auto& m : s.layout) {
+            auto [found, i] = layout.find(m.name);
+            if (found && layout[i].type != m.type)
+                throw std::logic_error(
+                    "Cannot merge arrays with two members of same name and "
+                    "different types");
+            if (found)
+                ofsmap.push_back(i);
+            else
+                ofsmap.push_back(-1);
+        }
+        for (int i = 0; i < ofsmap.size(); ++i)
+            if (ofsmap[i] != -1) ofsmap[i] = layout.offsetOf(i);
+        resize(n + s.n);
+        const std::size_t bs = layout.byteSize();
+        const std::size_t len = bs * s.n;
+        std::size_t dstofs = bs * idx;
+        guardBounds(dstofs, len);
+        std::size_t srcofs = 0;
+        for (int i = 0; i < s.n; ++i) {
+            for (int j = 0; j < s.layout.size(); ++j) {
+                if (ofsmap[j] != -1)
+                    std::memcpy(m_data.data() + dstofs + ofsmap[j],
+                                s.m_data.data() + srcofs + s.layout.offsetOf(j),
+                                s.layout.sizeOf(j));
+            }
+            dstofs += bs;
+            srcofs += s.layout.byteSize();
+        }
+        return idx;
+    }
+
     /// @brief Append a structure to the array, merging members
     /// @param s The array to append (may be of a different type)
     /// @return The index to the first added element
@@ -508,7 +551,6 @@ public:
             dstofs += bs;
             srcofs += s.layout.byteSize();
         }
-        //std::memcpy(m_data.data() + ofs, s.m_data.data(), len);
         return idx;
     }
 
@@ -518,6 +560,14 @@ public:
     template <typename TStruct>
     std::size_t append(const TStruct& s) {
         return append(static_cast<const DynamicStructArray&>(s));
+    }
+
+    /// @brief Appends matching members
+    ///
+    /// \see appendMatch(const DynamicStructArray&)
+    template <typename TStruct>
+    std::size_t appendMatch(const TStruct& s) {
+        return appendMatch(static_cast<const DynamicStructArray&>(s));
     }
 
     /// @brief Appends and merges members

@@ -372,7 +372,6 @@ struct BufferRegion {
     Buffer* buffer;
     size_t byteOffset;
     size_t byteSize;
-    size_t stride;
 };
 
 class Image : public Resource {
