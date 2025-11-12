@@ -237,6 +237,21 @@ struct PipelineConfiguration {
     StructureLayout pushConstants;
     /// @brief Texture slots for the pipeline
     std::vector<std::string> textureSlots;
+
+    /// @brief Get the built-in configuration compatible with render graph
+    ///
+    /// This is initialized with built-in parameters, textures, and push
+    /// constants, but may be extended with additional data.
+    static PipelineConfiguration builtIn() {
+        auto conf = PipelineConfiguration();
+        // these push constants are built in and provided automatically
+        // by the render graph
+        conf.pushConstants.add<Mat4f>("model");
+        conf.pushConstants.add<Mat4f>("modelInv");
+        conf.pushConstants.add<int>("materialIndex");
+        conf.pushConstants.add<float>("time");
+        return conf;
+    }
 };
 
 /// @brief A shader stage definition (e.g. fragment shader) - semi-compiled
@@ -368,6 +383,23 @@ inline auto ShaderGraph::compile(Args&&... args) const
 inline std::vector<uint32_t> toSpirv(const ExecutableShaderStage& stage) {
     return stage.spirv();
 }
+
+/// @brief Compiler error during assembly of shader pipeline
+class ShaderDefinitionError : public std::runtime_error {
+public:
+    const hotfish::ShaderCompileError& compileError;  ///< GLSL compiler error
+    const ShaderDef& definition;                      ///< Shader definition
+    const PipelineConfiguration& configuration;       ///< Pipeline configuration
+
+    /// @brief Construct from a compiler error
+    ShaderDefinitionError(const hotfish::ShaderCompileError& compileError,
+                          const ShaderDef& def,
+                          const PipelineConfiguration& config)
+        : std::runtime_error(compileError.what()),
+          compileError(compileError),
+          definition(def),
+          configuration(config) {}
+};
 
 } // namespace hotfish::shader
 

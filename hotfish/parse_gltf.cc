@@ -21,9 +21,6 @@ class Reader {
    public:
     Reader(Scene* scene, std::istream& stream, resource_resolver_t resolver, bool flipCoordinates=true) :
         scene(scene), resolver(resolver), flipCoordinates(flipCoordinates) {
-        pipeline.pushConstants.add<Mat4f>("model");
-        pipeline.pushConstants.add<Mat4f>("modelInv");
-        pipeline.pushConstants.add<int>("materialIndex");
         if (stream.peek() == 'g')
             readGlb(stream);
         else
@@ -660,7 +657,7 @@ class Reader {
     std::vector<Skin*> skins;
     std::set<int> flippedAccessors;
     bool flipCoordinates;
-    PipelineConfiguration pipeline;
+    PipelineConfiguration pipeline = PipelineConfiguration::builtIn();
     VertexParameters vertexAttrs;
     Technique* opaqueTechnique = nullptr;
 };

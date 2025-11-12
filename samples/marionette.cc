@@ -67,7 +67,7 @@ class Graphics {
 
     Graphics(ResourceGroup* rg) {
         auto scene = std::make_unique<Scene>();
-        scene->add<Horizon>()->floorPattern = FloorPattern::checkerboard;
+        //scene->add<Horizon>()->floorPattern = FloorPattern::checkerboard;
         auto riggedModel = scene->loadglTF("low_poly_rigged_human.glb");
         auto axesModel = scene->loadglTF("/home/david/axes.glb");
         axesModel = scene->add<Apply>()->set(scene->add<Transform>()->scale(0.5))->then(axesModel);

@@ -1283,10 +1283,38 @@ protected:
     /// @brief Construct (requires a `Scene`)
     Technique(Scene* scene) : ContainerBase(scene) {}
 
+    /// @brief Construct with a shader definition and pipeline configuration
+    Technique(Scene* scene, const shader::ShaderDef& def, const shader::PipelineConfiguration& config)
+        : ContainerBase(scene) {
+        assemble(def, config);
+    }
+
+    /// @brief Construct with a shader graph, vertex parameters, and pipeline configuration
+    Technique(Scene* scene, const shader::ShaderGraph& graph,
+              const shader::VertexParameters& vertexParams,
+              const shader::PipelineConfiguration& config)
+        : ContainerBase(scene) {
+        assemble(graph.compile(vertexParams), config);
+    }
+
     HOTFISH_ACCEPTS_VISITORS(hotfish, Material)
 
 private:
     ShaderMap m_shaders;
+
+    void assemble(const shader::ShaderDef& def,
+                  const shader::PipelineConfiguration& config) {
+        this->configuration = config;
+        this->vertexInputs = def.vertexInputs;
+        for (auto& stg : def.stages) {
+            auto bound = stg.bind(this->configuration);
+            try {
+                this->setShader(ShaderType(stg.type), bound);
+            } catch (const hotfish::ShaderCompileError& err) {
+                throw shader::ShaderDefinitionError(err, def, config);
+            }
+        }
+    }
 };
 
 /// @brief Material parameters
@@ -1503,45 +1531,25 @@ private:
     std::unique_ptr<geom::PolygonMesh> polymesh;
 };
 
-class FloorPattern {
-   public:
-    enum Value {
-        sand = 0,
-        checkerboard = 1,
-    };
-    FloorPattern() = default;
-    constexpr FloorPattern(Value value) : value(value) {}
-    constexpr operator Value() const { return value; }
-    explicit operator bool() const = delete;
-    template <typename T>
-    T as() const {
-        return static_cast<T>(value);
-    }
-
-   private:
-    Value value;
-};
-
+/// @brief Node that renders a far horizon
 class Horizon : public SceneNode {
-   public:
-    float floorAltitude;
-    float fog;
-    float humidity;
-    float timeOfDay;
-    float scale; // world units per metre
-    FloorPattern floorPattern;
-   protected:
+public:
+    /// @brief Get the `Technique` used to render the horizon
+    Technique* technique() const { return teq; }
+    /// @brief Set the `Technique` used torender the horizon
+    void setTechnique(Technique* t) { teq = t; }
+protected:
     friend class Scene;
-    Horizon(Scene* scene) : SceneNode(scene) {
-        floorAltitude = 0;
-        fog = 0.1;
-        humidity = 0.2;
-        timeOfDay = 11;
-        scale = 1;
-        floorPattern = FloorPattern::sand;
+    /// @brief Construct with a technique
+    /// @param scene Scene graph
+    /// @param technique Technique to use
+    Horizon(Scene* scene, Technique* technique) : SceneNode(scene), teq(technique) {
     }
 
     HOTFISH_ACCEPTS_VISITORS(hotfish, Horizon)
+
+private:
+    Technique* teq;
 };
 
 class Light : public SceneNode {

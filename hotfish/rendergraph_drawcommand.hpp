@@ -153,4 +153,17 @@ class DrawMesh : public DrawCommand {
     }
 };
 
+class DrawHorizon : public DrawCommand {
+public:
+    int subpassId;
+
+    DrawHorizon(int subpassId): subpassId(subpassId) {}
+
+    void draw(RgDrawState& state, DrawContext* dc) override {
+        if (state.curSubpass->subpassId == subpassId) {
+            dc->drawVertices(3);
+        }
+    }
+};
+
 #endif  // INC_HOTFISH_RENDERGRAPH_DRAWCOMMAND_HPP

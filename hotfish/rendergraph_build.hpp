@@ -111,8 +111,10 @@ struct RenderGraphBuildData {
     int subpassId(Technique* technique) {
         if (technique == nullptr) return 0;
         auto it = teqSubpassIds.find(technique);
-        if (it == teqSubpassIds.end())
+        if (it == teqSubpassIds.end()) {
+            techniques.emplace(technique);
             return teqSubpassIds.emplace(technique, makeId()).first->second;
+        }
         return it->second;
     }
 
@@ -136,27 +138,6 @@ struct RenderGraphBuildData {
         else
             ma.append(mp);
         return idx;
-        //props.as<int>("")
-        // PbrMaterial cfg{
-        //     .baseColorTexture = textureIndex(mat, TextureName::baseColor),
-        //     .metallicRoughnessTexture =
-        //         textureIndex(mat, TextureName::metallicRoughness),
-        //     .normalTexture = textureIndex(mat, TextureName::normal),
-        // };
-        // auto pbr = mat->get<PhysicallyBasedMaterial>();
-        // if (pbr != nullptr) {
-        //     cfg.baseColor = rgba(pbr->baseColor);
-        //     cfg.roughness = pbr->roughness;
-        //     cfg.metallic = pbr->metallic;
-        //     if (pbr->metallicRoughnessTexture.size() > 0)
-        //         cfg.metallicRoughnessTexture =
-        //             textureIndex(mat, pbr->metallicRoughnessTexture);
-        //     if (pbr->baseColorTexture.size() > 0)
-        //         cfg.baseColorTexture = textureIndex(mat, pbr->baseColorTexture);
-        // }
-        // pbrMaterials.push_back(cfg);
-        // matIndices[mat] = idx;
-        //return idx;
     }
 
     int bufferIndex(resource_t resource) {

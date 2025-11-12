@@ -597,6 +597,17 @@ public:
         str << "gl_Position = _cam.proj * _cam.view * posWS;" << std::endl;
         str << "xCameraPosition = _cam.viewInv[3].xyz;" << std::endl;
     }
+    void visit(HorizonPlane* node) override {
+        str << "const vec2 xy = vec2(gl_VertexIndex == 2 ? 3.0 : -1.0," << std::endl;
+        str << "                     gl_VertexIndex == 1 ? 3.0 : -1.0);" << std::endl;
+        str << "gl_Position = vec4(xy.x, xy.y, 0.999, 1.0);" << std::endl;
+        str << "xCameraPosition = _cam.viewInv[3].xyz;" << std::endl;
+        str << "const vec4 vph = _cam.viewInv * _cam.projInv * vec4(xy.x, xy.y, 0, 1);" << std::endl;
+        str << "xVertexPosition = vph.xyz / vph.w;" << std::endl;
+    }
+    void visit(CameraRay* node) override {
+        str << declare(&node->ray) << " = normalize(xVertexPosition - xCameraPosition);" << std::endl;
+    }
     void visit(FragmentColor* node) override {
         str << "outColor = " << input(node->color) << ";" << std::endl;
     }
@@ -849,6 +860,8 @@ struct DefBuilder {
         for (auto [k, v] : parameters)
             params.emplace_back(v->glType(), k);
         def.parameters = params;
+        hf_dbg("shader", "Shader definition: {0} vertex nodes, {1} fragment nodes, {2} parameters",
+            vertex->impl->nodes.size(), fragment->impl->nodes.size(), params.size());
     }
 
     SymbolMap generate_symbols(std::vector<Node*>& nodes, std::stringstream& main) {

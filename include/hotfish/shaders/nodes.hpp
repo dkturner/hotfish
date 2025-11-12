@@ -93,6 +93,8 @@ class RGBASplit;
 class MakeRGBA;
 class LocalToWorld;
 class VertexPosition;
+class HorizonPlane;
+class CameraRay;
 class FragmentColor;
 
 /// @brief ABC for a shader node visitor
@@ -132,6 +134,10 @@ class AbstractShaderNodeVisitor {
     virtual void visit(LocalToWorld* node) = 0;
     /// @brief Visit a gl_Position node
     virtual void visit(VertexPosition* node) = 0;
+    /// @brief Visit the far horizon plane generator
+    virtual void visit(HorizonPlane* node) = 0;
+    /// @brief Visit the camera ray generator
+    virtual void visit(CameraRay* node) = 0;
     /// @brief Visit a gl_FragColor node
     virtual void visit(FragmentColor* node) = 0;
     /// @brief Visit a binding node
@@ -1001,6 +1007,45 @@ public:
     };
 };
 
+/// @brief Terminal node representing vertex positions that generate the far horizon plane
+class HorizonPlane : public VertexOutput {
+    template<typename T> friend class NodeFactory;
+    HorizonPlane(AbstractNodeContainer* graph) : VertexOutput(graph, "Horizon Plane") {}
+    HorizonPlane(AbstractNodeContainer* graph, const HorizonPlane& other)
+        : VertexOutput(graph, other.name()) {}
+
+public:
+    AbstractShaderNode* copy(AbstractNodeContainer* target) const override {
+        return target->add(std::unique_ptr<HorizonPlane>(
+            new HorizonPlane(target, *this)));
+    }
+    NodeStageValidity stageValidity() const override { return NodeStageValidity::VERTEX; }
+    void receive(AbstractShaderNodeVisitor* visitor) override {
+        visitor->visit(this);
+    };
+};
+
+/// @brief Node that outputs the normalized direction from the camera to the vertex position
+class CameraRay : public AbstractShaderNode {
+    template<typename T> friend class NodeFactory;
+    CameraRay(AbstractNodeContainer* graph) : AbstractShaderNode(graph, "Camera Ray") {}
+    CameraRay(AbstractNodeContainer* graph, const CameraRay& other)
+        : AbstractShaderNode(graph, other.name()) {}
+
+public:
+    /// @brief Camera ray
+    Output<Vec3f> ray = {"ray"};
+
+    AbstractShaderNode* copy(AbstractNodeContainer* target) const override {
+        return target->add(std::unique_ptr<CameraRay>(
+            new CameraRay(target, *this)));
+    }
+    NodeStageValidity stageValidity() const override { return NodeStageValidity::FRAGMENT; }
+    void receive(AbstractShaderNodeVisitor* visitor) override {
+        visitor->visit(this);
+    };
+};
+
 /// @brief Terminal node representing color output from the fragment shader
 class FragmentColor : public FragmentOutput {
     template<typename T> friend class NodeFactory;
@@ -1220,12 +1265,36 @@ public:
     }
 
     /// @brief Make an RGB color from its components
-    inline OutputRef<RGB> makeRGB(OutputRef<float> r, OutputRef<float> g, OutputRef<float> b) {
+    template<typename R, typename G, typename B>
+    inline OutputRef<RGB> makeRGB(R r, G g, B b) {
         auto n = add<MakeRGB>();
         n->r = r;
         n->g = g;
         n->b = b;
         return &n->rgb;
+    }
+
+    /// @brief Make an RGBA color from its components
+    template<typename R, typename G, typename B, typename A>
+    inline OutputRef<RGBA> makeRGBA(R r, G g, B b, A a) {
+        auto n = add<MakeRGBA>();
+        n->r = r;
+        n->g = g;
+        n->b = b;
+        n->a = a;
+        return &n->rgba;
+    }
+
+    /// @brief Make an RGBA color from its components
+    template<typename RGB, typename A>
+    inline OutputRef<RGBA> makeRGBA(RGB rgb, A a) {
+        auto n = add<MakeRGBA>();
+        auto s = split(rgb);
+        n->r = &s->r;
+        n->g = &s->g;
+        n->b = &s->b;
+        n->a = a;
+        return &n->rgba;
     }
 
     /// @brief Take the RGB components of an RGBA color
@@ -1248,6 +1317,19 @@ public:
         auto ltw = add<LocalToWorld>();
         ltw->local = vector;
         return &ltw->world;
+    }
+
+    /// @brief Get the normalized direction from the camera to the pixel
+    inline OutputRef<Vec3f> cameraRay() {
+        auto cr = add<CameraRay>();
+        return &cr->ray;
+    }
+
+    /// @brief Draws a far horizon plane, and for convenience returns the
+    /// camera ray
+    inline OutputRef<Vec3f> horizon() {
+        add<HorizonPlane>();
+        return cameraRay();
     }
 
     /// @brief Bind to a shader parameter of a given type

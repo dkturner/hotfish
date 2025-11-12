@@ -265,6 +265,14 @@ struct BuildGeometry {
             .byteSize = draw->indexCount * dtype_size(draw->indexDType)};
         return std::move(draw);
     }
+
+    DrawCommandPtr visit(Horizon* horz, BuildState& pcs) {
+        auto teq = horz->technique();
+        if (teq == nullptr) return nullptr;
+        int subpassId = build.subpassId(teq);
+        auto& ma = build.materialArray(teq);
+        return std::make_unique<DrawHorizon>(subpassId);
+    }
 };
 
 DrawableBuildData::ReplacementData DrawableBuildData::compile(DrawCommand* cmd, std::vector<Buffer*>& bufs) {
@@ -329,7 +337,7 @@ struct RenderGraphBuilder::impl {
             auto dsb = g->rg->addDescriptorSet();
             const auto& ma = build.mas[teq];
             size_t materialsBytes = ma.byteSize();
-            subpass.materialsBuffer = g->rg->allocateBuffer(materialsBytes);
+            subpass.materialsBuffer = g->rg->allocateBuffer(std::max(size_t(16), materialsBytes));
             subpass.materialsBuffer->setData(ma.data(), ma.byteSize(), 0);
             subpass.materialsBinding = dsb->addData(subpass.materialsBuffer, ma.byteSize(), 0);
             // g->jointsMatrixBinding = dsb->addPerFrameData(
