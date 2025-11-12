@@ -25,7 +25,7 @@ int main(void) {
     SceneNode* teapotGraph = scene->add<Apply>()
         ->set<Texture>("dragon.jpg")
         ->set<Transform>(translation)
-        //->set<Material>(technique, teapotMaterial)
+        ->set<Material>(nullptr, teapotMaterial)
         ->then(teapotMesh);
 
     auto handGraph = scene->loadglTF("hand.gltf");

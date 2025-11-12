@@ -76,10 +76,11 @@ struct RenderGraphBuildData {
         return nextId++;
     }
 
-    int textureIndex(Texture* tex) {
+    int32_t textureIndex(Texture* tex) {
+        if (tex == nullptr) return -1;
         auto it = texIndices.find(tex);
         if (it != texIndices.end()) return it->second;
-        int idx = images.size();
+        int32_t idx = images.size();
         texIndices[tex] = idx;
         auto view = scene->resources[tex->imageResource()];
         images.push_back(ImageDataRef{view.data, view.size});
@@ -95,9 +96,15 @@ struct RenderGraphBuildData {
     DynamicStructArray& materialArray(Technique* technique) {
         auto it = mas.find(technique);
         if (it != mas.end()) return it->second;
-        techniques.emplace(technique);
-        auto [it2, win] = mas.emplace(technique, technique->configuration.parameters);
-        return it2->second;
+        if (technique) { 
+            techniques.emplace(technique);
+            auto [it2, win] = mas.emplace(technique, technique->configuration.parameters);
+            return it2->second;
+        } else {
+            // built-in technique
+            auto [it2, win] = mas.emplace(nullptr, defaultTechniqueParameters());
+            return it2->second;
+        }
     }
 
     int subpassId(Technique* technique) {
@@ -110,17 +117,20 @@ struct RenderGraphBuildData {
 
     int materialIndex(Material* mat) {
         const auto teq = mat->technique();
-        if (teq == nullptr) return -1;
         auto it = matIndices.find(mat);
         if (it != matIndices.end()) return it->second;
         auto& ma = materialArray(teq);
         int idx = ma.size();
         matIndices[mat] = idx;
-        // TODO: texture bindings
         auto mp = mat->params();
-        mp.member<int32_t>("baseColorTexture") = -1;
-        mp.member<int32_t>("metallicRoughnessTexture") = -1;
-        ma.append(mp);
+        if (teq) {
+            auto& teqSlots = teq->configuration.textureSlots;
+            for (int i = 0; i < teqSlots.size(); ++ i) {
+                auto tex = mat->texture(teqSlots[i]);
+                mp.setOrAdd(teqSlots[i], textureIndex(tex));
+            }
+        }
+        ma.appendMerge(mp);
         return idx;
         //props.as<int>("")
         // PbrMaterial cfg{

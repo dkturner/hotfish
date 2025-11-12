@@ -1293,23 +1293,25 @@ public:
 
     /// @brief Sets the material technique, returning the previous value
     Technique* setTechnique(Technique* technique) {
-        if (technique->scene != this->scene)
+        if (technique != nullptr && technique->scene != this->scene)
             throw std::logic_error("Cannot reference technique from another scene");
         auto old = m_technique;
         auto oldParams = std::move(m_params);
         auto oldTex = std::move(m_texSlots);
         m_technique = technique;
-        auto& cfg = m_technique->configuration;
-        m_params = cfg.parameters.createStruct();
-        m_texSlots = std::vector<Texture*>(cfg.textureSlots.size(), nullptr);
-        if (old != nullptr) {
-            auto& oldCfg = old->configuration;
-            m_params.copyFrom(oldParams);
-            for (int i = 0; i < oldCfg.textureSlots.size(); ++ i) {
-                for (int j = 0; j < cfg.textureSlots.size(); ++ j) {
-                    if (oldCfg.textureSlots[i] == cfg.textureSlots[j]) {
-                        m_texSlots[j] = oldTex[i];
-                        break;
+        if (m_technique) {
+            auto& cfg = m_technique->configuration;
+            m_params = cfg.parameters.createStruct();
+            m_texSlots = std::vector<Texture*>(cfg.textureSlots.size(), nullptr);
+            if (old != nullptr) {
+                auto& oldCfg = old->configuration;
+                m_params.copyFrom(oldParams);
+                for (int i = 0; i < oldCfg.textureSlots.size(); ++ i) {
+                    for (int j = 0; j < cfg.textureSlots.size(); ++ j) {
+                        if (oldCfg.textureSlots[i] == cfg.textureSlots[j]) {
+                            m_texSlots[j] = oldTex[i];
+                            break;
+                        }
                     }
                 }
             }
@@ -1358,16 +1360,19 @@ protected:
     /// @brief Construct with a technique and parameters
     Material(Scene* scene, Technique* technique, const DynamicStruct& params) : Material(scene) {
         this->setTechnique(technique);
-        this->m_params.copyFrom(params);
+        if (technique == nullptr)
+            this->m_params = params;
+        else
+            this->m_params.copyFrom(params);
     }
 
-    /// @brief Construct with a technique and a list of parameters (usually `NameDefValue`)
-    template <typename... Args>
-    Material(Scene* scene, Technique* technique, Args&&... args) : Material(scene) {
-        this->setTechnique(technique);
-        auto argStruct = DynamicStruct(std::forward<Args>(args)...);
-        this->m_params.copyFrom(argStruct);
-    }
+    // /// @brief Construct with a technique and a list of parameters (usually `NameDefValue`)
+    // template <typename... Args>
+    // Material(Scene* scene, Technique* technique, Args&&... args) : Material(scene) {
+    //     this->setTechnique(technique);
+    //     auto argStruct = DynamicStruct(std::forward<Args>(args)...);
+    //     this->m_params.copyFrom(argStruct);
+    // }
 
     HOTFISH_ACCEPTS_VISITORS(hotfish, Material)
 

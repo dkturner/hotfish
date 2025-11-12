@@ -75,6 +75,16 @@ struct DefaultPushConstants : BuiltinPushConstants {
     int jointTableIndex;
 };
 
+inline StructureLayout defaultTechniqueParameters() {
+    auto layout = StructureLayout();
+    layout.add(glType<RGBA>(), "baseColorFactor");
+    layout.add(glType<float>(), "roughnessFactor");
+    layout.add(glType<float>(), "metallicFactor");
+    layout.add(glType<int>(), "baseColorTexture");
+    layout.add(glType<int>(), "metallicRoughnessTexture");
+    return layout;
+}
+
 class RenderPassConfig;
 class SubpassConfig;
 

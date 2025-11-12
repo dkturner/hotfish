@@ -31,12 +31,12 @@ int main(int argc, char* argv[]) {
     std::vector<Vec3f> v;
     std::vector<Vec3f> n;
     std::vector<Vec2f> u;
-    v.reserve(vmap.items.size());
-    n.reserve(vmap.items.size());
-    u.reserve(vmap.items.size());
-    std::transform(vmap.items.begin(), vmap.items.end(), std::back_inserter(v), [](const auto& x) { return std::get<0>(x); });
-    std::transform(vmap.items.begin(), vmap.items.end(), std::back_inserter(n), [](const auto& x) { return std::get<1>(x); });
-    std::transform(vmap.items.begin(), vmap.items.end(), std::back_inserter(u), [](const auto& x) { return std::get<2>(x); });
+    v.reserve(vmap.size());
+    n.reserve(vmap.size());
+    u.reserve(vmap.size());
+    std::transform(vmap.begin(), vmap.end(), std::back_inserter(v), [](const auto& x) { return std::get<0>(x); });
+    std::transform(vmap.begin(), vmap.end(), std::back_inserter(n), [](const auto& x) { return std::get<1>(x); });
+    std::transform(vmap.begin(), vmap.end(), std::back_inserter(u), [](const auto& x) { return std::get<2>(x); });
     for (int i = 0; i < u.size(); ++ i)
         u[i].y = 1 - u[i].y;
     auto vb = scene->resources.add(v.begin(), v.end());

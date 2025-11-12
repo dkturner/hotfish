@@ -592,4 +592,5 @@ void main() {
         alpha = tex.a;
     }
     outColor = pbr(vertexPosition, N, V, baseColor, metalness, roughness, ior, alpha);
+    outColor = vec4(1);
 }

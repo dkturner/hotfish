@@ -148,6 +148,7 @@ template <typename T>
 struct FuzzyHashKey {
     /// @brief Stored value
     T value;
+    /// @brief Construct with a value
     FuzzyHashKey(const T& v) : value(v) {}
     /// @brief Equality
     std::size_t hash() const { return std::hash<T>()(value); }
@@ -164,7 +165,8 @@ namespace {
 
 /// @brief Fuzzy hashable key for floats
 template<> struct FuzzyHashKey<float> {
-    std::size_t key;
+    std::size_t key; ///< hash key
+    /// @brief Construct with a floating point value
     FuzzyHashKey(const float& v) {
         if (v == 0.0f) {
             key = 0;
@@ -185,7 +187,10 @@ template<> struct FuzzyHashKey<float> {
 
 /// @brief Fuzzy hashable key for `Vec2`
 template<> struct FuzzyHashKey<Vec2> {
+private:
     FuzzyHashKey<float> x, y;
+public:
+    /// @brief Construct from a vector
     FuzzyHashKey(const Vec2& v) : x(v.x), y(v.y) {}
     /// @brief Equality
     bool operator==(const FuzzyHashKey& other) const {
@@ -200,8 +205,12 @@ template<> struct FuzzyHashKey<Vec2> {
     }
 };
 
+/// @brief Fuzzy hashable key for `Vec3`
 template<> struct FuzzyHashKey<Vec3> {
+private:
     FuzzyHashKey<float> x, y, z;
+public:
+    /// @brief Construct from a vector
     FuzzyHashKey(const Vec3& v) : x(v.x), y(v.y), z(v.z) {}
     /// @brief Equality
     bool operator==(const FuzzyHashKey& other) const {
@@ -217,8 +226,12 @@ template<> struct FuzzyHashKey<Vec3> {
     }
 };
 
+/// @brief Fuzzy hashable key for `Vec4`
 template <> struct FuzzyHashKey<Vec4> {
+private:
     FuzzyHashKey<float> x, y, z, w;
+public:
+    /// @brief Construct from a vector
     FuzzyHashKey(const Vec4& v) : x(v.x), y(v.y), z(v.z), w(v.w) {}
     /// @brief Equality
     bool operator==(const FuzzyHashKey& other) const {
@@ -235,10 +248,15 @@ template <> struct FuzzyHashKey<Vec4> {
     }
 };
 
+/// @brief Fuzzy hashable key for a tuple
 template <typename... Elements>
 struct FuzzyTupleKey {
+private:
     std::tuple<FuzzyHashKey<Elements>...> key;
+public:
+    /// @brief Construct from a variable set of parameters
     FuzzyTupleKey(Elements ...args) : key(FuzzyHashKey<Elements>(args)...) {}
+    /// @brief Construct from a tuple
     FuzzyTupleKey(const std::tuple<Elements...>& t) : key(wraptuple(t, std::index_sequence_for<Elements...>{})) {}
     /// @brief Equality
     bool operator ==(const FuzzyTupleKey& other) const {
@@ -278,12 +296,23 @@ namespace {
     };
 }
 
+/// @brief A fuzzy map from inputs to transformed outputs
+/// @tparam Input 
+/// @tparam Output 
+/// @tparam Transformer 
 template <typename Input, typename Output, typename Transformer>
 struct FuzzyMap {
+private:
     using Key = std::decay_t<decltype(FuzzyTupleKey(std::declval<const Input&>()))>;
     std::unordered_map<Key, Output, FuzzyHasher<Key>> map;
     Transformer transform;
+public:
+    /// @brief Construct with a transformer
+    /// @param t Transform function
     FuzzyMap(Transformer t = AutoConv<Input, Output>()) : transform(t) {}
+    /// @brief Get the output corresponding to an input, or transform it
+    /// @param in Input
+    /// @return Transformed input
     const Output& get(const Input& in) {
         Key key = FuzzyTupleKey(in);
         auto it = map.find(key);
@@ -293,11 +322,25 @@ struct FuzzyMap {
     }
 };
 
+/// @brief A list of fuzzily-unique items
+/// @tparam Item Items in the list
 template <typename Item>
 struct FuzzyList {
+private:
     using Key = std::decay_t<decltype(FuzzyTupleKey(std::declval<const Item&>()))>;
     std::vector<Item> items;
     std::unordered_map<Key, int, FuzzyHasher<Key>> map;
+public:
+    /// @brief Beginning of the list
+    auto begin() const { return items.begin(); }
+    /// @brief End of the list
+    auto end() const { return items.end(); }
+    /// @brief Size of the list
+    auto size() const { return items.size();}
+
+    /// @brief Get the index of an item in the list
+    /// @param item Item to find
+    /// @return Index of the item
     int getIndex(const Item& item) {
         Key key = FuzzyTupleKey(item);
         auto it = map.find(key);

@@ -30,6 +30,11 @@ struct GLSLType {
         return true;
     }
 
+    /// @brief Inequality comparison
+    inline bool operator !=(const GLSLType& other) const {
+        return !(*this == other);
+    }
+
     /// @brief Get the data size of this type
     inline std::size_t size() const {
         static std::unordered_map<std::string_view, std::size_t> sizes = {
@@ -210,8 +215,14 @@ struct StructureLayout {
     /// of the structure.
     /// @param index Index of the parameter, or `parameters.size()`
     /// @return The byte-offset of the parameter from the start of the structure
-    HOTFISH_PUBLIC std::size_t offsetOf(int index) const {
+    std::size_t offsetOf(int index) const {
         return m_offsets[index];
+    }
+    /// @brief Return the byte size allocated to the member at `index`
+    /// @param index Index of the member
+    /// @return The number of bytes the member occupies in the structure
+    std::size_t sizeOf(int index) const {
+        return m_offsets[index + 1] - m_offsets[index];
     }
     /// @brief Get the byte offset of the named parameter
     /// @param name Parameter name
@@ -379,6 +390,46 @@ public:
         return *reinterpret_cast<const T*>(m_data.data() + ofs);
     }
 
+    /// @brief Add multiple members to the array
+    /// @param begin Iterator to first element to add (should be compatible with `NameDef`)
+    /// @param end Iterator to end of range to add
+    /// @return Index to the first added member
+    template <typename It>
+    std::size_t addMembers(It begin, It end) {
+        auto idx = layout.size();
+        if (!(begin < end)) return idx;
+        auto oldSize = layout.byteSize();
+        for (auto it = begin; it < end; ++ it)
+            layout.add(it->type, it->name);
+        auto newSize = layout.byteSize();
+        std::vector<char> newData(newSize * n);
+        std::size_t oldOfs = 0;
+        std::size_t newOfs = 0;
+        for (int i = 0; i < n; ++i) {
+            std::memcpy(newData.data() + newOfs, m_data.data() + oldOfs,
+                        oldSize);
+            oldOfs += oldSize;
+            newOfs += newSize;
+        }
+        m_data = std::move(newData);
+        return idx;
+    }
+
+    /// @brief Add a list of definitions to the structure
+    /// @param defs Definitions to add
+    /// @return Index to the first added member
+    std::size_t addMembers(std::initializer_list<NameDef> defs) {
+        return addMembers(defs.begin(), defs.end());
+    }
+
+    /// @brief Add a new member to the structure
+    /// @tparam T Type of the new member
+    /// @param name Name of the new member
+    template <typename T>
+    std::size_t addMember(std::string_view name) {
+        return addMembers({{glType<T>(), name}});
+    }
+
     /// @brief Get the number of elements in the array
     size_t size() const { return n; }
 
@@ -397,9 +448,85 @@ public:
     }
 
     /// @brief Append a structure to the array
+    /// @param s The array to append (must be of the same type)
+    /// @return The index to the first added element
     ///
     /// If the structure is not of the same type, an exception will be thrown
-    void append(const DynamicStruct& s);
+    std::size_t append(const DynamicStructArray& s) {
+        if (this->layout != s.layout)
+            throw std::invalid_argument(
+                "trying to append structure of different type");
+        auto idx = n;
+        resize(n + s.n);
+        const std::size_t bs = layout.byteSize();
+        const std::size_t ofs = bs * idx;
+        const std::size_t len = bs * s.n;
+        guardBounds(ofs, len);
+        std::memcpy(m_data.data() + ofs, s.m_data.data(), len);
+        return idx;
+    }
+
+    /// @brief Append a structure to the array, merging members
+    /// @param s The array to append (may be of a different type)
+    /// @return The index to the first added element
+    ///
+    /// If the structure is not of the same type, new members will be added
+    /// so that the resulting structure's members is the union of the two
+    /// original sets.
+    std::size_t appendMerge(const DynamicStructArray& s) {
+        if (layout == s.layout) return append(s);
+        auto idx = n;
+        std::vector<NameDef> newMembers;
+        std::vector<std::size_t> ofsmap;
+        for (auto& m : s.layout) {
+            auto [found, i] = layout.find(m.name);
+            if (found && layout[i].type != m.type)
+                throw std::logic_error(
+                    "Cannot merge arrays with two members of same name and "
+                    "different types");
+            if (!found) {
+                i = layout.size() + newMembers.size();
+                newMembers.emplace_back(m);
+            }
+            ofsmap.push_back(i);
+        }
+        addMembers(newMembers.begin(), newMembers.end());
+        for (int i = 0; i < ofsmap.size(); ++ i)
+            ofsmap[i] = layout.offsetOf(i);
+        resize(n + s.n);
+        const std::size_t bs = layout.byteSize();
+        const std::size_t len = bs * s.n;
+        std::size_t dstofs = bs * idx;
+        guardBounds(dstofs, len);
+        std::size_t srcofs = 0;
+        for (int i = 0; i < s.n; ++ i) {
+            for (int j = 0; j < s.layout.size(); ++ j) {
+                std::memcpy(m_data.data() + dstofs + ofsmap[j],
+                            s.m_data.data() + srcofs + s.layout.offsetOf(j),
+                            s.layout.sizeOf(j));
+            }
+            dstofs += bs;
+            srcofs += s.layout.byteSize();
+        }
+        //std::memcpy(m_data.data() + ofs, s.m_data.data(), len);
+        return idx;
+    }
+
+    /// @brief Appends and merges members
+    ///
+    /// \see append(const DynamicStructArray&)
+    template <typename TStruct>
+    std::size_t append(const TStruct& s) {
+        return append(static_cast<const DynamicStructArray&>(s));
+    }
+
+    /// @brief Appends and merges members
+    /// 
+    /// \see appendMerge(const DynamicStructArray&)
+    template <typename TStruct>
+    std::size_t appendMerge(const TStruct& s) {
+        return appendMerge(static_cast<const DynamicStructArray&>(s));
+    }
 
     /// @brief Copy from another array into this
     ///
@@ -407,10 +534,10 @@ public:
     /// members that exist in the layout of this array will be copied.
     HOTFISH_PUBLIC void copyFrom(const DynamicStructArray& other);
 
-private:
-    StructureLayout layout;
-    std::vector<char> m_data;
-    std::size_t n;
+protected:
+    StructureLayout layout;    ///< Structure layout
+    std::vector<char> m_data;  ///< Structure data
+    std::size_t n;             ///< Number of elements in the structure
 };
 
 inline DynamicStructArray StructureLayout::createArray(std::size_t n) const {
@@ -472,7 +599,6 @@ public:
                    std::forward<Args>(args)...);
         return st;
     }
-
     /// @brief Assignment operator
     DynamicStruct& operator = (const DynamicStruct& other) {
         static_cast<DynamicStructArray&>(*this) = other;
@@ -500,6 +626,18 @@ public:
         return DynamicStructArray::member<T>(0, index);
     }
 
+    /// @brief Sets a member value, or adds a new member if it does not exist
+    /// @tparam T Type of member
+    /// @param name Member name
+    /// @param value Value to set
+    template <typename T>
+    void setOrAdd(std::string_view name, const T& value) {
+        auto [found, idx] = layout.find(name);
+        if (!found)
+            idx = addMember<T>(name);
+        member<T>(idx) = value;
+    }
+
     /// @brief Copy the contents of another structure into this one, matching by
     /// name
     void copyFrom(const DynamicStruct& other) {
@@ -509,18 +647,6 @@ public:
 
 inline DynamicStruct StructureLayout::createStruct() const {
     return DynamicStruct(*this);
-}
-
-inline void DynamicStructArray::append(const DynamicStruct& s) {
-    if (this->layout != s.layout)
-        throw std::invalid_argument(
-            "trying to append structure of different type");
-    auto idx = n;
-    resize(n + 1);
-    const std::size_t bs = layout.byteSize();
-    const std::size_t ofs = bs * idx;
-    guardBounds(ofs, bs);
-    std::memcpy(m_data.data() + ofs, s.m_data.data(), bs);
 }
 
 } // namespace hotfish
