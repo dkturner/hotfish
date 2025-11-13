@@ -108,9 +108,16 @@ private:
 
 /// @brief Exception raised during shader compilation
 class ShaderCompileError : public std::runtime_error {
+    std::string m_code;
 public:
     /// @brief Construct with a message
-    ShaderCompileError(std::string_view message) : std::runtime_error(message.data()) {  }
+    ShaderCompileError(std::string_view message)
+        : std::runtime_error(message.data()), m_code() {}
+    /// @brief Construct with a message and code
+    ShaderCompileError(std::string_view message, std::string_view code)
+        : std::runtime_error(message.data()), m_code(code) {}
+    /// @brief Get the code that caused the error, if provided
+    const std::string& code() const { return m_code; };
 };
 
 /// @brief Image format

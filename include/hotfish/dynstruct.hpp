@@ -318,33 +318,13 @@ public:
     };
 
     /// @brief Default constructor - empty array
-    DynamicStructArray() {}
+    DynamicStructArray() : layout(), m_data(), n(0) {}
 
     /// @brief Construct a new array with the given layout
     DynamicStructArray(const StructureLayout& layout, std::size_t n = 0)
         : layout(layout),
           m_data(layout.byteSize() * n, 0),
           n(n) {}
-
-    /// @brief Copy constructor
-    DynamicStructArray(const DynamicStructArray& other)
-        : layout(other.layout),
-          m_data(other.m_data),
-          n(other.n) {}
-
-    /// @brief Move constructor
-    DynamicStructArray(DynamicStructArray&& other)
-        : layout(std::move(other.layout)),
-          m_data(std::move(other.m_data)),
-          n(other.n) {}
-
-    /// @brief Assignment operator
-    DynamicStructArray& operator =(const DynamicStructArray& other) {
-        layout = other.layout;
-        m_data = other.m_data;
-        n = other.n;
-        return *this;
-    }
 
     /// @brief Gets the structure at `index`
     ArrayElementRef<DynamicStructArray&> operator[](int index) {
@@ -425,9 +405,18 @@ public:
     /// @brief Add a new member to the structure
     /// @tparam T Type of the new member
     /// @param name Name of the new member
+    /// @return The index to the newly-added member
     template <typename T>
     std::size_t addMember(std::string_view name) {
         return addMembers({{glType<T>(), name}});
+    }
+
+    /// @brief Add a new member to the structure
+    /// @param type GLSL type of the new member
+    /// @param name Name of the new member
+    /// @return The index to the newly-added member
+    std::size_t addMember(const GLSLType& type, std::string_view name) {
+        return addMembers({{type, name}});
     }
 
     /// @brief Get the number of elements in the array
@@ -633,10 +622,28 @@ public:
     /// @brief Construct with a given layout
     DynamicStruct(const StructureLayout& layout)
         : DynamicStructArray(layout, 1) {}
-    /// @brief Copy constructor
-    DynamicStruct(const DynamicStruct& other) : DynamicStructArray(other) {}
-    /// @brief Move constructor
-    DynamicStruct(DynamicStruct&& other) : DynamicStructArray(other) {}
+
+    /// @brief Add a new member to the structure
+    /// @tparam T Type of the new member
+    /// @param name Name of the new member
+    /// @return The index to the newly-added member
+    template <typename T>
+    std::size_t addMember(std::string_view name) {
+        auto idx = DynamicStructArray::addMembers({{glType<T>(), name}});
+        if (size() == 0) resize(1);
+        return idx;
+    }
+
+    /// @brief Add a new member to the structure
+    /// @param type GLSL type of the new member
+    /// @param name Name of the new member
+    /// @return The index to the newly-added member
+    std::size_t addMember(const GLSLType& type, std::string_view name) {
+        auto idx = DynamicStructArray::addMembers({{type, name}});
+        if (size() == 0) resize(1);
+        return idx;
+    }
+
     /// @brief Create a dynamic structure from `NameDef` or `NameDefValue`
     /// arguments
     /// @tparam ...Args
@@ -648,11 +655,6 @@ public:
         st.setArgs(std::index_sequence_for<Args...>{},
                    std::forward<Args>(args)...);
         return st;
-    }
-    /// @brief Assignment operator
-    DynamicStruct& operator = (const DynamicStruct& other) {
-        static_cast<DynamicStructArray&>(*this) = other;
-        return *this;
     }
 
     /// @brief Access a member by name
@@ -693,7 +695,8 @@ public:
     /// @brief Copy the contents of another structure into this one, matching by
     /// name
     void copyFrom(const DynamicStruct& other) {
-        DynamicStructArray::copyFrom(other);
+        if (other.n > 0)
+            DynamicStructArray::copyFrom(other);
     }
 };
 

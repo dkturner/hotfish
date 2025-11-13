@@ -309,7 +309,29 @@ const float uEnvSkyExp      = 1.5;  // curvature of the sky gradient (1 = linear
 
     float k = pow(clamp(upDot * 0.5 + 0.5, 0.0, 1.0), sharpness);
     return mix(horizon, zenith, k);
+}
 
+vec3 diffuseFallback(float z) {
+    z = clamp(z, -1.0, 1.0);
+
+    // Split into “above horizon” (sky) and “below horizon” (ground)
+    float sky   = max(z,  0.0);   // 0 at horizon, 1 at zenith
+    float ground= max(-z, 0.0);   // 0 at horizon, 1 at nadir
+
+    // Shape so horizon is dark and zenith/nadir are emphasized
+    sky    = sky    * sky;        // quadratic falloff toward horizon
+    ground = ground * ground;
+
+    // Gentle blue sky, subtle hue
+    const vec3 skyColor    = vec3(0.60, 0.70, 0.90);
+    // Dim, slightly reddish-brown ground glow
+    const vec3 groundColor = vec3(0.25, 0.12, 0.08);
+
+    // Scale intensities (tweak to taste)
+    vec3 skyRadiance    = skyColor    * 0.3 * sky;
+    vec3 groundRadiance = groundColor * 0.1 * ground;
+
+    return skyRadiance + groundRadiance;
 }
 
 vec3 tempHorz(vec3 ro, vec3 rd) {
@@ -431,6 +453,7 @@ vec4 pbr(vec3 P, vec3 N, vec3 V, vec3 baseColor, float metalness, float roughnes
         }
     }
 
+    C += diffuseFallback(N.z);
     // float f0d = pow((ior - 1.0) / (ior + 1.0), 2.0);
     // vec3  F0  = mix(vec3(f0d), baseColor, metalness);
     // C += diffuseAnalytic(N, baseColor, metalness);

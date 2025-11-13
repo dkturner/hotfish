@@ -178,7 +178,12 @@ public:
         EShMessages messages = (EShMessages)(EShMsgDefault | EShMsgVulkanRules | EShMsgSpvRules);
         if (!shader.parse(&resources, 100, false, messages)) {
             auto log = shader.getInfoLog();
-            throw hotfish::ShaderCompileError(log);
+            int size = 0;
+            for (auto& t: texts) size += t.size();
+            std::string code;
+            code.reserve(size);
+            for (auto& t: texts) code += t;
+            throw hotfish::ShaderCompileError(log, code);
         }
     }
 
@@ -675,10 +680,8 @@ struct ShaderStageDefImpl {
 
 HOTFISH_PUBLIC ShaderStageDef::ShaderStageDef(ShaderDef* def, ShaderStageDef::ShaderType type)
     : impl(std::make_unique<ShaderStageDefImpl>()), shaderDef(def), type(type) {}
-HOTFISH_PUBLIC ShaderStageDef::ShaderStageDef(const ShaderStageDef& other)
-    : impl(std::make_unique<ShaderStageDefImpl>(*other.impl.get())),
-      type(other.type), inputs(other.inputs), outputs(other.outputs),
-      shaderDef(other.shaderDef) {}
+HOTFISH_PUBLIC ShaderStageDef::ShaderStageDef(ShaderStageDef&&) noexcept = default;
+HOTFISH_PUBLIC ShaderStageDef& ShaderStageDef::operator =(ShaderStageDef&&) noexcept = default;
 HOTFISH_PUBLIC ShaderStageDef::~ShaderStageDef() {}
 
 static inline std::string nodeId(AbstractShaderNode *node) {
@@ -764,25 +767,29 @@ struct ShaderDefImpl {
 
 HOTFISH_PUBLIC ShaderDef::ShaderDef()
     : impl(std::make_unique<ShaderDefImpl>()), stages(), parameters(), pushConstants(), textures() {}
-
-HOTFISH_PUBLIC ShaderDef::ShaderDef(const ShaderDef& other)
-    : impl(std::make_unique<ShaderDefImpl>(*other.impl.get())),
-      stages(other.stages),
-      parameters(other.parameters),
-      pushConstants(other.pushConstants),
-      vertexInputs(other.vertexInputs) {
+HOTFISH_PUBLIC ShaderDef::ShaderDef(ShaderDef&& x) noexcept
+    : impl(std::move(x.impl)),
+      stages(std::move(x.stages)),
+      vertexInputs(std::move(x.vertexInputs)),
+      parameters(std::move(x.parameters)),
+      pushConstants(std::move(x.parameters)),
+      defaultValues(std::move(x.defaultValues)),
+      textures(std::move(x.textures)) {
     for (auto& s : stages) s.shaderDef = this;
 }
-
-HOTFISH_PUBLIC ShaderDef::ShaderDef(ShaderDef&& other)
-    : impl(std::move(other.impl)),
-      stages(std::move(other.stages)),
-      parameters(std::move(other.parameters)),
-      pushConstants(std::move(other.pushConstants)),
-      vertexInputs(std::move(other.vertexInputs)) {
-    for (auto& s : stages) s.shaderDef = this;
+HOTFISH_PUBLIC ShaderDef& ShaderDef::operator=(ShaderDef&& x) noexcept {
+    if (this != &x) {
+        impl = std::move(x.impl);
+        stages = std::move(x.stages);
+        vertexInputs = std::move(x.vertexInputs);
+        parameters = std::move(x.parameters);
+        pushConstants = std::move(x.pushConstants);
+        defaultValues = std::move(x.defaultValues);
+        textures = std::move(x.textures);
+        for (auto& s : stages) s.shaderDef = this;
+    }
+    return *this;
 }
-
 HOTFISH_PUBLIC ShaderDef::~ShaderDef() = default;
 
 HOTFISH_PUBLIC std::string ShaderDef::dotGraph() const {
@@ -827,7 +834,7 @@ struct DefBuilder {
         add_default_attributes();
         int loc = 0;
         for (auto [n, t] : this->vertexAttributes) {
-            vertex->impl->vertexInputs.emplace_back(t.type, std::string("v_" + n), loc);
+            vertex->impl->vertexInputs.emplace_back(t.type, repr("v", n), loc);
             def.vertexInputs.emplace_back(t.type, n, loc);
             ++loc;
         }
@@ -1018,6 +1025,14 @@ struct DefBuilder {
                             continue; // TODO: this isn't quite right
                         auto b = create_binding_node(i, BindingScope::MATERIAL);
                         graph->link(b->valueOutput(), i);
+                        auto si = def.defaultValues.addMember(i->glType(), i->binding()->name());
+                        auto texInput = dynamic_cast<Input<ImageUri>*>(i);
+                        if (texInput != nullptr) {
+                            def.textures.push_back(i->binding()->name());
+                            def.defaultValues.member<int32_t>(si) = -1;
+                        } else {
+                            i->copyDefaultValue(def.defaultValues, si);
+                        }
                         parameters.insert({i->binding()->name(), i});
                     } else {
                         auto b = create_binding_node(i, BindingScope::VERTEX);

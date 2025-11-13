@@ -242,6 +242,10 @@ public:
     virtual const InputBinding* binding() const = 0;
     /// @brief Creates a @ref StageTransition node suitable for this input
     virtual StageTransitionNode* makeTransition() = 0;
+    /// @brief Copy the default value into a @ref DynamicStruct
+    /// @param s The structure to copy to
+    /// @param index The member index at which to place the value
+    virtual void copyDefaultValue(DynamicStruct& s, int index) = 0;
 };
 
 /// @brief Base class for outputs to allow type-independent handling
@@ -390,6 +394,9 @@ public:
         return nullptr;
     }
     StageTransitionNode* makeTransition() override;
+    void copyDefaultValue(DynamicStruct& s, int index) override {
+        s.member<Value>(index) = value;
+    }
 };
 
 /// @brief Intermediate class for tagging vertex shader outputs
@@ -1204,7 +1211,11 @@ public:
     inline OutputRef<RGBA> tex(std::string_view uri, UV uv = UV()) {
         auto tex = add<TextureSample>();
         tex->image = binding(uri);
-        if constexpr (!is_missing(uv)) tex->uv = uv;
+        if constexpr (!is_missing(uv))
+            if constexpr (std::is_convertible_v<UV, std::string_view>)
+                tex->uv = binding(uv);
+            else
+                tex->uv = uv;
         return &tex->rgba;
     }
 

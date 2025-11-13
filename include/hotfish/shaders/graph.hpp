@@ -270,10 +270,14 @@ struct ShaderStageDef {
 
     /// @brief Construct a new stage of a given type
     HOTFISH_PUBLIC ShaderStageDef(ShaderDef* def, ShaderType type);
-    /// @brief Copy constructor
-    HOTFISH_PUBLIC ShaderStageDef(const ShaderStageDef& other);
     /// @brief Move constructor
-    ShaderStageDef(ShaderStageDef&& other) = default;
+    HOTFISH_PUBLIC ShaderStageDef(ShaderStageDef&& other) noexcept;
+    /// @brief Move assignment
+    HOTFISH_PUBLIC ShaderStageDef& operator =(ShaderStageDef&& other) noexcept;
+    /// @brief Copy constructor
+    ShaderStageDef(const ShaderStageDef& other) = delete;
+    /// @brief Copy assignment
+    ShaderStageDef& operator =(const ShaderStageDef& other) = delete;
     /// @brief Destructor
     HOTFISH_PUBLIC ~ShaderStageDef();
 
@@ -347,6 +351,8 @@ public:
     std::vector<VertexInput> vertexInputs;
     /// @brief Shader parameters
     std::vector<NameDef> parameters;
+    /// @brief Default values for the parameters
+    DynamicStruct defaultValues;
     /// @brief Shader push constants
     std::vector<NameDef> pushConstants;
     /// @brief Texture slots
@@ -359,10 +365,13 @@ public:
     }
 
     HOTFISH_PUBLIC ShaderDef();
-    /// @brief Copy constructor
-    HOTFISH_PUBLIC ShaderDef(const ShaderDef& other);
+    ShaderDef(const ShaderDef& other) = delete;
     /// @brief Move constructor
-    HOTFISH_PUBLIC ShaderDef(ShaderDef&& other);
+    HOTFISH_PUBLIC ShaderDef(ShaderDef&&) noexcept;
+    /// @brief Copy assignment
+    ShaderDef& operator =(const ShaderDef& other) = delete;
+    /// @brief Move assignment
+    HOTFISH_PUBLIC ShaderDef& operator =(ShaderDef&&) noexcept;
     /// @brief Destructor
     HOTFISH_PUBLIC ~ShaderDef();
 

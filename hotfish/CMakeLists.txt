@@ -1,6 +1,7 @@
 set(hotfish_SOURCES
     util.cc 
     shaders.cc
+    techniques.cc
     geometry.cc
     base64.cc
     window.cc

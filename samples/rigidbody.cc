@@ -10,6 +10,7 @@ using namespace hotfish::scene;
 using namespace hotfish::physics;
 
 int main(int argc, char* argv[]) {
+    Diagnostics::enable(std::cerr);
     auto phys = PhysicsEngine::create(true);
     auto window = Window::create(defaultWindowStyle, "Rigid Body Simulation");
     auto scene = std::make_unique<Scene>();
@@ -43,13 +44,7 @@ int main(int argc, char* argv[]) {
     auto nb = scene->resources.add(n.begin(), n.end());
     auto ub = scene->resources.add(u.begin(), u.end());
     auto ib = scene->resources.add(mappedTris.begin(), mappedTris.end());
-    auto d1 = scene->add<Apply>();
     auto mesh = scene->add<Mesh>();
-    auto tex = scene->add<Texture>("cuboid.png");
-    auto mat = scene->add<Material>();
-    mat->setParam<RGBA>("baseColorFactor", RGBA(1));
-    mat->bindTexture("baseColorTexture", tex);
-    d1->set(mat)->then(mesh);
     mesh->vertexData.emplace_back(VertexData {
         DTypes::vec3, "position",
         vb, 0, sizeof(Vec3), v.size()
@@ -63,6 +58,12 @@ int main(int argc, char* argv[]) {
         vb, 0, sizeof(Vec3), v.size()
     });
     mesh->indexData = {DType::int32, ib, 0, 3*4, 3*mappedTris.size()};
+    auto d1 = scene->add<Apply>()
+                   ->set(
+                        scene->builtinTechnique("pbr")
+                             ->createMaterial()
+                             ->bindTexture("baseColorTexture", "cuboid.png"))
+                   ->then(mesh);
     auto rb = scene->addRenderer();
     auto c1 = rb->addDrawable(d1);
     auto rend = rb->create(window.get());

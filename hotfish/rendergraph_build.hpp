@@ -125,7 +125,7 @@ struct RenderGraphBuildData {
         auto& ma = materialArray(teq);
         int idx = ma.size();
         matIndices[mat] = idx;
-        auto mp = mat->params();
+        DynamicStruct mp = mat->params();
         if (teq) {
             auto& teqSlots = teq->configuration.textureSlots;
             for (int i = 0; i < teqSlots.size(); ++ i) {

@@ -555,6 +555,8 @@ public:
     virtual ~SceneMetadata() = default;
 };
 
+class Technique;
+
 /// @brief A scene: contains one or more scene graphs
 class Scene {
 public:
@@ -693,7 +695,7 @@ public:
     /// @brief Set scene metadata
     /// @tparam T Type of metadata (derived from @ref SceneMetadata)
     /// @param key Metadata key
-    /// @param metadata Metadata value
+    /// @param data Metadata value
     template <typename T>
     void setMetadata(std::string_view key, std::unique_ptr<T>&& data) {
         metadata.insert_or_assign(std::string(key), std::unique_ptr<SceneMetadata>(std::move(data)));
@@ -710,6 +712,23 @@ public:
         return dynamic_cast<T*>(it->second.get());
     }
 
+    /// @brief Get one of the built-in rendering techniques
+    ///
+    /// Several techniques are built in to the engine, including:
+    ///
+    ///   | Name      | Description                              |
+    ///   | :-------- | :--------------------------------------- |
+    ///   | pbr       | Physically-based rendering               |
+    ///   | skybox    | Atmospheric background                   |
+    ///   | wireframe | Wireframe rendering of triangular meshes |
+    ///
+    /// A built-in technique will come initialized with default
+    /// parameters, which may be overridden by creating a new
+    /// @ref Material node for the technique.
+    ///
+    /// @param name Name of the technique
+    /// @return A `Technique` node
+    HOTFISH_PUBLIC Technique* builtinTechnique(std::string_view name);
     /// @brief Load a Wavefront .obj file from a stream
     HOTFISH_PUBLIC SceneNode* loadWavefrontObj(std::istream& stream);
     /// @brief Load a Wavefront .obj file from a file
@@ -929,6 +948,7 @@ protected:
  */
 class Apply : public ContainerBase {
 public:
+    /// @brief Set state prior to drawing other children
     Apply* set(SceneNode* state) {
         insertChild(stateCount++, state);
         return this;
@@ -1245,6 +1265,8 @@ struct PipelineFeature {
     std::vector<std::string> satisfies;
 };
 
+class Material;
+
 /// @brief A rendering technique / shader pipeline configuration
 class Technique : public ContainerBase {
     using ShaderMap = std::unordered_map<hotfish::ShaderType, hotfish::Shader>;
@@ -1258,6 +1280,8 @@ public:
     shader::PipelineConfiguration configuration;
     /// @brief The vertex inputs
     std::vector<shader::VertexInput> vertexInputs;
+    /// @brief Default parameter values
+    DynamicStruct defaultParameterValues;
     /// @brief `true` if this pipeline has a shader for the specified stage
     bool hasShader(hotfish::ShaderType type) const {
         return m_shaders.find(type) != m_shaders.end();
@@ -1278,6 +1302,12 @@ public:
     CollectionView<ShaderMap> shaders() const {
         return CollectionView<ShaderMap>(m_shaders);
     }
+
+    /// @brief Create a material for this technique using default parameters
+    ///
+    /// This is equivalent to `scene->add<Material>(technique)` and is provided
+    /// for convenience.
+    Material* createMaterial();
 protected:
     friend class Scene;
     /// @brief Construct (requires a `Scene`)
@@ -1306,6 +1336,7 @@ private:
                   const shader::PipelineConfiguration& config) {
         this->configuration = config;
         this->vertexInputs = def.vertexInputs;
+        this->defaultParameterValues = def.defaultValues;
         for (auto& stg : def.stages) {
             auto bound = stg.bind(this->configuration);
             try {
@@ -1323,8 +1354,9 @@ public:
     /// @brief Gets the material technique
     Technique* technique() const { return m_technique; }
 
-    /// @brief Sets the material technique, returning the previous value
-    Technique* setTechnique(Technique* technique) {
+    /// @brief Sets the material technique
+    /// @return `this`, for setter-chaining
+    Material* setTechnique(Technique* technique) {
         if (technique != nullptr && technique->scene != this->scene)
             throw std::logic_error("Cannot reference technique from another scene");
         auto old = m_technique;
@@ -1334,6 +1366,7 @@ public:
         if (m_technique) {
             auto& cfg = m_technique->configuration;
             m_params = cfg.parameters.createStruct();
+            m_params.copyFrom(m_technique->defaultParameterValues);
             m_texSlots = std::vector<Texture*>(cfg.textureSlots.size(), nullptr);
             if (old != nullptr) {
                 auto& oldCfg = old->configuration;
@@ -1348,7 +1381,7 @@ public:
                 }
             }
         }
-        return old;
+        return this;
     }
 
     /// @brief Access to the dynamic structure for the shader parameters
@@ -1364,11 +1397,12 @@ public:
 
     /// @brief Get a reference to a parameter by name
     template <typename T>
-    void setParam(std::string_view name, const T& value) {
+    Material* setParam(std::string_view name, const T& value) {
         if (m_technique == nullptr)
             m_params.setOrAdd<T>(name, value);
         else
             m_params.member<T>(name) = value;
+        return this;
     }
 
     /// @brief Gets the texture assigned to a named slot
@@ -1377,8 +1411,21 @@ public:
     }
 
     /// @brief Binds a texture to a named slot
-    void bindTexture(std::string_view slot, Texture* tex) {
+    /// @param slot Slot to bind to
+    /// @param tex Texture to bind
+    /// @return `this`, for setter-chaining
+    Material* bindTexture(std::string_view slot, Texture* tex) {
         m_texSlots[texIndex(slot)] = tex;
+        return this;
+    }
+
+    /// @brief Bind a texture to a named slot
+    /// @param slot Slot to bind to
+    /// @param filename Name of the file containing the texture
+    /// @return `this`, for setter-chaining
+    Material* bindTexture(std::string_view slot, std::string_view filename) {
+        auto tex = scene->add<Texture>(filename);
+        return bindTexture(slot, tex);
     }
 
 protected:
@@ -1432,6 +1479,11 @@ private:
         throw std::out_of_range("No such slot");
     }
 };
+
+inline Material* Technique::createMaterial() {
+    return scene->add<Material>(this);
+}
+
 
 class Skin : public ContainerBase {
    public:
