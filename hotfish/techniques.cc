@@ -59,7 +59,12 @@ static Technique* makePbr(Scene* scene) {
 }
 
 static Technique* makeSkybox(Scene* scene) {
-    throw std::logic_error("not implemented");
+    auto pipeline = PipelineConfiguration::builtIn();
+    auto vertexParams = VertexParameters();
+    ShaderGraph hg;
+    auto xyz = hg.split(hg.horizonPlane());
+    hg.frag(hg.makeRGBA(&xyz->x, &xyz->y, &xyz->z, 1));
+    return guardBuild(scene, hg, vertexParams, pipeline);
 }
 
 static Technique* makeWireframe(Scene* scene) {

@@ -724,7 +724,7 @@ HOTFISH_CUDASHAREDFN inline Vec3f qrot(const Vec4f& q, const Vec3f& x) noexcept 
     return {p.x, p.y, p.z};
 }
 
-/// @brief Translate a 4x4 matrix in-place
+/// @brief Translate a 4x4 matrix
 template <typename Mat4>
 HOTFISH_CUDASHAREDFN inline Mat4 translate(const Mat4& mat, float x, float y, float z) {
     return Mat4(mat[0][0] + mat[0][3] * x, mat[0][1] + mat[0][3] * y,

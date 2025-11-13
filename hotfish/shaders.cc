@@ -608,9 +608,10 @@ public:
         str << "const vec2 xy = vec2(gl_VertexIndex == 2 ? 3.0 : -1.0," << std::endl;
         str << "                     gl_VertexIndex == 1 ? 3.0 : -1.0);" << std::endl;
         str << "gl_Position = vec4(xy.x, xy.y, 0.999, 1.0);" << std::endl;
-        str << "xCameraPosition = _cam.viewInv[3].xyz;" << std::endl;
-        str << "const vec4 vph = _cam.viewInv * _cam.projInv * vec4(xy.x, xy.y, 0, 1);" << std::endl;
-        str << "xVertexPosition = vph.xyz / vph.w;" << std::endl;
+        str << "const vec4 cph = inverse(_cam.view) * vec4(0,0,0,1);" << std::endl;
+        str << "xCameraPosition = _cam.viewInv[3].xyz; //cph.xyz / cph.w;" << std::endl;
+        str << "const vec4 vph = _cam.viewInv * _cam.projInv * vec4(xy.x, xy.y, 0.999, 1);" << std::endl;
+        str << "xVertexPosition = vec3(vph.x, vph.y, vph.z) / vph.w;" << std::endl;
     }
     void visit(CameraRay* node) override {
         //str << declare(&node->ray) << " = normalize(xVertexPosition - xCameraPosition);" << std::endl;

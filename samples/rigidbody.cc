@@ -54,7 +54,7 @@ int main(int argc, char* argv[]) {
         vb, 0, sizeof(Vec3), v.size()
     });
     mesh->vertexData.emplace_back(VertexData {
-        DTypes::vec2, "texcoord",
+        DTypes::vec2, "uv_base",
         vb, 0, sizeof(Vec3), v.size()
     });
     mesh->indexData = {DType::int32, ib, 0, 3*4, 3*mappedTris.size()};
@@ -63,10 +63,14 @@ int main(int argc, char* argv[]) {
                         scene->builtinTechnique("pbr")
                              ->createMaterial()
                              ->bindTexture("baseColorTexture", "cuboid.png"))
+                   ->set(scene->add<Transform>()->translate(0, 0, 0.5f))
                    ->then(mesh);
+    auto horz = scene->add<hotfish::scene::Horizon>(scene->builtinTechnique("skybox"));
     auto rb = scene->addRenderer();
+    auto bg = rb->addDrawable(horz);
     auto c1 = rb->addDrawable(d1);
     auto rend = rb->create(window.get());
+    auto hd = rend->drawable(bg);
     auto cd = rend->drawable(c1);
     rend->camera(Vec3(0,-5,2), Vec3(0,0,0), Vec3(0,0,1));
     OrbitControl vc(rend.get(), std::sqrt(29.0));
@@ -74,6 +78,7 @@ int main(int argc, char* argv[]) {
         window->pollEvents();
         DrawScope dc(window.get());
         vc.update();
+        hd->draw(dc);
         cd->draw(dc);
     }
     window->waitIdle();

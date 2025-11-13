@@ -70,8 +70,11 @@ float saturate(float x) { return clamp(x, 0.0, 1.0); }
 vec3  saturate(vec3  v) { return clamp(v, 0.0, 1.0); }
 vec3 lerp(vec3 a, vec3 b, float t){ return mix(a, b, t); }
 
-float rayPlaneHit(vec3 ro, vec3 rd, vec4 plane){
-    return dot(vec4(ro, 1.0), plane) / dot(vec4(rd, 1.0), plane);
+float rayPlaneHit(vec3 ro, vec3 rd, vec4 plane) {
+    vec3 n = plane.xyz;
+    float d = plane.w;
+    float denom = dot(n, rd);
+    return -(dot(n, ro) + d) / denom;
 }
 
 // Build an ONB from a normal (Frisvad)
@@ -301,7 +304,7 @@ vec3 gravel(GravelMaterial m, vec3 P, vec3 N) {
     return saturate(col);
 }
 
-vec3 skyMix(vec3 rd, vec3 zenith, vec3 horizon, float sharpness) {
+vec3 simpleSkyMix(vec3 rd, vec3 zenith, vec3 horizon, float sharpness) {
     float upDot = rd.z; //dot(normalize(uUpWS), rd);
 const vec3  uEnvSkyZenith   = vec3(0.50, 0.65, 1.00); // top of sky
 const vec3  uEnvSkyHorizon  = vec3(0.85, 0.90, 1.00); // horizon tint
@@ -336,10 +339,14 @@ vec3 diffuseFallback(float z) {
 
 vec3 tempHorz(vec3 ro, vec3 rd) {
     float s = rayPlaneHit(ro, rd, vec4(0,0,1,0));
-    if (s < 0)
+    if (s > 0.0 && rd.z < 0.0) {
+        vec4 x = ubo.proj * ubo.view * vec4(ro + s*rd, 1);
+        gl_FragDepth = min(0.9999, x.z / x.w);
         return gravel(defaultGravel(), ro + s*rd, vec3(0,0,1));
-    else
-        return skyMix(rd, vec3(0.50, 0.65, 1.00), vec3(0.85, 0.90, 1.00), 5);
+    } else {
+        gl_FragDepth = 0.9999;
+        return simpleSkyMix(rd, vec3(0.50, 0.65, 1.00), vec3(0.85, 0.90, 1.00), 5);
+    }
 }
 
 Light makeDefaultLight()

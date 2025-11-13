@@ -1338,7 +1338,7 @@ public:
 
     /// @brief Draws a far horizon plane, and for convenience returns the
     /// camera ray
-    inline OutputRef<Vec3f> horizon() {
+    inline OutputRef<Vec3f> horizonPlane() {
         add<HorizonPlane>();
         return cameraRay();
     }

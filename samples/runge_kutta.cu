@@ -287,14 +287,9 @@ int main() {
     glm::mat4 simRotation = glm::mat4(1.0f);
 
     auto scene = std::make_unique<hotfish::scene::Scene>();
-    ShaderGraph hg;
-    auto xyz = hg.split(hg.horizon());
-    hg.frag(hg.makeRGBA(&xyz->x, &xyz->y, &xyz->z, 1));
-    auto horz = scene->add<hotfish::scene::Horizon>(
-        scene->add<hotfish::scene::Technique>(hg, VertexParameters(), PipelineConfiguration::builtIn())
+    auto horz = scene->add<hotfish::scene::Horizon>(scene->builtinTechnique("skybox"));
         // def<float>("floorAltitude") = -30,
         // def<float>("scale") = 10
-    );
     auto handGraph = scene->loadglTF("hand.gltf");
     auto ballGraph = scene->loadglTF("ball.gltf");
     auto modeGraph = scene->loadglTF("rkmodes.gltf");
