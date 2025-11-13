@@ -65,7 +65,9 @@ int main(int argc, char* argv[]) {
                              ->bindTexture("baseColorTexture", "cuboid.png"))
                    ->set(scene->add<Transform>()->translate(0, 0, 0.5f))
                    ->then(mesh);
-    auto horz = scene->add<hotfish::scene::Horizon>(scene->builtinTechnique("skybox"));
+    auto horz = scene->add<Horizon>(
+                    scene->add<Material>(
+                        scene->builtinTechnique("skybox")));
     auto rb = scene->addRenderer();
     auto bg = rb->addDrawable(horz);
     auto c1 = rb->addDrawable(d1);

@@ -982,7 +982,7 @@ class LocalToWorld : public AbstractShaderNode {
     template<typename T> friend class NodeFactory;
     LocalToWorld(AbstractNodeContainer* graph) : AbstractShaderNode(graph, "Local to World") {}
     LocalToWorld(AbstractNodeContainer* graph, const LocalToWorld& other)
-        : AbstractShaderNode(graph, other.name()), local(other.local) {}
+        : AbstractShaderNode(graph, other.name()), local(other.local), world(other.world) {}
 public:
     /// @brief Local coordinate
     Input<Vec3f> local = {"local", Vec3f(0, 0, 0)};
@@ -1043,7 +1043,7 @@ class CameraPosition : public AbstractShaderNode {
     template<typename T> friend class NodeFactory;
     CameraPosition(AbstractNodeContainer* graph) : AbstractShaderNode(graph, "Camera Position") {}
     CameraPosition(AbstractNodeContainer* graph, const CameraPosition& other)
-        : AbstractShaderNode(graph, other.name()) {}
+        : AbstractShaderNode(graph, other.name()), position(other.position) {}
 
 public:
     /// @brief Camera position
@@ -1064,7 +1064,7 @@ class CameraRay : public AbstractShaderNode {
     template<typename T> friend class NodeFactory;
     CameraRay(AbstractNodeContainer* graph) : AbstractShaderNode(graph, "Camera Ray") {}
     CameraRay(AbstractNodeContainer* graph, const CameraRay& other)
-        : AbstractShaderNode(graph, other.name()) {}
+        : AbstractShaderNode(graph, other.name()), ray(other.ray) {}
 
 public:
     /// @brief Camera ray
@@ -1106,7 +1106,11 @@ class Skybox : public AbstractShaderNode {
     template<typename T> friend class NodeFactory;
     Skybox(AbstractNodeContainer* graph) : AbstractShaderNode(graph, "Skybox") {}
     Skybox(AbstractNodeContainer* graph, const Skybox& other)
-        : AbstractShaderNode(graph, other.name()), color(other.color) {}
+        : AbstractShaderNode(graph, other.name()),
+          origin(other.origin),
+          ray(other.ray),
+          groundZ(other.groundZ),
+          color(other.color) {}
 
 public:
     /// @brief Viewpoint origin

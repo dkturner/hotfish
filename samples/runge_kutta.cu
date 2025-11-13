@@ -287,7 +287,9 @@ int main() {
     glm::mat4 simRotation = glm::mat4(1.0f);
 
     auto scene = std::make_unique<hotfish::scene::Scene>();
-    auto horz = scene->add<hotfish::scene::Horizon>(scene->builtinTechnique("skybox"));
+    auto horz = scene->add<hotfish::scene::Horizon>(
+                    scene->add<hotfish::scene::Material>(scene->builtinTechnique("skybox"))
+                        ->setParam("groundZ", -30.0f));
         // def<float>("floorAltitude") = -30,
         // def<float>("scale") = 10
     auto handGraph = scene->loadglTF("hand.gltf");

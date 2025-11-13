@@ -161,6 +161,7 @@ public:
 
     void draw(RgDrawState& state, DrawContext* dc) override {
         if (state.curSubpass->subpassId == subpassId) {
+            dc->pushConstants(state.pcs);
             dc->drawVertices(3);
         }
     }

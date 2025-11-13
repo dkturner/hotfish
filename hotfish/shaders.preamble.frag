@@ -337,7 +337,7 @@ vec3 diffuseFallback(float z) {
 }
 
 vec3 skybox(vec3 ro, vec3 rd, float Z) {
-    float s = rayPlaneHit(ro, rd, vec4(0,0,1,Z));
+    float s = rayPlaneHit(ro, rd, vec4(0,0,1,-Z));
     if (s > 0.0 && rd.z < 0.0) {
         vec4 x = ubo.proj * ubo.view * vec4(ro + s*rd, 1);
         gl_FragDepth = min(0.9999, x.z / x.w);

@@ -267,10 +267,10 @@ struct BuildGeometry {
     }
 
     DrawCommandPtr visit(Horizon* horz, BuildState& pcs) {
-        auto teq = horz->technique();
-        if (teq == nullptr) return nullptr;
-        int subpassId = build.subpassId(teq);
-        auto& ma = build.materialArray(teq);
+        auto mat = horz->material();
+        if (mat == nullptr) return nullptr;
+        int mi = build.materialIndex(mat);
+        int subpassId = build.subpassId(mat->technique());
         return std::make_unique<DrawHorizon>(subpassId);
     }
 };

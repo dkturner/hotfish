@@ -61,9 +61,14 @@ static Technique* makePbr(Scene* scene) {
 static Technique* makeSkybox(Scene* scene) {
     auto pipeline = PipelineConfiguration::builtIn();
     auto vertexParams = VertexParameters();
+    pipeline.parameters.add<float>("groundZ");
     ShaderGraph hg;
     auto clr = hg.skybox(hg.cameraPos(), hg.horizonPlane(), "groundZ");
     hg.frag(hg.makeRGBA(clr, 1));
+
+    auto dd = hg.compile(vertexParams);
+    std::cerr << dd.dotGraph();
+
     return guardBuild(scene, hg, vertexParams, pipeline);
 }
 

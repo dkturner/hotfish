@@ -1589,22 +1589,22 @@ private:
 /// @brief Node that renders a far horizon
 class Horizon : public SceneNode {
 public:
-    /// @brief Get the `Technique` used to render the horizon
-    Technique* technique() const { return teq; }
+    /// @brief Get the @ref Material used to render the horizon
+    Material* material() const { return mat; }
     /// @brief Set the `Technique` used torender the horizon
-    void setTechnique(Technique* t) { teq = t; }
+    void setMaterial(Material* m) { mat = m; }
 protected:
     friend class Scene;
     /// @brief Construct with a technique
     /// @param scene Scene graph
     /// @param technique Technique to use
-    Horizon(Scene* scene, Technique* technique) : SceneNode(scene), teq(technique) {
+    Horizon(Scene* scene, Material* material) : SceneNode(scene), mat(material) {
     }
 
     HOTFISH_ACCEPTS_VISITORS(hotfish, Horizon)
 
 private:
-    Technique* teq;
+    Material* mat;
 };
 
 class Light : public SceneNode {
