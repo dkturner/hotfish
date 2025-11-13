@@ -305,13 +305,12 @@ vec3 gravel(GravelMaterial m, vec3 P, vec3 N) {
 }
 
 vec3 simpleSkyMix(vec3 rd, vec3 zenith, vec3 horizon, float sharpness) {
-    float upDot = rd.z; //dot(normalize(uUpWS), rd);
-const vec3  uEnvSkyZenith   = vec3(0.50, 0.65, 1.00); // top of sky
-const vec3  uEnvSkyHorizon  = vec3(0.85, 0.90, 1.00); // horizon tint
-const float uEnvSkyExp      = 1.5;  // curvature of the sky gradient (1 = linear)
+    const vec3  uEnvSkyZenith   = vec3(0.50, 0.65, 1.00); // top of sky
+    const vec3  uEnvSkyHorizon  = vec3(0.85, 0.90, 1.00); // horizon tint
+    const float uEnvSkyExp      = 1.5;  // curvature of the sky gradient (1 = linear)
 
-    float k = pow(clamp(upDot * 0.5 + 0.5, 0.0, 1.0), sharpness);
-    return mix(horizon, zenith, k);
+    float k = pow(1.0 - rd.z, sharpness);
+    return mix(zenith, horizon, k);
 }
 
 vec3 diffuseFallback(float z) {
@@ -337,15 +336,15 @@ vec3 diffuseFallback(float z) {
     return skyRadiance + groundRadiance;
 }
 
-vec3 tempHorz(vec3 ro, vec3 rd) {
-    float s = rayPlaneHit(ro, rd, vec4(0,0,1,0));
+vec3 skybox(vec3 ro, vec3 rd, float Z) {
+    float s = rayPlaneHit(ro, rd, vec4(0,0,1,Z));
     if (s > 0.0 && rd.z < 0.0) {
         vec4 x = ubo.proj * ubo.view * vec4(ro + s*rd, 1);
         gl_FragDepth = min(0.9999, x.z / x.w);
         return gravel(defaultGravel(), ro + s*rd, vec3(0,0,1));
     } else {
         gl_FragDepth = 0.9999;
-        return simpleSkyMix(rd, vec3(0.50, 0.65, 1.00), vec3(0.85, 0.90, 1.00), 5);
+        return simpleSkyMix(rd, vec3(0.50, 0.65, 1.00), vec3(0.85, 0.90, 1.00), 10);
     }
 }
 

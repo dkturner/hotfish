@@ -94,8 +94,10 @@ class MakeRGBA;
 class LocalToWorld;
 class VertexPosition;
 class HorizonPlane;
+class CameraPosition;
 class CameraRay;
 class FragmentColor;
+class Skybox;
 
 /// @brief ABC for a shader node visitor
 class AbstractShaderNodeVisitor {
@@ -136,12 +138,16 @@ class AbstractShaderNodeVisitor {
     virtual void visit(VertexPosition* node) = 0;
     /// @brief Visit the far horizon plane generator
     virtual void visit(HorizonPlane* node) = 0;
+    /// @brief Visit the camera position generator
+    virtual void visit(CameraPosition* node) = 0;
     /// @brief Visit the camera ray generator
     virtual void visit(CameraRay* node) = 0;
     /// @brief Visit a gl_FragColor node
     virtual void visit(FragmentColor* node) = 0;
     /// @brief Visit a binding node
     virtual void visit(BindingNode* node) = 0;
+    /// @brief Visit a skybox
+    virtual void visit(Skybox* node) = 0;
 };
 
 //---------------------------------------- Factory ------------------------------------------------
@@ -1032,6 +1038,27 @@ public:
     };
 };
 
+/// @brief Node that outputs the position of the camera in world space
+class CameraPosition : public AbstractShaderNode {
+    template<typename T> friend class NodeFactory;
+    CameraPosition(AbstractNodeContainer* graph) : AbstractShaderNode(graph, "Camera Position") {}
+    CameraPosition(AbstractNodeContainer* graph, const CameraPosition& other)
+        : AbstractShaderNode(graph, other.name()) {}
+
+public:
+    /// @brief Camera position
+    Output<Vec3f> position = {"position"};
+
+    AbstractShaderNode* copy(AbstractNodeContainer* target) const override {
+        return target->add(std::unique_ptr<CameraPosition>(
+            new CameraPosition(target, *this)));
+    }
+    NodeStageValidity stageValidity() const override { return NodeStageValidity::FRAGMENT; }
+    void receive(AbstractShaderNodeVisitor* visitor) override {
+        visitor->visit(this);
+    };
+};
+
 /// @brief Node that outputs the normalized direction from the camera to the vertex position
 class CameraRay : public AbstractShaderNode {
     template<typename T> friend class NodeFactory;
@@ -1067,6 +1094,32 @@ public:
     AbstractShaderNode* copy(AbstractNodeContainer* target) const override {
         return target->add(std::unique_ptr<FragmentColor>(
             new FragmentColor(target, *this)));
+    }
+    NodeStageValidity stageValidity() const override { return NodeStageValidity::FRAGMENT; }
+    void receive(AbstractShaderNodeVisitor* visitor) override {
+        visitor->visit(this);
+    };
+};
+
+/// @brief Skybox rendering
+class Skybox : public AbstractShaderNode {
+    template<typename T> friend class NodeFactory;
+    Skybox(AbstractNodeContainer* graph) : AbstractShaderNode(graph, "Skybox") {}
+    Skybox(AbstractNodeContainer* graph, const Skybox& other)
+        : AbstractShaderNode(graph, other.name()), color(other.color) {}
+
+public:
+    /// @brief Viewpoint origin
+    Input<Vec3f> origin = {"origin", Vec3f(0)};
+    /// @brief View direction
+    Input<Vec3f> ray = {"ray", Vec3f(0,1,0)};
+    /// @brief Ground Z-coordinate
+    Input<float> groundZ = {"groundZ", 0.0f};
+    /// @brief Fragment color
+    Output<RGB> color = {"color"};
+
+    AbstractShaderNode* copy(AbstractNodeContainer* target) const override {
+        return target->add(std::unique_ptr<Skybox>(new Skybox(target, *this)));
     }
     NodeStageValidity stageValidity() const override { return NodeStageValidity::FRAGMENT; }
     void receive(AbstractShaderNodeVisitor* visitor) override {
@@ -1176,6 +1229,19 @@ inline constexpr bool is_missing(const Missing&) { return true; }
 /// @tparam Concrete Concrete type of the factory inheriting this class
 template <typename Concrete>
 class NodeFactory : public AbstractNodeContainer {
+private:
+    template <typename T, typename X, typename S = T>
+    void attach(Input<T>& input, X x) {
+        if constexpr(is_missing(x))
+            ;
+        else if constexpr(std::is_convertible_v<X, S>)
+            input = T(x);
+        else if constexpr(std::is_convertible_v<X, std::string_view>)
+            input = binding(x);
+        else
+            input = x;
+    }
+
 public:
     /// @brief Add a new node to the graph
     /// @tparam Node node type
@@ -1237,11 +1303,11 @@ public:
                 node->baseColor = bc;
             else
                 node->baseColor = toRGB(bc);
-        if constexpr (!is_missing(m)) node->metallic = m;
-        if constexpr (!is_missing(r)) node->roughness = r;
-        if constexpr (!is_missing(ior)) node->IOR = ior;
-        if constexpr (!is_missing(a)) node->alpha = a;
-        if constexpr (!is_missing(n)) node->normal = n;
+        attach(node->metallic, m);
+        attach(node->roughness, r);
+        attach(node->IOR, ior);
+        attach(node->alpha, a);
+        attach(node->normal, n);
         return &node->color;
     }
 
@@ -1330,6 +1396,12 @@ public:
         return &ltw->world;
     }
 
+    /// @brief Get the camera position in world space
+    inline OutputRef<Vec3f> cameraPos() {
+        auto cp = add<CameraPosition>();
+        return &cp->position;
+    }
+
     /// @brief Get the normalized direction from the camera to the pixel
     inline OutputRef<Vec3f> cameraRay() {
         auto cr = add<CameraRay>();
@@ -1341,6 +1413,21 @@ public:
     inline OutputRef<Vec3f> horizonPlane() {
         add<HorizonPlane>();
         return cameraRay();
+    }
+
+    /// @brief Calculate the skybox color
+    /// @tparam Z Parameter type of `groundZ`
+    /// @param origin Viewpoint origin
+    /// @param ray Viewpoint direction
+    /// @param groundZ Ground Z-coordinate
+    /// @return The color visible in the given direction
+    template<typename Z = Missing>
+    inline OutputRef<RGB> skybox(OutputRef<Vec3f> origin, OutputRef<Vec3f> ray, Z groundZ = Z()) {
+        auto sb = add<Skybox>();
+        sb->origin = origin;
+        sb->ray = ray;
+        attach(sb->groundZ, groundZ);
+        return &sb->color;
     }
 
     /// @brief Bind to a shader parameter of a given type

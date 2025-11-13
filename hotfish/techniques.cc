@@ -62,8 +62,8 @@ static Technique* makeSkybox(Scene* scene) {
     auto pipeline = PipelineConfiguration::builtIn();
     auto vertexParams = VertexParameters();
     ShaderGraph hg;
-    auto xyz = hg.split(hg.horizonPlane());
-    hg.frag(hg.makeRGBA(&xyz->x, &xyz->y, &xyz->z, 1));
+    auto clr = hg.skybox(hg.cameraPos(), hg.horizonPlane(), "groundZ");
+    hg.frag(hg.makeRGBA(clr, 1));
     return guardBuild(scene, hg, vertexParams, pipeline);
 }
 
