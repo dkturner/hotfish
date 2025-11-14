@@ -1595,11 +1595,16 @@ public:
     void setMaterial(Material* m) { mat = m; }
 protected:
     friend class Scene;
+    /// @brief Construct with a material
+    /// @param scene Scene graph
+    /// @param material Material to use
+    Horizon(Scene* scene, Material* material) : SceneNode(scene), mat(material) {
+    }
     /// @brief Construct with a technique
     /// @param scene Scene graph
     /// @param technique Technique to use
-    Horizon(Scene* scene, Material* material) : SceneNode(scene), mat(material) {
-    }
+    Horizon(Scene* scene, Technique* technique)
+        : SceneNode(scene), mat(technique->createMaterial()) {}
 
     HOTFISH_ACCEPTS_VISITORS(hotfish, Horizon)
 

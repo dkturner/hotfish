@@ -19,13 +19,17 @@ class Graphics {
    public:
     std::unique_ptr<RenderGraph> scene;
     Drawable* model;
+    Drawable* bg;
 
     Graphics(ResourceGroup* rg) {
         auto scene = std::make_unique<Scene>();
         auto riggedModel = scene->loadBlender("basic-male-cc.blend");
+        auto skybox = scene->add<Horizon>(scene->builtinTechnique("skybox"));
         auto rgb = scene->addRenderer();
+        auto backgroundId = rgb->addDrawable(skybox);
         auto riggedFigurelId = rgb->addDrawable(riggedModel);
         this->scene = rgb->create(rg);
+        this->bg = this->scene->drawable(backgroundId);
         this->model = this->scene->drawable(riggedFigurelId);
     }
 };
@@ -46,27 +50,7 @@ std::unique_ptr<PolygonMesh> createCloth() {
 }
 
 int main() {
-    ShaderGraph sg;
-    sg.frag(sg.pbr(sg.tex("baseColorTexture")));
-    VertexParameters va;
-    va.push_back(VertexParameter::position());
-    va.push_back(VertexParameter::normal());
-    va.push_back(VertexParameter::texCoord());
-    auto def = sg.compile(va);
-    auto pc = PipelineConfiguration();
-    pc.parameters.add(glType<ImageUri>(), "baseColorTexture");
-    pc.pushConstants.add(def.pushConstants.begin(), def.pushConstants.end());
-    pc.textureSlots.push_back("baseColorTexture");
-    auto arr = pc.pushConstants.createArray(5);
-    arr[0].as<int>("materialIndex") = 3;
-    pc.parameters.optimize();
-    pc.pushConstants.optimize();
-    for (auto& stg : def.stages) {
-        std::cout << "---------------------------------------------------------------------------" << std::endl;
-        auto exe = stg.bind(pc);
-        auto sdr = Shader(exe);
-    }
-    return 0;
+    Diagnostics::enable(std::cerr);
     auto engine = physics::PhysicsEngine::create();
     auto window = Window::create(validationEnabled, "Cloth demo", 1600, 900);
     Graphics gfx(window.get());
@@ -88,6 +72,7 @@ int main() {
         }
         vc.update();
         DrawScope dc(window.get());
+        gfx.bg->draw(dc);
         gfx.model->draw(dc, dragRotation * modelRotation);
     }
     window->waitIdle();

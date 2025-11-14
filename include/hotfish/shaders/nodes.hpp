@@ -600,7 +600,7 @@ class TextureSample : public AbstractShaderNode {
     /// @brief URI identifying the image
     Input<ImageUri> image = { "image", binding("texture") };
     /// @brief UV coordinates to sample
-    Input<Vec2f> uv = { "uv", binding("uv") };
+    Input<Vec2f> uv = { "uv", binding("texcoord") };
     /// @brief Default color if no texture is set
     Input<RGBA> defaultColor = { "defaultColor", RGBA(1) };
     /// @brief The RGBA output
