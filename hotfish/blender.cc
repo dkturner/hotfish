@@ -11,6 +11,7 @@
 
 #include "debug.hpp"
 
+namespace h = hotfish;
 namespace s = hotfish::scene;
 namespace g = hotfish::geom;
 namespace f = hotfish::shader;
@@ -1154,7 +1155,7 @@ static CustomDataType CD_MVERT { 0, "MVert" };
 static CustomDataType CD_MPOLY { 25, "MPoly" };
 static CustomDataType CD_MLOOP { 26, "MLoop" };
 
-static void copyMvert(BlenderArray src, std::string_view name, g::DynamicArray& dst) {
+static void copyMvert(BlenderArray src, std::string_view name, h::DynamicAttributeSet& dst) {
     g::Vec3* d = dst.addProperty<g::Vec3>(name).data();
     for (int i = 0; i < src.size(); ++ i) {
         BlenderObject v = src[i];
@@ -1164,7 +1165,7 @@ static void copyMvert(BlenderArray src, std::string_view name, g::DynamicArray& 
     }
 }
 
-static void copyVec3(BlenderArray src, std::string_view name, g::DynamicArray& dst) {
+static void copyVec3(BlenderArray src, std::string_view name, h::DynamicAttributeSet& dst) {
     g::Vec3* d = dst.addProperty<g::Vec3>(name).data();
     float* s = src.asArray<float>();
     for (int i = 0; i < src.size(); ++i) {
@@ -1174,7 +1175,7 @@ static void copyVec3(BlenderArray src, std::string_view name, g::DynamicArray& d
     }
 }
 
-static void copyVec2(BlenderArray src, std::string_view name, g::DynamicArray& dst) {
+static void copyVec2(BlenderArray src, std::string_view name, h::DynamicAttributeSet& dst) {
     g::Vec2* d = dst.addProperty<g::Vec2>(name).data();
     float* s = src.asArray<float>();
     for (int i = 0; i < src.size(); ++i) {
@@ -1183,7 +1184,7 @@ static void copyVec2(BlenderArray src, std::string_view name, g::DynamicArray& d
     }
 }
 
-static void copyVec2i(BlenderArray src, std::string_view name, g::DynamicArray& dst) {
+static void copyVec2i(BlenderArray src, std::string_view name, h::DynamicAttributeSet& dst) {
     g::Vec2i* d = dst.addProperty<g::Vec2i>(name).data();
     int* s = src.asArray<int>();
     for (int i = 0; i < src.size(); ++i) {
@@ -1191,7 +1192,7 @@ static void copyVec2i(BlenderArray src, std::string_view name, g::DynamicArray& 
     }
 }
 
-static void copyInt32(BlenderArray src, std::string_view name, g::DynamicArray& dst) {
+static void copyInt32(BlenderArray src, std::string_view name, h::DynamicAttributeSet& dst) {
     int32_t* d = dst.addProperty<int32_t>(name).data();
     int32_t* s = src.asArray<int32_t>();
     for (int i = 0; i < src.size(); ++ i) {
@@ -1199,7 +1200,7 @@ static void copyInt32(BlenderArray src, std::string_view name, g::DynamicArray& 
     }
 }
 
-static void copyBool(BlenderArray src, std::string_view name, g::DynamicArray& dst) {
+static void copyBool(BlenderArray src, std::string_view name, h::DynamicAttributeSet& dst) {
     auto d = dst.addProperty<g::Boolean>(name).data();
     auto s = src.asArray<char>();
     for (int i = 0; i < src.size(); ++ i)
@@ -1263,8 +1264,8 @@ struct NodeTree {
     }
 };
 
-static g::DynamicArray getLayers(BlenderObject customData, int size) {
-    g::DynamicArray result;
+static h::DynamicAttributeSet getLayers(BlenderObject customData, int size) {
+    h::DynamicAttributeSet result;
     result.resize(size);
     BlenderArray layers = customData["layers"];
     for (int i = 0; i < layers.size(); ++ i) {
@@ -1584,6 +1585,7 @@ struct MaterialReader {
                    "-------------------------------------------\n\n{1}"
                    "-------------------------------------------\n\n{2}",
                    err.what(), err.dotGraph, err.compileError.code());
+            return nullptr;
         }
     }
 
@@ -1670,7 +1672,7 @@ struct SceneReader {
             meshData.corners = ld;
         } else if (data.hasAttr("mloop")) {
             BlenderArray mloop = data.array("mloop");
-            g::DynamicArray cornerData;
+            h::DynamicAttributeSet cornerData;
             cornerData.resize(totloop);
             int32_t* cornerVert =
                 cornerData.addProperty<int32_t>("vertex").data();

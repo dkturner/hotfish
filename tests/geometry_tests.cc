@@ -72,7 +72,7 @@ int main() {
     };
 
     "add_vertices_and_append"_test = [] {
-        DynamicArray da;
+        hotfish::DynamicAttributeSet da;
         da.addProperty<Vec3>("position");
 
         // addVertices from a vector

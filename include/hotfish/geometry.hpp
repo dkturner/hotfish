@@ -16,6 +16,7 @@
 #include <vector>
 #include <hotfish/linalg.hpp>
 #include <hotfish/platform.hpp>
+#include <hotfish/dynstruct.hpp>
 
 namespace hotfish {
 
@@ -25,7 +26,7 @@ namespace hotfish {
  *
  * This namespace implements @ref hotfish::geom::PolygonMesh, which is a container for complex geometry.
  * The geometry is stored in a relatively efficient sparse row layout, and supports dynamic properties
- * for vertices, corners, edges, loops, and polygons through the @ref hotfish::geom::DynamicArray class.
+ * for vertices, corners, edges, loops, and polygons through the @ref hotfish::DynamicAttributeSet class.
  * Surface meshes do not support non-manifold topology (that is, every edge must have at most two
  * incident polygons). An overview of the definitions used is given in the diagram below.
  *
@@ -718,395 +719,6 @@ public:
     }
 };
 
-/// @brief Implements a resizable array with a mutable set of properties
-/// Properties can be accessed as typed arrays, and elements can be accessed as a bundle
-/// of properties.
-class DynamicArray {
-    struct ArrayBase {
-        std::string name;
-        ArrayBase(std::string_view name) : name(name) {}
-        virtual ~ArrayBase() = default;
-        virtual std::type_index type() const noexcept = 0;
-        virtual std::size_t size() const noexcept = 0;
-        virtual void resize(std::size_t n) = 0;
-        virtual std::size_t dataByteLength() const noexcept = 0;
-        virtual std::unique_ptr<ArrayBase> copy() const noexcept = 0;
-        virtual void insert(int i, int n) = 0;
-    };
-
-    template <typename T>
-    struct TypedArray final : ArrayBase {
-        std::vector<T> data;
-        using iterator = typename std::vector<T>::iterator;
-        explicit TypedArray(std::string_view name, std::size_t n, const T& init = T{}) : ArrayBase(name), data(n, init) {}
-        template <typename TIt>
-        TypedArray(std::string_view name, TIt begin, TIt end) : ArrayBase(name), data(begin, end) {}
-        std::type_index type() const noexcept override { return typeid(T); }
-        std::size_t size() const noexcept override { return data.size(); }
-        void resize(std::size_t n) override { data.resize(n); }
-        std::size_t dataByteLength() const noexcept override { return sizeof(T) * data.size(); }
-        std::unique_ptr<ArrayBase> copy() const noexcept override {
-            return std::unique_ptr<ArrayBase>(new TypedArray<T>(*this));
-        }
-        void insert(int i, int n) override { data.insert(data.begin() + i, n, T {}); }
-    };
-
-    typedef std::unique_ptr<ArrayBase> ArrayPtr;
-
-    std::vector<ArrayPtr> a;
-    std::unordered_map<std::string_view, int> m;
-    int n;
-
-public:
-    /// @brief Reference to an array element
-    class ObjectRef {
-        friend class DynamicArray;
-        DynamicArray* a;
-        int i;
-        ObjectRef(DynamicArray* array, int index) : a(array), i(index) {}
-    public:
-        /// @brief Iterator pattern `value_type`
-        using value_type = ObjectRef;
-        /// @brief Iterator pattern `difference_type`
-        using difference_type = void;
-        /// @brief Iterator pattern `pointer` type
-        using pointer = value_type*;
-        /// @brief Iterator pattern `reference` type
-        using reference = const value_type&;
-        /// @brief Iterator category
-        using iterator_category = std::forward_iterator_tag;
-
-        /// @brief Gets a reference to a property value
-        /// @tparam T Type of the property
-        /// @param name Name of the property
-        /// @return A reference to that property's value for this element
-        template <typename T>
-        T& get(std::string_view name) {
-            auto it = a->m.find(name);
-            if (it == a->m.end())
-                throw std::out_of_range(
-                    std::string("DynamicArray does not contain property ") +
-                    std::string(name));
-            auto& bp = a->a[it->second];
-            if (bp->type() != typeid(T))
-                throw std::out_of_range(
-                    std::string("DynamicArray property " + std::string(name) +
-                                " is not of type " + typeid(T).name()));
-            auto p = dynamic_cast<TypedArray<T>*>(bp.get());
-            return p->data[this->i];
-        }
-
-        /// @brief Sets the value of a property
-        /// @tparam T Type of the property
-        /// @param name Name of the property
-        /// @param value Value to set
-        /// @return A reference to the property value that was set
-        template <typename T>
-        T& set(std::string_view name, const T& value) {
-            return get<T>(name) = value;
-        }
-
-        /// @brief Reference-equality
-        /// @param other Element to compare with
-        /// @return `true` if this element is reference-equal to `other`
-        bool operator == (const ObjectRef& other) { return a == other.a && i == other.i; }
-        /// @brief Reference-inequality
-        /// @param other Element to compare with
-        /// @return `true` if this element is not reference-equal to `other`
-        bool operator != (const ObjectRef& other) { return a != other.a || i != other.i; }
-        /// @brief A reference to the element (used for iteration)
-        /// @return A reference to `*this`
-        reference operator *() { return *this; }
-        /// @brief A pointer to the element (used for iteration)
-        /// @return `this`
-        pointer operator ->() { return this; }
-        /// @brief Increments the element index (moves to the next element in the array)
-        /// @return `*this`
-        ObjectRef& operator ++() { ++i; return *this; }
-        /// @brief Increments the element index and returns a reference to the previous element
-        /// @return A reference to the previous element in the array
-        ObjectRef operator ++(int) { auto tmp = *this; ++i; return tmp; }
-        /// @brief Returns a reference to an element at a relative position in the array
-        /// @param ofs The relative position
-        /// @return A reference to the element at `i + ofs`
-        ObjectRef operator +(int ofs) { return ObjectRef(a, i + ofs); }
-    };
-
-    /// @brief A reference to the array storage for a specific property
-    /// @tparam T Type of the property
-    template <typename T>
-    class PropArrayRef {
-        friend class DynamicArray;
-
-        DynamicArray* a;
-        TypedArray<T>* t;
-        int p;
-
-        PropArrayRef(DynamicArray* a, int p) : a(a), p(p) {
-            t = dynamic_cast<TypedArray<T>*>(a->a[p].get());
-        }
-    public:
-        PropArrayRef() : a(nullptr), t(nullptr), p(0) {}
-        /// @brief Copy constructor
-        PropArrayRef(const PropArrayRef& other) = default;
-        /// @brief Move constructor
-        PropArrayRef(PropArrayRef&& other) = default;
-        /// @brief Assignment operator
-        PropArrayRef& operator =(const PropArrayRef& other) = default;
-
-        /// @brief Returns an iterator pointing to the first value in the property array
-        /// @return An iterator of the underlying property storage
-        auto begin() { return t->data.begin(); }
-        /// @brief Returns an iterator point to the end of the property array
-        /// @return An iterator for the end of the underlying property storage
-        auto end() { return t->data.end(); }
-        /// @brief Insert multiple elements into the array
-        /// Note that this will default-construct the other properties for the new elements.
-        /// @tparam It Iterator type for the array values to be inserted
-        /// @param pos Position to insert at
-        /// @param b First value to copy
-        /// @param e End of the values to copy
-        template <typename It>
-        void insert(typename TypedArray<T>::iterator pos, It b, It e) {
-            a->insert((*a)[pos - begin()], b, e, [this](ObjectRef o, const T& v){
-                t->data[o.i] = v;
-            });
-        }
-        /// @brief Replace a section of the array with the provided data
-        /// @param idx Index from which to start replacing
-        /// @param data Data to replace with
-        void replace(int idx, std::initializer_list<T> data) {
-            for (auto it = data.begin(); it != data.end(); ++it)
-                t->data[idx++] = *it;
-        }
-        /// @brief Gets a pointer to the underlying data for this property
-        T* data() { return t->data.data(); }
-        /// @brief Gets a constant pointer to the underlying data for this property
-        const T* data() const noexcept { return t->data.data(); }
-        /// @brief Access the element at `idx`
-        T& operator [](int idx) { return t->data[idx]; }
-        /// @brief `true` if this accessor belongs to the given array
-        inline bool belongsTo(const DynamicArray& array) const noexcept { return a == &array; }
-    };
-
-    /// @brief Append a new element to the array
-    /// @return A reference to the newly-appended element
-    ObjectRef append() {
-        resize(n + 1);
-        return ObjectRef(this, n - 1);
-    }
-
-    /// @brief Iterator for the first element in the array
-    /// @return An `ObjectRef` iterator
-    ObjectRef begin() { return ObjectRef(this, 0); }
-
-    /// @brief Iterator for the end of the array
-    /// @return An `ObjectRef` iterator
-    ObjectRef end() { return ObjectRef(this, n); }
-
-    /// @brief Returns a reference to the element at a specific index
-    /// @param index Index of the element
-    /// @return A reference to the element
-    ObjectRef operator [](int index) noexcept { return ObjectRef(this, index); }
-
-    DynamicArray() : n(0), a(), m() {}
-
-    /// @brief Copy constructor
-    /// @param other `DynamicArray` to copy
-    DynamicArray(const DynamicArray& other) : a(), m() {
-        n = other.n;
-        for (int i = 0; i < other.a.size(); ++ i) {
-            a.push_back(other.a[i]->copy());
-            m.insert_or_assign(a[i]->name, i);
-        }
-    }
-
-    /// @brief Move constructor
-    /// @param other `DynamicArray` from which to move data (will be left in an invalid state)
-    DynamicArray(DynamicArray&& other) noexcept : n(other.n), a(std::move(other.a)), m(std::move(other.m)) { }
-
-    /// @brief Construct a new `DynamicArray` with a single property
-    /// @tparam TIt Iterator type for the initial values to copy to the array
-    /// @param propName Name of the property
-    /// @param begin Iterator for the first value to copy
-    /// @param end Iterator for the end of the values to copy
-    template <typename TIt>
-    DynamicArray(std::string_view propName, TIt begin, TIt end) {
-        using TItem = typename std::iterator_traits<TIt>::value_type;
-        a.push_back(std::make_unique<TypedArray<TItem>>(propName, begin, end));
-        m.insert_or_assign(a[0]->name, 0);
-        n = a[0]->size();
-    }
-
-    /// @brief Copy-assignment
-    /// @param other `DynamicArray` to copy
-    /// @return A reference to this array
-    DynamicArray& operator =(const DynamicArray& other) {
-        if (this != &other) {
-            n = other.n;
-            a.clear();
-            m.clear();
-            for (int i = 0; i < other.a.size(); ++ i) {
-                a.push_back(other.a[i]->copy());
-                m.insert_or_assign(a[i]->name, i);
-            }
-        }
-        return *this;
-    }
-
-    /// @brief Move-assignment
-    /// @param other `DynamicArray` to move (will be left in an invalid state)
-    /// @return A reference to this array
-    DynamicArray& operator =(DynamicArray&& other) noexcept {
-        if (this != &other) {
-            n = other.n;
-            a = std::move(other.a);
-            m = std::move(other.m);
-        }
-        return *this;
-    }
-
-    /// @brief Returns the size of the array
-    /// @return The size of the array
-    int size() const noexcept { return n; }
-
-    /// @brief Resizes the array, default-initializing any new properties
-    /// @param n The new size of the array
-    void resize(int n) {
-        this->n = n;
-        for (auto& it : a) it->resize(n);
-    }
-
-    /// @brief Inserts new elements using a custom inserter
-    /// @tparam It Iterator for the elements to insert
-    /// @tparam Ins Functor that copies a new element into the array
-    /// @param location Position at which to insert
-    /// @param begin Iterator for the first value to insert
-    /// @param end Iterator for the end of the values to insert
-    /// @param inserter Functor with signature `void (ObjectRef, It::reference)`
-    template <typename It, typename Ins>
-    void insert(ObjectRef location, It begin, It end, Ins inserter) {
-        auto m = std::distance(begin, end);
-        for (auto& p : a)
-            p->insert(location.i, m);
-        auto b = location;
-        auto e = b + m;
-        auto it = begin;
-        for (auto x = b; x != e; ++ x) {
-            inserter(x, *it);
-            ++it;
-        }
-        n += m;
-    }
-
-    /// @brief Inserts `count` element at `index`
-    /// @param index First index to insert at
-    /// @param count Number of elements to insert
-    /// @return A reference to the first newly-inserted element
-    ObjectRef insert(int index, int count) {
-        for (auto& p : a)
-            p->insert(index, count);
-        n += count;
-        return ObjectRef(this, index);
-    }
-
-    /// @brief Add a property to the array
-    /// @tparam T Type of the property
-    /// @param name Name of the property
-    /// @return A reference to the property array
-    template <typename T>
-    PropArrayRef<T> addProperty(std::string_view name) {
-        int i = a.size();
-        a.push_back(std::make_unique<TypedArray<T>>(name, n, T{}));
-        m.insert_or_assign(a.back()->name, i);
-        return PropArrayRef<T>(this, i);
-    }
-
-    /// @brief Checks whether this array has a named property
-    /// @param name Name of the property
-    /// @return `true` if the array has a property of that name
-    bool hasProperty(std::string_view name) const {
-        return m.find(name) != m.end();
-    }
-
-    /// @brief Gets a reference to the typed array for a property
-    /// @tparam T Type of the property
-    /// @param name Name of the property
-    /// @return A reference to the typed property array
-    template <typename T>
-    PropArrayRef<T> property(std::string_view name) {
-        auto it = m.find(name);
-        if (it == m.end())
-            throw std::range_error(std::string("no property ") +
-                                   std::string(name));
-        return PropArrayRef<T>(this, it->second);
-    }
-
-    /// @brief Renames a property
-    /// @param oldName Old property name
-    /// @param newName New property name
-    void renameProperty(std::string_view oldName, std::string_view newName) {
-        auto it = m.find(oldName);
-        if (it == m.end())
-            throw std::out_of_range(
-                std::string("DynamicArray does not contain property ") +
-                std::string(oldName));
-        int index = it->second;
-        a[index]->name = std::string(newName);
-        m.erase(it);
-        m.insert_or_assign(newName, index);
-    }
-
-    /// @brief Removes a property from the array
-    /// @param name Name of the property to remove
-    /// @return `true` if the property was removed; `false` otherwise
-    bool deleteProperty(std::string_view name) {
-        auto it = m.find(name);
-        if (it == m.end())
-            return false;
-        a.erase(a.begin() + it->second);
-        m.erase(it);
-        return true;
-    }
-
-    /// @brief Gets a pointer to the storage for a property
-    /// @tparam T The property type
-    /// @param name Name of the property
-    /// @return A pointer to a (contiguous) array of `T` of at least length `size()`
-    template <typename T>
-    T* data(std::string_view name) {
-        auto it = m.find(name);
-        if (it == m.end() || a[it->second]->type() != typeid(T))
-            return nullptr;
-        auto p = dynamic_cast<TypedArray<T>*>(a[it->second].get());
-        return p->data.data();
-    }
-
-    /// @brief Gets a pointer to the storage for a property
-    /// @tparam T The property type
-    /// @param name Name of the property
-    /// @return A pointer to a (contiguous) array of `T` of at least length `size()`
-    template <typename T>
-    const T* data(std::string_view name) const {
-        auto it = m.find(name);
-        if (it == m.end() || a[it->second]->type() != typeid(T)) return nullptr;
-        auto p = dynamic_cast<const TypedArray<T>*>(a[it->second].get());
-        return p->data.data();
-    }
-
-    /// @brief Gets the byte-length of the storage for a property
-    /// @param name Name of the property
-    /// @return The number of bytes required to store the value of this property for
-    /// all array elements
-    std::size_t dataByteLength(std::string_view name) const {
-        auto it = m.find(name);
-        if (it == m.end())
-            return 0;
-        return a[it->second]->dataByteLength();
-    }
-};
-
-
 /// @brief Helper class to iterate over related geometric structures using their indices
 /// @tparam Indexed Type of structure being iterated over
 /// @tparam MapFn Functor to map an index to the required structure type or proxy
@@ -1181,15 +793,14 @@ class MapRange {
 
     iterator b{}, e{};
 
-public:
-    /// @brief Construct a `MapRange` from a range of indices with a mapping functor
+   public:
+    /// @brief Construct a `MapRange` from a range of indices with a mapping
+    /// functor
     /// @param beginIndex First index in the range
     /// @param endIndex End index (first index outside the range)
     /// @param map Functor to map an index to an object proxy
-    MapRange(int beginIndex, int endIndex, MapFn map) :
-        b(beginIndex, map),
-        e(endIndex, map) {
-    }
+    MapRange(int beginIndex, int endIndex, MapFn map)
+        : b(beginIndex, map), e(endIndex, map) {}
 
     /// @brief Beginning of the range
     iterator begin() const { return b; }
@@ -1262,13 +873,13 @@ public:
 /// @brief A basic triangle mesh, expandable to multiple vertex and triangle properties
 struct TriangleMesh {
     /// @brief Array of vertex data - must always contain a `Vec3` `position` property
-    DynamicArray vertices;
+    DynamicAttributeSet vertices;
     /// @brief Array of triangle data - must always contain a `Vec3i` `indices` property
-    DynamicArray triangles;
+    DynamicAttributeSet triangles;
 
 private:
-    DynamicArray::PropArrayRef<Vec3> posData;
-    DynamicArray::PropArrayRef<Vec3i> idxData;
+    DynamicAttributeSet::PropArrayRef<Vec3> posData;
+    DynamicAttributeSet::PropArrayRef<Vec3i> idxData;
 
 public:
     TriangleMesh() {
@@ -1297,14 +908,14 @@ public:
     const Vec3* positions() const noexcept {
         if (!posData.belongsTo(vertices))
             const_cast<TriangleMesh*>(this)->posData =
-                const_cast<DynamicArray&>(vertices).property<Vec3>("position");
+                const_cast<DynamicAttributeSet&>(vertices).property<Vec3>("position");
         return posData.data();
     }
     /// @return A pointer to the vertex indices corresponding to the corners
     const Vec3i* indices() const noexcept {
         if (!idxData.belongsTo(triangles))
             const_cast<TriangleMesh*>(this)->idxData =
-                const_cast<DynamicArray&>(triangles).property<Vec3i>("indices");
+                const_cast<DynamicAttributeSet&>(triangles).property<Vec3i>("indices");
         return idxData.data();
     }
 
@@ -1330,16 +941,16 @@ struct PolygonMeshData {
     /// @brief Dynamic properties for the vertices
     ///
     /// Must contain at least a "position" property of type @ref linalg::Vec3f
-    DynamicArray vertices;
+    DynamicAttributeSet vertices;
     /// @brief Dynamic properties for the corners
     /// Must contain at least a "vertex" property of type `int`, giving the associated vertex index
-    DynamicArray corners;
+    DynamicAttributeSet corners;
     /// @brief Dynamic properties for the edges; might have zero properties
-    DynamicArray edges;
+    DynamicAttributeSet edges;
     /// @brief Dynamic properties for the loops; might have zero properties
-    DynamicArray loops;
+    DynamicAttributeSet loops;
     /// @brief Dynamic properties for the polygons; might have zero properties
-    DynamicArray polygons;
+    DynamicAttributeSet polygons;
     /// @brief A compressed sparse row (CSR) layout of a polygon's loops
     /// This vector has length `P + 1` where `P = polygons.size()` is the number of polygons.
     /// Polygon `p`'s loop indices range over [`p2l_ofs[p]`, `p2l_ofs[p+1]`). That is,
@@ -1356,8 +967,8 @@ struct PolygonMeshData {
     std::vector<int> l2c_ofs;
 
 private:
-    DynamicArray::PropArrayRef<Vec3> positionData;
-    DynamicArray::PropArrayRef<int> vertexData;
+    DynamicAttributeSet::PropArrayRef<Vec3> positionData;
+    DynamicAttributeSet::PropArrayRef<int> vertexData;
 
 public:
     PolygonMeshData() {
@@ -1408,14 +1019,14 @@ public:
     const Vec3* positions() const noexcept {
         if (!positionData.belongsTo(vertices))
             const_cast<PolygonMeshData*>(this)->positionData =
-                const_cast<DynamicArray&>(vertices).property<Vec3>("position");
+                const_cast<DynamicAttributeSet&>(vertices).property<Vec3>("position");
         return positionData.data();
     }
     /// @return A pointer to the vertex indices corresponding to the corners
     const int* c2v() const noexcept {
         if (!vertexData.belongsTo(corners))
             const_cast<PolygonMeshData*>(this)->vertexData =
-                const_cast<DynamicArray&>(corners).property<int>("vertex");
+                const_cast<DynamicAttributeSet&>(corners).property<int>("vertex");
         return vertexData.data();
     }
 };
@@ -1579,7 +1190,7 @@ public:
 namespace {
 
 struct VertexFromVec3 {
-    void operator()(DynamicArray::ObjectRef obj, const Vec3& vec) {
+    void operator()(DynamicAttributeSet::ObjectRef obj, const Vec3& vec) {
         obj.set("position", vec);
     }
 };
@@ -1748,7 +1359,7 @@ struct PolygonMesh : PolygonMeshData {
         friend class PolygonMesh;
 
         PolygonMesh* mesh;
-        DynamicArray::PropArrayRef<int> c2v;
+        DynamicAttributeSet::PropArrayRef<int> c2v;
         bool dirty = false;
         Mutator(PolygonMesh* mesh) : mesh(mesh), c2v(mesh->corners.property<int>("vertex")) {}
 
@@ -1796,7 +1407,7 @@ struct PolygonMesh : PolygonMeshData {
         /// @tparam Inserter Functor to insert new vertices into the mesh
         /// @param begin Start of the range of vertices to add
         /// @param end End of the range of vertices to add
-        /// @param ins Inserter functor with signature `void (DynamicArray::ObjectRef, It::reference)`
+        /// @param ins Inserter functor with signature `void (DynamicAttributeSet::ObjectRef, It::reference)`
         /// @return An iterable `MapRange<Vertex>` of the newly-inserted vertices
         template <typename It, typename Inserter = VertexFromVec3>
         auto addVertices(It begin, It end, Inserter ins = Inserter {}) {
