@@ -1770,9 +1770,16 @@ struct SceneReader {
             .stride = hotfish::dtype_size(hotfish::DType::int32),
             .count = polyData.size(),
         };
-        // UV bindings - hack until we do this properly and separate seams
-        if (sumo.corners.hasProperty("UVMap")) {
-            auto uv_data = sumo.corners.property<g::Vec2>("UVMap").data();
+        // TODO: secondary UV maps e.g. for normal mapping
+        // A comment here - Blender's handling of wiring UV maps to shaders is
+        // flaky, to put it politely, and largely works by accident.
+        auto ldl = data.obj("ldata").array("layers");
+        for (int i = 0; i < ldl.size(); ++ i) {
+            BlenderObject layer = ldl[i];
+            int type = layer["type"];
+            if (type != 49) continue;
+            auto name = layer["name"].str();
+            auto uv_data = sumo.corners.property<g::Vec2>(name).data();
             std::vector<g::Vec2> uvs;
             uvs.resize(totvert);
             for (int i = 0; i < totvert; ++i) uvs[i] = uv_data[sumo.v2c_any[i]];
@@ -1783,6 +1790,7 @@ struct SceneReader {
             vb.byteOffset = 0;
             vb.stride = 2 * 4;
             vb.count = uvs.size();
+            break;
         }
         hf_dbg("blender", "loaded mesh {0}:{1} with {2} triangles",
                owner->name, data.obj("id")["name"].str().substr(2), tris.size());

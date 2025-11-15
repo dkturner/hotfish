@@ -1104,7 +1104,6 @@ public:
             return 0;
         return a[it->second]->dataByteLength();
     }
-    // polygon topology (compressed sparse row layout)
 };
 
 

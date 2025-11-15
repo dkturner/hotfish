@@ -388,7 +388,7 @@ public:
     /// merge will fail. Hashes also support subgraph detection for the purpose
     /// of detecting generalizations of shaders, but note that for this use case
     /// the probability of a false positive is higher.
-    /// @return A @ref ShaderHash object
+    /// @return A hash code for the definition
     HOTFISH_PUBLIC std::uint64_t hash() const;
 };
 
