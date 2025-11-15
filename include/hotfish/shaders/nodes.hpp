@@ -80,6 +80,8 @@ class ArrayLookup;
 class BindingNode;
 class BinaryOperation;
 class TextureSample;
+class NormalMap;
+class BumpMap;
 class PhysicallyBasedMaterial;
 class Vec4Split;
 class MakeVec4;
@@ -104,6 +106,10 @@ class AbstractShaderNodeVisitor {
    public:
     /// @brief Visit a texture sample node
     virtual void visit(TextureSample* node) = 0;
+    /// @brief Visit a normal map
+    virtual void visit(NormalMap* node) = 0;
+    /// @brief Visit a bump map
+    virtual void visit(BumpMap* node) = 0;
     /// @brief Visit a PBR node
     virtual void visit(PhysicallyBasedMaterial* node) = 0;
     /// @brief Visit a stage transition node
@@ -596,7 +602,7 @@ class TextureSample : public AbstractShaderNode {
           uv(other.uv),
           rgba(other.rgba) {}
 
-   public:
+public:
     /// @brief URI identifying the image
     Input<ImageUri> image = { "image", binding("texture") };
     /// @brief UV coordinates to sample
@@ -608,6 +614,79 @@ class TextureSample : public AbstractShaderNode {
     AbstractShaderNode* copy(AbstractNodeContainer* target) const override {
         return target->add(std::unique_ptr<TextureSample>(
             new TextureSample(target, *this)));
+    }
+    NodeStageValidity stageValidity() const override {
+        return NodeStageValidity::FRAGMENT;
+    }
+    void receive(AbstractShaderNodeVisitor* visitor) override {
+        visitor->visit(this);
+    };
+};
+
+/// @brief Normal mapping node
+class NormalMap : public AbstractShaderNode {
+    template <typename T>
+    friend class NodeFactory;
+    NormalMap(AbstractNodeContainer* graph)
+        : AbstractShaderNode(graph, "Normal Map") {}
+    NormalMap(AbstractNodeContainer* graph, const NormalMap& other)
+        : AbstractShaderNode(graph, other.name()),
+          rgb(other.rgb),
+          normal(other.normal),
+          tangent(other.tangent),
+          strength(other.strength) {}
+public:
+    /// @brief RGB channel input
+    Input<RGB> rgb = {"rgb", RGB(0.5f, 0.5f, 1.0f)};
+    /// @brief Input normal
+    Input<Vec3f> normal = {"normal", binding("normal")};
+    /// @brief Input tangent
+    Input<Vec3f> tangent = {"tangent", binding("tangent")};
+    /// @brief Strength of the applied map
+    Input<float> strength = {"strength", 1.0f};
+    /// @brief Output normal
+    Output<Vec3f> mappedNormal = {"mappedNormal"};
+    AbstractShaderNode* copy(AbstractNodeContainer* target) const override {
+        return target->add(
+            std::unique_ptr<NormalMap>(new NormalMap(target, *this)));
+    }
+    NodeStageValidity stageValidity() const override {
+        return NodeStageValidity::FRAGMENT;
+    }
+    void receive(AbstractShaderNodeVisitor* visitor) override {
+        visitor->visit(this);
+    };
+};
+
+/// @brief Bump mapping node
+class BumpMap : public AbstractShaderNode {
+    template <typename T>
+    friend class NodeFactory;
+    BumpMap(AbstractNodeContainer* graph)
+        : AbstractShaderNode(graph, "Normal Map") {}
+    BumpMap(AbstractNodeContainer* graph, const BumpMap& other)
+        : AbstractShaderNode(graph, other.name()),
+          height(other.height),
+          normal(other.normal),
+          tangent(other.tangent),
+          strength(other.strength),
+          distance(other.distance) {}
+public:
+    /// @brief Heightfield
+    Input<float> height = {"height", 0.0f};
+    /// @brief Input normal
+    Input<Vec3f> normal = {"normal", binding("normal")};
+    /// @brief Input tangent
+    Input<Vec3f> tangent = {"tangent", binding("tangent")};
+    /// @brief Strength of the applied map
+    Input<float> strength = {"strength", 1.0f};
+    /// @brief Distance to bump the normals
+    Input<float> distance = {"distance", 1.0f};
+    /// @brief Output normal
+    Output<Vec3f> bumpedNormal = {"bumpedNormal"};
+    AbstractShaderNode* copy(AbstractNodeContainer* target) const override {
+        return target->add(
+            std::unique_ptr<BumpMap>(new BumpMap(target, *this)));
     }
     NodeStageValidity stageValidity() const override {
         return NodeStageValidity::FRAGMENT;

@@ -64,9 +64,9 @@ struct VertexParameter {
     /// @brief Vertex normal parameter
     inline static VertexParameter normal() { return { glType<Vec3f>(), "normal", VectorSpace::Object, VectorTransform::Covector }; }
     /// @brief Vertex tangent parameter
-    inline static VertexParameter tangent() { return { glType<Vec4f>(), "tangent", VectorSpace::Object, VectorTransform::Vector }; }
+    inline static VertexParameter tangent() { return { glType<Vec3f>(), "tangent", VectorSpace::Object, VectorTransform::Vector }; }
     /// @brief Vertex bitangent parameter
-    inline static VertexParameter bitangent() { return { glType<Vec4f>(), "bitangent", VectorSpace::Object, VectorTransform::Vector }; }
+    inline static VertexParameter bitangent() { return { glType<Vec3f>(), "bitangent", VectorSpace::Object, VectorTransform::Vector }; }
     /// @brief Vertex texture coordinate
     inline static VertexParameter texCoord() { return { glType<Vec2f>(), "texcoord", VectorSpace::UV, VectorTransform::UV }; }
 };

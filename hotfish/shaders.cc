@@ -479,6 +479,18 @@ public:
             << input(node->image) << "], " << input(node->uv) << "));"
             << std::endl;
     }
+    void visit(NormalMap* node) override {
+        str << declare(&node->mappedNormal) << " = normalMap("
+            << input(node->rgb) << ", " << input(node->normal) << ", "
+            << input(node->tangent) << ", " << input(node->strength) << ");"
+            << std::endl;
+    }
+    void visit(BumpMap* node) override {
+        str << declare(&node->bumpedNormal) << " = bumpMap("
+            << input(node->height) << ", xVertexPosition, " << input(node->normal) << ", "
+            << input(node->tangent) << ", " << input(node->strength) << ", " 
+            << input(node->distance) << ");" << std::endl;
+    }
     void visit(PhysicallyBasedMaterial* node) override {
         if (!node->color.isConnected()) return;
         str << declare(&node->color)
@@ -895,7 +907,7 @@ struct DefBuilder {
         CodeGen fcg(fragmentMain, fragment->impl->nodes, transitions, fragmentSymbols);
         for (auto n : fragment->impl->nodes) n->receive(&fcg);
         vertexMain << "}" << std::endl;
-        fragmentMain << "/*outColor = vec4(t14.x, t14.y, t14.z, t14.w);*//*outColor = vec4(materials[pc.materialIndex].m_baseColorFactor.rgb, 1);*/}" << std::endl;
+        fragmentMain << "outColor += vec4(0.1,0.1,0.1,1);}" << std::endl;
         vertex->impl->main = vertexMain.str();
         fragment->impl->main = fragmentMain.str();
         def.pushConstants = pushConstants;

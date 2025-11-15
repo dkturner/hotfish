@@ -1424,6 +1424,7 @@ struct MaterialReader {
     std::vector<DeferredLink> dls;
     std::vector<TextureBinding> texBindings;
     bool hasTexture = false;
+    bool needTangents = false;
 
     MaterialReader(s::Scene* scene, TechniqueCache& teqCache,
                    TextureReader& texReader)
@@ -1531,15 +1532,26 @@ struct MaterialReader {
     }
 
     void readBump(Node& n) {
-        //throw std::logic_error("not implemented");
+        needTangents = true;
+        auto bm = sg.add<f::BumpMap>();
+        addTarget(n, "Normal", &bm->bumpedNormal);
+        addSource(n, "Height", &bm->height);
+        addSource(n, "Normal", &bm->normal);
+        addSource(n, "Strength", &bm->strength);
+        addSource(n, "Distance", &bm->distance);
     }
 
-    void readMixRGB(Node& n) { 
-        //throw std::logic_error("not implemented"); 
+    void readNormalMap(Node& n) {
+        needTangents = true;
+        auto nm = sg.add<f::NormalMap>();
+        addTarget(n, "Normal", &nm->mappedNormal);
+        addSource(n, "Color", &nm->rgb);
+        addSource(n, "Normal", &nm->normal);
+        addSource(n, "Strength", &nm->strength);
     }
 
-    void readNormalMap(Node& n) { 
-        //throw std::logic_error("not implemented"); 
+    void readMixRGB(Node& n) {
+        // throw std::logic_error("not implemented");
     }
 
     void readObjectInfo(Node& n) { 
@@ -1571,6 +1583,8 @@ struct MaterialReader {
     }
 
     s::Material* buildShader() {
+        if (needTangents)
+            vertexParams.emplace_back(f::VertexParameter::tangent());
         if (hasTexture)
             vertexParams.emplace_back(f::VertexParameter::texCoord());
         try {
@@ -1578,6 +1592,10 @@ struct MaterialReader {
             auto mat = teq->createMaterial();
             for (auto& tb : texBindings)
                 mat->bindTexture(tb.slotName, tb.texture);
+            if (needTangents) {
+                auto def = sg.compile(vertexParams);
+                std::cout << def.dotGraph();
+            }
             return mat;
         } catch (const f::ShaderDefinitionError& err) {
             hf_dbg("blender",
@@ -1641,12 +1659,16 @@ struct SceneReader {
         auto matarr = data.array("mat");
         std::vector<s::Material*> mats;
         mats.resize(matarr.size());
+        bool needTangents = false;
         for (int i = 0; i < matarr.size(); ++ i) {
             auto matdef = matarr.objectAt(i);
             if (matdef.isNull() || matbits[i])
                 mats[i] = obMats[i];
             else if (!matdef.isNull())
                 mats[i] = readMaterial(matdef);
+            if (mats[i] != nullptr)
+                for (auto& vi : mats[i]->technique()->vertexInputs)
+                    if (vi.name == "tangent") needTangents = true;
         }
         if (mats.size() > 0 && mats[0] != nullptr)
             owner->set(mats[0]);
@@ -1753,6 +1775,24 @@ struct SceneReader {
             vb.type = hotfish::DTypes::vec3;
             vb.name = "normal";
             vb.resource = mesh->scene->resources.add(normalData.begin(), normalData.end());
+            vb.byteOffset = 0;
+            vb.stride = 3 * 4;
+            vb.count = totvert;
+        }
+        if (needTangents)
+        {
+            std::vector<g::Vec3> tangentData;
+            auto& nd = normalData;
+            // cheap hack until I implement MikkTSpace in the geometry lib
+            for (int i = 0; i < totvert; ++i) {
+                auto N = g::Vec3(nd[3 * i + 0], nd[3 * i + 1], nd[3 * i + 2]);
+                auto T = hotfish::linalg::cross(N, g::Vec3(0, 0, 1)).normalized();
+                tangentData.push_back(T);
+            }
+            auto &vb = mesh->vertexData.emplace_back();
+            vb.type = hotfish::DTypes::vec3;
+            vb.name = "tangent";
+            vb.resource = mesh->scene->resources.add(tangentData.begin(), tangentData.end());
             vb.byteOffset = 0;
             vb.stride = 3 * 4;
             vb.count = totvert;
