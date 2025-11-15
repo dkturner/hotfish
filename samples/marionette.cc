@@ -67,7 +67,7 @@ class Graphics {
 
     Graphics(ResourceGroup* rg) {
         auto scene = std::make_unique<Scene>();
-        scene->add<Horizon>()->floorPattern = FloorPattern::checkerboard;
+        //scene->add<Horizon>()->floorPattern = FloorPattern::checkerboard;
         auto riggedModel = scene->loadglTF("low_poly_rigged_human.glb");
         auto axesModel = scene->loadglTF("/home/david/axes.glb");
         axesModel = scene->add<Apply>()->set(scene->add<Transform>()->scale(0.5))->then(axesModel);
@@ -182,7 +182,8 @@ int main() {
         );
         gfx.scene->camera(cameraPos, vec3(0, 0, 1), vec3(0, 0, 1));
         DrawScope dc(window.get());
-        gfx.scene->drawBackground(dc);
+        // TODO
+        // gfx.scene->drawBackground(dc);
         gfx.riggedFigure->draw(dc);
         gfx.axes->draw(dc);
         for (auto& j : gfx.joints) {

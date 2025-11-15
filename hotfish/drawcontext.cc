@@ -205,7 +205,7 @@ public:
         auto vkDs = ds->descriptorSet(imageIndex);
         auto offsets = ds->getDynamicOffsets();
         vkCmdBindDescriptorSets(subpassBuffer(), VK_PIPELINE_BIND_POINT_GRAPHICS,
-                                currentPipeline->vkPipelineLayout, 0, 1, &vkDs,
+                                currentPipeline->vkPipelineLayout, set, 1, &vkDs,
                                 offsets.size(), offsets.data());
     }
 
@@ -254,9 +254,9 @@ public:
         auto vb = static_cast<IBuffer*>(buffer);
         if (dtype_is_float(dtype))
             throw std::runtime_error("floating point indices are not supported");
-        if ((dtype & 0x0f) > 2)
+        if ((int(dtype) & 0x0f) > 2)
             throw std::runtime_error("64-bit indices are not supported");
-        auto indexType = indexTypes[dtype & 0x0f];
+        auto indexType = indexTypes[int(dtype) & 0x0f];
         vkCmdBindIndexBuffer(subpassBuffer(), vb->vkBuffer, offset, indexType);
     }
 

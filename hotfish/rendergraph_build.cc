@@ -1,21 +1,6 @@
 #include <deque>
 #include "rendergraph_build.hpp"
-
-static const PbrMaterial defaultMaterial {
-    .baseColor { 0.5765, 0.3804, 0.1059, 1.0},
-    .diffuse { 0.4, 0.4, 0.4, 1.0 },
-    .specular { 1.0f, 1.0f, 1.0f },
-    .roughness = 0.4f,
-    .emissive { 0, 0, 0 },
-    .glossiness = 0.2f,
-    .metallic = 0.2f,
-};
-
-static ShaderLayout defaultShaderLayout = {
-    .vertexBindings { VERTEX_POSITION, VERTEX_NORMAL, VERTEX_TEXCOORD_0, VERTEX_JOINTS_0, VERTEX_WEIGHTS_0 },
-    .vertexTypes { DType::float32, DType::float32, DType::float32, DType::uint8, DType::float32 },
-    .vertexElementCounts {   3,             3,               2,             4,              4 },
-};
+#include "debug.hpp"
 
 extern "C" uint8_t  default_frag_spv_data[];
 extern "C" unsigned default_frag_spv_size;
@@ -24,9 +9,14 @@ extern "C" unsigned default_vert_spv_size;
 extern "C" uint8_t  checker_png_data[];
 extern "C" unsigned checker_png_size;
 
+static std::vector<hotfish::shader::VertexInput> defaultVertexInputs = {
+    {glType<Vec3f>(), "position", 0},
+    {glType<Vec3f>(), "normal",   1},
+    {glType<Vec2f>(), "texcoord", 2},
+};
+
 RenderGraphBuildData::RenderGraphBuildData(Scene* scene) {
     this->scene = scene;
-    pbrMaterials.push_back(defaultMaterial);
 }
 
 struct BuildJoints {
@@ -116,7 +106,7 @@ struct BuildJoints {
         return cur;
     }
     RigNode* visit(Transform* xf, glm::mat4& transform, RigNode* parent) {
-        transform = transform * xf->asGL<glm::mat4>();
+        transform = transform * xf->get<glm::mat4>();
         return current(xf, transform, parent);
     }
 };
@@ -126,19 +116,20 @@ struct BuildGeometry {
     DrawableBuildData& drawable;
 
     struct BuildState {
-        ShaderLayout* layout;
+        int subpassId;
+        Technique* technique;
         Material* material;
+        bool requireDefaultTechnique;
     };
 
     BuildGeometry(RenderGraphBuildData& build, DrawableBuildData& drawable)
         : build(build), drawable(drawable) {}
 
     void scan(SceneNode* node) {
-        BuildState buildData{.layout = &defaultShaderLayout};
-        drawable.transparentsStart = build.transparents.size();
+        BuildState buildData {};
         drawable.drawCommands = node->accept<DrawCommandPtr>(*this, buildData);
-        drawable.transparentsCount =
-            build.transparents.size() - drawable.transparentsCount;
+        if (buildData.requireDefaultTechnique)
+            build.requireDefaultTechnique = true;
     }
 
     DrawCommandPtr visit(SceneNode* unknown, BuildState& pcs) {
@@ -203,73 +194,84 @@ struct BuildGeometry {
 
     DrawCommandPtr visit(Material* material, BuildState& pcs) {
         int materialIndex = build.materialIndex(material);
+        pcs.subpassId = build.subpassId(material->technique());
         pcs.material = material;
-        return std::make_unique<DrawSetMaterialIndex>(materialIndex);
+        pcs.technique = material->technique();
+        return std::make_unique<DrawSetMaterialIndex>(pcs.subpassId, materialIndex);
     }
 
     DrawCommandPtr visit(Mesh* mesh, BuildState& pcs) {
+        hf_dbg("rendergraph", "Constructing render data for mesh '{0}'", mesh->name);
         auto draw = std::make_unique<DrawMeshPlaceholder>();
-        bool isTransparent =
-            pcs.material != nullptr &&
-            pcs.material->get<TransmissiveMaterial>() != nullptr;
-        if (isTransparent) {
-            auto bboxMin = glm::vec4(mesh->bbox[0][0], mesh->bbox[0][1],
-                                     mesh->bbox[0][2], 1);
-            auto bboxMax = glm::vec4(mesh->bbox[1][0], mesh->bbox[1][1],
-                                     mesh->bbox[1][2], 1);
-            int index = build.setTransparency(draw.get(), bboxMin, bboxMax);
-            draw->transparent = TransparentObject{
-                .index = index, .bboxMin = bboxMin, .bboxMax = bboxMax};
-        }
-        auto& vertexBindings = pcs.layout->vertexBindings;
-        draw->vertexBuffers = std::vector<BufferRegion>(vertexBindings.size());
-        draw->vertexBufferIndices = std::vector<int>(vertexBindings.size());
-        for (auto vb : mesh->vertexBindings) {
-            for (auto va : vb.attributes) {
-                int binding = indexOf(vertexBindings, va.name);
-                if (binding >= 0) {
-                    int buf;
-                    DType shaderType = pcs.layout->vertexTypes[binding];
-                    int shaderDim = pcs.layout->vertexElementCounts[binding];
-                    int shaderStride = shaderDim * dtype_size(shaderType);
-                    if (vb.stride != shaderStride ||
-                        va.attribute.dtype != shaderType ||
-                        va.attribute.elementCount != shaderDim) {
-                        buf = build.bufferIndex(
-                            vb.resource,
-                            vb.byteOffset + va.attribute.byteOffset, vb.stride,
-                            vb.byteLength, va.attribute.dtype,
-                            va.attribute.elementCount, shaderType, shaderDim);
-                        draw->vertexBuffers[binding] = {
-                            .buffer = nullptr,
-                            .byteOffset = 0,
-                            .byteSize =
-                                (vb.byteLength / vb.stride) * shaderStride,
-                        };
-                    } else {
-                        buf = build.bufferIndex(vb.resource);
-                        draw->vertexBuffers[binding] = {
-                            .buffer = nullptr,
-                            .byteOffset =
-                                vb.byteOffset + va.attribute.byteOffset,
-                            .byteSize = vb.byteLength,
-                        };
-                    }
-                    draw->vertexBufferIndices[binding] = buf;
-                }
+        auto& vins = pcs.technique ? pcs.technique->vertexInputs : defaultVertexInputs;
+        if (pcs.technique == nullptr) pcs.requireDefaultTechnique = true;
+        // auto& vertexBindings = pcs.layout->vertexBindings;
+        int maxLoc = 0;
+        for (auto& vi : vins) maxLoc = std::max(maxLoc, vi.location);
+        draw->vertexBuffers.resize(maxLoc + 1);
+        draw->vertexBufferIndices.resize(maxLoc + 1);
+        int boundCount = 0;
+        for (auto& vb : mesh->vertexData) {
+            std::string name = vb.name;
+            std::size_t arrayOffset = 0;
+            auto it = name.find('[');
+            if (it != std::string::npos) {
+                auto idxstr = name.substr(it + 1, name.size() - it - 2);
+                arrayOffset = std::stoi(idxstr);
+                name = name.substr(0, it);
             }
+            auto vi = std::find_if(vins.begin(), vins.end(), [&name](auto& vi) {
+                return vi.name == name;
+            });
+            if (vi == vins.end()) {
+                hf_dbg("rendergraph", "\033[91mVertex data '{0}' not supported by technique\033[0m", vb.name);
+                continue;
+            }
+            int arrayDim = 1;
+            for (auto d : vi->type.arrayDims) arrayDim *= d;
+            if (arrayOffset >= arrayDim) {
+                hf_dbg("rendergraph", "\033[91mVertex '{0}' exceeds input array dimension {1}\033[0m", vb.name, arrayDim);
+                continue;
+            }
+            ++boundCount;
+            auto dt = dtype(vi->type);
+            int buf = 0;
+            if (arrayDim > 1) {
+                throw std::logic_error("not implemented");
+                // single buffer but we have to interlace the data from multiple vertex data entries
+            } else if (vb.stride != dtype_size(dt) || vb.type.type != dt.type || vb.type.nelems != dt.nelems) {
+                buf = build.bufferIndex(
+                    vb.resource, vb.byteOffset,
+                    vb.stride, vb.stride * vb.count, vb.type.type,
+                    vb.type.nelems, dt.type, dt.nelems);
+                draw->vertexBuffers[vi->location] = {nullptr, 0, vb.count * dtype_size(dt)};
+            } else {
+                buf = build.bufferIndex(vb.resource);
+                draw->vertexBuffers[vi->location] = {nullptr, vb.byteOffset, vb.count * vb.stride};
+            }
+            draw->vertexBufferIndices[vi->location] = buf;
         }
-        if (mesh->indexBinding.indexCount == 0)
+        if (boundCount < vins.size())
+            hf_dbg("rendergraph", "\033[91mVertex data matched {0}/{1} vertex inputs\033[0m", boundCount, vins.size());
+        if (mesh->indexData.count == 0)
             throw std::runtime_error("not implemented - unindexed meshes");
-        draw->indexDType = mesh->indexBinding.dtype;
+        draw->indexDType = mesh->indexData.dtype;
         draw->topology = mesh->topology;
-        draw->indexCount = mesh->indexBinding.indexCount;
-        draw->indexBufferIndex = build.bufferIndex(mesh->indexBinding.resource);
+        draw->indexCount = mesh->indexData.count;
+        draw->indexBufferIndex = build.bufferIndex(mesh->indexData.resource);
         draw->indexBuffer = {
             .buffer = nullptr,
-            .byteOffset = mesh->indexBinding.byteOffset,
+            .byteOffset = mesh->indexData.byteOffset,
             .byteSize = draw->indexCount * dtype_size(draw->indexDType)};
         return std::move(draw);
+    }
+
+    DrawCommandPtr visit(Horizon* horz, BuildState& pcs) {
+        auto mat = horz->material();
+        if (mat == nullptr) return nullptr;
+        int mi = build.materialIndex(mat);
+        int subpassId = build.subpassId(mat->technique());
+        return std::make_unique<DrawHorizon>(subpassId);
     }
 };
 
@@ -316,21 +318,81 @@ struct RenderGraphBuilder::impl {
     std::vector<DrawableBuildData> drawables;
 
     impl(Scene* scene) : build(scene) {}
+
+    void buildRenderPasses(RenderResources* g, RenderPass* attachToPass) {
+        if (attachToPass)
+            g->outputPass.renderPass = attachToPass;
+        else
+            g->outputPass.renderPass = g->rg->addRenderPass(MSAA_4X);
+        hf_dbg("rendergraph", "Generating {0} technique subpasses", build.techniques.size());
+        // TODO: technique feature dependency sorting, attachments, etc.
+        auto renderPass = g->outputPass.renderPass;
+        for (auto teq : build.techniques) {
+            auto& subpass = g->outputPass.subpasses.emplace_back();
+            subpass.subpassId = build.teqSubpassIds[teq];
+            subpass.subpass = renderPass->addSubpass();
+            auto pb = g->rg->addPipeline();
+            pb->vertexShader(teq->shader(ShaderType::vertex));
+            pb->fragmentShader(teq->shader(ShaderType::fragment));
+            auto dsb = g->rg->addDescriptorSet();
+            const auto& ma = build.mas[teq];
+            size_t materialsBytes = ma.byteSize();
+            subpass.materialsBuffer = g->rg->allocateBuffer(std::max(size_t(16), materialsBytes));
+            subpass.materialsBuffer->setData(ma.data(), ma.byteSize(), 0);
+            subpass.materialsBinding = dsb->addData(subpass.materialsBuffer, ma.byteSize(), 0);
+            // g->jointsMatrixBinding = dsb->addPerFrameData(
+            //     pImpl->build.jointMatrices.size() * sizeof(glm::mat4));
+            // g->jointsLutBinding =
+            //     dsb->addData(g->rg.get(), pImpl->build.jointLut.data(),
+            //                  pImpl->build.jointLut.size());
+            // g->jointsIbBinding =
+            //     dsb->addData(g->rg.get(), pImpl->build.inverseBinds.data(),
+            //                  pImpl->build.inverseBinds.size());
+            subpass.descriptorSet = dsb->create();
+            for (auto& vi : teq->vertexInputs) {
+                auto dt = dtype(vi.type);
+                pb->addVertexBinding(vi.location, dt.type, {dt.nelems});
+            }
+            pb->addDescriptorSet(g->baseDescriptorSet);
+            pb->addDescriptorSet(subpass.descriptorSet);
+            pb->addPushConstants<DefaultPushConstants>();
+            pb->backfaceCull(false);
+            subpass.pipeline = pb->attach(subpass.subpass);
+            hf_dbg("rendergraph",
+                   "Subpass #{0}: {1} material instances, {2} vertex bindings",
+                   subpass.subpassId, ma.size(), teq->vertexInputs.size());
+        }
+    }
+
+    void buildDefaultTechnique(RenderResources* g) {
+        hf_dbg("rendergraph", "Generating default technique");
+        auto& subpass = g->outputPass.subpasses.emplace_back();
+        subpass.subpass = g->outputPass.renderPass->addSubpass();
+        auto pb = g->rg->addPipeline();
+        pb->vertexShader(Shader(default_vert_spv_data, default_vert_spv_size));
+        pb->fragmentShader(Shader(default_frag_spv_data, default_frag_spv_size));
+
+        for (auto& vi : defaultVertexInputs) {
+            auto dt = dtype(vi.type);
+            pb->addVertexBinding(vi.location, dt.type, {dt.nelems});
+        }
+        pb->addDescriptorSet(g->baseDescriptorSet);
+        auto dsb = g->rg->addDescriptorSet();
+        const auto& ma = build.mas[nullptr];
+        size_t materialsBytes = ma.byteSize();
+        subpass.materialsBuffer = g->rg->allocateBuffer(materialsBytes);
+        subpass.materialsBuffer->setData(ma.data(), ma.byteSize(), 0);
+        subpass.materialsBinding = dsb->addData(subpass.materialsBuffer, ma.byteSize(), 0);
+        subpass.descriptorSet = dsb->create();
+        pb->addDescriptorSet(subpass.descriptorSet);
+        pb->addPushConstants<DefaultPushConstants>();
+        pb->backfaceCull(false);
+        subpass.pipeline = pb->attach(subpass.subpass);
+    }
 };
 
 HOTFISH_PUBLIC RenderGraphBuilder::RenderGraphBuilder(Scene* scene)
     : pImpl(std::make_unique<impl>(scene)) {
-    for (auto horizon : scene->nodesOfType<Horizon>()) {
-        pImpl->build.horizons.emplace_back(
-            HorizonUniforms{
-                .floorAltitude = horizon->floorAltitude,
-                .fog = horizon->fog,
-                .humidity = horizon->humidity,
-                .timeOfDay = horizon->timeOfDay,
-                .scale = horizon->scale,
-                .floorPattern = horizon->floorPattern,
-        });
-    }
 }
 
 HOTFISH_PUBLIC RenderGraphBuilder::~RenderGraphBuilder() {}
@@ -389,44 +451,20 @@ HOTFISH_PUBLIC joint_id RenderGraphBuilder::findJoint(SceneNode* node, std::stri
 HOTFISH_PUBLIC std::unique_ptr<RenderGraph> RenderGraphBuilder::create(
     ResourceGroup* parentResourceGroup, RenderPass* renderPass) {
     auto rgImpl =
-        std::make_unique<RenderGraph::impl>(parentResourceGroup, renderPass);
+        std::make_unique<RenderGraph::impl>(parentResourceGroup);
     auto g = &rgImpl->resources;
+    g->images.push_back(
+        g->rg->loadImage((char*)checker_png_data, checker_png_size));
     for (auto img : pImpl->build.images)
         g->images.push_back(g->rg->loadImage(img.data, img.size));
-    if (g->images.size() == 0)
-        g->images.push_back(
-            g->rg->loadImage((char*)checker_png_data, checker_png_size));
-    size_t materialsBytes =
-        sizeof(PbrMaterial) * pImpl->build.pbrMaterials.size();
-    g->materialsBuffer = g->rg->allocateBuffer(materialsBytes);
-    g->materialsBuffer->setData(pImpl->build.pbrMaterials.begin(),
-                                pImpl->build.pbrMaterials.end());
     auto dsb = g->rg->addDescriptorSet();
     g->uniformBinding = dsb->addUniform<Uniforms>();
+    dsb->addData(g->rg.get(), pImpl->build.lights.data(), pImpl->build.lights.size() * sizeof(Light));
     dsb->addTextureArray(g->images);
-    g->materialsBinding = dsb->addUniform(g->materialsBuffer);
-    g->jointsMatrixBinding = dsb->addPerFrameData(
-        pImpl->build.jointMatrices.size() * sizeof(glm::mat4));
-    g->jointsLutBinding =
-        dsb->addData(g->rg.get(), pImpl->build.jointLut.data(),
-                     pImpl->build.jointLut.size());
-    g->jointsIbBinding =
-        dsb->addData(g->rg.get(), pImpl->build.inverseBinds.data(),
-                     pImpl->build.inverseBinds.size());
     g->baseDescriptorSet = dsb->create();
-    g->geometrySubpass = g->renderPass->addSubpass();
-    auto pb = g->rg->addPipeline();
-    pb->vertexShader(Shader(default_vert_spv_data, default_vert_spv_size));
-    pb->fragmentShader(Shader(default_frag_spv_data, default_frag_spv_size));
-    pb->addVertexBinding(0, DType::float32, {3});
-    pb->addVertexBinding(1, DType::float32, {3});
-    pb->addVertexBinding(2, DType::float32, {2});
-    pb->addVertexBinding(3, DType::uint8, {4});
-    pb->addVertexBinding(4, DType::float32, {4});
-    pb->addDescriptorSet(g->baseDescriptorSet);
-    pb->addPushConstants<DefaultPushConstants>();
-    pb->backfaceCull(false);
-    g->defaultPipeline = pb->attach(g->geometrySubpass);
+    pImpl->buildRenderPasses(g, renderPass);
+    if (pImpl->build.requireDefaultTechnique)
+            pImpl->buildDefaultTechnique(g);
     std::vector<Buffer*> bufs;
     for (auto& b : pImpl->build.buffers) {
         if (b.stride == 0)
@@ -437,12 +475,6 @@ HOTFISH_PUBLIC std::unique_ptr<RenderGraph> RenderGraphBuilder::create(
                 b.byteLength, b.sourceDType, b.sourceDim, b.destDType,
                 b.destDim));
     }
-    if (pImpl->build.horizons.size() > 0) {
-        g->horizonUniforms = pImpl->build.horizons;
-        g->buildHorizonPipeline();
-    }
-    if (pImpl->build.transparents.size() > 0)
-        g->addTransparentPasses(pImpl->build.transparents.size());
     for (auto& d : pImpl->drawables) {
         d.compile(bufs);
         auto drawable = new Drawable();
@@ -452,7 +484,6 @@ HOTFISH_PUBLIC std::unique_ptr<RenderGraph> RenderGraphBuilder::create(
         drawable->pImpl->initBones();
         g->drawables.emplace_back(drawable);
     }
-    std::unique_ptr<RenderGraph> result;
-    result.reset(new RenderGraph(std::move(rgImpl)));
-    return std::move(result);
+    // private constructor, so we can't use make_unique
+    return std::unique_ptr<RenderGraph>(new RenderGraph(std::move(rgImpl)));
 }

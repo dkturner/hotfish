@@ -156,7 +156,7 @@ PYBIND11_MODULE(hotfish, hf) {
         .def("addVertexBinding", [](PipelineBuilder* self, int stride, const std::vector<VertexAttribute>& attributes) {
             return self->addVertexBinding(stride, attributes.size(), attributes.data());
         }, "Add a new binding to a list of vertex attributes", py::arg("stride"), py::arg("attributes"))
-        .def("addVertexBinding", [](PipelineBuilder* self, int loc, DType dtype, std::vector<int> sizes) {
+        .def("addVertexBinding", [](PipelineBuilder* self, int loc, DType dtype, std::vector<std::size_t> sizes) {
             return self->addVertexBinding(loc, dtype, sizes.size(), sizes.data());
         }, py::arg("location"), py::arg("dtype"), py::arg("sizes"))
         .def("addDescriptorSet", &PipelineBuilder::addDescriptorSet)
@@ -234,7 +234,7 @@ PYBIND11_MODULE(hotfish, hf) {
     handle_class<Buffer> buffer(md, "Buffer",
         R"DOC(A device memory buffer for raw data.)DOC");
     buffer
-        .def("setData", [](Buffer* buffer, const Scene::Resource& resource, int offset) {
+        .def("setData", [](Buffer* buffer, const scene::Resource& resource, int offset) {
             buffer->setData(resource.data, resource.size, offset);
         })
         .def("setData", [](Buffer* buffer, int offset, py::object object) {
@@ -328,9 +328,9 @@ PYBIND11_MODULE(hotfish, hf) {
         .def(py::init(), "Create a new empty Scene")
         .def("loadWavefrontObj", py::overload_cast<std::string_view>(&Scene::loadWavefrontObj))
         .def("addResource", [](Scene* scene, const std::string& data) {
-            return scene->addResource(std::begin(data), std::end(data));
+            return scene->resources.add(std::begin(data), std::end(data));
         })
-        .def("releaseResources", &Scene::releaseResources)
+        .def("releaseResources", [](Scene* scene) { scene->resources.releaseAll(); })
     ;
 
     handle_class<SceneNode> sceneNode(ms, "SceneNode",
@@ -375,10 +375,10 @@ PYBIND11_MODULE(hotfish, hf) {
         This makes parallel containers a poor choice when the order of drawing matters.
         )DOC");
 
-    py::class_<Scene::Resource> sceneResource(ms, "SceneResource",
+    py::class_<scene::Resource> sceneResource(ms, "SceneResource",
         R"DOC(A resource used by a SceneNode.)DOC");
     sceneResource
-        .def_readonly("size", &Scene::Resource::size)
+        .def_readonly("size", &scene::Resource::size)
     ;
 
     handle_class<Mesh> mesh(ms, "Mesh", sceneNode,
@@ -388,7 +388,7 @@ PYBIND11_MODULE(hotfish, hf) {
         in the mesh. By convention, meshes assume counter-clockwise vertex
         ordering on the front face.
         )DOC");
-    mesh
-        .def("getIndexResource", &Mesh::getIndexResource)
-    ;
+    // mesh
+    //     .def("getIndexResource", &Mesh::getIndexResource)
+    // ;
 }

@@ -34,18 +34,22 @@ class DrawSetTextureIndex : public DrawCommand {
     DrawSetTextureIndex(int textureIndex) : textureIndex(textureIndex) {}
 
     void draw(RgDrawState& state, DrawContext* dc) override {
-        state.pcs.textureIndex = textureIndex;
+        // state.pcs.textureIndex = textureIndex;
+        // TODO
         state.pcsDirty = true;
     }
 };
 
 class DrawSetMaterialIndex : public DrawCommand {
-   public:
+public:
+    int subpassId;
     int materialIndex;
 
-    DrawSetMaterialIndex(int materialIndex) : materialIndex(materialIndex) {}
+    DrawSetMaterialIndex(int subpassId, int materialIndex)
+        : subpassId(subpassId), materialIndex(materialIndex) {}
 
     void draw(RgDrawState& state, DrawContext* dc) override {
+        state.geometryPass = (state.curSubpass->subpassId == subpassId);
         state.pcs.materialIndex = materialIndex;
         state.pcsDirty = true;
     }
@@ -60,7 +64,8 @@ class DrawSetSkin : public DrawCommand {
     }
 
     void draw(RgDrawState& state, DrawContext* dc) override {
-        state.pcs.jointTableIndex = jointTableIndex;
+        // state.pcs.jointTableIndex = jointTableIndex;
+        // TODO
         state.pcsDirty = true;
     }
 };
@@ -70,7 +75,7 @@ class DrawTransform : public DrawCommand {
     glm::mat4 transform;
 
     DrawTransform(Transform* transform) {
-        this->transform = transform->asGL<glm::mat4>();
+        this->transform = transform->get<glm::mat4>();
     }
     void draw(RgDrawState& state, DrawContext* dc) override {
         state.pcs.model = state.pcs.model * transform;
@@ -101,7 +106,6 @@ class DrawMeshPlaceholder : public DrawCommand {
     int indexCount;
     BufferRegion indexBuffer;
     int indexBufferIndex;
-    std::optional<TransparentObject> transparent;
 
     void draw(RgDrawState& state, DrawContext* dc) override {
         throw std::runtime_error(
@@ -116,7 +120,6 @@ class DrawMesh : public DrawCommand {
     DType indexDType;
     int indexCount;
     BufferRegion indexBuffer;
-    std::optional<TransparentObject> transparent;
 
     DrawMesh(DrawMeshPlaceholder* ph, std::vector<Buffer*>& bufs) {
         for (int i = 0; i < ph->vertexBuffers.size(); ++i) {
@@ -131,26 +134,10 @@ class DrawMesh : public DrawCommand {
         this->indexCount = ph->indexCount;
         this->indexBuffer = ph->indexBuffer;
         this->indexBuffer.buffer = bufs[ph->indexBufferIndex];
-        this->transparent = ph->transparent;
     }
 
     void draw(RgDrawState& state, DrawContext* dc) override {
-        if (transparent.has_value()) {
-            auto& topi = (*state.topi)[transparent->index];
-            if (!topi.drawing) {
-                if (state.geometryPass) {
-                    auto xf = topi.uniforms->proj * topi.uniforms->view *
-                              state.pcs.model;
-                    auto bbmin = xf * transparent->bboxMin;
-                    auto bbmax = xf * transparent->bboxMax;
-                    bbmin /= bbmin.w;
-                    bbmax /= bbmax.w;
-                    topi.bboxProjMin = bbmin;
-                    topi.bboxProjMax = bbmax;
-                }
-                return;
-            }
-        } else if (!state.geometryPass)
+        if (!state.geometryPass)
             return;
         if (state.topology != topology) {
             dc->primitiveTopology(topology);
@@ -163,6 +150,20 @@ class DrawMesh : public DrawCommand {
         dc->vertexBuffers(0, vertexBuffers.data(), vertexBuffers.size());
         dc->indexBuffer(indexBuffer, indexDType);
         dc->drawIndices(indexCount);
+    }
+};
+
+class DrawHorizon : public DrawCommand {
+public:
+    int subpassId;
+
+    DrawHorizon(int subpassId): subpassId(subpassId) {}
+
+    void draw(RgDrawState& state, DrawContext* dc) override {
+        if (state.curSubpass->subpassId == subpassId) {
+            dc->pushConstants(state.pcs);
+            dc->drawVertices(3);
+        }
     }
 };
 

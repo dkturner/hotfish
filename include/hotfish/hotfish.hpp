@@ -5,6 +5,7 @@
 #include <chrono>
 #include <cmath>
 #include <functional>
+#include <iostream>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -15,40 +16,69 @@
 
 namespace hotfish {
 
+/// @brief Base class for all resource-holding classes
 class Resource {
-   protected:
+protected:
     virtual ~Resource() = default;
 };
 
 /**
- * This enum aligns with VkPipelineStageFlagBits.
+ * \brief Shader type
+ * 
+ * Note: This enum aligns with VkPipelineStageFlagBits.
  */
-enum ShaderType {
-    vertexShader = 0x00000008,
-    tesselationControlShader = 0x00000010,
-    tesselationEvaluationShader = 0x00000020,
-    geometryShader = 0x00000040,
-    fragmentShader = 0x00000080,
-    computeShader = 0x00000800,
+enum class ShaderType {
+    vertex                = 0x00000008,
+    tesselationControl    = 0x00000010,
+    tesselationEvaluation = 0x00000020,
+    geometry              = 0x00000040,
+    fragment              = 0x00000080,
+    compute               = 0x00000800,
 };
 
+/// @brief A compiled shader that can be used in Vulkan pipelines
 class Shader {
-   public:
+public:
+    /// @brief Copy constructor
     Shader(const Shader& other) : array(other.array) {}
+    /// @brief Move constructor
+    Shader(Shader&& other) : array(std::move(other.array)) {}
+    /// @brief Assignment operator
+    Shader& operator = (const Shader& other) { array = other.array; return *this;}
+    /// @brief Construct from SPIRV code
     Shader(const std::vector<uint32_t>& other) : array(other) {}
-    template<typename Iterator>
+    /// @brief Construct from SPIRV code
+    Shader(std::vector<uint32_t>&& other) : array(std::move(other)) {}
+
+    /// @brief Construct from an object that can be converted to SPIRV code by calling toSpirv
+    ///
+    /// This constructor calls `toSpirv(provider)` and expects it to return
+    /// a `std::vector<uint32_t>`.
+    template <typename SpirvProvider,
+              typename = std::enable_if_t<std::is_same_v<
+                  decltype(toSpirv(std::declval<SpirvProvider>())),
+                  std::vector<uint32_t>>>>
+    Shader(const SpirvProvider& provider) : array(toSpirv(provider)) {}
+
+    /// @brief Construct from an iterator over uint32_t values
+    template <typename Iterator>
     Shader(Iterator begin, Iterator end) : array(begin, end) {}
+    /// @brief Construct from raw bytes
     Shader(const char* data, size_t size) { fromBytes(data, size); }
+    /// @brief Construct from raw bytes
     Shader(const uint8_t* data, size_t size) { fromBytes((const char*)data, size); }
+    /// @brief Construct from an input stream
     HOTFISH_PUBLIC Shader(const std::istream& stream);
+    /// @brief Load a shader from a file
     static Shader HOTFISH_PUBLIC fromFile(std::string_view filename);
+    /// @brief Compile a shader from source code
     static Shader HOTFISH_PUBLIC compile(std::string_view source, ShaderType type);
-
+    /// @brief Size of the shader code
     std::size_t sizeBytes() const { return array.size() * sizeof(uint32_t); }
-
+    /// @brief Pointer to the shader code
     const uint32_t* data() const { return array.data(); }
 
-   private:
+private:
     std::vector<uint32_t> array;
 
     inline void fromBytes(const char* data, size_t size) {
@@ -76,20 +106,50 @@ class Shader {
     }
 };
 
-class ShaderCompileError : std::exception {
-   public:
-    ShaderCompileError(const std::string& message) { this->message = message; }
+/// @brief Exception raised during shader compilation
+class ShaderCompileError : public std::runtime_error {
+    std::string m_code;
+public:
+    /// @brief Construct with a message
+    ShaderCompileError(std::string_view message)
+        : std::runtime_error(message.data()), m_code() {}
+    /// @brief Construct with a message and code
+    ShaderCompileError(std::string_view message, std::string_view code)
+        : std::runtime_error(message.data()), m_code(code) {}
+    /// @brief Get the code that caused the error, if provided
+    const std::string& code() const { return m_code; };
+};
 
-    operator const char*() const { return this->message.data(); }
-
-   private:
-    std::string message;
+/// @brief Image format
+///
+/// Note: aligns with VkFormat
+enum class ImageFormat {
+    /// @brief Little-endian ARGB with 32-bit pixels
+    BGRA32 = 44,
+    /// @brief Little-endian ARGB with 32-bit pixels, sRGB nonlinear encoding
+    BGRA32_sRGB = 50,
+    /// @brief Big-endian RGBA (first byte is the R channel)
+    RGBA32 = 37,
+    /// @brief Big-endian RGBA (first byte is the R channel), sRGB nonlinear encoding
+    RGBA32_sRGB = 43,
+    /// @brief RGBA order, each component is a 16-bit float
+    RGBA_Float16 = 97,
+    /// @brief RGBA order, each component is a 32-bit float
+    RGBA_Float32 = 109,
+    /// @brief Single 32-bit float, suitable for depth buffers
+    D32_Float = 126,
+    /// @brief Single 8-bit unsigned and normalized
+    R8 = 9,
+    /// @brief Single 8-bit, sRGB nonlinear encoding (e.g. for monochrome images)
+    R8_sRGB = 15
 };
 
 class RenderPass;
 
 /**
- * This enum aligns with VkPipelineStageFlagBits.
+ * \brief Subpass dependency flags
+ * 
+ * Note: This enum aligns with VkPipelineStageFlagBits.
  */
 enum SubpassDependencyInput {
     colorAttachmentOutput = 0x00000400,
@@ -120,7 +180,7 @@ class Subpass : public Resource {
      */
     inline void waitFor(Subpass* predecessor) {
         stageDependency(
-            fragmentShader,
+            ShaderType::fragment,
             predecessor,
             colorAttachmentOutput);
     }
@@ -221,21 +281,44 @@ class BlendFactor {
     Value value;
 };
 
-enum DType {
-    float32 = 0x02,
-    float64 = 0x03,
-    int8    = 0x10,
-    int16   = 0x11,
-    int32   = 0x12,
-    int64   = 0x13,
-    uint8   = 0x20,
-    uint16  = 0x21,
-    uint32  = 0x22,
-    uint64  = 0x23
+/// @brief Primitive data types
+enum class DType {
+    float8  = 0x00,  ///< 8-bit float
+    float16 = 0x01,  ///< 16-bit float
+    float32 = 0x02,  ///< 32-bit float
+    float64 = 0x03,  ///< 64-bit float
+    int8    = 0x10,  ///< 8-bit signed
+    int16   = 0x11,  ///< 16-bit signed
+    int32   = 0x12,  ///< 32-bit signed
+    int64   = 0x13,  ///< 64-bit signed
+    uint8   = 0x20,  ///< 8-bit unsigned
+    uint16  = 0x21,  ///< 16-bit unsigned
+    uint32  = 0x22,  ///< 32-bit unsigned
+    uint64  = 0x23   ///< 64-bit unsigned
 };
 
-inline size_t dtype_size(DType dtype) { return 1 << (dtype & 3); }
-inline bool dtype_is_float(DType dtype) { return (dtype & 0xf0) == 0; }
+/// @brief Return the size of a data type in bytes
+inline size_t dtype_size(DType dtype) { return 1 << (int(dtype) & 3); }
+/// @brief `true` if the dtype is floating-point
+inline bool dtype_is_float(DType dtype) { return (int(dtype) & 0xf0) == 0; }
+
+/// @brief A vector of primitive types
+struct DTypeVec {
+    DType type;         ///< Primitive type
+    std::size_t nelems; ///< Number of elements in the vector
+};
+
+/// @brief Return the size of a vector data type in bytes
+inline size_t dtype_size(DTypeVec vectype) { return dtype_size(vectype.type) * vectype.nelems; }
+
+/// @brief Convenience constexprs for standard data formats
+struct DTypes {
+    constexpr static DTypeVec vec2 = {DType::float32, 2};   ///< float 2-vector
+    constexpr static DTypeVec vec3 = {DType::float32, 3};   ///< float 3-vector
+    constexpr static DTypeVec vec4 = {DType::float32, 4};   ///< float 4-vector
+    constexpr static DTypeVec mat3 = {DType::float32, 9};   ///< float 3x3 matrix
+    constexpr static DTypeVec mat4 = {DType::float32, 16};  ///< float 4x4 matrix
+};
 
 enum PrimitiveTopology {
     POINT_LIST = 0,
@@ -251,17 +334,17 @@ enum PrimitiveTopology {
     PATCH_LIST = 10
 };
 
-struct AttributeLayout {
-    size_t byteOffset;
-    size_t stride;
-    DType dtype;
-};
-
+/// @brief A vertex attribute defined in a shader
+///
+/// This structure defines a single vertex attribute: there may be multiple
+/// attributes in a single binding (e.g. an interlaced struct of positions
+/// and normals). Each vertex attribute is uniquely identified by its
+/// `location`.
 struct VertexAttribute {
-    int location;
-    size_t byteOffset;
-    size_t elementCount;
-    DType dtype;
+    int location;         ///< Shader input location number
+    size_t byteOffset;    ///< Byte offset within the binding structure
+    size_t elementCount;  ///< Number of elements in the attribute (e.g. 3 for vec3)
+    DType dtype;          ///< Data type of each element (e.g. float for vec3)
 };
 
 enum BufferMapping {
@@ -423,7 +506,7 @@ class PipelineBuilder {
     virtual void vertexShader(const Shader& shader) = 0;
     virtual binding_t addVertexBinding(int stride, int numAttributes,
                                        const VertexAttribute* attributes) = 0;
-    inline binding_t addVertexBinding(int loc, DType dtype, int numAttributes, const int* elementCounts) {
+    inline binding_t addVertexBinding(int loc, DType dtype, int numAttributes, const std::size_t* elementCounts) {
         VertexAttribute attrs[numAttributes];
         int ofs = 0;
         for (int i = 0; i < numAttributes; ++ i) {
@@ -442,7 +525,7 @@ class PipelineBuilder {
                                 std::data(attributes));
     }
     inline binding_t addVertexBinding(int loc, DType dtype,
-                                      std::initializer_list<int> sizes) {
+                                      std::initializer_list<std::size_t> sizes) {
         return addVertexBinding(loc, dtype, sizes.size(), sizes.begin());
     }
     virtual void fragmentShader(const Shader& shader) = 0;
@@ -467,11 +550,11 @@ class PipelineBuilder {
     virtual Pipeline* attach(Window* window) = 0;
 
     void vertexShader(std::string_view shader) {
-        vertexShader(Shader::compile(shader, ShaderType::vertexShader));
+        vertexShader(Shader::compile(shader, ShaderType::vertex));
     }
 
     void fragmentShader(std::string_view shader) {
-        fragmentShader(Shader::compile(shader, ShaderType::fragmentShader));
+        fragmentShader(Shader::compile(shader, ShaderType::fragment));
     }
 };
 
@@ -521,9 +604,9 @@ public:
     inline void vertexBuffer(BufferRegion region) {
         vertexBuffer(0, region.buffer, region.byteOffset);
     }
-    virtual void indexBuffer(Buffer* buffer, size_t offset, DType dtype=uint32) = 0;
+    virtual void indexBuffer(Buffer* buffer, size_t offset, DType dtype = DType::uint32) = 0;
     inline void indexBuffer(Buffer* buffer) { indexBuffer(buffer, 0); }
-    inline void indexBuffer(BufferRegion region, DType dtype=uint32) {
+    inline void indexBuffer(BufferRegion region, DType dtype = DType::uint32) {
         indexBuffer(region.buffer, region.byteOffset, dtype);
     }
     virtual void pushConstants(const char* data, size_t size, size_t offset) = 0;

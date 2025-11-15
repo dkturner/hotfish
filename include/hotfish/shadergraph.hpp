@@ -1,0 +1,24 @@
+#ifndef INC_HOTFISH_SHADERGRAPH_HPP
+#define INC_HOTFISH_SHADERGRAPH_HPP
+
+/// \file shadergraph.hpp
+
+namespace hotfish {
+
+/**
+ * \namespace shader
+ * \brief Classes for constructing shader graphs
+ * 
+ * The central class in this namespace is @ref hotfish::shader::ShaderGraph. This acts
+ * both as a container for shader nodes, and as a factory, providing convenience methods
+ * such as @ref hotfish::shader::ShaderGraph::pbr.
+ * 
+ * \see hotfish::shader::ShaderGraph for more details
+ */
+namespace shader { }
+
+} // namespace hotfish
+
+#include <hotfish/shaders/graph.hpp>
+
+#endif // INC_HOTFISH_SHADERGRAPH_HPP

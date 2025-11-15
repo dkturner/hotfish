@@ -163,24 +163,6 @@ void main() {
 }
 )SHADER";
 
-struct Describe {
-    Describe(SceneNode* node) {
-        result = node->accept<std::string>(*this);
-    }
-
-    const std::string& operator !() const { return result; }
-
-    std::string visit(SceneNode* node) { return "(A SceneNode we don't care about)"; }
-
-    std::string visit(Mesh* mesh) {
-        std::ostringstream ss;
-        ss << "A mesh with " << mesh->indexBinding.indexCount << " indices";
-        return ss.str();
-    }
-
-    std::string result;
-};
-
 struct Uniforms {
     glm::mat4 model;
     glm::mat4 view;
@@ -208,10 +190,9 @@ int main() {
     auto app = Window::create(validationEnabled);
     auto scene = std::make_unique<Scene>();
     auto model = scene->loadWavefrontObj("teapot.obj");
-    std::cout << "Teapot.obj contains: " << std::endl;
-    std::cout << !Describe(model);
+
     // The preferred approach is to create a RenderGraph from a Scene, but
-    // here we show the underlying steps the RenderGraph would perform
+    // here we show roughly the underlying steps the RenderGraph would perform
     // using the imperative API.
     auto teximg = app->loadImageFromFile("dragon.jpg");
     auto db = app->addDescriptorSet();
@@ -225,7 +206,7 @@ int main() {
         pb->vertexShader(vertexShaderCode);
         pb->fragmentShader(fragmentShaderCode);
     } catch (hotfish::ShaderCompileError error) {
-        std::cerr << error << std::endl;
+        std::cerr << error.what() << std::endl;
         return EXIT_FAILURE;
     }
     // Three separate bindings. We could alternatively have packed the
@@ -243,15 +224,15 @@ int main() {
         pb->vertexShader(floorVtxShader);
         pb->fragmentShader(floorFragShader);
     } catch (hotfish::ShaderCompileError error) {
-        std::cerr << error << std::endl;
+        std::cerr << error.what() << std::endl;
         return EXIT_FAILURE;
     }
     pb->addDescriptorSet(ds);
     auto floorPipeline = pb->attach(renderPass);
 
     auto mesh = model->find<Mesh>("Teapot01");
-    auto vertices = mesh->getVertexResource(0);
-    auto indices = mesh->getIndexResource();
+    auto vertices = scene->resources[mesh->vertexData[0].resource];
+    auto indices = scene->resources[mesh->indexData.resource];
     int bufSize = vertices.size + indices.size;
     int indexDataOffset = vertices.size;
     auto buf = app->allocateBuffer(bufSize);
@@ -259,14 +240,14 @@ int main() {
     buf->setData(indices.data, indices.data + indices.size, indexDataOffset);
     std::array<BufferRegion, 3> vertexRegions = {
         BufferRegion{.buffer = buf,
-                     .byteOffset = mesh->vertexBindings[0].byteOffset,
-                     .byteSize = mesh->vertexBindings[0].byteLength},
+                     .byteOffset = mesh->vertexData[0].byteOffset,
+                     .byteSize = mesh->vertexData[0].byteSize()},
         BufferRegion{.buffer = buf,
-                     .byteOffset = mesh->vertexBindings[1].byteOffset,
-                     .byteSize = mesh->vertexBindings[1].byteLength},
+                     .byteOffset = mesh->vertexData[1].byteOffset,
+                     .byteSize = mesh->vertexData[1].byteSize()},
         BufferRegion{.buffer = buf,
-                     .byteOffset = mesh->vertexBindings[2].byteOffset,
-                     .byteSize = mesh->vertexBindings[2].byteLength},
+                     .byteOffset = mesh->vertexData[2].byteOffset,
+                     .byteSize = mesh->vertexData[2].byteSize()},
     };
 
     Uniforms mvp;
@@ -319,7 +300,7 @@ int main() {
         d->descriptorSet(0, ds);
         d->vertexBuffers(0, vertexRegions.data(), vertexRegions.size());
         d->indexBuffer(buf, indexDataOffset);
-        d->drawIndices(mesh->indexBinding.indexCount);
+        d->drawIndices(mesh->indexData.count);
     }
     return EXIT_SUCCESS;
 }

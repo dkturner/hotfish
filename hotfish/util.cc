@@ -137,13 +137,23 @@ std::unique_ptr<std::istream> openFile(std::string_view path, std::string_view f
 
 namespace scene {
 
-HOTFISH_PUBLIC resource_resolver_t Scene::fileResolver(std::string_view path) {
+HOTFISH_PUBLIC resource_resolver_t ResourceCollection::fileResolver(std::string_view path) {
     return [path](std::string_view filename, ResourceResolveMode mode) {
         auto fmode = (mode == ResourceResolveMode::binary) ? (std::ios::in | std::ios::binary) : (std::ios::in);
         return openFile(path, filename, fmode);
     };
 }
 
+} // namespace scene
+
+std::ostream* diagnostic_output = nullptr;
+
+HOTFISH_PUBLIC void Diagnostics::enable(std::ostream& ostr = std::cerr) {
+    diagnostic_output = &ostr;
+}
+
+HOTFISH_PUBLIC void Diagnostics::disable() {
+    diagnostic_output = nullptr;
 }
 
 }  // namespace hotfish
@@ -216,8 +226,10 @@ static inline void bad_convert(const char*, size_t, char*, size_t, int, int) {
 using namespace hotfish;
 typedef void (*converter_fn)(const char*, size_t, char*, size_t, int, int);
 
+using enum DType;
+
 constexpr static std::array dtypeList = {
-    float32, float64, int8, int16, int32, int64, uint8, uint16, uint32, uint64
+    float8, float16, float32, float64, int8, int16, int32, int64, uint8, uint16, uint32, uint64
 };
 
 static inline int dtypeIndex(DType dtype) {

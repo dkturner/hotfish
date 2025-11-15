@@ -10,6 +10,7 @@ using namespace hotfish::scene;
 using namespace hotfish::physics;
 
 int main(int argc, char* argv[]) {
+    Diagnostics::enable(std::cerr);
     auto phys = PhysicsEngine::create(true);
     auto window = Window::create(defaultWindowStyle, "Rigid Body Simulation");
     auto scene = std::make_unique<Scene>();
@@ -31,46 +32,47 @@ int main(int argc, char* argv[]) {
     std::vector<Vec3f> v;
     std::vector<Vec3f> n;
     std::vector<Vec2f> u;
-    v.reserve(vmap.items.size());
-    n.reserve(vmap.items.size());
-    u.reserve(vmap.items.size());
-    std::transform(vmap.items.begin(), vmap.items.end(), std::back_inserter(v), [](const auto& x) { return std::get<0>(x); });
-    std::transform(vmap.items.begin(), vmap.items.end(), std::back_inserter(n), [](const auto& x) { return std::get<1>(x); });
-    std::transform(vmap.items.begin(), vmap.items.end(), std::back_inserter(u), [](const auto& x) { return std::get<2>(x); });
+    v.reserve(vmap.size());
+    n.reserve(vmap.size());
+    u.reserve(vmap.size());
+    std::transform(vmap.begin(), vmap.end(), std::back_inserter(v), [](const auto& x) { return std::get<0>(x); });
+    std::transform(vmap.begin(), vmap.end(), std::back_inserter(n), [](const auto& x) { return std::get<1>(x); });
+    std::transform(vmap.begin(), vmap.end(), std::back_inserter(u), [](const auto& x) { return std::get<2>(x); });
     for (int i = 0; i < u.size(); ++ i)
         u[i].y = 1 - u[i].y;
-    auto vb = scene->addResource(v.begin(), v.end());
-    auto nb = scene->addResource(n.begin(), n.end());
-    auto ub = scene->addResource(u.begin(), u.end());
-    auto ib = scene->addResource(mappedTris.begin(), mappedTris.end());
-    auto d1 = scene->add<Apply>();
+    auto vb = scene->resources.add(v.begin(), v.end());
+    auto nb = scene->resources.add(n.begin(), n.end());
+    auto ub = scene->resources.add(u.begin(), u.end());
+    auto ib = scene->resources.add(mappedTris.begin(), mappedTris.end());
     auto mesh = scene->add<Mesh>();
-    auto tex = scene->add<Texture>("cuboid.png");
-    d1->set(tex)->then(mesh);
-    mesh->vertexBindings.emplace_back(VertexBinding {
-        vb, sizeof(Vec3), 0, v.size()*sizeof(Vec3), { {
-            VertexAttribute { 0, 0, 3, DType::float32 },
-            VERTEX_POSITION
-        } }
+    mesh->vertexData.emplace_back(VertexData {
+        DTypes::vec3, "position",
+        vb, 0, sizeof(Vec3), v.size()
     });
-    mesh->vertexBindings.emplace_back(VertexBinding{
-        nb,
-        sizeof(Vec3),
-        0,
-        n.size() * sizeof(Vec3),
-        {{VertexAttribute{0, 0, 3, DType::float32}, VERTEX_NORMAL}}});
-    mesh->vertexBindings.emplace_back(VertexBinding {
-        ub, sizeof(Vec2), 0, n.size()*sizeof(Vec2), { {
-            VertexAttribute { 0, 0, 2, DType::float32 },
-            VERTEX_TEXCOORD_0
-        } }
+    mesh->vertexData.emplace_back(VertexData {
+        DTypes::vec3, "normal",
+        vb, 0, sizeof(Vec3), v.size()
     });
-    mesh->indexBinding = {
-        ib, 0, 3*mappedTris.size(), DType::int32
-    };
+    mesh->vertexData.emplace_back(VertexData {
+        DTypes::vec2, "uv_base",
+        vb, 0, sizeof(Vec3), v.size()
+    });
+    mesh->indexData = {DType::int32, ib, 0, 3*4, 3*mappedTris.size()};
+    auto d1 = scene->add<Apply>()
+                   ->set(
+                        scene->builtinTechnique("pbr")
+                             ->createMaterial()
+                             ->bindTexture("baseColorTexture", "cuboid.png"))
+                   ->set(scene->add<Transform>()->translate(0, 0, 0.5f))
+                   ->then(mesh);
+    auto horz = scene->add<Horizon>(
+                    scene->add<Material>(
+                        scene->builtinTechnique("skybox")));
     auto rb = scene->addRenderer();
+    auto bg = rb->addDrawable(horz);
     auto c1 = rb->addDrawable(d1);
     auto rend = rb->create(window.get());
+    auto hd = rend->drawable(bg);
     auto cd = rend->drawable(c1);
     rend->camera(Vec3(0,-5,2), Vec3(0,0,0), Vec3(0,0,1));
     OrbitControl vc(rend.get(), std::sqrt(29.0));
@@ -78,6 +80,7 @@ int main(int argc, char* argv[]) {
         window->pollEvents();
         DrawScope dc(window.get());
         vc.update();
+        hd->draw(dc);
         cd->draw(dc);
     }
     window->waitIdle();

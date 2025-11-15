@@ -2,6 +2,7 @@
 #include <hotfish/hotfish.hpp>
 #include <hotfish/buffers.hpp>
 #include <hotfish/scenegraph.hpp>
+#include <hotfish/shadergraph.hpp>
 #include <hotfish/physics.hpp>
 #include <iostream>
 #include <random>
@@ -14,6 +15,7 @@
 
 using hotfish::physics::variance;
 using hotfish::physics::safeDivide;
+using namespace hotfish::shader;
 
 const char* vertexShader = R"SHADER(
 #version 450
@@ -251,6 +253,7 @@ struct Uniforms {
 };
 
 int main() {
+    hotfish::Diagnostics::enable(std::cerr);
     auto app = hotfish::Window::create(hotfish::validationEnabled);
     auto cuda = app->cudaDevice();
     if (!cuda->valid()) {
@@ -284,16 +287,18 @@ int main() {
     glm::mat4 simRotation = glm::mat4(1.0f);
 
     auto scene = std::make_unique<hotfish::scene::Scene>();
-    auto horz = scene->add<hotfish::scene::Horizon>();
-    horz->floorAltitude = -30;
-    horz->scale = 10;
+    auto horz = scene->add<hotfish::scene::Horizon>(
+                    scene->add<hotfish::scene::Material>(scene->builtinTechnique("skybox"))
+                        ->setParam("groundZ", -30.0f));
+        // def<float>("floorAltitude") = -30,
+        // def<float>("scale") = 10
     auto handGraph = scene->loadglTF("hand.gltf");
     auto ballGraph = scene->loadglTF("ball.gltf");
     auto modeGraph = scene->loadglTF("rkmodes.gltf");
     ballGraph = scene->add<hotfish::scene::Apply>()
         ->set<hotfish::scene::Transform>(glm::scale(glm::mat4(1), glm::vec3(31.8)))
         ->then(ballGraph);
-    auto [renderer, hand, ball, mode] = scene->createDrawables(app.get(), renderPass, handGraph, ballGraph, modeGraph);
+    auto [renderer, bg, hand, ball, mode] = scene->createDrawables(app.get(), renderPass, horz, handGraph, ballGraph, modeGraph);
     renderer->camera(glm::vec3(0,-100,30), glm::vec3(0,0,0), glm::vec3(0,0,1));
 
     auto worker = std::thread(updateState, cuda, std::ref(vertexBuf));
@@ -346,9 +351,9 @@ int main() {
         view.model = dragRotation * simRotation;
 
         hotfish::DrawScope d(app.get());
-        renderer->drawBackground(d);
+        bg->draw(d);
         hand->draw(d, cursorTransform);
-        ball->draw(d);
+        //ball->draw(d);
         mode->draw(d, modeXf * modeDragRotation);
         d->pipeline(pipeline);
         d->descriptorSet(0, ds);

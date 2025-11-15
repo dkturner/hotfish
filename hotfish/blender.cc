@@ -1,6 +1,7 @@
 #define HOTFISH_SAUCE
 #include "common.hpp"
 #include <hotfish/scenegraph.hpp>
+#include <hotfish/shadergraph.hpp>
 #include <hotfish/geometry.hpp>
 #include <array>
 #include <cstring>
@@ -8,8 +9,12 @@
 #include <sstream>
 #include <iomanip>
 
+#include "debug.hpp"
+
+namespace h = hotfish;
 namespace s = hotfish::scene;
 namespace g = hotfish::geom;
+namespace f = hotfish::shader;
 
 struct BlenderType;
 
@@ -186,15 +191,41 @@ class BlenderObject {
         operator int() const {
             return primitiveInt(m_field->type, m_data);
         }
+        float asFloat() const {
+            return primitiveFloat(m_field->type, m_data);
+        }
+        g::Vec2 asVec2() const {
+            auto p = asArray<float>();
+            if (p == nullptr) return g::Vec2();
+            return {p[0], p[1]};
+        }
+        g::Vec3 asVec3() const {
+            auto p = asArray<float>();
+            if (p == nullptr) return g::Vec3();
+            return {p[0], p[1], p[2]};
+        }
+        g::Vec4 asVec4() const {
+            auto p = asArray<float>();
+            if (p == nullptr) return g::Vec4();
+            return {p[0], p[1], p[2], p[3]};
+        }
         operator void*() const {
             return primitivePointer(m_field->type, m_data);
         }
+
         BlenderArray asArray(std::string_view type, int size);
+
         template <typename T>
         T* asArray() {
             if (m_field->indirection == 0)
                 return nullptr;
             return reinterpret_cast<T*>(const_cast<char*>(m_data));
+        }
+
+        template <typename T>
+        const T* asArray() const {
+            if (m_field->indirection == 0) return nullptr;
+            return reinterpret_cast<const T*>(m_data);
         }
 
         inline bool isNull() const { return m_data == nullptr; }
@@ -1124,7 +1155,7 @@ static CustomDataType CD_MVERT { 0, "MVert" };
 static CustomDataType CD_MPOLY { 25, "MPoly" };
 static CustomDataType CD_MLOOP { 26, "MLoop" };
 
-static void copyMvert(BlenderArray src, std::string_view name, g::DynamicArray& dst) {
+static void copyMvert(BlenderArray src, std::string_view name, h::DynamicAttributeSet& dst) {
     g::Vec3* d = dst.addProperty<g::Vec3>(name).data();
     for (int i = 0; i < src.size(); ++ i) {
         BlenderObject v = src[i];
@@ -1134,7 +1165,7 @@ static void copyMvert(BlenderArray src, std::string_view name, g::DynamicArray& 
     }
 }
 
-static void copyVec3(BlenderArray src, std::string_view name, g::DynamicArray& dst) {
+static void copyVec3(BlenderArray src, std::string_view name, h::DynamicAttributeSet& dst) {
     g::Vec3* d = dst.addProperty<g::Vec3>(name).data();
     float* s = src.asArray<float>();
     for (int i = 0; i < src.size(); ++i) {
@@ -1144,7 +1175,7 @@ static void copyVec3(BlenderArray src, std::string_view name, g::DynamicArray& d
     }
 }
 
-static void copyVec2(BlenderArray src, std::string_view name, g::DynamicArray& dst) {
+static void copyVec2(BlenderArray src, std::string_view name, h::DynamicAttributeSet& dst) {
     g::Vec2* d = dst.addProperty<g::Vec2>(name).data();
     float* s = src.asArray<float>();
     for (int i = 0; i < src.size(); ++i) {
@@ -1153,7 +1184,7 @@ static void copyVec2(BlenderArray src, std::string_view name, g::DynamicArray& d
     }
 }
 
-static void copyVec2i(BlenderArray src, std::string_view name, g::DynamicArray& dst) {
+static void copyVec2i(BlenderArray src, std::string_view name, h::DynamicAttributeSet& dst) {
     g::Vec2i* d = dst.addProperty<g::Vec2i>(name).data();
     int* s = src.asArray<int>();
     for (int i = 0; i < src.size(); ++i) {
@@ -1161,7 +1192,7 @@ static void copyVec2i(BlenderArray src, std::string_view name, g::DynamicArray& 
     }
 }
 
-static void copyInt32(BlenderArray src, std::string_view name, g::DynamicArray& dst) {
+static void copyInt32(BlenderArray src, std::string_view name, h::DynamicAttributeSet& dst) {
     int32_t* d = dst.addProperty<int32_t>(name).data();
     int32_t* s = src.asArray<int32_t>();
     for (int i = 0; i < src.size(); ++ i) {
@@ -1169,7 +1200,7 @@ static void copyInt32(BlenderArray src, std::string_view name, g::DynamicArray& 
     }
 }
 
-static void copyBool(BlenderArray src, std::string_view name, g::DynamicArray& dst) {
+static void copyBool(BlenderArray src, std::string_view name, h::DynamicAttributeSet& dst) {
     auto d = dst.addProperty<g::Boolean>(name).data();
     auto s = src.asArray<char>();
     for (int i = 0; i < src.size(); ++ i)
@@ -1187,6 +1218,8 @@ struct Node {
     std::string idname;
     std::unordered_map<std::string, NodeLink> inputLinks;
     std::unordered_map<std::string, NodeLink> outputLinks;
+    std::unordered_map<std::string, BlenderObject> defaultValues;
+    std::unordered_map<std::string, std::string> defaultAttrNames;
     BlenderObject id;
     BlenderObject storage;
 };
@@ -1198,11 +1231,19 @@ struct NodeTree {
     NodeTree(BlenderObject bNodeTree) {
         BlenderList ln = bNodeTree["nodes"];
         for (auto n : ln) {
-            nodes.emplace_back(Node {
+            auto& node = nodes.emplace_back(Node {
                 .idname = n["idname"].str(),
                 .id = n.obj("id"),
                 .storage = n.obj("storage")
             });
+            auto ins = BlenderList(n["inputs"]);
+            for (auto& i : ins) {
+                auto name = i["name"].str();
+                BlenderObject val = i["default_value"];
+                auto dan = i["default_attribute_name"].str();
+                node.defaultValues.emplace(name, val);
+                node.defaultAttrNames.emplace(name, dan);
+            }
             m.insert_or_assign(n.objPtr(), &nodes.back());
         }
         BlenderList ll = bNodeTree["links"];
@@ -1223,8 +1264,8 @@ struct NodeTree {
     }
 };
 
-static g::DynamicArray getLayers(BlenderObject customData, int size) {
-    g::DynamicArray result;
+static h::DynamicAttributeSet getLayers(BlenderObject customData, int size) {
+    h::DynamicAttributeSet result;
     result.resize(size);
     BlenderArray layers = customData["layers"];
     for (int i = 0; i < layers.size(); ++ i) {
@@ -1294,8 +1335,304 @@ static void rotateAxisAngle(float (&M)[4][4], float a, const float* x) {
     throw std::logic_error("not implemented");
 }
 
+struct TextureReader {
+    s::Scene* scene;
+    std::unordered_map<const void*, s::Texture*> textures;
+
+    TextureReader(s::Scene* scene) : scene(scene) {
+    }
+
+    s::Texture* getTexture(const BlenderObject& ima, const BlenderObject& iuser) {
+        const void* ptr = ima.objPtr();
+        auto it = textures.find(ptr);
+        if (it != textures.end()) return it->second;
+        auto tex = readTexture(ima, iuser);
+        textures.emplace(ptr, tex);
+        return tex;
+    }
+
+    s::Texture* readTexture(const BlenderObject& ima,
+                            const BlenderObject& iuser) {
+        int source = ima["source"];
+        BlenderList tiles = ima["tiles"];
+        for (auto& t : tiles) {
+            std::cout << t["name"].str() << std::endl;
+        }
+        BlenderList files = ima["packedfiles"];
+        s::Texture* last = nullptr;
+        auto pf = ima.obj("packedfile");
+        if (!pf.isNull()) {
+            const char* data = pf.obj("data").rawData();
+            int size = pf["size"];
+            int seek = pf["seek"];
+            auto rid = scene->resources.add(data + seek, data + seek + size);
+            hf_dbg("blender", "texture size {0} named {1}", size,
+                   ima["name"].str());
+            return scene->add<s::Texture>(rid);
+        }
+        for (auto& f : files) {
+            const char* data = pf.obj("data").rawData();
+            int size = f["size"];
+            int seek = f["seek"];
+            auto rid = scene->resources.add(data + seek, data + seek + size);
+            std::cout << "  size = " << size << std::endl;
+            last = scene->add<s::Texture>(rid);
+        }
+        if (last == nullptr) {
+            throw std::logic_error("cannot find blender image resource");
+        }
+        return last;
+    }
+};
+
+struct TechniqueCache {
+    s::Scene* scene;
+    std::unordered_map<uint64_t, s::Technique*> existing;
+    TechniqueCache(s::Scene* scene) : scene(scene) {}
+
+    s::Technique* get(const f::ShaderGraph& sg,
+                      const f::VertexParameters& vertexParams,
+                      const f::PipelineConfiguration& config) {
+        auto def = sg.compile(vertexParams);
+        auto h = def.hash();
+        auto it = existing.find(h);
+        if (it != existing.end()) return it->second;
+        return existing.emplace(h, scene->add<s::Technique>(def, config)).first->second;
+    }
+};
+
+struct TextureBinding {
+    std::string slotName;
+    s::Texture* texture;
+};
+
+struct MaterialReader {
+    struct DeferredLink {
+        Node* fromNode;
+        Node* toNode;
+        std::string fromPin;
+        std::string toPin;
+        f::AbstractInput* input;
+        f::AbstractOutput* output;
+    };
+    f::ShaderGraph sg;
+    s::Scene* scene;
+    f::VertexParameters vertexParams;
+    f::PipelineConfiguration config;
+    TechniqueCache& teqCache;
+    TextureReader& texReader;
+    std::vector<DeferredLink> dls;
+    std::vector<TextureBinding> texBindings;
+    bool hasTexture = false;
+    bool needTangents = false;
+
+    MaterialReader(s::Scene* scene, TechniqueCache& teqCache,
+                   TextureReader& texReader)
+        : scene(scene),
+          teqCache(teqCache),
+          texReader(texReader),
+          config(f::PipelineConfiguration::builtIn()),
+          sg() {
+        vertexParams.emplace_back(f::VertexParameter::position());
+        vertexParams.emplace_back(f::VertexParameter::normal());
+    }
+
+    void setFloat(f::AbstractInput* in, const BlenderObject& obj) {
+        auto fin = dynamic_cast<f::Input<float>*>(in);
+        if (fin == nullptr)
+            hf_dbg("blender", "\033[91mcan't assign float to {0}\033[0m", demangle(typeid(in).name()));
+        else
+            *fin = obj["value"].asFloat();
+    }
+
+    void setVector(f::AbstractInput* in, const BlenderObject& obj) {
+        if (obj["value"].isNull()) return;
+        auto v2 = dynamic_cast<f::Input<g::Vec2>*>(in);
+        auto v3 = dynamic_cast<f::Input<g::Vec3>*>(in);
+        auto v4 = dynamic_cast<f::Input<g::Vec4>*>(in);
+        if (v2 != nullptr) *v2 = obj["value"].asVec2();
+        else if (v3 != nullptr) *v3 = obj["value"].asVec3();
+        else if (v4 != nullptr) *v4 = obj["value"].asVec4();
+        else hf_dbg("blender", "\033[91mcan't assign vector to {0}\033[0m", demangle(typeid(in).name()));
+    }
+
+    void addSource(Node&n, std::string_view pin, f::AbstractInput* in) {
+        auto pinStr = std::string(pin);
+        auto it = n.inputLinks.find(pinStr);
+        if (it == n.inputLinks.end()) {
+            auto dit = n.defaultValues.find(pinStr);
+            if (dit != n.defaultValues.end() && !dit->second.isNull()) {
+                auto tn = std::string(dit->second.type()->name);
+                if (tn == "bNodeSocketValueFloat") setFloat(in, dit->second);
+                else if (tn == "bNodeSocketValueVector") setVector(in, dit->second);
+                else hf_dbg("blender", "\033[91munrecognized pin type {0}\033[0m", tn);
+            }
+        } else {
+            for (auto& dl : dls) {
+                if (dl.toNode == &n && dl.fromNode == it->second.node && dl.toPin == pin && dl.fromPin == it->second.name) {
+                    dl.input = in;
+                    return;
+                }
+            }
+            dls.emplace_back(
+                it->second.node, &n,
+                it->second.name, pinStr,
+                in, nullptr
+            );
+        }
+    }
+
+    void addTarget(Node&n, std::string_view pin, f::AbstractOutput* out) {
+        auto pinStr = std::string(pin);
+        auto it = n.outputLinks.find(pinStr);
+        if (it == n.outputLinks.end()) return;
+        for (auto& dl : dls) {
+            if (dl.fromNode == &n && dl.toNode == it->second.node &&
+                dl.fromPin == pin && dl.toPin == it->second.name) {
+                dl.output = out;
+                return;
+            }
+        }
+        dls.emplace_back(
+            &n, it->second.node, 
+            pinStr, it->second.name, 
+            nullptr, out
+        );
+    }
+
+    void readOutput(Node& n) {
+        auto clr = sg.add<f::FragmentColor>();
+        addSource(n, "Surface", &clr->color);
+    }
+
+    void readPbr(Node& n) {
+        auto pbr = sg.add<f::PhysicallyBasedMaterial>();
+        addTarget(n, "BSDF", &pbr->color);
+        addSource(n, "Base Color", &pbr->baseColor);
+        addSource(n, "Metallic", &pbr->metallic);
+        addSource(n, "Roughness", &pbr->roughness);
+        addSource(n, "IOR", &pbr->IOR);
+        addSource(n, "Alpha", &pbr->alpha);
+        addSource(n, "Normal", &pbr->normal);
+    }
+
+    void readTex(Node& n) {
+        hasTexture = true;
+        auto tex = sg.add<f::TextureSample>();
+        auto spl = sg.split(&tex->rgba);
+        auto rgb = sg.makeRGB(&spl->r, &spl->g, &spl->b);
+        addTarget(n, "Color", rgb);
+        addTarget(n, "Alpha", &spl->a);
+        auto tn = texReader.getTexture(n.id, n.storage["iuser"]);
+        std::string name = "tex_" + std::to_string(texBindings.size() + 1);
+        tex->image = f::binding(name);
+        config.parameters.add(hotfish::glType<int32_t>(), name);
+        config.textureSlots.emplace_back(name);
+        texBindings.emplace_back(name, tn);
+    }
+
+    void readBump(Node& n) {
+        needTangents = true;
+        auto bm = sg.add<f::BumpMap>();
+        addTarget(n, "Normal", &bm->bumpedNormal);
+        addSource(n, "Height", &bm->height);
+        addSource(n, "Normal", &bm->normal);
+        addSource(n, "Strength", &bm->strength);
+        addSource(n, "Distance", &bm->distance);
+    }
+
+    void readNormalMap(Node& n) {
+        needTangents = true;
+        auto nm = sg.add<f::NormalMap>();
+        addTarget(n, "Normal", &nm->mappedNormal);
+        addSource(n, "Color", &nm->rgb);
+        addSource(n, "Normal", &nm->normal);
+        addSource(n, "Strength", &nm->strength);
+    }
+
+    void readMixRGB(Node& n) {
+        auto m = sg.add<f::MixRGB>();
+        addTarget(n, "Color", &m->rgb);
+        addSource(n, "Color1", &m->rgb1);
+        addSource(n, "Color2", &m->rgb2);
+        addSource(n, "Fac", &m->factor);
+    }
+
+    void readObjectInfo(Node& n) { 
+        //throw std::logic_error("not implemented"); 
+    }
+
+    void mapNodes(NodeTree& tree) {
+        for (auto& n : tree.nodes) {
+            std::string name = n.idname;
+            if (name == "ShaderNodeOutputMaterial") readOutput(n);
+            else if (name == "ShaderNodeBsdfPrincipled") readPbr(n);
+            else if (name == "ShaderNodeTexImage") readTex(n);
+            else if (name == "ShaderNodeBump") readBump(n);
+            else if (name == "ShaderNodeMixRGB") readMixRGB(n);
+            else if (name == "ShaderNodeNormalMap") readNormalMap(n);
+            else if (name == "ShaderNodeObjectInfo") readObjectInfo(n);
+            else hf_dbg("blender", "\033[91munrecognized node type {0}\033[0m", name);
+        }
+    }
+
+    void linkNodes() {
+        for (auto& dl : dls) {
+            if (dl.input == nullptr || dl.output == nullptr)
+                hf_dbg("blender", "\033[91munable to link between {0}:{1} and {2}:{3}",
+                    dl.fromNode->idname, dl.fromPin, dl.toNode->idname, dl.toPin);
+            else
+                sg.link(dl.output, dl.input);
+        }
+    }
+
+    s::Material* buildShader() {
+        if (needTangents)
+            vertexParams.emplace_back(f::VertexParameter::tangent());
+        if (hasTexture)
+            vertexParams.emplace_back(f::VertexParameter::texCoord());
+        try {
+            auto teq = teqCache.get(sg, vertexParams, config);
+            auto mat = teq->createMaterial();
+            for (auto& tb : texBindings)
+                mat->bindTexture(tb.slotName, tb.texture);
+            if (needTangents) {
+                auto def = sg.compile(vertexParams);
+                std::cout << def.dotGraph();
+            }
+            return mat;
+        } catch (const f::ShaderDefinitionError& err) {
+            hf_dbg("blender",
+                   "\033[91mshader definition error:\033[0m\n{0}\n\n"
+                   "-------------------------------------------\n\n{1}"
+                   "-------------------------------------------\n\n{2}",
+                   err.what(), err.dotGraph, err.compileError.code());
+            return nullptr;
+        }
+    }
+
+    s::Material* readMaterial(const BlenderObject& data) {
+        auto nt = data.obj("nodetree");
+        BlenderList nodes = nt["nodes"];
+        if (!nt.isNull()) {
+            auto tree = NodeTree(nt);
+            mapNodes(tree);
+            linkNodes();
+            return buildShader();
+        } else {
+            throw std::logic_error("not implemented");
+            // TODO: Blender basic materials (deprecated anyway)
+        }
+        // curMat->set(props);
+        return nullptr;
+    }
+};
+
 struct SceneReader {
     s::Scene* scene;
+    s::resource_resolver_t resolver;
+    TechniqueCache teqCache;
+    TextureReader texReader;
     std::unordered_map<const void*, s::Apply*> gobjects;
     std::unordered_map<const void*, const void*> parents;
     std::unordered_map<const void*, s::Material*> materials;
@@ -1304,97 +1641,38 @@ struct SceneReader {
     std::vector<s::Material*> obMats;
     const char* matbits;
 
-    SceneReader(s::Scene* scene) : scene(scene) {
-    }
-
-    s::Texture* readTexture(const BlenderObject& ima, const BlenderObject& iuser) {
-        int source = ima["source"];
-        BlenderList tiles = ima["tiles"];
-        for (auto& t : tiles) {
-            std::cout << t["name"].str() << std::endl;
-        }
-        std::cout << "Texture source: " << source << " | " << ima["name"].str() << std::endl;
-        BlenderList files = ima["packedfiles"];
-        s::Texture* last = nullptr;
-        auto pf = ima.obj("packedfile");
-        if (!pf.isNull()) {
-            const char* data = pf.obj("data").rawData();
-            int size = pf["size"];
-            int seek = pf["seek"];
-            auto rid = scene->addResource(data + seek, data + seek + size);
-            std::cout << "  size = " << size << std::endl;
-            return scene->add<s::Texture>(rid, size);
-        }
-        for (auto& f : files) {
-            const char* data = pf.obj("data").rawData();
-            int size = f["size"];
-            int seek = f["seek"];
-            auto rid = scene->addResource(data + seek, data + seek + size);
-            std::cout << "  size = " << size << std::endl;
-            last = scene->add<s::Texture>(rid, size);
-        }
-        if (last == nullptr) {
-            // egregious hack until I work out the fucking blender file structure
-            auto bname = ima["name"].str();
-            if (bname.size() > 0) {
-                auto fname = "/home/david" + ima["name"].str().substr(4);
-                auto rid = scene->addResourceFromFile(fname);
-                last = scene->add<s::Texture>(rid, scene->resources[rid].size);
-            }
-        }
-        return last;
+    SceneReader(s::Scene* scene, s::resource_resolver_t resolver) 
+        : scene(scene), resolver(resolver), texReader(scene), teqCache(scene) { 
+        if (resolver == nullptr)
+            resolver = s::ResourceCollection::fileResolver();
     }
 
     s::Material* readMaterial(const BlenderObject& data) {
-        if (data.isNull())
-            return nullptr;
+        std::cout << "material " << data.objPtr() << std::endl;
+        if (data.isNull()) return nullptr;
         std::cout << "read material " << data["name"].str() << std::endl;
         auto it = materials.find(data.objPtr());
-        if (it != materials.end())
-            return it->second;
-        curMat = scene->add<s::Material>();
-        s::PhysicallyBasedMaterial props {
-            .baseColor = { 0.8, 0.7, 0.6, 1.0 },
-            .roughness = 0.12,
-            .metallic = 0.55,
-            .IOR = 1.2,
-            .baseColorTextureUV = 0,
-        };
-        materials.insert_or_assign(data.objPtr(), curMat);
-        auto nt = data.obj("nodetree");
-        BlenderList nodes = nt["nodes"];
-        if (!nt.isNull()) {
-            auto tree = NodeTree(nt);
-            bool setBaseColor = false;
-            for (auto& n : tree.nodes) {
-                if (n.idname == "ShaderNodeTexImage") {
-                    auto tex = readTexture(n.id, n.storage["iuser"]);
-                    auto link = n.outputLinks["Color"];
-                    std::cout << "link to " << link.name << std::endl;
-                    if (!setBaseColor) {
-                        props.baseColorTexture = s::TextureName::baseColor;
-                        curMat->setTexture(s::TextureName::baseColor, tex);
-                        setBaseColor = true;
-                    }
-                }
-            }
-        } else {
-            // todo
-        }
-        curMat->set(props);
-        return curMat;
+        if (it != materials.end()) return it->second;
+        MaterialReader rdr(scene, teqCache, texReader);
+        auto mat = rdr.readMaterial(data);
+        materials.emplace(data.objPtr(), mat);
+        return mat;
     }
 
     s::Mesh* readMesh(s::Apply* owner, const BlenderObject& data) {
         auto matarr = data.array("mat");
         std::vector<s::Material*> mats;
         mats.resize(matarr.size());
+        bool needTangents = false;
         for (int i = 0; i < matarr.size(); ++ i) {
             auto matdef = matarr.objectAt(i);
             if (matdef.isNull() || matbits[i])
                 mats[i] = obMats[i];
             else if (!matdef.isNull())
                 mats[i] = readMaterial(matdef);
+            if (mats[i] != nullptr)
+                for (auto& vi : mats[i]->technique()->vertexInputs)
+                    if (vi.name == "tangent") needTangents = true;
         }
         if (mats.size() > 0 && mats[0] != nullptr)
             owner->set(mats[0]);
@@ -1420,7 +1698,7 @@ struct SceneReader {
             meshData.corners = ld;
         } else if (data.hasAttr("mloop")) {
             BlenderArray mloop = data.array("mloop");
-            g::DynamicArray cornerData;
+            h::DynamicAttributeSet cornerData;
             cornerData.resize(totloop);
             int32_t* cornerVert =
                 cornerData.addProperty<int32_t>("vertex").data();
@@ -1488,24 +1766,40 @@ struct SceneReader {
             j += 3;
         }
         {
-            hotfish::scene::VertexBinding vb{};
-            vb.resource = mesh->scene->addResource(vertexData.begin(), vertexData.end());
+            auto& vb = mesh->vertexData.emplace_back();
+            vb.type = hotfish::DTypes::vec3;
+            vb.name = "position";
+            vb.resource = mesh->scene->resources.add(vertexData.begin(), vertexData.end());
+            vb.byteOffset = 0;
             vb.stride = 3 * 4;
-            vb.attributes.push_back(hotfish::scene::NamedVertexAttribute{
-                .attribute = {0, 0, 3, hotfish::float32},
-                .name = hotfish::scene::VERTEX_POSITION});
-            vb.byteLength = vb.stride * totvert;
-            mesh->vertexBindings.emplace_back(std::move(vb));
+            vb.count = totvert;
         }
         {
-            hotfish::scene::VertexBinding vb{};
-            vb.resource = mesh->scene->addResource(normalData.begin(), normalData.end());
+            auto& vb = mesh->vertexData.emplace_back();
+            vb.type = hotfish::DTypes::vec3;
+            vb.name = "normal";
+            vb.resource = mesh->scene->resources.add(normalData.begin(), normalData.end());
+            vb.byteOffset = 0;
             vb.stride = 3 * 4;
-            vb.attributes.push_back(hotfish::scene::NamedVertexAttribute{
-                .attribute = {1, 0, 3, hotfish::float32},
-                .name = hotfish::scene::VERTEX_NORMAL});
-            vb.byteLength = vb.stride * totvert;
-            mesh->vertexBindings.emplace_back(std::move(vb));
+            vb.count = totvert;
+        }
+        if (needTangents)
+        {
+            std::vector<g::Vec3> tangentData;
+            auto& nd = normalData;
+            // cheap hack until I implement MikkTSpace in the geometry lib
+            for (int i = 0; i < totvert; ++i) {
+                auto N = g::Vec3(nd[3 * i + 0], nd[3 * i + 1], nd[3 * i + 2]);
+                auto T = hotfish::linalg::cross(N, g::Vec3(0, 0, 1)).normalized();
+                tangentData.push_back(T);
+            }
+            auto &vb = mesh->vertexData.emplace_back();
+            vb.type = hotfish::DTypes::vec3;
+            vb.name = "tangent";
+            vb.resource = mesh->scene->resources.add(tangentData.begin(), tangentData.end());
+            vb.byteOffset = 0;
+            vb.stride = 3 * 4;
+            vb.count = totvert;
         }
         std::vector<int> polyData;
         polyData.resize(3 * tris.size());
@@ -1514,30 +1808,38 @@ struct SceneReader {
             polyData[j++] = tris[i].i1;
             polyData[j++] = tris[i].i2;
         }
-        mesh->indexBinding = {
+        mesh->indexData = {
+            .dtype = hotfish::DType::int32,
             .resource =
-                mesh->scene->addResource(polyData.begin(), polyData.end()),
+                mesh->scene->resources.add(polyData.begin(), polyData.end()),
             .byteOffset = 0,
-            .indexCount = polyData.size(),
-            .dtype = hotfish::int32,
+            .stride = hotfish::dtype_size(hotfish::DType::int32),
+            .count = polyData.size(),
         };
-        // UV bindings - hack until we do this properly and separate seams
-        if (sumo.corners.hasProperty("UVMap")) {
-            hotfish::scene::VertexBinding ub{};
+        // TODO: secondary UV maps e.g. for normal mapping
+        // A comment here - Blender's handling of wiring UV maps to shaders is
+        // flaky, to put it politely, and largely works by accident.
+        auto ldl = data.obj("ldata").array("layers");
+        for (int i = 0; i < ldl.size(); ++ i) {
+            BlenderObject layer = ldl[i];
+            int type = layer["type"];
+            if (type != 49) continue;
+            auto name = layer["name"].str();
+            auto uv_data = sumo.corners.property<g::Vec2>(name).data();
             std::vector<g::Vec2> uvs;
-            auto uv_data = sumo.corners.property<g::Vec2>("UVMap").data();
             uvs.resize(totvert);
-            for (int i = 0; i < totvert; ++i)
-                uvs[i] = uv_data[sumo.v2c_any[i]];
-            ub.resource = mesh->scene->addResource(uvs.begin(), uvs.end());
-            ub.attributes.push_back(hotfish::scene::NamedVertexAttribute{
-                .attribute = {2, 0, 2, hotfish::float32},
-                .name = hotfish::scene::VERTEX_TEXCOORD_0});
-            ub.stride = 2 * 4;
-            ub.byteLength = ub.stride * totvert;
-            mesh->vertexBindings.emplace_back(std::move(ub));
+            for (int i = 0; i < totvert; ++i) uvs[i] = uv_data[sumo.v2c_any[i]];
+            auto& vb = mesh->vertexData.emplace_back();
+            vb.type = hotfish::DTypes::vec2;
+            vb.name = "texcoord";
+            vb.resource = mesh->scene->resources.add(uvs.begin(), uvs.end());
+            vb.byteOffset = 0;
+            vb.stride = 2 * 4;
+            vb.count = uvs.size();
+            break;
         }
-        std::cout << "  mesh with " << tris.size() << " triangles" << std::endl;
+        hf_dbg("blender", "loaded mesh {0}:{1} with {2} triangles",
+               owner->name, data.obj("id")["name"].str().substr(2), tris.size());
         return mesh;
     }
 
@@ -1666,14 +1968,9 @@ struct SceneReader {
 
 namespace hotfish {
 namespace scene {
-HOTFISH_PUBLIC SceneNode* Scene::loadBlender(std::istream& stream) {
-    auto reader = SceneReader(this);
+HOTFISH_PUBLIC SceneNode* Scene::loadBlender(std::istream& stream, resource_resolver_t resolver) {
+    auto reader = SceneReader(this, resolver);
     return reader.readFile(stream);
-}
-
-HOTFISH_PUBLIC SceneNode* Scene::loadBlender(std::string_view filename) {
-    std::ifstream stream(filename.data(), std::ios::in | std::ios::binary);
-    return loadBlender(stream);
 }
 
 }

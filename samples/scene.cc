@@ -9,21 +9,23 @@
 using namespace hotfish;
 using namespace hotfish::scene;
 
-const PhysicallyBasedMaterial teapotMaterial{
-    .baseColor = RGBA{1, 1, 1, 1},
-    .roughness = 0.01,
-    .metallic = 0.4,
-};
+const DynamicStruct teapotMaterial = DynamicStruct::make(
+    def<RGBA>("baseColorFactor") <= RGBA(1,1,1,1),
+    def<float>("roughnessFactor") <= 0.4f,
+    def<float>("metallicFactor") <= 0.2f,
+    def<float>("IOR") <= 1.4f
+);
 
 int main(void) {
     auto app = Window::create(validationEnabled);
     auto scene = std::make_unique<Scene>();
     auto teapotMesh = scene->loadWavefrontObj("teapot.obj");
-    auto translation = glm::translate(glm::mat4(1), glm::vec3(1.1745, 0, 2));
-    SceneNode* teapotGraph = scene->add<Apply>()
-        ->set<Texture>("dragon.jpg")
+    auto translation = glm::translate(glm::mat4(1), glm::vec3(1.1745, 0, 4.5));
+
+    SceneNode* teapotGraph = scene->add<Apply>("teapot")
+//        ->set<Texture>("dragon.jpg")
         ->set<Transform>(translation)
-        ->set<Material>(teapotMaterial)
+        ->set<Material>(nullptr, teapotMaterial)
         ->then(teapotMesh);
 
     auto handGraph = scene->loadglTF("hand.gltf");

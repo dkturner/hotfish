@@ -1,5 +1,6 @@
 #include <hotfish/physics.hpp>
 #include <hotfish/hotfish.hpp>
+#include <hotfish/shadergraph.hpp>
 #include <hotfish/scenegraph.hpp>
 #include <hotfish/geometry.hpp>
 #define GLM_FORCE_RADIANS
@@ -10,6 +11,7 @@
 
 using namespace glm;
 using namespace hotfish;
+using namespace hotfish::shader;
 using namespace hotfish::scene;
 using namespace hotfish::geom;
 
@@ -17,13 +19,17 @@ class Graphics {
    public:
     std::unique_ptr<RenderGraph> scene;
     Drawable* model;
+    Drawable* bg;
 
     Graphics(ResourceGroup* rg) {
         auto scene = std::make_unique<Scene>();
         auto riggedModel = scene->loadBlender("basic-male-cc.blend");
+        auto skybox = scene->add<Horizon>(scene->builtinTechnique("skybox"));
         auto rgb = scene->addRenderer();
+        auto backgroundId = rgb->addDrawable(skybox);
         auto riggedFigurelId = rgb->addDrawable(riggedModel);
         this->scene = rgb->create(rg);
+        this->bg = this->scene->drawable(backgroundId);
         this->model = this->scene->drawable(riggedFigurelId);
     }
 };
@@ -44,6 +50,7 @@ std::unique_ptr<PolygonMesh> createCloth() {
 }
 
 int main() {
+    Diagnostics::enable(std::cerr);
     auto engine = physics::PhysicsEngine::create();
     auto window = Window::create(validationEnabled, "Cloth demo", 1600, 900);
     Graphics gfx(window.get());
@@ -65,6 +72,7 @@ int main() {
         }
         vc.update();
         DrawScope dc(window.get());
+        gfx.bg->draw(dc);
         gfx.model->draw(dc, dragRotation * modelRotation);
     }
     window->waitIdle();

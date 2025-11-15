@@ -3,7 +3,7 @@
 
 #define HOTFISH_SAUCE
 #include <hotfish/scenegraph.hpp>
-
+#include <hotfish/linalg.hpp>
 #include "common.hpp"
 #define GLM_FORCE_RADIANS
 #include <glm/glm.hpp>
@@ -13,9 +13,11 @@
 
 using namespace hotfish;
 using namespace hotfish::scene;
+using namespace hotfish::linalg;
 
 /**
  * Uniform structs. LAYOUT MATTERS - don't alter without recalculating alignments.
+ * Note this is currently hard-coded in shaders.preamble.frag
  */
 struct Uniforms {
     glm::mat4 view;
@@ -25,47 +27,34 @@ struct Uniforms {
     float time;
 };
 
-struct HorizonUniforms {
-    float floorAltitude;
-    float fog;
-    float humidity;
-    float timeOfDay;
-    float scale;
-    int floorPattern;
-};
+/**
+ * Light structure. LAYOUT MATTERS. Currently hard-coded in shaders.preamble.frag
+ */
+struct LightData {
+    // 0: color & intensity
+    glm::vec3 color;  // linear RGB
+    float intensity;  // luminous intensity scalar (unitless or photometric if you prefer)
 
-struct PbrMaterial {
-  glm::vec4 baseColor;
-  glm::vec4 diffuse;
-  glm::vec3 specular;
-  float roughness;
-  glm::vec3 emissive;
-  float glossiness;
-  float metallic;
-  float normalTextureScale;
-  int baseColorTexture;
-  int metallicRoughnessTexture;
-  int normalTexture;
-  int _pad1[3];
-};
+    // 1: position or direction (in VIEW space)
+    glm::vec3 pv; // for POINT/SPOT: position (view space), for DIRECTIONAL:
+                  // direction (view space, normalized)
+    float range;  // POINT/SPOT: max radius; DIRECTIONAL: unused (can be 0)
 
-inline glm::vec4 rgba(const RGBA& clr) {
-    return glm::vec4(clr.r, clr.g, clr.b, clr.a);
-}
+    // 2: spot parameters
+    glm::vec3 dv;    // SPOT: direction (view space, normalized); others: unused
+    float cosOuter;  // SPOT: cos(outer angle); others: 1
 
-inline glm::vec4 rgba(const RGB& clr, float alpha) {
-    return glm::vec4(clr.r, clr.g, clr.b, alpha);
-}
+    // 3: precomputed falloff helpers
+    float cosInner;       // SPOT
+    float invAngleScale;  // SPOT: 1/max(1e-4, cosInner - cosOuter)
+    float invRange2;      // POINT/SPOT: 1 / max(1e-6, range*range)
+    uint type_flags;      // lower bits: type; higher bits: feature flags
 
-inline glm::vec3 rgb(const RGB& clr) {
-    return glm::vec3(clr.r, clr.g, clr.b);
-}
-
-struct DefaultPushConstants {
-    glm::mat4 model;
-    int textureIndex;
-    int materialIndex;
-    int jointTableIndex;
+    // 4: shadowing / indexing
+    uint shadowIndex;  // index into shadow maps array, or ~0u if none
+    uint cookieIndex;  // index into cookie textures, or ~0u if none
+    uint _pad0;        // pad to 16B
+    uint _pad1;
 };
 
 template <typename Item, typename Comparator>
@@ -75,32 +64,38 @@ inline int indexOf(const std::vector<Item>& vec, const Comparator& value) {
     return -1;
 }
 
-struct TransparentObject {
-    int index;
-    glm::vec4 bboxMin;
-    glm::vec4 bboxMax;
+struct BuiltinPushConstants {
+    glm::mat4 model;
+    glm::mat4 modelInv;
+    int materialIndex;
 };
 
-struct TransparentObjectPassInfo {
-    Uniforms* uniforms;
-    glm::vec3 bboxProjMin;
-    glm::vec3 bboxProjMax;
-    bool drawing;
+struct DefaultPushConstants : BuiltinPushConstants {
+    int textureIndex;
+    int jointTableIndex;
 };
+
+inline StructureLayout defaultTechniqueParameters() {
+    auto layout = StructureLayout();
+    layout.add(glType<RGBA>(), "baseColorFactor");
+    layout.add(glType<float>(), "roughnessFactor");
+    layout.add(glType<float>(), "metallicFactor");
+    layout.add(glType<int>(), "baseColorTexture");
+    layout.add(glType<int>(), "metallicRoughnessTexture");
+    return layout;
+}
+
+class RenderPassConfig;
+class SubpassConfig;
 
 struct RgDrawState {
-    DefaultPushConstants pcs;
+    RenderPassConfig* curPass;
+    SubpassConfig* curSubpass;
+    BuiltinPushConstants pcs;
     hotfish::PrimitiveTopology topology;
     bool geometryPass;
     bool pcsDirty;
-    std::vector<TransparentObjectPassInfo>* topi;
     glm::mat4* jointMatrices;
-};
-
-struct ShaderLayout {
-    std::vector<std::string_view> vertexBindings;
-    std::vector<hotfish::DType> vertexTypes;
-    std::vector<int> vertexElementCounts;
 };
 
 namespace hotfish {
@@ -144,48 +139,46 @@ class DrawCommand {
 
 using DrawCommandPtr = std::unique_ptr<DrawCommand>;
 
-struct TransparencyPass;
+struct SubpassConfig {
+    int subpassId;
+    Subpass* subpass;
+    Pipeline* pipeline;
+    DescriptorSet* descriptorSet;
+    DynamicStruct pushConstants;
+    binding_t materialsBinding;    // always set 1 binding 0
+    binding_t jointsMatrixBinding; // will become dynamic
+    binding_t jointsLutBinding;    // will become dynamic
+    binding_t jointsIbBinding;     // will become dynamic
+    Buffer* materialsBuffer;
+};
+
+struct RenderPassConfig {
+    RenderPass * renderPass;
+    std::vector<SubpassConfig> subpasses;
+};
 
 struct RenderResources {
     std::unique_ptr<ResourceGroup> rg;
-    RenderPass* renderPass;
-    Subpass* geometrySubpass;
+    RenderPassConfig outputPass;
     std::vector<Drawable*> drawables;
     std::vector<Image*> images;
     Uniforms uniforms;
-    std::vector<HorizonUniforms> horizonUniforms;
-    DefaultPushConstants pushConstants;
     Size2D lastWindowSize;
-    Pipeline* defaultPipeline;
+    binding_t uniformBinding;   // set 0 binding 1
+    binding_t lightsBinding;    // set 0 binding 2
+    binding_t texturesBinding;  // set 0 binding 3
     DescriptorSet* baseDescriptorSet;
-    Pipeline* horizonPipeline;
-    DescriptorSet* horizonDescriptorSet;
-    binding_t uniformBinding;
-    binding_t horizonBinding;
-    binding_t materialsBinding;
-    binding_t jointsMatrixBinding;
-    binding_t jointsLutBinding;
-    binding_t jointsIbBinding;
-    Buffer* materialsBuffer;
-    TransparencyPass* transparencyPasses;
-    DrawCache<std::vector<TransparentObjectPassInfo>> topiCache;
-    int transparentCount;
-    Pipeline* copyPixels;
-    DescriptorSet* copyPixelsDs;
 
-    RenderResources(ResourceGroup* prg, RenderPass* rp);
+    RenderResources(ResourceGroup* prg);
     ~RenderResources();
     Buffer* createBuffer(Scene* scene, resource_t resource);
     Buffer* createStridedBuffer(Scene* scene, resource_t resource,
                                 size_t offset, size_t stride, size_t byteLength,
                                 DType sourceDType, size_t sourceDim,
                                 DType targetDType, size_t targetDim);
-    void drawBackground(int horizonIdx, DrawContext* dc);
     void startDraw(DrawContext* dc, RgDrawState& state);
     void executeDraw(DrawContext* dc, class DrawCommand* command,
                      RgDrawState& state);
-    TransparencyPass* addTransparentPasses(int objectCount);
-    void buildHorizonPipeline();
 };
 
 using Clock = std::chrono::high_resolution_clock;
@@ -195,19 +188,18 @@ struct RenderGraph::impl {
     RenderResources resources;
     Time t0;
 
-    impl(ResourceGroup* rg, RenderPass* rp) : resources(rg, rp), t0(Clock::now()) {}
+    impl(ResourceGroup* rg) : resources(rg), t0(Clock::now()) {}
 };
 
 struct Drawable::impl {
     RgDrawState initialState{
-        .pcs{
-            .model = glm::mat4(1.0f),
-            .textureIndex = -1,
+        .pcs {
+            .model = glm::mat4(1),
+            .modelInv = glm::mat4(1),
             .materialIndex = 0,
-            .jointTableIndex = -1,
         },
         .topology = TRIANGLE_LIST,
-        .geometryPass = true,
+        .geometryPass = false,
         .pcsDirty = true,
         .jointMatrices = nullptr,
     };

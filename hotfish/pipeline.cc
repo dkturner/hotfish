@@ -2,6 +2,7 @@
 #include <stdexcept>
 
 #include "common.hpp"
+#include "debug.hpp"
 
 struct DeferredCreation {
     std::vector<VkPipelineShaderStageCreateInfo> stages;
@@ -120,6 +121,7 @@ class VulkanPipeline : public IVulkanPipeline {
             return;
         auto window = internalRenderPass->resourceGroup->window;
         auto [pipeline, layout] = constructor->create(window, subpass);
+        hf_dbg("pipeline", "\033[97mCreated pipeline {0}", this);
         this->vkPipeline = pipeline;
         this->vkPipelineLayout = layout;
         for (auto shader : constructor->shaders)
@@ -216,6 +218,8 @@ class VulkanPipelineBuilder : public IVulkanPipelineBuilder {
             attr.format = getVulkanFormat(attributes[i].dtype, attributes[i].elementCount);
             def->vertexAttributes.push_back(std::move(attr));
         }
+        hf_dbg("pipeline", "{0}: Added vertex binding {1}, dtype {2}, {3} elements",
+            this, bindingNumber, std::size_t(attributes[0].dtype), attributes[0].elementCount);
         return bindingNumber;
     }
 
@@ -296,8 +300,10 @@ class VulkanPipelineBuilder : public IVulkanPipelineBuilder {
 
     VulkanPipeline* build(ISubpass* subpass) {
         ltrace();
-        return new VulkanPipeline(subpass, std::move(descriptorSets),
-                                  std::move(def), std::move(disposeCallbacks));
+        auto pp = new VulkanPipeline(subpass, std::move(descriptorSets),
+                                     std::move(def), std::move(disposeCallbacks));
+        hf_dbg("pipeline", "{0}: Constructed pipeline {1}", this, pp);
+        return pp;
     }
 
    protected:

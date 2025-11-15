@@ -5,13 +5,24 @@
 #include <iomanip>
 #include <list>
 #include <sstream>
+#include <source_location>
+#include <queue>
 
 #define HOTFISH_SAUCE
 #include "common.hpp"
+#include "debug.hpp"
+#include <hotfish/shadergraph.hpp>
 #include <glslang/Public/ShaderLang.h>
 #include <glslang/SPIRV/GlslangToSpv.h>
 
 using namespace glslang;
+
+#define EMBEDDED_STRING(filename, variable) \
+    extern "C" uint8_t filename##_data[]; extern "C" unsigned filename##_size; \
+    const std::string_view variable = std::string_view(reinterpret_cast<const char*>(filename##_data), filename##_size);
+
+EMBEDDED_STRING(shaders_preamble_vert, VertexPreamble)
+EMBEDDED_STRING(shaders_preamble_frag, FragmentPreamble)
 
 class ShaderCompiler;
 
@@ -27,13 +38,13 @@ private:
     void addOutput(ShaderCompiler* compiler);
 
 public:
-    hotfish::Shader link() {
+    std::vector<uint32_t> link() {
         EShMessages messages = (EShMessages)(EShMsgDefault | EShMsgVulkanRules | EShMsgSpvRules);
         if (!program.link(messages))
             throw hotfish::ShaderCompileError(program.getInfoLog());
         std::vector<uint32_t> spirv;
         GlslangToSpv(*program.getIntermediate(language), spirv);
-        return hotfish::Shader(spirv.begin(), spirv.end());
+        return spirv;
     }
 };
 
@@ -154,18 +165,46 @@ private:
     }
 
 public:
-    void compile(std::string_view source) {
-        const char* ss[1];
-        int ll[1];
-        ss[0] = source.data();
-        ll[0] = source.size();
-        shader.setStringsWithLengths(ss, ll, 1);
+    void compile(const std::vector<std::string>& texts) {
+        std::vector<const char*> str;
+        std::vector<int> len;
+        str.reserve(texts.size());
+        len.reserve(texts.size());
+        for (int i = 0; i < texts.size(); ++ i) {
+            str.push_back(texts[i].c_str());
+            len.push_back(texts[i].size());
+        }
+        shader.setStringsWithLengths(str.data(), len.data(), texts.size());
         EShMessages messages = (EShMessages)(EShMsgDefault | EShMsgVulkanRules | EShMsgSpvRules);
-        if (!shader.parse(&resources, 100, false, messages))
-            throw hotfish::ShaderCompileError(shader.getInfoLog());
+        if (!shader.parse(&resources, 100, false, messages)) {
+            auto log = shader.getInfoLog();
+            int size = 0;
+            for (auto& t: texts) size += t.size();
+            std::string code;
+            code.reserve(size);
+            for (auto& t: texts) code += t;
+            throw hotfish::ShaderCompileError(log, code);
+        }
     }
 
-    hotfish::Shader link() {
+    template <typename... Args>
+    void compile(Args... source) {
+        std::array<std::string_view, sizeof...(source)> sv = { source... };
+        std::array<const char*, sizeof...(source)> ss;
+        std::array<int, sizeof...(source)> ll;
+        for (int i = 0; i < sizeof...(source); ++ i) {
+            ss[i] = sv[i].data();
+            ll[i] = sv[i].size();
+        }
+        shader.setStringsWithLengths(ss.data(), ll.data(), sizeof...(source));
+        EShMessages messages = (EShMessages)(EShMsgDefault | EShMsgVulkanRules | EShMsgSpvRules);
+        if (!shader.parse(&resources, 100, false, messages)) {
+            auto log = shader.getInfoLog();
+            throw hotfish::ShaderCompileError(log);
+        }
+    }
+
+    std::vector<uint32_t> link() {
         ProgramLinker linker(language);
         linker.addOutput(this);
         return linker.link();
@@ -191,17 +230,17 @@ private:
 
     ShaderCompiler build(hotfish::ShaderType type) {
         switch (type) {
-            case hotfish::ShaderType::computeShader:
+            case hotfish::ShaderType::compute:
                 return ShaderCompiler(EShLangCompute);
-            case hotfish::ShaderType::fragmentShader:
+            case hotfish::ShaderType::fragment:
                 return ShaderCompiler(EShLangFragment);
-            case hotfish::ShaderType::vertexShader:
+            case hotfish::ShaderType::vertex:
                 return ShaderCompiler(EShLangVertex);
-            case hotfish::ShaderType::geometryShader:
+            case hotfish::ShaderType::geometry:
                 return ShaderCompiler(EShLangGeometry);
-            case hotfish::ShaderType::tesselationControlShader:
+            case hotfish::ShaderType::tesselationControl:
                 return ShaderCompiler(EShLangTessControl);
-            case hotfish::ShaderType::tesselationEvaluationShader:
+            case hotfish::ShaderType::tesselationEvaluation:
                 return ShaderCompiler(EShLangTessEvaluation);
             default:
                 throw hotfish::ShaderCompileError("invalid shader type");
@@ -240,4 +279,976 @@ HOTFISH_PUBLIC Shader Shader::compile(std::string_view source, ShaderType type) 
     return shader.link();
 }
 
+inline std::ostream& operator <<(std::ostream& s, const GLSLType& t) {
+    s << t.baseType;
+    for (auto d : t.arrayDims)
+        s << "[" << d << "]";
+    return s;
 }
+
+static std::size_t baseAlign(std::string_view gltype) {
+    static std::unordered_map<std::string_view, std::size_t> m = {
+        { "float", 4 }, { "int", 4 }, { "bool", 4 },
+        { "vec2", 8 }, { "vec3", 16 }, { "vec4", 16 },
+        { "mat3", 16*3 }, { "mat4", 16*4 }
+    };
+    auto it = m.find(gltype);
+    if (it == m.end()) throw std::logic_error("invalid gltype " + std::string(gltype));
+    return it->second;
+}
+
+static inline std::size_t glSize(const GLSLType& type, bool std430 = true) {
+    auto b = baseAlign(type.baseType);
+    if (type.arrayDims.size() > 0) {
+        if (!std430 && b < 16) b = 16; // std140
+        for (auto d: type.arrayDims)
+            b *= d;
+    }
+    return b;
+}
+
+void StructureLayout::add(const GLSLType& type, std::string_view name) {
+    std::size_t ofs = offsetOf(size());
+    m_defs.emplace_back(type, name);
+    m_bytesize = ofs + glSize(type);
+    m_offsets.push_back(m_bytesize);
+    m_bytesize = (m_bytesize + 15) & (~15);
+}
+
+void StructureLayout::optimize() {
+    // TODO: reorder parameters for optimal GLSL layout
+}
+
+void DynamicStructArray::copyFrom(const DynamicStructArray& other) {
+    n = other.size();
+    m_data.resize(layout.byteSize() * n);
+    for (int i = 0; i < layout.size(); ++i) {
+        for (int j = 0; j < other.layout.size(); ++j) {
+            if (layout[i].name == other.layout[j].name) {
+                size_t dofs = layout.offsetOf(i);
+                size_t sofs = other.layout.offsetOf(j);
+                const size_t dstride = layout.byteSize();
+                const size_t sstride = other.layout.byteSize();
+                const size_t m = glSize(layout[i].type);
+                for (int k = 0; k < n; ++k) {
+                    std::memcpy(m_data.data() + dofs, other.m_data.data() + sofs, m);
+                    dofs += dstride;
+                    sofs += sstride;
+                }
+                break;
+            }
+        }
+    }
+}
+
+
+namespace shader {
+
+using Node = AbstractShaderNode;
+using SymbolMap = std::unordered_map<AbstractOutput*, std::string>;
+
+static thread_local Node* contextNode;
+
+template <typename T>
+inline bool contains(const std::vector<T>& items, const T& item) {
+    return std::find(items.begin(), items.end(), item) != items.end();
+}
+
+template <typename T>
+inline int index(const std::vector<T>& items, const T& item) {
+    return std::distance(items.begin(), std::find(items.begin(), items.end(), item));
+}
+
+HOTFISH_PUBLIC AbstractShaderNode::AbstractShaderNode(AbstractNodeContainer* graph, std::string_view name) {
+    this->graph = graph;
+    this->nodeName = name;
+    contextNode = this;
+}
+
+HOTFISH_PUBLIC Node* AbstractShaderNode::context() {
+    return contextNode;
+}
+
+static inline std::string repr(std::string_view prefix, std::string_view fname) {
+    std::stringstream s;
+    if (prefix.size() > 0)
+        s << prefix << '_';
+    for (auto ch : fname) {
+        if ('a' <= ch && ch <= 'z' || 'A' <= ch && ch <= 'Z' || '0' <= ch && ch <= '9')
+            s << ch;
+        else if (ch == ' ')
+            s << "__";
+        else
+            s << "_" << std::hex << std::setw(2) << std::setfill('0') << int(ch);
+    }
+    return s.str();
+}
+
+class CodeGen : public AbstractShaderNodeVisitor {
+public:
+    std::ostream& str;
+    const std::vector<Node*>& nodes;
+    const std::vector<StageTransitionNode*>& transitions;
+    std::unordered_map<AbstractOutput*, std::string>& symtab;
+
+    static inline bool emit_lit(std::ostream& s, Input<Vec3f>* in) noexcept {
+        if (in == nullptr) return false;
+        auto& v = in->defaultValue();
+        s << "vec3(" << v.x << "," << v.y << "," << v.z << ")";
+        return true;
+    }
+
+    static inline bool emit_lit(std::ostream& s, Input<Vec4f>* in) noexcept {
+        if (in == nullptr) return false;
+        auto& v = in->defaultValue();
+        s << "vec4(" << v.x << "," << v.y << "," << v.z << "," << v.w << ")";
+        return true;
+    }
+
+    static inline bool emit_lit(std::ostream& s, Input<RGB>* in) noexcept {
+        if (in == nullptr) return false;
+        auto& v = in->defaultValue();
+        s << "vec3(" << v.r << "," << v.g << "," << v.b << ")";
+        return true;
+    }
+
+    static inline bool emit_lit(std::ostream& s, Input<RGBA>* in) noexcept {
+        if (in == nullptr) return false;
+        auto& v = in->defaultValue();
+        s << "vec4(" << v.r << "," << v.g << "," << v.b << "," << v.a << ")";
+        return true;
+    }
+
+    static inline bool emit_lit(std::ostream& s, Input<float>* in) noexcept {
+        if (in == nullptr) return false;
+        auto& v = in->defaultValue();
+        s << v;
+        return true;
+    }
+
+    static inline bool emit_lit(std::ostream& s, Input<int>* in) noexcept {
+        if (in == nullptr) return false;
+        auto& v = in->defaultValue();
+        s << v;
+        return true;
+    }
+
+    static std::ostream& literal(std::ostream& s, AbstractInput& in) {
+        if (emit_lit(s, dynamic_cast<Input<Vec3f>*>(&in))) return s;
+        if (emit_lit(s, dynamic_cast<Input<Vec4f>*>(&in))) return s;
+        if (emit_lit(s, dynamic_cast<Input<RGB>*>(&in))) return s;
+        if (emit_lit(s, dynamic_cast<Input<RGBA>*>(&in))) return s;
+        if (emit_lit(s, dynamic_cast<Input<float>*>(&in))) return s;
+        if (emit_lit(s, dynamic_cast<Input<int>*>(&in))) return s;
+        throw std::logic_error("not implemented");
+    }
+
+    struct InputStreamer {
+        CodeGen* cg;
+        AbstractInput& in;
+        InputStreamer(CodeGen* cg, AbstractInput& in) : cg(cg), in(in) {}
+        friend inline std::ostream& operator << (std::ostream& s, const InputStreamer& me) {
+            auto src = me.in.source();
+            if (src != nullptr) return s << me.cg->symtab[src];
+            //if (me.in.binding() != nullptr) return s << repr("b", me.in.binding()->name());
+            return literal(s, me.in);
+        }
+    };
+
+    InputStreamer input(AbstractInput& in) { return InputStreamer(this, in); }
+
+    struct DeclStreamer {
+        CodeGen* cg;
+        AbstractOutput* out;
+        friend inline std::ostream& operator << (std::ostream& s, const DeclStreamer& me) {
+            return s << "const " << me.out->glType() << " " << me.cg->symtab[me.out];
+        }
+    };
+
+    DeclStreamer declare(AbstractOutput* output) { return DeclStreamer(this, output); }
+
+    CodeGen(std::ostream& str, const std::vector<Node*>& nodes,
+            const std::vector<StageTransitionNode*>& transitions,
+            std::unordered_map<AbstractOutput*, std::string>& symtab)
+        : str(str), nodes(nodes), transitions(transitions), symtab(symtab) {}
+
+    void visit(TextureSample* node) override {
+        if (!node->rgba.isConnected()) return;
+        str << declare(&node->rgba) << " = (" << input(node->image) << " < 0 ? "
+            << input(node->defaultColor) << " : texture(samplers["
+            << input(node->image) << "], " << input(node->uv) << "));"
+            << std::endl;
+    }
+    void visit(NormalMap* node) override {
+        str << declare(&node->mappedNormal) << " = normalMap("
+            << input(node->rgb) << ", " << input(node->normal) << ", "
+            << input(node->tangent) << ", " << input(node->strength) << ");"
+            << std::endl;
+    }
+    void visit(BumpMap* node) override {
+        str << declare(&node->bumpedNormal) << " = bumpMap("
+            << input(node->height) << ", xVertexPosition, " << input(node->normal) << ", "
+            << input(node->tangent) << ", " << input(node->strength) << ", " 
+            << input(node->distance) << ");" << std::endl;
+    }
+    void visit(PhysicallyBasedMaterial* node) override {
+        if (!node->color.isConnected()) return;
+        str << declare(&node->color)
+            << " = pbr(" 
+            << "xVertexPosition"
+            << "," << input(node->normal) 
+            << "," << "V"
+            << "," << input(node->baseColor)
+            << "," << input(node->metallic) 
+            << "," << input(node->roughness)
+            << "," << input(node->IOR) 
+            << "," << input(node->alpha) 
+            << ");" << std::endl;
+    }
+    void visit(StageTransitionNode* node, const GLSLType& glType) override {
+        bool isIncoming = false;
+        for (auto in : node->inputs()) {
+            if (!contains(nodes, in->source()->node())) {
+                isIncoming = true;
+                break;
+            }
+        }
+        // int id = index(transitions, node);
+        // std::string name = "x" + std::to_string(id);
+        const std::string& name = node->id;
+        if (isIncoming)
+            str << declare(node->output()) << " = " << name << ";" << std::endl;
+        else
+            str << name << " = " << input(*node->input()) << ";" << std::endl;
+    }
+    void visit(BinaryOperation* node) override {
+        const auto& in = node->inputs();
+        str << declare(node->outputs()[0]) << " = ";
+        if (node->op == BinaryOperator::pow)
+            str << "pow(" << input(*in[0]) << ", " << input(*in[1]) << ");" << std::endl;
+        else
+            str << input(*in[0]) << char(node->op) << input(*in[1]) << ";" << std::endl;
+    }
+    void visit(ArrayLookup* node) override {
+        str << declare(&node->result()) << " = " << input(node->array()) << "["
+            << input(node->index()) << "];" << std::endl;
+    }
+    void visit(MakeVec4* node) override {
+        if (node->xyzw.isConnected())
+            str << declare(&node->xyzw) << " = vec4(" << input(node->x) << ","
+                << input(node->y) << "," << input(node->z) << ","
+                << input(node->w) << ");" << std::endl;
+    }
+    void visit(Vec4Split* node) override {
+        int i = 0;
+        for (auto out : node->outputs()) {
+            if (out->isConnected())
+                str << declare(out) << " = " << input(node->xyzw) << "[" << i << "];" << std::endl;
+            ++i;
+        }
+    }
+    void visit(MakeRGBA* node) override {
+        if (node->rgba.isConnected())
+            str << declare(&node->rgba) << " = vec4(" << input(node->r) << ","
+                << input(node->g) << "," << input(node->b) << ","
+                << input(node->a) << ");" << std::endl;
+    }
+    void visit(RGBASplit* node) override {
+        int i = 0;
+        for (auto out : node->outputs()) {
+            if (out->isConnected())
+                str << declare(out) << " = " << input(node->rgba) << "[" << i
+                    << "];" << std::endl;
+            ++i;
+        }
+    }
+    void visit(MakeVec3* node) override {
+        if (node->xyz.isConnected())
+            str << declare(&node->xyz) << " = vec3(" << input(node->x) << ","
+                << input(node->y) << "," << input(node->z) << ");" << std::endl;
+    }
+    void visit(Vec3Split* node) override {
+        int i = 0;
+        for (auto out : node->outputs()) {
+            if (out->isConnected())
+                str << declare(out) << " = " << input(node->xyz) << "[" << i
+                    << "];" << std::endl;
+            ++i;
+        }
+    }
+    void visit(MakeVec2* node) override {
+        if (node->xy.isConnected())
+            str << declare(&node->xy) << " = vec2(" << input(node->x) << ","
+                << input(node->y) << ");" << std::endl;
+    }
+    void visit(Vec2Split* node) override {
+        int i = 0;
+        for (auto out : node->outputs()) {
+            if (out->isConnected())
+                str << declare(out) << " = " << input(node->xy) << "[" << i
+                    << "];" << std::endl;
+            ++i;
+        }
+    }
+    void visit(MakeRGB* node) override {
+        if (node->rgb.isConnected())
+            str << declare(&node->rgb) << " = vec3(" << input(node->r) << ","
+                << input(node->g) << "," << input(node->b) << ");" << std::endl;
+    }
+    void visit(MixRGB* node) override {
+        if (node->rgb.isConnected())
+            str << declare(&node->rgb) << " = mix(" << input(node->rgb1) << ", "
+                << input(node->rgb2) << ", " << input(node->factor) << ");"
+                << std::endl;
+    }
+    void visit(RGBSplit* node) override {
+        int i = 0;
+        for (auto out : node->outputs()) {
+            if (out->isConnected())
+                str << declare(out) << " = " << input(node->rgb) << "[" << i
+                    << "];" << std::endl;
+            ++i;
+        }
+    }
+    void visit(LocalToWorld* node) override {
+        if (!node->world.isConnected()) return;
+        //str << declare(&node->world) << " = (pc.model * vec4(" << input(node->local) << ", 1)).xyz;" << std::endl;
+        // TODO: handle vector transforms correctly
+        str << declare(&node->world) << " = transpose(inverse(mat3(pc.model))) * " << input(node->local) << ";" << std::endl;
+    }
+    void visit(VertexPosition* node) override {
+        str << "const vec4 posWS = pc.model * " << input(node->position) << ";" << std::endl;
+        str << "xVertexPosition = posWS.xyz;" << std::endl;
+        str << "gl_Position = _cam.proj * _cam.view * posWS;" << std::endl;
+        str << "xCameraPosition = _cam.viewInv[3].xyz;" << std::endl;
+    }
+    void visit(HorizonPlane* node) override {
+        str << "const vec2 xy = vec2(gl_VertexIndex == 2 ? 3.0 : -1.0," << std::endl;
+        str << "                     gl_VertexIndex == 1 ? 3.0 : -1.0);" << std::endl;
+        str << "gl_Position = vec4(xy.x, xy.y, 0.999, 1.0);" << std::endl;
+        str << "const vec4 cph = inverse(_cam.view) * vec4(0,0,0,1);" << std::endl;
+        str << "xCameraPosition = _cam.viewInv[3].xyz;" << std::endl;
+        str << "const vec4 vph = _cam.viewInv * _cam.projInv * vec4(xy.x, xy.y, 0.999, 1);" << std::endl;
+        str << "xVertexPosition = vec3(vph.x, vph.y, vph.z) / vph.w;" << std::endl;
+    }
+    void visit(Skybox* node) override {
+        str << declare(&node->color) << " = skybox(" << input(node->origin)
+            << ", " << input(node->ray) << ", " << input(node->groundZ) << ");"
+            << std::endl;
+    }
+    void visit(CameraPosition* node) override {
+        str << declare(&node->position) << " = xCameraPosition;" << std::endl;
+    }
+    void visit(CameraRay* node) override {
+        str << declare(&node->ray) << " = normalize(xVertexPosition - xCameraPosition);" << std::endl;
+    }
+    void visit(FragmentColor* node) override {
+        str << "outColor = " << input(node->color) << ";" << std::endl;
+    }
+    inline std::string bindingExpr(BindingNode* node) const {
+        switch (node->scope()) {
+            case BindingScope::VERTEX:
+                return repr("v", node->bindingName());
+            case BindingScope::MATERIAL: 
+                return "materials[pc.materialIndex]." +repr("m", node->bindingName()); 
+            default: throw std::logic_error("not implemented");
+        }
+    }
+    void visit(BindingNode* node) override {
+        auto out = node->outputs()[0];
+        if (node->glType().baseType[0] == '_')
+            symtab[out] = bindingExpr(node);
+        else
+            str << declare(out) << " = " << bindingExpr(node) << ";" << std::endl;
+    }
+};
+
+std::string stageIO(const std::vector<NameDef>& ins, const std::vector<NameDef>& outs) {
+    std::stringstream s;
+    for (int i = 0; i < ins.size(); ++i)
+        s << "layout(location = " << i << ") in " << ins[i].type
+          << " " << ins[i].name << ";" << std::endl;
+    for (int i = 0; i < outs.size(); ++ i)
+        s << "layout(location = " << i << ") out " << outs[i].type
+          << " " << outs[i].name << ";" << std::endl;
+    return s.str();
+}
+
+std::string structDef(std::string_view structName, std::string_view prefix, const StructureLayout& layout) {
+    std::stringstream s;
+    s << "struct " << structName << "{" << std::endl;
+    for (auto p : layout)
+        s << " " << p.type << " " << repr(prefix, p.name) << ";" << std::endl;
+    int pad = layout.pad();
+    if (pad != 0) {
+        const int n = pad / 4;
+        for (int i = 0; i < n; ++ i)
+            s << " int pad___" << i << ";" << std::endl;
+    }
+    s << "};" << std::endl;
+    return s.str();
+}
+
+std::string structLayout(std::string_view layout, std::string_view prefix, const std::vector<NameDef>& defs, std::string_view name) {
+    std::stringstream s;
+    s << layout << " {" << std::endl;
+    for (const auto& d : defs)
+        s << " " << d.type << " " << repr(prefix, d.name) << ";" << std::endl;
+    s << "} " << name << ";" << std::endl;
+    return s.str();
+}
+
+struct ShaderStageDefImpl {
+    std::string main;
+    std::vector<AbstractShaderNode*> nodes;
+    std::vector<VertexInput> vertexInputs;
+};
+
+HOTFISH_PUBLIC ShaderStageDef::ShaderStageDef(ShaderDef* def, ShaderStageDef::ShaderType type)
+    : impl(std::make_unique<ShaderStageDefImpl>()), shaderDef(def), type(type) {}
+HOTFISH_PUBLIC ShaderStageDef::ShaderStageDef(ShaderStageDef&&) noexcept = default;
+HOTFISH_PUBLIC ShaderStageDef& ShaderStageDef::operator =(ShaderStageDef&&) noexcept = default;
+HOTFISH_PUBLIC ShaderStageDef::~ShaderStageDef() {}
+
+static inline std::string nodeId(AbstractShaderNode *node) {
+    auto st = dynamic_cast<StageTransitionNode*>(node);
+    if (st != nullptr)
+        return "st_" + st->id;
+    else
+        return "node_" + std::to_string(reinterpret_cast<std::size_t>(node));
+}
+
+HOTFISH_PUBLIC std::string ShaderStageDef::dotGraph() const {
+    std::stringstream str;
+    str << "digraph ";
+    switch(type) {
+        case ShaderType::fragmentShader: str << "fragment"; break;
+        case ShaderType::vertexShader: str << "vertex"; break;
+        case ShaderType::computeShader: str << "compute"; break;
+        case ShaderType::tesselationControlShader: str << "tess_ctrl"; break;
+        case ShaderType::tesselationEvaluationShader: str << "tess_eval"; break;
+        default: str << "unknown"; break;
+    }
+    str << "_shader {" << std::endl;
+    str << "rankdir=LR; splines=true; node [shape=plaintext]; label=\"";
+    switch(type) {
+        case ShaderType::fragmentShader: str << "Fragment Shader"; break;
+        case ShaderType::vertexShader: str << "Vertex Shader"; break;
+        case ShaderType::computeShader: str << "Compute Shader"; break;
+        case ShaderType::tesselationControlShader: str << "Tesselation Control Shader"; break;
+        case ShaderType::tesselationEvaluationShader: str << "Tesselation Evaluation Shader"; break;
+        default: str << "Unknown Shader"; break;
+    }
+    str << "\";" << std::endl;
+    for (auto& i : inputs)
+        str << repr("st", i.name) << " [shape=\"box\", label=<Input<BR/><I>" << i.type << "</I> <B>" << i.name << "</B>>];" << std::endl;
+    for (auto& o : outputs)
+        str << repr("st", o.name) << " [shape=\"box\", label=<Output<BR/><I>" << o.type << "</I> <B>" << o.name << "</B>>];" << std::endl;
+    for (auto n : impl->nodes) {
+        auto& ins = n->inputs();
+        auto& outs = n->outputs();
+        const int m = std::max(ins.size(), outs.size());
+        auto st = dynamic_cast<StageTransitionNode*>(n);
+        std::string nid = nodeId(n);
+        if (st != nullptr) {
+            str << nid << " [shape=\"box\", label=<<I>"
+                << st->input()->glType() << "</I> <B>" << st->id << "</B>>];"
+                << std::endl;
+        } else {
+            str << nid << " [label=<<TABLE BORDER=\"1\" CELLBORDER=\"0\" CELLSPACING=\"0\">";
+            str << "<TR><TD COLSPAN=\"3\" BGCOLOR=\"lightgray\"><B>";
+            str << n->name() << "</B></TD></TR>" << std::endl;
+            for (int i = 0; i < m; ++ i) {
+                str << "<TR>";
+                if (i < ins.size()) 
+                    str << "<TD PORT=\"in" << ins[i] << "\" ALIGN=\"LEFT\"><I>" << ins[i]->glType() << "</I> <B>" << ins[i]->name() << "</B></TD>";
+                else
+                    str << "<TD></TD>";
+                str << "<TD>|</TD>";
+                if (i < outs.size())
+                    str << "<TD PORT=\"out" << outs[i] << "\" ALIGN=\"RIGHT\"><I>" << outs[i]->glType() << "</I> <B>" << outs[i]->name() << "</B></TD>";
+                else
+                    str << "<TD></TD>";
+                str << "</TR>" << std::endl;
+            }
+            str << "</TABLE>>];" << std::endl;
+        }
+        for (int i = 0; i < ins.size(); ++ i) {
+            auto src = ins[i]->source();
+            if (src != nullptr) {
+                auto it = std::find(impl->nodes.begin(), impl->nodes.end(), src->node());
+                if (it != impl->nodes.end())
+                    str << nodeId(src->node()) << ":out" << src << " -> " << nid
+                        << ":in" << ins[i] << ";" << std::endl;
+            }
+        }
+    }
+    str << "}" << std::endl;
+    return str.str();
+}
+
+struct ShaderDefImpl {
+    ShaderGraph graph = {};
+};
+
+HOTFISH_PUBLIC ShaderDef::ShaderDef()
+    : impl(std::make_unique<ShaderDefImpl>()), stages(), parameters(), pushConstants(), textures() {}
+HOTFISH_PUBLIC ShaderDef::ShaderDef(ShaderDef&& x) noexcept
+    : impl(std::move(x.impl)),
+      stages(std::move(x.stages)),
+      vertexInputs(std::move(x.vertexInputs)),
+      parameters(std::move(x.parameters)),
+      pushConstants(std::move(x.parameters)),
+      defaultValues(std::move(x.defaultValues)),
+      textures(std::move(x.textures)) {
+    for (auto& s : stages) s.shaderDef = this;
+}
+HOTFISH_PUBLIC ShaderDef& ShaderDef::operator=(ShaderDef&& x) noexcept {
+    if (this != &x) {
+        impl = std::move(x.impl);
+        stages = std::move(x.stages);
+        vertexInputs = std::move(x.vertexInputs);
+        parameters = std::move(x.parameters);
+        pushConstants = std::move(x.pushConstants);
+        defaultValues = std::move(x.defaultValues);
+        textures = std::move(x.textures);
+        for (auto& s : stages) s.shaderDef = this;
+    }
+    return *this;
+}
+HOTFISH_PUBLIC ShaderDef::~ShaderDef() = default;
+
+HOTFISH_PUBLIC std::string ShaderDef::dotGraph() const {
+    std::stringstream str;
+    str << "digraph shader_graph { rankdir=LR; newrank=true; splines=true; " << std::endl;
+    for (auto& stg : stages)
+        str << "subgraph cluster_" << stg.dotGraph().substr(8);
+    str << "}" << std::endl;
+    return str.str();
+}
+
+static std::size_t dagHash(Node* node) {
+    std::hash<std::string> hf;
+    std::size_t h = hf(typeid(node).name());
+    std::size_t c = 0;
+    for (auto i : node->inputs()) {
+        auto src = i->source();
+        if (src == nullptr) continue;
+        std::size_t u = hf(std::string(i->name()));
+        std::size_t v = hf(std::string(src->name()));
+        std::size_t m = dagHash(src->node());
+        c += hashmix(u, v, m);
+    }
+    return hashmix(h, c);
+}
+
+HOTFISH_PUBLIC std::size_t ShaderDef::hash() const {
+    std::set<Node*> nodes(impl->graph.nodes().begin(), impl->graph.nodes().end());
+    for (auto& l : impl->graph.links())
+        nodes.erase(l.source->node());
+    std::size_t h = 0;
+    // order doesn't matter for the terminal nodes
+    for (auto n : nodes)
+        h += dagHash(n);
+    return h;
+}
+
+struct DefBuilder {
+    using StagePtr = ShaderDef::StagePtr;
+    ShaderGraph* graph;
+    ShaderDef def;
+    std::unordered_map<std::string, VertexParameter> vertexAttributes;
+    std::unordered_multimap<std::string, AbstractInput*> parameters;
+    std::unordered_multimap<std::string, AbstractInput*> vertexInputs;
+    std::vector<StageTransitionNode*> transitions;
+    std::vector<Node*> vertexOutputs;
+    std::vector<Node*> fragmentOutputs;
+    std::vector<NameDef> pushConstants;
+    StagePtr vertex;
+    StagePtr fragment;
+
+    DefBuilder(const ShaderGraph& graph,
+               const VertexParameters& vertexParameters)
+        : def() {
+        def.impl->graph = graph; // Make a copy
+        this->graph = &def.impl->graph;
+        for (auto& a : vertexParameters)
+            this->vertexAttributes.insert_or_assign(a.name, a);
+    }
+
+    void build() {
+        vertex = def.add(ShaderStageDef::vertexShader);
+        fragment = def.add(ShaderStageDef::fragmentShader);
+        vertex->outputs.emplace_back(glType<Vec3f>(), "xVertexPosition");
+        fragment->inputs.emplace_back(glType<Vec3f>(), "xVertexPosition");
+        vertex->outputs.emplace_back(glType<Vec3f>(), "xCameraPosition");
+        fragment->inputs.emplace_back(glType<Vec3f>(), "xCameraPosition");
+        add_default_attributes();
+        int loc = 0;
+        for (auto [n, t] : this->vertexAttributes) {
+            vertex->impl->vertexInputs.emplace_back(t.type, repr("v", n), loc);
+            def.vertexInputs.emplace_back(t.type, n, loc);
+            ++loc;
+        }
+        add_missing_outputs();
+        upcast_inputs();
+        split_shaders();
+        vertex->impl->nodes = topo_sort(vertex->impl->nodes);
+        fragment->impl->nodes = topo_sort(fragment->impl->nodes);
+        for (int i = 0; i < transitions.size(); ++i) {
+            vertex->outputs.emplace_back(transitions[i]->output()->glType(), transitions[i]->id);
+            fragment->inputs.emplace_back(transitions[i]->input()->glType(), transitions[i]->id);
+        }
+        std::stringstream vertexMain;
+        std::stringstream fragmentMain;
+        vertexMain << "void main() {" << std::endl;
+        fragmentMain
+            << "void main() {" << std::endl
+            << "const vec3 V = normalize(xCameraPosition - xVertexPosition);"
+            << std::endl;
+        auto vertexSymbols = generate_symbols(vertex->impl->nodes, vertexMain);
+        auto fragmentSymbols = generate_symbols(fragment->impl->nodes, fragmentMain);
+        CodeGen vcg(vertexMain, vertex->impl->nodes, transitions, vertexSymbols);
+        for (auto n : vertex->impl->nodes) n->receive(&vcg);
+        CodeGen fcg(fragmentMain, fragment->impl->nodes, transitions, fragmentSymbols);
+        for (auto n : fragment->impl->nodes) n->receive(&fcg);
+        vertexMain << "}" << std::endl;
+        fragmentMain << "}" << std::endl;
+        vertex->impl->main = vertexMain.str();
+        fragment->impl->main = fragmentMain.str();
+        def.pushConstants = pushConstants;
+        std::vector<NameDef> params;
+        params.reserve(parameters.size());
+        for (auto [k, v] : parameters)
+            params.emplace_back(v->glType(), k);
+        def.parameters = params;
+        hf_dbg("shader", "Shader definition: {0} vertex nodes, {1} fragment nodes, {2} parameters",
+            vertex->impl->nodes.size(), fragment->impl->nodes.size(), params.size());
+    }
+
+    SymbolMap generate_symbols(std::vector<Node*>& nodes, std::stringstream& main) {
+        int count = 0;
+        SymbolMap map;
+        for (auto n : nodes) {
+            for (auto o : n->outputs()) {
+                auto name = std::string("t") + std::to_string(count);
+                map[o] = name;
+                // main << o->glType() << " " << name << ";" << std::endl;
+                ++count;
+            }
+        }
+        return map;
+    }
+
+    void add_default_attributes() {
+        // for (auto vp : { VertexParameter::position() })
+        //     vertexAttributes.try_emplace(vp.name, vp);
+        pushConstants.emplace_back(glType<Mat4f>(), "model");
+        pushConstants.emplace_back(glType<Mat4f>(), "modelInv");
+        pushConstants.emplace_back(glType<int>(), "materialIndex");
+    }
+
+    void add_missing_outputs() {
+        for (auto n : graph->nodes()) {
+            if (dynamic_cast<FragmentOutput*>(n) != nullptr)
+                fragmentOutputs.push_back(n);
+            else if (dynamic_cast<VertexOutput*>(n) != nullptr)
+                vertexOutputs.push_back(n);
+        }
+        if (vertexOutputs.empty()) {
+            auto glPos = graph->add<VertexPosition>();
+            glPos->position = binding("position");
+            vertexOutputs.push_back(glPos);
+        }
+        if (fragmentOutputs.empty()) {
+            // this will be a boring shader...
+            auto clr = graph->add<FragmentColor>();
+            auto pbr = graph->add<PhysicallyBasedMaterial>();
+            clr->color = &pbr->color;
+            fragmentOutputs.push_back(clr);
+        }
+    }
+
+    void split_shaders() {
+        std::deque<Node*> fq, vq;
+        std::copy(vertexOutputs.begin(), vertexOutputs.end(), std::back_inserter(vq));
+        std::copy(fragmentOutputs.begin(), fragmentOutputs.end(), std::back_inserter(fq));
+        std::set<Node*> vn;
+        std::set<Node*> fn;
+        for (auto n : graph->nodes()) {
+            if (!n->stageValidity().anySet(NodeStageValidity::FRAGMENT)) {
+                vq.push_back(n);
+                for (auto o : n->outputs())
+                    for (auto t : o->targets())
+                        if (t->glType().baseType[0] == '_')
+                            vq.push_back(t->node());
+            }
+        }
+        vertex_closure(vn, vq);
+        while (!fq.empty()) {
+            auto n = fq.front(); fq.pop_front();
+            fn.emplace(n);
+            for (auto i : n->inputs()) {
+                auto src = i->source();
+                if (src == nullptr || fn.contains(src->node())) continue;
+                if (dynamic_cast<StageTransitionNode*>(src->node()) != nullptr) {
+                    fn.emplace(src->node());
+                    vq.push_back(src->node());
+                } else if (vn.contains(src->node())) {
+                    auto xn = i->makeTransition();
+                    transitions.push_back(xn);
+                    fn.emplace(xn);
+                    vq.push_back(xn);
+                    auto bn = dynamic_cast<BindingNode*>(src->node());
+                    if (bn != nullptr && bn->scope() == BindingScope::VERTEX) {
+                        if (dynamic_cast<VertexAttributeBinding<Vec3f>*>(src->node())) {
+                            // fragment shader operates in world space by default,
+                            // and vertex attributes are in local space by default,
+                            // so we need to convert to world coordinates in the
+                            // vertex shader
+                            auto ltw = graph->add<LocalToWorld>();
+                            graph->sandwich(&ltw->local, &ltw->world, xn->input());
+                            vq.push_back(ltw);
+                        }
+                    }
+                } else {
+                    fq.push_back(src->node());
+                }
+            }
+        }
+        vertex_closure(vn, vq);  // in case we added vertex nodes
+        vertex->impl->nodes.reserve(vertex->impl->nodes.size() + vn.size());
+        std::copy(vn.begin(), vn.end(), std::back_inserter(vertex->impl->nodes));
+        fragment->impl->nodes.reserve(fn.size());
+        std::copy(fn.begin(), fn.end(), std::back_inserter(fragment->impl->nodes));
+    }
+
+    void vertex_closure(std::set<Node*>& vn, std::deque<Node*>& vq) {
+        while (!vq.empty()) {
+            auto n = vq.front(); vq.pop_front();
+            if (vn.contains(n)) continue; // already seen
+            if (!n->stageValidity().anySet(NodeStageValidity::VERTEX))
+                throw ShaderCompileError(
+                    typeid(n).name() +
+                    std::string(": non-vertex node used in vertex logic"));
+            vn.emplace(n);
+            for (auto i : n->inputs()) {
+                auto src = i->source();
+                if (src == nullptr || vn.contains(src->node())) continue;
+                vq.push_back(src->node());
+            }
+        }
+    }
+
+    template <typename T>
+    BindingNode* cons_binding(BindingScope scope, std::string_view name) {
+        switch (scope) {
+            case BindingScope::VERTEX: return graph->add<VertexAttributeBinding<T>>(name);
+            case BindingScope::MATERIAL: return graph->add<ParameterBinding<T>>(name);
+        }
+        throw std::logic_error("not implemented");
+    }
+
+    BindingNode* create_binding_node(AbstractInput* in, BindingScope scope) {
+        if (in->glType().arrayDims.size() > 0) throw std::logic_error("array bindings not supported");
+        const auto& glType = (scope == BindingScope::VERTEX) ? vertexAttributes[in->binding()->name()].type : in->glType();
+        if (glType.arrayDims.size() > 0) 
+            return cons_binding<ArrayRef>(scope, in->binding()->name());
+        const auto& type = glType.baseType;
+        if (type == "vec3") return cons_binding<Vec3f>(scope, in->binding()->name());
+        else if (type == "vec4") return cons_binding<Vec4f>(scope, in->binding()->name());
+        else if (type == "float") return cons_binding<float>(scope, in->binding()->name());
+        else if (type == "int") return cons_binding<int>(scope, in->binding()->name());
+        else if (type == "vec2") return cons_binding<Vec2f>(scope, in->binding()->name());
+        throw std::logic_error("not implemented");
+    }
+
+    void upcast_inputs() {
+        for (auto n : graph->nodes()) {
+            auto t = dynamic_cast<StageTransitionNode*>(n);
+            if (t != nullptr) transitions.push_back(t);
+            for (auto i : n->inputs()) {
+                if (i->source() != nullptr)
+                    continue;
+                if (i->binding() != nullptr) {
+                    auto it = vertexAttributes.find(i->binding()->name());
+                    if (it == vertexAttributes.end()) {
+                        if (i->glType().baseType.starts_with("_"))
+                            continue; // TODO: this isn't quite right
+                        auto b = create_binding_node(i, BindingScope::MATERIAL);
+                        graph->link(b->valueOutput(), i);
+                        auto si = def.defaultValues.addMember(i->glType(), i->binding()->name());
+                        auto texInput = dynamic_cast<Input<ImageUri>*>(i);
+                        if (texInput != nullptr) {
+                            def.textures.push_back(i->binding()->name());
+                            def.defaultValues.member<int32_t>(si) = -1;
+                        } else {
+                            i->copyDefaultValue(def.defaultValues, si);
+                        }
+                        parameters.insert({i->binding()->name(), i});
+                    } else {
+                        auto b = create_binding_node(i, BindingScope::VERTEX);
+                        graph->link(b->valueOutput(), i);
+                        vertexInputs.insert({i->binding()->name(), generate_upcast(i, it->second.type)});
+                    }
+                }
+            }
+        }
+    }
+
+    AbstractInput* generate_upcast(AbstractInput* in, GLSLType glType) {
+        if (in->glType() == glType)
+            return in;
+        if (in->glType().baseType[0] == '_') // internal types with special handling
+            return in;
+        if (in->glType().arrayDims.size() > 0)
+            throw std::logic_error("array upcasts not implemented");
+        if (in->glType().baseType == "vec4") {
+            if (glType.baseType == "vec3") {
+                auto split = graph->add<Vec3Split>();
+                auto cons = graph->add<MakeVec4>();
+                cons->x = &split->x;
+                cons->y = &split->y;
+                cons->z = &split->z;
+                graph->sandwich(&split->xyz, &cons->xyzw, in);
+                return &split->xyz;
+            }
+        }
+        throw ShaderCompileError(std::string("Cannot convert ") +
+                                 std::string(glType.baseType) + std::string(" to ") +
+                                 std::string(in->glType().baseType));
+    }
+
+    std::vector<Node*> topo_sort(const std::vector<Node*>& na) {
+        const int n = na.size();
+        std::vector<int> indeg (n, 0);
+        for (int i = 0; i < n; ++ i) {
+            for (auto in : na[i]->inputs())
+                if (in->source() != nullptr && contains(na, in->source()->node()))
+                    ++indeg[i];
+        }
+        std::queue<int> q;
+        for (int u = 0; u < n; ++ u)
+            if (indeg[u] == 0) q.push(u);
+        std::vector<Node*> sorted;
+        sorted.reserve(n);
+        while (!q.empty()) {
+            int u = q.front(); q.pop();
+            sorted.push_back(na[u]);
+            for (auto out : na[u]->outputs()) {
+                for (auto dest : out->targets()) {
+                    auto it = std::find(na.begin(), na.end(), dest->node());
+                    if (it == na.end())
+                        continue; // not in the subgraph
+                    int v = it - na.begin();
+                    if (--indeg[v] == 0) q.push(v);
+                }
+            }
+        }
+        if (sorted.size() != n)
+            throw hotfish::ShaderCompileError("shader graph contains a cycle");
+        return sorted;
+    }
+};
+
+HOTFISH_PUBLIC ShaderDef ShaderGraph::compile(const VertexParameters& vertexParameters) const {
+    auto builder = DefBuilder(*this, vertexParameters);
+    builder.build();
+    return std::move(builder.def);
+}
+
+static void validatePipelineBinding(const ShaderDef* shaderDef, const ExecutableShaderStage* stage) {
+    auto buildIndex = [](const StructureLayout& layout) {
+        std::unordered_map<std::string_view, const GLSLType*> index;
+        index.reserve(layout.size());
+        for (const auto& entry : layout) index.emplace(entry.name, &entry.type);
+        return index;
+    };
+    const auto parameterIndex = buildIndex(stage->pipeline.parameters);
+    const auto pushConstantIndex = buildIndex(stage->pipeline.pushConstants);
+
+    auto validateLayout = [](const auto& index,
+                             const std::vector<NameDef>& required,
+                             std::string_view label) {
+        for (const auto& req : required) {
+            auto it = index.find(std::string_view(req.name));
+            if (it == index.end()) {
+                throw hotfish::ShaderCompileError(
+                    std::string("pipeline missing ") + std::string(label) +
+                    " '" + req.name + "'");
+            }
+            if (!(*(it->second) == req.type)) {
+                std::ostringstream oss;
+                oss << "pipeline " << label << " '" << req.name
+                    << "' type mismatch (expected " << req.type << ", got "
+                    << *(it->second) << ")";
+                throw hotfish::ShaderCompileError(oss.str());
+            }
+        }
+    };
+
+    validateLayout(parameterIndex, shaderDef->parameters, "parameter");
+    validateLayout(pushConstantIndex, shaderDef->pushConstants,
+                   "push constant");
+
+    if (!shaderDef->textures.empty()) {
+        std::unordered_map<std::string_view, bool> textureSlots;
+        textureSlots.reserve(stage->pipeline.textureSlots.size());
+        for (const auto& slot : stage->pipeline.textureSlots)
+            textureSlots.emplace(slot, true);
+        for (const auto& texture : shaderDef->textures) {
+            if (!textureSlots.contains(texture)) {
+                throw hotfish::ShaderCompileError(
+                    std::string("pipeline missing texture slot '") + texture +
+                    "'");
+            }
+        }
+    }
+}
+
+inline std::vector<std::string> generateGLSL(const ExecutableShaderStage* stage) {
+    const auto* shaderDef = stage->def.shaderDef;
+    if (shaderDef != nullptr)
+        validatePipelineBinding(shaderDef, stage);
+    std::string pre;
+    std::string defs;
+    if (stage->def.type == ShaderStageDef::ShaderType::vertexShader) {
+        pre = VertexPreamble;
+        auto& vi = stage->def.impl->vertexInputs;
+        std::sort(vi.begin(), vi.end(), [](const auto& a, const auto& b) { 
+            return std::cmp_less(a.location, b.location); });
+        std::vector<NameDef> vinputs;
+        vinputs.reserve(vi.size());
+        std::transform(vi.begin(), vi.end(), std::back_inserter(vinputs),
+                       [](const auto& p) { return NameDef{p.type, p.name}; });
+        defs = stageIO(vinputs, stage->def.outputs);
+    } else {
+        pre = FragmentPreamble;
+        defs += stageIO(stage->def.inputs, {});
+    }
+    if (stage->pipeline.parameters.size() > 0) {
+        defs += structDef("Material", "m", stage->pipeline.parameters);
+        defs += "layout(std430, set = 1, binding = 0) buffer MaterialSSBO { Material materials[]; };\n";
+    }
+    std::string pcs = structLayout("layout(push_constant) uniform PER_OBJECT",
+                                   "", stage->pipeline.pushConstants, "pc");
+    return { pre, defs, pcs, stage->def.impl->main };
+}
+
+HOTFISH_PUBLIC std::vector<uint32_t> ExecutableShaderStage::spirv() const {
+    auto texts = generateGLSL(this);
+    auto type = ShaderType(this->def.type);
+    auto shader = ShaderCompilerProvider::glsl(type);
+    shader.compile(texts);
+    return shader.link();
+}
+
+HOTFISH_PUBLIC std::string ExecutableShaderStage::glsl() const {
+    auto texts = generateGLSL(this);
+    std::stringstream str;
+    for (auto& s : texts) str << s << std::endl;
+    return str.str();
+}
+
+} // namespace shader
+} // namespace hotfish

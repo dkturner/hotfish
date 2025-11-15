@@ -24,7 +24,6 @@ struct ImageDataRef {
 
 struct DrawableBuildData {
     std::list<RigNode> rigRoots;
-    int transparentsStart, transparentsCount;
     DrawCommandPtr drawCommands;
 
     void compile(std::vector<Buffer*>& bufs) {
@@ -54,62 +53,90 @@ struct RenderGraphBuildData {
     Scene* scene;
     std::unordered_map<Texture*, int> texIndices;
     std::unordered_map<Material*, int> matIndices;
+    std::unordered_map<Technique*, int> teqSubpassIds;
     std::unordered_map<resource_t, int> resourceBuffers;
     std::unordered_map<Skin*, int> skinJointListBegin;
     std::unordered_map<SceneNode*, int> jointIndices;
     std::map<std::string, int> jointNames;
     std::vector<ImageDataRef> images;
-    std::vector<PbrMaterial> pbrMaterials;
+    std::unordered_map<Technique*, DynamicStructArray> mas;
     std::vector<BufferBuildData> buffers;
-    std::unordered_map<DrawMeshPlaceholder*, TransparentObject> transparents;
-    std::vector<HorizonUniforms> horizons;
     std::vector<glm::mat4> jointMatrices;
     std::vector<joint_id> jointParents;
     std::vector<glm::mat4> inverseBinds;
     std::vector<uint32_t> jointLut;
+    std::set<Technique*> techniques;
+    std::vector<LightData> lights;
+    bool requireDefaultTechnique = false;
 
     RenderGraphBuildData(Scene* scene);
     
-    int textureIndex(Texture* tex) {
+    static int makeId() {
+        static std::atomic<int> nextId {0};
+        return ++nextId;
+    }
+
+    int32_t textureIndex(Texture* tex) {
+        if (tex == nullptr) return -1;
         auto it = texIndices.find(tex);
         if (it != texIndices.end()) return it->second;
-        int idx = images.size();
+        int32_t idx = images.size() + 1;
         texIndices[tex] = idx;
-        auto view = scene->resources[tex->imageResource];
-        images.push_back(ImageDataRef{view.data + tex->offset, tex->size});
+        auto view = scene->resources[tex->imageResource()];
+        images.push_back(ImageDataRef{view.data, view.size});
         return idx;
     }
 
     int textureIndex(Material* material, std::string_view name) {
-        auto tex = material->getTexture(name);
+        auto tex = material->texture(name);
         if (tex == nullptr) return -1;
         return textureIndex(tex);
     }
 
+    DynamicStructArray& materialArray(Technique* technique) {
+        auto it = mas.find(technique);
+        if (it != mas.end()) return it->second;
+        if (technique) { 
+            techniques.emplace(technique);
+            auto [it2, win] = mas.emplace(technique, technique->configuration.parameters);
+            return it2->second;
+        } else {
+            // default technique
+            requireDefaultTechnique = true;
+            auto [it2, win] = mas.emplace(nullptr, defaultTechniqueParameters());
+            return it2->second;
+        }
+    }
+
+    int subpassId(Technique* technique) {
+        if (technique == nullptr) return 0;
+        auto it = teqSubpassIds.find(technique);
+        if (it == teqSubpassIds.end()) {
+            techniques.emplace(technique);
+            return teqSubpassIds.emplace(technique, makeId()).first->second;
+        }
+        return it->second;
+    }
+
     int materialIndex(Material* mat) {
+        const auto teq = mat->technique();
         auto it = matIndices.find(mat);
         if (it != matIndices.end()) return it->second;
-        int idx = pbrMaterials.size();
+        auto& ma = materialArray(teq);
+        int idx = ma.size();
         matIndices[mat] = idx;
-        PbrMaterial cfg{
-            .baseColorTexture = textureIndex(mat, TextureName::baseColor),
-            .metallicRoughnessTexture =
-                textureIndex(mat, TextureName::metallicRoughness),
-            .normalTexture = textureIndex(mat, TextureName::normal),
-        };
-        auto pbr = mat->get<PhysicallyBasedMaterial>();
-        if (pbr != nullptr) {
-            cfg.baseColor = rgba(pbr->baseColor);
-            cfg.roughness = pbr->roughness;
-            cfg.metallic = pbr->metallic;
-            if (pbr->metallicRoughnessTexture.size() > 0)
-                cfg.metallicRoughnessTexture =
-                    textureIndex(mat, pbr->metallicRoughnessTexture);
-            if (pbr->baseColorTexture.size() > 0)
-                cfg.baseColorTexture = textureIndex(mat, pbr->baseColorTexture);
+        DynamicStruct mp = mat->params();
+        if (teq) {
+            auto& teqSlots = teq->configuration.textureSlots;
+            for (int i = 0; i < teqSlots.size(); ++ i) {
+                auto tex = mat->texture(teqSlots[i]);
+                mp.member<int32_t>(teqSlots[i]) = textureIndex(tex);
+            }
         }
-        pbrMaterials.push_back(cfg);
-        matIndices[mat] = idx;
+        if (teq == nullptr)
+            ma.appendMatch(mp);
+        else
+            ma.append(mp);
         return idx;
     }
 
@@ -157,16 +184,8 @@ struct RenderGraphBuildData {
         for (int i = 0; i < skin->jointCount(); ++i) {
             int j = jointIndex(skin->joint(i));
             jointLut.push_back(j);
-            inverseBinds.push_back(skin->inverseBind(j)->asGL<glm::mat4>());
+            inverseBinds.push_back(skin->inverseBind(j)->get<glm::mat4>());
         }
-        return index;
-    }
-
-    int setTransparency(DrawMeshPlaceholder* drawCmd, const glm::vec4& bboxMin,
-                        const glm::vec4& bboxMax) {
-        int index = transparents.size();
-        transparents[drawCmd] = TransparentObject{
-            .index = index, .bboxMin = bboxMin, .bboxMax = bboxMax};
         return index;
     }
 };
