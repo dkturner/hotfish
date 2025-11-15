@@ -1551,7 +1551,11 @@ struct MaterialReader {
     }
 
     void readMixRGB(Node& n) {
-        // throw std::logic_error("not implemented");
+        auto m = sg.add<f::MixRGB>();
+        addTarget(n, "Color", &m->rgb);
+        addSource(n, "Color1", &m->rgb1);
+        addSource(n, "Color2", &m->rgb2);
+        addSource(n, "Fac", &m->factor);
     }
 
     void readObjectInfo(Node& n) { 

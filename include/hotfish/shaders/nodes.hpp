@@ -91,6 +91,7 @@ class Vec2Split;
 class MakeVec2;
 class RGBSplit;
 class MakeRGB;
+class MixRGB;
 class RGBASplit;
 class MakeRGBA;
 class LocalToWorld;
@@ -130,6 +131,8 @@ class AbstractShaderNodeVisitor {
     virtual void visit(RGBSplit* node) = 0;
     /// @brief Visit an RGB constructor node
     virtual void visit(MakeRGB* node) = 0;
+    /// @brief Visit an RGB color mixing node
+    virtual void visit(MixRGB* node) = 0;
     /// @brief Visit an RGBA split-to-components node
     virtual void visit(RGBASplit* node) = 0;
     /// @brief Visit an RGBA constructor node
@@ -663,7 +666,7 @@ class BumpMap : public AbstractShaderNode {
     template <typename T>
     friend class NodeFactory;
     BumpMap(AbstractNodeContainer* graph)
-        : AbstractShaderNode(graph, "Normal Map") {}
+        : AbstractShaderNode(graph, "Bump Map") {}
     BumpMap(AbstractNodeContainer* graph, const BumpMap& other)
         : AbstractShaderNode(graph, other.name()),
           height(other.height),
@@ -1052,6 +1055,35 @@ public:
     void receive(AbstractShaderNodeVisitor* visitor) override {
         visitor->visit(this);
     }
+};
+
+/// @brief Mix two RGB colors
+class MixRGB : public AbstractShaderNode {
+    template<typename T> friend class NodeFactory;
+    MixRGB(AbstractNodeContainer* graph) : AbstractShaderNode(graph, "Mix RGB") {}
+    MixRGB(AbstractNodeContainer* graph, const MixRGB& other)
+        : AbstractShaderNode(graph, other.name()),
+          rgb1(other.rgb1),
+          rgb2(other.rgb2),
+          factor(other.factor) {}
+public:
+    /// @brief The red channel
+    Input<RGB> rgb1 = {"rgb1", RGB(1)};
+    /// @brief The green channel
+    Input<RGB> rgb2 = {"rgb2", RGB(1)};
+    /// @brief The mixing factor
+    Input<float> factor = {"factor", 0};
+    /// @brief The RGB output
+    Output<RGB> rgb = {"rgb"};
+    AbstractShaderNode* copy(AbstractNodeContainer* target) const override {
+        return target->add(std::unique_ptr<MixRGB>(new MixRGB(target, *this)));
+    }
+    NodeStageValidity stageValidity() const override {
+        return NodeStageValidity::ALL;
+    }
+    void receive(AbstractShaderNodeVisitor* visitor) override {
+        visitor->visit(this);
+    };
 };
 
 /// @brief Shader node that converts local coordinates to world coordinates

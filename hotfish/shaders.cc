@@ -595,6 +595,12 @@ public:
             str << declare(&node->rgb) << " = vec3(" << input(node->r) << ","
                 << input(node->g) << "," << input(node->b) << ");" << std::endl;
     }
+    void visit(MixRGB* node) override {
+        if (node->rgb.isConnected())
+            str << declare(&node->rgb) << " = mix(" << input(node->rgb1) << ", "
+                << input(node->rgb2) << ", " << input(node->factor) << ");"
+                << std::endl;
+    }
     void visit(RGBSplit* node) override {
         int i = 0;
         for (auto out : node->outputs()) {
@@ -907,7 +913,7 @@ struct DefBuilder {
         CodeGen fcg(fragmentMain, fragment->impl->nodes, transitions, fragmentSymbols);
         for (auto n : fragment->impl->nodes) n->receive(&fcg);
         vertexMain << "}" << std::endl;
-        fragmentMain << "outColor += vec4(0.1,0.1,0.1,1);}" << std::endl;
+        fragmentMain << "}" << std::endl;
         vertex->impl->main = vertexMain.str();
         fragment->impl->main = fragmentMain.str();
         def.pushConstants = pushConstants;

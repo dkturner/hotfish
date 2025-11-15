@@ -481,6 +481,8 @@ vec3 normalMap(vec3 rgb, vec3 N, vec3 T, float strength) {
 }
 
 vec3 bumpMap(float height, vec3 P, vec3 N, vec3 T, float strength, float distance) {
+    return N;
+    /*
     float dhdx = dFdx(height);
     float dhdy = dFdy(height);
     vec3 dpdx = dFdx(P);
@@ -489,4 +491,5 @@ vec3 bumpMap(float height, vec3 P, vec3 N, vec3 T, float strength, float distanc
     vec3 v2 = dpdy + N * dhdy * distance;
     vec3 bumpN = normalize(cross(v1, v2));
     return normalize(mix(N, bumpN, strength));
+    */
 }
