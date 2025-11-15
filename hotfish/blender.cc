@@ -1384,6 +1384,22 @@ struct TextureReader {
     }
 };
 
+struct TechniqueCache {
+    s::Scene* scene;
+    std::unordered_map<uint64_t, s::Technique*> existing;
+    TechniqueCache(s::Scene* scene) : scene(scene) {}
+
+    s::Technique* get(const f::ShaderGraph& sg,
+                      const f::VertexParameters& vertexParams,
+                      const f::PipelineConfiguration& config) {
+        auto def = sg.compile(vertexParams);
+        auto h = def.hash();
+        auto it = existing.find(h);
+        if (it != existing.end()) return it->second;
+        return existing.emplace(h, scene->add<s::Technique>(def, config)).first->second;
+    }
+};
+
 struct TextureBinding {
     std::string slotName;
     s::Texture* texture;
@@ -1402,13 +1418,19 @@ struct MaterialReader {
     s::Scene* scene;
     f::VertexParameters vertexParams;
     f::PipelineConfiguration config;
+    TechniqueCache& teqCache;
     TextureReader& texReader;
     std::vector<DeferredLink> dls;
     std::vector<TextureBinding> texBindings;
     bool hasTexture = false;
 
-    MaterialReader(s::Scene* scene, TextureReader& texReader)
-        : scene(scene), texReader(texReader), config(f::PipelineConfiguration::builtIn()), sg() {
+    MaterialReader(s::Scene* scene, TechniqueCache& teqCache,
+                   TextureReader& texReader)
+        : scene(scene),
+          teqCache(teqCache),
+          texReader(texReader),
+          config(f::PipelineConfiguration::builtIn()),
+          sg() {
         vertexParams.emplace_back(f::VertexParameter::position());
         vertexParams.emplace_back(f::VertexParameter::normal());
     }
@@ -1551,9 +1573,7 @@ struct MaterialReader {
         if (hasTexture)
             vertexParams.emplace_back(f::VertexParameter::texCoord());
         try {
-            auto teq = scene->add<s::Technique>(sg, vertexParams, config);
-            for (auto& tb : texBindings)
-                std::cout << "foo" << std::endl;
+            auto teq = teqCache.get(sg, vertexParams, config);
             auto mat = teq->createMaterial();
             for (auto& tb : texBindings)
                 mat->bindTexture(tb.slotName, tb.texture);
@@ -1587,6 +1607,7 @@ struct MaterialReader {
 struct SceneReader {
     s::Scene* scene;
     s::resource_resolver_t resolver;
+    TechniqueCache teqCache;
     TextureReader texReader;
     std::unordered_map<const void*, s::Apply*> gobjects;
     std::unordered_map<const void*, const void*> parents;
@@ -1597,17 +1618,18 @@ struct SceneReader {
     const char* matbits;
 
     SceneReader(s::Scene* scene, s::resource_resolver_t resolver) 
-        : scene(scene), resolver(resolver), texReader(scene) { 
+        : scene(scene), resolver(resolver), texReader(scene), teqCache(scene) { 
         if (resolver == nullptr)
             resolver = s::ResourceCollection::fileResolver();
     }
 
     s::Material* readMaterial(const BlenderObject& data) {
+        std::cout << "material " << data.objPtr() << std::endl;
         if (data.isNull()) return nullptr;
         std::cout << "read material " << data["name"].str() << std::endl;
         auto it = materials.find(data.objPtr());
         if (it != materials.end()) return it->second;
-        MaterialReader rdr(scene, texReader);
+        MaterialReader rdr(scene, teqCache, texReader);
         auto mat = rdr.readMaterial(data);
         materials.emplace(data.objPtr(), mat);
         return mat;
@@ -1762,7 +1784,8 @@ struct SceneReader {
             vb.stride = 2 * 4;
             vb.count = uvs.size();
         }
-        std::cout << "  mesh with " << tris.size() << " triangles" << std::endl;
+        hf_dbg("blender", "loaded mesh {0}:{1} with {2} triangles",
+               owner->name, data.obj("id")["name"].str().substr(2), tris.size());
         return mesh;
     }
 

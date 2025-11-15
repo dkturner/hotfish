@@ -772,6 +772,102 @@ HOTFISH_CUDASHAREDFN inline bool operator==(const Vec3i& a, const Vec3i& b) {
     return a.i0 == b.i0 && a.i1 == b.i1 && a.i2 == b.i2;
 }
 
+/// @brief Element of \f$\mathrm{GL}(2, \mathbb F_p)\f$ used for hashing ordered structures
+struct GL2Fp {
+    static constexpr uint64_t p = (1ull<<61) - 1;  ///< Modulus \f$p\f$
+    uint64_t m[2][2] = {};                         ///< Matrix entries
+
+    GL2Fp() : m {} {}
+    GL2Fp(const GL2Fp&) = default;                 ///< Copy constructor
+    GL2Fp(GL2Fp&&) noexcept = default;             ///< Move constructor
+    GL2Fp& operator =(const GL2Fp&) = default;     ///< Copy assignment
+    GL2Fp& operator =(GL2Fp&&) noexcept = default; ///< Move assignment
+
+    /// @brief The identity matrix
+    HOTFISH_CUDASHAREDFN static inline GL2Fp I() noexcept { return GL2Fp(1,0,0,1); }
+
+    /// @brief Construct with matrix elements
+    /// @param m11 
+    /// @param m12 
+    /// @param m21 
+    /// @param m22 
+    GL2Fp(uint64_t m11, uint64_t m12, uint64_t m21, uint64_t m22) {
+        m[0][0] = m11;
+        m[0][1] = m12;
+        m[1][0] = m21;
+        m[1][1] = m22;
+    }
+
+    /// @brief Multiply two elements of the group
+    friend GL2Fp operator * (const GL2Fp& A, const GL2Fp& B) {
+        GL2Fp X;
+        // col-major for consistency with GL conventions above
+        X.m[0][0] = addmod(mulmod(A.m[0][0], B.m[0][0]), mulmod(A.m[1][0], B.m[0][1]));
+        X.m[1][0] = addmod(mulmod(A.m[0][0], B.m[1][0]), mulmod(A.m[1][0], B.m[1][1]));
+        X.m[0][1] = addmod(mulmod(A.m[0][1], B.m[0][0]), mulmod(A.m[1][1], B.m[0][1]));
+        X.m[1][1] = addmod(mulmod(A.m[0][1], B.m[1][0]), mulmod(A.m[1][1], B.m[1][1]));
+        return X;
+    }
+
+    /// @brief Multiply by a scalar in \f$\mathbb F_p\f$
+    friend GL2Fp operator*(const GL2Fp& A, uint64_t s) {
+        return {mulmod(A.m[0][0], s), mulmod(A.m[0][1], s),
+                mulmod(A.m[1][0], s), mulmod(A.m[1][1], s)};
+    }
+
+    /// @brief Multiply by a scalar in \f$\mathbb F_p\f$
+    friend GL2Fp operator*(uint64_t s, const GL2Fp& A) { return A * s; }
+
+    /// @brief Equality comparison
+    inline bool operator ==(const GL2Fp& M) {
+        return m[0][0] == M.m[0][0] && m[0][1] == M.m[0][1] &&
+               m[1][0] == M.m[1][0] && m[1][1] == M.m[1][1];
+    }
+
+    /// @brief Inequality comparison
+    inline bool operator !=(const GL2Fp& M) { return !(*this == M); }
+
+    /// @brief Compute the inverse matrix
+    inline GL2Fp inverse() const {
+        uint64_t ad = mulmod(m[0][0], m[1][1]);
+        uint64_t bc = mulmod(m[1][0], m[0][1]);
+        uint64_t det = addmod(ad, p - bc);
+        uint64_t invdet = invmod(det);
+        return invdet * GL2Fp(m[1][1], p - m[0][1], p - m[1][0], m[0][0]);
+    }
+
+private:
+    static inline uint64_t mulmod(uint64_t a, uint64_t b) {
+        uint128 t = mul(a, b);
+        uint64_t hi = (t.high << 3) | (t.low >> 61);
+        uint64_t x = hi + (t.low & p);
+        return (x & p) + (x >> 61); // we can't have a*b = p, so a fold is sufficient
+    }
+
+    static inline uint64_t addmod(uint64_t a, uint64_t b) {
+        uint64_t x = a + b;
+        x = (x & p) + (x >> 61);
+        return (x == p) ? 0 : x;
+    }
+
+    static inline uint64_t invmod(uint64_t a) {
+        uint64_t exp = p - 2;
+        uint64_t base = a;
+        // optimization: all bits are set except the second one
+        uint64_t res = base;
+        base = mulmod(base, base);
+        for (int i = 2; i < 61; ++i) {
+            base = mulmod(base, base);
+            res = mulmod(res, base);
+        }
+        // now we have a^(p-2), and a * a^(p-2) = a^(p-1) = 1 (mod p) by FLT
+        return res;
+    }
+};
+
+/// @brief Compute the inverse of an element of \f$\mathrm{GL}(2, \mathbb F_p)\f$
+inline GL2Fp inverse(const GL2Fp& M) { return M.inverse(); }
+
 } // namespace linalg
 } // namespace hotfish
 
@@ -798,6 +894,20 @@ template <> struct hash<hotfish::linalg::Vec3i> {
         seed ^= h(v.i2) + 0x9e3779b9 + (seed << 6) + (seed >> 2);
         seed ^= h(v.i1) + 0x9e3779b9 + (seed << 6) + (seed >> 2);
         seed ^= h(v.i0) + 0x9e3779b9 + (seed << 6) + (seed >> 2);
+        return seed;
+    }
+};
+
+/// @brief Hash for GL2Fp
+template <> struct hash<hotfish::linalg::GL2Fp> {
+    /// @brief Get a hash code
+    std::size_t operator()(const hotfish::linalg::GL2Fp& M) const {
+        auto h = std::hash<int>();
+        std::size_t seed = 0;
+        seed ^= h(M.m[1][1]) + 0x9e3779b9 + (seed << 6) + (seed >> 2);
+        seed ^= h(M.m[1][0]) + 0x9e3779b9 + (seed << 6) + (seed >> 2);
+        seed ^= h(M.m[0][1]) + 0x9e3779b9 + (seed << 6) + (seed >> 2);
+        seed ^= h(M.m[0][0]) + 0x9e3779b9 + (seed << 6) + (seed >> 2);
         return seed;
     }
 };

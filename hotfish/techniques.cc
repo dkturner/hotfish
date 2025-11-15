@@ -65,10 +65,6 @@ static Technique* makeSkybox(Scene* scene) {
     ShaderGraph hg;
     auto clr = hg.skybox(hg.cameraPos(), hg.horizonPlane(), "groundZ");
     hg.frag(hg.makeRGBA(clr, 1));
-
-    auto dd = hg.compile(vertexParams);
-    std::cerr << dd.dotGraph();
-
     return guardBuild(scene, hg, vertexParams, pipeline);
 }
 

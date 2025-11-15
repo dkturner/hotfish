@@ -235,7 +235,7 @@ struct GravelMaterial {
 
 GravelMaterial defaultGravel() {
     GravelMaterial m;
-    m.gravelScale     = 1.0;//2.0;
+    m.gravelScale     = 2.0;
     m.gravelJitter    = 0.8;
     m.pebbleHueA      = vec3(0.65, 0.62, 0.58);
     m.pebbleHueB      = vec3(0.40, 0.39, 0.37);

@@ -809,6 +809,32 @@ HOTFISH_PUBLIC std::string ShaderDef::dotGraph() const {
     return str.str();
 }
 
+static std::size_t dagHash(Node* node) {
+    std::hash<std::string> hf;
+    std::size_t h = hf(typeid(node).name());
+    std::size_t c = 0;
+    for (auto i : node->inputs()) {
+        auto src = i->source();
+        if (src == nullptr) continue;
+        std::size_t u = hf(std::string(i->name()));
+        std::size_t v = hf(std::string(src->name()));
+        std::size_t m = dagHash(src->node());
+        c += hashmix(u, v, m);
+    }
+    return hashmix(h, c);
+}
+
+HOTFISH_PUBLIC std::size_t ShaderDef::hash() const {
+    std::set<Node*> nodes(impl->graph.nodes().begin(), impl->graph.nodes().end());
+    for (auto& l : impl->graph.links())
+        nodes.erase(l.source->node());
+    std::size_t h = 0;
+    // order doesn't matter for the terminal nodes
+    for (auto n : nodes)
+        h += dagHash(n);
+    return h;
+}
+
 struct DefBuilder {
     using StagePtr = ShaderDef::StagePtr;
     ShaderGraph* graph;

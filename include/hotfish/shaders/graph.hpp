@@ -377,6 +377,19 @@ public:
 
     /// @brief Generate DOT code to visualize the shader pipeline
     HOTFISH_PUBLIC std::string dotGraph() const;
+
+    /// @brief Generate a hash key for the definition
+    ///
+    /// While hashes are not guaranteed to be unique, it is exceedingly unlikely
+    /// that two different shader graphs will produce the same hash. The hash
+    /// is computed over the structure of the graph (i.e. ignoring names and
+    /// default values). The intent is that this is useful for identifying
+    /// duplicate graphs which can be merged, with low probability that the
+    /// merge will fail. Hashes also support subgraph detection for the purpose
+    /// of detecting generalizations of shaders, but note that for this use case
+    /// the probability of a false positive is higher.
+    /// @return A @ref ShaderHash object
+    HOTFISH_PUBLIC std::uint64_t hash() const;
 };
 
 template <typename... Args>
@@ -411,5 +424,17 @@ public:
 };
 
 } // namespace hotfish::shader
+
+namespace std {
+
+/// @brief Hash for @ref hotfish::shader::ShaderDef
+template<> struct hash<hotfish::shader::ShaderDef> {
+    /// @brief Compute a hash code
+    std::size_t operator ()(const hotfish::shader::ShaderDef& def) const {
+        return def.hash();
+    }
+};
+
+}
 
 #endif  // INC_HOTFISH_SHADERS_GRAPH_HPP

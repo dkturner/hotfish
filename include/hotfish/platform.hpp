@@ -1,7 +1,9 @@
 #ifndef INC_HOTFISH_PLATFORM_HPP
 #define INC_HOTFISH_PLATFORM_HPP
 
+#include <array>
 #include <atomic>
+#include <memory>
 #include <stdexcept>
 
 #if defined _WIN32 || defined __CYGWIN__
@@ -260,6 +262,205 @@ public:
     /// @brief Disable diagnostic output
     HOTFISH_PUBLIC static void disable();
 };
+
+/// @brief Unsigned 128-bit integer type
+struct uint128 {
+    uint64_t low;  ///< low 64 bits
+    uint64_t high; ///< high 64 bits
+};
+
+/// @brief Signed 128-bit integer type
+struct int128 {
+    uint64_t low; ///< low 64 bits
+    int64_t high; ///< high 64 bits
+};
+
+#if defined(__SIZEOF_INT128__)
+
+/// @brief Multiply two unsigned 64-bit integers to get a 128-bit unsigned
+HOTFISH_CUDASHAREDFN static constexpr uint128 mul(uint64_t a, uint64_t b) {
+    unsigned __int128 prod = a;
+    prod *= b;
+    return uint128{
+        .low = (uint64_t)(prod & 0xffffffffffffffffull),
+        .high = (uint64_t)(prod >> 64)
+    };
+}
+
+/// @brief Multiply two signed 64-bit integers to get a 128-bit signed
+HOTFISH_CUDASHAREDFN static constexpr int128 mul(int64_t a, int64_t b) {
+    __int128 prod = a;
+    prod *= b;
+    return int128{
+        .low = (uint64_t)(prod & 0xffffffffffffffffull),
+        .high = (int64_t)(prod >> 64)
+    };
+}
+
+#elif defined(_M_X64) || defined(_M_ARM64) || defined(_M_IA64)
+#include <intrin.h>
+
+/// @brief Multiply two unsigned 64-bit integers to get a 128-bit unsigned
+static inline uint128 mul(uint64_t a, uint64_t b) {
+    uint128 result;
+    result.low = _umul128(a, b, &result.high);
+    return result;
+}
+
+/// @brief Multiply two signed 64-bit integers to get a 128-bit signed
+static inline int128 mul(int64_t a, int64_t b) {
+    int128 result;
+    result.low = _mul128(a, b, &result.high);
+    return result;
+}
+
+#else
+
+/// @brief Multiply two unsigned 64-bit integers to get a 128-bit unsigned
+HOTFISH_CUDASHAREDFN static constexpr uint128 mul(uint64_t a, uint64_t b) {
+    // https://stackoverflow.com/questions/28868367/getting-the-high-part-of-64-bit-integer-multiplication/
+    uint64_t a_lo = (uint32_t)a;
+    uint64_t a_hi = a >> 32;
+    uint64_t b_lo = (uint32_t)b;
+    uint64_t b_hi = b >> 32;
+
+    uint64_t a_x_b_hi = a_hi * b_hi;
+    uint64_t a_x_b_mid = a_hi * b_lo;
+    uint64_t b_x_a_mid = b_hi * a_lo;
+    uint64_t a_x_b_lo = a_lo * b_lo;
+
+    uint64_t carry_bit = ((uint64_t)(uint32_t)a_x_b_mid +
+                          (uint64_t)(uint32_t)b_x_a_mid + (a_x_b_lo >> 32)) >>
+                         32;
+    return uint128{
+        .low = a_x_b_lo + ((a_x_b_mid + b_x_a_mid) << 32),
+        .high = a_x_b_hi + (a_x_b_mid >> 32) + (b_x_a_mid >> 32) + carry_bit};
+}
+
+/// @brief Multiply two signed 64-bit integers to get a 128-bit signed
+HOTFISH_CUDASHAREDFN static constexpr int128 mul(int64_t a, int64_t b) {
+    bool sa = a < 0;
+    bool sb = b < 0;
+    if (sa) a = -a;
+    if (sb) b = -b;
+    auto r = mul((uint64_t)a, (uint64_t)b);
+    if ((sa || sb) && (~sa || ~sb)) {
+        r.low = ~r.low;
+        r.high = ~r.high;
+        ++r.low;
+        if (r.low == 0)
+            ++r.high;
+    }
+    return int128 {
+        .low = (uint64_t)r.low,
+        .high = (int64_t)r.high
+    };
+}
+
+#endif
+
+/// @brief Implementation of the SplitMix pseudo-random number generator
+HOTFISH_CUDASHAREDFN constexpr uint64_t splitmix64(uint64_t x) {
+    uint64_t z = (x += 0x9e3779b97f4a7c15);
+    z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9;
+    z = (z ^ (z >> 27)) * 0x94d049bb133111eb;
+    return z ^ (z >> 31);
+}
+
+/// @brief Pseudo random number generator using Blackman and Vigna's xoshiro256++ algorithm
+///
+/// Compatible with std::random conventions.
+/// See Vigna's PRNG Shootout at https://prng.di.unimi.it/.
+class xoshiro256pp {
+    uint64_t s[4];
+
+    HOTFISH_CUDASHAREDFN static constexpr uint64_t rol64(uint64_t x, int k) {
+        return (x << k) | (x >> (64 - k));
+    }
+
+public:
+    constexpr static uint64_t default_seed = 0xbeef15f00de3bad7ull; ///< Default seed
+    typedef uint64_t result_type; ///< Output type of the PRNG
+
+    /// @brief Initialize with a seed
+    /// @param val Seed value
+    HOTFISH_CUDASHAREDFN xoshiro256pp(result_type val = default_seed) { seed(val); }
+    /// @brief Initialize using another random number generator
+    /// @tparam Sseq Type of RNG
+    /// @param gen The generator
+    template <typename Sseq> HOTFISH_CUDASHAREDFN xoshiro256pp(Sseq& gen) { seed(gen); }
+    /// @brief Minimum return value
+    HOTFISH_CUDASHAREDFN static result_type min() { return 0; }
+    /// @brief Maximum return value
+    HOTFISH_CUDASHAREDFN static result_type max() { return UINT64_MAX; }
+
+    /// @brief Set the seed
+    HOTFISH_CUDASHAREDFN void seed(result_type val = default_seed) {
+        val = splitmix64(val);
+        s[0] = val = splitmix64(val);
+        s[1] = val = splitmix64(val);
+        s[2] = val = splitmix64(val);
+        s[3] = val = splitmix64(val);
+    }
+
+    /// @brief Set the seed from a generator
+    /// @tparam Sseq Generator type - must support `generate(It begin, It end)`
+    /// @param q Generator to use for seeing
+    template <typename Sseq>
+    HOTFISH_CUDASHAREDFN void seed(Sseq& q) {
+        std::array<uint32_t, 8> x;
+        q.generate(x.begin(), x.end());
+        auto t = reinterpret_cast<uint64_t*>(x.data());
+        s[0] = t[0]; s[1] = t[1]; s[2] = t[2]; s[3] = t[3];
+    }
+
+    /// @brief Generate a new pseudorandom number
+    HOTFISH_CUDASHAREDFN result_type operator()() {
+        uint64_t const result = rol64(s[0] + s[3], 23) + s[0];
+        uint64_t const t = s[1] << 17;
+
+        s[2] ^= s[0];
+        s[3] ^= s[1];
+        s[1] ^= s[2];
+        s[0] ^= s[3];
+
+        s[2] ^= t;
+        s[3] = rol64(s[3], 45);
+
+        return result;
+    }
+
+    /// @brief Discard `z` samples
+    HOTFISH_CUDASHAREDFN void discard(unsigned long long z) {
+        for (; z > 0; --z)
+            (*this)();
+    }
+};
+
+/// @brief Multiply two 64-bit integers modulo a third
+/// @param a First multiplicand
+/// @param b Second multiplicand
+/// @param m Modulus
+/// @return The value of `(a * b) % m`
+HOTFISH_CUDASHAREDFN constexpr auto mul_mod(uint64_t a, uint64_t b, uint64_t m) {
+    uint64_t two64m = (2 * (0x8000000000000000ull % m)) % m;
+    auto p = mul(a % m, b % m);
+    auto x = p.low % m;
+    while (p.high != 0) {
+        p = mul(p.high, two64m);
+        x = (x + p.low) % m;
+    }
+    return x;
+}
+
+/// @brief Mix a sequence of hash codes (not commutative)
+template <typename... Args>
+HOTFISH_CUDASHAREDFN constexpr std::size_t hashmix(Args&&... args) {
+    std::size_t h = 0;
+    for (const std::size_t x : { args...})
+        h ^= (x + 0x9e3779b9 + (h << 6) + (h >> 2));
+    return h;
+}
 
 } // namespace hotfish
 
