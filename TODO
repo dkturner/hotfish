@@ -1,15 +1,17 @@
-# pybind11 clobbering Vulkan validation layers??
-# Resize logic - final bugs / race-conditions
-# SceneGraph / renderer
-# Shader libraries
-# Shader reflection
-# Tesselation and compute shaders
-# Mipmaps
-# Common model formats
-# More access to Vulkan configuration
-# Subpasses
-# Python bindings
-# 2D UI
-# Pipeline cache
-# Push constants
+- Animation properties in Render Graph
+- Blender UV maps not working correctly
+
+- Resize logic - final bugs / race-conditions
+- SceneGraph / renderer
+- Shader libraries
+- Shader reflection
+- Tesselation and compute shaders
+- Mipmaps
+- Common model formats
+- More access to Vulkan configuration
+- Subpasses
+- Python bindings
+- 2D UI
+- Pipeline cache
+- Push constants
 

@@ -1751,6 +1751,9 @@ struct SceneReader {
             if (type != 49) continue;
             auto name = layer["name"].str();
             meshData.corners.renameProperty(name, "texcoord");
+            auto data = meshData.corners.property<g::Vec2>("texcoord");
+            for (int i = 0; i < totloop; ++ i)
+                data[i] = g::Vec2(data[i].x, 1 - data[i].y);
         }
         auto polymesh = std::make_unique<g::PolygonMesh>(meshData);
         // if (needTangents)...
