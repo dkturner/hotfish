@@ -18,29 +18,37 @@ using namespace hotfish::geom;
 class Graphics {
    public:
     std::unique_ptr<RenderGraph> scene;
-    std::unique_ptr<PolygonMesh> clothMesh;
     Drawable* bg;
     Drawable* model;
     Drawable* cloth;
 
     std::unique_ptr<PolygonMesh> createCloth() {
-        auto mesh = std::make_unique<PolygonMesh>();
-        auto edit = mesh->beginEdit();
         const int width = 40;
         const int height = 40;
         const int fstride = height + 1;
-        for (int x = 0; x <= width; ++x)
-            for (int y = 0; y <= height; ++y)
-                edit.addVertex(Vec3{float(2 * x - width) / 2,
-                                    float(2 * y - height) / 2, 0});
-        for (int x = 0; x < width; ++x)
-            for (int y = 0; y < height; ++y)
-                edit.addPoly(
-                    x * fstride + y, 
-                    (x + 1) * fstride + y,
-                    (x + 1) * fstride + (y + 1),
-                    x * fstride + (y + 1));
-        return mesh;
+        const float dx = 0.05;
+        auto mesh = std::make_unique<PolygonMesh>();
+        {
+            auto edit = mesh->beginEdit();
+            for (int x = 0; x <= width; ++x)
+                for (int y = 0; y <= height; ++y)
+                    edit.addVertex(Vec3{float(2 * x - width) * dx / 2,
+                                        float(2 * y - height) * dx / 2, 2});
+            for (int x = 0; x < width; ++x)
+                for (int y = 0; y < height; ++y)
+                    edit.addPoly(
+                        x * fstride + y, 
+                        (x + 1) * fstride + y,
+                        (x + 1) * fstride + (y + 1),
+                        x * fstride + (y + 1));
+        }
+        auto uv = mesh->corners.addProperty<Vec2f>("texcoord");
+        for (int x = 0; x <= width; ++ x)
+            for (int y = 0; y <= height; ++ y)
+                uv[x*fstride + y] = { float(x) / width, float(y) / height };
+        auto normals = mesh->calculateCornerNormals();
+        mesh->corners.addProperty("normal", normals);
+        return std::move(mesh);
     }
 
     Graphics(ResourceGroup* rg) {
@@ -48,13 +56,14 @@ class Graphics {
         auto riggedModel = scene->loadBlender("basic-male-cc.blend");
         auto skybox = scene->add<Horizon>(scene->builtinTechnique("skybox"));
         auto clothNode = scene->add<Apply>("Cloth")
-            ->set<Material>(scene->builtinTechnique("pbr"))
+            ->set<Material>(scene->builtinTechnique("pbr"),
+                def<RGBA>("baseColorFactor") <= RGBA(0.1f, 0.3f, 0.9f, 1.0f))
             ->then<Mesh>(createCloth());
-        auto [ren, bg, model/*, cloth*/] = scene->createDrawables(rg, skybox, riggedModel/*, clothNode*/);
+        auto [ren, bg, model, cloth] = scene->createDrawables(rg, skybox, riggedModel, clothNode);
         this->scene = std::move(ren);
         this->bg = bg;
         this->model = model;
-        //this->cloth = cloth;
+        this->cloth = cloth;
     }
 };
 
@@ -81,6 +90,7 @@ int main() {
         DrawScope dc(window.get());
         gfx.bg->draw(dc);
         gfx.model->draw(dc, dragRotation * modelRotation);
+        gfx.cloth->draw(dc);
     }
     window->waitIdle();
     return EXIT_SUCCESS;

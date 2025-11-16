@@ -1740,9 +1740,29 @@ struct SceneReader {
             meshData.p2l_ofs.push_back(totpoly);
             meshData.l2c_ofs.push_back(offset);
         }
+        // texture coordinates
+        // TODO: secondary UV maps e.g. for normal mapping
+        // A comment here - Blender's handling of wiring UV maps to shaders is
+        // flaky, to put it politely, and largely works by accident.
+        auto looplayers = data.obj("ldata").array("layers");
+        for (int i = 0; i < looplayers.size(); ++i) {
+            BlenderObject layer = looplayers[i];
+            int type = layer["type"];
+            if (type != 49) continue;
+            auto name = layer["name"].str();
+            meshData.corners.renameProperty(name, "texcoord");
+        }
+        auto polymesh = std::make_unique<g::PolygonMesh>(meshData);
+        // if (needTangents)...
+        auto normals = polymesh->calculateCornerNormals();
+        polymesh->corners.addProperty("normal", normals);
+        hf_dbg("blender", "loaded mesh {0}:{1} with {2} polygons", owner->name,
+               data.obj("id")["name"].str().substr(2), totpoly);
+        return scene->add<s::Mesh>(std::move(polymesh));
+#if false
+        // legacy code that generates hard triangulated meshes
         auto sumo = g::PolygonMesh(meshData);
 
-        // legacy code that generates hard triangulated meshes
         auto [tris_corners, poly_indices] = sumo.triangulate();
         auto vnorms = sumo.calculateVertexNormals();
         auto c2v = sumo.c2v();
@@ -1842,6 +1862,7 @@ struct SceneReader {
         return scene->add<s::Mesh>(hotfish::PrimitiveTopology::TRIANGLE_LIST,
                                    std::move(vertexAttrs),
                                    std::move(indexData));
+#endif
     }
 
     void readObject(const BlenderObject& gobj) {

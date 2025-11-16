@@ -15,9 +15,13 @@ int main(int argc, char* argv[]) {
     auto window = Window::create(defaultWindowStyle, "Rigid Body Simulation");
     auto scene = std::make_unique<Scene>();
     auto cube = PolygonMesh::cuboid();
-    auto [tris, pis] = cube.triangulate();
     auto norms = cube.calculateCornerNormals();
-    auto uvs = cube.corners.property<Vec2>("uv");
+    auto nop = cube.corners.addProperty("normal", norms);
+#if false
+    auto trimap = cube.triangulate();
+    auto [tris, pis] = trimap;
+    auto uvs = cube.corners.property<Vec2>("texcoord");
+    auto split = cube.vertexSplit(nop, uvs);
     auto pos = cube.positions();
     auto c2v = cube.c2v();
     FuzzyList<std::tuple<Vec3, Vec3, Vec2>> vmap;
@@ -49,6 +53,8 @@ int main(int argc, char* argv[]) {
         VertexData(DTypes::vec3, "normal", nb, 0, sizeof(Vec3), v.size()),
         VertexData(DTypes::vec2, "texcoord", ub, 0, sizeof(Vec2), v.size())}),
         IndexData {DType::int32, ib, 0, 4, 3*mappedTris.size()});
+#endif
+    auto mesh = scene->add<Mesh>(std::make_unique<PolygonMesh>(cube));
     auto d1 = scene->add<Apply>()
                    ->set(
                         scene->builtinTechnique("pbr")

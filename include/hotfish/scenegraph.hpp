@@ -1515,13 +1515,13 @@ protected:
             this->m_params.copyFrom(params);
     }
 
-    // /// @brief Construct with a technique and a list of parameters (usually `NameDefValue`)
-    // template <typename... Args>
-    // Material(Scene* scene, Technique* technique, Args&&... args) : Material(scene) {
-    //     this->setTechnique(technique);
-    //     auto argStruct = DynamicStruct(std::forward<Args>(args)...);
-    //     this->m_params.copyFrom(argStruct);
-    // }
+    /// @brief Construct with a technique and a list of parameters
+    template <typename... Args>
+    Material(Scene* scene, Technique* technique, NameDefValue<Args>&&... args) : Material(scene) {
+        this->setTechnique(technique);
+        auto argStruct = DynamicStruct::make(args...);
+        this->m_params.copyFrom(argStruct);
+    }
 
     HOTFISH_ACCEPTS_VISITORS(hotfish, Material)
 
@@ -1735,6 +1735,14 @@ protected:
     /// @param mesh The mesh
     Mesh(Scene* scene, std::unique_ptr<geom::PolygonMesh>&& mesh)
         : SceneNode(scene), polymesh(std::move(mesh)), m_topology(TRIANGLE_LIST) {
+        polyToTri();
+    }
+
+    /// @brief Construct with a triangle mesh
+    /// @param scene The scene that owns the mesh
+    /// @param mesh The mesh
+    Mesh(Scene* scene, std::unique_ptr<geom::TriangleMesh>&& mesh)
+        : SceneNode(scene), trimesh(std::move(mesh)), m_topology(TRIANGLE_LIST) {
     }
 
     HOTFISH_ACCEPTS_VISITORS(hotfish, Mesh)
@@ -1745,18 +1753,15 @@ private:
     IndexData m_indexData;
     std::unique_ptr<geom::TriangleMesh> trimesh;
     std::unique_ptr<geom::PolygonMesh> polymesh;
+    geom::VertexSplitMap p2tmap;
+    std::vector<int> r2c;
+    std::function<void()> copyattrs;
 
     std::vector<VertexAttribute> geometryVertexAttributes() const {
         std::vector<VertexAttribute> va;
-        // these can be generated from the geometry
-        va.emplace_back(DTypeVec{DType::float32, 3}, "position");
-        va.emplace_back(DTypeVec{DType::float32, 3}, "normal");
-        va.emplace_back(DTypeVec{DType::float32, 3}, "tangent");
-        va.emplace_back(DTypeVec{DType::float32, 3}, "bitangent");
-        DynamicAttributeSet& set = polymesh ? polymesh->vertices : trimesh->vertices;
+        DynamicAttributeSet& set = polymesh ? polymesh->corners : trimesh->vertices;
+        if (polymesh) va.emplace_back(DTypeVec{DType::float32, 3}, "position");
         for (auto p : set.attributes()) {
-            if (p == "position" || p == "normal" || p == "tangent" || p == "bitangent")
-                continue;
             if (set.attributeIsType<Vec3f>(p))
                 va.emplace_back(DTypeVec{DType::float32, 3}, p);
             else if (set.attributeIsType<Vec2f>(p))
@@ -1767,6 +1772,53 @@ private:
                 va.emplace_back(DTypeVec{DType::float32, 1}, p);
         }
         return va;
+    }
+
+    template <typename T>
+    inline void update_pred(std::string_view va, DynamicAttributeSet& set,
+                            std::function<bool(int, int)>& pred) {
+        if (set.attributeIsType<T>(va)) {
+            auto ref = set.property<T>(va);
+            pred = [ref, pred](int c1, int c2) {
+                return pred(c1, c2) && geom::fuzzy_equal(ref[c1], ref[c2]);
+            };
+            auto triref = trimesh->vertices.addProperty<T>(va);
+            auto prevCopy = copyattrs;
+            copyattrs = [this, prevCopy, ref, triref]() mutable {
+                prevCopy();
+                for (int i = 0; i < r2c.size(); ++ i)
+                    triref[i] = ref[r2c[i]];
+            };
+        }
+    }
+
+    void polyToTri() {
+        copyattrs = [this]() mutable {
+            auto vp = polymesh->positions();
+            auto vt = trimesh->positions();
+            for (int i = 0; i < p2tmap.r2t.size(); ++ i)
+                vt[i] = vp[p2tmap.r2t[i]];
+        };
+        trimesh = std::make_unique<geom::TriangleMesh>();
+        std::function<bool(int, int)> pred = [](int c1, int c2) { return true; };
+        auto& set = polymesh->corners;
+        for (auto va : set.attributes()) {
+            update_pred<Vec2f>(va, set, pred);
+            update_pred<Vec3f>(va, set, pred);
+            update_pred<Vec4f>(va, set, pred);
+            update_pred<float>(va, set, pred);
+        }
+        p2tmap = polymesh->vertexSplit(pred);
+        auto& c2r = p2tmap.c2r;
+        r2c.resize(p2tmap.n_c.size());
+        for (int i = 0; i < p2tmap.c2r.size(); ++ i) r2c[c2r[i]] = i;
+        auto [tris, pis] = polymesh->triangulate();
+        trimesh->triangles.resize(tris.size());
+        trimesh->vertices.resize(p2tmap.r2t.size());
+        auto indices = trimesh->indices();
+        for (int i = 0; i < tris.size(); ++ i)
+            indices[i] = { c2r[tris[i].i0], c2r[tris[i].i1], c2r[tris[i].i2] };
+        copyattrs();
     }
 };
 

@@ -143,32 +143,32 @@ using Vec2 = linalg::Vec2f;
 using linalg::Vec3i;
 using linalg::Vec2i;
 
-/// @brief Generic template for a fuzzy hashable key
+/// @brief Generic template for a fuzzy key
 /// @tparam T Type of value being hashed
 template <typename T>
-struct FuzzyHashKey {
+struct FuzzyKey {
     /// @brief Stored value
     T value;
     /// @brief Construct with a value
-    FuzzyHashKey(const T& v) : value(v) {}
+    FuzzyKey(const T& v) : value(v) {}
     /// @brief Equality
     std::size_t hash() const { return std::hash<T>()(value); }
     /// @brief Hash
-    bool operator == (const FuzzyHashKey& other) const { return value == other.value; }
+    bool operator == (const FuzzyKey& other) const { return value == other.value; }
 };
 
 namespace {
     template <typename T>
-    struct FuzzyHasher {
+    struct FuzzyHash {
         std::size_t operator ()(const T& obj) const { return obj.hash(); }
     };
 }
 
 /// @brief Fuzzy hashable key for floats
-template<> struct FuzzyHashKey<float> {
+template<> struct FuzzyKey<float> {
     std::size_t key; ///< hash key
     /// @brief Construct with a floating point value
-    FuzzyHashKey(const float& v) {
+    FuzzyKey(const float& v) {
         if (v == 0.0f) {
             key = 0;
         } else {
@@ -181,71 +181,59 @@ template<> struct FuzzyHashKey<float> {
         }
     }
     /// @brief Equality
-    bool operator == (const FuzzyHashKey& other) const { return key == other.key; }
+    bool operator == (const FuzzyKey& other) const { return key == other.key; }
     /// @brief Hash
     std::size_t hash() const { return std::hash<std::size_t>()(key); }
 };
 
-/// @brief Fuzzy hashable key for `Vec2`
-template<> struct FuzzyHashKey<Vec2> {
+/// @brief Fuzzy key for `Vec2`
+template<> struct FuzzyKey<Vec2> {
 private:
-    FuzzyHashKey<float> x, y;
+    FuzzyKey<float> x, y;
 public:
     /// @brief Construct from a vector
-    FuzzyHashKey(const Vec2& v) : x(v.x), y(v.y) {}
+    FuzzyKey(const Vec2& v) : x(v.x), y(v.y) {}
     /// @brief Equality
-    bool operator==(const FuzzyHashKey& other) const {
+    bool operator==(const FuzzyKey& other) const {
         return x == other.x && y == other.y;
     }
     /// @brief Hash
     std::size_t hash() const {
-        std::size_t seed = 0;
-        seed ^= x.hash() + 0x9e3779b9 + (seed << 6) + (seed >> 2);
-        seed ^= y.hash() + 0x9e3779b9 + (seed << 6) + (seed >> 2);
-        return seed;
+        return hashmix(x.hash(), y.hash());
     }
 };
 
 /// @brief Fuzzy hashable key for `Vec3`
-template<> struct FuzzyHashKey<Vec3> {
+template<> struct FuzzyKey<Vec3> {
 private:
-    FuzzyHashKey<float> x, y, z;
+    FuzzyKey<float> x, y, z;
 public:
     /// @brief Construct from a vector
-    FuzzyHashKey(const Vec3& v) : x(v.x), y(v.y), z(v.z) {}
+    FuzzyKey(const Vec3& v) : x(v.x), y(v.y), z(v.z) {}
     /// @brief Equality
-    bool operator==(const FuzzyHashKey& other) const {
+    bool operator==(const FuzzyKey& other) const {
         return x == other.x && y == other.y && z == other.z;
     }
     /// @brief Hash
     std::size_t hash() const {
-        std::size_t seed = 0;
-        seed ^= x.hash() + 0x9e3779b9 + (seed << 6) + (seed >> 2);
-        seed ^= y.hash() + 0x9e3779b9 + (seed << 6) + (seed >> 2);
-        seed ^= z.hash() + 0x9e3779b9 + (seed << 6) + (seed >> 2);
-        return seed;
+        return hashmix(x.hash(), y.hash(), z.hash());
     }
 };
 
 /// @brief Fuzzy hashable key for `Vec4`
-template <> struct FuzzyHashKey<Vec4> {
+template <> struct FuzzyKey<Vec4> {
 private:
-    FuzzyHashKey<float> x, y, z, w;
+    FuzzyKey<float> x, y, z, w;
 public:
     /// @brief Construct from a vector
-    FuzzyHashKey(const Vec4& v) : x(v.x), y(v.y), z(v.z), w(v.w) {}
+    FuzzyKey(const Vec4& v) : x(v.x), y(v.y), z(v.z), w(v.w) {}
     /// @brief Equality
-    bool operator==(const FuzzyHashKey& other) const {
+    bool operator==(const FuzzyKey& other) const {
         return x == other.x && y == other.y && z == other.z && w == other.w;
     }
     /// @brief Hash
     std::size_t hash() const {
-        std::size_t seed = 0;
-        seed ^= x.hash() + 0x9e3779b9 + (seed << 6) + (seed >> 2);
-        seed ^= y.hash() + 0x9e3779b9 + (seed << 6) + (seed >> 2);
-        seed ^= z.hash() + 0x9e3779b9 + (seed << 6) + (seed >> 2);
-        seed ^= w.hash() + 0x9e3779b9 + (seed << 6) + (seed >> 2);
-        return seed;
+        return hashmix(x.hash(), y.hash(), z.hash());
     }
 };
 
@@ -253,10 +241,10 @@ public:
 template <typename... Elements>
 struct FuzzyTupleKey {
 private:
-    std::tuple<FuzzyHashKey<Elements>...> key;
+    std::tuple<FuzzyKey<Elements>...> key;
 public:
     /// @brief Construct from a variable set of parameters
-    FuzzyTupleKey(Elements ...args) : key(FuzzyHashKey<Elements>(args)...) {}
+    FuzzyTupleKey(Elements ...args) : key(FuzzyKey<Elements>(args)...) {}
     /// @brief Construct from a tuple
     FuzzyTupleKey(const std::tuple<Elements...>& t) : key(wraptuple(t, std::index_sequence_for<Elements...>{})) {}
     /// @brief Equality
@@ -275,10 +263,16 @@ private:
         return seed;
     }
     template <std::size_t... Is>
-    std::tuple<FuzzyHashKey<Elements>...> wraptuple(const std::tuple<Elements...>& t, std::index_sequence<Is...>) {
-        return std::tuple<FuzzyHashKey<Elements>...> { FuzzyHashKey<Elements>{ std::get<Is>(t) }... };
+    std::tuple<FuzzyKey<Elements>...> wraptuple(const std::tuple<Elements...>& t, std::index_sequence<Is...>) {
+        return std::tuple<FuzzyKey<Elements>...> { FuzzyKey<Elements>{ std::get<Is>(t) }... };
     }
 };
+
+/// @brief Fuzzy-compare two values, returning `true` if they are equivalent
+template <typename T>
+inline bool fuzzy_equal(const T& a, const T& b) {
+    return FuzzyKey<T>(a) == FuzzyKey<T>(b);
+}
 
 namespace {
     struct DerefIterator {
@@ -305,7 +299,7 @@ template <typename Input, typename Output, typename Transformer>
 struct FuzzyMap {
 private:
     using Key = std::decay_t<decltype(FuzzyTupleKey(std::declval<const Input&>()))>;
-    std::unordered_map<Key, Output, FuzzyHasher<Key>> map;
+    std::unordered_map<Key, Output, FuzzyHash<Key>> map;
     Transformer transform;
 public:
     /// @brief Construct with a transformer
@@ -330,7 +324,7 @@ struct FuzzyList {
 private:
     using Key = std::decay_t<decltype(FuzzyTupleKey(std::declval<const Item&>()))>;
     std::vector<Item> items;
-    std::unordered_map<Key, int, FuzzyHasher<Key>> map;
+    std::unordered_map<Key, int, FuzzyHash<Key>> map;
 public:
     /// @brief Beginning of the list
     auto begin() const { return items.begin(); }
@@ -358,7 +352,7 @@ inline auto transform_fuzzy_unique(InputIterator begin, InputIterator end, Outpu
     using Decoded = std::invoke_result_t<Decode&, InputIterator>;
     using KeyRaw = decltype(FuzzyTupleKey(std::declval<const Decoded&>()));
     using Key = std::decay_t<KeyRaw>;
-    std::unordered_map<Key, OutputIterator, FuzzyHasher<Key>> map;
+    std::unordered_map<Key, OutputIterator, FuzzyHash<Key>> map;
     std::vector<std::tuple<InputIterator, OutputIterator>> result;
     for (auto it = begin; it != end; ++ it) {
         Decoded item = decode(it);
@@ -918,6 +912,14 @@ public:
                 const_cast<DynamicAttributeSet&>(triangles).property<Vec3i>("indices");
         return idxData.data();
     }
+    /// @return A pointer to the array of vertex positions
+    Vec3* positions() noexcept {
+        return const_cast<Vec3*>(const_cast<const TriangleMesh*>(this)->positions());
+    }
+    /// @return A pointer to the vertex indices corresponding to the corners
+    Vec3i* indices() noexcept {
+        return const_cast<Vec3i*>(const_cast<const TriangleMesh*>(this)->indices());
+    }
 
     /// @brief Construct a bounding volume hierarchy of this mesh
     BoundingVolumeHierarchy<Triangle> boundingVolumeHierarchy() const;
@@ -1210,6 +1212,9 @@ inline int csr_find_segment(const std::vector<int>& ofs, int i) {
 
 }  // namespace
 
+struct VertexSplitMap;
+struct TriangulationMap;
+
 /// @brief A 2-manifold surface mesh.
 /// \see @ref geom "hotfish::geom" for definitions of primitives
 struct PolygonMesh : PolygonMeshData {
@@ -1291,13 +1296,43 @@ struct PolygonMesh : PolygonMeshData {
     Polygon poly(int f) const { return Polygon(this, f); }
     /// @brief Get the edge at index `e`
     Edge edge(int e) const noexcept { return Edge(this, e); }
+
     /// @brief Triangulates the mesh
     ///
     /// Note that the returned triangulation is over the corners, not the vertices!
     /// @param force_ccw Force counter-clockwise winding for the triangles
     /// @return A pair of: 1) a vector of triangles represented by corner indices; 
     /// 2) a vector of corresponding polygon indices
-    HOTFISH_PUBLIC std::pair<std::vector<Vec3i>, std::vector<int>> triangulate(bool force_ccw = true) const;
+    HOTFISH_PUBLIC TriangulationMap triangulate(bool force_ccw = true) const;
+
+    /// @brief Split the vertices of this mesh into render vertices
+    ///
+    /// The split is based on (fuzzy) comparison of the indicated corner attributes.
+    /// Each topological vertex will be split into one or more render vertices. Two
+    /// corners may share a render vertex only if every attribute in `cornerAttrs`
+    /// fuzzy-compares equal. The expected usage is that normals and tangents computed
+    /// using `calculateCornerNormals()` or `calculateTangentSpace()` are included
+    /// in `cornerAttrs`, which means the generated render vertices will respect any
+    /// `sharp` Boolean flags defined on edges or polygons.
+    /// @tparam ...Args Types of the corner attributes
+    /// @param ...cornerAttrs The corner attributes to consider (normals, UVs, ...)
+    /// @return A @ref VertexSplitMap describing how to split the vertices into
+    ///         render vertices.
+    template <typename... Args>
+    VertexSplitMap vertexSplit(
+        DynamicAttributeSet::PropArrayRef<Args>... cornerAttrs) const;
+
+    /// @brief Split the vertices into render vertices based on an equivalence class
+    ///
+    /// The split is based on the user-supplied equivalence class `eq`, which should
+    /// be a callable that takes two corner indices and returns `true` if they can
+    /// safely share a render vertex.
+    /// @tparam Equivalent Equivalence class functor type
+    /// @param eq Equivalence functor
+    /// @return A @ref VertexSplitMap describing how to split the vertices into
+    ///         render vertices.
+    template <typename Equivalent>
+    VertexSplitMap vertexSplit(Equivalent eq) const;
 
     /// @brief Calculates the normal for each polygon in the mesh
     ///
@@ -1341,7 +1376,7 @@ struct PolygonMesh : PolygonMeshData {
         auto s = mesh.polygons.addProperty<Boolean>("sharp");
         for (int i = 0; i < mesh.numPolygons(); ++ i)
             s[i] = true;
-        auto uv = mesh.corners.addProperty<Vec2>("uv");
+        auto uv = mesh.corners.addProperty<Vec2>("texcoord");
         float t = 1.0f/8;
         uv.replace(0, {
             {3*t,1}, {3*t,6*t},{5*t,6*t},{5*t,1},    {5*t,2*t},{5*t,4*t},{3*t,4*t},{3*t,2*t},
@@ -1495,6 +1530,110 @@ struct PolygonMesh : PolygonMeshData {
         return Mutator(this);
     }
 };
+
+/// @brief A triangulation of a polygon mesh
+///
+/// Each triangle in the `triangles` vector is a triple of corner indices in counter-clockwise
+/// winding order. The corresponding entry in the `polyIndices` vector is the index of the
+/// polygon the triangle subdivides.
+struct TriangulationMap {
+    std::vector<Vec3i> triangles;  ///< The triangle corner indices
+    std::vector<int> polyIndices;  ///< The polygon index for each triangle
+};
+
+/// @brief Tracks how vertices split in a triangulation of a polygon mesh
+///
+/// Due to sharp edges and seams (discontinuities) in surface parameterizations, one vertex
+/// in the mesh may need to be rendered as several vertices in the triangulation, since
+/// attributes for rendering are carried with the vertices to the GPU and there is no
+/// distinct concept of a "corner". This structure keeps track of how the vertices have
+/// been subdivided to allow for this. For each corner in the mesh there is exactly one
+/// "render vertex", and each render vertex corresponds to one topological vertex in the
+/// mesh, but a topological vertex may correspond to multiple render vertices, and a render
+/// vertex may correspond to multiple corners. 
+struct VertexSplitMap {
+    std::vector<int> c2r;  ///< The index of the render vertex for each corner
+    std::vector<int> r2t;  ///< The index of the topological vertex for each render vertex
+    std::vector<int> n_c;  ///< The number of corners associated with each render vertex
+
+    /// @brief Gets the number of render vertices
+    inline int numRenderVertices() const { return r2t.size(); }
+    /// @brief Get the render vertex associated with a corner
+    inline int renderVertex(const Corner& corner) const { return c2r[corner.index()]; }
+    /// @brief Get the topological vertex associated with a render vertex
+    inline int topoVertex(int renderVertex) const { return r2t[renderVertex]; }
+    /// @brief Get the number of corners associated with a render vertex
+    inline int cornerCount(int renderVertex) const { return n_c[renderVertex]; }
+
+    inline void copyAttributes(const DynamicAttributeSet& corners, const DynamicAttributeSet& renderVerts) {
+
+    }
+};
+
+template <typename... Args>
+inline VertexSplitMap PolygonMesh::vertexSplit(
+    DynamicAttributeSet::PropArrayRef<Args>... cornerAttrs) const {
+    using TKey = FuzzyTupleKey<Args...>;
+    using KeyIndex = std::pair<TKey, int>;
+    const int* c2v = this->c2v();
+    VertexSplitMap map {};
+    std::vector<std::vector<KeyIndex>> v2r;
+    v2r.resize(numVertices());
+    map.c2r.resize(numCorners());
+    for (int c = 0; c < numCorners(); ++ c) {
+        auto key = TKey(cornerAttrs[c]...);
+        auto& vlist = v2r[c2v[c]];
+        int r;
+        for (int i = 0; i < vlist.size(); ++i) {
+            if (key == vlist[i].first) {
+                r = vlist[i].second;
+                map.n_c[r] += 1;
+                map.c2r[c] = r;
+                goto next;
+            }
+        }
+        r = map.r2t.size();
+        map.c2r[c] = r;
+        map.r2t.push_back(c2v[c]);
+        map.n_c.push_back(1);
+        vlist.emplace_back(key, r);
+    next:
+        continue;
+    }
+    return map;
+}
+
+
+template <typename Equivalent>
+inline VertexSplitMap PolygonMesh::vertexSplit(Equivalent eq) const {
+    const int* c2v = this->c2v();
+    VertexSplitMap map{};
+    std::vector<std::vector<int>> v2r;
+    std::vector<int> r2c;
+    v2r.resize(numVertices());
+    map.c2r.resize(numCorners());
+    for (int c = 0; c < numCorners(); ++c) {
+        auto& vlist = v2r[c2v[c]];
+        int r;
+        for (int i = 0; i < vlist.size(); ++i) {
+            int c2 = r2c[vlist[i]];
+            if (eq(c, c2)) {
+                map.n_c[r] += 1;
+                map.c2r[c] = vlist[i];
+                goto next;
+            }
+        }
+        r = map.r2t.size();
+        map.c2r[c] = r;
+        map.r2t.push_back(c2v[c]);
+        map.n_c.push_back(1);
+        r2c.push_back(c);
+        vlist.push_back(r);
+    next:
+        continue;
+    }
+    return map;
+}
 
 inline auto Vertex::corners() const noexcept {
     int b = m->v2c_ofs[v], e = m->v2c_ofs[v + 1];

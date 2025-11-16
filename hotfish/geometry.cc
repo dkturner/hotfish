@@ -509,7 +509,7 @@ inline std::vector<std::vector<int>> gatherFaceRings(const PolygonMesh* mesh, in
     return rings;  // outer first; orientation handled later
 }
 
-HOTFISH_PUBLIC std::pair<std::vector<Vec3i>, std::vector<int>> PolygonMesh::triangulate(bool force_ccw) const {
+HOTFISH_PUBLIC TriangulationMap PolygonMesh::triangulate(bool force_ccw) const {
     auto pos = positions();
     auto c2v = this->c2v();
     std::vector<Vec3i> indices;

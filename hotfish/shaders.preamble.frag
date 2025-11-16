@@ -451,8 +451,8 @@ vec4 pbr(vec3 P, vec3 N, vec3 V, vec3 baseColor, float metalness, float roughnes
 
     vec3 C = vec3(0.0);
     if (lights.length() == 0) {
-        Light Lgt = makeDefaultLight();
-        C += pbrLightBRDF(Lgt, P, N, V, baseColor, metalness, roughness, ior);
+        Light L = makeDefaultLight();
+        C += pbrLightBRDF(L, P, N, V, baseColor, metalness, roughness, ior);
     } else {
         for (int i = 0; i < lights.length(); ++i) {
             C += pbrLightBRDF(lights[i], P, N, V, baseColor, metalness, roughness, ior);
