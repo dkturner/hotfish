@@ -186,6 +186,9 @@ public:
     }
 
     void pollEvents() override {
+        dscroll.x = scroll.x;
+        dscroll.y = scroll.y;
+        scroll = {};
         glfwPollEvents();
     }
 
@@ -226,6 +229,18 @@ public:
         if (glfwGetMouseButton(window, GLFW_MOUSE_BUTTON_MIDDLE) == GLFW_PRESS)
             state |= hotfish::MouseButtonState::MIDDLE_PRESSED;
         return state;
+    }
+
+    hotfish::KeyboardModifierState keyboardModifiers() override {
+        hotfish::KeyboardModifierState state {};
+        if (glfwGetKey(this->window, GLFW_KEY_LEFT_SHIFT) == GLFW_PRESS ||
+            glfwGetKey(this->window, GLFW_KEY_RIGHT_SHIFT) == GLFW_PRESS)
+            state |= hotfish::KeyboardModifierState::SHIFT_PRESSED;
+        return state;
+    }
+
+    hotfish::WindowCoordinate deltaScroll() override {
+        return dscroll;
     }
 
     int maxMultisampleLevel() override {
@@ -384,6 +399,7 @@ private:
     bool swapchainInvalid;
     ICudaDevice* cudaSupport = nullptr;
     bool firstShow = true;
+    hotfish::WindowCoordinate scroll, dscroll;
 
     void initVulkan(const char* title, int desiredWidth, int desiredHeight,
                     hotfish::WindowCreateFlags flags) {
@@ -400,7 +416,10 @@ private:
             height = (int)(height * yscale);
         }
         this->window = glfwCreateWindow(width, height, title, nullptr, nullptr);
-
+        glfwSetWindowUserPointer(this->window, this);
+        glfwSetScrollCallback(this->window, scrollCallback);
+        glfwSetKeyCallback(this->window, keyCallback);
+        scroll = dscroll = {};
 
         VkApplicationInfo appInfo{};
         appInfo.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
@@ -720,6 +739,16 @@ private:
     void createAllocator() {
         allocator = std::unique_ptr<AllocationManager>(new AllocationManager(
             vulkan, vkDevice, physicalDevice, graphicsQueue, gfxCmdPool));
+    }
+
+    static void scrollCallback(GLFWwindow* window, double xoffset, double yoffset) {
+        auto me = reinterpret_cast<VulkanWindow*>(glfwGetWindowUserPointer(window));
+        me->scroll.x += xoffset;
+        me->scroll.y += yoffset;
+    }
+
+    static void keyCallback(GLFWwindow* window, int key, int scancode, int action, int mods) {
+        auto me = reinterpret_cast<VulkanWindow*>(glfwGetWindowUserPointer(window));
     }
 };
 

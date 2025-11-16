@@ -1596,10 +1596,6 @@ struct MaterialReader {
             auto mat = teq->createMaterial();
             for (auto& tb : texBindings)
                 mat->bindTexture(tb.slotName, tb.texture);
-            if (needTangents) {
-                auto def = sg.compile(vertexParams);
-                std::cout << def.dotGraph();
-            }
             return mat;
         } catch (const f::ShaderDefinitionError& err) {
             hf_dbg("blender",

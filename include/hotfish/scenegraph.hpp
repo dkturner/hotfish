@@ -2329,21 +2329,33 @@ class Arcball {
 /// mouse button will adjust the altitude (angle between the XY plane of the target and the camera)
 /// and the azimuth (rotation about the target in the XY plane).
 ///
-/// TODO: panning and zooming
 class OrbitControl {
     RenderGraph* rg;
     enum { NONE, ROTATE, PAN } dragmode = NONE;
     CursorMode prevCursorMode;
-    WindowCoordinate dragStart;
+    WindowCoordinate dragStart, lastPos;
     linalg::Mat4f initialView;
     float viewDistance;
     linalg::Vec3f focalPoint;
     linalg::Vec3f eye;
     linalg::Vec3f up;
     linalg::Vec3f right;
-    float alt0, azi0;
+    float alt0, azi0, azi;
     Timer<> slerpTimer;
     bool slerp = false;
+
+    void getCurrentView() {
+        initialView = rg->view<linalg::Mat4f>();
+        auto cam = linalg::affineInverse(initialView);
+        auto r = cam[0];
+        auto u = cam[1];
+        auto z = cam[2];
+        eye = {cam[3][0], cam[3][1], cam[3][2]};
+        auto s = viewDistance;
+        focalPoint = {eye[0] - z[0] * s, eye[1] - z[1] * s, eye[2] - z[2] * s};
+        alt0 = std::asin(z[2]);
+        azi = azi0 = std::atan2(z[1], z[0]);
+    }
 
 public:
     /// @brief Initialize with current view matrix assuming `viewDistance` from target
@@ -2355,6 +2367,14 @@ public:
     /// @brief Call this once per frame to update the view based on user input
     void update() {
         auto b = rg->window()->mouseButtons();
+        float zoom = float(rg->window()->deltaScroll().y);
+        if (zoom != 0) {
+            getCurrentView();
+            float targetDistance = viewDistance * std::exp(-0.1f * zoom);
+            eye = (eye - focalPoint) * targetDistance / viewDistance + focalPoint;
+            viewDistance = targetDistance;
+            rg->camera(eye, focalPoint, {0,0,1});
+        }
         if (dragmode == NONE) {
             if (slerp) {
                 auto t = slerpTimer.toSeconds() / 0.25f;
@@ -2374,43 +2394,56 @@ public:
                 rg->camera(eye, focalPoint, cup);
             }
             if (b.middlePressed()) {
-                dragmode = ROTATE;
-                dragStart = rg->window()->mousePosition();
+                if (rg->window()->keyboardModifiers().shiftPressed())
+                    dragmode = PAN;
+                else
+                    dragmode = ROTATE;
+                lastPos = dragStart = rg->window()->mousePosition();
                 prevCursorMode = rg->window()->cursorMode(lockedCursor);
-                initialView = rg->view<linalg::Mat4f>();
-                auto cam = linalg::affineInverse(initialView);
-                auto r = cam[0];
-                auto u = cam[1];
-                auto z = cam[2];
-                eye = {cam[3][0], cam[3][1], cam[3][2]};
-                auto s = viewDistance;
-                focalPoint = {
-                    eye[0] - z[0] * s, 
-                    eye[1] - z[1] * s,
-                    eye[2] - z[2] * s
-                };
-                alt0 = std::asin(z[2]);
-                azi0 = std::atan2(z[1], z[0]);
+                getCurrentView();
             }
         } else {
             auto pos = rg->window()->mousePosition();
-            auto alt = alt0 + float(pos.y - dragStart.y) / 360;
-            auto azi = azi0 - float(pos.x - dragStart.x) / 360;
             bool inverted = false;
-            alt -= 2 * M_PI * int(alt / (2 * M_PI));
-            if (alt > M_PI_2) {
-                alt = M_PI - alt;
-                azi += M_PI;
-                inverted = true;
-            } else if (alt < -M_PI_2) {
-                alt = -M_PI - alt;
-                azi += M_PI;
-                inverted = true;
+            if (rg->window()->keyboardModifiers().shiftPressed()) {
+                if (dragmode == ROTATE) {
+                    azi0 = azi;
+                    alt0 = alt0 + float(pos.y - dragStart.y) / 360;
+                }
+                dragmode = PAN;
+            } else {
+                if (dragmode == PAN)
+                    dragStart = pos;
+                dragmode = ROTATE;
             }
-            eye = {focalPoint[0] + viewDistance * std::cos(azi) * std::cos(alt),
-                   focalPoint[1] + viewDistance * std::sin(azi) * std::cos(alt),
-                   focalPoint[2] + viewDistance * std::sin(alt)};
-            rg->camera(eye, focalPoint, {0, 0, inverted ? -1.0f : 1.0f});
+            if (dragmode == ROTATE) {
+                auto alt = alt0 + float(pos.y - dragStart.y) / 360;
+                azi = azi0 - float(pos.x - dragStart.x) / 360;
+                alt -= 2 * M_PI * int(alt / (2 * M_PI));
+                if (alt > M_PI_2) {
+                    alt = M_PI - alt;
+                    azi += M_PI;
+                    inverted = true;
+                } else if (alt < -M_PI_2) {
+                    alt = -M_PI - alt;
+                    azi += M_PI;
+                    inverted = true;
+                }
+                eye = {focalPoint[0] + viewDistance * std::cos(azi) * std::cos(alt),
+                    focalPoint[1] + viewDistance * std::sin(azi) * std::cos(alt),
+                    focalPoint[2] + viewDistance * std::sin(alt)};
+                rg->camera(eye, focalPoint, {0, 0, inverted ? -1.0f : 1.0f});
+            } else {
+                //auto azi = azi0 - float(pos.x - dragStart.x) / 360;
+                float d = viewDistance / 1000;
+                d = d + std::exp(-100 * viewDistance);
+                float dx = float(pos.x - lastPos.x) * d;
+                float dy = float(pos.y - lastPos.y) * d;
+                Vec3f delta = {dx * std::sin(azi), -dx * std::cos(azi), dy};
+                eye += delta;
+                focalPoint += delta;
+                rg->camera(eye, focalPoint, {0, 0, 1});
+            }
             if (!b.middlePressed()) {
                 dragmode = NONE;
                 rg->window()->cursorMode(prevCursorMode);
@@ -2432,6 +2465,7 @@ public:
                           right[0] * fwd[1] - right[1] * fwd[0]};
                 }
             }
+            lastPos = pos;
         }
     }
 };

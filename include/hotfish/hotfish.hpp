@@ -785,26 +785,30 @@ inline WindowCreateFlags operator & (WindowCreateFlags a, WindowCreateFlags b) {
     return static_cast<WindowCreateFlags>(static_cast<int>(a) & static_cast<int>(b));
 }
 
+/// @brief A size in screen-space (pixels)
 struct Size2D {
-    int width;
-    int height;
-
+    int width;   ///< Width in pixels
+    int height;  ///< Height in pixels
+    /// @brief Equality comparison
     inline bool operator == (const Size2D& other) {
         return width == other.width && height == other.height;
     }
+    /// @brief Inequality comparison
     inline bool operator != (const Size2D& other) { return !(*this == other); }
 };
 
+/// @brief A window coordinate in screen space (pixels)
 struct WindowCoordinate {
-    double x;
-    double y;
-    static constexpr double epsilon = 0.0001;
-
+    double x;  ///< X coordinate in pixels
+    double y;  ///< Y coordinate in pixels
+    static constexpr double epsilon = 0.0001;  ///< Smallest change in window coordinates
+    /// @brief Equality comparison
     inline bool operator ==(const WindowCoordinate& other) const {
         double dx = x - other.x;
         double dy = y - other.y;
         return dx*dx + dy*dy < epsilon;
     }
+    /// @brief Inequality comparison
     inline bool operator !=(const WindowCoordinate& other) const {
         return !(*this == other);
     }
@@ -816,8 +820,33 @@ enum CursorMode {
     lockedCursor = 0x00034003,
 };
 
+class KeyboardModifierState {
+public:
+    enum Value {
+        SHIFT_PRESSED   = 0x0001,
+        CONTROL_PRESSED = 0x0002,
+        ALT_PRESSED     = 0x0004,
+        SUPER_PRESSED   = 0x0008,
+        CAPS_LOCK       = 0x0010,
+        NUM_LOCK        = 0x0020
+    };
+    KeyboardModifierState() = default;
+    explicit KeyboardModifierState(int v): value(Value(v)) {}
+    constexpr bool shiftPressed() const { return (value & SHIFT_PRESSED) != 0; }
+    constexpr bool controlPressed() const { return (value & CONTROL_PRESSED) != 0; }
+    constexpr bool altPressed() const { return (value & ALT_PRESSED) != 0; }
+    constexpr bool SuperPressed() const { return (value & SUPER_PRESSED) != 0; }
+    KeyboardModifierState& operator |= (Value v) {
+        value = Value(int(value) | int(v));
+        return *this;
+    }
+
+private:
+    Value value;
+};
+
 class MouseButtonState {
-   public:
+public:
     enum Value {
         LEFT_PRESSED = 0x01,
         RIGHT_PRESSED = 0x02,
@@ -838,7 +867,7 @@ class MouseButtonState {
         return *this;
     }
 
-   private:
+private:
     Value value;
 };
 
@@ -858,6 +887,8 @@ class Window : public ResourceGroup {
     virtual CursorMode cursorMode(CursorMode mode) = 0;
     virtual WindowCoordinate mousePosition() = 0;
     virtual MouseButtonState mouseButtons() = 0;
+    virtual KeyboardModifierState keyboardModifiers() = 0;
+    virtual WindowCoordinate deltaScroll() = 0;
 
     void mainLoop() {
         while (!shouldClose()) pollEvents();
