@@ -2,9 +2,12 @@
 #include "common.hpp"
 #include <cstring>
 #ifdef _WIN64
+#define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <versionhelpers.h>
 #endif
+
+#include "debug.hpp"
 
 AllocationManager::AllocationManager(VkInstance instance, VkDevice device,
                                      VkPhysicalDevice physicalDevice,
@@ -112,10 +115,9 @@ void AllocationManager::stageData(VkBuffer target, size_t offset, const void* so
     endOnceCommands(commandBuffer);
 }
 
-void AllocationManager::stageData(VkBuffer target, size_t offset, std::istream& stream, size_t maxSize) {
+size_t AllocationManager::stageData(VkBuffer target, size_t offset, hotfish::DataStream* stream, size_t maxSize) {
     ensureStagingCapacity(maxSize);
-    stream.read(reinterpret_cast<char*>(transferData), maxSize);
-    size_t size = stream.gcount();
+    size_t size = stream->fetchChunk(reinterpret_cast<char*>(transferData), maxSize);
     auto commandBuffer = beginOnceCommands();
     VkBufferCopy copyRegion{};
     copyRegion.srcOffset = 0;
@@ -123,6 +125,7 @@ void AllocationManager::stageData(VkBuffer target, size_t offset, std::istream& 
     copyRegion.size = size;
     vkCmdCopyBuffer(commandBuffer, transferBuffer, target, 1, &copyRegion);
     endOnceCommands(commandBuffer);
+    return size;
 }
 
 class VulkanBuffer : public IBuffer {
@@ -171,21 +174,46 @@ protected:
         vmaDestroyBuffer(allocMgr->allocator, vkBuffer, allocation);
     }
 
-    void setData(const char* bytes, size_t byteCount, size_t offset) override {
+    void setData(size_t offset, const char* bytes, size_t byteCount) override {
         if (pData != nullptr)
             std::memcpy(pData + offset, bytes, byteCount);
         else
             allocMgr->stageData(vkBuffer, offset, bytes, byteCount);
     }
 
-    void setData(std::istream& stream, size_t offset) override {
-        if (offset >= bufferSize)
-            return; // TODO: log warning
+    size_t setData(size_t offset, hotfish::DataStream* stream) override {
+        if (offset >= bufferSize) {
+            hf_dbg("buffer", "Attempt to write past the end of a buffer");
+            return 0;
+        }
         size_t maxSize = bufferSize - offset;
         if (pData != nullptr)
-            stream.read(reinterpret_cast<char*>(pData + offset), maxSize);
+            return stream->fetchChunk(reinterpret_cast<char*>(pData + offset), maxSize);
         else
-            allocMgr->stageData(vkBuffer, offset, stream, maxSize);
+            return allocMgr->stageData(vkBuffer, offset, stream, maxSize);
+    }
+
+    void* beginStream(std::size_t offset) override {
+        return &streams.emplace_back(offset);
+    }
+
+    void enstream(void* token, const char* data, size_t byteCount) {
+        auto& ofs = *reinterpret_cast<size_t*>(token);
+        // TODO: optimization of streaming
+        setData(ofs, data, byteCount);
+        ofs += byteCount;
+    }
+
+    void enstream(void* token, hotfish::DataStream* stream) {
+        auto& ofs = *reinterpret_cast<size_t*>(token);
+        auto bw = setData(ofs, stream);
+        ofs += bw;
+    }
+
+    void endStream(void* token) override {
+        for (auto it = streams.begin(); it != streams.end(); ++ it) {
+            if (&*it == token) { streams.erase(it); return; }
+        }
     }
 
     char* hostPointer() override {
@@ -198,6 +226,7 @@ private:
     VmaAllocation allocation;
     uint8_t* pData;
     size_t bufferSize;
+    std::list<size_t> streams;
 };
 
 

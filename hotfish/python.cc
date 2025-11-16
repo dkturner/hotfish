@@ -132,13 +132,13 @@ PYBIND11_MODULE(hotfish, hf) {
         .value("X64", MultisampleLevel::MSAA_64X, "64x multisampling")
     ;
 
-    py::class_<VertexAttribute> vertexAttribute(md, "VertexAttribute",
+    py::class_<VertexLayout> vertexLayout(md, "VertexLayout",
         R"DOC(Vertex attribute for a shader (location, offset, size, type))DOC");
-    vertexAttribute
-        .def_readwrite("location", &VertexAttribute::location, "Location binding for shader")
-        .def_readwrite("byteOffset", &VertexAttribute::byteOffset, "Offset in bytes within the buffer")
-        .def_readwrite("elementCount", &VertexAttribute::elementCount, "Number of elements in the attribute, e.g. a vec4 has 4 elements")
-        .def_readwrite("dtype", &VertexAttribute::dtype, "Data type of each element, e.g. float for vec4")
+    vertexLayout
+        .def_readwrite("location", &VertexLayout::location, "Location binding for shader")
+        .def_readwrite("byteOffset", &VertexLayout::byteOffset, "Offset in bytes within the buffer")
+        .def_readwrite("elementCount", &VertexLayout::elementCount, "Number of elements in the attribute, e.g. a vec4 has 4 elements")
+        .def_readwrite("dtype", &VertexLayout::dtype, "Data type of each element, e.g. float for vec4")
     ;
 
     py::class_<PipelineBuilder> pipelineBuilder(md, "PipelineBuilder", R"DOC(Constructor for graphics pipelines.
@@ -153,7 +153,7 @@ PYBIND11_MODULE(hotfish, hf) {
         .def("colorBlend", &PipelineBuilder::colorBlend)
         .def("vertexShader", py::overload_cast<std::string_view>(&PipelineBuilder::vertexShader))
         .def("vertexShader", py::overload_cast<const Shader&>(&PipelineBuilder::vertexShader))
-        .def("addVertexBinding", [](PipelineBuilder* self, int stride, const std::vector<VertexAttribute>& attributes) {
+        .def("addVertexBinding", [](PipelineBuilder* self, int stride, const std::vector<VertexLayout>& attributes) {
             return self->addVertexBinding(stride, attributes.size(), attributes.data());
         }, "Add a new binding to a list of vertex attributes", py::arg("stride"), py::arg("attributes"))
         .def("addVertexBinding", [](PipelineBuilder* self, int loc, DType dtype, std::vector<std::size_t> sizes) {
@@ -234,13 +234,13 @@ PYBIND11_MODULE(hotfish, hf) {
     handle_class<Buffer> buffer(md, "Buffer",
         R"DOC(A device memory buffer for raw data.)DOC");
     buffer
-        .def("setData", [](Buffer* buffer, const scene::Resource& resource, int offset) {
-            buffer->setData(resource.data, resource.size, offset);
+        .def("setData", [](Buffer* buffer, int offset, const scene::Resource& resource) {
+            buffer->setData(offset, resource.data, resource.size);
         })
         .def("setData", [](Buffer* buffer, int offset, py::object object) {
             PyObjectReader reader(object);
             std::istream stream = reader;
-            buffer->setData(stream, offset);
+            buffer->setData(offset, stream);
         })
     ;
 

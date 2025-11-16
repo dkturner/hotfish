@@ -24,10 +24,8 @@ class WavefrontObjReader {
         auto resource = createBuffer(scene, meshes);
         auto container = scene->add<hotfish::scene::Container>();
         for (auto kv : meshes) {
-            auto mesh = scene->add<hotfish::scene::Mesh>();
-            mesh->name = kv.first;
-            container->add(mesh);
-            mesh->indexData = {
+            std::vector<hotfish::scene::VertexData> vertexData;
+            auto indexData = hotfish::scene::IndexData {
                 .dtype = hotfish::DType::int32,
                 .resource = scene->resources.add(
                     kv.second.triangles.begin(), kv.second.triangles.end()),
@@ -35,35 +33,39 @@ class WavefrontObjReader {
                 .stride = sizeof(int32_t),
                 .count = kv.second.triangles.size(),
             };
-            mesh->vertexData.emplace_back(hotfish::scene::VertexData {
-                .type = hotfish::DTypes::vec3,
-                .name = "position",
-                .resource = resource,
-                .byteOffset = kv.second.vertexOffset,
-                .stride = 3 * sizeof(float),
-                .count = kv.second.vertexData.size() / 3
-            });
+            vertexData.emplace_back(
+                hotfish::DTypes::vec3,
+                "position",
+                resource,
+                kv.second.vertexOffset,
+                3 * sizeof(float),
+                kv.second.vertexData.size() / 3
+            );
             if (kv.second.normalData.size() > 0) {
-                mesh->vertexData.emplace_back(hotfish::scene::VertexData{
-                    .type = hotfish::DTypes::vec3,
-                    .name = "normal",
-                    .resource = resource,
-                    .byteOffset = kv.second.normalOffset,
-                    .stride = 3 * sizeof(float),
-                    .count = kv.second.normalData.size() / 3
-                });
+                vertexData.emplace_back(
+                    hotfish::DTypes::vec3,
+                    "normal",
+                    resource,
+                    kv.second.normalOffset,
+                    3 * sizeof(float),
+                    kv.second.normalData.size() / 3
+                );
             }
             size_t texCoordSize = tex2 ? 2 : 3;
             if (kv.second.textureData.size() > 0) {
-                mesh->vertexData.emplace_back(hotfish::scene::VertexData{
-                    .type = {hotfish::DType::float32, texCoordSize},
-                    .name = "texcoord",
-                    .resource = resource,
-                    .byteOffset = kv.second.textureOffset,
-                    .stride = texCoordSize * sizeof(float),
-                    .count = kv.second.textureData.size() / texCoordSize
-                });
+                vertexData.emplace_back(
+                    hotfish::DTypeVec{hotfish::DType::float32, texCoordSize},
+                    "texcoord",
+                    resource,
+                    kv.second.textureOffset,
+                    texCoordSize * sizeof(float),
+                    kv.second.textureData.size() / texCoordSize
+                );
             }
+            auto mesh = scene->add<hotfish::scene::Mesh>(
+                hotfish::PrimitiveTopology::TRIANGLE_LIST, std::move(vertexData), std::move(indexData));
+            mesh->name = kv.first;
+            container->add(mesh);
         }
         return container;
     }

@@ -719,6 +719,7 @@ class DynamicAttributeSet {
         virtual std::size_t dataByteLength() const noexcept = 0;
         virtual std::unique_ptr<ArrayBase> copy() const noexcept = 0;
         virtual void insert(int i, int n) = 0;
+        virtual std::unique_ptr<DataStream> stream() const noexcept = 0;
     };
 
     template <typename T>
@@ -736,12 +737,15 @@ class DynamicAttributeSet {
             return std::unique_ptr<ArrayBase>(new TypedArray<T>(*this));
         }
         void insert(int i, int n) override { data.insert(data.begin() + i, n, T {}); }
+        std::unique_ptr<DataStream> stream() const noexcept override {
+            return std::make_unique<VectorDataStream<T>>(data);
+        }
     };
 
     typedef std::unique_ptr<ArrayBase> ArrayPtr;
 
     std::vector<ArrayPtr> a;
-    std::unordered_map<std::string_view, int> m;
+    std::unordered_map<std::string, int> m;
     int n;
 
 public:
@@ -769,7 +773,7 @@ public:
         /// @return A reference to that property's value for this element
         template <typename T>
         T& get(std::string_view name) {
-            auto it = a->m.find(name);
+            auto it = a->m.find(std::string(name));
             if (it == a->m.end())
                 throw std::out_of_range(
                     std::string("DynamicAttributeSet does not contain property ") +
@@ -964,6 +968,23 @@ public:
         for (auto& it : a) it->resize(n);
     }
 
+    /// @brief Get a view of the attributes in this set
+    /// @return An iterable view of the attribute names as `std::string`
+    auto attributes() const {
+        return keys(this->m);
+    }
+
+    /// @brief Tests whether an attribute is of a given type
+    /// @tparam T The type to test
+    /// @param attribute The attribute name
+    /// @return True if the attribute type matches `T`
+    template <typename T>
+    bool attributeIsType(std::string_view attribute) const {
+        auto it = m.find(std::string(attribute));
+        if (it == m.end()) return false;
+        return dynamic_cast<TypedArray<T>*>(a[it->second].get());
+    }
+
     /// @brief Inserts new elements using a custom inserter
     /// @tparam It Iterator for the elements to insert
     /// @tparam Ins Functor that copies a new element into the array
@@ -1013,7 +1034,7 @@ public:
     /// @param name Name of the property
     /// @return `true` if the array has a property of that name
     bool hasProperty(std::string_view name) const {
-        return m.find(name) != m.end();
+        return m.find(std::string(name)) != m.end();
     }
 
     /// @brief Gets a reference to the typed array for a property
@@ -1022,7 +1043,7 @@ public:
     /// @return A reference to the typed property array
     template <typename T>
     PropArrayRef<T> property(std::string_view name) {
-        auto it = m.find(name);
+        auto it = m.find(std::string(name));
         if (it == m.end())
             throw std::range_error(std::string("no property ") +
                                    std::string(name));
@@ -1033,7 +1054,7 @@ public:
     /// @param oldName Old property name
     /// @param newName New property name
     void renameProperty(std::string_view oldName, std::string_view newName) {
-        auto it = m.find(oldName);
+        auto it = m.find(std::string(oldName));
         if (it == m.end())
             throw std::out_of_range(
                 std::string("DynamicAttributeSet does not contain property ") +
@@ -1041,19 +1062,28 @@ public:
         int index = it->second;
         a[index]->name = std::string(newName);
         m.erase(it);
-        m.insert_or_assign(newName, index);
+        m.insert_or_assign(std::string(newName), index);
     }
 
     /// @brief Removes a property from the array
     /// @param name Name of the property to remove
     /// @return `true` if the property was removed; `false` otherwise
     bool deleteProperty(std::string_view name) {
-        auto it = m.find(name);
+        auto it = m.find(std::string(name));
         if (it == m.end())
             return false;
         a.erase(a.begin() + it->second);
         m.erase(it);
         return true;
+    }
+
+    /// @brief Get a `DataStream` for an attribute
+    /// @param name Name of the attribute
+    /// @return A unique pointer to a suitable stream
+    std::unique_ptr<DataStream> attributeStream(std::string_view name) {
+        auto it = m.find(std::string(name));
+        if (it == m.end()) return std::make_unique<EmptyDataStream>();
+        return a[it->second]->stream();
     }
 
     /// @brief Gets a pointer to the storage for a property
@@ -1062,7 +1092,7 @@ public:
     /// @return A pointer to a (contiguous) array of `T` of at least length `size()`
     template <typename T>
     T* data(std::string_view name) {
-        auto it = m.find(name);
+        auto it = m.find(std::string(name));
         if (it == m.end() || a[it->second]->type() != typeid(T))
             return nullptr;
         auto p = dynamic_cast<TypedArray<T>*>(a[it->second].get());
@@ -1075,7 +1105,7 @@ public:
     /// @return A pointer to a (contiguous) array of `T` of at least length `size()`
     template <typename T>
     const T* data(std::string_view name) const {
-        auto it = m.find(name);
+        auto it = m.find(std::string(name));
         if (it == m.end() || a[it->second]->type() != typeid(T)) return nullptr;
         auto p = dynamic_cast<const TypedArray<T>*>(a[it->second].get());
         return p->data.data();
@@ -1086,7 +1116,7 @@ public:
     /// @return The number of bytes required to store the value of this property for
     /// all array elements
     std::size_t dataByteLength(std::string_view name) const {
-        auto it = m.find(name);
+        auto it = m.find(std::string(name));
         if (it == m.end())
             return 0;
         return a[it->second]->dataByteLength();

@@ -1676,7 +1676,6 @@ struct SceneReader {
         }
         if (mats.size() > 0 && mats[0] != nullptr)
             owner->set(mats[0]);
-        auto mesh = scene->add<hotfish::scene::Mesh>();
         int totvert = data["totvert"];
         int totedge = data["totedge"];
         int totpoly = data["totpoly"];
@@ -1765,20 +1764,21 @@ struct SceneReader {
             vertexData[j+2] = varr[i].z;
             j += 3;
         }
+        std::vector<s::VertexData> vertexAttrs;
         {
-            auto& vb = mesh->vertexData.emplace_back();
+            auto& vb = vertexAttrs.emplace_back();
             vb.type = hotfish::DTypes::vec3;
             vb.name = "position";
-            vb.resource = mesh->scene->resources.add(vertexData.begin(), vertexData.end());
+            vb.resource = scene->resources.add(vertexData.begin(), vertexData.end());
             vb.byteOffset = 0;
             vb.stride = 3 * 4;
             vb.count = totvert;
         }
         {
-            auto& vb = mesh->vertexData.emplace_back();
+            auto& vb = vertexAttrs.emplace_back();
             vb.type = hotfish::DTypes::vec3;
             vb.name = "normal";
-            vb.resource = mesh->scene->resources.add(normalData.begin(), normalData.end());
+            vb.resource = scene->resources.add(normalData.begin(), normalData.end());
             vb.byteOffset = 0;
             vb.stride = 3 * 4;
             vb.count = totvert;
@@ -1793,10 +1793,10 @@ struct SceneReader {
                 auto T = hotfish::linalg::cross(N, g::Vec3(0, 0, 1)).normalized();
                 tangentData.push_back(T);
             }
-            auto &vb = mesh->vertexData.emplace_back();
+            auto& vb = vertexAttrs.emplace_back();
             vb.type = hotfish::DTypes::vec3;
             vb.name = "tangent";
-            vb.resource = mesh->scene->resources.add(tangentData.begin(), tangentData.end());
+            vb.resource = scene->resources.add(tangentData.begin(), tangentData.end());
             vb.byteOffset = 0;
             vb.stride = 3 * 4;
             vb.count = totvert;
@@ -1808,10 +1808,9 @@ struct SceneReader {
             polyData[j++] = tris[i].i1;
             polyData[j++] = tris[i].i2;
         }
-        mesh->indexData = {
+        auto indexData = s::IndexData {
             .dtype = hotfish::DType::int32,
-            .resource =
-                mesh->scene->resources.add(polyData.begin(), polyData.end()),
+            .resource = scene->resources.add(polyData.begin(), polyData.end()),
             .byteOffset = 0,
             .stride = hotfish::dtype_size(hotfish::DType::int32),
             .count = polyData.size(),
@@ -1829,10 +1828,10 @@ struct SceneReader {
             std::vector<g::Vec2> uvs;
             uvs.resize(totvert);
             for (int i = 0; i < totvert; ++i) uvs[i] = uv_data[sumo.v2c_any[i]];
-            auto& vb = mesh->vertexData.emplace_back();
+            auto& vb = vertexAttrs.emplace_back();
             vb.type = hotfish::DTypes::vec2;
             vb.name = "texcoord";
-            vb.resource = mesh->scene->resources.add(uvs.begin(), uvs.end());
+            vb.resource = scene->resources.add(uvs.begin(), uvs.end());
             vb.byteOffset = 0;
             vb.stride = 2 * 4;
             vb.count = uvs.size();
@@ -1840,7 +1839,9 @@ struct SceneReader {
         }
         hf_dbg("blender", "loaded mesh {0}:{1} with {2} triangles",
                owner->name, data.obj("id")["name"].str().substr(2), tris.size());
-        return mesh;
+        return scene->add<s::Mesh>(hotfish::PrimitiveTopology::TRIANGLE_LIST,
+                                   std::move(vertexAttrs),
+                                   std::move(indexData));
     }
 
     void readObject(const BlenderObject& gobj) {

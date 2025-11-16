@@ -484,9 +484,76 @@ public:
         m_resourceProxies.clear();
     }
 
+    /// @brief Get a `DataStream` for a resource
+    /// @param id Resource ID
+    /// @return A unique pointer to a suitable data stream
+    inline std::unique_ptr<DataStream> getStream(resource_t id) {
+        if (id >= m_resourceProxies.size()) throw std::out_of_range("invalid resource id");
+        auto& res = m_resourceProxies[id];
+        return std::make_unique<VectorDataStream<char>>(res.data, res.size);
+    }
+
+    /// @brief Get a `DataStream` for a resource
+    /// @param id Resource ID
+    /// @param byteOffset Offset into the resource
+    /// @param byteCount Number of bytes to stream
+    /// @return A unique pointer to a suitable data stream
+    inline std::unique_ptr<DataStream> getStream(resource_t id, std::size_t byteOffset, std::size_t byteCount) {
+        if (id >= m_resourceProxies.size()) throw std::out_of_range("invalid resource id");
+        auto& res = m_resourceProxies[id];
+        if (byteOffset + byteCount > res.size) throw std::out_of_range("request for stream larger than resource");
+        return std::make_unique<VectorDataStream<char>>(res.data + byteOffset, byteCount);
+    }
+
+    /// @brief Get a `DataStream` for a resource
+    /// @param id Resource ID
+    /// @param byteOffset Offset into the resource
+    /// @param itemSize Size of each item
+    /// @param itemCount Number of items
+    /// @param stride Stride between items
+    /// @return A unique pointer to a suitable data stream
+    inline std::unique_ptr<DataStream> getStream(resource_t id,
+                                                 std::size_t byteOffset,
+                                                 std::size_t itemSize,
+                                                 std::size_t itemCount,
+                                                 std::size_t stride) {
+        if (stride <= itemSize) return getStream(id, byteOffset, itemSize * itemCount);
+        if (id >= m_resourceProxies.size())
+            throw std::out_of_range("invalid resource id");
+        auto& res = m_resourceProxies[id];
+        std::unique_ptr<DataStream> ptr;
+        ptr.reset(new StridedStream(res.data, itemSize, itemCount, stride));
+        return std::move(ptr);
+    }
+
 private:
     std::list<std::vector<char>> m_storedResources;
     std::vector<Resource> m_resourceProxies;
+
+    class StridedStream : public DataStream {
+        const char* start;
+        std::size_t itemSize;
+        std::size_t itemCount;
+        std::size_t stride;
+    public:
+        StridedStream(const char* start, std::size_t itemSize, std::size_t itemCount, std::size_t stride) 
+            : start(start), itemSize(itemSize), itemCount(itemCount), stride(stride) {
+        }
+        std::size_t bytesRemaining() override { return itemCount * itemSize; }
+        std::size_t fetchChunk(char* dst, std::size_t maxbytes) override { 
+            std::size_t n = std::min(itemCount, maxbytes / itemSize);
+            std::size_t copied = 0;
+            while (n > 0) {
+                std::memcpy(dst, start, itemSize);
+                dst += itemSize;
+                start += stride;
+                copied += itemSize;
+                --itemCount;
+                --n;
+            }
+            return copied;
+        }
+    };
 };
 
 /// @brief Polymorphic type search over a collection
@@ -955,8 +1022,8 @@ public:
     }
     /// @brief Set state prior to drawing other children
     template<typename Node, typename... Args>
-    Apply* set(Args ...args) {
-        Node* state = scene->add<Node>(args...);
+    Apply* set(Args&&...args) {
+        Node* state = scene->add<Node>(std::forward<Args>(args)...);
         insertChild(stateCount++, state);
         return this;
     }
@@ -967,8 +1034,8 @@ public:
     }
     /// @brief Add children that are drawn after state is set
     template <typename Node, typename... Args>
-    Apply* then(Args... args) {
-        Node* action = scene->add<Node>(args...);
+    Apply* then(Args&&... args) {
+        Node* action = scene->add<Node>(std::forward<Args>(args)...);
         insertChild(size(), action);
         return this;
     }
@@ -1522,19 +1589,58 @@ class Skin : public ContainerBase {
 };
 
 
+/// @brief A vertex attribute associated with a mesh
+///
+/// This structure simply declares the type and name; see @ref VertexData for
+/// the structure that links to where the vertex data is stored.
+struct VertexAttribute {
+    DTypeVec type;     ///< The type of the elements in the array
+    std::string name;  ///< The name of the vertex data array
+
+    VertexAttribute() = default;
+    VertexAttribute(const VertexAttribute&) = default;                 ///< Copy constructor
+    VertexAttribute(VertexAttribute&&) noexcept = default;             ///< Move constructor
+    VertexAttribute& operator =(const VertexAttribute&) = default;     ///< Copy assignment
+    VertexAttribute& operator =(VertexAttribute&&) noexcept = default; ///< Move assignment
+
+    /// @brief Construct with a type and a name
+    /// @param type Type of the attribute
+    /// @param name Name of the attribute
+    VertexAttribute(DTypeVec type, std::string_view name) : type(type), name(name) {}
+};
+
 /// @brief Vertex data associated with a mesh
 ///
 /// This represents concrete storage of mesh vertex data in a resource stream.
 /// During render graph construction, vertex data will be matched by name and
 /// type with the vertex inputs expected by a @ref Technique. This allows data
 /// to be streamed to the correct part of the shader pipeline.
-struct VertexData {
-    DTypeVec type;           ///< The type of the elements in the array
-    std::string name;        ///< The name of the vertex data array
+struct VertexData : public VertexAttribute {
     resource_t resource;     ///< The resource stream that stores the data
     std::size_t byteOffset;  ///< The byte offset within the stream
     std::size_t stride;      ///< The stride (bytes between each array entry)
     std::size_t count;       ///< The number of elements in the array
+
+    VertexData() = default;
+    VertexData(const VertexData&) = default;                 ///< Copy constructor
+    VertexData(VertexData&&) noexcept = default;             ///< Move constructor
+    VertexData& operator =(const VertexData&) = default;     ///< Copy assignment
+    VertexData& operator =(VertexData&&) noexcept = default; ///< Move assignment
+
+    /// @brief Construct with data description
+    /// @param type Attribute type
+    /// @param name Attribute name
+    /// @param resource Resource storage of the attribute
+    /// @param byteOffset Offset within the resource
+    /// @param stride Stride between attribute values
+    /// @param count Number of attribute values
+    VertexData(DTypeVec type, std::string_view name, resource_t resource,
+               std::size_t byteOffset, std::size_t stride, std::size_t count)
+        : VertexAttribute(type, name),
+          resource(resource),
+          byteOffset(byteOffset),
+          stride(stride),
+          count(count) {}
 
     /// @brief Get the size (in bytes) of the data, not counting `byteOffset`
     std::size_t byteSize() const { return stride * count; }
@@ -1558,32 +1664,110 @@ struct IndexData {
 /// an arbitrary set of vertex data can also be included.
 class Mesh : public SceneNode {
 public:
-    std::vector<VertexData> vertexData;  ///< The vertex data streams
-    IndexData indexData;                 ///< The index data stream
-    PrimitiveTopology topology;          ///< The primitive topology
+    /// @brief Get a list of vertex attributes available in this mesh
+    /// @return A vector of @ref VertexAttribute
+    std::vector<VertexAttribute> vertexAttributes() const {
+        if (polymesh || trimesh)
+            return geometryVertexAttributes();
+        return std::vector<VertexAttribute>(m_vertexData.begin(), m_vertexData.end());
+    }
+
+    /// @brief Get the topology the indices represent
+    PrimitiveTopology topology() const { return m_topology; }
+
+    /// @brief Get the type of each index element
+    DType indexType() const { return m_indexData.dtype; }
+
+    /// @brief Get the number of indices in the index data
+    int indexCount() const {
+        if (trimesh) return 3 * trimesh->numTriangles();
+        if (polymesh) throw std::logic_error("not implemented");
+        return m_indexData.count;
+    }
+
+    /// @brief Get a stream to read vertex data
+    /// @param name Name of the vertex attribute
+    /// @return A unique pointer to a `DataStream`
+    std::unique_ptr<DataStream> getVertexStream(std::string_view name) const { 
+        if (trimesh)
+            return trimesh->vertices.attributeStream(name);
+        if (polymesh)
+            throw std::logic_error("not implemented");
+        for (auto& va : m_vertexData) {
+            if (va.name == name)
+                return scene->resources.getStream(va.resource, va.byteOffset,
+                                                  dtype_size(va.type), va.count,
+                                                  va.stride);
+        }
+        return std::make_unique<EmptyDataStream>();
+    }  
+
+    /// @brief Get a stream to read index data
+    /// @return A unique pointer to a `DataStream`
+    std::unique_ptr<DataStream> getIndexStream() const {
+        if (trimesh)
+            return trimesh->triangles.attributeStream("indices");
+        if (polymesh)
+            throw std::logic_error("not implemented");
+        return scene->resources.getStream(
+            m_indexData.resource, m_indexData.byteOffset,
+            dtype_size(m_indexData.dtype), m_indexData.count, 
+            m_indexData.stride);
+    }
 
 protected:
     friend class Scene;
-    /// @brief Construct an empty `Mesh` object
-    /// @param scene Required scene parameter; see @ref Scene::add
-    Mesh(Scene* scene) : SceneNode(scene), topology(TRIANGLE_LIST) {}
-    // Mesh(Scene* scene, const PolygonMesh& mesh) : SceneNode(scene), topology(TRIANGLE_LIST) {
-    //     auto [tris, pis] = mesh.triangulate();
-    //     auto norms = mesh.calculateCornerNormals();
-    //     std::vector<Vec3i> vi;
-    //     vi.resize(tris.size());
-    //     const auto pos = mesh.positions();
-    //     const auto c2v = mesh.c2v();
-    //     for (int i = 0; i < tris.size(); ++ i)
-    //         vi[i] = { c2v[tris[i].i0], c2v[tris[i].i1], c2v[tris[i].i2] };
-    //     auto ir = scene->addResource(vi.begin(), vi.end());
-    // }
+
+    /// @brief Construct with vertex and index data
+    /// @param scene The scene that owns the mesh
+    /// @param topology Topology used by the index data
+    /// @param vertexData The vertex data
+    /// @param indexData The index data
+    Mesh(Scene* scene, PrimitiveTopology topology,
+         std::vector<VertexData>&& vertexData, IndexData&& indexData)
+        : SceneNode(scene),
+          m_topology(topology),
+          m_vertexData(std::move(vertexData)),
+          m_indexData(std::move(indexData)) {}
+
+    /// @brief Construct with a polygon mesh
+    /// @param scene The scene that owns the mesh
+    /// @param mesh The mesh
+    Mesh(Scene* scene, std::unique_ptr<geom::PolygonMesh>&& mesh)
+        : SceneNode(scene), polymesh(std::move(mesh)), m_topology(TRIANGLE_LIST) {
+    }
 
     HOTFISH_ACCEPTS_VISITORS(hotfish, Mesh)
 
 private:
+    PrimitiveTopology m_topology;
+    std::vector<VertexData> m_vertexData;
+    IndexData m_indexData;
     std::unique_ptr<geom::TriangleMesh> trimesh;
     std::unique_ptr<geom::PolygonMesh> polymesh;
+
+    std::vector<VertexAttribute> geometryVertexAttributes() const {
+        std::vector<VertexAttribute> va;
+        // these can be generated from the geometry
+        va.emplace_back(DTypeVec{DType::float32, 3}, "position");
+        va.emplace_back(DTypeVec{DType::float32, 3}, "normal");
+        va.emplace_back(DTypeVec{DType::float32, 3}, "tangent");
+        va.emplace_back(DTypeVec{DType::float32, 3}, "bitangent");
+        DynamicAttributeSet& set = polymesh ? polymesh->vertices : trimesh->vertices;
+        for (auto p : set.attributes()) {
+            if (p == "position" || p == "normal" || p == "tangent" || p == "bitangent")
+                continue;
+            if (set.attributeIsType<Vec3f>(p))
+                va.emplace_back(DTypeVec{DType::float32, 3}, p);
+            else if (set.attributeIsType<Vec2f>(p))
+                va.emplace_back(DTypeVec{DType::float32, 2}, p);
+            else if (set.attributeIsType<Vec4f>(p))
+                va.emplace_back(DTypeVec{DType::float32, 4}, p);
+            else if (set.attributeIsType<float>(p))
+                va.emplace_back(DTypeVec{DType::float32, 1}, p);
+        }
+        return va;
+    }
 };
 
 /// @brief Node that renders a far horizon

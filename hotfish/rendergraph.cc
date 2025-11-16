@@ -29,24 +29,8 @@ RenderResources::~RenderResources() {
     for (auto d : drawables) delete d;
 }
 
-Buffer* RenderResources::createBuffer(Scene* scene, resource_t resource) {
-    auto view = scene->resources[resource];
-    auto buf = rg->allocateBuffer(view.size);
-    buf->setData(view.data, view.size, 0);
-    return buf;
-}
-
-Buffer* RenderResources::createStridedBuffer(
-    Scene* scene, resource_t resource, size_t offset, size_t stride,
-    size_t byteLength, DType sourceDType, size_t sourceDim, DType targetDType,
-    size_t targetDim) {
-    size_t count = (byteLength / stride);
-    auto view = scene->resources[resource];
-    auto bytes = repack(view.data + offset, stride, count, sourceDType,
-                        sourceDim, targetDType, targetDim);
-    auto buf = rg->allocateBuffer(bytes.size());
-    buf->setData(bytes.data(), bytes.size(), 0);
-    return buf;
+Buffer* RenderResources::createBuffer(std::size_t size) {
+    return rg->allocateBuffer(size);
 }
 
 void RenderResources::startDraw(DrawContext* dc, RgDrawState& state) {
@@ -90,9 +74,9 @@ static void setJointMatrices(std::list<RigNode>& rigs,
 }
 
 HOTFISH_PUBLIC void Joint::setRotation(float m[3][3]) {
-    for (int i = 0; i < 3; ++ i)
-        for (int j = 0; j < 3; ++ j)
-            node->animation[i][j] = m[i][j];
+    // for (int i = 0; i < 3; ++ i)
+    //     for (int j = 0; j < 3; ++ j)
+    //         node->animation[i][j] = m[i][j];
 }
 
 static void drawDrawable(DrawContext* dc, const RgDrawState& initialState,

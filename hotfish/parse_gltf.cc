@@ -393,11 +393,12 @@ class Reader {
     }
 
     SceneNode* readPrimitive(json data) {
-        auto mesh = scene->add<Mesh>();
+        std::vector<VertexData> vertexData;
+        IndexData indexData;
         for (auto& a : data["attributes"].items()) {
             int bufferView, count;
             auto attr = readVertexAccessor(a.key(), a.value(), bufferView, count);
-            auto& vd = mesh->vertexData.emplace_back();
+            auto& vd = vertexData.emplace_back();
             auto bv = document["bufferViews"][bufferView];
             vd.type = { attr.dtype, attr.elementCount };
             vd.name = toLower(a.key());
@@ -417,13 +418,14 @@ class Reader {
                     : attr.elementCount * dtype_size(attr.dtype);
             vd.count = std::size_t(bv["byteLength"]) / vd.stride;
         }
+        PrimitiveTopology topology = PrimitiveTopology::TRIANGLE_LIST;
         if (data.contains("mode"))
-            mesh->topology = modeToTopology(data["mode"]);
+            topology = modeToTopology(data["mode"]);
         if (data.contains("indices")) {
             auto acc = document["accessors"][(int)data["indices"]];
             auto bv = document["bufferViews"][(int)acc["bufferView"]];
             auto dt = componentTypeToDType(acc["componentType"]);
-            mesh->indexData = {
+            indexData = {
                 .dtype = dt,
                 .resource = buffers[bv["buffer"]],
                 .byteOffset = 0,
@@ -431,11 +433,11 @@ class Reader {
                 .count = acc["count"]
             };
             if (bv.contains("byteOffset"))
-                mesh->indexData.byteOffset += (int)bv["byteOffset"];
+                indexData.byteOffset += (int)bv["byteOffset"];
             if (acc.contains("byteOffset"))
-                mesh->indexData.byteOffset += (int)acc["byteOffset"];
+                indexData.byteOffset += (int)acc["byteOffset"];
         }
-        SceneNode* result = mesh;
+        SceneNode* result = scene->add<Mesh>(topology, std::move(vertexData), std::move(indexData));
         if (data.contains("material"))
             result = scene->add<Apply>()->set(materials[data["material"]])->then(result);
         return result;
@@ -470,9 +472,9 @@ class Reader {
         throw std::runtime_error("invalid data type");
     }
 
-    VertexAttribute readVertexAccessor(const std::string& vertexType, int idx, int& bufferView, int& count) {
+    VertexLayout readVertexAccessor(const std::string& vertexType, int idx, int& bufferView, int& count) {
         auto acc = document["accessors"][idx];
-        VertexAttribute va {};
+        VertexLayout va {};
         va.dtype = componentTypeToDType(acc["componentType"]);
         std::string type = acc["type"];
         bool isVec3or4 = (type == "VEC3") || (type == "VEC4");

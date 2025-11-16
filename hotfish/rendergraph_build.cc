@@ -202,16 +202,15 @@ struct BuildGeometry {
 
     DrawCommandPtr visit(Mesh* mesh, BuildState& pcs) {
         hf_dbg("rendergraph", "Constructing render data for mesh '{0}'", mesh->name);
-        auto draw = std::make_unique<DrawMeshPlaceholder>();
+        auto draw = std::make_unique<DrawMesh>();
         auto& vins = pcs.technique ? pcs.technique->vertexInputs : defaultVertexInputs;
         if (pcs.technique == nullptr) pcs.requireDefaultTechnique = true;
         // auto& vertexBindings = pcs.layout->vertexBindings;
         int maxLoc = 0;
         for (auto& vi : vins) maxLoc = std::max(maxLoc, vi.location);
         draw->vertexBuffers.resize(maxLoc + 1);
-        draw->vertexBufferIndices.resize(maxLoc + 1);
         int boundCount = 0;
-        for (auto& vb : mesh->vertexData) {
+        for (auto vb : mesh->vertexAttributes()) {
             std::string name = vb.name;
             std::size_t arrayOffset = 0;
             auto it = name.find('[');
@@ -235,34 +234,23 @@ struct BuildGeometry {
             }
             ++boundCount;
             auto dt = dtype(vi->type);
-            int buf = 0;
             if (arrayDim > 1) {
-                throw std::logic_error("not implemented");
-                // single buffer but we have to interlace the data from multiple vertex data entries
-            } else if (vb.stride != dtype_size(dt) || vb.type.type != dt.type || vb.type.nelems != dt.nelems) {
-                buf = build.bufferIndex(
-                    vb.resource, vb.byteOffset,
-                    vb.stride, vb.stride * vb.count, vb.type.type,
-                    vb.type.nelems, dt.type, dt.nelems);
-                draw->vertexBuffers[vi->location] = {nullptr, 0, vb.count * dtype_size(dt)};
+                // single buffer but we have to interlace the data from multiple
+                // vertex data entries
+                throw std::logic_error("vertex attribute data interlacing not implemented");
             } else {
-                buf = build.bufferIndex(vb.resource);
-                draw->vertexBuffers[vi->location] = {nullptr, vb.byteOffset, vb.count * vb.stride};
+                draw->vertexBuffers[vi->location] =
+                    build.addBuffer(mesh->getVertexStream(vb.name));
             }
-            draw->vertexBufferIndices[vi->location] = buf;
         }
         if (boundCount < vins.size())
             hf_dbg("rendergraph", "\033[91mVertex data matched {0}/{1} vertex inputs\033[0m", boundCount, vins.size());
-        if (mesh->indexData.count == 0)
+        if (mesh->indexCount() == 0)
             throw std::runtime_error("not implemented - unindexed meshes");
-        draw->indexDType = mesh->indexData.dtype;
-        draw->topology = mesh->topology;
-        draw->indexCount = mesh->indexData.count;
-        draw->indexBufferIndex = build.bufferIndex(mesh->indexData.resource);
-        draw->indexBuffer = {
-            .buffer = nullptr,
-            .byteOffset = mesh->indexData.byteOffset,
-            .byteSize = draw->indexCount * dtype_size(draw->indexDType)};
+        draw->indexDType = mesh->indexType();
+        draw->topology = mesh->topology();
+        draw->indexCount = mesh->indexCount();
+        draw->indexBuffer = build.addBuffer(mesh->getIndexStream());
         return std::move(draw);
     }
 
@@ -280,8 +268,8 @@ DrawableBuildData::ReplacementData DrawableBuildData::compile(DrawCommand* cmd, 
     if (sslist != nullptr) return compileList(sslist, bufs);
     auto nslist = dynamic_cast<DrawList*>(cmd);
     if (nslist != nullptr) return compileList(nslist, bufs);
-    auto meshph = dynamic_cast<DrawMeshPlaceholder*>(cmd);
-    if (meshph != nullptr) return compileMesh(meshph, bufs);
+    // auto meshph = dynamic_cast<DrawMeshPlaceholder*>(cmd);
+    // if (meshph != nullptr) return compileMesh(meshph, bufs);
     auto jxf = dynamic_cast<DrawJointTransform*>(cmd);
     if (jxf != nullptr) return compileJointTransform(jxf, bufs);
     return ReplacementData{};
@@ -304,13 +292,6 @@ DrawableBuildData::ReplacementData DrawableBuildData::compileJointTransform(
     auto childRp = compile(xf->next.get(), bufs);
     if (childRp.replacement) xf->next = std::move(childRp.replacement);
     return ReplacementData{.anyGeometry = childRp.anyGeometry};
-}
-
-DrawableBuildData::ReplacementData DrawableBuildData::compileMesh(
-    DrawMeshPlaceholder* mesh, std::vector<Buffer*>& bufs) {
-    return DrawableBuildData::ReplacementData{
-        .replacement = std::make_unique<DrawMesh>(mesh, bufs),
-        .anyGeometry = true};
 }
 
 struct RenderGraphBuilder::impl {
@@ -338,7 +319,7 @@ struct RenderGraphBuilder::impl {
             const auto& ma = build.mas[teq];
             size_t materialsBytes = ma.byteSize();
             subpass.materialsBuffer = g->rg->allocateBuffer(std::max(size_t(16), materialsBytes));
-            subpass.materialsBuffer->setData(ma.data(), ma.byteSize(), 0);
+            subpass.materialsBuffer->setData(0, ma.data(), ma.byteSize());
             subpass.materialsBinding = dsb->addData(subpass.materialsBuffer, ma.byteSize(), 0);
             // g->jointsMatrixBinding = dsb->addPerFrameData(
             //     pImpl->build.jointMatrices.size() * sizeof(glm::mat4));
@@ -381,7 +362,7 @@ struct RenderGraphBuilder::impl {
         const auto& ma = build.mas[nullptr];
         size_t materialsBytes = ma.byteSize();
         subpass.materialsBuffer = g->rg->allocateBuffer(materialsBytes);
-        subpass.materialsBuffer->setData(ma.data(), ma.byteSize(), 0);
+        subpass.materialsBuffer->setData(0, ma.data(), ma.byteSize());
         subpass.materialsBinding = dsb->addData(subpass.materialsBuffer, ma.byteSize(), 0);
         subpass.descriptorSet = dsb->create();
         pb->addDescriptorSet(subpass.descriptorSet);
@@ -465,24 +446,31 @@ HOTFISH_PUBLIC std::unique_ptr<RenderGraph> RenderGraphBuilder::create(
     pImpl->buildRenderPasses(g, renderPass);
     if (pImpl->build.requireDefaultTechnique)
             pImpl->buildDefaultTechnique(g);
-    std::vector<Buffer*> bufs;
+    std::vector<std::size_t> offsets({0});
+    std::vector<StreamPtr> streams;
+    std::size_t totsize = 0;
     for (auto& b : pImpl->build.buffers) {
-        if (b.stride == 0)
-            bufs.push_back(g->createBuffer(pImpl->build.scene, b.resource));
-        else
-            bufs.push_back(g->createStridedBuffer(
-                pImpl->build.scene, b.resource, b.byteOffset, b.stride,
-                b.byteLength, b.sourceDType, b.sourceDim, b.destDType,
-                b.destDim));
+        auto size = b.stream->bytesRemaining();
+        totsize += size;
+        offsets.push_back(totsize);
+        streams.emplace_back(std::move(b.stream));
     }
+    auto buf = g->createBuffer(totsize);
+    for (int i = 0; i < pImpl->build.buffers.size(); ++ i) {
+        auto& b = pImpl->build.buffers[i];
+        b.region->buffer = buf;
+        b.region->byteOffset = offsets[i];
+        b.region->byteSize = offsets[i + 1] - offsets[i];
+        g->bufRefs.emplace_back(std::move(b.region));
+    }
+    buf->setData(streams.begin(), streams.end());
     for (auto& d : pImpl->drawables) {
-        d.compile(bufs);
-        auto drawable = new Drawable();
+        //d.compile(bufs);
+        auto drawable = g->drawables.emplace_back(new Drawable());
         drawable->pImpl->commands = std::move(d.drawCommands);
         drawable->pImpl->rr = g;
-        drawable->pImpl->rigRoots = d.rigRoots;
-        drawable->pImpl->initBones();
-        g->drawables.emplace_back(drawable);
+        //drawable->pImpl->rigRoots = d.rigRoots;
+        //drawable->pImpl->initBones();
     }
     // private constructor, so we can't use make_unique
     return std::unique_ptr<RenderGraph>(new RenderGraph(std::move(rgImpl)));

@@ -97,44 +97,14 @@ class DrawJointTransform : public DrawCommand {
     }
 };
 
-class DrawMeshPlaceholder : public DrawCommand {
-   public:
-    std::vector<BufferRegion> vertexBuffers;
-    std::vector<int> vertexBufferIndices;
-    PrimitiveTopology topology;
-    DType indexDType;
-    int indexCount;
-    BufferRegion indexBuffer;
-    int indexBufferIndex;
-
-    void draw(RgDrawState& state, DrawContext* dc) override {
-        throw std::runtime_error(
-            "render graph must be compiled before being executed");
-    }
-};
-
 class DrawMesh : public DrawCommand {
-   public:
-    std::vector<BufferRegion> vertexBuffers;
+public:
+    std::vector<BufferRegionRef> vertexBuffers;
+    std::vector<BufferRegion> bufPtrs;
     PrimitiveTopology topology;
     DType indexDType;
     int indexCount;
-    BufferRegion indexBuffer;
-
-    DrawMesh(DrawMeshPlaceholder* ph, std::vector<Buffer*>& bufs) {
-        for (int i = 0; i < ph->vertexBuffers.size(); ++i) {
-            vertexBuffers.emplace_back(BufferRegion{
-                .buffer = bufs[ph->vertexBufferIndices[i]],
-                .byteOffset = ph->vertexBuffers[i].byteOffset,
-                .byteSize = ph->vertexBuffers[i].byteSize,
-            });
-        }
-        this->topology = ph->topology;
-        this->indexDType = ph->indexDType;
-        this->indexCount = ph->indexCount;
-        this->indexBuffer = ph->indexBuffer;
-        this->indexBuffer.buffer = bufs[ph->indexBufferIndex];
-    }
+    BufferRegionRef indexBuffer;
 
     void draw(RgDrawState& state, DrawContext* dc) override {
         if (!state.geometryPass)
@@ -147,7 +117,11 @@ class DrawMesh : public DrawCommand {
             dc->pushConstants(state.pcs);
             state.pcsDirty = false;
         }
-        dc->vertexBuffers(0, vertexBuffers.data(), vertexBuffers.size());
+        if (bufPtrs.size() != vertexBuffers.size())
+            std::transform(vertexBuffers.begin(), vertexBuffers.end(),
+                           std::back_inserter(bufPtrs),
+                           [](auto it) { return it; });
+        dc->vertexBuffers(0, bufPtrs.data(), bufPtrs.size());
         dc->indexBuffer(indexBuffer, indexDType);
         dc->drawIndices(indexCount);
     }

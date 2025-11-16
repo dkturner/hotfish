@@ -3,8 +3,18 @@
 
 #include <array>
 #include <atomic>
+#include <cstring>
+#include <iostream>
+#include <iterator>
 #include <memory>
 #include <stdexcept>
+#include <string>
+#include <utility>
+#include <vector>
+#include <version>
+#if __cpp_lib_ranges == 202406L
+#include <ranges>
+#endif
 
 #if defined _WIN32 || defined __CYGWIN__
 #ifdef BUILDING_HOTFISH_DLL
@@ -69,7 +79,86 @@ constexpr auto to_address(const T& p, U...) noexcept {
 }
 #endif
 
+#if __cpp_lib_ranges == 202406L
+using std::views::keys;
+#else
+
+/// @brief Polyfill for std::views::keys_view
+/// @tparam R Range or associative collection type
+template <typename R>
+class keys_view {
+    R* range_;
+
+public:
+    /// @brief Construct with a reference to the collection
+    explicit keys_view(R& r) : range_(&r) {}
+
+    /// @brief Iterator for the keys view
+    class iterator {
+        using base_iterator = decltype(std::begin(std::declval<R&>()));
+        base_iterator it_;
+
+    public:
+        /// @brief Iterator contract
+        using iterator_category =
+            typename std::iterator_traits<base_iterator>::iterator_category;
+        /// @brief Iterator contract
+        using value_type =
+            typename std::remove_reference<decltype((*it_).first)>::type;
+        /// @brief Iterator contract
+        using reference = decltype((*it_).first);
+        /// @brief Iterator contract
+        using pointer = std::add_pointer_t<value_type>;
+        /// @brief Iterator contract
+        using difference_type =
+            typename std::iterator_traits<base_iterator>::difference_type;
+
+        /// @brief Construct with the base iterator
+        explicit iterator(base_iterator it) : it_(it) {}
+
+        /// @brief Move to the next item
+        iterator& operator++() {
+            ++it_;
+            return *this;
+        }
+        /// @brief Move to the next item
+        iterator operator++(int) {
+            auto tmp = *this;
+            ++it_;
+            return tmp;
+        }
+
+        /// @brief Dereference
+        reference operator*() const { return it_->first; }
+        /// @brief Dereference
+        pointer operator->() const { return std::addressof(it_->first); }
+        /// @brief Equality comparison
+        bool operator==(const iterator& other) const {
+            return it_ == other.it_;
+        }
+        /// @brief Inequality comparison
+        bool operator!=(const iterator& other) const {
+            return it_ != other.it_;
+        }
+    };
+
+    /// @brief Get an iterator for the beginning of the keys
+    iterator begin() { return iterator(std::begin(*range_)); }
+    /// @brief Get an iterator for the end of the keys
+    iterator end() { return iterator(std::end(*range_)); }
+};
+
+/// @brief Get a view on the keys of an associative container
+template <typename R>
+inline keys_view<R> keys(R& r) {
+    return keys_view<R>(r);
+}
+
+#endif
+
 }  // namespace future
+
+using future::keys;
 
 /// @brief Error in the hotfish runtime (Vulkan management)
 class hotfish_runtime_error : public std::runtime_error {
@@ -252,6 +341,17 @@ public:
     /// @brief Inequality comparison
     bool operator!=(const ptr_iterator& o) const { return it != o.it; }
 };
+
+/// @brief Check if an iterator is contiguous
+/// @tparam It Iterator type
+/// @param it Iterator to check
+/// @return `true` if the addressed items are contiguous
+template <typename It>
+constexpr bool is_contiguous_iterator(It it) {
+    auto p1 = future::to_address(it);
+    auto p2 = future::to_address(++it);
+    return sizeof(typename std::iterator_traits<It>::value_type) == (p2 - p1);
+}
 
 /// @brief Manage output of diagnostic information
 class Diagnostics {
@@ -457,11 +557,106 @@ HOTFISH_CUDASHAREDFN constexpr auto mul_mod(uint64_t a, uint64_t b, uint64_t m) 
 template <typename... Args>
 HOTFISH_CUDASHAREDFN constexpr std::size_t hashmix(Args&&... args) {
     std::size_t h = 0;
-    for (const std::size_t x : { args...})
+    for (const std::size_t x : {args...})
         h ^= (x + 0x9e3779b9 + (h << 6) + (h >> 2));
     return h;
 }
 
-} // namespace hotfish
+/// @brief Abstract base class for a data stream
+///
+/// All data streams must support copying to CPU memory locations;
+/// some may support GPU-to-GPU copies.
+class DataStream {
+   public:
+    virtual ~DataStream() = default;
+    /// @brief Get the number of bytes remaining in the stream
+    virtual std::size_t bytesRemaining() = 0;
+    /// @brief Fetches a chunk of data from the stream
+    /// @param dst Memory address to write to
+    /// @param maxbytes Maximum bytes to write
+    /// @return The number of bytes written; or 0 if the stream is finished
+    virtual std::size_t fetchChunk(char* dst, std::size_t maxbytes) = 0;
+};
+
+/// @brief Convenience class for an empty data stream
+class EmptyDataStream : public DataStream {
+   public:
+    std::size_t bytesRemaining() override { return 0; }
+    std::size_t fetchChunk(char*, std::size_t) override { return 0; }
+};
+
+/// @brief Data stream for in-memory array types
+/// @tparam T Type of data in the array
+template <typename T>
+class VectorDataStream : public DataStream {
+    const char* data;
+    std::size_t remain;
+
+   public:
+    /// @brief Construct from a `std::vector`
+    ///
+    /// The vector must have a lifetime at least as long as the stream.
+    /// @tparam C The container type
+    /// @param vec Vector to stream
+    template <typename C>
+    VectorDataStream(const C& vec) {
+        using iterator = typename C::iterator;
+        using value = typename iterator::value_type;
+        static_assert(std::is_same_v<value, T>, "expected a container of T");
+        data = reinterpret_cast<const char*>(vec.data());
+        remain = sizeof(T) * vec.size();
+    }
+
+    /// @brief Construct from a pointer and an element count
+    ///
+    /// The pointer must have a lifetime at least as long as the stream.
+    /// @param source Source data pointer
+    /// @param count Number of elements of type `T` at the `source` address
+    VectorDataStream(const T* source, std::size_t count) {
+        data = reinterpret_cast<const char*>(source);
+        remain = sizeof(T) * count;
+    }
+
+    std::size_t bytesRemaining() override { return remain; }
+
+    std::size_t fetchChunk(char* dst, std::size_t size) override {
+        std::size_t n = std::min(remain, size);
+        if (n == 0) return 0;
+        std::memcpy(dst, data, n);
+        data += n;
+        remain -= n;
+        return n;
+    }
+};
+
+/// @brief `DataStream` to read from a standard library `istream`
+class StreamDataStream : public DataStream {
+    std::istream* stream;
+    std::size_t remain;
+public:
+    /// @brief Construct with a stream
+    /// @param stream Reference to the stream
+    StreamDataStream(std::istream& stream) : stream(&stream) {
+        std::streampos original_pos = stream.tellg();
+        stream.seekg(0, std::ios::end);
+        std::streampos end_pos = stream.tellg();
+        stream.seekg(original_pos);
+        remain = end_pos - original_pos;
+    }
+    /// @brief Construct with a stream and a byte limit
+    /// @param stream Reference to the stream
+    /// @param byteCount Number of bytes to read
+    StreamDataStream(std::istream& stream, size_t byteCount) : stream(&stream), remain(byteCount) {}
+    std::size_t bytesRemaining() override { return remain; }
+    std::size_t fetchChunk(char* dst, std::size_t size) override {
+        stream->read(dst, size);
+        if (!stream->good()) return 0;
+        size_t nr = stream->gcount();
+        remain -= nr;
+        return nr;
+    }
+};
+
+}  // namespace hotfish
 
 #endif // INC_HOTFISH_PLATFORM_HPP

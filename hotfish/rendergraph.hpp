@@ -15,6 +15,24 @@ using namespace hotfish;
 using namespace hotfish::scene;
 using namespace hotfish::linalg;
 
+
+/**
+ * Ref to a region of a buffer
+ */
+class BufferRegionRef {
+    BufferRegion* m_data;
+public:
+    BufferRegionRef() : m_data(nullptr) {}
+    BufferRegionRef(BufferRegion* region) : m_data(region) {}
+    operator const BufferRegion& () const {
+        if (m_data == nullptr)
+            return BufferRegion::empty();
+        return *m_data;
+    }
+};
+
+typedef std::unique_ptr<BufferRegion> BufferRegionPtr;
+
 /**
  * Uniform structs. LAYOUT MATTERS - don't alter without recalculating alignments.
  * Note this is currently hard-coded in shaders.preamble.frag
@@ -162,6 +180,7 @@ struct RenderResources {
     RenderPassConfig outputPass;
     std::vector<Drawable*> drawables;
     std::vector<Image*> images;
+    std::vector<BufferRegionPtr> bufRefs;
     Uniforms uniforms;
     Size2D lastWindowSize;
     binding_t uniformBinding;   // set 0 binding 1
@@ -171,11 +190,7 @@ struct RenderResources {
 
     RenderResources(ResourceGroup* prg);
     ~RenderResources();
-    Buffer* createBuffer(Scene* scene, resource_t resource);
-    Buffer* createStridedBuffer(Scene* scene, resource_t resource,
-                                size_t offset, size_t stride, size_t byteLength,
-                                DType sourceDType, size_t sourceDim,
-                                DType targetDType, size_t targetDim);
+    Buffer* createBuffer(std::size_t size);
     void startDraw(DrawContext* dc, RgDrawState& state);
     void executeDraw(DrawContext* dc, class DrawCommand* command,
                      RgDrawState& state);

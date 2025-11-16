@@ -231,24 +231,21 @@ int main() {
     auto floorPipeline = pb->attach(renderPass);
 
     auto mesh = model->find<Mesh>("Teapot01");
-    auto vertices = scene->resources[mesh->vertexData[0].resource];
-    auto indices = scene->resources[mesh->indexData.resource];
-    int bufSize = vertices.size + indices.size;
-    int indexDataOffset = vertices.size;
+    std::size_t bufSize = 0;
+    std::vector<std::unique_ptr<DataStream>> streams;
+    std::vector<BufferRegion> vertexRegions;
+    for (auto& v : mesh->vertexAttributes()) {
+        auto size = streams.emplace_back(mesh->getVertexStream(v.name))->bytesRemaining();
+        auto& vr = vertexRegions.emplace_back();
+        vr.byteOffset = bufSize;
+        vr.byteSize = size;
+        bufSize += size;
+    }
+    std::size_t indexDataOffset = bufSize;
+    bufSize += streams.emplace_back(mesh->getIndexStream())->bytesRemaining();
     auto buf = app->allocateBuffer(bufSize);
-    buf->setData(vertices.data, vertices.data + vertices.size);
-    buf->setData(indices.data, indices.data + indices.size, indexDataOffset);
-    std::array<BufferRegion, 3> vertexRegions = {
-        BufferRegion{.buffer = buf,
-                     .byteOffset = mesh->vertexData[0].byteOffset,
-                     .byteSize = mesh->vertexData[0].byteSize()},
-        BufferRegion{.buffer = buf,
-                     .byteOffset = mesh->vertexData[1].byteOffset,
-                     .byteSize = mesh->vertexData[1].byteSize()},
-        BufferRegion{.buffer = buf,
-                     .byteOffset = mesh->vertexData[2].byteOffset,
-                     .byteSize = mesh->vertexData[2].byteSize()},
-    };
+    buf->setData(streams.begin(), streams.end());
+    for (auto& r : vertexRegions) r.buffer = buf;
 
     Uniforms mvp;
     glm::mat4 viewA =
@@ -300,7 +297,7 @@ int main() {
         d->descriptorSet(0, ds);
         d->vertexBuffers(0, vertexRegions.data(), vertexRegions.size());
         d->indexBuffer(buf, indexDataOffset);
-        d->drawIndices(mesh->indexData.count);
+        d->drawIndices(mesh->indexCount());
     }
     return EXIT_SUCCESS;
 }

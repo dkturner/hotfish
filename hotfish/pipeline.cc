@@ -203,7 +203,7 @@ class VulkanPipelineBuilder : public IVulkanPipelineBuilder {
 
     hotfish::binding_t addVertexBinding(
         int stride, int numAttributes,
-        const hotfish::VertexAttribute* attributes) override {
+        const hotfish::VertexLayout* attributes) override {
         int bindingNumber = std::size(def->vertexBindings);
         VkVertexInputBindingDescription binding {};
         binding.binding = bindingNumber;

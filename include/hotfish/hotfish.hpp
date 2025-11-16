@@ -334,52 +334,115 @@ enum PrimitiveTopology {
     PATCH_LIST = 10
 };
 
-/// @brief A vertex attribute defined in a shader
+/// @brief The layout of a vertex attribute defined in a shader and bound to a buffer
 ///
-/// This structure defines a single vertex attribute: there may be multiple
-/// attributes in a single binding (e.g. an interlaced struct of positions
-/// and normals). Each vertex attribute is uniquely identified by its
+/// This structure defines the location of a single vertex attribute: there may
+/// be multiple attributes in a single binding (e.g. an interlaced struct of
+/// positions and normals). Each vertex attribute is uniquely identified by its
 /// `location`.
-struct VertexAttribute {
+struct VertexLayout {
     int location;         ///< Shader input location number
     size_t byteOffset;    ///< Byte offset within the binding structure
     size_t elementCount;  ///< Number of elements in the attribute (e.g. 3 for vec3)
     DType dtype;          ///< Data type of each element (e.g. float for vec3)
 };
 
-enum BufferMapping {
-    deviceMemory = 0,
-    sharedMemory = 1,
+/// @brief Location of a GPU buffer 
+enum class BufferMapping {
+    deviceMemory = 0,  ///< Buffer is device-only
+    sharedMemory = 1,  ///< Buffer is CPU-accessible
 };
 
+/// @brief Handle to a buffer accessible to the GPU
 class Buffer : public Resource {
-   public:
-    Buffer(size_t bufferSize) : bufferSize(bufferSize) {}
-
+public:
+    /// @brief Set data from an iterator range
+    /// @tparam It Iterator type
+    /// @param offset Offset into the buffer to start writing
+    /// @param start Iterator for the beginning of the range
+    /// @param end Iterator for the end of the range
     template <typename It>
-    inline void setData(It start, It end, size_t offset) {
-        auto n = std::distance(start, end);
-        size_t byteCount = sizeof(typename std::iterator_traits<It>::value_type) * n;
-        auto ptr = future::to_address(start);
-        setData(reinterpret_cast<const char*>(ptr), byteCount, offset);
+    inline void setData(size_t offset, It start, It end) {
+        using Value = typename std::iterator_traits<It>::value_type;
+        if constexpr(std::is_same_v<Value, std::unique_ptr<DataStream>>) {
+            auto token = beginStream(offset);
+            for (auto it = start; it != end; ++ it)
+                enstream(token, it->get());
+            endStream(token);
+        } else if constexpr(is_contiguous_iterator(start)) {
+            auto n = std::distance(start, end);
+            size_t byteCount = sizeof(Value) * n;
+            auto ptr = future::to_address(start);
+            setData(offset, reinterpret_cast<const char*>(ptr), byteCount);
+        } else {
+            auto token = beginStream(offset);
+            for (auto it = start; it != end; ++ it)
+                enstream(token, &*it, sizeof(Value));
+            endStream(token);
+        }
     }
+
+    /// @brief Set data from an iterator range
+    /// @tparam It Iterator type
+    /// @param start Iterator for the beginning of the range
+    /// @param end Iterator for the end of the range
     template <typename It>
     inline void setData(It start, It end) {
-        setData(start, end, 0);
+        setData(0, start, end);
     }
-    virtual void setData(const char* bytes, size_t byteCount, size_t offset) = 0;
-    virtual void setData(std::istream& stream, size_t offset) = 0;
+
+    /// @brief Set data from an in-memory array
+    /// @param offset Offset into the buffer to start writing
+    /// @param bytes Pointer to the data to read
+    /// @param byteCount Number of bytes to write
+    virtual void setData(size_t offset, const char* bytes, size_t byteCount) = 0;
+
+    /// @brief Set data from a stream
+    /// @param offset Offset into the buffer to start writing
+    /// @param stream Stream to read from
+    /// @return The number of bytes read from the stream
+    virtual size_t setData(size_t offset, DataStream* stream) = 0;
+
+    /// @brief Set data from a stream
+    /// @param offset Offset into the buffer to start writing
+    /// @param stream Stream to read from
+    /// @return The number of bytes read from the stream
+    inline size_t setData(size_t offset, std::istream& stream) {
+        StreamDataStream ss(stream);
+        return setData(offset, &ss);
+    }
+
+    /// @brief Returns the size of the buffer
     size_t size() const { return bufferSize; }
 
-   protected:
-    size_t bufferSize;
+protected:
+    size_t bufferSize;  ///< Buffer size
+
+    /// @brief Construct with buffer size
+    /// @param bufferSize Buffer size
+    Buffer(size_t bufferSize) : bufferSize(bufferSize) {}
     virtual ~Buffer() = default;
+
+    /// @brief Begin streaming data at an offset
+    virtual void* beginStream(std::size_t offset) = 0;
+    /// @brief Stream data from CPU memory
+    virtual void enstream(void* token, const char* data, size_t size) = 0;
+    /// @brief Stream data from a `DataStream`
+    virtual void enstream(void* token, DataStream* stream) = 0;
+    /// @brief Complete streaming
+    virtual void endStream(void* token) = 0;
 };
 
+/// @brief Wraps a region of a @see Buffer
 struct BufferRegion {
-    Buffer* buffer;
-    size_t byteOffset;
-    size_t byteSize;
+    Buffer* buffer;    ///< The on-device buffer
+    size_t byteOffset; ///< The offset into the buffer
+    size_t byteSize;   ///< The number of bytes in the region
+
+    static const BufferRegion& empty() {
+        static auto nil = BufferRegion {};
+        return nil;
+    }
 };
 
 class Image : public Resource {
@@ -485,7 +548,7 @@ class DescriptorSetBuilder {
         Buffer* innerBuf = buffer.storage();
         return addDynamicBuffer(innerBuf, innerBuf->size());
     }
-    virtual binding_t addPerFrameData(size_t byteCount, BufferMapping memory = sharedMemory) = 0;
+    virtual binding_t addPerFrameData(size_t byteCount, BufferMapping memory = BufferMapping::sharedMemory) = 0;
     virtual dynamic_binding_t addDynamicBuffer(Buffer* buffer, size_t byteCount) = 0;
     virtual binding_t addTexture(Image* image) = 0;
     virtual binding_t addTextureArray(const std::vector<Image*>& images) = 0;
@@ -505,9 +568,9 @@ class PipelineBuilder {
     virtual ~PipelineBuilder() = default;
     virtual void vertexShader(const Shader& shader) = 0;
     virtual binding_t addVertexBinding(int stride, int numAttributes,
-                                       const VertexAttribute* attributes) = 0;
+                                       const VertexLayout* attributes) = 0;
     inline binding_t addVertexBinding(int loc, DType dtype, int numAttributes, const std::size_t* elementCounts) {
-        VertexAttribute attrs[numAttributes];
+        VertexLayout attrs[numAttributes];
         int ofs = 0;
         for (int i = 0; i < numAttributes; ++ i) {
             attrs[i].location = loc;
@@ -520,7 +583,7 @@ class PipelineBuilder {
         return addVertexBinding(ofs, numAttributes, attrs);
     }
     inline binding_t addVertexBinding(
-        int stride, std::initializer_list<VertexAttribute> attributes) {
+        int stride, std::initializer_list<VertexLayout> attributes) {
         return addVertexBinding(stride, std::size(attributes),
                                 std::data(attributes));
     }
@@ -573,7 +636,7 @@ class ResourceGroup {
     virtual std::unique_ptr<PipelineBuilder> addPipeline() = 0;
     virtual std::unique_ptr<DescriptorSetBuilder> addDescriptorSet() = 0;
     virtual RenderPass* addRenderPass(int multisampleLevel = 0) = 0;
-    virtual Buffer* allocateBuffer(size_t size, BufferMapping memory = deviceMemory) = 0;
+    virtual Buffer* allocateBuffer(size_t size, BufferMapping memory = BufferMapping::deviceMemory) = 0;
     virtual Image* loadImage(std::istream& stream) = 0;
     virtual Image* loadImage(const char* data, size_t size) = 0;
     Image* HOTFISH_PUBLIC loadImageFromFile(std::string_view filename);
@@ -586,7 +649,7 @@ inline binding_t DescriptorSetBuilder::addData(
     Buffer* buf = nullptr;
     if (byteCount != 0) { 
         buf = rg->allocateBuffer(byteCount);
-        buf->setData(data, byteCount, 0);
+        buf->setData(0, data, byteCount);
     }
     return addData(buf, byteCount, 0);
 }

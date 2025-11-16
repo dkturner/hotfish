@@ -232,14 +232,14 @@ struct HOTFISH_LOCAL SwapchainSupportDetails {
 };
 
 class HOTFISH_LOCAL AllocationManager {
-   public:
+public:
     VmaAllocator allocator;
     AllocationManager(VkInstance instance, VkDevice device,
                       VkPhysicalDevice physicalDevice, VkQueue graphicsQueue,
                       VkCommandPool commandPool);
     ~AllocationManager();
     void stageData(VkBuffer target, size_t offset, const void* source, size_t size);
-    void stageData(VkBuffer target, size_t offset, std::istream& stream, size_t maxSize);
+    size_t stageData(VkBuffer target, size_t offset, hotfish::DataStream* stream, size_t maxSize);
     void stageImage(VkImage target, const ImageData* source);
 private:
     VkDevice device;

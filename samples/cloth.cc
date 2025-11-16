@@ -18,45 +18,52 @@ using namespace hotfish::geom;
 class Graphics {
    public:
     std::unique_ptr<RenderGraph> scene;
-    Drawable* model;
+    std::unique_ptr<PolygonMesh> clothMesh;
     Drawable* bg;
+    Drawable* model;
+    Drawable* cloth;
+
+    std::unique_ptr<PolygonMesh> createCloth() {
+        auto mesh = std::make_unique<PolygonMesh>();
+        auto edit = mesh->beginEdit();
+        const int width = 40;
+        const int height = 40;
+        const int fstride = height + 1;
+        for (int x = 0; x <= width; ++x)
+            for (int y = 0; y <= height; ++y)
+                edit.addVertex(Vec3{float(2 * x - width) / 2,
+                                    float(2 * y - height) / 2, 0});
+        for (int x = 0; x < width; ++x)
+            for (int y = 0; y < height; ++y)
+                edit.addPoly(
+                    x * fstride + y, 
+                    (x + 1) * fstride + y,
+                    (x + 1) * fstride + (y + 1),
+                    x * fstride + (y + 1));
+        return mesh;
+    }
 
     Graphics(ResourceGroup* rg) {
         auto scene = std::make_unique<Scene>();
         auto riggedModel = scene->loadBlender("basic-male-cc.blend");
         auto skybox = scene->add<Horizon>(scene->builtinTechnique("skybox"));
-        auto rgb = scene->addRenderer();
-        auto backgroundId = rgb->addDrawable(skybox);
-        auto riggedFigurelId = rgb->addDrawable(riggedModel);
-        this->scene = rgb->create(rg);
-        this->bg = this->scene->drawable(backgroundId);
-        this->model = this->scene->drawable(riggedFigurelId);
+        auto clothNode = scene->add<Apply>("Cloth")
+            ->set<Material>(scene->builtinTechnique("pbr"))
+            ->then<Mesh>(createCloth());
+        auto [ren, bg, model/*, cloth*/] = scene->createDrawables(rg, skybox, riggedModel/*, clothNode*/);
+        this->scene = std::move(ren);
+        this->bg = bg;
+        this->model = model;
+        //this->cloth = cloth;
     }
 };
-
-std::unique_ptr<PolygonMesh> createCloth() {
-    auto mesh = std::make_unique<PolygonMesh>();
-    auto edit = mesh->beginEdit();
-    const int width = 40;
-    const int height = 40;
-    const int fstride = height + 1;
-    for (int x = 0; x <= width; ++ x)
-        for (int y = 0; y <= height; ++ y)
-            edit.addVertex(Vec3 { float(2*x - width)/2, float(2*y - height)/2, 0 });
-    for (int x = 0; x < width; ++ x)
-        for (int y = 0; y < height; ++ y)
-            edit.addPoly(x * fstride + y, (x + 1) * fstride + y, (x + 1) * fstride + (y + 1), x * fstride + (y + 1));
-    return mesh;
-}
 
 int main() {
     Diagnostics::enable(std::cerr);
     auto engine = physics::PhysicsEngine::create();
     auto window = Window::create(validationEnabled, "Cloth demo", 1600, 900);
     Graphics gfx(window.get());
-    gfx.scene->camera(vec3(0, -5, 2), vec3(0, 0, 1), vec3(0, 0, 1));
-    auto cloth = createCloth();
-    auto tris = cloth->triangulate();
+    gfx.scene->camera(vec3(0, -5, 2), vec3(0, 0, 1), vec3(0, 0, 1));  
 
     Arcball arcball(gfx.scene.get(), 0, 0, 1, 1);
     OrbitControl vc(gfx.scene.get(), std::sqrt(26.0));

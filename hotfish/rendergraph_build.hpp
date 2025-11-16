@@ -6,21 +6,12 @@
 #include "rendergraph.hpp"
 #include "rendergraph_drawcommand.hpp"
 
-struct BufferBuildData {
-    resource_t resource;
-    size_t byteOffset;
-    size_t stride;
-    size_t byteLength;
-    DType sourceDType;
-    size_t sourceDim;
-    DType destDType;
-    size_t destDim;
-};
-
 struct ImageDataRef {
     const char* data;
     size_t size;
 };
+
+typedef std::unique_ptr<DataStream> StreamPtr;
 
 struct DrawableBuildData {
     std::list<RigNode> rigRoots;
@@ -44,23 +35,24 @@ struct DrawableBuildData {
 
     ReplacementData compileJointTransform(DrawJointTransform* xf,
                                           std::vector<Buffer*>& bufs);
-
-    ReplacementData compileMesh(DrawMeshPlaceholder* mesh,
-                                std::vector<Buffer*>& bufs);
 };
 
 struct RenderGraphBuildData {
+    struct Buffer {
+        StreamPtr stream;
+        BufferRegionPtr region;
+    };
+
     Scene* scene;
     std::unordered_map<Texture*, int> texIndices;
     std::unordered_map<Material*, int> matIndices;
     std::unordered_map<Technique*, int> teqSubpassIds;
-    std::unordered_map<resource_t, int> resourceBuffers;
     std::unordered_map<Skin*, int> skinJointListBegin;
     std::unordered_map<SceneNode*, int> jointIndices;
     std::map<std::string, int> jointNames;
     std::vector<ImageDataRef> images;
     std::unordered_map<Technique*, DynamicStructArray> mas;
-    std::vector<BufferBuildData> buffers;
+    std::vector<Buffer> buffers;
     std::vector<glm::mat4> jointMatrices;
     std::vector<joint_id> jointParents;
     std::vector<glm::mat4> inverseBinds;
@@ -140,30 +132,10 @@ struct RenderGraphBuildData {
         return idx;
     }
 
-    int bufferIndex(resource_t resource) {
-        auto it = resourceBuffers.find(resource);
-        if (it != resourceBuffers.end()) return it->second;
-        int index = buffers.size();
-        buffers.emplace_back(BufferBuildData{
-            .resource = resource,
-        });
-        resourceBuffers[resource] = index;
-        return index;
-    }
-
-    int bufferIndex(resource_t resource, size_t byteOffset, size_t stride,
-                    size_t byteLength, DType sourceDType, size_t sourceDim,
-                    DType destDType, size_t destDim) {
-        int index = buffers.size();
-        buffers.emplace_back(BufferBuildData{.resource = resource,
-                                             .byteOffset = byteOffset,
-                                             .stride = stride,
-                                             .byteLength = byteLength,
-                                             .sourceDType = sourceDType,
-                                             .sourceDim = sourceDim,
-                                             .destDType = destDType,
-                                             .destDim = destDim});
-        return index;
+    BufferRegionRef addBuffer(std::unique_ptr<DataStream>&& stream) {
+        // TODO: edge case - what if we want to reuse data blocks?
+        auto& b = buffers.emplace_back(std::move(stream), std::make_unique<BufferRegion>());
+        return { b.region.get() };
     }
 
     int jointIndex(SceneNode* joint) {

@@ -884,13 +884,13 @@ private:
 public:
     TriangleMesh() {
         posData = vertices.addProperty<Vec3>("position");
-        idxData = vertices.addProperty<Vec3i>("indices");
+        idxData = triangles.addProperty<Vec3i>("indices");
     }
 
     /// @brief Copy constructor
     TriangleMesh(const TriangleMesh& other) : vertices(other.vertices), triangles(other.triangles) {
         posData = vertices.property<Vec3>("position");
-        idxData = vertices.property<Vec3i>("indices");
+        idxData = triangles.property<Vec3i>("indices");
     }
 
     /// @brief Move constructor

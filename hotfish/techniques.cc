@@ -46,12 +46,11 @@ static Technique* makePbr(Scene* scene) {
     auto vertexParams = VertexParameters();
     vertexParams.emplace_back(glType<Vec3f>(), "position");
     vertexParams.emplace_back(glType<Vec3f>(), "normal");
-    vertexParams.emplace_back(glType<Vec2f>(), "uv_base");
-    vertexParams.emplace_back(glType<Vec2f>(), "uv_mr");
+    vertexParams.emplace_back(glType<Vec2f>(), "texcoord");
     auto g = ShaderGraph();
-    auto mrTex = g.split(g.tex("metallicRoughnessTexture", "uv_mr"));
+    auto mrTex = g.split(g.tex("metallicRoughnessTexture", "texcoord"));
     g.frag(g.pbr(
-        g.tex("baseColorTexture", "uv_base") * g.param<RGBA>("baseColorFactor"),
+        g.tex("baseColorTexture", "texcoord") * g.param<RGBA>("baseColorFactor"),
         g.pin(mrTex->b) * g.param<float>("metallicFactor"),
         g.pin(mrTex->g) * g.param<float>("roughnessFactor"), 1.4f, 1.0f,
         binding("normal")));

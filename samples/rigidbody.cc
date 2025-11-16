@@ -44,20 +44,11 @@ int main(int argc, char* argv[]) {
     auto nb = scene->resources.add(n.begin(), n.end());
     auto ub = scene->resources.add(u.begin(), u.end());
     auto ib = scene->resources.add(mappedTris.begin(), mappedTris.end());
-    auto mesh = scene->add<Mesh>();
-    mesh->vertexData.emplace_back(VertexData {
-        DTypes::vec3, "position",
-        vb, 0, sizeof(Vec3), v.size()
-    });
-    mesh->vertexData.emplace_back(VertexData {
-        DTypes::vec3, "normal",
-        vb, 0, sizeof(Vec3), v.size()
-    });
-    mesh->vertexData.emplace_back(VertexData {
-        DTypes::vec2, "uv_base",
-        vb, 0, sizeof(Vec3), v.size()
-    });
-    mesh->indexData = {DType::int32, ib, 0, 3*4, 3*mappedTris.size()};
+    auto mesh = scene->add<Mesh>(PrimitiveTopology::TRIANGLE_LIST, std::vector<VertexData>({
+        VertexData(DTypes::vec3, "position", vb, 0, sizeof(Vec3), v.size()),
+        VertexData(DTypes::vec3, "normal", nb, 0, sizeof(Vec3), v.size()),
+        VertexData(DTypes::vec2, "texcoord", ub, 0, sizeof(Vec2), v.size())}),
+        IndexData {DType::int32, ib, 0, 4, 3*mappedTris.size()});
     auto d1 = scene->add<Apply>()
                    ->set(
                         scene->builtinTechnique("pbr")

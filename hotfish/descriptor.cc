@@ -178,7 +178,7 @@ class VulkanDescriptorSet : public IDescriptorSet {
             if (ubos[i].binding != binding)
                 continue;
             size_t offset = ubos[i].swapchainOffsets[idc->imageIndex];
-            ubos[i].buffer->setData(data, byteCount, offset);
+            ubos[i].buffer->setData(offset, data, byteCount);
             return;
         }
         throw std::logic_error("attempt to set a uniform at a binding that doesn't exist");
@@ -190,7 +190,7 @@ class VulkanDescriptorSet : public IDescriptorSet {
         for (int i = 0; i < std::size(ubos); ++i) {
             if (ubos[i].binding != binding) continue;
             size_t offset = ubos[i].swapchainOffsets[idc->imageIndex];
-            ubos[i].buffer->setData(stream, offset);
+            ubos[i].buffer->setData(offset, stream);
             return;
         }
         throw std::logic_error(
@@ -204,7 +204,7 @@ class VulkanDescriptorSet : public IDescriptorSet {
         for (int i = 0; i < std::size(ubos); ++i) {
             if (ubos[i].binding != binding) continue;
             size_t offset = ubos[i].swapchainOffsets[idc->imageIndex];
-            ubos[i].buffer->setData(data, byteCount, offset);
+            ubos[i].buffer->setData(offset, data, byteCount);
             return;
         }
         throw std::logic_error(
@@ -298,7 +298,7 @@ class VulkanDescriptorSetBuilder : public hotfish::DescriptorSetBuilder {
         ubo.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
         ubo.size = size;
         ubo.buffer = static_cast<IBuffer*>(
-            resourceGroup->allocateBuffer(size * swapchainSize, hotfish::sharedMemory));
+            resourceGroup->allocateBuffer(size * swapchainSize, hotfish::BufferMapping::sharedMemory));
         for (int i = 0; i < swapchainSize; ++i)
             ubo.swapchainOffsets.push_back(i * size);
         creationData->ubos.push_back(std::move(ubo));
