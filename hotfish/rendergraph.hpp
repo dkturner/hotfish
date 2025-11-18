@@ -239,6 +239,7 @@ struct BufferGroup {
     std::size_t size;
     std::vector<BufferRegion*> sets;
     std::vector<std::unique_ptr<BufferRegion[]>> rstore;
+    // TODO: TimedBuffer carousels
 };
 
 struct RenderResources {

@@ -280,8 +280,9 @@ public:
     /// @brief Indicates that a mesh vertex attribute will be animated, and returns a handle
     /// @param mesh The mesh that owns the attribute
     /// @param attribute The attribute name
+    /// @param asynch If `true`, the animation will be asynchronous with rendering
     /// @return An `animation_id` which can later be used to drive the animation on the render graph
-    HOTFISH_PUBLIC animation_id animateVertexAttribute(Mesh* mesh, std::string_view attribute);
+    HOTFISH_PUBLIC animation_id animateVertexAttribute(Mesh* mesh, std::string_view attribute, bool async = false);
 
 private:
     struct impl;

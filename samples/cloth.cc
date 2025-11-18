@@ -55,15 +55,18 @@ class Graphics {
         auto scene = std::make_unique<Scene>();
         auto riggedModel = scene->loadBlender("basic-male-cc.blend");
         auto skybox = scene->add<Horizon>(scene->builtinTechnique("skybox"));
+        auto clothMesh = scene->add<Mesh>(createCloth());
         auto clothNode = scene->add<Apply>("Cloth")
             ->set<Material>(scene->builtinTechnique("pbr"),
                 def<RGBA>("baseColorFactor") <= RGBA(0.1f, 0.3f, 0.9f, 1.0f))
-            ->then<Mesh>(createCloth());
-        auto [ren, bg, model, cloth] = scene->createDrawables(rg, skybox, riggedModel, clothNode);
-        this->scene = std::move(ren);
-        this->bg = bg;
-        this->model = model;
-        this->cloth = cloth;
+            ->then(clothMesh);
+        auto rgb = scene->addRenderer();
+        auto [bg_id, model_id, cloth_id] = rgb->addDrawables(skybox, riggedModel, clothNode);
+        auto pos_anim_id = rgb->animateVertexAttribute(clothMesh, "position");
+        this->scene = rgb->create(rg);
+        this->bg = this->scene->drawable(bg_id);
+        this->model = this->scene->drawable(model_id);
+        this->cloth = this->scene->drawable(cloth_id);
     }
 };
 

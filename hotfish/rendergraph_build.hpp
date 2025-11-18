@@ -28,6 +28,15 @@ struct RenderGraphBuildData {
         }
     };
 
+    struct BufAnimation {
+        animation_id animid;
+        int bufidx;
+        bool async;
+    };
+
+    using VertexAttrBufIdx = std::pair<std::string, int>;
+    using VertexAttrBufIndices = std::vector<VertexAttrBufIdx>;
+
     Scene* scene;
     std::vector<BakedCommandId> drawables;
     std::unordered_map<Texture*, int> texIndices;
@@ -37,12 +46,15 @@ struct RenderGraphBuildData {
     std::unordered_map<Technique*, DynamicStructArray> mas;
     std::vector<Buffer> buffers;
     std::vector<BufGroup> bufgroups;
+    std::vector<BufAnimation> bufanims;
+    std::unordered_map<Mesh*, VertexAttrBufIndices> vabufs;
     std::set<Technique*> techniques;
     std::vector<LightData> lights;
     std::vector<char> drawBakes;
     std::vector<std::function<DrawCommandPtr (Hydrator*)>> drawCons;
     std::vector<BakedCommandId> childLists;
     bool requireDefaultTechnique = false;
+    animation_id nextanimid = 1;
 
     RenderGraphBuildData(Scene* scene);
 

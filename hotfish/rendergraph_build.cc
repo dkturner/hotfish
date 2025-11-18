@@ -130,7 +130,9 @@ struct BuildGeometry {
         int maxLoc = 0;
         for (auto& vi : vins) maxLoc = std::max(maxLoc, vi.location);
         std::vector<build_buffer_id> vertexBuffers;
+        RenderGraphBuildData::VertexAttrBufIndices nameMap;
         vertexBuffers.resize(maxLoc + 1);
+        nameMap.resize(maxLoc + 1);
         int boundCount = 0;
         for (auto vb : mesh->vertexAttributes()) {
             std::string name = vb.name;
@@ -163,8 +165,10 @@ struct BuildGeometry {
             } else {
                 vertexBuffers[vi->location] =
                     build.addBuffer(BufferUsageFlag::Vertices, mesh->getVertexStream(vb.name));
+                nameMap[vi->location] = {vb.name, vertexBuffers[vi->location]};
             }
         }
+        build.vabufs.insert_or_assign(mesh, nameMap);
         if (boundCount < vins.size())
             hf_dbg("rendergraph", "\033[91mVertex data matched {0}/{1} vertex inputs\033[0m", boundCount, vins.size());
         if (mesh->indexCount() == 0)
@@ -382,8 +386,21 @@ HOTFISH_PUBLIC drawable_id RenderGraphBuilder::addDrawable(SceneNode* node) {
     return id;
 }
 
-HOTFISH_PUBLIC animation_id RenderGraphBuilder::animateVertexAttribute(Mesh* mesh, std::string_view attribute) {
-
+HOTFISH_PUBLIC animation_id RenderGraphBuilder::animateVertexAttribute(Mesh* mesh, std::string_view attribute, bool async) {
+    auto it = pImpl->build.vabufs.find(mesh);
+    if (it == pImpl->build.vabufs.end())
+        throw std::out_of_range("mesh not found");
+    int bufidx = -1;
+    for (auto& va : it->second) {
+        if (va.first == attribute) {
+            bufidx = va.second;
+            break;
+        }
+    }
+    if (bufidx < 0) throw std::out_of_range("vertex attribute not found");
+    auto id = pImpl->build.nextanimid++;
+    pImpl->build.bufanims.emplace_back(id, bufidx, async);
+    return id;
 }
 
 HOTFISH_PUBLIC std::unique_ptr<RenderGraph> RenderGraphBuilder::create(
