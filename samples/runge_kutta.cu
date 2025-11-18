@@ -272,7 +272,7 @@ int main() {
     pb->addDescriptorSet(ds);
     pb->vertexShader(vertexShader);
     pb->fragmentShader(fragmentShader);
-    pb->topology(hotfish::POINT_LIST);
+    pb->topology(hotfish::PrimitiveTopology::POINT_LIST);
     pb->addVertexBinding(0, hotfish::DType::float32, {4});
     hotfish::Pipeline* pipeline = pb->attach(renderPass);
 

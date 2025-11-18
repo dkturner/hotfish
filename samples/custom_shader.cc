@@ -231,7 +231,7 @@ int main() {
         d->descriptorSet(0, ds);
         lastT = updateWaves(lastT, timer.toSeconds());
         ds->setUniform(d, 0, ubo);
-        d->primitiveTopology(hotfish::TRIANGLE_FAN);
+        d->primitiveTopology(hotfish::PrimitiveTopology::TRIANGLE_FAN);
         d->drawVertices(4);
     }
     std::cout << "\rExiting" << std::endl;

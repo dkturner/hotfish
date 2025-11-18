@@ -532,13 +532,13 @@ class Reader {
 
     static hotfish::PrimitiveTopology modeToTopology(int mode) {
         switch (mode) {
-            case 0: return hotfish::POINT_LIST;
-            case 1: return hotfish::LINE_LIST;
+            case 0: return hotfish::PrimitiveTopology::POINT_LIST;
+            case 1: return hotfish::PrimitiveTopology::LINE_LIST;
             case 2: throw std::runtime_error("line loops not supported");
-            case 3: return hotfish::LINE_STRIP;
-            case 4: return hotfish::TRIANGLE_LIST;
-            case 5: return hotfish::TRIANGLE_STRIP;
-            case 6: return hotfish::TRIANGLE_FAN;
+            case 3: return hotfish::PrimitiveTopology::LINE_STRIP;
+            case 4: return hotfish::PrimitiveTopology::TRIANGLE_LIST;
+            case 5: return hotfish::PrimitiveTopology::TRIANGLE_STRIP;
+            case 6: return hotfish::PrimitiveTopology::TRIANGLE_FAN;
             default: throw std::runtime_error("unrecognized topology mode");
         }
     }

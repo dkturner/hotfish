@@ -126,68 +126,28 @@ inline Mat4A cons(float* m) {
 
 class Scene;
 class SceneNode;
+class Mesh;
+
 typedef int resource_t;
 typedef int drawable_id;
-typedef int joint_id;
-constexpr joint_id invalidJoint = -1;
-
-/// @brief Joint in a skeleton
-class Joint {
-public:
-    Joint() : node(nullptr) {}
-    /// @brief Set the rotation of the joint from a 3x3-matrix-like object
-    /// @tparam MatrixLike Matrix type (should be column-major)
-    template <typename MatrixLike>
-    void setRotation(const MatrixLike& rotation) {
-        float r[3][3] = {
-            {rotation[0][0], rotation[0][1], rotation[0][2]},
-            {rotation[1][0], rotation[1][1], rotation[1][2]},
-            {rotation[2][0], rotation[2][1], rotation[2][2]},
-        };
-        setRotation(r);
-    }
-    /// @brief Set the rotation of the joint from a column-major 3x3 matrix
-    void HOTFISH_PUBLIC setRotation(float m[3][3]);
-
-private:
-    friend class Drawable;
-    Joint(struct RigNode* node): node(node) {}
-    struct RigNode* node;
-};
-
-/// @brief A marionette is an inverse kinematics rig with a collection of effectors
-class Marionette {
-public:
-    HOTFISH_PUBLIC ~Marionette();
-private:
-    struct impl;
-    std::unique_ptr<impl> pImpl;
-    friend class RenderGraphBuilder;
-    HOTFISH_PUBLIC Marionette();
-};
+typedef int animation_id;
 
 /// @brief A drawable collection of objects in a render graph
 class Drawable {
 public:
-    HOTFISH_PUBLIC ~Drawable();
-    /// @brief Draw to a drawing context
-    void HOTFISH_PUBLIC draw(DrawContext* context);
+    virtual ~Drawable() = default;
+    /// @brief Draw to a drawing context, applying an affine transform first
+    virtual void draw(DrawContext* context, const float transform[16]) = 0;
     /// @brief Draw to a drawing context, applying an affine transform first
     template <typename GLmat4>
     inline void draw(DrawContext* context, const GLmat4& transform) {
         draw(context, &transform[0].x);
     }
-    /// @brief Draw to a drawing context, applying an affine transform first
-    void HOTFISH_PUBLIC draw(DrawContext* context, const float transform[16]);
-    /// @brief Retrieve a joint controller for a given joint
-    /// @param id Identifier of the joint
-    Joint* HOTFISH_PUBLIC joint(joint_id id);
-
-private:
-    struct impl;
-    std::unique_ptr<impl> pImpl;
-    friend class RenderGraphBuilder;
-    HOTFISH_PUBLIC Drawable();
+    /// @brief Draw to a drawing context
+    inline void draw(DrawContext* context) {
+        static const float I[16] = { 1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1 };
+        draw(context, I);
+    }
 };
 
 /// @brief A render graph, which contains a collection of drawable objects/scenes
@@ -281,6 +241,7 @@ public:
 
 private:
     friend class RenderGraphBuilder;
+    friend class Drawable;
 
     struct impl;
     std::unique_ptr<impl> pImpl;
@@ -299,6 +260,12 @@ public:
     /// @brief Construct a builder for a given scene
     HOTFISH_PUBLIC RenderGraphBuilder(Scene* scene);
     HOTFISH_PUBLIC ~RenderGraphBuilder();
+    RenderGraphBuilder(const RenderGraphBuilder& that) = delete;
+    RenderGraphBuilder& operator =(const RenderGraphBuilder& that) = delete;
+    /// @brief Move constructor
+    RenderGraphBuilder(RenderGraphBuilder&& that) noexcept = default;
+    /// @brief Move assignment
+    RenderGraphBuilder& operator =(RenderGraphBuilder&& that) noexcept = default;
     /// @brief Create a render graph attached to a specific resource group and (optionally) render pass
     std::unique_ptr<RenderGraph> HOTFISH_PUBLIC create(
         ResourceGroup* resourceGroup, RenderPass* renderPass = nullptr);
@@ -309,28 +276,14 @@ public:
     auto addDrawables(Nodes ...args) {
         return std::make_tuple(addDrawable(args)...);
     }
-    /// @brief Find a joint by name, starting from a particular scene node
-    joint_id HOTFISH_PUBLIC findJoint(SceneNode* node, std::string_view name);
-    /// @brief Get the root joints for a drawable
-    std::vector<joint_id> HOTFISH_PUBLIC rootJoints(drawable_id drawable);
-    /// @brief Get the child joints given a parent joint
-    std::vector<joint_id> HOTFISH_PUBLIC childJoints(joint_id parentJoint);
-    /// @brief Set the base joint transform
-    void HOTFISH_PUBLIC jointTransform(joint_id joint, float m[4][4]);
-    /// @brief Set the base joint transform from a 4x4-matrix-like structure
-    template <typename MatrixLike>
-    inline MatrixLike jointTransform(joint_id joint) {
-        float m[4][4];
-        jointTransform(joint, m);
-        return helpers::cons<MatrixLike>(m);
-    }
-    /// @brief Get the name of a joint
-    std::string HOTFISH_PUBLIC jointName(joint_id joint);
-    /// @brief Return a map from joint names to IDs
-    std::map<std::string, joint_id> HOTFISH_PUBLIC jointNames();
+
+    /// @brief Indicates that a mesh vertex attribute will be animated, and returns a handle
+    /// @param mesh The mesh that owns the attribute
+    /// @param attribute The attribute name
+    /// @return An `animation_id` which can later be used to drive the animation on the render graph
+    HOTFISH_PUBLIC animation_id animateVertexAttribute(Mesh* mesh, std::string_view attribute);
 
 private:
-    friend class Marionette;
     struct impl;
     std::unique_ptr<impl> pImpl;
 };
@@ -1734,7 +1687,9 @@ protected:
     /// @param scene The scene that owns the mesh
     /// @param mesh The mesh
     Mesh(Scene* scene, std::unique_ptr<geom::PolygonMesh>&& mesh)
-        : SceneNode(scene), polymesh(std::move(mesh)), m_topology(TRIANGLE_LIST) {
+        : SceneNode(scene),
+          polymesh(std::move(mesh)),
+          m_topology(PrimitiveTopology::TRIANGLE_LIST) {
         polyToTri();
     }
 
@@ -1742,8 +1697,9 @@ protected:
     /// @param scene The scene that owns the mesh
     /// @param mesh The mesh
     Mesh(Scene* scene, std::unique_ptr<geom::TriangleMesh>&& mesh)
-        : SceneNode(scene), trimesh(std::move(mesh)), m_topology(TRIANGLE_LIST) {
-    }
+        : SceneNode(scene),
+          trimesh(std::move(mesh)),
+          m_topology(PrimitiveTopology::TRIANGLE_LIST) {}
 
     HOTFISH_ACCEPTS_VISITORS(hotfish, Mesh)
 

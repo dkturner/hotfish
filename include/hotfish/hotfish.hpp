@@ -282,7 +282,7 @@ class BlendFactor {
 };
 
 /// @brief Primitive data types
-enum class DType {
+enum class DType : uint32_t {
     float8  = 0x00,  ///< 8-bit float
     float16 = 0x01,  ///< 16-bit float
     float32 = 0x02,  ///< 32-bit float
@@ -320,18 +320,19 @@ struct DTypes {
     constexpr static DTypeVec mat4 = {DType::float32, 16};  ///< float 4x4 matrix
 };
 
-enum PrimitiveTopology {
-    POINT_LIST = 0,
-    LINE_LIST = 1,
-    LINE_STRIP = 2,
-    TRIANGLE_LIST = 3,
-    TRIANGLE_STRIP = 4,
-    TRIANGLE_FAN = 5,
-    LINE_LIST_WITH_ADJACENCY = 6,
-    LINE_STRIP_WITH_ADJACENCY = 7,
-    TRIANGLE_LIST_WITH_ADJACENCY = 8,
-    TRIANGLE_STRIP_WITH_ADJACENCY = 9,
-    PATCH_LIST = 10
+/// @brief Primitive topology type for drawing
+enum class PrimitiveTopology : uint32_t {
+    POINT_LIST = 0,                       ///< List of points
+    LINE_LIST = 1,                        ///< List of lines as pairs of points
+    LINE_STRIP = 2,                       ///< Line segments as sequence of points
+    TRIANGLE_LIST = 3,                    ///< List of triangles as triples of points
+    TRIANGLE_STRIP = 4,                   ///< List of points, each consecutive triple is a triangle
+    TRIANGLE_FAN = 5,                     ///< List of points, the first + each consecutive pair make a triangle
+    LINE_LIST_WITH_ADJACENCY = 6,         ///< List of points, each quadruple is a line + two adjacency points
+    LINE_STRIP_WITH_ADJACENCY = 7,        ///< List of points, each triple extends the strip with two adjacency points
+    TRIANGLE_LIST_WITH_ADJACENCY = 8,     ///< As TRIANGLE_LIST, with adjacency points
+    TRIANGLE_STRIP_WITH_ADJACENCY = 9,    ///< As TRIANGLE_STRIP, with adjacency
+    PATCH_LIST = 10                       ///< List of patches
 };
 
 /// @brief The layout of a vertex attribute defined in a shader and bound to a buffer
@@ -347,10 +348,57 @@ struct VertexLayout {
     DType dtype;          ///< Data type of each element (e.g. float for vec3)
 };
 
-/// @brief Location of a GPU buffer 
-enum class BufferMapping {
-    deviceMemory = 0,  ///< Buffer is device-only
-    sharedMemory = 1,  ///< Buffer is CPU-accessible
+/// @brief Flags indicating how a buffer will be used
+enum class BufferUsageFlag : uint32_t {
+    Texel = 0x00008,     ///< Texel storage
+    Uniform = 0x00010,   ///< Uniform binding
+    Storage = 0x00020,   ///< Storage buffer (SSBO)
+    Indices = 0x00040,   ///< Index buffer
+    Vertices = 0x00080,  ///< Vertex buffer
+    Writable = 0x10000,  ///< Buffer can be written to multiple times
+    Shared = 0x20000,    ///< Buffer is in shared memory
+};
+
+/// @brief Flag union
+inline constexpr BufferUsageFlag operator |(BufferUsageFlag a, BufferUsageFlag b) {
+    return BufferUsageFlag(uint32_t(a) | uint32_t(b));
+}
+
+/// @brief Flag intersection
+inline constexpr BufferUsageFlag operator &(BufferUsageFlag a, BufferUsageFlag b) {
+    return BufferUsageFlag(uint32_t(a) & uint32_t(b));
+}
+
+/// @brief Flags indicating how a buffer will be used
+class BufferUsage {
+    uint32_t bits;
+public:
+    /// @brief Default flags, general usage
+    static constexpr uint32_t Default = uint32_t( ///< Default flags if not specified
+        BufferUsageFlag::Uniform | BufferUsageFlag::Storage |
+        BufferUsageFlag::Indices | BufferUsageFlag::Vertices |
+        BufferUsageFlag::Writable);
+
+    BufferUsage() : bits(Default) {}
+    /// @brief Initialize with flags
+    BufferUsage(BufferUsageFlag flags) : bits(uint32_t(flags)) {}
+    /// @brief Initialize with flags
+    BufferUsage(uint32_t bits) : bits(bits) {}
+
+    /// @brief `true` if the buffer can be written to
+    constexpr bool writable() const noexcept { return bits & uint32_t(BufferUsageFlag::Writable | BufferUsageFlag::Shared); }
+    /// @brief `true` if the buffer is in shared memory
+    constexpr bool shared() const noexcept { return bits & uint32_t(BufferUsageFlag::Shared); }
+    /// @brief Test whether a specific flag (or set of flags) is set
+    constexpr bool has(BufferUsageFlag f) const noexcept { return (bits & uint32_t(f)) == uint32_t(f); }
+    /// @brief Test whether any of the given flags are set
+    constexpr bool hasAny(BufferUsageFlag f) const noexcept { return bits & uint32_t(f); }
+    /// @brief Convert to bits
+    constexpr explicit operator uint32_t() const noexcept { return bits; }
+    /// @brief Equality comparison
+    constexpr bool operator == (const BufferUsage& that) const noexcept { return bits == that.bits; }
+    /// @brief Inequality comparison
+    constexpr bool operator != (const BufferUsage& that) const noexcept { return bits != that.bits; }
 };
 
 /// @brief Handle to a buffer accessible to the GPU
@@ -433,12 +481,13 @@ protected:
     virtual void endStream(void* token) = 0;
 };
 
-/// @brief Wraps a region of a @see Buffer
+/// @brief Wraps a region of a @ref Buffer
 struct BufferRegion {
     Buffer* buffer;    ///< The on-device buffer
     size_t byteOffset; ///< The offset into the buffer
     size_t byteSize;   ///< The number of bytes in the region
 
+    /// @brief Empty buffer region
     static const BufferRegion& empty() {
         static auto nil = BufferRegion {};
         return nil;
@@ -548,7 +597,7 @@ class DescriptorSetBuilder {
         Buffer* innerBuf = buffer.storage();
         return addDynamicBuffer(innerBuf, innerBuf->size());
     }
-    virtual binding_t addPerFrameData(size_t byteCount, BufferMapping memory = BufferMapping::sharedMemory) = 0;
+    virtual binding_t addPerFrameData(size_t byteCount, BufferUsage usage) = 0;
     virtual dynamic_binding_t addDynamicBuffer(Buffer* buffer, size_t byteCount) = 0;
     virtual binding_t addTexture(Image* image) = 0;
     virtual binding_t addTextureArray(const std::vector<Image*>& images) = 0;
@@ -636,7 +685,7 @@ class ResourceGroup {
     virtual std::unique_ptr<PipelineBuilder> addPipeline() = 0;
     virtual std::unique_ptr<DescriptorSetBuilder> addDescriptorSet() = 0;
     virtual RenderPass* addRenderPass(int multisampleLevel = 0) = 0;
-    virtual Buffer* allocateBuffer(size_t size, BufferMapping memory = BufferMapping::deviceMemory) = 0;
+    virtual Buffer* allocateBuffer(size_t size, BufferUsage usage = BufferUsage::Default) = 0;
     virtual Image* loadImage(std::istream& stream) = 0;
     virtual Image* loadImage(const char* data, size_t size) = 0;
     Image* HOTFISH_PUBLIC loadImageFromFile(std::string_view filename);
@@ -677,8 +726,8 @@ public:
         pushConstants(reinterpret_cast<const char*>(&data), sizeof(T), offset);
     }
     virtual void primitiveTopology(PrimitiveTopology topology) = 0;
-    virtual void drawVertices(int vertexCount) = 0;
-    virtual void drawIndices(int indexCount) = 0;
+    virtual void drawVertices(uint32_t vertexCount) = 0;
+    virtual void drawIndices(uint32_t indexCount) = 0;
     virtual void present() = 0;
     virtual void wait(Semaphore* semaphore, uint64_t value) = 0;
     virtual void signal(Semaphore* semaphore, uint64_t value) = 0;

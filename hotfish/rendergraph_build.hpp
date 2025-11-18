@@ -12,57 +12,77 @@ struct ImageDataRef {
 };
 
 typedef std::unique_ptr<DataStream> StreamPtr;
-
-struct DrawableBuildData {
-    std::list<RigNode> rigRoots;
-    DrawCommandPtr drawCommands;
-
-    void compile(std::vector<Buffer*>& bufs) {
-        auto rd = compile(drawCommands.get(), bufs);
-        if (rd.replacement) drawCommands = std::move(rd.replacement);
-    }
-
-   private:
-    struct ReplacementData {
-        DrawCommandPtr replacement;
-        bool anyGeometry;
-    };
-
-    ReplacementData compile(DrawCommand* cmd, std::vector<Buffer*>& bufs);
-
-    template <typename List>
-    ReplacementData compileList(List* list, std::vector<Buffer*>& bufs);
-
-    ReplacementData compileJointTransform(DrawJointTransform* xf,
-                                          std::vector<Buffer*>& bufs);
-};
+typedef uint32_t BakedCommandId;
 
 struct RenderGraphBuildData {
     struct Buffer {
         StreamPtr stream;
-        BufferRegionPtr region;
+        int group;
+    };
+
+    struct BufGroup {
+        BufferUpdateModel model;
+        BufferUsage usage;
+        constexpr bool operator==(const BufGroup& that) const noexcept {
+            return model == that.model && usage == that.usage;
+        }
     };
 
     Scene* scene;
+    std::vector<BakedCommandId> drawables;
     std::unordered_map<Texture*, int> texIndices;
     std::unordered_map<Material*, int> matIndices;
     std::unordered_map<Technique*, int> teqSubpassIds;
-    std::unordered_map<Skin*, int> skinJointListBegin;
-    std::unordered_map<SceneNode*, int> jointIndices;
-    std::map<std::string, int> jointNames;
     std::vector<ImageDataRef> images;
     std::unordered_map<Technique*, DynamicStructArray> mas;
     std::vector<Buffer> buffers;
-    std::vector<glm::mat4> jointMatrices;
-    std::vector<joint_id> jointParents;
-    std::vector<glm::mat4> inverseBinds;
-    std::vector<uint32_t> jointLut;
+    std::vector<BufGroup> bufgroups;
     std::set<Technique*> techniques;
     std::vector<LightData> lights;
+    std::vector<char> drawBakes;
+    std::vector<std::function<DrawCommandPtr (Hydrator*)>> drawCons;
+    std::vector<BakedCommandId> childLists;
     bool requireDefaultTechnique = false;
 
     RenderGraphBuildData(Scene* scene);
-    
+
+    template <typename CommandBake>
+    BakedCommandId bakeCommand(const CommandBake& pod) {
+        using Command = typename CommandBake::Command;
+        std::array<uint32_t, 2> typeAndSize = { uint32_t(Command::TypeId), sizeof(pod) };
+        drawBakes.reserve(drawBakes.size() + 8 + sizeof(pod));
+        const char* start = reinterpret_cast<const char*>(typeAndSize.data());
+        drawBakes.insert(drawBakes.end(), start, start + 8);
+        int ofs = drawBakes.size();
+        int size = sizeof(pod);
+        start = reinterpret_cast<const char*>(&pod);
+        drawBakes.insert(drawBakes.end(), start, start + sizeof(pod));
+        BakedCommandId id = drawCons.size();
+        drawCons.push_back([this, ofs, size](Hydrator* h) {
+            return std::make_unique<Command>(
+                h, reinterpret_cast<CommandBake*>(drawBakes.data() + ofs));
+        });
+        return id;
+    }
+
+    template <typename Data>
+    BakedStructList bakeDataArray(const std::vector<Data>& data) {
+        uint32_t typeId = uint32_t(structTypeId<Data>());
+        auto bytes = sizeof(Data) * data.size();
+        std::array<uint32_t, 2> typeAndSize = { typeId | 0x80000000, uint32_t(bytes) };
+        auto ptr = reinterpret_cast<const char*>(typeAndSize.data());
+        drawBakes.insert(drawBakes.end(), ptr, ptr + 8);
+        uint32_t offset = drawBakes.size();
+        ptr = reinterpret_cast<const char*>(data.data());
+        drawBakes.insert(drawBakes.end(), ptr, ptr + bytes);
+        return BakedStructList {
+            typeId,
+            sizeof(Data),
+            offset,
+            uint32_t(data.size())
+        };
+    }
+
     static int makeId() {
         static std::atomic<int> nextId {0};
         return ++nextId;
@@ -132,33 +152,17 @@ struct RenderGraphBuildData {
         return idx;
     }
 
-    BufferRegionRef addBuffer(std::unique_ptr<DataStream>&& stream) {
-        // TODO: edge case - what if we want to reuse data blocks?
-        auto& b = buffers.emplace_back(std::move(stream), std::make_unique<BufferRegion>());
-        return { b.region.get() };
-    }
-
-    int jointIndex(SceneNode* joint) {
-        auto it = jointIndices.find(joint);
-        if (it != jointIndices.end()) return it->second;
-        int index = jointIndices.size();
-        jointIndices[joint] = index;
-        jointMatrices.push_back(glm::mat4(1));
-        jointParents.push_back(invalidJoint);
-        return index;
-    }
-
-    int skinLutIndex(Skin* skin) {
-        auto it = skinJointListBegin.find(skin);
-        if (it != skinJointListBegin.end()) return it->second;
-        int index = jointLut.size();
-        skinJointListBegin[skin] = index;
-        for (int i = 0; i < skin->jointCount(); ++i) {
-            int j = jointIndex(skin->joint(i));
-            jointLut.push_back(j);
-            inverseBinds.push_back(skin->inverseBind(j)->get<glm::mat4>());
+    build_buffer_id addBuffer(BufferUsageFlag type, std::unique_ptr<DataStream>&& stream) {
+        int id = buffers.size();
+        auto group = BufGroup { BufferUpdateModel::Static, type | BufferUsageFlag::Writable };
+        int group_index = indexOf(bufgroups, group);
+        if (group_index < 0) {
+            group_index = bufgroups.size();
+            bufgroups.push_back(group);
         }
-        return index;
+        // TODO: edge case - what if we want to reuse data blocks?
+        buffers.emplace_back(std::move(stream), group_index);
+        return id;
     }
 };
 

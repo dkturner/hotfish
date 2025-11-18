@@ -321,7 +321,7 @@ HOTFISH_LOCAL IDrawContext* _newDrawContext(IVulkanWindow* window,
                                             VkCommandPool gfxCmdPool);
 HOTFISH_LOCAL IBuffer* _newBuffer(IVulkanWindow* window,
                                   IResourceGroup* resourceGroup, size_t size,
-                                  bool shared);
+                                  hotfish::BufferUsage usage);
 HOTFISH_LOCAL IVulkanImage* _newImage(IVulkanWindow* window,
                                       IResourceGroup* resourceGroup,
                                       const ImageData* image);

@@ -36,9 +36,9 @@ public:
         return rp;
     }
 
-    hotfish::Buffer* allocateBuffer(size_t size, hotfish::BufferMapping memory) override {
+    hotfish::Buffer* allocateBuffer(size_t size, hotfish::BufferUsage usage) override {
         ensureValidState();
-        auto buf = _newBuffer(window(), this, size, memory == hotfish::BufferMapping::sharedMemory);
+        auto buf = _newBuffer(window(), this, size, usage);
         attach(buf);
         deleteWithGroup(buf);
         return buf;

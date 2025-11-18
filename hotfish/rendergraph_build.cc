@@ -19,101 +19,9 @@ RenderGraphBuildData::RenderGraphBuildData(Scene* scene) {
     this->scene = scene;
 }
 
-struct BuildJoints {
-    RenderGraphBuildData& build;
-    DrawableBuildData& drawable;
-    std::deque<SceneNode*> stack;
-
-    BuildJoints(RenderGraphBuildData& build, DrawableBuildData& drawable)
-        : build(build), drawable(drawable) {}
-
-    void scan(SceneNode* node) {
-        auto skins = node->find<Skin>();
-        for (auto skin : skins) build.skinLutIndex(skin);
-        RigNode* parent = nullptr;
-        glm::mat4 xf(1);
-        node->accept<RigNode*>(*this, xf, parent);
-    }
-
-    RigNode* current(SceneNode* self, const glm::mat4& transform, RigNode* parent) {
-        auto it = build.jointIndices.find(self);
-        if (it == build.jointIndices.end()) return parent;
-        RigNode cur{.parent = parent,
-                    .jointMatrixIndex = it->second,
-                    .MinvMjoint = transform,
-                    .animation = glm::mat4(1)};
-        std::string name = self->name;
-        if (name.length() == 0) {
-            for (auto s : stack) {
-                if (s->name.length() > 0) {
-                    name = s->name;
-                    break;
-                }
-            }
-        }
-        // if (parent == nullptr)
-        //     std::cout << "root: " << name << " " << it->second << std::endl;
-        // else
-        //     std::cout << name << " " << it->second << " child of " << parent->jointMatrixIndex << std::endl;
-        build.jointNames[name] = it->second;
-        if (parent != nullptr)
-            cur.MinvMjoint =
-                glm::inverse(build.jointMatrices[parent->jointMatrixIndex]) *
-                transform;
-        build.jointMatrices[it->second] = transform;
-        RigNode* node;
-        if (parent == nullptr) {
-            node = &drawable.rigRoots.emplace_back(std::move(cur));
-        } else {
-            node = &parent->children.emplace_back(std::move(cur));
-            build.jointParents[node->jointMatrixIndex] = parent->jointMatrixIndex;
-        }
-        return node;
-    }
-
-    RigNode* visit(SceneNode* node, glm::mat4& transform, RigNode* parent) {
-        return current(node, transform, parent);
-    }
-    RigNode* visit(Skin* skin, glm::mat4& transform, RigNode* parent) { return nullptr; }
-    RigNode* visit(Container* container, glm::mat4& transform, RigNode* parent) {
-        stack.push_front(container);
-        auto cur = current(container, transform, parent);
-        glm::mat4 xf = transform;
-        for (auto child : container->children) cur = child->accept<RigNode*>(*this, xf, cur);
-        stack.pop_front();
-        return cur;
-    }
-    RigNode* visit(Parallel* container, glm::mat4& transform, RigNode* parent) {
-        stack.push_front(container);
-        auto cur = current(container, transform, parent);
-        for (auto child : container->children) {
-            glm::mat4 xf = transform;
-            child->accept<RigNode*>(*this, xf, cur);
-        }
-        stack.pop_front();
-        return cur;
-    }
-    RigNode* visit(Apply* container, glm::mat4& transform, RigNode* parent) {
-        stack.push_front(container);
-        auto cur = current(container, transform, parent);
-        glm::mat4 xf = transform;
-        for (auto child : container->state()) cur = child->accept<RigNode*>(*this, xf, cur);
-        for (auto child : container->actions()) {
-            glm::mat4 childCopy = xf;
-            child->accept(*this, childCopy, cur);
-        }
-        stack.pop_front();
-        return cur;
-    }
-    RigNode* visit(Transform* xf, glm::mat4& transform, RigNode* parent) {
-        transform = transform * xf->get<glm::mat4>();
-        return current(xf, transform, parent);
-    }
-};
-
 struct BuildGeometry {
+    static constexpr BakedCommandId nodraw = -1;
     RenderGraphBuildData& build;
-    DrawableBuildData& drawable;
 
     struct BuildState {
         int subpassId;
@@ -122,93 +30,111 @@ struct BuildGeometry {
         bool requireDefaultTechnique;
     };
 
-    BuildGeometry(RenderGraphBuildData& build, DrawableBuildData& drawable)
-        : build(build), drawable(drawable) {}
+    BuildGeometry(RenderGraphBuildData& build)
+        : build(build) {}
 
-    void scan(SceneNode* node) {
+    BakedCommandId scan(SceneNode* node) {
         BuildState buildData {};
-        drawable.drawCommands = node->accept<DrawCommandPtr>(*this, buildData);
+        auto id = node->accept<BakedCommandId>(*this, buildData);
         if (buildData.requireDefaultTechnique)
             build.requireDefaultTechnique = true;
+        return id;
     }
 
-    DrawCommandPtr visit(SceneNode* unknown, BuildState& pcs) {
-        return nullptr;
+    BakedCommandId visit(SceneNode* unknown, BuildState& pcs) {
+        return nodraw;
     }
 
-    DrawCommandPtr visit(Container* container, BuildState& pcs) {
-        auto drawlist = std::make_unique<DrawSharedStateList>();
+    BakedCommandId visit(Container* container, BuildState& pcs) {
+        std::vector<BakedCommandId> kids;
         BuildState childState(pcs);
         for (auto it : container->children) {
-            auto draw = it->accept<DrawCommandPtr>(*this, childState);
-            if (draw != nullptr) drawlist->add(std::move(draw));
+            auto draw = it->accept<BakedCommandId>(*this, childState);
+            if (draw != nodraw) kids.push_back(draw);
         }
-        if (drawlist->size() == 0) return nullptr;
-        return std::move(drawlist);
+        uint32_t start = build.childLists.size();
+        build.childLists.insert(build.childLists.end(), kids.begin(), kids.end());
+        uint32_t n = build.childLists.size() - start;
+        if (n == 0) return nodraw;
+        return build.bakeCommand(DrawSharedStateList::BakedState{{start, n}});
     }
 
-    DrawCommandPtr visit(Parallel* container, BuildState& pcs) {
-        auto drawlist = std::make_unique<DrawList>();
+    BakedCommandId visit(Parallel* container, BuildState& pcs) {
+        std::vector<BakedCommandId> kids;
         for (auto it : container->children) {
             BuildState childState(pcs);
-            auto draw = it->accept<DrawCommandPtr>(*this, childState);
-            if (draw != nullptr) drawlist->add(std::move(draw));
+            auto draw = it->accept<BakedCommandId>(*this, childState);
+            if (draw != nodraw) kids.push_back(draw);
         }
-        if (drawlist->size() == 0) return nullptr;
-        return std::move(drawlist);
+        uint32_t start = build.childLists.size();
+        build.childLists.insert(build.childLists.end(), kids.begin(), kids.end());
+        uint32_t n = build.childLists.size() - start;
+        if (n == 0) return nodraw;
+        return build.bakeCommand(DrawList::BakedState{{start, n}});
     }
 
-    DrawCommandPtr visit(Apply* container, BuildState& pcs) {
-        auto statelist = std::make_unique<DrawSharedStateList>();
-        auto drawlist = std::make_unique<DrawList>();
+    BakedCommandId visit(Apply* container, BuildState& pcs) {
+        if (container->children.size() == 0) return nodraw;
+        std::vector<BakedCommandId> stateKids;
         BuildState applied(pcs);
         for (auto it : container->state()) {
-            DrawCommandPtr state = it->accept<DrawCommandPtr>(*this, applied);
-            if (state != nullptr) statelist->add(std::move(state));
+            auto draw = it->accept<BakedCommandId>(*this, applied);
+            if (draw != nodraw) stateKids.push_back(draw);
         }
+        if (container->actions().size() > 0)
+            stateKids.push_back(nodraw);
+        uint32_t state_start = build.childLists.size();
+        build.childLists.insert(build.childLists.end(), stateKids.begin(), stateKids.end());
+        uint32_t state_n = build.childLists.size() - state_start;
+        std::vector<BakedCommandId> actionKids;
         for (auto it : container->actions()) {
-            BuildState child(applied);
-            DrawCommandPtr draw = it->accept<DrawCommandPtr>(*this, child);
-            if (draw != nullptr) drawlist->add(std::move(draw));
+            BuildState childState(applied);
+            auto draw = it->accept<BakedCommandId>(*this, childState);
+            if (draw != nodraw) actionKids.push_back(draw);
         }
-        if (statelist->size() == 0 && drawlist->size() == 0) return nullptr;
-        if (statelist->size() == 0) return std::move(drawlist);
-        if (drawlist->size() == 0) return std::move(statelist);
-        statelist->add(std::move(drawlist));
-        return std::move(statelist);
+        uint32_t action_start = build.childLists.size();
+        build.childLists.insert(build.childLists.end(), actionKids.begin(), actionKids.end());
+        uint32_t action_n = build.childLists.size() - action_start;
+        if (action_n > 0) {
+            auto action_id = build.bakeCommand(DrawList::BakedState{{action_start, action_n}});
+            build.childLists[state_start + state_n - 1] = action_id;
+        }
+        return build.bakeCommand(DrawSharedStateList::BakedState{{state_start, state_n}});
     }
 
-    DrawCommandPtr visit(Skin* skin, BuildState& pcs) {
-        int jointTableIndex = build.skinJointListBegin[skin];
-        return std::make_unique<DrawSetSkin>(jointTableIndex);
+    BakedCommandId visit(Skin* skin, BuildState& pcs) {
+        return nodraw;
     }
 
-    DrawCommandPtr visit(Transform* transform, BuildState& pcs) {
-        return std::make_unique<DrawTransform>(transform);
+    BakedCommandId visit(Transform* transform, BuildState& pcs) {
+        return build.bakeCommand(DrawTransform::BakedState {
+            transform->get<glm::mat4>()
+        });
     }
 
-    DrawCommandPtr visit(Texture* texture, BuildState& pcs) {
-        int textureIndex = build.textureIndex(texture);
-        return std::make_unique<DrawSetTextureIndex>(textureIndex);
+    BakedCommandId visit(Texture* texture, BuildState& pcs) {
+        return nodraw;
     }
 
-    DrawCommandPtr visit(Material* material, BuildState& pcs) {
+    BakedCommandId visit(Material* material, BuildState& pcs) {
         int materialIndex = build.materialIndex(material);
         pcs.subpassId = build.subpassId(material->technique());
         pcs.material = material;
         pcs.technique = material->technique();
-        return std::make_unique<DrawSetMaterialIndex>(pcs.subpassId, materialIndex);
+        return build.bakeCommand(DrawSetMaterialIndex::BakedState{
+            uint32_t(pcs.subpassId), uint32_t(materialIndex)});
     }
 
-    DrawCommandPtr visit(Mesh* mesh, BuildState& pcs) {
+    BakedCommandId visit(Mesh* mesh, BuildState& pcs) {
         hf_dbg("rendergraph", "Constructing render data for mesh '{0}'", mesh->name);
-        auto draw = std::make_unique<DrawMesh>();
+        auto draw = DrawMesh::BakedState {};
         auto& vins = pcs.technique ? pcs.technique->vertexInputs : defaultVertexInputs;
         if (pcs.technique == nullptr) pcs.requireDefaultTechnique = true;
         // auto& vertexBindings = pcs.layout->vertexBindings;
         int maxLoc = 0;
         for (auto& vi : vins) maxLoc = std::max(maxLoc, vi.location);
-        draw->vertexBuffers.resize(maxLoc + 1);
+        std::vector<build_buffer_id> vertexBuffers;
+        vertexBuffers.resize(maxLoc + 1);
         int boundCount = 0;
         for (auto vb : mesh->vertexAttributes()) {
             std::string name = vb.name;
@@ -239,64 +165,33 @@ struct BuildGeometry {
                 // vertex data entries
                 throw std::logic_error("vertex attribute data interlacing not implemented");
             } else {
-                draw->vertexBuffers[vi->location] =
-                    build.addBuffer(mesh->getVertexStream(vb.name));
+                vertexBuffers[vi->location] =
+                    build.addBuffer(BufferUsageFlag::Vertices, mesh->getVertexStream(vb.name));
             }
         }
         if (boundCount < vins.size())
             hf_dbg("rendergraph", "\033[91mVertex data matched {0}/{1} vertex inputs\033[0m", boundCount, vins.size());
         if (mesh->indexCount() == 0)
             throw std::runtime_error("not implemented - unindexed meshes");
-        draw->indexDType = mesh->indexType();
-        draw->topology = mesh->topology();
-        draw->indexCount = mesh->indexCount();
-        draw->indexBuffer = build.addBuffer(mesh->getIndexStream());
-        return std::move(draw);
+        draw.vertexBuffers = build.bakeDataArray(vertexBuffers);
+        draw.indexDType = mesh->indexType();
+        draw.topology = mesh->topology();
+        draw.indexCount = mesh->indexCount();
+        draw.indexBuffer = build.addBuffer(BufferUsageFlag::Indices, mesh->getIndexStream());
+        return build.bakeCommand(draw);
     }
 
-    DrawCommandPtr visit(Horizon* horz, BuildState& pcs) {
+    BakedCommandId visit(Horizon* horz, BuildState& pcs) {
         auto mat = horz->material();
-        if (mat == nullptr) return nullptr;
+        if (mat == nullptr) return nodraw;
         int mi = build.materialIndex(mat);
         int subpassId = build.subpassId(mat->technique());
-        return std::make_unique<DrawHorizon>(subpassId);
+        return build.bakeCommand(DrawHorizon::BakedState{subpassId});
     }
 };
 
-DrawableBuildData::ReplacementData DrawableBuildData::compile(DrawCommand* cmd, std::vector<Buffer*>& bufs) {
-    auto sslist = dynamic_cast<DrawSharedStateList*>(cmd);
-    if (sslist != nullptr) return compileList(sslist, bufs);
-    auto nslist = dynamic_cast<DrawList*>(cmd);
-    if (nslist != nullptr) return compileList(nslist, bufs);
-    // auto meshph = dynamic_cast<DrawMeshPlaceholder*>(cmd);
-    // if (meshph != nullptr) return compileMesh(meshph, bufs);
-    auto jxf = dynamic_cast<DrawJointTransform*>(cmd);
-    if (jxf != nullptr) return compileJointTransform(jxf, bufs);
-    return ReplacementData{};
-}
-
-template <typename List>
-DrawableBuildData::ReplacementData DrawableBuildData::compileList(List* list, std::vector<Buffer*>& bufs) {
-    ReplacementData selfRp{};
-    for (auto it = list->children.begin(); it != list->children.end(); ++it) {
-        auto rd = compile(it->get(), bufs);
-        if (rd.replacement) *it = std::move(rd.replacement);
-        selfRp.anyGeometry = selfRp.anyGeometry || rd.anyGeometry;
-    }
-    // TODO: combine transforms (small optimisation)
-    return selfRp;
-}
-
-DrawableBuildData::ReplacementData DrawableBuildData::compileJointTransform(
-    DrawJointTransform* xf, std::vector<Buffer*>& bufs) {
-    auto childRp = compile(xf->next.get(), bufs);
-    if (childRp.replacement) xf->next = std::move(childRp.replacement);
-    return ReplacementData{.anyGeometry = childRp.anyGeometry};
-}
-
 struct RenderGraphBuilder::impl {
     RenderGraphBuildData build;
-    std::vector<DrawableBuildData> drawables;
 
     impl(Scene* scene) : build(scene) {}
 
@@ -370,6 +265,113 @@ struct RenderGraphBuilder::impl {
         pb->backfaceCull(false);
         subpass.pipeline = pb->attach(subpass.subpass);
     }
+
+    struct BufLayout {
+        std::vector<std::size_t> offsets = {0};
+        std::vector<StreamPtr> streams = {};
+        uint32_t n = 0;
+    };
+
+    std::vector<BufferRegionRef> buildBuffers(RenderResources* g) {
+        std::vector<BufferRegionRef> refs;
+        refs.reserve(build.buffers.size());
+        std::vector<BufLayout> layouts(build.bufgroups.size());
+        g->bufgroups.reserve(build.bufgroups.size());
+        for (auto& grp : build.bufgroups)
+            g->bufgroups.emplace_back(grp.model, grp.usage, 0);
+        for (auto& b : build.buffers) {
+            auto size = b.stream->bytesRemaining();
+            g->bufgroups[b.group].size += size;
+            refs.emplace_back(b.group, layouts[b.group].n);
+            layouts[b.group].offsets.push_back(g->bufgroups[b.group].size);
+            layouts[b.group].streams.emplace_back(std::move(b.stream));
+            layouts[b.group].n += 1;
+        }
+        for (int grp = 0; grp < g->bufgroups.size(); ++ grp) {
+            auto& bg = g->bufgroups[grp];
+            auto& lo = layouts[grp];
+            // TODO: anything other than static buffers
+            auto buf = g->createBuffer(bg.size, bg.usage);
+            auto br = bg.rstore.emplace_back(std::make_unique<BufferRegion[]>(lo.n)).get();
+            for (int idx = 0; idx < lo.n; ++ idx) {
+                br[idx].buffer = buf;
+                br[idx].byteOffset = lo.offsets[idx];
+                br[idx].byteSize = lo.offsets[idx + 1] - lo.offsets[idx];
+            }
+            bg.sets.emplace_back(br);
+            buf->setData(layouts[grp].streams.begin(), layouts[grp].streams.end());
+        }
+        return refs;
+    }
+
+    void buildBaseDescriptorSet(RenderResources* g) {
+        auto dsb = g->rg->addDescriptorSet();
+        g->uniformBinding = dsb->addUniform<Uniforms>();
+        dsb->addData(g->rg.get(), build.lights.data(),
+                     build.lights.size() * sizeof(Light));
+        dsb->addTextureArray(g->images);
+        g->baseDescriptorSet = dsb->create();
+    }
+
+    struct InMemHydrate : public Hydrator {
+        RenderGraphBuildData* build;
+        const std::vector<BufferRegionRef>& bufs;
+        RenderResources* g;
+        std::vector<DrawCommandPtr> drawCommands;
+
+        InMemHydrate(RenderGraphBuildData* build,
+                     const std::vector<BufferRegionRef>& bufs,
+                     RenderResources* g)
+            : Hydrator(g), build(build), bufs(bufs), g(g) {
+            drawCommands.reserve(build->drawCons.size());
+            for (auto& f : build->drawCons) 
+                drawCommands.push_back(f(this));
+        }
+
+        BufferRegionRef getBufferRef(build_buffer_id id) override {
+            return bufs[id];
+        }
+        std::vector<DrawCommandPtr> getChildList(const BakedIdList& list) override {
+            std::vector<DrawCommandPtr> out(list.count);
+            for (int i = 0; i < list.count; ++ i) {
+                int childIdx = build->childLists[list.offset + i];
+                assert(drawCommands[childIdx] && "Null child");
+                out[i] = std::move(drawCommands[childIdx]);
+            }
+            return out;
+        }
+        const char* getStructData(const BakedStructList& list) override {
+            return build->drawBakes.data() + list.offset;
+        }
+    };
+
+    void buildDrawables(RenderResources* g, const std::vector<BufferRegionRef>& bufs) {
+        auto h = InMemHydrate(&build, bufs, g);
+        for (auto d : build.drawables) {
+            auto drawable = std::make_unique<DrawableImpl>();
+            drawable->commands = std::move(h.drawCommands[d]);
+            drawable->rr = g;
+            g->drawables.insert_or_assign(d, drawable.get());
+            g->drawableStore.emplace_back(std::move(drawable));
+        }
+    }
+
+    std::unique_ptr<RenderGraph> createRenderGraph(
+        ResourceGroup* parentResourceGroup, RenderPass* renderPass) {
+        auto rgImpl = std::make_unique<RenderGraph::impl>(parentResourceGroup);
+        auto g = &rgImpl->resources;
+        g->images.push_back(
+            g->rg->loadImage((char*)checker_png_data, checker_png_size));
+        for (auto img : build.images)
+            g->images.push_back(g->rg->loadImage(img.data, img.size));
+        buildBaseDescriptorSet(g);
+        buildRenderPasses(g, renderPass);
+        if (build.requireDefaultTechnique)
+            buildDefaultTechnique(g);
+        auto bufs = buildBuffers(g);
+        buildDrawables(g, bufs);
+        return std::unique_ptr<RenderGraph>(new RenderGraph(std::move(rgImpl)));
+    }
 };
 
 HOTFISH_PUBLIC RenderGraphBuilder::RenderGraphBuilder(Scene* scene)
@@ -379,99 +381,16 @@ HOTFISH_PUBLIC RenderGraphBuilder::RenderGraphBuilder(Scene* scene)
 HOTFISH_PUBLIC RenderGraphBuilder::~RenderGraphBuilder() {}
 
 HOTFISH_PUBLIC drawable_id RenderGraphBuilder::addDrawable(SceneNode* node) {
-    DrawableBuildData drawable{};
-    BuildJoints(pImpl->build, drawable).scan(node);
-    BuildGeometry(pImpl->build, drawable).scan(node);
-    int index = pImpl->drawables.size();
-    pImpl->drawables.emplace_back(std::move(drawable));
-    return index;
+    auto id = BuildGeometry(pImpl->build).scan(node);
+    pImpl->build.drawables.push_back(id);
+    return id;
 }
 
-HOTFISH_PUBLIC std::vector<joint_id> RenderGraphBuilder::rootJoints(drawable_id drawable) {
-    std::vector<joint_id> result;
-    for (auto& rn : pImpl->drawables[drawable].rigRoots)
-        result.push_back(rn.jointMatrixIndex);
-    return std::move(result);
-}
+HOTFISH_PUBLIC animation_id RenderGraphBuilder::animateVertexAttribute(Mesh* mesh, std::string_view attribute) {
 
-HOTFISH_PUBLIC std::vector<joint_id> RenderGraphBuilder::childJoints(joint_id parentId) {
-    std::vector<joint_id> result;
-    for (int i = 0; i < pImpl->build.jointParents.size(); ++ i) {
-        if (pImpl->build.jointParents[i] == parentId)
-            result.push_back(i);
-    }
-    return std::move(result);
-}
-
-HOTFISH_PUBLIC void RenderGraphBuilder::jointTransform(joint_id joint, float m[4][4]) {
-    auto& t = pImpl->build.jointMatrices[joint];
-    for (int i = 0; i < 4; ++i)
-        for (int j = 0; j < 4; ++j)
-            m[i][j] = t[i][j];
-}
-
-HOTFISH_PUBLIC std::string RenderGraphBuilder::jointName(joint_id joint) {
-    for (auto kv : pImpl->build.jointNames) {
-        if (kv.second == joint)
-            return kv.first;
-    }
-    return std::string();
-}
-
-HOTFISH_PUBLIC std::map<std::string, joint_id> RenderGraphBuilder::jointNames() {
-    return pImpl->build.jointNames;
-}
-
-HOTFISH_PUBLIC joint_id RenderGraphBuilder::findJoint(SceneNode* node, std::string_view name) {
-    auto it = pImpl->build.jointNames.find(name.data());
-    if (it == pImpl->build.jointNames.end())
-        return invalidJoint;
-    return it->second;
 }
 
 HOTFISH_PUBLIC std::unique_ptr<RenderGraph> RenderGraphBuilder::create(
     ResourceGroup* parentResourceGroup, RenderPass* renderPass) {
-    auto rgImpl =
-        std::make_unique<RenderGraph::impl>(parentResourceGroup);
-    auto g = &rgImpl->resources;
-    g->images.push_back(
-        g->rg->loadImage((char*)checker_png_data, checker_png_size));
-    for (auto img : pImpl->build.images)
-        g->images.push_back(g->rg->loadImage(img.data, img.size));
-    auto dsb = g->rg->addDescriptorSet();
-    g->uniformBinding = dsb->addUniform<Uniforms>();
-    dsb->addData(g->rg.get(), pImpl->build.lights.data(), pImpl->build.lights.size() * sizeof(Light));
-    dsb->addTextureArray(g->images);
-    g->baseDescriptorSet = dsb->create();
-    pImpl->buildRenderPasses(g, renderPass);
-    if (pImpl->build.requireDefaultTechnique)
-            pImpl->buildDefaultTechnique(g);
-    std::vector<std::size_t> offsets({0});
-    std::vector<StreamPtr> streams;
-    std::size_t totsize = 0;
-    for (auto& b : pImpl->build.buffers) {
-        auto size = b.stream->bytesRemaining();
-        totsize += size;
-        offsets.push_back(totsize);
-        streams.emplace_back(std::move(b.stream));
-    }
-    auto buf = g->createBuffer(totsize);
-    for (int i = 0; i < pImpl->build.buffers.size(); ++ i) {
-        auto& b = pImpl->build.buffers[i];
-        b.region->buffer = buf;
-        b.region->byteOffset = offsets[i];
-        b.region->byteSize = offsets[i + 1] - offsets[i];
-        g->bufRefs.emplace_back(std::move(b.region));
-    }
-    buf->setData(streams.begin(), streams.end());
-    for (auto& d : pImpl->drawables) {
-        //d.compile(bufs);
-        auto drawable = g->drawables.emplace_back(new Drawable());
-        drawable->pImpl->commands = std::move(d.drawCommands);
-        drawable->pImpl->rr = g;
-        //drawable->pImpl->rigRoots = d.rigRoots;
-        //drawable->pImpl->initBones();
-    }
-    // private constructor, so we can't use make_unique
-    return std::unique_ptr<RenderGraph>(new RenderGraph(std::move(rgImpl)));
+    return pImpl->createRenderGraph(parentResourceGroup, renderPass);
 }

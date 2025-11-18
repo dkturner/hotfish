@@ -1,10 +1,11 @@
 - Animation properties in Render Graph
-- Blender UV maps not working correctly
+- Tangent spaces
+- Technique features (e.g. transparency)
+- Skins (redo)
+- Refactor RenderGraph - ensure it can be hydrated from a stream
 
 - Resize logic - final bugs / race-conditions
 - SceneGraph / renderer
-- Shader libraries
-- Shader reflection
 - Tesselation and compute shaders
 - Mipmaps
 - Common model formats
@@ -12,6 +13,5 @@
 - Subpasses
 - Python bindings
 - 2D UI
-- Pipeline cache
 - Push constants
 

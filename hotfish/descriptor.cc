@@ -297,8 +297,9 @@ class VulkanDescriptorSetBuilder : public hotfish::DescriptorSetBuilder {
         ubo.binding = binding;
         ubo.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
         ubo.size = size;
+        using Flag = hotfish::BufferUsageFlag;
         ubo.buffer = static_cast<IBuffer*>(
-            resourceGroup->allocateBuffer(size * swapchainSize, hotfish::BufferMapping::sharedMemory));
+            resourceGroup->allocateBuffer(size * swapchainSize, Flag::Uniform | Flag::Shared));
         for (int i = 0; i < swapchainSize; ++i)
             ubo.swapchainOffsets.push_back(i * size);
         creationData->ubos.push_back(std::move(ubo));
@@ -357,7 +358,7 @@ class VulkanDescriptorSetBuilder : public hotfish::DescriptorSetBuilder {
         return binding;
     }
 
-    hotfish::binding_t addPerFrameData(size_t byteCount, hotfish::BufferMapping memory) override {
+    hotfish::binding_t addPerFrameData(size_t byteCount, hotfish::BufferUsage usage) override {
         hotfish::binding_t binding = std::size(layoutBindings);
         VkDescriptorSetLayoutBinding layoutBinding{};
         layoutBinding.binding = binding;
@@ -379,7 +380,7 @@ class VulkanDescriptorSetBuilder : public hotfish::DescriptorSetBuilder {
             ubo.buffer = nullptr;
         else
             ubo.buffer = static_cast<IBuffer*>(
-                resourceGroup->allocateBuffer(byteCount * swapchainSize, memory));
+                resourceGroup->allocateBuffer(byteCount * swapchainSize, usage));
         for (int i = 0; i < swapchainSize; ++i)
             ubo.swapchainOffsets.push_back(i * byteCount);
         creationData->ubos.push_back(std::move(ubo));

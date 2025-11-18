@@ -26,11 +26,10 @@ RenderResources::RenderResources(ResourceGroup* prg) {
 }
 
 RenderResources::~RenderResources() {
-    for (auto d : drawables) delete d;
 }
 
-Buffer* RenderResources::createBuffer(std::size_t size) {
-    return rg->allocateBuffer(size);
+Buffer* RenderResources::createBuffer(std::size_t size, hotfish::BufferUsage usage) {
+    return rg->allocateBuffer(size, usage);
 }
 
 void RenderResources::startDraw(DrawContext* dc, RgDrawState& state) {
@@ -58,55 +57,13 @@ void RenderResources::executeDraw(DrawContext* dc, class DrawCommand* command, R
     }
 }
 
-HOTFISH_PUBLIC Drawable::Drawable() : pImpl(std::make_unique<impl>()) {}
-HOTFISH_PUBLIC Drawable::~Drawable() {}
-
-static void setJointMatrices(std::list<RigNode>& rigs, 
-                             const glm::mat4& baseTransform, 
-                             glm::mat4* matrices) {
-    if (false) {
-        for (auto& rig : rigs) {
-            //rig.animation = glm::rotate(glm::mat4(1), 0.2f * sin(0.00001f*(float)clock()) * (1 + rig.jointMatrixIndex), glm::vec3(0,1,0));
-            matrices[rig.jointMatrixIndex] = baseTransform * rig.MinvMjoint * rig.animation;
-            setJointMatrices(rig.children, matrices[rig.jointMatrixIndex], matrices);
-        }
-    }
-}
-
-HOTFISH_PUBLIC void Joint::setRotation(float m[3][3]) {
-    // for (int i = 0; i < 3; ++ i)
-    //     for (int j = 0; j < 3; ++ j)
-    //         node->animation[i][j] = m[i][j];
-}
-
-static void drawDrawable(DrawContext* dc, const RgDrawState& initialState,
-                         DrawCommand* command, RenderResources* rr,
-                         const glm::mat4& baseTransform, std::list<RigNode>& rigs) {
-    RgDrawState state = initialState;
-    // state.jointMatrices = 
-    //     rr->baseDescriptorSet->getPerFrameDataPointer<glm::mat4>(dc, rr->jointsMatrixBinding);
-    setJointMatrices(rigs, baseTransform, state.jointMatrices);
-    rr->startDraw(dc, state);
-    rr->executeDraw(dc, command, state);
-}
-
-HOTFISH_PUBLIC void Drawable::draw(DrawContext* dc) {
-    if (pImpl->commands != nullptr)
-        drawDrawable(dc, pImpl->initialState, pImpl->commands.get(), pImpl->rr,
-                     glm::mat4(1), pImpl->rigRoots);
-}
-
-HOTFISH_PUBLIC void Drawable::draw(DrawContext* dc, const float transform[16]) {
-    if (pImpl->commands != nullptr) {
-        RgDrawState state(pImpl->initialState);
+void DrawableImpl::draw(DrawContext* dc, const float transform[16]) {
+    if (commands) {
+        RgDrawState state(initialState);
         state.pcs.model = glm::make_mat4(transform);
-        drawDrawable(dc, state, pImpl->commands.get(), pImpl->rr,
-                     state.pcs.model, pImpl->rigRoots);
+        rr->startDraw(dc, state);
+        rr->executeDraw(dc, commands.get(), state);
     }
-}
-
-HOTFISH_PUBLIC Joint* Drawable::joint(joint_id id) {
-    return &pImpl->joints[id];
 }
 
 HOTFISH_PUBLIC RenderGraph::RenderGraph(std::unique_ptr<impl>&& pImpl)

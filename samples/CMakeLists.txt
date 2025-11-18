@@ -13,9 +13,6 @@ target_link_libraries(custom_shader PRIVATE hotfish glm::glm)
 add_executable(rigging rigging.cc)
 target_link_libraries(rigging PRIVATE hotfish glm::glm)
 
-add_executable(marionette marionette.cc)
-target_link_libraries(marionette PRIVATE hotfish glm::glm)
-
 add_executable(cloth cloth.cc)
 target_link_libraries(cloth PRIVATE hotfish glm::glm)
 

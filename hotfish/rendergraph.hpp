@@ -15,24 +15,6 @@ using namespace hotfish;
 using namespace hotfish::scene;
 using namespace hotfish::linalg;
 
-
-/**
- * Ref to a region of a buffer
- */
-class BufferRegionRef {
-    BufferRegion* m_data;
-public:
-    BufferRegionRef() : m_data(nullptr) {}
-    BufferRegionRef(BufferRegion* region) : m_data(region) {}
-    operator const BufferRegion& () const {
-        if (m_data == nullptr)
-            return BufferRegion::empty();
-        return *m_data;
-    }
-};
-
-typedef std::unique_ptr<BufferRegion> BufferRegionPtr;
-
 /**
  * Uniform structs. LAYOUT MATTERS - don't alter without recalculating alignments.
  * Note this is currently hard-coded in shaders.preamble.frag
@@ -75,13 +57,6 @@ struct LightData {
     uint _pad1;
 };
 
-template <typename Item, typename Comparator>
-inline int indexOf(const std::vector<Item>& vec, const Comparator& value) {
-    for (int i = 0; i < vec.size(); ++ i)
-        if (vec[i] == value) return i;
-    return -1;
-}
-
 struct BuiltinPushConstants {
     glm::mat4 model;
     glm::mat4 modelInv;
@@ -103,19 +78,59 @@ inline StructureLayout defaultTechniqueParameters() {
     return layout;
 }
 
-class RenderPassConfig;
-class SubpassConfig;
+template <typename Item, typename Comparator>
+inline int indexOf(const std::vector<Item>& vec, const Comparator& value) {
+    for (int i = 0; i < vec.size(); ++i)
+        if (vec[i] == value) return i;
+    return -1;
+}
 
-struct RgDrawState {
-    RenderPassConfig* curPass;
-    SubpassConfig* curSubpass;
-    BuiltinPushConstants pcs;
-    hotfish::PrimitiveTopology topology;
-    bool geometryPass;
-    bool pcsDirty;
-    glm::mat4* jointMatrices;
+enum class StructTypeId : uint32_t {
+    uint32               = 0x000001,
+    DrawSetMaterialIndex = 0x000011,
+    DrawTransform        = 0x000012,
+    DrawMesh             = 0x000013,
+    DrawHorizon          = 0x000014,
+    DrawSharedStateList  = 0x001001,
+    DrawList             = 0x001002,
+    BufferRegionRef      = 0x010000,
+    BakedIdList          = 0x020000,
+    BakedStructList      = 0x030000,
 };
 
+template <typename T> constexpr StructTypeId structTypeId() { return T::TypeId; }
+template <> constexpr StructTypeId structTypeId<uint32_t>() { return StructTypeId::uint32; }
+
+struct RenderResources;
+struct RenderPassConfig;
+struct SubpassConfig;
+
+/**
+ * Ref to a region of a buffer
+ */
+struct BufferRegionRef {
+    static constexpr StructTypeId TypeId = StructTypeId::BufferRegionRef;
+    uint32_t bufgrp;
+    uint32_t bufidx;
+
+    BufferRegionRef() : bufgrp{}, bufidx{} {}
+    BufferRegionRef(int group, int index) : bufgrp(group), bufidx(index) {}
+};
+
+/// @brief Render state
+struct RgDrawState {
+    int frameId;    ///< Frame-level
+    float deltaT;   ///< Frame-level
+    int bufferset;  ///< Frame-level
+    RenderPassConfig* curPass;  ///< Pass-level
+    SubpassConfig* curSubpass;  ///< Pass-level
+    BuiltinPushConstants pcs;             ///< Command-level
+    hotfish::PrimitiveTopology topology;  ///< Command-level
+    bool geometryPass;                    ///< Command-level
+    bool pcsDirty;                        ///< Command-level
+};
+
+// deprecated
 namespace hotfish {
 namespace scene {
 struct RigNode {
@@ -128,34 +143,50 @@ struct RigNode {
 }
 }
 
-template <typename Data>
-class DrawCache {
-    std::mutex lock;
-    std::list<Data> cache;
+typedef uint32_t build_buffer_id;
 
-   public:
-    bool acquire(Data& result) {
-        std::lock_guard guard(lock);
-        if (cache.size() == 0)
-            return false;
-        result = std::move(cache.front());
-        cache.pop_front();
-        return true;
-    }
+struct BakedIdList {
+    static constexpr StructTypeId TypeId = StructTypeId::BakedIdList;
+    uint32_t offset;
+    uint32_t count;
+};
 
-    void release(Data&& result) {
-        std::lock_guard guard(lock);
-        cache.emplace_front(std::move(result));
-    }
+struct BakedStructList {
+    static constexpr StructTypeId TypeId = StructTypeId::BakedStructList;
+    uint32_t type;
+    uint32_t stride;
+    uint32_t offset;
+    uint32_t count;
 };
 
 class DrawCommand {
-   public:
+public:
+    RenderResources* resources;
+    DrawCommand(RenderResources* res) : resources(res) {}
     virtual ~DrawCommand() = default;
     virtual void draw(RgDrawState& state, DrawContext* dc) = 0;
+    inline const BufferRegion& getBuffer(RgDrawState& state, const BufferRegionRef& ref) const;
 };
 
 using DrawCommandPtr = std::unique_ptr<DrawCommand>;
+using DrawablePtr = std::unique_ptr<Drawable>;
+
+class Hydrator {
+public:
+    RenderResources* resources;
+
+    Hydrator(RenderResources* res) : resources(res) {}
+    virtual ~Hydrator() = default;
+    virtual BufferRegionRef getBufferRef(build_buffer_id id) = 0;
+    virtual std::vector<DrawCommandPtr> getChildList(const BakedIdList& list) = 0;
+    virtual const char* getStructData(const BakedStructList& list) = 0;
+    template <typename T>
+    const std::vector<T> getStructVector(const BakedStructList& list) {
+        const char* ptr = getStructData(list);
+        const T* typed = reinterpret_cast<T*>(ptr);
+        return std::vector<T>(typed, typed + list.count);
+    }
+};
 
 struct SubpassConfig {
     int subpassId;
@@ -175,12 +206,48 @@ struct RenderPassConfig {
     std::vector<SubpassConfig> subpasses;
 };
 
+struct RenderResources;
+
+enum class BufferUpdateModel {
+    Static,
+    FrameSync,
+    Async
+};
+
+///
+///  Buffering arrangement example:
+///
+///   Group 0 (Static)       +--->  Set 0 (frame 1)  }
+///       Static             +--->  Set 1 (frame 2)  } ---->  [ Region ] [     Region      ] [  Region  ]
+///                          +--->  Set 2 (texbuf)   }
+///
+///   Group 1 (FrameSync)    +--->  Set 0 (frame 1)  -----> [Region] [Region] [Region]
+///                          +--->  Set 1 (frame 2)  }
+///                          +--->  Set 2 (texbuf)   }----> [Region] [Region] [Region]
+///
+///   Group 2 (Async)        +--->  Set 0 (frame 1)  -----> [R1][R2][R3]
+///                          +--->  Set 1 (frame 2)  -----> [R1][R2][R3]
+///                          +--->  Set 2 (texbuf)   -----> [R1][R2][R3]
+///
+/// Each group will lay out its regions exactly the same, but it may have different copies of this
+/// structure for each set depending on what the set is used for.
+///
+
+struct BufferGroup {
+    BufferUpdateModel model;
+    BufferUsage usage;
+    std::size_t size;
+    std::vector<BufferRegion*> sets;
+    std::vector<std::unique_ptr<BufferRegion[]>> rstore;
+};
+
 struct RenderResources {
     std::unique_ptr<ResourceGroup> rg;
     RenderPassConfig outputPass;
-    std::vector<Drawable*> drawables;
+    std::unordered_map<drawable_id, Drawable*> drawables;
+    std::vector<DrawablePtr> drawableStore;
     std::vector<Image*> images;
-    std::vector<BufferRegionPtr> bufRefs;
+    std::vector<BufferGroup> bufgroups;
     Uniforms uniforms;
     Size2D lastWindowSize;
     binding_t uniformBinding;   // set 0 binding 1
@@ -190,11 +257,15 @@ struct RenderResources {
 
     RenderResources(ResourceGroup* prg);
     ~RenderResources();
-    Buffer* createBuffer(std::size_t size);
+    Buffer* createBuffer(std::size_t size, hotfish::BufferUsage usage);
     void startDraw(DrawContext* dc, RgDrawState& state);
     void executeDraw(DrawContext* dc, class DrawCommand* command,
                      RgDrawState& state);
 };
+
+const BufferRegion& DrawCommand::getBuffer(RgDrawState& state, const BufferRegionRef& ref) const {
+    return resources->bufgroups[ref.bufgrp].sets[state.bufferset][ref.bufidx];
+}
 
 using Clock = std::chrono::high_resolution_clock;
 using Time = std::chrono::time_point<Clock>;
@@ -206,33 +277,23 @@ struct RenderGraph::impl {
     impl(ResourceGroup* rg) : resources(rg), t0(Clock::now()) {}
 };
 
-struct Drawable::impl {
-    RgDrawState initialState{
+class DrawableImpl : public hotfish::scene::Drawable {
+public:
+    RgDrawState initialState = {
         .pcs {
             .model = glm::mat4(1),
             .modelInv = glm::mat4(1),
             .materialIndex = 0,
         },
-        .topology = TRIANGLE_LIST,
+        .topology = PrimitiveTopology::TRIANGLE_LIST,
         .geometryPass = false,
         .pcsDirty = true,
-        .jointMatrices = nullptr,
+        //.jointMatrices = nullptr,
     };
     DrawCommandPtr commands;
-    std::list<RigNode> rigRoots;
-    std::unordered_map<joint_id, Joint> joints;
     RenderResources* rr;
 
-    void initBones() {
-        for (auto& node : rigRoots)
-            initBones(node);
-    }
-
-    void initBones(RigNode& node) {
-        joints.emplace(node.jointMatrixIndex, Joint(&node));
-        for (auto& child : node.children)
-            initBones(child);
-    }
+    void draw(hotfish::DrawContext* context, const float transform[16]) override;
 };
 
 #endif // INC_HOTFISH_RENDERGRAPH_HPP

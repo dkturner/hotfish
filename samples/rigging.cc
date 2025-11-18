@@ -45,8 +45,8 @@ class Graphics {
    public:
     std::unique_ptr<RenderGraph> scene;
     Drawable* riggedFigure;
-    Joint* rightUpperArm;
-    Joint* rightLowerArm;
+    // Joint* rightUpperArm;
+    // Joint* rightLowerArm;
 
     Graphics(ResourceGroup* rg) {
         auto scene = std::make_unique<Scene>();
@@ -54,12 +54,12 @@ class Graphics {
         !Describe(riggedModel);
         auto rgb = scene->addRenderer();
         auto riggedFigurelId = rgb->addDrawable(riggedModel);
-        auto rightUpperArm = rgb->findJoint(riggedModel, "UpperLeg_L");
-        auto rightLowerArm = rgb->findJoint(riggedModel, "LowerArm_R");
+        // auto rightUpperArm = rgb->findJoint(riggedModel, "UpperLeg_L");
+        // auto rightLowerArm = rgb->findJoint(riggedModel, "LowerArm_R");
         this->scene = rgb->create(rg);
         this->riggedFigure = this->scene->drawable(riggedFigurelId);
-        this->rightUpperArm = riggedFigure->joint(rightUpperArm);
-        this->rightLowerArm = riggedFigure->joint(rightLowerArm);
+        // this->rightUpperArm = riggedFigure->joint(rightUpperArm);
+        // this->rightLowerArm = riggedFigure->joint(rightLowerArm);
     }
 };
 
@@ -79,10 +79,10 @@ int main() {
             dragRotation = mat4(1);
         }
         DrawScope dc(window.get());
-        gfx.rightUpperArm->setRotation(glm::mat3(glm::rotate(
-            glm::mat4(1), -0.2f+0.8f*sin(gfx.scene->elapsedSeconds(dc) * 1.3f), glm::vec3(0, 1, 0))));
-        gfx.rightLowerArm->setRotation(glm::mat3(glm::rotate(
-            glm::mat4(1), 0.5f*sin(gfx.scene->elapsedSeconds(dc) * 2.7f), glm::vec3(0, 0, 1))));
+        // gfx.rightUpperArm->setRotation(glm::mat3(glm::rotate(
+        //     glm::mat4(1), -0.2f+0.8f*sin(gfx.scene->elapsedSeconds(dc) * 1.3f), glm::vec3(0, 1, 0))));
+        // gfx.rightLowerArm->setRotation(glm::mat3(glm::rotate(
+        //     glm::mat4(1), 0.5f*sin(gfx.scene->elapsedSeconds(dc) * 2.7f), glm::vec3(0, 0, 1))));
         gfx.riggedFigure->draw(dc, dragRotation * modelRotation);
     }
     window->waitIdle();

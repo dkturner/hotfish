@@ -130,7 +130,7 @@ size_t AllocationManager::stageData(VkBuffer target, size_t offset, hotfish::Dat
 
 class VulkanBuffer : public IBuffer {
 public:
-    VulkanBuffer(IVulkanWindow* window, size_t size, bool shared) : IBuffer(size) {
+    VulkanBuffer(IVulkanWindow* window, size_t size, hotfish::BufferUsage usage) : IBuffer(size) {
         ltrace();
         this->window = window;
         this->bufferSize = size;
@@ -138,15 +138,13 @@ public:
         VkBufferCreateInfo bufferInfo{};
         bufferInfo.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
         bufferInfo.size = size;
-        bufferInfo.usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT |
-                           VK_BUFFER_USAGE_INDEX_BUFFER_BIT |
-                           VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
-                           VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT |
-                           VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+        bufferInfo.usage = uint32_t(usage) & 0xffff;
+        if (usage.writable())
+            bufferInfo.usage |= VK_BUFFER_USAGE_TRANSFER_DST_BIT;                           
         bufferInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
         VmaAllocationCreateInfo allocInfo {};
         allocInfo.usage = VMA_MEMORY_USAGE_AUTO;
-        if (shared)
+        if (usage.shared())
             allocInfo.flags =
                 VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT |
                 VMA_ALLOCATION_CREATE_MAPPED_BIT;
@@ -231,6 +229,6 @@ private:
 
 
 IBuffer* _newBuffer(IVulkanWindow* window, IResourceGroup* resourceGroup,
-                    size_t size, bool shared) {
-    return new VulkanBuffer(window, size, shared);
+                    size_t size, hotfish::BufferUsage usage) {
+    return new VulkanBuffer(window, size, usage);
 }
