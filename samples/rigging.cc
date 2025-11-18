@@ -32,9 +32,9 @@ struct Describe {
         indent -= 1;
     }
 
-    void visit(Skin* node) {
-        std::cout << std::setw(2 * indent) << " " << "Apply Skin: " << node->name << std::endl;
-    }
+    // void visit(Skin* node) {
+    //     std::cout << std::setw(2 * indent) << " " << "Apply Skin: " << node->name << std::endl;
+    // }
 
     Describe& operator !() {
         return *this;

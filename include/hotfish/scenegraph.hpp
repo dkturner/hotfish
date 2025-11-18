@@ -1504,44 +1504,6 @@ inline Material* Technique::createMaterial() {
     return scene->add<Material>(this);
 }
 
-
-class Skin : public ContainerBase {
-   public:
-    SceneNode* pivot; // can be null
-
-    int addJoint(SceneNode* joint, Transform* inverseBind = nullptr) {
-        insertChild(size(), joint);
-        if (inverseBind != nullptr)
-            insertChild(size(), inverseBind);
-        int index = joints.size();
-        joints.emplace_back(Joint { joint, inverseBind });
-        return index;
-    }
-
-    void removeJoint(int index) {
-        removeChild(joints[index].joint);
-        if (joints[index].inverseBind != nullptr)
-            removeChild(joints[index].inverseBind);
-        joints.erase(joints.begin() + index);
-    }
-
-    int jointCount() const { return joints.size(); }
-    SceneNode* joint(int index) const { return joints[index].joint; }
-    Transform* inverseBind(int index) const { return joints[index].inverseBind; }
-
-   protected:
-    struct Joint {
-        SceneNode* joint;
-        Transform* inverseBind;
-    };
-    std::vector<Joint> joints;
-
-    friend class Scene;
-    Skin(Scene* scene) : ContainerBase(scene), pivot(nullptr) {}
-    HOTFISH_ACCEPTS_VISITORS(hotfish, Skin)
-};
-
-
 /// @brief A vertex attribute associated with a mesh
 ///
 /// This structure simply declares the type and name; see @ref VertexData for
@@ -1804,9 +1766,12 @@ private:
     Material* mat;
 };
 
+/// @brief A light source
 class Light : public SceneNode {
-   protected:
+protected:
     friend class Scene;
+    /// @brief Construct a default light source
+    /// @param scene The scene that owns the light
     Light(Scene* scene) : SceneNode(scene) {}
 
     HOTFISH_ACCEPTS_VISITORS(hotfish, Light)
@@ -1822,21 +1787,25 @@ namespace helpers {
         };                                                                      \
     }
 
+/// @brief Abstract base class for a scene node visitor
 class SceneNodeVisitorBase {
    public:
-    virtual void visitContainer() = 0;
-    virtual void visitParallel() = 0;
-    virtual void visitApply() = 0;
-    virtual void visitTexture() = 0;
-    virtual void visitTransform() = 0;
-    virtual void visitTechnique() = 0;
-    virtual void visitMaterial() = 0;
-    virtual void visitSkin() = 0;
-    virtual void visitMesh() = 0;
-    virtual void visitHorizon() = 0;
-    virtual void visitLight() = 0;
+    virtual void visitContainer() = 0;  ///< Visit a `Container`
+    virtual void visitParallel() = 0;   ///< Visit a `Parallel`
+    virtual void visitApply() = 0;      ///< Visit an `Apply`
+    virtual void visitTexture() = 0;    ///< Visit a `Texture`
+    virtual void visitTransform() = 0;  ///< Visit a `Transform`
+    virtual void visitTechnique() = 0;  ///< Visit a `Technique`
+    virtual void visitMaterial() = 0;   ///< Visit a `Material`
+    virtual void visitMesh() = 0;       ///< Visit a `Mesh`
+    virtual void visitHorizon() = 0;    ///< Visit a `Horizon`
+    virtual void visitLight() = 0;      ///< Visit a `Light`
 };
 
+/// @brief Concrete visitor class that generates wrappers for a given visitor signature
+/// @tparam RetVal Return value of the visitor
+/// @tparam Visitor Visitor type
+/// @tparam ...Args Additional arguments to the `visit` method
 template <typename RetVal, typename Visitor, typename... Args>
 class SceneNodeVisitor : public SceneNodeVisitorBase {
    public:
@@ -1847,10 +1816,11 @@ class SceneNodeVisitor : public SceneNodeVisitorBase {
     HOTFISH_VISITS(Texture)
     HOTFISH_VISITS(Technique)
     HOTFISH_VISITS(Material)
-    HOTFISH_VISITS(Skin)
     HOTFISH_VISITS(Mesh)
     HOTFISH_VISITS(Horizon)
     HOTFISH_VISITS(Light)
+    /// @brief Invoke `accept` on the visitor, passing additional arguments
+    ///        and wrapping the return value
     std::function<RetVal(Visitor&, SceneNode*, Args...)> invoke;
 };
 
@@ -1872,7 +1842,6 @@ HOTFISH_ACCEPT_IMPL(hotfish::scene, Transform)
 HOTFISH_ACCEPT_IMPL(hotfish::scene, Texture)
 HOTFISH_ACCEPT_IMPL(hotfish::scene, Technique)
 HOTFISH_ACCEPT_IMPL(hotfish::scene, Material)
-HOTFISH_ACCEPT_IMPL(hotfish::scene, Skin)
 HOTFISH_ACCEPT_IMPL(hotfish::scene, Mesh)
 HOTFISH_ACCEPT_IMPL(hotfish::scene, Horizon)
 HOTFISH_ACCEPT_IMPL(hotfish::scene, Light)
@@ -1893,14 +1862,22 @@ inline RetVal SceneNode::accept(Visitor& visitor, Args&& ... args) {
     return wrapper.invoke(visitor, this, std::forward<Args>(args)...);
 }
 
+/// @brief Find scene nodes by name
+/// @tparam NodeType Types of nodes to find
 template <typename NodeType>
 struct FindByName {
     FindByName() : found(nullptr) {}
+    /// @brief Construct the finder with a name parameter
+    /// @param node Starting point of the search
+    /// @param name Name to match
     FindByName(SceneNode* node, std::string_view name) {
         found = node->accept<NodeType*>(*this, name);
     }
+    /// @brief Get the currently indexed node
     operator NodeType* () { return found; }
-    operator const NodeType* () const { return found; }
+    /// @brief Get the currently indexed node
+    operator const NodeType*() const { return found; }
+    /// @brief Visit a node
     NodeType* visit(SceneNode* node, const std::string_view& name) {
         if (name.compare(node->name) == 0) {
             auto typed = dynamic_cast<NodeType*>(node);
@@ -1908,6 +1885,7 @@ struct FindByName {
         }
         return nullptr;
     }
+    /// @brief Visit a node
     NodeType* visit(ContainerBase* node, const std::string_view& name) {
         if (name.compare(node->name) == 0) {
             auto typed = dynamic_cast<NodeType*>(node);
@@ -1919,7 +1897,7 @@ struct FindByName {
         }
         return nullptr;
     }
-
+    /// @brief The node that was found
     NodeType* found;
 };
 
@@ -1934,42 +1912,54 @@ namespace helpers {
     }
 }
 
+/// @brief Find all nodes of a specific type
+/// @tparam NodeType The node type
 template <typename NodeType>
 class FindAll {
-   public:
+public:
+    /// @brief Iterator class
+    /// @tparam DerefType Value type
+    /// @tparam PointerType Pointer type
     template<typename DerefType, typename PointerType>
     struct Iterator {
-        using iterator_category = std::forward_iterator_tag;
-        using difference_type = std::ptrdiff_t;
-        using value_type = NodeType*;
-        using pointer = NodeType**;
-        using reference = NodeType*&;
+        using iterator_category = std::forward_iterator_tag; ///< Iterator category
+        using difference_type = std::ptrdiff_t; ///< Difference type
+        using value_type = NodeType*;           ///< Value type
+        using pointer = NodeType**;             ///< Pointer type
+        using reference = NodeType*&;           ///< Reference type
 
+        /// @brief Construct an iterator pointing to a node
+        /// @param node The node
         Iterator(SceneNode* node) {
             current = nullptr;
             if (node != nullptr) node->accept(*this);
         }
-
+        /// @brief Visit a node
         void visit(SceneNode*) {}
+        /// @brief Visit a container
         void visit(ContainerBase* node) {
             collection.push_front(std::make_pair(node, node->children.begin()));
             if (helpers::yieldContainer(node, current))
                 return;
             ++(*this);
         }
-
+        /// @brief Visit a node of the desired type
         void visit(NodeType* node) { 
             current = node;
         }
-
+        /// @brief Get the currently indexed node
         DerefType operator *() const { return const_cast<DerefType>(current); }
-        PointerType operator ->() { return current; }
+        /// @brief Get the currently indexed node
+        PointerType operator->() { return current; }
+        /// @brief Equality comparison
         friend bool operator==(const Iterator& a, const Iterator& b) {
             return a.current == b.current && a.collection == b.collection;
         }
+        /// @brief Inequality comparison
         friend bool operator!=(const Iterator& a, const Iterator& b) {
             return !(a == b);
         }
+        /// @brief Advance to the next node
         Iterator& operator ++() {
             auto old = current;
             while (collection.size() > 0) {
@@ -1985,31 +1975,41 @@ class FindAll {
             current = nullptr;
             return *this;
         }
-        Iterator operator ++(int) {
+        /// @brief Advance to the next node
+        Iterator operator++(int) {
             iterator tmp = *this;
             ++(*this);
             return tmp;
         }
 
-       private:
+    private:
         NodeType* current;
         typedef CollectionView<std::vector<SceneNode*>>::iterator col_iter_t;
         std::list<std::pair<ContainerBase*, col_iter_t>> collection;
     };
 
+    /// @brief Iterator type
     typedef Iterator<NodeType*&, NodeType**> iterator;
+    /// @brief Const iterator type
     typedef Iterator<const NodeType*&, const NodeType**> const_iterator;
 
+    /// @brief Find all nodes starting at a root node
+    /// @param node Root node to start search at
     FindAll(SceneNode* node) : searchRoot(node) { }
-
+    /// @brief Beginning of the matched range
     iterator begin() noexcept { return iterator(searchRoot); }
+    /// @brief End of the matched range
     iterator end() noexcept { return iterator(nullptr); }
+    /// @brief Beginning of the matched range
     const_iterator begin() const noexcept { return const_iterator(searchRoot); }
+    /// @brief End of the matched range
     const_iterator end() const noexcept { return const_iterator(nullptr); }
+    /// @brief Beginning of the matched range
     const_iterator cbegin() const noexcept { return const_iterator(searchRoot); }
+    /// @brief End of the matched range
     const_iterator cend() const noexcept { return const_iterator(nullptr); }
 
-   private:
+private:
     SceneNode* searchRoot;
 };
 
@@ -2035,12 +2035,22 @@ class Sphere {
     Sphere(float x, float y, float z, float radius) :
         position{x, y, z}, radius(radius), radiusSquare(radius*radius) {
     }
+    /// @brief Construct with a position and a radius
+    /// @tparam Vec3 Vector type
+    /// @param position Position
+    /// @param radius Radius
     template <typename Vec3>
     Sphere(Vec3 position, float radius)
         : position{position[0], position[1], position[2]},
           radius(radius),
           radiusSquare(radius * radius) {}
 
+    /// @brief Find the intersection with a ray
+    /// @tparam Vec3 Vector type
+    /// @param rayOrigin Ray origin
+    /// @param rayDirection Ray direction
+    /// @param intersection [Output] Intersection point
+    /// @return `true` if an intersection occurs
     template <typename Vec3>
     bool intersectedBy(const Vec3& rayOrigin, const Vec3& rayDirection, Vec3& intersection) const {
         float u[3] = { rayOrigin[0] - position[0], rayOrigin[1] - position[1], rayOrigin[2] - position[2] };
@@ -2068,12 +2078,19 @@ class Sphere {
             return true;
         }
     }
-
+    /// @brief Get the rotation required to bring the anchor point to the interseciton point
+    /// @tparam Vec4 Quaternion type
+    /// @tparam Vec3 Vector type
+    /// @param anchor Anchor point on the sphere
+    /// @param intersection Intersection point of interest
+    /// @return A quaternion (w component is the scalar) that will reorient anchor to intersection
     template <typename Vec4, typename Vec3>
     Vec4 rotation(const Vec3& anchor, const Vec3& intersection) const {
         return linalg::quaternion<Vec4>(anchor, intersection, Vec3(position[0], position[1], position[2]));
     }
 
+    /// @brief Get the centroid of the sphere
+    /// @tparam Vec3 Vector type
     template <typename Vec3>
     Vec3 centroid() const {
         return Vec3(position[0], position[1], position[2]);
@@ -2096,15 +2113,30 @@ class Sphere {
  * Used by `Arcball` to calculate drag rotations.
  */
 class Sphereperbola {
-   public:
+public:
+    /// @brief Construct with a center and a radius
+    /// @param x X-coordinate of center
+    /// @param y Y-coordinate of center
+    /// @param z Z-coordinate of center
+    /// @param radius Radius
     Sphereperbola(float x, float y, float z, float radius)
         : position{x, y, z}, radius(radius), radiusSquare(radius * radius) {}
+    /// @brief Construct with a center and a radius
+    /// @tparam Vec3 Vector type
+    /// @param position Center
+    /// @param radius Radius
     template <typename Vec3>
     Sphereperbola(Vec3 position, float radius)
         : position{position[0], position[1], position[2]},
           radius(radius),
           radiusSquare(radius * radius) {}
 
+    /// @brief Get the intersection with a ray
+    /// @tparam Vec3 Vector type
+    /// @param rayOrigin Origin of the ray
+    /// @param rayDirection Ray direction
+    /// @param intersection [Output] Intersection point
+    /// @return `true`; all rays intersect this surface
     template <typename Vec3>
     bool intersectedBy(const Vec3& rayOrigin, const Vec3& rayDirection,
                        Vec3& intersection) const {
@@ -2133,18 +2165,26 @@ class Sphereperbola {
         return true; // every ray intersects this surface
     }
 
+    /// @brief Get the rotation required to bring an anchor point to an intersection
+    /// @tparam Vec4 Quaternion type (w is the scalar)
+    /// @tparam Vec3 Vector type
+    /// @param anchor Anchor point
+    /// @param intersection Intersection point
+    /// @return A quaternion that will rotate the anchor to the intersection
     template <typename Vec4, typename Vec3>
     Vec4 rotation(const Vec3& anchor, const Vec3& intersection) const {
         return linalg::quaternion<Vec4, Vec3>(anchor, intersection,
                     Vec3(position[0], position[1], position[2]));
     }
 
+    /// @brief Get the centroid
+    /// @tparam Vec3 Vector type
     template <typename Vec3>
     Vec3 centroid() const {
         return Vec3(position[0], position[1], position[2]);
     }
 
-   private:
+private:
     float position[3];
     float radius, radiusSquare;
 };

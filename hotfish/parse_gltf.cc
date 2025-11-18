@@ -210,7 +210,7 @@ class Reader {
         if (!document.contains("skins"))
             return;
         for (auto skin : document["skins"]) {
-            skins.emplace_back(scene->add<Skin>());
+            //skins.emplace_back(scene->add<Skin>());
         }
     }
 
@@ -218,8 +218,10 @@ class Reader {
         SceneNode* joint;
         Transform* inverseBind;
     };
+
     void resolveSkins() {
         // called after the nodes list is populated
+#if false
         if (!document.contains("skins")) return;
         int i = 0;
         for (auto skin : document["skins"]) {
@@ -241,6 +243,7 @@ class Reader {
                 skinNode->pivot = nodes[skin["skeleton"]];
             ++i;
         }
+#endif
     }
 
     void readNodes() {
@@ -289,8 +292,8 @@ class Reader {
             }
             if (hasMesh)
                 actions.push_back(meshes[n["mesh"]]);
-            if (hasSkin)
-                states.push_back(skins[n["skin"]]);
+            // if (hasSkin)
+            //     states.push_back(skins[n["skin"]]);
             if (hasChildren) {
                 auto cc = scene->add<Parallel>();
                 cc->name = "children";
@@ -656,7 +659,6 @@ class Reader {
     std::vector<SceneNode*> meshes;
     std::vector<SceneNode*> nodes;
     std::vector<SceneNode*> transformNodes;
-    std::vector<Skin*> skins;
     std::set<int> flippedAccessors;
     bool flipCoordinates;
     PipelineConfiguration pipeline = PipelineConfiguration::builtIn();

@@ -102,10 +102,6 @@ struct BuildGeometry {
         return build.bakeCommand(DrawSharedStateList::BakedState{{state_start, state_n}});
     }
 
-    BakedCommandId visit(Skin* skin, BuildState& pcs) {
-        return nodraw;
-    }
-
     BakedCommandId visit(Transform* transform, BuildState& pcs) {
         return build.bakeCommand(DrawTransform::BakedState {
             transform->get<glm::mat4>()
