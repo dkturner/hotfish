@@ -68,15 +68,29 @@ int main(int argc, char* argv[]) {
     auto rb = scene->addRenderer();
     auto bg = rb->addDrawable(horz);
     auto c1 = rb->addDrawable(d1);
+    auto vaid = rb->animateVertexAttribute(mesh, "position");
     auto rend = rb->create(window.get());
+    auto va = rend->animation(vaid);
     auto hd = rend->drawable(bg);
     auto cd = rend->drawable(c1);
     rend->camera(Vec3(0,-5,2), Vec3(0,0,0), Vec3(0,0,1));
     OrbitControl vc(rend.get(), std::sqrt(29.0));
+    std::vector<Vec3f> vdata(24);
+    auto strm = mesh->getVertexStream("position");
+    strm->fetchChunk((char*)vdata.data(), sizeof(Vec3f)*24);
+    std::vector<Vec3f> vdatanim(vdata);
+    auto t0 = std::chrono::high_resolution_clock::now();
     while (!window->shouldClose()) {
         window->pollEvents();
         DrawScope dc(window.get());
         vc.update();
+        {
+            auto buf = va->beginWrite(dc);
+            std::chrono::duration<float> dt = dc->timestamp() - t0;
+            for (int i = 0; i < 24; ++ i)
+                vdatanim[i] = vdata[i] * (1 + 0.1*std::sin(dt.count()));
+            buf.write(vdatanim.begin(), vdatanim.end());
+        }
         hd->draw(dc);
         cd->draw(dc);
     }

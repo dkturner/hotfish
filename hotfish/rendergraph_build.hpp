@@ -11,7 +11,6 @@ struct ImageDataRef {
     size_t size;
 };
 
-typedef std::unique_ptr<DataStream> StreamPtr;
 typedef uint32_t BakedCommandId;
 
 struct RenderGraphBuildData {
@@ -98,6 +97,15 @@ struct RenderGraphBuildData {
     static int makeId() {
         static std::atomic<int> nextId {0};
         return ++nextId;
+    }
+
+    int getBufGroup(BufferUpdateModel model, BufferUsage usage) {
+        auto grp = BufGroup { model, usage };
+        for (int i = 0; i < bufgroups.size(); ++ i)
+            if (bufgroups[i] == grp) return i;
+        int idx = bufgroups.size();
+        bufgroups.emplace_back(grp);
+        return idx;
     }
 
     int32_t textureIndex(Texture* tex) {

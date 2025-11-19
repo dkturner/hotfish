@@ -21,6 +21,9 @@ class Graphics {
     Drawable* bg;
     Drawable* model;
     Drawable* cloth;
+    Animation* clothVertices;
+    std::vector<Vec3> vertices;
+    std::chrono::high_resolution_clock::time_point t0;
 
     std::unique_ptr<PolygonMesh> createCloth() {
         const int width = 40;
@@ -32,8 +35,11 @@ class Graphics {
             auto edit = mesh->beginEdit();
             for (int x = 0; x <= width; ++x)
                 for (int y = 0; y <= height; ++y)
-                    edit.addVertex(Vec3{float(2 * x - width) * dx / 2,
-                                        float(2 * y - height) * dx / 2, 2});
+                    edit.addVertex(vertices.emplace_back(
+                        float(2 * x - width) * dx / 2,
+                        float(2 * y - height) * dx / 2,
+                        2
+                    ));
             for (int x = 0; x < width; ++x)
                 for (int y = 0; y < height; ++y)
                     edit.addPoly(
@@ -67,6 +73,22 @@ class Graphics {
         this->bg = this->scene->drawable(bg_id);
         this->model = this->scene->drawable(model_id);
         this->cloth = this->scene->drawable(cloth_id);
+        this->clothVertices = this->scene->animation(pos_anim_id);
+        auto vtxstr = clothMesh->getVertexStream("position");
+        vertices.resize(vtxstr->bytesRemaining() / sizeof(Vec3f));
+        vtxstr->fetchChunk((char*)vertices.data(), vtxstr->bytesRemaining());
+        t0 = std::chrono::high_resolution_clock::now();
+    }
+
+    void updateAnimation(DrawContext* dc) {
+        std::chrono::duration<float> dt = dc->timestamp() - t0;
+        updateVertices(dt.count(), clothVertices->beginWrite(dc));
+    }
+
+    void updateVertices(float dt, Animation::Buffer buf) {
+        for (int i = 0; i < vertices.size(); ++ i)
+            vertices[i].z = 2.0f + 0.3f * std::sin(dt + vertices[i].x - 0.7f*vertices[i].y);
+        buf.write(vertices.begin(), vertices.end());
     }
 };
 
@@ -91,6 +113,7 @@ int main() {
         }
         vc.update();
         DrawScope dc(window.get());
+        gfx.updateAnimation(dc);
         gfx.bg->draw(dc);
         gfx.model->draw(dc, dragRotation * modelRotation);
         gfx.cloth->draw(dc);

@@ -342,17 +342,6 @@ public:
     bool operator!=(const ptr_iterator& o) const { return it != o.it; }
 };
 
-/// @brief Check if an iterator is contiguous
-/// @tparam It Iterator type
-/// @param it Iterator to check
-/// @return `true` if the addressed items are contiguous
-template <typename It>
-constexpr bool is_contiguous_iterator(It it) {
-    auto p1 = future::to_address(it);
-    auto p2 = future::to_address(++it);
-    return sizeof(typename std::iterator_traits<It>::value_type) == (p2 - p1);
-}
-
 /// @brief Manage output of diagnostic information
 class Diagnostics {
 public:

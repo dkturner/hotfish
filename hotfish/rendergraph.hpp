@@ -121,7 +121,7 @@ struct BufferRegionRef {
 struct RgDrawState {
     int frameId;    ///< Frame-level
     float deltaT;   ///< Frame-level
-    int bufferset;  ///< Frame-level
+    int bufset;  ///< Frame-level
     RenderPassConfig* curPass;  ///< Pass-level
     SubpassConfig* curSubpass;  ///< Pass-level
     BuiltinPushConstants pcs;             ///< Command-level
@@ -170,6 +170,8 @@ public:
 
 using DrawCommandPtr = std::unique_ptr<DrawCommand>;
 using DrawablePtr = std::unique_ptr<Drawable>;
+using AnimationPtr = std::unique_ptr<Animation>;
+using StreamPtr = std::unique_ptr<DataStream>;
 
 class Hydrator {
 public:
@@ -247,6 +249,8 @@ struct RenderResources {
     RenderPassConfig outputPass;
     std::unordered_map<drawable_id, Drawable*> drawables;
     std::vector<DrawablePtr> drawableStore;
+    std::unordered_map<animation_id, Animation*> animations;
+    std::vector<AnimationPtr> animationStore;
     std::vector<Image*> images;
     std::vector<BufferGroup> bufgroups;
     Uniforms uniforms;
@@ -258,14 +262,17 @@ struct RenderResources {
 
     RenderResources(ResourceGroup* prg);
     ~RenderResources();
-    Buffer* createBuffer(std::size_t size, hotfish::BufferUsage usage);
+    void createBufferGroup(int grp, int n, const std::vector<size_t>& offsets);
+    void initBufferGroup(int grp, const std::vector<StreamPtr>& streams);
+    int getPerFrameBufset(int swapchainIndex);
     void startDraw(DrawContext* dc, RgDrawState& state);
     void executeDraw(DrawContext* dc, class DrawCommand* command,
                      RgDrawState& state);
+    
 };
 
 const BufferRegion& DrawCommand::getBuffer(RgDrawState& state, const BufferRegionRef& ref) const {
-    return resources->bufgroups[ref.bufgrp].sets[state.bufferset][ref.bufidx];
+    return resources->bufgroups[ref.bufgrp].sets[state.bufset][ref.bufidx];
 }
 
 using Clock = std::chrono::high_resolution_clock;

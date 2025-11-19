@@ -150,15 +150,63 @@ public:
     }
 };
 
+/// @brief An animated property
+class Animation {
+public:
+    /// @brief RAII guard for an animation write buffer
+    struct Buffer {
+        Animation* const anim;       ///< The animation
+        const BufferRegion region;   ///< The buffer region
+
+        ~Buffer() {
+            anim->releaseWriteBuffer(region);
+        }
+        Buffer(const Buffer&) = delete;
+        Buffer& operator =(const Buffer&) = delete;
+        /// @brief Move constructor
+        Buffer(Buffer&&) noexcept = default;
+        /// @brief Move assignment
+        Buffer& operator =(Buffer&&) noexcept = default;
+
+        /// @brief Write data to the buffer
+        /// @tparam It Iterator type
+        /// @param start Beginning of the range to write
+        /// @param end End of the range to write
+        template <typename It>
+        void write(It start, It end) {
+            region.buffer->setData(region.byteOffset, start, end);
+        }
+    private:
+        friend class Animation;
+        Buffer(Animation* anim, BufferRegion region) 
+            : anim(anim), region(region) {}
+    };
+
+    virtual ~Animation() = default;
+    /// @brief Begin writing the animation data
+    /// @param dc Drawing context - only required if this is a per-frame animation
+    /// @return An `Animation::Buffer` RAII object which will commit the write when destroyed
+    Buffer beginWrite(DrawContext* dc = nullptr) {
+        return Buffer(this, acquireWriteBuffer(dc));
+    }
+protected:
+    /// @brief Acquite a writable buffer
+    virtual BufferRegion acquireWriteBuffer(DrawContext*) = 0;
+    /// @brief Release an acquired buffer
+    virtual void releaseWriteBuffer(const BufferRegion&) = 0;
+};
+
 /// @brief A render graph, which contains a collection of drawable objects/scenes
 class RenderGraph {
 public:
     HOTFISH_PUBLIC ~RenderGraph();
 
     /// @brief Hotfish window this render graph is associated with
-    Window* HOTFISH_PUBLIC window() const;
+    HOTFISH_PUBLIC Window* window() const;
     /// @brief Retrieve a drawable by its ID
-    Drawable* HOTFISH_PUBLIC drawable(drawable_id node);
+    HOTFISH_PUBLIC Drawable* drawable(drawable_id node);
+    /// @brief Get an animation by its ID
+    HOTFISH_PUBLIC Animation* animation(animation_id id);
 
     /// @brief Retrieve a set of drawables by their IDs
     template <typename ...Ids>
@@ -280,7 +328,7 @@ public:
     /// @brief Indicates that a mesh vertex attribute will be animated, and returns a handle
     /// @param mesh The mesh that owns the attribute
     /// @param attribute The attribute name
-    /// @param asynch If `true`, the animation will be asynchronous with rendering
+    /// @param async If `true`, the animation will be asynchronous with rendering
     /// @return An `animation_id` which can later be used to drive the animation on the render graph
     HOTFISH_PUBLIC animation_id animateVertexAttribute(Mesh* mesh, std::string_view attribute, bool async = false);
 

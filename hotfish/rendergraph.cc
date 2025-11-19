@@ -28,8 +28,58 @@ RenderResources::RenderResources(ResourceGroup* prg) {
 RenderResources::~RenderResources() {
 }
 
-Buffer* RenderResources::createBuffer(std::size_t size, hotfish::BufferUsage usage) {
-    return rg->allocateBuffer(size, usage);
+std::vector<BufferRegion> createBufferStorage(ResourceGroup* rg, std::size_t size, BufferUpdateModel model, hotfish::BufferUsage usage) {
+    std::vector<BufferRegion> result;
+    Buffer* buf;
+    int n;
+    switch (model) {
+        case BufferUpdateModel::Static:
+            result.emplace_back(rg->allocateBuffer(size, usage), 0, size);
+            return result;
+        case BufferUpdateModel::FrameSync:
+            n = rg->window()->swapchainSize();
+            buf = rg->allocateBuffer(n * size, usage | BufferUsageFlag::Writable);
+            for (int i = 0; i < n; ++ i)
+                result.emplace_back(buf, size * i, size);
+            return result;
+        case BufferUpdateModel::Async:
+        default:
+            throw std::logic_error("not implemented");
+    }
+}
+
+void RenderResources::createBufferGroup(int grp, int n, const std::vector<std::size_t>& offsets) {
+    auto& bg = bufgroups[grp];
+    auto bufs = createBufferStorage(rg.get(), bg.size, bg.model, bg.usage);
+    for (auto& buf : bufs) {
+        auto br = bg.rstore.emplace_back(std::make_unique<BufferRegion[]>(n)).get();
+        for (int idx = 0; idx < n; ++idx) {
+            br[idx].buffer = buf.buffer;
+            br[idx].byteOffset = buf.byteOffset + offsets[idx];
+            br[idx].byteSize = offsets[idx + 1] - offsets[idx];
+        }
+    }
+    int nswap =  rg->window()->swapchainSize();
+    if (bg.model == BufferUpdateModel::Static)
+        for (int i = 0; i < nswap; ++ i)
+            bg.sets.emplace_back(bg.rstore[0].get());
+    else if (bg.model == BufferUpdateModel::FrameSync)
+        for (int i = 0; i < nswap; ++i)
+            bg.sets.emplace_back(bg.rstore[i].get());
+}
+
+void RenderResources::initBufferGroup(int grp, const std::vector<StreamPtr>& streams) {
+    // TODO: this is fragile
+    auto& bg = bufgroups[grp];
+    auto buf0 = bg.sets[0]->buffer;
+    buf0->setData(streams.begin(), streams.end());
+    // TODO: duplicate to other buffers; requires buf0->copyTo(buf1, buf2,
+    // ...)
+}
+
+int RenderResources::getPerFrameBufset(int swapchainIndex) {
+    // we always allocate one buffer per swap chain entry
+    return swapchainIndex;
 }
 
 void RenderResources::startDraw(DrawContext* dc, RgDrawState& state) {
@@ -60,6 +110,7 @@ void RenderResources::executeDraw(DrawContext* dc, class DrawCommand* command, R
 void DrawableImpl::draw(DrawContext* dc, const float transform[16]) {
     if (commands) {
         RgDrawState state(initialState);
+        state.bufset = rr->getPerFrameBufset(dc->swapchainIndex());
         state.pcs.model = glm::make_mat4(transform);
         rr->startDraw(dc, state);
         rr->executeDraw(dc, commands.get(), state);
@@ -73,6 +124,10 @@ HOTFISH_PUBLIC RenderGraph::~RenderGraph() {}
 
 HOTFISH_PUBLIC Drawable* RenderGraph::drawable(drawable_id id) {
     return pImpl->resources.drawables[id];
+}
+
+HOTFISH_PUBLIC Animation* RenderGraph::animation(animation_id id) {
+    return pImpl->resources.animations[id];
 }
 
 HOTFISH_PUBLIC Window* RenderGraph::window() const {

@@ -190,6 +190,34 @@ struct BuildGeometry {
     }
 };
 
+struct AsyncAnimation : public Animation {
+    AsyncAnimation(RenderResources* g, const BufferRegionRef& buf) {}
+
+    BufferRegion acquireWriteBuffer(DrawContext* dc) override {
+        throw std::logic_error("not implemented");
+    }
+
+    void releaseWriteBuffer(const BufferRegion& region) override {
+        throw std::logic_error("not implemented");
+    }
+};
+
+struct FrameAnimation : public Animation {
+    RenderResources* g;
+    BufferRegionRef buf;
+
+    FrameAnimation(RenderResources* g, const BufferRegionRef& buf) : g(g), buf(buf) { }
+
+    BufferRegion acquireWriteBuffer(DrawContext* dc) override {
+        int set = g->getPerFrameBufset(dc->swapchainIndex());
+        return g->bufgroups[buf.bufgrp].sets[set][buf.bufidx];
+    }
+
+    void releaseWriteBuffer(const BufferRegion& region) override {
+        // TODO: synchronization?
+    }
+};
+
 struct RenderGraphBuilder::impl {
     RenderGraphBuildData build;
 
@@ -287,19 +315,9 @@ struct RenderGraphBuilder::impl {
             layouts[b.group].streams.emplace_back(std::move(b.stream));
             layouts[b.group].n += 1;
         }
-        for (int grp = 0; grp < g->bufgroups.size(); ++ grp) {
-            auto& bg = g->bufgroups[grp];
-            auto& lo = layouts[grp];
-            // TODO: anything other than static buffers
-            auto buf = g->createBuffer(bg.size, bg.usage);
-            auto br = bg.rstore.emplace_back(std::make_unique<BufferRegion[]>(lo.n)).get();
-            for (int idx = 0; idx < lo.n; ++ idx) {
-                br[idx].buffer = buf;
-                br[idx].byteOffset = lo.offsets[idx];
-                br[idx].byteSize = lo.offsets[idx + 1] - lo.offsets[idx];
-            }
-            bg.sets.emplace_back(br);
-            buf->setData(layouts[grp].streams.begin(), layouts[grp].streams.end());
+        for (int i = 0; i < build.bufgroups.size(); ++ i) {
+            g->createBufferGroup(i, layouts[i].n, layouts[i].offsets);
+            g->initBufferGroup(i, layouts[i].streams);
         }
         return refs;
     }
@@ -356,6 +374,17 @@ struct RenderGraphBuilder::impl {
         }
     }
 
+    void buildAnimations(RenderResources* g, const std::vector<BufferRegionRef>& bufs) {
+        for (auto a : build.bufanims) {
+            Animation* anim;
+            if (a.async)
+                anim = g->animationStore.emplace_back(std::make_unique<AsyncAnimation>(g, bufs[a.bufidx])).get();
+            else
+                anim = g->animationStore.emplace_back(std::make_unique<FrameAnimation>(g, bufs[a.bufidx])).get();
+            g->animations.insert_or_assign(a.animid, anim);
+        }
+    }
+
     std::unique_ptr<RenderGraph> createRenderGraph(
         ResourceGroup* parentResourceGroup, RenderPass* renderPass) {
         auto rgImpl = std::make_unique<RenderGraph::impl>(parentResourceGroup);
@@ -370,6 +399,7 @@ struct RenderGraphBuilder::impl {
             buildDefaultTechnique(g);
         auto bufs = buildBuffers(g);
         buildDrawables(g, bufs);
+        buildAnimations(g, bufs);
         return std::unique_ptr<RenderGraph>(new RenderGraph(std::move(rgImpl)));
     }
 };
@@ -400,6 +430,8 @@ HOTFISH_PUBLIC animation_id RenderGraphBuilder::animateVertexAttribute(Mesh* mes
     if (bufidx < 0) throw std::out_of_range("vertex attribute not found");
     auto id = pImpl->build.nextanimid++;
     pImpl->build.bufanims.emplace_back(id, bufidx, async);
+    auto model = async ? BufferUpdateModel::Async : BufferUpdateModel::FrameSync;
+    pImpl->build.buffers[bufidx].group = pImpl->build.getBufGroup(model, BufferUsageFlag::Vertices);
     return id;
 }
 

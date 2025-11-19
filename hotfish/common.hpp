@@ -183,7 +183,7 @@ class HOTFISH_LOCAL ISubpass : public hotfish::Subpass {
 };
 
 class HOTFISH_LOCAL ISwapchain : public IResourceOwner {
-   public:
+public:
     int id;
     bool valid;
     virtual VkFormat vkImageFormat() const = 0;

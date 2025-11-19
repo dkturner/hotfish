@@ -35,6 +35,10 @@ public:
         static_cast<IResourceOwner*>(this)->dispose();
     }
 
+    int swapchainIndex() const override {
+        return imageIndex;
+    }
+
     std::chrono::high_resolution_clock::time_point timestamp() const override {
         return t_frame;
     }

@@ -399,35 +399,52 @@ public:
     constexpr bool operator == (const BufferUsage& that) const noexcept { return bits == that.bits; }
     /// @brief Inequality comparison
     constexpr bool operator != (const BufferUsage& that) const noexcept { return bits != that.bits; }
+    /// @brief Flag union
+    BufferUsage operator | (const BufferUsageFlag& flag) const { return bits | uint32_t(flag); }
 };
 
 /// @brief Handle to a buffer accessible to the GPU
 class Buffer : public Resource {
+    template <typename It, typename = void>
+    struct DataSetter {
+        void operator ()(Buffer* buf, size_t offset, It begin, It end) {
+            using Value = typename std::iterator_traits<It>::value_type;
+            It n = begin;
+            n++;
+            if (future::to_address(n) - future::to_address(begin) == 1) {
+                auto n = std::distance(begin, end);
+                size_t byteCount = sizeof(Value) * n;
+                auto ptr = future::to_address(begin);
+                buf->setData(offset, reinterpret_cast<const char*>(ptr), byteCount);
+            } else {
+                auto token = buf->beginStream(offset);
+                for (auto it = begin; it != end; ++it)
+                    buf->enstream(token, reinterpret_cast<const char*>(&*it), sizeof(Value));
+                buf->endStream(token);
+            }
+        }
+    };
+    template <typename It>
+    struct DataSetter<It, std::enable_if_t<
+                            std::is_same_v<
+                                typename std::iterator_traits<It>::value_type,
+                                std::unique_ptr<DataStream>>
+                          >> {
+        void operator()(Buffer* buf, size_t offset, It begin, It end) {
+            auto token = buf->beginStream(offset);
+            for (auto it = begin; it != end; ++it) buf->enstream(token, it->get());
+            buf->endStream(token);
+        }
+    };
 public:
     /// @brief Set data from an iterator range
     /// @tparam It Iterator type
     /// @param offset Offset into the buffer to start writing
-    /// @param start Iterator for the beginning of the range
+    /// @param begin Iterator for the beginning of the range
     /// @param end Iterator for the end of the range
     template <typename It>
-    inline void setData(size_t offset, It start, It end) {
-        using Value = typename std::iterator_traits<It>::value_type;
-        if constexpr(std::is_same_v<Value, std::unique_ptr<DataStream>>) {
-            auto token = beginStream(offset);
-            for (auto it = start; it != end; ++ it)
-                enstream(token, it->get());
-            endStream(token);
-        } else if constexpr(is_contiguous_iterator(start)) {
-            auto n = std::distance(start, end);
-            size_t byteCount = sizeof(Value) * n;
-            auto ptr = future::to_address(start);
-            setData(offset, reinterpret_cast<const char*>(ptr), byteCount);
-        } else {
-            auto token = beginStream(offset);
-            for (auto it = start; it != end; ++ it)
-                enstream(token, &*it, sizeof(Value));
-            endStream(token);
-        }
+    inline void setData(size_t offset, It begin, It end) {
+        DataSetter<It>()(this, offset, begin, end);
     }
 
     /// @brief Set data from an iterator range
@@ -705,6 +722,7 @@ inline binding_t DescriptorSetBuilder::addData(
 
 class DrawContext {
 public:
+    virtual int swapchainIndex() const = 0;
     virtual std::chrono::high_resolution_clock::time_point timestamp() const = 0;
     virtual void renderPass(RenderPass* renderPass) = 0;
     virtual void pipeline(Pipeline* pipeline) = 0;
@@ -929,6 +947,7 @@ class Window : public ResourceGroup {
     virtual void waitIdle() = 0;
     virtual DrawContext* drawContext() = 0;
     virtual int maxMultisampleLevel() = 0;
+    virtual int swapchainSize() = 0;
     virtual Size2D windowSize() = 0;
     virtual CudaDevice* cudaDevice() = 0;
     virtual bool rawMouseMotion(bool on = true) = 0;

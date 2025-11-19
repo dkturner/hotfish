@@ -256,6 +256,10 @@ public:
         return 0;
     }
 
+    int swapchainSize() override {
+        return swapchain()->size();
+    }
+
     hotfish::DrawContext* drawContext() override {
         ftrace();
         ensureValidSwapchain();
