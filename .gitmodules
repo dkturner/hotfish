@@ -14,3 +14,7 @@
 [submodule "extern/pybind11"]
 	path = extern/pybind11
 	url = ../../pybind/pybind11
+[submodule "extern/dlpack"]
+	path = extern/dlpack
+	url = ../../dmlc/dlpack
+	branch = releases/v1.2
