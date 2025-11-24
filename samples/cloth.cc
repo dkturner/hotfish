@@ -16,44 +16,100 @@ using namespace hotfish::scene;
 using namespace hotfish::geom;
 
 class Graphics {
-   public:
+    using Time = typename std::chrono::high_resolution_clock::time_point;
+    using Duration = typename std::chrono::high_resolution_clock::duration;
+    using FloatSeconds = std::chrono::duration<float>;
+    static constexpr int width = 40;
+    static constexpr int height = 40;
+    static constexpr int fstride = height + 1;
+    static constexpr float dx = 0.05;
+    static constexpr int nphys = (width + 1) * (height + 1);
+    static constexpr int ndraw = width * height;
+    static constexpr int ntris = 4 * ndraw;
+    static constexpr float dt_phys = 1.0f/1024;
+    static constexpr float gsm = 190.0f;
+    static constexpr float N_diss = 128;
+    static constexpr float alpha_cloth = N_diss * N_diss / (19.7392f * dx * dx * gsm);
+    static constexpr float alpha_rigid = 0.1f;
+    static constexpr float r_ofs = 0.005f;
+    static constexpr float t_ofs = r_ofs / 2;
+    static constexpr float k_c = 800;
+    static constexpr float k_cp = k_c/4*r_ofs*r_ofs;
+    static constexpr float b_ofs = k_c/2*(r_ofs-t_ofs)*(r_ofs-t_ofs)+k_cp*(-5.99146f);//std::log(t_ofs);
+
+    struct Jacobian {
+        int coord_index;
+        Vec3f grad;
+
+        Jacobian() : coord_index(0), grad(0) {}
+        Jacobian(int ci, Vec3f g) : coord_index(ci), grad(g) {}
+    };
+
+    struct Constraint {
+        float C;
+        float lambda;
+        float alpha_tilde;
+        int jac_begin;
+        int jac_end;
+    };
+
+public:
     std::unique_ptr<RenderGraph> scene;
     Drawable* bg;
     Drawable* model;
     Drawable* cloth;
     Animation* clothVertices;
-    std::vector<Vec3> vertices;
-    std::chrono::high_resolution_clock::time_point t0;
+    Animation* clothNormals;
+    std::unique_ptr<TriangleMesh> clothGeom;
+    std::vector<Vec3f> vel, acc, x0;
+    std::vector<float> K, K_new;
+    float K_total;
+    std::vector<int> adj_tris;
+    std::vector<Constraint> constraints;
+    std::vector<Jacobian> jacobians;
+    Time t0;
+    float phys_t;
 
-    std::unique_ptr<PolygonMesh> createCloth() {
-        const int width = 40;
-        const int height = 40;
-        const int fstride = height + 1;
-        const float dx = 0.05;
-        auto mesh = std::make_unique<PolygonMesh>();
-        {
-            auto edit = mesh->beginEdit();
-            for (int x = 0; x <= width; ++x)
-                for (int y = 0; y <= height; ++y)
-                    edit.addVertex(vertices.emplace_back(
-                        float(2 * x - width) * dx / 2,
-                        float(2 * y - height) * dx / 2,
-                        2
-                    ));
-            for (int x = 0; x < width; ++x)
-                for (int y = 0; y < height; ++y)
-                    edit.addPoly(
-                        x * fstride + y, 
-                        (x + 1) * fstride + y,
-                        (x + 1) * fstride + (y + 1),
-                        x * fstride + (y + 1));
+    std::unique_ptr<TriangleMesh> createCloth() {
+        auto mesh = std::make_unique<TriangleMesh>();
+        mesh->vertices.resize(nphys + ndraw);
+        mesh->triangles.resize(4 * ndraw);
+        adj_tris.resize(nphys);
+        auto V = mesh->positions();
+        auto N = mesh->vertices.addProperty<Vec3f>("normal").data();
+        auto U = mesh->vertices.addProperty<Vec2f>("texcoord").data();
+        auto tris = mesh->indices();
+        int i = 0, j = nphys, k = 0;
+        for (int y = 0; y <= height; ++y) {
+            for (int x = 0; x <= width; ++x) {
+                V[i] = Vec3f(float(2 * x - width) * dx / 2,
+                             float(2 * y - height) * dx / 2,
+                             2);
+                N[i] = Vec3f(0, 0, 1);
+                U[i] = Vec2f(float(x) / width, float(y) / height);
+                if (x < width && y < height) {
+                    V[j] = Vec3f(V[i].x + dx / 2, V[i].y + dx / 2, V[i].z);
+                    N[j] = Vec3f(0, 0, 1);
+                    U[j] = Vec2f((x + 0.5f) / width, (y + 0.5f) / height);
+                    tris[k++] = {i,               j, i + fstride};
+                    tris[k++] = {i + fstride,     j, i + fstride + 1};
+                    tris[k++] = {i + fstride + 1, j, i + 1};
+                    tris[k++] = {i + 1,           j, i};
+                    adj_tris[i] += 2;
+                    adj_tris[i + 1] += 2;
+                    adj_tris[i + fstride] += 2;
+                    adj_tris[i + fstride + 1] += 2;
+                    ++j;
+                }
+                ++i;
+            }
         }
-        auto uv = mesh->corners.addProperty<Vec2f>("texcoord");
-        for (int x = 0; x <= width; ++ x)
-            for (int y = 0; y <= height; ++ y)
-                uv[x*fstride + y] = { float(x) / width, float(y) / height };
-        auto normals = mesh->calculateCornerNormals();
-        mesh->corners.addProperty("normal", normals);
+        vel = std::vector<Vec3f>(nphys, 0);
+        acc = std::vector<Vec3f>(nphys, 0);
+        x0 = std::vector<Vec3f>(nphys, 0);
+        K = std::vector<float>(nphys, 0);
+        K_new = std::vector<float>(nphys, 0);
+        K_total = 0;
         return std::move(mesh);
     }
 
@@ -61,34 +117,272 @@ class Graphics {
         auto scene = std::make_unique<Scene>();
         auto riggedModel = scene->loadBlender("basic-male-cc.blend");
         auto skybox = scene->add<Horizon>(scene->builtinTechnique("skybox"));
-        auto clothMesh = scene->add<Mesh>(createCloth());
+        this->clothGeom = createCloth();
+        auto clothMesh = scene->add<Mesh>(std::make_unique<TriangleMesh>(*clothGeom.get()));
+        auto material = scene->add<Material>(scene->builtinTechnique("pbr"),
+                def<RGBA>("baseColorFactor") <= RGBA(0.7f, 0.8f, 0.9f, 1.0f))
+                ->bindTexture("baseColorTexture", "dragon.jpg");
         auto clothNode = scene->add<Apply>("Cloth")
-            ->set<Material>(scene->builtinTechnique("pbr"),
-                def<RGBA>("baseColorFactor") <= RGBA(0.1f, 0.3f, 0.9f, 1.0f))
+            ->set(material)
             ->then(clothMesh);
         auto rgb = scene->addRenderer();
         auto [bg_id, model_id, cloth_id] = rgb->addDrawables(skybox, riggedModel, clothNode);
         auto pos_anim_id = rgb->animateVertexAttribute(clothMesh, "position");
+        auto nrm_anim_id = rgb->animateVertexAttribute(clothMesh, "normal");
         this->scene = rgb->create(rg);
         this->bg = this->scene->drawable(bg_id);
         this->model = this->scene->drawable(model_id);
         this->cloth = this->scene->drawable(cloth_id);
         this->clothVertices = this->scene->animation(pos_anim_id);
-        auto vtxstr = clothMesh->getVertexStream("position");
-        vertices.resize(vtxstr->bytesRemaining() / sizeof(Vec3f));
-        vtxstr->fetchChunk((char*)vertices.data(), vtxstr->bytesRemaining());
+        this->clothNormals = this->scene->animation(nrm_anim_id);
         t0 = std::chrono::high_resolution_clock::now();
+        phys_t = 0;
     }
 
     void updateAnimation(DrawContext* dc) {
-        std::chrono::duration<float> dt = dc->timestamp() - t0;
-        updateVertices(dt.count(), clothVertices->beginWrite(dc));
+        float target_time = FloatSeconds(dc->timestamp() - t0).count();
+        updateCloth(target_time, clothVertices->beginWrite(dc), clothNormals->beginWrite(dc));
     }
 
-    void updateVertices(float dt, Animation::Buffer buf) {
-        for (int i = 0; i < vertices.size(); ++ i)
-            vertices[i].z = 2.0f + 0.3f * std::sin(dt + vertices[i].x - 0.7f*vertices[i].y);
-        buf.write(vertices.begin(), vertices.end());
+    void stepPhysics(Vec3f* V, Vec3f* N, Vec3i* tris) {
+        const float mass_tri_to_vert = gsm * dx * dx / 8000;
+        const Vec3f C0 = Vec3f(0, 0, 1.6f);
+        const float R0 = 0.35f;
+        for (int i = 0; i < nphys; ++ i) {
+            acc[i] = Vec3f(0, 0, -9.81f);
+            x0[i] = V[i];
+        }
+        for (int i = 0; i < ntris; ++ i) {
+            auto [p, q, r] = tris[i];
+            auto nvec = cross(V[q] - V[p], V[r] - V[p]);
+            acc[p] += -std::abs(dot(nvec, vel[p])) * vel[p] / mass_tri_to_vert;
+            acc[r] += -std::abs(dot(nvec, vel[r])) * vel[r] / mass_tri_to_vert;
+        }
+        if (false) {
+            for (int i = 0; i < nphys; ++ i) {
+                Vec3 D_circ = V[i] - C0;
+                float circle_d = D_circ.norm() - R0;
+                if (0.000001f < circle_d && circle_d < r_ofs) {
+                    float a = (circle_d < t_ofs) ? k_cp / circle_d : k_c*(r_ofs - circle_d);
+                    if (std::isnan(a))
+                        continue;
+                    acc[i] += D_circ.normalized() * a;
+                }
+            }
+        }
+        for (int i = 0; i < nphys; ++ i) vel[i] += acc[i] * dt_phys;
+        for (int i = 0; i < nphys; ++ i) V[i] += vel[i] * dt_phys;
+        // xpbd iterations
+        for (int iter = 0; iter < 20; ++ iter) {
+            // calculate constraints
+            constraints.clear();
+            jacobians.clear();
+            int k = 0;
+            for (int j = 0; j <= height; ++ j) {
+                for (int i = 0; i <= width; ++ i) {
+                    Vec3 D_circ = V[k] - C0;
+                    float circle_d = D_circ.norm();
+                    if (circle_d < R0) {
+                        auto& C = constraints.emplace_back();
+                        C.C = circle_d - R0;
+                        C.alpha_tilde = alpha_rigid;
+                        C.lambda = 0;
+                        C.jac_begin = jacobians.size();
+                        auto D_N = D_circ / circle_d;
+                        jacobians.emplace_back(k, D_N);
+                        C.jac_end = jacobians.size();
+#if false
+                        float a = dot(vel[k], vel[k]);
+                        if (a > 1e-6) {
+                            float b = 2*dot(vel[k], C0) - 2*dot(V[k], vel[k]);
+                            float c = dot(V[k], V[k]) - 2*dot(V[k], C0) + dot(C0, C0) - R0*R0;
+                            float D = b*b - 4*a*c;
+                            if (D > 0) {
+                                float rootD = std::sqrt(D);
+                                float gamma = (-b - rootD) / (2*a);
+                                auto P = V[k] - gamma * vel[k];
+                                auto R = (P - C0).normalized();
+                                auto U = V[k] - dot(V[k] - P, R) * R;
+                                auto& C_P1 = constraints.emplace_back();
+                                C_P1.C = (U - P).norm();
+                                if (!std::isnan(C_P1.C) && std::abs(C_P1.C) > 1e-8) {
+                                    if (dot((U - P) / C_P1.C, R) < 1e-5) {
+                                        C_P1.alpha_tilde = alpha_cloth / 10;
+                                        C_P1.lambda = 0;
+                                        C_P1.jac_begin = jacobians.size();
+                                        jacobians.emplace_back(k, -(U - P) / C_P1.C);
+                                        C_P1.jac_end = jacobians.size();
+                                    }
+                                }
+                            }
+                        }
+#endif
+                    }
+                    if (V[k].z < 0) {
+                        auto& C = constraints.emplace_back();
+                        C.C = V[k].z;
+                        C.alpha_tilde = alpha_rigid;
+                        C.lambda = 0;
+                        C.jac_begin = jacobians.size();
+                        jacobians.emplace_back(k, Vec3f(0, 0, 1));
+                        C.jac_end = jacobians.size();
+                    }
+                    if (i < width) {
+                        Vec3f D = V[k + 1] - V[k];
+                        float d = D.norm();
+                        D /= std::max(d, 1e-5f);
+                        auto& C = constraints.emplace_back();
+                        C.C = d - dx;
+                        C.alpha_tilde = alpha_cloth;
+                        C.lambda = 0;
+                        C.jac_begin = jacobians.size();
+                        jacobians.emplace_back(k, -D);
+                        jacobians.emplace_back(k + 1, D);
+                        C.jac_end = jacobians.size();
+                    }
+                    if (j < height) {
+                        Vec3f D = V[k + fstride] - V[k];
+                        float d = D.norm();
+                        D /= std::max(d, 1e-5f);
+                        auto& C = constraints.emplace_back();
+                        C.C = d - dx;
+                        C.alpha_tilde = alpha_cloth;
+                        C.lambda = 0;
+                        C.jac_begin = jacobians.size();
+                        jacobians.emplace_back(k, -D);
+                        jacobians.emplace_back(k + fstride, D);
+                        C.jac_end = jacobians.size();
+                    }
+                    ++k;
+                }
+            }
+            bool converged = true;
+            // solve constraints
+            for (auto& C : constraints) {
+                if (std::isnan(C.C))
+                    continue;
+                float wj = 0;
+                for (int i = C.jac_begin; i != C.jac_end; ++i) {
+                    auto& grad = jacobians[i].grad;
+                    int j = jacobians[i].coord_index;
+                    wj += dot(grad, grad) / (mass_tri_to_vert * adj_tris[j]);
+                }
+                float denom = wj + C.alpha_tilde;
+                if (std::abs(denom) < 1e-7) continue;
+                float num = C.C + C.alpha_tilde * C.lambda;
+                float dlam = -num / denom;
+                C.lambda += dlam;
+                if (std::isnan(C.lambda))
+                    continue;
+                if (std::abs(dlam) > 1e-6) converged = false;
+                for (int i = C.jac_begin; i != C.jac_end; ++ i) {
+                    auto& grad = jacobians[i].grad;
+                    int j = jacobians[i].coord_index;
+                    V[j] += dlam * grad / (mass_tri_to_vert * adj_tris[j]);
+                }
+            }
+            if (converged)
+                break;
+        }
+        // update velocities
+        for (int i = 0; i < nphys; ++ i)
+            vel[i] = (V[i] - x0[i]) / dt_phys;
+        // dashpot damping
+        int k = 0;
+        for (int j = 0; j <= height; ++ j) {
+            for (int i = 0; i <= width; ++ i) {
+                if (i < width) {
+                    auto D = (V[k + 1] - V[k]).normalized();
+                    auto v_rel = dot(D, vel[k + 1] - vel[k]);
+                    vel[k] += 0.75f * v_rel * D;
+                    vel[k + 1] -= 0.75f * v_rel * D;
+                }
+                if (j < height) {
+                    auto D = (V[k + fstride] - V[k]).normalized();
+                    auto v_rel = dot(D, vel[k + fstride] - vel[k]);
+                    vel[k] += 0.75f * v_rel * D;
+                    vel[k + 1] -= 0.75f * v_rel * D;
+                }
+                ++k;
+            }
+        }
+        // global energy diffusion
+        constexpr float kappa = 0.2f;
+        constexpr float gamma = 0.05f;
+        float newKtot = 0;
+        for (k = 0; k < nphys; ++ k)
+            K[k] = 0.5f * mass_tri_to_vert * adj_tris[k] * dot(vel[k], vel[k]);
+        k = 0;
+        for (int j = 0; j <= height; ++j) {
+            for (int i = 0; i <= width; ++i) {
+                int n = 0;
+                float sumK = 0;
+                if (0 < i) {
+                    sumK += K[i - 1];
+                    ++n;
+                }
+                if (i < width) {
+                    sumK += K[k + 1];
+                    ++n;
+                }
+                if (0 < j) {
+                    sumK += K[k - fstride];
+                    ++ n;
+                }
+                if (j < height) {
+                    sumK += K[k + fstride];
+                    ++ n;
+                }
+                sumK /= n;
+                K_new[k] = (1 - gamma) * (K[k] + kappa * (sumK - K[k]));
+                newKtot += K_new[k];
+                ++k;
+            }
+        }
+        float scale = 1.0f;
+        constexpr float gain_limit = 1.1f;
+        if (K_total > 0 && newKtot > gain_limit * K_total && newKtot > 1e-10f)
+            scale = std::sqrt(gain_limit * K_total / newKtot);
+        for (k = 0; k < nphys; ++ k) {
+            if (K[k] < 1e-9f || K_new[k] <= 0)
+                vel[k] = 0;
+            else
+                vel[k] *= scale * std::sqrt(K_new[k] / K[k]);
+            //V[k] = x0[k] + vel[k] * dt_phys;
+        }
+        K_total = std::min(newKtot, gain_limit * K_total);
+        phys_t += dt_phys;
+    }
+
+    void updateCloth(float target_t, Animation::Buffer vbuf, Animation::Buffer nbuf) {
+        const int n = clothGeom->numVertices();
+        const int m = clothGeom->numTriangles();
+        auto V = clothGeom->positions();
+        auto N = clothGeom->vertices.property<Vec3f>("normal").data();
+        auto tris = clothGeom->indices();
+        target_t = phys_t + 10 * dt_phys;
+        while (phys_t < target_t)
+            stepPhysics(V, N, tris);
+        int i = 0, j = 0;
+        for (int y = 0; y < height; ++y) {
+            for (int x = 0; x < width; ++x) {
+                V[nphys + j] = (V[i] + V[i + 1] + V[i + fstride] + V[i + fstride + 1]) / 4;
+                ++j;
+                ++i;
+            }
+            ++ i;
+        }
+        for (int k = 0; k < n; ++ k)
+            N[k] = 0;
+        for (int k = 0; k < m; ++ k) {
+            auto [p, q, r] = tris[k];
+            auto N_k = normalize(cross(V[q] - V[p], V[r] - V[p]));
+            N[p] += N_k; N[q] += N_k; N[r] += N_k;
+        }
+        for (int k = 0; k < n; ++ k)
+            N[k] = normalize(N[k]);
+        vbuf.write(V, V + n);
+        nbuf.write(N, N + n);
     }
 };
 
@@ -97,10 +391,10 @@ int main() {
     auto engine = physics::PhysicsEngine::create();
     auto window = Window::create(validationEnabled, "Cloth demo", 1600, 900);
     Graphics gfx(window.get());
-    gfx.scene->camera(vec3(0, -5, 2), vec3(0, 0, 1), vec3(0, 0, 1));  
+    gfx.scene->camera(vec3(0, -5, 3), vec3(0, 0, 1), vec3(0, 0, 1));  
 
     Arcball arcball(gfx.scene.get(), 0, 0, 1, 1);
-    OrbitControl vc(gfx.scene.get(), std::sqrt(26.0));
+    OrbitControl vc(gfx.scene.get(), std::sqrt(29.0));
     mat4 modelRotation(1);
     while (!window->shouldClose()) {
         window->pollEvents();

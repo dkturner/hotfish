@@ -293,7 +293,7 @@ struct StructureLayout {
 /// @brief An array of in-memory structures, with layout defined by `StructureLayout`
 class DynamicStructArray {
     inline void guardBounds(std::size_t ofs, std::size_t memSize) const {
-        if (ofs < 0 || ofs + memSize > m_data.size())
+        if (ofs + memSize > m_data.size())
             throw std::logic_error("Invalid dynamic structure access");
     }
 
@@ -475,10 +475,10 @@ public:
             if (found)
                 ofsmap.push_back(i);
             else
-                ofsmap.push_back(-1);
+                ofsmap.push_back(-1ul);
         }
         for (int i = 0; i < ofsmap.size(); ++i)
-            if (ofsmap[i] != -1) ofsmap[i] = layout.offsetOf(i);
+            if (ofsmap[i] != -1ul) ofsmap[i] = layout.offsetOf(i);
         resize(n + s.n);
         const std::size_t bs = layout.byteSize();
         const std::size_t len = bs * s.n;
@@ -487,7 +487,7 @@ public:
         std::size_t srcofs = 0;
         for (int i = 0; i < s.n; ++i) {
             for (int j = 0; j < s.layout.size(); ++j) {
-                if (ofsmap[j] != -1)
+                if (ofsmap[j] != -1ul)
                     std::memcpy(m_data.data() + dstofs + ofsmap[j],
                                 s.m_data.data() + srcofs + s.layout.offsetOf(j),
                                 s.layout.sizeOf(j));

@@ -1,6 +1,35 @@
 #ifndef INC_HOTFISH_PLATFORM_HPP
 #define INC_HOTFISH_PLATFORM_HPP
 
+#ifndef HOTFISH_PUBLIC
+#if defined _WIN32 || defined __CYGWIN__
+#ifdef BUILDING_HOTFISH_DLL
+#ifdef __GNUC__
+#define HOTFISH_PUBLIC __attribute__((dllexport))
+#else
+#define HOTFISH_PUBLIC __declspec(dllexport)
+#endif
+#else
+#ifdef __GNUC__
+#define HOTFISH_PUBLIC __attribute__((dllimport))
+#else
+#define HOTFISH_PUBLIC __declspec(dllimport)
+#endif
+#endif
+#define HOTFISH_LOCAL
+#else
+#if __GNUC__ >= 4
+#define HOTFISH_PUBLIC __attribute__((visibility("default")))
+#define HOTFISH_LOCAL __attribute__((visibility("hidden")))
+#else
+#define HOTFISH_PUBLIC
+#define HOTFISH_LOCAL
+#endif
+#endif
+#endif /* not defined HOTFISH_PUBLIC*/
+
+#ifdef __cplusplus
+
 #include <array>
 #include <atomic>
 #include <cstring>
@@ -14,35 +43,6 @@
 #include <version>
 #if __cpp_lib_ranges == 202406L
 #include <ranges>
-#endif
-
-#if defined _WIN32 || defined __CYGWIN__
-#ifdef BUILDING_HOTFISH_DLL
-#ifdef __GNUC__
-#define HOTFISH_PUBLIC __attribute__((dllexport))
-#else
-#define HOTFISH_PUBLIC \
-    __declspec(dllexport)  // Note: actually gcc seems to also supports this
-                           // syntax.
-#endif
-#else
-#ifdef __GNUC__
-#define HOTFISH_PUBLIC __attribute__((dllimport))
-#else
-#define HOTFISH_PUBLIC \
-    __declspec(dllimport)  // Note: actually gcc seems to also supports this
-                           // syntax.
-#endif
-#endif
-#define HOTFISH_LOCAL
-#else
-#if __GNUC__ >= 4
-#define HOTFISH_PUBLIC __attribute__((visibility("default")))
-#define HOTFISH_LOCAL __attribute__((visibility("hidden")))
-#else
-#define HOTFISH_PUBLIC
-#define HOTFISH_LOCAL
-#endif
 #endif
 
 #ifdef __CUDACC__
@@ -648,4 +648,6 @@ public:
 
 }  // namespace hotfish
 
-#endif // INC_HOTFISH_PLATFORM_HPP
+#endif /* __cplusplus */
+
+#endif /* INC_HOTFISH_PLATFORM_HPP */

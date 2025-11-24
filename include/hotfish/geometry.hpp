@@ -894,7 +894,7 @@ public:
     TriangleMesh(const PolygonMesh& mesh);
 
     /// @brief The number of vertices in the mesh
-    int numVertices() const noexcept { return triangles.size(); }
+    int numVertices() const noexcept { return vertices.size(); }
     /// @brief The number of triangles in the mesh
     int numTriangles() const noexcept { return triangles.size(); }
 

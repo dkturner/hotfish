@@ -1,6 +1,8 @@
 #define HOTFISH_SAUCE
 #include "common.hpp"
 #include <hotfish/scenegraph.hpp>
+#include <hotfish/physics/tensor.hpp>
+#include <dlpack/dlpack.h>
 #include <glm/glm.hpp>
 #include <glm/gtc/type_ptr.hpp>
 #include <stdexcept>
@@ -27,6 +29,101 @@ struct PythonDrawScope {
     void exit(py::args args) { context->present(); }
 };
 
+struct PyTensor {
+    HfTensor* handle = nullptr;
+    PyTensor() = default;
+    explicit PyTensor(HfTensor* t) noexcept : handle(t) {}
+    PyTensor(const PyTensor& other) {
+        handle = other.handle;
+        if (handle) hf_tensor_inc_ref(handle);
+    }
+    PyTensor& operator =(const PyTensor& other) {
+        if (this == &other) return *this;
+        if (handle) hf_tensor_dec_ref(handle);
+        handle = other.handle;
+        if (handle) hf_tensor_inc_ref(handle);
+        return *this;
+    }
+    ~PyTensor() {
+        if (handle) hf_tensor_dec_ref(handle);
+    }
+
+    static PyTensor zeros(py::tuple shape, DType dtype, py::object device, PyTensor like) {
+        std::vector<uint32_t> sdata;
+        sdata.reserve(shape.size());
+        for (auto obj : shape)
+            sdata.emplace_back(obj.cast<int>());
+        HfTensorDescriptor desc {};
+        desc.device = HfDevice { HF_DEVICE_CPU, 0 };
+        desc.dtype = uint32_t(dtype); // guaranteed compatible
+        desc.layout = HF_DENSE;
+        desc.ndim = sdata.size();
+        desc.shape = sdata.data();
+        desc.strides = nullptr;
+        HfTensor* handle;
+        if (hf_tensor_alloc(&handle, &desc) != HF_STATUS_OK)
+            throw std::runtime_error("error allocating tensor");
+        hf_tensor_zero(handle);
+        return PyTensor(handle);
+    }
+};
+
+static PyTensor py_from_dlpack(const py::capsule& cap) {
+    HfTensor* t = nullptr;
+    if (PyCapsule_IsValid(cap, "dltensor_versioned")) {
+        auto* managed = reinterpret_cast<DLManagedTensorVersioned*>(PyCapsule_GetPointer(cap, "dltensor_versioned"));
+        int st = hf_tensor_from_dlpack(managed, &t);
+        if (st != HF_STATUS_OK) throw std::runtime_error("cannot interpret dlpack tensor");
+        PyCapsule_SetName(cap.ptr(), "used_dltensor_versioned");
+        return PyTensor(t);
+    } else if (PyCapsule_IsValid(cap, "dltensor")) {
+        auto* legacy = reinterpret_cast<DLManagedTensor*>(PyCapsule_GetPointer(cap, "dltensor"));
+        int st = hf_tensor_from_dlpack_legacy(legacy, &t);
+        if (st != HF_STATUS_OK) throw std::runtime_error("cannot interpret dlpack tensor");
+        PyCapsule_SetName(cap.ptr(), "used_dltensor");
+        return PyTensor(t);
+    }
+    throw std::runtime_error("cannot find dltensor in capsule");
+}
+
+static py::capsule py_to_dlpack(const PyTensor& pt) {
+    if (!pt.handle) throw std::runtime_error("null tensor");
+    DLManagedTensorVersioned* managed = nullptr;
+    if (hf_tensor_to_dlpack(pt.handle, &managed) != HF_STATUS_OK || !managed)
+        throw std::runtime_error("cannot convert tensor to dlpack (is it sparse?)");
+    return py::capsule(
+        managed,
+        "dltensor_versioned",
+        [](PyObject* cap) {
+            if (PyCapsule_IsValid(cap, "dltensor_versioned")) {
+                auto* m = reinterpret_cast<DLManagedTensorVersioned*>(
+                    PyCapsule_GetPointer(cap, "dltensor_versioned")
+                );
+                if (m && m->deleter) m->deleter(m);
+            }
+        }
+    );
+}
+
+static py::capsule py_to_dlpack_legacy(const PyTensor& pt) {
+    if (!pt.handle) throw std::runtime_error("null tensor");
+    DLManagedTensor* managed = nullptr;
+    if (hf_tensor_to_dlpack_legacy(pt.handle, &managed) != HF_STATUS_OK || !managed)
+        throw std::runtime_error("cannot convert tensor to dlpack (is it sparse?)");
+    return py::capsule(
+        managed,
+        "dltensor",
+        [](PyObject* cap) {
+            if (PyCapsule_IsValid(cap, "dltensor")) {
+                auto* m = reinterpret_cast<DLManagedTensor*>(
+                    PyCapsule_GetPointer(cap, "dltensor")
+                );
+                if (m && m->deleter) m->deleter(m);
+            }
+        }
+    );
+}
+
 PYBIND11_MODULE(hotfish, hf) {
     hf.doc() = R"DOC(Python bindings for the hotfish library.
     
@@ -35,7 +132,27 @@ PYBIND11_MODULE(hotfish, hf) {
         Low-level access to Vulkan primitives is provided through the hotfish.direct
         module, and a higher-level API based on scene graphs and render graphs is
         available through the hotfish.pyscene module.
+
+        Physics support is provided in hotfish.physics.
     )DOC";
+
+    py::enum_<DType>(hf, "DType", R"DOC(Data types supported by tensor and rendering pipelines)DOC")
+        .value("float8",  DType::float8,  "8-bit float")
+        .value("float16", DType::float16, "16-bit float")
+        .value("float32", DType::float32, "32-bit float")
+        .value("float64", DType::float64, "64-bit float")
+        .value("int8",  DType::int8,  "8-bit integer")
+        .value("int16", DType::int16, "16-bit integer")
+        .value("int32", DType::int32, "32-bit integer")
+        .value("int64", DType::int64, "64-bit integer")
+        .value("uint8",  DType::uint8,  "8-bit unsigned integer")
+        .value("uint16", DType::uint16, "16-bit unsigned integer")
+        .value("uint32", DType::uint32, "32-bit unsigned integer")
+        .value("uint64", DType::uint64, "64-bit unsigned integer")
+        .export_values()
+    ;
+
+    /*---------------------------------- DIRECT API ---------------------------------------------------*/
 
     auto md = hf.def_submodule("direct", R"DOC(Python direct API for hotfish.
 
@@ -111,14 +228,6 @@ PYBIND11_MODULE(hotfish, hf) {
         .def("maxMultisampleLevel", &Window::maxMultisampleLevel)
         .def("windowSize", &Window::windowSize)
         .def_property_readonly("size", &Window::windowSize)
-    ;
-
-    py::enum_<DType> dtype(md, "DType", R"DOC(Data types supported by pipelines)DOC");
-    dtype
-        .value("float32", DType::float32, "32-bit float")
-        .value("float64", DType::float64, "64-bit float")
-        .value("int32", DType::int32, "32-bit integer")
-        .value("int64", DType::int64, "64-bit integer")
     ;
 
     py::enum_<MultisampleLevel> msLevel(md, "MultisampleLevel", "Multisampling levels");
@@ -301,8 +410,35 @@ PYBIND11_MODULE(hotfish, hf) {
         .def("__exit__", &PythonDrawScope::exit)
     ;
 
+    /*---------------------------------- PHYSICS API ---------------------------------------------------*/
 
-    /*------------- Declarative (retained) API ---------------------------------*/
+    auto pp = hf.def_submodule("physics", R"DOC(Hotfish physics API.
+
+        This module provides physics support with a tensor pipeline flavor that
+        interoperates nicely with numpy, tensorflow, pytorch, and other libraries
+        using the DLPack ABI.
+        )DOC");
+
+    py::class_<PyTensor>(pp, "Tensor")
+        .def_static("from_dlpack", &py_from_dlpack, "Create a tensor from a dlpack")
+        .def_static("zeros", &PyTensor::zeros, "Create a tensor filled with zeros",
+            py::arg("shape"), py::arg("dtype") = DType::float32, py::arg("device") = py::none(), py::kw_only(), py::arg("like") = PyTensor())
+        .def("to_dlpack", &py_to_dlpack, "Convert to a dlpack")
+        .def("__dlpack__", [](PyTensor& self, py::object stream, py::object max_version) {
+            (void)stream;
+            if (max_version.is_none()) {
+                return py_to_dlpack_legacy(self);
+            } else {
+                return py_to_dlpack(self);
+            }
+        }, py::arg("stream") = py::none(), py::arg("max_version") = py::none())
+        .def("__dlpack_device__", [](const PyTensor& self) {
+            if (!self.handle) throw std::runtime_error("Tensor is null");
+            return py::make_tuple(1, 0); // TODO - return correct device
+        })
+    ;
+
+    /*---------------------------------- GRAPH API ---------------------------------------------------*/
 
     auto ms = hf.def_submodule("pyscene", R"DOC(Python declarative API for hotfish.
 

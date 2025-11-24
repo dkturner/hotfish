@@ -14,6 +14,8 @@ set(hotfish_SOURCES
     descriptor.cc
     image.cc
     semaphore.cc
+    tensor.cc
+    tensor_cpu.cc
     physics.cc
     marionette_physics.cc
     rendergraph.cc
@@ -34,6 +36,7 @@ set(hotfish_SOURCES
 if(CMAKE_CUDA_COMPILER)
     set(CMAKE_CUDA_FLAGS "--expt-relaxed-constexpr")
     list(APPEND hotfish_SOURCES
+        tensor_cuda.cu
         physics.cu
         marionette_physics.cu
         )
@@ -88,6 +91,7 @@ target_include_directories(hotfish
     PUBLIC 
         ${PROJECT_SOURCE_DIR}/include 
         ${PROJECT_SOURCE_DIR}/extern/stb 
+        ${PROJECT_SOURCE_DIR}/extern/dlpack/include
         ${json_SOURCE_DIR}/include
 )
 target_link_libraries(hotfish 
