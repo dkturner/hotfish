@@ -11,8 +11,10 @@ HOTFISH_LOCAL const AvailableDevices& availableDevices() {
     if (dl.devices.size() == 0) {
         hotfish::Diagnostics::enable(std::cerr);
         dl.managers.emplace_back(createTensorCpuManager());
+#ifdef BUILDING_HOTFISH_CUDA_SUPPORT
         for (auto&& m : createTensorCudaManagers())
             dl.managers.emplace_back(std::move(m));
+#endif
         std::sort(dl.managers.begin(), dl.managers.end(),
             [](const TensorManagerPtr& a, const TensorManagerPtr& b) {
                 return a->computeScore() > b->computeScore();

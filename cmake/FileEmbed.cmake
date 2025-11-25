@@ -84,7 +84,7 @@ extern unsigned ${c_name}_size\;
     file(WRITE ${output_dir}/${c_name}.h
             ${output_h})
 
-    message("file_embed: ${file} ----> ${output_dir}/${c_name}.c")
+    # message("file_embed: ${file} ----> ${output_dir}/${c_name}.c")
 
     set(${generated_c} ${output_dir}/${c_name}.c PARENT_SCOPE)
 

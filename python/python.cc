@@ -1,10 +1,7 @@
 #define HOTFISH_SAUCE
-#include "common.hpp"
 #include <hotfish/scenegraph.hpp>
 #include <hotfish/physics/tensor.hpp>
 #include <dlpack/dlpack.h>
-#include <glm/glm.hpp>
-#include <glm/gtc/type_ptr.hpp>
 #include <stdexcept>
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
@@ -170,7 +167,7 @@ static PyTensor tensor_from_object(py::object obj) {
     return py_from_dlpack(dlpack);
 }
 
-PYBIND11_MODULE(hotfish, hf) {
+PYBIND11_MODULE(_hotfish, hf) {
     hf.doc() = R"DOC(Python bindings for the hotfish library.
     
         The hotfish library is higher-level interface to the Vulkan library. It

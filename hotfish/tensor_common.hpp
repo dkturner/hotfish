@@ -43,7 +43,10 @@ struct HfTensor {
 
 HOTFISH_LOCAL const AvailableDevices& availableDevices();
 HOTFISH_LOCAL TensorManagerPtr createTensorCpuManager();
+
+#ifdef BUILDING_HOTFISH_CUDA_SUPPORT
 HOTFISH_LOCAL std::vector<TensorManagerPtr> createTensorCudaManagers();
+#endif
 
 struct ComputeScore {
     static constexpr double wFlops = 1.0;

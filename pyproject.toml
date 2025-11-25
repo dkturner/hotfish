@@ -1,0 +1,30 @@
+[build-system]
+requires = [
+  "scikit-build-core>=0.9",
+  "pybind11>=2.10",
+]
+build-backend = "scikit_build_core.build"
+
+[project]
+name = "hotfish"
+version = "0.1.0"
+description = "Hotfish engine Python bindings"
+requires-python = ">=3.10"
+authors = [{ name = "David Turner" }]
+readme = "README.md"
+license = { text = "Apache Software License (Apache-2.0)" }
+classifiers = [
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3 :: Only",
+  "Programming Language :: C++",
+]
+
+[tool.scikit-build]
+build-dir = "build/skbuild-{wheel_tag}"
+cmake.minimum-version = "3.11"
+cmake.args = [
+  "-DHOTFISH_BUILD_SAMPLES=OFF",
+  "-DHOTFISH_BUILD_TESTS=OFF",
+  "-DHOTFISH_BUILD_DOC=OFF",
+  "-DHOTFISH_BUILD_PYTHON=ON",
+]

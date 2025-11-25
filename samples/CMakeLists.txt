@@ -44,6 +44,7 @@ set(FILES_TO_COPY
     hello_triangle.py
     teapot.py
 )
+
 foreach(FN ${FILES_TO_COPY})
     configure_file(${CMAKE_CURRENT_SOURCE_DIR}/${FN} ${CMAKE_CURRENT_BINARY_DIR}/${FN} COPYONLY)
 endforeach()
