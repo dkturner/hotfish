@@ -48,6 +48,24 @@ struct PyTensor {
         if (handle) hf_tensor_dec_ref(handle);
     }
 
+    py::tuple shape() const {
+        const HfTensorDescriptor* desc;
+        if (hf_tensor_descriptor(handle, &desc) != HF_STATUS_OK)
+            throw std::runtime_error("failed to get tensor descriptor");
+        std::vector<int> dims;
+        dims.reserve(desc->ndim);
+        for (int i = 0; i < desc->ndim; ++ i)
+            dims.push_back(desc->shape[i]);
+        return py::cast(dims);
+    }
+
+    hotfish::DType dtype() const {
+        const HfTensorDescriptor* desc;
+        if (hf_tensor_descriptor(handle, &desc) != HF_STATUS_OK)
+            throw std::runtime_error("failed to get tensor descriptor");
+        return hotfish::DType(desc->dtype);
+    }
+
     static PyTensor zeros(py::tuple shape, DType dtype, py::object device, PyTensor like) {
         std::vector<uint32_t> sdata;
         sdata.reserve(shape.size());
@@ -70,16 +88,24 @@ struct PyTensor {
 
 static PyTensor py_from_dlpack(const py::capsule& cap) {
     HfTensor* t = nullptr;
-    if (PyCapsule_IsValid(cap, "dltensor_versioned")) {
-        auto* managed = reinterpret_cast<DLManagedTensorVersioned*>(PyCapsule_GetPointer(cap, "dltensor_versioned"));
+    if (PyCapsule_IsValid(cap.ptr(), "dltensor_versioned")) {
+        auto* managed = reinterpret_cast<DLManagedTensorVersioned*>(PyCapsule_GetPointer(cap.ptr(), "dltensor_versioned"));
         int st = hf_tensor_from_dlpack(managed, &t);
         if (st != HF_STATUS_OK) throw std::runtime_error("cannot interpret dlpack tensor");
         PyCapsule_SetName(cap.ptr(), "used_dltensor_versioned");
         return PyTensor(t);
-    } else if (PyCapsule_IsValid(cap, "dltensor")) {
-        auto* legacy = reinterpret_cast<DLManagedTensor*>(PyCapsule_GetPointer(cap, "dltensor"));
+    } else if (PyCapsule_IsValid(cap.ptr(), "dltensor")) {
+        auto* legacy = reinterpret_cast<DLManagedTensor*>(PyCapsule_GetPointer(cap.ptr(), "dltensor"));
         int st = hf_tensor_from_dlpack_legacy(legacy, &t);
         if (st != HF_STATUS_OK) throw std::runtime_error("cannot interpret dlpack tensor");
+        PyCapsule_SetName(cap.ptr(), "used_dltensor");
+        return PyTensor(t);
+    } else {
+        auto* mt = reinterpret_cast<DLManagedTensor*>(
+            PyCapsule_GetPointer(cap.ptr(), nullptr));
+        if (!mt) throw std::runtime_error("cannot extract dlpack pointer");
+        int st = hf_tensor_from_dlpack_legacy(mt, &t);
+        if (st != HF_STATUS_OK) throw std::runtime_error("cannot interpret unnamed dlpack");
         PyCapsule_SetName(cap.ptr(), "used_dltensor");
         return PyTensor(t);
     }
@@ -122,6 +148,26 @@ static py::capsule py_to_dlpack_legacy(const PyTensor& pt) {
             }
         }
     );
+}
+
+static PyTensor tensor_from_object(py::object obj) {
+    const HfDevice* devs;
+    int n;
+    if (hf_available_devices(&devs, &n) != HF_STATUS_OK)
+        throw std::runtime_error("can't check compatible devices");
+    py::tuple d = obj.attr("__dlpack_device__")();
+    bool found = false;
+    for (int i = 0; i < n; ++i) {
+        if (devs[i].device_type == d[0].cast<int>() &&
+            devs[i].device_index == d[1].cast<int>()) {
+            found = true;
+            break;
+        }
+    }
+    if (!found)
+        throw std::runtime_error("no compatible hotfish compute device");
+    py::capsule dlpack = obj.attr("__dlpack__")();  // TODO: streams
+    return py_from_dlpack(dlpack);
 }
 
 PYBIND11_MODULE(hotfish, hf) {
@@ -419,23 +465,41 @@ PYBIND11_MODULE(hotfish, hf) {
         using the DLPack ABI.
         )DOC");
 
+    py::enum_<HfDeviceType>(pp, "DeviceType", "Compute device types")
+        .value("cpu", HF_DEVICE_CPU, "CPU device (always available)")
+        .value("cuda", HF_DEVICE_CUDA, "CUDA device (NVIDIA-only)")
+        .value("vulkan", HF_DEVICE_VULKAN, "Vulkan compute shader (generally available)")
+    ;
+    pp.def("get_compute_devices", []() {
+        std::vector<std::tuple<HfDeviceType, int>> r;
+        const HfDevice* devs;
+        int n;
+        if (hf_available_devices(&devs, &n) != HF_STATUS_OK) return r;
+        for (int i = 0; i < n; ++ i)
+            r.emplace_back(HfDeviceType(devs[i].device_type), int(devs[i].device_index));
+        return r;
+    }, "Get a list of available compute devices");
+
     py::class_<PyTensor>(pp, "Tensor")
-        .def_static("from_dlpack", &py_from_dlpack, "Create a tensor from a dlpack")
+        .def_static("from_dlpack", &tensor_from_object, "Create a tensor from an object supporting the __dlpack__ protocol")
         .def_static("zeros", &PyTensor::zeros, "Create a tensor filled with zeros",
             py::arg("shape"), py::arg("dtype") = DType::float32, py::arg("device") = py::none(), py::kw_only(), py::arg("like") = PyTensor())
-        .def("to_dlpack", &py_to_dlpack, "Convert to a dlpack")
         .def("__dlpack__", [](PyTensor& self, py::object stream, py::object max_version) {
             (void)stream;
-            if (max_version.is_none()) {
+            if (max_version.is_none())
                 return py_to_dlpack_legacy(self);
-            } else {
+            else
                 return py_to_dlpack(self);
-            }
         }, py::arg("stream") = py::none(), py::arg("max_version") = py::none())
         .def("__dlpack_device__", [](const PyTensor& self) {
             if (!self.handle) throw std::runtime_error("Tensor is null");
-            return py::make_tuple(1, 0); // TODO - return correct device
+            HfDevice dev;
+            if (hf_tensor_device(self.handle, &dev) != HF_STATUS_OK)
+                throw std::runtime_error("Unexpected error");
+            return py::make_tuple(dev.device_type, dev.device_index);
         })
+        .def_property_readonly("shape", &PyTensor::shape, "Gets the tensor's shape tuple")
+        .def_property_readonly("dtype", &PyTensor::dtype, "Gets the tensor's data type")
     ;
 
     /*---------------------------------- GRAPH API ---------------------------------------------------*/

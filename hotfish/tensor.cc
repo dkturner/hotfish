@@ -1,16 +1,26 @@
 #define HOTFISH_SAUCE
 
+#include <algorithm>
 #include <dlpack/dlpack.h>
 #include <hotfish/platform.hpp>
 #include "tensor_common.hpp"
+#include "debug.hpp"
 
 HOTFISH_LOCAL const AvailableDevices& availableDevices() {
     static AvailableDevices dl {};
     if (dl.devices.size() == 0) {
-        dl.devices.emplace_back(
-            dl.managers.emplace_back(createTensorCpuManager())->device);
+        hotfish::Diagnostics::enable(std::cerr);
+        dl.managers.emplace_back(createTensorCpuManager());
         for (auto&& m : createTensorCudaManagers())
-            dl.devices.emplace_back(dl.managers.emplace_back(std::move(m))->device);
+            dl.managers.emplace_back(std::move(m));
+        std::sort(dl.managers.begin(), dl.managers.end(),
+            [](const TensorManagerPtr& a, const TensorManagerPtr& b) {
+                return a->computeScore() > b->computeScore();
+            });
+        for (auto& m : dl.managers) {
+            hf_dbg("tensor", "detected device '{0}' with compute score {1}", m->name(), m->computeScore());
+            dl.devices.emplace_back(m->device);
+        }
     }
     return dl;
 }
@@ -230,6 +240,18 @@ HOTFISH_PUBLIC int hf_tensor_dec_ref(HfTensor* t) {
             t->storage.deleter(t->storage.deleter_ctx, t->storage.data);
         std::free(t);
     }
+    return HF_STATUS_OK;
+}
+
+HOTFISH_PUBLIC int hf_tensor_device(HfTensor* t, HfDevice* out) {
+    if (!t || !out) return HF_STATUS_BAD_ARG;
+    *out = t->descriptor.device;
+    return HF_STATUS_OK;
+}
+
+HOTFISH_PUBLIC int hf_tensor_descriptor(HfTensor* t, const HfTensorDescriptor** out) {
+    if (!t || !out) return HF_STATUS_BAD_ARG;
+    *out = &t->descriptor;
     return HF_STATUS_OK;
 }
 

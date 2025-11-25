@@ -1,15 +1,75 @@
 #define HOTFISH_SAUCE
 
-#include "tensor_common.hpp"
 #include <cstring>
+#include <fstream>
+#include <thread>
+#include "tensor_common.hpp"
+#include "debug.hpp"
 
-#include <iostream>
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#elif defined __linux__
+#include <sys/sysinfo.h>
+#elif defined __APPLE__
+#include <sys/types.h>
+#include <sys/sysctl.h>
+#endif
+
+static double getClockGHz() {
+#ifdef _WIN32
+    DWORD mhz = 0;
+    DWORD bufSize = sizeof(mhz);
+    RegGetValueA(HKEY_LOCAL_MACHINE,
+                 "HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0", "~MHz",
+                 RRF_RT_REG_DWORD, nullptr, &mhz, &bufSize);
+    return mhz / 1000.0;
+#else
+    std::ifstream stream("/sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq");
+    if (!stream.is_open())
+        return 4.0;
+    double khz;
+    stream >> khz;
+    return khz / 1000000.0;
+#endif
+}
+
+static uint64_t getMemorySizeBytes() {
+#if defined(_WIN32)
+    MEMORYSTATUSEX status;
+    status.dwLength = sizeof(status);
+    GlobalMemoryStatusEx(&status);
+    return status.ullTotalPhys;
+#elif defined(__APPLE__)
+    int mib[2] = {CTL_HW, HW_MEMSIZE};
+    uint64_t mem;
+    size_t len = sizeof(mem);
+    sysctl(mib, 2, &mem, &len, nullptr, 0);
+    return mem;
+#elif defined(__linux__)
+    struct sysinfo info;
+    sysinfo(&info);
+    return uint64_t(info.totalram) * uint64_t(info.mem_unit);
+#else
+    return 16 << 30;
+#endif
+}
 
 class CpuTensorManager : public TensorManager {
 public:
     CpuTensorManager() : TensorManager(HF_DEVICE_CPU, 0) {}
 
     std::string name() const override { return "CPU"; }
+
+    unsigned int computeScore() const override {
+        constexpr double flopsPerCorePerCycle = 16.0;
+        double totalFlopsPerCycle = flopsPerCorePerCycle * std::thread::hardware_concurrency();
+        double gflops = totalFlopsPerCycle * getClockGHz();
+        double memGB = getMemorySizeBytes() / (1024.0*1024.0*1024.0);
+        double bwGBs = 50 * memGB / 16;
+        double llus = 5;
+        return ComputeScore::estimate(gflops, memGB, bwGBs, llus);
+    }
 
     bool allocStorage(HfTensor* t) override {
         if (t->descriptor.layout != HF_DENSE) {
@@ -22,6 +82,7 @@ public:
                 ? 1
                 : t->descriptor.strides[0] * t->descriptor.shape[0]);
         t->storage.data = std::malloc(total);
+        if (!t->storage.data) return false;
         t->storage.deleter_ctx = nullptr;
         t->storage.deleter = [](void*, void* data) { 
             std::free(data); 
@@ -33,9 +94,6 @@ public:
 
     void zero(HfTensor* t) override {
         std:memset(t->storage.data, 0, t->storage.byte_size);
-        float* x = (float*)t->storage.data;
-        for (int i = 0; i < 3*6; ++ i)
-            x[i] = i + 1;
     }
 };
 

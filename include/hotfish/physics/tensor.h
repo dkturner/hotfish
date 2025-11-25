@@ -119,6 +119,12 @@ typedef void (*HfTensorDeleter)(void* context, void* data);
 /** Allocate a new tensor */
 HOTFISH_PUBLIC int hf_tensor_alloc(HfTensor** out, const HfTensorDescriptor* desc);
 
+/** Get the device that holds a tensor */
+HOTFISH_PUBLIC int hf_tensor_device(HfTensor* t, HfDevice* out);
+
+/** Get the tensor's descriptor */
+HOTFISH_PUBLIC int hf_tensor_descriptor(HfTensor* t, const HfTensorDescriptor** out);
+
 /** Set the contents of the tensor to zero */
 HOTFISH_PUBLIC int hf_tensor_zero(HfTensor* t);
 

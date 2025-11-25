@@ -2,6 +2,7 @@
 #define INC_HOTFISH_TENSOR_COMMON_HPP
 
 #include <atomic>
+#include <cmath>
 #include <memory>
 #include <string>
 #include <vector>
@@ -13,6 +14,7 @@ public:
     TensorManager(uint32_t deviceType, uint32_t deviceIndex) : device { deviceType, deviceIndex } {}
     virtual ~TensorManager() = default;
     virtual std::string name() const = 0;
+    virtual unsigned int computeScore() const = 0;
     virtual bool allocStorage(HfTensor* t) = 0;
     virtual void zero(HfTensor* t) = 0;
 };
@@ -42,5 +44,21 @@ struct HfTensor {
 HOTFISH_LOCAL const AvailableDevices& availableDevices();
 HOTFISH_LOCAL TensorManagerPtr createTensorCpuManager();
 HOTFISH_LOCAL std::vector<TensorManagerPtr> createTensorCudaManagers();
+
+struct ComputeScore {
+    static constexpr double wFlops = 1.0;
+    static constexpr double wBW    = 0.6;
+    static constexpr double wMem   = 0.3;
+    static constexpr double wLat   = 0.4;
+
+    static constexpr unsigned int estimate(double gflops, double memGB, double bwGBs, double llus) {
+        double score =
+            wFlops * std::log10(std::max(gflops, 1.0))
+            +  wBW * std::log10(std::max(bwGBs, 1.0))
+            + wMem * std::log10(std::max(memGB, 0.1))
+            - wLat * std::log10(std::max(llus, 1.0));
+        return (unsigned int)(1000.0 * score);
+    }
+};
 
 #endif // INC_HOTFISH_TENSOR_COMMON_HPP

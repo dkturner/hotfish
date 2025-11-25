@@ -2,6 +2,7 @@
 #define INC_HOTFISH_DEBUG_HPP
 
 
+#include <functional>
 #include <iostream>
 #include <sstream>
 #include <typeinfo>
