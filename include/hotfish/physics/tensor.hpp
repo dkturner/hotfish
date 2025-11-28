@@ -1,9 +1,346 @@
 #ifndef INC_HOTFISH_PHYSICS_TENSOR_HPP
 #define INC_HOTFISH_PHYSICS_TENSOR_HPP
 
+#include <initializer_list>
+#include <memory>
+#include <stdexcept>
+#include <type_traits>
+#include <vector>
 #include <hotfish/physics/tensor.h>
 
 namespace hotfish::physics {
+
+namespace {
+
+template <class T>
+struct is_init_list : std::false_type {};
+
+template <class U>
+struct is_init_list<std::initializer_list<U>> : std::true_type {};
+
+template <class T>
+inline constexpr bool is_init_list_v = is_init_list<T>::value;
+
+// Get rank and scalar type of a nested initializer_list
+template <class T>
+struct init_list_info {
+    static constexpr std::size_t rank = 0;
+    using scalar_type = T;
+};
+
+template <class U>
+struct init_list_info<std::initializer_list<U>> {
+private:
+    using inner = init_list_info<U>;
+
+public:
+    static constexpr std::size_t rank = inner::rank + 1;
+    using scalar_type = typename inner::scalar_type;
+};
+
+template <typename T, typename = void>
+struct valid_dtype {
+    static void do_assert() {
+        static_assert(std::is_same_v<void, void>, "invalid DType");
+    }
+};
+
+template<typename T>
+struct valid_dtype<T, std::enable_if_t<
+    std::is_same_v<T, float> || std::is_same_v<T, double> || 
+    std::is_same_v<T, int8_t> || std::is_same_v<T, int16_t> || 
+    std::is_same_v<T, int32_t> || std::is_same_v<T, int64_t> || 
+    std::is_same_v<T, uint8_t> || std::is_same_v<T, uint16_t> || 
+    std::is_same_v<T, uint32_t> || std::is_same_v<T, uint64_t>>> {
+    static void do_assert() {
+    }
+};
+
+} // anonymous namespace
+
+// provision for a future small-short-lived allocator
+template <typename T> using small_alloc = std::allocator<T>;
+using Shape = std::vector<uint32_t, small_alloc<uint32_t>>;
+
+/// @brief Helper class for writing tensor literals
+template <typename T>
+struct TensorLiteral {
+    /// Scalar type
+    using Scalar = T;
+    Shape shape;                          ///< Tensor shape
+    std::vector<T, small_alloc<T>> data;  ///< Values
+
+    /// @brief Construct from an initializer list
+    TensorLiteral(std::initializer_list<T> values) {
+        shape.push_back(values.size());
+        data.reserve(values.size());
+        data.insert(data.end(), values.begin(), values.end());
+    }
+
+    /// @brief Construct from a list of literals
+    TensorLiteral(std::initializer_list<TensorLiteral> nested) {
+        if (nested.size() == 0) return;
+        auto it = nested.begin();
+        auto inner_shape = it->shape;
+        std::size_t inner_elems = it->data.size();
+        for (const auto& lit : nested)
+            if (lit.shape != inner_shape)
+                throw std::runtime_error("non-rectangular Tensor initializer");
+        shape.push_back(nested.size());
+        shape.insert(shape.end(), inner_shape.begin(), inner_shape.end());
+        data.reserve(inner_elems * nested.size());
+        for (const auto& lit : nested)
+            data.insert(data.end(), lit.data.begin(), lit.data.end());
+    }
+};
+
+/// @brief Tensor representing a multidimensional array in device or main memory
+class Tensor {
+    HfDevice dev = {};
+    HfTensor* h = nullptr;
+    Shape s;
+    std::vector<HfTensor*, small_alloc<HfTensor*>> inputs {};
+    std::vector<void*, small_alloc<void*>> consts {};
+    std::vector<HfTeopOpcode, small_alloc<HfTeopOpcode>> ops{};
+    uint32_t dt = 0;
+
+   public:
+    /// @brief Copy constructor
+    Tensor(const Tensor& other) : h(other.h), s(other.s), dev(other.dev), dt(other.dt) {
+        hf_tensor_inc_ref(h);
+    }
+    /// @brief Move constructor
+    Tensor(Tensor&& other) noexcept = default;
+    /// @brief Copy assignment
+    Tensor& operator = (const Tensor& other) {
+        if (h) hf_tensor_dec_ref(h);
+        dev = other.dev;
+        h = other.h;
+        s = other.s;
+        inputs = other.inputs;
+        consts = other.consts;
+        ops = other.ops;
+        if (h) hf_tensor_inc_ref(h);
+        return *this;
+    }
+    /// @brief Move assignment
+    Tensor& operator = (Tensor&& other) noexcept = default;
+
+    /// @brief Take ownership of an `HfTensor` handle
+    HOTFISH_PUBLIC explicit Tensor(HfTensor* handle);
+
+    /// @brief Construct from a tensor literal
+    template <typename Scalar>
+    Tensor(const TensorLiteral<Scalar>& array) {
+        HfTensorDescriptor d;
+        dev = defaultDevice();
+        dt = dtypeOf(Scalar());
+        s = array.shape;
+        d.device = dev;
+        d.dtype = dt;
+        d.layout = HF_DENSE;
+        d.ndim = s.size();
+        d.shape = s.data();
+        d.strides = nullptr; // will be computed
+        hf_tensor_alloc(&h, &d);
+        hf_tensor_set_data(h, array.data.data());
+    }
+
+    /// @brief Construct from float literals
+    Tensor(std::initializer_list<float> x) : Tensor(TensorLiteral<float>(x)) {}
+    /// @brief Construct from float literals
+    Tensor(std::initializer_list<TensorLiteral<float>> x) : Tensor(TensorLiteral<float>(x)) {}
+
+    ~Tensor() {
+        if (h) hf_tensor_dec_ref(h);
+        for (auto t : inputs) hf_tensor_dec_ref(t);
+    }
+
+    /// @brief Get the shape of the tensor
+    const Shape& shape() const { return s; }
+
+    template <typename T>
+    std::vector<T> data() const {
+        if (h) {
+            throw std::runtime_error("not implemented");
+        } else if (ops.size() == 0) {
+            return std::vector<T>();
+        } else {
+            Tensor out = like(*this);
+            compute(out);
+            return out.data<T>();
+        }
+    }
+
+    /// @brief Add two tensors elementwise
+    friend Tensor operator+(const Tensor& a, const Tensor& b) {
+        return elementaryOp(HF_TEOP_ADD, a, b);
+    }
+
+    /// @brief Subtract two tensors elementwise
+    friend Tensor operator-(const Tensor& a, const Tensor& b) {
+        return elementaryOp(HF_TEOP_SUB, a, b);
+    }
+
+    /// @brief Multiply two tensors elementwise
+    friend Tensor operator*(const Tensor& a, const Tensor& b) {
+        return elementaryOp(HF_TEOP_MUL, a, b);
+    }
+
+    /// @brief Safe-divide two tensors elementwise
+    friend Tensor operator/(const Tensor& a, const Tensor& b) {
+        return elementaryOp(HF_TEOP_SAFEDIV, a, b);
+    }
+
+    /// @brief Get the default device for new tensors
+    static const HfDevice& defaultDevice() {
+        return defDev();
+    }
+
+    /// @brief Set the default device for new tensors
+    static void defaultDevice(const HfDevice& dev) {
+        defDev() = dev;
+    }
+
+    /// @brief Construct a tensor similar to another
+    /// @param t Tensor to use as a template
+    /// @return A tensor with the same shape and dtype as `t`
+    static Tensor like(const Tensor& t) {
+        const HfTensorDescriptor d {
+            .device = t.dev,
+            .dtype = t.dt,
+            .layout = HF_DENSE,
+            .ndim = uint32_t(t.s.size()),
+            .shape = const_cast<uint32_t*>(t.s.data()),
+            .strides = nullptr
+        };
+        HfTensor* h;
+        if (hf_tensor_alloc(&h, &d) != HF_STATUS_OK)
+            throw std::runtime_error("error allocating tensor");
+        return Tensor(h);
+    }
+
+private:
+    enum BroadcastResult {
+        BC_NO_CHANGE = 0,
+        BC_LEFT      = 1,
+        BC_RIGHT     = 2,
+        BC_BOTH      = 3,
+        BC_INCOMPAT  = -1
+    };
+
+    template<typename T>
+    static uint32_t dtypeOf(T) { valid_dtype<T>::do_assert(); return 0; }
+    static uint32_t dtypeOf(float) { return HF_FLOAT32; }
+
+    static HfDevice chooseDev() {
+        const HfDevice* devs;
+        int count;
+        hf_available_devices(&devs, &count);
+        return devs[0];
+    }
+
+    static HfDevice& defDev() {
+        static HfDevice dev = chooseDev();
+        return dev;
+    }
+
+    HOTFISH_PUBLIC void compute(Tensor& out) const;
+
+    static inline HfTeopOpcode op(int opcode, int flags, int arg1 = 0, int arg2 = 0) {
+        return {
+            uint8_t(opcode),
+            uint8_t(flags),
+            uint8_t(arg1),
+            uint8_t(arg2)
+        };
+    }
+
+    static inline Tensor elementaryOp(int opcode, const Tensor& a, const Tensor& b) {
+        if (a.dev.device_index != b.dev.device_index || a.dev.device_type != b.dev.device_type)
+            throw std::runtime_error("attempt to combine tensors from different devices");
+        if (a.dt != b.dt)
+            throw std::runtime_error("not implemented");
+        Shape shape;
+        auto bc = broadcastShape(a, b, shape);
+        if (bc == BC_INCOMPAT)
+            throw std::runtime_error("can't broadcast shapes");
+        // TODO: check whether we're exceeding limits on TEOP kernel parameters
+        Tensor t(nullptr);
+        t.dev = a.dev;
+        t.dt = a.dt;
+        t.s = shape;
+        t.inputs.reserve(std::max(a.inputs.size(), size_t(1)) +
+                         std::max(b.inputs.size(), size_t(1)));
+        t.consts.reserve(a.consts.size() + b.consts.size());
+        t.ops.reserve(1 + std::max(a.ops.size(), size_t(1)) +
+                      std::max(b.ops.size(), size_t(1)));
+        if (a.ops.size() == 0) {
+            hf_tensor_inc_ref(a.h);
+            t.inputs.push_back(a.h);
+            t.ops.emplace_back(op(HF_TEOP_LOAD, HF_TEOP_ARG1_INPUT, 0, 0));
+        } else {
+            for (auto pi : a.inputs) {
+                hf_tensor_inc_ref(pi);
+                t.inputs.push_back(pi);
+            }
+            t.consts.insert(t.consts.end(), a.consts.begin(), a.consts.end());
+            t.ops.insert(t.ops.end(), a.ops.begin(), a.ops.end());
+        }
+        if (b.ops.size() == 0) {
+            hf_tensor_inc_ref(b.h);
+            int idx = t.inputs.size();
+            t.inputs.push_back(b.h);
+            t.ops.emplace_back(op(HF_TEOP_LOAD, HF_TEOP_ARG1_INPUT, idx, 0));
+        } else {
+            int i_ofs = t.inputs.size();
+            int k_ofs = t.consts.size();
+            for (auto pi : b.inputs) {
+                hf_tensor_inc_ref(pi);
+                t.inputs.push_back(pi);
+            }
+            t.consts.insert(t.consts.end(), b.consts.begin(), b.consts.end());
+            for (auto op : b.ops) {
+                switch (op.flags & HF_TEOP_ARG1_LOC) {
+                    case HF_TEOP_ARG1_INPUT: op.arg1 += i_ofs; break;
+                    case HF_TEOP_ARG1_CONST: op.arg1 += k_ofs; break;
+                }
+                switch (op.flags & HF_TEOP_ARG2_LOC) {
+                    case HF_TEOP_ARG2_INPUT: op.arg2 += i_ofs; break;
+                    case HF_TEOP_ARG2_CONST: op.arg2 += k_ofs; break;
+                }
+                t.ops.push_back(op);
+            }
+        }
+        t.ops.emplace_back(op(opcode, HF_TEOP_ARG1_STACK | HF_TEOP_ARG2_STACK, 0, 0));
+        return t;
+    }
+
+    static inline BroadcastResult broadcastShape(const Tensor& a, const Tensor& b, Shape& shape) {
+        BroadcastResult r = BC_NO_CHANGE;
+        shape.resize(std::max(a.s.size(), b.s.size()));
+        int j = a.s.size() - 1;
+        int k = b.s.size() - 1;
+        int p = shape.size() - 1;
+        for (int i = 0; i < shape.size(); ++ i) {
+            int x = j < 0 ? 1 : a.s[j];
+            int y = k < 0 ? 1 : b.s[k];
+            if (x == y) {
+                shape[p] = x;
+            } else if (x == 1) {
+                r = BroadcastResult(r | BC_LEFT);
+                shape[p] = y;
+            } else if (y == 1) {
+                r = BroadcastResult(r | BC_RIGHT);
+                shape[p] = x;
+            } else {
+                return BC_INCOMPAT;
+            }
+            --j; --k; --p;
+        }
+        return r;
+    }
+};
 
 } // namespace hotfish::physics
 

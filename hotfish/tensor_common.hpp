@@ -5,26 +5,11 @@
 #include <cmath>
 #include <memory>
 #include <string>
+#include <unordered_map>
 #include <vector>
 #include <hotfish/physics/tensor.hpp>
 
-class TensorManager {
-public:
-    const HfDevice device;
-    TensorManager(uint32_t deviceType, uint32_t deviceIndex) : device { deviceType, deviceIndex } {}
-    virtual ~TensorManager() = default;
-    virtual std::string name() const = 0;
-    virtual unsigned int computeScore() const = 0;
-    virtual bool allocStorage(HfTensor* t) = 0;
-    virtual void zero(HfTensor* t) = 0;
-};
-
-using TensorManagerPtr = std::unique_ptr<TensorManager>;
-
-struct AvailableDevices {
-    std::vector<TensorManagerPtr> managers;
-    std::vector<HfDevice> devices;
-};
+class TensorManager;
 
 struct HfTensorStorage {
     void* data;
@@ -39,6 +24,27 @@ struct HfTensor {
     TensorManager* manager;
     HfTensorDescriptor descriptor;
     HfTensorStorage storage;
+    std::size_t totalDim;
+};
+
+class TensorManager {
+public:
+    const HfDevice device;
+    TensorManager(uint32_t deviceType, uint32_t deviceIndex) : device { deviceType, deviceIndex } {}
+    virtual ~TensorManager() = default;
+    virtual std::string name() const = 0;
+    virtual unsigned int computeScore() const = 0;
+    virtual bool allocStorage(HfTensor* t) = 0;
+    virtual void zero(HfTensor* t) = 0;
+    virtual void setData(HfTensor* t, const void* data) = 0;
+    virtual void teop(HfTensor* t, const HfTensorElementOpsExpr& expr) = 0;
+};
+
+using TensorManagerPtr = std::unique_ptr<TensorManager>;
+
+struct AvailableDevices {
+    std::vector<TensorManagerPtr> managers;
+    std::vector<HfDevice> devices;
 };
 
 HOTFISH_LOCAL const AvailableDevices& availableDevices();

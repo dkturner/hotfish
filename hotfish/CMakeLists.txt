@@ -78,6 +78,7 @@ if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
 endif()
 if(CMAKE_CUDA_COMPILER)
     target_compile_definitions(hotfish PUBLIC BUILDING_HOTFISH_CUDA_SUPPORT)
+    set_property(TARGET hotfish PROPERTY CUDA_STANDARD 20)
 endif()
 # target_compile_definitions(hotfish PRIVATE HOTFISH_TRACE)
 target_include_directories(hotfish 

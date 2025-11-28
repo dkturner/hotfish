@@ -1564,10 +1564,6 @@ struct VertexSplitMap {
     inline int topoVertex(int renderVertex) const { return r2t[renderVertex]; }
     /// @brief Get the number of corners associated with a render vertex
     inline int cornerCount(int renderVertex) const { return n_c[renderVertex]; }
-
-    inline void copyAttributes(const DynamicAttributeSet& corners, const DynamicAttributeSet& renderVerts) {
-
-    }
 };
 
 template <typename... Args>

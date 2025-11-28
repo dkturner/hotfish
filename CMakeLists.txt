@@ -1,8 +1,4 @@
-cmake_minimum_required(VERSION 3.11...3.26)
-
-if(${CMAKE_VERSION} VERSION_LESS 3.12)
-    cmake_policy(VERSION ${CMAKE_MAJOR_VERSION}.${CMAKE_MINOR_VERSION})
-endif()
+cmake_minimum_required(VERSION 3.18)
 
 project(hotfish VERSION 0.1.0 LANGUAGES CXX C)
 set(CMAKE_CXX_VISIBILITY_PRESET hidden)

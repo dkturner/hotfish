@@ -6,6 +6,7 @@ set(test_LIST
     geometry
     threading
     linalg
+    tensor
 )
 
 enable_testing()

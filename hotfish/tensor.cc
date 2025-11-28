@@ -9,7 +9,6 @@
 HOTFISH_LOCAL const AvailableDevices& availableDevices() {
     static AvailableDevices dl {};
     if (dl.devices.size() == 0) {
-        hotfish::Diagnostics::enable(std::cerr);
         dl.managers.emplace_back(createTensorCpuManager());
 #ifdef BUILDING_HOTFISH_CUDA_SUPPORT
         for (auto&& m : createTensorCudaManagers())
@@ -60,13 +59,13 @@ static HfTensor* alloc_tensor_with_desc(const HfTensorDescriptor* desc) {
     size_t stride = 1;
     for (int i = desc->ndim - 1; i >= 0; --i) {
         t->descriptor.shape[i] = desc->shape[i];
-        if (desc->strides) {
+        if (desc->strides)
             t->descriptor.strides[i] = desc->strides[i];
-        } else {
+        else
             t->descriptor.strides[i] = stride;
-            stride *= desc->shape[i];
-        }
+        stride *= desc->shape[i];
     }
+    t->totalDim = stride;
     return t;
 }
 
@@ -76,7 +75,7 @@ static uint32_t dl_to_hf_dtype(const DLDataType& dt) {
     switch (dt.code) {
         case kDLFloat: type = HF_FLOAT8; break;
         case kDLInt:   type = HF_INT8; break;
-        case kDLBool:
+        case kDLBool:  type = HF_UINT8; break;
         case kDLUInt:  type = HF_UINT8; break;
         default: return -1u;
     }
@@ -206,6 +205,48 @@ static int toDLPack(HfTensor* t, ManagedTensor** out) {
     return HF_STATUS_OK;
 }
 
+template <typename Shape>
+inline static uint32_t totalDim(const Shape& shape) {
+    uint32_t t = 1;
+    for (auto d : shape) t *= d;
+    return t;
+}
+
+namespace hotfish::physics {
+
+Tensor::Tensor(HfTensor* handle) : h(handle) {
+    if (h) {
+        dev = h->descriptor.device;
+        dt = h->descriptor.dtype;
+        s.reserve(h->descriptor.ndim);
+        for (int i = 0; i < h->descriptor.ndim; ++i)
+            s.push_back(h->descriptor.shape[i]);
+    }
+}
+
+void Tensor::compute(Tensor& out) const {
+    // TODO: validate size of expression against limits
+    HfTensorElementOpsExpr expr;
+    expr.dtype = dt;
+    expr.nops = ops.size();
+    expr.total_dim = totalDim(s);
+    expr.ndim = s.size();
+    uint32_t stride = 1;
+    for (int i = s.size() - 1; i >= 0; -- i) {
+        expr.shape[i] = s[i];
+        expr.strides[i] = stride;
+        stride *= s[i];
+    }
+    for (int i = 0; i < inputs.size(); ++ i)
+        expr.inputs[i] = inputs[i];
+    for (int i = 0; i < consts.size(); ++ i)
+        expr.consts[i].vp = consts[i];
+    for (int i = 0; i < expr.nops; ++ i)
+        expr.ops[i].opcode = ops[i];
+    out.h->manager->teop(out.h, expr);
+}
+
+} // namespace hotfish::physics
 
 extern "C" {
 
@@ -280,6 +321,7 @@ HOTFISH_PUBLIC int hf_tensor_to_buffer(HfTensor* t, HfTensorDescriptor* out_desc
     if (!t || !out_data || !out_byte_offset || !out_byte_offset || !out_desc)
         return HF_STATUS_BAD_ARG;
     if (t->descriptor.layout != HF_DENSE) return HF_STATUS_UNSUPPORTED;
+    if (t->descriptor.device.device_type != HF_DEVICE_CPU) return HF_STATUS_UNSUPPORTED;
     *out_data = t->storage.data;
     *out_byte_offset = t->storage.byte_offset;
     *out_byte_size = t->storage.byte_size;
@@ -303,6 +345,7 @@ HOTFISH_PUBLIC int hf_tensor_from_dlpack(DLManagedTensorVersioned* managed, HfTe
 }
 
 HOTFISH_PUBLIC int hf_tensor_to_dlpack(HfTensor* t, DLManagedTensorVersioned** out) {
+    if (!t || !out) return HF_STATUS_BAD_ARG;
     int code = toDLPack(t, out);
     if (code != HF_STATUS_OK) return code;
     (*out)->version.major = DLPACK_MAJOR_VERSION;
@@ -312,26 +355,23 @@ HOTFISH_PUBLIC int hf_tensor_to_dlpack(HfTensor* t, DLManagedTensorVersioned** o
 }
 
 HOTFISH_PUBLIC int hf_tensor_zero(HfTensor* t) {
-    t->manager->zero(t);
+    if (!t) return HF_STATUS_BAD_ARG;
+    try {
+        t->manager->zero(t);
+    } catch(...) {
+        return HF_STATUS_ERROR;
+    }
     return HF_STATUS_OK;
 }
 
-int hf_squiggle(HfTensor* t) {
-    std::vector<int> di(t->descriptor.ndim, 0);
-    uint64_t k = 0;
-    float* s = (float*)t->storage.data;
-    next:
-        *s = k;
-        ++s;
-        ++k;
-        for (int i = di.size() - 1; i >= 0; ++ i) {
-            if (++di[i] < t->descriptor.shape[i])
-                goto next;
-            di[i] = 0;
-            k &= ~(0xf << ((di.size() - 1 - i)*8));
-            k += 1 << ((di.size() - i)*8);
-        }
-    return 0;
+HOTFISH_PUBLIC int hf_tensor_set_data(HfTensor* t, const void* data) {
+    if (!t) return HF_STATUS_BAD_ARG;
+    try {
+        t->manager->setData(t, data);
+    } catch(...) {
+        return HF_STATUS_ERROR;
+    }
+    return HF_STATUS_OK;
 }
 
 }  // extern "C"

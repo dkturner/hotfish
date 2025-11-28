@@ -1,0 +1,20 @@
+#include <hotfish/physics/tensor.hpp>
+
+#include "ut.hpp"
+#include <typeinfo>
+
+using namespace hotfish::physics;
+
+int main() {
+    using namespace boost::ut;
+
+    "tensor_basic_expr"_test = [] {
+        expect(sizeof(HfTeopBytecode) == 4_i);
+        expect(sizeof(HfConstantValue) == 8_i);
+        expect(sizeof(HfTensorElementOpsExpr) == 512_i);
+        auto a = Tensor({{0.2f, 0.3f}, {0.5f, 0.7f}});
+        Tensor b({{0.8f, 0.7f}, {0.5f, 0.3f}});
+        auto c = a + b * a;
+        auto d = c.data<float>();
+    };
+}

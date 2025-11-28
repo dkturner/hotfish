@@ -88,6 +88,16 @@ public:
     void zero(HfTensor* t) override {
         cudaMemset(t->storage.data, 0, t->storage.byte_size);
     }
+
+    void setData(HfTensor* t, const void* data) override {
+        if (t->descriptor.layout != HF_DENSE)
+            throw std::logic_error("not implemented");
+        cudaMemcpy(t->storage.data, data, t->storage.byte_size, cudaMemcpyHostToDevice);
+    }
+
+    void teop(HfTensor* t, const HfTensorElementOpsExpr& expr) override {
+        throw std::logic_error("not implemented");
+    }
 };
 
 HOTFISH_LOCAL std::vector<TensorManagerPtr> createTensorCudaManagers() {

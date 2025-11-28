@@ -31,11 +31,19 @@
 #define HOTFISH_PUBLIC __attribute__((visibility("default")))
 #define HOTFISH_LOCAL __attribute__((visibility("hidden")))
 #else
-#define HOTFISH_PUBLIC
-#define HOTFISH_LOCAL
+#define HOTFISH_PUBLIC  /**< Exported symbol */
+#define HOTFISH_LOCAL   /**< Internal linkage */
 #endif
 #endif
 #endif /* not defined HOTFISH_PUBLIC */
+
+#if defined(__GNUC__) || defined(__clang__)
+#define HF_PACK(Decl) Decl __attribute__((__packed__))
+#elif defined(_MSC_VER)
+#define HF_PACK(Decl) __pragma(pack(push, 1)) Decl __pragma(pack(pop))
+#else
+#error "Compiler not supported"
+#endif
 
 #ifdef __cplusplus
 extern "C" {
@@ -59,10 +67,10 @@ enum HfDeviceType {
 };
 
 /** Device identifier */
-struct HfDevice {
+typedef struct HfDevice {
     uint32_t device_type;  /**< One of `HfDeviceType` */
     uint32_t device_index; /**< Device index (device-specific) */
-};
+} HfDevice;
 
 /** Data types for tensor storage, compatible with hotfish::DType */
 enum HfDType {
@@ -89,17 +97,126 @@ enum HfTensorLayout {
 };
 
 /** Tensor descriptor */
-struct HfTensorDescriptor {
+typedef struct HfTensorDescriptor {
     HfDevice device;   /**< Device storing the tensor */
     uint32_t dtype;    /**< From the `HfDType` enumeration */
     uint32_t layout;   /**< From the `HfTensorLayout` enumeration */
     uint32_t ndim;     /**< Number of dimensions */
     uint32_t* shape;   /**< Shape array */
     uint32_t* strides; /**< Strides array, or nullptr if compact */
-};
+} HfTensorDescriptor;
 
 /** Tensor type (opaque) */
 typedef struct HfTensor HfTensor;
+
+/** Elementwise operations on tensors */
+enum HfTeopOperation {
+    HF_TEOP_NOOP    = 0x00,      /**< No operation */
+    HF_TEOP_LOAD    = 0x01,      /**< Load arg1 onto the stack */
+    HF_TEOP_ADD     = 0x02,      /**< Add */
+    HF_TEOP_SUB     = 0x03,      /**< Subtract */
+    HF_TEOP_MUL     = 0x04,      /**< Multiply */
+    HF_TEOP_DIV     = 0x05,      /**< Divide */
+    HF_TEOP_SAFEDIV = 0x06,      /**< Divide, unless the denominator is zero, in which case store zero */
+    HF_TEOP_FMA     = 0x07,      /**< Fused multiply-add */
+    HF_TEOP_NEG     = 0x08,      /**< Negate */
+    HF_TEOP_EXP     = 0x09,      /**< Exponentiate */
+    HF_TEOP_LN      = 0x0A,      /**< Natural logarithm */
+    HF_TEOP_SQRT    = 0x0B,      /**< Square root */
+    HF_TEOP_POW     = 0x0C,      /**< Raise to a power */
+    HF_TEOP_CLAMP   = 0x0D,      /**< Clamp top of stack to range given by arguments */
+    HF_TEOP_MIX     = 0x0E       /**< Linear interpolate between arg 1 and arg 2 using top-of-stack */
+};
+
+/** @brief Tensor opcodes for primitive elementwise ops
+ * 
+ * The bytecode layout is (little-endian): [opcode] [flags] [arg1] [arg2]
+ * Flags will indicate whether the argument is popped from the stack, or
+ * looked up in either the `inputs` or `consts` array.
+ * 
+ * If both arguments are on the stack, arg2 will be popped first, so that
+ * for example when performing a division the numerator must be calculated
+ * before the denominator.
+ * 
+ * In the case of `HF_TEOP_CLAMP` and `HF_TEOP_MIX`, if any of arg1 and arg2
+ * are stack-based, these will be popped first, followed by the value to
+ * clamp or the mixing factor respectively.
+ * 
+ */
+HF_PACK(typedef struct HfTeopOpcode {
+    uint8_t op;    /**< The operation */
+    uint8_t flags; /**< The flags */
+    uint8_t arg1;  /**< The first argument location */
+    uint8_t arg2;  /**< The second argument location */
+}) HfTeopOpcode;
+
+/** Union to treat bytecode as a 32-bit word or an opcode struct */
+typedef union HfTeopBytecode {
+    HfTeopOpcode opcode; /**< Opcode structure */
+    uint32_t bytecode;   /**< Bytecode value */
+} HfTeopBytecode;
+
+/** Flags component of an elementwise operation opcode */
+enum HfTeopFlags {
+    HF_TEOP_ARG1_STACK = 0x01, /**< Arg1 is popped from the stack */
+    HF_TEOP_ARG1_INPUT = 0x02, /**< Arg1 is in the `input` array */
+    HF_TEOP_ARG1_CONST = 0x03, /**< Arg1 is in the `const` array */
+    HF_TEOP_ARG1_LOC   = 0x03, /**< Bitmask for arg1's location */
+    HF_TEOP_ARG2_STACK = 0x04, /**< Arg2 is popped from the stack */
+    HF_TEOP_ARG2_INPUT = 0x08, /**< Arg2 is in the `input` array */
+    HF_TEOP_ARG2_CONST = 0x0C, /**< Arg2 is in the `const` array */
+    HF_TEOP_ARG2_LOC   = 0x0C, /**< Bitmask for arg2's location */
+};
+
+#define HF_TEOP_MAX_DIMS    8  /**< Max dimensions for elementwise ops expression */
+#define HF_TEOP_MAX_INPUTS 19  /**< Max inputs in an elementwise ops expression */
+#define HF_TEOP_MAX_CONSTS 19  /**< Max constants in an elementwise ops expression */
+#define HF_TEOP_MAX_OPS    32  /**< Max operations in an elementwise ops expression */
+
+/** @brief A constant value passed to an elementwise primitive operation expression */
+typedef union HfConstantValue {
+    uint8_t u8;    /**< 8-bit unsigned */
+    uint16_t u16;  /**< 16-bit unsigned */
+    uint32_t u32;  /**< 32-bit unsigned */
+    uint64_t u64;  /**< 64-bit unsigned */
+    float f;       /**< 32-bit floating point */
+    double d;      /**< 64-bit floating point */
+    int8_t i8;     /**< 8-bit signed */
+    int16_t i16;   /**< 16-bit signed */
+    int32_t i32;   /**< 32-bit signed */
+    int64_t i64;   /**< 64-bit signed */
+    void* vp;      /**< Pointer type (internal use only) */
+} HfConstantValue;
+
+/** @brief An expression in terms of elementwise primitive tensor ops
+ * 
+ * Rather than implementing many tiny kernels, we have a very simple stack-based interpreter
+ * for primitive elementwise operations on tensors. This allows, for example, passing an
+ * argument like `9.8 * velocity` to a physics function without launching a kernel to
+ * run the multiplication. Because every thread takes the same branches, this is relatively
+ * compute-efficient (outweighing the launch latency significantly). However, it means that
+ * a 512-byte structure is passed for each tensor argument, which limits the number of
+ * physics function arguments to 8 on older architectures which have a limit of 4,096 bytes
+ * for kernel launch arguments.
+ */
+HF_PACK(typedef struct HfTensorElementOpsExpr {
+    uint32_t dtype;                             /**< DType of the resulting expression elements */
+    uint32_t nops;                              /**< Number of operations */
+    uint32_t total_dim;                         /**< Total dimension of the data */
+    uint32_t ndim;                              /**< Number of dimensions */
+    uint32_t shape[HF_TEOP_MAX_DIMS];           /**< Tensor shape */
+    uint32_t strides[HF_TEOP_MAX_DIMS];         /**< Strides */
+    void* inputs[HF_TEOP_MAX_INPUTS];           /**< Input tensors */
+    HfConstantValue consts[HF_TEOP_MAX_CONSTS]; /**< Input constants (must be correct dtype) */
+    HfTeopBytecode ops[HF_TEOP_MAX_OPS];        /**< Operations to perform */
+    /** Padding to 512 bytes */
+    uint32_t pad_[512/4 - (
+        4 +
+        2*HF_TEOP_MAX_DIMS +
+        2*(HF_TEOP_MAX_INPUTS + HF_TEOP_MAX_CONSTS) +
+        HF_TEOP_MAX_OPS
+    )];
+}) HfTensorElementOpsExpr;
 
 /** Get the size of a dtype */
 static inline size_t hf_dtype_byte_size(uint32_t dtype) {
@@ -127,6 +244,9 @@ HOTFISH_PUBLIC int hf_tensor_descriptor(HfTensor* t, const HfTensorDescriptor** 
 
 /** Set the contents of the tensor to zero */
 HOTFISH_PUBLIC int hf_tensor_zero(HfTensor* t);
+
+/** Set tensor data */
+HOTFISH_PUBLIC int hf_tensor_set_data(HfTensor* t, const void* data);
 
 /** Construct a tensor from a non-owned buffer */
 HOTFISH_PUBLIC int hf_tensor_from_buffer(
@@ -158,7 +278,30 @@ HOTFISH_PUBLIC int hf_tensor_from_dlpack_legacy(struct DLManagedTensor* managed,
 /** Export HfTensor as DLManagedTensor */
 HOTFISH_PUBLIC int hf_tensor_to_dlpack_legacy(HfTensor* t, struct DLManagedTensor** out);
 
-HOTFISH_PUBLIC int hf_squiggle(HfTensor* t);
+/** Convenience function to pass a reference to a tensor as a function argument */
+static inline HfTensorElementOpsExpr hf_tensor_arg(HfTensor* t) {
+    int i;
+    HfTensorElementOpsExpr r;
+    const HfTensorDescriptor* d;
+    r.nops = 0; /* passing nops = 0 will provoke an error in physics functions */
+    if (hf_tensor_descriptor(t, &d) != HF_STATUS_OK) return r;
+    r.dtype = d->dtype;
+    r.total_dim = 1;
+    r.ndim = d->ndim;
+    if (r.ndim > HF_TEOP_MAX_DIMS) return r;
+    for (i = 0; i < r.ndim; ++ i) {
+        r.shape[i] = d->shape[i];
+        r.strides[i] = d->strides[i];
+        r.total_dim *= d->shape[i];
+    }
+    r.inputs[0] = t;
+    r.nops = 1;
+    r.ops[0].opcode.op = HF_TEOP_LOAD;
+    r.ops[0].opcode.flags = HF_TEOP_ARG1_INPUT;
+    r.ops[0].opcode.arg1 = 0;
+    r.ops[0].opcode.arg2 = 0;
+    return r;
+}
 
 #ifdef __cplusplus
 } // extern "C"
