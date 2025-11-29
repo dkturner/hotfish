@@ -24,7 +24,7 @@ struct HfTensor {
     TensorManager* manager;
     HfTensorDescriptor descriptor;
     HfTensorStorage storage;
-    std::size_t totalDim;
+    std::size_t numel;
 };
 
 class TensorManager {
@@ -36,6 +36,7 @@ public:
     virtual unsigned int computeScore() const = 0;
     virtual bool allocStorage(HfTensor* t) = 0;
     virtual void zero(HfTensor* t) = 0;
+    virtual void getData(HfTensor* t, void* data, uint32_t maxBytes) = 0;
     virtual void setData(HfTensor* t, const void* data) = 0;
     virtual void teop(HfTensor* t, const HfTensorElementOpsExpr& expr) = 0;
 };

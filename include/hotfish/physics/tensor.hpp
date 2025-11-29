@@ -1,65 +1,44 @@
 #ifndef INC_HOTFISH_PHYSICS_TENSOR_HPP
 #define INC_HOTFISH_PHYSICS_TENSOR_HPP
 
+#include <hotfish/physics/tensor.h>
+
 #include <initializer_list>
 #include <memory>
 #include <stdexcept>
 #include <type_traits>
 #include <vector>
-#include <hotfish/physics/tensor.h>
 
 namespace hotfish::physics {
 
-namespace {
-
-template <class T>
-struct is_init_list : std::false_type {};
-
-template <class U>
-struct is_init_list<std::initializer_list<U>> : std::true_type {};
-
-template <class T>
-inline constexpr bool is_init_list_v = is_init_list<T>::value;
-
-// Get rank and scalar type of a nested initializer_list
-template <class T>
-struct init_list_info {
-    static constexpr std::size_t rank = 0;
-    using scalar_type = T;
-};
-
-template <class U>
-struct init_list_info<std::initializer_list<U>> {
-private:
-    using inner = init_list_info<U>;
-
-public:
-    static constexpr std::size_t rank = inner::rank + 1;
-    using scalar_type = typename inner::scalar_type;
-};
-
-template <typename T, typename = void>
-struct valid_dtype {
-    static void do_assert() {
+/// @brief Information about DTypes
+/// @tparam T C++ type corresponding to DType
+template <typename T>
+struct dtype_of {
+    static constexpr uint32_t dtype() {
         static_assert(std::is_same_v<void, void>, "invalid DType");
+        return 0;
     }
 };
 
-template<typename T>
-struct valid_dtype<T, std::enable_if_t<
-    std::is_same_v<T, float> || std::is_same_v<T, double> || 
-    std::is_same_v<T, int8_t> || std::is_same_v<T, int16_t> || 
-    std::is_same_v<T, int32_t> || std::is_same_v<T, int64_t> || 
-    std::is_same_v<T, uint8_t> || std::is_same_v<T, uint16_t> || 
-    std::is_same_v<T, uint32_t> || std::is_same_v<T, uint64_t>>> {
-    static void do_assert() {
-    }
-};
-
-} // anonymous namespace
+#define HF_DECL_DTYPE(c_type, d_type)                                    \
+    template <>                                                          \
+    struct dtype_of<c_type> {                                            \
+        static constexpr uint32_t dtype() { return (uint32_t)(d_type); } \
+    };
+HF_DECL_DTYPE(float, HF_FLOAT32)
+HF_DECL_DTYPE(double, HF_FLOAT64)
+HF_DECL_DTYPE(char, HF_INT8)
+HF_DECL_DTYPE(int, HF_INT32)
+HF_DECL_DTYPE(int64_t, HF_INT64)
+HF_DECL_DTYPE(unsigned char, HF_UINT8)
+HF_DECL_DTYPE(unsigned int, HF_UINT32)
+HF_DECL_DTYPE(uint64_t, HF_UINT64)
+#undef HF_DECL_DTYPE
 
 // provision for a future small-short-lived allocator
-template <typename T> using small_alloc = std::allocator<T>;
+template <typename T>
+using small_alloc = std::allocator<T>;
 using Shape = std::vector<uint32_t, small_alloc<uint32_t>>;
 
 /// @brief Helper class for writing tensor literals
@@ -84,13 +63,11 @@ struct TensorLiteral {
         auto inner_shape = it->shape;
         std::size_t inner_elems = it->data.size();
         for (const auto& lit : nested)
-            if (lit.shape != inner_shape)
-                throw std::runtime_error("non-rectangular Tensor initializer");
+            if (lit.shape != inner_shape) throw std::runtime_error("non-rectangular Tensor initializer");
         shape.push_back(nested.size());
         shape.insert(shape.end(), inner_shape.begin(), inner_shape.end());
         data.reserve(inner_elems * nested.size());
-        for (const auto& lit : nested)
-            data.insert(data.end(), lit.data.begin(), lit.data.end());
+        for (const auto& lit : nested) data.insert(data.end(), lit.data.begin(), lit.data.end());
     }
 };
 
@@ -99,20 +76,18 @@ class Tensor {
     HfDevice dev = {};
     HfTensor* h = nullptr;
     Shape s;
-    std::vector<HfTensor*, small_alloc<HfTensor*>> inputs {};
-    std::vector<void*, small_alloc<void*>> consts {};
+    std::vector<HfTensor*, small_alloc<HfTensor*>> inputs{};
+    std::vector<void*, small_alloc<void*>> consts{};
     std::vector<HfTeopOpcode, small_alloc<HfTeopOpcode>> ops{};
     uint32_t dt = 0;
 
-   public:
+public:
     /// @brief Copy constructor
-    Tensor(const Tensor& other) : h(other.h), s(other.s), dev(other.dev), dt(other.dt) {
-        hf_tensor_inc_ref(h);
-    }
+    Tensor(const Tensor& other) : h(other.h), s(other.s), dev(other.dev), dt(other.dt) { hf_tensor_inc_ref(h); }
     /// @brief Move constructor
     Tensor(Tensor&& other) noexcept = default;
     /// @brief Copy assignment
-    Tensor& operator = (const Tensor& other) {
+    Tensor& operator=(const Tensor& other) {
         if (h) hf_tensor_dec_ref(h);
         dev = other.dev;
         h = other.h;
@@ -124,7 +99,7 @@ class Tensor {
         return *this;
     }
     /// @brief Move assignment
-    Tensor& operator = (Tensor&& other) noexcept = default;
+    Tensor& operator=(Tensor&& other) noexcept = default;
 
     /// @brief Take ownership of an `HfTensor` handle
     HOTFISH_PUBLIC explicit Tensor(HfTensor* handle);
@@ -134,14 +109,14 @@ class Tensor {
     Tensor(const TensorLiteral<Scalar>& array) {
         HfTensorDescriptor d;
         dev = defaultDevice();
-        dt = dtypeOf(Scalar());
+        dt = dtype_of<Scalar>::dtype();
         s = array.shape;
         d.device = dev;
         d.dtype = dt;
         d.layout = HF_DENSE;
         d.ndim = s.size();
         d.shape = s.data();
-        d.strides = nullptr; // will be computed
+        d.strides = nullptr;  // will be computed
         hf_tensor_alloc(&h, &d);
         hf_tensor_set_data(h, array.data.data());
     }
@@ -159,10 +134,22 @@ class Tensor {
     /// @brief Get the shape of the tensor
     const Shape& shape() const { return s; }
 
+    /// @brief Get the number of elements in the tensor (product of shape entries)
+    HOTFISH_PUBLIC std::size_t numel() const;
+
+    /// @brief Fetch the tensor data as a vector
+    ///
+    /// Note that this method may involve a device-to-host transfer. The returned data will follow
+    /// the shape of the tensor, with the first shape element having the largest stride.
+    ///
+    /// @tparam T Data type to read (type conversion will be performed)
+    /// @return A dense vector of data corresponding to the tensor data
     template <typename T>
     std::vector<T> data() const {
         if (h) {
-            throw std::runtime_error("not implemented");
+            std::vector<T> r(numel());
+            hf_tensor_get_data(h, r.data(), r.size() * sizeof(T));
+            return r;
         } else if (ops.size() == 0) {
             return std::vector<T>();
         } else {
@@ -173,65 +160,48 @@ class Tensor {
     }
 
     /// @brief Add two tensors elementwise
-    friend Tensor operator+(const Tensor& a, const Tensor& b) {
-        return elementaryOp(HF_TEOP_ADD, a, b);
-    }
+    friend Tensor operator+(const Tensor& a, const Tensor& b) { return elementaryOp(HF_TEOP_ADD, a, b); }
 
     /// @brief Subtract two tensors elementwise
-    friend Tensor operator-(const Tensor& a, const Tensor& b) {
-        return elementaryOp(HF_TEOP_SUB, a, b);
-    }
+    friend Tensor operator-(const Tensor& a, const Tensor& b) { return elementaryOp(HF_TEOP_SUB, a, b); }
 
     /// @brief Multiply two tensors elementwise
-    friend Tensor operator*(const Tensor& a, const Tensor& b) {
-        return elementaryOp(HF_TEOP_MUL, a, b);
-    }
+    friend Tensor operator*(const Tensor& a, const Tensor& b) { return elementaryOp(HF_TEOP_MUL, a, b); }
 
     /// @brief Safe-divide two tensors elementwise
-    friend Tensor operator/(const Tensor& a, const Tensor& b) {
-        return elementaryOp(HF_TEOP_SAFEDIV, a, b);
-    }
+    friend Tensor operator/(const Tensor& a, const Tensor& b) { return elementaryOp(HF_TEOP_SAFEDIV, a, b); }
 
     /// @brief Get the default device for new tensors
-    static const HfDevice& defaultDevice() {
-        return defDev();
-    }
+    static const HfDevice& defaultDevice() { return defDev(); }
 
     /// @brief Set the default device for new tensors
-    static void defaultDevice(const HfDevice& dev) {
-        defDev() = dev;
+    static void defaultDevice(const HfDevice& dev) { defDev() = dev; }
+
+    /// @brief Return a list of available devices
+    static std::vector<HfDevice> availableDevices() {
+        const HfDevice* devs;
+        int count;
+        hf_available_devices(&devs, &count);
+        return std::vector<HfDevice>(devs, devs + count);
     }
 
     /// @brief Construct a tensor similar to another
     /// @param t Tensor to use as a template
     /// @return A tensor with the same shape and dtype as `t`
     static Tensor like(const Tensor& t) {
-        const HfTensorDescriptor d {
-            .device = t.dev,
-            .dtype = t.dt,
-            .layout = HF_DENSE,
-            .ndim = uint32_t(t.s.size()),
-            .shape = const_cast<uint32_t*>(t.s.data()),
-            .strides = nullptr
-        };
+        const HfTensorDescriptor d{.device = t.dev,
+                                   .dtype = t.dt,
+                                   .layout = HF_DENSE,
+                                   .ndim = uint32_t(t.s.size()),
+                                   .shape = const_cast<uint32_t*>(t.s.data()),
+                                   .strides = nullptr};
         HfTensor* h;
-        if (hf_tensor_alloc(&h, &d) != HF_STATUS_OK)
-            throw std::runtime_error("error allocating tensor");
+        if (hf_tensor_alloc(&h, &d) != HF_STATUS_OK) throw std::runtime_error("error allocating tensor");
         return Tensor(h);
     }
 
 private:
-    enum BroadcastResult {
-        BC_NO_CHANGE = 0,
-        BC_LEFT      = 1,
-        BC_RIGHT     = 2,
-        BC_BOTH      = 3,
-        BC_INCOMPAT  = -1
-    };
-
-    template<typename T>
-    static uint32_t dtypeOf(T) { valid_dtype<T>::do_assert(); return 0; }
-    static uint32_t dtypeOf(float) { return HF_FLOAT32; }
+    enum BroadcastResult { BC_NO_CHANGE = 0, BC_LEFT = 1, BC_RIGHT = 2, BC_BOTH = 3, BC_INCOMPAT = -1 };
 
     static HfDevice chooseDev() {
         const HfDevice* devs;
@@ -248,33 +218,24 @@ private:
     HOTFISH_PUBLIC void compute(Tensor& out) const;
 
     static inline HfTeopOpcode op(int opcode, int flags, int arg1 = 0, int arg2 = 0) {
-        return {
-            uint8_t(opcode),
-            uint8_t(flags),
-            uint8_t(arg1),
-            uint8_t(arg2)
-        };
+        return {uint8_t(opcode), uint8_t(flags), uint8_t(arg1), uint8_t(arg2)};
     }
 
     static inline Tensor elementaryOp(int opcode, const Tensor& a, const Tensor& b) {
         if (a.dev.device_index != b.dev.device_index || a.dev.device_type != b.dev.device_type)
             throw std::runtime_error("attempt to combine tensors from different devices");
-        if (a.dt != b.dt)
-            throw std::runtime_error("not implemented");
+        if (a.dt != b.dt) throw std::runtime_error("not implemented");
         Shape shape;
         auto bc = broadcastShape(a, b, shape);
-        if (bc == BC_INCOMPAT)
-            throw std::runtime_error("can't broadcast shapes");
+        if (bc == BC_INCOMPAT) throw std::runtime_error("can't broadcast shapes");
         // TODO: check whether we're exceeding limits on TEOP kernel parameters
         Tensor t(nullptr);
         t.dev = a.dev;
         t.dt = a.dt;
         t.s = shape;
-        t.inputs.reserve(std::max(a.inputs.size(), size_t(1)) +
-                         std::max(b.inputs.size(), size_t(1)));
+        t.inputs.reserve(std::max(a.inputs.size(), size_t(1)) + std::max(b.inputs.size(), size_t(1)));
         t.consts.reserve(a.consts.size() + b.consts.size());
-        t.ops.reserve(1 + std::max(a.ops.size(), size_t(1)) +
-                      std::max(b.ops.size(), size_t(1)));
+        t.ops.reserve(1 + std::max(a.ops.size(), size_t(1)) + std::max(b.ops.size(), size_t(1)));
         if (a.ops.size() == 0) {
             hf_tensor_inc_ref(a.h);
             t.inputs.push_back(a.h);
@@ -302,12 +263,20 @@ private:
             t.consts.insert(t.consts.end(), b.consts.begin(), b.consts.end());
             for (auto op : b.ops) {
                 switch (op.flags & HF_TEOP_ARG1_LOC) {
-                    case HF_TEOP_ARG1_INPUT: op.arg1 += i_ofs; break;
-                    case HF_TEOP_ARG1_CONST: op.arg1 += k_ofs; break;
+                    case HF_TEOP_ARG1_INPUT:
+                        op.arg1 += i_ofs;
+                        break;
+                    case HF_TEOP_ARG1_CONST:
+                        op.arg1 += k_ofs;
+                        break;
                 }
                 switch (op.flags & HF_TEOP_ARG2_LOC) {
-                    case HF_TEOP_ARG2_INPUT: op.arg2 += i_ofs; break;
-                    case HF_TEOP_ARG2_CONST: op.arg2 += k_ofs; break;
+                    case HF_TEOP_ARG2_INPUT:
+                        op.arg2 += i_ofs;
+                        break;
+                    case HF_TEOP_ARG2_CONST:
+                        op.arg2 += k_ofs;
+                        break;
                 }
                 t.ops.push_back(op);
             }
@@ -322,7 +291,7 @@ private:
         int j = a.s.size() - 1;
         int k = b.s.size() - 1;
         int p = shape.size() - 1;
-        for (int i = 0; i < shape.size(); ++ i) {
+        for (int i = 0; i < shape.size(); ++i) {
             int x = j < 0 ? 1 : a.s[j];
             int y = k < 0 ? 1 : b.s[k];
             if (x == y) {
@@ -336,13 +305,12 @@ private:
             } else {
                 return BC_INCOMPAT;
             }
-            --j; --k; --p;
+            --j, --k, --p;
         }
         return r;
     }
 };
 
-} // namespace hotfish::physics
-
+}  // namespace hotfish::physics
 
 #endif  // INC_HOTFISH_PHYSICS_TENSOR_HPP

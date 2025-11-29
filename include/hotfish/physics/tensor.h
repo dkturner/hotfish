@@ -245,6 +245,9 @@ HOTFISH_PUBLIC int hf_tensor_descriptor(HfTensor* t, const HfTensorDescriptor** 
 /** Set the contents of the tensor to zero */
 HOTFISH_PUBLIC int hf_tensor_zero(HfTensor* t);
 
+/** Copy tensor data into a dense CPU array */
+HOTFISH_PUBLIC int hf_tensor_get_data(HfTensor*t, void* out, const size_t out_max);
+
 /** Set tensor data */
 HOTFISH_PUBLIC int hf_tensor_set_data(HfTensor* t, const void* data);
 

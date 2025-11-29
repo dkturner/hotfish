@@ -89,6 +89,13 @@ public:
         cudaMemset(t->storage.data, 0, t->storage.byte_size);
     }
 
+    void getData(HfTensor* t, void* data, uint32_t maxBytes) {
+        if (t->descriptor.layout != HF_DENSE)
+            throw std::logic_error("not implemented");
+        std::size_t copySize = std::min(maxBytes, t->storage.byte_size);
+        cudaMemcpy(data, t->storage.data, copySize, cudaMemcpyDeviceToHost);
+    }
+
     void setData(HfTensor* t, const void* data) override {
         if (t->descriptor.layout != HF_DENSE)
             throw std::logic_error("not implemented");
