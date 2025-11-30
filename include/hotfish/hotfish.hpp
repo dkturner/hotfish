@@ -511,42 +511,64 @@ struct BufferRegion {
     }
 };
 
+/// @brief Handle for an image on the device
 class Image : public Resource {
-   public:
-    int width() const { return imgWidth; }
-    int height() const { return imgHeight; }
-    int depth() const { return imgDepth; }
+public:
+    int width() const { return imgWidth; }        ///< Get the width in pixels
+    int height() const { return imgHeight; }      ///< Get the height in pixels
+    int depth() const { return imgDepth; }        ///< Get the depth in pixels
+    int channels() const { return imgChannels; }  ///< Get the number of channels per pixel
 
-   protected:
-    int imgWidth;
-    int imgHeight;
-    int imgDepth;
+protected:
+    int imgWidth;    ///< image width
+    int imgHeight;   ///< image height
+    int imgDepth;    ///< image depth
+    int imgChannels; ///< number of channels
     virtual ~Image() = default;
 };
 
+/// @brief Handle for a device timeline semaphore
 class Semaphore : public Resource {
-   public:
+public:
+    /// @brief Queue signalling the semaphore to a timeline value
+    /// @param value Timeline value
     virtual void signal(uint64_t value) = 0;
+
+    /// @brief Get the current value
     virtual uint64_t value() const = 0;
 
+    /// @brief Queue waiting for the semaphore to reach a timeline value
+    /// @param value Timeline value to wait for
     inline void wait(uint64_t value) {
         Semaphore* self = this;
         wait(&self, &value, 1, false, UINT64_MAX);
     }
+
+    /// @brief Queue waiting on multiple semaphores to reach a timeline value
+    /// @tparam It Semaphore range iterator type
+    /// @param begin Beginning of the semaphore range
+    /// @param end End of the semaphore range
+    /// @param value Timeline value to wait on
     template <typename It>
-    inline static void wait(It first, It last, uint64_t value) {
-        std::vector<Semaphore*> list(first, last);
+    inline static void wait(It begin, It end, uint64_t value) {
+        std::vector<Semaphore*> list(begin, end);
         std::vector<uint64_t > values(value, list.size());
         wait(list.data(), values.data(), list.size(), false, UINT64_MAX);
     }
+
+    /// @brief Queue waiting on one of a set of semaphores to reach a timeline value
+    /// @tparam It Semaphore range iterator type
+    /// @param begin Beginning of the semaphore range 
+    /// @param end End of the semaphore range 
+    /// @param value Timeline value to wait on
     template<typename It>
-    inline static void waitAny(It first, It last, uint64_t value) {
-        std::vector<Semaphore*> list(first, last);
+    inline static void waitAny(It begin, It end, uint64_t value) {
+        std::vector<Semaphore*> list(begin, end);
         std::vector<uint64_t> values(value, list.size());
         wait(list.data(), values.data(), list.size(), true, UINT64_MAX);
     }
 
-   private:
+private:
     static bool HOTFISH_PUBLIC wait(Semaphore** semaphores, uint64_t* values, size_t count,
                      bool wait_any, uint64_t timeout_ns);
     friend class SemaphoreScope;
@@ -554,28 +576,69 @@ class Semaphore : public Resource {
 
 class DrawContext;
 
+/// @brief Handle for a descriptor set
 class DescriptorSet : public Resource {
-   public:
+public:
+    /// @brief Set the value of a uniform
+    /// @tparam TUniform Uniform POD data type
+    /// @param dc Drawing context
+    /// @param binding Binding number of the uniform
+    /// @param uniform Uniform value
     template <typename TUniform>
     void setUniform(DrawContext* dc, binding_t binding, const TUniform& uniform) {
         setUniform(dc, binding,
                    reinterpret_cast<const char*>(&uniform),
                    sizeof(TUniform));
     }
+
+    /// @brief Set the value of a uniform
+    /// @param dc Drawing context
+    /// @param binding Binding number of the uniform
+    /// @param data Pointer to uniform data
+    /// @param byteCount Number of bytes to copy
     virtual void setUniform(DrawContext* dc, binding_t binding,
                             const char* data, size_t byteCount) = 0;
+    
+    /// @brief Set the value of a uniform from a stream
+    /// @param dc Drawing context
+    /// @param binding Binding number of the uniform
+    /// @param stream Stream from which to read uniform data
     virtual void setUniform(DrawContext* dc, binding_t binding,
                             std::istream& stream) = 0;
+
+    /// @brief Set data in a per-frame buffer
+    ///
+    /// Per-frame buffers are storage buffers with a separate region allocated for each swapchain entry.
+    /// @param dc Drawing context
+    /// @param binding Binding number of the buffer
+    /// @param data Pointer to the data to set
+    /// @param byteCount Number of bytes to copy
     virtual void setPerFrameData(DrawContext* dc, binding_t binding,
                                  const char* data, size_t byteCount) = 0;
+
+    /// @brief Get a pointer to the per-frame data for a drawing context's frame
+    /// @tparam Element Type of the per-frame data
+    /// @param dc Drawing context
+    /// @param binding Binding number of the buffer
+    /// @return A pointer to the correct element for the drawing context's frame
     template <typename Element>
     inline Element* getPerFrameDataPointer(DrawContext* dc, binding_t binding) {
         return reinterpret_cast<Element*>(getPerFrameDataPointer(dc, binding));
     }
-    virtual char* getPerFrameDataPointer(DrawContext* dc, binding_t binding) = 0;
-    virtual void setOffset(dynamic_binding_t binding, int offset) = 0;
 
-   protected:
+    /// @brief Get a pointer to the per-frame data for a drawing context's frame
+    /// @param dc Drawing context
+    /// @param binding Binding number of the buffer
+    /// @return A pointer to the start of the frame data
+    virtual char* getPerFrameDataPointer(DrawContext* dc, binding_t binding) = 0;
+
+    /// @brief Set the offset for a dynamic buffer
+    /// @param dc Drawing context
+    /// @param binding Binding number of the buffer
+    /// @param offset Offset into the data to use for the current frame
+    virtual void setOffset(DrawContext* dc, dynamic_binding_t binding, std::size_t offset) = 0;
+
+protected:
     virtual ~DescriptorSet() = default;
 };
 

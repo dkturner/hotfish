@@ -81,6 +81,10 @@ class VulkanImage : public IVulkanImage {
         ltrace();
         this->window = window;
         this->allocMgr = window->allocMgr();
+        this->imgWidth = image->width;
+        this->imgHeight = image->height;
+        this->imgChannels = image->channels;
+        this->imgDepth = 1;
         VkImageCreateInfo imageInfo{};
         imageInfo.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
         imageInfo.imageType = VK_IMAGE_TYPE_2D;

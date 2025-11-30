@@ -201,7 +201,7 @@ int main() {
             hotfish::DrawScope d(app.get());
             d->wait(region->semaphore, region->value);
             d->pipeline(pipeline);
-            ds->setOffset(ubo, region->offset);
+            ds->setOffset(d, ubo, region->offset);
             d->descriptorSet(0, ds);
             d->primitiveTopology(hotfish::PrimitiveTopology::TRIANGLE_FAN);
             d->drawVertices(4);

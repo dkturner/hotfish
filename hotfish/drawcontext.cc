@@ -207,7 +207,7 @@ public:
             return; // TODO: error tracing
         auto ds = static_cast<IDescriptorSet*>(descriptorSet);
         auto vkDs = ds->descriptorSet(imageIndex);
-        auto offsets = ds->getDynamicOffsets();
+        auto& offsets = ds->getDynamicOffsets(this->imageIndex);
         vkCmdBindDescriptorSets(subpassBuffer(), VK_PIPELINE_BIND_POINT_GRAPHICS,
                                 currentPipeline->vkPipelineLayout, set, 1, &vkDs,
                                 offsets.size(), offsets.data());

@@ -167,7 +167,7 @@ class HOTFISH_LOCAL IDescriptorSet : public hotfish::DescriptorSet,
     VkDescriptorPool vkDescriptorPool;
     VkDescriptorSetLayout vkDescriptorSetLayout;
     virtual VkDescriptorSet descriptorSet(int imageIndex) = 0;
-    virtual std::vector<uint32_t> getDynamicOffsets() = 0;
+    virtual const std::vector<uint32_t>& getDynamicOffsets(int swapchainIndex) = 0;
     virtual void swapchainRecreated() = 0;
     virtual void bindToPipeline(IVulkanPipeline* pipeline) = 0;
 };

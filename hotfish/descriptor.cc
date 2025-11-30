@@ -77,6 +77,7 @@ class VulkanDescriptorSet : public IDescriptorSet {
             return;  // can't write descriptors until we have a render pass
         // TODO: we could use partial binding if it seems beneficial
         int swapchainSize = window->swapchain()->size();
+        dynamicOffsets.resize(swapchainSize);
         auto& ubos = creationData->ubos;
         for (int i = 0; i < swapchainSize; ++ i) {
             std::vector<VkWriteDescriptorSet> descriptorWrites;
@@ -92,7 +93,11 @@ class VulkanDescriptorSet : public IDescriptorSet {
                             descrType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
                         else
                             descrType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC;
-                        dynamicOffsets[ubos[j].binding] = 0;
+                        if (std::find(dynamicBindings.begin(), dynamicBindings.end(), ubos[j].binding) ==
+                            dynamicBindings.end()) {
+                            dynamicBindings.push_back(ubos[j].binding);
+                            for (int i = 0; i < swapchainSize; ++i) dynamicOffsets[i].push_back(0);
+                        }
                         bufferInfo.offset = 0;
                     } else {
                         bufferInfo.offset = ubos[j].swapchainOffsets[i];
@@ -225,15 +230,21 @@ class VulkanDescriptorSet : public IDescriptorSet {
             "attempt to get mapped data at a binding that doesn't exist");
     }
 
-    void setOffset(hotfish::dynamic_binding_t binding, int offset) override {
-        dynamicOffsets[binding] = offset;
+    void setOffset(hotfish::DrawContext* dc, hotfish::dynamic_binding_t binding, std::size_t offset) override {
+        for (int i = 0; i < dynamicBindings.size(); ++ i) {
+            if (dynamicBindings[i] == binding) {
+                dynamicOffsets[dc->swapchainIndex()][i] = uint32_t(offset);
+                return;
+            }
+        }
+        throw std::out_of_range("dynamic binding does not exist in descriptor set");
     }
 
     VkDescriptorSet descriptorSet(int imageIndex) override {
         return descriptorSets[imageIndex];
     }
 
-   protected:
+protected:
     void dispose(bool disposing) override {
         ltrace();
         for (auto cb : disposeCallbacks)
@@ -248,21 +259,19 @@ class VulkanDescriptorSet : public IDescriptorSet {
                                 this->vkDescriptorPool, nullptr);
     }
 
-    std::vector<uint32_t> getDynamicOffsets() override {
-        std::vector<uint32_t> result;
-        for (auto ofs : dynamicOffsets)
-            result.push_back(ofs.second);
-        return std::move(result);
+    const std::vector<uint32_t>& getDynamicOffsets(int swapchainIndex) override {
+        return dynamicOffsets[swapchainIndex];
     }
 
-   private:
+private:
     IVulkanWindow* window;
     IVulkanPipeline* pipeline;
     std::vector<VkImageView> imageViews;
     std::vector<VkSampler> samplers;
     std::vector<VkDescriptorSet> descriptorSets;
     std::unique_ptr<CreationData> creationData;
-    std::map<hotfish::dynamic_binding_t, uint32_t> dynamicOffsets;
+    std::vector<hotfish::dynamic_binding_t> dynamicBindings;
+    std::vector<std::vector<uint32_t>> dynamicOffsets;
     std::list<std::function<void(hotfish::DescriptorSet*)>> disposeCallbacks;
 };
 
