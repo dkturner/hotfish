@@ -5,17 +5,6 @@
 
 #include "tensor_common.hpp"
 
-constexpr int MAXDIM = HF_TENSOR_MAX_DIMS;
-
-template<typename Data>
-struct TensorAccessor {
-    Data* data;
-    uint32_t numel;
-    uint32_t ndim;
-    uint32_t rshape[MAXDIM];
-    uint32_t rstrides[MAXDIM];
-};
-
 struct CudaArchInfo {
     int smMajor;
     int smMinor;
@@ -50,8 +39,19 @@ static double estimateCudaMemBandwidthGBs(const cudaDeviceProp& p)
     return gbPerSec;
 }
 
+constexpr int MAXDIM = HF_TENSOR_MAX_DIMS;
+
+template<typename Data>
+struct TensorAccessor {
+    Data* data;
+    std::size_t numel;
+    uint32_t ndim;
+    uint32_t rshape[MAXDIM];
+    uint32_t rstrides[MAXDIM];
+};
+
 template <typename Data>
-static TensorAccessor<Data> accessor(HfTensor* t) {
+static inline __host__ TensorAccessor<Data> accessor(HfTensor* t) {
     char* data = static_cast<char*>(t->storage.data) + t->storage.byte_offset;
     TensorAccessor<Data> a;
     a.data = reinterpret_cast<Data*>(data);
@@ -67,7 +67,7 @@ static TensorAccessor<Data> accessor(HfTensor* t) {
 }
 
 template<typename Data>
-static __global__ void compact(Data* dst, TensorAccessor<Data> src) {
+static __global__ void compact(Data* __restrict__ dst, TensorAccessor<Data> src) {
     const size_t stride = gridDim.x * blockDim.x;
 
     for (size_t tid = blockIdx.x * blockDim.x + threadIdx.x; tid < src.numel; tid += stride) {
