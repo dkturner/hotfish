@@ -46,12 +46,17 @@ void main() {
     float tv = texCoord.y * 1024 - v;
     int o = u*1024+v;
     float x = psi[o];
-    float dx = 6*(psi[o-2]/12 - psi[o-1]*2/3 + psi[o+1]*2/3 - psi[o+2]/12);
-    if (v == 0) dx = 3*(psi[o+1]-psi[o]);
-    else if (v == 1023) dx = 3*(psi[o]-psi[o-1]);
-    else if (v < 2 || v > 1021) dx = 3*(psi[o+1]-psi[o-1]);
+    float dx;
+    if (v == 0)
+        dx = 3.0 * (psi[o+1] - psi[o]);
+    else if (v == 1023)
+        dx = 3.0 * (psi[o] - psi[o-1]);
+    else if (v < 2 || v > 1021)
+        dx = 3.0 * (psi[o+1] - psi[o-1]);
+    else
+        dx = 6.0 * (psi[o-2] / 12.0 - psi[o-1] * (2.0/3.0) + psi[o+1] * (2.0/3.0) - psi[o+2] / 12.0);
     float b = (x + 1) / 2;
-    vec3 normal = vec3(-dx, sqrt(1-dx*dx), 0);
+    vec3 normal = vec3(-dx, sqrt(max(0, 1-dx*dx)), 0);
     float s = phongShading(vec4(0.0, 0.4, 0.0, 32.7), vec3(0, 1, 0), vec3(0.28, 0.96, 0), normal);
     float t = phongShading(vec4(0.0, 0.0, 0.4, 32.7), vec3(0, 1, 0), vec3(0.28, 0.96, 0), normal);
     outColor = pow(vec4(t, t, 0.3*t+0.7*s, 1.0), vec4(2.2));
@@ -101,8 +106,8 @@ __global__ void cudaDraw(float* noiseRe, float* noiseIm, float* heightMap, int w
                 float w2 = i * w / noiseSize;
                 float t = sqrt(w1*w1+w2*w2);
                 float theta = w1*u*s + w2*v*s;
-                float a = cos(theta - 10*(w1+w2-t)*time);
-                float b = sin(theta - 10*(w1+w2-t)*time);
+                float a = cos(theta - (w1+w2-t)*time);
+                float b = sin(theta - (w1+w2-t)*time);
                 float c = noiseRe[k];
                 float d = noiseIm[k];
                 ++k;
@@ -115,7 +120,7 @@ __global__ void cudaDraw(float* noiseRe, float* noiseIm, float* heightMap, int w
 }
 
 void blackbodyNoise(float* re, float* im, int width, int height) {
-    std::mt19937 g;
+    std::mt19937 g(std::random_device{}());
     std::normal_distribution N(0.0f, 1.0f);
     std::uniform_real_distribution U(-M_PI, M_PI);
     int i = 0;
@@ -148,8 +153,8 @@ void createCudaNoiseMap() {
     cudaMalloc(&noiseIm, size);
     cudaMemcpy(noiseRe, f_re, size, cudaMemcpyHostToDevice);
     cudaMemcpy(noiseIm, f_im, size, cudaMemcpyHostToDevice);
-    delete f_re;
-    delete f_im;
+    delete[] f_re;
+    delete[] f_im;
 }
 
 int main() {

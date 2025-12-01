@@ -5,6 +5,17 @@
 
 #include "tensor_common.hpp"
 
+constexpr int MAXDIM = HF_TENSOR_MAX_DIMS;
+
+template<typename Data>
+struct TensorAccessor {
+    Data* data;
+    uint32_t numel;
+    uint32_t ndim;
+    uint32_t rshape[MAXDIM];
+    uint32_t rstrides[MAXDIM];
+};
+
 struct CudaArchInfo {
     int smMajor;
     int smMinor;
@@ -39,8 +50,49 @@ static double estimateCudaMemBandwidthGBs(const cudaDeviceProp& p)
     return gbPerSec;
 }
 
+template <typename Data>
+static TensorAccessor<Data> accessor(HfTensor* t) {
+    char* data = static_cast<char*>(t->storage.data) + t->storage.byte_offset;
+    TensorAccessor<Data> a;
+    a.data = reinterpret_cast<Data*>(data);
+    a.numel = t->numel;
+    a.ndim = t->descriptor.ndim;
+    int j = t->descriptor.ndim;
+    for (int i = 0; i < t->descriptor.ndim; ++ i) {
+        --j;
+        a.rshape[i] = t->descriptor.shape[j];
+        a.rstrides[i] = t->descriptor.strides[j];
+    }
+    return a;
+}
+
+template<typename Data>
+static __global__ void compact(Data* dst, TensorAccessor<Data> src) {
+    const size_t stride = gridDim.x * blockDim.x;
+
+    for (size_t tid = blockIdx.x * blockDim.x + threadIdx.x; tid < src.numel; tid += stride) {
+        uint32_t ofs = 0;
+        size_t idx = tid;
+        for (int i = 0; i < src.ndim; ++ i) {
+            ofs += (idx % src.rshape[i]) * src.rstrides[i];
+            idx /= src.rshape[i];
+        }
+        dst[tid] = src.data[ofs];
+    }
+}
+
 class CudaTensorManager : public TensorManager {
     cudaDeviceProp deviceProps;
+
+    template <typename Data>
+    void runCompact(Data* dst, HfTensor* t) {
+        int threads = deviceProps.warpSize;
+        int blocks;
+        cudaOccupancyMaxActiveBlocksPerMultiprocessor(&blocks, compact<Data>, threads, 0);
+        blocks *= deviceProps.multiProcessorCount;
+        blocks = std::min(blocks, int(t->numel + threads - 1) / threads);
+        compact<<<blocks, threads, 0>>>(dst, accessor<Data>(t));
+    }
 
 public:
     CudaTensorManager(int device) : TensorManager(HF_DEVICE_CUDA, (uint32_t)device) {
@@ -90,10 +142,26 @@ public:
     }
 
     void getData(HfTensor* t, void* data, uint32_t maxBytes) {
-        if (t->descriptor.layout != HF_DENSE)
+        if (t->descriptor.layout == HF_DENSE) {
+            std::size_t copySize = std::min(maxBytes, t->storage.byte_size);
+            cudaMemcpy(data, t->storage.data, copySize, cudaMemcpyDeviceToHost);
+        } else if (t->descriptor.layout == HF_VIEW) {
+            void* temp;
+            std::size_t elsize = hf_dtype_byte_size(t->descriptor.dtype);
+            if (cudaMalloc(&temp, t->numel * elsize) != cudaSuccess)
+                throw std::runtime_error("cannot allocate temp buffer for tensor data copy");
+            switch (elsize) {
+                case 1: runCompact((char*)temp, t); break;
+                case 2: runCompact((uint16_t*)temp, t); break;
+                case 4: runCompact((uint32_t*)temp, t); break;
+                case 8: runCompact((uint64_t*)temp, t); break;
+            }
+            std::size_t copySize = std::min(maxBytes, t->storage.byte_size);
+            cudaMemcpy(data, temp, copySize, cudaMemcpyDeviceToHost);
+            cudaFree(temp);
+        } else {
             throw std::logic_error("not implemented");
-        std::size_t copySize = std::min(maxBytes, t->storage.byte_size);
-        cudaMemcpy(data, t->storage.data, copySize, cudaMemcpyDeviceToHost);
+        }
     }
 
     void setData(HfTensor* t, const void* data) override {

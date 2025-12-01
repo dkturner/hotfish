@@ -5,6 +5,7 @@
 
 #include <initializer_list>
 #include <memory>
+#include <numeric>
 #include <stdexcept>
 #include <type_traits>
 #include <vector>
@@ -40,6 +41,47 @@ HF_DECL_DTYPE(uint64_t, HF_UINT64)
 template <typename T>
 using small_alloc = std::allocator<T>;
 using Shape = std::vector<uint32_t, small_alloc<uint32_t>>;
+
+/// @brief Slice taking the whole dimension
+struct SliceAll {};
+
+/// @brief Slice taking a single element and dropping the dimension
+///
+/// Negative indices are taken to be counted from the end of the dimension.
+struct SliceIndex {
+    int index; ///< Index to slice
+};
+
+/// @brief Slice taking a range of elements
+///
+/// The slice covers the sequence of indices:
+///     start, start + step, start + 2*step, ...
+/// up to but excluding `end`, after normalization to the dimension size. After normalization to a specific dimension
+/// length `D`, indices are clamped to the range `[0, D]`, and the resulting slice may be empty.
+///
+struct SliceRange {
+    int start = 0;                                  ///< Inclusive start index (may be negative).
+    int end = std::numeric_limits<int32_t>::max();  ///< Exclusive end index (may be negative).
+    int step = 1;  ///< Increment applied to the index between successive slice elements.
+};
+
+/// @brief Select all elements along a dimension
+inline constexpr SliceAll all() { return SliceAll {}; }
+/// @brief Select a specific index along a dimension, collapsing that dimension
+inline constexpr SliceIndex index(int i) { return SliceIndex { i }; }
+/// @brief Select a range of indices along a dimension
+///
+/// The slice covers the sequence of indices:
+///     start, start + step, start + 2*step, ...
+/// up to but excluding `end`, after normalization to the dimension size. After normalization to a specific dimension
+/// length `D`, indices are clamped to the range `[0, D]`, and the resulting slice may be empty.
+///
+/// @param start Inclusive start index (may be negative).
+/// @param end Exclusive end index (may be negative).
+/// @param step Increment applied to the index between successive slice elements
+inline constexpr SliceRange range(int start = 0, int end = std::numeric_limits<int32_t>::max(), int step = 1) {
+    return SliceRange{start, end, step};
+}
 
 /// @brief Helper class for writing tensor literals
 template <typename T>
@@ -117,7 +159,7 @@ public:
         d.ndim = s.size();
         d.shape = s.data();
         d.strides = nullptr;  // will be computed
-        hf_tensor_alloc(&h, &d);
+        hf_tensor_alloc(&this->h, &d);
         hf_tensor_set_data(h, array.data.data());
     }
 
@@ -136,6 +178,29 @@ public:
 
     /// @brief Get the number of elements in the tensor (product of shape entries)
     HOTFISH_PUBLIC std::size_t numel() const;
+
+    /// @brief Slice the tensor
+    /// @tparam ...Args Slice argument types; one of `SliceAll`, `SliceIndex`, or `SliceRange`.
+    /// @param ...args Slice arguments, one per dimension
+    /// @return A tensor view mapping to the requested slice
+    template <typename... Args>
+    Tensor operator ()(Args&&... args) const {
+        if (sizeof...(args) != s.size()) throw std::invalid_argument("invalid number of slice arguments");
+        HfTensor* t = h;
+        Tensor tmp(nullptr);
+        if (!t) {
+            compute(tmp);
+            t = tmp.h;
+        }
+        std::vector<HfTensorSlice> slices;
+        slices.reserve(s.size());
+        int i = 0;
+        (slices.emplace_back(makeSlice(i++, std::forward<Args>(args))), ...);
+        HfTensor* st;
+        if (hf_tensor_slice(t, slices.data(), &st) != HF_STATUS_OK)
+            throw std::runtime_error("error slicing tensor");
+        return Tensor(st);
+    }
 
     /// @brief Fetch the tensor data as a vector
     ///
@@ -213,6 +278,30 @@ private:
     static HfDevice& defDev() {
         static HfDevice dev = chooseDev();
         return dev;
+    }
+
+    static inline void clamp(int& i, int n) {
+        if (i < 0) i += n;
+        if (i < 0) i = 0;
+        if (i >= n) i = n - 1;
+    }
+
+    inline HfTensorSlice makeSlice(int i, SliceAll) const {
+        return { 0, s[i], 1, false };
+    }
+
+    inline HfTensorSlice makeSlice(int i, SliceIndex idx) const {
+        clamp(idx.index, s[i]);
+        return { uint32_t(idx.index), 1, 1, true };
+    }
+
+    inline HfTensorSlice makeSlice(int i, SliceRange r) const {
+        clamp(r.start, s[i]);
+        if (r.end < 0) r.end += s[i];
+        if (r.end < 0) r.end = 0;
+        if (r.end > s[i]) r.end = s[i];
+        if (r.step < 1) throw std::out_of_range("negative or zero step not supported");
+        return { uint32_t(r.start), uint32_t(r.end - r.start), uint32_t(r.step), r.start == r.end };
     }
 
     HOTFISH_PUBLIC void compute(Tensor& out) const;

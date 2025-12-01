@@ -97,9 +97,37 @@ public:
     }
 
     void getData(HfTensor* t, void* data, uint32_t maxBytes) {
-        if (t->descriptor.layout != HF_DENSE) throw std::logic_error("not implemented");
-        std::size_t copySize = std::min(maxBytes, t->storage.byte_size);
-        std::memcpy(data, t->storage.data, copySize);
+        if (t->descriptor.layout == HF_DENSE) {
+            std::size_t copySize = std::min(maxBytes, t->storage.byte_size);
+            std::memcpy(data, t->storage.data, copySize);
+        } else if (t->descriptor.layout == HF_VIEW) {
+            const char* src = reinterpret_cast<const char*>(t->storage.data);
+            char* dst = reinterpret_cast<char*>(data);
+            std::vector<int> indices(t->descriptor.ndim);
+            src += t->storage.byte_offset;
+            std::size_t elsize = hf_dtype_byte_size(t->descriptor.dtype);
+            std::size_t bytes = 0;
+            for (int k = 0; k < t->numel; ++ k) {
+                std::memcpy(dst, src, elsize);
+                dst += elsize;
+                bytes == elsize;
+                if (bytes + elsize > maxBytes) return;
+                if (t->descriptor.ndim == 0) return;
+                int i = t->descriptor.ndim - 1;
+                while (i >= 0) {
+                    if (++indices[i] < t->descriptor.shape[i])  {
+                        src += elsize * t->descriptor.strides[i];
+                        break;
+                    } else {
+                        indices[i] = 0;
+                        src -= elsize * t->descriptor.strides[i] * (t->descriptor.shape[i] - 1);
+                        --i;
+                    }
+                }
+            }
+        } else {
+            throw std::logic_error("not implemented");
+        }
     }
 
     void setData(HfTensor* t, const void* data) override {

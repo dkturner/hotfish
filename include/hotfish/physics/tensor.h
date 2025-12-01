@@ -94,6 +94,7 @@ enum HfTensorLayout {
     HF_COO   = 1,  /**< cuSparse coordinate layout */
     HF_CSR   = 2,  /**< cuSparse compressed sparse row layout */
     HF_SELL  = 3,  /**< cuSparse Sliced Ellpack */
+    HF_VIEW  = 4,  /**< A view on a dense array */
 };
 
 /** Tensor descriptor */
@@ -108,6 +109,14 @@ typedef struct HfTensorDescriptor {
 
 /** Tensor type (opaque) */
 typedef struct HfTensor HfTensor;
+
+/** Slice of a tensor along a dimension */
+typedef struct HfTensorSlice {
+    uint32_t start;   /**< Start index */
+    uint32_t count;   /**< Number of elements to take */
+    uint32_t stride;  /**< Stride between successive elements to take */
+    bool collapse;    /**< If `true`, collapses the dimension, in which case `count` must be 0 or 1 */
+} HfTensorSlice;
 
 /** Elementwise operations on tensors */
 enum HfTeopOperation {
@@ -172,6 +181,7 @@ enum HfTeopFlags {
 #define HF_TEOP_MAX_INPUTS 19  /**< Max inputs in an elementwise ops expression */
 #define HF_TEOP_MAX_CONSTS 19  /**< Max constants in an elementwise ops expression */
 #define HF_TEOP_MAX_OPS    32  /**< Max operations in an elementwise ops expression */
+#define HF_TENSOR_MAX_DIMS HF_TEOP_MAX_DIMS  /**< Limit max dims to TEOP max dims for now */
 
 /** @brief A constant value passed to an elementwise primitive operation expression */
 typedef union HfConstantValue {
@@ -250,6 +260,15 @@ HOTFISH_PUBLIC int hf_tensor_get_data(HfTensor*t, void* out, const size_t out_ma
 
 /** Set tensor data */
 HOTFISH_PUBLIC int hf_tensor_set_data(HfTensor* t, const void* data);
+
+/** Slice a tensor
+ * 
+ * The `slices` parameter must be an array of length equal to the tensor dimension.
+ * On success, this function increments the reference count of `t`.
+ * The return tensor `out` is a non-owning view into `t`'s storage. When `out` is
+ * destroyed, the reference count of `t` is decremented.
+ */
+HOTFISH_PUBLIC int hf_tensor_slice(HfTensor* t, HfTensorSlice* slices, HfTensor** out);
 
 /** Construct a tensor from a non-owned buffer */
 HOTFISH_PUBLIC int hf_tensor_from_buffer(

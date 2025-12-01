@@ -153,13 +153,21 @@ static int fromDLPack(ManagedTensor* managed, HfTensor** out) {
     uint64_t byte_offset = (uint64_t)dl.byte_offset;
     uint64_t byte_size = elem_size;  // minimal; you may want to compute full span
 
-    HfTensor* t = alloc_tensor_obj(dl.ndim, dl.strides);
+    HfTensor* t = alloc_tensor_obj(dl.ndim, true);
     if (!t) return HF_STATUS_ERROR;
     t->descriptor.device = hf_device;
     t->descriptor.dtype = hf_dt;
-    for (int i = 0; i < dl.ndim; ++i) {
+    t->descriptor.layout = HF_DENSE;
+    uint32_t stride = 1;
+    for (int i = dl.ndim - 1; i >= 0; --i) {
         t->descriptor.shape[i] = (uint32_t)dl.shape[i];
-        if (dl.strides) t->descriptor.strides[i] = (uint32_t)dl.strides[i];
+        if (dl.strides)
+            t->descriptor.strides[i] = (uint32_t)dl.strides[i];
+        else
+            t->descriptor.strides[i] = stride;
+        if (t->descriptor.strides[i] != stride)
+            t->descriptor.layout = HF_VIEW;
+        stride *= t->descriptor.shape[i];
     }
 
     t->storage.data = dl.data;
@@ -278,6 +286,8 @@ HOTFISH_PUBLIC int hf_available_devices(const HfDevice** out_devices, int* out_c
 }
 
 HOTFISH_PUBLIC int hf_tensor_alloc(HfTensor** out, const HfTensorDescriptor* desc) {
+    if (!out || !desc) return HF_STATUS_BAD_ARG;
+    if (desc->ndim > HF_TENSOR_MAX_DIMS) return HF_STATUS_UNSUPPORTED;
     auto mgr = findManager(desc->device);
     if (!mgr) return HF_STATUS_UNSUPPORTED;
     auto t = alloc_tensor_with_desc(desc);
@@ -394,6 +404,64 @@ HOTFISH_PUBLIC int hf_tensor_set_data(HfTensor* t, const void* data) {
     } catch (...) {
         return HF_STATUS_ERROR;
     }
+    return HF_STATUS_OK;
+}
+
+HOTFISH_PUBLIC int hf_tensor_slice(HfTensor* t, HfTensorSlice* slices, HfTensor** out) {
+    if (!t || !slices || !out) return HF_STATUS_BAD_ARG;
+    if (t->descriptor.layout != HF_DENSE && t->descriptor.layout != HF_VIEW) return HF_STATUS_BAD_ARG;
+
+    const uint32_t ndim = t->descriptor.ndim;
+    uint32_t new_ndim = 0;
+    for (uint32_t i = 0; i < ndim; ++i)
+        if (!slices[i].collapse) ++new_ndim;
+
+    HfTensor* nt = alloc_tensor_obj(new_ndim, true);
+    if (!nt) return HF_STATUS_ERROR;
+    nt->descriptor.device = t->descriptor.device;
+    nt->descriptor.dtype = t->descriptor.dtype;
+    nt->descriptor.layout = HF_VIEW;
+    nt->manager = t->manager;
+
+    std::vector<uint32_t> base_strides(ndim);
+    if (t->descriptor.strides) {
+        for (uint32_t i = 0; i < ndim; ++i) base_strides[i] = t->descriptor.strides[i];
+    } else {
+        uint32_t stride = 1;
+        for (int i = (int)ndim - 1; i >= 0; --i) {
+            base_strides[i] = stride;
+            stride *= t->descriptor.shape[i];
+        }
+    }
+
+    uint64_t elem_offset = 0;
+    uint32_t od = 0;
+    for (uint32_t i = 0; i < ndim; ++i) {
+        const auto& s = slices[i];
+        const uint32_t bs = base_strides[i];
+        elem_offset += uint64_t(s.start) * bs;
+        if (s.collapse) continue;
+        nt->descriptor.shape[od] = s.count;
+        nt->descriptor.strides[od] = bs * s.stride;
+        ++od;
+    }
+
+    const size_t elem_size = hf_dtype_byte_size(t->descriptor.dtype);
+    const size_t byte_offset = size_t(t->storage.byte_offset) + elem_offset * elem_size;
+    nt->storage.data = t->storage.data;
+    nt->storage.byte_offset = byte_offset;
+    const size_t diff = byte_offset - size_t(t->storage.byte_offset);
+    const size_t parent_size = t->storage.byte_size;
+    nt->storage.byte_size = diff < parent_size ? uint32_t(parent_size - diff) : 0;
+    hf_tensor_inc_ref(t);
+    nt->storage.deleter_ctx = t;
+    nt->storage.deleter = [](void* ctx, void*) { hf_tensor_dec_ref(static_cast<HfTensor*>(ctx)); };
+
+    size_t numel = 1;
+    for (uint32_t i = 0; i < new_ndim; ++i) numel *= nt->descriptor.shape[i];
+    nt->numel = numel;
+
+    *out = nt;
     return HF_STATUS_OK;
 }
 
