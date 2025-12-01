@@ -42,6 +42,28 @@ template <typename T>
 using small_alloc = std::allocator<T>;
 using Shape = std::vector<uint32_t, small_alloc<uint32_t>>;
 
+/// @brief Calculate the product of a range
+/// @tparam It Range iterator type
+/// @param begin Beginning of the range
+/// @param end End of the range
+/// @return The product of the elements of the range
+template <typename It>
+auto product(It begin, It end) -> typename std::iterator_traits<It>::value_type {
+    typename std::iterator_traits<It>::value_type x {1};
+    while (begin != end) {
+        x *= *begin;
+        ++begin;
+    }
+    return x;
+}
+
+/// @brief Calculate the product of a range
+/// @tparam Range Range collection type
+/// @param r Range
+/// @return `product(r.begin(), r.end())`
+template <typename Range>
+auto product(const Range& r) { return product(r.begin(), r.end()); }
+
 /// @brief Slice taking the whole dimension
 struct SliceAll {};
 
@@ -200,6 +222,42 @@ public:
         if (hf_tensor_slice(t, slices.data(), &st) != HF_STATUS_OK)
             throw std::runtime_error("error slicing tensor");
         return Tensor(st);
+    }
+
+    /// @brief Broadcast this tensor to a new shape
+    /// @param shape Shape to broadcast to
+    /// @return A tensor view of the desired shape
+    Tensor broadcast(const Shape& shape) const {
+        if (shape.size() < s.size()) throw std::invalid_argument("broadcast can't shrink shape");
+        HfTensor* t = h;
+        Tensor tmp(nullptr);
+        if (!t) {
+            compute(tmp);
+            t = tmp.h;
+        }
+        HfTensor *st;
+        int result = hf_tensor_broadcast(t, shape.data(), shape.size(), &st);
+        if (result == HF_STATUS_BAD_ARG) throw std::invalid_argument("cannot broadcast to requested shape");
+        if (result == HF_STATUS_OK) return Tensor(st);
+        throw std::invalid_argument("unexpected error while broadcasting tensor");
+    }
+
+    /// @brief Reshape this tensor
+    /// @param shape New shape (same number of elements as old shape)
+    /// @return A tensor view of the desired shape
+    Tensor reshape(const Shape& shape) const {
+        if (product(shape) != numel()) throw std::invalid_argument("incompatible shape for reshape");
+        HfTensor* t = h;
+        Tensor tmp(nullptr);
+        if (!t) {
+            compute(tmp);
+            t = tmp.h;
+        }
+        HfTensor* st;
+        int result = hf_tensor_reshape(t, shape.data(), shape.size(), &st);
+        if (result == HF_STATUS_BAD_ARG) throw std::invalid_argument("cannot reshape to requested shape");
+        if (result == HF_STATUS_OK) return Tensor(st);
+        throw std::invalid_argument("unexpected error while reshaping tensor");
     }
 
     /// @brief Fetch the tensor data as a vector

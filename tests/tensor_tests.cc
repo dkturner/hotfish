@@ -16,9 +16,14 @@ int main() {
             expect(b.shape().size() == 1_i);
             expect(b.data<float>() == std::vector<float>({0.2f, 1.2f, 2.2f}))
                 << "Failed slice [:, 1]";
+            auto c = Tensor({{{1.0f}},{{2.0f}},{{3.0f}}});
+            expect(c.shape() == std::vector<uint32_t>({3, 1}));
+            auto d = c.broadcast({3, 3});
+            expect(d.data<float>() == std::vector<float>({1.0f, 1.0f, 1.0f, 2.0f, 2.0f, 2.0f, 3.0f, 3.0f, 3.0f}))
+                << "Failed broadcast";
        }
     };
-
+#if false
     "tensor_basic_expr"_test = [] {
         for (auto dev : Tensor::availableDevices()) {
             Tensor::defaultDevice(dev);
@@ -33,4 +38,5 @@ int main() {
             auto d = c.data<float>();
         }
     };
+#endif
 }

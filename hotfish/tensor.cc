@@ -465,4 +465,107 @@ HOTFISH_PUBLIC int hf_tensor_slice(HfTensor* t, HfTensorSlice* slices, HfTensor*
     return HF_STATUS_OK;
 }
 
+HOTFISH_PUBLIC int hf_tensor_broadcast(HfTensor* t, const uint32_t* shape, size_t new_dim, HfTensor** out) {
+    if (!t || !out || (!shape && new_dim > 0)) return HF_STATUS_BAD_ARG;
+    if (t->descriptor.layout != HF_DENSE && t->descriptor.layout != HF_VIEW) return HF_STATUS_BAD_ARG;
+
+    const uint32_t old_ndim = t->descriptor.ndim;
+    if (new_dim < old_ndim) return HF_STATUS_BAD_ARG;
+
+    HfTensor* nt = alloc_tensor_obj((int)new_dim, true);
+    if (!nt) return HF_STATUS_ERROR;
+    nt->descriptor.device = t->descriptor.device;
+    nt->descriptor.dtype = t->descriptor.dtype;
+    nt->descriptor.layout = HF_VIEW;
+    nt->manager = t->manager;
+
+    const std::size_t lead = new_dim - old_ndim;
+    for (std::size_t i = 0; i < new_dim; ++i) nt->descriptor.shape[i] = shape[i];
+
+    for (std::size_t i = 0; i < new_dim; ++i) {
+        if (i < lead) {
+            nt->descriptor.strides[i] = 0;
+            continue;
+        }
+        const std::size_t oi = i - lead;
+        const uint32_t os = t->descriptor.shape[oi];
+        const uint32_t ns = shape[i];
+        if (os == ns) {
+            nt->descriptor.strides[i] = t->descriptor.strides[oi];
+        } else if (os == 1) {
+            nt->descriptor.strides[i] = 0;
+        } else {
+            std::free(nt);
+            return HF_STATUS_BAD_ARG;
+        }
+    }
+
+    nt->storage.data = t->storage.data;
+    nt->storage.byte_offset = t->storage.byte_offset;
+    nt->storage.byte_size = t->storage.byte_size;
+    hf_tensor_inc_ref(t);
+    nt->storage.deleter_ctx = t;
+    nt->storage.deleter = [](void* ctx, void*) { hf_tensor_dec_ref(static_cast<HfTensor*>(ctx)); };
+
+    std::size_t numel = 1;
+    for (std::size_t i = 0; i < new_dim; ++i) numel *= nt->descriptor.shape[i];
+    nt->numel = numel;
+
+    *out = nt;
+    return HF_STATUS_OK;
+}
+
+HOTFISH_PUBLIC int hf_tensor_reshape(HfTensor* t, const uint32_t* shape, size_t new_dim, HfTensor** out) {
+    if (!t || !out || (!shape && new_dim > 0)) return HF_STATUS_BAD_ARG;
+    if (t->descriptor.layout != HF_DENSE && t->descriptor.layout != HF_VIEW) return HF_STATUS_BAD_ARG;
+
+    std::size_t new_numel = 1;
+    for (std::size_t i = 0; i < new_dim; ++i) new_numel *= shape[i];
+    if (new_numel != t->numel) return HF_STATUS_BAD_ARG;
+
+    const uint32_t old_ndim = t->descriptor.ndim;
+    std::vector<uint32_t> base_strides(old_ndim);
+    if (t->descriptor.strides) {
+        for (uint32_t i = 0; i < old_ndim; ++i) base_strides[i] = t->descriptor.strides[i];
+    } else {
+        uint32_t stride = 1;
+        for (int i = (int)old_ndim - 1; i >= 0; --i) {
+            base_strides[i] = stride;
+            stride *= t->descriptor.shape[i];
+        }
+    }
+
+    std::size_t expected = 1;
+    for (int i = (int)old_ndim - 1; i >= 0; --i) {
+        const uint32_t dim = t->descriptor.shape[i];
+        if (dim > 1 && base_strides[i] != expected) return HF_STATUS_BAD_ARG;
+        expected *= dim;
+    }
+
+    HfTensor* nt = alloc_tensor_obj((int)new_dim, true);
+    if (!nt) return HF_STATUS_ERROR;
+    nt->descriptor.device = t->descriptor.device;
+    nt->descriptor.dtype = t->descriptor.dtype;
+    nt->descriptor.layout = HF_VIEW;
+    nt->manager = t->manager;
+
+    for (std::size_t i = 0; i < new_dim; ++i) nt->descriptor.shape[i] = shape[i];
+    std::size_t stride = 1;
+    for (int i = (int)new_dim - 1; i >= 0; --i) {
+        nt->descriptor.strides[i] = (uint32_t)stride;
+        stride *= nt->descriptor.shape[i];
+    }
+
+    nt->storage.data = t->storage.data;
+    nt->storage.byte_offset = t->storage.byte_offset;
+    nt->storage.byte_size = t->storage.byte_size;
+    hf_tensor_inc_ref(t);
+    nt->storage.deleter_ctx = t;
+    nt->storage.deleter = [](void* ctx, void*) { hf_tensor_dec_ref(static_cast<HfTensor*>(ctx)); };
+
+    nt->numel = new_numel;
+    *out = nt;
+    return HF_STATUS_OK;
+}
+
 }  // extern "C"

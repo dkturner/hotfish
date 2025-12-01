@@ -156,7 +156,7 @@ public:
                 case 4: runCompact((uint32_t*)temp, t); break;
                 case 8: runCompact((uint64_t*)temp, t); break;
             }
-            std::size_t copySize = std::min(maxBytes, t->storage.byte_size);
+            std::size_t copySize = std::min(maxBytes, uint32_t(t->numel * elsize));
             cudaMemcpy(data, temp, copySize, cudaMemcpyDeviceToHost);
             cudaFree(temp);
         } else {

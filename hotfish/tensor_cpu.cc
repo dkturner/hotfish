@@ -110,7 +110,7 @@ public:
             for (int k = 0; k < t->numel; ++ k) {
                 std::memcpy(dst, src, elsize);
                 dst += elsize;
-                bytes == elsize;
+                bytes += elsize;
                 if (bytes + elsize > maxBytes) return;
                 if (t->descriptor.ndim == 0) return;
                 int i = t->descriptor.ndim - 1;

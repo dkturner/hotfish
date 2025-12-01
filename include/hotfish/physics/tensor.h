@@ -270,6 +270,23 @@ HOTFISH_PUBLIC int hf_tensor_set_data(HfTensor* t, const void* data);
  */
 HOTFISH_PUBLIC int hf_tensor_slice(HfTensor* t, HfTensorSlice* slices, HfTensor** out);
 
+/** Broadcast a tensor
+ * 
+ * Uses the numpy broadcasting rules. The `shape` parameter must be an array of size `new_dim`. On success,
+ * this function increments the reference count of `t`. The return tensor `out` is a non-owning view into
+ * `t`'s storage. When `out` is destroyed, the reference count of `t` is decremented.
+ */
+HOTFISH_PUBLIC int hf_tensor_broadcast(HfTensor* t, const uint32_t* shape, size_t new_dim, HfTensor** out);
+
+/** Reshape a tensor
+ *
+ * The `shape` parameter must be an array of size `new_dim`, and the product of the new shape must equal
+ * the product of the current shape (i.e. the number of elements is preserved). On success, this function
+ * increments the reference count of `t`. The return tensor `out` is a non-owning view into `t`'s storage.
+ * When `out` is destroyed, the reference count of `t` is decremented.
+ */
+HOTFISH_PUBLIC int hf_tensor_reshape(HfTensor* t, const uint32_t* shape, size_t new_dim, HfTensor** out);
+
 /** Construct a tensor from a non-owned buffer */
 HOTFISH_PUBLIC int hf_tensor_from_buffer(
     HfTensor** out,
