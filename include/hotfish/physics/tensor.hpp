@@ -359,7 +359,13 @@ private:
         if (r.end < 0) r.end = 0;
         if (r.end > s[i]) r.end = s[i];
         if (r.step < 1) throw std::out_of_range("negative or zero step not supported");
-        return { uint32_t(r.start), uint32_t(r.end - r.start), uint32_t(r.step), r.start == r.end };
+        uint32_t count = 0;
+        if (r.end > r.start) {
+            const int span = r.end - r.start;
+            count = uint32_t((span + r.step - 1) / r.step);
+        }
+        const bool collapse = (count <= 1 && r.start == r.end);
+        return { uint32_t(r.start), count, uint32_t(r.step), collapse };
     }
 
     HOTFISH_PUBLIC void compute(Tensor& out) const;

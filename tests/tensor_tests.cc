@@ -16,11 +16,37 @@ int main() {
             expect(b.shape().size() == 1_i);
             expect(b.data<float>() == std::vector<float>({0.2f, 1.2f, 2.2f}))
                 << "Failed slice [:, 1]";
+            auto step_slice = Tensor({0.f, 1.f, 2.f, 3.f, 4.f, 5.f})(range(0, 6, 2));
+            expect(step_slice.shape() == std::vector<uint32_t>({3}));
+            expect(step_slice.data<float>() == std::vector<float>({0.f, 2.f, 4.f}))
+                << "Failed step slice [0:6:2]";
+            auto subblock = Tensor({{0.f, 1.f, 2.f, 3.f},
+                                    {4.f, 5.f, 6.f, 7.f},
+                                    {8.f, 9.f, 10.f, 11.f}})(range(1, 3), all());
+            expect(subblock.shape() == std::vector<uint32_t>({2, 4}));
+            auto subblock_reshaped = subblock.reshape({4, 2});
+            expect(subblock_reshaped.shape() == std::vector<uint32_t>({4, 2}));
+            expect(subblock_reshaped.data<float>() == std::vector<float>({4.f, 5.f, 6.f, 7.f, 8.f, 9.f, 10.f, 11.f}))
+                << "Failed reshape on contiguous slice";
             auto c = Tensor({{{1.0f}},{{2.0f}},{{3.0f}}});
             expect(c.shape() == std::vector<uint32_t>({3, 1}));
             auto d = c.broadcast({3, 3});
             expect(d.data<float>() == std::vector<float>({1.0f, 1.0f, 1.0f, 2.0f, 2.0f, 2.0f, 3.0f, 3.0f, 3.0f}))
                 << "Failed broadcast";
+            auto scalar_bc = Tensor({{5.0f}}).broadcast({2, 3});
+            expect(scalar_bc.shape() == std::vector<uint32_t>({2, 3}));
+            expect(scalar_bc.data<float>() == std::vector<float>({5.f, 5.f, 5.f, 5.f, 5.f, 5.f}))
+                << "Failed scalar broadcast";
+            expect(throws<std::invalid_argument>([] {
+                Tensor({{1.f, 2.f}, {3.f, 4.f}}).broadcast({3, 2});
+            })) << "Expected broadcast shape mismatch to throw";
+
+            expect(throws<std::invalid_argument>([] {
+                auto base = Tensor({{0.f, 1.f, 2.f, 3.f},
+                                    {4.f, 5.f, 6.f, 7.f}});
+                auto strided = base(all(), range(0, 4, 2));
+                (void)strided.reshape({4});
+            })) << "Reshape should fail on non-contiguous view";
        }
     };
 #if false
