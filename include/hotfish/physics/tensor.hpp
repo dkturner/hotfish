@@ -145,9 +145,9 @@ struct TensorLiteral {
 class Tensor {
     HfDevice dev = {};
     HfTensor* h = nullptr;
-    Shape s;
+    Shape s = {};
     std::vector<HfTensor*, small_alloc<HfTensor*>> inputs{};
-    std::vector<void*, small_alloc<void*>> consts{};
+    std::vector<HfConstantValue, small_alloc<HfConstantValue>> consts{};
     std::vector<HfTeopOpcode, small_alloc<HfTeopOpcode>> ops{};
     uint32_t dt = 0;
 
@@ -196,9 +196,56 @@ public:
     /// @brief Construct from float literals
     Tensor(std::initializer_list<TensorLiteral<float>> x) : Tensor(TensorLiteral<float>(x)) {}
 
+    /// @brief Construct from a `float` constant
+    explicit Tensor(float val) {
+        ops.push_back(op(HF_TEOP_LOAD, HF_TEOP_ARG1_CONST));
+        consts.push_back(HfConstantValue {.f32 = val});
+        dt = HF_FLOAT32;
+    }
+
+    /// @brief Construct from a `double` constant
+    explicit Tensor(double val) {
+        ops.push_back(op(HF_TEOP_LOAD, HF_TEOP_ARG1_CONST));
+        consts.push_back(HfConstantValue{.f64 = val});
+        dt = HF_FLOAT64;
+    }
+
+    /// @brief Construct from an `int32_t` constant
+    explicit Tensor(int32_t val) {
+        ops.push_back(op(HF_TEOP_LOAD, HF_TEOP_ARG1_CONST));
+        consts.push_back(HfConstantValue{.i32 = val});
+        dt = HF_INT32;
+    }
+
+    /// @brief Construct from an `int64_t` constant
+    explicit Tensor(int64_t val) {
+        ops.push_back(op(HF_TEOP_LOAD, HF_TEOP_ARG1_CONST));
+        consts.push_back(HfConstantValue{.i64 = val});
+        dt = HF_INT64;
+    }
+
+    /// @brief Construct from a `uint32_t` constant
+    explicit Tensor(uint32_t val) {
+        ops.push_back(op(HF_TEOP_LOAD, HF_TEOP_ARG1_CONST));
+        consts.push_back(HfConstantValue{.u32 = val});
+        dt = HF_UINT32;
+    }
+
+    /// @brief Construct from a `uint64_t` constant
+    explicit Tensor(uint64_t val) {
+        ops.push_back(op(HF_TEOP_LOAD, HF_TEOP_ARG1_CONST));
+        consts.push_back(HfConstantValue{.u64 = val});
+        dt = HF_UINT64;
+    }
+
     ~Tensor() {
         if (h) hf_tensor_dec_ref(h);
         for (auto t : inputs) hf_tensor_dec_ref(t);
+    }
+
+    /// @brief Return `true` if the tensor is a scalar constant
+    bool isScalarConst() const {
+        return h == nullptr && ops.size() == 1 && ops[0].op == HF_TEOP_LOAD && ops[0].flags == HF_TEOP_ARG1_CONST;
     }
 
     /// @brief Get the shape of the tensor
@@ -297,6 +344,10 @@ public:
     /// @brief Multiply two tensors elementwise
     friend Tensor operator*(const Tensor& a, const Tensor& b) { return elementaryOp(HF_TEOP_MUL, a, b); }
 
+    /// @brief Multiply a tensor by a scalar
+    template <typename T>
+    friend Tensor operator*(T a, const Tensor& b) { return elementaryOp(HF_TEOP_MUL, coerce(a, b.dt), b); }
+
     /// @brief Safe-divide two tensors elementwise
     friend Tensor operator/(const Tensor& a, const Tensor& b) { return elementaryOp(HF_TEOP_SAFEDIV, a, b); }
 
@@ -342,6 +393,19 @@ private:
     static HfDevice& defDev() {
         static HfDevice dev = chooseDev();
         return dev;
+    }
+
+    template <typename T>
+    static inline Tensor coerce(T value, uint32_t dtype) {
+        switch (dtype) {
+            case HF_FLOAT32: return Tensor(float(value));
+            case HF_FLOAT64: return Tensor(double(value));
+            case HF_INT32:   return Tensor(int32_t(value));
+            case HF_INT64:   return Tensor(int64_t(value));
+            case HF_UINT32:  return Tensor(uint32_t(value));
+            case HF_UINT64:  return Tensor(uint64_t(value));
+        }
+        throw std::runtime_error("type coercion not supported");
     }
 
     static inline void clamp(int& i, int n) {
@@ -391,15 +455,16 @@ private:
     }
 
     static inline Tensor elementaryOp(int opcode, const Tensor& a, const Tensor& b) {
-        if (a.dev.device_index != b.dev.device_index || a.dev.device_type != b.dev.device_type)
-            throw std::runtime_error("attempt to combine tensors from different devices");
+        if (!a.isScalarConst() && !b.isScalarConst())
+            if (a.dev.device_index != b.dev.device_index || a.dev.device_type != b.dev.device_type)
+                throw std::runtime_error("attempt to combine tensors from different devices");
         if (a.dt != b.dt) throw std::runtime_error("not implemented");
         Shape shape;
         auto bc = broadcastShape(a, b, shape);
         if (bc == BC_INCOMPAT) throw std::runtime_error("can't broadcast shapes");
         // TODO: check whether we're exceeding limits on TEOP kernel parameters
         Tensor t(nullptr);
-        t.dev = a.dev;
+        t.dev = a.isScalarConst() ? b.dev : a.dev;
         t.dt = a.dt;
         t.s = shape;
         t.inputs.reserve(std::max(a.inputs.size(), size_t(1)) + std::max(b.inputs.size(), size_t(1)));

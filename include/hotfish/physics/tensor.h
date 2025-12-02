@@ -191,8 +191,8 @@ typedef union HfConstantValue {
     uint16_t u16;  /**< 16-bit unsigned */
     uint32_t u32;  /**< 32-bit unsigned */
     uint64_t u64;  /**< 64-bit unsigned */
-    float f;       /**< 32-bit floating point */
-    double d;      /**< 64-bit floating point */
+    float f32;     /**< 32-bit floating point */
+    double f64;    /**< 64-bit floating point */
     int8_t i8;     /**< 8-bit signed */
     int16_t i16;   /**< 16-bit signed */
     int32_t i32;   /**< 32-bit signed */

@@ -149,11 +149,17 @@ static __global__ void compact(Data* __restrict__ dst, TensorAccessor<Data> src)
 }
 
 template <typename Data>
-static inline __device__ Data fetch(const TensorAccessor<Data>& acc, const Offsets& ofs) {
+static inline __device__ Data& fetch(const TensorAccessor<Data>& acc, const Offsets& ofs) {
     size_t idx = 0;
-    for (int i = 0; i < acc.ndim; ++ i)
-        idx += ofs[i] * acc.rstrides[i];
+    for (int i = 0; i < acc.ndim; ++i) idx += ofs[i] * acc.rstrides[i];
     return acc.data[idx];
+}
+
+template <typename Data>
+static inline __device__ void set(TensorAccessor<Data>& acc, const Offsets& ofs, Data value) {
+    size_t idx = 0;
+    for (int i = 0; i < acc.ndim; ++i) idx += ofs[i] * acc.rstrides[i];
+    acc.data[idx] = value;
 }
 
 template <typename Data>
@@ -169,8 +175,8 @@ static __forceinline__ __device__ int sign(uint64_t) { return 0; }
 template <typename Data>
 static __forceinline__ __device__ Data avoidDivideByZero(Data value) {
     constexpr Data one = Data(1);
-    auto signValue = sign(value);
-    return (one * abs(sign(value))) / (value + (abs(sign(value)) - one));
+    const auto absSignValue = abs(sign(value));
+    return (one * absSignValue) / (value + (absSignValue - one));
 }
 
 template <typename Data>
@@ -197,6 +203,24 @@ static __forceinline__ __device__ Data mix(Data x, Data y, Data t) {
     } else {
         return fma(y - x, t, x);
     }
+}
+
+template <typename Data>
+static __forceinline__ __device__ Data g_ln(Data x) {
+    if constexpr (std::is_same_v<Data, float>) return logf(x);
+    return log(x);
+}
+
+template <typename Data>
+static __forceinline__ __device__ Data g_sqrt(Data x) {
+    if constexpr (std::is_same_v<Data, float>) return sqrtf(x);
+    return sqrt(x);
+}
+
+template <typename Data>
+static __forceinline__ __device__ Data g_pow(Data x, Data y) {
+    if constexpr (std::is_same_v<Data, float>) return powf(x, y);
+    return pow(x, y);
 }
 
 template <typename Data>
@@ -227,9 +251,9 @@ static inline __device__ Data eval_teop(const TeopArgs<Data>& expr, const Offset
             case HF_TEOP_SAFEDIV: stack[sp++] = arg1 * avoidDivideByZero(arg2); break;
             case HF_TEOP_FMA:     stack[sp-1] += arg1 * arg2; break;
             case HF_TEOP_NEG:     stack[sp++] = -arg1; break;
-            case HF_TEOP_LN:      stack[sp++] = log(arg1); break;
-            case HF_TEOP_SQRT:    stack[sp++] = sqrt(arg1); break;
-            case HF_TEOP_POW:     stack[sp++] = pow(arg1, arg2); break;
+            case HF_TEOP_LN:      stack[sp++] = g_ln(arg1); break;
+            case HF_TEOP_SQRT:    stack[sp++] = g_sqrt(arg1); break;
+            case HF_TEOP_POW:     stack[sp++] = g_pow(arg1, arg2); break;
             case HF_TEOP_CLAMP:   stack[sp-1] = clamp(stack[sp-1], arg1, arg2); break;
             case HF_TEOP_MIX:     stack[sp-1] = mix(arg1, arg2, stack[sp-1]); break;
         }
@@ -248,7 +272,7 @@ static __global__ void eval_teop(TensorAccessor<Data> target, TeopArgs<Data> exp
             ofs[i] = idx % target.rshape[i];
             idx /= target.rshape[i];
         }
-        target.data[tid] = eval_teop(expr, ofs);
+        set(target, ofs, eval_teop(expr, ofs));
     }
 }
 

@@ -60,8 +60,8 @@ int main() {
             Tensor b({{1.0f, 2.0f}, {4.0f, 8.0f}});
             expect(b.data<float>() == std::vector<float>({ 1.0f, 2.0f, 4.0f, 8.0f }))
                 << "Data didn't round-trip correctly";
-            auto c = a + b * a;
-            expect(c.data<float>() == std::vector<float>({ 1.0f, 0.75f, 0.625f, 0.5625f }));
+            auto c = 2 * (a + b * a);
+            expect(c.data<float>() == std::vector<float>({ 2.0f, 1.5f, 1.25f, 1.125f }));
         }
     };
 }

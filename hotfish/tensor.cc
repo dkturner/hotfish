@@ -269,7 +269,7 @@ void Tensor::compute(Tensor& out) const {
         stride *= s[i];
     }
     for (int i = 0; i < inputs.size(); ++i) expr.inputs[i] = inputs[i];
-    for (int i = 0; i < consts.size(); ++i) expr.consts[i].vp = consts[i];
+    for (int i = 0; i < consts.size(); ++i) expr.consts[i] = consts[i];
     for (int i = 0; i < expr.nops; ++i) expr.ops[i].opcode = ops[i];
     out.h->manager->teop(out.h, expr);
 }
