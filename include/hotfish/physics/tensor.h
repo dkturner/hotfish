@@ -74,18 +74,20 @@ typedef struct HfDevice {
 
 /** Data types for tensor storage, compatible with hotfish::DType */
 enum HfDType {
-    HF_FLOAT8 = 0x00,   /**< 8-bit float */
-    HF_FLOAT16 = 0x01,  /**< 16-bit float */
-    HF_FLOAT32 = 0x02,  /**< 32-bit float */
-    HF_FLOAT64 = 0x03,  /**< 64-bit float */
-    HF_INT8 = 0x10,     /**< 8-bit signed */
-    HF_INT16 = 0x11,    /**< 16-bit signed */
-    HF_INT32 = 0x12,    /**< 32-bit signed */
-    HF_INT64 = 0x13,    /**< 64-bit signed */
-    HF_UINT8 = 0x20,    /**< 8-bit unsigned */
-    HF_UINT16 = 0x21,   /**< 16-bit unsigned */
-    HF_UINT32 = 0x22,   /**< 32-bit unsigned */
-    HF_UINT64 = 0x23    /**< 64-bit unsigned */
+    HF_FLOAT8_E4M3  = 0x000, /**< 8-bit float, E4M3 format */
+    HF_FLOAT8_E5M2  = 0x100, /**< 8-bit float, E5M2 format */
+    HF_FLOAT16_754  = 0x001, /**< 16-bit float, IEEE 754 half-precision format */
+    HF_FLOAT16_BF16 = 0x101, /**< 16-bit float, NVIDIA bfloat16 format */
+    HF_FLOAT32 = 0x02,       /**< 32-bit float */
+    HF_FLOAT64 = 0x03,       /**< 64-bit float */
+    HF_INT8 = 0x10,          /**< 8-bit signed */
+    HF_INT16 = 0x11,         /**< 16-bit signed */
+    HF_INT32 = 0x12,         /**< 32-bit signed */
+    HF_INT64 = 0x13,         /**< 64-bit signed */
+    HF_UINT8 = 0x20,         /**< 8-bit unsigned */
+    HF_UINT16 = 0x21,        /**< 16-bit unsigned */
+    HF_UINT32 = 0x22,        /**< 32-bit unsigned */
+    HF_UINT64 = 0x23         /**< 64-bit unsigned */
 };
 
 /** Tensor data layout */
@@ -212,11 +214,11 @@ typedef union HfConstantValue {
 HF_PACK(typedef struct HfTensorElementOpsExpr {
     uint32_t dtype;                             /**< DType of the resulting expression elements */
     uint32_t nops;                              /**< Number of operations */
-    uint32_t total_dim;                         /**< Total dimension of the data */
+    uint32_t numels;                            /**< Total number of elements */
     uint32_t ndim;                              /**< Number of dimensions */
     uint32_t shape[HF_TEOP_MAX_DIMS];           /**< Tensor shape */
     uint32_t strides[HF_TEOP_MAX_DIMS];         /**< Strides */
-    void* inputs[HF_TEOP_MAX_INPUTS];           /**< Input tensors */
+    void* inputs[HF_TEOP_MAX_INPUTS];           /**< Input tensors (invalid entries must be set to NULL) */
     HfConstantValue consts[HF_TEOP_MAX_CONSTS]; /**< Input constants (must be correct dtype) */
     HfTeopBytecode ops[HF_TEOP_MAX_OPS];        /**< Operations to perform */
     /** Padding to 512 bytes */
@@ -325,13 +327,13 @@ static inline HfTensorElementOpsExpr hf_tensor_arg(HfTensor* t) {
     r.nops = 0; /* passing nops = 0 will provoke an error in physics functions */
     if (hf_tensor_descriptor(t, &d) != HF_STATUS_OK) return r;
     r.dtype = d->dtype;
-    r.total_dim = 1;
+    r.numels = 1;
     r.ndim = d->ndim;
     if (r.ndim > HF_TEOP_MAX_DIMS) return r;
     for (i = 0; i < r.ndim; ++ i) {
         r.shape[i] = d->shape[i];
         r.strides[i] = d->strides[i];
-        r.total_dim *= d->shape[i];
+        r.numels *= d->shape[i];
     }
     r.inputs[0] = t;
     r.nops = 1;

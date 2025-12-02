@@ -35,6 +35,7 @@ public:
     virtual std::string name() const = 0;
     virtual unsigned int computeScore() const = 0;
     virtual bool allocStorage(HfTensor* t) = 0;
+    virtual void release(HfTensor* t) = 0;
     virtual void zero(HfTensor* t) = 0;
     virtual void getData(HfTensor* t, void* data, uint32_t maxBytes) = 0;
     virtual void setData(HfTensor* t, const void* data) = 0;

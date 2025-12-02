@@ -72,7 +72,7 @@ static uint32_t dl_to_hf_dtype(const DLDataType& dt) {
     uint32_t type = 0;
     switch (dt.code) {
         case kDLFloat:
-            type = HF_FLOAT8;
+            type = HF_FLOAT8_E4M3;
             break;
         case kDLInt:
             type = HF_INT8;
@@ -257,10 +257,10 @@ std::size_t Tensor::numel() const {
 
 void Tensor::compute(Tensor& out) const {
     // TODO: validate size of expression against limits
-    HfTensorElementOpsExpr expr;
+    HfTensorElementOpsExpr expr {};
     expr.dtype = dt;
     expr.nops = ops.size();
-    expr.total_dim = totalDim(s);
+    expr.numels = totalDim(s);
     expr.ndim = s.size();
     uint32_t stride = 1;
     for (int i = s.size() - 1; i >= 0; --i) {
@@ -309,6 +309,7 @@ HOTFISH_PUBLIC int hf_tensor_inc_ref(HfTensor* t) {
 HOTFISH_PUBLIC int hf_tensor_dec_ref(HfTensor* t) {
     if (!t) return HF_STATUS_BAD_ARG;
     if (t->refcount.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+        if (t->manager) t->manager->release(t);
         if (t->storage.deleter && t->storage.data) t->storage.deleter(t->storage.deleter_ctx, t->storage.data);
         std::free(t);
     }

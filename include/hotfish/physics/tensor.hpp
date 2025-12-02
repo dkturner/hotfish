@@ -22,11 +22,17 @@ struct dtype_of {
     }
 };
 
+/// @brief C types corresponding to DTypes
+/// @tparam DType DType code
+template <int DType> struct ctype_of;
+
 #define HF_DECL_DTYPE(c_type, d_type)                                    \
     template <>                                                          \
     struct dtype_of<c_type> {                                            \
         static constexpr uint32_t dtype() { return (uint32_t)(d_type); } \
-    };
+    };                                                                   \
+    template <> struct ctype_of<d_type> { using type = c_type; };
+
 HF_DECL_DTYPE(float, HF_FLOAT32)
 HF_DECL_DTYPE(double, HF_FLOAT64)
 HF_DECL_DTYPE(char, HF_INT8)
@@ -374,6 +380,16 @@ private:
         return {uint8_t(opcode), uint8_t(flags), uint8_t(arg1), uint8_t(arg2)};
     }
 
+    static inline HfTensor* maybeBroadcast(HfTensor* t, bool broadcast, const Shape& shape) {
+        if (broadcast) {
+            if (hf_tensor_broadcast(t, shape.data(), shape.size(), &t) != HF_STATUS_OK)
+                throw std::runtime_error("error broadcasting for teop");
+        } else {
+            hf_tensor_inc_ref(t);
+        }
+        return t;
+    }
+
     static inline Tensor elementaryOp(int opcode, const Tensor& a, const Tensor& b) {
         if (a.dev.device_index != b.dev.device_index || a.dev.device_type != b.dev.device_type)
             throw std::runtime_error("attempt to combine tensors from different devices");
@@ -390,29 +406,23 @@ private:
         t.consts.reserve(a.consts.size() + b.consts.size());
         t.ops.reserve(1 + std::max(a.ops.size(), size_t(1)) + std::max(b.ops.size(), size_t(1)));
         if (a.ops.size() == 0) {
-            hf_tensor_inc_ref(a.h);
-            t.inputs.push_back(a.h);
+            t.inputs.push_back(maybeBroadcast(a.h, bc & BC_LEFT, shape));
             t.ops.emplace_back(op(HF_TEOP_LOAD, HF_TEOP_ARG1_INPUT, 0, 0));
         } else {
-            for (auto pi : a.inputs) {
-                hf_tensor_inc_ref(pi);
-                t.inputs.push_back(pi);
-            }
+            for (auto pi : a.inputs)
+                t.inputs.push_back(maybeBroadcast(pi, bc & BC_LEFT, shape));
             t.consts.insert(t.consts.end(), a.consts.begin(), a.consts.end());
             t.ops.insert(t.ops.end(), a.ops.begin(), a.ops.end());
         }
         if (b.ops.size() == 0) {
-            hf_tensor_inc_ref(b.h);
             int idx = t.inputs.size();
-            t.inputs.push_back(b.h);
+            t.inputs.push_back(maybeBroadcast(b.h, bc & BC_RIGHT, shape));
             t.ops.emplace_back(op(HF_TEOP_LOAD, HF_TEOP_ARG1_INPUT, idx, 0));
         } else {
             int i_ofs = t.inputs.size();
             int k_ofs = t.consts.size();
-            for (auto pi : b.inputs) {
-                hf_tensor_inc_ref(pi);
-                t.inputs.push_back(pi);
-            }
+            for (auto pi : b.inputs)
+                t.inputs.push_back(maybeBroadcast(pi, bc & BC_RIGHT, shape));
             t.consts.insert(t.consts.end(), b.consts.begin(), b.consts.end());
             for (auto op : b.ops) {
                 switch (op.flags & HF_TEOP_ARG1_LOC) {

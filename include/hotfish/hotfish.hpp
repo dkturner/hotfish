@@ -283,8 +283,8 @@ class BlendFactor {
 
 /// @brief Primitive data types
 enum class DType : uint32_t {
-    float8  = 0x00,  ///< 8-bit float
-    float16 = 0x01,  ///< 16-bit float
+    float8  = 0x00,  ///< 8-bit float, E4M3 format
+    float16 = 0x01,  ///< 16-bit float, IEEE 754 format
     float32 = 0x02,  ///< 32-bit float
     float64 = 0x03,  ///< 64-bit float
     int8    = 0x10,  ///< 8-bit signed

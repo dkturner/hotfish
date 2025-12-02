@@ -49,20 +49,19 @@ int main() {
             })) << "Reshape should fail on non-contiguous view";
        }
     };
-#if false
+
     "tensor_basic_expr"_test = [] {
         for (auto dev : Tensor::availableDevices()) {
             Tensor::defaultDevice(dev);
             expect(sizeof(HfTeopBytecode) == 4_i);
             expect(sizeof(HfConstantValue) == 8_i);
             expect(sizeof(HfTensorElementOpsExpr) == 512_i);
-            auto a = Tensor({{0.2f, 0.3f}, {0.5f, 0.7f}});
-            Tensor b({{0.8f, 0.7f}, {0.5f, 0.3f}});
-            expect(b.data<float>() == std::vector<float>({ 0.8f, 0.7f, 0.5f, 0.3f }))
+            auto a = Tensor({{0.5f, 0.25f}, {0.125f, 0.0625f}});
+            Tensor b({{1.0f, 2.0f}, {4.0f, 8.0f}});
+            expect(b.data<float>() == std::vector<float>({ 1.0f, 2.0f, 4.0f, 8.0f }))
                 << "Data didn't round-trip correctly";
             auto c = a + b * a;
-            auto d = c.data<float>();
+            expect(c.data<float>() == std::vector<float>({ 1.0f, 0.75f, 0.625f, 0.5625f }));
         }
     };
-#endif
 }

@@ -92,6 +92,9 @@ public:
         return true;
     }
 
+    void release(HfTensor* t) override {
+    }
+
     void zero(HfTensor* t) override {
         std:memset(t->storage.data, 0, t->storage.byte_size);
     }

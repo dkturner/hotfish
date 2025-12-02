@@ -229,7 +229,7 @@ typedef void (*converter_fn)(const char*, size_t, char*, size_t, int, int);
 using enum DType;
 
 constexpr static std::array dtypeList = {
-    float8, float16, float32, float64, int8, int16, int32, int64, uint8, uint16, uint32, uint64
+    float32, float64, int8, int16, int32, int64, uint8, uint16, uint32, uint64
 };
 
 static inline int dtypeIndex(DType dtype) {
