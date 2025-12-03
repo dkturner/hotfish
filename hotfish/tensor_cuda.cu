@@ -46,93 +46,6 @@ static double estimateCudaMemBandwidthGBs(const cudaDeviceProp& p)
     return gbPerSec;
 }
 
-template <typename Functor, typename... Args>
-static inline void dispatch(uint32_t dtype, Functor&& f, Args&&... args) {
-    switch (dtype) {
-        // case HF_FLOAT16_754:
-        //     std::forward<Functor>(f).template operator()<__half>(std::forward<Args>(args)...);
-        //     break;
-        // case HF_FLOAT16_BF16:
-        //     std::forward<Functor>(f).template operator()<__nv_bfloat16>(std::forward<Args>(args)...);
-        //     break;
-        case HF_FLOAT32:
-            std::forward<Functor>(f).template operator()<float>(std::forward<Args>(args)...);
-            break;
-        case HF_FLOAT64:
-            std::forward<Functor>(f).template operator()<double>(std::forward<Args>(args)...);
-            break;
-        case HF_INT8:
-            std::forward<Functor>(f).template operator()<int8_t>(std::forward<Args>(args)...);
-            break;
-        case HF_INT16:
-            std::forward<Functor>(f).template operator()<int16_t>(std::forward<Args>(args)...);
-            break;
-        case HF_INT32:
-            std::forward<Functor>(f).template operator()<int32_t>(std::forward<Args>(args)...);
-            break;
-        case HF_INT64:
-            std::forward<Functor>(f).template operator()<int64_t>(std::forward<Args>(args)...);
-            break;
-        case HF_UINT8:
-            std::forward<Functor>(f).template operator()<uint8_t>(std::forward<Args>(args)...);
-            break;
-        case HF_UINT16:
-            std::forward<Functor>(f).template operator()<uint16_t>(std::forward<Args>(args)...);
-            break;
-        case HF_UINT32:
-            std::forward<Functor>(f).template operator()<uint32_t>(std::forward<Args>(args)...);
-            break;
-        case HF_UINT64:
-            std::forward<Functor>(f).template operator()<uint64_t>(std::forward<Args>(args)...);
-            break;
-        default:
-            throw std::runtime_error("dtype not supported");
-    }
-}
-
-constexpr int MAXDIM = HF_TENSOR_MAX_DIMS;
-constexpr int MAXSTACK = HF_TEOP_MAX_OPS;
-
-typedef int Offsets[MAXDIM];
-
-template<typename Data>
-struct TensorAccessor {
-    Data* __restrict__ data;
-    std::size_t numel;
-    uint32_t ndim;
-    uint32_t rshape[MAXDIM];
-    uint32_t rstrides[MAXDIM];
-};
-
-template <typename Data>
-static inline __host__ TensorAccessor<Data> accessor(HfTensor* t) {
-    if (t == nullptr) return TensorAccessor<Data> {};
-    char* data = static_cast<char*>(t->storage.data) + t->storage.byte_offset;
-    TensorAccessor<Data> a;
-    a.data = reinterpret_cast<Data*>(data);
-    a.numel = t->numel;
-    a.ndim = t->descriptor.ndim;
-    int j = t->descriptor.ndim;
-    for (int i = 0; i < t->descriptor.ndim; ++ i) {
-        --j;
-        a.rshape[i] = t->descriptor.shape[j];
-        a.rstrides[i] = t->descriptor.strides[j];
-    }
-    return a;
-}
-
-template <typename Data>
-struct TeopArgs {
-    uint32_t nops;
-    uint32_t numels;
-    uint32_t ndim;
-    uint32_t shape[HF_TEOP_MAX_DIMS];
-    uint32_t strides[HF_TEOP_MAX_DIMS];
-    TensorAccessor<Data> inputs[HF_TEOP_MAX_INPUTS];
-    Data consts[HF_TEOP_MAX_CONSTS];
-    HfTeopBytecode ops[HF_TEOP_MAX_OPS];
-};
-
 template<typename Data>
 static __global__ void compact(Data* __restrict__ dst, TensorAccessor<Data> src) {
     const size_t stride = gridDim.x * blockDim.x;
@@ -146,119 +59,6 @@ static __global__ void compact(Data* __restrict__ dst, TensorAccessor<Data> src)
         }
         dst[tid] = src.data[ofs];
     }
-}
-
-template <typename Data>
-static inline __device__ Data& fetch(const TensorAccessor<Data>& acc, const Offsets& ofs) {
-    size_t idx = 0;
-    for (int i = 0; i < acc.ndim; ++i) idx += ofs[i] * acc.rstrides[i];
-    return acc.data[idx];
-}
-
-template <typename Data>
-static inline __device__ void set(TensorAccessor<Data>& acc, const Offsets& ofs, Data value) {
-    size_t idx = 0;
-    for (int i = 0; i < acc.ndim; ++i) idx += ofs[i] * acc.rstrides[i];
-    acc.data[idx] = value;
-}
-
-template <typename Data>
-static __forceinline__ __device__ int sign(Data value) {
-    return (Data(0) < value) - (value < Data(0));
-}
-
-static __forceinline__ __device__ int sign(uint8_t) { return 0; }
-static __forceinline__ __device__ int sign(uint16_t) { return 0; }
-static __forceinline__ __device__ int sign(uint32_t) { return 0; }
-static __forceinline__ __device__ int sign(uint64_t) { return 0; }
-
-template <typename Data>
-static __forceinline__ __device__ Data avoidDivideByZero(Data value) {
-    constexpr Data one = Data(1);
-    const auto absSignValue = abs(sign(value));
-    return (one * absSignValue) / (value + (absSignValue - one));
-}
-
-template <typename Data>
-static __forceinline__ __device__ Data clamp(Data x, Data minval, Data maxval) {
-    if constexpr (std::is_floating_point<Data>::value) {
-        if constexpr (std::is_same<Data, float>::value) {
-            return fminf(fmaxf(x, minval), maxval);
-        } else {
-            return fmin(fmax(x, minval), maxval);
-        }
-    } else {
-        return max(min(x, maxval), minval);
-    }
-}
-
-template <typename Data>
-static __forceinline__ __device__ Data mix(Data x, Data y, Data t) {
-    if constexpr (std::is_integral<Data>::value) {
-        using U = typename std::make_unsigned<Data>::type;
-        const U mask = static_cast<U>(0) - static_cast<U>(t != Data(0));
-        return static_cast<Data>((static_cast<U>(x) & ~mask) | (static_cast<U>(y) & mask));
-    } else if constexpr (std::is_same<Data, float>::value) {
-        return fmaf(y - x, t, x);
-    } else {
-        return fma(y - x, t, x);
-    }
-}
-
-template <typename Data>
-static __forceinline__ __device__ Data g_ln(Data x) {
-    if constexpr (std::is_same_v<Data, float>) return logf(x);
-    return log(x);
-}
-
-template <typename Data>
-static __forceinline__ __device__ Data g_sqrt(Data x) {
-    if constexpr (std::is_same_v<Data, float>) return sqrtf(x);
-    return sqrt(x);
-}
-
-template <typename Data>
-static __forceinline__ __device__ Data g_pow(Data x, Data y) {
-    if constexpr (std::is_same_v<Data, float>) return powf(x, y);
-    return pow(x, y);
-}
-
-template <typename Data>
-static inline __device__ Data eval_teop(const TeopArgs<Data>& expr, const Offsets& ofs) {
-    Data stack[MAXSTACK];
-    int sp = 0;
-    Data arg1, arg2;
-    for (int i = 0; i < expr.nops; ++ i) {
-        const auto op = expr.ops[i].opcode;
-        switch (op.flags & HF_TEOP_ARG2_LOC) {
-            case HF_TEOP_ARG2_STACK: arg2 = stack[--sp]; break;
-            case HF_TEOP_ARG2_INPUT: arg2 = fetch(expr.inputs[op.arg2], ofs); break;
-            case HF_TEOP_ARG2_CONST: arg2 = expr.consts[op.arg2]; break;
-            default: arg2 = Data{};
-        }
-        switch (op.flags & HF_TEOP_ARG1_LOC) {
-            case HF_TEOP_ARG1_STACK: arg1 = stack[--sp]; break;
-            case HF_TEOP_ARG1_INPUT: arg1 = fetch(expr.inputs[op.arg1], ofs); break;
-            case HF_TEOP_ARG1_CONST: arg1 = expr.consts[op.arg1]; break;
-            default: arg1 = Data{};
-        }
-        switch (op.op) {
-            case HF_TEOP_LOAD:    stack[sp++] = arg1; break;
-            case HF_TEOP_ADD:     stack[sp++] = arg1 + arg2; break;
-            case HF_TEOP_SUB:     stack[sp++] = arg1 - arg2; break;
-            case HF_TEOP_MUL:     stack[sp++] = arg1 * arg2; break;
-            case HF_TEOP_DIV:     stack[sp++] = arg1 / arg2; break;
-            case HF_TEOP_SAFEDIV: stack[sp++] = arg1 * avoidDivideByZero(arg2); break;
-            case HF_TEOP_FMA:     stack[sp-1] += arg1 * arg2; break;
-            case HF_TEOP_NEG:     stack[sp++] = -arg1; break;
-            case HF_TEOP_LN:      stack[sp++] = g_ln(arg1); break;
-            case HF_TEOP_SQRT:    stack[sp++] = g_sqrt(arg1); break;
-            case HF_TEOP_POW:     stack[sp++] = g_pow(arg1, arg2); break;
-            case HF_TEOP_CLAMP:   stack[sp-1] = clamp(stack[sp-1], arg1, arg2); break;
-            case HF_TEOP_MIX:     stack[sp-1] = mix(arg1, arg2, stack[sp-1]); break;
-        }
-    }
-    return stack[sp-1];
 }
 
 template <typename Data>
@@ -334,32 +134,6 @@ class CudaTensorManager : public TensorManager {
         return reinterpret_cast<TensorAccessor<T>*>(ptr);
     }
 
-    template <typename Data>
-    inline Data loadConst(HfConstantValue k) {
-        Data v;
-        std::memcpy(&v, &k, sizeof(Data));
-        return v;
-    }
-
-    template <typename Data>
-    inline TeopArgs<Data> mapExpr(const HfTensorElementOpsExpr expr) {
-        TeopArgs<Data> r;
-        r.nops = expr.nops;
-        r.numels = expr.numels;
-        r.ndim = expr.ndim;
-        for (int i = 0; i < HF_TEOP_MAX_DIMS; ++ i) {
-            r.shape[i] = expr.shape[i];
-            r.strides[i] = expr.strides[i];
-        }
-        for (int i = 0; i < HF_TEOP_MAX_INPUTS; ++i)
-            r.inputs[i] = accessor<Data>((HfTensor*)expr.inputs[i]);
-        for (int i = 0; i < HF_TEOP_MAX_CONSTS; ++ i)
-            r.consts[i] = loadConst<Data>(expr.consts[i]);
-        for (int i = 0; i < r.nops; ++ i)
-            r.ops[i] = expr.ops[i];
-        return r;
-    }
-
     struct Compact {
         CudaTensorManager* self;
 
@@ -380,7 +154,7 @@ class CudaTensorManager : public TensorManager {
         void operator ()(HfTensor* target, const HfTensorElementOpsExpr& expr) {
             constexpr int threads = 256;
             int blocks = (target->numel + threads - 1) / threads;
-            eval_teop<<<blocks, threads, 0>>>(accessor<Data>(target), self->mapExpr<Data>(expr));
+            eval_teop<<<blocks, threads, 0>>>(accessor<Data>(target), mapExpr<Data>(expr));
         }
     } runTeop {this};
 

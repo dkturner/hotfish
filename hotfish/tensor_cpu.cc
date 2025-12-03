@@ -3,6 +3,7 @@
 #include <cstring>
 #include <fstream>
 #include <thread>
+#include <hotfish/threading.hpp>
 #include "tensor_common.hpp"
 #include "debug.hpp"
 
@@ -15,6 +16,8 @@
 #include <sys/types.h>
 #include <sys/sysctl.h>
 #endif
+
+namespace hf = hotfish;
 
 static double getClockGHz() {
 #ifdef _WIN32
@@ -55,7 +58,51 @@ static uint64_t getMemorySizeBytes() {
 #endif
 }
 
+struct LaunchArgs {
+    std::size_t firstIndex;
+    std::size_t indexCount;
+};
+
+template <typename T>
+struct EvalTeop {
+    void operator()(LaunchArgs args, TensorAccessor<T> target, TeopArgs<T> expr) {
+        Offsets ofs;
+        size_t idx = args.firstIndex;
+        for (int i = 0; i < target.ndim; ++i) {
+            ofs[i] = idx % target.rshape[i];
+            idx /= target.rshape[i];
+        }
+
+        for (int i = 0; i < args.indexCount; ++i) {
+            set(target, ofs, eval_teop(expr, ofs));
+            for (int j = 0; j < target.ndim; ++ j) {
+                if (++ofs[j] < target.rshape[j]) break;
+                ofs[j] = 0;
+            }
+        }
+    }
+};
+
 class CpuTensorManager : public TensorManager {
+    static constexpr int kernelStride = 8;
+
+    hf::WorkerPool wp;
+
+    struct LaunchTeop {
+        CpuTensorManager* self;
+        LaunchTeop(CpuTensorManager* self) : self(self) {}
+        template <typename T>
+        void operator()(HfTensor* t, const HfTensorElementOpsExpr& expr) {
+            auto at = accessor<T>(t);
+            auto me = mapExpr<T>(expr);
+            auto op = EvalTeop<T>();
+            std::size_t i;
+            for (i = 0; i + kernelStride <= t->numel; i += kernelStride)
+                self->wp.run(op, LaunchArgs{i, kernelStride }, at, me);
+            if (i < t->numel) self->wp.run(op, LaunchArgs{i, t->numel - i}, at, me);
+        }
+    } launchTeop = {this};
+
 public:
     CpuTensorManager() : TensorManager(HF_DEVICE_CPU, 0) {}
 
@@ -102,6 +149,7 @@ public:
     void getData(HfTensor* t, void* data, uint32_t maxBytes) {
         if (t->descriptor.layout == HF_DENSE) {
             std::size_t copySize = std::min(maxBytes, t->storage.byte_size);
+            wp.sync();
             std::memcpy(data, t->storage.data, copySize);
         } else if (t->descriptor.layout == HF_VIEW) {
             const char* src = reinterpret_cast<const char*>(t->storage.data);
@@ -110,6 +158,7 @@ public:
             src += t->storage.byte_offset;
             std::size_t elsize = hf_dtype_byte_size(t->descriptor.dtype);
             std::size_t bytes = 0;
+            wp.sync();
             for (int k = 0; k < t->numel; ++ k) {
                 std::memcpy(dst, src, elsize);
                 dst += elsize;
@@ -140,7 +189,7 @@ public:
     }
 
     void teop(HfTensor* t, const HfTensorElementOpsExpr& expr) override {
-        throw std::logic_error("not implemented");
+        dispatch(t->descriptor.dtype, launchTeop, t, expr);
     }
 };
 

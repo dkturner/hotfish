@@ -199,6 +199,23 @@ public:
         dlog("exited cv");
     }
 
+    /// @brief Wait until the queue is idle (empty and no items in flight)
+    ///
+    /// Unlike waitUntilFinished(), this does *not* require the queue to be closed.
+    /// This is useful for barriers such as WorkerPool::sync().
+    void waitUntilIdle() {
+        dlog("begin wait idle PCQ#" + std::to_string(size_t(static_cast<void*>(this))));
+        std::unique_lock<std::mutex> lk(drain_m_);
+        dlog("acquired drain mutex");
+        cv_drained_.wait(lk, [&] {
+            dlog("testing idle condition");
+            std::lock_guard<std::mutex> qlk(m_);
+            dlog("acquired main mutex");
+            return q_.empty() && in_flight_ == 0;
+        });
+        dlog("exited idle cv");
+    }
+
 private:
     mutable std::mutex m_;
     mutable std::mutex drain_m_;
@@ -224,7 +241,7 @@ private:
             }
             --in_flight_;
             cv_not_full_.notify_one();
-            if (closed_ && q_.empty() && in_flight_ == 0) {
+            if (q_.empty() && in_flight_ == 0) {
                 dlog("item_done: in_flight_ now " + std::to_string(in_flight_));
                 drained = true;
             }
@@ -325,6 +342,14 @@ public:
         enq.join();
         r->waitUntilFinished();
         dlog("finished transform()");
+    }
+
+    /// @brief Synchronize the pool: waits until all workers are idle
+    ///
+    /// This method must be called from the thread that dispatches tasks to the pool.
+    void sync() {
+        q_.waitUntilIdle();
+        dlog("WorkerPool::sync() - idle");
     }
 
 private:
