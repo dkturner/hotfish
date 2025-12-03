@@ -21,7 +21,7 @@ class Graphics {
     using FloatSeconds = std::chrono::duration<float>;
     static constexpr int width = 40;
     static constexpr int height = 40;
-    static constexpr int fstride = height + 1;
+    static constexpr int fstride = width + 1;
     static constexpr float dx = 0.05;
     static constexpr int nphys = (width + 1) * (height + 1);
     static constexpr int ndraw = width * height;
@@ -45,12 +45,21 @@ class Graphics {
         Jacobian(int ci, Vec3f g) : coord_index(ci), grad(g) {}
     };
 
+    enum class ConstraintType {
+        Ball,
+        Floor,
+        XSpring,
+        YSpring,
+    };
+
     struct Constraint {
         float C;
         float lambda;
         float alpha_tilde;
         int jac_begin;
         int jac_end;
+        int k;
+        ConstraintType type;
     };
 
 public:
@@ -172,8 +181,7 @@ public:
         }
         for (int i = 0; i < nphys; ++ i) vel[i] += acc[i] * dt_phys;
         for (int i = 0; i < nphys; ++ i) V[i] += vel[i] * dt_phys;
-        // xpbd iterations
-        for (int iter = 0; iter < 20; ++ iter) {
+        if (true) {
             // calculate constraints
             constraints.clear();
             jacobians.clear();
@@ -182,11 +190,13 @@ public:
                 for (int i = 0; i <= width; ++ i) {
                     Vec3 D_circ = V[k] - C0;
                     float circle_d = D_circ.norm();
-                    if (circle_d < R0) {
+                    if (circle_d < R0 + dx) {
                         auto& C = constraints.emplace_back();
                         C.C = circle_d - R0;
                         C.alpha_tilde = alpha_rigid;
                         C.lambda = 0;
+                        C.k = k;
+                        C.type = ConstraintType::Ball;
                         C.jac_begin = jacobians.size();
                         auto D_N = D_circ / circle_d;
                         jacobians.emplace_back(k, D_N);
@@ -218,11 +228,13 @@ public:
                         }
 #endif
                     }
-                    if (V[k].z < 0) {
+                    if (V[k].z < dx) {
                         auto& C = constraints.emplace_back();
                         C.C = V[k].z;
                         C.alpha_tilde = alpha_rigid;
                         C.lambda = 0;
+                        C.k = k;
+                        C.type = ConstraintType::Floor;
                         C.jac_begin = jacobians.size();
                         jacobians.emplace_back(k, Vec3f(0, 0, 1));
                         C.jac_end = jacobians.size();
@@ -235,6 +247,8 @@ public:
                         C.C = d - dx;
                         C.alpha_tilde = alpha_cloth;
                         C.lambda = 0;
+                        C.k = k;
+                        C.type = ConstraintType::XSpring;
                         C.jac_begin = jacobians.size();
                         jacobians.emplace_back(k, -D);
                         jacobians.emplace_back(k + 1, D);
@@ -248,6 +262,8 @@ public:
                         C.C = d - dx;
                         C.alpha_tilde = alpha_cloth;
                         C.lambda = 0;
+                        C.k = k;
+                        C.type = ConstraintType::YSpring;
                         C.jac_begin = jacobians.size();
                         jacobians.emplace_back(k, -D);
                         jacobians.emplace_back(k + fstride, D);
@@ -256,101 +272,149 @@ public:
                     ++k;
                 }
             }
+        }
+        // xpbd iterations
+        for (int iter = 0; iter < 20; ++iter) {
             bool converged = true;
             // solve constraints
             for (auto& C : constraints) {
-                if (std::isnan(C.C))
-                    continue;
+                if (std::isnan(C.C)) continue;
+                bool oneSided = C.type == ConstraintType::Ball || C.type == ConstraintType::Floor;
                 float wj = 0;
                 for (int i = C.jac_begin; i != C.jac_end; ++i) {
                     auto& grad = jacobians[i].grad;
                     int j = jacobians[i].coord_index;
                     wj += dot(grad, grad) / (mass_tri_to_vert * adj_tris[j]);
                 }
+                if (oneSided && C.C > 0)
+                    C.lambda = 0;
                 float denom = wj + C.alpha_tilde;
                 if (std::abs(denom) < 1e-7) continue;
                 float num = C.C + C.alpha_tilde * C.lambda;
                 float dlam = -num / denom;
-                C.lambda += dlam;
-                if (std::isnan(C.lambda))
-                    continue;
-                if (std::abs(dlam) > 1e-6) converged = false;
-                for (int i = C.jac_begin; i != C.jac_end; ++ i) {
+                float newLambda = C.lambda + dlam;
+                if (oneSided && newLambda < 0) {
+                    dlam = -C.lambda;
+                    newLambda = 0;
+                }
+                C.lambda = newLambda;
+                if (std::isnan(C.lambda)) continue;
+                if (std::abs(dlam) > 1e-6)
+                    converged = false;
+                for (int i = C.jac_begin; i != C.jac_end; ++i) {
                     auto& grad = jacobians[i].grad;
                     int j = jacobians[i].coord_index;
                     V[j] += dlam * grad / (mass_tri_to_vert * adj_tris[j]);
                 }
             }
-            if (converged)
-                break;
+            if (converged) break;
+            // update constraints
+            for (auto& C : constraints) {
+                switch (C.type) {
+                    case ConstraintType::Ball: {
+                        Vec3 D_circ = V[C.k] - C0;
+                        float circle_d = D_circ.norm();
+                        C.C = circle_d - R0;
+                        jacobians[C.jac_begin].grad = D_circ / circle_d;
+                        break;
+                    }
+                    case ConstraintType::Floor: {
+                        C.C = V[C.k].z;
+                        break;
+                    }
+                    case ConstraintType::XSpring: {
+                        Vec3f D = V[C.k + 1] - V[C.k];
+                        float d = D.norm();
+                        D /= std::max(d, 1e-5f);
+                        C.C = d - dx;
+                        jacobians[C.jac_begin].grad = -D;
+                        jacobians[C.jac_begin + 1].grad = D;
+                        break;
+                    }
+                    case ConstraintType::YSpring: {
+                        Vec3f D = V[C.k + fstride] - V[C.k];
+                        float d = D.norm();
+                        D /= std::max(d, 1e-5f);
+                        C.C = d - dx;
+                        jacobians[C.jac_begin].grad = -D;
+                        jacobians[C.jac_begin + 1].grad = D;
+                        break;
+                    }
+                }
+            }
         }
         // update velocities
         for (int i = 0; i < nphys; ++ i)
             vel[i] = (V[i] - x0[i]) / dt_phys;
         // dashpot damping
-        int k = 0;
-        for (int j = 0; j <= height; ++ j) {
-            for (int i = 0; i <= width; ++ i) {
-                if (i < width) {
-                    auto D = (V[k + 1] - V[k]).normalized();
-                    auto v_rel = dot(D, vel[k + 1] - vel[k]);
-                    vel[k] += 0.75f * v_rel * D;
-                    vel[k + 1] -= 0.75f * v_rel * D;
+        if (true) {
+            constexpr float kappa = 0.25f * dt_phys;
+            int k = 0;
+            for (int j = 0; j <= height; ++ j) {
+                for (int i = 0; i <= width; ++ i) {
+                    if (i < width) {
+                        auto D = (V[k + 1] - V[k]).normalized();
+                        auto v_rel = dot(D, vel[k + 1] - vel[k]);
+                        vel[k] += kappa * v_rel * D;
+                        vel[k + 1] -= kappa * v_rel * D;
+                    }
+                    if (j < height) {
+                        auto D = (V[k + fstride] - V[k]).normalized();
+                        auto v_rel = dot(D, vel[k + fstride] - vel[k]);
+                        vel[k] += kappa * v_rel * D;
+                        vel[k + fstride] -= kappa * v_rel * D;
+                    }
+                    ++k;
                 }
-                if (j < height) {
-                    auto D = (V[k + fstride] - V[k]).normalized();
-                    auto v_rel = dot(D, vel[k + fstride] - vel[k]);
-                    vel[k] += 0.75f * v_rel * D;
-                    vel[k + 1] -= 0.75f * v_rel * D;
-                }
-                ++k;
             }
         }
         // global energy diffusion
-        constexpr float kappa = 0.2f;
-        constexpr float gamma = 0.05f;
-        float newKtot = 0;
-        for (k = 0; k < nphys; ++ k)
-            K[k] = 0.5f * mass_tri_to_vert * adj_tris[k] * dot(vel[k], vel[k]);
-        k = 0;
-        for (int j = 0; j <= height; ++j) {
-            for (int i = 0; i <= width; ++i) {
-                int n = 0;
-                float sumK = 0;
-                if (0 < i) {
-                    sumK += K[i - 1];
-                    ++n;
+        if (true) {
+            constexpr float kappa = 0.3f;
+            constexpr float gamma = 0.15f;
+            float newKtot = 0;
+            for (int k = 0; k < nphys; ++ k)
+                K[k] = 0.5f * mass_tri_to_vert * adj_tris[k] * dot(vel[k], vel[k]);
+            int k = 0;
+            for (int j = 0; j <= height; ++j) {
+                for (int i = 0; i <= width; ++i) {
+                    int n = 0;
+                    float sumK = 0;
+                    if (0 < i) {
+                        sumK += K[i - 1];
+                        ++n;
+                    }
+                    if (i < width) {
+                        sumK += K[k + 1];
+                        ++n;
+                    }
+                    if (0 < j) {
+                        sumK += K[k - fstride];
+                        ++ n;
+                    }
+                    if (j < height) {
+                        sumK += K[k + fstride];
+                        ++ n;
+                    }
+                    sumK /= n;
+                    K_new[k] = (1 - gamma) * (K[k] + kappa * (sumK - K[k]));
+                    newKtot += K_new[k];
+                    ++k;
                 }
-                if (i < width) {
-                    sumK += K[k + 1];
-                    ++n;
-                }
-                if (0 < j) {
-                    sumK += K[k - fstride];
-                    ++ n;
-                }
-                if (j < height) {
-                    sumK += K[k + fstride];
-                    ++ n;
-                }
-                sumK /= n;
-                K_new[k] = (1 - gamma) * (K[k] + kappa * (sumK - K[k]));
-                newKtot += K_new[k];
-                ++k;
             }
+            float scale = 1.0f;
+            constexpr float gain_limit = 1.1f;
+            if (K_total > 0 && newKtot > gain_limit * K_total && newKtot > 1e-10f)
+                scale = std::sqrt(gain_limit * K_total / newKtot);
+            for (k = 0; k < nphys; ++ k) {
+                if (K[k] < 1e-9f || K_new[k] <= 0)
+                    vel[k] = 0;
+                else
+                    vel[k] *= scale * std::sqrt(K_new[k] / K[k]);
+                //V[k] = x0[k] + vel[k] * dt_phys;
+            }
+            K_total = std::min(newKtot, gain_limit * K_total);
         }
-        float scale = 1.0f;
-        constexpr float gain_limit = 1.1f;
-        if (K_total > 0 && newKtot > gain_limit * K_total && newKtot > 1e-10f)
-            scale = std::sqrt(gain_limit * K_total / newKtot);
-        for (k = 0; k < nphys; ++ k) {
-            if (K[k] < 1e-9f || K_new[k] <= 0)
-                vel[k] = 0;
-            else
-                vel[k] *= scale * std::sqrt(K_new[k] / K[k]);
-            //V[k] = x0[k] + vel[k] * dt_phys;
-        }
-        K_total = std::min(newKtot, gain_limit * K_total);
         phys_t += dt_phys;
     }
 
@@ -379,8 +443,17 @@ public:
             auto N_k = normalize(cross(V[q] - V[p], V[r] - V[p]));
             N[p] += N_k; N[q] += N_k; N[r] += N_k;
         }
-        for (int k = 0; k < n; ++ k)
+        for (int k = 0; k < nphys; ++ k)
             N[k] = normalize(N[k]);
+        i = 0, j = 0;
+        for (int y = 0; y < height; ++y) {
+            for (int x = 0; x < width; ++x) {
+                N[nphys + j] = normalize(N[i] + N[i + 1] + N[i + fstride] + N[i + fstride + 1]);
+                ++j;
+                ++i;
+            }
+            ++i;
+        }
         vbuf.write(V, V + n);
         nbuf.write(N, N + n);
     }
