@@ -62,6 +62,18 @@ int main() {
                 << "Data didn't round-trip correctly";
             auto c = 2 * (a + b * a);
             expect(c.data<float>() == std::vector<float>({ 2.0f, 1.5f, 1.25f, 1.125f }));
+            Tensor d({{{1.0f}}, {{2.0f}}});
+            auto e = 2 * (a + b * d);
+            expect(e.data<float>() == std::vector<float>({3.0f, 4.5f, 16.25f, 32.125f}));
+            auto f = b - a;
+            expect(f.data<float>() == std::vector<float>({0.5f, 1.75f, 3.875f, 7.9375f}));
+            Tensor denom({{1.0f, 0.0f}, {0.5f, -2.0f}});
+            auto g = b / denom;
+            expect(g.data<float>() == std::vector<float>({1.0f, 0.0f, 8.0f, -4.0f}));
+            auto h = 1.0f / Tensor({{2.0f, 0.0f}});
+            expect(h.data<float>() == std::vector<float>({0.5f, 0.0f}));
+            auto i = a / 2.0f;
+            expect(i.data<float>() == std::vector<float>({0.25f, 0.125f, 0.0625f, 0.03125f}));
         }
     };
 }
