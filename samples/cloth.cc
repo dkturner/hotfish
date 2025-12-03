@@ -22,15 +22,15 @@ class Graphics {
     static constexpr int width = 40;
     static constexpr int height = 40;
     static constexpr int fstride = width + 1;
-    static constexpr float dx = 0.05;
+    static constexpr float dx = 2.0f / width;
     static constexpr int nphys = (width + 1) * (height + 1);
     static constexpr int ndraw = width * height;
-    static constexpr int ntris = 4 * ndraw;
-    static constexpr float dt_phys = 1.0f/1024;
+    static constexpr int ntris = 2 * ndraw;
+    static constexpr float dt_phys = 2.0f/1024;
     static constexpr float gsm = 190.0f;
     static constexpr float N_diss = 128;
     static constexpr float alpha_cloth = N_diss * N_diss / (19.7392f * dx * dx * gsm);
-    static constexpr float alpha_rigid = 0.1f;
+    static constexpr float alpha_rigid = alpha_cloth * 0.002f;
     static constexpr float r_ofs = 0.005f;
     static constexpr float t_ofs = r_ofs / 2;
     static constexpr float k_c = 800;
@@ -81,45 +81,63 @@ public:
 
     std::unique_ptr<TriangleMesh> createCloth() {
         auto mesh = std::make_unique<TriangleMesh>();
-        mesh->vertices.resize(nphys + ndraw);
-        mesh->triangles.resize(4 * ndraw);
+
+        const int fstride = width + 1;  // verts per row
+        const int nphys = (width + 1) * (height + 1);
+        const int ndraw = width * height;  // number of quads
+
+        mesh->vertices.resize(nphys);
+        mesh->triangles.resize(2 * ndraw);
+
         adj_tris.resize(nphys);
+
         auto V = mesh->positions();
         auto N = mesh->vertices.addProperty<Vec3f>("normal").data();
         auto U = mesh->vertices.addProperty<Vec2f>("texcoord").data();
         auto tris = mesh->indices();
-        int i = 0, j = nphys, k = 0;
+
+        // --- 1) Build grid vertices ---
+        int i = 0;
         for (int y = 0; y <= height; ++y) {
-            for (int x = 0; x <= width; ++x) {
-                V[i] = Vec3f(float(2 * x - width) * dx / 2,
-                             float(2 * y - height) * dx / 2,
-                             2);
+            for (int x = 0; x <= width; ++x, ++i) {
+                V[i] = Vec3f(float(2 * x - width) * dx * 0.5f, float(2 * y - height) * dx * 0.5f, 2.0f);
                 N[i] = Vec3f(0, 0, 1);
                 U[i] = Vec2f(float(x) / width, float(y) / height);
-                if (x < width && y < height) {
-                    V[j] = Vec3f(V[i].x + dx / 2, V[i].y + dx / 2, V[i].z);
-                    N[j] = Vec3f(0, 0, 1);
-                    U[j] = Vec2f((x + 0.5f) / width, (y + 0.5f) / height);
-                    tris[k++] = {i,               j, i + fstride};
-                    tris[k++] = {i + fstride,     j, i + fstride + 1};
-                    tris[k++] = {i + fstride + 1, j, i + 1};
-                    tris[k++] = {i + 1,           j, i};
-                    adj_tris[i] += 2;
-                    adj_tris[i + 1] += 2;
-                    adj_tris[i + fstride] += 2;
-                    adj_tris[i + fstride + 1] += 2;
-                    ++j;
-                }
-                ++i;
+                adj_tris[i] = 0;
             }
         }
-        vel = std::vector<Vec3f>(nphys, 0);
-        acc = std::vector<Vec3f>(nphys, 0);
-        x0 = std::vector<Vec3f>(nphys, 0);
-        K = std::vector<float>(nphys, 0);
-        K_new = std::vector<float>(nphys, 0);
-        K_total = 0;
-        return std::move(mesh);
+
+        // --- 2) Build 2 triangles per quad ---
+        int k = 0;
+        for (int y = 0; y < height; ++y) {
+            for (int x = 0; x < width; ++x) {
+                int tl = y * fstride + x;  // top-left
+                int tr = tl + 1;           // top-right
+                int bl = tl + fstride;     // bottom-left
+                int br = bl + 1;           // bottom-right
+
+                // Choose a consistent diagonal; this one generally works well:
+                // (tl, bl, tr) and (tr, bl, br)
+                tris[k++] = {tl, tr, bl};
+                tris[k++] = {tr, br, bl};
+            }
+        }
+        for (int t = 0; t < ntris; ++t) {
+            auto [p, q, r] = tris[t];
+            ++adj_tris[p];
+            ++adj_tris[q];
+            ++adj_tris[r];
+        }
+
+        // --- 3) Physics state for the grid vertices only ---
+        vel = std::vector<Vec3f>(nphys, Vec3f(0));
+        acc = std::vector<Vec3f>(nphys, Vec3f(0));
+        x0 = std::vector<Vec3f>(nphys, Vec3f(0));
+        K = std::vector<float>(nphys, 0.0f);
+        K_new = std::vector<float>(nphys, 0.0f);
+        K_total = 0.0f;
+
+        return mesh;
     }
 
     Graphics(ResourceGroup* rg) {
@@ -128,9 +146,9 @@ public:
         auto skybox = scene->add<Horizon>(scene->builtinTechnique("skybox"));
         this->clothGeom = createCloth();
         auto clothMesh = scene->add<Mesh>(std::make_unique<TriangleMesh>(*clothGeom.get()));
-        auto material = scene->add<Material>(scene->builtinTechnique("pbr"),
+        auto material = scene->add<Material>(scene->builtinTechnique("wireframe"));/*,
                 def<RGBA>("baseColorFactor") <= RGBA(0.7f, 0.8f, 0.9f, 1.0f))
-                ->bindTexture("baseColorTexture", "dragon.jpg");
+                ->bindTexture("baseColorTexture", "dragon.jpg");*/
         auto clothNode = scene->add<Apply>("Cloth")
             ->set(material)
             ->then(clothMesh);
@@ -155,6 +173,7 @@ public:
 
     void stepPhysics(Vec3f* V, Vec3f* N, Vec3i* tris) {
         const float mass_tri_to_vert = gsm * dx * dx / 8000;
+        const float contact_shell = 0.01f;
         const Vec3f C0 = Vec3f(0, 0, 1.6f);
         const float R0 = 0.35f;
         for (int i = 0; i < nphys; ++ i) {
@@ -190,7 +209,7 @@ public:
                 for (int i = 0; i <= width; ++ i) {
                     Vec3 D_circ = V[k] - C0;
                     float circle_d = D_circ.norm();
-                    if (circle_d < R0 + dx) {
+                    if (circle_d < R0 + contact_shell) {
                         auto& C = constraints.emplace_back();
                         C.C = circle_d - R0;
                         C.alpha_tilde = alpha_rigid;
@@ -228,7 +247,7 @@ public:
                         }
 #endif
                     }
-                    if (V[k].z < dx) {
+                    if (V[k].z < contact_shell) {
                         auto& C = constraints.emplace_back();
                         C.C = V[k].z;
                         C.alpha_tilde = alpha_rigid;
@@ -347,7 +366,7 @@ public:
         for (int i = 0; i < nphys; ++ i)
             vel[i] = (V[i] - x0[i]) / dt_phys;
         // dashpot damping
-        if (true) {
+        if (false) {
             constexpr float kappa = 0.25f * dt_phys;
             int k = 0;
             for (int j = 0; j <= height; ++ j) {
@@ -381,7 +400,7 @@ public:
                     int n = 0;
                     float sumK = 0;
                     if (0 < i) {
-                        sumK += K[i - 1];
+                        sumK += K[k - 1];
                         ++n;
                     }
                     if (i < width) {
@@ -421,39 +440,33 @@ public:
     void updateCloth(float target_t, Animation::Buffer vbuf, Animation::Buffer nbuf) {
         const int n = clothGeom->numVertices();
         const int m = clothGeom->numTriangles();
+
         auto V = clothGeom->positions();
         auto N = clothGeom->vertices.property<Vec3f>("normal").data();
         auto tris = clothGeom->indices();
+
+        // Advance physics a little ahead of render time if you like
         target_t = phys_t + 10 * dt_phys;
-        while (phys_t < target_t)
-            stepPhysics(V, N, tris);
-        int i = 0, j = 0;
-        for (int y = 0; y < height; ++y) {
-            for (int x = 0; x < width; ++x) {
-                V[nphys + j] = (V[i] + V[i + 1] + V[i + fstride] + V[i + fstride + 1]) / 4;
-                ++j;
-                ++i;
-            }
-            ++ i;
-        }
-        for (int k = 0; k < n; ++ k)
-            N[k] = 0;
-        for (int k = 0; k < m; ++ k) {
+        while (phys_t < target_t) stepPhysics(V, N, tris);  // or just stepPhysics(V, vel, acc, ...)
+
+        // Recompute vertex normals from triangles
+        for (int k = 0; k < n; ++k) N[k] = Vec3f(0);
+
+        for (int k = 0; k < m; ++k) {
             auto [p, q, r] = tris[k];
-            auto N_k = normalize(cross(V[q] - V[p], V[r] - V[p]));
-            N[p] += N_k; N[q] += N_k; N[r] += N_k;
+
+            Vec3f e1 = V[q] - V[p];
+            Vec3f e2 = V[r] - V[p];
+            Vec3f Nk = normalize(cross(e1, e2));
+
+            N[p] += Nk;
+            N[q] += Nk;
+            N[r] += Nk;
         }
-        for (int k = 0; k < nphys; ++ k)
-            N[k] = normalize(N[k]);
-        i = 0, j = 0;
-        for (int y = 0; y < height; ++y) {
-            for (int x = 0; x < width; ++x) {
-                N[nphys + j] = normalize(N[i] + N[i + 1] + N[i + fstride] + N[i + fstride + 1]);
-                ++j;
-                ++i;
-            }
-            ++i;
-        }
+
+        for (int k = 0; k < n; ++k) N[k] = normalize(N[k]);
+
+        // Upload to GPU
         vbuf.write(V, V + n);
         nbuf.write(N, N + n);
     }

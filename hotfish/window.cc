@@ -545,9 +545,14 @@ private:
             .descriptorBindingPartiallyBound = VK_TRUE,
             .runtimeDescriptorArray = VK_TRUE,
         };
+        VkPhysicalDeviceFragmentShaderBarycentricFeaturesKHR enabledBarycentrics{
+            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADER_BARYCENTRIC_FEATURES_KHR,
+            .pNext = &enabledIndexing,
+            .fragmentShaderBarycentric = VK_TRUE,
+        };
         VkPhysicalDeviceFeatures2 enabledFeatures {
             .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
-            .pNext = &enabledIndexing,
+            .pNext = &enabledBarycentrics,
             .features = {
                 .samplerAnisotropy = VK_TRUE,
                 .shaderInt16 = VK_TRUE,

@@ -15,7 +15,9 @@ enum class BinaryOperator {
     divide   = '/',  ///< division
     add      = '+',  ///< addition
     subtract = '-',  ///< subtraction
-    pow      = '^'   ///< exponentiation
+    pow      = '^',  ///< exponentiation
+    min      = 'v',  ///< minimum
+    max      = '^',  ///< maximum
 };
 
 /// @brief Represents the scope of a binding based on its intended use case
@@ -78,6 +80,7 @@ class AbstractOutput;
 class StageTransitionNode;
 class ArrayLookup;
 class BindingNode;
+class ConstantValue;
 class BinaryOperation;
 class TextureSample;
 class NormalMap;
@@ -101,10 +104,11 @@ class CameraPosition;
 class CameraRay;
 class FragmentColor;
 class Skybox;
+class BarycentricCoordinate;
 
 /// @brief ABC for a shader node visitor
 class AbstractShaderNodeVisitor {
-   public:
+public:
     /// @brief Visit a texture sample node
     virtual void visit(TextureSample* node) = 0;
     /// @brief Visit a normal map
@@ -137,6 +141,8 @@ class AbstractShaderNodeVisitor {
     virtual void visit(RGBASplit* node) = 0;
     /// @brief Visit an RGBA constructor node
     virtual void visit(MakeRGBA* node) = 0;
+    /// @brief Visit a constant
+    virtual void visit(ConstantValue* node) = 0;
     /// @brief Visit a binary operator
     virtual void visit(BinaryOperation* node) = 0;
     /// @brief Visit an array lookup
@@ -157,6 +163,8 @@ class AbstractShaderNodeVisitor {
     virtual void visit(BindingNode* node) = 0;
     /// @brief Visit a skybox
     virtual void visit(Skybox* node) = 0;
+    /// @brief Visit barycentric coordinate
+    virtual void visit(BarycentricCoordinate* node) = 0;
 };
 
 //---------------------------------------- Factory ------------------------------------------------
@@ -517,6 +525,50 @@ public:
     }
     /// @brief Gets the type of the operands
     GLSLType operandsType() const override { return glType<Operand>(); }
+};
+
+/// @brief Constant value
+class ConstantValue : public AbstractShaderNode {
+    template<typename T> friend class NodeFactory;
+protected:
+    /// @brief Construct with a graph and operator type
+    ConstantValue(AbstractNodeContainer* graph, std::string_view name)
+        : AbstractShaderNode(graph, name) {}
+    /// @brief Construct with a graph and a reference operation to copy
+    ConstantValue(AbstractNodeContainer* graph, const ConstantValue& other)
+        : AbstractShaderNode(graph, other.name()) {}
+
+public:
+    NodeStageValidity stageValidity() const override {
+        return NodeStageValidity::ALL;
+    }
+    inline void receive(AbstractShaderNodeVisitor* visitor) override {
+        visitor->visit(this);
+    }
+    /// @brief Get the type of the value
+    virtual GLSLType valueType() const = 0;
+};
+
+/// @brief A constant value of a specific type
+/// @tparam Value Value type
+template <typename Value>
+class TypedConstantValue : public ConstantValue {
+    template<typename T> friend class NodeFactory;
+    friend class OutputRef<Value>;
+    TypedConstantValue(AbstractNodeContainer* graph, Value x) : ConstantValue(graph, std::to_string(x)), constant(x) {}
+    TypedConstantValue(AbstractNodeContainer* graph, const TypedConstantValue& other)
+        : ConstantValue(graph, other), constant(other.constant), value(other.value) {}
+
+public:
+    /// @brief the constant
+    Value constant;
+    /// @brief the output value
+    Output<Value> value = {"value"};
+    AbstractShaderNode* copy(AbstractNodeContainer* target) const override {
+        return target->add(std::unique_ptr<TypedConstantValue>(new TypedConstantValue(target, *this)));
+    }
+    /// @brief Gets the type of the value
+    GLSLType valueType() const override { return glType<Value>(); }
 };
 
 /// @brief An array lookup (indexing) operation
@@ -1242,6 +1294,28 @@ public:
     };
 };
 
+/// @brief Fetch the barycentric coordinates for a fragment
+class BarycentricCoordinate : public AbstractShaderNode {
+    template <typename T> friend class NodeFactory;
+    BarycentricCoordinate(AbstractNodeContainer* graph) : AbstractShaderNode(graph, "Barycentric Coord") {}
+    BarycentricCoordinate(AbstractNodeContainer* graph, const BarycentricCoordinate& other)
+        : AbstractShaderNode(graph, other.name()),
+          xyz(other.xyz) {}
+
+public:
+    /// @brief Compile-time parameter for whether or not the barycentric is perspective-transformed
+    bool noPerspective { false };
+
+    /// @brief Barycentric coordinate
+    Output<Vec3f> xyz = {"xyz"};
+
+    AbstractShaderNode* copy(AbstractNodeContainer* target) const override {
+        return target->add(std::unique_ptr<BarycentricCoordinate>(new BarycentricCoordinate(target, *this)));
+    }
+    NodeStageValidity stageValidity() const override { return NodeStageValidity::FRAGMENT; }
+    void receive(AbstractShaderNodeVisitor* visitor) override { visitor->visit(this); };
+};
+
 /// @brief Binding to a shader parameter
 template <typename Value>
 class ParameterBinding : public BindingNode {
@@ -1314,13 +1388,36 @@ struct OutputRef {
     /// @brief Multiply two outputs together
     /// @param x1 First output
     /// @param x2 Second output
-    /// @return An `OutputRef` for the output pin of the multiplication
-    /// operation
+    /// @return An `OutputRef` for the output pin of the multiplication operation
     friend inline OutputRef<Operand> operator*(const OutputRef<Operand>& x1, const OutputRef<Operand>& x2) {
         if (x1->graph() != x2->graph())
             throw std::logic_error(
                 "Cannot multiply pins from two different graphs");
         auto n = x1->graph()->add(uptr(new BinOp(x1->graph(), BinaryOperator::multiply)));
+        n->in1 = x1.output;
+        n->in2 = x2.output;
+        return &n->out;
+    }
+
+    /// @brief Add two outputs together
+    /// @param x1 First output
+    /// @param x2 Second output
+    /// @return An `OutputRef` for the output pin of the addition operation
+    friend inline OutputRef<Operand> operator+(const OutputRef<Operand>& x1, const OutputRef<Operand>& x2) {
+        if (x1->graph() != x2->graph()) throw std::logic_error("Cannot add pins from two different graphs");
+        auto n = x1->graph()->add(uptr(new BinOp(x1->graph(), BinaryOperator::add)));
+        n->in1 = x1.output;
+        n->in2 = x2.output;
+        return &n->out;
+    }
+
+    /// @brief Subtract two outputs
+    /// @param x1 First output
+    /// @param x2 Second output
+    /// @return An `OutputRef` for the output pin of the subtraction operation
+    friend inline OutputRef<Operand> operator-(const OutputRef<Operand>& x1, const OutputRef<Operand>& x2) {
+        if (x1->graph() != x2->graph()) throw std::logic_error("Cannot add pins from two different graphs");
+        auto n = x1->graph()->add(uptr(new BinOp(x1->graph(), BinaryOperator::subtract)));
         n->in1 = x1.output;
         n->in2 = x2.output;
         return &n->out;
@@ -1355,6 +1452,19 @@ private:
             input = binding(x);
         else
             input = x;
+    }
+
+    template <typename A1, typename A2>
+    inline auto makeBinary(BinaryOperator oper, A1&& x1, A2&& x2) 
+        -> decltype(OutputRef{std::forward<A1>(x1)} * OutputRef{std::forward<A2>(x2)}) {
+        using RType = decltype(OutputRef{std::forward<A1>(x1)} * OutputRef{std::forward<A2>(x2)});
+        using BinOp = typename RType::BinOp;
+        auto r1 = OutputRef(std::forward<A1>(x1));
+        auto r2 = OutputRef(std::forward<A2>(x2));
+        auto opn = add<BinOp>(oper);
+        opn->in1 = r1;
+        opn->in2 = r2;
+        return &opn->out;
     }
 
 public:
@@ -1481,10 +1591,20 @@ public:
     template<typename RGB, typename A>
     inline OutputRef<RGBA> makeRGBA(RGB rgb, A a) {
         auto n = add<MakeRGBA>();
-        auto s = split(rgb);
-        n->r = &s->r;
-        n->g = &s->g;
-        n->b = &s->b;
+        if constexpr (std::is_same_v<RGB, OutputRef<hotfish::RGB>>) {
+            auto s = split(rgb);
+            n->r = &s->r;
+            n->g = &s->g;
+            n->b = &s->b;
+        } else if constexpr (std::is_same_v<RGB, hotfish::RGB>) {
+            n->r = rgb.r;
+            n->g = rgb.g;
+            n->b = rgb.b;
+        } else {
+            n->r = rgb;
+            n->g = rgb;
+            n->b = rgb;
+        }
         n->a = a;
         return &n->rgba;
     }
@@ -1571,6 +1691,18 @@ public:
         return &add<VertexAttributeBinding<T>>(name)->value;
     }
 
+    /// @brief Create a constant float value
+    inline OutputRef<float> k(float x) {
+        auto cv = add<TypedConstantValue<float>>(x);
+        return &cv->value;
+    }
+
+    /// @brief Create a constant Vec3 value
+    inline OutputRef<Vec3f> k(Vec3f x) {
+        auto cv = add<TypedConstantValue<Vec3f>>(x);
+        return &cv->value;
+    }
+
     /// @brief Multiply two values together
     ///
     /// For vector types, this means componentwise multiplication
@@ -1579,6 +1711,33 @@ public:
         auto r1 = OutputRef(std::forward<A1>(x1));
         auto r2 = OutputRef(std::forward<A2>(x2));
         return r1 * r2;
+    }
+
+    /// @brief Take the minimum of two values
+    template <typename A1, typename A2>
+    inline auto min(A1&& x1, A2&& x2) {
+        return makeBinary(BinaryOperator::min, std::forward<A1>(x1), std::forward<A2>(x2));
+    }
+
+    /// @brief Take the maximum of two values
+    template <typename A1, typename A2>
+    inline auto max(A1&& x1, A2&& x2) {
+        return makeBinary(BinaryOperator::max, std::forward<A1>(x1), std::forward<A2>(x2));
+    }
+
+    /// @brief Raise `x1` to the power of `x2`
+    template <typename A1, typename A2>
+    inline auto pow(A1&& x1, A2&& x2) {
+        return makeBinary(BinaryOperator::pow, std::forward<A1>(x1), std::forward<A2>(x2));
+    }
+
+    /// @brief Retrieve barycentric coordinates
+    /// @param noPerspective If `true`, the coordinates will not be perspective-transformed
+    /// @return A `Vec3f` output containing the coordinates
+    inline auto barycentric(bool noPerspective = false) {
+        auto b = add<BarycentricCoordinate>();
+        b->noPerspective = noPerspective;
+        return &b->xyz;
     }
 };
 

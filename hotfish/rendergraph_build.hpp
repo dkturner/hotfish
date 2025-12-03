@@ -3,6 +3,7 @@
 
 #include <map>
 #include <vector>
+#include "debug.hpp"
 #include "rendergraph.hpp"
 #include "rendergraph_drawcommand.hpp"
 
@@ -162,7 +163,11 @@ struct RenderGraphBuildData {
             auto& teqSlots = teq->configuration.textureSlots;
             for (int i = 0; i < teqSlots.size(); ++ i) {
                 auto tex = mat->texture(teqSlots[i]);
-                mp.member<int32_t>(teqSlots[i]) = textureIndex(tex);
+                try {
+                    mp.member<int32_t>(teqSlots[i]) = textureIndex(tex);
+                } catch (std::out_of_range) {
+                    hf_dbg("rendergraph", "warning: no shader parameter for texture {0}", tex);
+                }
             }
         }
         if (teq == nullptr)

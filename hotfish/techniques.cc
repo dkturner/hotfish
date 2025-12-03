@@ -68,7 +68,19 @@ static Technique* makeSkybox(Scene* scene) {
 }
 
 static Technique* makeWireframe(Scene* scene) {
-    throw std::logic_error("not implemented");
+    auto pipeline = PipelineConfiguration::builtIn();
+    pipeline.parameters.add<RGBA>("baseColorFactor");
+    pipeline.textureSlots.push_back("baseColorTexture");
+    auto vertexParams = VertexParameters();
+    vertexParams.emplace_back(glType<Vec3f>(), "position");
+    vertexParams.emplace_back(glType<Vec3f>(), "normal");
+    vertexParams.emplace_back(glType<Vec2f>(), "texcoord");
+    auto g = ShaderGraph();
+    auto bc = g.split(g.barycentric(true));
+    auto u = g.pow(g.k(1.0f) - g.min(&bc->x, g.min(&bc->y, &bc->z)), g.k(500));
+    auto v = g.k(5) * u * (g.k(1) - u);
+    g.frag(g.makeRGBA(v, 1));
+    return guardBuild(scene, g, vertexParams, pipeline);
 }
 
 static Technique* buildTechnique(Scene* scene, std::string_view name) {

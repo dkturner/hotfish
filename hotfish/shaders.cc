@@ -384,12 +384,38 @@ static inline std::string repr(std::string_view prefix, std::string_view fname) 
     return s.str();
 }
 
+std::string floatRepr(float x) {
+    // Handle special cases first
+    if (std::isinf(x)) {
+        return x > 0 ? "1.0/0.0" : "-1.0/0.0";  // GLSL-valid infinities
+    }
+    if (std::isnan(x)) {
+        // Decimal NaN literal isn’t a thing in GLSL; see section 2 below for bitcasting.
+        // For now, choose a canonical quiet NaN via bitcast helper in GLSL:
+        return "uintBitsToFloat(0x7fc00000u)";
+    }
+
+    constexpr int digits = std::numeric_limits<float>::max_digits10;  // usually 9
+
+    // Use general format with enough digits to guarantee round-trip
+    std::string s = std::format("{:.{}g}", x, digits);
+
+    // GLSL requires a decimal point or exponent for a *float* literal.
+    // "1" is an int literal, "1.0" or "1e0" is float.
+    if (s.find_first_of(".eE") == std::string::npos) {
+        s += ".0";
+    }
+
+    return s;
+}
+
 class CodeGen : public AbstractShaderNodeVisitor {
 public:
     std::ostream& str;
     const std::vector<Node*>& nodes;
     const std::vector<StageTransitionNode*>& transitions;
     std::unordered_map<AbstractOutput*, std::string>& symtab;
+    std::set<std::string> requirements;
 
     static inline bool emit_lit(std::ostream& s, Input<Vec3f>* in) noexcept {
         if (in == nullptr) return false;
@@ -526,8 +552,20 @@ public:
         str << declare(node->outputs()[0]) << " = ";
         if (node->op == BinaryOperator::pow)
             str << "pow(" << input(*in[0]) << ", " << input(*in[1]) << ");" << std::endl;
+        else if (node->op == BinaryOperator::min)
+            str << "min(" << input(*in[0]) << ", " << input(*in[1]) << ");" << std::endl;
+        else if (node->op == BinaryOperator::max)
+            str << "max(" << input(*in[0]) << ", " << input(*in[1]) << ");" << std::endl;
         else
             str << input(*in[0]) << char(node->op) << input(*in[1]) << ";" << std::endl;
+    }
+    void visit(ConstantValue* node) override {
+        str << declare(node->outputs()[0]) << " = ";
+        if (dynamic_cast<TypedConstantValue<float>*>(node))
+            str << floatRepr(dynamic_cast<TypedConstantValue<float>*>(node)->constant);
+        else
+            throw std::logic_error("not implemented");
+        str << ";" << std::endl;
     }
     void visit(ArrayLookup* node) override {
         str << declare(&node->result()) << " = " << input(node->array()) << "["
@@ -642,6 +680,11 @@ public:
     void visit(CameraRay* node) override {
         str << declare(&node->ray) << " = normalize(xVertexPosition - xCameraPosition);" << std::endl;
     }
+    void visit(BarycentricCoordinate* node) override {
+        requirements.emplace("GL_EXT_fragment_shader_barycentric");
+        str << declare(&node->xyz) << " = gl_BaryCoord" << (node->noPerspective ? "NoPersp" : "") << "EXT;"
+            << std::endl;
+    }
     void visit(FragmentColor* node) override {
         str << "outColor = " << input(node->color) << ";" << std::endl;
     }
@@ -702,6 +745,7 @@ struct ShaderStageDefImpl {
     std::string main;
     std::vector<AbstractShaderNode*> nodes;
     std::vector<VertexInput> vertexInputs;
+    std::vector<std::string> extensions;
 };
 
 HOTFISH_PUBLIC ShaderStageDef::ShaderStageDef(ShaderDef* def, ShaderStageDef::ShaderType type)
@@ -910,8 +954,10 @@ struct DefBuilder {
         auto fragmentSymbols = generate_symbols(fragment->impl->nodes, fragmentMain);
         CodeGen vcg(vertexMain, vertex->impl->nodes, transitions, vertexSymbols);
         for (auto n : vertex->impl->nodes) n->receive(&vcg);
+        vertex->impl->extensions = std::vector<std::string>(vcg.requirements.begin(), vcg.requirements.end());
         CodeGen fcg(fragmentMain, fragment->impl->nodes, transitions, fragmentSymbols);
         for (auto n : fragment->impl->nodes) n->receive(&fcg);
+        fragment->impl->extensions = std::vector<std::string>(fcg.requirements.begin(), fcg.requirements.end());
         vertexMain << "}" << std::endl;
         fragmentMain << "}" << std::endl;
         vertex->impl->main = vertexMain.str();
@@ -1232,7 +1278,16 @@ inline std::vector<std::string> generateGLSL(const ExecutableShaderStage* stage)
     }
     std::string pcs = structLayout("layout(push_constant) uniform PER_OBJECT",
                                    "", stage->pipeline.pushConstants, "pc");
-    return { pre, defs, pcs, stage->def.impl->main };
+    if (stage->def.impl->extensions.size() > 0) {
+        int verEnd = pre.find('\n');
+        std::stringstream exts;
+        exts << pre.substr(0, verEnd + 1);
+        for (auto& s : stage->def.impl->extensions)
+            exts << "#extension " << s << " : require" << std::endl;
+        exts << pre.substr(verEnd + 1);
+        pre = exts.str();
+    }
+    return {pre, defs, pcs, stage->def.impl->main};
 }
 
 HOTFISH_PUBLIC std::vector<uint32_t> ExecutableShaderStage::spirv() const {
