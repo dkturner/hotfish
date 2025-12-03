@@ -338,18 +338,46 @@ public:
     /// @brief Add two tensors elementwise
     friend Tensor operator+(const Tensor& a, const Tensor& b) { return elementaryOp(HF_TEOP_ADD, a, b); }
 
+    /// @brief Add a scalar to a tensor elementwise
+    template <typename T>
+    friend Tensor operator+(T a, const Tensor& b) { return elementaryOp(HF_TEOP_ADD, coerce(a, b.dt), b); }
+
+    /// @brief Add a tensor and scalar elementwise
+    template <typename T>
+    friend Tensor operator+(const Tensor& a, T b) { return elementaryOp(HF_TEOP_ADD, a, coerce(b, a.dt)); }
+
     /// @brief Subtract two tensors elementwise
     friend Tensor operator-(const Tensor& a, const Tensor& b) { return elementaryOp(HF_TEOP_SUB, a, b); }
+
+    /// @brief Subtract a tensor from a scalar elementwise
+    template <typename T>
+    friend Tensor operator-(T a, const Tensor& b) { return elementaryOp(HF_TEOP_SUB, coerce(a, b.dt), b); }
+
+    /// @brief Subtract a scalar from a tensor elementwise
+    template <typename T>
+    friend Tensor operator-(const Tensor& a, T b) { return elementaryOp(HF_TEOP_SUB, a, coerce(b, a.dt)); }
 
     /// @brief Multiply two tensors elementwise
     friend Tensor operator*(const Tensor& a, const Tensor& b) { return elementaryOp(HF_TEOP_MUL, a, b); }
 
-    /// @brief Multiply a tensor by a scalar
+    /// @brief Multiply a scalar by a tensor elementwise
     template <typename T>
     friend Tensor operator*(T a, const Tensor& b) { return elementaryOp(HF_TEOP_MUL, coerce(a, b.dt), b); }
 
+    /// @brief Multiply a tensor by a scalar elementwise
+    template <typename T>
+    friend Tensor operator*(const Tensor& a, T b) { return elementaryOp(HF_TEOP_MUL, a, coerce(b, a.dt)); }
+
     /// @brief Safe-divide two tensors elementwise
     friend Tensor operator/(const Tensor& a, const Tensor& b) { return elementaryOp(HF_TEOP_SAFEDIV, a, b); }
+
+    /// @brief Safe-divide a scalar by a tensor elementwise
+    template <typename T>
+    friend Tensor operator/(T a, const Tensor& b) { return elementaryOp(HF_TEOP_SAFEDIV, coerce(a, b.dt), b); }
+
+    /// @brief Safe-divide a tensor by a scalar elementwise
+    template <typename T>
+    friend Tensor operator/(const Tensor& a, T b) { return elementaryOp(HF_TEOP_SAFEDIV, a, coerce(b, a.dt)); }
 
     /// @brief Get the default device for new tensors
     static const HfDevice& defaultDevice() { return defDev(); }
