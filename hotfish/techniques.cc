@@ -76,10 +76,16 @@ static Technique* makeWireframe(Scene* scene) {
     vertexParams.emplace_back(glType<Vec3f>(), "normal");
     vertexParams.emplace_back(glType<Vec2f>(), "texcoord");
     auto g = ShaderGraph();
+    auto one = g.k(1);
     auto bc = g.split(g.barycentric(true));
-    auto u = g.pow(g.k(1.0f) - g.min(&bc->x, g.min(&bc->y, &bc->z)), g.k(500));
-    auto v = g.k(5) * u * (g.k(1) - u);
-    g.frag(g.makeRGBA(v, 1));
+    auto u = g.pow(one - g.min(&bc->x, g.min(&bc->y, &bc->z)), g.k(200));
+    auto v = g.k(5) * u * (one - u);
+    auto w = g.max(g.k(0), one - g.dot(binding("normal"), g.cameraRay()));
+    auto bcf = g.split(g.param<RGBA>("baseColorFactor"));
+    auto b = g.makeRGB(&bcf->r, &bcf->g, &bcf->b);
+    auto z = w * (one - v);
+    auto clr = g.makeRGB(v, v, v) + g.mul(g.makeRGB(z, z, z), b);
+    g.frag(g.makeRGBA(clr, 1));
     return guardBuild(scene, g, vertexParams, pipeline);
 }
 

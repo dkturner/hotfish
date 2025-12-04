@@ -17,7 +17,7 @@ enum class BinaryOperator {
     subtract = '-',  ///< subtraction
     pow      = '^',  ///< exponentiation
     min      = 'v',  ///< minimum
-    max      = '^',  ///< maximum
+    max      = 'x',  ///< maximum
 };
 
 /// @brief Represents the scope of a binding based on its intended use case
@@ -82,6 +82,8 @@ class ArrayLookup;
 class BindingNode;
 class ConstantValue;
 class BinaryOperation;
+class DotProduct3;
+class DotProduct4;
 class TextureSample;
 class NormalMap;
 class BumpMap;
@@ -145,6 +147,10 @@ public:
     virtual void visit(ConstantValue* node) = 0;
     /// @brief Visit a binary operator
     virtual void visit(BinaryOperation* node) = 0;
+    /// @brief Visit a 3-vector dot product
+    virtual void visit(DotProduct3* node) = 0;
+    /// @brief Visit a 4-vector dot product
+    virtual void visit(DotProduct4* node) = 0;
     /// @brief Visit an array lookup
     virtual void visit(ArrayLookup* node) = 0;
     /// @brief Visit a local-to-world transform
@@ -511,7 +517,7 @@ class TypedBinaryOperation : public BinaryOperation {
     TypedBinaryOperation(AbstractNodeContainer* graph, BinaryOperator op)
         : BinaryOperation(graph, op) {}
     TypedBinaryOperation(AbstractNodeContainer* graph, const TypedBinaryOperation& other)
-        : BinaryOperation(graph, other) {}
+        : BinaryOperation(graph, other), in1(other.in1), in2(other.in2), out(other.out) {}
 public:
     /// @brief The first input
     Input<Operand> in1 = {"in1", Operand()};
@@ -569,6 +575,50 @@ public:
     }
     /// @brief Gets the type of the value
     GLSLType valueType() const override { return glType<Value>(); }
+};
+
+/// @brief A dot product between 3-vectors
+class DotProduct3 : public AbstractShaderNode {
+    template<typename T> friend class NodeFactory;
+    friend class OutputRef<Vec3f>;
+    DotProduct3(AbstractNodeContainer* graph) : AbstractShaderNode(graph, "dot") {}
+    DotProduct3(AbstractNodeContainer* graph, const DotProduct3& other)
+        : AbstractShaderNode(graph, other.name()), v1(other.v1), v2(other.v2), dot(other.dot) {}
+
+public:
+    /// @brief The first input
+    Input<Vec3f> v1 = {"v1", Vec3f()};
+    /// @brief The second input
+    Input<Vec3f> v2 = {"v2", Vec3f()};
+    /// @brief the output
+    Output<float> dot = {"dot"};
+    AbstractShaderNode* copy(AbstractNodeContainer* target) const override {
+        return target->add(std::unique_ptr<DotProduct3>(new DotProduct3(target, *this)));
+    }
+    NodeStageValidity stageValidity() const override { return NodeStageValidity::ALL; }
+    inline void receive(AbstractShaderNodeVisitor* visitor) override { visitor->visit(this); }
+};
+
+/// @brief A dot product between 4-vectors
+class DotProduct4 : public AbstractShaderNode {
+    template<typename T> friend class NodeFactory;
+    friend class OutputRef<Vec3f>;
+    DotProduct4(AbstractNodeContainer* graph) : AbstractShaderNode(graph, "dot") {}
+    DotProduct4(AbstractNodeContainer* graph, const DotProduct4& other)
+        : AbstractShaderNode(graph, other.name()), v1(other.v1), v2(other.v2), dot(other.dot) {}
+
+public:
+    /// @brief The first input
+    Input<Vec4f> v1 = {"v1", Vec4f()};
+    /// @brief The second input
+    Input<Vec4f> v2 = {"v2", Vec4f()};
+    /// @brief the output
+    Output<float> dot = {"dot"};
+    AbstractShaderNode* copy(AbstractNodeContainer* target) const override {
+        return target->add(std::unique_ptr<DotProduct4>(new DotProduct4(target, *this)));
+    }
+    NodeStageValidity stageValidity() const override { return NodeStageValidity::ALL; }
+    inline void receive(AbstractShaderNodeVisitor* visitor) override { visitor->visit(this); }
 };
 
 /// @brief An array lookup (indexing) operation
@@ -1729,6 +1779,15 @@ public:
     template <typename A1, typename A2>
     inline auto pow(A1&& x1, A2&& x2) {
         return makeBinary(BinaryOperator::pow, std::forward<A1>(x1), std::forward<A2>(x2));
+    }
+
+    /// @brief Dot product of `x1` and `x2`
+    template <typename V1, typename V2>
+    inline OutputRef<float> dot(V1&& x1, V2&& x2) {
+        auto dp = add<DotProduct3>();
+        dp->v1 = x1;
+        dp->v2 = x2;
+        return &dp->dot;
     }
 
     /// @brief Retrieve barycentric coordinates

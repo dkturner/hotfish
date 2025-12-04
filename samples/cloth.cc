@@ -146,9 +146,9 @@ public:
         auto skybox = scene->add<Horizon>(scene->builtinTechnique("skybox"));
         this->clothGeom = createCloth();
         auto clothMesh = scene->add<Mesh>(std::make_unique<TriangleMesh>(*clothGeom.get()));
-        auto material = scene->add<Material>(scene->builtinTechnique("wireframe"));/*,
-                def<RGBA>("baseColorFactor") <= RGBA(0.7f, 0.8f, 0.9f, 1.0f))
-                ->bindTexture("baseColorTexture", "dragon.jpg");*/
+        auto material = scene->add<Material>(scene->builtinTechnique("wireframe"),
+                def<RGBA>("baseColorFactor") <= RGBA(0.2f, 0.3f, 0.9f, 1.0f))
+                ->bindTexture("baseColorTexture", "dragon.jpg");
         auto clothNode = scene->add<Apply>("Cloth")
             ->set(material)
             ->then(clothMesh);

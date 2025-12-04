@@ -559,6 +559,12 @@ public:
         else
             str << input(*in[0]) << char(node->op) << input(*in[1]) << ";" << std::endl;
     }
+    void visit(DotProduct3* node) override {
+        str << declare(&node->dot) << " = dot(" << input(node->v1) << ", " << input(node->v2) << ");" << std::endl;
+    }
+    void visit(DotProduct4* node) override {
+        str << declare(&node->dot) << " = dot(" << input(node->v1) << ", " << input(node->v2) << ");" << std::endl;
+    }
     void visit(ConstantValue* node) override {
         str << declare(node->outputs()[0]) << " = ";
         if (dynamic_cast<TypedConstantValue<float>*>(node))
