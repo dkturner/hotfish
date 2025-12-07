@@ -31,7 +31,7 @@ endif()
 
 set(FILES_TO_COPY
     teapot.obj
-    dragon.jpg
+    dragon.png
     hand.gltf
     hand.bin
     ball.gltf

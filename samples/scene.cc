@@ -21,11 +21,12 @@ int main(void) {
     auto scene = std::make_unique<Scene>();
     auto teapotMesh = scene->loadWavefrontObj("teapot.obj");
     auto translation = glm::translate(glm::mat4(1), glm::vec3(1.1745, 0, 4.5));
-
+    
+    auto mat = scene->add<Material>("pbr", teapotMaterial)
+        ->bindTexture("baseColorTexture", "dragon.png");
     SceneNode* teapotGraph = scene->add<Apply>("teapot")
-//        ->set<Texture>("dragon.jpg")
         ->set<Transform>(translation)
-        ->set<Material>(nullptr, teapotMaterial)
+        ->set(mat)
         ->then(teapotMesh);
 
     auto handGraph = scene->loadglTF("hand.gltf");

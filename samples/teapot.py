@@ -172,7 +172,7 @@ if __name__ == "__main__":
     scene = Scene()
     model = scene.loadWavefrontObj("teapot.obj")
     window = Window()
-    texture = window.loadImage("dragon.jpg")
+    texture = window.loadImage("dragon.png")
     dsb = window.addDescriptorSet()
     ubo = dsb.addUniform(Uniforms)
     dsb.addTexture(texture)

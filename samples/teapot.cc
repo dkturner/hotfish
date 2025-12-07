@@ -194,7 +194,7 @@ int main() {
     // The preferred approach is to create a RenderGraph from a Scene, but
     // here we show roughly the underlying steps the RenderGraph would perform
     // using the imperative API.
-    auto teximg = app->loadImageFromFile("dragon.jpg");
+    auto teximg = app->loadImageFromFile("dragon.png");
     auto db = app->addDescriptorSet();
     auto ubo = db->addUniform<Uniforms>();
     auto tex = db->addTexture(teximg);

@@ -1525,6 +1525,25 @@ protected:
         this->m_params.copyFrom(argStruct);
     }
 
+    /// @brief Construct with a technique by name
+    Material(Scene* scene, std::string_view technique) : Material(scene) {
+        this->setTechnique(scene->builtinTechnique(technique));
+    }
+
+    /// @brief Construct with a technique and parameters
+    Material(Scene* scene, std::string_view technique, const DynamicStruct& params) : Material(scene) {
+        this->setTechnique(scene->builtinTechnique(technique));
+        this->m_params.copyFrom(params);
+    }
+
+    /// @brief Construct with a technique and a list of parameters
+    template <typename... Args>
+    Material(Scene* scene, std::string_view technique, NameDefValue<Args>&&... args) : Material(scene) {
+        this->setTechnique(scene->builtinTechnique(technique));
+        auto argStruct = DynamicStruct::make(args...);
+        this->m_params.copyFrom(argStruct);
+    }
+
     HOTFISH_ACCEPTS_VISITORS(hotfish, Material)
 
 private:
@@ -2080,7 +2099,12 @@ inline auto SceneNode::find() {
  * calculate drag rotations.
  */
 class Sphere {
-   public:
+public:
+    /// @brief Construct with a center and radius
+    /// @param x Center x coordinate
+    /// @param y Center y coordinate
+    /// @param z Center z coordinate
+    /// @param radius Sphere radius
     Sphere(float x, float y, float z, float radius) :
         position{x, y, z}, radius(radius), radiusSquare(radius*radius) {
     }
