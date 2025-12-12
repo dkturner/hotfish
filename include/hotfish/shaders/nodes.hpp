@@ -1350,7 +1350,7 @@ class BarycentricCoordinate : public AbstractShaderNode {
     BarycentricCoordinate(AbstractNodeContainer* graph) : AbstractShaderNode(graph, "Barycentric Coord") {}
     BarycentricCoordinate(AbstractNodeContainer* graph, const BarycentricCoordinate& other)
         : AbstractShaderNode(graph, other.name()),
-          xyz(other.xyz) {}
+          noPerspective(other.noPerspective), xyz(other.xyz) {}
 
 public:
     /// @brief Compile-time parameter for whether or not the barycentric is perspective-transformed
