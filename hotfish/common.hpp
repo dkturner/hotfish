@@ -56,11 +56,14 @@ void ldebug(const char* message);
 #endif
 
 class HOTFISH_LOCAL ImageData {
-   public:
+public:
     int width;
     int height;
-    int channels;
-    uint8_t* pixels;
+    int bytesPerPixel;
+    int mipLevels;
+    int arrayLayers;
+    VkFormat format;
+    const char* pixels;
 };
 
 class HOTFISH_LOCAL ImageReader : public ImageData {
@@ -213,6 +216,10 @@ class HOTFISH_LOCAL IBuffer : public hotfish::Buffer, public IResourceOwner {
 class HOTFISH_LOCAL IVulkanImage : public hotfish::Image, public IResourceOwner {
    public:
     VkImage vkImage;
+    virtual VkFormat format() = 0;
+    virtual VkImageViewType viewType() = 0;
+    virtual uint32_t levelCount() = 0;
+    virtual uint32_t layerCount() = 0;
 };
 
 struct HOTFISH_LOCAL QueueFamilyIndices {
@@ -253,7 +260,7 @@ private:
     VkCommandBuffer beginOnceCommands();
     void endOnceCommands(VkCommandBuffer commandBuffer);
     void ensureStagingCapacity(size_t size);
-    void transitionImageLayout(VkImage image, VkFormat format, VkImageLayout oldLayout, VkImageLayout newLayout);
+    void transitionImageLayout(VkImage image, uint32_t mipLevels, uint32_t arrayLayers, VkImageLayout oldLayout, VkImageLayout newLayout);
 };
 
 class HOTFISH_LOCAL IVulkanWindow : public hotfish::Window {
@@ -325,6 +332,10 @@ HOTFISH_LOCAL IBuffer* _newBuffer(IVulkanWindow* window,
 HOTFISH_LOCAL IVulkanImage* _newImage(IVulkanWindow* window,
                                       IResourceGroup* resourceGroup,
                                       const ImageData* image);
+HOTFISH_LOCAL IVulkanImage* _newImage(IVulkanWindow* window,
+                                      IResourceGroup* resourceGroup,
+                                      const hotfish::ImageDescriptor* descriptor,
+                                      const char* data);
 HOTFISH_LOCAL ISemaphore* _newSemaphore(IVulkanWindow* window,
                                         IResourceGroup* resourceGroup,
                                         uint64_t initialValue);

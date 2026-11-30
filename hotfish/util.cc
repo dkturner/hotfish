@@ -108,17 +108,25 @@ inline stbi_io_callbacks stb_stream(std::istream& stream) {
 
 ImageReader::ImageReader(std::istream& stream) {
     auto stbs = stb_stream(stream);
-    pixels = stbi_load_from_callbacks(&stbs, &stream, &width, &height,
-                                      &channels, STBI_rgb_alpha);
+    mipLevels = 1;
+    arrayLayers = 1;
+    format = VK_FORMAT_R8G8B8A8_SRGB;
+    pixels = reinterpret_cast<char*>(
+        stbi_load_from_callbacks(&stbs, &stream, &width, &height, &bytesPerPixel, STBI_rgb_alpha));
 }
 
 ImageReader::ImageReader(const char* data, size_t size) {
-    pixels = stbi_load_from_memory(reinterpret_cast<const stbi_uc*>(data), size,
-                                   &width, &height, &channels, STBI_rgb_alpha);
+    mipLevels = 1;
+    arrayLayers = 1;
+    format = VK_FORMAT_R8G8B8A8_SRGB;
+    pixels = reinterpret_cast<char*>(
+                stbi_load_from_memory(reinterpret_cast<const stbi_uc*>(data), size,
+                                      &width, &height, &bytesPerPixel, STBI_rgb_alpha)
+             );
 }
 
 ImageReader::~ImageReader() {
-    stbi_image_free(pixels);
+    stbi_image_free(const_cast<char*>(pixels));
 }
 
 namespace hotfish {

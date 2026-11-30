@@ -62,6 +62,14 @@ public:
         return img;
     }
 
+    hotfish::Image* loadImage(const hotfish::ImageDescriptor& descriptor, const char* data) override {
+        ensureValidState();
+        auto img = _newImage(window(), this, &descriptor, data);
+        attach(img);
+        deleteWithGroup(img);
+        return img;
+    }
+
     hotfish::Semaphore* createSemaphore(uint64_t initialValue) override {
         ensureValidState();
         auto sema = _newSemaphore(window(), this, initialValue);
@@ -413,14 +421,30 @@ private:
         glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
         int width = desiredWidth;
         int height = desiredHeight;
+        GLFWmonitor* monitor = glfwGetPrimaryMonitor();
+        if (flags & hotfish::fullscreenWindow) {
+            monitor = glfwGetPrimaryMonitor();
+            auto mode = glfwGetVideoMode(monitor);
+            glfwWindowHint(GLFW_RED_BITS, mode->redBits);
+            glfwWindowHint(GLFW_GREEN_BITS, mode->greenBits);
+            glfwWindowHint(GLFW_BLUE_BITS, mode->blueBits);
+            glfwWindowHint(GLFW_REFRESH_RATE, mode->refreshRate);
+            glfwWindowHint(GLFW_DECORATED, GLFW_FALSE);
+            width = mode->width;
+            height = mode->height;
+        }
         if ((flags & hotfish::unscaledDPI) == 0) {
-            auto monitor = glfwGetPrimaryMonitor();
             float xscale, yscale;
             glfwGetMonitorContentScale(monitor, &xscale, &yscale);
             width = (int)(width * xscale);
             height = (int)(height * yscale);
         }
         this->window = glfwCreateWindow(width, height, title, nullptr, nullptr);
+        if (flags & hotfish::fullscreenWindow) {
+            int xpos, ypos;
+            glfwGetMonitorPos(monitor, &xpos, &ypos);
+            glfwSetWindowPos(this->window, xpos, ypos);
+        }
         glfwSetWindowUserPointer(this->window, this);
         glfwSetScrollCallback(this->window, scrollCallback);
         glfwSetKeyCallback(this->window, keyCallback);

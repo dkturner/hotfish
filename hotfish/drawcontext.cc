@@ -268,9 +268,9 @@ public:
         vkCmdSetPrimitiveTopology(subpassBuffer(), (VkPrimitiveTopology)topology);
     }
 
-    void drawVertices(uint32_t vertexCount) override {
+    void drawVertices(uint32_t vertexCount, uint32_t instanceCount, uint32_t firstVertex, uint32_t firstInstance) override {
         guardRecordMode();
-        vkCmdDraw(subpassBuffer(), vertexCount, 1, 0, 0);
+        vkCmdDraw(subpassBuffer(), vertexCount, instanceCount, firstVertex, firstInstance);
     }
 
     void drawIndices(uint32_t indexCount) override {

@@ -124,24 +124,47 @@ public:
 ///
 /// Note: aligns with VkFormat
 enum class ImageFormat {
-    /// @brief Little-endian ARGB with 32-bit pixels
-    BGRA32 = 44,
-    /// @brief Little-endian ARGB with 32-bit pixels, sRGB nonlinear encoding
-    BGRA32_sRGB = 50,
-    /// @brief Big-endian RGBA (first byte is the R channel)
-    RGBA32 = 37,
-    /// @brief Big-endian RGBA (first byte is the R channel), sRGB nonlinear encoding
-    RGBA32_sRGB = 43,
-    /// @brief RGBA order, each component is a 16-bit float
-    RGBA_Float16 = 97,
-    /// @brief RGBA order, each component is a 32-bit float
-    RGBA_Float32 = 109,
-    /// @brief Single 32-bit float, suitable for depth buffers
-    D32_Float = 126,
-    /// @brief Single 8-bit unsigned and normalized
-    R8 = 9,
-    /// @brief Single 8-bit, sRGB nonlinear encoding (e.g. for monochrome images)
-    R8_sRGB = 15
+    BGRA32 = 44,         ///< @brief Little-endian ARGB with 32-bit pixels
+    BGRA32_sRGB = 50,    ///< @brief Little-endian ARGB with 32-bit pixels, sRGB nonlinear encoding
+    RGBA32 = 37,         ///< @brief Big-endian RGBA (first byte is the R channel)
+    RGBA32_sRGB = 43,    ///< @brief Big-endian RGBA (first byte is the R channel), sRGB nonlinear encoding
+    RGBA_Float16 = 97,   ///< @brief RGBA order, each component is a 16-bit float
+    RGBA_Float32 = 109,  ///< @brief RGBA order, each component is a 32-bit float
+    D32_Float = 126,     ///< @brief Single 32-bit float, suitable for depth buffers
+    R8 = 9,              ///< @brief Single 8-bit unsigned and normalized
+    R8_sRGB = 15,        ///< @brief Single 8-bit, sRGB nonlinear encoding (e.g. for monochrome images)
+    E5BGR9 = 123,        ///< @brief Little-endian HDR 9-bit with 5-bit shared exponent
+};
+
+/// @brief Return the number of bytes per pixel for an image format
+inline unsigned imageFormatBytesPerPixel(ImageFormat format) {
+    switch (format) {
+        case ImageFormat::BGRA32:
+        case ImageFormat::BGRA32_sRGB:
+        case ImageFormat::RGBA32:
+        case ImageFormat::RGBA32_sRGB:
+        case ImageFormat::D32_Float:
+        case ImageFormat::E5BGR9:
+            return 4;
+        case ImageFormat::RGBA_Float16:
+        case ImageFormat::R8:
+        case ImageFormat::R8_sRGB:
+            return 8;
+        case ImageFormat::RGBA_Float32:
+            return 16;
+    }
+    return 0;
+}
+
+/// @brief Custom image data descriptor
+struct ImageDescriptor {
+    ImageFormat format;     ///< @brief Image format
+    uint32_t width;         ///< @brief Width
+    uint32_t height;        ///< @brief Height
+    uint32_t depth;         ///< @brief Depth
+    uint32_t arrayLayers;   ///< @brief Number of array layers
+    uint32_t mipLevels;     ///< @brief Number of mip levels
+    bool cubemap;           ///< @brief `true` if the image is a cubemap
 };
 
 class RenderPass;
@@ -517,13 +540,11 @@ public:
     int width() const { return imgWidth; }        ///< Get the width in pixels
     int height() const { return imgHeight; }      ///< Get the height in pixels
     int depth() const { return imgDepth; }        ///< Get the depth in pixels
-    int channels() const { return imgChannels; }  ///< Get the number of channels per pixel
 
 protected:
     int imgWidth;    ///< image width
     int imgHeight;   ///< image height
     int imgDepth;    ///< image depth
-    int imgChannels; ///< number of channels
     virtual ~Image() = default;
 };
 
@@ -768,6 +789,7 @@ class ResourceGroup {
     virtual Buffer* allocateBuffer(size_t size, BufferUsage usage = BufferUsage::Default) = 0;
     virtual Image* loadImage(std::istream& stream) = 0;
     virtual Image* loadImage(const char* data, size_t size) = 0;
+    virtual Image* loadImage(const ImageDescriptor& descriptor, const char* data) = 0;
     Image* HOTFISH_PUBLIC loadImageFromFile(std::string_view filename);
     virtual Semaphore* createSemaphore(uint64_t initialValue = 0) = 0;
     virtual Window* window() = 0;
@@ -807,7 +829,7 @@ public:
         pushConstants(reinterpret_cast<const char*>(&data), sizeof(T), offset);
     }
     virtual void primitiveTopology(PrimitiveTopology topology) = 0;
-    virtual void drawVertices(uint32_t vertexCount) = 0;
+    virtual void drawVertices(uint32_t vertexCount, uint32_t instanceCount = 1, uint32_t firstVertex = 0, uint32_t firstInstance = 0) = 0;
     virtual void drawIndices(uint32_t indexCount) = 0;
     virtual void present() = 0;
     virtual void wait(Semaphore* semaphore, uint64_t value) = 0;
