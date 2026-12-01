@@ -181,7 +181,7 @@ public:
     using NodeFactory<ShaderGraph>::add;
 
     /// @brief Creates a link from an output to an input
-    inline void link(AbstractOutput* from, AbstractInput* to) {
+    inline void link(AbstractOutput* from, AbstractInput* to) override {
         for (auto it = m_links.begin(); it != m_links.end(); ++ it) {
             if (it->target == to) {
                 it->source = from;
@@ -191,7 +191,7 @@ public:
         m_links.emplace_back(NodeLink { from, to });
     }
 
-    inline void sandwich(AbstractInput* newInput, AbstractOutput* newOutput, AbstractInput* oldInput) {
+    inline void sandwich(AbstractInput* newInput, AbstractOutput* newOutput, AbstractInput* oldInput) override {
         for (auto& l : m_links) {
             if (l.target == oldInput)
                 l.target = newInput;

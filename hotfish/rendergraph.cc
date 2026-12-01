@@ -23,6 +23,9 @@ RenderResources::RenderResources(ResourceGroup* prg) {
         glm::lookAt(glm::vec3(0.0f, -40.0f, 25.0f), glm::vec3(0.0f, 0.0f, 5.0f),
                     glm::vec3(0.0f, 0.0f, 1.0f));
     uniforms.viewInv = glm::inverse(uniforms.view);
+    uniforms.proj = OpenGLToVulkan *
+                    glm::perspective(glm::radians(45.0f), 1.7777778f, 0.1f, 1000.0f);
+    uniforms.projInv = glm::inverse(uniforms.proj);
 }
 
 RenderResources::~RenderResources() {
