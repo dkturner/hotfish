@@ -7,6 +7,7 @@ set(test_LIST
     threading
     linalg
     tensor
+    resource_lifetime
 )
 
 enable_testing()
@@ -18,3 +19,8 @@ foreach(TEST IN LISTS test_LIST)
     target_link_libraries(${TEST}_tests PRIVATE hotfish)
     add_test(NAME ${TEST}_tests COMMAND ${TEST}_tests)
 endforeach()
+
+set_tests_properties(resource_lifetime_tests PROPERTIES
+    SKIP_RETURN_CODE 77
+    TIMEOUT 30
+    FAIL_REGULAR_EXPRESSION "Validation Error")

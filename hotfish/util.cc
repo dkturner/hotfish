@@ -70,15 +70,53 @@ void IResourceOwner::dispose()  {
 
 void IResourceOwner::attach(IResourceOwner* child) {
     if (this->isDisposed)
-        throw std::runtime_error("cannot attached to disposed resource pool");
-    this->children.insert(child);
-    child->parents.insert(this);
+        throw std::runtime_error("cannot attach to a disposed resource owner");
+    auto [it, inserted] = children.insert(child);
+    try {
+        child->parents.insert(this);
+    } catch (...) {
+        if (inserted)
+            children.erase(it);
+        throw;
+    }
 }
 
 void IResourceOwner::detach(IResourceOwner* child) {
     if (!child->isDisposed) child->parents.erase(this);
     if (!this->isDisposed)
         this->children.erase(child);
+}
+
+std::shared_ptr<ResourceGroupStorage> IResourceOwner::activeGroup() const {
+    auto storage = group.lock();
+    if (!storage || storage->closed)
+        throw std::logic_error("resource group has been closed");
+    return storage;
+}
+
+void IResourceOwner::dependOn(std::shared_ptr<IResourceOwner> resource) {
+    // Keep referenced handles alive and record their groups once, even when a
+    // descriptor set contains many textures from the same group.
+    auto addGroup = [this](const auto& group) {
+        auto sameOwner = [&](const auto& other) {
+            return !group.owner_before(other) && !other.owner_before(group);
+        };
+        if (std::none_of(resourceGroups.begin(), resourceGroups.end(), sameOwner))
+            resourceGroups.push_back(group);
+    };
+    addGroup(resource->group);
+    for (const auto& dependency : resource->resourceGroups)
+        addGroup(dependency);
+    resourceDependencies.push_back(std::move(resource));
+}
+
+void IResourceGroup::closeResources() {
+    auto closing = std::move(storage);
+    if (!closing)
+        return;
+    closing->closed = true;
+    for (const auto& resource : closing->resources)
+        resource->retire();
 }
 
 static int stb_read(void* user, char* data, int size) {
@@ -111,18 +149,24 @@ ImageReader::ImageReader(std::istream& stream) {
     mipLevels = 1;
     arrayLayers = 1;
     format = VK_FORMAT_R8G8B8A8_SRGB;
+    bytesPerPixel = STBI_rgb_alpha;
     pixels = reinterpret_cast<char*>(
-        stbi_load_from_callbacks(&stbs, &stream, &width, &height, &bytesPerPixel, STBI_rgb_alpha));
+        stbi_load_from_callbacks(&stbs, &stream, &width, &height, nullptr, STBI_rgb_alpha));
+    if (!pixels)
+        throw std::runtime_error("failed to decode image");
 }
 
 ImageReader::ImageReader(const char* data, size_t size) {
     mipLevels = 1;
     arrayLayers = 1;
     format = VK_FORMAT_R8G8B8A8_SRGB;
+    bytesPerPixel = STBI_rgb_alpha;
     pixels = reinterpret_cast<char*>(
                 stbi_load_from_memory(reinterpret_cast<const stbi_uc*>(data), size,
-                                      &width, &height, &bytesPerPixel, STBI_rgb_alpha)
+                                      &width, &height, nullptr, STBI_rgb_alpha)
              );
+    if (!pixels)
+        throw std::runtime_error("failed to decode image");
 }
 
 ImageReader::~ImageReader() {

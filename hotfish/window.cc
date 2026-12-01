@@ -25,57 +25,40 @@ public:
     std::unique_ptr<hotfish::DescriptorSetBuilder> addDescriptorSet() override {
         ensureValidState();
         auto db = _newDescriptorSetBuilder(window(), this, this);
+        attach(db);
         return std::unique_ptr<hotfish::DescriptorSetBuilder>(db);
     }
 
     hotfish::RenderPass* addRenderPass(int multisampleLevel) override {
         ensureValidState();
-        auto rp = _newRenderPass(window(), this, multisampleLevel);
-        attach(rp);
-        deleteWithGroup(rp);
-        return rp;
+        return own(std::unique_ptr<IRenderPass>(_newRenderPass(window(), multisampleLevel)));
     }
 
     hotfish::Buffer* allocateBuffer(size_t size, hotfish::BufferUsage usage) override {
         ensureValidState();
-        auto buf = _newBuffer(window(), this, size, usage);
-        attach(buf);
-        deleteWithGroup(buf);
-        return buf;
+        return own(std::unique_ptr<IBuffer>(_newBuffer(window(), this, size, usage)));
     }
 
     hotfish::Image* loadImage(std::istream& stream) override {
         ensureValidState();
         ImageReader image(stream);
-        auto img = _newImage(window(), this, &image);
-        attach(img);
-        deleteWithGroup(img);
-        return img;
+        return own(std::unique_ptr<IVulkanImage>(_newImage(window(), this, &image)));
     }
 
     hotfish::Image* loadImage(const char* data, size_t size) override {
         ensureValidState();
         ImageReader image(data, size);
-        auto img = _newImage(window(), this, &image);
-        attach(img);
-        deleteWithGroup(img);
-        return img;
+        return own(std::unique_ptr<IVulkanImage>(_newImage(window(), this, &image)));
     }
 
     hotfish::Image* loadImage(const hotfish::ImageDescriptor& descriptor, const char* data) override {
         ensureValidState();
-        auto img = _newImage(window(), this, &descriptor, data);
-        attach(img);
-        deleteWithGroup(img);
-        return img;
+        return own(std::unique_ptr<IVulkanImage>(_newImage(window(), this, &descriptor, data)));
     }
 
     hotfish::Semaphore* createSemaphore(uint64_t initialValue) override {
         ensureValidState();
-        auto sema = _newSemaphore(window(), this, initialValue);
-        attach(sema);
-        deleteWithGroup(sema);
-        return sema;
+        return own(std::unique_ptr<ISemaphore>(_newSemaphore(window(), this, initialValue)));
     }
 
    private:
@@ -109,6 +92,8 @@ public:
 
 protected:
     void dispose(bool disposing) override {
+        closeResources();
+        parentGroup = nullptr;
     }
 
 private:
@@ -174,9 +159,16 @@ public:
     VulkanWindow(const char* title, int desiredWidth, int desiredHeight, hotfish::WindowCreateFlags flags) :
         BaseResourceGroup(this) {
         ltrace();
-        initVulkan(title, desiredWidth, desiredHeight, flags);
-        pickPhysicalDevice(flags);
-        createAllocator();
+        try {
+            initVulkan(title, desiredWidth, desiredHeight, flags);
+            pickPhysicalDevice(flags);
+            createAllocator();
+        } catch (...) {
+            IResourceOwner::dispose();
+            for (auto dc : dcPool)
+                delete dc;
+            throw;
+        }
     }
 
     virtual ~VulkanWindow()
@@ -190,7 +182,7 @@ public:
     }
 
     bool shouldClose() override {
-        return glfwWindowShouldClose(window);
+        return disposed() || glfwWindowShouldClose(window);
     }
 
     void pollEvents() override {
@@ -198,9 +190,13 @@ public:
         dscroll.y = scroll.y;
         scroll = {};
         glfwPollEvents();
+        for (auto dc : dcPool)
+            dc->collectCompleted();
     }
 
     void close() override {
+        if (disposed())
+            return;
         vkDeviceWaitIdle(vkDevice);
         static_cast<IResourceOwner*>(this)->dispose();
     }
@@ -270,17 +266,18 @@ public:
 
     hotfish::DrawContext* drawContext() override {
         ftrace();
-        ensureValidSwapchain();
+        ensureValidState();
         if (firstShow) {
             glfwShowWindow(window);
             firstShow = false;
         }
         auto dc = dcPool[dcIndex];
-        if (!dc->beginRecording()) {
-            ldebug("drawContext: No swapchain after starting recording");
+        ensureValidSwapchain();
+        while (!dc->beginRecording(currentSwapchain)) {
+            glfwPollEvents();
+            if (shouldClose())
+                throw std::runtime_error("window closed while acquiring a swapchain image");
             recreateSwapchain();
-            if (!dc->beginRecording())
-                throw std::runtime_error("cannot start frame");
         }
         ++dcIndex;
         if (dcIndex >= dcPool.size())
@@ -313,7 +310,10 @@ public:
     }
 
     virtual void waitIdle() override {
+        ensureValidState();
         vkDeviceWaitIdle(vkDevice);
+        for (auto dc : dcPool)
+            dc->collectCompleted();
     }
 
     virtual hotfish::CudaDevice* cudaDevice() override {
@@ -327,23 +327,26 @@ public:
         return swapchainSupport;
     }
 
-    const ISwapchain* swapchain() override {
+    ISwapchain* swapchain() override {
         if (disposed())
             throw std::runtime_error("window is disposed, cannot use swapchain");
-        ensureValidSwapchain();
         return currentSwapchain.get();
     }
 
-    std::shared_ptr<ISwapchain> acquireSwapchain() override {
-        if (disposed())
-            throw std::runtime_error(
-                "window is disposed, cannot use swapchain");
-        ensureValidSwapchain();
-        return currentSwapchain;
+    int frameSlotCount() override {
+        return dcPool.size();
     }
 
     void invalidateSwapchain() override {
         swapchainInvalid = true;
+    }
+
+    void presentationCompleted(int generation) override {
+        // Reacquiring and waiting on a previously presented image proves that
+        // this generation has finished a present and replaced the retired ones.
+        std::erase_if(retiredSwapchains, [generation](const auto& retired) {
+            return retired->id < generation;
+        });
     }
 
     AllocationManager* allocMgr() override {
@@ -358,16 +361,25 @@ public:
 protected:
     void dispose(bool disposing) override {
         ltrace();
-        allocator.reset();
         for (auto dc : dcPool)
-            dc->dispose();
+            if (dc)
+                dc->dispose();
+        closeResources();
+        retiredSwapchains.clear();
         currentSwapchain.reset();
-        vkDestroyCommandPool(vkDevice, gfxCmdPool, nullptr);
-        vkDestroySurfaceKHR(vulkan, surface, nullptr);
-        vkDestroyDevice(vkDevice, nullptr);
-        vkDestroyInstance(vulkan, nullptr);
-        glfwDestroyWindow(window);
-        glfwTerminate();
+        allocator.reset();
+        if (vkDevice) {
+            vkDestroyCommandPool(vkDevice, gfxCmdPool, nullptr);
+            vkDestroyDevice(vkDevice, nullptr);
+        }
+        if (vulkan) {
+            vkDestroySurfaceKHR(vulkan, surface, nullptr);
+            vkDestroyInstance(vulkan, nullptr);
+        }
+        if (window)
+            glfwDestroyWindow(window);
+        if (glfwInitialized)
+            glfwTerminate();
     }
 
 private:
@@ -379,6 +391,7 @@ private:
         VK_KHR_STORAGE_BUFFER_STORAGE_CLASS_EXTENSION_NAME,
         VK_KHR_16BIT_STORAGE_EXTENSION_NAME,
         VK_KHR_SHADER_FLOAT16_INT8_EXTENSION_NAME,
+        VK_EXT_ROBUSTNESS_2_EXTENSION_NAME,
         "VK_KHR_fragment_shader_barycentric",
 #ifdef BUILD_CUDA_SUPPORT
 #ifdef _WIN64
@@ -391,8 +404,8 @@ private:
 #endif
     };
 
-    GLFWwindow* window;
-    VkInstance vulkan;
+    GLFWwindow* window = nullptr;
+    VkInstance vulkan = VK_NULL_HANDLE;
     VkPhysicalDevice physicalDevice = VK_NULL_HANDLE;
     VkPhysicalDeviceProperties deviceProperties;
     VkPhysicalDeviceFeatures2 deviceFeatures;
@@ -404,27 +417,35 @@ private:
     VkQueue presentQueue;
     SwapchainSupportDetails swapchainSupport;
     std::shared_ptr<ISwapchain> currentSwapchain;
-    VkSurfaceKHR surface;
-    VkCommandPool gfxCmdPool;
+    std::vector<std::shared_ptr<ISwapchain>> retiredSwapchains;
+    VkSurfaceKHR surface = VK_NULL_HANDLE;
+    VkCommandPool gfxCmdPool = VK_NULL_HANDLE;
     std::vector<IDrawContext*> dcPool;
     int dcIndex;
     VkFormat depthFormat;
-    bool swapchainInvalid;
+    bool swapchainInvalid = true;
+    hotfish::Size2D swapchainFramebufferSize {};
     ICudaDevice* cudaSupport = nullptr;
     bool firstShow = true;
+    bool glfwInitialized = false;
     hotfish::WindowCoordinate scroll, dscroll;
 
     void initVulkan(const char* title, int desiredWidth, int desiredHeight,
                     hotfish::WindowCreateFlags flags) {
-        glfwInit();
+        if (!glfwInit())
+            throw std::runtime_error("failed to initialize GLFW");
+        glfwInitialized = true;
         glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
         glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
         int width = desiredWidth;
         int height = desiredHeight;
         GLFWmonitor* monitor = glfwGetPrimaryMonitor();
         if (flags & hotfish::fullscreenWindow) {
-            monitor = glfwGetPrimaryMonitor();
+            if (!monitor)
+                throw std::runtime_error("no monitor available for fullscreen");
             auto mode = glfwGetVideoMode(monitor);
+            if (!mode)
+                throw std::runtime_error("failed to query fullscreen video mode");
             glfwWindowHint(GLFW_RED_BITS, mode->redBits);
             glfwWindowHint(GLFW_GREEN_BITS, mode->greenBits);
             glfwWindowHint(GLFW_BLUE_BITS, mode->blueBits);
@@ -433,13 +454,15 @@ private:
             width = mode->width;
             height = mode->height;
         }
-        if ((flags & hotfish::unscaledDPI) == 0) {
+        if (monitor && (flags & hotfish::unscaledDPI) == 0) {
             float xscale, yscale;
             glfwGetMonitorContentScale(monitor, &xscale, &yscale);
             width = (int)(width * xscale);
             height = (int)(height * yscale);
         }
         this->window = glfwCreateWindow(width, height, title, nullptr, nullptr);
+        if (!this->window)
+            throw std::runtime_error("failed to create GLFW window");
         if (flags & hotfish::fullscreenWindow) {
             int xpos, ypos;
             glfwGetMonitorPos(monitor, &xpos, &ypos);
@@ -471,9 +494,9 @@ private:
         createInfo.ppEnabledExtensionNames = glfwExtensions;
 
         createInfo.enabledLayerCount = 0;
+        const char* validationLayer = "VK_LAYER_KHRONOS_validation";
         if ((flags & hotfish::validationEnabled) != 0) {
             uint32_t layerCount;
-            const char* validationLayer = "VK_LAYER_KHRONOS_validation";
             vkEnumerateInstanceLayerProperties(&layerCount, nullptr);
             std::vector<VkLayerProperties> availableLayers(layerCount);
             vkEnumerateInstanceLayerProperties(&layerCount, availableLayers.data());
@@ -614,8 +637,10 @@ private:
             std::min(swapchainSupport.capabilities.maxImageCount, uint32_t(3)),
             swapchainSupport.capabilities.minImageCount);
         dcPool.resize(frameCount);
-        for (int i = 0; i < frameCount; ++ i)
+        for (int i = 0; i < frameCount; ++ i) {
             dcPool[i] = _newDrawContext(this, gfxCmdPool);
+            dcPool[i]->slotIndex = i;
+        }
         dcIndex = 0;
     }
 
@@ -748,26 +773,33 @@ private:
     void ensureValidSwapchain() {
         int width, height;
         glfwGetFramebufferSize(window, &width, &height);
-        auto extent = currentSwapchain->vkExtent();
-        if (swapchainInvalid || currentSwapchain.get() == nullptr ||
-            extent.width != width || extent.height != height)
+        if (swapchainInvalid || !currentSwapchain ||
+            swapchainFramebufferSize != hotfish::Size2D{width, height})
             recreateSwapchain();
-        swapchainInvalid = false;
     }
 
     void recreateSwapchain() {
         ltrace();
+        if (std::any_of(dcPool.begin(), dcPool.end(), [](auto dc) { return dc && dc->isRecording(); }))
+            throw std::logic_error("finish recording active frames before recreating the swapchain");
         int width, height;
         glfwGetFramebufferSize(window, &width, &height);
         while (width == 0 || height == 0) {
-            glfwGetFramebufferSize(window, &width, &height);
+            if (glfwWindowShouldClose(window))
+                throw std::runtime_error("window closed while waiting for a drawable framebuffer");
             glfwWaitEvents();
+            glfwGetFramebufferSize(window, &width, &height);
         }
         swapchainSupport = querySwapchainSupport(physicalDevice);
-        vkDeviceWaitIdle(vkDevice);
+        guard_config("waiting for the device before recreating the swapchain", vkDeviceWaitIdle(vkDevice));
+        for (auto dc : dcPool)
+            dc->collectCompleted();
+        auto* oldSwapchain = currentSwapchain.get();
         if (currentSwapchain)
-            currentSwapchain->valid = false;
-        currentSwapchain = std::unique_ptr<ISwapchain>(_newSwapchain(this, width, height, currentSwapchain.get()));
+            retiredSwapchains.emplace_back(std::move(currentSwapchain));
+        currentSwapchain.reset(_newSwapchain(this, width, height, oldSwapchain));
+        swapchainFramebufferSize = {width, height};
+        swapchainInvalid = false;
     }
 
     void createAllocator() {

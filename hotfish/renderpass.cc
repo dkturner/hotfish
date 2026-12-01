@@ -1,5 +1,6 @@
 #define HOTFISH_SAUCE
 #include "common.hpp"
+#include <map>
 
 static VkSampleCountFlagBits getMultisampleBits(int multisampleLevel) {
     switch (multisampleLevel) {
@@ -60,10 +61,8 @@ class HOTFISH_LOCAL VulkanSubpass : public ISubpass {
 
 class HOTFISH_LOCAL VulkanRenderPass : public IRenderPass {
    public:
-    VulkanRenderPass(IVulkanWindow* window, IResourceGroup* resourceGroup,
-                     int multisampleLevel) {
+    VulkanRenderPass(IVulkanWindow* window, int multisampleLevel) {
         ltrace();
-        this->resourceGroup = resourceGroup;
         this->window = window;
         this->multisampleLevel =
             std::clamp(multisampleLevel, 0, window->maxMultisampleLevel());
@@ -71,6 +70,9 @@ class HOTFISH_LOCAL VulkanRenderPass : public IRenderPass {
     }
 
     hotfish::Subpass* addSubpass() override {
+        activeGroup();
+        if (finalized())
+            throw std::logic_error("cannot add a subpass to a finalized render pass");
         int index = subpasses.size();
         subpasses.push_back(VulkanSubpass(this, index));
         return &subpasses.back();
@@ -92,48 +94,46 @@ class HOTFISH_LOCAL VulkanRenderPass : public IRenderPass {
     }
 
     void finalize() override {
-        if (this->renderPass != VK_NULL_HANDLE)
-            return;
-        createRenderPass();
-        createPipelines();
+        activeGroup();
+        ensureFinalized(*window->swapchain());
+        for (auto pipeline : pipelines)
+            pipeline->construct();
     }
 
-    void ensureFinalized() override {
-        if (this->renderPass == VK_NULL_HANDLE)
-            finalize();
+    void ensureFinalized(ISwapchain& swapchain) override {
+        auto format = swapchain.vkImageFormat();
+        if (renderPass != VK_NULL_HANDLE && imageFormat == format)
+            return;
+        // Window finishes old graphics work before starting a new generation.
+        if (renderPass != VK_NULL_HANDLE) {
+            for (auto pipeline : pipelines)
+                pipeline->invalidate();
+            framebuffers.reset();
+            vkDestroyRenderPass(window->vkDevice, renderPass, nullptr);
+            renderPass = VK_NULL_HANDLE;
+        }
+        createRenderPass(format);
+        imageFormat = format;
     }
 
     VkRenderPass vkRenderPass() override { return renderPass; }
 
-    void ensureFramebuffer() {
-        if (framebuffers == nullptr || framebufferDisposed) {
-            framebuffers.reset(new FramebufferArray(this));
-            framebufferDisposed = false;
-            for (auto p : pipelines) p->swapchainRecreated();
-        }
+    VkFramebuffer vkFramebuffer(ISwapchain& swapchain, int imageIndex) override {
+        return framebufferArray(swapchain).framebuffers.at(imageIndex);
     }
 
-    VkFramebuffer vkFramebuffer(int imageIndex) override {
-        ensureFramebuffer();
-        return framebuffers->get(imageIndex);
-    }
-
-    VkImageView swapchainInputAttachment(ISubpass* subpass,
+    VkImageView swapchainInputAttachment(ISwapchain& swapchain, int subpassIndex,
                                          hotfish::PipelineAttachmentType type,
-                                         int swapchainIndex) override {
-        ensureFramebuffer();
-        auto& inputAttachments = subpassInputAttachments[subpass->subpassIndex];
-        VkImageLayout expectedLayout =
-            type == hotfish::colorAttachment
-                ? VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL
-                : VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
-        for (int attachmentIndex : inputAttachments) {
-            //if (attachments[attachmentIndex].finalLayout == expectedLayout)
-            // TODO: THIS IS WRONG
-                return framebuffers->swapchainInputAttachment(subpass, attachmentIndex,
-                                                              swapchainIndex);
+                                         int imageIndex) override {
+        auto it = subpassInputAttachments.find(subpassIndex);
+        if (it != subpassInputAttachments.end()) {
+            auto usage = type == hotfish::colorAttachment
+                ? VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT : VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
+            for (int attachmentIndex : it->second)
+                if (attachmentUsage[attachmentIndex] & usage)
+                    return framebufferArray(swapchain).views.at(imageIndex).at(attachmentIndex);
         }
-        return VK_NULL_HANDLE;
+        throw std::logic_error("render subpass does not provide the requested input attachment");
     }
 
     VkSampleCountFlagBits multisampleBits() override {
@@ -146,116 +146,88 @@ class HOTFISH_LOCAL VulkanRenderPass : public IRenderPass {
     }
 
     void addPipeline(IVulkanPipeline* pipeline) override {
-        this->pipelines.push_back(pipeline);
+        pipelines.push_back(pipeline);
     }
 
-   protected:
+    void removePipeline(IVulkanPipeline* pipeline) override {
+        std::erase(pipelines, pipeline);
+    }
+
+protected:
     void dispose(bool disposing) override {
         ltrace();
+        framebuffers.reset();
         vkDestroyRenderPass(window->vkDevice, renderPass, nullptr);
     }
 
-   private:
+private:
     class FramebufferArray : public IResourceOwner {
         struct ImageAlloc {
-            VkImage image;
-            VkFormat format;
-            VkImageView view;
-            VmaAllocation allocation;
+            VkImage image = VK_NULL_HANDLE;
+            VkImageView view = VK_NULL_HANDLE;
+            VmaAllocation allocation = nullptr;
         };
         std::list<ImageAlloc> images;
-        VkExtent2D extents;
-        VkFormat imageFormat;
-
-       public:
         VulkanRenderPass* owner;
+        VkExtent2D extent;
+
+    public:
+        const int generation;
         std::vector<VkFramebuffer> framebuffers;
-        std::vector<VkImageView> attachments;
-        std::map<VkAttachmentDescription*, ImageAlloc*> attMap;
+        std::vector<std::vector<VkImageView>> views;
 
-        FramebufferArray(VulkanRenderPass* owner) {
-            ltrace();
-            this->owner = owner;
-            auto swapchain = owner->window->acquireSwapchain();
-            swapchain->attach(this);
-            this->owner->attach(this);
-            this->extents = swapchain->vkExtent();
-            this->imageFormat = swapchain->vkImageFormat();
-            auto extent = swapchain->vkExtent();
-            for (auto& att : owner->attachments) {
-                if (att.finalLayout != VK_IMAGE_LAYOUT_PRESENT_SRC_KHR)
-                    attMap[&att] = createTransientImage(&att);
-            }
-            framebuffers.resize(swapchain->size());
-            for (size_t i = 0; i < swapchain->size(); i++) {
-                std::vector<VkImageView> attachments;
-                for (auto& att : owner->attachments) {
-                    VkImageView view;
-                    if (att.finalLayout == VK_IMAGE_LAYOUT_PRESENT_SRC_KHR) {
-                        view = swapchain->vkImageView(i);
-                    } else {
-                        auto it = attMap.find(&att);
-                        view = it->second->view;
+        FramebufferArray(VulkanRenderPass* owner, ISwapchain& swapchain)
+            : owner(owner), extent(swapchain.vkExtent()), generation(swapchain.id) {
+            try {
+                framebuffers.resize(swapchain.size());
+                views.resize(swapchain.size());
+                for (size_t i = 0; i < swapchain.size(); ++i) {
+                    auto& attachments = views[i];
+                    for (const auto& attachment : owner->attachments) {
+                        auto view = attachment.finalLayout == VK_IMAGE_LAYOUT_PRESENT_SRC_KHR
+                            ? swapchain.vkImageView(i) : createTransientImage(attachment);
+                        attachments.push_back(view);
                     }
-                    attachments.push_back(view);
+                    VkFramebufferCreateInfo info{
+                        .sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO,
+                        .renderPass = owner->renderPass,
+                        .attachmentCount = static_cast<uint32_t>(attachments.size()),
+                        .pAttachments = attachments.data(),
+                        .width = extent.width,
+                        .height = extent.height,
+                        .layers = 1,
+                    };
+                    guard_config("creating a framebuffer",
+                                 vkCreateFramebuffer(owner->window->vkDevice, &info, nullptr, &framebuffers[i]));
                 }
-                VkFramebufferCreateInfo framebufferInfo{};
-                framebufferInfo.sType =
-                    VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
-                framebufferInfo.renderPass = owner->renderPass;
-                framebufferInfo.attachmentCount = attachments.size();
-                framebufferInfo.pAttachments = attachments.data();
-                framebufferInfo.width = extent.width;
-                framebufferInfo.height = extent.height;
-                framebufferInfo.layers = 1;
-
-                guard_config("creating framebuffer (vkCreateFramebuffer)",
-                    vkCreateFramebuffer(owner->window->vkDevice,
-                                        &framebufferInfo, nullptr,
-                                        &framebuffers[i]));
+                swapchain.attach(this);
+            } catch (...) {
+                IResourceOwner::dispose();
+                throw;
             }
         }
 
-        inline VkFramebuffer get(int index) { return framebuffers[index]; }
-        inline VkImageView swapchainInputAttachment(
-            ISubpass* subpass, int attachmentIndex,
-            int swapchainIndex) {
-            auto attPtr = &owner->attachments[attachmentIndex];
-            auto it = attMap.find(attPtr);
-            if (it != attMap.end())
-                return it->second->view;
-            auto swapchain = owner->window->acquireSwapchain();
-            return swapchain->vkImageView(swapchainIndex);
-        }
+        ~FramebufferArray() override { IResourceOwner::dispose(); }
 
-        virtual ~FramebufferArray() {
-            ltrace();
-            static_cast<IResourceOwner*>(this)->dispose();
-        }
-
-       protected:
+    protected:
         void dispose(bool disposing) override {
-            ltrace();
-            for (auto& alloc : images) {
-                if (alloc.image != nullptr) {
-                    vkDestroyImageView(owner->window->vkDevice, 
-                                    alloc.view, nullptr);
-                    vmaDestroyImage(owner->window->allocMgr()->allocator,
-                                    alloc.image, alloc.allocation);
-                }
+            auto* window = owner->window;
+            for (auto framebuffer : framebuffers)
+                vkDestroyFramebuffer(window->vkDevice, framebuffer, nullptr);
+            for (const auto& allocation : images) {
+                vkDestroyImageView(window->vkDevice, allocation.view, nullptr);
+                if (allocation.image != VK_NULL_HANDLE)
+                    vmaDestroyImage(window->allocMgr()->allocator, allocation.image, allocation.allocation);
             }
-            for (auto fb : framebuffers)
-                vkDestroyFramebuffer(owner->window->vkDevice, fb, nullptr);
-            owner->framebufferDisposed = true;
         }
 
        private:
-        ImageAlloc* createTransientImage(VkAttachmentDescription* attachment) {
+        VkImageView createTransientImage(const VkAttachmentDescription& attachment) {
             ltrace();
-            int index = attachment - owner->attachments.data();
+            int index = &attachment - owner->attachments.data();
             VkImageUsageFlags usage = owner->attachmentUsage[index];
             VkImageAspectFlags aspectFlags =
-                usage == VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT
+                (usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT)
                     ? VK_IMAGE_ASPECT_COLOR_BIT
                     : VK_IMAGE_ASPECT_DEPTH_BIT;
             usage = usage | VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT |
@@ -264,26 +236,25 @@ class HOTFISH_LOCAL VulkanRenderPass : public IRenderPass {
                 .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
                 .flags = 0,
                 .imageType = VK_IMAGE_TYPE_2D,
-                .format = attachment->format,
+                .format = attachment.format,
                 .extent{
-                    .width = extents.width,
-                    .height = extents.height,
+                    .width = extent.width,
+                    .height = extent.height,
                     .depth = 1,
                 },
                 .mipLevels = 1,
                 .arrayLayers = 1,
-                .samples = attachment->samples,
+                .samples = attachment.samples,
                 .tiling = VK_IMAGE_TILING_OPTIMAL,
                 .usage = usage,
                 .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
-                .initialLayout = attachment->initialLayout,
+                .initialLayout = attachment.initialLayout,
             };
             ImageAlloc& alloc = images.emplace_back();
-            alloc.format = imageInfo.format;
             VmaAllocationCreateInfo allocInfo{};
             allocInfo.usage = VMA_MEMORY_USAGE_AUTO;
             guard_config("creating transient image for render pass (vmaCreateImage)",
-                vmaCreateImage(owner->resourceGroup->window->allocMgr()->allocator, &imageInfo,
+                vmaCreateImage(owner->window->allocMgr()->allocator, &imageInfo,
                                &allocInfo, &alloc.image, &alloc.allocation,
                                nullptr));
             VkImageViewCreateInfo viewInfo{};
@@ -297,9 +268,9 @@ class HOTFISH_LOCAL VulkanRenderPass : public IRenderPass {
             viewInfo.subresourceRange.baseArrayLayer = 0;
             viewInfo.subresourceRange.layerCount = 1;
             guard_config("creating view for transient image for render pass (vkCreateImageView)",
-                vkCreateImageView(owner->resourceGroup->window->vkDevice, &viewInfo, nullptr,
+                vkCreateImageView(owner->window->vkDevice, &viewInfo, nullptr,
                                   &alloc.view));
-            return &alloc;
+            return alloc.view;
         }
     };
 
@@ -311,13 +282,25 @@ class HOTFISH_LOCAL VulkanRenderPass : public IRenderPass {
     std::vector<VkAttachmentDescription> attachments;
     std::vector<VkImageUsageFlags> attachmentUsage;
     std::map<int, std::vector<int>> subpassInputAttachments;
-    bool framebufferDisposed;
+    VkFormat imageFormat = VK_FORMAT_UNDEFINED;
     bool requireSelfInput = false;
     int multisampleLevel;
 
-    void createRenderPass() {
+    FramebufferArray& framebufferArray(ISwapchain& swapchain) {
+        if (!framebuffers || framebuffers->generation != swapchain.id) {
+            framebuffers.reset();
+            framebuffers = std::make_unique<FramebufferArray>(this, swapchain);
+        }
+        return *framebuffers;
+    }
+
+    void createRenderPass(VkFormat format) {
         ltrace();
-        auto swapchain = window->swapchain();
+        attachments.clear();
+        attachmentUsage.clear();
+        subpassInputAttachments.clear();
+        for (auto& subpass : subpasses)
+            subpass.inputAttachmentRefs.clear();
         auto msaaSamples = getMultisampleBits(multisampleLevel);
         std::vector<VkSubpassDescription> descriptions;
         std::vector<VkSubpassDependency> dependencies;
@@ -342,7 +325,7 @@ class HOTFISH_LOCAL VulkanRenderPass : public IRenderPass {
         references.reserve(refCount);
         // second pass fills out the structures
         auto colorAttachment = &attachments.emplace_back(VkAttachmentDescription{
-            .format = swapchain->vkImageFormat(),
+            .format = format,
             .samples = msaaSamples,
             .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
             .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
@@ -426,7 +409,7 @@ class HOTFISH_LOCAL VulkanRenderPass : public IRenderPass {
                 depthAttachment->finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;//SHADER_READ_ONLY_OPTIMAL;
                 depthAttachment->storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
                 colorAttachment = &attachments.emplace_back(VkAttachmentDescription{
-                    .format = swapchain->vkImageFormat(),
+                    .format = format,
                     .samples = msaaSamples,
                     .loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE,
                     .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
@@ -459,7 +442,7 @@ class HOTFISH_LOCAL VulkanRenderPass : public IRenderPass {
                 .layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
             });
             auto resolveAttachment = &attachments.emplace_back(VkAttachmentDescription {
-                .format = swapchain->vkImageFormat(),
+                .format = format,
                 .samples = VK_SAMPLE_COUNT_1_BIT,
                 .loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE,
                 .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
@@ -469,6 +452,25 @@ class HOTFISH_LOCAL VulkanRenderPass : public IRenderPass {
                 .finalLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR
             });
             descriptions.back().pResolveAttachments = raRef;
+        }
+
+        // A later subpass can be the first to touch the presentation image.
+        // Its initial layout transition must wait for the acquire semaphore.
+        for (uint32_t i = 0; i < descriptions.size(); ++i) {
+            auto& subpass = descriptions[i];
+            auto* color = subpass.pColorAttachments;
+            auto* resolve = subpass.pResolveAttachments;
+            if (attachments[color->attachment].finalLayout != VK_IMAGE_LAYOUT_PRESENT_SRC_KHR &&
+                (!resolve || attachments[resolve->attachment].finalLayout != VK_IMAGE_LAYOUT_PRESENT_SRC_KHR))
+                continue;
+            dependencies.push_back({
+                .srcSubpass = VK_SUBPASS_EXTERNAL,
+                .dstSubpass = i,
+                .srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                .dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                .dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+            });
+            break;
         }
 
         VkRenderPassCreateInfo renderPassInfo {
@@ -624,14 +626,8 @@ class HOTFISH_LOCAL VulkanRenderPass : public IRenderPass {
             throw std::runtime_error("failed to create render pass");
     }
 */
-    void createPipelines() {
-        for (auto it : pipelines)
-            it->construct();
-    }
 };
 
-IRenderPass* _newRenderPass(IVulkanWindow* window,
-                            IResourceGroup* resourceGroup,
-                            int multisampleLevel) {
-    return new VulkanRenderPass(window, resourceGroup, multisampleLevel);
+IRenderPass* _newRenderPass(IVulkanWindow* window, int multisampleLevel) {
+    return new VulkanRenderPass(window, multisampleLevel);
 }

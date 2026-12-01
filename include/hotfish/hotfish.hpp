@@ -4,6 +4,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <exception>
 #include <functional>
 #include <iostream>
 #include <map>
@@ -11,6 +12,7 @@
 #include <mutex>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 #include <hotfish/platform.hpp>
 
@@ -629,7 +631,7 @@ public:
 
     /// @brief Set data in a per-frame buffer
     ///
-    /// Per-frame buffers are storage buffers with a separate region allocated for each swapchain entry.
+    /// Per-frame buffers are storage buffers with a separate region for each frame slot.
     /// @param dc Drawing context
     /// @param binding Binding number of the buffer
     /// @param data Pointer to the data to set
@@ -771,6 +773,10 @@ class PipelineBuilder {
     }
 };
 
+/// @brief Scope for GPU resources. Handles returned by a group are borrowed.
+///
+/// Destroying the group closes it to new draws. Frames already using its
+/// resources retain them until the GPU work completes.
 class ResourceGroup {
    public:
     template <typename TUniform>
@@ -844,6 +850,9 @@ public:
                          const char* data, size_t byteLength) {
         ds->setPerFrameData(this, binding, data, byteLength);
     }
+
+    /// Slot for CPU-writable per-frame data. The image index names the presentation target.
+    virtual int frameSlot() const { return swapchainIndex(); }
 
 protected:
     virtual ~DrawContext() {}
@@ -1047,6 +1056,9 @@ class Window : public ResourceGroup {
         while (!shouldClose()) pollEvents();
     }
 
+    /// Number of frame slots, independent of the current number of swapchain images.
+    virtual int frameSlotCount() { return swapchainSize(); }
+
     static std::unique_ptr<Window> HOTFISH_PUBLIC create(
         WindowCreateFlags flags = defaultWindowStyle,
         std::string_view title = "Hotfish demo", int width = 800, int height = 600);
@@ -1054,7 +1066,20 @@ class Window : public ResourceGroup {
 
 struct DrawScope {
     DrawScope(Window* window) : context(window->drawContext()) {}
-    ~DrawScope() { context->present(); }
+    DrawScope(const DrawScope&) = delete;
+    DrawScope& operator=(const DrawScope&) = delete;
+    DrawScope(DrawScope&& other) noexcept : context(std::exchange(other.context, nullptr)) {}
+    ~DrawScope() noexcept(false) {
+        if (std::uncaught_exceptions() == 0) {
+            present();
+        } else {
+            try { present(); } catch (...) {}
+        }
+    }
+    void present() {
+        if (auto* frame = std::exchange(context, nullptr))
+            frame->present();
+    }
     DrawContext* operator->() { return context; }
     operator DrawContext* () { return context; }
 

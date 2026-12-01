@@ -13,8 +13,12 @@ public:
         this->window = window;
         this->swapChainExtent.width = width;
         this->swapChainExtent.height = height;
-        this->valid = true;
-        createSwapchain(retiredSwapchain);
+        try {
+            createSwapchain(retiredSwapchain);
+        } catch (...) {
+            IResourceOwner::dispose();
+            throw;
+        }
     }
 
     virtual ~VulkanSwapchain() {
@@ -42,11 +46,24 @@ public:
         return swapChainImageViews[index];
     }
 
+    VkSemaphore renderFinished(int index) override {
+        return renderFinishedSemaphores[index];
+    }
+
+    bool wasPresented(int index) const override {
+        return presentedImages[index];
+    }
+
+    void markPresented(int index) override {
+        presentedImages[index] = true;
+    }
+
    protected:
     void dispose(bool disposing) override {
         ltrace();
         auto device = window->vkDevice;
-        vkDeviceWaitIdle(device);
+        for (auto semaphore : renderFinishedSemaphores)
+            vkDestroySemaphore(device, semaphore, nullptr);
         for (auto imageView : swapChainImageViews)
             vkDestroyImageView(device, imageView, nullptr);
         swapChainImageViews.clear();
@@ -58,9 +75,11 @@ private:
     IVulkanWindow* window;
 
     // owned
-    VkSwapchainKHR swapChain;
+    VkSwapchainKHR swapChain = VK_NULL_HANDLE;
     std::vector<VkImage> swapChainImages;
     std::vector<VkImageView> swapChainImageViews;
+    std::vector<VkSemaphore> renderFinishedSemaphores;
+    std::vector<bool> presentedImages;
     VkFormat swapChainImageFormat;
     VkExtent2D swapChainExtent;
 
@@ -106,12 +125,21 @@ private:
         auto device = window->vkDevice;
         if (vkCreateSwapchainKHR(device, &createSwapchainInfo, nullptr, &this->swapChain) != VK_SUCCESS)
             throw std::runtime_error("failed to create swap chain");
-        vkGetSwapchainImagesKHR(device, swapChain, &imageCount, nullptr);
-        this->swapChainImages.resize(imageCount);
-        vkGetSwapchainImagesKHR(device, swapChain, &imageCount, this->swapChainImages.data());
+        VkResult imageResult;
+        do {
+            guard_config("counting swapchain images",
+                         vkGetSwapchainImagesKHR(device, swapChain, &imageCount, nullptr));
+            swapChainImages.resize(imageCount);
+            imageResult = vkGetSwapchainImagesKHR(device, swapChain, &imageCount, swapChainImages.data());
+            guard_config("retrieving swapchain images", imageResult);
+        } while (imageResult == VK_INCOMPLETE);
+        swapChainImages.resize(imageCount);
         this->swapChainImageFormat = surfaceFormat.format;
         this->swapChainExtent = extent;
         this->swapChainImageViews.resize(swapChainImages.size());
+        renderFinishedSemaphores.resize(imageCount);
+        presentedImages.resize(imageCount);
+        VkSemaphoreCreateInfo semaphoreInfo{.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
         for (size_t i = 0; i < swapChainImages.size(); i++) {
             VkImageViewCreateInfo createInfo{};
             createInfo.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
@@ -129,6 +157,8 @@ private:
             createInfo.subresourceRange.layerCount = 1;
             if (vkCreateImageView(device, &createInfo, nullptr, &this->swapChainImageViews[i]) != VK_SUCCESS)
                throw std::runtime_error("failed to create image views!");
+            guard_config("creating swapchain image semaphore",
+                         vkCreateSemaphore(device, &semaphoreInfo, nullptr, &renderFinishedSemaphores[i]));
         }
     }
 

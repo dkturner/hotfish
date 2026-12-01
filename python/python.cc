@@ -224,10 +224,9 @@ PYBIND11_MODULE(_hotfish, hf) {
     py::class_<ResourceGroup> resourceGroup(md, "ResourceGroup",
         R"DOC(Represents a group of graphics resources.
         
-        Lifetime of resources is managed by a hierarchy of ResourceGroup objects,
-        starting at the initial Window (which is also a ResourceGroup). Deleting
-        a ResourceGroup will automatically delete all associated GPU resources, as
-        well as deleting any child ResourceGroups that have been created.
+        A Window owns the root of a hierarchy of resource groups. Deleting a
+        group closes it and its children to new draws. Frames that already
+        reference their GPU resources retain them until completion.
         )DOC");
     resourceGroup
         .def("addResourceGroup", &ResourceGroup::addResourceGroup,

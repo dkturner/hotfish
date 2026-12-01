@@ -83,7 +83,12 @@ struct HOTFISH_LOCAL DisposalGuard {
     std::vector<std::function<void()>> disposers;
 };
 
-class HOTFISH_LOCAL IResourceOwner {
+class IVulkanWindow;
+class ResourceGroupStorage;
+class ISwapchain;
+class IDrawContext;
+
+class HOTFISH_LOCAL IResourceOwner : public std::enable_shared_from_this<IResourceOwner> {
    public:
     IResourceOwner()
     : parents(), children()
@@ -100,35 +105,55 @@ class HOTFISH_LOCAL IResourceOwner {
     void dispose();
     void attach(IResourceOwner* child);
     void detach(IResourceOwner* child);
+    std::shared_ptr<ResourceGroupStorage> activeGroup() const;
+    void dependOn(std::shared_ptr<IResourceOwner> resource);
+    const auto& dependencyGroups() const { return resourceGroups; }
+    virtual void retire() {}
 
 protected:
     virtual void dispose(bool disposing) = 0;
 
 private:
+    friend class IResourceGroup;
     bool isDisposed;
     std::set<IResourceOwner*> parents;
     std::set<IResourceOwner*> children;
+    std::weak_ptr<ResourceGroupStorage> group;
+    std::vector<std::weak_ptr<ResourceGroupStorage>> resourceGroups;
+    std::vector<std::shared_ptr<IResourceOwner>> resourceDependencies;
 };
 
-class IVulkanWindow;
+class HOTFISH_LOCAL ResourceGroupStorage {
+public:
+    explicit ResourceGroupStorage(IVulkanWindow* window) : window(window) {}
+
+    IVulkanWindow* const window;
+    bool closed = false;
+    std::vector<std::shared_ptr<IResourceOwner>> resources;
+};
 
 class HOTFISH_LOCAL IResourceGroup {
    public:
-    IVulkanWindow* window;
+    IVulkanWindow* const window;
 
-    IResourceGroup(IVulkanWindow* window): window(window) {}
-    virtual ~IResourceGroup() {
-        for (auto deleter: deletables)
-            deleter();
-    }
+    explicit IResourceGroup(IVulkanWindow* window)
+        : window(window), storage(std::make_shared<ResourceGroupStorage>(window)) {}
+    virtual ~IResourceGroup() = default;
+
+    void closeResources();
 
     template<typename T>
-    void deleteWithGroup(T* object) {
-        deletables.push_back([object]() { delete object; });
+    T* own(std::unique_ptr<T> object) {
+        if (!storage || storage->closed)
+            throw std::logic_error("resource group has been closed");
+        auto resource = std::shared_ptr<T>(std::move(object));
+        resource->group = storage;
+        storage->resources.push_back(resource);
+        return resource.get();
     }
 
 private:
-    std::vector<std::function<void()>> deletables;
+    std::shared_ptr<ResourceGroupStorage> storage;
 };
 
 class IVulkanPipeline;
@@ -137,13 +162,13 @@ class ISubpass;
 class HOTFISH_LOCAL IRenderPass : public hotfish::RenderPass,
                               public IResourceOwner {
    public:
-    IResourceGroup* resourceGroup;
-    virtual void ensureFinalized() = 0;
+    virtual void ensureFinalized(ISwapchain& swapchain) = 0;
     virtual void addPipeline(IVulkanPipeline* pipeline) = 0;
+    virtual void removePipeline(IVulkanPipeline* pipeline) = 0;
     virtual VkRenderPass vkRenderPass() = 0;
-    virtual VkFramebuffer vkFramebuffer(int imageIndex) = 0;
+    virtual VkFramebuffer vkFramebuffer(ISwapchain& swapchain, int imageIndex) = 0;
     virtual VkImageView swapchainInputAttachment(
-        ISubpass* subpass, hotfish::PipelineAttachmentType type,
+        ISwapchain& swapchain, int subpassIndex, hotfish::PipelineAttachmentType type,
         int swapchainIndex) = 0;
     virtual VkSampleCountFlagBits multisampleBits() = 0;
 };
@@ -158,21 +183,29 @@ class HOTFISH_LOCAL IVulkanPipeline : public hotfish::Pipeline,
     VkPipelineLayout vkPipelineLayout;
 
     virtual void construct() = 0;
-    virtual void swapchainRecreated() = 0;
+    virtual void invalidate() = 0;
 };
 
 class HOTFISH_LOCAL IVulkanPipelineBuilder : public hotfish::PipelineBuilder,
                                          public IResourceOwner {};
 
+class HOTFISH_LOCAL IVulkanDescriptorSetBuilder : public hotfish::DescriptorSetBuilder,
+                                                public IResourceOwner {};
+
+struct HOTFISH_LOCAL DescriptorSetLayout {
+    explicit DescriptorSetLayout(VkDevice device) : device(device) {}
+    ~DescriptorSetLayout() { vkDestroyDescriptorSetLayout(device, handle, nullptr); }
+
+    VkDevice device;
+    VkDescriptorSetLayout handle = VK_NULL_HANDLE;
+};
+
 class HOTFISH_LOCAL IDescriptorSet : public hotfish::DescriptorSet,
                                  public IResourceOwner {
    public:
-    VkDescriptorPool vkDescriptorPool;
-    VkDescriptorSetLayout vkDescriptorSetLayout;
-    virtual VkDescriptorSet descriptorSet(int imageIndex) = 0;
-    virtual const std::vector<uint32_t>& getDynamicOffsets(int swapchainIndex) = 0;
-    virtual void swapchainRecreated() = 0;
-    virtual void bindToPipeline(IVulkanPipeline* pipeline) = 0;
+    std::shared_ptr<DescriptorSetLayout> layout;
+    virtual VkDescriptorSet descriptorSet(IDrawContext& frame, IVulkanPipeline& pipeline) = 0;
+    virtual const std::vector<uint32_t>& getDynamicOffsets(int slotIndex) = 0;
 };
 
 class HOTFISH_LOCAL ISubpass : public hotfish::Subpass {
@@ -188,21 +221,31 @@ class HOTFISH_LOCAL ISubpass : public hotfish::Subpass {
 class HOTFISH_LOCAL ISwapchain : public IResourceOwner {
 public:
     int id;
-    bool valid;
     virtual VkFormat vkImageFormat() const = 0;
     virtual const VkExtent2D& vkExtent() const = 0;
     virtual size_t size() const = 0;
     virtual VkSwapchainKHR vkSwapchain() = 0;
     virtual VkImageView vkImageView(int imageIndex) = 0;
+    virtual VkSemaphore renderFinished(int imageIndex) = 0;
+    virtual bool wasPresented(int imageIndex) const = 0;
+    virtual void markPresented(int imageIndex) = 0;
 };
 
 class HOTFISH_LOCAL IDrawContext : public hotfish::DrawContext,
                                public IResourceOwner {
    public:
-    uint32_t imageIndex;
-    IRenderPass* currentPass;
-    IVulkanPipeline* currentPipeline;
-    virtual bool beginRecording() = 0;
+    uint32_t imageIndex = 0;
+    uint32_t slotIndex = 0;
+    IRenderPass* currentPass = nullptr;
+    IVulkanPipeline* currentPipeline = nullptr;
+    virtual bool beginRecording(std::shared_ptr<ISwapchain> swapchain) = 0;
+    virtual bool isRecording() const = 0;
+    virtual ISwapchain& swapchain() const = 0;
+    virtual void collectCompleted() = 0;
+    virtual void retain(IResourceOwner& resource) = 0;
+    virtual VkDescriptorSet attachmentDescriptors(
+        IDescriptorSet* set, IVulkanPipeline& pipeline,
+        const std::function<VkDescriptorSet(VkDescriptorPool&)>& create) = 0;
 };
 
 class HOTFISH_LOCAL IBuffer : public hotfish::Buffer, public IResourceOwner {
@@ -272,9 +315,10 @@ class HOTFISH_LOCAL IVulkanWindow : public hotfish::Window {
     virtual VkSurfaceKHR vkSurface() = 0;
     virtual const QueueFamilyIndices& vkQueueIndices() = 0;
     virtual const SwapchainSupportDetails& vkSwapchainSupport() = 0;
-    virtual const ISwapchain* swapchain() = 0;
-    virtual std::shared_ptr<ISwapchain> acquireSwapchain() = 0;
+    virtual ISwapchain* swapchain() = 0;
+    int frameSlotCount() override = 0;
     virtual void invalidateSwapchain() = 0;
+    virtual void presentationCompleted(int generation) = 0;
     virtual VkQueue vkGraphicsQueue() = 0;
     virtual VkQueue vkPresentQueue() = 0;
     virtual AllocationManager* allocMgr() = 0;
@@ -314,16 +358,14 @@ inline void guard_config(const char* whileDoing, VkResult result) {
 
 HOTFISH_LOCAL ICudaDevice* _findCudaDevice(IVulkanWindow* window);
 HOTFISH_LOCAL IVulkanPipelineBuilder* _newPipelineBuilder(
-    IVulkanWindow* window, IResourceOwner* owner);
-HOTFISH_LOCAL hotfish::DescriptorSetBuilder* _newDescriptorSetBuilder(
-    IVulkanWindow* window, IResourceOwner* owner,
+    IVulkanWindow* window, IResourceGroup* owner);
+HOTFISH_LOCAL IVulkanDescriptorSetBuilder* _newDescriptorSetBuilder(
+    IVulkanWindow* window, IResourceGroup* owner,
     hotfish::ResourceGroup* resourceGroup);
 HOTFISH_LOCAL ISwapchain* _newSwapchain(IVulkanWindow* window, int width,
                                         int height,
                                         ISwapchain* retiredSwapchain);
-HOTFISH_LOCAL IRenderPass* _newRenderPass(IVulkanWindow* window,
-                                          IResourceGroup* resourceGroup,
-                                          int multisampleLevel);
+HOTFISH_LOCAL IRenderPass* _newRenderPass(IVulkanWindow* window, int multisampleLevel);
 HOTFISH_LOCAL IDrawContext* _newDrawContext(IVulkanWindow* window,
                                             VkCommandPool gfxCmdPool);
 HOTFISH_LOCAL IBuffer* _newBuffer(IVulkanWindow* window,

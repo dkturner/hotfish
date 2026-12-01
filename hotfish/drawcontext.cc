@@ -1,5 +1,7 @@
 #define HOTFISH_SAUCE
 #include "common.hpp"
+#include <map>
+#include <tuple>
 
 
 class VulkanDrawContext : public IDrawContext {
@@ -9,6 +11,7 @@ public:
         this->window = window;
         this->recording = false;
         this->gfxCmdPool = gfxCmdPool;
+        DisposalGuard cleanup;
         VkCommandBufferAllocateInfo allocInfo{};
         allocInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
         allocInfo.commandPool = gfxCmdPool;
@@ -16,19 +19,19 @@ public:
         allocInfo.commandBufferCount = 1;
         guard_config("allocating command buffers (vkAllocateCommandBuffers)",
             vkAllocateCommandBuffers(window->vkDevice, &allocInfo, &this->renderCmdBuf));
+        cleanup.guard([=, this] { vkFreeCommandBuffers(window->vkDevice, gfxCmdPool, 1, &renderCmdBuf); });
         VkSemaphoreCreateInfo semaphoreInfo{};
         semaphoreInfo.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
         guard_config("creating semaphore (vkCreateSemaphore)",
             vkCreateSemaphore(window->vkDevice, &semaphoreInfo, nullptr,
                               &imageAvailableSemaphore));
-        guard_config("creating semaphore (vkCreateSemaphore)",
-            vkCreateSemaphore(window->vkDevice, &semaphoreInfo, nullptr,
-                              &renderFinishedSemaphore));
+        cleanup.guard([=, this] { vkDestroySemaphore(window->vkDevice, imageAvailableSemaphore, nullptr); });
         VkFenceCreateInfo fenceInfo{};
         fenceInfo.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
         fenceInfo.flags = VK_FENCE_CREATE_SIGNALED_BIT;
         guard_config("creating fence (vkCreateFence)",
             vkCreateFence(window->vkDevice, &fenceInfo, nullptr, &inFlightFence));
+        cleanup.reset();
     }
 
     virtual ~VulkanDrawContext() {
@@ -39,25 +42,38 @@ public:
         return imageIndex;
     }
 
+    int frameSlot() const override { return slotIndex; }
+
     std::chrono::high_resolution_clock::time_point timestamp() const override {
         return t_frame;
     }
 
-    bool beginRecording() override {
+    bool beginRecording(std::shared_ptr<ISwapchain> swapchain) override {
         ftrace();
+        if (recording || imageAcquired)
+            throw std::logic_error("draw context still owns an acquired image");
+        if (submitted) {
+            guard_config("waiting for a frame fence",
+                         vkWaitForFences(window->vkDevice, 1, &inFlightFence, VK_TRUE, UINT64_MAX));
+            releaseFrame();
+        }
         this->t_frame = std::chrono::high_resolution_clock::now();
         this->currentPass = nullptr;
-        vkWaitForFences(window->vkDevice, 1, &inFlightFence, VK_TRUE, UINT64_MAX);
-        this->renderSwapchain = window->acquireSwapchain();
-        this->extent = renderSwapchain->vkExtent();
+        this->currentPipeline = nullptr;
         auto result = vkAcquireNextImageKHR(
-            window->vkDevice, renderSwapchain->vkSwapchain(), UINT64_MAX,
+            window->vkDevice, swapchain->vkSwapchain(), UINT64_MAX,
             imageAvailableSemaphore, VK_NULL_HANDLE, &imageIndex);
-        //if (result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_SUBOPTIMAL_KHR)
-        if (result != VK_SUCCESS)
+        if (result == VK_ERROR_OUT_OF_DATE_KHR)
             return false;
-        vkResetFences(window->vkDevice, 1, &inFlightFence);
-        vkResetCommandBuffer(renderCmdBuf, 0);
+        if (result == VK_SUBOPTIMAL_KHR)
+            window->invalidateSwapchain();
+        else
+            guard_config("acquiring a swapchain image", result);
+        imageAcquired = true;
+        renderSwapchain = std::move(swapchain);
+        extent = renderSwapchain->vkExtent();
+        acquiredPresentedImage = renderSwapchain->wasPresented(imageIndex);
+        guard_config("resetting a frame command buffer", vkResetCommandBuffer(renderCmdBuf, 0));
         VkCommandBufferBeginInfo beginInfo{};
         beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
         beginInfo.flags = 0;                   // Optional
@@ -65,7 +81,7 @@ public:
 
         guard_config("starting command buffer (vkBeginCommandBuffer)",
             vkBeginCommandBuffer(this->renderCmdBuf, &beginInfo));
-        flushSecondaryBuffers();
+        secondaryUsed = 0;
         
         // set some default state
         vkCmdSetPrimitiveTopology(renderCmdBuf, VkPrimitiveTopology::VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST);
@@ -75,24 +91,22 @@ public:
         waitSemaphores.clear();
         waitSemaphores.push_back(imageAvailableSemaphore);
         waitValues.clear();
-        waitValues.push_back(1);
+        waitValues.push_back(0);
+        waitStages.clear();
         waitStages.push_back(VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
         signalSemaphores.clear();
-        signalSemaphores.push_back(renderFinishedSemaphore);
+        signalSemaphores.push_back(renderSwapchain->renderFinished(imageIndex));
         signalValues.clear();
-        signalValues.push_back(1);
+        signalValues.push_back(0);
         return true;
     }
 
     void finalizeRenderPass() {
-        auto& passBufs = secondaryBuffers[currentPass];
-        for (int i = 0; i < passBufs.size(); ++ i) {
-            if (!passBufs[i].initialized) {
-                auto buf = subpassBuffer();
-            }
-            vkEndCommandBuffer(passBufs[i].buffer);
-            vkCmdExecuteCommands(renderCmdBuf, 1, &passBufs[i].buffer);
-            if (i != passBufs.size() - 1)
+        for (int i = 0; i < passBuffers.size(); ++i) {
+            auto buffer = getSubpassBuffer(i);
+            guard_config("ending a subpass command buffer", vkEndCommandBuffer(buffer));
+            vkCmdExecuteCommands(renderCmdBuf, 1, &buffer);
+            if (i != passBuffers.size() - 1)
                 vkCmdNextSubpass(renderCmdBuf, VK_SUBPASS_CONTENTS_SECONDARY_COMMAND_BUFFERS);
         }
         vkCmdEndRenderPass(renderCmdBuf);
@@ -101,7 +115,7 @@ public:
     void present() override {
         ftrace();
         guardRecordMode();
-        if (this->currentPass != nullptr) 
+        if (this->currentPass != nullptr)
             finalizeRenderPass();
         this->recording = false;
         guard_config("ending command buffer (vkEndCommandBuffer)",
@@ -126,40 +140,80 @@ public:
             .signalSemaphoreCount = (uint32_t)signalSemaphores.size(),
             .pSignalSemaphores = signalSemaphores.data(),
         };
-        if (vkQueueSubmit(window->vkGraphicsQueue(), 1, &submitInfo,
-                          inFlightFence) != VK_SUCCESS)
-            throw std::runtime_error("failed to submit draw command buffer");
+        guard_config("resetting the submission fence", vkResetFences(window->vkDevice, 1, &inFlightFence));
+        guard_config("submitting a frame", vkQueueSubmit(window->vkGraphicsQueue(), 1, &submitInfo, inFlightFence));
+        imageAcquired = false;
+        submitted = true;
 
-        if (renderSwapchain->valid) {
-            VkPresentInfoKHR presentInfo{};
-            presentInfo.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
-            presentInfo.waitSemaphoreCount = 1;
-            presentInfo.pWaitSemaphores = signalSemaphores.data();
-            VkSwapchainKHR swapChains[] = { renderSwapchain->vkSwapchain() };
-            presentInfo.swapchainCount = 1;
-            presentInfo.pSwapchains = swapChains;
-            presentInfo.pImageIndices = &imageIndex;
-            presentInfo.pResults = nullptr;  // Optional
-            auto result = vkQueuePresentKHR(window->vkPresentQueue(), &presentInfo);
-            if (result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_SUBOPTIMAL_KHR)
-                window->invalidateSwapchain();
+        VkSwapchainKHR swapchains[] = {renderSwapchain->vkSwapchain()};
+        VkPresentInfoKHR presentInfo{
+            .sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR,
+            .waitSemaphoreCount = 1,
+            .pWaitSemaphores = signalSemaphores.data(),
+            .swapchainCount = 1,
+            .pSwapchains = swapchains,
+            .pImageIndices = &imageIndex,
+        };
+        auto result = vkQueuePresentKHR(window->vkPresentQueue(), &presentInfo);
+        if (result == VK_SUCCESS || result == VK_SUBOPTIMAL_KHR)
+            renderSwapchain->markPresented(imageIndex);
+        if (result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_SUBOPTIMAL_KHR)
+            window->invalidateSwapchain();
+        else
+            guard_config("presenting a swapchain image", result);
+    }
+
+    bool isRecording() const override { return imageAcquired; }
+
+    ISwapchain& swapchain() const override { return *renderSwapchain; }
+
+    void collectCompleted() override {
+        if (submitted && vkGetFenceStatus(window->vkDevice, inFlightFence) == VK_SUCCESS)
+            releaseFrame();
+    }
+
+    void retain(IResourceOwner& resource) override {
+        guardRecordMode();
+        retainGroup(resource.activeGroup());
+        for (const auto& dependency : resource.dependencyGroups())
+            retainGroup(dependency.lock());
+    }
+
+    VkDescriptorSet attachmentDescriptors(
+        IDescriptorSet* set, IVulkanPipeline& pipeline,
+        const std::function<VkDescriptorSet(VkDescriptorPool&)>& create) override {
+        auto key = std::tuple{set, pipeline.internalRenderPass, pipeline.subpassIndex};
+        auto [it, inserted] = frameDescriptors.try_emplace(key);
+        if (inserted) {
+            try {
+                it->second.set = create(it->second.pool);
+            } catch (...) {
+                vkDestroyDescriptorPool(window->vkDevice, it->second.pool, nullptr);
+                frameDescriptors.erase(it);
+                throw;
+            }
         }
-        this->renderSwapchain.reset();
+        return it->second.set;
     }
 
     void renderPass(hotfish::RenderPass* renderPass) override {
         ftrace();
         guardRecordMode();
-        if (this->currentPass == renderPass)
+        auto pass = static_cast<IRenderPass*>(renderPass);
+        retain(*pass);
+        if (this->currentPass == pass)
             return;
+        pass->ensureFinalized(swapchain());
+        auto framebuffer = pass->vkFramebuffer(swapchain(), imageIndex);
         if (this->currentPass != nullptr)
             finalizeRenderPass();
-        this->currentPass = static_cast<IRenderPass*>(renderPass);
-        this->currentPass->ensureFinalized();
+        this->currentPass = pass;
+        this->currentPipeline = nullptr;
+        passBuffers.assign(pass->subpassCount(), VK_NULL_HANDLE);
         VkRenderPassBeginInfo renderPassInfo{};
         renderPassInfo.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
         renderPassInfo.renderPass = currentPass->vkRenderPass();
-        renderPassInfo.framebuffer = currentPass->vkFramebuffer(imageIndex);
+        renderPassInfo.framebuffer = framebuffer;
         renderPassInfo.renderArea.offset = {0, 0};
         renderPassInfo.renderArea.extent = extent;
 
@@ -176,8 +230,10 @@ public:
         ftrace();
         guardRecordMode();
         auto pl = static_cast<IVulkanPipeline*>(pipeline);
+        retain(*pl);
         if (currentPass != pl->internalRenderPass)
             renderPass(pl->internalRenderPass);
+        pl->construct();
         currentPipeline = pl;
         currentSubpass = pl->subpassIndex;
         auto cmdBuf = subpassBuffer();  //!
@@ -203,11 +259,13 @@ public:
     }
     
     void descriptorSet(hotfish::set_t set, hotfish::DescriptorSet* descriptorSet) override {
+        guardRecordMode();
         if (currentPipeline == nullptr)
             return; // TODO: error tracing
         auto ds = static_cast<IDescriptorSet*>(descriptorSet);
-        auto vkDs = ds->descriptorSet(imageIndex);
-        auto& offsets = ds->getDynamicOffsets(this->imageIndex);
+        retain(*ds);
+        auto vkDs = ds->descriptorSet(*this, *currentPipeline);
+        auto& offsets = ds->getDynamicOffsets(slotIndex);
         vkCmdBindDescriptorSets(subpassBuffer(), VK_PIPELINE_BIND_POINT_GRAPHICS,
                                 currentPipeline->vkPipelineLayout, set, 1, &vkDs,
                                 offsets.size(), offsets.data());
@@ -228,6 +286,7 @@ public:
             vkCmdBindVertexBuffers(subpassBuffer(), binding, 1, &nullbuf, &deviceOffset);
         } else {
             auto vb = static_cast<IBuffer*>(buffer);
+            retain(*vb);
             vkCmdBindVertexBuffers(subpassBuffer(), binding, 1, &vb->vkBuffer, &deviceOffset);
         }
     }
@@ -244,6 +303,7 @@ public:
                 offsets.push_back(0);
             } else {
                 auto vb = static_cast<IBuffer*>(buffers[i].buffer);
+                retain(*vb);
                 bufs.push_back(vb->vkBuffer);
                 offsets.push_back(buffers[i].byteOffset);
             }
@@ -256,6 +316,7 @@ public:
     void indexBuffer(hotfish::Buffer* buffer, size_t offset, hotfish::DType dtype) override {
         guardRecordMode();
         auto vb = static_cast<IBuffer*>(buffer);
+        retain(*vb);
         if (dtype_is_float(dtype))
             throw std::runtime_error("floating point indices are not supported");
         if ((int(dtype) & 0x0f) > 2)
@@ -279,35 +340,55 @@ public:
     }
 
     void wait(hotfish::Semaphore* semaphore, uint64_t value) override {
+        auto sem = static_cast<ISemaphore*>(semaphore);
+        retain(*sem);
         waitStages.push_back(VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
-        waitSemaphores.push_back(static_cast<ISemaphore*>(semaphore)->vkSemaphore);
+        waitSemaphores.push_back(sem->vkSemaphore);
         waitValues.push_back(value);
     }
 
     void signal(hotfish::Semaphore* semaphore, uint64_t value) override {
-        signalSemaphores.push_back(static_cast<ISemaphore*>(semaphore)->vkSemaphore);
+        auto sem = static_cast<ISemaphore*>(semaphore);
+        retain(*sem);
+        signalSemaphores.push_back(sem->vkSemaphore);
         signalValues.push_back(value);
     }
 
    protected:
     void dispose(bool disposing) override {
+        if (imageAcquired) {
+            VkPipelineStageFlags stage = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+            VkSubmitInfo consumeAcquire{
+                .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
+                .waitSemaphoreCount = 1,
+                .pWaitSemaphores = &imageAvailableSemaphore,
+                .pWaitDstStageMask = &stage,
+            };
+            if (vkQueueSubmit(window->vkGraphicsQueue(), 1, &consumeAcquire, VK_NULL_HANDLE) == VK_SUCCESS)
+                vkQueueWaitIdle(window->vkGraphicsQueue());
+        }
+        releaseFrame();
         vkDestroySemaphore(window->vkDevice, imageAvailableSemaphore, nullptr);
-        vkDestroySemaphore(window->vkDevice, renderFinishedSemaphore, nullptr);
         vkDestroyFence(window->vkDevice, inFlightFence, nullptr);
+        vkFreeCommandBuffers(window->vkDevice, gfxCmdPool, 1, &renderCmdBuf);
+        if (!secondaryBuffers.empty())
+            vkFreeCommandBuffers(window->vkDevice, gfxCmdPool, secondaryBuffers.size(), secondaryBuffers.data());
     }
 
 private:
-    struct SecondaryBuffer {
-        VkCommandBuffer buffer;
-        bool initialized;
+    struct FrameDescriptors {
+        VkDescriptorPool pool = VK_NULL_HANDLE;
+        VkDescriptorSet set = VK_NULL_HANDLE;
     };
 
     IVulkanWindow* window;
     VkCommandBuffer renderCmdBuf;
     bool recording;
+    bool imageAcquired = false;
+    bool submitted = false;
+    bool acquiredPresentedImage = false;
     VkExtent2D extent;
     VkSemaphore imageAvailableSemaphore;
-    VkSemaphore renderFinishedSemaphore;
     VkFence inFlightFence;
     std::shared_ptr<ISwapchain> renderSwapchain;
     std::vector<VkSemaphore> waitSemaphores;
@@ -315,7 +396,11 @@ private:
     std::vector<uint64_t> waitValues;
     std::vector<uint64_t> signalValues;
     std::vector<VkPipelineStageFlags> waitStages;
-    std::map<IRenderPass*, std::vector<SecondaryBuffer>> secondaryBuffers;
+    std::vector<std::shared_ptr<ResourceGroupStorage>> groups;
+    std::map<std::tuple<IDescriptorSet*, IRenderPass*, uint32_t>, FrameDescriptors> frameDescriptors;
+    std::vector<VkCommandBuffer> secondaryBuffers;
+    std::vector<VkCommandBuffer> passBuffers;
+    size_t secondaryUsed = 0;
     VkCommandPool gfxCmdPool;
     int currentSubpass;
     std::chrono::high_resolution_clock::time_point t_frame;
@@ -324,20 +409,37 @@ private:
         return getSubpassBuffer(currentSubpass);
     }
 
-    inline void flushSecondaryBuffers() {
-        for (auto& it : secondaryBuffers) {
-            for (int i = 0; i < it.second.size(); ++ i) {
-                vkResetCommandBuffer(it.second[i].buffer, 0);
-                it.second[i].initialized = false;
-            }
-        }
+    void retainGroup(std::shared_ptr<ResourceGroupStorage> group) {
+        if (!group || group->closed)
+            throw std::logic_error("resource group has been closed");
+        if (group->window != window)
+            throw std::logic_error("cannot use resources from another window");
+        if (std::find(groups.begin(), groups.end(), group) == groups.end())
+            groups.push_back(std::move(group));
+    }
+
+    void releaseFrame() {
+        int completedGeneration = submitted && acquiredPresentedImage ? renderSwapchain->id : 0;
+        submitted = false;
+        imageAcquired = false;
+        recording = false;
+        currentPass = nullptr;
+        currentPipeline = nullptr;
+        for (const auto& [key, descriptors] : frameDescriptors)
+            vkDestroyDescriptorPool(window->vkDevice, descriptors.pool, nullptr);
+        frameDescriptors.clear();
+        auto finishedGroups = std::move(groups);
+        renderSwapchain.reset();
+        if (completedGeneration)
+            window->presentationCompleted(completedGeneration);
     }
 
     inline VkCommandBuffer getSubpassBuffer(int subpassIndex) {
         guardRecordMode();
-        auto& buffers = secondaryBuffers[currentPass];
-        while (subpassIndex + 1 > buffers.size()) {
-            size_t i = buffers.size();
+        auto& buffer = passBuffers.at(subpassIndex);
+        if (buffer != VK_NULL_HANDLE)
+            return buffer;
+        if (secondaryUsed == secondaryBuffers.size()) {
             VkCommandBufferAllocateInfo allocInfo {
                 .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
                 .commandPool = gfxCmdPool,
@@ -349,13 +451,11 @@ private:
                 "allocating command buffers (vkAllocateCommandBuffers)",
                 vkAllocateCommandBuffers(window->vkDevice, &allocInfo,
                                          &newBuf));
-            buffers.emplace_back(SecondaryBuffer {
-                .buffer = newBuf,
-                .initialized = false
-            });
+            secondaryBuffers.push_back(newBuf);
         }
-        auto& buf = buffers[subpassIndex];
-        if (!buf.initialized) {
+        auto next = secondaryBuffers[secondaryUsed];
+        guard_config("resetting a subpass command buffer", vkResetCommandBuffer(next, 0));
+        {
             auto inheritance = VkCommandBufferInheritanceInfo{
                 .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_INHERITANCE_INFO,
                 .renderPass = currentPass->vkRenderPass(),
@@ -369,10 +469,11 @@ private:
                         VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
                 .pInheritanceInfo = &inheritance,
             };
-            vkBeginCommandBuffer(buf.buffer, &beginInfo);
-            buf.initialized = true;
+            guard_config("starting a subpass command buffer", vkBeginCommandBuffer(next, &beginInfo));
         }
-        return buf.buffer;
+        ++secondaryUsed;
+        buffer = next;
+        return buffer;
     }
 
     inline void guardRecordMode() {

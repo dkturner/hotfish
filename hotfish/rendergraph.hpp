@@ -264,7 +264,6 @@ struct RenderResources {
     ~RenderResources();
     void createBufferGroup(int grp, int n, const std::vector<size_t>& offsets);
     void initBufferGroup(int grp, const std::vector<StreamPtr>& streams);
-    int getPerFrameBufset(int swapchainIndex);
     void startDraw(DrawContext* dc, RgDrawState& state);
     void executeDraw(DrawContext* dc, class DrawCommand* command,
                      RgDrawState& state);

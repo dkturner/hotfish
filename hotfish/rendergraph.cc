@@ -40,7 +40,7 @@ std::vector<BufferRegion> createBufferStorage(ResourceGroup* rg, std::size_t siz
             result.emplace_back(rg->allocateBuffer(size, usage), 0, size);
             return result;
         case BufferUpdateModel::FrameSync:
-            n = rg->window()->swapchainSize();
+            n = rg->window()->frameSlotCount();
             buf = rg->allocateBuffer(n * size, usage | BufferUsageFlag::Writable);
             for (int i = 0; i < n; ++ i)
                 result.emplace_back(buf, size * i, size);
@@ -62,32 +62,41 @@ void RenderResources::createBufferGroup(int grp, int n, const std::vector<std::s
             br[idx].byteSize = offsets[idx + 1] - offsets[idx];
         }
     }
-    int nswap =  rg->window()->swapchainSize();
+    int slots = rg->window()->frameSlotCount();
     if (bg.model == BufferUpdateModel::Static)
-        for (int i = 0; i < nswap; ++ i)
+        for (int i = 0; i < slots; ++ i)
             bg.sets.emplace_back(bg.rstore[0].get());
     else if (bg.model == BufferUpdateModel::FrameSync)
-        for (int i = 0; i < nswap; ++i)
+        for (int i = 0; i < slots; ++i)
             bg.sets.emplace_back(bg.rstore[i].get());
 }
 
 void RenderResources::initBufferGroup(int grp, const std::vector<StreamPtr>& streams) {
-    // TODO: this is fragile
     auto& bg = bufgroups[grp];
-    auto buf0 = bg.sets[0]->buffer;
-    buf0->setData(streams.begin(), streams.end());
-    // TODO: duplicate to other buffers; requires buf0->copyTo(buf1, buf2,
-    // ...)
-}
-
-int RenderResources::getPerFrameBufset(int swapchainIndex) {
-    // we always allocate one buffer per swap chain entry
-    return swapchainIndex;
+    auto* buffer = bg.sets[0]->buffer;
+    if (bg.model == BufferUpdateModel::Static) {
+        buffer->setData(streams.begin(), streams.end());
+        return;
+    }
+    std::vector<char> contents(bg.size);
+    size_t offset = 0;
+    for (const auto& stream : streams) {
+        size_t remaining = stream->bytesRemaining();
+        while (remaining != 0) {
+            auto read = stream->fetchChunk(contents.data() + offset, remaining);
+            if (read == 0)
+                throw std::runtime_error("vertex stream ended before its declared size");
+            remaining -= read;
+            offset += read;
+        }
+    }
+    for (size_t slot = 0; slot < bg.sets.size(); ++slot)
+        buffer->setData(slot * bg.size, contents.data(), contents.size());
 }
 
 void RenderResources::startDraw(DrawContext* dc, RgDrawState& state) {
     auto windowSize = rg->window()->windowSize();
-    if (windowSize != lastWindowSize) {
+    if (windowSize.width > 0 && windowSize.height > 0 && windowSize != lastWindowSize) {
         uniforms.proj =
             OpenGLToVulkan *
             glm::perspective(glm::radians(45.0f),
@@ -113,7 +122,7 @@ void RenderResources::executeDraw(DrawContext* dc, class DrawCommand* command, R
 void DrawableImpl::draw(DrawContext* dc, const float transform[16]) {
     if (commands) {
         RgDrawState state(initialState);
-        state.bufset = rr->getPerFrameBufset(dc->swapchainIndex());
+        state.bufset = dc->frameSlot();
         state.pcs.model = glm::make_mat4(transform);
         rr->startDraw(dc, state);
         rr->executeDraw(dc, commands.get(), state);

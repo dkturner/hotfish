@@ -209,8 +209,9 @@ struct FrameAnimation : public Animation {
     FrameAnimation(RenderResources* g, const BufferRegionRef& buf) : g(g), buf(buf) { }
 
     BufferRegion acquireWriteBuffer(DrawContext* dc) override {
-        int set = g->getPerFrameBufset(dc->swapchainIndex());
-        return g->bufgroups[buf.bufgrp].sets[set][buf.bufidx];
+        if (!dc)
+            throw std::invalid_argument("a draw context is required for a frame animation");
+        return g->bufgroups[buf.bufgrp].sets[dc->frameSlot()][buf.bufidx];
     }
 
     void releaseWriteBuffer(const BufferRegion& region) override {

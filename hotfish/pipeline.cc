@@ -5,12 +5,18 @@
 #include "debug.hpp"
 
 struct DeferredCreation {
+    explicit DeferredCreation(VkDevice device) : device(device) {}
+    ~DeferredCreation() {
+        for (auto shader : shaders)
+            vkDestroyShaderModule(device, shader, nullptr);
+    }
+
+    VkDevice device;
     std::vector<VkPipelineShaderStageCreateInfo> stages;
     std::vector<VkShaderModule> shaders;
     std::vector<VkVertexInputBindingDescription> vertexBindings;
     std::vector<VkVertexInputAttributeDescription> vertexAttributes;
-    std::vector<VkDescriptorSetLayout> descriptorSets;
-    bool depthTesting = true;
+    std::vector<std::shared_ptr<DescriptorSetLayout>> descriptorSets;
     int pushConstantSize = 0;
     std::vector<VkPushConstantRange> pushConstants;
     VkPipelineInputAssemblyStateCreateInfo inputAssembly;
@@ -45,17 +51,22 @@ struct DeferredCreation {
         multisampling.rasterizationSamples = renderPass->multisampleBits();
 
         VkPipelineLayout pipelineLayout;
+        std::vector<VkDescriptorSetLayout> layouts;
+        for (const auto& set : descriptorSets)
+            layouts.push_back(set->handle);
         VkPipelineLayoutCreateInfo pipelineLayoutInfo{};
         pipelineLayoutInfo.sType =
             VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
-        pipelineLayoutInfo.setLayoutCount = std::size(descriptorSets);
-        pipelineLayoutInfo.pSetLayouts = descriptorSets.data();
+        pipelineLayoutInfo.setLayoutCount = layouts.size();
+        pipelineLayoutInfo.pSetLayouts = layouts.data();
         pipelineLayoutInfo.pushConstantRangeCount = pushConstants.size();
         pipelineLayoutInfo.pPushConstantRanges = pushConstants.data();
         guard_config("creating graphics pipeline (deferred pipeline create -> vkCreatePipelineLayout)",
             vkCreatePipelineLayout(window->vkDevice, &pipelineLayoutInfo,
                                    nullptr, &pipelineLayout)
         );
+        DisposalGuard cleanup;
+        cleanup.guard([&] { vkDestroyPipelineLayout(device, pipelineLayout, nullptr); });
         VkGraphicsPipelineCreateInfo pipelineInfo{};
         pipelineInfo.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
         pipelineInfo.stageCount = this->stages.size();
@@ -65,8 +76,7 @@ struct DeferredCreation {
         pipelineInfo.pViewportState = &viewportState;
         pipelineInfo.pRasterizationState = &rasterizer;
         pipelineInfo.pMultisampleState = &multisampling;
-        pipelineInfo.pDepthStencilState =
-            depthTesting ? &depthStencil : nullptr;
+        pipelineInfo.pDepthStencilState = &depthStencil;
         pipelineInfo.pColorBlendState = &colorBlending;
         pipelineInfo.pDynamicState = &dynamicState;
         pipelineInfo.layout = pipelineLayout;
@@ -81,6 +91,7 @@ struct DeferredCreation {
                                       &pipeline)
         );
 
+        cleanup.reset();
         return std::make_tuple(pipeline, pipelineLayout);
     }
 };
@@ -89,14 +100,11 @@ using dispose_callback_list = std::list<std::function<void (hotfish::Pipeline*)>
 
 class VulkanPipeline : public IVulkanPipeline {
    public:
-    VulkanPipeline(ISubpass* subpass,
-                   std::vector<IDescriptorSet*>&& descriptorSets,
+    VulkanPipeline(IVulkanWindow* window, ISubpass* subpass,
                    std::unique_ptr<DeferredCreation> constructor,
                    dispose_callback_list&& disposeCallbacks) :
-        descriptorSets(std::move(descriptorSets)),
-        disposeCallbacks(disposeCallbacks),
-        constructor(constructor.release()),
-        subpass(subpass) {
+        window(window), constructor(std::move(constructor)), subpass(subpass),
+        disposeCallbacks(std::move(disposeCallbacks)) {
 
         ltrace();
         this->vkPipeline = VK_NULL_HANDLE;
@@ -104,7 +112,7 @@ class VulkanPipeline : public IVulkanPipeline {
         this->subpassIndex = subpass->subpassIndex;
         this->topology = this->constructor->inputAssembly.topology;
         this->internalRenderPass = subpass->internalRenderPass;
-        this->internalRenderPass->addPipeline(this);
+        dependOn(internalRenderPass->shared_from_this());
     }
 
     ~VulkanPipeline() override {
@@ -119,34 +127,33 @@ class VulkanPipeline : public IVulkanPipeline {
     void construct() override {
         if (this->vkPipeline != VK_NULL_HANDLE)
             return;
-        auto window = internalRenderPass->resourceGroup->window;
         auto [pipeline, layout] = constructor->create(window, subpass);
         hf_dbg("pipeline", "\033[97mCreated pipeline {0}", this);
         this->vkPipeline = pipeline;
         this->vkPipelineLayout = layout;
-        for (auto shader : constructor->shaders)
-            vkDestroyShaderModule(window->vkDevice, shader, nullptr);
-        constructor.reset();
-        for (auto ds : this->descriptorSets) ds->bindToPipeline(this);
     }
 
-    void swapchainRecreated() override {
-        for (auto descriptorSet : descriptorSets)
-            descriptorSet->swapchainRecreated();
+    void retire() override {
+        internalRenderPass->removePipeline(this);
+    }
+
+    void invalidate() override {
+        vkDestroyPipeline(window->vkDevice, vkPipeline, nullptr);
+        vkDestroyPipelineLayout(window->vkDevice, vkPipelineLayout, nullptr);
+        vkPipeline = VK_NULL_HANDLE;
+        vkPipelineLayout = VK_NULL_HANDLE;
     }
 
     void dispose(bool disposing) override {
         ltrace();
         for (auto cb : disposeCallbacks)
             cb(this);
-        auto device = internalRenderPass->resourceGroup->window->vkDevice;
-        vkDestroyPipeline(device, vkPipeline, nullptr);
-        vkDestroyPipelineLayout(device, vkPipelineLayout, nullptr);
+        invalidate();
     }
 
    private:
+    IVulkanWindow* window;
     std::unique_ptr<DeferredCreation> constructor;
-    std::vector<IDescriptorSet*> descriptorSets;
     ISubpass* subpass;
     std::list<std::function<void(hotfish::Pipeline*)>> disposeCallbacks;
 };
@@ -184,11 +191,11 @@ static VkFormat uint64Formats[] = {
 
 class VulkanPipelineBuilder : public IVulkanPipelineBuilder {
    public:
-    VulkanPipelineBuilder(IVulkanWindow* window, IResourceOwner* owner) {
+    VulkanPipelineBuilder(IVulkanWindow* window, IResourceGroup* owner) {
         ltrace();
         this->window = window;
         this->owner = owner;
-        this->def = std::make_unique<DeferredCreation>();
+        this->def = std::make_unique<DeferredCreation>(window->vkDevice);
         initDefaults();
     }
 
@@ -204,19 +211,19 @@ class VulkanPipelineBuilder : public IVulkanPipelineBuilder {
     hotfish::binding_t addVertexBinding(
         int stride, int numAttributes,
         const hotfish::VertexLayout* attributes) override {
-        int bindingNumber = std::size(def->vertexBindings);
+        int bindingNumber = std::size(definition().vertexBindings);
         VkVertexInputBindingDescription binding {};
         binding.binding = bindingNumber;
         binding.stride = stride;
         binding.inputRate = VK_VERTEX_INPUT_RATE_VERTEX;
-        def->vertexBindings.push_back(binding);
+        definition().vertexBindings.push_back(binding);
         for (int i = 0; i < numAttributes; ++i) {
             VkVertexInputAttributeDescription attr {};
             attr.binding = bindingNumber;
             attr.location = attributes[i].location;
             attr.offset = attributes[i].byteOffset;
             attr.format = getVulkanFormat(attributes[i].dtype, attributes[i].elementCount);
-            def->vertexAttributes.push_back(std::move(attr));
+            definition().vertexAttributes.push_back(std::move(attr));
         }
         hf_dbg("pipeline", "{0}: Added vertex binding {1}, dtype {2}, {3} elements",
             this, bindingNumber, std::size_t(attributes[0].dtype), attributes[0].elementCount);
@@ -228,64 +235,73 @@ class VulkanPipelineBuilder : public IVulkanPipelineBuilder {
     }
 
     hotfish::set_t addDescriptorSet(const hotfish::DescriptorSet* descriptorSet) override {
-        hotfish::set_t set = std::size(def->descriptorSets);
-        auto ds = const_cast<IDescriptorSet*>(static_cast<const IDescriptorSet*>(descriptorSet));
-        def->descriptorSets.push_back(ds->vkDescriptorSetLayout);
-        descriptorSets.push_back(ds);
+        hotfish::set_t set = std::size(definition().descriptorSets);
+        auto ds = static_cast<const IDescriptorSet*>(descriptorSet);
+        if (ds->activeGroup()->window != window)
+            throw std::logic_error("cannot use a descriptor layout from another window");
+        definition().descriptorSets.push_back(ds->layout);
         return set;
     }
 
     hotfish::offset_t addPushConstants(size_t size) override {
-        int offset = def->pushConstantSize;
-        def->pushConstantSize += size;
+        int offset = definition().pushConstantSize;
+        definition().pushConstantSize += size;
         VkPushConstantRange range;
         range.offset = offset;
         range.size = size;
         range.stageFlags = VK_SHADER_STAGE_ALL;
-        def->pushConstants.push_back(range);
+        definition().pushConstants.push_back(range);
         return offset;
     }
 
     void depthTest(bool enabled) override {
-        def->depthTesting = enabled;
+        auto& state = definition().depthStencil;
+        state.depthTestEnable = enabled;
+        state.depthWriteEnable = enabled;
     }
 
     void backfaceCull(bool enabled, bool clockwise) override {
-        def->rasterizer.cullMode = enabled ? VK_CULL_MODE_BACK_BIT : VK_CULL_MODE_NONE;
-        def->rasterizer.frontFace = clockwise ? VK_FRONT_FACE_CLOCKWISE : VK_FRONT_FACE_COUNTER_CLOCKWISE;
+        definition().rasterizer.cullMode = enabled ? VK_CULL_MODE_BACK_BIT : VK_CULL_MODE_NONE;
+        definition().rasterizer.frontFace = clockwise ? VK_FRONT_FACE_CLOCKWISE : VK_FRONT_FACE_COUNTER_CLOCKWISE;
     }
 
     void addDisposalCallback(std::function<void (hotfish::Pipeline*)> callback) override {
+        definition();
         disposeCallbacks.push_back(callback);
     }
 
     void colorBlend(
         hotfish::BlendOp colorOp, hotfish::BlendFactor colorSrcFactor, hotfish::BlendFactor colorDstFactor,
         hotfish::BlendOp alphaOp, hotfish::BlendFactor alphaSrcFactor, hotfish::BlendFactor alphaDstFactor) override {
-        def->colorBlendAttachment.blendEnable = VK_TRUE;
+        definition().colorBlendAttachment.blendEnable = VK_TRUE;
         // note relying on our enumerations using Vulkan constants
-        def->colorBlendAttachment.colorBlendOp = colorOp.as<VkBlendOp>();
-        def->colorBlendAttachment.srcColorBlendFactor = colorSrcFactor.as<VkBlendFactor>();
-        def->colorBlendAttachment.dstColorBlendFactor = colorDstFactor.as<VkBlendFactor>();
-        def->colorBlendAttachment.alphaBlendOp = alphaOp.as<VkBlendOp>();
-        def->colorBlendAttachment.srcAlphaBlendFactor = alphaSrcFactor.as<VkBlendFactor>();
-        def->colorBlendAttachment.dstAlphaBlendFactor = alphaDstFactor.as<VkBlendFactor>();
+        definition().colorBlendAttachment.colorBlendOp = colorOp.as<VkBlendOp>();
+        definition().colorBlendAttachment.srcColorBlendFactor = colorSrcFactor.as<VkBlendFactor>();
+        definition().colorBlendAttachment.dstColorBlendFactor = colorDstFactor.as<VkBlendFactor>();
+        definition().colorBlendAttachment.alphaBlendOp = alphaOp.as<VkBlendOp>();
+        definition().colorBlendAttachment.srcAlphaBlendFactor = alphaSrcFactor.as<VkBlendFactor>();
+        definition().colorBlendAttachment.dstAlphaBlendFactor = alphaDstFactor.as<VkBlendFactor>();
     }
     
     void topology(hotfish::PrimitiveTopology topology) override {
-        def->inputAssembly.topology = (VkPrimitiveTopology)topology;
+        definition().inputAssembly.topology = (VkPrimitiveTopology)topology;
     }
 
     hotfish::Pipeline* attach(hotfish::Subpass* subpass) override {
+        definition();
         auto vsubpass = dynamic_cast<ISubpass*>(subpass);
+        if (!vsubpass || vsubpass->internalRenderPass->activeGroup()->window != window)
+            throw std::logic_error("pipeline requires a subpass from the same window");
         auto pipeline = build(vsubpass);
-        vsubpass->internalRenderPass->attach(pipeline);
         vsubpass->internalRenderPass->addPipeline(pipeline);
-        vsubpass->internalRenderPass->resourceGroup->deleteWithGroup(pipeline);
         return pipeline;
     }
 
     hotfish::Pipeline* attach(hotfish::RenderPass* renderPass) override {
+        definition();
+        auto pass = dynamic_cast<IRenderPass*>(renderPass);
+        if (!pass || pass->activeGroup()->window != window)
+            throw std::logic_error("pipeline requires a render pass from the same window");
         hotfish::Subpass* subpass;
         if (renderPass->subpassCount() == 0)
             subpass = renderPass->addSubpass();
@@ -295,13 +311,16 @@ class VulkanPipelineBuilder : public IVulkanPipelineBuilder {
     }
 
     hotfish::Pipeline* attach(hotfish::Window* window) override {
-        return attach(window->addRenderPass());
+        definition();
+        if (window != this->window)
+            throw std::logic_error("pipeline requires a render pass from the same window");
+        return attach(dynamic_cast<hotfish::ResourceGroup*>(owner)->addRenderPass());
     }
 
     VulkanPipeline* build(ISubpass* subpass) {
         ltrace();
-        auto pp = new VulkanPipeline(subpass, std::move(descriptorSets),
-                                     std::move(def), std::move(disposeCallbacks));
+        auto pp = owner->own(std::make_unique<VulkanPipeline>(
+            window, subpass, std::move(def), std::move(disposeCallbacks)));
         hf_dbg("pipeline", "{0}: Constructed pipeline {1}", this, pp);
         return pp;
     }
@@ -309,14 +328,20 @@ class VulkanPipelineBuilder : public IVulkanPipelineBuilder {
    protected:
     void dispose(bool disposing) override {
         ltrace();
+        def.reset();
     }
 
    private:
     IVulkanWindow* window;
-    IResourceOwner* owner;
-    std::vector<IDescriptorSet*> descriptorSets;
+    IResourceGroup* owner;
     std::unique_ptr<DeferredCreation> def;
     std::list<std::function<void(hotfish::Pipeline*)>> disposeCallbacks;
+
+    DeferredCreation& definition() const {
+        if (!def)
+            throw std::logic_error("pipeline builder is closed or has already attached a pipeline");
+        return *def;
+    }
 
     VkShaderModule createStage(const hotfish::Shader& shader,
                                VkShaderStageFlagBits flags) {
@@ -328,13 +353,13 @@ class VulkanPipelineBuilder : public IVulkanPipelineBuilder {
         if (vkCreateShaderModule(window->vkDevice, &createInfo, nullptr,
                                  &shaderModule) != VK_SUCCESS)
             throw std::runtime_error("failed to create shader module");
-        def->shaders.push_back(shaderModule);
+        definition().shaders.push_back(shaderModule);
         VkPipelineShaderStageCreateInfo stageInfo{};
         stageInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
         stageInfo.stage = flags;
         stageInfo.module = shaderModule;
         stageInfo.pName = "main";
-        def->stages.push_back(stageInfo);
+        definition().stages.push_back(stageInfo);
         return shaderModule;
     }
 
@@ -369,17 +394,17 @@ class VulkanPipelineBuilder : public IVulkanPipelineBuilder {
     }
 
     void initDefaults() {
-        def->inputAssembly = VkPipelineInputAssemblyStateCreateInfo {
+        definition().inputAssembly = VkPipelineInputAssemblyStateCreateInfo {
             .sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO,
             .topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST,
             .primitiveRestartEnable = VK_FALSE,
         };
-        def->viewportState = VkPipelineViewportStateCreateInfo {
+        definition().viewportState = VkPipelineViewportStateCreateInfo {
             .sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO,
             .viewportCount = 1,
             .scissorCount = 1,
         };
-        def->rasterizer = VkPipelineRasterizationStateCreateInfo {
+        definition().rasterizer = VkPipelineRasterizationStateCreateInfo {
             .sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO,
             .depthClampEnable = VK_FALSE,
             .rasterizerDiscardEnable = VK_FALSE,
@@ -392,7 +417,7 @@ class VulkanPipelineBuilder : public IVulkanPipelineBuilder {
             .depthBiasSlopeFactor = 0.0f,
             .lineWidth = 1.0f,
         };
-        def->depthStencil = VkPipelineDepthStencilStateCreateInfo {
+        definition().depthStencil = VkPipelineDepthStencilStateCreateInfo {
             .sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO,
             .depthTestEnable = VK_TRUE,
             .depthWriteEnable = VK_TRUE,
@@ -404,7 +429,7 @@ class VulkanPipelineBuilder : public IVulkanPipelineBuilder {
             .minDepthBounds = 0.0f,
             .maxDepthBounds = 1.0f,
         };
-        def->multisampling = VkPipelineMultisampleStateCreateInfo {
+        definition().multisampling = VkPipelineMultisampleStateCreateInfo {
             .sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO,
             .sampleShadingEnable = VK_FALSE,
             .minSampleShading = 1.0f,
@@ -412,7 +437,7 @@ class VulkanPipelineBuilder : public IVulkanPipelineBuilder {
             .alphaToCoverageEnable = VK_FALSE,
             .alphaToOneEnable = VK_FALSE,
         };
-        def->colorBlendAttachment = VkPipelineColorBlendAttachmentState{
+        definition().colorBlendAttachment = VkPipelineColorBlendAttachmentState{
             .blendEnable = VK_FALSE,
             .srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA,
             .dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
@@ -424,18 +449,18 @@ class VulkanPipelineBuilder : public IVulkanPipelineBuilder {
                 VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
                 VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT,
         };
-        def->colorBlending = VkPipelineColorBlendStateCreateInfo {
+        definition().colorBlending = VkPipelineColorBlendStateCreateInfo {
             .sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
             .logicOpEnable = VK_FALSE,
             .logicOp = VK_LOGIC_OP_COPY,
             .attachmentCount = 1,
-            .pAttachments = &def->colorBlendAttachment,
+            .pAttachments = &definition().colorBlendAttachment,
             .blendConstants = {0.0f, 0.0f, 0.0f, 0.0f},
         };
     }
 };
 
 IVulkanPipelineBuilder* _newPipelineBuilder(IVulkanWindow* window,
-                                      IResourceOwner* owner) {
+                                      IResourceGroup* owner) {
     return new VulkanPipelineBuilder(window, owner);
 }
