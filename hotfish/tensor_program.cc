@@ -2,8 +2,11 @@
 
 #include <algorithm>
 #include <bit>
+#include <iterator>
 #include <limits>
 #include <locale>
+#include <map>
+#include <set>
 #include <sstream>
 #include <unordered_map>
 #include <unordered_set>
@@ -37,7 +40,13 @@ Shape packedStrides(const Shape& shape) {
     return strides;
 }
 
-size_t viewBytes(const Shape& shape, const Shape& strides) {
+size_t tensorElementBytes(DType dtype) {
+    if (dtype != DType::float32 && dtype != DType::uint32)
+        throw std::invalid_argument("tensor storage supports float32 and uint32");
+    return dtype_size(dtype);
+}
+
+size_t viewBytes(const Shape& shape, const Shape& strides, size_t elementBytes) {
     uint64_t count = 1;
     for (size_t i = 0; i < shape.size(); ++i) {
         uint64_t advance = uint64_t(shape[i] - 1) * strides[i];
@@ -45,9 +54,9 @@ size_t viewBytes(const Shape& shape, const Shape& strides) {
             throw std::invalid_argument("tensor strides exceed the 32-bit address range");
         count += advance;
     }
-    if (count > std::numeric_limits<size_t>::max() / sizeof(float))
+    if (count > std::numeric_limits<size_t>::max() / elementBytes)
         throw std::invalid_argument("tensor storage exceeds the host address range");
-    return static_cast<size_t>(count) * sizeof(float);
+    return static_cast<size_t>(count) * elementBytes;
 }
 
 Shape broadcast(const Shape& a, const Shape& b) {
@@ -73,60 +82,144 @@ bool overlaps(BufferRegion a, BufferRegion b) {
 
 } // namespace
 
-TensorView::TensorView(BufferRegion region, Shape shape, Shape strides)
-    : dimensions(std::move(shape)), elementStrides(std::move(strides)), storage(region) {
+TensorView::TensorView(BufferRegion region, Shape shape, Shape strides, DType dtype)
+    : dimensions(std::move(shape)), elementStrides(std::move(strides)), storage(region), type(dtype) {
+    auto elementBytes = tensorElementBytes(dtype);
     elements(dimensions);
     if (elementStrides.empty())
         elementStrides = packedStrides(dimensions);
     if (elementStrides.size() != dimensions.size())
         throw std::invalid_argument("tensor view needs one stride per axis");
-    auto bytes = viewBytes(dimensions, elementStrides);
-    if (!region.buffer || region.byteOffset % sizeof(float) ||
+    auto bytes = viewBytes(dimensions, elementStrides, elementBytes);
+    if (!region.buffer || region.byteOffset % elementBytes ||
         region.byteOffset > region.buffer->size() ||
         region.byteSize > region.buffer->size() - region.byteOffset || bytes > region.byteSize)
         throw std::invalid_argument("tensor view exceeds its buffer region or has an unaligned offset");
     storage.byteSize = bytes;
 }
 
-Tensor::Tensor(ResourceGroup& owner, Shape shape, BufferUsage usage)
+Tensor::Tensor(ResourceGroup& owner, Shape shape, BufferUsage usage, DType dtype)
     : resources(owner.addResourceGroup()), values([&] {
         elements(shape);
-        auto bytes = viewBytes(shape, packedStrides(shape));
+        auto bytes = viewBytes(shape, packedStrides(shape), tensorElementBytes(dtype));
         return TensorView({resources->allocateBuffer(bytes, uint32_t(usage) | uint32_t(BufferUsageFlag::Storage)),
-                           0, bytes}, std::move(shape));
+                           0, bytes}, std::move(shape), {}, dtype);
     }()) {}
 
 struct ExprNode {
-    enum class Kind { input, parameter, constant, operation };
+    enum class Kind { input, parameter, constant, binary, gather, select, unsqueeze, sum, norm, scatterSum };
 
     Kind kind;
     Shape shape;
+    DType type = DType::float32;
     std::string name;
     float value = 0;
     char op = 0;
+    uint32_t axis = 0, index = 0;
     std::shared_ptr<const ExprNode> lhs, rhs;
 };
 
+namespace {
+
+using Kind = ExprNode::Kind;
+
+void requireFloat(DType type) {
+    if (type != DType::float32)
+        throw std::invalid_argument("tensor arithmetic and reductions require float32 expressions");
+}
+
+void requireIndices(DType type) {
+    if (type != DType::uint32)
+        throw std::invalid_argument("tensor indices must have dtype uint32");
+}
+
+Shape removeAxis(Shape shape, uint32_t axis) {
+    if (axis >= shape.size())
+        throw std::invalid_argument("tensor axis is out of range");
+    shape.erase(shape.begin() + axis);
+    return shape;
+}
+
+struct Layout {
+    Shape shape;
+    Shape strides;
+    uint32_t size;
+    explicit Layout(Shape shape) : shape(std::move(shape)), strides(packedStrides(this->shape)),
+                                   size(elements(this->shape)) {}
+};
+
+std::string literal(uint32_t number) { return std::to_string(number) + "u"; }
+
+const char* typeName(DType type) { return type == DType::uint32 ? "uint" : "float"; }
+
+std::string coordinate(const std::string& index, const Layout& layout, size_t axis) {
+    return "(" + index + " / " + literal(layout.strides[axis]) + " % " + literal(layout.shape[axis]) + ")";
+}
+
+// The input has already been checked to broadcast to the output shape.
+std::string broadcastIndex(const std::string& index, const Layout& output, const Layout& input) {
+    if (input.shape == output.shape)
+        return index;
+    const auto shift = output.shape.size() - input.shape.size();
+    std::string result = "0u";
+    for (size_t axis = 0; axis < input.shape.size(); ++axis)
+        if (input.shape[axis] != 1)
+            result += " + " + coordinate(index, output, axis + shift) + " * " + literal(input.strides[axis]);
+    return "(" + result + ")";
+}
+
+uint32_t broadcastIndex(uint32_t index, const Layout& output, const Layout& input) {
+    if (input.shape == output.shape)
+        return index;
+    const auto shift = output.shape.size() - input.shape.size();
+    uint32_t result = 0;
+    for (size_t axis = 0; axis < input.shape.size(); ++axis) {
+        const auto outAxis = axis + shift;
+        if (input.shape[axis] != 1)
+            result += (index / output.strides[outAxis] % output.shape[outAxis]) * input.strides[axis];
+    }
+    return result;
+}
+
+// Introduce an axis at a fixed index, keeping the coordinates on the other axes.
+std::string axisIndex(const std::string& index, const Layout& input, uint32_t axis, const std::string& fixed) {
+    const auto stride = literal(input.strides[axis]);
+    const auto band = literal(input.strides[axis] * input.shape[axis]);
+    return "(" + index + " / " + stride + " * " + band + " + " + fixed + " * " + stride +
+           " + " + index + " % " + stride + ")";
+}
+
+uint32_t axisIndex(uint32_t index, const Layout& input, uint32_t axis, uint32_t fixed) {
+    const auto stride = input.strides[axis];
+    return index / stride * (stride * input.shape[axis]) + fixed * stride + index % stride;
+}
+
+} // namespace
+
 Expr::Expr(float constant)
-    : node(std::make_shared<ExprNode>(ExprNode{.kind = ExprNode::Kind::constant, .value = constant})) {}
+    : node(std::make_shared<ExprNode>(ExprNode{.kind = Kind::constant, .value = constant})) {}
 
 const Shape& Expr::shape() const { return node->shape; }
+DType Expr::dtype() const { return node->type; }
+Expr Expr::operator[](const Expr& indices) const { return gather(*this, indices); }
 
-Expr input(std::string name, Shape shape) {
+Expr input(std::string name, Shape shape, DType dtype) {
     elements(shape);
+    if (dtype != DType::float32 && dtype != DType::uint32)
+        throw std::invalid_argument("tensor inputs support float32 and uint32");
     return Expr(std::make_shared<ExprNode>(ExprNode{
-        .kind = ExprNode::Kind::input, .shape = std::move(shape), .name = std::move(name),
+        .kind = Kind::input, .shape = std::move(shape), .type = dtype, .name = std::move(name),
     }));
 }
 
 Expr parameter(std::string name) {
-    return Expr(std::make_shared<ExprNode>(ExprNode{
-        .kind = ExprNode::Kind::parameter, .name = std::move(name),
-    }));
+    return Expr(std::make_shared<ExprNode>(ExprNode{.kind = Kind::parameter, .name = std::move(name)}));
 }
 
 Expr Expr::binary(char op, const Expr& lhs, const Expr& rhs) {
-    return Expr(std::make_shared<ExprNode>(ExprNode{.kind = ExprNode::Kind::operation,
+    requireFloat(lhs.dtype());
+    requireFloat(rhs.dtype());
+    return Expr(std::make_shared<ExprNode>(ExprNode{.kind = Kind::binary,
         .shape = broadcast(lhs.shape(), rhs.shape()), .op = op, .lhs = lhs.node, .rhs = rhs.node,
     }));
 }
@@ -135,141 +228,383 @@ Expr operator+(const Expr& lhs, const Expr& rhs) { return Expr::binary('+', lhs,
 Expr operator-(const Expr& lhs, const Expr& rhs) { return Expr::binary('-', lhs, rhs); }
 Expr operator*(const Expr& lhs, const Expr& rhs) { return Expr::binary('*', lhs, rhs); }
 Expr operator/(const Expr& lhs, const Expr& rhs) { return Expr::binary('/', lhs, rhs); }
+Expr maximum(const Expr& lhs, const Expr& rhs) { return Expr::binary('m', lhs, rhs); }
+
+Expr gather(const Expr& values, const Expr& indices) {
+    requireIndices(indices.dtype());
+    if (values.shape().empty())
+        throw std::invalid_argument("gather requires values with at least one axis");
+    auto shape = indices.shape();
+    shape.insert(shape.end(), values.shape().begin() + 1, values.shape().end());
+    elements(shape);
+    return Expr(std::make_shared<ExprNode>(ExprNode{.kind = Kind::gather,
+        .shape = std::move(shape), .type = values.dtype(), .lhs = values.node, .rhs = indices.node,
+    }));
+}
+
+Expr select(const Expr& values, uint32_t axis, uint32_t index) {
+    auto shape = removeAxis(values.shape(), axis);
+    if (index >= values.shape()[axis])
+        throw std::invalid_argument("tensor selection index is out of range");
+    return Expr(std::make_shared<ExprNode>(ExprNode{.kind = Kind::select,
+        .shape = std::move(shape), .type = values.dtype(), .axis = axis, .index = index, .lhs = values.node,
+    }));
+}
+
+Expr unsqueeze(const Expr& values, uint32_t axis) {
+    auto shape = values.shape();
+    if (axis > shape.size())
+        throw std::invalid_argument("tensor axis is out of range");
+    shape.insert(shape.begin() + axis, 1);
+    elements(shape);
+    return Expr(std::make_shared<ExprNode>(ExprNode{.kind = Kind::unsqueeze,
+        .shape = std::move(shape), .type = values.dtype(), .lhs = values.node,
+    }));
+}
+
+Expr sum(const Expr& values, uint32_t axis) {
+    requireFloat(values.dtype());
+    return Expr(std::make_shared<ExprNode>(ExprNode{.kind = Kind::sum,
+        .shape = removeAxis(values.shape(), axis), .axis = axis, .lhs = values.node,
+    }));
+}
+
+Expr norm(const Expr& values, uint32_t axis) {
+    requireFloat(values.dtype());
+    return Expr(std::make_shared<ExprNode>(ExprNode{.kind = Kind::norm,
+        .shape = removeAxis(values.shape(), axis), .axis = axis, .lhs = values.node,
+    }));
+}
+
+Expr scatter_sum(const Expr& indices, const Expr& values, uint32_t size) {
+    requireIndices(indices.dtype());
+    requireFloat(values.dtype());
+    if (indices.shape().size() > values.shape().size() ||
+        !std::equal(indices.shape().begin(), indices.shape().end(), values.shape().begin()))
+        throw std::invalid_argument("scatter indices must match the leading shape of the values");
+    Shape shape{size};
+    shape.insert(shape.end(), values.shape().begin() + indices.shape().size(), values.shape().end());
+    elements(shape);
+    return Expr(std::make_shared<ExprNode>(ExprNode{.kind = Kind::scatterSum,
+        .shape = std::move(shape), .lhs = indices.node, .rhs = values.node,
+    }));
+}
 
 struct Program::Impl {
-    using Kind = ExprNode::Kind;
-
     struct Input {
         Kind kind;
-        Shape shape;
-        uint32_t buffer = 0;
-        uint32_t pushOffset = 0;
+        Layout layout;
+        DType type;
+        uint32_t buffer = 0, pushOffset = 0;
     };
 
     struct Instruction {
         Kind kind;
+        Layout layout;
+        DType type;
         size_t a = 0, b = 0;
-        char op = 0;
-        float value = 0;
+        char op;
+        float value;
+        uint32_t axis, index;
+        size_t scratchSlot = 0;
+    };
+
+    struct Stage {
+        struct Binding {
+            size_t slot;
+            DType type;
+            ComputeAccess access;
+        };
+        std::vector<Binding> bindings;
+        std::vector<uint32_t> pushWords;
+        std::string source;
+        ComputePipeline* pipeline = nullptr;
+        std::array<uint32_t, 3> groups;
     };
 
     struct Invocation {
         std::vector<ComputeBinding> bindings;
         std::vector<uint32_t> constants;
 
-        ComputeDispatch dispatch(ComputePipeline* pipeline, std::array<uint32_t, 3> groups) const {
-            return {pipeline, bindings, std::as_bytes(std::span(constants)), groups};
+        ComputeDispatch dispatch(const Stage& stage) const {
+            return {stage.pipeline, bindings, std::as_bytes(std::span(constants)), stage.groups};
         }
     };
 
-    Shape shape;
-    Shape strides;
-    uint32_t count = 0, inputBuffers = 0, pushWords = 0;
+    uint32_t inputBuffers = 0, pushWords = 0;
     std::vector<Input> inputs;
     std::vector<Instruction> instructions;
     std::vector<size_t> outputs;
     std::unique_ptr<ResourceGroup> resources;
-    ComputePipeline* pipeline = nullptr;
-    std::string source;
-
-    std::array<uint32_t, 3> workgroups() const { return {(count - 1) / workgroupSize + 1, 1, 1}; }
+    std::vector<BufferRegion> scratch;
+    std::vector<Stage> stages;
 
     size_t lower(const ExprNode& node, std::unordered_map<const ExprNode*, size_t>& values,
                  const std::unordered_map<const ExprNode*, size_t>& args) {
         if (auto found = values.find(&node); found != values.end())
             return found->second;
-        Instruction step{.kind = node.kind, .op = node.op, .value = node.value};
-        if (node.kind == Kind::operation) {
+        Instruction step{.kind = node.kind, .layout = Layout(node.shape), .type = node.type,
+                         .op = node.op, .value = node.value, .axis = node.axis, .index = node.index};
+        if (node.lhs)
             step.a = lower(*node.lhs, values, args);
+        if (node.rhs)
             step.b = lower(*node.rhs, values, args);
-        } else if (node.kind != Kind::constant) {
+        if (node.kind == Kind::input || node.kind == Kind::parameter) {
             auto found = args.find(&node);
             if (found == args.end())
                 throw std::invalid_argument("missing declaration for tensor input " + node.name);
             step.a = found->second;
         }
         auto index = instructions.size();
-        instructions.push_back(step);
+        instructions.push_back(std::move(step));
         values.emplace(&node, index);
         return index;
     }
 
-    std::string shaderSource() const {
-        std::ostringstream glsl;
-        glsl.imbue(std::locale::classic());
-        glsl << "#version 450\nlayout(local_size_x = " << workgroupSize << ") in;\n";
-        for (uint32_t i = 0; i < inputBuffers + outputs.size(); ++i) {
-            glsl << "layout(std430, binding = " << i << ") "
-                 << (i < inputBuffers ? "readonly" : "writeonly")
-                 << " buffer B" << i << " { float data[]; } b" << i << ";\n";
+    // Each emitter owns the buffer access and packed push-constant layout of one dispatch.
+    struct ShaderEmitter {
+        struct Scope {
+            std::string indent;
+            std::map<std::pair<size_t, std::string>, std::string> values;
+        };
+
+        const Impl& program;
+        std::ostringstream body;
+        std::map<size_t, Stage::Binding> bindings;
+        std::set<uint32_t> words;
+        size_t variableCount = 0;
+
+        explicit ShaderEmitter(const Impl& program) : program(program) {}
+
+        std::string buffer(size_t slot, DType type, ComputeAccess access) {
+            bindings.try_emplace(slot, Stage::Binding{slot, type, access});
+            return "b" + std::to_string(slot) + ".data";
         }
-        if (pushWords) {
-            glsl << "layout(push_constant, std430) uniform Arguments {\n";
-            for (uint32_t word = 0; word < pushWords; ++word)
-                glsl << "    uint p" << word << ";\n";
-            glsl << "} args;\n";
+
+        std::string push(uint32_t word) {
+            words.insert(word);
+            return "args.p" + std::to_string(word);
         }
-        glsl << "void main() {\n    uint i = gl_GlobalInvocationID.x;\n"
-             << "    if (i >= " << count << "u) return;\n";
-        for (size_t i = 0; i < shape.size(); ++i)
-            glsl << "    uint axis" << i << " = (i / " << strides[i] << "u) % " << shape[i] << "u;\n";
-        for (size_t i = 0; i < instructions.size(); ++i) {
-            const auto& step = instructions[i];
-            glsl << "    float v" << i << " = ";
+
+        void line(const Scope& scope, const std::string& statement) {
+            body << scope.indent << statement << "\n";
+        }
+
+        std::string temporary() { return "v" + std::to_string(variableCount++); }
+
+        std::string emit(size_t id, const std::string& index, Scope& scope) {
+            auto key = std::pair{id, index};
+            if (auto found = scope.values.find(key); found != scope.values.end())
+                return found->second;
+            const auto& step = program.instructions[id];
+            const auto type = std::string(typeName(step.type));
+            auto result = temporary();
+            auto assign = [&](const std::string& expression) {
+                line(scope, type + " " + result + " = " + expression + ";");
+            };
             switch (step.kind) {
             case Kind::constant:
-                glsl << "uintBitsToFloat(" << std::bit_cast<uint32_t>(step.value) << "u)";
+                assign("uintBitsToFloat(" + literal(std::bit_cast<uint32_t>(step.value)) + ")");
                 break;
             case Kind::parameter:
-                glsl << "uintBitsToFloat(args.p" << inputs[step.a].pushOffset << ")";
+                assign("uintBitsToFloat(" + push(program.inputs[step.a].pushOffset) + ")");
                 break;
             case Kind::input: {
-                const auto& in = inputs[step.a];
-                auto shift = shape.size() - in.shape.size();
-                glsl << "b" << in.buffer << ".data[0u";
-                for (size_t axis = 0; axis < in.shape.size(); ++axis)
-                    if (in.shape[axis] != 1)
-                        glsl << " + axis" << axis + shift << " * args.p" << in.pushOffset + axis;
-                glsl << "]";
+                const auto& input = program.inputs[step.a];
+                std::string offset = "0u";
+                for (size_t axis = 0; axis < input.layout.shape.size(); ++axis)
+                    if (input.layout.shape[axis] != 1)
+                        offset += " + " + coordinate(index, input.layout, axis) + " * " + push(input.pushOffset + axis);
+                assign(buffer(input.buffer, step.type, ComputeAccess::read) + "[" + offset + "]");
                 break;
             }
-            case Kind::operation:
-                glsl << "v" << step.a << " " << step.op << " v" << step.b;
+            case Kind::binary: {
+                auto a = emit(step.a, broadcastIndex(index, step.layout, program.instructions[step.a].layout), scope);
+                auto b = emit(step.b, broadcastIndex(index, step.layout, program.instructions[step.b].layout), scope);
+                if (step.op == 'm')
+                    assign("(" + a + " < " + b + " ? " + b + " : " + a + ")");
+                else
+                    assign(a + " " + step.op + " " + b);
                 break;
             }
-            glsl << ";\n";
+            case Kind::select:
+                result = emit(step.a, axisIndex(index, program.instructions[step.a].layout, step.axis,
+                                               literal(step.index)), scope);
+                break;
+            case Kind::unsqueeze:
+                result = emit(step.a, index, scope);
+                break;
+            case Kind::gather: {
+                const auto& source = program.instructions[step.a].layout;
+                const auto width = literal(source.strides.front());
+                auto row = emit(step.b, "(" + index + " / " + width + ")", scope);
+                assign(step.type == DType::uint32 ? "0u" : "0.0");
+                line(scope, "if (" + row + " < " + literal(source.shape.front()) + ") {");
+                Scope inside{scope.indent + "    "};
+                auto value = emit(step.a, "(" + row + " * " + width + " + " + index + " % " + width + ")", inside);
+                line(inside, result + " = " + value + ";");
+                line(scope, "}");
+                break;
+            }
+            case Kind::sum:
+            case Kind::norm: {
+                const auto& source = program.instructions[step.a].layout;
+                auto axis = temporary();
+                assign("0.0");
+                line(scope, "for (uint " + axis + " = 0u; " + axis + " < " +
+                            literal(source.shape[step.axis]) + "; ++" + axis + ") {");
+                Scope inside{scope.indent + "    "};
+                auto item = emit(step.a, axisIndex(index, source, step.axis, axis), inside);
+                line(inside, result + " += " + (step.kind == Kind::norm ? item + " * " + item : item) + ";");
+                line(scope, "}");
+                if (step.kind == Kind::norm)
+                    line(scope, result + " = sqrt(" + result + ");");
+                break;
+            }
+            case Kind::scatterSum:
+                assign(buffer(step.scratchSlot, step.type, ComputeAccess::read) + "[" + index + "]");
+                break;
+            }
+            scope.values.emplace(std::move(key), result);
+            return result;
         }
-        for (size_t i = 0; i < outputs.size(); ++i)
-            glsl << "    b" << inputBuffers + i << ".data[i] = v" << outputs[i] << ";\n";
-        glsl << "}\n";
-        return glsl.str();
+
+        Stage finish(uint32_t count) const {
+            Stage stage;
+            stage.groups = {(count - 1) / workgroupSize + 1, 1, 1};
+            std::ostringstream glsl;
+            glsl.imbue(std::locale::classic());
+            glsl << "#version 450\nlayout(local_size_x = " << workgroupSize << ") in;\n";
+            for (const auto& [slot, binding] : bindings) {
+                glsl << "layout(std430, binding = " << stage.bindings.size() << ") ";
+                if (binding.access == ComputeAccess::read) glsl << "readonly ";
+                if (binding.access == ComputeAccess::write) glsl << "writeonly ";
+                glsl << "buffer B" << slot << " { " << typeName(binding.type) << " data[]; } b" << slot << ";\n";
+                stage.bindings.push_back(binding);
+            }
+            if (!words.empty()) {
+                glsl << "layout(push_constant, std430) uniform Arguments {\n";
+                for (auto word : words)
+                    glsl << "    uint p" << word << ";\n";
+                glsl << "} args;\n";
+                stage.pushWords.assign(words.begin(), words.end());
+            }
+            glsl << "void main() {\n    uint i = gl_GlobalInvocationID.x;\n"
+                 << "    if (i >= " << count << "u) return;\n" << body.str() << "}\n";
+            stage.source = glsl.str();
+            return stage;
+        }
+    };
+
+    void emitScatterStages(Instruction& step) {
+        step.scratchSlot = inputBuffers + outputs.size() + scratch.size();
+        auto bytes = viewBytes(step.layout.shape, step.layout.strides, dtype_size(step.type));
+        auto* storage = resources->allocateBuffer(bytes, BufferUsageFlag::Storage);
+        scratch.push_back({storage, 0, bytes});
+
+        ShaderEmitter clear(*this);
+        auto cleared = clear.buffer(step.scratchSlot, DType::uint32, ComputeAccess::write);
+        clear.line({"    "}, cleared + "[i] = 0u;");
+        stages.push_back(clear.finish(step.layout.size));
+
+        ShaderEmitter scatter(*this);
+        ShaderEmitter::Scope scope{"    "};
+        const auto width = literal(step.layout.strides.front());
+        auto row = scatter.emit(step.a, "(i / " + width + ")", scope);
+        scatter.line(scope, "if (" + row + " >= " + literal(step.layout.shape.front()) + ") return;");
+        auto value = scatter.emit(step.b, "i", scope);
+        auto target = scatter.buffer(step.scratchSlot, DType::uint32, ComputeAccess::readWrite) +
+                      "[" + row + " * " + width + " + i % " + width + "]";
+        // Use core uint32 atomics on the bit pattern of the float accumulator.
+        scatter.line(scope, "uint old = atomicAdd(" + target + ", 0u);");
+        scatter.line(scope, "while (true) {");
+        ShaderEmitter::Scope loop{"        "};
+        scatter.line(loop, "uint updated = floatBitsToUint(uintBitsToFloat(old) + " + value + ");");
+        scatter.line(loop, "uint previous = atomicCompSwap(" + target + ", old, updated);");
+        scatter.line(loop, "if (previous == old) break;");
+        scatter.line(loop, "old = previous;");
+        scatter.line(scope, "}");
+        stages.push_back(scatter.finish(instructions[step.b].layout.size));
     }
 
-    Invocation bind(std::span<const Argument> args, std::span<const TensorView> targets) const {
+    void emitStages(ResourceGroup& owner) {
+        resources = owner.addResourceGroup();
+        for (auto& step : instructions)
+            if (step.kind == Kind::scatterSum)
+                emitScatterStages(step);
+
+        // Outputs with equal domains share a dispatch and the values emitted in its main block.
+        std::vector<std::vector<size_t>> groups;
+        for (size_t i = 0; i < outputs.size(); ++i) {
+            const auto& shape = instructions[outputs[i]].layout.shape;
+            auto group = std::ranges::find_if(groups, [&](const auto& group) {
+                return instructions[outputs[group.front()]].layout.shape == shape;
+            });
+            if (group == groups.end())
+                groups.push_back({i});
+            else
+                group->push_back(i);
+        }
+        for (const auto& group : groups) {
+            ShaderEmitter emitter(*this);
+            ShaderEmitter::Scope scope{"    "};
+            for (auto output : group) {
+                auto id = outputs[output];
+                auto value = emitter.emit(id, "i", scope);
+                auto buffer = emitter.buffer(inputBuffers + output, instructions[id].type, ComputeAccess::write);
+                emitter.line(scope, buffer + "[i] = " + value + ";");
+            }
+            stages.push_back(emitter.finish(instructions[outputs[group.front()]].layout.size));
+        }
+        for (auto& stage : stages) {
+            auto shader = Shader::compile(stage.source, ShaderType::compute);
+            stage.pipeline = resources->addComputePipeline(
+                shader, stage.bindings.size(), stage.pushWords.size() * sizeof(uint32_t));
+        }
+    }
+
+    std::vector<Invocation> bind(std::span<const Argument> args, std::span<const TensorView> targets) const {
         if (args.size() != inputs.size() || targets.size() != outputs.size())
             throw std::invalid_argument("tensor program argument count mismatch");
-        Invocation result;
+
+        std::vector<BufferRegion> regions;
+        std::vector<uint32_t> constants;
         for (size_t i = 0; i < inputs.size(); ++i) {
-            if (inputs[i].kind == Kind::parameter) {
+            const auto& input = inputs[i];
+            if (input.kind == Kind::parameter) {
                 const auto* value = std::get_if<float>(&args[i]);
                 if (!value)
                     throw std::invalid_argument("tensor program expected a scalar");
-                result.constants.push_back(std::bit_cast<uint32_t>(*value));
+                constants.push_back(std::bit_cast<uint32_t>(*value));
             } else {
                 const auto* view = std::get_if<TensorView>(&args[i]);
-                if (!view || view->shape() != inputs[i].shape)
-                    throw std::invalid_argument("tensor program input shape mismatch");
-                result.constants.insert(result.constants.end(), view->strides().begin(), view->strides().end());
-                result.bindings.push_back({view->region(), ComputeAccess::read});
+                if (!view || view->shape() != input.layout.shape || view->dtype() != input.type)
+                    throw std::invalid_argument("tensor program input shape or dtype mismatch");
+                constants.insert(constants.end(), view->strides().begin(), view->strides().end());
+                regions.push_back(view->region());
             }
         }
-        for (const auto& out : targets) {
-            if (out.shape() != shape || out.strides() != strides)
-                throw std::invalid_argument("tensor program requires packed outputs with the compiled shape");
-            for (const auto& binding : result.bindings)
-                if (overlaps(binding.region, out.region()))
+        for (size_t i = 0; i < targets.size(); ++i) {
+            const auto& step = instructions[outputs[i]];
+            const auto& out = targets[i];
+            if (out.shape() != step.layout.shape || out.strides() != step.layout.strides ||
+                out.dtype() != step.type)
+                throw std::invalid_argument("tensor program requires packed outputs with the compiled shape and dtype");
+            for (auto region : regions)
+                if (overlaps(region, out.region()))
                     throw std::invalid_argument("tensor program outputs must not overlap any other binding");
-            result.bindings.push_back({out.region(), ComputeAccess::write});
+            regions.push_back(out.region());
+        }
+        regions.insert(regions.end(), scratch.begin(), scratch.end());
+
+        std::vector<Invocation> result;
+        result.reserve(stages.size());
+        for (const auto& stage : stages) {
+            auto& invocation = result.emplace_back();
+            for (const auto& binding : stage.bindings)
+                invocation.bindings.push_back({regions[binding.slot], binding.access});
+            for (auto word : stage.pushWords)
+                invocation.constants.push_back(constants[word]);
         }
         return result;
     }
@@ -279,44 +614,43 @@ Program::Program(std::unique_ptr<Impl> impl) : impl(std::move(impl)) {}
 Program::Program(Program&&) noexcept = default;
 Program& Program::operator=(Program&&) noexcept = default;
 Program::~Program() = default;
-const std::string& Program::glsl() const { return impl->source; }
-std::array<uint32_t, 3> Program::workgroups() const { return impl->workgroups(); }
+const std::string& Program::glsl() const { return impl->stages.front().source; }
+std::array<uint32_t, 3> Program::workgroups() const { return impl->stages.front().groups; }
+
+std::vector<std::string> Program::shaders() const {
+    std::vector<std::string> result;
+    result.reserve(impl->stages.size());
+    for (const auto& stage : impl->stages)
+        result.push_back(stage.source);
+    return result;
+}
 
 Program Program::make(ResourceGroup& resources, std::span<const Expr> inputs, std::span<const Expr> outputs) {
     if (outputs.empty())
         throw std::invalid_argument("tensor program needs at least one output");
     auto program = std::make_unique<Impl>();
-    program->shape = outputs.front().shape();
-    program->count = elements(program->shape);
-    program->strides = packedStrides(program->shape);
     std::unordered_map<const ExprNode*, size_t> arguments, values;
     std::unordered_set<std::string> names;
     for (const auto& input : inputs) {
         const auto& node = *input.node;
-        if (node.kind != Impl::Kind::input && node.kind != Impl::Kind::parameter)
+        if (node.kind != Kind::input && node.kind != Kind::parameter)
             throw std::invalid_argument("tensor program inputs must be declarations");
         if (node.name.empty() || !names.insert(node.name).second)
             throw std::invalid_argument("tensor program inputs need unique, nonempty names");
         arguments.emplace(&node, program->inputs.size());
-        Impl::Input arg{.kind = node.kind, .shape = node.shape, .pushOffset = program->pushWords};
-        if (node.kind == Impl::Kind::input) {
+        Impl::Input arg{.kind = node.kind, .layout = Layout(node.shape), .type = node.type,
+                        .pushOffset = program->pushWords};
+        if (node.kind == Kind::input) {
             arg.buffer = program->inputBuffers++;
-            program->pushWords += arg.shape.size();
+            program->pushWords += node.shape.size();
         } else {
             ++program->pushWords;
         }
         program->inputs.push_back(std::move(arg));
     }
-    for (const auto& output : outputs) {
-        if (output.shape() != program->shape)
-            throw std::invalid_argument("fused tensor outputs must have the same shape");
+    for (const auto& output : outputs)
         program->outputs.push_back(program->lower(*output.node, values, arguments));
-    }
-    program->source = program->shaderSource();
-    auto shader = Shader::compile(program->source, ShaderType::compute);
-    program->resources = resources.addResourceGroup();
-    program->pipeline = program->resources->addComputePipeline(
-        shader, program->inputBuffers + program->outputs.size(), program->pushWords * sizeof(uint32_t));
+    program->emitStages(resources);
     return Program(std::move(program));
 }
 
@@ -324,74 +658,143 @@ Program compile(ResourceGroup& resources, std::span<const Expr> inputs, std::spa
     return Program::make(resources, inputs, outputs);
 }
 
-std::vector<std::vector<float>> Program::evaluate(std::span<const HostArgument> args) const {
-    using Kind = Impl::Kind;
+std::vector<HostResult> Program::evaluateTyped(std::span<const HostArgument> args) const {
     if (args.size() != impl->inputs.size())
         throw std::invalid_argument("tensor program argument count mismatch");
-    std::vector<Shape> strides(args.size());
     for (size_t i = 0; i < args.size(); ++i) {
         const auto& input = impl->inputs[i];
         if (input.kind == Kind::parameter) {
             if (!std::holds_alternative<float>(args[i]))
                 throw std::invalid_argument("tensor program expected a scalar");
+        } else if (input.type == DType::uint32) {
+            const auto* values = std::get_if<std::span<const uint32_t>>(&args[i]);
+            if (!values || values->size() != input.layout.size)
+                throw std::invalid_argument("tensor program expected packed uint32 input");
         } else {
             const auto* values = std::get_if<std::span<const float>>(&args[i]);
-            if (!values || values->size() != elements(input.shape))
-                throw std::invalid_argument("tensor program input shape mismatch");
-            strides[i] = packedStrides(input.shape);
+            if (!values || values->size() != input.layout.size)
+                throw std::invalid_argument("tensor program expected packed float32 input");
         }
     }
-    std::vector<std::vector<float>> outputs(impl->outputs.size(), std::vector<float>(impl->count));
-    std::vector<float> values(impl->instructions.size());
-    for (uint32_t element = 0; element < impl->count; ++element) {
-        for (size_t i = 0; i < values.size(); ++i) {
-            const auto& step = impl->instructions[i];
-            switch (step.kind) {
-            case Kind::constant:
-                values[i] = step.value;
-                break;
-            case Kind::parameter:
-                values[i] = std::get<float>(args[step.a]);
-                break;
-            case Kind::input: {
-                const auto& shape = impl->inputs[step.a].shape;
-                auto shift = impl->shape.size() - shape.size();
-                uint32_t index = 0;
-                for (size_t axis = 0; axis < shape.size(); ++axis) {
-                    auto outputAxis = axis + shift;
-                    auto coordinate = element / impl->strides[outputAxis] % impl->shape[outputAxis];
-                    if (shape[axis] != 1)
-                        index += coordinate * strides[step.a][axis];
-                }
-                values[i] = std::get<std::span<const float>>(args[step.a])[index];
-                break;
-            }
-            case Kind::operation: {
-                auto a = values[step.a], b = values[step.b];
+
+    // Store both scalar types by bit pattern so index data stays exact.
+    std::vector<std::vector<uint32_t>> values;
+    values.reserve(impl->instructions.size());
+    auto fromFloat = [](float number) { return std::bit_cast<uint32_t>(number); };
+    auto asFloat = [](uint32_t word) { return std::bit_cast<float>(word); };
+    for (const auto& step : impl->instructions) {
+        auto& out = values.emplace_back(step.layout.size);
+        switch (step.kind) {
+        case Kind::constant:
+            out[0] = fromFloat(step.value);
+            break;
+        case Kind::parameter:
+            out[0] = fromFloat(std::get<float>(args[step.a]));
+            break;
+        case Kind::input:
+            if (step.type == DType::uint32)
+                std::ranges::copy(std::get<std::span<const uint32_t>>(args[step.a]), out.begin());
+            else
+                std::ranges::transform(std::get<std::span<const float>>(args[step.a]), out.begin(), fromFloat);
+            break;
+        case Kind::binary:
+            for (uint32_t i = 0; i < out.size(); ++i) {
+                const auto ai = broadcastIndex(i, step.layout, impl->instructions[step.a].layout);
+                const auto bi = broadcastIndex(i, step.layout, impl->instructions[step.b].layout);
+                const auto a = asFloat(values[step.a][ai]), b = asFloat(values[step.b][bi]);
                 switch (step.op) {
-                case '+': values[i] = a + b; break;
-                case '-': values[i] = a - b; break;
-                case '*': values[i] = a * b; break;
-                case '/': values[i] = a / b; break;
+                case '+': out[i] = fromFloat(a + b); break;
+                case '-': out[i] = fromFloat(a - b); break;
+                case '*': out[i] = fromFloat(a * b); break;
+                case '/': out[i] = fromFloat(a / b); break;
+                case 'm': out[i] = fromFloat(std::max(a, b)); break;
                 }
-                break;
             }
+            break;
+        case Kind::select:
+            for (uint32_t i = 0; i < out.size(); ++i)
+                out[i] = values[step.a][axisIndex(i, impl->instructions[step.a].layout, step.axis, step.index)];
+            break;
+        case Kind::unsqueeze:
+            out = values[step.a];
+            break;
+        case Kind::gather: {
+            const auto& source = impl->instructions[step.a].layout;
+            const auto width = source.strides.front();
+            for (uint32_t i = 0; i < out.size(); ++i) {
+                auto row = values[step.b][i / width];
+                if (row < source.shape.front())
+                    out[i] = values[step.a][row * width + i % width];
             }
+            break;
         }
-        for (size_t i = 0; i < outputs.size(); ++i)
-            outputs[i][element] = values[impl->outputs[i]];
+        case Kind::sum:
+        case Kind::norm: {
+            const auto& source = impl->instructions[step.a].layout;
+            const bool euclidean = step.kind == Kind::norm;
+            for (uint32_t i = 0; i < out.size(); ++i) {
+                float total = 0;
+                for (uint32_t axis = 0; axis < source.shape[step.axis]; ++axis) {
+                    auto item = asFloat(values[step.a][axisIndex(i, source, step.axis, axis)]);
+                    total += euclidean ? item * item : item;
+                }
+                out[i] = fromFloat(euclidean ? std::sqrt(total) : total);
+            }
+            break;
+        }
+        case Kind::scatterSum: {
+            const auto width = step.layout.strides.front();
+            for (uint32_t i = 0; i < values[step.b].size(); ++i) {
+                auto row = values[step.a][i / width];
+                if (row < step.layout.shape.front()) {
+                    auto& accumulator = out[row * width + i % width];
+                    accumulator = fromFloat(asFloat(accumulator) + asFloat(values[step.b][i]));
+                }
+            }
+            break;
+        }
+        }
     }
-    return outputs;
+
+    std::vector<HostResult> result;
+    for (auto id : impl->outputs) {
+        if (impl->instructions[id].type == DType::uint32) {
+            result.emplace_back(values[id]);
+        } else {
+            std::vector<float> output;
+            output.reserve(values[id].size());
+            std::ranges::transform(values[id], std::back_inserter(output), asFloat);
+            result.emplace_back(std::move(output));
+        }
+    }
+    return result;
+}
+
+std::vector<std::vector<float>> Program::evaluate(std::span<const HostArgument> args) const {
+    auto typed = evaluateTyped(args);
+    std::vector<std::vector<float>> result;
+    for (auto& output : typed) {
+        auto* values = std::get_if<std::vector<float>>(&output);
+        if (!values)
+            throw std::invalid_argument("evaluate supports float32 outputs; use evaluateTyped for uint32 outputs");
+        result.push_back(std::move(*values));
+    }
+    return result;
 }
 
 void Program::run(Device& device, std::span<const Argument> inputs, std::span<const TensorView> outputs) const {
-    auto invocation = impl->bind(inputs, outputs);
-    device.dispatch(invocation.dispatch(impl->pipeline, workgroups()));
+    auto invocations = impl->bind(inputs, outputs);
+    std::vector<ComputeDispatch> commands;
+    commands.reserve(invocations.size());
+    for (size_t i = 0; i < invocations.size(); ++i)
+        commands.push_back(invocations[i].dispatch(impl->stages[i]));
+    device.dispatchBatch(commands);
 }
 
 void Program::record(DrawContext& frame, std::span<const Argument> inputs, std::span<const TensorView> outputs) const {
-    auto invocation = impl->bind(inputs, outputs);
-    frame.dispatch(invocation.dispatch(impl->pipeline, workgroups()));
+    auto invocations = impl->bind(inputs, outputs);
+    for (size_t i = 0; i < invocations.size(); ++i)
+        frame.dispatch(invocations[i].dispatch(impl->stages[i]));
 }
 
 } // namespace hotfish::tensor

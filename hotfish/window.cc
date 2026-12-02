@@ -380,8 +380,12 @@ public:
     }
 
     void dispatch(const hotfish::ComputeDispatch& command) override {
+        dispatchBatch({&command, 1});
+    }
+
+    void dispatchBatch(std::span<const hotfish::ComputeDispatch> commands) override {
         ensureValidState();
-        _submitCompute(*this, command);
+        _submitCompute(*this, commands);
     }
     virtual hotfish::CudaDevice* cudaDevice() override {
         if (cudaSupport == nullptr) {
@@ -892,8 +896,12 @@ public:
     VkCommandPool vkCommandPool() override { return pool; }
 
     void dispatch(const hotfish::ComputeDispatch& command) override {
+        dispatchBatch({&command, 1});
+    }
+
+    void dispatchBatch(std::span<const hotfish::ComputeDispatch> commands) override {
         ensureValidState();
-        _submitCompute(*this, command);
+        _submitCompute(*this, commands);
     }
 
     void waitIdle() override {

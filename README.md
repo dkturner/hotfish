@@ -23,7 +23,7 @@ PYTHONPATH=build/python python samples/teapot.py --canvas
 
 ## Tensor compute
 
-The first milestone supports float32 expressions, broadcasting, strided inputs, and packed outputs of the same shape. A program specializes on input shapes and accepts new buffers, strides, and scalar parameters on each run. Buffer offsets follow the device's storage-buffer alignment. Outputs must have byte ranges disjoint from all other bindings.
+Tensor supports float32 expressions, uint32 indices, broadcasting, strided inputs, and packed outputs. A program specializes on shapes and dtypes and accepts new buffers, strides, and scalar parameters on each run. Buffer offsets follow the device's storage-buffer alignment. Outputs must have byte ranges disjoint from all other bindings.
 
 ```python
 from struct import pack, unpack
@@ -40,4 +40,27 @@ next_x.run(device, [positions.view, 0.25], [result.view])
 print(unpack("=3f", result.view.buffer.getData()))
 ```
 
-`Program.run` waits for a headless dispatch to finish. `Program.record` records compute before the first render pass and lets Direct synchronize access to the declared buffer ranges. The C++ `rigidbody` sample feeds a custom shader's output into a fused Euler program and binds the new positions as SceneGraph vertex data. Build and run it with `cmake --build build --target rigidbody` and `build/samples/rigidbody`.
+`Program.run` submits the compute batch and waits for it to finish. `Program.record` records compute before the first render pass and lets Direct synchronize access to the declared buffer ranges. The C++ `rigidbody` sample feeds a custom shader's output into a fused Euler program and binds the new positions as SceneGraph vertex data. Build and run it with `cmake --build build --target rigidbody` and `build/samples/rigidbody`.
+
+### Indexed expressions
+
+For `n` particles and `e` springs, an `(e, 2)` index tensor stores the two endpoints of each spring. Gather positions by index, reduce each displacement to its length, and scatter the force back to the particles.
+
+```python
+from hotfish import DType, tensor
+
+x = tensor.input("position", (n, 3))
+edges = tensor.input("edges", (e, 2), dtype=DType.uint32)
+rest = tensor.parameter("rest")
+stiffness = tensor.parameter("stiffness")
+a, b = edges[:, 0], edges[:, 1]
+d = x[b] - x[a]
+length = tensor.norm(d, axis=1)
+force = (stiffness * (length - rest))[:, None] * d / tensor.maximum(length[:, None], 1e-6)
+net_force = tensor.scatter_sum(a, force, size=n) - tensor.scatter_sum(b, force, size=n)
+springs = tensor.compile(device, inputs=[x, edges, rest, stiffness], outputs=[net_force])
+```
+
+Bind the edges with a `Tensor` or `TensorView` of dtype `DType.uint32`. The output can feed an Euler program through the same GPU buffer. C++ provides `select` and `unsqueeze` for the fixed column and size-one axis operations used here.
+
+Gather replaces the leading axis with the index shape and yields zero for out-of-range indices. Scatter replaces a matching prefix of the values shape with one destination axis, sums repeated destinations, and skips out-of-range indices. Floating-point scatter sums may vary slightly with GPU accumulation order. `Program.shaders` lists generated GLSL in execution order.

@@ -152,7 +152,9 @@ void _recordCompute(IVulkanDevice& device, VkCommandBuffer commands, const Compu
                              0, nullptr, after.size(), after.data(), 0, nullptr);
 }
 
-void _submitCompute(IVulkanDevice& device, const ComputeDispatch& command) {
+void _submitCompute(IVulkanDevice& device, std::span<const ComputeDispatch> commands) {
+    if (commands.empty())
+        return;
     VkCommandBuffer buffer = VK_NULL_HANDLE;
     VkFence fence = VK_NULL_HANDLE;
     std::vector<std::shared_ptr<ResourceGroupStorage>> groups;
@@ -173,12 +175,15 @@ void _submitCompute(IVulkanDevice& device, const ComputeDispatch& command) {
         .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
     };
     guard_config("starting compute command buffer", vkBeginCommandBuffer(buffer, &begin));
-    _recordCompute(device, buffer, command, descriptors, [&](IResourceOwner& resource) {
+    auto retain = [&](IResourceOwner& resource) {
         auto group = resource.activeGroup();
         if (!group || group->device != &device)
             throw std::invalid_argument("compute resource belongs to another device");
-        groups.emplace_back(std::move(group));
-    });
+        if (std::ranges::find(groups, group) == groups.end())
+            groups.emplace_back(std::move(group));
+    };
+    for (const auto& command : commands)
+        _recordCompute(device, buffer, command, descriptors, retain);
     guard_config("ending compute command buffer", vkEndCommandBuffer(buffer));
     VkFenceCreateInfo fenceInfo{.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
     guard_config("creating compute fence", vkCreateFence(device.vkDevice, &fenceInfo, nullptr, &fence));

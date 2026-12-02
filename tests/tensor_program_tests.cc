@@ -9,6 +9,23 @@
 using namespace hotfish;
 using namespace hotfish::tensor;
 
+namespace {
+
+template <typename T>
+void upload(const Tensor& tensor, std::span<const T> data) {
+    tensor.view().region().buffer->setData(0, reinterpret_cast<const char*>(data.data()), data.size_bytes());
+}
+
+template <typename T>
+std::vector<T> download(const Tensor& tensor) {
+    auto region = tensor.view().region();
+    std::vector<T> values(region.byteSize / sizeof(T));
+    region.buffer->getData(region.byteOffset, reinterpret_cast<char*>(values.data()), region.byteSize);
+    return values;
+}
+
+} // namespace
+
 int main() {
     std::unique_ptr<Device> device;
     try {
@@ -27,6 +44,7 @@ int main() {
         const auto dt = parameter("dt");
         const auto v1 = v + dt * f / m;
         auto program = compile(*device, std::array{x, v, f, m, dt}, std::array{x + dt * v1, v1});
+        expect(program.shaders().size() == 1_u);
         expect(program.workgroups()[0] == 4_u);
         expect(program.glsl().find("b4.data[i] =") != std::string::npos);
         expect(program.glsl().find("b5.data[i] =") != std::string::npos);
@@ -93,5 +111,136 @@ void main() {
             const std::array<Argument, 5> inputs{positions.view(), velocity.view(), force.view(), massView, 0.25f};
             program.run(*device, inputs, std::array{positions.view(), nextVelocity.view()});
         }));
+    };
+
+    "gather and axis reductions preserve dtype, order and bounds"_test = [&] {
+        constexpr auto visible = BufferUsageFlag::Storage | BufferUsageFlag::Shared;
+        const std::array<uint32_t, 6> packedIndices{2, 0, 1, 4, 3, 1};
+        const std::array<uint32_t, 9> paddedIndices{2, 0, 99, 1, 4, 99, 3, 1, 99};
+        const std::array<float, 8> samples{3, 4, 0, 0, -8, 6, 5, -12};
+        const std::array<uint32_t, 4> flags{16777217, 16777219, 16777221, 16777223};
+
+        const auto x = input("samples", {4, 2});
+        const auto i = input("indices", {3, 2}, DType::uint32);
+        const auto tags = input("flags", {4}, DType::uint32);
+        const auto selected = select(i, 1, 1);
+        const auto gathered = x[i];
+        auto program = compile(*device, std::array{x, i, tags},
+                               std::array{gathered, norm(gathered, 2), sum(x, 0), tags[selected]});
+        const std::array expectedGather{ -8.f, 6.f, 3.f, 4.f, 0.f, 0.f, 0.f, 0.f, 5.f, -12.f, 0.f, 0.f };
+        const std::array expectedNorm{10.f, 5.f, 0.f, 0.f, 13.f, 0.f};
+        const std::array expectedSum{0.f, -2.f};
+        const std::array<uint32_t, 3> expectedFlags{flags[0], 0, flags[1]};
+        const std::array<HostArgument, 3> host{std::span<const float>(samples),
+            std::span<const uint32_t>(packedIndices), std::span<const uint32_t>(flags)};
+        auto reference = program.evaluateTyped(host);
+        expect(std::ranges::equal(std::get<std::vector<float>>(reference[0]), expectedGather));
+        expect(std::ranges::equal(std::get<std::vector<float>>(reference[1]), expectedNorm));
+        expect(std::ranges::equal(std::get<std::vector<float>>(reference[2]), expectedSum));
+        expect(std::ranges::equal(std::get<std::vector<uint32_t>>(reference[3]), expectedFlags));
+
+        Tensor samplesBuffer(*device, {4, 2}, visible);
+        Tensor indexBuffer(*device, {3, 3}, visible, DType::uint32);
+        Tensor flagBuffer(*device, {4}, visible, DType::uint32);
+        upload(samplesBuffer, std::span<const float>(samples));
+        upload(indexBuffer, std::span<const uint32_t>(paddedIndices));
+        upload(flagBuffer, std::span<const uint32_t>(flags));
+        TensorView stridedIndices(indexBuffer.view().region(), {3, 2}, {3, 1}, DType::uint32);
+        Tensor readback(*device, {3, 2, 2}, visible), lengths(*device, {3, 2}, visible);
+        Tensor totals(*device, {2}, visible), gatheredFlags(*device, {3}, visible, DType::uint32);
+        const std::array<Argument, 3> args{samplesBuffer.view(), stridedIndices, flagBuffer.view()};
+        program.run(*device, args, std::array{readback.view(), lengths.view(), totals.view(), gatheredFlags.view()});
+        expect(std::ranges::equal(download<float>(readback), expectedGather));
+        expect(std::ranges::equal(download<float>(lengths), expectedNorm));
+        expect(std::ranges::equal(download<float>(totals), expectedSum));
+        expect(std::ranges::equal(download<uint32_t>(gatheredFlags), expectedFlags));
+        expect(throws<std::invalid_argument>([&] { gather(x, x); }));
+        expect(throws<std::invalid_argument>([&] { norm(gathered, 3); }));
+        expect(throws<std::invalid_argument>([&] { scatter_sum(i, x, 4); }));
+        expect(throws<std::invalid_argument>([&] {
+            auto wrongType = TensorView(indexBuffer.view().region(), {3, 2}, {3, 1});
+            program.run(*device, std::array<Argument, 3>{samplesBuffer.view(), wrongType, flagBuffer.view()},
+                        std::array{readback.view(), lengths.view(), totals.view(), gatheredFlags.view()});
+        }));
+    };
+
+    "indexed spring forces feed Euler through a GPU buffer"_test = [&] {
+        constexpr uint32_t particles = 5, springs = 129;
+        constexpr float stiffness = 0.25f, rest = 1.f, dt = 0.125f, epsilon = 1e-6f;
+        constexpr auto visible = BufferUsageFlag::Storage | BufferUsageFlag::Shared;
+        const Shape coordinates{particles, 3};
+        const std::array<float, particles * 3> positions{0, 0, 0, 3, 0, 0, 3, 4, 0, 0, 4, 0, 0, 0, 2};
+        const std::array<float, particles * 3> velocities{};
+        std::array<uint32_t, springs * 2> edges{};
+        for (uint32_t i = 0; i < springs; ++i) {
+            edges[2 * i] = i % 4;
+            edges[2 * i + 1] = (i + 1) % 4;
+        }
+        edges[1] = edges[0]; // A zero-length spring gives zero force.
+
+        const auto x = input("position", coordinates);
+        const auto e = input("edges", {springs, 2}, DType::uint32);
+        const auto a = select(e, 1, 0), b = select(e, 1, 1);
+        const auto d = x[b] - x[a];
+        const auto length = norm(d, 1);
+        const auto contribution = unsqueeze(stiffness * (length - rest), 1) * d
+                                  / maximum(unsqueeze(length, 1), epsilon);
+        const auto force = scatter_sum(a, contribution, particles) - scatter_sum(b, contribution, particles);
+        auto springProgram = compile(*device, std::array{x, e}, std::array{force});
+        expect(springProgram.shaders().size() > 1_u);
+
+        const auto velocity = input("velocity", coordinates), forceInput = input("force", coordinates);
+        const auto step = parameter("dt");
+        const auto nextVelocity = velocity + step * forceInput;
+        auto euler = compile(*device, std::array{x, velocity, forceInput, step},
+                             std::array{x + step * nextVelocity, nextVelocity});
+        Tensor xGpu(*device, coordinates), vGpu(*device, coordinates);
+        Tensor edgesGpu(*device, {springs, 2}, {}, DType::uint32);
+        Tensor forcesGpu(*device, coordinates, visible);
+        Tensor nextXGpu(*device, coordinates, visible), nextVGpu(*device, coordinates, visible);
+        upload(xGpu, std::span<const float>(positions));
+        upload(vGpu, std::span<const float>(velocities));
+
+        auto verifyStep = [&] {
+            upload(edgesGpu, std::span<const uint32_t>(edges));
+            const auto cpu = springProgram.evaluate(std::array<HostArgument, 2>{
+                std::span<const float>(positions), std::span<const uint32_t>(edges)});
+            std::array<float, particles * 3> expected{};
+            for (uint32_t i = 0; i < springs; ++i) {
+                auto from = edges[2 * i], to = edges[2 * i + 1];
+                const auto component = [&](uint32_t particle, uint32_t axis) {
+                    return particle < particles ? positions[3 * particle + axis] : 0.f;
+                };
+                std::array<float, 3> delta{};
+                for (uint32_t axis = 0; axis < 3; ++axis)
+                    delta[axis] = component(to, axis) - component(from, axis);
+                auto len = std::sqrt(delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2]);
+                for (uint32_t axis = 0; axis < 3; ++axis) {
+                    auto f = stiffness * (len - rest) * delta[axis] / std::max(epsilon, len);
+                    if (from < particles)
+                        expected[3 * from + axis] += f;
+                    if (to < particles)
+                        expected[3 * to + axis] -= f;
+                }
+            }
+            const auto close = [](float lhs, float rhs) { return std::abs(lhs - rhs) < 1e-4f; };
+            expect(std::ranges::equal(cpu[0], expected, close));
+
+            springProgram.run(*device, std::array<Argument, 2>{xGpu.view(), edgesGpu.view()},
+                              std::array{forcesGpu.view()});
+            euler.run(*device, std::array<Argument, 4>{xGpu.view(), vGpu.view(), forcesGpu.view(), dt},
+                      std::array{nextXGpu.view(), nextVGpu.view()});
+            expect(std::ranges::equal(download<float>(forcesGpu), expected, close));
+            const auto nextX = download<float>(nextXGpu), nextV = download<float>(nextVGpu);
+            for (size_t i = 0; i < expected.size(); ++i) {
+                expect(close(nextV[i], dt * expected[i]));
+                expect(close(nextX[i], positions[i] + dt * nextV[i]));
+            }
+        };
+        verifyStep();
+        edges.fill(particles); // Reusing the compiled program clears every accumulator and skips invalid destinations.
+        verifyStep();
+        edges[0] = 1; // A valid destination can still receive a contribution from a guarded gather.
+        verifyStep();
     };
 }

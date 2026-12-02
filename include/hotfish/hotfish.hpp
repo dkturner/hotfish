@@ -1175,6 +1175,11 @@ public:
     virtual void dispatch(const ComputeDispatch& command) {
         throw std::logic_error("compute is unavailable on this device");
     }
+    /// Submit ordered compute dispatches and wait for their completion.
+    virtual void dispatchBatch(std::span<const ComputeDispatch> commands) {
+        for (const auto& command : commands)
+            dispatch(command);
+    }
     /// Wait for outstanding device work to finish.
     virtual void waitIdle() = 0;
 };

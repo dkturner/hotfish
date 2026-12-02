@@ -199,6 +199,39 @@ void main() { output_data.values[gl_GlobalInvocationID.x] = 4.0 + gl_GlobalInvoc
         self.assertEqual(struct.unpack("=2f", position.view.buffer.getData()), (6.5, 8.0))
         self.assertEqual(struct.unpack("=2f", speed.view.buffer.getData()), (5.0, 6.0))
 
+    def test_indexed_spring_expression(self):
+        try:
+            device = direct.Device(validation=True)
+        except RuntimeError as error:
+            if str(error) == "no Vulkan compute device found":
+                self.skipTest(str(error))
+            raise
+
+        x = tensor.input("position", (3, 2))
+        edges = tensor.input("edges", (4, 2), dtype=hotfish.DType.uint32)
+        rest = tensor.parameter("rest")
+        a, b = edges[:, 0], edges[:, -1]
+        d = x[b] - x[a]
+        length = tensor.norm(d, axis=1)
+        force = (length - rest)[:, None] * d / tensor.maximum(length[:, None], 1e-6)
+        net = tensor.scatter_sum(a, force, size=3) - tensor.scatter_sum(b, force, size=3)
+        program = tensor.compile(device, [x, edges, rest], [length, net])
+
+        positions = tensor.Tensor(device, (3, 2))
+        connectivity = tensor.Tensor(device, (4, 2), dtype=hotfish.DType.uint32)
+        lengths = tensor.Tensor(device, (4,), hostVisible=True)
+        forces = tensor.Tensor(device, (3, 2), hostVisible=True)
+        positions.view.buffer.setData(0, struct.pack("=6f", 0, 0, 3, 0, 3, 4))
+        connectivity.view.buffer.setData(0, struct.pack("=8I", 0, 1, 1, 2, 0, 1, 2, 2))
+        self.assertEqual(connectivity.view.dtype, hotfish.DType.uint32)
+        self.assertEqual(net.shape, [3, 2])
+        self.assertGreater(len(program.shaders), 1)
+        program.run(device, [positions.view, connectivity.view, 1.0], [lengths.view, forces.view])
+        self.assertEqual(struct.unpack("=4f", lengths.view.buffer.getData()), (3, 4, 3, 0))
+        self.assertEqual(struct.unpack("=6f", forces.view.buffer.getData()), (4, 0, -4, 3, 0, -3))
+        with self.assertRaises(IndexError):
+            edges[:, 2]
+
 
 def render():
     try:
@@ -254,10 +287,15 @@ def render():
     shape = (len(source) // 12, 3)
     positions = tensor.Tensor(holder, shape)
     positions.view.buffer.setData(0, source)
+    indices = tensor.Tensor(holder, (shape[0],), dtype=hotfish.DType.uint32)
+    indices.view.buffer.setData(0, struct.pack(f"={shape[0]}I", *range(shape[0])))
     vertices = tensor.Tensor(holder, shape)
     x = tensor.input("position", shape)
+    index = tensor.input("index", (shape[0],), dtype=hotfish.DType.uint32)
     scale = tensor.parameter("scale")
-    deform = tensor.compile(holder, inputs=[x, scale], outputs=[x * scale])
+    # Exercise multi-dispatch recording before rendering the output as vertices.
+    scaled = tensor.scatter_sum(index, x * scale, size=shape[0])
+    deform = tensor.compile(holder, inputs=[x, index, scale], outputs=[scaled])
     builder = scene.addRenderer()
     drawable_id = builder.addDrawable(mesh)
     builder.bindVertexBuffer(mesh, "position", vertices.view.buffer)
@@ -272,7 +310,7 @@ def render():
     model = canvas.PropertyBag(teapot={"name": "Python teapot", "price": [{"x": 15, "y": 30}, {"x": 400, "y": 100}]})
     window.pollEvents()
     with direct.DrawScope(window) as frame:
-        deform.record(frame, [positions.view, 1.05], [vertices.view])
+        deform.record(frame, [positions.view, indices.view, 1.05], [vertices.view])
         ui.update(frame, model)
         drawable.draw(frame)
         ui.draw(frame)

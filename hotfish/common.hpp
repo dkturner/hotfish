@@ -301,7 +301,7 @@ HOTFISH_LOCAL void _recordCompute(
     IVulkanDevice& device, VkCommandBuffer buffer, const hotfish::ComputeDispatch& command,
     std::vector<std::unique_ptr<ComputeDescriptors>>& descriptors,
     const std::function<void(IResourceOwner&)>& retain);
-HOTFISH_LOCAL void _submitCompute(IVulkanDevice& device, const hotfish::ComputeDispatch& command);
+HOTFISH_LOCAL void _submitCompute(IVulkanDevice& device, std::span<const hotfish::ComputeDispatch> commands);
 
 class HOTFISH_LOCAL IVulkanImage : public hotfish::Image, public IResourceOwner {
    public:
