@@ -153,11 +153,12 @@ void bindCanvas(py::module_& root) {
         .def_readwrite("boxShadows", &Style::boxShadows, HF_DOC(hotfish::canvas::Style::boxShadows))
         .def_readwrite("strokeWidth", &Style::strokeWidth, HF_DOC(hotfish::canvas::Style::strokeWidth));
     py::class_<StyleRule>(module, "StyleRule", HF_DOC(hotfish::canvas::StyleRule))
-        .def(py::init([](std::string name, Style style, bool hover, bool active) {
-            return StyleRule{std::move(name), hover, std::move(style), active};
+        .def(py::init([](std::string name, Style style, bool hover, bool active, std::string tag) {
+            return StyleRule{std::move(name), hover, std::move(style), active, std::move(tag)};
         }), py::arg("className"), py::arg("style"), py::kw_only(),
-            py::arg("hover") = false, py::arg("active") = false)
+            py::arg("hover") = false, py::arg("active") = false, py::arg("tagName") = "")
         .def_readwrite("className", &StyleRule::className, HF_DOC(hotfish::canvas::StyleRule::className))
+        .def_readwrite("tagName", &StyleRule::tagName, HF_DOC(hotfish::canvas::StyleRule::tagName))
         .def_readwrite("style", &StyleRule::style, HF_DOC(hotfish::canvas::StyleRule::style))
         .def_readwrite("hover", &StyleRule::hover, HF_DOC(hotfish::canvas::StyleRule::hover))
         .def_readwrite("active", &StyleRule::active, HF_DOC(hotfish::canvas::StyleRule::active));

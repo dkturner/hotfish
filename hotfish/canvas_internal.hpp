@@ -3,7 +3,50 @@
 
 #include <hotfish/canvas.hpp>
 
+#include <algorithm>
+
 namespace hotfish::canvas::detail {
+
+inline void overlayStyle(Style& base, const Style& rule) {
+    if (rule.background || rule.backgroundGradient) {
+        base.background = rule.background;
+        base.backgroundGradient = rule.backgroundGradient;
+    }
+    if (rule.color) base.color = rule.color;
+    if (rule.border) base.border = rule.border;
+    if (rule.cornerRadius) base.cornerRadius = rule.cornerRadius;
+    if (rule.fontSize) base.fontSize = rule.fontSize;
+    if (rule.textAlign) base.textAlign = rule.textAlign;
+    if (rule.boxShadows) base.boxShadows = rule.boxShadows;
+    if (rule.strokeWidth) base.strokeWidth = rule.strokeWidth;
+}
+
+inline Style resolveStyle(const Node& node, std::string_view tag, const Style& inherited,
+                          std::span<const StyleRule> rules, bool hovered, bool active) {
+    Style result;
+    result.color = inherited.color;
+    result.fontSize = inherited.fontSize;
+    result.textAlign = inherited.textAlign;
+    // Apply rules in specificity order. Source order breaks ties.
+    for (bool stateRule : {false, true}) {
+        if (stateRule && !hovered && !active)
+            break;
+        for (bool classRule : {false, true}) {
+            for (const auto& rule : rules) {
+                const bool hasClass = !rule.className.empty();
+                if ((rule.hover || rule.active) != stateRule || (rule.hover && !hovered) ||
+                    (rule.active && !active) || hasClass != classRule)
+                    continue;
+                const bool matches = hasClass ? std::ranges::find(node.classes, rule.className) != node.classes.end()
+                                               : rule.tagName == tag;
+                if (matches)
+                    overlayStyle(result, rule.style);
+            }
+        }
+    }
+    overlayStyle(result, node.style);
+    return result;
+}
 
 inline std::string_view trim(std::string_view text) {
     const auto first = text.find_first_not_of(" \t\r\n");

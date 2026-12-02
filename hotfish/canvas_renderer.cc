@@ -428,20 +428,6 @@ const Node* findNode(const Node& node, std::uint64_t id) {
     return nullptr;
 }
 
-void overlay(Style& base, const Style& rule) {
-    if (rule.background || rule.backgroundGradient) {
-        base.background = rule.background;
-        base.backgroundGradient = rule.backgroundGradient;
-    }
-    if (rule.color) base.color = rule.color;
-    if (rule.border) base.border = rule.border;
-    if (rule.cornerRadius) base.cornerRadius = rule.cornerRadius;
-    if (rule.fontSize) base.fontSize = rule.fontSize;
-    if (rule.textAlign) base.textAlign = rule.textAlign;
-    if (rule.boxShadows) base.boxShadows = rule.boxShadows;
-    if (rule.strokeWidth) base.strokeWidth = rule.strokeWidth;
-}
-
 class Layout : public NodeVisitor {
 public:
     Mesh mesh;
@@ -463,7 +449,7 @@ public:
         Box box = bounds(rect);
         if (box.empty())
             return;
-        auto style = styleFor(rect);
+        auto style = styleFor(rect, "rectangle");
         auto radius = radiusInBox(style.cornerRadius.value_or(0), box);
         const auto id = hit(rect, box, radius);
         if (buildMesh)
@@ -481,7 +467,7 @@ public:
         auto clip = state.clip.intersect(box);
         if (!buildMesh || clip.empty())
             return;
-        auto style = styleFor(text);
+        auto style = styleFor(text, "text");
         auto size = style.fontSize.value_or(12);
         if (size <= 0)
             return;
@@ -547,7 +533,7 @@ public:
                 });
         }
         points.erase(std::unique(points.begin(), points.end()), points.end());
-        auto style = styleFor(line);
+        auto style = styleFor(line, "polyline");
         auto fill = backgroundPaint(style, box);
         if (fill.visible())
             mesh.fill(points, fill, state.clip, line.source);
@@ -625,24 +611,9 @@ private:
         return {origin, end};
     }
 
-    Style styleFor(const Node& node) const {
-        Style result;
-        result.color = state.style.color;
-        result.fontSize = state.style.fontSize;
-        result.textAlign = state.style.textAlign;
-        bool hovered = std::ranges::find(hover, node.id()) != hover.end();
-        const bool active = node.id() == pressed;
-        for (bool stateRule : {false, true}) {
-            if (stateRule && !hovered && !active)
-                break;
-            for (const auto& rule : *stylesheet)
-                if ((rule.hover || rule.active) == stateRule && (!rule.hover || hovered) &&
-                    (!rule.active || active) &&
-                    std::ranges::find(node.classes, rule.className) != node.classes.end())
-                    overlay(result, rule.style);
-        }
-        overlay(result, node.style);
-        return result;
+    Style styleFor(const Node& node, std::string_view tag) const {
+        const bool hovered = std::ranges::find(hover, node.id()) != hover.end();
+        return detail::resolveStyle(node, tag, state.style, *stylesheet, hovered, node.id() == pressed);
     }
 
     std::size_t hit(const Node& node, Box bounds, float radius = 0) {

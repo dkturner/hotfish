@@ -134,12 +134,13 @@ public:
     }
 };
 
-/// A stylesheet rule for a class and optional pointer state.
+/// A stylesheet rule for a tag or class, with an optional pointer state.
 struct StyleRule {
     std::string className;  ///< Class name matched by the rule.
     bool hover = false;     ///< Restrict the rule to elements under the pointer.
     Style style;            ///< Style applied when the rule matches.
     bool active = false;  ///< The node has pointer capture and the pointer is inside its bounds.
+    std::string tagName;    ///< Element tag matched when the class name is empty.
 };
 
 /// The root of a declarative 2D overlay tree.

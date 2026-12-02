@@ -61,6 +61,7 @@ Color color(std::string_view value, const SourceLocation& source) {
     if (value == "black") return {0, 0, 0, 1};
     if (value == "white") return {1, 1, 1, 1};
     if (value == "red") return {1, 0, 0, 1};
+    if (value == "blue") return {0, 0, 1, 1};
     if (value == "transparent") return {0, 0, 0, 0};
     if (!value.starts_with('#'))
         fail(source, "unsupported color '" + std::string(value) + "'");
@@ -218,23 +219,25 @@ void loadStyle(Canvas& canvas, const std::filesystem::path& file) {
         auto selector = trim(css.substr(0, open));
         auto declarations = css.substr(open + 1, close - open - 1);
         css.remove_prefix(close + 1);
-        const bool root = selector == "canvas";
         StyleRule rule;
+        if (selector.ends_with(":hover")) {
+            selector.remove_suffix(6);
+            rule.hover = true;
+        } else if (selector.ends_with(":active")) {
+            selector.remove_suffix(7);
+            rule.active = true;
+        }
+        const bool root = selector == "canvas";
+        if (root && (rule.hover || rule.active))
+            fail(source, "the canvas selector supports canvas-opacity without a pointer state");
         if (!root) {
-            if (!selector.starts_with('.'))
-                fail(source, "expected canvas or a class selector");
-            selector.remove_prefix(1);
-            if (selector.ends_with(":hover")) {
-                selector.remove_suffix(6);
-                rule.hover = true;
-            } else if (selector.ends_with(":active")) {
-                selector.remove_suffix(7);
-                rule.active = true;
-            }
+            const bool classSelector = selector.starts_with('.');
+            if (classSelector)
+                selector.remove_prefix(1);
             if (selector.empty() || selector.find_first_not_of(
                     "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_") != selector.npos)
-                fail(source, "unsupported class selector");
-            rule.className = selector;
+                fail(source, "expected a tag or class selector");
+            (classSelector ? rule.className : rule.tagName) = selector;
         }
         while (!(declarations = trim(declarations)).empty()) {
             auto end = declarations.find(';');

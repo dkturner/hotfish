@@ -147,6 +147,30 @@ class PythonBindings(unittest.TestCase):
         model.eventHandler("rename")()
         self.assertEqual(model["label"], "renamed")
 
+    def test_canvas_tag_selectors(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            document = path / "ui.xml"
+            document.write_text('<canvas stylesheet="ui.css"><rectangle><text>Demo</text>'
+                                '</rectangle></canvas>', encoding="utf-8")
+            (path / "ui.css").write_text(
+                "text { color: red } text:hover { color: blue; } "
+                "rectangle { background: black; } polyline:active { stroke-width: 4px; } "
+                ".label { color: white; } canvas { canvas-opacity: 0.75; }", encoding="utf-8")
+            ui = canvas.Canvas.load(document)
+            plain, hover, rectangle, polyline, named = ui.stylesheet
+            self.assertEqual(plain.tagName, "text")
+            self.assertEqual(plain.style.color, [1, 0, 0, 1])
+            self.assertEqual(hover.tagName, "text")
+            self.assertTrue(hover.hover)
+            self.assertEqual(hover.style.color, [0, 0, 1, 1])
+            self.assertEqual(rectangle.tagName, "rectangle")
+            self.assertEqual(polyline.tagName, "polyline")
+            self.assertTrue(polyline.active)
+            self.assertEqual(named.className, "label")
+            self.assertEqual(ui.opacity, 0.75)
+            self.assertEqual(canvas.StyleRule("", plain.style, tagName="text").tagName, "text")
+
     def test_headless_tensor_program(self):
         try:
             device = direct.Device(validation=True)

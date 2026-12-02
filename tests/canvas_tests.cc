@@ -1,6 +1,7 @@
 #include <hotfish/canvas.hpp>
 #include <hotfish/dynstruct.hpp>
 
+#include "../hotfish/canvas_internal.hpp"
 #include "ut.hpp"
 
 namespace {
@@ -137,6 +138,31 @@ int main(int argc, char** argv) {
         expect(eq(area.backgroundGradient->end[3], 0.0f));
         expect(area.strokeWidth.value_or(1) == 0);
         expect(style("series").strokeWidth.value_or(1) > 1);
+    };
+
+    "applies tag rules by type, pointer state and specificity"_test = [] {
+        Text label;
+        Rectangle rectangle;
+        const Color red{1, 0, 0, 1}, blue{0, 0, 1, 1}, white{1, 1, 1, 1}, black{0, 0, 0, 1};
+        const std::array rules{
+            StyleRule{.className = "label", .style = {.color = black}},
+            StyleRule{.className = "label", .hover = true, .style = {.color = white}},
+            StyleRule{.hover = true, .style = {.color = blue}, .tagName = "text"},
+            StyleRule{.style = {.color = red}, .tagName = "text"},
+            StyleRule{.style = {.color = white}, .active = true, .tagName = "text"},
+        };
+        auto style = [&](const Node& node, std::string_view tag, bool hover, bool active = false) {
+            return hotfish::canvas::detail::resolveStyle(node, tag, {}, rules, hover, active);
+        };
+        expect(style(label, "text", false).color == red);
+        expect(style(label, "text", true).color == blue);
+        expect(style(label, "text", true, true).color == white);
+        expect(!style(rectangle, "rectangle", true).color);
+        label.classes.push_back("label");
+        expect(style(label, "text", false).color == black);
+        expect(style(label, "text", true).color == white);
+        label.style.color = red;
+        expect(style(label, "text", true).color == red);
     };
 
     "constructs visitable Canvas nodes in C++"_test = [] {
