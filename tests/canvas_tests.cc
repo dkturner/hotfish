@@ -47,7 +47,6 @@ int testCanvasSubpasses() {
         }
         throw;
     }
-    const auto assets = std::filesystem::path(HOTFISH_CANVAS_TEST_ASSETS) / "fonts";
     Canvas canvas;
     canvas.virtualSize = {320, 180};
     canvas.opacity = 0.5f;
@@ -64,13 +63,12 @@ int testCanvasSubpasses() {
     PropertyBag root;
     root.set("name", "Canvas");
 
-    for (int level : {0, static_cast<int>(MSAA_8X)}) {
+    auto render = [&](int level, const auto&... fontFiles) {
         auto* pass = window->addRenderPass(level);
         auto& scene = *pass->addSubpass();
         auto& layer = *pass->addSubpass();
         auto& composite = *pass->addSubpass();
-        CanvasRenderer renderer(canvas, *window, scene, layer, composite,
-                                assets / "OpenSans-Regular.png", assets / "OpenSans-Regular.json");
+        CanvasRenderer renderer(canvas, *window, scene, layer, composite, fontFiles...);
         window->pollEvents();
         DrawScope scope(window.get());
         auto& frame = *static_cast<DrawContext*>(scope);
@@ -79,7 +77,11 @@ int testCanvasSubpasses() {
         renderer.draw(frame);
         scope.present();
         window->waitIdle();
-    }
+    };
+    render(0);
+    render(MSAA_8X);
+    const std::filesystem::path assets(HOTFISH_CANVAS_TEST_FONTS);
+    render(0, assets / "OpenSans-Regular.png", assets / "OpenSans-Regular.json");
     return 0;
 }
 

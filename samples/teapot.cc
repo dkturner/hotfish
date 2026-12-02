@@ -249,8 +249,7 @@ int main([[maybe_unused]] int argc, [[maybe_unused]] char** argv) {
 #ifdef HOTFISH_CANVAS_SAMPLE
     auto layer = renderPass->addSubpass();
     auto composite = renderPass->addSubpass();
-    CanvasRenderer ui(*canvas, *app, *renderPass->getSubpass(0), *layer, *composite,
-                      "fonts/OpenSans-Regular.png", "fonts/OpenSans-Regular.json");
+    CanvasRenderer ui(*canvas, *app, *renderPass->getSubpass(0), *layer, *composite);
 
     std::vector<PropertyBag> prices;
     for (auto point : {std::pair{0, 287}, {76, 266}, {152, 294}, {228, 218}, {304, 239},

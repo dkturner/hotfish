@@ -78,6 +78,16 @@ foreach(TXT IN LISTS SHADER_EMBEDDED)
     FileEmbedAdd(${TXT})
 endforeach()
 FileEmbedAdd(${CMAKE_CURRENT_SOURCE_DIR}/checker.png spv_shaders)
+FileEmbedAdd(${CMAKE_CURRENT_SOURCE_DIR}/fonts/OpenSans-Regular.png)
+FileEmbedAdd(${CMAKE_CURRENT_SOURCE_DIR}/fonts/OpenSans-Regular.json)
+
+set(open_sans_notices
+    ${CMAKE_CURRENT_SOURCE_DIR}/fonts/OpenSans-LICENSE.txt
+    ${CMAKE_CURRENT_SOURCE_DIR}/fonts/OpenSans-NOTICE.txt
+)
+if(HOTFISH_BUILD_PYTHON)
+    install(FILES ${open_sans_notices} DESTINATION hotfish/licenses)
+endif()
 
 add_library(hotfish SHARED ${hotfish_SOURCES})
 target_compile_features(hotfish PUBLIC cxx_std_20)
@@ -116,6 +126,10 @@ if(CUDAToolkit_FOUND AND NOT MINGW)
 endif()
 
 if(HOTFISH_BUILD_SAMPLES)
+    foreach(notice IN LISTS open_sans_notices)
+        get_filename_component(filename "${notice}" NAME)
+        configure_file("${notice}" "${PROJECT_BINARY_DIR}/samples/fonts/${filename}" COPYONLY)
+    endforeach()
     add_custom_command(TARGET hotfish POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:hotfish> ${PROJECT_BINARY_DIR}/samples/
     )

@@ -4,6 +4,6 @@ Digitized data copyright (c) 2010-2011, Google Corporation.
 Licensed under the Apache License, Version 2.0 (OpenSans-LICENSE.txt).
 Font source is the Debian fonts-open-sans package.
 
-Regenerate the sample assets with msdf-atlas-gen v1.3 from this directory:
+Regenerate the built-in atlas with msdf-atlas-gen v1.3 from this directory:
 
 msdf-atlas-gen -font OpenSans-Regular.ttf -charset OpenSans-charset.txt -type msdf -size 40 -pxrange 4 -yorigin top -imageout OpenSans-Regular.png -json OpenSans-Regular.json

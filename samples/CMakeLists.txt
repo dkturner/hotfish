@@ -49,10 +49,6 @@ set(FILES_TO_COPY
     teapot.py
     canvas-ui.xml
     canvas-ui.css
-    fonts/OpenSans-Regular.png
-    fonts/OpenSans-Regular.json
-    fonts/OpenSans-LICENSE.txt
-    fonts/OpenSans-NOTICE.txt
 )
 
 foreach(FN ${FILES_TO_COPY})

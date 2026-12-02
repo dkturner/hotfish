@@ -159,6 +159,10 @@ class CanvasRenderer {
 public:
     /// The layer is cleared to transparent black. The destination composites
     /// the layer over the scene. All three subpasses belong to the same pass.
+    /// Uses the built-in Open Sans Regular atlas.
+    HOTFISH_PUBLIC CanvasRenderer(const Canvas& canvas, ResourceGroup& resources,
+                                  Subpass& scene, Subpass& layer, Subpass& destination);
+    /// Uses the supplied MSDF atlas and metrics.
     HOTFISH_PUBLIC CanvasRenderer(const Canvas& canvas, ResourceGroup& resources,
                                   Subpass& scene, Subpass& layer, Subpass& destination,
                                   const std::filesystem::path& atlasImage,

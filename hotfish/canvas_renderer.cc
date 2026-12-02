@@ -23,6 +23,10 @@ extern uint8_t canvas_composite_msaa_frag_spv_data[];
 extern unsigned canvas_composite_msaa_frag_spv_size;
 extern uint8_t canvas_composite_vert_spv_data[];
 extern unsigned canvas_composite_vert_spv_size;
+extern uint8_t OpenSans_Regular_png_data[];
+extern unsigned OpenSans_Regular_png_size;
+extern uint8_t OpenSans_Regular_json_data[];
+extern unsigned OpenSans_Regular_json_size;
 }
 
 namespace hotfish::canvas {
@@ -168,6 +172,14 @@ struct Font {
     std::unordered_map<char32_t, Glyph> glyphs;
     std::unordered_map<std::uint64_t, float> kerning;
 
+    explicit Font(ResourceGroup& resources) {
+        ImageReader pixels(reinterpret_cast<const char*>(OpenSans_Regular_png_data),
+                           OpenSans_Regular_png_size);
+        auto data = json::parse(OpenSans_Regular_json_data,
+                                OpenSans_Regular_json_data + OpenSans_Regular_json_size);
+        load(resources, pixels, data, "built-in Open Sans Regular");
+    }
+
     Font(ResourceGroup& resources, const std::filesystem::path& bitmap,
          const std::filesystem::path& metrics) {
         std::ifstream jsonStream(metrics);
@@ -177,7 +189,12 @@ struct Font {
         if (!imageStream)
             fail({bitmap}, "cannot open font atlas");
         ImageReader pixels(imageStream);
-        auto data = json::parse(jsonStream);
+        load(resources, pixels, json::parse(jsonStream), metrics);
+    }
+
+private:
+    void load(ResourceGroup& resources, const ImageReader& pixels, const json& data,
+              const std::filesystem::path& metrics) {
         const auto& atlas = data.at("atlas");
         if (atlas.at("type") != "msdf" || atlas.at("width") != pixels.width ||
             atlas.at("height") != pixels.height)
@@ -212,6 +229,7 @@ struct Font {
              1, 1, 1, false}, pixels.pixels);
     }
 
+public:
     Glyph glyph(char32_t c) const {
         for (auto code : {c, U'\ufffd', U'?'})
             if (auto found = glyphs.find(code); found != glyphs.end())
@@ -662,9 +680,10 @@ struct CanvasRenderer::Impl {
     std::uint64_t captured = 0;
     bool haveLayout = false;
 
+    template <typename... FontArgs>
     Impl(const Canvas& canvas, ResourceGroup& owner, Subpass& scene, Subpass& layer, Subpass& output,
-         const std::filesystem::path& atlasImage, const std::filesystem::path& atlasMetrics)
-        : canvas(canvas), resources(owner.addResourceGroup()), font(*resources, atlasImage, atlasMetrics),
+         const FontArgs&... fontArgs)
+        : canvas(canvas), resources(owner.addResourceGroup()), font(*resources, fontArgs...),
           window(owner.window()), samples(scene.renderPass()->sampleCount()), slots(window->frameSlotCount()) {
         auto* pass = scene.renderPass();
         if (pass != layer.renderPass() || pass != output.renderPass() ||
@@ -831,6 +850,10 @@ struct CanvasRenderer::Impl {
         frame.drawVertices(3);
     }
 };
+
+CanvasRenderer::CanvasRenderer(const Canvas& canvas, ResourceGroup& resources, Subpass& scene,
+                               Subpass& layer, Subpass& destination)
+    : impl(std::make_unique<Impl>(canvas, resources, scene, layer, destination)) {}
 
 CanvasRenderer::CanvasRenderer(const Canvas& canvas, ResourceGroup& resources, Subpass& scene,
                                Subpass& layer, Subpass& destination, const std::filesystem::path& atlasImage,

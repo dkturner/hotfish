@@ -22,7 +22,8 @@ foreach(TEST IN LISTS test_LIST)
 endforeach()
 
 target_compile_definitions(canvas_tests PRIVATE
-    HOTFISH_CANVAS_TEST_ASSETS="${PROJECT_SOURCE_DIR}/../samples")
+    HOTFISH_CANVAS_TEST_ASSETS="${PROJECT_SOURCE_DIR}/../samples"
+    HOTFISH_CANVAS_TEST_FONTS="${PROJECT_SOURCE_DIR}/../hotfish/fonts")
 add_test(NAME canvas_vulkan_tests COMMAND canvas_tests --vulkan)
 set_tests_properties(canvas_vulkan_tests PROPERTIES
     SKIP_RETURN_CODE 77
