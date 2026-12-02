@@ -55,6 +55,26 @@ text { font-family: "Interface Serif", sans-serif; }
 
 `font-family` inherits from the parent, including from the `canvas` rule. Names match without regard to ASCII case. For each glyph, Canvas tries the named families in order, then the default atlas. The bundled Open Sans is the default and can also be selected by name. Passing an atlas pair to `CanvasRenderer` overrides its default font. An existing renderer picks up new or replaced families on its next update.
 
+## Canvas text input
+
+Bind a single-line field to a property with `<input value="${...}">`. Edits are written during `CanvasRenderer.update`, so other nodes that read the property show the new value in the same frame.
+
+```xml
+<canvas vsize="320,100" stylesheet="form.css">
+  <input position="12,12" size="240,30" value="${user.name}" placeholder="Name" />
+  <text position="12,58" size="296,24">Hello, ${user.name}</text>
+</canvas>
+```
+
+```css
+input { background: #f2f5ff; color: #182038; font-size: 16px; border-radius: 5px; }
+input:focus { border: 1px solid #506fff; }
+```
+
+In Python, pass a mutable dictionary, `PropertyBag`, or an object with writable attributes to `update`. For the example above, start with `bindings = canvas.PropertyBag(user={"name": ""})`. Create fields in code with `document.addTextInput("user.name", position=(12, 12), size=(240, 30), placeholder="Name")`. In C++, use `parent.add<TextInput>().valueBinding = "user.name"` and pass a `PropertyBag` or define `setProperty(T&, std::string_view path, std::string_view text)` next to the application's `property` overload. The writer receives the full dotted path and the new UTF-8 text. Intermediate objects must exist, and `bindingRequirements()` marks edited properties as writable.
+
+Click to place the caret, or use Tab and Shift+Tab to move between fields. The field supports arrows, Home, End, Backspace, Delete, Shift selection, and Ctrl/Cmd+A, C, X, and V. Enter and Escape leave the field with its current value. Cursor movement steps through Unicode code points. Pasting line breaks inserts spaces.
+
 ## Tensor compute
 
 Tensor supports float32 expressions, uint32 indices, broadcasting, strided inputs, and packed outputs. A program specializes on shapes and dtypes and accepts new buffers, strides, and scalar parameters on each run. Buffer offsets follow the device's storage-buffer alignment. Outputs must have byte ranges disjoint from all other bindings.

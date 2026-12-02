@@ -199,6 +199,19 @@ void bindDirect(py::module_& root) {
         .def("altPressed", &KeyboardModifierState::altPressed, HF_DOC(hotfish::KeyboardModifierState::altPressed))
         .def("superPressed", &KeyboardModifierState::SuperPressed,
              HF_DOC(hotfish::KeyboardModifierState::SuperPressed));
+    py::enum_<EditKeyEvent::Key>(module, "EditKey")
+        .value("LEFT", EditKeyEvent::Key::left).value("RIGHT", EditKeyEvent::Key::right)
+        .value("HOME", EditKeyEvent::Key::home).value("END", EditKeyEvent::Key::end)
+        .value("BACKSPACE", EditKeyEvent::Key::backspace).value("DELETE", EditKeyEvent::Key::deleteForward)
+        .value("TAB", EditKeyEvent::Key::tab).value("ENTER", EditKeyEvent::Key::enter)
+        .value("ESCAPE", EditKeyEvent::Key::escape).value("A", EditKeyEvent::Key::a)
+        .value("C", EditKeyEvent::Key::c).value("V", EditKeyEvent::Key::v).value("X", EditKeyEvent::Key::x);
+    py::class_<EditKeyEvent>(module, "EditKeyEvent", HF_DOC(hotfish::EditKeyEvent))
+        .def_readonly("key", &EditKeyEvent::key)
+        .def_readonly("modifiers", &EditKeyEvent::modifiers);
+    py::class_<WindowInputEvent>(module, "WindowInputEvent", HF_DOC(hotfish::WindowInputEvent))
+        .def_readonly("sequence", &WindowInputEvent::sequence, HF_DOC(hotfish::WindowInputEvent::sequence))
+        .def_readonly("data", &WindowInputEvent::data);
     py::class_<Size2D>(module, "Size2D", HF_DOC(hotfish::Size2D))
         .def(py::init<int, int>(), py::arg("width") = 0, py::arg("height") = 0)
         .def_readwrite("width", &Size2D::width, HF_DOC(hotfish::Size2D::width))
@@ -344,6 +357,12 @@ void bindDirect(py::module_& root) {
             auto events = self.pointerEvents();
             return std::vector<PointerEvent>(events.begin(), events.end());
         }, HF_DOC(hotfish::Window::pointerEvents))
+        .def("inputEvents", [](const Window& self) {
+            auto events = self.inputEvents();
+            return std::vector<WindowInputEvent>(events.begin(), events.end());
+        }, HF_DOC(hotfish::Window::inputEvents))
+        .def("clipboardText", &Window::clipboardText, HF_DOC(hotfish::Window::clipboardText))
+        .def("setClipboardText", &Window::setClipboardText, HF_DOC(hotfish::Window::setClipboardText), py::arg("text"))
         .def("rawMouseMotion", &Window::rawMouseMotion,
              HF_DOC(hotfish::Window::rawMouseMotion), py::arg("on") = true)
         .def("cursorMode", py::overload_cast<>(&Window::cursorMode), HF_DOC(hotfish::Window::cursorMode, "()"))

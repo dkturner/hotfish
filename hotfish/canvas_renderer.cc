@@ -35,6 +35,7 @@ namespace {
 
 using json = nlohmann::json;
 using detail::fail;
+using detail::TextEditor;
 
 struct Vec {
     float x, y;
@@ -154,6 +155,58 @@ std::u32string decodeUtf8(std::string_view string) {
         }
     }
     return chars;
+}
+
+std::string encodeUtf8(std::u32string_view text) {
+    std::string bytes;
+    auto continuation = [&](char32_t code) { bytes += static_cast<char>(0x80 | (code & 0x3f)); };
+    for (auto code : text) {
+        if (code <= 0x7f) {
+            bytes += static_cast<char>(code);
+        } else if (code <= 0x7ff) {
+            bytes += static_cast<char>(0xc0 | (code >> 6));
+            continuation(code);
+        } else if (code <= 0xffff) {
+            bytes += static_cast<char>(0xe0 | (code >> 12));
+            continuation(code >> 6);
+            continuation(code);
+        } else {
+            bytes += static_cast<char>(0xf0 | (code >> 18));
+            continuation(code >> 12);
+            continuation(code >> 6);
+            continuation(code);
+        }
+    }
+    return bytes;
+}
+
+bool printable(char32_t code) {
+    return code >= 0x20 && !(code >= 0x7f && code <= 0x9f) &&
+           !(code >= 0xd800 && code <= 0xdfff) && code <= 0x10ffff &&
+           code != 0x2028 && code != 0x2029;
+}
+
+std::u32string singleLine(std::string_view utf8) {
+    auto text = decodeUtf8(utf8);
+    std::u32string line;
+    line.reserve(text.size());
+    char32_t previous = 0;
+    for (auto code : text) {
+        if (printable(code))
+            line += code;
+        else if (code == U'\r' || (code == U'\n' && previous != U'\r') ||
+                 code == U'\t' || code == 0x2028 || code == 0x2029)
+            line += U' ';
+        previous = code;
+    }
+    return line;
+}
+
+std::u32string boundText(const PropertyValue& scope, const TextInput& input) {
+    detail::validatePath(input.valueBinding, input.source);
+    return singleLine(evaluate(scope, input.valueBinding, input.source, [](const auto& value) {
+        return value ? toString(value) : std::string{};
+    }));
 }
 
 std::uint64_t kernKey(char32_t left, char32_t right) {
@@ -479,6 +532,7 @@ struct Hit {
     std::size_t parent;
     Box box, clip;
     float radius;
+    std::vector<float> caretColumns;
 
     bool contains(Vec at) const {
         if (!clip.contains(at) || !box.contains(at))
@@ -532,9 +586,9 @@ public:
     std::vector<Hit> hits;
 
     Layout(const Fonts& fonts, const PropertyValue& scope, const Transform& transform,
-           const HoverPath& hover, std::uint64_t pressed, bool buildMesh = true)
+           const HoverPath& hover, std::uint64_t pressed, TextEditor& editor, bool writable, bool buildMesh = true)
         : fonts(fonts), scope(scope), transform(transform), hover(hover), pressed(pressed),
-          buildMesh(buildMesh) {}
+          editor(editor), writable(writable), buildMesh(buildMesh) {}
 
     void visit(const Canvas& canvas) override {
         stylesheet = &canvas.stylesheet;
@@ -566,11 +620,8 @@ public:
         if (!buildMesh || clip.empty())
             return;
         auto style = styleFor(text, "text");
-        auto size = style.fontSize.value_or(12);
-        if (size <= 0)
+        if (style.fontSize.value_or(12) <= 0)
             return;
-        const auto chain = fonts.resolve(style.fontFamilies);
-
         std::string content;
         detail::visitTextParts(text.content, text.source, [&](std::string_view part, bool bound) {
             if (bound)
@@ -578,43 +629,40 @@ public:
             else
                 content += part;
         });
-        std::vector<SelectedGlyph> glyphs;
-        float width = 0;
-        SelectedGlyph previous;
-        for (auto code : decodeUtf8(content)) {
-            if (code == U'\r' || code == U'\n' || code == U'\t')
-                code = U' ';
-            auto selected = resolveGlyph(code, chain);
-            if (selected.glyph) {
-                if (previous.glyph && selected.fontIndex == previous.fontIndex)
-                    selected.kerning = chain[selected.fontIndex]->data->kern(previous.glyph->codepoint,
-                                                                             selected.glyph->codepoint);
-                width += selected.kerning + selected.glyph->advance;
-                glyphs.push_back(selected);
-            }
-            previous = selected;
+        paintText(decodeUtf8(content), style, box, clip);
+    }
+
+    void visit(const TextInput& input) override {
+        auto box = bounds(input);
+        if (box.empty())
+            return;
+        auto clip = state.clip.intersect(box);
+        if (clip.empty())
+            return;
+        auto style = styleFor(input, "input");
+        auto radius = radiusInBox(style.cornerRadius.value_or(4), box);
+        auto& field = hits[hit(input, box, radius)];
+        const bool focused = input.id() == editor.field;
+        if (buildMesh) {
+            if (!style.background && !style.backgroundGradient)
+                style.background = Color{1, 1, 1, 1};
+            if (!style.border)
+                style.border = Border{1, focused ? Color{0.15f, 0.43f, 0.90f, 1} : Color{0.56f, 0.58f, 0.63f, 1}};
+            paintRectangle(box, radius, style);
         }
-        float cursor = box.start.x;
-        float available = box.end.x - box.start.x;
-        switch (style.textAlign.value_or(TextAlign::left)) {
-        case TextAlign::left: break;
-        case TextAlign::center: cursor += (available - width * size) * 0.5f; break;
-        case TextAlign::right: cursor += available - width * size; break;
+        const auto inset = std::min(5.0f, (box.end.x - box.start.x) / 4);
+        box.start.x += inset;
+        box.end.x -= inset;
+        clip = clip.intersect(box);
+        auto content = boundText(scope, input);
+        if (buildMesh && content.empty() && !input.placeholder.empty()) {
+            auto hint = style;
+            auto color = hint.color.value_or(Color{0, 0, 0, 1});
+            color[3] *= 0.55f;
+            hint.color = color;
+            paintText(singleLine(input.placeholder), hint, box, clip);
         }
-        const auto& primary = *chain.front()->data;
-        const float baseline = (box.start.y + box.end.y - size * (primary.ascender + primary.descender)) * 0.5f;
-        const Paint paint(style.color.value_or(Color{0, 0, 0, 1}));
-        for (const auto& selected : glyphs) {
-            const auto& glyph = *selected.glyph;
-            const auto& font = chain[selected.fontIndex];
-            cursor += size * selected.kerning;
-            Vec origin{cursor, baseline};
-            if (!glyph.plane.empty())
-                mesh.quad({origin + glyph.plane.start * size, origin + glyph.plane.end * size},
-                          glyph.uv, paint, clip, Shape::glyph, {}, {},
-                          font == fonts.defaultFont ? FontPtr{} : font);
-            cursor += size * glyph.advance;
-        }
+        paintText(content, style, box, clip, &field);
     }
 
     void visit(const Polyline& line) override {
@@ -658,9 +706,96 @@ private:
     const Transform& transform;
     const HoverPath& hover;
     std::uint64_t pressed;
+    TextEditor& editor;
+    bool writable;
     bool buildMesh;
     const std::vector<StyleRule>* stylesheet;
     State state{};
+
+    void paintText(std::u32string_view content, const Style& style, Box box, Box clip, Hit* field = nullptr) {
+        const auto size = style.fontSize.value_or(12);
+        if (size <= 0 || clip.empty())
+            return;
+        const auto chain = fonts.resolve(style.fontFamilies);
+        std::vector<SelectedGlyph> glyphs;
+        glyphs.reserve(content.size());
+        auto* columns = field && writable ? &field->caretColumns : nullptr;
+        if (columns) {
+            columns->reserve(content.size() + 1);
+            columns->push_back(0);
+        }
+        float width = 0;
+        SelectedGlyph previous;
+        for (auto code : content) {
+            if (code == U'\r' || code == U'\n' || code == U'\t')
+                code = U' ';
+            auto selected = resolveGlyph(code, chain);
+            if (selected.glyph) {
+                if (previous.glyph && selected.fontIndex == previous.fontIndex)
+                    selected.kerning = chain[selected.fontIndex]->data->kern(previous.glyph->codepoint,
+                                                                             selected.glyph->codepoint);
+                width += selected.kerning + selected.glyph->advance;
+                glyphs.push_back(selected);
+            }
+            if (columns)
+                columns->push_back(width * size);
+            previous = selected;
+        }
+        width *= size;
+        float cursor = box.start.x;
+        const float available = box.end.x - box.start.x;
+        const float caretWidth = std::min(available, 1 / transform.scale.x);
+        if (!field || width <= available) {
+            switch (style.textAlign.value_or(TextAlign::left)) {
+            case TextAlign::left: break;
+            case TextAlign::center: cursor += (available - width) * 0.5f; break;
+            case TextAlign::right: cursor += available - width; break;
+            }
+        }
+        const bool focused = columns && field->id == editor.field;
+        if (focused) {
+            editor.clamp(content.size());
+            const float visibleWidth = available - caretWidth;
+            const float caret = (*columns)[editor.caret];
+            editor.scroll = std::clamp(std::clamp(editor.scroll, caret - visibleWidth, caret),
+                                       0.0f, std::max(0.0f, width - visibleWidth));
+            cursor -= editor.scroll;
+        }
+        if (columns)
+            for (auto& column : *columns)
+                column += cursor;
+        if (!buildMesh)
+            return;
+
+        const auto& primary = *chain.front()->data;
+        const float baseline = (box.start.y + box.end.y - size * (primary.ascender + primary.descender)) * 0.5f;
+        const Paint paint(style.color.value_or(Color{0, 0, 0, 1}));
+        const float top = baseline + size * primary.ascender;
+        const float bottom = baseline + size * primary.descender;
+        if (focused) {
+            const auto [first, last] = editor.selection();
+            if (first != last) {
+                auto [left, right] = std::minmax((*columns)[first], (*columns)[last]);
+                mesh.quad({{left, top}, {right, bottom}}, {}, Paint(Color{0.19f, 0.48f, 0.94f, 0.48f}),
+                          clip, Shape::solid);
+            }
+        }
+        for (const auto& selected : glyphs) {
+            const auto& glyph = *selected.glyph;
+            const auto& font = chain[selected.fontIndex];
+            cursor += size * selected.kerning;
+            Vec origin{cursor, baseline};
+            if (!glyph.plane.empty())
+                mesh.quad({origin + glyph.plane.start * size, origin + glyph.plane.end * size},
+                          glyph.uv, paint, clip, Shape::glyph, {}, {},
+                          font == fonts.defaultFont ? FontPtr{} : font);
+            cursor += size * glyph.advance;
+        }
+        if (focused) {
+            const auto x = std::clamp((*columns)[editor.caret], box.start.x, box.end.x - caretWidth);
+            mesh.quad({{x, top}, {x + caretWidth, bottom}}, {}, paint, clip, Shape::solid);
+        }
+    }
 
     void paintRectangle(Box box, float radius, const Style& style) {
         auto half = (box.end - box.start) * 0.5f;
@@ -719,7 +854,8 @@ private:
 
     Style styleFor(const Node& node, std::string_view tag) const {
         const bool hovered = std::ranges::find(hover, node.id()) != hover.end();
-        return detail::resolveStyle(node, tag, state.style, *stylesheet, hovered, node.id() == pressed);
+        return detail::resolveStyle(node, tag, state.style, *stylesheet, hovered, node.id() == pressed,
+                                    node.id() == editor.field);
     }
 
     std::size_t hit(const Node& node, Box bounds, float radius = 0) {
@@ -770,6 +906,8 @@ struct CanvasRenderer::Impl {
     std::vector<Hit> hits;
     Mesh mesh;
     std::uint64_t captured = 0;
+    std::uint64_t lastInput = 0;
+    TextEditor editor;
     bool haveLayout = false;
 
     Impl(const Canvas& canvas, ResourceGroup& owner, Subpass& scene, Subpass& layer, Subpass& output,
@@ -832,53 +970,174 @@ struct CanvasRenderer::Impl {
         }
     }
 
-    void input(const Transform& transform, const HandlerLookup& handler) {
-        if (captured) {
-            const auto* target = findNode(canvas, captured);
-            if (!target || target->onClick.empty())
-                captured = 0;
-        }
-        const auto pending = window->pointerEvents();
-        const std::vector<PointerEvent> events(pending.begin(), pending.end());
-        for (auto event : events) {
-            using Type = PointerEvent::Type;
-            if (event.type == Type::cancel) {
-                captured = 0;
-                continue;
-            }
-            const auto at = transform.fromWindow(event.position);
-            if (event.type == Type::press) {
-                captured = 0;
-                if (!transform.visible.contains(at))
-                    continue;
-                for (auto* hit = findHit(hits, at); hit; hit = parentOf(hits, *hit)) {
-                    auto* node = findNode(canvas, hit->id);
-                    if (node && !node->onClick.empty() && hit->contains(at)) {
-                        captured = hit->id;
-                        break;
-                    }
-                }
-                continue;
-            }
+    void focus(const Hit& hit, std::size_t caret) {
+        if (editor.field != hit.id)
+            editor = TextEditor{.field = hit.id};
+        editor.move(caret);
+    }
 
-            const auto id = std::exchange(captured, 0);
-            if (!transform.visible.contains(at) || !containsHit(hits, id, at))
-                continue;
-            auto* node = findNode(canvas, id);
-            if (!node || node->onClick.empty())
-                continue;
-            auto name = node->onClick;
-            auto callback = handler(name);
-            if (!callback)
-                fail(node->source, "missing event handler '" + name + "'");
-            callback();
+    void pointer(PointerEvent event, const Transform& transform, const HandlerLookup& handler, bool writable) {
+        using Type = PointerEvent::Type;
+        if (event.type == Type::cancel) {
+            captured = 0;
+            editor = {};
+            return;
+        }
+        const auto at = transform.fromWindow(event.position);
+        if (event.type == Type::press) {
+            captured = 0;
+            const auto* target = transform.visible.contains(at) ? findHit(hits, at) : nullptr;
+            if (writable && target && !target->caretColumns.empty() && findNode(canvas, target->id)) {
+                const auto& columns = target->caretColumns;
+                auto nearest = std::ranges::min_element(columns, {}, [&](float x) { return std::abs(x - at.x); });
+                focus(*target, nearest - columns.begin());
+                captured = target->id;
+                return;
+            }
+            editor = {};
+            for (auto* hit = target; hit; hit = parentOf(hits, *hit)) {
+                auto* node = findNode(canvas, hit->id);
+                if (node && !node->onClick.empty() && hit->contains(at)) {
+                    captured = hit->id;
+                    break;
+                }
+            }
+            return;
+        }
+
+        const auto id = std::exchange(captured, 0);
+        if (!transform.visible.contains(at) || !containsHit(hits, id, at))
+            return;
+        const auto* node = findNode(canvas, id);
+        if (!node || node->onClick.empty())
+            return;
+        auto name = node->onClick;
+        auto callback = handler(name);
+        if (!callback)
+            fail(node->source, "missing event handler '" + name + "'");
+        callback();
+    }
+
+    void tab(bool reverse) {
+        std::vector<const Hit*> fields;
+        for (const auto& hit : hits)
+            if (!hit.caretColumns.empty() && findNode(canvas, hit.id))
+                fields.push_back(&hit);
+        if (fields.empty())
+            return;
+        auto current = std::ranges::find(fields, editor.field, &Hit::id);
+        const auto count = fields.size();
+        const std::size_t index = current == fields.end() ? (reverse ? count - 1 : 0)
+            : (static_cast<std::size_t>(current - fields.begin()) + (reverse ? count - 1 : 1)) % count;
+        focus(*fields[index], fields[index]->caretColumns.size() - 1);
+    }
+
+    bool editKey(EditKeyEvent event, std::u32string& text) {
+        using Key = EditKeyEvent::Key;
+        const bool extend = event.modifiers.shiftPressed();
+        const bool shortcut = (event.modifiers.controlPressed() || event.modifiers.SuperPressed()) &&
+                               !event.modifiers.altPressed();
+        const auto [first, last] = editor.selection();
+        switch (event.key) {
+        case Key::left:
+            editor.move(!extend && first != last ? first : editor.caret - (editor.caret > 0), extend);
+            break;
+        case Key::right:
+            editor.move(!extend && first != last ? last : editor.caret + (editor.caret < text.size()), extend);
+            break;
+        case Key::home: editor.move(0, extend); break;
+        case Key::end: editor.move(text.size(), extend); break;
+        case Key::backspace:
+            if (first == last && first > 0)
+                editor.anchor = first - 1;
+            return editor.replace(text, {});
+        case Key::deleteForward:
+            if (first == last && last < text.size())
+                editor.anchor = last + 1;
+            return editor.replace(text, {});
+        case Key::a:
+            if (shortcut) {
+                editor.anchor = 0;
+                editor.caret = text.size();
+            }
+            break;
+        case Key::x:
+        case Key::c:
+            if (shortcut && first != last) {
+                window->setClipboardText(encodeUtf8(std::u32string_view(text).substr(first, last - first)));
+                return event.key == Key::x && editor.replace(text, {});
+            }
+            break;
+        case Key::v:
+            if (shortcut) {
+                const auto pasted = singleLine(window->clipboardText());
+                if (!pasted.empty())
+                    return editor.replace(text, pasted);
+            }
+            break;
+        case Key::enter:
+        case Key::escape: editor = {}; break;
+        case Key::tab: break;
+        }
+        return false;
+    }
+
+    void edit(const WindowInputEvent::Data& event, const PropertyValue& scope, const TextWriter& write) {
+        if (!write)
+            return;
+        const auto* key = std::get_if<EditKeyEvent>(&event);
+        if (key && key->key == EditKeyEvent::Key::tab) {
+            const auto modifiers = key->modifiers;
+            if (!modifiers.controlPressed() && !modifiers.altPressed() && !modifiers.SuperPressed())
+                tab(modifiers.shiftPressed());
+            return;
+        }
+        const auto* field = editor.field ? dynamic_cast<const TextInput*>(findNode(canvas, editor.field)) : nullptr;
+        if (!field)
+            return;
+        auto value = boundText(scope, *field);
+        editor.clamp(value.size());
+        const auto* letter = std::get_if<char32_t>(&event);
+        const bool changed = key ? editKey(*key, value)
+            : letter && printable(*letter) && editor.replace(value, std::u32string_view(letter, 1));
+        if (changed) {
+            const auto binding = field->valueBinding;
+            const auto source = field->source;
+            try {
+                write(binding, encodeUtf8(value));
+            } catch (const std::exception& error) {
+                fail(source, "writing binding '" + binding + "': " + error.what());
+            }
         }
     }
 
-    void update(DrawContext& frame, const PropertyValue& scope, const HandlerLookup& handler) {
+    void input(const Transform& transform, const PropertyValue& scope, const HandlerLookup& handler,
+               const TextWriter& write) {
+        const auto pending = window->inputEvents();
+        if (pending.empty()) {
+            const auto pointers = window->pointerEvents();
+            const std::vector<PointerEvent> events(pointers.begin(), pointers.end());
+            for (auto event : events)
+                pointer(event, transform, handler, bool(write));
+            return;
+        }
+        const std::vector<WindowInputEvent> events(pending.begin(), pending.end());
+        for (const auto& event : events) {
+            if (event.sequence <= lastInput)
+                continue;
+            lastInput = event.sequence;
+            if (auto* mouse = std::get_if<PointerEvent>(&event.data))
+                pointer(*mouse, transform, handler, bool(write));
+            else
+                edit(event.data, scope, write);
+        }
+    }
+
+    void update(DrawContext& frame, const PropertyValue& scope, const HandlerLookup& handler, const TextWriter& write) {
         const Transform transform(canvas, window->windowSize(), frame.framebufferSize());
         if (transform.visible.empty()) {
             captured = 0;
+            editor = {};
             mesh = {};
             hits.clear();
             haveLayout = false;
@@ -886,25 +1145,35 @@ struct CanvasRenderer::Impl {
         }
 
         const auto mouse = transform.fromWindow(window->mousePosition());
+        const bool writable = bool(write);
+        if (!writable)
+            editor = {};
         if (!haveLayout) {
             const HoverPath empty;
-            Layout initial(fonts, scope, transform, empty, 0, false);
+            Layout initial(fonts, scope, transform, empty, 0, editor, writable, false);
             canvas.accept(initial);
             hits = std::move(initial.hits);
         }
-        input(transform, handler);
+        if (captured) {
+            const auto* target = findNode(canvas, captured);
+            if (!target || (target->onClick.empty() && !(writable && dynamic_cast<const TextInput*>(target))))
+                captured = 0;
+        }
+        if (editor.field && !findNode(canvas, editor.field))
+            editor = {};
+        input(transform, scope, handler, write);
         syncFonts();
         auto pressedAt = [&](const std::vector<Hit>& targets) {
             return transform.visible.contains(mouse) && containsHit(targets, captured, mouse) ? captured : 0;
         };
         auto hover = hoverPath(hits, mouse);
         auto pressed = pressedAt(hits);
-        Layout layout(fonts, scope, transform, hover, pressed);
+        Layout layout(fonts, scope, transform, hover, pressed, editor, writable);
         canvas.accept(layout);
         auto current = hoverPath(layout.hits, mouse);
         auto currentPressed = pressedAt(layout.hits);
         if (current != hover || currentPressed != pressed) {
-            Layout resized(fonts, scope, transform, current, currentPressed);
+            Layout resized(fonts, scope, transform, current, currentPressed, editor, writable);
             canvas.accept(resized);
             hits = std::move(resized.hits);
             mesh = std::move(resized.mesh);
@@ -912,6 +1181,10 @@ struct CanvasRenderer::Impl {
             hits = std::move(layout.hits);
             mesh = std::move(layout.mesh);
         }
+        if (editor.field && std::ranges::none_of(hits, [&](const Hit& hit) {
+                return hit.id == editor.field && !hit.caretColumns.empty();
+            }))
+            editor = {};
         haveLayout = true;
         auto fb = transform.framebuffer;
         geometry = {
@@ -967,8 +1240,9 @@ CanvasRenderer::CanvasRenderer(const Canvas& canvas, ResourceGroup& resources, S
 
 CanvasRenderer::~CanvasRenderer() = default;
 
-void CanvasRenderer::update(DrawContext& frame, const PropertyValue& object, const HandlerLookup& handler) {
-    impl->update(frame, object, handler);
+void CanvasRenderer::update(DrawContext& frame, const PropertyValue& object, const HandlerLookup& handler,
+                            const TextWriter& write) {
+    impl->update(frame, object, handler, write);
 }
 
 void CanvasRenderer::draw(DrawContext& frame) { impl->draw(frame); }

@@ -21,6 +21,22 @@ struct AppModel {
 
 PointModel property(const AppModel& app, std::string_view) { return app.point; }
 
+struct EditableModel {
+    std::string name;
+};
+
+std::string_view property(const EditableModel& model, std::string_view name) {
+    if (name != "name")
+        throw std::invalid_argument("unknown property");
+    return model.name;
+}
+
+void setProperty(EditableModel& model, std::string_view name, std::string_view text) {
+    if (name != "name")
+        throw std::invalid_argument("unknown property");
+    model.name = text;
+}
+
 struct Counter : hotfish::canvas::NodeVisitor {
     int rectangles = 0, lines = 0, points = 0;
 
@@ -71,6 +87,10 @@ int testCanvasSubpasses() {
     plain.size = Coordinates{200.0f, 30.0f};
     PropertyBag root;
     root.set("name", "Canvas");
+    auto& input = canvas.add<TextInput>();
+    input.position = Coordinates{20.0f, 100.0f};
+    input.size = Coordinates{200.0f, 30.0f};
+    input.valueBinding = "name";
 
     const std::filesystem::path assets(HOTFISH_CANVAS_TEST_FONTS);
     const auto image = assets / "OpenSans-Regular.png", metrics = assets / "OpenSans-Regular.json";
@@ -237,6 +257,35 @@ int main(int argc, char** argv) {
         expect(toString(property(app, "name")) == "new");
         expect(!property(app, "missing"));
         expect(throws<std::invalid_argument>([&] { toFloat(property(app, "name")); }));
+    };
+
+    "edits nested bindings and preserves independent copies of a bag"_test = [] {
+        PropertyBag root;
+        PropertyBag user;
+        user.set("details", EditableModel{"Before"});
+        root.set("user", user);
+        auto copy = root;
+        setProperty(copy, "user.details.name", "Après");
+        const auto read = [](const PropertyBag& bag) {
+            return toString(property(property(property(bag, "user"), "details"), "name"));
+        };
+        expect(read(copy) == "Après");
+        expect(read(root) == "Before");
+        expect(throws<std::invalid_argument>([&] { setProperty(copy, "user.missing.name", "x"); }));
+        expect(read(copy) == "Après");
+    };
+
+    "replaces selections in Unicode scalar units and clamps after external changes"_test = [] {
+        hotfish::canvas::detail::TextEditor editor;
+        std::u32string text = U"aé😀z";
+        editor.move(3);
+        editor.move(1, true);
+        expect(editor.replace(text, U"中"));
+        expect(text == U"a中z");
+        expect(eq(editor.caret, std::size_t{2}));
+        editor.clamp(1);
+        expect(eq(editor.anchor, std::size_t{1}));
+        expect(!editor.replace(text, {}));
     };
 
     "adapts application types with free functions"_test = [] {

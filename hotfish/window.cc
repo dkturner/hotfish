@@ -245,8 +245,12 @@ public:
         dscroll.y = scroll.y;
         scroll = {};
         glfwPollEvents();
+        inputFrame.clear();
+        inputPending.swap(inputFrame);
         pointerFrame.clear();
-        pointerPending.swap(pointerFrame);
+        for (const auto& event : inputFrame)
+            if (const auto* pointer = std::get_if<hotfish::PointerEvent>(&event.data))
+                pointerFrame.push_back(*pointer);
         for (auto dc : dcPool)
             dc->collectCompleted();
     }
@@ -294,6 +298,17 @@ public:
 
     std::span<const hotfish::PointerEvent> pointerEvents() const override {
         return pointerFrame;
+    }
+
+    std::span<const hotfish::WindowInputEvent> inputEvents() const override { return inputFrame; }
+
+    std::string clipboardText() const override {
+        const auto* text = glfwGetClipboardString(window);
+        return text ? text : "";
+    }
+
+    void setClipboardText(std::string_view text) override {
+        glfwSetClipboardString(window, std::string(text).c_str());
     }
 
     hotfish::KeyboardModifierState keyboardModifiers() override {
@@ -495,7 +510,9 @@ private:
     bool firstShow = true;
     bool glfwInitialized = false;
     hotfish::WindowCoordinate scroll, dscroll;
-    std::vector<hotfish::PointerEvent> pointerPending, pointerFrame;
+    std::vector<hotfish::PointerEvent> pointerFrame;
+    std::vector<hotfish::WindowInputEvent> inputPending, inputFrame;
+    std::uint64_t inputSequence = 0;
 
     void initVulkan(const char* title, int desiredWidth, int desiredHeight,
                     hotfish::WindowCreateFlags flags) {
@@ -538,6 +555,7 @@ private:
         glfwSetWindowUserPointer(this->window, this);
         glfwSetScrollCallback(this->window, scrollCallback);
         glfwSetKeyCallback(this->window, keyCallback);
+        glfwSetCharCallback(this->window, charCallback);
         glfwSetMouseButtonCallback(this->window, mouseButtonCallback);
         glfwSetWindowFocusCallback(this->window, focusCallback);
         scroll = dscroll = {};
@@ -843,8 +861,42 @@ private:
         me->scroll.y += yoffset;
     }
 
-    static void keyCallback(GLFWwindow* window, int key, int scancode, int action, int mods) {
-        auto me = reinterpret_cast<VulkanWindow*>(glfwGetWindowUserPointer(window));
+    void queueInput(hotfish::WindowInputEvent::Data event) {
+        inputPending.push_back({++inputSequence, event});
+    }
+
+    static void keyCallback(GLFWwindow* window, int key, int, int action, int mods) {
+        if (action != GLFW_PRESS && action != GLFW_REPEAT)
+            return;
+        const bool shortcut = (mods & (GLFW_MOD_CONTROL | GLFW_MOD_SUPER)) && !(mods & GLFW_MOD_ALT);
+        if (!shortcut && (key == GLFW_KEY_A || key == GLFW_KEY_C || key == GLFW_KEY_V || key == GLFW_KEY_X))
+            return;
+        using Key = hotfish::EditKeyEvent::Key;
+        Key editKey;
+        switch (key) {
+        case GLFW_KEY_LEFT: editKey = Key::left; break;
+        case GLFW_KEY_RIGHT: editKey = Key::right; break;
+        case GLFW_KEY_HOME: editKey = Key::home; break;
+        case GLFW_KEY_END: editKey = Key::end; break;
+        case GLFW_KEY_BACKSPACE: editKey = Key::backspace; break;
+        case GLFW_KEY_DELETE: editKey = Key::deleteForward; break;
+        case GLFW_KEY_TAB: editKey = Key::tab; break;
+        case GLFW_KEY_ENTER:
+        case GLFW_KEY_KP_ENTER: editKey = Key::enter; break;
+        case GLFW_KEY_ESCAPE: editKey = Key::escape; break;
+        case GLFW_KEY_A: editKey = Key::a; break;
+        case GLFW_KEY_C: editKey = Key::c; break;
+        case GLFW_KEY_V: editKey = Key::v; break;
+        case GLFW_KEY_X: editKey = Key::x; break;
+        default: return;
+        }
+        auto* self = static_cast<VulkanWindow*>(glfwGetWindowUserPointer(window));
+        self->queueInput(hotfish::EditKeyEvent{editKey, hotfish::KeyboardModifierState(mods)});
+    }
+
+    static void charCallback(GLFWwindow* window, unsigned int codepoint) {
+        auto* self = static_cast<VulkanWindow*>(glfwGetWindowUserPointer(window));
+        self->queueInput(static_cast<char32_t>(codepoint));
     }
 
     static void mouseButtonCallback(GLFWwindow* window, int button, int action, int) {
@@ -852,14 +904,14 @@ private:
             return;
         auto* self = static_cast<VulkanWindow*>(glfwGetWindowUserPointer(window));
         using Type = hotfish::PointerEvent::Type;
-        self->pointerPending.push_back({
+        self->queueInput(hotfish::PointerEvent{
             action == GLFW_PRESS ? Type::press : Type::release, self->mousePosition()});
     }
 
     static void focusCallback(GLFWwindow* window, int focused) {
         if (!focused) {
             auto* self = static_cast<VulkanWindow*>(glfwGetWindowUserPointer(window));
-            self->pointerPending.push_back({hotfish::PointerEvent::Type::cancel, {}});
+            self->queueInput(hotfish::PointerEvent{hotfish::PointerEvent::Type::cancel, {}});
         }
     }
 };

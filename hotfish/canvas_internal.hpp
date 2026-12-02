@@ -23,7 +23,7 @@ inline void overlayStyle(Style& base, const Style& rule) {
 }
 
 inline Style resolveStyle(const Node& node, std::string_view tag, const Style& inherited,
-                          std::span<const StyleRule> rules, bool hovered, bool active) {
+                          std::span<const StyleRule> rules, bool hovered, bool active, bool focused = false) {
     Style result;
     result.color = inherited.color;
     result.fontSize = inherited.fontSize;
@@ -31,13 +31,13 @@ inline Style resolveStyle(const Node& node, std::string_view tag, const Style& i
     result.textAlign = inherited.textAlign;
     // Apply rules in specificity order. Source order breaks ties.
     for (bool stateRule : {false, true}) {
-        if (stateRule && !hovered && !active)
+        if (stateRule && !hovered && !active && !focused)
             break;
         for (bool classRule : {false, true}) {
             for (const auto& rule : rules) {
                 const bool hasClass = !rule.className.empty();
-                if ((rule.hover || rule.active) != stateRule || (rule.hover && !hovered) ||
-                    (rule.active && !active) || hasClass != classRule)
+                if ((rule.hover || rule.active || rule.focus) != stateRule || (rule.hover && !hovered) ||
+                    (rule.active && !active) || (rule.focus && !focused) || hasClass != classRule)
                     continue;
                 const bool matches = hasClass ? std::ranges::find(node.classes, rule.className) != node.classes.end()
                                                : rule.tagName == tag;
@@ -116,6 +116,34 @@ decltype(auto) resolve(const PropertyValue& scope, std::string_view path, Callba
         return callback(result);
     return resolve(result, path.substr(dot + 1), callback);
 }
+
+struct TextEditor {
+    std::uint64_t field = 0;
+    std::size_t caret = 0, anchor = 0;
+    float scroll = 0;
+
+    void clamp(std::size_t length) {
+        caret = std::min(caret, length);
+        anchor = std::min(anchor, length);
+    }
+
+    std::pair<std::size_t, std::size_t> selection() const { return std::minmax(caret, anchor); }
+
+    void move(std::size_t to, bool extend = false) {
+        caret = to;
+        if (!extend)
+            anchor = to;
+    }
+
+    bool replace(std::u32string& text, std::u32string_view replacement) {
+        auto [first, last] = selection();
+        const bool changed = std::u32string_view(text).substr(first, last - first) != replacement;
+        if (changed)
+            text.replace(first, last - first, replacement);
+        move(first + replacement.size());
+        return changed;
+    }
+};
 
 } // namespace hotfish::canvas::detail
 

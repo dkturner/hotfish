@@ -226,10 +226,13 @@ void loadStyle(Canvas& canvas, const std::filesystem::path& file) {
         } else if (selector.ends_with(":active")) {
             selector.remove_suffix(7);
             rule.active = true;
+        } else if (selector.ends_with(":focus")) {
+            selector.remove_suffix(6);
+            rule.focus = true;
         }
         const bool root = selector == "canvas";
-        if (root && (rule.hover || rule.active))
-            fail(source, "the canvas selector does not support pointer states");
+        if (root && (rule.hover || rule.active || rule.focus))
+            fail(source, "the canvas selector does not support input states");
         if (!root) {
             const bool classSelector = selector.starts_with('.');
             if (classSelector)
@@ -388,12 +391,15 @@ private:
             fail(location, "invalid parent for " + std::string(name));
         Element element{};
         Point* point = nullptr;
+        TextInput* input = nullptr;
         if (name == "rectangle")
             element.node = element.container = &parent->add<Rectangle>();
         else if (name == "polyline")
             element.node = element.container = &parent->add<Polyline>();
         else if (name == "text")
             element.node = element.text = &parent->add<Text>();
+        else if (name == "input")
+            element.node = input = &parent->add<TextInput>();
         else if (name == "point")
             element.node = point = &parent->add<Point>();
         else
@@ -413,11 +419,17 @@ private:
                 node.onClick = bindingPath(value, location);
             else if (point && key == "list-binding")
                 point->listBinding = bindingPath(value, location);
+            else if (input && key == "value")
+                input->valueBinding = bindingPath(value, location);
+            else if (input && key == "placeholder")
+                input->placeholder = value;
             else
                 fail(location, "unsupported " + std::string(name) + " attribute '" + std::string(key) + "'");
         }
         if (point && !point->position)
             fail(location, "a point requires a position");
+        if (input && input->valueBinding.empty())
+            fail(location, "an input requires a value binding");
         stack.push_back(element);
     }
 };
@@ -436,6 +448,10 @@ public:
                 add(part, BindingType::text, text.source);
         });
     }
+    void visit(const TextInput& input) override {
+        node(input);
+        add(input.valueBinding, BindingType::text, input.source, {}, true);
+    }
     void visit(const Point& point) override {
         std::string prefix;
         if (!point.listBinding.empty()) {
@@ -447,12 +463,14 @@ public:
 
 private:
     void add(std::string_view path, BindingType type, const SourceLocation& source,
-             std::string_view prefix = {}) {
+             std::string_view prefix = {}, bool writable = false) {
         detail::validatePath(path, source);
         auto name = std::string(prefix) + std::string(path);
         auto same = [&](const auto& item) { return item.path == name && item.type == type; };
-        if (std::ranges::find_if(items, same) == items.end())
-            items.push_back({std::move(name), type, source});
+        if (auto found = std::ranges::find_if(items, same); found != items.end())
+            found->writable |= writable;
+        else
+            items.push_back({std::move(name), type, source, writable});
     }
 
     void numbers(const std::optional<Coordinates>& coords, const SourceLocation& source,

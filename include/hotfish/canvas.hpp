@@ -79,11 +79,13 @@ struct BindingRequirement {
     std::string path;       ///< Dotted binding path or event name.
     BindingType type;       ///< Expected binding type.
     SourceLocation source; ///< Location of the declaration.
+    bool writable = false; ///< The Canvas can write edited text back to this binding.
 };
 
 struct Canvas;
 struct Rectangle;
 struct Text;
+struct TextInput;
 struct Polyline;
 struct Point;
 namespace detail { struct FontData; }
@@ -96,6 +98,7 @@ public:
     virtual void visit(const Text&) {}
     virtual void visit(const Polyline&) {}
     virtual void visit(const Point&) {}
+    virtual void visit(const TextInput&) {}
 };
 
 /// Base class for an element in a Canvas tree.
@@ -137,13 +140,14 @@ public:
     }
 };
 
-/// A stylesheet rule for a tag or class, with an optional pointer state.
+/// A stylesheet rule for a tag or class, with an optional input state.
 struct StyleRule {
     std::string className;  ///< Class name matched by the rule.
     bool hover = false;     ///< Restrict the rule to elements under the pointer.
     Style style;            ///< Style applied when the rule matches.
     bool active = false;  ///< The node has pointer capture and the pointer is inside its bounds.
     std::string tagName;    ///< Element tag matched when the class name is empty.
+    bool focus = false;    ///< Restrict the rule to the text field with keyboard focus.
 };
 
 /// The root of a declarative 2D overlay tree.
@@ -183,6 +187,13 @@ struct Text final : Node {
     void accept(NodeVisitor& visitor) const override { visitor.visit(*this); }
 };
 
+/// An editable single-line text field backed by a writable binding.
+struct TextInput final : Node {
+    std::string valueBinding; ///< Dotted path to the text property, without the `${}` delimiters.
+    std::string placeholder;  ///< Text shown while the bound value is empty.
+    void accept(NodeVisitor& visitor) const override { visitor.visit(*this); }
+};
+
 /// An ordered sequence of straight segments with an optional fill.
 struct Polyline final : Container {
     void accept(NodeVisitor& visitor) const override { visitor.visit(*this); }
@@ -213,17 +224,21 @@ public:
                                   std::istream& atlasImage, std::istream& atlasMetrics);
     HOTFISH_PUBLIC ~CanvasRenderer();
 
-    /// Process pointer input and evaluate bindings for this frame.
+    /// Process pointer and keyboard input and evaluate bindings for this frame.
     /// @param frame Drawing context for the frame to update.
     /// @param object Binding source. Custom objects may define
-    /// eventHandler(T&, string_view) returning EventHandler.
+    /// eventHandler(T&, string_view) returning EventHandler and
+    /// setProperty(T&, string_view path, string_view value) for editing text.
     template <typename T>
     void update(DrawContext& frame, T& object) {
+        TextWriter write;
+        if constexpr (requires(std::string_view path, std::string_view value) { setProperty(object, path, value); })
+            write = [&object](std::string_view path, std::string_view value) { setProperty(object, path, value); };
         update(frame, PropertyValue::borrow(object), [&object](std::string_view name) -> EventHandler {
             if constexpr (requires { eventHandler(object, name); })
                 return eventHandler(object, name);
             return {};
-        });
+        }, write);
     }
 
     /// Draw the updated Canvas into the layer subpass and composite it over the scene.
@@ -231,7 +246,8 @@ public:
 
 private:
     using HandlerLookup = std::function<EventHandler(std::string_view)>;
-    HOTFISH_PUBLIC void update(DrawContext&, const PropertyValue&, const HandlerLookup&);
+    using TextWriter = std::function<void(std::string_view, std::string_view)>;
+    HOTFISH_PUBLIC void update(DrawContext&, const PropertyValue&, const HandlerLookup&, const TextWriter&);
     struct Impl;
     std::unique_ptr<Impl> impl;
 };

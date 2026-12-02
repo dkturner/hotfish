@@ -17,6 +17,7 @@
 #include <string>
 #include <utility>
 #include <vector>
+#include <variant>
 #include <hotfish/platform.hpp>
 
 namespace hotfish {
@@ -1133,7 +1134,21 @@ public:
     }
 
 private:
-    Value value;
+    Value value{};
+};
+
+/// A key press or repeat used to navigate or edit text.
+struct EditKeyEvent {
+    enum class Key { left, right, home, end, backspace, deleteForward, tab, enter, escape, a, c, v, x };
+    Key key;
+    KeyboardModifierState modifiers;
+};
+
+/// An ordered window input event. Text is delivered as a Unicode code point.
+struct WindowInputEvent {
+    using Data = std::variant<PointerEvent, EditKeyEvent, char32_t>;
+    std::uint64_t sequence; ///< Monotonically increasing within the window, starting at one.
+    Data data;
 };
 
 /// Mouse button state observed by the window.
@@ -1217,6 +1232,12 @@ class Window : public Device {
     virtual MouseButtonState mouseButtons() = 0;
     /// Primary-button events and focus loss collected by the last pollEvents().
     virtual std::span<const PointerEvent> pointerEvents() const { return {}; }
+    /// Pointer events, editing keys and committed text from the last poll, in delivery order.
+    virtual std::span<const WindowInputEvent> inputEvents() const { return {}; }
+    /// Read UTF-8 text from the system clipboard.
+    virtual std::string clipboardText() const { return {}; }
+    /// Set the system clipboard's UTF-8 text.
+    virtual void setClipboardText(std::string_view text) {}
     /// Get the current keyboard modifier state.
     virtual KeyboardModifierState keyboardModifiers() = 0;
     /// Get the scroll offset collected by the last event poll.

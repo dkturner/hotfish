@@ -191,6 +191,29 @@ class PythonBindings(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "image dimensions"):
             document.addFont("Interface Sans", io.BytesIO(image.read_bytes()), io.StringIO(json.dumps(metadata)))
 
+    def test_canvas_text_input(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            document = path / "ui.xml"
+            document.write_text('<canvas stylesheet="ui.css"><text>${user.name}</text>'
+                                '<input value="${user.name}" placeholder="Name" size="200,30"/></canvas>',
+                                encoding="utf-8")
+            (path / "ui.css").write_text("input:focus { border: 1px solid blue; }", encoding="utf-8")
+            ui = canvas.Canvas.load(document)
+            field = ui.children[1]
+            self.assertIsInstance(field, canvas.TextInput)
+            self.assertEqual(field.valueBinding, "user.name")
+            self.assertEqual(field.placeholder, "Name")
+            self.assertTrue(ui.stylesheet[0].focus)
+            [binding] = ui.bindingRequirements()
+            self.assertEqual(binding.path, "user.name")
+            self.assertTrue(binding.writable)
+            added = ui.addTextInput("email", (12, 40), (200, 30), placeholder="Email")
+            self.assertEqual(added.valueBinding, "email")
+            document.write_text('<canvas><input placeholder="Name"/></canvas>', encoding="utf-8")
+            with self.assertRaisesRegex(RuntimeError, "input requires a value binding"):
+                canvas.Canvas.load(document)
+
     def test_headless_tensor_program(self):
         try:
             device = direct.Device(validation=True)
@@ -324,6 +347,7 @@ def render():
     graph.camera((0, -30, 20), (0, 0, 0))
     layer, destination = scene_pass.addSubpass(), scene_pass.addSubpass()
     document = canvas.Canvas.load(ASSETS / "canvas-ui.xml")
+    document.addTextInput("teapot.name", (30, 820), (240, 40), placeholder="Name")
     image = FONTS / "OpenSans-Regular.png"
     metrics = FONTS / "OpenSans-Regular.json"
     ui = canvas.CanvasRenderer(document, holder, scene_pass.getSubpass(layer.index() - 1), layer, destination,

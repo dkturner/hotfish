@@ -56,6 +56,8 @@ public:
     std::vector<PropertyValue> elements() const { return require().listValues(); }
 
 private:
+    friend class PropertyBag;
+
     struct Interface {
         virtual ~Interface() = default;
         virtual PropertyValue lookup(std::string_view name) const = 0;
@@ -63,6 +65,7 @@ private:
         virtual double floatValue() const = 0;
         virtual std::int64_t intValue() const = 0;
         virtual std::vector<PropertyValue> listValues() const = 0;
+        virtual PropertyValue withText(std::string_view path, std::string_view text) const = 0;
     };
 
     std::shared_ptr<const Interface> impl;
@@ -150,6 +153,15 @@ private:
             }
             throw std::invalid_argument("expected an ordered list");
         }
+
+        PropertyValue withText(std::string_view path, std::string_view text) const override {
+            if constexpr (std::copy_constructible<T> && requires(T& object) { setProperty(object, path, text); }) {
+                auto copy = value;
+                setProperty(copy, path, text);
+                return PropertyValue(std::move(copy));
+            }
+            throw std::invalid_argument("expected a writable parent property");
+        }
     };
 };
 
@@ -179,6 +191,19 @@ public:
     friend EventHandler eventHandler(const PropertyBag& bag, std::string_view name) {
         auto it = bag.handlers.find(name);
         return it == bag.handlers.end() ? EventHandler{} : it->second;
+    }
+
+    /// Write a string to a binding path. Intermediate properties must already exist and be writable.
+    friend void setProperty(PropertyBag& bag, std::string_view path, std::string_view text) {
+        auto dot = path.find('.');
+        if (dot == path.npos) {
+            bag.set(path, text);
+            return;
+        }
+        auto parent = bag.properties.find(path.substr(0, dot));
+        if (parent == bag.properties.end())
+            throw std::invalid_argument("missing parent property '" + std::string(path.substr(0, dot)) + "'");
+        parent->second = parent->second.require().withText(path.substr(dot + 1), text);
     }
 
 private:
