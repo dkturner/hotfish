@@ -1,7 +1,57 @@
-canvas { canvas-opacity: 0.5; }
-.panel { background: #ffffff; corner-radius: 10px; }
-.heading { font-family: 'Gill Sans', 'Gill Sans MT', Calibri, 'Trebuchet MS', sans-serif; font-size: 18px; text-align: center; color: black; }
-.button { background: #aaaaaa; border: 1px solid black; corner-radius: 3px; color: black; text-align: center; }
-.button:hover { background: #88ccff; }
-.chart { background: #ffffff; border: 1px solid black; color: black; }
-.series { color: red; }
+canvas { canvas-opacity: 0.96; }
+
+.scrim { background: linear-gradient(158deg, #081b3088, #05131c37); }
+
+.header {
+    background: linear-gradient(150deg, #223a4cf5, #0b1a28f5);
+    border: 1px solid #526b7ebf;
+    border-radius: 22px;
+    box-shadow: 0 14px 30px -3px #020811c2, inset 0 2px 2px #d3efff3b;
+}
+
+.accent {
+    background: linear-gradient(#dbfff5, #62ddc7);
+    border-radius: 2px;
+    box-shadow: 0 0 14px 2px #5bf5d378;
+}
+
+.heading {
+    color: #f3f9ff;
+    font-family: 'Open Sans', sans-serif;
+    font-size: 49px;
+}
+
+.button {
+    background: linear-gradient(#a4ebdb, #55c2aa);
+    color: #071e23;
+    border: 1px solid #bcf8e685;
+    border-radius: 13px;
+    box-shadow: 0 6px 13px #021016a8, inset 0 2px 1px #ffffff65, inset 0 -3px 2px #075e5342;
+    font-size: 25px;
+    text-align: center;
+}
+.button:hover {
+    background: linear-gradient(#dbfff3, #69ebd0);
+    box-shadow: 0 5px 15px #48d9b96b, inset 0 2px 1px #ffffffb3, inset 0 -3px 2px #075e5342;
+}
+.button:active {
+    background: linear-gradient(#2f9381, #65c7b1);
+    border: 1px solid #9de5d88c;
+    box-shadow: 0 1px 3px #051a1a8a, inset 0 4px 5px #063e386e, inset 0 -1px 1px #d4fff257;
+}
+
+.chart {
+    background: linear-gradient(151deg, #19374bfb, #091726);
+    border: 1px solid #7894a664;
+    border-radius: 24px;
+    box-shadow: 0 24px 38px -8px #010812c4, inset 0 2px 4px #cceaff30, inset 0 -3px 4px #01070f75;
+}
+.chart-title { color: #edf7ff; font-size: 34px; }
+.grid { background: #a6c9df31; }
+.baseline { background: #afcfe86c; }
+.area { background: linear-gradient(#65e5cf66, #65e5cf00); stroke-width: 0; }
+.series { color: #88efd7; stroke-width: 4px; }
+.value-label { color: #aac2d1; font-size: 22px; text-align: right; }
+.month-label { color: #aac2d1; font-size: 22px; }
+.center { text-align: center; }
+.end { text-align: right; }

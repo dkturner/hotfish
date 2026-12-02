@@ -7,7 +7,9 @@
 
 #include <algorithm>
 #include <fstream>
+#include <numbers>
 #include <numeric>
+#include <ranges>
 #include <unordered_map>
 
 extern "C" {
@@ -227,29 +229,57 @@ Color linear(Color color) {
     return {srgbToLinear(color[0]), srgbToLinear(color[1]), srgbToLinear(color[2]), color[3]};
 }
 
-enum class Shape { solid, rectangle, glyph };
+struct Paint {
+    Color first, last;
+    std::array<float, 4> effect{};
+
+    explicit Paint(Color color) : first(linear(color)), last(first) {}
+    Paint(Color first, Color last, std::array<float, 4> effect)
+        : first(linear(first)), last(linear(last)), effect(effect) {}
+
+    bool visible() const { return first[3] > 0 || last[3] > 0; }
+};
+
+Paint backgroundPaint(const Style& style, Box box) {
+    if (style.backgroundGradient && !box.empty()) {
+        const auto& gradient = *style.backgroundGradient;
+        const float angle = std::remainder(gradient.angle, 360.0f) * std::numbers::pi_v<float> / 180;
+        Vec direction{std::sin(angle), -std::cos(angle)};
+        Vec size = box.end - box.start;
+        const float length = std::abs(direction.x) * size.x + std::abs(direction.y) * size.y;
+        Vec rate = direction * (1 / length);
+        float origin = 0.5f - dot((box.start + box.end) * 0.5f, rate);
+        return {gradient.start, gradient.end, {rate.x, rate.y, origin, 0}};
+    }
+    return Paint(style.background.value_or(Color{}));
+}
+
+enum class Shape { solid, rectangle, glyph, outerShadow, insetShadow };
 
 struct Vertex {
     Vec position, uv;
     Color color, border, parameters, clip;
     float shape;
+    Color endColor;
+    std::array<float, 4> effect;
 };
 
 struct Mesh {
     std::vector<Vertex> vertices;
 
-    static Vertex vertex(Vec position, Vec uv, Color color, Box clip, Shape shape,
+    static Vertex vertex(Vec position, Vec uv, const Paint& paint, Box clip, Shape shape,
                          Color border = {}, Color parameters = {}) {
-        return {position, uv, color, border, parameters,
-                {clip.start.x, clip.start.y, clip.end.x, clip.end.y}, static_cast<float>(shape)};
+        return {position, uv, paint.first, border, parameters,
+                {clip.start.x, clip.start.y, clip.end.x, clip.end.y}, static_cast<float>(shape),
+                paint.last, paint.effect};
     }
 
-    void solidTriangle(Vec a, Vec b, Vec c, Color color, Box clip) {
+    void solidTriangle(Vec a, Vec b, Vec c, const Paint& paint, Box clip) {
         for (auto position : {a, b, c})
-            vertices.push_back(vertex(position, {}, color, clip, Shape::solid));
+            vertices.push_back(vertex(position, {}, paint, clip, Shape::solid));
     }
 
-    void quad(Box position, Box uv, Color color, Box clip, Shape shape,
+    void quad(Box position, Box uv, const Paint& paint, Box clip, Shape shape,
               Color border = {}, Color parameters = {}) {
         const std::array<Vec, 4> points{
             position.start, Vec{position.end.x, position.start.y},
@@ -257,10 +287,10 @@ struct Mesh {
         const std::array<Vec, 4> texcoords{
             uv.start, Vec{uv.end.x, uv.start.y}, uv.end, Vec{uv.start.x, uv.end.y}};
         for (auto i : {0, 1, 2, 0, 2, 3})
-            vertices.push_back(vertex(points[i], texcoords[i], color, clip, shape, border, parameters));
+            vertices.push_back(vertex(points[i], texcoords[i], paint, clip, shape, border, parameters));
     }
 
-    void fill(std::vector<Vec> points, Color color, Box clip, const SourceLocation& source) {
+    void fill(std::vector<Vec> points, const Paint& paint, Box clip, const SourceLocation& source) {
         if (points.size() > 1 && points.front() == points.back())
             points.pop_back();
         if (points.size() < 3)
@@ -294,7 +324,7 @@ struct Mesh {
                 };
                 if (std::ranges::any_of(remaining, inside))
                     continue;
-                solidTriangle(a, b, c, color, clip);
+                solidTriangle(a, b, c, paint, clip);
                 break;
             }
             if (ear == remaining.end())
@@ -303,23 +333,25 @@ struct Mesh {
         }
     }
 
-    void stroke(const std::vector<Vec>& points, Color color, Box clip) {
-        if (points.size() < 2)
+    void stroke(const std::vector<Vec>& points, Color color, float width, Box clip) {
+        if (points.size() < 2 || width <= 0 || color[3] <= 0)
             return;
+        const Paint paint(color);
+        const float halfWidth = width * 0.5f;
         auto normal = [](Vec a, Vec b) {
             auto direction = b - a;
             return Vec{-direction.y, direction.x} * (1 / std::hypot(direction.x, direction.y));
         };
         Vec previousNormal = normal(points[0], points[1]);
-        Vec previousEdge = previousNormal * 0.5f;
+        Vec previousEdge = previousNormal * halfWidth;
         for (std::size_t i = 1; i < points.size(); ++i) {
             Vec next = previousNormal;
             if (i + 1 < points.size())
                 next = normal(points[i], points[i + 1]);
-            Vec edge = (previousNormal + next) * (0.5f / std::max(0.5f, 1 + dot(previousNormal, next)));
+            Vec edge = (previousNormal + next) * (halfWidth / std::max(0.5f, 1 + dot(previousNormal, next)));
             auto p = points[i - 1], q = points[i];
-            solidTriangle(p - previousEdge, p + previousEdge, q + edge, color, clip);
-            solidTriangle(p - previousEdge, q + edge, q - edge, color, clip);
+            solidTriangle(p - previousEdge, p + previousEdge, q + edge, paint, clip);
+            solidTriangle(p - previousEdge, q + edge, q - edge, paint, clip);
             previousNormal = next;
             previousEdge = edge;
         }
@@ -349,6 +381,13 @@ const Hit* findHit(const std::vector<Hit>& hits, Vec point) {
     return hit == hits.rend() ? nullptr : &*hit;
 }
 
+bool containsHit(const std::vector<Hit>& hits, std::uint64_t id, Vec point) {
+    if (!id)
+        return false;
+    auto hit = std::ranges::find(hits, id, &Hit::id);
+    return hit != hits.end() && hit->contains(point);
+}
+
 const Hit* parentOf(const std::vector<Hit>& hits, const Hit& hit) {
     return hit.parent == noParent ? nullptr : &hits[hit.parent];
 }
@@ -372,12 +411,17 @@ const Node* findNode(const Node& node, std::uint64_t id) {
 }
 
 void overlay(Style& base, const Style& rule) {
-    if (rule.background) base.background = rule.background;
+    if (rule.background || rule.backgroundGradient) {
+        base.background = rule.background;
+        base.backgroundGradient = rule.backgroundGradient;
+    }
     if (rule.color) base.color = rule.color;
     if (rule.border) base.border = rule.border;
     if (rule.cornerRadius) base.cornerRadius = rule.cornerRadius;
     if (rule.fontSize) base.fontSize = rule.fontSize;
     if (rule.textAlign) base.textAlign = rule.textAlign;
+    if (rule.boxShadows) base.boxShadows = rule.boxShadows;
+    if (rule.strokeWidth) base.strokeWidth = rule.strokeWidth;
 }
 
 class Layout : public NodeVisitor {
@@ -386,8 +430,9 @@ public:
     std::vector<Hit> hits;
 
     Layout(const Font& font, const PropertyValue& scope, const Transform& transform,
-           const HoverPath& hover, bool buildMesh = true)
-        : font(font), scope(scope), transform(transform), hover(hover), buildMesh(buildMesh) {}
+           const HoverPath& hover, std::uint64_t pressed, bool buildMesh = true)
+        : font(font), scope(scope), transform(transform), hover(hover), pressed(pressed),
+          buildMesh(buildMesh) {}
 
     void visit(const Canvas& canvas) override {
         stylesheet = &canvas.stylesheet;
@@ -403,15 +448,8 @@ public:
         auto style = styleFor(rect);
         auto radius = radiusInBox(style.cornerRadius.value_or(0), box);
         const auto id = hit(rect, box, radius);
-        auto fill = linear(style.background.value_or(Color{}));
-        auto border = style.border.value_or(Border{});
-        if (buildMesh && (fill[3] > 0 || border.width > 0)) {
-            auto half = (box.end - box.start) * 0.5f;
-            Vec pad{1 / transform.scale.x, 1 / transform.scale.y};
-            mesh.quad({box.start - pad, box.end + pad},
-                      {{-half.x - pad.x, -half.y - pad.y}, half + pad}, fill, state.clip,
-                      Shape::rectangle, linear(border.color), {half.x, half.y, radius, border.width});
-        }
+        if (buildMesh)
+            paintRectangle(box, radius, style);
         auto previous = std::exchange(state, {box.start, box, state.clip.intersect(box), std::move(style), id});
         children(rect);
         state = std::move(previous);
@@ -456,14 +494,14 @@ public:
         case TextAlign::right: cursor += available - width * size; break;
         }
         const float baseline = (box.start.y + box.end.y - size * (font.ascender + font.descender)) * 0.5f;
-        const auto color = linear(style.color.value_or(Color{0, 0, 0, 1}));
+        const Paint paint(style.color.value_or(Color{0, 0, 0, 1}));
         previous = 0;
         for (const auto& glyph : glyphs) {
             cursor += size * font.kern(previous, glyph.codepoint);
             Vec origin{cursor, baseline};
             if (!glyph.plane.empty())
                 mesh.quad({origin + glyph.plane.start * size, origin + glyph.plane.end * size},
-                          glyph.uv, color, clip, Shape::glyph);
+                          glyph.uv, paint, clip, Shape::glyph);
             cursor += size * glyph.advance;
             previous = glyph.codepoint;
         }
@@ -492,9 +530,10 @@ public:
         }
         points.erase(std::unique(points.begin(), points.end()), points.end());
         auto style = styleFor(line);
-        if (style.background && (*style.background)[3] > 0)
-            mesh.fill(points, linear(*style.background), state.clip, line.source);
-        mesh.stroke(points, linear(style.color.value_or(Color{0, 0, 0, 1})), state.clip);
+        auto fill = backgroundPaint(style, box);
+        if (fill.visible())
+            mesh.fill(points, fill, state.clip, line.source);
+        mesh.stroke(points, style.color.value_or(Color{0, 0, 0, 1}), style.strokeWidth.value_or(1), state.clip);
     }
 
 private:
@@ -508,9 +547,49 @@ private:
     const PropertyValue& scope;
     const Transform& transform;
     const HoverPath& hover;
+    std::uint64_t pressed;
     bool buildMesh;
     const std::vector<StyleRule>* stylesheet;
     State state{};
+
+    void paintRectangle(Box box, float radius, const Style& style) {
+        auto half = (box.end - box.start) * 0.5f;
+        auto center = box.start + half;
+        const Vec pad{1 / transform.scale.x, 1 / transform.scale.y};
+        const Box antialiased{box.start - pad, box.end + pad};
+        auto border = style.border.value_or(Border{});
+        const Color parameters{half.x, half.y, radius, border.width};
+
+        auto draw = [&](Box area, const Paint& paint, Shape shape, Color edge = {}) {
+            if (!area.intersect(state.clip).empty())
+                mesh.quad(area, {area.start - center, area.end - center}, paint,
+                          state.clip, shape, edge, parameters);
+        };
+        auto drawShadows = [&](bool inset) {
+            if (!style.boxShadows)
+                return;
+            for (const auto& shadow : std::views::reverse(*style.boxShadows)) {
+                if (shadow.inset != inset || shadow.color[3] <= 0)
+                    continue;
+                const auto [x, y] = shadow.offset;
+                const float blur = std::max(0.0f, shadow.blur);
+                Paint paint(shadow.color, shadow.color, {x, y, blur, shadow.spread});
+                if (inset) {
+                    draw(antialiased, paint, Shape::insetShadow);
+                } else if (half.x + shadow.spread > 0 && half.y + shadow.spread > 0) {
+                    const Vec shift{x, y};
+                    const float extent = shadow.spread + blur * 1.25f;
+                    const auto padding = pad + Vec{extent, extent};
+                    draw({box.start + shift - padding, box.end + shift + padding}, paint, Shape::outerShadow);
+                }
+            }
+        };
+        drawShadows(false);
+        const auto fill = backgroundPaint(style, box);
+        if (fill.visible() || border.width > 0)
+            draw(antialiased, fill, Shape::rectangle, linear(border.color));
+        drawShadows(true);
+    }
 
     void children(const Container& container) {
         if (!state.clip.empty())
@@ -534,11 +613,13 @@ private:
         result.fontSize = state.style.fontSize;
         result.textAlign = state.style.textAlign;
         bool hovered = std::ranges::find(hover, node.id()) != hover.end();
-        for (bool hoverRule : {false, true}) {
-            if (hoverRule && !hovered)
+        const bool active = node.id() == pressed;
+        for (bool stateRule : {false, true}) {
+            if (stateRule && !hovered && !active)
                 break;
             for (const auto& rule : *stylesheet)
-                if (rule.hover == hoverRule &&
+                if ((rule.hover || rule.active) == stateRule && (!rule.hover || hovered) &&
+                    (!rule.active || active) &&
                     std::ranges::find(node.classes, rule.className) != node.classes.end())
                     overlay(result, rule.style);
         }
@@ -608,7 +689,9 @@ struct CanvasRenderer::Impl {
             {3, offsetof(Vertex, border), 4, DType::float32},
             {4, offsetof(Vertex, parameters), 4, DType::float32},
             {5, offsetof(Vertex, clip), 4, DType::float32},
-            {6, offsetof(Vertex, shape), 1, DType::float32}});
+            {6, offsetof(Vertex, shape), 1, DType::float32},
+            {7, offsetof(Vertex, endColor), 4, DType::float32},
+            {8, offsetof(Vertex, effect), 4, DType::float32}});
         builder->depthTest(false);
         builder->backfaceCull(false);
         builder->colorBlend(BlendOp::add, BlendFactor::one, BlendFactor::oneMinusSourceAlpha,
@@ -636,8 +719,11 @@ struct CanvasRenderer::Impl {
     }
 
     void input(const Transform& transform, const HandlerLookup& handler) {
-        if (captured && !findNode(canvas, captured))
-            captured = 0;
+        if (captured) {
+            const auto* target = findNode(canvas, captured);
+            if (!target || target->onClick.empty())
+                captured = 0;
+        }
         const auto pending = window->pointerEvents();
         const std::vector<PointerEvent> events(pending.begin(), pending.end());
         for (auto event : events) {
@@ -662,8 +748,7 @@ struct CanvasRenderer::Impl {
             }
 
             const auto id = std::exchange(captured, 0);
-            auto hit = std::ranges::find(hits, id, &Hit::id);
-            if (hit == hits.end() || !hit->contains(at) || !transform.visible.contains(at))
+            if (!transform.visible.contains(at) || !containsHit(hits, id, at))
                 continue;
             auto* node = findNode(canvas, id);
             if (!node || node->onClick.empty())
@@ -689,17 +774,22 @@ struct CanvasRenderer::Impl {
         const auto mouse = transform.fromWindow(window->mousePosition());
         if (!haveLayout) {
             const HoverPath empty;
-            Layout initial(font, scope, transform, empty, false);
+            Layout initial(font, scope, transform, empty, 0, false);
             canvas.accept(initial);
             hits = std::move(initial.hits);
         }
         input(transform, handler);
+        auto pressedAt = [&](const std::vector<Hit>& targets) {
+            return transform.visible.contains(mouse) && containsHit(targets, captured, mouse) ? captured : 0;
+        };
         auto hover = hoverPath(hits, mouse);
-        Layout layout(font, scope, transform, hover);
+        auto pressed = pressedAt(hits);
+        Layout layout(font, scope, transform, hover, pressed);
         canvas.accept(layout);
         auto current = hoverPath(layout.hits, mouse);
-        if (current != hover) {
-            Layout resized(font, scope, transform, current);
+        auto currentPressed = pressedAt(layout.hits);
+        if (current != hover || currentPressed != pressed) {
+            Layout resized(font, scope, transform, current, currentPressed);
             canvas.accept(resized);
             hits = std::move(resized.hits);
             mesh = std::move(resized.mesh);

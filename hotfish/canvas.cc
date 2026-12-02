@@ -33,13 +33,13 @@ float number(std::string_view value, const SourceLocation& source) {
     return result;
 }
 
-float pixels(std::string_view value, const SourceLocation& source) {
+float pixels(std::string_view value, const SourceLocation& source, bool allowNegative = false) {
     if (value.ends_with("px"))
         value.remove_suffix(2);
     else if (value != "0")
         fail(source, "expected a length in px");
     const float result = number(value, source);
-    if (result < 0)
+    if (result < 0 && !allowNegative)
         fail(source, "length cannot be negative");
     return result;
 }
@@ -88,10 +88,80 @@ std::string_view nextWord(std::string_view& text) {
     return word;
 }
 
+std::vector<std::string_view> commaSeparated(std::string_view value) {
+    std::vector<std::string_view> parts;
+    for (;;) {
+        auto comma = value.find(',');
+        parts.push_back(trim(value.substr(0, comma)));
+        if (comma == value.npos)
+            return parts;
+        value.remove_prefix(comma + 1);
+    }
+}
+
+LinearGradient gradient(std::string_view value, const SourceLocation& source) {
+    if (!value.ends_with(')'))
+        fail(source, "expected ')' after linear-gradient");
+    constexpr std::string_view prefix = "linear-gradient(";
+    auto parts = commaSeparated(value.substr(prefix.size(), value.size() - prefix.size() - 1));
+    float angle = 180;
+    if (parts.size() == 3) {
+        auto direction = parts.front();
+        if (direction.ends_with("deg"))
+            angle = number(direction.substr(0, direction.size() - 3), source);
+        else if (direction == "to top") angle = 0;
+        else if (direction == "to right") angle = 90;
+        else if (direction == "to bottom") angle = 180;
+        else if (direction == "to left") angle = 270;
+        else
+            fail(source, "expected a gradient angle in degrees or a side");
+    } else if (parts.size() != 2)
+        fail(source, "linear-gradient requires two colors");
+    return {color(parts[parts.size() - 2], source), color(parts.back(), source), angle};
+}
+
+std::vector<BoxShadow> shadows(std::string_view value, const SourceLocation& source) {
+    std::vector<BoxShadow> result;
+    if (value == "none")
+        return result;
+    for (auto entry : commaSeparated(value)) {
+        auto first = nextWord(entry);
+        const bool inset = first == "inset";
+        if (inset)
+            first = nextWord(entry);
+        auto x = pixels(first, source, true);
+        auto y = pixels(nextWord(entry), source, true);
+        auto last = nextWord(entry);
+        float blur = 0, spread = 0;
+        if (!trim(entry).empty()) {
+            blur = pixels(last, source);
+            last = nextWord(entry);
+        }
+        if (!trim(entry).empty()) {
+            spread = pixels(last, source, true);
+            last = nextWord(entry);
+        }
+        if (!trim(entry).empty())
+            fail(source, "unexpected value after box-shadow color");
+        result.push_back({{x, y}, blur, spread, color(last, source), inset});
+    }
+    return result;
+}
+
 void declaration(Style& style, std::string_view name, std::string_view value,
                  const SourceLocation& source) {
-    if (name == "background")
-        style.background = color(value, source);
+    if (name == "background") {
+        if (value.starts_with("linear-gradient(")) {
+            style.backgroundGradient = gradient(value, source);
+            style.background.reset();
+        } else {
+            style.background = color(value, source);
+            style.backgroundGradient.reset();
+        }
+    } else if (name == "box-shadow")
+        style.boxShadows = shadows(value, source);
+    else if (name == "stroke-width")
+        style.strokeWidth = pixels(value, source);
     else if (name == "color")
         style.color = color(value, source);
     else if (name == "corner-radius" || name == "border-radius")
@@ -157,6 +227,9 @@ void loadStyle(Canvas& canvas, const std::filesystem::path& file) {
             if (selector.ends_with(":hover")) {
                 selector.remove_suffix(6);
                 rule.hover = true;
+            } else if (selector.ends_with(":active")) {
+                selector.remove_suffix(7);
+                rule.active = true;
             }
             if (selector.empty() || selector.find_first_not_of(
                     "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_") != selector.npos)

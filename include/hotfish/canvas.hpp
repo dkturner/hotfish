@@ -23,6 +23,20 @@ struct Border {
     Color color;
 };
 
+/// A two-stop gradient. Angles run clockwise from bottom-to-top.
+struct LinearGradient {
+    Color start, end;
+    float angle = 180;
+};
+
+struct BoxShadow {
+    std::array<float, 2> offset;
+    float blur;
+    float spread;
+    Color color;
+    bool inset = false;
+};
+
 /// Colors are specified in sRGB. Lengths are in virtual canvas units.
 struct Style {
     std::optional<Color> background;
@@ -32,6 +46,11 @@ struct Style {
     std::optional<float> fontSize;
     std::optional<TextAlign> textAlign;
     std::vector<std::string> fontFamilies;
+    /// Takes precedence over a solid background when both are set.
+    std::optional<LinearGradient> backgroundGradient;
+    /// Rectangle shadows listed front to back within the outer and inset groups.
+    std::optional<std::vector<BoxShadow>> boxShadows;
+    std::optional<float> strokeWidth;
 };
 
 struct SourceLocation {
@@ -102,6 +121,7 @@ struct StyleRule {
     std::string className;
     bool hover = false;
     Style style;
+    bool active = false;  ///< The node has pointer capture and the pointer is inside its bounds.
 };
 
 struct Canvas final : Container {

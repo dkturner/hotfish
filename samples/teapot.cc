@@ -253,8 +253,8 @@ int main([[maybe_unused]] int argc, [[maybe_unused]] char** argv) {
                       "fonts/OpenSans-Regular.png", "fonts/OpenSans-Regular.json");
 
     std::vector<PropertyBag> prices;
-    for (auto point : {std::pair{0, 480}, {140, 460}, {310, 490}, {480, 355}, {660, 385},
-                       {830, 245}, {1030, 310}, {1190, 160}, {1420, 100}})
+    for (auto point : {std::pair{0, 287}, {76, 266}, {152, 294}, {228, 218}, {304, 239},
+                       {380, 151}, {456, 180}, {532, 93}, {608, 42}})
         prices.push_back(PropertyBag{}.set("x", point.first).set("y", point.second));
     PropertyBag bindings;
     auto setName = [&](std::string_view name) {
@@ -308,6 +308,10 @@ int main([[maybe_unused]] int argc, [[maybe_unused]] char** argv) {
                     glm::radians(45.0f),
                     windowSize.width / (float)windowSize.height,
                     0.1f, 1000.0f);
+#ifdef HOTFISH_CANVAS_SAMPLE
+            // Frame the rotating model in the space beside the chart.
+            mvp.proj[2][0] -= 0.41f;
+#endif
             mvp.projInv = glm::inverse(mvp.proj);
             lastWindowSize = windowSize;
         }

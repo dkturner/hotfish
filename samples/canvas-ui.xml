@@ -1,21 +1,39 @@
 <?xml version="1.0" encoding="utf-8"?>
 <canvas vsize="1600,900" scale="bestfit" stylesheet="canvas-ui.css">
-  <rectangle class="panel" position="10,10" size="1580,880">
-    <!-- text is positioned relative to the panel-class rectangle -->
-    <text class="heading" position="5,5" size="1570,20">${teapot.name}</text>
-    <rectangle class="button" position="740,30" size="100,20" onclick="${renamePlanet}">
-        <!-- text is positioned relative to the button-class rectangle and by default occupies the full size -->
-        <text>Rename</text>
+  <rectangle class="scrim" size="1600,900"/>
+  <rectangle class="header" position="56,48" size="1488,124">
+    <rectangle class="accent" position="28,33" size="4,58"/>
+    <text class="heading" position="54,18" size="1100,88">${teapot.name}</text>
+    <rectangle class="button" position="1257,31" size="200,62" onclick="${renamePlanet}">
+      <text>Rename</text>
     </rectangle>
-    <rectangle class="chart" position="50,55" size="1480,600">
-        <polyline class="axes" position="50,10" size="1420,560">
-            <point position="0,0"/>
-            <point position="0,560"/>
-            <point position="1420,560"/>
-        </polyline>
-        <polyline class="series" position="50,10" size="1420,560">
-            <point list-binding="${teapot.price}" position="${x},${y}"/>
-        </polyline>
-    </rectangle> <!-- .chart -->
-  </rectangle> <!-- .panel -->
+  </rectangle>
+  <rectangle class="chart" position="56,230" size="736,570">
+    <text class="chart-title" position="34,29" size="660,50">Price history</text>
+
+    <rectangle class="grid" position="87,127" size="608,1"/>
+    <rectangle class="grid" position="87,214.5" size="608,1"/>
+    <rectangle class="grid" position="87,302" size="608,1"/>
+    <rectangle class="grid" position="87,389.5" size="608,1"/>
+    <rectangle class="grid baseline" position="87,477" size="608,1"/>
+
+    <polyline class="area" position="87,127" size="608,350">
+      <point position="0,350"/>
+      <point list-binding="${teapot.price}" position="${x},${y}"/>
+      <point position="608,350"/>
+    </polyline>
+    <polyline class="series" position="87,127" size="608,350">
+      <point list-binding="${teapot.price}" position="${x},${y}"/>
+    </polyline>
+
+    <text class="value-label" position="24,110" size="46,34">100</text>
+    <text class="value-label" position="24,197.5" size="46,34">75</text>
+    <text class="value-label" position="24,285" size="46,34">50</text>
+    <text class="value-label" position="24,372.5" size="46,34">25</text>
+    <text class="value-label" position="24,460" size="46,34">0</text>
+    <text class="month-label" position="87,492" size="60,36">Jan</text>
+    <text class="month-label center" position="285,492" size="60,36">Apr</text>
+    <text class="month-label center" position="513,492" size="60,36">Jul</text>
+    <text class="month-label end" position="635,492" size="60,36">Sep</text>
+  </rectangle>
 </canvas>
