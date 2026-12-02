@@ -43,7 +43,7 @@ struct RenderGraphBuildData {
     std::unordered_map<Material*, int> matIndices;
     std::unordered_map<Technique*, int> teqSubpassIds;
     std::vector<ImageDataRef> images;
-    std::unordered_map<Technique*, DynamicStructArray> mas;
+    std::unordered_map<Technique*, DynamicGLSLStructArray> mas;
     std::vector<Buffer> buffers;
     std::vector<BufGroup> bufgroups;
     std::vector<BufAnimation> bufanims;
@@ -126,7 +126,7 @@ struct RenderGraphBuildData {
         return textureIndex(tex);
     }
 
-    DynamicStructArray& materialArray(Technique* technique) {
+    DynamicGLSLStructArray& materialArray(Technique* technique) {
         auto it = mas.find(technique);
         if (it != mas.end()) return it->second;
         if (technique) { 
@@ -158,7 +158,7 @@ struct RenderGraphBuildData {
         auto& ma = materialArray(teq);
         int idx = ma.size();
         matIndices[mat] = idx;
-        DynamicStruct mp = mat->params();
+        DynamicGLSLStruct mp = mat->params();
         if (teq) {
             auto& teqSlots = teq->configuration.textureSlots;
             for (int i = 0; i < teqSlots.size(); ++ i) {

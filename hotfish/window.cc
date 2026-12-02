@@ -190,6 +190,8 @@ public:
         dscroll.y = scroll.y;
         scroll = {};
         glfwPollEvents();
+        pointerFrame.clear();
+        pointerPending.swap(pointerFrame);
         for (auto dc : dcPool)
             dc->collectCompleted();
     }
@@ -233,6 +235,10 @@ public:
         if (glfwGetMouseButton(window, GLFW_MOUSE_BUTTON_MIDDLE) == GLFW_PRESS)
             state |= hotfish::MouseButtonState::MIDDLE_PRESSED;
         return state;
+    }
+
+    std::span<const hotfish::PointerEvent> pointerEvents() const override {
+        return pointerFrame;
     }
 
     hotfish::KeyboardModifierState keyboardModifiers() override {
@@ -429,6 +435,7 @@ private:
     bool firstShow = true;
     bool glfwInitialized = false;
     hotfish::WindowCoordinate scroll, dscroll;
+    std::vector<hotfish::PointerEvent> pointerPending, pointerFrame;
 
     void initVulkan(const char* title, int desiredWidth, int desiredHeight,
                     hotfish::WindowCreateFlags flags) {
@@ -471,6 +478,8 @@ private:
         glfwSetWindowUserPointer(this->window, this);
         glfwSetScrollCallback(this->window, scrollCallback);
         glfwSetKeyCallback(this->window, keyCallback);
+        glfwSetMouseButtonCallback(this->window, mouseButtonCallback);
+        glfwSetWindowFocusCallback(this->window, focusCallback);
         scroll = dscroll = {};
 
         VkApplicationInfo appInfo{};
@@ -815,6 +824,22 @@ private:
 
     static void keyCallback(GLFWwindow* window, int key, int scancode, int action, int mods) {
         auto me = reinterpret_cast<VulkanWindow*>(glfwGetWindowUserPointer(window));
+    }
+
+    static void mouseButtonCallback(GLFWwindow* window, int button, int action, int) {
+        if (button != GLFW_MOUSE_BUTTON_LEFT)
+            return;
+        auto* self = static_cast<VulkanWindow*>(glfwGetWindowUserPointer(window));
+        using Type = hotfish::PointerEvent::Type;
+        self->pointerPending.push_back({
+            action == GLFW_PRESS ? Type::press : Type::release, self->mousePosition()});
+    }
+
+    static void focusCallback(GLFWwindow* window, int focused) {
+        if (!focused) {
+            auto* self = static_cast<VulkanWindow*>(glfwGetWindowUserPointer(window));
+            self->pointerPending.push_back({hotfish::PointerEvent::Type::cancel, {}});
+        }
     }
 };
 

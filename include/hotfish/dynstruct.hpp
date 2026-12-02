@@ -155,8 +155,8 @@ inline NameDefValue<T> def(std::string_view name, const T& value) {
     return {glType<T>(), name, value};
 }
 
-struct DynamicStructArray;
-struct DynamicStruct;
+struct DynamicGLSLStructArray;
+struct DynamicGLSLStruct;
 
 /// @brief Layout of a data structure - compliant with GLSL 430 convention
 struct StructureLayout {
@@ -242,10 +242,10 @@ struct StructureLayout {
     inline std::size_t size() const { return m_defs.size(); }
 
     /// @brief Create an in-memory array of this structure
-    DynamicStructArray createArray(std::size_t n) const;
+    DynamicGLSLStructArray createArray(std::size_t n) const;
 
     /// @brief Create an in-memory dynamic structure for this layout
-    DynamicStruct createStruct() const;
+    DynamicGLSLStruct createStruct() const;
 
     /// @brief Implicit conversion to a vector of `NameDef`
     operator const std::vector<NameDef>&() const { return m_defs; }
@@ -291,7 +291,7 @@ struct StructureLayout {
 };
 
 /// @brief An array of in-memory structures, with layout defined by `StructureLayout`
-class DynamicStructArray {
+class DynamicGLSLStructArray {
     inline void guardBounds(std::size_t ofs, std::size_t memSize) const {
         if (ofs + memSize > m_data.size())
             throw std::logic_error("Invalid dynamic structure access");
@@ -301,7 +301,7 @@ public:
     /// @brief Proxy for an element of the array
     template <typename RefType>
     class ArrayElementRef {
-        friend class DynamicStructArray;
+        friend class DynamicGLSLStructArray;
         RefType ref;
         std::size_t baseOfs;
         ArrayElementRef(RefType ref, std::size_t baseOfs)
@@ -318,23 +318,23 @@ public:
     };
 
     /// @brief Default constructor - empty array
-    DynamicStructArray() : layout(), m_data(), n(0) {}
+    DynamicGLSLStructArray() : layout(), m_data(), n(0) {}
 
     /// @brief Construct a new array with the given layout
-    DynamicStructArray(const StructureLayout& layout, std::size_t n = 0)
+    DynamicGLSLStructArray(const StructureLayout& layout, std::size_t n = 0)
         : layout(layout),
           m_data(layout.byteSize() * n, 0),
           n(n) {}
 
     /// @brief Gets the structure at `index`
-    ArrayElementRef<DynamicStructArray&> operator[](int index) {
-        return ArrayElementRef<DynamicStructArray&>(*this,
+    ArrayElementRef<DynamicGLSLStructArray&> operator[](int index) {
+        return ArrayElementRef<DynamicGLSLStructArray&>(*this,
                                                     index * layout.byteSize());
     }
 
     /// @brief Gets the structure at `index`
-    ArrayElementRef<const DynamicStructArray&> operator[](int index) const {
-        return ArrayElementRef<const DynamicStructArray&>(
+    ArrayElementRef<const DynamicGLSLStructArray&> operator[](int index) const {
+        return ArrayElementRef<const DynamicGLSLStructArray&>(
             *this, index * layout.byteSize());
     }
 
@@ -441,7 +441,7 @@ public:
     /// @return The index to the first added element
     ///
     /// If the structure is not of the same type, an exception will be thrown
-    std::size_t append(const DynamicStructArray& s) {
+    std::size_t append(const DynamicGLSLStructArray& s) {
         if (this->layout != s.layout)
             throw std::invalid_argument(
                 "trying to append structure of different type");
@@ -462,7 +462,7 @@ public:
     /// If the structure is not of the same type, members from `s` that match
     /// the structure of this array will be copied; the other members will be
     /// initialized with zero data.
-    std::size_t appendMatch(const DynamicStructArray& s) {
+    std::size_t appendMatch(const DynamicGLSLStructArray& s) {
         if (layout == s.layout) return append(s);
         auto idx = n;
         std::vector<std::size_t> ofsmap;
@@ -505,7 +505,7 @@ public:
     /// If the structure is not of the same type, new members will be added
     /// so that the resulting structure's members is the union of the two
     /// original sets.
-    std::size_t appendMerge(const DynamicStructArray& s) {
+    std::size_t appendMerge(const DynamicGLSLStructArray& s) {
         if (layout == s.layout) return append(s);
         auto idx = n;
         std::vector<NameDef> newMembers;
@@ -545,33 +545,33 @@ public:
 
     /// @brief Appends and merges members
     ///
-    /// \see append(const DynamicStructArray&)
+    /// \see append(const DynamicGLSLStructArray&)
     template <typename TStruct>
     std::size_t append(const TStruct& s) {
-        return append(static_cast<const DynamicStructArray&>(s));
+        return append(static_cast<const DynamicGLSLStructArray&>(s));
     }
 
     /// @brief Appends matching members
     ///
-    /// \see appendMatch(const DynamicStructArray&)
+    /// \see appendMatch(const DynamicGLSLStructArray&)
     template <typename TStruct>
     std::size_t appendMatch(const TStruct& s) {
-        return appendMatch(static_cast<const DynamicStructArray&>(s));
+        return appendMatch(static_cast<const DynamicGLSLStructArray&>(s));
     }
 
     /// @brief Appends and merges members
     /// 
-    /// \see appendMerge(const DynamicStructArray&)
+    /// \see appendMerge(const DynamicGLSLStructArray&)
     template <typename TStruct>
     std::size_t appendMerge(const TStruct& s) {
-        return appendMerge(static_cast<const DynamicStructArray&>(s));
+        return appendMerge(static_cast<const DynamicGLSLStructArray&>(s));
     }
 
     /// @brief Copy from another array into this
     ///
     /// The source array need not have the same layout, in which case only
     /// members that exist in the layout of this array will be copied.
-    HOTFISH_PUBLIC void copyFrom(const DynamicStructArray& other);
+    HOTFISH_PUBLIC void copyFrom(const DynamicGLSLStructArray& other);
 
 protected:
     StructureLayout layout;    ///< Structure layout
@@ -579,13 +579,13 @@ protected:
     std::size_t n;             ///< Number of elements in the structure
 };
 
-inline DynamicStructArray StructureLayout::createArray(std::size_t n) const {
-    return DynamicStructArray(*this, n);
+inline DynamicGLSLStructArray StructureLayout::createArray(std::size_t n) const {
+    return DynamicGLSLStructArray(*this, n);
 }
 
 /// @brief A dynamic structure of runtime-defined members
-class DynamicStruct : private DynamicStructArray {
-    friend class DynamicStructArray;
+class DynamicGLSLStruct : private DynamicGLSLStructArray {
+    friend class DynamicGLSLStructArray;
 
     inline static void addToLayout(StructureLayout& layout,
                                    const NameDef& def) {
@@ -618,10 +618,10 @@ class DynamicStruct : private DynamicStructArray {
     }
 
 public:
-    DynamicStruct() : DynamicStructArray() {}
+    DynamicGLSLStruct() : DynamicGLSLStructArray() {}
     /// @brief Construct with a given layout
-    DynamicStruct(const StructureLayout& layout)
-        : DynamicStructArray(layout, 1) {}
+    DynamicGLSLStruct(const StructureLayout& layout)
+        : DynamicGLSLStructArray(layout, 1) {}
 
     /// @brief Add a new member to the structure
     /// @tparam T Type of the new member
@@ -629,7 +629,7 @@ public:
     /// @return The index to the newly-added member
     template <typename T>
     std::size_t addMember(std::string_view name) {
-        auto idx = DynamicStructArray::addMembers({{glType<T>(), name}});
+        auto idx = DynamicGLSLStructArray::addMembers({{glType<T>(), name}});
         if (size() == 0) resize(1);
         return idx;
     }
@@ -639,7 +639,7 @@ public:
     /// @param name Name of the new member
     /// @return The index to the newly-added member
     std::size_t addMember(const GLSLType& type, std::string_view name) {
-        auto idx = DynamicStructArray::addMembers({{type, name}});
+        auto idx = DynamicGLSLStructArray::addMembers({{type, name}});
         if (size() == 0) resize(1);
         return idx;
     }
@@ -649,9 +649,9 @@ public:
     /// @tparam ...Args
     /// @param ...args
     template <typename... Args>
-    static DynamicStruct make(Args&&... args) {
+    static DynamicGLSLStruct make(Args&&... args) {
         auto layout = makeLayout(std::forward<Args>(args)...);
-        auto st = DynamicStruct(layout);
+        auto st = DynamicGLSLStruct(layout);
         st.setArgs(std::index_sequence_for<Args...>{},
                    std::forward<Args>(args)...);
         return st;
@@ -660,22 +660,22 @@ public:
     /// @brief Access a member by name
     template <typename T>
     T& member(std::string_view name) {
-        return DynamicStructArray::member<T>(0, name);
+        return DynamicGLSLStructArray::member<T>(0, name);
     }
     /// @brief Access a member by name
     template <typename T>
     const T& member(std::string_view name) const {
-        return DynamicStructArray::member<T>(0, name);
+        return DynamicGLSLStructArray::member<T>(0, name);
     }
     /// @brief Access a member by index
     template <typename T>
     T& member(int index) {
-        return DynamicStructArray::member<T>(0, index);
+        return DynamicGLSLStructArray::member<T>(0, index);
     }
     /// @brief Access a member by index
     template <typename T>
     const T& member(int index) const {
-        return DynamicStructArray::member<T>(0, index);
+        return DynamicGLSLStructArray::member<T>(0, index);
     }
 
     /// @brief Sets a member value, or adds a new member if it does not exist
@@ -694,15 +694,19 @@ public:
 
     /// @brief Copy the contents of another structure into this one, matching by
     /// name
-    void copyFrom(const DynamicStruct& other) {
+    void copyFrom(const DynamicGLSLStruct& other) {
         if (other.n > 0)
-            DynamicStructArray::copyFrom(other);
+            DynamicGLSLStructArray::copyFrom(other);
     }
 };
 
-inline DynamicStruct StructureLayout::createStruct() const {
-    return DynamicStruct(*this);
+inline DynamicGLSLStruct StructureLayout::createStruct() const {
+    return DynamicGLSLStruct(*this);
 }
+
+// Keep existing material declarations source compatible.
+using DynamicStruct = DynamicGLSLStruct;
+using DynamicStructArray = DynamicGLSLStructArray;
 
 /// @brief Implements an expandable set of dynamically-typed attribute arrays, each of the same length.
 ///

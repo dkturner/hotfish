@@ -271,10 +271,10 @@ public:
     virtual const InputBinding* binding() const = 0;
     /// @brief Creates a @ref StageTransition node suitable for this input
     virtual StageTransitionNode* makeTransition() = 0;
-    /// @brief Copy the default value into a @ref DynamicStruct
+    /// @brief Copy the default value into a @ref DynamicGLSLStruct
     /// @param s The structure to copy to
     /// @param index The member index at which to place the value
-    virtual void copyDefaultValue(DynamicStruct& s, int index) = 0;
+    virtual void copyDefaultValue(DynamicGLSLStruct& s, int index) = 0;
 };
 
 /// @brief Base class for outputs to allow type-independent handling
@@ -423,7 +423,7 @@ public:
         return nullptr;
     }
     StageTransitionNode* makeTransition() override;
-    void copyDefaultValue(DynamicStruct& s, int index) override {
+    void copyDefaultValue(DynamicGLSLStruct& s, int index) override {
         s.member<Value>(index) = value;
     }
 };

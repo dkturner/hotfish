@@ -352,7 +352,7 @@ public:
     /// @brief Shader parameters
     std::vector<NameDef> parameters;
     /// @brief Default values for the parameters
-    DynamicStruct defaultValues;
+    DynamicGLSLStruct defaultValues;
     /// @brief Shader push constants
     std::vector<NameDef> pushConstants;
     /// @brief Texture slots

@@ -1,3 +1,5 @@
+find_package(EXPAT REQUIRED)
+
 set(hotfish_SOURCES
     util.cc 
     shaders.cc
@@ -20,6 +22,13 @@ set(hotfish_SOURCES
     marionette_physics.cc
     rendergraph.cc
     rendergraph_build.cc
+    canvas.cc
+    canvas_renderer.cc
+    canvas.vert
+    canvas.frag
+    canvas_composite.vert
+    canvas_composite.frag
+    canvas_composite_msaa.frag
     default.vert
     default.frag
     horizon.vert
@@ -71,7 +80,7 @@ endforeach()
 FileEmbedAdd(${CMAKE_CURRENT_SOURCE_DIR}/checker.png spv_shaders)
 
 add_library(hotfish SHARED ${hotfish_SOURCES})
-set_property(TARGET hotfish PROPERTY CXX_STANDARD 20)
+target_compile_features(hotfish PUBLIC cxx_std_20)
 target_compile_definitions(hotfish PUBLIC BUILDING_HOTFISH_DLL)
 if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
     target_compile_options(hotfish PUBLIC -Wno-attributes)
@@ -95,6 +104,7 @@ target_link_libraries(hotfish
         glm::glm
         GPUOpen::VulkanMemoryAllocator
         file_embed
+        EXPAT::EXPAT
         glslang
         SPIRV
 )

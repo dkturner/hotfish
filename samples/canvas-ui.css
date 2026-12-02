@@ -1,0 +1,7 @@
+canvas { canvas-opacity: 0.5; }
+.panel { background: #ffffff; corner-radius: 10px; }
+.heading { font-family: 'Gill Sans', 'Gill Sans MT', Calibri, 'Trebuchet MS', sans-serif; font-size: 18px; text-align: center; color: black; }
+.button { background: #aaaaaa; border: 1px solid black; corner-radius: 3px; color: black; text-align: center; }
+.button:hover { background: #88ccff; }
+.chart { background: #ffffff; border: 1px solid black; color: black; }
+.series { color: red; }

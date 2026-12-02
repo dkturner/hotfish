@@ -1350,7 +1350,7 @@ public:
     /// @brief The vertex inputs
     std::vector<shader::VertexInput> vertexInputs;
     /// @brief Default parameter values
-    DynamicStruct defaultParameterValues;
+    DynamicGLSLStruct defaultParameterValues;
     /// @brief `true` if this pipeline has a shader for the specified stage
     bool hasShader(hotfish::ShaderType type) const {
         return m_shaders.find(type) != m_shaders.end();
@@ -1454,9 +1454,9 @@ public:
     }
 
     /// @brief Access to the dynamic structure for the shader parameters
-    DynamicStruct& params() { return m_params; }
+    DynamicGLSLStruct& params() { return m_params; }
     /// @brief Access to the dynamic structure for the shader parameters
-    const DynamicStruct& params() const { return m_params; }
+    const DynamicGLSLStruct& params() const { return m_params; }
 
     /// @brief Get a reference to a parameter by name
     template <typename T>
@@ -1509,7 +1509,7 @@ protected:
     }
 
     /// @brief Construct with a technique and parameters
-    Material(Scene* scene, Technique* technique, const DynamicStruct& params) : Material(scene) {
+    Material(Scene* scene, Technique* technique, const DynamicGLSLStruct& params) : Material(scene) {
         this->setTechnique(technique);
         if (technique == nullptr)
             this->m_params = params;
@@ -1521,7 +1521,7 @@ protected:
     template <typename... Args>
     Material(Scene* scene, Technique* technique, NameDefValue<Args>&&... args) : Material(scene) {
         this->setTechnique(technique);
-        auto argStruct = DynamicStruct::make(args...);
+        auto argStruct = DynamicGLSLStruct::make(args...);
         this->m_params.copyFrom(argStruct);
     }
 
@@ -1531,7 +1531,7 @@ protected:
     }
 
     /// @brief Construct with a technique and parameters
-    Material(Scene* scene, std::string_view technique, const DynamicStruct& params) : Material(scene) {
+    Material(Scene* scene, std::string_view technique, const DynamicGLSLStruct& params) : Material(scene) {
         this->setTechnique(scene->builtinTechnique(technique));
         this->m_params.copyFrom(params);
     }
@@ -1540,7 +1540,7 @@ protected:
     template <typename... Args>
     Material(Scene* scene, std::string_view technique, NameDefValue<Args>&&... args) : Material(scene) {
         this->setTechnique(scene->builtinTechnique(technique));
-        auto argStruct = DynamicStruct::make(args...);
+        auto argStruct = DynamicGLSLStruct::make(args...);
         this->m_params.copyFrom(argStruct);
     }
 
@@ -1548,7 +1548,7 @@ protected:
 
 private:
     Technique* m_technique;
-    DynamicStruct m_params;
+    DynamicGLSLStruct m_params;
     std::vector<Texture*> m_texSlots;
 
     int paramIndex(std::string_view name) const {

@@ -2,6 +2,9 @@
 #include <ctime>
 #include <hotfish/hotfish.hpp>
 #include <hotfish/scenegraph.hpp>
+#ifdef HOTFISH_CANVAS_SAMPLE
+#include <hotfish/canvas.hpp>
+#endif
 #include <iostream>
 #include <sstream>
 #define GLM_FORCE_RADIANS
@@ -186,8 +189,21 @@ static const glm::mat4 OpenGLToVulkan(
     0.0f, 0.0f, 0.0f, 1.0f
 );
 
-int main() {
+int main([[maybe_unused]] int argc, [[maybe_unused]] char** argv) {
+#ifdef HOTFISH_CANVAS_SAMPLE
+    using namespace hotfish::canvas;
+    auto canvas = Canvas::load("canvas-ui.xml");
+    if (argc == 2 && std::string_view(argv[1]) == "--bindings") {
+        constexpr const char* types[] = {"text", "number", "list", "event"};
+        for (const auto& binding : canvas->bindingRequirements())
+            std::cout << types[static_cast<unsigned>(binding.type)] << " " << binding.path
+                      << " (" << binding.source.file.string() << ":" << binding.source.line << ")\n";
+        return EXIT_SUCCESS;
+    }
+    auto app = Window::create(validationEnabled, "Hotfish Canvas UI", 960, 540);
+#else
     auto app = Window::create(validationEnabled);
+#endif
     auto scene = std::make_unique<Scene>();
     auto model = scene->loadWavefrontObj("teapot.obj");
 
@@ -229,6 +245,28 @@ int main() {
     }
     pb->addDescriptorSet(ds);
     auto floorPipeline = pb->attach(renderPass);
+
+#ifdef HOTFISH_CANVAS_SAMPLE
+    auto layer = renderPass->addSubpass();
+    auto composite = renderPass->addSubpass();
+    CanvasRenderer ui(*canvas, *app, *renderPass->getSubpass(0), *layer, *composite,
+                      "fonts/OpenSans-Regular.png", "fonts/OpenSans-Regular.json");
+
+    std::vector<PropertyBag> prices;
+    for (auto point : {std::pair{0, 480}, {140, 460}, {310, 490}, {480, 355}, {660, 385},
+                       {830, 245}, {1030, 310}, {1190, 160}, {1420, 100}})
+        prices.push_back(PropertyBag{}.set("x", point.first).set("y", point.second));
+    PropertyBag bindings;
+    auto setName = [&](std::string_view name) {
+        bindings.set("teapot", PropertyBag{}.set("name", name).set("price", prices));
+    };
+    setName("Rotating Teapot");
+    bool renamed = false;
+    bindings.setEventHandler("renamePlanet", [&] {
+        renamed = !renamed;
+        setName(renamed ? "Utah Teapot" : "Rotating Teapot");
+    });
+#endif
 
     auto mesh = model->find<Mesh>("Teapot01");
     std::size_t bufSize = 0;
@@ -274,6 +312,10 @@ int main() {
             lastWindowSize = windowSize;
         }
         DrawScope d(app.get());
+#ifdef HOTFISH_CANVAS_SAMPLE
+        auto& frame = *static_cast<DrawContext*>(d);
+        ui.update(frame, bindings);
+#endif
         auto currentTime = std::chrono::high_resolution_clock::now();
         float time = std::chrono::duration<float, std::chrono::seconds::period>(
                          currentTime - startTime)
@@ -298,6 +340,9 @@ int main() {
         d->vertexBuffers(0, vertexRegions.data(), vertexRegions.size());
         d->indexBuffer(buf, indexDataOffset);
         d->drawIndices(mesh->indexCount());
+#ifdef HOTFISH_CANVAS_SAMPLE
+        ui.draw(frame);
+#endif
     }
     return EXIT_SUCCESS;
 }

@@ -1,6 +1,7 @@
 #ifndef INC_HOTFISH_HOTFISH_HPP
 #define INC_HOTFISH_HOTFISH_HPP
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -10,6 +11,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -194,6 +196,8 @@ class Subpass : public Resource {
     };
     virtual RenderPass* renderPass() = 0;
     virtual int index() const = 0;
+    /// Set the clear color for a color attachment first used in this subpass.
+    virtual void clearColor(const std::array<float, 4>& color) = 0;
     virtual void stageDependency(
         ShaderType stageToWait,
         Subpass* passToWaitFor,
@@ -222,6 +226,7 @@ class Subpass : public Resource {
 
 class RenderPass : public Resource {
    public:
+    virtual int sampleCount() const = 0;
     virtual Subpass* addSubpass() = 0;
     virtual Subpass* getSubpass(int i) = 0;
     virtual int subpassCount() const = 0;
@@ -709,7 +714,8 @@ class DescriptorSetBuilder {
         std::vector<Image*> images(begin, end);
         return addTextureArray(images);
     }
-    virtual binding_t addInputAttachment(PipelineAttachmentType type) = 0;
+    /// Select the input by its ordinal among attachments of the given type.
+    virtual binding_t addInputAttachment(PipelineAttachmentType type, unsigned index = 0) = 0;
     virtual void addDisposalCallback(
         std::function<void(DescriptorSet*)> onDispose) = 0;
     virtual DescriptorSet* create() = 0;
@@ -811,9 +817,12 @@ inline binding_t DescriptorSetBuilder::addData(
     return addData(buf, byteCount, 0);
 }
 
+struct Size2D;
+
 class DrawContext {
 public:
     virtual int swapchainIndex() const = 0;
+    virtual Size2D framebufferSize() const = 0;
     virtual std::chrono::high_resolution_clock::time_point timestamp() const = 0;
     virtual void renderPass(RenderPass* renderPass) = 0;
     virtual void pipeline(Pipeline* pipeline) = 0;
@@ -975,6 +984,12 @@ struct WindowCoordinate {
     }
 };
 
+struct PointerEvent {
+    enum class Type { press, release, cancel };
+    Type type;
+    WindowCoordinate position;  ///< Window content coordinates at the event.
+};
+
 enum CursorMode {
     normalCursor = 0x00034001,
     hiddenCursor = 0x00034002,
@@ -1049,6 +1064,8 @@ class Window : public ResourceGroup {
     virtual CursorMode cursorMode(CursorMode mode) = 0;
     virtual WindowCoordinate mousePosition() = 0;
     virtual MouseButtonState mouseButtons() = 0;
+    /// Primary-button events and focus loss collected by the last pollEvents().
+    virtual std::span<const PointerEvent> pointerEvents() const { return {}; }
     virtual KeyboardModifierState keyboardModifiers() = 0;
     virtual WindowCoordinate deltaScroll() = 0;
 

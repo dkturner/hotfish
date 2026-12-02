@@ -195,7 +195,7 @@ struct SubpassConfig {
     Subpass* subpass;
     Pipeline* pipeline;
     DescriptorSet* descriptorSet;
-    DynamicStruct pushConstants;
+    DynamicGLSLStruct pushConstants;
     binding_t materialsBinding;    // always set 1 binding 0
     binding_t jointsMatrixBinding; // will become dynamic
     binding_t jointsLutBinding;    // will become dynamic

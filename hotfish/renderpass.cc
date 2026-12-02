@@ -1,5 +1,6 @@
 #define HOTFISH_SAUCE
 #include "common.hpp"
+#include <optional>
 #include <map>
 
 static VkSampleCountFlagBits getMultisampleBits(int multisampleLevel) {
@@ -40,6 +41,12 @@ class HOTFISH_LOCAL VulkanSubpass : public ISubpass {
         return this->subpassIndex;
     }
 
+    void clearColor(const std::array<float, 4>& color) override {
+        if (renderPass()->finalized())
+            throw std::logic_error("cannot change the clear color of a finalized render pass");
+        colorClear = color;
+    }
+
     void stageDependency(
         hotfish::ShaderType stageToWait,
         hotfish::Subpass* predecessor,
@@ -57,6 +64,7 @@ class HOTFISH_LOCAL VulkanSubpass : public ISubpass {
 
     std::vector<SubpassDependency> dependencies;
     std::vector<int> inputAttachmentRefs;
+    std::optional<std::array<float, 4>> colorClear;
 };
 
 class HOTFISH_LOCAL VulkanRenderPass : public IRenderPass {
@@ -124,20 +132,29 @@ class HOTFISH_LOCAL VulkanRenderPass : public IRenderPass {
 
     VkImageView swapchainInputAttachment(ISwapchain& swapchain, int subpassIndex,
                                          hotfish::PipelineAttachmentType type,
-                                         int imageIndex) override {
+                                         unsigned index, int imageIndex) override {
         auto it = subpassInputAttachments.find(subpassIndex);
         if (it != subpassInputAttachments.end()) {
             auto usage = type == hotfish::colorAttachment
                 ? VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT : VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
-            for (int attachmentIndex : it->second)
-                if (attachmentUsage[attachmentIndex] & usage)
+            for (int attachmentIndex : it->second) {
+                if ((attachmentUsage[attachmentIndex] & usage) && index-- == 0)
                     return framebufferArray(swapchain).views.at(imageIndex).at(attachmentIndex);
+            }
         }
         throw std::logic_error("render subpass does not provide the requested input attachment");
     }
 
     VkSampleCountFlagBits multisampleBits() override {
         return getMultisampleBits(multisampleLevel);
+    }
+
+    int sampleCount() const override {
+        return static_cast<int>(getMultisampleBits(multisampleLevel));
+    }
+
+    const std::vector<VkClearValue>& attachmentClearValues() const override {
+        return clearValues;
     }
 
     virtual ~VulkanRenderPass() {
@@ -281,6 +298,7 @@ private:
     std::unique_ptr<FramebufferArray> framebuffers;
     std::vector<VkAttachmentDescription> attachments;
     std::vector<VkImageUsageFlags> attachmentUsage;
+    std::vector<VkClearValue> clearValues;
     std::map<int, std::vector<int>> subpassInputAttachments;
     VkFormat imageFormat = VK_FORMAT_UNDEFINED;
     bool requireSelfInput = false;
@@ -298,6 +316,7 @@ private:
         ltrace();
         attachments.clear();
         attachmentUsage.clear();
+        clearValues = {{.color = {{0, 0, 0, 1}}}, {.depthStencil = {1, 0}}};
         subpassInputAttachments.clear();
         for (auto& subpass : subpasses)
             subpass.inputAttachmentRefs.clear();
@@ -347,7 +366,17 @@ private:
         });
         attachmentUsage.push_back(VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT);
         uint32_t caIdx = 0, daIdx = 1, prevSubpass = VK_SUBPASS_EXTERNAL;
+        bool firstUseOfColor = true;
         for (auto& sp : this->subpasses) {
+            if (sp.colorClear) {
+                if (!firstUseOfColor)
+                    throw std::logic_error("a subpass can only clear a new color attachment");
+                colorAttachment->loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+                if (caIdx >= clearValues.size())
+                    clearValues.resize(caIdx + 1);
+                std::copy(sp.colorClear->begin(), sp.colorClear->end(), clearValues[caIdx].color.float32);
+            }
+            firstUseOfColor = sp.outputShaderAttachments;
             auto caRef = &references.emplace_back(VkAttachmentReference {
                 .attachment = caIdx,
                 .layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
@@ -367,14 +396,20 @@ private:
                 .dstSubpass = sp.subpassIndex,
                 .srcStageMask =
                     VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
-                    VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT,
+                    VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
+                    VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
                 .dstStageMask =
                     VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
-                    VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT,
-                .srcAccessMask = 0,
+                    VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
+                    VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
+                .srcAccessMask = prevSubpass == VK_SUBPASS_EXTERNAL ? 0u :
+                    VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
                 .dstAccessMask =
+                    VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
                     VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
+                    VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
                     VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+                .dependencyFlags = VK_DEPENDENCY_BY_REGION_BIT,
             });
             prevSubpass = sp.subpassIndex;
             int firstInputIdx = references.size();
@@ -386,15 +421,13 @@ private:
                     .dstStageMask = dep.destStage,
                     .srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
                     .dstAccessMask = VK_ACCESS_INPUT_ATTACHMENT_READ_BIT,
+                    .dependencyFlags = VK_DEPENDENCY_BY_REGION_BIT,
                 });
-                int inputRefIdx = references.size();
-                auto pInputs = descriptions[dep.sourcePass->subpassIndex].pColorAttachments;
-                int inputCount = descriptions[dep.sourcePass->subpassIndex].colorAttachmentCount;
-                int refNum = pInputs->attachment; // TODO: THIS IS WRONG
+                auto refNum = descriptions.at(dep.sourcePass->subpassIndex).pColorAttachments[0].attachment;
                 dep.destPass->inputAttachmentRefs.push_back(refNum);
-                auto inputRef = &references.emplace_back(VkAttachmentReference {
-                    .attachment = (uint32_t)refNum,
-                    .layout = VK_IMAGE_LAYOUT_GENERAL//SHADER_READ_ONLY_OPTIMAL,
+                references.emplace_back(VkAttachmentReference {
+                    .attachment = refNum,
+                    .layout = VK_IMAGE_LAYOUT_GENERAL,
                 });
                 subpassInputAttachments[sp.subpassIndex].push_back(refNum);
             }
@@ -452,6 +485,29 @@ private:
                 .finalLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR
             });
             descriptions.back().pResolveAttachments = raRef;
+        }
+
+        // An attachment referenced again after an intervening subpass must be
+        // preserved across that subpass. The Canvas layer and scene use this.
+        std::vector<std::vector<uint32_t>> preserve(descriptions.size());
+        std::vector<int> lastUse(attachments.size(), -1);
+        for (int i = 0; i < static_cast<int>(descriptions.size()); ++i) {
+            auto use = [&](uint32_t index) {
+                auto& last = lastUse[index];
+                if (last >= 0)
+                    for (int gap = last + 1; gap < i; ++gap)
+                        preserve[gap].push_back(index);
+                last = i;
+            };
+            const auto& sp = descriptions[i];
+            use(sp.pColorAttachments[0].attachment);
+            use(sp.pDepthStencilAttachment->attachment);
+            for (unsigned input = 0; input < sp.inputAttachmentCount; ++input)
+                use(sp.pInputAttachments[input].attachment);
+        }
+        for (size_t i = 0; i < descriptions.size(); ++i) {
+            descriptions[i].preserveAttachmentCount = preserve[i].size();
+            descriptions[i].pPreserveAttachments = preserve[i].data();
         }
 
         // A later subpass can be the first to touch the presentation image.

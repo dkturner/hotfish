@@ -8,6 +8,7 @@ set(test_LIST
     linalg
     tensor
     resource_lifetime
+    canvas
 )
 
 enable_testing()
@@ -19,6 +20,14 @@ foreach(TEST IN LISTS test_LIST)
     target_link_libraries(${TEST}_tests PRIVATE hotfish)
     add_test(NAME ${TEST}_tests COMMAND ${TEST}_tests)
 endforeach()
+
+target_compile_definitions(canvas_tests PRIVATE
+    HOTFISH_CANVAS_TEST_ASSETS="${PROJECT_SOURCE_DIR}/../samples")
+add_test(NAME canvas_vulkan_tests COMMAND canvas_tests --vulkan)
+set_tests_properties(canvas_vulkan_tests PROPERTIES
+    SKIP_RETURN_CODE 77
+    TIMEOUT 30
+    FAIL_REGULAR_EXPRESSION "Validation Error|VUID|SYNC-HAZARD")
 
 set_tests_properties(resource_lifetime_tests PROPERTIES
     SKIP_RETURN_CODE 77

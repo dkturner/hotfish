@@ -319,7 +319,7 @@ void StructureLayout::optimize() {
     // TODO: reorder parameters for optimal GLSL layout
 }
 
-void DynamicStructArray::copyFrom(const DynamicStructArray& other) {
+void DynamicGLSLStructArray::copyFrom(const DynamicGLSLStructArray& other) {
     n = other.size();
     m_data.resize(layout.byteSize() * n);
     for (int i = 0; i < layout.size(); ++i) {

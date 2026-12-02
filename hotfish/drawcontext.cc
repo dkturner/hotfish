@@ -44,6 +44,10 @@ public:
 
     int frameSlot() const override { return slotIndex; }
 
+    hotfish::Size2D framebufferSize() const override {
+        return {static_cast<int>(extent.width), static_cast<int>(extent.height)};
+    }
+
     std::chrono::high_resolution_clock::time_point timestamp() const override {
         return t_frame;
     }
@@ -217,9 +221,7 @@ public:
         renderPassInfo.renderArea.offset = {0, 0};
         renderPassInfo.renderArea.extent = extent;
 
-        std::array<VkClearValue, 2> clearValues;
-        clearValues[0].color = {{0.0f, 0.0f, 0.0f, 1.0f}};
-        clearValues[1].depthStencil = {1.0f, 0};
+        const auto& clearValues = pass->attachmentClearValues();
         renderPassInfo.clearValueCount = clearValues.size();
         renderPassInfo.pClearValues = clearValues.data();
         vkCmdBeginRenderPass(renderCmdBuf, &renderPassInfo,

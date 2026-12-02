@@ -1,6 +1,8 @@
 #define HOTFISH_SAUCE
 #include "common.hpp"
 
+namespace {
+
 struct BufferBinding {
     hotfish::binding_t binding;
     VkDescriptorType type;
@@ -23,6 +25,7 @@ struct TextureBinding {
 struct AttachmentBinding {
     hotfish::binding_t binding;
     hotfish::PipelineAttachmentType type;
+    unsigned index;
 };
 
 struct DescriptorBindings {
@@ -220,7 +223,8 @@ private:
         }
         for (const auto& attachment : bindings.attachments) {
             auto view = pipeline->internalRenderPass->swapchainInputAttachment(
-                frame->swapchain(), pipeline->subpassIndex, attachment.type, frame->imageIndex);
+                frame->swapchain(), pipeline->subpassIndex, attachment.type,
+                attachment.index, frame->imageIndex);
             imageInfos.push_back({.imageView = view, .imageLayout = VK_IMAGE_LAYOUT_GENERAL});
             writes.push_back({
                 .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
@@ -283,9 +287,9 @@ public:
         return binding;
     }
 
-    hotfish::binding_t addInputAttachment(hotfish::PipelineAttachmentType type) override {
+    hotfish::binding_t addInputAttachment(hotfish::PipelineAttachmentType type, unsigned index) override {
         auto binding = addLayoutBinding(VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT, 1, VK_SHADER_STAGE_FRAGMENT_BIT);
-        bindings.attachments.push_back({binding, type});
+        bindings.attachments.push_back({binding, type, index});
         return binding;
     }
 
@@ -408,6 +412,8 @@ private:
         bindings.textures.push_back({binding, viewInfo, samplerInfo});
     }
 };
+
+}  // namespace
 
 IVulkanDescriptorSetBuilder* _newDescriptorSetBuilder(
     IVulkanWindow* window, IResourceGroup* owner, hotfish::ResourceGroup* resourceGroup) {

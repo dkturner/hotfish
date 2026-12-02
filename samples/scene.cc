@@ -9,7 +9,7 @@
 using namespace hotfish;
 using namespace hotfish::scene;
 
-const DynamicStruct teapotMaterial = DynamicStruct::make(
+const DynamicGLSLStruct teapotMaterial = DynamicGLSLStruct::make(
     def<RGBA>("baseColorFactor") <= RGBA(1,1,1,1),
     def<float>("roughnessFactor") <= 0.4f,
     def<float>("metallicFactor") <= 0.2f,

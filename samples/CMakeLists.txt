@@ -4,6 +4,10 @@ target_link_libraries(hello_triangle PRIVATE hotfish)
 add_executable(teapot teapot.cc)
 target_link_libraries(teapot PRIVATE hotfish glm::glm)
 
+add_executable(canvas_ui teapot.cc)
+target_compile_definitions(canvas_ui PRIVATE HOTFISH_CANVAS_SAMPLE)
+target_link_libraries(canvas_ui PRIVATE hotfish glm::glm)
+
 add_executable(scene scene.cc)
 target_link_libraries(scene PRIVATE hotfish glm::glm)
 
@@ -43,6 +47,12 @@ set(FILES_TO_COPY
     basic-male-cc.blend
     hello_triangle.py
     teapot.py
+    canvas-ui.xml
+    canvas-ui.css
+    fonts/OpenSans-Regular.png
+    fonts/OpenSans-Regular.json
+    fonts/OpenSans-LICENSE.txt
+    fonts/OpenSans-NOTICE.txt
 )
 
 foreach(FN ${FILES_TO_COPY})

@@ -169,7 +169,8 @@ class HOTFISH_LOCAL IRenderPass : public hotfish::RenderPass,
     virtual VkFramebuffer vkFramebuffer(ISwapchain& swapchain, int imageIndex) = 0;
     virtual VkImageView swapchainInputAttachment(
         ISwapchain& swapchain, int subpassIndex, hotfish::PipelineAttachmentType type,
-        int swapchainIndex) = 0;
+        unsigned index, int swapchainIndex) = 0;
+    virtual const std::vector<VkClearValue>& attachmentClearValues() const = 0;
     virtual VkSampleCountFlagBits multisampleBits() = 0;
 };
 
