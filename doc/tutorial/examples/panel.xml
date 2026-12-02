@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<canvas vsize="960,600" stylesheet="panel.css">
+  <rectangle class="panel" position="24,24" size="232,135">
+    <text class="title" position="16,12" size="200,28">Teapot controls</text>
+    <text class="status" position="16,42" size="200,24">${status}</text>
+    <rectangle class="button" position="16,79" size="200,40" onclick="${toggle}">
+      <text>${action}</text>
+    </rectangle>
+  </rectangle>
+</canvas>
