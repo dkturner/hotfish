@@ -79,7 +79,11 @@ void testGroupRetirement(hotfish::Window& window) {
             << "closing the group destroyed a resource in the recording frame" << fatal;
 
         auto submitted = std::move(frame);
+        expect(throws<std::logic_error>([&] { (void)*frame; }))
+            << "a moved-from scope exposed a drawing context" << fatal;
         submitted.present();
+        expect(throws<std::logic_error>([&] { (void)*submitted; }))
+            << "a presented scope exposed a drawing context" << fatal;
         expect(eq(destroyed->pipelines, iteration) && eq(destroyed->descriptors, iteration))
             << "submitting the frame destroyed a resource before its fence was collected" << fatal;
         window.waitIdle();

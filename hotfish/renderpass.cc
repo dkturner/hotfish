@@ -87,6 +87,10 @@ class HOTFISH_LOCAL VulkanRenderPass : public IRenderPass {
     }
 
     hotfish::Subpass* getSubpass(int i) override {
+        if (i < 0)
+            i += subpasses.size();
+        if (i < 0 || i >= subpasses.size())
+            return nullptr;
         for (auto it = subpasses.begin(); it != subpasses.end(); ++ it)
             if (i == it->subpassIndex)
                 return hotfish::future::to_address(it);

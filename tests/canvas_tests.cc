@@ -71,7 +71,7 @@ int testCanvasSubpasses() {
         CanvasRenderer renderer(canvas, *window, scene, layer, composite, fontFiles...);
         window->pollEvents();
         DrawScope scope(window.get());
-        auto& frame = *static_cast<DrawContext*>(scope);
+        DrawContext& frame = *scope;
         renderer.update(frame, root);
         frame.renderPass(pass);
         renderer.draw(frame);

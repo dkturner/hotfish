@@ -85,7 +85,7 @@ void main() {
         const float step = 0.3f * (1 - std::cos(elapsed.count() * 3));
         frame->dispatch({forcePipeline, forceBindings, {}, {(count * 3 + 63) / 64, 1, 1}});
         const std::array<tensor::Argument, 5> inputs{x.view(), v.view(), f.view(), m.view(), step};
-        integrate.record(*frame.operator->(), inputs, outputs);
+        integrate.record(*frame, inputs, outputs);
         background->draw(frame);
         drawable->draw(frame);
     }

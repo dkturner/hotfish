@@ -1247,6 +1247,12 @@ struct DrawScope {
         if (auto* frame = std::exchange(context, nullptr))
             frame->present();
     }
+    /// Access the active drawing context.
+    DrawContext& operator*() const {
+        if (!context)
+            throw std::logic_error("draw scope has no active frame");
+        return *context;
+    }
     DrawContext* operator->() { return context; }
     operator DrawContext* () { return context; }
 

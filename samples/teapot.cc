@@ -316,8 +316,7 @@ int main([[maybe_unused]] int argc, [[maybe_unused]] char** argv) {
         }
         DrawScope d(app.get());
 #ifdef HOTFISH_CANVAS_SAMPLE
-        auto& frame = *static_cast<DrawContext*>(d);
-        ui.update(frame, bindings);
+        ui.update(*d, bindings);
 #endif
         auto currentTime = std::chrono::high_resolution_clock::now();
         float time = std::chrono::duration<float, std::chrono::seconds::period>(
@@ -344,7 +343,7 @@ int main([[maybe_unused]] int argc, [[maybe_unused]] char** argv) {
         d->indexBuffer(buf, indexDataOffset);
         d->drawIndices(mesh->indexCount());
 #ifdef HOTFISH_CANVAS_SAMPLE
-        ui.draw(frame);
+        ui.draw(*d);
 #endif
     }
     return EXIT_SUCCESS;
