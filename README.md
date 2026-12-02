@@ -21,6 +21,40 @@ From the repository root, run the Python teapot demo with PyGLM installed in tha
 PYTHONPATH=build/python python samples/teapot.py --canvas
 ```
 
+## Canvas fonts
+
+Hotfish uses a single-font MSDF atlas image and its matching `msdf-atlas-gen` JSON. Use an RGB PNG with a symmetric distance range. The JSON must describe the same image dimensions and contain Unicode glyph entries, font metrics, and the glyphs' plane and atlas bounds where applicable. Kerning is optional. Hotfish supports both `top` and `bottom` Y origins and samples the image as linear distance data.
+
+Generate a pair from a TTF with printable ASCII, `é`, and the replacement character. Extend the character set to cover the text your UI will display. `-size` sets the atlas sampling resolution in pixels per em. CSS `font-size` sets the rendered size in virtual canvas units. [msdf-atlas-gen options and character set syntax](https://github.com/Chlumsky/msdf-atlas-gen#glyph-configuration)
+
+```sh
+printf "[0x20, 0x7e]\n'é'\n0xfffd\n" > charset.txt
+msdf-atlas-gen -font MyFont.ttf -charset charset.txt -type msdf -format png \
+  -size 40 -pxrange 4 -yorigin top -imageout MyFont.png -json MyFont.json
+```
+
+Register the pair under the name you want to use in CSS. Both `Canvas.addFont` and `CanvasRenderer` accept a pair of paths or a pair of streams. In C++, use `std::istream&` for streams. In Python, the image stream must return bytes and the metrics stream can return bytes or text.
+
+```python
+from hotfish import canvas
+
+document = canvas.Canvas.load("ui.xml")
+document.addFont("Interface Serif", "MyFont.png", "MyFont.json")
+
+with open("Mono.png", "rb") as atlas, open("Mono.json", encoding="utf-8") as metrics:
+    document.addFont("Interface Mono", atlas, metrics)
+
+ui = canvas.CanvasRenderer(document, window, scene_pass, layer, composite)
+```
+
+```css
+canvas { font-size: 20px; }
+text { font-family: "Interface Serif", sans-serif; }
+.code { font-family: "Interface Mono", sans-serif; }
+```
+
+`font-family` inherits from the parent, including from the `canvas` rule. Names match without regard to ASCII case. For each glyph, Canvas tries the named families in order, then the default atlas. The bundled Open Sans is the default and can also be selected by name. Passing an atlas pair to `CanvasRenderer` overrides its default font. An existing renderer picks up new or replaced families on its next update.
+
 ## Tensor compute
 
 Tensor supports float32 expressions, uint32 indices, broadcasting, strided inputs, and packed outputs. A program specializes on shapes and dtypes and accepts new buffers, strides, and scalar parameters on each run. Buffer offsets follow the device's storage-buffer alignment. Outputs must have byte ranges disjoint from all other bindings.

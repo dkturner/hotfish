@@ -16,6 +16,7 @@ import hotfish.pyscene as pyscene
 import hotfish.tensor as tensor
 
 ASSETS = Path(sys.argv[1])
+FONTS = ASSETS.parent / "hotfish" / "fonts"
 VULKAN = "--vulkan" in sys.argv
 
 VERTEX = """#version 450
@@ -39,6 +40,7 @@ class PythonBindings(unittest.TestCase):
         self.assertIn("from a file", pyscene.Scene.loadWavefrontObj.__doc__)
         self.assertIn("pbr | Physically-based rendering", pyscene.Scene.builtinTechnique.__doc__)
         self.assertIn("Opacity of the whole overlay", canvas.Canvas.opacity.__doc__)
+        self.assertIn("Register or replace a font family", canvas.Canvas.addFont.__doc__)
         self.assertIn("the entire canvas fits", canvas.Scale.__doc__)
         self.assertIn("named Canvas event", canvas.PropertyBag.setEventHandler.__doc__)
 
@@ -156,7 +158,9 @@ class PythonBindings(unittest.TestCase):
             (path / "ui.css").write_text(
                 "text { color: red } text:hover { color: blue; } "
                 "rectangle { background: black; } polyline:active { stroke-width: 4px; } "
-                ".label { color: white; } canvas { canvas-opacity: 0.75; }", encoding="utf-8")
+                ".label { color: white; font-family: 'Interface Mono'; } "
+                "canvas { canvas-opacity: 0.75; font-size: 20px; "
+                "font-family: 'Interface Serif', sans-serif; }", encoding="utf-8")
             ui = canvas.Canvas.load(document)
             plain, hover, rectangle, polyline, named = ui.stylesheet
             self.assertEqual(plain.tagName, "text")
@@ -168,8 +172,24 @@ class PythonBindings(unittest.TestCase):
             self.assertEqual(polyline.tagName, "polyline")
             self.assertTrue(polyline.active)
             self.assertEqual(named.className, "label")
+            self.assertEqual(named.style.fontFamilies, ["Interface Mono"])
             self.assertEqual(ui.opacity, 0.75)
+            self.assertEqual(ui.style.fontSize, 20)
+            self.assertEqual(ui.style.fontFamilies, ["Interface Serif", "sans-serif"])
             self.assertEqual(canvas.StyleRule("", plain.style, tagName="text").tagName, "text")
+
+    def test_canvas_font_sources(self):
+        document = canvas.Canvas()
+        image = FONTS / "OpenSans-Regular.png"
+        metrics = FONTS / "OpenSans-Regular.json"
+        document.addFont("Interface Sans", image, metrics)
+        document.addFont("interface sans", io.BytesIO(image.read_bytes()), io.StringIO(metrics.read_text()))
+        with self.assertRaises(TypeError):
+            document.addFont("Interface Sans", image, io.BytesIO(metrics.read_bytes()))
+        metadata = json.loads(metrics.read_text())
+        metadata["atlas"]["width"] += 1
+        with self.assertRaisesRegex(RuntimeError, "image dimensions"):
+            document.addFont("Interface Sans", io.BytesIO(image.read_bytes()), io.StringIO(json.dumps(metadata)))
 
     def test_headless_tensor_program(self):
         try:
@@ -304,7 +324,12 @@ def render():
     graph.camera((0, -30, 20), (0, 0, 0))
     layer, destination = scene_pass.addSubpass(), scene_pass.addSubpass()
     document = canvas.Canvas.load(ASSETS / "canvas-ui.xml")
-    ui = canvas.CanvasRenderer(document, holder, scene_pass.getSubpass(layer.index() - 1), layer, destination)
+    image = FONTS / "OpenSans-Regular.png"
+    metrics = FONTS / "OpenSans-Regular.json"
+    ui = canvas.CanvasRenderer(document, holder, scene_pass.getSubpass(layer.index() - 1), layer, destination,
+                               atlasImage=io.BytesIO(image.read_bytes()), atlasMetrics=io.StringIO(metrics.read_text()))
+    document.addFont("Sample Face", io.BytesIO(image.read_bytes()), io.BytesIO(metrics.read_bytes()))
+    document.style.fontFamilies = ["Sample Face"]
     del document, graph, builder, scene, mesh
     gc.collect()
     model = canvas.PropertyBag(teapot={"name": "Python teapot", "price": [{"x": 15, "y": 30}, {"x": 400, "y": 100}]})

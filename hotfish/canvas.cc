@@ -229,7 +229,7 @@ void loadStyle(Canvas& canvas, const std::filesystem::path& file) {
         }
         const bool root = selector == "canvas";
         if (root && (rule.hover || rule.active))
-            fail(source, "the canvas selector supports canvas-opacity without a pointer state");
+            fail(source, "the canvas selector does not support pointer states");
         if (!root) {
             const bool classSelector = selector.starts_with('.');
             if (classSelector)
@@ -255,8 +255,10 @@ void loadStyle(Canvas& canvas, const std::filesystem::path& file) {
             auto value = trim(item.substr(colon + 1));
             if (root && name == "canvas-opacity") {
                 canvas.opacity = std::clamp(number(value, source), 0.0f, 1.0f);
-            } else if (root)
-                fail(source, "the canvas selector supports canvas-opacity");
+            } else if (root && (name == "font-family" || name == "font-size"))
+                declaration(canvas.style, name, value, source);
+            else if (root)
+                fail(source, "the canvas selector supports canvas-opacity, font-family and font-size");
             else
                 declaration(rule.style, name, value, source);
         }

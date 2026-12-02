@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <fstream>
+#include <iterator>
 #include <numbers>
 #include <numeric>
 #include <ranges>
@@ -159,48 +160,45 @@ std::uint64_t kernKey(char32_t left, char32_t right) {
     return (std::uint64_t(left) << 32) | right;
 }
 
-struct Font {
+std::string familyKey(std::string_view name) {
+    std::string key(detail::trim(name));
+    for (auto& c : key)
+        if (c >= 'A' && c <= 'Z')
+            c += 'a' - 'A';
+    return key;
+}
+
+} // namespace
+
+namespace detail {
+
+struct FontData {
     struct Glyph {
         char32_t codepoint = 0;
         float advance = 0;
         Box plane{}, uv{};
     };
 
-    Image* image;
+    ImageReader pixels;
     Vec unitRange;
     float ascender, descender;
     std::unordered_map<char32_t, Glyph> glyphs;
     std::unordered_map<std::uint64_t, float> kerning;
 
-    explicit Font(ResourceGroup& resources) {
-        ImageReader pixels(reinterpret_cast<const char*>(OpenSans_Regular_png_data),
-                           OpenSans_Regular_png_size);
-        auto data = json::parse(OpenSans_Regular_json_data,
-                                OpenSans_Regular_json_data + OpenSans_Regular_json_size);
-        load(resources, pixels, data, "built-in Open Sans Regular");
-    }
-
-    Font(ResourceGroup& resources, const std::filesystem::path& bitmap,
-         const std::filesystem::path& metrics) {
-        std::ifstream jsonStream(metrics);
-        if (!jsonStream)
-            fail({metrics}, "cannot open font metrics");
-        std::ifstream imageStream(bitmap, std::ios::binary);
-        if (!imageStream)
-            fail({bitmap}, "cannot open font atlas");
-        ImageReader pixels(imageStream);
-        load(resources, pixels, json::parse(jsonStream), metrics);
-    }
-
-private:
-    void load(ResourceGroup& resources, const ImageReader& pixels, const json& data,
-              const std::filesystem::path& metrics) {
+    FontData(std::string_view image, const json& data, const SourceLocation& source)
+        : pixels(image.data(), image.size()) {
         const auto& atlas = data.at("atlas");
-        if (atlas.at("type") != "msdf" || atlas.at("width") != pixels.width ||
-            atlas.at("height") != pixels.height)
-            fail({metrics}, "MSDF metadata does not match the image");
-        const bool top = atlas.at("yOrigin") == "top";
+        if (atlas.at("type") != "msdf")
+            fail(source, "Canvas font atlases require MSDF");
+        if (atlas.at("width") != pixels.width || atlas.at("height") != pixels.height)
+            fail(source, "MSDF metadata does not match the image dimensions");
+        const auto origin = atlas.at("yOrigin");
+        if (origin != "top" && origin != "bottom")
+            fail(source, "expected an MSDF yOrigin of top or bottom");
+        const bool top = origin == "top";
         const auto range = atlas.at("distanceRange").get<float>();
+        if (!std::isfinite(range) || range <= 0 || atlas.value("distanceRangeMiddle", 0.0f) != 0)
+            fail(source, "Canvas font atlases require a positive, symmetric MSDF distance range");
         unitRange = {range / pixels.width, range / pixels.height};
         const float sign = top ? 1 : -1;
         ascender = sign * data.at("metrics").at("ascender").get<float>();
@@ -223,18 +221,11 @@ private:
         if (auto pairs = data.find("kerning"); pairs != data.end())
             for (const auto& item : *pairs)
                 kerning.emplace(kernKey(item.at("unicode1"), item.at("unicode2")), item.at("advance"));
-
-        image = resources.loadImage(
-            {ImageFormat::RGBA32, static_cast<uint32_t>(pixels.width), static_cast<uint32_t>(pixels.height),
-             1, 1, 1, false}, pixels.pixels);
     }
 
-public:
-    Glyph glyph(char32_t c) const {
-        for (auto code : {c, U'\ufffd', U'?'})
-            if (auto found = glyphs.find(code); found != glyphs.end())
-                return found->second;
-        return {};
+    const Glyph* glyph(char32_t c) const {
+        auto found = glyphs.find(c);
+        return found == glyphs.end() ? nullptr : &found->second;
     }
 
     float kern(char32_t left, char32_t right) const {
@@ -242,6 +233,99 @@ public:
         return found == kerning.end() ? 0 : found->second;
     }
 };
+
+} // namespace detail
+
+namespace {
+
+using detail::FontData;
+
+std::shared_ptr<const FontData> openSansData() {
+    static const auto data = std::make_shared<const FontData>(
+        std::string_view(reinterpret_cast<const char*>(OpenSans_Regular_png_data), OpenSans_Regular_png_size),
+        json::parse(OpenSans_Regular_json_data, OpenSans_Regular_json_data + OpenSans_Regular_json_size),
+        SourceLocation{"built-in Open Sans Regular"});
+    return data;
+}
+
+std::shared_ptr<const FontData> loadFont(std::istream& image, std::istream& metrics,
+                                         const SourceLocation& source = {}) {
+    if (!image || !metrics)
+        fail(source, "cannot read font atlas or metrics stream");
+    std::string bitmap(std::istreambuf_iterator<char>(image), {});
+    return std::make_shared<const FontData>(bitmap, json::parse(metrics), source);
+}
+
+std::shared_ptr<const FontData> loadFont(const std::filesystem::path& image, const std::filesystem::path& metrics) {
+    std::ifstream imageStream(image, std::ios::binary);
+    if (!imageStream)
+        fail({image}, "cannot open font atlas");
+    std::ifstream metricsStream(metrics, std::ios::binary);
+    if (!metricsStream)
+        fail({metrics}, "cannot open font metrics");
+    return loadFont(imageStream, metricsStream, {metrics});
+}
+
+struct Font {
+    std::shared_ptr<const FontData> data;
+    std::unique_ptr<ResourceGroup> resources;
+    DescriptorSet* atlas;
+
+    Font(ResourceGroup& owner, std::shared_ptr<const FontData> data)
+        : data(std::move(data)), resources(owner.addResourceGroup()) {
+        const auto& pixels = this->data->pixels;
+        auto* image = resources->loadImage(
+            {ImageFormat::RGBA32, static_cast<uint32_t>(pixels.width), static_cast<uint32_t>(pixels.height),
+             1, 1, 1, false}, pixels.pixels);
+        auto descriptors = resources->addDescriptorSet();
+        descriptors->addTexture(image);
+        atlas = descriptors->create();
+    }
+};
+
+using FontPtr = std::shared_ptr<const Font>;
+
+struct Fonts {
+    FontPtr openSans, defaultFont;
+    std::unordered_map<std::string, FontPtr> named;
+
+    Fonts(ResourceGroup& resources, const std::shared_ptr<const FontData>& defaultData)
+        : openSans(std::make_shared<const Font>(resources, openSansData())),
+          defaultFont(defaultData ? std::make_shared<const Font>(resources, defaultData) : openSans) {}
+
+    std::vector<FontPtr> resolve(const std::vector<std::string>& families) const {
+        std::vector<FontPtr> result;
+        auto append = [&](const FontPtr& font) {
+            if (std::ranges::find(result, font) == result.end())
+                result.push_back(font);
+        };
+        for (const auto& family : families) {
+            auto key = familyKey(family);
+            if (auto custom = named.find(key); custom != named.end())
+                append(custom->second);
+            else if (key == "open sans" || key == "open sans regular")
+                append(openSans);
+            else if (key == "sans-serif")
+                append(defaultFont);
+        }
+        append(defaultFont);
+        return result;
+    }
+};
+
+struct SelectedGlyph {
+    const FontData::Glyph* glyph = nullptr;
+    std::size_t fontIndex = 0;
+    float kerning = 0;
+};
+
+SelectedGlyph resolveGlyph(char32_t code, const std::vector<FontPtr>& fonts) {
+    for (auto character : {code, U'\ufffd', U'?'})
+        for (std::size_t i = 0; i < fonts.size(); ++i)
+            if (auto* glyph = fonts[i]->data->glyph(character))
+                return {glyph, i};
+    return {};
+}
 
 Color linear(Color color) {
     return {srgbToLinear(color[0]), srgbToLinear(color[1]), srgbToLinear(color[2]), color[3]};
@@ -283,7 +367,19 @@ struct Vertex {
 };
 
 struct Mesh {
+    struct Batch {
+        std::size_t first, count;
+        FontPtr font;
+    };
     std::vector<Vertex> vertices;
+    std::vector<Batch> batches;
+
+    void append(std::size_t count, const FontPtr& font) {
+        if (!batches.empty() && batches.back().font == font)
+            batches.back().count += count;
+        else
+            batches.push_back({vertices.size(), count, font});
+    }
 
     static Vertex vertex(Vec position, Vec uv, const Paint& paint, Box clip, Shape shape,
                          Color border = {}, Color parameters = {}) {
@@ -293,17 +389,19 @@ struct Mesh {
     }
 
     void solidTriangle(Vec a, Vec b, Vec c, const Paint& paint, Box clip) {
+        append(3, {});
         for (auto position : {a, b, c})
             vertices.push_back(vertex(position, {}, paint, clip, Shape::solid));
     }
 
     void quad(Box position, Box uv, const Paint& paint, Box clip, Shape shape,
-              Color border = {}, Color parameters = {}) {
+              Color border = {}, Color parameters = {}, const FontPtr& font = {}) {
         const std::array<Vec, 4> points{
             position.start, Vec{position.end.x, position.start.y},
             position.end, Vec{position.start.x, position.end.y}};
         const std::array<Vec, 4> texcoords{
             uv.start, Vec{uv.end.x, uv.start.y}, uv.end, Vec{uv.start.x, uv.end.y}};
+        append(6, font);
         for (auto i : {0, 1, 2, 0, 2, 3})
             vertices.push_back(vertex(points[i], texcoords[i], paint, clip, shape, border, parameters));
     }
@@ -433,15 +531,15 @@ public:
     Mesh mesh;
     std::vector<Hit> hits;
 
-    Layout(const Font& font, const PropertyValue& scope, const Transform& transform,
+    Layout(const Fonts& fonts, const PropertyValue& scope, const Transform& transform,
            const HoverPath& hover, std::uint64_t pressed, bool buildMesh = true)
-        : font(font), scope(scope), transform(transform), hover(hover), pressed(pressed),
+        : fonts(fonts), scope(scope), transform(transform), hover(hover), pressed(pressed),
           buildMesh(buildMesh) {}
 
     void visit(const Canvas& canvas) override {
         stylesheet = &canvas.stylesheet;
         state = {{0, 0}, {{0, 0}, {canvas.virtualSize[0], canvas.virtualSize[1]}},
-                 transform.visible, {}, noParent};
+                 transform.visible, canvas.style, noParent};
         children(canvas);
     }
 
@@ -471,6 +569,7 @@ public:
         auto size = style.fontSize.value_or(12);
         if (size <= 0)
             return;
+        const auto chain = fonts.resolve(style.fontFamilies);
 
         std::string content;
         detail::visitTextParts(text.content, text.source, [&](std::string_view part, bool bound) {
@@ -479,16 +578,21 @@ public:
             else
                 content += part;
         });
-        std::vector<Font::Glyph> glyphs;
+        std::vector<SelectedGlyph> glyphs;
         float width = 0;
-        char32_t previous = 0;
+        SelectedGlyph previous;
         for (auto code : decodeUtf8(content)) {
             if (code == U'\r' || code == U'\n' || code == U'\t')
                 code = U' ';
-            auto glyph = font.glyph(code);
-            width += font.kern(previous, glyph.codepoint) + glyph.advance;
-            previous = glyph.codepoint;
-            glyphs.push_back(glyph);
+            auto selected = resolveGlyph(code, chain);
+            if (selected.glyph) {
+                if (previous.glyph && selected.fontIndex == previous.fontIndex)
+                    selected.kerning = chain[selected.fontIndex]->data->kern(previous.glyph->codepoint,
+                                                                             selected.glyph->codepoint);
+                width += selected.kerning + selected.glyph->advance;
+                glyphs.push_back(selected);
+            }
+            previous = selected;
         }
         float cursor = box.start.x;
         float available = box.end.x - box.start.x;
@@ -497,17 +601,19 @@ public:
         case TextAlign::center: cursor += (available - width * size) * 0.5f; break;
         case TextAlign::right: cursor += available - width * size; break;
         }
-        const float baseline = (box.start.y + box.end.y - size * (font.ascender + font.descender)) * 0.5f;
+        const auto& primary = *chain.front()->data;
+        const float baseline = (box.start.y + box.end.y - size * (primary.ascender + primary.descender)) * 0.5f;
         const Paint paint(style.color.value_or(Color{0, 0, 0, 1}));
-        previous = 0;
-        for (const auto& glyph : glyphs) {
-            cursor += size * font.kern(previous, glyph.codepoint);
+        for (const auto& selected : glyphs) {
+            const auto& glyph = *selected.glyph;
+            const auto& font = chain[selected.fontIndex];
+            cursor += size * selected.kerning;
             Vec origin{cursor, baseline};
             if (!glyph.plane.empty())
                 mesh.quad({origin + glyph.plane.start * size, origin + glyph.plane.end * size},
-                          glyph.uv, paint, clip, Shape::glyph);
+                          glyph.uv, paint, clip, Shape::glyph, {}, {},
+                          font == fonts.defaultFont ? FontPtr{} : font);
             cursor += size * glyph.advance;
-            previous = glyph.codepoint;
         }
     }
 
@@ -547,7 +653,7 @@ private:
         Style style;
         std::size_t parent;
     };
-    const Font& font;
+    const Fonts& fonts;
     const PropertyValue& scope;
     const Transform& transform;
     const HoverPath& hover;
@@ -624,6 +730,21 @@ private:
 
 } // namespace
 
+void Canvas::addFont(std::string_view family, const std::filesystem::path& atlasImage,
+                     const std::filesystem::path& atlasMetrics) {
+    auto key = familyKey(family);
+    if (key.empty())
+        throw std::invalid_argument("Canvas font family must have a name");
+    fonts.insert_or_assign(std::move(key), loadFont(atlasImage, atlasMetrics));
+}
+
+void Canvas::addFont(std::string_view family, std::istream& atlasImage, std::istream& atlasMetrics) {
+    auto key = familyKey(family);
+    if (key.empty())
+        throw std::invalid_argument("Canvas font family must have a name");
+    fonts.insert_or_assign(std::move(key), loadFont(atlasImage, atlasMetrics));
+}
+
 struct CanvasRenderer::Impl {
     struct Slot {
         std::unique_ptr<ResourceGroup> resources;
@@ -639,22 +760,21 @@ struct CanvasRenderer::Impl {
 
     const Canvas& canvas;
     std::unique_ptr<ResourceGroup> resources;
-    Font font;
+    Fonts fonts;
     Window* window;
     int samples;
     std::vector<Slot> slots;
     Pipeline *layerPipeline, *compositePipeline;
-    DescriptorSet *atlasSet, *compositeSet;
+    DescriptorSet* compositeSet;
     GeometryPush geometry{};
     std::vector<Hit> hits;
     Mesh mesh;
     std::uint64_t captured = 0;
     bool haveLayout = false;
 
-    template <typename... FontArgs>
     Impl(const Canvas& canvas, ResourceGroup& owner, Subpass& scene, Subpass& layer, Subpass& output,
-         const FontArgs&... fontArgs)
-        : canvas(canvas), resources(owner.addResourceGroup()), font(*resources, fontArgs...),
+         const std::shared_ptr<const FontData>& defaultData = {})
+        : canvas(canvas), resources(owner.addResourceGroup()), fonts(*resources, defaultData),
           window(owner.window()), samples(scene.renderPass()->sampleCount()), slots(window->frameSlotCount()) {
         auto* pass = scene.renderPass();
         if (pass != layer.renderPass() || pass != output.renderPass() ||
@@ -663,14 +783,10 @@ struct CanvasRenderer::Impl {
         if (pass->finalized())
             throw std::invalid_argument("Canvas subpasses must be attached before render pass finalization");
 
-        auto descriptors = resources->addDescriptorSet();
-        descriptors->addTexture(font.image);
-        atlasSet = descriptors->create();
-
         auto builder = resources->addPipeline();
         builder->vertexShader(Shader(canvas_vert_spv_data, canvas_vert_spv_size));
         builder->fragmentShader(Shader(canvas_frag_spv_data, canvas_frag_spv_size));
-        builder->addDescriptorSet(atlasSet);
+        builder->addDescriptorSet(fonts.defaultFont->atlas);
         builder->addPushConstants<GeometryPush>();
         builder->addVertexBinding(sizeof(Vertex), {
             {0, offsetof(Vertex, position), 2, DType::float32},
@@ -688,7 +804,7 @@ struct CanvasRenderer::Impl {
                             BlendOp::add, BlendFactor::one, BlendFactor::oneMinusSourceAlpha);
         layerPipeline = builder->attach(&layer);
 
-        descriptors = resources->addDescriptorSet();
+        auto descriptors = resources->addDescriptorSet();
         descriptors->addInputAttachment(colorAttachment, 0);
         descriptors->addInputAttachment(colorAttachment, 1);
         compositeSet = descriptors->create();
@@ -706,6 +822,14 @@ struct CanvasRenderer::Impl {
         layer.clearColor({0, 0, 0, 0});
         output.waitFor(&scene);
         output.waitFor(&layer);
+    }
+
+    void syncFonts() {
+        for (const auto& [name, data] : canvas.fonts) {
+            auto found = fonts.named.find(name);
+            if (found == fonts.named.end() || found->second->data != data)
+                fonts.named.insert_or_assign(name, std::make_shared<const Font>(*resources, data));
+        }
     }
 
     void input(const Transform& transform, const HandlerLookup& handler) {
@@ -755,7 +879,7 @@ struct CanvasRenderer::Impl {
         const Transform transform(canvas, window->windowSize(), frame.framebufferSize());
         if (transform.visible.empty()) {
             captured = 0;
-            mesh.vertices.clear();
+            mesh = {};
             hits.clear();
             haveLayout = false;
             return;
@@ -764,22 +888,23 @@ struct CanvasRenderer::Impl {
         const auto mouse = transform.fromWindow(window->mousePosition());
         if (!haveLayout) {
             const HoverPath empty;
-            Layout initial(font, scope, transform, empty, 0, false);
+            Layout initial(fonts, scope, transform, empty, 0, false);
             canvas.accept(initial);
             hits = std::move(initial.hits);
         }
         input(transform, handler);
+        syncFonts();
         auto pressedAt = [&](const std::vector<Hit>& targets) {
             return transform.visible.contains(mouse) && containsHit(targets, captured, mouse) ? captured : 0;
         };
         auto hover = hoverPath(hits, mouse);
         auto pressed = pressedAt(hits);
-        Layout layout(font, scope, transform, hover, pressed);
+        Layout layout(fonts, scope, transform, hover, pressed);
         canvas.accept(layout);
         auto current = hoverPath(layout.hits, mouse);
         auto currentPressed = pressedAt(layout.hits);
         if (current != hover || currentPressed != pressed) {
-            Layout resized(font, scope, transform, current, currentPressed);
+            Layout resized(fonts, scope, transform, current, currentPressed);
             canvas.accept(resized);
             hits = std::move(resized.hits);
             mesh = std::move(resized.mesh);
@@ -791,8 +916,7 @@ struct CanvasRenderer::Impl {
         auto fb = transform.framebuffer;
         geometry = {
             {2 * transform.scale.x / fb.width, 2 * transform.scale.y / fb.height},
-            {2 * transform.offset.x / fb.width - 1, 2 * transform.offset.y / fb.height - 1},
-            font.unitRange};
+            {2 * transform.offset.x / fb.width - 1, 2 * transform.offset.y / fb.height - 1}};
     }
 
     void draw(DrawContext& frame) {
@@ -810,10 +934,15 @@ struct CanvasRenderer::Impl {
             }
             slot.vertices->setData(0, reinterpret_cast<const char*>(mesh.vertices.data()), bytes);
             frame.pipeline(layerPipeline);
-            frame.descriptorSet(0, atlasSet);
-            frame.pushConstants(geometry);
             frame.vertexBuffer(slot.vertices);
-            frame.drawVertices(static_cast<uint32_t>(mesh.vertices.size()));
+            for (const auto& batch : mesh.batches) {
+                const auto& font = batch.font ? batch.font : fonts.defaultFont;
+                frame.descriptorSet(0, font->atlas);
+                auto push = geometry;
+                push.unitRange = font->data->unitRange;
+                frame.pushConstants(push);
+                frame.drawVertices(static_cast<uint32_t>(batch.count), 1, static_cast<uint32_t>(batch.first));
+            }
         }
         frame.pipeline(compositePipeline);
         frame.descriptorSet(0, compositeSet);
@@ -829,7 +958,12 @@ CanvasRenderer::CanvasRenderer(const Canvas& canvas, ResourceGroup& resources, S
 CanvasRenderer::CanvasRenderer(const Canvas& canvas, ResourceGroup& resources, Subpass& scene,
                                Subpass& layer, Subpass& destination, const std::filesystem::path& atlasImage,
                                const std::filesystem::path& atlasMetrics)
-    : impl(std::make_unique<Impl>(canvas, resources, scene, layer, destination, atlasImage, atlasMetrics)) {}
+    : impl(std::make_unique<Impl>(canvas, resources, scene, layer, destination, loadFont(atlasImage, atlasMetrics))) {}
+
+CanvasRenderer::CanvasRenderer(const Canvas& canvas, ResourceGroup& resources, Subpass& scene,
+                               Subpass& layer, Subpass& destination, std::istream& atlasImage,
+                               std::istream& atlasMetrics)
+    : impl(std::make_unique<Impl>(canvas, resources, scene, layer, destination, loadFont(atlasImage, atlasMetrics))) {}
 
 CanvasRenderer::~CanvasRenderer() = default;
 

@@ -4,6 +4,8 @@
 #include "../hotfish/canvas_internal.hpp"
 #include "ut.hpp"
 
+#include <fstream>
+
 namespace {
 
 struct PointModel {
@@ -60,16 +62,25 @@ int testCanvasSubpasses() {
         {{0, 4}, 8, -1, {0, 0, 0, 0.6f}},
         {{0, 1}, 2, 0, {1, 1, 1, 0.5f}, true},
     };
-    rectangle.add<Text>().content = "${name}";
+    auto& label = rectangle.add<Text>();
+    label.content = "${name}";
+    label.style.fontFamilies = {"Missing", "Sample Face", "Open Sans"};
+    auto& plain = canvas.add<Text>();
+    plain.content = "Default atlas";
+    plain.position = Coordinates{20.0f, 60.0f};
+    plain.size = Coordinates{200.0f, 30.0f};
     PropertyBag root;
     root.set("name", "Canvas");
 
-    auto render = [&](int level, const auto&... fontFiles) {
+    const std::filesystem::path assets(HOTFISH_CANVAS_TEST_FONTS);
+    const auto image = assets / "OpenSans-Regular.png", metrics = assets / "OpenSans-Regular.json";
+    canvas.addFont("Sample Face", image, metrics);
+    auto render = [&](int level, auto&&... fontSources) {
         auto* pass = window->addRenderPass(level);
         auto& scene = *pass->addSubpass();
         auto& layer = *pass->addSubpass();
         auto& composite = *pass->addSubpass();
-        CanvasRenderer renderer(canvas, *window, scene, layer, composite, fontFiles...);
+        CanvasRenderer renderer(canvas, *window, scene, layer, composite, fontSources...);
         window->pollEvents();
         DrawScope scope(window.get());
         DrawContext& frame = *scope;
@@ -81,8 +92,9 @@ int testCanvasSubpasses() {
     };
     render(0);
     render(MSAA_8X);
-    const std::filesystem::path assets(HOTFISH_CANVAS_TEST_FONTS);
-    render(0, assets / "OpenSans-Regular.png", assets / "OpenSans-Regular.json");
+    render(0, image, metrics);
+    std::ifstream atlasStream(image, std::ios::binary), metricsStream(metrics);
+    render(0, atlasStream, metricsStream);
     return 0;
 }
 
@@ -183,6 +195,30 @@ int main(int argc, char** argv) {
         auto bindings = canvas.bindingRequirements();
         expect(eq(bindings.size(), std::size_t{3})) << fatal;
         expect(bindings[2].path == "model.points[].x");
+    };
+
+    "inherits font families and size and applies CSS overrides"_test = [] {
+        using hotfish::canvas::detail::resolveStyle;
+        Style inherited;
+        inherited.fontFamilies = {"Interface Serif", "sans-serif"};
+        inherited.fontSize = 20;
+        Rectangle panel;
+        auto parent = resolveStyle(panel, "rectangle", inherited, {}, false, false);
+        Text label;
+        label.classes = {"code"};
+        const std::array rules{
+            StyleRule{.className = "code", .style = {.fontFamilies = {"Interface Mono"}}},
+            StyleRule{.hover = true, .style = {.fontSize = 24}, .tagName = "text"},
+        };
+        auto normal = resolveStyle(label, "text", parent, rules, false, false);
+        auto hovered = resolveStyle(label, "text", parent, rules, true, false);
+        expect(parent.fontFamilies == inherited.fontFamilies);
+        expect(normal.fontFamilies == std::vector<std::string>{"Interface Mono"});
+        expect(normal.fontSize == 20);
+        expect(hovered.fontSize == 24);
+        label.style.fontFamilies = {"Inline"};
+        auto inlineStyle = resolveStyle(label, "text", parent, rules, true, false);
+        expect(inlineStyle.fontFamilies == label.style.fontFamilies);
     };
 
     "reads current properties, lists and handlers from PropertyBag"_test = [] {

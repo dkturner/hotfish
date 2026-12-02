@@ -4,6 +4,7 @@
 #include <hotfish/canvas.hpp>
 #include <pybind11/stl.h>
 #include <pybind11/stl/filesystem.h>
+#include <sstream>
 
 namespace hotfish::python {
 namespace {
@@ -79,20 +80,45 @@ T& addElement(Container& parent, std::optional<Coordinates> position,
     return child;
 }
 
+std::string readFontStream(const py::object& read, bool allowText) {
+    auto contents = read();
+    if (py::isinstance<py::bytes>(contents) || (allowText && py::isinstance<py::str>(contents)))
+        return contents.cast<std::string>();
+    throw py::type_error(allowText ? "the font metrics stream must return bytes or text"
+                                   : "the font atlas stream must return bytes");
+}
+
+template <typename Load>
+void withFontSources(const py::object& image, const py::object& metrics, Load&& load) {
+    auto readImage = py::getattr(image, "read", py::none());
+    auto readMetrics = py::getattr(metrics, "read", py::none());
+    if (readImage.is_none() && readMetrics.is_none()) {
+        load(image.cast<std::filesystem::path>(), metrics.cast<std::filesystem::path>());
+        return;
+    }
+    if (!PyCallable_Check(readImage.ptr()) || !PyCallable_Check(readMetrics.ptr()))
+        throw py::type_error("font sources must both be paths or both be readable streams");
+    std::istringstream imageStream(readFontStream(readImage, false));
+    std::istringstream metricsStream(readFontStream(readMetrics, true));
+    load(imageStream, metricsStream);
+}
+
 class PythonCanvasRenderer {
 public:
     PythonCanvasRenderer(const Canvas& canvas, ResourceGroup& resources, Subpass& scene,
                          Subpass& layer, Subpass& destination,
-                         const std::optional<std::filesystem::path>& atlasImage,
-                         const std::optional<std::filesystem::path>& atlasMetrics)
+                         const py::object& atlasImage, const py::object& atlasMetrics)
         : window(resources.window()) {
-        if (atlasImage.has_value() != atlasMetrics.has_value())
+        if (atlasImage.is_none() != atlasMetrics.is_none())
             throw py::value_error("a custom font requires both an atlas image and its metrics");
-        if (atlasImage)
-            renderer = std::make_unique<CanvasRenderer>(canvas, resources, scene, layer, destination,
-                                                       *atlasImage, *atlasMetrics);
-        else
+        if (atlasImage.is_none()) {
             renderer = std::make_unique<CanvasRenderer>(canvas, resources, scene, layer, destination);
+        } else {
+            withFontSources(atlasImage, atlasMetrics, [&](auto&& image, auto&& metrics) {
+                renderer = std::make_unique<CanvasRenderer>(canvas, resources, scene, layer, destination,
+                                                           image, metrics);
+            });
+        }
     }
 
     void update(PythonDrawContext& frame, py::object values, py::object events) {
@@ -210,6 +236,13 @@ void bindCanvas(py::module_& root) {
          py::arg("classes") = std::vector<std::string>{}, Policy::reference_internal);
     rootCanvas.def(py::init<>())
         .def_static("load", &Canvas::load, HF_DOC(hotfish::canvas::Canvas::load), py::arg("filename"))
+        .def("addFont", [](Canvas& canvas, std::string_view family,
+                           const py::object& atlasImage, const py::object& atlasMetrics) {
+            withFontSources(atlasImage, atlasMetrics, [&](auto&& image, auto&& metrics) {
+                canvas.addFont(family, image, metrics);
+            });
+        }, HF_DOC(hotfish::canvas::Canvas::addFont, "(std::string_view,const std::filesystem::path&,const std::filesystem::path&)"),
+           py::arg("family"), py::arg("atlasImage"), py::arg("atlasMetrics"))
         .def_readwrite("virtualSize", &Canvas::virtualSize, HF_DOC(hotfish::canvas::Canvas::virtualSize))
         .def_readwrite("scale", &Canvas::scale, HF_DOC(hotfish::canvas::Canvas::scale))
         .def_readwrite("opacity", &Canvas::opacity, HF_DOC(hotfish::canvas::Canvas::opacity))
@@ -228,8 +261,9 @@ void bindCanvas(py::module_& root) {
 
     py::class_<PythonCanvasRenderer>(module, "CanvasRenderer", HF_DOC(hotfish::canvas::CanvasRenderer))
         .def(py::init<const Canvas&, ResourceGroup&, Subpass&, Subpass&, Subpass&,
-                      const std::optional<std::filesystem::path>&, const std::optional<std::filesystem::path>&>(),
-             "Use the built-in Open Sans atlas by default. Supply both atlasImage and atlasMetrics to use a custom MSDF font.",
+                      const py::object&, const py::object&>(),
+             "Use the built-in Open Sans atlas by default. Supply a pair of paths or readable streams "
+             "as atlasImage and atlasMetrics to override the default font.",
              py::arg("canvas"), py::arg("resources"), py::arg("scene"), py::arg("layer"), py::arg("destination"),
              py::arg("atlasImage") = py::none(), py::arg("atlasMetrics") = py::none(),
              py::keep_alive<1, 2>(), py::keep_alive<1, 3>(), py::keep_alive<1, 4>(),

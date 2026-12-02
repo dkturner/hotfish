@@ -16,6 +16,7 @@ inline void overlayStyle(Style& base, const Style& rule) {
     if (rule.border) base.border = rule.border;
     if (rule.cornerRadius) base.cornerRadius = rule.cornerRadius;
     if (rule.fontSize) base.fontSize = rule.fontSize;
+    if (!rule.fontFamilies.empty()) base.fontFamilies = rule.fontFamilies;
     if (rule.textAlign) base.textAlign = rule.textAlign;
     if (rule.boxShadows) base.boxShadows = rule.boxShadows;
     if (rule.strokeWidth) base.strokeWidth = rule.strokeWidth;
@@ -26,6 +27,7 @@ inline Style resolveStyle(const Node& node, std::string_view tag, const Style& i
     Style result;
     result.color = inherited.color;
     result.fontSize = inherited.fontSize;
+    result.fontFamilies = inherited.fontFamilies;
     result.textAlign = inherited.textAlign;
     // Apply rules in specificity order. Source order breaks ties.
     for (bool stateRule : {false, true}) {

@@ -6,7 +6,9 @@
 
 #include <array>
 #include <filesystem>
+#include <iosfwd>
 #include <optional>
+#include <unordered_map>
 #include <variant>
 
 namespace hotfish::canvas {
@@ -54,7 +56,7 @@ struct Style {
     std::optional<float> cornerRadius;    ///< Rectangle corner radius.
     std::optional<float> fontSize;        ///< Text size. Defaults to 12 virtual canvas units.
     std::optional<TextAlign> textAlign;   ///< Horizontal text alignment.
-    std::vector<std::string> fontFamilies; ///< Font family names in order of preference.
+    std::vector<std::string> fontFamilies; ///< Inherited list of font family names in glyph fallback order.
     /// Takes precedence over a solid background when both are set.
     std::optional<LinearGradient> backgroundGradient;
     /// Rectangle shadows listed front to back within the outer and inset groups.
@@ -84,6 +86,7 @@ struct Rectangle;
 struct Text;
 struct Polyline;
 struct Point;
+namespace detail { struct FontData; }
 
 class NodeVisitor {
 public:
@@ -154,8 +157,19 @@ struct Canvas final : Container {
 
     /// Load a Canvas tree from XML, including any referenced stylesheet.
     static HOTFISH_PUBLIC std::unique_ptr<Canvas> load(const std::filesystem::path& xml);
+    /// Register or replace a font family from an MSDF image and matching JSON metrics file.
+    /// Family names are matched without regard to ASCII case. The stream overload accepts the same data.
+    HOTFISH_PUBLIC void addFont(std::string_view family, const std::filesystem::path& atlasImage,
+                               const std::filesystem::path& atlasMetrics);
+    /// Register or replace a font family by reading its MSDF image and JSON metrics from streams.
+    /// The streams are consumed during the call.
+    HOTFISH_PUBLIC void addFont(std::string_view family, std::istream& atlasImage, std::istream& atlasMetrics);
     /// List the values and events required by bindings in the tree.
     HOTFISH_PUBLIC std::vector<BindingRequirement> bindingRequirements() const;
+
+private:
+    std::unordered_map<std::string, std::shared_ptr<const detail::FontData>> fonts;
+    friend class CanvasRenderer;
 };
 
 /// A rectangle that can be painted and contain other elements.
@@ -188,11 +202,15 @@ public:
     /// Uses the built-in Open Sans Regular atlas.
     HOTFISH_PUBLIC CanvasRenderer(const Canvas& canvas, ResourceGroup& resources,
                                   Subpass& scene, Subpass& layer, Subpass& destination);
-    /// Uses the supplied MSDF atlas and metrics.
+    /// Uses the supplied MSDF atlas image and JSON metrics files as the default font.
     HOTFISH_PUBLIC CanvasRenderer(const Canvas& canvas, ResourceGroup& resources,
                                   Subpass& scene, Subpass& layer, Subpass& destination,
                                   const std::filesystem::path& atlasImage,
                                   const std::filesystem::path& atlasMetrics);
+    /// Reads the default font's MSDF atlas image and JSON metrics from streams during construction.
+    HOTFISH_PUBLIC CanvasRenderer(const Canvas& canvas, ResourceGroup& resources,
+                                  Subpass& scene, Subpass& layer, Subpass& destination,
+                                  std::istream& atlasImage, std::istream& atlasMetrics);
     HOTFISH_PUBLIC ~CanvasRenderer();
 
     /// Process pointer input and evaluate bindings for this frame.
