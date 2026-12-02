@@ -44,22 +44,14 @@ struct Light
     uint  _pad1;
 };
 
-struct Material {                          // align    // aligned offset
-    vec4 baseColor;                        // 16       // 0
-    vec4 diffuse;                          // 16       // 16
-    vec3 specular;                         // 16       // 32
-    float roughness;                       // 4        // 44
-    vec3 emissive;                         // 16       // 48
-    float glossiness;                      // 4        // 60
-    float metallic;                        // 4        // 64
-    float normalTextureScale;              // 4        // 68
-    int baseColorTexture;                  // 4        // 72
-    int metallicRoughnessTexture;          // 4        // 76
-    int normalTexture;                     // 4        // 80
-    int pad1;                              // 4        // 84
-    int pad2;                              // 4        // 88
-    int pad3;                              // 4        // 92
-};                                         // 16       // 96
+// Matches defaultTechniqueParameters() in rendergraph.hpp.
+struct Material {
+    vec4 baseColor;
+    float roughness;
+    float metallic;
+    int baseColorTexture;
+    int metallicRoughnessTexture;
+};
 
 
 layout(location = 0) in vec3 fragNormal;
@@ -83,8 +75,8 @@ layout(set = 0, binding = 1, std430) buffer LightBuffer {
 
 layout(set = 0, binding = 2) uniform sampler2D samplers[];
 
-layout(set = 1, binding = 0) uniform MaterialUbo {
-    Material mat[100];
+layout(set = 1, binding = 0, std430) readonly buffer Materials {
+    Material mat[];
 } ma;
 
 layout(push_constant) uniform PER_OBJECT {

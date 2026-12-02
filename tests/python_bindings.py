@@ -1,0 +1,209 @@
+"""Exercise the public Python package using built-in and packaged sample assets."""
+
+import gc
+import io
+import json
+from pathlib import Path
+import struct
+import sys
+import tempfile
+import unittest
+
+import hotfish
+import hotfish.canvas as canvas
+import hotfish.direct as direct
+import hotfish.pyscene as pyscene
+
+ASSETS = Path(sys.argv[1])
+VULKAN = "--vulkan" in sys.argv
+
+VERTEX = """#version 450
+void main() {
+    const vec2 vertices[3] = vec2[3](vec2(-0.5,-0.5), vec2(0.5,-0.5), vec2(0,0.5));
+    gl_Position = vec4(vertices[gl_VertexIndex], 0, 1);
+}
+"""
+FRAGMENT = """#version 450
+layout(location = 0) out vec4 color;
+void main() { color = vec4(0.2, 0.8, 0.6, 1); }
+"""
+
+
+class PythonBindings(unittest.TestCase):
+    def test_direct_types_and_shared_imports(self):
+        self.assertIs(hotfish.direct, direct)
+        self.assertIs(hotfish.pyscene, pyscene)
+        self.assertIs(hotfish.canvas, canvas)
+        self.assertIs(hotfish.DType, direct.DType)
+        self.assertEqual(hotfish.physics.Tensor.zeros((2,)).dtype, direct.DType.float32)
+        self.assertEqual(direct.Size2D(12, 10), direct.Size2D(12, 10))
+        self.assertNotEqual(direct.Size2D(12, 10), direct.Size2D(10, 12))
+        shader = direct.Shader.compile(VERTEX, direct.ShaderType.VERTEX)
+        self.assertGreater(shader.sizeBytes(), 20)
+        with self.assertRaises(direct.ShaderCompileError):
+            direct.Shader.compile("#version 450\nthis is not GLSL", direct.ShaderType.VERTEX)
+
+    def test_scene_nodes_and_mesh_streams(self):
+        owner = pyscene.Scene()
+        model = owner.loadWavefrontObj(ASSETS / "teapot.obj")
+        mesh = model["Teapot01"]
+        self.assertIsInstance(mesh, pyscene.Mesh)
+        transform = owner.addTransform(name="offset").translate(1, 2, 3)
+        self.assertEqual(transform.matrix[3], [1, 2, 3, 1])
+        container = owner.addContainer("root")
+        container.add(owner.addApply().set(transform).then(model))
+        owner["root"] = container
+        self.assertIs(owner.nodes["root"], owner["root"])
+        self.assertIs(container.find("Teapot01"), mesh)
+        self.assertEqual(len(container), 1)
+        with self.assertRaises(ValueError):
+            container.add(pyscene.Scene().addContainer())
+
+        material = owner.addMaterial("pbr").setParam("roughnessFactor", 0.3)
+        self.assertAlmostEqual(material.param("roughnessFactor"), 0.3)
+        material.bindTexture("baseColorTexture", ASSETS / "dragon.png")
+        self.assertIsInstance(material.texture("baseColorTexture"), pyscene.Texture)
+        with self.assertRaises(KeyError):
+            material.param("missing")
+        self.assertEqual([a.name for a in mesh.vertexAttributes()], ["position", "normal", "texcoord"])
+        stream = mesh.getIndexStream()
+        length = stream.bytesRemaining()
+        self.assertEqual(length, mesh.indexCount * 4)
+        identifier = owner.addResource(memoryview(b"abc")[::-1])
+        resource = owner.resource(identifier)
+        self.assertEqual(bytes(resource), b"cba")
+        owner.releaseResources()
+        self.assertEqual(memoryview(resource).tobytes(), b"cba")
+        self.assertEqual(len(stream.read(4)), 4)
+        self.assertEqual(len(stream.read()), length - 4)
+
+    def test_gltf_interleaved_mesh_streams(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            vertices = struct.pack("<18f", 1, 2, 3, 0, 1, 0,
+                                    4, 5, 6, 0, 1, 0, 7, 8, 9, 0, 1, 0)
+            binary = b"head" + vertices + struct.pack("<3H", 0, 1, 2)
+            (path / "vertices.bin").write_bytes(binary)
+            data = {
+                "asset": {"version": "2.0"},
+                "scene": 0,
+                "scenes": [{"nodes": [0]}],
+                "nodes": [{"name": "interleaved", "mesh": 0}],
+                "meshes": [{"primitives": [{"attributes": {"POSITION": 0, "NORMAL": 1}, "indices": 2}]}],
+                "buffers": [{"uri": "vertices.bin", "byteLength": len(binary)}],
+                "bufferViews": [
+                    {"buffer": 0, "byteOffset": 4, "byteLength": len(vertices), "byteStride": 24},
+                    {"buffer": 0, "byteOffset": 4 + len(vertices), "byteLength": 6},
+                ],
+                "accessors": [
+                    {"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3"},
+                    {"bufferView": 0, "byteOffset": 12, "componentType": 5126, "count": 3, "type": "VEC3"},
+                    {"bufferView": 1, "componentType": 5123, "count": 3, "type": "SCALAR"},
+                ],
+            }
+            filename = path / "interleaved.gltf"
+            filename.write_text(json.dumps(data), encoding="utf-8")
+            owner = pyscene.Scene()
+            owner.loadglTF(filename)
+            mesh = next(node for node in owner.all if isinstance(node, pyscene.Mesh))
+            self.assertEqual(struct.unpack("<9f", mesh.getVertexStream("position").read()),
+                             (1, -3, 2, 4, -6, 5, 7, -9, 8))
+            self.assertEqual(struct.unpack("<9f", mesh.getVertexStream("normal").read()), (0, 0, 1) * 3)
+
+    def test_canvas_xml_and_programmatic_tree(self):
+        document = canvas.Canvas.load(ASSETS / "canvas-ui.xml")
+        self.assertEqual(document.scale, canvas.Scale.BESTFIT)
+        self.assertEqual([binding.path for binding in document.bindingRequirements()],
+                         ["teapot.name", "renamePlanet", "teapot.price", "teapot.price[].x", "teapot.price[].y"])
+        self.assertTrue(any(rule.active for rule in document.stylesheet))
+
+        document = canvas.Canvas()
+        rectangle = document.addRectangle((3, 4), (200, 50))
+        rectangle.style.backgroundGradient = canvas.LinearGradient((0, 0, 0, 1), (1, 1, 1, 1))
+        text = rectangle.addText("${label}")
+        line = rectangle.addPolyline()
+        line.addPoint(("x", "y"), listBinding="samples")
+        with self.assertRaises(TypeError):
+            line.addText("invalid child")
+        self.assertIs(rectangle.children[0], text)
+        del document, rectangle
+        gc.collect()
+        self.assertEqual(text.content, "${label}")
+
+        model = canvas.PropertyBag(label="original")
+        model.setEventHandler("rename", lambda: model.set("label", "renamed"))
+        model.eventHandler("rename")()
+        self.assertEqual(model["label"], "renamed")
+
+
+def render():
+    try:
+        window = direct.Window(flags=direct.WindowCreateFlags.ENABLE_VALIDATION,
+                               title="Hotfish Python smoke test", width=320, height=180)
+    except RuntimeError as error:
+        if str(error) in {"failed to initialize GLFW", "failed to create GLFW window",
+                          "no suitable devices found", "failed to find GPUs with Vulkan support!"}:
+            print(f"Skipping Vulkan bindings test because {error}")
+            return 77
+        raise
+
+    holder = window.addResourceGroup()
+    pass_ = holder.addRenderPass()
+    subpass = pass_.addSubpass()
+    builder = holder.addPipeline()
+    builder.vertexShader(direct.Shader.compile(VERTEX, direct.ShaderType.VERTEX))
+    builder.fragmentShader(FRAGMENT)
+    builder.depthTest(False)
+    builder.colorBlend()
+    pipeline = builder.attach(subpass)
+    assert pipeline.renderPass() is pass_
+    assert pass_.getSubpass(0) is subpass
+    image = holder.loadImage(io.BytesIO((ASSETS / "dragon.png").read_bytes()))
+    assert image.width > 0
+    buffer = holder.allocateBuffer(4, shared=True)
+    buffer.setData(0, memoryview(b"abcd")[::-1])
+    try:
+        buffer.setData(2, b"too much data")
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("oversized buffer write unexpectedly succeeded")
+
+    window.pollEvents()
+    with direct.DrawScope(window) as empty:
+        assert empty.framebufferSize() == direct.Size2D(320, 180)
+    window.pollEvents()
+    with direct.DrawScope(window) as frame:
+        frame.pipeline(pipeline)
+        frame.drawVertices(3)
+    try:
+        frame.drawVertices(3)
+    except RuntimeError:
+        pass
+    else:
+        raise AssertionError("a presented frame accepted drawing commands")
+
+    scene = pyscene.Scene()
+    mesh = scene.loadWavefrontObj(ASSETS / "teapot.obj")
+    scene_pass = holder.addRenderPass(direct.MultisampleLevel.X4)
+    graph, drawable = scene.createDrawables(holder, [mesh], scene_pass)
+    graph.camera((0, -30, 20), (0, 0, 0))
+    layer, destination = scene_pass.addSubpass(), scene_pass.addSubpass()
+    document = canvas.Canvas.load(ASSETS / "canvas-ui.xml")
+    ui = canvas.CanvasRenderer(document, holder, scene_pass.getSubpass(layer.index() - 1), layer, destination)
+    del document, graph, scene, mesh
+    gc.collect()
+    model = canvas.PropertyBag(teapot={"name": "Python teapot", "price": [{"x": 15, "y": 30}, {"x": 400, "y": 100}]})
+    window.pollEvents()
+    with direct.DrawScope(window) as frame:
+        ui.update(frame, model)
+        drawable.draw(frame)
+        ui.draw(frame)
+    window.waitIdle()
+    return 0
+
+
+if __name__ == "__main__":
+    if VULKAN:
+        sys.exit(render())
+    unittest.main(argv=[sys.argv[0]])

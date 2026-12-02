@@ -121,6 +121,21 @@ public:
         guardRecordMode();
         if (this->currentPass != nullptr)
             finalizeRenderPass();
+        else if (!acquiredPresentedImage) {
+            // An empty frame still has to present its acquired image.
+            VkImageMemoryBarrier barrier{
+                .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+                .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+                .newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+                .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                .image = renderSwapchain->vkImage(imageIndex),
+                .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1},
+            };
+            vkCmdPipelineBarrier(renderCmdBuf, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                                 VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0,
+                                 0, nullptr, 0, nullptr, 1, &barrier);
+        }
         this->recording = false;
         guard_config("ending command buffer (vkEndCommandBuffer)",
             vkEndCommandBuffer(renderCmdBuf));

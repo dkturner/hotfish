@@ -136,7 +136,14 @@ struct RenderGraphBuildData {
         } else {
             // default technique
             requireDefaultTechnique = true;
-            auto [it2, win] = mas.emplace(nullptr, defaultTechniqueParameters());
+            auto layout = defaultTechniqueParameters();
+            auto [it2, win] = mas.emplace(nullptr, layout);
+            auto defaults = layout.createStruct();
+            defaults.member<RGBA>("baseColorFactor") = RGBA(1, 1, 1, 1);
+            defaults.member<float>("roughnessFactor") = 0.5f;
+            defaults.member<int>("baseColorTexture") = -1;
+            defaults.member<int>("metallicRoughnessTexture") = -1;
+            it2->second.append(defaults);
             return it2->second;
         }
     }

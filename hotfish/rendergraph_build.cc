@@ -27,7 +27,6 @@ struct BuildGeometry {
         int subpassId;
         Technique* technique;
         Material* material;
-        bool requireDefaultTechnique;
     };
 
     BuildGeometry(RenderGraphBuildData& build)
@@ -35,10 +34,7 @@ struct BuildGeometry {
 
     BakedCommandId scan(SceneNode* node) {
         BuildState buildData {};
-        auto id = node->accept<BakedCommandId>(*this, buildData);
-        if (buildData.requireDefaultTechnique)
-            build.requireDefaultTechnique = true;
-        return id;
+        return node->accept<BakedCommandId>(*this, buildData);
     }
 
     BakedCommandId visit(SceneNode* unknown, BuildState& pcs) {
@@ -125,7 +121,8 @@ struct BuildGeometry {
         hf_dbg("rendergraph", "Constructing render data for mesh '{0}'", mesh->name);
         auto draw = DrawMesh::BakedState {};
         auto& vins = pcs.technique ? pcs.technique->vertexInputs : defaultVertexInputs;
-        if (pcs.technique == nullptr) pcs.requireDefaultTechnique = true;
+        if (pcs.technique == nullptr)
+            build.materialArray(nullptr);
         // auto& vertexBindings = pcs.layout->vertexBindings;
         int maxLoc = 0;
         for (auto& vi : vins) maxLoc = std::max(maxLoc, vi.location);

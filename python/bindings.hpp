@@ -1,0 +1,32 @@
+#pragma once
+
+#include <hotfish/hotfish.hpp>
+#include <pybind11/pybind11.h>
+
+namespace hotfish::python {
+
+namespace py = pybind11;
+
+template <typename T, typename... Bases>
+using borrowed_class = py::class_<T, Bases..., std::unique_ptr<T, py::nodelete>>;
+
+class PythonDrawContext {
+public:
+    explicit PythonDrawContext(py::object window);
+    ~PythonDrawContext();
+
+    DrawContext& get(Window* expected = nullptr) const;
+    bool active() const { return context != nullptr; }
+    void present();
+
+private:
+    py::object owner;
+    Window* window;
+    DrawContext* context;
+};
+
+void bindDirect(py::module_& root);
+void bindScene(py::module_& root);
+void bindCanvas(py::module_& root);
+
+} // namespace hotfish::python

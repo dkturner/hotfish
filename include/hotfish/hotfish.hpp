@@ -960,11 +960,11 @@ struct Size2D {
     int width;   ///< Width in pixels
     int height;  ///< Height in pixels
     /// @brief Equality comparison
-    inline bool operator == (const Size2D& other) {
+    inline bool operator == (const Size2D& other) const {
         return width == other.width && height == other.height;
     }
     /// @brief Inequality comparison
-    inline bool operator != (const Size2D& other) { return !(*this == other); }
+    inline bool operator != (const Size2D& other) const { return !(*this == other); }
 };
 
 /// @brief A window coordinate in screen space (pixels)

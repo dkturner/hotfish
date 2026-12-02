@@ -226,6 +226,7 @@ public:
     virtual const VkExtent2D& vkExtent() const = 0;
     virtual size_t size() const = 0;
     virtual VkSwapchainKHR vkSwapchain() = 0;
+    virtual VkImage vkImage(int imageIndex) = 0;
     virtual VkImageView vkImageView(int imageIndex) = 0;
     virtual VkSemaphore renderFinished(int imageIndex) = 0;
     virtual bool wasPresented(int imageIndex) const = 0;

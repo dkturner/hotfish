@@ -111,11 +111,13 @@ void RenderResources::startDraw(DrawContext* dc, RgDrawState& state) {
 void RenderResources::executeDraw(DrawContext* dc, class DrawCommand* command, RgDrawState& state) {
     state.curPass = &outputPass;
     for (auto& subpass : outputPass.subpasses) {
-        state.curSubpass = &subpass;
+        auto subpassState = state;
+        subpassState.curSubpass = &subpass;
+        subpassState.geometryPass = subpass.subpassId == 0;
         dc->pipeline(subpass.pipeline);
         dc->descriptorSet(0, baseDescriptorSet);
         dc->descriptorSet(1, subpass.descriptorSet);
-        command->draw(state, dc);
+        command->draw(subpassState, dc);
     }
 }
 

@@ -503,7 +503,8 @@ public:
     inline std::unique_ptr<DataStream> getStream(resource_t id, std::size_t byteOffset, std::size_t byteCount) {
         if (id >= m_resourceProxies.size()) throw std::out_of_range("invalid resource id");
         auto& res = m_resourceProxies[id];
-        if (byteOffset + byteCount > res.size) throw std::out_of_range("request for stream larger than resource");
+        if (byteOffset > res.size || byteCount > res.size - byteOffset)
+            throw std::out_of_range("request for stream larger than resource");
         return std::make_unique<VectorDataStream<char>>(res.data + byteOffset, byteCount);
     }
 
@@ -519,13 +520,18 @@ public:
                                                  std::size_t itemSize,
                                                  std::size_t itemCount,
                                                  std::size_t stride) {
-        if (stride <= itemSize) return getStream(id, byteOffset, itemSize * itemCount);
+        if (itemSize == 0 || itemCount == 0)
+            return std::make_unique<EmptyDataStream>();
         if (id >= m_resourceProxies.size())
             throw std::out_of_range("invalid resource id");
         auto& res = m_resourceProxies[id];
-        std::unique_ptr<DataStream> ptr;
-        ptr.reset(new StridedStream(res.data, itemSize, itemCount, stride));
-        return std::move(ptr);
+        stride = std::max(stride, itemSize);
+        if (byteOffset > res.size || itemSize > res.size - byteOffset ||
+            itemCount - 1 > (res.size - byteOffset - itemSize) / stride)
+            throw std::out_of_range("request for stream larger than resource");
+        if (stride == itemSize)
+            return getStream(id, byteOffset, itemSize * itemCount);
+        return std::make_unique<StridedStream>(res.data + byteOffset, itemSize, itemCount, stride);
     }
 
 private:
@@ -548,9 +554,10 @@ private:
             while (n > 0) {
                 std::memcpy(dst, start, itemSize);
                 dst += itemSize;
-                start += stride;
                 copied += itemSize;
                 --itemCount;
+                if (itemCount != 0)
+                    start += stride;
                 --n;
             }
             return copied;
@@ -679,6 +686,8 @@ public:
     CollectionView<std::vector<SceneNode*>> all;
 
     Scene() : nodes(this), all(allNodes), resources() {}
+    Scene(const Scene&) = delete;
+    Scene& operator=(const Scene&) = delete;
     inline ~Scene() {
         for (auto node : allNodes) delete node;
     }

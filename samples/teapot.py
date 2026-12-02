@@ -1,4 +1,7 @@
-import numpy as np
+import argparse
+from pathlib import Path
+
+from hotfish import canvas
 from hotfish.direct import *
 from hotfish.pyscene import *
 import glm
@@ -14,8 +17,8 @@ TEAPOT_VERTEX_SHADER = """
 #version 450
 
 layout(location = 0) in vec3 position;
-layout(location = 1) in vec3 texCoord;
-layout(location = 2) in vec3 normal;
+layout(location = 1) in vec3 normal;
+layout(location = 2) in vec2 texCoord;
 layout(binding = 0) uniform UniformBufferObject {
     mat4 model;
     mat4 view;
@@ -35,7 +38,7 @@ void main() {
     fragNormal = vec3(normalWorldRay.x, normalWorldRay.y, normalWorldRay.z);
     vec4 vxWorldPos = ubo.model * vec4(position, 1);
     vertexPosition = vxWorldPos.xyz;
-    fragTexCoord = vec2(texCoord.x, texCoord.y);
+    fragTexCoord = texCoord;
 }
 """
 
@@ -169,33 +172,66 @@ class Uniforms:
     projInv = mat4(1)
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Draw the rotating Hotfish teapot.")
+    parser.add_argument("--canvas", action="store_true", help="Overlay the Canvas UI")
+    args = parser.parse_args()
+    assets = Path(__file__).resolve().parent
     scene = Scene()
-    model = scene.loadWavefrontObj("teapot.obj")
-    window = Window()
-    texture = window.loadImage("dragon.png")
+    model = scene.loadWavefrontObj(assets / "teapot.obj")
+    mesh = model["Teapot01"]
+    if args.canvas:
+        window = Window(title="Hotfish Python Canvas", width=960, height=540)
+    else:
+        window = Window(title="Hotfish Python teapot")
+    texture = window.loadImageFromFile(assets / "dragon.png")
     dsb = window.addDescriptorSet()
     ubo = dsb.addUniform(Uniforms)
     dsb.addTexture(texture)
     ds = dsb.create()
     rp = window.addRenderPass(MultisampleLevel.X8)
+    scene_pass = rp.addSubpass()
     plb = window.addPipeline()
     plb.vertexShader(TEAPOT_VERTEX_SHADER)
     plb.fragmentShader(TEAPOT_FRAG_SHADER)
-    plb.addVertexBinding(DType.float32, (3, 3, 3))
+    attributes = {attribute.name: attribute.type for attribute in mesh.vertexAttributes()}
+    vertex_streams = []
+    for location, name in enumerate(("position", "normal", "texcoord")):
+        attribute = attributes[name]
+        plb.addVertexBinding(location, attribute.type, [attribute.nelems])
+        vertex_streams.append(mesh.getVertexStream(name))
     plb.addDescriptorSet(ds)
-    teapotPipeline = plb.attach(rp)
+    teapotPipeline = plb.attach(scene_pass)
     plb = window.addPipeline()
     plb.vertexShader(FLOOR_VERTEX_SHADER)
     plb.fragmentShader(FLOOR_FRAG_SHADER)
     plb.addDescriptorSet(ds)
-    floorPipeline = plb.attach(rp)
-    mesh = model["Teapot01"]
-    vertices = mesh.getVertexResource()
-    indices = mesh.getIndexResource()
-    buf = window.allocateBuffer(vertices.size + indices.size)
-    indexDataOffset = vertices.size
-    buf.setData(vertices, 0)
-    buf.setData(indices, indexDataOffset)
+    floorPipeline = plb.attach(scene_pass)
+    indices = mesh.getIndexStream()
+    vertex_size = sum(stream.bytesRemaining() for stream in vertex_streams)
+    buf = window.allocateBuffer(vertex_size + indices.bytesRemaining())
+    offsets = []
+    offset = 0
+    for stream in vertex_streams:
+        offsets.append(offset)
+        offset += buf.setData(offset, stream)
+    buf.setData(vertex_size, indices)
+
+    ui = None
+    if args.canvas:
+        document = canvas.Canvas.load(assets / "canvas-ui.xml")
+        ui = canvas.CanvasRenderer(document, window, scene_pass, rp.addSubpass(), rp.addSubpass())
+        teapot = {
+            "name": "Rotating Teapot",
+            "price": [{"x": x, "y": y} for x, y in (
+                (0, 287), (76, 266), (152, 294), (228, 218), (304, 239),
+                (380, 151), (456, 180), (532, 93), (608, 42)
+            )],
+        }
+
+        def rename():
+            teapot["name"] = "Utah Teapot" if teapot["name"] == "Rotating Teapot" else "Rotating Teapot"
+
+        bindings = canvas.PropertyBag(teapot=teapot).setEventHandler("renamePlanet", rename)
     
     viewA = glm.lookAt(vec3(5.0, -40.0, 25.0), vec3(0.0, 10.0, 0.0), vec3(0.0, 0.0, 1.0))
     viewB = glm.lookAt(vec3(-5.0, 10.0, 50.0), vec3(2.0, -5.0, 0.0), vec3(0.0, 0.0, 1.0))
@@ -213,9 +249,13 @@ if __name__ == "__main__":
                 window.size.width / window.size.height,
                 0.1, 1000.)
             Uniforms.proj[1,1] *= -1
+            if ui:
+                Uniforms.proj[2, 0] -= 0.41
             Uniforms.projInv = glm.inverse(Uniforms.proj)
             lastSize = window.size
         with DrawScope(window) as dc:
+            if ui:
+                ui.update(dc, bindings)
             time = perf_counter() - startTime
             u = glm.cos(2*glm.pi() * time / 60)
             u = 1 - u*u
@@ -234,6 +274,9 @@ if __name__ == "__main__":
             dc.drawVertices(6)
             dc.pipeline(teapotPipeline)
             dc.descriptorSet(0, ds)
-            dc.vertexBuffer(buf)
-            dc.indexBuffer(buf, indexDataOffset)
+            for binding, offset in enumerate(offsets):
+                dc.vertexBuffer(binding, buf, offset)
+            dc.indexBuffer(buf, vertex_size, mesh.indexType())
             dc.drawIndices(mesh.indexCount)
+            if ui:
+                ui.draw(dc)

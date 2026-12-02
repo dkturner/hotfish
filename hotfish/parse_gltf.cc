@@ -397,7 +397,7 @@ class Reader {
 
     SceneNode* readPrimitive(json data) {
         std::vector<VertexData> vertexData;
-        IndexData indexData;
+        IndexData indexData{};
         for (auto& a : data["attributes"].items()) {
             int bufferView, count;
             auto attr = readVertexAccessor(a.key(), a.value(), bufferView, count);
@@ -415,11 +415,12 @@ class Reader {
                 vd.name = "weights[" + vd.name.substr(8) + "]";
             vd.resource = buffers[bv["buffer"]];
             vd.byteOffset = bv.contains("byteOffset") ? (int)bv["byteOffset"] : 0;
+            vd.byteOffset += attr.byteOffset;
             vd.stride =
                 bv.contains("byteStride")
                     ? (int)bv["byteStride"]
                     : attr.elementCount * dtype_size(attr.dtype);
-            vd.count = std::size_t(bv["byteLength"]) / vd.stride;
+            vd.count = count;
         }
         PrimitiveTopology topology = PrimitiveTopology::TRIANGLE_LIST;
         if (data.contains("mode"))

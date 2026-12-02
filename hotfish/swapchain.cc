@@ -42,6 +42,10 @@ public:
         return swapChainImages.size();
     }
 
+    VkImage vkImage(int index) override {
+        return swapChainImages[index];
+    }
+
     VkImageView vkImageView(int index) override {
         return swapChainImageViews[index];
     }
