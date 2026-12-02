@@ -198,6 +198,14 @@ public:
             retainGroup(dependency.lock());
     }
 
+    void dispatch(const hotfish::ComputeDispatch& command) override {
+        guardRecordMode();
+        if (currentPass)
+            throw std::logic_error("record compute dispatches before the first render pass");
+        _recordCompute(*window, renderCmdBuf, command, computeDescriptors,
+                       [this](IResourceOwner& resource) { retain(resource); });
+    }
+
     VkDescriptorSet attachmentDescriptors(
         IDescriptorSet* set, IVulkanPipeline& pipeline,
         const std::function<VkDescriptorSet(VkDescriptorPool&)>& create) override {
@@ -303,6 +311,8 @@ public:
             vkCmdBindVertexBuffers(subpassBuffer(), binding, 1, &nullbuf, &deviceOffset);
         } else {
             auto vb = static_cast<IBuffer*>(buffer);
+            if (!vb->usage().has(hotfish::BufferUsageFlag::Vertices))
+                throw std::invalid_argument("buffer was not allocated for vertex input");
             retain(*vb);
             vkCmdBindVertexBuffers(subpassBuffer(), binding, 1, &vb->vkBuffer, &deviceOffset);
         }
@@ -320,6 +330,8 @@ public:
                 offsets.push_back(0);
             } else {
                 auto vb = static_cast<IBuffer*>(buffers[i].buffer);
+                if (!vb->usage().has(hotfish::BufferUsageFlag::Vertices))
+                    throw std::invalid_argument("buffer was not allocated for vertex input");
                 retain(*vb);
                 bufs.push_back(vb->vkBuffer);
                 offsets.push_back(buffers[i].byteOffset);
@@ -400,7 +412,7 @@ private:
 
     IVulkanWindow* window;
     VkCommandBuffer renderCmdBuf;
-    bool recording;
+    bool recording = false;
     bool imageAcquired = false;
     bool submitted = false;
     bool acquiredPresentedImage = false;
@@ -414,6 +426,7 @@ private:
     std::vector<uint64_t> signalValues;
     std::vector<VkPipelineStageFlags> waitStages;
     std::vector<std::shared_ptr<ResourceGroupStorage>> groups;
+    std::vector<std::unique_ptr<ComputeDescriptors>> computeDescriptors;
     std::map<std::tuple<IDescriptorSet*, IRenderPass*, uint32_t>, FrameDescriptors> frameDescriptors;
     std::vector<VkCommandBuffer> secondaryBuffers;
     std::vector<VkCommandBuffer> passBuffers;
@@ -429,7 +442,7 @@ private:
     void retainGroup(std::shared_ptr<ResourceGroupStorage> group) {
         if (!group || group->closed)
             throw std::logic_error("resource group has been closed");
-        if (group->window != window)
+        if (group->device != window)
             throw std::logic_error("cannot use resources from another window");
         if (std::find(groups.begin(), groups.end(), group) == groups.end())
             groups.push_back(std::move(group));
@@ -445,6 +458,7 @@ private:
         for (const auto& [key, descriptors] : frameDescriptors)
             vkDestroyDescriptorPool(window->vkDevice, descriptors.pool, nullptr);
         frameDescriptors.clear();
+        computeDescriptors.clear();
         auto finishedGroups = std::move(groups);
         renderSwapchain.reset();
         if (completedGeneration)

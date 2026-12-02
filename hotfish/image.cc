@@ -76,7 +76,7 @@ void AllocationManager::stageImage(VkImage target, const ImageData* image) {
 
 class VulkanImage : public IVulkanImage {
    public:
-    VulkanImage(IVulkanWindow* window, IResourceGroup* resourceGroup, const ImageData* image) {
+    VulkanImage(IVulkanDevice* window, IResourceGroup* resourceGroup, const ImageData* image) {
         ltrace();
         this->window = window;
         this->allocMgr = window->allocMgr();
@@ -107,7 +107,7 @@ class VulkanImage : public IVulkanImage {
         allocMgr->stageImage(vkImage, image);
     }
 
-    VulkanImage(IVulkanWindow* window, IResourceGroup* resourceGroup, const hotfish::ImageDescriptor* desc, const char* data) {
+    VulkanImage(IVulkanDevice* window, IResourceGroup* resourceGroup, const hotfish::ImageDescriptor* desc, const char* data) {
         ltrace();
         this->window = window;
         this->allocMgr = window->allocMgr();
@@ -165,7 +165,7 @@ protected:
     }
 
 private:
-    IVulkanWindow* window;
+    IVulkanDevice* window;
     AllocationManager* allocMgr;
     VmaAllocation vmaAllocation;
     VkFormat vkFormat;
@@ -174,11 +174,11 @@ private:
     uint32_t arrayLayerCount;
 };
 
-IVulkanImage* _newImage(IVulkanWindow* window, IResourceGroup* resourceGroup,
+IVulkanImage* _newImage(IVulkanDevice* window, IResourceGroup* resourceGroup,
                         const ImageData* image) {
     return new VulkanImage(window, resourceGroup, image);
 }
 
-IVulkanImage* _newImage(IVulkanWindow* window, IResourceGroup* resourceGroup, const hotfish::ImageDescriptor* descriptor, const char* data) {
+IVulkanImage* _newImage(IVulkanDevice* window, IResourceGroup* resourceGroup, const hotfish::ImageDescriptor* descriptor, const char* data) {
     return new VulkanImage(window, resourceGroup, descriptor, data);
 }

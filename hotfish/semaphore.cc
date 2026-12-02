@@ -3,7 +3,7 @@
 
 class VulkanTimelineSemaphore : public ISemaphore {
    public:
-    VulkanTimelineSemaphore(IVulkanWindow* window, IResourceGroup* resourceGroup, uint64_t initialValue) {
+    VulkanTimelineSemaphore(IVulkanDevice* window, IResourceGroup* resourceGroup, uint64_t initialValue) {
         VkExportSemaphoreCreateInfo exportable{
             .sType = VK_STRUCTURE_TYPE_EXPORT_SEMAPHORE_CREATE_INFO,
             .pNext = nullptr,
@@ -17,7 +17,7 @@ class VulkanTimelineSemaphore : public ISemaphore {
         };
         VkSemaphoreTypeCreateInfo tci {
             .sType = VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO,
-            .pNext = &exportable,
+            .pNext = dynamic_cast<IVulkanWindow*>(window) ? &exportable : nullptr,
             .semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE,
             .initialValue = initialValue,
         };
@@ -59,7 +59,7 @@ class VulkanTimelineSemaphore : public ISemaphore {
     }
 };
 
-ISemaphore* _newSemaphore(IVulkanWindow* window,
+ISemaphore* _newSemaphore(IVulkanDevice* window,
                           IResourceGroup* resourceGroup,
                           uint64_t initialValue) {
     return new VulkanTimelineSemaphore(window, resourceGroup, initialValue);

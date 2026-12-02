@@ -9,6 +9,7 @@ set(hotfish_SOURCES
     window.cc
     cuda.cc 
     pipeline.cc 
+    compute.cc
     swapchain.cc 
     renderpass.cc 
     drawcontext.cc 
@@ -17,6 +18,7 @@ set(hotfish_SOURCES
     image.cc
     semaphore.cc
     tensor.cc
+    tensor_program.cc
     tensor_cpu.cc
     physics.cc
     marionette_physics.cc

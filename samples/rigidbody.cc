@@ -1,99 +1,93 @@
-#include <hotfish/hotfish.hpp>
-#include <hotfish/geometry.hpp>
 #include <hotfish/scenegraph.hpp>
-#include <hotfish/physics.hpp>
+#include <hotfish/tensor.hpp>
+
+#include <charconv>
+#include <iostream>
 
 using namespace hotfish;
 using namespace hotfish::linalg;
-using namespace hotfish::geom;
 using namespace hotfish::scene;
-using namespace hotfish::physics;
 
 int main(int argc, char* argv[]) {
-    Diagnostics::enable(std::cerr);
-    auto phys = PhysicsEngine::create(true);
-    auto window = Window::create(defaultWindowStyle, "Rigid Body Simulation");
-    auto scene = std::make_unique<Scene>();
-    auto cube = PolygonMesh::cuboid();
-    auto norms = cube.calculateCornerNormals();
-    auto nop = cube.corners.addProperty("normal", norms);
-#if false
-    auto trimap = cube.triangulate();
-    auto [tris, pis] = trimap;
-    auto uvs = cube.corners.property<Vec2>("texcoord");
-    auto split = cube.vertexSplit(nop, uvs);
-    auto pos = cube.positions();
-    auto c2v = cube.c2v();
-    FuzzyList<std::tuple<Vec3, Vec3, Vec2>> vmap;
-    std::vector<Vec3i> mappedTris;
-    mappedTris.reserve(tris.size());
-    std::transform(tris.begin(), tris.end(), std::back_inserter(mappedTris), [&](const Vec3i& tri) {
-        int v1 = vmap.getIndex({pos[c2v[tri.i0]], norms[tri.i0], uvs[tri.i0]});
-        int v2 = vmap.getIndex({pos[c2v[tri.i1]], norms[tri.i1], uvs[tri.i1]});
-        int v3 = vmap.getIndex({pos[c2v[tri.i2]], norms[tri.i2], uvs[tri.i2]});
-        return Vec3i { v1, v2, v3 };
-    });
-    std::vector<Vec3f> v;
-    std::vector<Vec3f> n;
-    std::vector<Vec2f> u;
-    v.reserve(vmap.size());
-    n.reserve(vmap.size());
-    u.reserve(vmap.size());
-    std::transform(vmap.begin(), vmap.end(), std::back_inserter(v), [](const auto& x) { return std::get<0>(x); });
-    std::transform(vmap.begin(), vmap.end(), std::back_inserter(n), [](const auto& x) { return std::get<1>(x); });
-    std::transform(vmap.begin(), vmap.end(), std::back_inserter(u), [](const auto& x) { return std::get<2>(x); });
-    for (int i = 0; i < u.size(); ++ i)
-        u[i].y = 1 - u[i].y;
-    auto vb = scene->resources.add(v.begin(), v.end());
-    auto nb = scene->resources.add(n.begin(), n.end());
-    auto ub = scene->resources.add(u.begin(), u.end());
-    auto ib = scene->resources.add(mappedTris.begin(), mappedTris.end());
-    auto mesh = scene->add<Mesh>(PrimitiveTopology::TRIANGLE_LIST, std::vector<VertexData>({
-        VertexData(DTypes::vec3, "position", vb, 0, sizeof(Vec3), v.size()),
-        VertexData(DTypes::vec3, "normal", nb, 0, sizeof(Vec3), v.size()),
-        VertexData(DTypes::vec2, "texcoord", ub, 0, sizeof(Vec2), v.size())}),
-        IndexData {DType::int32, ib, 0, 4, 3*mappedTris.size()});
-#endif
-    auto mesh = scene->add<Mesh>(std::make_unique<PolygonMesh>(cube));
-    auto d1 = scene->add<Apply>()
-                   ->set(
-                        scene->builtinTechnique("pbr")
-                             ->createMaterial()
-                             ->bindTexture("baseColorTexture", "cuboid.png"))
-                   ->set(scene->add<Transform>()->translate(0, 0, 0.5f))
-                   ->then(mesh);
-    auto horz = scene->add<Horizon>(
-                    scene->add<Material>(
-                        scene->builtinTechnique("skybox")));
-    auto rb = scene->addRenderer();
-    auto bg = rb->addDrawable(horz);
-    auto c1 = rb->addDrawable(d1);
-    auto vaid = rb->animateVertexAttribute(mesh, "position");
-    auto rend = rb->create(window.get());
-    auto va = rend->animation(vaid);
-    auto hd = rend->drawable(bg);
-    auto cd = rend->drawable(c1);
-    rend->camera(Vec3(0,-5,2), Vec3(0,0,0), Vec3(0,0,1));
-    OrbitControl vc(rend.get(), std::sqrt(29.0));
-    std::vector<Vec3f> vdata(24);
-    auto strm = mesh->getVertexStream("position");
-    strm->fetchChunk((char*)vdata.data(), sizeof(Vec3f)*24);
-    std::vector<Vec3f> vdatanim(vdata);
-    auto t0 = std::chrono::high_resolution_clock::now();
-    while (!window->shouldClose()) {
+    int frames = 0;
+    if (argc == 3 && std::string_view(argv[1]) == "--frames") {
+        auto count = std::string_view(argv[2]);
+        auto result = std::from_chars(count.begin(), count.end(), frames);
+        if (result.ec != std::errc{} || result.ptr != count.end() || frames <= 0)
+            throw std::invalid_argument("expected a positive frame count");
+    } else if (argc != 1) {
+        throw std::invalid_argument("usage: rigidbody [--frames count]");
+    }
+
+    auto window = Window::create(validationEnabled, "Hotfish Tensor | Rigid Body");
+    Scene scene;
+    auto cube = geom::PolygonMesh::cuboid();
+    cube.corners.addProperty("normal", cube.calculateCornerNormals());
+    auto mesh = scene.add<Mesh>(std::make_unique<geom::PolygonMesh>(cube));
+    auto material = scene.builtinTechnique("pbr")->createMaterial();
+    material->params().member<RGBA>("baseColorFactor") = RGBA(0.16f, 0.45f, 0.9f, 1);
+    auto body = scene.add<Apply>()->set(material)->then(mesh);
+    auto sky = scene.add<Horizon>(scene.add<Material>(scene.builtinTechnique("skybox")));
+
+    auto positions = mesh->getVertexStream("position");
+    const auto count = static_cast<uint32_t>(positions->bytesRemaining() / (3 * sizeof(float)));
+    const tensor::Shape shape{count, 3};
+    tensor::Tensor x(*window, shape), v(*window, shape), f(*window, shape);
+    tensor::Tensor m(*window, {count, 1});
+    tensor::Tensor nextX(*window, shape), nextV(*window, shape);
+    x.view().region().buffer->setData(0, positions.get());
+    std::vector<float> velocity(count * 3);
+    for (uint32_t i = 0; i < count; ++i)
+        velocity[3 * i + 2] = 6.0f;
+    v.view().region().buffer->setData(velocity.begin(), velocity.end());
+    std::vector<float> mass(count, 1.0f);
+    m.view().region().buffer->setData(mass.begin(), mass.end());
+
+    // A custom shader produces an input that the compiled tensor program consumes.
+    const auto forceShader = Shader::compile(R"glsl(
+#version 450
+layout(local_size_x = 64) in;
+layout(std430, binding = 0) writeonly buffer Force { float values[]; } force;
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    if (i < force.values.length())
+        force.values[i] = i % 3u == 2u ? -9.81 : 0.0;
+}
+)glsl", ShaderType::compute);
+    auto* forcePipeline = window->addComputePipeline(forceShader, 1);
+    const std::array forceBindings{ComputeBinding{f.view().region(), ComputeAccess::write}};
+
+    const auto position = tensor::input("position", shape);
+    const auto speed = tensor::input("velocity", shape);
+    const auto force = tensor::input("force", shape);
+    const auto weight = tensor::input("mass", {count, 1});
+    const auto dt = tensor::parameter("dt");
+    const auto nextSpeed = speed + dt * force / weight;
+    const auto nextPosition = position + dt * nextSpeed;
+    auto integrate = tensor::compile(*window, std::array{position, speed, force, weight, dt},
+                                     std::array{nextPosition, nextSpeed});
+
+    auto builder = scene.addRenderer();
+    auto skyId = builder->addDrawable(sky);
+    auto cubeId = builder->addDrawable(body);
+    builder->bindVertexBuffer(mesh, "position", nextX.view().region());
+    auto renderer = builder->create(window.get());
+    renderer->camera(Vec3f(2, -5, 2.5f), Vec3f(0, 0, 0.4f), Vec3f(0, 0, 1));
+    auto* background = renderer->drawable(skyId);
+    auto* drawable = renderer->drawable(cubeId);
+
+    const auto start = std::chrono::high_resolution_clock::now();
+    const std::array outputs{nextX.view(), nextV.view()};
+    for (int frameNumber = 0; !window->shouldClose() && (frames == 0 || frameNumber < frames); ++frameNumber) {
         window->pollEvents();
-        DrawScope dc(window.get());
-        vc.update();
-        {
-            auto buf = va->beginWrite(dc);
-            std::chrono::duration<float> dt = dc->timestamp() - t0;
-            for (int i = 0; i < 24; ++ i)
-                vdatanim[i] = vdata[i] * (1 + 0.1*std::sin(dt.count()));
-            buf.write(vdatanim.begin(), vdatanim.end());
-        }
-        hd->draw(dc);
-        cd->draw(dc);
+        DrawScope frame(window.get());
+        const std::chrono::duration<float> elapsed = frame->timestamp() - start;
+        const float step = 0.3f * (1 - std::cos(elapsed.count() * 3));
+        frame->dispatch({forcePipeline, forceBindings, {}, {(count * 3 + 63) / 64, 1, 1}});
+        const std::array<tensor::Argument, 5> inputs{x.view(), v.view(), f.view(), m.view(), step};
+        integrate.record(*frame.operator->(), inputs, outputs);
+        background->draw(frame);
+        drawable->draw(frame);
     }
     window->waitIdle();
-    return EXIT_SUCCESS;
 }

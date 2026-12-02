@@ -237,7 +237,7 @@ class VulkanPipelineBuilder : public IVulkanPipelineBuilder {
     hotfish::set_t addDescriptorSet(const hotfish::DescriptorSet* descriptorSet) override {
         hotfish::set_t set = std::size(definition().descriptorSets);
         auto ds = static_cast<const IDescriptorSet*>(descriptorSet);
-        if (ds->activeGroup()->window != window)
+        if (ds->activeGroup()->device != window)
             throw std::logic_error("cannot use a descriptor layout from another window");
         definition().descriptorSets.push_back(ds->layout);
         return set;
@@ -290,7 +290,7 @@ class VulkanPipelineBuilder : public IVulkanPipelineBuilder {
     hotfish::Pipeline* attach(hotfish::Subpass* subpass) override {
         definition();
         auto vsubpass = dynamic_cast<ISubpass*>(subpass);
-        if (!vsubpass || vsubpass->internalRenderPass->activeGroup()->window != window)
+        if (!vsubpass || vsubpass->internalRenderPass->activeGroup()->device != window)
             throw std::logic_error("pipeline requires a subpass from the same window");
         auto pipeline = build(vsubpass);
         vsubpass->internalRenderPass->addPipeline(pipeline);
@@ -300,7 +300,7 @@ class VulkanPipelineBuilder : public IVulkanPipelineBuilder {
     hotfish::Pipeline* attach(hotfish::RenderPass* renderPass) override {
         definition();
         auto pass = dynamic_cast<IRenderPass*>(renderPass);
-        if (!pass || pass->activeGroup()->window != window)
+        if (!pass || pass->activeGroup()->device != window)
             throw std::logic_error("pipeline requires a render pass from the same window");
         hotfish::Subpass* subpass;
         if (renderPass->subpassCount() == 0)

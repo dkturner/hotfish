@@ -127,9 +127,8 @@ struct BuildGeometry {
         int maxLoc = 0;
         for (auto& vi : vins) maxLoc = std::max(maxLoc, vi.location);
         std::vector<build_buffer_id> vertexBuffers;
-        RenderGraphBuildData::VertexAttrBufIndices nameMap;
+        auto& namedBuffers = build.vabufs[mesh];
         vertexBuffers.resize(maxLoc + 1);
-        nameMap.resize(maxLoc + 1);
         int boundCount = 0;
         for (auto vb : mesh->vertexAttributes()) {
             std::string name = vb.name;
@@ -162,10 +161,9 @@ struct BuildGeometry {
             } else {
                 vertexBuffers[vi->location] =
                     build.addBuffer(BufferUsageFlag::Vertices, mesh->getVertexStream(vb.name));
-                nameMap[vi->location] = {vb.name, vertexBuffers[vi->location]};
+                namedBuffers.emplace_back(vb.name, vertexBuffers[vi->location]);
             }
         }
-        build.vabufs.insert_or_assign(mesh, nameMap);
         if (boundCount < vins.size())
             hf_dbg("rendergraph", "\033[91mVertex data matched {0}/{1} vertex inputs\033[0m", boundCount, vins.size());
         if (mesh->indexCount() == 0)
@@ -306,6 +304,11 @@ struct RenderGraphBuilder::impl {
         for (auto& grp : build.bufgroups)
             g->bufgroups.emplace_back(grp.model, grp.usage, 0);
         for (auto& b : build.buffers) {
+            if (b.external.buffer) {
+                refs.emplace_back(BufferRegionRef::external, g->externalBuffers.size());
+                g->externalBuffers.push_back(b.external);
+                continue;
+            }
             auto size = b.stream->bytesRemaining();
             g->bufgroups[b.group].size += size;
             refs.emplace_back(b.group, layouts[b.group].n);
@@ -314,6 +317,8 @@ struct RenderGraphBuilder::impl {
             layouts[b.group].n += 1;
         }
         for (int i = 0; i < build.bufgroups.size(); ++ i) {
+            if (!layouts[i].n)
+                continue;
             g->createBufferGroup(i, layouts[i].n, layouts[i].offsets);
             g->initBufferGroup(i, layouts[i].streams);
         }
@@ -414,23 +419,52 @@ HOTFISH_PUBLIC drawable_id RenderGraphBuilder::addDrawable(SceneNode* node) {
     return id;
 }
 
-HOTFISH_PUBLIC animation_id RenderGraphBuilder::animateVertexAttribute(Mesh* mesh, std::string_view attribute, bool async) {
-    auto it = pImpl->build.vabufs.find(mesh);
-    if (it == pImpl->build.vabufs.end())
+static const RenderGraphBuildData::VertexAttrBufIndices& vertexBufferIndices(
+    const RenderGraphBuildData& build, Mesh* mesh) {
+    auto it = build.vabufs.find(mesh);
+    if (it == build.vabufs.end())
         throw std::out_of_range("mesh not found");
-    int bufidx = -1;
-    for (auto& va : it->second) {
-        if (va.first == attribute) {
-            bufidx = va.second;
-            break;
-        }
-    }
-    if (bufidx < 0) throw std::out_of_range("vertex attribute not found");
+    return it->second;
+}
+
+HOTFISH_PUBLIC animation_id RenderGraphBuilder::animateVertexAttribute(Mesh* mesh, std::string_view attribute, bool async) {
+    const auto& indices = vertexBufferIndices(pImpl->build, mesh);
+    auto found = std::find_if(indices.rbegin(), indices.rend(),
+        [attribute](const auto& candidate) { return candidate.first == attribute; });
+    if (found == indices.rend())
+        throw std::out_of_range("vertex attribute not found");
+    auto bufidx = found->second;
+    if (pImpl->build.buffers[bufidx].external.buffer)
+        throw std::invalid_argument("external vertex buffers are updated by their caller");
     auto id = pImpl->build.nextanimid++;
     pImpl->build.bufanims.emplace_back(id, bufidx, async);
     auto model = async ? BufferUpdateModel::Async : BufferUpdateModel::FrameSync;
     pImpl->build.buffers[bufidx].group = pImpl->build.getBufGroup(model, BufferUsageFlag::Vertices);
     return id;
+}
+
+void RenderGraphBuilder::bindVertexBuffer(Mesh* mesh, std::string_view attribute, BufferRegion region) {
+    auto& build = pImpl->build;
+    if (!region.buffer || region.byteOffset > region.buffer->size() ||
+        !region.byteSize || region.byteSize > region.buffer->size() - region.byteOffset)
+        throw std::invalid_argument("invalid external vertex buffer range");
+    std::vector<int> matches;
+    for (const auto& [name, index] : vertexBufferIndices(build, mesh)) {
+        if (name != attribute)
+            continue;
+        auto& buffer = build.buffers[index];
+        if (!buffer.stream)
+            throw std::logic_error("bind a vertex buffer before creating the render graph");
+        if (std::ranges::any_of(build.bufanims, [index](const auto& animation) { return animation.bufidx == index; }))
+            throw std::invalid_argument("cannot replace an animated vertex buffer");
+        if (region.byteSize != buffer.stream->bytesRemaining())
+            throw std::invalid_argument("external vertex buffer range does not match the attribute layout");
+        matches.push_back(index);
+    }
+    if (matches.empty())
+        throw std::out_of_range("vertex attribute not found");
+    for (auto index : matches)
+        build.buffers[index].external = region;
 }
 
 HOTFISH_PUBLIC std::unique_ptr<RenderGraph> RenderGraphBuilder::create(

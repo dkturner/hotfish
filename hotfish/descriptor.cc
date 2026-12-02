@@ -348,7 +348,7 @@ private:
     }
 
     void track(IResourceOwner& resource) {
-        if (resource.activeGroup()->window != window)
+        if (resource.activeGroup()->device != window)
             throw std::logic_error("cannot bind a resource from another window");
         dependencies.push_back(resource.weak_from_this());
     }

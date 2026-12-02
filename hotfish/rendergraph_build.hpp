@@ -18,6 +18,7 @@ struct RenderGraphBuildData {
     struct Buffer {
         StreamPtr stream;
         int group;
+        BufferRegion external{};
     };
 
     struct BufGroup {

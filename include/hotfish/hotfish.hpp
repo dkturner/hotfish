@@ -5,6 +5,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstddef>
 #include <exception>
 #include <functional>
 #include <iostream>
@@ -483,6 +484,10 @@ class Buffer : public Resource {
         }
     };
 public:
+    /// Read bytes from a host-visible buffer after its GPU use has completed.
+    virtual void getData(size_t offset, char* bytes, size_t byteCount) {
+        throw std::logic_error("buffer is not host-visible");
+    }
     /// @brief Set data from an iterator range
     /// @tparam It Iterator type
     /// @param offset Offset into the buffer to start writing
@@ -555,6 +560,29 @@ struct BufferRegion {
         static auto nil = BufferRegion {};
         return nil;
     }
+};
+
+/// Storage access performed by a compute shader through a binding.
+enum class ComputeAccess { read, write, readWrite };
+
+/// A storage buffer range bound to a compute pipeline. Declare all shader reads and writes.
+struct ComputeBinding {
+    BufferRegion region;
+    ComputeAccess access;
+};
+
+/// A compute shader pipeline with storage buffers in descriptor set zero.
+class ComputePipeline : public Resource {
+protected:
+    virtual ~ComputePipeline() = default;
+};
+
+/// One dispatch with bindings in ascending binding order and optional push constants.
+struct ComputeDispatch {
+    ComputePipeline* pipeline;
+    std::span<const ComputeBinding> bindings;
+    std::span<const std::byte> pushConstants = {};
+    std::array<uint32_t, 3> groups = {1, 1, 1};
 };
 
 /// @brief Handle for an image on the device
@@ -842,6 +870,11 @@ class ResourceGroup {
     virtual std::unique_ptr<ResourceGroup> addResourceGroup() = 0;
     /// Create a builder for a graphics pipeline owned by this group.
     virtual std::unique_ptr<PipelineBuilder> addPipeline() = 0;
+    /// Create a compute pipeline with consecutive storage-buffer bindings.
+    virtual ComputePipeline* addComputePipeline(const Shader& shader, uint32_t bindingCount,
+                                                uint32_t pushConstantBytes = 0) {
+        throw std::logic_error("compute is unavailable on this resource group");
+    }
     /// Create a builder for a descriptor set owned by this group.
     virtual std::unique_ptr<DescriptorSetBuilder> addDescriptorSet() = 0;
     /// Create a render pass with the requested multisample level.
@@ -876,6 +909,10 @@ struct Size2D;
 /// Records rendering commands and synchronization for a single frame.
 class DrawContext {
 public:
+    /// Record compute work before the first render pass in the frame.
+    virtual void dispatch(const ComputeDispatch& command) {
+        throw std::logic_error("compute is unavailable on this drawing context");
+    }
     /// Get the index of this frame's presentation image.
     virtual int swapchainIndex() const = 0;
     /// Get the framebuffer dimensions in pixels.
@@ -1129,8 +1166,21 @@ private:
     Value value;
 };
 
+/// A GPU device and root resource group. A headless device supports compute without a window.
+class Device : public ResourceGroup {
+public:
+    /// Create a headless Vulkan compute device.
+    static HOTFISH_PUBLIC std::unique_ptr<Device> create(bool validation = false);
+    /// Submit compute work and wait for its completion.
+    virtual void dispatch(const ComputeDispatch& command) {
+        throw std::logic_error("compute is unavailable on this device");
+    }
+    /// Wait for outstanding device work to finish.
+    virtual void waitIdle() = 0;
+};
+
 /// A window with a Vulkan presentation surface, input state and GPU resources.
-class Window : public ResourceGroup {
+class Window : public Device {
    public:
     virtual ~Window() = default;
     /// Check whether closing the window has been requested.
@@ -1140,7 +1190,7 @@ class Window : public ResourceGroup {
     /// Request that the window close.
     virtual void close() = 0;
     /// Wait for outstanding device work to finish.
-    virtual void waitIdle() = 0;
+    void waitIdle() override = 0;
     /// Acquire a drawing context for the next frame.
     virtual DrawContext* drawContext() = 0;
     /// Get the highest multisample level supported by the device.

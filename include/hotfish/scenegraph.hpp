@@ -332,6 +332,11 @@ public:
     /// @return An `animation_id` which can later be used to drive the animation on the render graph
     HOTFISH_PUBLIC animation_id animateVertexAttribute(Mesh* mesh, std::string_view attribute, bool async = false);
 
+    /// Read an already registered mesh attribute from a caller-owned GPU buffer.
+    /// The region needs vertex-buffer usage and the attribute's packed layout.
+    /// Its resource group must remain alive while recording draws that use it.
+    HOTFISH_PUBLIC void bindVertexBuffer(Mesh* mesh, std::string_view attribute, BufferRegion region);
+
 private:
     struct impl;
     std::unique_ptr<impl> pImpl;

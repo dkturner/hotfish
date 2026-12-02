@@ -598,6 +598,15 @@ HOTFISH_CUDASHAREDFN inline Mat4f rotationFromQuaternion(float x, float y, float
     return rotationFromQuaternion<Mat4f>(x, y, z, s);
 }
 
+/// @brief Build a 4x4 rotation matrix from an axis and an angle in radians
+HOTFISH_CUDASHAREDFN inline Mat4f rotationFromAxisAngle(float x, float y, float z, float rads) {
+    if (std::abs(rads) < 1e-7)
+        return Mat4f::I();
+    auto st2 = std::sin(rads / 2);
+    auto axis = Vec3f(x, y, z).normalized();
+    return rotationFromQuaternion(st2 * axis.x, st2 * axis.y, st2 * axis.z, std::cos(rads / 2));
+}
+
 /// @brief Build a 4x4 rotation matrix from Lie algebra coordinates
 ///
 /// The 3x3 rotation submatrix R is

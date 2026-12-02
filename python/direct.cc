@@ -238,7 +238,20 @@ void bindDirect(py::module_& root) {
 
     using Policy = py::return_value_policy;
     py::class_<ResourceGroup> group(module, "ResourceGroup", HF_DOC(hotfish::ResourceGroup));
-    py::class_<Window, ResourceGroup> window(module, "Window", HF_DOC(hotfish::Window));
+    py::class_<Device, ResourceGroup> device(module, "Device", HF_DOC(hotfish::Device));
+    py::class_<Window, Device> window(module, "Window", HF_DOC(hotfish::Window));
+    borrowed_class<ComputePipeline>(module, "ComputePipeline", HF_DOC(hotfish::ComputePipeline));
+    py::enum_<ComputeAccess>(module, "ComputeAccess", HF_DOC(hotfish::ComputeAccess))
+        .value("READ", ComputeAccess::read).value("WRITE", ComputeAccess::write)
+        .value("READ_WRITE", ComputeAccess::readWrite);
+    py::class_<ComputeBinding>(module, "ComputeBinding", HF_DOC(hotfish::ComputeBinding))
+        .def(py::init([](Buffer& buffer, ComputeAccess access, std::size_t offset, std::optional<std::size_t> size) {
+            checkBufferRange(buffer, offset, 0);
+            auto bytes = size.value_or(buffer.size() - offset);
+            checkBufferRange(buffer, offset, bytes);
+            return ComputeBinding{{&buffer, offset, bytes}, access};
+        }), py::arg("buffer"), py::arg("access"), py::arg("offset") = 0,
+            py::arg("size") = py::none(), py::keep_alive<1, 2>());
     borrowed_class<Pipeline> pipeline(module, "Pipeline", HF_DOC(hotfish::Pipeline));
     borrowed_class<RenderPass> renderPass(module, "RenderPass", HF_DOC(hotfish::RenderPass));
     borrowed_class<Subpass> subpass(module, "Subpass", HF_DOC(hotfish::Subpass));
@@ -253,6 +266,9 @@ void bindDirect(py::module_& root) {
          HF_DOC(hotfish::DrawContext));
 
     group
+        .def("addComputePipeline", &ResourceGroup::addComputePipeline,
+             HF_DOC(hotfish::ResourceGroup::addComputePipeline), py::arg("shader"), py::arg("bindingCount"),
+             py::arg("pushConstantBytes") = 0, Policy::reference_internal)
         .def("addResourceGroup", &ResourceGroup::addResourceGroup,
              HF_DOC(hotfish::ResourceGroup::addResourceGroup), py::keep_alive<0, 1>())
         .def("addPipeline", &ResourceGroup::addPipeline,
@@ -294,6 +310,16 @@ void bindDirect(py::module_& root) {
         .def_property_readonly("parent", &ResourceGroup::parent,
              HF_DOC(hotfish::ResourceGroup::parent), Policy::reference)
         .def("window", &ResourceGroup::window, HF_DOC(hotfish::ResourceGroup::window), Policy::reference);
+
+    device
+        .def(py::init(&Device::create), HF_DOC(hotfish::Device::create), py::arg("validation") = false)
+        .def("waitIdle", &Device::waitIdle, HF_DOC(hotfish::Device::waitIdle))
+        .def("dispatch", [](Device& device, ComputePipeline& pipeline, const std::vector<ComputeBinding>& bindings,
+                            std::array<uint32_t, 3> groups, py::object constants) {
+            auto bytes = objectBytes(constants);
+            device.dispatch({&pipeline, bindings, std::as_bytes(std::span(bytes)), groups});
+        }, HF_DOC(hotfish::Device::dispatch), py::arg("pipeline"), py::arg("bindings"),
+           py::arg("groups") = std::array<uint32_t, 3>{1, 1, 1}, py::arg("pushConstants") = py::bytes());
 
     window
         .def(py::init(&Window::create), HF_DOC(hotfish::Window::create), py::arg("flags") = defaultWindowStyle,
@@ -458,6 +484,14 @@ void bindDirect(py::module_& root) {
         .def_property_readonly("depth", &Image::depth, HF_DOC(hotfish::Image::depth));
     buffer
         .def_property_readonly("size", &Buffer::size, HF_DOC(hotfish::Buffer::size))
+        .def("getData", [](Buffer& buffer, std::size_t offset, std::optional<std::size_t> size) {
+            checkBufferRange(buffer, offset, 0);
+            auto count = size.value_or(buffer.size() - offset);
+            checkBufferRange(buffer, offset, count);
+            std::string bytes(count, '\0');
+            buffer.getData(offset, bytes.data(), bytes.size());
+            return py::bytes(bytes);
+        }, HF_DOC(hotfish::Buffer::getData), py::arg("offset") = 0, py::arg("size") = py::none())
         .def("setData", [](Buffer& buffer, std::size_t offset, DataStream& stream) {
             auto length = stream.bytesRemaining();
             checkBufferRange(buffer, offset, length);
@@ -478,6 +512,13 @@ void bindDirect(py::module_& root) {
         }, HF_DOC(hotfish::Semaphore::wait, "(uint64_t)"));
 
     frame
+        .def("dispatch", [](PythonDrawContext& frame, ComputePipeline& pipeline,
+                             const std::vector<ComputeBinding>& bindings,
+                             std::array<uint32_t, 3> groups, py::object constants) {
+            auto bytes = objectBytes(constants);
+            frame.get().dispatch({&pipeline, bindings, std::as_bytes(std::span(bytes)), groups});
+        }, HF_DOC(hotfish::DrawContext::dispatch), py::arg("pipeline"), py::arg("bindings"),
+           py::arg("groups") = std::array<uint32_t, 3>{1, 1, 1}, py::arg("pushConstants") = py::bytes())
         .def("renderPass", [](PythonDrawContext& frame, RenderPass& pass) { frame.get().renderPass(&pass); },
              HF_DOC(hotfish::DrawContext::renderPass))
         .def("pipeline", [](PythonDrawContext& frame, Pipeline& pipeline) { frame.get().pipeline(&pipeline); },

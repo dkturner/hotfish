@@ -3,6 +3,7 @@ set(python_binding_sources
     direct.cc
     pyscene.cc
     canvas.cc
+    tensor.cc
 )
 pybind11_add_module(_hotfish MODULE ${python_binding_sources})
 
@@ -55,7 +56,7 @@ endif()
 
 set(python_package "${CMAKE_CURRENT_BINARY_DIR}/hotfish")
 foreach(module IN ITEMS __init__.py direct/__init__.py pyscene/__init__.py
-                        canvas/__init__.py physics/__init__.py)
+                        canvas/__init__.py tensor/__init__.py physics/__init__.py)
     configure_file("hotfish/${module}" "${python_package}/${module}" COPYONLY)
 endforeach()
 add_custom_command(TARGET _hotfish POST_BUILD
@@ -70,6 +71,8 @@ if(HOTFISH_BUILD_TESTS AND BUILD_TESTING)
         "${PROJECT_SOURCE_DIR}/samples")
     add_test(NAME python_binding_tests COMMAND ${python_binding_test})
     add_test(NAME python_binding_vulkan_tests COMMAND ${python_binding_test} --vulkan)
+    set_tests_properties(python_binding_tests PROPERTIES
+        FAIL_REGULAR_EXPRESSION "Validation Error|VUID|SYNC-HAZARD")
     set_tests_properties(python_binding_vulkan_tests PROPERTIES
         SKIP_RETURN_CODE 77
         TIMEOUT 30

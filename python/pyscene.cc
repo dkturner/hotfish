@@ -370,6 +370,14 @@ void bindScene(py::module_& root) {
     builder
         .def("addDrawable", &RenderGraphBuilder::addDrawable,
              HF_DOC(hotfish::scene::RenderGraphBuilder::addDrawable), py::arg("node").none(false), py::keep_alive<1, 2>())
+        .def("bindVertexBuffer", [](RenderGraphBuilder& builder, Mesh& mesh, std::string_view attribute,
+                                    Buffer& buffer, std::size_t offset, std::optional<std::size_t> size) {
+            if (offset > buffer.size())
+                throw py::value_error("vertex buffer offset exceeds its size");
+            builder.bindVertexBuffer(&mesh, attribute, {&buffer, offset, size.value_or(buffer.size() - offset)});
+        }, HF_DOC(hotfish::scene::RenderGraphBuilder::bindVertexBuffer),
+           py::arg("mesh"), py::arg("attribute"), py::arg("buffer"),
+           py::arg("offset") = 0, py::arg("size") = py::none(), py::keep_alive<1, 4>())
         .def("animateVertexAttribute", &RenderGraphBuilder::animateVertexAttribute,
              HF_DOC(hotfish::scene::RenderGraphBuilder::animateVertexAttribute),
              py::arg("mesh").none(false), py::arg("attribute"), py::arg("asynchronous") = false,

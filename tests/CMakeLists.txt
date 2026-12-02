@@ -7,6 +7,7 @@ set(test_LIST
     threading
     linalg
     tensor
+    tensor_program
     resource_lifetime
     canvas
 )
@@ -34,3 +35,8 @@ set_tests_properties(resource_lifetime_tests PROPERTIES
     SKIP_RETURN_CODE 77
     TIMEOUT 30
     FAIL_REGULAR_EXPRESSION "Validation Error")
+
+set_tests_properties(tensor_program_tests PROPERTIES
+    SKIP_RETURN_CODE 77
+    TIMEOUT 30
+    FAIL_REGULAR_EXPRESSION "Validation Error|VUID|SYNC-HAZARD")

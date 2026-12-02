@@ -110,11 +110,12 @@ struct SubpassConfig;
  */
 struct BufferRegionRef {
     static constexpr StructTypeId TypeId = StructTypeId::BufferRegionRef;
+    static constexpr uint32_t external = UINT32_MAX;
     uint32_t bufgrp;
     uint32_t bufidx;
 
     BufferRegionRef() : bufgrp{}, bufidx{} {}
-    BufferRegionRef(int group, int index) : bufgrp(group), bufidx(index) {}
+    BufferRegionRef(uint32_t group, uint32_t index) : bufgrp(group), bufidx(index) {}
 };
 
 /// @brief Render state
@@ -253,6 +254,7 @@ struct RenderResources {
     std::vector<AnimationPtr> animationStore;
     std::vector<Image*> images;
     std::vector<BufferGroup> bufgroups;
+    std::vector<BufferRegion> externalBuffers;
     Uniforms uniforms;
     Size2D lastWindowSize;
     binding_t uniformBinding;   // set 0 binding 1
@@ -271,6 +273,8 @@ struct RenderResources {
 };
 
 const BufferRegion& DrawCommand::getBuffer(RgDrawState& state, const BufferRegionRef& ref) const {
+    if (ref.bufgrp == BufferRegionRef::external)
+        return resources->externalBuffers[ref.bufidx];
     return resources->bufgroups[ref.bufgrp].sets[state.bufset][ref.bufidx];
 }
 

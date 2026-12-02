@@ -3,10 +3,10 @@
 #include <cstring>
 
 
-template<typename Base, typename Derived>
+template<typename Base>
 class BaseResourceGroup : public Base, public IResourceOwner, public IResourceGroup {
 public:
-    BaseResourceGroup(IVulkanWindow* window) : IResourceGroup(window) {}
+    BaseResourceGroup(IVulkanDevice* device) : IResourceGroup(device) {}
 
     void ensureValidState() {
         if (disposed())
@@ -17,62 +17,73 @@ public:
 
     std::unique_ptr<hotfish::PipelineBuilder> addPipeline() override {
         ensureValidState();
-        auto pb = _newPipelineBuilder(window(), this);
+        auto pb = _newPipelineBuilder(requireWindow(), this);
         attach(pb);
         return std::unique_ptr<hotfish::PipelineBuilder>(pb);
     }
 
+    hotfish::ComputePipeline* addComputePipeline(const hotfish::Shader& shader,
+            uint32_t bindingCount, uint32_t pushConstantBytes) override {
+        ensureValidState();
+        return own(_newComputePipeline(*device, shader, bindingCount, pushConstantBytes));
+    }
+
     std::unique_ptr<hotfish::DescriptorSetBuilder> addDescriptorSet() override {
         ensureValidState();
-        auto db = _newDescriptorSetBuilder(window(), this, this);
+        auto db = _newDescriptorSetBuilder(requireWindow(), this, this);
         attach(db);
         return std::unique_ptr<hotfish::DescriptorSetBuilder>(db);
     }
 
     hotfish::RenderPass* addRenderPass(int multisampleLevel) override {
         ensureValidState();
-        return own(std::unique_ptr<IRenderPass>(_newRenderPass(window(), multisampleLevel)));
+        return own(std::unique_ptr<IRenderPass>(_newRenderPass(requireWindow(), multisampleLevel)));
     }
 
     hotfish::Buffer* allocateBuffer(size_t size, hotfish::BufferUsage usage) override {
         ensureValidState();
-        return own(std::unique_ptr<IBuffer>(_newBuffer(window(), this, size, usage)));
+        return own(std::unique_ptr<IBuffer>(_newBuffer(device, this, size, usage)));
     }
 
     hotfish::Image* loadImage(std::istream& stream) override {
         ensureValidState();
         ImageReader image(stream);
-        return own(std::unique_ptr<IVulkanImage>(_newImage(window(), this, &image)));
+        return own(std::unique_ptr<IVulkanImage>(_newImage(device, this, &image)));
     }
 
     hotfish::Image* loadImage(const char* data, size_t size) override {
         ensureValidState();
         ImageReader image(data, size);
-        return own(std::unique_ptr<IVulkanImage>(_newImage(window(), this, &image)));
+        return own(std::unique_ptr<IVulkanImage>(_newImage(device, this, &image)));
     }
 
     hotfish::Image* loadImage(const hotfish::ImageDescriptor& descriptor, const char* data) override {
         ensureValidState();
-        return own(std::unique_ptr<IVulkanImage>(_newImage(window(), this, &descriptor, data)));
+        return own(std::unique_ptr<IVulkanImage>(_newImage(device, this, &descriptor, data)));
     }
 
     hotfish::Semaphore* createSemaphore(uint64_t initialValue) override {
         ensureValidState();
-        return own(std::unique_ptr<ISemaphore>(_newSemaphore(window(), this, initialValue)));
+        return own(std::unique_ptr<ISemaphore>(_newSemaphore(device, this, initialValue)));
     }
 
    private:
-    inline IVulkanWindow* window() override {
-        return Derived::getWindow(static_cast<Derived *>(this));
+    IVulkanWindow* window() override { return dynamic_cast<IVulkanWindow*>(device); }
+
+    IVulkanWindow* requireWindow() {
+        auto* owner = window();
+        if (!owner)
+            throw std::logic_error("graphics pipeline resources require a window");
+        return owner;
     }
 };
 
 
-class SubResourceGroup : public BaseResourceGroup<hotfish::ResourceGroup, SubResourceGroup>
+class SubResourceGroup : public BaseResourceGroup<hotfish::ResourceGroup>
 {
 public:
-    SubResourceGroup(hotfish::ResourceGroup *parent, IVulkanWindow *window) :
-        BaseResourceGroup(window)
+    SubResourceGroup(hotfish::ResourceGroup *parent, IVulkanDevice *device) :
+        BaseResourceGroup(device)
     {
         this->parentGroup = parent;
     }
@@ -86,10 +97,6 @@ public:
         return this->parentGroup;
     }
 
-    inline static IVulkanWindow* getWindow(SubResourceGroup* self) {
-        return static_cast<IResourceGroup*>(self)->window;
-    }
-
 protected:
     void dispose(bool disposing) override {
         closeResources();
@@ -101,11 +108,11 @@ private:
 };
 
 
-template <typename Base, typename Derived>
-std::unique_ptr<hotfish::ResourceGroup> BaseResourceGroup<Base, Derived>::addResourceGroup()
+template <typename Base>
+std::unique_ptr<hotfish::ResourceGroup> BaseResourceGroup<Base>::addResourceGroup()
 {
     ensureValidState();
-    auto rg = new SubResourceGroup(this, window());
+    auto rg = new SubResourceGroup(this, device);
     attach(rg);
     return std::unique_ptr<hotfish::ResourceGroup>(rg);
 }
@@ -154,7 +161,55 @@ class HostAllocator {
     }
 };
 
-class VulkanWindow : public BaseResourceGroup<IVulkanWindow, VulkanWindow> {
+static VkInstance createInstance(const char* title, bool validation,
+                                 std::span<const char* const> extensions = {}) {
+    VkApplicationInfo appInfo{};
+    appInfo.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
+    appInfo.pApplicationName = title;
+    appInfo.applicationVersion = VK_MAKE_VERSION(1, 0, 0);
+    appInfo.pEngineName = "hotfish";
+    appInfo.engineVersion = VK_MAKE_VERSION(1, 0, 0);
+    appInfo.apiVersion = VK_API_VERSION_1_3;
+
+    VkInstanceCreateInfo createInfo{};
+    createInfo.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
+    createInfo.pApplicationInfo = &appInfo;
+
+    createInfo.enabledExtensionCount = extensions.size();
+    createInfo.ppEnabledExtensionNames = extensions.data();
+
+    createInfo.enabledLayerCount = 0;
+    const char* validationLayer = "VK_LAYER_KHRONOS_validation";
+    if (validation) {
+        uint32_t layerCount;
+        vkEnumerateInstanceLayerProperties(&layerCount, nullptr);
+        std::vector<VkLayerProperties> availableLayers(layerCount);
+        vkEnumerateInstanceLayerProperties(&layerCount, availableLayers.data());
+        bool validationSupported = false;
+        for (const auto& layerProperties : availableLayers) {
+            if (strncmp(layerProperties.layerName,
+                        validationLayer, 27) == 0)
+                validationSupported = true;
+        }
+        if (validationSupported) {
+            createInfo.enabledLayerCount = 1;
+            createInfo.ppEnabledLayerNames = &validationLayer;
+        }
+    }
+
+    VkInstance instance = VK_NULL_HANDLE;
+    auto result = vkCreateInstance(&createInfo, nullptr, &instance);
+    if (result != VK_SUCCESS) {
+        // Try without validation - pybind11 seems to break this?
+        createInfo.enabledLayerCount = 0;
+        result = vkCreateInstance(&createInfo, nullptr, &instance);
+        if (result != VK_SUCCESS)
+            throw std::runtime_error("failed to create instance!");
+    }
+    return instance;
+}
+
+class VulkanWindow : public BaseResourceGroup<IVulkanWindow> {
 public:
     VulkanWindow(const char* title, int desiredWidth, int desiredHeight, hotfish::WindowCreateFlags flags) :
         BaseResourceGroup(this) {
@@ -305,6 +360,8 @@ public:
     VkSurfaceKHR vkSurface() override { return surface; }
     const QueueFamilyIndices& vkQueueIndices() override { return queueIndices; }
     VkQueue vkGraphicsQueue() override { return graphicsQueue; }
+    bool supportsCompute() const override { return queueIndices.graphicsSupportsCompute; }
+    VkCommandPool vkCommandPool() override { return gfxCmdPool; }
     VkQueue vkPresentQueue() override { return presentQueue; }
     VkPhysicalDeviceProperties* vkDeviceProperties() override { return &deviceProperties; }
     VkFormat preferredDepthFormat() override { return depthFormat; }
@@ -322,6 +379,10 @@ public:
             dc->collectCompleted();
     }
 
+    void dispatch(const hotfish::ComputeDispatch& command) override {
+        ensureValidState();
+        _submitCompute(*this, command);
+    }
     virtual hotfish::CudaDevice* cudaDevice() override {
         if (cudaSupport == nullptr) {
             cudaSupport = _findCudaDevice(this);
@@ -357,11 +418,6 @@ public:
 
     AllocationManager* allocMgr() override {
         return allocator.get();
-    }
-
-    inline static VulkanWindow *getWindow(VulkanWindow *self)
-    {
-        return self;
     }
 
 protected:
@@ -482,53 +538,10 @@ private:
         glfwSetWindowFocusCallback(this->window, focusCallback);
         scroll = dscroll = {};
 
-        VkApplicationInfo appInfo{};
-        appInfo.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
-        appInfo.pApplicationName = title;
-        appInfo.applicationVersion = VK_MAKE_VERSION(1, 0, 0);
-        appInfo.pEngineName = "hotfish";
-        appInfo.engineVersion = VK_MAKE_VERSION(1, 0, 0);
-        appInfo.apiVersion = VK_API_VERSION_1_3;
-
-        VkInstanceCreateInfo createInfo{};
-        createInfo.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
-        createInfo.pApplicationInfo = &appInfo;
-
-        uint32_t glfwExtensionCount = 0;
-        const char** glfwExtensions;
-
-        glfwExtensions = glfwGetRequiredInstanceExtensions(&glfwExtensionCount);
-
-        createInfo.enabledExtensionCount = glfwExtensionCount;
-        createInfo.ppEnabledExtensionNames = glfwExtensions;
-
-        createInfo.enabledLayerCount = 0;
-        const char* validationLayer = "VK_LAYER_KHRONOS_validation";
-        if ((flags & hotfish::validationEnabled) != 0) {
-            uint32_t layerCount;
-            vkEnumerateInstanceLayerProperties(&layerCount, nullptr);
-            std::vector<VkLayerProperties> availableLayers(layerCount);
-            vkEnumerateInstanceLayerProperties(&layerCount, availableLayers.data());
-            bool validationSupported = false;
-            for (const auto& layerProperties : availableLayers) {
-                if (strncmp(layerProperties.layerName,
-                            validationLayer, 27) == 0)
-                    validationSupported = true;
-            }
-            if (validationSupported) {
-                createInfo.enabledLayerCount = 1;
-                createInfo.ppEnabledLayerNames = &validationLayer;
-            }
-        }
-
-        auto result = vkCreateInstance(&createInfo, nullptr, &vulkan);
-        if (result != VK_SUCCESS) {
-            // Try without validation - pybind11 seems to break this?
-            createInfo.enabledLayerCount = 0;
-            result = vkCreateInstance(&createInfo, nullptr, &vulkan);
-            if (result != VK_SUCCESS)
-                throw std::runtime_error("failed to create instance!");
-        }
+        uint32_t extensionCount = 0;
+        auto extensions = glfwGetRequiredInstanceExtensions(&extensionCount);
+        vulkan = createInstance(title, (flags & hotfish::validationEnabled) != 0,
+                                {extensions, extensionCount});
         if (glfwCreateWindowSurface(this->vulkan, this->window, nullptr, &this->surface) != VK_SUCCESS)
             throw std::runtime_error("failed to create window surface");
     }
@@ -753,8 +766,12 @@ private:
         vkGetPhysicalDeviceQueueFamilyProperties(device, &queueFamilyCount, queueFamilies.data());    
         int i = 0;
         for (const auto& queueFamily : queueFamilies) {
-            if (queueFamily.queueFlags & VK_QUEUE_GRAPHICS_BIT)
+            const bool compute = queueFamily.queueFlags & VK_QUEUE_COMPUTE_BIT;
+            if ((queueFamily.queueFlags & VK_QUEUE_GRAPHICS_BIT) &&
+                (compute || !indices.graphicsSupportsCompute)) {
                 indices.graphicsFamily = i;
+                indices.graphicsSupportsCompute = compute;
+            }
             VkBool32 presentSupport = false;
             vkGetPhysicalDeviceSurfaceSupportKHR(device, i, this->surface, &presentSupport);
             if (presentSupport)
@@ -843,7 +860,115 @@ private:
     }
 };
 
+class HeadlessDevice final : public BaseResourceGroup<hotfish::Device>, public IVulkanDevice {
+public:
+    explicit HeadlessDevice(bool validation) : BaseResourceGroup(this) {
+        try {
+            instance = createInstance("Hotfish compute", validation);
+            uint32_t count = 0;
+            guard_config("enumerating Vulkan devices", vkEnumeratePhysicalDevices(instance, &count, nullptr));
+            std::vector<VkPhysicalDevice> devices(count);
+            guard_config("enumerating Vulkan devices", vkEnumeratePhysicalDevices(instance, &count, devices.data()));
+            for (auto physical : devices) {
+                if (initialize(physical))
+                    return;
+            }
+            throw hotfish::feature_not_available("no Vulkan compute device found", VK_ERROR_FEATURE_NOT_PRESENT);
+        } catch (...) {
+            IResourceOwner::dispose();
+            throw;
+        }
+    }
+
+    ~HeadlessDevice() override {
+        vkDeviceWaitIdle(vkDevice);
+        IResourceOwner::dispose();
+    }
+
+    const hotfish::ResourceGroup* parent() const override { return nullptr; }
+    AllocationManager* allocMgr() override { return allocator.get(); }
+    VkPhysicalDeviceProperties* vkDeviceProperties() override { return &properties; }
+    VkQueue vkGraphicsQueue() override { return queue; }
+    VkCommandPool vkCommandPool() override { return pool; }
+
+    void dispatch(const hotfish::ComputeDispatch& command) override {
+        ensureValidState();
+        _submitCompute(*this, command);
+    }
+
+    void waitIdle() override {
+        guard_config("waiting for the compute device", vkDeviceWaitIdle(vkDevice));
+    }
+
+private:
+    VkInstance instance = VK_NULL_HANDLE;
+    VkQueue queue = VK_NULL_HANDLE;
+    VkCommandPool pool = VK_NULL_HANDLE;
+    VkPhysicalDeviceProperties properties{};
+    std::unique_ptr<AllocationManager> allocator;
+
+    bool initialize(VkPhysicalDevice physical) {
+        vkGetPhysicalDeviceProperties(physical, &properties);
+        if (properties.apiVersion < VK_API_VERSION_1_3)
+            return false;
+        VkPhysicalDeviceTimelineSemaphoreFeatures timeline{
+            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES,
+        };
+        VkPhysicalDeviceFeatures2 features{
+            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &timeline,
+        };
+        vkGetPhysicalDeviceFeatures2(physical, &features);
+        if (!timeline.timelineSemaphore)
+            return false;
+
+        uint32_t count = 0;
+        vkGetPhysicalDeviceQueueFamilyProperties(physical, &count, nullptr);
+        std::vector<VkQueueFamilyProperties> queues(count);
+        vkGetPhysicalDeviceQueueFamilyProperties(physical, &count, queues.data());
+        auto family = std::ranges::find_if(queues, [](const auto& candidate) {
+            return candidate.queueFlags & VK_QUEUE_COMPUTE_BIT;
+        });
+        if (family == queues.end())
+            return false;
+        auto index = static_cast<uint32_t>(family - queues.begin());
+        const float priority = 1;
+        VkDeviceQueueCreateInfo queueInfo{
+            .sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
+            .queueFamilyIndex = index, .queueCount = 1, .pQueuePriorities = &priority,
+        };
+        VkDeviceCreateInfo deviceInfo{
+            .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, .pNext = &timeline,
+            .queueCreateInfoCount = 1, .pQueueCreateInfos = &queueInfo,
+        };
+        guard_config("creating the compute device", vkCreateDevice(physical, &deviceInfo, nullptr, &vkDevice));
+        vkGetDeviceQueue(vkDevice, index, 0, &queue);
+        VkCommandPoolCreateInfo poolInfo{
+            .sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
+            .flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT,
+            .queueFamilyIndex = index,
+        };
+        guard_config("creating the compute command pool", vkCreateCommandPool(vkDevice, &poolInfo, nullptr, &pool));
+        allocator = std::make_unique<AllocationManager>(instance, vkDevice, physical, queue, pool);
+        return true;
+    }
+
+    void dispose(bool) override {
+        closeResources();
+        allocator.reset();
+        if (vkDevice) {
+            vkDestroyCommandPool(vkDevice, pool, nullptr);
+            vkDestroyDevice(vkDevice, nullptr);
+        }
+        if (instance)
+            vkDestroyInstance(instance, nullptr);
+    }
+};
+
 namespace hotfish {
+std::unique_ptr<Device> Device::create(bool validation) {
+    return std::make_unique<HeadlessDevice>(validation);
+}
+
 HOTFISH_PUBLIC std::unique_ptr<Window> Window::create(WindowCreateFlags flags, std::string_view title,
                                        int width, int height) {
     return std::unique_ptr<Window>(

@@ -84,9 +84,21 @@ struct HOTFISH_LOCAL DisposalGuard {
 };
 
 class IVulkanWindow;
+class AllocationManager;
 class ResourceGroupStorage;
 class ISwapchain;
 class IDrawContext;
+
+class HOTFISH_LOCAL IVulkanDevice {
+public:
+    virtual ~IVulkanDevice() = default;
+    VkDevice vkDevice = VK_NULL_HANDLE;
+    virtual bool supportsCompute() const { return true; }
+    virtual VkQueue vkGraphicsQueue() = 0;
+    virtual VkCommandPool vkCommandPool() = 0;
+    virtual AllocationManager* allocMgr() = 0;
+    virtual VkPhysicalDeviceProperties* vkDeviceProperties() = 0;
+};
 
 class HOTFISH_LOCAL IResourceOwner : public std::enable_shared_from_this<IResourceOwner> {
    public:
@@ -125,19 +137,19 @@ private:
 
 class HOTFISH_LOCAL ResourceGroupStorage {
 public:
-    explicit ResourceGroupStorage(IVulkanWindow* window) : window(window) {}
+    explicit ResourceGroupStorage(IVulkanDevice* device) : device(device) {}
 
-    IVulkanWindow* const window;
+    IVulkanDevice* const device;
     bool closed = false;
     std::vector<std::shared_ptr<IResourceOwner>> resources;
 };
 
 class HOTFISH_LOCAL IResourceGroup {
    public:
-    IVulkanWindow* const window;
+    IVulkanDevice* const device;
 
-    explicit IResourceGroup(IVulkanWindow* window)
-        : window(window), storage(std::make_shared<ResourceGroupStorage>(window)) {}
+    explicit IResourceGroup(IVulkanDevice* device)
+        : device(device), storage(std::make_shared<ResourceGroupStorage>(device)) {}
     virtual ~IResourceGroup() = default;
 
     void closeResources();
@@ -256,7 +268,40 @@ class HOTFISH_LOCAL IBuffer : public hotfish::Buffer, public IResourceOwner {
     IBuffer(size_t size) : hotfish::Buffer(size) {}
     virtual VkDeviceMemory deviceMemory() = 0;
     virtual char* hostPointer() = 0;
+    virtual hotfish::BufferUsage usage() const = 0;
 };
+
+class HOTFISH_LOCAL IComputePipeline : public hotfish::ComputePipeline, public IResourceOwner {
+public:
+    explicit IComputePipeline(VkDevice device) : device(device) {}
+    ~IComputePipeline() override;
+
+    VkDevice device;
+    VkDescriptorSetLayout descriptors = VK_NULL_HANDLE;
+    VkPipelineLayout layout = VK_NULL_HANDLE;
+    VkPipeline pipeline = VK_NULL_HANDLE;
+    uint32_t bindingCount = 0;
+    uint32_t pushConstantBytes = 0;
+
+protected:
+    void dispose(bool disposing) override;
+};
+
+struct HOTFISH_LOCAL ComputeDescriptors {
+    explicit ComputeDescriptors(VkDevice device) : device(device) {}
+    ~ComputeDescriptors();
+    VkDevice device;
+    VkDescriptorPool pool = VK_NULL_HANDLE;
+};
+
+HOTFISH_LOCAL std::unique_ptr<IComputePipeline> _newComputePipeline(
+    IVulkanDevice& device, const hotfish::Shader& shader, uint32_t bindingCount,
+    uint32_t pushConstantBytes);
+HOTFISH_LOCAL void _recordCompute(
+    IVulkanDevice& device, VkCommandBuffer buffer, const hotfish::ComputeDispatch& command,
+    std::vector<std::unique_ptr<ComputeDescriptors>>& descriptors,
+    const std::function<void(IResourceOwner&)>& retain);
+HOTFISH_LOCAL void _submitCompute(IVulkanDevice& device, const hotfish::ComputeDispatch& command);
 
 class HOTFISH_LOCAL IVulkanImage : public hotfish::Image, public IResourceOwner {
    public:
@@ -270,6 +315,7 @@ class HOTFISH_LOCAL IVulkanImage : public hotfish::Image, public IResourceOwner 
 struct HOTFISH_LOCAL QueueFamilyIndices {
     std::optional<uint32_t> graphicsFamily;
     std::optional<uint32_t> presentFamily;
+    bool graphicsSupportsCompute = false;
 
     bool isComplete() {
         return graphicsFamily.has_value()
@@ -308,10 +354,8 @@ private:
     void transitionImageLayout(VkImage image, uint32_t mipLevels, uint32_t arrayLayers, VkImageLayout oldLayout, VkImageLayout newLayout);
 };
 
-class HOTFISH_LOCAL IVulkanWindow : public hotfish::Window {
+class HOTFISH_LOCAL IVulkanWindow : public hotfish::Window, public IVulkanDevice {
    public:
-    VkDevice vkDevice = VK_NULL_HANDLE;
-
     virtual uint8_t* vkDeviceUUID() = 0;
     virtual VkPhysicalDevice vkPhysicalDevice() = 0;
     virtual VkSurfaceKHR vkSurface() = 0;
@@ -321,10 +365,7 @@ class HOTFISH_LOCAL IVulkanWindow : public hotfish::Window {
     int frameSlotCount() override = 0;
     virtual void invalidateSwapchain() = 0;
     virtual void presentationCompleted(int generation) = 0;
-    virtual VkQueue vkGraphicsQueue() = 0;
     virtual VkQueue vkPresentQueue() = 0;
-    virtual AllocationManager* allocMgr() = 0;
-    virtual VkPhysicalDeviceProperties* vkDeviceProperties() = 0;
     virtual VkFormat preferredDepthFormat() = 0;
 };
 
@@ -334,7 +375,7 @@ class HOTFISH_LOCAL ICudaDevice : public hotfish::CudaDevice, public IResourceOw
 
 class HOTFISH_LOCAL ISemaphore : public hotfish::Semaphore, public IResourceOwner {
    public:
-    IVulkanWindow* window;
+    IVulkanDevice* window;
     VkSemaphore vkSemaphore;
 };
 
@@ -370,17 +411,17 @@ HOTFISH_LOCAL ISwapchain* _newSwapchain(IVulkanWindow* window, int width,
 HOTFISH_LOCAL IRenderPass* _newRenderPass(IVulkanWindow* window, int multisampleLevel);
 HOTFISH_LOCAL IDrawContext* _newDrawContext(IVulkanWindow* window,
                                             VkCommandPool gfxCmdPool);
-HOTFISH_LOCAL IBuffer* _newBuffer(IVulkanWindow* window,
+HOTFISH_LOCAL IBuffer* _newBuffer(IVulkanDevice* device,
                                   IResourceGroup* resourceGroup, size_t size,
                                   hotfish::BufferUsage usage);
-HOTFISH_LOCAL IVulkanImage* _newImage(IVulkanWindow* window,
+HOTFISH_LOCAL IVulkanImage* _newImage(IVulkanDevice* device,
                                       IResourceGroup* resourceGroup,
                                       const ImageData* image);
-HOTFISH_LOCAL IVulkanImage* _newImage(IVulkanWindow* window,
+HOTFISH_LOCAL IVulkanImage* _newImage(IVulkanDevice* device,
                                       IResourceGroup* resourceGroup,
                                       const hotfish::ImageDescriptor* descriptor,
                                       const char* data);
-HOTFISH_LOCAL ISemaphore* _newSemaphore(IVulkanWindow* window,
+HOTFISH_LOCAL ISemaphore* _newSemaphore(IVulkanDevice* device,
                                         IResourceGroup* resourceGroup,
                                         uint64_t initialValue);
 

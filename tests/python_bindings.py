@@ -13,6 +13,7 @@ import hotfish
 import hotfish.canvas as canvas
 import hotfish.direct as direct
 import hotfish.pyscene as pyscene
+import hotfish.tensor as tensor
 
 ASSETS = Path(sys.argv[1])
 VULKAN = "--vulkan" in sys.argv
@@ -146,6 +147,34 @@ class PythonBindings(unittest.TestCase):
         model.eventHandler("rename")()
         self.assertEqual(model["label"], "renamed")
 
+    def test_headless_tensor_program(self):
+        try:
+            device = direct.Device(validation=True)
+        except RuntimeError as error:
+            if str(error) == "no Vulkan compute device found":
+                self.skipTest(str(error))
+            raise
+        x = tensor.input("position", (2,))
+        dt = tensor.parameter("dt")
+        v = 2 * dt
+        # Both outputs use the same dispatch domain.
+        velocity = x + v
+        program = tensor.compile(device, inputs=[x, dt], outputs=[x + dt * velocity, velocity])
+        source = tensor.Tensor(device, (2,), hostVisible=True)
+        position = tensor.Tensor(device, (2,), hostVisible=True)
+        speed = tensor.Tensor(device, (2,), hostVisible=True)
+        shader = direct.Shader.compile("""#version 450
+layout(local_size_x = 2) in;
+layout(std430, binding = 0) writeonly buffer Source { float values[]; } output_data;
+void main() { output_data.values[gl_GlobalInvocationID.x] = 4.0 + gl_GlobalInvocationID.x; }
+""", direct.ShaderType.COMPUTE)
+        producer = device.addComputePipeline(shader, bindingCount=1)
+        device.dispatch(producer, [direct.ComputeBinding(source.view.buffer, direct.ComputeAccess.WRITE)])
+        program.run(device, [source.view, 0.5], [position.view, speed.view])
+        self.assertEqual(program.workgroups, [1, 1, 1])
+        self.assertEqual(struct.unpack("=2f", position.view.buffer.getData()), (6.5, 8.0))
+        self.assertEqual(struct.unpack("=2f", speed.view.buffer.getData()), (5.0, 6.0))
+
 
 def render():
     try:
@@ -195,18 +224,31 @@ def render():
         raise AssertionError("a presented frame accepted drawing commands")
 
     scene = pyscene.Scene()
-    mesh = scene.loadWavefrontObj(ASSETS / "teapot.obj")
+    mesh = scene.loadWavefrontObj(ASSETS / "teapot.obj")["Teapot01"]
     scene_pass = holder.addRenderPass(direct.MultisampleLevel.X4)
-    graph, drawable = scene.createDrawables(holder, [mesh], scene_pass)
+    source = mesh.getVertexStream("position").read()
+    shape = (len(source) // 12, 3)
+    positions = tensor.Tensor(holder, shape)
+    positions.view.buffer.setData(0, source)
+    vertices = tensor.Tensor(holder, shape)
+    x = tensor.input("position", shape)
+    scale = tensor.parameter("scale")
+    deform = tensor.compile(holder, inputs=[x, scale], outputs=[x * scale])
+    builder = scene.addRenderer()
+    drawable_id = builder.addDrawable(mesh)
+    builder.bindVertexBuffer(mesh, "position", vertices.view.buffer)
+    graph = builder.create(holder, scene_pass)
+    drawable = graph.drawable(drawable_id)
     graph.camera((0, -30, 20), (0, 0, 0))
     layer, destination = scene_pass.addSubpass(), scene_pass.addSubpass()
     document = canvas.Canvas.load(ASSETS / "canvas-ui.xml")
     ui = canvas.CanvasRenderer(document, holder, scene_pass.getSubpass(layer.index() - 1), layer, destination)
-    del document, graph, scene, mesh
+    del document, graph, builder, scene, mesh
     gc.collect()
     model = canvas.PropertyBag(teapot={"name": "Python teapot", "price": [{"x": 15, "y": 30}, {"x": 400, "y": 100}]})
     window.pollEvents()
     with direct.DrawScope(window) as frame:
+        deform.record(frame, [positions.view, 1.05], [vertices.view])
         ui.update(frame, model)
         drawable.draw(frame)
         ui.draw(frame)

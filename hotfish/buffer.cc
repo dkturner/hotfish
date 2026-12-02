@@ -130,11 +130,11 @@ size_t AllocationManager::stageData(VkBuffer target, size_t offset, hotfish::Dat
 
 class VulkanBuffer : public IBuffer {
 public:
-    VulkanBuffer(IVulkanWindow* window, size_t size, hotfish::BufferUsage usage) : IBuffer(size) {
+    VulkanBuffer(IVulkanDevice* device, size_t size, hotfish::BufferUsage usage)
+        : IBuffer(size), bufferUsage(usage) {
         ltrace();
-        this->window = window;
         this->bufferSize = size;
-        this->allocMgr = window->allocMgr();
+        this->allocMgr = device->allocMgr();
         VkBufferCreateInfo bufferInfo{};
         bufferInfo.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
         bufferInfo.size = size;
@@ -146,7 +146,7 @@ public:
         allocInfo.usage = VMA_MEMORY_USAGE_AUTO;
         if (usage.shared())
             allocInfo.flags =
-                VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT |
+                VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT |
                 VMA_ALLOCATION_CREATE_MAPPED_BIT;
         VmaAllocationInfo resultInfo;
         if (vmaCreateBuffer(allocMgr->allocator, &bufferInfo,
@@ -166,6 +166,20 @@ public:
         return info.deviceMemory;
     }
 
+    hotfish::BufferUsage usage() const override { return bufferUsage; }
+
+    void getData(size_t offset, char* bytes, size_t byteCount) override {
+        if (!pData)
+            throw std::logic_error("buffer is not host-visible");
+        if (offset > bufferSize || byteCount > bufferSize - offset)
+            throw std::out_of_range("buffer read exceeds its size");
+        if (!byteCount)
+            return;
+        guard_config("invalidating a host-visible buffer",
+                     vmaInvalidateAllocation(allocMgr->allocator, allocation, offset, byteCount));
+        std::memcpy(bytes, pData + offset, byteCount);
+    }
+
 protected:
     void dispose(bool disposing) override {
         ltrace();
@@ -173,9 +187,11 @@ protected:
     }
 
     void setData(size_t offset, const char* bytes, size_t byteCount) override {
-        if (pData != nullptr)
+        if (pData != nullptr) {
             std::memcpy(pData + offset, bytes, byteCount);
-        else
+            guard_config("flushing host writes",
+                         vmaFlushAllocation(allocMgr->allocator, allocation, offset, byteCount));
+        } else
             allocMgr->stageData(vkBuffer, offset, bytes, byteCount);
     }
 
@@ -185,10 +201,12 @@ protected:
             return 0;
         }
         size_t maxSize = bufferSize - offset;
-        if (pData != nullptr)
-            return stream->fetchChunk(reinterpret_cast<char*>(pData + offset), maxSize);
-        else
+        if (!pData)
             return allocMgr->stageData(vkBuffer, offset, stream, maxSize);
+        auto written = stream->fetchChunk(reinterpret_cast<char*>(pData + offset), maxSize);
+        guard_config("flushing host writes",
+                     vmaFlushAllocation(allocMgr->allocator, allocation, offset, written));
+        return written;
     }
 
     void* beginStream(std::size_t offset) override {
@@ -219,7 +237,7 @@ protected:
     }
 
 private:
-    IVulkanWindow* window;
+    hotfish::BufferUsage bufferUsage;
     AllocationManager* allocMgr;
     VmaAllocation allocation;
     uint8_t* pData;
@@ -228,7 +246,7 @@ private:
 };
 
 
-IBuffer* _newBuffer(IVulkanWindow* window, IResourceGroup* resourceGroup,
+IBuffer* _newBuffer(IVulkanDevice* window, IResourceGroup* resourceGroup,
                     size_t size, hotfish::BufferUsage usage) {
     return new VulkanBuffer(window, size, usage);
 }
