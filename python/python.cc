@@ -152,19 +152,19 @@ static PyTensor tensor_from_object(py::object obj) {
 PYBIND11_MODULE(_hotfish, hf) {
     hf.doc() = "Hotfish rendering, canvas and tensor bindings.";
 
-    py::enum_<DType>(hf, "DType", R"DOC(Data types supported by tensor and rendering pipelines)DOC")
-        .value("float8",  DType::float8,  "8-bit float")
-        .value("float16", DType::float16, "16-bit float")
-        .value("float32", DType::float32, "32-bit float")
-        .value("float64", DType::float64, "64-bit float")
-        .value("int8",  DType::int8,  "8-bit integer")
-        .value("int16", DType::int16, "16-bit integer")
-        .value("int32", DType::int32, "32-bit integer")
-        .value("int64", DType::int64, "64-bit integer")
-        .value("uint8",  DType::uint8,  "8-bit unsigned integer")
-        .value("uint16", DType::uint16, "16-bit unsigned integer")
-        .value("uint32", DType::uint32, "32-bit unsigned integer")
-        .value("uint64", DType::uint64, "64-bit unsigned integer")
+    py::enum_<DType>(hf, "DType", HF_DOC(hotfish::DType))
+        .value("float8",  DType::float8,  HF_DOC(hotfish::DType::float8))
+        .value("float16", DType::float16, HF_DOC(hotfish::DType::float16))
+        .value("float32", DType::float32, HF_DOC(hotfish::DType::float32))
+        .value("float64", DType::float64, HF_DOC(hotfish::DType::float64))
+        .value("int8",  DType::int8,  HF_DOC(hotfish::DType::int8))
+        .value("int16", DType::int16, HF_DOC(hotfish::DType::int16))
+        .value("int32", DType::int32, HF_DOC(hotfish::DType::int32))
+        .value("int64", DType::int64, HF_DOC(hotfish::DType::int64))
+        .value("uint8",  DType::uint8,  HF_DOC(hotfish::DType::uint8))
+        .value("uint16", DType::uint16, HF_DOC(hotfish::DType::uint16))
+        .value("uint32", DType::uint32, HF_DOC(hotfish::DType::uint32))
+        .value("uint64", DType::uint64, HF_DOC(hotfish::DType::uint64))
         .export_values()
     ;
 
@@ -179,7 +179,7 @@ PYBIND11_MODULE(_hotfish, hf) {
         using the DLPack ABI.
         )DOC");
 
-    py::enum_<HfDeviceType>(pp, "DeviceType", "Compute device types")
+    py::enum_<HfDeviceType>(pp, "DeviceType", HF_DOC(HfDeviceType))
         .value("cpu", HF_DEVICE_CPU, "CPU device (always available)")
         .value("cuda", HF_DEVICE_CUDA, "CUDA device (NVIDIA-only)")
         .value("vulkan", HF_DEVICE_VULKAN, "Vulkan compute shader (generally available)")
@@ -194,7 +194,7 @@ PYBIND11_MODULE(_hotfish, hf) {
         return r;
     }, "Get a list of available compute devices");
 
-    py::class_<PyTensor>(pp, "Tensor")
+    py::class_<PyTensor>(pp, "Tensor", HF_DOC(hotfish::physics::Tensor))
         .def_static("from_dlpack", &tensor_from_object, "Create a tensor from an object supporting the __dlpack__ protocol")
         .def_static("zeros", &PyTensor::zeros, "Create a tensor filled with zeros",
             py::arg("shape"), py::arg("dtype") = DType::float32, py::arg("device") = py::none(), py::kw_only(), py::arg("like") = PyTensor())
@@ -204,14 +204,15 @@ PYBIND11_MODULE(_hotfish, hf) {
                 return py_to_dlpack_legacy(self);
             else
                 return py_to_dlpack(self);
-        }, py::arg("stream") = py::none(), py::arg("max_version") = py::none())
+        }, "Export a DLPack capsule for use by another array library.",
+           py::arg("stream") = py::none(), py::arg("max_version") = py::none())
         .def("__dlpack_device__", [](const PyTensor& self) {
             if (!self.handle) throw std::runtime_error("Tensor is null");
             HfDevice dev;
             if (hf_tensor_device(self.handle, &dev) != HF_STATUS_OK)
                 throw std::runtime_error("Unexpected error");
             return py::make_tuple(dev.device_type, dev.device_index);
-        })
+        }, "Return the DLPack device type and index as a tuple.")
         .def_property_readonly("shape", &PyTensor::shape, "Gets the tensor's shape tuple")
         .def_property_readonly("dtype", &PyTensor::dtype, "Gets the tensor's data type")
     ;

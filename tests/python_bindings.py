@@ -30,6 +30,17 @@ void main() { color = vec4(0.2, 0.8, 0.6, 1); }
 
 
 class PythonBindings(unittest.TestCase):
+    def test_docstrings(self):
+        self.assertIn("Vulkan presentation surface", direct.Window.__doc__)
+        cursor_doc = direct.Window.cursorMode.__doc__
+        self.assertIn("Get the current cursor mode.", cursor_doc)
+        self.assertIn("Set the cursor mode and return the previous mode.", cursor_doc)
+        self.assertIn("from a file", pyscene.Scene.loadWavefrontObj.__doc__)
+        self.assertIn("pbr | Physically-based rendering", pyscene.Scene.builtinTechnique.__doc__)
+        self.assertIn("Opacity of the whole overlay", canvas.Canvas.opacity.__doc__)
+        self.assertIn("the entire canvas fits", canvas.Scale.__doc__)
+        self.assertIn("named Canvas event", canvas.PropertyBag.setEventHandler.__doc__)
+
     def test_direct_types_and_shared_imports(self):
         self.assertIs(hotfish.direct, direct)
         self.assertIs(hotfish.pyscene, pyscene)

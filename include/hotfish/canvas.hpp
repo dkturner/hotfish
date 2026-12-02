@@ -11,60 +11,72 @@
 
 namespace hotfish::canvas {
 
-enum class Scale { none, bestfit, maxfit };
+/// How virtual coordinates are fitted to the window.
+enum class Scale {
+    none,     ///< Use window content coordinates at the top-left.
+    bestfit,  ///< Center and scale uniformly so the entire canvas fits.
+    maxfit,   ///< Center and scale uniformly to fill the window, cropping the excess.
+};
+/// Horizontal alignment of text within its node.
 enum class TextAlign { left, center, right };
 
 using Color = std::array<float, 4>;
 using Number = std::variant<float, std::string>; // A constant or a dotted binding path.
 using Coordinates = std::array<Number, 2>;
 
+/// A solid rectangle border.
 struct Border {
-    float width;
-    Color color;
+    float width;  ///< Border width in virtual canvas units.
+    Color color;  ///< Border color in sRGB.
 };
 
 /// A two-stop gradient. Angles run clockwise from bottom-to-top.
 struct LinearGradient {
-    Color start, end;
-    float angle = 180;
+    Color start;        ///< Start color in sRGB.
+    Color end;          ///< End color in sRGB.
+    float angle = 180;  ///< Gradient direction in degrees.
 };
 
+/// A shadow painted inside or outside a rectangle.
 struct BoxShadow {
-    std::array<float, 2> offset;
-    float blur;
-    float spread;
-    Color color;
-    bool inset = false;
+    std::array<float, 2> offset;  ///< Horizontal and vertical shadow offset.
+    float blur;                 ///< Shadow blur radius.
+    float spread;               ///< Expansion or contraction of the shadow.
+    Color color;                ///< Shadow color in sRGB.
+    bool inset = false;          ///< Paint the shadow inside the rectangle.
 };
 
 /// Colors are specified in sRGB. Lengths are in virtual canvas units.
 struct Style {
-    std::optional<Color> background;
-    std::optional<Color> color;
-    std::optional<Border> border;
-    std::optional<float> cornerRadius;
-    std::optional<float> fontSize;
-    std::optional<TextAlign> textAlign;
-    std::vector<std::string> fontFamilies;
+    std::optional<Color> background;      ///< Solid background or polyline fill.
+    std::optional<Color> color;           ///< Text or polyline stroke color.
+    std::optional<Border> border;         ///< Rectangle border.
+    std::optional<float> cornerRadius;    ///< Rectangle corner radius.
+    std::optional<float> fontSize;        ///< Text size. Defaults to 12 virtual canvas units.
+    std::optional<TextAlign> textAlign;   ///< Horizontal text alignment.
+    std::vector<std::string> fontFamilies; ///< Font family names in order of preference.
     /// Takes precedence over a solid background when both are set.
     std::optional<LinearGradient> backgroundGradient;
     /// Rectangle shadows listed front to back within the outer and inset groups.
     std::optional<std::vector<BoxShadow>> boxShadows;
-    std::optional<float> strokeWidth;
+    std::optional<float> strokeWidth;     ///< Polyline stroke width.
 };
 
+/// Location of a declaration in a Canvas source file.
 struct SourceLocation {
-    std::filesystem::path file;
-    std::size_t line = 0;
-    std::size_t column = 0;
+    std::filesystem::path file;  ///< Path to the source file.
+    std::size_t line = 0;        ///< One-based line number when known.
+    std::size_t column = 0;      ///< One-based column number when known.
 };
 
+/// Kind of value or handler required by a Canvas binding.
 enum class BindingType { text, number, list, event };
 
+/// A binding required by a Canvas and where it was declared.
 struct BindingRequirement {
-    std::string path;
-    BindingType type;
-    SourceLocation source;
+    std::string path;       ///< Dotted binding path or event name.
+    BindingType type;       ///< Expected binding type.
+    SourceLocation source; ///< Location of the declaration.
 };
 
 struct Canvas;
@@ -83,6 +95,7 @@ public:
     virtual void visit(const Point&) {}
 };
 
+/// Base class for an element in a Canvas tree.
 class Node {
 public:
     HOTFISH_PUBLIC Node();
@@ -90,13 +103,14 @@ public:
     Node& operator=(const Node&) = delete;
     virtual ~Node() = default;
 
-    std::optional<Coordinates> position;
-    std::optional<Coordinates> size;
-    std::vector<std::string> classes;
-    Style style;
-    std::string onClick;
-    SourceLocation source;
+    std::optional<Coordinates> position; ///< Position relative to the parent, as numbers or binding paths.
+    std::optional<Coordinates> size;     ///< Width and height, as numbers or binding paths.
+    std::vector<std::string> classes;   ///< Stylesheet class names assigned to the element.
+    Style style;                        ///< Inline style for the element.
+    std::string onClick;                 ///< Named event fired if the pointer is released inside after pressing here.
+    SourceLocation source;              ///< Location of the element declaration, when loaded from XML.
 
+    /// Get the identifier assigned to this node when it was created.
     std::uint64_t id() const { return nodeId; }
     virtual void accept(NodeVisitor&) const = 0;
 
@@ -104,10 +118,13 @@ private:
     std::uint64_t nodeId;
 };
 
+/// A Canvas element that owns an ordered collection of child nodes.
 class Container : public Node {
 public:
+    /// Child nodes in tree order.
     std::vector<std::unique_ptr<Node>> children;
 
+    /// Construct and append a child node.
     template <typename T, typename... Args>
     T& add(Args&&... args) {
         auto node = std::make_unique<T>(std::forward<Args>(args)...);
@@ -117,40 +134,48 @@ public:
     }
 };
 
+/// A stylesheet rule for a class and optional pointer state.
 struct StyleRule {
-    std::string className;
-    bool hover = false;
-    Style style;
+    std::string className;  ///< Class name matched by the rule.
+    bool hover = false;     ///< Restrict the rule to elements under the pointer.
+    Style style;            ///< Style applied when the rule matches.
     bool active = false;  ///< The node has pointer capture and the pointer is inside its bounds.
 };
 
+/// The root of a declarative 2D overlay tree.
 struct Canvas final : Container {
-    std::array<float, 2> virtualSize{1600, 900};
-    Scale scale = Scale::bestfit;
-    float opacity = 1;
-    std::vector<StyleRule> stylesheet;
+    std::array<float, 2> virtualSize{1600, 900};  ///< Width and height in virtual canvas units.
+    Scale scale = Scale::bestfit;                ///< How the virtual canvas fits the window.
+    float opacity = 1;                           ///< Opacity of the whole overlay when composited, from zero to one.
+    std::vector<StyleRule> stylesheet;           ///< Rules in stylesheet order.
 
     void accept(NodeVisitor& visitor) const override { visitor.visit(*this); }
 
+    /// Load a Canvas tree from XML, including any referenced stylesheet.
     static HOTFISH_PUBLIC std::unique_ptr<Canvas> load(const std::filesystem::path& xml);
+    /// List the values and events required by bindings in the tree.
     HOTFISH_PUBLIC std::vector<BindingRequirement> bindingRequirements() const;
 };
 
+/// A rectangle that can be painted and contain other elements.
 struct Rectangle final : Container {
     void accept(NodeVisitor& visitor) const override { visitor.visit(*this); }
 };
 
+/// A text element that can interpolate binding values.
 struct Text final : Node {
-    std::string content;
+    std::string content;  ///< Literal text with optional `${path}` binding expressions.
     void accept(NodeVisitor& visitor) const override { visitor.visit(*this); }
 };
 
+/// An ordered sequence of straight segments with an optional fill.
 struct Polyline final : Container {
     void accept(NodeVisitor& visitor) const override { visitor.visit(*this); }
 };
 
+/// A polyline vertex, optionally evaluated for each item in a list.
 struct Point final : Node {
-    std::string listBinding;
+    std::string listBinding;  ///< Binding path to a list used to repeat this point.
     void accept(NodeVisitor& visitor) const override { visitor.visit(*this); }
 };
 
@@ -169,8 +194,10 @@ public:
                                   const std::filesystem::path& atlasMetrics);
     HOTFISH_PUBLIC ~CanvasRenderer();
 
-    /// Process pointer input and evaluate bindings for this frame. Custom
-    /// objects may define eventHandler(T&, string_view) returning EventHandler.
+    /// Process pointer input and evaluate bindings for this frame.
+    /// @param frame Drawing context for the frame to update.
+    /// @param object Binding source. Custom objects may define
+    /// eventHandler(T&, string_view) returning EventHandler.
     template <typename T>
     void update(DrawContext& frame, T& object) {
         update(frame, PropertyValue::borrow(object), [&object](std::string_view name) -> EventHandler {
@@ -180,6 +207,7 @@ public:
         });
     }
 
+    /// Draw the updated Canvas into the layer subpass and composite it over the scene.
     HOTFISH_PUBLIC void draw(DrawContext& frame);
 
 private:

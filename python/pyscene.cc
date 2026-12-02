@@ -128,57 +128,65 @@ void bindScene(py::module_& root) {
     using Policy = py::return_value_policy;
     auto module = root.def_submodule("pyscene", "Scene graphs, mesh assets and render graphs.");
 
-    py::class_<Scene> scene(module, "Scene");
-    borrowed_class<SceneNode> node(module, "SceneNode");
-    borrowed_class<ContainerBase, SceneNode> containerBase(module, "ContainerBase");
-    borrowed_class<Container, ContainerBase> container(module, "Container");
-    borrowed_class<Parallel, ContainerBase> parallel(module, "Parallel");
-    borrowed_class<Apply, ContainerBase> apply(module, "Apply");
-    borrowed_class<Transform, SceneNode> transform(module, "Transform");
-    borrowed_class<Texture, SceneNode> texture(module, "Texture");
-    borrowed_class<Mesh, SceneNode> mesh(module, "Mesh");
-    borrowed_class<Technique, ContainerBase> technique(module, "Technique");
-    borrowed_class<Material, ContainerBase> material(module, "Material");
-    borrowed_class<Horizon, SceneNode> horizon(module, "Horizon");
-    borrowed_class<Light, SceneNode>(module, "Light");
-    py::class_<RenderGraphBuilder> builder(module, "RenderGraphBuilder");
-    py::class_<RenderGraph> graph(module, "RenderGraph");
-    borrowed_class<Drawable> drawable(module, "Drawable");
-    borrowed_class<Animation> animation(module, "Animation");
+    py::class_<Scene> scene(module, "Scene", HF_DOC(hotfish::scene::Scene));
+    borrowed_class<SceneNode> node(module, "SceneNode", HF_DOC(hotfish::scene::SceneNode));
+    borrowed_class<ContainerBase, SceneNode> containerBase(module, "ContainerBase",
+         HF_DOC(hotfish::scene::ContainerBase));
+    borrowed_class<Container, ContainerBase> container(module, "Container", HF_DOC(hotfish::scene::Container));
+    borrowed_class<Parallel, ContainerBase> parallel(module, "Parallel", HF_DOC(hotfish::scene::Parallel));
+    borrowed_class<Apply, ContainerBase> apply(module, "Apply", HF_DOC(hotfish::scene::Apply));
+    borrowed_class<Transform, SceneNode> transform(module, "Transform", HF_DOC(hotfish::scene::Transform));
+    borrowed_class<Texture, SceneNode> texture(module, "Texture", HF_DOC(hotfish::scene::Texture));
+    borrowed_class<Mesh, SceneNode> mesh(module, "Mesh", HF_DOC(hotfish::scene::Mesh));
+    borrowed_class<Technique, ContainerBase> technique(module, "Technique", HF_DOC(hotfish::scene::Technique));
+    borrowed_class<Material, ContainerBase> material(module, "Material", HF_DOC(hotfish::scene::Material));
+    borrowed_class<Horizon, SceneNode> horizon(module, "Horizon", HF_DOC(hotfish::scene::Horizon));
+    borrowed_class<Light, SceneNode>(module, "Light", HF_DOC(hotfish::scene::Light));
+    py::class_<RenderGraphBuilder> builder(module, "RenderGraphBuilder", HF_DOC(hotfish::scene::RenderGraphBuilder));
+    py::class_<RenderGraph> graph(module, "RenderGraph", HF_DOC(hotfish::scene::RenderGraph));
+    borrowed_class<Drawable> drawable(module, "Drawable", HF_DOC(hotfish::scene::Drawable));
+    borrowed_class<Animation> animation(module, "Animation", HF_DOC(hotfish::scene::Animation));
 
-    py::class_<SceneResource>(module, "SceneResource", py::buffer_protocol())
-        .def_property_readonly("size", [](const SceneResource& resource) { return resource.data.size(); })
+    py::class_<SceneResource>(module, "SceneResource", "A copy of a scene resource with a read-only buffer.",
+                              py::buffer_protocol())
+        .def_property_readonly("size", [](const SceneResource& resource) { return resource.data.size(); },
+             HF_DOC(hotfish::scene::Resource::size))
         .def("__bytes__", [](const SceneResource& resource) { return py::bytes(resource.data); })
         .def_buffer([](const SceneResource& resource) {
             return py::buffer_info(resource.data.data(), static_cast<py::ssize_t>(resource.data.size()));
         });
-    py::class_<VertexAttribute>(module, "VertexAttribute")
-        .def_readonly("name", &VertexAttribute::name).def_readonly("type", &VertexAttribute::type);
+    py::class_<VertexAttribute>(module, "VertexAttribute", HF_DOC(hotfish::scene::VertexAttribute))
+        .def_readonly("name", &VertexAttribute::name, HF_DOC(hotfish::scene::VertexAttribute::name))
+        .def_readonly("type", &VertexAttribute::type, HF_DOC(hotfish::scene::VertexAttribute::type));
 
     scene
         .def(py::init<>())
         .def("loadWavefrontObj", [](Scene& scene, const std::filesystem::path& path) {
             auto stream = openSceneFile(path);
             return scene.loadWavefrontObj(stream);
-        }, py::arg("filename"), Policy::reference_internal)
+        },
+             HF_DOC(hotfish::scene::Scene::loadWavefrontObj, "(std::string_view)"), py::arg("filename"), Policy::reference_internal)
         .def("loadglTF", [](Scene& scene, const std::filesystem::path& path) {
             return loadScene(scene, path, py::overload_cast<std::istream&, resource_resolver_t>(&Scene::loadglTF));
-        }, py::arg("filename"), Policy::reference_internal)
+        },
+             HF_DOC(hotfish::scene::Scene::loadglTF, "(std::string_view)"), py::arg("filename"), Policy::reference_internal)
         .def("loadBlender", [](Scene& scene, const std::filesystem::path& path) {
             return loadScene(scene, path, py::overload_cast<std::istream&, resource_resolver_t>(&Scene::loadBlender));
-        }, py::arg("filename"), Policy::reference_internal)
+        },
+             HF_DOC(hotfish::scene::Scene::loadBlender, "(std::string_view)"), py::arg("filename"), Policy::reference_internal)
         .def("addResource", [](Scene& scene, py::object input) {
             auto data = objectBytes(input);
             return scene.resources.add(data.cbegin(), data.cend());
-        }, py::arg("data"))
+        }, "Copy a bytes-like object into the scene and return its resource ID.", py::arg("data"))
         .def("resource", [](Scene& scene, resource_t index) {
             auto stream = scene.resources.getStream(index);
             std::string data(stream->bytesRemaining(), '\0');
             if (!data.empty())
                 stream->fetchChunk(data.data(), data.size());
             return SceneResource(std::move(data));
-        }, py::arg("index"))
-        .def("releaseResources", [](Scene& scene) { scene.resources.releaseAll(); })
+        }, "Copy a resource into an object that supports bytes() and the buffer protocol.", py::arg("index"))
+        .def("releaseResources", [](Scene& scene) { scene.resources.releaseAll(); },
+             HF_DOC(hotfish::scene::ResourceCollection::releaseAll))
         .def("__getitem__", [](const Scene& scene, const std::string& name) {
             try {
                 return scene.nodes[name];
@@ -195,44 +203,46 @@ void bindScene(py::module_& root) {
             for (const auto& [name, node] : self.cast<Scene&>().nodes)
                 result[py::str(name)] = py::cast(node, Policy::reference_internal, self);
             return result;
-        })
-        .def_property_readonly("all", [](py::object self) { return nodeTuple(self.cast<Scene&>().all, self); })
+        }, HF_DOC(hotfish::scene::Scene::nodes))
+        .def_property_readonly("all", [](py::object self) { return nodeTuple(self.cast<Scene&>().all, self); },
+             HF_DOC(hotfish::scene::Scene::all))
         .def("addContainer", [](Scene& scene, std::string name) {
             return named(scene.add<Container>(), std::move(name));
-        }, py::arg("name") = "", Policy::reference_internal)
+        }, "Add a container node to the scene.", py::arg("name") = "", Policy::reference_internal)
         .def("addParallel", [](Scene& scene, std::string name) {
             return named(scene.add<Parallel>(), std::move(name));
-        }, py::arg("name") = "", Policy::reference_internal)
+        }, "Add a node whose children are independent of each other.", py::arg("name") = "", Policy::reference_internal)
         .def("addApply", [](Scene& scene, std::string_view name) {
             return scene.add<Apply>(name);
-        }, py::arg("name") = "", Policy::reference_internal)
+        }, "Add a node that applies state to a set of child nodes.", py::arg("name") = "", Policy::reference_internal)
         .def("addTransform", [](Scene& scene, const std::optional<Matrix>& matrix, std::string name) {
             auto* transform = named(scene.add<Transform>(), std::move(name));
             if (matrix)
                 transform->set(*matrix);
             return transform;
-        }, py::arg("matrix") = py::none(), py::arg("name") = "", Policy::reference_internal)
-        .def("addTexture", textureFromFile, py::arg("filename"), Policy::reference_internal)
+        }, "Add a transform node with an optional matrix given as four columns of four floats.", py::arg("matrix") = py::none(), py::arg("name") = "", Policy::reference_internal)
+        .def("addTexture", textureFromFile, "Load an image file into the scene as a texture.", py::arg("filename"), Policy::reference_internal)
         .def("addTexture", [](Scene& scene, resource_t resource) {
             scene.resources.getStream(resource);
             return scene.add<Texture>(resource);
-        }, py::arg("resource"), Policy::reference_internal)
-        .def("builtinTechnique", &Scene::builtinTechnique, py::arg("name"), Policy::reference_internal)
+        }, "Add a texture for an existing scene resource.", py::arg("resource"), Policy::reference_internal)
+        .def("builtinTechnique", &Scene::builtinTechnique,
+             HF_DOC(hotfish::scene::Scene::builtinTechnique), py::arg("name"), Policy::reference_internal)
         .def("addMaterial", [](Scene& scene, std::string_view technique, std::string name) {
             return named(scene.add<Material>(technique), std::move(name));
-        }, py::arg("technique") = "pbr", py::arg("name") = "", Policy::reference_internal)
+        }, "Add a material using the named built-in technique.", py::arg("technique") = "pbr", py::arg("name") = "", Policy::reference_internal)
         .def("addMaterial", [](Scene& scene, Technique& technique, std::string name) {
             requireSameScene(scene, technique);
             return named(scene.add<Material>(&technique), std::move(name));
-        }, py::arg("technique"), py::arg("name") = "", Policy::reference_internal)
+        }, "Add a material using the given technique from this scene.", py::arg("technique"), py::arg("name") = "", Policy::reference_internal)
         .def("addHorizon", [](Scene& scene, Material& material) {
             requireSameScene(scene, material);
             return scene.add<Horizon>(&material);
-        }, py::arg("material"), Policy::reference_internal)
+        }, "Add a horizon node with the given material.", py::arg("material"), Policy::reference_internal)
         .def("addLight", [](Scene& scene, std::string name) {
             return named(scene.add<Light>(), std::move(name));
-        }, py::arg("name") = "", Policy::reference_internal)
-        .def("addRenderer", &Scene::addRenderer, py::keep_alive<0, 1>())
+        }, "Add a light node to the scene.", py::arg("name") = "", Policy::reference_internal)
+        .def("addRenderer", &Scene::addRenderer, HF_DOC(hotfish::scene::Scene::addRenderer), py::keep_alive<0, 1>())
         .def("createDrawables", [](py::object self, py::object resources,
                                    const std::vector<SceneNode*>& nodes, py::object pass) {
             auto& scene = self.cast<Scene&>();
@@ -256,13 +266,14 @@ void bindScene(py::module_& root) {
             for (std::size_t i = 0; i < ids.size(); ++i)
                 result[i + 1] = py::cast(renderGraph->drawable(ids[i]), Policy::reference_internal, owner);
             return result;
-        }, py::arg("resourceGroup").none(false), py::arg("nodes"), py::arg("renderPass") = py::none());
+        }, "Create a render graph and drawables for the given nodes. The result is a tuple starting with the render graph, followed by one drawable per node.", py::arg("resourceGroup").none(false), py::arg("nodes"), py::arg("renderPass") = py::none());
 
     node
-        .def_readwrite("name", &SceneNode::name)
-        .def_readwrite("properties", &SceneNode::properties)
-        .def_property_readonly("scene", [](SceneNode& node) { return node.scene; }, Policy::reference)
-        .def("find", [](SceneNode& node, std::string_view name) { return node.find(name); },
+        .def_readwrite("name", &SceneNode::name, HF_DOC(hotfish::scene::SceneNode::name))
+        .def_readwrite("properties", &SceneNode::properties, HF_DOC(hotfish::scene::SceneNode::properties))
+        .def_property_readonly("scene", [](SceneNode& node) { return node.scene; },
+             HF_DOC(hotfish::scene::SceneNode::scene), Policy::reference)
+        .def("find", [](SceneNode& node, std::string_view name) { return node.find(name); }, "Find a node by name.",
              py::arg("name"), Policy::reference_internal)
         .def("__getitem__", [](SceneNode& node, std::string_view name) { return node.find(name); },
              Policy::reference_internal);
@@ -270,101 +281,126 @@ void bindScene(py::module_& root) {
         .def("__len__", &ContainerBase::size)
         .def_property_readonly("children", [](py::object self) {
             return nodeTuple(self.cast<ContainerBase&>().children, self);
-        });
+        }, HF_DOC(hotfish::scene::ContainerBase::children));
     container
-        .def("add", [](Container& owner, SceneNode& child) { requireSameScene(*owner.scene, child); owner.add(&child); })
-        .def("remove", [](Container& owner, SceneNode& child) { owner.remove(&child); });
+        .def("add", [](Container& owner, SceneNode& child) { requireSameScene(*owner.scene, child); owner.add(&child); },
+             HF_DOC(hotfish::scene::Container::add))
+        .def("remove", [](Container& owner, SceneNode& child) { owner.remove(&child); },
+             HF_DOC(hotfish::scene::Container::remove));
     parallel
-        .def("add", [](Parallel& owner, SceneNode& child) { requireSameScene(*owner.scene, child); owner.add(&child); })
-        .def("remove", [](Parallel& owner, SceneNode& child) { owner.remove(&child); });
+        .def("add", [](Parallel& owner, SceneNode& child) { requireSameScene(*owner.scene, child); owner.add(&child); },
+             HF_DOC(hotfish::scene::Parallel::add))
+        .def("remove", [](Parallel& owner, SceneNode& child) { owner.remove(&child); },
+             HF_DOC(hotfish::scene::Parallel::remove));
     apply
         .def("set", [](Apply& node, SceneNode& state) {
             requireSameScene(*node.scene, state);
             return node.set(&state);
-        }, Policy::reference_internal)
+        }, HF_DOC(hotfish::scene::Apply::set), Policy::reference_internal)
         .def("then", [](Apply& node, SceneNode& action) {
             requireSameScene(*node.scene, action);
             return node.then(&action);
-        }, Policy::reference_internal)
-        .def_property_readonly("state", [](py::object self) { return nodeTuple(self.cast<Apply&>().state(), self); })
-        .def_property_readonly("actions", [](py::object self) { return nodeTuple(self.cast<Apply&>().actions(), self); });
+        }, HF_DOC(hotfish::scene::Apply::then, "(SceneNode*)"), Policy::reference_internal)
+        .def_property_readonly("state", [](py::object self) { return nodeTuple(self.cast<Apply&>().state(), self); },
+             HF_DOC(hotfish::scene::Apply::state))
+        .def_property_readonly("actions", [](py::object self) { return nodeTuple(self.cast<Apply&>().actions(), self); },
+             HF_DOC(hotfish::scene::Apply::actions));
     transform
         .def_property("matrix", [](const Transform& value) { return copyMatrix(value.matrix); },
                      [](Transform& transform, const Matrix& matrix) { transform.set(matrix); },
                      "Matrix as four columns of four floats.")
-        .def("rotate", &Transform::rotate, Policy::reference_internal)
-        .def("translate", &Transform::translate, Policy::reference_internal)
-        .def("scale", py::overload_cast<float>(&Transform::scale), Policy::reference_internal)
-        .def("scale", py::overload_cast<float, float, float>(&Transform::scale), Policy::reference_internal);
-    texture.def("imageResource", &Texture::imageResource);
+        .def("rotate", &Transform::rotate, HF_DOC(hotfish::scene::Transform::rotate), Policy::reference_internal)
+        .def("translate", &Transform::translate,
+             HF_DOC(hotfish::scene::Transform::translate), Policy::reference_internal)
+        .def("scale", py::overload_cast<float>(&Transform::scale),
+             HF_DOC(hotfish::scene::Transform::scale, "(float)"), Policy::reference_internal)
+        .def("scale", py::overload_cast<float, float, float>(&Transform::scale),
+             HF_DOC(hotfish::scene::Transform::scale, "(float, float, float)"), Policy::reference_internal);
+    texture.def("imageResource", &Texture::imageResource, HF_DOC(hotfish::scene::Texture::imageResource));
     mesh
-        .def("vertexAttributes", &Mesh::vertexAttributes)
-        .def("topology", &Mesh::topology)
-        .def("indexType", &Mesh::indexType)
-        .def_property_readonly("indexCount", &Mesh::indexCount)
+        .def("vertexAttributes", &Mesh::vertexAttributes, HF_DOC(hotfish::scene::Mesh::vertexAttributes))
+        .def("topology", &Mesh::topology, HF_DOC(hotfish::scene::Mesh::topology))
+        .def("indexType", &Mesh::indexType, HF_DOC(hotfish::scene::Mesh::indexType))
+        .def_property_readonly("indexCount", &Mesh::indexCount, HF_DOC(hotfish::scene::Mesh::indexCount))
         .def("getVertexStream", [](const Mesh& mesh, std::string_view name) -> std::unique_ptr<DataStream> {
             return std::make_unique<MeshStream>(mesh.getVertexStream(name));
-        }, py::arg("name"))
+        }, HF_DOC(hotfish::scene::Mesh::getVertexStream), py::arg("name"))
         .def("getIndexStream", [](const Mesh& mesh) -> std::unique_ptr<DataStream> {
             return std::make_unique<MeshStream>(mesh.getIndexStream());
-        });
+        }, HF_DOC(hotfish::scene::Mesh::getIndexStream));
     technique
-        .def("hasShader", &Technique::hasShader)
-        .def("setShader", &Technique::setShader)
-        .def("shader", [](const Technique& technique, ShaderType type) { return Shader(technique.shader(type)); })
-        .def("createMaterial", &Technique::createMaterial, Policy::reference_internal);
+        .def("hasShader", &Technique::hasShader, HF_DOC(hotfish::scene::Technique::hasShader))
+        .def("setShader", &Technique::setShader, HF_DOC(hotfish::scene::Technique::setShader))
+        .def("shader", [](const Technique& technique, ShaderType type) { return Shader(technique.shader(type)); },
+             HF_DOC(hotfish::scene::Technique::shader))
+        .def("createMaterial", &Technique::createMaterial,
+             HF_DOC(hotfish::scene::Technique::createMaterial), Policy::reference_internal);
     material
-        .def("technique", &Material::technique, Policy::reference_internal)
-        .def("setTechnique", &Material::setTechnique, Policy::reference_internal)
+        .def("technique", &Material::technique,
+             HF_DOC(hotfish::scene::Material::technique), Policy::reference_internal)
+        .def("setTechnique", &Material::setTechnique,
+             HF_DOC(hotfish::scene::Material::setTechnique), Policy::reference_internal)
         .def("param", [](Material& material, std::string_view name) {
             return withParameter(material, name, [](const auto& value) { return py::cast(value); });
-        }, py::arg("name"))
+        }, "Get the value of a named shader parameter.", py::arg("name"))
         .def("setParam", [](Material& material, std::string_view name, py::object value) -> Material& {
             withParameter(material, name, [&](auto& parameter) -> py::object {
                 parameter = value.cast<std::remove_cvref_t<decltype(parameter)>>();
                 return py::none();
             });
             return material;
-        }, py::arg("name"), py::arg("value"), Policy::reference_internal)
-        .def("texture", &Material::texture, Policy::reference_internal)
+        }, "Set a named shader parameter and return this material.", py::arg("name"), py::arg("value"), Policy::reference_internal)
+        .def("texture", &Material::texture, HF_DOC(hotfish::scene::Material::texture), Policy::reference_internal)
         .def("bindTexture", [](Material& material, std::string_view slot, Texture* texture) {
             if (texture)
                 requireSameScene(*material.scene, *texture);
             return material.bindTexture(slot, texture);
-        }, py::arg("slot"), py::arg("texture"), Policy::reference_internal)
+        },
+             HF_DOC(hotfish::scene::Material::bindTexture, "(std::string_view,Texture*)"), py::arg("slot"), py::arg("texture"), Policy::reference_internal)
         .def("bindTexture", [](Material& material, std::string_view slot, const std::filesystem::path& path) {
             material.texture(slot);
             return material.bindTexture(slot, textureFromFile(*material.scene, path));
-        }, py::arg("slot"), py::arg("filename"), Policy::reference_internal);
+        },
+             HF_DOC(hotfish::scene::Material::bindTexture, "(std::string_view,std::string_view)"), py::arg("slot"), py::arg("filename"), Policy::reference_internal);
     horizon.def_property("material", &Horizon::material, [](Horizon& horizon, Material& material) {
         requireSameScene(*horizon.scene, material);
         horizon.setMaterial(&material);
-    }, Policy::reference_internal);
+    }, Policy::reference_internal, HF_DOC(hotfish::scene::Horizon::material));
 
     builder
-        .def("addDrawable", &RenderGraphBuilder::addDrawable, py::arg("node").none(false), py::keep_alive<1, 2>())
+        .def("addDrawable", &RenderGraphBuilder::addDrawable,
+             HF_DOC(hotfish::scene::RenderGraphBuilder::addDrawable), py::arg("node").none(false), py::keep_alive<1, 2>())
         .def("animateVertexAttribute", &RenderGraphBuilder::animateVertexAttribute,
+             HF_DOC(hotfish::scene::RenderGraphBuilder::animateVertexAttribute),
              py::arg("mesh").none(false), py::arg("attribute"), py::arg("asynchronous") = false,
              py::keep_alive<1, 2>())
-        .def("create", &RenderGraphBuilder::create, py::arg("resourceGroup").none(false),
+        .def("create", &RenderGraphBuilder::create,
+             HF_DOC(hotfish::scene::RenderGraphBuilder::create), py::arg("resourceGroup").none(false),
              py::arg("renderPass") = nullptr, py::keep_alive<0, 1>(), py::keep_alive<0, 2>(), py::keep_alive<0, 3>());
     graph
-        .def("window", &RenderGraph::window, Policy::reference)
-        .def("drawable", &RenderGraph::drawable, py::arg("id"), Policy::reference_internal)
-        .def("animation", &RenderGraph::animation, py::arg("id"), Policy::reference_internal)
+        .def("window", &RenderGraph::window, HF_DOC(hotfish::scene::RenderGraph::window), Policy::reference)
+        .def("drawable", &RenderGraph::drawable,
+             HF_DOC(hotfish::scene::RenderGraph::drawable), py::arg("id"), Policy::reference_internal)
+        .def("animation", &RenderGraph::animation,
+             HF_DOC(hotfish::scene::RenderGraph::animation), py::arg("id"), Policy::reference_internal)
         .def("camera", [](RenderGraph& graph, const Matrix& matrix) { graph.camera(matrix); },
              py::arg("view"), "Set a view matrix as four columns of four floats.")
         .def("camera", [](RenderGraph& graph, const Vec3& position, const Vec3& target,
                            const Vec3& up, float transition) { graph.camera(position, target, up, transition); },
+                                HF_DOC(hotfish::scene::RenderGraph::camera, "(const Vec3&,const Vec3&,const Vec3&,float)"),
              py::arg("position"), py::arg("target"), py::arg("up") = Vec3{0, 0, 1},
              py::arg("transitionSeconds") = 0)
-        .def("view", [](const RenderGraph& graph) { return copyMatrix(graph.view<linalg::Mat4f>()); })
-        .def("projection", [](const RenderGraph& graph) { return copyMatrix(graph.projection<linalg::Mat4f>()); })
-        .def("worldRay", &RenderGraph::worldRay<Vec3>, py::arg("coordinate"))
-        .def("screenCoordinate", &RenderGraph::screenCoordinate, py::arg("x"), py::arg("y"), py::arg("z"))
+        .def("view", [](const RenderGraph& graph) { return copyMatrix(graph.view<linalg::Mat4f>()); },
+             HF_DOC(hotfish::scene::RenderGraph::view))
+        .def("projection", [](const RenderGraph& graph) { return copyMatrix(graph.projection<linalg::Mat4f>()); },
+             HF_DOC(hotfish::scene::RenderGraph::projection))
+        .def("worldRay", &RenderGraph::worldRay<Vec3>,
+             HF_DOC(hotfish::scene::RenderGraph::worldRay), py::arg("coordinate"))
+        .def("screenCoordinate", &RenderGraph::screenCoordinate,
+             HF_DOC(hotfish::scene::RenderGraph::screenCoordinate), py::arg("x"), py::arg("y"), py::arg("z"))
         .def("elapsedSeconds", [](RenderGraph& graph, PythonDrawContext& frame) {
             return graph.elapsedSeconds(&frame.get(graph.window()));
-        }, py::arg("frame"));
+        }, HF_DOC(hotfish::scene::RenderGraph::elapsedSeconds), py::arg("frame"));
     drawable.def("draw", [](Drawable& drawable, PythonDrawContext& frame, const std::optional<Matrix>& transform) {
         if (!transform) {
             drawable.draw(&frame.get());
@@ -384,7 +420,7 @@ void bindScene(py::module_& root) {
             throw py::value_error("data exceeds the animation buffer");
         if (!bytes.empty())
             buffer.region.buffer->setData(buffer.region.byteOffset, bytes.data(), bytes.size());
-    }, py::arg("frame"), py::arg("data"));
+    }, "Write bytes-like data into the animation buffer for this frame.", py::arg("frame"), py::arg("data"));
 }
 
 } // namespace hotfish::python

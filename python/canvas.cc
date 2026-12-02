@@ -113,109 +113,132 @@ void bindCanvas(py::module_& root) {
     using namespace canvas;
     using Policy = py::return_value_policy;
     auto module = root.def_submodule("canvas", "Declarative 2D Canvas overlays.");
-    py::enum_<Scale>(module, "Scale")
-        .value("NONE", Scale::none).value("BESTFIT", Scale::bestfit).value("MAXFIT", Scale::maxfit);
-    py::enum_<TextAlign>(module, "TextAlign")
+    py::enum_<Scale>(module, "Scale", HF_DOC(hotfish::canvas::Scale))
+        .value("NONE", Scale::none, HF_DOC(hotfish::canvas::Scale::none))
+        .value("BESTFIT", Scale::bestfit, HF_DOC(hotfish::canvas::Scale::bestfit))
+        .value("MAXFIT", Scale::maxfit, HF_DOC(hotfish::canvas::Scale::maxfit));
+    py::enum_<TextAlign>(module, "TextAlign", HF_DOC(hotfish::canvas::TextAlign))
         .value("LEFT", TextAlign::left).value("CENTER", TextAlign::center).value("RIGHT", TextAlign::right);
-    py::enum_<BindingType>(module, "BindingType")
+    py::enum_<BindingType>(module, "BindingType", HF_DOC(hotfish::canvas::BindingType))
         .value("TEXT", BindingType::text).value("NUMBER", BindingType::number)
         .value("LIST", BindingType::list).value("EVENT", BindingType::event);
-    py::class_<Border>(module, "Border")
+    py::class_<Border>(module, "Border", HF_DOC(hotfish::canvas::Border))
         .def(py::init<float, Color>(), py::arg("width"), py::arg("color"))
-        .def_readwrite("width", &Border::width).def_readwrite("color", &Border::color);
-    py::class_<LinearGradient>(module, "LinearGradient")
+        .def_readwrite("width", &Border::width, HF_DOC(hotfish::canvas::Border::width))
+        .def_readwrite("color", &Border::color, HF_DOC(hotfish::canvas::Border::color));
+    py::class_<LinearGradient>(module, "LinearGradient", HF_DOC(hotfish::canvas::LinearGradient))
         .def(py::init<Color, Color, float>(), py::arg("start"), py::arg("end"), py::arg("angle") = 180)
-        .def_readwrite("start", &LinearGradient::start).def_readwrite("end", &LinearGradient::end)
-        .def_readwrite("angle", &LinearGradient::angle);
-    py::class_<BoxShadow>(module, "BoxShadow")
+        .def_readwrite("start", &LinearGradient::start, HF_DOC(hotfish::canvas::LinearGradient::start))
+        .def_readwrite("end", &LinearGradient::end, HF_DOC(hotfish::canvas::LinearGradient::end))
+        .def_readwrite("angle", &LinearGradient::angle, HF_DOC(hotfish::canvas::LinearGradient::angle));
+    py::class_<BoxShadow>(module, "BoxShadow", HF_DOC(hotfish::canvas::BoxShadow))
         .def(py::init<std::array<float, 2>, float, float, Color, bool>(), py::arg("offset"), py::arg("blur"),
              py::arg("spread"), py::arg("color"), py::arg("inset") = false)
-        .def_readwrite("offset", &BoxShadow::offset).def_readwrite("blur", &BoxShadow::blur)
-        .def_readwrite("spread", &BoxShadow::spread).def_readwrite("color", &BoxShadow::color)
-        .def_readwrite("inset", &BoxShadow::inset);
-    py::class_<Style>(module, "Style")
+        .def_readwrite("offset", &BoxShadow::offset, HF_DOC(hotfish::canvas::BoxShadow::offset))
+        .def_readwrite("blur", &BoxShadow::blur, HF_DOC(hotfish::canvas::BoxShadow::blur))
+        .def_readwrite("spread", &BoxShadow::spread, HF_DOC(hotfish::canvas::BoxShadow::spread))
+        .def_readwrite("color", &BoxShadow::color, HF_DOC(hotfish::canvas::BoxShadow::color))
+        .def_readwrite("inset", &BoxShadow::inset, HF_DOC(hotfish::canvas::BoxShadow::inset));
+    py::class_<Style>(module, "Style", HF_DOC(hotfish::canvas::Style))
         .def(py::init<>())
-        .def_readwrite("background", &Style::background)
-        .def_readwrite("color", &Style::color)
-        .def_readwrite("border", &Style::border)
-        .def_readwrite("cornerRadius", &Style::cornerRadius)
-        .def_readwrite("fontSize", &Style::fontSize)
-        .def_readwrite("textAlign", &Style::textAlign)
-        .def_readwrite("fontFamilies", &Style::fontFamilies)
-        .def_readwrite("backgroundGradient", &Style::backgroundGradient)
-        .def_readwrite("boxShadows", &Style::boxShadows)
-        .def_readwrite("strokeWidth", &Style::strokeWidth);
-    py::class_<StyleRule>(module, "StyleRule")
+        .def_readwrite("background", &Style::background, HF_DOC(hotfish::canvas::Style::background))
+        .def_readwrite("color", &Style::color, HF_DOC(hotfish::canvas::Style::color))
+        .def_readwrite("border", &Style::border, HF_DOC(hotfish::canvas::Style::border))
+        .def_readwrite("cornerRadius", &Style::cornerRadius, HF_DOC(hotfish::canvas::Style::cornerRadius))
+        .def_readwrite("fontSize", &Style::fontSize, HF_DOC(hotfish::canvas::Style::fontSize))
+        .def_readwrite("textAlign", &Style::textAlign, HF_DOC(hotfish::canvas::Style::textAlign))
+        .def_readwrite("fontFamilies", &Style::fontFamilies, HF_DOC(hotfish::canvas::Style::fontFamilies))
+        .def_readwrite("backgroundGradient", &Style::backgroundGradient,
+             HF_DOC(hotfish::canvas::Style::backgroundGradient))
+        .def_readwrite("boxShadows", &Style::boxShadows, HF_DOC(hotfish::canvas::Style::boxShadows))
+        .def_readwrite("strokeWidth", &Style::strokeWidth, HF_DOC(hotfish::canvas::Style::strokeWidth));
+    py::class_<StyleRule>(module, "StyleRule", HF_DOC(hotfish::canvas::StyleRule))
         .def(py::init([](std::string name, Style style, bool hover, bool active) {
             return StyleRule{std::move(name), hover, std::move(style), active};
         }), py::arg("className"), py::arg("style"), py::kw_only(),
             py::arg("hover") = false, py::arg("active") = false)
-        .def_readwrite("className", &StyleRule::className).def_readwrite("style", &StyleRule::style)
-        .def_readwrite("hover", &StyleRule::hover).def_readwrite("active", &StyleRule::active);
-    py::class_<SourceLocation>(module, "SourceLocation")
-        .def_readonly("file", &SourceLocation::file).def_readonly("line", &SourceLocation::line)
-        .def_readonly("column", &SourceLocation::column);
-    py::class_<BindingRequirement>(module, "BindingRequirement")
-        .def_readonly("path", &BindingRequirement::path).def_readonly("type", &BindingRequirement::type)
-        .def_readonly("source", &BindingRequirement::source);
-    py::class_<Node> node(module, "Node");
-    py::class_<Container, Node> container(module, "Container");
-    py::class_<Canvas, Container> rootCanvas(module, "Canvas");
-    py::class_<Rectangle, Container>(module, "Rectangle");
-    py::class_<Text, Node> text(module, "Text");
-    py::class_<Polyline, Container> polyline(module, "Polyline");
-    py::class_<Point, Node> point(module, "Point");
+        .def_readwrite("className", &StyleRule::className, HF_DOC(hotfish::canvas::StyleRule::className))
+        .def_readwrite("style", &StyleRule::style, HF_DOC(hotfish::canvas::StyleRule::style))
+        .def_readwrite("hover", &StyleRule::hover, HF_DOC(hotfish::canvas::StyleRule::hover))
+        .def_readwrite("active", &StyleRule::active, HF_DOC(hotfish::canvas::StyleRule::active));
+    py::class_<SourceLocation>(module, "SourceLocation", HF_DOC(hotfish::canvas::SourceLocation))
+        .def_readonly("file", &SourceLocation::file, HF_DOC(hotfish::canvas::SourceLocation::file))
+        .def_readonly("line", &SourceLocation::line, HF_DOC(hotfish::canvas::SourceLocation::line))
+        .def_readonly("column", &SourceLocation::column, HF_DOC(hotfish::canvas::SourceLocation::column));
+    py::class_<BindingRequirement>(module, "BindingRequirement", HF_DOC(hotfish::canvas::BindingRequirement))
+        .def_readonly("path", &BindingRequirement::path, HF_DOC(hotfish::canvas::BindingRequirement::path))
+        .def_readonly("type", &BindingRequirement::type, HF_DOC(hotfish::canvas::BindingRequirement::type))
+        .def_readonly("source", &BindingRequirement::source, HF_DOC(hotfish::canvas::BindingRequirement::source));
+    py::class_<Node> node(module, "Node", HF_DOC(hotfish::canvas::Node));
+    py::class_<Container, Node> container(module, "Container", HF_DOC(hotfish::canvas::Container));
+    py::class_<Canvas, Container> rootCanvas(module, "Canvas", HF_DOC(hotfish::canvas::Canvas));
+    py::class_<Rectangle, Container>(module, "Rectangle", HF_DOC(hotfish::canvas::Rectangle));
+    py::class_<Text, Node> text(module, "Text", HF_DOC(hotfish::canvas::Text));
+    py::class_<Polyline, Container> polyline(module, "Polyline", HF_DOC(hotfish::canvas::Polyline));
+    py::class_<Point, Node> point(module, "Point", HF_DOC(hotfish::canvas::Point));
 
-    node.def_property_readonly("id", &Node::id)
-        .def_readwrite("position", &Node::position)
-        .def_readwrite("size", &Node::size)
-        .def_readwrite("classes", &Node::classes)
-        .def_readwrite("style", &Node::style)
-        .def_readwrite("onClick", &Node::onClick)
-        .def_readonly("source", &Node::source);
+    node.def_property_readonly("id", &Node::id, HF_DOC(hotfish::canvas::Node::id))
+        .def_readwrite("position", &Node::position, HF_DOC(hotfish::canvas::Node::position))
+        .def_readwrite("size", &Node::size, HF_DOC(hotfish::canvas::Node::size))
+        .def_readwrite("classes", &Node::classes, HF_DOC(hotfish::canvas::Node::classes))
+        .def_readwrite("style", &Node::style, HF_DOC(hotfish::canvas::Node::style))
+        .def_readwrite("onClick", &Node::onClick, HF_DOC(hotfish::canvas::Node::onClick))
+        .def_readonly("source", &Node::source, HF_DOC(hotfish::canvas::Node::source));
     container.def_property_readonly("children", [](py::object self) {
         const auto& children = self.cast<const Container&>().children;
         py::tuple result(children.size());
         for (std::size_t i = 0; i < children.size(); ++i)
             result[i] = py::cast(children[i].get(), Policy::reference_internal, self);
         return result;
-    }).def("addRectangle", &addElement<Rectangle>, py::arg("position") = py::none(),
-           py::arg("size") = py::none(), py::arg("classes") = std::vector<std::string>{}, Policy::reference_internal)
-      .def("addPolyline", &addElement<Polyline>, py::arg("position") = py::none(),
-           py::arg("size") = py::none(), py::arg("classes") = std::vector<std::string>{}, Policy::reference_internal)
+    }, HF_DOC(hotfish::canvas::Container::children))
+      .def("addRectangle", &addElement<Rectangle>,
+           "Append a rectangle with optional position, size and stylesheet classes.",
+           py::arg("position") = py::none(), py::arg("size") = py::none(),
+           py::arg("classes") = std::vector<std::string>{}, Policy::reference_internal)
+      .def("addPolyline", &addElement<Polyline>,
+           "Append a polyline with optional position, size and stylesheet classes.",
+           py::arg("position") = py::none(), py::arg("size") = py::none(),
+           py::arg("classes") = std::vector<std::string>{}, Policy::reference_internal)
       .def("addText", [](Container& parent, std::string content, std::optional<Coordinates> position,
                         std::optional<Coordinates> size, std::vector<std::string> classes) -> Text& {
           auto& child = addElement<Text>(parent, std::move(position), std::move(size), std::move(classes));
           child.content = std::move(content);
           return child;
-      }, py::arg("content"), py::arg("position") = py::none(), py::arg("size") = py::none(),
+      }, "Append a text element with optional position, size and stylesheet classes.",
+         py::arg("content"), py::arg("position") = py::none(), py::arg("size") = py::none(),
          py::arg("classes") = std::vector<std::string>{}, Policy::reference_internal);
     rootCanvas.def(py::init<>())
-        .def_static("load", &Canvas::load, py::arg("filename"))
-        .def_readwrite("virtualSize", &Canvas::virtualSize)
-        .def_readwrite("scale", &Canvas::scale)
-        .def_readwrite("opacity", &Canvas::opacity)
-        .def_readwrite("stylesheet", &Canvas::stylesheet)
-        .def("bindingRequirements", &Canvas::bindingRequirements);
-    text.def_readwrite("content", &Text::content);
-    point.def_readwrite("listBinding", &Point::listBinding);
+        .def_static("load", &Canvas::load, HF_DOC(hotfish::canvas::Canvas::load), py::arg("filename"))
+        .def_readwrite("virtualSize", &Canvas::virtualSize, HF_DOC(hotfish::canvas::Canvas::virtualSize))
+        .def_readwrite("scale", &Canvas::scale, HF_DOC(hotfish::canvas::Canvas::scale))
+        .def_readwrite("opacity", &Canvas::opacity, HF_DOC(hotfish::canvas::Canvas::opacity))
+        .def_readwrite("stylesheet", &Canvas::stylesheet, HF_DOC(hotfish::canvas::Canvas::stylesheet))
+        .def("bindingRequirements", &Canvas::bindingRequirements,
+             HF_DOC(hotfish::canvas::Canvas::bindingRequirements));
+    text.def_readwrite("content", &Text::content, HF_DOC(hotfish::canvas::Text::content));
+    point.def_readwrite("listBinding", &Point::listBinding, HF_DOC(hotfish::canvas::Point::listBinding));
     polyline.def("addPoint", [](Polyline& parent, Coordinates position, std::string listBinding) -> Point& {
         auto& child = parent.add<Point>();
         child.position = std::move(position);
         child.listBinding = std::move(listBinding);
         return child;
-    }, py::arg("position"), py::arg("listBinding") = "", Policy::reference_internal);
+    }, "Append a point, optionally repeated for each item in a bound list.",
+       py::arg("position"), py::arg("listBinding") = "", Policy::reference_internal);
 
-    py::class_<PythonCanvasRenderer>(module, "CanvasRenderer")
+    py::class_<PythonCanvasRenderer>(module, "CanvasRenderer", HF_DOC(hotfish::canvas::CanvasRenderer))
         .def(py::init<const Canvas&, ResourceGroup&, Subpass&, Subpass&, Subpass&,
                       const std::optional<std::filesystem::path>&, const std::optional<std::filesystem::path>&>(),
+             "Use the built-in Open Sans atlas by default. Supply both atlasImage and atlasMetrics to use a custom MSDF font.",
              py::arg("canvas"), py::arg("resources"), py::arg("scene"), py::arg("layer"), py::arg("destination"),
              py::arg("atlasImage") = py::none(), py::arg("atlasMetrics") = py::none(),
              py::keep_alive<1, 2>(), py::keep_alive<1, 3>(), py::keep_alive<1, 4>(),
              py::keep_alive<1, 5>(), py::keep_alive<1, 6>())
         .def("update", &PythonCanvasRenderer::update, py::arg("frame"), py::arg("bindings") = py::none(),
-             py::arg("events") = py::none(), "Update from a dictionary or Python object's attributes.")
-        .def("draw", &PythonCanvasRenderer::draw, py::arg("frame"));
+             py::arg("events") = py::none(),
+             "Process pointer input and evaluate bindings for this frame.\n\n"
+             "Bindings can be a dictionary, a PropertyBag, or an object with attributes. "
+             "Supply an events dictionary to provide named callbacks separately.")
+        .def("draw", &PythonCanvasRenderer::draw, HF_DOC(hotfish::canvas::CanvasRenderer::draw), py::arg("frame"));
 }
 
 } // namespace hotfish::python

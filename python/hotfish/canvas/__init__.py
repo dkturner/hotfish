@@ -11,14 +11,17 @@ class PropertyBag(dict):
         self._handlers = {}
 
     def set(self, name, value):
+        """Store a value under a binding name and return this bag."""
         self[name] = value
         return self
 
     def setEventHandler(self, name, handler):
+        """Register a callable for a named Canvas event and return this bag."""
         if not callable(handler):
             raise TypeError("Canvas event handlers must be callable")
         self._handlers[name] = handler
         return self
 
     def eventHandler(self, name):
+        """Return the registered callable for name, or None when absent."""
         return self._handlers.get(name)

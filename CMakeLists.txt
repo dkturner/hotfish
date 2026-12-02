@@ -25,7 +25,7 @@ list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_LIST_DIR}/cmake")
 
 find_package(Vulkan REQUIRED)
 find_package(CUDAToolkit)
-find_package(Doxygen COMPONENTS doxygen dot dia)
+find_package(Doxygen QUIET OPTIONAL_COMPONENTS dot dia)
 
 # Assuming a system-wide install of glslang and SPIRV-Tools. If you really
 # want to build them from source change the imports below.

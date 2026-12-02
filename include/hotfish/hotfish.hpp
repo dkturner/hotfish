@@ -184,6 +184,7 @@ enum SubpassDependencyInput {
     completePassOutput = 0x00002000,
 };
 
+/// One stage of a render pass, with optional dependencies on earlier stages.
 class Subpass : public Resource {
    public:
     struct DepBuilder {
@@ -194,10 +195,13 @@ class Subpass : public Resource {
             subpass->stageDependency(stage, predecessor, predecessorOutput);
         }
     };
+    /// Get the render pass that owns this subpass.
     virtual RenderPass* renderPass() = 0;
+    /// Get the zero-based index in the render pass.
     virtual int index() const = 0;
     /// Set the clear color for a color attachment first used in this subpass.
     virtual void clearColor(const std::array<float, 4>& color) = 0;
+    /// Wait at a shader stage for the specified output of an earlier subpass.
     virtual void stageDependency(
         ShaderType stageToWait,
         Subpass* passToWaitFor,
@@ -224,21 +228,30 @@ class Subpass : public Resource {
     virtual ~Subpass() = default;
 };
 
+/// A sequence of subpasses that render to a shared set of attachments.
 class RenderPass : public Resource {
    public:
+    /// Get the number of samples per pixel.
     virtual int sampleCount() const = 0;
+    /// Append a subpass before the render pass is finalized.
     virtual Subpass* addSubpass() = 0;
+    /// Get a subpass by its zero-based index.
     virtual Subpass* getSubpass(int i) = 0;
+    /// Get the number of subpasses.
     virtual int subpassCount() const = 0;
+    /// Check whether the render pass has been finalized.
     virtual bool finalized() const = 0;
+    /// Finalize the render pass and its subpass dependencies.
     virtual void finalize() = 0;
 
    protected:
     virtual ~RenderPass() = default;
 };
 
+/// A compiled graphics pipeline attached to a render pass.
 class Pipeline : public Resource {
    public:
+    /// Get the render pass associated with the pipeline.
     virtual RenderPass* renderPass() = 0;
    protected:
     virtual ~Pipeline() = default;
@@ -251,6 +264,7 @@ typedef uint32_t dynamic_binding_t;
 typedef uint32_t set_t;
 typedef int32_t offset_t;
 
+/// Operation used to combine source and destination colors or alpha.
 class BlendOp {
    public:
     enum Value {
@@ -269,6 +283,7 @@ class BlendOp {
     Value value;
 };
 
+/// Multisampling levels for render pass attachments.
 enum MultisampleLevel {
     MSAA_NONE = 0,
     MSAA_2X = 1,
@@ -279,6 +294,7 @@ enum MultisampleLevel {
     MSAA_64X = 6
 };
 
+/// Factor applied to source or destination color or alpha before blending.
 class BlendFactor {
    public:
     enum Value {
@@ -542,6 +558,7 @@ struct BufferRegion {
 };
 
 /// @brief Handle for an image on the device
+/// Handle to an image accessible to the GPU.
 class Image : public Resource {
 public:
     int width() const { return imgWidth; }        ///< Get the width in pixels
@@ -670,11 +687,13 @@ protected:
     virtual ~DescriptorSet() = default;
 };
 
+/// The kind of attachment read by a pipeline.
 enum PipelineAttachmentType {
     colorAttachment = 2,
     depthAttachment = 3,
 };
 
+/// Collects bindings for a descriptor set.
 class DescriptorSetBuilder {
    public:
     virtual ~DescriptorSetBuilder() = default;
@@ -682,7 +701,9 @@ class DescriptorSetBuilder {
     inline binding_t addUniform() {
         return addUniform(sizeof(TUniform));
     }
+    /// Allocate a uniform binding with the specified byte size.
     virtual binding_t addUniform(size_t size) = 0;
+    /// Bind a region of an existing buffer as a uniform.
     virtual binding_t addUniform(Buffer* buffer, size_t byteCount, size_t offset) = 0;
     inline binding_t addUniform(BufferRegion region) {
         return addUniform(region.buffer, region.byteSize, region.byteOffset);
@@ -699,15 +720,20 @@ class DescriptorSetBuilder {
     inline binding_t addData(Buffer* buffer, int elementCount, size_t offset) {
         return addData(buffer, sizeof(TElement) * elementCount, offset);
     }
+    /// Bind a region of an existing buffer as storage.
     virtual binding_t addData(Buffer* buffer, size_t byteCount, size_t offset) = 0;
     template <typename MultiframeBuffer>
     inline dynamic_binding_t addData(MultiframeBuffer& buffer) {
         Buffer* innerBuf = buffer.storage();
         return addDynamicBuffer(innerBuf, innerBuf->size());
     }
+    /// Allocate a buffer with a separate region of the given size for each frame slot.
     virtual binding_t addPerFrameData(size_t byteCount, BufferUsage usage) = 0;
+    /// Bind a buffer with a byte offset that can be set for each frame.
     virtual dynamic_binding_t addDynamicBuffer(Buffer* buffer, size_t byteCount) = 0;
+    /// Bind an image for sampling by shaders.
     virtual binding_t addTexture(Image* image) = 0;
+    /// Bind an array of images for sampling by shaders.
     virtual binding_t addTextureArray(const std::vector<Image*>& images) = 0;
     template<typename Iterator>
     inline binding_t addTextureArray(Iterator begin, Iterator end) {
@@ -718,15 +744,20 @@ class DescriptorSetBuilder {
     virtual binding_t addInputAttachment(PipelineAttachmentType type, unsigned index = 0) = 0;
     virtual void addDisposalCallback(
         std::function<void(DescriptorSet*)> onDispose) = 0;
+    /// Create the descriptor set from the accumulated bindings.
     virtual DescriptorSet* create() = 0;
 };
 
+/// Configures a graphics pipeline before attaching it to a render pass.
 class PipelineBuilder {
    public:
     virtual ~PipelineBuilder() = default;
+    /// Set the compiled vertex shader.
     virtual void vertexShader(const Shader& shader) = 0;
+    /// Add a vertex binding with an explicit byte stride and attribute layouts.
     virtual binding_t addVertexBinding(int stride, int numAttributes,
                                        const VertexLayout* attributes) = 0;
+    /// Add a tightly packed binding for consecutive attributes of the same data type.
     inline binding_t addVertexBinding(int loc, DType dtype, int numAttributes, const std::size_t* elementCounts) {
         VertexLayout attrs[numAttributes];
         int ofs = 0;
@@ -749,12 +780,18 @@ class PipelineBuilder {
                                       std::initializer_list<std::size_t> sizes) {
         return addVertexBinding(loc, dtype, sizes.size(), sizes.begin());
     }
+    /// Set the compiled fragment shader.
     virtual void fragmentShader(const Shader& shader) = 0;
+    /// Add a descriptor set layout and return its pipeline set index.
     virtual set_t addDescriptorSet(const DescriptorSet* descriptorSet) = 0;
+    /// Reserve a range of push constants and return its byte offset.
     virtual offset_t addPushConstants(size_t size) = 0;
     template<typename T> offset_t addPushConstants() { return addPushConstants(sizeof(T)); }
+    /// Enable or disable depth testing.
     virtual void depthTest(bool enabled) = 0;
+    /// Configure back-face culling and the front-face winding.
     virtual void backfaceCull(bool enabled, bool clockwise=false) = 0;
+    /// Set the blend operation and factors for color and alpha.
     virtual void colorBlend(
         BlendOp colorOp=BlendOp::add, 
         BlendFactor colorSrcFactor=BlendFactor::sourceAlpha, 
@@ -762,18 +799,24 @@ class PipelineBuilder {
         BlendOp alphaOp=BlendOp::add,
         BlendFactor alphaSrcFactor=BlendFactor::one,
         BlendFactor alphaDstFactor=BlendFactor::zero) = 0;
+    /// Set the initial primitive topology.
     virtual void topology(PrimitiveTopology topology) = 0;
     virtual void addDisposalCallback(
         std::function<void(Pipeline*)> onDispose) = 0;
 
+    /// Build a pipeline for the specified subpass.
     virtual Pipeline* attach(Subpass* subpass) = 0;
+    /// Build a pipeline for the first subpass, creating it if the render pass is empty.
     virtual Pipeline* attach(RenderPass* renderPass) = 0;
+    /// Build a pipeline with its own render pass on the window.
     virtual Pipeline* attach(Window* window) = 0;
 
+    /// Compile GLSL source and set it as the vertex shader.
     void vertexShader(std::string_view shader) {
         vertexShader(Shader::compile(shader, ShaderType::vertex));
     }
 
+    /// Compile GLSL source and set it as the fragment shader.
     void fragmentShader(std::string_view shader) {
         fragmentShader(Shader::compile(shader, ShaderType::fragment));
     }
@@ -793,17 +836,28 @@ class ResourceGroup {
         UniformBinding(ResourceGroup* group, binding_t binding) : group(group), binding(binding) { }
     };
     virtual ~ResourceGroup() = default;
+    /// Get the parent resource group, if any.
     virtual const ResourceGroup* parent() const = 0;
+    /// Create a resource group nested under this one.
     virtual std::unique_ptr<ResourceGroup> addResourceGroup() = 0;
+    /// Create a builder for a graphics pipeline owned by this group.
     virtual std::unique_ptr<PipelineBuilder> addPipeline() = 0;
+    /// Create a builder for a descriptor set owned by this group.
     virtual std::unique_ptr<DescriptorSetBuilder> addDescriptorSet() = 0;
+    /// Create a render pass with the requested multisample level.
     virtual RenderPass* addRenderPass(int multisampleLevel = 0) = 0;
+    /// Allocate a GPU buffer of the given byte size.
     virtual Buffer* allocateBuffer(size_t size, BufferUsage usage = BufferUsage::Default) = 0;
+    /// Decode an image from a stream and upload it to the GPU.
     virtual Image* loadImage(std::istream& stream) = 0;
+    /// Decode an image from memory and upload it to the GPU.
     virtual Image* loadImage(const char* data, size_t size) = 0;
     virtual Image* loadImage(const ImageDescriptor& descriptor, const char* data) = 0;
+    /// Decode an image from a file and upload it to the GPU.
     Image* HOTFISH_PUBLIC loadImageFromFile(std::string_view filename);
+    /// Create a timeline semaphore with the given initial value.
     virtual Semaphore* createSemaphore(uint64_t initialValue = 0) = 0;
+    /// Get the window associated with the resource group.
     virtual Window* window() = 0;
 };
 
@@ -819,14 +873,21 @@ inline binding_t DescriptorSetBuilder::addData(
 
 struct Size2D;
 
+/// Records rendering commands and synchronization for a single frame.
 class DrawContext {
 public:
+    /// Get the index of this frame's presentation image.
     virtual int swapchainIndex() const = 0;
+    /// Get the framebuffer dimensions in pixels.
     virtual Size2D framebufferSize() const = 0;
     virtual std::chrono::high_resolution_clock::time_point timestamp() const = 0;
+    /// Select the render pass used by subsequent commands.
     virtual void renderPass(RenderPass* renderPass) = 0;
+    /// Bind a graphics pipeline for subsequent draws.
     virtual void pipeline(Pipeline* pipeline) = 0;
+    /// Bind a descriptor set at the given pipeline set index.
     virtual void descriptorSet(set_t set, DescriptorSet* descriptorSet) = 0;
+    /// Bind a vertex buffer at the specified binding and byte offset.
     virtual void vertexBuffer(binding_t binding, Buffer* buffer, size_t offset) = 0;
     virtual void vertexBuffers(binding_t binding, const BufferRegion* buffers, size_t count) = 0;
     inline void vertexBuffer(binding_t binding, Buffer* buffer) { vertexBuffer(binding, buffer, 0); }
@@ -834,20 +895,28 @@ public:
     inline void vertexBuffer(BufferRegion region) {
         vertexBuffer(0, region.buffer, region.byteOffset);
     }
+    /// Bind an index buffer with the specified byte offset and index data type.
     virtual void indexBuffer(Buffer* buffer, size_t offset, DType dtype = DType::uint32) = 0;
     inline void indexBuffer(Buffer* buffer) { indexBuffer(buffer, 0); }
     inline void indexBuffer(BufferRegion region, DType dtype = DType::uint32) {
         indexBuffer(region.buffer, region.byteOffset, dtype);
     }
+    /// Write push constant data at the specified byte offset.
     virtual void pushConstants(const char* data, size_t size, size_t offset) = 0;
     template<typename T> inline void pushConstants(const T& data, size_t offset = 0) {
         pushConstants(reinterpret_cast<const char*>(&data), sizeof(T), offset);
     }
+    /// Set the primitive topology for subsequent draws.
     virtual void primitiveTopology(PrimitiveTopology topology) = 0;
+    /// Draw vertices from the currently bound vertex buffers.
     virtual void drawVertices(uint32_t vertexCount, uint32_t instanceCount = 1, uint32_t firstVertex = 0, uint32_t firstInstance = 0) = 0;
+    /// Draw primitives using the currently bound index buffer.
     virtual void drawIndices(uint32_t indexCount) = 0;
+    /// Submit the recorded commands and present the frame.
     virtual void present() = 0;
+    /// Make this frame wait for the semaphore to reach the given timeline value.
     virtual void wait(Semaphore* semaphore, uint64_t value) = 0;
+    /// Signal the semaphore to the given timeline value when this frame completes.
     virtual void signal(Semaphore* semaphore, uint64_t value) = 0;
     template <typename TUniform>
     void setUniform(DescriptorSet* ds, binding_t binding,
@@ -941,6 +1010,7 @@ class CudaDevice {
                            uint64_t* values, size_t count) = 0;
 };
 
+/// Flags controlling how a window and its Vulkan device are created.
 enum WindowCreateFlags {
     defaultWindowStyle = 0x00,
     fullscreenWindow = 0x01,
@@ -984,18 +1054,22 @@ struct WindowCoordinate {
     }
 };
 
+/// A primary-button or pointer cancellation event.
 struct PointerEvent {
+    /// Kind of pointer event.
     enum class Type { press, release, cancel };
-    Type type;
+    Type type;  ///< The type of this event.
     WindowCoordinate position;  ///< Window content coordinates at the event.
 };
 
+/// Controls cursor visibility and capture.
 enum CursorMode {
     normalCursor = 0x00034001,
     hiddenCursor = 0x00034002,
     lockedCursor = 0x00034003,
 };
 
+/// Keyboard modifiers observed by the window.
 class KeyboardModifierState {
 public:
     enum Value {
@@ -1008,9 +1082,13 @@ public:
     };
     KeyboardModifierState() = default;
     explicit KeyboardModifierState(int v): value(Value(v)) {}
+    /// Check whether Shift is pressed.
     constexpr bool shiftPressed() const { return (value & SHIFT_PRESSED) != 0; }
+    /// Check whether Control is pressed.
     constexpr bool controlPressed() const { return (value & CONTROL_PRESSED) != 0; }
+    /// Check whether Alt is pressed.
     constexpr bool altPressed() const { return (value & ALT_PRESSED) != 0; }
+    /// Check whether the Super key is pressed.
     constexpr bool SuperPressed() const { return (value & SUPER_PRESSED) != 0; }
     KeyboardModifierState& operator |= (Value v) {
         value = Value(int(value) | int(v));
@@ -1021,6 +1099,7 @@ private:
     Value value;
 };
 
+/// Mouse button state observed by the window.
 class MouseButtonState {
 public:
     enum Value {
@@ -1034,8 +1113,11 @@ public:
     constexpr operator Value() const { return value; }
     explicit operator bool() const = delete;
     
+    /// Check whether the left button is pressed.
     constexpr bool leftPressed() const { return (value & LEFT_PRESSED) != 0; }
+    /// Check whether the right button is pressed.
     constexpr bool rightPressed() const { return (value & RIGHT_PRESSED) != 0; }
+    /// Check whether the middle button is pressed.
     constexpr bool middlePressed() const { return (value & MIDDLE_PRESSED) != 0; }
 
     MouseButtonState& operator |= (const MouseButtonState& flagToSet) {
@@ -1047,26 +1129,42 @@ private:
     Value value;
 };
 
+/// A window with a Vulkan presentation surface, input state and GPU resources.
 class Window : public ResourceGroup {
    public:
     virtual ~Window() = default;
+    /// Check whether closing the window has been requested.
     virtual bool shouldClose() = 0;
+    /// Process pending window and input events.
     virtual void pollEvents() = 0;
+    /// Request that the window close.
     virtual void close() = 0;
+    /// Wait for outstanding device work to finish.
     virtual void waitIdle() = 0;
+    /// Acquire a drawing context for the next frame.
     virtual DrawContext* drawContext() = 0;
+    /// Get the highest multisample level supported by the device.
     virtual int maxMultisampleLevel() = 0;
+    /// Get the number of images in the presentation swapchain.
     virtual int swapchainSize() = 0;
+    /// Get the dimensions of the window content area.
     virtual Size2D windowSize() = 0;
     virtual CudaDevice* cudaDevice() = 0;
+    /// Enable or disable raw mouse motion when supported.
     virtual bool rawMouseMotion(bool on = true) = 0;
+    /// Get the current cursor mode.
     virtual CursorMode cursorMode() = 0;
+    /// Set the cursor mode and return the previous mode.
     virtual CursorMode cursorMode(CursorMode mode) = 0;
+    /// Get the pointer position in window content coordinates.
     virtual WindowCoordinate mousePosition() = 0;
+    /// Get the current mouse button state.
     virtual MouseButtonState mouseButtons() = 0;
     /// Primary-button events and focus loss collected by the last pollEvents().
     virtual std::span<const PointerEvent> pointerEvents() const { return {}; }
+    /// Get the current keyboard modifier state.
     virtual KeyboardModifierState keyboardModifiers() = 0;
+    /// Get the scroll offset collected by the last event poll.
     virtual WindowCoordinate deltaScroll() = 0;
 
     void mainLoop() {
@@ -1076,11 +1174,13 @@ class Window : public ResourceGroup {
     /// Number of frame slots, independent of the current number of swapchain images.
     virtual int frameSlotCount() { return swapchainSize(); }
 
+    /// Create a window and initialize its Vulkan device and presentation resources.
     static std::unique_ptr<Window> HOTFISH_PUBLIC create(
         WindowCreateFlags flags = defaultWindowStyle,
         std::string_view title = "Hotfish demo", int width = 800, int height = 600);
 };
 
+/// Acquires a frame and presents it when the scope ends.
 struct DrawScope {
     DrawScope(Window* window) : context(window->drawContext()) {}
     DrawScope(const DrawScope&) = delete;

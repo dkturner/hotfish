@@ -1,7 +1,15 @@
 #pragma once
 
+#include "hotfish_python_docstrings.hpp"
+
 #include <hotfish/hotfish.hpp>
 #include <pybind11/pybind11.h>
+
+#define HF_DOC(symbol, ...) ([] { \
+    constexpr auto doc = ::hotfish::python::docstrings::find(#symbol __VA_OPT__(,) __VA_ARGS__); \
+    static_assert(doc, "Missing Python docstring for " #symbol); \
+    return doc; \
+}())
 
 namespace hotfish::python {
 

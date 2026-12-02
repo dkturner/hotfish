@@ -1,0 +1,18 @@
+PROJECT_NAME          = Hotfish
+OUTPUT_DIRECTORY      = "@python_docstrings_dir@"
+INPUT                 = "@PROJECT_SOURCE_DIR@/include/hotfish"
+RECURSIVE             = YES
+FILE_PATTERNS         = *.h *.hpp
+EXTRACT_ALL           = YES
+EXTRACT_PRIVATE       = NO
+QUIET                 = YES
+WARN_IF_UNDOCUMENTED  = NO
+WARN_IF_DOC_ERROR     = NO
+GENERATE_HTML         = NO
+GENERATE_LATEX        = NO
+GENERATE_XML          = YES
+XML_PROGRAMLISTING    = NO
+ENABLE_PREPROCESSING  = YES
+MACRO_EXPANSION       = YES
+EXPAND_ONLY_PREDEF    = YES
+PREDEFINED            = __cplusplus=202002L "HOTFISH_PUBLIC:=" "HOTFISH_CUDASHAREDFN:=" "HOTFISH_ACCEPTS_VISITORS(ns, type):="

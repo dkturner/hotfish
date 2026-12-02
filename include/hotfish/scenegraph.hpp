@@ -1651,7 +1651,7 @@ struct IndexData {
 
 /// @brief Mesh data node
 ///
-/// Mesh data is stored as a collection of one of the @see PrimitiveTopology
+/// Mesh data is stored as a collection of one of the @ref PrimitiveTopology
 /// types. At a minimum it should include indices and vertex positions, but
 /// an arbitrary set of vertex data can also be included.
 class Mesh : public SceneNode {

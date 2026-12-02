@@ -1,9 +1,42 @@
-pybind11_add_module(_hotfish MODULE
+set(python_binding_sources
     python.cc
     direct.cc
     pyscene.cc
     canvas.cc
 )
+pybind11_add_module(_hotfish MODULE ${python_binding_sources})
+
+set(python_docstrings_fallback "${CMAKE_CURRENT_SOURCE_DIR}/generated")
+set(python_docstrings_header "hotfish_python_docstrings.hpp")
+if(Doxygen_FOUND)
+    set(python_docstrings_dir "${CMAKE_CURRENT_BINARY_DIR}/docstrings")
+    set(doxyfile "${python_docstrings_dir}/Doxyfile")
+    set(generated_docstrings "${python_docstrings_dir}/${python_docstrings_header}")
+    set(docstrings_script "${CMAKE_CURRENT_SOURCE_DIR}/generate_docstrings.py")
+    configure_file(Doxyfile.docstrings.in "${doxyfile}" @ONLY)
+    file(GLOB_RECURSE python_documented_headers CONFIGURE_DEPENDS
+        "${PROJECT_SOURCE_DIR}/include/hotfish/*.h"
+        "${PROJECT_SOURCE_DIR}/include/hotfish/*.hpp")
+    add_custom_command(OUTPUT "${generated_docstrings}"
+        COMMAND Doxygen::doxygen "${doxyfile}"
+        COMMAND Python3::Interpreter "${docstrings_script}"
+                "${python_docstrings_dir}/xml" "${generated_docstrings}" ${python_binding_sources}
+        DEPENDS "${doxyfile}" "${docstrings_script}" ${python_documented_headers}
+                ${python_binding_sources}
+        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+        COMMENT "Generating Python docstrings from Doxygen XML"
+        VERBATIM)
+    target_sources(_hotfish PRIVATE "${generated_docstrings}")
+    add_custom_target(update-python-docstrings
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${python_docstrings_fallback}"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${generated_docstrings}"
+                "${python_docstrings_fallback}/${python_docstrings_header}"
+        DEPENDS "${generated_docstrings}"
+        VERBATIM)
+else()
+    set(python_docstrings_dir "${python_docstrings_fallback}")
+endif()
+target_include_directories(_hotfish PRIVATE "${python_docstrings_dir}")
 
 target_link_libraries(_hotfish PRIVATE hotfish Python3::Module)
 
