@@ -36,6 +36,9 @@ namespace {
 using json = nlohmann::json;
 using detail::fail;
 using detail::TextEditor;
+using detail::Appearance;
+using detail::VisibilityTransition;
+using Transitions = std::unordered_map<std::uint64_t, VisibilityTransition>;
 
 struct Vec {
     float x, y;
@@ -108,6 +111,16 @@ auto evaluate(const PropertyValue& scope, std::string_view name,
     } catch (const std::exception& error) {
         fail(source, "binding '" + std::string(name) + "': " + error.what());
     }
+}
+
+bool isVisible(const Node& node, const PropertyValue& scope) {
+    if (const auto* literal = std::get_if<bool>(&node.visibility))
+        return *literal;
+    return evaluate(scope, std::get<std::string>(node.visibility), node.source, [](const auto& value) {
+        if (auto visible = detail::parseVisibility(toString(value)))
+            return *visible;
+        throw std::invalid_argument("expected a boolean or a visible/hidden string");
+    });
 }
 
 Vec resolveCoordinates(const Coordinates& coordinates, const PropertyValue& scope,
@@ -426,6 +439,7 @@ struct Mesh {
     };
     std::vector<Vertex> vertices;
     std::vector<Batch> batches;
+    float opacity = 1;
 
     void append(std::size_t count, const FontPtr& font) {
         if (!batches.empty() && batches.back().font == font)
@@ -434,11 +448,15 @@ struct Mesh {
             batches.push_back({vertices.size(), count, font});
     }
 
-    static Vertex vertex(Vec position, Vec uv, const Paint& paint, Box clip, Shape shape,
-                         Color border = {}, Color parameters = {}) {
-        return {position, uv, paint.first, border, parameters,
+    Vertex vertex(Vec position, Vec uv, const Paint& paint, Box clip, Shape shape,
+                  Color border = {}, Color parameters = {}) const {
+        auto first = paint.first, last = paint.last;
+        first[3] *= opacity;
+        last[3] *= opacity;
+        border[3] *= opacity;
+        return {position, uv, first, border, parameters,
                 {clip.start.x, clip.start.y, clip.end.x, clip.end.y}, static_cast<float>(shape),
-                paint.last, paint.effect};
+                last, paint.effect};
     }
 
     void solidTriangle(Vec a, Vec b, Vec c, const Paint& paint, Box clip) {
@@ -546,8 +564,10 @@ struct Hit {
 constexpr std::size_t noParent = std::numeric_limits<std::size_t>::max();
 using HoverPath = std::vector<std::uint64_t>;
 
-const Hit* findHit(const std::vector<Hit>& hits, Vec point) {
-    auto hit = std::find_if(hits.rbegin(), hits.rend(), [&](const Hit& hit) { return hit.contains(point); });
+const Hit* findHit(const std::vector<Hit>& hits, Vec point, auto accepts) {
+    auto hit = std::find_if(hits.rbegin(), hits.rend(), [&](const Hit& hit) {
+        return hit.contains(point) && accepts(hit);
+    });
     return hit == hits.rend() ? nullptr : &*hit;
 }
 
@@ -564,19 +584,30 @@ const Hit* parentOf(const std::vector<Hit>& hits, const Hit& hit) {
 
 HoverPath hoverPath(const std::vector<Hit>& hits, Vec point) {
     HoverPath result;
-    for (auto* hit = findHit(hits, point); hit; hit = parentOf(hits, *hit))
+    for (auto* hit = findHit(hits, point, [](const Hit&) { return true; }); hit; hit = parentOf(hits, *hit))
         if (hit->contains(point))
             result.push_back(hit->id);
     return result;
 }
 
-const Node* findNode(const Node& node, std::uint64_t id) {
-    if (node.id() == id)
-        return &node;
-    if (auto* container = dynamic_cast<const Container*>(&node))
-        for (const auto& child : container->children)
-            if (const auto* found = findNode(*child, id))
-                return found;
+bool findNodePath(const Node& node, std::uint64_t id, std::vector<const Node*>& path) {
+    if (node.id() != id) {
+        const auto* container = dynamic_cast<const Container*>(&node);
+        if (!container || !std::ranges::any_of(container->children, [&](const auto& child) {
+                return findNodePath(*child, id, path);
+            }))
+            return false;
+    }
+    path.push_back(&node);
+    return true;
+}
+
+const Node* findVisibleNode(const Node& node, std::uint64_t id, const PropertyValue& scope) {
+    std::vector<const Node*> path;
+    if (findNodePath(node, id, path) && std::ranges::all_of(path | std::views::reverse, [&](const auto* item) {
+            return isVisible(*item, scope);
+        }))
+        return path.front();
     return nullptr;
 }
 
@@ -584,24 +615,38 @@ class Layout : public NodeVisitor {
 public:
     Mesh mesh;
     std::vector<Hit> hits;
+    Transitions transitions;
+    float canvasOpacity = 1;
 
     Layout(const Fonts& fonts, const PropertyValue& scope, const Transform& transform,
-           const HoverPath& hover, std::uint64_t pressed, TextEditor& editor, bool writable, bool buildMesh = true)
+           const Transitions& previous, VisibilityTransition::Time now, const HoverPath& hover,
+           std::uint64_t pressed, TextEditor& editor, bool writable, bool buildMesh = true)
         : fonts(fonts), scope(scope), transform(transform), hover(hover), pressed(pressed),
-          editor(editor), writable(writable), buildMesh(buildMesh) {}
+          editor(editor), writable(writable), buildMesh(buildMesh), previous(previous), now(now) {}
 
     void visit(const Canvas& canvas) override {
         stylesheet = &canvas.stylesheet;
-        state = {{0, 0}, {{0, 0}, {canvas.virtualSize[0], canvas.virtualSize[1]}},
-                 transform.visible, canvas.style, noParent};
+        interactive = isVisible(canvas, scope);
+        auto style = styleFor(canvas, "canvas", interactive);
+        auto value = appearance(canvas, style, interactive);
+        if (!value)
+            return;
+        canvasOpacity = value->opacity;
+        auto [x, y] = value->translation;
+        state = {{x, y}, {{x, y}, {x + canvas.virtualSize[0], y + canvas.virtualSize[1]}},
+                 transform.visible, std::move(style), noParent};
         children(canvas);
     }
 
-    void visit(const Rectangle& rect) override {
-        Box box = bounds(rect);
+    void visit(const Rectangle& rect) override { element(rect, "rectangle"); }
+    void visit(const Text& text) override { element(text, "text"); }
+    void visit(const TextInput& input) override { element(input, "input"); }
+    void visit(const Polyline& line) override { element(line, "polyline"); }
+
+private:
+    void paint(const Rectangle& rect, Box box, Style style) {
         if (box.empty())
             return;
-        auto style = styleFor(rect, "rectangle");
         auto radius = radiusInBox(style.cornerRadius.value_or(0), box);
         const auto id = hit(rect, box, radius);
         if (buildMesh)
@@ -611,15 +656,13 @@ public:
         state = std::move(previous);
     }
 
-    void visit(const Text& text) override {
-        Box box = bounds(text);
+    void paint(const Text& text, Box box, const Style& style) {
         if (box.empty())
             return;
         hit(text, box);
         auto clip = state.clip.intersect(box);
         if (!buildMesh || clip.empty())
             return;
-        auto style = styleFor(text, "text");
         if (style.fontSize.value_or(12) <= 0)
             return;
         std::string content;
@@ -632,17 +675,16 @@ public:
         paintText(decodeUtf8(content), style, box, clip);
     }
 
-    void visit(const TextInput& input) override {
-        auto box = bounds(input);
+    void paint(const TextInput& input, Box box, Style style) {
         if (box.empty())
             return;
         auto clip = state.clip.intersect(box);
         if (clip.empty())
             return;
-        auto style = styleFor(input, "input");
         auto radius = radiusInBox(style.cornerRadius.value_or(4), box);
-        auto& field = hits[hit(input, box, radius)];
-        const bool focused = input.id() == editor.field;
+        auto id = hit(input, box, radius);
+        auto* field = id == noParent ? nullptr : &hits[id];
+        const bool focused = field && input.id() == editor.field;
         if (buildMesh) {
             if (!style.background && !style.backgroundGradient)
                 style.background = Color{1, 1, 1, 1};
@@ -662,11 +704,10 @@ public:
             hint.color = color;
             paintText(singleLine(input.placeholder), hint, box, clip);
         }
-        paintText(content, style, box, clip, &field);
+        paintText(content, style, box, clip, field);
     }
 
-    void visit(const Polyline& line) override {
-        auto box = bounds(line);
+    void paint(const Polyline& line, Box box, const Style& style) {
         hit(line, box);
         if (!buildMesh)
             return;
@@ -676,7 +717,8 @@ public:
             if (!point || !point->position)
                 fail(child->source, "a polyline requires points with positions");
             auto emit = [&](const PropertyValue& item) {
-                points.push_back(box.start + resolveCoordinates(*point->position, item, point->source));
+                if (isVisible(*point, item))
+                    points.push_back(box.start + resolveCoordinates(*point->position, item, point->source));
             };
             if (point->listBinding.empty())
                 emit(scope);
@@ -687,14 +729,12 @@ public:
                 });
         }
         points.erase(std::unique(points.begin(), points.end()), points.end());
-        auto style = styleFor(line, "polyline");
         auto fill = backgroundPaint(style, box);
         if (fill.visible())
             mesh.fill(points, fill, state.clip, line.source);
         mesh.stroke(points, style.color.value_or(Color{0, 0, 0, 1}), style.strokeWidth.value_or(1), state.clip);
     }
 
-private:
     struct State {
         Vec origin;
         Box bounds, clip;
@@ -709,8 +749,41 @@ private:
     TextEditor& editor;
     bool writable;
     bool buildMesh;
+    const Transitions& previous;
+    VisibilityTransition::Time now;
+    bool interactive = true;
     const std::vector<StyleRule>* stylesheet;
     State state{};
+
+    std::optional<Appearance> appearance(const Node& node, const Style& style, bool visible) {
+        const Appearance target{std::clamp(style.opacity.value_or(1), 0.0f, 1.0f),
+                                style.translation.value_or(std::array<float, 2>{})};
+        const auto duration = std::max(0.0f, style.transitionDuration.value_or(0));
+        auto found = previous.find(node.id());
+        auto transition = found == previous.end() ? VisibilityTransition{visible, target, target} : found->second;
+        transition.retarget(visible, target, duration, now);
+        transitions.insert_or_assign(node.id(), transition);
+        if (transition.painting(now))
+            return transition.sample(now);
+        return {};
+    }
+
+    template <typename T>
+    void element(const T& node, std::string_view tag) {
+        const bool visible = isVisible(node, scope);
+        auto style = styleFor(node, tag, visible);
+        auto value = appearance(node, style, visible);
+        if (!value)
+            return;
+        auto box = bounds(node);
+        const auto [x, y] = value->translation;
+        const Vec offset{x, y};
+        const auto parentOpacity = std::exchange(mesh.opacity, mesh.opacity * value->opacity);
+        const auto parentInteractive = std::exchange(interactive, interactive && visible);
+        paint(node, {box.start + offset, box.end + offset}, std::move(style));
+        interactive = parentInteractive;
+        mesh.opacity = parentOpacity;
+    }
 
     void paintText(std::u32string_view content, const Style& style, Box box, Box clip, Hit* field = nullptr) {
         const auto size = style.fontSize.value_or(12);
@@ -857,13 +930,16 @@ private:
         return {origin, end};
     }
 
-    Style styleFor(const Node& node, std::string_view tag) const {
-        const bool hovered = std::ranges::find(hover, node.id()) != hover.end();
-        return detail::resolveStyle(node, tag, state.style, *stylesheet, hovered, node.id() == pressed,
-                                    node.id() == editor.field);
+    Style styleFor(const Node& node, std::string_view tag, bool visible) const {
+        const bool enabled = interactive && visible;
+        const bool hovered = enabled && std::ranges::find(hover, node.id()) != hover.end();
+        return detail::resolveStyle(node, tag, state.style, *stylesheet, hovered, enabled && node.id() == pressed,
+                                    enabled && node.id() == editor.field, visible);
     }
 
     std::size_t hit(const Node& node, Box bounds, float radius = 0) {
+        if (!interactive)
+            return noParent;
         hits.push_back({node.id(), state.parent, bounds, state.clip, radius});
         return hits.size() - 1;
     }
@@ -910,6 +986,8 @@ struct CanvasRenderer::Impl {
     GeometryPush geometry{};
     std::vector<Hit> hits;
     Mesh mesh;
+    Transitions transitions;
+    float canvasOpacity = 1;
     std::uint64_t captured = 0;
     std::uint64_t lastInput = 0;
     TextEditor editor;
@@ -981,7 +1059,8 @@ struct CanvasRenderer::Impl {
         editor.move(caret);
     }
 
-    void pointer(PointerEvent event, const Transform& transform, const HandlerLookup& handler, bool writable) {
+    void pointer(PointerEvent event, const Transform& transform, const PropertyValue& scope,
+                 const HandlerLookup& handler, bool writable) {
         using Type = PointerEvent::Type;
         if (event.type == Type::cancel) {
             captured = 0;
@@ -991,8 +1070,10 @@ struct CanvasRenderer::Impl {
         const auto at = transform.fromWindow(event.position);
         if (event.type == Type::press) {
             captured = 0;
-            const auto* target = transform.visible.contains(at) ? findHit(hits, at) : nullptr;
-            if (writable && target && !target->caretColumns.empty() && findNode(canvas, target->id)) {
+            const auto* target = transform.visible.contains(at) ? findHit(hits, at, [&](const Hit& hit) {
+                return findVisibleNode(canvas, hit.id, scope) != nullptr;
+            }) : nullptr;
+            if (writable && target && !target->caretColumns.empty()) {
                 const auto& columns = target->caretColumns;
                 auto nearest = std::ranges::min_element(columns, {}, [&](float x) { return std::abs(x - at.x); });
                 focus(*target, nearest - columns.begin());
@@ -1001,7 +1082,7 @@ struct CanvasRenderer::Impl {
             }
             editor = {};
             for (auto* hit = target; hit; hit = parentOf(hits, *hit)) {
-                auto* node = findNode(canvas, hit->id);
+                auto* node = findVisibleNode(canvas, hit->id, scope);
                 if (node && !node->onClick.empty() && hit->contains(at)) {
                     captured = hit->id;
                     break;
@@ -1013,7 +1094,7 @@ struct CanvasRenderer::Impl {
         const auto id = std::exchange(captured, 0);
         if (!transform.visible.contains(at) || !containsHit(hits, id, at))
             return;
-        const auto* node = findNode(canvas, id);
+        const auto* node = findVisibleNode(canvas, id, scope);
         if (!node || node->onClick.empty())
             return;
         auto name = node->onClick;
@@ -1023,10 +1104,10 @@ struct CanvasRenderer::Impl {
         callback();
     }
 
-    void tab(bool reverse) {
+    void tab(bool reverse, const PropertyValue& scope) {
         std::vector<const Hit*> fields;
         for (const auto& hit : hits)
-            if (!hit.caretColumns.empty() && findNode(canvas, hit.id))
+            if (!hit.caretColumns.empty() && findVisibleNode(canvas, hit.id, scope))
                 fields.push_back(&hit);
         if (fields.empty())
             return;
@@ -1094,10 +1175,11 @@ struct CanvasRenderer::Impl {
         if (key && key->key == EditKeyEvent::Key::tab) {
             const auto modifiers = key->modifiers;
             if (!modifiers.controlPressed() && !modifiers.altPressed() && !modifiers.SuperPressed())
-                tab(modifiers.shiftPressed());
+                tab(modifiers.shiftPressed(), scope);
             return;
         }
-        const auto* field = editor.field ? dynamic_cast<const TextInput*>(findNode(canvas, editor.field)) : nullptr;
+        const auto* field = editor.field ? dynamic_cast<const TextInput*>(findVisibleNode(canvas, editor.field, scope))
+                                         : nullptr;
         if (!field)
             return;
         auto value = boundText(scope, *field);
@@ -1123,7 +1205,7 @@ struct CanvasRenderer::Impl {
             const auto pointers = window->pointerEvents();
             const std::vector<PointerEvent> events(pointers.begin(), pointers.end());
             for (auto event : events)
-                pointer(event, transform, handler, bool(write));
+                pointer(event, transform, scope, handler, bool(write));
             return;
         }
         const std::vector<WindowInputEvent> events(pending.begin(), pending.end());
@@ -1132,7 +1214,7 @@ struct CanvasRenderer::Impl {
                 continue;
             lastInput = event.sequence;
             if (auto* mouse = std::get_if<PointerEvent>(&event.data))
-                pointer(*mouse, transform, handler, bool(write));
+                pointer(*mouse, transform, scope, handler, bool(write));
             else
                 edit(event.data, scope, write);
         }
@@ -1150,21 +1232,23 @@ struct CanvasRenderer::Impl {
         }
 
         const auto mouse = transform.fromWindow(window->mousePosition());
+        const auto now = std::chrono::steady_clock::now();
         const bool writable = bool(write);
         if (!writable)
             editor = {};
         if (!haveLayout) {
             const HoverPath empty;
-            Layout initial(fonts, scope, transform, empty, 0, editor, writable, false);
+            Layout initial(fonts, scope, transform, transitions, now, empty, 0, editor, writable, false);
             canvas.accept(initial);
             hits = std::move(initial.hits);
+            transitions = std::move(initial.transitions);
         }
         if (captured) {
-            const auto* target = findNode(canvas, captured);
+            const auto* target = findVisibleNode(canvas, captured, scope);
             if (!target || (target->onClick.empty() && !(writable && dynamic_cast<const TextInput*>(target))))
                 captured = 0;
         }
-        if (editor.field && !findNode(canvas, editor.field))
+        if (editor.field && !findVisibleNode(canvas, editor.field, scope))
             editor = {};
         input(transform, scope, handler, write);
         syncFonts();
@@ -1173,19 +1257,25 @@ struct CanvasRenderer::Impl {
         };
         auto hover = hoverPath(hits, mouse);
         auto pressed = pressedAt(hits);
-        Layout layout(fonts, scope, transform, hover, pressed, editor, writable);
+        auto acceptLayout = [&](Layout& latest) {
+            hits = std::move(latest.hits);
+            mesh = std::move(latest.mesh);
+            transitions = std::move(latest.transitions);
+            canvasOpacity = latest.canvasOpacity;
+        };
+        Layout layout(fonts, scope, transform, transitions, now, hover, pressed, editor, writable);
         canvas.accept(layout);
         auto current = hoverPath(layout.hits, mouse);
         auto currentPressed = pressedAt(layout.hits);
         if (current != hover || currentPressed != pressed) {
-            Layout resized(fonts, scope, transform, current, currentPressed, editor, writable);
+            Layout resized(fonts, scope, transform, transitions, now, current, currentPressed, editor, writable);
             canvas.accept(resized);
-            hits = std::move(resized.hits);
-            mesh = std::move(resized.mesh);
+            acceptLayout(resized);
         } else {
-            hits = std::move(layout.hits);
-            mesh = std::move(layout.mesh);
+            acceptLayout(layout);
         }
+        if (captured && !findVisibleNode(canvas, captured, scope))
+            captured = 0;
         if (editor.field && std::ranges::none_of(hits, [&](const Hit& hit) {
                 return hit.id == editor.field && !hit.caretColumns.empty();
             }))
@@ -1224,7 +1314,7 @@ struct CanvasRenderer::Impl {
         }
         frame.pipeline(compositePipeline);
         frame.descriptorSet(0, compositeSet);
-        frame.pushConstants(CompositePush{std::clamp(canvas.opacity, 0.0f, 1.0f), samples});
+        frame.pushConstants(CompositePush{std::clamp(canvas.opacity, 0.0f, 1.0f) * canvasOpacity, samples});
         frame.drawVertices(3);
     }
 };

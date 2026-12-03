@@ -4,6 +4,7 @@
 #include <hotfish/canvas.hpp>
 
 #include <algorithm>
+#include <chrono>
 
 namespace hotfish::canvas::detail {
 
@@ -21,10 +22,14 @@ inline void overlayStyle(Style& base, const Style& rule) {
     if (rule.textAlign) base.textAlign = rule.textAlign;
     if (rule.boxShadows) base.boxShadows = rule.boxShadows;
     if (rule.strokeWidth) base.strokeWidth = rule.strokeWidth;
+    if (rule.opacity) base.opacity = rule.opacity;
+    if (rule.translation) base.translation = rule.translation;
+    if (rule.transitionDuration) base.transitionDuration = rule.transitionDuration;
 }
 
 inline Style resolveStyle(const Node& node, std::string_view tag, const Style& inherited,
-                          std::span<const StyleRule> rules, bool hovered, bool active, bool focused = false) {
+                          std::span<const StyleRule> rules, bool hovered, bool active, bool focused = false,
+                          bool visible = true) {
     Style result;
     result.color = inherited.color;
     result.fontSize = inherited.fontSize;
@@ -33,13 +38,12 @@ inline Style resolveStyle(const Node& node, std::string_view tag, const Style& i
     result.textAlign = inherited.textAlign;
     // Apply rules in specificity order. Source order breaks ties.
     for (bool stateRule : {false, true}) {
-        if (stateRule && !hovered && !active && !focused)
-            break;
         for (bool classRule : {false, true}) {
             for (const auto& rule : rules) {
                 const bool hasClass = !rule.className.empty();
-                if ((rule.hover || rule.active || rule.focus) != stateRule || (rule.hover && !hovered) ||
-                    (rule.active && !active) || (rule.focus && !focused) || hasClass != classRule)
+                if ((rule.hover || rule.active || rule.focus || rule.visibility.has_value()) != stateRule ||
+                    (rule.hover && !hovered) || (rule.active && !active) || (rule.focus && !focused) ||
+                    (rule.visibility && *rule.visibility != visible) || hasClass != classRule)
                     continue;
                 const bool matches = hasClass ? std::ranges::find(node.classes, rule.className) != node.classes.end()
                                                : rule.tagName == tag;
@@ -58,6 +62,50 @@ inline std::string_view trim(std::string_view text) {
         return {};
     return text.substr(first, text.find_last_not_of(" \t\r\n") - first + 1);
 }
+
+inline std::optional<bool> parseVisibility(std::string_view value) {
+    value = trim(value);
+    if (value == "visible" || value == "true") return true;
+    if (value == "hidden" || value == "false") return false;
+    return {};
+}
+
+struct Appearance {
+    float opacity = 1;
+    std::array<float, 2> translation{};
+    bool operator==(const Appearance&) const = default;
+};
+
+struct VisibilityTransition {
+    using Time = std::chrono::steady_clock::time_point;
+    bool visible;
+    Appearance from, target;
+    Time start{};
+    float duration = 0;
+
+    float progress(Time now) const {
+        return duration > 0 ? std::clamp(std::chrono::duration<float>(now - start).count() / duration, 0.0f, 1.0f) : 1;
+    }
+
+    Appearance sample(Time now) const {
+        const auto t = progress(now);
+        return {std::lerp(from.opacity, target.opacity, t),
+                {std::lerp(from.translation[0], target.translation[0], t),
+                 std::lerp(from.translation[1], target.translation[1], t)}};
+    }
+
+    bool painting(Time now) const { return visible || progress(now) < 1; }
+
+    void retarget(bool show, Appearance next, float seconds, Time now) {
+        if (show == visible && next == target)
+            return;
+        from = sample(now);
+        duration = (show || painting(now)) && from != next ? seconds : 0;
+        visible = show;
+        target = next;
+        start = now;
+    }
+};
 
 [[noreturn]] inline void fail(const SourceLocation& source, std::string message) {
     if (!source.file.empty())

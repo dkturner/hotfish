@@ -197,6 +197,43 @@ int main(int argc, char** argv) {
         expect(style(label, "text", true).color == red);
     };
 
+    "selects visibility styles and reverses an in-flight transition"_test = [] {
+        using namespace hotfish::canvas::detail;
+        using namespace std::chrono_literals;
+        const std::array rules{
+            StyleRule{.style = {.transitionDuration = 1.0f}, .tagName = "rectangle"},
+            StyleRule{.style = {.opacity = 0.0f}, .tagName = "rectangle", .visibility = false},
+            StyleRule{.className = "panel", .style = {.translation = std::array{0.0f, -20.0f}},
+                      .visibility = false},
+        };
+        Rectangle panel;
+        panel.classes = {"panel"};
+        const auto hidden = resolveStyle(panel, "rectangle", {}, rules, false, false, false, false);
+        const auto shown = resolveStyle(panel, "rectangle", {}, rules, false, false);
+        expect(hidden.opacity == 0);
+        expect(hidden.translation == std::array{0.0f, -20.0f});
+        expect(shown.transitionDuration == 1);
+        expect(!shown.translation && !shown.opacity);
+
+        const Appearance on{}, off{0, {0, -20}};
+        const VisibilityTransition::Time start{};
+        VisibilityTransition transition{false, off, off};
+        expect(!transition.painting(start));
+        transition.retarget(true, on, 1, start);
+        expect(transition.painting(start));
+        const auto half = start + 500ms;
+        const Appearance middle{0.5f, {0, -10}};
+        expect(transition.sample(half) == middle);
+        transition.retarget(false, off, 1, half);
+        expect(!transition.visible && transition.painting(half));
+        expect(transition.sample(half) == middle);
+        expect(transition.painting(half + 999ms));
+        expect(!transition.painting(half + 1s));
+        expect(transition.sample(half + 1s) == off);
+        transition.retarget(true, on, 0, half + 1s);
+        expect(transition.sample(half + 1s) == on);
+    };
+
     "constructs visitable Canvas nodes in C++"_test = [] {
         Canvas canvas;
         auto& rect = canvas.add<Rectangle>();

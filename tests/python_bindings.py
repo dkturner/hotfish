@@ -182,6 +182,45 @@ class PythonBindings(unittest.TestCase):
             self.assertEqual(ui.style.fontFamilies, ["Interface Serif", "sans-serif"])
             self.assertEqual(canvas.StyleRule("", plain.style, tagName="text").tagName, "text")
 
+    def test_canvas_visibility(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            document = path / "ui.xml"
+            document.write_text(
+                '<canvas stylesheet="ui.css" visibility="${window.overlay}">'
+                '<rectangle class="panel" visibility="${ui.show}"><text visibility="hidden">Title</text>'
+                '</rectangle></canvas>', encoding="utf-8")
+            (path / "ui.css").write_text(
+                'canvas { --duration: 180ms; } canvas:hidden { opacity: 0; } '
+                '.panel { transition-duration: var(--duration); } '
+                '.panel:visible { translate: none; opacity: 1; } '
+                '.panel:hidden { translate: -8px 10px; opacity: 0; }', encoding="utf-8")
+            ui = canvas.Canvas.load(document)
+            panel = ui.children[0]
+            self.assertEqual(ui.visibility, "window.overlay")
+            self.assertEqual(panel.visibility, "ui.show")
+            self.assertIs(panel.children[0].visibility, False)
+            self.assertEqual([(item.path, item.type) for item in ui.bindingRequirements()],
+                             [("window.overlay", canvas.BindingType.BOOLEAN), ("ui.show", canvas.BindingType.BOOLEAN)])
+            root_rule, base, visible, hidden = ui.stylesheet
+            self.assertEqual(root_rule.tagName, "canvas")
+            self.assertIs(root_rule.visibility, False)
+            self.assertIsNone(base.visibility)
+            self.assertAlmostEqual(base.style.transitionDuration, 0.18)
+            self.assertIs(visible.visibility, True)
+            self.assertEqual(visible.style.translation, [0, 0])
+            self.assertIs(hidden.visibility, False)
+            self.assertEqual(hidden.style.translation, [-8, 10])
+            self.assertEqual(hidden.style.opacity, 0)
+            panel.visibility = False
+            self.assertIs(panel.visibility, False)
+            self.assertEqual([item.path for item in ui.bindingRequirements()], ["window.overlay"])
+            self.assertIs(canvas.StyleRule("panel", base.style, visibility=False).visibility, False)
+
+            document.write_text('<canvas><text visibility="maybe"/></canvas>', encoding="utf-8")
+            with self.assertRaisesRegex(RuntimeError, "visibility binding"):
+                canvas.Canvas.load(document)
+
     def test_canvas_css_constants(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)

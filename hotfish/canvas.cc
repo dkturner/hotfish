@@ -58,6 +58,15 @@ Coordinates coordinates(std::string_view value, const SourceLocation& source) {
     return {coordinate(value.substr(0, comma)), coordinate(value.substr(comma + 1))};
 }
 
+Visibility visibility(std::string_view value, const SourceLocation& source) {
+    value = trim(value);
+    if (value.starts_with("${"))
+        return std::string(bindingPath(value, source));
+    if (auto visible = detail::parseVisibility(value))
+        return *visible;
+    fail(source, "expected visible, hidden, true, false, or a visibility binding");
+}
+
 Color color(std::string_view value, const SourceLocation& source) {
     if (value == "black") return {0, 0, 0, 1};
     if (value == "white") return {1, 1, 1, 1};
@@ -160,6 +169,31 @@ void declaration(Style& style, std::string_view name, std::string_view value,
             style.background = color(value, source);
             style.backgroundGradient.reset();
         }
+    } else if (name == "opacity")
+        style.opacity = std::clamp(number(value, source), 0.0f, 1.0f);
+    else if (name == "translate") {
+        std::array<float, 2> offset{};
+        if (value != "none") {
+            offset[0] = pixels(nextWord(value), source, true);
+            if (auto y = nextWord(value); !y.empty())
+                offset[1] = pixels(y, source, true);
+            if (!trim(value).empty())
+                fail(source, "expected one or two lengths for translate");
+        }
+        style.translation = offset;
+    } else if (name == "transition-duration") {
+        float units = 1;
+        if (value.ends_with("ms")) {
+            units = 0.001f;
+            value.remove_suffix(2);
+        } else if (value.ends_with('s')) {
+            value.remove_suffix(1);
+        } else if (value != "0")
+            fail(source, "expected a duration in ms or s");
+        const auto seconds = number(value, source) * units;
+        if (seconds < 0)
+            fail(source, "duration cannot be negative");
+        style.transitionDuration = seconds;
     } else if (name == "box-shadow")
         style.boxShadows = shadows(value, source);
     else if (name == "stroke-width")
@@ -312,18 +346,22 @@ void loadStyle(Canvas& canvas, const std::filesystem::path& file) {
         } else if (selector.ends_with(":focus")) {
             selector.remove_suffix(6);
             rule.focus = true;
+        } else if (selector.ends_with(":visible")) {
+            selector.remove_suffix(8);
+            rule.visibility = true;
+        } else if (selector.ends_with(":hidden")) {
+            selector.remove_suffix(7);
+            rule.visibility = false;
         }
         const bool root = selector == "canvas";
         if (root && (rule.hover || rule.active || rule.focus))
             fail(source, "the canvas selector does not support input states");
-        if (!root) {
-            const bool classSelector = selector.starts_with('.');
-            if (classSelector)
-                selector.remove_prefix(1);
-            if (selector.empty() || selector.find_first_not_of(cssNameCharacters) != selector.npos)
-                fail(source, "expected a tag or class selector");
-            (classSelector ? rule.className : rule.tagName) = selector;
-        }
+        const bool classSelector = selector.starts_with('.');
+        if (classSelector)
+            selector.remove_prefix(1);
+        if (selector.empty() || selector.find_first_not_of(cssNameCharacters) != selector.npos)
+            fail(source, "expected a tag or class selector");
+        (classSelector ? rule.className : rule.tagName) = selector;
         auto& parsed = rules.emplace_back(Rule{std::move(rule), source, root, {}});
         while (!(declarations = trim(declarations)).empty()) {
             auto end = declarations.find(';');
@@ -340,7 +378,7 @@ void loadStyle(Canvas& canvas, const std::filesystem::path& file) {
             const auto name = trim(item.substr(0, colon));
             const auto value = trim(item.substr(colon + 1));
             if (name.starts_with("--")) {
-                if (!root)
+                if (!root || parsed.styleRule.visibility)
                     fail(source, "CSS constants can only be declared in a canvas rule");
                 if (!constantName(name))
                     fail(source, "invalid CSS constant name '" + std::string(name) + "'");
@@ -360,16 +398,17 @@ void loadStyle(Canvas& canvas, const std::filesystem::path& file) {
                 expanded = expandConstants(value, constants, source, resolving);
                 value = trim(expanded);
             }
-            if (root && name == "canvas-opacity") {
+            const bool plainCanvas = root && !rule.visibility;
+            if (plainCanvas && name == "canvas-opacity") {
                 canvas.opacity = std::clamp(number(value, source), 0.0f, 1.0f);
-            } else if (root && (name == "font-family" || name == "font-size" || name == "letter-spacing"))
+            } else if (plainCanvas && (name == "font-family" || name == "font-size" || name == "letter-spacing"))
                 declaration(canvas.style, name, value, source);
-            else if (root)
-                fail(source, "the canvas selector supports canvas-opacity, font-family, font-size and letter-spacing");
+            else if (root && name != "opacity" && name != "translate" && name != "transition-duration")
+                fail(source, "unsupported CSS property '" + std::string(name) + "' for this canvas selector");
             else
                 declaration(rule.style, name, value, source);
         }
-        if (!root)
+        if (!root || rule.style.opacity || rule.style.translation || rule.style.transitionDuration)
             canvas.stylesheet.push_back(std::move(rule));
     }
 }
@@ -481,7 +520,9 @@ private:
                     else if (value == "bestfit") canvas->scale = Scale::bestfit;
                     else if (value == "maxfit") canvas->scale = Scale::maxfit;
                     else fail(location, "unsupported canvas scale");
-                } else if (key == "stylesheet")
+                } else if (key == "visibility")
+                    canvas->visibility = visibility(value, location);
+                else if (key == "stylesheet")
                     stylesheet = value;
                 else
                     fail(location, "unsupported canvas attribute '" + std::string(key) + "'");
@@ -514,6 +555,8 @@ private:
             std::string_view key(attrs[0]), value(attrs[1]);
             if (key == "position")
                 node.position = coordinates(value, location);
+            else if (key == "visibility")
+                node.visibility = visibility(value, location);
             else if (!point && key == "size")
                 node.size = coordinates(value, location);
             else if (!point && key == "class")
@@ -542,7 +585,7 @@ class Requirements : public NodeVisitor {
 public:
     std::vector<BindingRequirement> items;
 
-    void visit(const Canvas& canvas) override { children(canvas); }
+    void visit(const Canvas& canvas) override { visibility(canvas); children(canvas); }
     void visit(const Rectangle& rect) override { node(rect); children(rect); }
     void visit(const Polyline& line) override { node(line); children(line); }
     void visit(const Text& text) override {
@@ -562,6 +605,7 @@ public:
             add(point.listBinding, BindingType::list, point.source);
             prefix = point.listBinding + "[].";
         }
+        visibility(point, prefix);
         numbers(point.position, point.source, prefix);
     }
 
@@ -586,10 +630,16 @@ private:
     }
 
     void node(const Node& node) {
+        visibility(node);
         numbers(node.position, node.source);
         numbers(node.size, node.source);
         if (!node.onClick.empty())
             add(node.onClick, BindingType::event, node.source);
+    }
+
+    void visibility(const Node& node, std::string_view prefix = {}) {
+        if (const auto* path = std::get_if<std::string>(&node.visibility))
+            add(*path, BindingType::boolean, node.source, prefix);
     }
 
     void children(const Container& node) {

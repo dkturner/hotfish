@@ -18,7 +18,7 @@ input:focus { border: 1px solid #506fff; }
 
 ## Selectors and precedence
 
-Use one tag or one class per rule. Styled tags are `canvas`, `rectangle`, `text`, `input`, and `polyline`. Classes come from the XML `class` attribute. Tags and classes can take one state suffix. `:hover` matches nodes under the pointer, `:active` matches the pressed control while the pointer is inside it, and `:focus` matches the text input with keyboard focus. The root `canvas` rule takes no state suffix.
+Use one tag or one class per rule. Styled tags are `canvas`, `rectangle`, `text`, `input`, and `polyline`. Classes come from the XML `class` attribute. Tags and classes can take one state suffix. `:hover` matches nodes under the pointer, `:active` matches the pressed control while the pointer is inside it, and `:focus` matches the text input with keyboard focus. `:visible` and `:hidden` match the element's own visibility value. The root `canvas` tag accepts the two visibility states.
 
 The precedence from weakest to strongest is tag, class, tag with a state, and class with a state. Later rules win within each group. Styles set directly on a node in C++ or Python override matching rules. `color`, `font-family`, `font-size`, `letter-spacing`, and `text-align` inherit from the parent.
 
@@ -33,6 +33,9 @@ Lengths use `px` in virtual canvas coordinates. Zero can be written as `0`. Colo
 | Property | Values and effect |
 | --- | --- |
 | `canvas-opacity` | A number clamped to 0–1. Applies to the entire composited Canvas. |
+| `opacity` | A number clamped to 0–1, with a default of 1. Multiplies the alpha of each painted primitive in the subtree. On the root `canvas`, it multiplies `canvas-opacity` when the layer is composited. |
+| `translate` | An x offset and optional y offset, such as `12px -4px`. `none` resets both offsets to zero. Moves the element and its children in virtual canvas coordinates. |
+| `transition-duration` | A duration such as `180ms` or `0.18s`. Interpolates changes in `opacity` and `translate` linearly. Defaults to zero. |
 | `background` | A color or a two-stop `linear-gradient(...)`. Fills rectangles, inputs, and polyline contours. |
 | `border` | Width, `solid`, and color. Applies to rectangles and inputs. |
 | `border-radius`, `corner-radius` | Corner radius for rectangles and inputs. |
@@ -44,8 +47,32 @@ Lengths use `px` in virtual canvas coordinates. Zero can be written as `0`. Colo
 | `letter-spacing` | Extra space between glyphs, including spaces. Use `normal` (the default), `0`, or a positive or negative length such as `2px` or `-0.5px`. |
 | `text-align` | `left` (the default), `center`, or `right`. |
 
-Alongside constant declarations, the `canvas` selector accepts `canvas-opacity`, `font-family`, `font-size`, and `letter-spacing`. Set the other properties on element or class rules.
+Alongside constant declarations, the `canvas` selector accepts `canvas-opacity`, `font-family`, `font-size`, and `letter-spacing`. The `canvas`, `canvas:visible`, and `canvas:hidden` selectors also accept `opacity`, `translate`, and `transition-duration`.
 
 Gradients run top to bottom by default. For another direction, put an angle in degrees or `to top`, `to right`, `to bottom`, or `to left` before the colors. For example, `linear-gradient(135deg, #223a4c, #0b1a28)`.
+
+## Visibility transitions
+
+An element is visible by default. Use `visibility="hidden"` or `visibility="visible"` in XML, or bind visibility to a Boolean in the application's update data.
+
+```xml
+<canvas stylesheet="ui.css">
+    <rectangle class="panel" position="20,20" size="240,100" visibility="${ui.showPanel}">
+        <text>Settings</text>
+    </rectangle>
+</canvas>
+```
+
+```css
+.panel { background: #223a4c; color: white; transition-duration: 180ms; }
+.panel:visible { opacity: 1; translate: none; }
+.panel:hidden { opacity: 0; translate: 0 -12px; }
+```
+
+For example, Python can set `values["ui"]["showPanel"] = False` before calling `renderer.update(frame, values)`. To change the tree directly, assign `panel.visibility = false` in C++ or `panel.visibility = False` in Python. Assign a bare dotted path such as `"ui.showPanel"` to restore the binding programmatically.
+
+The first update uses the initial visibility immediately. A node stops receiving pointer and keyboard input as soon as it hides, while the exit animation can continue to paint it. Its descendants move and fade with it. Reversing a transition starts from the current position and opacity. For a slide alone, set `translate` in the visibility rules. For a fade alone, set `opacity`.
+
+Visibility on a polyline `point` adds or omits the vertex immediately. When a point uses `list-binding`, its visibility binding is evaluated for each item.
 
 See the [Canvas fonts guide](../README.md#canvas-fonts) for registering MSDF fonts and [the sample stylesheet](../samples/canvas-ui.css) for more examples.

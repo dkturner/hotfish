@@ -173,7 +173,8 @@ void bindCanvas(py::module_& root) {
         .value("LEFT", TextAlign::left).value("CENTER", TextAlign::center).value("RIGHT", TextAlign::right);
     py::enum_<BindingType>(module, "BindingType", HF_DOC(hotfish::canvas::BindingType))
         .value("TEXT", BindingType::text).value("NUMBER", BindingType::number)
-        .value("LIST", BindingType::list).value("EVENT", BindingType::event);
+        .value("LIST", BindingType::list).value("EVENT", BindingType::event)
+        .value("BOOLEAN", BindingType::boolean);
     py::class_<Border>(module, "Border", HF_DOC(hotfish::canvas::Border))
         .def(py::init<float, Color>(), py::arg("width"), py::arg("color"))
         .def_readwrite("width", &Border::width, HF_DOC(hotfish::canvas::Border::width))
@@ -204,18 +205,24 @@ void bindCanvas(py::module_& root) {
         .def_readwrite("backgroundGradient", &Style::backgroundGradient,
              HF_DOC(hotfish::canvas::Style::backgroundGradient))
         .def_readwrite("boxShadows", &Style::boxShadows, HF_DOC(hotfish::canvas::Style::boxShadows))
-        .def_readwrite("strokeWidth", &Style::strokeWidth, HF_DOC(hotfish::canvas::Style::strokeWidth));
+        .def_readwrite("strokeWidth", &Style::strokeWidth, HF_DOC(hotfish::canvas::Style::strokeWidth))
+        .def_readwrite("opacity", &Style::opacity, HF_DOC(hotfish::canvas::Style::opacity))
+        .def_readwrite("translation", &Style::translation, HF_DOC(hotfish::canvas::Style::translation))
+        .def_readwrite("transitionDuration", &Style::transitionDuration, HF_DOC(hotfish::canvas::Style::transitionDuration));
     py::class_<StyleRule>(module, "StyleRule", HF_DOC(hotfish::canvas::StyleRule))
-        .def(py::init([](std::string name, Style style, bool hover, bool active, std::string tag, bool focus) {
-            return StyleRule{std::move(name), hover, std::move(style), active, std::move(tag), focus};
+        .def(py::init([](std::string name, Style style, bool hover, bool active, std::string tag, bool focus,
+                         std::optional<bool> visibility) {
+            return StyleRule{std::move(name), hover, std::move(style), active, std::move(tag), focus, visibility};
         }), py::arg("className"), py::arg("style"), py::kw_only(),
-            py::arg("hover") = false, py::arg("active") = false, py::arg("tagName") = "", py::arg("focus") = false)
+            py::arg("hover") = false, py::arg("active") = false, py::arg("tagName") = "",
+            py::arg("focus") = false, py::arg("visibility") = py::none())
         .def_readwrite("className", &StyleRule::className, HF_DOC(hotfish::canvas::StyleRule::className))
         .def_readwrite("tagName", &StyleRule::tagName, HF_DOC(hotfish::canvas::StyleRule::tagName))
         .def_readwrite("style", &StyleRule::style, HF_DOC(hotfish::canvas::StyleRule::style))
         .def_readwrite("hover", &StyleRule::hover, HF_DOC(hotfish::canvas::StyleRule::hover))
         .def_readwrite("active", &StyleRule::active, HF_DOC(hotfish::canvas::StyleRule::active))
-        .def_readwrite("focus", &StyleRule::focus, HF_DOC(hotfish::canvas::StyleRule::focus));
+        .def_readwrite("focus", &StyleRule::focus, HF_DOC(hotfish::canvas::StyleRule::focus))
+        .def_readwrite("visibility", &StyleRule::visibility, HF_DOC(hotfish::canvas::StyleRule::visibility));
     py::class_<SourceLocation>(module, "SourceLocation", HF_DOC(hotfish::canvas::SourceLocation))
         .def_readonly("file", &SourceLocation::file, HF_DOC(hotfish::canvas::SourceLocation::file))
         .def_readonly("line", &SourceLocation::line, HF_DOC(hotfish::canvas::SourceLocation::line))
@@ -240,6 +247,7 @@ void bindCanvas(py::module_& root) {
         .def_readwrite("classes", &Node::classes, HF_DOC(hotfish::canvas::Node::classes))
         .def_readwrite("style", &Node::style, HF_DOC(hotfish::canvas::Node::style))
         .def_readwrite("onClick", &Node::onClick, HF_DOC(hotfish::canvas::Node::onClick))
+        .def_readwrite("visibility", &Node::visibility, HF_DOC(hotfish::canvas::Node::visibility))
         .def_readonly("source", &Node::source, HF_DOC(hotfish::canvas::Node::source));
     container.def_property_readonly("children", [](py::object self) {
         const auto& children = self.cast<const Container&>().children;

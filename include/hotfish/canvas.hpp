@@ -25,6 +25,7 @@ enum class TextAlign { left, center, right };
 using Color = std::array<float, 4>;
 using Number = std::variant<float, std::string>; // A constant or a dotted binding path.
 using Coordinates = std::array<Number, 2>;
+using Visibility = std::variant<bool, std::string>; ///< A literal or a dotted visibility binding path.
 
 /// A solid rectangle border.
 struct Border {
@@ -63,6 +64,9 @@ struct Style {
     std::optional<std::vector<BoxShadow>> boxShadows;
     std::optional<float> strokeWidth;     ///< Polyline stroke width.
     std::optional<float> letterSpacing;   ///< Inherited extra space between glyphs in virtual canvas units. Defaults to zero.
+    std::optional<float> opacity;         ///< Alpha multiplier for this element and its children, from zero to one.
+    std::optional<std::array<float, 2>> translation; ///< Horizontal and vertical offsets in virtual canvas units.
+    std::optional<float> transitionDuration; ///< Time in seconds to animate opacity and translation changes.
 };
 
 /// Location of a declaration in a Canvas source file.
@@ -73,7 +77,7 @@ struct SourceLocation {
 };
 
 /// Kind of value or handler required by a Canvas binding.
-enum class BindingType { text, number, list, event };
+enum class BindingType { text, number, list, event, boolean };
 
 /// A binding required by a Canvas and where it was declared.
 struct BindingRequirement {
@@ -116,6 +120,7 @@ public:
     Style style;                        ///< Inline style for the element.
     std::string onClick;                 ///< Named event fired if the pointer is released inside after pressing here.
     SourceLocation source;              ///< Location of the element declaration, when loaded from XML.
+    Visibility visibility = true;       ///< Show or hide this element using a literal or a binding path.
 
     /// Get the identifier assigned to this node when it was created.
     std::uint64_t id() const { return nodeId; }
@@ -141,7 +146,7 @@ public:
     }
 };
 
-/// A stylesheet rule for a tag or class, with an optional input state.
+/// A stylesheet rule for a tag or class, with an optional input or visibility state.
 struct StyleRule {
     std::string className;  ///< Class name matched by the rule.
     bool hover = false;     ///< Restrict the rule to elements under the pointer.
@@ -149,6 +154,7 @@ struct StyleRule {
     bool active = false;  ///< The node has pointer capture and the pointer is inside its bounds.
     std::string tagName;    ///< Element tag matched when the class name is empty.
     bool focus = false;    ///< Restrict the rule to the text field with keyboard focus.
+    std::optional<bool> visibility; ///< Restrict the rule to visible or hidden elements.
 };
 
 /// The root of a declarative 2D overlay tree.
