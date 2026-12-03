@@ -1,0 +1,90 @@
+name: Build distribution artifacts
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.artifact }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - artifact: hotfish-cpp-sdk-linux-x86_64
+            sdk: true
+          - artifact: hotfish-cp311-linux-x86_64
+            python: '3.11'
+          - artifact: hotfish-cp312-linux-x86_64
+            python: '3.12'
+    env:
+      CMAKE_BUILD_PARALLEL_LEVEL: 2
+      VK_DRIVER_FILES: /usr/share/vulkan/icd.d/lvp_icd.json
+      PYTHONDONTWRITEBYTECODE: 1
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - name: Install build and Vulkan runtime dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y \
+            cmake ninja-build g++ glslang-dev glslc spirv-tools libvulkan-dev libexpat1-dev \
+            libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev \
+            nlohmann-json3-dev mesa-vulkan-drivers vulkan-validationlayers patchelf
+      - name: Build SDK archive
+        if: matrix.sdk
+        run: |
+          cmake -S . -B "$RUNNER_TEMP/sdk-build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DHOTFISH_BUILD_PYTHON=OFF -DHOTFISH_ENABLE_CUDA=OFF -DHOTFISH_BUILD_SAMPLES=OFF \
+            -DHOTFISH_BUILD_DOC=OFF -DBUILD_TESTING=OFF
+          cmake --build "$RUNNER_TEMP/sdk-build"
+          cpack --config "$RUNNER_TEMP/sdk-build/CPackConfig.cmake" -G TGZ -B "$RUNNER_TEMP/hotfish-dist"
+      - name: Test the SDK from a separate build
+        if: matrix.sdk
+        run: |
+          prefix="$RUNNER_TEMP/installed-sdk"
+          mkdir -p "$prefix"
+          tar -xzf "$RUNNER_TEMP"/hotfish-dist/*.tar.gz -C "$prefix" --strip-components=1
+          cp -R tests/sdk_consumer "$RUNNER_TEMP/consumer"
+          cd "$RUNNER_TEMP/consumer"
+          cmake -S . -B build -G Ninja -DCMAKE_PREFIX_PATH="$prefix"
+          cmake --build build
+          ctest --test-dir build --output-on-failure
+      - uses: actions/setup-python@v6
+        if: matrix.python
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Build and repair the wheel
+        if: matrix.python
+        run: |
+          python -m pip install build 'auditwheel>=6.4,<7' 'twine>=6,<7'
+          python -m build --wheel --outdir "$RUNNER_TEMP/raw-wheel"
+          auditwheel repair --plat manylinux_2_39_x86_64 \
+            --wheel-dir "$RUNNER_TEMP/hotfish-dist" "$RUNNER_TEMP"/raw-wheel/*.whl
+          python -m twine check --strict "$RUNNER_TEMP"/hotfish-dist/*.whl
+      - name: Test the installed wheel
+        if: matrix.python
+        run: |
+          python -m venv "$RUNNER_TEMP/wheel-env"
+          installed="$RUNNER_TEMP/wheel-env/bin/python"
+          "$installed" -m pip install --no-index --no-deps "$RUNNER_TEMP"/hotfish-dist/*.whl
+          cd "$RUNNER_TEMP"
+          "$installed" -I -c 'from hotfish import direct; direct.Device(validation=True).waitIdle()'
+          "$installed" -I "$GITHUB_WORKSPACE/tests/python_bindings.py" "$GITHUB_WORKSPACE/samples"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: ${{ runner.temp }}/hotfish-dist/*
+          if-no-files-found: error

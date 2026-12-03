@@ -175,7 +175,7 @@ int main(int argc, char** argv) {
     }
 
     auto window = Window::create(validationEnabled, "Hotfish | Cubemap mirror", 960, 600);
-    auto* reflection = window->allocateImage(512, 512, ImageFormat::RGBA32, true);
+    auto* reflection = window->allocateImage(2048, 2048, ImageFormat::RGBA32, true);
     auto* capture = window->addRenderPass(reflection);
     auto* captureSubpass = capture->addSubpass();
     auto* display = window->addRenderPass();

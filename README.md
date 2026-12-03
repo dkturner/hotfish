@@ -1,5 +1,26 @@
 # hotfish
 
+## C++ SDK
+
+Build with CMake 3.24 or newer, a C++20 compiler, and the Vulkan development tools including `glslc`. Hotfish also builds against glslang, SPIRV-Tools, and Expat. Initialize the pinned submodules with `git submodule update --init --recursive`.
+
+```sh
+cmake -S . -B build-sdk -DCMAKE_BUILD_TYPE=Release -DHOTFISH_BUILD_PYTHON=OFF \
+  -DHOTFISH_BUILD_SAMPLES=OFF -DHOTFISH_BUILD_DOC=OFF -DBUILD_TESTING=OFF
+cmake --build build-sdk
+cmake --install build-sdk --prefix "$PWD/install" --component sdk
+cpack --config build-sdk/CPackConfig.cmake -G TGZ -B dist
+```
+
+Point your project's `CMAKE_PREFIX_PATH` at the install prefix or extracted SDK archive. Link against the exported target.
+
+```cmake
+find_package(hotfish CONFIG REQUIRED)
+target_link_libraries(my_app PRIVATE hotfish::hotfish)
+```
+
+Set `HOTFISH_ENABLE_CUDA=ON` when building with the CUDA toolkit. The default build uses Vulkan and builds with CUDA disabled.
+
 ## Python bindings
 
 - `hotfish.direct` exposes windows, render passes, subpasses, pipelines, buffers, and frame recording.
@@ -8,6 +29,8 @@
 - `hotfish.tensor` compiles symbolic expressions into reusable Vulkan compute programs.
 
 Build the `_hotfish` target with `HOTFISH_BUILD_PYTHON` enabled. CMake stages an importable package in the build directory's `python` subdirectory. Use `Python3_EXECUTABLE` to select the interpreter that will import the extension.
+
+Build a local wheel with `python -m build --wheel`. The distribution workflow builds a C++ SDK archive and `manylinux_2_39_x86_64` wheels for CPython 3.11 and 3.12. It repairs the wheels with auditwheel, then tests each installed artifact outside the checkout. Running Hotfish requires a Vulkan driver. Linux windows also require X11. [Distribution workflow](.github/workflows/distribution.yml)
 
 Python docstrings come from Doxygen comments in the public C++ headers. In a binding, use `HF_DOC(hotfish::Type::member)` or supply a parameter list such as `HF_DOC(hotfish::Window::cursorMode, "(CursorMode)")` to select an overload. With Doxygen installed, CMake regenerates the docstrings as part of the Python build, including when `HOTFISH_BUILD_DOC` is off. Run the following command and include the updated generated header when changing mapped comments or bindings. Builds without Doxygen use that header.
 

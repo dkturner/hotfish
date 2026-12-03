@@ -26,7 +26,7 @@ target_link_libraries(cloth PRIVATE hotfish glm::glm)
 add_executable(rigidbody rigidbody.cc)
 target_link_libraries(rigidbody PRIVATE hotfish)
 
-if(CMAKE_CUDA_COMPILER)
+if(HOTFISH_BUILD_CUDA_KERNELS)
     set(CMAKE_CUDA_FLAGS "--expt-relaxed-constexpr")
     
     add_executable(cuda_interop cuda_interop.cu)

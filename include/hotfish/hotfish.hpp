@@ -900,7 +900,7 @@ class ResourceGroup {
     virtual Image* loadImage(const char* data, size_t size) = 0;
     virtual Image* loadImage(const ImageDescriptor& descriptor, const char* data) = 0;
     /// Decode an image from a file and upload it to the GPU.
-    Image* HOTFISH_PUBLIC loadImageFromFile(std::string_view filename);
+    HOTFISH_PUBLIC Image* loadImageFromFile(std::string_view filename);
     /// Create a timeline semaphore with the given initial value.
     virtual Semaphore* createSemaphore(uint64_t initialValue = 0) = 0;
     /// Get the window associated with the resource group.

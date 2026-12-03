@@ -44,7 +44,7 @@ set(hotfish_SOURCES
     blender.cc
 )
 
-if(CMAKE_CUDA_COMPILER)
+if(HOTFISH_BUILD_CUDA_KERNELS)
     set(CMAKE_CUDA_FLAGS "--expt-relaxed-constexpr")
     list(APPEND hotfish_SOURCES
         tensor_cuda.cu
@@ -87,31 +87,34 @@ set(open_sans_notices
     ${CMAKE_CURRENT_SOURCE_DIR}/fonts/OpenSans-LICENSE.txt
     ${CMAKE_CURRENT_SOURCE_DIR}/fonts/OpenSans-NOTICE.txt
 )
-if(HOTFISH_BUILD_PYTHON)
-    install(FILES ${open_sans_notices} DESTINATION hotfish/licenses)
-endif()
-
 add_library(hotfish SHARED ${hotfish_SOURCES})
+add_library(hotfish::hotfish ALIAS hotfish)
+set_target_properties(hotfish PROPERTIES
+    VERSION ${PROJECT_VERSION}
+    SOVERSION ${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR}
+)
 target_compile_features(hotfish PUBLIC cxx_std_20)
-target_compile_definitions(hotfish PUBLIC BUILDING_HOTFISH_DLL)
+target_compile_definitions(hotfish PRIVATE BUILDING_HOTFISH_DLL)
 if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
-    target_compile_options(hotfish PUBLIC -Wno-attributes)
+    target_compile_options(hotfish PRIVATE -Wno-attributes)
 endif()
-if(CMAKE_CUDA_COMPILER)
-    target_compile_definitions(hotfish PUBLIC BUILDING_HOTFISH_CUDA_SUPPORT)
+if(HOTFISH_BUILD_CUDA_KERNELS)
+    target_compile_definitions(hotfish PRIVATE BUILDING_HOTFISH_CUDA_SUPPORT)
     set_property(TARGET hotfish PROPERTY CUDA_STANDARD 20)
 endif()
 # target_compile_definitions(hotfish PRIVATE HOTFISH_TRACE)
 target_include_directories(hotfish 
     PUBLIC 
-        ${PROJECT_SOURCE_DIR}/include 
+        $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include>
+        $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
+    PRIVATE
         ${PROJECT_SOURCE_DIR}/extern/stb 
         ${PROJECT_SOURCE_DIR}/extern/dlpack/include
-        ${json_SOURCE_DIR}/include
 )
 target_link_libraries(hotfish 
-    PUBLIC ${Vulkan_LIBRARIES}
+    PUBLIC Threads::Threads
     PRIVATE 
+        Vulkan::Vulkan
         glfw
         glm::glm
         GPUOpen::VulkanMemoryAllocator
@@ -119,12 +122,58 @@ target_link_libraries(hotfish
         EXPAT::EXPAT
         glslang
         SPIRV
+        nlohmann_json::nlohmann_json
 )
 add_dependencies(hotfish spv_shaders ${file_embed_SOURCES})
 
-if(CUDAToolkit_FOUND AND NOT MINGW)
-    target_compile_definitions(hotfish PUBLIC BUILD_CUDA_SUPPORT)
+if(HOTFISH_ENABLE_CUDA AND NOT MINGW)
+    target_compile_definitions(hotfish PRIVATE BUILD_CUDA_SUPPORT)
     target_link_libraries(hotfish PRIVATE CUDA::cudart_static)
+endif()
+
+include(CMakePackageConfigHelpers)
+set(hotfish_config_destination "${CMAKE_INSTALL_LIBDIR}/cmake/hotfish")
+configure_package_config_file("${PROJECT_SOURCE_DIR}/cmake/hotfishConfig.cmake.in"
+    "${CMAKE_CURRENT_BINARY_DIR}/hotfishConfig.cmake" INSTALL_DESTINATION "${hotfish_config_destination}")
+write_basic_package_version_file("${CMAKE_CURRENT_BINARY_DIR}/hotfishConfigVersion.cmake"
+    VERSION "${PROJECT_VERSION}" COMPATIBILITY SameMinorVersion)
+
+install(TARGETS hotfish EXPORT hotfishTargets
+    RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}" COMPONENT sdk
+    LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}" COMPONENT sdk
+    ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}" COMPONENT sdk)
+install(DIRECTORY "${PROJECT_SOURCE_DIR}/include/hotfish" DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}" COMPONENT sdk)
+install(EXPORT hotfishTargets NAMESPACE hotfish:: DESTINATION "${hotfish_config_destination}" COMPONENT sdk)
+install(FILES "${CMAKE_CURRENT_BINARY_DIR}/hotfishConfig.cmake" "${CMAKE_CURRENT_BINARY_DIR}/hotfishConfigVersion.cmake"
+    DESTINATION "${hotfish_config_destination}" COMPONENT sdk)
+
+set(hotfish_notice_dir "${CMAKE_CURRENT_BINARY_DIR}/licenses")
+configure_file("${PROJECT_SOURCE_DIR}/LICENSE" "${hotfish_notice_dir}/Hotfish-LICENSE.txt" COPYONLY)
+configure_file("${PROJECT_SOURCE_DIR}/extern/glfw3/LICENSE.md" "${hotfish_notice_dir}/GLFW-LICENSE.md" COPYONLY)
+configure_file("${PROJECT_SOURCE_DIR}/extern/glm/copying.txt" "${hotfish_notice_dir}/GLM-LICENSE.txt" COPYONLY)
+configure_file("${PROJECT_SOURCE_DIR}/extern/VulkanMemoryAllocator/LICENSE.txt"
+    "${hotfish_notice_dir}/VulkanMemoryAllocator-LICENSE.txt" COPYONLY)
+configure_file("${PROJECT_SOURCE_DIR}/extern/stb/LICENSE" "${hotfish_notice_dir}/stb-LICENSE.txt" COPYONLY)
+configure_file("${PROJECT_SOURCE_DIR}/extern/dlpack/LICENSE" "${hotfish_notice_dir}/DLPack-LICENSE.txt" COPYONLY)
+if(json_SOURCE_DIR)
+    configure_file("${json_SOURCE_DIR}/LICENSE.MIT" "${hotfish_notice_dir}/nlohmann-json-LICENSE.txt" COPYONLY)
+endif()
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    # The Linux distribution build links libraries from Ubuntu's development packages.
+    foreach(package IN ITEMS glslang-dev spirv-tools libexpat1 libvulkan1 nlohmann-json3-dev)
+        set(notice "/usr/share/doc/${package}/copyright")
+        if(EXISTS "${notice}")
+            configure_file("${notice}" "${hotfish_notice_dir}/${package}-copyright.txt" COPYONLY)
+        endif()
+    endforeach()
+endif()
+install(DIRECTORY "${hotfish_notice_dir}/" DESTINATION "${CMAKE_INSTALL_DATADIR}/licenses/hotfish" COMPONENT sdk)
+install(FILES ${open_sans_notices} DESTINATION "${CMAKE_INSTALL_DATADIR}/licenses/hotfish" COMPONENT sdk)
+if(HOTFISH_BUILD_PYTHON)
+    install(DIRECTORY "${hotfish_notice_dir}/" DESTINATION hotfish/licenses COMPONENT python)
+    install(FILES ${open_sans_notices} DESTINATION hotfish/licenses COMPONENT python)
+    install(FILES "${PROJECT_SOURCE_DIR}/extern/pybind11/LICENSE" DESTINATION hotfish/licenses
+        RENAME pybind11-LICENSE.txt COMPONENT python)
 endif()
 
 if(HOTFISH_BUILD_SAMPLES)
@@ -132,7 +181,12 @@ if(HOTFISH_BUILD_SAMPLES)
         get_filename_component(filename "${notice}" NAME)
         configure_file("${notice}" "${PROJECT_BINARY_DIR}/samples/fonts/${filename}" COPYONLY)
     endforeach()
+    set(hotfish_sample_library_name "$<TARGET_FILE_NAME:hotfish>")
+    if(UNIX)
+        set(hotfish_sample_library_name "$<TARGET_SONAME_FILE_NAME:hotfish>")
+    endif()
     add_custom_command(TARGET hotfish POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:hotfish> ${PROJECT_BINARY_DIR}/samples/
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:hotfish>
+                "${PROJECT_BINARY_DIR}/samples/${hotfish_sample_library_name}"
     )
 endif()

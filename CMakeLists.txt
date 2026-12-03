@@ -1,6 +1,4 @@
-cmake_minimum_required(VERSION 3.18)
-
-cmake_policy(SET CMP0135 NEW)
+cmake_minimum_required(VERSION 3.24)
 
 project(hotfish VERSION 0.1.0 LANGUAGES CXX C)
 set(CMAKE_CXX_VISIBILITY_PRESET hidden)
@@ -9,35 +7,38 @@ option(HOTFISH_BUILD_SAMPLES "Build sample applications" ON)
 option(HOTFISH_BUILD_TESTS   "Build tests"               ON)
 option(HOTFISH_BUILD_DOC     "Build documentation"       ON)
 option(HOTFISH_BUILD_PYTHON  "Build Python bindings"     ON)
+option(HOTFISH_ENABLE_CUDA   "Build with optional CUDA support" OFF)
 
-include(CheckLanguage)
-check_language(CUDA)
-if(CMAKE_CUDA_COMPILER)
-    enable_language(CUDA)
-else()
-    message(STATUS "No CUDA compiler detected, will not build CUDA support")
+set(HOTFISH_BUILD_CUDA_KERNELS OFF)
+if(HOTFISH_ENABLE_CUDA)
+    find_package(CUDAToolkit REQUIRED)
+    include(CheckLanguage)
+    check_language(CUDA)
+    if(CMAKE_CUDA_COMPILER)
+        enable_language(CUDA)
+        set(HOTFISH_BUILD_CUDA_KERNELS ON)
+    else()
+        message(STATUS "CUDA toolkit found without a CUDA compiler. Building interop support only.")
+    endif()
 endif()
 
+include(GNUInstallDirs)
 include(CTest)
-enable_testing()
 
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_LIST_DIR}/cmake")
 
-find_package(Vulkan REQUIRED)
-find_package(CUDAToolkit)
+find_package(Vulkan REQUIRED COMPONENTS glslc)
+find_package(Threads REQUIRED)
 find_package(Doxygen QUIET OPTIONAL_COMPONENTS dot dia)
 
 # Assuming a system-wide install of glslang and SPIRV-Tools. If you really
 # want to build them from source change the imports below.
 find_package(glslang REQUIRED)
-if(NOT SPIRV-Tools)
-    add_library(SPIRV-Tools ALIAS SPIRV-Tools-static)
-endif()
 
 # download submodules
 find_package(Git QUIET)
 if(GIT_FOUND AND EXISTS "${PROJECT_SOURCE_DIR}/.git")
-    option(GIT_SUBMODULE "Check submodules during build" ON)
+    option(GIT_SUBMODULE "Check submodules during build" OFF)
     if(GIT_SUBMODULE)
         message(STATUS "Submodule update")
         execute_process(COMMAND ${GIT_EXECUTABLE} submodule update --init --recursive
@@ -49,15 +50,21 @@ if(GIT_FOUND AND EXISTS "${PROJECT_SOURCE_DIR}/.git")
     endif()
 endif()
 
-include(FetchContent)
-
-FetchContent_Declare(json URL https://github.com/nlohmann/json/releases/download/v3.11.3/json.tar.xz)
-FetchContent_MakeAvailable(json)
+find_package(nlohmann_json 3.11 CONFIG QUIET)
+if(NOT nlohmann_json_FOUND)
+    include(FetchContent)
+    FetchContent_Declare(json URL https://github.com/nlohmann/json/releases/download/v3.11.3/json.tar.xz)
+    FetchContent_MakeAvailable(json)
+endif()
 
 set(GLFW_BUILD_DOCS OFF CACHE BOOL "" FORCE)
 set(GLFW_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 set(GLFW_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
 set(GLFW_INSTALL OFF CACHE BOOL "" FORCE)
+# The bundled GLFW and Direct must use the same loader, including after wheel repair.
+if(NOT BUILD_SHARED_LIBS)
+    set(GLFW_VULKAN_STATIC ON)
+endif()
 add_subdirectory(extern/glfw3)
 
 add_subdirectory(extern/glm)
@@ -86,4 +93,11 @@ endif()
 
 set(CPACK_PROJECT_NAME ${PROJECT_NAME})
 set(CPACK_PROJECT_VERSION ${PROJECT_VERSION})
+set(CPACK_PACKAGE_NAME ${PROJECT_NAME}-sdk)
+set(CPACK_PACKAGE_VERSION ${PROJECT_VERSION})
+set(CPACK_PACKAGE_FILE_NAME "${CPACK_PACKAGE_NAME}-${PROJECT_VERSION}-${CMAKE_SYSTEM_NAME}-${CMAKE_SYSTEM_PROCESSOR}")
+set(CPACK_COMPONENTS_ALL sdk)
+set(CPACK_ARCHIVE_COMPONENT_INSTALL ON)
+set(CPACK_COMPONENTS_GROUPING ALL_COMPONENTS_IN_ONE)
+set(CPACK_COMPONENT_INCLUDE_TOPLEVEL_DIRECTORY ON)
 include(CPack)

@@ -826,14 +826,14 @@ public:
     /// @brief Load a Blender file from a stream
     SceneNode* loadBlender(std::istream& stream) { return loadBlender(stream, ResourceCollection::fileResolver()); }
     /// @brief Load a Blender file given a filename
-    SceneNode* HOTFISH_PUBLIC loadBlender(std::string_view filename) {
+    HOTFISH_PUBLIC SceneNode* loadBlender(std::string_view filename) {
         auto path = std::filesystem::path(filename);
         auto resolver = ResourceCollection::fileResolver(path.parent_path().string());
         auto file = resolver(filename, binary);
         return loadBlender(*file, resolver);
     }
     /// @brief Load a glTF file from a stream, with a resolver for external resources
-    SceneNode* HOTFISH_PUBLIC loadglTF(std::istream& stream, resource_resolver_t resolver);
+    HOTFISH_PUBLIC SceneNode* loadglTF(std::istream& stream, resource_resolver_t resolver);
     /// @brief Load a glTF file from a stream
     inline SceneNode* loadglTF(std::istream& stream) { return loadglTF(stream, ResourceCollection::fileResolver()); }
     /// @brief Load a glTF file given a filename

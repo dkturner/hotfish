@@ -6,6 +6,7 @@ set(python_binding_sources
     tensor.cc
 )
 pybind11_add_module(_hotfish MODULE ${python_binding_sources})
+target_include_directories(_hotfish PRIVATE "${PROJECT_SOURCE_DIR}/extern/dlpack/include")
 
 set(python_docstrings_fallback "${CMAKE_CURRENT_SOURCE_DIR}/generated")
 set(python_docstrings_header "hotfish_python_docstrings.hpp")
@@ -47,11 +48,18 @@ set_target_properties(_hotfish PROPERTIES
     OUTPUT_NAME "_hotfish"
 )
 
-if(UNIX AND NOT APPLE)
+if(APPLE)
+    set_target_properties(_hotfish PROPERTIES INSTALL_RPATH "@loader_path")
+elseif(UNIX)
     set_target_properties(_hotfish PROPERTIES
         BUILD_RPATH "\$ORIGIN"
         INSTALL_RPATH "\$ORIGIN"
     )
+endif()
+
+set(hotfish_python_library_name "$<TARGET_FILE_NAME:hotfish>")
+if(UNIX)
+    set(hotfish_python_library_name "$<TARGET_SONAME_FILE_NAME:hotfish>")
 endif()
 
 set(python_package "${CMAKE_CURRENT_BINARY_DIR}/hotfish")
@@ -61,7 +69,8 @@ foreach(module IN ITEMS __init__.py direct/__init__.py pyscene/__init__.py
 endforeach()
 add_custom_command(TARGET _hotfish POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:_hotfish> "${python_package}"
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:hotfish> "${python_package}"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:hotfish>
+            "${python_package}/${hotfish_python_library_name}"
 )
 
 if(HOTFISH_BUILD_TESTS AND BUILD_TESTING)
@@ -88,21 +97,19 @@ endif()
 
 include(GNUInstallDirs)
 
-# Install the extension and package files into a 'hotfish' package directory
+# Install the extension and its runtime library beside the Python modules.
 install(
     TARGETS _hotfish
-    LIBRARY DESTINATION hotfish
-    RUNTIME DESTINATION hotfish
-    ARCHIVE DESTINATION hotfish
+    LIBRARY DESTINATION hotfish COMPONENT python
+    RUNTIME DESTINATION hotfish COMPONENT python
 )
 
 install(
     DIRECTORY hotfish/
     DESTINATION hotfish
+    COMPONENT python
     FILES_MATCHING PATTERN "*.py"
 )
 
-install(
-    FILES $<TARGET_FILE:hotfish>
-    DESTINATION hotfish
-)
+install(FILES "$<TARGET_FILE:hotfish>" DESTINATION hotfish
+    RENAME "${hotfish_python_library_name}" COMPONENT python)

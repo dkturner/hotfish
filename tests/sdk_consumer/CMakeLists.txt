@@ -1,0 +1,9 @@
+cmake_minimum_required(VERSION 3.24)
+project(hotfish_sdk_consumer LANGUAGES CXX)
+
+find_package(hotfish CONFIG REQUIRED)
+add_executable(sdk_consumer main.cc)
+target_link_libraries(sdk_consumer PRIVATE hotfish::hotfish)
+
+enable_testing()
+add_test(NAME sdk_consumer COMMAND sdk_consumer)

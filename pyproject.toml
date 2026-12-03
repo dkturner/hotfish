@@ -1,18 +1,19 @@
 [build-system]
 requires = [
-  "scikit-build-core>=0.9",
+  "scikit-build-core>=0.11",
   "pybind11>=2.10",
 ]
 build-backend = "scikit_build_core.build"
 
 [project]
 name = "hotfish"
-version = "0.1.0"
+dynamic = ["version"]
 description = "Hotfish engine Python bindings"
 requires-python = ">=3.10"
 authors = [{ name = "David Turner" }]
 readme = "README.md"
-license = { text = "Apache Software License (Apache-2.0)" }
+license = "Apache-2.0"
+license-files = ["LICENSE"]
 classifiers = [
   "Programming Language :: Python :: 3",
   "Programming Language :: Python :: 3 :: Only",
@@ -21,10 +22,19 @@ classifiers = [
 
 [tool.scikit-build]
 build-dir = "build/skbuild-{wheel_tag}"
-cmake.minimum-version = "3.11"
+minimum-version = "build-system.requires"
+cmake.version = "CMakeLists.txt"
+install.components = ["python"]
+wheel.packages = []
 cmake.args = [
   "-DHOTFISH_BUILD_SAMPLES=OFF",
   "-DHOTFISH_BUILD_TESTS=OFF",
   "-DHOTFISH_BUILD_DOC=OFF",
   "-DHOTFISH_BUILD_PYTHON=ON",
+  "-DHOTFISH_ENABLE_CUDA=OFF",
 ]
+
+[tool.scikit-build.metadata.version]
+provider = "scikit_build_core.metadata.regex"
+input = "CMakeLists.txt"
+regex = '^project\(hotfish VERSION (?P<value>[0-9.]+) '
