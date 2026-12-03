@@ -351,6 +351,36 @@ void main() { output_data.values[gl_GlobalInvocationID.x] = 4.0 + gl_GlobalInvoc
         with self.assertRaises(IndexError):
             edges[:, 2]
 
+    def test_tensor_sequence(self):
+        try:
+            device = direct.Device(validation=True)
+        except RuntimeError as error:
+            if str(error) == "no Vulkan compute device found":
+                self.skipTest(str(error))
+            raise
+        x = tensor.input("x", (2,))
+        state = tensor.Tensor(device, (2,), hostVisible=True)
+        scratch = tensor.Tensor(device, (2,))
+        sequence = tensor.Sequence()
+        bindings = [state.view]
+        sequence.append(tensor.compile(device, [x], [x + 1]), bindings, [scratch.view])
+        sequence.append(tensor.compile(device, [x], [x * 2]), [scratch.view], [state.view])
+        bindings.clear()
+        del scratch
+        state.view.buffer.setData(0, struct.pack("=2f", 1, 2))
+        with state.external_access() as access:
+            self.assertEqual(access.__dlpack_device__(), (1, 0))
+            self.assertIn('"dltensor"', repr(access.__dlpack__()))
+            self.assertIn('"dltensor_versioned"', repr(access.__dlpack__(max_version=(1, 0))))
+            with self.assertRaises(BufferError):
+                access.__dlpack__(copy=True)
+            with self.assertRaisesRegex(RuntimeError, "external tensor access"):
+                sequence.run(device)
+        with self.assertRaisesRegex(RuntimeError, "enter the external"):
+            access.__dlpack__()
+        sequence.run(device, repetitions=3)
+        self.assertEqual(struct.unpack("=2f", state.view.buffer.getData()), (22, 30))
+
 
 def render_targets(window, holder):
     faces = (direct.CubeFace.POSITIVE_X, direct.CubeFace.NEGATIVE_X,
@@ -507,12 +537,17 @@ def render():
     indices = tensor.Tensor(holder, (shape[0],), dtype=hotfish.DType.uint32)
     indices.view.buffer.setData(0, struct.pack(f"={shape[0]}I", *range(shape[0])))
     vertices = tensor.Tensor(holder, shape)
+    deformed = tensor.Tensor(holder, shape)
     x = tensor.input("position", shape)
     index = tensor.input("index", (shape[0],), dtype=hotfish.DType.uint32)
     scale = tensor.parameter("scale")
     # Exercise multi-dispatch recording before rendering the output as vertices.
     scaled = tensor.scatter_sum(index, x * scale, size=shape[0])
     deform = tensor.compile(holder, inputs=[x, index, scale], outputs=[scaled])
+    publish = tensor.compile(holder, inputs=[x], outputs=[x])
+    deformation = tensor.Sequence()
+    deformation.append(deform, [positions.view, indices.view, 1.05], [deformed.view])
+    deformation.append(publish, [deformed.view], [vertices.view])
     builder = scene.addRenderer()
     drawable_id = builder.addDrawable(mesh)
     builder.bindVertexBuffer(mesh, "position", vertices.view.buffer)
@@ -533,7 +568,7 @@ def render():
     model = canvas.PropertyBag(teapot={"name": "Python teapot", "price": [{"x": 15, "y": 30}, {"x": 400, "y": 100}]})
     window.pollEvents()
     with direct.DrawScope(window) as frame:
-        deform.record(frame, [positions.view, indices.view, 1.05], [vertices.view])
+        deformation.record(frame)
         ui.update(frame, model)
         drawable.draw(frame)
         ui.draw(frame)

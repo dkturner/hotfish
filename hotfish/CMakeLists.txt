@@ -8,6 +8,7 @@ set(hotfish_SOURCES
     base64.cc
     window.cc
     cuda.cc 
+    cuda_buffer.cc
     pipeline.cc 
     compute.cc
     swapchain.cc 

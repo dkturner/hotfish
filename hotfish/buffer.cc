@@ -1,5 +1,6 @@
 #define HOTFISH_SAUCE
 #include "common.hpp"
+#include <atomic>
 #include <cstring>
 #ifdef _WIN64
 #define WIN32_LEAN_AND_MEAN
@@ -103,6 +104,58 @@ void AllocationManager::ensureStagingCapacity(size_t size) {
     }
 }
 
+void _handoffBuffer(IVulkanDevice& device, VkBuffer buffer, bool toExternal, bool cuda, VkSemaphore semaphore) {
+    VkCommandBuffer command = VK_NULL_HANDLE;
+    VkFence fence = VK_NULL_HANDLE;
+    DisposalGuard cleanup;
+    cleanup.guard([&] {
+        if (fence)
+            vkDestroyFence(device.vkDevice, fence, nullptr);
+        if (command)
+            vkFreeCommandBuffers(device.vkDevice, device.vkCommandPool(), 1, &command);
+    });
+    VkCommandBufferAllocateInfo allocation{
+        .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, .commandPool = device.vkCommandPool(),
+        .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY, .commandBufferCount = 1,
+    };
+    guard_config("allocating a buffer handoff command", vkAllocateCommandBuffers(device.vkDevice, &allocation, &command));
+    VkCommandBufferBeginInfo begin{
+        .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
+    };
+    guard_config("beginning a buffer handoff", vkBeginCommandBuffer(command, &begin));
+    const auto deviceFamily = cuda ? device.vkGraphicsQueueFamily() : VK_QUEUE_FAMILY_IGNORED;
+    const uint32_t externalFamily = cuda ? VK_QUEUE_FAMILY_EXTERNAL : VK_QUEUE_FAMILY_IGNORED;
+    const VkAccessFlags gpuAccess = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+    const VkAccessFlags externalAccess = cuda ? 0 : VK_ACCESS_HOST_READ_BIT | VK_ACCESS_HOST_WRITE_BIT;
+    const VkPipelineStageFlags gpuStage = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+    const VkPipelineStageFlags externalStage = !cuda ? VK_PIPELINE_STAGE_HOST_BIT
+        : toExternal ? VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT : VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
+    VkBufferMemoryBarrier barrier{
+        .sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,
+        .srcAccessMask = toExternal ? gpuAccess : externalAccess,
+        .dstAccessMask = toExternal ? externalAccess : gpuAccess,
+        .srcQueueFamilyIndex = toExternal ? deviceFamily : externalFamily,
+        .dstQueueFamilyIndex = toExternal ? externalFamily : deviceFamily,
+        .buffer = buffer, .offset = 0, .size = VK_WHOLE_SIZE,
+    };
+    vkCmdPipelineBarrier(command, toExternal ? gpuStage : externalStage, toExternal ? externalStage : gpuStage,
+                         0, 0, nullptr, 1, &barrier, 0, nullptr);
+    guard_config("ending a buffer handoff", vkEndCommandBuffer(command));
+    VkFenceCreateInfo fenceInfo{.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+    guard_config("creating a buffer handoff fence", vkCreateFence(device.vkDevice, &fenceInfo, nullptr, &fence));
+    const bool wait = semaphore && !toExternal;
+    const bool signal = semaphore && toExternal;
+    VkSubmitInfo submission{
+        .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
+        .waitSemaphoreCount = wait ? 1u : 0u, .pWaitSemaphores = wait ? &semaphore : nullptr,
+        .pWaitDstStageMask = wait ? &gpuStage : nullptr,
+        .commandBufferCount = 1, .pCommandBuffers = &command,
+        .signalSemaphoreCount = signal ? 1u : 0u, .pSignalSemaphores = signal ? &semaphore : nullptr,
+    };
+    guard_config("submitting a buffer handoff", vkQueueSubmit(device.vkGraphicsQueue(), 1, &submission, fence));
+    guard_config("waiting for a buffer handoff", vkWaitForFences(device.vkDevice, 1, &fence, VK_TRUE, UINT64_MAX));
+}
+
 void AllocationManager::stageData(VkBuffer target, size_t offset, const void* source, size_t size) {
     ensureStagingCapacity(size);
     std::memcpy(transferData, source, size);
@@ -131,7 +184,7 @@ size_t AllocationManager::stageData(VkBuffer target, size_t offset, hotfish::Dat
 class VulkanBuffer : public IBuffer {
 public:
     VulkanBuffer(IVulkanDevice* device, size_t size, hotfish::BufferUsage usage)
-        : IBuffer(size), bufferUsage(usage) {
+        : IBuffer(size), bufferUsage(usage), device(device) {
         ltrace();
         this->bufferSize = size;
         this->allocMgr = device->allocMgr();
@@ -142,17 +195,31 @@ public:
         if (usage.writable())
             bufferInfo.usage |= VK_BUFFER_USAGE_TRANSFER_DST_BIT;                           
         bufferInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+        if (usage.has(hotfish::BufferUsageFlag::CudaShared)) {
+            if (usage.shared())
+                throw std::invalid_argument("select either host-shared or CUDA-shared memory");
+            cuda = _allocateCudaSharedBuffer(*device, bufferInfo);
+            vkBuffer = cuda->buffer;
+            return;
+        }
         VmaAllocationCreateInfo allocInfo {};
         allocInfo.usage = VMA_MEMORY_USAGE_AUTO;
-        if (usage.shared())
+        if (usage.shared()) {
             allocInfo.flags =
                 VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT |
                 VMA_ALLOCATION_CREATE_MAPPED_BIT;
+            allocInfo.preferredFlags = VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+        }
         VmaAllocationInfo resultInfo;
-        if (vmaCreateBuffer(allocMgr->allocator, &bufferInfo,
-                            &allocInfo, &vkBuffer, &allocation, &resultInfo) < 0)
+        // CPU tensor consumers can require SIMD-aligned host storage.
+        const VkDeviceSize minimumAlignment = usage.shared() ? 64 : 1;
+        if (vmaCreateBufferWithAlignment(allocMgr->allocator, &bufferInfo, &allocInfo, minimumAlignment,
+                                         &vkBuffer, &allocation, &resultInfo) < 0)
             throw std::runtime_error("failed to allocate device memory");
         this->pData = reinterpret_cast<uint8_t*>(resultInfo.pMappedData);
+        VkMemoryPropertyFlags properties;
+        vmaGetMemoryTypeProperties(allocMgr->allocator, resultInfo.memoryType, &properties);
+        coherent = (properties & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) != 0;
     }
 
     virtual ~VulkanBuffer() {
@@ -161,6 +228,8 @@ public:
     }
 
     VkDeviceMemory deviceMemory() override {
+        if (cuda)
+            return cuda->memory;
         VmaAllocationInfo info;
         vmaGetAllocationInfo(allocMgr->allocator, allocation, &info);
         return info.deviceMemory;
@@ -168,7 +237,31 @@ public:
 
     hotfish::BufferUsage usage() const override { return bufferUsage; }
 
+    ExternalMemory beginExternalAccess() override {
+        checkAccess();
+        device->requireNoActiveFrame();
+        if (!cuda && (!pData || !coherent))
+            throw std::logic_error("external access requires host-coherent or CUDA-shared storage");
+        if (external.exchange(true))
+            throw std::logic_error("buffer is currently held for external tensor access");
+        if (cuda)
+            return cuda->acquire();
+        _handoffBuffer(*device, vkBuffer, true, false);
+        return {pData, -1};
+    }
+
+    void endExternalAccess() override {
+        if (!external)
+            throw std::logic_error("buffer has no active external access");
+        device->requireNoActiveFrame();
+        if (cuda)
+            cuda->release();
+        // Coherent host writes made before submission are made available by queue submission.
+        external = false;
+    }
+
     void getData(size_t offset, char* bytes, size_t byteCount) override {
+        checkAccess();
         if (!pData)
             throw std::logic_error("buffer is not host-visible");
         if (offset > bufferSize || byteCount > bufferSize - offset)
@@ -181,12 +274,21 @@ public:
     }
 
 protected:
+    void validateAccess() const override {
+        if (external)
+            throw std::logic_error("buffer is currently held for external tensor access");
+    }
+
     void dispose(bool disposing) override {
         ltrace();
-        vmaDestroyBuffer(allocMgr->allocator, vkBuffer, allocation);
+        if (cuda)
+            cuda.reset();
+        else
+            vmaDestroyBuffer(allocMgr->allocator, vkBuffer, allocation);
     }
 
     void setData(size_t offset, const char* bytes, size_t byteCount) override {
+        checkAccess();
         if (pData != nullptr) {
             std::memcpy(pData + offset, bytes, byteCount);
             guard_config("flushing host writes",
@@ -196,6 +298,7 @@ protected:
     }
 
     size_t setData(size_t offset, hotfish::DataStream* stream) override {
+        checkAccess();
         if (offset >= bufferSize) {
             hf_dbg("buffer", "Attempt to write past the end of a buffer");
             return 0;
@@ -233,14 +336,19 @@ protected:
     }
 
     char* hostPointer() override {
+        checkAccess();
         return (char*)pData;
     }
 
 private:
     hotfish::BufferUsage bufferUsage;
+    IVulkanDevice* device;
     AllocationManager* allocMgr;
-    VmaAllocation allocation;
-    uint8_t* pData;
+    VmaAllocation allocation = nullptr;
+    uint8_t* pData = nullptr;
+    std::unique_ptr<CudaSharedAllocation> cuda;
+    bool coherent = false;
+    std::atomic<bool> external = false;
     size_t bufferSize;
     std::list<size_t> streams;
 };

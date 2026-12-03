@@ -1,11 +1,128 @@
 #include "bindings.hpp"
 
+#include <dlpack/dlpack.h>
 #include <hotfish/tensor.hpp>
 #include <pybind11/operators.h>
 #include <pybind11/stl.h>
 
 namespace hotfish::python {
 namespace {
+
+template <typename Managed>
+struct DLPackExport {
+    py::object owner;
+    std::vector<int64_t> shape, strides;
+    Managed managed{};
+
+    static void release(Managed* tensor) {
+        py::gil_scoped_acquire lock;
+        delete static_cast<DLPackExport*>(tensor->manager_ctx);
+    }
+};
+
+class ExternalAccess {
+public:
+    explicit ExternalAccess(py::object owner) : owner(std::move(owner)) {}
+
+    ~ExternalAccess() {
+        if (memory.data) {
+            try {
+                close();
+            } catch (const std::exception& error) {
+                PyErr_SetString(PyExc_RuntimeError, error.what());
+                PyErr_WriteUnraisable(owner.ptr());
+            }
+        }
+    }
+
+    ExternalAccess& open() {
+        if (handoff || memory.data)
+            throw std::logic_error("external tensor access is already active");
+        transfer([&](tensor::Tensor& storage) { memory = storage.beginExternalAccess(); });
+        return *this;
+    }
+
+    void close() {
+        if (handoff)
+            throw std::logic_error("an external tensor handoff is already in progress");
+        if (memory.data)
+            transfer([&](tensor::Tensor& storage) { storage.endExternalAccess(); memory = {}; });
+    }
+
+    std::pair<int, int> device() const {
+        if (handoff || !memory.data)
+            throw std::logic_error("enter the external tensor access context before exporting DLPack");
+        return memory.cudaDevice >= 0 ? std::pair<int, int>{kDLCUDA, memory.cudaDevice}
+                                     : std::pair<int, int>{kDLCPU, 0};
+    }
+
+    py::capsule dlpack(std::optional<std::pair<uint32_t, uint32_t>> version,
+                       std::optional<std::pair<int, int>> requested, std::optional<bool> copy) const {
+        const auto actual = device();
+        if (copy.value_or(false) || (requested && *requested != actual)) {
+            PyErr_SetString(PyExc_BufferError, "external tensor access can only export the existing storage and device");
+            throw py::error_already_set();
+        }
+        if (version && version->first >= DLPACK_MAJOR_VERSION) {
+            auto minor = version->first == DLPACK_MAJOR_VERSION
+                ? std::min(version->second, uint32_t(DLPACK_MINOR_VERSION)) : uint32_t(DLPACK_MINOR_VERSION);
+            return capsule<DLManagedTensorVersioned>({DLPACK_MAJOR_VERSION, minor});
+        }
+        return capsule<DLManagedTensor>({});
+    }
+
+private:
+    py::object owner;
+    tensor::Tensor::ExternalMemory memory{};
+    bool handoff = false;
+
+    void transfer(auto operation) {
+        auto& storage = owner.cast<tensor::Tensor&>();
+        handoff = true;
+        try {
+            py::gil_scoped_release unlock;
+            operation(storage);
+        } catch (...) {
+            handoff = false;
+            throw;
+        }
+        handoff = false;
+    }
+
+    template <typename Managed>
+    static const char* capsuleName() {
+        if constexpr (std::is_same_v<Managed, DLManagedTensorVersioned>)
+            return "dltensor_versioned";
+        return "dltensor";
+    }
+
+    template <typename Managed>
+    py::capsule capsule(DLPackVersion version) const {
+        const auto& view = owner.cast<const tensor::Tensor&>().view();
+        const auto [type, index] = device();
+        auto exported = std::make_unique<DLPackExport<Managed>>();
+        exported->owner = owner;
+        exported->shape.assign(view.shape().begin(), view.shape().end());
+        exported->strides.assign(view.strides().begin(), view.strides().end());
+        auto& managed = exported->managed;
+        managed.manager_ctx = exported.get();
+        managed.deleter = DLPackExport<Managed>::release;
+        managed.dl_tensor = {
+            .data = memory.data, .device = {static_cast<DLDeviceType>(type), index},
+            .ndim = static_cast<int32_t>(exported->shape.size()),
+            .dtype = {static_cast<uint8_t>(view.dtype() == DType::float32 ? kDLFloat : kDLUInt), 32, 1},
+            .shape = exported->shape.data(), .strides = exported->strides.data(), .byte_offset = 0,
+        };
+        if constexpr (std::is_same_v<Managed, DLManagedTensorVersioned>)
+            managed.version = version;
+        auto result = py::capsule(&managed, capsuleName<Managed>(), [](PyObject* capsule) {
+            if (PyCapsule_IsValid(capsule, capsuleName<Managed>()))
+                DLPackExport<Managed>::release(static_cast<Managed*>(PyCapsule_GetPointer(capsule, capsuleName<Managed>())));
+        });
+        exported.release();
+        return result;
+    }
+};
 
 tensor::Expr subscript(tensor::Expr expression, const py::object& key) {
     if (py::isinstance<tensor::Expr>(key))
@@ -60,15 +177,28 @@ void bindTensor(py::module_& root) {
         .def_property_readonly("byteSize", [](const TensorView& view) { return view.region().byteSize; })
         .def_property_readonly("buffer", [](const TensorView& view) { return view.region().buffer; },
                                Policy::reference_internal);
+    py::class_<ExternalAccess>(module, "ExternalAccess", "Exclusive access to tensor storage from another framework.")
+        .def("__enter__", &ExternalAccess::open, Policy::reference_internal)
+        .def("__exit__", [](ExternalAccess& access, py::object, py::object, py::object) { access.close(); })
+        .def("__dlpack_device__", &ExternalAccess::device)
+        .def("__dlpack__", [](const ExternalAccess& access, py::object, std::optional<std::pair<uint32_t, uint32_t>> version,
+                             std::optional<std::pair<int, int>> device, std::optional<bool> copy) {
+            return access.dlpack(version, device, copy);
+        }, py::arg("stream") = py::none(), py::kw_only(), py::arg("max_version") = py::none(),
+           py::arg("dl_device") = py::none(), py::arg("copy") = py::none());
     py::class_<Tensor>(module, "Tensor", HF_DOC(hotfish::tensor::Tensor))
-        .def(py::init([](ResourceGroup& resources, Shape shape, bool hostVisible, DType dtype) {
+        .def(py::init([](ResourceGroup& resources, Shape shape, bool hostVisible, DType dtype, bool cudaShared) {
             auto usage = BufferUsage{};
             if (hostVisible)
-                usage = BufferUsage(uint32_t(usage) | uint32_t(BufferUsageFlag::Shared));
+                usage = usage | BufferUsageFlag::Shared;
+            if (cudaShared)
+                usage = usage | BufferUsageFlag::CudaShared;
             return Tensor(resources, std::move(shape), usage, dtype);
         }), py::arg("resources"), py::arg("shape"), py::kw_only(), py::arg("hostVisible") = false,
-            py::arg("dtype") = DType::float32, py::keep_alive<1, 2>())
-        .def_property_readonly("view", &Tensor::view, Policy::reference_internal);
+            py::arg("dtype") = DType::float32, py::arg("cudaShared") = false, py::keep_alive<1, 2>())
+        .def_property_readonly("view", &Tensor::view, Policy::reference_internal)
+        .def("external_access", [](py::object self) { return std::make_unique<ExternalAccess>(std::move(self)); },
+             "Return a context manager that hands this allocation to a DLPack consumer.");
 
     py::class_<Expr>(module, "Expr", HF_DOC(hotfish::tensor::Expr))
         .def(py::init<float>(), py::arg("constant"))
@@ -110,6 +240,23 @@ void bindTensor(py::module_& root) {
                           const std::vector<TensorView>& outputs) {
             program.record(frame.get(), inputs, outputs);
         }, HF_DOC(hotfish::tensor::Program::record), py::arg("frame"), py::arg("inputs"), py::arg("outputs"));
+
+    py::class_<Sequence>(module, "Sequence", HF_DOC(hotfish::tensor::Sequence))
+        .def(py::init<>())
+        .def("append", [](py::object self, const Program& program, const py::sequence& inputs,
+                          const py::sequence& outputs) {
+            const auto inputSnapshot = py::tuple(inputs), outputSnapshot = py::tuple(outputs);
+            auto in = inputSnapshot.cast<std::vector<Argument>>();
+            auto out = outputSnapshot.cast<std::vector<TensorView>>();
+            self.cast<Sequence&>().append(program, in, out);
+            py::detail::keep_alive_impl(self, inputSnapshot);
+            py::detail::keep_alive_impl(self, outputSnapshot);
+        }, HF_DOC(hotfish::tensor::Sequence::append), py::arg("program"), py::arg("inputs"), py::arg("outputs"),
+           py::keep_alive<1, 2>())
+        .def("run", &Sequence::run, HF_DOC(hotfish::tensor::Sequence::run), py::arg("device"), py::arg("repetitions") = 1)
+        .def("record", [](const Sequence& sequence, PythonDrawContext& frame, uint32_t repetitions) {
+            sequence.record(frame.get(), repetitions);
+        }, HF_DOC(hotfish::tensor::Sequence::record), py::arg("frame"), py::arg("repetitions") = 1);
 }
 
 } // namespace hotfish::python

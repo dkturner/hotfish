@@ -139,6 +139,7 @@ void bindDirect(py::module_& root) {
         .value("STORAGE", BufferUsageFlag::Storage).value("INDICES", BufferUsageFlag::Indices)
         .value("VERTICES", BufferUsageFlag::Vertices).value("WRITABLE", BufferUsageFlag::Writable)
         .value("SHARED", BufferUsageFlag::Shared)
+        .value("CUDA_SHARED", BufferUsageFlag::CudaShared, HF_DOC(hotfish::BufferUsageFlag::CudaShared))
         .def(py::self | py::self)
         .def(py::self & py::self);
     py::enum_<PrimitiveTopology>(module, "PrimitiveTopology", HF_DOC(hotfish::PrimitiveTopology))

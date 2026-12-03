@@ -29,9 +29,20 @@ private:
 /// Owns packed tensor storage allocated from a Direct resource group.
 class Tensor {
 public:
+    struct ExternalMemory {
+        void* data;
+        int cudaDevice; ///< CUDA device index, or -1 for host memory.
+    };
+
     HOTFISH_PUBLIC Tensor(ResourceGroup& resources, Shape shape, BufferUsage usage = {},
                           DType dtype = DType::float32);
     const TensorView& view() const { return values; }
+
+    /// Wait for Vulkan and hand the storage over to the host or CUDA runtime.
+    /// Requires host-coherent Shared storage or a CudaShared allocation. Finish recording frames first.
+    HOTFISH_PUBLIC ExternalMemory beginExternalAccess();
+    /// Complete external work and return the allocation to Vulkan.
+    HOTFISH_PUBLIC void endExternalAccess();
 
 private:
     std::unique_ptr<ResourceGroup> resources;
@@ -123,18 +134,41 @@ public:
 
 private:
     struct Impl;
-    std::unique_ptr<Impl> impl;
-    explicit Program(std::unique_ptr<Impl> impl);
+    std::shared_ptr<const Impl> impl;
+    explicit Program(std::shared_ptr<const Impl> impl);
     static Program make(ResourceGroup& resources, std::span<const Expr> inputs,
                         std::span<const Expr> outputs);
 
     friend HOTFISH_PUBLIC Program compile(ResourceGroup& resources, std::span<const Expr> inputs,
                                          std::span<const Expr> outputs);
+    friend class Sequence;
 };
 
 /// Compile symbolic expressions into Vulkan dispatches. Arguments are bound in declaration order.
 HOTFISH_PUBLIC Program compile(ResourceGroup& resources, std::span<const Expr> inputs,
                                std::span<const Expr> outputs);
+
+/// An ordered list of tensor programs bound to persistent buffers and scalar values.
+class Sequence {
+public:
+    HOTFISH_PUBLIC Sequence();
+    HOTFISH_PUBLIC ~Sequence();
+    HOTFISH_PUBLIC Sequence(Sequence&&) noexcept;
+    HOTFISH_PUBLIC Sequence& operator=(Sequence&&) noexcept;
+
+    /// Append a program with fixed inputs and outputs. The program stays alive with the sequence.
+    /// The caller owns the bound buffers. A stage's outputs may not overlap its own bindings.
+    HOTFISH_PUBLIC void append(const Program& program, std::span<const Argument> inputs,
+                               std::span<const TensorView> outputs);
+    /// Submit the sequence as one batch, in order, and wait for completion.
+    HOTFISH_PUBLIC void run(Device& device, uint32_t repetitions = 1) const;
+    /// Record the sequence before the frame's first render pass.
+    HOTFISH_PUBLIC void record(DrawContext& frame, uint32_t repetitions = 1) const;
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl;
+};
 
 } // namespace hotfish::tensor
 

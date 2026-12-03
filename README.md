@@ -156,3 +156,51 @@ springs = tensor.compile(device, inputs=[x, edges, rest, stiffness], outputs=[ne
 Bind the edges with a `Tensor` or `TensorView` of dtype `DType.uint32`. The output can feed an Euler program through the same GPU buffer. C++ provides `select` and `unsqueeze` for the fixed column and size-one axis operations used here.
 
 Gather replaces the leading axis with the index shape and yields zero for out-of-range indices. Scatter replaces a matching prefix of the values shape with one destination axis, sums repeated destinations, and skips out-of-range indices. Floating-point scatter sums may vary slightly with GPU accumulation order. `Program.shaders` lists generated GLSL in execution order.
+
+### Ordered updates to persistent state
+
+Bind compiled programs to buffers and scalars with `Sequence.append`. Each stage sees writes from earlier stages. Repeating a sequence reuses the same storage, including temporary buffers. The two stages below read persistent positions and then write the result back to the same allocation.
+
+```python
+next_positions = tensor.Tensor(device, (3,))
+publish = tensor.compile(device, inputs=[x], outputs=[x])
+step = tensor.Sequence()
+step.append(next_x, [positions.view, 0.25], [next_positions.view])
+step.append(publish, [next_positions.view], [positions.view])
+step.run(device, repetitions=8)
+```
+
+`Sequence.run` submits all repetitions in one batch. Use `step.record(frame, repetitions=8)` before the first render pass to make the new positions available to rendering in the same frame. In C++, `hotfish::tensor::Sequence` exposes the same `append`, `run`, and `record` methods. Keep the device and bound buffers alive. Each program's output regions must be disjoint from its inputs and other outputs. Use a temporary and a later stage when a computation needs to read and then overwrite persistent state.
+
+### Share storage with PyTorch and TensorFlow
+
+Create a Hotfish tensor with `hostVisible=True` for zero-copy interchange using host-coherent memory. For a CUDA device pointer on Linux, build the library and bindings with `HOTFISH_ENABLE_CUDA=ON` and use `cudaShared=True`. Vulkan and CUDA must select the same NVIDIA GPU and support external memory and semaphore file descriptors.
+
+```python
+import torch
+
+with positions.external_access() as shared:
+    torch_positions = torch.from_dlpack(shared)
+    torch_positions.add_(1)
+
+step.run(device)
+
+with positions.external_access():
+    print(torch_positions.tolist())
+```
+
+The equivalent TensorFlow import uses an eager tensor and a DLPack capsule.
+
+```python
+import tensorflow as tf
+
+with positions.external_access() as shared:
+    tf_positions = tf.experimental.dlpack.from_dlpack(shared.__dlpack__())
+    print(tf.reduce_sum(tf_positions).numpy())
+```
+
+Use framework aliases only while the allocation has an active `external_access()` context. Framework aliases keep the allocation alive. A PyTorch alias can be used again in later contexts. Create a fresh TensorFlow alias in each context because TensorFlow treats eager tensors as immutable and may reuse an earlier host readback.
+
+Leave the context before binding the shared tensor to a Hotfish dispatch or frame. Finish recording any open frame before a handoff, and serialize Hotfish calls on the device. CUDA handoffs wait for outstanding work on either side, including work on framework-created streams. Complete asynchronous CPU work before leaving a host-memory context. The shared allocation is created by Hotfish. Importing an existing framework allocation requires a copy into Hotfish storage.
+
+The optional framework tests run with `python tests/tensor_interop.py torch` or `python tests/tensor_interop.py tensorflow`. Add `--cuda` with a CUDA-enabled build on compatible hardware. [PyTorch DLPack](https://docs.pytorch.org/docs/stable/dlpack.html) · [TensorFlow DLPack](https://www.tensorflow.org/api_docs/python/tf/experimental/dlpack/from_dlpack)

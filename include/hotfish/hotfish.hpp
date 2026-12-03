@@ -408,6 +408,7 @@ enum class BufferUsageFlag : uint32_t {
     Vertices = 0x00080,  ///< Vertex buffer
     Writable = 0x10000,  ///< Buffer can be written to multiple times
     Shared = 0x20000,    ///< Buffer is in shared memory
+    CudaShared = 0x40000, ///< Allocate dedicated Vulkan memory that CUDA can import.
 };
 
 /// @brief Flag union
@@ -437,7 +438,9 @@ public:
     BufferUsage(uint32_t bits) : bits(bits) {}
 
     /// @brief `true` if the buffer can be written to
-    constexpr bool writable() const noexcept { return bits & uint32_t(BufferUsageFlag::Writable | BufferUsageFlag::Shared); }
+    constexpr bool writable() const noexcept {
+        return bits & uint32_t(BufferUsageFlag::Writable | BufferUsageFlag::Shared | BufferUsageFlag::CudaShared);
+    }
     /// @brief `true` if the buffer is in shared memory
     constexpr bool shared() const noexcept { return bits & uint32_t(BufferUsageFlag::Shared); }
     /// @brief Test whether a specific flag (or set of flags) is set

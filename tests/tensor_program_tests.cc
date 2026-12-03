@@ -164,6 +164,50 @@ void main() {
         }));
     };
 
+    "sequences ordered programs over reusable state and rejects external access conflicts"_test = [&] {
+        constexpr auto visible = BufferUsageFlag::Storage | BufferUsageFlag::Shared;
+        Tensor state(*device, {3}, visible), temporary(*device, {3});
+        const std::array initial{1.f, 2.f, 3.f};
+        upload(state, std::span<const float>(initial));
+
+        Sequence advance;
+        const auto x = input("state", {3});
+        {
+            const auto delta = parameter("delta");
+            auto increment = compile(*device, std::array{x, delta}, std::array{x + delta});
+            auto doubleValue = compile(*device, std::array{x}, std::array{x * 2.f});
+            expect(throws<std::invalid_argument>([&] {
+                advance.append(doubleValue, std::array<Argument, 1>{state.view()}, std::array{state.view()});
+            }));
+            advance.append(increment, std::array<Argument, 2>{state.view(), 1.f}, std::array{temporary.view()});
+            advance.append(doubleValue, std::array<Argument, 1>{temporary.view()}, std::array{state.view()});
+        }
+        advance.run(*device, 0);
+        expect(std::ranges::equal(download<float>(state), initial));
+        advance.run(*device, 3);
+        expect(std::ranges::equal(download<float>(state), std::array{22.f, 30.f, 38.f}));
+
+        auto memory = state.beginExternalAccess();
+        expect(memory.cudaDevice == -1);
+        auto numbers = std::span(static_cast<float*>(memory.data), 3);
+        expect(std::ranges::equal(numbers, std::array{22.f, 30.f, 38.f}));
+        expect(throws<std::logic_error>([&] { advance.run(*device); }));
+        expect(throws<std::logic_error>([&] { state.beginExternalAccess(); }));
+        expect(throws<std::logic_error>([&] { download<float>(state); }));
+        numbers[0] = 0;
+        state.endExternalAccess();
+        advance.run(*device);
+        expect(std::ranges::equal(download<float>(state), std::array{2.f, 62.f, 78.f}));
+
+        Sequence expired;
+        auto copy = compile(*device, std::array{x}, std::array{x});
+        {
+            Tensor shortLived(*device, {3});
+            expired.append(copy, std::array<Argument, 1>{state.view()}, std::array{shortLived.view()});
+        }
+        expect(throws<std::logic_error>([&] { expired.run(*device); }));
+    };
+
     "indexed spring forces feed Euler through a GPU buffer"_test = [&] {
         constexpr uint32_t particles = 5, springs = 129;
         constexpr float stiffness = 0.25f, rest = 1.f, dt = 0.125f, epsilon = 1e-6f;

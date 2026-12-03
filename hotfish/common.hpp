@@ -96,6 +96,9 @@ public:
     virtual bool supportsCompute() const { return true; }
     virtual VkQueue vkGraphicsQueue() = 0;
     virtual VkCommandPool vkCommandPool() = 0;
+    virtual VkPhysicalDevice vkPhysicalDevice() = 0;
+    virtual uint32_t vkGraphicsQueueFamily() const = 0;
+    virtual void requireNoActiveFrame() const {}
     virtual AllocationManager* allocMgr() = 0;
     virtual VkPhysicalDeviceProperties* vkDeviceProperties() = 0;
 };
@@ -119,11 +122,17 @@ class HOTFISH_LOCAL IResourceOwner : public std::enable_shared_from_this<IResour
     void detach(IResourceOwner* child);
     std::shared_ptr<ResourceGroupStorage> activeGroup() const;
     void dependOn(std::shared_ptr<IResourceOwner> resource);
+    void checkAccess() const {
+        validateAccess();
+        for (const auto& dependency : resourceDependencies)
+            dependency->checkAccess();
+    }
     const auto& dependencyGroups() const { return resourceGroups; }
     virtual void retire() {}
 
 protected:
     virtual void dispose(bool disposing) = 0;
+    virtual void validateAccess() const {}
 
 private:
     friend class IResourceGroup;
@@ -269,12 +278,27 @@ class HOTFISH_LOCAL IDrawContext : public hotfish::DrawContext,
 
 class HOTFISH_LOCAL IBuffer : public hotfish::Buffer, public IResourceOwner {
    public:
+    struct ExternalMemory { void* data; int cudaDevice; };
     VkBuffer vkBuffer;
     IBuffer(size_t size) : hotfish::Buffer(size) {}
     virtual VkDeviceMemory deviceMemory() = 0;
     virtual char* hostPointer() = 0;
     virtual hotfish::BufferUsage usage() const = 0;
+    virtual ExternalMemory beginExternalAccess() = 0;
+    virtual void endExternalAccess() = 0;
 };
+
+class HOTFISH_LOCAL CudaSharedAllocation {
+public:
+    virtual ~CudaSharedAllocation() = default;
+    VkBuffer buffer = VK_NULL_HANDLE;
+    VkDeviceMemory memory = VK_NULL_HANDLE;
+    virtual IBuffer::ExternalMemory acquire() = 0;
+    virtual void release() = 0;
+};
+
+std::unique_ptr<CudaSharedAllocation> _allocateCudaSharedBuffer(IVulkanDevice&, const VkBufferCreateInfo&);
+void _handoffBuffer(IVulkanDevice&, VkBuffer, bool toExternal, bool cuda, VkSemaphore = VK_NULL_HANDLE);
 
 class HOTFISH_LOCAL IComputePipeline : public hotfish::ComputePipeline, public IResourceOwner {
 public:
@@ -366,7 +390,6 @@ private:
 class HOTFISH_LOCAL IVulkanWindow : public hotfish::Window, public IVulkanDevice {
    public:
     virtual uint8_t* vkDeviceUUID() = 0;
-    virtual VkPhysicalDevice vkPhysicalDevice() = 0;
     virtual VkSurfaceKHR vkSurface() = 0;
     virtual const QueueFamilyIndices& vkQueueIndices() = 0;
     virtual const SwapchainSupportDetails& vkSwapchainSupport() = 0;

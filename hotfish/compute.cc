@@ -176,6 +176,7 @@ void _submitCompute(IVulkanDevice& device, std::span<const ComputeDispatch> comm
     };
     guard_config("starting compute command buffer", vkBeginCommandBuffer(buffer, &begin));
     auto retain = [&](IResourceOwner& resource) {
+        resource.checkAccess();
         auto group = resource.activeGroup();
         if (!group || group->device != &device)
             throw std::invalid_argument("compute resource belongs to another device");

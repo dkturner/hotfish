@@ -1,3 +1,5 @@
+#define HOTFISH_SAUCE
+#include "common.hpp"
 #include <hotfish/tensor.hpp>
 
 #include <algorithm>
@@ -105,6 +107,21 @@ Tensor::Tensor(ResourceGroup& owner, Shape shape, BufferUsage usage, DType dtype
         return TensorView({resources->allocateBuffer(bytes, uint32_t(usage) | uint32_t(BufferUsageFlag::Storage)),
                            0, bytes}, std::move(shape), {}, dtype);
     }()) {}
+
+Tensor::ExternalMemory Tensor::beginExternalAccess() {
+    auto* buffer = dynamic_cast<IBuffer*>(values.region().buffer);
+    if (!buffer)
+        throw std::invalid_argument("external tensor access requires a Vulkan buffer");
+    auto data = buffer->beginExternalAccess();
+    return {data.data, data.cudaDevice};
+}
+
+void Tensor::endExternalAccess() {
+    auto* buffer = dynamic_cast<IBuffer*>(values.region().buffer);
+    if (!buffer)
+        throw std::invalid_argument("external tensor access requires a Vulkan buffer");
+    buffer->endExternalAccess();
+}
 
 struct ExprNode {
     enum class Kind { input, parameter, constant, binary, gather, select, unsqueeze, sum, norm, scatterSum };
@@ -610,7 +627,7 @@ struct Program::Impl {
     }
 };
 
-Program::Program(std::unique_ptr<Impl> impl) : impl(std::move(impl)) {}
+Program::Program(std::shared_ptr<const Impl> impl) : impl(std::move(impl)) {}
 Program::Program(Program&&) noexcept = default;
 Program& Program::operator=(Program&&) noexcept = default;
 Program::~Program() = default;
@@ -628,7 +645,7 @@ std::vector<std::string> Program::shaders() const {
 Program Program::make(ResourceGroup& resources, std::span<const Expr> inputs, std::span<const Expr> outputs) {
     if (outputs.empty())
         throw std::invalid_argument("tensor program needs at least one output");
-    auto program = std::make_unique<Impl>();
+    auto program = std::make_shared<Impl>();
     std::unordered_map<const ExprNode*, size_t> arguments, values;
     std::unordered_set<std::string> names;
     for (const auto& input : inputs) {
@@ -795,6 +812,104 @@ void Program::record(DrawContext& frame, std::span<const Argument> inputs, std::
     auto invocations = impl->bind(inputs, outputs);
     for (size_t i = 0; i < invocations.size(); ++i)
         frame.dispatch(invocations[i].dispatch(impl->stages[i]));
+}
+
+struct Sequence::Impl {
+    struct Step {
+        std::shared_ptr<const Program::Impl> program;
+        std::vector<Program::Impl::Invocation> invocations;
+    };
+    std::vector<Step> steps;
+    std::vector<std::weak_ptr<IResourceOwner>> resources;
+    IVulkanDevice* device = nullptr;
+    size_t dispatchCount = 0;
+
+    std::vector<std::shared_ptr<ResourceGroupStorage>> retain() const {
+        std::vector<std::shared_ptr<ResourceGroupStorage>> groups;
+        for (const auto& weak : resources) {
+            auto resource = weak.lock();
+            if (!resource)
+                throw std::logic_error("a tensor sequence buffer or pipeline no longer exists");
+            resource->checkAccess();
+            auto group = resource->activeGroup();
+            if (std::ranges::find(groups, group) == groups.end())
+                groups.emplace_back(std::move(group));
+        }
+        return groups;
+    }
+
+    template <typename Dispatch>
+    void execute(uint32_t repetitions, Dispatch dispatch) const {
+        for (uint32_t repeat = 0; repeat < repetitions; ++repeat)
+            for (const auto& step : steps)
+                for (size_t i = 0; i < step.invocations.size(); ++i)
+                    dispatch(step.invocations[i].dispatch(step.program->stages[i]));
+    }
+};
+
+Sequence::Sequence() : impl(std::make_unique<Impl>()) {}
+Sequence::~Sequence() = default;
+Sequence::Sequence(Sequence&&) noexcept = default;
+Sequence& Sequence::operator=(Sequence&&) noexcept = default;
+
+void Sequence::append(const Program& program, std::span<const Argument> inputs,
+                      std::span<const TensorView> outputs) {
+    auto invocations = program.impl->bind(inputs, outputs);
+    auto* device = impl->device;
+    std::vector<std::weak_ptr<IResourceOwner>> resources;
+    auto require = [&](IResourceOwner& resource) {
+        auto group = resource.activeGroup();
+        if (device && group->device != device)
+            throw std::invalid_argument("tensor sequence programs and buffers must use the same device");
+        device = group->device;
+        auto owner = resource.weak_from_this();
+        auto same = [&](const auto& other) { return !owner.owner_before(other) && !other.owner_before(owner); };
+        if (std::ranges::none_of(impl->resources, same) && std::ranges::none_of(resources, same))
+            resources.push_back(std::move(owner));
+    };
+    for (size_t i = 0; i < invocations.size(); ++i) {
+        auto* pipeline = dynamic_cast<IComputePipeline*>(program.impl->stages[i].pipeline);
+        if (!pipeline)
+            throw std::invalid_argument("tensor sequencing requires a Vulkan compute pipeline");
+        require(*pipeline);
+        for (const auto& binding : invocations[i].bindings) {
+            auto* buffer = dynamic_cast<IBuffer*>(binding.region.buffer);
+            if (!buffer || !buffer->usage().has(BufferUsageFlag::Storage))
+                throw std::invalid_argument("tensor sequencing requires Vulkan storage buffers");
+            require(*buffer);
+            const auto& limits = device->vkDeviceProperties()->limits;
+            if (binding.region.byteOffset % limits.minStorageBufferOffsetAlignment ||
+                binding.region.byteSize > limits.maxStorageBufferRange)
+                throw std::invalid_argument("invalid tensor sequence storage buffer range or alignment");
+        }
+    }
+    impl->resources.reserve(impl->resources.size() + resources.size());
+    impl->steps.reserve(impl->steps.size() + 1);
+    impl->resources.insert(impl->resources.end(), resources.begin(), resources.end());
+    impl->dispatchCount += invocations.size();
+    impl->steps.push_back({program.impl, std::move(invocations)});
+    impl->device = device;
+}
+
+void Sequence::run(Device& device, uint32_t repetitions) const {
+    if (!repetitions || !impl->dispatchCount)
+        return;
+    if (dynamic_cast<IVulkanDevice*>(&device) != impl->device)
+        throw std::invalid_argument("tensor sequence belongs to another device");
+    auto retained = impl->retain();
+    std::vector<ComputeDispatch> commands;
+    if (repetitions > commands.max_size() / impl->dispatchCount)
+        throw std::length_error("too many tensor sequence dispatches");
+    commands.reserve(repetitions * impl->dispatchCount);
+    impl->execute(repetitions, [&](const auto& command) { commands.push_back(command); });
+    device.dispatchBatch(commands);
+}
+
+void Sequence::record(DrawContext& frame, uint32_t repetitions) const {
+    if (!repetitions || !impl->dispatchCount)
+        return;
+    auto retained = impl->retain();
+    impl->execute(repetitions, [&](const auto& command) { frame.dispatch(command); });
 }
 
 } // namespace hotfish::tensor

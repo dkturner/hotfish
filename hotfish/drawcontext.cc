@@ -192,6 +192,7 @@ public:
 
     void retain(IResourceOwner& resource) override {
         guardRecordMode();
+        resource.checkAccess();
         retainGroup(resource.activeGroup());
         for (const auto& dependency : resource.dependencyGroups())
             retainGroup(dependency.lock());

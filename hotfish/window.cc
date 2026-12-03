@@ -385,6 +385,11 @@ public:
 
     uint8_t* vkDeviceUUID() override { return deviceUUID; }
     VkPhysicalDevice vkPhysicalDevice() override { return physicalDevice; }
+    uint32_t vkGraphicsQueueFamily() const override { return queueIndices.graphicsFamily.value(); }
+    void requireNoActiveFrame() const override {
+        if (std::ranges::any_of(dcPool, [](auto* frame) { return frame && frame->isRecording(); }))
+            throw std::logic_error("finish recording active frames before handing off a buffer");
+    }
     VkSurfaceKHR vkSurface() override { return surface; }
     const QueueFamilyIndices& vkQueueIndices() override { return queueIndices; }
     VkQueue vkGraphicsQueue() override { return graphicsQueue; }
@@ -959,6 +964,8 @@ public:
     VkPhysicalDeviceProperties* vkDeviceProperties() override { return &properties; }
     VkQueue vkGraphicsQueue() override { return queue; }
     VkCommandPool vkCommandPool() override { return pool; }
+    VkPhysicalDevice vkPhysicalDevice() override { return physicalDevice; }
+    uint32_t vkGraphicsQueueFamily() const override { return queueFamily; }
 
     void dispatch(const hotfish::ComputeDispatch& command) override {
         dispatchBatch({&command, 1});
@@ -977,6 +984,8 @@ private:
     VkInstance instance = VK_NULL_HANDLE;
     VkQueue queue = VK_NULL_HANDLE;
     VkCommandPool pool = VK_NULL_HANDLE;
+    VkPhysicalDevice physicalDevice = VK_NULL_HANDLE;
+    uint32_t queueFamily = 0;
     VkPhysicalDeviceProperties properties{};
     std::unique_ptr<AllocationManager> allocator;
 
@@ -1004,6 +1013,18 @@ private:
         if (family == queues.end())
             return false;
         auto index = static_cast<uint32_t>(family - queues.begin());
+        std::vector<const char*> extensions;
+#if defined(BUILD_CUDA_SUPPORT) && defined(__linux__)
+        uint32_t extensionCount = 0;
+        guard_config("enumerating compute device extensions",
+                     vkEnumerateDeviceExtensionProperties(physical, nullptr, &extensionCount, nullptr));
+        std::vector<VkExtensionProperties> available(extensionCount);
+        guard_config("enumerating compute device extensions",
+                     vkEnumerateDeviceExtensionProperties(physical, nullptr, &extensionCount, available.data()));
+        for (const auto* name : {VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME, VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME})
+            if (std::ranges::any_of(available, [&](const auto& ext) { return std::string_view(ext.extensionName) == name; }))
+                extensions.push_back(name);
+#endif
         const float priority = 1;
         VkDeviceQueueCreateInfo queueInfo{
             .sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
@@ -1012,8 +1033,11 @@ private:
         VkDeviceCreateInfo deviceInfo{
             .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, .pNext = &timeline,
             .queueCreateInfoCount = 1, .pQueueCreateInfos = &queueInfo,
+            .enabledExtensionCount = static_cast<uint32_t>(extensions.size()), .ppEnabledExtensionNames = extensions.data(),
         };
         guard_config("creating the compute device", vkCreateDevice(physical, &deviceInfo, nullptr, &vkDevice));
+        physicalDevice = physical;
+        queueFamily = index;
         vkGetDeviceQueue(vkDevice, index, 0, &queue);
         VkCommandPoolCreateInfo poolInfo{
             .sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
