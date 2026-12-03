@@ -198,6 +198,7 @@ void bindCanvas(py::module_& root) {
         .def_readwrite("border", &Style::border, HF_DOC(hotfish::canvas::Style::border))
         .def_readwrite("cornerRadius", &Style::cornerRadius, HF_DOC(hotfish::canvas::Style::cornerRadius))
         .def_readwrite("fontSize", &Style::fontSize, HF_DOC(hotfish::canvas::Style::fontSize))
+        .def_readwrite("letterSpacing", &Style::letterSpacing, HF_DOC(hotfish::canvas::Style::letterSpacing))
         .def_readwrite("textAlign", &Style::textAlign, HF_DOC(hotfish::canvas::Style::textAlign))
         .def_readwrite("fontFamilies", &Style::fontFamilies, HF_DOC(hotfish::canvas::Style::fontFamilies))
         .def_readwrite("backgroundGradient", &Style::backgroundGradient,

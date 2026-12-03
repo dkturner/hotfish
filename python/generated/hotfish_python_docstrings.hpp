@@ -486,6 +486,8 @@ inline constexpr Entry entries[] = {
      "Inherited list of font family names in glyph fallback order."},
     {"hotfish::canvas::Style::fontSize", "",
      "Text size. Defaults to 12 virtual canvas units."},
+    {"hotfish::canvas::Style::letterSpacing", "",
+     "Inherited extra space between glyphs in virtual canvas units. Defaults to zero."},
     {"hotfish::canvas::Style::strokeWidth", "",
      "Polyline stroke width."},
     {"hotfish::canvas::Style::textAlign", "",

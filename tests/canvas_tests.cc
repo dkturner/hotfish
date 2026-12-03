@@ -217,18 +217,19 @@ int main(int argc, char** argv) {
         expect(bindings[2].path == "model.points[].x");
     };
 
-    "inherits font families and size and applies CSS overrides"_test = [] {
+    "inherits typography and applies CSS overrides"_test = [] {
         using hotfish::canvas::detail::resolveStyle;
         Style inherited;
         inherited.fontFamilies = {"Interface Serif", "sans-serif"};
         inherited.fontSize = 20;
+        inherited.letterSpacing = 1.25f;
         Rectangle panel;
         auto parent = resolveStyle(panel, "rectangle", inherited, {}, false, false);
         Text label;
         label.classes = {"code"};
         const std::array rules{
             StyleRule{.className = "code", .style = {.fontFamilies = {"Interface Mono"}}},
-            StyleRule{.hover = true, .style = {.fontSize = 24}, .tagName = "text"},
+            StyleRule{.hover = true, .style = {.fontSize = 24, .letterSpacing = 0}, .tagName = "text"},
         };
         auto normal = resolveStyle(label, "text", parent, rules, false, false);
         auto hovered = resolveStyle(label, "text", parent, rules, true, false);
@@ -236,9 +237,13 @@ int main(int argc, char** argv) {
         expect(normal.fontFamilies == std::vector<std::string>{"Interface Mono"});
         expect(normal.fontSize == 20);
         expect(hovered.fontSize == 24);
+        expect(normal.letterSpacing == 1.25f);
+        expect(hovered.letterSpacing == 0);
         label.style.fontFamilies = {"Inline"};
+        label.style.letterSpacing = -0.75f;
         auto inlineStyle = resolveStyle(label, "text", parent, rules, true, false);
         expect(inlineStyle.fontFamilies == label.style.fontFamilies);
+        expect(inlineStyle.letterSpacing == -0.75f);
     };
 
     "reads current properties, lists and handlers from PropertyBag"_test = [] {

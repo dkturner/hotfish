@@ -1,0 +1,51 @@
+# Canvas CSS
+
+Reference a stylesheet with `<canvas stylesheet="ui.css">`. The path is relative to the Canvas XML file.
+
+```css
+canvas {
+    --field-bg: #f2f5ff;
+    --tracking: 0.5px;
+    canvas-opacity: 0.96;
+    font-size: 16px;
+    letter-spacing: var(--tracking);
+}
+text { font-family: "Open Sans", sans-serif; color: #e6edf7; }
+.title { font-size: 28px; letter-spacing: 2px; }
+input { background: var(--field-bg); color: #182038; letter-spacing: normal; }
+input:focus { border: 1px solid #506fff; }
+```
+
+## Selectors and precedence
+
+Use one tag or one class per rule. Styled tags are `canvas`, `rectangle`, `text`, `input`, and `polyline`. Classes come from the XML `class` attribute. Tags and classes can take one state suffix. `:hover` matches nodes under the pointer, `:active` matches the pressed control while the pointer is inside it, and `:focus` matches the text input with keyboard focus. The root `canvas` rule takes no state suffix.
+
+The precedence from weakest to strongest is tag, class, tag with a state, and class with a state. Later rules win within each group. Styles set directly on a node in C++ or Python override matching rules. `color`, `font-family`, `font-size`, `letter-spacing`, and `text-align` inherit from the parent.
+
+## Constants
+
+Declare `--name: value;` in a `canvas` rule. Use `var(--name)` anywhere in a property value, including inside gradients and shadows. Constants can reference other constants, and definitions can come after their uses. Names are case-sensitive, and the last definition of a name wins. Use `var(--name, fallback)` to provide a value for an undefined name.
+
+## Properties
+
+Lengths use `px` in virtual canvas coordinates. Zero can be written as `0`. Colors are sRGB hex values (`#RGB`, `#RGBA`, `#RRGGBB`, `#RRGGBBAA`) or `black`, `white`, `red`, `blue`, and `transparent`.
+
+| Property | Values and effect |
+| --- | --- |
+| `canvas-opacity` | A number clamped to 0–1. Applies to the entire composited Canvas. |
+| `background` | A color or a two-stop `linear-gradient(...)`. Fills rectangles, inputs, and polyline contours. |
+| `border` | Width, `solid`, and color. Applies to rectangles and inputs. |
+| `border-radius`, `corner-radius` | Corner radius for rectangles and inputs. |
+| `box-shadow` | `none` or a comma-separated list of shadows for rectangles and inputs. Each shadow has optional `inset`, x and y offsets, optional blur and spread, and a color. Offsets and spread may be negative. |
+| `color` | Text and input foreground, or polyline stroke color. |
+| `stroke-width` | Polyline stroke width. Zero hides the stroke. |
+| `font-family` | Comma-separated preference list of font names, optionally quoted. Canvas tries them per glyph and falls back to its default atlas. |
+| `font-size` | Text and input size. Defaults to `12px`. |
+| `letter-spacing` | Extra space between glyphs, including spaces. Use `normal` (the default), `0`, or a positive or negative length such as `2px` or `-0.5px`. |
+| `text-align` | `left` (the default), `center`, or `right`. |
+
+Alongside constant declarations, the `canvas` selector accepts `canvas-opacity`, `font-family`, `font-size`, and `letter-spacing`. Set the other properties on element or class rules.
+
+Gradients run top to bottom by default. For another direction, put an angle in degrees or `to top`, `to right`, `to bottom`, or `to left` before the colors. For example, `linear-gradient(135deg, #223a4c, #0b1a28)`.
+
+See the [Canvas fonts guide](../README.md#canvas-fonts) for registering MSDF fonts and [the sample stylesheet](../samples/canvas-ui.css) for more examples.

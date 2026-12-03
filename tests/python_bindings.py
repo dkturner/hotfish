@@ -156,27 +156,64 @@ class PythonBindings(unittest.TestCase):
             document.write_text('<canvas stylesheet="ui.css"><rectangle><text>Demo</text>'
                                 '</rectangle></canvas>', encoding="utf-8")
             (path / "ui.css").write_text(
-                "text { color: red } text:hover { color: blue; } "
+                "text { color: red; letter-spacing: 0; } text:hover { color: blue; letter-spacing: normal; } "
                 "rectangle { background: black; } polyline:active { stroke-width: 4px; } "
-                ".label { color: white; font-family: 'Interface Mono'; } "
-                "canvas { canvas-opacity: 0.75; font-size: 20px; "
+                ".label { color: white; font-family: 'Interface Mono'; letter-spacing: -0.5px; } "
+                "canvas { canvas-opacity: 0.75; font-size: 20px; letter-spacing: 1.25px; "
                 "font-family: 'Interface Serif', sans-serif; }", encoding="utf-8")
             ui = canvas.Canvas.load(document)
             plain, hover, rectangle, polyline, named = ui.stylesheet
             self.assertEqual(plain.tagName, "text")
             self.assertEqual(plain.style.color, [1, 0, 0, 1])
+            self.assertEqual(plain.style.letterSpacing, 0)
             self.assertEqual(hover.tagName, "text")
             self.assertTrue(hover.hover)
             self.assertEqual(hover.style.color, [0, 0, 1, 1])
+            self.assertEqual(hover.style.letterSpacing, 0)
             self.assertEqual(rectangle.tagName, "rectangle")
             self.assertEqual(polyline.tagName, "polyline")
             self.assertTrue(polyline.active)
             self.assertEqual(named.className, "label")
             self.assertEqual(named.style.fontFamilies, ["Interface Mono"])
+            self.assertEqual(named.style.letterSpacing, -0.5)
             self.assertEqual(ui.opacity, 0.75)
             self.assertEqual(ui.style.fontSize, 20)
+            self.assertEqual(ui.style.letterSpacing, 1.25)
             self.assertEqual(ui.style.fontFamilies, ["Interface Serif", "sans-serif"])
             self.assertEqual(canvas.StyleRule("", plain.style, tagName="text").tagName, "text")
+
+    def test_canvas_css_constants(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            document, css = path / "ui.xml", path / "ui.css"
+            document.write_text('<canvas stylesheet="ui.css"/>', encoding="utf-8")
+            css.write_text(
+                "text { letter-spacing: var(--tracking); font-family: 'var(--literal)'; } "
+                "rectangle { background: var(--missing, linear-gradient(90deg, var(--accent), white)); "
+                "border: 2px solid var(--accent); box-shadow: 0 2px 4px var(--accent); } "
+                "canvas { --tracking: var(--gap); --accent: red; canvas-opacity: var(--opacity, 0.5); } "
+                "canvas { --gap: 1.25px; --accent: blue; letter-spacing: var(--gap); }", encoding="utf-8")
+            ui = canvas.Canvas.load(document)
+            text, rectangle = ui.stylesheet
+            self.assertEqual(ui.opacity, 0.5)
+            self.assertEqual(ui.style.letterSpacing, 1.25)
+            self.assertEqual(text.style.letterSpacing, 1.25)
+            self.assertEqual(text.style.fontFamilies, ["var(--literal)"])
+            self.assertEqual(rectangle.style.backgroundGradient.angle, 90)
+            self.assertEqual(rectangle.style.backgroundGradient.start, [0, 0, 1, 1])
+            self.assertEqual(rectangle.style.border.color, [0, 0, 1, 1])
+            self.assertEqual(rectangle.style.boxShadows[0].color, [0, 0, 1, 1])
+
+            for body, message in (
+                ("text { --gap: 1px; }", "only be declared in a canvas rule"),
+                ("text { letter-spacing: var(--gap); }", "undefined CSS constant '--gap'"),
+                ("canvas { --gap: var(--other); --other: var(--gap); letter-spacing: var(--gap); }",
+                 "cyclic CSS constant '--gap'"),
+            ):
+                with self.subTest(message=message):
+                    css.write_text(body, encoding="utf-8")
+                    with self.assertRaisesRegex(RuntimeError, message):
+                        canvas.Canvas.load(document)
 
     def test_canvas_font_sources(self):
         document = canvas.Canvas()

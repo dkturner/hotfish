@@ -369,7 +369,7 @@ struct Fonts {
 struct SelectedGlyph {
     const FontData::Glyph* glyph = nullptr;
     std::size_t fontIndex = 0;
-    float kerning = 0;
+    float x = 0;
 };
 
 SelectedGlyph resolveGlyph(char32_t code, const std::vector<FontPtr>& fonts) {
@@ -716,6 +716,7 @@ private:
         const auto size = style.fontSize.value_or(12);
         if (size <= 0 || clip.empty())
             return;
+        const auto spacing = style.letterSpacing.value_or(0);
         const auto chain = fonts.resolve(style.fontFamilies);
         std::vector<SelectedGlyph> glyphs;
         glyphs.reserve(content.size());
@@ -731,17 +732,23 @@ private:
                 code = U' ';
             auto selected = resolveGlyph(code, chain);
             if (selected.glyph) {
+                if (!glyphs.empty()) {
+                    width += spacing;
+                    // Place the caret halfway across the added space.
+                    if (columns)
+                        columns->back() += spacing * 0.5f;
+                }
+                selected.x = width;
                 if (previous.glyph && selected.fontIndex == previous.fontIndex)
-                    selected.kerning = chain[selected.fontIndex]->data->kern(previous.glyph->codepoint,
-                                                                             selected.glyph->codepoint);
-                width += selected.kerning + selected.glyph->advance;
+                    selected.x += size * chain[selected.fontIndex]->data->kern(previous.glyph->codepoint,
+                                                                              selected.glyph->codepoint);
+                width = selected.x + size * selected.glyph->advance;
                 glyphs.push_back(selected);
             }
             if (columns)
-                columns->push_back(width * size);
+                columns->push_back(width);
             previous = selected;
         }
-        width *= size;
         float cursor = box.start.x;
         const float available = box.end.x - box.start.x;
         const float caretWidth = std::min(available, 1 / transform.scale.x);
@@ -783,13 +790,11 @@ private:
         for (const auto& selected : glyphs) {
             const auto& glyph = *selected.glyph;
             const auto& font = chain[selected.fontIndex];
-            cursor += size * selected.kerning;
-            Vec origin{cursor, baseline};
+            Vec origin{cursor + selected.x, baseline};
             if (!glyph.plane.empty())
                 mesh.quad({origin + glyph.plane.start * size, origin + glyph.plane.end * size},
                           glyph.uv, paint, clip, Shape::glyph, {}, {},
                           font == fonts.defaultFont ? FontPtr{} : font);
-            cursor += size * glyph.advance;
         }
         if (focused) {
             const auto x = std::clamp((*columns)[editor.caret], box.start.x, box.end.x - caretWidth);

@@ -62,6 +62,7 @@ struct Style {
     /// Rectangle shadows listed front to back within the outer and inset groups.
     std::optional<std::vector<BoxShadow>> boxShadows;
     std::optional<float> strokeWidth;     ///< Polyline stroke width.
+    std::optional<float> letterSpacing;   ///< Inherited extra space between glyphs in virtual canvas units. Defaults to zero.
 };
 
 /// Location of a declaration in a Canvas source file.

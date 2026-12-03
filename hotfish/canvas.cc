@@ -8,6 +8,7 @@
 #include <fstream>
 #include <iterator>
 #include <type_traits>
+#include <unordered_map>
 
 namespace hotfish::canvas {
 namespace {
@@ -169,6 +170,8 @@ void declaration(Style& style, std::string_view name, std::string_view value,
         style.cornerRadius = pixels(value, source);
     else if (name == "font-size")
         style.fontSize = pixels(value, source);
+    else if (name == "letter-spacing")
+        style.letterSpacing = value == "normal" ? 0.0f : pixels(value, source, true);
     else if (name == "border") {
         auto width = pixels(nextWord(value), source);
         if (nextWord(value) != "solid")
@@ -198,6 +201,78 @@ void declaration(Style& style, std::string_view name, std::string_view value,
         fail(source, "unsupported CSS property '" + std::string(name) + "'");
 }
 
+constexpr std::string_view cssNameCharacters = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+
+bool constantName(std::string_view name) {
+    return name.starts_with("--") && name.size() > 2 && name.find_first_not_of(cssNameCharacters) == name.npos;
+}
+
+std::size_t quotedEnd(std::string_view text, std::size_t start, const SourceLocation& source) {
+    const char quote = text[start];
+    for (auto end = start + 1; end < text.size(); ++end) {
+        if (text[end] == quote)
+            return end;
+        if (text[end] == '\\')
+            ++end;
+    }
+    fail(source, "unterminated CSS string");
+}
+
+using CssConstants = std::unordered_map<std::string_view, std::string_view>;
+
+std::string expandConstants(std::string_view text, const CssConstants& constants, const SourceLocation& source,
+                            std::vector<std::string_view>& resolving) {
+    std::string result;
+    for (std::size_t pos = 0; pos < text.size();) {
+        if (text[pos] == '\'' || text[pos] == '"') {
+            auto end = quotedEnd(text, pos, source) + 1;
+            result += text.substr(pos, end - pos);
+            pos = end;
+            continue;
+        }
+        if (!text.substr(pos).starts_with("var(") ||
+            (pos > 0 && cssNameCharacters.find(text[pos - 1]) != text.npos)) {
+            result += text[pos++];
+            continue;
+        }
+
+        const auto start = pos + 4;
+        auto end = start, comma = text.npos;
+        std::size_t depth = 0;
+        for (; end < text.size(); ++end) {
+            const char c = text[end];
+            if (c == '\'' || c == '"')
+                end = quotedEnd(text, end, source);
+            else if (c == '(')
+                ++depth;
+            else if (c == ')') {
+                if (depth == 0)
+                    break;
+                --depth;
+            } else if (c == ',' && depth == 0 && comma == text.npos)
+                comma = end;
+        }
+        if (end == text.size())
+            fail(source, "expected ')' after var(");
+        const auto name = trim(text.substr(start, std::min(comma, end) - start));
+        if (!constantName(name))
+            fail(source, "var() requires a CSS constant name beginning with --");
+        if (auto found = constants.find(name); found != constants.end()) {
+            if (std::ranges::find(resolving, name) != resolving.end())
+                fail(source, "cyclic CSS constant '" + std::string(name) + "'");
+            resolving.push_back(name);
+            result += expandConstants(found->second, constants, source, resolving);
+            resolving.pop_back();
+        } else if (comma != text.npos) {
+            result += expandConstants(trim(text.substr(comma + 1, end - comma - 1)), constants, source, resolving);
+        } else {
+            fail(source, "undefined CSS constant '" + std::string(name) + "'");
+        }
+        pos = end + 1;
+    }
+    return result;
+}
+
 void loadStyle(Canvas& canvas, const std::filesystem::path& file) {
     auto contents = read(file);
     for (auto start = contents.find("/*"); start != contents.npos; start = contents.find("/*", start)) {
@@ -208,6 +283,14 @@ void loadStyle(Canvas& canvas, const std::filesystem::path& file) {
             if (contents[start] != '\n')
                 contents[start] = ' ';
     }
+    struct Rule {
+        StyleRule styleRule;
+        SourceLocation source;
+        bool root;
+        std::vector<std::pair<std::string_view, std::string_view>> declarations;
+    };
+    CssConstants constants;
+    std::vector<Rule> rules;
     std::string_view css(contents);
     while (!(css = trim(css)).empty()) {
         const auto line = std::count(contents.c_str(), css.data(), '\n') + 1;
@@ -237,11 +320,11 @@ void loadStyle(Canvas& canvas, const std::filesystem::path& file) {
             const bool classSelector = selector.starts_with('.');
             if (classSelector)
                 selector.remove_prefix(1);
-            if (selector.empty() || selector.find_first_not_of(
-                    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_") != selector.npos)
+            if (selector.empty() || selector.find_first_not_of(cssNameCharacters) != selector.npos)
                 fail(source, "expected a tag or class selector");
             (classSelector ? rule.className : rule.tagName) = selector;
         }
+        auto& parsed = rules.emplace_back(Rule{std::move(rule), source, root, {}});
         while (!(declarations = trim(declarations)).empty()) {
             auto end = declarations.find(';');
             auto item = trim(declarations.substr(0, end));
@@ -254,14 +337,35 @@ void loadStyle(Canvas& canvas, const std::filesystem::path& file) {
             auto colon = item.find(':');
             if (colon == item.npos)
                 fail(source, "expected a CSS declaration");
-            auto name = trim(item.substr(0, colon));
-            auto value = trim(item.substr(colon + 1));
+            const auto name = trim(item.substr(0, colon));
+            const auto value = trim(item.substr(colon + 1));
+            if (name.starts_with("--")) {
+                if (!root)
+                    fail(source, "CSS constants can only be declared in a canvas rule");
+                if (!constantName(name))
+                    fail(source, "invalid CSS constant name '" + std::string(name) + "'");
+                constants.insert_or_assign(name, value);
+            } else {
+                parsed.declarations.emplace_back(name, value);
+            }
+        }
+    }
+
+    std::vector<std::string_view> resolving;
+    for (auto& [rule, source, root, declarations] : rules) {
+        for (const auto& [name, rawValue] : declarations) {
+            std::string expanded;
+            auto value = rawValue;
+            if (value.find("var(") != value.npos) {
+                expanded = expandConstants(value, constants, source, resolving);
+                value = trim(expanded);
+            }
             if (root && name == "canvas-opacity") {
                 canvas.opacity = std::clamp(number(value, source), 0.0f, 1.0f);
-            } else if (root && (name == "font-family" || name == "font-size"))
+            } else if (root && (name == "font-family" || name == "font-size" || name == "letter-spacing"))
                 declaration(canvas.style, name, value, source);
             else if (root)
-                fail(source, "the canvas selector supports canvas-opacity, font-family and font-size");
+                fail(source, "the canvas selector supports canvas-opacity, font-family, font-size and letter-spacing");
             else
                 declaration(rule.style, name, value, source);
         }

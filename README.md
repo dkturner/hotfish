@@ -23,6 +23,8 @@ PYTHONPATH=build/python python samples/teapot.py --canvas
 
 ## Canvas fonts
 
+See the [Canvas CSS reference](doc/canvas-css.md) for supported selectors and style properties.
+
 Hotfish uses a single-font MSDF atlas image and its matching `msdf-atlas-gen` JSON. Use an RGB PNG with a symmetric distance range. The JSON must describe the same image dimensions and contain Unicode glyph entries, font metrics, and the glyphs' plane and atlas bounds where applicable. Kerning is optional. Hotfish supports both `top` and `bottom` Y origins and samples the image as linear distance data.
 
 Generate a pair from a TTF with printable ASCII, `é`, and the replacement character. Extend the character set to cover the text your UI will display. `-size` sets the atlas sampling resolution in pixels per em. CSS `font-size` sets the rendered size in virtual canvas units. [msdf-atlas-gen options and character set syntax](https://github.com/Chlumsky/msdf-atlas-gen#glyph-configuration)
