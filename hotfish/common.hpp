@@ -170,6 +170,7 @@ private:
 
 class IVulkanPipeline;
 class ISubpass;
+class IVulkanImage;
 
 class HOTFISH_LOCAL IRenderPass : public hotfish::RenderPass,
                               public IResourceOwner {
@@ -178,10 +179,11 @@ class HOTFISH_LOCAL IRenderPass : public hotfish::RenderPass,
     virtual void addPipeline(IVulkanPipeline* pipeline) = 0;
     virtual void removePipeline(IVulkanPipeline* pipeline) = 0;
     virtual VkRenderPass vkRenderPass() = 0;
+    virtual IVulkanImage* targetImage() const = 0;
     virtual VkFramebuffer vkFramebuffer(ISwapchain& swapchain, int imageIndex) = 0;
-    virtual VkImageView swapchainInputAttachment(
+    virtual VkImageView inputAttachmentView(
         ISwapchain& swapchain, int subpassIndex, hotfish::PipelineAttachmentType type,
-        unsigned index, int swapchainIndex) = 0;
+        unsigned index, int framebufferIndex) = 0;
     virtual const std::vector<VkClearValue>& attachmentClearValues() const = 0;
     virtual VkSampleCountFlagBits multisampleBits() = 0;
 };
@@ -197,6 +199,7 @@ class HOTFISH_LOCAL IVulkanPipeline : public hotfish::Pipeline,
 
     virtual void construct() = 0;
     virtual void invalidate() = 0;
+    virtual size_t descriptorSetCount() const = 0;
 };
 
 class HOTFISH_LOCAL IVulkanPipelineBuilder : public hotfish::PipelineBuilder,
@@ -219,6 +222,7 @@ class HOTFISH_LOCAL IDescriptorSet : public hotfish::DescriptorSet,
     std::shared_ptr<DescriptorSetLayout> layout;
     virtual VkDescriptorSet descriptorSet(IDrawContext& frame, IVulkanPipeline& pipeline) = 0;
     virtual const std::vector<uint32_t>& getDynamicOffsets(int slotIndex) = 0;
+    virtual std::span<IVulkanImage* const> sampledTargets() const = 0;
 };
 
 class HOTFISH_LOCAL ISubpass : public hotfish::Subpass {
@@ -255,6 +259,7 @@ class HOTFISH_LOCAL IDrawContext : public hotfish::DrawContext,
     virtual bool beginRecording(std::shared_ptr<ISwapchain> swapchain) = 0;
     virtual bool isRecording() const = 0;
     virtual ISwapchain& swapchain() const = 0;
+    virtual uint32_t framebufferIndex() const = 0;
     virtual void collectCompleted() = 0;
     virtual void retain(IResourceOwner& resource) = 0;
     virtual VkDescriptorSet attachmentDescriptors(
@@ -306,6 +311,10 @@ HOTFISH_LOCAL void _submitCompute(IVulkanDevice& device, std::span<const hotfish
 class HOTFISH_LOCAL IVulkanImage : public hotfish::Image, public IResourceOwner {
    public:
     VkImage vkImage;
+    bool renderTarget = false;
+    // Only allocated render targets take part in pass synchronization (one mip, up to six faces).
+    using Layouts = std::array<VkImageLayout, 6>;
+    Layouts submittedLayouts{};
     virtual VkFormat format() = 0;
     virtual VkImageViewType viewType() = 0;
     virtual uint32_t levelCount() = 0;
@@ -408,7 +417,7 @@ HOTFISH_LOCAL IVulkanDescriptorSetBuilder* _newDescriptorSetBuilder(
 HOTFISH_LOCAL ISwapchain* _newSwapchain(IVulkanWindow* window, int width,
                                         int height,
                                         ISwapchain* retiredSwapchain);
-HOTFISH_LOCAL IRenderPass* _newRenderPass(IVulkanWindow* window, int multisampleLevel);
+HOTFISH_LOCAL IRenderPass* _newRenderPass(IVulkanWindow* window, int multisampleLevel, IVulkanImage* target = nullptr);
 HOTFISH_LOCAL IDrawContext* _newDrawContext(IVulkanWindow* window,
                                             VkCommandPool gfxCmdPool);
 HOTFISH_LOCAL IBuffer* _newBuffer(IVulkanDevice* device,
@@ -421,6 +430,8 @@ HOTFISH_LOCAL IVulkanImage* _newImage(IVulkanDevice* device,
                                       IResourceGroup* resourceGroup,
                                       const hotfish::ImageDescriptor* descriptor,
                                       const char* data);
+HOTFISH_LOCAL IVulkanImage* _allocateImage(IVulkanWindow* window, uint32_t width, uint32_t height,
+                                           hotfish::ImageFormat format, bool cubemap);
 HOTFISH_LOCAL ISemaphore* _newSemaphore(IVulkanDevice* device,
                                         IResourceGroup* resourceGroup,
                                         uint64_t initialValue);

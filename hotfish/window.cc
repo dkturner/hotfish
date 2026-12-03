@@ -40,9 +40,22 @@ public:
         return own(std::unique_ptr<IRenderPass>(_newRenderPass(requireWindow(), multisampleLevel)));
     }
 
+    hotfish::RenderPass* addRenderPass(hotfish::Image* target) override {
+        ensureValidState();
+        auto* image = dynamic_cast<IVulkanImage*>(target);
+        if (!image || !image->renderTarget || image->activeGroup()->device != device)
+            throw std::invalid_argument("render pass requires an allocated target image from this window");
+        return own(std::unique_ptr<IRenderPass>(_newRenderPass(requireWindow(), 0, image)));
+    }
+
     hotfish::Buffer* allocateBuffer(size_t size, hotfish::BufferUsage usage) override {
         ensureValidState();
         return own(std::unique_ptr<IBuffer>(_newBuffer(device, this, size, usage)));
+    }
+
+    hotfish::Image* allocateImage(uint32_t width, uint32_t height, hotfish::ImageFormat format, bool cubemap) override {
+        ensureValidState();
+        return own(std::unique_ptr<IVulkanImage>(_allocateImage(requireWindow(), width, height, format, cubemap)));
     }
 
     hotfish::Image* loadImage(std::istream& stream) override {

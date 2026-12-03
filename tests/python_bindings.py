@@ -313,6 +313,104 @@ void main() { output_data.values[gl_GlobalInvocationID.x] = 4.0 + gl_GlobalInvoc
             edges[:, 2]
 
 
+def render_targets(window, holder):
+    faces = (direct.CubeFace.POSITIVE_X, direct.CubeFace.NEGATIVE_X,
+             direct.CubeFace.POSITIVE_Y, direct.CubeFace.NEGATIVE_Y,
+             direct.CubeFace.POSITIVE_Z, direct.CubeFace.NEGATIVE_Z)
+    colors = ((1, 0, 0, 1), (0, 1, 0, 1), (0, 0, 1, 1),
+              (1, 1, 0, 1), (1, 0, 1, 1), (0, 1, 1, 1))
+    cube = holder.allocateImage(64, 64, cubemap=True)
+    tint = holder.allocateImage(80, 40)
+    assert (tint.width, tint.height) == (80, 40)
+    capture = holder.addRenderPass(target=cube)
+    face, copied = capture.addSubpass(), capture.addSubpass()
+    copied.waitFor(face)
+    tint_pass = holder.addRenderPass(tint)
+    tint_subpass = tint_pass.addSubpass()
+    display = holder.addRenderPass()
+    display_subpass = display.addSubpass()
+    vertex = direct.Shader.compile("""#version 450
+void main() {
+    const vec2 positions[3] = vec2[3](vec2(-1,-1), vec2(3,-1), vec2(-1,3));
+    gl_Position = vec4(positions[gl_VertexIndex], 0, 1);
+}
+""", direct.ShaderType.VERTEX)
+
+    def pipeline(subpass, fragment, descriptors=None, constants=0):
+        builder = holder.addPipeline()
+        builder.vertexShader(vertex)
+        builder.fragmentShader(fragment)
+        builder.backfaceCull(False)
+        builder.depthTest(False)
+        if descriptors is not None:
+            builder.addDescriptorSet(descriptors)
+        if constants:
+            builder.addPushConstants(constants)
+        return builder.attach(subpass)
+
+    solid = """#version 450
+layout(push_constant) uniform Solid { vec4 color; } fill;
+layout(location = 0) out vec4 color;
+void main() { color = fill.color; }
+"""
+    face_pipeline = pipeline(face, solid, constants=16)
+    tint_pipeline = pipeline(tint_subpass, solid, constants=16)
+    inputs = holder.addDescriptorSet()
+    inputs.addInputAttachment(direct.PipelineAttachmentType.COLOR)
+    copied_set = inputs.create()
+    copy_pipeline = pipeline(copied, """#version 450
+layout(input_attachment_index = 0, set = 0, binding = 0) uniform subpassInput previous;
+layout(location = 0) out vec4 color;
+void main() { color = subpassLoad(previous); }
+""", copied_set)
+    textures = holder.addDescriptorSet()
+    textures.addTexture(cube)
+    textures.addTexture(tint)
+    sampled = textures.create()
+    sample = """#version 450
+layout(set = 0, binding = 0) uniform samplerCube faces;
+layout(set = 0, binding = 1) uniform sampler2D tint;
+layout(location = 0) out vec4 color;
+void main() {
+    const vec3 directions[6] = vec3[6](vec3(1,0,0), vec3(-1,0,0), vec3(0,1,0),
+                                       vec3(0,-1,0), vec3(0,0,1), vec3(0,0,-1));
+    color = texture(faces, directions[min(5, int(gl_FragCoord.x * 6.0 / 320.0))]) * texture(tint, vec2(0.5));
+}
+"""
+    display_pipeline = pipeline(display_subpass, sample, sampled)
+    feedback = pipeline(face, sample, sampled)
+
+    # Include a face revisit and recycle both targets across frame slots without a host wait.
+    for iteration in range(4):
+        window.pollEvents()
+        with direct.DrawScope(window) as frame:
+            frame.pipeline(tint_pipeline)
+            frame.pushConstants(struct.pack("=4f", 1, 1, 1, 1))
+            frame.drawVertices(3)
+            if iteration == 0:
+                frame.renderPass(capture, faces[0])
+                frame.pipeline(feedback)
+                frame.descriptorSet(0, sampled)
+                try:
+                    frame.drawVertices(3)
+                except RuntimeError as error:
+                    assert "sample its own render target" in str(error)
+                else:
+                    raise AssertionError("the capture pass accepted a feedback loop")
+            for index in (1, 0, 2, 3, 4, 5, 0):
+                frame.renderPass(capture, faces[index])
+                frame.pipeline(face_pipeline)
+                frame.pushConstants(struct.pack("=4f", *colors[index]))
+                frame.drawVertices(3)
+                frame.pipeline(copy_pipeline)
+                frame.descriptorSet(0, copied_set)
+                frame.drawVertices(3)
+            frame.pipeline(display_pipeline)
+            frame.descriptorSet(0, sampled)
+            frame.drawVertices(3)
+    window.waitIdle()
+
+
 def render():
     try:
         window = direct.Window(flags=direct.WindowCreateFlags.ENABLE_VALIDATION,
@@ -401,6 +499,7 @@ def render():
         drawable.draw(frame)
         ui.draw(frame)
     window.waitIdle()
+    render_targets(window, holder)
     return 0
 
 

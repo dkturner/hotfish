@@ -142,6 +142,9 @@ enum class ImageFormat {
     E5BGR9 = 123,        ///< @brief Little-endian HDR 9-bit with 5-bit shared exponent
 };
 
+/// A cubemap face in texture layer order.
+enum class CubeFace { positiveX, negativeX, positiveY, negativeY, positiveZ, negativeZ };
+
 /// @brief Return the number of bytes per pixel for an image format
 inline unsigned imageFormatBytesPerPixel(ImageFormat format) {
     switch (format) {
@@ -880,8 +883,17 @@ class ResourceGroup {
     virtual std::unique_ptr<DescriptorSetBuilder> addDescriptorSet() = 0;
     /// Create a render pass with the requested multisample level.
     virtual RenderPass* addRenderPass(int multisampleLevel = 0) = 0;
+    /// Create a single-sample render pass that stores color in an allocated image.
+    virtual RenderPass* addRenderPass(Image* target) {
+        throw std::logic_error("image render targets are unavailable on this resource group");
+    }
     /// Allocate a GPU buffer of the given byte size.
     virtual Buffer* allocateBuffer(size_t size, BufferUsage usage = BufferUsage::Default) = 0;
+    /// Allocate a fixed-size color texture for rendering and sampling. Cubemap faces must be square.
+    virtual Image* allocateImage(uint32_t width, uint32_t height, ImageFormat format = ImageFormat::RGBA32,
+                                 bool cubemap = false) {
+        throw std::logic_error("image allocation is unavailable on this resource group");
+    }
     /// Decode an image from a stream and upload it to the GPU.
     virtual Image* loadImage(std::istream& stream) = 0;
     /// Decode an image from memory and upload it to the GPU.
@@ -916,11 +928,15 @@ public:
     }
     /// Get the index of this frame's presentation image.
     virtual int swapchainIndex() const = 0;
-    /// Get the framebuffer dimensions in pixels.
+    /// Get the presentation framebuffer dimensions in pixels.
     virtual Size2D framebufferSize() const = 0;
     virtual std::chrono::high_resolution_clock::time_point timestamp() const = 0;
     /// Select the render pass used by subsequent commands.
     virtual void renderPass(RenderPass* renderPass) = 0;
+    /// Select a cubemap face to render with this pass.
+    virtual void renderPass(RenderPass* renderPass, CubeFace face) {
+        throw std::logic_error("cubemap render targets are unavailable on this drawing context");
+    }
     /// Bind a graphics pipeline for subsequent draws.
     virtual void pipeline(Pipeline* pipeline) = 0;
     /// Bind a descriptor set at the given pipeline set index.

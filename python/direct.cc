@@ -125,6 +125,15 @@ void bindDirect(py::module_& root) {
         .value("NONE", MSAA_NONE).value("X2", MSAA_2X).value("X4", MSAA_4X)
         .value("X8", MSAA_8X).value("X16", MSAA_16X).value("X32", MSAA_32X)
         .value("X64", MSAA_64X);
+    py::enum_<ImageFormat>(module, "ImageFormat", HF_DOC(hotfish::ImageFormat))
+        .value("RGBA32", ImageFormat::RGBA32).value("RGBA32_SRGB", ImageFormat::RGBA32_sRGB)
+        .value("BGRA32", ImageFormat::BGRA32).value("BGRA32_SRGB", ImageFormat::BGRA32_sRGB)
+        .value("RGBA_FLOAT16", ImageFormat::RGBA_Float16).value("RGBA_FLOAT32", ImageFormat::RGBA_Float32)
+        .value("R8", ImageFormat::R8).value("R8_SRGB", ImageFormat::R8_sRGB);
+    py::enum_<CubeFace>(module, "CubeFace", HF_DOC(hotfish::CubeFace))
+        .value("POSITIVE_X", CubeFace::positiveX).value("NEGATIVE_X", CubeFace::negativeX)
+        .value("POSITIVE_Y", CubeFace::positiveY).value("NEGATIVE_Y", CubeFace::negativeY)
+        .value("POSITIVE_Z", CubeFace::positiveZ).value("NEGATIVE_Z", CubeFace::negativeZ);
     py::enum_<BufferUsageFlag>(module, "BufferUsageFlag", HF_DOC(hotfish::BufferUsageFlag))
         .value("TEXEL", BufferUsageFlag::Texel).value("UNIFORM", BufferUsageFlag::Uniform)
         .value("STORAGE", BufferUsageFlag::Storage).value("INDICES", BufferUsageFlag::Indices)
@@ -291,10 +300,16 @@ void bindDirect(py::module_& root) {
         .def("addRenderPass", [](ResourceGroup& group, MultisampleLevel level) {
             return group.addRenderPass(level);
         },
-             HF_DOC(hotfish::ResourceGroup::addRenderPass), py::arg("multisampleLevel") = MSAA_NONE, Policy::reference_internal)
-        .def("addRenderPass", &ResourceGroup::addRenderPass,
-             HF_DOC(hotfish::ResourceGroup::addRenderPass), py::arg("multisampleLevel"),
+             HF_DOC(hotfish::ResourceGroup::addRenderPass, "(int)"), py::arg("multisampleLevel") = MSAA_NONE, Policy::reference_internal)
+        .def("addRenderPass", py::overload_cast<int>(&ResourceGroup::addRenderPass),
+             HF_DOC(hotfish::ResourceGroup::addRenderPass, "(int)"), py::arg("multisampleLevel"),
              Policy::reference_internal)
+        .def("addRenderPass", py::overload_cast<Image*>(&ResourceGroup::addRenderPass),
+             HF_DOC(hotfish::ResourceGroup::addRenderPass, "(Image*)"), py::arg("target").none(false),
+             Policy::reference_internal, py::keep_alive<0, 2>())
+        .def("allocateImage", &ResourceGroup::allocateImage, HF_DOC(hotfish::ResourceGroup::allocateImage),
+             py::arg("width"), py::arg("height"), py::arg("format") = ImageFormat::RGBA32,
+             py::arg("cubemap") = false, Policy::reference_internal)
         .def("allocateBuffer", [](ResourceGroup& group, std::size_t size, BufferUsageFlag usage) {
             return group.allocateBuffer(size, usage);
         },
@@ -539,7 +554,10 @@ void bindDirect(py::module_& root) {
         }, HF_DOC(hotfish::DrawContext::dispatch), py::arg("pipeline"), py::arg("bindings"),
            py::arg("groups") = std::array<uint32_t, 3>{1, 1, 1}, py::arg("pushConstants") = py::bytes())
         .def("renderPass", [](PythonDrawContext& frame, RenderPass& pass) { frame.get().renderPass(&pass); },
-             HF_DOC(hotfish::DrawContext::renderPass))
+             HF_DOC(hotfish::DrawContext::renderPass, "(RenderPass*)"), py::arg("renderPass"))
+        .def("renderPass", [](PythonDrawContext& frame, RenderPass& pass, CubeFace face) {
+            frame.get().renderPass(&pass, face);
+        }, HF_DOC(hotfish::DrawContext::renderPass, "(RenderPass*,CubeFace)"), py::arg("renderPass"), py::arg("face"))
         .def("pipeline", [](PythonDrawContext& frame, Pipeline& pipeline) { frame.get().pipeline(&pipeline); },
              HF_DOC(hotfish::DrawContext::pipeline))
         .def("descriptorSet", [](PythonDrawContext& frame, set_t slot, DescriptorSet& set) {

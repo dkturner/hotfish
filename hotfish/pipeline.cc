@@ -137,6 +137,8 @@ class VulkanPipeline : public IVulkanPipeline {
         internalRenderPass->removePipeline(this);
     }
 
+    size_t descriptorSetCount() const override { return constructor->descriptorSets.size(); }
+
     void invalidate() override {
         vkDestroyPipeline(window->vkDevice, vkPipeline, nullptr);
         vkDestroyPipelineLayout(window->vkDevice, vkPipelineLayout, nullptr);

@@ -32,6 +32,7 @@ struct DescriptorBindings {
     std::vector<BufferBinding> buffers;
     std::vector<TextureBinding> textures;
     std::vector<AttachmentBinding> attachments;
+    std::vector<IVulkanImage*> sampledTargets;
 };
 
 using DisposalCallbacks = std::list<std::function<void(hotfish::DescriptorSet*)>>;
@@ -84,6 +85,8 @@ public:
     const std::vector<uint32_t>& getDynamicOffsets(int slotIndex) override {
         return dynamicOffsets.at(slotIndex);
     }
+
+    std::span<IVulkanImage* const> sampledTargets() const override { return bindings.sampledTargets; }
 
     void setUniform(hotfish::DrawContext* context, hotfish::binding_t binding,
                     const char* data, size_t byteCount) override {
@@ -222,9 +225,9 @@ private:
                 });
         }
         for (const auto& attachment : bindings.attachments) {
-            auto view = pipeline->internalRenderPass->swapchainInputAttachment(
+            auto view = pipeline->internalRenderPass->inputAttachmentView(
                 frame->swapchain(), pipeline->subpassIndex, attachment.type,
-                attachment.index, frame->imageIndex);
+                attachment.index, frame->framebufferIndex());
             imageInfos.push_back({.imageView = view, .imageLayout = VK_IMAGE_LAYOUT_GENERAL});
             writes.push_back({
                 .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
@@ -410,6 +413,8 @@ private:
             .borderColor = VK_BORDER_COLOR_INT_OPAQUE_BLACK,
         };
         bindings.textures.push_back({binding, viewInfo, samplerInfo});
+        if (image.renderTarget)
+            bindings.sampledTargets.push_back(&image);
     }
 };
 

@@ -64,6 +64,7 @@ public:
         this->t_frame = std::chrono::high_resolution_clock::now();
         this->currentPass = nullptr;
         this->currentPipeline = nullptr;
+        recordedPasses.clear();
         auto result = vkAcquireNextImageKHR(
             window->vkDevice, swapchain->vkSwapchain(), UINT64_MAX,
             imageAvailableSemaphore, VK_NULL_HANDLE, &imageIndex);
@@ -105,24 +106,19 @@ public:
         return true;
     }
 
-    void finalizeRenderPass() {
-        for (int i = 0; i < passBuffers.size(); ++i) {
-            auto buffer = getSubpassBuffer(i);
-            guard_config("ending a subpass command buffer", vkEndCommandBuffer(buffer));
-            vkCmdExecuteCommands(renderCmdBuf, 1, &buffer);
-            if (i != passBuffers.size() - 1)
-                vkCmdNextSubpass(renderCmdBuf, VK_SUBPASS_CONTENTS_SECONDARY_COMMAND_BUFFERS);
-        }
-        vkCmdEndRenderPass(renderCmdBuf);
-    }
-
     void present() override {
         ftrace();
         guardRecordMode();
         if (this->currentPass != nullptr)
-            finalizeRenderPass();
-        else if (!acquiredPresentedImage) {
-            // An empty frame still has to present its acquired image.
+            finishPass(recordedPasses.back());
+        ImageStates states;
+        bool drewToWindow = false;
+        for (const auto& pass : recordedPasses) {
+            writePass(pass, states);
+            drewToWindow |= pass.target == nullptr;
+        }
+        if (!drewToWindow && !acquiredPresentedImage) {
+            // Frames that only render offscreen still have an acquired image to present.
             VkImageMemoryBarrier barrier{
                 .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
                 .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED,
@@ -161,6 +157,8 @@ public:
         };
         guard_config("resetting the submission fence", vkResetFences(window->vkDevice, 1, &inFlightFence));
         guard_config("submitting a frame", vkQueueSubmit(window->vkGraphicsQueue(), 1, &submitInfo, inFlightFence));
+        for (const auto& [image, layouts] : states)
+            image->submittedLayouts = layouts;
         imageAcquired = false;
         submitted = true;
 
@@ -185,6 +183,7 @@ public:
     bool isRecording() const override { return imageAcquired; }
 
     ISwapchain& swapchain() const override { return *renderSwapchain; }
+    uint32_t framebufferIndex() const override { return recordedPasses.back().index; }
 
     void collectCompleted() override {
         if (submitted && vkGetFenceStatus(window->vkDevice, inFlightFence) == VK_SUCCESS)
@@ -209,7 +208,7 @@ public:
     VkDescriptorSet attachmentDescriptors(
         IDescriptorSet* set, IVulkanPipeline& pipeline,
         const std::function<VkDescriptorSet(VkDescriptorPool&)>& create) override {
-        auto key = std::tuple{set, pipeline.internalRenderPass, pipeline.subpassIndex};
+        auto key = std::tuple{set, pipeline.internalRenderPass, framebufferIndex(), pipeline.subpassIndex};
         auto [it, inserted] = frameDescriptors.try_emplace(key);
         if (inserted) {
             try {
@@ -224,31 +223,45 @@ public:
     }
 
     void renderPass(hotfish::RenderPass* renderPass) override {
+        selectPass(renderPass, std::nullopt);
+    }
+
+    void renderPass(hotfish::RenderPass* renderPass, hotfish::CubeFace face) override {
+        selectPass(renderPass, face);
+    }
+
+    void selectPass(hotfish::RenderPass* renderPass, std::optional<hotfish::CubeFace> face) {
         ftrace();
         guardRecordMode();
-        auto pass = static_cast<IRenderPass*>(renderPass);
+        auto* pass = dynamic_cast<IRenderPass*>(renderPass);
+        if (!pass)
+            throw std::invalid_argument("expected a render pass");
         retain(*pass);
-        if (this->currentPass == pass)
+        auto* target = pass->targetImage();
+        const bool cubemap = target && target->viewType() == VK_IMAGE_VIEW_TYPE_CUBE;
+        if (cubemap != face.has_value())
+            throw std::invalid_argument("a cubemap pass requires a face and a 2D pass takes no face");
+        uint32_t index = target ? 0 : imageIndex;
+        if (face) {
+            index = static_cast<uint32_t>(*face);
+            if (index >= target->layerCount())
+                throw std::invalid_argument("invalid cubemap face");
+        }
+        if (this->currentPass == pass && framebufferIndex() == index)
             return;
         pass->ensureFinalized(swapchain());
-        auto framebuffer = pass->vkFramebuffer(swapchain(), imageIndex);
+        auto framebuffer = pass->vkFramebuffer(swapchain(), index);
+        const VkExtent2D passExtent = target ? VkExtent2D{static_cast<uint32_t>(target->width()),
+                                                         static_cast<uint32_t>(target->height())} : extent;
+        boundSets.reserve(pass->subpassCount());
+        recordedPasses.push_back({pass, target, index, framebuffer, passExtent,
+                                  std::vector<VkCommandBuffer>(pass->subpassCount(), VK_NULL_HANDLE), {}});
         if (this->currentPass != nullptr)
-            finalizeRenderPass();
+            finishPass(recordedPasses[recordedPasses.size() - 2]);
         this->currentPass = pass;
         this->currentPipeline = nullptr;
-        passBuffers.assign(pass->subpassCount(), VK_NULL_HANDLE);
-        VkRenderPassBeginInfo renderPassInfo{};
-        renderPassInfo.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
-        renderPassInfo.renderPass = currentPass->vkRenderPass();
-        renderPassInfo.framebuffer = framebuffer;
-        renderPassInfo.renderArea.offset = {0, 0};
-        renderPassInfo.renderArea.extent = extent;
-
-        const auto& clearValues = pass->attachmentClearValues();
-        renderPassInfo.clearValueCount = clearValues.size();
-        renderPassInfo.pClearValues = clearValues.data();
-        vkCmdBeginRenderPass(renderCmdBuf, &renderPassInfo,
-                             VK_SUBPASS_CONTENTS_SECONDARY_COMMAND_BUFFERS);
+        boundSets.clear();
+        boundSets.resize(pass->subpassCount());
     }
 
     void pipeline(hotfish::Pipeline* pipeline) override {
@@ -262,6 +275,7 @@ public:
         currentPipeline = pl;
         currentSubpass = pl->subpassIndex;
         auto cmdBuf = subpassBuffer();  //!
+        const auto passExtent = recordedPasses.back().extent;
         // TODO: optimization possible here, we may have switched
         // subpass, and the pipeline we're binding may already be
         // bound on that subpass. In fact this is very likely.
@@ -271,15 +285,15 @@ public:
         VkViewport viewport{};
         viewport.x = 0.0f;
         viewport.y = 0.0f;
-        viewport.width = static_cast<float>(extent.width);
-        viewport.height = static_cast<float>(extent.height);
+        viewport.width = static_cast<float>(passExtent.width);
+        viewport.height = static_cast<float>(passExtent.height);
         viewport.minDepth = 0.0f;
         viewport.maxDepth = 1.0f;
         vkCmdSetViewport(cmdBuf, 0, 1, &viewport);
 
         VkRect2D scissor{};
         scissor.offset = {0, 0};
-        scissor.extent = extent;
+        scissor.extent = passExtent;
         vkCmdSetScissor(cmdBuf, 0, 1, &scissor);
     }
     
@@ -294,6 +308,7 @@ public:
         vkCmdBindDescriptorSets(subpassBuffer(), VK_PIPELINE_BIND_POINT_GRAPHICS,
                                 currentPipeline->vkPipelineLayout, set, 1, &vkDs,
                                 offsets.size(), offsets.data());
+        boundSets.at(currentSubpass).insert_or_assign(set, ds);
     }
 
     void pushConstants(const char* data, size_t size, size_t offset) override {
@@ -360,11 +375,13 @@ public:
 
     void drawVertices(uint32_t vertexCount, uint32_t instanceCount, uint32_t firstVertex, uint32_t firstInstance) override {
         guardRecordMode();
+        trackSampledImages();
         vkCmdDraw(subpassBuffer(), vertexCount, instanceCount, firstVertex, firstInstance);
     }
 
     void drawIndices(uint32_t indexCount) override {
         guardRecordMode();
+        trackSampledImages();
         vkCmdDrawIndexed(subpassBuffer(), indexCount, 1, 0, 0, 0);
     }
 
@@ -405,6 +422,18 @@ public:
     }
 
 private:
+    struct RecordedPass {
+        IRenderPass* pass;
+        IVulkanImage* target;
+        uint32_t index;
+        VkFramebuffer framebuffer;
+        VkExtent2D extent;
+        std::vector<VkCommandBuffer> buffers;
+        std::set<IVulkanImage*> sampledImages;
+    };
+
+    using ImageStates = std::map<IVulkanImage*, IVulkanImage::Layouts>;
+
     struct FrameDescriptors {
         VkDescriptorPool pool = VK_NULL_HANDLE;
         VkDescriptorSet set = VK_NULL_HANDLE;
@@ -427,9 +456,10 @@ private:
     std::vector<VkPipelineStageFlags> waitStages;
     std::vector<std::shared_ptr<ResourceGroupStorage>> groups;
     std::vector<std::unique_ptr<ComputeDescriptors>> computeDescriptors;
-    std::map<std::tuple<IDescriptorSet*, IRenderPass*, uint32_t>, FrameDescriptors> frameDescriptors;
+    std::map<std::tuple<IDescriptorSet*, IRenderPass*, uint32_t, uint32_t>, FrameDescriptors> frameDescriptors;
     std::vector<VkCommandBuffer> secondaryBuffers;
-    std::vector<VkCommandBuffer> passBuffers;
+    std::vector<RecordedPass> recordedPasses;
+    std::vector<std::map<hotfish::set_t, IDescriptorSet*>> boundSets;
     size_t secondaryUsed = 0;
     VkCommandPool gfxCmdPool;
     int currentSubpass;
@@ -437,6 +467,76 @@ private:
 
     inline VkCommandBuffer subpassBuffer() {
         return getSubpassBuffer(currentSubpass);
+    }
+
+    void trackSampledImages() {
+        if (!currentPipeline)
+            throw std::logic_error("bind a pipeline before drawing");
+        auto& pass = recordedPasses.back();
+        for (const auto& [index, set] : boundSets.at(currentSubpass)) {
+            if (index >= currentPipeline->descriptorSetCount())
+                break;
+            for (auto* image : set->sampledTargets()) {
+                if (image == pass.target)
+                    throw std::logic_error("a pass cannot sample its own render target");
+                pass.sampledImages.insert(image);
+            }
+        }
+    }
+
+    void finishPass(const RecordedPass& pass) {
+        for (auto buffer : pass.buffers)
+            if (buffer != VK_NULL_HANDLE)
+                guard_config("ending a subpass command buffer", vkEndCommandBuffer(buffer));
+    }
+
+    void transitionImage(IVulkanImage& image, uint32_t layer, VkImageLayout next, ImageStates& states) {
+        auto& layouts = states.try_emplace(&image, image.submittedLayouts).first->second;
+        auto& prior = layouts[layer];
+        const bool wasRead = prior == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        const bool willRead = next == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        if (wasRead && willRead)
+            return;
+        const auto sourceStage = prior == VK_IMAGE_LAYOUT_UNDEFINED ? VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT
+            : wasRead ? VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT : VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+        const VkAccessFlags destinationAccess = willRead ? VK_ACCESS_SHADER_READ_BIT
+            : VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+        const VkImageMemoryBarrier barrier{
+            .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+            .srcAccessMask = prior == VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL ? VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT : 0u,
+            .dstAccessMask = destinationAccess,
+            .oldLayout = prior, .newLayout = next,
+            .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .image = image.vkImage,
+            .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, layer, 1},
+        };
+        vkCmdPipelineBarrier(renderCmdBuf, sourceStage,
+            willRead ? VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT : VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+            0, 0, nullptr, 0, nullptr, 1, &barrier);
+        prior = next;
+    }
+
+    void writePass(const RecordedPass& pass, ImageStates& states) {
+        for (auto* image : pass.sampledImages)
+            for (uint32_t layer = 0; layer < image->layerCount(); ++layer)
+                transitionImage(*image, layer, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, states);
+        if (pass.target)
+            transitionImage(*pass.target, pass.index, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, states);
+        const auto& clear = pass.pass->attachmentClearValues();
+        const VkRenderPassBeginInfo begin{
+            .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
+            .renderPass = pass.pass->vkRenderPass(), .framebuffer = pass.framebuffer,
+            .renderArea = {{0, 0}, pass.extent},
+            .clearValueCount = static_cast<uint32_t>(clear.size()), .pClearValues = clear.data(),
+        };
+        vkCmdBeginRenderPass(renderCmdBuf, &begin, VK_SUBPASS_CONTENTS_SECONDARY_COMMAND_BUFFERS);
+        for (size_t i = 0; i < pass.buffers.size(); ++i) {
+            if (i != 0)
+                vkCmdNextSubpass(renderCmdBuf, VK_SUBPASS_CONTENTS_SECONDARY_COMMAND_BUFFERS);
+            if (pass.buffers[i] != VK_NULL_HANDLE)
+                vkCmdExecuteCommands(renderCmdBuf, 1, &pass.buffers[i]);
+        }
+        vkCmdEndRenderPass(renderCmdBuf);
     }
 
     void retainGroup(std::shared_ptr<ResourceGroupStorage> group) {
@@ -459,6 +559,8 @@ private:
             vkDestroyDescriptorPool(window->vkDevice, descriptors.pool, nullptr);
         frameDescriptors.clear();
         computeDescriptors.clear();
+        recordedPasses.clear();
+        boundSets.clear();
         auto finishedGroups = std::move(groups);
         renderSwapchain.reset();
         if (completedGeneration)
@@ -467,7 +569,9 @@ private:
 
     inline VkCommandBuffer getSubpassBuffer(int subpassIndex) {
         guardRecordMode();
-        auto& buffer = passBuffers.at(subpassIndex);
+        if (!currentPass)
+            throw std::logic_error("select a render pass before recording graphics commands");
+        auto& buffer = recordedPasses.back().buffers.at(subpassIndex);
         if (buffer != VK_NULL_HANDLE)
             return buffer;
         if (secondaryUsed == secondaryBuffers.size()) {

@@ -21,6 +21,19 @@ From the repository root, run the Python teapot demo with PyGLM installed in tha
 PYTHONPATH=build/python python samples/teapot.py --canvas
 ```
 
+## Rendering to textures
+
+`ResourceGroup.allocateImage(width, height)` creates a fixed-size color texture for rendering and sampling. Pass it to `addRenderPass(target=image)`. For a cubemap, allocate a square image with `cubemap=True` and select a `CubeFace` on each `frame.renderPass(pass, face)` call. Image-backed passes use one sample and one mip level.
+
+Record the producing passes before the consuming draws. Bind the image with `DescriptorSetBuilder.addTexture()` and use `sampler2D` or `samplerCube` in the consuming fragment shader. Direct inserts barriers and layout transitions, including when a later frame redraws the same image. Render each cubemap face before sampling its contents. Sampling the pass's own color target is rejected.
+
+The mirror sample captures a rotating cube and checkerboard floor from the reflected camera into all six faces. The display pass samples that cubemap on the mirror.
+
+```sh
+cmake --build build --target cubemap_mirror
+build/samples/cubemap_mirror
+```
+
 ## Canvas fonts
 
 See the [Canvas CSS reference](doc/canvas-css.md) for supported selectors and style properties.

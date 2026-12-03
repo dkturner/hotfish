@@ -14,6 +14,9 @@ target_link_libraries(scene PRIVATE hotfish glm::glm)
 add_executable(custom_shader custom_shader.cc)
 target_link_libraries(custom_shader PRIVATE hotfish glm::glm)
 
+add_executable(cubemap_mirror cubemap_mirror.cc)
+target_link_libraries(cubemap_mirror PRIVATE hotfish glm::glm)
+
 add_executable(rigging rigging.cc)
 target_link_libraries(rigging PRIVATE hotfish glm::glm)
 

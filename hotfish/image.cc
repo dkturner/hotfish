@@ -107,7 +107,7 @@ class VulkanImage : public IVulkanImage {
         allocMgr->stageImage(vkImage, image);
     }
 
-    VulkanImage(IVulkanDevice* window, IResourceGroup* resourceGroup, const hotfish::ImageDescriptor* desc, const char* data) {
+    VulkanImage(IVulkanDevice* window, const hotfish::ImageDescriptor* desc, const char* data, bool target = false) {
         ltrace();
         this->window = window;
         this->allocMgr = window->allocMgr();
@@ -115,6 +115,7 @@ class VulkanImage : public IVulkanImage {
         this->imgHeight = desc->height;
         this->imgDepth = desc->depth;
         this->isCubemap = desc->cubemap;
+        this->renderTarget = target;
         VkImageCreateInfo imageInfo{};
         imageInfo.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
         imageInfo.imageType = VK_IMAGE_TYPE_2D;
@@ -126,7 +127,8 @@ class VulkanImage : public IVulkanImage {
         imageInfo.format = this->vkFormat = static_cast<VkFormat>(desc->format);
         imageInfo.tiling = VK_IMAGE_TILING_OPTIMAL;
         imageInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;  // VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-        imageInfo.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+        imageInfo.usage = VK_IMAGE_USAGE_SAMPLED_BIT |
+            (target ? VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT : VK_IMAGE_USAGE_TRANSFER_DST_BIT);
         imageInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
         imageInfo.samples = VK_SAMPLE_COUNT_1_BIT;
         imageInfo.flags = desc->cubemap ? VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT : 0;
@@ -134,6 +136,8 @@ class VulkanImage : public IVulkanImage {
         allocInfo.usage = VMA_MEMORY_USAGE_AUTO;
         if (vmaCreateImage(allocMgr->allocator, &imageInfo, &allocInfo, &vkImage, &vmaAllocation, nullptr) < 0)
             throw std::runtime_error("failed to allocate image memory");
+        if (target)
+            return;
         ImageData image {
             static_cast<int>(desc->width),
             static_cast<int>(desc->height),
@@ -180,5 +184,29 @@ IVulkanImage* _newImage(IVulkanDevice* window, IResourceGroup* resourceGroup,
 }
 
 IVulkanImage* _newImage(IVulkanDevice* window, IResourceGroup* resourceGroup, const hotfish::ImageDescriptor* descriptor, const char* data) {
-    return new VulkanImage(window, resourceGroup, descriptor, data);
+    if (!data)
+        throw std::invalid_argument("image upload requires source data");
+    return new VulkanImage(window, descriptor, data);
+}
+
+IVulkanImage* _allocateImage(IVulkanWindow* window, uint32_t width, uint32_t height,
+                             hotfish::ImageFormat format, bool cubemap) {
+    if (!width || !height || (cubemap && width != height))
+        throw std::invalid_argument("render target dimensions must be positive and cubemap faces must be square");
+    VkImageFormatProperties limits{};
+    const auto usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+    const auto flags = cubemap ? VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT : 0;
+    const uint32_t layers = cubemap ? 6 : 1;
+    const auto& deviceLimits = window->vkDeviceProperties()->limits;
+    VkFormatProperties properties{};
+    vkGetPhysicalDeviceFormatProperties(window->vkPhysicalDevice(), static_cast<VkFormat>(format), &properties);
+    if (!(properties.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT) ||
+        vkGetPhysicalDeviceImageFormatProperties(window->vkPhysicalDevice(), static_cast<VkFormat>(format),
+            VK_IMAGE_TYPE_2D, VK_IMAGE_TILING_OPTIMAL, usage, flags, &limits) != VK_SUCCESS ||
+        width > limits.maxExtent.width || height > limits.maxExtent.height || layers > limits.maxArrayLayers ||
+        width > deviceLimits.maxFramebufferWidth || height > deviceLimits.maxFramebufferHeight ||
+        width > deviceLimits.maxViewportDimensions[0] || height > deviceLimits.maxViewportDimensions[1])
+        throw std::invalid_argument("unsupported render target format or size");
+    const hotfish::ImageDescriptor description{format, width, height, 1, layers, 1, cubemap};
+    return new VulkanImage(window, &description, nullptr, true);
 }
