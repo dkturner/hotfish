@@ -23,6 +23,11 @@ classifiers = [
   "Programming Language :: C++",
 ]
 
+[project.urls]
+Homepage = "https://dkturner.github.io/hotfish/"
+Documentation = "https://dkturner.github.io/hotfish/#documentation"
+Source = "https://github.com/dkturner/hotfish"
+
 [tool.scikit-build]
 build-dir = "build/skbuild-{wheel_tag}"
 minimum-version = "build-system.requires"

@@ -3,7 +3,7 @@
 
 # Canvas CSS
 
-The [Canvas overlay tutorial](tutorial/index.html#canvas) walks through
+The [Canvas overlay tutorial](https://dkturner.github.io/hotfish/tutorial/#canvas) walks through
 adding a styled panel to a window. The XML describes which controls exist
 and where they sit. Canvas CSS changes their appearance and how it responds
 to input. Positions and sizes in the XML are measured in the Canvas design

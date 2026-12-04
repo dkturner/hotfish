@@ -17,7 +17,7 @@ python -m pip install --pre hotfish
 
 If pip has no matching distribution, install a Hotfish wheel built for your operating system and Python version with `python -m pip install` followed by the wheel file. The Linux distribution workflow builds x86-64 wheels for CPython 3.11 and 3.12 with glibc 2.39 or newer. The Windows build instructions below cover creating a wheel under MSYS2 UCRT64.
 
-Extract the [tutorial samples](doc/tutorial/hotfish-tutorial.zip) and run `python teapot.py` from that folder. In a source checkout, run the equivalent command from the repository root.
+Extract the [tutorial samples](https://dkturner.github.io/hotfish/tutorial/hotfish-tutorial.zip) and run `python teapot.py` from that folder. In a source checkout, run the equivalent command from the repository root.
 
 ```sh
 python doc/tutorial/examples/teapot.py
@@ -35,7 +35,7 @@ PYTHONPATH=build/python python doc/tutorial/examples/teapot.py
 
 ### C++
 
-After installing the SDK below, build and run the [standalone C++ example](tests/sdk_consumer/main.cc). It creates a Vulkan compute device, compiles a Tensor expression, and checks the result.
+After installing the SDK below, build and run the [standalone C++ example](https://github.com/dkturner/hotfish/blob/main/tests/sdk_consumer/main.cc). It creates a Vulkan compute device, compiles a Tensor expression, and checks the result.
 
 ```sh
 cmake -S tests/sdk_consumer -B build-consumer -DCMAKE_PREFIX_PATH="$PWD/install"
@@ -45,18 +45,18 @@ ctest --test-dir build-consumer --output-on-failure
 
 ## Documentation and examples
 
-- [Python tutorial](doc/tutorial/index.html) starts with a rotating teapot, then introduces a Canvas interface, scene graphs, GPU calculations, and optional PyTorch integration. Run `python -m http.server 8000 --directory doc` from the checkout to preview live code snippets at `http://localhost:8000/tutorial/`.
-- [Advanced cloth tutorial](doc/tutorial/index.html#cloth) builds a mass–spring sheet, adds GPU collision, and reproduces the walking Blender character from the C++ sample. The [cloth download](doc/tutorial/hotfish-cloth.zip) also runs with a procedural sphere.
-- [Python testing showcase](doc/tutorial/hotfish-showcase.zip) exercises the rendering, Canvas, scene, linear algebra, Tensor, and physics bindings together. Run `python showcase.py --frames 120` for a repeatable windowed check or `python showcase.py --headless` for the numerical checks.
-- [Canvas CSS reference](doc/canvas-css.md) lists the available selectors, properties, and transitions.
+- [Python tutorial](https://dkturner.github.io/hotfish/tutorial/) starts with a rotating teapot, then introduces a Canvas interface, scene graphs, GPU calculations, and optional PyTorch integration. Run `python -m http.server 8000 --directory doc` from the checkout to preview live code snippets at `http://localhost:8000/tutorial/`.
+- [Advanced cloth tutorial](https://dkturner.github.io/hotfish/tutorial/#cloth) builds a mass–spring sheet, adds GPU collision, and reproduces the walking Blender character from the C++ sample. The [cloth download](https://dkturner.github.io/hotfish/tutorial/hotfish-cloth.zip) also runs with a procedural sphere.
+- [Python testing showcase](https://dkturner.github.io/hotfish/tutorial/hotfish-showcase.zip) exercises the rendering, Canvas, scene, linear algebra, Tensor, and physics bindings together. Run `python showcase.py --frames 120` for a repeatable windowed check or `python showcase.py --headless` for the numerical checks.
+- [Canvas CSS reference][canvas-css] lists the available selectors, properties, and transitions.
 - The C++ API reference is generated from the public headers. With Doxygen installed and `HOTFISH_BUILD_DOC=ON`, run `cmake --build build --target hotfish-doc` and open `build/doc/html/index.html`. The Python bindings expose docstrings through `help()`.
-- [Learning to walk](samples/learn_to_walk/README.md) is an experimental Python sample that visualizes a learned policy while training runs in the background.
+- [Learning to walk](https://github.com/dkturner/hotfish/blob/main/samples/learn_to_walk/README.md) is an experimental Python sample that visualizes a learned policy while training runs in the background.
 
 After changing a downloadable sample, run `python doc/package_examples.py` to refresh the ZIP files from the source.
 
 ## C++ SDK
 
-Build with CMake 3.24 or newer, a C++20 compiler, and the Vulkan development tools including `glslc`. Hotfish also uses glslang, SPIRV-Tools, Expat, and nlohmann/json. Install the X11 development libraries on Linux. Initialize the pinned submodules with `git submodule update --init --recursive`. The distribution workflow lists the Ubuntu build packages. [Ubuntu dependencies](.github/workflows/distribution.yml#L39)
+Build with CMake 3.24 or newer, a C++20 compiler, and the Vulkan development tools including `glslc`. Hotfish also uses glslang, SPIRV-Tools, Expat, and nlohmann/json. Install the X11 development libraries on Linux. Initialize the pinned submodules with `git submodule update --init --recursive`. The distribution workflow lists the Ubuntu build packages. [Ubuntu dependencies](https://github.com/dkturner/hotfish/blob/main/.github/workflows/distribution.yml#L39)
 
 ```sh
 cmake -S . -B build-sdk -DCMAKE_BUILD_TYPE=Release -DHOTFISH_BUILD_PYTHON=OFF \
@@ -112,7 +112,7 @@ The wheel includes the Hotfish DLL and requires a Vulkan 1.3 driver.
 
 Building the `_hotfish` target stages an importable package in the build directory's `python` subdirectory. Source builds require Python 3.10 or newer.
 
-Build a local wheel with `python -m build --wheel`. The distribution workflow builds a C++ SDK archive and `manylinux_2_39_x86_64` wheels, repairs the wheels with auditwheel, and tests each installed artifact outside the checkout. [Distribution workflow](.github/workflows/distribution.yml)
+Build a local wheel with `python -m build --wheel`. The distribution workflow builds a C++ SDK archive and `manylinux_2_39_x86_64` wheels, repairs the wheels with auditwheel, and tests each installed artifact outside the checkout. [Distribution workflow](https://github.com/dkturner/hotfish/blob/main/.github/workflows/distribution.yml)
 
 Python docstrings come from Doxygen comments in the public C++ headers. In a binding, use `HF_DOC(hotfish::Type::member)` or supply a parameter list such as `HF_DOC(hotfish::Window::cursorMode, "(CursorMode)")` to select an overload. With Doxygen installed, CMake regenerates the docstrings as part of the Python build, including when `HOTFISH_BUILD_DOC` is off. Run the following command and include the updated generated header when changing mapped comments or bindings. Builds without Doxygen use that header.
 
@@ -141,7 +141,7 @@ build/samples/cubemap_mirror
 
 ## Canvas fonts
 
-See the [Canvas CSS reference](doc/canvas-css.md) for supported selectors and style properties.
+See the [Canvas CSS reference][canvas-css] for supported selectors and style properties.
 
 Hotfish uses a single-font MSDF atlas image and its matching `msdf-atlas-gen` JSON. Use an RGB PNG with a symmetric distance range. The JSON must describe the same image dimensions and contain Unicode glyph entries, font metrics, and the glyphs' plane and atlas bounds where applicable. Kerning is optional. Hotfish supports both `top` and `bottom` Y origins and samples the image as linear distance data.
 
@@ -256,7 +256,7 @@ step.run(device, repetitions=8)
 
 The `cloth` sample drops a mass–spring sheet onto a walking, skinned Blender character. Tensor programs predict the positions and compute the normals. A compute shader resolves contact with signed distance fields attached to the bones. SceneGraph reads the updated vertex buffers directly. The CPU selects candidate fields using a bounding volume hierarchy.
 
-Build with `cmake --build build --target cloth`, then run `./cloth` from `build/samples` so it can find both `basic-male-cc.blend` and `basic-male-collision.sdf`. The [Python lesson](doc/tutorial/index.html#cloth) walks through the same simulation.
+Build with `cmake --build build --target cloth`, then run `./cloth` from `build/samples` so it can find both `basic-male-cc.blend` and `basic-male-collision.sdf`. The [Python lesson](https://dkturner.github.io/hotfish/tutorial/#cloth) walks through the same simulation.
 
 ### Drive a SceneGraph rig
 
@@ -306,3 +306,5 @@ Use framework aliases only while the allocation has an active `external_access()
 Leave the context before binding the shared tensor to a Hotfish dispatch or frame. Finish recording any open frame before a handoff, and serialize Hotfish calls on the device. CUDA handoffs wait for outstanding work on either side, including work on framework-created streams. Complete asynchronous CPU work before leaving a host-memory context. The shared allocation is created by Hotfish. Importing an existing framework allocation requires a copy into Hotfish storage.
 
 The optional framework tests run with `python tests/tensor_interop.py torch` or `python tests/tensor_interop.py tensorflow`. Add `--cuda` with a CUDA-enabled build on compatible hardware. [PyTorch DLPack](https://docs.pytorch.org/docs/stable/dlpack.html) · [TensorFlow DLPack](https://www.tensorflow.org/api_docs/python/tf/experimental/dlpack/from_dlpack)
+
+[canvas-css]: https://github.com/dkturner/hotfish/blob/main/doc/canvas-css.md
