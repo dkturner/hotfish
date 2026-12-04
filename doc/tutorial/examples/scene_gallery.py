@@ -1,5 +1,3 @@
-from time import perf_counter
-
 from hotfish import direct, pyscene
 from teapot import TEAPOT, rotation_z
 
@@ -10,7 +8,7 @@ def instance(scene, mesh, name, x, color):
     return scene.addApply(name).set(placement).set(material).then(mesh)
 
 
-def main(frame_limit=None):
+def main():
     window = direct.Window(title="Tutorial · SceneGraph", width=960, height=600)
     scene = pyscene.Scene()
     mesh = scene.loadWavefrontObj(TEAPOT)["Teapot01"]
@@ -23,15 +21,12 @@ def main(frame_limit=None):
     graph, pair = scene.createDrawables(window, [gallery])
     graph.camera((0, -84, 37), (0, 0, 0))
 
-    start = perf_counter()
-    frames = 0
+    angle = 0.0
     while not window.shouldClose():
         window.pollEvents()
         with direct.DrawScope(window) as frame:
-            pair.draw(frame, rotation_z(0.35 * (perf_counter() - start)))
-        frames += 1
-        if frame_limit is not None and frames >= frame_limit:
-            break
+            pair.draw(frame, rotation_z(angle))
+        angle += 0.005
     window.waitIdle()
 
 

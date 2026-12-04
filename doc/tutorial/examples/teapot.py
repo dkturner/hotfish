@@ -1,10 +1,9 @@
 from math import cos, sin
 from pathlib import Path
-from time import perf_counter
 
 from hotfish import direct, pyscene
 
-TEAPOT = Path(__file__).resolve().parents[3] / "samples" / "teapot.obj"
+TEAPOT = Path(__file__).resolve().with_name("teapot.obj")
 
 
 def rotation_z(angle):
@@ -12,22 +11,31 @@ def rotation_z(angle):
     return ((c, s, 0, 0), (-s, c, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1))
 
 
-def main(frame_limit=None):
+def main():
     window = direct.Window(title="Tutorial · Teapot", width=960, height=600)
+
+    # Create a scene graph and load the teapot model.
     scene = pyscene.Scene()
     model = scene.loadWavefrontObj(TEAPOT)
-    graph, teapot = scene.createDrawables(window, [model])
-    graph.camera((0, -49, 24), (0, 0, 0))
 
-    start = perf_counter()
-    frames = 0
+    # Create a renderer for the scene graph and get a drawable object for the teapot.
+    renderer, teapot = scene.createDrawables(window, [model])
+    
+    # Camera at XYZ (0, -49, 24), looking at XYZ (0, 0, 0). By default, +Z is up,
+    # +Y is forward, and +X is right.
+    renderer.camera((0, -49, 24), (0, 0, 0))
+
+    angle = 0.0
     while not window.shouldClose():
         window.pollEvents()
+
+        # Create a DrawScope for the current frame. When the `with` block ends, our 
+        # drawing commands are submitted to the GPU for execution.
         with direct.DrawScope(window) as frame:
-            teapot.draw(frame, rotation_z(0.8 * (perf_counter() - start)))
-        frames += 1
-        if frame_limit is not None and frames >= frame_limit:
-            break
+            teapot.draw(frame, rotation_z(angle))
+        angle += 0.01
+
+    # Ideally we want to let the GPU finish drawing before we exit cleanly.
     window.waitIdle()
 
 

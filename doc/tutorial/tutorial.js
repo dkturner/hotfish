@@ -91,8 +91,51 @@ async function copyCode(button) {
     window.setTimeout(() => { button.textContent = "Copy"; }, 1500);
 }
 
-for (const button of document.querySelectorAll("[data-copy]")) {
+const sources = new Map();
+
+function loadSource(path) {
+    if (!sources.has(path)) {
+        sources.set(path, fetch(path).then(response => {
+            if (!response.ok) throw new Error(`Unable to load ${path}`);
+            return response.text();
+        }));
+    }
+    return sources.get(path);
+}
+
+function excerpt(source, start, end) {
+    const lines = source.split(/\r?\n/);
+    const first = lines.findIndex(line => line.trim() === start);
+    const last = lines.findIndex((line, index) => index >= first && line.trim() === end);
+    if (first < 0 || last < first) throw new Error("Example excerpt was not found");
+
+    const indent = lines[first].match(/^\s*/)[0];
+    return lines.slice(first, last + 1)
+        .map(line => line.startsWith(indent) ? line.slice(indent.length) : line)
+        .join("\n");
+}
+
+async function loadExample(code, button) {
+    try {
+        const source = await loadSource(code.dataset.source);
+        code.textContent = code.dataset.start
+            ? excerpt(source, code.dataset.start, code.dataset.end)
+            : source.trimEnd();
+    } catch {
+        code.textContent = "Use the download link above to view this example.";
+        return;
+    }
     button.hidden = false;
+    window.Prism?.highlightElement(code);
+}
+
+for (const button of document.querySelectorAll("[data-copy]")) {
+    const code = document.getElementById(button.dataset.copy);
+    if (code.dataset.source) {
+        loadExample(code, button);
+    } else {
+        button.hidden = false;
+    }
     button.addEventListener("click", () => copyCode(button));
 }
 

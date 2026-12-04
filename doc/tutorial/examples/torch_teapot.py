@@ -1,5 +1,4 @@
 from math import sin
-from time import perf_counter
 
 import torch
 
@@ -8,7 +7,7 @@ from teapot import TEAPOT, rotation_z
 from torch_bridge import upload
 
 
-def main(frame_limit=None):
+def main():
     window = direct.Window(title="Tutorial · PyTorch", width=960, height=600)
     scene = pyscene.Scene()
     mesh = scene.loadWavefrontObj(TEAPOT)["Teapot01"]
@@ -32,17 +31,13 @@ def main(frame_limit=None):
     teapot = graph.drawable(teapot_id)
     graph.camera((0, -49, 24), (0, 0, 0))
 
-    start = perf_counter()
-    frames = 0
+    angle = 0.0
     while not window.shouldClose():
         window.pollEvents()
-        t = perf_counter() - start
         with direct.DrawScope(window) as frame:
-            deform.record(frame, [positions.view, displacements.view, sin(3 * t)], [vertices.view])
-            teapot.draw(frame, rotation_z(0.8 * t))
-        frames += 1
-        if frame_limit is not None and frames >= frame_limit:
-            break
+            deform.record(frame, [positions.view, displacements.view, sin(4 * angle)], [vertices.view])
+            teapot.draw(frame, rotation_z(angle))
+        angle += 0.01
     window.waitIdle()
 
 
