@@ -50,6 +50,35 @@ static bool segment_intersects_convex(const Vec2& A, const Vec2& B,
 int main() {
     using namespace boost::ut;
 
+    "bounding_volume_hierarchy_refit_and_overlap"_test = [] {
+        const std::array ids{0, 1, 2, 3, 4, 5, 6, 7};
+        std::array<BoundingBox, ids.size()> boxes;
+        auto bounds = [](float min, float max) {
+            BoundingBox result;
+            result |= Vec3(min, 0, 0);
+            result |= Vec3(max, 1, 1);
+            return result;
+        };
+        for (auto i : ids)
+            boxes[i] = bounds(2.0f * i, 2.0f * i + 1);
+        BoundingVolumeHierarchy<int> tree(ids.begin(), ids.end(), [&](int i) { return boxes[i]; });
+        auto overlapping = [&](const auto& bvh) {
+            std::vector<int> result;
+            bvh.visitOverlaps(bounds(3, 7), [&](int i) { result.push_back(i); });
+            std::sort(result.begin(), result.end());
+            return result;
+        };
+        expect(overlapping(tree) == std::vector<int>({1, 2, 3}));
+        auto copy = tree;
+        auto moved = std::move(copy);
+        boxes[0] = bounds(4, 5);
+        boxes[2] = bounds(16, 17);
+        moved.refit();
+        expect(overlapping(moved) == std::vector<int>({0, 1, 3}));
+        const auto rayHit = moved.intersect(Vec3(-1, 0.5f, 0.5f), Vec3(1, 0, 0));
+        expect(rayHit && rayHit->first == 1);
+    };
+
     "dynamic_array_basic"_test = [] {
         // Use PolygonMesh which initializes vertex property "position"
         PolygonMesh mesh;

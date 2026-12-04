@@ -438,6 +438,12 @@ struct BoundingBox {
             && min.y <= v.y && v.y <= max.y
             && min.z <= v.z && v.z <= max.z;
     }
+    /// @brief Check whether two boxes overlap, including at their boundaries.
+    bool overlaps(const BoundingBox& other) const noexcept {
+        return min.x <= other.max.x && other.min.x <= max.x
+            && min.y <= other.max.y && other.min.y <= max.y
+            && min.z <= other.max.z && other.min.z <= max.z;
+    }
     /// @brief Gets the ray intersection with this bounding box, or returns
     /// `false` if there is none
     /// @param orig Origin (starting point) of the ray
@@ -507,26 +513,25 @@ struct BBoxIntersect {
 template <typename Object>
 class BoundingVolumeHierarchy {
     struct BVHNode {
-        BoundingVolumeHierarchy* bvh;
         BoundingBox bb;
-        BVHNode* l;
-        BVHNode* r;
+        std::unique_ptr<BVHNode> l, r;
         std::vector<Object> c;
-        BVHNode(BoundingVolumeHierarchy* bvh)
-            : bvh(bvh), bb(), l(0), r(0), c() {}
-        ~BVHNode() {
-            if (l != nullptr) delete l;
-            if (r != nullptr) delete r;
-        }
-        void update() {
+
+        BVHNode() = default;
+        BVHNode(const BVHNode& other)
+            : bb(other.bb), l(other.l ? std::make_unique<BVHNode>(*other.l) : nullptr),
+              r(other.r ? std::make_unique<BVHNode>(*other.r) : nullptr), c(other.c) {}
+
+        template <typename BBoxFn>
+        void update(const BBoxFn& bbox) {
             bb = BoundingBox();
-            for (const auto& o : c) bb |= bvh->bbox(o);
-            if (l != nullptr) {
-                l->update();
+            for (const auto& o : c) bb |= bbox(o);
+            if (l) {
+                l->update(bbox);
                 bb |= l->bb;
             }
-            if (r != nullptr) {
-                r->update();
+            if (r) {
+                r->update(bbox);
                 bb |= r->bb;
             }
         }
@@ -534,18 +539,17 @@ class BoundingVolumeHierarchy {
 
     std::function<BoundingBox(const Object&)> bbox;
     std::function<std::optional<float>(const Object&, const Vec3&, const Vec3&)> isect;
-    BVHNode* root;
+    std::unique_ptr<BVHNode> root;
 
     template <typename BBoxFn, typename CentroidFn = BBoxCentroid<Object, BBoxFn>>
     struct Builder {
-        BoundingVolumeHierarchy* bvh;
         BBoxFn bbox;
         CentroidFn centroid;
         std::vector<Object> obj;
         std::vector<Vec3> ctr;
         std::default_random_engine gen;
-        Builder(BoundingVolumeHierarchy* bvh, BBoxFn bbox, CentroidFn centroid)
-            : bvh(bvh), bbox(bbox), centroid(centroid), gen(std::random_device()()) { }
+        Builder(BBoxFn bbox, CentroidFn centroid)
+            : bbox(bbox), centroid(centroid), gen(std::random_device()()) { }
 
         float quickselect(int i0, int i1, int j, int k) {
             // pick a pivot for quickselect to find the median
@@ -573,11 +577,11 @@ class BoundingVolumeHierarchy {
                 return quickselect(si + 1, i1, j, k);
         }
 
-        BVHNode* split(int i0, int i1) {
-            auto n = new BVHNode(bvh);
+        std::unique_ptr<BVHNode> split(int i0, int i1) {
+            auto n = std::make_unique<BVHNode>();
             if (i1 - i0 < 6) {
                 std::copy(obj.begin() + i0, obj.begin() + i1 + 1, std::back_inserter(n->c));
-                n->update();
+                n->update(bbox);
                 return n;
             }
 #ifndef NDEBUG
@@ -619,8 +623,8 @@ class BoundingVolumeHierarchy {
         }
 
         // Internal node: test children near-to-far
-        const BVHNode* c0 = node->l;
-        const BVHNode* c1 = node->r;
+        const BVHNode* c0 = node->l.get();
+        const BVHNode* c1 = node->r.get();
 
         std::optional<float> t0 = {}, t1 = {};
         if (c0 != nullptr) t0 = c0->bb.intersect(orig, dir, bestT);
@@ -645,7 +649,30 @@ class BoundingVolumeHierarchy {
         return bestObj != nullptr;
     }
 
+    template <typename Visitor>
+    void visitOverlaps(const BVHNode& node, const BoundingBox& query, Visitor& visitor) const {
+        if (!node.bb.overlaps(query))
+            return;
+        for (const auto& object : node.c)
+            if (bbox(object).overlaps(query))
+                visitor(object);
+        if (node.l)
+            visitOverlaps(*node.l, query, visitor);
+        if (node.r)
+            visitOverlaps(*node.r, query, visitor);
+    }
+
 public:
+    /// @brief Construct using the center and ray intersection of each object's bounding box.
+    template <typename Iterator, typename BBoxFn>
+    BoundingVolumeHierarchy(Iterator begin, Iterator end, BBoxFn bbox)
+        : BoundingVolumeHierarchy(begin, end, bbox, BBoxCentroid<Object, BBoxFn>(bbox)) {}
+
+    /// @brief Construct using a custom centroid and the bounding box for ray intersection.
+    template <typename Iterator, typename BBoxFn, typename CentroidFn>
+    BoundingVolumeHierarchy(Iterator begin, Iterator end, BBoxFn bbox, CentroidFn centroid)
+        : BoundingVolumeHierarchy(begin, end, bbox, centroid, BBoxIntersect<Object, BBoxFn>(bbox)) {}
+
     /// @brief Construct a bounding volume hierarchy from a range of objects
     /// @param begin First object
     /// @param end Iterator after the last object
@@ -656,44 +683,45 @@ public:
     /// @param intersect Callable with signature 
     /// `std::optional<float> (const Object& obj, const Vec3& origin, const Vec3& direction)`
     /// returning the closest intersection with `obj` (if one exists).
-    template <typename Iterator, typename BBoxFn,
-            typename CentroidFn = BBoxCentroid<Object, BBoxFn>,
-            typename IntersectFn = BBoxIntersect<Object, BBoxFn>>
-    BoundingVolumeHierarchy(Iterator begin, Iterator end, BBoxFn bbox = BBoxFn(),
-                            CentroidFn centroid = CentroidFn(),
-                            IntersectFn intersect = IntersectFn())
+    template <typename Iterator, typename BBoxFn, typename CentroidFn, typename IntersectFn>
+    BoundingVolumeHierarchy(Iterator begin, Iterator end, BBoxFn bbox,
+                            CentroidFn centroid, IntersectFn intersect)
         : bbox([bbox](const Object& obj) { return bbox(obj); }),
           isect(
             [intersect](const Object& obj, const Vec3& origin, const Vec3& dir) {
                 return intersect(obj, origin, dir);
             }) {
         const int n = std::distance(begin, end);
-        auto b = Builder<BBoxFn, CentroidFn>(this, bbox, centroid);
+        auto b = Builder<BBoxFn, CentroidFn>(bbox, centroid);
         b.obj.reserve(n);
         b.ctr.reserve(n);
         for (auto it = begin; it != end; ++it) {
             b.obj.push_back(*it);
             b.ctr.push_back(centroid(*it));
         }
-        root = b.split(0, n - 1);
+        if (n > 0)
+            root = b.split(0, n - 1);
     }
 
     /// @brief Copy constructor
-    BoundingVolumeHierarchy(const BoundingVolumeHierarchy& other) {
-        if (other.root == nullptr)
-            root = nullptr;
-        else
-            root = other.root->copy();
-    }
+    BoundingVolumeHierarchy(const BoundingVolumeHierarchy& other)
+        : bbox(other.bbox), isect(other.isect),
+          root(other.root ? std::make_unique<BVHNode>(*other.root) : nullptr) {}
 
     /// @brief Move constructor
-    BoundingVolumeHierarchy(BoundingVolumeHierarchy&& other) {
-        this->root = other->root;
-        other->root = nullptr;
+    BoundingVolumeHierarchy(BoundingVolumeHierarchy&&) noexcept = default;
+
+    /// @brief Recompute node bounds after the objects have moved.
+    void refit() {
+        if (root)
+            root->update(bbox);
     }
 
-    ~BoundingVolumeHierarchy() {
-        if (root != nullptr) delete root;
+    /// @brief Call the visitor for each object whose bounds overlap the query.
+    template <typename Visitor>
+    void visitOverlaps(const BoundingBox& query, Visitor&& visitor) const {
+        if (root)
+            visitOverlaps(*root, query, visitor);
     }
 
     /// @brief Finds the closest intersection and returns the object and the distance
@@ -707,7 +735,7 @@ public:
         if (!root->bb.intersect(origin, dir, tmax)) return std::nullopt;
         const Object* obj = nullptr;
         float t = tmax;
-        if (!intersectNode(root, origin, dir, t, obj) || obj == nullptr)
+        if (!intersectNode(root.get(), origin, dir, t, obj) || obj == nullptr)
             return std::nullopt;
         return std::pair<const Object&, float>{*obj, t};
     }

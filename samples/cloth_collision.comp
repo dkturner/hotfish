@@ -1,0 +1,192 @@
+#version 450
+
+layout(local_size_x = 64) in;
+
+struct Grid {
+    vec4 originAndInverseSpacing;
+    uvec4 sizeAndOffset;
+};
+
+layout(std430, binding = 0) readonly buffer Predicted { float values[]; } predicted;
+layout(std430, binding = 1) buffer Positions { float values[]; } positions;
+layout(std430, binding = 2) buffer Velocities { float values[]; } velocities;
+layout(std430, binding = 3) readonly buffer Grids { Grid values[]; } grids;
+layout(std430, binding = 4) readonly buffer Distances { float values[]; } distances;
+layout(std430, binding = 5) readonly buffer Poses { mat4 values[]; } poses;
+layout(std430, binding = 6) readonly buffer Candidates { uint ids[]; } candidates;
+layout(std430, binding = 7) readonly buffer SurfaceLinks { uint values[]; } links;
+layout(std430, binding = 8) buffer ContactPositions { float values[]; } contactPositions;
+
+layout(push_constant) uniform Step {
+    vec4 boundsMin;
+    vec4 boundsMax;
+    uint step;
+    uint candidateCount;
+    uint vertices;
+    float dt;
+    uint surfacePass;
+} params;
+
+const float clearance = 0.009;
+const float friction = 0.4;
+
+bool sampleGrid(Grid grid, vec3 localPoint, out float distance, out vec3 gradient) {
+    vec3 p = (localPoint - grid.originAndInverseSpacing.xyz) * grid.originAndInverseSpacing.w;
+    uvec3 size = grid.sizeAndOffset.xyz;
+    if (any(lessThan(p, vec3(0))) || any(greaterThan(p, vec3(size - 1u))))
+        return false;
+    uvec3 cell = min(uvec3(p), size - 2u);
+    vec3 f = p - vec3(cell);
+    uint row = size.x;
+    uint layer = size.x * size.y;
+    uint first = grid.sizeAndOffset.w + cell.x + cell.y * row + cell.z * layer;
+    float a = distances.values[first];
+    float b = distances.values[first + 1];
+    float c = distances.values[first + row];
+    float d = distances.values[first + row + 1];
+    float e = distances.values[first + layer];
+    float h = distances.values[first + layer + 1];
+    float i = distances.values[first + layer + row];
+    float j = distances.values[first + layer + row + 1];
+
+    float lower = mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+    float upper = mix(mix(e, h, f.x), mix(i, j, f.x), f.y);
+    distance = mix(lower, upper, f.z);
+    gradient = grid.originAndInverseSpacing.w * vec3(
+        mix(mix(b - a, d - c, f.y), mix(h - e, j - i, f.y), f.z),
+        mix(mix(c - a, d - b, f.x), mix(i - e, j - h, f.x), f.z),
+        upper - lower);
+    return true;
+}
+
+bool inClothBounds(vec3 point) {
+    return all(greaterThanEqual(point, params.boundsMin.xyz)) && all(lessThanEqual(point, params.boundsMax.xyz));
+}
+
+struct Contact {
+    vec3 correction;
+    vec3 normal;
+    vec3 surfaceMotion;
+};
+
+Contact findContact(vec3 point, uint oldPoses, uint currentPoses, uint fieldCount) {
+    // Outlying vertices still test all fields when outside the CPU query bounds.
+    bool culled = inClothBounds(point);
+    uint count = culled ? params.candidateCount : fieldCount;
+    float deepest = 1e-4;
+    Contact contact = Contact(vec3(0), vec3(0), vec3(0));
+    for (uint i = 0; i < count; ++i) {
+        uint id = culled ? candidates.ids[i] : i;
+        mat4 pose = poses.values[currentPoses + id];
+        // The sample's walk uses rigid bone transforms.
+        mat3 rotation = mat3(pose);
+        vec3 localPoint = transpose(rotation) * (point - pose[3].xyz);
+        float distance;
+        vec3 gradient;
+        if (!sampleGrid(grids.values[id], localPoint, distance, gradient))
+            continue;
+        float depth = clearance - distance;
+        if (depth <= deepest)
+            continue;
+        float slope = length(gradient);
+        if (slope < 1e-4)
+            continue;
+        deepest = depth;
+        vec3 localNormal = gradient / slope;
+        contact.normal = rotation * localNormal;
+        contact.correction = contact.normal * (depth / clamp(slope, 0.5, 2.0));
+        vec4 surface = vec4(localPoint - localNormal * (distance / max(slope, 0.5)), 1);
+        contact.surfaceMotion = ((pose - poses.values[oldPoses + id]) * surface).xyz / params.dt;
+    }
+    return contact;
+}
+
+void applyContact(inout vec3 point, inout vec3 velocity, Contact contact, float weight) {
+    point += weight * contact.correction;
+    vec3 relative = velocity - contact.surfaceMotion;
+    float normalSpeed = dot(relative, contact.normal);
+    float normalImpulse = max(0.0, -normalSpeed);
+    vec3 tangent = relative - normalSpeed * contact.normal;
+    // Limit the tangential impulse by the supporting normal impulse so the
+    // cloth can rest against the character or slide as the pose changes.
+    velocity += normalImpulse * contact.normal
+              - min(1.0, friction * normalImpulse / max(length(tangent), 1e-6)) * tangent;
+}
+
+vec3 surfacePoint(uint vertex) {
+    uint first = vertex * 3u;
+    if ((params.surfacePass & 1u) != 0u)
+        return vec3(contactPositions.values[first], contactPositions.values[first + 1], contactPositions.values[first + 2]);
+    return vec3(positions.values[first], positions.values[first + 1], positions.values[first + 2]);
+}
+
+void chooseSurfaceContact(vec3 samplePoint, float mobility, uint oldPoses, uint currentPoses,
+                          uint fieldCount, inout Contact best) {
+    Contact contact = findContact(samplePoint, oldPoses, currentPoses, fieldCount);
+    contact.correction *= mobility;
+    if (dot(contact.correction, contact.correction) > dot(best.correction, best.correction))
+        best = contact;
+}
+
+Contact findSurfaceContact(uint vertex, vec3 point, uint oldPoses, uint currentPoses, uint fieldCount) {
+    Contact best = findContact(point, oldPoses, currentPoses, fieldCount);
+    for (uint i = links.values[vertex]; i < links.values[vertex + 1]; i += 2) {
+        uint a = links.values[i], b = links.values[i + 1];
+        vec3 pa = surfacePoint(a);
+        if (a == b) {
+            chooseSurfaceContact(mix(point, pa, 0.5), 1.0, oldPoses, currentPoses, fieldCount, best);
+            if (distance(point, pa) > 0.044) {
+                // Distribute each quarter-point correction by its barycentric
+                // weights, with equal inverse mass at both endpoints.
+                chooseSurfaceContact(mix(point, pa, 0.25), 1.2, oldPoses, currentPoses, fieldCount, best);
+                chooseSurfaceContact(mix(point, pa, 0.75), 0.4, oldPoses, currentPoses, fieldCount, best);
+            }
+        } else {
+            vec3 pb = surfacePoint(b);
+            chooseSurfaceContact((point + pa + pb) / 3.0, 1.0,
+                                 oldPoses, currentPoses, fieldCount, best);
+        }
+    }
+    return best;
+}
+
+void main() {
+    uint vertex = gl_GlobalInvocationID.x;
+    if (vertex >= params.vertices)
+        return;
+    uint first = vertex * 3u;
+    uint fieldCount = uint(grids.values.length());
+    uint currentPoses = params.step * fieldCount;
+    uint oldPoses = currentPoses - fieldCount;
+    vec3 point, velocity;
+    if (params.surfacePass == 0) {
+        vec3 old = surfacePoint(vertex);
+        point = vec3(predicted.values[first], predicted.values[first + 1], predicted.values[first + 2]);
+        velocity = (point - old) / params.dt;
+        for (int iteration = 0; iteration < 3; ++iteration) {
+            Contact contact = findContact(point, oldPoses, currentPoses, fieldCount);
+            if (dot(contact.correction, contact.correction) == 0.0)
+                break;
+            applyContact(point, velocity, contact, 1.0);
+        }
+    } else {
+        point = surfacePoint(vertex);
+        velocity = vec3(velocities.values[first], velocities.values[first + 1], velocities.values[first + 2]);
+        if (links.values[vertex] != links.values[vertex + 1]) {
+            Contact contact = findSurfaceContact(vertex, point, oldPoses, currentPoses, fieldCount);
+            applyContact(point, velocity, contact, 0.8);
+        }
+    }
+
+    if (point.z < 0.0) {
+        point.z = 0.0;
+        velocity.z = max(0.0, velocity.z);
+    }
+    for (uint axis = 0; axis < 3; ++axis) {
+        if ((params.surfacePass & 1u) != 0u)
+            positions.values[first + axis] = point[axis];
+        else
+            contactPositions.values[first + axis] = point[axis];
+        velocities.values[first + axis] = velocity[axis];
+    }
+}

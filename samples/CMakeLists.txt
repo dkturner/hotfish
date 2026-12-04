@@ -20,7 +20,18 @@ target_link_libraries(cubemap_mirror PRIVATE hotfish glm::glm)
 add_executable(rigging rigging.cc)
 target_link_libraries(rigging PRIVATE hotfish glm::glm)
 
-add_executable(cloth cloth.cc)
+set(cloth_collision_shader ${CMAKE_CURRENT_BINARY_DIR}/cloth_collision.comp.spv)
+set(cloth_collision_embedded ${CMAKE_CURRENT_BINARY_DIR}/cloth_collision_comp_spv.c)
+add_custom_command(OUTPUT "${cloth_collision_embedded}"
+    BYPRODUCTS "${cloth_collision_shader}" "${CMAKE_CURRENT_BINARY_DIR}/cloth_collision_comp_spv.h"
+    COMMAND "${Vulkan_GLSLC_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/cloth_collision.comp" -o "${cloth_collision_shader}"
+    COMMAND "${CMAKE_COMMAND}" -DRUN_FILE_EMBED_GENERATE=1
+        "-DFILE_EMBED_GENERATE_PATH=${cloth_collision_shader}"
+        "-DFILE_EMBED_OUTPUT_DIR=${CMAKE_CURRENT_BINARY_DIR}"
+        -P "${PROJECT_SOURCE_DIR}/cmake/FileEmbed.cmake"
+    DEPENDS cloth_collision.comp "${PROJECT_SOURCE_DIR}/cmake/FileEmbed.cmake"
+    VERBATIM)
+add_executable(cloth cloth.cc cloth_collision.cc "${cloth_collision_embedded}")
 target_link_libraries(cloth PRIVATE hotfish glm::glm)
 
 add_executable(rigidbody rigidbody.cc)
@@ -48,6 +59,7 @@ set(FILES_TO_COPY
     physicsModes.png
     low_poly_rigged_human.glb
     basic-male-cc.blend
+    basic-male-collision.sdf
     hello_triangle.py
     teapot.py
     canvas-ui.xml
