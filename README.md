@@ -172,6 +172,8 @@ step.run(device, repetitions=8)
 
 `Sequence.run` submits all repetitions in one batch. Use `step.record(frame, repetitions=8)` before the first render pass to make the new positions available to rendering in the same frame. In C++, `hotfish::tensor::Sequence` exposes the same `append`, `run`, and `record` methods. Keep the device and bound buffers alive. Each program's output regions must be disjoint from its inputs and other outputs. Use a temporary and a later stage when a computation needs to read and then overwrite persistent state.
 
+The `cloth` sample advances a mass–spring grid with Tensor sequences and binds its computed positions and normals directly as SceneGraph vertex buffers. Build with `cmake --build build --target cloth`, then run `./cloth` from `build/samples` so it can find the Blender model.
+
 ### Share storage with PyTorch and TensorFlow
 
 Create a Hotfish tensor with `hostVisible=True` for zero-copy interchange using host-coherent memory. For a CUDA device pointer on Linux, build the library and bindings with `HOTFISH_ENABLE_CUDA=ON` and use `cudaShared=True`. Vulkan and CUDA must select the same NVIDIA GPU and support external memory and semaphore file descriptors.
