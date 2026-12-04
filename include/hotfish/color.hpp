@@ -1,3 +1,6 @@
+/// @file
+/// @brief Linear RGB and sRGB color values and component conversions.
+
 #ifndef INC_HOTFISH_COLOR_HPP
 #define INC_HOTFISH_COLOR_HPP
 
@@ -18,6 +21,7 @@ struct RGB {
     float g;
     /// @brief Blue component
     float b;
+    /// Initialize linear RGB to black.
     RGB() : r(0), g(0), b(0) {}
     /// @brief Construct with identical components `s`
     RGB(float s) : r(s), g(s), b(s) {}
@@ -31,6 +35,7 @@ struct RGB {
 struct RGBA : public RGB {
     /// @brief Alpha component
     float a;
+    /// Initialize linear RGBA to opaque black.
     RGBA() : RGB(), a(1) {}
     /// @brief Construct with identical components `s`
     RGBA(float s) : RGB(s), a(s) {}
@@ -40,7 +45,7 @@ struct RGBA : public RGB {
     RGBA(const RGB& rgb, float a) : RGB(rgb), a(a) {}
     /// @brief Construct with (r, g, b, a) quadruple
     RGBA(float r, float g, float b, float a) : RGB(r, g, b), a(a) {}
-    /// @brief Implicit conversion to sRGBA
+    /// Convert each component, including alpha, with the linear-to-sRGB transfer function.
     inline operator sRGBA() const;
 };
 
@@ -52,6 +57,7 @@ struct sRGB {
     float g;
     /// @brief Blue component
     float b;
+    /// Initialize sRGB to black.
     sRGB() : r(0), g(0), b(0) {}
     /// @brief Construct with identical components `s`
     sRGB(float s) : r(s), g(s), b(s) {}
@@ -65,6 +71,7 @@ struct sRGB {
 struct sRGBA : public sRGB {
     /// @brief Alpha component
     float a;
+    /// Initialize sRGBA to opaque black.
     sRGBA() : sRGB(), a(1) {}
     /// @brief Construct with identical components `s`
     sRGBA(float s) : sRGB(s), a(s) {}
@@ -74,15 +81,17 @@ struct sRGBA : public sRGB {
     sRGBA(const sRGB& rgb, float a) : sRGB(rgb), a(a) {}
     /// @brief Construct with (r, g, b, a) quadruple
     sRGBA(float r, float g, float b, float a) : sRGB(r, g, b), a(a) {}
-    /// @brief Implicit conversion to linear RGBA
+    /// Convert each component, including alpha, with the sRGB-to-linear transfer function.
     inline operator RGBA() const;
 };
 
+/// Decode one sRGB component into linear intensity using the sRGB transfer function.
 constexpr float srgbToLinear(float u) noexcept {
     return (u <= 0.04045f) ? (u / 12.92f)
                            : std::pow((u + 0.055f) / 1.055f, 2.4f);
 }
 
+/// Encode one linear intensity using the sRGB transfer function.
 constexpr float linearToSrgb(float u) noexcept {
     return (u <= 0.0031308f) ? (12.92f * u)
                              : 1.055f * std::pow(u, 1.0f / 2.4f) - 0.055f;

@@ -1,3 +1,6 @@
+/// @file
+/// @brief Compiler portability, generic iterators, diagnostics, and byte streams.
+
 #ifndef INC_HOTFISH_PLATFORM_HPP
 #define INC_HOTFISH_PLATFORM_HPP
 
@@ -46,6 +49,7 @@
 #endif
 
 #ifdef __CUDACC__
+/// Mark a function callable from host and device code when compiled with CUDA.
 #define HOTFISH_CUDASHAREDFN __host__ __device__
 #else
 #define HOTFISH_CUDASHAREDFN
@@ -55,24 +59,26 @@ namespace hotfish {
 
 namespace future {
 
-// Polyfills for C++20 features - we build internally with C++20 but only require C++17
-// for end-users
+// Polyfills for standard library features on toolchains that lack them.
 
 #if __cpp_lib_to_address == 201711L
 using std::to_address;
 #else
+/// Return the address represented by a raw object pointer.
 template <typename T>
 constexpr T* to_address(T* p) noexcept {
     static_assert(!std::is_function_v<T>);
     return p;
 }
 
+/// Use pointer_traits to obtain the address represented by a pointer-like object.
 template <typename T>
 constexpr auto to_address(const T& p) noexcept
     -> decltype(std::pointer_traits<T>::to_address(p)) {
     return std::pointer_traits<T>::to_address(p);
 }
 
+/// Follow operator-> when the pointer type supplies no pointer_traits conversion.
 template <typename T, typename... U>
 constexpr auto to_address(const T& p, U...) noexcept {
     return to_address(p.operator->());
@@ -243,6 +249,7 @@ public:
     /// @brief Iterator contract iterator_category
     using iterator_category = std::forward_iterator_tag;
 
+    /// Construct an iterator with no underlying iterator.
     poly_iter() = default;
     /// @brief Initialize with a concrete iterator
     /// @tparam It Concrete iterator type
@@ -315,6 +322,7 @@ public:
     /// @brief Iterator contract reference
     using reference = value_type&;
 
+    /// Default-initialize the iterator wrapper.
     ptr_iterator() = default;
     /// @brief Construct with an underlying collection iterator
     explicit ptr_iterator(Iter i) : it(i) {}

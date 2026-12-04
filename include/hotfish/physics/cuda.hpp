@@ -1,3 +1,6 @@
+/// @file
+/// @brief CUDA storage, interaction kernels, and stream adapters for the physics engine.
+
 #ifndef INC_HOTFISH_PHYSICS_CUDA_HPP
 #define INC_HOTFISH_PHYSICS_CUDA_HPP
 #ifdef __CUDACC__
@@ -11,16 +14,23 @@ namespace physics {
 
 namespace helpers {
 
+/// Extends a state or derivative record with a fixed amount of trailing storage.
 template <typename Struct, int padding>
 struct Padded {
+    /// State or derivative stored in the padded record.
     Struct content;
+    /// Trailing bytes used when laying out records in a CUDA array.
     char pad[padding];
 
+    /// Copy the value into a padded record.
     __host__ __device__ Padded(const Struct& content) : content(content) {}
+    /// Access the wrapped record as a mutable reference.
     __host__ __device__ operator Struct&() { return content; }
+    /// Access the wrapped record as a read-only reference.
     __host__ __device__ operator const Struct&() const { return content; }
 };
 
+/// Evaluate the initial derivative for each object in the input array.
 template <typename Object, typename Derivative, typename DerivativeFunctor,
           typename ObjectWrapper, typename DerivativeWrapper>
 __global__ void initDerivatives(DerivativeWrapper* dH, ObjectWrapper* obj,
@@ -32,6 +42,7 @@ __global__ void initDerivatives(DerivativeWrapper* dH, ObjectWrapper* obj,
     }
 }
 
+/// Copy object records between two device arrays.
 template <typename ObjectWrapper>
 __global__ void copyObjects(ObjectWrapper* dst, ObjectWrapper* src, size_t n) {
     const size_t stride = gridDim.x * blockDim.x;
@@ -39,6 +50,7 @@ __global__ void copyObjects(ObjectWrapper* dst, ObjectWrapper* src, size_t n) {
         dst[i] = src[i];
 }
 
+/// Invoke a device functor on each object and supply its index when the functor accepts one.
 template <typename Object, typename ObjectWrapper, typename Functor>
 __global__ void each(Functor fn, ObjectWrapper* obj, size_t n) {
     const size_t stride = gridDim.x * blockDim.x;
@@ -52,6 +64,7 @@ __global__ void each(Functor fn, ObjectWrapper* obj, size_t n) {
 
 // Credit to Mark Harris for this parallel reduction code. Slightly modded.
 // https://developer.download.nvidia.com/assets/cuda/files/reduction.pdf
+/// Sum the final warp of a shared-memory reduction with a compile-time block size.
 template <unsigned int blockSize, typename Data>
 __device__ void warpReduce(volatile Data* sdata, unsigned int tid) {
     if (blockSize >= 64) sdata[tid] += sdata[tid + 32];
@@ -62,6 +75,7 @@ __device__ void warpReduce(volatile Data* sdata, unsigned int tid) {
     if (blockSize >= 2) sdata[tid] += sdata[tid + 1];
 }
 
+/// Sum the final warp of a shared-memory reduction with the supplied block size.
 template <typename Data>
 __device__ void warpReduce(Data* sdata, unsigned int tid,
                            unsigned int blockSize) {
@@ -73,6 +87,8 @@ __device__ void warpReduce(Data* sdata, unsigned int tid,
     if (blockSize >= 2) sdata[tid] += sdata[tid + 1];
 }
 
+/// Evaluate pairwise interactions and accumulate contributions for each object.
+/// Each x block writes a partial sum for every object it processes.
 template <typename Object, typename Derivative, typename Interactor,
           typename InteractionFunctor, typename ObjectWrapper,
           typename DerivativeWrapper, typename InteractorWrapper>
@@ -168,13 +184,17 @@ __global__ void addInteraction(DerivativeWrapper** dH_out,
     }
 }
 
+/// Stores one derivative-array pointer per integration stage.
 template <typename DerivativeWrapper, int steps>
 struct DerivativePointers {
+    /// Device pointer to a stage's derivative records.
     using DerivativeWrapperPtr = DerivativeWrapper*;
 
+    /// Derivative arrays in Runge-Kutta stage order.
     DerivativeWrapperPtr derivative[steps];
 };
 
+/// Compute a Runge-Kutta stage state from the original state and weighted derivatives.
 template <typename Object, typename Derivative, typename Tableau,
           typename Float, typename ObjectWrapper, typename DerivativePointers>
 __global__ void rkSum(ObjectWrapper* obj_out, ObjectWrapper* obj_in,
@@ -194,6 +214,7 @@ __global__ void rkSum(ObjectWrapper* obj_out, ObjectWrapper* obj_in,
     }
 }
 
+/// Compare the main and embedded Runge-Kutta estimates and reduce error statistics.
 template <typename Object, typename Derivative, typename Tableau,
           typename Float, typename ObjectWrapper, typename DerivativePointers>
 __global__ void rkComputeError(SampleVariance<Float>* error,
@@ -240,13 +261,16 @@ __global__ void rkComputeError(SampleVariance<Float>* error,
     if (tid == 0) *error = vdata[0];
 }
 
+/// Interface for a CUDA interaction that contributes to a stage's derivatives.
 template <typename DerivativeWrapper>
 class CudaPhysicsInteractionBase {
    public:
     virtual ~CudaPhysicsInteractionBase() = default;
+    /// Enqueue the interaction using the supplied derivative storage.
     virtual void computeInteraction(DerivativeWrapper* dH) = 0;
 };
 
+/// Configures CUDA launches and scratch storage for a pairwise interaction.
 template <typename Object, typename Derivative, typename Interactor,
           typename InteractionFunctor, typename ObjectWrapper,
           typename DerivativeWrapper, typename InteractorWrapper>
@@ -341,6 +365,7 @@ class CudaPhysicsInteraction
     }
 
    public:
+    /// Initialize an interaction with borrowed state arrays and the supplied CUDA stream.
     CudaPhysicsInteraction(const cudaDeviceProp& deviceProp,
                            const std::vector<ObjectWrapper>& objectList,
                            const std::vector<InteractorWrapper>& interactorList,
@@ -361,10 +386,12 @@ class CudaPhysicsInteraction
         ensureScratch();
     }
 
+    /// Free the device scratch storage associated with this interaction.
     ~CudaPhysicsInteraction() {
         if (cudaScratch != nullptr) cudaFree(cudaScratch);
     }
 
+    /// Recheck scratch storage and enqueue the interaction on its stream.
     void computeInteraction(DerivativeWrapper* dH) override {
         ensureScratch();
         ObjectWrapperPtr objects = const_cast<ObjectWrapperPtr>(cudaObjects);
@@ -377,11 +404,14 @@ class CudaPhysicsInteraction
     }
 };
 
+/// Error statistics shared by the CPU and CUDA simulation code.
 template <typename Float>
 struct CudaPhysicsSharedState {
+    /// Aggregate estimate of integration error for the current step.
     SampleVariance<Float> variance;
 };
 
+/// Owns CUDA state and enqueues integration work for one object type.
 template <typename Float, typename Tableau, typename Object, typename Derivative>
 class CudaPhysicsSubsystem : public PhysicsSubsystemBase<Float> {
     static constexpr int numThreads = 32;
@@ -449,6 +479,7 @@ class CudaPhysicsSubsystem : public PhysicsSubsystemBase<Float> {
     }
 
    public:
+    /// Set up the subsystem on the current CUDA device and create its execution stream.
     CudaPhysicsSubsystem() {
         int device;
         cudaGetDevice(&device);
@@ -462,17 +493,20 @@ class CudaPhysicsSubsystem : public PhysicsSubsystemBase<Float> {
         setDerivative(derivative<Object>());
     }
 
+    /// Destroy the interaction objects, device state block, and execution stream.
     ~CudaPhysicsSubsystem() {
         for (auto it : interactions) delete it;
         if (cudaBlock != nullptr) cudaFree(cudaBlock);
         cudaStreamDestroy(stream);
     }
 
+    /// Append an object to the host state and mark the device state for upload.
     void addObject(const Object& object) {
         objects.emplace_back(object);
         dataSyncRequired = true;
     }
 
+    /// Supply the per-object derivative function called at each integration stage.
     template <typename DerivativeFunctor>
     void setDerivative(const DerivativeFunctor& derivativeFn) {
         initializeDerivative = [this, derivativeFn](PaddedDerivative* dH) {
@@ -493,6 +527,7 @@ class CudaPhysicsSubsystem : public PhysicsSubsystemBase<Float> {
         };
     }
 
+    /// Register a pairwise interaction with the objects managed by a second subsystem.
     template <typename Interactor, typename Subsystem,
               typename InteractionFunctor>
     void addInteraction(Subsystem& subsystem,
@@ -510,6 +545,7 @@ class CudaPhysicsSubsystem : public PhysicsSubsystemBase<Float> {
                 subsystem.cudaNext, interaction, stream));
     }
 
+    /// Register a device functor to apply to the objects after integration.
     template <typename PostprocessFunctor>
     void addPostprocess(const PostprocessFunctor& postprocess) {
         postprocesses.push_back([this, postprocess]() {

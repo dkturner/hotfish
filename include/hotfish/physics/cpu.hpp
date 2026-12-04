@@ -1,3 +1,6 @@
+/// @file
+/// @brief CPU storage and interaction adapters for the physics engine.
+
 #ifndef INC_HOTFISH_PHYSICS_CPU_HPP
 #define INC_HOTFISH_PHYSICS_CPU_HPP
 
@@ -8,6 +11,7 @@ namespace physics {
 
 namespace helpers {
 
+/// Stores object state and applies derivative and interaction functions on the CPU.
 template <typename Float, typename Tableau, typename Object, typename Derivative>
 class CpuPhysicsSubsystem : public PhysicsSubsystemBase<Float> {
     std::vector<Object> objectState;

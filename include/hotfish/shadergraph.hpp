@@ -1,7 +1,8 @@
+/// @file
+/// @brief Aggregate include for shader graph interfaces and node types.
+
 #ifndef INC_HOTFISH_SHADERGRAPH_HPP
 #define INC_HOTFISH_SHADERGRAPH_HPP
-
-/// \file shadergraph.hpp
 
 namespace hotfish {
 

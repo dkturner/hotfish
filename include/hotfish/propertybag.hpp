@@ -1,3 +1,6 @@
+/// @file
+/// @brief CPU-side values and named event handlers for Canvas bindings.
+
 #ifndef INC_HOTFISH_PROPERTYBAG_HPP
 #define INC_HOTFISH_PROPERTYBAG_HPP
 
@@ -18,6 +21,7 @@
 
 namespace hotfish::canvas {
 
+/// Callback invoked for a named Canvas event.
 using EventHandler = std::function<void()>;
 
 /// A read-only view of an owned or borrowed binding value. User types can
@@ -25,34 +29,43 @@ using EventHandler = std::function<void()>;
 /// and toInt(const T&) in their own namespace. Lists can be standard ranges.
 class PropertyValue {
 public:
+    /// Construct an empty value that represents a missing binding.
     PropertyValue() = default;
 
+    /// Store an owned value, forwarding it into type-erased storage.
     template <typename T>
         requires (!std::same_as<std::remove_cvref_t<T>, PropertyValue>)
     explicit PropertyValue(T&& value)
         : impl(std::make_shared<Model<std::decay_t<T>>>(std::forward<T>(value))) {}
 
+    /// Refer to an existing value. Keep it alive for the duration of any lookup or conversion.
     template <typename T>
     static PropertyValue borrow(const T& value) { return PropertyValue(std::cref(value)); }
 
+    /// Check whether the binding value is present.
     explicit operator bool() const { return bool(impl); }
 
+    /// Look up one property name in the wrapped object. Return an empty value if it is absent.
     friend PropertyValue property(const PropertyValue& value, std::string_view name) {
         return value.impl ? value.impl->lookup(name) : PropertyValue{};
     }
 
+    /// Convert a supported value to text. Throw std::invalid_argument for absent or incompatible values.
     friend std::string toString(const PropertyValue& value) {
         return value.require().stringValue();
     }
 
+    /// Convert a numeric value to double using its type's conversion functions.
     friend double toFloat(const PropertyValue& value) {
         return value.require().floatValue();
     }
 
+    /// Convert an integral value to a signed 64-bit integer, rejecting fractional and out-of-range values.
     friend std::int64_t toInt(const PropertyValue& value) {
         return value.require().intValue();
     }
 
+    /// Return the items of an ordered range as individual property values.
     std::vector<PropertyValue> elements() const { return require().listValues(); }
 
 private:
@@ -168,6 +181,7 @@ private:
 /// An owning, CPU-side dictionary for Canvas values and named event handlers.
 class PropertyBag {
 public:
+    /// Insert or replace one property and return this bag for chained assignments.
     template <typename T>
     PropertyBag& set(std::string_view name, T&& value) {
         if constexpr (std::convertible_to<T, std::string_view>)
@@ -178,16 +192,19 @@ public:
         return *this;
     }
 
+    /// Insert or replace a named callback and return this bag for chained assignments.
     PropertyBag& setEventHandler(std::string_view name, EventHandler handler) {
         handlers.insert_or_assign(std::string(name), std::move(handler));
         return *this;
     }
 
+    /// Look up one property name, returning an empty value if it is absent.
     friend PropertyValue property(const PropertyBag& bag, std::string_view name) {
         auto it = bag.properties.find(name);
         return it == bag.properties.end() ? PropertyValue{} : it->second;
     }
 
+    /// Get a copy of a named callback, or an empty callback if it is absent.
     friend EventHandler eventHandler(const PropertyBag& bag, std::string_view name) {
         auto it = bag.handlers.find(name);
         return it == bag.handlers.end() ? EventHandler{} : it->second;

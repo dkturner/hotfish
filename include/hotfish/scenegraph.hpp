@@ -1,3 +1,6 @@
+/// @file
+/// @brief Scene assets, materials, graph nodes, and compiled render graphs.
+
 #ifndef INC_HOTFISH_SCENEGRAPH_HPP
 #define INC_HOTFISH_SCENEGRAPH_HPP
 
@@ -37,6 +40,7 @@ inline DTypeVec dtype(const GLSLType& glslType) {
     return t;
 }
 
+/// Declare the concrete visitor dispatch method on a scene node type.
 #define HOTFISH_ACCEPTS_VISITORS(Namespace, ClassName) \
     void acceptImpl(hotfish::scene::helpers::SceneNodeVisitorBase& visitor) override;
 
@@ -128,8 +132,11 @@ class Scene;
 class SceneNode;
 class Mesh;
 
+/// Identifier of a resource in a compiled scene.
 typedef int resource_t;
+/// Identifier assigned to a drawable registered with a render graph builder.
 typedef int drawable_id;
+/// Identifier assigned to an animation channel in a render graph.
 typedef int animation_id;
 
 /// @brief A drawable collection of objects in a render graph
@@ -158,6 +165,7 @@ public:
         Animation* const anim;       ///< The animation
         const BufferRegion region;   ///< The buffer region
 
+        /// Release the active animation write region on scope exit.
         ~Buffer() {
             if (ownsWrite)
                 anim->releaseWriteBuffer(region);
@@ -199,22 +207,32 @@ protected:
 
 /// Joint-local translation, quaternion (x, y, z, w), and scale. Packed as ten float32 values.
 struct JointPose {
+    /// Local translation relative to the parent joint.
     std::array<float, 3> translation{};
+    /// Local rotation as a quaternion in x, y, z, w order.
     std::array<float, 4> rotation{0, 0, 0, 1};
+    /// Local scale along the three axes.
     std::array<float, 3> scale{1, 1, 1};
 };
 
 /// A skeleton and its inverse bind transforms, in vertex influence index order.
 struct Skin {
+    /// Column-major four-by-four transform.
     using Matrix = std::array<float, 16>;
+    /// Identity transform used for unspecified bind or parent transforms.
     static constexpr Matrix identity{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+    /// One joint in the skin's hierarchy and vertex influence index space.
     struct Joint {
+        /// Name used for pose lookup.
         std::string name;
+        /// Index of the parent joint, or -1 for a root.
         int32_t parent = -1;
+        /// Local pose in the bind configuration.
         JointPose restPose;
         Matrix parentTransform = identity; ///< Fixed transforms of intermediary scene nodes.
         Matrix inverseBind = identity;     ///< Column-major inverse bind matrix.
     };
+    /// Joints in the order referenced by the vertex influence indices.
     std::vector<Joint> joints;
     Matrix sceneToMesh = identity; ///< Converts the posed skeleton to the drawable's mesh space.
 };
@@ -229,6 +247,7 @@ public:
     HOTFISH_PUBLIC uint32_t jointIndex(std::string_view name) const;
     /// Read or replace a joint's local CPU pose. Changes persist across frame slots.
     virtual JointPose jointPose(uint32_t joint) const = 0;
+    /// Replace a joint's local CPU pose for subsequent skinning uploads.
     virtual void setJointPose(uint32_t joint, const JointPose& pose) = 0;
     /// Frame-synchronous pose channel. Its storage is a packed float32 tensor of shape (joints, 10).
     virtual Animation& poseAnimation() = 0;
@@ -243,6 +262,7 @@ public:
 /// @brief A render graph, which contains a collection of drawable objects/scenes
 class RenderGraph {
 public:
+    /// Release the compiled graph and the resources it owns.
     HOTFISH_PUBLIC ~RenderGraph();
 
     /// @brief Hotfish window this render graph is associated with
@@ -355,6 +375,7 @@ class RenderGraphBuilder {
 public:
     /// @brief Construct a builder for a given scene
     HOTFISH_PUBLIC RenderGraphBuilder(Scene* scene);
+    /// Destroy the builder and discard its stored build configuration.
     HOTFISH_PUBLIC ~RenderGraphBuilder();
     RenderGraphBuilder(const RenderGraphBuilder& that) = delete;
     RenderGraphBuilder& operator =(const RenderGraphBuilder& that) = delete;
@@ -738,9 +759,11 @@ public:
     /// @brief All nodes in the scene
     CollectionView<std::vector<SceneNode*>> all;
 
+    /// Create an empty scene and its resource collection.
     Scene() : nodes(this), all(allNodes), resources() {}
     Scene(const Scene&) = delete;
     Scene& operator=(const Scene&) = delete;
+    /// Release the scene's nodes and resources.
     inline ~Scene() {
         for (auto node : allNodes) delete node;
     }
@@ -1086,6 +1109,7 @@ class Apply : public ContainerBase {
 public:
     /// Skin the meshes in this scope. Each drawable obtains its own pose and output buffers.
     void setSkin(std::shared_ptr<const Skin> skin) { appliedSkin = std::move(skin); }
+    /// Get the skin assigned to this scope, if any.
     const std::shared_ptr<const Skin>& skin() const { return appliedSkin; }
     /// @brief Set state prior to drawing other children
     Apply* set(SceneNode* state) {
@@ -1122,6 +1146,7 @@ protected:
     friend class Scene;
     /// @brief Number of items in the state collection
     int stateCount;
+    /// Skin definition applied to the scope's meshes.
     std::shared_ptr<const Skin> appliedSkin;
     /// @brief Construct (requires a `Scene`)
     Apply(Scene* scene) : ContainerBase(scene), stateCount(0) {}
@@ -1651,6 +1676,7 @@ struct VertexAttribute {
     DTypeVec type;     ///< The type of the elements in the array
     std::string name;  ///< The name of the vertex data array
 
+    /// Construct an empty vertex attribute description.
     VertexAttribute() = default;
     VertexAttribute(const VertexAttribute&) = default;                 ///< Copy constructor
     VertexAttribute(VertexAttribute&&) noexcept = default;             ///< Move constructor
@@ -1675,6 +1701,7 @@ struct VertexData : public VertexAttribute {
     std::size_t stride;      ///< The stride (bytes between each array entry)
     std::size_t count;       ///< The number of elements in the array
 
+    /// Construct empty vertex data with no attribute streams.
     VertexData() = default;
     VertexData(const VertexData&) = default;                 ///< Copy constructor
     VertexData(VertexData&&) noexcept = default;             ///< Move constructor
@@ -1937,6 +1964,7 @@ protected:
 
 namespace helpers {
 
+/// Implement the visitor dispatch slot for a concrete node type.
 #define HOTFISH_VISITS(Type)                                                    \
     void visit##Type() override {                                               \
         this->invoke = [](Visitor& visitor, SceneNode* node, Args&& ... args) { \
@@ -1987,6 +2015,7 @@ class SceneNodeVisitor : public SceneNodeVisitorBase {
 } // namespace scene
 } // namespace hotfish
 
+/// Define a scene node's dispatch method in terms of the corresponding visitor slot.
 #define HOTFISH_ACCEPT_IMPL(Namespace, ClassName)          \
     inline void Namespace::ClassName::acceptImpl(          \
         hotfish::scene::helpers::SceneNodeVisitorBase& visitor) { \
@@ -2024,6 +2053,7 @@ inline RetVal SceneNode::accept(Visitor& visitor, Args&& ... args) {
 /// @tparam NodeType Types of nodes to find
 template <typename NodeType>
 struct FindByName {
+    /// Initialize the search with no matching node.
     FindByName() : found(nullptr) {}
     /// @brief Construct the finder with a name parameter
     /// @param node Starting point of the search
@@ -2060,10 +2090,12 @@ struct FindByName {
 };
 
 namespace helpers {
+    /// Leave the current result alone when searching for a different node type.
     template<typename NodeType>
     inline bool yieldContainer(ContainerBase* node, NodeType*& current) {
         return false;
     }
+    /// Yield the current container as the result of a container search.
     inline bool yieldContainer(ContainerBase* node, ContainerBase*& current) {
         current = node;
         return true;

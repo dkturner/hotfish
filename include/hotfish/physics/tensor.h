@@ -1,11 +1,8 @@
+/// @file
+/// @brief C99 tensor storage, views, and DLPack interchange for the physics layer.
+
 #ifndef INC_HOTFISH_PHYSICS_TENSOR_H
 #define INC_HOTFISH_PHYSICS_TENSOR_H
-
-/**
- * \file tensor.h
- * 
- * C99 header for interoperability with dlpack tensors (numpy, tensorflow, pytorch)
- */
 
 #include <stddef.h>
 #include <stdint.h>

@@ -1,3 +1,6 @@
+/// @file
+/// @brief Physics geometry, state and interaction types shared by the backends.
+
 #ifndef INC_HOTFISH_PHYSICS_DEFS_HPP
 #define INC_HOTFISH_PHYSICS_DEFS_HPP
 
@@ -101,6 +104,7 @@ namespace helpers {
 /// @tparam T 
 template <typename T>
 struct MemberInspector {
+    /// Primary template specialized for a pointer to a member function.
     template <typename R, typename... A>
     struct FunctionType;
 
@@ -184,6 +188,7 @@ struct MemberInteractionFunctor {
     }
 };
 
+/// Primary trait for detecting the type returned by an object's derivative method.
 template <typename Object, typename Enabled = void>
 struct DerivativeType {};
 

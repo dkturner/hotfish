@@ -1,3 +1,6 @@
+/// @file
+/// @brief C++ tensor storage, views, and numerical utilities used by physics.
+
 #ifndef INC_HOTFISH_PHYSICS_TENSOR_HPP
 #define INC_HOTFISH_PHYSICS_TENSOR_HPP
 
@@ -16,6 +19,7 @@ namespace hotfish::physics {
 /// @tparam T C++ type corresponding to DType
 template <typename T>
 struct dtype_of {
+    /// Return the scalar type code. Specializations supply the codes for supported C++ types.
     static constexpr uint32_t dtype() {
         static_assert(std::is_same_v<void, void>, "invalid DType");
         return 0;
@@ -26,6 +30,7 @@ struct dtype_of {
 /// @tparam DType DType code
 template <int DType> struct ctype_of;
 
+/// Define both C++-to-code and code-to-C++ scalar type mappings.
 #define HF_DECL_DTYPE(c_type, d_type)                                    \
     template <>                                                          \
     struct dtype_of<c_type> {                                            \
@@ -44,8 +49,10 @@ HF_DECL_DTYPE(uint64_t, HF_UINT64)
 #undef HF_DECL_DTYPE
 
 // provision for a future small-short-lived allocator
+/// Allocator used for the physics tensor shape and temporary element metadata.
 template <typename T>
 using small_alloc = std::allocator<T>;
+/// Ordered extents of a physics tensor.
 using Shape = std::vector<uint32_t, small_alloc<uint32_t>>;
 
 /// @brief Calculate the product of a range
@@ -238,6 +245,7 @@ public:
         dt = HF_UINT64;
     }
 
+    /// Release references to the stored tensor and the inputs of a deferred expression.
     ~Tensor() {
         if (h) hf_tensor_dec_ref(h);
         for (auto t : inputs) hf_tensor_dec_ref(t);

@@ -1,3 +1,6 @@
+/// @file
+/// @brief Vulkan tensor storage, symbolic expressions, and ordered compute programs.
+
 #ifndef INC_HOTFISH_TENSOR_HPP
 #define INC_HOTFISH_TENSOR_HPP
 
@@ -7,6 +10,7 @@
 
 namespace hotfish::tensor {
 
+/// Axis extents from outermost to innermost. An empty shape represents a scalar.
 using Shape = std::vector<uint32_t>;
 
 /// A strided float32 or uint32 interpretation of a Direct buffer region.
@@ -14,8 +18,11 @@ class TensorView {
 public:
     /// Use element strides. An empty stride list selects a packed row-major layout.
     HOTFISH_PUBLIC TensorView(BufferRegion region, Shape shape, Shape strides = {}, DType dtype = DType::float32);
+    /// Get the shape expected by this buffer view.
     const Shape& shape() const { return dimensions; }
+    /// Get strides measured in elements, in the same axis order as the shape.
     const Shape& strides() const { return elementStrides; }
+    /// Get the backing buffer and its byte range.
     BufferRegion region() const { return storage; }
     /// Scalar type stored in the buffer.
     DType dtype() const { return type; }
@@ -29,13 +36,17 @@ private:
 /// Owns packed tensor storage allocated from a Direct resource group.
 class Tensor {
 public:
+    /// Borrowed pointer and device information for the current external access period.
     struct ExternalMemory {
+        /// Base address of the allocation in host memory or on the CUDA device.
         void* data;
         int cudaDevice; ///< CUDA device index, or -1 for host memory.
     };
 
+    /// Allocate packed row-major storage owned by a child of the supplied resource group.
     HOTFISH_PUBLIC Tensor(ResourceGroup& resources, Shape shape, BufferUsage usage = {},
                           DType dtype = DType::float32);
+    /// Get the tensor's packed buffer view.
     const TensorView& view() const { return values; }
 
     /// Wait for Vulkan and hand the storage over to the host or CUDA runtime.
@@ -56,14 +67,20 @@ class Expr {
 public:
     /// Create a scalar constant.
     HOTFISH_PUBLIC Expr(float constant);
+    /// Get the inferred extents of the expression result.
     HOTFISH_PUBLIC const Shape& shape() const;
+    /// Get the inferred scalar type of the expression result.
     HOTFISH_PUBLIC DType dtype() const;
     /// Gather rows using a uint32 expression.
     HOTFISH_PUBLIC Expr operator[](const Expr& indices) const;
 
+    /// Add two float32 expressions elementwise with broadcasting.
     friend HOTFISH_PUBLIC Expr operator+(const Expr& lhs, const Expr& rhs);
+    /// Subtract the right float32 expression from the left elementwise with broadcasting.
     friend HOTFISH_PUBLIC Expr operator-(const Expr& lhs, const Expr& rhs);
+    /// Multiply two float32 expressions elementwise with broadcasting.
     friend HOTFISH_PUBLIC Expr operator*(const Expr& lhs, const Expr& rhs);
+    /// Divide the left float32 expression by the right elementwise with broadcasting.
     friend HOTFISH_PUBLIC Expr operator/(const Expr& lhs, const Expr& rhs);
 
 private:
@@ -104,15 +121,21 @@ HOTFISH_PUBLIC Expr norm(const Expr& values, uint32_t axis);
 /// Out-of-range indices are skipped. Vulkan may sum floating-point contributions in any order.
 HOTFISH_PUBLIC Expr scatter_sum(const Expr& indices, const Expr& values, uint32_t size);
 
+/// Runtime input bound to either a scalar parameter or a Vulkan buffer view.
 using Argument = std::variant<float, TensorView>;
+/// Reference evaluator input containing packed host data or a scalar parameter.
 using HostArgument = std::variant<std::span<const float>, float, std::span<const uint32_t>>;
+/// Packed typed output from the CPU reference evaluator.
 using HostResult = std::variant<std::vector<float>, std::vector<uint32_t>>;
 
 /// A reusable Vulkan program that evaluates tensor expressions in ordered dispatches.
 class Program {
 public:
+    /// Transfer ownership of the compiled program state.
     HOTFISH_PUBLIC Program(Program&&) noexcept;
+    /// Replace the program with the compiled state moved from another program.
     HOTFISH_PUBLIC Program& operator=(Program&&) noexcept;
+    /// Release this reference to the program state. Sequences retain programs appended to them.
     HOTFISH_PUBLIC ~Program();
 
     /// Generated GLSL for the first dispatch.
@@ -151,9 +174,13 @@ HOTFISH_PUBLIC Program compile(ResourceGroup& resources, std::span<const Expr> i
 /// An ordered list of tensor programs bound to persistent buffers and scalar values.
 class Sequence {
 public:
+    /// Create an empty sequence of dispatch stages.
     HOTFISH_PUBLIC Sequence();
+    /// Release the stored dispatch stages and their program references.
     HOTFISH_PUBLIC ~Sequence();
+    /// Move the stages and their bindings into a new sequence.
     HOTFISH_PUBLIC Sequence(Sequence&&) noexcept;
+    /// Replace the stored stages and bindings with those moved from another sequence.
     HOTFISH_PUBLIC Sequence& operator=(Sequence&&) noexcept;
 
     /// Append a program with fixed inputs and outputs. The program stays alive with the sequence.

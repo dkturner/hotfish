@@ -1,3 +1,6 @@
+/// @file
+/// @brief Direct API for Vulkan devices, resources, frame recording, and input.
+
 #ifndef INC_HOTFISH_HOTFISH_HPP
 #define INC_HOTFISH_HOTFISH_HPP
 
@@ -34,12 +37,12 @@ protected:
  * Note: This enum aligns with VkPipelineStageFlagBits.
  */
 enum class ShaderType {
-    vertex                = 0x00000008,
-    tesselationControl    = 0x00000010,
-    tesselationEvaluation = 0x00000020,
-    geometry              = 0x00000040,
-    fragment              = 0x00000080,
-    compute               = 0x00000800,
+    vertex                = 0x00000008, ///< Process vertex attributes.
+    tesselationControl    = 0x00000010, ///< Set patch data and tessellation levels.
+    tesselationEvaluation = 0x00000020, ///< Evaluate positions on a tessellated patch.
+    geometry              = 0x00000040, ///< Process or emit primitives.
+    fragment              = 0x00000080, ///< Shade fragments and write attachment outputs.
+    compute               = 0x00000800, ///< Run compute workgroups.
 };
 
 /// @brief A compiled shader that can be used in Vulkan pipelines
@@ -143,7 +146,14 @@ enum class ImageFormat {
 };
 
 /// A cubemap face in texture layer order.
-enum class CubeFace { positiveX, negativeX, positiveY, negativeY, positiveZ, negativeZ };
+enum class CubeFace {
+    positiveX, ///< Layer 0, facing positive X.
+    negativeX, ///< Layer 1, facing negative X.
+    positiveY, ///< Layer 2, facing positive Y.
+    negativeY, ///< Layer 3, facing negative Y.
+    positiveZ, ///< Layer 4, facing positive Z.
+    negativeZ  ///< Layer 5, facing negative Z.
+};
 
 /// @brief Return the number of bytes per pixel for an image format
 inline unsigned imageFormatBytesPerPixel(ImageFormat format) {
@@ -184,18 +194,22 @@ class RenderPass;
  * Note: This enum aligns with VkPipelineStageFlagBits.
  */
 enum SubpassDependencyInput {
-    colorAttachmentOutput = 0x00000400,
-    computeShaderOutput = 0x00000800,
-    completePassOutput = 0x00002000,
+    colorAttachmentOutput = 0x00000400, ///< Color attachment writes.
+    computeShaderOutput = 0x00000800,    ///< Compute shader work.
+    completePassOutput = 0x00002000,     ///< End of the predecessor's pipeline.
 };
 
 /// One stage of a render pass, with optional dependencies on earlier stages.
 class Subpass : public Resource {
    public:
+    /// Selects the consuming shader stage when declaring a subpass dependency.
     struct DepBuilder {
+        /// Subpass that waits for an earlier subpass.
         Subpass* subpass;
+        /// Shader stage that consumes the earlier output.
         ShaderType stage;
 
+        /// Wait at the selected stage for the specified predecessor output.
         void dependsOn(Subpass* predecessor, SubpassDependencyInput predecessorOutput) {
             subpass->stageDependency(stage, predecessor, predecessorOutput);
         }
@@ -224,7 +238,7 @@ class Subpass : public Resource {
     }
     /**
      * Convenience method so that you can write 
-     * `subpass->shader(fragmentShader).dependsOn(otherSubpass, colorAttachmentOutput)`.
+     * `subpass->shader(ShaderType::fragment).dependsOn(otherSubpass, colorAttachmentOutput)`.
      */
     inline DepBuilder shader(ShaderType stage) {
         return DepBuilder { .subpass=this, .stage=stage };
@@ -264,25 +278,33 @@ class Pipeline : public Resource {
 
 class Window;
 
+/// Index of a binding within a pipeline or descriptor set.
 typedef uint32_t binding_t;
+/// Index of a descriptor binding with a draw-time byte offset.
 typedef uint32_t dynamic_binding_t;
+/// Index of a descriptor set in a pipeline layout.
 typedef uint32_t set_t;
+/// Byte offset of a push constant range.
 typedef int32_t offset_t;
 
 /// Operation used to combine source and destination colors or alpha.
 class BlendOp {
    public:
+    /// Arithmetic operations applied to the scaled source and destination values.
     enum Value {
-        add = 0,
-        subtract = 1,
-        reverseSubtract = 2,
-        min = 3,
-        max = 4,
+        add = 0,             ///< Add source and destination.
+        subtract = 1,        ///< Subtract destination from source.
+        reverseSubtract = 2, ///< Subtract source from destination.
+        min = 3,             ///< Use the componentwise minimum of the unscaled colors.
+        max = 4,             ///< Use the componentwise maximum of the unscaled colors.
     };
     BlendOp() = default;
+    /// Construct from an explicit blend operation.
     constexpr BlendOp(Value value) : value(value) {}
+    /// Return the stored blend operation.
     constexpr operator Value() const { return value; }
     explicit operator bool() const = delete;
+    /// Convert the operation to a compatible numeric or backend enum value.
     template<typename T> T as() const { return static_cast<T>(value); }
    private:
     Value value;
@@ -290,43 +312,47 @@ class BlendOp {
 
 /// Multisampling levels for render pass attachments.
 enum MultisampleLevel {
-    MSAA_NONE = 0,
-    MSAA_2X = 1,
-    MSAA_4X = 2,
-    MSAA_8X = 3,
-    MSAA_16X = 4,
-    MSAA_32X = 5,
-    MSAA_64X = 6
+    MSAA_NONE = 0, ///< One sample per pixel.
+    MSAA_2X = 1,   ///< Two samples per pixel.
+    MSAA_4X = 2,   ///< Four samples per pixel.
+    MSAA_8X = 3,   ///< Eight samples per pixel.
+    MSAA_16X = 4,  ///< Sixteen samples per pixel.
+    MSAA_32X = 5,  ///< Thirty-two samples per pixel.
+    MSAA_64X = 6   ///< Sixty-four samples per pixel.
 };
 
 /// Factor applied to source or destination color or alpha before blending.
 class BlendFactor {
    public:
+    /// Factors available for color and alpha blending.
     enum Value {
-        zero = 0,
-        one = 1,
-        sourceColor = 2,
-        oneMinusSourceColor = 3,
-        destColor = 4,
-        oneMinusDestColor = 5,
-        sourceAlpha = 6,
-        oneMinusSourceAlpha = 7,
-        destAlpha = 8,
-        oneMinusDestAlpha = 9,
-        constant = 10,
-        oneMinusConstant = 11,
-        constantAlpha = 12,
-        oneMinusConstantAlpha = 13,
-        sourceAlphaSaturate = 14,
-        source1Color = 15,
-        oneMinusSource1Color = 16,
-        source1Alpha = 17,
-        oneMinusSource1Alpha = 18,
+        zero = 0,                   ///< Zero contribution.
+        one = 1,                    ///< Full contribution.
+        sourceColor = 2,            ///< Corresponding component of the shader output.
+        oneMinusSourceColor = 3,    ///< One minus the corresponding source component.
+        destColor = 4,              ///< Corresponding component of the current attachment value.
+        oneMinusDestColor = 5,      ///< One minus the corresponding destination component.
+        sourceAlpha = 6,            ///< Alpha from the shader output.
+        oneMinusSourceAlpha = 7,    ///< One minus the source alpha.
+        destAlpha = 8,              ///< Alpha from the current attachment value.
+        oneMinusDestAlpha = 9,      ///< One minus the destination alpha.
+        constant = 10,              ///< Corresponding component of the blend constant.
+        oneMinusConstant = 11,      ///< One minus the corresponding blend constant component.
+        constantAlpha = 12,         ///< Alpha component of the blend constant.
+        oneMinusConstantAlpha = 13, ///< One minus the blend constant alpha.
+        sourceAlphaSaturate = 14,   ///< Minimum of source alpha and one minus destination alpha for RGB, and one for alpha.
+        source1Color = 15,          ///< Corresponding component of the second shader output in dual-source blending.
+        oneMinusSource1Color = 16,  ///< One minus the corresponding component of the second shader output.
+        source1Alpha = 17,          ///< Alpha of the second shader output.
+        oneMinusSource1Alpha = 18,  ///< One minus the alpha of the second shader output.
     };
     BlendFactor() = default;
+    /// Construct from an explicit blend factor.
     constexpr BlendFactor(Value value) : value(value) {}
+    /// Return the stored blend factor.
     constexpr operator Value() const { return value; }
     explicit operator bool() const = delete;
+    /// Convert the factor to a compatible numeric or backend enum value.
     template<typename T> T as() const { return static_cast<T>(value); }
    private:
     Value value;
@@ -431,6 +457,7 @@ public:
         BufferUsageFlag::Indices | BufferUsageFlag::Vertices |
         BufferUsageFlag::Writable);
 
+    /// Use the default allocation flags.
     BufferUsage() : bits(Default) {}
     /// @brief Initialize with flags
     BufferUsage(BufferUsageFlag flags) : bits(uint32_t(flags)) {}
@@ -570,11 +597,17 @@ struct BufferRegion {
 };
 
 /// Storage access performed by a compute shader through a binding.
-enum class ComputeAccess { read, write, readWrite };
+enum class ComputeAccess {
+    read,      ///< The shader reads the bound range.
+    write,     ///< The shader writes the bound range.
+    readWrite  ///< The shader both reads and writes the bound range.
+};
 
 /// A storage buffer range bound to a compute pipeline. Declare all shader reads and writes.
 struct ComputeBinding {
+    /// Exact byte range visible to the shader at this binding.
     BufferRegion region;
+    /// Access needed by the shader for dependency tracking.
     ComputeAccess access;
 };
 
@@ -586,9 +619,13 @@ protected:
 
 /// One dispatch with bindings in ascending binding order and optional push constants.
 struct ComputeDispatch {
+    /// Compute pipeline to bind for this dispatch.
     ComputePipeline* pipeline;
+    /// Storage buffer bindings in consecutive binding order.
     std::span<const ComputeBinding> bindings;
+    /// Bytes supplied to the pipeline's push constant range.
     std::span<const std::byte> pushConstants = {};
+    /// Number of workgroups along the x, y, and z axes.
     std::array<uint32_t, 3> groups = {1, 1, 1};
 };
 
@@ -724,14 +761,15 @@ protected:
 
 /// The kind of attachment read by a pipeline.
 enum PipelineAttachmentType {
-    colorAttachment = 2,
-    depthAttachment = 3,
+    colorAttachment = 2, ///< Select from color attachments.
+    depthAttachment = 3, ///< Select from depth attachments.
 };
 
 /// Collects bindings for a descriptor set.
 class DescriptorSetBuilder {
    public:
     virtual ~DescriptorSetBuilder() = default;
+    /// Allocate a uniform binding sized for one value of the given type.
     template <typename TUniform>
     inline binding_t addUniform() {
         return addUniform(sizeof(TUniform));
@@ -740,23 +778,29 @@ class DescriptorSetBuilder {
     virtual binding_t addUniform(size_t size) = 0;
     /// Bind a region of an existing buffer as a uniform.
     virtual binding_t addUniform(Buffer* buffer, size_t byteCount, size_t offset) = 0;
+    /// Bind the supplied byte region as a uniform.
     inline binding_t addUniform(BufferRegion region) {
         return addUniform(region.buffer, region.byteSize, region.byteOffset);
     }
+    /// Bind the entire buffer as a uniform.
     inline binding_t addUniform(Buffer* buffer) {
         return addUniform(buffer, buffer->size(), 0);
     }   
+    /// Copy a typed array into storage allocated from the resource group.
     template <typename TElement>
     inline binding_t addData(class ResourceGroup* rg, const TElement* data, size_t count) {
         return addData(rg, reinterpret_cast<const char*>(data), count * sizeof(TElement));
     }
+    /// Allocate a storage binding and copy the supplied bytes into it.
     inline binding_t addData(class ResourceGroup* rg, const char* data, size_t byteCount);
+    /// Bind a typed array in an existing buffer using a byte offset and an element count.
     template <typename TElement>
     inline binding_t addData(Buffer* buffer, int elementCount, size_t offset) {
         return addData(buffer, sizeof(TElement) * elementCount, offset);
     }
     /// Bind a region of an existing buffer as storage.
     virtual binding_t addData(Buffer* buffer, size_t byteCount, size_t offset) = 0;
+    /// Bind the backing buffer with a dynamic offset so a draw can select its region.
     template <typename MultiframeBuffer>
     inline dynamic_binding_t addData(MultiframeBuffer& buffer) {
         Buffer* innerBuf = buffer.storage();
@@ -770,6 +814,7 @@ class DescriptorSetBuilder {
     virtual binding_t addTexture(Image* image) = 0;
     /// Bind an array of images for sampling by shaders.
     virtual binding_t addTextureArray(const std::vector<Image*>& images) = 0;
+    /// Bind an iterator range of images as a texture array.
     template<typename Iterator>
     inline binding_t addTextureArray(Iterator begin, Iterator end) {
         std::vector<Image*> images(begin, end);
@@ -777,6 +822,7 @@ class DescriptorSetBuilder {
     }
     /// Select the input by its ordinal among attachments of the given type.
     virtual binding_t addInputAttachment(PipelineAttachmentType type, unsigned index = 0) = 0;
+    /// Register a callback invoked when the created descriptor set is disposed.
     virtual void addDisposalCallback(
         std::function<void(DescriptorSet*)> onDispose) = 0;
     /// Create the descriptor set from the accumulated bindings.
@@ -806,11 +852,13 @@ class PipelineBuilder {
         }
         return addVertexBinding(ofs, numAttributes, attrs);
     }
+    /// Add a vertex binding with a byte stride and a list of attribute layouts.
     inline binding_t addVertexBinding(
         int stride, std::initializer_list<VertexLayout> attributes) {
         return addVertexBinding(stride, std::size(attributes),
                                 std::data(attributes));
     }
+    /// Add a packed binding with consecutive shader locations and the given element counts.
     inline binding_t addVertexBinding(int loc, DType dtype,
                                       std::initializer_list<std::size_t> sizes) {
         return addVertexBinding(loc, dtype, sizes.size(), sizes.begin());
@@ -821,6 +869,7 @@ class PipelineBuilder {
     virtual set_t addDescriptorSet(const DescriptorSet* descriptorSet) = 0;
     /// Reserve a range of push constants and return its byte offset.
     virtual offset_t addPushConstants(size_t size) = 0;
+    /// Reserve enough push constant bytes for one value of the given type.
     template<typename T> offset_t addPushConstants() { return addPushConstants(sizeof(T)); }
     /// Enable or disable depth testing.
     virtual void depthTest(bool enabled) = 0;
@@ -836,6 +885,7 @@ class PipelineBuilder {
         BlendFactor alphaDstFactor=BlendFactor::zero) = 0;
     /// Set the initial primitive topology.
     virtual void topology(PrimitiveTopology topology) = 0;
+    /// Register a callback invoked when the created pipeline is disposed.
     virtual void addDisposalCallback(
         std::function<void(Pipeline*)> onDispose) = 0;
 
@@ -863,6 +913,7 @@ class PipelineBuilder {
 /// resources retain them until the GPU work completes.
 class ResourceGroup {
    public:
+    /// Opaque handle for a uniform binding associated with a resource group.
     template <typename TUniform>
     class UniformBinding {
         friend class ResourceGroup;
@@ -901,6 +952,7 @@ class ResourceGroup {
     virtual Image* loadImage(std::istream& stream) = 0;
     /// Decode an image from memory and upload it to the GPU.
     virtual Image* loadImage(const char* data, size_t size) = 0;
+    /// Upload raw pixels described by an image format, dimensions, and layer layout.
     virtual Image* loadImage(const ImageDescriptor& descriptor, const char* data) = 0;
     /// Decode an image from a file and upload it to the GPU.
     HOTFISH_PUBLIC Image* loadImageFromFile(std::string_view filename);
@@ -933,6 +985,7 @@ public:
     virtual int swapchainIndex() const = 0;
     /// Get the presentation framebuffer dimensions in pixels.
     virtual Size2D framebufferSize() const = 0;
+    /// Get the time at which recording of this frame began.
     virtual std::chrono::high_resolution_clock::time_point timestamp() const = 0;
     /// Select the render pass used by subsequent commands.
     virtual void renderPass(RenderPass* renderPass) = 0;
@@ -946,20 +999,27 @@ public:
     virtual void descriptorSet(set_t set, DescriptorSet* descriptorSet) = 0;
     /// Bind a vertex buffer at the specified binding and byte offset.
     virtual void vertexBuffer(binding_t binding, Buffer* buffer, size_t offset) = 0;
+    /// Bind consecutive vertex buffers using each region's byte offset.
     virtual void vertexBuffers(binding_t binding, const BufferRegion* buffers, size_t count) = 0;
+    /// Bind a vertex buffer at offset zero at the given binding.
     inline void vertexBuffer(binding_t binding, Buffer* buffer) { vertexBuffer(binding, buffer, 0); }
+    /// Bind a vertex buffer at binding zero and offset zero.
     inline void vertexBuffer(Buffer* buffer) { vertexBuffer(0, buffer, 0); }
+    /// Bind a vertex buffer region at binding zero.
     inline void vertexBuffer(BufferRegion region) {
         vertexBuffer(0, region.buffer, region.byteOffset);
     }
     /// Bind an index buffer with the specified byte offset and index data type.
     virtual void indexBuffer(Buffer* buffer, size_t offset, DType dtype = DType::uint32) = 0;
+    /// Bind a uint32 index buffer at byte offset zero.
     inline void indexBuffer(Buffer* buffer) { indexBuffer(buffer, 0); }
+    /// Bind an index buffer at the start of the given region.
     inline void indexBuffer(BufferRegion region, DType dtype = DType::uint32) {
         indexBuffer(region.buffer, region.byteOffset, dtype);
     }
     /// Write push constant data at the specified byte offset.
     virtual void pushConstants(const char* data, size_t size, size_t offset) = 0;
+    /// Copy the bytes of a typed value to the push constant range.
     template<typename T> inline void pushConstants(const T& data, size_t offset = 0) {
         pushConstants(reinterpret_cast<const char*>(&data), sizeof(T), offset);
     }
@@ -975,12 +1035,14 @@ public:
     virtual void wait(Semaphore* semaphore, uint64_t value) = 0;
     /// Signal the semaphore to the given timeline value when this frame completes.
     virtual void signal(Semaphore* semaphore, uint64_t value) = 0;
+    /// Write a typed uniform value to the descriptor set for this frame.
     template <typename TUniform>
     void setUniform(DescriptorSet* ds, binding_t binding,
                     const TUniform& uniform) {
         ds->setUniform(this, binding, reinterpret_cast<const char*>(&uniform),
                       sizeof(TUniform));
     }
+    /// Write the given bytes to the descriptor binding for this frame slot.
     inline void setPerFrameData(DescriptorSet* ds, binding_t binding,
                          const char* data, size_t byteLength) {
         ds->setPerFrameData(this, binding, data, byteLength);
@@ -993,46 +1055,65 @@ protected:
     virtual ~DrawContext() {}
 };
 
+/// Opaque CUDA handle for an imported external semaphore.
 typedef void* cuda_mapped_semaphore_t;
+/// Opaque CUDA stream handle. A null handle selects the default stream.
 typedef void* cuda_stream_t;
 
+/// Optional CUDA interop interface for Vulkan buffers and timeline semaphores.
 class CudaDevice {
    public:
+    /// Get the CUDA device ordinal, or a negative value if no compatible device is available.
     virtual int deviceIndex() const = 0;
+    /// Check whether this interface has a compatible CUDA device.
     bool valid() const { return deviceIndex() >= 0; }
+    /// Get the major and minor CUDA compute capability.
     virtual std::pair<int, int> computeCapability() const = 0;
+    /// Import an exportable Vulkan buffer and return its CUDA device pointer.
     virtual void* mapBuffer(Buffer* buffer) = 0;
+    /// Import the backing allocation of a buffer wrapper that exposes storage().
     template<typename DynamicBuffer>
     inline void* mapBuffer(DynamicBuffer& buffer) {
         return mapBuffer(buffer.storage());
     }
+    /// Import a Vulkan timeline semaphore for use in CUDA streams.
     virtual cuda_mapped_semaphore_t mapSemaphore(Semaphore* semaphore) = 0;
+    /// Queue a CUDA stream signal on a Vulkan timeline semaphore.
     void queueSignal(Semaphore* semaphore, uint64_t value, cuda_stream_t stream = 0) {
         auto cudaSem = mapSemaphore(semaphore);
         queueSignal(stream, &cudaSem, &value, 1);
     }
+    /// Queue a CUDA stream wait on a Vulkan timeline semaphore.
     void queueWait(Semaphore* semaphore, uint64_t value, cuda_stream_t stream = 0) {
         auto cudaSem = mapSemaphore(semaphore);
         queueWait(stream, &cudaSem, &value, 1);
     }
+    /// Queue a signal on a semaphore that has already been imported into CUDA.
     void queueSignal(cuda_mapped_semaphore_t semaphore, uint64_t value, cuda_stream_t stream = 0) {
         queueSignal(stream, &semaphore, &value, 1);
     }
+    /// Queue a wait on a semaphore that has already been imported into CUDA.
     void queueWait(cuda_mapped_semaphore_t semaphore, uint64_t value, cuda_stream_t stream = 0) {
         queueWait(stream, &semaphore, &value, 1);
     }
+    /// Intended to signal a range of imported semaphores at a shared timeline value.
+    /// @warning The current overload constructs the timeline value array with reversed arguments.
     template <typename TIter>
     void queueSignal(TIter begin, TIter end, uint64_t value, cuda_stream_t stream = 0) {
         std::vector<cuda_mapped_semaphore_t> arr(begin, end);
         std::vector<uint64_t> values(value, arr.size());
         queueSignal(stream, arr.data(), values.data(), arr.size());
     }
+    /// Intended to wait on a range of imported semaphores at a shared timeline value.
+    /// @warning The current overload constructs the timeline value array with reversed arguments.
     template <typename TIter>
     void queueWait(TIter begin, TIter end, uint64_t value, cuda_stream_t stream = 0) {
         std::vector<cuda_mapped_semaphore_t> arr(begin, end);
         std::vector<uint64_t> values(value, arr.size());
         queueWait(stream, arr.data(), values.data(), arr.size());
     }
+    /// Intended to enqueue the signalSemaphore and signalValue fields of each entry.
+    /// @warning This range overload is incomplete.
     template<typename It>
     void queueSignal(It begin, It end, cuda_stream_t stream = 0) {
         std::vector<cuda_mapped_semaphore_t> arr;
@@ -1044,6 +1125,8 @@ class CudaDevice {
         }
         queueSignal(stream, arr.data(), values.data(), arr.size());
     }
+    /// Intended to enqueue the waitSemaphore and waitValue fields of each entry.
+    /// @warning This range overload is incomplete.
     template <typename It>
     void queueWait(It begin, It end, cuda_stream_t stream = 0) {
         std::vector<cuda_mapped_semaphore_t> arr;
@@ -1055,13 +1138,16 @@ class CudaDevice {
         }
         queueSignal(stream, arr.data(), values.data(), arr.size());
     }
+    /// Wait for previously submitted CUDA work on the device to finish.
     virtual void deviceSynchronize() = 0;
 
    protected:
     virtual ~CudaDevice() {}
+    /// Queue one signal for each pair of imported semaphore and timeline value.
     virtual void queueSignal(cuda_stream_t stream,
                              cuda_mapped_semaphore_t* semaphores,
                              uint64_t* values, size_t count) = 0;
+    /// Queue one wait for each pair of imported semaphore and timeline value.
     virtual void queueWait(cuda_stream_t stream,
                            cuda_mapped_semaphore_t* semaphores,
                            uint64_t* values, size_t count) = 0;
@@ -1069,15 +1155,17 @@ class CudaDevice {
 
 /// Flags controlling how a window and its Vulkan device are created.
 enum WindowCreateFlags {
-    defaultWindowStyle = 0x00,
-    fullscreenWindow = 0x01,
-    unscaledDPI = 0x02,
-    validationEnabled = 0x100,
+    defaultWindowStyle = 0x00, ///< Create an ordinary window using the monitor's content scale.
+    fullscreenWindow = 0x01,   ///< Create a borderless window covering the primary monitor.
+    unscaledDPI = 0x02,         ///< Skip monitor content scaling when choosing the initial window size.
+    validationEnabled = 0x100, ///< Enable Vulkan validation.
 };
 
+/// Combine window creation flags.
 inline WindowCreateFlags operator | (WindowCreateFlags a, WindowCreateFlags b) {
     return static_cast<WindowCreateFlags>(static_cast<int>(a) | static_cast<int>(b));
 }
+/// Keep the flags present in both window creation masks.
 inline WindowCreateFlags operator & (WindowCreateFlags a, WindowCreateFlags b) {
     return static_cast<WindowCreateFlags>(static_cast<int>(a) & static_cast<int>(b));
 }
@@ -1114,30 +1202,37 @@ struct WindowCoordinate {
 /// A primary-button or pointer cancellation event.
 struct PointerEvent {
     /// Kind of pointer event.
-    enum class Type { press, release, cancel };
+    enum class Type {
+        press,   ///< Primary mouse button was pressed.
+        release, ///< Primary mouse button was released.
+        cancel   ///< Cancel pointer interaction when the window loses focus.
+    };
     Type type;  ///< The type of this event.
     WindowCoordinate position;  ///< Window content coordinates at the event.
 };
 
 /// Controls cursor visibility and capture.
 enum CursorMode {
-    normalCursor = 0x00034001,
-    hiddenCursor = 0x00034002,
-    lockedCursor = 0x00034003,
+    normalCursor = 0x00034001, ///< Show and move the cursor normally.
+    hiddenCursor = 0x00034002, ///< Hide the cursor while it is over the window.
+    lockedCursor = 0x00034003, ///< Capture the pointer for relative motion and hide its cursor.
 };
 
 /// Keyboard modifiers observed by the window.
 class KeyboardModifierState {
 public:
+    /// Modifier and lock bits supplied with window input.
     enum Value {
-        SHIFT_PRESSED   = 0x0001,
-        CONTROL_PRESSED = 0x0002,
-        ALT_PRESSED     = 0x0004,
-        SUPER_PRESSED   = 0x0008,
-        CAPS_LOCK       = 0x0010,
-        NUM_LOCK        = 0x0020
+        SHIFT_PRESSED   = 0x0001, ///< Shift key is held.
+        CONTROL_PRESSED = 0x0002, ///< Control key is held.
+        ALT_PRESSED     = 0x0004, ///< Alt key is held.
+        SUPER_PRESSED   = 0x0008, ///< Super or Command key is held.
+        CAPS_LOCK       = 0x0010, ///< Caps Lock is active.
+        NUM_LOCK        = 0x0020  ///< Num Lock is active.
     };
+    /// Initialize an empty modifier mask.
     KeyboardModifierState() = default;
+    /// Construct from the integer modifier mask supplied by the window system.
     explicit KeyboardModifierState(int v): value(Value(v)) {}
     /// Check whether Shift is pressed.
     constexpr bool shiftPressed() const { return (value & SHIFT_PRESSED) != 0; }
@@ -1147,6 +1242,7 @@ public:
     constexpr bool altPressed() const { return (value & ALT_PRESSED) != 0; }
     /// Check whether the Super key is pressed.
     constexpr bool SuperPressed() const { return (value & SUPER_PRESSED) != 0; }
+    /// Add the given bits to the modifier mask.
     KeyboardModifierState& operator |= (Value v) {
         value = Value(int(value) | int(v));
         return *this;
@@ -1158,29 +1254,52 @@ private:
 
 /// A key press or repeat used to navigate or edit text.
 struct EditKeyEvent {
-    enum class Key { left, right, home, end, backspace, deleteForward, tab, enter, escape, a, c, v, x };
+    /// Supported navigation, editing, and shortcut keys.
+    enum class Key {
+        left,          ///< Left arrow.
+        right,         ///< Right arrow.
+        home,          ///< Home key.
+        end,           ///< End key.
+        backspace,     ///< Backward delete key.
+        deleteForward, ///< Forward delete key.
+        tab,           ///< Tab key.
+        enter,         ///< Enter key.
+        escape,        ///< Escape key.
+        a,             ///< A key, used with modifiers for select all.
+        c,             ///< C key, used with modifiers for copy.
+        v,             ///< V key, used with modifiers for paste.
+        x              ///< X key, used with modifiers for cut.
+    };
+    /// Key that was pressed or repeated.
     Key key;
+    /// Modifier mask at the time of the key event.
     KeyboardModifierState modifiers;
 };
 
 /// An ordered window input event. Text is delivered as a Unicode code point.
 struct WindowInputEvent {
+    /// Payload for a pointer event, editing key, or committed Unicode code point.
     using Data = std::variant<PointerEvent, EditKeyEvent, char32_t>;
     std::uint64_t sequence; ///< Monotonically increasing within the window, starting at one.
+    /// Payload delivered in sequence order.
     Data data;
 };
 
 /// Mouse button state observed by the window.
 class MouseButtonState {
 public:
+    /// Mask bits for the primary, secondary, and middle mouse buttons.
     enum Value {
-        LEFT_PRESSED = 0x01,
-        RIGHT_PRESSED = 0x02,
-        MIDDLE_PRESSED = 0x04
+        LEFT_PRESSED = 0x01,   ///< Left mouse button is held.
+        RIGHT_PRESSED = 0x02,  ///< Right mouse button is held.
+        MIDDLE_PRESSED = 0x04  ///< Middle mouse button is held.
     };
 
+    /// Default-construct a mask. Brace-initialize it to zero the stored bits.
     MouseButtonState() = default;
+    /// Construct from the given mouse button mask.
     constexpr MouseButtonState(Value value) : value(value) { }
+    /// Return the underlying mask of button bits.
     constexpr operator Value() const { return value; }
     explicit operator bool() const = delete;
     
@@ -1191,6 +1310,7 @@ public:
     /// Check whether the middle button is pressed.
     constexpr bool middlePressed() const { return (value & MIDDLE_PRESSED) != 0; }
 
+    /// Add the button bits from another mask.
     MouseButtonState& operator |= (const MouseButtonState& flagToSet) {
         value = static_cast<Value>(static_cast<int>(value) | static_cast<int>(flagToSet.value));
         return *this;
@@ -1238,6 +1358,7 @@ class Window : public Device {
     virtual int swapchainSize() = 0;
     /// Get the dimensions of the window content area.
     virtual Size2D windowSize() = 0;
+    /// Get the CUDA interop interface associated with this window.
     virtual CudaDevice* cudaDevice() = 0;
     /// Enable or disable raw mouse motion when supported.
     virtual bool rawMouseMotion(bool on = true) = 0;
@@ -1262,6 +1383,7 @@ class Window : public Device {
     /// Get the scroll offset collected by the last event poll.
     virtual WindowCoordinate deltaScroll() = 0;
 
+    /// Poll window events until a close is requested.
     void mainLoop() {
         while (!shouldClose()) pollEvents();
     }
@@ -1277,10 +1399,13 @@ class Window : public Device {
 
 /// Acquires a frame and presents it when the scope ends.
 struct DrawScope {
+    /// Acquire the next frame from the window.
     DrawScope(Window* window) : context(window->drawContext()) {}
     DrawScope(const DrawScope&) = delete;
     DrawScope& operator=(const DrawScope&) = delete;
+    /// Transfer responsibility for presenting the acquired frame.
     DrawScope(DrawScope&& other) noexcept : context(std::exchange(other.context, nullptr)) {}
+    /// Present the frame if it is still owned by this scope.
     ~DrawScope() noexcept(false) {
         if (std::uncaught_exceptions() == 0) {
             present();
@@ -1288,6 +1413,7 @@ struct DrawScope {
             try { present(); } catch (...) {}
         }
     }
+    /// Present the frame once and release the context held by this scope.
     void present() {
         if (auto* frame = std::exchange(context, nullptr))
             frame->present();
@@ -1298,46 +1424,60 @@ struct DrawScope {
             throw std::logic_error("draw scope has no active frame");
         return *context;
     }
+    /// Access the context pointer held by this scope.
     DrawContext* operator->() { return context; }
+    /// Convert to the context pointer, which is null after presentation.
     operator DrawContext* () { return context; }
 
    private:
     DrawContext* context;
 };
 
+/// Measures elapsed time in integral ticks at a compile-time tick rate.
 template <int FramesPerSecond = 120>
 class Timer {
    public:
+    /// Unsigned count of elapsed ticks.
     typedef uint64_t tick_t;
+    /// Clock used to measure elapsed time.
     typedef std::chrono::high_resolution_clock clock_t;
+    /// Timestamp type used for the timer origin.
     typedef std::chrono::time_point<clock_t> time_point_t;
+    /// Integral duration with one tick every 1/FramesPerSecond seconds.
     typedef std::chrono::duration<uint64_t, std::ratio<1, FramesPerSecond>>
         interval_t;
+    /// Number of ticks per second.
     static constexpr int framesPerSecond = FramesPerSecond;
 
+    /// Start timing at the current clock value.
     Timer() { start = clock_t::now(); }
 
+    /// Get the number of whole ticks since construction or the last reset.
     tick_t operator()() const {
         interval_t elapsed =
             std::chrono::duration_cast<interval_t>(clock_t::now() - start);
         return elapsed.count();
     }
 
+    /// Convert the current elapsed tick count to seconds.
     template <typename FloatType = float>
     FloatType toSeconds() const {
         return (*this)() * 1.0f / FramesPerSecond;
     }
 
+    /// Convert an explicit tick count to seconds.
     template <typename FloatType = float>
     FloatType toSeconds(tick_t tick) const {
         return tick * 1.0f / FramesPerSecond;
     }
 
+    /// Convert seconds to the nearest whole tick.
     template <typename FloatType>
     tick_t fromSeconds(FloatType seconds) const {
         return std::round(seconds * FramesPerSecond);
     }
 
+    /// Move the timer origin to the current clock value.
     void reset() {
         start = clock_t::now();
     }

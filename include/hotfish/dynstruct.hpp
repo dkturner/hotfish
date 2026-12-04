@@ -1,3 +1,6 @@
+/// @file
+/// @brief Runtime GLSL structure layouts, packed data, and typed attribute arrays.
+
 #ifndef INC_HOTFISH_DYNSTRUCT_HPP
 #define INC_HOTFISH_DYNSTRUCT_HPP
 
@@ -72,20 +75,35 @@ using hotfish::linalg::Vec2f;
 using hotfish::linalg::Vec3f;
 using hotfish::linalg::Vec4f;
 
+/// Map a four-by-four float matrix to GLSL mat4.
 template<> inline GLSLType glType<Mat4f>()    { return { "mat4", {}}; }
+/// Map a three-by-three float matrix to GLSL mat3.
 template<> inline GLSLType glType<Mat3f>()    { return { "mat3", {}}; }
+/// Map a two-component signed integer vector to GLSL ivec2.
 template<> inline GLSLType glType<Vec2i>()    { return { "ivec2", {}}; }
+/// Map a three-component signed integer vector to GLSL ivec3.
 template<> inline GLSLType glType<Vec3i>()    { return { "ivec3", {}}; }
+/// Map a two-component float vector to GLSL vec2.
 template<> inline GLSLType glType<Vec2f>()    { return { "vec2", {}}; }
+/// Map a three-component float vector to GLSL vec3.
 template<> inline GLSLType glType<Vec3f>()    { return { "vec3", {}}; }
+/// Map a four-component float vector to GLSL vec4.
 template<> inline GLSLType glType<Vec4f>()    { return { "vec4", {}}; }
+/// Map a linear RGB color to a GLSL vec3.
 template<> inline GLSLType glType<RGB>()      { return { "vec3", {}}; }
+/// Map a linear RGBA color to a GLSL vec4.
 template<> inline GLSLType glType<RGBA>()     { return { "vec4", {}}; }
+/// Map an sRGB color to a GLSL vec3.
 template<> inline GLSLType glType<sRGB>()     { return { "vec3", {}}; }
+/// Map an sRGBA color to a GLSL vec4.
 template<> inline GLSLType glType<sRGBA>()    { return { "vec4", {}}; }
+/// Map a 32-bit floating-point component to GLSL float.
 template<> inline GLSLType glType<float>()    { return { "float", {}}; }
+/// Map a 32-bit signed integer to GLSL int.
 template<> inline GLSLType glType<int32_t>()  { return { "int", {}}; }
+/// Map a 32-bit unsigned integer to GLSL uint.
 template<> inline GLSLType glType<uint32_t>() { return { "uint", {}}; }
+/// Map a Boolean value to GLSL bool.
 template<> inline GLSLType glType<bool>()     { return { "bool", {}}; }
 
 /// @brief Construct a GLSL array-type
@@ -107,6 +125,7 @@ struct NameDef {
     /// @brief Name of the variable
     std::string name;
 
+    /// Create an empty member definition for later initialization.
     NameDef() = default;
     /// @brief Construct from type and name
     NameDef(const GLSLType& type, std::string_view name)
@@ -130,6 +149,7 @@ template <typename T>
 struct NameDefValue : NameDef {
     /// @brief Value assigned to the variable
     T value;
+    /// Create an empty member definition with no initial byte data.
     NameDefValue() = default;
     /// @brief Construct from def and value
     NameDefValue(const NameDef& def, const T& value)
@@ -618,6 +638,7 @@ class DynamicGLSLStruct : private DynamicGLSLStructArray {
     }
 
 public:
+    /// Construct an empty structure with no layout or backing allocation.
     DynamicGLSLStruct() : DynamicGLSLStructArray() {}
     /// @brief Construct with a given layout
     DynamicGLSLStruct(const StructureLayout& layout)
@@ -705,7 +726,9 @@ inline DynamicGLSLStruct StructureLayout::createStruct() const {
 }
 
 // Keep existing material declarations source compatible.
+/// Compatibility name for a runtime GLSL structure.
 using DynamicStruct = DynamicGLSLStruct;
+/// Compatibility name for an array with a runtime GLSL structure layout.
 using DynamicStructArray = DynamicGLSLStructArray;
 
 /// @brief Implements an expandable set of dynamically-typed attribute arrays, each of the same length.
@@ -841,6 +864,7 @@ public:
             t = dynamic_cast<TypedArray<T>*>(a->a[p].get());
         }
     public:
+        /// Construct an unbound typed attribute reference.
         PropArrayRef() : a(nullptr), t(nullptr), p(0) {}
         /// @brief Copy constructor
         PropArrayRef(const PropArrayRef& other) = default;
@@ -907,6 +931,7 @@ public:
     /// @return A reference to the element
     ObjectRef operator [](int index) noexcept { return ObjectRef(this, index); }
 
+    /// Create an empty set with no named attributes or objects.
     DynamicAttributeSet() : n(0), a(), m() {}
 
     /// @brief Copy constructor

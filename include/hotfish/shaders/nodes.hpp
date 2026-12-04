@@ -1,3 +1,6 @@
+/// @file
+/// @brief Shader graph nodes for arithmetic, data access, and shader stages.
+
 #ifndef INC_HOTFISH_SHADERS_NODES_HPP
 #define INC_HOTFISH_SHADERS_NODES_HPP
 
@@ -238,6 +241,7 @@ class InputBinding {
     std::string nm;
 
 public:
+    /// Create an input binding with no explicit source.
     InputBinding() = default;
     /// @brief Construct with the parameter name
     InputBinding(std::string_view name) : nm(name) {}

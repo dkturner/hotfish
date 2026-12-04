@@ -1,3 +1,6 @@
+/// @file
+/// @brief Time integration, subsystem configuration, and simulation state management.
+
 #ifndef INC_PHYSICS_ENGINE_HPP
 #define INC_PHYSICS_ENGINE_HPP
 
@@ -16,6 +19,7 @@ namespace physics {
 /// between platforms.
 class PhysicsEngine {
 protected:
+    /// Construct the interface for a physics engine.
     PhysicsEngine() {}
 
 public:
@@ -134,6 +138,7 @@ protected:
 
 
 public:
+    /// Initialize the engine's step size and simulation state.
     PhysicsEngineBase() : PhysicsEngine() {
         static_assert(Tableau::adaptive,
                       "non-adaptive tableaux not yet implemented");
@@ -145,6 +150,7 @@ public:
         lastDeltaT = 0;
     }
 
+    /// Release the subsystems registered with the engine.
     ~PhysicsEngineBase() override {
         for (auto it : subsystems) delete it.second;
     }

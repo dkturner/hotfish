@@ -1,3 +1,6 @@
+/// @file
+/// @brief Rotating and timestamped GPU buffer regions with timeline semaphore metadata.
+
 #ifndef INC_HOTFISH_BUFFERS_HPP
 #define INC_HOTFISH_BUFFERS_HPP
 
@@ -9,14 +12,21 @@
 
 namespace hotfish {
 
+/// Three fixed-size pages in one GPU buffer, with a timeline semaphore per page.
 class TripleBuffer {
    public:
+    /// A page of the rotating buffer and its current synchronization metadata.
     struct Region {
+        /// Rotating buffer that owns this page.
         TripleBuffer* owner;
+        /// Page start in bytes from the backing buffer's start.
         size_t offset;
+        /// Timeline semaphore associated with this page.
         Semaphore* semaphore;
+        /// Timeline value the caller tracks for reuse of the page.
         uint64_t value;
 
+        /// View the page as a byte range in the backing buffer.
         inline operator BufferRegion () const {
             return BufferRegion {
                 .buffer = owner->buffer,
@@ -26,6 +36,7 @@ class TripleBuffer {
         }
     };
 
+    /// Allocate three pages of size bytes and their timeline semaphores.
     TripleBuffer(ResourceGroup* rg, size_t size) {
         buffer = rg->allocateBuffer(3 * size);
         pageSize = size;
@@ -40,8 +51,10 @@ class TripleBuffer {
         index = -1;
     }
 
+    /// Get the backing buffer containing all three pages.
     inline Buffer* storage() { return buffer; }
 
+    /// Return the next page in cyclic order. The caller synchronizes reuse with its semaphore.
     Region* next() {
         std::lock_guard g(lock);
         if (++index == 3) index = 0;
@@ -69,25 +82,35 @@ class TripleBuffer {
 template <typename Timer = Timer<>>
 class TimedBuffer {
    public:
+    /// Timestamp in the units of the configured timer.
     typedef typename Timer::tick_t tick_t;
 
+    /// Return the unsigned distance between two timestamps.
     inline static tick_t absdelta(tick_t a, tick_t b) {
         if (a > b)
             return a - b;
         return b - a;
     }
 
+    /// Timestamped page and its current timeline semaphore state.
     struct Region {
+        /// Timed buffer that owns this page.
         TimedBuffer* owner;
+        /// Timestamp associated with the page contents.
         tick_t timestamp;
+        /// Byte offset of the page in the backing buffer.
         size_t offset;
+        /// Timeline semaphore that coordinates page reads and writes.
         Semaphore* semaphore;
+        /// Current timeline value to wait on before using the page.
         uint64_t value;
 
+        /// Compare in reverse timestamp order so the priority queue selects the oldest page first.
         inline bool operator<(const Region& right) const {
             return this->timestamp > right.timestamp;
         }
 
+        /// View this page as a byte range in the backing buffer.
         inline operator BufferRegion () const {
             return BufferRegion {
                 .buffer = owner->buffer,
@@ -121,14 +144,17 @@ class TimedBuffer {
         }
     }
 
+    /// Get the clock used to timestamp this buffer's pages.
     const Timer& timer() const {
         return m_timer;
     }
 
+    /// Get the current tick from the buffer's clock.
     const tick_t now() const {
         return m_timer();
     }
 
+    /// Get the backing buffer containing all pages.
     inline Buffer* storage() { return buffer; }
 
     /**

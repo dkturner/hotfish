@@ -1,3 +1,6 @@
+/// @file
+/// @brief Mesh topology, spatial indexing, and geometry processing utilities.
+
 #ifndef INC_HOTFISH_GEOMETRY_HPP
 #define INC_HOTFISH_GEOMETRY_HPP
 
@@ -137,8 +140,11 @@ namespace hotfish {
  */
 namespace geom {
 
+/// Four-component float vector used in geometry operations.
 using Vec4 = linalg::Vec4f;
+/// Three-component float vector used for points and directions.
 using Vec3 = linalg::Vec3f;
+/// Two-component float vector used for planar coordinates and texture data.
 using Vec2 = linalg::Vec2f;
 using linalg::Vec3i;
 using linalg::Vec2i;
@@ -347,6 +353,8 @@ public:
     }
 };
 
+/// Transform and write each distinct decoded value once, comparing fuzzy keys.
+/// Return a pair of input and output iterators for every input item, including duplicates.
 template<typename InputIterator, typename OutputIterator, typename Decode = DerefIterator, typename Transform = Identity>
 inline auto transform_fuzzy_unique(InputIterator begin, InputIterator end, OutputIterator out, Decode decode = Decode(), Transform transform = Transform()) {
     using Decoded = std::invoke_result_t<Decode&, InputIterator>;
@@ -369,6 +377,7 @@ inline auto transform_fuzzy_unique(InputIterator begin, InputIterator end, Outpu
 struct Boolean {
     /// @brief Value storage (0 = false, 1 = true)
     char value;
+    /// Initialize the stored Boolean representation to false.
     Boolean() : value(0) {}
     /// @brief Initialize `false` if `v` == 0, `true` otherwise.
     /// @param v Initializer
@@ -834,6 +843,7 @@ class MapRange {
     bool empty() const { return size() == 0; }
 };
 
+/// Lazily apply a mapping function to the integers in the half-open interval [begin, end).
 template <typename MapFn>
 inline auto mapRange(int begin, int end, MapFn map) {
     using R = decltype(std::declval<MapFn>()(std::declval<int>()));
@@ -904,6 +914,7 @@ private:
     DynamicAttributeSet::PropArrayRef<Vec3i> idxData;
 
 public:
+    /// Create an empty triangle mesh with position and triangle-index attributes.
     TriangleMesh() {
         posData = vertices.addProperty<Vec3>("position");
         idxData = triangles.addProperty<Vec3i>("indices");
@@ -1001,6 +1012,7 @@ private:
     DynamicAttributeSet::PropArrayRef<int> vertexData;
 
 public:
+    /// Create empty polygon storage with position and corner-to-vertex attributes.
     PolygonMeshData() {
         positionData = vertices.addProperty<Vec3>("position");
         vertexData = corners.addProperty<int>("vertex");
@@ -1448,6 +1460,7 @@ struct PolygonMesh : PolygonMeshData {
         }
 
     public:
+        /// Rebuild the connectivity caches if the mutator changed the mesh.
         ~Mutator() {
             if (dirty)
                 mesh->rebuildConnectivity();

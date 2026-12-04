@@ -1,8 +1,47 @@
 # hotfish
 
+Hotfish is a C++20 and Python library for Vulkan rendering, scene graphs, 2D overlays, and GPU tensor computation. The first binary release targets Linux x86-64. Python wheels target CPython 3.11 and 3.12 with glibc 2.39 or newer. Running Hotfish requires a Vulkan 1.3 driver. Opening a window on Linux also requires X11.
+
+## Quickstart
+
+### Python
+
+When a release wheel is available for your Python version, install it with `python -m pip install hotfish`. The tutorial examples use assets from the source checkout. From the repository root, run the first lesson to open a window with a rotating teapot.
+
+```sh
+python doc/tutorial/examples/teapot.py
+```
+
+To build the bindings from source, initialize the pinned submodules and install the C++ build dependencies below. Use the same Python interpreter for the build and the example.
+
+```sh
+git submodule update --init --recursive
+cmake -S . -B build -DHOTFISH_BUILD_PYTHON=ON \
+  -DPython3_EXECUTABLE="$(python -c 'import sys; print(sys.executable)')"
+cmake --build build --target _hotfish
+PYTHONPATH=build/python python doc/tutorial/examples/teapot.py
+```
+
+### C++
+
+After installing the SDK below, build and run the [standalone C++ example](tests/sdk_consumer/main.cc). It creates a Vulkan compute device, compiles a Tensor expression, and checks the result.
+
+```sh
+cmake -S tests/sdk_consumer -B build-consumer -DCMAKE_PREFIX_PATH="$PWD/install"
+cmake --build build-consumer
+ctest --test-dir build-consumer --output-on-failure
+```
+
+## Documentation and examples
+
+- [Python tutorial](doc/tutorial/index.html) starts with a rotating teapot and branches into Canvas, PyTorch, and SceneGraph. Open the HTML file in a browser from the checkout.
+- [Canvas CSS reference](doc/canvas-css.md) lists the available selectors, properties, and transitions.
+- The C++ API reference is generated from the public headers. With Doxygen installed and `HOTFISH_BUILD_DOC=ON`, run `cmake --build build --target hotfish-doc` and open `build/doc/html/index.html`. The Python bindings expose docstrings through `help()`.
+- [Learning to walk](samples/learn_to_walk/README.md) is an experimental Python sample that visualizes a learned policy while training runs in the background.
+
 ## C++ SDK
 
-Build with CMake 3.24 or newer, a C++20 compiler, and the Vulkan development tools including `glslc`. Hotfish also builds against glslang, SPIRV-Tools, and Expat. Initialize the pinned submodules with `git submodule update --init --recursive`.
+Build with CMake 3.24 or newer, a C++20 compiler, and the Vulkan development tools including `glslc`. Hotfish also uses glslang, SPIRV-Tools, Expat, and nlohmann/json. Install the X11 development libraries on Linux. Initialize the pinned submodules with `git submodule update --init --recursive`. The distribution workflow lists the Ubuntu build packages. [Ubuntu dependencies](.github/workflows/distribution.yml#L39)
 
 ```sh
 cmake -S . -B build-sdk -DCMAKE_BUILD_TYPE=Release -DHOTFISH_BUILD_PYTHON=OFF \
@@ -28,9 +67,9 @@ Set `HOTFISH_ENABLE_CUDA=ON` when building with the CUDA toolkit. The default bu
 - `hotfish.canvas` loads XML/CSS or builds a Canvas in Python. Its renderer accepts a live dictionary or `PropertyBag` and uses the built-in Open Sans atlas by default.
 - `hotfish.tensor` compiles symbolic expressions into reusable Vulkan compute programs.
 
-Build the `_hotfish` target with `HOTFISH_BUILD_PYTHON` enabled. CMake stages an importable package in the build directory's `python` subdirectory. Use `Python3_EXECUTABLE` to select the interpreter that will import the extension.
+Building the `_hotfish` target stages an importable package in the build directory's `python` subdirectory. Source builds require Python 3.10 or newer.
 
-Build a local wheel with `python -m build --wheel`. The distribution workflow builds a C++ SDK archive and `manylinux_2_39_x86_64` wheels for CPython 3.11 and 3.12. It repairs the wheels with auditwheel, then tests each installed artifact outside the checkout. Running Hotfish requires a Vulkan driver. Linux windows also require X11. [Distribution workflow](.github/workflows/distribution.yml)
+Build a local wheel with `python -m build --wheel`. The distribution workflow builds a C++ SDK archive and `manylinux_2_39_x86_64` wheels, repairs the wheels with auditwheel, and tests each installed artifact outside the checkout. [Distribution workflow](.github/workflows/distribution.yml)
 
 Python docstrings come from Doxygen comments in the public C++ headers. In a binding, use `HF_DOC(hotfish::Type::member)` or supply a parameter list such as `HF_DOC(hotfish::Window::cursorMode, "(CursorMode)")` to select an overload. With Doxygen installed, CMake regenerates the docstrings as part of the Python build, including when `HOTFISH_BUILD_DOC` is off. Run the following command and include the updated generated header when changing mapped comments or bindings. Builds without Doxygen use that header.
 
@@ -172,11 +211,11 @@ step.run(device, repetitions=8)
 
 `Sequence.run` submits all repetitions in one batch. Use `step.record(frame, repetitions=8)` before the first render pass to make the new positions available to rendering in the same frame. In C++, `hotfish::tensor::Sequence` exposes the same `append`, `run`, and `record` methods. Keep the device and bound buffers alive. Each program's output regions must be disjoint from its inputs and other outputs. Use a temporary and a later stage when a computation needs to read and then overwrite persistent state.
 
-The `cloth` sample advances a mass–spring cape with Tensor sequences and binds its computed positions and normals directly as SceneGraph vertex buffers. A Tensor program blends a walking pose, and a capsule and the cape's shoulder anchors follow the posed joints. Build with `cmake --build build --target cloth`, then run `./cloth` from `build/samples` so it can find the rigged glTF model.
+The `cloth` sample drops a mass–spring sheet onto a walking, skinned Blender character. The CPU selects potential collisions through a bounding-volume hierarchy. Tensor sequences resolve contacts against signed-distance fields attached to the bones and write the cloth positions and normals directly to SceneGraph vertex buffers. Build with `cmake --build build --target cloth`, then run `./cloth` from `build/samples` so it can find `basic-male-cc.blend`.
 
 ### Drive a SceneGraph rig
 
-The glTF loader imports joint hierarchies, inverse bind matrices, and vertex influences. Each drawable gets its own pose. In Python, retrieve it with `graph.rig(drawable_id)`, read or change a named joint with `jointPose` and `setJointPose`, then call `rig.record(frame)` before the first draw. The C++ `Rig` exposes the same operations with names resolved through `jointIndex`.
+The glTF loader imports joint hierarchies, inverse bind matrices, and vertex influences. The Blender loader imports armatures and per-vertex skin weights. In Python, use `graph.rigCount(drawable_id)` to count the skin instances on a drawable and `graph.rig(drawable_id, index)` to retrieve one. Read or change a named joint with `jointPose` and `setJointPose`, then call `rig.record(frame)` before the first draw. The C++ `Rig` exposes the same operations with names resolved through `jointIndex`.
 
 To drive the pose on the GPU, use the per-frame `poseAnimation` region as a Tensor program output. The layout is packed float32 with shape `(len(rig.jointNames), 10)`. Each row holds a local translation, quaternion in x, y, z, w order, and local scale. Write the complete pose before recording skinning. In Python, with a compiled program whose output has that shape:
 

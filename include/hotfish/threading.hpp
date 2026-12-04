@@ -1,3 +1,6 @@
+/// @file
+/// @brief Producer-consumer queues and worker pools for asynchronous CPU work.
+
 #ifndef INC_HOTFISH_THREADING_HPP
 #define INC_HOTFISH_THREADING_HPP
 
@@ -20,6 +23,7 @@
 namespace hotfish {
 
 #ifndef DEBUG_THREADS
+/// Discard queue diagnostics when thread debugging is disabled.
 inline void dlog(std::string_view message) {}
 #else
 inline void dlog(std::string_view message) {
@@ -105,6 +109,7 @@ public:
         WorkGuard(ProducerConsumerQueue* q, U&& item) : q_(q), item_(std::forward<U>(item)) {}
 
     public:
+        /// Mark the acquired work complete when the guard leaves scope.
         ~WorkGuard() { reset(); }
         WorkGuard(const WorkGuard&) = delete;
         WorkGuard& operator=(const WorkGuard&) = delete;
@@ -269,6 +274,7 @@ public:
         dlog("WorkerPool threads started");
     }
 
+    /// Stop the worker pool and join its threads before releasing their storage.
     ~WorkerPool() {
         dlog("WorkerPool destructor");
         q_.close();

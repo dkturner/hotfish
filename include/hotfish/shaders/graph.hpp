@@ -1,3 +1,6 @@
+/// @file
+/// @brief Shader graph values, bindings, validation, and GLSL emission.
+
 #ifndef INC_HOTFISH_SHADERS_GRAPH_HPP
 #define INC_HOTFISH_SHADERS_GRAPH_HPP
 
@@ -44,6 +47,7 @@ struct VertexParameter {
     VectorSpace space;          ///< Space the vector belongs to (if a vector)
     VectorTransform transform;  ///< Transformation class (if a vector)
 
+    /// Create an empty vertex parameter for later assignment.
     VertexParameter() = default;
     /// @brief Construct with a type and name (nonvector, nontransforming)
     /// @param type Data type
@@ -148,6 +152,7 @@ class ShaderGraph : public NodeFactory<ShaderGraph> {
     }
 
 public:
+    /// Create an empty shader graph.
     ShaderGraph() = default;
 
     /// @brief Copy constructor
@@ -261,11 +266,11 @@ struct ShaderStageDef {
 
     /// @brief ShaderType -- note this is duplicative of the definition in the main hotfish header
     enum ShaderType {
-        vertexShader                = 0x00000008,
-        tesselationControlShader    = 0x00000010,
-        tesselationEvaluationShader = 0x00000020,
-        fragmentShader              = 0x00000080,
-        computeShader               = 0x00000800,
+        vertexShader                = 0x00000008, ///< Process vertices.
+        tesselationControlShader    = 0x00000010, ///< Set patch data and tessellation levels.
+        tesselationEvaluationShader = 0x00000020, ///< Evaluate positions on a tessellated patch.
+        fragmentShader              = 0x00000080, ///< Shade fragments.
+        computeShader               = 0x00000800, ///< Run compute workgroups.
     } /** @brief Type of shader */ type;
 
     /// @brief Construct a new stage of a given type
@@ -364,6 +369,7 @@ public:
         return --stages.end();
     }
 
+    /// Construct an empty shader definition.
     HOTFISH_PUBLIC ShaderDef();
     ShaderDef(const ShaderDef& other) = delete;
     /// @brief Move constructor

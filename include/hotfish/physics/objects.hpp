@@ -1,3 +1,6 @@
+/// @file
+/// @brief Physics object records and their associated GPU buffer views.
+
 #ifndef INC_HOTFISH_PHYSICS_OBJECTS_HPP
 #define INC_HOTFISH_PHYSICS_OBJECTS_HPP
 
@@ -8,8 +11,11 @@
 namespace hotfish {
 namespace physics {
 
+/// Three-component vector used for spatial state.
 using Vec3 = linalg::Vec3f;
+/// Four-component vector used for rotations and other object data.
 using Vec4 = linalg::Vec4f;
+/// Three-by-three matrix used for linear transforms.
 using Mat3 = linalg::Mat3f;
 
 /// @brief Derivative of a rigid body's canonical coordinates
@@ -82,7 +88,7 @@ struct RigidBody {
 /// @brief Calculate the variance between two rigid body states
 ///
 /// This is used by the engine to check error in Runge-Kutta steps
-/// @return A @ref SampleVariance object
+/// @return A @ref hotfish::physics::SampleVariance "SampleVariance" with the sum of squared differences and the sample count.
 HOTFISH_CUDASHAREDFN inline auto objectVariance(const RigidBody& a, const RigidBody& b) {
     /// quaternion distance - fast and monotone in the angle
     float qdist = std::sqrt(1 - square(dot(a.orientation, b.orientation)));

@@ -1,3 +1,6 @@
+/// @file
+/// @brief Declarative Canvas nodes, styles, and subpass-based 2D rendering.
+
 #ifndef INC_HOTFISH_CANVAS_HPP
 #define INC_HOTFISH_CANVAS_HPP
 
@@ -20,10 +23,17 @@ enum class Scale {
     maxfit,   ///< Center and scale uniformly to fill the window, cropping the excess.
 };
 /// Horizontal alignment of text within its node.
-enum class TextAlign { left, center, right };
+enum class TextAlign {
+    left,   ///< Align text to the left edge of the node.
+    center, ///< Center text horizontally within the node.
+    right   ///< Align text to the right edge of the node.
+};
 
+/// Red, green, blue, and alpha components in the range zero to one, with sRGB color channels.
 using Color = std::array<float, 4>;
-using Number = std::variant<float, std::string>; // A constant or a dotted binding path.
+/// Scalar literal or dotted path to a number in the binding source.
+using Number = std::variant<float, std::string>;
+/// Horizontal and vertical values in virtual canvas coordinates.
 using Coordinates = std::array<Number, 2>;
 using Visibility = std::variant<bool, std::string>; ///< A literal or a dotted visibility binding path.
 
@@ -77,7 +87,13 @@ struct SourceLocation {
 };
 
 /// Kind of value or handler required by a Canvas binding.
-enum class BindingType { text, number, list, event, boolean };
+enum class BindingType {
+    text,    ///< Text interpolation or the value of an editable field.
+    number,  ///< Numeric position or size component.
+    list,    ///< Ordered items used to repeat a polyline point.
+    event,   ///< Callback associated with a named event.
+    boolean  ///< The visibility of a node.
+};
 
 /// A binding required by a Canvas and where it was declared.
 struct BindingRequirement {
@@ -95,20 +111,28 @@ struct Polyline;
 struct Point;
 namespace detail { struct FontData; }
 
+/// Dispatches Canvas node types to optional callbacks. Callbacks choose whether to visit children.
 class NodeVisitor {
 public:
     virtual ~NodeVisitor() = default;
+    /// Visit the root of the Canvas tree.
     virtual void visit(const Canvas&) {}
+    /// Visit a rectangular container.
     virtual void visit(const Rectangle&) {}
+    /// Visit a text label.
     virtual void visit(const Text&) {}
+    /// Visit a polyline and access its point children.
     virtual void visit(const Polyline&) {}
+    /// Visit a polyline vertex.
     virtual void visit(const Point&) {}
+    /// Visit an editable text field.
     virtual void visit(const TextInput&) {}
 };
 
 /// Base class for an element in a Canvas tree.
 class Node {
 public:
+    /// Create a node with a unique identity within the process.
     HOTFISH_PUBLIC Node();
     Node(const Node&) = delete;
     Node& operator=(const Node&) = delete;
@@ -124,6 +148,7 @@ public:
 
     /// Get the identifier assigned to this node when it was created.
     std::uint64_t id() const { return nodeId; }
+    /// Dispatch this element to the matching overload on the visitor.
     virtual void accept(NodeVisitor&) const = 0;
 
 private:
@@ -164,6 +189,7 @@ struct Canvas final : Container {
     float opacity = 1;                           ///< Opacity of the whole overlay when composited, from zero to one.
     std::vector<StyleRule> stylesheet;           ///< Rules in stylesheet order.
 
+    /// Dispatch the root Canvas to the visitor.
     void accept(NodeVisitor& visitor) const override { visitor.visit(*this); }
 
     /// Load a Canvas tree from XML, including any referenced stylesheet.
@@ -185,12 +211,14 @@ private:
 
 /// A rectangle that can be painted and contain other elements.
 struct Rectangle final : Container {
+    /// Dispatch this rectangle to the visitor.
     void accept(NodeVisitor& visitor) const override { visitor.visit(*this); }
 };
 
 /// A text element that can interpolate binding values.
 struct Text final : Node {
     std::string content;  ///< Literal text with optional `${path}` binding expressions.
+    /// Dispatch this text label to the visitor.
     void accept(NodeVisitor& visitor) const override { visitor.visit(*this); }
 };
 
@@ -198,17 +226,20 @@ struct Text final : Node {
 struct TextInput final : Node {
     std::string valueBinding; ///< Dotted path to the text property, without the `${}` delimiters.
     std::string placeholder;  ///< Text shown while the bound value is empty.
+    /// Dispatch this text field to the visitor.
     void accept(NodeVisitor& visitor) const override { visitor.visit(*this); }
 };
 
 /// An ordered sequence of straight segments with an optional fill.
 struct Polyline final : Container {
+    /// Dispatch this polyline to the visitor.
     void accept(NodeVisitor& visitor) const override { visitor.visit(*this); }
 };
 
 /// A polyline vertex, optionally evaluated for each item in a list.
 struct Point final : Node {
     std::string listBinding;  ///< Binding path to a list used to repeat this point.
+    /// Dispatch this point to the visitor.
     void accept(NodeVisitor& visitor) const override { visitor.visit(*this); }
 };
 
@@ -229,6 +260,7 @@ public:
     HOTFISH_PUBLIC CanvasRenderer(const Canvas& canvas, ResourceGroup& resources,
                                   Subpass& scene, Subpass& layer, Subpass& destination,
                                   std::istream& atlasImage, std::istream& atlasMetrics);
+    /// Release the renderer's GPU resources when outstanding draws no longer need them.
     HOTFISH_PUBLIC ~CanvasRenderer();
 
     /// Process pointer and keyboard input and evaluate bindings for this frame.

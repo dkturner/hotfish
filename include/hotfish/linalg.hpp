@@ -1,3 +1,6 @@
+/// @file
+/// @brief Vector, matrix, and coordinate utilities for CPU and GPU code.
+
 #ifndef INC_HOTFISH_LINALG_HPP
 #define INC_HOTFISH_LINALG_HPP
 
@@ -19,6 +22,7 @@ namespace linalg {
 
 /// @brief A 2-vector
 struct Vec2f {
+    /// Initialize both vector components to zero.
     HOTFISH_CUDASHAREDFN Vec2f() : x(0), y(0) {}
     /// @brief Initialize all coordinates with the same value
     /// @param k Value for x and y
@@ -94,6 +98,7 @@ struct Vec2f {
 
 /// @brief A 3-vector
 struct Vec3f {
+    /// Initialize all three vector components to zero.
     HOTFISH_CUDASHAREDFN Vec3f() : x(0), y(0), z(0) {}
     /// @brief Initialize all coordinates with the same value
     /// @param k Value for x, y and z
@@ -184,6 +189,7 @@ struct Vec3f {
 
 /// @brief A 4-vector
 struct Vec4f {
+    /// Initialize all four vector components to zero.
     HOTFISH_CUDASHAREDFN Vec4f() : x(0), y(0), z(0), w(0) {}
     /// @brief Initialize all coordinates with the same value
     /// @param k Value for x, y and z
@@ -330,6 +336,7 @@ HOTFISH_CUDASHAREDFN inline Vec4f normalize(const Vec4f& v) noexcept {
 
 /// @brief A three-by-three real matrix
 struct Mat3f {
+    /// Initialize the three matrix columns to zero.
     HOTFISH_CUDASHAREDFN Mat3f() : cols{} {}
     /// @brief Construct from column vectors
     HOTFISH_CUDASHAREDFN Mat3f(const Vec3f& col0, const Vec3f& col1, const Vec3f& col2)
@@ -443,6 +450,7 @@ HOTFISH_CUDASHAREDFN inline bool inverse(const Mat3f& M, Mat3f& A) noexcept {
 
 /// @brief A four-by-four real matrix, used for affine transforms
 struct Mat4f {
+    /// Initialize the four matrix columns to zero.
     HOTFISH_CUDASHAREDFN Mat4f() : cols{} {}
     /// @brief Construct from column vectors
     HOTFISH_CUDASHAREDFN Mat4f(const Vec4f& col0, const Vec4f& col1, const Vec4f& col2, const Vec4f& col3)
@@ -786,6 +794,7 @@ struct GL2Fp {
     static constexpr uint64_t p = (1ull<<61) - 1;  ///< Modulus \f$p\f$
     uint64_t m[2][2] = {};                         ///< Matrix entries
 
+    /// Initialize all coefficients of the planar transform to zero.
     HOTFISH_CUDASHAREDFN GL2Fp() : m{} {}
     HOTFISH_CUDASHAREDFN GL2Fp(const GL2Fp&) = default;                 ///< Copy constructor
     HOTFISH_CUDASHAREDFN GL2Fp(GL2Fp&&) noexcept = default;             ///< Move constructor

@@ -1,3 +1,6 @@
+/// @file
+/// @brief Aggregate include for the physics engine and its core object types.
+
 #ifndef INC_HOTFISH_PHYSICS_HPP
 #define INC_HOTFISH_PHYSICS_HPP
 

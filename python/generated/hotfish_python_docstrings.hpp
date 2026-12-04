@@ -620,6 +620,8 @@ inline constexpr Entry entries[] = {
      "Retrieve the current projection matrix."},
     {"hotfish::scene::RenderGraph::rig", "",
      "Get the skin instance at the given index within a drawable."},
+    {"hotfish::scene::RenderGraph::rigCount", "",
+     "Get the number of skin instances within a drawable."},
     {"hotfish::scene::RenderGraph::screenCoordinate", "",
      "Convert a world-space coordinate to a screen coordinate."},
     {"hotfish::scene::RenderGraph::view", "",
