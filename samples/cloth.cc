@@ -3,6 +3,9 @@
 
 #define GLM_FORCE_RADIANS
 #include <glm/glm.hpp>
+#include <glm/gtc/matrix_transform.hpp>
+#include <glm/gtc/quaternion.hpp>
+#include <glm/gtc/type_ptr.hpp>
 
 #include <algorithm>
 #include <array>
@@ -12,6 +15,8 @@
 #include <cstdint>
 #include <iostream>
 #include <memory>
+#include <numbers>
+#include <optional>
 #include <stdexcept>
 #include <string_view>
 #include <vector>
@@ -24,7 +29,11 @@ namespace {
 
 constexpr int width = 40, height = 40;
 constexpr int stride = width + 1;
-constexpr float spacing = 2.0f / width;
+constexpr float spacing = 1.15f / width;
+
+Vec3f startingPosition(int x, int y) {
+    return {(x - width / 2.0f) * spacing, 0.17f + 0.0025f * y, 1.43f - y * spacing};
+}
 constexpr auto timeStep = std::chrono::duration<double>(1.0 / 480);
 constexpr uint32_t maxSubsteps = 24;
 constexpr float epsilon = 1e-6f;
@@ -40,8 +49,8 @@ std::unique_ptr<TriangleMesh> makeMesh() {
     for (int y = 0; y <= height; ++y) {
         for (int x = 0; x <= width; ++x) {
             const auto vertex = y * stride + x;
-            positions[vertex] = {(x - width / 2.0f) * spacing, (y - height / 2.0f) * spacing, 2.0f};
-            normals[vertex] = {0, 0, 1};
+            positions[vertex] = startingPosition(x, y);
+            normals[vertex] = {0, 1, 0};
             uv[vertex] = {float(x) / width, float(y) / height};
         }
     }
@@ -80,7 +89,7 @@ struct Topology {
                     if (nx < 0 || nx > width || ny < 0 || ny > height)
                         continue;
                     const auto to = static_cast<uint32_t>(ny * stride + nx);
-                    const std::array properties{spacing * std::hypot(float(spring.dx), float(spring.dy)),
+                    const std::array properties{(mesh.positions()[to] - mesh.positions()[from]).norm(),
                                                 spring.stiffness, spring.damping};
                     // Each directed spring contributes to one endpoint, so one scatter accumulates all forces.
                     springs.push_back({from, to});
@@ -111,12 +120,16 @@ tensor::Expr normalizedRows(const tensor::Expr& values) {
     return values / tensor::maximum(tensor::unsqueeze(tensor::norm(values, 1), 1), epsilon);
 }
 
-tensor::Program compileStep(ResourceGroup& resources, uint32_t vertices, uint32_t springs) {
+tensor::Program compileStep(ResourceGroup& resources, uint32_t vertices, uint32_t springs, uint32_t joints,
+                            uint32_t hips, uint32_t chest) {
     const auto x = tensor::input("position", {vertices, 3});
     const auto v = tensor::input("velocity", {vertices, 3});
     const auto edges = tensor::input("springs", {springs, 2}, DType::uint32);
     const auto properties = tensor::input("springProperties", {springs, 3});
     const auto basis = tensor::input("basis", {3, 3});
+    const auto transforms = tensor::input("posedJoints", {joints, 4, 4});
+    const auto anchors = tensor::input("localAnchors", {vertices, 4});
+    const auto pins = tensor::input("pinWeights", {vertices, 1});
     const auto up = tensor::select(basis, 0, 2);
     const auto from = tensor::select(edges, 1, 0), to = tensor::select(edges, 1, 1);
     const auto displacement = x[to] - x[from];
@@ -131,14 +144,28 @@ tensor::Program compileStep(ResourceGroup& resources, uint32_t vertices, uint32_
 
     const auto dt = static_cast<float>(timeStep.count());
     const auto predicted = x + dt * (v + dt * acceleration);
-    const auto radial = predicted - 1.60f * up;
+    auto xyz = [&](const tensor::Expr& values, uint32_t axis) {
+        const auto component = [&](uint32_t i) {
+            auto value = tensor::select(values, axis, i);
+            return axis == 0 ? value : tensor::unsqueeze(value, 1);
+        };
+        return component(0) * tensor::select(basis, 0, 0) + component(1) * tensor::select(basis, 0, 1) +
+               component(2) * up;
+    };
+    const auto pelvis = xyz(tensor::select(tensor::select(transforms, 0, hips), 0, 3), 0);
+    const auto shoulders = xyz(tensor::select(tensor::select(transforms, 0, chest), 0, 3), 0);
+    const auto spine = shoulders - pelvis;
+    const auto along = tensor::sum((predicted - pelvis) * spine, 1) /
+                       tensor::maximum(tensor::sum(spine * spine, 0), epsilon);
+    const auto clamped = tensor::maximum(0.0f, 1.0f - tensor::maximum(0.0f, 1.0f - along));
+    const auto radial = predicted - (pelvis + tensor::unsqueeze(clamped, 1) * spine);
     const auto radius = tensor::unsqueeze(tensor::norm(radial, 1), 1);
-    const auto sphereNormal = (radial + tensor::maximum(epsilon - radius, 0.0f) * up) /
-                              tensor::maximum(radius, epsilon);
-    const auto outsideSphere = predicted + tensor::maximum(0.35f - radius, 0.0f) * sphereNormal;
-    const auto position = outsideSphere + tensor::maximum(0.0f - column(outsideSphere, 2), 0.0f) * up;
+    const auto outside = predicted + tensor::maximum(0.17f - radius, 0.0f) * normalizedRows(radial);
+    const auto aboveFloor = outside + tensor::maximum(0.0f - column(outside, 2), 0.0f) * up;
+    const auto posedAnchor = tensor::sum(tensor::unsqueeze(anchors, 2) * tensor::select(transforms, 0, chest), 1);
+    const auto position = aboveFloor + pins * (xyz(posedAnchor, 1) - aboveFloor);
     const auto velocity = (position - x) / dt;
-    return tensor::compile(resources, std::array{x, v, edges, properties, basis}, std::array{position, velocity});
+    return tensor::compile(resources, std::array{x, v, edges, properties, basis, transforms, anchors, pins}, std::array{position, velocity});
 }
 
 class Cloth {
@@ -150,7 +177,9 @@ public:
           normal(resources, {vertexCount, 3}), faceNormal(resources, {faceCount, 3}),
           springs(resources, {springCount, 2}, {}, DType::uint32), springProperties(resources, {springCount, 3}),
           triangles(resources, {faceCount, 3}, {}, DType::uint32),
-          corners(resources, {3 * faceCount, 2}, {}, DType::uint32), basis(resources, {3, 3}) {
+          corners(resources, {3 * faceCount, 2}, {}, DType::uint32), basis(resources, {3, 3}),
+          anchors(resources, {vertexCount, 4}), pins(resources, {vertexCount, 1}),
+          steps(resources.window()->frameSlotCount()) {
         static_assert(sizeof(Vec3f) == 3 * sizeof(float));
         position.view().region().buffer->setData(mesh.positions(), mesh.positions() + vertexCount);
         upload(velocity, std::vector<float>(3 * vertexCount, 0));
@@ -160,15 +189,9 @@ public:
         upload(corners, topology.corners);
         upload(basis, axes);
 
-        auto integrate = compileStep(resources, vertexCount, springCount);
         const auto x = tensor::input("position", {vertexCount, 3});
         const auto v = tensor::input("velocity", {vertexCount, 3});
-        auto publish = tensor::compile(resources, std::array{x, v}, std::array{x, v});
-        using Args = std::array<tensor::Argument, 5>;
-        step.append(integrate, Args{position.view(), velocity.view(), springs.view(), springProperties.view(), basis.view()},
-                    std::array{nextPosition.view(), nextVelocity.view()});
-        step.append(publish, std::array<tensor::Argument, 2>{nextPosition.view(), nextVelocity.view()},
-                    std::array{position.view(), velocity.view()});
+        publish.emplace(tensor::compile(resources, std::array{x, v}, std::array{x, v}));
 
         const auto faces = tensor::input("triangles", {faceCount, 3}, DType::uint32);
         const auto unit = tensor::input("basis", {3, 3});
@@ -193,8 +216,40 @@ public:
     BufferRegion positions() const { return position.view().region(); }
     BufferRegion normals() const { return normal.view().region(); }
 
-    void record(DrawContext& frame, uint32_t substeps) const {
-        step.record(frame, substeps);
+    void attach(ResourceGroup& resources, Rig& rig, const std::vector<glm::mat4>& rest) {
+        this->rig = &rig;
+        const auto chest = rig.jointIndex("Bone.002");
+        const auto inverseChest = glm::inverse(rest[chest]);
+        std::vector<glm::vec4> localAnchors;
+        std::vector<float> pinWeights;
+        for (int y = 0; y <= height; ++y) {
+            for (int x = 0; x <= width; ++x) {
+                const auto p = startingPosition(x, y);
+                localAnchors.push_back(inverseChest * glm::vec4(p.x, p.y, p.z, 1));
+                pinWeights.push_back(y == 0 && std::abs(p.x) <= 0.22f ? 1.0f : 0.0f);
+            }
+        }
+        static_assert(sizeof(glm::vec4) == 4 * sizeof(float));
+        upload(anchors, localAnchors);
+        upload(pins, pinWeights);
+        integrate.emplace(compileStep(resources, vertexCount, springCount, rig.joints().size(),
+                                      rig.jointIndex("Bone"), chest));
+    }
+
+    void record(DrawContext& frame, uint32_t substeps) {
+        auto& step = steps.at(frame.frameSlot());
+        if (!step) {
+            const auto matrices = tensor::TensorView(rig->jointTransforms(frame),
+                {static_cast<uint32_t>(rig->joints().size()), 4, 4});
+            using Args = std::array<tensor::Argument, 8>;
+            step.emplace();
+            step->append(*integrate, Args{position.view(), velocity.view(), springs.view(), springProperties.view(),
+                                          basis.view(), matrices, anchors.view(), pins.view()},
+                         std::array{nextPosition.view(), nextVelocity.view()});
+            step->append(*publish, std::array<tensor::Argument, 2>{nextPosition.view(), nextVelocity.view()},
+                         std::array{position.view(), velocity.view()});
+        }
+        step->record(frame, substeps);
         shade.record(frame);
     }
 
@@ -207,7 +262,90 @@ private:
     const uint32_t vertexCount, springCount, faceCount;
     tensor::Tensor position, velocity, nextPosition, nextVelocity, normal, faceNormal;
     tensor::Tensor springs, springProperties, triangles, corners, basis;
-    tensor::Sequence step, shade;
+    tensor::Tensor anchors, pins;
+    Rig* rig = nullptr;
+    std::optional<tensor::Program> integrate, publish;
+    std::vector<std::optional<tensor::Sequence>> steps;
+    tensor::Sequence shade;
+};
+
+std::vector<glm::mat4> restTransforms(const Rig& rig) {
+    const auto joints = rig.joints();
+    std::vector<glm::mat4> locals, globals;
+    for (const auto& joint : joints) {
+        const auto& p = joint.restPose;
+        locals.push_back(glm::make_mat4(joint.parentTransform.data()) *
+                         glm::translate(glm::mat4(1), glm::make_vec3(p.translation.data())) *
+                         glm::mat4_cast(glm::quat(p.rotation[3], p.rotation[0], p.rotation[1], p.rotation[2])) *
+                         glm::scale(glm::mat4(1), glm::make_vec3(p.scale.data())));
+    }
+    for (size_t i = 0; i < joints.size(); ++i) {
+        auto matrix = locals[i];
+        for (int parent = joints[i].parent; parent >= 0; parent = joints[parent].parent)
+            matrix = locals[parent] * matrix;
+        globals.push_back(matrix);
+    }
+    return globals;
+}
+
+class Walk {
+public:
+    Walk(ResourceGroup& resources, Rig& rig, const std::vector<glm::mat4>& rest)
+        : rig(rig), shape{static_cast<uint32_t>(rig.joints().size()), 10}, program(makeProgram(resources, shape)) {
+        constexpr float pi = std::numbers::pi_v<float>;
+        for (int beat = 0; beat < 4; ++beat) {
+            const float phase = pi * beat / 2;
+            const float stride = std::cos(phase);
+            const float lift = std::sin(phase);
+            std::vector<JointPose> pose;
+            for (const auto& joint : rig.joints())
+                pose.push_back(joint.restPose);
+            auto bend = [&](std::string_view name, float angle) {
+                const auto joint = rig.jointIndex(name);
+                auto& q = pose[joint].rotation;
+                const auto axis = glm::normalize(glm::inverse(glm::mat3(rest[joint])) * glm::vec3(1, 0, 0));
+                const auto rotation = glm::normalize(glm::quat(q[3], q[0], q[1], q[2]) * glm::angleAxis(angle, axis));
+                q = {rotation.x, rotation.y, rotation.z, rotation.w};
+            };
+            bend("UpperLeg_L", -0.37f * stride + 0.16f * std::max(lift, 0.0f));
+            bend("UpperLeg_R", 0.37f * stride + 0.16f * std::max(-lift, 0.0f));
+            bend("LowerLeg_L", 0.10f + 0.70f * std::max(-lift, 0.0f));
+            bend("LowerLeg_R", 0.10f + 0.70f * std::max(lift, 0.0f));
+            bend("Foot_L", -0.22f * std::max(-lift, 0.0f));
+            bend("Foot_R", -0.22f * std::max(lift, 0.0f));
+            bend("UpperArm_L", 0.27f * stride);
+            bend("UpperArm_R", -0.27f * stride);
+            bend("LowerArm_L", -0.20f - 0.10f * stride);
+            bend("LowerArm_R", -0.20f + 0.10f * stride);
+            auto& hips = pose[rig.jointIndex("Bone")].translation;
+            hips[0] += 0.028f * stride;
+            hips[2] += 0.035f * std::abs(lift);
+            auto& key = keys.emplace_back(resources, shape);
+            key.view().region().buffer->setData(pose.begin(), pose.end());
+        }
+    }
+
+    void record(DrawContext& frame, float seconds) {
+        const float cycle = std::fmod(seconds * 4.0f / 1.05f, 4.0f);
+        const auto beat = static_cast<unsigned>(cycle);
+        const float blend = cycle - beat;
+        const auto target = rig.poseAnimation().beginWrite(&frame);
+        program.record(frame, std::array<tensor::Argument, 3>{keys[beat].view(), keys[(beat + 1) % 4].view(), blend},
+                       std::array{tensor::TensorView(target.region, shape)});
+        rig.record(frame, false);
+    }
+
+private:
+    Rig& rig;
+    tensor::Shape shape;
+    tensor::Program program;
+    std::vector<tensor::Tensor> keys;
+
+    static tensor::Program makeProgram(ResourceGroup& resources, const tensor::Shape& shape) {
+        const auto a = tensor::input("poseA", shape), b = tensor::input("poseB", shape);
+        const auto blend = tensor::parameter("blend");
+        return tensor::compile(resources, std::array{a, b, blend}, std::array{a + blend * (b - a)});
+    }
 };
 
 int frameLimit(int argc, char** argv) {
@@ -230,7 +368,7 @@ int main(int argc, char** argv) {
     Diagnostics::enable(std::cerr);
     auto window = Window::create(validationEnabled, "Cloth demo", 1600, 900);
     Scene scene;
-    auto* riggedModel = scene.loadBlender("basic-male-cc.blend");
+    auto* riggedModel = scene.loadglTF("low_poly_rigged_human.glb");
     auto* skybox = scene.add<Horizon>(scene.builtinTechnique("skybox"));
     auto meshData = makeMesh();
     Cloth simulation(*window, *meshData, Topology(*meshData));
@@ -243,25 +381,22 @@ int main(int argc, char** argv) {
     builder->bindVertexBuffer(mesh, "position", simulation.positions());
     builder->bindVertexBuffer(mesh, "normal", simulation.normals());
     auto graph = builder->create(window.get());
-    graph->camera(glm::vec3(0, -5, 3), glm::vec3(0, 0, 1), glm::vec3(0, 0, 1));
+    const glm::vec3 eye(2.15f, -3.35f, 1.9f), target(0, 0, 0.9f);
+    graph->camera(eye, target, glm::vec3(0, 0, 1));
+    auto& rig = *graph->rig(modelId);
+    const auto rest = restTransforms(rig);
+    Walk walk(*window, rig, rest);
+    simulation.attach(*window, rig, rest);
     auto* background = graph->drawable(bgId);
     auto* model = graph->drawable(modelId);
     auto* cloth = graph->drawable(clothId);
 
-    Arcball arcball(graph.get(), 0, 0, 1, 1);
-    OrbitControl view(graph.get(), std::sqrt(29.0));
-    glm::mat4 modelRotation(1);
-    auto last = std::chrono::steady_clock::now();
+    OrbitControl view(graph.get(), glm::length(eye - target));
+    const auto start = std::chrono::steady_clock::now();
+    auto last = start;
     std::chrono::duration<double> elapsed{};
     for (int frameNumber = 0; !window->shouldClose() && (!frames || frameNumber < frames); ++frameNumber) {
         window->pollEvents();
-        glm::mat4 dragRotation(1);
-        if (arcball.dragInProgress())
-            dragRotation = arcball.dragMatrix<glm::mat4>();
-        if (arcball.dragCompleted()) {
-            modelRotation = dragRotation * modelRotation;
-            dragRotation = glm::mat4(1);
-        }
         view.update();
         DrawScope frame(window.get());
         const auto now = std::chrono::steady_clock::now();
@@ -270,9 +405,10 @@ int main(int argc, char** argv) {
         last = now;
         const auto substeps = static_cast<uint32_t>(elapsed / timeStep);
         elapsed -= substeps * timeStep;
+        walk.record(*frame, std::chrono::duration<float>(now - start).count());
         simulation.record(*frame, substeps);
         background->draw(frame);
-        model->draw(frame, dragRotation * modelRotation);
+        model->draw(frame);
         cloth->draw(frame);
     }
     window->waitIdle();

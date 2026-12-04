@@ -43,6 +43,7 @@ public:
     }
 
     int frameSlot() const override { return slotIndex; }
+    hotfish::Window* ownerWindow() const override { return window; }
 
     hotfish::Size2D framebufferSize() const override {
         return {static_cast<int>(extent.width), static_cast<int>(extent.height)};

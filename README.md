@@ -172,7 +172,23 @@ step.run(device, repetitions=8)
 
 `Sequence.run` submits all repetitions in one batch. Use `step.record(frame, repetitions=8)` before the first render pass to make the new positions available to rendering in the same frame. In C++, `hotfish::tensor::Sequence` exposes the same `append`, `run`, and `record` methods. Keep the device and bound buffers alive. Each program's output regions must be disjoint from its inputs and other outputs. Use a temporary and a later stage when a computation needs to read and then overwrite persistent state.
 
-The `cloth` sample advances a mass–spring grid with Tensor sequences and binds its computed positions and normals directly as SceneGraph vertex buffers. Build with `cmake --build build --target cloth`, then run `./cloth` from `build/samples` so it can find the Blender model.
+The `cloth` sample advances a mass–spring cape with Tensor sequences and binds its computed positions and normals directly as SceneGraph vertex buffers. A Tensor program blends a walking pose, and a capsule and the cape's shoulder anchors follow the posed joints. Build with `cmake --build build --target cloth`, then run `./cloth` from `build/samples` so it can find the rigged glTF model.
+
+### Drive a SceneGraph rig
+
+The glTF loader imports joint hierarchies, inverse bind matrices, and vertex influences. Each drawable gets its own pose. In Python, retrieve it with `graph.rig(drawable_id)`, read or change a named joint with `jointPose` and `setJointPose`, then call `rig.record(frame)` before the first draw. The C++ `Rig` exposes the same operations with names resolved through `jointIndex`.
+
+To drive the pose on the GPU, use the per-frame `poseAnimation` region as a Tensor program output. The layout is packed float32 with shape `(len(rig.jointNames), 10)`. Each row holds a local translation, quaternion in x, y, z, w order, and local scale. Write the complete pose before recording skinning. In Python, with a compiled program whose output has that shape:
+
+```python
+buffer, offset, _ = rig.poseAnimation.region(frame)
+pose_view = tensor.TensorView(buffer, (len(rig.jointNames), 10), offset=offset)
+pose_program.record(frame, pose_inputs, [pose_view])
+rig.record(frame, uploadPose=False)
+drawable.draw(frame)
+```
+
+`jointTransforms` gives the posed joint matrices in asset scene coordinates. `deformedVertices` gives the skinned positions, normals, or tangents in mesh coordinates. Both return frame-local buffer regions for other GPU work such as collision detection.
 
 ### Share storage with PyTorch and TensorFlow
 

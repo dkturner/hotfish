@@ -159,14 +159,14 @@ public:
         const BufferRegion region;   ///< The buffer region
 
         ~Buffer() {
-            anim->releaseWriteBuffer(region);
+            if (ownsWrite)
+                anim->releaseWriteBuffer(region);
         }
         Buffer(const Buffer&) = delete;
         Buffer& operator =(const Buffer&) = delete;
         /// @brief Move constructor
-        Buffer(Buffer&&) noexcept = default;
-        /// @brief Move assignment
-        Buffer& operator =(Buffer&&) noexcept = default;
+        Buffer(Buffer&& other) noexcept
+            : anim(other.anim), region(other.region), ownsWrite(std::exchange(other.ownsWrite, false)) {}
 
         /// @brief Write data to the buffer
         /// @tparam It Iterator type
@@ -177,6 +177,7 @@ public:
             region.buffer->setData(region.byteOffset, start, end);
         }
     private:
+        bool ownsWrite = true;
         friend class Animation;
         Buffer(Animation* anim, BufferRegion region) 
             : anim(anim), region(region) {}
@@ -196,6 +197,49 @@ protected:
     virtual void releaseWriteBuffer(const BufferRegion&) = 0;
 };
 
+/// Joint-local translation, quaternion (x, y, z, w), and scale. Packed as ten float32 values.
+struct JointPose {
+    std::array<float, 3> translation{};
+    std::array<float, 4> rotation{0, 0, 0, 1};
+    std::array<float, 3> scale{1, 1, 1};
+};
+
+/// A skeleton and its inverse bind transforms, in vertex influence index order.
+struct Skin {
+    using Matrix = std::array<float, 16>;
+    static constexpr Matrix identity{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+    struct Joint {
+        std::string name;
+        int32_t parent = -1;
+        JointPose restPose;
+        Matrix parentTransform = identity; ///< Fixed transforms of intermediary scene nodes.
+        Matrix inverseBind = identity;     ///< Column-major inverse bind matrix.
+    };
+    std::vector<Joint> joints;
+    Matrix sceneToMesh = identity; ///< Converts the posed skeleton to the drawable's mesh space.
+};
+
+/// The pose and deformed vertex buffers for one instance of a skin in a render graph.
+class Rig {
+public:
+    virtual ~Rig() = default;
+    /// Joints in the order used by the pose buffer and vertex influences.
+    virtual std::span<const Skin::Joint> joints() const = 0;
+    /// Find a joint by name. Throws if the name is missing or ambiguous.
+    HOTFISH_PUBLIC uint32_t jointIndex(std::string_view name) const;
+    /// Read or replace a joint's local CPU pose. Changes persist across frame slots.
+    virtual JointPose jointPose(uint32_t joint) const = 0;
+    virtual void setJointPose(uint32_t joint, const JointPose& pose) = 0;
+    /// Frame-synchronous pose channel. Its storage is a packed float32 tensor of shape (joints, 10).
+    virtual Animation& poseAnimation() = 0;
+    /// Record forward kinematics and skinning before rendering. Pass false after recording a GPU pose writer.
+    virtual void record(DrawContext& frame, bool uploadPose = true) = 0;
+    /// Posed joint transforms in asset scene coordinates, as column-major matrices, for this frame.
+    virtual BufferRegion jointTransforms(DrawContext& frame) const = 0;
+    /// Read a posed vertex attribute in mesh space for a primitive in traversal order.
+    virtual BufferRegion deformedVertices(DrawContext& frame, uint32_t primitive, std::string_view attribute) const = 0;
+};
+
 /// @brief A render graph, which contains a collection of drawable objects/scenes
 class RenderGraph {
 public:
@@ -207,6 +251,8 @@ public:
     HOTFISH_PUBLIC Drawable* drawable(drawable_id node);
     /// @brief Get an animation by its ID
     HOTFISH_PUBLIC Animation* animation(animation_id id);
+    /// Get the skin instance at the given index within a drawable.
+    HOTFISH_PUBLIC Rig* rig(drawable_id id, size_t index = 0);
 
     /// @brief Retrieve a set of drawables by their IDs
     template <typename ...Ids>
@@ -1031,6 +1077,9 @@ protected:
  */
 class Apply : public ContainerBase {
 public:
+    /// Skin the meshes in this scope. Each drawable obtains its own pose and output buffers.
+    void setSkin(std::shared_ptr<const Skin> skin) { appliedSkin = std::move(skin); }
+    const std::shared_ptr<const Skin>& skin() const { return appliedSkin; }
     /// @brief Set state prior to drawing other children
     Apply* set(SceneNode* state) {
         insertChild(stateCount++, state);
@@ -1066,6 +1115,7 @@ protected:
     friend class Scene;
     /// @brief Number of items in the state collection
     int stateCount;
+    std::shared_ptr<const Skin> appliedSkin;
     /// @brief Construct (requires a `Scene`)
     Apply(Scene* scene) : ContainerBase(scene), stateCount(0) {}
     /// @brief Construct with a name

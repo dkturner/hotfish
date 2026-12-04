@@ -480,6 +480,103 @@ void main() {
     window.waitIdle()
 
 
+def rigging_render_test(window, holder):
+    # Two joints with a non-joint ancestor, inverse binds, and quantized weights.
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory)
+        data = bytearray()
+        views, accessors = [], []
+
+        def accessor(fmt, values, component, kind, count, **metadata):
+            chunk = struct.pack("<" + fmt, *values)
+            data.extend(b"\0" * (-len(data) % 4))
+            views.append(dict(buffer=0, byteOffset=len(data), byteLength=len(chunk)))
+            data.extend(chunk)
+            accessors.append(dict(bufferView=len(views) - 1, componentType=component,
+                                  type=kind, count=count, **metadata))
+            return len(accessors) - 1
+
+        positions = accessor("9f", [0, 0, 0, 1, 0, 0, 0, 1, 0], 5126, "VEC3", 3,
+                             min=[0, 0, 0], max=[1, 1, 0])
+        normals = accessor("9f", [0, 0, 1] * 3, 5126, "VEC3", 3)
+        texcoords = accessor("6f", [0, 0, 1, 0, 0, 1], 5126, "VEC2", 3)
+        joints = accessor("12B", [0, 1, 0, 0] * 3, 5121, "VEC4", 3)
+        weights = accessor("12B", [255, 0, 0, 0, 0, 255, 0, 0, 127, 128, 0, 0], 5121, "VEC4", 3,
+                           normalized=True)
+        indices = accessor("3H", [0, 1, 2], 5123, "SCALAR", 3)
+
+        def inverse_bind(up):
+            return [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, -0.25, -up, 0, 1]
+
+        binds = accessor("32f", inverse_bind(0.25) + inverse_bind(1.25), 5126, "MAT4", 2)
+        document = dict(asset=dict(version="2.0"), scenes=[dict(nodes=[0, 3])],
+                        nodes=[dict(translation=[0.25, 0.25, 0], children=[1]),
+                               dict(name="root", children=[2]),
+                               dict(name="child", translation=[0, 1, 0]),
+                               dict(mesh=0, skin=0, translation=[2, 0, 0])],
+                        skins=[dict(joints=[1, 2], inverseBindMatrices=binds)],
+                        meshes=[dict(primitives=[dict(indices=indices, attributes=dict(
+                            POSITION=positions, NORMAL=normals, TEXCOORD_0=texcoords,
+                            JOINTS_0=joints, WEIGHTS_0=weights))])],
+                        buffers=[dict(byteLength=len(data), uri="rig.bin")], bufferViews=views, accessors=accessors)
+        (path / "rig.bin").write_bytes(data)
+        (path / "rig.gltf").write_text(json.dumps(document), encoding="utf-8")
+        scene = pyscene.Scene()
+        node = scene.loadglTF(path / "rig.gltf")
+
+    builder = scene.addRenderer()
+    ids = [builder.addDrawable(node) for _ in range(3)]
+    graph = builder.create(holder)
+    cpu, gpu, rest = (graph.rig(identifier) for identifier in ids)
+    assert cpu.jointNames == ["root", "child"]
+    pose = cpu.jointPose("child")
+    pose.translation = (0, 0, 1.5)
+    pose.rotation = (0, 0, 0.5 ** 0.5, 0.5 ** 0.5)
+    cpu.setJointPose("child", pose)
+    assert rest.jointPose("child").translation == [0, 0, 1]
+
+    pose_source = tensor.Tensor(holder, (2, 10))
+    values = []
+    for name in cpu.jointNames:
+        p = cpu.jointPose(name)
+        values.extend(p.translation + p.rotation + p.scale)
+    pose_source.view.buffer.setData(0, struct.pack("=20f", *values))
+    pose_input = tensor.input("pose", (2, 10))
+    write_pose = tensor.compile(holder, [pose_input], [pose_input])
+    points = tensor.input("points", (3, 3))
+    copy_points = tensor.compile(holder, [points], [points])
+    outputs = [tensor.Tensor(holder, (3, 3), hostVisible=True) for _ in ids]
+    normal_output = tensor.Tensor(holder, (3, 3), hostVisible=True)
+
+    for _ in range(window.frameSlotCount() + 1):
+        window.pollEvents()
+        with direct.DrawScope(window) as frame:
+            buffer, offset, size = gpu.poseAnimation.region(frame)
+            assert size == 80
+            write_pose.record(frame, [pose_source.view], [tensor.TensorView(buffer, (2, 10), offset=offset)])
+            cpu.record(frame)
+            gpu.record(frame, uploadPose=False)
+            rest.record(frame)
+            for rig, output in zip((cpu, gpu, rest), outputs):
+                buffer, offset, size = rig.deformedVertices(frame, 0, "position")
+                assert size == 36
+                copy_points.record(frame, [tensor.TensorView(buffer, (3, 3), offset=offset)], [output.view])
+            buffer, offset, _ = gpu.deformedVertices(frame, 0, "normal")
+            copy_points.record(frame, [tensor.TensorView(buffer, (3, 3), offset=offset)], [normal_output.view])
+            for identifier in ids:
+                graph.drawable(identifier).draw(frame)
+    window.waitIdle()
+    a, b, c = [struct.unpack("=9f", output.view.buffer.getData()) for output in outputs]
+    weight = 128 / 255
+    expected = [-2, 0, 0, -1.75, 0.75, 0.5, -2 + 0.25 * weight, -0.25 * weight, 1 + 0.5 * weight]
+    expected_rest = [-2, 0, 0, -1, 0, 0, -2, 0, 1]
+    assert all(abs(x - y) < 1e-5 for x, y in zip(a, expected)), a
+    assert all(abs(x - y) < 1e-5 for x, y in zip(b, expected)), b
+    assert all(abs(x - y) < 1e-5 for x, y in zip(c, expected_rest)), c
+    normals = struct.unpack("=9f", normal_output.view.buffer.getData())
+    assert all(abs(x - y) < 1e-5 for x, y in zip(normals[3:6], [1, 0, 0])), normals
+
+
 def render():
     try:
         window = direct.Window(flags=direct.WindowCreateFlags.ENABLE_VALIDATION,
@@ -574,6 +671,7 @@ def render():
         ui.draw(frame)
     window.waitIdle()
     render_targets(window, holder)
+    rigging_render_test(window, holder)
     return 0
 
 

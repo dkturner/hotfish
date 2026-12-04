@@ -35,6 +35,15 @@ struct RenderGraphBuildData {
         bool async;
     };
 
+    struct SkinPrimitive {
+        Mesh* mesh;
+        std::array<int, 3> outputs{-1, -1, -1};
+    };
+    struct RigBuild {
+        std::shared_ptr<const Skin> skin;
+        std::vector<SkinPrimitive> primitives;
+    };
+
     using VertexAttrBufIdx = std::pair<std::string, int>;
     using VertexAttrBufIndices = std::vector<VertexAttrBufIdx>;
 
@@ -48,6 +57,8 @@ struct RenderGraphBuildData {
     std::vector<Buffer> buffers;
     std::vector<BufGroup> bufgroups;
     std::vector<BufAnimation> bufanims;
+    std::vector<RigBuild> rigs;
+    std::unordered_map<drawable_id, std::pair<size_t, size_t>> rigRanges;
     std::unordered_map<Mesh*, VertexAttrBufIndices> vabufs;
     std::set<Technique*> techniques;
     std::vector<LightData> lights;
@@ -197,6 +208,18 @@ struct RenderGraphBuildData {
         buffers.emplace_back(std::move(stream), group_index);
         return id;
     }
+
+    build_buffer_id addSkinBuffer(std::unique_ptr<DataStream> stream) {
+        const auto id = buffers.size();
+        const auto group = static_cast<int>(bufgroups.size());
+        // A dedicated region at offset zero in every frame slot meets storage alignment requirements.
+        bufgroups.push_back({BufferUpdateModel::FrameSync, BufferUsageFlag::Storage | BufferUsageFlag::Vertices});
+        buffers.emplace_back(std::move(stream), group);
+        return id;
+    }
 };
+
+std::unique_ptr<Rig> createRig(RenderResources&, const RenderGraphBuildData::RigBuild&,
+                               const std::vector<BufferRegionRef>&);
 
 #endif  // INC_HOTFISH_RENDERGRAPH_BUILD_HPP

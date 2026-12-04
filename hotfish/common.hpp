@@ -261,6 +261,7 @@ public:
 class HOTFISH_LOCAL IDrawContext : public hotfish::DrawContext,
                                public IResourceOwner {
    public:
+    virtual hotfish::Window* ownerWindow() const = 0;
     uint32_t imageIndex = 0;
     uint32_t slotIndex = 0;
     IRenderPass* currentPass = nullptr;

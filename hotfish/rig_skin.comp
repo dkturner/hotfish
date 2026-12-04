@@ -1,0 +1,47 @@
+#version 450
+
+layout(local_size_x = 64) in;
+struct Vertex { vec4 position; vec4 normal; vec4 tangent; };
+layout(std430, binding = 0) readonly buffer Rest { Vertex values[]; } rest;
+layout(std430, binding = 1) readonly buffer Influences { uvec2 values[]; } influences;
+layout(std430, binding = 2) readonly buffer SkinMatrices { mat4 values[]; } skin;
+layout(std430, binding = 3) writeonly buffer Positions { float values[]; } positions;
+layout(std430, binding = 4) writeonly buffer Normals { float values[]; } normals;
+layout(std430, binding = 5) writeonly buffer Tangents { float values[]; } tangents;
+layout(push_constant) uniform Params { uint count; } params;
+
+vec3 unit(vec3 vector) {
+    float lengthSquared = dot(vector, vector);
+    return lengthSquared > 1e-20 ? vector * inversesqrt(lengthSquared) : vec3(0);
+}
+
+void main() {
+    uint index = gl_GlobalInvocationID.x;
+    if (index >= rest.values.length())
+        return;
+    mat4 blend = mat4(0);
+    float total = 0.0;
+    for (uint i = 0u; i < params.count; ++i) {
+        uvec2 influence = influences.values[index * params.count + i];
+        float weight = uintBitsToFloat(influence.y);
+        if (weight > 0.0) {
+            blend += weight * skin.values[influence.x];
+            total += weight;
+        }
+    }
+    blend = total > 0.0 ? blend / total : mat4(1);
+    Vertex vertex = rest.values[index];
+    vec3 p = (blend * vertex.position).xyz;
+    mat3 linear = mat3(blend);
+    float det = determinant(linear);
+    mat3 normalMatrix = abs(det) > 1e-10 ? transpose(inverse(linear)) : linear;
+    vec3 n = unit(normalMatrix * vertex.normal.xyz);
+    vec3 t = linear * vertex.tangent.xyz;
+    t = unit(t - n * dot(n, t));
+    for (uint axis = 0u; axis < 3u; ++axis) {
+        positions.values[3u * index + axis] = p[axis];
+        normals.values[3u * index + axis] = n[axis];
+        tangents.values[4u * index + axis] = t[axis];
+    }
+    tangents.values[4u * index + 3u] = vertex.tangent.w * (det < 0.0 ? -1.0 : 1.0);
+}

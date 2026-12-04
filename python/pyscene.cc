@@ -146,6 +146,15 @@ void bindScene(py::module_& root) {
     py::class_<RenderGraph> graph(module, "RenderGraph", HF_DOC(hotfish::scene::RenderGraph));
     borrowed_class<Drawable> drawable(module, "Drawable", HF_DOC(hotfish::scene::Drawable));
     borrowed_class<Animation> animation(module, "Animation", HF_DOC(hotfish::scene::Animation));
+    borrowed_class<Rig> rig(module, "Rig", HF_DOC(hotfish::scene::Rig));
+    py::class_<JointPose>(module, "JointPose", HF_DOC(hotfish::scene::JointPose))
+        .def(py::init<std::array<float, 3>, std::array<float, 4>, std::array<float, 3>>(),
+             py::arg("translation") = std::array<float, 3>{},
+             py::arg("rotation") = std::array<float, 4>{0, 0, 0, 1},
+             py::arg("scale") = std::array<float, 3>{1, 1, 1})
+        .def_readwrite("translation", &JointPose::translation)
+        .def_readwrite("rotation", &JointPose::rotation)
+        .def_readwrite("scale", &JointPose::scale);
 
     py::class_<SceneResource>(module, "SceneResource", "A copy of a scene resource with a read-only buffer.",
                               py::buffer_protocol())
@@ -391,6 +400,8 @@ void bindScene(py::module_& root) {
              HF_DOC(hotfish::scene::RenderGraph::drawable), py::arg("id"), Policy::reference_internal)
         .def("animation", &RenderGraph::animation,
              HF_DOC(hotfish::scene::RenderGraph::animation), py::arg("id"), Policy::reference_internal)
+        .def("rig", &RenderGraph::rig, HF_DOC(hotfish::scene::RenderGraph::rig),
+             py::arg("drawable"), py::arg("index") = 0, Policy::reference_internal)
         .def("camera", [](RenderGraph& graph, const Matrix& matrix) { graph.camera(matrix); },
              py::arg("view"), "Set a view matrix as four columns of four floats.")
         .def("camera", [](RenderGraph& graph, const Vec3& position, const Vec3& target,
@@ -421,6 +432,41 @@ void bindScene(py::module_& root) {
         drawable.draw(&frame.get(), matrix);
     }, py::arg("frame"), py::arg("transform") = py::none(),
        "Draw using an optional transform given as four columns of four floats.");
+    auto bufferRegion = [](py::handle owner, BufferRegion region) {
+        return py::make_tuple(py::cast(region.buffer, Policy::reference_internal, owner),
+                              region.byteOffset, region.byteSize);
+    };
+    rig.def_property_readonly("jointNames", [](const Rig& instance) {
+           std::vector<std::string> names;
+           for (const auto& joint : instance.joints())
+               names.push_back(joint.name);
+           return names;
+       })
+       .def("jointIndex", &Rig::jointIndex, HF_DOC(hotfish::scene::Rig::jointIndex), py::arg("name"))
+       .def("jointPose", &Rig::jointPose, HF_DOC(hotfish::scene::Rig::jointPose), py::arg("joint"))
+       .def("jointPose", [](const Rig& instance, std::string_view name) {
+           return instance.jointPose(instance.jointIndex(name));
+       }, py::arg("name"))
+       .def("setJointPose", &Rig::setJointPose, py::arg("joint"), py::arg("pose"))
+       .def("setJointPose", [](Rig& instance, std::string_view name, const JointPose& pose) {
+           instance.setJointPose(instance.jointIndex(name), pose);
+       }, py::arg("name"), py::arg("pose"))
+       .def_property_readonly("poseAnimation", &Rig::poseAnimation, HF_DOC(hotfish::scene::Rig::poseAnimation),
+                              Policy::reference_internal)
+       .def("record", [](Rig& instance, PythonDrawContext& frame, bool uploadPose) {
+           instance.record(frame.get(), uploadPose);
+       }, HF_DOC(hotfish::scene::Rig::record), py::arg("frame"), py::kw_only(), py::arg("uploadPose") = true)
+       .def("jointTransforms", [bufferRegion](py::object self, PythonDrawContext& frame) {
+           return bufferRegion(self, self.cast<Rig&>().jointTransforms(frame.get()));
+       }, HF_DOC(hotfish::scene::Rig::jointTransforms), py::arg("frame"))
+       .def("deformedVertices", [bufferRegion](py::object self, PythonDrawContext& frame, uint32_t primitive,
+                                               std::string_view attribute) {
+           return bufferRegion(self, self.cast<Rig&>().deformedVertices(frame.get(), primitive, attribute));
+       }, HF_DOC(hotfish::scene::Rig::deformedVertices), py::arg("frame"), py::arg("primitive"), py::arg("attribute"));
+    animation.def("region", [bufferRegion](py::object self, PythonDrawContext& frame) {
+        const auto write = self.cast<Animation&>().beginWrite(&frame.get());
+        return bufferRegion(self, write.region);
+    }, "Return (buffer, byte offset, byte size) for this frame's animation data.", py::arg("frame"));
     animation.def("write", [](Animation& animation, PythonDrawContext& frame, py::object input) {
         auto bytes = objectBytes(input);
         auto buffer = animation.beginWrite(&frame.get());

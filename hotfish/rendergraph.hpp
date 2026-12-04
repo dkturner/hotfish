@@ -252,6 +252,8 @@ struct RenderResources {
     std::vector<DrawablePtr> drawableStore;
     std::unordered_map<animation_id, Animation*> animations;
     std::vector<AnimationPtr> animationStore;
+    std::vector<std::unique_ptr<Rig>> rigStore;
+    std::unordered_map<drawable_id, std::pair<size_t, size_t>> rigRanges;
     std::vector<Image*> images;
     std::vector<BufferGroup> bufgroups;
     std::vector<BufferRegion> externalBuffers;
@@ -270,6 +272,22 @@ struct RenderResources {
     void executeDraw(DrawContext* dc, class DrawCommand* command,
                      RgDrawState& state);
     
+};
+
+std::vector<BufferRegion> createBufferStorage(ResourceGroup*, size_t, BufferUpdateModel, BufferUsage);
+
+class FrameAnimation final : public Animation {
+public:
+    FrameAnimation(Window* window, std::vector<BufferRegion> slots)
+        : window(window), slots(std::move(slots)) {}
+
+    BufferRegion region(DrawContext& frame) const;
+
+private:
+    BufferRegion acquireWriteBuffer(DrawContext* frame) override;
+    void releaseWriteBuffer(const BufferRegion&) override {}
+    Window* window;
+    std::vector<BufferRegion> slots;
 };
 
 const BufferRegion& DrawCommand::getBuffer(RgDrawState& state, const BufferRegionRef& ref) const {

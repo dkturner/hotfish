@@ -1,0 +1,39 @@
+#version 450
+
+layout(local_size_x = 64) in;
+struct Joint {
+    mat4 parentTransform;
+    mat4 inverseBind;
+    ivec4 parent;
+};
+layout(std430, binding = 0) readonly buffer Pose { float values[]; } pose;
+layout(std430, binding = 1) readonly buffer Skeleton { Joint values[]; } joints;
+layout(std430, binding = 2) writeonly buffer JointTransforms { mat4 values[]; } transforms;
+layout(std430, binding = 3) writeonly buffer SkinMatrices { mat4 values[]; } skin;
+layout(push_constant) uniform Params { mat4 sceneToMesh; } params;
+
+mat4 localTransform(uint joint) {
+    uint i = joint * 10u;
+    vec3 translation = vec3(pose.values[i], pose.values[i + 1u], pose.values[i + 2u]);
+    vec4 q = vec4(pose.values[i + 3u], pose.values[i + 4u], pose.values[i + 5u], pose.values[i + 6u]);
+    vec3 scale = vec3(pose.values[i + 7u], pose.values[i + 8u], pose.values[i + 9u]);
+    float lengthSquared = dot(q, q);
+    q = lengthSquared > 1e-20 ? q * inversesqrt(lengthSquared) : vec4(0, 0, 0, 1);
+    vec3 x = vec3(1, 0, 0), y = vec3(0, 1, 0), z = vec3(0, 0, 1);
+    x += 2.0 * cross(q.xyz, cross(q.xyz, x) + q.w * x);
+    y += 2.0 * cross(q.xyz, cross(q.xyz, y) + q.w * y);
+    z += 2.0 * cross(q.xyz, cross(q.xyz, z) + q.w * z);
+    return joints.values[joint].parentTransform * mat4(vec4(x * scale.x, 0), vec4(y * scale.y, 0),
+                                                        vec4(z * scale.z, 0), vec4(translation, 1));
+}
+
+void main() {
+    uint joint = gl_GlobalInvocationID.x;
+    if (joint >= joints.values.length())
+        return;
+    mat4 global = localTransform(joint);
+    for (int parent = joints.values[joint].parent.x; parent >= 0; parent = joints.values[parent].parent.x)
+        global = localTransform(uint(parent)) * global;
+    transforms.values[joint] = global;
+    skin.values[joint] = params.sceneToMesh * global * joints.values[joint].inverseBind;
+}

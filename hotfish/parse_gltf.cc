@@ -1,8 +1,14 @@
 #define HOTFISH_SAUCE
+#define GLM_ENABLE_EXPERIMENTAL
 #include "common.hpp"
 #include <hotfish/scenegraph.hpp>
 #include <hotfish/shadergraph.hpp>
 #include <nlohmann/json.hpp>
+#include <glm/gtc/matrix_transform.hpp>
+#include <glm/gtc/quaternion.hpp>
+#include <glm/gtc/type_ptr.hpp>
+#include <glm/gtx/matrix_decompose.hpp>
+#include <cstring>
 
 using json = nlohmann::json;
 using namespace hotfish;
@@ -70,7 +76,6 @@ class Reader {
         readMeshes();
         readSkins();
         readNodes();
-        resolveSkins();
         for (auto it : document["scenes"]) {
             auto node = scene->add<Container>();
             node->name = it.contains("name") ? std::string(it["name"]) : std::string();
@@ -205,48 +210,88 @@ class Reader {
         return RGB { node[0], node[1], node[2] };
     }
 
-    void readSkins() {
-        // called before the nodes list is populated
-        if (!document.contains("skins"))
-            return;
-        for (auto skin : document["skins"]) {
-            //skins.emplace_back(scene->add<Skin>());
-        }
+    glm::mat4 convertBasis(const glm::mat4& matrix) const {
+        const glm::mat4 basis(1, 0, 0, 0, 0, 0, 1, 0, 0, -1, 0, 0, 0, 0, 0, 1);
+        return flipCoordinates ? basis * matrix * glm::transpose(basis) : matrix;
     }
 
-    struct SkinRefs {
-        SceneNode* joint;
-        Transform* inverseBind;
-    };
+    template <size_t N>
+    static std::array<float, N> copyFloats(const float* data) {
+        std::array<float, N> values;
+        std::copy_n(data, N, values.begin());
+        return values;
+    }
 
-    void resolveSkins() {
-        // called after the nodes list is populated
-#if false
-        if (!document.contains("skins")) return;
-        int i = 0;
-        for (auto skin : document["skins"]) {
-            auto skinNode = skins[i];
-            std::vector<SkinRefs> refs;
-            for (int j : skin["joints"])
-                refs.emplace_back(SkinRefs {.joint = transformNodes[j]});
-            if (skin.contains("inverseBindMatrices")) {
-                int ibm = skin["inverseBindMatrices"];
-                auto xf = readMatrixAccessor(ibm);
-                if (xf.size() < refs.size())
-                    throw std::runtime_error("inverse bind matrix list smaller than joint list");
-                for (int j = 0; j < refs.size(); ++j)
-                    refs[j].inverseBind = xf[j];
-            }
-            for (auto& sr : refs)
-                skinNode->addJoint(sr.joint, sr.inverseBind);
-            if (skin.contains("skeleton"))
-                skinNode->pivot = nodes[skin["skeleton"]];
-            ++i;
+    glm::mat4 nodeLocal(const json& node) const {
+        if (node.contains("matrix")) {
+            const auto values = node["matrix"].get<Skin::Matrix>();
+            return convertBasis(glm::make_mat4(values.data()));
         }
-#endif
+        const auto t = node.value("translation", std::array<float, 3>{});
+        const auto q = node.value("rotation", std::array<float, 4>{0, 0, 0, 1});
+        const auto s = node.value("scale", std::array<float, 3>{1, 1, 1});
+        return convertBasis(glm::translate(glm::mat4(1), glm::make_vec3(t.data())) *
+                            glm::mat4_cast(glm::quat(q[3], q[0], q[1], q[2])) *
+                            glm::scale(glm::mat4(1), glm::make_vec3(s.data())));
+    }
+
+    void readSkins() {
+        if (!document.contains("skins") || document["skins"].empty())
+            return;
+        const auto& sourceNodes = document.at("nodes");
+        parents.assign(sourceNodes.size(), -1);
+        for (size_t i = 0; i < sourceNodes.size(); ++i) {
+            locals.push_back(nodeLocal(sourceNodes[i]));
+            if (sourceNodes[i].contains("children"))
+                for (int child : sourceNodes[i]["children"]) {
+                    if (parents.at(child) >= 0)
+                        throw std::runtime_error("glTF node has more than one parent");
+                    parents[child] = i;
+                }
+        }
+        for (const auto& item : document["skins"]) {
+            const auto ids = item.at("joints").get<std::vector<int>>();
+            std::unordered_map<int, int> palette;
+            for (size_t i = 0; i < ids.size(); ++i)
+                if (!palette.emplace(ids[i], i).second)
+                    throw std::runtime_error("glTF skin contains a duplicate joint");
+            std::vector<Skin::Matrix> inverseBinds;
+            if (item.contains("inverseBindMatrices")) {
+                inverseBinds = readInverseBinds(item["inverseBindMatrices"]);
+                if (inverseBinds.size() < ids.size())
+                    throw std::runtime_error("glTF skin has too few inverse bind matrices");
+            }
+            auto& skin = skins.emplace_back();
+            for (size_t i = 0; i < ids.size(); ++i) {
+                const auto id = ids[i];
+                auto& joint = skin.joints.emplace_back();
+                joint.name = sourceNodes.at(id).value("name", std::string{});
+                glm::vec3 t, s, skew;
+                glm::vec4 perspective;
+                glm::quat q;
+                if (!glm::decompose(locals.at(id), s, q, t, skew, perspective))
+                    throw std::runtime_error("cannot decompose the glTF joint's rest transform");
+                joint.restPose = {copyFloats<3>(glm::value_ptr(t)), {q.x, q.y, q.z, q.w},
+                                  copyFloats<3>(glm::value_ptr(s))};
+                auto prefix = glm::mat4(1);
+                auto parent = parents[id];
+                size_t depth = 0;
+                for (; parent >= 0 && !palette.contains(parent); parent = parents[parent]) {
+                    if (++depth > parents.size())
+                        throw std::runtime_error("cycle in a glTF skin hierarchy");
+                    prefix = locals[parent] * prefix;
+                }
+                if (parent >= 0)
+                    joint.parent = palette.at(parent);
+                joint.parentTransform = copyFloats<16>(glm::value_ptr(prefix));
+                if (!inverseBinds.empty())
+                    joint.inverseBind = inverseBinds[i];
+            }
+        }
     }
 
     void readNodes() {
+        size_t nodeIndex = 0;
         for (auto n : document["nodes"]) {
             bool hasXform = n.contains("matrix") || n.contains("translation") 
                          || n.contains("rotation") || n.contains("scale");
@@ -257,7 +302,6 @@ class Reader {
             bool hasChildren = n.contains("children") && n["children"].size() > 0;
             if (hasWeights)
                 throw std::runtime_error("morph targets not implemented");
-            Transform* xformNode = nullptr;
             std::vector<SceneNode*> states;
             std::vector<SceneNode*> actions;
             std::string name;
@@ -265,35 +309,32 @@ class Reader {
             if (hasCamera)
                 throw std::runtime_error("camera not implemented");
             if (hasXform) {
-                if (n.contains("matrix")) {
-                    std::vector<float> m = n["matrix"];
-                    states.push_back(xformNode = createMatrix(m.data()));
-                } else {
-                    auto t = xformNode = scene->add<Transform>();
-                    if (flipCoordinates) {
-                        if (n.contains("scale"))
-                            t->scale(n["scale"][0], n["scale"][2], n["scale"][1]);
-                        if (n.contains("rotation"))
-                            t->rotate(n["rotation"][0], -(float)n["rotation"][2], n["rotation"][1], n["rotation"][3]);
-                        if (n.contains("translation"))
-                            t->translate(n["translation"][0], -(float)n["translation"][2], n["translation"][1]);
-                    } else {
-                        if (n.contains("scale"))
-                            t->scale(n["scale"][0], n["scale"][1], n["scale"][2]);
-                        if (n.contains("rotation"))
-                            t->rotate(n["rotation"][0], n["rotation"][1],
-                                    n["rotation"][2], n["rotation"][3]);
-                        if (n.contains("translation"))
-                            t->translate(n["translation"][0], n["translation"][1],
-                                        n["translation"][2]);
-                    }
-                    states.push_back(t);
-                }
+                const auto local = locals.empty() ? nodeLocal(n) : locals.at(nodeIndex);
+                states.push_back(scene->add<Transform>(glm::value_ptr(local)));
             }
-            if (hasMesh)
-                actions.push_back(meshes[n["mesh"]]);
-            // if (hasSkin)
-            //     states.push_back(skins[n["skin"]]);
+            if (hasSkin && !hasMesh)
+                throw std::runtime_error("glTF skin requires a mesh");
+            if (hasMesh) {
+                auto* mesh = meshes.at(n["mesh"].get<size_t>());
+                if (hasSkin) {
+                    auto skin = std::make_shared<Skin>(skins.at(n["skin"].get<size_t>()));
+                    glm::mat4 meshToScene(1);
+                    size_t depth = 0;
+                    for (int current = nodeIndex; current >= 0; current = parents.at(current)) {
+                        if (++depth > parents.size())
+                            throw std::runtime_error("cycle in a glTF mesh hierarchy");
+                        meshToScene = locals.at(current) * meshToScene;
+                    }
+                    if (glm::determinant(meshToScene) == 0)
+                        throw std::runtime_error("glTF skinned mesh transform is singular");
+                    const auto sceneToMesh = glm::inverse(meshToScene);
+                    skin->sceneToMesh = copyFloats<16>(glm::value_ptr(sceneToMesh));
+                    auto* skinned = scene->add<Apply>();
+                    skinned->setSkin(std::move(skin));
+                    mesh = skinned->then(mesh);
+                }
+                actions.push_back(mesh);
+            }
             if (hasChildren) {
                 auto cc = scene->add<Parallel>();
                 cc->name = "children";
@@ -324,10 +365,7 @@ class Reader {
                     nodes.push_back(n);
                 }
             }
-            if (xformNode == nullptr) // keep track of the transform nodes for skinning
-                transformNodes.push_back(nodes.back());
-            else
-                transformNodes.push_back(xformNode);
+            ++nodeIndex;
         }
         auto it = nodes.begin();
         for (auto n : document["nodes"]) {
@@ -348,7 +386,7 @@ class Reader {
 
     void readVertexAttributes() {
         bool pos = false, norm = false, tan = false;
-        int n_uv = 0, n_color = 0, n_joints = 0, n_weights = 0;
+        int n_uv = 0, n_color = 0;
         for (auto mesh : document["meshes"]) {
             for (auto prim : mesh["primitives"]) {
                 for (auto& a : prim["attributes"].items()) {
@@ -359,10 +397,6 @@ class Reader {
                         n_uv = std::max(n_uv, std::stoi(a.key().substr(9)) + 1);
                     else if (a.key().starts_with("COLOR"))
                         n_color = std::max(n_color, std::stoi(a.key().substr(6)) + 1);
-                    else if (a.key().starts_with("JOINTS"))
-                        n_joints = std::max(n_joints, std::stoi(a.key().substr(7)) + 1);
-                    else if (a.key().starts_with("WEIGHTS"))
-                        n_weights = std::max(n_weights, std::stoi(a.key().substr(8)) + 1);
                 }
             }
         }
@@ -371,8 +405,6 @@ class Reader {
         if (tan) vertexAttrs.emplace_back(VertexParameter::tangent());
         if (n_uv > 0) vertexAttrs.emplace_back(glArray<Vec2f>(n_uv), "texcoord");
         if (n_color > 0) vertexAttrs.emplace_back(glArray<Vec4f>(n_color), "color");
-        if (n_joints > 0) vertexAttrs.emplace_back(glArray<Vec4f>(n_joints), "joints");
-        if (n_weights > 0) vertexAttrs.emplace_back(glArray<Vec4f>(n_weights), "weights");
     }
 
     void readMeshes() {
@@ -497,41 +529,29 @@ class Reader {
         return va;
     }
 
-    std::vector<Transform*> readMatrixAccessor(int idx) {
-        auto acc = document["accessors"][idx];
-        auto dtype = componentTypeToDType(acc["componentType"]);
-        std::string type = acc["type"];
-        if (type != "MAT4")
-            throw std::runtime_error("expected a matrix accessor, found type " + type);
-        int count = acc["count"];
-        auto bufferView = document["bufferViews"][int(acc["bufferView"])];
-        size_t byteOffset = bufferView.contains("byteOffset") ? int(bufferView["byteOffset"]) : 0;
-        if (acc.contains("byteOffset")) byteOffset = acc["byteOffset"];
-        if (acc.contains("sparse"))
-            throw std::runtime_error("sparse not implemented");
-        size_t stride = dtype_size(dtype) * 16;
-        auto view = scene->resources[buffers[bufferView["buffer"]]];
-        auto data = view.data + byteOffset;
-        std::vector<Transform*> transforms;
-        for (int i = 0; i < count; ++ i) {
-            if (dtype == DType::float32)
-                transforms.push_back(createMatrix(reinterpret_cast<const float*>(data)));
-            else
-                transforms.push_back(createMatrix(reinterpret_cast<const double*>(data)));
-            data += stride;
+    std::vector<Skin::Matrix> readInverseBinds(size_t idx) {
+        const auto& acc = document.at("accessors").at(idx);
+        if (acc.at("type") != "MAT4" || acc.at("componentType") != 5126 || acc.contains("sparse"))
+            throw std::runtime_error("expected a non-sparse float32 glTF inverse bind matrix accessor");
+        const auto& bv = document.at("bufferViews").at(acc.at("bufferView").get<size_t>());
+        const auto view = scene->resources[buffers.at(bv.at("buffer").get<size_t>())];
+        const auto base = bv.value("byteOffset", size_t{0});
+        const auto length = bv.at("byteLength").get<size_t>();
+        const auto offset = acc.value("byteOffset", size_t{0});
+        constexpr auto bytes = sizeof(Skin::Matrix);
+        const auto stride = bv.value("byteStride", bytes);
+        const auto count = acc.at("count").get<size_t>();
+        if (base > view.size || length > view.size - base || offset > length || stride < bytes ||
+            (count && (length - offset < bytes || count - 1 > (length - offset - bytes) / stride)))
+            throw std::runtime_error("glTF inverse bind accessor exceeds its buffer view");
+        std::vector<Skin::Matrix> matrices;
+        for (size_t i = 0; i < count; ++i) {
+            Skin::Matrix values;
+            std::memcpy(values.data(), view.data + base + offset + i * stride, bytes);
+            const auto converted = convertBasis(glm::make_mat4(values.data()));
+            matrices.push_back(copyFloats<16>(glm::value_ptr(converted)));
         }
-        return std::move(transforms);
-    }
-
-    template <typename Float>
-    Transform* createMatrix(const Float* m) {
-        if (flipCoordinates) {
-            return scene->add<Transform>(
-                m[0], -m[2], m[1], m[3], -m[8], m[10], -m[9], -m[11], m[4],
-                -m[6], m[5], m[7], m[12], -m[14], m[13], m[15]);
-        } else {
-            return scene->add<Transform>(m);
-        }
+        return matrices;
     }
 
     static hotfish::PrimitiveTopology modeToTopology(int mode) {
@@ -659,7 +679,9 @@ class Reader {
     std::vector<Material*> materials;
     std::vector<SceneNode*> meshes;
     std::vector<SceneNode*> nodes;
-    std::vector<SceneNode*> transformNodes;
+    std::vector<int> parents;
+    std::vector<glm::mat4> locals;
+    std::vector<Skin> skins;
     std::set<int> flippedAccessors;
     bool flipCoordinates;
     PipelineConfiguration pipeline = PipelineConfiguration::builtIn();

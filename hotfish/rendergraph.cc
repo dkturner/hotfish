@@ -41,6 +41,11 @@ std::vector<BufferRegion> createBufferStorage(ResourceGroup* rg, std::size_t siz
             return result;
         case BufferUpdateModel::FrameSync:
             n = rg->window()->frameSlotCount();
+            if (usage.has(BufferUsageFlag::Storage)) {
+                for (int i = 0; i < n; ++i)
+                    result.emplace_back(rg->allocateBuffer(size, usage | BufferUsageFlag::Writable), 0, size);
+                return result;
+            }
             buf = rg->allocateBuffer(n * size, usage | BufferUsageFlag::Writable);
             for (int i = 0; i < n; ++ i)
                 result.emplace_back(buf, size * i, size);
@@ -90,8 +95,23 @@ void RenderResources::initBufferGroup(int grp, const std::vector<StreamPtr>& str
             offset += read;
         }
     }
-    for (size_t slot = 0; slot < bg.sets.size(); ++slot)
-        buffer->setData(slot * bg.size, contents.data(), contents.size());
+    for (const auto* slot : bg.sets)
+        slot[0].buffer->setData(slot[0].byteOffset, contents.data(), contents.size());
+}
+
+BufferRegion FrameAnimation::region(DrawContext& frame) const {
+    const auto* context = dynamic_cast<const IDrawContext*>(&frame);
+    if (!context || context->ownerWindow() != window)
+        throw std::invalid_argument("animation frame belongs to another window");
+    if (!context->isRecording())
+        throw std::logic_error("animation requires an active frame");
+    return slots.at(frame.frameSlot());
+}
+
+BufferRegion FrameAnimation::acquireWriteBuffer(DrawContext* frame) {
+    if (!frame)
+        throw std::invalid_argument("a draw context is required for a frame animation");
+    return region(*frame);
 }
 
 void RenderResources::startDraw(DrawContext* dc, RgDrawState& state) {
@@ -142,6 +162,14 @@ HOTFISH_PUBLIC Drawable* RenderGraph::drawable(drawable_id id) {
 
 HOTFISH_PUBLIC Animation* RenderGraph::animation(animation_id id) {
     return pImpl->resources.animations[id];
+}
+
+Rig* RenderGraph::rig(drawable_id id, size_t index) {
+    auto& resources = pImpl->resources;
+    const auto [start, count] = resources.rigRanges.at(id);
+    if (index >= count)
+        throw std::out_of_range("drawable has no rig at this index");
+    return resources.rigStore.at(start + index).get();
 }
 
 HOTFISH_PUBLIC Window* RenderGraph::window() const {

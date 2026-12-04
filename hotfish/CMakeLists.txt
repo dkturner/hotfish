@@ -25,6 +25,9 @@ set(hotfish_SOURCES
     marionette_physics.cc
     rendergraph.cc
     rendergraph_build.cc
+    rigging.cc
+    rig_pose.comp
+    rig_skin.comp
     canvas.cc
     canvas_renderer.cc
     canvas.vert

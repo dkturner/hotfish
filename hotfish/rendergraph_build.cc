@@ -27,6 +27,7 @@ struct BuildGeometry {
         int subpassId;
         Technique* technique;
         Material* material;
+        int rig = -1;
     };
 
     BuildGeometry(RenderGraphBuildData& build)
@@ -73,6 +74,10 @@ struct BuildGeometry {
         if (container->children.size() == 0) return nodraw;
         std::vector<BakedCommandId> stateKids;
         BuildState applied(pcs);
+        if (container->skin()) {
+            applied.rig = build.rigs.size();
+            build.rigs.push_back({container->skin(), {}});
+        }
         for (auto it : container->state()) {
             auto draw = it->accept<BakedCommandId>(*this, applied);
             if (draw != nodraw) stateKids.push_back(draw);
@@ -128,6 +133,9 @@ struct BuildGeometry {
         for (auto& vi : vins) maxLoc = std::max(maxLoc, vi.location);
         std::vector<build_buffer_id> vertexBuffers;
         auto& namedBuffers = build.vabufs[mesh];
+        auto* skinned = pcs.rig < 0 ? nullptr : &build.rigs[pcs.rig].primitives.emplace_back(
+            RenderGraphBuildData::SkinPrimitive{mesh});
+        constexpr std::array<std::string_view, 3> attributes{"position", "normal", "tangent"};
         vertexBuffers.resize(maxLoc + 1);
         int boundCount = 0;
         for (auto vb : mesh->vertexAttributes()) {
@@ -143,6 +151,8 @@ struct BuildGeometry {
                 return vi.name == name;
             });
             if (vi == vins.end()) {
+                if (skinned && (name == "joints" || name == "weights"))
+                    continue;
                 hf_dbg("rendergraph", "\033[91mVertex data '{0}' not supported by technique\033[0m", vb.name);
                 continue;
             }
@@ -159,8 +169,14 @@ struct BuildGeometry {
                 // vertex data entries
                 throw std::logic_error("vertex attribute data interlacing not implemented");
             } else {
-                vertexBuffers[vi->location] =
-                    build.addBuffer(BufferUsageFlag::Vertices, mesh->getVertexStream(vb.name));
+                auto attribute = std::ranges::find(attributes, name);
+                if (skinned && attribute != attributes.end()) {
+                    auto output = build.addSkinBuffer(mesh->getVertexStream(vb.name));
+                    skinned->outputs[attribute - attributes.begin()] = output;
+                    vertexBuffers[vi->location] = output;
+                } else {
+                    vertexBuffers[vi->location] = build.addBuffer(BufferUsageFlag::Vertices, mesh->getVertexStream(vb.name));
+                }
                 namedBuffers.emplace_back(vb.name, vertexBuffers[vi->location]);
             }
         }
@@ -194,23 +210,6 @@ struct AsyncAnimation : public Animation {
 
     void releaseWriteBuffer(const BufferRegion& region) override {
         throw std::logic_error("not implemented");
-    }
-};
-
-struct FrameAnimation : public Animation {
-    RenderResources* g;
-    BufferRegionRef buf;
-
-    FrameAnimation(RenderResources* g, const BufferRegionRef& buf) : g(g), buf(buf) { }
-
-    BufferRegion acquireWriteBuffer(DrawContext* dc) override {
-        if (!dc)
-            throw std::invalid_argument("a draw context is required for a frame animation");
-        return g->bufgroups[buf.bufgrp].sets[dc->frameSlot()][buf.bufidx];
-    }
-
-    void releaseWriteBuffer(const BufferRegion& region) override {
-        // TODO: synchronization?
     }
 };
 
@@ -382,8 +381,13 @@ struct RenderGraphBuilder::impl {
             Animation* anim;
             if (a.async)
                 anim = g->animationStore.emplace_back(std::make_unique<AsyncAnimation>(g, bufs[a.bufidx])).get();
-            else
-                anim = g->animationStore.emplace_back(std::make_unique<FrameAnimation>(g, bufs[a.bufidx])).get();
+            else {
+                const auto ref = bufs[a.bufidx];
+                std::vector<BufferRegion> slots;
+                for (auto* slot : g->bufgroups[ref.bufgrp].sets)
+                    slots.push_back(slot[ref.bufidx]);
+                anim = g->animationStore.emplace_back(std::make_unique<FrameAnimation>(g->rg->window(), std::move(slots))).get();
+            }
             g->animations.insert_or_assign(a.animid, anim);
         }
     }
@@ -401,6 +405,9 @@ struct RenderGraphBuilder::impl {
         if (build.requireDefaultTechnique)
             buildDefaultTechnique(g);
         auto bufs = buildBuffers(g);
+        g->rigRanges = build.rigRanges;
+        for (const auto& rig : build.rigs)
+            g->rigStore.push_back(createRig(*g, rig, bufs));
         buildDrawables(g, bufs);
         buildAnimations(g, bufs);
         return std::unique_ptr<RenderGraph>(new RenderGraph(std::move(rgImpl)));
@@ -414,8 +421,11 @@ HOTFISH_PUBLIC RenderGraphBuilder::RenderGraphBuilder(Scene* scene)
 HOTFISH_PUBLIC RenderGraphBuilder::~RenderGraphBuilder() {}
 
 HOTFISH_PUBLIC drawable_id RenderGraphBuilder::addDrawable(SceneNode* node) {
-    auto id = BuildGeometry(pImpl->build).scan(node);
-    pImpl->build.drawables.push_back(id);
+    auto& build = pImpl->build;
+    const auto firstRig = build.rigs.size();
+    auto id = BuildGeometry(build).scan(node);
+    build.drawables.push_back(id);
+    build.rigRanges.emplace(id, std::pair{firstRig, build.rigs.size() - firstRig});
     return id;
 }
 
@@ -436,6 +446,8 @@ HOTFISH_PUBLIC animation_id RenderGraphBuilder::animateVertexAttribute(Mesh* mes
     auto bufidx = found->second;
     if (pImpl->build.buffers[bufidx].external.buffer)
         throw std::invalid_argument("external vertex buffers are updated by their caller");
+    if (pImpl->build.bufgroups[pImpl->build.buffers[bufidx].group].usage.has(BufferUsageFlag::Storage))
+        throw std::invalid_argument("a skinned vertex attribute is updated by its rig");
     auto id = pImpl->build.nextanimid++;
     pImpl->build.bufanims.emplace_back(id, bufidx, async);
     auto model = async ? BufferUpdateModel::Async : BufferUpdateModel::FrameSync;
@@ -453,6 +465,8 @@ void RenderGraphBuilder::bindVertexBuffer(Mesh* mesh, std::string_view attribute
         if (name != attribute)
             continue;
         auto& buffer = build.buffers[index];
+        if (build.bufgroups[buffer.group].usage.has(BufferUsageFlag::Storage))
+            throw std::invalid_argument("a skinned vertex attribute is updated by its rig");
         if (!buffer.stream)
             throw std::logic_error("bind a vertex buffer before creating the render graph");
         if (std::ranges::any_of(build.bufanims, [index](const auto& animation) { return animation.bufidx == index; }))
