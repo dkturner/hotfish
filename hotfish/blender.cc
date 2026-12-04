@@ -3,6 +3,9 @@
 #include <hotfish/scenegraph.hpp>
 #include <hotfish/shadergraph.hpp>
 #include <hotfish/geometry.hpp>
+#include <glm/gtc/matrix_transform.hpp>
+#include <glm/gtc/quaternion.hpp>
+#include <glm/gtc/type_ptr.hpp>
 #include <array>
 #include <cstring>
 #include <fstream>
@@ -311,6 +314,7 @@ class BlenderObject {
     AttributesView attributes() const { return AttributesView(this); }
     
     bool hasAttr(std::string_view fieldName) const {
+        if (m_type == nullptr) return false;
         for (int i = 0; i < m_type->fields.size(); ++ i)
             if (fieldName.compare(m_type->fields[i].name) == 0)
                 return true;
@@ -1285,54 +1289,144 @@ static h::DynamicAttributeSet getLayers(BlenderObject customData, int size) {
     return result;
 }
 
-static void matmul(float L[4][4], float R[4][4], float (&M)[4][4]) {
-    M[0][0] = L[0][0]*R[0][0] + L[1][0]*R[0][1] + L[2][0]*R[0][2] + L[3][0]*R[0][3];
-    M[0][1] = L[0][1]*R[0][0] + L[1][1]*R[0][1] + L[2][1]*R[0][2] + L[3][1]*R[0][3];
-    M[0][2] = L[0][2]*R[0][0] + L[1][2]*R[0][1] + L[2][2]*R[0][2] + L[3][2]*R[0][3];
-    M[0][3] = L[0][3]*R[0][0] + L[1][3]*R[0][1] + L[2][3]*R[0][2] + L[3][3]*R[0][3];
-    M[1][0] = L[0][0]*R[1][0] + L[1][0]*R[1][1] + L[2][0]*R[1][2] + L[3][0]*R[1][3];
-    M[1][1] = L[0][1]*R[1][0] + L[1][1]*R[1][1] + L[2][1]*R[1][2] + L[3][1]*R[1][3];
-    M[1][2] = L[0][2]*R[1][0] + L[1][2]*R[1][1] + L[2][2]*R[1][2] + L[3][2]*R[1][3];
-    M[1][3] = L[0][3]*R[1][0] + L[1][3]*R[1][1] + L[2][3]*R[1][2] + L[3][3]*R[1][3];
-    M[2][0] = L[0][0]*R[2][0] + L[1][0]*R[2][1] + L[2][0]*R[2][2] + L[3][0]*R[2][3];
-    M[2][1] = L[0][1]*R[2][0] + L[1][1]*R[2][1] + L[2][1]*R[2][2] + L[3][1]*R[2][3];
-    M[2][2] = L[0][2]*R[2][0] + L[1][2]*R[2][1] + L[2][2]*R[2][2] + L[3][2]*R[2][3];
-    M[2][3] = L[0][3]*R[2][0] + L[1][3]*R[2][1] + L[2][3]*R[2][2] + L[3][3]*R[2][3];
-    M[3][0] = L[0][0]*R[3][0] + L[1][0]*R[3][1] + L[2][0]*R[3][2] + L[3][0]*R[3][3];
-    M[3][1] = L[0][1]*R[3][0] + L[1][1]*R[3][1] + L[2][1]*R[3][2] + L[3][1]*R[3][3];
-    M[3][2] = L[0][2]*R[3][0] + L[1][2]*R[3][1] + L[2][2]*R[3][2] + L[3][2]*R[3][3];
-    M[3][3] = L[0][3]*R[3][0] + L[1][3]*R[3][1] + L[2][3]*R[3][2] + L[3][3]*R[3][3];
+static glm::mat4 readMatrix(const BlenderArray& array) {
+    glm::mat4 result(1);
+    if (!array.isNull())
+        for (int col = 0; col < 4; ++col)
+            for (int row = 0; row < 4; ++row)
+                result[col][row] = array.floatAt({col, row});
+    return result;
 }
 
-static void copyMatrix(float (&M)[4][4], const BlenderArray& array) {
-    if (array.isNull()) {
-        for (int i = 0; i < 4; ++ i)
-            for (int j = 0; j < 4; ++ j)
-                M[i][j] = (i == j) ? 1 : 0;
+static s::Skin::Matrix copyMatrix(const glm::mat4& matrix) {
+    s::Skin::Matrix result;
+    std::copy_n(glm::value_ptr(matrix), result.size(), result.begin());
+    return result;
+}
+
+static glm::mat4 objectLocalTransform(const BlenderObject& object) {
+    glm::quat rotation(1, 0, 0, 0);
+    const int mode = object["rotmode"];
+    if (mode == 0) {
+        const auto q = object.array("quat").asArray<float>();
+        rotation = glm::normalize(glm::quat(q[0], q[1], q[2], q[3]));
+    } else if (mode == -1) {
+        const auto axis = glm::make_vec3(object.array("rotAxis").asArray<float>());
+        if (glm::dot(axis, axis) > 0)
+            rotation = glm::angleAxis(object["rotAngle"].asFloat(), glm::normalize(axis));
     } else {
-        for (int i = 0; i < 4; ++i)
-            for (int j = 0; j < 4; ++j)
-                M[i][j] = array.floatAt({i, j});
+        constexpr std::array<std::array<int, 3>, 6> orders{{
+            {0, 1, 2}, {0, 2, 1}, {1, 0, 2}, {1, 2, 0}, {2, 0, 1}, {2, 1, 0},
+        }};
+        const auto angles = object.array("rot").asArray<float>();
+        for (const auto index : orders.at(mode - 1)) {
+            glm::vec3 axis(0);
+            axis[index] = 1;
+            rotation = glm::angleAxis(angles[index], axis) * rotation;
+        }
     }
+    const auto location = glm::make_vec3(object.array("loc").asArray<float>());
+    const auto scale = glm::make_vec3(object.array("size").asArray<float>());
+    const auto parentInverse = readMatrix(object.array("parentinv"));
+    return parentInverse * glm::translate(glm::mat4(1), location)
+           * glm::mat4_cast(rotation) * glm::scale(glm::mat4(1), scale);
 }
 
-static void rotateQuat(float (&M)[4][4], const float* q) {
-    throw std::logic_error("not implemented");
-}
-
-static void rotateCols(float (&M)[4][4], int j1, int j2, float a) {
-    auto c = std::cos(a);
-    auto s = std::sin(a);
-    for (int i = 0; i < 4; ++ i) {
-        float c1 =  c * M[j1][i] + s * M[j2][i];
-        float c2 = -s * M[j1][i] + c * M[j2][i];
-        M[j1][i] = c1;
-        M[j2][i] = c2;
+static BlenderObject findArmature(const BlenderObject& object) {
+    constexpr int renderEnabled = 1 << 1; // eModifierMode_Render
+    constexpr int useVertexGroups = 1 << 0; // ARM_DEF_VGROUP
+    auto modifier = object.obj("modifiers").obj("first");
+    while (!modifier.isNull()) {
+        const auto header = modifier.isType("ModifierData") ? modifier : modifier.obj("modifier");
+        if (modifier.isType("ArmatureModifierData") &&
+            (int(header["mode"]) & renderEnabled) && (int(modifier["deformflag"]) & useVertexGroups)) {
+            const auto target = modifier.obj("object");
+            const auto armature = target.obj("data");
+            if (!armature.isNull() && armature.isType("bArmature"))
+                return target;
+        }
+        modifier = header.obj("next");
     }
+    return BlenderObject::Null;
 }
 
-static void rotateAxisAngle(float (&M)[4][4], float a, const float* x) {
-    throw std::logic_error("not implemented");
+struct BlenderArmature {
+    std::vector<s::Skin::Joint> joints;
+    std::vector<glm::mat4> inverseRest;
+    std::unordered_map<std::string, uint32_t> deformJoints;
+
+    void readBones(BlenderList bones, int32_t parent, const glm::mat4& parentInverse) {
+        constexpr int noDeform = 1 << 12; // BONE_NO_DEFORM
+        for (const auto& bone : bones) {
+            const auto rest = readMatrix(bone.array("arm_mat"));
+            const auto local = parentInverse * rest;
+            const auto rotation = glm::normalize(glm::quat_cast(glm::mat3(local)));
+            const auto index = static_cast<int32_t>(joints.size());
+            auto& joint = joints.emplace_back();
+            joint.name = bone["name"].str();
+            joint.parent = parent;
+            joint.restPose.translation = {local[3].x, local[3].y, local[3].z};
+            joint.restPose.rotation = {rotation.x, rotation.y, rotation.z, rotation.w};
+            const auto inverse = glm::inverse(rest);
+            inverseRest.push_back(inverse);
+            if (!(int(bone["flag"]) & noDeform))
+                deformJoints.emplace(joint.name, index);
+            readBones(bone["childbase"], index, inverse);
+        }
+    }
+};
+
+static BlenderArray deformVertices(const BlenderObject& mesh, int count) {
+    constexpr int deformVertLayer = 2; // CD_MDEFORMVERT
+    auto layers = mesh.obj("vdata").array("layers");
+    for (int i = 0; i < layers.size(); ++i) {
+        const auto layer = layers[i];
+        if (int(layer["type"]) == deformVertLayer)
+            return layer["data"].asArray("MDeformVert", count);
+    }
+    return mesh.array("dvert");
+}
+
+static bool readVertexWeights(const BlenderObject& object, const BlenderObject& mesh,
+                              const BlenderArmature& armature, h::DynamicAttributeSet& vertices) {
+    auto deform = deformVertices(mesh, vertices.size());
+    if (deform.size() == 0)
+        return false;
+    if (deform.size() != vertices.size())
+        throw std::runtime_error("Blender deform vertex count differs from mesh vertex count");
+    BlenderList names = mesh.hasAttr("vertex_group_names") ? mesh["vertex_group_names"] : object["defbase"];
+    std::vector<int32_t> groupJoints;
+    for (const auto& group : names) {
+        const auto found = armature.deformJoints.find(group["name"].str());
+        groupJoints.push_back(found == armature.deformJoints.end() ? -1 : int32_t(found->second));
+    }
+
+    using JointIndices = std::array<uint32_t, 4>;
+    std::vector<h::DynamicAttributeSet::PropArrayRef<JointIndices>> joints;
+    std::vector<h::DynamicAttributeSet::PropArrayRef<h::Vec4f>> weights;
+    for (int v = 0; v < deform.size(); ++v) {
+        auto influences = deform[v].array("dw");
+        size_t influence = 0;
+        for (int i = 0; i < influences.size(); ++i) {
+            const auto entry = influences[i];
+            const int group = entry["def_nr"];
+            const float weight = entry["weight"].asFloat();
+            if (group < 0 || size_t(group) >= groupJoints.size() ||
+                groupJoints[group] < 0 || !std::isfinite(weight) || weight <= 0)
+                continue;
+            const auto set = influence / 4;
+            const auto component = influence % 4;
+            if (set == joints.size()) {
+                const auto suffix = "[" + std::to_string(set) + "]";
+                joints.push_back(vertices.addProperty<JointIndices>("joints" + suffix));
+                weights.push_back(vertices.addProperty<h::Vec4f>("weights" + suffix));
+            }
+            joints[set][v][component] = groupJoints[group];
+            weights[set][v][component] = weight;
+            ++influence;
+        }
+    }
+    return !joints.empty();
 }
 
 struct TextureReader {
@@ -1630,7 +1724,9 @@ struct SceneReader {
     TechniqueCache teqCache;
     TextureReader texReader;
     std::unordered_map<const void*, s::Apply*> gobjects;
-    std::unordered_map<const void*, const void*> parents;
+    std::vector<BlenderObject> objects;
+    std::unordered_map<const void*, glm::mat4> worldTransforms;
+    std::unordered_map<const void*, BlenderArmature> armatures;
     std::unordered_map<const void*, s::Material*> materials;
     s::Apply* curObject;
     s::Material* curMat;
@@ -1655,14 +1751,54 @@ struct SceneReader {
         return mat;
     }
 
-    s::Mesh* readMesh(s::Apply* owner, const BlenderObject& data) {
+    glm::mat4 worldTransform(const BlenderObject& object) {
+        if (object.isNull())
+            return glm::mat4(1);
+        const auto found = worldTransforms.find(object.objPtr());
+        if (found != worldTransforms.end())
+            return found->second;
+        const auto world = worldTransform(object.obj("parent")) * objectLocalTransform(object);
+        worldTransforms.emplace(object.objPtr(), world);
+        return world;
+    }
+
+    std::shared_ptr<s::Skin> readSkin(const BlenderObject& object, const BlenderObject& mesh,
+                                      h::DynamicAttributeSet& vertices) {
+        const auto target = findArmature(object);
+        if (target.isNull())
+            return {};
+        auto [entry, inserted] = armatures.try_emplace(target.objPtr());
+        auto& armature = entry->second;
+        if (inserted)
+            armature.readBones(target.obj("data")["bonebase"], -1, glm::mat4(1));
+        if (!readVertexWeights(object, mesh, armature, vertices))
+            return {};
+
+        const auto meshWorld = worldTransform(object);
+        const auto armatureWorld = worldTransform(target);
+        // Bind from mesh space into each bone's rest space. Posing produces
+        // scene-space joints, so skinning must bring the result back to the mesh.
+        const auto meshToArmature = glm::inverse(armatureWorld) * meshWorld;
+        auto skin = std::make_shared<s::Skin>();
+        skin->sceneToMesh = copyMatrix(glm::inverse(meshWorld));
+        skin->joints = armature.joints;
+        for (size_t i = 0; i < skin->joints.size(); ++i) {
+            auto& joint = skin->joints[i];
+            if (joint.parent == -1)
+                joint.parentTransform = copyMatrix(armatureWorld);
+            joint.inverseBind = copyMatrix(armature.inverseRest[i] * meshToArmature);
+        }
+        return skin;
+    }
+
+    void readMesh(s::Apply* owner, const BlenderObject& object, const BlenderObject& data) {
         auto matarr = data.array("mat");
         std::vector<s::Material*> mats;
         mats.resize(matarr.size());
         bool needTangents = false;
         for (int i = 0; i < matarr.size(); ++ i) {
             auto matdef = matarr.objectAt(i);
-            if (matdef.isNull() || matbits[i])
+            if (i < obMats.size() && (matdef.isNull() || (matbits && matbits[i])))
                 mats[i] = obMats[i];
             else if (!matdef.isNull())
                 mats[i] = readMaterial(matdef);
@@ -1714,14 +1850,12 @@ struct SceneReader {
             meshData.polygons.resize(totpoly);
         if (data.hasAttr("edata"))
             meshData.edges = getLayers(data["edata"], totedge);
-        // vertex_group_names
         if (data.hasAttr("poly_offset_indices")) {
             auto off = data.array("poly_offset_indices").asArray<int32_t>();
             meshData.loops.resize(totpoly);
             meshData.p2l_ofs.resize(totpoly + 1);
             for (int i = 0; i < totpoly + 1; ++i) meshData.p2l_ofs[i] = i;
-            meshData.l2c_ofs.insert(meshData.l2c_ofs.end(), off + 1,
-                                    off + totpoly + 2);
+            meshData.l2c_ofs.assign(off, off + totpoly + 1);
         } else {
             // compute offsets from totloop in mpoly
             BlenderArray mpoly = data.array("mpoly");
@@ -1751,13 +1885,20 @@ struct SceneReader {
             for (int i = 0; i < totloop; ++ i)
                 data[i] = g::Vec2(data[i].x, 1 - data[i].y);
         }
+        auto skin = readSkin(object, data, meshData.vertices);
         auto polymesh = std::make_unique<g::PolygonMesh>(meshData);
         // if (needTangents)...
         auto normals = polymesh->calculateCornerNormals();
         polymesh->corners.addProperty("normal", normals);
         hf_dbg("blender", "loaded mesh {0}:{1} with {2} polygons", owner->name,
                data.obj("id")["name"].str().substr(2), totpoly);
-        return scene->add<s::Mesh>(std::move(polymesh));
+        if (skin) {
+            auto* skinnedMesh = scene->add<s::Apply>();
+            skinnedMesh->setSkin(std::move(skin));
+            owner->then(skinnedMesh);
+            owner = skinnedMesh;
+        }
+        owner->then(scene->add<s::Mesh>(std::move(polymesh)));
 #if false
         // legacy code that generates hard triangulated meshes
         auto sumo = g::PolygonMesh(meshData);
@@ -1865,90 +2006,25 @@ struct SceneReader {
     }
 
     void readObject(const BlenderObject& gobj) {
-        if (gobj.hasAttr("ob")) {
-            BlenderObject ob = gobj["ob"];
-            auto id = ob.obj("id");
-            std::string name = id["name"].str().substr(2);
-            auto apply = scene->add<hotfish::scene::Apply>();
-            apply->name = name;
-            std::cout << "read object " << apply->name << std::endl;
-            auto mats = ob.array("mat");
-            obMats.clear();
-            obMats.resize(mats.size());
-            for (int i = 0; i < mats.size(); ++ i) {
-                auto mat = mats.objectAt(i);
-                if (!mat.isNull())
-                    obMats[i] = readMaterial(mat);
-            }
-            matbits = ob.array("matbits").asArray<char>();
-            auto xf = scene->add<hotfish::scene::Transform>();
-            float obmat[4][4];
-            float parentinv[4][4];
-            for (int i = 0; i < 4; ++ i)
-                for (int j = 0; j < 4; ++ j)
-                    obmat[i][j] = (i == j) ? 1 : 0;
-            auto loc = ob.array("loc");
-            obmat[3][0] = loc.floatAt({0});
-            obmat[3][1] = loc.floatAt({1});
-            obmat[3][2] = loc.floatAt({2});
-            int rotMode = ob["rotmode"];
-            auto rot = ob.array("rot");
-            switch (rotMode) {
-                case 0:
-                    rotateQuat(obmat, ob.array("quat").asArray<float>());
-                    break;
-                case 1:  // xyz
-                    rotateCols(obmat, 1, 2, rot.floatAt({0}));
-                    rotateCols(obmat, 0, 2, rot.floatAt({1}));
-                    rotateCols(obmat, 0, 1, rot.floatAt({2}));
-                    break;
-                case 2:  // xzy
-                    rotateCols(obmat, 1, 2, rot.floatAt({0}));
-                    rotateCols(obmat, 0, 1, rot.floatAt({1}));
-                    rotateCols(obmat, 0, 2, rot.floatAt({2}));
-                    break;
-                case 3:  // yxz
-                    rotateCols(obmat, 0, 2, rot.floatAt({0}));
-                    rotateCols(obmat, 1, 2, rot.floatAt({1}));
-                    rotateCols(obmat, 0, 1, rot.floatAt({2}));
-                    break;
-                case 4:  // yzx
-                    rotateCols(obmat, 0, 2, rot.floatAt({0}));
-                    rotateCols(obmat, 0, 1, rot.floatAt({1}));
-                    rotateCols(obmat, 1, 2, rot.floatAt({2}));
-                    break;
-                case 5:  // zxy
-                    rotateCols(obmat, 1, 2, rot.floatAt({0}));
-                    rotateCols(obmat, 0, 2, rot.floatAt({1}));
-                    rotateCols(obmat, 0, 1, rot.floatAt({2}));
-                    break;
-                case 6:  // zyx
-                    rotateCols(obmat, 0, 1, rot.floatAt({0}));
-                    rotateCols(obmat, 0, 2, rot.floatAt({1}));
-                    rotateCols(obmat, 1, 2, rot.floatAt({2}));
-                    break;
-                case -1:
-                    rotateAxisAngle(obmat, ob["rotAngle"], ob.array("rotAxis").asArray<float>());
-                    break;
-            }
-            auto scale = ob.array("size").asArray<float>();
-            for (int j = 0; j < 3; ++ j)
-                for (int i = 0; i < 4; ++ i)
-                    obmat[j][i] *= scale[j];
-            // todo: delta transform?
-            copyMatrix(parentinv, ob.array("parentinv"));
-            float M[4][4];
-            matmul(parentinv, obmat, M);
-            xf->set(M);
-            apply->set(xf);
-            if (ob.hasAttr("data")) {
-                BlenderObject data = ob["data"];
-                if (data.isType("Mesh"))
-                    apply->then(readMesh(apply, data));
-            }
-            gobjects.insert_or_assign(ob.objPtr(), apply);
-            parents.insert_or_assign(ob.objPtr(), ob.obj("parent").objPtr());
+        const auto ob = gobj.obj("ob");
+        if (ob.isNull() || gobjects.contains(ob.objPtr()))
+            return;
+        auto* apply = scene->add<s::Apply>(ob.obj("id")["name"].str().substr(2));
+        gobjects.emplace(ob.objPtr(), apply);
+        objects.push_back(ob);
+        std::cout << "read object " << apply->name << std::endl;
+        auto mats = ob.array("mat");
+        obMats.clear();
+        obMats.resize(mats.size());
+        for (int i = 0; i < mats.size(); ++i) {
+            const auto mat = mats.objectAt(i);
+            if (!mat.isNull())
+                obMats[i] = readMaterial(mat);
         }
+        matbits = ob.array("matbits").asArray<char>();
+        const auto data = ob.obj("data");
+        if (!data.isNull() && data.isType("Mesh") && int(data["totpoly"]) > 0)
+            readMesh(apply, ob, data);
     }
 
     void readCollection(const BlenderObject& collection) {
@@ -1978,11 +2054,18 @@ struct SceneReader {
             }
         }
         auto root = scene->add<s::Parallel>();
-        for (auto p : parents)
-            if (p.second == nullptr)
-                root->add(gobjects[p.first]);
+        for (const auto& ob : objects) {
+            auto* node = gobjects.at(ob.objPtr());
+            const auto parent = gobjects.find(ob.obj("parent").objPtr());
+            const auto matrix = parent == gobjects.end() ? worldTransform(ob) : objectLocalTransform(ob);
+            auto* transform = scene->add<s::Transform>();
+            transform->set(matrix);
+            node->set(transform);
+            if (parent == gobjects.end())
+                root->add(node);
             else
-                gobjects[p.second]->then(gobjects[p.first]);
+                parent->second->then(node);
+        }
         return root;
     }
 };

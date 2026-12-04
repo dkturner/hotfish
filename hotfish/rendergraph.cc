@@ -172,6 +172,10 @@ Rig* RenderGraph::rig(drawable_id id, size_t index) {
     return resources.rigStore.at(start + index).get();
 }
 
+size_t RenderGraph::rigCount(drawable_id id) const {
+    return pImpl->resources.rigRanges.at(id).second;
+}
+
 HOTFISH_PUBLIC Window* RenderGraph::window() const {
     return pImpl->resources.rg->window();
 }

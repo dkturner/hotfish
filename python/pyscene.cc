@@ -402,6 +402,8 @@ void bindScene(py::module_& root) {
              HF_DOC(hotfish::scene::RenderGraph::animation), py::arg("id"), Policy::reference_internal)
         .def("rig", &RenderGraph::rig, HF_DOC(hotfish::scene::RenderGraph::rig),
              py::arg("drawable"), py::arg("index") = 0, Policy::reference_internal)
+        .def("rigCount", &RenderGraph::rigCount, HF_DOC(hotfish::scene::RenderGraph::rigCount),
+             py::arg("drawable"))
         .def("camera", [](RenderGraph& graph, const Matrix& matrix) { graph.camera(matrix); },
              py::arg("view"), "Set a view matrix as four columns of four floats.")
         .def("camera", [](RenderGraph& graph, const Vec3& position, const Vec3& target,

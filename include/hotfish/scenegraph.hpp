@@ -253,6 +253,8 @@ public:
     HOTFISH_PUBLIC Animation* animation(animation_id id);
     /// Get the skin instance at the given index within a drawable.
     HOTFISH_PUBLIC Rig* rig(drawable_id id, size_t index = 0);
+    /// Get the number of skin instances within a drawable.
+    HOTFISH_PUBLIC size_t rigCount(drawable_id id) const;
 
     /// @brief Retrieve a set of drawables by their IDs
     template <typename ...Ids>
@@ -868,6 +870,11 @@ public:
         return loadWavefrontObj(*file);
     }
     /// @brief Load a Blender file from a stream, with a resolver for external resources
+    /// Imports the rest skeleton and bone vertex-group weights from the first
+    /// render-enabled Armature modifier that uses vertex groups on each mesh.
+    /// Each weighted mesh has a rig in its own bind space and uses linear blend
+    /// skinning. Blender pose animation and the modifier's other deformation
+    /// settings are outside the scope of this importer.
     HOTFISH_PUBLIC SceneNode* loadBlender(std::istream& stream, resource_resolver_t resolver);
     /// @brief Load a Blender file from a stream
     SceneNode* loadBlender(std::istream& stream) { return loadBlender(stream, ResourceCollection::fileResolver()); }
@@ -1809,8 +1816,7 @@ private:
 
     std::vector<VertexAttribute> geometryVertexAttributes() const {
         std::vector<VertexAttribute> va;
-        DynamicAttributeSet& set = polymesh ? polymesh->corners : trimesh->vertices;
-        if (polymesh) va.emplace_back(DTypeVec{DType::float32, 3}, "position");
+        auto& set = trimesh->vertices;
         for (auto p : set.attributes()) {
             if (set.attributeIsType<Vec3f>(p))
                 va.emplace_back(DTypeVec{DType::float32, 3}, p);
@@ -1820,6 +1826,8 @@ private:
                 va.emplace_back(DTypeVec{DType::float32, 4}, p);
             else if (set.attributeIsType<float>(p))
                 va.emplace_back(DTypeVec{DType::float32, 1}, p);
+            else if (set.attributeIsType<std::array<uint32_t, 4>>(p))
+                va.emplace_back(DTypeVec{DType::uint32, 4}, p);
         }
         return va;
     }
@@ -1842,6 +1850,18 @@ private:
         }
     }
 
+    template <typename T>
+    void copyVertexAttribute(std::string_view name) {
+        auto source = polymesh->vertices.property<T>(name);
+        auto target = trimesh->vertices.addProperty<T>(name);
+        auto previous = copyattrs;
+        copyattrs = [this, previous, source, target]() mutable {
+            previous();
+            for (size_t i = 0; i < p2tmap.r2t.size(); ++i)
+                target[i] = source[p2tmap.r2t[i]];
+        };
+    }
+
     void polyToTri() {
         copyattrs = [this]() mutable {
             auto vp = polymesh->positions();
@@ -1857,6 +1877,12 @@ private:
             update_pred<Vec3f>(va, set, pred);
             update_pred<Vec4f>(va, set, pred);
             update_pred<float>(va, set, pred);
+        }
+        for (auto name : polymesh->vertices.attributes()) {
+            if (name.starts_with("joints[") && polymesh->vertices.attributeIsType<std::array<uint32_t, 4>>(name))
+                copyVertexAttribute<std::array<uint32_t, 4>>(name);
+            else if (name.starts_with("weights[") && polymesh->vertices.attributeIsType<Vec4f>(name))
+                copyVertexAttribute<Vec4f>(name);
         }
         p2tmap = polymesh->vertexSplit(pred);
         auto& c2r = p2tmap.c2r;

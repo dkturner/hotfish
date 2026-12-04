@@ -4,6 +4,7 @@ project(hotfish_tests)
 
 set(test_LIST
     geometry
+    blender
     threading
     linalg
     tensor
@@ -21,6 +22,10 @@ foreach(TEST IN LISTS test_LIST)
     target_link_libraries(${TEST}_tests PRIVATE hotfish)
     add_test(NAME ${TEST}_tests COMMAND ${TEST}_tests)
 endforeach()
+
+target_link_libraries(blender_tests PRIVATE glm::glm)
+target_compile_definitions(blender_tests PRIVATE
+    HOTFISH_BLENDER_TEST_ASSET="${PROJECT_SOURCE_DIR}/../samples/basic-male-cc.blend")
 
 target_compile_definitions(canvas_tests PRIVATE
     HOTFISH_CANVAS_TEST_ASSETS="${PROJECT_SOURCE_DIR}/../samples"

@@ -32,7 +32,7 @@ constexpr int stride = width + 1;
 constexpr float spacing = 1.15f / width;
 
 Vec3f startingPosition(int x, int y) {
-    return {(x - width / 2.0f) * spacing, 0.17f + 0.0025f * y, 1.43f - y * spacing};
+    return {(x - width / 2.0f) * spacing, 0.145f + 0.0025f * y, 1.56f - y * spacing};
 }
 constexpr auto timeStep = std::chrono::duration<double>(1.0 / 480);
 constexpr uint32_t maxSubsteps = 24;
@@ -218,7 +218,7 @@ public:
 
     void attach(ResourceGroup& resources, Rig& rig, const std::vector<glm::mat4>& rest) {
         this->rig = &rig;
-        const auto chest = rig.jointIndex("Bone.002");
+        const auto chest = rig.jointIndex("Spine1");
         const auto inverseChest = glm::inverse(rest[chest]);
         std::vector<glm::vec4> localAnchors;
         std::vector<float> pinWeights;
@@ -233,7 +233,7 @@ public:
         upload(anchors, localAnchors);
         upload(pins, pinWeights);
         integrate.emplace(compileStep(resources, vertexCount, springCount, rig.joints().size(),
-                                      rig.jointIndex("Bone"), chest));
+                                      rig.jointIndex("Hips"), chest));
     }
 
     void record(DrawContext& frame, uint32_t substeps) {
@@ -291,7 +291,7 @@ std::vector<glm::mat4> restTransforms(const Rig& rig) {
 class Walk {
 public:
     Walk(ResourceGroup& resources, Rig& rig, const std::vector<glm::mat4>& rest)
-        : rig(rig), shape{static_cast<uint32_t>(rig.joints().size()), 10}, program(makeProgram(resources, shape)) {
+        : shape{static_cast<uint32_t>(rig.joints().size()), 10}, program(makeProgram(resources, shape)) {
         constexpr float pi = std::numbers::pi_v<float>;
         for (int beat = 0; beat < 4; ++beat) {
             const float phase = pi * beat / 2;
@@ -307,17 +307,17 @@ public:
                 const auto rotation = glm::normalize(glm::quat(q[3], q[0], q[1], q[2]) * glm::angleAxis(angle, axis));
                 q = {rotation.x, rotation.y, rotation.z, rotation.w};
             };
-            bend("UpperLeg_L", -0.37f * stride + 0.16f * std::max(lift, 0.0f));
-            bend("UpperLeg_R", 0.37f * stride + 0.16f * std::max(-lift, 0.0f));
-            bend("LowerLeg_L", 0.10f + 0.70f * std::max(-lift, 0.0f));
-            bend("LowerLeg_R", 0.10f + 0.70f * std::max(lift, 0.0f));
-            bend("Foot_L", -0.22f * std::max(-lift, 0.0f));
-            bend("Foot_R", -0.22f * std::max(lift, 0.0f));
-            bend("UpperArm_L", 0.27f * stride);
-            bend("UpperArm_R", -0.27f * stride);
-            bend("LowerArm_L", -0.20f - 0.10f * stride);
-            bend("LowerArm_R", -0.20f + 0.10f * stride);
-            auto& hips = pose[rig.jointIndex("Bone")].translation;
+            bend("LeftUpLeg", -0.37f * stride + 0.16f * std::max(lift, 0.0f));
+            bend("RightUpLeg", 0.37f * stride + 0.16f * std::max(-lift, 0.0f));
+            bend("LeftLeg", 0.10f + 0.70f * std::max(-lift, 0.0f));
+            bend("RightLeg", 0.10f + 0.70f * std::max(lift, 0.0f));
+            bend("LeftFoot", -0.22f * std::max(-lift, 0.0f));
+            bend("RightFoot", -0.22f * std::max(lift, 0.0f));
+            bend("LeftArm", 0.27f * stride);
+            bend("RightArm", -0.27f * stride);
+            bend("LeftForeArm", -0.20f - 0.10f * stride);
+            bend("RightForeArm", -0.20f + 0.10f * stride);
+            auto& hips = pose[rig.jointIndex("Hips")].translation;
             hips[0] += 0.028f * stride;
             hips[2] += 0.035f * std::abs(lift);
             auto& key = keys.emplace_back(resources, shape);
@@ -325,18 +325,20 @@ public:
         }
     }
 
-    void record(DrawContext& frame, float seconds) {
+    void record(DrawContext& frame, float seconds, std::span<Rig* const> rigs) {
         const float cycle = std::fmod(seconds * 4.0f / 1.05f, 4.0f);
         const auto beat = static_cast<unsigned>(cycle);
         const float blend = cycle - beat;
-        const auto target = rig.poseAnimation().beginWrite(&frame);
-        program.record(frame, std::array<tensor::Argument, 3>{keys[beat].view(), keys[(beat + 1) % 4].view(), blend},
-                       std::array{tensor::TensorView(target.region, shape)});
-        rig.record(frame, false);
+        const std::array<tensor::Argument, 3> inputs{keys[beat].view(), keys[(beat + 1) % 4].view(), blend};
+        // All six meshes bind to the same Blender skeleton, each in its own mesh space.
+        for (auto* rig : rigs) {
+            const auto target = rig->poseAnimation().beginWrite(&frame);
+            program.record(frame, inputs, std::array{tensor::TensorView(target.region, shape)});
+            rig->record(frame, false);
+        }
     }
 
 private:
-    Rig& rig;
     tensor::Shape shape;
     tensor::Program program;
     std::vector<tensor::Tensor> keys;
@@ -368,7 +370,7 @@ int main(int argc, char** argv) {
     Diagnostics::enable(std::cerr);
     auto window = Window::create(validationEnabled, "Cloth demo", 1600, 900);
     Scene scene;
-    auto* riggedModel = scene.loadglTF("low_poly_rigged_human.glb");
+    auto* riggedModel = scene.loadBlender("basic-male-cc.blend");
     auto* skybox = scene.add<Horizon>(scene.builtinTechnique("skybox"));
     auto meshData = makeMesh();
     Cloth simulation(*window, *meshData, Topology(*meshData));
@@ -383,7 +385,12 @@ int main(int argc, char** argv) {
     auto graph = builder->create(window.get());
     const glm::vec3 eye(2.15f, -3.35f, 1.9f), target(0, 0, 0.9f);
     graph->camera(eye, target, glm::vec3(0, 0, 1));
-    auto& rig = *graph->rig(modelId);
+    std::vector<Rig*> rigs;
+    for (size_t i = 0; i < graph->rigCount(modelId); ++i)
+        rigs.push_back(graph->rig(modelId, i));
+    if (rigs.empty())
+        throw std::runtime_error("the cloth model has no imported armature");
+    auto& rig = *rigs.front();
     const auto rest = restTransforms(rig);
     Walk walk(*window, rig, rest);
     simulation.attach(*window, rig, rest);
@@ -405,7 +412,7 @@ int main(int argc, char** argv) {
         last = now;
         const auto substeps = static_cast<uint32_t>(elapsed / timeStep);
         elapsed -= substeps * timeStep;
-        walk.record(*frame, std::chrono::duration<float>(now - start).count());
+        walk.record(*frame, std::chrono::duration<float>(now - start).count(), rigs);
         simulation.record(*frame, substeps);
         background->draw(frame);
         model->draw(frame);
