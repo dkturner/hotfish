@@ -504,8 +504,8 @@ public:
     void visit(TextureSample* node) override {
         if (!node->rgba.isConnected()) return;
         str << declare(&node->rgba) << " = (" << input(node->image) << " < 0 ? "
-            << input(node->defaultColor) << " : texture(samplers["
-            << input(node->image) << "], " << input(node->uv) << "));"
+            << input(node->defaultColor) << " : sampleSceneTexture("
+            << input(node->image) << ", " << input(node->uv) << "));"
             << std::endl;
     }
     void visit(NormalMap* node) override {

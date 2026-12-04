@@ -56,7 +56,18 @@ layout(std430, set = 0, binding = 1) buffer LightBuffer {
     Light lights[];
 };
 
-layout(set = 0, binding = 2) uniform sampler2D samplers[];
+#ifndef HOTFISH_TEXTURE_COUNT
+#define HOTFISH_TEXTURE_COUNT
+#endif
+layout(set = 0, binding = 2) uniform sampler2D samplers[HOTFISH_TEXTURE_COUNT];
+
+vec4 sampleSceneTexture(int index, vec2 uv) {
+#ifdef HOTFISH_STATIC_TEXTURE_ACCESS
+    HOTFISH_STATIC_TEXTURE_ACCESS
+#else
+    return texture(samplers[index], uv);
+#endif
+}
 
 
 float phongShading(vec4 material, vec3 eyeDir, vec3 lightDir, vec3 normal) {

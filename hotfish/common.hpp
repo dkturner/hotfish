@@ -395,6 +395,15 @@ private:
 
 class HOTFISH_LOCAL IVulkanWindow : public hotfish::Window, public IVulkanDevice {
    public:
+    struct {
+        bool samplerAnisotropy = false;
+        bool nullDescriptor = false;
+        bool runtimeDescriptorArray = false;
+        bool sampledImageArrayDynamicIndexing = false;
+        bool fragmentShaderBarycentric = false;
+        VkExternalSemaphoreHandleTypeFlags cudaSemaphoreHandles = 0;
+    } features;
+
     virtual uint8_t* vkDeviceUUID() = 0;
     virtual VkSurfaceKHR vkSurface() = 0;
     virtual const QueueFamilyIndices& vkQueueIndices() = 0;

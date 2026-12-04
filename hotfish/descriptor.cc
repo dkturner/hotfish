@@ -36,6 +36,7 @@ struct DescriptorBindings {
     std::vector<TextureBinding> textures;
     std::vector<AttachmentBinding> attachments;
     std::vector<IVulkanImage*> sampledTargets;
+    IBuffer* emptyBuffer = nullptr;
 };
 
 using DisposalCallbacks = std::list<std::function<void(hotfish::DescriptorSet*)>>;
@@ -195,10 +196,11 @@ private:
         imageInfos.reserve(bindings.textures.size() + bindings.attachments.size());
 
         for (const auto& binding : bindings.buffers) {
+            auto* buffer = binding.buffer ? binding.buffer : bindings.emptyBuffer;
             bufferInfos.push_back({
-                .buffer = binding.buffer ? binding.buffer->vkBuffer : VK_NULL_HANDLE,
+                .buffer = buffer ? buffer->vkBuffer : VK_NULL_HANDLE,
                 .offset = binding.offsetForSlot(slot),
-                .range = binding.buffer ? binding.size : VK_WHOLE_SIZE,
+                .range = binding.buffer ? binding.size : buffer ? buffer->size() : VK_WHOLE_SIZE,
             });
             writes.push_back({
                 .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
@@ -381,6 +383,15 @@ private:
         auto* internal = static_cast<IBuffer*>(buffer);
         if (internal)
             track(*internal);
+        else if (!window->features.nullDescriptor && !bindings.emptyBuffer) {
+            // A short range keeps empty arrays, such as the scene's light list, empty.
+            constexpr char zero[sizeof(uint32_t)]{};
+            using Flag = hotfish::BufferUsageFlag;
+            auto* empty = resourceGroup->allocateBuffer(sizeof(zero), Flag::Uniform | Flag::Storage | Flag::Shared);
+            empty->setData(0, zero, sizeof(zero));
+            bindings.emptyBuffer = static_cast<IBuffer*>(empty);
+            track(*bindings.emptyBuffer);
+        }
         auto binding = addLayoutBinding(type, 1);
         bindings.buffers.push_back({binding, type, internal, size, offset, stride});
         return binding;
@@ -410,8 +421,9 @@ private:
             .addressModeU = VK_SAMPLER_ADDRESS_MODE_REPEAT,
             .addressModeV = VK_SAMPLER_ADDRESS_MODE_REPEAT,
             .addressModeW = VK_SAMPLER_ADDRESS_MODE_REPEAT,
-            .anisotropyEnable = VK_TRUE,
-            .maxAnisotropy = window->vkDeviceProperties()->limits.maxSamplerAnisotropy,
+            .anisotropyEnable = window->features.samplerAnisotropy,
+            .maxAnisotropy = window->features.samplerAnisotropy ?
+                window->vkDeviceProperties()->limits.maxSamplerAnisotropy : 1.0f,
             .compareOp = VK_COMPARE_OP_ALWAYS,
             .borderColor = VK_BORDER_COLOR_INT_OPAQUE_BLACK,
         };

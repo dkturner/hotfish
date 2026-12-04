@@ -7,20 +7,14 @@
 class VulkanTimelineSemaphore : public ISemaphore {
    public:
     VulkanTimelineSemaphore(IVulkanDevice* window, IResourceGroup* resourceGroup, uint64_t initialValue) {
+        auto* presentation = dynamic_cast<IVulkanWindow*>(window);
         VkExportSemaphoreCreateInfo exportable{
             .sType = VK_STRUCTURE_TYPE_EXPORT_SEMAPHORE_CREATE_INFO,
-            .pNext = nullptr,
-            .handleTypes =
-#ifdef _WIN64
-                VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_WIN32_BIT |
-                VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_WIN32_KMT_BIT
-#else
-                VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_FD_BIT
-#endif
+            .handleTypes = presentation ? presentation->features.cudaSemaphoreHandles : 0,
         };
         VkSemaphoreTypeCreateInfo tci {
             .sType = VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO,
-            .pNext = dynamic_cast<IVulkanWindow*>(window) ? &exportable : nullptr,
+            .pNext = exportable.handleTypes ? &exportable : nullptr,
             .semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE,
             .initialValue = initialValue,
         };
@@ -29,8 +23,7 @@ class VulkanTimelineSemaphore : public ISemaphore {
             .pNext = &tci,
             .flags = 0
         };
-        if (vkCreateSemaphore(window->vkDevice, &ci, nullptr, &this->vkSemaphore) != VK_SUCCESS)
-            throw std::runtime_error("Failed to create semaphore");
+        guard_config("creating timeline semaphore", vkCreateSemaphore(window->vkDevice, &ci, nullptr, &vkSemaphore));
         this->window = window;
     }
 

@@ -5,6 +5,8 @@
 
 Hotfish is a C++20 and Python library for drawing 3D scenes, adding 2D interfaces, and using GPU calculations in a rendered frame. It uses Vulkan 1.3. Running a built package requires a compatible Vulkan driver and runtime. Windowed examples need a desktop session. The Linux builds use X11.
 
+Windows can render on integrated GPUs and software Vulkan drivers that support presentation. When fragment shader barycentrics are unavailable, the built-in wireframe technique renders a solid shaded surface.
+
 ## Quickstart
 
 ### Python
@@ -113,6 +115,8 @@ The wheel includes the Hotfish DLL and requires a Vulkan 1.3 driver.
 Building the `_hotfish` target stages an importable package in the build directory's `python` subdirectory. Source builds require Python 3.10 or newer.
 
 Build a local wheel with `python -m build --wheel`. The distribution workflow builds a C++ SDK archive and `manylinux_2_39_x86_64` wheels, repairs the wheels with auditwheel, and tests each installed artifact outside the checkout. [Distribution workflow](https://github.com/dkturner/hotfish/blob/main/.github/workflows/distribution.yml)
+
+On Linux x86-64, run `python build_wheels.py <conda-env>` to build a wheel for a Conda environment and repair it for `manylinux_2_39_x86_64` before saving it to `wheelhouse/`. The script uses `auditwheel` and `patchelf` from `PATH` when available and installs them in a temporary virtual environment otherwise.
 
 Python docstrings come from Doxygen comments in the public C++ headers. In a binding, use `HF_DOC(hotfish::Type::member)` or supply a parameter list such as `HF_DOC(hotfish::Window::cursorMode, "(CursorMode)")` to select an overload. With Doxygen installed, CMake regenerates the docstrings as part of the Python build, including when `HOTFISH_BUILD_DOC` is off. Run the following command and include the updated generated header when changing mapped comments or bindings. Builds without Doxygen use that header.
 

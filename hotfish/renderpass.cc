@@ -82,6 +82,10 @@ class HOTFISH_LOCAL VulkanRenderPass : public IRenderPass {
         this->window = window;
         this->multisampleLevel =
             std::clamp(multisampleLevel, 0, window->maxMultisampleLevel());
+        const auto& limits = window->vkDeviceProperties()->limits;
+        const auto counts = limits.framebufferColorSampleCounts & limits.framebufferDepthSampleCounts;
+        while (this->multisampleLevel > 0 && !(counts & getMultisampleBits(this->multisampleLevel)))
+            --this->multisampleLevel;
         this->renderPass = VK_NULL_HANDLE;
         if (target)
             dependOn(target->shared_from_this());

@@ -109,10 +109,10 @@ private:
         createSwapchainInfo.imageExtent = extent;
         createSwapchainInfo.imageArrayLayers = 1;
         createSwapchainInfo.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
-                                         VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT;
-        auto queueIndices = window->vkQueueIndices();
+            (swapChainSupport.capabilities.supportedUsageFlags & VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT);
+        const auto& queueIndices = window->vkQueueIndices();
+        const uint32_t queueFamilyIndices[] = {queueIndices.graphicsFamily.value(), queueIndices.presentFamily.value()};
         if (queueIndices.graphicsFamily != queueIndices.presentFamily) {
-            uint32_t queueFamilyIndices[] = {queueIndices.graphicsFamily.value(), queueIndices.presentFamily.value()};
             createSwapchainInfo.imageSharingMode = VK_SHARING_MODE_CONCURRENT;
             createSwapchainInfo.queueFamilyIndexCount = 2;
             createSwapchainInfo.pQueueFamilyIndices = queueFamilyIndices;
@@ -122,7 +122,16 @@ private:
             createSwapchainInfo.pQueueFamilyIndices = nullptr; // Optional
         }
         createSwapchainInfo.preTransform = swapChainSupport.capabilities.currentTransform;
-        createSwapchainInfo.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
+        constexpr VkCompositeAlphaFlagBitsKHR alphaModes[] = {
+            VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR, VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR,
+            VK_COMPOSITE_ALPHA_POST_MULTIPLIED_BIT_KHR, VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR,
+        };
+        for (auto mode : alphaModes) {
+            if (swapChainSupport.capabilities.supportedCompositeAlpha & mode) {
+                createSwapchainInfo.compositeAlpha = mode;
+                break;
+            }
+        }
         createSwapchainInfo.presentMode = presentMode;
         createSwapchainInfo.clipped = VK_TRUE;
         if (retiredSwapchain == nullptr)
@@ -130,8 +139,7 @@ private:
         else
             createSwapchainInfo.oldSwapchain = retiredSwapchain->vkSwapchain();
         auto device = window->vkDevice;
-        if (vkCreateSwapchainKHR(device, &createSwapchainInfo, nullptr, &this->swapChain) != VK_SUCCESS)
-            throw std::runtime_error("failed to create swap chain");
+        guard_config("creating swapchain", vkCreateSwapchainKHR(device, &createSwapchainInfo, nullptr, &swapChain));
         VkResult imageResult;
         do {
             guard_config("counting swapchain images",

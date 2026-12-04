@@ -4,18 +4,46 @@
 
 import argparse
 import json
-import subprocess
-from pathlib import Path
+import os
+import platform
 import shlex
+import shutil
+import subprocess
 import sys
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 PROJECT_ROOT = Path(__file__).resolve().parent
 WHEELHOUSE = PROJECT_ROOT / "wheelhouse"
+MANYLINUX_PLATFORM = "manylinux_2_39_x86_64"
 
 
 def run(cmd, **kwargs):
-    print(">>", " ".join(shlex.quote(str(c)) for c in cmd))
+    print(">>", " ".join(shlex.quote(str(c)) for c in cmd), flush=True)
     subprocess.check_call(cmd, **kwargs)
+
+
+def auditwheel_tool(tool_dir):
+    auditwheel = shutil.which("auditwheel")
+    if auditwheel and shutil.which("patchelf"):
+        return [auditwheel], None
+
+    run([sys.executable, "-I", "-m", "venv", tool_dir])
+    tool_bin = tool_dir / "bin"
+    python = tool_bin / "python"
+    run(
+        [python, "-I", "-m", "pip", "install", "auditwheel>=6.4,<7", "patchelf>=0.14.5"]
+    )
+    env = os.environ.copy()
+    env["PATH"] = os.pathsep.join((str(tool_bin), env.get("PATH", os.defpath)))
+    return [python, "-I", "-m", "auditwheel"], env
+
+
+def find_wheel(directory):
+    wheels = list(directory.glob("*.whl"))
+    if len(wheels) != 1:
+        raise RuntimeError(f"Expected one wheel in {directory}, found {len(wheels)}")
+    return wheels[0]
 
 
 def get_conda_envs():
@@ -74,41 +102,53 @@ def main(argv=None):
     WHEELHOUSE.mkdir(parents=True, exist_ok=True)
 
     envs = resolve_env_specs(args.env)
+    repair_linux = sys.platform == "linux" and platform.machine() == "x86_64"
 
-    for name, prefix in envs:
-        try:
-            py = python_for_prefix(prefix)
-        except RuntimeError as e:
-            print(f"Skipping env {name}: {e}", file=sys.stderr)
-            continue
+    with TemporaryDirectory(dir=WHEELHOUSE, prefix=".build-") as directory:
+        staging = Path(directory)
+        repair_tool = None
 
-        # Check Python version in this env
-        ver = subprocess.check_output(
-            [py, "-c", "import sys; print('.'.join(map(str, sys.version_info[:2])))"],
-            text=True,
-        ).strip()
+        for index, (name, prefix) in enumerate(envs):
+            try:
+                py = python_for_prefix(prefix)
+            except RuntimeError as e:
+                print(f"Skipping env {name}: {e}", file=sys.stderr)
+                continue
 
-        # Example filter: only build for 3.10–3.12
-        # if ver not in {"3.10", "3.11", "3.12"}:
-        #     print(f"Skipping env {name} (Python {ver} not in target set)")
-        #     continue
+            if repair_linux and repair_tool is None:
+                repair_tool = auditwheel_tool(staging / "tools")
 
-        print(f"\n=== Building wheel for env '{name}' ({prefix}), Python {ver} ===")
+            ver = subprocess.check_output(
+                [py, "-c", "import sys; print('.'.join(map(str, sys.version_info[:2])))"],
+                text=True,
+            ).strip()
+            print(f"\n=== Building wheel for env '{name}' ({prefix}), Python {ver} ===")
 
-        run(
-            [
-                py,
-                "-I",
-                "-m",
-                "pip",
-                "wheel",
-                "--no-deps",
-                "--wheel-dir",
-                str(WHEELHOUSE),
-                ".",
-            ],
-            cwd=str(PROJECT_ROOT),
-        )
+            raw_dir = staging / str(index)
+            run(
+                [py, "-I", "-m", "pip", "wheel", "--no-deps", "--wheel-dir", raw_dir, "."],
+                cwd=PROJECT_ROOT,
+            )
+            wheel = find_wheel(raw_dir)
+            if repair_tool is not None:
+                auditwheel, repair_env = repair_tool
+                repaired_dir = raw_dir / "repaired"
+                run(
+                    [
+                        *auditwheel,
+                        "repair",
+                        "--plat",
+                        MANYLINUX_PLATFORM,
+                        "--wheel-dir",
+                        repaired_dir,
+                        wheel,
+                    ],
+                    env=repair_env,
+                )
+                wheel = find_wheel(repaired_dir)
+
+            destination = wheel.replace(WHEELHOUSE / wheel.name)
+            print(f"Saved {destination}")
 
     print("\nAll done. Wheels are in:", WHEELHOUSE)
 

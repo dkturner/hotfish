@@ -7,6 +7,8 @@
 
 extern "C" uint8_t  default_frag_spv_data[];
 extern "C" unsigned default_frag_spv_size;
+extern "C" uint8_t  default_frag_data[];
+extern "C" unsigned default_frag_size;
 extern "C" uint8_t  default_vert_spv_data[];
 extern "C" unsigned default_vert_spv_size;
 extern "C" uint8_t  checker_png_data[];
@@ -17,6 +19,26 @@ static std::vector<hotfish::shader::VertexInput> defaultVertexInputs = {
     {glType<Vec3f>(), "normal",   1},
     {glType<Vec2f>(), "texcoord", 2},
 };
+
+Shader _compileSceneFragment(std::string_view source, const IVulkanWindow& window, size_t textureCount) {
+    if (window.features.runtimeDescriptorArray && window.features.sampledImageArrayDynamicIndexing)
+        return Shader::compile(source, ShaderType::fragment);
+
+    auto preamble = source.find('\n') + 1;
+    std::string text(source.substr(0, preamble));
+    text += "#define HOTFISH_TEXTURE_COUNT " + std::to_string(textureCount) + "\n";
+    if (!window.features.sampledImageArrayDynamicIndexing) {
+        // Constant indices also work on devices without dynamically indexed sampler arrays.
+        text += "#define HOTFISH_STATIC_TEXTURE_ACCESS switch (index) { ";
+        for (size_t i = 0; i < textureCount; ++i) {
+            const auto index = std::to_string(i);
+            text += "case " + index + ": return texture(samplers[" + index + "], uv); ";
+        }
+        text += "default: return vec4(1.0); }\n";
+    }
+    text += source.substr(preamble);
+    return Shader::compile(text, ShaderType::fragment);
+}
 
 RenderGraphBuildData::RenderGraphBuildData(Scene* scene) {
     this->scene = scene;
@@ -229,19 +251,21 @@ struct RenderGraphBuilder::impl {
         hf_dbg("rendergraph", "Generating {0} technique subpasses", build.techniques.size());
         // TODO: technique feature dependency sorting, attachments, etc.
         auto renderPass = g->outputPass.renderPass;
+        auto* window = dynamic_cast<IVulkanWindow*>(g->rg->window());
         for (auto teq : build.techniques) {
             auto& subpass = g->outputPass.subpasses.emplace_back();
             subpass.subpassId = build.teqSubpassIds[teq];
             subpass.subpass = renderPass->addSubpass();
             auto pb = g->rg->addPipeline();
             pb->vertexShader(teq->shader(ShaderType::vertex));
-            pb->fragmentShader(teq->shader(ShaderType::fragment));
+            auto fallback = window ? _fallbackSceneFragment(*teq, *window, g->images.size()) : std::nullopt;
+            pb->fragmentShader(fallback ? *fallback : teq->shader(ShaderType::fragment));
             auto dsb = g->rg->addDescriptorSet();
             const auto& ma = build.mas[teq];
             size_t materialsBytes = ma.byteSize();
             subpass.materialsBuffer = g->rg->allocateBuffer(std::max(size_t(16), materialsBytes));
             subpass.materialsBuffer->setData(0, ma.data(), ma.byteSize());
-            subpass.materialsBinding = dsb->addData(subpass.materialsBuffer, ma.byteSize(), 0);
+            subpass.materialsBinding = dsb->addData(subpass.materialsBuffer, subpass.materialsBuffer->size(), 0);
             // g->jointsMatrixBinding = dsb->addPerFrameData(
             //     pImpl->build.jointMatrices.size() * sizeof(glm::mat4));
             // g->jointsLutBinding =
@@ -272,7 +296,13 @@ struct RenderGraphBuilder::impl {
         subpass.subpass = g->outputPass.renderPass->addSubpass();
         auto pb = g->rg->addPipeline();
         pb->vertexShader(Shader(default_vert_spv_data, default_vert_spv_size));
-        pb->fragmentShader(Shader(default_frag_spv_data, default_frag_spv_size));
+        auto* window = dynamic_cast<IVulkanWindow*>(g->rg->window());
+        if (window && (!window->features.runtimeDescriptorArray || !window->features.sampledImageArrayDynamicIndexing)) {
+            std::string_view source(reinterpret_cast<const char*>(default_frag_data), default_frag_size);
+            pb->fragmentShader(_compileSceneFragment(source, *window, g->images.size()));
+        } else {
+            pb->fragmentShader(Shader(default_frag_spv_data, default_frag_spv_size));
+        }
 
         for (auto& vi : defaultVertexInputs) {
             auto dt = dtype(vi.type);
