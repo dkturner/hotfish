@@ -14,3 +14,4 @@ wheelhouse
 out
 samples/*.blend1
 .glsld/Indexes
+*.pyc

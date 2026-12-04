@@ -1,0 +1,64 @@
+<?xml version="1.0" encoding="utf-8"?>
+<canvas vsize="1280,720" scale="bestfit" stylesheet="hud.css">
+  <rectangle class="panel" position="30,30" size="334,408">
+    <rectangle class="accent" position="20,22" size="3,24"/>
+    <text class="heading" position="32,17" size="278,32">Learning to walk</text>
+    <text class="phase" position="20,58" size="295,24">${phase}</text>
+    <rectangle class="line" position="20,96" size="294,1"/>
+    <text class="label" position="20,104" size="96,21">TRAVEL</text>
+    <text class="label" position="120,104" size="92,21">REPLAY</text>
+    <text class="label" position="234,104" size="80,21">WORK</text>
+    <text class="value" position="20,123" size="96,28">${travel}</text>
+    <text class="value" position="120,123" size="110,28">${time}</text>
+    <text class="value" position="234,123" size="87,28">${work}</text>
+    <text class="muted" position="20,155" size="130,22">${goal}</text>
+    <text class="muted" position="150,155" size="165,22">${score}</text>
+    <text class="status" position="20,189" size="296,22">${status}</text>
+    <rectangle class="line" position="20,220" size="294,1"/>
+    <text class="label" position="20,232" size="295,21">MUSCLE ACTIVATION</text>
+    <text class="muted" position="86,258" size="84,20">Left</text>
+    <text class="muted" position="205,258" size="84,20">Right</text>
+    <text class="label" position="20,287" size="64,20">HIP</text>
+    <text class="label" position="20,319" size="64,20">KNEE</text>
+    <text class="label" position="20,351" size="64,20">ANKLE</text>
+    <rectangle class="track" position="86,291" size="82,12"/>
+    <rectangle class="flexor" position="86,291" size="${muscle0},5"/>
+    <rectangle class="extensor" position="86,298" size="${muscle1},5"/>
+    <rectangle class="track" position="86,323" size="82,12"/>
+    <rectangle class="flexor" position="86,323" size="${muscle2},5"/>
+    <rectangle class="extensor" position="86,330" size="${muscle3},5"/>
+    <rectangle class="track" position="86,355" size="82,12"/>
+    <rectangle class="flexor" position="86,355" size="${muscle4},5"/>
+    <rectangle class="extensor" position="86,362" size="${muscle5},5"/>
+    <rectangle class="track" position="205,291" size="82,12"/>
+    <rectangle class="flexor" position="205,291" size="${muscle6},5"/>
+    <rectangle class="extensor" position="205,298" size="${muscle7},5"/>
+    <rectangle class="track" position="205,323" size="82,12"/>
+    <rectangle class="flexor" position="205,323" size="${muscle8},5"/>
+    <rectangle class="extensor" position="205,330" size="${muscle9},5"/>
+    <rectangle class="track" position="205,355" size="82,12"/>
+    <rectangle class="flexor" position="205,355" size="${muscle10},5"/>
+    <rectangle class="extensor" position="205,362" size="${muscle11},5"/>
+  </rectangle>
+  <rectangle class="panel" position="930,30" size="320,370" visibility="${training_visible}">
+    <rectangle class="accent" position="20,22" size="3,24"/>
+    <text class="heading" position="32,17" size="265,32">Live training</text>
+    <text class="phase" position="20,57" size="280,22">${training_backend}</text>
+    <text class="status" position="20,83" size="280,22">${training_status}</text>
+    <text class="muted" position="20,118" size="138,22">${training_round}</text>
+    <text class="muted" position="160,118" size="140,22">${training_work}</text>
+    <rectangle class="track" position="20,146" size="280,4"/>
+    <rectangle class="accent" position="20,146" size="${training_fill},4"/>
+    <text class="label" position="20,168" size="182,20">VALIDATION</text>
+    <text class="muted" position="250,168" size="50,20">${training_top}</text>
+    <rectangle class="line" position="20,194" size="280,1"/>
+    <rectangle class="line" position="20,235" size="280,1"/>
+    <rectangle class="line" position="20,276" size="280,1"/>
+    <polyline class="training-curve" position="20,194" size="280,82">
+      <point list-binding="${training_curve}" position="${x},${y}"/>
+    </polyline>
+    <text class="muted" position="20,287" size="280,22">${training_metric}</text>
+    <text class="muted" position="20,311" size="280,22">${training_loss}</text>
+    <text class="phase" position="20,335" size="280,22">${training_best}</text>
+  </rectangle>
+</canvas>

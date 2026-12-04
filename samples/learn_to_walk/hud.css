@@ -1,0 +1,21 @@
+canvas { canvas-opacity: 1; }
+text { color: #e9f3f6; font-size: 15px; }
+
+.panel {
+    background: linear-gradient(132deg, #13252e, #0d1921);
+    border: 1px solid #3c5864;
+    border-radius: 15px;
+    box-shadow: 0 7px 22px #08101970;
+}
+.accent { background: #9fe3ad; border-radius: 2px; }
+.heading { font-size: 24px; }
+.phase { color: #bdd3dc; }
+.value { font-size: 17px; color: #f2f9fc; }
+.label { font-size: 12px; color: #a0b8c3; letter-spacing: 0.7px; }
+.muted { font-size: 13px; color: #a0b8c3; }
+.status { color: #9fe3ad; }
+.line { background: #34505b; }
+.track { background: #223c48; border-radius: 5px; }
+.flexor { background: #9fe3ad; border-radius: 2px; }
+.extensor { background: #f2bc80; border-radius: 2px; }
+.training-curve { color: #9fe3ad; stroke-width: 2px; }

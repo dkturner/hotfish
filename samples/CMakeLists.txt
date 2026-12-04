@@ -64,6 +64,13 @@ set(FILES_TO_COPY
     teapot.py
     canvas-ui.xml
     canvas-ui.css
+    learn_to_walk/walker.py
+    learn_to_walk/train.py
+    learn_to_walk/view.py
+    learn_to_walk/demo.py
+    learn_to_walk/hud.xml
+    learn_to_walk/hud.css
+    learn_to_walk/README.md
 )
 
 foreach(FN ${FILES_TO_COPY})
