@@ -55,10 +55,12 @@ class LiveTraining:
         self._send.close()
 
     def poll(self):
-        while self._receive is not None and self._receive.poll():
+        while self._receive is not None:
             try:
+                if not self._receive.poll():
+                    break
                 state = self._receive.recv()
-            except EOFError:
+            except (EOFError, BrokenPipeError):
                 self._receive.close()
                 self._receive = None
                 break

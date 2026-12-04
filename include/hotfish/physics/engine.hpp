@@ -236,7 +236,7 @@ public:
               typename Derivative = typename helpers::DerivativeType<Object>::Derivative>
     void addPostprocess(const PostprocessFunctor& postprocess) {
         auto subsys = static_cast<Implementation*>(this)->template getSubsystem<Object, Derivative>();
-        subsys->template addPostprocess(postprocess);
+        subsys->addPostprocess(postprocess);
     }
 
     void addObject(const RigidBody& rigid) override {

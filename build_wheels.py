@@ -2,7 +2,6 @@
 
 import argparse
 import json
-import os
 import subprocess
 from pathlib import Path
 import shlex
@@ -29,6 +28,9 @@ def get_conda_envs():
 
 
 def python_for_prefix(prefix: Path) -> Path:
+    cand = prefix / "python.exe"
+    if cand.exists():
+        return cand
     cand = prefix / "bin" / "python"
     if cand.exists():
         return cand
@@ -91,23 +93,19 @@ def main(argv=None):
 
         print(f"\n=== Building wheel for env '{name}' ({prefix}), Python {ver} ===")
 
-        env = os.environ.copy()
-        # If you still need to pass CMake options through, you can use:
-        # env["SKBUILD_CMAKE_ARGS"] = "-DHOTFISH_BUILD_PYTHON=ON;..."
-        # but we already set them in pyproject.toml.
-
         run(
             [
                 py,
+                "-I",
                 "-m",
-                "build",
-                "--wheel",
-                "--no-isolation",
-                "-o",
+                "pip",
+                "wheel",
+                "--no-deps",
+                "--wheel-dir",
                 str(WHEELHOUSE),
+                ".",
             ],
             cwd=str(PROJECT_ROOT),
-            env=env,
         )
 
     print("\nAll done. Wheels are in:", WHEELHOUSE)

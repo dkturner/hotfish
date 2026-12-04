@@ -4,6 +4,7 @@
 #define HOTFISH_SAUCE
 #include <hotfish/scenegraph.hpp>
 #include <hotfish/linalg.hpp>
+#include <cstdint>
 #include "common.hpp"
 #define GLM_FORCE_RADIANS
 #include <glm/glm.hpp>
@@ -48,13 +49,13 @@ struct LightData {
     float cosInner;       // SPOT
     float invAngleScale;  // SPOT: 1/max(1e-4, cosInner - cosOuter)
     float invRange2;      // POINT/SPOT: 1 / max(1e-6, range*range)
-    uint type_flags;      // lower bits: type; higher bits: feature flags
+    std::uint32_t type_flags;      // lower bits: type; higher bits: feature flags
 
     // 4: shadowing / indexing
-    uint shadowIndex;  // index into shadow maps array, or ~0u if none
-    uint cookieIndex;  // index into cookie textures, or ~0u if none
-    uint _pad0;        // pad to 16B
-    uint _pad1;
+    std::uint32_t shadowIndex;  // index into shadow maps array, or ~0u if none
+    std::uint32_t cookieIndex;  // index into cookie textures, or ~0u if none
+    std::uint32_t _pad0;        // pad to 16B
+    std::uint32_t _pad1;
 };
 
 struct BuiltinPushConstants {

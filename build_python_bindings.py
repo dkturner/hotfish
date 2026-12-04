@@ -34,12 +34,10 @@ def get_conda_envs():
 
 
 def python_for_prefix(prefix: Path) -> Path:
-    cand = prefix / "bin" / "python"
-    if cand.exists():
-        return cand
-    cand = prefix / "Scripts" / "python.exe"
-    if cand.exists():
-        return cand
+    for executable in ("python.exe", "bin/python", "bin/python.exe", "Scripts/python.exe"):
+        candidate = prefix / executable
+        if candidate.is_file():
+            return candidate
     raise RuntimeError(f"No python executable found under {prefix}")
 
 

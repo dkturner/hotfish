@@ -1,5 +1,6 @@
 #define HOTFISH_SAUCE
 
+#include <atomic>
 #include <cstring>
 #include <fstream>
 #include <thread>
@@ -86,7 +87,9 @@ struct EvalTeop {
 class CpuTensorManager : public TensorManager {
     static constexpr int kernelStride = 8;
 
+#ifndef _WIN32
     hf::WorkerPool wp;
+#endif
 
     struct LaunchTeop {
         CpuTensorManager* self;
@@ -95,11 +98,45 @@ class CpuTensorManager : public TensorManager {
         void operator()(HfTensor* t, const HfTensorElementOpsExpr& expr) {
             auto at = accessor<T>(t);
             auto me = mapExpr<T>(expr);
+#ifdef _WIN32
+            // Wait for the system pool here. A DLL static destructor cannot join
+            // persistent workers while Windows holds the loader lock.
+            struct Work {
+                TensorAccessor<T> target;
+                TeopArgs<T> expr;
+                std::size_t count;
+                std::atomic_size_t next{0};
+
+                void run() {
+                    for (auto i = next.fetch_add(kernelStride, std::memory_order_relaxed);
+                         i < count; i = next.fetch_add(kernelStride, std::memory_order_relaxed))
+                        EvalTeop<T>{}({i, std::min<std::size_t>(kernelStride, count - i)}, target, expr);
+                }
+
+                static void CALLBACK callback(PTP_CALLBACK_INSTANCE, void* context, PTP_WORK) {
+                    static_cast<Work*>(context)->run();
+                }
+            } work{at, me, t->numel};
+            const auto workers = std::min<std::size_t>(
+                std::thread::hardware_concurrency(), work.count / kernelStride);
+            if (workers > 1) {
+                if (auto task = CreateThreadpoolWork(Work::callback, &work, nullptr)) {
+                    for (std::size_t i = 1; i < workers; ++i)
+                        SubmitThreadpoolWork(task);
+                    work.run();
+                    WaitForThreadpoolWorkCallbacks(task, FALSE);
+                    CloseThreadpoolWork(task);
+                    return;
+                }
+            }
+            work.run();
+#else
             auto op = EvalTeop<T>();
             std::size_t i;
             for (i = 0; i + kernelStride <= t->numel; i += kernelStride)
                 self->wp.run(op, LaunchArgs{i, kernelStride }, at, me);
             if (i < t->numel) self->wp.run(op, LaunchArgs{i, t->numel - i}, at, me);
+#endif
         }
     } launchTeop = {this};
 
@@ -149,7 +186,9 @@ public:
     void getData(HfTensor* t, void* data, uint32_t maxBytes) {
         if (t->descriptor.layout == HF_DENSE) {
             std::size_t copySize = std::min(maxBytes, t->storage.byte_size);
+#ifndef _WIN32
             wp.sync();
+#endif
             std::memcpy(data, t->storage.data, copySize);
         } else if (t->descriptor.layout == HF_VIEW) {
             const char* src = reinterpret_cast<const char*>(t->storage.data);
@@ -158,7 +197,9 @@ public:
             src += t->storage.byte_offset;
             std::size_t elsize = hf_dtype_byte_size(t->descriptor.dtype);
             std::size_t bytes = 0;
+#ifndef _WIN32
             wp.sync();
+#endif
             for (int k = 0; k < t->numel; ++ k) {
                 std::memcpy(dst, src, elsize);
                 dst += elsize;

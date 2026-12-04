@@ -1,11 +1,16 @@
 set(python_binding_sources
     python.cc
     direct.cc
+    linalg.cc
     pyscene.cc
     canvas.cc
     tensor.cc
 )
-pybind11_add_module(_hotfish MODULE ${python_binding_sources})
+if(MINGW)
+    # pybind11's post-link strip can fail on MinGW PE/COFF binaries.
+    set(python_binding_options NO_EXTRAS)
+endif()
+pybind11_add_module(_hotfish MODULE ${python_binding_options} ${python_binding_sources})
 target_include_directories(_hotfish PRIVATE "${PROJECT_SOURCE_DIR}/extern/dlpack/include")
 
 set(python_docstrings_fallback "${CMAKE_CURRENT_SOURCE_DIR}/generated")
@@ -40,7 +45,7 @@ else()
 endif()
 target_include_directories(_hotfish PRIVATE "${python_docstrings_dir}")
 
-target_link_libraries(_hotfish PRIVATE hotfish Python3::Module)
+target_link_libraries(_hotfish PRIVATE hotfish Python3::Module glm::glm)
 
 # We want a submodule hotfish._hotfish, so name the extension "_hotfish"
 set_target_properties(_hotfish PROPERTIES
@@ -64,7 +69,7 @@ endif()
 
 set(python_package "${CMAKE_CURRENT_BINARY_DIR}/hotfish")
 foreach(module IN ITEMS __init__.py direct/__init__.py pyscene/__init__.py
-                        canvas/__init__.py tensor/__init__.py physics/__init__.py)
+                        canvas/__init__.py tensor/__init__.py physics/__init__.py linalg/__init__.py)
     configure_file("hotfish/${module}" "${python_package}/${module}" COPYONLY)
 endforeach()
 add_custom_command(TARGET _hotfish POST_BUILD

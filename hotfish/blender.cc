@@ -957,9 +957,6 @@ class BlenderFile {
                             std::string("Unable to decode .blend file - calculated field size did not match decoded data size for field ")
                             + field->name + std::string(" of type ") + field->type->name + std::string(" declared in type ") + type->name
                         );
-                        // std::cout << "field decode did not advanced by expected number of bytes: " << field->type->name << " " << field->name << std::endl;
-                        // data = oldData;
-                        // --i;
                     }
                 }
             }
@@ -1138,13 +1135,6 @@ BlenderArray BlenderObject::FieldValue::asArray(std::string_view type, int size)
     return BlenderArray(polyField, obj);
 }
 
-static void printType(const BlenderObject& object) {
-    std::cout << "TYPE " << object.type()->name << std::endl;
-    for (auto [k, v] : object.attributes()) {
-        std::cout << "  " << k << "=" << v.str() << std::endl;
-    }
-}
-
 static int cycle(int index, int size) {
     if (index >= size)
         return index - size;
@@ -1276,7 +1266,6 @@ static h::DynamicAttributeSet getLayers(BlenderObject customData, int size) {
         BlenderObject layer = layers[i];
         int tt = layer["type"];
         std::string name = layer["name"];
-        std::cout << tt << " " << name << std::endl;
         switch (tt) {
             case 0:  /* CD_MVERT */         copyMvert(layer["data"], name, result); break;
             case 46: /* CD_PROP_INT32_2D */ copyVec2i(layer["data"], name, result); break;
@@ -1449,9 +1438,6 @@ struct TextureReader {
                             const BlenderObject& iuser) {
         int source = ima["source"];
         BlenderList tiles = ima["tiles"];
-        for (auto& t : tiles) {
-            std::cout << t["name"].str() << std::endl;
-        }
         BlenderList files = ima["packedfiles"];
         s::Texture* last = nullptr;
         auto pf = ima.obj("packedfile");
@@ -1469,7 +1455,6 @@ struct TextureReader {
             int size = f["size"];
             int seek = f["seek"];
             auto rid = scene->resources.add(data + seek, data + seek + size);
-            std::cout << "  size = " << size << std::endl;
             last = scene->add<s::Texture>(rid);
         }
         if (last == nullptr) {
@@ -1740,9 +1725,7 @@ struct SceneReader {
     }
 
     s::Material* readMaterial(const BlenderObject& data) {
-        std::cout << "material " << data.objPtr() << std::endl;
         if (data.isNull()) return nullptr;
-        std::cout << "read material " << data["name"].str() << std::endl;
         auto it = materials.find(data.objPtr());
         if (it != materials.end()) return it->second;
         MaterialReader rdr(scene, teqCache, texReader);
@@ -2012,7 +1995,6 @@ struct SceneReader {
         auto* apply = scene->add<s::Apply>(ob.obj("id")["name"].str().substr(2));
         gobjects.emplace(ob.objPtr(), apply);
         objects.push_back(ob);
-        std::cout << "read object " << apply->name << std::endl;
         auto mats = ob.array("mat");
         obMats.clear();
         obMats.resize(mats.size());
@@ -2072,6 +2054,13 @@ struct SceneReader {
 
 namespace hotfish {
 namespace scene {
+SceneNode* Scene::loadBlender(std::string_view filename) {
+    auto path = std::filesystem::path(filename);
+    auto resolver = ResourceCollection::fileResolver(path.parent_path().string());
+    auto file = resolver(filename, binary);
+    return loadBlender(*file, resolver);
+}
+
 HOTFISH_PUBLIC SceneNode* Scene::loadBlender(std::istream& stream, resource_resolver_t resolver) {
     auto reader = SceneReader(this, resolver);
     return reader.readFile(stream);

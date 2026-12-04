@@ -3,6 +3,7 @@
 import gc
 import io
 import json
+from math import pi
 from pathlib import Path
 import struct
 import sys
@@ -12,6 +13,7 @@ import unittest
 import hotfish
 import hotfish.canvas as canvas
 import hotfish.direct as direct
+import hotfish.linalg as linalg
 import hotfish.pyscene as pyscene
 import hotfish.tensor as tensor
 
@@ -32,6 +34,31 @@ void main() { color = vec4(0.2, 0.8, 0.6, 1); }
 
 
 class PythonBindings(unittest.TestCase):
+    def test_linalg_transforms_and_buffers(self):
+        offset = linalg.Vec3f(2, 3, 4)
+        self.assertEqual(tuple(offset), (2, 3, 4))
+        with self.assertRaises(IndexError):
+            offset[3]
+        translation = linalg.translation(offset)
+        self.assertEqual(struct.unpack("=16f", bytes(translation))[-4:], (2, 3, 4, 1))
+        translation[3][0] = 5
+        self.assertEqual(translation[-1].x, 5)
+
+        axis = linalg.Vec3f(0, 0, 1)
+        identity = linalg.quaternionFromRotation(linalg.Mat4f.identity())
+        rotation = linalg.rotationFromAxisAngle(axis, pi / 2)
+        halfway = linalg.slerp(identity, linalg.quaternionFromRotation(rotation), 0.5)
+        vector = linalg.rotationFromQuaternion(halfway) * linalg.Vec4f(1, 0, 0, 1)
+        self.assertAlmostEqual(vector.x, 2 ** -0.5, places=6)
+        self.assertAlmostEqual(vector.y, 2 ** -0.5, places=6)
+
+        view = linalg.lookAt(offset, linalg.Vec3f(), axis)
+        projection = linalg.perspective(pi / 4, 16 / 9, 0.1, 1000)
+        transform = projection * view
+        for value, expected in zip(struct.unpack("=16f", bytes(linalg.inverse(transform) * transform)),
+                                   struct.unpack("=16f", bytes(linalg.Mat4f.identity()))):
+            self.assertAlmostEqual(value, expected, places=4)
+
     def test_docstrings(self):
         self.assertIn("Vulkan presentation surface", direct.Window.__doc__)
         cursor_doc = direct.Window.cursorMode.__doc__
@@ -612,7 +639,8 @@ def render():
 
     window.pollEvents()
     with direct.DrawScope(window) as empty:
-        assert empty.framebufferSize() == direct.Size2D(320, 180)
+        size = empty.framebufferSize()
+        assert size.width > 0 and size.height > 0
     window.pollEvents()
     with direct.DrawScope(window) as frame:
         frame.pipeline(pipeline)

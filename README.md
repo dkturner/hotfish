@@ -60,6 +60,32 @@ target_link_libraries(my_app PRIVATE hotfish::hotfish)
 
 Set `HOTFISH_ENABLE_CUDA=ON` when building with the CUDA toolkit. The default build uses Vulkan and builds with CUDA disabled.
 
+### Windows x64
+
+Use the MSYS2 UCRT64 MinGW toolchain and its Vulkan, glslang, SPIRV-Tools, Expat, and nlohmann/json development packages. Run these PowerShell commands with the UCRT64 `bin` directory on `PATH`.
+
+```powershell
+$env:CC = "clang"
+$env:CXX = "clang++"
+cmake -S . -B build-sdk -G Ninja -DCMAKE_BUILD_TYPE=Release -DHOTFISH_BUILD_PYTHON=OFF -DHOTFISH_BUILD_SAMPLES=OFF -DHOTFISH_BUILD_DOC=OFF -DBUILD_TESTING=OFF
+cmake --build build-sdk
+cpack --config build-sdk/CPackConfig.cmake -G ZIP -B dist
+```
+
+The SDK ZIP includes the MinGW import library and runtime DLLs. Build consumers with a compatible MinGW toolchain. Add the extracted SDK's `bin` directory to `PATH` when running a consumer, or ship those DLLs alongside its executable. Install a Vulkan 1.3 driver on the target machine.
+
+For a `win_amd64` wheel, set `$windowsPython` to the full path to a standard Windows x64 CPython executable. The MSYS2 Python interpreter uses a different extension ABI. Keep the UCRT64 compilers and dependencies available for the native build.
+
+```powershell
+$env:CC = "clang"
+$env:CXX = "clang++"
+$env:CMAKE_GENERATOR = "Ninja"
+& $windowsPython -m pip install build
+& $windowsPython -m build --wheel --outdir dist
+```
+
+The wheel includes Hotfish's runtime DLLs and requires a Vulkan 1.3 driver.
+
 ## Python bindings
 
 - `hotfish.direct` exposes windows, render passes, subpasses, pipelines, buffers, and frame recording.
@@ -77,7 +103,7 @@ Python docstrings come from Doxygen comments in the public C++ headers. In a bin
 cmake --build build --target update-python-docstrings
 ```
 
-From the repository root, run the Python teapot demo with PyGLM installed in that interpreter.
+The teapot demo uses `hotfish.linalg` for its camera and model transforms. The module exposes `Vec2f`, `Vec3f`, `Vec4f`, and `Mat4f` with Python buffer support. Matrix indexing and uniform data are column-major.
 
 ```bash
 PYTHONPATH=build/python python samples/teapot.py --canvas

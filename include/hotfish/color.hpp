@@ -6,6 +6,11 @@
 
 #include <cmath>
 
+// WinGDI defines a function-like macro with the same name as this color type.
+#ifdef RGB
+#undef RGB
+#endif
+
 namespace hotfish {
 
 struct RGB;

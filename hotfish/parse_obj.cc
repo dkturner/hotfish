@@ -99,6 +99,8 @@ class WavefrontObjReader {
     void parse(std::istream &stream) {
         std::string line;
         while (std::getline(stream, line)) {
+            if (!line.empty() && line.back() == '\r')
+                line.pop_back();
             if (line.length() == 0) continue;
             std::istringstream iss(line);
             std::string cmd;
@@ -141,10 +143,11 @@ class WavefrontObjReader {
         FaceDef face;
         face.group = currentGroup;
         int index = -1;
-        while (!stream.eof()) {
-            ++index;
+        while (stream >> std::ws && stream.peek() != '#') {
             int v;
-            stream >> v;
+            if (!(stream >> v))
+                break;
+            ++index;
             if (v < 0)
                 v += vertices.size();
             else

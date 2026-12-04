@@ -1102,15 +1102,18 @@ public:
     /// @param oldName Old property name
     /// @param newName New property name
     void renameProperty(std::string_view oldName, std::string_view newName) {
-        auto it = m.find(std::string(oldName));
+        auto it = m.find(oldName);
         if (it == m.end())
             throw std::out_of_range(
                 std::string("DynamicAttributeSet does not contain property ") +
                 std::string(oldName));
         int index = it->second;
-        a[index]->name = std::string(newName);
-        m.erase(it);
-        m.insert_or_assign(std::string(newName), index);
+        std::string name(newName);
+        auto entry = m.extract(it);
+        m.erase(name);
+        a[index]->name.swap(name);
+        entry.key() = a[index]->name;
+        m.insert(std::move(entry));
     }
 
     /// @brief Removes a property from the array

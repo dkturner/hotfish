@@ -1,17 +1,12 @@
 import argparse
+from math import cos, pi, radians
 from pathlib import Path
-
-from hotfish import canvas
-from hotfish.direct import *
-from hotfish.pyscene import *
-import glm
-from glm import vec3, mat4
 from time import perf_counter
 
-# Using PyGLM https://pypi.org/project/PyGLM/ for matrix transforms.
-# You can use numpy instead (or anything that supports the buffer
-# protocol), but be aware that hotfish expects matrices in column-
-# major format.
+from hotfish import canvas, linalg
+from hotfish.direct import *
+from hotfish.linalg import Mat4f, Vec3f
+from hotfish.pyscene import *
 
 TEAPOT_VERTEX_SHADER = """
 #version 450
@@ -165,11 +160,11 @@ void main() {
 """
 
 class Uniforms:
-    model = mat4(1)
-    view = mat4(1)
-    proj = mat4(1)
-    viewInv = mat4(1)
-    projInv = mat4(1)
+    model = Mat4f.identity()
+    view = Mat4f.identity()
+    proj = Mat4f.identity()
+    viewInv = Mat4f.identity()
+    projInv = Mat4f.identity()
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Draw the rotating Hotfish teapot.")
@@ -233,10 +228,11 @@ if __name__ == "__main__":
 
         bindings = canvas.PropertyBag(teapot=teapot).setEventHandler("renamePlanet", rename)
     
-    viewA = glm.lookAt(vec3(5.0, -40.0, 25.0), vec3(0.0, 10.0, 0.0), vec3(0.0, 0.0, 1.0))
-    viewB = glm.lookAt(vec3(-5.0, 10.0, 50.0), vec3(2.0, -5.0, 0.0), vec3(0.0, 0.0, 1.0))
-    quatA = glm.quat_cast(viewA)
-    quatB = glm.quat_cast(viewB)
+    up = Vec3f(0, 0, 1)
+    viewA = linalg.lookAt(Vec3f(5, -40, 25), Vec3f(0, 10, 0), up)
+    viewB = linalg.lookAt(Vec3f(-5, 10, 50), Vec3f(2, -5, 0), up)
+    quatA = linalg.quaternionFromRotation(viewA)
+    quatB = linalg.quaternionFromRotation(viewB)
     tranA = viewA[3]
     tranB = viewB[3]
     startTime = perf_counter()
@@ -244,30 +240,28 @@ if __name__ == "__main__":
     while not window.shouldClose():
         window.pollEvents()
         if window.size != lastSize:
-            Uniforms.proj = glm.perspective(
-                glm.radians(45.0),
+            Uniforms.proj = linalg.perspective(
+                radians(45.0),
                 window.size.width / window.size.height,
                 0.1, 1000.)
-            Uniforms.proj[1,1] *= -1
+            Uniforms.proj[1][1] *= -1
             if ui:
-                Uniforms.proj[2, 0] -= 0.41
-            Uniforms.projInv = glm.inverse(Uniforms.proj)
+                Uniforms.proj[2][0] -= 0.41
+            Uniforms.projInv = linalg.inverse(Uniforms.proj)
             lastSize = window.size
         with DrawScope(window) as dc:
             if ui:
                 ui.update(dc, bindings)
             time = perf_counter() - startTime
-            u = glm.cos(2*glm.pi() * time / 60)
+            u = cos(2 * pi * time / 60)
             u = 1 - u*u
-            q = glm.slerp(quatA, quatB, u)
-            t = glm.mix(tranA, tranB, u)
-            Uniforms.view = glm.mat4_cast(q)
+            q = linalg.slerp(quatA, quatB, u)
+            t = tranA * (1 - u) + tranB * u
+            Uniforms.view = linalg.rotationFromQuaternion(q)
             Uniforms.view[3] = t
-            Uniforms.viewInv = glm.inverse(Uniforms.view)
-            Uniforms.model = glm.translate(
-                glm.rotate(mat4(1), time*glm.radians(45.0), vec3(0, 0, 1)),
-                vec3(0, 0, 7.875)
-            )
+            Uniforms.viewInv = linalg.inverse(Uniforms.view)
+            Uniforms.model = (linalg.rotationFromAxisAngle(up, time * radians(45.0))
+                              * linalg.translation(Vec3f(0, 0, 7.875)))
             dc.setUniform(ds, ubo, Uniforms)
             dc.pipeline(floorPipeline)
             dc.descriptorSet(0, ds)

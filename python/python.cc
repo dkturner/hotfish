@@ -168,6 +168,7 @@ PYBIND11_MODULE(_hotfish, hf) {
         .export_values()
     ;
 
+    hotfish::python::bindLinalg(hf);
     hotfish::python::bindDirect(hf);
     hotfish::python::bindScene(hf);
     hotfish::python::bindCanvas(hf);

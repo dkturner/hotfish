@@ -438,7 +438,9 @@ void bindDirect(py::module_& root) {
              HF_DOC(hotfish::PipelineBuilder::addVertexBinding, "(int,DType,int,const std::size_t*)"), py::arg("location"), py::arg("dtype"), py::arg("sizes"))
         .def("addDescriptorSet", &PipelineBuilder::addDescriptorSet,
              HF_DOC(hotfish::PipelineBuilder::addDescriptorSet), py::arg("descriptorSet").none(false))
-        .def("addPushConstants", py::overload_cast<std::size_t>(&PipelineBuilder::addPushConstants),
+        .def("addPushConstants", [](PipelineBuilder& builder, std::size_t size) {
+            return builder.addPushConstants(size);
+        },
              HF_DOC(hotfish::PipelineBuilder::addPushConstants, "(size_t)"),
              py::arg("size"))
         .def("addPushConstants", [](PipelineBuilder& builder, py::object data) {
@@ -455,7 +457,9 @@ void bindDirect(py::module_& root) {
              Policy::reference_internal, py::keep_alive<0, 2>());
 
     descriptorBuilder
-        .def("addUniform", py::overload_cast<std::size_t>(&DescriptorSetBuilder::addUniform),
+        .def("addUniform", [](DescriptorSetBuilder& builder, std::size_t size) {
+            return builder.addUniform(size);
+        },
              HF_DOC(hotfish::DescriptorSetBuilder::addUniform, "(size_t)"), py::arg("size"))
         .def("addUniform", [](DescriptorSetBuilder& builder, Buffer& buffer, std::optional<std::size_t> size,
                                std::size_t offset) {

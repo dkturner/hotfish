@@ -34,6 +34,7 @@ private:
 };
 
 void bindDirect(py::module_& root);
+void bindLinalg(py::module_& root);
 void bindScene(py::module_& root);
 void bindCanvas(py::module_& root);
 void bindTensor(py::module_& root);

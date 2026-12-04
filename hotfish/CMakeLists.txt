@@ -118,8 +118,8 @@ target_include_directories(hotfish
 target_link_libraries(hotfish 
     PUBLIC Threads::Threads
     PRIVATE 
-        Vulkan::Vulkan
         glfw
+        Vulkan::Vulkan
         glm::glm
         GPUOpen::VulkanMemoryAllocator
         file_embed
@@ -142,10 +142,26 @@ configure_package_config_file("${PROJECT_SOURCE_DIR}/cmake/hotfishConfig.cmake.i
 write_basic_package_version_file("${CMAKE_CURRENT_BINARY_DIR}/hotfishConfigVersion.cmake"
     VERSION "${PROJECT_VERSION}" COMPATIBILITY SameMinorVersion)
 
-install(TARGETS hotfish EXPORT hotfishTargets
+if(WIN32)
+    set(hotfish_runtime_set RUNTIME_DEPENDENCY_SET hotfish_runtime)
+endif()
+install(TARGETS hotfish EXPORT hotfishTargets ${hotfish_runtime_set}
     RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}" COMPONENT sdk
     LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}" COMPONENT sdk
     ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}" COMPONENT sdk)
+if(WIN32)
+    get_filename_component(hotfish_toolchain_bin "${CMAKE_CXX_COMPILER}" DIRECTORY)
+    set(hotfish_runtime_dependencies
+        DIRECTORIES "${hotfish_toolchain_bin}"
+        PRE_EXCLUDE_REGEXES "^api-ms-" "^ext-ms-" "^vulkan-1[.]dll$"
+        POST_EXCLUDE_REGEXES "[/\\\\][Ss][Yy][Ss][Tt][Ee][Mm]32[/\\\\]")
+    install(RUNTIME_DEPENDENCY_SET hotfish_runtime ${hotfish_runtime_dependencies}
+        RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}" COMPONENT sdk)
+    if(HOTFISH_BUILD_PYTHON)
+        install(RUNTIME_DEPENDENCY_SET hotfish_runtime ${hotfish_runtime_dependencies}
+            RUNTIME DESTINATION hotfish COMPONENT python)
+    endif()
+endif()
 install(DIRECTORY "${PROJECT_SOURCE_DIR}/include/hotfish" DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}" COMPONENT sdk)
 install(EXPORT hotfishTargets NAMESPACE hotfish:: DESTINATION "${hotfish_config_destination}" COMPONENT sdk)
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/hotfishConfig.cmake" "${CMAKE_CURRENT_BINARY_DIR}/hotfishConfigVersion.cmake"
@@ -168,6 +184,14 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         set(notice "/usr/share/doc/${package}/copyright")
         if(EXISTS "${notice}")
             configure_file("${notice}" "${hotfish_notice_dir}/${package}-copyright.txt" COPYONLY)
+        endif()
+    endforeach()
+endif()
+if(MINGW)
+    set(hotfish_toolchain_licenses "${hotfish_toolchain_bin}/../share/licenses")
+    foreach(package IN ITEMS gcc-libs libwinpthread expat glslang spirv-tools nlohmann-json)
+        if(IS_DIRECTORY "${hotfish_toolchain_licenses}/${package}")
+            file(COPY "${hotfish_toolchain_licenses}/${package}" DESTINATION "${hotfish_notice_dir}")
         endif()
     endforeach()
 endif()

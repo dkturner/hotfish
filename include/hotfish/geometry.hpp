@@ -1651,23 +1651,18 @@ inline VertexSplitMap PolygonMesh::vertexSplit(Equivalent eq) const {
     map.c2r.resize(numCorners());
     for (int c = 0; c < numCorners(); ++c) {
         auto& vlist = v2r[c2v[c]];
-        int r;
-        for (int i = 0; i < vlist.size(); ++i) {
-            int c2 = r2c[vlist[i]];
-            if (eq(c, c2)) {
-                map.n_c[r] += 1;
-                map.c2r[c] = vlist[i];
-                goto next;
-            }
+        const auto match = std::find_if(vlist.begin(), vlist.end(), [&](int r) { return eq(c, r2c[r]); });
+        if (match != vlist.end()) {
+            ++map.n_c[*match];
+            map.c2r[c] = *match;
+            continue;
         }
-        r = map.r2t.size();
+        const int r = map.r2t.size();
         map.c2r[c] = r;
         map.r2t.push_back(c2v[c]);
         map.n_c.push_back(1);
         r2c.push_back(c);
         vlist.push_back(r);
-    next:
-        continue;
     }
     return map;
 }

@@ -1,5 +1,3 @@
-#define DEBUG_THREADS
-
 #include <atomic>
 #include <ranges>
 #include <hotfish/threading.hpp>
@@ -26,7 +24,6 @@ int main(int argc, char* argv[]) {
         nPrimeFactors.reserve(1000);
         auto n = std::views::iota(1, 1001);
         pool.transform(n.begin(), n.end(), std::back_inserter(nPrimeFactors), [](int n) {
-            dlog("sieve executing!");
             std::vector<int> sieve;
             int primeDivisors = 0;
             try {
@@ -46,7 +43,6 @@ int main(int argc, char* argv[]) {
             } catch (const std::exception& err) {
                 dlog("whooops....");
             }
-            dlog("sieve finished");
             return primeDivisors;
         });
         expect(nPrimeFactors.size() == 1000_i) << "not all tasks completed";

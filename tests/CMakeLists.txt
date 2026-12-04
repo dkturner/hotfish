@@ -21,6 +21,10 @@ foreach(TEST IN LISTS test_LIST)
     set_target_properties(${TEST}_tests PROPERTIES CXX_STANDARD 20)
     target_link_libraries(${TEST}_tests PRIVATE hotfish)
     add_test(NAME ${TEST}_tests COMMAND ${TEST}_tests)
+    if(WIN32)
+        set_tests_properties(${TEST}_tests PROPERTIES
+            ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:hotfish>")
+    endif()
 endforeach()
 
 target_link_libraries(blender_tests PRIVATE glm::glm)
@@ -31,6 +35,10 @@ target_compile_definitions(canvas_tests PRIVATE
     HOTFISH_CANVAS_TEST_ASSETS="${PROJECT_SOURCE_DIR}/../samples"
     HOTFISH_CANVAS_TEST_FONTS="${PROJECT_SOURCE_DIR}/../hotfish/fonts")
 add_test(NAME canvas_vulkan_tests COMMAND canvas_tests --vulkan)
+if(WIN32)
+    set_tests_properties(canvas_vulkan_tests PROPERTIES
+        ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:hotfish>")
+endif()
 set_tests_properties(canvas_vulkan_tests PROPERTIES
     SKIP_RETURN_CODE 77
     TIMEOUT 30

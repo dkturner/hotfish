@@ -50,6 +50,17 @@ static bool segment_intersects_convex(const Vec2& A, const Vec2& B,
 int main() {
     using namespace boost::ut;
 
+    "vertex_split_predicate_counts_matching_corners"_test = [] {
+        const auto mesh = PolygonMesh({{0,0,0},{1,0,0},{1,1,0},{0,1,0}}, {{0,1,2},{2,3,0}});
+        // Share vertex 2 across both faces, but split vertex 0 at the seam.
+        const auto split = mesh.vertexSplit([](int corner, int representative) {
+            return corner == 3 && representative == 2;
+        });
+        expect(split.c2r == std::vector<int>({0, 1, 2, 2, 3, 4}));
+        expect(split.r2t == std::vector<int>({0, 1, 2, 3, 0}));
+        expect(split.n_c == std::vector<int>({1, 1, 2, 1, 1}));
+    };
+
     "bounding_volume_hierarchy_refit_and_overlap"_test = [] {
         const std::array ids{0, 1, 2, 3, 4, 5, 6, 7};
         std::array<BoundingBox, ids.size()> boxes;

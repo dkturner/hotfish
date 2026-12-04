@@ -1218,6 +1218,11 @@ enum CursorMode {
     lockedCursor = 0x00034003, ///< Capture the pointer for relative motion and hide its cursor.
 };
 
+// WinCon uses these names for its own modifier flags.
+#ifdef SHIFT_PRESSED
+#undef SHIFT_PRESSED
+#endif
+
 /// Keyboard modifiers observed by the window.
 class KeyboardModifierState {
 public:
