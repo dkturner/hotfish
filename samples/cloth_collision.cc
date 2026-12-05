@@ -11,6 +11,7 @@
 #include <cmath>
 #include <fstream>
 #include <numeric>
+#include <utility>
 
 extern "C" {
 extern uint8_t cloth_collision_comp_spv_data[];
@@ -273,11 +274,10 @@ void testMovingCollision(Window& window) {
     const auto advanced = glm::translate(glm::mat4(1), glm::vec3(0, 0.06f, 1));
     constexpr float dt = 0.01f;
 
-    auto check = [&](const glm::mat4& from, const glm::mat4& to, const BoundingBox& bounds,
-                     float y, float expectedY, float expectedVelocity) {
-        const Points input{0, y, 1};
-        upload(predicted, input);
-        upload(positions, input);
+    auto solve = [&](const glm::mat4& from, const glm::mat4& to, const BoundingBox& bounds,
+                     const Points& previous, const Points& prediction) {
+        upload(predicted, prediction);
+        upload(positions, previous);
         {
             DrawScope frame(&window);
             const std::array poses{from, to};
@@ -288,7 +288,13 @@ void testMovingCollision(Window& window) {
         Points output{}, velocity{};
         positions.buffer->getData(0, reinterpret_cast<char*>(output.data()), sizeof(output));
         velocities.buffer->getData(0, reinterpret_cast<char*>(velocity.data()), sizeof(velocity));
-        const auto close = [](float actual, float expected) { return std::abs(actual - expected) < 1e-4f; };
+        return std::pair{output, velocity};
+    };
+    const auto close = [](float actual, float expected) { return std::abs(actual - expected) < 1e-4f; };
+    auto check = [&](const glm::mat4& from, const glm::mat4& to, const BoundingBox& bounds,
+                     float y, float expectedY, float expectedVelocity) {
+        const Points input{0, y, 1};
+        const auto [output, velocity] = solve(from, to, bounds, input, input);
         if (!close(output[1], expectedY) || !close(velocity[1], expectedVelocity))
             throw std::runtime_error("moving cloth collision did not preserve clearance or contact velocity");
     };
@@ -302,6 +308,12 @@ void testMovingCollision(Window& window) {
     distant |= Vec3(1, 1, 2);
     distant |= Vec3(2, 2, 3);
     check(old, advanced, distant, 0.04f, 0.06f + clearance, 0.06f / dt);
+
+    const Points aboveFloor{0, 0, 2 * clearance};
+    const Points nearFloor{dt, 0, 0.5f * clearance};
+    const auto [floorPosition, floorVelocity] = solve(old, old, bounds, aboveFloor, nearFloor);
+    if (!close(floorPosition[2], clearance) || !close(floorVelocity[2], 0) || !close(floorVelocity[0], 1))
+        throw std::runtime_error("cloth floor contact did not preserve clearance or tangential velocity");
 
     // The three corners clear the sphere while the edge between the first
     // two cuts through it. Vertex contacts alone leave the triangle unchanged.

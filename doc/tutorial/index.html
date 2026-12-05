@@ -542,12 +542,12 @@
   <div class="code-bar"><span>Terminal · sample directory</span><div class="code-actions"><button type="button" data-copy="cloth-fall-run" hidden>Copy</button></div></div>
   <pre tabindex="0"><code id="cloth-fall-run">python cloth.py --stage fall</code></pre>
 </div>
-  <p class="checkpoint"><strong>What you should see.</strong> The whole sheet falls and stops at Z = 0. Its initial spring lengths already match the flat sheet, so it stays flat when there’s no obstacle under it.</p>
+  <p class="checkpoint"><strong>What you should see.</strong> The whole sheet falls and settles just above the ground. Its initial spring lengths already match the flat sheet, so it stays flat when there’s no obstacle under it.</p>
 </section>
 <section class="lesson-section">
   <h2>3. Correct positions that enter an obstacle</h2>
   <p>A <strong>signed distance field</strong> describes a shape with numbers sampled throughout a 3D grid. Positive values are outside the surface, negative values are inside, and zero is at the surface. For the sphere, a grid value is the distance from the center minus the radius. The shader reads the surrounding samples to estimate how far it is from the surface and which direction leads out.</p>
-  <p>The Vulkan <strong>compute shader</strong> is a small program that runs over the cloth vertices in parallel. <code>cloth_collision.comp</code>, shared with the C++ sample, takes the predicted position, pushes it outward if necessary, and updates velocity so the cloth can slide with friction. The floor is a separate check against Z = 0. Later passes also test points along edges and inside faces, which helps catch cases where the corners clear the surface but the fabric between them crosses it.</p>
+  <p>The Vulkan <strong>compute shader</strong> is a small program that runs over the cloth vertices in parallel. <code>cloth_collision.comp</code>, shared with the C++ sample, takes the predicted position, pushes it outward if necessary, and updates velocity so the cloth can slide with friction. The floor check stops vertices at Z = 0.009, leaving a small gap above the ground drawn at Z = 0 so both surfaces have distinct depth values. Later passes also test points along edges and inside faces, which helps catch cases where the corners clear the surface but the fabric between them crosses it.</p>
   <p>Each pass alternates which buffer it reads and which it writes. This gives neighboring vertices a consistent set of positions during one pass. The push constants are a small record with the current tick number, vertex count, time step, and which pass to run. The larger arrays are bound as storage buffers.</p>
   <p class="placement"><strong>Where it goes.</strong> In <code>cloth_collision.py</code>, this is the final method of <code>class Collision</code>, immediately after <code>prepare()</code>. Indent the method four spaces inside the class.</p>
   <div class="code-block">

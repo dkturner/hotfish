@@ -180,8 +180,9 @@ void main() {
         }
     }
 
-    if (point.z < 0.0) {
-        point.z = 0.0;
+    // Keep the cloth clear of the rendered ground plane at z = 0.
+    if (point.z < clearance) {
+        point.z = clearance;
         velocity.z = max(0.0, velocity.z);
     }
     for (uint axis = 0; axis < 3; ++axis) {
