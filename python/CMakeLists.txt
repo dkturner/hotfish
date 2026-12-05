@@ -72,7 +72,7 @@ endif()
 
 set(python_package "${CMAKE_CURRENT_BINARY_DIR}/hotfish")
 foreach(module IN ITEMS __init__.py direct/__init__.py pyscene/__init__.py
-                        canvas/__init__.py tensor/__init__.py physics/__init__.py linalg/__init__.py)
+                        canvas/__init__.py tensor/__init__.py linalg/__init__.py)
     configure_file("hotfish/${module}" "${python_package}/${module}" COPYONLY)
 endforeach()
 add_custom_command(TARGET _hotfish POST_BUILD

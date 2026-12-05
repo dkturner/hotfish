@@ -10,7 +10,6 @@ set(test_LIST
     blender
     threading
     linalg
-    tensor
     tensor_program
     resource_lifetime
     canvas

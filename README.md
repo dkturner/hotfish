@@ -51,7 +51,7 @@ ctest --test-dir build-consumer --output-on-failure
 
 - [Python tutorial](https://dkturner.github.io/hotfish/tutorial/) starts with a rotating teapot, then introduces a Canvas interface, scene graphs, GPU calculations, and optional PyTorch integration. Run `python -m http.server 8000 --directory doc` from the checkout to preview live code snippets at `http://localhost:8000/tutorial/`.
 - [Advanced cloth tutorial](https://dkturner.github.io/hotfish/tutorial/#cloth) builds a mass–spring sheet, adds GPU collision, and reproduces the walking Blender character from the C++ sample. The [cloth download](https://dkturner.github.io/hotfish/tutorial/hotfish-cloth.zip) also runs with a procedural sphere.
-- [Python testing showcase](https://dkturner.github.io/hotfish/tutorial/hotfish-showcase.zip) exercises the rendering, Canvas, scene, linear algebra, Tensor, and physics bindings together. Run `python showcase.py --frames 120` for a repeatable windowed check or `python showcase.py --headless` for the numerical checks.
+- [Python testing showcase](https://dkturner.github.io/hotfish/tutorial/hotfish-showcase.zip) exercises the rendering, Canvas, scene, linear algebra, and tensor bindings together. Run `python showcase.py --frames 120` for a repeatable windowed check or `python showcase.py --headless` for the numerical checks. Add `--interop torch` or `--interop tensorflow` to check DLPack sharing.
 - [Neural field showcase](samples/neural_field/README.md) trains a 3D scalar field live with CUDA PyTorch and displays its predictions and errors from shared GPU tensors. Adjust training settings and compare loss across runs in Canvas.
 - [Canvas CSS reference][canvas-css] lists the available selectors, properties, and transitions.
 - The C++ API reference is generated from the public headers. With Doxygen installed and `HOTFISH_BUILD_DOC=ON`, run `cmake --build build --target hotfish-doc` and open `build/doc/html/index.html`. The Python bindings expose docstrings through `help()`.
@@ -78,7 +78,7 @@ find_package(hotfish CONFIG REQUIRED)
 target_link_libraries(my_app PRIVATE hotfish::hotfish)
 ```
 
-Linux distribution builds include CUDA interop. Linux source builds enable it automatically when the CUDA toolkit and static runtime are available. Set `HOTFISH_ENABLE_CUDA=ON` to require CUDA at build time or `HOTFISH_ENABLE_CUDA=OFF` to disable it. Building the additional CUDA kernels requires a compatible CUDA compiler.
+Linux distribution builds include CUDA interop. Linux source builds enable it automatically when the CUDA toolkit and static runtime are available. Set `HOTFISH_ENABLE_CUDA=ON` to require CUDA at build time or `HOTFISH_ENABLE_CUDA=OFF` to disable it. Only the `cuda_interop` sample needs a CUDA compiler.
 
 ### Windows x64
 

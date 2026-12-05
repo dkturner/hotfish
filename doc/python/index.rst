@@ -12,8 +12,8 @@ those examples.
   shaders, and render passes.
 * Use `pyscene` to load and arrange models and `linalg` to place and rotate them.
 * Use `canvas` to put text and controls over the resulting image.
-* Use `tensor` to compile GPU calculations and `physics` to exchange tensor
-  data with libraries that support DLPack.
+* Use `tensor` to compile GPU calculations and share tensors with libraries
+  that support DLPack.
 
 .. toctree::
    :maxdepth: 2
@@ -23,7 +23,6 @@ those examples.
    canvas
    linalg
    tensor
-   physics
 
 `Hotfish homepage`_ | `Advanced cloth`_ | `Testing showcase`_ | `C++ reference`_
 

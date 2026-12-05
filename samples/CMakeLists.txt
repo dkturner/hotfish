@@ -40,14 +40,9 @@ target_link_libraries(cloth PRIVATE hotfish glm::glm)
 add_executable(rigidbody rigidbody.cc)
 target_link_libraries(rigidbody PRIVATE hotfish)
 
-if(HOTFISH_BUILD_CUDA_KERNELS)
-    set(CMAKE_CUDA_FLAGS "--expt-relaxed-constexpr")
-    
+if(HOTFISH_BUILD_CUDA_INTEROP_SAMPLE)
     add_executable(cuda_interop cuda_interop.cu)
     target_link_libraries(cuda_interop PRIVATE hotfish)
-
-    add_executable(runge_kutta runge_kutta.cu)
-    target_link_libraries(runge_kutta PRIVATE hotfish glm::glm)
 endif()
 
 set(FILES_TO_COPY
@@ -57,9 +52,6 @@ set(FILES_TO_COPY
     hand.bin
     ball.gltf
     ball.bin
-    rkmodes.gltf
-    rkmodes.bin
-    physicsModes.png
     low_poly_rigged_human.glb
     basic-male-cc.blend
     basic-male-collision.sdf

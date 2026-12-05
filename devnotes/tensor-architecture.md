@@ -5,7 +5,7 @@
 
 ## 1. Intent
 
-The `hotfish.tensor` library is to be substantially redesigned. Its purpose is to provide the numerical computing infrastructure upon which Hotfish's future physics engine will be built, while remaining independently useful as a general-purpose GPU computing library.
+`hotfish.tensor` provides general-purpose GPU computing for simulations, rendering, and other numerical workloads.
 
 The intention is not to replicate PyTorch or NumPy. Although Hotfish should interoperate readily with these libraries, its distinguishing feature should be a **declarative paradigm for describing, compiling and executing numerical computations on the GPU**.
 
@@ -32,14 +32,14 @@ Under normal circumstances, these interactions should not require CPU readbacks,
 
 A clear architectural distinction must be established between the representation of numerical data and the description of computations upon that data.
 
-The principal abstractions are envisaged as follows, with names subject to revision:
+The public tensor API uses these abstractions.
 
 | Abstraction | Responsibility |
 |---|---|
-| `HfTensor` | Numerical storage and ownership |
-| `HfTensorView` | Typed, strided interpretation of existing storage |
-| `HfTensorExpr` | Symbolic description of a numerical expression |
-| `HfTensorProgram` | Compiled, reusable computational program |
+| `Tensor` | Numerical storage and ownership |
+| `TensorView` | Typed, strided interpretation of existing storage |
+| `Expr` | Symbolic description of a numerical expression |
+| `Program` | Compiled, reusable computational program |
 
 Tensors and tensor views should support arbitrary dimensionality within a documented implementation limit, multiple numerical types, slicing, reshaping, broadcasting and non-contiguous storage.
 
@@ -67,6 +67,7 @@ v_next = v + dt * f / m
 x_next = x + dt * v_next
 
 integrate = ht.compile(
+    device,
     inputs=[x, v, f, m, dt],
     outputs=[x_next, v_next]
 )
@@ -322,8 +323,6 @@ The redesigned library should be validated through applications that exercise it
 | PyTorch integration example | Shared storage and cross-API synchronization |
 
 A particularly important acceptance criterion is that a cloth simulation should be capable of expressing its physical computations through the tensor library, executing repeatedly against persistent GPU state, and rendering the resulting geometry without transferring that state through the CPU.
-
-The existing hand-written physics shaders may serve as correctness and performance references during development.
 
 A CPU reference evaluator would also be valuable for testing the numerical semantics of the IR independently of GPU kernel generation.
 

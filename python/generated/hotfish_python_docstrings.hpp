@@ -15,8 +15,6 @@ struct Entry {
 };
 
 inline constexpr Entry entries[] = {
-    {"HfDeviceType", "",
-     "Device types for tensor storage, compatible with DLPack definitions"},
     {"hotfish::BlendFactor", "",
      "Factor applied to source or destination color or alpha before blending."},
     {"hotfish::BlendOp", "",
@@ -545,8 +543,6 @@ inline constexpr Entry entries[] = {
      "Text shown while the bound value is empty."},
     {"hotfish::canvas::TextInput::valueBinding", "",
      "Dotted path to the text property, without the `${}` delimiters."},
-    {"hotfish::physics::Tensor", "",
-     "Tensor representing a multidimensional array in device or main memory."},
     {"hotfish::scene::Animation", "",
      "An animated property."},
     {"hotfish::scene::Apply", "",

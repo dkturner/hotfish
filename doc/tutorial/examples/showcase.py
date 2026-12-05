@@ -10,7 +10,7 @@ from pathlib import Path
 from struct import pack, unpack
 from time import perf_counter
 
-from hotfish import canvas, direct, linalg, physics, pyscene, tensor
+from hotfish import canvas, direct, linalg, pyscene, tensor
 
 from cloth import Cloth, DT, MAX_SUBSTEPS, RADIUS, make_grid, make_sphere, sphere_pose
 from cloth_collision import Collision, sphere_field
@@ -52,7 +52,7 @@ def require(condition, message):
 
 
 def check_compute(device, framework=None, cuda=False):
-    state = tensor.Tensor(device, (4,), host_visible=not cuda, cuda_shared=cuda)
+    state = tensor.Tensor(device, (4,), host_visible=framework is not None and not cuda, cuda_shared=cuda)
     scratch = tensor.Tensor(device, (4,))
     readback = tensor.Tensor(device, (4,), host_visible=True)
     shader = direct.Shader.compile(COMPUTE, direct.ShaderType.COMPUTE)
@@ -64,25 +64,17 @@ def check_compute(device, framework=None, cuda=False):
     sequence.append(tensor.compile(device, [values], [2 * values]), [state.view], [scratch.view])
     sequence.append(tensor.compile(device, [values], [values + 1]), [scratch.view], [readback.view])
 
-    # The CPU handoff uses Hotfish's physics tensor as the DLPack consumer.
-    host_tensor = physics.Tensor.zeros((2, 3))
-    require(host_tensor.shape == (2, 3) and host_tensor.dtype == direct.DType.float32,
-            "Physics tensor has the wrong shape or type")
     expected = (3, 5, 7, 9)
-    with state.external_access() as shared:
-        if not cuda:
-            alias = physics.Tensor.from_dlpack(shared)
-            require(alias.shape == (4,), "The DLPack consumer got the wrong shape")
-            del alias
-        if framework == "torch":
-            import torch
+    if framework == "torch":
+        import torch
 
-            values_from_torch = torch.from_dlpack(shared)
-            values_from_torch.add_(1)
-            expected = (5, 7, 9, 11)
-        elif framework == "tensorflow":
-            from tensorflow.experimental import dlpack
+        with state.external_access() as shared:
+            torch.from_dlpack(shared).add_(1)
+        expected = (5, 7, 9, 11)
+    elif framework == "tensorflow":
+        from tensorflow.experimental import dlpack
 
+        with state.external_access() as shared:
             values_from_tf = dlpack.from_dlpack(shared.__dlpack__())
             require(tuple((values_from_tf + 1).numpy()) == (2, 3, 4, 5), "TensorFlow read the wrong compute result")
 
@@ -92,7 +84,9 @@ def check_compute(device, framework=None, cuda=False):
     transform = linalg.translation(linalg.Vec3f(2, 3, 4))
     point = transform * linalg.Vec4f(1, 0, 0, 1)
     require(tuple(point) == (3, 3, 4, 1), "Unexpected matrix transform")
-    print("PASS  Vulkan compute, Tensor sequence, physics tensors, DLPack, and transforms")
+    print("PASS  Vulkan compute, Tensor sequence, and transforms")
+    if framework:
+        print(f"PASS  DLPack handoff to {framework}")
 
 
 def quad_vertex(bounds):

@@ -44,10 +44,10 @@ Use a Hotfish build that includes Scene.add_triangle_mesh. Run from this folder:
 
 The window displays cloth, a skinned pennant, and an offscreen texture.
 Try clicking Pause or typing into the Canvas panel. Headless mode checks
-Vulkan compute, tensors, DLPack, and transforms without opening a window.
+Vulkan compute, tensors, and transforms without opening a window.
 Fixed-frame mode also checks the simulated coordinates and exits.
 
-Use --interop torch or --interop tensorflow to check an installed consumer.
+Use --interop torch or --interop tensorflow to check a DLPack handoff.
 Add --cuda on Linux with a CUDA-enabled build of Hotfish and a matching GPU.
 """
 

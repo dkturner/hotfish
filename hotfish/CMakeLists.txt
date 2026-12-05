@@ -27,11 +27,7 @@ set(hotfish_SOURCES
     descriptor.cc
     image.cc
     semaphore.cc
-    tensor.cc
     tensor_program.cc
-    tensor_cpu.cc
-    physics.cc
-    marionette_physics.cc
     rendergraph.cc
     rendergraph_build.cc
     rigging.cc
@@ -56,15 +52,6 @@ set(hotfish_SOURCES
     parse_gltf.cc
     blender.cc
 )
-
-if(HOTFISH_BUILD_CUDA_KERNELS)
-    set(CMAKE_CUDA_FLAGS "--expt-relaxed-constexpr")
-    list(APPEND hotfish_SOURCES
-        tensor_cuda.cu
-        physics.cu
-        marionette_physics.cu
-        )
-endif()
 
 file(GLOB SHADERS *.vert *.frag *.comp)
 foreach(SHADER IN LISTS SHADERS)
@@ -115,18 +102,13 @@ endif()
 if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
     target_compile_options(hotfish PRIVATE -Wno-attributes)
 endif()
-if(HOTFISH_BUILD_CUDA_KERNELS)
-    target_compile_definitions(hotfish PRIVATE BUILDING_HOTFISH_CUDA_SUPPORT)
-    set_property(TARGET hotfish PROPERTY CUDA_STANDARD 20)
-endif()
 # target_compile_definitions(hotfish PRIVATE HOTFISH_TRACE)
 target_include_directories(hotfish 
     PUBLIC 
         $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include>
         $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
     PRIVATE
-        ${PROJECT_SOURCE_DIR}/extern/stb 
-        ${PROJECT_SOURCE_DIR}/extern/dlpack/include
+        ${PROJECT_SOURCE_DIR}/extern/stb
 )
 target_link_libraries(hotfish 
     PUBLIC Threads::Threads

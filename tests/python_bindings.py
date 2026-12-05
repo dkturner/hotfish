@@ -95,7 +95,6 @@ class PythonBindings(unittest.TestCase):
         self.assertIs(hotfish.DType, direct.DType)
         self.assertFalse(hasattr(direct.Window, "pollEvents"))
         self.assertFalse(hasattr(pyscene.Scene, "loadglTF"))
-        self.assertEqual(hotfish.physics.Tensor.zeros((2,)).dtype, direct.DType.float32)
         self.assertEqual(direct.Size2D(12, 10), direct.Size2D(12, 10))
         self.assertNotEqual(direct.Size2D(12, 10), direct.Size2D(10, 12))
         shader = direct.Shader.compile(VERTEX, direct.ShaderType.VERTEX)
@@ -467,18 +466,6 @@ void main() { output_data.values[gl_GlobalInvocationID.x] = 4.0 + gl_GlobalInvoc
             self.assertEqual(access.__dlpack_device__(), (1, 0))
             self.assertIn('"dltensor"', repr(access.__dlpack__()))
             self.assertIn('"dltensor_versioned"', repr(access.__dlpack__(max_version=(1, 0))))
-
-            class VersionedExport:
-                def __dlpack_device__(self):
-                    return access.__dlpack_device__()
-
-                def __dlpack__(self):
-                    return access.__dlpack__(max_version=(1, 0))
-
-            for producer in (access, VersionedExport()):
-                alias = hotfish.physics.Tensor.from_dlpack(producer)
-                self.assertEqual(alias.shape, (2,))
-                del alias
 
             with self.assertRaises(BufferError):
                 access.__dlpack__(copy=True)

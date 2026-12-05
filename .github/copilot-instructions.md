@@ -29,7 +29,7 @@ Project-specific conventions and patterns
 
 Integration points and external dependencies
 - Vulkan is required at build time and runtime. CMake finds Vulkan via `find_package(Vulkan REQUIRED)`.
-- Optional CUDA: build attempts to enable CUDA if a CUDA compiler is detected. CUDA code lives in `hotfish/marionette_physics.cu`.
+- Optional CUDA: Linux builds enable interop when CMake finds the CUDA toolkit and static runtime. The `cuda_interop` sample also needs a CUDA compiler.
 - Third-party libraries: GLFW (windowing), glm (math), VulkanMemoryAllocator, pybind11, stb. These are in `extern/` and wired in CMake.
 
 Where to look for examples and quick edits
