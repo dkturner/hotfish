@@ -1,7 +1,15 @@
-canvas { canvas-opacity: 0.96; }
+canvas {
+    canvas-opacity: 0.96;
+}
 
-text { color: #edf1ff; font-size: 18px; }
-text:hover { color: #bfc8ff; }
+text {
+    color: #edf1ff;
+    font-size: 18px;
+}
+
+text:hover {
+    color: #bfc8ff;
+}
 
 .panel {
     background: linear-gradient(145deg, #222a43, #14182a);
@@ -9,13 +17,26 @@ text:hover { color: #bfc8ff; }
     border-radius: 16px;
     box-shadow: 0 6px 16px #02030caa;
 }
-.title { font-size: 22px; }
-.status { color: #aab7dc; font-size: 16px; }
+
+.title {
+    font-size: 22px;
+}
+
+.status {
+    color: #aab7dc;
+    font-size: 16px;
+}
 
 .button {
     background: #444db1;
     border-radius: 10px;
     text-align: center;
 }
-.button:hover { background: #525ccc; }
-.button:active { background: #323a90; }
+
+.button:hover {
+    background: #525ccc;
+}
+
+.button:active {
+    background: #323a90;
+}

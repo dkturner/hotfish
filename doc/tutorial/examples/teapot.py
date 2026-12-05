@@ -1,5 +1,6 @@
 from math import cos, sin
 from pathlib import Path
+from time import perf_counter
 
 from hotfish import direct, pyscene
 
@@ -25,15 +26,15 @@ def main():
     # +Y is forward, and +X is right.
     renderer.camera((0, -49, 24), (0, 0, 0))
 
-    angle = 0.0
+    start = perf_counter()
     while not window.shouldClose():
         window.pollEvents()
 
         # Create a DrawScope for the current frame. When the `with` block ends, our 
         # drawing commands are submitted to the GPU for execution.
         with direct.DrawScope(window) as frame:
+            angle = 0.8 * (perf_counter() - start)
             teapot.draw(frame, rotation_z(angle))
-        angle += 0.01
 
     # Ideally we want to let the GPU finish drawing before we exit cleanly.
     window.waitIdle()

@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="A branching Hotfish Python tutorial. Animate a teapot, add a Canvas interface, connect PyTorch, or build a scene graph.">
+  <meta name="description" content="A branching Hotfish Python tutorial. Animate a teapot, add a Canvas interface, run a Hotfish Tensor program, share GPU data with PyTorch, or build a scene graph.">
   <title>Hotfish Python tutorial</title>
   <link rel="stylesheet" href="../hotfish.css">
   <link rel="stylesheet" href="tutorial.css">
@@ -30,14 +30,16 @@
       <p><span></span>Teapot starter</p><ul><li><a href="#start" data-step="start">Start with a teapot</a></li></ul>
     </div><div class="nav-group route-canvas">
       <p><span></span>Canvas UI</p><ul><li><a href="#canvas" data-step="canvas">Add a Canvas overlay</a></li><li><a href="#canvas-events" data-step="canvas-events">Make the UI interactive</a></li></ul>
+    </div><div class="nav-group route-tensor">
+      <p><span></span>Hotfish Tensor</p><ul><li><a href="#tensor" data-step="tensor">Run a Tensor program</a></li><li><a href="#tensor-draw" data-step="tensor-draw">Deform the model on the GPU</a></li></ul>
     </div><div class="nav-group route-torch">
-      <p><span></span>PyTorch</p><ul><li><a href="#torch" data-step="torch">Connect PyTorch</a></li><li><a href="#torch-draw" data-step="torch-draw">Deform the model</a></li></ul>
+      <p><span></span>PyTorch</p><ul><li><a href="#torch" data-step="torch">Render a PyTorch computation</a></li></ul>
     </div><div class="nav-group route-scene">
       <p><span></span>SceneGraph</p><ul><li><a href="#scene" data-step="scene">Build a scene graph</a></li><li><a href="#scene-motion" data-step="scene-motion">Animate the group</a></li></ul>
     </div>
       </nav>
       <div class="progress" id="progress" hidden>
-        <progress id="visited" max="7" value="0" aria-label="Chapters visited"></progress>
+        <progress id="visited" max="8" value="0" aria-label="Chapters visited"></progress>
         <span id="progress-text"></span>
       </div>
       <div>
@@ -66,17 +68,18 @@
         <div class="code-bar"><span>Terminal</span><div class="code-actions"><button type="button" data-copy="install-code" hidden>Copy</button></div></div>
         <pre tabindex="0"><code id="install-code">python -m pip install hotfish</code></pre>
       </div>
-      <p>Download <a href="examples/teapot.obj" download>teapot.obj</a> and save it in the same directory as your <code>teapot.py</code>. The script locates the model relative to itself, so it works from any working directory.</p>
+      <p>Create a new Python script called <code>teapot.py</code>. Download <a href="examples/teapot.obj" download>teapot.obj</a> and save it in the same directory as your <code>teapot.py</code>. The script locates the model relative to itself, so it works from any working directory.</p>
       <p>Create a window, load the mesh through <code>pyscene.Scene</code>, and compile the model into a <code>Drawable</code>. <code>DrawScope</code> presents the frame when the <code>with</code> block exits.</p>
+      <p><strong>Where it goes.</strong> Paste the entire block into your new <code>teapot.py</code>, or download the complete script.</p>
       <div class="code-block">
   <div class="code-bar"><span>teapot.py</span><div class="code-actions"><a href="examples/teapot.py" download>Download</a><button type="button" data-copy="starter-script" hidden>Copy</button></div></div>
-  <pre tabindex="0"><code id="starter-script" class="language-python" data-source="examples/teapot.py">Use the download link above to view this example.</code></pre>
+  <pre tabindex="0"><code id="starter-script" class="language-python" data-source="examples/teapot.py">See the complete example linked in this lesson.</code></pre>
 </div>
       <div class="code-block">
   <div class="code-bar"><span>Terminal · example directory</span><div class="code-actions"><button type="button" data-copy="start-run" hidden>Copy</button></div></div>
   <pre tabindex="0"><code id="start-run">python teapot.py</code></pre>
 </div>
-      <p>The loop advances the angle by a small amount each frame. The four tuples returned by <code>rotation_z</code> are the <em>columns</em> of Hotfish’s transform matrix.</p>
+      <p><code>perf_counter()</code> measures elapsed time in seconds. Multiplying it by <code>0.8</code> gives a rotation speed of 0.8 radians per second, even when frame times vary. The four tuples returned by <code>rotation_z</code> are the <em>columns</em> of Hotfish’s transform matrix.</p>
     </section>
 
       <footer class="chapter-footer">
@@ -85,10 +88,16 @@
           <span class="branch-label">Canvas UI</span>
           <strong>Add a Canvas overlay</strong>
           <span class="branch-description">Attach XML and CSS to the 3D render pass.</span>
-        </a><a class="branch-card route-torch" href="#torch">
+        </a>
+        <a class="branch-card route-tensor" href="#tensor">
+          <span class="branch-label">Hotfish Tensor</span>
+          <strong>Run a Tensor program</strong>
+          <span class="branch-description">Compute with Vulkan and draw directly from a Tensor output.</span>
+        </a>
+        <a class="branch-card route-torch" href="#torch">
           <span class="branch-label">PyTorch</span>
-          <strong>Connect PyTorch</strong>
-          <span class="branch-description">Send a PyTorch tensor through a Vulkan program.</span>
+          <strong>Render a PyTorch computation</strong>
+          <span class="branch-description">Share CUDA results from PyTorch with a Vulkan compute shader.</span>
         </a><a class="branch-card route-scene" href="#scene">
           <span class="branch-label">SceneGraph</span>
           <strong>Build a scene graph</strong>
@@ -110,9 +119,10 @@
     <section class="lesson-section">
       <h2>Describe the panel</h2>
       <p>Canvas positions and sizes are measured in virtual coordinates. Children sit relative to their parent, and the root <code>canvas</code> element fits the window while preserving its aspect ratio by default.</p>
+      <p><strong>Where it goes.</strong> Save the entire block as <code>panel.xml</code> beside <code>canvas_panel.py</code> and <code>panel.css</code>.</p>
       <div class="code-block">
   <div class="code-bar"><span>panel.xml</span><div class="code-actions"><a href="examples/panel.xml" download>Download</a><button type="button" data-copy="panel-xml" hidden>Copy</button></div></div>
-  <pre tabindex="0"><code id="panel-xml" class="language-markup" data-source="examples/panel.xml">Use the download link above to view this example.</code></pre>
+  <pre tabindex="0"><code id="panel-xml" class="language-markup" data-source="examples/panel.xml">See the complete example linked in this lesson.</code></pre>
 </div>
       <p>The XML loads <a href="examples/panel.css">panel.css</a> alongside it. The style sheet can target tags such as <code>text</code>, classes such as <code>.button</code>, and pointer states such as <code>:hover</code>.</p>
     </section>
@@ -127,13 +137,15 @@
       </ol>
       <p><code>CanvasRenderer</code> sets up the layer and composite pipelines, their attachment reads, and the dependencies that make both color outputs available before compositing. Create it before recording the first frame so Hotfish can finalize the render pass with those pipelines in place.</p>
       <p>For a more technical description of attachment descriptions, load and store operations, and subpass dependencies, see the <a href="https://docs.vulkan.org/spec/latest/chapters/renderpass.html">Render Pass chapter of the Vulkan specification</a>.</p>
+      <p>Download the complete <a href="examples/canvas_panel.py" download>canvas_panel.py</a> or extract the <a href="hotfish-tutorial.zip" download>sample bundle</a>. Keep the panel files, <code>teapot.py</code>, and <code>teapot.obj</code> in the same directory.</p>
+      <p><strong>Where it goes.</strong> In <code>canvas_panel.py</code>, put this inside <code>main()</code>, immediately after <code>model = scene.loadWavefrontObj(TEAPOT)</code> and before <code>graph.camera(...)</code>. If adapting the starter, this replaces its single <code>createDrawables()</code> line. Match the surrounding four-space indentation.</p>
       <div class="code-block">
-  <div class="code-bar"><span>canvas_panel.py</span><div class="code-actions"><a href="examples/canvas_panel.py" download>Download</a><button type="button" data-copy="canvas-setup" hidden>Copy</button></div></div>
-  <pre tabindex="0"><code id="canvas-setup" class="language-python" data-source="examples/canvas_panel.py" data-start="render_pass = window.addRenderPass()" data-end="ui = canvas.CanvasRenderer(document, window, scene_pass, layer, composite)">Use the download link above to view this example.</code></pre>
+  <div class="code-bar"><span>canvas_panel.py</span><div class="code-actions"><button type="button" data-copy="canvas-setup" hidden>Copy</button></div></div>
+  <pre tabindex="0"><code id="canvas-setup" class="language-python" data-source="examples/canvas_panel.py" data-start="render_pass = window.addRenderPass()" data-end="ui = canvas.CanvasRenderer(document, window, scene_pass, layer, composite)">See the complete example linked in this lesson.</code></pre>
 </div>
       <h2>Record the frame in order</h2>
       <p>Inside <code>DrawScope</code>, call <code>ui.update(frame, bindings)</code> to prepare the Canvas from the current application state. Draw the teapot next. Then call <code>ui.draw(frame)</code> to record the layer and composite draws. Closing the scope presents the composited image.</p>
-      <p><a href="hotfish-tutorial.zip" download>Download the full sample bundle</a> for <code>canvas_panel.py</code>, the shared teapot code and model, and the panel XML and CSS. Extract everything to one directory and run:</p>
+      <p>Run the complete sample from that directory:</p>
       <div class="code-block">
   <div class="code-bar"><span>Terminal · example directory</span><div class="code-actions"><button type="button" data-copy="canvas-run" hidden>Copy</button></div></div>
   <pre tabindex="0"><code id="canvas-run">python canvas_panel.py</code></pre>
@@ -148,8 +160,8 @@
           <span class="branch-description">Pause and resume the teapot with a button.</span>
         </a><a class="branch-card route-torch" href="#torch">
           <span class="branch-label">PyTorch</span>
-          <strong>Connect PyTorch</strong>
-          <span class="branch-description">Send a PyTorch tensor through a Vulkan program.</span>
+          <strong>Render a PyTorch computation</strong>
+          <span class="branch-description">Share CUDA results from PyTorch with a Vulkan compute shader.</span>
         </a><a class="branch-card route-scene" href="#scene">
           <span class="branch-label">SceneGraph</span>
           <strong>Build a scene graph</strong>
@@ -167,22 +179,26 @@
     <section class="lesson-section">
       <h2>Give the button a handler</h2>
       <p><code>PropertyBag</code> supplies the displayed values and the callback. Canvas resolves <code>${status}</code> and <code>${action}</code> during <code>update()</code>, and calls <code>toggle</code> when the button is clicked.</p>
+      <p>Start with the complete <a href="examples/canvas_panel.py" download>canvas_panel.py</a> and <a href="examples/panel.css" download>panel.css</a>. The downloaded files already include the excerpts below.</p>
+      <p><strong>Where it goes.</strong> In <code>canvas_panel.py</code>, put this inside <code>main()</code> after <code>graph.camera(...)</code> and before <code>angle = 0.0</code>. Keep <code>toggle()</code> nested inside <code>main()</code>.</p>
       <div class="code-block">
-  <div class="code-bar"><span>canvas_panel.py</span><div class="code-actions"><a href="examples/canvas_panel.py" download>Download</a><button type="button" data-copy="canvas-binding" hidden>Copy</button></div></div>
-  <pre tabindex="0"><code id="canvas-binding" class="language-python" data-source="examples/canvas_panel.py" data-start="playing = True" data-end="bindings.setEventHandler(&quot;toggle&quot;, toggle)">Use the download link above to view this example.</code></pre>
+  <div class="code-bar"><span>canvas_panel.py</span><div class="code-actions"><button type="button" data-copy="canvas-binding" hidden>Copy</button></div></div>
+  <pre tabindex="0"><code id="canvas-binding" class="language-python" data-source="examples/canvas_panel.py" data-start="playing = True" data-end="bindings.setEventHandler(&quot;toggle&quot;, toggle)">See the complete example linked in this lesson.</code></pre>
 </div>
-      <p>Advance the angle only while playing. When paused, the draw call keeps using the same angle, so the teapot holds its pose.</p>
+      <p>Advance the angle by the time since the previous frame while playing. Keep updating the timestamp during a pause so the time spent paused does not make the teapot jump when it resumes.</p>
+      <p><strong>Where it goes.</strong> In <code>canvas_panel.py</code>, replace the animation block inside <code>main()</code>, from <code>angle = 0.0</code> through <code>window.waitIdle()</code>. Put it directly after <code>bindings.setEventHandler(...)</code> and indent the whole block four spaces.</p>
       <div class="code-block">
-  <div class="code-bar"><span>canvas_panel.py</span><div class="code-actions"><a href="examples/canvas_panel.py" download>Download</a><button type="button" data-copy="canvas-frame" hidden>Copy</button></div></div>
-  <pre tabindex="0"><code id="canvas-frame" class="language-python" data-source="examples/canvas_panel.py" data-start="angle = 0.0" data-end="window.waitIdle()">Use the download link above to view this example.</code></pre>
+  <div class="code-bar"><span>canvas_panel.py</span><div class="code-actions"><button type="button" data-copy="canvas-frame" hidden>Copy</button></div></div>
+  <pre tabindex="0"><code id="canvas-frame" class="language-python" data-source="examples/canvas_panel.py" data-start="angle = 0.0" data-end="window.waitIdle()">See the complete example linked in this lesson.</code></pre>
 </div>
     </section>
     <section class="lesson-section">
       <h2>Show pointer feedback</h2>
       <p>A hover rule brightens the button. The active rule darkens it while the button holds pointer capture and the pointer is inside.</p>
+      <p><strong>Where it goes.</strong> In <code>panel.css</code>, place these rules after the <code>.status</code> rule. If the file already contains <code>.button</code>, <code>.button:hover</code>, and <code>.button:active</code>, replace those three rules together.</p>
       <div class="code-block">
-  <div class="code-bar"><span>panel.css</span><div class="code-actions"><a href="examples/panel.css" download>Download</a><button type="button" data-copy="button-css" hidden>Copy</button></div></div>
-  <pre tabindex="0"><code id="button-css" class="language-css" data-source="examples/panel.css" data-start=".button {" data-end=".button:active { background: #323a90; }">Use the download link above to view this example.</code></pre>
+  <div class="code-bar"><span>panel.css</span><div class="code-actions"><button type="button" data-copy="button-css" hidden>Copy</button></div></div>
+  <pre tabindex="0"><code id="button-css" class="language-css" data-source="examples/panel.css" data-start=".button {">See the complete example linked in this lesson.</code></pre>
 </div>
       <div class="code-block">
   <div class="code-bar"><span>Terminal · example directory</span><div class="code-actions"><button type="button" data-copy="canvas-event-run" hidden>Copy</button></div></div>
@@ -196,8 +212,8 @@
       <h2>Choose what comes next</h2>
       <nav class="branches" aria-label="Next chapters"><a class="branch-card route-torch" href="#torch">
           <span class="branch-label">PyTorch</span>
-          <strong>Connect PyTorch</strong>
-          <span class="branch-description">Send a PyTorch tensor through a Vulkan program.</span>
+          <strong>Render a PyTorch computation</strong>
+          <span class="branch-description">Share CUDA results from PyTorch with a Vulkan compute shader.</span>
         </a><a class="branch-card route-scene" href="#scene">
           <span class="branch-label">SceneGraph</span>
           <strong>Build a scene graph</strong>
@@ -209,106 +225,184 @@
         </a></nav>
     </footer>
     </article>
-      <article id="torch" class="chapter route-torch" aria-labelledby="torch-title">
-
+  <article id="tensor" class="chapter route-tensor" aria-labelledby="tensor-title">
     <header class="chapter-heading">
-      <p class="eyebrow"><span></span>PyTorch</p>
-      <h1 id="torch-title" tabindex="-1">Connect PyTorch</h1>
-      <p class="lead">Use PyTorch for data preparation and run a reusable calculation on Hotfish’s Vulkan device.</p>
+      <p class="eyebrow"><span></span>Hotfish Tensor</p>
+      <h1 id="tensor-title" tabindex="-1">Run a Tensor program</h1>
+      <p class="lead">Compile an expression and run it on a Vulkan device without opening a window.</p>
     </header>
     <section class="lesson-section">
-      <h2>Move a small tensor through the boundary</h2>
-      <p>Install PyTorch and NumPy into the Python environment you used for Hotfish. The example starts with a CPU <code>torch.float32</code> tensor. <a href="https://pytorch.org/get-started/locally/">PyTorch installation guide</a></p>
-      <ol class="data-flow" aria-label="How the data moves">
-        <li><strong>PyTorch</strong><span>Pack float32 values</span></li>
-        <li><strong>Hotfish</strong><span>Dispatch a Vulkan program</span></li>
-        <li><strong>PyTorch</strong><span>Read and verify the result</span></li>
-      </ol>
-      <p><code>upload()</code> detaches, packs values on the CPU, and copies them into a Direct buffer. <code>run()</code> waits for the headless compute dispatch. Read the host-visible result and interpret the bytes with <code>torch.frombuffer()</code>. Autograd stops at the detached upload. <a href="https://docs.pytorch.org/docs/stable/generated/torch.frombuffer.html">PyTorch buffer reference</a></p>
+      <h2>Scale six values</h2>
+      <p>Pack six float32 values with Python's built-in <code>array</code>. Upload them to a Hotfish input tensor. Declare <code>x</code> and <code>gain</code>, then compile <code>x * gain</code> once. Each call to <code>run()</code> can use a different input tensor or gain. Here the output is host-visible so Python can read it back after the dispatch.</p>
+      <p><strong>Where it goes.</strong> Paste the entire block into a new file named <code>tensor_scale.py</code> or download the complete script.</p>
       <div class="code-block">
-  <div class="code-bar"><span>torch_bridge.py</span><div class="code-actions"><a href="examples/torch_bridge.py" download>Download</a><button type="button" data-copy="torch-bridge" hidden>Copy</button></div></div>
-  <pre tabindex="0"><code id="torch-bridge" class="language-python" data-source="examples/torch_bridge.py">Use the download link above to view this example.</code></pre>
-</div>
+        <div class="code-bar"><span>tensor_scale.py</span><div class="code-actions"><a href="examples/tensor_scale.py" download>Download</a><button type="button" data-copy="tensor-scale" hidden>Copy</button></div></div>
+        <pre tabindex="0"><code id="tensor-scale" class="language-python" data-source="examples/tensor_scale.py">See the complete example linked in this lesson.</code></pre>
+      </div>
+      <p>Run this from the directory containing <code>tensor_scale.py</code>. The output is <code>[1.5, 3.0, 4.5, 6.0, 7.5, 9.0]</code>.</p>
       <div class="code-block">
-  <div class="code-bar"><span>Terminal · example directory</span><div class="code-actions"><button type="button" data-copy="torch-run" hidden>Copy</button></div></div>
-  <pre tabindex="0"><code id="torch-run">python torch_bridge.py</code></pre>
-</div>
-      <div class="code-block">
-  <div class="code-bar"><span>Expected output</span><div class="code-actions"><button type="button" data-copy="torch-result" hidden>Copy</button></div></div>
-  <pre tabindex="0"><code id="torch-result">tensor([[1.5000, 3.0000, 4.5000],
-        [6.0000, 7.5000, 9.0000]])</code></pre>
-</div>
+        <div class="code-bar"><span>Terminal &middot; example directory</span><div class="code-actions"><button type="button" data-copy="tensor-run" hidden>Copy</button></div></div>
+        <pre tabindex="0"><code id="tensor-run">python tensor_scale.py</code></pre>
+      </div>
     </section>
-
-      <footer class="chapter-footer">
+    <footer class="chapter-footer">
       <h2>Choose what comes next</h2>
-      <nav class="branches" aria-label="Next chapters"><a class="branch-card route-torch" href="#torch-draw">
+      <nav class="branches" aria-label="Next chapters">
+        <a class="branch-card route-tensor" href="#tensor-draw">
           <span class="branch-label">Continue</span>
-          <strong>Deform the model</strong>
-          <span class="branch-description">Draw directly from the program’s output buffer.</span>
-        </a><a class="branch-card route-canvas" href="#canvas">
+          <strong>Deform the model on the GPU</strong>
+          <span class="branch-description">Draw directly from the Tensor program output.</span>
+        </a>
+        <a class="branch-card route-canvas" href="#canvas">
           <span class="branch-label">Canvas UI</span>
           <strong>Add a Canvas overlay</strong>
-          <span class="branch-description">Attach XML and CSS to the 3D render pass.</span>
-        </a><a class="branch-card route-scene" href="#scene">
-          <span class="branch-label">SceneGraph</span>
-          <strong>Build a scene graph</strong>
-          <span class="branch-description">Compose a pair of teapots from one mesh.</span>
-        </a></nav>
+          <span class="branch-description">Add controls to the teapot window.</span>
+        </a>
+        <a class="branch-card route-start" href="#start">
+          <span class="branch-label">Teapot starter</span>
+          <strong>Start with a teapot</strong>
+          <span class="branch-description">Load an OBJ and rotate it in a window.</span>
+        </a>
+      </nav>
     </footer>
-    </article>
-      <article id="torch-draw" class="chapter route-torch" aria-labelledby="torch-draw-title">
-
+  </article>
+  <article id="tensor-draw" class="chapter route-tensor" aria-labelledby="tensor-draw-title">
     <header class="chapter-heading">
-      <p class="eyebrow"><span></span>PyTorch</p>
-      <h1 id="torch-draw-title" tabindex="-1">Deform the model</h1>
-      <p class="lead">Use PyTorch to prepare a displacement field and Vulkan to deform the teapot each frame.</p>
+      <p class="eyebrow"><span></span>Hotfish Tensor</p>
+      <h1 id="tensor-draw-title" tabindex="-1">Deform the model on the GPU</h1>
+      <p class="lead">Compute updated positions with a Hotfish Tensor program and draw from the same GPU buffer.</p>
     </header>
-    <figure class="render-shot ">
-      <div class="render-viewport"><img src="assets/torch.webp" width="960" height="600" alt="A checkered teapot with a wave deformation"></div>
-      <figcaption>The render graph draws the buffer written by the Vulkan program</figcaption>
+    <figure class="render-shot">
+      <div class="render-viewport"><img src="assets/tensor.webp" width="960" height="600" alt="A checkered teapot with a wave deformation"></div>
+      <figcaption>The graphics pipeline draws the positions written by the Vulkan compute program.</figcaption>
     </figure>
     <section class="lesson-section">
-      <h2>Prepare positions and offsets once</h2>
-      <p>The mesh’s position stream contains packed float32 triples. Read them into PyTorch, compute a vertical offset for each vertex, and upload both arrays before the frame loop.</p>
+      <h2>Compile the deformation once</h2>
+      <p>Download the complete <a href="examples/tensor_teapot.py" download>tensor_teapot.py</a> and keep it beside <code>teapot.py</code> and <code>teapot.obj</code>, or assemble it from the four blocks below. The downloaded script already contains all four blocks.</p>
+      <p>The mesh stores its positions as packed float32 triples. Build an array of vertical offsets and upload it alongside the original positions. The compiled program adds a scaled offset to every position.</p>
+      <p><strong>Where it goes.</strong> Paste this at the top of an empty <code>tensor_teapot.py</code>. It includes the imports and starts <code>main()</code>.</p>
       <div class="code-block">
-  <div class="code-bar"><span>torch_teapot.py</span><div class="code-actions"><a href="examples/torch_teapot.py" download>Download</a><button type="button" data-copy="torch-offsets" hidden>Copy</button></div></div>
-  <pre tabindex="0"><code id="torch-offsets" class="language-python" data-source="examples/torch_teapot.py" data-start="raw = bytearray(mesh.getVertexStream(&quot;position&quot;).read())" data-end="deform = tensor.compile(window, inputs=[p, d, wave], outputs=[p + wave * d])">Use the download link above to view this example.</code></pre>
-</div>
-      <h2>Connect compute to the mesh</h2>
-      <p>Bind the output buffer as the mesh’s <code>position</code> attribute. Inside the frame, record the expression program before any draw begins the render pass. The output stays in the GPU buffer that the draw reads.</p>
+        <div class="code-bar"><span>tensor_teapot.py</span><div class="code-actions"><button type="button" data-copy="tensor-offsets" hidden>Copy</button></div></div>
+        <pre tabindex="0"><code id="tensor-offsets" class="language-python" data-source="examples/tensor_teapot.py" data-start="from array import array" data-end="deform = tensor.compile(window, inputs=[p, d, wave], outputs=[p + wave * d])">See the complete example linked in this lesson.</code></pre>
+      </div>
+      <h2>Bind the output and record each frame</h2>
+      <p>Bind the output tensor's buffer to the mesh's <code>position</code> attribute before creating the render graph.</p>
+      <p><strong>Where it goes.</strong> Paste this after <code>deform = tensor.compile(...)</code> inside <code>main()</code>. Indent the whole block four spaces.</p>
       <div class="code-block">
-  <div class="code-bar"><span>torch_teapot.py</span><div class="code-actions"><a href="examples/torch_teapot.py" download>Download</a><button type="button" data-copy="torch-binding" hidden>Copy</button></div></div>
-  <pre tabindex="0"><code id="torch-binding" class="language-python" data-source="examples/torch_teapot.py" data-start="builder = scene.addRenderer()" data-end="teapot = graph.drawable(teapot_id)">Use the download link above to view this example.</code></pre>
-</div>
+        <div class="code-bar"><span>tensor_teapot.py</span><div class="code-actions"><button type="button" data-copy="tensor-binding" hidden>Copy</button></div></div>
+        <pre tabindex="0"><code id="tensor-binding" class="language-python" data-source="examples/tensor_teapot.py" data-start="builder = scene.addRenderer()" data-end="graph.camera((0, -49, 24), (0, 0, 0))">See the complete example linked in this lesson.</code></pre>
+      </div>
+      <p>Use <code>record()</code> before drawing, while the frame can still accept compute commands. Hotfish makes the results available to the draw in that frame. The positions stay in GPU memory.</p>
+      <p><strong>Where it goes.</strong> Paste this after <code>graph.camera(...)</code> inside <code>main()</code>. Indent the whole block four spaces.</p>
       <div class="code-block">
-  <div class="code-bar"><span>torch_teapot.py</span><div class="code-actions"><a href="examples/torch_teapot.py" download>Download</a><button type="button" data-copy="torch-frame" hidden>Copy</button></div></div>
-  <pre tabindex="0"><code id="torch-frame" class="language-python" data-source="examples/torch_teapot.py" data-start="angle = 0.0" data-end="window.waitIdle()">Use the download link above to view this example.</code></pre>
-</div>
+        <div class="code-bar"><span>tensor_teapot.py</span><div class="code-actions"><button type="button" data-copy="tensor-frame" hidden>Copy</button></div></div>
+        <pre tabindex="0"><code id="tensor-frame" class="language-python" data-source="examples/tensor_teapot.py" data-start="start = perf_counter()" data-end="window.waitIdle()">See the complete example linked in this lesson.</code></pre>
+      </div>
+      <p><strong>Where it goes.</strong> Paste this at the end of <code>tensor_teapot.py</code>, at file scope after <code>main()</code>.</p>
       <div class="code-block">
-  <div class="code-bar"><span>Terminal · example directory</span><div class="code-actions"><button type="button" data-copy="torch-draw-run" hidden>Copy</button></div></div>
-  <pre tabindex="0"><code id="torch-draw-run">python torch_teapot.py</code></pre>
-</div>
-      <p>To add the panel, pass an explicit render pass to <code>builder.create(window, render_pass)</code>, then attach the Canvas subpasses. Record the deformation before drawing the scene.</p>
+        <div class="code-bar"><span>tensor_teapot.py</span><div class="code-actions"><button type="button" data-copy="tensor-entry" hidden>Copy</button></div></div>
+        <pre tabindex="0"><code id="tensor-entry" class="language-python" data-source="examples/tensor_teapot.py" data-start="if __name__ == &quot;__main__&quot;:" data-end="main()">See the complete example linked in this lesson.</code></pre>
+      </div>
+      <p>Run the full sample from the directory containing its files.</p>
+      <div class="code-block">
+        <div class="code-bar"><span>Terminal &middot; example directory</span><div class="code-actions"><button type="button" data-copy="tensor-draw-run" hidden>Copy</button></div></div>
+        <pre tabindex="0"><code id="tensor-draw-run">python tensor_teapot.py</code></pre>
+      </div>
     </section>
-
-      <footer class="chapter-footer">
+    <footer class="chapter-footer">
       <h2>Choose what comes next</h2>
-      <nav class="branches" aria-label="Next chapters"><a class="branch-card route-canvas" href="#canvas">
+      <nav class="branches" aria-label="Next chapters">
+        <a class="branch-card route-tensor" href="#tensor">
+          <span class="branch-label">Hotfish Tensor</span>
+          <strong>Run a Tensor program</strong>
+          <span class="branch-description">Compute with Vulkan and draw directly from a Tensor output.</span>
+        </a>
+        <a class="branch-card route-canvas" href="#canvas">
           <span class="branch-label">Canvas UI</span>
           <strong>Add a Canvas overlay</strong>
-          <span class="branch-description">Attach XML and CSS to the 3D render pass.</span>
-        </a><a class="branch-card route-scene" href="#scene">
-          <span class="branch-label">SceneGraph</span>
-          <strong>Build a scene graph</strong>
-          <span class="branch-description">Compose a pair of teapots from one mesh.</span>
-        </a><a class="branch-card route-start" href="#start">
+          <span class="branch-description">Add controls to the teapot window.</span>
+        </a>
+        <a class="branch-card route-start" href="#start">
           <span class="branch-label">Teapot starter</span>
           <strong>Start with a teapot</strong>
           <span class="branch-description">Load an OBJ and rotate it in a window.</span>
-        </a></nav>
+        </a>
+      </nav>
     </footer>
-    </article>
+  </article>
+  <article id="torch" class="chapter route-torch" aria-labelledby="torch-draw-title">
+    <header class="chapter-heading" id="torch-draw">
+      <p class="eyebrow"><span></span>PyTorch</p>
+      <h1 id="torch-draw-title" tabindex="-1">Render a PyTorch computation</h1>
+      <p class="lead">Write a traveling wave into a shared GPU buffer with PyTorch. Read it in a Vulkan compute shader, then draw the resulting positions.</p>
+    </header>
+    <section class="lesson-section">
+      <h2>Set up CUDA and Vulkan interop</h2>
+      <p>This example requires Linux, CUDA-enabled PyTorch, and a Hotfish build with <code>HOTFISH_ENABLE_CUDA=ON</code>. The standard pip wheel has CUDA disabled. CUDA and Vulkan must use the same NVIDIA GPU, with Vulkan support for external memory and semaphore file descriptors. <a href="https://pytorch.org/get-started/locally/">PyTorch installation guide</a></p>
+      <p>After installing the Hotfish build dependencies and CUDA toolkit, run these commands in a terminal at the repository root, with your PyTorch environment active. Keep that terminal for the final run command.</p>
+      <div class="code-block">
+        <div class="code-bar"><span>Terminal &middot; repository root</span><div class="code-actions"><button type="button" data-copy="torch-build" hidden>Copy</button></div></div>
+        <pre tabindex="0"><code id="torch-build">cmake -S . -B build/cuda -DHOTFISH_ENABLE_CUDA=ON -DHOTFISH_BUILD_PYTHON=ON \
+  -DHOTFISH_BUILD_SAMPLES=OFF -DBUILD_TESTING=OFF \
+  -DPython3_EXECUTABLE="$(command -v python)"
+cmake --build build/cuda --target _hotfish
+export PYTHONPATH="$PWD/build/cuda/python"</code></pre>
+      </div>
+      <h2>Share the offset buffer</h2>
+      <p>Download the complete <a href="examples/torch_teapot.py" download>torch_teapot.py</a> and keep it beside <code>teapot.py</code> and <code>teapot.obj</code>, or assemble it from the four blocks below. The downloaded script already contains all four blocks.</p>
+      <p>Upload the model's original positions during setup. Hotfish allocates a GPU offset tensor with <code>cudaShared=True</code>. Inside <code>external_access()</code>, <code>torch.from_dlpack()</code> gives PyTorch a CUDA view of the same allocation. Use that view's device for the wave's input coordinates so the Torch work runs on the GPU selected by Hotfish.</p>
+      <p><strong>Where it goes.</strong> Paste this at the top of an empty <code>torch_teapot.py</code>. It includes the imports and starts <code>main()</code>.</p>
+      <div class="code-block">
+        <div class="code-bar"><span>torch_teapot.py</span><div class="code-actions"><button type="button" data-copy="torch-offsets" hidden>Copy</button></div></div>
+        <pre tabindex="0"><code id="torch-offsets" class="language-python" data-source="examples/torch_teapot.py" data-start="import sys" data-end="deform = tensor.compile(window, inputs=[p, d], outputs=[p + d])">See the complete example linked in this lesson.</code></pre>
+      </div>
+      <h2>Bind the compute output for drawing</h2>
+      <p>The Vulkan compute shader adds the shared offsets to the original positions. Use <code>bindVertexBuffer()</code> to make its output buffer the mesh's <code>position</code> stream before creating the render graph.</p>
+      <p><strong>Where it goes.</strong> Paste this after <code>deform = tensor.compile(...)</code> inside <code>main()</code>. Indent the whole block four spaces.</p>
+      <div class="code-block">
+        <div class="code-bar"><span>torch_teapot.py</span><div class="code-actions"><button type="button" data-copy="torch-binding" hidden>Copy</button></div></div>
+        <pre tabindex="0"><code id="torch-binding" class="language-python" data-source="examples/torch_teapot.py" data-start="builder = scene.addRenderer()" data-end="graph.camera((0, -49, 24), (0, 0, 0))">See the complete example linked in this lesson.</code></pre>
+      </div>
+      <h2>Write in Torch, read in Vulkan</h2>
+      <p>Each frame, PyTorch evaluates the sine wave on CUDA and writes the z offsets into the shared buffer. Only use the Torch view inside <code>external_access()</code>. Exiting the context synchronizes the CUDA work and hands the allocation back to Vulkan.</p>
+      <p>Record the compute dispatch before drawing. The dispatch reads the same bytes PyTorch wrote, and the draw consumes its output in that frame. Mesh data is uploaded once at startup, and the per-frame offsets and vertex positions stay on the GPU.</p>
+      <p><strong>Where it goes.</strong> Paste this after <code>graph.camera(...)</code> inside <code>main()</code>. Indent the whole block four spaces.</p>
+      <div class="code-block">
+        <div class="code-bar"><span>torch_teapot.py</span><div class="code-actions"><button type="button" data-copy="torch-frame" hidden>Copy</button></div></div>
+        <pre tabindex="0"><code id="torch-frame" class="language-python" data-source="examples/torch_teapot.py" data-start="start = perf_counter()" data-end="window.waitIdle()">See the complete example linked in this lesson.</code></pre>
+      </div>
+      <p><strong>Where it goes.</strong> Paste this at the end of <code>torch_teapot.py</code>, at file scope after <code>main()</code>.</p>
+      <div class="code-block">
+        <div class="code-bar"><span>torch_teapot.py</span><div class="code-actions"><button type="button" data-copy="torch-entry" hidden>Copy</button></div></div>
+        <pre tabindex="0"><code id="torch-entry" class="language-python" data-source="examples/torch_teapot.py" data-start="if __name__ == &quot;__main__&quot;:" data-end="main()">See the complete example linked in this lesson.</code></pre>
+      </div>
+      <p>In the same terminal you used to build Hotfish, change to the directory containing the sample files and run:</p>
+      <div class="code-block">
+        <div class="code-bar"><span>Terminal &middot; example directory</span><div class="code-actions"><button type="button" data-copy="torch-draw-run" hidden>Copy</button></div></div>
+        <pre tabindex="0"><code id="torch-draw-run">python torch_teapot.py</code></pre>
+      </div>
+    </section>
+    <footer class="chapter-footer">
+      <h2>Choose what comes next</h2>
+      <nav class="branches" aria-label="Next chapters">
+        <a class="branch-card route-tensor" href="#tensor">
+          <span class="branch-label">Hotfish Tensor</span>
+          <strong>Run a Tensor program</strong>
+          <span class="branch-description">Compute with Vulkan and draw directly from a Tensor output.</span>
+        </a>
+        <a class="branch-card route-canvas" href="#canvas">
+          <span class="branch-label">Canvas UI</span>
+          <strong>Add a Canvas overlay</strong>
+          <span class="branch-description">Add controls to the teapot window.</span>
+        </a>
+        <a class="branch-card route-start" href="#start">
+          <span class="branch-label">Teapot starter</span>
+          <strong>Start with a teapot</strong>
+          <span class="branch-description">Load an OBJ and rotate it in a window.</span>
+        </a>
+      </nav>
+    </footer>
+  </article>
       <article id="scene" class="chapter route-scene" aria-labelledby="scene-title">
 
     <header class="chapter-heading">
@@ -330,13 +424,16 @@
 └── right teapot  Apply
     ├── translation and orange material
     └── Teapot01  shared mesh</pre>
+      <p>Download the complete <a href="examples/scene_gallery.py" download>scene_gallery.py</a> and keep it beside <code>teapot.py</code> and <code>teapot.obj</code>. The following excerpts show where the group is assembled.</p>
+      <p><strong>Where it goes.</strong> In <code>scene_gallery.py</code>, put this helper at file scope, after the imports and before <code>def main():</code>.</p>
       <div class="code-block">
-  <div class="code-bar"><span>scene_gallery.py</span><div class="code-actions"><a href="examples/scene_gallery.py" download>Download</a><button type="button" data-copy="scene-instance" hidden>Copy</button></div></div>
-  <pre tabindex="0"><code id="scene-instance" class="language-python" data-source="examples/scene_gallery.py" data-start="def instance(scene, mesh, name, x, color):" data-end="return scene.addApply(name).set(placement).set(material).then(mesh)">Use the download link above to view this example.</code></pre>
+  <div class="code-bar"><span>scene_gallery.py</span><div class="code-actions"><button type="button" data-copy="scene-instance" hidden>Copy</button></div></div>
+  <pre tabindex="0"><code id="scene-instance" class="language-python" data-source="examples/scene_gallery.py" data-start="def instance(scene, mesh, name, x, color):" data-end="return scene.addApply(name).set(placement).set(material).then(mesh)">See the complete example linked in this lesson.</code></pre>
 </div>
+      <p><strong>Where it goes.</strong> In <code>scene_gallery.py</code>, put this inside <code>main()</code>, immediately after <code>scene = pyscene.Scene()</code> and before <code>graph, pair = scene.createDrawables(...)</code>. Indent the whole block four spaces.</p>
       <div class="code-block">
-  <div class="code-bar"><span>scene_gallery.py</span><div class="code-actions"><a href="examples/scene_gallery.py" download>Download</a><button type="button" data-copy="scene-group" hidden>Copy</button></div></div>
-  <pre tabindex="0"><code id="scene-group" class="language-python" data-source="examples/scene_gallery.py" data-start="mesh = scene.loadWavefrontObj(TEAPOT)[&quot;Teapot01&quot;]" data-end="gallery.add(right)">Use the download link above to view this example.</code></pre>
+  <div class="code-bar"><span>scene_gallery.py</span><div class="code-actions"><button type="button" data-copy="scene-group" hidden>Copy</button></div></div>
+  <pre tabindex="0"><code id="scene-group" class="language-python" data-source="examples/scene_gallery.py" data-start="mesh = scene.loadWavefrontObj(TEAPOT)[&quot;Teapot01&quot;]" data-end="gallery.add(right)">See the complete example linked in this lesson.</code></pre>
 </div>
       <p>The example compiles and rotates the complete group.</p>
       <div class="code-block">
@@ -357,8 +454,8 @@
           <span class="branch-description">Attach XML and CSS to the 3D render pass.</span>
         </a><a class="branch-card route-torch" href="#torch">
           <span class="branch-label">PyTorch</span>
-          <strong>Connect PyTorch</strong>
-          <span class="branch-description">Send a PyTorch tensor through a Vulkan program.</span>
+          <strong>Render a PyTorch computation</strong>
+          <span class="branch-description">Share CUDA results from PyTorch with a Vulkan compute shader.</span>
         </a></nav>
     </footer>
     </article>
@@ -372,26 +469,29 @@
     <section class="lesson-section">
       <h2>Compile structure, draw a pose</h2>
       <p><code>createDrawables()</code> bakes the scene’s placements and materials into the render graph. The matrix supplied to <code>pair.draw()</code> applies to the whole group each frame, so the two teapots orbit together around the origin.</p>
+      <p>Start with the complete <a href="examples/scene_gallery.py" download>scene_gallery.py</a> from the previous lesson.</p>
+      <p><strong>Where it goes.</strong> In <code>scene_gallery.py</code>, put this inside <code>main()</code> immediately after <code>gallery.add(right)</code>. Indent the whole block four spaces. If editing the downloaded script, replace the existing block from <code>graph, pair = scene.createDrawables(...)</code> through <code>window.waitIdle()</code>.</p>
       <div class="code-block">
-  <div class="code-bar"><span>scene_gallery.py</span><div class="code-actions"><a href="examples/scene_gallery.py" download>Download</a><button type="button" data-copy="scene-pose" hidden>Copy</button></div></div>
-  <pre tabindex="0"><code id="scene-pose" class="language-python" data-source="examples/scene_gallery.py" data-start="graph, pair = scene.createDrawables(window, [gallery])" data-end="window.waitIdle()">Use the download link above to view this example.</code></pre>
+  <div class="code-bar"><span>scene_gallery.py</span><div class="code-actions"><button type="button" data-copy="scene-pose" hidden>Copy</button></div></div>
+  <pre tabindex="0"><code id="scene-pose" class="language-python" data-source="examples/scene_gallery.py" data-start="graph, pair = scene.createDrawables(window, [gallery])" data-end="window.waitIdle()">See the complete example linked in this lesson.</code></pre>
 </div>
       <div class="code-block">
   <div class="code-bar"><span>Terminal · example directory</span><div class="code-actions"><button type="button" data-copy="scene-motion-run" hidden>Copy</button></div></div>
   <pre tabindex="0"><code id="scene-motion-run">python scene_gallery.py</code></pre>
 </div>
       <h2>Try two independent drawables</h2>
-      <p>Compile <code>[left, right]</code> as two roots and draw them with opposite angles. Keep the angle initialization and increment from the frame loop above.</p>
+      <p><strong>Where it goes.</strong> In <code>scene_gallery.py</code>, replace the single <code>graph, pair = scene.createDrawables(window, [gallery])</code> line inside <code>main()</code>. Leave the camera setup directly below it.</p>
       <div class="code-block">
-  <div class="code-bar"><span>Replace the graph setup and draw calls</span><div class="code-actions"><button type="button" data-copy="scene-exercise" hidden>Copy</button></div></div>
-  <pre tabindex="0"><code id="scene-exercise">graph, left_draw, right_draw = scene.createDrawables(window, [left, right])
-graph.camera((<span class="m">0</span>, -<span class="m">84</span>, <span class="m">37</span>), (<span class="m">0</span>, <span class="m">0</span>, <span class="m">0</span>))
-
-<span class="c"># Replace pair.draw() inside the existing DrawScope:</span>
-left_draw.draw(frame, rotation_z(angle))
+        <div class="code-bar"><span>scene_gallery.py</span><div class="code-actions"><button type="button" data-copy="scene-exercise-setup" hidden>Copy</button></div></div>
+        <pre tabindex="0"><code id="scene-exercise-setup">graph, left_draw, right_draw = scene.createDrawables(window, [left, right])</code></pre>
+      </div>
+      <p><strong>Where it goes.</strong> In the same file, replace <code>pair.draw(frame, rotation_z(angle))</code> inside <code>DrawScope</code> with these two lines. Keep the elapsed-time calculation directly above them.</p>
+      <div class="code-block">
+        <div class="code-bar"><span>scene_gallery.py</span><div class="code-actions"><button type="button" data-copy="scene-exercise-draw" hidden>Copy</button></div></div>
+        <pre tabindex="0"><code id="scene-exercise-draw">left_draw.draw(frame, rotation_z(angle))
 right_draw.draw(frame, rotation_z(-angle))</code></pre>
-</div>
-      <p>For shared deformation, register the gallery as a drawable and use <code>bindVertexBuffer()</code> on its shared mesh before creating the render graph. Both instances can then read the positions produced by the PyTorch branch.</p>
+      </div>
+      <p>For shared deformation, register the gallery as a drawable and use <code>bindVertexBuffer()</code> on its shared mesh before creating the render graph. Both instances can then draw from the same updated vertex buffer.</p>
     </section>
 
       <footer class="chapter-footer">
@@ -402,8 +502,8 @@ right_draw.draw(frame, rotation_z(-angle))</code></pre>
           <span class="branch-description">Attach XML and CSS to the 3D render pass.</span>
         </a><a class="branch-card route-torch" href="#torch">
           <span class="branch-label">PyTorch</span>
-          <strong>Connect PyTorch</strong>
-          <span class="branch-description">Send a PyTorch tensor through a Vulkan program.</span>
+          <strong>Render a PyTorch computation</strong>
+          <span class="branch-description">Share CUDA results from PyTorch with a Vulkan compute shader.</span>
         </a><a class="branch-card route-start" href="#start">
           <span class="branch-label">Teapot starter</span>
           <strong>Start with a teapot</strong>

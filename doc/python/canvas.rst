@@ -1,0 +1,4 @@
+Canvas
+======
+
+.. automodule:: hotfish.canvas

@@ -34,7 +34,7 @@ ctest --test-dir build-consumer --output-on-failure
 
 ## Documentation and examples
 
-- [Python tutorial](doc/tutorial/index.html) starts with a rotating teapot and branches into Canvas, PyTorch, and SceneGraph. Open the HTML file in a browser from the checkout.
+- [Python tutorial](doc/tutorial/index.html) starts with a rotating teapot and branches into Canvas, Hotfish Tensor, PyTorch, and SceneGraph. Serve the `doc` directory over HTTP to preview the tutorial and its live code snippets locally.
 - [Canvas CSS reference](doc/canvas-css.md) lists the available selectors, properties, and transitions.
 - The C++ API reference is generated from the public headers. With Doxygen installed and `HOTFISH_BUILD_DOC=ON`, run `cmake --build build --target hotfish-doc` and open `build/doc/html/index.html`. The Python bindings expose docstrings through `help()`.
 - [Learning to walk](samples/learn_to_walk/README.md) is an experimental Python sample that visualizes a learned policy while training runs in the background.

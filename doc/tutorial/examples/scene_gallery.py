@@ -1,3 +1,5 @@
+from time import perf_counter
+
 from hotfish import direct, pyscene
 from teapot import TEAPOT, rotation_z
 
@@ -21,12 +23,12 @@ def main():
     graph, pair = scene.createDrawables(window, [gallery])
     graph.camera((0, -84, 37), (0, 0, 0))
 
-    angle = 0.0
+    start = perf_counter()
     while not window.shouldClose():
         window.pollEvents()
         with direct.DrawScope(window) as frame:
+            angle = 0.35 * (perf_counter() - start)
             pair.draw(frame, rotation_z(angle))
-        angle += 0.005
     window.waitIdle()
 
 

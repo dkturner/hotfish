@@ -1,0 +1,73 @@
+name: Publish documentation
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: github-pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    env:
+      CMAKE_BUILD_PARALLEL_LEVEL: 2
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Install documentation and build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y \
+            cmake ninja-build g++ doxygen graphviz glslang-dev glslc spirv-tools \
+            libvulkan-dev libexpat1-dev libx11-dev libxrandr-dev libxinerama-dev \
+            libxcursor-dev libxi-dev nlohmann-json3-dev
+          python -m pip install 'sphinx>=8,<10'
+      - name: Build C++ docs and Python bindings
+        run: |
+          build="$RUNNER_TEMP/docs-build"
+          cmake -S . -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DHOTFISH_BUILD_DOC=ON -DHOTFISH_BUILD_PYTHON=ON \
+            -DHOTFISH_BUILD_SAMPLES=OFF -DBUILD_TESTING=OFF -DHOTFISH_ENABLE_CUDA=OFF \
+            -DPython3_EXECUTABLE="$(command -v python)"
+          cmake --build "$build" --target hotfish-doc _hotfish
+      - name: Assemble Pages site
+        run: |
+          build="$RUNNER_TEMP/docs-build"
+          site="$RUNNER_TEMP/hotfish-pages"
+          mkdir -p "$site"
+          cp doc/index.html doc/hotfish.css "$site/"
+          cp -R doc/tutorial "$site/tutorial"
+          cp -R "$build/doc/html" "$site/cpp"
+          PYTHONPATH="$build/python" python -m sphinx -W -b html doc/python "$site/python"
+          for entry in index.html cpp/index.html python/index.html tutorial/index.html; do
+            test -s "$site/$entry"
+          done
+          test -s "$site/python/objects.inv"
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: ${{ runner.temp }}/hotfish-pages
+
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    needs: build
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/deploy-pages@v4
+        id: deployment

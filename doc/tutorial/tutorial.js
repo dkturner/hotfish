@@ -104,9 +104,11 @@ function loadSource(path) {
 }
 
 function excerpt(source, start, end) {
-    const lines = source.split(/\r?\n/);
+    const lines = source.trimEnd().split(/\r?\n/);
     const first = lines.findIndex(line => line.trim() === start);
-    const last = lines.findIndex((line, index) => index >= first && line.trim() === end);
+    const last = end === undefined
+        ? lines.length - 1
+        : lines.findIndex((line, index) => index >= first && line.trim() === end);
     if (first < 0 || last < first) throw new Error("Example excerpt was not found");
 
     const indent = lines[first].match(/^\s*/)[0];
@@ -122,7 +124,7 @@ async function loadExample(code, button) {
             ? excerpt(source, code.dataset.start, code.dataset.end)
             : source.trimEnd();
     } catch {
-        code.textContent = "Use the download link above to view this example.";
+        code.textContent = "See the complete example linked in this lesson.";
         return;
     }
     button.hidden = false;

@@ -1,28 +1,36 @@
-from math import sin
+import sys
+from time import perf_counter
 
 import torch
 
 from hotfish import direct, pyscene, tensor
 from teapot import TEAPOT, rotation_z
-from torch_bridge import upload
 
 
 def main():
+    if sys.platform != "linux" or not torch.cuda.is_available():
+        raise SystemExit("This example requires Linux and a CUDA-enabled PyTorch installation.")
+
     window = direct.Window(title="Tutorial · PyTorch", width=960, height=600)
     scene = pyscene.Scene()
     mesh = scene.loadWavefrontObj(TEAPOT)["Teapot01"]
 
     raw = bytearray(mesh.getVertexStream("position").read())
     base = torch.frombuffer(raw, dtype=torch.float32).reshape(-1, 3)
-    offsets = torch.zeros_like(base)
-    offsets[:, 2] = 2.0 * torch.sin(base[:, 0] / 4.0)
-    positions, displacements = upload(window, base), upload(window, offsets)
-    vertices = tensor.Tensor(window, base.shape)
+    shape = tuple(base.shape)
+    positions = tensor.Tensor(window, shape)
+    positions.view.buffer.setData(0, raw)
+    offsets = tensor.Tensor(window, shape, cudaShared=True)
+    vertices = tensor.Tensor(window, shape)
 
-    p = tensor.input("position", base.shape)
-    d = tensor.input("displacement", base.shape)
-    wave = tensor.parameter("wave")
-    deform = tensor.compile(window, inputs=[p, d, wave], outputs=[p + wave * d])
+    with offsets.external_access() as shared:
+        torch_offsets = torch.from_dlpack(shared)
+        torch_offsets.zero_()
+        phase = base[:, 0].to(torch_offsets.device) / 4.0
+
+    p = tensor.input("position", shape)
+    d = tensor.input("offset", shape)
+    deform = tensor.compile(window, inputs=[p, d], outputs=[p + d])
 
     builder = scene.addRenderer()
     teapot_id = builder.addDrawable(mesh)
@@ -31,13 +39,15 @@ def main():
     teapot = graph.drawable(teapot_id)
     graph.camera((0, -49, 24), (0, 0, 0))
 
-    angle = 0.0
+    start = perf_counter()
     while not window.shouldClose():
         window.pollEvents()
+        elapsed = perf_counter() - start
+        with offsets.external_access():
+            torch_offsets[:, 2].copy_(2.0 * torch.sin(phase + 3 * elapsed))
         with direct.DrawScope(window) as frame:
-            deform.record(frame, [positions.view, displacements.view, sin(4 * angle)], [vertices.view])
-            teapot.draw(frame, rotation_z(angle))
-        angle += 0.01
+            deform.record(frame, [positions.view, offsets.view], [vertices.view])
+            teapot.draw(frame, rotation_z(0.8 * elapsed))
     window.waitIdle()
 
 

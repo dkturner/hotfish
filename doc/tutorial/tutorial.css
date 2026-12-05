@@ -47,6 +47,7 @@ p + p { margin-top: .85em; }
 .route-start { --route: #ff7964; --on-route: #ffad9e; --route-light: #322735; }
 .route-canvas { --route: #68d9ba; --on-route: #8de5cf; --route-light: #143635; }
 .route-torch { --route: #f2a763; --on-route: #ffc38d; --route-light: #382a2d; }
+.route-tensor { --route: #b6a5fa; --on-route: #d3c7ff; --route-light: #252b47; }
 .route-scene { --route: #86c6ec; --on-route: #aedfff; --route-light: #15324a; }
 
 .sidebar {
@@ -332,7 +333,7 @@ h2 {
 }
 .branches {
     display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
     gap: .82rem;
     margin-top: 1rem;
 }
