@@ -141,6 +141,8 @@ int main(int argc, char** argv) {
         const PlotScale signedScale({-3, 3}, 7);
         expect(signedScale.position(0) == 0.5f);
         expect(std::ranges::any_of(signedScale.ticks, [](const auto& tick) { return tick.label == "0"; }));
+        const PlotScale steps({0, 196}, 8);
+        expect(std::ranges::any_of(steps.ticks, [](const auto& tick) { return tick.label == "120"; }));
     };
 
     "provides finite plot axes for empty and constant series"_test = [] {

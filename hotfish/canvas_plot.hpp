@@ -94,8 +94,10 @@ private:
 
     static std::string format(long double value, int precision = std::numeric_limits<long double>::max_digits10) {
         char buffer[64];
+        const bool plainInteger = std::abs(value) < 1'000'000 && std::trunc(value) == value;
         auto converted = std::to_chars(buffer, buffer + sizeof(buffer), value == 0 ? 0 : value,
-                                       std::chars_format::general, precision);
+                                       plainInteger ? std::chars_format::fixed : std::chars_format::general,
+                                       plainInteger ? 0 : precision);
         return {buffer, converted.ptr};
     }
 };

@@ -1,0 +1,35 @@
+/* Copyright (c) 2026 David Turner
+ * SPDX-License-Identifier: Apache-2.0 */
+
+canvas { font-size: 15px; }
+text { color: #e4ecf4; }
+.title { font-size: 38px; }
+.heading { font-size: 21px; }
+.muted { color: #a6b7c9; font-size: 14px; }
+.state { color: #a6b7c9; text-align: right; }
+.caption { color: #a6b7c9; font-size: 12px; letter-spacing: 1px; text-align: right; }
+.loss { color: #8ce7c5; font-size: 23px; text-align: right; }
+
+.panel { background: #14202d; border: 1px solid #27394c; border-radius: 12px; }
+.view { border: 1px solid #27394c; border-radius: 12px; }
+.divider { background: #314357; }
+.message { color: #ffac91; font-size: 12px; }
+input { background: #0e1823; border: 1px solid #3e556c; color: #edf5ff; border-radius: 5px; }
+input:focus { border: 1px solid #8ce7c5; }
+.button { background: #233549; border: 1px solid #39526c; border-radius: 6px; }
+.button:hover { background: #36526c; }
+.button:active { background: #14283a; }
+.primary { background: #285045; border: 1px solid #457968; }
+.primary:hover { background: #376d5a; }
+.button-label { text-align: center; font-size: 14px; }
+
+.negative { background: linear-gradient(90deg, #48a3f5, #172638); }
+.positive { background: linear-gradient(90deg, #172638, #ffaf64); }
+.legend { color: #a6b7c9; text-align: center; font-size: 12px; }
+
+plot { background: #0e1823; border-radius: 7px; }
+axis { color: #a6b7c9; font-size: 12px; }
+line { stroke-width: 2px; }
+.run0 { color: #8ce7c5; }
+.run1 { color: #84b8f3; }
+.run2 { color: #c4a6f4; }

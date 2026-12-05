@@ -74,6 +74,12 @@ set(FILES_TO_COPY
     learn_to_walk/hud.xml
     learn_to_walk/hud.css
     learn_to_walk/README.md
+    neural_field/neural_field.py
+    neural_field/panel.xml
+    neural_field/panel.css
+    neural_field/field.vert
+    neural_field/field.frag
+    neural_field/README.md
 )
 
 foreach(FN ${FILES_TO_COPY})

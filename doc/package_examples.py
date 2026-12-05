@@ -17,6 +17,7 @@ CLOTH = [EXAMPLES / name for name in ("cloth.py", "cloth_collision.py", "cloth_w
 CLOTH.append(ROOT / "samples" / "cloth_collision.comp")
 SHOWCASE = ("showcase.py", "showcase.xml", "showcase.css", "showcase_rig.py")
 WALK_FILES = ("demo.py", "train.py", "view.py", "walker.py", "hud.xml", "hud.css", "README.md")
+FIELD_FILES = ("neural_field.py", "panel.xml", "panel.css", "field.vert", "field.frag", "README.md")
 
 CLOTH_HELP = """Hotfish Python cloth sample
 
@@ -68,6 +69,9 @@ def main():
                   "See learn_to_walk/README.md for the live walking demo setup.\n\n" + CLOTH_HELP,
                   extra_sources=((f"learn_to_walk/{name}", walk / name) for name in WALK_FILES))
     write_archive("hotfish-showcase.zip", [*(EXAMPLES / name for name in SHOWCASE), *CLOTH], SHOWCASE_HELP)
+    field = ROOT / "samples" / "neural_field"
+    write_archive("hotfish-neural-field.zip", [field / name for name in FIELD_FILES],
+                  "Run python neural_field.py. See README.md for GPU requirements and controls.\n")
 
 
 if __name__ == "__main__":
