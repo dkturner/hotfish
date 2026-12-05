@@ -19,6 +19,7 @@
 #include <hotfish/geometry.hpp>
 #include <hotfish/dynstruct.hpp>
 #include <hotfish/shadergraph.hpp>
+#include <hotfish/tensor.hpp>
 
 namespace hotfish {
 namespace scene {
@@ -241,13 +242,13 @@ struct Skin {
 };
 
 /// The pose and deformed vertex buffers for one instance of a skin in a render graph.
-class Rig {
+class HOTFISH_PUBLIC Rig {
 public:
     virtual ~Rig() = default;
     /// Joints in the order used by the pose buffer and vertex influences.
     virtual std::span<const Skin::Joint> joints() const = 0;
     /// Find a joint by name. Throws if the name is missing or ambiguous.
-    HOTFISH_PUBLIC uint32_t jointIndex(std::string_view name) const;
+    uint32_t jointIndex(std::string_view name) const;
     /// Read or replace a joint's local CPU pose. Changes persist across frame slots.
     virtual JointPose jointPose(uint32_t joint) const = 0;
     /// Replace a joint's local CPU pose for subsequent skinning uploads.
@@ -260,6 +261,12 @@ public:
     virtual BufferRegion jointTransforms(DrawContext& frame) const = 0;
     /// Read a posed vertex attribute in mesh space for a primitive in traversal order.
     virtual BufferRegion deformedVertices(DrawContext& frame, uint32_t primitive, std::string_view attribute) const = 0;
+    /// Get this frame's packed float32 pose input as a tensor of shape (joints, 10).
+    /// Write it with a tensor program recorded in the same frame, before skinning.
+    tensor::TensorView poseView(DrawContext& frame);
+    /// Record skinning from a packed float32 pose tensor of shape (joints, 10), without uploading the CPU pose.
+    /// The tensor's storage must be usable as a compute input on the rig's device.
+    virtual void record(DrawContext& frame, const tensor::TensorView& pose);
 };
 
 /// @brief A render graph, which contains a collection of drawable objects/scenes
@@ -408,6 +415,9 @@ public:
     /// The region needs vertex-buffer usage and the attribute's packed layout.
     /// Its resource group must remain alive while recording draws that use it.
     HOTFISH_PUBLIC void bindVertexBuffer(Mesh* mesh, std::string_view attribute, BufferRegion region);
+    /// Read a vertex attribute directly from packed tensor storage of matching scalar type and shape.
+    /// Use shape (vertices, components), or (vertices,) for scalar attributes. Keep the storage alive for drawing.
+    HOTFISH_PUBLIC void bindVertexTensor(Mesh* mesh, std::string_view attribute, const tensor::TensorView& view);
 
 private:
     struct impl;

@@ -91,7 +91,7 @@ jobs:
             "$installed" -m pip install --no-index --no-deps "$dist"/*.whl
             (
               cd "$RUNNER_TEMP"
-              "$installed" -I -c 'from hotfish import direct; direct.Device(validation=True).waitIdle()'
+              "$installed" -I -c 'from hotfish import direct; direct.Device(validation=True).wait_idle()'
               "$installed" -I "$GITHUB_WORKSPACE/tests/python_bindings.py" "$GITHUB_WORKSPACE/samples"
             )
           }

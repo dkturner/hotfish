@@ -177,7 +177,7 @@ void bindTensor(py::module_& root) {
         .def_property_readonly("strides", &TensorView::strides)
         .def_property_readonly("dtype", &TensorView::dtype, HF_DOC(hotfish::tensor::TensorView::dtype))
         .def_property_readonly("offset", [](const TensorView& view) { return view.region().byteOffset; })
-        .def_property_readonly("byteSize", [](const TensorView& view) { return view.region().byteSize; })
+        .def_property_readonly("byte_size", [](const TensorView& view) { return view.region().byteSize; })
         .def_property_readonly("buffer", [](const TensorView& view) { return view.region().buffer; },
                                Policy::reference_internal);
     py::class_<ExternalAccess>(module, "ExternalAccess", "Exclusive access to tensor storage from another framework.")
@@ -197,8 +197,8 @@ void bindTensor(py::module_& root) {
             if (cudaShared)
                 usage = usage | BufferUsageFlag::CudaShared;
             return Tensor(resources, std::move(shape), usage, dtype);
-        }), py::arg("resources"), py::arg("shape"), py::kw_only(), py::arg("hostVisible") = false,
-            py::arg("dtype") = DType::float32, py::arg("cudaShared") = false, py::keep_alive<1, 2>())
+        }), py::arg("resources"), py::arg("shape"), py::kw_only(), py::arg("host_visible") = false,
+            py::arg("dtype") = DType::float32, py::arg("cuda_shared") = false, py::keep_alive<1, 2>())
         .def_property_readonly("view", &Tensor::view, Policy::reference_internal)
         .def("external_access", [](py::object self) { return std::make_unique<ExternalAccess>(std::move(self)); },
              "Return a context manager that hands this allocation to a DLPack consumer.");

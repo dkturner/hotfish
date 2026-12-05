@@ -11,6 +11,8 @@ Windows can render on integrated GPUs and software Vulkan drivers that support p
 
 ### Python
 
+Python functions, methods, properties, and keyword arguments use `snake_case`. Classes use names such as `TensorView` and `DrawScope`.
+
 Install Hotfish in the environment where you plan to run the sample. `--pre` allows pip to select a release candidate.
 
 ```sh
@@ -133,9 +135,9 @@ PYTHONPATH=build/python python samples/teapot.py --canvas
 
 ## Rendering to textures
 
-`ResourceGroup.allocateImage(width, height)` creates a fixed-size color texture for rendering and sampling. Pass it to `addRenderPass(target=image)`. For a cubemap, allocate a square image with `cubemap=True` and select a `CubeFace` on each `frame.renderPass(pass, face)` call. Image-backed passes use one sample and one mip level.
+`ResourceGroup.allocate_image(width, height)` creates a fixed-size color texture for rendering and sampling. Pass it to `add_render_pass(target=image)`. For a cubemap, allocate a square image with `cubemap=True` and select a `CubeFace` on each `frame.render_pass(pass, face)` call. Image-backed passes use one sample and one mip level.
 
-Record the producing passes before the consuming draws. Bind the image with `DescriptorSetBuilder.addTexture()` and use `sampler2D` or `samplerCube` in the consuming fragment shader. Direct inserts barriers and layout transitions, including when a later frame redraws the same image. Render each cubemap face before sampling its contents. Sampling the pass's own color target is rejected.
+Record the producing passes before the consuming draws. Bind the image with `DescriptorSetBuilder.add_texture()` and use `sampler2D` or `samplerCube` in the consuming fragment shader. Direct inserts barriers and layout transitions, including when a later frame redraws the same image. Render each cubemap face before sampling its contents. Sampling the pass's own color target is rejected.
 
 The mirror sample captures a rotating cube and checkerboard floor from the reflected camera into all six faces. The display pass samples that cubemap on the mirror.
 
@@ -158,16 +160,16 @@ msdf-atlas-gen -font MyFont.ttf -charset charset.txt -type msdf -format png \
   -size 40 -pxrange 4 -yorigin top -imageout MyFont.png -json MyFont.json
 ```
 
-Register the pair under the name you want to use in CSS. Both `Canvas.addFont` and `CanvasRenderer` accept a pair of paths or a pair of streams. In C++, use `std::istream&` for streams. In Python, the image stream must return bytes and the metrics stream can return bytes or text.
+Register the pair under the name you want to use in CSS. Both `Canvas.add_font` and `CanvasRenderer` accept a pair of paths or a pair of streams. In C++, use `std::istream&` for streams. In Python, the image stream must return bytes and the metrics stream can return bytes or text.
 
 ```python
 from hotfish import canvas
 
 document = canvas.Canvas.load("ui.xml")
-document.addFont("Interface Serif", "MyFont.png", "MyFont.json")
+document.add_font("Interface Serif", "MyFont.png", "MyFont.json")
 
 with open("Mono.png", "rb") as atlas, open("Mono.json", encoding="utf-8") as metrics:
-    document.addFont("Interface Mono", atlas, metrics)
+    document.add_font("Interface Mono", atlas, metrics)
 
 ui = canvas.CanvasRenderer(document, window, scene_pass, layer, composite)
 ```
@@ -196,7 +198,7 @@ input { background: #f2f5ff; color: #182038; font-size: 16px; border-radius: 5px
 input:focus { border: 1px solid #506fff; }
 ```
 
-In Python, pass a mutable dictionary, `PropertyBag`, or an object with writable attributes to `update`. For the example above, start with `bindings = canvas.PropertyBag(user={"name": ""})`. Create fields in code with `document.addTextInput("user.name", position=(12, 12), size=(240, 30), placeholder="Name")`. In C++, use `parent.add<TextInput>().valueBinding = "user.name"` and pass a `PropertyBag` or define `setProperty(T&, std::string_view path, std::string_view text)` next to the application's `property` overload. The writer receives the full dotted path and the new UTF-8 text. Intermediate objects must exist, and `bindingRequirements()` marks edited properties as writable.
+In Python, pass a mutable dictionary, `PropertyBag`, or an object with writable attributes to `update`. For the example above, start with `bindings = canvas.PropertyBag(user={"name": ""})`. Create fields in code with `document.add_text_input("user.name", position=(12, 12), size=(240, 30), placeholder="Name")`. In C++, use `parent.add<TextInput>().valueBinding = "user.name"` and pass a `PropertyBag` or define `setProperty(T&, std::string_view path, std::string_view text)` next to the application's `property` overload. The writer receives the full dotted path and the new UTF-8 text. Intermediate objects must exist. The Python method `binding_requirements()` marks edited properties as writable.
 
 Click to place the caret, or use Tab and Shift+Tab to move between fields. The field supports arrows, Home, End, Backspace, Delete, Shift selection, and Ctrl/Cmd+A, C, X, and V. Enter and Escape leave the field with its current value. Cursor movement steps through Unicode code points. Pasting line breaks inserts spaces.
 
@@ -232,11 +234,11 @@ device = direct.Device()
 x = tensor.input("position", (3,))
 dt = tensor.parameter("dt")
 next_x = tensor.compile(device, inputs=[x, dt], outputs=[x + 2 * dt])
-positions = tensor.Tensor(device, (3,), hostVisible=True)
-result = tensor.Tensor(device, (3,), hostVisible=True)
-positions.view.buffer.setData(0, pack("=3f", 1, 2, 3))
+positions = tensor.Tensor(device, (3,), host_visible=True)
+result = tensor.Tensor(device, (3,), host_visible=True)
+positions.view.buffer.set_data(0, pack("=3f", 1, 2, 3))
 next_x.run(device, [positions.view, 0.25], [result.view])
-print(unpack("=3f", result.view.buffer.getData()))
+print(unpack("=3f", result.view.buffer.get_data()))
 ```
 
 `Program.run` submits the compute batch and waits for it to finish. `Program.record` records compute before the first render pass and lets Direct synchronize access to the declared buffer ranges. The C++ `rigidbody` sample feeds a custom shader's output into a fused Euler program and binds the new positions as SceneGraph vertex data. Build and run it with `cmake --build build --target rigidbody` and `build/samples/rigidbody`.
@@ -283,25 +285,34 @@ The `cloth` sample drops a mass–spring sheet onto a walking, skinned Blender c
 
 Build with `cmake --build build --target cloth`, then run `./cloth` from `build/samples` so it can find both `basic-male-cc.blend` and `basic-male-collision.sdf`. The [Python lesson](https://dkturner.github.io/hotfish/tutorial/#cloth) walks through the same simulation.
 
-### Drive a SceneGraph rig
+### Drive mesh attributes from tensors
 
-The glTF loader imports joint hierarchies, inverse bind matrices, and vertex influences. The Blender loader imports armatures and per-vertex skin weights. In Python, use `graph.rigCount(drawable_id)` to count the skin instances on a drawable and `graph.rig(drawable_id, index)` to retrieve one. Read or change a named joint with `jointPose` and `setJointPose`, then call `rig.record(frame)` before the first draw. The C++ `Rig` exposes the same operations with names resolved through `jointIndex`.
-
-To drive the pose on the GPU, use the per-frame `poseAnimation` region as a Tensor program output. The layout is packed float32 with shape `(len(rig.jointNames), 10)`. Each row holds a local translation, quaternion in x, y, z, w order, and local scale. Write the complete pose before recording skinning. In Python, with a compiled program whose output has that shape:
+After adding the mesh to a render graph builder, bind a packed tensor view before calling `builder.create()`. The tensor's dtype and shape must match the attribute and its shader input. For positions, use `float32` with shape `(vertex_count, 3)`.
 
 ```python
-buffer, offset, _ = rig.poseAnimation.region(frame)
-pose_view = tensor.TensorView(buffer, (len(rig.jointNames), 10), offset=offset)
-pose_program.record(frame, pose_inputs, [pose_view])
-rig.record(frame, uploadPose=False)
+builder.bind_vertex_buffer(mesh, "position", positions.view)
+```
+
+Write the tensor in the frame before drawing. The renderer reads the same GPU allocation.
+
+### Drive a SceneGraph rig
+
+The glTF loader imports joint hierarchies, inverse bind matrices, and vertex influences. The Blender loader imports armatures and per-vertex skin weights. In Python, use `graph.rig_count(drawable_id)` to count the skin instances on a drawable and `graph.rig(drawable_id, index)` to retrieve one. Read or change a named joint with `joint_pose` and `set_joint_pose`, then call `rig.record(frame)` before the first draw. The C++ `Rig` resolves joint names through `jointIndex`.
+
+To drive the pose on the GPU, call `rig.record(frame, pose=pose_tensor.view)` with a packed `float32` view of shape `(len(rig.joint_names), 10)`. Each row holds a local translation, a quaternion in x, y, z, w order, and local scale. Use `rig.pose_view(frame)` to write directly into the rig's pose storage for the current frame. Write the complete pose before recording skinning.
+
+```python
+pose = rig.pose_view(frame)
+pose_program.record(frame, pose_inputs, [pose])
+rig.record(frame, pose=pose)
 drawable.draw(frame)
 ```
 
-`jointTransforms` gives the posed joint matrices in asset scene coordinates. `deformedVertices` gives the skinned positions, normals, or tangents in mesh coordinates. Both return frame-local buffer regions for other GPU work such as collision detection.
+`joint_transforms` gives the posed joint matrices in asset scene coordinates. `deformed_vertices` gives the skinned positions, normals, or tangents in mesh coordinates. Both return frame-local buffer regions for other GPU work such as collision detection.
 
 ### Share storage with PyTorch and TensorFlow
 
-Create a Hotfish tensor with `hostVisible=True` for zero-copy interchange using host-coherent memory, or use `cudaShared=True` for a CUDA device pointer with a CUDA-enabled Linux build. The Linux distribution wheels include the CUDA runtime. GPU sharing requires a compatible NVIDIA driver, with Vulkan and CUDA selecting the same NVIDIA GPU and supporting external memory and semaphore file descriptors.
+Create a Hotfish tensor with `host_visible=True` for zero-copy interchange using host-coherent memory, or use `cuda_shared=True` for a CUDA device pointer with a CUDA-enabled Linux build. The Linux distribution wheels include the CUDA runtime. GPU sharing requires a compatible NVIDIA driver, with Vulkan and CUDA selecting the same NVIDIA GPU and supporting external memory and semaphore file descriptors.
 
 ```python
 import torch

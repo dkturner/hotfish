@@ -12,7 +12,7 @@ from hotfish import linalg, tensor
 def joint_matrix(pose):
     x, y, z, qx, qy, qz, qw, sx, sy, sz = pose
     length = hypot(qx, qy, qz, qw)
-    rotation = linalg.rotationFromQuaternion(linalg.Vec4f(qx / length, qy / length, qz / length, qw / length))
+    rotation = linalg.rotation_from_quaternion(linalg.Vec4f(qx / length, qy / length, qz / length, qw / length))
     for axis, scale in enumerate((sx, sy, sz)):
         rotation[axis] = rotation[axis] * scale
     rotation[3] = linalg.Vec4f(x, y, z, 1)
@@ -23,15 +23,15 @@ class Walk:
     def __init__(self, window, rigs):
         self.rigs = rigs
         rig = rigs[0]
-        self.parents = rig.jointParents
+        self.parents = rig.joint_parents
         self.parent_transforms = [
             linalg.Mat4f(*(linalg.Vec4f(*column) for column in matrix))
-            for matrix in rig.jointParentTransforms
+            for matrix in rig.joint_parent_transforms
         ]
-        self.names = rig.jointNames
+        self.names = rig.joint_names
         rest = []
         for index in range(len(self.names)):
-            pose = rig.jointPose(index)
+            pose = rig.joint_pose(index)
             rest.append([*pose.translation, *pose.rotation, *pose.scale])
         rest_world = self.world_transforms(rest)
         self.keys = [self.make_key(rest, rest_world, beat) for beat in range(4)]
@@ -41,7 +41,7 @@ class Walk:
         for key in self.keys:
             target = tensor.Tensor(window, self.shape)
             data = array("f", (value for pose in key for value in pose))
-            target.view.buffer.setData(target.view.offset, data)
+            target.view.buffer.set_data(target.view.offset, data)
             self.key_buffers.append(target)
 
         a = tensor.input("poseA", self.shape)
@@ -67,8 +67,8 @@ class Walk:
             local = linalg.inverse(rest_world[index]) * linalg.Vec4f(1, 0, 0, 0)
             length = hypot(local.x, local.y, local.z)
             axis = linalg.Vec3f(local.x / length, local.y / length, local.z / length)
-            rest_rotation = linalg.rotationFromQuaternion(linalg.Vec4f(*rest[index][3:7]))
-            rotation = linalg.quaternionFromRotation(rest_rotation * linalg.rotationFromAxisAngle(axis, angle))
+            rest_rotation = linalg.rotation_from_quaternion(linalg.Vec4f(*rest[index][3:7]))
+            rotation = linalg.quaternion_from_rotation(rest_rotation * linalg.rotation_from_axis_angle(axis, angle))
             # Quaternions q and -q encode the same rotation. Keep nearby keys on the same side.
             if sum(a * b for a, b in zip(rotation, rest[index][3:7])) < 0:
                 rotation = -1.0 * rotation
@@ -107,7 +107,6 @@ class Walk:
         first, second, blend = self.phase(seconds)
         inputs = [self.key_buffers[first].view, self.key_buffers[second].view, blend]
         for rig in self.rigs:
-            buffer, offset, _ = rig.poseAnimation.region(frame)
-            target = tensor.TensorView(buffer, self.shape, offset=offset)
+            target = rig.pose_view(frame)
             self.interpolate.record(frame, inputs, [target])
-            rig.record(frame, uploadPose=False)
+            rig.record(frame, pose=target)

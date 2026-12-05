@@ -201,16 +201,16 @@ void bindDirect(py::module_& root) {
         .def_readonly("type", &PointerEvent::type, HF_DOC(hotfish::PointerEvent::type))
         .def_readonly("position", &PointerEvent::position, HF_DOC(hotfish::PointerEvent::position));
     py::class_<MouseButtonState>(module, "MouseButtonState", HF_DOC(hotfish::MouseButtonState))
-        .def("leftPressed", &MouseButtonState::leftPressed, HF_DOC(hotfish::MouseButtonState::leftPressed))
-        .def("rightPressed", &MouseButtonState::rightPressed, HF_DOC(hotfish::MouseButtonState::rightPressed))
-        .def("middlePressed", &MouseButtonState::middlePressed, HF_DOC(hotfish::MouseButtonState::middlePressed));
+        .def("left_pressed", &MouseButtonState::leftPressed, HF_DOC(hotfish::MouseButtonState::leftPressed))
+        .def("right_pressed", &MouseButtonState::rightPressed, HF_DOC(hotfish::MouseButtonState::rightPressed))
+        .def("middle_pressed", &MouseButtonState::middlePressed, HF_DOC(hotfish::MouseButtonState::middlePressed));
     py::class_<KeyboardModifierState>(module, "KeyboardModifierState", HF_DOC(hotfish::KeyboardModifierState))
-        .def("shiftPressed", &KeyboardModifierState::shiftPressed,
+        .def("shift_pressed", &KeyboardModifierState::shiftPressed,
              HF_DOC(hotfish::KeyboardModifierState::shiftPressed))
-        .def("controlPressed", &KeyboardModifierState::controlPressed,
+        .def("control_pressed", &KeyboardModifierState::controlPressed,
              HF_DOC(hotfish::KeyboardModifierState::controlPressed))
-        .def("altPressed", &KeyboardModifierState::altPressed, HF_DOC(hotfish::KeyboardModifierState::altPressed))
-        .def("superPressed", &KeyboardModifierState::SuperPressed,
+        .def("alt_pressed", &KeyboardModifierState::altPressed, HF_DOC(hotfish::KeyboardModifierState::altPressed))
+        .def("super_pressed", &KeyboardModifierState::SuperPressed,
              HF_DOC(hotfish::KeyboardModifierState::SuperPressed));
     py::enum_<EditKeyEvent::Key>(module, "EditKey")
         .value("LEFT", EditKeyEvent::Key::left).value("RIGHT", EditKeyEvent::Key::right)
@@ -237,11 +237,11 @@ void bindDirect(py::module_& root) {
         .def(py::self == py::self).def(py::self != py::self);
     py::class_<VertexLayout>(module, "VertexLayout", HF_DOC(hotfish::VertexLayout))
         .def(py::init<int, std::size_t, std::size_t, DType>(),
-             py::arg("location") = 0, py::arg("byteOffset") = 0,
-             py::arg("elementCount") = 1, py::arg("dtype") = DType::float32)
+             py::arg("location") = 0, py::arg("byte_offset") = 0,
+             py::arg("element_count") = 1, py::arg("dtype") = DType::float32)
         .def_readwrite("location", &VertexLayout::location, HF_DOC(hotfish::VertexLayout::location))
-        .def_readwrite("byteOffset", &VertexLayout::byteOffset, HF_DOC(hotfish::VertexLayout::byteOffset))
-        .def_readwrite("elementCount", &VertexLayout::elementCount, HF_DOC(hotfish::VertexLayout::elementCount))
+        .def_readwrite("byte_offset", &VertexLayout::byteOffset, HF_DOC(hotfish::VertexLayout::byteOffset))
+        .def_readwrite("element_count", &VertexLayout::elementCount, HF_DOC(hotfish::VertexLayout::elementCount))
         .def_readwrite("dtype", &VertexLayout::dtype, HF_DOC(hotfish::VertexLayout::dtype));
     py::class_<DTypeVec>(module, "DTypeVec", HF_DOC(hotfish::DTypeVec))
         .def(py::init<DType, std::size_t>(), py::arg("type"), py::arg("nelems") = 1)
@@ -252,12 +252,12 @@ void bindDirect(py::module_& root) {
              HF_DOC(hotfish::Shader::Shader, "(const std::vector<uint32_t>&)"), py::arg("words"))
         .def_static("compile", &Shader::compile,
              HF_DOC(hotfish::Shader::compile), py::arg("source"), py::arg("type"))
-        .def_static("fromFile", [](const std::filesystem::path& path) {
+        .def_static("from_file", [](const std::filesystem::path& path) {
             return Shader::fromFile(path.string());
         }, HF_DOC(hotfish::Shader::fromFile))
-        .def("sizeBytes", &Shader::sizeBytes, HF_DOC(hotfish::Shader::sizeBytes));
+        .def("size_bytes", &Shader::sizeBytes, HF_DOC(hotfish::Shader::sizeBytes));
     py::class_<DataStream>(module, "DataStream", HF_DOC(hotfish::DataStream))
-        .def("bytesRemaining", &DataStream::bytesRemaining, HF_DOC(hotfish::DataStream::bytesRemaining))
+        .def("bytes_remaining", &DataStream::bytesRemaining, HF_DOC(hotfish::DataStream::bytesRemaining))
         .def("read", [](DataStream& stream, std::optional<std::size_t> size) {
             return py::bytes(readBytes(stream, size));
         }, "Read up to size bytes, or the rest of the stream when size is omitted.", py::arg("size") = py::none());
@@ -292,179 +292,179 @@ void bindDirect(py::module_& root) {
          HF_DOC(hotfish::DrawContext));
 
     group
-        .def("addComputePipeline", &ResourceGroup::addComputePipeline,
-             HF_DOC(hotfish::ResourceGroup::addComputePipeline), py::arg("shader"), py::arg("bindingCount"),
-             py::arg("pushConstantBytes") = 0, Policy::reference_internal)
-        .def("addResourceGroup", &ResourceGroup::addResourceGroup,
+        .def("add_compute_pipeline", &ResourceGroup::addComputePipeline,
+             HF_DOC(hotfish::ResourceGroup::addComputePipeline), py::arg("shader"), py::arg("binding_count"),
+             py::arg("push_constant_bytes") = 0, Policy::reference_internal)
+        .def("add_resource_group", &ResourceGroup::addResourceGroup,
              HF_DOC(hotfish::ResourceGroup::addResourceGroup), py::keep_alive<0, 1>())
-        .def("addPipeline", &ResourceGroup::addPipeline,
+        .def("add_pipeline", &ResourceGroup::addPipeline,
              HF_DOC(hotfish::ResourceGroup::addPipeline), py::keep_alive<0, 1>())
-        .def("addDescriptorSet", &ResourceGroup::addDescriptorSet,
+        .def("add_descriptor_set", &ResourceGroup::addDescriptorSet,
              HF_DOC(hotfish::ResourceGroup::addDescriptorSet), py::keep_alive<0, 1>())
-        .def("addRenderPass", [](ResourceGroup& group, MultisampleLevel level) {
+        .def("add_render_pass", [](ResourceGroup& group, MultisampleLevel level) {
             return group.addRenderPass(level);
         },
-             HF_DOC(hotfish::ResourceGroup::addRenderPass, "(int)"), py::arg("multisampleLevel") = MSAA_NONE, Policy::reference_internal)
-        .def("addRenderPass", py::overload_cast<int>(&ResourceGroup::addRenderPass),
-             HF_DOC(hotfish::ResourceGroup::addRenderPass, "(int)"), py::arg("multisampleLevel"),
+             HF_DOC(hotfish::ResourceGroup::addRenderPass, "(int)"), py::arg("multisample_level") = MSAA_NONE, Policy::reference_internal)
+        .def("add_render_pass", py::overload_cast<int>(&ResourceGroup::addRenderPass),
+             HF_DOC(hotfish::ResourceGroup::addRenderPass, "(int)"), py::arg("multisample_level"),
              Policy::reference_internal)
-        .def("addRenderPass", py::overload_cast<Image*>(&ResourceGroup::addRenderPass),
+        .def("add_render_pass", py::overload_cast<Image*>(&ResourceGroup::addRenderPass),
              HF_DOC(hotfish::ResourceGroup::addRenderPass, "(Image*)"), py::arg("target").none(false),
              Policy::reference_internal, py::keep_alive<0, 2>())
-        .def("allocateImage", &ResourceGroup::allocateImage, HF_DOC(hotfish::ResourceGroup::allocateImage),
+        .def("allocate_image", &ResourceGroup::allocateImage, HF_DOC(hotfish::ResourceGroup::allocateImage),
              py::arg("width"), py::arg("height"), py::arg("format") = ImageFormat::RGBA32,
              py::arg("cubemap") = false, Policy::reference_internal)
-        .def("allocateBuffer", [](ResourceGroup& group, std::size_t size, BufferUsageFlag usage) {
+        .def("allocate_buffer", [](ResourceGroup& group, std::size_t size, BufferUsageFlag usage) {
             return group.allocateBuffer(size, usage);
         },
              HF_DOC(hotfish::ResourceGroup::allocateBuffer), py::arg("size"), py::arg("usage"), Policy::reference_internal)
-        .def("allocateBuffer", [](ResourceGroup& group, std::size_t size, bool shared) {
+        .def("allocate_buffer", [](ResourceGroup& group, std::size_t size, bool shared) {
             auto usage = BufferUsage{};
             return group.allocateBuffer(size, shared ? usage | BufferUsageFlag::Shared : usage);
         },
              HF_DOC(hotfish::ResourceGroup::allocateBuffer), py::arg("size"), py::arg("shared") = false, Policy::reference_internal)
-        .def("loadImageFromFile", loadImageFile,
+        .def("load_image_from_file", loadImageFile,
              HF_DOC(hotfish::ResourceGroup::loadImageFromFile), py::arg("filename"), Policy::reference_internal)
-        .def("loadImage", [](ResourceGroup& group, streambuf& buffer) {
+        .def("load_image", [](ResourceGroup& group, streambuf& buffer) {
             streambuf::istream stream(buffer);
             return group.loadImage(stream);
         },
              HF_DOC(hotfish::ResourceGroup::loadImage, "(std::istream&)"), py::arg("file_like"), Policy::reference_internal)
-        .def("loadImage", [](ResourceGroup& group, py::object source) {
+        .def("load_image", [](ResourceGroup& group, py::object source) {
             if (py::isinstance<py::str>(source) || py::hasattr(source, "__fspath__"))
                 return loadImageFile(group, source.cast<std::filesystem::path>());
             auto input = py::hasattr(source, "read") ? source.attr("read")() : source;
             auto bytes = objectBytes(input);
             return group.loadImage(bytes.data(), bytes.size());
         }, "Decode a path, a byte buffer, or a binary file-like object and upload the image.", py::arg("source"), Policy::reference_internal)
-        .def("createSemaphore", &ResourceGroup::createSemaphore, HF_DOC(hotfish::ResourceGroup::createSemaphore),
-             py::arg("initialValue") = 0, Policy::reference_internal)
+        .def("create_semaphore", &ResourceGroup::createSemaphore, HF_DOC(hotfish::ResourceGroup::createSemaphore),
+             py::arg("initial_value") = 0, Policy::reference_internal)
         .def_property_readonly("parent", &ResourceGroup::parent,
              HF_DOC(hotfish::ResourceGroup::parent), Policy::reference)
         .def("window", &ResourceGroup::window, HF_DOC(hotfish::ResourceGroup::window), Policy::reference);
 
     device
         .def(py::init(&Device::create), HF_DOC(hotfish::Device::create), py::arg("validation") = false)
-        .def("waitIdle", &Device::waitIdle, HF_DOC(hotfish::Device::waitIdle))
+        .def("wait_idle", &Device::waitIdle, HF_DOC(hotfish::Device::waitIdle))
         .def("dispatch", [](Device& device, ComputePipeline& pipeline, const std::vector<ComputeBinding>& bindings,
                             std::array<uint32_t, 3> groups, py::object constants) {
             auto bytes = objectBytes(constants);
             device.dispatch({&pipeline, bindings, std::as_bytes(std::span(bytes)), groups});
         }, HF_DOC(hotfish::Device::dispatch), py::arg("pipeline"), py::arg("bindings"),
-           py::arg("groups") = std::array<uint32_t, 3>{1, 1, 1}, py::arg("pushConstants") = py::bytes());
+           py::arg("groups") = std::array<uint32_t, 3>{1, 1, 1}, py::arg("push_constants") = py::bytes());
 
     window
         .def(py::init(&Window::create), HF_DOC(hotfish::Window::create), py::arg("flags") = defaultWindowStyle,
              py::arg("title") = "hotfish python demo", py::arg("width") = 800, py::arg("height") = 600)
         .def("close", &Window::close, HF_DOC(hotfish::Window::close))
-        .def("shouldClose", &Window::shouldClose, HF_DOC(hotfish::Window::shouldClose))
-        .def("pollEvents", &Window::pollEvents, HF_DOC(hotfish::Window::pollEvents))
-        .def("waitIdle", &Window::waitIdle, HF_DOC(hotfish::Window::waitIdle))
-        .def("drawContext", [](py::object self) {
+        .def("should_close", &Window::shouldClose, HF_DOC(hotfish::Window::shouldClose))
+        .def("poll_events", &Window::pollEvents, HF_DOC(hotfish::Window::pollEvents))
+        .def("wait_idle", &Window::waitIdle, HF_DOC(hotfish::Window::waitIdle))
+        .def("draw_context", [](py::object self) {
             return std::make_shared<PythonDrawContext>(std::move(self));
         }, HF_DOC(hotfish::Window::drawContext))
-        .def("maxMultisampleLevel", &Window::maxMultisampleLevel, HF_DOC(hotfish::Window::maxMultisampleLevel))
-        .def("swapchainSize", &Window::swapchainSize, HF_DOC(hotfish::Window::swapchainSize))
-        .def("frameSlotCount", &Window::frameSlotCount, HF_DOC(hotfish::Window::frameSlotCount))
-        .def("windowSize", &Window::windowSize, HF_DOC(hotfish::Window::windowSize))
+        .def("max_multisample_level", &Window::maxMultisampleLevel, HF_DOC(hotfish::Window::maxMultisampleLevel))
+        .def("swapchain_size", &Window::swapchainSize, HF_DOC(hotfish::Window::swapchainSize))
+        .def("frame_slot_count", &Window::frameSlotCount, HF_DOC(hotfish::Window::frameSlotCount))
+        .def("window_size", &Window::windowSize, HF_DOC(hotfish::Window::windowSize))
         .def_property_readonly("size", &Window::windowSize, HF_DOC(hotfish::Window::windowSize))
-        .def("mousePosition", &Window::mousePosition, HF_DOC(hotfish::Window::mousePosition))
-        .def("mouseButtons", &Window::mouseButtons, HF_DOC(hotfish::Window::mouseButtons))
-        .def("keyboardModifiers", &Window::keyboardModifiers, HF_DOC(hotfish::Window::keyboardModifiers))
-        .def("deltaScroll", &Window::deltaScroll, HF_DOC(hotfish::Window::deltaScroll))
-        .def("pointerEvents", [](const Window& self) {
+        .def("mouse_position", &Window::mousePosition, HF_DOC(hotfish::Window::mousePosition))
+        .def("mouse_buttons", &Window::mouseButtons, HF_DOC(hotfish::Window::mouseButtons))
+        .def("keyboard_modifiers", &Window::keyboardModifiers, HF_DOC(hotfish::Window::keyboardModifiers))
+        .def("delta_scroll", &Window::deltaScroll, HF_DOC(hotfish::Window::deltaScroll))
+        .def("pointer_events", [](const Window& self) {
             auto events = self.pointerEvents();
             return std::vector<PointerEvent>(events.begin(), events.end());
         }, HF_DOC(hotfish::Window::pointerEvents))
-        .def("inputEvents", [](const Window& self) {
+        .def("input_events", [](const Window& self) {
             auto events = self.inputEvents();
             return std::vector<WindowInputEvent>(events.begin(), events.end());
         }, HF_DOC(hotfish::Window::inputEvents))
-        .def("clipboardText", &Window::clipboardText, HF_DOC(hotfish::Window::clipboardText))
-        .def("setClipboardText", &Window::setClipboardText, HF_DOC(hotfish::Window::setClipboardText), py::arg("text"))
-        .def("rawMouseMotion", &Window::rawMouseMotion,
+        .def("clipboard_text", &Window::clipboardText, HF_DOC(hotfish::Window::clipboardText))
+        .def("set_clipboard_text", &Window::setClipboardText, HF_DOC(hotfish::Window::setClipboardText), py::arg("text"))
+        .def("raw_mouse_motion", &Window::rawMouseMotion,
              HF_DOC(hotfish::Window::rawMouseMotion), py::arg("on") = true)
-        .def("cursorMode", py::overload_cast<>(&Window::cursorMode), HF_DOC(hotfish::Window::cursorMode, "()"))
-        .def("cursorMode", py::overload_cast<CursorMode>(&Window::cursorMode),
+        .def("cursor_mode", py::overload_cast<>(&Window::cursorMode), HF_DOC(hotfish::Window::cursorMode, "()"))
+        .def("cursor_mode", py::overload_cast<CursorMode>(&Window::cursorMode),
              HF_DOC(hotfish::Window::cursorMode, "(CursorMode)"));
 
     renderPass
-        .def("addSubpass", &RenderPass::addSubpass,
+        .def("add_subpass", &RenderPass::addSubpass,
              HF_DOC(hotfish::RenderPass::addSubpass), Policy::reference_internal)
-        .def("getSubpass", &RenderPass::getSubpass,
+        .def("get_subpass", &RenderPass::getSubpass,
              HF_DOC(hotfish::RenderPass::getSubpass), py::arg("index"), Policy::reference_internal)
-        .def("subpassCount", &RenderPass::subpassCount, HF_DOC(hotfish::RenderPass::subpassCount))
-        .def("sampleCount", &RenderPass::sampleCount, HF_DOC(hotfish::RenderPass::sampleCount))
+        .def("subpass_count", &RenderPass::subpassCount, HF_DOC(hotfish::RenderPass::subpassCount))
+        .def("sample_count", &RenderPass::sampleCount, HF_DOC(hotfish::RenderPass::sampleCount))
         .def("finalized", &RenderPass::finalized, HF_DOC(hotfish::RenderPass::finalized))
         .def("finalize", &RenderPass::finalize, HF_DOC(hotfish::RenderPass::finalize));
     subpass
-        .def("renderPass", &Subpass::renderPass, HF_DOC(hotfish::Subpass::renderPass), Policy::reference)
+        .def("render_pass", &Subpass::renderPass, HF_DOC(hotfish::Subpass::renderPass), Policy::reference)
         .def("index", &Subpass::index, HF_DOC(hotfish::Subpass::index))
-        .def("clearColor", &Subpass::clearColor, HF_DOC(hotfish::Subpass::clearColor), py::arg("color"))
-        .def("waitFor", &Subpass::waitFor, HF_DOC(hotfish::Subpass::waitFor), py::arg("predecessor").none(false))
-        .def("stageDependency", &Subpass::stageDependency,
+        .def("clear_color", &Subpass::clearColor, HF_DOC(hotfish::Subpass::clearColor), py::arg("color"))
+        .def("wait_for", &Subpass::waitFor, HF_DOC(hotfish::Subpass::waitFor), py::arg("predecessor").none(false))
+        .def("stage_dependency", &Subpass::stageDependency,
              HF_DOC(hotfish::Subpass::stageDependency), py::arg("stage"),
              py::arg("predecessor").none(false), py::arg("output"));
-    pipeline.def("renderPass", &Pipeline::renderPass,
+    pipeline.def("render_pass", &Pipeline::renderPass,
          HF_DOC(hotfish::Pipeline::renderPass), Policy::reference_internal);
 
     pipelineBuilder
-        .def("depthTest", &PipelineBuilder::depthTest,
+        .def("depth_test", &PipelineBuilder::depthTest,
              HF_DOC(hotfish::PipelineBuilder::depthTest), py::arg("enabled"))
-        .def("backfaceCull", &PipelineBuilder::backfaceCull,
+        .def("backface_cull", &PipelineBuilder::backfaceCull,
              HF_DOC(hotfish::PipelineBuilder::backfaceCull), py::arg("enabled"), py::arg("clockwise") = false)
-        .def("colorBlend", [](PipelineBuilder& builder, BlendOp::Value colorOp,
+        .def("color_blend", [](PipelineBuilder& builder, BlendOp::Value colorOp,
                               BlendFactor::Value colorSrc, BlendFactor::Value colorDst,
                               BlendOp::Value alphaOp, BlendFactor::Value alphaSrc, BlendFactor::Value alphaDst) {
             builder.colorBlend(colorOp, colorSrc, colorDst, alphaOp, alphaSrc, alphaDst);
         },
-             HF_DOC(hotfish::PipelineBuilder::colorBlend), py::arg("colorOp") = BlendOp::add, py::arg("colorSrcFactor") = BlendFactor::sourceAlpha,
-           py::arg("colorDstFactor") = BlendFactor::oneMinusSourceAlpha, py::arg("alphaOp") = BlendOp::add,
-           py::arg("alphaSrcFactor") = BlendFactor::one, py::arg("alphaDstFactor") = BlendFactor::zero)
-        .def("vertexShader", py::overload_cast<std::string_view>(&PipelineBuilder::vertexShader),
+             HF_DOC(hotfish::PipelineBuilder::colorBlend), py::arg("color_op") = BlendOp::add, py::arg("color_src_factor") = BlendFactor::sourceAlpha,
+           py::arg("color_dst_factor") = BlendFactor::oneMinusSourceAlpha, py::arg("alpha_op") = BlendOp::add,
+           py::arg("alpha_src_factor") = BlendFactor::one, py::arg("alpha_dst_factor") = BlendFactor::zero)
+        .def("vertex_shader", py::overload_cast<std::string_view>(&PipelineBuilder::vertexShader),
              HF_DOC(hotfish::PipelineBuilder::vertexShader, "(std::string_view)"))
-        .def("vertexShader", py::overload_cast<const Shader&>(&PipelineBuilder::vertexShader),
+        .def("vertex_shader", py::overload_cast<const Shader&>(&PipelineBuilder::vertexShader),
              HF_DOC(hotfish::PipelineBuilder::vertexShader, "(const Shader&)"))
-        .def("fragmentShader", py::overload_cast<std::string_view>(&PipelineBuilder::fragmentShader),
+        .def("fragment_shader", py::overload_cast<std::string_view>(&PipelineBuilder::fragmentShader),
              HF_DOC(hotfish::PipelineBuilder::fragmentShader, "(std::string_view)"))
-        .def("fragmentShader", py::overload_cast<const Shader&>(&PipelineBuilder::fragmentShader),
+        .def("fragment_shader", py::overload_cast<const Shader&>(&PipelineBuilder::fragmentShader),
              HF_DOC(hotfish::PipelineBuilder::fragmentShader, "(const Shader&)"))
         .def("topology", &PipelineBuilder::topology, HF_DOC(hotfish::PipelineBuilder::topology))
-        .def("addVertexBinding", [](PipelineBuilder& builder, int stride, const std::vector<VertexLayout>& attributes) {
+        .def("add_vertex_binding", [](PipelineBuilder& builder, int stride, const std::vector<VertexLayout>& attributes) {
             return builder.addVertexBinding(stride, attributes.size(), attributes.data());
         },
              HF_DOC(hotfish::PipelineBuilder::addVertexBinding, "(int,int,const VertexLayout*)"), py::arg("stride"), py::arg("attributes"))
-        .def("addVertexBinding", [](PipelineBuilder& builder, int loc, DType type,
+        .def("add_vertex_binding", [](PipelineBuilder& builder, int loc, DType type,
                                      const std::vector<std::size_t>& sizes) {
             return builder.addVertexBinding(loc, type, sizes.size(), sizes.data());
         },
              HF_DOC(hotfish::PipelineBuilder::addVertexBinding, "(int,DType,int,const std::size_t*)"), py::arg("location"), py::arg("dtype"), py::arg("sizes"))
-        .def("addDescriptorSet", &PipelineBuilder::addDescriptorSet,
-             HF_DOC(hotfish::PipelineBuilder::addDescriptorSet), py::arg("descriptorSet").none(false))
-        .def("addPushConstants", [](PipelineBuilder& builder, std::size_t size) {
+        .def("add_descriptor_set", &PipelineBuilder::addDescriptorSet,
+             HF_DOC(hotfish::PipelineBuilder::addDescriptorSet), py::arg("descriptor_set").none(false))
+        .def("add_push_constants", [](PipelineBuilder& builder, std::size_t size) {
             return builder.addPushConstants(size);
         },
              HF_DOC(hotfish::PipelineBuilder::addPushConstants, "(size_t)"),
              py::arg("size"))
-        .def("addPushConstants", [](PipelineBuilder& builder, py::object data) {
+        .def("add_push_constants", [](PipelineBuilder& builder, py::object data) {
             return builder.addPushConstants(objectBytes(data).size());
         }, HF_DOC(hotfish::PipelineBuilder::addPushConstants, "(size_t)"), py::arg("data"))
         .def("attach", py::overload_cast<Window*>(&PipelineBuilder::attach),
              HF_DOC(hotfish::PipelineBuilder::attach, "(Window*)"), py::arg("window").none(false),
              Policy::reference_internal, py::keep_alive<0, 2>())
         .def("attach", py::overload_cast<RenderPass*>(&PipelineBuilder::attach),
-             HF_DOC(hotfish::PipelineBuilder::attach, "(RenderPass*)"), py::arg("renderPass").none(false),
+             HF_DOC(hotfish::PipelineBuilder::attach, "(RenderPass*)"), py::arg("render_pass").none(false),
              Policy::reference_internal, py::keep_alive<0, 2>())
         .def("attach", py::overload_cast<Subpass*>(&PipelineBuilder::attach),
              HF_DOC(hotfish::PipelineBuilder::attach, "(Subpass*)"), py::arg("subpass").none(false),
              Policy::reference_internal, py::keep_alive<0, 2>());
 
     descriptorBuilder
-        .def("addUniform", [](DescriptorSetBuilder& builder, std::size_t size) {
+        .def("add_uniform", [](DescriptorSetBuilder& builder, std::size_t size) {
             return builder.addUniform(size);
         },
              HF_DOC(hotfish::DescriptorSetBuilder::addUniform, "(size_t)"), py::arg("size"))
-        .def("addUniform", [](DescriptorSetBuilder& builder, Buffer& buffer, std::optional<std::size_t> size,
+        .def("add_uniform", [](DescriptorSetBuilder& builder, Buffer& buffer, std::optional<std::size_t> size,
                                std::size_t offset) {
             if (offset > buffer.size())
                 throw py::value_error("uniform offset exceeds the buffer size");
@@ -472,30 +472,30 @@ void bindDirect(py::module_& root) {
             checkBufferRange(buffer, offset, count);
             return builder.addUniform(&buffer, count, offset);
         },
-             HF_DOC(hotfish::DescriptorSetBuilder::addUniform, "(Buffer*,size_t,size_t)"), py::arg("buffer"), py::arg("byteCount") = py::none(), py::arg("offset") = 0, py::keep_alive<1, 2>())
-        .def("addUniform", [](DescriptorSetBuilder& builder, py::object data) {
+             HF_DOC(hotfish::DescriptorSetBuilder::addUniform, "(Buffer*,size_t,size_t)"), py::arg("buffer"), py::arg("byte_count") = py::none(), py::arg("offset") = 0, py::keep_alive<1, 2>())
+        .def("add_uniform", [](DescriptorSetBuilder& builder, py::object data) {
             auto bytes = objectBytes(data);
             if (bytes.empty())
                 throw py::value_error("uniform data is empty");
             return builder.addUniform(bytes.size());
         }, HF_DOC(hotfish::DescriptorSetBuilder::addUniform, "(size_t)"), py::arg("data"))
-        .def("addData", [](DescriptorSetBuilder& builder, Buffer& buffer, std::size_t count, std::size_t offset) {
+        .def("add_data", [](DescriptorSetBuilder& builder, Buffer& buffer, std::size_t count, std::size_t offset) {
             checkBufferRange(buffer, offset, count);
             return builder.addData(&buffer, count, offset);
         },
-             HF_DOC(hotfish::DescriptorSetBuilder::addData, "(Buffer*,size_t,size_t)"), py::arg("buffer"), py::arg("byteCount"), py::arg("offset") = 0, py::keep_alive<1, 2>())
-        .def("addPerFrameData", [](DescriptorSetBuilder& builder, std::size_t count, BufferUsageFlag usage) {
+             HF_DOC(hotfish::DescriptorSetBuilder::addData, "(Buffer*,size_t,size_t)"), py::arg("buffer"), py::arg("byte_count"), py::arg("offset") = 0, py::keep_alive<1, 2>())
+        .def("add_per_frame_data", [](DescriptorSetBuilder& builder, std::size_t count, BufferUsageFlag usage) {
             return builder.addPerFrameData(count, usage);
         },
-             HF_DOC(hotfish::DescriptorSetBuilder::addPerFrameData), py::arg("byteCount"), py::arg("usage") = BufferUsageFlag::Storage)
-        .def("addDynamicBuffer", [](DescriptorSetBuilder& builder, Buffer& buffer, std::size_t count) {
+             HF_DOC(hotfish::DescriptorSetBuilder::addPerFrameData), py::arg("byte_count"), py::arg("usage") = BufferUsageFlag::Storage)
+        .def("add_dynamic_buffer", [](DescriptorSetBuilder& builder, Buffer& buffer, std::size_t count) {
             checkBufferRange(buffer, 0, count);
             return builder.addDynamicBuffer(&buffer, count);
         },
-             HF_DOC(hotfish::DescriptorSetBuilder::addDynamicBuffer), py::arg("buffer"), py::arg("byteCount"), py::keep_alive<1, 2>())
-        .def("addTexture", &DescriptorSetBuilder::addTexture,
+             HF_DOC(hotfish::DescriptorSetBuilder::addDynamicBuffer), py::arg("buffer"), py::arg("byte_count"), py::keep_alive<1, 2>())
+        .def("add_texture", &DescriptorSetBuilder::addTexture,
              HF_DOC(hotfish::DescriptorSetBuilder::addTexture), py::arg("image").none(false), py::keep_alive<1, 2>())
-        .def("addTextureArray", [](py::object self, py::iterable images) {
+        .def("add_texture_array", [](py::object self, py::iterable images) {
             auto references = py::tuple(images);
             auto textures = references.cast<std::vector<Image*>>();
             if (textures.empty() || std::ranges::find(textures, nullptr) != textures.end())
@@ -504,29 +504,29 @@ void bindDirect(py::module_& root) {
             py::detail::keep_alive_impl(self, references);
             return result;
         }, HF_DOC(hotfish::DescriptorSetBuilder::addTextureArray, "(const std::vector<Image*>&)"), py::arg("images"))
-        .def("addInputAttachment", &DescriptorSetBuilder::addInputAttachment,
+        .def("add_input_attachment", &DescriptorSetBuilder::addInputAttachment,
              HF_DOC(hotfish::DescriptorSetBuilder::addInputAttachment),
              py::arg("type"), py::arg("index") = 0)
         .def("create", &DescriptorSetBuilder::create,
              HF_DOC(hotfish::DescriptorSetBuilder::create), Policy::reference_internal);
 
     descriptor
-        .def("setUniform", [](DescriptorSet& set, PythonDrawContext& frame, binding_t binding, py::object input) {
+        .def("set_uniform", [](DescriptorSet& set, PythonDrawContext& frame, binding_t binding, py::object input) {
             auto data = objectBytes(input);
             set.setUniform(&frame.get(), binding, data.data(), data.size());
         },
-             HF_DOC(hotfish::DescriptorSet::setUniform, "(DrawContext*,binding_t,const char*,size_t)"), py::arg("drawingContext"), py::arg("binding"), py::arg("data"))
-        .def("setOffset", [](DescriptorSet& set, PythonDrawContext& frame, dynamic_binding_t binding,
+             HF_DOC(hotfish::DescriptorSet::setUniform, "(DrawContext*,binding_t,const char*,size_t)"), py::arg("drawing_context"), py::arg("binding"), py::arg("data"))
+        .def("set_offset", [](DescriptorSet& set, PythonDrawContext& frame, dynamic_binding_t binding,
                               std::size_t offset) {
             set.setOffset(&frame.get(), binding, offset);
         },
-             HF_DOC(hotfish::DescriptorSet::setOffset), py::arg("drawingContext"), py::arg("binding"), py::arg("offset"));
+             HF_DOC(hotfish::DescriptorSet::setOffset), py::arg("drawing_context"), py::arg("binding"), py::arg("offset"));
     image.def_property_readonly("width", &Image::width, HF_DOC(hotfish::Image::width))
         .def_property_readonly("height", &Image::height, HF_DOC(hotfish::Image::height))
         .def_property_readonly("depth", &Image::depth, HF_DOC(hotfish::Image::depth));
     buffer
         .def_property_readonly("size", &Buffer::size, HF_DOC(hotfish::Buffer::size))
-        .def("getData", [](Buffer& buffer, std::size_t offset, std::optional<std::size_t> size) {
+        .def("get_data", [](Buffer& buffer, std::size_t offset, std::optional<std::size_t> size) {
             checkBufferRange(buffer, offset, 0);
             auto count = size.value_or(buffer.size() - offset);
             checkBufferRange(buffer, offset, count);
@@ -534,12 +534,12 @@ void bindDirect(py::module_& root) {
             buffer.getData(offset, bytes.data(), bytes.size());
             return py::bytes(bytes);
         }, HF_DOC(hotfish::Buffer::getData), py::arg("offset") = 0, py::arg("size") = py::none())
-        .def("setData", [](Buffer& buffer, std::size_t offset, DataStream& stream) {
+        .def("set_data", [](Buffer& buffer, std::size_t offset, DataStream& stream) {
             auto length = stream.bytesRemaining();
             checkBufferRange(buffer, offset, length);
             return length ? buffer.setData(offset, &stream) : 0;
         }, HF_DOC(hotfish::Buffer::setData, "(size_t,DataStream*)"), py::arg("offset"), py::arg("data"))
-        .def("setData", [](Buffer& buffer, std::size_t offset, py::object input) {
+        .def("set_data", [](Buffer& buffer, std::size_t offset, py::object input) {
             auto data = objectBytes(input);
             checkBufferRange(buffer, offset, data.size());
             if (!data.empty())
@@ -560,61 +560,61 @@ void bindDirect(py::module_& root) {
             auto bytes = objectBytes(constants);
             frame.get().dispatch({&pipeline, bindings, std::as_bytes(std::span(bytes)), groups});
         }, HF_DOC(hotfish::DrawContext::dispatch), py::arg("pipeline"), py::arg("bindings"),
-           py::arg("groups") = std::array<uint32_t, 3>{1, 1, 1}, py::arg("pushConstants") = py::bytes())
-        .def("renderPass", [](PythonDrawContext& frame, RenderPass& pass) { frame.get().renderPass(&pass); },
-             HF_DOC(hotfish::DrawContext::renderPass, "(RenderPass*)"), py::arg("renderPass"))
-        .def("renderPass", [](PythonDrawContext& frame, RenderPass& pass, CubeFace face) {
+           py::arg("groups") = std::array<uint32_t, 3>{1, 1, 1}, py::arg("push_constants") = py::bytes())
+        .def("render_pass", [](PythonDrawContext& frame, RenderPass& pass) { frame.get().renderPass(&pass); },
+             HF_DOC(hotfish::DrawContext::renderPass, "(RenderPass*)"), py::arg("render_pass"))
+        .def("render_pass", [](PythonDrawContext& frame, RenderPass& pass, CubeFace face) {
             frame.get().renderPass(&pass, face);
-        }, HF_DOC(hotfish::DrawContext::renderPass, "(RenderPass*,CubeFace)"), py::arg("renderPass"), py::arg("face"))
+        }, HF_DOC(hotfish::DrawContext::renderPass, "(RenderPass*,CubeFace)"), py::arg("render_pass"), py::arg("face"))
         .def("pipeline", [](PythonDrawContext& frame, Pipeline& pipeline) { frame.get().pipeline(&pipeline); },
              HF_DOC(hotfish::DrawContext::pipeline))
-        .def("descriptorSet", [](PythonDrawContext& frame, set_t slot, DescriptorSet& set) {
+        .def("descriptor_set", [](PythonDrawContext& frame, set_t slot, DescriptorSet& set) {
             frame.get().descriptorSet(slot, &set);
-        }, HF_DOC(hotfish::DrawContext::descriptorSet), py::arg("set"), py::arg("descriptorSet"))
-        .def("setUniform", [](PythonDrawContext& frame, DescriptorSet& set, binding_t binding, py::object input) {
+        }, HF_DOC(hotfish::DrawContext::descriptorSet), py::arg("set"), py::arg("descriptor_set"))
+        .def("set_uniform", [](PythonDrawContext& frame, DescriptorSet& set, binding_t binding, py::object input) {
             auto data = objectBytes(input);
             set.setUniform(&frame.get(), binding, data.data(), data.size());
         },
-             HF_DOC(hotfish::DescriptorSet::setUniform, "(DrawContext*,binding_t,const char*,size_t)"), py::arg("descriptorSet"), py::arg("binding"), py::arg("uniform"))
-        .def("setPerFrameData", [](PythonDrawContext& frame, DescriptorSet& set, binding_t binding, py::object input) {
+             HF_DOC(hotfish::DescriptorSet::setUniform, "(DrawContext*,binding_t,const char*,size_t)"), py::arg("descriptor_set"), py::arg("binding"), py::arg("uniform"))
+        .def("set_per_frame_data", [](PythonDrawContext& frame, DescriptorSet& set, binding_t binding, py::object input) {
             auto data = objectBytes(input);
             frame.get().setPerFrameData(&set, binding, data.data(), data.size());
         },
-             HF_DOC(hotfish::DescriptorSet::setPerFrameData), py::arg("descriptorSet"), py::arg("binding"), py::arg("data"))
-        .def("vertexBuffer", [](PythonDrawContext& frame, binding_t binding, Buffer& buffer, std::size_t offset) {
+             HF_DOC(hotfish::DescriptorSet::setPerFrameData), py::arg("descriptor_set"), py::arg("binding"), py::arg("data"))
+        .def("vertex_buffer", [](PythonDrawContext& frame, binding_t binding, Buffer& buffer, std::size_t offset) {
             checkBufferRange(buffer, offset, 1);
             frame.get().vertexBuffer(binding, &buffer, offset);
         },
              HF_DOC(hotfish::DrawContext::vertexBuffer, "(binding_t,Buffer*,size_t)"), py::arg("binding"), py::arg("buffer"), py::arg("offset") = 0)
-        .def("vertexBuffer", [](PythonDrawContext& frame, Buffer& buffer, std::size_t offset) {
+        .def("vertex_buffer", [](PythonDrawContext& frame, Buffer& buffer, std::size_t offset) {
             checkBufferRange(buffer, offset, 1);
             frame.get().vertexBuffer(0, &buffer, offset);
         }, "Bind a vertex buffer at binding zero, starting at the given byte offset.", py::arg("buffer"), py::arg("offset") = 0)
-        .def("indexBuffer", [](PythonDrawContext& frame, Buffer& buffer, std::size_t offset, DType type) {
+        .def("index_buffer", [](PythonDrawContext& frame, Buffer& buffer, std::size_t offset, DType type) {
             checkBufferRange(buffer, offset, dtype_size(type));
             frame.get().indexBuffer(&buffer, offset, type);
         },
              HF_DOC(hotfish::DrawContext::indexBuffer, "(Buffer*,size_t,DType)"), py::arg("buffer"), py::arg("offset") = 0, py::arg("dtype") = DType::uint32)
-        .def("pushConstants", [](PythonDrawContext& frame, py::object input, std::size_t offset) {
+        .def("push_constants", [](PythonDrawContext& frame, py::object input, std::size_t offset) {
             auto data = objectBytes(input);
             frame.get().pushConstants(data.data(), data.size(), offset);
         },
              HF_DOC(hotfish::DrawContext::pushConstants, "(const char*,size_t,size_t)"), py::arg("data"), py::arg("offset") = 0)
-        .def("primitiveTopology", [](PythonDrawContext& frame, PrimitiveTopology topology) {
+        .def("primitive_topology", [](PythonDrawContext& frame, PrimitiveTopology topology) {
             frame.get().primitiveTopology(topology);
         }, HF_DOC(hotfish::DrawContext::primitiveTopology))
-        .def("drawVertices", [](PythonDrawContext& frame, uint32_t count, uint32_t instances,
+        .def("draw_vertices", [](PythonDrawContext& frame, uint32_t count, uint32_t instances,
                                 uint32_t first, uint32_t firstInstance) {
             frame.get().drawVertices(count, instances, first, firstInstance);
-        }, HF_DOC(hotfish::DrawContext::drawVertices), py::arg("vertexCount"), py::arg("instanceCount") = 1,
-           py::arg("firstVertex") = 0, py::arg("firstInstance") = 0)
-        .def("drawIndices", [](PythonDrawContext& frame, uint32_t count) { frame.get().drawIndices(count); },
+        }, HF_DOC(hotfish::DrawContext::drawVertices), py::arg("vertex_count"), py::arg("instance_count") = 1,
+           py::arg("first_vertex") = 0, py::arg("first_instance") = 0)
+        .def("draw_indices", [](PythonDrawContext& frame, uint32_t count) { frame.get().drawIndices(count); },
              HF_DOC(hotfish::DrawContext::drawIndices))
-        .def("framebufferSize", [](const PythonDrawContext& frame) { return frame.get().framebufferSize(); },
+        .def("framebuffer_size", [](const PythonDrawContext& frame) { return frame.get().framebufferSize(); },
              HF_DOC(hotfish::DrawContext::framebufferSize))
-        .def("frameSlot", [](const PythonDrawContext& frame) { return frame.get().frameSlot(); },
+        .def("frame_slot", [](const PythonDrawContext& frame) { return frame.get().frameSlot(); },
              HF_DOC(hotfish::DrawContext::frameSlot))
-        .def("swapchainIndex", [](const PythonDrawContext& frame) { return frame.get().swapchainIndex(); },
+        .def("swapchain_index", [](const PythonDrawContext& frame) { return frame.get().swapchainIndex(); },
              HF_DOC(hotfish::DrawContext::swapchainIndex))
         .def("wait", [](PythonDrawContext& frame, Semaphore& semaphore, uint64_t value) {
             frame.get().wait(&semaphore, value);

@@ -11,12 +11,12 @@ from teapot import TEAPOT, rotation_z
 def main():
     window = direct.Window(title="Tutorial · Canvas", width=960, height=600)
     scene = pyscene.Scene()
-    model = scene.loadWavefrontObj(TEAPOT)
+    model = scene.load_wavefront_obj(TEAPOT)
 
-    render_pass = window.addRenderPass()
-    graph, teapot = scene.createDrawables(window, [model], render_pass)
-    scene_pass = render_pass.getSubpass(0)
-    layer, composite = render_pass.addSubpass(), render_pass.addSubpass()
+    render_pass = window.add_render_pass()
+    graph, teapot = scene.create_drawables(window, [model], render_pass)
+    scene_pass = render_pass.get_subpass(0)
+    layer, composite = render_pass.add_subpass(), render_pass.add_subpass()
     document = canvas.Canvas.load(Path(__file__).with_name("panel.xml"))
     ui = canvas.CanvasRenderer(document, window, scene_pass, layer, composite)
     graph.camera((0, -49, 24), (0, 0, 0))
@@ -30,12 +30,12 @@ def main():
         bindings.set("status", "Rotating" if playing else "Paused")
         bindings.set("action", "Pause rotation" if playing else "Resume rotation")
 
-    bindings.setEventHandler("toggle", toggle)
+    bindings.set_event_handler("toggle", toggle)
 
     angle = 0.0
     previous = perf_counter()
-    while not window.shouldClose():
-        window.pollEvents()
+    while not window.should_close():
+        window.poll_events()
         with direct.DrawScope(window) as frame:
             ui.update(frame, bindings)
             now = perf_counter()
@@ -44,7 +44,7 @@ def main():
             previous = now
             teapot.draw(frame, rotation_z(angle))
             ui.draw(frame)
-    window.waitIdle()
+    window.wait_idle()
 
 
 if __name__ == "__main__":

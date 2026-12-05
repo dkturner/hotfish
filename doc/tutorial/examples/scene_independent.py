@@ -15,20 +15,20 @@ def rotate_at_x(angle, x):
 def main():
     window = direct.Window(title="Tutorial · Independent motion", width=960, height=600)
     scene = pyscene.Scene()
-    mesh = scene.loadWavefrontObj(TEAPOT)["Teapot01"]
+    mesh = scene.load_wavefront_obj(TEAPOT)["Teapot01"]
     left_node = instance(scene, mesh, "left teapot", 0, (0.18, 0.62, 0.92, 1))
     right_node = instance(scene, mesh, "right teapot", 0, (1, 0.45, 0.24, 1))
-    graph, left, right = scene.createDrawables(window, [left_node, right_node])
+    graph, left, right = scene.create_drawables(window, [left_node, right_node])
     graph.camera((0, -84, 37), (0, 0, 0))
 
     start = perf_counter()
-    while not window.shouldClose():
-        window.pollEvents()
+    while not window.should_close():
+        window.poll_events()
         elapsed = perf_counter() - start
         with direct.DrawScope(window) as frame:
             left.draw(frame, rotate_at_x(0.8 * elapsed, -18))
             right.draw(frame, rotate_at_x(-0.55 * elapsed, 18))
-    window.waitIdle()
+    window.wait_idle()
 
 
 if __name__ == "__main__":

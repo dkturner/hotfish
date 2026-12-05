@@ -19,22 +19,22 @@ def main():
     window = direct.Window(title="Tutorial · Teapot", width=960, height=600)
 
     scene = pyscene.Scene()
-    model = scene.loadWavefrontObj(TEAPOT)
+    model = scene.load_wavefront_obj(TEAPOT)
 
-    renderer, teapot = scene.createDrawables(window, [model])
+    renderer, teapot = scene.create_drawables(window, [model])
     # Look toward the origin from above the teapot. The Z axis points up.
     renderer.camera((0, -49, 24), (0, 0, 0))
 
     start = perf_counter()
-    while not window.shouldClose():
-        window.pollEvents()
+    while not window.should_close():
+        window.poll_events()
 
         # Leaving the scope submits the drawing commands and presents this frame.
         with direct.DrawScope(window) as frame:
             angle = 0.8 * (perf_counter() - start)
             teapot.draw(frame, rotation_z(angle))
 
-    window.waitIdle()
+    window.wait_idle()
 
 
 if __name__ == "__main__":

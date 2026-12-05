@@ -38,7 +38,7 @@ struct RenderGraphBuildData {
 
     struct BufAnimation {
         animation_id animid;
-        int bufidx;
+        build_buffer_id bufidx;
         bool async;
     };
 
@@ -51,7 +51,12 @@ struct RenderGraphBuildData {
         std::vector<SkinPrimitive> primitives;
     };
 
-    using VertexAttrBufIdx = std::pair<std::string, int>;
+    struct VertexAttrBufIdx {
+        std::string name;
+        build_buffer_id buffer;
+        DTypeVec attributeType;
+        DTypeVec shaderType;
+    };
     using VertexAttrBufIndices = std::vector<VertexAttrBufIdx>;
 
     Scene* scene;

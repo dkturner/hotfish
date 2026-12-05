@@ -8,31 +8,31 @@ from teapot import TEAPOT, rotation_z
 
 
 def instance(scene, mesh, name, x, color):
-    material = scene.addMaterial("pbr").setParam("baseColorFactor", color)
-    placement = scene.addTransform().translate(x, 0, 0)
-    return scene.addApply(name).set(placement).set(material).then(mesh)
+    material = scene.add_material("pbr").set_param("baseColorFactor", color)
+    placement = scene.add_transform().translate(x, 0, 0)
+    return scene.add_apply(name).set(placement).set(material).then(mesh)
 
 
 def main():
     window = direct.Window(title="Tutorial · SceneGraph", width=960, height=600)
     scene = pyscene.Scene()
-    mesh = scene.loadWavefrontObj(TEAPOT)["Teapot01"]
+    mesh = scene.load_wavefront_obj(TEAPOT)["Teapot01"]
     left = instance(scene, mesh, "left teapot", -18, (0.18, 0.62, 0.92, 1))
     right = instance(scene, mesh, "right teapot", 18, (1, 0.45, 0.24, 1))
-    gallery = scene.addParallel("gallery")
+    gallery = scene.add_parallel("gallery")
     gallery.add(left)
     gallery.add(right)
 
-    graph, pair = scene.createDrawables(window, [gallery])
+    graph, pair = scene.create_drawables(window, [gallery])
     graph.camera((0, -84, 37), (0, 0, 0))
 
     start = perf_counter()
-    while not window.shouldClose():
-        window.pollEvents()
+    while not window.should_close():
+        window.poll_events()
         with direct.DrawScope(window) as frame:
             angle = 0.35 * (perf_counter() - start)
             pair.draw(frame, rotation_z(angle))
-    window.waitIdle()
+    window.wait_idle()
 
 
 if __name__ == "__main__":

@@ -202,7 +202,7 @@ struct BuildGeometry {
                 } else {
                     vertexBuffers[vi->location] = build.addBuffer(BufferUsageFlag::Vertices, mesh->getVertexStream(vb.name));
                 }
-                namedBuffers.emplace_back(vb.name, vertexBuffers[vi->location]);
+                namedBuffers.push_back({vb.name, vertexBuffers[vi->location], vb.type, dt});
             }
         }
         if (boundCount < vins.size())
@@ -473,10 +473,10 @@ static const RenderGraphBuildData::VertexAttrBufIndices& vertexBufferIndices(
 HOTFISH_PUBLIC animation_id RenderGraphBuilder::animateVertexAttribute(Mesh* mesh, std::string_view attribute, bool async) {
     const auto& indices = vertexBufferIndices(pImpl->build, mesh);
     auto found = std::find_if(indices.rbegin(), indices.rend(),
-        [attribute](const auto& candidate) { return candidate.first == attribute; });
+        [attribute](const auto& candidate) { return candidate.name == attribute; });
     if (found == indices.rend())
         throw std::out_of_range("vertex attribute not found");
-    auto bufidx = found->second;
+    auto bufidx = found->buffer;
     if (pImpl->build.buffers[bufidx].external.buffer)
         throw std::invalid_argument("external vertex buffers are updated by their caller");
     if (pImpl->build.bufgroups[pImpl->build.buffers[bufidx].group].usage.has(BufferUsageFlag::Storage))
@@ -493,10 +493,11 @@ void RenderGraphBuilder::bindVertexBuffer(Mesh* mesh, std::string_view attribute
     if (!region.buffer || region.byteOffset > region.buffer->size() ||
         !region.byteSize || region.byteSize > region.buffer->size() - region.byteOffset)
         throw std::invalid_argument("invalid external vertex buffer range");
-    std::vector<int> matches;
-    for (const auto& [name, index] : vertexBufferIndices(build, mesh)) {
-        if (name != attribute)
+    std::vector<build_buffer_id> matches;
+    for (const auto& input : vertexBufferIndices(build, mesh)) {
+        if (input.name != attribute)
             continue;
+        const auto index = input.buffer;
         auto& buffer = build.buffers[index];
         if (build.bufgroups[buffer.group].usage.has(BufferUsageFlag::Storage))
             throw std::invalid_argument("a skinned vertex attribute is updated by its rig");
@@ -512,6 +513,27 @@ void RenderGraphBuilder::bindVertexBuffer(Mesh* mesh, std::string_view attribute
         throw std::out_of_range("vertex attribute not found");
     for (auto index : matches)
         build.buffers[index].external = region;
+}
+
+void RenderGraphBuilder::bindVertexTensor(Mesh* mesh, std::string_view attribute, const tensor::TensorView& view) {
+    view.requireFrame(nullptr);
+    const auto& shape = view.shape();
+    if (!view.isPacked() || shape.empty() || shape.size() > 2)
+        throw std::invalid_argument("a mesh attribute requires a packed vertex tensor");
+    const auto region = view.region();
+    const auto* buffer = dynamic_cast<const IBuffer*>(region.buffer);
+    if (!buffer || !buffer->usage().has(BufferUsageFlag::Vertices))
+        throw std::invalid_argument("the tensor buffer must be allocated for vertex input");
+    const auto components = shape.size() == 2 ? shape[1] : 1;
+    for (const auto& input : vertexBufferIndices(pImpl->build, mesh)) {
+        if (input.name != attribute)
+            continue;
+        if (view.dtype() != input.attributeType.type || view.dtype() != input.shaderType.type)
+            throw std::invalid_argument("vertex tensor dtype does not match the mesh attribute and shader input");
+        if (components != input.attributeType.nelems || components != input.shaderType.nelems)
+            throw std::invalid_argument("vertex tensor component count does not match the mesh attribute and shader input");
+    }
+    bindVertexBuffer(mesh, attribute, region);
 }
 
 HOTFISH_PUBLIC std::unique_ptr<RenderGraph> RenderGraphBuilder::create(

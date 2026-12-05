@@ -175,49 +175,49 @@ if __name__ == "__main__":
     args = parser.parse_args()
     assets = Path(__file__).resolve().parent
     scene = Scene()
-    model = scene.loadWavefrontObj(assets / "teapot.obj")
+    model = scene.load_wavefront_obj(assets / "teapot.obj")
     mesh = model["Teapot01"]
     if args.canvas:
         window = Window(title="Hotfish Python Canvas", width=960, height=540)
     else:
         window = Window(title="Hotfish Python teapot")
-    texture = window.loadImageFromFile(assets / "dragon.png")
-    dsb = window.addDescriptorSet()
-    ubo = dsb.addUniform(Uniforms)
-    dsb.addTexture(texture)
+    texture = window.load_image_from_file(assets / "dragon.png")
+    dsb = window.add_descriptor_set()
+    ubo = dsb.add_uniform(Uniforms)
+    dsb.add_texture(texture)
     ds = dsb.create()
-    rp = window.addRenderPass(MultisampleLevel.X8)
-    scene_pass = rp.addSubpass()
-    plb = window.addPipeline()
-    plb.vertexShader(TEAPOT_VERTEX_SHADER)
-    plb.fragmentShader(TEAPOT_FRAG_SHADER)
-    attributes = {attribute.name: attribute.type for attribute in mesh.vertexAttributes()}
+    rp = window.add_render_pass(MultisampleLevel.X8)
+    scene_pass = rp.add_subpass()
+    plb = window.add_pipeline()
+    plb.vertex_shader(TEAPOT_VERTEX_SHADER)
+    plb.fragment_shader(TEAPOT_FRAG_SHADER)
+    attributes = {attribute.name: attribute.type for attribute in mesh.vertex_attributes()}
     vertex_streams = []
     for location, name in enumerate(("position", "normal", "texcoord")):
         attribute = attributes[name]
-        plb.addVertexBinding(location, attribute.type, [attribute.nelems])
-        vertex_streams.append(mesh.getVertexStream(name))
-    plb.addDescriptorSet(ds)
+        plb.add_vertex_binding(location, attribute.type, [attribute.nelems])
+        vertex_streams.append(mesh.get_vertex_stream(name))
+    plb.add_descriptor_set(ds)
     teapotPipeline = plb.attach(scene_pass)
-    plb = window.addPipeline()
-    plb.vertexShader(FLOOR_VERTEX_SHADER)
-    plb.fragmentShader(FLOOR_FRAG_SHADER)
-    plb.addDescriptorSet(ds)
+    plb = window.add_pipeline()
+    plb.vertex_shader(FLOOR_VERTEX_SHADER)
+    plb.fragment_shader(FLOOR_FRAG_SHADER)
+    plb.add_descriptor_set(ds)
     floorPipeline = plb.attach(scene_pass)
-    indices = mesh.getIndexStream()
-    vertex_size = sum(stream.bytesRemaining() for stream in vertex_streams)
-    buf = window.allocateBuffer(vertex_size + indices.bytesRemaining())
+    indices = mesh.get_index_stream()
+    vertex_size = sum(stream.bytes_remaining() for stream in vertex_streams)
+    buf = window.allocate_buffer(vertex_size + indices.bytes_remaining())
     offsets = []
     offset = 0
     for stream in vertex_streams:
         offsets.append(offset)
-        offset += buf.setData(offset, stream)
-    buf.setData(vertex_size, indices)
+        offset += buf.set_data(offset, stream)
+    buf.set_data(vertex_size, indices)
 
     ui = None
     if args.canvas:
         document = canvas.Canvas.load(assets / "canvas-ui.xml")
-        ui = canvas.CanvasRenderer(document, window, scene_pass, rp.addSubpass(), rp.addSubpass())
+        ui = canvas.CanvasRenderer(document, window, scene_pass, rp.add_subpass(), rp.add_subpass())
         teapot = {
             "name": "Rotating Teapot",
             "price": [{"x": x, "y": y} for x, y in (
@@ -229,19 +229,19 @@ if __name__ == "__main__":
         def rename():
             teapot["name"] = "Utah Teapot" if teapot["name"] == "Rotating Teapot" else "Rotating Teapot"
 
-        bindings = canvas.PropertyBag(teapot=teapot).setEventHandler("renamePlanet", rename)
+        bindings = canvas.PropertyBag(teapot=teapot).set_event_handler("renamePlanet", rename)
     
     up = Vec3f(0, 0, 1)
-    viewA = linalg.lookAt(Vec3f(5, -40, 25), Vec3f(0, 10, 0), up)
-    viewB = linalg.lookAt(Vec3f(-5, 10, 50), Vec3f(2, -5, 0), up)
-    quatA = linalg.quaternionFromRotation(viewA)
-    quatB = linalg.quaternionFromRotation(viewB)
+    viewA = linalg.look_at(Vec3f(5, -40, 25), Vec3f(0, 10, 0), up)
+    viewB = linalg.look_at(Vec3f(-5, 10, 50), Vec3f(2, -5, 0), up)
+    quatA = linalg.quaternion_from_rotation(viewA)
+    quatB = linalg.quaternion_from_rotation(viewB)
     tranA = viewA[3]
     tranB = viewB[3]
     startTime = perf_counter()
     lastSize = Size2D()
-    while not window.shouldClose():
-        window.pollEvents()
+    while not window.should_close():
+        window.poll_events()
         if window.size != lastSize:
             Uniforms.proj = linalg.perspective(
                 radians(45.0),
@@ -260,20 +260,20 @@ if __name__ == "__main__":
             u = 1 - u*u
             q = linalg.slerp(quatA, quatB, u)
             t = tranA * (1 - u) + tranB * u
-            Uniforms.view = linalg.rotationFromQuaternion(q)
+            Uniforms.view = linalg.rotation_from_quaternion(q)
             Uniforms.view[3] = t
             Uniforms.viewInv = linalg.inverse(Uniforms.view)
-            Uniforms.model = (linalg.rotationFromAxisAngle(up, time * radians(45.0))
+            Uniforms.model = (linalg.rotation_from_axis_angle(up, time * radians(45.0))
                               * linalg.translation(Vec3f(0, 0, 7.875)))
-            dc.setUniform(ds, ubo, Uniforms)
+            dc.set_uniform(ds, ubo, Uniforms)
             dc.pipeline(floorPipeline)
-            dc.descriptorSet(0, ds)
-            dc.drawVertices(6)
+            dc.descriptor_set(0, ds)
+            dc.draw_vertices(6)
             dc.pipeline(teapotPipeline)
-            dc.descriptorSet(0, ds)
+            dc.descriptor_set(0, ds)
             for binding, offset in enumerate(offsets):
-                dc.vertexBuffer(binding, buf, offset)
-            dc.indexBuffer(buf, vertex_size, mesh.indexType())
-            dc.drawIndices(mesh.indexCount)
+                dc.vertex_buffer(binding, buf, offset)
+            dc.index_buffer(buf, vertex_size, mesh.index_type())
+            dc.draw_indices(mesh.index_count)
             if ui:
                 ui.draw(dc)

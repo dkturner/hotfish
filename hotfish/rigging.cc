@@ -27,6 +27,16 @@ uint32_t Rig::jointIndex(std::string_view name) const {
 
 namespace {
 
+tensor::Shape poseShape(const Rig& rig) {
+    return {static_cast<uint32_t>(rig.joints().size()), 10};
+}
+
+void checkPoseView(const Rig& rig, const DrawContext& frame, const tensor::TensorView& pose) {
+    pose.requireFrame(&frame);
+    if (pose.dtype() != DType::float32 || pose.shape() != poseShape(rig) || !pose.isPacked())
+        throw std::invalid_argument("a rig pose must be a packed float32 tensor of shape (joint_count, 10)");
+}
+
 constexpr std::array<std::string_view, 3> vertexAttributes{"position", "normal", "tangent"};
 constexpr std::array<size_t, 3> vertexWidths{3, 3, 4};
 using Access = ComputeAccess;
@@ -190,7 +200,7 @@ public:
             primitives.emplace_back(resources, primitive, refs, skin->joints.size());
         for (size_t slot = 0; slot < poses.size(); ++slot) {
             poses[slot].buffer->setData(poses[slot].byteOffset, cpuPose.begin(), cpuPose.end());
-            dispatch(slot, [&](const auto& command) { window->dispatch(command); });
+            dispatch(slot, poses[slot], [&](const auto& command) { window->dispatch(command); });
         }
     }
 
@@ -200,11 +210,22 @@ public:
     Animation& poseAnimation() override { return animation; }
 
     void record(DrawContext& frame, bool uploadPose) override {
+        const auto pose = animation.region(frame);
         if (uploadPose)
             animation.beginWrite(&frame).write(cpuPose.begin(), cpuPose.end());
-        else
-            animation.region(frame);
-        dispatch(frame.frameSlot(), [&](const auto& command) { frame.dispatch(command); });
+        dispatch(frame.frameSlot(), pose, [&](const auto& command) { frame.dispatch(command); });
+    }
+
+    void record(DrawContext& frame, const tensor::TensorView& view) override {
+        animation.region(frame);
+        checkPoseView(*this, frame, view);
+        const auto slot = frame.frameSlot();
+        const auto pose = view.region();
+        for (auto output : {transforms[slot], palettes[slot]})
+            if (pose.buffer == output.buffer && pose.byteOffset < output.byteOffset + output.byteSize &&
+                output.byteOffset < pose.byteOffset + pose.byteSize)
+                throw std::invalid_argument("rig pose tensor overlaps a skinning output");
+        dispatch(slot, pose, [&](const auto& command) { frame.dispatch(command); });
     }
 
     BufferRegion jointTransforms(DrawContext& frame) const override {
@@ -231,9 +252,9 @@ private:
     BufferRegion skeleton;
     ComputePipeline *posePipeline, *skinPipeline;
 
-    void dispatch(size_t slot, auto submit) const {
+    void dispatch(size_t slot, BufferRegion pose, auto submit) const {
         const std::array poseBindings{
-            ComputeBinding{poses[slot], Access::read}, ComputeBinding{skeleton, Access::read},
+            ComputeBinding{pose, Access::read}, ComputeBinding{skeleton, Access::read},
             ComputeBinding{transforms[slot], Access::write}, ComputeBinding{palettes[slot], Access::write}};
         submit(ComputeDispatch{posePipeline, poseBindings, std::as_bytes(std::span(skin->sceneToMesh)),
                                groups(skin->joints.size())});
@@ -251,6 +272,21 @@ private:
 };
 
 } // namespace
+
+tensor::TensorView Rig::poseView(DrawContext& frame) {
+    const auto write = poseAnimation().beginWrite(&frame);
+    return tensor::TensorView::forFrame(frame, write.region, poseShape(*this));
+}
+
+void Rig::record(DrawContext& frame, const tensor::TensorView& pose) {
+    checkPoseView(*this, frame, pose);
+    const auto input = poseView(frame).region();
+    const auto source = pose.region();
+    if (source.buffer != input.buffer || source.byteOffset != input.byteOffset || source.byteSize != input.byteSize)
+        throw std::invalid_argument("this rig requires its own pose tensor");
+    record(frame, false);
+}
+
 } // namespace hotfish::scene
 
 std::unique_ptr<Rig> createRig(RenderResources& resources, const RenderGraphBuildData::RigBuild& build,

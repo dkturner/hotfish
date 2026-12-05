@@ -21,7 +21,7 @@ FIELD_FILES = ("neural_field.py", "panel.xml", "panel.css", "field.vert", "field
 
 CLOTH_HELP = """Hotfish Python cloth sample
 
-Use a Hotfish build that includes Scene.addTriangleMesh and OrbitControl.
+Use a Hotfish build that includes Scene.add_triangle_mesh and OrbitControl.
 Run these commands from the extracted folder:
 
     python cloth.py --stage mesh
@@ -36,7 +36,7 @@ basic-male-collision.sdf beside the model, or give its path with --fields.
 
 SHOWCASE_HELP = """Hotfish Python testing showcase
 
-Use a Hotfish build that includes Scene.addTriangleMesh. Run from this folder:
+Use a Hotfish build that includes Scene.add_triangle_mesh. Run from this folder:
 
     python showcase.py
     python showcase.py --headless

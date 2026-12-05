@@ -107,7 +107,7 @@ class Cloth:
         def upload(rows, typecode="f"):
             dtype = uint32 if typecode == "I" else direct.DType.float32
             target = tensor.Tensor(window, (len(rows), len(rows[0])), dtype=dtype)
-            target.view.buffer.setData(target.view.offset, array(typecode, chain.from_iterable(rows)))
+            target.view.buffer.set_data(target.view.offset, array(typecode, chain.from_iterable(rows)))
             return target
 
         self.positions = upload(positions)
@@ -131,10 +131,10 @@ class Cloth:
 
     def bind(self, builder, mesh):
         for attribute, data in (("position", self.positions.view), ("normal", self.normals.view)):
-            builder.bindVertexBuffer(mesh, attribute, data.buffer, offset=data.offset, size=data.byteSize)
+            builder.bind_vertex_buffer(mesh, attribute, data)
 
     def record(self, frame, collision, poses, *, floor_only=False):
-        collision.prepare(frame.frameSlot(), poses, floor_only=floor_only)
+        collision.prepare(frame.frame_slot(), poses, floor_only=floor_only)
         inputs = [self.positions.view, self.velocities.view, self.edges.view,
                   self.properties.view, self.basis.view]
         for step in range(1, len(poses)):
@@ -169,29 +169,29 @@ def make_sphere(scene):
         faces.append((last + side, last + following, len(normals) - 1))
 
     vertices = [tuple(RADIUS * value for value in normal) for normal in normals]
-    mesh = scene.addTriangleMesh(vertices, faces, normals=normals, texcoords=[(0, 0)] * len(vertices))
-    material = scene.addMaterial("pbr")
-    material.setParam("baseColorFactor", (0.9, 0.34, 0.12, 1))
-    return scene.addApply("Sphere").set(material).then(mesh)
+    mesh = scene.add_triangle_mesh(vertices, faces, normals=normals, texcoords=[(0, 0)] * len(vertices))
+    material = scene.add_material("pbr")
+    material.set_param("baseColorFactor", (0.9, 0.34, 0.12, 1))
+    return scene.add_apply("Sphere").set(material).then(mesh)
 
 
 def create_scene(window, stage, character_path, fields_path):
     scene = pyscene.Scene()
     positions, uv, faces = make_grid(CELLS)
-    mesh = scene.addTriangleMesh(positions, faces, normals=[(0, 0, 1)] * len(positions), texcoords=uv)
-    fabric = scene.addMaterial("wireframe")
-    fabric.setParam("baseColorFactor", (0.2, 0.3, 0.9, 1))
-    fabric_node = scene.addApply("Cloth").set(fabric).then(mesh)
-    horizon = scene.addHorizon(scene.addMaterial("skybox"))
+    mesh = scene.add_triangle_mesh(positions, faces, normals=[(0, 0, 1)] * len(positions), texcoords=uv)
+    fabric = scene.add_material("wireframe")
+    fabric.set_param("baseColorFactor", (0.2, 0.3, 0.9, 1))
+    fabric_node = scene.add_apply("Cloth").set(fabric).then(mesh)
+    horizon = scene.add_horizon(scene.add_material("skybox"))
 
-    builder = scene.addRenderer()
-    background_id = builder.addDrawable(horizon)
-    cloth_id = builder.addDrawable(fabric_node)
+    builder = scene.add_renderer()
+    background_id = builder.add_drawable(horizon)
+    cloth_id = builder.add_drawable(fabric_node)
     obstacle_id = None
     if character_path is not None:
-        obstacle_id = builder.addDrawable(scene.loadBlender(character_path))
+        obstacle_id = builder.add_drawable(scene.load_blender(character_path))
     elif stage == "drape":
-        obstacle_id = builder.addDrawable(make_sphere(scene))
+        obstacle_id = builder.add_drawable(make_sphere(scene))
 
     cloth = None
     if stage != "mesh":
@@ -202,7 +202,7 @@ def create_scene(window, stage, character_path, fields_path):
     orbit = pyscene.OrbitControl(graph, hypot(2.15, -3.35, 1))
     walk = None
     if character_path is not None:
-        rigs = [graph.rig(obstacle_id, i) for i in range(graph.rigCount(obstacle_id))]
+        rigs = [graph.rig(obstacle_id, i) for i in range(graph.rig_count(obstacle_id))]
         if not rigs:
             raise RuntimeError("The Blender file does not contain the cloth sample's armature")
         fields = read_fields(fields_path, rigs[0])
@@ -244,8 +244,8 @@ def main():
     ticks = 0
     shown = 0
     try:
-        while not window.shouldClose() and (args.frames is None or shown < args.frames):
-            window.pollEvents()
+        while not window.should_close() and (args.frames is None or shown < args.frames):
+            window.poll_events()
             orbit.update()
             with direct.DrawScope(window) as frame:
                 now = perf_counter()
@@ -271,7 +271,7 @@ def main():
                 fabric.draw(frame)
             shown += 1
     finally:
-        window.waitIdle()
+        window.wait_idle()
 
 
 if __name__ == "__main__":

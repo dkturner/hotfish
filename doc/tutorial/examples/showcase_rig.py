@@ -54,4 +54,4 @@ def make_pennant(scene):
         (path / "pennant.bin").write_bytes(data)
         model = path / "pennant.gltf"
         model.write_text(json.dumps(gltf), encoding="utf-8")
-        return scene.loadglTF(model)
+        return scene.load_gltf(model)

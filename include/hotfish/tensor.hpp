@@ -21,6 +21,8 @@ class TensorView {
 public:
     /// Use element strides. An empty stride list selects a packed row-major layout.
     HOTFISH_PUBLIC TensorView(BufferRegion region, Shape shape, Shape strides = {}, DType dtype = DType::float32);
+    /// Create a packed float32 view usable only while recording this frame.
+    static HOTFISH_PUBLIC TensorView forFrame(DrawContext& frame, BufferRegion region, Shape shape);
     /// Get the shape expected by this buffer view.
     const Shape& shape() const { return dimensions; }
     /// Get strides measured in elements, in the same axis order as the shape.
@@ -29,11 +31,17 @@ public:
     BufferRegion region() const { return storage; }
     /// Scalar type stored in the buffer.
     DType dtype() const { return type; }
+    /// Check whether all dimensions use packed row-major strides.
+    HOTFISH_PUBLIC bool isPacked() const;
+    /// Reject a frame-local view unless used in its originating active frame.
+    HOTFISH_PUBLIC void requireFrame(const DrawContext* frame) const;
 
 private:
     Shape dimensions, elementStrides;
     BufferRegion storage;
     DType type;
+    const DrawContext* ownerFrame = nullptr;
+    std::chrono::high_resolution_clock::time_point frameTime{};
 };
 
 /// Owns packed tensor storage allocated from a Direct resource group.

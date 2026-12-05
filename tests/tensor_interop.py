@@ -13,7 +13,7 @@ from hotfish import direct, tensor
 
 def run(framework, cuda):
     device = direct.Device(validation=True)
-    state = tensor.Tensor(device, (4,), hostVisible=not cuda, cudaShared=cuda)
+    state = tensor.Tensor(device, (4,), host_visible=not cuda, cuda_shared=cuda)
     temporary = tensor.Tensor(device, (4,))
     x = tensor.input("state", (4,))
     update = tensor.compile(device, [x], [x * 2])
@@ -22,7 +22,7 @@ def run(framework, cuda):
     sequence.append(update, [state.view], [temporary.view])
     sequence.append(publish, [temporary.view], [state.view])
 
-    state.view.buffer.setData(0, struct.pack("=4f", 1, 2, 3, 4))
+    state.view.buffer.set_data(0, struct.pack("=4f", 1, 2, 3, 4))
     with state.external_access() as shared:
         assert shared.__dlpack_device__()[0] == (2 if cuda else 1)
         if framework == "torch":

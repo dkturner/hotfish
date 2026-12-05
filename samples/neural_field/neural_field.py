@@ -177,12 +177,12 @@ class Panel:
         settings = training.settings
         self.values = canvas.PropertyBag(learning_rate=str(settings.learning_rate), batch=str(settings.batch_size),
                                          steps=str(settings.steps_per_frame), message="", pause="Pause")
-        self.values.setEventHandler("apply", self.apply)
-        self.values.setEventHandler("restart", lambda: self.apply(restart=True))
-        self.values.setEventHandler("toggle_pause", self.toggle_pause)
-        self.values.setEventHandler("cycle_axis", self.cycle_axis)
-        self.values.setEventHandler("slice_down", lambda: self.move_slice(-1))
-        self.values.setEventHandler("slice_up", lambda: self.move_slice(1))
+        self.values.set_event_handler("apply", self.apply)
+        self.values.set_event_handler("restart", lambda: self.apply(restart=True))
+        self.values.set_event_handler("toggle_pause", self.toggle_pause)
+        self.values.set_event_handler("cycle_axis", self.cycle_axis)
+        self.values.set_event_handler("slice_down", lambda: self.move_slice(-1))
+        self.values.set_event_handler("slice_up", lambda: self.move_slice(1))
         self.update_chart()
 
     def apply(self, restart=False):
@@ -257,9 +257,9 @@ class Panel:
 class FieldRenderer:
     def __init__(self, resources, subpass, slices):
         self.slices = slices
-        descriptors = resources.addDescriptorSet()
+        descriptors = resources.add_descriptor_set()
         view = slices.storage.view
-        descriptors.addData(view.buffer, view.byteSize, view.offset)
+        descriptors.add_data(view.buffer, view.byte_size, view.offset)
         self.descriptors = descriptors.create()
         vertex = direct.Shader.compile((HERE / "field.vert").read_text(encoding="utf-8"), direct.ShaderType.VERTEX)
         fragment = direct.Shader.compile((HERE / "field.frag").read_text(encoding="utf-8"), direct.ShaderType.FRAGMENT)
@@ -267,45 +267,45 @@ class FieldRenderer:
         self.bounds = self.make_pipeline(resources, subpass, vertex, fragment, direct.PrimitiveTopology.LINE_LIST)
 
     def make_pipeline(self, resources, subpass, vertex, fragment, topology):
-        builder = resources.addPipeline()
-        builder.vertexShader(vertex)
-        builder.fragmentShader(fragment)
-        builder.backfaceCull(False)
-        builder.depthTest(True)
+        builder = resources.add_pipeline()
+        builder.vertex_shader(vertex)
+        builder.fragment_shader(fragment)
+        builder.backface_cull(False)
+        builder.depth_test(True)
         builder.topology(topology)
-        builder.addDescriptorSet(self.descriptors)
-        builder.addPushConstants(VIEW_CONSTANTS.size)
+        builder.add_descriptor_set(self.descriptors)
+        builder.add_push_constants(VIEW_CONSTANTS.size)
         return builder.attach(subpass)
 
     def draw(self, frame):
-        extent = frame.framebufferSize()
+        extent = frame.framebuffer_size()
         fit = min(extent.width / CANVAS_SIZE[0], extent.height / CANVAS_SIZE[1])
         scale = (2 * fit / extent.width, 2 * fit / extent.height)
         axis, coordinate = self.slices.view
         for wireframe, pipeline, vertices in ((0, self.surface, 6), (1, self.bounds, 24)):
             frame.pipeline(pipeline)
-            frame.descriptorSet(0, self.descriptors)
+            frame.descriptor_set(0, self.descriptors)
             for channel, center in enumerate((580, 1018)):
-                frame.pushConstants(VIEW_CONSTANTS.pack(*scale, center, coordinate, axis, channel, RESOLUTION, wireframe))
-                frame.drawVertices(vertices)
+                frame.push_constants(VIEW_CONSTANTS.pack(*scale, center, coordinate, axis, channel, RESOLUTION, wireframe))
+                frame.draw_vertices(vertices)
 
 
 def run_window(window, slices, frames=None):
     training = Training(slices.device, Settings())
     panel = Panel(training, slices)
-    render_pass = window.addRenderPass()
-    scene, layer, destination = (render_pass.addSubpass() for _ in range(3))
-    scene.clearColor((0.004, 0.008, 0.014, 1))
+    render_pass = window.add_render_pass()
+    scene, layer, destination = (render_pass.add_subpass() for _ in range(3))
+    scene.clear_color((0.004, 0.008, 0.014, 1))
     fields = FieldRenderer(window, scene, slices)
     document = canvas.Canvas.load(HERE / "panel.xml")
     ui = canvas.CanvasRenderer(document, window, scene, layer, destination)
     shown = 0
-    while not window.shouldClose() and (frames is None or shown < frames):
-        window.pollEvents()
+    while not window.should_close() and (frames is None or shown < frames):
+        window.poll_events()
         panel.tick()
         with direct.DrawScope(window) as frame:
             ui.update(frame, panel.values)
-            frame.renderPass(render_pass)
+            frame.render_pass(render_pass)
             fields.draw(frame)
             ui.draw(frame)
         shown += 1
@@ -332,9 +332,9 @@ def check_training(device, slices):
 
     field_values = tensor.input("field", SHAPE)
     mean_square = tensor.sum(tensor.sum(field_values * field_values, axis=2), axis=1) / (RESOLUTION ** 2)
-    stats = tensor.Tensor(device, (2,), hostVisible=True)
+    stats = tensor.Tensor(device, (2,), host_visible=True)
     tensor.compile(device, [field_values], [mean_square]).run(device, [slices.storage.view], [stats.view])
-    actual = unpack("=2f", stats.view.buffer.getData())
+    actual = unpack("=2f", stats.view.buffer.get_data())
     if any(not math.isclose(a, b, rel_tol=1e-4, abs_tol=1e-7) for a, b in zip(actual, expected)):
         raise RuntimeError("Vulkan did not see the predictions and residuals written by PyTorch")
     print(f"Validation MSE {initial:.3e} → {final:.3e}. Vulkan verified both shared tensor channels.")
@@ -342,7 +342,7 @@ def check_training(device, slices):
 
 def allocate_slices(resources):
     try:
-        return FieldSlices(tensor.Tensor(resources, SHAPE, cudaShared=True))
+        return FieldSlices(tensor.Tensor(resources, SHAPE, cuda_shared=True))
     except RuntimeError as error:
         raise SystemExit(f"CUDA sharing needs a CUDA-enabled Hotfish build and the same NVIDIA GPU in Vulkan and PyTorch.\n{error}") from None
 
@@ -368,7 +368,7 @@ def main():
     try:
         run_window(window, allocate_slices(window), args.frames)
     finally:
-        window.waitIdle()
+        window.wait_idle()
 
 
 if __name__ == "__main__":

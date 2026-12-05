@@ -85,6 +85,15 @@ bool overlaps(BufferRegion a, BufferRegion b) {
            b.byteOffset < a.byteOffset + a.byteSize;
 }
 
+void requireFrameBindings(std::span<const Argument> inputs, std::span<const TensorView> outputs,
+                          const DrawContext* frame = nullptr) {
+    for (const auto& input : inputs)
+        if (const auto* view = std::get_if<TensorView>(&input))
+            view->requireFrame(frame);
+    for (const auto& view : outputs)
+        view.requireFrame(frame);
+}
+
 } // namespace
 
 TensorView::TensorView(BufferRegion region, Shape shape, Shape strides, DType dtype)
@@ -101,6 +110,24 @@ TensorView::TensorView(BufferRegion region, Shape shape, Shape strides, DType dt
         region.byteSize > region.buffer->size() - region.byteOffset || bytes > region.byteSize)
         throw std::invalid_argument("tensor view exceeds its buffer region or has an unaligned offset");
     storage.byteSize = bytes;
+}
+
+TensorView TensorView::forFrame(DrawContext& frame, BufferRegion region, Shape shape) {
+    if (!frame.isActive())
+        throw std::logic_error("a frame-local tensor view requires an active frame");
+    TensorView view(region, std::move(shape));
+    view.ownerFrame = &frame;
+    view.frameTime = frame.timestamp();
+    return view;
+}
+
+bool TensorView::isPacked() const {
+    return elementStrides == packedStrides(dimensions);
+}
+
+void TensorView::requireFrame(const DrawContext* frame) const {
+    if (ownerFrame && (ownerFrame != frame || !frame->isActive() || frameTime != frame->timestamp()))
+        throw std::invalid_argument("a frame-local tensor view can only be used in its originating frame");
 }
 
 Tensor::Tensor(ResourceGroup& owner, Shape shape, BufferUsage usage, DType dtype)
@@ -803,6 +830,7 @@ std::vector<std::vector<float>> Program::evaluate(std::span<const HostArgument> 
 }
 
 void Program::run(Device& device, std::span<const Argument> inputs, std::span<const TensorView> outputs) const {
+    requireFrameBindings(inputs, outputs);
     auto invocations = impl->bind(inputs, outputs);
     std::vector<ComputeDispatch> commands;
     commands.reserve(invocations.size());
@@ -812,6 +840,7 @@ void Program::run(Device& device, std::span<const Argument> inputs, std::span<co
 }
 
 void Program::record(DrawContext& frame, std::span<const Argument> inputs, std::span<const TensorView> outputs) const {
+    requireFrameBindings(inputs, outputs, &frame);
     auto invocations = impl->bind(inputs, outputs);
     for (size_t i = 0; i < invocations.size(); ++i)
         frame.dispatch(invocations[i].dispatch(impl->stages[i]));
@@ -857,6 +886,7 @@ Sequence& Sequence::operator=(Sequence&&) noexcept = default;
 
 void Sequence::append(const Program& program, std::span<const Argument> inputs,
                       std::span<const TensorView> outputs) {
+    requireFrameBindings(inputs, outputs);
     auto invocations = program.impl->bind(inputs, outputs);
     auto* device = impl->device;
     std::vector<std::weak_ptr<IResourceOwner>> resources;

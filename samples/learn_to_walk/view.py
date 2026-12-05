@@ -36,7 +36,7 @@ def conjugate(q):
 class Character:
     def __init__(self, rigs):
         self.rigs = rigs
-        rest = {name: rigs[0].jointPose(name) for name in PARENTS}
+        rest = {name: rigs[0].joint_pose(name) for name in PARENTS}
         globals = {}
         self.axis = {}
         for name, parent in PARENTS.items():
@@ -54,7 +54,7 @@ class Character:
             translation = (x, y, z + qpos[1]) if name == "Hips" else (x, y, z)
             pose = pyscene.JointPose(translation, rotation, rest.scale)
             for rig in self.rigs:
-                rig.setJointPose(name, pose)
+                rig.set_joint_pose(name, pose)
 
     def record(self, frame):
         for rig in self.rigs:
@@ -136,23 +136,23 @@ def run_viewer(args, checkpoint, training=None):
     flags = direct.WindowCreateFlags.ENABLE_VALIDATION if args.validation else direct.WindowCreateFlags.DEFAULT
     window = direct.Window(flags, title="Learning to walk", width=1280, height=720)
     scene = pyscene.Scene()
-    body = scene.loadBlender(args.model)
-    horizon = scene.addHorizon(scene.addMaterial("skybox"))
-    render_pass = window.addRenderPass()
-    builder = scene.addRenderer()
-    horizon_id, body_id = builder.addDrawable(horizon), builder.addDrawable(body)
+    body = scene.load_blender(args.model)
+    horizon = scene.add_horizon(scene.add_material("skybox"))
+    render_pass = window.add_render_pass()
+    builder = scene.add_renderer()
+    horizon_id, body_id = builder.add_drawable(horizon), builder.add_drawable(body)
     graph = builder.create(window, render_pass)
-    character = Character([graph.rig(body_id, index) for index in range(graph.rigCount(body_id))])
+    character = Character([graph.rig(body_id, index) for index in range(graph.rig_count(body_id))])
     background, figure = graph.drawable(horizon_id), graph.drawable(body_id)
-    scene_pass = render_pass.getSubpass(render_pass.subpassCount() - 1)
+    scene_pass = render_pass.get_subpass(render_pass.subpass_count() - 1)
     document = canvas.Canvas.load(HERE / "hud.xml")
-    renderer = canvas.CanvasRenderer(document, window, scene_pass, render_pass.addSubpass(), render_pass.addSubpass())
+    renderer = canvas.CanvasRenderer(document, window, scene_pass, render_pass.add_subpass(), render_pass.add_subpass())
 
     frames, previous = 0, perf_counter()
     try:
         while args.frames is None or frames < args.frames:
-            window.pollEvents()
-            if window.shouldClose():
+            window.poll_events()
+            if window.should_close():
                 break
             if training is not None:
                 training.poll()
@@ -175,7 +175,7 @@ def run_viewer(args, checkpoint, training=None):
                 training.start()
             frames += 1
     finally:
-        window.waitIdle()
+        window.wait_idle()
 
 
 def main():

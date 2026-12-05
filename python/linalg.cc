@@ -89,22 +89,22 @@ void bindLinalg(py::module_& root) {
                                    2, {4, 4}, {sizeof(Vec4f), sizeof(float)});
         });
 
-    module.def("lookAt", [](const Vec3f& eye, const Vec3f& target, const Vec3f& up) {
+    module.def("look_at", [](const Vec3f& eye, const Vec3f& target, const Vec3f& up) {
         return toHotfish(glm::lookAtRH(toGlm(eye), toGlm(target), toGlm(up)));
     }, py::arg("eye"), py::arg("target"), py::arg("up"));
     module.def("perspective", [](float fov, float aspect, float nearPlane, float farPlane) {
         return toHotfish(glm::perspectiveRH_NO(fov, aspect, nearPlane, farPlane));
     }, "Build a right-handed projection with clip depth in [-1, 1].",
-       py::arg("fovRadians"), py::arg("aspect"), py::arg("near"), py::arg("far"));
+       py::arg("fov_radians"), py::arg("aspect"), py::arg("near"), py::arg("far"));
     module.def("inverse", [](const Mat4f& m) { return toHotfish(glm::inverse(toGlm(m))); }, py::arg("matrix"));
     module.def("translation", [](const Vec3f& v) { return linalg::translate(Mat4f::I(), v.x, v.y, v.z); },
                py::arg("offset"));
-    module.def("rotationFromAxisAngle", [](const Vec3f& axis, float angle) {
+    module.def("rotation_from_axis_angle", [](const Vec3f& axis, float angle) {
         return linalg::rotationFromAxisAngle(axis.x, axis.y, axis.z, angle);
-    }, py::arg("axis"), py::arg("angleRadians"));
-    module.def("quaternionFromRotation", [](const Mat4f& m) { return toHotfish(glm::quat_cast(toGlm(m))); },
+    }, py::arg("axis"), py::arg("angle_radians"));
+    module.def("quaternion_from_rotation", [](const Mat4f& m) { return toHotfish(glm::quat_cast(toGlm(m))); },
                "Convert a rotation matrix to an (x, y, z, w) quaternion.", py::arg("matrix"));
-    module.def("rotationFromQuaternion", [](const Vec4f& q) { return linalg::rotationFromQuaternion(q); },
+    module.def("rotation_from_quaternion", [](const Vec4f& q) { return linalg::rotationFromQuaternion(q); },
                py::arg("quaternion"));
     module.def("slerp", [](const Vec4f& a, const Vec4f& b, float t) {
         return toHotfish(glm::slerp(toGlmQuaternion(a), toGlmQuaternion(b), t));

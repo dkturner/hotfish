@@ -52,11 +52,11 @@ def require(condition, message):
 
 
 def check_compute(device, framework=None, cuda=False):
-    state = tensor.Tensor(device, (4,), hostVisible=not cuda, cudaShared=cuda)
+    state = tensor.Tensor(device, (4,), host_visible=not cuda, cuda_shared=cuda)
     scratch = tensor.Tensor(device, (4,))
-    readback = tensor.Tensor(device, (4,), hostVisible=True)
+    readback = tensor.Tensor(device, (4,), host_visible=True)
     shader = direct.Shader.compile(COMPUTE, direct.ShaderType.COMPUTE)
-    pipeline = device.addComputePipeline(shader, bindingCount=1)
+    pipeline = device.add_compute_pipeline(shader, binding_count=1)
     device.dispatch(pipeline, [direct.ComputeBinding(state.view.buffer, direct.ComputeAccess.WRITE)])
 
     values = tensor.input("values", (4,))
@@ -87,7 +87,7 @@ def check_compute(device, framework=None, cuda=False):
             require(tuple((values_from_tf + 1).numpy()) == (2, 3, 4, 5), "TensorFlow read the wrong compute result")
 
     sequence.run(device)
-    actual = unpack("=4f", readback.view.buffer.getData())
+    actual = unpack("=4f", readback.view.buffer.get_data())
     require(actual == expected, f"Expected {expected} from Vulkan compute, got {actual}")
     transform = linalg.translation(linalg.Vec3f(2, 3, 4))
     point = transform * linalg.Vec4f(1, 0, 0, 1)
@@ -112,57 +112,57 @@ class Preview:
     """Write to a texture with one pipeline, then draw that texture with another."""
 
     def __init__(self, resources, scene_subpass):
-        target = resources.allocateImage(256, 128)
-        offscreen = resources.addRenderPass(target)
-        subpass = offscreen.addSubpass()
-        fill = resources.addPipeline()
-        fill.vertexShader(quad_vertex((-1.0, -1.0, 1.0, 1.0)))
-        fill.fragmentShader(FILL)
-        fill.depthTest(False)
-        fill.backfaceCull(False)
-        fill.addPushConstants(4)
+        target = resources.allocate_image(256, 128)
+        offscreen = resources.add_render_pass(target)
+        subpass = offscreen.add_subpass()
+        fill = resources.add_pipeline()
+        fill.vertex_shader(quad_vertex((-1.0, -1.0, 1.0, 1.0)))
+        fill.fragment_shader(FILL)
+        fill.depth_test(False)
+        fill.backface_cull(False)
+        fill.add_push_constants(4)
         self.offscreen = fill.attach(subpass)
 
-        descriptors = resources.addDescriptorSet()
-        descriptors.addTexture(target)
+        descriptors = resources.add_descriptor_set()
+        descriptors.add_texture(target)
         self.texture = descriptors.create()
-        sample = resources.addPipeline()
-        sample.vertexShader(quad_vertex((0.54, -0.94, 0.95, -0.61)))
-        sample.fragmentShader(SAMPLE)
-        sample.depthTest(False)
-        sample.backfaceCull(False)
-        sample.addDescriptorSet(self.texture)
+        sample = resources.add_pipeline()
+        sample.vertex_shader(quad_vertex((0.54, -0.94, 0.95, -0.61)))
+        sample.fragment_shader(SAMPLE)
+        sample.depth_test(False)
+        sample.backface_cull(False)
+        sample.add_descriptor_set(self.texture)
         self.onscreen = sample.attach(scene_subpass)
 
     def record(self, frame, seconds):
         frame.pipeline(self.offscreen)
-        frame.pushConstants(pack("=f", seconds))
-        frame.drawVertices(6)
+        frame.push_constants(pack("=f", seconds))
+        frame.draw_vertices(6)
 
     def draw(self, frame):
         frame.pipeline(self.onscreen)
-        frame.descriptorSet(0, self.texture)
-        frame.drawVertices(6)
+        frame.descriptor_set(0, self.texture)
+        frame.draw_vertices(6)
 
 
 def run_window(window, frames):
     scene = pyscene.Scene()
-    background = scene.addHorizon(scene.addMaterial("skybox"))
+    background = scene.add_horizon(scene.add_material("skybox"))
     cells = 22
     positions, uv, faces = make_grid(cells)
-    mesh = scene.addTriangleMesh(positions, faces, normals=[(0, 0, 1)] * len(positions), texcoords=uv)
-    material = scene.addMaterial("wireframe").setParam("baseColorFactor", (0.28, 0.65, 1, 1))
-    fabric = scene.addApply("Sheet").set(material).then(mesh)
+    mesh = scene.add_triangle_mesh(positions, faces, normals=[(0, 0, 1)] * len(positions), texcoords=uv)
+    material = scene.add_material("wireframe").set_param("baseColorFactor", (0.28, 0.65, 1, 1))
+    fabric = scene.add_apply("Sheet").set(material).then(mesh)
     sphere = make_sphere(scene)
-    placement = scene.addTransform().translate(1.38, 0.05, 0.28)
-    pennant = scene.addApply("Skinned pennant").set(placement).then(make_pennant(scene))
+    placement = scene.add_transform().translate(1.38, 0.05, 0.28)
+    pennant = scene.add_apply("Skinned pennant").set(placement).then(make_pennant(scene))
 
     cloth = Cloth(window, positions, faces, cells)
     collision = Collision(window, [sphere_field(RADIUS)], faces, cloth.positions.view, cloth.velocities.view,
                           cloth.predicted.view, MAX_SUBSTEPS)
-    render_pass = window.addRenderPass()
-    builder = scene.addRenderer()
-    drawables = [builder.addDrawable(node) for node in (background, fabric, sphere, pennant)]
+    render_pass = window.add_render_pass()
+    builder = scene.add_renderer()
+    drawables = [builder.add_drawable(node) for node in (background, fabric, sphere, pennant)]
     cloth.bind(builder, mesh)
     graph = builder.create(window, render_pass)
     back, sheet, ball, flag = (graph.drawable(identifier) for identifier in drawables)
@@ -170,10 +170,10 @@ def run_window(window, frames):
     graph.camera((2.15, -3.65, 1.9), (0.24, 0, 0.9))
 
     # Several materials can produce several scene subpasses sharing one color attachment.
-    scene_subpass = render_pass.getSubpass(render_pass.subpassCount() - 1)
+    scene_subpass = render_pass.get_subpass(render_pass.subpass_count() - 1)
     preview = Preview(window, scene_subpass)
     document = canvas.Canvas.load(HERE / "showcase.xml")
-    ui = canvas.CanvasRenderer(document, window, scene_subpass, render_pass.addSubpass(), render_pass.addSubpass())
+    ui = canvas.CanvasRenderer(document, window, scene_subpass, render_pass.add_subpass(), render_pass.add_subpass())
     bindings = canvas.PropertyBag(status="Running", action="Pause", label="")
     paused = False
 
@@ -182,12 +182,12 @@ def run_window(window, frames):
         paused = not paused
         bindings.set("action", "Resume" if paused else "Pause")
 
-    bindings.setEventHandler("toggle", toggle)
+    bindings.set_event_handler("toggle", toggle)
     shown, ticks = 0, 0
     debt = 0.0
     last = perf_counter()
-    while not window.shouldClose() and (frames is None or shown < frames):
-        window.pollEvents()
+    while not window.should_close() and (frames is None or shown < frames):
+        window.poll_events()
         with direct.DrawScope(window) as frame:
             now = perf_counter()
             elapsed = 1 / 60 if frames is not None else now - last
@@ -206,9 +206,9 @@ def run_window(window, frames):
 
             seconds = ticks * DT
             angle = 0.55 * sin(3 * seconds)
-            pose = rig.jointPose("tip")
+            pose = rig.joint_pose("tip")
             pose.rotation = (0, sin(angle / 2), 0, cos(angle / 2))
-            rig.setJointPose("tip", pose)
+            rig.set_joint_pose("tip", pose)
             rig.record(frame)
             preview.record(frame, seconds)
 
@@ -220,14 +220,14 @@ def run_window(window, frames):
             ui.draw(frame)
         shown += 1
 
-    window.waitIdle()
+    window.wait_idle()
     if frames is not None:
         require(shown == frames, f"Only {shown} of {frames} requested frames were rendered")
         shape = cloth.positions.view.shape
         x = tensor.input("position", shape)
-        readback = tensor.Tensor(window, shape, hostVisible=True)
+        readback = tensor.Tensor(window, shape, host_visible=True)
         tensor.compile(window, [x], [x]).run(window, [cloth.positions.view], [readback.view])
-        actual = memoryview(readback.view.buffer.getData()).cast("f")
+        actual = memoryview(readback.view.buffer.get_data()).cast("f")
         require(all(isfinite(value) for value in actual), "The cloth produced non-finite coordinates")
         if ticks:
             require(min(actual[2::3]) < 2 and min(actual[2::3]) >= -1e-5, "The cloth did not fall above the floor")
@@ -258,7 +258,7 @@ def main():
     try:
         run_window(window, args.frames)
     finally:
-        window.waitIdle()
+        window.wait_idle()
 
 
 if __name__ == "__main__":

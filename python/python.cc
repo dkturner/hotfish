@@ -173,9 +173,9 @@ PYBIND11_MODULE(_hotfish, hf) {
 
     hotfish::python::bindLinalg(hf);
     hotfish::python::bindDirect(hf);
+    hotfish::python::bindTensor(hf);
     hotfish::python::bindScene(hf);
     hotfish::python::bindCanvas(hf);
-    hotfish::python::bindTensor(hf);
 
     auto pp = hf.def_submodule("physics", R"DOC(Hotfish physics API.
 

@@ -41,16 +41,16 @@ void main() {
 
 if __name__ == "__main__":
     w = Window(title="Hello, triangle!")
-    pb = w.addPipeline()
-    pb.depthTest(False)
-    pb.vertexShader(VERTEX_SHADER)
-    pb.fragmentShader(FRAGMENT_SHADER)
+    pb = w.add_pipeline()
+    pb.depth_test(False)
+    pb.vertex_shader(VERTEX_SHADER)
+    pb.fragment_shader(FRAGMENT_SHADER)
     pipeline = pb.attach(w)
-    while not w.shouldClose():
-        w.pollEvents()
-        dc = w.drawContext()
+    while not w.should_close():
+        w.poll_events()
+        dc = w.draw_context()
         dc.pipeline(pipeline)
-        dc.drawVertices(3)
+        dc.draw_vertices(3)
         dc.present()
 
     """

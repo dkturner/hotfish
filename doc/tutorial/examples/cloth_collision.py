@@ -44,7 +44,7 @@ def read_fields(path, rig):
         if read(8) != b"HFCLSDF1":
             raise ValueError(f"Unrecognized collision field file {path}")
         count, = word.unpack(read(word.size))
-        if not 1 <= count <= len(rig.jointNames):
+        if not 1 <= count <= len(rig.joint_names):
             raise ValueError(f"Invalid field count in {path}")
 
         fields = []
@@ -53,7 +53,7 @@ def read_fields(path, rig):
             length, = word.unpack(read(word.size))
             if not 1 <= length <= 64:
                 raise ValueError(f"Invalid joint name length in {path}")
-            joint = rig.jointIndex(read(length).decode("utf-8"))
+            joint = rig.joint_index(read(length).decode("utf-8"))
             nx, ny, nz, spacing, x, y, z = header.unpack(read(header.size))
             size = (nx, ny, nz)
             if (not all(2 <= n <= 256 for n in size) or spacing <= 0
@@ -131,22 +131,22 @@ class Collision:
         usage = direct.BufferUsageFlag.STORAGE | direct.BufferUsageFlag.WRITABLE
 
         def upload(data):
-            buffer = window.allocateBuffer(memoryview(data).nbytes, usage)
-            buffer.setData(0, data)
+            buffer = window.allocate_buffer(memoryview(data).nbytes, usage)
+            buffer.set_data(0, data)
             return buffer
 
         shader = direct.Shader.compile(shader_source(), direct.ShaderType.COMPUTE)
-        self.pipeline = window.addComputePipeline(shader, bindingCount=9, pushConstantBytes=STEP.size)
+        self.pipeline = window.add_compute_pipeline(shader, binding_count=9, push_constant_bytes=STEP.size)
         grids, samples = upload(metadata), upload(distances)
         links = upload(surface_links(self.vertex_count, faces))
-        scratch = window.allocateBuffer(positions.byteSize, usage)
+        scratch = window.allocate_buffer(positions.byte_size, usage)
         per_frame = direct.BufferUsageFlag.STORAGE | direct.BufferUsageFlag.SHARED
         self.poses = [
-            window.allocateBuffer(64 * len(fields) * (max_substeps + 1), per_frame)
-            for _ in range(window.frameSlotCount())
+            window.allocate_buffer(64 * len(fields) * (max_substeps + 1), per_frame)
+            for _ in range(window.frame_slot_count())
         ]
         self.candidates = [
-            window.allocateBuffer(4 * len(fields), per_frame)
+            window.allocate_buffer(4 * len(fields), per_frame)
             for _ in self.poses
         ]
 
@@ -172,15 +172,15 @@ class Collision:
                 packed.extend(matrix)
                 if not floor_only and overlaps_cloth(memoryview(matrix).cast("f"), self.bounds[index]):
                     candidates.add(index)
-        self.poses[slot].setData(0, packed)
+        self.poses[slot].set_data(0, packed)
         if candidates:
-            self.candidates[slot].setData(0, array("I", sorted(candidates)))
+            self.candidates[slot].set_data(0, array("I", sorted(candidates)))
         self.candidate_count = len(candidates)
         # With the floor-only stage, every point uses the empty candidate list.
         self.query_bounds = (-float("inf"),) * 4 + (float("inf"),) * 4 if floor_only else CLOTH_BOUNDS
 
     def record(self, frame, step, dt):
-        initial, odd, even = self.bindings[frame.frameSlot()]
+        initial, odd, even = self.bindings[frame.frame_slot()]
         for surface_pass, bindings in enumerate((initial, odd, even, odd)):
             constants = STEP.pack(*self.query_bounds, step, self.candidate_count, self.vertex_count, dt, surface_pass)
-            frame.dispatch(self.pipeline, bindings, groups=self.groups, pushConstants=constants)
+            frame.dispatch(self.pipeline, bindings, groups=self.groups, push_constants=constants)
