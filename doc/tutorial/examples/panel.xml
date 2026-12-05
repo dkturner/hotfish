@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
+
 <canvas vsize="960,600" stylesheet="panel.css">
   <rectangle class="panel" position="24,24" size="232,135">
     <text class="title" position="16,12" size="200,28">Teapot controls</text>

@@ -1,4 +1,6 @@
 #version 450 core
+// Copyright (c) 2026 David Turner
+// SPDX-License-Identifier: Apache-2.0
 
 layout(location = 0) out vec3 fragRay;
 layout(location = 1) out vec3 eyePosition;

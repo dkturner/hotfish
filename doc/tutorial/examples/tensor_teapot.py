@@ -1,3 +1,6 @@
+# Copyright (c) 2026 David Turner
+# SPDX-License-Identifier: Apache-2.0
+
 from array import array
 from math import sin
 from time import perf_counter

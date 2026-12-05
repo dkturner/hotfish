@@ -1,3 +1,6 @@
+# Copyright (c) 2026 David Turner
+# SPDX-License-Identifier: Apache-2.0
+
 [build-system]
 requires = [
   "scikit-build-core>=0.11",
@@ -13,7 +16,7 @@ requires-python = ">=3.10"
 authors = [{ name = "David Turner" }]
 readme = "README.md"
 license = "Apache-2.0"
-license-files = ["LICENSE"]
+license-files = ["LICENSE", "NOTICE", "THIRD_PARTY_LICENSES.txt"]
 classifiers = [
   "Programming Language :: Python :: 3",
   "Programming Language :: Python :: 3 :: Only",

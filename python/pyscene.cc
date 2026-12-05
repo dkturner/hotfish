@@ -1,3 +1,6 @@
+// Copyright (c) 2026 David Turner
+// SPDX-License-Identifier: Apache-2.0
+
 #define HOTFISH_SAUCE
 #include "bindings.hpp"
 #include "pyobjectreader.hpp"

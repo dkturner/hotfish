@@ -1,4 +1,6 @@
 #version 450
+// Copyright (c) 2026 David Turner
+// SPDX-License-Identifier: Apache-2.0
 
 layout(input_attachment_index = 0, set = 0, binding = 0) uniform subpassInput scene;
 layout(input_attachment_index = 1, set = 0, binding = 1) uniform subpassInput canvas;

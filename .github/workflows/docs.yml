@@ -1,3 +1,6 @@
+# Copyright (c) 2026 David Turner
+# SPDX-License-Identifier: Apache-2.0
+
 name: Publish documentation
 
 on:
@@ -46,7 +49,7 @@ jobs:
           build="$RUNNER_TEMP/docs-build"
           site="$RUNNER_TEMP/hotfish-pages"
           mkdir -p "$site"
-          cp doc/index.html doc/hotfish.css "$site/"
+          cp doc/index.html doc/hotfish.css LICENSE NOTICE THIRD_PARTY_LICENSES.txt "$site/"
           cp -R doc/tutorial "$site/tutorial"
           cp -R "$build/doc/html" "$site/cpp"
           PYTHONPATH="$build/python" python -m sphinx -W -b html doc/python "$site/python"

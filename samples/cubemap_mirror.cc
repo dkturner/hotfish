@@ -1,3 +1,6 @@
+// Copyright (c) 2026 David Turner
+// SPDX-License-Identifier: Apache-2.0
+
 #include <hotfish/hotfish.hpp>
 
 #include <glm/gtc/matrix_transform.hpp>

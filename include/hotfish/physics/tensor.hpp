@@ -1,3 +1,6 @@
+// Copyright (c) 2026 David Turner
+// SPDX-License-Identifier: Apache-2.0
+
 /// @file
 /// @brief C++ tensor storage, views, and numerical utilities used by physics.
 

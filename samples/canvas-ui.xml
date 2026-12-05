@@ -1,4 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- Copyright (c) 2026 David Turner
+     SPDX-License-Identifier: Apache-2.0 -->
+
 <canvas vsize="1600,900" scale="bestfit" stylesheet="canvas-ui.css">
   <rectangle class="scrim" size="1600,900"/>
   <rectangle class="header" position="56,48" size="1488,124">

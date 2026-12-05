@@ -1,3 +1,6 @@
+# Copyright (c) 2026 David Turner
+# SPDX-License-Identifier: Apache-2.0
+
 if(WIN32)
   if(MINGW)
     set(sys_include_path "$ENV{PKG_CONFIG_SYSTEM_INCLUDE_PATH}")

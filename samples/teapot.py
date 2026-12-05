@@ -1,3 +1,6 @@
+# Copyright (c) 2026 David Turner
+# SPDX-License-Identifier: Apache-2.0
+
 import argparse
 from math import cos, pi, radians
 from pathlib import Path

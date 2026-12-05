@@ -1,3 +1,6 @@
+# Copyright (c) 2026 David Turner
+# SPDX-License-Identifier: Apache-2.0
+
 """Replay fixed policies on the original Hotfish Blender character."""
 
 import argparse

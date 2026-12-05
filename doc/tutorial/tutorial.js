@@ -1,3 +1,6 @@
+// Copyright (c) 2026 David Turner
+// SPDX-License-Identifier: Apache-2.0
+
 const chapters = [...document.querySelectorAll(".chapter")];
 const links = [...document.querySelectorAll("[data-step]")];
 const progress = document.querySelector("#visited");

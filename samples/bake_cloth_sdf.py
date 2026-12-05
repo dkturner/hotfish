@@ -1,3 +1,6 @@
+# Copyright (c) 2026 David Turner
+# SPDX-License-Identifier: Apache-2.0
+
 """Bake the cloth sample fields with Blender.
 
 blender -b samples/basic-male-cc.blend --python-exit-code 1 --python samples/bake_cloth_sdf.py -- samples/basic-male-collision.sdf

@@ -1,3 +1,6 @@
+<!-- Copyright (c) 2026 David Turner
+     SPDX-License-Identifier: Apache-2.0 -->
+
 # Canvas CSS
 
 Reference a stylesheet with `<canvas stylesheet="ui.css">`. The path is relative to the Canvas XML file.

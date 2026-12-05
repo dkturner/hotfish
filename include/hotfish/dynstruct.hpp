@@ -1,3 +1,6 @@
+// Copyright (c) 2026 David Turner
+// SPDX-License-Identifier: Apache-2.0
+
 /// @file
 /// @brief Runtime GLSL structure layouts, packed data, and typed attribute arrays.
 

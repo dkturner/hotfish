@@ -1,4 +1,6 @@
 #version 450
+// Copyright (c) 2026 David Turner
+// SPDX-License-Identifier: Apache-2.0
 
 layout(location = 0) in vec3 position;
 layout(location = 1) in vec3 normal;

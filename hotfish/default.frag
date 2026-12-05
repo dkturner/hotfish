@@ -1,4 +1,7 @@
 #version 450 core
+// Copyright (c) 2026 David Turner
+// SPDX-License-Identifier: Apache-2.0
+
 #extension GL_EXT_nonuniform_qualifier : enable
 
 #define M_PI 3.1415926535897932384626433832795

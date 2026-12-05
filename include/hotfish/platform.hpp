@@ -1,3 +1,6 @@
+// Copyright (c) 2026 David Turner
+// SPDX-License-Identifier: Apache-2.0
+
 /// @file
 /// @brief Compiler portability, generic iterators, diagnostics, and byte streams.
 

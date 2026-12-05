@@ -1,4 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- Copyright (c) 2026 David Turner
+     SPDX-License-Identifier: Apache-2.0 -->
+
 <canvas vsize="1280,720" scale="bestfit" stylesheet="hud.css">
   <rectangle class="panel" position="30,30" size="334,408">
     <rectangle class="accent" position="20,22" size="3,24"/>

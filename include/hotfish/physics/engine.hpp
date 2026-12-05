@@ -1,3 +1,6 @@
+// Copyright (c) 2026 David Turner
+// SPDX-License-Identifier: Apache-2.0
+
 /// @file
 /// @brief Time integration, subsystem configuration, and simulation state management.
 

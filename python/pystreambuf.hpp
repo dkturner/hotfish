@@ -1,3 +1,6 @@
+// Copyright (c) 2026 David Turner
+// SPDX-License-Identifier: Apache-2.0
+
 // istream / ostream wrappers for pybind11
 // Credit to Alex Ford
 // https://gist.github.com/asford/544323a5da7dddad2c9174490eb5ed06

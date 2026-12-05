@@ -1,3 +1,6 @@
+# Copyright (c) 2026 David Turner
+# SPDX-License-Identifier: Apache-2.0
+
 cmake_minimum_required(VERSION 3.24)
 
 set(HOTFISH_RELEASE_VERSION "0.9.0-rc1")

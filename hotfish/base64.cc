@@ -1,3 +1,6 @@
+// Copyright (c) 2026 David Turner (Hotfish integration)
+// SPDX-License-Identifier: Apache-2.0 AND BSD-3-Clause
+
 #include <sstream>
 #define HOTFISH_SAUCE
 #include "common.hpp"

@@ -1,3 +1,6 @@
+# Copyright (c) 2026 David Turner
+# SPDX-License-Identifier: Apache-2.0
+
 # Credit to Jonathan Hamberg for this binary embedding script
 # https://jonathanhamberg.com/post/cmake-file-embedding/
 

@@ -1,3 +1,7 @@
+/* Copyright (c) 2026 David Turner
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 canvas { canvas-opacity: 0.96; }
 
 .scrim { background: linear-gradient(158deg, #081b3088, #05131c37); }

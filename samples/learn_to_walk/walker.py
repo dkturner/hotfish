@@ -1,3 +1,6 @@
+# Copyright (c) 2026 David Turner
+# SPDX-License-Identifier: Apache-2.0
+
 """The articulated biped and the checkpoint format shared by training and playback."""
 
 from dataclasses import dataclass

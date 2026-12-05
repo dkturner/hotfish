@@ -1,3 +1,6 @@
+<!-- Copyright (c) 2026 David Turner
+     SPDX-License-Identifier: Apache-2.0 -->
+
 # Learning to walk
 
 The sample trains a 2,421-parameter policy while you watch it on the skinned Blender figure in Hotfish. Run the live demo from the repository root.

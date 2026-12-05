@@ -1,0 +1,11 @@
+Hotfish
+Copyright (c) 2026 David Turner
+
+Hotfish is licensed under the Apache License, Version 2.0.
+
+The built-in Open Sans Regular font and its generated atlas incorporate
+digitized data copyright (c) 2010-2011, Google Corporation. See
+hotfish/fonts/OpenSans-NOTICE.txt and hotfish/fonts/OpenSans-LICENSE.txt.
+
+Third-party software and assets retain their own notices and terms. See
+THIRD_PARTY_LICENSES.txt and the accompanying dependency license files.

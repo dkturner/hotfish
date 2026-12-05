@@ -1,0 +1,110 @@
+Hotfish third-party licenses and attributions
+=============================================
+
+The Apache-2.0 license for Hotfish applies to the original Hotfish material.
+Third-party components retain their respective copyright and license notices.
+
+Source dependencies included as submodules
+-----------------------------------------
+
+GLFW — Zlib. See extern/glfw3/LICENSE.md.
+OpenGL Mathematics (GLM) — MIT or Happy Bunny. See extern/glm/copying.txt.
+Vulkan Memory Allocator — MIT. See extern/VulkanMemoryAllocator/LICENSE.txt.
+stb — MIT or public domain dedication. See extern/stb/LICENSE.
+pybind11 — BSD-3-Clause. See extern/pybind11/LICENSE.
+DLPack — Apache-2.0. See extern/dlpack/LICENSE.
+
+Other build and runtime dependencies
+------------------------------------
+
+Expat and nlohmann/json use the MIT License. SPIRV-Tools uses Apache-2.0.
+glslang contains code under several licenses. Refer to the glslang license
+file for the terms and attributions for its individual components.
+
+Windows builds can incorporate the GCC runtime and libstdc++ under the GPL
+with the GCC Runtime Library Exception, and MinGW-w64 winpthreads under the
+terms in its COPYING file. See the license notices supplied with the binary
+distribution or the corresponding toolchain packages.
+
+The Vulkan loader and the optional NVIDIA CUDA toolkit and runtime retain
+their own terms. Which components are included depends on the package and
+build configuration.
+
+Documentation and assets
+------------------------
+
+Open Sans Regular and its generated atlas. Digitized data copyright
+(c) 2010-2011, Google Corporation. Apache-2.0. See
+hotfish/fonts/OpenSans-LICENSE.txt and hotfish/fonts/OpenSans-NOTICE.txt.
+
+The Python tutorial loads PrismJS (MIT) from jsDelivr.
+https://github.com/PrismJS/prism/blob/v1.30.0/LICENSE
+
+doc/diagrams/surface-geometry.svg contains embedded third-party code.
+See the notices preserved in the SVG.
+
+The repository does not establish the provenance or redistribution terms
+for every sample model and image. In particular, the checkout has no
+separate license file for teapot.obj, basic-male-cc.blend,
+low_poly_rigged_human.glb, or dragon.png. The Hotfish license applies
+to the material its contributors have the right to license.
+
+Base64 implementation — hotfish/base64.cc
+-----------------------------------------
+
+Copyright (c) 2005-2011, Jouni Malinen <j@w1.fi>
+C++ adaptation attributed in the source to Gaspard Petit.
+The original implementation is distributed under the BSD license below.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice,
+   this list of conditions and the following disclaimer.
+2. Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+3. Neither the name of the copyright holder nor the names of its
+   contributors may be used to endorse or promote products derived from
+   this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE
+LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+POSSIBILITY OF SUCH DAMAGE.
+
+Boost.UT — tests/ut.hpp
+-----------------------
+
+Copyright (c) 2019-2021 Kris Jusiak (kris at jusiak dot net)
+
+Boost Software License - Version 1.0 - August 17th, 2003
+
+Permission is hereby granted, free of charge, to any person or organization
+obtaining a copy of the software and accompanying documentation covered by
+this license (the "Software") to use, reproduce, display, distribute,
+execute, and transmit the Software, and to prepare derivative works of the
+Software, and to permit third-parties to whom the Software is furnished to
+do so, all subject to the following:
+
+The copyright notices in the Software and this entire statement, including
+the above license grant, this restriction and the following disclaimer,
+must be included in all copies of the Software, in whole or in part, and
+all derivative works of the Software, unless such copies or derivative
+works are solely in the form of machine-executable object code generated by
+a source language processor.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE, TITLE AND NON-INFRINGEMENT. IN NO EVENT
+SHALL THE COPYRIGHT HOLDERS OR ANYONE DISTRIBUTING THE SOFTWARE BE LIABLE
+FOR ANY DAMAGES OR OTHER LIABILITY, WHETHER IN CONTRACT, TORT OR OTHERWISE,
+ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.

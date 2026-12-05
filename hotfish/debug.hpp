@@ -1,3 +1,6 @@
+// Copyright (c) 2026 David Turner
+// SPDX-License-Identifier: Apache-2.0
+
 #ifndef INC_HOTFISH_DEBUG_HPP
 #define INC_HOTFISH_DEBUG_HPP
 

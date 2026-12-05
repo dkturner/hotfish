@@ -1,3 +1,6 @@
+<!-- Copyright (c) 2026 David Turner
+     SPDX-License-Identifier: Apache-2.0 -->
+
 # hotfish
 
 Hotfish is a C++20 and Python library for Vulkan rendering, scene graphs, 2D overlays, and GPU tensor computation. The first binary release targets Linux x86-64. Python wheels target CPython 3.11 and 3.12 with glibc 2.39 or newer. Running Hotfish requires a Vulkan 1.3 driver. Opening a window on Linux also requires X11.

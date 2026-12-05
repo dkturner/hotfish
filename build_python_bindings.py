@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 David Turner
+# SPDX-License-Identifier: Apache-2.0
+
 import argparse
 import json
 import subprocess

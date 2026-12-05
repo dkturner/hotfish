@@ -1,3 +1,6 @@
+# Copyright (c) 2026 David Turner
+# SPDX-License-Identifier: Apache-2.0
+
 """Open the 3D monitor and train the controller in the same demo run."""
 
 import argparse

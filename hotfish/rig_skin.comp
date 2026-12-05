@@ -1,4 +1,6 @@
 #version 450
+// Copyright (c) 2026 David Turner
+// SPDX-License-Identifier: Apache-2.0
 
 layout(local_size_x = 64) in;
 struct Vertex { vec4 position; vec4 normal; vec4 tangent; };

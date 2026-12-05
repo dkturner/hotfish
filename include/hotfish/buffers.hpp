@@ -1,3 +1,6 @@
+// Copyright (c) 2026 David Turner
+// SPDX-License-Identifier: Apache-2.0
+
 /// @file
 /// @brief Rotating and timestamped GPU buffer regions with timeline semaphore metadata.
 

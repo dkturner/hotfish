@@ -1,3 +1,6 @@
+# Copyright (c) 2026 David Turner
+# SPDX-License-Identifier: Apache-2.0
+
 if(MINGW)
     find_library(HOTFISH_EXPAT_ARCHIVE NAMES libexpat.a REQUIRED)
     set(EXPAT_LIBRARY "${HOTFISH_EXPAT_ARCHIVE}")
@@ -178,6 +181,9 @@ install(FILES "${CMAKE_CURRENT_BINARY_DIR}/hotfishConfig.cmake" "${CMAKE_CURRENT
 
 set(hotfish_notice_dir "${CMAKE_CURRENT_BINARY_DIR}/licenses")
 configure_file("${PROJECT_SOURCE_DIR}/LICENSE" "${hotfish_notice_dir}/Hotfish-LICENSE.txt" COPYONLY)
+foreach(notice IN ITEMS NOTICE THIRD_PARTY_LICENSES.txt)
+    configure_file("${PROJECT_SOURCE_DIR}/${notice}" "${hotfish_notice_dir}/${notice}" COPYONLY)
+endforeach()
 configure_file("${PROJECT_SOURCE_DIR}/extern/glfw3/LICENSE.md" "${hotfish_notice_dir}/GLFW-LICENSE.md" COPYONLY)
 configure_file("${PROJECT_SOURCE_DIR}/extern/glm/copying.txt" "${hotfish_notice_dir}/GLM-LICENSE.txt" COPYONLY)
 configure_file("${PROJECT_SOURCE_DIR}/extern/VulkanMemoryAllocator/LICENSE.txt"

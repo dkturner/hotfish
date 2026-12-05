@@ -1,3 +1,6 @@
+# Copyright (c) 2026 David Turner
+# SPDX-License-Identifier: Apache-2.0
+
 cmake_minimum_required(VERSION 3.24)
 project(hotfish_sdk_consumer LANGUAGES CXX)
 
