@@ -12,6 +12,12 @@ to turn it into a reusable program. `run()` completes the work before the
 caller continues. `record()` schedules the work inside a frame so later
 draws can read its results. A `Sequence` runs multiple programs in order.
 
+Use `copy_from_image(frame, image, destination)` to copy a 2D `RGBA_FLOAT32`
+target rendered earlier in the same `Window` frame into a packed float32
+`TensorView` of shape `(height, width, 4)`. Pixels are in RGBA order and rows
+start at the top. The copy ends the active render pass and keeps the pixels
+on the GPU. A tensor program can consume the result later in the same frame.
+
 Use `external_access()` when a DLPack consumer needs access to a shared
 allocation. Keep the consumer’s work inside the access scope and return
 access before scheduling Vulkan work that uses the allocation. Start with the

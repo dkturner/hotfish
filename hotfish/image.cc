@@ -77,6 +77,13 @@ void AllocationManager::stageImage(VkImage target, const ImageData* image) {
                           VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
 }
 
+static VkImageUsageFlags renderTargetUsage(VkFormat format, bool cubemap) {
+    auto usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+    if (format == VK_FORMAT_R32G32B32A32_SFLOAT && !cubemap)
+        usage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+    return usage;
+}
+
 class VulkanImage : public IVulkanImage {
    public:
     VulkanImage(IVulkanDevice* window, IResourceGroup* resourceGroup, const ImageData* image) {
@@ -130,8 +137,8 @@ class VulkanImage : public IVulkanImage {
         imageInfo.format = this->vkFormat = static_cast<VkFormat>(desc->format);
         imageInfo.tiling = VK_IMAGE_TILING_OPTIMAL;
         imageInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;  // VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-        imageInfo.usage = VK_IMAGE_USAGE_SAMPLED_BIT |
-            (target ? VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT : VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+        imageInfo.usage = target ? renderTargetUsage(vkFormat, desc->cubemap)
+                                 : VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
         imageInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
         imageInfo.samples = VK_SAMPLE_COUNT_1_BIT;
         imageInfo.flags = desc->cubemap ? VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT : 0;
@@ -197,7 +204,7 @@ IVulkanImage* _allocateImage(IVulkanWindow* window, uint32_t width, uint32_t hei
     if (!width || !height || (cubemap && width != height))
         throw std::invalid_argument("render target dimensions must be positive and cubemap faces must be square");
     VkImageFormatProperties limits{};
-    const auto usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+    const auto usage = renderTargetUsage(static_cast<VkFormat>(format), cubemap);
     const auto flags = cubemap ? VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT : 0;
     const uint32_t layers = cubemap ? 6 : 1;
     const auto& deviceLimits = window->vkDeviceProperties()->limits;

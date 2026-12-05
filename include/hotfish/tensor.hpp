@@ -162,7 +162,7 @@ public:
     /// Execute the program and wait for completion.
     HOTFISH_PUBLIC void run(Device& device, std::span<const Argument> inputs,
                             std::span<const TensorView> outputs) const;
-    /// Record the program before the frame's first render pass.
+    /// Record the program outside an active render pass.
     HOTFISH_PUBLIC void record(DrawContext& frame, std::span<const Argument> inputs,
                                std::span<const TensorView> outputs) const;
 
@@ -200,7 +200,7 @@ public:
                                std::span<const TensorView> outputs);
     /// Submit the sequence as one batch, in order, and wait for completion.
     HOTFISH_PUBLIC void run(Device& device, uint32_t repetitions = 1) const;
-    /// Record the sequence before the frame's first render pass.
+    /// Record the sequence outside an active render pass.
     HOTFISH_PUBLIC void record(DrawContext& frame, uint32_t repetitions = 1) const;
 
 private:

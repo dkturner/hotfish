@@ -28,6 +28,10 @@
 
 namespace hotfish {
 
+namespace tensor {
+class TensorView;
+}
+
 /// @brief Base class for all resource-holding classes
 class Resource {
 protected:
@@ -983,7 +987,7 @@ public:
     /// Check whether the frame is still being recorded.
     HOTFISH_PUBLIC bool isActive() const noexcept;
 
-    /// Record compute work before the first render pass in the frame.
+    /// Record compute work outside an active render pass.
     virtual void dispatch(const ComputeDispatch& command) {
         throw std::logic_error("compute is unavailable on this drawing context");
     }
@@ -1056,6 +1060,13 @@ public:
 
     /// Slot for CPU-writable per-frame data. The image index names the presentation target.
     virtual int frameSlot() const { return swapchainIndex(); }
+
+    /// End the active render pass and copy a 2D RGBA_Float32 image rendered in this frame into a tensor on the GPU.
+    /// The destination is a packed float32 view of shape (height, width, 4), with a 16-byte-aligned offset.
+    /// Rows are in framebuffer order, starting at the top. Further compute or render passes may follow the copy.
+    virtual void copyToTensor(Image& image, const tensor::TensorView& destination) {
+        throw std::logic_error("render-to-tensor is unavailable on this drawing context");
+    }
 
 protected:
     virtual ~DrawContext() {}

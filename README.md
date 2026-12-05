@@ -146,6 +146,34 @@ cmake --build build --target cubemap_mirror
 build/samples/cubemap_mirror
 ```
 
+### Render to a tensor
+
+Use a `Window` frame to render into an offscreen `RGBA_FLOAT32` image, then call `tensor.copy_from_image()` to copy it directly into a packed `float32` tensor on the GPU. The tensor has shape `(height, width, 4)` in RGBA order, with the top row first. Values retain the render target's floating-point range.
+
+```python
+import torch
+
+from hotfish import direct, tensor
+
+width, height = 640, 480
+color = window.allocate_image(width, height, format=direct.ImageFormat.RGBA_FLOAT32)
+capture = window.add_render_pass(color)
+graph, drawable = scene.create_drawables(window, [node], render_pass=capture)
+pixels = tensor.Tensor(window, (height, width, 4), cuda_shared=True)
+
+window.poll_events()
+with direct.DrawScope(window) as frame:
+    drawable.draw(frame)
+    tensor.copy_from_image(frame, color, pixels.view)
+
+with pixels.external_access() as shared:
+    rgba = torch.from_dlpack(shared)
+    rgb = rgba[..., :3]
+    mean_rgb = rgb.mean(dim=(0, 1))
+```
+
+The copy ends the active pass. You can record a Hotfish tensor program or start another render pass immediately afterward in the same frame. Ordinary device tensors work for Vulkan-only consumers. Use `cuda_shared=True` for a CUDA DLPack consumer and access the shared tensor after the frame is submitted.
+
 ## Canvas fonts
 
 See the [Canvas CSS reference][canvas-css] for supported selectors and style properties.
@@ -241,7 +269,7 @@ next_x.run(device, [positions.view, 0.25], [result.view])
 print(unpack("=3f", result.view.buffer.get_data()))
 ```
 
-`Program.run` submits the compute batch and waits for it to finish. `Program.record` records compute before the first render pass and lets Direct synchronize access to the declared buffer ranges. The C++ `rigidbody` sample feeds a custom shader's output into a fused Euler program and binds the new positions as SceneGraph vertex data. Build and run it with `cmake --build build --target rigidbody` and `build/samples/rigidbody`.
+`Program.run` submits the compute batch and waits for it to finish. `Program.record` records compute outside an active render pass and lets Direct synchronize access to the declared buffer ranges. The C++ `rigidbody` sample feeds a custom shader's output into a fused Euler program and binds the new positions as SceneGraph vertex data. Build and run it with `cmake --build build --target rigidbody` and `build/samples/rigidbody`.
 
 ### Indexed expressions
 

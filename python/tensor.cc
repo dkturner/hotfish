@@ -203,6 +203,10 @@ void bindTensor(py::module_& root) {
         .def("external_access", [](py::object self) { return std::make_unique<ExternalAccess>(std::move(self)); },
              "Return a context manager that hands this allocation to a DLPack consumer.");
 
+    module.def("copy_from_image", [](PythonDrawContext& frame, Image& image, const TensorView& destination) {
+        frame.get().copyToTensor(image, destination);
+    }, HF_DOC(hotfish::DrawContext::copyToTensor), py::arg("frame"), py::arg("image"), py::arg("destination"));
+
     py::class_<Expr>(module, "Expr", HF_DOC(hotfish::tensor::Expr))
         .def(py::init<float>(), py::arg("constant"))
         .def_property_readonly("shape", &Expr::shape)

@@ -35,6 +35,12 @@ FRAGMENT = """#version 450
 layout(location = 0) out vec4 color;
 void main() { color = vec4(0.2, 0.8, 0.6, 1); }
 """
+FULLSCREEN_VERTEX = """#version 450
+void main() {
+    const vec2 positions[3] = vec2[3](vec2(-1,-1), vec2(3,-1), vec2(-1,3));
+    gl_Position = vec4(positions[gl_VertexIndex], 0, 1);
+}
+"""
 PLOT = """<canvas vsize="320,180">
   <plot position="8,8" size="304,164" data="${run.samples}">
     <axis name="X" source="${x}" label="Step"/><axis name="Y" source="${y}" label="Value"/>
@@ -484,6 +490,19 @@ void main() { output_data.values[gl_GlobalInvocationID.x] = 4.0 + gl_GlobalInvoc
         self.assertEqual(struct.unpack("=2f", state.view.buffer.get_data()), (22, 30))
 
 
+def fullscreen_pipeline(holder, subpass, vertex, fragment, descriptors=None, constants=0):
+    builder = holder.add_pipeline()
+    builder.vertex_shader(vertex)
+    builder.fragment_shader(fragment)
+    builder.backface_cull(False)
+    builder.depth_test(False)
+    if descriptors is not None:
+        builder.add_descriptor_set(descriptors)
+    if constants:
+        builder.add_push_constants(constants)
+    return builder.attach(subpass)
+
+
 def render_targets(window, holder):
     faces = (direct.CubeFace.POSITIVE_X, direct.CubeFace.NEGATIVE_X,
              direct.CubeFace.POSITIVE_Y, direct.CubeFace.NEGATIVE_Y,
@@ -500,36 +519,19 @@ def render_targets(window, holder):
     tint_subpass = tint_pass.add_subpass()
     display = holder.add_render_pass()
     display_subpass = display.add_subpass()
-    vertex = direct.Shader.compile("""#version 450
-void main() {
-    const vec2 positions[3] = vec2[3](vec2(-1,-1), vec2(3,-1), vec2(-1,3));
-    gl_Position = vec4(positions[gl_VertexIndex], 0, 1);
-}
-""", direct.ShaderType.VERTEX)
-
-    def pipeline(subpass, fragment, descriptors=None, constants=0):
-        builder = holder.add_pipeline()
-        builder.vertex_shader(vertex)
-        builder.fragment_shader(fragment)
-        builder.backface_cull(False)
-        builder.depth_test(False)
-        if descriptors is not None:
-            builder.add_descriptor_set(descriptors)
-        if constants:
-            builder.add_push_constants(constants)
-        return builder.attach(subpass)
+    vertex = direct.Shader.compile(FULLSCREEN_VERTEX, direct.ShaderType.VERTEX)
 
     solid = """#version 450
 layout(push_constant) uniform Solid { vec4 color; } fill;
 layout(location = 0) out vec4 color;
 void main() { color = fill.color; }
 """
-    face_pipeline = pipeline(face, solid, constants=16)
-    tint_pipeline = pipeline(tint_subpass, solid, constants=16)
+    face_pipeline = fullscreen_pipeline(holder, face, vertex, solid, constants=16)
+    tint_pipeline = fullscreen_pipeline(holder, tint_subpass, vertex, solid, constants=16)
     inputs = holder.add_descriptor_set()
     inputs.add_input_attachment(direct.PipelineAttachmentType.COLOR)
     copied_set = inputs.create()
-    copy_pipeline = pipeline(copied, """#version 450
+    copy_pipeline = fullscreen_pipeline(holder, copied, vertex, """#version 450
 layout(input_attachment_index = 0, set = 0, binding = 0) uniform subpassInput previous;
 layout(location = 0) out vec4 color;
 void main() { color = subpassLoad(previous); }
@@ -548,8 +550,8 @@ void main() {
     color = texture(faces, directions[min(5, int(gl_FragCoord.x * 6.0 / 320.0))]) * texture(tint, vec2(0.5));
 }
 """
-    display_pipeline = pipeline(display_subpass, sample, sampled)
-    feedback = pipeline(face, sample, sampled)
+    display_pipeline = fullscreen_pipeline(holder, display_subpass, vertex, sample, sampled)
+    feedback = fullscreen_pipeline(holder, face, vertex, sample, sampled)
 
     # Include a face revisit and recycle both targets across frame slots without a host wait.
     for iteration in range(4):
@@ -580,6 +582,89 @@ void main() {
             frame.descriptor_set(0, sampled)
             frame.draw_vertices(3)
     window.wait_idle()
+
+
+def render_to_tensor_test(window, holder):
+    width, height = 5, 3
+    shape = (height, width, 4)
+    source = holder.allocate_image(width, height, format=direct.ImageFormat.RGBA_FLOAT32)
+    sampled = holder.allocate_image(width, height, format=direct.ImageFormat.RGBA_FLOAT32)
+    paint_pass = holder.add_render_pass(source)
+    sample_pass = holder.add_render_pass(sampled)
+    vertex = direct.Shader.compile(FULLSCREEN_VERTEX, direct.ShaderType.VERTEX)
+    paint = fullscreen_pipeline(holder, paint_pass.add_subpass(), vertex, """#version 450
+layout(push_constant) uniform Paint { float value; } paint;
+layout(location = 0) out vec4 color;
+void main() { color = vec4(gl_FragCoord.xy, paint.value, 2.0); }
+""", constants=4)
+    textures = holder.add_descriptor_set()
+    textures.add_texture(source)
+    descriptors = textures.create()
+    sample = fullscreen_pipeline(holder, sample_pass.add_subpass(), vertex, """#version 450
+layout(set = 0, binding = 0) uniform sampler2D source;
+layout(location = 0) out vec4 color;
+void main() { color = texelFetch(source, ivec2(gl_FragCoord.xy), 0); }
+""", descriptors)
+
+    byte_size = width * height * 16
+    offset = 256
+    storage = holder.allocate_buffer(offset + byte_size + 16, shared=True)
+    storage.set_data(0, b"\xf0" * storage.size)
+    capture = tensor.TensorView(storage, shape, offset=offset)
+    doubled = tensor.Tensor(holder, shape, host_visible=True)
+    resampled = tensor.Tensor(holder, shape, host_visible=True)
+    image = tensor.input("image", shape)
+    scale = tensor.compile(holder, [image], [image * 2])
+
+    check = unittest.TestCase()
+    wrong_format = holder.allocate_image(width, height)
+    read_only = holder.allocate_buffer(byte_size, usage=direct.BufferUsageFlag.STORAGE)
+    invalid_views = (
+        (tensor.TensorView(storage, (width, height, 4)), "packed float32 view"),
+        (tensor.TensorView(storage, shape, dtype=hotfish.DType.uint32), "packed float32 view"),
+        (tensor.TensorView(storage, shape, strides=(24, 4, 1)), "packed float32 view"),
+        (tensor.TensorView(storage, shape, offset=4), "16-byte-aligned"),
+        (tensor.TensorView(read_only, shape), "writable buffer"),
+    )
+    for iteration in range(window.frame_slot_count() + 1):
+        value = -(iteration + 0.25)
+        window.poll_events()
+        with direct.DrawScope(window) as frame:
+            with check.assertRaisesRegex(ValueError, "render the source image in this frame"):
+                tensor.copy_from_image(frame, source, capture)
+            frame.pipeline(paint)
+            frame.push_constants(struct.pack("=f", value))
+            frame.draw_vertices(3)
+            if iteration == 0:
+                with check.assertRaisesRegex(ValueError, "2D RGBA_FLOAT32"):
+                    tensor.copy_from_image(frame, wrong_format, capture)
+                for view, message in invalid_views:
+                    with check.assertRaisesRegex(ValueError, message):
+                        tensor.copy_from_image(frame, source, view)
+
+            tensor.copy_from_image(frame, source, capture)
+            scale.record(frame, [capture], [doubled.view])
+            frame.pipeline(sample)
+            frame.descriptor_set(0, descriptors)
+            frame.draw_vertices(3)
+            tensor.copy_from_image(frame, sampled, resampled.view)
+
+            # Render and capture the original target again without changing the earlier outputs.
+            frame.pipeline(paint)
+            frame.push_constants(struct.pack("=f", value - 10))
+            frame.draw_vertices(3)
+            tensor.copy_from_image(frame, source, capture)
+    window.wait_idle()
+
+    data = storage.get_data()
+    assert data[:offset] == b"\xf0" * offset
+    assert data[offset + byte_size:] == b"\xf0" * 16
+    fmt = f"={width * height * 4}f"
+    expected = tuple(channel for y in range(height) for x in range(width)
+                     for channel in (x + 0.5, y + 0.5, value, 2.0))
+    assert struct.unpack(fmt, resampled.view.buffer.get_data()) == expected
+    assert struct.unpack(fmt, doubled.view.buffer.get_data()) == tuple(channel * 2 for channel in expected)
+    assert struct.unpack_from(fmt, data, offset)[2::4] == (value - 10,) * (width * height)
 
 
 def rigging_render_test(window, holder):
@@ -850,6 +935,7 @@ def render():
         ui.draw(frame)
     window.wait_idle()
     render_targets(window, holder)
+    render_to_tensor_test(window, holder)
     rigging_render_test(window, holder)
     render_plot_test(window, holder)
     return 0

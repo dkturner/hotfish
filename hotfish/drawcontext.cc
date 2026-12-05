@@ -3,6 +3,7 @@
 
 #define HOTFISH_SAUCE
 #include "common.hpp"
+#include <hotfish/tensor.hpp>
 #include <map>
 #include <tuple>
 
@@ -69,6 +70,7 @@ public:
         this->currentPass = nullptr;
         this->currentPipeline = nullptr;
         recordedPasses.clear();
+        writtenPasses = 0;
         auto result = vkAcquireNextImageKHR(
             window->vkDevice, swapchain->vkSwapchain(), UINT64_MAX,
             imageAvailableSemaphore, VK_NULL_HANDLE, &imageIndex);
@@ -113,14 +115,8 @@ public:
     void present() override {
         ftrace();
         guardRecordMode();
-        if (this->currentPass != nullptr)
-            finishPass(recordedPasses.back());
-        ImageStates states;
-        bool drewToWindow = false;
-        for (const auto& pass : recordedPasses) {
-            writePass(pass, states);
-            drewToWindow |= pass.target == nullptr;
-        }
+        writePendingPasses();
+        const bool drewToWindow = std::ranges::any_of(recordedPasses, [](const auto& pass) { return !pass.target; });
         if (!drewToWindow && !acquiredPresentedImage) {
             // Frames that only render offscreen still have an acquired image to present.
             VkImageMemoryBarrier barrier{
@@ -161,7 +157,7 @@ public:
         };
         guard_config("resetting the submission fence", vkResetFences(window->vkDevice, 1, &inFlightFence));
         guard_config("submitting a frame", vkQueueSubmit(window->vkGraphicsQueue(), 1, &submitInfo, inFlightFence));
-        for (const auto& [image, layouts] : states)
+        for (const auto& [image, layouts] : imageStates)
             image->submittedLayouts = layouts;
         imageAcquired = false;
         submitted = true;
@@ -205,9 +201,55 @@ public:
     void dispatch(const hotfish::ComputeDispatch& command) override {
         guardRecordMode();
         if (currentPass)
-            throw std::logic_error("record compute dispatches before the first render pass");
+            throw std::logic_error("record compute dispatches outside an active render pass");
         _recordCompute(*window, renderCmdBuf, command, computeDescriptors,
                        [this](IResourceOwner& resource) { retain(resource); });
+    }
+
+    void copyToTensor(hotfish::Image& image, const hotfish::tensor::TensorView& destination) override {
+        guardRecordMode();
+        auto* source = dynamic_cast<IVulkanImage*>(&image);
+        if (!source || !source->renderTarget || source->viewType() != VK_IMAGE_VIEW_TYPE_2D ||
+            source->format() != VK_FORMAT_R32G32B32A32_SFLOAT)
+            throw std::invalid_argument("render-to-tensor requires a 2D RGBA_FLOAT32 render target");
+        if (!std::ranges::any_of(recordedPasses, [source](const auto& pass) { return pass.target == source; }))
+            throw std::invalid_argument("render the source image in this frame before copying it to a tensor");
+
+        destination.requireFrame(this);
+        const auto width = static_cast<uint32_t>(source->width());
+        const auto height = static_cast<uint32_t>(source->height());
+        if (destination.dtype() != hotfish::DType::float32 || !destination.isPacked() ||
+            destination.shape() != hotfish::tensor::Shape{height, width, 4})
+            throw std::invalid_argument("render-to-tensor requires a packed float32 view of shape (height, width, 4)");
+        const auto region = destination.region();
+        auto* buffer = dynamic_cast<IBuffer*>(region.buffer);
+        if (!buffer || !buffer->usage().writable() || region.byteOffset % 16)
+            throw std::invalid_argument("render-to-tensor requires a writable buffer with a 16-byte-aligned offset");
+        retain(*buffer);
+
+        writePendingPasses();
+        transitionImage(*source, 0, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+        constexpr auto queueAndHost = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT | VK_PIPELINE_STAGE_HOST_BIT;
+        VkBufferMemoryBarrier barrier{
+            .sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,
+            .srcAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT | VK_ACCESS_HOST_WRITE_BIT,
+            .dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+            .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .buffer = buffer->vkBuffer, .offset = region.byteOffset, .size = region.byteSize,
+        };
+        vkCmdPipelineBarrier(renderCmdBuf, queueAndHost, VK_PIPELINE_STAGE_TRANSFER_BIT, 0,
+                             0, nullptr, 1, &barrier, 0, nullptr);
+        const VkBufferImageCopy copy{
+            .bufferOffset = region.byteOffset,
+            .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+            .imageExtent = {width, height, 1},
+        };
+        vkCmdCopyImageToBuffer(renderCmdBuf, source->vkImage, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                               buffer->vkBuffer, 1, &copy);
+        barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        barrier.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT | VK_ACCESS_HOST_READ_BIT;
+        vkCmdPipelineBarrier(renderCmdBuf, VK_PIPELINE_STAGE_TRANSFER_BIT, queueAndHost, 0,
+                             0, nullptr, 1, &barrier, 0, nullptr);
     }
 
     VkDescriptorSet attachmentDescriptors(
@@ -437,8 +479,6 @@ private:
         std::set<IVulkanImage*> sampledImages;
     };
 
-    using ImageStates = std::map<IVulkanImage*, IVulkanImage::Layouts>;
-
     struct FrameDescriptors {
         VkDescriptorPool pool = VK_NULL_HANDLE;
         VkDescriptorSet set = VK_NULL_HANDLE;
@@ -464,6 +504,8 @@ private:
     std::map<std::tuple<IDescriptorSet*, IRenderPass*, uint32_t, uint32_t>, FrameDescriptors> frameDescriptors;
     std::vector<VkCommandBuffer> secondaryBuffers;
     std::vector<RecordedPass> recordedPasses;
+    size_t writtenPasses = 0;
+    std::map<IVulkanImage*, IVulkanImage::Layouts> imageStates;
     std::vector<std::map<hotfish::set_t, IDescriptorSet*>> boundSets;
     size_t secondaryUsed = 0;
     VkCommandPool gfxCmdPool;
@@ -495,38 +537,63 @@ private:
                 guard_config("ending a subpass command buffer", vkEndCommandBuffer(buffer));
     }
 
-    void transitionImage(IVulkanImage& image, uint32_t layer, VkImageLayout next, ImageStates& states) {
-        auto& layouts = states.try_emplace(&image, image.submittedLayouts).first->second;
+    void writePendingPasses() {
+        if (currentPass) {
+            finishPass(recordedPasses.back());
+            currentPass = nullptr;
+            currentPipeline = nullptr;
+        }
+        for (; writtenPasses < recordedPasses.size(); ++writtenPasses)
+            writePass(recordedPasses[writtenPasses]);
+    }
+
+    struct ImageAccess {
+        VkPipelineStageFlags stage;
+        VkAccessFlags flags;
+    };
+
+    static ImageAccess imageAccess(VkImageLayout layout) {
+        switch (layout) {
+            case VK_IMAGE_LAYOUT_UNDEFINED:
+                return {VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, 0};
+            case VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL:
+                return {VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                        VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT};
+            case VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL:
+                return {VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT};
+            case VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL:
+                return {VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT};
+            default:
+                throw std::logic_error("unexpected render target layout");
+        }
+    }
+
+    void transitionImage(IVulkanImage& image, uint32_t layer, VkImageLayout next) {
+        auto& layouts = imageStates.try_emplace(&image, image.submittedLayouts).first->second;
         auto& prior = layouts[layer];
-        const bool wasRead = prior == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-        const bool willRead = next == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-        if (wasRead && willRead)
+        if (prior == next && next != VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL)
             return;
-        const auto sourceStage = prior == VK_IMAGE_LAYOUT_UNDEFINED ? VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT
-            : wasRead ? VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT : VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
-        const VkAccessFlags destinationAccess = willRead ? VK_ACCESS_SHADER_READ_BIT
-            : VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+        const auto source = imageAccess(prior);
+        const auto destination = imageAccess(next);
         const VkImageMemoryBarrier barrier{
             .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
-            .srcAccessMask = prior == VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL ? VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT : 0u,
-            .dstAccessMask = destinationAccess,
+            .srcAccessMask = source.flags, .dstAccessMask = destination.flags,
             .oldLayout = prior, .newLayout = next,
             .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
             .image = image.vkImage,
             .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, layer, 1},
         };
-        vkCmdPipelineBarrier(renderCmdBuf, sourceStage,
-            willRead ? VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT : VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+        vkCmdPipelineBarrier(renderCmdBuf, source.stage, destination.stage,
             0, 0, nullptr, 0, nullptr, 1, &barrier);
         prior = next;
     }
 
-    void writePass(const RecordedPass& pass, ImageStates& states) {
+    void writePass(const RecordedPass& pass) {
         for (auto* image : pass.sampledImages)
             for (uint32_t layer = 0; layer < image->layerCount(); ++layer)
-                transitionImage(*image, layer, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, states);
+                transitionImage(*image, layer, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         if (pass.target)
-            transitionImage(*pass.target, pass.index, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, states);
+            transitionImage(*pass.target, pass.index, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
         const auto& clear = pass.pass->attachmentClearValues();
         const VkRenderPassBeginInfo begin{
             .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
@@ -565,6 +632,7 @@ private:
         frameDescriptors.clear();
         computeDescriptors.clear();
         recordedPasses.clear();
+        imageStates.clear();
         boundSets.clear();
         auto finishedGroups = std::move(groups);
         renderSwapchain.reset();
