@@ -1,3 +1,9 @@
+if(MINGW)
+    find_library(HOTFISH_EXPAT_ARCHIVE NAMES libexpat.a REQUIRED)
+    set(EXPAT_LIBRARY "${HOTFISH_EXPAT_ARCHIVE}")
+    set(EXPAT_LIBRARY_RELEASE "${HOTFISH_EXPAT_ARCHIVE}")
+    set(EXPAT_LIBRARY_DEBUG "${HOTFISH_EXPAT_ARCHIVE}")
+endif()
 find_package(EXPAT REQUIRED)
 
 set(hotfish_SOURCES
@@ -99,6 +105,9 @@ set_target_properties(hotfish PROPERTIES
 )
 target_compile_features(hotfish PUBLIC cxx_std_20)
 target_compile_definitions(hotfish PRIVATE BUILDING_HOTFISH_DLL)
+if(MINGW)
+    target_compile_definitions(hotfish PRIVATE XML_STATIC)
+endif()
 if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
     target_compile_options(hotfish PRIVATE -Wno-attributes)
 endif()

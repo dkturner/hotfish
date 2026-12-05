@@ -264,7 +264,9 @@ static inline void ct(const char* src, size_t srcStride, char* dst,
     for (int i = 0; i < count; ++i) {
         for (int j = 0; j < elementCount; ++j) {
             auto x = reinterpret_cast<const TIn*>(src)[j];
-            reinterpret_cast<TOut*>(dst)[j] = TOut(scaleUp * x) / scaleDown;
+            const auto scaled = static_cast<decltype(scaleUp * x)>(scaleUp) * x;
+            const auto divisor = static_cast<decltype(TOut{} / scaleDown)>(scaleDown);
+            reinterpret_cast<TOut*>(dst)[j] = TOut(scaled) / divisor;
         }
         src += srcStride;
         dst += dstStride;

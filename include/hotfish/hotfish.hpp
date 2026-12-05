@@ -977,6 +977,9 @@ struct Size2D;
 /// Records rendering commands and synchronization for a single frame.
 class DrawContext {
 public:
+    /// Check whether the frame is still being recorded.
+    HOTFISH_PUBLIC bool isActive() const noexcept;
+
     /// Record compute work before the first render pass in the frame.
     virtual void dispatch(const ComputeDispatch& command) {
         throw std::logic_error("compute is unavailable on this drawing context");

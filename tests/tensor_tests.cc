@@ -28,12 +28,12 @@ int main() {
             expect(subblock_reshaped.shape() == std::vector<uint32_t>({4, 2}));
             expect(subblock_reshaped.data<float>() == std::vector<float>({4.f, 5.f, 6.f, 7.f, 8.f, 9.f, 10.f, 11.f}))
                 << "Failed reshape on contiguous slice";
-            auto c = Tensor({{{1.0f}},{{2.0f}},{{3.0f}}});
+            auto c = Tensor({1.0f, 2.0f, 3.0f}).reshape({3, 1});
             expect(c.shape() == std::vector<uint32_t>({3, 1}));
             auto d = c.broadcast({3, 3});
             expect(d.data<float>() == std::vector<float>({1.0f, 1.0f, 1.0f, 2.0f, 2.0f, 2.0f, 3.0f, 3.0f, 3.0f}))
                 << "Failed broadcast";
-            auto scalar_bc = Tensor({{5.0f}}).broadcast({2, 3});
+            auto scalar_bc = Tensor({5.0f}).broadcast({2, 3});
             expect(scalar_bc.shape() == std::vector<uint32_t>({2, 3}));
             expect(scalar_bc.data<float>() == std::vector<float>({5.f, 5.f, 5.f, 5.f, 5.f, 5.f}))
                 << "Failed scalar broadcast";
@@ -62,7 +62,7 @@ int main() {
                 << "Data didn't round-trip correctly";
             auto c = 2 * (a + b * a);
             expect(c.data<float>() == std::vector<float>({ 2.0f, 1.5f, 1.25f, 1.125f }));
-            Tensor d({{{1.0f}}, {{2.0f}}});
+            auto d = Tensor({1.0f, 2.0f}).reshape({2, 1});
             auto e = 2 * (a + b * d);
             expect(e.data<float>() == std::vector<float>({3.0f, 4.5f, 16.25f, 32.125f}));
             auto f = b - a;

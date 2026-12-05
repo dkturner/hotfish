@@ -4,6 +4,20 @@ set(HOTFISH_RELEASE_VERSION "0.9.0-rc1")
 string(REGEX MATCH "^[0-9]+[.][0-9]+[.][0-9]+" HOTFISH_NUMERIC_VERSION "${HOTFISH_RELEASE_VERSION}")
 project(hotfish VERSION ${HOTFISH_NUMERIC_VERSION} LANGUAGES CXX C)
 set(CMAKE_CXX_VISIBILITY_PRESET hidden)
+if(MINGW)
+    # Prefer the static GCC, C++ standard library, and winpthreads runtimes.
+    # Explicit import libraries such as Vulkan and CPython still link dynamically.
+    add_link_options(-static)
+    if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND NOT CMAKE_LINKER_TYPE)
+        get_filename_component(hotfish_compiler_bin "${CMAKE_CXX_COMPILER}" DIRECTORY)
+        find_program(HOTFISH_LLD NAMES ld.lld HINTS "${hotfish_compiler_bin}")
+        if(HOTFISH_LLD)
+            # GNU ld reports size differences between equivalent Clang and GCC
+            # COFF RTTI sections when it links the static libstdc++ archives.
+            add_link_options("--ld-path=${HOTFISH_LLD}")
+        endif()
+    endif()
+endif()
 
 option(HOTFISH_BUILD_SAMPLES "Build sample applications" ON)
 option(HOTFISH_BUILD_TESTS   "Build tests"               ON)

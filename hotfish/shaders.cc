@@ -1097,8 +1097,8 @@ struct DefBuilder {
         switch (scope) {
             case BindingScope::VERTEX: return graph->add<VertexAttributeBinding<T>>(name);
             case BindingScope::MATERIAL: return graph->add<ParameterBinding<T>>(name);
+            default: throw std::logic_error("not implemented");
         }
-        throw std::logic_error("not implemented");
     }
 
     BindingNode* create_binding_node(AbstractInput* in, BindingScope scope) {

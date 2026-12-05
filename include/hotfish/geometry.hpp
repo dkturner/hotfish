@@ -1764,18 +1764,6 @@ inline Vec3 Polygon::centroid() const noexcept {
     return ctr / n;
 }
 
-inline BoundingVolumeHierarchy<Polygon> PolygonMesh::boundingVolumeHierarchy() const {
-    auto allPolys = mapRange(0, numPolygons() - 1,
-                             [this](int i) { return Polygon(this, i); });
-    return BoundingVolumeHierarchy<Polygon>(
-        allPolys.begin(), allPolys.end(),
-        [](const Polygon& p) { return p.bbox(); },
-        [](const Polygon& p) { return p.centroid(); },
-        [](const Polygon& p, const Vec3& origin, const Vec3& dir) {
-            return p.intersect(origin, dir);
-        });
-}
-
 inline TriangleMesh::TriangleMesh(const PolygonMesh& mesh) {
     posData = vertices.addProperty<Vec3>("position");
     idxData = triangles.addProperty<Vec3i>("indices");

@@ -163,7 +163,7 @@ class VulkanImage : public IVulkanImage {
     uint32_t layerCount() override { return arrayLayerCount; }
 
 protected:
-    void dispose(bool disposing) {
+    void dispose(bool disposing) override {
         ltrace();
         vmaDestroyImage(allocMgr->allocator, vkImage, vmaAllocation);
     }

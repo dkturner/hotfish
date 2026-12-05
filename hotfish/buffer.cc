@@ -316,14 +316,14 @@ protected:
         return &streams.emplace_back(offset);
     }
 
-    void enstream(void* token, const char* data, size_t byteCount) {
+    void enstream(void* token, const char* data, size_t byteCount) override {
         auto& ofs = *reinterpret_cast<size_t*>(token);
         // TODO: optimization of streaming
         setData(ofs, data, byteCount);
         ofs += byteCount;
     }
 
-    void enstream(void* token, hotfish::DataStream* stream) {
+    void enstream(void* token, hotfish::DataStream* stream) override {
         auto& ofs = *reinterpret_cast<size_t*>(token);
         auto bw = setData(ofs, stream);
         ofs += bw;

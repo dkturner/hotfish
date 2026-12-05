@@ -28,7 +28,7 @@ PythonDrawContext::~PythonDrawContext() {
 }
 
 DrawContext& PythonDrawContext::get(Window* expected) const {
-    if (!context || window->shouldClose())
+    if (!active())
         throw std::logic_error("draw context is no longer active");
     if (expected && window != expected)
         throw std::invalid_argument("draw context belongs to another window");
@@ -37,7 +37,7 @@ DrawContext& PythonDrawContext::get(Window* expected) const {
 
 void PythonDrawContext::present() {
     auto* frame = std::exchange(context, nullptr);
-    if (frame && !window->shouldClose())
+    if (frame && frame->isActive())
         frame->present();
 }
 

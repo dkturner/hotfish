@@ -64,6 +64,8 @@ Set `HOTFISH_ENABLE_CUDA=ON` when building with the CUDA toolkit. The default bu
 
 Use the MSYS2 UCRT64 MinGW toolchain and its Vulkan, glslang, SPIRV-Tools, Expat, and nlohmann/json development packages. Run these PowerShell commands with the UCRT64 `bin` directory on `PATH`.
 
+For Clang, install `mingw-w64-ucrt-x86_64-lld` in the UCRT64 shell so CMake can use LLVM's linker for the static runtime archives.
+
 ```powershell
 $env:CC = "clang"
 $env:CXX = "clang++"
@@ -72,7 +74,7 @@ cmake --build build-sdk
 cpack --config build-sdk/CPackConfig.cmake -G ZIP -B dist
 ```
 
-The SDK ZIP includes the MinGW import library and runtime DLLs. Build consumers with a compatible MinGW toolchain. Add the extracted SDK's `bin` directory to `PATH` when running a consumer, or ship those DLLs alongside its executable. Install a Vulkan 1.3 driver on the target machine.
+The SDK ZIP includes the MinGW import library and the Hotfish DLL. Hotfish links the GCC runtime, libstdc++, winpthreads, glslang, SPIRV-Tools, and Expat statically. Build consumers with a compatible MinGW toolchain and link their runtime statically too if you want to ship them without GCC runtime DLLs. Add the extracted SDK's `bin` directory to `PATH` when running a consumer, or ship the Hotfish DLL alongside its executable. Install a Vulkan 1.3 driver on the target machine.
 
 For a `win_amd64` wheel, set `$windowsPython` to the full path to a standard Windows x64 CPython executable. The MSYS2 Python interpreter uses a different extension ABI. Keep the UCRT64 compilers and dependencies available for the native build.
 
@@ -84,7 +86,7 @@ $env:CMAKE_GENERATOR = "Ninja"
 & $windowsPython -m build --wheel --outdir dist
 ```
 
-The wheel includes Hotfish's runtime DLLs and requires a Vulkan 1.3 driver.
+The wheel includes the Hotfish DLL and requires a Vulkan 1.3 driver.
 
 ## Python bindings
 

@@ -1556,11 +1556,12 @@ public:
     inline OutputRef<RGBA> tex(std::string_view uri, UV uv = UV()) {
         auto tex = add<TextureSample>();
         tex->image = binding(uri);
-        if constexpr (!is_missing(uv))
+        if constexpr (!is_missing(uv)) {
             if constexpr (std::is_convertible_v<UV, std::string_view>)
                 tex->uv = binding(uv);
             else
                 tex->uv = uv;
+        }
         return &tex->rgba;
     }
 
@@ -1577,11 +1578,12 @@ public:
     inline OutputRef<RGBA> pbr(BC bc = BC(), M m = M(), R r = R(),
                                IOR ior = IOR(), A a = A(), N n = N()) {
         auto node = add<PhysicallyBasedMaterial>();
-        if constexpr (!is_missing(bc))
+        if constexpr (!is_missing(bc)) {
             if constexpr (std::is_same_v<BC, RGB>)
                 node->baseColor = bc;
             else
                 node->baseColor = toRGB(bc);
+        }
         attach(node->metallic, m);
         attach(node->roughness, r);
         attach(node->IOR, ior);

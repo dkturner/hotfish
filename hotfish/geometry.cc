@@ -669,6 +669,18 @@ std::vector<Vec3> PolygonMesh::calculateCornerNormals() const {
 
 using Mat3 = linalg::Mat3f;
 
+BoundingVolumeHierarchy<Polygon> PolygonMesh::boundingVolumeHierarchy() const {
+    auto allPolys = mapRange(0, numPolygons() - 1,
+                             [this](int i) { return Polygon(this, i); });
+    return BoundingVolumeHierarchy<Polygon>(
+        allPolys.begin(), allPolys.end(),
+        [](const Polygon& p) { return p.bbox(); },
+        [](const Polygon& p) { return p.centroid(); },
+        [](const Polygon& p, const Vec3& origin, const Vec3& dir) {
+            return p.intersect(origin, dir);
+        });
+}
+
 std::optional<float> Polygon::intersect(const Vec3& origin, const Vec3& dir, float tmax) const noexcept {
     auto pos = m->positions();
     auto c2v = m->c2v();

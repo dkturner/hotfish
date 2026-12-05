@@ -24,7 +24,7 @@ public:
     ~PythonDrawContext();
 
     DrawContext& get(Window* expected = nullptr) const;
-    bool active() const { return context != nullptr; }
+    bool active() const { return context && context->isActive(); }
     void present();
 
 private:

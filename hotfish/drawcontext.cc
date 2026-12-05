@@ -619,6 +619,11 @@ private:
     }
 };
 
+bool hotfish::DrawContext::isActive() const noexcept {
+    auto* context = dynamic_cast<const IDrawContext*>(this);
+    return context && context->isRecording();
+}
+
 IDrawContext *_newDrawContext(IVulkanWindow *window, VkCommandPool gfxCmdPool) {
     return new VulkanDrawContext(window, gfxCmdPool);
 }

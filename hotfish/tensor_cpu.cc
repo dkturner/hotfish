@@ -183,7 +183,7 @@ public:
         std:memset(t->storage.data, 0, t->storage.byte_size);
     }
 
-    void getData(HfTensor* t, void* data, uint32_t maxBytes) {
+    void getData(HfTensor* t, void* data, uint32_t maxBytes) override {
         if (t->descriptor.layout == HF_DENSE) {
             std::size_t copySize = std::min(maxBytes, t->storage.byte_size);
 #ifndef _WIN32
