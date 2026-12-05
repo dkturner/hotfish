@@ -229,6 +229,12 @@ pre {
 
 .doc-card :is(h2, h3) { color: var(--hotfish-ink); }
 .doc-card p { color: var(--hotfish-muted); }
+
+#showcase { border-block-start: 1px solid var(--hotfish-line); }
+.sample-intro, .sample-commands { max-inline-size: 72ch; }
+.sample-commands { padding-inline-start: 1.3rem; }
+.sample-commands li + li { margin-block-start: .45rem; }
+
 a.doc-card:hover :is(h2, h3),
 a.doc-card:focus-visible :is(h2, h3) {
     text-decoration: underline;

@@ -7,7 +7,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Hotfish · Vulkan for C++ and Python</title>
+    <title>Hotfish · 3D graphics and GPU computation</title>
     <meta name="description" content="Hotfish is a C++ and Python library for Vulkan rendering, scene graphs, 2D overlays, and GPU tensor computation.">
     <link rel="stylesheet" href="hotfish.css">
 </head>
@@ -19,6 +19,7 @@
             <a class="brand" href="./" aria-current="page">Hotfish</a>
             <nav class="site-nav" aria-label="Main navigation">
                 <a href="#documentation">Documentation</a>
+                <a href="#showcase">Sample</a>
                 <a href="https://github.com/dkturner/hotfish">GitHub</a>
             </nav>
         </div>
@@ -28,9 +29,10 @@
         <section class="hero" aria-labelledby="hero-title">
             <div class="container">
                 <h1 id="hero-title">Hotfish</h1>
-                <p>A C++ and Python library for Vulkan rendering, scene graphs, 2D overlays, and GPU tensor computation.</p>
+                <p>Draw 3D scenes, add interactive panels, and use the results of GPU calculations in the same frame. Hotfish brings those tools together over Vulkan in C++ and Python.</p>
                 <div class="hero-actions">
                     <a class="button" href="./tutorial/">Start the Python tutorial</a>
+                    <a class="button button--secondary" href="#showcase">Run the showcase</a>
                 </div>
             </div>
         </section>
@@ -38,6 +40,14 @@
         <section class="section container" id="documentation" aria-labelledby="documentation-title">
             <h2 id="documentation-title">Documentation</h2>
             <div class="docs-grid">
+                <a class="doc-card" href="./tutorial/">
+                    <h3>Python tutorial</h3>
+                    <p>Start with a rotating teapot. Add a panel, arrange a scene, or run a calculation on the GPU.</p>
+                </a>
+                <a class="doc-card" href="./tutorial/#cloth">
+                    <h3>Advanced cloth tutorial</h3>
+                    <p>Build a sheet of springs, simulate contact, and drape it over a walking character.</p>
+                </a>
                 <a class="doc-card" href="./python/">
                     <h3>Python API reference</h3>
                     <p>Explore the rendering, scene, Canvas, and tensor bindings.</p>
@@ -46,11 +56,18 @@
                     <h3>C++ API reference</h3>
                     <p>Browse the native API, types, and headers.</p>
                 </a>
-                <a class="doc-card" href="./tutorial/">
-                    <h3>Python tutorial</h3>
-                    <p>Render a rotating teapot, then explore overlays, scene graphs, and GPU tensors.</p>
-                </a>
             </div>
+        </section>
+        <section class="section container" id="showcase" aria-labelledby="showcase-title">
+            <h2 id="showcase-title">Python testing showcase</h2>
+            <p class="sample-intro">Run the main Python APIs together in one sample. The window shows a simulated cloth, a skinned glTF pennant, a texture drawn by a separate GPU pass, and a Canvas panel with pause and text input. It also checks a Vulkan computation and a DLPack handoff.</p>
+            <a class="button" href="./tutorial/hotfish-showcase.zip" download>Download the showcase (.zip)</a>
+            <p>Install a Hotfish wheel from this release or newer. Extract the archive, open a terminal in that folder, and run <code>python showcase.py</code>.</p>
+            <ul class="sample-commands">
+                <li><code>python showcase.py --headless</code> runs the numerical checks without opening a window.</li>
+                <li><code>python showcase.py --frames 120</code> renders a repeatable run, checks the cloth output, and exits.</li>
+                <li>Add <code>--interop torch</code> or <code>--interop tensorflow</code> to test an installed framework. The optional <code>--cuda</code> flag requires a CUDA-enabled Hotfish build on Linux.</li>
+            </ul>
         </section>
     </main>
 

@@ -4,6 +4,17 @@
 Hotfish Python API
 ==================
 
+Start with the `Python tutorial`_ to see a window, a model, and a frame loop
+working together. This reference describes the methods you can use to extend
+those examples.
+
+* Use `direct` to open a window or a compute device and work with GPU buffers,
+  shaders, and render passes.
+* Use `pyscene` to load and arrange models and `linalg` to place and rotate them.
+* Use `canvas` to put text and controls over the resulting image.
+* Use `tensor` to compile GPU calculations and `physics` to exchange tensor
+  data with libraries that support DLPack.
+
 .. toctree::
    :maxdepth: 2
 
@@ -14,8 +25,10 @@ Hotfish Python API
    tensor
    physics
 
-Hotfish homepage_ | Python tutorial_ | C++ reference_
+`Hotfish homepage`_ | `Advanced cloth`_ | `Testing showcase`_ | `C++ reference`_
 
-.. _homepage: ../
-.. _tutorial: ../tutorial/
-.. _reference: ../cpp/
+.. _Hotfish homepage: ../
+.. _Python tutorial: ../tutorial/
+.. _Advanced cloth: ../tutorial/#cloth
+.. _Testing showcase: ../#showcase
+.. _C++ reference: ../cpp/

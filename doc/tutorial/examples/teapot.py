@@ -18,28 +18,22 @@ def rotation_z(angle):
 def main():
     window = direct.Window(title="Tutorial · Teapot", width=960, height=600)
 
-    # Create a scene graph and load the teapot model.
     scene = pyscene.Scene()
     model = scene.loadWavefrontObj(TEAPOT)
 
-    # Create a renderer for the scene graph and get a drawable object for the teapot.
     renderer, teapot = scene.createDrawables(window, [model])
-    
-    # Camera at XYZ (0, -49, 24), looking at XYZ (0, 0, 0). By default, +Z is up,
-    # +Y is forward, and +X is right.
+    # Look toward the origin from above the teapot. The Z axis points up.
     renderer.camera((0, -49, 24), (0, 0, 0))
 
     start = perf_counter()
     while not window.shouldClose():
         window.pollEvents()
 
-        # Create a DrawScope for the current frame. When the `with` block ends, our 
-        # drawing commands are submitted to the GPU for execution.
+        # Leaving the scope submits the drawing commands and presents this frame.
         with direct.DrawScope(window) as frame:
             angle = 0.8 * (perf_counter() - start)
             teapot.draw(frame, rotation_z(angle))
 
-    # Ideally we want to let the GPU finish drawing before we exit cleanly.
     window.waitIdle()
 
 

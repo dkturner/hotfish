@@ -9,7 +9,9 @@
 #include <pybind11/stl.h>
 #include <pybind11/stl/filesystem.h>
 
+#include <algorithm>
 #include <fstream>
+#include <limits>
 
 namespace hotfish::python {
 namespace {
@@ -147,6 +149,10 @@ void bindScene(py::module_& root) {
     borrowed_class<Light, SceneNode>(module, "Light", HF_DOC(hotfish::scene::Light));
     py::class_<RenderGraphBuilder> builder(module, "RenderGraphBuilder", HF_DOC(hotfish::scene::RenderGraphBuilder));
     py::class_<RenderGraph> graph(module, "RenderGraph", HF_DOC(hotfish::scene::RenderGraph));
+    py::class_<OrbitControl>(module, "OrbitControl", "Orbit a render graph camera with the middle mouse button. Scroll to zoom.")
+        .def(py::init<RenderGraph*, float>(), py::arg("graph").none(false), py::arg("viewDistance"),
+             py::keep_alive<1, 2>())
+        .def("update", &OrbitControl::update, "Update the camera after polling window events.");
     borrowed_class<Drawable> drawable(module, "Drawable", HF_DOC(hotfish::scene::Drawable));
     borrowed_class<Animation> animation(module, "Animation", HF_DOC(hotfish::scene::Animation));
     borrowed_class<Rig> rig(module, "Rig", HF_DOC(hotfish::scene::Rig));
@@ -186,6 +192,46 @@ void bindScene(py::module_& root) {
             return loadScene(scene, path, py::overload_cast<std::istream&, resource_resolver_t>(&Scene::loadBlender));
         },
              HF_DOC(hotfish::scene::Scene::loadBlender, "(std::string_view)"), py::arg("filename"), Policy::reference_internal)
+        .def("addTriangleMesh", [](Scene& scene, const std::vector<Vec3>& positions,
+                                   const std::vector<std::array<uint32_t, 3>>& triangles,
+                                   const std::optional<std::vector<Vec3>>& normals,
+                                   const std::optional<std::vector<std::array<float, 2>>>& texcoords,
+                                   std::string name) {
+            if (positions.empty() || triangles.empty())
+                throw py::value_error("a mesh needs positions and triangles");
+            if (positions.size() > std::numeric_limits<int>::max() ||
+                triangles.size() > std::numeric_limits<int>::max() / 3)
+                throw py::value_error("too many mesh vertices or indices");
+            if ((normals && normals->size() != positions.size()) ||
+                (texcoords && texcoords->size() != positions.size()))
+                throw py::value_error("each vertex attribute needs one value per position");
+
+            auto data = std::make_unique<geom::TriangleMesh>();
+            data->vertices.resize(positions.size());
+            data->triangles.resize(triangles.size());
+            auto* vertices = data->positions();
+            for (const auto& [x, y, z] : positions)
+                *vertices++ = {x, y, z};
+            auto* indices = data->indices();
+            for (const auto& [a, b, c] : triangles) {
+                if (a >= positions.size() || b >= positions.size() || c >= positions.size())
+                    throw py::value_error("triangle index exceeds the vertex count");
+                *indices++ = {static_cast<int>(a), static_cast<int>(b), static_cast<int>(c)};
+            }
+            if (normals) {
+                auto* values = data->vertices.addProperty<linalg::Vec3f>("normal").data();
+                for (const auto& [x, y, z] : *normals)
+                    *values++ = {x, y, z};
+            }
+            if (texcoords) {
+                auto* values = data->vertices.addProperty<linalg::Vec2f>("texcoord").data();
+                for (const auto& [u, v] : *texcoords)
+                    *values++ = {u, v};
+            }
+            return named(scene.add<Mesh>(std::move(data)), std::move(name));
+        }, "Copy positions and zero-based triangle indices into a scene mesh. Optional normals and texture coordinates are per vertex.",
+           py::arg("positions"), py::arg("triangles"), py::kw_only(), py::arg("normals") = py::none(),
+           py::arg("texcoords") = py::none(), py::arg("name") = "", Policy::reference_internal)
         .def("addResource", [](Scene& scene, py::object input) {
             auto data = objectBytes(input);
             return scene.resources.add(data.cbegin(), data.cend());
@@ -447,6 +493,21 @@ void bindScene(py::module_& root) {
                names.push_back(joint.name);
            return names;
        })
+       .def_property_readonly("jointParents", [](const Rig& instance) {
+           std::vector<int32_t> parents;
+           for (const auto& joint : instance.joints())
+               parents.push_back(joint.parent);
+           return parents;
+       }, "Parent indices in joint order, with -1 for a root joint.")
+       .def_property_readonly("jointParentTransforms", [](const Rig& instance) {
+           std::vector<Matrix> transforms;
+           for (const auto& joint : instance.joints()) {
+               Matrix& matrix = transforms.emplace_back();
+               for (std::size_t column = 0; column < matrix.size(); ++column)
+                   std::copy_n(joint.parentTransform.begin() + 4 * column, 4, matrix[column].begin());
+           }
+           return transforms;
+       }, "Fixed transforms between joints, each given as four columns of four floats in joint order.")
        .def("jointIndex", &Rig::jointIndex, HF_DOC(hotfish::scene::Rig::jointIndex), py::arg("name"))
        .def("jointPose", &Rig::jointPose, HF_DOC(hotfish::scene::Rig::jointPose), py::arg("joint"))
        .def("jointPose", [](const Rig& instance, std::string_view name) {

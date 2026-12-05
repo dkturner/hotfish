@@ -33,6 +33,7 @@ function selectChapter(focusHeading = false) {
     const changed = current !== chapter;
     current = chapter;
     for (const section of chapters) section.hidden = section !== chapter;
+    loadChapterExamples(chapter);
 
     visited.add(chapter.id);
     try {
@@ -127,23 +128,30 @@ async function loadExample(code, button) {
             ? excerpt(source, code.dataset.start, code.dataset.end)
             : source.trimEnd();
     } catch {
-        code.textContent = "See the complete example linked in this lesson.";
+        code.textContent = "Open the complete sample to view this code.";
         return;
     }
     button.hidden = false;
     window.Prism?.highlightElement(code);
 }
 
-for (const button of document.querySelectorAll("[data-copy]")) {
-    const code = document.getElementById(button.dataset.copy);
-    if (code.dataset.source) {
-        loadExample(code, button);
-    } else {
-        button.hidden = false;
+const loadedChapters = new Set();
+
+function loadChapterExamples(chapter) {
+    if (loadedChapters.has(chapter)) return;
+    loadedChapters.add(chapter);
+    for (const button of chapter.querySelectorAll("[data-copy]")) {
+        const code = document.getElementById(button.dataset.copy);
+        if (code.dataset.source) {
+            loadExample(code, button);
+        } else {
+            button.hidden = false;
+        }
+        button.addEventListener("click", () => copyCode(button));
     }
-    button.addEventListener("click", () => copyCode(button));
 }
 
+progress.max = chapters.length;
 document.querySelector("#progress").hidden = false;
 window.addEventListener("hashchange", () => selectChapter(true));
 window.addEventListener("load", () => {

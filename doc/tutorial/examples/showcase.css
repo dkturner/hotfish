@@ -1,0 +1,44 @@
+/* Copyright (c) 2026 David Turner
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+.panel {
+    background: #15293f;
+    border: 1px solid #4c7291;
+    border-radius: 14px;
+}
+
+text {
+    color: #e4f3fc;
+    font-size: 17px;
+}
+
+.title {
+    font-size: 21px;
+}
+
+.status {
+    color: #94cbed;
+}
+
+.button {
+    background: #234b76;
+    border-radius: 7px;
+    text-align: center;
+}
+
+.button:hover {
+    background: #315f90;
+}
+
+.input {
+    background: #101d31;
+    border: 1px solid #476882;
+    border-radius: 7px;
+    color: #e4f3fc;
+    font-size: 17px;
+}
+
+.input:focus {
+    border: 1px solid #f79571;
+}

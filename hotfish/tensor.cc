@@ -40,9 +40,10 @@ static HfTensor* alloc_tensor_obj(int ndim, bool strides) {
     size_t bytes = sizeof(HfTensor);
     bytes += ndim * sizeof(uint32_t);
     if (strides) bytes += ndim * sizeof(uint32_t);
-    char* data = (char*)std::malloc(bytes);
-    HfTensor* t = (HfTensor*)data;
-    t->refcount = 1;
+    auto* data = static_cast<char*>(std::malloc(bytes));
+    if (!data)
+        return nullptr;
+    auto* t = std::construct_at(reinterpret_cast<HfTensor*>(data));
     t->descriptor.ndim = ndim;
     t->descriptor.shape = (uint32_t*)(data + sizeof(HfTensor));
     t->descriptor.strides = strides ? t->descriptor.shape + ndim : nullptr;
@@ -52,6 +53,7 @@ static HfTensor* alloc_tensor_obj(int ndim, bool strides) {
 static HfTensor* alloc_tensor_with_desc(const HfTensorDescriptor* desc) {
     // expects: ndim = 0 or shape != null
     auto t = alloc_tensor_obj(desc->ndim, true);
+    if (!t) return nullptr;
     t->descriptor.device = desc->device;
     t->descriptor.dtype = desc->dtype;
     t->descriptor.layout = desc->layout;
@@ -177,8 +179,8 @@ static int fromDLPack(ManagedTensor* managed, HfTensor** out) {
     t->storage.byte_offset = byte_offset;
     t->storage.byte_size = byte_size;
     // We adopt ownership: call managed->deleter when tensor dies.
-    t->storage.deleter = [](void* ctx, void* data) {
-        DLManagedTensor* m = static_cast<DLManagedTensor*>(ctx);
+    t->storage.deleter = [](void* ctx, void*) {
+        auto* m = static_cast<ManagedTensor*>(ctx);
         if (m->deleter) m->deleter(m);
     };
     t->storage.deleter_ctx = managed;
@@ -294,6 +296,7 @@ HOTFISH_PUBLIC int hf_tensor_alloc(HfTensor** out, const HfTensorDescriptor* des
     auto mgr = findManager(desc->device);
     if (!mgr) return HF_STATUS_UNSUPPORTED;
     auto t = alloc_tensor_with_desc(desc);
+    if (!t) return HF_STATUS_ERROR;
     *out = t;
     t->manager = mgr;
     if (!mgr->allocStorage(t)) {

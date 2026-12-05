@@ -77,9 +77,15 @@ foreach(module IN ITEMS __init__.py direct/__init__.py pyscene/__init__.py
 endforeach()
 add_custom_command(TARGET _hotfish POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:_hotfish> "${python_package}"
+)
+
+# The runtime library can change without forcing the extension to relink.
+add_custom_target(stage_hotfish_python_library
     COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:hotfish>
             "${python_package}/${hotfish_python_library_name}"
-)
+    DEPENDS hotfish
+    VERBATIM)
+add_dependencies(_hotfish stage_hotfish_python_library)
 
 if(HOTFISH_BUILD_TESTS AND BUILD_TESTING)
     set(python_binding_test

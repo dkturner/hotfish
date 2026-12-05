@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Copyright (c) 2026 David Turner
+     SPDX-License-Identifier: Apache-2.0 -->
+<canvas vsize="1000,640" stylesheet="showcase.css">
+  <rectangle class="panel" position="24,24" size="244,198">
+    <text class="title" position="16,12" size="215,28">Hotfish showcase</text>
+    <text class="status" position="16,48" size="215,24">${status}</text>
+    <rectangle class="button" position="16,83" size="212,40" onclick="${toggle}">
+      <text>${action}</text>
+    </rectangle>
+    <input class="input" position="16,140" size="212,42" value="${label}" placeholder="Try typing here"/>
+  </rectangle>
+</canvas>

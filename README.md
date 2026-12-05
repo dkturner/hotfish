@@ -3,13 +3,21 @@
 
 # hotfish
 
-Hotfish is a C++20 and Python library for Vulkan rendering, scene graphs, 2D overlays, and GPU tensor computation. The first binary release targets Linux x86-64. Python wheels target CPython 3.11 and 3.12 with glibc 2.39 or newer. Running Hotfish requires a Vulkan 1.3 driver. Opening a window on Linux also requires X11.
+Hotfish is a C++20 and Python library for drawing 3D scenes, adding 2D interfaces, and using GPU calculations in a rendered frame. It uses Vulkan 1.3. Running a built package requires a compatible Vulkan driver and runtime. Windowed examples need a desktop session. The Linux builds use X11.
 
 ## Quickstart
 
 ### Python
 
-When a release wheel is available for your Python version, install it with `python -m pip install hotfish`. The tutorial examples use assets from the source checkout. From the repository root, run the first lesson to open a window with a rotating teapot.
+Install Hotfish in the environment where you plan to run the sample. `--pre` allows pip to select a release candidate.
+
+```sh
+python -m pip install --pre hotfish
+```
+
+If pip has no matching distribution, install a Hotfish wheel built for your operating system and Python version with `python -m pip install` followed by the wheel file. The Linux distribution workflow builds x86-64 wheels for CPython 3.11 and 3.12 with glibc 2.39 or newer. The Windows build instructions below cover creating a wheel under MSYS2 UCRT64.
+
+Extract the [tutorial samples](doc/tutorial/hotfish-tutorial.zip) and run `python teapot.py` from that folder. In a source checkout, run the equivalent command from the repository root.
 
 ```sh
 python doc/tutorial/examples/teapot.py
@@ -37,10 +45,14 @@ ctest --test-dir build-consumer --output-on-failure
 
 ## Documentation and examples
 
-- [Python tutorial](doc/tutorial/index.html) starts with a rotating teapot and branches into Canvas, Hotfish Tensor, PyTorch, and SceneGraph. Serve the `doc` directory over HTTP to preview the tutorial and its live code snippets locally.
+- [Python tutorial](doc/tutorial/index.html) starts with a rotating teapot, then introduces a Canvas interface, scene graphs, GPU calculations, and optional PyTorch integration. Run `python -m http.server 8000 --directory doc` from the checkout to preview live code snippets at `http://localhost:8000/tutorial/`.
+- [Advanced cloth tutorial](doc/tutorial/index.html#cloth) builds a mass–spring sheet, adds GPU collision, and reproduces the walking Blender character from the C++ sample. The [cloth download](doc/tutorial/hotfish-cloth.zip) also runs with a procedural sphere.
+- [Python testing showcase](doc/tutorial/hotfish-showcase.zip) exercises the rendering, Canvas, scene, linear algebra, Tensor, and physics bindings together. Run `python showcase.py --frames 120` for a repeatable windowed check or `python showcase.py --headless` for the numerical checks.
 - [Canvas CSS reference](doc/canvas-css.md) lists the available selectors, properties, and transitions.
 - The C++ API reference is generated from the public headers. With Doxygen installed and `HOTFISH_BUILD_DOC=ON`, run `cmake --build build --target hotfish-doc` and open `build/doc/html/index.html`. The Python bindings expose docstrings through `help()`.
 - [Learning to walk](samples/learn_to_walk/README.md) is an experimental Python sample that visualizes a learned policy while training runs in the background.
+
+After changing a downloadable sample, run `python doc/package_examples.py` to refresh the ZIP files from the source.
 
 ## C++ SDK
 
@@ -242,7 +254,9 @@ step.run(device, repetitions=8)
 
 `Sequence.run` submits all repetitions in one batch. Use `step.record(frame, repetitions=8)` before the first render pass to make the new positions available to rendering in the same frame. In C++, `hotfish::tensor::Sequence` exposes the same `append`, `run`, and `record` methods. Keep the device and bound buffers alive. Each program's output regions must be disjoint from its inputs and other outputs. Use a temporary and a later stage when a computation needs to read and then overwrite persistent state.
 
-The `cloth` sample drops a mass–spring sheet onto a walking, skinned Blender character. The CPU selects potential collisions through a bounding-volume hierarchy. Tensor sequences resolve contacts against signed-distance fields attached to the bones and write the cloth positions and normals directly to SceneGraph vertex buffers. Build with `cmake --build build --target cloth`, then run `./cloth` from `build/samples` so it can find `basic-male-cc.blend`.
+The `cloth` sample drops a mass–spring sheet onto a walking, skinned Blender character. Tensor programs predict the positions and compute the normals. A compute shader resolves contact with signed distance fields attached to the bones. SceneGraph reads the updated vertex buffers directly. The CPU selects candidate fields using a bounding volume hierarchy.
+
+Build with `cmake --build build --target cloth`, then run `./cloth` from `build/samples` so it can find both `basic-male-cc.blend` and `basic-male-collision.sdf`. The [Python lesson](doc/tutorial/index.html#cloth) walks through the same simulation.
 
 ### Drive a SceneGraph rig
 

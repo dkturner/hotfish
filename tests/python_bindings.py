@@ -154,6 +154,23 @@ class PythonBindings(unittest.TestCase):
                              (1, -3, 2, 4, -6, 5, 7, -9, 8))
             self.assertEqual(struct.unpack("<9f", mesh.getVertexStream("normal").read()), (0, 0, 1) * 3)
 
+    def test_procedural_triangle_mesh(self):
+        scene = pyscene.Scene()
+        points = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]
+        mesh = scene.addTriangleMesh(points, [(0, 1, 2)], normals=[(0, 0, 1)] * 3,
+                                     texcoords=[(0, 0), (1, 0), (0, 1)], name="triangle")
+        self.assertEqual(mesh.name, "triangle")
+        self.assertEqual(mesh.indexCount, 3)
+        self.assertEqual(struct.unpack("=3I", mesh.getIndexStream().read()), (0, 1, 2))
+        self.assertEqual(struct.unpack("=9f", mesh.getVertexStream("position").read()),
+                         (0, 0, 0, 1, 0, 0, 0, 1, 0))
+        self.assertEqual(struct.unpack("=9f", mesh.getVertexStream("normal").read()), (0, 0, 1) * 3)
+        self.assertEqual(struct.unpack("=6f", mesh.getVertexStream("texcoord").read()), (0, 0, 1, 0, 0, 1))
+        with self.assertRaisesRegex(ValueError, "index"):
+            scene.addTriangleMesh(points, [(0, 1, 3)])
+        with self.assertRaisesRegex(ValueError, "vertex attribute"):
+            scene.addTriangleMesh(points, [(0, 1, 2)], normals=[(0, 0, 1)])
+
     def test_canvas_xml_and_programmatic_tree(self):
         document = canvas.Canvas.load(ASSETS / "canvas-ui.xml")
         self.assertEqual(document.scale, canvas.Scale.BESTFIT)
@@ -402,6 +419,19 @@ void main() { output_data.values[gl_GlobalInvocationID.x] = 4.0 + gl_GlobalInvoc
             self.assertEqual(access.__dlpack_device__(), (1, 0))
             self.assertIn('"dltensor"', repr(access.__dlpack__()))
             self.assertIn('"dltensor_versioned"', repr(access.__dlpack__(max_version=(1, 0))))
+
+            class VersionedExport:
+                def __dlpack_device__(self):
+                    return access.__dlpack_device__()
+
+                def __dlpack__(self):
+                    return access.__dlpack__(max_version=(1, 0))
+
+            for producer in (access, VersionedExport()):
+                alias = hotfish.physics.Tensor.from_dlpack(producer)
+                self.assertEqual(alias.shape, (2,))
+                del alias
+
             with self.assertRaises(BufferError):
                 access.__dlpack__(copy=True)
             with self.assertRaisesRegex(RuntimeError, "external tensor access"):
@@ -559,6 +589,8 @@ def rigging_render_test(window, holder):
     graph = builder.create(holder)
     cpu, gpu, rest = (graph.rig(identifier) for identifier in ids)
     assert cpu.jointNames == ["root", "child"]
+    assert cpu.jointParents == [-1, 0]
+    assert cpu.jointParentTransforms[0][3] == [0.25, 0, 0.25, 1]
     pose = cpu.jointPose("child")
     pose.translation = (0, 0, 1.5)
     pose.rotation = (0, 0, 0.5 ** 0.5, 0.5 ** 0.5)
