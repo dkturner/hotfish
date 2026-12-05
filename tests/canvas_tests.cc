@@ -5,6 +5,7 @@
 #include <hotfish/dynstruct.hpp>
 
 #include "../hotfish/canvas_internal.hpp"
+#include "../hotfish/canvas_plot.hpp"
 #include "ut.hpp"
 
 #include <fstream>
@@ -129,6 +130,28 @@ int main(int argc, char** argv) {
 
     using namespace boost::ut;
     using namespace hotfish::canvas;
+    using hotfish::canvas::detail::PlotDomain;
+    using hotfish::canvas::detail::PlotScale;
+
+    "scales fractional and signed plot ticks without noisy labels"_test = [] {
+        const PlotScale fractional({0, 2.5}, 6);
+        expect(eq(fractional.ticks.size(), std::size_t{6})) << fatal;
+        expect(fractional.ticks[1].label == "0.5");
+        expect(fractional.ticks.back().label == "2.5");
+        const PlotScale signedScale({-3, 3}, 7);
+        expect(signedScale.position(0) == 0.5f);
+        expect(std::ranges::any_of(signedScale.ticks, [](const auto& tick) { return tick.label == "0"; }));
+    };
+
+    "provides finite plot axes for empty and constant series"_test = [] {
+        PlotDomain domain;
+        domain.include(std::numeric_limits<double>::quiet_NaN());
+        const PlotScale empty(domain, 5);
+        expect(empty.ticks.front().label == "0" && empty.ticks.back().label == "1");
+        domain.include(42);
+        const PlotScale constant(domain, 5);
+        expect(constant.position(42) > 0 && constant.position(42) < 1);
+    };
 
     "loads the Canvas sample with typed binding requirements"_test = [] {
         auto canvas = Canvas::load(std::filesystem::path(HOTFISH_CANVAS_TEST_ASSETS) / "canvas-ui.xml");

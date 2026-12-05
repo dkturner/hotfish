@@ -34,6 +34,13 @@ FRAGMENT = """#version 450
 layout(location = 0) out vec4 color;
 void main() { color = vec4(0.2, 0.8, 0.6, 1); }
 """
+PLOT = """<canvas vsize="320,180">
+  <plot position="8,8" size="304,164" data="${run.samples}">
+    <axis name="X" source="${x}" label="Step"/><axis name="Y" source="${y}" label="Value"/>
+    <area points="${x}, ${y}"/><line points="${x},${y}"/>
+    <scatter points="${x},${y}" label="${meta.name} (${x}, ${y})"/>
+  </plot>
+</canvas>"""
 
 
 class PythonBindings(unittest.TestCase):
@@ -195,6 +202,38 @@ class PythonBindings(unittest.TestCase):
         model.setEventHandler("rename", lambda: model.set("label", "renamed"))
         model.eventHandler("rename")()
         self.assertEqual(model["label"], "renamed")
+
+    def test_canvas_plot_xml(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "plot.xml"
+            path.write_text(PLOT, encoding="utf-8")
+            doc = canvas.Canvas.load(path)
+            plot, = doc.children
+            self.assertIsInstance(plot, canvas.Plot)
+            self.assertEqual(plot.dataBinding, "run.samples")
+            self.assertEqual(plot.children[1].dimension, canvas.PlotDimension.Y)
+            self.assertEqual(plot.children[1].label, "Value")
+            self.assertEqual([series.kind for series in plot.children[2:]],
+                             [canvas.PlotMark.AREA, canvas.PlotMark.LINE, canvas.PlotMark.SCATTER])
+            self.assertEqual(plot.children[-1].fields, ["x", "y"])
+            requirements = {(item.path, item.type) for item in doc.bindingRequirements()}
+            self.assertIn(("run.samples", canvas.BindingType.LIST), requirements)
+            self.assertIn(("run.samples[].x", canvas.BindingType.NUMBER), requirements)
+            self.assertIn(("run.samples[].y", canvas.BindingType.NUMBER), requirements)
+            self.assertIn(("run.samples[].meta.name", canvas.BindingType.TEXT), requirements)
+            for markup, error in (
+                ('<plot/>', 'plot requires a data binding'),
+                ('<line points="${x},${y}"/>', 'invalid parent for line'),
+                ('<plot data="${rows}"><axis name="Z" source="${x}"/></plot>', 'axis name must be X or Y'),
+                ('<plot data="${rows}"><axis name="X" source="${x}"/>'
+                 '<axis name="x" source="${y}"/></plot>', 'declare each axis only once'),
+                ('<plot data="${rows}"><line points="${x}"/></plot>', 'two comma-separated bindings'),
+                ('<plot data="${rows}"><text>Wrong parent</text></plot>', 'invalid parent for text'),
+            ):
+                with self.subTest(markup=markup):
+                    path.write_text(f"<canvas>{markup}</canvas>", encoding="utf-8")
+                    with self.assertRaisesRegex(RuntimeError, error):
+                        canvas.Canvas.load(path)
 
     def test_canvas_tag_selectors(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -639,6 +678,27 @@ def rigging_render_test(window, holder):
     assert all(abs(x - y) < 1e-5 for x, y in zip(normals[3:6], [1, 0, 0])), normals
 
 
+def render_plot_test(window, holder):
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / "plot.xml"
+        path.write_text(PLOT, encoding="utf-8")
+        document = canvas.Canvas.load(path)
+    render_pass = holder.addRenderPass()
+    scene, layer, destination = (render_pass.addSubpass() for _ in range(3))
+    renderer = canvas.CanvasRenderer(document, holder, scene, layer, destination)
+    model = canvas.PropertyBag(run={"samples": []})
+    samples = [{"x": x, "y": y, "meta": {"name": f"sample {x}"}}
+               for x, y in enumerate([-4, 2, 2, None, 5, float("nan"), -3, 0])]
+    for values in ([], samples[1:2], samples, samples[4:]):
+        model["run"]["samples"] = values
+        window.pollEvents()
+        with direct.DrawScope(window) as frame:
+            renderer.update(frame, model)
+            frame.renderPass(render_pass)
+            renderer.draw(frame)
+    window.waitIdle()
+
+
 def render():
     try:
         window = direct.Window(flags=direct.WindowCreateFlags.ENABLE_VALIDATION,
@@ -743,6 +803,7 @@ def render():
     window.waitIdle()
     render_targets(window, holder)
     rigging_render_test(window, holder)
+    render_plot_test(window, holder)
     return 0
 
 

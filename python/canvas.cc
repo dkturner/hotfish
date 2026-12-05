@@ -99,6 +99,8 @@ T& addElement(Container& parent, std::optional<Coordinates> position,
               std::optional<Coordinates> size, std::vector<std::string> classes) {
     if (dynamic_cast<Polyline*>(&parent))
         throw py::type_error("polylines only accept point children");
+    if (dynamic_cast<Plot*>(&parent))
+        throw py::type_error("plots only accept axes and series");
     auto& child = parent.add<T>();
     child.position = std::move(position);
     child.size = std::move(size);
@@ -243,6 +245,21 @@ void bindCanvas(py::module_& root) {
     py::class_<TextInput, Node> input(module, "TextInput", HF_DOC(hotfish::canvas::TextInput));
     py::class_<Polyline, Container> polyline(module, "Polyline", HF_DOC(hotfish::canvas::Polyline));
     py::class_<Point, Node> point(module, "Point", HF_DOC(hotfish::canvas::Point));
+    py::enum_<PlotAxis::Dimension>(module, "PlotDimension")
+        .value("X", PlotAxis::Dimension::x).value("Y", PlotAxis::Dimension::y);
+    py::enum_<PlotSeries::Kind>(module, "PlotMark")
+        .value("LINE", PlotSeries::Kind::line).value("AREA", PlotSeries::Kind::area)
+        .value("SCATTER", PlotSeries::Kind::scatter);
+    py::class_<Plot, Container>(module, "Plot", "A chart bound to an ordered list of records.")
+        .def_readonly("dataBinding", &Plot::dataBinding);
+    py::class_<PlotAxis, Node>(module, "PlotAxis", "A numeric axis with automatic scaling and tick labels.")
+        .def_readonly("dimension", &PlotAxis::dimension)
+        .def_readonly("sourceBinding", &PlotAxis::sourceBinding)
+        .def_readonly("label", &PlotAxis::label);
+    py::class_<PlotSeries, Node>(module, "PlotSeries", "A layer of line, area, or scatter marks.")
+        .def_readonly("kind", &PlotSeries::kind)
+        .def_readonly("fields", &PlotSeries::fields)
+        .def_readonly("label", &PlotSeries::label);
 
     node.def_property_readonly("id", &Node::id, HF_DOC(hotfish::canvas::Node::id))
         .def_readwrite("position", &Node::position, HF_DOC(hotfish::canvas::Node::position))

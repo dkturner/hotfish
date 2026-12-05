@@ -3,6 +3,7 @@
 
 #define HOTFISH_SAUCE
 #include "canvas_internal.hpp"
+#include "canvas_plot.hpp"
 #include "common.hpp"
 
 #include <hotfish/color.hpp>
@@ -40,6 +41,8 @@ using json = nlohmann::json;
 using detail::fail;
 using detail::TextEditor;
 using detail::Appearance;
+using detail::PlotDomain;
+using detail::PlotScale;
 using detail::VisibilityTransition;
 using Transitions = std::unordered_map<std::uint64_t, VisibilityTransition>;
 
@@ -125,6 +128,35 @@ bool isVisible(const Node& node, const PropertyValue& scope) {
         throw std::invalid_argument("expected a boolean or a visible/hidden string");
     });
 }
+
+std::string interpolateText(std::string_view text, const PropertyValue& scope, const SourceLocation& source) {
+    std::string content;
+    detail::visitTextParts(text, source, [&](std::string_view part, bool bound) {
+        if (bound)
+            content += evaluate(scope, part, source, [](const auto& value) { return toString(value); });
+        else
+            content += part;
+    });
+    return content;
+}
+
+struct PlotData {
+    std::vector<PropertyValue> rows;
+    std::unordered_map<std::string_view, std::vector<double>> columns;
+
+    const std::vector<double>& values(std::string_view field, const SourceLocation& source) {
+        auto [column, inserted] = columns.try_emplace(field);
+        if (inserted) {
+            auto& values = column->second;
+            values.reserve(rows.size());
+            for (const auto& row : rows)
+                values.push_back(evaluate(row, field, source, [](const auto& value) {
+                    return value ? toFloat(value) : std::numeric_limits<double>::quiet_NaN();
+                }));
+        }
+        return column->second;
+    }
+};
 
 Vec resolveCoordinates(const Coordinates& coordinates, const PropertyValue& scope,
                        const SourceLocation& source) {
@@ -623,8 +655,8 @@ public:
 
     Layout(const Fonts& fonts, const PropertyValue& scope, const Transform& transform,
            const Transitions& previous, VisibilityTransition::Time now, const HoverPath& hover,
-           std::uint64_t pressed, TextEditor& editor, bool writable, bool buildMesh = true)
-        : fonts(fonts), scope(scope), transform(transform), hover(hover), pressed(pressed),
+           Vec pointer, std::uint64_t pressed, TextEditor& editor, bool writable, bool buildMesh = true)
+        : fonts(fonts), scope(scope), transform(transform), hover(hover), pointer(pointer), pressed(pressed),
           editor(editor), writable(writable), buildMesh(buildMesh), previous(previous), now(now) {}
 
     void visit(const Canvas& canvas) override {
@@ -645,6 +677,7 @@ public:
     void visit(const Text& text) override { element(text, "text"); }
     void visit(const TextInput& input) override { element(input, "input"); }
     void visit(const Polyline& line) override { element(line, "polyline"); }
+    void visit(const Plot& plot) override { element(plot, "plot"); }
 
 private:
     void paint(const Rectangle& rect, Box box, Style style) {
@@ -668,14 +701,7 @@ private:
             return;
         if (style.fontSize.value_or(12) <= 0)
             return;
-        std::string content;
-        detail::visitTextParts(text.content, text.source, [&](std::string_view part, bool bound) {
-            if (bound)
-                content += evaluate(scope, part, text.source, [](const auto& value) { return toString(value); });
-            else
-                content += part;
-        });
-        paintText(decodeUtf8(content), style, box, clip);
+        paintText(decodeUtf8(interpolateText(text.content, scope, text.source)), style, box, clip);
     }
 
     void paint(const TextInput& input, Box box, Style style) {
@@ -738,6 +764,235 @@ private:
         mesh.stroke(points, style.color.value_or(Color{0, 0, 0, 1}), style.strokeWidth.value_or(1), state.clip);
     }
 
+    struct PlotAxisStyle {
+        Style style;
+        std::string_view title;
+        float fontSize;
+        bool visible;
+    };
+
+    struct PlotTooltip {
+        const PlotSeries* series = nullptr;
+        std::size_t row = 0;
+        Vec point{};
+        float distance = std::numeric_limits<float>::infinity();
+    };
+
+    PlotAxisStyle plotAxisStyle(const PlotAxis* axis, const Style& inherited, std::string_view title) const {
+        const bool shown = !axis || isVisible(*axis, scope);
+        auto style = axis ? detail::resolveStyle(*axis, "axis", inherited, *stylesheet, false, false, false, shown)
+                          : detail::inheritedStyle(inherited);
+        if (axis && axis->label)
+            title = *axis->label;
+        const auto fontSize = shown ? std::max(0.0f, style.fontSize.value_or(12)) : 0.0f;
+        return {std::move(style), title, fontSize, shown};
+    }
+
+    void paint(const Plot& plot, Box box, const Style& style) {
+        auto clip = state.clip.intersect(box);
+        if (clip.empty())
+            return;
+        hit(plot, box);
+        if (!buildMesh)
+            return;
+        paintRectangle(box, radiusInBox(style.cornerRadius.value_or(0), box), style);
+
+        PlotData data{evaluate(scope, plot.dataBinding, plot.source, [](const auto& value) {
+            return value ? value.elements() : std::vector<PropertyValue>{};
+        }), {}};
+        std::array<const PlotAxis*, 2> axes{};
+        std::array<PlotDomain, 2> domain;
+        std::vector<const PlotSeries*> layers;
+        for (const auto& child : plot.children) {
+            if (const auto* axis = dynamic_cast<const PlotAxis*>(child.get())) {
+                const auto dimension = axis->dimension == PlotAxis::Dimension::y;
+                axes[dimension] = axis;
+                for (auto value : data.values(axis->sourceBinding, axis->source))
+                    domain[dimension].include(value);
+            } else if (const auto* series = dynamic_cast<const PlotSeries*>(child.get()); series && isVisible(*series, scope)) {
+                layers.push_back(series);
+                const auto& xs = data.values(series->fields[0], series->source);
+                const auto& ys = data.values(series->fields[1], series->source);
+                for (std::size_t i = 0; i < xs.size(); ++i) {
+                    if (std::isfinite(xs[i]) && std::isfinite(ys[i])) {
+                        domain[0].include(xs[i]);
+                        domain[1].include(ys[i]);
+                        if (series->kind == PlotSeries::Kind::area)
+                            domain[1].include(0);
+                    }
+                }
+            }
+        }
+        const auto xAxis = plotAxisStyle(axes[0], style, "X");
+        const auto yAxis = plotAxisStyle(axes[1], style, "Y");
+        const auto size = box.end - box.start;
+        auto tickCount = [](float length, float spacing) {
+            return static_cast<int>(std::clamp(length / spacing, 2.0f, 8.0f));
+        };
+        const PlotScale yScale(domain[1], tickCount(size.y, std::max(32.0f, yAxis.fontSize * 2.5f)));
+        auto labelWidth = [](const PlotScale& scale, const PlotAxisStyle& axis) {
+            std::size_t longest = 0;
+            for (const auto& tick : scale.ticks)
+                longest = std::max(longest, tick.label.size());
+            return longest * (0.65f * axis.fontSize + std::max(0.0f, axis.style.letterSpacing.value_or(0)));
+        };
+        const auto yWidth = yAxis.visible ? labelWidth(yScale, yAxis) : 0.0f;
+        const PlotScale xScale(domain[0], tickCount(size.x - yWidth, std::max(52.0f, xAxis.fontSize * 5)));
+        const auto xWidth = xAxis.visible ? labelWidth(xScale, xAxis) : 0.0f;
+        const Box graph{{box.start.x + std::max(yWidth + 10, xWidth / 2 + 4),
+                         box.start.y + 6 + yAxis.fontSize * (yAxis.title.empty() ? 0.6f : 1.7f)},
+                        {box.end.x - std::max(6.0f, xWidth / 2 + 4),
+                         box.end.y - 7 - xAxis.fontSize * (xAxis.title.empty() ? 1.2f : 2.5f)}};
+        if (graph.empty())
+            return;
+
+        auto graphClip = clip.intersect(graph);
+        paintPlotAxis(graph, clip, xScale, xAxis, false);
+        paintPlotAxis(graph, clip, yScale, yAxis, true);
+        if (graphClip.empty())
+            return;
+
+        PlotTooltip tooltip;
+        const bool hovered = interactive && clip.contains(pointer) &&
+                             std::ranges::find(hover, plot.id()) != hover.end();
+        for (const auto* series : layers)
+            paintPlotSeries(*series, style, data, xScale, yScale, graph, graphClip, clip, hovered, tooltip);
+        if (tooltip.series)
+            paintPlotTooltip(tooltip, data.rows[tooltip.row], box, clip, style);
+    }
+
+    void paintPlotAxis(Box graph, Box clip, const PlotScale& scale, const PlotAxisStyle& axis, bool vertical) {
+        if (!axis.visible)
+            return;
+        auto style = axis.style;
+        const auto [left, top] = graph.start;
+        const auto [right, bottom] = graph.end;
+        const auto width = style.strokeWidth.value_or(1);
+        auto foreground = style.color.value_or(Color{0.15f, 0.20f, 0.27f, 1});
+        foreground[3] *= std::clamp(style.opacity.value_or(1), 0.0f, 1.0f);
+        style.color = foreground;
+        auto grid = foreground;
+        grid[3] *= 0.18f;
+        const auto font = axis.fontSize;
+        style.fontSize = font;
+        style.textAlign = vertical ? TextAlign::right : TextAlign::center;
+        float lastLabel = -std::numeric_limits<float>::infinity();
+        const auto spacing = std::max(0.0f, style.letterSpacing.value_or(0));
+        for (const auto& tick : scale.ticks) {
+            if (vertical) {
+                const auto y = std::lerp(bottom, top, tick.position);
+                mesh.stroke({{left, y}, {right, y}}, grid, width, clip);
+                mesh.stroke({{left - 3, y}, {left, y}}, foreground, width, clip);
+                if (bottom - y - lastLabel >= font + 2) {
+                    paintText(decodeUtf8(tick.label), style, {{clip.start.x, y - font / 2}, {left - 5, y + font / 2}}, clip);
+                    lastLabel = bottom - y;
+                }
+            } else {
+                const auto x = std::lerp(left, right, tick.position);
+                mesh.stroke({{x, top}, {x, bottom}}, grid, width, clip);
+                mesh.stroke({{x, bottom}, {x, bottom + 3}}, foreground, width, clip);
+                const auto half = tick.label.size() * (0.35f * font + 0.5f * spacing) + 1;
+                if (x - half >= lastLabel + 3) {
+                    paintText(decodeUtf8(tick.label), style, {{x - half, bottom + 3}, {x + half, bottom + font + 4}}, clip);
+                    lastLabel = x + half;
+                }
+            }
+        }
+        if (vertical) {
+            mesh.stroke({{left, top}, {left, bottom}}, foreground, width, clip);
+            style.textAlign = TextAlign::left;
+            paintText(decodeUtf8(axis.title), style, {{left, top - 1.7f * font}, {right, top - 0.6f * font}}, clip);
+        } else {
+            mesh.stroke({{left, bottom}, {right, bottom}}, foreground, width, clip);
+            paintText(decodeUtf8(axis.title), style, {{left, bottom + font + 5}, {right, bottom + 2.1f * font + 5}}, clip);
+        }
+    }
+
+    void paintPlotSeries(const PlotSeries& series, Style inherited, PlotData& data,
+                         const PlotScale& xScale, const PlotScale& yScale, Box graph, Box clip, Box markerClip,
+                         bool hovered, PlotTooltip& tooltip) {
+        using Kind = PlotSeries::Kind;
+        const auto tag = series.kind == Kind::line ? "line" : series.kind == Kind::area ? "area" : "scatter";
+        inherited.color = Color{0.17f, 0.43f, 0.81f, 1};
+        auto style = detail::resolveStyle(series, tag, inherited, *stylesheet, false, false);
+        const auto color = *style.color;
+        const auto opacity = std::exchange(mesh.opacity, mesh.opacity * std::clamp(style.opacity.value_or(1), 0.0f, 1.0f));
+        if (series.kind == Kind::area && !style.background && !style.backgroundGradient)
+            style.background = Color{color[0], color[1], color[2], color[3] * 0.22f};
+        const auto fill = backgroundPaint(style, graph);
+        const auto baseline = std::lerp(graph.end.y, graph.start.y, yScale.position(0));
+        const auto& xs = data.values(series.fields[0], series.source);
+        const auto& ys = data.values(series.fields[1], series.source);
+        const auto radius = style.strokeWidth.value_or(3);
+        std::vector<Vec> run;
+        auto finish = [&] {
+            if (series.kind == Kind::line)
+                mesh.stroke(run, color, style.strokeWidth.value_or(2), clip);
+            run.clear();
+        };
+        for (std::size_t i = 0; i < xs.size(); ++i) {
+            if (!std::isfinite(xs[i]) || !std::isfinite(ys[i])) {
+                finish();
+                continue;
+            }
+            const Vec point{std::lerp(graph.start.x, graph.end.x, xScale.position(xs[i])),
+                            std::lerp(graph.end.y, graph.start.y, yScale.position(ys[i]))};
+            if (series.kind == Kind::scatter) {
+                if (radius <= 0 || color[3] <= 0 || mesh.opacity <= 0)
+                    continue;
+                const Vec extent{radius, radius};
+                const Vec padded = extent + Vec{1 / transform.scale.x, 1 / transform.scale.y};
+                mesh.quad({point - padded, point + padded}, {{-padded.x, -padded.y}, padded},
+                          Paint(color), markerClip, Shape::rectangle, {}, {radius, radius, radius, 0});
+                if (hovered && !series.label.empty()) {
+                    const auto delta = pointer - point;
+                    const auto distance = dot(delta, delta);
+                    const auto hitRadius = radius + 4;
+                    if (distance <= hitRadius * hitRadius && distance <= tooltip.distance)
+                        tooltip = {&series, i, point, distance};
+                }
+            } else if (run.empty() || run.back() != point) {
+                if (series.kind == Kind::area && !run.empty() && fill.visible())
+                    paintPlotArea(run.back(), point, baseline, fill, clip);
+                run.push_back(point);
+            }
+        }
+        finish();
+        mesh.opacity = opacity;
+    }
+
+    void paintPlotArea(Vec a, Vec b, float baseline, const Paint& fill, Box clip) {
+        const Vec baseA{a.x, baseline}, baseB{b.x, baseline};
+        if ((a.y < baseline && b.y > baseline) || (a.y > baseline && b.y < baseline)) {
+            const Vec crossing{std::lerp(a.x, b.x, (baseline - a.y) / (b.y - a.y)), baseline};
+            mesh.solidTriangle(a, baseA, crossing, fill, clip);
+            mesh.solidTriangle(crossing, baseB, b, fill, clip);
+        } else {
+            mesh.solidTriangle(a, baseA, baseB, fill, clip);
+            mesh.solidTriangle(a, baseB, b, fill, clip);
+        }
+    }
+
+    void paintPlotTooltip(const PlotTooltip& tooltip, const PropertyValue& row, Box box, Box clip, Style style) {
+        const auto& series = *tooltip.series;
+        const auto text = singleLine(interpolateText(series.label, row, series.source));
+        if (text.empty())
+            return;
+        style.fontSize = std::max(10.0f, style.fontSize.value_or(12));
+        style.textAlign = TextAlign::left;
+        style.color = Color{1, 1, 1, 1};
+        const auto width = std::min(box.end.x - box.start.x, text.size() * *style.fontSize * 0.68f + 12);
+        const auto height = *style.fontSize + 8;
+        if (box.end.y - box.start.y < height)
+            return;
+        const auto left = std::clamp(tooltip.point.x + 8, box.start.x, box.end.x - width);
+        const auto above = tooltip.point.y - height - 8;
+        const auto top = above >= box.start.y ? above : std::min(tooltip.point.y + 8, box.end.y - height);
+        mesh.quad({{left, top}, {left + width, top + height}}, {}, Paint(Color{0.09f, 0.12f, 0.18f, 0.96f}), clip, Shape::solid);
+        const Box label{{left + 6, top}, {left + width - 6, top + height}};
+        paintText(text, style, label, clip.intersect(label));
+    }
+
     struct State {
         Vec origin;
         Box bounds, clip;
@@ -748,6 +1003,7 @@ private:
     const PropertyValue& scope;
     const Transform& transform;
     const HoverPath& hover;
+    Vec pointer;
     std::uint64_t pressed;
     TextEditor& editor;
     bool writable;
@@ -1241,7 +1497,7 @@ struct CanvasRenderer::Impl {
             editor = {};
         if (!haveLayout) {
             const HoverPath empty;
-            Layout initial(fonts, scope, transform, transitions, now, empty, 0, editor, writable, false);
+            Layout initial(fonts, scope, transform, transitions, now, empty, mouse, 0, editor, writable, false);
             canvas.accept(initial);
             hits = std::move(initial.hits);
             transitions = std::move(initial.transitions);
@@ -1266,12 +1522,12 @@ struct CanvasRenderer::Impl {
             transitions = std::move(latest.transitions);
             canvasOpacity = latest.canvasOpacity;
         };
-        Layout layout(fonts, scope, transform, transitions, now, hover, pressed, editor, writable);
+        Layout layout(fonts, scope, transform, transitions, now, hover, mouse, pressed, editor, writable);
         canvas.accept(layout);
         auto current = hoverPath(layout.hits, mouse);
         auto currentPressed = pressedAt(layout.hits);
         if (current != hover || currentPressed != pressed) {
-            Layout resized(fonts, scope, transform, transitions, now, current, currentPressed, editor, writable);
+            Layout resized(fonts, scope, transform, transitions, now, current, mouse, currentPressed, editor, writable);
             canvas.accept(resized);
             acceptLayout(resized);
         } else {

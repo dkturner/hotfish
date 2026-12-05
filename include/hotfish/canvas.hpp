@@ -93,7 +93,7 @@ struct SourceLocation {
 enum class BindingType {
     text,    ///< Text interpolation or the value of an editable field.
     number,  ///< Numeric position or size component.
-    list,    ///< Ordered items used to repeat a polyline point.
+    list,    ///< Ordered items used by a plot or to repeat a polyline point.
     event,   ///< Callback associated with a named event.
     boolean  ///< The visibility of a node.
 };
@@ -112,6 +112,9 @@ struct Text;
 struct TextInput;
 struct Polyline;
 struct Point;
+struct Plot;
+struct PlotAxis;
+struct PlotSeries;
 namespace detail { struct FontData; }
 
 /// Dispatches Canvas node types to optional callbacks. Callbacks choose whether to visit children.
@@ -130,6 +133,12 @@ public:
     virtual void visit(const Point&) {}
     /// Visit an editable text field.
     virtual void visit(const TextInput&) {}
+    /// Visit a plot and access its axes and series.
+    virtual void visit(const Plot&) {}
+    /// Visit a numeric plot axis.
+    virtual void visit(const PlotAxis&) {}
+    /// Visit one layer of plot marks.
+    virtual void visit(const PlotSeries&) {}
 };
 
 /// Base class for an element in a Canvas tree.
@@ -243,6 +252,30 @@ struct Polyline final : Container {
 struct Point final : Node {
     std::string listBinding;  ///< Binding path to a list used to repeat this point.
     /// Dispatch this point to the visitor.
+    void accept(NodeVisitor& visitor) const override { visitor.visit(*this); }
+};
+
+/// A chart whose axes and marks refer to fields in an ordered list of records.
+struct Plot final : Container {
+    std::string dataBinding; ///< Dotted path to the list, without the `${}` delimiters.
+    void accept(NodeVisitor& visitor) const override { visitor.visit(*this); }
+};
+
+/// A numeric axis whose extent and tick spacing are computed from the data.
+struct PlotAxis final : Node {
+    enum class Dimension { x, y };
+    Dimension dimension = Dimension::x;
+    std::string sourceBinding; ///< Dotted path relative to a record used to extend the axis domain.
+    std::optional<std::string> label; ///< Axis title. Defaults to X or Y.
+    void accept(NodeVisitor& visitor) const override { visitor.visit(*this); }
+};
+
+/// One layer of marks, rendered in the order in which it appears in the plot.
+struct PlotSeries final : Node {
+    enum class Kind { line, area, scatter };
+    Kind kind = Kind::line;
+    std::array<std::string, 2> fields; ///< X and Y field paths relative to each record.
+    std::string label; ///< Scatter tooltip with optional `${path}` expressions evaluated per record.
     void accept(NodeVisitor& visitor) const override { visitor.visit(*this); }
 };
 

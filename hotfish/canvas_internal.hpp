@@ -30,15 +30,20 @@ inline void overlayStyle(Style& base, const Style& rule) {
     if (rule.transitionDuration) base.transitionDuration = rule.transitionDuration;
 }
 
-inline Style resolveStyle(const Node& node, std::string_view tag, const Style& inherited,
-                          std::span<const StyleRule> rules, bool hovered, bool active, bool focused = false,
-                          bool visible = true) {
+inline Style inheritedStyle(const Style& inherited) {
     Style result;
     result.color = inherited.color;
     result.fontSize = inherited.fontSize;
     result.letterSpacing = inherited.letterSpacing;
     result.fontFamilies = inherited.fontFamilies;
     result.textAlign = inherited.textAlign;
+    return result;
+}
+
+inline Style resolveStyle(const Node& node, std::string_view tag, const Style& inherited,
+                          std::span<const StyleRule> rules, bool hovered, bool active, bool focused = false,
+                          bool visible = true) {
+    auto result = inheritedStyle(inherited);
     // Apply rules in specificity order. Source order breaks ties.
     for (bool stateRule : {false, true}) {
         for (bool classRule : {false, true}) {

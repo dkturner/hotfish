@@ -39,6 +39,26 @@ jobs:
             cmake ninja-build g++ glslang-dev glslc spirv-tools libvulkan-dev libexpat1-dev \
             libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev \
             nlohmann-json3-dev mesa-vulkan-drivers vulkan-validationlayers patchelf "${docs_packages[@]}"
+      - name: Prepare CUDA runtime for Linux distribution builds
+        run: |
+          cd "$RUNNER_TEMP"
+          cuda_root="$RUNNER_TEMP/hotfish-cuda"
+          cuda_downloads=https://developer.download.nvidia.com/compute/cuda
+          cudart_version=12.8.90
+          cudart="cuda_cudart-linux-x86_64-$cudart_version-archive.tar.xz"
+          crt=cuda-crt-12-8_12.8.93-1_amd64.deb
+          curl -fsSL --retry 3 "$cuda_downloads/redist/cuda_cudart/linux-x86_64/$cudart" -o "$cudart"
+          curl -fsSL --retry 3 "$cuda_downloads/repos/ubuntu2404/x86_64/$crt" -o "$crt"
+          sha256sum --check <<EOF
+          8d566b5fe745c46842dc16945cf36686227536decd2302c372be86da37faca68  $cudart
+          92a3c8eda8d3a3a8f3de71e0acf4edb8be568b20792e5bf7618898a72ffd6d10  $crt
+          EOF
+          mkdir -p "$cuda_root"
+          tar -xf "$cudart" -C "$cuda_root" --strip-components=1
+          dpkg-deb -x "$crt" "$RUNNER_TEMP/cuda-crt"
+          cp -r "$RUNNER_TEMP/cuda-crt/usr/local/cuda-12.8/targets/x86_64-linux/include/crt" "$cuda_root/include/"
+          # FindCUDAToolkit locates the runtime from this file when nvcc is absent.
+          printf 'CUDA Version %s\n' "$cudart_version" > "$cuda_root/version.txt"
       - uses: actions/setup-python@v6
         id: python311
         with:
@@ -59,7 +79,10 @@ jobs:
             local venv="$RUNNER_TEMP/wheel-env-$abi"
 
             "$interpreter" -m pip wheel --no-deps \
-              --config-settings "build-dir=$RUNNER_TEMP/build-$abi" --wheel-dir "$raw" .
+              --config-settings "build-dir=$RUNNER_TEMP/build-$abi" \
+              --config-settings cmake.define.HOTFISH_ENABLE_CUDA=ON \
+              --config-settings "cmake.define.CUDAToolkit_ROOT=$RUNNER_TEMP/hotfish-cuda" \
+              --wheel-dir "$raw" .
             python -m auditwheel repair --plat manylinux_2_39_x86_64 --wheel-dir "$dist" "$raw"/*.whl
             python -m twine check --strict "$dist"/*.whl
 

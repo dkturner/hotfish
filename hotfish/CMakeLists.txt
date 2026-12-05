@@ -143,7 +143,7 @@ target_link_libraries(hotfish
 )
 add_dependencies(hotfish spv_shaders ${file_embed_SOURCES})
 
-if(HOTFISH_ENABLE_CUDA AND NOT MINGW)
+if(HOTFISH_BUILD_CUDA_INTEROP)
     target_compile_definitions(hotfish PRIVATE BUILD_CUDA_SUPPORT)
     target_link_libraries(hotfish PRIVATE CUDA::cudart_static)
 endif()
@@ -194,6 +194,14 @@ configure_file("${PROJECT_SOURCE_DIR}/extern/dlpack/LICENSE" "${hotfish_notice_d
 if(json_SOURCE_DIR)
     configure_file("${json_SOURCE_DIR}/LICENSE.MIT" "${hotfish_notice_dir}/nlohmann-json-LICENSE.txt" COPYONLY)
 endif()
+if(HOTFISH_BUILD_CUDA_INTEROP)
+    find_file(hotfish_cuda_notice NAMES LICENSE EULA.txt
+        PATHS "${CUDAToolkit_LIBRARY_ROOT}" "${CUDAToolkit_TARGET_DIR}" NO_DEFAULT_PATH NO_CACHE)
+    if(NOT hotfish_cuda_notice AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        find_file(hotfish_cuda_notice NAMES copyright
+            PATHS /usr/share/doc/nvidia-cuda-dev NO_DEFAULT_PATH NO_CACHE)
+    endif()
+endif()
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     # The Linux distribution build links libraries from Ubuntu's development packages.
     foreach(package IN ITEMS glslang-dev spirv-tools libexpat1 libvulkan1 nlohmann-json3-dev)
@@ -213,11 +221,19 @@ if(MINGW)
 endif()
 install(DIRECTORY "${hotfish_notice_dir}/" DESTINATION "${CMAKE_INSTALL_DATADIR}/licenses/hotfish" COMPONENT sdk)
 install(FILES ${open_sans_notices} DESTINATION "${CMAKE_INSTALL_DATADIR}/licenses/hotfish" COMPONENT sdk)
+if(HOTFISH_BUILD_CUDA_INTEROP AND hotfish_cuda_notice)
+    install(FILES "${hotfish_cuda_notice}" DESTINATION "${CMAKE_INSTALL_DATADIR}/licenses/hotfish"
+        RENAME NVIDIA-CUDA-LICENSE.txt COMPONENT sdk)
+endif()
 if(HOTFISH_BUILD_PYTHON)
     install(DIRECTORY "${hotfish_notice_dir}/" DESTINATION hotfish/licenses COMPONENT python)
     install(FILES ${open_sans_notices} DESTINATION hotfish/licenses COMPONENT python)
     install(FILES "${PROJECT_SOURCE_DIR}/extern/pybind11/LICENSE" DESTINATION hotfish/licenses
         RENAME pybind11-LICENSE.txt COMPONENT python)
+    if(HOTFISH_BUILD_CUDA_INTEROP AND hotfish_cuda_notice)
+        install(FILES "${hotfish_cuda_notice}" DESTINATION hotfish/licenses
+            RENAME NVIDIA-CUDA-LICENSE.txt COMPONENT python)
+    endif()
 endif()
 
 if(HOTFISH_BUILD_SAMPLES)

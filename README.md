@@ -75,7 +75,7 @@ find_package(hotfish CONFIG REQUIRED)
 target_link_libraries(my_app PRIVATE hotfish::hotfish)
 ```
 
-Set `HOTFISH_ENABLE_CUDA=ON` when building with the CUDA toolkit. The default build uses Vulkan and builds with CUDA disabled.
+Linux distribution builds include CUDA interop. Linux source builds enable it automatically when the CUDA toolkit and static runtime are available. Set `HOTFISH_ENABLE_CUDA=ON` to require CUDA at build time or `HOTFISH_ENABLE_CUDA=OFF` to disable it. Building the additional CUDA kernels requires a compatible CUDA compiler.
 
 ### Windows x64
 
@@ -199,6 +199,26 @@ In Python, pass a mutable dictionary, `PropertyBag`, or an object with writable 
 
 Click to place the caret, or use Tab and Shift+Tab to move between fields. The field supports arrows, Home, End, Backspace, Delete, Shift selection, and Ctrl/Cmd+A, C, X, and V. Enter and Escape leave the field with its current value. Cursor movement steps through Unicode code points. Pasting line breaks inserts spaces.
 
+## Canvas plots
+
+Bind `<plot>` to an ordered list of records in the data you pass to `CanvasRenderer.update`. Axis sources, point coordinates, and scatter labels use paths relative to each record.
+
+```xml
+<canvas vsize="560,280">
+  <plot position="12,12" size="536,256" data="${samples}">
+    <axis name="X" source="${step}" label="Training step"/>
+    <axis name="Y" source="${loss}" label="Loss"/>
+    <area points="${step},${loss}"/>
+    <line points="${step},${loss}"/>
+    <scatter points="${step},${loss}" label="Step ${step}, loss ${loss}"/>
+  </plot>
+</canvas>
+```
+
+For example, pass `{"samples": [{"step": 1, "loss": 2.0}, {"step": 2, "loss": 0.8}]}` in Python. The plot recalculates its linear scales, grid, and rounded tick labels as the data changes. An axis declaration adds its source field to the scale and sets the title. Omit it to scale from the visible series alone, or use `label=""` to hide just the title.
+
+Series draw in XML order. Lines and areas connect records in list order, and areas fill to zero. A missing or non-finite coordinate leaves a gap in a line or area and omits the scatter point. A scatter `label` appears when the pointer is near a marker. Use the `plot`, `axis`, `line`, `area`, and `scatter` CSS selectors or a `class` on any of those elements. [Canvas CSS reference][canvas-css]
+
 ## Tensor compute
 
 Tensor supports float32 expressions, uint32 indices, broadcasting, strided inputs, and packed outputs. A program specializes on shapes and dtypes and accepts new buffers, strides, and scalar parameters on each run. Buffer offsets follow the device's storage-buffer alignment. Outputs must have byte ranges disjoint from all other bindings.
@@ -280,7 +300,7 @@ drawable.draw(frame)
 
 ### Share storage with PyTorch and TensorFlow
 
-Create a Hotfish tensor with `hostVisible=True` for zero-copy interchange using host-coherent memory. For a CUDA device pointer on Linux, build the library and bindings with `HOTFISH_ENABLE_CUDA=ON` and use `cudaShared=True`. Vulkan and CUDA must select the same NVIDIA GPU and support external memory and semaphore file descriptors.
+Create a Hotfish tensor with `hostVisible=True` for zero-copy interchange using host-coherent memory, or use `cudaShared=True` for a CUDA device pointer with a CUDA-enabled Linux build. The Linux distribution wheels include the CUDA runtime. GPU sharing requires a compatible NVIDIA driver, with Vulkan and CUDA selecting the same NVIDIA GPU and supporting external memory and semaphore file descriptors.
 
 ```python
 import torch

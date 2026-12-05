@@ -408,7 +408,7 @@
 </header>
 <section class="lesson-section">
   <h2>1. Set up one GPU for both APIs</h2>
-  <p>This lesson uses Linux, a CUDA-capable NVIDIA GPU, CUDA-enabled PyTorch, and Hotfish built with <code>HOTFISH_ENABLE_CUDA=ON</code>. Vulkan and CUDA must both use the same physical GPU. The standard wheel build disables CUDA. For a standard wheel or a Windows installation, run the <a href="#tensor-draw">Hotfish-only deformation</a>.</p>
+  <p>This lesson uses Linux, a CUDA-capable NVIDIA GPU with a compatible driver, and CUDA-enabled PyTorch. Linux distribution wheels include CUDA interop. Linux source builds enable it when the CUDA toolkit and static runtime are available. Vulkan and CUDA must both use the same physical GPU. On Windows, run the <a href="#tensor-draw">Hotfish-only deformation</a>.</p>
   <p>Save <a href="examples/torch_teapot.py" download>torch_teapot.py</a> beside <code>teapot.py</code> and <code>teapot.obj</code>. To assemble it by hand, start with an empty <code>torch_teapot.py</code> and paste the four blocks in order. They are already in the complete script.</p>
 </section>
 <section class="lesson-section">

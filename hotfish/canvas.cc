@@ -535,11 +535,16 @@ private:
         }
 
         auto* parent = stack.back().container;
-        if (!parent || (name == "point") != (dynamic_cast<Polyline*>(parent) != nullptr))
+        const bool plotChild = name == "axis" || name == "line" || name == "area" || name == "scatter";
+        if (!parent || (name == "point") != (dynamic_cast<Polyline*>(parent) != nullptr) ||
+            plotChild != (dynamic_cast<Plot*>(parent) != nullptr))
             fail(location, "invalid parent for " + std::string(name));
         Element element{};
         Point* point = nullptr;
         TextInput* input = nullptr;
+        Plot* plot = nullptr;
+        PlotAxis* axis = nullptr;
+        PlotSeries* series = nullptr;
         if (name == "rectangle")
             element.node = element.container = &parent->add<Rectangle>();
         else if (name == "polyline")
@@ -550,22 +555,32 @@ private:
             element.node = input = &parent->add<TextInput>();
         else if (name == "point")
             element.node = point = &parent->add<Point>();
-        else
+        else if (name == "plot") {
+            plot = &parent->add<Plot>();
+            element.node = element.container = plot;
+        } else if (name == "axis") {
+            element.node = axis = &parent->add<PlotAxis>();
+        } else if (plotChild) {
+            element.node = series = &parent->add<PlotSeries>();
+            if (name == "area") series->kind = PlotSeries::Kind::area;
+            if (name == "scatter") series->kind = PlotSeries::Kind::scatter;
+        } else
             fail(location, "unsupported element '" + std::string(name) + "'");
         auto& node = *element.node;
         node.source = location;
+        bool axisNamed = false;
         for (; *attrs; attrs += 2) {
             std::string_view key(attrs[0]), value(attrs[1]);
-            if (key == "position")
+            if (!plotChild && key == "position")
                 node.position = coordinates(value, location);
             else if (key == "visibility")
                 node.visibility = visibility(value, location);
-            else if (!point && key == "size")
+            else if (!point && !plotChild && key == "size")
                 node.size = coordinates(value, location);
             else if (!point && key == "class")
                 for (auto word = nextWord(value); !word.empty(); word = nextWord(value))
                     node.classes.emplace_back(word);
-            else if (!point && key == "onclick")
+            else if (!point && !plotChild && key == "onclick")
                 node.onClick = bindingPath(value, location);
             else if (point && key == "list-binding")
                 point->listBinding = bindingPath(value, location);
@@ -573,6 +588,25 @@ private:
                 input->valueBinding = bindingPath(value, location);
             else if (input && key == "placeholder")
                 input->placeholder = value;
+            else if (plot && key == "data")
+                plot->dataBinding = bindingPath(trim(value), location);
+            else if (axis && key == "name") {
+                if (value == "X" || value == "x") axis->dimension = PlotAxis::Dimension::x;
+                else if (value == "Y" || value == "y") axis->dimension = PlotAxis::Dimension::y;
+                else fail(location, "an axis name must be X or Y");
+                axisNamed = true;
+            } else if (axis && key == "source")
+                axis->sourceBinding = bindingPath(trim(value), location);
+            else if (axis && key == "label")
+                axis->label = value;
+            else if (series && key == "points") {
+                const auto comma = value.find(',');
+                if (comma == value.npos)
+                    fail(location, "plot points require two comma-separated bindings");
+                series->fields = {std::string(bindingPath(trim(value.substr(0, comma)), location)),
+                                  std::string(bindingPath(trim(value.substr(comma + 1)), location))};
+            } else if (series && series->kind == PlotSeries::Kind::scatter && key == "label")
+                series->label = value;
             else
                 fail(location, "unsupported " + std::string(name) + " attribute '" + std::string(key) + "'");
         }
@@ -580,6 +614,12 @@ private:
             fail(location, "a point requires a position");
         if (input && input->valueBinding.empty())
             fail(location, "an input requires a value binding");
+        if (plot && plot->dataBinding.empty())
+            fail(location, "a plot requires a data binding");
+        if (axis && (!axisNamed || axis->sourceBinding.empty()))
+            fail(location, "an axis requires a name and a source binding");
+        if (series && series->fields[0].empty())
+            fail(location, "a plot series requires a points attribute");
         stack.push_back(element);
     }
 };
@@ -610,6 +650,30 @@ public:
         }
         visibility(point, prefix);
         numbers(point.position, point.source, prefix);
+    }
+    void visit(const Plot& plot) override {
+        node(plot);
+        add(plot.dataBinding, BindingType::list, plot.source);
+        const auto prefix = plot.dataBinding + "[].";
+        std::array<bool, 2> axes{};
+        for (const auto& child : plot.children) {
+            visibility(*child);
+            if (const auto* axis = dynamic_cast<const PlotAxis*>(child.get())) {
+                auto& declared = axes[axis->dimension == PlotAxis::Dimension::y];
+                if (std::exchange(declared, true))
+                    fail(axis->source, "a plot can declare each axis only once");
+                add(axis->sourceBinding, BindingType::number, axis->source, prefix);
+            } else if (const auto* series = dynamic_cast<const PlotSeries*>(child.get())) {
+                for (const auto& field : series->fields)
+                    add(field, BindingType::number, series->source, prefix);
+                detail::visitTextParts(series->label, series->source, [&](std::string_view part, bool bound) {
+                    if (bound)
+                        add(part, BindingType::text, series->source, prefix);
+                });
+            } else {
+                fail(child->source, "a plot only accepts axis, line, area, and scatter children");
+            }
+        }
     }
 
 private:

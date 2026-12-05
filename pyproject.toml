@@ -11,7 +11,7 @@ build-backend = "scikit_build_core.build"
 [project]
 name = "hotfish"
 dynamic = ["version"]
-description = "Hotfish engine Python bindings"
+description = "Hotfish: 3D graphics and Tensor integration on-GPU"
 requires-python = ">=3.10"
 authors = [{ name = "David Turner" }]
 readme = "README.md"
@@ -21,6 +21,9 @@ classifiers = [
   "Programming Language :: Python :: 3",
   "Programming Language :: Python :: 3 :: Only",
   "Programming Language :: C++",
+  "Topic :: Multimedia :: Graphics :: 3D Rendering",
+  "Topic :: Scientific/Engineering :: Artificial Intelligence",
+  "Topic :: Scientific/Engineering :: Physics",
 ]
 
 [project.urls]
@@ -39,8 +42,10 @@ cmake.args = [
   "-DHOTFISH_BUILD_TESTS=OFF",
   "-DHOTFISH_BUILD_DOC=OFF",
   "-DHOTFISH_BUILD_PYTHON=ON",
-  "-DHOTFISH_ENABLE_CUDA=OFF",
 ]
+
+[tool.scikit-build.cmake.define]
+HOTFISH_ENABLE_CUDA = "AUTO"
 
 [[tool.scikit-build.overrides]]
 if.platform-system = "^win32$"

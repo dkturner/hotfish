@@ -27,7 +27,7 @@ input:focus { border: 1px solid #506fff; }
 
 ## Selectors and precedence
 
-Use one tag or one class per rule. Styled tags are `canvas`, `rectangle`, `text`, `input`, and `polyline`. Classes come from the XML `class` attribute. Tags and classes can take one state suffix. `:hover` matches nodes under the pointer, `:active` matches the pressed control while the pointer is inside it, and `:focus` matches the text input with keyboard focus. `:visible` and `:hidden` match the element's own visibility value. The root `canvas` tag accepts the two visibility states.
+Use one tag or one class per rule. Styled tags include `canvas`, `rectangle`, `text`, `input`, `polyline`, `plot`, `axis`, `line`, `area`, and `scatter`. Classes come from the XML `class` attribute. Tags and classes can take one state suffix. `:hover` matches nodes under the pointer, `:active` matches the pressed control while the pointer is inside it, and `:focus` matches the text input with keyboard focus. `:visible` and `:hidden` match the element's own visibility value. The root `canvas` tag accepts the two visibility states.
 
 The precedence from weakest to strongest is tag, class, tag with a state, and class with a state. Later rules win within each group. Styles set directly on a node in C++ or Python override matching rules. `color`, `font-family`, `font-size`, `letter-spacing`, and `text-align` inherit from the parent.
 
@@ -59,6 +59,18 @@ Lengths use `px` in virtual canvas coordinates. Zero can be written as `0`. Colo
 Alongside constant declarations, the `canvas` selector accepts `canvas-opacity`, `font-family`, `font-size`, and `letter-spacing`. The `canvas`, `canvas:visible`, and `canvas:hidden` selectors also accept `opacity`, `translate`, and `transition-duration`.
 
 Gradients run top to bottom by default. For another direction, put an angle in degrees or `to top`, `to right`, `to bottom`, or `to left` before the colors. For example, `linear-gradient(135deg, #223a4c, #0b1a28)`.
+
+## Plot styling
+
+`plot` accepts the rectangle background, border, radius, and shadow properties. On an explicitly declared `axis`, `color`, `font-size`, and `stroke-width` style the labels and grid. `color` styles the series, `background` fills an `area`, and `stroke-width` sets the `line` width or the `scatter` marker radius.
+
+```css
+plot { background: #f2f5ff; border-radius: 8px; }
+axis { color: #354354; font-size: 12px; }
+line { color: #3157a8; stroke-width: 2px; }
+area { background: #3157a830; }
+scatter { color: #3157a8; stroke-width: 3px; }
+```
 
 ## Visibility transitions
 
