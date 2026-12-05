@@ -114,6 +114,8 @@ Building the `_hotfish` target stages an importable package in the build directo
 
 Build a local wheel with `python -m build --wheel`. The distribution workflow builds a C++ SDK archive and `manylinux_2_39_x86_64` wheels, repairs the wheels with auditwheel, and tests each installed artifact outside the checkout. [Distribution workflow](.github/workflows/distribution.yml)
 
+On Linux x86-64, run `python build_wheels.py <conda-env>` to build a wheel for a Conda environment and repair it for `manylinux_2_39_x86_64` before saving it to `wheelhouse/`. The script uses `auditwheel` and `patchelf` from `PATH` when available and installs them in a temporary virtual environment otherwise.
+
 Python docstrings come from Doxygen comments in the public C++ headers. In a binding, use `HF_DOC(hotfish::Type::member)` or supply a parameter list such as `HF_DOC(hotfish::Window::cursorMode, "(CursorMode)")` to select an overload. With Doxygen installed, CMake regenerates the docstrings as part of the Python build, including when `HOTFISH_BUILD_DOC` is off. Run the following command and include the updated generated header when changing mapped comments or bindings. Builds without Doxygen use that header.
 
 ```bash
