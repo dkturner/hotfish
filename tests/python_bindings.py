@@ -651,6 +651,9 @@ def render():
         raise
 
     holder = window.addResourceGroup()
+    timeline = holder.createSemaphore(2)
+    timeline.signal(3)
+    assert timeline.value() == 3
     pass_ = holder.addRenderPass()
     subpass = pass_.addSubpass()
     builder = holder.addPipeline()
@@ -709,9 +712,13 @@ def render():
     deformation.append(deform, [positions.view, indices.view, 1.05], [deformed.view])
     deformation.append(publish, [deformed.view], [vertices.view])
     builder = scene.addRenderer()
+    wireframe = scene.builtinTechnique("wireframe").createMaterial()
+    wireframe.setParam("baseColorFactor", (0.2, 0.3, 0.9, 1.0))
+    wireframe_id = builder.addDrawable(scene.addApply().set(wireframe).then(mesh))
     drawable_id = builder.addDrawable(mesh)
     builder.bindVertexBuffer(mesh, "position", vertices.view.buffer)
     graph = builder.create(holder, scene_pass)
+    wireframe_drawable = graph.drawable(wireframe_id)
     drawable = graph.drawable(drawable_id)
     graph.camera((0, -30, 20), (0, 0, 0))
     layer, destination = scene_pass.addSubpass(), scene_pass.addSubpass()
@@ -730,6 +737,7 @@ def render():
     with direct.DrawScope(window) as frame:
         deformation.record(frame)
         ui.update(frame, model)
+        wireframe_drawable.draw(frame)
         drawable.draw(frame)
         ui.draw(frame)
     window.waitIdle()

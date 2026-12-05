@@ -5,6 +5,8 @@
 
 Hotfish is a C++20 and Python library for drawing 3D scenes, adding 2D interfaces, and using GPU calculations in a rendered frame. It uses Vulkan 1.3. Running a built package requires a compatible Vulkan driver and runtime. Windowed examples need a desktop session. The Linux builds use X11.
 
+Windows can render on integrated GPUs and software Vulkan drivers that support presentation. When fragment shader barycentrics are unavailable, the built-in wireframe technique renders a solid shaded surface.
+
 ## Quickstart
 
 ### Python

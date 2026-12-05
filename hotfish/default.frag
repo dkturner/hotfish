@@ -76,7 +76,18 @@ layout(set = 0, binding = 1, std430) buffer LightBuffer {
     Light lights[];
 };
 
-layout(set = 0, binding = 2) uniform sampler2D samplers[];
+#ifndef HOTFISH_TEXTURE_COUNT
+#define HOTFISH_TEXTURE_COUNT
+#endif
+layout(set = 0, binding = 2) uniform sampler2D samplers[HOTFISH_TEXTURE_COUNT];
+
+vec4 sampleSceneTexture(int index, vec2 uv) {
+#ifdef HOTFISH_STATIC_TEXTURE_ACCESS
+    HOTFISH_STATIC_TEXTURE_ACCESS
+#else
+    return texture(samplers[index], uv);
+#endif
+}
 
 layout(set = 1, binding = 0, std430) readonly buffer Materials {
     Material mat[];
@@ -573,16 +584,16 @@ void main() {
     float ior = 1.5;
     float alpha = 1;
     if (ma.mat[mi].metallicRoughnessTexture >= 0) {
-        vec4 mrn = texture(samplers[ma.mat[mi].metallicRoughnessTexture], fragTexCoord);
+        vec4 mrn = sampleSceneTexture(ma.mat[mi].metallicRoughnessTexture, fragTexCoord);
         roughness *= mrn.g;
         metalness *= mrn.b;
     }
     vec3 baseColor = ma.mat[mi].baseColor.xyz;
     if (ma.mat[mi].baseColorTexture >= 0) {
-        baseColor = texture(samplers[ma.mat[mi].baseColorTexture], fragTexCoord).xyz;
+        baseColor = sampleSceneTexture(ma.mat[mi].baseColorTexture, fragTexCoord).xyz;
     }
     else if(pc.textureIndex >= 0) {
-        vec4 tex = texture(samplers[pc.textureIndex], fragTexCoord);
+        vec4 tex = sampleSceneTexture(pc.textureIndex, fragTexCoord);
         baseColor *= tex.xyz;
         alpha = tex.a;
     }

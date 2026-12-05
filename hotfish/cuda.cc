@@ -18,17 +18,22 @@ class CudaDevice : public ICudaDevice {
     CudaDevice(IVulkanWindow* window) {
         this->window = window;
         this->_deviceIndex = -1;
-        int deviceCount;
+        if (!window->features.cudaSemaphoreHandles)
+            return;
+        int deviceCount = 0;
         uint8_t* deviceUUID = window->vkDeviceUUID();
-        cudaGetDeviceCount(&deviceCount);
+        if (cudaGetDeviceCount(&deviceCount) != cudaSuccess)
+            return;
         for (int i = 0; i < deviceCount; ++ i) {
-            cudaGetDeviceProperties(&props, i);
-            if (props.computeMode == cudaComputeModeProhibited)
+            cudaDeviceProp candidate{};
+            if (cudaGetDeviceProperties(&candidate, i) != cudaSuccess ||
+                candidate.computeMode == cudaComputeModeProhibited ||
+                memcmp(&candidate.uuid, deviceUUID, VK_UUID_SIZE) != 0)
                 continue;
-            if (memcmp(&props.uuid, deviceUUID, VK_UUID_SIZE) != 0)
+            if (cudaSetDevice(i) != cudaSuccess)
                 continue;
+            props = candidate;
             this->_deviceIndex = i;
-            cudaSetDevice(i);
             setHandleTypes();
             break;
         }
@@ -102,6 +107,8 @@ class CudaDevice : public ICudaDevice {
     }
 
     hotfish::cuda_mapped_semaphore_t mapSemaphore(hotfish::Semaphore* semaphore) override {
+        if (_deviceIndex < 0)
+            return nullptr;
         auto it = semaphores.find(semaphore);
         if (it != semaphores.end())
             return it->second;
@@ -110,19 +117,13 @@ class CudaDevice : public ICudaDevice {
         VkSemaphore vkSem = static_cast<ISemaphore*>(semaphore)->vkSemaphore;
         VkDevice device = window->vkDevice;
 #ifdef _WIN64
-        VkExternalSemaphoreHandleTypeFlagBits handleType;
-
-        if (IsWindows8OrGreater())
-            handleType = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_WIN32_BIT;
-        else
-            handleType = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_WIN32_KMT_BIT;
         desc.type = cudaExternalSemaphoreHandleTypeTimelineSemaphoreWin32;
         VkSemaphoreGetWin32HandleInfoKHR semaphoreGetWin32HandleInfoKHR = {};
         semaphoreGetWin32HandleInfoKHR.sType =
             VK_STRUCTURE_TYPE_SEMAPHORE_GET_WIN32_HANDLE_INFO_KHR;
         semaphoreGetWin32HandleInfoKHR.pNext = nullptr;
         semaphoreGetWin32HandleInfoKHR.semaphore = vkSem;
-        semaphoreGetWin32HandleInfoKHR.handleType = handleType;
+        semaphoreGetWin32HandleInfoKHR.handleType = semaphoreHandleType;
         PFN_vkGetSemaphoreWin32HandleKHR fpGetSemaphoreWin32HandleKHR =
             (PFN_vkGetSemaphoreWin32HandleKHR)vkGetDeviceProcAddr(
                 device, "vkGetSemaphoreWin32HandleKHR");
@@ -193,7 +194,7 @@ class CudaDevice : public ICudaDevice {
 
    private:
     IVulkanWindow* window;
-    cudaDeviceProp props;
+    cudaDeviceProp props{};
     int _deviceIndex;
     VkExternalMemoryHandleTypeFlagBits memoryHandleType;
     VkExternalSemaphoreHandleTypeFlagBits semaphoreHandleType;
@@ -207,14 +208,10 @@ class CudaDevice : public ICudaDevice {
             memoryHandleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32_BIT;
         else
             memoryHandleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32_KMT_BIT;
-        if (IsWindows8OrGreater())
-            semaphoreHandleType = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_WIN32_BIT;
-        else
-            semaphoreHandleType = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_WIN32_KMT_BIT;
 #else
         memoryHandleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT;
-        semaphoreHandleType = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_FD_BIT;
 #endif
+        semaphoreHandleType = static_cast<VkExternalSemaphoreHandleTypeFlagBits>(window->features.cudaSemaphoreHandles);
     }
 
     void* getMemHandle(VkDeviceMemory memory, VkExternalMemoryHandleTypeFlagBits handleType) {

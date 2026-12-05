@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #define HOTFISH_SAUCE
+#include <glslang/SPIRV/spirv.hpp>
 #include <stdexcept>
 
 #include "common.hpp"
@@ -350,6 +351,28 @@ class VulkanPipelineBuilder : public IVulkanPipelineBuilder {
 
     VkShaderModule createStage(const hotfish::Shader& shader,
                                VkShaderStageFlagBits flags) {
+        // SPIR-V capabilities precede the shader's other instructions.
+        const auto words = std::span(shader.data(), shader.sizeBytes() / sizeof(uint32_t));
+        const auto& features = window->features;
+        for (size_t i = 5; i + 1 < words.size() && words[i] == ((2u << 16) | spv::OpCapability); i += 2) {
+            const char* missing = nullptr;
+            switch (words[i + 1]) {
+                case spv::CapabilityFragmentBarycentricKHR:
+                    if (!features.fragmentShaderBarycentric)
+                        missing = "shader requires fragment shader barycentrics";
+                    break;
+                case spv::CapabilityRuntimeDescriptorArray:
+                    if (!features.runtimeDescriptorArray)
+                        missing = "shader requires runtime descriptor arrays";
+                    break;
+                case spv::CapabilitySampledImageArrayDynamicIndexing:
+                    if (!features.sampledImageArrayDynamicIndexing)
+                        missing = "shader requires dynamic indexing of sampled image arrays";
+                    break;
+            }
+            if (missing)
+                throw hotfish::feature_not_available(missing, VK_ERROR_FEATURE_NOT_PRESENT);
+        }
         VkShaderModuleCreateInfo createInfo{};
         createInfo.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
         createInfo.codeSize = shader.sizeBytes();

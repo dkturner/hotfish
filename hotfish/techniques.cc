@@ -3,13 +3,50 @@
 
 #include <hotfish/scenegraph.hpp>
 #include <hotfish/shadergraph.hpp>
-#include "debug.hpp"
+#include "rendergraph_build.hpp"
+#include <cstring>
 
 using namespace hotfish::shader;
 
 namespace hotfish::scene {
 
-static Technique* guardBuild(Scene* s, const ShaderGraph& g, const VertexParameters& p, const PipelineConfiguration& c) {
+namespace {
+
+class BuiltinTechniqueNode final : public Technique {
+public:
+    BuiltinTechniqueNode(Scene* scene, const ShaderDef& def, const PipelineConfiguration& config,
+                         const ShaderDef* fallback)
+        : Technique(scene, def, config), originalFragment(shader(ShaderType::fragment)),
+          fragmentSource(source(def, config)), solidSource(fallback ? source(*fallback, config) : std::string{}) {}
+
+    std::optional<Shader> fallbackFragment(const IVulkanWindow& window, size_t textureCount) const {
+        const bool solid = !window.features.fragmentShaderBarycentric && !solidSource.empty();
+        if (!solid && window.features.runtimeDescriptorArray && window.features.sampledImageArrayDynamicIndexing)
+            return std::nullopt;
+        const auto& current = shader(ShaderType::fragment);
+        if (current.sizeBytes() != originalFragment.sizeBytes() ||
+            std::memcmp(current.data(), originalFragment.data(), current.sizeBytes()) != 0)
+            return std::nullopt;
+        return _compileSceneFragment(solid ? solidSource : fragmentSource, window, textureCount);
+    }
+
+private:
+    Shader originalFragment;
+    std::string fragmentSource;
+    std::string solidSource;
+
+    static std::string source(const ShaderDef& def, const PipelineConfiguration& config) {
+        for (const auto& stage : def.stages)
+            if (stage.type == ShaderStageDef::fragmentShader)
+                return stage.bind(config).glsl();
+        throw std::logic_error("built-in technique has no fragment shader");
+    }
+};
+
+}  // namespace
+
+static Technique* guardBuild(Scene* s, const ShaderGraph& g, const VertexParameters& p,
+                             const PipelineConfiguration& c, const ShaderDef* fallback = nullptr) {
     ShaderDef def;
     try {
         def = g.compile(p);
@@ -18,7 +55,7 @@ static Technique* guardBuild(Scene* s, const ShaderGraph& g, const VertexParamet
         throw;
     }
     try {
-        return s->add<Technique>(def, c);
+        return s->add<BuiltinTechniqueNode>(def, c, fallback);
     } catch (const hotfish::ShaderCompileError& err) {
         hf_dbg("shader",
                "\033[91mShader compile "
@@ -78,18 +115,26 @@ static Technique* makeWireframe(Scene* scene) {
     vertexParams.emplace_back(glType<Vec3f>(), "position");
     vertexParams.emplace_back(glType<Vec3f>(), "normal");
     vertexParams.emplace_back(glType<Vec2f>(), "texcoord");
-    auto g = ShaderGraph();
-    auto one = g.k(1);
-    auto bc = g.split(g.barycentric(true));
-    auto u = g.pow(one - g.min(&bc->x, g.min(&bc->y, &bc->z)), g.k(200));
-    auto v = g.k(5) * u * (one - u);
-    auto w = g.max(g.k(0), one - g.dot(binding("normal"), g.cameraRay()));
-    auto bcf = g.split(g.param<RGBA>("baseColorFactor"));
-    auto b = g.makeRGB(&bcf->r, &bcf->g, &bcf->b);
-    auto z = w * (one - v);
-    auto clr = g.makeRGB(v, v, v) + g.mul(g.makeRGB(z, z, z), b);
-    g.frag(g.makeRGBA(clr, 1));
-    return guardBuild(scene, g, vertexParams, pipeline);
+    auto graph = [](bool drawEdges) {
+        ShaderGraph g;
+        auto one = g.k(1);
+        auto w = g.max(g.k(0), one - g.dot(binding("normal"), g.cameraRay()));
+        auto baseColor = g.split(g.param<RGBA>("baseColorFactor"));
+        auto color = g.makeRGB(&baseColor->r, &baseColor->g, &baseColor->b);
+        if (drawEdges) {
+            auto bc = g.split(g.barycentric(true));
+            auto u = g.pow(one - g.min(&bc->x, g.min(&bc->y, &bc->z)), g.k(200));
+            auto v = g.k(5) * u * (one - u);
+            auto z = w * (one - v);
+            auto shaded = g.makeRGB(v, v, v) + g.mul(g.makeRGB(z, z, z), color);
+            g.frag(g.makeRGBA(shaded, 1));
+        } else {
+            g.frag(g.makeRGBA(g.mul(g.makeRGB(w, w, w), color), 1));
+        }
+        return g;
+    };
+    const auto fallback = graph(false).compile(vertexParams);
+    return guardBuild(scene, graph(true), vertexParams, pipeline, &fallback);
 }
 
 static Technique* buildTechnique(Scene* scene, std::string_view name) {
@@ -114,5 +159,11 @@ HOTFISH_PUBLIC Technique* Scene::builtinTechnique(std::string_view name) {
     return teq;
 }
 
+}  // namespace hotfish::scene
 
+std::optional<hotfish::Shader> _fallbackSceneFragment(
+    const Technique& technique, const IVulkanWindow& window, size_t textureCount) {
+    if (const auto* builtin = dynamic_cast<const hotfish::scene::BuiltinTechniqueNode*>(&technique))
+        return builtin->fallbackFragment(window, textureCount);
+    return std::nullopt;
 }
