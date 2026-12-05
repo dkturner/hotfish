@@ -16,6 +16,7 @@ INTRO = ("teapot.py", "teapot.obj", "canvas_panel.py", "panel.xml", "panel.css",
 CLOTH = [EXAMPLES / name for name in ("cloth.py", "cloth_collision.py", "cloth_walk.py")]
 CLOTH.append(ROOT / "samples" / "cloth_collision.comp")
 SHOWCASE = ("showcase.py", "showcase.xml", "showcase.css", "showcase_rig.py")
+WALK_FILES = ("demo.py", "train.py", "view.py", "walker.py", "hud.xml", "hud.css", "README.md")
 
 CLOTH_HELP = """Hotfish Python cloth sample
 
@@ -50,8 +51,9 @@ Add --cuda on Linux with a CUDA-enabled build of Hotfish and a matching GPU.
 """
 
 
-def write_archive(filename, sources, help_text):
+def write_archive(filename, sources, help_text, *, extra_sources=()):
     entries = {path.name: path.read_bytes() for path in (*sources, *NOTICES)}
+    entries.update((name, path.read_bytes()) for name, path in extra_sources)
     entries["README.txt"] = help_text.encode("utf-8")
     with ZipFile(TUTORIAL / filename, "w") as archive:
         for name, content in sorted(entries.items()):
@@ -60,8 +62,11 @@ def write_archive(filename, sources, help_text):
 
 def main():
     write_archive("hotfish-cloth.zip", CLOTH, CLOTH_HELP)
+    walk = ROOT / "samples" / "learn_to_walk"
     write_archive("hotfish-tutorial.zip", [*(EXAMPLES / name for name in INTRO), *CLOTH],
-                  "Run python teapot.py from this folder to start the tutorial.\n\n" + CLOTH_HELP)
+                  "Run python teapot.py from this folder to start the tutorial.\n"
+                  "See learn_to_walk/README.md for the live walking demo setup.\n\n" + CLOTH_HELP,
+                  extra_sources=((f"learn_to_walk/{name}", walk / name) for name in WALK_FILES))
     write_archive("hotfish-showcase.zip", [*(EXAMPLES / name for name in SHOWCASE), *CLOTH], SHOWCASE_HELP)
 
 

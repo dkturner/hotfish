@@ -3,7 +3,22 @@
 
 # Learning to walk
 
-The sample trains a 2,421-parameter policy while you watch it on the skinned Blender figure in Hotfish. Run the live demo from the repository root.
+The sample trains a 2,421-parameter policy while you watch it on the skinned Blender figure in Hotfish.
+
+## Run from the sample ZIP
+
+Use a Python environment with Hotfish installed. Copy `basic-male-cc.blend` from the source checkout's `samples/` directory into the extracted folder beside `learn_to_walk/`. From the extracted folder, run the following commands.
+
+```sh
+python -m pip install "mujoco>=3.3,<4" torch
+python learn_to_walk/demo.py
+```
+
+You can also pass `--model` followed by the path to the Blender file in your checkout.
+
+## Run from a source checkout
+
+Run the live demo from the repository root.
 
 ```sh
 python -m pip install 'mujoco>=3.3,<4' torch

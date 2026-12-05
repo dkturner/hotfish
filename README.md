@@ -52,7 +52,7 @@ ctest --test-dir build-consumer --output-on-failure
 - [Python testing showcase](https://dkturner.github.io/hotfish/tutorial/hotfish-showcase.zip) exercises the rendering, Canvas, scene, linear algebra, Tensor, and physics bindings together. Run `python showcase.py --frames 120` for a repeatable windowed check or `python showcase.py --headless` for the numerical checks.
 - [Canvas CSS reference][canvas-css] lists the available selectors, properties, and transitions.
 - The C++ API reference is generated from the public headers. With Doxygen installed and `HOTFISH_BUILD_DOC=ON`, run `cmake --build build --target hotfish-doc` and open `build/doc/html/index.html`. The Python bindings expose docstrings through `help()`.
-- [Learning to walk](https://github.com/dkturner/hotfish/blob/main/samples/learn_to_walk/README.md) is an experimental Python sample that visualizes a learned policy while training runs in the background.
+- [Learning to walk](https://github.com/dkturner/hotfish/blob/main/samples/learn_to_walk/README.md) is an experimental Python sample included in the tutorial ZIP. It visualizes a learned policy while training runs in the background.
 
 After changing a downloadable sample, run `python doc/package_examples.py` to refresh the ZIP files from the source.
 
