@@ -1,7 +1,14 @@
 # Copyright (c) 2026 David Turner
 # SPDX-License-Identifier: Apache-2.0
 
-set(DOXYGEN_IMAGE_PATH ${CMAKE_CURRENT_SOURCE_DIR}/../doc/diagrams)
+cmake_minimum_required(VERSION 3.24)
+
+if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+    project(hotfish LANGUAGES NONE)
+    find_package(Doxygen REQUIRED OPTIONAL_COMPONENTS dot)
+endif()
+
+set(DOXYGEN_IMAGE_PATH ${CMAKE_CURRENT_SOURCE_DIR}/diagrams)
 set(DOXYGEN_USE_MATHJAX YES)
 set(DOXYGEN_PREDEFINED __cplusplus=202002L __CUDACC__ "HOTFISH_PUBLIC:=" "HOTFISH_CUDASHAREDFN:=")
 set(DOXYGEN_MACRO_EXPANSION YES)

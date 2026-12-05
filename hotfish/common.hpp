@@ -17,6 +17,8 @@
 #define VK_USE_PLATFORM_WIN32_KHR
 #endif
 #define GLFW_INCLUDE_VULKAN
+// GLFW's Vulkan opt-in still includes OpenGL headers unless disabled.
+#define GLFW_INCLUDE_NONE
 #include <GLFW/glfw3.h>
 #include <hotfish/hotfish.hpp>
 #include <vk_mem_alloc.h>

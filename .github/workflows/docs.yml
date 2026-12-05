@@ -36,14 +36,19 @@ jobs:
             libvulkan-dev libexpat1-dev libx11-dev libxrandr-dev libxinerama-dev \
             libxcursor-dev libxi-dev nlohmann-json3-dev
           python -m pip install 'sphinx>=8,<10'
-      - name: Build C++ docs and Python bindings
+      - name: Generate C++ API reference
+        run: |
+          cmake -S doc -B "$RUNNER_TEMP/cpp-docs" -G Ninja
+          cmake --build "$RUNNER_TEMP/cpp-docs" --target hotfish-doc
+      # Sphinx autodoc imports Hotfish to document the Python-facing API.
+      - name: Build Python bindings for autodoc
         run: |
           build="$RUNNER_TEMP/docs-build"
           cmake -S . -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
-            -DHOTFISH_BUILD_DOC=ON -DHOTFISH_BUILD_PYTHON=ON \
+            -DHOTFISH_BUILD_DOC=OFF -DHOTFISH_BUILD_PYTHON=ON \
             -DHOTFISH_BUILD_SAMPLES=OFF -DBUILD_TESTING=OFF -DHOTFISH_ENABLE_CUDA=OFF \
             -DPython3_EXECUTABLE="$(command -v python)"
-          cmake --build "$build" --target hotfish-doc _hotfish
+          cmake --build "$build" --target _hotfish
       - name: Assemble Pages site
         run: |
           build="$RUNNER_TEMP/docs-build"
@@ -51,7 +56,7 @@ jobs:
           mkdir -p "$site"
           cp doc/index.html doc/hotfish.css LICENSE NOTICE THIRD_PARTY_LICENSES.txt "$site/"
           cp -R doc/tutorial "$site/tutorial"
-          cp -R "$build/doc/html" "$site/cpp"
+          cp -R "$RUNNER_TEMP/cpp-docs/html" "$site/cpp"
           PYTHONPATH="$build/python" python -m sphinx -W -b html doc/python "$site/python"
           for entry in index.html cpp/index.html python/index.html tutorial/index.html; do
             test -s "$site/$entry"
