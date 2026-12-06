@@ -1,10 +1,11 @@
 # Copyright (c) 2026 David Turner
 # SPDX-License-Identifier: Apache-2.0
 
-"""Refresh the downloadable samples after editing their source files."""
+"""Refresh or verify the downloadable sample archives."""
 
+import argparse
 from pathlib import Path
-from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
+from zipfile import BadZipFile, ZIP_DEFLATED, ZipFile, ZipInfo
 
 ROOT = Path(__file__).resolve().parents[1]
 TUTORIAL = ROOT / "doc" / "tutorial"
@@ -52,27 +53,42 @@ Add --cuda on Linux with a CUDA-enabled build of Hotfish and a matching GPU.
 """
 
 
-def write_archive(filename, sources, help_text, *, extra_sources=()):
+def package_archive(filename, sources, help_text, *, check, extra_sources=()):
     entries = {path.name: path.read_bytes() for path in (*sources, *NOTICES)}
     entries.update((name, path.read_bytes()) for name, path in extra_sources)
     entries["README.txt"] = help_text.encode("utf-8")
-    with ZipFile(TUTORIAL / filename, "w") as archive:
+    target = TUTORIAL / filename
+    if check:
+        with ZipFile(target) as archive:
+            names = archive.namelist()
+            if sorted(names) != sorted(entries) or any(archive.read(name) != data for name, data in entries.items()):
+                raise ValueError(f"{target.relative_to(ROOT)} is out of date. Run python doc/package_examples.py")
+        print(f"Verified {filename}")
+        return
+    with ZipFile(target, "w") as archive:
         for name, content in sorted(entries.items()):
             archive.writestr(ZipInfo(name), content, compress_type=ZIP_DEFLATED)
 
 
 def main():
-    write_archive("hotfish-cloth.zip", CLOTH, CLOTH_HELP)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--check", action="store_true", help="Verify archive contents without repacking")
+    check = parser.parse_args().check
+    package_archive("hotfish-cloth.zip", CLOTH, CLOTH_HELP, check=check)
     walk = ROOT / "samples" / "learn_to_walk"
-    write_archive("hotfish-tutorial.zip", [*(EXAMPLES / name for name in INTRO), *CLOTH],
-                  "Run python teapot.py from this folder to start the tutorial.\n"
-                  "See learn_to_walk/README.md for the live walking demo setup.\n\n" + CLOTH_HELP,
-                  extra_sources=((f"learn_to_walk/{name}", walk / name) for name in WALK_FILES))
-    write_archive("hotfish-showcase.zip", [*(EXAMPLES / name for name in SHOWCASE), *CLOTH], SHOWCASE_HELP)
+    package_archive("hotfish-tutorial.zip", [*(EXAMPLES / name for name in INTRO), *CLOTH],
+                    "Run python teapot.py from this folder to start the tutorial.\n"
+                    "See learn_to_walk/README.md for the live walking demo setup.\n\n" + CLOTH_HELP, check=check,
+                    extra_sources=((f"learn_to_walk/{name}", walk / name) for name in WALK_FILES))
+    package_archive("hotfish-showcase.zip", [*(EXAMPLES / name for name in SHOWCASE), *CLOTH], SHOWCASE_HELP,
+                    check=check)
     field = ROOT / "samples" / "neural_field"
-    write_archive("hotfish-neural-field.zip", [field / name for name in FIELD_FILES],
-                  "Run python neural_field.py. See README.md for GPU requirements and controls.\n")
+    package_archive("hotfish-neural-field.zip", [field / name for name in FIELD_FILES],
+                    "Run python neural_field.py. See README.md for GPU requirements and controls.\n", check=check)
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except (BadZipFile, OSError, ValueError) as error:
+        raise SystemExit(str(error)) from None

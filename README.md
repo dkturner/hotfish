@@ -133,6 +133,22 @@ The teapot demo uses `hotfish.linalg` for its camera and model transforms. The m
 PYTHONPATH=build/python python samples/teapot.py --canvas
 ```
 
+## Release checks
+
+The distribution workflow checks the release tag against the CMake version, verifies the sample archives and Python docstrings, and runs the source tests with software Vulkan. It installs the repaired Linux wheels into clean environments and runs headless and windowed tests, including render-to-tensor and the downloaded showcase. It also builds a separate C++ consumer against the packaged SDK and checks the result of a Vulkan tensor dispatch.
+
+To repeat the checks on Linux, use an existing CMake build with tests and samples enabled, an installed wheel in a clean virtual environment, and Vulkan validation layers. Install `packaging` in the Python environment used for the version command. `--tag` can verify an intended release tag before pushing it.
+
+```sh
+python doc/package_examples.py --check
+version=$(python tests/release_checks.py version)
+export VK_LAYER_ENABLES=VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT
+xvfb-run -a python tests/release_checks.py ctest build
+xvfb-run -a path/to/venv/bin/python -I -B tests/release_checks.py wheel --version "$version"
+```
+
+On a machine with a matching NVIDIA Vulkan and CUDA device, install PyTorch in the wheel environment and add `--cuda` to the wheel check. It also runs the CUDA DLPack and neural-field checks. [Distribution workflow](.github/workflows/distribution.yml)
+
 ## Rendering to textures
 
 `ResourceGroup.allocate_image(width, height)` creates a fixed-size color texture for rendering and sampling. Pass it to `add_render_pass(target=image)`. For a cubemap, allocate a square image with `cubemap=True` and select a `CubeFace` on each `frame.render_pass(pass, face)` call. Image-backed passes use one sample and one mip level.

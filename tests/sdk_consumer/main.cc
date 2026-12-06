@@ -14,10 +14,14 @@ int main() {
     if (canvas.bindingRequirements().size() != 1)
         return 1;
 
-    auto device = hotfish::Device::create();
+    auto device = hotfish::Device::create(true);
     const auto x = hotfish::tensor::parameter("x");
     auto program = hotfish::tensor::compile(*device, std::array{x}, std::array{x * 2.0f});
-    const std::array<hotfish::tensor::HostArgument, 1> args{3.0f};
-    const auto results = program.evaluate(args);
-    return results.size() == 1 && results.front().size() == 1 && results.front().front() == 6.0f ? 0 : 1;
+    hotfish::tensor::Tensor result(*device, {}, hotfish::BufferUsage{} | hotfish::BufferUsageFlag::Shared);
+    const std::array<hotfish::tensor::Argument, 1> inputs{3.0f};
+    program.run(*device, inputs, std::array{result.view()});
+    const auto region = result.view().region();
+    float value;
+    region.buffer->getData(region.byteOffset, reinterpret_cast<char*>(&value), sizeof(value));
+    return value == 6.0f ? 0 : 1;
 }

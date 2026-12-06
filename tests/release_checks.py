@@ -1,0 +1,119 @@
+# Copyright (c) 2026 David Turner
+# SPDX-License-Identifier: Apache-2.0
+
+"""Run the release gates used by the distribution workflow."""
+
+import argparse
+from importlib.metadata import distribution
+from pathlib import Path
+import re
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+import xml.etree.ElementTree as ET
+from zipfile import ZipFile
+
+
+ROOT = Path(__file__).resolve().parents[1]
+VALIDATION_FAILURE = re.compile(r"Validation Error|VUID|SYNC-HAZARD")
+
+
+def check_version(tag):
+    from packaging.version import Version
+
+    cmake = (ROOT / "CMakeLists.txt").read_text(encoding="utf-8")
+    match = re.search(r'^set\(HOTFISH_RELEASE_VERSION "([^"\n]+)"\)', cmake, re.MULTILINE)
+    if not match:
+        raise RuntimeError("HOTFISH_RELEASE_VERSION is missing from CMakeLists.txt")
+    version = Version(match[1])
+    if tag is not None and Version(tag) != version:
+        raise RuntimeError(f"Release tag {tag} does not match Hotfish version {version}")
+    print(version)
+
+
+def check_ctest(build_dir):
+    with TemporaryDirectory(prefix="hotfish-ctest-") as directory:
+        report = Path(directory) / "results.xml"
+        subprocess.run(
+            ["ctest", "--test-dir", str(build_dir), "--no-tests=error", "--output-on-failure",
+             "--output-junit", str(report)], check=True,
+        )
+        cases = ET.parse(report).getroot().findall(".//testcase")
+        if not cases:
+            raise RuntimeError("CTest reported no test cases")
+        incomplete = [case.attrib["name"] for case in cases if case.find("skipped") is not None
+                      or case.get("status") != "run"]
+        if incomplete:
+            raise RuntimeError(f"Release tests did not run: {', '.join(incomplete)}")
+
+
+def check_python(label, script, *args, cwd):
+    print(f"Checking {label}", flush=True)
+    result = subprocess.run(
+        [sys.executable, "-E", "-s", "-B", str(script), *map(str, args)], cwd=cwd,
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=180,
+    )
+    print(result.stdout, end="", flush=True)
+    if result.returncode:
+        raise RuntimeError(f"{label} exited with code {result.returncode}")
+    if VALIDATION_FAILURE.search(result.stdout):
+        raise RuntimeError(f"{label} reported a Vulkan validation failure")
+    if re.search(r"\bskipped=\d+", result.stdout):
+        raise RuntimeError(f"{label} skipped a required check")
+
+
+def check_wheel(expected_version, cuda):
+    import hotfish
+
+    installed = distribution("hotfish")
+    module = Path(hotfish.__file__).resolve()
+    installed_package = Path(installed.locate_file("hotfish")).resolve()
+    if module.parent != installed_package or not module.is_relative_to(Path(sys.prefix).resolve()):
+        raise RuntimeError(f"Expected Hotfish from the installed wheel in {sys.prefix}, loaded {module}")
+    if installed.version != expected_version:
+        raise RuntimeError(f"Expected Hotfish {expected_version}, installed {installed.version}")
+    print(f"Checking installed Hotfish {installed.version} at {module}")
+
+    bindings = ROOT / "tests" / "python_bindings.py"
+    samples = ROOT / "samples"
+    with TemporaryDirectory(prefix="hotfish-wheel-check-") as directory:
+        work = Path(directory)
+        check_python("headless Python bindings", bindings, samples, cwd=work)
+        check_python("windowed Python bindings", bindings, samples, "--vulkan", cwd=work)
+
+        with ZipFile(ROOT / "doc" / "tutorial" / "hotfish-showcase.zip") as archive:
+            archive.extractall(work / "showcase")
+        showcase = work / "showcase" / "showcase.py"
+        check_python("downloadable showcase", showcase, "--frames", "120", "--validation", cwd=showcase.parent)
+
+        if cuda:
+            check_python("PyTorch CUDA sharing", ROOT / "tests" / "tensor_interop.py", "torch", "--cuda", cwd=work)
+            check_python("CUDA neural field", samples / "neural_field" / "neural_field.py",
+                         "--check", "--validation", cwd=work)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    version = commands.add_parser("version", help="Print the wheel version and verify an optional release tag")
+    version.add_argument("--tag")
+    ctest = commands.add_parser("ctest", help="Run a configured CTest suite and reject skipped tests")
+    ctest.add_argument("build_dir", type=Path)
+    wheel = commands.add_parser("wheel", help="Test an installed wheel in the active Python environment")
+    wheel.add_argument("--version", required=True, help="Expected version from the version command")
+    wheel.add_argument("--cuda", action="store_true", help="Also run the PyTorch CUDA and neural field checks")
+    args = parser.parse_args()
+
+    try:
+        if args.command == "version":
+            check_version(args.tag)
+        elif args.command == "ctest":
+            check_ctest(args.build_dir)
+        else:
+            check_wheel(args.version, args.cuda)
+    except (ImportError, OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+        sys.exit(str(error))
+
+
+if __name__ == "__main__":
+    main()
