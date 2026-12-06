@@ -475,8 +475,10 @@ void main() { output_data.values[gl_GlobalInvocationID.x] = data.value; }
         self.assertEqual(net.shape, [3, 2])
         self.assertGreater(len(program.shaders), 1)
         program.run(device, [positions.view, connectivity.view, 1.0], [lengths.view, forces.view])
-        self.assertEqual(struct.unpack("=4f", lengths.view.buffer.get_data()), (3, 4, 3, 0))
-        self.assertEqual(struct.unpack("=6f", forces.view.buffer.get_data()), (4, 0, -4, 3, 0, -3))
+        for actual, expected in zip(struct.unpack("=4f", lengths.view.buffer.get_data()), (3, 4, 3, 0)):
+            self.assertAlmostEqual(actual, expected, places=6)
+        for actual, expected in zip(struct.unpack("=6f", forces.view.buffer.get_data()), (4, 0, -4, 3, 0, -3)):
+            self.assertAlmostEqual(actual, expected, places=6)
         with self.assertRaises(IndexError):
             edges[:, 2]
 

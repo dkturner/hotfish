@@ -1283,7 +1283,7 @@ inline std::vector<std::string> generateGLSL(const ExecutableShaderStage* stage)
     }
     if (stage->pipeline.parameters.size() > 0) {
         defs += structDef("Material", "m", stage->pipeline.parameters);
-        defs += "layout(std430, set = 1, binding = 0) buffer MaterialSSBO { Material materials[]; };\n";
+        defs += "layout(std430, set = 1, binding = 0) readonly buffer MaterialSSBO { Material materials[]; };\n";
     }
     std::string pcs = structLayout("layout(push_constant) uniform PER_OBJECT",
                                    "", stage->pipeline.pushConstants, "pc");

@@ -61,7 +61,7 @@ After changing a downloadable sample, run `python doc/package_examples.py` to re
 
 ## C++ SDK
 
-Build with CMake 3.24 or newer, a C++20 compiler, and the Vulkan development tools including `glslc`. Hotfish also uses glslang, SPIRV-Tools, Expat, and nlohmann/json. Install the X11 development libraries on Linux. Initialize the pinned submodules with `git submodule update --init --recursive`. The distribution workflow lists the Ubuntu build packages. [Ubuntu dependencies](https://github.com/dkturner/hotfish/blob/main/.github/workflows/distribution.yml#L39)
+Build with CMake 3.24 or newer, a C++20 compiler, and the Vulkan development tools including `glslc`. Hotfish also uses glslang, SPIRV-Tools, Expat, and nlohmann/json. Install the X11 development libraries on Linux. Initialize the pinned submodules with `git submodule update --init --recursive`. See the [Ubuntu package list](#ubuntu-source-builds) for a source build on Ubuntu.
 
 ```sh
 cmake -S . -B build-sdk -DCMAKE_BUILD_TYPE=Release -DHOTFISH_BUILD_PYTHON=OFF \
@@ -79,6 +79,22 @@ target_link_libraries(my_app PRIVATE hotfish::hotfish)
 ```
 
 Linux distribution builds include CUDA interop. Linux source builds enable it automatically when the CUDA toolkit and static runtime are available. Set `HOTFISH_ENABLE_CUDA=ON` to require CUDA at build time or `HOTFISH_ENABLE_CUDA=OFF` to disable it. Only the `cuda_interop` sample needs a CUDA compiler.
+
+### Ubuntu source builds
+
+Install the build tools and development packages. The Linux build compiles GLFW with X11 support, so these headers are required even for headless tests.
+
+```sh
+sudo apt-get update
+sudo apt-get install -y \
+  build-essential cmake git ninja-build \
+  glslc glslang-dev spirv-tools libvulkan-dev libexpat1-dev nlohmann-json3-dev \
+  libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev
+```
+
+`glslc` compiles the bundled shaders at build time. Hotfish links against glslang to compile shaders at runtime. Ubuntu's `libshaderc-dev` pulls in `glslang-dev` as a dependency. [Ubuntu Shaderc package](https://packages.ubuntu.com/resolute/libshaderc-dev)
+
+For Python bindings built with Ubuntu's `python3`, also install `python3-dev`. Hotfish builds against the pinned `extern/pybind11` submodule.
 
 ### Windows x64
 
@@ -152,6 +168,18 @@ On a machine with a matching NVIDIA Vulkan and CUDA device, install CUDA-enabled
 ```sh
 PYTHONPATH="$PWD/build/python" python tests/release_checks.py cuda
 ```
+
+### Radeon hardware checks
+
+On an Ubuntu runner, install the [Ubuntu build packages](#ubuntu-source-builds), including `python3-dev`, then add the Vulkan diagnostic tools and validation layer. The workflow uses `curl` to fetch the static CUDA runtime for the CUDA-enabled build.
+
+```sh
+sudo apt-get install -y vulkan-tools vulkan-validationlayers curl ca-certificates
+```
+
+Ubuntu packages Mesa's RADV driver in `mesa-vulkan-drivers`. Use your cloud provider's installation instructions if it supplies the driver. Run `vulkaninfo --summary` as the runner user and look for the Radeon device with vendor ID `0x1002` and the `VK_LAYER_KHRONOS_validation` layer. [Ubuntu Mesa drivers](https://packages.ubuntu.com/resolute/mesa-vulkan-drivers)
+
+The Radeon workflow detects the driver manifest. Set the `AMD_VULKAN_ICD` repository variable to the absolute path of the Radeon ICD JSON if the runner needs an explicit selection. The default run covers native tensor compute and the headless Python suite. The `windowed` option also needs an X11 session with DRI3 accessible to the runner.
 
 ## GPU selection
 

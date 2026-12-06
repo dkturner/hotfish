@@ -72,7 +72,7 @@ layout(set = 0, binding = 0) uniform UniformBufferObject {
     float time;
 } ubo;
 
-layout(set = 0, binding = 1, std430) buffer LightBuffer {
+layout(set = 0, binding = 1, std430) readonly buffer LightBuffer {
     Light lights[];
 };
 
