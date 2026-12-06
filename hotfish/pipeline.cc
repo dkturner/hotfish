@@ -2,11 +2,25 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #define HOTFISH_SAUCE
-#include <glslang/SPIRV/spirv.hpp>
+#include <cstdint>
 #include <stdexcept>
 
 #include "common.hpp"
 #include "debug.hpp"
+
+// Newer glslang installs the scoped-enum header in place of spirv.hpp.
+#if __has_include(<glslang/SPIRV/spirv.hpp11>)
+#include <glslang/SPIRV/spirv.hpp11>
+static constexpr auto fragmentBarycentricCapability = static_cast<uint32_t>(spv::Capability::FragmentBarycentricKHR);
+static constexpr auto runtimeDescriptorArrayCapability = static_cast<uint32_t>(spv::Capability::RuntimeDescriptorArray);
+static constexpr auto sampledImageArrayDynamicIndexingCapability =
+    static_cast<uint32_t>(spv::Capability::SampledImageArrayDynamicIndexing);
+#else
+#include <glslang/SPIRV/spirv.hpp>
+static constexpr uint32_t fragmentBarycentricCapability = spv::CapabilityFragmentBarycentricKHR;
+static constexpr uint32_t runtimeDescriptorArrayCapability = spv::CapabilityRuntimeDescriptorArray;
+static constexpr uint32_t sampledImageArrayDynamicIndexingCapability = spv::CapabilitySampledImageArrayDynamicIndexing;
+#endif
 
 struct DeferredCreation {
     explicit DeferredCreation(VkDevice device) : device(device) {}
@@ -352,20 +366,21 @@ class VulkanPipelineBuilder : public IVulkanPipelineBuilder {
     VkShaderModule createStage(const hotfish::Shader& shader,
                                VkShaderStageFlagBits flags) {
         // SPIR-V capabilities precede the shader's other instructions.
+        constexpr auto capabilityInstruction = (2u << 16) | static_cast<uint32_t>(spv::Op::OpCapability);
         const auto words = std::span(shader.data(), shader.sizeBytes() / sizeof(uint32_t));
         const auto& features = device->features;
-        for (size_t i = 5; i + 1 < words.size() && words[i] == ((2u << 16) | spv::OpCapability); i += 2) {
+        for (size_t i = 5; i + 1 < words.size() && words[i] == capabilityInstruction; i += 2) {
             const char* missing = nullptr;
             switch (words[i + 1]) {
-                case spv::CapabilityFragmentBarycentricKHR:
+                case fragmentBarycentricCapability:
                     if (!features.fragmentShaderBarycentric)
                         missing = "shader requires fragment shader barycentrics";
                     break;
-                case spv::CapabilityRuntimeDescriptorArray:
+                case runtimeDescriptorArrayCapability:
                     if (!features.runtimeDescriptorArray)
                         missing = "shader requires runtime descriptor arrays";
                     break;
-                case spv::CapabilitySampledImageArrayDynamicIndexing:
+                case sampledImageArrayDynamicIndexingCapability:
                     if (!features.sampledImageArrayDynamicIndexing)
                         missing = "shader requires dynamic indexing of sampled image arrays";
                     break;
