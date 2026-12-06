@@ -54,8 +54,10 @@ Add --cuda on Linux with a CUDA-enabled build of Hotfish and a matching GPU.
 
 
 def package_archive(filename, sources, help_text, *, check, extra_sources=()):
-    entries = {path.name: path.read_bytes() for path in (*sources, *NOTICES)}
-    entries.update((name, path.read_bytes()) for name, path in extra_sources)
+    paths = {path.name: path for path in (*sources, *NOTICES)}
+    paths.update(extra_sources)
+    # The packaged sources are text. Keep their line endings independent of Git's checkout settings.
+    entries = {name: path.read_bytes().replace(b"\r\n", b"\n") for name, path in paths.items()}
     entries["README.txt"] = help_text.encode("utf-8")
     target = TUTORIAL / filename
     if check:

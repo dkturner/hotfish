@@ -22,5 +22,20 @@ def format_code_blocks(app, what, name, obj, options, lines):
     lines[:] = text.split("\n")
 
 
+def format_overload_signatures(app, what, name, obj, options, lines):
+    if "Overloaded function." not in lines:
+        return
+
+    # Autodoc leaves pybind11's numbered overload signatures in the body.
+    # Render them literally so Python's keyword-only marker is not emphasis.
+    member = re.escape(name.rsplit(".", 1)[-1])
+    signature = re.compile(rf"(\d+\. )({member}\(.*\)(?: -> .*)?)")
+    for index, line in enumerate(lines):
+        match = signature.fullmatch(line)
+        if match:
+            lines[index] = f"{match[1]}``{match[2]}``"
+
+
 def setup(app):
     app.connect("autodoc-process-docstring", format_code_blocks)
+    app.connect("autodoc-process-docstring", format_overload_signatures)
