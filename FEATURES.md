@@ -46,7 +46,7 @@
 
 ## In progress
 
-- **Hardware verification.** Extend the release results beyond software Vulkan and the NVIDIA checks. The self-hosted Radeon runner can build with CUDA compiled in and run headless compute and graphics. Verify the corrected build on Radeon and cover windowed presentation where a DRI3 session is available. [Radeon setup](README.md#radeon-hardware-checks)
+- **Hardware verification.** The Radeon source build passed headless compute and graphics checks with CUDA compiled in. Remaining Radeon coverage includes the installed wheel and windowed presentation on a DRI3-capable X11 session. [Radeon setup](README.md#radeon-hardware-checks)
 - **Advanced SceneGraph lighting and materials.** The built-in technique system still needs fuller scene-light integration, transparency ordering, shadows, and broader tangent-space material support. [Render graph builder](hotfish/rendergraph_build.cc) · [Built-in techniques](hotfish/techniques.cc)
 
 ## Experimental
