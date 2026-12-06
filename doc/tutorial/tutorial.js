@@ -128,7 +128,7 @@ async function loadExample(code, button) {
             ? excerpt(source, code.dataset.start, code.dataset.end)
             : source.trimEnd();
     } catch {
-        code.textContent = "Open the complete sample to view this code.";
+        code.textContent = "Could not load this code block. Reload the lesson to try again.";
         return;
     }
     button.hidden = false;
