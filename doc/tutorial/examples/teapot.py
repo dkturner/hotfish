@@ -16,7 +16,7 @@ def rotation_z(angle):
 
 
 def main():
-    window = direct.Window(title="Tutorial · Teapot", width=960, height=600)
+    window = direct.Window(title="Tutorial \u00b7 Teapot", width=960, height=600)
 
     scene = pyscene.Scene()
     model = scene.load_wavefront_obj(TEAPOT)

@@ -13,10 +13,10 @@ Windows can render on integrated GPUs and software Vulkan drivers that support p
 
 Python functions, methods, properties, and keyword arguments use `snake_case`. Classes use names such as `TensorView` and `DrawScope`.
 
-Install Hotfish in the environment where you plan to run the sample. `--pre` allows pip to select a release candidate.
+Install Hotfish in the environment where you plan to run the sample.
 
 ```sh
-python -m pip install --pre hotfish
+python -m pip install hotfish
 ```
 
 If pip has no matching distribution, install a Hotfish wheel built for your operating system and Python version with `python -m pip install` followed by the wheel file. The Linux distribution workflow builds x86-64 wheels for CPython 3.11 and 3.12 with glibc 2.39 or newer. The Windows build instructions below cover creating a wheel under MSYS2 UCRT64.

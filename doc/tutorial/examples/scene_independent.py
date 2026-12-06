@@ -13,7 +13,7 @@ def rotate_at_x(angle, x):
 
 
 def main():
-    window = direct.Window(title="Tutorial · Independent motion", width=960, height=600)
+    window = direct.Window(title="Tutorial \u00b7 Independent motion", width=960, height=600)
     scene = pyscene.Scene()
     mesh = scene.load_wavefront_obj(TEAPOT)["Teapot01"]
     left_node = instance(scene, mesh, "left teapot", 0, (0.18, 0.62, 0.92, 1))

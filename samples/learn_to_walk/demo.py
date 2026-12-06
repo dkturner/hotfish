@@ -89,7 +89,7 @@ class LiveTraining:
             "stopped": "Training stopped",
             "error": "Training failed. See the terminal.",
         }[kind]
-        backend = "PyTorch PPO · Stand" if standing else "Cross-entropy search · Walk" if phase == "walk" else ""
+        backend = "PyTorch PPO \u00b7 Stand" if standing else "Cross-entropy search \u00b7 Walk" if phase == "walk" else ""
         rounds = f"{'Update' if standing else 'Generation'}  {step} / {limit}" if phase else ""
         work = (f"{state.get('samples', 0):,} rollout steps" if standing else
                 f"{state.get('candidates', 0):,} policies tested" if phase == "walk" else "")
@@ -97,11 +97,11 @@ class LiveTraining:
         loss = state.get("value_loss")
         metric = ""
         if validation is not None:
-            metric = (f"Upright {validation:.1f} s · drift {state['drift']:.2f} m" if standing else
-                      f"Travel {validation:.2f} m · goals {state['goals']}/{state['trials']}")
+            metric = (f"Upright {validation:.1f} s \u00b7 drift {state['drift']:.2f} m" if standing else
+                      f"Travel {validation:.2f} m \u00b7 goals {state['goals']}/{state['trials']}")
         best = ""
         if state.get("best_update") is not None:
-            best = f"Latest best  ·  {state['best_phase'].title()} #{state['best_update']}"
+            best = f"Latest best  \u00b7  {state['best_phase'].title()} #{state['best_update']}"
         chart_top = 10.0 if standing else 3.0
         # Scale by the budget to keep the meaning of each x coordinate as new points arrive.
         curve = [{"x": 280 * n / max(1, limit),

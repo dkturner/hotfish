@@ -85,8 +85,8 @@ class Replay:
             self.end_tick = self.ticks
             self.revision += 1
             self.accumulator = 0.0
-            print(f"Replay {self.revision} · {self.snapshot.phase} policy {self.snapshot.update} "
-                  f"· up to {self.ticks * DT:.1f} simulated seconds", flush=True)
+            print(f"Replay {self.revision} \u00b7 {self.snapshot.phase} policy {self.snapshot.update} "
+                  f"\u00b7 up to {self.ticks * DT:.1f} simulated seconds", flush=True)
         self.accumulator += min(elapsed, 0.20)
         while self.accumulator >= DT and self.env.steps < self.end_tick:
             upright = self.env.fallen_at is None
@@ -109,7 +109,7 @@ class Replay:
             if env.fallen_at is not None:
                 status = f"Fell at {env.fallen_at:.1f} s"
             elif env.goal_at is not None:
-                status = "Target reached · stand command"
+                status = "Target reached \u00b7 stand command"
             else:
                 status = "Walk command" if env.command else "Stand command"
             time = f"{env.steps * DT:04.1f} / {self.ticks * DT:.0f} s"

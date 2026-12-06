@@ -14,7 +14,7 @@ def main():
     if sys.platform != "linux" or not torch.cuda.is_available():
         raise SystemExit("This example requires Linux and a CUDA-enabled PyTorch installation.")
 
-    window = direct.Window(title="Tutorial · PyTorch", width=960, height=600)
+    window = direct.Window(title="Tutorial \u00b7 PyTorch", width=960, height=600)
     scene = pyscene.Scene()
     mesh = scene.load_wavefront_obj(TEAPOT)["Teapot01"]
 

@@ -14,7 +14,7 @@ def instance(scene, mesh, name, x, color):
 
 
 def main():
-    window = direct.Window(title="Tutorial · SceneGraph", width=960, height=600)
+    window = direct.Window(title="Tutorial \u00b7 SceneGraph", width=960, height=600)
     scene = pyscene.Scene()
     mesh = scene.load_wavefront_obj(TEAPOT)["Teapot01"]
     left = instance(scene, mesh, "left teapot", -18, (0.18, 0.62, 0.92, 1))

@@ -234,7 +234,7 @@ def main():
     if args.character and fields_path is None:
         fields_path = args.character.with_name("basic-male-collision.sdf")
 
-    window = direct.Window(title="Hotfish · Cloth", width=1200, height=750)
+    window = direct.Window(title="Hotfish \u00b7 Cloth", width=1200, height=750)
     cloth, collision, background, fabric, obstacle, walk, orbit = create_scene(
         window, args.stage, args.character, fields_path)
     sample_pose = walk.sample if walk is not None else sphere_pose

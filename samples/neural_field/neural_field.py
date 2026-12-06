@@ -136,8 +136,8 @@ class Run:
 
     @property
     def legend(self):
-        name = f"Run {self.number}  ·  LR {self.settings.learning_rate:g}  ·  Batch {self.settings.batch_size}"
-        return name + "  ·  tuned" if self.tuned else name
+        name = f"Run {self.number}  \u00b7  LR {self.settings.learning_rate:g}  \u00b7  Batch {self.settings.batch_size}"
+        return name + "  \u00b7  tuned" if self.tuned else name
 
 
 class Training:
@@ -273,7 +273,7 @@ class Panel:
         if changed or self.slices.view != (self.axis, coordinate):
             self.slices.publish(training.model, self.axis, coordinate)
         state = "Paused" if self.paused else "Training"
-        self.values["state"] = f"{state}  ·  run {run.number}  ·  step {training.step:,}"
+        self.values["state"] = f"{state}  \u00b7  run {run.number}  \u00b7  step {training.step:,}"
         self.values["loss"] = f"{run.history[-1][1]:.3e}"
         self.values["axis"] = f"{'XYZ'[self.axis]} plane"
         self.values["slice"] = f"{'XYZ'[self.axis]} = {coordinate:+.1f}"
@@ -397,7 +397,7 @@ def check_training(device, slices):
     actual = unpack("=2f", stats.view.buffer.get_data())
     if any(not math.isclose(a, b, rel_tol=1e-4, abs_tol=1e-7) for a, b in zip(actual, expected)):
         raise RuntimeError("Vulkan did not see the predictions and residuals written by PyTorch")
-    print(f"Validation MSE {initial:.3e} → {final:.3e}. Vulkan verified both shared tensor channels.")
+    print(f"Validation MSE {initial:.3e} \u2192 {final:.3e}. Vulkan verified both shared tensor channels.")
 
 
 def allocate_slices(resources, profile=None, blocking=False):

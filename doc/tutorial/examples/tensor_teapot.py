@@ -10,7 +10,7 @@ from teapot import TEAPOT, rotation_z
 
 
 def main():
-    window = direct.Window(title="Tutorial · Hotfish Tensor", width=960, height=600)
+    window = direct.Window(title="Tutorial \u00b7 Hotfish Tensor", width=960, height=600)
     scene = pyscene.Scene()
     mesh = scene.load_wavefront_obj(TEAPOT)["Teapot01"]
 
