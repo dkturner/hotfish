@@ -31,7 +31,7 @@ struct DeferredCreation {
     VkPipelineColorBlendAttachmentState colorBlendAttachment;
     VkPipelineColorBlendStateCreateInfo colorBlending;
 
-    std::tuple<VkPipeline, VkPipelineLayout> create(IVulkanWindow* window, ISubpass* subpass) {
+    std::tuple<VkPipeline, VkPipelineLayout> create(IVulkanDevice* device, ISubpass* subpass) {
         auto renderPass = subpass->internalRenderPass;
         std::vector<VkDynamicState> dynamicStates = {
             VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR,
@@ -66,11 +66,11 @@ struct DeferredCreation {
         pipelineLayoutInfo.pushConstantRangeCount = pushConstants.size();
         pipelineLayoutInfo.pPushConstantRanges = pushConstants.data();
         guard_config("creating graphics pipeline (deferred pipeline create -> vkCreatePipelineLayout)",
-            vkCreatePipelineLayout(window->vkDevice, &pipelineLayoutInfo,
+            vkCreatePipelineLayout(device->vkDevice, &pipelineLayoutInfo,
                                    nullptr, &pipelineLayout)
         );
         DisposalGuard cleanup;
-        cleanup.guard([&] { vkDestroyPipelineLayout(device, pipelineLayout, nullptr); });
+        cleanup.guard([&] { vkDestroyPipelineLayout(device->vkDevice, pipelineLayout, nullptr); });
         VkGraphicsPipelineCreateInfo pipelineInfo{};
         pipelineInfo.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
         pipelineInfo.stageCount = this->stages.size();
@@ -90,7 +90,7 @@ struct DeferredCreation {
         pipelineInfo.basePipelineIndex = -1;               // Optional
         VkPipeline pipeline;
         guard_config("creating graphics pipeline (deferred pipeline create -> vkCreateGraphicsPipelines)",
-            vkCreateGraphicsPipelines(window->vkDevice, VK_NULL_HANDLE, 1,
+            vkCreateGraphicsPipelines(device->vkDevice, VK_NULL_HANDLE, 1,
                                       &pipelineInfo, nullptr,
                                       &pipeline)
         );
@@ -104,10 +104,10 @@ using dispose_callback_list = std::list<std::function<void (hotfish::Pipeline*)>
 
 class VulkanPipeline : public IVulkanPipeline {
    public:
-    VulkanPipeline(IVulkanWindow* window, ISubpass* subpass,
+    VulkanPipeline(IVulkanDevice* device, ISubpass* subpass,
                    std::unique_ptr<DeferredCreation> constructor,
                    dispose_callback_list&& disposeCallbacks) :
-        window(window), constructor(std::move(constructor)), subpass(subpass),
+        device(device), constructor(std::move(constructor)), subpass(subpass),
         disposeCallbacks(std::move(disposeCallbacks)) {
 
         ltrace();
@@ -131,7 +131,7 @@ class VulkanPipeline : public IVulkanPipeline {
     void construct() override {
         if (this->vkPipeline != VK_NULL_HANDLE)
             return;
-        auto [pipeline, layout] = constructor->create(window, subpass);
+        auto [pipeline, layout] = constructor->create(device, subpass);
         hf_dbg("pipeline", "\033[97mCreated pipeline {0}", this);
         this->vkPipeline = pipeline;
         this->vkPipelineLayout = layout;
@@ -144,8 +144,8 @@ class VulkanPipeline : public IVulkanPipeline {
     size_t descriptorSetCount() const override { return constructor->descriptorSets.size(); }
 
     void invalidate() override {
-        vkDestroyPipeline(window->vkDevice, vkPipeline, nullptr);
-        vkDestroyPipelineLayout(window->vkDevice, vkPipelineLayout, nullptr);
+        vkDestroyPipeline(device->vkDevice, vkPipeline, nullptr);
+        vkDestroyPipelineLayout(device->vkDevice, vkPipelineLayout, nullptr);
         vkPipeline = VK_NULL_HANDLE;
         vkPipelineLayout = VK_NULL_HANDLE;
     }
@@ -158,7 +158,7 @@ class VulkanPipeline : public IVulkanPipeline {
     }
 
    private:
-    IVulkanWindow* window;
+    IVulkanDevice* device;
     std::unique_ptr<DeferredCreation> constructor;
     ISubpass* subpass;
     std::list<std::function<void(hotfish::Pipeline*)>> disposeCallbacks;
@@ -197,11 +197,11 @@ static VkFormat uint64Formats[] = {
 
 class VulkanPipelineBuilder : public IVulkanPipelineBuilder {
    public:
-    VulkanPipelineBuilder(IVulkanWindow* window, IResourceGroup* owner) {
+    VulkanPipelineBuilder(IVulkanDevice* device, IResourceGroup* owner) {
         ltrace();
-        this->window = window;
+        this->device = device;
         this->owner = owner;
-        this->def = std::make_unique<DeferredCreation>(window->vkDevice);
+        this->def = std::make_unique<DeferredCreation>(device->vkDevice);
         initDefaults();
     }
 
@@ -243,8 +243,8 @@ class VulkanPipelineBuilder : public IVulkanPipelineBuilder {
     hotfish::set_t addDescriptorSet(const hotfish::DescriptorSet* descriptorSet) override {
         hotfish::set_t set = std::size(definition().descriptorSets);
         auto ds = static_cast<const IDescriptorSet*>(descriptorSet);
-        if (ds->activeGroup()->device != window)
-            throw std::logic_error("cannot use a descriptor layout from another window");
+        if (ds->activeGroup()->device != device)
+            throw std::logic_error("cannot use a descriptor layout from another device");
         definition().descriptorSets.push_back(ds->layout);
         return set;
     }
@@ -296,8 +296,8 @@ class VulkanPipelineBuilder : public IVulkanPipelineBuilder {
     hotfish::Pipeline* attach(hotfish::Subpass* subpass) override {
         definition();
         auto vsubpass = dynamic_cast<ISubpass*>(subpass);
-        if (!vsubpass || vsubpass->internalRenderPass->activeGroup()->device != window)
-            throw std::logic_error("pipeline requires a subpass from the same window");
+        if (!vsubpass || vsubpass->internalRenderPass->activeGroup()->device != device)
+            throw std::logic_error("pipeline requires a subpass from the same device");
         auto pipeline = build(vsubpass);
         vsubpass->internalRenderPass->addPipeline(pipeline);
         return pipeline;
@@ -306,8 +306,8 @@ class VulkanPipelineBuilder : public IVulkanPipelineBuilder {
     hotfish::Pipeline* attach(hotfish::RenderPass* renderPass) override {
         definition();
         auto pass = dynamic_cast<IRenderPass*>(renderPass);
-        if (!pass || pass->activeGroup()->device != window)
-            throw std::logic_error("pipeline requires a render pass from the same window");
+        if (!pass || pass->activeGroup()->device != device)
+            throw std::logic_error("pipeline requires a render pass from the same device");
         hotfish::Subpass* subpass;
         if (renderPass->subpassCount() == 0)
             subpass = renderPass->addSubpass();
@@ -318,15 +318,15 @@ class VulkanPipelineBuilder : public IVulkanPipelineBuilder {
 
     hotfish::Pipeline* attach(hotfish::Window* window) override {
         definition();
-        if (window != this->window)
-            throw std::logic_error("pipeline requires a render pass from the same window");
+        if (!window || window != this->device->publicDevice())
+            throw std::logic_error("pipeline requires a render pass from the same device");
         return attach(dynamic_cast<hotfish::ResourceGroup*>(owner)->addRenderPass());
     }
 
     VulkanPipeline* build(ISubpass* subpass) {
         ltrace();
         auto pp = owner->own(std::make_unique<VulkanPipeline>(
-            window, subpass, std::move(def), std::move(disposeCallbacks)));
+            device, subpass, std::move(def), std::move(disposeCallbacks)));
         hf_dbg("pipeline", "{0}: Constructed pipeline {1}", this, pp);
         return pp;
     }
@@ -338,7 +338,7 @@ class VulkanPipelineBuilder : public IVulkanPipelineBuilder {
     }
 
    private:
-    IVulkanWindow* window;
+    IVulkanDevice* device;
     IResourceGroup* owner;
     std::unique_ptr<DeferredCreation> def;
     std::list<std::function<void(hotfish::Pipeline*)>> disposeCallbacks;
@@ -353,7 +353,7 @@ class VulkanPipelineBuilder : public IVulkanPipelineBuilder {
                                VkShaderStageFlagBits flags) {
         // SPIR-V capabilities precede the shader's other instructions.
         const auto words = std::span(shader.data(), shader.sizeBytes() / sizeof(uint32_t));
-        const auto& features = window->features;
+        const auto& features = device->features;
         for (size_t i = 5; i + 1 < words.size() && words[i] == ((2u << 16) | spv::OpCapability); i += 2) {
             const char* missing = nullptr;
             switch (words[i + 1]) {
@@ -378,7 +378,7 @@ class VulkanPipelineBuilder : public IVulkanPipelineBuilder {
         createInfo.codeSize = shader.sizeBytes();
         createInfo.pCode = shader.data();
         VkShaderModule shaderModule;
-        if (vkCreateShaderModule(window->vkDevice, &createInfo, nullptr,
+        if (vkCreateShaderModule(device->vkDevice, &createInfo, nullptr,
                                  &shaderModule) != VK_SUCCESS)
             throw std::runtime_error("failed to create shader module");
         definition().shaders.push_back(shaderModule);
@@ -488,7 +488,7 @@ class VulkanPipelineBuilder : public IVulkanPipelineBuilder {
     }
 };
 
-IVulkanPipelineBuilder* _newPipelineBuilder(IVulkanWindow* window,
+IVulkanPipelineBuilder* _newPipelineBuilder(IVulkanDevice* device,
                                       IResourceGroup* owner) {
-    return new VulkanPipelineBuilder(window, owner);
+    return new VulkanPipelineBuilder(device, owner);
 }

@@ -283,6 +283,7 @@ class Pipeline : public Resource {
     virtual ~Pipeline() = default;
 };
 
+class Device;
 class Window;
 
 /// Index of a binding within a pipeline or descriptor set.
@@ -636,7 +637,7 @@ struct ComputeDispatch {
     std::array<uint32_t, 3> groups = {1, 1, 1};
 };
 
-/// Completion of an asynchronous compute submission.
+/// Completion of an asynchronous GPU submission.
 class ComputeSubmission {
 public:
     virtual ~ComputeSubmission() = default;
@@ -977,6 +978,8 @@ class ResourceGroup {
     virtual Semaphore* createSemaphore(uint64_t initialValue = 0) = 0;
     /// Get the window associated with the resource group.
     virtual Window* window() = 0;
+    /// Get the device that owns this resource group.
+    virtual Device* ownerDevice() const { return nullptr; }
 };
 
 inline binding_t DescriptorSetBuilder::addData(
@@ -1001,9 +1004,9 @@ public:
     virtual void dispatch(const ComputeDispatch& command) {
         throw std::logic_error("compute is unavailable on this drawing context");
     }
-    /// Get the index of this frame's presentation image.
+    /// Get the index of this frame's presentation image, or -1 for a headless frame.
     virtual int swapchainIndex() const = 0;
-    /// Get the presentation framebuffer dimensions in pixels.
+    /// Get the presentation framebuffer size or the latest headless pass size in pixels.
     virtual Size2D framebufferSize() const = 0;
     /// Get the time at which recording of this frame began.
     virtual std::chrono::high_resolution_clock::time_point timestamp() const = 0;
@@ -1049,7 +1052,7 @@ public:
     virtual void drawVertices(uint32_t vertexCount, uint32_t instanceCount = 1, uint32_t firstVertex = 0, uint32_t firstInstance = 0) = 0;
     /// Draw primitives using the currently bound index buffer.
     virtual void drawIndices(uint32_t indexCount) = 0;
-    /// Submit the recorded commands and present the frame.
+    /// Submit the recorded commands. Window frames also present their image.
     virtual void present() = 0;
     /// Make this frame wait for the semaphore to reach the given timeline value.
     virtual void wait(Semaphore* semaphore, uint64_t value) = 0;
@@ -1077,6 +1080,14 @@ public:
     virtual void copyToTensor(Image& image, const tensor::TensorView& destination) {
         throw std::logic_error("render-to-tensor is unavailable on this drawing context");
     }
+    /// Submit the frame and return a GPU completion handle. Window frames also present their image.
+    virtual std::shared_ptr<ComputeSubmission> submit() {
+        throw std::logic_error("frame submission is unavailable on this drawing context");
+    }
+    /// Get the device that records this frame.
+    virtual Device* ownerDevice() const { return nullptr; }
+    /// Get the pixel size of a pass target before or during recording of the pass.
+    virtual Size2D renderTargetSize(const RenderPass& pass) const;
 
 protected:
     virtual ~DrawContext() {}
@@ -1352,11 +1363,23 @@ private:
     Value value;
 };
 
-/// A GPU device and root resource group. A headless device supports compute without a window.
+inline Size2D DrawContext::renderTargetSize(const RenderPass&) const {
+    return framebufferSize();
+}
+
+/// A GPU device and root resource group.
 class Device : public ResourceGroup {
 public:
     /// Create a headless Vulkan compute device.
     static HOTFISH_PUBLIC std::unique_ptr<Device> create(bool validation = false);
+    /// Create a headless Vulkan device with optional graphics support for image-backed render passes.
+    static HOTFISH_PUBLIC std::unique_ptr<Device> create(bool validation, bool graphics);
+    /// Acquire a frame for rendering. A headless frame requires an image-backed render pass.
+    virtual DrawContext* drawContext() {
+        throw std::logic_error("graphics frames are unavailable on this device");
+    }
+    /// Number of independently synchronized graphics frame slots on this device.
+    virtual int frameSlotCount() { return 0; }
     /// Submit compute work and wait for its completion.
     virtual void dispatch(const ComputeDispatch& command) {
         throw std::logic_error("compute is unavailable on this device");
@@ -1387,7 +1410,7 @@ class Window : public Device {
     /// Wait for outstanding device work to finish.
     void waitIdle() override = 0;
     /// Acquire a drawing context for the next frame.
-    virtual DrawContext* drawContext() = 0;
+    DrawContext* drawContext() override = 0;
     /// Get the highest multisample level supported by the device.
     virtual int maxMultisampleLevel() = 0;
     /// Get the number of images in the presentation swapchain.
@@ -1425,7 +1448,7 @@ class Window : public Device {
     }
 
     /// Number of frame slots, independent of the current number of swapchain images.
-    virtual int frameSlotCount() { return swapchainSize(); }
+    int frameSlotCount() override { return swapchainSize(); }
 
     /// Create a window and initialize its Vulkan device and presentation resources.
     static std::unique_ptr<Window> HOTFISH_PUBLIC create(
@@ -1433,15 +1456,15 @@ class Window : public Device {
         std::string_view title = "Hotfish demo", int width = 800, int height = 600);
 };
 
-/// Acquires a frame and presents it when the scope ends.
+/// Acquires a frame and submits it when the scope ends. A window frame also presents its image.
 struct DrawScope {
-    /// Acquire the next frame from the window.
-    DrawScope(Window* window) : context(window->drawContext()) {}
+    /// Acquire the next graphics frame from the device.
+    DrawScope(Device* device) : context(device->drawContext()) {}
     DrawScope(const DrawScope&) = delete;
     DrawScope& operator=(const DrawScope&) = delete;
-    /// Transfer responsibility for presenting the acquired frame.
+    /// Transfer responsibility for submitting the acquired frame.
     DrawScope(DrawScope&& other) noexcept : context(std::exchange(other.context, nullptr)) {}
-    /// Present the frame if it is still owned by this scope.
+    /// Submit the frame if it is still owned by this scope.
     ~DrawScope() noexcept(false) {
         if (std::uncaught_exceptions() == 0) {
             present();
@@ -1449,10 +1472,16 @@ struct DrawScope {
             try { present(); } catch (...) {}
         }
     }
-    /// Present the frame once and release the context held by this scope.
+    /// Submit the frame once and release the context held by this scope.
     void present() {
-        if (auto* frame = std::exchange(context, nullptr))
+        if (auto* frame = std::exchange(context, nullptr); frame && frame->isActive())
             frame->present();
+    }
+    /// Submit the frame and release the context, returning a GPU completion handle.
+    std::shared_ptr<ComputeSubmission> submit() {
+        if (auto* frame = std::exchange(context, nullptr))
+            return frame->submit();
+        throw std::logic_error("draw scope has no active frame");
     }
     /// Access the active drawing context.
     DrawContext& operator*() const {
@@ -1462,7 +1491,7 @@ struct DrawScope {
     }
     /// Access the context pointer held by this scope.
     DrawContext* operator->() { return context; }
-    /// Convert to the context pointer, which is null after presentation.
+    /// Convert to the context pointer, which is null after submitting through this scope.
     operator DrawContext* () { return context; }
 
    private:

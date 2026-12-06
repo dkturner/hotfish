@@ -76,13 +76,13 @@ class HOTFISH_LOCAL VulkanSubpass : public ISubpass {
 
 class HOTFISH_LOCAL VulkanRenderPass : public IRenderPass {
    public:
-    VulkanRenderPass(IVulkanWindow* window, int multisampleLevel, IVulkanImage* target)
+    VulkanRenderPass(IVulkanDevice* device, int multisampleLevel, IVulkanImage* target)
         : target(target) {
         ltrace();
-        this->window = window;
+        this->device = device;
         this->multisampleLevel =
-            std::clamp(multisampleLevel, 0, window->maxMultisampleLevel());
-        const auto& limits = window->vkDeviceProperties()->limits;
+            std::clamp(multisampleLevel, 0, 6);
+        const auto& limits = device->vkDeviceProperties()->limits;
         const auto counts = limits.framebufferColorSampleCounts & limits.framebufferDepthSampleCounts;
         while (this->multisampleLevel > 0 && !(counts & getMultisampleBits(this->multisampleLevel)))
             --this->multisampleLevel;
@@ -121,27 +121,31 @@ class HOTFISH_LOCAL VulkanRenderPass : public IRenderPass {
 
     void finalize() override {
         activeGroup();
-        if (target)
+        if (target) {
             ensureFormat(target->format());
-        else
-            ensureFinalized(*window->swapchain());
+        } else {
+            auto* window = dynamic_cast<IVulkanWindow*>(device);
+            ensureFinalized(window ? window->swapchain() : nullptr);
+        }
         for (auto pipeline : pipelines)
             pipeline->construct();
     }
 
-    void ensureFinalized(ISwapchain& swapchain) override {
-        ensureFormat(target ? target->format() : swapchain.vkImageFormat());
+    void ensureFinalized(ISwapchain* swapchain) override {
+        if (!target && !swapchain)
+            throw std::logic_error("rendering without presentation requires an image-backed pass");
+        ensureFormat(target ? target->format() : swapchain->vkImageFormat());
     }
 
     void ensureFormat(VkFormat format) {
         if (renderPass != VK_NULL_HANDLE && imageFormat == format)
             return;
-        // Window finishes old graphics work before starting a new generation.
+        // The window finishes old graphics work before starting a new generation.
         if (renderPass != VK_NULL_HANDLE) {
             for (auto pipeline : pipelines)
                 pipeline->invalidate();
             framebuffers.reset();
-            vkDestroyRenderPass(window->vkDevice, renderPass, nullptr);
+            vkDestroyRenderPass(device->vkDevice, renderPass, nullptr);
             renderPass = VK_NULL_HANDLE;
         }
         createRenderPass(format);
@@ -151,11 +155,11 @@ class HOTFISH_LOCAL VulkanRenderPass : public IRenderPass {
     VkRenderPass vkRenderPass() override { return renderPass; }
     IVulkanImage* targetImage() const override { return target; }
 
-    VkFramebuffer vkFramebuffer(ISwapchain& swapchain, int imageIndex) override {
+    VkFramebuffer vkFramebuffer(ISwapchain* swapchain, int imageIndex) override {
         return framebufferArray(swapchain).framebuffers.at(imageIndex);
     }
 
-    VkImageView inputAttachmentView(ISwapchain& swapchain, int subpassIndex,
+    VkImageView inputAttachmentView(ISwapchain* swapchain, int subpassIndex,
                                     hotfish::PipelineAttachmentType type,
                                     unsigned index, int imageIndex) override {
         auto it = subpassInputAttachments.find(subpassIndex);
@@ -199,7 +203,7 @@ protected:
     void dispose(bool disposing) override {
         ltrace();
         framebuffers.reset();
-        vkDestroyRenderPass(window->vkDevice, renderPass, nullptr);
+        vkDestroyRenderPass(device->vkDevice, renderPass, nullptr);
     }
 
 private:
@@ -223,7 +227,8 @@ private:
                 static_cast<uint32_t>(owner->target->width()), static_cast<uint32_t>(owner->target->height())}),
               generation(swapchain ? swapchain->id : 0) {
             try {
-                const auto count = swapchain ? swapchain->size() : owner->target->layerCount();
+                const auto layers = owner->target ? owner->target->layerCount() : 0;
+                const auto count = swapchain ? swapchain->size() : layers * owner->device->publicDevice()->frameSlotCount();
                 framebuffers.resize(count);
                 views.resize(count);
                 for (uint32_t i = 0; i < count; ++i) {
@@ -234,7 +239,7 @@ private:
                         if (swapchain && attachment.finalLayout == VK_IMAGE_LAYOUT_PRESENT_SRC_KHR)
                             view = swapchain->vkImageView(i);
                         else if (!swapchain && j == owner->targetAttachment)
-                            view = createTargetView(i);
+                            view = createTargetView(i % layers);
                         else
                             view = createTransientImage(attachment);
                         attachments.push_back(view);
@@ -249,7 +254,7 @@ private:
                         .layers = 1,
                     };
                     guard_config("creating a framebuffer",
-                                 vkCreateFramebuffer(owner->window->vkDevice, &info, nullptr, &framebuffers[i]));
+                                 vkCreateFramebuffer(owner->device->vkDevice, &info, nullptr, &framebuffers[i]));
                 }
                 if (swapchain)
                     swapchain->attach(this);
@@ -263,13 +268,13 @@ private:
 
     protected:
         void dispose(bool disposing) override {
-            auto* window = owner->window;
+            auto* device = owner->device;
             for (auto framebuffer : framebuffers)
-                vkDestroyFramebuffer(window->vkDevice, framebuffer, nullptr);
+                vkDestroyFramebuffer(device->vkDevice, framebuffer, nullptr);
             for (const auto& allocation : images) {
-                vkDestroyImageView(window->vkDevice, allocation.view, nullptr);
+                vkDestroyImageView(device->vkDevice, allocation.view, nullptr);
                 if (allocation.image != VK_NULL_HANDLE)
-                    vmaDestroyImage(window->allocMgr()->allocator, allocation.image, allocation.allocation);
+                    vmaDestroyImage(device->allocMgr()->allocator, allocation.image, allocation.allocation);
             }
         }
 
@@ -284,7 +289,7 @@ private:
                 .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, layer, 1},
             };
             guard_config("creating a render target view",
-                vkCreateImageView(owner->window->vkDevice, &info, nullptr, &view));
+                vkCreateImageView(owner->device->vkDevice, &info, nullptr, &view));
             return view;
         }
 
@@ -320,7 +325,7 @@ private:
             VmaAllocationCreateInfo allocInfo{};
             allocInfo.usage = VMA_MEMORY_USAGE_AUTO;
             guard_config("creating transient image for render pass (vmaCreateImage)",
-                vmaCreateImage(owner->window->allocMgr()->allocator, &imageInfo,
+                vmaCreateImage(owner->device->allocMgr()->allocator, &imageInfo,
                                &allocInfo, &alloc.image, &alloc.allocation,
                                nullptr));
             VkImageViewCreateInfo viewInfo{};
@@ -334,13 +339,13 @@ private:
             viewInfo.subresourceRange.baseArrayLayer = 0;
             viewInfo.subresourceRange.layerCount = 1;
             guard_config("creating view for transient image for render pass (vkCreateImageView)",
-                vkCreateImageView(owner->window->vkDevice, &viewInfo, nullptr,
+                vkCreateImageView(owner->device->vkDevice, &viewInfo, nullptr,
                                   &alloc.view));
             return alloc.view;
         }
     };
 
-    IVulkanWindow* window;
+    IVulkanDevice* device;
     VkRenderPass renderPass;
     std::list<VulkanSubpass> subpasses;
     std::vector<IVulkanPipeline*> pipelines;
@@ -355,10 +360,10 @@ private:
     bool requireSelfInput = false;
     int multisampleLevel;
 
-    FramebufferArray& framebufferArray(ISwapchain& swapchain) {
-        if (!framebuffers || (!target && framebuffers->generation != swapchain.id)) {
+    FramebufferArray& framebufferArray(ISwapchain* swapchain) {
+        if (!framebuffers || (!target && framebuffers->generation != swapchain->id)) {
             framebuffers.reset();
-            framebuffers = std::make_unique<FramebufferArray>(this, target ? nullptr : &swapchain);
+            framebuffers = std::make_unique<FramebufferArray>(this, target ? nullptr : swapchain);
         }
         return *framebuffers;
     }
@@ -408,7 +413,7 @@ private:
         });
         attachmentUsage.push_back(VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
         auto depthAttachment = &attachments.emplace_back(VkAttachmentDescription {
-            .format = window->preferredDepthFormat(),
+            .format = device->preferredDepthFormat(),
             .samples = msaaSamples,
             .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
             .storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
@@ -597,7 +602,7 @@ private:
             .pDependencies = dependencies.data(),
         };
         guard_config("creating render pass (vkCreateRenderPass)",
-            vkCreateRenderPass(window->vkDevice, &renderPassInfo, nullptr,
+            vkCreateRenderPass(device->vkDevice, &renderPassInfo, nullptr,
                                &this->renderPass));
     }
 
@@ -742,6 +747,6 @@ private:
 */
 };
 
-IRenderPass* _newRenderPass(IVulkanWindow* window, int multisampleLevel, IVulkanImage* target) {
-    return new VulkanRenderPass(window, multisampleLevel, target);
+IRenderPass* _newRenderPass(IVulkanDevice* device, int multisampleLevel, IVulkanImage* target) {
+    return new VulkanRenderPass(device, multisampleLevel, target);
 }

@@ -21,7 +21,7 @@ public:
 
     std::unique_ptr<hotfish::PipelineBuilder> addPipeline() override {
         ensureValidState();
-        auto pb = _newPipelineBuilder(requireWindow(), this);
+        auto pb = _newPipelineBuilder(requireGraphics(), this);
         attach(pb);
         return std::unique_ptr<hotfish::PipelineBuilder>(pb);
     }
@@ -34,22 +34,24 @@ public:
 
     std::unique_ptr<hotfish::DescriptorSetBuilder> addDescriptorSet() override {
         ensureValidState();
-        auto db = _newDescriptorSetBuilder(requireWindow(), this, this);
+        auto db = _newDescriptorSetBuilder(requireGraphics(), this, this);
         attach(db);
         return std::unique_ptr<hotfish::DescriptorSetBuilder>(db);
     }
 
     hotfish::RenderPass* addRenderPass(int multisampleLevel) override {
         ensureValidState();
-        return own(std::unique_ptr<IRenderPass>(_newRenderPass(requireWindow(), multisampleLevel)));
+        if (!window())
+            throw std::logic_error("a presentation pass requires a window; specify an image target");
+        return own(std::unique_ptr<IRenderPass>(_newRenderPass(device, multisampleLevel)));
     }
 
     hotfish::RenderPass* addRenderPass(hotfish::Image* target) override {
         ensureValidState();
         auto* image = dynamic_cast<IVulkanImage*>(target);
         if (!image || !image->renderTarget || image->activeGroup()->device != device)
-            throw std::invalid_argument("render pass requires an allocated target image from this window");
-        return own(std::unique_ptr<IRenderPass>(_newRenderPass(requireWindow(), 0, image)));
+            throw std::invalid_argument("render pass requires an allocated target image from this device");
+        return own(std::unique_ptr<IRenderPass>(_newRenderPass(requireGraphics(), 0, image)));
     }
 
     hotfish::Buffer* allocateBuffer(size_t size, hotfish::BufferUsage usage) override {
@@ -59,7 +61,7 @@ public:
 
     hotfish::Image* allocateImage(uint32_t width, uint32_t height, hotfish::ImageFormat format, bool cubemap) override {
         ensureValidState();
-        return own(std::unique_ptr<IVulkanImage>(_allocateImage(requireWindow(), width, height, format, cubemap)));
+        return own(std::unique_ptr<IVulkanImage>(_allocateImage(requireGraphics(), width, height, format, cubemap)));
     }
 
     hotfish::Image* loadImage(std::istream& stream) override {
@@ -84,14 +86,15 @@ public:
         return own(std::unique_ptr<ISemaphore>(_newSemaphore(device, this, initialValue)));
     }
 
+    hotfish::Device* ownerDevice() const override { return device->publicDevice(); }
+
    private:
     IVulkanWindow* window() override { return dynamic_cast<IVulkanWindow*>(device); }
 
-    IVulkanWindow* requireWindow() {
-        auto* owner = window();
-        if (!owner)
-            throw std::logic_error("graphics pipeline resources require a window");
-        return owner;
+    IVulkanDevice* requireGraphics() {
+        if (!device->supportsGraphics())
+            throw std::logic_error("graphics resources require a graphics-capable device");
+        return device;
     }
 };
 
@@ -182,6 +185,179 @@ static VkInstance createInstance(const char* title, bool validation,
     return instance;
 }
 
+static VkFormat chooseDepthFormat(VkPhysicalDevice device) {
+    VkFormat candidates[] = {
+        VK_FORMAT_D32_SFLOAT,
+        VK_FORMAT_D32_SFLOAT_S8_UINT,
+        VK_FORMAT_D24_UNORM_S8_UINT,
+        VK_FORMAT_D16_UNORM,
+    };
+    for (auto format : candidates) {
+        VkFormatProperties props;
+        vkGetPhysicalDeviceFormatProperties(device, format, &props);
+        if ((props.optimalTilingFeatures & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT) != 0)
+            return format;
+    }
+    return VK_FORMAT_UNDEFINED;
+}
+
+static bool createGraphicsDevice(IVulkanDevice& owner, VkPhysicalDevice device,
+                                 std::span<const uint32_t> queueFamilies, bool presentation) {
+    uint32_t extensionCount = 0;
+    guard_config("counting graphics device extensions",
+                 vkEnumerateDeviceExtensionProperties(device, nullptr, &extensionCount, nullptr));
+    std::vector<VkExtensionProperties> availableExtensions(extensionCount);
+    guard_config("enumerating graphics device extensions",
+                 vkEnumerateDeviceExtensionProperties(device, nullptr, &extensionCount, availableExtensions.data()));
+    availableExtensions.resize(extensionCount);
+    const auto hasExtension = [&](std::string_view name) {
+        return std::ranges::any_of(availableExtensions, [&](const auto& extension) {
+            return extension.extensionName == name;
+        });
+    };
+    if (presentation && !hasExtension(VK_KHR_SWAPCHAIN_EXTENSION_NAME))
+        return false;
+    std::vector<const char*> extensions;
+    if (presentation)
+        extensions.push_back(VK_KHR_SWAPCHAIN_EXTENSION_NAME);
+    const bool hasRobustness2 = hasExtension(VK_EXT_ROBUSTNESS_2_EXTENSION_NAME);
+    const bool hasBarycentrics = hasExtension(VK_KHR_FRAGMENT_SHADER_BARYCENTRIC_EXTENSION_NAME);
+    VkPhysicalDeviceRobustness2FeaturesEXT robustness{
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT,
+    };
+    VkPhysicalDeviceFragmentShaderBarycentricFeaturesKHR barycentrics{
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADER_BARYCENTRIC_FEATURES_KHR,
+    };
+    VkPhysicalDeviceVulkan12Features available12{
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,
+    };
+    if (hasRobustness2) {
+        robustness.pNext = available12.pNext;
+        available12.pNext = &robustness;
+    }
+    if (hasBarycentrics) {
+        barycentrics.pNext = available12.pNext;
+        available12.pNext = &barycentrics;
+    }
+    VkPhysicalDevice16BitStorageFeatures available16{
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_16BIT_STORAGE_FEATURES,
+        .pNext = &available12,
+    };
+    VkPhysicalDeviceFeatures2 available{
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
+        .pNext = &available16,
+    };
+    vkGetPhysicalDeviceFeatures2(device, &available);
+    if (!available12.timelineSemaphore)
+        return false;
+
+    VkPhysicalDeviceVulkan12Features enabled12{
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,
+        .shaderFloat16 = available12.shaderFloat16,
+        .shaderInt8 = available12.shaderInt8,
+        .descriptorBindingPartiallyBound = available12.descriptorBindingPartiallyBound,
+        .runtimeDescriptorArray = available12.runtimeDescriptorArray,
+        .timelineSemaphore = VK_TRUE,
+    };
+    if (robustness.nullDescriptor) {
+        extensions.push_back(VK_EXT_ROBUSTNESS_2_EXTENSION_NAME);
+        robustness.robustBufferAccess2 = VK_FALSE;
+        robustness.robustImageAccess2 = VK_FALSE;
+        robustness.pNext = enabled12.pNext;
+        enabled12.pNext = &robustness;
+    }
+    if (barycentrics.fragmentShaderBarycentric) {
+        extensions.push_back(VK_KHR_FRAGMENT_SHADER_BARYCENTRIC_EXTENSION_NAME);
+        barycentrics.pNext = enabled12.pNext;
+        enabled12.pNext = &barycentrics;
+    }
+    VkExternalSemaphoreHandleTypeFlags cudaSemaphoreHandles = 0;
+#ifdef BUILD_CUDA_SUPPORT
+#ifdef _WIN64
+    constexpr auto externalMemory = VK_KHR_EXTERNAL_MEMORY_WIN32_EXTENSION_NAME;
+    constexpr auto externalSemaphore = VK_KHR_EXTERNAL_SEMAPHORE_WIN32_EXTENSION_NAME;
+    constexpr VkExternalSemaphoreHandleTypeFlagBits handleTypes[] = {
+        VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_WIN32_BIT,
+        VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_WIN32_KMT_BIT,
+    };
+#else
+    constexpr auto externalMemory = VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME;
+    constexpr auto externalSemaphore = VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME;
+    constexpr VkExternalSemaphoreHandleTypeFlagBits handleTypes[] = {
+        VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_FD_BIT,
+    };
+#endif
+    if (hasExtension(externalMemory) && hasExtension(externalSemaphore)) {
+        extensions.push_back(externalMemory);
+        extensions.push_back(externalSemaphore);
+        VkSemaphoreTypeCreateInfo timeline{
+            .sType = VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO,
+            .semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE,
+        };
+        for (auto handleType : handleTypes) {
+            VkPhysicalDeviceExternalSemaphoreInfo info{
+                .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_SEMAPHORE_INFO,
+                .pNext = &timeline, .handleType = handleType,
+            };
+            VkExternalSemaphoreProperties caps{
+                .sType = VK_STRUCTURE_TYPE_EXTERNAL_SEMAPHORE_PROPERTIES,
+            };
+            vkGetPhysicalDeviceExternalSemaphoreProperties(device, &info, &caps);
+            if (caps.externalSemaphoreFeatures & VK_EXTERNAL_SEMAPHORE_FEATURE_EXPORTABLE_BIT) {
+                cudaSemaphoreHandles = handleType;
+                break;
+            }
+        }
+    }
+#endif
+    VkPhysicalDevice16BitStorageFeatures enabled16{
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_16BIT_STORAGE_FEATURES,
+        .pNext = &enabled12,
+        .storageBuffer16BitAccess = available16.storageBuffer16BitAccess,
+        .uniformAndStorageBuffer16BitAccess = available16.uniformAndStorageBuffer16BitAccess,
+    };
+    const VkPhysicalDeviceFeatures2 enabled{
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
+        .pNext = &enabled16,
+        .features = {
+            .robustBufferAccess = available.features.robustBufferAccess,
+            .samplerAnisotropy = available.features.samplerAnisotropy,
+            .shaderSampledImageArrayDynamicIndexing = available.features.shaderSampledImageArrayDynamicIndexing,
+            .shaderInt16 = available.features.shaderInt16,
+        },
+    };
+
+    const float priority = 1;
+    std::vector<VkDeviceQueueCreateInfo> queueInfos;
+    for (auto family : queueFamilies)
+        queueInfos.push_back({.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
+                              .queueFamilyIndex = family, .queueCount = 1, .pQueuePriorities = &priority});
+    const VkDeviceCreateInfo createInfo{
+        .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
+        .pNext = &enabled,
+        .queueCreateInfoCount = static_cast<uint32_t>(queueInfos.size()),
+        .pQueueCreateInfos = queueInfos.data(),
+        .enabledExtensionCount = static_cast<uint32_t>(extensions.size()),
+        .ppEnabledExtensionNames = extensions.data(),
+    };
+    VkDevice logical;
+    const auto result = vkCreateDevice(device, &createInfo, nullptr, &logical);
+    if (result == VK_ERROR_FEATURE_NOT_PRESENT || result == VK_ERROR_EXTENSION_NOT_PRESENT ||
+        result == VK_ERROR_INITIALIZATION_FAILED)
+        return false;
+    guard_config("creating graphics device", result);
+    owner.vkDevice = logical;
+    owner.features = {
+        .samplerAnisotropy = enabled.features.samplerAnisotropy != VK_FALSE,
+        .nullDescriptor = robustness.nullDescriptor != VK_FALSE,
+        .runtimeDescriptorArray = enabled12.runtimeDescriptorArray != VK_FALSE,
+        .sampledImageArrayDynamicIndexing = enabled.features.shaderSampledImageArrayDynamicIndexing != VK_FALSE,
+        .fragmentShaderBarycentric = barycentrics.fragmentShaderBarycentric != VK_FALSE,
+        .cudaSemaphoreHandles = cudaSemaphoreHandles,
+    };
+    return true;
+}
+
 class VulkanWindow : public BaseResourceGroup<IVulkanWindow> {
 public:
     VulkanWindow(const char* title, int desiredWidth, int desiredHeight, hotfish::WindowCreateFlags flags) :
@@ -226,7 +402,7 @@ public:
                 pointerFrame.push_back(*pointer);
         for (auto dc : dcPool)
             dc->collectCompleted();
-        _collectCompute(*this);
+        _collectSubmissions(*this);
     }
 
     void close() override {
@@ -371,7 +547,7 @@ public:
         guard_config("waiting for the window device", vkDeviceWaitIdle(vkDevice));
         for (auto dc : dcPool)
             dc->collectCompleted();
-        _retireCompute(*this);
+        _retireSubmissions(*this);
     }
 
     void dispatch(const hotfish::ComputeDispatch& command) override {
@@ -380,7 +556,7 @@ public:
 
     void dispatchBatch(std::span<const hotfish::ComputeDispatch> commands) override {
         submitCompute(commands)->wait();
-        _collectCompute(*this);
+        _collectSubmissions(*this);
     }
 
     std::shared_ptr<hotfish::ComputeSubmission> submitCompute(
@@ -428,7 +604,7 @@ public:
 protected:
     void dispose(bool disposing) override {
         ltrace();
-        _retireCompute(*this);
+        _retireSubmissions(*this);
         for (auto dc : dcPool)
             if (dc)
                 dc->dispose();
@@ -596,21 +772,6 @@ private:
     bool tryCreateDevice(VkPhysicalDevice device, const VkPhysicalDeviceProperties& properties) {
         if (properties.apiVersion < VK_API_VERSION_1_3)
             return false;
-
-        uint32_t extensionCount = 0;
-        guard_config("counting window device extensions",
-                     vkEnumerateDeviceExtensionProperties(device, nullptr, &extensionCount, nullptr));
-        std::vector<VkExtensionProperties> availableExtensions(extensionCount);
-        guard_config("enumerating window device extensions",
-                     vkEnumerateDeviceExtensionProperties(device, nullptr, &extensionCount, availableExtensions.data()));
-        availableExtensions.resize(extensionCount);
-        const auto hasExtension = [&](std::string_view name) {
-            return std::ranges::any_of(availableExtensions, [&](const auto& extension) {
-                return extension.extensionName == name;
-            });
-        };
-        if (!hasExtension(VK_KHR_SWAPCHAIN_EXTENSION_NAME))
-            return false;
         auto indices = findQueueFamilies(device);
         if (!indices.isComplete())
             return false;
@@ -618,151 +779,14 @@ private:
         const auto depth = chooseDepthFormat(device);
         if (support.formats.empty() || support.presentModes.empty() || depth == VK_FORMAT_UNDEFINED)
             return false;
-
-        std::vector<const char*> extensions{VK_KHR_SWAPCHAIN_EXTENSION_NAME};
-        const bool hasRobustness2 = hasExtension(VK_EXT_ROBUSTNESS_2_EXTENSION_NAME);
-        const bool hasBarycentrics = hasExtension(VK_KHR_FRAGMENT_SHADER_BARYCENTRIC_EXTENSION_NAME);
-        VkPhysicalDeviceRobustness2FeaturesEXT robustness{
-            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT,
-        };
-        VkPhysicalDeviceFragmentShaderBarycentricFeaturesKHR barycentrics{
-            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADER_BARYCENTRIC_FEATURES_KHR,
-        };
-        VkPhysicalDeviceVulkan12Features available12{
-            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,
-        };
-        if (hasRobustness2) {
-            robustness.pNext = available12.pNext;
-            available12.pNext = &robustness;
-        }
-        if (hasBarycentrics) {
-            barycentrics.pNext = available12.pNext;
-            available12.pNext = &barycentrics;
-        }
-        VkPhysicalDevice16BitStorageFeatures available16{
-            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_16BIT_STORAGE_FEATURES,
-            .pNext = &available12,
-        };
-        VkPhysicalDeviceFeatures2 available{
-            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
-            .pNext = &available16,
-        };
-        vkGetPhysicalDeviceFeatures2(device, &available);
-        if (!available12.timelineSemaphore)
+        const std::array families{indices.graphicsFamily.value(), indices.presentFamily.value()};
+        const auto count = indices.graphicsFamily == indices.presentFamily ? 1 : 2;
+        if (!createGraphicsDevice(*this, device, std::span(families).first(count), true))
             return false;
-
-        VkPhysicalDeviceVulkan12Features enabled12{
-            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,
-            .shaderFloat16 = available12.shaderFloat16,
-            .shaderInt8 = available12.shaderInt8,
-            .descriptorBindingPartiallyBound = available12.descriptorBindingPartiallyBound,
-            .runtimeDescriptorArray = available12.runtimeDescriptorArray,
-            .timelineSemaphore = VK_TRUE,
-        };
-        if (robustness.nullDescriptor) {
-            extensions.push_back(VK_EXT_ROBUSTNESS_2_EXTENSION_NAME);
-            robustness.robustBufferAccess2 = VK_FALSE;
-            robustness.robustImageAccess2 = VK_FALSE;
-            robustness.pNext = enabled12.pNext;
-            enabled12.pNext = &robustness;
-        }
-        if (barycentrics.fragmentShaderBarycentric) {
-            extensions.push_back(VK_KHR_FRAGMENT_SHADER_BARYCENTRIC_EXTENSION_NAME);
-            barycentrics.pNext = enabled12.pNext;
-            enabled12.pNext = &barycentrics;
-        }
-        VkExternalSemaphoreHandleTypeFlags cudaSemaphoreHandles = 0;
-#ifdef BUILD_CUDA_SUPPORT
-#ifdef _WIN64
-        constexpr auto externalMemory = VK_KHR_EXTERNAL_MEMORY_WIN32_EXTENSION_NAME;
-        constexpr auto externalSemaphore = VK_KHR_EXTERNAL_SEMAPHORE_WIN32_EXTENSION_NAME;
-        constexpr VkExternalSemaphoreHandleTypeFlagBits handleTypes[] = {
-            VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_WIN32_BIT,
-            VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_WIN32_KMT_BIT,
-        };
-#else
-        constexpr auto externalMemory = VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME;
-        constexpr auto externalSemaphore = VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME;
-        constexpr VkExternalSemaphoreHandleTypeFlagBits handleTypes[] = {
-            VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_FD_BIT,
-        };
-#endif
-        if (hasExtension(externalMemory) && hasExtension(externalSemaphore)) {
-            extensions.push_back(externalMemory);
-            extensions.push_back(externalSemaphore);
-            VkSemaphoreTypeCreateInfo timeline{
-                .sType = VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO,
-                .semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE,
-            };
-            for (auto handleType : handleTypes) {
-                VkPhysicalDeviceExternalSemaphoreInfo info{
-                    .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_SEMAPHORE_INFO,
-                    .pNext = &timeline, .handleType = handleType,
-                };
-                VkExternalSemaphoreProperties caps{
-                    .sType = VK_STRUCTURE_TYPE_EXTERNAL_SEMAPHORE_PROPERTIES,
-                };
-                vkGetPhysicalDeviceExternalSemaphoreProperties(device, &info, &caps);
-                if (caps.externalSemaphoreFeatures & VK_EXTERNAL_SEMAPHORE_FEATURE_EXPORTABLE_BIT) {
-                    cudaSemaphoreHandles = handleType;
-                    break;
-                }
-            }
-        }
-#endif
-        VkPhysicalDevice16BitStorageFeatures enabled16{
-            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_16BIT_STORAGE_FEATURES,
-            .pNext = &enabled12,
-            .storageBuffer16BitAccess = available16.storageBuffer16BitAccess,
-            .uniformAndStorageBuffer16BitAccess = available16.uniformAndStorageBuffer16BitAccess,
-        };
-        const VkPhysicalDeviceFeatures2 enabled{
-            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
-            .pNext = &enabled16,
-            .features = {
-                .robustBufferAccess = available.features.robustBufferAccess,
-                .samplerAnisotropy = available.features.samplerAnisotropy,
-                .shaderSampledImageArrayDynamicIndexing = available.features.shaderSampledImageArrayDynamicIndexing,
-                .shaderInt16 = available.features.shaderInt16,
-            },
-        };
-
-        const float priority = 1;
-        VkDeviceQueueCreateInfo queueInfos[]{
-            {.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
-             .queueFamilyIndex = indices.graphicsFamily.value(), .queueCount = 1, .pQueuePriorities = &priority},
-            {.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
-             .queueFamilyIndex = indices.presentFamily.value(), .queueCount = 1, .pQueuePriorities = &priority},
-        };
-        const VkDeviceCreateInfo createInfo{
-            .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
-            .pNext = &enabled,
-            .queueCreateInfoCount = indices.graphicsFamily == indices.presentFamily ? 1u : 2u,
-            .pQueueCreateInfos = queueInfos,
-            .enabledExtensionCount = static_cast<uint32_t>(extensions.size()),
-            .ppEnabledExtensionNames = extensions.data(),
-        };
-        VkDevice logical;
-        const auto result = vkCreateDevice(device, &createInfo, nullptr, &logical);
-        if (result == VK_ERROR_FEATURE_NOT_PRESENT || result == VK_ERROR_EXTENSION_NOT_PRESENT ||
-            result == VK_ERROR_INITIALIZATION_FAILED) {
-            hf_dbg("window", "Could not initialize Vulkan device {0} ({1})", properties.deviceName, static_cast<int>(result));
-            return false;
-        }
-        guard_config("creating window Vulkan device", result);
-        vkDevice = logical;
         physicalDevice = device;
         deviceProperties = properties;
         queueIndices = indices;
         depthFormat = depth;
-        features = {
-            .samplerAnisotropy = enabled.features.samplerAnisotropy != VK_FALSE,
-            .nullDescriptor = robustness.nullDescriptor != VK_FALSE,
-            .runtimeDescriptorArray = enabled12.runtimeDescriptorArray != VK_FALSE,
-            .sampledImageArrayDynamicIndexing = enabled.features.shaderSampledImageArrayDynamicIndexing != VK_FALSE,
-            .fragmentShaderBarycentric = barycentrics.fragmentShaderBarycentric != VK_FALSE,
-            .cudaSemaphoreHandles = cudaSemaphoreHandles,
-        };
         return true;
     }
 
@@ -841,22 +865,6 @@ private:
             i++;
         }
         return indices;
-    }
-
-    VkFormat chooseDepthFormat(VkPhysicalDevice device) {
-        VkFormat candidates[] = {
-            VK_FORMAT_D32_SFLOAT,
-            VK_FORMAT_D32_SFLOAT_S8_UINT,
-            VK_FORMAT_D24_UNORM_S8_UINT,
-            VK_FORMAT_D16_UNORM,
-        };
-        for (auto format : candidates) {
-            VkFormatProperties props;
-            vkGetPhysicalDeviceFormatProperties(device, format, &props);
-            if ((props.optimalTilingFeatures & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT) != 0)
-                return format;
-        }
-        return VK_FORMAT_UNDEFINED;
     }
 
     void ensureValidSwapchain() {
@@ -959,9 +967,9 @@ private:
 
 class HeadlessDevice final : public BaseResourceGroup<hotfish::Device>, public IVulkanDevice {
 public:
-    explicit HeadlessDevice(bool validation) : BaseResourceGroup(this) {
+    HeadlessDevice(bool validation, bool graphics) : BaseResourceGroup(this), graphics(graphics) {
         try {
-            instance = createInstance("Hotfish compute", validation);
+            instance = createInstance(graphics ? "Hotfish offscreen" : "Hotfish compute", validation);
             uint32_t count = 0;
             guard_config("enumerating Vulkan devices", vkEnumeratePhysicalDevices(instance, &count, nullptr));
             std::vector<VkPhysicalDevice> devices(count);
@@ -970,7 +978,8 @@ public:
                 if (initialize(physical))
                     return;
             }
-            throw hotfish::feature_not_available("no Vulkan compute device found", VK_ERROR_FEATURE_NOT_PRESENT);
+            throw hotfish::feature_not_available(graphics ? "no Vulkan graphics and compute device found"
+                                                          : "no Vulkan compute device found", VK_ERROR_FEATURE_NOT_PRESENT);
         } catch (...) {
             IResourceOwner::dispose();
             throw;
@@ -989,6 +998,24 @@ public:
     VkCommandPool vkCommandPool() override { return pool; }
     VkPhysicalDevice vkPhysicalDevice() override { return physicalDevice; }
     uint32_t vkGraphicsQueueFamily() const override { return queueFamily; }
+    bool supportsGraphics() const override { return graphics; }
+    VkFormat preferredDepthFormat() override { return depthFormat; }
+    int frameSlotCount() override { return static_cast<int>(frames.size()); }
+
+    hotfish::DrawContext* drawContext() override {
+        ensureValidState();
+        if (frames.empty())
+            throw std::logic_error("graphics frames require a graphics-capable device");
+        auto& frame = frames[nextFrame];
+        frame->beginRecording(nullptr);
+        nextFrame = (nextFrame + 1) % frames.size();
+        return frame.get();
+    }
+
+    void requireNoActiveFrame() const override {
+        if (std::ranges::any_of(frames, [](const auto& frame) { return frame->isRecording(); }))
+            throw std::logic_error("finish recording active frames before handing off a buffer");
+    }
 
     void dispatch(const hotfish::ComputeDispatch& command) override {
         dispatchBatch({&command, 1});
@@ -996,7 +1023,7 @@ public:
 
     void dispatchBatch(std::span<const hotfish::ComputeDispatch> commands) override {
         submitCompute(commands)->wait();
-        _collectCompute(*this);
+        _collectSubmissions(*this);
     }
 
     std::shared_ptr<hotfish::ComputeSubmission> submitCompute(
@@ -1006,23 +1033,71 @@ public:
     }
 
     void waitIdle() override {
-        guard_config("waiting for the compute device", vkDeviceWaitIdle(vkDevice));
-        _retireCompute(*this);
+        ensureValidState();
+        guard_config("waiting for the headless device", vkDeviceWaitIdle(vkDevice));
+        for (const auto& frame : frames)
+            frame->collectCompleted();
+        _retireSubmissions(*this);
     }
 
 private:
+    const bool graphics;
     VkInstance instance = VK_NULL_HANDLE;
     VkQueue queue = VK_NULL_HANDLE;
     VkCommandPool pool = VK_NULL_HANDLE;
     VkPhysicalDevice physicalDevice = VK_NULL_HANDLE;
     uint32_t queueFamily = 0;
     VkPhysicalDeviceProperties properties{};
+    VkFormat depthFormat = VK_FORMAT_UNDEFINED;
     std::unique_ptr<AllocationManager> allocator;
+    std::vector<std::unique_ptr<IDrawContext>> frames;
+    size_t nextFrame = 0;
 
     bool initialize(VkPhysicalDevice physical) {
         vkGetPhysicalDeviceProperties(physical, &properties);
         if (properties.apiVersion < VK_API_VERSION_1_3)
             return false;
+        uint32_t count = 0;
+        vkGetPhysicalDeviceQueueFamilyProperties(physical, &count, nullptr);
+        std::vector<VkQueueFamilyProperties> queues(count);
+        vkGetPhysicalDeviceQueueFamilyProperties(physical, &count, queues.data());
+        const VkQueueFlags required = graphics ? VK_QUEUE_COMPUTE_BIT | VK_QUEUE_GRAPHICS_BIT : VK_QUEUE_COMPUTE_BIT;
+        auto family = std::ranges::find_if(queues, [required](const auto& candidate) {
+            return (candidate.queueFlags & required) == required;
+        });
+        if (family == queues.end())
+            return false;
+        const auto index = static_cast<uint32_t>(family - queues.begin());
+        if (graphics) {
+            depthFormat = chooseDepthFormat(physical);
+            if (depthFormat == VK_FORMAT_UNDEFINED || !createGraphicsDevice(*this, physical, std::span(&index, 1), false))
+                return false;
+        } else if (!createComputeDevice(physical, index)) {
+            return false;
+        }
+        physicalDevice = physical;
+        queueFamily = index;
+        vkGetDeviceQueue(vkDevice, index, 0, &queue);
+        VkCommandPoolCreateInfo poolInfo{
+            .sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
+            .flags = graphics ? VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT : VK_COMMAND_POOL_CREATE_TRANSIENT_BIT,
+            .queueFamilyIndex = index,
+        };
+        guard_config("creating the headless command pool", vkCreateCommandPool(vkDevice, &poolInfo, nullptr, &pool));
+        allocator = std::make_unique<AllocationManager>(instance, vkDevice, physical, queue, pool);
+        if (graphics) {
+            constexpr uint32_t frameSlots = 2;
+            frames.reserve(frameSlots);
+            for (uint32_t slot = 0; slot < frameSlots; ++slot) {
+                auto frame = std::unique_ptr<IDrawContext>(_newDrawContext(this, pool));
+                frame->slotIndex = slot;
+                frames.push_back(std::move(frame));
+            }
+        }
+        return true;
+    }
+
+    bool createComputeDevice(VkPhysicalDevice physical, uint32_t index) {
         VkPhysicalDeviceTimelineSemaphoreFeatures timeline{
             .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES,
         };
@@ -1033,16 +1108,6 @@ private:
         if (!timeline.timelineSemaphore)
             return false;
 
-        uint32_t count = 0;
-        vkGetPhysicalDeviceQueueFamilyProperties(physical, &count, nullptr);
-        std::vector<VkQueueFamilyProperties> queues(count);
-        vkGetPhysicalDeviceQueueFamilyProperties(physical, &count, queues.data());
-        auto family = std::ranges::find_if(queues, [](const auto& candidate) {
-            return candidate.queueFlags & VK_QUEUE_COMPUTE_BIT;
-        });
-        if (family == queues.end())
-            return false;
-        auto index = static_cast<uint32_t>(family - queues.begin());
         std::vector<const char*> extensions;
 #if defined(BUILD_CUDA_SUPPORT) && defined(__linux__)
         uint32_t extensionCount = 0;
@@ -1066,21 +1131,12 @@ private:
             .enabledExtensionCount = static_cast<uint32_t>(extensions.size()), .ppEnabledExtensionNames = extensions.data(),
         };
         guard_config("creating the compute device", vkCreateDevice(physical, &deviceInfo, nullptr, &vkDevice));
-        physicalDevice = physical;
-        queueFamily = index;
-        vkGetDeviceQueue(vkDevice, index, 0, &queue);
-        VkCommandPoolCreateInfo poolInfo{
-            .sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
-            .flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT,
-            .queueFamilyIndex = index,
-        };
-        guard_config("creating the compute command pool", vkCreateCommandPool(vkDevice, &poolInfo, nullptr, &pool));
-        allocator = std::make_unique<AllocationManager>(instance, vkDevice, physical, queue, pool);
         return true;
     }
 
     void dispose(bool) override {
-        _retireCompute(*this);
+        _retireSubmissions(*this);
+        frames.clear();
         closeResources();
         allocator.reset();
         if (vkDevice) {
@@ -1094,7 +1150,11 @@ private:
 
 namespace hotfish {
 std::unique_ptr<Device> Device::create(bool validation) {
-    return std::make_unique<HeadlessDevice>(validation);
+    return create(validation, false);
+}
+
+std::unique_ptr<Device> Device::create(bool validation, bool graphics) {
+    return std::make_unique<HeadlessDevice>(validation, graphics);
 }
 
 HOTFISH_PUBLIC std::unique_ptr<Window> Window::create(WindowCreateFlags flags, std::string_view title,

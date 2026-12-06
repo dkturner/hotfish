@@ -20,14 +20,14 @@ static std::vector<hotfish::shader::VertexInput> defaultVertexInputs = {
     {glType<Vec2f>(), "texcoord", 2},
 };
 
-Shader _compileSceneFragment(std::string_view source, const IVulkanWindow& window, size_t textureCount) {
-    if (window.features.runtimeDescriptorArray && window.features.sampledImageArrayDynamicIndexing)
+Shader _compileSceneFragment(std::string_view source, const IVulkanDevice& device, size_t textureCount) {
+    if (device.features.runtimeDescriptorArray && device.features.sampledImageArrayDynamicIndexing)
         return Shader::compile(source, ShaderType::fragment);
 
     auto preamble = source.find('\n') + 1;
     std::string text(source.substr(0, preamble));
     text += "#define HOTFISH_TEXTURE_COUNT " + std::to_string(textureCount) + "\n";
-    if (!window.features.sampledImageArrayDynamicIndexing) {
+    if (!device.features.sampledImageArrayDynamicIndexing) {
         // Constant indices also work on devices without dynamically indexed sampler arrays.
         text += "#define HOTFISH_STATIC_TEXTURE_ACCESS switch (index) { ";
         for (size_t i = 0; i < textureCount; ++i) {
@@ -251,14 +251,14 @@ struct RenderGraphBuilder::impl {
         hf_dbg("rendergraph", "Generating {0} technique subpasses", build.techniques.size());
         // TODO: technique feature dependency sorting, attachments, etc.
         auto renderPass = g->outputPass.renderPass;
-        auto* window = dynamic_cast<IVulkanWindow*>(g->rg->window());
+        auto* device = dynamic_cast<IVulkanDevice*>(g->rg->ownerDevice());
         for (auto teq : build.techniques) {
             auto& subpass = g->outputPass.subpasses.emplace_back();
             subpass.subpassId = build.teqSubpassIds[teq];
             subpass.subpass = renderPass->addSubpass();
             auto pb = g->rg->addPipeline();
             pb->vertexShader(teq->shader(ShaderType::vertex));
-            auto fallback = window ? _fallbackSceneFragment(*teq, *window, g->images.size()) : std::nullopt;
+            auto fallback = device ? _fallbackSceneFragment(*teq, *device, g->images.size()) : std::nullopt;
             pb->fragmentShader(fallback ? *fallback : teq->shader(ShaderType::fragment));
             auto dsb = g->rg->addDescriptorSet();
             const auto& ma = build.mas[teq];
@@ -296,10 +296,10 @@ struct RenderGraphBuilder::impl {
         subpass.subpass = g->outputPass.renderPass->addSubpass();
         auto pb = g->rg->addPipeline();
         pb->vertexShader(Shader(default_vert_spv_data, default_vert_spv_size));
-        auto* window = dynamic_cast<IVulkanWindow*>(g->rg->window());
-        if (window && (!window->features.runtimeDescriptorArray || !window->features.sampledImageArrayDynamicIndexing)) {
+        auto* device = dynamic_cast<IVulkanDevice*>(g->rg->ownerDevice());
+        if (device && (!device->features.runtimeDescriptorArray || !device->features.sampledImageArrayDynamicIndexing)) {
             std::string_view source(reinterpret_cast<const char*>(default_frag_data), default_frag_size);
-            pb->fragmentShader(_compileSceneFragment(source, *window, g->images.size()));
+            pb->fragmentShader(_compileSceneFragment(source, *device, g->images.size()));
         } else {
             pb->fragmentShader(Shader(default_frag_spv_data, default_frag_spv_size));
         }
@@ -419,7 +419,7 @@ struct RenderGraphBuilder::impl {
                 std::vector<BufferRegion> slots;
                 for (auto* slot : g->bufgroups[ref.bufgrp].sets)
                     slots.push_back(slot[ref.bufidx]);
-                anim = g->animationStore.emplace_back(std::make_unique<FrameAnimation>(g->rg->window(), std::move(slots))).get();
+                anim = g->animationStore.emplace_back(std::make_unique<FrameAnimation>(g->rg->ownerDevice(), std::move(slots))).get();
             }
             g->animations.insert_or_assign(a.animid, anim);
         }

@@ -1255,7 +1255,7 @@ struct CanvasRenderer::Impl {
     Impl(const Canvas& canvas, ResourceGroup& owner, Subpass& scene, Subpass& layer, Subpass& output,
          const std::shared_ptr<const FontData>& defaultData = {})
         : canvas(canvas), resources(owner.addResourceGroup()), fonts(*resources, defaultData),
-          window(owner.window()), samples(scene.renderPass()->sampleCount()), slots(window->frameSlotCount()) {
+          window(owner.window()), samples(scene.renderPass()->sampleCount()), slots(owner.ownerDevice()->frameSlotCount()) {
         auto* pass = scene.renderPass();
         if (pass != layer.renderPass() || pass != output.renderPass() ||
             scene.index() + 1 != layer.index() || layer.index() + 1 != output.index())
@@ -1480,7 +1480,8 @@ struct CanvasRenderer::Impl {
     }
 
     void update(DrawContext& frame, const PropertyValue& scope, const HandlerLookup& handler, const TextWriter& write) {
-        const Transform transform(canvas, window->windowSize(), frame.framebufferSize());
+        const auto targetSize = frame.renderTargetSize(*compositePipeline->renderPass());
+        const Transform transform(canvas, window ? window->windowSize() : targetSize, targetSize);
         if (transform.visible.empty()) {
             captured = 0;
             editor = {};
@@ -1490,7 +1491,7 @@ struct CanvasRenderer::Impl {
             return;
         }
 
-        const auto mouse = transform.fromWindow(window->mousePosition());
+        const auto mouse = window ? transform.fromWindow(window->mousePosition()) : Vec{-1, -1};
         const auto now = std::chrono::steady_clock::now();
         const bool writable = bool(write);
         if (!writable)
@@ -1509,7 +1510,8 @@ struct CanvasRenderer::Impl {
         }
         if (editor.field && !findVisibleNode(canvas, editor.field, scope))
             editor = {};
-        input(transform, scope, handler, write);
+        if (window)
+            input(transform, scope, handler, write);
         syncFonts();
         auto pressedAt = [&](const std::vector<Hit>& targets) {
             return transform.visible.contains(mouse) && containsHit(targets, captured, mouse) ? captured : 0;

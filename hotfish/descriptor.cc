@@ -43,19 +43,19 @@ using DisposalCallbacks = std::list<std::function<void(hotfish::DescriptorSet*)>
 
 class VulkanDescriptorSet : public IDescriptorSet {
 public:
-    VulkanDescriptorSet(IVulkanWindow* window, DescriptorBindings bindings,
+    VulkanDescriptorSet(IVulkanDevice* device, DescriptorBindings bindings,
                         std::vector<VkDescriptorPoolSize> poolSizes)
-        : window(window), bindings(std::move(bindings)), poolSizes(std::move(poolSizes)),
-          dynamicOffsets(window->frameSlotCount()) {}
+        : device(device), bindings(std::move(bindings)), poolSizes(std::move(poolSizes)),
+          dynamicOffsets(device->publicDevice()->frameSlotCount()) {}
 
     ~VulkanDescriptorSet() override { IResourceOwner::dispose(); }
 
     void initialize() {
         for (auto& texture : bindings.textures) {
             guard_config("creating a texture view",
-                vkCreateImageView(window->vkDevice, &texture.viewInfo, nullptr, &texture.view));
+                vkCreateImageView(device->vkDevice, &texture.viewInfo, nullptr, &texture.view));
             guard_config("creating a texture sampler",
-                vkCreateSampler(window->vkDevice, &texture.samplerInfo, nullptr, &texture.sampler));
+                vkCreateSampler(device->vkDevice, &texture.samplerInfo, nullptr, &texture.sampler));
         }
 
         for (const auto& binding : bindings.buffers) {
@@ -66,7 +66,7 @@ public:
             offsets.resize(dynamicBindings.size());
 
         if (bindings.attachments.empty()) {
-            sets.resize(window->frameSlotCount());
+            sets.resize(device->publicDevice()->frameSlotCount());
             allocateSets(pool, sets.data(), sets.size());
             for (int slot = 0; slot < sets.size(); ++slot)
                 writeDescriptors(sets[slot], slot, nullptr, nullptr);
@@ -155,15 +155,15 @@ protected:
     void dispose(bool disposing) override {
         for (const auto& callback : callbacks)
             callback(this);
-        vkDestroyDescriptorPool(window->vkDevice, pool, nullptr);
+        vkDestroyDescriptorPool(device->vkDevice, pool, nullptr);
         for (const auto& texture : bindings.textures) {
-            vkDestroySampler(window->vkDevice, texture.sampler, nullptr);
-            vkDestroyImageView(window->vkDevice, texture.view, nullptr);
+            vkDestroySampler(device->vkDevice, texture.sampler, nullptr);
+            vkDestroyImageView(device->vkDevice, texture.view, nullptr);
         }
     }
 
 private:
-    IVulkanWindow* window;
+    IVulkanDevice* device;
     DescriptorBindings bindings;
     std::vector<VkDescriptorPoolSize> poolSizes;
     VkDescriptorPool pool = VK_NULL_HANDLE;
@@ -197,14 +197,14 @@ private:
             .pPoolSizes = sizes.data(),
         };
         guard_config("creating a descriptor pool",
-                     vkCreateDescriptorPool(window->vkDevice, &poolInfo, nullptr, &targetPool));
+                     vkCreateDescriptorPool(device->vkDevice, &poolInfo, nullptr, &targetPool));
         VkDescriptorSetAllocateInfo allocInfo{
             .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
             .descriptorPool = targetPool,
             .descriptorSetCount = count,
             .pSetLayouts = layouts.data(),
         };
-        guard_config("allocating descriptor sets", vkAllocateDescriptorSets(window->vkDevice, &allocInfo, sets));
+        guard_config("allocating descriptor sets", vkAllocateDescriptorSets(device->vkDevice, &allocInfo, sets));
     }
 
     void writeDescriptors(VkDescriptorSet set, int slot, IDrawContext* frame, IVulkanPipeline* pipeline) {
@@ -262,22 +262,22 @@ private:
                 .pImageInfo = &imageInfos.back(),
             });
         }
-        vkUpdateDescriptorSets(window->vkDevice, writes.size(), writes.data(), 0, nullptr);
+        vkUpdateDescriptorSets(device->vkDevice, writes.size(), writes.data(), 0, nullptr);
     }
 };
 
 class VulkanDescriptorSetBuilder : public IVulkanDescriptorSetBuilder {
 public:
-    VulkanDescriptorSetBuilder(IVulkanWindow* window, IResourceGroup* owner,
+    VulkanDescriptorSetBuilder(IVulkanDevice* device, IResourceGroup* owner,
                                hotfish::ResourceGroup* resourceGroup)
-        : window(window), owner(owner), resourceGroup(resourceGroup) {}
+        : device(device), owner(owner), resourceGroup(resourceGroup) {}
 
     ~VulkanDescriptorSetBuilder() override { IResourceOwner::dispose(); }
 
     hotfish::binding_t addUniform(size_t size) override {
         checkOpen();
         using Flag = hotfish::BufferUsageFlag;
-        auto alignment = window->vkDeviceProperties()->limits.minUniformBufferOffsetAlignment;
+        auto alignment = device->vkDeviceProperties()->limits.minUniformBufferOffsetAlignment;
         return addFrameBuffer(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, size, alignment, Flag::Uniform | Flag::Shared);
     }
 
@@ -291,7 +291,7 @@ public:
 
     hotfish::binding_t addPerFrameData(size_t size, hotfish::BufferUsage usage) override {
         checkOpen();
-        auto alignment = window->vkDeviceProperties()->limits.minStorageBufferOffsetAlignment;
+        auto alignment = device->vkDeviceProperties()->limits.minStorageBufferOffsetAlignment;
         return addFrameBuffer(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, size, alignment, usage);
     }
 
@@ -327,7 +327,7 @@ public:
 
     hotfish::DescriptorSet* create() override {
         checkOpen();
-        auto descriptor = std::make_unique<VulkanDescriptorSet>(window, bindings, poolSizes);
+        auto descriptor = std::make_unique<VulkanDescriptorSet>(device, bindings, poolSizes);
         for (const auto& dependency : dependencies) {
             auto resource = dependency.lock();
             if (!resource)
@@ -335,14 +335,14 @@ public:
             resource->activeGroup();
             descriptor->dependOn(std::move(resource));
         }
-        descriptor->layout = std::make_shared<DescriptorSetLayout>(window->vkDevice);
+        descriptor->layout = std::make_shared<DescriptorSetLayout>(device->vkDevice);
         VkDescriptorSetLayoutCreateInfo layoutInfo{
             .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
             .bindingCount = static_cast<uint32_t>(layoutBindings.size()),
             .pBindings = layoutBindings.data(),
         };
         guard_config("creating a descriptor set layout",
-            vkCreateDescriptorSetLayout(window->vkDevice, &layoutInfo, nullptr, &descriptor->layout->handle));
+            vkCreateDescriptorSetLayout(device->vkDevice, &layoutInfo, nullptr, &descriptor->layout->handle));
         descriptor->initialize();
         auto result = owner->own(std::move(descriptor));
         result->callbacks = std::move(callbacks);
@@ -360,7 +360,7 @@ protected:
     }
 
 private:
-    IVulkanWindow* window;
+    IVulkanDevice* device;
     IResourceGroup* owner;
     hotfish::ResourceGroup* resourceGroup;
     DescriptorBindings bindings;
@@ -375,8 +375,8 @@ private:
     }
 
     void track(IResourceOwner& resource) {
-        if (resource.activeGroup()->device != window)
-            throw std::logic_error("cannot bind a resource from another window");
+        if (resource.activeGroup()->device != device)
+            throw std::logic_error("cannot bind a resource from another device");
         dependencies.push_back(resource.weak_from_this());
     }
 
@@ -402,7 +402,7 @@ private:
         auto* internal = static_cast<IBuffer*>(buffer);
         if (internal)
             track(*internal);
-        else if (!window->features.nullDescriptor && !bindings.emptyBuffer) {
+        else if (!device->features.nullDescriptor && !bindings.emptyBuffer) {
             // A short range keeps empty arrays, such as the scene's light list, empty.
             constexpr char zero[sizeof(uint32_t)]{};
             using Flag = hotfish::BufferUsageFlag;
@@ -420,7 +420,7 @@ private:
                                        hotfish::BufferUsage usage) {
         checkOpen();
         auto stride = (size + alignment - 1) / alignment * alignment;
-        auto* buffer = size == 0 ? nullptr : resourceGroup->allocateBuffer(stride * window->frameSlotCount(), usage);
+        auto* buffer = size == 0 ? nullptr : resourceGroup->allocateBuffer(stride * device->publicDevice()->frameSlotCount(), usage);
         return addBuffer(type, buffer, size, 0, stride);
     }
 
@@ -440,9 +440,9 @@ private:
             .addressModeU = VK_SAMPLER_ADDRESS_MODE_REPEAT,
             .addressModeV = VK_SAMPLER_ADDRESS_MODE_REPEAT,
             .addressModeW = VK_SAMPLER_ADDRESS_MODE_REPEAT,
-            .anisotropyEnable = window->features.samplerAnisotropy,
-            .maxAnisotropy = window->features.samplerAnisotropy ?
-                window->vkDeviceProperties()->limits.maxSamplerAnisotropy : 1.0f,
+            .anisotropyEnable = device->features.samplerAnisotropy,
+            .maxAnisotropy = device->features.samplerAnisotropy ?
+                device->vkDeviceProperties()->limits.maxSamplerAnisotropy : 1.0f,
             .compareOp = VK_COMPARE_OP_ALWAYS,
             .borderColor = VK_BORDER_COLOR_INT_OPAQUE_BLACK,
         };
@@ -455,6 +455,6 @@ private:
 }  // namespace
 
 IVulkanDescriptorSetBuilder* _newDescriptorSetBuilder(
-    IVulkanWindow* window, IResourceGroup* owner, hotfish::ResourceGroup* resourceGroup) {
-    return new VulkanDescriptorSetBuilder(window, owner, resourceGroup);
+    IVulkanDevice* device, IResourceGroup* owner, hotfish::ResourceGroup* resourceGroup) {
+    return new VulkanDescriptorSetBuilder(device, owner, resourceGroup);
 }

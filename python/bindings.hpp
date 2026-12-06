@@ -23,16 +23,17 @@ using borrowed_class = py::class_<T, Bases..., std::unique_ptr<T, py::nodelete>>
 
 class PythonDrawContext {
 public:
-    explicit PythonDrawContext(py::object window);
+    explicit PythonDrawContext(py::object owner);
     ~PythonDrawContext();
 
-    DrawContext& get(Window* expected = nullptr) const;
+    DrawContext& get(Device* expected = nullptr) const;
     bool active() const { return context && context->isActive(); }
     void present();
+    std::shared_ptr<ComputeSubmission> submit();
 
 private:
     py::object owner;
-    Window* window;
+    Device* device;
     DrawContext* context;
 };
 

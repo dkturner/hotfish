@@ -19,15 +19,15 @@ public:
         : Technique(scene, def, config), originalFragment(shader(ShaderType::fragment)),
           fragmentSource(source(def, config)), solidSource(fallback ? source(*fallback, config) : std::string{}) {}
 
-    std::optional<Shader> fallbackFragment(const IVulkanWindow& window, size_t textureCount) const {
-        const bool solid = !window.features.fragmentShaderBarycentric && !solidSource.empty();
-        if (!solid && window.features.runtimeDescriptorArray && window.features.sampledImageArrayDynamicIndexing)
+    std::optional<Shader> fallbackFragment(const IVulkanDevice& device, size_t textureCount) const {
+        const bool solid = !device.features.fragmentShaderBarycentric && !solidSource.empty();
+        if (!solid && device.features.runtimeDescriptorArray && device.features.sampledImageArrayDynamicIndexing)
             return std::nullopt;
         const auto& current = shader(ShaderType::fragment);
         if (current.sizeBytes() != originalFragment.sizeBytes() ||
             std::memcmp(current.data(), originalFragment.data(), current.sizeBytes()) != 0)
             return std::nullopt;
-        return _compileSceneFragment(solid ? solidSource : fragmentSource, window, textureCount);
+        return _compileSceneFragment(solid ? solidSource : fragmentSource, device, textureCount);
     }
 
 private:
@@ -162,8 +162,8 @@ HOTFISH_PUBLIC Technique* Scene::builtinTechnique(std::string_view name) {
 }  // namespace hotfish::scene
 
 std::optional<hotfish::Shader> _fallbackSceneFragment(
-    const Technique& technique, const IVulkanWindow& window, size_t textureCount) {
+    const Technique& technique, const IVulkanDevice& device, size_t textureCount) {
     if (const auto* builtin = dynamic_cast<const hotfish::scene::BuiltinTechniqueNode*>(&technique))
-        return builtin->fallbackFragment(window, textureCount);
+        return builtin->fallbackFragment(device, textureCount);
     return std::nullopt;
 }

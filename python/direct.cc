@@ -17,8 +17,8 @@
 namespace hotfish::python {
 
 PythonDrawContext::PythonDrawContext(py::object owner)
-    : owner(std::move(owner)), window(this->owner.cast<Window*>()),
-      context(window->drawContext()) {}
+    : owner(std::move(owner)), device(this->owner.cast<Device*>()),
+      context(device->drawContext()) {}
 
 PythonDrawContext::~PythonDrawContext() {
     if (active()) {
@@ -30,11 +30,11 @@ PythonDrawContext::~PythonDrawContext() {
     }
 }
 
-DrawContext& PythonDrawContext::get(Window* expected) const {
+DrawContext& PythonDrawContext::get(Device* expected) const {
     if (!active())
         throw std::logic_error("draw context is no longer active");
-    if (expected && window != expected)
-        throw std::invalid_argument("draw context belongs to another window");
+    if (expected && device != expected)
+        throw std::invalid_argument("draw context belongs to another device");
     return *context;
 }
 
@@ -44,18 +44,25 @@ void PythonDrawContext::present() {
         frame->present();
 }
 
+std::shared_ptr<ComputeSubmission> PythonDrawContext::submit() {
+    auto& frame = get();
+    auto completion = frame.submit();
+    context = nullptr;
+    return completion;
+}
+
 namespace {
 
 class PythonDrawScope {
 public:
-    explicit PythonDrawScope(py::object window) : window(std::move(window)) {
-        this->window.cast<Window&>();
+    explicit PythonDrawScope(py::object device) : device(std::move(device)) {
+        this->device.cast<Device&>();
     }
 
     std::shared_ptr<PythonDrawContext> enter() {
         if (frame && frame->active())
             throw std::logic_error("draw scope is already active");
-        frame = std::make_shared<PythonDrawContext>(window);
+        frame = std::make_shared<PythonDrawContext>(device);
         return frame;
     }
 
@@ -75,7 +82,7 @@ public:
     }
 
 private:
-    py::object window;
+    py::object device;
     std::shared_ptr<PythonDrawContext> frame;
 };
 
@@ -349,7 +356,12 @@ void bindDirect(py::module_& root) {
         .def("window", &ResourceGroup::window, HF_DOC(hotfish::ResourceGroup::window), Policy::reference);
 
     device
-        .def(py::init(&Device::create), HF_DOC(hotfish::Device::create), py::arg("validation") = false)
+        .def(py::init(py::overload_cast<bool, bool>(&Device::create)), HF_DOC(hotfish::Device::create, "(bool,bool)"),
+             py::arg("validation") = false, py::kw_only(), py::arg("graphics") = false)
+        .def("draw_context", [](py::object self) {
+            return std::make_shared<PythonDrawContext>(std::move(self));
+        }, HF_DOC(hotfish::Device::drawContext))
+        .def("frame_slot_count", &Device::frameSlotCount, HF_DOC(hotfish::Device::frameSlotCount))
         .def("wait_idle", &Device::waitIdle, HF_DOC(hotfish::Device::waitIdle))
         .def("dispatch", [](Device& device, ComputePipeline& pipeline, const std::vector<ComputeBinding>& bindings,
                             std::array<uint32_t, 3> groups, py::object constants) {
@@ -625,6 +637,9 @@ void bindDirect(py::module_& root) {
              HF_DOC(hotfish::DrawContext::drawIndices))
         .def("framebuffer_size", [](const PythonDrawContext& frame) { return frame.get().framebufferSize(); },
              HF_DOC(hotfish::DrawContext::framebufferSize))
+        .def("render_target_size", [](const PythonDrawContext& frame, const RenderPass& pass) {
+            return frame.get().renderTargetSize(pass);
+        }, HF_DOC(hotfish::DrawContext::renderTargetSize), py::arg("render_pass"))
         .def("frame_slot", [](const PythonDrawContext& frame) { return frame.get().frameSlot(); },
              HF_DOC(hotfish::DrawContext::frameSlot))
         .def("swapchain_index", [](const PythonDrawContext& frame) { return frame.get().swapchainIndex(); },
@@ -635,10 +650,11 @@ void bindDirect(py::module_& root) {
         .def("signal", [](PythonDrawContext& frame, Semaphore& semaphore, uint64_t value) {
             frame.get().signal(&semaphore, value);
         }, HF_DOC(hotfish::DrawContext::signal))
-        .def("present", &PythonDrawContext::present, HF_DOC(hotfish::DrawContext::present));
+        .def("present", &PythonDrawContext::present, HF_DOC(hotfish::DrawContext::present))
+        .def("submit", &PythonDrawContext::submit, HF_DOC(hotfish::DrawContext::submit), py::keep_alive<0, 1>());
 
-    py::class_<PythonDrawScope>(module, "DrawScope", "Present a frame on leaving the context manager.")
-        .def(py::init<py::object>(), py::arg("window"))
+    py::class_<PythonDrawScope>(module, "DrawScope", "Submit the active frame on leaving the context manager.")
+        .def(py::init<py::object>(), py::arg("device"))
         .def("__enter__", &PythonDrawScope::enter)
         .def("__exit__", &PythonDrawScope::exit);
 }

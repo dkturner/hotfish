@@ -10,9 +10,10 @@
 
 class VulkanDrawContext : public IDrawContext {
 public:
-    VulkanDrawContext(IVulkanWindow* window, VkCommandPool gfxCmdPool) {
+    VulkanDrawContext(IVulkanDevice* device, VkCommandPool gfxCmdPool) {
         ftrace();
-        this->window = window;
+        this->device = device;
+        this->window = dynamic_cast<IVulkanWindow*>(device);
         this->recording = false;
         this->gfxCmdPool = gfxCmdPool;
         DisposalGuard cleanup;
@@ -22,19 +23,13 @@ public:
         allocInfo.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
         allocInfo.commandBufferCount = 1;
         guard_config("allocating command buffers (vkAllocateCommandBuffers)",
-            vkAllocateCommandBuffers(window->vkDevice, &allocInfo, &this->renderCmdBuf));
-        cleanup.guard([=, this] { vkFreeCommandBuffers(window->vkDevice, gfxCmdPool, 1, &renderCmdBuf); });
-        VkSemaphoreCreateInfo semaphoreInfo{};
-        semaphoreInfo.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
-        guard_config("creating semaphore (vkCreateSemaphore)",
-            vkCreateSemaphore(window->vkDevice, &semaphoreInfo, nullptr,
-                              &imageAvailableSemaphore));
-        cleanup.guard([=, this] { vkDestroySemaphore(window->vkDevice, imageAvailableSemaphore, nullptr); });
-        VkFenceCreateInfo fenceInfo{};
-        fenceInfo.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
-        fenceInfo.flags = VK_FENCE_CREATE_SIGNALED_BIT;
-        guard_config("creating fence (vkCreateFence)",
-            vkCreateFence(window->vkDevice, &fenceInfo, nullptr, &inFlightFence));
+            vkAllocateCommandBuffers(device->vkDevice, &allocInfo, &this->renderCmdBuf));
+        cleanup.guard([=, this] { vkFreeCommandBuffers(device->vkDevice, gfxCmdPool, 1, &renderCmdBuf); });
+        if (window) {
+            const VkSemaphoreCreateInfo semaphoreInfo{.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
+            guard_config("creating a presentation semaphore",
+                         vkCreateSemaphore(device->vkDevice, &semaphoreInfo, nullptr, &imageAvailableSemaphore));
+        }
         cleanup.reset();
     }
 
@@ -43,13 +38,25 @@ public:
     }
 
     int swapchainIndex() const override {
-        return imageIndex;
+        return renderSwapchain ? static_cast<int>(imageIndex) : -1;
     }
 
     int frameSlot() const override { return slotIndex; }
-    hotfish::Window* ownerWindow() const override { return window; }
+    hotfish::Device* ownerDevice() const override { return device->publicDevice(); }
 
     hotfish::Size2D framebufferSize() const override {
+        const auto size = !window && !recordedPasses.empty() ? recordedPasses.back().extent : extent;
+        return {static_cast<int>(size.width), static_cast<int>(size.height)};
+    }
+
+    hotfish::Size2D renderTargetSize(const hotfish::RenderPass& pass) const override {
+        const auto* internal = dynamic_cast<const IRenderPass*>(&pass);
+        if (!internal || internal->activeGroup()->device != device)
+            throw std::invalid_argument("render pass belongs to another device");
+        if (const auto* target = internal->targetImage())
+            return {target->width(), target->height()};
+        if (!renderSwapchain)
+            throw std::logic_error("a presentation pass requires a window frame");
         return {static_cast<int>(extent.width), static_cast<int>(extent.height)};
     }
 
@@ -61,9 +68,8 @@ public:
         ftrace();
         if (recording || imageAcquired)
             throw std::logic_error("draw context still owns an acquired image");
-        if (submitted) {
-            guard_config("waiting for a frame fence",
-                         vkWaitForFences(window->vkDevice, 1, &inFlightFence, VK_TRUE, UINT64_MAX));
+        if (submission) {
+            submission->wait();
             releaseFrame();
         }
         this->t_frame = std::chrono::high_resolution_clock::now();
@@ -71,19 +77,21 @@ public:
         this->currentPipeline = nullptr;
         recordedPasses.clear();
         commands.clear();
-        auto result = vkAcquireNextImageKHR(
-            window->vkDevice, swapchain->vkSwapchain(), UINT64_MAX,
-            imageAvailableSemaphore, VK_NULL_HANDLE, &imageIndex);
-        if (result == VK_ERROR_OUT_OF_DATE_KHR)
-            return false;
-        if (result == VK_SUBOPTIMAL_KHR)
-            window->invalidateSwapchain();
-        else
-            guard_config("acquiring a swapchain image", result);
-        imageAcquired = true;
-        renderSwapchain = std::move(swapchain);
-        extent = renderSwapchain->vkExtent();
-        acquiredPresentedImage = renderSwapchain->wasPresented(imageIndex);
+        if (swapchain) {
+            auto result = vkAcquireNextImageKHR(
+                device->vkDevice, swapchain->vkSwapchain(), UINT64_MAX,
+                imageAvailableSemaphore, VK_NULL_HANDLE, &imageIndex);
+            if (result == VK_ERROR_OUT_OF_DATE_KHR)
+                return false;
+            if (result == VK_SUBOPTIMAL_KHR)
+                window->invalidateSwapchain();
+            else
+                guard_config("acquiring a swapchain image", result);
+            imageAcquired = true;
+            renderSwapchain = std::move(swapchain);
+            extent = renderSwapchain->vkExtent();
+            acquiredPresentedImage = renderSwapchain->wasPresented(imageIndex);
+        }
         guard_config("resetting a frame command buffer", vkResetCommandBuffer(renderCmdBuf, 0));
         VkCommandBufferBeginInfo beginInfo{};
         beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
@@ -100,19 +108,23 @@ public:
 
         this->recording = true;
         waitSemaphores.clear();
-        waitSemaphores.push_back(imageAvailableSemaphore);
         waitValues.clear();
-        waitValues.push_back(0);
         waitStages.clear();
-        waitStages.push_back(VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
         signalSemaphores.clear();
-        signalSemaphores.push_back(renderSwapchain->renderFinished(imageIndex));
         signalValues.clear();
-        signalValues.push_back(0);
+        if (renderSwapchain) {
+            waitSemaphores.push_back(imageAvailableSemaphore);
+            waitValues.push_back(0);
+            waitStages.push_back(VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
+            signalSemaphores.push_back(renderSwapchain->renderFinished(imageIndex));
+            signalValues.push_back(0);
+        }
         return true;
     }
 
-    void present() override {
+    void present() override { submit(); }
+
+    std::shared_ptr<hotfish::ComputeSubmission> submit() override {
         ftrace();
         guardRecordMode();
         endActivePass();
@@ -122,7 +134,7 @@ public:
             std::visit([&](const auto& operation) { write(operation, tracker); }, command);
         tracker.finishHostReads(renderCmdBuf);
         const bool drewToWindow = std::ranges::any_of(recordedPasses, [](const auto& pass) { return !pass.target; });
-        if (!drewToWindow && !acquiredPresentedImage) {
+        if (renderSwapchain && !drewToWindow && !acquiredPresentedImage) {
             // Frames that only render offscreen still have an acquired image to present.
             VkImageMemoryBarrier barrier{
                 .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
@@ -160,13 +172,13 @@ public:
             .signalSemaphoreCount = (uint32_t)signalSemaphores.size(),
             .pSignalSemaphores = signalSemaphores.data(),
         };
-        guard_config("resetting the submission fence", vkResetFences(window->vkDevice, 1, &inFlightFence));
-        guard_config("submitting a frame", vkQueueSubmit(window->vkGraphicsQueue(), 1, &submitInfo, inFlightFence));
+        submission = _submitFrame(*device, submitInfo);
         tracker.publish();
         for (const auto& [image, layouts] : imageStates)
             image->submittedLayouts = layouts;
         imageAcquired = false;
-        submitted = true;
+        if (!renderSwapchain)
+            return submission;
 
         VkSwapchainKHR swapchains[] = {renderSwapchain->vkSwapchain()};
         VkPresentInfoKHR presentInfo{
@@ -184,15 +196,16 @@ public:
             window->invalidateSwapchain();
         else
             guard_config("presenting a swapchain image", result);
+        return submission;
     }
 
-    bool isRecording() const override { return imageAcquired; }
+    bool isRecording() const override { return recording || imageAcquired; }
 
-    ISwapchain& swapchain() const override { return *renderSwapchain; }
+    ISwapchain* swapchain() const override { return renderSwapchain.get(); }
     uint32_t framebufferIndex() const override { return recordedPasses.back().index; }
 
     void collectCompleted() override {
-        if (submitted && vkGetFenceStatus(window->vkDevice, inFlightFence) == VK_SUCCESS)
+        if (submission && submission->ready())
             releaseFrame();
     }
 
@@ -206,7 +219,7 @@ public:
 
     void dispatch(const hotfish::ComputeDispatch& command) override {
         guardRecordMode();
-        auto compute = _prepareCompute(*window, command, computeDescriptors,
+        auto compute = _prepareCompute(*device, command, computeDescriptors,
                                        [this](IResourceOwner& resource) { retain(resource); });
         endActivePass();
         commands.emplace_back(std::move(compute));
@@ -247,7 +260,7 @@ public:
             try {
                 it->second.set = create(it->second.pool);
             } catch (...) {
-                vkDestroyDescriptorPool(window->vkDevice, it->second.pool, nullptr);
+                vkDestroyDescriptorPool(device->vkDevice, it->second.pool, nullptr);
                 frameDescriptors.erase(it);
                 throw;
             }
@@ -274,12 +287,11 @@ public:
         const bool cubemap = target && target->viewType() == VK_IMAGE_VIEW_TYPE_CUBE;
         if (cubemap != face.has_value())
             throw std::invalid_argument("a cubemap pass requires a face and a 2D pass takes no face");
-        uint32_t index = target ? 0 : imageIndex;
-        if (face) {
-            index = static_cast<uint32_t>(*face);
-            if (index >= target->layerCount())
-                throw std::invalid_argument("invalid cubemap face");
-        }
+        const auto layer = face ? static_cast<uint32_t>(*face) : 0;
+        if (target && layer >= target->layerCount())
+            throw std::invalid_argument("invalid cubemap face");
+        // Depth and intermediate attachments are private to each in-flight slot.
+        const auto index = target ? slotIndex * target->layerCount() + layer : imageIndex;
         if (this->currentPass == pass && framebufferIndex() == index)
             return;
         pass->ensureFinalized(swapchain());
@@ -287,7 +299,7 @@ public:
         const VkExtent2D passExtent = target ? VkExtent2D{static_cast<uint32_t>(target->width()),
                                                          static_cast<uint32_t>(target->height())} : extent;
         endActivePass();
-        recordedPasses.push_back({pass, target, index, framebuffer, passExtent,
+        recordedPasses.push_back({pass, target, index, layer, framebuffer, passExtent,
                                   std::vector<VkCommandBuffer>(pass->subpassCount(), VK_NULL_HANDLE), {}, {}});
         commands.emplace_back(recordedPasses.size() - 1);
         this->currentPass = pass;
@@ -459,22 +471,21 @@ public:
                 .pWaitSemaphores = &imageAvailableSemaphore,
                 .pWaitDstStageMask = &stage,
             };
-            if (vkQueueSubmit(window->vkGraphicsQueue(), 1, &consumeAcquire, VK_NULL_HANDLE) == VK_SUCCESS)
-                vkQueueWaitIdle(window->vkGraphicsQueue());
+            if (vkQueueSubmit(device->vkGraphicsQueue(), 1, &consumeAcquire, VK_NULL_HANDLE) == VK_SUCCESS)
+                vkQueueWaitIdle(device->vkGraphicsQueue());
         }
         releaseFrame();
-        vkDestroySemaphore(window->vkDevice, imageAvailableSemaphore, nullptr);
-        vkDestroyFence(window->vkDevice, inFlightFence, nullptr);
-        vkFreeCommandBuffers(window->vkDevice, gfxCmdPool, 1, &renderCmdBuf);
+        vkDestroySemaphore(device->vkDevice, imageAvailableSemaphore, nullptr);
+        vkFreeCommandBuffers(device->vkDevice, gfxCmdPool, 1, &renderCmdBuf);
         if (!secondaryBuffers.empty())
-            vkFreeCommandBuffers(window->vkDevice, gfxCmdPool, secondaryBuffers.size(), secondaryBuffers.data());
+            vkFreeCommandBuffers(device->vkDevice, gfxCmdPool, secondaryBuffers.size(), secondaryBuffers.data());
     }
 
 private:
     struct RecordedPass {
         IRenderPass* pass;
         IVulkanImage* target;
-        uint32_t index;
+        uint32_t index, layer;
         VkFramebuffer framebuffer;
         VkExtent2D extent;
         std::vector<VkCommandBuffer> buffers;
@@ -507,15 +518,15 @@ private:
         VkDescriptorSet set = VK_NULL_HANDLE;
     };
 
+    IVulkanDevice* device;
     IVulkanWindow* window;
     VkCommandBuffer renderCmdBuf;
     bool recording = false;
     bool imageAcquired = false;
-    bool submitted = false;
     bool acquiredPresentedImage = false;
-    VkExtent2D extent;
-    VkSemaphore imageAvailableSemaphore;
-    VkFence inFlightFence;
+    VkExtent2D extent{};
+    VkSemaphore imageAvailableSemaphore = VK_NULL_HANDLE;
+    std::shared_ptr<hotfish::ComputeSubmission> submission;
     std::shared_ptr<ISwapchain> renderSwapchain;
     std::vector<VkSemaphore> waitSemaphores;
     std::vector<VkSemaphore> signalSemaphores;
@@ -620,7 +631,7 @@ private:
             for (uint32_t layer = 0; layer < image->layerCount(); ++layer)
                 transitionImage(*image, layer, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         if (pass.target)
-            transitionImage(*pass.target, pass.index, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+            transitionImage(*pass.target, pass.layer, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
         const auto& clear = pass.pass->attachmentClearValues();
         const VkRenderPassBeginInfo begin{
             .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
@@ -657,21 +668,21 @@ private:
     void retainGroup(std::shared_ptr<ResourceGroupStorage> group) {
         if (!group || group->closed)
             throw std::logic_error("resource group has been closed");
-        if (group->device != window)
-            throw std::logic_error("cannot use resources from another window");
+        if (group->device != device)
+            throw std::logic_error("cannot use resources from another device");
         if (std::find(groups.begin(), groups.end(), group) == groups.end())
             groups.push_back(std::move(group));
     }
 
     void releaseFrame() {
-        int completedGeneration = submitted && acquiredPresentedImage ? renderSwapchain->id : 0;
-        submitted = false;
+        int completedGeneration = submission && renderSwapchain && acquiredPresentedImage ? renderSwapchain->id : 0;
+        submission.reset();
         imageAcquired = false;
         recording = false;
         currentPass = nullptr;
         currentPipeline = nullptr;
         for (const auto& [key, descriptors] : frameDescriptors)
-            vkDestroyDescriptorPool(window->vkDevice, descriptors.pool, nullptr);
+            vkDestroyDescriptorPool(device->vkDevice, descriptors.pool, nullptr);
         frameDescriptors.clear();
         computeDescriptors.clear();
         recordedPasses.clear();
@@ -701,7 +712,7 @@ private:
             VkCommandBuffer newBuf;
             guard_config(
                 "allocating command buffers (vkAllocateCommandBuffers)",
-                vkAllocateCommandBuffers(window->vkDevice, &allocInfo,
+                vkAllocateCommandBuffers(device->vkDevice, &allocInfo,
                                          &newBuf));
             secondaryBuffers.push_back(newBuf);
         }
@@ -739,6 +750,6 @@ bool hotfish::DrawContext::isActive() const noexcept {
     return context && context->isRecording();
 }
 
-IDrawContext *_newDrawContext(IVulkanWindow *window, VkCommandPool gfxCmdPool) {
-    return new VulkanDrawContext(window, gfxCmdPool);
+IDrawContext *_newDrawContext(IVulkanDevice* device, VkCommandPool gfxCmdPool) {
+    return new VulkanDrawContext(device, gfxCmdPool);
 }

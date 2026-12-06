@@ -4,19 +4,25 @@
 Direct rendering
 ================
 
-Use `Device` for calculations without a window. Use `Window` when you also
-want to present images. Both can allocate `Buffer` objects for arrays of
-values and `Image` objects for pixels.
+Use `Device()` for compute, `Device(graphics=True)` for rendering without a
+display, and `Window(...)` to render and present with a single constructor.
+Use `device.add_resource_group()` to group resources on either kind of device.
 
 In a windowed application, call `poll_events()`, then record the current frame’s
 work inside `with direct.DrawScope(window) as frame:`. Leave the scope to
 submit and present the frame. Call `wait_idle()` before releasing resources
 that the GPU may still be using.
 
+A headless frame starts with `with direct.DrawScope(device) as frame:` and
+submits when the scope exits. Call `frame.submit()` inside the scope if you
+need a completion handle. Call `wait()` on that handle before reading the
+results on the CPU.
+
 A render pass describes the images a draw uses. Use a window pass to present
-the result, or pass a target image to `add_render_pass()` to draw into a texture
-that a later pass can sample. The `Canvas lesson`_ walks through a pass with
-three stages.
+the result. For offscreen rendering, pass an image from `allocate_image()` to
+`add_render_pass()`. A later pass can sample that image. In a headless scene,
+pass this render pass to `create_drawables()` as `render_pass`. The
+`Canvas lesson`_ walks through a pass with three stages.
 
 .. _Canvas lesson: ../tutorial/#canvas
 

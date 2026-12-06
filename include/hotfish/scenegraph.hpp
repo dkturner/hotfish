@@ -2402,6 +2402,8 @@ class Arcball {
     /// @brief Construct an arcball with a given center and radius
     Arcball(RenderGraph* renderGraph, float x, float y, float z, float r) :
         renderGraph(renderGraph), surface(x, y, z, r), dragging(false) {
+        if (!renderGraph || !renderGraph->window())
+            throw std::invalid_argument("arcball control requires a window");
     }
 
     /**
@@ -2561,7 +2563,10 @@ public:
     /// @param rg RenderGraph to control
     /// @param viewDistance Distance to the target
     OrbitControl(RenderGraph* rg, float viewDistance)
-        : rg(rg), viewDistance(viewDistance) {}
+        : rg(rg), viewDistance(viewDistance) {
+        if (!rg || !rg->window())
+            throw std::invalid_argument("orbit control requires a window");
+    }
 
     /// @brief Call this once per frame to update the view based on user input
     void update() {

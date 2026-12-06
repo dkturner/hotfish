@@ -21,7 +21,7 @@ extern "C" unsigned interpass_vert_spv_size;
 RenderResources::RenderResources(ResourceGroup* prg) {
     rg = prg->addResourceGroup();
     outputPass = {};
-    lastWindowSize = {};
+    lastTargetSize = {};
     uniforms.view =
         glm::lookAt(glm::vec3(0.0f, -40.0f, 25.0f), glm::vec3(0.0f, 0.0f, 5.0f),
                     glm::vec3(0.0f, 0.0f, 1.0f));
@@ -43,7 +43,7 @@ std::vector<BufferRegion> createBufferStorage(ResourceGroup* rg, std::size_t siz
             result.emplace_back(rg->allocateBuffer(size, usage), 0, size);
             return result;
         case BufferUpdateModel::FrameSync:
-            n = rg->window()->frameSlotCount();
+            n = rg->ownerDevice()->frameSlotCount();
             if (usage.has(BufferUsageFlag::Storage)) {
                 for (int i = 0; i < n; ++i)
                     result.emplace_back(rg->allocateBuffer(size, usage | BufferUsageFlag::Writable), 0, size);
@@ -70,7 +70,7 @@ void RenderResources::createBufferGroup(int grp, int n, const std::vector<std::s
             br[idx].byteSize = offsets[idx + 1] - offsets[idx];
         }
     }
-    int slots = rg->window()->frameSlotCount();
+    int slots = rg->ownerDevice()->frameSlotCount();
     if (bg.model == BufferUpdateModel::Static)
         for (int i = 0; i < slots; ++ i)
             bg.sets.emplace_back(bg.rstore[0].get());
@@ -104,8 +104,8 @@ void RenderResources::initBufferGroup(int grp, const std::vector<StreamPtr>& str
 
 BufferRegion FrameAnimation::region(DrawContext& frame) const {
     const auto* context = dynamic_cast<const IDrawContext*>(&frame);
-    if (!context || context->ownerWindow() != window)
-        throw std::invalid_argument("animation frame belongs to another window");
+    if (!context || context->ownerDevice() != device)
+        throw std::invalid_argument("animation frame belongs to another device");
     if (!context->isRecording())
         throw std::logic_error("animation requires an active frame");
     return slots.at(frame.frameSlot());
@@ -118,15 +118,15 @@ BufferRegion FrameAnimation::acquireWriteBuffer(DrawContext* frame) {
 }
 
 void RenderResources::startDraw(DrawContext* dc, RgDrawState& state) {
-    auto windowSize = rg->window()->windowSize();
-    if (windowSize.width > 0 && windowSize.height > 0 && windowSize != lastWindowSize) {
+    const auto size = dc->renderTargetSize(*outputPass.renderPass);
+    if (size.width > 0 && size.height > 0 && size != lastTargetSize) {
         uniforms.proj =
             OpenGLToVulkan *
             glm::perspective(glm::radians(45.0f),
-                             windowSize.width / (float)windowSize.height, 0.1f,
+                             size.width / (float)size.height, 0.1f,
                              1000.0f);
         uniforms.projInv = glm::inverse(uniforms.proj);
-        lastWindowSize = windowSize;
+        lastTargetSize = size;
     }
     dc->setUniform(baseDescriptorSet, uniformBinding, uniforms);
 }
@@ -185,7 +185,11 @@ HOTFISH_PUBLIC Window* RenderGraph::window() const {
 
 HOTFISH_PUBLIC void RenderGraph::worldRay(WindowCoordinate coord,
                                           float result[2][3]) {
-    auto ws = pImpl->resources.rg->window()->windowSize();
+    const auto& resources = pImpl->resources;
+    auto* window = resources.rg->window();
+    const auto ws = window ? window->windowSize() : resources.lastTargetSize;
+    if (ws.width <= 0 || ws.height <= 0)
+        throw std::logic_error("world ray requires a drawable viewport");
     glm::vec4 ndc =
         glm::vec4(glm::clamp<float>(coord.x / ws.width * 2 - 1, -1, 1),
                   glm::clamp<float>(2 * coord.y / ws.height - 1, -1, 1), 0, 1);
@@ -211,12 +215,18 @@ HOTFISH_PUBLIC WindowCoordinate RenderGraph::screenCoordinate(float x, float y,
     xyz =
         pImpl->resources.uniforms.proj * (pImpl->resources.uniforms.view * xyz);
     xyz /= xyz.w;
-    auto ws = pImpl->resources.rg->window()->windowSize();
+    const auto& resources = pImpl->resources;
+    auto* window = resources.rg->window();
+    const auto ws = window ? window->windowSize() : resources.lastTargetSize;
+    if (ws.width <= 0 || ws.height <= 0)
+        throw std::logic_error("screen coordinate requires a drawable viewport");
     return WindowCoordinate{.x = (xyz.x + 1) / 2 * ws.width,
                             .y = (xyz.y + 1) / 2 * ws.height};
 }
 
 HOTFISH_PUBLIC float RenderGraph::elapsedSeconds(DrawContext* dc) {
+    if (!dc || dc->ownerDevice() != pImpl->resources.rg->ownerDevice())
+        throw std::invalid_argument("draw context belongs to another device");
     using float_seconds = std::chrono::duration<float>;
     float_seconds dt = dc->timestamp() - pImpl->t0;
     return dt.count();

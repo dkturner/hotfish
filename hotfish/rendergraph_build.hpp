@@ -10,9 +10,9 @@
 #include "rendergraph.hpp"
 #include "rendergraph_drawcommand.hpp"
 
-hotfish::Shader _compileSceneFragment(std::string_view source, const IVulkanWindow& window, size_t textureCount);
+hotfish::Shader _compileSceneFragment(std::string_view source, const IVulkanDevice& device, size_t textureCount);
 std::optional<hotfish::Shader> _fallbackSceneFragment(
-    const Technique& technique, const IVulkanWindow& window, size_t textureCount);
+    const Technique& technique, const IVulkanDevice& device, size_t textureCount);
 
 struct ImageDataRef {
     const char* data;

@@ -7,11 +7,13 @@ import gc
 import io
 import json
 from math import pi
+import os
 from pathlib import Path
 import struct
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 import weakref
 
 import hotfish
@@ -510,6 +512,26 @@ void main() { output_data.values[gl_GlobalInvocationID.x] = data.value; }
         self.assertEqual(struct.unpack("=2f", state.view.buffer.get_data()), (22, 30))
 
 
+    def test_headless_graphics(self):
+        with patch.dict(os.environ):
+            os.environ.pop("DISPLAY", None)
+            os.environ.pop("WAYLAND_DISPLAY", None)
+            try:
+                device = direct.Device(graphics=True, validation=True)
+            except RuntimeError as error:
+                if str(error) == "no Vulkan graphics and compute device found":
+                    self.skipTest(str(error))
+                raise
+            holder = device.add_resource_group()
+            self.assertIsNone(holder.window())
+            with self.assertRaisesRegex(RuntimeError, "presentation pass requires a window"):
+                holder.add_render_pass()
+            render_to_tensor_test(device, holder)
+            image = holder.allocate_image(120, 64)
+            rigging_render_test(device, holder, holder.add_render_pass(image))
+            render_plot_test(device, holder)
+
+
 def fullscreen_pipeline(holder, subpass, vertex, fragment, descriptors=None, constants=0):
     builder = holder.add_pipeline()
     builder.vertex_shader(vertex)
@@ -604,7 +626,7 @@ void main() {
     window.wait_idle()
 
 
-def render_to_tensor_test(window, holder):
+def render_to_tensor_test(device, holder):
     width, height = 5, 3
     shape = (height, width, 4)
     source = holder.allocate_image(width, height, format=direct.ImageFormat.RGBA_FLOAT32)
@@ -653,10 +675,16 @@ void main() { color = texelFetch(source, ivec2(gl_FragCoord.xy), 0); }
         (tensor.TensorView(storage, shape, offset=4), "16-byte-aligned"),
         (tensor.TensorView(read_only, shape), "writable buffer"),
     )
-    for iteration in range(window.frame_slot_count() + 1):
+    submissions = []
+    for iteration in range(device.frame_slot_count() + 1):
         value = -(iteration + 0.25)
-        window.poll_events()
-        with direct.DrawScope(window) as frame:
+        if isinstance(device, direct.Window):
+            device.poll_events()
+        with direct.DrawScope(device) as frame:
+            size = frame.render_target_size(paint_pass)
+            assert (size.width, size.height) == (width, height)
+            if not isinstance(device, direct.Window):
+                assert frame.swapchain_index() == -1
             with check.assertRaisesRegex(ValueError, "render the source image in this frame"):
                 tensor.copy_from_image(frame, source, capture)
             write_value.record(frame, [value], [paint_value])
@@ -685,7 +713,9 @@ void main() { color = texelFetch(source, ivec2(gl_FragCoord.xy), 0); }
             frame.descriptor_set(0, paint_set)
             frame.draw_vertices(3)
             tensor.copy_from_image(frame, source, capture)
-    window.wait_idle()
+            submissions.append(frame.submit())
+    submissions[-1].wait()
+    assert all(submission.ready() for submission in submissions)
 
     data = storage.get_data()
     assert data[:offset] == b"\xf0" * offset
@@ -698,7 +728,7 @@ void main() { color = texelFetch(source, ivec2(gl_FragCoord.xy), 0); }
     assert struct.unpack_from(fmt, data, offset)[2::4] == (value - 10,) * (width * height)
 
 
-def rigging_render_test(window, holder):
+def rigging_render_test(device, holder, render_pass=None):
     # Two joints with a non-joint ancestor, inverse binds, and quantized weights.
     with tempfile.TemporaryDirectory() as directory:
         path = Path(directory)
@@ -744,7 +774,7 @@ def rigging_render_test(window, holder):
 
     builder = scene.add_renderer()
     ids = [builder.add_drawable(node) for _ in range(4)]
-    graph = builder.create(holder)
+    graph = builder.create(holder, render_pass)
     cpu, gpu, external, rest = (graph.rig(identifier) for identifier in ids)
     assert cpu.joint_names == ["root", "child"]
     assert cpu.joint_parents == [-1, 0]
@@ -777,9 +807,10 @@ def rigging_render_test(window, holder):
         tensor.TensorView(pose_storage, (2, 10), strides=(11, 1)),
     )
     first_pose = None
-    for _ in range(window.frame_slot_count() + 1):
-        window.poll_events()
-        with direct.DrawScope(window) as frame:
+    for _ in range(device.frame_slot_count() + 1):
+        if isinstance(device, direct.Window):
+            device.poll_events()
+        with direct.DrawScope(device) as frame:
             pose = gpu.pose_view(frame)
             assert pose.dtype == hotfish.DType.float32
             assert pose.shape == [2, 10] and pose.strides == [10, 1] and pose.byte_size == 80
@@ -808,7 +839,7 @@ def rigging_render_test(window, holder):
             copy_points.record(frame, [tensor.TensorView(buffer, (3, 3), offset=offset)], [normal_output.view])
             for identifier in ids:
                 graph.drawable(identifier).draw(frame)
-    window.wait_idle()
+    device.wait_idle()
     a, b, c, d = [struct.unpack("=9f", output.view.buffer.get_data()) for output in outputs]
     weight = 128 / 255
     expected = [-2, 0, 0, -1.75, 0.75, 0.5, -2 + 0.25 * weight, -0.25 * weight, 1 + 0.5 * weight]
@@ -821,12 +852,18 @@ def rigging_render_test(window, holder):
     assert all(abs(x - y) < 1e-5 for x, y in zip(normals[3:6], [1, 0, 0])), normals
 
 
-def render_plot_test(window, holder):
+def render_plot_test(device, holder):
     with tempfile.TemporaryDirectory() as directory:
         path = Path(directory) / "plot.xml"
         path.write_text(PLOT, encoding="utf-8")
         document = canvas.Canvas.load(path)
-    render_pass = holder.add_render_pass()
+    offscreen = not isinstance(device, direct.Window)
+    if offscreen:
+        target = holder.allocate_image(320, 180, format=direct.ImageFormat.RGBA_FLOAT32)
+        pixels = tensor.Tensor(holder, (180, 320, 4), host_visible=True)
+        render_pass = holder.add_render_pass(target)
+    else:
+        render_pass = holder.add_render_pass()
     scene, layer, destination = (render_pass.add_subpass() for _ in range(3))
     renderer = canvas.CanvasRenderer(document, holder, scene, layer, destination)
     model = canvas.PropertyBag(run={"samples": []})
@@ -834,12 +871,18 @@ def render_plot_test(window, holder):
                for x, y in enumerate([-4, 2, 2, None, 5, float("nan"), -3, 0])]
     for values in ([], samples[1:2], samples, samples[4:]):
         model["run"]["samples"] = values
-        window.poll_events()
-        with direct.DrawScope(window) as frame:
+        if not offscreen:
+            device.poll_events()
+        with direct.DrawScope(device) as frame:
             renderer.update(frame, model)
             frame.render_pass(render_pass)
             renderer.draw(frame)
-    window.wait_idle()
+            if offscreen:
+                tensor.copy_from_image(frame, target, pixels.view)
+    device.wait_idle()
+    if offscreen:
+        rgba = memoryview(pixels.view.buffer.get_data()).cast("f")
+        assert any(rgba[::4]), "Canvas did not render into the offscreen target"
 
 
 def render():

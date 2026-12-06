@@ -140,10 +140,10 @@ void RecordedCompute::record(VkCommandBuffer command, BufferAccessTracker& track
     vkCmdDispatch(command, groups[0], groups[1], groups[2]);
 }
 
-class PendingCompute final : public ComputeSubmission {
+class PendingSubmission final : public ComputeSubmission {
 public:
-    explicit PendingCompute(IVulkanDevice& device) : device(device.vkDevice), pool(device.vkCommandPool()) {}
-    ~PendingCompute() override { retire(); }
+    explicit PendingSubmission(IVulkanDevice& device) : device(device.vkDevice), pool(device.vkCommandPool()) {}
+    ~PendingSubmission() override { retire(); }
 
     bool ready() const override {
         std::shared_lock lock(mutex);
@@ -152,14 +152,14 @@ public:
         const auto status = vkGetFenceStatus(device, fence);
         if (status == VK_NOT_READY)
             return false;
-        guard_config("checking compute work", status);
+        guard_config("checking submitted GPU work", status);
         return true;
     }
 
     void wait() override {
         std::shared_lock lock(mutex);
         if (fence)
-            guard_config("waiting for compute work", vkWaitForFences(device, 1, &fence, VK_TRUE, UINT64_MAX));
+            guard_config("waiting for submitted GPU work", vkWaitForFences(device, 1, &fence, VK_TRUE, UINT64_MAX));
     }
 
     void retire() noexcept {
@@ -184,8 +184,8 @@ private:
     mutable std::shared_mutex mutex;
 };
 
-void _collectCompute(IVulkanDevice& device) {
-    std::erase_if(device.pendingCompute, [](const auto& job) {
+void _collectSubmissions(IVulkanDevice& device) {
+    std::erase_if(device.pendingSubmissions, [](const auto& job) {
         if (!job->ready())
             return false;
         job->retire();
@@ -193,15 +193,31 @@ void _collectCompute(IVulkanDevice& device) {
     });
 }
 
-void _retireCompute(IVulkanDevice& device) noexcept {
-    for (const auto& job : device.pendingCompute)
+void _retireSubmissions(IVulkanDevice& device) noexcept {
+    for (const auto& job : device.pendingSubmissions)
         job->retire();
-    device.pendingCompute.clear();
+    device.pendingSubmissions.clear();
+}
+
+static void enqueue(IVulkanDevice& device, const VkSubmitInfo& submission,
+                    const std::shared_ptr<PendingSubmission>& job) {
+    const VkFenceCreateInfo fenceInfo{.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+    guard_config("creating a submission fence", vkCreateFence(device.vkDevice, &fenceInfo, nullptr, &job->fence));
+    device.pendingSubmissions.reserve(device.pendingSubmissions.size() + 1);
+    guard_config("submitting GPU work", vkQueueSubmit(device.vkGraphicsQueue(), 1, &submission, job->fence));
+    device.pendingSubmissions.push_back(job);
+}
+
+std::shared_ptr<ComputeSubmission> _submitFrame(IVulkanDevice& device, const VkSubmitInfo& submission) {
+    _collectSubmissions(device);
+    auto job = std::make_shared<PendingSubmission>(device);
+    enqueue(device, submission, job);
+    return job;
 }
 
 std::shared_ptr<ComputeSubmission> _submitCompute(IVulkanDevice& device, std::span<const ComputeDispatch> commands) {
-    _collectCompute(device);
-    auto job = std::make_shared<PendingCompute>(device);
+    _collectSubmissions(device);
+    auto job = std::make_shared<PendingSubmission>(device);
     if (commands.empty())
         return job;
     VkCommandBufferAllocateInfo allocation{
@@ -230,14 +246,10 @@ std::shared_ptr<ComputeSubmission> _submitCompute(IVulkanDevice& device, std::sp
         _prepareCompute(device, command, job->descriptors, retain).record(job->buffer, tracker);
     tracker.finishHostReads(job->buffer);
     guard_config("ending compute command buffer", vkEndCommandBuffer(job->buffer));
-    VkFenceCreateInfo fenceInfo{.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
-    guard_config("creating compute fence", vkCreateFence(device.vkDevice, &fenceInfo, nullptr, &job->fence));
     VkSubmitInfo submission{
         .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &job->buffer,
     };
-    device.pendingCompute.reserve(device.pendingCompute.size() + 1);
-    guard_config("submitting compute work", vkQueueSubmit(device.vkGraphicsQueue(), 1, &submission, job->fence));
+    enqueue(device, submission, job);
     tracker.publish();
-    device.pendingCompute.push_back(job);
     return job;
 }

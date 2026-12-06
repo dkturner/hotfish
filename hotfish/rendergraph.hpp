@@ -262,7 +262,7 @@ struct RenderResources {
     std::vector<BufferGroup> bufgroups;
     std::vector<BufferRegion> externalBuffers;
     Uniforms uniforms;
-    Size2D lastWindowSize;
+    Size2D lastTargetSize;
     binding_t uniformBinding;   // set 0 binding 1
     binding_t lightsBinding;    // set 0 binding 2
     binding_t texturesBinding;  // set 0 binding 3
@@ -282,15 +282,15 @@ std::vector<BufferRegion> createBufferStorage(ResourceGroup*, size_t, BufferUpda
 
 class FrameAnimation final : public Animation {
 public:
-    FrameAnimation(Window* window, std::vector<BufferRegion> slots)
-        : window(window), slots(std::move(slots)) {}
+    FrameAnimation(Device* device, std::vector<BufferRegion> slots)
+        : device(device), slots(std::move(slots)) {}
 
     BufferRegion region(DrawContext& frame) const;
 
 private:
     BufferRegion acquireWriteBuffer(DrawContext* frame) override;
     void releaseWriteBuffer(const BufferRegion&) override {}
-    Window* window;
+    Device* device;
     std::vector<BufferRegion> slots;
 };
 

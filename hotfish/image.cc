@@ -199,7 +199,7 @@ IVulkanImage* _newImage(IVulkanDevice* window, IResourceGroup* resourceGroup, co
     return new VulkanImage(window, descriptor, data);
 }
 
-IVulkanImage* _allocateImage(IVulkanWindow* window, uint32_t width, uint32_t height,
+IVulkanImage* _allocateImage(IVulkanDevice* device, uint32_t width, uint32_t height,
                              hotfish::ImageFormat format, bool cubemap) {
     if (!width || !height || (cubemap && width != height))
         throw std::invalid_argument("render target dimensions must be positive and cubemap faces must be square");
@@ -207,16 +207,16 @@ IVulkanImage* _allocateImage(IVulkanWindow* window, uint32_t width, uint32_t hei
     const auto usage = renderTargetUsage(static_cast<VkFormat>(format), cubemap);
     const auto flags = cubemap ? VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT : 0;
     const uint32_t layers = cubemap ? 6 : 1;
-    const auto& deviceLimits = window->vkDeviceProperties()->limits;
+    const auto& deviceLimits = device->vkDeviceProperties()->limits;
     VkFormatProperties properties{};
-    vkGetPhysicalDeviceFormatProperties(window->vkPhysicalDevice(), static_cast<VkFormat>(format), &properties);
+    vkGetPhysicalDeviceFormatProperties(device->vkPhysicalDevice(), static_cast<VkFormat>(format), &properties);
     if (!(properties.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT) ||
-        vkGetPhysicalDeviceImageFormatProperties(window->vkPhysicalDevice(), static_cast<VkFormat>(format),
+        vkGetPhysicalDeviceImageFormatProperties(device->vkPhysicalDevice(), static_cast<VkFormat>(format),
             VK_IMAGE_TYPE_2D, VK_IMAGE_TILING_OPTIMAL, usage, flags, &limits) != VK_SUCCESS ||
         width > limits.maxExtent.width || height > limits.maxExtent.height || layers > limits.maxArrayLayers ||
         width > deviceLimits.maxFramebufferWidth || height > deviceLimits.maxFramebufferHeight ||
         width > deviceLimits.maxViewportDimensions[0] || height > deviceLimits.maxViewportDimensions[1])
         throw std::invalid_argument("unsupported render target format or size");
     const hotfish::ImageDescriptor description{format, width, height, 1, layers, 1, cubemap};
-    return new VulkanImage(window, &description, nullptr, true);
+    return new VulkanImage(device, &description, nullptr, true);
 }

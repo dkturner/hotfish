@@ -472,7 +472,7 @@ void bindScene(py::module_& root) {
         .def("screen_coordinate", &RenderGraph::screenCoordinate,
              HF_DOC(hotfish::scene::RenderGraph::screenCoordinate), py::arg("x"), py::arg("y"), py::arg("z"))
         .def("elapsed_seconds", [](RenderGraph& graph, PythonDrawContext& frame) {
-            return graph.elapsedSeconds(&frame.get(graph.window()));
+            return graph.elapsedSeconds(&frame.get());
         }, HF_DOC(hotfish::scene::RenderGraph::elapsedSeconds), py::arg("frame"));
     drawable.def("draw", [](Drawable& drawable, PythonDrawContext& frame, const std::optional<Matrix>& transform) {
         if (!transform) {

@@ -179,10 +179,10 @@ class FrameRig final : public Rig {
 public:
     FrameRig(RenderResources& resources, const RenderGraphBuildData::RigBuild& build,
              const std::vector<BufferRegionRef>& refs)
-        : skin(build.skin), window(resources.rg->window()),
+        : skin(build.skin), device(resources.rg->ownerDevice()),
           poses(frameBuffers(*resources.rg, skin->joints.size() * sizeof(JointPose),
                              BufferUsageFlag::Storage | BufferUsageFlag::Shared)),
-          animation(window, poses),
+          animation(device, poses),
           transforms(frameBuffers(*resources.rg, skin->joints.size() * sizeof(Skin::Matrix))),
           palettes(frameBuffers(*resources.rg, skin->joints.size() * sizeof(Skin::Matrix))) {
         std::vector<JointData> hostJoints;
@@ -200,7 +200,7 @@ public:
             primitives.emplace_back(resources, primitive, refs, skin->joints.size());
         for (size_t slot = 0; slot < poses.size(); ++slot) {
             poses[slot].buffer->setData(poses[slot].byteOffset, cpuPose.begin(), cpuPose.end());
-            dispatch(slot, poses[slot], [&](const auto& command) { window->dispatch(command); });
+            dispatch(slot, poses[slot], [&](const auto& command) { device->dispatch(command); });
         }
     }
 
@@ -243,7 +243,7 @@ public:
 
 private:
     std::shared_ptr<const Skin> skin;
-    Window* window;
+    Device* device;
     std::vector<JointPose> cpuPose;
     std::vector<BufferRegion> poses;
     FrameAnimation animation;

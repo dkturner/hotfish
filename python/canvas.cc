@@ -136,7 +136,7 @@ public:
     PythonCanvasRenderer(const Canvas& canvas, ResourceGroup& resources, Subpass& scene,
                          Subpass& layer, Subpass& destination,
                          const py::object& atlasImage, const py::object& atlasMetrics)
-        : window(resources.window()) {
+        : device(resources.ownerDevice()) {
         if (atlasImage.is_none() != atlasMetrics.is_none())
             throw py::value_error("a custom font requires both an atlas image and its metrics");
         if (atlasImage.is_none()) {
@@ -152,15 +152,15 @@ public:
     void update(PythonDrawContext& frame, py::object values, py::object events) {
         PythonBindings bindings{std::move(values), std::move(events)};
         if (bindings.values.is_none())
-            renderer->update(frame.get(window), std::as_const(bindings));
+            renderer->update(frame.get(device), std::as_const(bindings));
         else
-            renderer->update(frame.get(window), bindings);
+            renderer->update(frame.get(device), bindings);
     }
 
-    void draw(PythonDrawContext& frame) { renderer->draw(frame.get(window)); }
+    void draw(PythonDrawContext& frame) { renderer->draw(frame.get(device)); }
 
 private:
-    Window* window;
+    Device* device;
     std::unique_ptr<CanvasRenderer> renderer;
 };
 

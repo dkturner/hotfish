@@ -94,14 +94,25 @@ class AllocationManager;
 class ResourceGroupStorage;
 class ISwapchain;
 class IDrawContext;
-class PendingCompute;
+class PendingSubmission;
 
 class HOTFISH_LOCAL IVulkanDevice {
 public:
     virtual ~IVulkanDevice() = default;
     VkDevice vkDevice = VK_NULL_HANDLE;
-    std::vector<std::shared_ptr<PendingCompute>> pendingCompute;
+    std::vector<std::shared_ptr<PendingSubmission>> pendingSubmissions;
+    struct {
+        bool samplerAnisotropy = false;
+        bool nullDescriptor = false;
+        bool runtimeDescriptorArray = false;
+        bool sampledImageArrayDynamicIndexing = false;
+        bool fragmentShaderBarycentric = false;
+        VkExternalSemaphoreHandleTypeFlags cudaSemaphoreHandles = 0;
+    } features;
     virtual bool supportsCompute() const { return true; }
+    virtual bool supportsGraphics() const { return false; }
+    virtual VkFormat preferredDepthFormat() { return VK_FORMAT_UNDEFINED; }
+    hotfish::Device* publicDevice() { return dynamic_cast<hotfish::Device*>(this); }
     virtual VkQueue vkGraphicsQueue() = 0;
     virtual VkCommandPool vkCommandPool() = 0;
     virtual VkPhysicalDevice vkPhysicalDevice() = 0;
@@ -192,14 +203,14 @@ class IVulkanImage;
 class HOTFISH_LOCAL IRenderPass : public hotfish::RenderPass,
                               public IResourceOwner {
    public:
-    virtual void ensureFinalized(ISwapchain& swapchain) = 0;
+    virtual void ensureFinalized(ISwapchain* swapchain) = 0;
     virtual void addPipeline(IVulkanPipeline* pipeline) = 0;
     virtual void removePipeline(IVulkanPipeline* pipeline) = 0;
     virtual VkRenderPass vkRenderPass() = 0;
     virtual IVulkanImage* targetImage() const = 0;
-    virtual VkFramebuffer vkFramebuffer(ISwapchain& swapchain, int imageIndex) = 0;
+    virtual VkFramebuffer vkFramebuffer(ISwapchain* swapchain, int framebufferIndex) = 0;
     virtual VkImageView inputAttachmentView(
-        ISwapchain& swapchain, int subpassIndex, hotfish::PipelineAttachmentType type,
+        ISwapchain* swapchain, int subpassIndex, hotfish::PipelineAttachmentType type,
         unsigned index, int framebufferIndex) = 0;
     virtual const std::vector<VkClearValue>& attachmentClearValues() const = 0;
     virtual VkSampleCountFlagBits multisampleBits() = 0;
@@ -270,14 +281,13 @@ public:
 class HOTFISH_LOCAL IDrawContext : public hotfish::DrawContext,
                                public IResourceOwner {
    public:
-    virtual hotfish::Window* ownerWindow() const = 0;
     uint32_t imageIndex = 0;
     uint32_t slotIndex = 0;
     IRenderPass* currentPass = nullptr;
     IVulkanPipeline* currentPipeline = nullptr;
     virtual bool beginRecording(std::shared_ptr<ISwapchain> swapchain) = 0;
     virtual bool isRecording() const = 0;
-    virtual ISwapchain& swapchain() const = 0;
+    virtual ISwapchain* swapchain() const = 0;
     virtual uint32_t framebufferIndex() const = 0;
     virtual void collectCompleted() = 0;
     virtual void retain(IResourceOwner& resource) = 0;
@@ -353,8 +363,10 @@ HOTFISH_LOCAL RecordedCompute _prepareCompute(
     const std::function<void(IResourceOwner&)>& retain);
 HOTFISH_LOCAL std::shared_ptr<hotfish::ComputeSubmission> _submitCompute(
     IVulkanDevice& device, std::span<const hotfish::ComputeDispatch> commands);
-HOTFISH_LOCAL void _collectCompute(IVulkanDevice& device);
-HOTFISH_LOCAL void _retireCompute(IVulkanDevice& device) noexcept;
+HOTFISH_LOCAL std::shared_ptr<hotfish::ComputeSubmission> _submitFrame(
+    IVulkanDevice& device, const VkSubmitInfo& submission);
+HOTFISH_LOCAL void _collectSubmissions(IVulkanDevice& device);
+HOTFISH_LOCAL void _retireSubmissions(IVulkanDevice& device) noexcept;
 
 class HOTFISH_LOCAL IVulkanImage : public hotfish::Image, public IResourceOwner {
    public:
@@ -414,15 +426,7 @@ private:
 
 class HOTFISH_LOCAL IVulkanWindow : public hotfish::Window, public IVulkanDevice {
    public:
-    struct {
-        bool samplerAnisotropy = false;
-        bool nullDescriptor = false;
-        bool runtimeDescriptorArray = false;
-        bool sampledImageArrayDynamicIndexing = false;
-        bool fragmentShaderBarycentric = false;
-        VkExternalSemaphoreHandleTypeFlags cudaSemaphoreHandles = 0;
-    } features;
-
+    bool supportsGraphics() const override { return true; }
     virtual uint8_t* vkDeviceUUID() = 0;
     virtual VkSurfaceKHR vkSurface() = 0;
     virtual const QueueFamilyIndices& vkQueueIndices() = 0;
@@ -432,7 +436,7 @@ class HOTFISH_LOCAL IVulkanWindow : public hotfish::Window, public IVulkanDevice
     virtual void invalidateSwapchain() = 0;
     virtual void presentationCompleted(int generation) = 0;
     virtual VkQueue vkPresentQueue() = 0;
-    virtual VkFormat preferredDepthFormat() = 0;
+    VkFormat preferredDepthFormat() override = 0;
 };
 
 class HOTFISH_LOCAL ICudaDevice : public hotfish::CudaDevice, public IResourceOwner {
@@ -467,15 +471,15 @@ inline void guard_config(const char* whileDoing, VkResult result) {
 
 HOTFISH_LOCAL ICudaDevice* _findCudaDevice(IVulkanWindow* window);
 HOTFISH_LOCAL IVulkanPipelineBuilder* _newPipelineBuilder(
-    IVulkanWindow* window, IResourceGroup* owner);
+    IVulkanDevice* device, IResourceGroup* owner);
 HOTFISH_LOCAL IVulkanDescriptorSetBuilder* _newDescriptorSetBuilder(
-    IVulkanWindow* window, IResourceGroup* owner,
+    IVulkanDevice* device, IResourceGroup* owner,
     hotfish::ResourceGroup* resourceGroup);
 HOTFISH_LOCAL ISwapchain* _newSwapchain(IVulkanWindow* window, int width,
                                         int height,
                                         ISwapchain* retiredSwapchain);
-HOTFISH_LOCAL IRenderPass* _newRenderPass(IVulkanWindow* window, int multisampleLevel, IVulkanImage* target = nullptr);
-HOTFISH_LOCAL IDrawContext* _newDrawContext(IVulkanWindow* window,
+HOTFISH_LOCAL IRenderPass* _newRenderPass(IVulkanDevice* device, int multisampleLevel, IVulkanImage* target = nullptr);
+HOTFISH_LOCAL IDrawContext* _newDrawContext(IVulkanDevice* device,
                                             VkCommandPool gfxCmdPool);
 HOTFISH_LOCAL IBuffer* _newBuffer(IVulkanDevice* device,
                                   IResourceGroup* resourceGroup, size_t size,
@@ -487,7 +491,7 @@ HOTFISH_LOCAL IVulkanImage* _newImage(IVulkanDevice* device,
                                       IResourceGroup* resourceGroup,
                                       const hotfish::ImageDescriptor* descriptor,
                                       const char* data);
-HOTFISH_LOCAL IVulkanImage* _allocateImage(IVulkanWindow* window, uint32_t width, uint32_t height,
+HOTFISH_LOCAL IVulkanImage* _allocateImage(IVulkanDevice* device, uint32_t width, uint32_t height,
                                            hotfish::ImageFormat format, bool cubemap);
 HOTFISH_LOCAL ISemaphore* _newSemaphore(IVulkanDevice* device,
                                         IResourceGroup* resourceGroup,

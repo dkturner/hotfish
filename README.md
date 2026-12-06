@@ -164,7 +164,7 @@ build/samples/cubemap_mirror
 
 ### Render to a tensor
 
-Use a `Window` frame to render into an offscreen `RGBA_FLOAT32` image, then call `tensor.copy_from_image()` to copy it directly into a packed `float32` tensor on the GPU. The tensor has shape `(height, width, 4)` in RGBA order, with the top row first. Values retain the render target's floating-point range.
+Use `direct.Device(graphics=True)` to render images without a display. Each headless render pass needs an explicit image target. `tensor.copy_from_image()` copies an offscreen `RGBA_FLOAT32` image directly into a packed `float32` tensor on the GPU. The tensor has shape `(height, width, 4)` in RGBA order, with the top row first. Values retain the render target's floating-point range.
 
 ```python
 import torch
@@ -172,13 +172,14 @@ import torch
 from hotfish import direct, tensor
 
 width, height = 640, 480
-color = window.allocate_image(width, height, format=direct.ImageFormat.RGBA_FLOAT32)
-capture = window.add_render_pass(color)
-graph, drawable = scene.create_drawables(window, [node], render_pass=capture)
-pixels = tensor.Tensor(window, (height, width, 4), cuda_shared=True)
+device = direct.Device(graphics=True)
+resources = device.add_resource_group()
+color = resources.allocate_image(width, height, format=direct.ImageFormat.RGBA_FLOAT32)
+capture = resources.add_render_pass(color)
+graph, drawable = scene.create_drawables(resources, [node], render_pass=capture)
+pixels = tensor.Tensor(resources, (height, width, 4), cuda_shared=True)
 
-window.poll_events()
-with direct.DrawScope(window) as frame:
+with direct.DrawScope(device) as frame:
     drawable.draw(frame)
     tensor.copy_from_image(frame, color, pixels.view)
 
@@ -188,7 +189,9 @@ with pixels.external_access() as shared:
     mean_rgb = rgb.mean(dim=(0, 1))
 ```
 
-The copy ends the active pass. You can record a Hotfish tensor program or start another render pass immediately afterward in the same frame. Ordinary device tensors work for Vulkan-only consumers. Use `cuda_shared=True` for a CUDA DLPack consumer and access the shared tensor after the frame is submitted.
+The copy ends the active pass. You can record a Hotfish tensor program or start another render pass immediately afterward in the same frame. Ordinary device tensors work for Vulkan-only consumers. Use `cuda_shared=True` for a CUDA DLPack consumer and access the shared tensor after the frame is submitted. For host readback, allocate the tensor with `host_visible=True`, call `done = frame.submit()` inside the scope, and call `done.wait()` before reading the buffer.
+
+The same offscreen capture works in `DrawScope(window)` for applications that also present to a display. Create the window with `direct.Window(...)` and allocate the capture resources on that window or one of its resource groups.
 
 ## Canvas fonts
 
