@@ -49,6 +49,7 @@ ctest --test-dir build-consumer --output-on-failure
 
 ## Documentation and examples
 
+- [Feature status](FEATURES.md) lists implemented capabilities, experimental samples, and work still open.
 - [Python tutorial](https://dkturner.github.io/hotfish/tutorial/) starts with a rotating teapot, then introduces a Canvas interface, scene graphs, GPU calculations, and optional PyTorch integration. Run `python -m http.server 8000 --directory doc` from the checkout to preview live code snippets at `http://localhost:8000/tutorial/`.
 - [Advanced cloth tutorial](https://dkturner.github.io/hotfish/tutorial/#cloth) builds a mass–spring sheet, adds GPU collision, and reproduces the walking Blender character from the C++ sample. The [cloth download](https://dkturner.github.io/hotfish/tutorial/hotfish-cloth.zip) also runs with a procedural sphere.
 - [Python testing showcase](https://dkturner.github.io/hotfish/tutorial/hotfish-showcase.zip) exercises the rendering, Canvas, scene, linear algebra, and tensor bindings together. Run `python showcase.py --frames 120` for a repeatable windowed check or `python showcase.py --headless` for the numerical checks. Add `--interop torch` or `--interop tensorflow` to check DLPack sharing.
