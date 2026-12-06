@@ -24,6 +24,7 @@ set(hotfish_SOURCES
     renderpass.cc 
     drawcontext.cc 
     buffer.cc
+    buffer_access.cc
     descriptor.cc
     image.cc
     semaphore.cc

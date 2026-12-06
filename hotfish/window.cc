@@ -226,6 +226,7 @@ public:
                 pointerFrame.push_back(*pointer);
         for (auto dc : dcPool)
             dc->collectCompleted();
+        _collectCompute(*this);
     }
 
     void close() override {
@@ -367,9 +368,10 @@ public:
 
     virtual void waitIdle() override {
         ensureValidState();
-        vkDeviceWaitIdle(vkDevice);
+        guard_config("waiting for the window device", vkDeviceWaitIdle(vkDevice));
         for (auto dc : dcPool)
             dc->collectCompleted();
+        _retireCompute(*this);
     }
 
     void dispatch(const hotfish::ComputeDispatch& command) override {
@@ -377,8 +379,14 @@ public:
     }
 
     void dispatchBatch(std::span<const hotfish::ComputeDispatch> commands) override {
+        submitCompute(commands)->wait();
+        _collectCompute(*this);
+    }
+
+    std::shared_ptr<hotfish::ComputeSubmission> submitCompute(
+        std::span<const hotfish::ComputeDispatch> commands) override {
         ensureValidState();
-        _submitCompute(*this, commands);
+        return _submitCompute(*this, commands);
     }
     virtual hotfish::CudaDevice* cudaDevice() override {
         if (cudaSupport == nullptr) {
@@ -420,6 +428,7 @@ public:
 protected:
     void dispose(bool disposing) override {
         ltrace();
+        _retireCompute(*this);
         for (auto dc : dcPool)
             if (dc)
                 dc->dispose();
@@ -986,12 +995,19 @@ public:
     }
 
     void dispatchBatch(std::span<const hotfish::ComputeDispatch> commands) override {
+        submitCompute(commands)->wait();
+        _collectCompute(*this);
+    }
+
+    std::shared_ptr<hotfish::ComputeSubmission> submitCompute(
+        std::span<const hotfish::ComputeDispatch> commands) override {
         ensureValidState();
-        _submitCompute(*this, commands);
+        return _submitCompute(*this, commands);
     }
 
     void waitIdle() override {
         guard_config("waiting for the compute device", vkDeviceWaitIdle(vkDevice));
+        _retireCompute(*this);
     }
 
 private:
@@ -1064,6 +1080,7 @@ private:
     }
 
     void dispose(bool) override {
+        _retireCompute(*this);
         closeResources();
         allocator.reset();
         if (vkDevice) {

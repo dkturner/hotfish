@@ -285,7 +285,11 @@ next_x.run(device, [positions.view, 0.25], [result.view])
 print(unpack("=3f", result.view.buffer.get_data()))
 ```
 
-`Program.run` submits the compute batch and waits for it to finish. `Program.record` records compute outside an active render pass and lets Direct synchronize access to the declared buffer ranges. The C++ `rigidbody` sample feeds a custom shader's output into a fused Euler program and binds the new positions as SceneGraph vertex data. Build and run it with `cmake --build build --target rigidbody` and `build/samples/rigidbody`.
+`Program.run` submits the compute batch and waits for it to finish. Use `Program.submit` or `Sequence.submit` to return a completion handle immediately. For a custom shader, `device.submit_compute()` takes the same bindings and push constants as `device.dispatch()`. Use the handle's `ready()` method to poll or `wait()` before reading or modifying the allocation on the host.
+
+Hotfish orders GPU work on the same device queue using the access declarations. `ComputeBinding` declares a buffer range and `READ`, `WRITE`, or `READ_WRITE`. Compiled tensor programs supply those declarations automatically. Draws declare reads through their vertex, index, and descriptor buffer bindings. Overlapping accesses with a writer introduce a dependency. Read-only and disjoint accesses can proceed without a buffer barrier between them. Host access and external CUDA handoffs use their own synchronization.
+
+`Program.record` and `frame.dispatch()` close the active render pass before recording compute. Select a pass or bind a graphics pipeline to continue rendering. The C++ `rigidbody` sample feeds a custom shader's output into a fused Euler program and binds the new positions as SceneGraph vertex data. Build and run it with `cmake --build build --target rigidbody` and `build/samples/rigidbody`.
 
 ### Indexed expressions
 

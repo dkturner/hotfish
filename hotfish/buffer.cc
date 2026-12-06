@@ -64,23 +64,28 @@ VkCommandBuffer AllocationManager::beginOnceCommands() {
     allocInfo.commandPool = commandPool;
     allocInfo.commandBufferCount = 1;
     VkCommandBuffer commandBuffer;
-    vkAllocateCommandBuffers(device, &allocInfo, &commandBuffer);
+    guard_config("allocating upload command buffer", vkAllocateCommandBuffers(device, &allocInfo, &commandBuffer));
     VkCommandBufferBeginInfo beginInfo{};
     beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
     beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-    vkBeginCommandBuffer(commandBuffer, &beginInfo);
+    const auto status = vkBeginCommandBuffer(commandBuffer, &beginInfo);
+    if (status != VK_SUCCESS) {
+        vkFreeCommandBuffers(device, commandPool, 1, &commandBuffer);
+        guard_config("starting upload command buffer", status);
+    }
     return commandBuffer;
 }
 
 void AllocationManager::endOnceCommands(VkCommandBuffer commandBuffer) {
-    vkEndCommandBuffer(commandBuffer);
+    DisposalGuard cleanup;
+    cleanup.guard([&] { vkFreeCommandBuffers(device, commandPool, 1, &commandBuffer); });
+    guard_config("ending upload command buffer", vkEndCommandBuffer(commandBuffer));
     VkSubmitInfo submitInfo{};
     submitInfo.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
     submitInfo.commandBufferCount = 1;
     submitInfo.pCommandBuffers = &commandBuffer;
-    vkQueueSubmit(graphicsQueue, 1, &submitInfo, VK_NULL_HANDLE);
-    vkQueueWaitIdle(graphicsQueue);  // TODO: multi-transfer
-    vkFreeCommandBuffers(device, commandPool, 1, &commandBuffer);
+    guard_config("submitting an upload", vkQueueSubmit(graphicsQueue, 1, &submitInfo, VK_NULL_HANDLE));
+    guard_config("waiting for an upload", vkQueueWaitIdle(graphicsQueue));
 }
 
 void AllocationManager::ensureStagingCapacity(size_t size) {
@@ -159,28 +164,35 @@ void _handoffBuffer(IVulkanDevice& device, VkBuffer buffer, bool toExternal, boo
     guard_config("waiting for a buffer handoff", vkWaitForFences(device.vkDevice, 1, &fence, VK_TRUE, UINT64_MAX));
 }
 
-void AllocationManager::stageData(VkBuffer target, size_t offset, const void* source, size_t size) {
-    ensureStagingCapacity(size);
-    std::memcpy(transferData, source, size);
+void AllocationManager::copyStagedData(IBuffer& target, size_t offset, size_t size) {
+    if (!size)
+        return;
+    guard_config("flushing buffer upload staging memory", vmaFlushAllocation(allocator, transferAllocation, 0, size));
     auto commandBuffer = beginOnceCommands();
-    VkBufferCopy copyRegion{};
-    copyRegion.srcOffset = 0;
-    copyRegion.dstOffset = offset;
-    copyRegion.size = size;
-    vkCmdCopyBuffer(commandBuffer, transferBuffer, target, 1, &copyRegion);
+    BufferAccessTracker tracker;
+    const BufferAccess write{&target, offset, size, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, VK_ACCESS_TRANSFER_WRITE_BIT};
+    try {
+        tracker.record(commandBuffer, std::span(&write, 1));
+    } catch (...) {
+        vkFreeCommandBuffers(device, commandPool, 1, &commandBuffer);
+        throw;
+    }
+    const VkBufferCopy copyRegion{0, offset, size};
+    vkCmdCopyBuffer(commandBuffer, transferBuffer, target.vkBuffer, 1, &copyRegion);
     endOnceCommands(commandBuffer);
+    tracker.publish();
 }
 
-size_t AllocationManager::stageData(VkBuffer target, size_t offset, hotfish::DataStream* stream, size_t maxSize) {
+void AllocationManager::stageData(IBuffer& target, size_t offset, const void* source, size_t size) {
+    ensureStagingCapacity(size);
+    std::memcpy(transferData, source, size);
+    copyStagedData(target, offset, size);
+}
+
+size_t AllocationManager::stageData(IBuffer& target, size_t offset, hotfish::DataStream* stream, size_t maxSize) {
     ensureStagingCapacity(maxSize);
     size_t size = stream->fetchChunk(reinterpret_cast<char*>(transferData), maxSize);
-    auto commandBuffer = beginOnceCommands();
-    VkBufferCopy copyRegion{};
-    copyRegion.srcOffset = 0;
-    copyRegion.dstOffset = offset;
-    copyRegion.size = size;
-    vkCmdCopyBuffer(commandBuffer, transferBuffer, target, 1, &copyRegion);
-    endOnceCommands(commandBuffer);
+    copyStagedData(target, offset, size);
     return size;
 }
 
@@ -257,8 +269,11 @@ public:
         if (!external)
             throw std::logic_error("buffer has no active external access");
         device->requireNoActiveFrame();
-        if (cuda)
+        if (cuda) {
             cuda->release();
+            // The acquire from CUDA already made this allocation visible to the Vulkan queue.
+            submittedAccess.clear();
+        }
         // Coherent host writes made before submission are made available by queue submission.
         external = false;
     }
@@ -292,12 +307,16 @@ protected:
 
     void setData(size_t offset, const char* bytes, size_t byteCount) override {
         checkAccess();
+        if (offset > bufferSize || byteCount > bufferSize - offset)
+            throw std::out_of_range("buffer write exceeds its size");
+        if (!byteCount)
+            return;
         if (pData != nullptr) {
             std::memcpy(pData + offset, bytes, byteCount);
             guard_config("flushing host writes",
                          vmaFlushAllocation(allocMgr->allocator, allocation, offset, byteCount));
         } else
-            allocMgr->stageData(vkBuffer, offset, bytes, byteCount);
+            allocMgr->stageData(*this, offset, bytes, byteCount);
     }
 
     size_t setData(size_t offset, hotfish::DataStream* stream) override {
@@ -308,7 +327,7 @@ protected:
         }
         size_t maxSize = bufferSize - offset;
         if (!pData)
-            return allocMgr->stageData(vkBuffer, offset, stream, maxSize);
+            return allocMgr->stageData(*this, offset, stream, maxSize);
         auto written = stream->fetchChunk(reinterpret_cast<char*>(pData + offset), maxSize);
         guard_config("flushing host writes",
                      vmaFlushAllocation(allocMgr->allocator, allocation, offset, written));

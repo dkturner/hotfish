@@ -386,6 +386,17 @@ struct Program::Impl {
     std::vector<BufferRegion> scratch;
     std::vector<Stage> stages;
 
+    template<class Submit>
+    auto withCommands(std::span<const Argument> inputs, std::span<const TensorView> outputs, Submit submit) const {
+        requireFrameBindings(inputs, outputs);
+        auto invocations = bind(inputs, outputs);
+        std::vector<ComputeDispatch> commands;
+        commands.reserve(invocations.size());
+        for (size_t i = 0; i < invocations.size(); ++i)
+            commands.push_back(invocations[i].dispatch(stages[i]));
+        return submit(commands);
+    }
+
     size_t lower(const ExprNode& node, std::unordered_map<const ExprNode*, size_t>& values,
                  const std::unordered_map<const ExprNode*, size_t>& args) {
         if (auto found = values.find(&node); found != values.end())
@@ -830,13 +841,12 @@ std::vector<std::vector<float>> Program::evaluate(std::span<const HostArgument> 
 }
 
 void Program::run(Device& device, std::span<const Argument> inputs, std::span<const TensorView> outputs) const {
-    requireFrameBindings(inputs, outputs);
-    auto invocations = impl->bind(inputs, outputs);
-    std::vector<ComputeDispatch> commands;
-    commands.reserve(invocations.size());
-    for (size_t i = 0; i < invocations.size(); ++i)
-        commands.push_back(invocations[i].dispatch(impl->stages[i]));
-    device.dispatchBatch(commands);
+    impl->withCommands(inputs, outputs, [&](const auto& commands) { device.dispatchBatch(commands); });
+}
+
+std::shared_ptr<ComputeSubmission> Program::submit(Device& device, std::span<const Argument> inputs,
+                                                    std::span<const TensorView> outputs) const {
+    return impl->withCommands(inputs, outputs, [&](const auto& commands) { return device.submitCompute(commands); });
 }
 
 void Program::record(DrawContext& frame, std::span<const Argument> inputs, std::span<const TensorView> outputs) const {
@@ -876,6 +886,21 @@ struct Sequence::Impl {
             for (const auto& step : steps)
                 for (size_t i = 0; i < step.invocations.size(); ++i)
                     dispatch(step.invocations[i].dispatch(step.program->stages[i]));
+    }
+
+    template<class Submit>
+    auto withCommands(Device& target, uint32_t repetitions, Submit submit) const {
+        std::vector<ComputeDispatch> commands;
+        if (!repetitions || !dispatchCount)
+            return submit(commands);
+        if (dynamic_cast<IVulkanDevice*>(&target) != device)
+            throw std::invalid_argument("tensor sequence belongs to another device");
+        auto retained = retain();
+        if (repetitions > commands.max_size() / dispatchCount)
+            throw std::length_error("too many tensor sequence dispatches");
+        commands.reserve(repetitions * dispatchCount);
+        execute(repetitions, [&](const auto& command) { commands.push_back(command); });
+        return submit(commands);
     }
 };
 
@@ -927,15 +952,11 @@ void Sequence::append(const Program& program, std::span<const Argument> inputs,
 void Sequence::run(Device& device, uint32_t repetitions) const {
     if (!repetitions || !impl->dispatchCount)
         return;
-    if (dynamic_cast<IVulkanDevice*>(&device) != impl->device)
-        throw std::invalid_argument("tensor sequence belongs to another device");
-    auto retained = impl->retain();
-    std::vector<ComputeDispatch> commands;
-    if (repetitions > commands.max_size() / impl->dispatchCount)
-        throw std::length_error("too many tensor sequence dispatches");
-    commands.reserve(repetitions * impl->dispatchCount);
-    impl->execute(repetitions, [&](const auto& command) { commands.push_back(command); });
-    device.dispatchBatch(commands);
+    impl->withCommands(device, repetitions, [&](const auto& commands) { device.dispatchBatch(commands); });
+}
+
+std::shared_ptr<ComputeSubmission> Sequence::submit(Device& device, uint32_t repetitions) const {
+    return impl->withCommands(device, repetitions, [&](const auto& commands) { return device.submitCompute(commands); });
 }
 
 void Sequence::record(DrawContext& frame, uint32_t repetitions) const {

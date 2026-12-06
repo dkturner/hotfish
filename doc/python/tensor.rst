@@ -9,8 +9,11 @@ describes the shape, type, and byte offset of data already in a buffer.
 
 Use `input()` and `parameter()` to define a calculation, then `compile()`
 to turn it into a reusable program. `run()` completes the work before the
-caller continues. `record()` schedules the work inside a frame so later
-draws can read its results. A `Sequence` runs multiple programs in order.
+caller continues. `submit()` returns a `ComputeSubmission` with `ready()`
+and `wait()` methods. Wait before accessing its results on the host. Later
+GPU work on the same device uses the declared buffer accesses to resolve
+dependencies automatically. `record()` closes the active render pass and
+records compute inside the frame. A `Sequence` runs multiple programs in order.
 
 Use `copy_from_image(frame, image, destination)` to copy a 2D `RGBA_FLOAT32`
 target rendered earlier in the same `Window` frame into a packed float32

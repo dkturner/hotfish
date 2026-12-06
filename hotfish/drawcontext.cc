@@ -70,7 +70,7 @@ public:
         this->currentPass = nullptr;
         this->currentPipeline = nullptr;
         recordedPasses.clear();
-        writtenPasses = 0;
+        commands.clear();
         auto result = vkAcquireNextImageKHR(
             window->vkDevice, swapchain->vkSwapchain(), UINT64_MAX,
             imageAvailableSemaphore, VK_NULL_HANDLE, &imageIndex);
@@ -115,7 +115,12 @@ public:
     void present() override {
         ftrace();
         guardRecordMode();
-        writePendingPasses();
+        endActivePass();
+        // Resolve dependencies in submission order, including work submitted while this frame was open.
+        BufferAccessTracker tracker;
+        for (const auto& command : commands)
+            std::visit([&](const auto& operation) { write(operation, tracker); }, command);
+        tracker.finishHostReads(renderCmdBuf);
         const bool drewToWindow = std::ranges::any_of(recordedPasses, [](const auto& pass) { return !pass.target; });
         if (!drewToWindow && !acquiredPresentedImage) {
             // Frames that only render offscreen still have an acquired image to present.
@@ -157,6 +162,7 @@ public:
         };
         guard_config("resetting the submission fence", vkResetFences(window->vkDevice, 1, &inFlightFence));
         guard_config("submitting a frame", vkQueueSubmit(window->vkGraphicsQueue(), 1, &submitInfo, inFlightFence));
+        tracker.publish();
         for (const auto& [image, layouts] : imageStates)
             image->submittedLayouts = layouts;
         imageAcquired = false;
@@ -200,10 +206,10 @@ public:
 
     void dispatch(const hotfish::ComputeDispatch& command) override {
         guardRecordMode();
-        if (currentPass)
-            throw std::logic_error("record compute dispatches outside an active render pass");
-        _recordCompute(*window, renderCmdBuf, command, computeDescriptors,
-                       [this](IResourceOwner& resource) { retain(resource); });
+        auto compute = _prepareCompute(*window, command, computeDescriptors,
+                                       [this](IResourceOwner& resource) { retain(resource); });
+        endActivePass();
+        commands.emplace_back(std::move(compute));
     }
 
     void copyToTensor(hotfish::Image& image, const hotfish::tensor::TensorView& destination) override {
@@ -227,29 +233,9 @@ public:
             throw std::invalid_argument("render-to-tensor requires a writable buffer with a 16-byte-aligned offset");
         retain(*buffer);
 
-        writePendingPasses();
-        transitionImage(*source, 0, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
-        constexpr auto queueAndHost = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT | VK_PIPELINE_STAGE_HOST_BIT;
-        VkBufferMemoryBarrier barrier{
-            .sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,
-            .srcAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT | VK_ACCESS_HOST_WRITE_BIT,
-            .dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
-            .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-            .buffer = buffer->vkBuffer, .offset = region.byteOffset, .size = region.byteSize,
-        };
-        vkCmdPipelineBarrier(renderCmdBuf, queueAndHost, VK_PIPELINE_STAGE_TRANSFER_BIT, 0,
-                             0, nullptr, 1, &barrier, 0, nullptr);
-        const VkBufferImageCopy copy{
-            .bufferOffset = region.byteOffset,
-            .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
-            .imageExtent = {width, height, 1},
-        };
-        vkCmdCopyImageToBuffer(renderCmdBuf, source->vkImage, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                               buffer->vkBuffer, 1, &copy);
-        barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-        barrier.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT | VK_ACCESS_HOST_READ_BIT;
-        vkCmdPipelineBarrier(renderCmdBuf, VK_PIPELINE_STAGE_TRANSFER_BIT, queueAndHost, 0,
-                             0, nullptr, 1, &barrier, 0, nullptr);
+        endActivePass();
+        commands.emplace_back(RecordedCopy{source, {width, height, 1},
+            {buffer, region.byteOffset, region.byteSize, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, VK_ACCESS_TRANSFER_WRITE_BIT}});
     }
 
     VkDescriptorSet attachmentDescriptors(
@@ -300,15 +286,13 @@ public:
         auto framebuffer = pass->vkFramebuffer(swapchain(), index);
         const VkExtent2D passExtent = target ? VkExtent2D{static_cast<uint32_t>(target->width()),
                                                          static_cast<uint32_t>(target->height())} : extent;
-        boundSets.reserve(pass->subpassCount());
+        endActivePass();
         recordedPasses.push_back({pass, target, index, framebuffer, passExtent,
-                                  std::vector<VkCommandBuffer>(pass->subpassCount(), VK_NULL_HANDLE), {}});
-        if (this->currentPass != nullptr)
-            finishPass(recordedPasses[recordedPasses.size() - 2]);
+                                  std::vector<VkCommandBuffer>(pass->subpassCount(), VK_NULL_HANDLE), {}, {}});
+        commands.emplace_back(recordedPasses.size() - 1);
         this->currentPass = pass;
-        this->currentPipeline = nullptr;
-        boundSets.clear();
-        boundSets.resize(pass->subpassCount());
+        graphicsBindings.clear();
+        graphicsBindings.resize(pass->subpassCount());
     }
 
     void pipeline(hotfish::Pipeline* pipeline) override {
@@ -350,12 +334,14 @@ public:
             return; // TODO: error tracing
         auto ds = static_cast<IDescriptorSet*>(descriptorSet);
         retain(*ds);
+        BoundSet bound{ds, {}};
+        ds->bufferReads(slotIndex, bound.reads);
         auto vkDs = ds->descriptorSet(*this, *currentPipeline);
         auto& offsets = ds->getDynamicOffsets(slotIndex);
         vkCmdBindDescriptorSets(subpassBuffer(), VK_PIPELINE_BIND_POINT_GRAPHICS,
                                 currentPipeline->vkPipelineLayout, set, 1, &vkDs,
                                 offsets.size(), offsets.data());
-        boundSets.at(currentSubpass).insert_or_assign(set, ds);
+        graphicsBindings.at(currentSubpass).sets.insert_or_assign(set, std::move(bound));
     }
 
     void pushConstants(const char* data, size_t size, size_t offset) override {
@@ -366,40 +352,45 @@ public:
     }
 
     void vertexBuffer(hotfish::binding_t binding, hotfish::Buffer* buffer, size_t offset) override {
-        guardRecordMode();
-        VkDeviceSize deviceOffset = offset;
-        if (buffer == nullptr) {
-            VkBuffer nullbuf = VK_NULL_HANDLE;
-            vkCmdBindVertexBuffers(subpassBuffer(), binding, 1, &nullbuf, &deviceOffset);
-        } else {
-            auto vb = static_cast<IBuffer*>(buffer);
-            if (!vb->usage().has(hotfish::BufferUsageFlag::Vertices))
-                throw std::invalid_argument("buffer was not allocated for vertex input");
-            retain(*vb);
-            vkCmdBindVertexBuffers(subpassBuffer(), binding, 1, &vb->vkBuffer, &deviceOffset);
-        }
+        if (buffer && offset > buffer->size())
+            throw std::out_of_range("vertex buffer offset exceeds its storage");
+        const hotfish::BufferRegion region{buffer, offset, buffer ? buffer->size() - offset : 0};
+        vertexBuffers(binding, &region, 1);
     }
 
     void vertexBuffers(hotfish::binding_t binding, const hotfish::BufferRegion* buffers, size_t count) override {
-        guardRecordMode();
+        const auto command = subpassBuffer();
         std::vector<VkBuffer> bufs;
         std::vector<VkDeviceSize> offsets;
         bufs.reserve(count);
         offsets.reserve(count);
-        for (int i = 0; i < count; ++ i) {
-            if (buffers[i].buffer == nullptr) {
+        for (size_t i = 0; i < count; ++i) {
+            const auto& region = buffers[i];
+            if (region.buffer == nullptr) {
                 bufs.push_back(VK_NULL_HANDLE);
                 offsets.push_back(0);
             } else {
-                auto vb = static_cast<IBuffer*>(buffers[i].buffer);
+                auto vb = static_cast<IBuffer*>(region.buffer);
                 if (!vb->usage().has(hotfish::BufferUsageFlag::Vertices))
                     throw std::invalid_argument("buffer was not allocated for vertex input");
+                if (region.byteOffset > vb->size() || region.byteSize > vb->size() - region.byteOffset)
+                    throw std::out_of_range("vertex buffer region exceeds its storage");
                 retain(*vb);
                 bufs.push_back(vb->vkBuffer);
-                offsets.push_back(buffers[i].byteOffset);
+                offsets.push_back(region.byteOffset);
             }
         }
-        vkCmdBindVertexBuffers(subpassBuffer(), binding, count, bufs.data(), offsets.data());
+        auto& vertices = graphicsBindings.at(currentSubpass).vertices;
+        for (size_t i = 0; i < count; ++i) {
+            const auto& region = buffers[i];
+            if (region.buffer)
+                vertices.insert_or_assign(binding + i, BufferAccess{static_cast<IBuffer*>(region.buffer),
+                    region.byteOffset, region.byteSize, VK_PIPELINE_STAGE_VERTEX_INPUT_BIT,
+                    VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT});
+            else
+                vertices.erase(binding + i);
+        }
+        vkCmdBindVertexBuffers(command, binding, count, bufs.data(), offsets.data());
     }
 
     const VkIndexType indexTypes[3] = { VK_INDEX_TYPE_UINT8_EXT, VK_INDEX_TYPE_UINT16, VK_INDEX_TYPE_UINT32 };
@@ -412,8 +403,12 @@ public:
             throw std::runtime_error("floating point indices are not supported");
         if ((int(dtype) & 0x0f) > 2)
             throw std::runtime_error("64-bit indices are not supported");
-        auto indexType = indexTypes[int(dtype) & 0x0f];
+        if (offset > vb->size())
+            throw std::out_of_range("index buffer offset exceeds its storage");
+        const auto width = int(dtype) & 0x0f;
+        auto indexType = indexTypes[width];
         vkCmdBindIndexBuffer(subpassBuffer(), vb->vkBuffer, offset, indexType);
+        graphicsBindings.at(currentSubpass).index = {vb, offset, size_t{1} << width};
     }
 
     void primitiveTopology(hotfish::PrimitiveTopology topology) override {
@@ -422,13 +417,20 @@ public:
 
     void drawVertices(uint32_t vertexCount, uint32_t instanceCount, uint32_t firstVertex, uint32_t firstInstance) override {
         guardRecordMode();
-        trackSampledImages();
+        trackGraphicsReads();
         vkCmdDraw(subpassBuffer(), vertexCount, instanceCount, firstVertex, firstInstance);
     }
 
     void drawIndices(uint32_t indexCount) override {
         guardRecordMode();
-        trackSampledImages();
+        if (!currentPipeline)
+            throw std::logic_error("bind a pipeline before drawing");
+        const auto& index = graphicsBindings.at(currentSubpass).index;
+        if (!index.buffer || indexCount > (index.buffer->size() - index.offset) / index.elementSize)
+            throw std::out_of_range("indexed draw exceeds the bound index buffer");
+        trackGraphicsReads();
+        recordedPasses.back().reads.push_back({index.buffer, index.offset, indexCount * index.elementSize,
+                                             VK_PIPELINE_STAGE_VERTEX_INPUT_BIT, VK_ACCESS_INDEX_READ_BIT});
         vkCmdDrawIndexed(subpassBuffer(), indexCount, 1, 0, 0, 0);
     }
 
@@ -477,6 +479,27 @@ private:
         VkExtent2D extent;
         std::vector<VkCommandBuffer> buffers;
         std::set<IVulkanImage*> sampledImages;
+        std::vector<BufferAccess> reads;
+    };
+
+    struct RecordedCopy {
+        IVulkanImage* source;
+        VkExtent3D extent;
+        BufferAccess destination;
+    };
+
+    struct BoundSet {
+        IDescriptorSet* set;
+        std::vector<BufferAccess> reads;
+    };
+
+    struct GraphicsBindings {
+        struct Index {
+            IBuffer* buffer = nullptr;
+            size_t offset = 0, elementSize = 0;
+        } index;
+        std::map<hotfish::binding_t, BufferAccess> vertices;
+        std::map<hotfish::set_t, BoundSet> sets;
     };
 
     struct FrameDescriptors {
@@ -504,9 +527,9 @@ private:
     std::map<std::tuple<IDescriptorSet*, IRenderPass*, uint32_t, uint32_t>, FrameDescriptors> frameDescriptors;
     std::vector<VkCommandBuffer> secondaryBuffers;
     std::vector<RecordedPass> recordedPasses;
-    size_t writtenPasses = 0;
+    std::vector<std::variant<size_t, RecordedCompute, RecordedCopy>> commands;
     std::map<IVulkanImage*, IVulkanImage::Layouts> imageStates;
-    std::vector<std::map<hotfish::set_t, IDescriptorSet*>> boundSets;
+    std::vector<GraphicsBindings> graphicsBindings;
     size_t secondaryUsed = 0;
     VkCommandPool gfxCmdPool;
     int currentSubpass;
@@ -516,19 +539,23 @@ private:
         return getSubpassBuffer(currentSubpass);
     }
 
-    void trackSampledImages() {
+    void trackGraphicsReads() {
         if (!currentPipeline)
             throw std::logic_error("bind a pipeline before drawing");
         auto& pass = recordedPasses.back();
-        for (const auto& [index, set] : boundSets.at(currentSubpass)) {
+        const auto& bindings = graphicsBindings.at(currentSubpass);
+        for (const auto& [index, binding] : bindings.sets) {
             if (index >= currentPipeline->descriptorSetCount())
                 break;
-            for (auto* image : set->sampledTargets()) {
+            for (auto* image : binding.set->sampledTargets()) {
                 if (image == pass.target)
                     throw std::logic_error("a pass cannot sample its own render target");
                 pass.sampledImages.insert(image);
             }
+            pass.reads.insert(pass.reads.end(), binding.reads.begin(), binding.reads.end());
         }
+        for (const auto& [binding, read] : bindings.vertices)
+            pass.reads.push_back(read);
     }
 
     void finishPass(const RecordedPass& pass) {
@@ -537,14 +564,12 @@ private:
                 guard_config("ending a subpass command buffer", vkEndCommandBuffer(buffer));
     }
 
-    void writePendingPasses() {
+    void endActivePass() {
         if (currentPass) {
             finishPass(recordedPasses.back());
             currentPass = nullptr;
             currentPipeline = nullptr;
         }
-        for (; writtenPasses < recordedPasses.size(); ++writtenPasses)
-            writePass(recordedPasses[writtenPasses]);
     }
 
     struct ImageAccess {
@@ -588,7 +613,9 @@ private:
         prior = next;
     }
 
-    void writePass(const RecordedPass& pass) {
+    void write(size_t passIndex, BufferAccessTracker& tracker) {
+        const auto& pass = recordedPasses[passIndex];
+        tracker.record(renderCmdBuf, pass.reads);
         for (auto* image : pass.sampledImages)
             for (uint32_t layer = 0; layer < image->layerCount(); ++layer)
                 transitionImage(*image, layer, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
@@ -609,6 +636,22 @@ private:
                 vkCmdExecuteCommands(renderCmdBuf, 1, &pass.buffers[i]);
         }
         vkCmdEndRenderPass(renderCmdBuf);
+    }
+
+    void write(const RecordedCompute& compute, BufferAccessTracker& tracker) {
+        compute.record(renderCmdBuf, tracker);
+    }
+
+    void write(const RecordedCopy& copy, BufferAccessTracker& tracker) {
+        transitionImage(*copy.source, 0, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+        tracker.record(renderCmdBuf, std::span(&copy.destination, 1));
+        const VkBufferImageCopy region{
+            .bufferOffset = copy.destination.offset,
+            .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+            .imageExtent = copy.extent,
+        };
+        vkCmdCopyImageToBuffer(renderCmdBuf, copy.source->vkImage, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                               copy.destination.buffer->vkBuffer, 1, &region);
     }
 
     void retainGroup(std::shared_ptr<ResourceGroupStorage> group) {
@@ -632,8 +675,9 @@ private:
         frameDescriptors.clear();
         computeDescriptors.clear();
         recordedPasses.clear();
+        commands.clear();
         imageStates.clear();
-        boundSets.clear();
+        graphicsBindings.clear();
         auto finishedGroups = std::move(groups);
         renderSwapchain.reset();
         if (completedGeneration)

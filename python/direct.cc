@@ -278,6 +278,11 @@ void bindDirect(py::module_& root) {
             return ComputeBinding{{&buffer, offset, bytes}, access};
         }), py::arg("buffer"), py::arg("access"), py::arg("offset") = 0,
             py::arg("size") = py::none(), py::keep_alive<1, 2>());
+    py::class_<ComputeSubmission, std::shared_ptr<ComputeSubmission>>(
+        module, "ComputeSubmission", HF_DOC(hotfish::ComputeSubmission))
+        .def("ready", &ComputeSubmission::ready, HF_DOC(hotfish::ComputeSubmission::ready))
+        .def("wait", &ComputeSubmission::wait, HF_DOC(hotfish::ComputeSubmission::wait),
+             py::call_guard<py::gil_scoped_release>());
     borrowed_class<Pipeline> pipeline(module, "Pipeline", HF_DOC(hotfish::Pipeline));
     borrowed_class<RenderPass> renderPass(module, "RenderPass", HF_DOC(hotfish::RenderPass));
     borrowed_class<Subpass> subpass(module, "Subpass", HF_DOC(hotfish::Subpass));
@@ -351,7 +356,15 @@ void bindDirect(py::module_& root) {
             auto bytes = objectBytes(constants);
             device.dispatch({&pipeline, bindings, std::as_bytes(std::span(bytes)), groups});
         }, HF_DOC(hotfish::Device::dispatch), py::arg("pipeline"), py::arg("bindings"),
-           py::arg("groups") = std::array<uint32_t, 3>{1, 1, 1}, py::arg("push_constants") = py::bytes());
+           py::arg("groups") = std::array<uint32_t, 3>{1, 1, 1}, py::arg("push_constants") = py::bytes())
+        .def("submit_compute", [](Device& device, ComputePipeline& pipeline, const std::vector<ComputeBinding>& bindings,
+                                   std::array<uint32_t, 3> groups, py::object constants) {
+            auto bytes = objectBytes(constants);
+            const ComputeDispatch command{&pipeline, bindings, std::as_bytes(std::span(bytes)), groups};
+            return device.submitCompute({&command, 1});
+        }, HF_DOC(hotfish::Device::submitCompute), py::arg("pipeline"), py::arg("bindings"),
+           py::arg("groups") = std::array<uint32_t, 3>{1, 1, 1}, py::arg("push_constants") = py::bytes(),
+           py::keep_alive<0, 1>());
 
     window
         .def(py::init(&Window::create), HF_DOC(hotfish::Window::create), py::arg("flags") = defaultWindowStyle,

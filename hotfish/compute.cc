@@ -3,6 +3,7 @@
 
 #define HOTFISH_SAUCE
 #include "common.hpp"
+#include <shared_mutex>
 
 using namespace hotfish;
 
@@ -65,9 +66,9 @@ std::unique_ptr<IComputePipeline> _newComputePipeline(
     return result;
 }
 
-void _recordCompute(IVulkanDevice& device, VkCommandBuffer commands, const ComputeDispatch& command,
-                    std::vector<std::unique_ptr<ComputeDescriptors>>& descriptorPools,
-                    const std::function<void(IResourceOwner&)>& retain) {
+RecordedCompute _prepareCompute(IVulkanDevice& device, const ComputeDispatch& command,
+                                std::vector<std::unique_ptr<ComputeDescriptors>>& descriptorPools,
+                                const std::function<void(IResourceOwner&)>& retain) {
     auto* pipeline = dynamic_cast<IComputePipeline*>(command.pipeline);
     if (!pipeline || pipeline->device != device.vkDevice)
         throw std::invalid_argument("compute pipeline belongs to another device");
@@ -81,7 +82,7 @@ void _recordCompute(IVulkanDevice& device, VkCommandBuffer commands, const Compu
 
     retain(*pipeline);
     std::vector<VkDescriptorBufferInfo> buffers;
-    std::vector<VkBufferMemoryBarrier> before, after;
+    std::vector<BufferAccess> accesses;
     for (const auto& [region, access] : command.bindings) {
         auto* buffer = dynamic_cast<IBuffer*>(region.buffer);
         if (!buffer || !buffer->usage().has(BufferUsageFlag::Storage))
@@ -93,25 +94,11 @@ void _recordCompute(IVulkanDevice& device, VkCommandBuffer commands, const Compu
             throw std::invalid_argument("invalid compute storage buffer range or alignment");
         retain(*buffer);
         buffers.push_back({buffer->vkBuffer, region.byteOffset, region.byteSize});
-        VkAccessFlags shaderAccess = 0;
-        if (access != ComputeAccess::write)
-            shaderAccess |= VK_ACCESS_SHADER_READ_BIT;
-        if (access != ComputeAccess::read)
-            shaderAccess |= VK_ACCESS_SHADER_WRITE_BIT;
-        before.push_back({
-            .sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,
-            .srcAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT | VK_ACCESS_HOST_WRITE_BIT,
-            .dstAccessMask = shaderAccess,
-            .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-            .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-            .buffer = buffer->vkBuffer, .offset = region.byteOffset, .size = region.byteSize,
+        accesses.push_back({
+            buffer, region.byteOffset, region.byteSize, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+            access == ComputeAccess::write ? 0u : VkAccessFlags{VK_ACCESS_SHADER_READ_BIT},
+            access == ComputeAccess::read ? 0u : VkAccessFlags{VK_ACCESS_SHADER_WRITE_BIT},
         });
-        if (shaderAccess & VK_ACCESS_SHADER_WRITE_BIT) {
-            auto barrier = before.back();
-            barrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
-            barrier.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT | VK_ACCESS_HOST_READ_BIT;
-            after.push_back(barrier);
-        }
     }
 
     auto descriptors = std::make_unique<ComputeDescriptors>(device.vkDevice);
@@ -139,61 +126,118 @@ void _recordCompute(IVulkanDevice& device, VkCommandBuffer commands, const Compu
     vkUpdateDescriptorSets(device.vkDevice, writes.size(), writes.data(), 0, nullptr);
     descriptorPools.push_back(std::move(descriptors));
 
-    // The first implementation orders declared ranges on a single queue.
-    constexpr auto queueAndHost = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT | VK_PIPELINE_STAGE_HOST_BIT;
-    if (!before.empty())
-        vkCmdPipelineBarrier(commands, queueAndHost, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0,
-                             0, nullptr, before.size(), before.data(), 0, nullptr);
-    vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline->pipeline);
-    vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline->layout, 0, 1, &set, 0, nullptr);
-    if (!command.pushConstants.empty())
-        vkCmdPushConstants(commands, pipeline->layout, VK_SHADER_STAGE_COMPUTE_BIT,
-                           0, command.pushConstants.size(), command.pushConstants.data());
-    vkCmdDispatch(commands, command.groups[0], command.groups[1], command.groups[2]);
-    if (!after.empty())
-        vkCmdPipelineBarrier(commands, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, queueAndHost, 0,
-                             0, nullptr, after.size(), after.data(), 0, nullptr);
+    return {pipeline, set, command.groups, {command.pushConstants.begin(), command.pushConstants.end()},
+            std::move(accesses)};
 }
 
-void _submitCompute(IVulkanDevice& device, std::span<const ComputeDispatch> commands) {
-    if (commands.empty())
-        return;
+void RecordedCompute::record(VkCommandBuffer command, BufferAccessTracker& tracker) const {
+    tracker.record(command, accesses);
+    vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline->pipeline);
+    vkCmdBindDescriptorSets(command, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline->layout, 0, 1, &descriptors, 0, nullptr);
+    if (!pushConstants.empty())
+        vkCmdPushConstants(command, pipeline->layout, VK_SHADER_STAGE_COMPUTE_BIT, 0,
+                           pushConstants.size(), pushConstants.data());
+    vkCmdDispatch(command, groups[0], groups[1], groups[2]);
+}
+
+class PendingCompute final : public ComputeSubmission {
+public:
+    explicit PendingCompute(IVulkanDevice& device) : device(device.vkDevice), pool(device.vkCommandPool()) {}
+    ~PendingCompute() override { retire(); }
+
+    bool ready() const override {
+        std::shared_lock lock(mutex);
+        if (!fence)
+            return true;
+        const auto status = vkGetFenceStatus(device, fence);
+        if (status == VK_NOT_READY)
+            return false;
+        guard_config("checking compute work", status);
+        return true;
+    }
+
+    void wait() override {
+        std::shared_lock lock(mutex);
+        if (fence)
+            guard_config("waiting for compute work", vkWaitForFences(device, 1, &fence, VK_TRUE, UINT64_MAX));
+    }
+
+    void retire() noexcept {
+        std::lock_guard lock(mutex);
+        if (fence)
+            vkDestroyFence(device, std::exchange(fence, VK_NULL_HANDLE), nullptr);
+        if (buffer)
+            vkFreeCommandBuffers(device, pool, 1, &buffer);
+        buffer = VK_NULL_HANDLE;
+        descriptors.clear();
+        groups.clear();
+    }
+
+    VkDevice device;
+    VkCommandPool pool;
     VkCommandBuffer buffer = VK_NULL_HANDLE;
     VkFence fence = VK_NULL_HANDLE;
     std::vector<std::shared_ptr<ResourceGroupStorage>> groups;
     std::vector<std::unique_ptr<ComputeDescriptors>> descriptors;
-    DisposalGuard cleanup;
-    cleanup.guard([&] {
-        if (fence)
-            vkDestroyFence(device.vkDevice, fence, nullptr);
-        if (buffer)
-            vkFreeCommandBuffers(device.vkDevice, device.vkCommandPool(), 1, &buffer);
+
+private:
+    mutable std::shared_mutex mutex;
+};
+
+void _collectCompute(IVulkanDevice& device) {
+    std::erase_if(device.pendingCompute, [](const auto& job) {
+        if (!job->ready())
+            return false;
+        job->retire();
+        return true;
     });
+}
+
+void _retireCompute(IVulkanDevice& device) noexcept {
+    for (const auto& job : device.pendingCompute)
+        job->retire();
+    device.pendingCompute.clear();
+}
+
+std::shared_ptr<ComputeSubmission> _submitCompute(IVulkanDevice& device, std::span<const ComputeDispatch> commands) {
+    _collectCompute(device);
+    auto job = std::make_shared<PendingCompute>(device);
+    if (commands.empty())
+        return job;
     VkCommandBufferAllocateInfo allocation{
-        .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, .commandPool = device.vkCommandPool(),
+        .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, .commandPool = job->pool,
         .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY, .commandBufferCount = 1,
     };
-    guard_config("allocating compute command buffer", vkAllocateCommandBuffers(device.vkDevice, &allocation, &buffer));
+    guard_config("allocating compute command buffer", vkAllocateCommandBuffers(device.vkDevice, &allocation, &job->buffer));
     VkCommandBufferBeginInfo begin{
         .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
     };
-    guard_config("starting compute command buffer", vkBeginCommandBuffer(buffer, &begin));
+    guard_config("starting compute command buffer", vkBeginCommandBuffer(job->buffer, &begin));
+    auto retainGroup = [&](std::shared_ptr<ResourceGroupStorage> group) {
+        if (!group || group->closed || group->device != &device)
+            throw std::invalid_argument("compute resource belongs to another device");
+        if (std::ranges::find(job->groups, group) == job->groups.end())
+            job->groups.emplace_back(std::move(group));
+    };
     auto retain = [&](IResourceOwner& resource) {
         resource.checkAccess();
-        auto group = resource.activeGroup();
-        if (!group || group->device != &device)
-            throw std::invalid_argument("compute resource belongs to another device");
-        if (std::ranges::find(groups, group) == groups.end())
-            groups.emplace_back(std::move(group));
+        retainGroup(resource.activeGroup());
+        for (const auto& dependency : resource.dependencyGroups())
+            retainGroup(dependency.lock());
     };
+    BufferAccessTracker tracker;
     for (const auto& command : commands)
-        _recordCompute(device, buffer, command, descriptors, retain);
-    guard_config("ending compute command buffer", vkEndCommandBuffer(buffer));
+        _prepareCompute(device, command, job->descriptors, retain).record(job->buffer, tracker);
+    tracker.finishHostReads(job->buffer);
+    guard_config("ending compute command buffer", vkEndCommandBuffer(job->buffer));
     VkFenceCreateInfo fenceInfo{.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
-    guard_config("creating compute fence", vkCreateFence(device.vkDevice, &fenceInfo, nullptr, &fence));
+    guard_config("creating compute fence", vkCreateFence(device.vkDevice, &fenceInfo, nullptr, &job->fence));
     VkSubmitInfo submission{
-        .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &buffer,
+        .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &job->buffer,
     };
-    guard_config("submitting compute work", vkQueueSubmit(device.vkGraphicsQueue(), 1, &submission, fence));
-    guard_config("waiting for compute work", vkWaitForFences(device.vkDevice, 1, &fence, VK_TRUE, UINT64_MAX));
+    device.pendingCompute.reserve(device.pendingCompute.size() + 1);
+    guard_config("submitting compute work", vkQueueSubmit(device.vkGraphicsQueue(), 1, &submission, job->fence));
+    tracker.publish();
+    device.pendingCompute.push_back(job);
+    return job;
 }

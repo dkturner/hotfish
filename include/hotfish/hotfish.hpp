@@ -636,6 +636,16 @@ struct ComputeDispatch {
     std::array<uint32_t, 3> groups = {1, 1, 1};
 };
 
+/// Completion of an asynchronous compute submission.
+class ComputeSubmission {
+public:
+    virtual ~ComputeSubmission() = default;
+    /// Check whether the submitted GPU work has finished.
+    virtual bool ready() const = 0;
+    /// Wait for the submitted GPU work before accessing its results on the host.
+    virtual void wait() = 0;
+};
+
 /// @brief Handle for an image on the device
 /// Handle to an image accessible to the GPU.
 class Image : public Resource {
@@ -987,7 +997,7 @@ public:
     /// Check whether the frame is still being recorded.
     HOTFISH_PUBLIC bool isActive() const noexcept;
 
-    /// Record compute work outside an active render pass.
+    /// End the active render pass, if any, and record compute work in this frame.
     virtual void dispatch(const ComputeDispatch& command) {
         throw std::logic_error("compute is unavailable on this drawing context");
     }
@@ -1017,7 +1027,7 @@ public:
     inline void vertexBuffer(Buffer* buffer) { vertexBuffer(0, buffer, 0); }
     /// Bind a vertex buffer region at binding zero.
     inline void vertexBuffer(BufferRegion region) {
-        vertexBuffer(0, region.buffer, region.byteOffset);
+        vertexBuffers(0, &region, 1);
     }
     /// Bind an index buffer with the specified byte offset and index data type.
     virtual void indexBuffer(Buffer* buffer, size_t offset, DType dtype = DType::uint32) = 0;
@@ -1358,6 +1368,10 @@ public:
     }
     /// Wait for outstanding device work to finish.
     virtual void waitIdle() = 0;
+    /// Submit ordered compute dispatches and return a completion handle without waiting on the host.
+    virtual std::shared_ptr<ComputeSubmission> submitCompute(std::span<const ComputeDispatch> commands) {
+        throw std::logic_error("asynchronous compute is unavailable on this device");
+    }
 };
 
 /// A window with a Vulkan presentation surface, input state and GPU resources.

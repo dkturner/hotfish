@@ -22,6 +22,7 @@
 #include <GLFW/glfw3.h>
 #include <hotfish/hotfish.hpp>
 #include <vk_mem_alloc.h>
+#include "buffer_access.hpp"
 
 #if defined(NDEBUG) || !defined(HOTFISH_TRACE)
 #define ftrace()
@@ -93,11 +94,13 @@ class AllocationManager;
 class ResourceGroupStorage;
 class ISwapchain;
 class IDrawContext;
+class PendingCompute;
 
 class HOTFISH_LOCAL IVulkanDevice {
 public:
     virtual ~IVulkanDevice() = default;
     VkDevice vkDevice = VK_NULL_HANDLE;
+    std::vector<std::shared_ptr<PendingCompute>> pendingCompute;
     virtual bool supportsCompute() const { return true; }
     virtual VkQueue vkGraphicsQueue() = 0;
     virtual VkCommandPool vkCommandPool() = 0;
@@ -237,6 +240,7 @@ class HOTFISH_LOCAL IDescriptorSet : public hotfish::DescriptorSet,
     virtual VkDescriptorSet descriptorSet(IDrawContext& frame, IVulkanPipeline& pipeline) = 0;
     virtual const std::vector<uint32_t>& getDynamicOffsets(int slotIndex) = 0;
     virtual std::span<IVulkanImage* const> sampledTargets() const = 0;
+    virtual void bufferReads(int slot, std::vector<BufferAccess>& reads) const = 0;
 };
 
 class HOTFISH_LOCAL ISubpass : public hotfish::Subpass {
@@ -286,6 +290,7 @@ class HOTFISH_LOCAL IBuffer : public hotfish::Buffer, public IResourceOwner {
    public:
     struct ExternalMemory { void* data; int cudaDevice; };
     VkBuffer vkBuffer;
+    BufferAccessRanges submittedAccess;
     IBuffer(size_t size) : hotfish::Buffer(size) {}
     virtual VkDeviceMemory deviceMemory() = 0;
     virtual char* hostPointer() = 0;
@@ -332,11 +337,24 @@ struct HOTFISH_LOCAL ComputeDescriptors {
 HOTFISH_LOCAL std::unique_ptr<IComputePipeline> _newComputePipeline(
     IVulkanDevice& device, const hotfish::Shader& shader, uint32_t bindingCount,
     uint32_t pushConstantBytes);
-HOTFISH_LOCAL void _recordCompute(
-    IVulkanDevice& device, VkCommandBuffer buffer, const hotfish::ComputeDispatch& command,
+struct HOTFISH_LOCAL RecordedCompute {
+    IComputePipeline* pipeline;
+    VkDescriptorSet descriptors;
+    std::array<uint32_t, 3> groups;
+    std::vector<std::byte> pushConstants;
+    std::vector<BufferAccess> accesses;
+
+    void record(VkCommandBuffer command, BufferAccessTracker& tracker) const;
+};
+
+HOTFISH_LOCAL RecordedCompute _prepareCompute(
+    IVulkanDevice& device, const hotfish::ComputeDispatch& command,
     std::vector<std::unique_ptr<ComputeDescriptors>>& descriptors,
     const std::function<void(IResourceOwner&)>& retain);
-HOTFISH_LOCAL void _submitCompute(IVulkanDevice& device, std::span<const hotfish::ComputeDispatch> commands);
+HOTFISH_LOCAL std::shared_ptr<hotfish::ComputeSubmission> _submitCompute(
+    IVulkanDevice& device, std::span<const hotfish::ComputeDispatch> commands);
+HOTFISH_LOCAL void _collectCompute(IVulkanDevice& device);
+HOTFISH_LOCAL void _retireCompute(IVulkanDevice& device) noexcept;
 
 class HOTFISH_LOCAL IVulkanImage : public hotfish::Image, public IResourceOwner {
    public:
@@ -375,8 +393,8 @@ public:
                       VkPhysicalDevice physicalDevice, VkQueue graphicsQueue,
                       VkCommandPool commandPool);
     ~AllocationManager();
-    void stageData(VkBuffer target, size_t offset, const void* source, size_t size);
-    size_t stageData(VkBuffer target, size_t offset, hotfish::DataStream* stream, size_t maxSize);
+    void stageData(IBuffer& target, size_t offset, const void* source, size_t size);
+    size_t stageData(IBuffer& target, size_t offset, hotfish::DataStream* stream, size_t maxSize);
     void stageImage(VkImage target, const ImageData* source);
 private:
     VkDevice device;
@@ -390,6 +408,7 @@ private:
     VkCommandBuffer beginOnceCommands();
     void endOnceCommands(VkCommandBuffer commandBuffer);
     void ensureStagingCapacity(size_t size);
+    void copyStagedData(IBuffer& target, size_t offset, size_t size);
     void transitionImageLayout(VkImage image, uint32_t mipLevels, uint32_t arrayLayers, VkImageLayout oldLayout, VkImageLayout newLayout);
 };
 

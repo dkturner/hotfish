@@ -92,6 +92,25 @@ public:
 
     std::span<IVulkanImage* const> sampledTargets() const override { return bindings.sampledTargets; }
 
+    void bufferReads(int slot, std::vector<BufferAccess>& reads) const override {
+        const auto& offsets = dynamicOffsets.at(slot);
+        size_t dynamic = 0;
+        for (const auto& binding : bindings.buffers) {
+            auto offset = binding.offsetForSlot(slot);
+            if (binding.type == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC)
+                offset += offsets.at(dynamic++);
+            auto* buffer = binding.buffer ? binding.buffer : bindings.emptyBuffer;
+            if (!buffer)
+                continue;
+            const auto size = binding.buffer ? binding.size : buffer->size();
+            if (offset > buffer->size() || size > buffer->size() - offset)
+                throw std::out_of_range("descriptor buffer range exceeds its storage");
+            const auto access = binding.type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER
+                ? VK_ACCESS_UNIFORM_READ_BIT : VK_ACCESS_SHADER_READ_BIT;
+            reads.push_back({buffer, offset, size, VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT, access});
+        }
+    }
+
     void setUniform(hotfish::DrawContext* context, hotfish::binding_t binding,
                     const char* data, size_t byteCount) override {
         const auto& storage = bufferBinding(binding);

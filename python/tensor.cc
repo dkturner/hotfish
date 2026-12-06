@@ -243,6 +243,11 @@ void bindTensor(py::module_& root) {
                        const std::vector<TensorView>& outputs) {
             program.run(device, inputs, outputs);
         }, HF_DOC(hotfish::tensor::Program::run), py::arg("device"), py::arg("inputs"), py::arg("outputs"))
+        .def("submit", [](const Program& program, Device& device, const std::vector<Argument>& inputs,
+                          const std::vector<TensorView>& outputs) {
+            return program.submit(device, inputs, outputs);
+        }, HF_DOC(hotfish::tensor::Program::submit), py::arg("device"), py::arg("inputs"), py::arg("outputs"),
+           py::keep_alive<0, 2>())
         .def("record", [](const Program& program, PythonDrawContext& frame, const std::vector<Argument>& inputs,
                           const std::vector<TensorView>& outputs) {
             program.record(frame.get(), inputs, outputs);
@@ -261,6 +266,8 @@ void bindTensor(py::module_& root) {
         }, HF_DOC(hotfish::tensor::Sequence::append), py::arg("program"), py::arg("inputs"), py::arg("outputs"),
            py::keep_alive<1, 2>())
         .def("run", &Sequence::run, HF_DOC(hotfish::tensor::Sequence::run), py::arg("device"), py::arg("repetitions") = 1)
+        .def("submit", &Sequence::submit, HF_DOC(hotfish::tensor::Sequence::submit), py::arg("device"),
+             py::arg("repetitions") = 1, py::keep_alive<0, 2>())
         .def("record", [](const Sequence& sequence, PythonDrawContext& frame, uint32_t repetitions) {
             sequence.record(frame.get(), repetitions);
         }, HF_DOC(hotfish::tensor::Sequence::record), py::arg("frame"), py::arg("repetitions") = 1);

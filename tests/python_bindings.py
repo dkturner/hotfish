@@ -406,11 +406,44 @@ layout(std430, binding = 0) writeonly buffer Source { float values[]; } output_d
 void main() { output_data.values[gl_GlobalInvocationID.x] = 4.0 + gl_GlobalInvocationID.x; }
 """, direct.ShaderType.COMPUTE)
         producer = device.add_compute_pipeline(shader, binding_count=1)
-        device.dispatch(producer, [direct.ComputeBinding(source.view.buffer, direct.ComputeAccess.WRITE)])
-        program.run(device, [source.view, 0.5], [position.view, speed.view])
+        device.submit_compute(producer, [direct.ComputeBinding(source.view.buffer, direct.ComputeAccess.WRITE)])
+        completed = program.submit(device, [source.view, 0.5], [position.view, speed.view])
         self.assertEqual(program.workgroups, [1, 1, 1])
+        del program, source
+        completed.wait()
+        self.assertTrue(completed.ready())
         self.assertEqual(struct.unpack("=2f", position.view.buffer.get_data()), (6.5, 8.0))
         self.assertEqual(struct.unpack("=2f", speed.view.buffer.get_data()), (5.0, 6.0))
+
+    def test_async_compute_ranges(self):
+        try:
+            device = direct.Device(validation=True)
+        except RuntimeError as error:
+            if str(error) == "no Vulkan compute device found":
+                self.skipTest(str(error))
+            raise
+        state = tensor.Tensor(device, (128,), host_visible=True)
+        snapshot = tensor.Tensor(device, (128,), host_visible=True)
+        fill = direct.Shader.compile("""#version 450
+layout(local_size_x = 64) in;
+layout(push_constant) uniform Fill { float value; } data;
+layout(std430, binding = 0) writeonly buffer Output { float values[]; } output_data;
+void main() { output_data.values[gl_GlobalInvocationID.x] = data.value; }
+""", direct.ShaderType.COMPUTE)
+        pipeline = device.add_compute_pipeline(fill, binding_count=1, push_constant_bytes=4)
+        lower, upper = [direct.ComputeBinding(state.view.buffer, direct.ComputeAccess.WRITE, offset, 256)
+                        for offset in (0, 256)]
+        values = tensor.input("values", (128,))
+        read = tensor.compile(device, [values], [2 * values])
+
+        device.submit_compute(pipeline, [lower], push_constants=struct.pack("=f", 2))
+        device.submit_compute(pipeline, [upper], push_constants=struct.pack("=f", 3))
+        read.submit(device, [state.view], [snapshot.view])
+        last = device.submit_compute(pipeline, [upper], push_constants=struct.pack("=f", 7))
+        last.wait()
+        self.assertTrue(last.ready())
+        self.assertEqual(struct.unpack("=128f", snapshot.view.buffer.get_data()), (4,) * 64 + (6,) * 64)
+        self.assertEqual(struct.unpack("=128f", state.view.buffer.get_data()), (2,) * 64 + (7,) * 64)
 
     def test_indexed_spring_expression(self):
         try:
@@ -473,7 +506,7 @@ void main() { output_data.values[gl_GlobalInvocationID.x] = 4.0 + gl_GlobalInvoc
                 sequence.run(device)
         with self.assertRaisesRegex(RuntimeError, "enter the external"):
             access.__dlpack__()
-        sequence.run(device, repetitions=3)
+        sequence.submit(device, repetitions=3).wait()
         self.assertEqual(struct.unpack("=2f", state.view.buffer.get_data()), (22, 30))
 
 
@@ -579,11 +612,18 @@ def render_to_tensor_test(window, holder):
     paint_pass = holder.add_render_pass(source)
     sample_pass = holder.add_render_pass(sampled)
     vertex = direct.Shader.compile(FULLSCREEN_VERTEX, direct.ShaderType.VERTEX)
+    paint_storage = holder.allocate_buffer(260)
+    paint_value = tensor.TensorView(paint_storage, (), offset=256)
+    value_parameter = tensor.parameter("value")
+    write_value = tensor.compile(holder, [value_parameter], [value_parameter])
+    paint_resources = holder.add_descriptor_set()
+    value_binding = paint_resources.add_dynamic_buffer(paint_storage, 4)
+    paint_set = paint_resources.create()
     paint = fullscreen_pipeline(holder, paint_pass.add_subpass(), vertex, """#version 450
-layout(push_constant) uniform Paint { float value; } paint;
+layout(std430, set = 0, binding = 0) readonly buffer Paint { float value; } paint;
 layout(location = 0) out vec4 color;
 void main() { color = vec4(gl_FragCoord.xy, paint.value, 2.0); }
-""", constants=4)
+""", paint_set)
     textures = holder.add_descriptor_set()
     textures.add_texture(source)
     descriptors = textures.create()
@@ -619,8 +659,10 @@ void main() { color = texelFetch(source, ivec2(gl_FragCoord.xy), 0); }
         with direct.DrawScope(window) as frame:
             with check.assertRaisesRegex(ValueError, "render the source image in this frame"):
                 tensor.copy_from_image(frame, source, capture)
+            write_value.record(frame, [value], [paint_value])
             frame.pipeline(paint)
-            frame.push_constants(struct.pack("=f", value))
+            paint_set.set_offset(frame, value_binding, 256)
+            frame.descriptor_set(0, paint_set)
             frame.draw_vertices(3)
             if iteration == 0:
                 with check.assertRaisesRegex(ValueError, "2D RGBA_FLOAT32"):
@@ -629,6 +671,8 @@ void main() { color = texelFetch(source, ivec2(gl_FragCoord.xy), 0); }
                     with check.assertRaisesRegex(ValueError, message):
                         tensor.copy_from_image(frame, source, view)
 
+            # Compute closes the pass and overwrites the graphics input only after the draw has read it.
+            write_value.record(frame, [value - 10], [paint_value])
             tensor.copy_from_image(frame, source, capture)
             scale.record(frame, [capture], [doubled.view])
             frame.pipeline(sample)
@@ -638,7 +682,7 @@ void main() { color = texelFetch(source, ivec2(gl_FragCoord.xy), 0); }
 
             # Render and capture the original target again without changing the earlier outputs.
             frame.pipeline(paint)
-            frame.push_constants(struct.pack("=f", value - 10))
+            frame.descriptor_set(0, paint_set)
             frame.draw_vertices(3)
             tensor.copy_from_image(frame, source, capture)
     window.wait_idle()
