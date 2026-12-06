@@ -12,15 +12,18 @@
 #include <chrono>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <exception>
 #include <functional>
 #include <iostream>
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 #include <variant>
@@ -1367,6 +1370,20 @@ inline Size2D DrawContext::renderTargetSize(const RenderPass&) const {
     return framebufferSize();
 }
 
+/// Identity of a physical Vulkan device.
+struct AdapterInfo {
+    std::string name; ///< Name reported by the Vulkan driver.
+    std::string uuid; ///< Device UUID in lowercase, hyphenated form.
+    uint32_t vendorId; ///< Vulkan vendor ID.
+    uint32_t deviceId; ///< Vulkan device ID.
+};
+
+/// CUDA tensor sharing capability for a device's Vulkan adapter.
+struct CudaSharingInfo {
+    std::optional<int> deviceIndex; ///< Matching CUDA device ordinal when sharing is available.
+    std::string unavailableReason; ///< Why CUDA sharing is unavailable, or an empty string.
+};
+
 /// A GPU device and root resource group.
 class Device : public ResourceGroup {
 public:
@@ -1374,6 +1391,14 @@ public:
     static HOTFISH_PUBLIC std::unique_ptr<Device> create(bool validation = false);
     /// Create a headless Vulkan device with optional graphics support for image-backed render passes.
     static HOTFISH_PUBLIC std::unique_ptr<Device> create(bool validation, bool graphics);
+    /// Create a headless Vulkan device on the specified adapter UUID. An empty UUID selects automatically.
+    static HOTFISH_PUBLIC std::unique_ptr<Device> create(bool validation, bool graphics, std::string_view adapter);
+    /// List physical Vulkan devices visible to the process. Display support depends on the window surface.
+    static HOTFISH_PUBLIC std::vector<AdapterInfo> adapters();
+    /// Get the physical Vulkan adapter selected for this device.
+    HOTFISH_PUBLIC AdapterInfo adapter() const;
+    /// Check whether the adapter and runtime support CUDA sharing for Hotfish tensors.
+    HOTFISH_PUBLIC CudaSharingInfo cudaSharing() const;
     /// Acquire a frame for rendering. A headless frame requires an image-backed render pass.
     virtual DrawContext* drawContext() {
         throw std::logic_error("graphics frames are unavailable on this device");
@@ -1454,6 +1479,9 @@ class Window : public Device {
     static std::unique_ptr<Window> HOTFISH_PUBLIC create(
         WindowCreateFlags flags = defaultWindowStyle,
         std::string_view title = "Hotfish demo", int width = 800, int height = 600);
+    /// Create a window on the specified adapter UUID. An empty UUID selects automatically.
+    static std::unique_ptr<Window> HOTFISH_PUBLIC create(
+        WindowCreateFlags flags, std::string_view title, int width, int height, std::string_view adapter);
 };
 
 /// Acquires a frame and submits it when the scope ends. A window frame also presents its image.

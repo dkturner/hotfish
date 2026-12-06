@@ -25,7 +25,8 @@ struct DLPackExport {
 
 class ExternalAccess {
 public:
-    explicit ExternalAccess(py::object owner) : owner(std::move(owner)) {}
+    ExternalAccess(py::object owner, std::optional<std::uintptr_t> cudaStream)
+        : owner(std::move(owner)), cudaStream(cudaStream) {}
 
     ~ExternalAccess() {
         if (memory.data) {
@@ -41,7 +42,9 @@ public:
     ExternalAccess& open() {
         if (handoff || memory.data)
             throw std::logic_error("external tensor access is already active");
-        transfer([&](tensor::Tensor& storage) { memory = storage.beginExternalAccess(); });
+        transfer([&](tensor::Tensor& storage) {
+            memory = cudaStream ? storage.beginExternalAccess(*cudaStream) : storage.beginExternalAccess();
+        });
         return *this;
     }
 
@@ -59,12 +62,17 @@ public:
                                      : std::pair<int, int>{kDLCPU, 0};
     }
 
-    py::capsule dlpack(std::optional<std::pair<uint32_t, uint32_t>> version,
+    py::capsule dlpack(const py::object& consumerStream, std::optional<std::pair<uint32_t, uint32_t>> version,
                        std::optional<std::pair<int, int>> requested, std::optional<bool> copy) const {
         const auto actual = device();
-        if (copy.value_or(false) || (requested && *requested != actual)) {
-            PyErr_SetString(PyExc_BufferError, "external tensor access can only export the existing storage and device");
-            throw py::error_already_set();
+        if (copy.value_or(false) || (requested && *requested != actual))
+            throw py::buffer_error("external tensor access can only export the existing storage and device");
+        if (cudaStream) {
+            // CUDA's default stream handle is 0. DLPack names the legacy stream with 1.
+            const auto expected = *cudaStream == 0 ? 1 : *cudaStream;
+            if (!py::isinstance<py::int_>(consumerStream) ||
+                (!py::int_(expected).equal(consumerStream) && !(expected == 1 && py::int_(0).equal(consumerStream))))
+                throw py::buffer_error("DLPack consumer must use the CUDA stream supplied to external_access");
         }
         if (version && version->first >= DLPACK_MAJOR_VERSION) {
             auto minor = version->first == DLPACK_MAJOR_VERSION
@@ -76,6 +84,7 @@ public:
 
 private:
     py::object owner;
+    std::optional<std::uintptr_t> cudaStream;
     tensor::Tensor::ExternalMemory memory{};
     bool handoff = false;
 
@@ -184,9 +193,9 @@ void bindTensor(py::module_& root) {
         .def("__enter__", &ExternalAccess::open, Policy::reference_internal)
         .def("__exit__", [](ExternalAccess& access, py::object, py::object, py::object) { access.close(); })
         .def("__dlpack_device__", &ExternalAccess::device)
-        .def("__dlpack__", [](const ExternalAccess& access, py::object, std::optional<std::pair<uint32_t, uint32_t>> version,
+        .def("__dlpack__", [](const ExternalAccess& access, const py::object& stream, std::optional<std::pair<uint32_t, uint32_t>> version,
                              std::optional<std::pair<int, int>> device, std::optional<bool> copy) {
-            return access.dlpack(version, device, copy);
+            return access.dlpack(stream, version, device, copy);
         }, py::arg("stream") = py::none(), py::kw_only(), py::arg("max_version") = py::none(),
            py::arg("dl_device") = py::none(), py::arg("copy") = py::none());
     py::class_<Tensor>(module, "Tensor", HF_DOC(hotfish::tensor::Tensor))
@@ -200,8 +209,10 @@ void bindTensor(py::module_& root) {
         }), py::arg("resources"), py::arg("shape"), py::kw_only(), py::arg("host_visible") = false,
             py::arg("dtype") = DType::float32, py::arg("cuda_shared") = false, py::keep_alive<1, 2>())
         .def_property_readonly("view", &Tensor::view, Policy::reference_internal)
-        .def("external_access", [](py::object self) { return std::make_unique<ExternalAccess>(std::move(self)); },
-             "Return a context manager that hands this allocation to a DLPack consumer.");
+        .def("external_access", [](py::object self, std::optional<std::uintptr_t> stream) {
+            return std::make_unique<ExternalAccess>(std::move(self), stream);
+        }, "Hand this allocation to a DLPack consumer. Pass a CUDA stream handle to enqueue the handoffs on that stream.",
+           py::kw_only(), py::arg("stream") = py::none());
 
     module.def("copy_from_image", [](PythonDrawContext& frame, Image& image, const TensorView& destination) {
         frame.get().copyToTensor(image, destination);

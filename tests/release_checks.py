@@ -5,6 +5,7 @@
 
 import argparse
 from importlib.metadata import distribution
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -16,6 +17,7 @@ from zipfile import ZipFile
 
 ROOT = Path(__file__).resolve().parents[1]
 VALIDATION_FAILURE = re.compile(r"Validation Error|VUID|SYNC-HAZARD")
+SYNC_VALIDATION = "VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT"
 
 
 def check_version(tag):
@@ -45,12 +47,18 @@ def check_ctest(build_dir):
                       or case.get("status") != "run"]
         if incomplete:
             raise RuntimeError(f"Release tests did not run: {', '.join(incomplete)}")
+        for case in cases:
+            output = case.findtext("system-out", "")
+            if VALIDATION_FAILURE.search(output):
+                print(output, end="", flush=True)
+                raise RuntimeError(f"{case.attrib['name']} reported a Vulkan validation failure")
 
 
-def check_python(label, script, *args, cwd):
+def check_python(label, script, *args, cwd, env=None, isolated=True):
     print(f"Checking {label}", flush=True)
+    flags = ["-E", "-s", "-B"] if isolated else ["-s", "-B"]
     result = subprocess.run(
-        [sys.executable, "-E", "-s", "-B", str(script), *map(str, args)], cwd=cwd,
+        [sys.executable, *flags, str(script), *map(str, args)], cwd=cwd, env=env,
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=180,
     )
     print(result.stdout, end="", flush=True)
@@ -62,7 +70,25 @@ def check_python(label, script, *args, cwd):
         raise RuntimeError(f"{label} skipped a required check")
 
 
-def check_wheel(expected_version, cuda):
+def check_cuda(adapter, *, isolated):
+    env = os.environ.copy()
+    env.pop("DISPLAY", None)
+    env.pop("WAYLAND_DISPLAY", None)
+    enables = env.get("VK_LAYER_ENABLES", "").split(",")
+    if SYNC_VALIDATION not in enables:
+        env["VK_LAYER_ENABLES"] = ",".join(filter(None, [*enables, SYNC_VALIDATION]))
+
+    with TemporaryDirectory(prefix="hotfish-cuda-check-") as work:
+        check_python("PyTorch CUDA sharing and headless render round trip", ROOT / "tests" / "tensor_interop.py",
+                     "torch", "--cuda", "--adapter", adapter, cwd=work, env=env, isolated=isolated)
+        check_python("CUDA neural field", ROOT / "samples" / "neural_field" / "neural_field.py",
+                     "--check", "--validation", "--adapter", adapter, cwd=work, env=env, isolated=isolated)
+        check_python("CUDA neural field rendering", ROOT / "samples" / "neural_field" / "neural_field.py",
+                     "--headless", "--frames", "12", "--validation", "--adapter", adapter, cwd=work,
+                     env=env, isolated=isolated)
+
+
+def check_wheel(expected_version, cuda, adapter):
     import hotfish
 
     installed = distribution("hotfish")
@@ -86,10 +112,8 @@ def check_wheel(expected_version, cuda):
         showcase = work / "showcase" / "showcase.py"
         check_python("downloadable showcase", showcase, "--frames", "120", "--validation", cwd=showcase.parent)
 
-        if cuda:
-            check_python("PyTorch CUDA sharing", ROOT / "tests" / "tensor_interop.py", "torch", "--cuda", cwd=work)
-            check_python("CUDA neural field", samples / "neural_field" / "neural_field.py",
-                         "--check", "--validation", cwd=work)
+    if cuda:
+        check_cuda(adapter, isolated=True)
 
 
 def main():
@@ -102,6 +126,9 @@ def main():
     wheel = commands.add_parser("wheel", help="Test an installed wheel in the active Python environment")
     wheel.add_argument("--version", required=True, help="Expected version from the version command")
     wheel.add_argument("--cuda", action="store_true", help="Also run the PyTorch CUDA and neural field checks")
+    wheel.add_argument("--adapter", default="", help="Vulkan adapter UUID for the CUDA checks")
+    cuda = commands.add_parser("cuda", help="Run the headless CUDA release tests against the active Hotfish build")
+    cuda.add_argument("--adapter", default="", help="Vulkan adapter UUID for the CUDA checks")
     args = parser.parse_args()
 
     try:
@@ -109,8 +136,10 @@ def main():
             check_version(args.tag)
         elif args.command == "ctest":
             check_ctest(args.build_dir)
+        elif args.command == "cuda":
+            check_cuda(args.adapter, isolated=False)
         else:
-            check_wheel(args.version, args.cuda)
+            check_wheel(args.version, args.cuda, args.adapter)
     except (ImportError, OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
         sys.exit(str(error))
 

@@ -497,6 +497,9 @@ void main() { output_data.values[gl_GlobalInvocationID.x] = data.value; }
         bindings.clear()
         del scratch
         state.view.buffer.set_data(0, struct.pack("=2f", 1, 2))
+        with self.assertRaisesRegex(ValueError, "CUDA-shared tensor storage"):
+            with state.external_access(stream=0):
+                pass
         with state.external_access() as access:
             self.assertEqual(access.__dlpack_device__(), (1, 0))
             self.assertIn('"dltensor"', repr(access.__dlpack__()))
@@ -522,6 +525,15 @@ void main() { output_data.values[gl_GlobalInvocationID.x] = data.value; }
                 if str(error) == "no Vulkan graphics and compute device found":
                     self.skipTest(str(error))
                 raise
+            adapters = {adapter.uuid: adapter.name for adapter in direct.Device.adapters()}
+            selected = device.adapter
+            self.assertEqual(adapters[selected.uuid], selected.name)
+            with self.assertRaisesRegex(ValueError, "no Vulkan adapter with UUID"):
+                direct.Device(graphics=True, adapter="unknown-adapter")
+            device = direct.Device(graphics=True, validation=True, adapter=selected.uuid)
+            self.assertEqual(device.adapter.uuid, selected.uuid)
+            sharing = device.cuda_sharing
+            self.assertEqual(sharing.device_index is None, bool(sharing.unavailable_reason))
             holder = device.add_resource_group()
             self.assertIsNone(holder.window())
             with self.assertRaisesRegex(RuntimeError, "presentation pass requires a window"):
@@ -888,7 +900,8 @@ def render_plot_test(device, holder):
 def render():
     try:
         window = direct.Window(flags=direct.WindowCreateFlags.ENABLE_VALIDATION,
-                               title="Hotfish Python smoke test", width=320, height=180)
+                               title="Hotfish Python smoke test", width=320, height=180,
+                               adapter=os.environ.get("HOTFISH_TEST_ADAPTER", ""))
     except RuntimeError as error:
         if str(error) in {"failed to initialize GLFW", "failed to create GLFW window",
                           "no suitable devices found", "failed to find GPUs with Vulkan support!"}:
@@ -896,6 +909,7 @@ def render():
             return 77
         raise
 
+    assert window.adapter.uuid in {adapter.uuid for adapter in direct.Device.adapters()}
     holder = window.add_resource_group()
     timeline = holder.create_semaphore(2)
     timeline.signal(3)

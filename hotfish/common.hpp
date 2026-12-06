@@ -115,7 +115,7 @@ public:
     hotfish::Device* publicDevice() { return dynamic_cast<hotfish::Device*>(this); }
     virtual VkQueue vkGraphicsQueue() = 0;
     virtual VkCommandPool vkCommandPool() = 0;
-    virtual VkPhysicalDevice vkPhysicalDevice() = 0;
+    virtual VkPhysicalDevice vkPhysicalDevice() const = 0;
     virtual uint32_t vkGraphicsQueueFamily() const = 0;
     virtual void requireNoActiveFrame() const {}
     virtual AllocationManager* allocMgr() = 0;
@@ -305,7 +305,7 @@ class HOTFISH_LOCAL IBuffer : public hotfish::Buffer, public IResourceOwner {
     virtual VkDeviceMemory deviceMemory() = 0;
     virtual char* hostPointer() = 0;
     virtual hotfish::BufferUsage usage() const = 0;
-    virtual ExternalMemory beginExternalAccess() = 0;
+    virtual ExternalMemory beginExternalAccess(std::optional<std::uintptr_t> cudaStream) = 0;
     virtual void endExternalAccess() = 0;
 };
 
@@ -314,12 +314,24 @@ public:
     virtual ~CudaSharedAllocation() = default;
     VkBuffer buffer = VK_NULL_HANDLE;
     VkDeviceMemory memory = VK_NULL_HANDLE;
-    virtual IBuffer::ExternalMemory acquire() = 0;
+    virtual IBuffer::ExternalMemory acquire(std::optional<std::uintptr_t> cudaStream) = 0;
     virtual void release() = 0;
+    virtual bool externallyOwned() const noexcept = 0;
 };
 
 std::unique_ptr<CudaSharedAllocation> _allocateCudaSharedBuffer(IVulkanDevice&, const VkBufferCreateInfo&);
-void _handoffBuffer(IVulkanDevice&, VkBuffer, bool toExternal, bool cuda, VkSemaphore = VK_NULL_HANDLE);
+int _cudaSharingDevice(const IVulkanDevice&, VkBufferUsageFlags);
+void _recordBufferHandoff(IVulkanDevice&, VkCommandBuffer, VkBuffer, bool toExternal, bool cuda,
+                          VkCommandBufferUsageFlags);
+std::shared_ptr<hotfish::ComputeSubmission> _submitBufferHandoff(IVulkanDevice&, VkCommandBuffer, bool toExternal,
+                                                                 VkSemaphore = VK_NULL_HANDLE);
+
+inline VkBufferUsageFlags _vkBufferUsage(hotfish::BufferUsage usage) {
+    auto flags = uint32_t(usage) & 0xffff;
+    if (usage.writable())
+        flags |= VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+    return flags;
+}
 
 class HOTFISH_LOCAL IComputePipeline : public hotfish::ComputePipeline, public IResourceOwner {
 public:

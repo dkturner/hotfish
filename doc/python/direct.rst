@@ -8,6 +8,11 @@ Use `Device()` for compute, `Device(graphics=True)` for rendering without a
 display, and `Window(...)` to render and present with a single constructor.
 Use `device.add_resource_group()` to group resources on either kind of device.
 
+`Device.adapters()` lists the visible physical Vulkan devices. Pass a listed
+UUID as `adapter=` to either constructor. Read `device.adapter` for the current
+selection and `device.cuda_sharing` for the matching CUDA ordinal or the reason
+tensor sharing is unavailable.
+
 In a windowed application, call `poll_events()`, then record the current frame’s
 work inside `with direct.DrawScope(window) as frame:`. Leave the scope to
 submit and present the frame. Call `wait_idle()` before releasing resources

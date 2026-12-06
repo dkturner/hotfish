@@ -185,6 +185,59 @@ static VkInstance createInstance(const char* title, bool validation,
     return instance;
 }
 
+struct PhysicalAdapter {
+    VkPhysicalDevice device;
+    VkPhysicalDeviceProperties properties;
+    std::array<uint8_t, VK_UUID_SIZE> uuid;
+
+    hotfish::AdapterInfo info() const {
+        constexpr char hex[] = "0123456789abcdef";
+        std::string identifier;
+        identifier.reserve(36);
+        for (size_t i = 0; i < uuid.size(); ++i) {
+            if (i == 4 || i == 6 || i == 8 || i == 10)
+                identifier.push_back('-');
+            identifier.push_back(hex[uuid[i] >> 4]);
+            identifier.push_back(hex[uuid[i] & 0x0f]);
+        }
+        return {properties.deviceName, std::move(identifier), properties.vendorID, properties.deviceID};
+    }
+};
+
+static PhysicalAdapter describeAdapter(VkPhysicalDevice device) {
+    VkPhysicalDeviceIDProperties id{.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES};
+    VkPhysicalDeviceProperties2 properties{.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &id};
+    vkGetPhysicalDeviceProperties2(device, &properties);
+    PhysicalAdapter adapter{device, properties.properties};
+    std::ranges::copy(id.deviceUUID, adapter.uuid.begin());
+    return adapter;
+}
+
+static std::vector<PhysicalAdapter> physicalAdapters(VkInstance instance, std::string_view requested = {}) {
+    std::vector<VkPhysicalDevice> devices;
+    VkResult result;
+    do {
+        uint32_t count = 0;
+        guard_config("counting Vulkan devices", vkEnumeratePhysicalDevices(instance, &count, nullptr));
+        devices.resize(count);
+        if (!count)
+            break;
+        result = vkEnumeratePhysicalDevices(instance, &count, devices.data());
+        guard_config("enumerating Vulkan devices", result);
+        devices.resize(count);
+    } while (result == VK_INCOMPLETE);
+
+    std::vector<PhysicalAdapter> adapters;
+    for (auto device : devices) {
+        auto adapter = describeAdapter(device);
+        if (requested.empty() || adapter.info().uuid == requested)
+            adapters.push_back(std::move(adapter));
+    }
+    if (!requested.empty() && adapters.empty())
+        throw std::invalid_argument("no Vulkan adapter with UUID " + std::string(requested));
+    return adapters;
+}
+
 static VkFormat chooseDepthFormat(VkPhysicalDevice device) {
     VkFormat candidates[] = {
         VK_FORMAT_D32_SFLOAT,
@@ -360,12 +413,13 @@ static bool createGraphicsDevice(IVulkanDevice& owner, VkPhysicalDevice device,
 
 class VulkanWindow : public BaseResourceGroup<IVulkanWindow> {
 public:
-    VulkanWindow(const char* title, int desiredWidth, int desiredHeight, hotfish::WindowCreateFlags flags) :
+    VulkanWindow(const char* title, int desiredWidth, int desiredHeight, hotfish::WindowCreateFlags flags,
+                 std::string_view adapter) :
         BaseResourceGroup(this) {
         ltrace();
         try {
             initVulkan(title, desiredWidth, desiredHeight, flags);
-            pickPhysicalDevice();
+            pickPhysicalDevice(adapter);
             createAllocator();
         } catch (...) {
             IResourceOwner::dispose();
@@ -521,7 +575,7 @@ public:
     //}
 
     uint8_t* vkDeviceUUID() override { return deviceUUID; }
-    VkPhysicalDevice vkPhysicalDevice() override { return physicalDevice; }
+    VkPhysicalDevice vkPhysicalDevice() const override { return physicalDevice; }
     uint32_t vkGraphicsQueueFamily() const override { return queueIndices.graphicsFamily.value(); }
     void requireNoActiveFrame() const override {
         if (std::ranges::any_of(dcPool, [](auto* frame) { return frame && frame->isRecording(); }))
@@ -717,36 +771,25 @@ private:
         }
     }
 
-    void pickPhysicalDevice() {
-        uint32_t deviceCount = 0;
-        guard_config("counting Vulkan devices", vkEnumeratePhysicalDevices(vulkan, &deviceCount, nullptr));
-        if (deviceCount == 0)
+    void pickPhysicalDevice(std::string_view adapter) {
+        auto candidates = physicalAdapters(vulkan, adapter);
+        if (candidates.empty())
             throw std::runtime_error("failed to find GPUs with Vulkan support!");
-        std::vector<VkPhysicalDevice> devices(deviceCount);
-        guard_config("enumerating Vulkan devices", vkEnumeratePhysicalDevices(vulkan, &deviceCount, devices.data()));
-        devices.resize(deviceCount);
-
-        struct Candidate {
-            VkPhysicalDevice device;
-            VkPhysicalDeviceProperties properties;
-        };
-        std::vector<Candidate> candidates;
-        candidates.reserve(devices.size());
-        for (auto device : devices) {
-            auto& candidate = candidates.emplace_back(Candidate{.device = device});
-            vkGetPhysicalDeviceProperties(device, &candidate.properties);
-        }
-        std::ranges::stable_sort(candidates, std::greater<>{}, [](const Candidate& candidate) {
+        std::ranges::stable_sort(candidates, std::greater<>{}, [](const PhysicalAdapter& candidate) {
             return devicePreference(candidate.properties.deviceType);
         });
         for (const auto& candidate : candidates) {
-            if (tryCreateDevice(candidate.device, candidate.properties))
+            if (tryCreateDevice(candidate.device, candidate.properties)) {
+                std::ranges::copy(candidate.uuid, deviceUUID);
                 break;
+            }
         }
-        if (physicalDevice == VK_NULL_HANDLE)
+        if (physicalDevice == VK_NULL_HANDLE) {
+            if (!adapter.empty())
+                throw std::runtime_error("Vulkan adapter " + std::string(adapter) + " cannot render to this window");
             throw std::runtime_error("no suitable devices found");
+        }
 
-        fetchDeviceUUID();
         vkGetDeviceQueue(vkDevice, queueIndices.graphicsFamily.value(), 0, &graphicsQueue);
         vkGetDeviceQueue(vkDevice, queueIndices.presentFamily.value(), 0, &presentQueue);
         recreateSwapchain();
@@ -788,32 +831,6 @@ private:
         queueIndices = indices;
         depthFormat = depth;
         return true;
-    }
-
-    void fetchDeviceUUID() {
-        VkPhysicalDeviceIDProperties vkPhysicalDeviceIDProperties = {};
-        vkPhysicalDeviceIDProperties.sType =
-            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES;
-        vkPhysicalDeviceIDProperties.pNext = NULL;
-
-        VkPhysicalDeviceProperties2 vkPhysicalDeviceProperties2 = {};
-        vkPhysicalDeviceProperties2.sType =
-            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
-        vkPhysicalDeviceProperties2.pNext = &vkPhysicalDeviceIDProperties;
-
-        PFN_vkGetPhysicalDeviceProperties2 fpGetPhysicalDeviceProperties2;
-        fpGetPhysicalDeviceProperties2 =
-            (PFN_vkGetPhysicalDeviceProperties2)vkGetInstanceProcAddr(
-                vulkan, "vkGetPhysicalDeviceProperties2");
-        if (fpGetPhysicalDeviceProperties2 != nullptr) {
-            fpGetPhysicalDeviceProperties2(physicalDevice,
-                                           &vkPhysicalDeviceProperties2);
-
-            memcpy(deviceUUID, vkPhysicalDeviceIDProperties.deviceUUID,
-                   VK_UUID_SIZE);
-        } else {
-            memset(deviceUUID, 0, VK_UUID_SIZE);
-        }
     }
 
     SwapchainSupportDetails querySwapchainSupport(VkPhysicalDevice device) {
@@ -967,17 +984,17 @@ private:
 
 class HeadlessDevice final : public BaseResourceGroup<hotfish::Device>, public IVulkanDevice {
 public:
-    HeadlessDevice(bool validation, bool graphics) : BaseResourceGroup(this), graphics(graphics) {
+    HeadlessDevice(bool validation, bool graphics, std::string_view adapter)
+        : BaseResourceGroup(this), graphics(graphics) {
         try {
             instance = createInstance(graphics ? "Hotfish offscreen" : "Hotfish compute", validation);
-            uint32_t count = 0;
-            guard_config("enumerating Vulkan devices", vkEnumeratePhysicalDevices(instance, &count, nullptr));
-            std::vector<VkPhysicalDevice> devices(count);
-            guard_config("enumerating Vulkan devices", vkEnumeratePhysicalDevices(instance, &count, devices.data()));
-            for (auto physical : devices) {
-                if (initialize(physical))
+            for (const auto& candidate : physicalAdapters(instance, adapter)) {
+                if (initialize(candidate))
                     return;
             }
+            if (!adapter.empty())
+                throw std::runtime_error("Vulkan adapter " + std::string(adapter) +
+                                         (graphics ? " cannot run graphics and compute" : " cannot run compute"));
             throw hotfish::feature_not_available(graphics ? "no Vulkan graphics and compute device found"
                                                           : "no Vulkan compute device found", VK_ERROR_FEATURE_NOT_PRESENT);
         } catch (...) {
@@ -996,7 +1013,7 @@ public:
     VkPhysicalDeviceProperties* vkDeviceProperties() override { return &properties; }
     VkQueue vkGraphicsQueue() override { return queue; }
     VkCommandPool vkCommandPool() override { return pool; }
-    VkPhysicalDevice vkPhysicalDevice() override { return physicalDevice; }
+    VkPhysicalDevice vkPhysicalDevice() const override { return physicalDevice; }
     uint32_t vkGraphicsQueueFamily() const override { return queueFamily; }
     bool supportsGraphics() const override { return graphics; }
     VkFormat preferredDepthFormat() override { return depthFormat; }
@@ -1053,9 +1070,9 @@ private:
     std::vector<std::unique_ptr<IDrawContext>> frames;
     size_t nextFrame = 0;
 
-    bool initialize(VkPhysicalDevice physical) {
-        vkGetPhysicalDeviceProperties(physical, &properties);
-        if (properties.apiVersion < VK_API_VERSION_1_3)
+    bool initialize(const PhysicalAdapter& candidate) {
+        const auto physical = candidate.device;
+        if (candidate.properties.apiVersion < VK_API_VERSION_1_3)
             return false;
         uint32_t count = 0;
         vkGetPhysicalDeviceQueueFamilyProperties(physical, &count, nullptr);
@@ -1076,6 +1093,7 @@ private:
             return false;
         }
         physicalDevice = physical;
+        properties = candidate.properties;
         queueFamily = index;
         vkGetDeviceQueue(vkDevice, index, 0, &queue);
         VkCommandPoolCreateInfo poolInfo{
@@ -1154,12 +1172,42 @@ std::unique_ptr<Device> Device::create(bool validation) {
 }
 
 std::unique_ptr<Device> Device::create(bool validation, bool graphics) {
-    return std::make_unique<HeadlessDevice>(validation, graphics);
+    return create(validation, graphics, {});
 }
 
-HOTFISH_PUBLIC std::unique_ptr<Window> Window::create(WindowCreateFlags flags, std::string_view title,
-                                       int width, int height) {
-    return std::unique_ptr<Window>(
-        new VulkanWindow(title.data(), width, height, flags));
+std::unique_ptr<Device> Device::create(bool validation, bool graphics, std::string_view adapter) {
+    return std::make_unique<HeadlessDevice>(validation, graphics, adapter);
+}
+
+std::vector<AdapterInfo> Device::adapters() {
+    const auto instance = createInstance("Hotfish adapter discovery", false);
+    DisposalGuard cleanup;
+    cleanup.guard([instance] { vkDestroyInstance(instance, nullptr); });
+    std::vector<AdapterInfo> adapters;
+    for (const auto& candidate : physicalAdapters(instance))
+        adapters.push_back(candidate.info());
+    return adapters;
+}
+
+AdapterInfo Device::adapter() const {
+    return describeAdapter(dynamic_cast<const IVulkanDevice&>(*this).vkPhysicalDevice()).info();
+}
+
+CudaSharingInfo Device::cudaSharing() const {
+    const auto& device = dynamic_cast<const IVulkanDevice&>(*this);
+    try {
+        return {_cudaSharingDevice(device, _vkBufferUsage(BufferUsage{} | BufferUsageFlag::CudaShared)), {}};
+    } catch (const std::runtime_error& error) {
+        return {std::nullopt, error.what()};
+    }
+}
+
+std::unique_ptr<Window> Window::create(WindowCreateFlags flags, std::string_view title, int width, int height) {
+    return create(flags, title, width, height, {});
+}
+
+std::unique_ptr<Window> Window::create(WindowCreateFlags flags, std::string_view title, int width, int height,
+                                      std::string_view adapter) {
+    return std::make_unique<VulkanWindow>(std::string(title).c_str(), width, height, flags, adapter);
 }
 }  // namespace hotfish

@@ -147,7 +147,29 @@ xvfb-run -a python tests/release_checks.py ctest build
 xvfb-run -a path/to/venv/bin/python -I -B tests/release_checks.py wheel --version "$version"
 ```
 
-On a machine with a matching NVIDIA Vulkan and CUDA device, install PyTorch in the wheel environment and add `--cuda` to the wheel check. It also runs the CUDA DLPack and neural-field checks. [Distribution workflow](.github/workflows/distribution.yml)
+On a machine with a matching NVIDIA Vulkan and CUDA device, install CUDA-enabled PyTorch and run the hardware checks below. They test the headless PyTorch-to-Vulkan-to-PyTorch render path and the neural-field sample. The same checks run with `wheel --cuda` for an installed wheel.
+
+```sh
+PYTHONPATH="$PWD/build/python" python tests/release_checks.py cuda
+```
+
+## GPU selection
+
+`direct.Device.adapters()` lists the physical Vulkan adapters visible to Hotfish. Pass an adapter UUID as `adapter=` to `direct.Device` or `direct.Window` to select it explicitly. The selected adapter is available as `device.adapter`.
+
+```python
+from hotfish import direct
+
+adapters = direct.Device.adapters()
+for adapter in adapters:
+    print(adapter.name, adapter.uuid)
+
+device = direct.Device(graphics=True, adapter=adapters[0].uuid)
+sharing = device.cuda_sharing
+print(sharing.device_index, sharing.unavailable_reason)
+```
+
+`cuda_sharing.device_index` is the matching CUDA ordinal, or `None` when sharing is unavailable. `unavailable_reason` reports the failed capability or device match. A window also needs presentation support on the chosen adapter. The neural-field sample and the CUDA release check accept `--adapter UUID`.
 
 ## Rendering to textures
 
@@ -390,7 +412,16 @@ with positions.external_access() as shared:
 
 Use framework aliases only while the allocation has an active `external_access()` context. Framework aliases keep the allocation alive. A PyTorch alias can be used again in later contexts. Create a fresh TensorFlow alias in each context because TensorFlow treats eager tensors as immutable and may reuse an earlier host readback.
 
-Leave the context before binding the shared tensor to a Hotfish dispatch or frame. Finish recording any open frame before a handoff, and serialize Hotfish calls on the device. CUDA handoffs wait for outstanding work on either side, including work on framework-created streams. Complete asynchronous CPU work before leaving a host-memory context. The shared allocation is created by Hotfish. Importing an existing framework allocation requires a copy into Hotfish storage.
+Leave the context before binding the shared tensor to a Hotfish dispatch or frame. Finish recording any open frame before a handoff, and serialize Hotfish calls on the device. The default CUDA handoff waits for outstanding work on either side, including work on framework-created streams. Complete asynchronous CPU work before leaving a host-memory context. The shared allocation is created by Hotfish. Importing an existing framework allocation requires a copy into Hotfish storage.
+
+When all access to a shared tensor happens on one CUDA stream, pass that stream's handle to enqueue the handoffs without blocking for GPU completion. Import and use the alias on that same stream. Hotfish orders later render and compute work after the CUDA work enqueued inside the scope.
+
+```python
+stream = torch.cuda.Stream(device=f"cuda:{device.cuda_sharing.device_index}")
+with torch.cuda.stream(stream), positions.external_access(stream=stream.cuda_stream) as shared:
+    torch_positions = torch.from_dlpack(shared)
+    torch_positions.add_(1)
+```
 
 The optional framework tests run with `python tests/tensor_interop.py torch` or `python tests/tensor_interop.py tensorflow`. Add `--cuda` with a CUDA-enabled build on compatible hardware. [PyTorch DLPack](https://docs.pytorch.org/docs/stable/dlpack.html) · [TensorFlow DLPack](https://www.tensorflow.org/api_docs/python/tf/experimental/dlpack/from_dlpack)
 

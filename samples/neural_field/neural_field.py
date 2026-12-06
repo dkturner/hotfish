@@ -8,8 +8,10 @@ from collections import deque
 from dataclasses import dataclass, field
 import math
 from pathlib import Path
+from statistics import median
 from struct import Struct, unpack
 import sys
+from time import perf_counter
 
 import torch
 from torch import nn
@@ -58,15 +60,27 @@ class FieldNetwork(nn.Module):
 
 
 class FieldSlices:
-    def __init__(self, storage):
-        self.storage = storage
-        with storage.external_access() as shared:
-            self.samples = torch.from_dlpack(shared)
+    def __init__(self, storages, profile=None):
+        self.storages = storages
+        self.aliases = []
+        for storage in storages:
+            with storage.external_access() as shared:
+                self.aliases.append(torch.from_dlpack(shared))
+        self.index = 0
+        self.profile = profile
         self.device = self.samples.device
         unit = torch.linspace(-1, 1, RESOLUTION, device=self.device)
         v, u = torch.meshgrid(unit, unit, indexing="ij")
         self.u, self.v = u.flatten(), v.flatten()
         self.view = None
+
+    @property
+    def storage(self):
+        return self.storages[self.index]
+
+    @property
+    def samples(self):
+        return self.aliases[self.index]
 
     @torch.no_grad()
     def publish(self, model, axis, coordinate):
@@ -76,10 +90,21 @@ class FieldSlices:
             self.points = torch.stack(components, dim=-1)
             self.target = target_field(self.points).view(RESOLUTION, RESOLUTION)
             self.view = axis, coordinate
-        # The context completes the CUDA writes before Vulkan samples either channel.
-        with self.storage.external_access():
-            model.predict_into(self.points, self.samples[0])
-            torch.sub(self.samples[0], self.target, out=self.samples[1])
+        next_index = (self.index + 1) % len(self.storages)
+        output = self.aliases[next_index]
+        stream = torch.cuda.current_stream(self.device).cuda_stream if len(self.storages) > 1 else None
+        if self.profile:
+            acquiring = perf_counter()
+        with self.storages[next_index].external_access(stream=stream):
+            if self.profile:
+                acquired = perf_counter()
+            model.predict_into(self.points, output[0])
+            torch.sub(output[0], self.target, out=output[1])
+            if self.profile:
+                releasing = perf_counter()
+        if self.profile:
+            self.profile.handoff(acquired - acquiring, perf_counter() - releasing)
+        self.index = next_index
 
 
 @dataclass(frozen=True)
@@ -257,10 +282,12 @@ class Panel:
 class FieldRenderer:
     def __init__(self, resources, subpass, slices):
         self.slices = slices
-        descriptors = resources.add_descriptor_set()
-        view = slices.storage.view
-        descriptors.add_data(view.buffer, view.byte_size, view.offset)
-        self.descriptors = descriptors.create()
+        self.descriptors = []
+        for storage in slices.storages:
+            descriptors = resources.add_descriptor_set()
+            view = storage.view
+            descriptors.add_data(view.buffer, view.byte_size, view.offset)
+            self.descriptors.append(descriptors.create())
         vertex = direct.Shader.compile((HERE / "field.vert").read_text(encoding="utf-8"), direct.ShaderType.VERTEX)
         fragment = direct.Shader.compile((HERE / "field.frag").read_text(encoding="utf-8"), direct.ShaderType.FRAGMENT)
         self.surface = self.make_pipeline(resources, subpass, vertex, fragment, direct.PrimitiveTopology.TRIANGLE_LIST)
@@ -273,7 +300,7 @@ class FieldRenderer:
         builder.backface_cull(False)
         builder.depth_test(True)
         builder.topology(topology)
-        builder.add_descriptor_set(self.descriptors)
+        builder.add_descriptor_set(self.descriptors[0])
         builder.add_push_constants(VIEW_CONSTANTS.size)
         return builder.attach(subpass)
 
@@ -284,30 +311,63 @@ class FieldRenderer:
         axis, coordinate = self.slices.view
         for wireframe, pipeline, vertices in ((0, self.surface, 6), (1, self.bounds, 24)):
             frame.pipeline(pipeline)
-            frame.descriptor_set(0, self.descriptors)
+            frame.descriptor_set(0, self.descriptors[self.slices.index])
             for channel, center in enumerate((580, 1018)):
                 frame.push_constants(VIEW_CONSTANTS.pack(*scale, center, coordinate, axis, channel, RESOLUTION, wireframe))
                 frame.draw_vertices(vertices)
 
 
-def run_window(window, slices, frames=None):
+class FrameProfile:
+    warmup = 30
+
+    def __init__(self):
+        self.frames = 0
+        self.times = {name: [] for name in ("frame", "CUDA acquire", "CUDA release", "CUDA handoff")}
+
+    def handoff(self, acquire, release):
+        if self.frames >= self.warmup:
+            self.times["CUDA acquire"].append(acquire)
+            self.times["CUDA release"].append(release)
+            self.times["CUDA handoff"].append(acquire + release)
+
+    def frame(self, elapsed):
+        if self.frames >= self.warmup:
+            self.times["frame"].append(elapsed)
+        self.frames += 1
+
+    def report(self):
+        print(f"Host timings after {self.warmup} warm-up frames")
+        for name, samples in self.times.items():
+            if samples:
+                p95 = sorted(samples)[math.ceil(0.95 * len(samples)) - 1]
+                print(f"{name:14} median {1000 * median(samples):7.3f} ms  p95 {1000 * p95:7.3f} ms  n={len(samples)}")
+
+
+def run_view(device, slices, frames=None):
     training = Training(slices.device, Settings())
     panel = Panel(training, slices)
-    render_pass = window.add_render_pass()
+    window = device.window()
+    target = device.allocate_image(*CANVAS_SIZE) if window is None else None
+    render_pass = device.add_render_pass(target) if target is not None else device.add_render_pass()
     scene, layer, destination = (render_pass.add_subpass() for _ in range(3))
     scene.clear_color((0.004, 0.008, 0.014, 1))
-    fields = FieldRenderer(window, scene, slices)
+    fields = FieldRenderer(device, scene, slices)
     document = canvas.Canvas.load(HERE / "panel.xml")
-    ui = canvas.CanvasRenderer(document, window, scene, layer, destination)
+    ui = canvas.CanvasRenderer(document, device, scene, layer, destination)
     shown = 0
-    while not window.should_close() and (frames is None or shown < frames):
-        window.poll_events()
+    while (frames is None or shown < frames) and (window is None or not window.should_close()):
+        if slices.profile:
+            started = perf_counter()
+        if window is not None:
+            window.poll_events()
         panel.tick()
-        with direct.DrawScope(window) as frame:
+        with direct.DrawScope(device) as frame:
             ui.update(frame, panel.values)
             frame.render_pass(render_pass)
             fields.draw(frame)
             ui.draw(frame)
+        if slices.profile:
+            slices.profile.frame(perf_counter() - started)
         shown += 1
 
 
@@ -340,9 +400,13 @@ def check_training(device, slices):
     print(f"Validation MSE {initial:.3e} → {final:.3e}. Vulkan verified both shared tensor channels.")
 
 
-def allocate_slices(resources):
+def allocate_slices(resources, profile=None, blocking=False):
+    sharing = resources.cuda_sharing
+    if sharing.device_index is None:
+        raise SystemExit(f"CUDA tensor sharing on {resources.adapter.name}: {sharing.unavailable_reason}")
     try:
-        return FieldSlices(tensor.Tensor(resources, SHAPE, cuda_shared=True))
+        storages = [tensor.Tensor(resources, SHAPE, cuda_shared=True) for _ in range(1 if blocking else 2)]
+        return FieldSlices(storages, profile)
     except RuntimeError as error:
         raise SystemExit(f"CUDA sharing needs a CUDA-enabled Hotfish build and the same NVIDIA GPU in Vulkan and PyTorch.\n{error}") from None
 
@@ -352,23 +416,37 @@ def main():
     parser.add_argument("--check", action="store_true", help="Check convergence and shared data without a window")
     parser.add_argument("--frames", type=int, help="Stop after this many rendered frames")
     parser.add_argument("--validation", action="store_true", help="Enable Vulkan validation layers")
+    parser.add_argument("--profile", action="store_true", help="Report frame and CUDA handoff times after warm-up")
+    parser.add_argument("--headless", action="store_true", help="Render to an image without window presentation")
+    parser.add_argument("--adapter", default="", help="Vulkan adapter UUID")
+    parser.add_argument("--blocking-handoff", action="store_true", help="Use one field buffer and blocking CUDA handoffs")
     args = parser.parse_args()
     if args.frames is not None and (args.frames < 1 or args.check):
-        parser.error("--frames requires a positive count and a window")
+        parser.error("--frames requires a positive count and cannot be used with --check")
+    if args.profile and (args.frames is None or args.frames <= FrameProfile.warmup):
+        parser.error(f"--profile requires --frames greater than {FrameProfile.warmup}")
+    if args.headless and args.frames is None:
+        parser.error("--headless requires --frames")
     if sys.platform != "linux" or not torch.version.cuda or not torch.cuda.is_available():
         raise SystemExit("This sample requires Linux, an NVIDIA GPU, and CUDA-enabled PyTorch.")
 
     if args.check:
-        device = direct.Device(validation=args.validation)
-        check_training(device, allocate_slices(device))
+        device = direct.Device(validation=args.validation, adapter=args.adapter)
+        check_training(device, allocate_slices(device, blocking=args.blocking_handoff))
         return
 
-    flags = direct.WindowCreateFlags.ENABLE_VALIDATION if args.validation else direct.WindowCreateFlags.DEFAULT
-    window = direct.Window(title="Neural field workshop", width=1280, height=800, flags=flags)
+    if args.headless:
+        device = direct.Device(graphics=True, validation=args.validation, adapter=args.adapter)
+    else:
+        flags = direct.WindowCreateFlags.ENABLE_VALIDATION if args.validation else direct.WindowCreateFlags.DEFAULT
+        device = direct.Window(title="Neural field workshop", width=1280, height=800, flags=flags, adapter=args.adapter)
+    profile = FrameProfile() if args.profile else None
     try:
-        run_window(window, allocate_slices(window), args.frames)
+        run_view(device, allocate_slices(device, profile, args.blocking_handoff), args.frames)
     finally:
-        window.wait_idle()
+        device.wait_idle()
+    if profile:
+        profile.report()
 
 
 if __name__ == "__main__":

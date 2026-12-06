@@ -63,7 +63,11 @@ public:
     /// Wait for Vulkan and hand the storage over to the host or CUDA runtime.
     /// Requires host-coherent Shared storage or a CudaShared allocation. Finish recording frames first.
     HOTFISH_PUBLIC ExternalMemory beginExternalAccess();
+    /// Queue the Vulkan-to-CUDA handoff on this CUDA stream and return without waiting on the host.
+    /// Use the allocation only on this stream until endExternalAccess queues the handoff back to Vulkan.
+    HOTFISH_PUBLIC ExternalMemory beginExternalAccess(std::uintptr_t cudaStream);
     /// Complete external work and return the allocation to Vulkan.
+    /// For stream-scoped access, enqueue the dependency and return without waiting on the host.
     HOTFISH_PUBLIC void endExternalAccess();
 
 private:

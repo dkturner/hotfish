@@ -138,19 +138,25 @@ Tensor::Tensor(ResourceGroup& owner, Shape shape, BufferUsage usage, DType dtype
                            0, bytes}, std::move(shape), {}, dtype);
     }()) {}
 
-Tensor::ExternalMemory Tensor::beginExternalAccess() {
+static IBuffer& externalBuffer(const TensorView& values) {
     auto* buffer = dynamic_cast<IBuffer*>(values.region().buffer);
     if (!buffer)
         throw std::invalid_argument("external tensor access requires a Vulkan buffer");
-    auto data = buffer->beginExternalAccess();
+    return *buffer;
+}
+
+Tensor::ExternalMemory Tensor::beginExternalAccess() {
+    auto data = externalBuffer(values).beginExternalAccess(std::nullopt);
+    return {data.data, data.cudaDevice};
+}
+
+Tensor::ExternalMemory Tensor::beginExternalAccess(std::uintptr_t cudaStream) {
+    auto data = externalBuffer(values).beginExternalAccess(cudaStream);
     return {data.data, data.cudaDevice};
 }
 
 void Tensor::endExternalAccess() {
-    auto* buffer = dynamic_cast<IBuffer*>(values.region().buffer);
-    if (!buffer)
-        throw std::invalid_argument("external tensor access requires a Vulkan buffer");
-    buffer->endExternalAccess();
+    externalBuffer(values).endExternalAccess();
 }
 
 struct ExprNode {

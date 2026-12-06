@@ -355,9 +355,23 @@ void bindDirect(py::module_& root) {
              HF_DOC(hotfish::ResourceGroup::parent), Policy::reference)
         .def("window", &ResourceGroup::window, HF_DOC(hotfish::ResourceGroup::window), Policy::reference);
 
+    py::class_<AdapterInfo>(module, "AdapterInfo", HF_DOC(hotfish::AdapterInfo))
+        .def_readonly("name", &AdapterInfo::name)
+        .def_readonly("uuid", &AdapterInfo::uuid)
+        .def_readonly("vendor_id", &AdapterInfo::vendorId)
+        .def_readonly("device_id", &AdapterInfo::deviceId);
+
+    py::class_<CudaSharingInfo>(module, "CudaSharingInfo", HF_DOC(hotfish::CudaSharingInfo))
+        .def_readonly("device_index", &CudaSharingInfo::deviceIndex)
+        .def_readonly("unavailable_reason", &CudaSharingInfo::unavailableReason);
+
     device
-        .def(py::init(py::overload_cast<bool, bool>(&Device::create)), HF_DOC(hotfish::Device::create, "(bool,bool)"),
-             py::arg("validation") = false, py::kw_only(), py::arg("graphics") = false)
+        .def(py::init(py::overload_cast<bool, bool, std::string_view>(&Device::create)),
+             HF_DOC(hotfish::Device::create, "(bool,bool,std::string_view)"),
+             py::arg("validation") = false, py::kw_only(), py::arg("graphics") = false, py::arg("adapter") = "")
+        .def_static("adapters", &Device::adapters, HF_DOC(hotfish::Device::adapters))
+        .def_property_readonly("adapter", &Device::adapter, HF_DOC(hotfish::Device::adapter))
+        .def_property_readonly("cuda_sharing", &Device::cudaSharing, HF_DOC(hotfish::Device::cudaSharing))
         .def("draw_context", [](py::object self) {
             return std::make_shared<PythonDrawContext>(std::move(self));
         }, HF_DOC(hotfish::Device::drawContext))
@@ -379,8 +393,10 @@ void bindDirect(py::module_& root) {
            py::keep_alive<0, 1>());
 
     window
-        .def(py::init(&Window::create), HF_DOC(hotfish::Window::create), py::arg("flags") = defaultWindowStyle,
-             py::arg("title") = "hotfish python demo", py::arg("width") = 800, py::arg("height") = 600)
+        .def(py::init(py::overload_cast<WindowCreateFlags, std::string_view, int, int, std::string_view>(&Window::create)),
+             HF_DOC(hotfish::Window::create, "(WindowCreateFlags,std::string_view,int,int,std::string_view)"),
+             py::arg("flags") = defaultWindowStyle, py::arg("title") = "hotfish python demo",
+             py::arg("width") = 800, py::arg("height") = 600, py::kw_only(), py::arg("adapter") = "")
         .def("close", &Window::close, HF_DOC(hotfish::Window::close))
         .def("should_close", &Window::shouldClose, HF_DOC(hotfish::Window::shouldClose))
         .def("poll_events", &Window::pollEvents, HF_DOC(hotfish::Window::pollEvents))

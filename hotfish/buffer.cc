@@ -112,23 +112,23 @@ void AllocationManager::ensureStagingCapacity(size_t size) {
     }
 }
 
-void _handoffBuffer(IVulkanDevice& device, VkBuffer buffer, bool toExternal, bool cuda, VkSemaphore semaphore) {
+static void handoffHostBuffer(IVulkanDevice& device, VkBuffer buffer) {
     VkCommandBuffer command = VK_NULL_HANDLE;
-    VkFence fence = VK_NULL_HANDLE;
-    DisposalGuard cleanup;
-    cleanup.guard([&] {
-        if (fence)
-            vkDestroyFence(device.vkDevice, fence, nullptr);
-        if (command)
-            vkFreeCommandBuffers(device.vkDevice, device.vkCommandPool(), 1, &command);
-    });
     VkCommandBufferAllocateInfo allocation{
         .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, .commandPool = device.vkCommandPool(),
         .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY, .commandBufferCount = 1,
     };
     guard_config("allocating a buffer handoff command", vkAllocateCommandBuffers(device.vkDevice, &allocation, &command));
+    DisposalGuard cleanup;
+    cleanup.guard([&] { vkFreeCommandBuffers(device.vkDevice, device.vkCommandPool(), 1, &command); });
+    _recordBufferHandoff(device, command, buffer, true, false, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT);
+    _submitBufferHandoff(device, command, true)->wait();
+}
+
+void _recordBufferHandoff(IVulkanDevice& device, VkCommandBuffer command, VkBuffer buffer,
+                          bool toExternal, bool cuda, VkCommandBufferUsageFlags flags) {
     VkCommandBufferBeginInfo begin{
-        .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
+        .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, .flags = flags,
     };
     guard_config("beginning a buffer handoff", vkBeginCommandBuffer(command, &begin));
     const auto deviceFamily = cuda ? device.vkGraphicsQueueFamily() : VK_QUEUE_FAMILY_IGNORED;
@@ -149,10 +149,13 @@ void _handoffBuffer(IVulkanDevice& device, VkBuffer buffer, bool toExternal, boo
     vkCmdPipelineBarrier(command, toExternal ? gpuStage : externalStage, toExternal ? externalStage : gpuStage,
                          0, 0, nullptr, 1, &barrier, 0, nullptr);
     guard_config("ending a buffer handoff", vkEndCommandBuffer(command));
-    VkFenceCreateInfo fenceInfo{.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
-    guard_config("creating a buffer handoff fence", vkCreateFence(device.vkDevice, &fenceInfo, nullptr, &fence));
+}
+
+std::shared_ptr<hotfish::ComputeSubmission> _submitBufferHandoff(IVulkanDevice& device, VkCommandBuffer command,
+                                                                 bool toExternal, VkSemaphore semaphore) {
     const bool wait = semaphore && !toExternal;
     const bool signal = semaphore && toExternal;
+    const VkPipelineStageFlags gpuStage = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
     VkSubmitInfo submission{
         .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
         .waitSemaphoreCount = wait ? 1u : 0u, .pWaitSemaphores = wait ? &semaphore : nullptr,
@@ -160,8 +163,7 @@ void _handoffBuffer(IVulkanDevice& device, VkBuffer buffer, bool toExternal, boo
         .commandBufferCount = 1, .pCommandBuffers = &command,
         .signalSemaphoreCount = signal ? 1u : 0u, .pSignalSemaphores = signal ? &semaphore : nullptr,
     };
-    guard_config("submitting a buffer handoff", vkQueueSubmit(device.vkGraphicsQueue(), 1, &submission, fence));
-    guard_config("waiting for a buffer handoff", vkWaitForFences(device.vkDevice, 1, &fence, VK_TRUE, UINT64_MAX));
+    return _submitFrame(device, submission);
 }
 
 void AllocationManager::copyStagedData(IBuffer& target, size_t offset, size_t size) {
@@ -206,9 +208,7 @@ public:
         VkBufferCreateInfo bufferInfo{};
         bufferInfo.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
         bufferInfo.size = size;
-        bufferInfo.usage = uint32_t(usage) & 0xffff;
-        if (usage.writable())
-            bufferInfo.usage |= VK_BUFFER_USAGE_TRANSFER_DST_BIT;                           
+        bufferInfo.usage = _vkBufferUsage(usage);
         bufferInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
         if (usage.has(hotfish::BufferUsageFlag::CudaShared)) {
             if (usage.shared())
@@ -252,17 +252,25 @@ public:
 
     hotfish::BufferUsage usage() const override { return bufferUsage; }
 
-    ExternalMemory beginExternalAccess() override {
+    ExternalMemory beginExternalAccess(std::optional<std::uintptr_t> cudaStream) override {
         checkAccess();
         device->requireNoActiveFrame();
+        if (cudaStream && !cuda)
+            throw std::invalid_argument("a CUDA stream requires CUDA-shared tensor storage");
         if (!cuda && (!pData || !coherent))
             throw std::logic_error("external access requires host-coherent or CUDA-shared storage");
         if (external.exchange(true))
             throw std::logic_error("buffer is currently held for external tensor access");
-        if (cuda)
-            return cuda->acquire();
-        _handoffBuffer(*device, vkBuffer, true, false);
-        return {pData, -1};
+        try {
+            if (cuda)
+                return cuda->acquire(cudaStream);
+            handoffHostBuffer(*device, vkBuffer);
+            return {pData, -1};
+        } catch (...) {
+            if (!cuda || !cuda->externallyOwned())
+                external = false;
+            throw;
+        }
     }
 
     void endExternalAccess() override {

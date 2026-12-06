@@ -19,7 +19,7 @@ cmake --build build --target _hotfish
 PYTHONPATH=build/python python samples/neural_field/neural_field.py
 ```
 
-Vulkan and CUDA have to select the same physical GPU. On a hybrid system, select the NVIDIA Vulkan driver before starting the sample.
+Vulkan and CUDA have to select the same physical GPU. On a hybrid system, list adapters with `direct.Device.adapters()` and pass the NVIDIA adapter UUID as `--adapter UUID`.
 
 ## Controls
 
@@ -27,6 +27,16 @@ Vulkan and CUDA have to select the same physical GPU. On a hybrid system, select
 - Click **Pause** to inspect the current fit. Click the plane button to cycle through X, Y, and Z and use **-** and **+** to move the slice through the cube.
 - Click **Start new run** to train from the same initial weights with the settings in the form. The plot overlays held-out mean squared error on a log10 scale for the three most recent runs. A run is marked **tuned** if you changed its learning rate or batch size partway through.
 
-PyTorch generates training points, trains the network, and evaluates the slice on CUDA. It writes the prediction and residual directly into two channels of a Hotfish allocation via a DLPack alias. A Vulkan fragment shader samples both channels. Only the scalar validation loss is read back for the UI.
+PyTorch generates training points, trains the network, and evaluates the slice on CUDA. It writes the prediction and residual directly into two channels of a Hotfish allocation via a DLPack alias. Two allocations alternate between frames, with semaphore handoffs on PyTorch's CUDA stream. A Vulkan fragment shader samples both channels. Only the scalar validation loss is read back for the UI.
 
 Use `python neural_field.py --check --validation` to check convergence and both shared channels without opening a window. Use `python neural_field.py --frames 120 --validation` for a bounded rendering run.
+
+## Measure frame and handoff time
+
+```sh
+python neural_field.py --frames 360 --profile
+python neural_field.py --frames 360 --profile --headless
+python neural_field.py --frames 360 --profile --headless --blocking-handoff
+```
+
+The profiler reports host-side median and p95 times after 30 warm-up frames. Handoff time is the sum of entering and exiting the external access scope. Windowed frame times include presentation. Headless runs draw the scene and Canvas into an image of the same size. `--blocking-handoff` uses one shared allocation and the blocking scope for comparison.

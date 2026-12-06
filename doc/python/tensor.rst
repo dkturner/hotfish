@@ -26,6 +26,11 @@ allocation. Keep the consumer’s work inside the access scope and return
 access before scheduling Vulkan work that uses the allocation. Start with the
 `Tensor lesson`_ for a small example or `PyTorch sharing`_ for CUDA interchange.
 
+Pass `stream=stream.cuda_stream` to `external_access()` to queue both handoffs
+on a single CUDA stream. Import the DLPack view and enqueue all uses of the
+allocation on that same stream while the scope is active. Subsequent Vulkan
+work waits on the CUDA handoff through an external semaphore.
+
 .. _Tensor lesson: ../tutorial/#tensor
 .. _PyTorch sharing: ../tutorial/#torch
 

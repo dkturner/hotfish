@@ -8,11 +8,11 @@ import gc
 import struct
 import weakref
 
-from hotfish import direct, tensor
+from hotfish import DType, direct, tensor
 
 
-def run(framework, cuda):
-    device = direct.Device(validation=True)
+def run(framework, cuda, adapter):
+    device = direct.Device(validation=True, adapter=adapter)
     state = tensor.Tensor(device, (4,), host_visible=not cuda, cuda_shared=cuda)
     temporary = tensor.Tensor(device, (4,))
     x = tensor.input("state", (4,))
@@ -67,10 +67,93 @@ def run(framework, cuda):
     assert owner() is None
 
 
+def render_round_trip(adapter):
+    import torch
+
+    device = direct.Device(graphics=True, validation=True, adapter=adapter)
+    sharing = device.cuda_sharing
+    if sharing.device_index is None:
+        raise RuntimeError(f"CUDA tensor sharing on {device.adapter.name}: {sharing.unavailable_reason}")
+    gpu = torch.device("cuda", sharing.device_index)
+    stream = torch.cuda.Stream(device=gpu)
+    resources = device.add_resource_group()
+    vertices = tensor.Tensor(resources, (3, 6), cuda_shared=True)
+    pixels = tensor.Tensor(resources, (5, 7, 4), cuda_shared=True)
+    image = resources.allocate_image(7, 5, format=direct.ImageFormat.RGBA_FLOAT32)
+    render_pass = resources.add_render_pass(image)
+    pipeline = resources.add_pipeline()
+    pipeline.vertex_shader("""#version 450
+layout(location = 0) in vec2 position;
+layout(location = 1) in vec4 color;
+layout(location = 0) flat out vec4 vertex_color;
+void main() { gl_Position = vec4(position, 0, 1); vertex_color = color; }
+""")
+    pipeline.fragment_shader("""#version 450
+layout(location = 0) flat in vec4 vertex_color;
+layout(location = 0) out vec4 color;
+void main() { color = vertex_color; }
+""")
+    pipeline.add_vertex_binding(0, DType.float32, [2, 4])
+    pipeline.backface_cull(False)
+    pipeline.depth_test(False)
+    paint = pipeline.attach(render_pass.add_subpass())
+
+    count = device.frame_slot_count() + 3
+    with torch.cuda.stream(stream):
+        positions = torch.tensor([[-1, -1], [3, -1], [-1, 3]], device=gpu, dtype=torch.float32)
+        colors = torch.tensor([(i + 0.25, -0.5 * i, 0.75, 1.0) for i in range(2 * count)],
+                              device=gpu, dtype=torch.float32)
+    input_pointer = output_pointer = None
+    matches = []
+    for iteration, color in enumerate(colors):
+        access_stream = None if iteration < count else stream.cuda_stream
+        with torch.cuda.stream(stream), vertices.external_access(stream=access_stream) as shared:
+            if iteration == count:
+                try:
+                    shared.__dlpack__(stream=0)
+                except BufferError:
+                    pass
+                else:
+                    raise AssertionError("DLPack export accepted a CUDA stream outside the scope")
+            mesh = torch.from_dlpack(shared)
+            assert mesh.device == gpu
+            if input_pointer is None:
+                input_pointer = mesh.data_ptr()
+            assert mesh.data_ptr() == input_pointer
+            mesh[:, :2] = positions
+            mesh[:, 2:] = color
+
+        with direct.DrawScope(device) as frame:
+            frame.pipeline(paint)
+            frame.vertex_buffer(vertices.view.buffer)
+            frame.draw_vertices(3)
+            tensor.copy_from_image(frame, image, pixels.view)
+
+        with torch.cuda.stream(stream), pixels.external_access(stream=access_stream) as shared:
+            rendered = torch.from_dlpack(shared)
+            assert rendered.device == gpu
+            if output_pointer is None:
+                output_pointer = rendered.data_ptr()
+            assert rendered.data_ptr() == output_pointer
+            matches.append((rendered == color).all())
+
+    with torch.cuda.stream(stream):
+        results = torch.stack(matches).tolist()
+    if not all(results):
+        failed = [index for index, matched in enumerate(results) if not matched]
+        raise AssertionError(f"Unexpected pixels in headless CUDA round-trip frames {failed}")
+
+    device.wait_idle()
+    print(f"PyTorch rendered and captured {count} headless frames per CUDA handoff mode on {device.adapter.name}")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("framework", choices=["torch", "tensorflow"])
     parser.add_argument("--cuda", action="store_true")
+    parser.add_argument("--adapter", default="", help="Vulkan adapter UUID")
     args = parser.parse_args()
-    run(args.framework, args.cuda)
+    run(args.framework, args.cuda, args.adapter)
     print(f"{args.framework} shared tensor test passed ({'CUDA' if args.cuda else 'CPU'})")
+    if args.cuda and args.framework == "torch":
+        render_round_trip(args.adapter)
