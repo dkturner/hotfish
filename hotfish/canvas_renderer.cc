@@ -668,7 +668,7 @@ public:
             return;
         canvasOpacity = value->opacity;
         auto [x, y] = value->translation;
-        state = {{x, y}, {{x, y}, {x + canvas.virtualSize[0], y + canvas.virtualSize[1]}},
+        state = {{{x, y}, {x + canvas.virtualSize[0], y + canvas.virtualSize[1]}},
                  transform.visible, std::move(style), noParent};
         children(canvas);
     }
@@ -687,7 +687,7 @@ private:
         const auto id = hit(rect, box, radius);
         if (buildMesh)
             paintRectangle(box, radius, style);
-        auto previous = std::exchange(state, {box.start, box, state.clip.intersect(box), std::move(style), id});
+        auto previous = std::exchange(state, {box, state.clip.intersect(box), std::move(style), id});
         children(rect);
         state = std::move(previous);
     }
@@ -746,8 +746,11 @@ private:
             if (!point || !point->position)
                 fail(child->source, "a polyline requires points with positions");
             auto emit = [&](const PropertyValue& item) {
-                if (isVisible(*point, item))
-                    points.push_back(box.start + resolveCoordinates(*point->position, item, point->source));
+                if (isVisible(*point, item)) {
+                    const auto [x, y] = resolveCoordinates(*point->position, item, point->source);
+                    points.push_back({detail::edgePosition(box.start.x, box.end.x, x),
+                                      detail::edgePosition(box.start.y, box.end.y, y)});
+                }
             };
             if (point->listBinding.empty())
                 emit(scope);
@@ -994,7 +997,6 @@ private:
     }
 
     struct State {
-        Vec origin;
         Box bounds, clip;
         Style style;
         std::size_t parent;
@@ -1035,6 +1037,8 @@ private:
         if (!value)
             return;
         auto box = bounds(node);
+        if (box.start.x > box.end.x || box.start.y > box.end.y)
+            return;
         const auto [x, y] = value->translation;
         const Vec offset{x, y};
         const auto parentOpacity = std::exchange(mesh.opacity, mesh.opacity * value->opacity);
@@ -1180,13 +1184,12 @@ private:
     }
 
     Box bounds(const Node& node) const {
-        auto origin = state.origin;
-        if (node.position)
-            origin = origin + resolveCoordinates(*node.position, scope, node.source);
-        auto end = state.bounds.end;
-        if (node.size)
-            end = origin + resolveCoordinates(*node.size, scope, node.source);
-        return {origin, end};
+        const auto [x, y] = node.position ? resolveCoordinates(*node.position, scope, node.source) : Vec{};
+        const auto size = node.size ? std::optional{resolveCoordinates(*node.size, scope, node.source)} : std::nullopt;
+        const auto [start, end] = state.bounds;
+        const auto [left, right] = detail::layoutSpan(start.x, end.x, x, size ? std::optional{size->x} : std::nullopt);
+        const auto [top, bottom] = detail::layoutSpan(start.y, end.y, y, size ? std::optional{size->y} : std::nullopt);
+        return {{left, top}, {right, bottom}};
     }
 
     Style styleFor(const Node& node, std::string_view tag, bool visible) const {

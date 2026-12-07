@@ -11,6 +11,22 @@
 
 namespace hotfish::canvas::detail {
 
+constexpr float edgePosition(float start, float end, float position) {
+    return (position < 0 ? end : start) + position;
+}
+
+constexpr std::array<float, 2> layoutSpan(float start, float end, float position, std::optional<float> size) {
+    const bool fromEnd = position < 0;
+    const float anchor = edgePosition(start, end, position);
+    const float opposite = fromEnd ? start : end;
+    float other = opposite;
+    if (size) {
+        const float direction = fromEnd ? -1.0f : 1.0f;
+        other = (*size < 0 ? opposite : anchor) + direction * *size;
+    }
+    return fromEnd ? std::array{other, anchor} : std::array{anchor, other};
+}
+
 inline void overlayStyle(Style& base, const Style& rule) {
     if (rule.background || rule.backgroundGradient) {
         base.background = rule.background;

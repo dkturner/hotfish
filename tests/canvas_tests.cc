@@ -74,8 +74,8 @@ int testCanvasSubpasses() {
     canvas.virtualSize = {320, 180};
     canvas.opacity = 0.5f;
     auto& rectangle = canvas.add<Rectangle>();
-    rectangle.position = Coordinates{20.0f, 20.0f};
-    rectangle.size = Coordinates{200.0f, 30.0f};
+    rectangle.position = Coordinates{-100.0f, 20.0f};
+    rectangle.size = Coordinates{-20.0f, 30.0f};
     rectangle.style.cornerRadius = 6;
     rectangle.style.backgroundGradient = LinearGradient{{0, 1, 1, 1}, {0, 0, 1, 1}, 135};
     rectangle.style.boxShadows = std::vector<BoxShadow>{
@@ -90,10 +90,10 @@ int testCanvasSubpasses() {
     plain.position = Coordinates{20.0f, 60.0f};
     plain.size = Coordinates{200.0f, 30.0f};
     PropertyBag root;
-    root.set("name", "Canvas");
+    root.set("name", "Canvas").set("inputBottom", -50).set("inputRight", -100);
     auto& input = canvas.add<TextInput>();
-    input.position = Coordinates{20.0f, 100.0f};
-    input.size = Coordinates{200.0f, 30.0f};
+    input.position = Coordinates{20.0f, std::string("inputBottom")};
+    input.size = Coordinates{std::string("inputRight"), 30.0f};
     input.valueBinding = "name";
 
     const std::filesystem::path assets(HOTFISH_CANVAS_TEST_FONTS);
@@ -132,6 +132,23 @@ int main(int argc, char** argv) {
     using namespace hotfish::canvas;
     using hotfish::canvas::detail::PlotDomain;
     using hotfish::canvas::detail::PlotScale;
+
+    "lays out each Canvas axis from the selected container edge"_test = [] {
+        using hotfish::canvas::detail::edgePosition;
+        using hotfish::canvas::detail::layoutSpan;
+        expect(layoutSpan(0, 320, -10, 100) == std::array{210.0f, 310.0f});
+        expect(layoutSpan(0, 180, -10, 50) == std::array{120.0f, 170.0f});
+        expect(layoutSpan(0, 320, 10, -10) == std::array{10.0f, 310.0f});
+        expect(layoutSpan(0, 180, -10, 20) == std::array{150.0f, 170.0f});
+        expect(layoutSpan(40, 240, -20, -15) == std::array{55.0f, 220.0f});
+        expect(layoutSpan(40, 240, -20, std::nullopt) == std::array{40.0f, 220.0f});
+        expect(layoutSpan(40, 240, 15, std::nullopt) == std::array{55.0f, 240.0f});
+        expect(layoutSpan(40, 240, 15, 30) == std::array{55.0f, 85.0f});
+        expect(layoutSpan(40, 240, 0, 0) == std::array{40.0f, 40.0f});
+        expect(layoutSpan(40, 60, 15, -10) == std::array{55.0f, 50.0f});
+        expect(edgePosition(40, 240, -15) == 225.0f);
+        expect(edgePosition(40, 240, 15) == 55.0f);
+    };
 
     "scales fractional and signed plot ticks without noisy labels"_test = [] {
         const PlotScale fractional({0, 2.5}, 6);

@@ -150,8 +150,11 @@ public:
     Node& operator=(const Node&) = delete;
     virtual ~Node() = default;
 
-    std::optional<Coordinates> position; ///< Position relative to the parent, as numbers or binding paths.
-    std::optional<Coordinates> size;     ///< Width and height, as numbers or binding paths.
+    /// Position relative to the parent's left or top edge, or to its right or bottom edge for negative coordinates.
+    std::optional<Coordinates> position;
+    /// Extent from each position anchor. A negative value is an inset from the opposite parent edge.
+    /// Omit the size to extend to the opposite edges.
+    std::optional<Coordinates> size;
     std::vector<std::string> classes;   ///< Stylesheet class names assigned to the element.
     Style style;                        ///< Inline style for the element.
     std::string onClick;                 ///< Named event fired if the pointer is released inside after pressing here.

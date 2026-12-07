@@ -25,6 +25,22 @@ input { background: var(--field-bg); color: #182038; letter-spacing: normal; }
 input:focus { border: 1px solid #506fff; }
 ```
 
+## Position and size
+
+Canvas resolves each axis relative to the immediate container. A nonnegative position is measured
+from the left or top edge. A negative position measures back from the right or bottom edge.
+Nonnegative sizes give a fixed extent from the position anchor toward the opposite edge. A negative
+size sets an inset from that opposite edge. Omitting `size` extends the node to the opposite edges.
+
+```xml
+<rectangle position="-10,-10" size="100,50"/>
+<rectangle position="10,-10" size="-10,20"/>
+```
+
+The first rectangle is 100 × 50 with 10 units of clearance at the right and bottom. The second is
+20 units tall and has 10-unit insets on the left, right, and bottom. If the edges cross, the node is
+empty. The same positioning rules apply to numeric bindings and to points inside a polyline.
+
 ## Selectors and precedence
 
 Use one tag or one class per rule. Styled tags include `canvas`, `rectangle`, `text`, `input`, `polyline`, `plot`, `axis`, `line`, `area`, and `scatter`. Classes come from the XML `class` attribute. Tags and classes can take one state suffix. `:hover` matches nodes under the pointer, `:active` matches the pressed control while the pointer is inside it, and `:focus` matches the text input with keyboard focus. `:visible` and `:hidden` match the element's own visibility value. The root `canvas` tag accepts the two visibility states.

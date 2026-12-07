@@ -1087,7 +1087,19 @@ input:focus { border: 1px solid var(--accent); }
     }
   }
 
-  function renderPolyline(xml, node, resolve) {
+  function edgePosition(extent, position) {
+    return (position < 0 ? extent : 0) + position;
+  }
+
+  function layoutSpan(extent, position, size) {
+    const fromEnd = position < 0;
+    const anchor = edgePosition(extent, position);
+    const opposite = fromEnd ? 0 : extent;
+    const other = size === undefined ? opposite : (size < 0 ? opposite : anchor) + (fromEnd ? -size : size);
+    return fromEnd ? [other, anchor - other] : [anchor, other - anchor];
+  }
+
+  function renderPolyline(xml, node, resolve, width, height) {
     const points = [];
     for (const point of xml.children) {
       const position = point.getAttribute("position");
@@ -1096,7 +1108,10 @@ input:focus { border: 1px solid var(--accent); }
       const rows = path ? resolve(path) : null;
       const scopes = path ? (Array.isArray(rows) ? rows.map(row => key => getValue(row, key)) : []) : [resolve];
       for (const scope of scopes) {
-        if (shown(point, scope)) points.push(numberPair(position, scope, "point position"));
+        if (shown(point, scope)) {
+          const [x, y] = numberPair(position, scope, "point position");
+          points.push([edgePosition(width, x), edgePosition(height, y)]);
+        }
       }
     }
     addPath(node, points, {fill: true, stroke: true});
@@ -1226,10 +1241,11 @@ input:focus { border: 1px solid var(--accent); }
     const {resolve, textLabels} = context;
     const node = previewNode(xml, resolve);
     const position = xml.hasAttribute("position") ? numberPair(xml.getAttribute("position"), resolve, `${kind} position`) : [0, 0];
-    const [x, y] = position;
-    const [width, height] = xml.hasAttribute("size") ? numberPair(xml.getAttribute("size"), resolve, `${kind} size`)
-      : [bounds[0] - x, bounds[1] - y];
+    const size = xml.hasAttribute("size") ? numberPair(xml.getAttribute("size"), resolve, `${kind} size`) : [];
+    const [x, width] = layoutSpan(bounds[0], position[0], size[0]);
+    const [y, height] = layoutSpan(bounds[1], position[1], size[1]);
     place(node, x, y, width, height);
+    if (width < 0 || height < 0) node.style.display = "none";
     const event = bindingPath(xml.getAttribute("onclick"));
     if (event) {
       const activate = () => { $("event-state").textContent = `Event: ${event}`; };
@@ -1274,7 +1290,7 @@ input:focus { border: 1px solid var(--accent); }
       });
       node.append(input);
     } else if (kind === "polyline") {
-      renderPolyline(xml, node, resolve);
+      renderPolyline(xml, node, resolve, width, height);
     } else if (kind === "plot") {
       renderPlot(xml, node, width, height, resolve);
     }
