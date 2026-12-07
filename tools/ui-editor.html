@@ -1,0 +1,1425 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy"
+        content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; base-uri 'none'; form-action 'none'">
+  <title>Hotfish Canvas Editor</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      font: 14px/1.45 system-ui, sans-serif;
+      --page: #101415;
+      --panel: #181e20;
+      --line: #30393b;
+      --ink: #eaf0ed;
+      --muted: #a0afae;
+      --mint: #a6eac8;
+      --warm: #ffd097;
+      --mono: ui-monospace, "Cascadia Code", "Liberation Mono", monospace;
+    }
+    *, *::before, *::after { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    body { margin: 0; min-width: 280px; background: var(--page); color: var(--ink); }
+    button, select {
+      font: inherit;
+      color: var(--ink);
+      border: 1px solid var(--line);
+      background: #22292b;
+      border-radius: 6px;
+      padding: 6px 11px;
+      white-space: nowrap;
+    }
+    button { cursor: pointer; }
+    button:hover:enabled, select:hover { background: #303a3b; }
+    button:disabled { opacity: .48; cursor: default; }
+    :focus-visible { outline: 2px solid var(--mint); outline-offset: 2px; }
+    button.primary { color: #102c21; background: var(--mint); border-color: transparent; font-weight: 650; }
+    button.primary:hover:enabled { background: #c0f3d9; }
+    #app {
+      display: grid;
+      grid-template-rows: auto minmax(0, 1fr) auto;
+      gap: 14px;
+      height: 100dvh;
+      min-height: 460px;
+      padding: 0 18px 12px;
+    }
+    .topbar { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding-top: 14px; }
+    .identity { display: flex; gap: 11px; align-items: center; min-width: max-content; }
+    .mark {
+      display: grid;
+      place-items: center;
+      width: 37px;
+      height: 37px;
+      border: 1px solid #3b6454;
+      border-radius: 9px;
+      color: var(--mint);
+      background: #20382f;
+      font: 700 17px var(--mono);
+    }
+    .identity p { color: var(--mint); margin: 0; font-size: 10px; line-height: 1.2; letter-spacing: .16em; text-transform: uppercase; }
+    h1 { margin: 2px 0 0; font-size: 19px; font-weight: 650; letter-spacing: -.022em; line-height: 1.15; }
+    .file-actions, .preview-actions { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+    main { display: grid; gap: 12px; grid-template-columns: minmax(305px, 43fr) minmax(0, 57fr); min-height: 0; }
+    .panel {
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+      min-height: 0;
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      overflow: hidden;
+      background: var(--panel);
+    }
+    .panel-head, .filebar, .panel-foot {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      min-height: 48px;
+      padding: 0 12px;
+      border-bottom: 1px solid var(--line);
+    }
+    .panel-head h2 { font-size: 14px; margin: 0; font-weight: 650; }
+    .tabs { display: flex; align-self: stretch; gap: 3px; }
+    .tabs button { position: relative; border: 0; border-radius: 0; color: var(--muted); background: none; }
+    .tabs button[aria-selected="true"] { color: var(--mint); }
+    .tabs button[aria-selected="true"]::after {
+      content: "";
+      position: absolute;
+      inset: auto 8px 0;
+      height: 2px;
+      background: var(--mint);
+    }
+    #save { padding: 4px 10px; }
+    .filebar { min-height: 34px; justify-content: flex-start; background: #14191b; font-size: 12px; }
+    #filename { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--mono); }
+    #file-state { margin-left: auto; color: var(--muted); white-space: nowrap; }
+    #file-state[data-dirty="true"] { color: var(--warm); }
+    .editor-panel { display: flex; flex-direction: column; min-height: 0; flex: 1; }
+    .editor {
+      display: grid;
+      grid-template-columns: auto minmax(0, 1fr);
+      grid-template-rows: minmax(0, 1fr);
+      flex: 1;
+      min-height: 0;
+      background: #111617;
+    }
+    #gutter, #source, #highlight {
+      margin: 0;
+      padding: 13px 12px;
+      font: 13px/21px var(--mono);
+      tab-size: 4;
+      font-kerning: none;
+      font-variant-ligatures: none;
+      white-space: pre;
+    }
+    #gutter { overflow: hidden; min-width: 40px; color: #869899; text-align: right; user-select: none; }
+    .source-stack { position: relative; min-width: 0; min-height: 0; border-left: 1px solid #263032; }
+    #highlight-view { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
+    #highlight { width: max-content; unicode-bidi: plaintext; }
+    .syntax-tag { color: #a6eac8; }
+    .syntax-attribute { color: #a9cfff; }
+    .syntax-string { color: #f4ce98; }
+    .syntax-value { color: #e0b9f5; }
+    .syntax-comment { color: #9aabaa; }
+    .syntax-meta { color: #adbacb; }
+    #source {
+      display: block;
+      position: relative;
+      resize: none;
+      width: 100%;
+      height: 100%;
+      border: 0;
+      outline: 0;
+      border-radius: 0;
+      background: transparent;
+      color: transparent;
+      caret-color: var(--mint);
+      overflow: auto;
+    }
+    #source:focus-visible { box-shadow: inset 2px 0 #4d8b75; }
+    #source::selection { background: #356452; color: white; }
+    .panel-foot { min-height: 33px; border: 0; border-top: 1px solid var(--line); font-size: 12px; color: var(--muted); }
+    #indent-help { margin-left: auto; text-align: right; }
+    #cursor, #dimensions { white-space: nowrap; font-family: var(--mono); }
+    .note { margin: 0; padding: 8px 12px; border-bottom: 1px solid var(--line); font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+    .notice { color: var(--warm); background: #342b21; }
+    .notice button { margin: 5px 5px 0 0; padding: 3px 8px; font-size: 12px; }
+    .preview-actions select { padding: 4px 6px; font-size: 12px; }
+    #stage {
+      position: relative;
+      flex: 1;
+      overflow: hidden;
+      min-height: 0;
+      background-color: #1b2326;
+      background-image: radial-gradient(#46575c 1px, transparent 1px);
+      background-size: 16px 16px;
+    }
+    #stage[data-background="dark"] { background: #1a2227; }
+    #stage[data-background="light"] { background: #e2e8e6; }
+    #preview { position: absolute; inset: 0; }
+    #preview-state { color: var(--mint); }
+    #preview-state[data-error="true"] { color: var(--warm); }
+    #event-state { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+    footer { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+    dialog {
+      width: min(440px, calc(100% - 36px));
+      padding: 20px;
+      color: var(--ink);
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      background: var(--panel);
+    }
+    dialog::backdrop { background: #0009; }
+    dialog h2 { margin: 0 0 12px; font-size: 17px; }
+    dialog select { width: 100%; margin: 0 0 15px; }
+    .dialog-actions { display: flex; justify-content: flex-end; gap: 7px; }
+    @media (max-width: 760px) {
+      #app { height: auto; gap: 10px; padding: 0 10px 10px; }
+      .topbar { align-items: flex-start; flex-wrap: wrap; gap: 10px; }
+      main { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(330px, 48dvh) minmax(300px, 50dvh); }
+    }
+    @media (forced-colors: active) {
+      #highlight-view { visibility: hidden; }
+      #source { color: CanvasText; caret-color: CanvasText; }
+    }
+  </style>
+</head>
+<body>
+<div id="app">
+  <header class="topbar">
+    <div class="identity">
+      <span class="mark" aria-hidden="true">&lt;/&gt;</span>
+      <div><p>Hotfish</p><h1>Canvas Editor</h1></div>
+    </div>
+    <div class="file-actions">
+      <button type="button" id="open-xml" class="primary">Open XML</button>
+      <button type="button" id="open-css">Open CSS</button>
+      <button type="button" id="open-folder" hidden>Open folder</button>
+      <input type="file" id="pick-xml" accept=".xml,text/xml,application/xml" hidden>
+      <input type="file" id="pick-css" accept=".css,text/css" hidden>
+    </div>
+  </header>
+  <main>
+    <section class="panel" aria-label="Source editor">
+      <div class="panel-head">
+        <div class="tabs" role="tablist" aria-label="Source">
+          <button type="button" id="tab-xml" role="tab" aria-selected="true" aria-controls="source-panel" data-tab="xml">XML</button>
+          <button type="button" id="tab-css" role="tab" aria-selected="false" aria-controls="source-panel" data-tab="css" tabindex="-1">CSS</button>
+          <button type="button" id="tab-data" role="tab" aria-selected="false" aria-controls="source-panel" data-tab="data" tabindex="-1">Preview data</button>
+        </div>
+        <button type="button" id="save" title="Save the current file (Ctrl/Cmd+S)">Save XML</button>
+      </div>
+      <div class="editor-panel" id="source-panel" role="tabpanel" aria-labelledby="tab-xml">
+        <div class="filebar"><span id="filename"></span><span id="file-state"></span></div>
+        <p class="note" id="source-note" hidden></p>
+        <div class="note notice" id="conflict" hidden>
+          <div>This file changed on disk while you were editing.</div>
+          <button type="button" id="use-disk">Use disk version</button>
+          <button type="button" id="keep-edits">Keep my edits</button>
+        </div>
+        <div class="editor">
+          <pre id="gutter" aria-hidden="true"></pre>
+          <div class="source-stack">
+            <div id="highlight-view" aria-hidden="true"><pre id="highlight"></pre></div>
+            <textarea id="source" aria-label="XML source" aria-describedby="indent-help" wrap="off" spellcheck="false"
+                      autocapitalize="off" autocomplete="off" autocorrect="off"></textarea>
+          </div>
+        </div>
+        <div class="panel-foot">
+          <span id="source-kind">Canvas XML</span><span id="indent-help">Tab to indent · Esc then Tab to leave</span><span id="cursor"></span>
+        </div>
+      </div>
+    </section>
+    <section class="panel" aria-label="Live preview">
+      <div class="panel-head">
+        <h2>Live preview</h2>
+        <div class="preview-actions">
+          <span id="dimensions"></span>
+          <select id="background" aria-label="Preview background">
+            <option value="grid">Grid background</option>
+            <option value="dark">Dark background</option>
+            <option value="light">Light background</option>
+          </select>
+        </div>
+      </div>
+      <p class="note notice" id="preview-error" role="status" hidden></p>
+      <div id="stage"><div id="preview"></div></div>
+      <div class="panel-foot"><span id="preview-state">Live</span><span id="event-state" role="status"></span></div>
+    </section>
+  </main>
+  <footer id="file-help"></footer>
+</div>
+<dialog id="folder-dialog" aria-labelledby="folder-title">
+  <form method="dialog">
+    <h2 id="folder-title">Choose a Canvas XML file</h2>
+    <select id="folder-files" aria-label="Canvas XML file"></select>
+    <div class="dialog-actions">
+      <button type="submit" value="cancel">Cancel</button>
+      <button type="submit" value="open" class="primary">Open</button>
+    </div>
+  </form>
+</dialog>
+<script type="module">
+  const exampleXml = `<?xml version="1.0" encoding="utf-8"?>
+<canvas vsize="736,414" stylesheet="panel.css">
+  <rectangle class="card" position="92,62" size="456,276">
+    <text class="kicker" position="24,19" size="408,22">RENDER SETTINGS</text>
+    <text class="title" position="24,45" size="408,44">Scene controls</text>
+    <text class="caption" position="24,95" size="408,29">\${status}</text>
+    <text class="label" position="24,144" size="120,40">Scene name</text>
+    <input position="145,144" size="287,40"
+           value="\${scene.name}" placeholder="Enter a name"/>
+    <rectangle class="button" position="24,208" size="154,42" onclick="\${apply}">
+      <text>Apply settings</text>
+    </rectangle>
+  </rectangle>
+</canvas>`;
+  const exampleCss = `canvas {
+  --accent: #a6eac8;
+  font-size: 16px;
+}
+.card {
+  background: linear-gradient(145deg, #263d39, #172322);
+  color: #eef8f2;
+  border: 1px solid #57766c;
+  border-radius: 18px;
+  box-shadow: 0 14px 32px #081612a6;
+}
+.kicker { color: var(--accent); font-size: 12px; letter-spacing: 2px; }
+.title { font-size: 32px; }
+.caption { color: #bdd1ca; }
+.label { color: #bdd1ca; }
+input {
+  color: #eef8f2; background: #101d1b;
+  border: 1px solid #57766c; border-radius: 7px;
+}
+input:focus { border: 1px solid var(--accent); }
+.button {
+  background: var(--accent); color: #122f24;
+  border-radius: 8px; text-align: center;
+}
+.button:hover { background: #c5f8df; }
+.button:active { background: #83d6ad; }`;
+
+  const $ = id => document.getElementById(id);
+  const editor = $("source");
+  const sceneHost = $("preview").attachShadow({mode: "open"});
+  const nativeFiles = typeof window.showOpenFilePicker === "function";
+  const nativeFolders = typeof window.showDirectoryPicker === "function";
+  const readWrite = {mode: "readwrite"};
+  let activeTab = "xml";
+  let folder = null;
+  let manualCss = false;
+  let stylesheetPath = "panel.css";
+  let fileNotice = "";
+  let busy = false;
+  let polling = false;
+  let renderTimer;
+  let rendered;
+  let stylesheetRequest = 0;
+  let tabToFocus = false;
+  const inputValues = new Map();
+
+  function sourceIndent(text) {
+    const code = text.replace(/<!--[\s\S]*?-->|\/\*[\s\S]*?\*\//g, comment => comment.replace(/[^\n]/g, ""));
+    let width = Infinity;
+    for (const [, whitespace] of code.matchAll(/^([ \t]+)(?=\S)/gm)) {
+      if (whitespace[0] === "\t") return "\t";
+      width = Math.min(width, whitespace.length);
+    }
+    return " ".repeat(width <= 8 ? width : 2);
+  }
+
+  function makeBuffer(name, raw = "", handle = null) {
+    const text = raw.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
+    return {name, raw, saved: text, text, handle, indent: sourceIndent(text),
+      incoming: null, error: "", start: 0, end: 0, top: 0, left: 0};
+  }
+
+  const buffers = {
+    xml: makeBuffer("panel.xml", exampleXml),
+    css: makeBuffer("panel.css", exampleCss),
+    data: makeBuffer("Preview values", JSON.stringify({status: "Set a name for the current scene.",
+      scene: {name: "Teapot studio"}}, null, 2))
+  };
+  const dirty = buffer => buffer.text !== buffer.saved;
+  const editableFiles = ["xml", "css"];
+  const hasDrafts = () => editableFiles.some(kind => dirty(buffers[kind]));
+  const leaveWarning = event => {
+    event.preventDefault();
+    event.returnValue = true;
+  };
+
+  function updateControls() {
+    const buffer = buffers[activeTab];
+    $("filename").textContent = buffer.name;
+    $("filename").title = buffer.name;
+    $("file-state").dataset.dirty = dirty(buffer);
+    $("file-state").textContent = buffer.incoming ? "Changed on disk" : dirty(buffer) ? "Edited"
+      : buffer.handle ? "Linked to disk" : activeTab === "data" ? "" : "Local copy";
+    $("source-kind").textContent = {xml: "Canvas XML", css: "Canvas CSS", data: "JSON"}[activeTab];
+    $("conflict").hidden = !buffer.incoming;
+    const note = buffer.error || (activeTab === "data" ? "Supply JSON values for ${bindings} in the preview."
+      : activeTab === "css" && stylesheetPath && !buffer.handle && !manualCss && !buffer.text
+        ? `Open ${stylesheetPath} to apply the referenced stylesheet.` : "");
+    $("source-note").textContent = note;
+    $("source-note").hidden = !note;
+    const save = $("save");
+    save.hidden = activeTab === "data";
+    save.disabled = busy || Boolean(buffer.incoming);
+    save.textContent = buffer.handle || typeof window.showSaveFilePicker === "function"
+      ? `Save ${activeTab.toUpperCase()}` : `Download ${activeTab.toUpperCase()}`;
+    for (const id of ["open-xml", "open-css", "open-folder"]) $(id).disabled = busy;
+    const missingCss = stylesheetPath && !buffers.css.text && !buffers.css.handle && !manualCss;
+    $("file-help").textContent = fileNotice || (missingCss
+      ? `Open CSS to load ${stylesheetPath} for the current XML.`
+      : nativeFolders ? "Open a folder to load the XML and its linked stylesheet together. Linked files refresh after edits on disk."
+        : nativeFiles ? "Linked files refresh after edits on disk."
+          : "Opened files are local copies. Reopen a file to pick up disk edits, or download your edited copy.");
+    if (hasDrafts()) window.addEventListener("beforeunload", leaveWarning);
+    else window.removeEventListener("beforeunload", leaveWarning);
+  }
+
+  function updateCursor() {
+    const before = editor.value.slice(0, editor.selectionStart);
+    const line = before.split("\n").length;
+    $("cursor").textContent = `Ln ${line}, Col ${before.length - before.lastIndexOf("\n")}`;
+  }
+
+  const syntax = {
+    xml: /(?<comment><!--[\s\S]*?(?:-->|$))|(?<meta><\?[\s\S]*?(?:\?>|$)|<!\[CDATA\[[\s\S]*?(?:\]\]>|$)|<![^>]*(?:>|$))|(?<markup><\/?[\w:.-]+(?:[^<>"']|"[^"]*"|'[^']*')*>)|(?<partial><\/?[\w:.-]+(?:[^<>"']|"[^"]*(?:"|$)|'[^']*(?:'|$))*)|(?<value>\$\{[^}\n]*\}?|&(?:#[\w]+|[\w:.-]+);)/g,
+    css: /(?<comment>\/\*[\s\S]*?(?:\*\/|$))|(?<string>"(?:\\[\s\S]|[^"\\\n])*(?:"|(?=\n|$))|'(?:\\[\s\S]|[^'\\\n])*(?:'|(?=\n|$)))|(?<value>#[\da-f]{3,8}\b|[+-]?(?:\d+\.?\d*|\.\d+)(?:[a-z]+\b|%|\b))|(?<tag>\.[\w-]+)|(?<word>[-_a-z][\w-]*)|(?<meta>[{}:;(),])/gi,
+    data: /(?<string>"(?:\\[\s\S]|[^"\\\n])*(?:"|(?=\n|$)))|(?<value>-?\b\d+(?:\.\d+)?(?:e[+-]?\d+)?\b|\b(?:true|false|null)\b)|(?<meta>[{}\[\]:,])/gi
+  };
+  const xmlParts = /(?<tag>^<\/?[\w:.-]+|\/?>)|(?<attribute>[\w:.-]+(?=\s*=))|(?<string>"[^"]*(?:"|$)|'[^']*(?:'|$))/g;
+  const xmlBindings = /(?<value>\$\{[^}\n]*\}?|&(?:#[\w]+|[\w:.-]+);)/g;
+
+  function colorTokens(target, source, pattern, appendToken) {
+    let offset = 0;
+    for (const token of source.matchAll(pattern)) {
+      if (token.index > offset) target.append(source.slice(offset, token.index));
+      const type = Object.keys(token.groups).find(group => token.groups[group] !== undefined);
+      appendToken(target, token[0], type, token.index);
+      offset = token.index + token[0].length;
+    }
+    if (offset < source.length) target.append(source.slice(offset));
+  }
+
+  function appendColor(target, text, type) {
+    const span = document.createElement("span");
+    span.className = "syntax-" + type;
+    span.textContent = text;
+    target.append(span);
+  }
+
+  function updateHighlight() {
+    const source = editor.value;
+    const fragment = document.createDocumentFragment();
+    let inCssRule = false;
+    colorTokens(fragment, source, syntax[activeTab], (target, text, type, index) => {
+      const followedByColon = () => /^\s*:/.test(source.slice(index + text.length));
+      if (type === "markup" || type === "partial") {
+        colorTokens(target, text, xmlParts, (tag, part, kind) => {
+          if (kind === "string") {
+            const span = document.createElement("span");
+            span.className = "syntax-string";
+            colorTokens(span, part, xmlBindings, appendColor);
+            tag.append(span);
+          } else {
+            appendColor(tag, part, kind);
+          }
+        });
+      } else {
+        if (activeTab === "data" && type === "string" && followedByColon()) {
+          type = "attribute";
+        } else if (activeTab === "css") {
+          if (type === "meta" && (text === "{" || text === "}")) inCssRule = text === "{";
+          if (type === "word") type = inCssRule ? (followedByColon() ? "attribute" : "meta") : "tag";
+          if (type === "value" && !inCssRule && text.startsWith(".")) type = "tag";
+        }
+        appendColor(target, text, type);
+      }
+    });
+    $("highlight").replaceChildren(fragment);
+  }
+
+  function syncEditorScroll() {
+    const {scrollTop, scrollLeft, clientHeight, clientWidth} = editor;
+    const gutter = $("gutter");
+    gutter.style.height = clientHeight + "px";
+    gutter.scrollTop = scrollTop;
+    $("highlight-view").style.width = clientWidth + "px";
+    $("highlight-view").style.height = clientHeight + "px";
+    $("highlight").style.translate = -scrollLeft + "px " + -scrollTop + "px";
+  }
+
+  function updateGutter() {
+    const lines = editor.value.split("\n").length;
+    const gutter = $("gutter");
+    if (Number(gutter.dataset.lines) !== lines) {
+      gutter.textContent = Array.from({length: lines}, (_, index) => index + 1).join("\n");
+      gutter.dataset.lines = lines;
+    }
+    updateHighlight();
+    syncEditorScroll();
+    updateCursor();
+  }
+
+  const leadingSpace = text => /^[ \t]*/.exec(text)[0];
+  const startOfLine = (text, at) => at === 0 ? 0 : text.lastIndexOf("\n", at - 1) + 1;
+  const endOfLine = (text, at) => {
+    const end = text.indexOf("\n", at);
+    return end < 0 ? text.length : end;
+  };
+  const indentAt = (text, at) => leadingSpace(text.slice(startOfLine(text, at)));
+
+  function sourceContext(before) {
+    const stack = [];
+    let last = null;
+    for (const token of before.matchAll(syntax[activeTab])) {
+      const {index, groups} = token;
+      const value = token[0];
+      const end = index + value.length;
+      last = token;
+      if (groups.markup) {
+        const [, closing, name] = /^<(\/?)([\w:.-]+)/.exec(value);
+        const closer = "</" + name;
+        if (closing) {
+          if (stack.at(-1)?.closer === closer) stack.pop();
+        } else if (!value.endsWith("/>")) {
+          stack.push({index, end, closer});
+        }
+      } else if (groups.meta && activeTab !== "xml") {
+        if (value === "{" || (value === "[" && activeTab === "data")) {
+          stack.push({index, end, closer: value === "{" ? "}" : "]"});
+        } else if (value === stack.at(-1)?.closer) {
+          stack.pop();
+        }
+      }
+    }
+    return {opener: stack.at(-1), last};
+  }
+
+  function replaceSource(start, end, text, selectStart = start + text.length, selectEnd = selectStart) {
+    const direction = editor.selectionDirection;
+    editor.setSelectionRange(start, end);
+    // Native insertion keeps indentation changes in the textarea's undo history.
+    const inserted = text ? document.execCommand?.("insertText", false, text)
+      : document.execCommand?.("delete");
+    if (!inserted) editor.setRangeText(text, start, end, "end");
+    editor.setSelectionRange(selectStart, selectEnd, direction);
+    if (buffers[activeTab].text !== editor.value) editor.dispatchEvent(new Event("input", {bubbles: true}));
+    updateCursor();
+  }
+
+  function indentNewLine() {
+    const {value, selectionStart: start, selectionEnd: end} = editor;
+    const line = startOfLine(value, start);
+    const before = value.slice(0, start);
+    const after = value.slice(end, endOfLine(value, end));
+    const current = before.slice(line);
+    const unit = buffers[activeTab].indent;
+    const {opener, last} = sourceContext(before);
+    const base = opener ? indentAt(value, opener.index) : "";
+    const suffix = after.trimStart();
+    const nextCloses = opener && suffix.startsWith(opener.closer)
+      && (activeTab !== "xml" || suffix.slice(opener.closer.length).trimStart().startsWith(">"));
+    const newBlock = opener && opener.end > line;
+    const closingOnBlankLine = nextCloses && !current.trim();
+    let indent = leadingSpace(current);
+    if (newBlock) {
+      indent = base + unit;
+    } else if (closingOnBlankLine) {
+      indent = base;
+    } else if (last?.groups.partial && last.index >= line && !last[0].startsWith("</")) {
+      indent += unit;
+    }
+    const newline = "\n" + indent;
+    if (nextCloses && newBlock) {
+      replaceSource(start, end + leadingSpace(after).length, newline + "\n" + base, start + newline.length);
+    } else {
+      replaceSource(start, closingOnBlankLine ? end + leadingSpace(after).length : end, newline);
+    }
+  }
+
+  function indentSelection(outdent) {
+    const {value, selectionStart: start, selectionEnd: end} = editor;
+    const unit = buffers[activeTab].indent;
+    if (start === end && !outdent) {
+      replaceSource(start, end, unit);
+      return;
+    }
+
+    const first = startOfLine(value, start);
+    const last = endOfLine(value, end > start && value[end - 1] === "\n" ? end - 1 : end);
+    const width = unit === "\t" ? 4 : unit.length;
+    let offset = first;
+    let newStart = start;
+    let newEnd = end;
+    const indented = value.slice(first, last).split("\n").map(line => {
+      const whitespace = leadingSpace(line);
+      const removed = outdent ? (whitespace[0] === "\t" ? 1 : Math.min(width, whitespace.length)) : 0;
+      const added = outdent ? 0 : unit.length;
+      if (start >= offset) newStart += added - Math.min(removed, start - offset);
+      if (end >= offset) newEnd += added - Math.min(removed, end - offset);
+      offset += line.length + 1;
+      return outdent ? line.slice(removed) : unit + line;
+    }).join("\n");
+    if (indented !== value.slice(first, last)) replaceSource(first, last, indented, newStart, newEnd);
+  }
+
+  function alignCloser(key) {
+    const {value, selectionStart: start, selectionEnd: end} = editor;
+    if (start !== end) return false;
+    const line = startOfLine(value, start);
+    const prefix = value.slice(line, start);
+    const xmlCloser = activeTab === "xml" && key === "/" && /^[ \t]*<$/.test(prefix);
+    const braceCloser = activeTab !== "xml" && (key === "}" || key === "]") && !prefix.trim();
+    if (!xmlCloser && !braceCloser) return false;
+    const {opener, last} = sourceContext(value.slice(0, xmlCloser ? start - 1 : start));
+    if (!opener || (xmlCloser ? !opener.closer.startsWith("</") : opener.closer !== key)) return false;
+    const base = indentAt(value, opener.index);
+    const closing = xmlCloser ? "</" : key;
+    if (leadingSpace(prefix) === base) return false;
+    if (last && last.index + last[0].length >= line && (last.groups.comment || last.groups.string || last.groups.partial
+      || (activeTab === "xml" && last.groups.meta))) return false;
+    replaceSource(line, start, base + closing);
+    return true;
+  }
+
+  function showBuffer() {
+    const buffer = buffers[activeTab];
+    editor.value = buffer.text;
+    editor.setSelectionRange(buffer.start, buffer.end);
+    editor.scrollTop = buffer.top;
+    editor.scrollLeft = buffer.left;
+    updateGutter();
+    updateControls();
+  }
+
+  function switchTab(kind, focus = false) {
+    const previous = buffers[activeTab];
+    previous.start = editor.selectionStart;
+    previous.end = editor.selectionEnd;
+    previous.top = editor.scrollTop;
+    previous.left = editor.scrollLeft;
+    activeTab = kind;
+    for (const tab of document.querySelectorAll("[data-tab]")) {
+      const selected = tab.dataset.tab === kind;
+      tab.setAttribute("aria-selected", selected);
+      tab.tabIndex = selected ? 0 : -1;
+    }
+    $("source-panel").setAttribute("aria-labelledby", `tab-${kind}`);
+    editor.setAttribute("aria-label", `${{xml: "XML source", css: "CSS source", data: "Preview data"}[kind]}`);
+    showBuffer();
+    if (focus) editor.focus();
+  }
+
+  function setBuffer(kind, buffer) {
+    buffers[kind] = buffer;
+    if (kind === activeTab) showBuffer();
+    else updateControls();
+    scheduleRender();
+  }
+
+  const fileTypes = {
+    xml: [{description: "Canvas XML", accept: {"text/xml": [".xml"]}}],
+    css: [{description: "Canvas CSS", accept: {"text/css": [".css"]}}]
+  };
+  const decoder = new TextDecoder("utf-8", {ignoreBOM: true});
+
+  async function readText(file) {
+    return decoder.decode(await file.arrayBuffer());
+  }
+
+  async function runFileAction(action) {
+    if (busy) return;
+    busy = true;
+    fileNotice = "";
+    updateControls();
+    try {
+      await action();
+    } catch (error) {
+      if (error.name !== "AbortError") fileNotice = error.message;
+    } finally {
+      busy = false;
+      updateControls();
+    }
+  }
+
+  function mayReplace(kind) {
+    const affected = kind === "xml" ? editableFiles : [kind];
+    const names = affected.filter(key => dirty(buffers[key])).map(key => buffers[key].name);
+    return !names.length || window.confirm(`Discard unsaved edits to ${names.join(" and ")}?`);
+  }
+
+  async function loadFile(kind, file, handle = null, directory = null) {
+    const raw = await readText(file);
+    if (!mayReplace(kind)) return;
+    const buffer = makeBuffer(file.name, raw, handle);
+    if (kind === "xml") {
+      folder = directory;
+      manualCss = false;
+      stylesheetPath = "";
+      stylesheetRequest++;
+      inputValues.clear();
+      $("event-state").textContent = "";
+      setBuffer("css", makeBuffer("ui.css"));
+      setBuffer("data", makeBuffer("Preview values", "{}"));
+    } else {
+      manualCss = true;
+      stylesheetRequest++;
+    }
+    switchTab(kind);
+    setBuffer(kind, buffer);
+    if (kind === "xml") {
+      try {
+        await associateStylesheet(parseXml(buffer.text).getAttribute("stylesheet") || "");
+      } catch {
+        // The preview reports XML errors and can retry as the user types.
+      }
+    }
+  }
+
+  async function pickFile(kind) {
+    if (!nativeFiles) {
+      $(`pick-${kind}`).click();
+      return;
+    }
+    await runFileAction(async () => {
+      let handle;
+      try {
+        [handle] = await window.showOpenFilePicker({id: "hotfish-canvas", types: fileTypes[kind]});
+      } catch (error) {
+        if (error.name !== "SecurityError") throw error;
+        $(`pick-${kind}`).click();
+        return;
+      }
+      await loadFile(kind, await handle.getFile(), handle);
+    });
+  }
+
+  async function pickFolder() {
+    await runFileAction(async () => {
+      const directory = await window.showDirectoryPicker({id: "hotfish-folder"});
+      const files = [];
+      for await (const entry of directory.values()) {
+        if (entry.kind === "file" && /\.xml$/i.test(entry.name)) files.push(entry);
+      }
+      if (!files.length) throw new Error(`No XML files in ${directory.name}. Open the folder containing your Canvas XML.`);
+      files.sort((a, b) => a.name.localeCompare(b.name));
+      let handle = files[0];
+      if (files.length > 1) {
+        const dialog = $("folder-dialog");
+        const select = $("folder-files");
+        select.replaceChildren(...files.map((file, index) => new Option(file.name, index)));
+        dialog.returnValue = "cancel";
+        dialog.showModal();
+        await new Promise(resolve => dialog.addEventListener("close", resolve, {once: true}));
+        if (dialog.returnValue !== "open") return;
+        handle = files[Number(select.value)];
+      }
+      await loadFile("xml", await handle.getFile(), handle, directory);
+    });
+  }
+
+  function relativeParts(path) {
+    if (/^(?:[/\\]|[a-z][a-z\d+.-]*:)/i.test(path)) return null;
+    const parts = [];
+    for (const part of path.split(/[\\/]/)) {
+      if (part === "..") {
+        if (!parts.length) return null;
+        parts.pop();
+      } else if (part && part !== ".") {
+        parts.push(part);
+      }
+    }
+    return parts.length ? parts : null;
+  }
+
+  async function associateStylesheet(path) {
+    const css = buffers.css;
+    stylesheetPath = path;
+    if (manualCss || dirty(css)) return;
+    if ((css.name === path && (css.handle || css.text)) || css.loadingPath === path) return;
+    if (!path || !folder) {
+      if (css.name !== (path || "ui.css") || css.handle) setBuffer("css", makeBuffer(path || "ui.css"));
+      return;
+    }
+    const parts = relativeParts(path);
+    if (!parts) {
+      if (css.name !== path || css.handle) setBuffer("css", makeBuffer(path));
+      return;
+    }
+    const source = buffers.xml;
+    const activeFolder = folder;
+    const request = ++stylesheetRequest;
+    css.loadingPath = path;
+    try {
+      const filename = parts.pop();
+      let directory = activeFolder;
+      for (const part of parts) directory = await directory.getDirectoryHandle(part);
+      const handle = await directory.getFileHandle(filename);
+      const raw = await readText(await handle.getFile());
+      if (request === stylesheetRequest && buffers.xml === source && path === stylesheetPath
+          && buffers.css === css && !dirty(css)) setBuffer("css", makeBuffer(path, raw, handle));
+    } catch {
+      if (request === stylesheetRequest && css.name !== path && buffers.css === css && !dirty(css)) {
+        setBuffer("css", makeBuffer(path));
+      }
+    } finally {
+      if (css.loadingPath === path) css.loadingPath = undefined;
+      updateControls();
+    }
+  }
+
+  function acceptDisk(kind, buffer, incoming) {
+    const replace = buffer.text !== incoming.text;
+    Object.assign(buffer, {raw: incoming.raw, saved: incoming.text, text: incoming.text,
+      indent: incoming.indent, incoming: null, error: ""});
+    if (replace && activeTab === kind) showBuffer();
+    else updateControls();
+    if (replace) scheduleRender();
+  }
+
+  function compareDisk(kind, buffer, raw) {
+    if (raw === buffer.raw) {
+      buffer.incoming = null;
+      return;
+    }
+    const incoming = makeBuffer(buffer.name, raw);
+    if (!dirty(buffer) || buffer.text === incoming.text) acceptDisk(kind, buffer, incoming);
+    else buffer.incoming = incoming;
+  }
+
+  async function checkDisk() {
+    if (polling || busy) return;
+    polling = true;
+    try {
+      await Promise.all(editableFiles.map(async kind => {
+        const buffer = buffers[kind];
+        if (!buffer.handle) return;
+        const baseline = buffer.raw;
+        try {
+          const raw = await readText(await buffer.handle.getFile());
+          if (!busy && buffers[kind] === buffer && buffer.raw === baseline) {
+            buffer.error = "";
+            compareDisk(kind, buffer, raw);
+          }
+        } catch {
+          if (buffers[kind] === buffer) buffer.error = `Unable to read ${buffer.name}. Reopen the file if it moved.`;
+        }
+      }));
+      if (folder && stylesheetPath && !buffers.css.handle) await associateStylesheet(stylesheetPath);
+      updateControls();
+    } finally {
+      polling = false;
+    }
+  }
+
+  function diskText(buffer, text) {
+    const eol = buffer.raw.match(/\r\n|\r|\n/)?.[0] ?? "\n";
+    const bom = buffer.raw.startsWith("\uFEFF") ? "\uFEFF" : "";
+    return bom + text.replaceAll("\n", eol);
+  }
+
+  function download(name, text, kind) {
+    const url = URL.createObjectURL(new Blob([text], {type: kind === "xml" ? "text/xml" : "text/css"}));
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = name.split(/[\\/]/).pop();
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  function saveFile() {
+    const kind = activeTab;
+    const buffer = buffers[kind];
+    if (kind === "data" || buffer.incoming) return;
+    return runFileAction(async () => {
+      const text = buffer.text;
+      const raw = diskText(buffer, text);
+      let handle = buffer.handle;
+      if (handle) {
+        if (!dirty(buffer)) return;
+        if (await handle.requestPermission(readWrite) !== "granted") {
+          throw new Error(`Write access to ${buffer.name} was declined.`);
+        }
+        compareDisk(kind, buffer, await readText(await handle.getFile()));
+        if (buffer.incoming || buffer.text !== text || !dirty(buffer)) return;
+      } else if (typeof window.showSaveFilePicker === "function") {
+        try {
+          handle = await window.showSaveFilePicker({id: "hotfish-canvas", types: fileTypes[kind],
+            suggestedName: buffer.name.split(/[\\/]/).pop()});
+        } catch (error) {
+          if (error.name !== "SecurityError") throw error;
+        }
+      }
+      if (handle) {
+        const writable = await handle.createWritable();
+        try {
+          await writable.write(raw);
+          if (buffer.handle) {
+            const current = await readText(await handle.getFile());
+            if (current !== buffer.raw) {
+              await writable.abort();
+              compareDisk(kind, buffer, current);
+              return;
+            }
+          }
+          await writable.close();
+        } catch (error) {
+          await writable.abort().catch(() => {});
+          throw error;
+        }
+        Object.assign(buffer, {handle, name: handle.name, error: "", incoming: null});
+        fileNotice = `Saved ${buffer.name}.`;
+      } else {
+        download(buffer.name, raw, kind);
+        fileNotice = `Downloaded a copy of ${buffer.name}.`;
+      }
+      Object.assign(buffer, {raw, saved: text});
+    });
+  }
+
+  const previewBase = `
+    :host { display: block; overflow: hidden; }
+    .scene { position: absolute; overflow: hidden; transform-origin: 0 0; }
+    :where([data-node]) {
+      position: absolute;
+      display: block;
+      box-sizing: border-box;
+      --hf-background: initial;
+      --hf-border: initial;
+      --hf-radius: initial;
+      --hf-shadow: initial;
+      --hf-stroke: initial;
+      transition-property: opacity, translate;
+      transition-timing-function: linear;
+    }
+    [data-visible="false"] { visibility: hidden; pointer-events: none; }
+    hf-canvas {
+      font: 12px/1.2 "Open Sans", sans-serif;
+      color: black;
+      opacity: calc(clamp(0, var(--hf-canvas-opacity, 1), 1) * clamp(0, var(--hf-root-opacity, 1), 1));
+    }
+    hf-rectangle::before, hf-plot::before {
+      content: "";
+      position: absolute;
+      inset: 0;
+      box-sizing: border-box;
+      background: var(--hf-background, transparent);
+      border: var(--hf-border, none);
+      border-radius: var(--hf-radius, 0);
+      box-shadow: var(--hf-shadow, none);
+      pointer-events: none;
+    }
+    .clip { position: absolute; inset: 0; overflow: hidden; }
+    hf-text { align-content: center; white-space: pre; overflow: hidden; }
+    hf-input > input {
+      width: 100%; height: 100%; box-sizing: border-box; padding: 0 min(5px, 25%); min-width: 0;
+      background: var(--hf-background, white);
+      border: var(--hf-border, 1px solid #8f94a1);
+      border-radius: var(--hf-radius, 4px);
+      box-shadow: var(--hf-shadow, none);
+      color: inherit; font: inherit; text-align: inherit; letter-spacing: inherit;
+      outline: 0; color-scheme: light;
+    }
+    hf-input > input:focus { border: var(--hf-border, 1px solid #266ee6); }
+    hf-input > input::placeholder { color: currentColor; opacity: .55; }
+    [data-event] { cursor: pointer; }
+    [data-event]:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
+    .fill, svg { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+    svg { overflow: visible; }
+    .fill { background: var(--hf-background, transparent); }
+    hf-area .fill { background: var(--hf-background, color-mix(in srgb, currentColor 22%, transparent)); }
+    hf-axis { color: #263345; }
+    hf-line, hf-area, hf-scatter { color: #2b6ecf; }
+    polyline { fill: none; stroke: currentColor; stroke-width: var(--hf-stroke, 1px); stroke-linejoin: round; }
+    hf-line polyline { stroke-width: var(--hf-stroke, 2px); }
+    line { stroke: currentColor; stroke-width: var(--hf-stroke, 1px); }
+    .gridline { opacity: .18; }
+    svg text { fill: currentColor; font: inherit; letter-spacing: inherit; }
+    circle { fill: currentColor; r: var(--hf-stroke, 3px); pointer-events: auto; }
+  `;
+  const nodeChildren = {
+    canvas: ["rectangle", "text", "input", "polyline", "plot"],
+    rectangle: ["rectangle", "text", "input", "polyline", "plot"],
+    polyline: ["point"],
+    plot: ["axis", "line", "area", "scatter"]
+  };
+  const cssProperties = new Map([
+    ["background", "--hf-background"], ["border", "--hf-border"], ["border-radius", "--hf-radius"],
+    ["corner-radius", "--hf-radius"], ["box-shadow", "--hf-shadow"], ["stroke-width", "--hf-stroke"],
+    ["canvas-opacity", "--hf-canvas-opacity"], ["color", "color"], ["font-family", "font-family"],
+    ["font-size", "font-size"], ["letter-spacing", "letter-spacing"], ["text-align", "text-align"],
+    ["opacity", "opacity"], ["translate", "translate"], ["transition-duration", "transition-duration"]
+  ]);
+
+  function compileStyles(source) {
+    const css = source.replace(/\/\*[\s\S]*?\*\/|\/\*[\s\S]*$/g, comment => {
+      if (!comment.endsWith("*/")) throw new Error("Unclosed comment.");
+      return comment.replace(/[^\n]/g, " ");
+    });
+    const block = /\s*([^{}]+)\{([^{}]*)\}/y;
+    const compiled = [];
+    let offset = 0;
+    while (css.slice(offset).trim()) {
+      block.lastIndex = offset;
+      const match = block.exec(css);
+      const line = css.slice(0, offset + (css.slice(offset).match(/^\s*/)?.[0].length || 0)).split("\n").length;
+      const fail = message => { throw new Error(`Line ${line}. ${message}`); };
+      if (!match) fail("Expected a complete CSS rule.");
+      offset = block.lastIndex;
+      const parts = /^(\.?)([\w-]+)(?::(hover|active|focus|visible|hidden))?$/.exec(match[1].trim());
+      if (!parts) fail("Use a single tag or class and an optional Canvas state.");
+      const [, classSelector, name, state] = parts;
+      let selector = classSelector ? `.${CSS.escape(name)}` : `hf-${name}`;
+      if (state) {
+        selector += "[data-node]";
+        if (state === "visible" || state === "hidden") selector += `[data-visible="${state === "visible"}"]`;
+        else selector += state === "focus" ? ":focus-within" : `:${state}`;
+      }
+      const declarations = [];
+      for (const rule of match[2].split(";")) {
+        if (!rule.trim()) continue;
+        const colon = rule.indexOf(":");
+        if (colon < 0) fail("Expected a property and value.");
+        const name = rule.slice(0, colon).trim();
+        const value = rule.slice(colon + 1).trim();
+        const isConstant = /^--[\w-]+$/.test(name) && !name.startsWith("--hf-");
+        const property = isConstant ? name : cssProperties.get(name);
+        if (!property) fail(`Unsupported property ${name}.`);
+        if (!value || /!\s*important\b/i.test(value)) fail(`Invalid ${name} value.`);
+        const validation = name === "canvas-opacity" ? "opacity" : name === "corner-radius" ? "border-radius" : name;
+        if (!isConstant && !CSS.supports(validation, value)) fail(`Invalid ${name} value.`);
+        declarations.push(`${property}:${value}`);
+        if (property === "opacity" && selector.startsWith("hf-canvas")) {
+          declarations.pop();
+          declarations.push(`--hf-root-opacity:${value}`);
+        }
+      }
+      compiled.push(`${selector}{${declarations.join(";")}}`);
+    }
+    return compiled.join("\n");
+  }
+
+  function parseXml(source) {
+    const document = new DOMParser().parseFromString(source, "application/xml");
+    const error = document.querySelector("parsererror");
+    if (error) throw new Error(error.querySelector("div")?.textContent || error.textContent.trim());
+    if (document.doctype) throw new Error("Canvas XML does not support DOCTYPE.");
+    if (document.documentElement.nodeName !== "canvas") throw new Error("Expected a <canvas> root element.");
+    return document.documentElement;
+  }
+
+  const binding = /^\$\{([\w.-]+)\}$/;
+  const bindingPath = expression => binding.exec(expression?.trim() || "")?.[1];
+  function getValue(scope, path) {
+    for (const part of path.split(".")) {
+      if (scope == null || !Object.hasOwn(scope, part)) return undefined;
+      scope = scope[part];
+    }
+    return scope;
+  }
+  function formatText(text, resolve) {
+    return text.replace(/\$\{([\w.-]+)\}/g, (token, path) => {
+      const value = resolve(path);
+      return value == null ? token : String(value);
+    }).replace(/[\n\r\t]/g, " ");
+  }
+
+  function shown(node, resolve) {
+    const attribute = node.getAttribute("visibility");
+    const path = bindingPath(attribute);
+    const value = path ? resolve(path) : attribute;
+    return ![false, "false", "hidden", "0", 0].includes(value);
+  }
+
+  function numberPair(value, resolve, label) {
+    const parts = value.split(",").map(part => part.trim());
+    if (parts.length !== 2) throw new Error(`${label} requires two comma-separated numbers or bindings.`);
+    return parts.map(part => {
+      const path = bindingPath(part);
+      if (path && resolve) {
+        const value = resolve(path);
+        return typeof value === "number" && Number.isFinite(value) ? value : 0;
+      }
+      if (!part || !Number.isFinite(Number(part))) throw new Error(`Invalid number in ${label}.`);
+      return Number(part);
+    });
+  }
+
+  function previewNode(xml, resolve) {
+    const node = document.createElement(`hf-${xml.nodeName}`);
+    node.dataset.node = "";
+    node.dataset.visible = shown(xml, resolve);
+    node.className = xml.getAttribute("class") || "";
+    return node;
+  }
+
+  function place(node, x, y, width, height) {
+    Object.assign(node.style, {left: `${x}px`, top: `${y}px`,
+      width: `${Math.max(0, width)}px`, height: `${Math.max(0, height)}px`});
+  }
+
+  function svgElement(name, attributes = {}) {
+    const element = document.createElementNS("http://www.w3.org/2000/svg", name);
+    for (const [key, value] of Object.entries(attributes)) element.setAttribute(key, value);
+    return element;
+  }
+
+  function addPath(layer, points, {fill = false, stroke = false} = {}) {
+    if (fill && points.length >= 3) {
+      const shape = document.createElement("div");
+      shape.className = "fill";
+      shape.style.clipPath = `polygon(${points.map(([x, y]) => `${x}px ${y}px`).join(",")})`;
+      layer.append(shape);
+    }
+    if (stroke && points.length >= 2) {
+      const svg = svgElement("svg", {"aria-hidden": "true"});
+      svg.append(svgElement("polyline", {points: points.map(point => point.join(",")).join(" ")}));
+      layer.append(svg);
+    }
+  }
+
+  function renderPolyline(xml, node, resolve) {
+    const points = [];
+    for (const point of xml.children) {
+      const position = point.getAttribute("position");
+      if (!position) throw new Error("A <point> requires a position.");
+      const path = bindingPath(point.getAttribute("list-binding"));
+      const rows = path ? resolve(path) : null;
+      const scopes = path ? (Array.isArray(rows) ? rows.map(row => key => getValue(row, key)) : []) : [resolve];
+      for (const scope of scopes) {
+        if (shown(point, scope)) points.push(numberPair(position, scope, "point position"));
+      }
+    }
+    addPath(node, points, {fill: true, stroke: true});
+  }
+
+  function plotRange(values) {
+    let min = Infinity;
+    let max = -Infinity;
+    for (const value of values) {
+      if (Number.isFinite(value)) {
+        min = Math.min(min, value);
+        max = Math.max(max, value);
+      }
+    }
+    if (!Number.isFinite(min)) return [0, 1];
+    if (min === max) return [min - 0.5, max + 0.5];
+    return [min, max];
+  }
+
+  function renderPlot(xml, node, width, height, resolve) {
+    const records = resolve(bindingPath(xml.getAttribute("data")) || "");
+    const rows = Array.isArray(records) ? records : [];
+    const axes = [null, null];
+    const ranges = [[], []];
+    const series = [];
+    for (const child of xml.children) {
+      if (child.nodeName === "axis") {
+        const axis = (child.getAttribute("name") || "").toLowerCase();
+        if (axis !== "x" && axis !== "y") throw new Error("An axis name must be X or Y.");
+        const index = Number(axis === "y");
+        if (axes[index]) throw new Error("A plot can declare each axis only once.");
+        axes[index] = child;
+        const source = bindingPath(child.getAttribute("source"));
+        if (!source) throw new Error("An axis requires a source binding.");
+        for (const row of rows) ranges[index].push(getValue(row, source));
+      } else {
+        const fields = (child.getAttribute("points") || "").split(",").map(bindingPath);
+        if (fields.length !== 2 || fields.some(field => !field)) throw new Error("Plot points require two bindings.");
+        if (!shown(child, resolve)) continue;
+        const points = rows.map(row => fields.map(field => getValue(row, field)));
+        for (const [x, y] of points) {
+          if (Number.isFinite(x) && Number.isFinite(y)) {
+            ranges[0].push(x);
+            ranges[1].push(y);
+            if (child.nodeName === "area") ranges[1].push(0);
+          }
+        }
+        series.push({child, points});
+      }
+    }
+
+    const clip = document.createElement("div");
+    clip.className = "clip";
+    node.append(clip);
+    const left = 45, right = width - 12, top = 25, bottom = height - 36;
+    if (right <= left || bottom <= top) return;
+    const [[xMin, xMax], [yMin, yMax]] = ranges.map(plotRange);
+    const toX = value => left + (right - left) * (value - xMin) / (xMax - xMin);
+    const toY = value => bottom - (bottom - top) * (value - yMin) / (yMax - yMin);
+    for (const [dimension, xmlAxis] of axes.entries()) {
+      if (xmlAxis && !shown(xmlAxis, resolve)) continue;
+      const layer = previewNode(xmlAxis || document.createElement("axis"), resolve);
+      place(layer, 0, 0, width, height);
+      const svg = svgElement("svg", {"aria-hidden": "true"});
+      const vertical = dimension === 1;
+      const min = vertical ? yMin : xMin;
+      const max = vertical ? yMax : xMax;
+      const count = Math.min(5, Math.max(2, Math.floor((vertical ? bottom - top : right - left) / 48)));
+      for (let index = 0; index <= count; index++) {
+        const value = min + (max - min) * index / count;
+        const position = vertical ? toY(value) : toX(value);
+        svg.append(svgElement("line", vertical
+          ? {class: "gridline", x1: left - 3, x2: right, y1: position, y2: position}
+          : {class: "gridline", x1: position, x2: position, y1: top, y2: bottom + 3}));
+        const label = svgElement("text", vertical
+          ? {x: left - 5, y: position, "text-anchor": "end", "dominant-baseline": "middle"}
+          : {x: position, y: bottom + 15, "text-anchor": "middle"});
+        label.textContent = String(Number(value.toPrecision(4)));
+        svg.append(label);
+      }
+      svg.append(svgElement("line", vertical
+        ? {x1: left, x2: left, y1: top, y2: bottom}
+        : {x1: left, x2: right, y1: bottom, y2: bottom}));
+      const title = svgElement("text", vertical
+        ? {x: left, y: top - 8} : {x: (right + left) / 2, y: height - 5, "text-anchor": "middle"});
+      title.textContent = xmlAxis?.getAttribute("label") ?? (vertical ? "Y" : "X");
+      svg.append(title);
+      layer.append(svg);
+      clip.append(layer);
+    }
+
+    for (const {child, points} of series) {
+      const layer = previewNode(child, resolve);
+      place(layer, 0, 0, width, height);
+      const svg = svgElement("svg");
+      let run = [];
+      const finish = () => {
+        if (child.nodeName === "area" && run.length > 1) {
+          const baseline = toY(0);
+          addPath(layer, [[run[0][0], baseline], ...run, [run.at(-1)[0], baseline]], {fill: true});
+        } else if (child.nodeName === "line") {
+          addPath(layer, run, {stroke: true});
+        }
+        run = [];
+      };
+      points.forEach(([x, y], index) => {
+        if (!Number.isFinite(x) || !Number.isFinite(y)) {
+          finish();
+        } else if (child.nodeName === "scatter") {
+          const dot = svgElement("circle", {cx: toX(x), cy: toY(y)});
+          const title = svgElement("title");
+          title.textContent = formatText(child.getAttribute("label") || "", key => getValue(rows[index], key));
+          dot.append(title);
+          svg.append(dot);
+        } else {
+          run.push([toX(x), toY(y)]);
+        }
+      });
+      finish();
+      if (child.nodeName === "scatter") layer.append(svg);
+      clip.append(layer);
+    }
+  }
+
+  function renderNode(xml, bounds, context) {
+    const kind = xml.nodeName;
+    const {resolve, textLabels} = context;
+    const node = previewNode(xml, resolve);
+    const position = xml.hasAttribute("position") ? numberPair(xml.getAttribute("position"), resolve, `${kind} position`) : [0, 0];
+    const [x, y] = position;
+    const [width, height] = xml.hasAttribute("size") ? numberPair(xml.getAttribute("size"), resolve, `${kind} size`)
+      : [bounds[0] - x, bounds[1] - y];
+    place(node, x, y, width, height);
+    const event = bindingPath(xml.getAttribute("onclick"));
+    if (event) {
+      const activate = () => { $("event-state").textContent = `Event: ${event}`; };
+      node.dataset.event = "";
+      node.addEventListener("click", click => { click.stopPropagation(); activate(); });
+      if (kind !== "input") {
+        node.setAttribute("role", "button");
+        node.tabIndex = shown(xml, resolve) ? 0 : -1;
+        node.addEventListener("keydown", key => {
+          if (key.target === node && (key.key === "Enter" || key.key === " ")) {
+            key.preventDefault();
+            activate();
+          }
+        });
+      }
+    }
+    for (const child of xml.children) {
+      if (!nodeChildren[kind]?.includes(child.nodeName)) throw new Error(`<${child.nodeName}> is invalid inside <${kind}>.`);
+      if ((kind === "plot" || kind === "polyline") && child.children.length) {
+        throw new Error(`<${child.nodeName}> cannot contain elements.`);
+      }
+    }
+    if (kind === "canvas" || kind === "rectangle") {
+      const clip = document.createElement("div");
+      clip.className = "clip";
+      for (const child of xml.children) clip.append(renderNode(child, [width, height], context));
+      node.append(clip);
+    } else if (kind === "text") {
+      const update = () => { node.textContent = formatText(xml.textContent, resolve); };
+      textLabels.push(update);
+      update();
+    } else if (kind === "input") {
+      const input = document.createElement("input");
+      const path = bindingPath(xml.getAttribute("value"));
+      if (!path) throw new Error("An <input> requires a value binding.");
+      input.value = resolve(path) ?? "";
+      input.placeholder = xml.getAttribute("placeholder") || "";
+      input.setAttribute("aria-label", input.placeholder || path);
+      input.addEventListener("input", () => {
+        inputValues.set(path, input.value);
+        for (const update of textLabels) update();
+      });
+      node.append(input);
+    } else if (kind === "polyline") {
+      renderPolyline(xml, node, resolve);
+    } else if (kind === "plot") {
+      renderPlot(xml, node, width, height, resolve);
+    }
+    return node;
+  }
+
+  function fitPreview() {
+    if (!rendered) return;
+    const {scene, width, height, mode} = rendered;
+    const area = $("preview");
+    const sx = area.clientWidth / width;
+    const sy = area.clientHeight / height;
+    const scale = mode === "none" ? 1 : mode === "maxfit" ? Math.max(sx, sy) : Math.min(sx, sy);
+    const x = mode === "none" ? 0 : (area.clientWidth - width * scale) / 2;
+    const y = mode === "none" ? 0 : (area.clientHeight - height * scale) / 2;
+    place(scene, x, y, width, height);
+    scene.style.transform = `scale(${scale})`;
+  }
+
+  function render() {
+    let section = "XML";
+    try {
+      const xml = parseXml(buffers.xml.text);
+      void associateStylesheet(xml.getAttribute("stylesheet") || "");
+      const [width, height] = numberPair(xml.getAttribute("vsize") ?? "1600,900", null, "canvas vsize");
+      if (width <= 0 || height <= 0) throw new Error("The canvas dimensions must be positive.");
+      const mode = xml.getAttribute("scale") ?? "bestfit";
+      if (!["none", "bestfit", "maxfit"].includes(mode)) throw new Error(`Unsupported scale ${mode}.`);
+      section = "Preview data";
+      const data = JSON.parse(buffers.data.text.trim() || "{}");
+      if (!data || Array.isArray(data) || typeof data !== "object") throw new Error("Enter a JSON object.");
+      section = "CSS";
+      const style = document.createElement("style");
+      style.textContent = previewBase + compileStyles(buffers.css.text);
+      section = "XML";
+      const resolve = path => inputValues.has(path) ? inputValues.get(path) : getValue(data, path);
+      const scene = document.createElement("div");
+      scene.className = "scene";
+      scene.append(renderNode(xml, [width, height], {resolve, textLabels: []}));
+      sceneHost.replaceChildren(style, scene);
+      rendered = {scene, width, height, mode};
+      fitPreview();
+      $("dimensions").textContent = `${width} × ${height}`;
+      $("dimensions").title = `Canvas scale: ${mode}`;
+      $("preview-error").hidden = true;
+      $("preview-state").textContent = "Live";
+      $("preview-state").dataset.error = "false";
+    } catch (error) {
+      $("preview-error").textContent = `${section} · ${error.message}`;
+      $("preview-error").hidden = false;
+      $("preview-state").textContent = rendered ? "Last valid preview" : "Preview unavailable";
+      $("preview-state").dataset.error = "true";
+    }
+  }
+
+  function scheduleRender() {
+    clearTimeout(renderTimer);
+    renderTimer = setTimeout(render, 90);
+  }
+
+  for (const tab of document.querySelectorAll("[data-tab]")) {
+    tab.addEventListener("click", () => switchTab(tab.dataset.tab, true));
+    tab.addEventListener("keydown", event => {
+      const tabs = ["xml", "css", "data"];
+      const index = tabs.indexOf(activeTab);
+      const next = {ArrowRight: (index + 1) % 3, ArrowLeft: (index + 2) % 3, Home: 0, End: 2}[event.key];
+      if (next === undefined) return;
+      event.preventDefault();
+      switchTab(tabs[next]);
+      $(`tab-${tabs[next]}`).focus();
+    });
+  }
+  for (const kind of editableFiles) {
+    $(`open-${kind}`).addEventListener("click", () => void pickFile(kind));
+    $(`pick-${kind}`).addEventListener("change", event => {
+      const file = event.target.files[0];
+      event.target.value = "";
+      if (file) void runFileAction(() => loadFile(kind, file));
+    });
+  }
+  $("open-folder").hidden = !nativeFolders;
+  $("open-folder").addEventListener("click", () => void pickFolder());
+  $("save").addEventListener("click", () => void saveFile());
+  $("background").addEventListener("change", event => { $("stage").dataset.background = event.target.value; });
+  $("use-disk").addEventListener("click", () => {
+    const buffer = buffers[activeTab];
+    if (buffer.incoming) acceptDisk(activeTab, buffer, buffer.incoming);
+  });
+  $("keep-edits").addEventListener("click", () => {
+    const buffer = buffers[activeTab];
+    if (!buffer.incoming) return;
+    buffer.raw = buffer.incoming.raw;
+    buffer.saved = buffer.incoming.text;
+    buffer.incoming = null;
+    updateControls();
+  });
+  editor.addEventListener("input", () => {
+    buffers[activeTab].text = editor.value;
+    if (activeTab === "data") inputValues.clear();
+    fileNotice = "";
+    updateGutter();
+    updateControls();
+    scheduleRender();
+  });
+  editor.addEventListener("keydown", event => {
+    if (event.isComposing) return;
+    const {key, ctrlKey, metaKey, altKey, shiftKey} = event;
+    if (key === "Escape") {
+      tabToFocus = true;
+      return;
+    }
+    const allowTab = tabToFocus;
+    tabToFocus = false;
+    if (ctrlKey || metaKey || altKey) return;
+    if (key === "Tab" && !allowTab) {
+      event.preventDefault();
+      indentSelection(shiftKey);
+    } else if (key === "Enter") {
+      event.preventDefault();
+      indentNewLine();
+    } else if (alignCloser(key)) {
+      event.preventDefault();
+    }
+  });
+  editor.addEventListener("beforeinput", event => {
+    if (!event.isComposing && event.cancelable && ["insertLineBreak", "insertParagraph"].includes(event.inputType)) {
+      event.preventDefault();
+      indentNewLine();
+    }
+  });
+  editor.addEventListener("blur", () => { tabToFocus = false; });
+  editor.addEventListener("scroll", syncEditorScroll);
+  for (const event of ["click", "keyup", "select"]) editor.addEventListener(event, updateCursor);
+  document.addEventListener("keydown", event => {
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s" && activeTab !== "data") {
+      event.preventDefault();
+      void saveFile();
+    }
+  });
+  new ResizeObserver(fitPreview).observe($("preview"));
+  new ResizeObserver(syncEditorScroll).observe(editor);
+  setInterval(() => void checkDisk(), 1000);
+  window.addEventListener("focus", () => void checkDisk());
+  showBuffer();
+  render();
+</script>
+</body>
+</html>
