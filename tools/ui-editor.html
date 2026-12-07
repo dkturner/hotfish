@@ -958,6 +958,7 @@ input:focus { border: 1px solid var(--accent); }
   const nodeChildren = {
     canvas: ["rectangle", "text", "input", "polyline", "plot"],
     rectangle: ["rectangle", "text", "input", "polyline", "plot"],
+    text: ["span"],
     polyline: ["point"],
     plot: ["axis", "line", "area", "scatter", "bar", "column"]
   };
@@ -1698,6 +1699,39 @@ input:focus { border: 1px solid var(--accent); }
     }
   }
 
+  function renderTextContents(xml, node, context) {
+    const {resolve, bindingUpdates} = context;
+    let content = "";
+    function appendText() {
+      if (!content) return;
+      const text = content;
+      const target = document.createTextNode("");
+      const update = () => { target.data = formatText(text, resolve); };
+      node.append(target);
+      bindingUpdates.push(update);
+      update();
+      content = "";
+    }
+    for (const child of xml.childNodes) {
+      if (child.nodeType === Node.TEXT_NODE || child.nodeType === Node.CDATA_SECTION_NODE) {
+        content += child.data;
+      } else if (child.nodeType === Node.ELEMENT_NODE) {
+        if (child.nodeName !== "span") throw new Error("Only <span> is allowed inside Canvas text.");
+        const color = child.getAttribute("color")?.trim();
+        if (child.attributes.length !== 1 || color === undefined) throw new Error("A span requires a color attribute.");
+        if (!/^(?:#(?:[a-fA-F0-9]{3}|[a-fA-F0-9]{4}|[a-fA-F0-9]{6}|[a-fA-F0-9]{8})|black|white|red|blue|transparent)$/.test(color)) {
+          throw new Error("Invalid span color " + color + ".");
+        }
+        appendText();
+        const span = document.createElement("span");
+        span.style.color = color;
+        renderTextContents(child, span, context);
+        node.append(span);
+      }
+    }
+    appendText();
+  }
+
   function renderNode(xml, bounds, context) {
     const kind = xml.nodeName;
     const {resolve, bindingUpdates} = context;
@@ -1736,9 +1770,7 @@ input:focus { border: 1px solid var(--accent); }
       for (const child of xml.children) clip.append(renderNode(child, [width, height], context));
       node.append(clip);
     } else if (kind === "text") {
-      const update = () => { node.textContent = formatText(xml.textContent, resolve); };
-      bindingUpdates.push(update);
-      update();
+      renderTextContents(xml, node, context);
     } else if (kind === "input") {
       const input = document.createElement("input");
       const path = bindingPath(xml.getAttribute("value"));

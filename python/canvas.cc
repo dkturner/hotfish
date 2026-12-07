@@ -336,7 +336,16 @@ void bindCanvas(py::module_& root) {
         .def_readwrite("stylesheet", &Canvas::stylesheet, HF_DOC(hotfish::canvas::Canvas::stylesheet))
         .def("binding_requirements", &Canvas::bindingRequirements,
              HF_DOC(hotfish::canvas::Canvas::bindingRequirements));
-    text.def_readwrite("content", &Text::content, HF_DOC(hotfish::canvas::Text::content));
+    py::class_<TextSpan>(module, "TextSpan", HF_DOC(hotfish::canvas::TextSpan))
+        .def(py::init<std::size_t, std::size_t, Color>(), py::arg("start"), py::arg("end"), py::arg("color"))
+        .def_readwrite("start", &TextSpan::start)
+        .def_readwrite("end", &TextSpan::end)
+        .def_readwrite("color", &TextSpan::color);
+    text.def_property("content", [](const Text& label) { return label.content; }, [](Text& label, std::string value) {
+        label.content = std::move(value);
+        label.spans.clear();
+    }, HF_DOC(hotfish::canvas::Text::content))
+        .def_readwrite("spans", &Text::spans, HF_DOC(hotfish::canvas::Text::spans));
     input.def_readwrite("value_binding", &TextInput::valueBinding, HF_DOC(hotfish::canvas::TextInput::valueBinding))
         .def_readwrite("placeholder", &TextInput::placeholder, HF_DOC(hotfish::canvas::TextInput::placeholder));
     point.def_readwrite("list_binding", &Point::listBinding, HF_DOC(hotfish::canvas::Point::listBinding));

@@ -423,6 +423,33 @@ class PythonBindings(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "image dimensions"):
             document.add_font("Interface Sans", io.BytesIO(image.read_bytes()), io.StringIO(json.dumps(metadata)))
 
+    def test_canvas_text_spans(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "label.xml"
+            path.write_text(
+                '<canvas><text>é <span color="#f00">${first} &amp; <span color="blue">青</span> red</span>'
+                ', white, <span color="#0000ff">${last}</span>.</text></canvas>', encoding="utf-8")
+            document = canvas.Canvas.load(path)
+            label = document.children[0]
+            self.assertEqual(label.content, "é ${first} & 青 red, white, ${last}.")
+            content = label.content.encode("utf-8")
+            self.assertEqual([(content[span.start:span.end].decode("utf-8"), span.color) for span in label.spans],
+                             [("${first} & ", [1, 0, 0, 1]), ("青", [0, 0, 1, 1]),
+                              (" red", [1, 0, 0, 1]), ("${last}", [0, 0, 1, 1])])
+            self.assertEqual([item.path for item in document.binding_requirements()], ["first", "last"])
+            label.content = "plain replacement"
+            self.assertEqual(label.spans, [])
+            self.assertEqual(document.binding_requirements(), [])
+
+            for source, error in (
+                ('<span color="red">x</span>', 'a span must be inside text'),
+                ('<text><span>x</span></text>', 'a span requires a color attribute'),
+                ('<text><span color="#zzz">x</span></text>', 'invalid hex color'),
+            ):
+                path.write_text("<canvas>" + source + "</canvas>", encoding="utf-8")
+                with self.assertRaisesRegex(RuntimeError, error):
+                    canvas.Canvas.load(path)
+
     def test_canvas_text_input(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)
@@ -604,6 +631,7 @@ void main() { output_data.values[gl_GlobalInvocationID.x] = data.value; }
             image = holder.allocate_image(120, 64)
             rigging_render_test(device, holder, holder.add_render_pass(image))
             render_plot_test(device, holder)
+            render_text_spans_test(device, holder)
 
 
 def fullscreen_pipeline(holder, subpass, vertex, fragment, descriptors=None, constants=0):
@@ -924,6 +952,43 @@ def rigging_render_test(device, holder, render_pass=None):
     assert all(abs(x - y) < 1e-5 for x, y in zip(d, expected_rest)), d
     normals = struct.unpack("=9f", normal_output.view.buffer.get_data())
     assert all(abs(x - y) < 1e-5 for x, y in zip(normals[3:6], [1, 0, 0])), normals
+
+
+def render_text_spans_test(device, holder):
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / "label.xml"
+        path.write_text(
+            '<canvas vsize="320,180"><text position="16,24" size="288,64">'
+            'A<span color="#ff0000">V${word}</span>, white, <span color="#0000ff">blue</span>'
+            '</text></canvas>', encoding="utf-8")
+        document = canvas.Canvas.load(path)
+    label = document.children[0]
+    label.style.font_size = 32
+    label.style.text_align = canvas.TextAlign.CENTER
+    label.style.color = [1, 1, 1, 1]
+    target = holder.allocate_image(320, 180, format=direct.ImageFormat.RGBA_FLOAT32)
+    pixels = tensor.Tensor(holder, (180, 320, 4), host_visible=True)
+    render_pass = holder.add_render_pass(target)
+    scene, layer, destination = (render_pass.add_subpass() for _ in range(3))
+    renderer = canvas.CanvasRenderer(document, holder, scene, layer, destination)
+
+    def draw_label():
+        with direct.DrawScope(device) as frame:
+            renderer.update(frame, {"word": "é"})
+            frame.render_pass(render_pass)
+            renderer.draw(frame)
+            tensor.copy_from_image(frame, target, pixels.view)
+        device.wait_idle()
+        rgba = memoryview(pixels.view.buffer.get_data()).cast("f")
+        return list(zip(rgba[::4], rgba[1::4], rgba[2::4]))
+
+    colored = draw_label()
+    assert any(r > .8 and g < .1 and b < .1 for r, g, b in colored), "missing red span"
+    assert any(r > .8 and g > .8 and b > .8 for r, g, b in colored), "missing default text color"
+    assert any(r < .1 and g < .1 and b > .8 for r, g, b in colored), "missing blue span"
+    label.content = label.content
+    plain = draw_label()
+    assert [max(pixel) > .5 for pixel in colored] == [max(pixel) > .5 for pixel in plain], "spans changed glyph positions"
 
 
 def render_plot_test(device, holder):

@@ -233,9 +233,16 @@ struct Rectangle final : Container {
     void accept(NodeVisitor& visitor) const override { visitor.visit(*this); }
 };
 
-/// A text element that can interpolate binding values.
+/// A color override for a range of UTF-8 bytes in a text element's content.
+struct TextSpan {
+    std::size_t start, end; ///< Inclusive start and exclusive end in the source text.
+    Color color; ///< Foreground color in sRGB.
+};
+
+/// A text element that can interpolate binding values and paint inline colors.
 struct Text final : Node {
     std::string content;  ///< Literal text with optional `${path}` binding expressions.
+    std::vector<TextSpan> spans; ///< Ordered, non-overlapping color overrides in content.
     /// Dispatch this text label to the visitor.
     void accept(NodeVisitor& visitor) const override { visitor.visit(*this); }
 };

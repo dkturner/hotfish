@@ -166,6 +166,24 @@ void visitTextParts(std::string_view text, const SourceLocation& source, Visitor
         visit(text, false);
 }
 
+template <typename Visitor>
+void visitTextColors(const Text& text, Visitor&& visit) {
+    const std::string_view content = text.content;
+    std::size_t offset = 0;
+    auto boundary = [&](std::size_t index) {
+        return index == content.size() || (static_cast<unsigned char>(content[index]) & 0xc0) != 0x80;
+    };
+    for (const auto& span : text.spans) {
+        if (span.start < offset || span.start >= span.end || span.end > content.size() ||
+            !boundary(span.start) || !boundary(span.end))
+            fail(text.source, "text spans must be ordered, non-overlapping UTF-8 ranges within the text");
+        if (span.start > offset) visit(content.substr(offset, span.start - offset), nullptr);
+        visit(content.substr(span.start, span.end - span.start), &span.color);
+        offset = span.end;
+    }
+    if (offset < content.size()) visit(content.substr(offset), nullptr);
+}
+
 template <typename Callback>
 decltype(auto) resolve(const PropertyValue& scope, std::string_view path, Callback& callback) {
     auto dot = path.find('.');

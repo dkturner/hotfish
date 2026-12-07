@@ -66,6 +66,24 @@ Set `panelActive` to `"active"` to apply `.active`, or to `""` to clear it. The 
 between the two opacity values when `panelActive` changes. Static and bound classes follow
 the same selector precedence. The same bindings work in the C++ and Python `classes` lists.
 
+## Inline text colors
+
+Put a `<span color="…">` inside `<text>` to override the foreground color for part of a label.
+The span accepts the same sRGB colors as the CSS `color` property. Text outside the span uses
+the surrounding color, and a nested span can override its parent's color.
+
+```xml
+<text><span color="#ff0000">red</span>, white, and <span color="#0000ff">blue</span>.</text>
+```
+
+Set `color: white` on the text node or an ancestor for the uncolored words in this example.
+Bindings such as `${name}` work inside spans. The entire label keeps its shared font, alignment,
+and letter spacing.
+
+For programmatic labels, `Text.spans` uses ordered UTF-8 byte ranges into `Text.content`.
+Set the content before setting the ranges. Replacing `content` in Python clears the spans.
+In C++, clear `spans` when replacing a colored label with plain text.
+
 ## Constants
 
 Declare `--name: value;` in a `canvas` rule. Use `var(--name)` anywhere in a property value, including inside gradients and shadows. Constants can reference other constants, and definitions can come after their uses. Names are case-sensitive, and the last definition of a name wins. Use `var(--name, fallback)` to provide a value for an undefined name.

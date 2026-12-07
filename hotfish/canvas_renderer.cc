@@ -574,6 +574,7 @@ struct SelectedGlyph {
     const FontData::Glyph* glyph = nullptr;
     std::size_t fontIndex = 0;
     float x = 0;
+    std::size_t textIndex = 0;
 };
 
 SelectedGlyph resolveGlyph(char32_t code, const std::vector<FontPtr>& fonts) {
@@ -593,7 +594,8 @@ float layoutGlyphs(std::u32string_view content, const std::vector<FontPtr>& chai
     }
     float width = 0;
     SelectedGlyph previous;
-    for (auto code : content) {
+    for (std::size_t index = 0; index < content.size(); ++index) {
+        auto code = content[index];
         if (code == U'\r' || code == U'\n' || code == U'\t')
             code = U' ';
         auto selected = resolveGlyph(code, chain);
@@ -605,6 +607,7 @@ float layoutGlyphs(std::u32string_view content, const std::vector<FontPtr>& chai
                     columns->back() += spacing * 0.5f;
             }
             selected.x = width;
+            selected.textIndex = index;
             if (previous.glyph && selected.fontIndex == previous.fontIndex)
                 selected.x += size * chain[selected.fontIndex]->data->kern(previous.glyph->codepoint,
                                                                           selected.glyph->codepoint);
@@ -891,7 +894,19 @@ private:
             return;
         if (style.fontSize.value_or(12) <= 0)
             return;
-        paintText(decodeUtf8(interpolateText(text.content, scope, text.source)), style, box, clip);
+        if (text.spans.empty()) {
+            paintText(decodeUtf8(interpolateText(text.content, scope, text.source)), style, box, clip);
+            return;
+        }
+        std::u32string content;
+        std::vector<TextPaintSpan> spans;
+        detail::visitTextColors(text, [&](std::string_view part, const Color* color) {
+            const auto start = content.size();
+            content += decodeUtf8(interpolateText(part, scope, text.source));
+            if (color && content.size() > start)
+                spans.push_back({start, content.size(), Paint(*color)});
+        });
+        paintText(content, style, box, clip, nullptr, spans);
     }
 
     void paint(const TextInput& input, Box box, Style style) {
@@ -1418,7 +1433,13 @@ private:
         mesh.opacity = parentOpacity;
     }
 
-    void paintText(std::u32string_view content, const Style& style, Box box, Box clip, Hit* field = nullptr) {
+    struct TextPaintSpan {
+        std::size_t start, end;
+        Paint paint;
+    };
+
+    void paintText(std::u32string_view content, const Style& style, Box box, Box clip, Hit* field = nullptr,
+                   std::span<const TextPaintSpan> spans = {}) {
         const auto size = style.fontSize.value_or(12);
         if (size <= 0 || clip.empty())
             return;
@@ -1465,13 +1486,16 @@ private:
                           clip, Shape::solid);
             }
         }
+        auto span = spans.begin();
         for (const auto& selected : glyphs) {
             const auto& glyph = *selected.glyph;
             const auto& font = chain[selected.fontIndex];
             Vec origin{cursor + selected.x, baseline};
+            while (span != spans.end() && selected.textIndex >= span->end) ++span;
+            const auto& glyphPaint = span != spans.end() && selected.textIndex >= span->start ? span->paint : paint;
             if (!glyph.plane.empty())
                 mesh.quad({origin + glyph.plane.start * size, origin + glyph.plane.end * size},
-                          glyph.uv, paint, clip, Shape::glyph, {}, {},
+                          glyph.uv, glyphPaint, clip, Shape::glyph, {}, {},
                           font == fonts.defaultFont ? FontPtr{} : font);
         }
         if (focused) {

@@ -456,6 +456,7 @@ private:
         Node* node;
         Container* container = nullptr;
         Text* text = nullptr;
+        std::optional<Color> textColor;
     };
 
     const std::filesystem::path& path;
@@ -496,9 +497,19 @@ private:
         auto& reader = *static_cast<XmlReader*>(data);
         reader.dispatch([&] {
             std::string_view text(characters, length);
-            if (!reader.stack.empty() && reader.stack.back().text)
-                reader.stack.back().text->content.append(text);
-            else if (!trim(text).empty())
+            if (!reader.stack.empty() && reader.stack.back().text) {
+                const auto& element = reader.stack.back();
+                auto& label = *element.text;
+                const auto start = label.content.size();
+                label.content.append(text);
+                if (element.textColor && !text.empty()) {
+                    if (!label.spans.empty() && label.spans.back().end == start &&
+                        label.spans.back().color == *element.textColor)
+                        label.spans.back().end = label.content.size();
+                    else
+                        label.spans.push_back({start, label.content.size(), *element.textColor});
+                }
+            } else if (!trim(text).empty())
                 fail(reader.source(), "character data is only allowed inside text");
         });
     }
@@ -538,6 +549,15 @@ private:
                     fail(location, "unsupported canvas attribute '" + std::string(key) + "'");
             }
             stack.push_back({canvas.get(), canvas.get()});
+            return;
+        }
+
+        if (name == "span") {
+            auto* text = stack.back().text;
+            if (!text) fail(location, "a span must be inside text");
+            if (!attrs[0] || std::string_view(attrs[0]) != "color" || attrs[2])
+                fail(location, "a span requires a color attribute");
+            stack.push_back({nullptr, nullptr, text, color(trim(attrs[1]), location)});
             return;
         }
 
@@ -651,7 +671,9 @@ public:
     void visit(const Polyline& line) override { node(line); children(line); }
     void visit(const Text& text) override {
         node(text);
-        textBindings(text.content, text.source);
+        detail::visitTextColors(text, [&](std::string_view content, const Color*) {
+            textBindings(content, text.source);
+        });
     }
     void visit(const TextInput& input) override {
         node(input);
