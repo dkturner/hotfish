@@ -318,6 +318,15 @@ Bind `<plot>` to an ordered list of records in the data you pass to `CanvasRende
 
 For example, pass `{"samples": [{"step": 1, "loss": 2.0}, {"step": 2, "loss": 0.8}]}` in Python. The plot recalculates its linear scales, grid, and rounded tick labels as the data changes. An axis declaration adds its source field to the scale and sets the title. Omit it to scale from the visible series alone, or use `label=""` to hide just the title.
 
+Set `formatter="${formatPopulation}"` on an axis to format its tick labels. Add a callable
+at that path in the update data, alongside the plot data. The callable receives a numeric tick and
+returns a string. For example, use `lambda value: f"{value:,.0f}"` to display `18,000`.
+You can also assign the callable directly to `axis.formatter` in C++ or Python. Formatting changes
+the displayed labels while the plot uses the original numeric values for positioning and scaling.
+
+In the HTML editor's Preview data tab, provide an `Intl.NumberFormat` configuration at the same
+path, such as `"formatPopulation": {"locale": "en-US", "options": {"maximumFractionDigits": 0}}`.
+
 Series draw in XML order. Lines and areas connect records in list order, and areas fill to zero. A missing or non-finite coordinate leaves a gap in a line or area and omits the scatter point. A scatter `label` appears when the pointer is near a marker. Use the `plot`, `axis`, `line`, `area`, and `scatter` CSS selectors or a `class` on any of those elements. [Canvas CSS reference][canvas-css]
 
 ## Tensor compute

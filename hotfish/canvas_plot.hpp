@@ -27,6 +27,7 @@ struct PlotDomain {
 
 struct PlotScale {
     struct Tick {
+        long double value;
         float position;
         std::string label;
     };
@@ -54,37 +55,57 @@ struct PlotScale {
                 upper = std::nextafter(value, std::numeric_limits<long double>::infinity());
             if (!std::isfinite(lower)) lower = value;
             if (!std::isfinite(upper)) upper = value;
+            const auto limit = static_cast<long double>(std::numeric_limits<double>::max());
+            lower = std::max(lower, -limit);
+            upper = std::min(upper, limit);
         }
 
-        // Round to the nearest 1, 2, or 5 times a power of ten, as in D3's tick selection.
         tickCount = std::clamp(tickCount, 2, 10);
         const auto interval = (upper - lower) / (tickCount - 1);
         if (interval > 0 && std::isfinite(interval)) {
-            const auto power = std::pow(10.0L, std::floor(std::log10(interval)));
-            const auto size = interval / power;
-            const int multiple = size >= std::sqrt(50.0L) ? 10 : size >= std::sqrt(10.0L) ? 5 :
-                                 size >= std::sqrt(2.0L) ? 2 : 1;
-            const auto step = power * multiple;
-            const auto first = std::floor(lower / step);
-            const auto last = std::ceil(upper / step);
-            const auto count = last - first + 1;
-            const auto start = first * step;
-            const auto end = last * step;
-            if (std::isfinite(start) && std::isfinite(end) && std::isfinite(end - start) &&
-                2 <= count && count <= 2 * tickCount + 2) {
-                const auto magnitude = std::max(std::abs(first), std::abs(last)) * (multiple == 10 ? 1 : multiple);
-                const auto precision = std::clamp(1 + static_cast<int>(std::floor(std::log10(magnitude))),
+            const auto decade = std::floor(std::log10(interval));
+            const auto span = upper - lower;
+            long double bestScore = std::numeric_limits<long double>::infinity();
+            long double bestFirst = 0, bestStep = 0;
+            int bestCount = 0;
+            for (int shift : {-1, 0, 1}) {
+                const auto power = std::pow(10.0L, decade + shift);
+                for (int multiple : {1, 2, 3, 4, 5, 6, 8}) {
+                    const auto step = power * multiple;
+                    if (!(step > 0) || !std::isfinite(step)) continue;
+                    const auto first = std::floor(lower / step), last = std::ceil(upper / step);
+                    const auto count = last - first + 1;
+                    if (!(2 <= count && count <= 2 * tickCount + 2)) continue;
+                    const auto start = first * step, end = last * step;
+                    const auto extent = end - start;
+                    if (!(extent > 0) || !std::isfinite(extent) ||
+                        std::max(std::abs(start), std::abs(end)) > std::numeric_limits<double>::max()) continue;
+                    // Keep the grid density reasonable without leaving large empty bands beyond the data.
+                    const auto score = std::abs(count - tickCount) / (tickCount - 1) +
+                                       4 * std::max(0.0L, (extent - span) / span);
+                    if (score < bestScore) {
+                        bestScore = score;
+                        bestFirst = first;
+                        bestStep = step;
+                        bestCount = static_cast<int>(count);
+                    }
+                }
+            }
+            if (bestCount > 0) {
+                lower = bestFirst * bestStep;
+                upper = (bestFirst + bestCount - 1) * bestStep;
+                const auto magnitude = std::max(std::abs(lower), std::abs(upper));
+                const auto precision = std::clamp(1 + static_cast<int>(std::floor(std::log10(magnitude)) -
+                                                                    std::floor(std::log10(bestStep))),
                                                   1, std::numeric_limits<long double>::max_digits10);
-                lower = start;
-                upper = end;
-                for (int i = 0; i < static_cast<int>(count); ++i) {
-                    const auto index = first + i;
-                    ticks.push_back({position(index * step), format(index * step, precision)});
+                for (int i = 0; i < bestCount; ++i) {
+                    const auto value = (bestFirst + i) * bestStep;
+                    ticks.push_back({value, position(value), format(value, precision)});
                 }
                 return;
             }
         }
-        ticks = {{0, format(lower)}, {1, format(upper)}};
+        ticks = {{lower, 0, format(lower)}, {upper, 1, format(upper)}};
     }
 
     std::vector<Tick> ticks;

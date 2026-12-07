@@ -172,6 +172,18 @@ int main(int argc, char** argv) {
         expect(constant.position(42) > 0 && constant.position(42) < 1);
     };
 
+    "rounds population and year axes to useful endpoint ticks"_test = [] {
+        const PlotScale years({2026, 2031}, 8);
+        expect(years.ticks.front().label == "2026");
+        expect(years.ticks.back().label == "2031");
+        for (int count : {5, 6, 8}) {
+            const PlotScale population({0, 17823}, count);
+            expect(population.ticks.back().value == 18000);
+            expect(population.ticks.back().label == "18000");
+            expect(population.position(17823) < 1);
+        }
+    };
+
     "loads the Canvas sample with typed binding requirements"_test = [] {
         auto canvas = Canvas::load(std::filesystem::path(HOTFISH_CANVAS_TEST_ASSETS) / "canvas-ui.xml");
         expect(canvas->scale == Scale::bestfit);

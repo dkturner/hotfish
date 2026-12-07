@@ -95,7 +95,8 @@ enum class BindingType {
     number,  ///< Numeric position or size component.
     list,    ///< Ordered items used by a plot or to repeat a polyline point.
     event,   ///< Callback associated with a named event.
-    boolean  ///< The visibility of a node.
+    boolean, ///< The visibility of a node.
+    formatter ///< A function mapping a numeric axis tick to text.
 };
 
 /// A binding required by a Canvas and where it was declared.
@@ -270,6 +271,8 @@ struct PlotAxis final : Node {
     Dimension dimension = Dimension::x;
     std::string sourceBinding; ///< Dotted path relative to a record used to extend the axis domain.
     std::optional<std::string> label; ///< Axis title. Defaults to X or Y.
+    std::string formatterBinding; ///< Dotted path to a tick formatter in the renderer's binding data.
+    std::function<std::string(double)> formatter; ///< Direct tick formatter. Takes precedence over the binding.
     void accept(NodeVisitor& visitor) const override { visitor.visit(*this); }
 };
 

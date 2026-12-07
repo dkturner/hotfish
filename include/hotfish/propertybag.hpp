@@ -68,6 +68,9 @@ public:
         return value.require().intValue();
     }
 
+    /// Call a numeric formatter and return the resulting text.
+    std::string formatNumber(double number) const { return require().formatNumber(number); }
+
     /// Return the items of an ordered range as individual property values.
     std::vector<PropertyValue> elements() const { return require().listValues(); }
 
@@ -82,6 +85,7 @@ private:
         virtual std::int64_t intValue() const = 0;
         virtual std::vector<PropertyValue> listValues() const = 0;
         virtual PropertyValue withText(std::string_view path, std::string_view text) const = 0;
+        virtual std::string formatNumber(double number) const = 0;
     };
 
     std::shared_ptr<const Interface> impl;
@@ -177,6 +181,13 @@ private:
                 return PropertyValue(std::move(copy));
             }
             throw std::invalid_argument("expected a writable parent property");
+        }
+
+        std::string formatNumber(double number) const override {
+            const auto& object = unwrap(value);
+            if constexpr (requires { std::string(object(number)); })
+                return std::string(object(number));
+            throw std::invalid_argument("expected a formatter function returning text");
         }
     };
 };

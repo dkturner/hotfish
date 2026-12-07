@@ -45,7 +45,8 @@ void main() {
 """
 PLOT = """<canvas vsize="320,180">
   <plot position="8,8" size="304,164" data="${run.samples}">
-    <axis name="X" source="${x}" label="Step"/><axis name="Y" source="${y}" label="Value"/>
+    <axis name="X" source="${x}" label="Step"/>
+    <axis name="Y" source="${y}" label="Value" formatter="${formatters.value}"/>
     <area points="${x}, ${y}"/><line points="${x},${y}"/>
     <scatter points="${x},${y}" label="${meta.name} (${x}, ${y})"/>
   </plot>
@@ -223,6 +224,7 @@ class PythonBindings(unittest.TestCase):
             self.assertEqual(plot.data_binding, "run.samples")
             self.assertEqual(plot.children[1].dimension, canvas.PlotDimension.Y)
             self.assertEqual(plot.children[1].label, "Value")
+            self.assertEqual(plot.children[1].formatter_binding, "formatters.value")
             self.assertEqual([series.kind for series in plot.children[2:]],
                              [canvas.PlotMark.AREA, canvas.PlotMark.LINE, canvas.PlotMark.SCATTER])
             self.assertEqual(plot.children[-1].fields, ["x", "y"])
@@ -231,6 +233,10 @@ class PythonBindings(unittest.TestCase):
             self.assertIn(("run.samples[].x", canvas.BindingType.NUMBER), requirements)
             self.assertIn(("run.samples[].y", canvas.BindingType.NUMBER), requirements)
             self.assertIn(("run.samples[].meta.name", canvas.BindingType.TEXT), requirements)
+            self.assertIn(("formatters.value", canvas.BindingType.FORMATTER), requirements)
+            plot.children[1].formatter = lambda value: f"{value:,.0f}"
+            self.assertEqual(plot.children[1].formatter(18000), "18,000")
+            self.assertFalse(any(item.type == canvas.BindingType.FORMATTER for item in doc.binding_requirements()))
             for markup, error in (
                 ('<plot/>', 'plot requires a data binding'),
                 ('<line points="${x},${y}"/>', 'invalid parent for line'),
@@ -238,6 +244,7 @@ class PythonBindings(unittest.TestCase):
                 ('<plot data="${rows}"><axis name="X" source="${x}"/>'
                  '<axis name="x" source="${y}"/></plot>', 'declare each axis only once'),
                 ('<plot data="${rows}"><line points="${x}"/></plot>', 'two comma-separated bindings'),
+                ('<plot data="${rows}"><axis name="X" source="${x}" formatter="fmt"/></plot>', 'expected a binding'),
                 ('<plot data="${rows}"><text>Wrong parent</text></plot>', 'invalid parent for text'),
             ):
                 with self.subTest(markup=markup):
@@ -896,10 +903,19 @@ def render_plot_test(device, holder):
         render_pass = holder.add_render_pass()
     scene, layer, destination = (render_pass.add_subpass() for _ in range(3))
     renderer = canvas.CanvasRenderer(document, holder, scene, layer, destination)
-    model = canvas.PropertyBag(run={"samples": []})
+    ticks = []
+
+    def format_tick(value):
+        ticks.append(value)
+        return f"{value:,.0f}"
+
+    model = canvas.PropertyBag(run={"samples": []}, formatters={"value": format_tick})
     samples = [{"x": x, "y": y, "meta": {"name": f"sample {x}"}}
                for x, y in enumerate([-4, 2, 2, None, 5, float("nan"), -3, 0])]
-    for values in ([], samples[1:2], samples, samples[4:]):
+    population = [{"x": year, "y": value, "meta": {"name": str(year)}}
+                  for year, value in enumerate((14315, 16123, 17423, 17823, 16923, 17423), 2026)]
+    for values in ([], samples[1:2], samples, samples[4:], population):
+        ticks.clear()
         model["run"]["samples"] = values
         if not offscreen:
             device.poll_events()
@@ -909,6 +925,7 @@ def render_plot_test(device, holder):
             renderer.draw(frame)
             if offscreen:
                 tensor.copy_from_image(frame, target, pixels.view)
+    assert max(ticks) == 18000, ticks
     device.wait_idle()
     if offscreen:
         rgba = memoryview(pixels.view.buffer.get_data()).cast("f")

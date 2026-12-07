@@ -592,6 +592,8 @@ private:
                 axis->sourceBinding = bindingPath(trim(value), location);
             else if (axis && key == "label")
                 axis->label = value;
+            else if (axis && key == "formatter")
+                axis->formatterBinding = bindingPath(trim(value), location);
             else if (series && key == "points") {
                 const auto comma = value.find(',');
                 if (comma == value.npos)
@@ -654,6 +656,8 @@ public:
                 if (std::exchange(declared, true))
                     fail(axis->source, "a plot can declare each axis only once");
                 add(axis->sourceBinding, BindingType::number, axis->source, prefix);
+                if (!axis->formatter && !axis->formatterBinding.empty())
+                    add(axis->formatterBinding, BindingType::formatter, axis->source);
             } else if (const auto* series = dynamic_cast<const PlotSeries*>(child.get())) {
                 for (const auto& field : series->fields)
                     add(field, BindingType::number, series->source, prefix);

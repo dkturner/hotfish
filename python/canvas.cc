@@ -5,6 +5,7 @@
 #include "bindings.hpp"
 
 #include <hotfish/canvas.hpp>
+#include <pybind11/functional.h>
 #include <pybind11/stl.h>
 #include <pybind11/stl/filesystem.h>
 #include <sstream>
@@ -17,6 +18,15 @@ using namespace canvas;
 struct PythonBindings {
     py::object values;
     py::object events = py::none();
+
+    std::string operator()(double number) const {
+        if (!PyCallable_Check(values.ptr()))
+            throw std::invalid_argument("expected a formatter function returning text");
+        auto result = values(number);
+        if (!py::isinstance<py::str>(result))
+            throw std::invalid_argument("expected a formatter function returning text");
+        return result.cast<std::string>();
+    }
 };
 
 py::object lookup(const py::object& object, std::string_view name) {
@@ -179,7 +189,7 @@ void bindCanvas(py::module_& root) {
     py::enum_<BindingType>(module, "BindingType", HF_DOC(hotfish::canvas::BindingType))
         .value("TEXT", BindingType::text).value("NUMBER", BindingType::number)
         .value("LIST", BindingType::list).value("EVENT", BindingType::event)
-        .value("BOOLEAN", BindingType::boolean);
+        .value("BOOLEAN", BindingType::boolean).value("FORMATTER", BindingType::formatter);
     py::class_<Border>(module, "Border", HF_DOC(hotfish::canvas::Border))
         .def(py::init<float, Color>(), py::arg("width"), py::arg("color"))
         .def_readwrite("width", &Border::width, HF_DOC(hotfish::canvas::Border::width))
@@ -255,7 +265,9 @@ void bindCanvas(py::module_& root) {
     py::class_<PlotAxis, Node>(module, "PlotAxis", "A numeric axis with automatic scaling and tick labels.")
         .def_readonly("dimension", &PlotAxis::dimension)
         .def_readonly("source_binding", &PlotAxis::sourceBinding)
-        .def_readonly("label", &PlotAxis::label);
+        .def_readonly("label", &PlotAxis::label)
+        .def_readwrite("formatter_binding", &PlotAxis::formatterBinding)
+        .def_readwrite("formatter", &PlotAxis::formatter);
     py::class_<PlotSeries, Node>(module, "PlotSeries", "A layer of line, area, or scatter marks.")
         .def_readonly("kind", &PlotSeries::kind)
         .def_readonly("fields", &PlotSeries::fields)

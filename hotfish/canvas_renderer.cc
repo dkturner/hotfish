@@ -409,6 +409,40 @@ SelectedGlyph resolveGlyph(char32_t code, const std::vector<FontPtr>& fonts) {
     return {};
 }
 
+float layoutGlyphs(std::u32string_view content, const std::vector<FontPtr>& chain, float size, float spacing,
+                   std::vector<SelectedGlyph>& glyphs, std::vector<float>* columns = nullptr) {
+    glyphs.reserve(content.size());
+    if (columns) {
+        columns->reserve(content.size() + 1);
+        columns->push_back(0);
+    }
+    float width = 0;
+    SelectedGlyph previous;
+    for (auto code : content) {
+        if (code == U'\r' || code == U'\n' || code == U'\t')
+            code = U' ';
+        auto selected = resolveGlyph(code, chain);
+        if (selected.glyph) {
+            if (!glyphs.empty()) {
+                width += spacing;
+                // Place the caret halfway across the added space.
+                if (columns)
+                    columns->back() += spacing * 0.5f;
+            }
+            selected.x = width;
+            if (previous.glyph && selected.fontIndex == previous.fontIndex)
+                selected.x += size * chain[selected.fontIndex]->data->kern(previous.glyph->codepoint,
+                                                                          selected.glyph->codepoint);
+            width = selected.x + size * selected.glyph->advance;
+            glyphs.push_back(selected);
+        }
+        if (columns)
+            columns->push_back(width);
+        previous = selected;
+    }
+    return width;
+}
+
 Color linear(Color color) {
     return {srgbToLinear(color[0]), srgbToLinear(color[1]), srgbToLinear(color[2]), color[3]};
 }
@@ -755,6 +789,20 @@ private:
         bool visible;
     };
 
+    struct PlotLabel {
+        std::u32string text;
+        Vec size{};
+    };
+
+    struct PlotAxisLayout {
+        PlotScale scale;
+        std::vector<PlotLabel> ticks;
+        PlotLabel title;
+        Vec largestTick{};
+    };
+
+    static constexpr float plotPadding = 6, tickLength = 3, labelGap = 4;
+
     struct PlotTooltip {
         const PlotSeries* series = nullptr;
         std::size_t row = 0;
@@ -770,6 +818,53 @@ private:
             title = *axis->label;
         const auto fontSize = shown ? std::max(0.0f, style.fontSize.value_or(12)) : 0.0f;
         return {std::move(style), title, fontSize, shown};
+    }
+
+    PlotAxisLayout layoutPlotAxis(PlotDomain domain, int tickCount, const PlotAxisStyle& axis,
+                                  const PlotAxis* declaration) const {
+        PlotAxisLayout result{PlotScale(domain, tickCount)};
+        if (axis.fontSize <= 0)
+            return result;
+        const auto chain = fonts.resolve(axis.style.fontFamilies);
+        const auto fontSize = axis.fontSize;
+        const auto spacing = axis.style.letterSpacing.value_or(0);
+        const auto& font = *chain.front()->data;
+        const auto centerY = (font.ascender + font.descender) * fontSize / 2;
+        const auto lineHalf = (font.descender - font.ascender) * fontSize / 2;
+        auto measure = [&](std::string_view text) -> PlotLabel {
+            auto content = decodeUtf8(text);
+            if (content.empty()) return {};
+            std::vector<SelectedGlyph> glyphs;
+            const auto advance = layoutGlyphs(content, chain, fontSize, spacing, glyphs);
+            const auto centerX = advance / 2;
+            auto half = Vec{std::abs(centerX), lineHalf};
+            for (const auto& glyph : glyphs) {
+                const auto plane = glyph.glyph->plane;
+                if (plane.empty()) continue;
+                half.x = std::max({half.x, centerX - glyph.x - plane.start.x * fontSize,
+                                   glyph.x + plane.end.x * fontSize - centerX});
+                half.y = std::max({half.y, centerY - plane.start.y * fontSize,
+                                   plane.end.y * fontSize - centerY});
+            }
+            return {std::move(content), half * 2};
+        };
+        auto format = [&](const PlotScale::Tick& tick) -> std::string {
+            if (declaration && declaration->formatter)
+                return declaration->formatter(static_cast<double>(tick.value));
+            if (declaration && !declaration->formatterBinding.empty())
+                return evaluate(scope, declaration->formatterBinding, declaration->source, [&](const auto& value) {
+                    return value.formatNumber(static_cast<double>(tick.value));
+                });
+            return tick.label;
+        };
+        result.title = measure(axis.title);
+        for (const auto& tick : result.scale.ticks) {
+            auto label = measure(format(tick));
+            result.largestTick.x = std::max(result.largestTick.x, label.size.x);
+            result.largestTick.y = std::max(result.largestTick.y, label.size.y);
+            result.ticks.push_back(std::move(label));
+        }
+        return result;
     }
 
     void paint(const Plot& plot, Box box, const Style& style) {
@@ -813,26 +908,27 @@ private:
         auto tickCount = [](float length, float spacing) {
             return static_cast<int>(std::clamp(length / spacing, 2.0f, 8.0f));
         };
-        const PlotScale yScale(domain[1], tickCount(size.y, std::max(32.0f, yAxis.fontSize * 2.5f)));
-        auto labelWidth = [](const PlotScale& scale, const PlotAxisStyle& axis) {
-            std::size_t longest = 0;
-            for (const auto& tick : scale.ticks)
-                longest = std::max(longest, tick.label.size());
-            return longest * (0.65f * axis.fontSize + std::max(0.0f, axis.style.letterSpacing.value_or(0)));
-        };
-        const auto yWidth = yAxis.visible ? labelWidth(yScale, yAxis) : 0.0f;
-        const PlotScale xScale(domain[0], tickCount(size.x - yWidth, std::max(52.0f, xAxis.fontSize * 5)));
-        const auto xWidth = xAxis.visible ? labelWidth(xScale, xAxis) : 0.0f;
-        const Box graph{{box.start.x + std::max(yWidth + 10, xWidth / 2 + 4),
-                         box.start.y + 6 + yAxis.fontSize * (yAxis.title.empty() ? 0.6f : 1.7f)},
-                        {box.end.x - std::max(6.0f, xWidth / 2 + 4),
-                         box.end.y - 7 - xAxis.fontSize * (xAxis.title.empty() ? 1.2f : 2.5f)}};
+        const auto y = layoutPlotAxis(domain[1], tickCount(size.y, std::max(32.0f, yAxis.fontSize * 2.5f)), yAxis, axes[1]);
+        const auto x = layoutPlotAxis(domain[0], tickCount(size.x - y.largestTick.x,
+                                      std::max(52.0f, xAxis.fontSize * 3.5f)), xAxis, axes[0]);
+        const auto firstHalf = x.ticks.empty() ? 0.0f : x.ticks.front().size.x / 2;
+        const auto lastHalf = x.ticks.empty() ? 0.0f : x.ticks.back().size.x / 2;
+        const auto yHalf = y.largestTick.y / 2;
+        const auto yGutter = yAxis.visible ? tickLength + (y.largestTick.x > 0 ? y.largestTick.x + labelGap : 0) : 0;
+        const auto xLabelOffset = std::max(tickLength, yHalf) + labelGap;
+        const auto xTitleOffset = xLabelOffset + (x.largestTick.y > 0 ? x.largestTick.y + labelGap : 0);
+        const auto bottomInset = x.title.size.y > 0 ? xTitleOffset + x.title.size.y
+            : x.largestTick.y > 0 ? xLabelOffset + x.largestTick.y
+            : std::max(yHalf, xAxis.visible ? tickLength : 0.0f);
+        const Box graph{{box.start.x + plotPadding + std::max(yGutter, firstHalf),
+                         box.start.y + plotPadding + yHalf + (y.title.size.y > 0 ? y.title.size.y + labelGap : 0)},
+                        {box.end.x - plotPadding - lastHalf, box.end.y - plotPadding - bottomInset}};
         if (graph.empty())
             return;
 
         auto graphClip = clip.intersect(graph);
-        paintPlotAxis(graph, clip, xScale, xAxis, false);
-        paintPlotAxis(graph, clip, yScale, yAxis, true);
+        paintPlotAxis(box, graph, clip, x, xAxis, xLabelOffset, xTitleOffset, false);
+        paintPlotAxis(box, graph, clip, y, yAxis, 0, 0, true);
         if (graphClip.empty())
             return;
 
@@ -840,12 +936,13 @@ private:
         const bool hovered = interactive && clip.contains(pointer) &&
                              std::ranges::find(hover, plot.id()) != hover.end();
         for (const auto* series : layers)
-            paintPlotSeries(*series, style, data, xScale, yScale, graph, graphClip, clip, hovered, tooltip);
+            paintPlotSeries(*series, style, data, x.scale, y.scale, graph, graphClip, clip, hovered, tooltip);
         if (tooltip.series)
             paintPlotTooltip(tooltip, data.rows[tooltip.row], box, clip, style);
     }
 
-    void paintPlotAxis(Box graph, Box clip, const PlotScale& scale, const PlotAxisStyle& axis, bool vertical) {
+    void paintPlotAxis(Box plot, Box graph, Box clip, const PlotAxisLayout& layout, const PlotAxisStyle& axis,
+                       float xLabelOffset, float xTitleOffset, bool vertical) {
         if (!axis.visible)
             return;
         auto style = axis.style;
@@ -857,38 +954,53 @@ private:
         style.color = foreground;
         auto grid = foreground;
         grid[3] *= 0.18f;
-        const auto font = axis.fontSize;
-        style.fontSize = font;
-        style.textAlign = vertical ? TextAlign::right : TextAlign::center;
-        float lastLabel = -std::numeric_limits<float>::infinity();
-        const auto spacing = std::max(0.0f, style.letterSpacing.value_or(0));
-        for (const auto& tick : scale.ticks) {
+        style.fontSize = axis.fontSize;
+        style.textAlign = TextAlign::center;
+        auto paintLabel = [&](const PlotLabel& label, Vec center) {
+            const auto half = label.size * 0.5f;
+            paintText(label.text, style, {center - half, center + half}, clip);
+        };
+
+        const auto length = vertical ? bottom - top : right - left;
+        auto halfExtent = [&](const PlotLabel& label) { return (vertical ? label.size.y : label.size.x) / 2; };
+        const auto lastStart = layout.ticks.empty() ? length : length - halfExtent(layout.ticks.back());
+        float occupied = -std::numeric_limits<float>::infinity();
+        for (std::size_t i = 0; i < layout.scale.ticks.size(); ++i) {
+            const auto fraction = layout.scale.ticks[i].position;
+            const auto x = std::lerp(left, right, fraction), y = std::lerp(bottom, top, fraction);
             if (vertical) {
-                const auto y = std::lerp(bottom, top, tick.position);
                 mesh.stroke({{left, y}, {right, y}}, grid, width, clip);
-                mesh.stroke({{left - 3, y}, {left, y}}, foreground, width, clip);
-                if (bottom - y - lastLabel >= font + 2) {
-                    paintText(decodeUtf8(tick.label), style, {{clip.start.x, y - font / 2}, {left - 5, y + font / 2}}, clip);
-                    lastLabel = bottom - y;
-                }
+                mesh.stroke({{left - tickLength, y}, {left, y}}, foreground, width, clip);
             } else {
-                const auto x = std::lerp(left, right, tick.position);
                 mesh.stroke({{x, top}, {x, bottom}}, grid, width, clip);
-                mesh.stroke({{x, bottom}, {x, bottom + 3}}, foreground, width, clip);
-                const auto half = tick.label.size() * (0.35f * font + 0.5f * spacing) + 1;
-                if (x - half >= lastLabel + 3) {
-                    paintText(decodeUtf8(tick.label), style, {{x - half, bottom + 3}, {x + half, bottom + font + 4}}, clip);
-                    lastLabel = x + half;
-                }
+                mesh.stroke({{x, bottom}, {x, bottom + tickLength}}, foreground, width, clip);
             }
+            if (layout.ticks.empty()) continue;
+            const auto& label = layout.ticks[i];
+            if (label.text.empty()) continue;
+            const auto along = length * fraction;
+            const auto half = halfExtent(label);
+            if (along - half < occupied || (i + 1 < layout.ticks.size() && along + half + labelGap > lastStart))
+                continue;
+            if (!vertical && (x - half < plot.start.x || x + half > plot.end.x))
+                continue;
+            paintLabel(label, vertical ? Vec{left - tickLength - labelGap - label.size.x / 2, y}
+                                       : Vec{x, bottom + xLabelOffset + layout.largestTick.y / 2});
+            occupied = along + half + labelGap;
         }
-        if (vertical) {
+
+        if (vertical)
             mesh.stroke({{left, top}, {left, bottom}}, foreground, width, clip);
-            style.textAlign = TextAlign::left;
-            paintText(decodeUtf8(axis.title), style, {{left, top - 1.7f * font}, {right, top - 0.6f * font}}, clip);
-        } else {
+        else
             mesh.stroke({{left, bottom}, {right, bottom}}, foreground, width, clip);
-            paintText(decodeUtf8(axis.title), style, {{left, bottom + font + 5}, {right, bottom + 2.1f * font + 5}}, clip);
+        const auto& title = layout.title;
+        const auto minX = plot.start.x + plotPadding + title.size.x / 2;
+        const auto maxX = plot.end.x - plotPadding - title.size.x / 2;
+        if (!title.text.empty() && minX <= maxX) {
+            const auto desired = vertical ? left + title.size.x / 2 : (left + right) / 2;
+            const auto centerY = vertical ? top - layout.largestTick.y / 2 - labelGap - title.size.y / 2
+                                          : bottom + xTitleOffset + title.size.y / 2;
+            paintLabel(title, {std::clamp(desired, minX, maxX), centerY});
         }
     }
 
@@ -1036,36 +1148,8 @@ private:
         const auto spacing = style.letterSpacing.value_or(0);
         const auto chain = fonts.resolve(style.fontFamilies);
         std::vector<SelectedGlyph> glyphs;
-        glyphs.reserve(content.size());
         auto* columns = field && writable ? &field->caretColumns : nullptr;
-        if (columns) {
-            columns->reserve(content.size() + 1);
-            columns->push_back(0);
-        }
-        float width = 0;
-        SelectedGlyph previous;
-        for (auto code : content) {
-            if (code == U'\r' || code == U'\n' || code == U'\t')
-                code = U' ';
-            auto selected = resolveGlyph(code, chain);
-            if (selected.glyph) {
-                if (!glyphs.empty()) {
-                    width += spacing;
-                    // Place the caret halfway across the added space.
-                    if (columns)
-                        columns->back() += spacing * 0.5f;
-                }
-                selected.x = width;
-                if (previous.glyph && selected.fontIndex == previous.fontIndex)
-                    selected.x += size * chain[selected.fontIndex]->data->kern(previous.glyph->codepoint,
-                                                                              selected.glyph->codepoint);
-                width = selected.x + size * selected.glyph->advance;
-                glyphs.push_back(selected);
-            }
-            if (columns)
-                columns->push_back(width);
-            previous = selected;
-        }
+        const auto width = layoutGlyphs(content, chain, size, spacing, glyphs, columns);
         float cursor = box.start.x;
         const float available = box.end.x - box.start.x;
         const float caretWidth = std::min(available, 1 / transform.scale.x);
