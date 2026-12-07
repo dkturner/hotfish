@@ -226,18 +226,22 @@ void bindCanvas(py::module_& root) {
         .def_readwrite("transition_duration", &Style::transitionDuration, HF_DOC(hotfish::canvas::Style::transitionDuration));
     py::class_<StyleRule>(module, "StyleRule", HF_DOC(hotfish::canvas::StyleRule))
         .def(py::init([](std::string name, Style style, bool hover, bool active, std::string tag, bool focus,
-                         std::optional<bool> visibility) {
-            return StyleRule{std::move(name), hover, std::move(style), active, std::move(tag), focus, visibility};
+                         std::optional<bool> visibility, std::optional<std::string> seriesName, bool negative) {
+            return StyleRule{std::move(name), hover, std::move(style), active, std::move(tag), focus, visibility,
+                             std::move(seriesName), negative};
         }), py::arg("class_name"), py::arg("style"), py::kw_only(),
             py::arg("hover") = false, py::arg("active") = false, py::arg("tag_name") = "",
-            py::arg("focus") = false, py::arg("visibility") = py::none())
+            py::arg("focus") = false, py::arg("visibility") = py::none(),
+            py::arg("series_name") = py::none(), py::arg("negative") = false)
         .def_readwrite("class_name", &StyleRule::className, HF_DOC(hotfish::canvas::StyleRule::className))
         .def_readwrite("tag_name", &StyleRule::tagName, HF_DOC(hotfish::canvas::StyleRule::tagName))
         .def_readwrite("style", &StyleRule::style, HF_DOC(hotfish::canvas::StyleRule::style))
         .def_readwrite("hover", &StyleRule::hover, HF_DOC(hotfish::canvas::StyleRule::hover))
         .def_readwrite("active", &StyleRule::active, HF_DOC(hotfish::canvas::StyleRule::active))
         .def_readwrite("focus", &StyleRule::focus, HF_DOC(hotfish::canvas::StyleRule::focus))
-        .def_readwrite("visibility", &StyleRule::visibility, HF_DOC(hotfish::canvas::StyleRule::visibility));
+        .def_readwrite("visibility", &StyleRule::visibility, HF_DOC(hotfish::canvas::StyleRule::visibility))
+        .def_readwrite("series_name", &StyleRule::seriesName)
+        .def_readwrite("negative", &StyleRule::negative);
     py::class_<SourceLocation>(module, "SourceLocation", HF_DOC(hotfish::canvas::SourceLocation))
         .def_readonly("file", &SourceLocation::file, HF_DOC(hotfish::canvas::SourceLocation::file))
         .def_readonly("line", &SourceLocation::line, HF_DOC(hotfish::canvas::SourceLocation::line))
@@ -259,19 +263,22 @@ void bindCanvas(py::module_& root) {
         .value("X", PlotAxis::Dimension::x).value("Y", PlotAxis::Dimension::y);
     py::enum_<PlotSeries::Kind>(module, "PlotMark")
         .value("LINE", PlotSeries::Kind::line).value("AREA", PlotSeries::Kind::area)
-        .value("SCATTER", PlotSeries::Kind::scatter);
+        .value("SCATTER", PlotSeries::Kind::scatter).value("BAR", PlotSeries::Kind::bar)
+        .value("COLUMN", PlotSeries::Kind::column);
     py::class_<Plot, Container>(module, "Plot", "A chart bound to an ordered list of records.")
         .def_readonly("data_binding", &Plot::dataBinding);
-    py::class_<PlotAxis, Node>(module, "PlotAxis", "A numeric axis with automatic scaling and tick labels.")
+    py::class_<PlotAxis, Node>(module, "PlotAxis", "A plot axis with automatic scaling and tick labels.")
         .def_readonly("dimension", &PlotAxis::dimension)
         .def_readonly("source_binding", &PlotAxis::sourceBinding)
         .def_readonly("label", &PlotAxis::label)
         .def_readwrite("formatter_binding", &PlotAxis::formatterBinding)
         .def_readwrite("formatter", &PlotAxis::formatter);
-    py::class_<PlotSeries, Node>(module, "PlotSeries", "A layer of line, area, or scatter marks.")
+    py::class_<PlotSeries, Node>(module, "PlotSeries", "A layer of line, area, scatter, bar, or column marks.")
         .def_readonly("kind", &PlotSeries::kind)
         .def_readonly("fields", &PlotSeries::fields)
-        .def_readonly("label", &PlotSeries::label);
+        .def_readonly("label", &PlotSeries::label)
+        .def_readwrite("series_binding", &PlotSeries::seriesBinding)
+        .def_readwrite("stack", &PlotSeries::stack);
 
     node.def_property_readonly("id", &Node::id, HF_DOC(hotfish::canvas::Node::id))
         .def_readwrite("position", &Node::position, HF_DOC(hotfish::canvas::Node::position))

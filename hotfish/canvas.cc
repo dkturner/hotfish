@@ -348,14 +348,28 @@ void loadStyle(Canvas& canvas, const std::filesystem::path& file) {
         } else if (selector.ends_with(":hidden")) {
             selector.remove_suffix(7);
             rule.visibility = false;
+        } else if (selector.ends_with(":negative")) {
+            selector.remove_suffix(9);
+            rule.negative = true;
+        }
+        if (auto attribute = selector.find("[series="); attribute != selector.npos) {
+            auto value = selector.substr(attribute + 8);
+            if (value.size() < 4 || (value.front() != '\'' && value.front() != '"') ||
+                quotedEnd(value, 0, source) != value.size() - 2 || !value.ends_with(']'))
+                fail(source, "expected a quoted series name in [series=...]");
+            rule.seriesName = value.substr(1, value.size() - 3);
+            selector = selector.substr(0, attribute);
         }
         const bool root = selector == "canvas";
         if (root && (rule.hover || rule.active || rule.focus))
             fail(source, "the canvas selector does not support input states");
+        if (root && (rule.negative || rule.seriesName))
+            fail(source, "the canvas selector does not support plot states");
         const bool classSelector = selector.starts_with('.');
         if (classSelector)
             selector.remove_prefix(1);
-        if (selector.empty() || selector.find_first_not_of(cssNameCharacters) != selector.npos)
+        if ((selector.empty() && (classSelector || (!rule.seriesName && !rule.negative))) ||
+            selector.find_first_not_of(cssNameCharacters) != selector.npos)
             fail(source, "expected a tag or class selector");
         (classSelector ? rule.className : rule.tagName) = selector;
         auto& parsed = rules.emplace_back(Rule{std::move(rule), source, root, {}});
@@ -528,7 +542,8 @@ private:
         }
 
         auto* parent = stack.back().container;
-        const bool plotChild = name == "axis" || name == "line" || name == "area" || name == "scatter";
+        const bool plotChild = name == "axis" || name == "line" || name == "area" || name == "scatter" ||
+                               name == "bar" || name == "column";
         if (!parent || (name == "point") != (dynamic_cast<Polyline*>(parent) != nullptr) ||
             plotChild != (dynamic_cast<Plot*>(parent) != nullptr))
             fail(location, "invalid parent for " + std::string(name));
@@ -557,6 +572,8 @@ private:
             element.node = series = &parent->add<PlotSeries>();
             if (name == "area") series->kind = PlotSeries::Kind::area;
             if (name == "scatter") series->kind = PlotSeries::Kind::scatter;
+            if (name == "bar") series->kind = PlotSeries::Kind::bar;
+            if (name == "column") series->kind = PlotSeries::Kind::column;
         } else
             fail(location, "unsupported element '" + std::string(name) + "'");
         auto& node = *element.node;
@@ -600,8 +617,14 @@ private:
                     fail(location, "plot points require two comma-separated bindings");
                 series->fields = {std::string(bindingPath(trim(value.substr(0, comma)), location)),
                                   std::string(bindingPath(trim(value.substr(comma + 1)), location))};
-            } else if (series && series->kind == PlotSeries::Kind::scatter && key == "label")
+            } else if (series && key == "label")
                 series->label = value;
+            else if (series && key == "series") {
+                value = trim(value);
+                series->seriesBinding = value.starts_with("${") ? bindingPath(value, location) : value;
+                detail::validatePath(series->seriesBinding, location);
+            } else if (series && (detail::isBar(series->kind) || series->kind == PlotSeries::Kind::area) && key == "stack")
+                series->stack = trim(value);
             else
                 fail(location, "unsupported " + std::string(name) + " attribute '" + std::string(key) + "'");
         }
@@ -647,6 +670,8 @@ public:
         node(plot);
         add(plot.dataBinding, BindingType::list, plot.source);
         const auto prefix = plot.dataBinding + "[].";
+        const auto categoryAxis = detail::plotCategoryAxis(plot);
+        auto fieldType = [&](std::size_t axis) { return categoryAxis == axis ? BindingType::text : BindingType::number; };
         std::array<bool, 2> axes{};
         for (const auto& child : plot.children) {
             visibility(*child);
@@ -655,15 +680,18 @@ public:
                 auto& declared = axes[axis->dimension == PlotAxis::Dimension::y];
                 if (std::exchange(declared, true))
                     fail(axis->source, "a plot can declare each axis only once");
-                add(axis->sourceBinding, BindingType::number, axis->source, prefix);
-                if (!axis->formatter && !axis->formatterBinding.empty())
+                const auto dimension = axis->dimension == PlotAxis::Dimension::y ? 1u : 0u;
+                add(axis->sourceBinding, fieldType(dimension), axis->source, prefix);
+                if (categoryAxis != dimension && !axis->formatter && !axis->formatterBinding.empty())
                     add(axis->formatterBinding, BindingType::formatter, axis->source);
             } else if (const auto* series = dynamic_cast<const PlotSeries*>(child.get())) {
-                for (const auto& field : series->fields)
-                    add(field, BindingType::number, series->source, prefix);
+                for (std::size_t i = 0; i < series->fields.size(); ++i)
+                    add(series->fields[i], fieldType(i), series->source, prefix);
+                if (!series->seriesBinding.empty())
+                    add(series->seriesBinding, BindingType::text, series->source, prefix);
                 textBindings(series->label, series->source, prefix);
             } else {
-                fail(child->source, "a plot only accepts axis, line, area, and scatter children");
+                fail(child->source, "a plot only accepts axis, line, area, scatter, bar, and column children");
             }
         }
     }

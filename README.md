@@ -327,7 +327,40 @@ the displayed labels while the plot uses the original numeric values for positio
 In the HTML editor's Preview data tab, provide an `Intl.NumberFormat` configuration at the same
 path, such as `"formatPopulation": {"locale": "en-US", "options": {"maximumFractionDigits": 0}}`.
 
-Series draw in XML order. Lines and areas connect records in list order, and areas fill to zero. A missing or non-finite coordinate leaves a gap in a line or area and omits the scatter point. A scatter `label` appears when the pointer is near a marker. Use the `plot`, `axis`, `line`, `area`, and `scatter` CSS selectors or a `class` on any of those elements. [Canvas CSS reference][canvas-css]
+Series draw in XML order. Lines and areas connect records in list order, areas fill to zero by default, and
+`<scatter>` draws independent markers. A missing or non-finite coordinate leaves a gap in a line or
+area and omits the scatter point.
+
+### Bars, columns, and named series
+
+`<bar>` takes a numeric X coordinate and a categorical Y coordinate. `<column>` takes a categorical
+X coordinate and a numeric Y coordinate. Use one bar orientation per plot. Categories run from
+top to bottom for bars and left to right for columns. Canvas merges the series' category orders,
+inserting missing categories where the other series place them. Ties and contradictory orders use
+first-seen order.
+
+```xml
+<plot data="${population}">
+  <axis name="X" source="${people}" label="Population"/>
+  <axis name="Y" source="${ageBand}" label="Age"/>
+  <bar points="${people},${ageBand}" series="${group}" stack="population"/>
+</plot>
+```
+
+Use the same `stack` name on bars or columns that should share a stack. Positive and negative
+values build independently from zero, so signed counts can form a population pyramid. Omit
+`stack` for side-by-side series. Each bar series uses its last finite record for any repeated
+category.
+
+Areas also accept a named `stack`. Their filled bands follow the totals of the earlier areas in
+the same stack. Canvas interpolates between samples where series use different positions and
+keeps explicit data gaps open. Positive and negative areas build separately from zero. Area
+stacks and bar or column stacks are independent.
+
+The optional `series` binding groups records by name for bars, columns, lines, areas, and scatter.
+Each named line or area connects only its own records. Names appear in mark tooltips and can be
+matched by CSS. The optional `label` accepts record bindings for custom tooltip text.
+[Canvas CSS reference][canvas-css]
 
 ## Tensor compute
 

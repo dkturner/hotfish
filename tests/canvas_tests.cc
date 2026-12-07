@@ -184,6 +184,69 @@ int main(int argc, char** argv) {
         }
     };
 
+    "merges sparse category orders and keeps conflicting orders deterministic"_test = [] {
+        using hotfish::canvas::detail::mergePlotCategories;
+        expect(mergePlotCategories({{"Young", "Older"}, {"Adult", "Older"}, {"Young", "Adult"}},
+                                   {"Unknown"}) == std::vector<std::string_view>{"Young", "Adult", "Older", "Unknown"});
+        expect(mergePlotCategories({{"A", "B", "A"}, {"B", "A"}}) == std::vector<std::string_view>{"A", "B"});
+        const PlotScale ages({"Young", "Adult", "Older"}, true);
+        expect(ages.ticks.front().label == "Older" && ages.ticks.back().label == "Young");
+        expect(ages.ticks.front().position > 0 && ages.ticks.back().position < 1);
+    };
+
+    "stacks positive and negative bars independently"_test = [] {
+        hotfish::canvas::detail::PlotStack stack;
+        expect(stack.add(6) == std::array{0.0, 6.0});
+        expect(stack.add(-7) == std::array{0.0, -7.0});
+        expect(stack.add(2) == std::array{6.0, 8.0});
+        expect(stack.add(-4) == std::array{-7.0, -11.0});
+    };
+
+    "stacks area bands at shared positions using separate signed baselines"_test = [] {
+        const auto bands = hotfish::canvas::detail::stackPlotAreas({
+            {{0, 4}, {2, 8}}, {{1, 2}, {2, 2}}, {{0, -3}, {2, -7}}, {{1, -2}, {2, -2}}
+        });
+        expect(eq(bands[1].size(), std::size_t{1})) << fatal;
+        expect(eq(bands[3].size(), std::size_t{1})) << fatal;
+        expect(bands[1][0].base == std::array{6.0, 8.0});
+        expect(bands[1][0].top == std::array{8.0, 10.0});
+        expect(bands[3][0].base == std::array{-5.0, -7.0});
+        expect(bands[3][0].top == std::array{-7.0, -9.0});
+        expect(bands[3][0].negative);
+    };
+
+    "splits stacked areas at zero crossings and explicit data gaps"_test = [] {
+        const auto missing = std::numeric_limits<double>::quiet_NaN();
+        const auto bands = hotfish::canvas::detail::stackPlotAreas({
+            {{0, -2}, {2, 2}, {3, missing}, {4, 4}, {5, 4}}, {{0, 1}, {5, 1}}
+        });
+        expect(eq(bands[0].size(), std::size_t{3})) << fatal;
+        expect(eq(bands[1].size(), std::size_t{4})) << fatal;
+        expect(bands[0][0].negative && !bands[0][1].negative);
+        expect(bands[0][0].end == 1 && bands[0][1].start == 1);
+        expect(bands[1][1].base == std::array{0.0, 2.0});
+        expect(bands[1][2].start == 2 && bands[1][2].end == 4);
+        expect(bands[1][2].base == std::array{0.0, 0.0});
+        expect(bands[1][3].top == std::array{5.0, 5.0});
+    };
+
+    "applies CSS by series name and sign"_test = [] {
+        PlotSeries bar;
+        bar.classes = {"population"};
+        const Color red{1, 0, 0, 1}, green{0, 1, 0, 1}, blue{0, 0, 1, 1};
+        const std::array rules{
+            StyleRule{.style = {.background = green}, .tagName = "bar", .seriesName = "Group A"},
+            StyleRule{.className = "population", .style = {.background = blue}},
+            StyleRule{.style = {.background = red}, .negative = true},
+        };
+        auto style = [&](std::string_view name, bool negative) {
+            return hotfish::canvas::detail::resolveStyle(bar, "bar", {}, rules, false, false, false, true, {}, name, negative);
+        };
+        expect(style("Group A", false).background == green);
+        expect(style("Group B", false).background == blue);
+        expect(style("Group A", true).background == red);
+    };
+
     "loads the Canvas sample with typed binding requirements"_test = [] {
         auto canvas = Canvas::load(std::filesystem::path(HOTFISH_CANVAS_TEST_ASSETS) / "canvas-ui.xml");
         expect(canvas->scale == Scale::bestfit);

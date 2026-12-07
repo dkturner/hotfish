@@ -43,7 +43,7 @@ empty. The same positioning rules apply to numeric bindings and to points inside
 
 ## Selectors and precedence
 
-Use one tag or one class per rule. Styled tags include `canvas`, `rectangle`, `text`, `input`, `polyline`, `plot`, `axis`, `line`, `area`, and `scatter`. Classes come from the XML `class` attribute. Tags and classes can take one state suffix. `:hover` matches nodes under the pointer, `:active` matches the pressed control while the pointer is inside it, and `:focus` matches the text input with keyboard focus. `:visible` and `:hidden` match the element's own visibility value. The root `canvas` tag accepts the two visibility states.
+Use one tag or one class per rule. Styled tags include `canvas`, `rectangle`, `text`, `input`, `polyline`, `plot`, `axis`, `line`, `area`, `scatter`, `bar`, and `column`. Classes come from the XML `class` attribute. Tags and classes can take one state suffix. `:hover` matches nodes under the pointer, `:active` matches the pressed control while the pointer is inside it, and `:focus` matches the text input with keyboard focus. `:visible` and `:hidden` match the element's own visibility value. The root `canvas` tag accepts the two visibility states. Plot marks also support `:negative` and named series selectors.
 
 The precedence from weakest to strongest is tag, class, tag with a state, and class with a state. Later rules win within each group. Styles set directly on a node in C++ or Python override matching rules. `color`, `font-family`, `font-size`, `letter-spacing`, and `text-align` inherit from the parent.
 
@@ -97,7 +97,10 @@ Gradients run top to bottom by default. For another direction, put an angle in d
 
 ## Plot styling
 
-`plot` accepts the rectangle background, border, radius, and shadow properties. On an explicitly declared `axis`, `color`, `font-size`, and `stroke-width` style the labels and grid. `color` styles the series, `background` fills an `area`, and `stroke-width` sets the `line` width or the `scatter` marker radius.
+`plot`, `bar`, and `column` accept the rectangle background, border, radius, and shadow properties.
+On an explicitly declared `axis`, `color`, `font-size`, and `stroke-width` style the labels and grid.
+`color` sets the line stroke, scatter marker, and default area, bar, or column fill. `background`
+sets an explicit fill. `stroke-width` sets line width or scatter marker radius.
 
 ```css
 plot { background: #f2f5ff; border-radius: 8px; }
@@ -105,7 +108,16 @@ axis { color: #354354; font-size: 12px; }
 line { color: #3157a8; stroke-width: 2px; }
 area { background: #3157a830; }
 scatter { color: #3157a8; stroke-width: 3px; }
+bar[series="Women"] { background: #3157a8; }
+bar[series="Men"]:negative { background: #c45b49; }
+line:negative { color: #c45b49; }
+area:negative { background: #c45b4960; }
 ```
+
+`[series="name"]` matches the label supplied by the XML `series` binding and can qualify a tag or
+class. Selectors with a series name take precedence over ordinary tag and class selectors within
+the same state. `:negative` uses the value axis, which is X for horizontal bars and Y for columns
+and ordinary numeric plots. Lines and areas switch styles at zero, including between data points.
 
 ## Visibility transitions
 

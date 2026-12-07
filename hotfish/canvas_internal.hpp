@@ -198,7 +198,8 @@ inline std::string interpolateText(std::string_view text, const PropertyValue& s
 
 inline Style resolveStyle(const Node& node, std::string_view tag, const Style& inherited,
                           std::span<const StyleRule> rules, bool hovered, bool active, bool focused = false,
-                          bool visible = true, const PropertyValue& scope = {}) {
+                          bool visible = true, const PropertyValue& scope = {}, std::string_view seriesName = {},
+                          bool negative = false) {
     std::span<const std::string> classes = node.classes;
     std::vector<std::string> expanded;
     if (std::ranges::any_of(classes, [](const auto& name) { return name.find("${") != name.npos; })) {
@@ -217,22 +218,39 @@ inline Style resolveStyle(const Node& node, std::string_view tag, const Style& i
 
     auto result = inheritedStyle(inherited);
     // Apply rules in specificity order. Source order breaks ties.
-    for (bool stateRule : {false, true}) {
-        for (bool classRule : {false, true}) {
-            for (const auto& rule : rules) {
-                const bool hasClass = !rule.className.empty();
-                if ((rule.hover || rule.active || rule.focus || rule.visibility.has_value()) != stateRule ||
-                    (rule.hover && !hovered) || (rule.active && !active) || (rule.focus && !focused) ||
-                    (rule.visibility && *rule.visibility != visible) || hasClass != classRule)
-                    continue;
-                const bool matches = hasClass ? std::ranges::find(classes, rule.className) != classes.end()
-                                               : rule.tagName == tag;
-                if (matches)
-                    overlayStyle(result, rule.style);
-            }
+    for (int specificity = 0; specificity < 8; ++specificity) {
+        for (const auto& rule : rules) {
+            const bool hasClass = !rule.className.empty();
+            const bool stateRule = rule.hover || rule.active || rule.focus || rule.visibility || rule.negative;
+            if (specificity != 4 * stateRule + 2 * rule.seriesName.has_value() + hasClass ||
+                (rule.hover && !hovered) || (rule.active && !active) || (rule.focus && !focused) ||
+                (rule.visibility && *rule.visibility != visible) || (rule.negative && !negative) ||
+                (rule.seriesName && (seriesName.empty() || *rule.seriesName != seriesName)))
+                continue;
+            const bool matches = hasClass ? std::ranges::find(classes, rule.className) != classes.end()
+                : rule.tagName == tag || (rule.tagName.empty() && (rule.seriesName || rule.negative));
+            if (matches)
+                overlayStyle(result, rule.style);
         }
     }
     overlayStyle(result, node.style);
+    return result;
+}
+
+inline bool isBar(PlotSeries::Kind kind) {
+    return kind == PlotSeries::Kind::bar || kind == PlotSeries::Kind::column;
+}
+
+inline std::optional<std::size_t> plotCategoryAxis(const Plot& plot) {
+    std::optional<std::size_t> result;
+    for (const auto& child : plot.children) {
+        const auto* series = dynamic_cast<const PlotSeries*>(child.get());
+        if (!series || !isBar(series->kind)) continue;
+        const std::size_t axis = series->kind == PlotSeries::Kind::bar ? 1 : 0;
+        if (result && *result != axis)
+            fail(series->source, "a plot cannot mix horizontal bars and vertical columns");
+        result = axis;
+    }
     return result;
 }
 

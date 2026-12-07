@@ -252,6 +252,43 @@ class PythonBindings(unittest.TestCase):
                     with self.assertRaisesRegex(RuntimeError, error):
                         canvas.Canvas.load(path)
 
+    def test_canvas_categorical_plot_xml(self):
+        with tempfile.TemporaryDirectory() as directory:
+            document = Path(directory) / "chart.xml"
+            document.write_text(
+                '<canvas stylesheet="chart.css"><plot data="${rows}">'
+                '<axis name="Y" source="${age}"/><bar points="${people},${age}" series="${group}" stack="pop"/>'
+                '</plot></canvas>', encoding="utf-8")
+            document.with_suffix(".css").write_text(
+                'bar[series="Group A"]:negative { background: red; } :negative { color: blue; }',
+                encoding="utf-8")
+            ui = canvas.Canvas.load(document)
+            bar = ui.children[0].children[1]
+            self.assertEqual((bar.kind, bar.fields, bar.series_binding, bar.stack),
+                             (canvas.PlotMark.BAR, ["people", "age"], "group", "pop"))
+            rule = ui.stylesheet[0]
+            self.assertEqual((rule.tag_name, rule.series_name, rule.negative), ("bar", "Group A", True))
+            self.assertTrue(ui.stylesheet[1].negative)
+            requirements = {(item.path, item.type) for item in ui.binding_requirements()}
+            self.assertIn(("rows[].age", canvas.BindingType.TEXT), requirements)
+            self.assertIn(("rows[].group", canvas.BindingType.TEXT), requirements)
+            self.assertIn(("rows[].people", canvas.BindingType.NUMBER), requirements)
+
+            document.write_text('<canvas><plot data="${rows}"><bar points="${x},${y}"/>'
+                                '<column points="${x},${y}"/></plot></canvas>', encoding="utf-8")
+            with self.assertRaisesRegex(RuntimeError, "mix horizontal bars and vertical columns"):
+                canvas.Canvas.load(document)
+
+    def test_canvas_stacked_area_xml(self):
+        with tempfile.TemporaryDirectory() as directory:
+            document = Path(directory) / "area.xml"
+            document.write_text(
+                '<canvas><plot data="${rows}"><area points="${year},${value}" '
+                'series="${group}" stack="totals"/></plot></canvas>', encoding="utf-8")
+            area = canvas.Canvas.load(document).children[0].children[0]
+            self.assertEqual((area.kind, area.stack, area.series_binding),
+                             (canvas.PlotMark.AREA, "totals", "group"))
+
     def test_canvas_tag_selectors(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)
@@ -930,6 +967,67 @@ def render_plot_test(device, holder):
     if offscreen:
         rgba = memoryview(pixels.view.buffer.get_data()).cast("f")
         assert any(rgba[::4]), "Canvas did not render into the offscreen target"
+        render_stacked_plot_test(device, holder)
+
+
+def render_stacked_plot_test(device, holder):
+    rows = [
+        {"age": "Young", "group": "Group A", "people": 8},
+        {"age": "Older", "group": "Group A", "people": 6},
+        {"age": "Young", "group": "Group B", "people": -9},
+        {"age": "Adult", "group": "Group B", "people": -5},
+        {"age": "Older", "group": "Group B", "people": -4},
+        {"age": "Young", "group": "Group C", "people": 3},
+        {"age": "Young", "group": "Group D", "people": -4},
+    ]
+    for mark in ("bar", "column", "area"):
+        horizontal = mark == "bar"
+        category_field = "position" if mark == "area" else "age"
+        points = "${people},${age}" if horizontal else f"${{{category_field}}},${{people}}"
+        measure = "X" if horizontal else "Y"
+        category = "Y" if horizontal else "X"
+        values = rows
+        if mark == "area":
+            positions = {"Young": 0, "Adult": 1, "Older": 2}
+            values = [dict(row, position=positions[row["age"]]) for row in rows]
+            values.extend((
+                {"position": 2, "group": "Group C", "people": 3},
+                {"position": 2, "group": "Group D", "people": -4},
+            ))
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "chart.xml"
+            path.write_text(
+                '<canvas vsize="320,180" stylesheet="chart.css"><plot data="${rows}">'
+                f'<axis name="{measure}" source="${{people}}" formatter="${{label}}" label=""/>'
+                f'<axis name="{category}" source="${{{category_field}}}" label=""/>'
+                f'<{mark} points="{points}" series="${{group}}" stack="population"/>'
+                '</plot></canvas>', encoding="utf-8")
+            path.with_suffix(".css").write_text(
+                f'{mark} {{ background: blue; }} {mark}[series="Group A"] {{ background: #00ff00; }} '
+                ':negative { background: red; }', encoding="utf-8")
+            document = canvas.Canvas.load(path)
+        target = holder.allocate_image(320, 180, format=direct.ImageFormat.RGBA_FLOAT32)
+        pixels = tensor.Tensor(holder, (180, 320, 4), host_visible=True)
+        render_pass = holder.add_render_pass(target)
+        scene, layer, destination = (render_pass.add_subpass() for _ in range(3))
+        renderer = canvas.CanvasRenderer(document, holder, scene, layer, destination)
+        ticks = []
+
+        def format_tick(value):
+            ticks.append(value)
+            return f"{value:g}"
+
+        with direct.DrawScope(device) as frame:
+            renderer.update(frame, {"rows": values, "label": format_tick})
+            frame.render_pass(render_pass)
+            renderer.draw(frame)
+            tensor.copy_from_image(frame, target, pixels.view)
+        device.wait_idle()
+        assert min(ticks) <= -13 and max(ticks) >= 11, (mark, ticks)
+        rgba = memoryview(pixels.view.buffer.get_data()).cast("f")
+        colors = {tuple(channel > 0.95 for channel in pixel)
+                  for pixel in zip(rgba[::4], rgba[1::4], rgba[2::4])}
+        assert {(True, False, False), (False, True, False), (False, False, True)} <= colors, (mark, colors)
 
 
 def render():

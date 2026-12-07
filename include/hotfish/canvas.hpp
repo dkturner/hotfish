@@ -196,6 +196,8 @@ struct StyleRule {
     std::string tagName;    ///< Element tag matched when the class name is empty.
     bool focus = false;    ///< Restrict the rule to the text field with keyboard focus.
     std::optional<bool> visibility; ///< Restrict the rule to visible or hidden elements.
+    std::optional<std::string> seriesName; ///< Restrict the rule to a named plot series.
+    bool negative = false; ///< Restrict the rule to negative plot values.
 };
 
 /// The root of a declarative 2D overlay tree.
@@ -278,10 +280,12 @@ struct PlotAxis final : Node {
 
 /// One layer of marks, rendered in the order in which it appears in the plot.
 struct PlotSeries final : Node {
-    enum class Kind { line, area, scatter };
+    enum class Kind { line, area, scatter, bar, column };
     Kind kind = Kind::line;
     std::array<std::string, 2> fields; ///< X and Y field paths relative to each record.
-    std::string label; ///< Scatter tooltip with optional `${path}` expressions evaluated per record.
+    std::string label; ///< Tooltip with optional `${path}` expressions evaluated per record.
+    std::string seriesBinding; ///< Record field that names and groups the series.
+    std::string stack; ///< Shared stack name for bars, columns, or areas. Empty keeps the series separate.
     void accept(NodeVisitor& visitor) const override { visitor.visit(*this); }
 };
 

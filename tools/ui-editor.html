@@ -938,9 +938,18 @@ input:focus { border: 1px solid var(--accent); }
     .fill { background: var(--hf-background, transparent); }
     hf-area .fill { background: var(--hf-background, color-mix(in srgb, currentColor 22%, transparent)); }
     hf-axis { color: #263345; }
-    hf-line, hf-area, hf-scatter { color: #2b6ecf; }
+    hf-line, hf-area, hf-scatter, hf-bar, hf-column { color: var(--plot-color, #2b6ecf); pointer-events: none; }
+    .bar-mark {
+      position: absolute;
+      box-sizing: border-box;
+      background: var(--hf-background, currentColor);
+      border: var(--hf-border, none);
+      border-radius: var(--hf-radius, 0);
+      box-shadow: var(--hf-shadow, none);
+      pointer-events: auto;
+    }
     polyline { fill: none; stroke: currentColor; stroke-width: var(--hf-stroke, 1px); stroke-linejoin: round; }
-    hf-line polyline { stroke-width: var(--hf-stroke, 2px); }
+    hf-line polyline { stroke-width: var(--hf-stroke, 2px); pointer-events: stroke; }
     line { stroke: currentColor; stroke-width: var(--hf-stroke, 1px); }
     .gridline { opacity: .18; }
     svg text { fill: currentColor; font: inherit; letter-spacing: inherit; }
@@ -950,7 +959,7 @@ input:focus { border: 1px solid var(--accent); }
     canvas: ["rectangle", "text", "input", "polyline", "plot"],
     rectangle: ["rectangle", "text", "input", "polyline", "plot"],
     polyline: ["point"],
-    plot: ["axis", "line", "area", "scatter"]
+    plot: ["axis", "line", "area", "scatter", "bar", "column"]
   };
   const cssProperties = new Map([
     ["background", "--hf-background"], ["border", "--hf-border"], ["border-radius", "--hf-radius"],
@@ -975,14 +984,19 @@ input:focus { border: 1px solid var(--accent); }
       const fail = message => { throw new Error(`Line ${line}. ${message}`); };
       if (!match) fail("Expected a complete CSS rule.");
       offset = block.lastIndex;
-      const parts = /^(\.?)([\w-]+)(?::(hover|active|focus|visible|hidden))?$/.exec(match[1].trim());
-      if (!parts) fail("Use a single tag or class and an optional Canvas state.");
-      const [, classSelector, name, state] = parts;
-      let selector = classSelector ? `.${CSS.escape(name)}` : `hf-${name}`;
+      const parts = /^(?:(\.?)([\w-]+))?(?:\[series=(?:"([^"]+)"|'([^']+)')\])?(?::(hover|active|focus|visible|hidden|negative))?$/.exec(match[1].trim());
+      if (!parts || (!parts[2] && !parts[3] && !parts[4] && parts[5] !== "negative")) {
+        fail("Use a Canvas tag, class, or plot selector.");
+      }
+      const [, classSelector, name, doubleQuoted, singleQuoted, state] = parts;
+      const series = doubleQuoted ?? singleQuoted;
+      let selector = !name ? "" : classSelector ? "." + CSS.escape(name) : "hf-" + name;
+      if (series !== undefined) selector += '[data-node][data-series="' + CSS.escape(series) + '"]';
       if (state) {
-        selector += "[data-node]";
-        if (state === "visible" || state === "hidden") selector += `[data-visible="${state === "visible"}"]`;
-        else selector += state === "focus" ? ":focus-within" : `:${state}`;
+        selector += "[data-node][data-node][data-node]";
+        if (state === "visible" || state === "hidden") selector += '[data-visible="' + (state === "visible") + '"]';
+        else if (state === "negative") selector += '[data-negative="true"]';
+        else selector += state === "focus" ? ":focus-within" : ":" + state;
       }
       const declarations = [];
       for (const rule of match[2].split(";")) {
@@ -1194,7 +1208,7 @@ input:focus { border: 1px solid var(--accent); }
     };
     measured.title = measure(axis.title);
     measured.ticks = scale.ticks.map(tick => {
-      const label = measure(axis.formatter?.format(tick.value) ?? tick.label);
+      const label = measure((!scale.categorical && axis.formatter) ? axis.formatter.format(tick.value) : tick.label);
       measured.width = Math.max(measured.width, label?.width ?? 0);
       measured.height = Math.max(measured.height, label?.height ?? 0);
       return label;
@@ -1208,7 +1222,7 @@ input:focus { border: 1px solid var(--accent); }
     const {left, top, right, bottom} = graph;
     const length = vertical ? bottom - top : right - left;
     const halfExtent = label => (vertical ? label?.height ?? 0 : label?.width ?? 0) / 2;
-    const lastStart = length - halfExtent(layout.ticks.at(-1));
+    const lastStart = length * (layout.scale.ticks.at(-1)?.position ?? 1) - halfExtent(layout.ticks.at(-1));
     let occupied = -Infinity;
     function display(label, x, y) {
       label.text.setAttribute("x", x);
@@ -1245,13 +1259,146 @@ input:focus { border: 1px solid var(--accent); }
     }
   }
 
-  function renderPlot(xml, node, width, height, context) {
-    const {resolve} = context;
-    const records = resolve(bindingPath(xml.getAttribute("data")) || "");
-    const rows = Array.isArray(records) ? records : [];
+  function plotMarkIsBar(name) {
+    return name === "bar" || name === "column";
+  }
+
+  function plotTextValue(value) {
+    return ["string", "number", "boolean"].includes(typeof value) ? String(value) : "";
+  }
+
+  function mergePlotCategories(orders, extra) {
+    const nodes = [];
+    const indices = new Map();
+    function indexOf(name) {
+      if (!indices.has(name)) {
+        indices.set(name, nodes.length);
+        nodes.push({name, after: new Set(), incoming: 0, emitted: false});
+      }
+      return indices.get(name);
+    }
+    for (const order of orders) {
+      const seen = new Set();
+      let previous = null;
+      for (const name of order) {
+        const index = indexOf(name);
+        if (seen.has(index)) continue;
+        seen.add(index);
+        if (previous !== null && !nodes[previous].after.has(index)) {
+          nodes[previous].after.add(index);
+          nodes[index].incoming++;
+        }
+        previous = index;
+      }
+    }
+    for (const name of extra) indexOf(name);
+    const ready = nodes.flatMap((node, index) => node.incoming ? [] : [index]).reverse();
+    const result = [];
+    let first = 0;
+    while (result.length < nodes.length) {
+      if (!ready.length) {
+        while (nodes[first].emitted) first++;
+        ready.push(first);
+      }
+      const {name, after} = nodes[ready.at(-1)];
+      nodes[ready.pop()].emitted = true;
+      result.push(name);
+      for (const index of after) {
+        if (nodes[index].emitted || --nodes[index].incoming !== 0) continue;
+        let left = 0, right = ready.length;
+        while (left < right) {
+          const center = (left + right) >>> 1;
+          if (ready[center] > index) left = center + 1;
+          else right = center;
+        }
+        ready.splice(left, 0, index);
+      }
+    }
+    return result;
+  }
+
+  function categoricalPlotScale(categories, reverse) {
+    const count = Math.max(categories.length, 1);
+    const ordered = reverse ? [...categories].reverse() : categories;
+    return {categorical: true, position: value => value / count,
+      ticks: ordered.map((label, index) => ({label, position: (index + 0.5) / count}))};
+  }
+
+  function stackPlotAreas(series) {
+    const positions = new Set();
+    const segments = series.map(points => {
+      const layer = [];
+      let run = [];
+      function add(first, last, negative) {
+        if (first[0] >= last[0]) return;
+        layer.push({first, last, negative});
+        positions.add(first[0]).add(last[0]);
+      }
+      function finish() {
+        run.sort((a, b) => a[0] - b[0]);
+        const points = run.filter((point, index) => point[0] !== run[index + 1]?.[0]);
+        for (let index = 1; index < points.length; index++) {
+          const a = points[index - 1], b = points[index];
+          const negative = a[1] < 0;
+          if (negative === (b[1] < 0)) {
+            add(a, b, negative);
+          } else {
+            const magnitude = Math.max(Math.abs(a[1]), Math.abs(b[1]));
+            const from = Math.abs(a[1]) / magnitude, to = Math.abs(b[1]) / magnitude;
+            const fraction = from / (from + to);
+            const crossing = [a[0] * (1 - fraction) + b[0] * fraction, 0];
+            add(a, crossing, negative);
+            add(crossing, b, !negative);
+          }
+        }
+        run = [];
+      }
+      for (const point of points) {
+        if (point.every(Number.isFinite)) run.push(point);
+        else finish();
+      }
+      finish();
+      return layer.sort((a, b) => a.first[0] - b.first[0]);
+    });
+
+    const ordered = [...positions].sort((a, b) => a - b);
+    const totals = ordered.slice(1).map(() => [[0, 0], [0, 0]]);
+    return segments.map(layer => {
+      const bands = [];
+      let current = 0;
+      for (let index = 0; index < totals.length && current < layer.length; index++) {
+        const start = ordered[index], end = ordered[index + 1];
+        while (current < layer.length && layer[current].last[0] <= start) current++;
+        if (current === layer.length || layer[current].first[0] > start) continue;
+        const {first, last, negative} = layer[current];
+        function accumulate(position, side) {
+          const span = last[0] - first[0];
+          const fraction = Number.isFinite(span) ? (position - first[0]) / span
+            : (position / 2 - first[0] / 2) / (last[0] / 2 - first[0] / 2);
+          const value = first[1] * (1 - fraction) + last[1] * fraction;
+          const sign = Number(negative);
+          const base = totals[index][side][sign];
+          const top = Math.min(Number.MAX_VALUE, Math.max(-Number.MAX_VALUE, base + value));
+          totals[index][side][sign] = top;
+          return {base, top};
+        }
+        bands.push({start, end, negative, first: accumulate(start, 0), last: accumulate(end, 1)});
+      }
+      return bands;
+    });
+  }
+
+  function collectPreviewPlot(xml, rows, resolve) {
+    const categoryAxes = new Set(Array.from(xml.children).filter(child => plotMarkIsBar(child.nodeName))
+      .map(child => child.nodeName === "bar" ? 1 : 0));
+    if (categoryAxes.size > 1) throw new Error("A plot cannot mix horizontal bars and vertical columns.");
+    const [categoryAxis = -1] = categoryAxes;
+    const measure = categoryAxis === 1 ? 0 : 1;
     const axes = [null, null];
     const ranges = [[], []];
+    const extra = [];
     const series = [];
+    const palette = new Map();
     for (const child of xml.children) {
       if (child.nodeName === "axis") {
         const axis = (child.getAttribute("name") || "").toLowerCase();
@@ -1261,23 +1408,111 @@ input:focus { border: 1px solid var(--accent); }
         axes[index] = child;
         const source = bindingPath(child.getAttribute("source"));
         if (!source) throw new Error("An axis requires a source binding.");
-        for (const row of rows) ranges[index].push(getValue(row, source));
-      } else {
-        const fields = (child.getAttribute("points") || "").split(",").map(bindingPath);
-        if (fields.length !== 2 || fields.some(field => !field)) throw new Error("Plot points require two bindings.");
-        if (!shown(child, resolve)) continue;
-        const points = rows.map(row => fields.map(field => getValue(row, field)));
-        for (const [x, y] of points) {
-          if (Number.isFinite(x) && Number.isFinite(y)) {
-            ranges[0].push(x);
-            ranges[1].push(y);
-            if (child.nodeName === "area") ranges[1].push(0);
+        for (const row of rows) {
+          const value = getValue(row, source);
+          if (index === categoryAxis) {
+            const category = plotTextValue(value);
+            if (category) extra.push(category);
+          } else {
+            ranges[index].push(value);
           }
         }
-        series.push({child, points});
+        continue;
+      }
+      const fields = (child.getAttribute("points") || "").split(",").map(bindingPath);
+      if (fields.length !== 2 || fields.some(field => !field)) throw new Error("Plot points require two bindings.");
+      if (child.hasAttribute("stack") && !plotMarkIsBar(child.nodeName) && child.nodeName !== "area") {
+        throw new Error("The stack attribute applies to bars, columns, and areas.");
+      }
+      if (!shown(child, resolve)) continue;
+      const attribute = child.getAttribute("series");
+      const seriesField = bindingPath(attribute) || attribute?.trim();
+      if (attribute !== null && !/^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*$/.test(seriesField || "")) {
+        throw new Error("A series requires a field name or binding.");
+      }
+      const groups = new Map();
+      for (const row of rows) {
+        const name = seriesField ? plotTextValue(getValue(row, seriesField)) : "";
+        if (!groups.has(name)) {
+          if (name && !palette.has(name)) palette.set(name, palette.size);
+          const layer = {child, name, paletteIndex: palette.get(name) ?? 0, samples: [], lane: 0};
+          groups.set(name, layer);
+          series.push(layer);
+        }
+        const coordinate = fields.map(field => getValue(row, field));
+        const category = categoryAxis >= 0 ? plotTextValue(coordinate[categoryAxis]) : "";
+        if (categoryAxis >= 0) coordinate[categoryAxis] = category ? 0 : Number.NaN;
+        groups.get(name).samples.push({row, coordinate, category, baseline: 0, value: coordinate[measure]});
       }
     }
+    const categories = categoryAxis < 0 ? [] : mergePlotCategories(series.map(layer =>
+      layer.samples.filter(sample => sample.coordinate.every(Number.isFinite)).map(sample => sample.category)), extra);
+    const indices = new Map(categories.map((name, index) => [name, index]));
+    const stackLanes = new Map();
+    let lanes = 0;
+    for (const layer of series) {
+      const bar = plotMarkIsBar(layer.child.nodeName);
+      let stack = null;
+      if (bar) {
+        const latest = new Map();
+        for (const sample of layer.samples)
+          if (sample.coordinate.every(Number.isFinite)) latest.set(sample.category, sample);
+        layer.samples = [...latest.values()];
+        const name = (layer.child.getAttribute("stack") || "").trim();
+        if (layer.samples.length && name) {
+          if (!stackLanes.has(name)) stackLanes.set(name, {lane: lanes++, totals: new Map()});
+          layer.lane = stackLanes.get(name).lane;
+          stack = stackLanes.get(name).totals;
+        } else if (layer.samples.length) {
+          layer.lane = lanes++;
+        }
+      }
+      for (const sample of layer.samples) {
+        if (!sample.coordinate.every(Number.isFinite)) continue;
+        if (categoryAxis >= 0) {
+          const index = indices.get(sample.category);
+          sample.coordinate[categoryAxis] = (categoryAxis === 1 ? categories.length - index - 1 : index) + 0.5;
+          if (stack) {
+            if (!stack.has(index)) stack.set(index, [0, 0]);
+            const totals = stack.get(index);
+            const sign = Number(sample.value < 0);
+            sample.baseline = totals[sign];
+            totals[sign] = Math.max(-Number.MAX_VALUE, Math.min(Number.MAX_VALUE, sample.baseline + sample.value));
+            sample.coordinate[measure] = totals[sign];
+          }
+        }
+        for (const dimension of [0, 1]) {
+          if (dimension !== categoryAxis) ranges[dimension].push(sample.coordinate[dimension]);
+        }
+        if (bar || layer.child.nodeName === "area") ranges[measure].push(0);
+      }
+    }
+    const areaStacks = new Map();
+    for (const layer of series) {
+      const stack = layer.child.getAttribute("stack")?.trim();
+      if (layer.child.nodeName !== "area" || !stack) continue;
+      if (!areaStacks.has(stack)) areaStacks.set(stack, []);
+      areaStacks.get(stack).push(layer);
+    }
+    for (const layers of areaStacks.values()) {
+      const bands = stackPlotAreas(layers.map(layer =>
+        layer.samples.map(({coordinate}) => [coordinate[1 - measure], coordinate[measure]])));
+      layers.forEach((layer, index) => {
+        layer.areaBands = bands[index];
+        for (const {first, last} of layer.areaBands) {
+          ranges[measure].push(first.base, first.top, last.base, last.top);
+        }
+      });
+    }
+    return {axes, ranges, series, categories, categoryAxis, measure, lanes};
+  }
 
+  function renderPlot(xml, node, width, height, context) {
+    const {resolve} = context;
+    const records = resolve(bindingPath(xml.getAttribute("data")) || "");
+    const rows = Array.isArray(records) ? records : [];
+    const content = collectPreviewPlot(xml, rows, resolve);
+    const {axes, ranges, categories, categoryAxis} = content;
     const clip = document.createElement("div");
     clip.className = "clip";
     node.append(clip);
@@ -1304,9 +1539,11 @@ input:focus { border: 1px solid var(--accent); }
         if (axis) axis.fontSize = parseFloat(getComputedStyle(axis.layer).fontSize);
       }
       const tickCount = (length, spacing) => Math.trunc(Math.min(8, Math.max(2, length / spacing)));
-      const y = measurePlotAxis(previewAxes[1], plotScale(ranges[1],
+      const scale = (dimension, count) => dimension === categoryAxis
+        ? categoricalPlotScale(categories, dimension === 1) : plotScale(ranges[dimension], count);
+      const y = measurePlotAxis(previewAxes[1], scale(1,
         tickCount(height, Math.max(32, (previewAxes[1]?.fontSize ?? 0) * 2.5))));
-      const x = measurePlotAxis(previewAxes[0], plotScale(ranges[0],
+      const x = measurePlotAxis(previewAxes[0], scale(0,
         tickCount(width - y.width, Math.max(52, (previewAxes[0]?.fontSize ?? 0) * 3.5))));
       const yHalf = y.height / 2;
       const yGutter = y.axis ? plotTickLength + (y.width > 0 ? y.width + plotLabelGap : 0) : 0;
@@ -1323,43 +1560,141 @@ input:focus { border: 1px solid var(--accent); }
       const graph = {left, top, right, bottom};
       paintPreviewAxis(x, frame, graph, false, xLabelOffset, xTitleOffset);
       paintPreviewAxis(y, frame, graph, true);
-      renderPlotSeries(series, {left, right, top, bottom}, x.scale, y.scale, rows, clip, frame, context);
+      renderPlotSeries(content, graph, x.scale, y.scale, clip, frame, context);
     });
   }
 
-  function renderPlotSeries(series, {left, right, top, bottom}, xScale, yScale, rows, clip, {width, height}, context) {
+  function renderPlotSeries({series, measure, lanes, categories}, {left, right, top, bottom}, xScale, yScale,
+                            clip, {width, height}, context) {
     const toX = value => left + (right - left) * xScale.position(value);
     const toY = value => bottom - (bottom - top) * yScale.position(value);
-    for (const {child, points} of series) {
-      const layer = previewNode(child, context);
-      place(layer, 0, 0, width, height);
-      const svg = svgElement("svg");
+    const baseline = (point, value) => measure === 0 ? [toX(value), point[1]] : [point[0], toY(value)];
+    const span = measure === 0 ? bottom - top : right - left;
+    const laneWidth = lanes && categories.length ? 0.8 * span / categories.length / lanes : 0;
+    const palette = ["#2b6ecf", "#d4663b", "#2b9970", "#946bc7", "#c29126", "#339ead"];
+    for (const {child, name, samples, lane, paletteIndex, areaBands} of series) {
+      const kind = child.nodeName;
+      const signs = [];
+      function markLayer(negative) {
+        const index = Number(negative);
+        if (!signs[index]) {
+          const layer = previewNode(child, context);
+          place(layer, 0, 0, width, height);
+          layer.dataset.negative = negative;
+          if (name) {
+            layer.dataset.series = name;
+            layer.setAttribute("role", "group");
+            layer.setAttribute("aria-label", name);
+          }
+          layer.style.setProperty("--plot-color", palette[paletteIndex % palette.length]);
+          clip.append(layer);
+          signs[index] = layer;
+        }
+        return signs[index];
+      }
+      function drawArea(layer, points) {
+        addPath(layer, points, {fill: true});
+        if (name) {
+          layer.lastElementChild.title = name;
+          layer.lastElementChild.style.pointerEvents = "auto";
+        }
+      }
+      if (areaBands) {
+        const pointAt = (position, value) => measure === 0 ? [toX(value), toY(position)] : [toX(position), toY(value)];
+        let previous = null;
+        let top = [], base = [];
+        function finish() {
+          if (previous) drawArea(markLayer(previous.negative), [...top, ...base.reverse()]);
+        }
+        for (const band of areaBands) {
+          if (!previous || previous.end !== band.start || previous.negative !== band.negative ||
+              previous.last.base !== band.first.base || previous.last.top !== band.first.top) {
+            finish();
+            top = [pointAt(band.start, band.first.top)];
+            base = [pointAt(band.start, band.first.base)];
+          }
+          top.push(pointAt(band.end, band.last.top));
+          base.push(pointAt(band.end, band.last.base));
+          previous = band;
+        }
+        finish();
+        continue;
+      }
+      const label = child.getAttribute("label");
+      function tooltip(sample) {
+        const text = label ? formatText(label, key => getValue(sample.row, key))
+          : [sample.category, sample.value].filter(value => value !== "").join(" ");
+        return name ? name + ": " + text : text;
+      }
       let run = [];
-      const finish = () => {
-        if (child.nodeName === "area" && run.length > 1) {
-          const baseline = toY(0);
-          addPath(layer, [[run[0][0], baseline], ...run, [run.at(-1)[0], baseline]], {fill: true});
-        } else if (child.nodeName === "line") {
-          addPath(layer, run, {stroke: true});
+      let previous = null;
+      let last;
+      function finish() {
+        if (run.length >= 2) {
+          const layer = markLayer(previous.value < 0);
+          if (kind === "area") {
+            drawArea(layer, [baseline(run[0], 0), ...run, baseline(run.at(-1), 0)]);
+          } else {
+            addPath(layer, run, {stroke: true});
+            if (name) {
+              const title = svgElement("title");
+              title.textContent = name;
+              layer.lastElementChild.querySelector("polyline").append(title);
+            }
+          }
         }
         run = [];
-      };
-      points.forEach(([x, y], index) => {
-        if (!Number.isFinite(x) || !Number.isFinite(y)) {
+      }
+      const dots = [];
+      for (const sample of samples) {
+        if (!sample.coordinate.every(Number.isFinite)) {
           finish();
-        } else if (child.nodeName === "scatter") {
-          const dot = svgElement("circle", {cx: toX(x), cy: toY(y)});
-          const title = svgElement("title");
-          title.textContent = formatText(child.getAttribute("label") || "", key => getValue(rows[index], key));
-          dot.append(title);
-          svg.append(dot);
-        } else {
-          run.push([toX(x), toY(y)]);
+          previous = null;
+          continue;
         }
-      });
+        const point = [toX(sample.coordinate[0]), toY(sample.coordinate[1])];
+        const negative = sample.value < 0;
+        if (plotMarkIsBar(kind)) {
+          const base = baseline(point, sample.baseline);
+          const shift = (lane + 0.5 - lanes / 2) * laneWidth;
+          const half = laneWidth * 0.46;
+          const length = Math.abs(point[measure] - base[measure]);
+          if (length === 0) continue;
+          const mark = document.createElement("div");
+          mark.className = "bar-mark";
+          mark.title = tooltip(sample);
+          if (measure === 0) place(mark, Math.min(point[0], base[0]), point[1] + shift - half, length, half * 2);
+          else place(mark, point[0] + shift - half, Math.min(point[1], base[1]), half * 2, length);
+          markLayer(negative).append(mark);
+        } else if (kind === "scatter") {
+          const index = Number(negative);
+          if (!dots[index]) {
+            dots[index] = svgElement("svg");
+            markLayer(negative).append(dots[index]);
+          }
+          const dot = svgElement("circle", {cx: point[0], cy: point[1]});
+          if (label || name) {
+            const title = svgElement("title");
+            title.textContent = tooltip(sample);
+            dot.append(title);
+          }
+          dots[index].append(dot);
+        } else {
+          if (previous && (previous.value < 0) !== negative) {
+            const magnitude = Math.max(Math.abs(previous.value), Math.abs(sample.value));
+            const from = Math.abs(previous.value) / magnitude, to = Math.abs(sample.value) / magnitude;
+            const position = from / (from + to);
+            const crossing = baseline(last.map((value, index) => value + (point[index] - value) * position), 0);
+            run.push(crossing);
+            finish();
+            run.push(crossing);
+          }
+          run.push(point);
+          previous = sample;
+          last = point;
+        }
+      }
       finish();
-      if (child.nodeName === "scatter") layer.append(svg);
-      clip.append(layer);
     }
   }
 
