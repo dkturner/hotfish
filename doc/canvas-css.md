@@ -47,6 +47,25 @@ Use one tag or one class per rule. Styled tags include `canvas`, `rectangle`, `t
 
 The precedence from weakest to strongest is tag, class, tag with a state, and class with a state. Later rules win within each group. Styles set directly on a node in C++ or Python override matching rules. `color`, `font-family`, `font-size`, `letter-spacing`, and `text-align` inherit from the parent.
 
+## Bound classes
+
+Use a `${path}` text binding in a `class` attribute to select styles using application data.
+The renderer expands class bindings on each update. A value can contribute one class, several
+whitespace-separated classes, or an empty string to contribute none.
+
+```xml
+<rectangle class="button ${panelActive}" position="20,20" size="120,40"/>
+```
+
+```css
+.button { opacity: 0.6; transition-duration: 180ms; }
+.active { opacity: 1; }
+```
+
+Set `panelActive` to `"active"` to apply `.active`, or to `""` to clear it. The button fades
+between the two opacity values when `panelActive` changes. Static and bound classes follow
+the same selector precedence. The same bindings work in the C++ and Python `classes` lists.
+
 ## Constants
 
 Declare `--name: value;` in a `canvas` rule. Use `var(--name)` anywhere in a property value, including inside gradients and shadows. Constants can reference other constants, and definitions can come after their uses. Names are case-sensitive, and the last definition of a name wins. Use `var(--name, fallback)` to provide a value for an undefined name.

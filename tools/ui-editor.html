@@ -1026,10 +1026,10 @@ input:focus { border: 1px solid var(--accent); }
     }
     return scope;
   }
-  function formatText(text, resolve) {
+  function formatText(text, resolve, missing) {
     return text.replace(/\$\{([\w.-]+)\}/g, (token, path) => {
       const value = resolve(path);
-      return value == null ? token : String(value);
+      return value == null ? (missing ?? token) : String(value);
     }).replace(/[\n\r\t]/g, " ");
   }
 
@@ -1054,11 +1054,18 @@ input:focus { border: 1px solid var(--accent); }
     });
   }
 
-  function previewNode(xml, resolve) {
+  function previewNode(xml, {resolve, bindingUpdates}) {
     const node = document.createElement(`hf-${xml.nodeName}`);
     node.dataset.node = "";
     node.dataset.visible = shown(xml, resolve);
-    node.className = xml.getAttribute("class") || "";
+    const names = xml.getAttribute("class") || "";
+    if (names.includes("${")) {
+      const update = () => { node.className = formatText(names, resolve, ""); };
+      bindingUpdates.push(update);
+      update();
+    } else {
+      node.className = names;
+    }
     return node;
   }
 
@@ -1131,7 +1138,8 @@ input:focus { border: 1px solid var(--accent); }
     return [min, max];
   }
 
-  function renderPlot(xml, node, width, height, resolve) {
+  function renderPlot(xml, node, width, height, context) {
+    const {resolve} = context;
     const records = resolve(bindingPath(xml.getAttribute("data")) || "");
     const rows = Array.isArray(records) ? records : [];
     const axes = [null, null];
@@ -1173,7 +1181,7 @@ input:focus { border: 1px solid var(--accent); }
     const toY = value => bottom - (bottom - top) * (value - yMin) / (yMax - yMin);
     for (const [dimension, xmlAxis] of axes.entries()) {
       if (xmlAxis && !shown(xmlAxis, resolve)) continue;
-      const layer = previewNode(xmlAxis || document.createElement("axis"), resolve);
+      const layer = previewNode(xmlAxis || document.createElement("axis"), context);
       place(layer, 0, 0, width, height);
       const svg = svgElement("svg", {"aria-hidden": "true"});
       const vertical = dimension === 1;
@@ -1204,7 +1212,7 @@ input:focus { border: 1px solid var(--accent); }
     }
 
     for (const {child, points} of series) {
-      const layer = previewNode(child, resolve);
+      const layer = previewNode(child, context);
       place(layer, 0, 0, width, height);
       const svg = svgElement("svg");
       let run = [];
@@ -1238,8 +1246,8 @@ input:focus { border: 1px solid var(--accent); }
 
   function renderNode(xml, bounds, context) {
     const kind = xml.nodeName;
-    const {resolve, textLabels} = context;
-    const node = previewNode(xml, resolve);
+    const {resolve, bindingUpdates} = context;
+    const node = previewNode(xml, context);
     const position = xml.hasAttribute("position") ? numberPair(xml.getAttribute("position"), resolve, `${kind} position`) : [0, 0];
     const size = xml.hasAttribute("size") ? numberPair(xml.getAttribute("size"), resolve, `${kind} size`) : [];
     const [x, width] = layoutSpan(bounds[0], position[0], size[0]);
@@ -1275,7 +1283,7 @@ input:focus { border: 1px solid var(--accent); }
       node.append(clip);
     } else if (kind === "text") {
       const update = () => { node.textContent = formatText(xml.textContent, resolve); };
-      textLabels.push(update);
+      bindingUpdates.push(update);
       update();
     } else if (kind === "input") {
       const input = document.createElement("input");
@@ -1286,13 +1294,13 @@ input:focus { border: 1px solid var(--accent); }
       input.setAttribute("aria-label", input.placeholder || path);
       input.addEventListener("input", () => {
         inputValues.set(path, input.value);
-        for (const update of textLabels) update();
+        for (const update of bindingUpdates) update();
       });
       node.append(input);
     } else if (kind === "polyline") {
       renderPolyline(xml, node, resolve, width, height);
     } else if (kind === "plot") {
-      renderPlot(xml, node, width, height, resolve);
+      renderPlot(xml, node, width, height, context);
     }
     return node;
   }
@@ -1329,7 +1337,7 @@ input:focus { border: 1px solid var(--accent); }
       const resolve = path => inputValues.has(path) ? inputValues.get(path) : getValue(data, path);
       const scene = document.createElement("div");
       scene.className = "scene";
-      scene.append(renderNode(xml, [width, height], {resolve, textLabels: []}));
+      scene.append(renderNode(xml, [width, height], {resolve, bindingUpdates: []}));
       sceneHost.replaceChildren(style, scene);
       rendered = {scene, width, height, mode};
       fitPreview();

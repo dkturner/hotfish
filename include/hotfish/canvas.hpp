@@ -155,7 +155,7 @@ public:
     /// Extent from each position anchor. A negative value is an inset from the opposite parent edge.
     /// Omit the size to extend to the opposite edges.
     std::optional<Coordinates> size;
-    std::vector<std::string> classes;   ///< Stylesheet class names assigned to the element.
+    std::vector<std::string> classes;   ///< Stylesheet classes, with optional `${path}` text bindings.
     Style style;                        ///< Inline style for the element.
     std::string onClick;                 ///< Named event fired if the pointer is released inside after pressing here.
     SourceLocation source;              ///< Location of the element declaration, when loaded from XML.

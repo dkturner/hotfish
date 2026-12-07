@@ -317,6 +317,22 @@ class PythonBindings(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "visibility binding"):
                 canvas.Canvas.load(document)
 
+    def test_canvas_bound_classes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            document = Path(directory) / "ui.xml"
+            document.write_text(
+                '<canvas><rectangle class="button ${panelActive} tone-${theme.mode}"/>'
+                '<plot data="${rows}"><axis name="X" source="${x}" class="${theme.axis}"/>'
+                '<line points="${x},${y}" class="${theme.series}"/></plot></canvas>', encoding="utf-8")
+            ui = canvas.Canvas.load(document)
+            self.assertEqual(ui.children[0].classes, ["button", "${panelActive}", "tone-${theme.mode}"])
+            self.assertEqual(
+                {item.path for item in ui.binding_requirements() if item.type == canvas.BindingType.TEXT},
+                {"panelActive", "theme.mode", "theme.axis", "theme.series"})
+            document.write_text('<canvas><rectangle class="button ${panelActive"/></canvas>', encoding="utf-8")
+            with self.assertRaisesRegex(RuntimeError, "unterminated text binding"):
+                canvas.Canvas.load(document)
+
     def test_canvas_css_constants(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)

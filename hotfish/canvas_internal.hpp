@@ -56,35 +56,19 @@ inline Style inheritedStyle(const Style& inherited) {
     return result;
 }
 
-inline Style resolveStyle(const Node& node, std::string_view tag, const Style& inherited,
-                          std::span<const StyleRule> rules, bool hovered, bool active, bool focused = false,
-                          bool visible = true) {
-    auto result = inheritedStyle(inherited);
-    // Apply rules in specificity order. Source order breaks ties.
-    for (bool stateRule : {false, true}) {
-        for (bool classRule : {false, true}) {
-            for (const auto& rule : rules) {
-                const bool hasClass = !rule.className.empty();
-                if ((rule.hover || rule.active || rule.focus || rule.visibility.has_value()) != stateRule ||
-                    (rule.hover && !hovered) || (rule.active && !active) || (rule.focus && !focused) ||
-                    (rule.visibility && *rule.visibility != visible) || hasClass != classRule)
-                    continue;
-                const bool matches = hasClass ? std::ranges::find(node.classes, rule.className) != node.classes.end()
-                                               : rule.tagName == tag;
-                if (matches)
-                    overlayStyle(result, rule.style);
-            }
-        }
-    }
-    overlayStyle(result, node.style);
-    return result;
-}
-
 inline std::string_view trim(std::string_view text) {
     const auto first = text.find_first_not_of(" \t\r\n");
     if (first == text.npos)
         return {};
     return text.substr(first, text.find_last_not_of(" \t\r\n") - first + 1);
+}
+
+inline std::string_view nextWord(std::string_view& text) {
+    text = trim(text);
+    auto end = text.find_first_of(" \t\r\n");
+    const auto word = text.substr(0, end);
+    text.remove_prefix(word.size());
+    return word;
 }
 
 inline std::optional<bool> parseVisibility(std::string_view value) {
@@ -189,6 +173,67 @@ decltype(auto) resolve(const PropertyValue& scope, std::string_view path, Callba
     if (dot == path.npos)
         return callback(result);
     return resolve(result, path.substr(dot + 1), callback);
+}
+
+template <typename Callback>
+auto evaluate(const PropertyValue& scope, std::string_view name,
+              const SourceLocation& source, Callback&& callback) {
+    try {
+        return resolve(scope, name, callback);
+    } catch (const std::exception& error) {
+        fail(source, "binding '" + std::string(name) + "': " + error.what());
+    }
+}
+
+inline std::string interpolateText(std::string_view text, const PropertyValue& scope, const SourceLocation& source) {
+    std::string content;
+    visitTextParts(text, source, [&](std::string_view part, bool bound) {
+        if (bound)
+            content += evaluate(scope, part, source, [](const auto& value) { return toString(value); });
+        else
+            content += part;
+    });
+    return content;
+}
+
+inline Style resolveStyle(const Node& node, std::string_view tag, const Style& inherited,
+                          std::span<const StyleRule> rules, bool hovered, bool active, bool focused = false,
+                          bool visible = true, const PropertyValue& scope = {}) {
+    std::span<const std::string> classes = node.classes;
+    std::vector<std::string> expanded;
+    if (std::ranges::any_of(classes, [](const auto& name) { return name.find("${") != name.npos; })) {
+        for (const auto& name : classes) {
+            if (name.find("${") == name.npos) {
+                expanded.push_back(name);
+                continue;
+            }
+            const auto value = interpolateText(name, scope, node.source);
+            auto words = std::string_view(value);
+            for (auto word = nextWord(words); !word.empty(); word = nextWord(words))
+                expanded.emplace_back(word);
+        }
+        classes = expanded;
+    }
+
+    auto result = inheritedStyle(inherited);
+    // Apply rules in specificity order. Source order breaks ties.
+    for (bool stateRule : {false, true}) {
+        for (bool classRule : {false, true}) {
+            for (const auto& rule : rules) {
+                const bool hasClass = !rule.className.empty();
+                if ((rule.hover || rule.active || rule.focus || rule.visibility.has_value()) != stateRule ||
+                    (rule.hover && !hovered) || (rule.active && !active) || (rule.focus && !focused) ||
+                    (rule.visibility && *rule.visibility != visible) || hasClass != classRule)
+                    continue;
+                const bool matches = hasClass ? std::ranges::find(classes, rule.className) != classes.end()
+                                               : rule.tagName == tag;
+                if (matches)
+                    overlayStyle(result, rule.style);
+            }
+        }
+    }
+    overlayStyle(result, node.style);
+    return result;
 }
 
 struct TextEditor {

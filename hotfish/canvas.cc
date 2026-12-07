@@ -18,6 +18,7 @@ namespace {
 
 using detail::bindingPath;
 using detail::fail;
+using detail::nextWord;
 using detail::trim;
 
 std::string read(const std::filesystem::path& file) {
@@ -92,14 +93,6 @@ Color color(std::string_view value, const SourceLocation& source) {
         result[i / digits] = channel / (shortForm ? 15.0f : 255.0f);
     }
     return result;
-}
-
-std::string_view nextWord(std::string_view& text) {
-    text = trim(text);
-    auto end = text.find_first_of(" \t\r\n");
-    const auto word = text.substr(0, end);
-    text.remove_prefix(word.size());
-    return word;
 }
 
 std::vector<std::string_view> commaSeparated(std::string_view value) {
@@ -628,15 +621,12 @@ class Requirements : public NodeVisitor {
 public:
     std::vector<BindingRequirement> items;
 
-    void visit(const Canvas& canvas) override { visibility(canvas); children(canvas); }
+    void visit(const Canvas& canvas) override { visibility(canvas); classBindings(canvas); children(canvas); }
     void visit(const Rectangle& rect) override { node(rect); children(rect); }
     void visit(const Polyline& line) override { node(line); children(line); }
     void visit(const Text& text) override {
         node(text);
-        detail::visitTextParts(text.content, text.source, [&](std::string_view part, bool bound) {
-            if (bound)
-                add(part, BindingType::text, text.source);
-        });
+        textBindings(text.content, text.source);
     }
     void visit(const TextInput& input) override {
         node(input);
@@ -658,6 +648,7 @@ public:
         std::array<bool, 2> axes{};
         for (const auto& child : plot.children) {
             visibility(*child);
+            classBindings(*child);
             if (const auto* axis = dynamic_cast<const PlotAxis*>(child.get())) {
                 auto& declared = axes[axis->dimension == PlotAxis::Dimension::y];
                 if (std::exchange(declared, true))
@@ -666,10 +657,7 @@ public:
             } else if (const auto* series = dynamic_cast<const PlotSeries*>(child.get())) {
                 for (const auto& field : series->fields)
                     add(field, BindingType::number, series->source, prefix);
-                detail::visitTextParts(series->label, series->source, [&](std::string_view part, bool bound) {
-                    if (bound)
-                        add(part, BindingType::text, series->source, prefix);
-                });
+                textBindings(series->label, series->source, prefix);
             } else {
                 fail(child->source, "a plot only accepts axis, line, area, and scatter children");
             }
@@ -698,6 +686,7 @@ private:
 
     void node(const Node& node) {
         visibility(node);
+        classBindings(node);
         numbers(node.position, node.source);
         numbers(node.size, node.source);
         if (!node.onClick.empty())
@@ -707,6 +696,18 @@ private:
     void visibility(const Node& node, std::string_view prefix = {}) {
         if (const auto* path = std::get_if<std::string>(&node.visibility))
             add(*path, BindingType::boolean, node.source, prefix);
+    }
+
+    void textBindings(std::string_view text, const SourceLocation& source, std::string_view prefix = {}) {
+        detail::visitTextParts(text, source, [&](std::string_view part, bool bound) {
+            if (bound)
+                add(part, BindingType::text, source, prefix);
+        });
+    }
+
+    void classBindings(const Node& node) {
+        for (const auto& name : node.classes)
+            textBindings(name, node.source);
     }
 
     void children(const Container& node) {

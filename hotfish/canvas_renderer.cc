@@ -38,7 +38,9 @@ namespace hotfish::canvas {
 namespace {
 
 using json = nlohmann::json;
+using detail::evaluate;
 using detail::fail;
+using detail::interpolateText;
 using detail::TextEditor;
 using detail::Appearance;
 using detail::PlotDomain;
@@ -109,16 +111,6 @@ private:
     }
 };
 
-template <typename Callback>
-auto evaluate(const PropertyValue& scope, std::string_view name,
-              const SourceLocation& source, Callback&& callback) {
-    try {
-        return detail::resolve(scope, name, callback);
-    } catch (const std::exception& error) {
-        fail(source, "binding '" + std::string(name) + "': " + error.what());
-    }
-}
-
 bool isVisible(const Node& node, const PropertyValue& scope) {
     if (const auto* literal = std::get_if<bool>(&node.visibility))
         return *literal;
@@ -127,17 +119,6 @@ bool isVisible(const Node& node, const PropertyValue& scope) {
             return *visible;
         throw std::invalid_argument("expected a boolean or a visible/hidden string");
     });
-}
-
-std::string interpolateText(std::string_view text, const PropertyValue& scope, const SourceLocation& source) {
-    std::string content;
-    detail::visitTextParts(text, source, [&](std::string_view part, bool bound) {
-        if (bound)
-            content += evaluate(scope, part, source, [](const auto& value) { return toString(value); });
-        else
-            content += part;
-    });
-    return content;
 }
 
 struct PlotData {
@@ -783,7 +764,7 @@ private:
 
     PlotAxisStyle plotAxisStyle(const PlotAxis* axis, const Style& inherited, std::string_view title) const {
         const bool shown = !axis || isVisible(*axis, scope);
-        auto style = axis ? detail::resolveStyle(*axis, "axis", inherited, *stylesheet, false, false, false, shown)
+        auto style = axis ? detail::resolveStyle(*axis, "axis", inherited, *stylesheet, false, false, false, shown, scope)
                           : detail::inheritedStyle(inherited);
         if (axis && axis->label)
             title = *axis->label;
@@ -917,7 +898,7 @@ private:
         using Kind = PlotSeries::Kind;
         const auto tag = series.kind == Kind::line ? "line" : series.kind == Kind::area ? "area" : "scatter";
         inherited.color = Color{0.17f, 0.43f, 0.81f, 1};
-        auto style = detail::resolveStyle(series, tag, inherited, *stylesheet, false, false);
+        auto style = detail::resolveStyle(series, tag, inherited, *stylesheet, false, false, false, true, scope);
         const auto color = *style.color;
         const auto opacity = std::exchange(mesh.opacity, mesh.opacity * std::clamp(style.opacity.value_or(1), 0.0f, 1.0f));
         if (series.kind == Kind::area && !style.background && !style.backgroundGradient)
@@ -1196,7 +1177,7 @@ private:
         const bool enabled = interactive && visible;
         const bool hovered = enabled && std::ranges::find(hover, node.id()) != hover.end();
         return detail::resolveStyle(node, tag, state.style, *stylesheet, hovered, enabled && node.id() == pressed,
-                                    enabled && node.id() == editor.field, visible);
+                                    enabled && node.id() == editor.field, visible, scope);
     }
 
     std::size_t hit(const Node& node, Box bounds, float radius = 0) {

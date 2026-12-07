@@ -242,6 +242,36 @@ int main(int argc, char** argv) {
         expect(style(label, "text", true).color == red);
     };
 
+    "applies static and bound classes using the current property values"_test = [] {
+        Rectangle button;
+        button.classes = {"button", "${panelActive}", "tone-${theme.mode}"};
+        const Color blue{0, 0, 1, 1};
+        const std::array rules{
+            StyleRule{.className = "button", .style = {.opacity = 0.6f, .transitionDuration = 0.18f}},
+            StyleRule{.className = "active", .style = {.opacity = 1.0f}},
+            StyleRule{.className = "strong", .style = {.fontSize = 20.0f}},
+            StyleRule{.className = "tone-dark", .style = {.color = blue}},
+        };
+        PropertyBag data, theme;
+        theme.set("mode", "dark");
+        data.set("panelActive", " active\tstrong ").set("theme", theme);
+        auto style = [&] {
+            return hotfish::canvas::detail::resolveStyle(button, "rectangle", {}, rules, false, false, false, true,
+                                                        PropertyValue::borrow(data));
+        };
+
+        const auto active = style();
+        expect(active.opacity == 1.0f);
+        expect(active.fontSize == 20.0f);
+        expect(active.color == blue);
+        data.set("panelActive", "");
+        const auto inactive = style();
+        expect(inactive.opacity == 0.6f);
+        expect(inactive.transitionDuration == 0.18f);
+        expect(!inactive.fontSize);
+        expect(inactive.color == blue);
+    };
+
     "selects visibility styles and reverses an in-flight transition"_test = [] {
         using namespace hotfish::canvas::detail;
         using namespace std::chrono_literals;
