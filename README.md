@@ -3,23 +3,22 @@
 
 # hotfish
 
-Hotfish is a C++20 and Python library for drawing 3D scenes, adding 2D interfaces, and using GPU calculations in a rendered frame. It uses Vulkan 1.3. Running a built package requires a compatible Vulkan driver and runtime. Windowed examples need a desktop session. The Linux builds use X11.
+Hotfish is a C++20 and Python library for drawing 3D scenes, adding 2D interfaces, and using GPU calculations in an integrated workflow. It uses Vulkan 1.3. Running a built package requires a compatible Vulkan driver and runtime. Windowed examples need a desktop session. The Linux builds use X11.
 
-Windows can render on integrated GPUs and software Vulkan drivers that support presentation. When fragment shader barycentrics are unavailable, the built-in wireframe technique renders a solid shaded surface.
+Feedback, suggestions, and feature requests are most welcome! Raise an issue on the [github page](https://github.org/dkturner/hotfish), or [email the developer](mailto:hotfish.obscure734@slmail.me).
+
 
 ## Quickstart
 
 ### Python
 
-Python functions, methods, properties, and keyword arguments use `snake_case`. Classes use names such as `TensorView` and `DrawScope`.
-
-Install Hotfish in the environment where you plan to run the sample.
+Install Hotfish in your Python environment:
 
 ```sh
 python -m pip install hotfish
 ```
 
-If pip has no matching distribution, install a Hotfish wheel built for your operating system and Python version with `python -m pip install` followed by the wheel file. The Linux distribution workflow builds x86-64 wheels for CPython 3.11 and 3.12 with glibc 2.39 or newer. The Windows build instructions below cover creating a wheel under MSYS2 UCRT64.
+If pip has no matching distribution, install a Hotfish wheel built for your operating system and Python version with `python -m pip install` followed by the wheel file. Linux and Windows builds are currently provided for Python 3.10 - 3.15.
 
 Extract the [tutorial samples](https://dkturner.github.io/hotfish/tutorial/hotfish-tutorial.zip) and run `python teapot.py` from that folder. In a source checkout, run the equivalent command from the repository root.
 
@@ -27,24 +26,17 @@ Extract the [tutorial samples](https://dkturner.github.io/hotfish/tutorial/hotfi
 python doc/tutorial/examples/teapot.py
 ```
 
-To build the bindings from source, initialize the pinned submodules and install the C++ build dependencies below. Use the same Python interpreter for the build and the example.
+### Building the Python bindings
+
+
+First read the section below on building the C++ source, as there are a few steps required to set up your build environment. Once hotfish is building, use the following commands to build the Python bindings. Note that this will build a Python module specific to the environment you were in when you built it, and it won't be reusable with different Python versions.
 
 ```sh
-git submodule update --init --recursive
 cmake -S . -B build -DHOTFISH_BUILD_PYTHON=ON \
   -DPython3_EXECUTABLE="$(python -c 'import sys; print(sys.executable)')"
 cmake --build build --target _hotfish
+# test the build
 PYTHONPATH=build/python python doc/tutorial/examples/teapot.py
-```
-
-### C++
-
-After installing the SDK below, build and run the [standalone C++ example](https://github.com/dkturner/hotfish/blob/main/tests/sdk_consumer/main.cc). It creates a Vulkan compute device, compiles a Tensor expression, and checks the result.
-
-```sh
-cmake -S tests/sdk_consumer -B build-consumer -DCMAKE_PREFIX_PATH="$PWD/install"
-cmake --build build-consumer
-ctest --test-dir build-consumer --output-on-failure
 ```
 
 ## Documentation and examples
@@ -60,7 +52,7 @@ ctest --test-dir build-consumer --output-on-failure
 
 After changing a downloadable sample, run `python doc/package_examples.py` to refresh the ZIP files from the source.
 
-## C++ SDK
+## Building the C++ source
 
 Build with CMake 3.24 or newer, a C++20 compiler, and the Vulkan development tools including `glslc`. Hotfish also uses glslang, SPIRV-Tools, Expat, and nlohmann/json. Install the X11 development libraries on Linux. Initialize the pinned submodules with `git submodule update --init --recursive`. See the [Ubuntu package list](#ubuntu-source-builds) for a source build on Ubuntu.
 
@@ -299,6 +291,21 @@ input:focus { border: 1px solid #506fff; }
 In Python, pass a mutable dictionary, `PropertyBag`, or an object with writable attributes to `update`. For the example above, start with `bindings = canvas.PropertyBag(user={"name": ""})`. Create fields in code with `document.add_text_input("user.name", position=(12, 12), size=(240, 30), placeholder="Name")`. In C++, use `parent.add<TextInput>().valueBinding = "user.name"` and pass a `PropertyBag` or define `setProperty(T&, std::string_view path, std::string_view text)` next to the application's `property` overload. The writer receives the full dotted path and the new UTF-8 text. Intermediate objects must exist. The Python method `binding_requirements()` marks edited properties as writable.
 
 Click to place the caret, or use Tab and Shift+Tab to move between fields. The field supports arrows, Home, End, Backspace, Delete, Shift selection, and Ctrl/Cmd+A, C, X, and V. Enter and Escape leave the field with its current value. Cursor movement steps through Unicode code points. Pasting line breaks inserts spaces.
+
+## Canvas sliders
+
+A slider accepts a literal or bound number between `0.0` and `1.0`. The default value is `0.0` and the default orientation is horizontal. Horizontal values increase to the right and vertical values increase upward.
+
+```xml
+<canvas vsize="320,180">
+  <slider position="12,12" size="240,24" value="${audio.volume}" onmove="${setVolume}"/>
+  <slider position="276,12" size="24,140" orientation="vertical" value="0.5"/>
+</canvas>
+```
+
+Click or drag to change the value. Use Tab to focus the slider, arrow keys to adjust the value by `0.01`, and Home or End to jump to an endpoint. Each user-driven change writes the new float to the bound property before calling `onmove`. A literal value is maintained by the renderer. Changes to the bound value from the application update the slider on the next frame.
+
+In Python, register the callback through `renderer.update(frame, bindings, events={"setVolume": on_move})`, where `on_move(value)` takes one float. In C++, use `PropertyBag::setMoveHandler("setVolume", callback)` or define `MoveHandler moveHandler(const T&, std::string_view name)` alongside your binding functions. A custom C++ model can provide `setProperty(T&, std::string_view path, float value)` to make the binding writable.
 
 ## Canvas plots
 
