@@ -307,6 +307,25 @@ Click or drag to change the value. Use Tab to focus the slider, arrow keys to ad
 
 In Python, register the callback through `renderer.update(frame, bindings, events={"setVolume": on_change})`, where `on_change(value)` takes one float. In C++, use `PropertyBag::setEventHandler("setVolume", callback)` or define `ValueHandler changeHandler(const T&, std::string_view name)` alongside your binding functions. A custom C++ model can provide `setProperty(T&, std::string_view path, float value)` to make the binding writable.
 
+## Canvas buttons, checkboxes, and scroll panels
+
+```xml
+<canvas vsize="320,240">
+  <button position="12,12" size="100,28" onclick="${reset}" disabled="${ui.busy}">Reset</button>
+  <checkbox position="126,12" size="175,28" checked="${ui.showGrid}" onchange="${gridChanged}">Show grid</checkbox>
+  <scroll-panel position="12,52" size="296,176" content-size="296,360">
+    <text position="8,8" size="272,22">Simulation notes</text>
+    <button position="8,-12" size="116,28" onclick="${clearNotes}">Clear notes</button>
+  </scroll-panel>
+</canvas>
+```
+
+Click a button or press Enter or Space while it has focus to call its `onclick` handler with no arguments. A checkbox toggles in the same way and writes a true or false value to its `checked` binding before calling `onchange(new_value)`. `checked` defaults to false and can be a literal. Both controls accept a literal or bound `disabled` flag and interpolate text bindings in their captions.
+
+A scroll panel clips its children to its viewport and scrolls along each axis that overflows. It infers the content size from visible children's positions and sizes. Use `content-size` to define the scrollable coordinate space explicitly, including the right and bottom edges used for negative positioning. Use the wheel or trackpad, drag a scrollbar, or focus the panel with Tab and use the arrows, Page Up, Page Down, Home, or End.
+
+In Python, pass callbacks in the `events` dictionary and create controls with `add_button`, `add_checkbox`, and `add_scroll_panel`. In C++, use `PropertyBag::setEventHandler` for button callbacks and `PropertyBag::setCheckHandler` for callbacks that receive the checkbox state. Custom C++ models can write checkbox values through `setBooleanProperty(T&, std::string_view path, bool value)`.
+
 ## Canvas plots
 
 Bind `<plot>` to an ordered list of records in the data you pass to `CanvasRenderer.update`. Axis sources, point coordinates, and scatter labels use paths relative to each record.

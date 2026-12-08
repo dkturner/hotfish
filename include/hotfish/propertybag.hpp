@@ -28,6 +28,8 @@ namespace hotfish::canvas {
 using EventHandler = std::function<void()>;
 /// Callback invoked with a slider's new value in the range zero to one.
 using ValueHandler = std::function<void(float)>;
+/// Callback invoked with a checkbox's new checked state.
+using CheckHandler = std::function<void(bool)>;
 
 /// A read-only view of an owned or borrowed binding value. User types can
 /// provide property(const T&, string_view), toString(const T&), toFloat(const T&)
@@ -89,6 +91,7 @@ private:
         virtual PropertyValue withText(std::string_view path, std::string_view text) const = 0;
         virtual std::string formatNumber(double number) const = 0;
         virtual PropertyValue withNumber(std::string_view path, float number) const = 0;
+        virtual PropertyValue withBoolean(std::string_view path, bool checked) const = 0;
     };
 
     std::shared_ptr<const Interface> impl;
@@ -201,6 +204,15 @@ private:
             }
             throw std::invalid_argument("expected a writable numeric parent property");
         }
+
+        PropertyValue withBoolean(std::string_view path, bool checked) const override {
+            if constexpr (std::copy_constructible<T> && requires(T& object) { setBooleanProperty(object, path, checked); }) {
+                auto copy = value;
+                setBooleanProperty(copy, path, checked);
+                return PropertyValue(std::move(copy));
+            }
+            throw std::invalid_argument("expected a writable Boolean parent property");
+        }
     };
 };
 
@@ -230,6 +242,12 @@ public:
         return *this;
     }
 
+    /// Register a callback for a named checkbox change event.
+    PropertyBag& setCheckHandler(std::string_view name, CheckHandler handler) {
+        checkHandlers.insert_or_assign(std::string(name), std::move(handler));
+        return *this;
+    }
+
     /// Look up one property name, returning an empty value if it is absent.
     friend PropertyValue property(const PropertyBag& bag, std::string_view name) {
         auto it = bag.properties.find(name);
@@ -248,6 +266,12 @@ public:
         return it == bag.valueHandlers.end() ? ValueHandler{} : it->second;
     }
 
+    /// Look up a checkbox change callback by name.
+    friend CheckHandler checkHandler(const PropertyBag& bag, std::string_view name) {
+        auto it = bag.checkHandlers.find(name);
+        return it == bag.checkHandlers.end() ? CheckHandler{} : it->second;
+    }
+
     /// Write a string to a binding path. Intermediate properties must already exist and be writable.
     friend void setProperty(PropertyBag& bag, std::string_view path, std::string_view text) {
         bag.write(path, text);
@@ -255,6 +279,11 @@ public:
 
     /// Write a number to a binding path. Intermediate properties must already exist and be writable.
     friend void setProperty(PropertyBag& bag, std::string_view path, float value) {
+        bag.write(path, value);
+    }
+
+    /// Write a Boolean to a binding path. Intermediate properties must already exist and be writable.
+    friend void setBooleanProperty(PropertyBag& bag, std::string_view path, bool value) {
         bag.write(path, value);
     }
 
@@ -270,7 +299,9 @@ private:
         if (parent == properties.end())
             throw std::invalid_argument("missing parent property '" + std::string(path.substr(0, dot)) + "'");
         const auto child = path.substr(dot + 1);
-        if constexpr (std::same_as<Value, float>)
+        if constexpr (std::same_as<Value, bool>)
+            parent->second = parent->second.require().withBoolean(child, value);
+        else if constexpr (std::same_as<Value, float>)
             parent->second = parent->second.require().withNumber(child, value);
         else
             parent->second = parent->second.require().withText(child, value);
@@ -279,6 +310,7 @@ private:
     std::map<std::string, PropertyValue, std::less<>> properties;
     std::map<std::string, EventHandler, std::less<>> handlers;
     std::map<std::string, ValueHandler, std::less<>> valueHandlers;
+    std::map<std::string, CheckHandler, std::less<>> checkHandlers;
 };
 
 } // namespace hotfish::canvas

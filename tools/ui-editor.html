@@ -907,7 +907,7 @@ input:focus { border: 1px solid var(--accent); }
       color: black;
       opacity: calc(clamp(0, var(--hf-canvas-opacity, 1), 1) * clamp(0, var(--hf-root-opacity, 1), 1));
     }
-    hf-rectangle::before, hf-plot::before {
+    hf-rectangle::before, hf-plot::before, hf-scroll-panel::before {
       content: "";
       position: absolute;
       inset: 0;
@@ -931,6 +931,48 @@ input:focus { border: 1px solid var(--accent); }
     }
     hf-input > input:focus { border: var(--hf-border, 1px solid #266ee6); }
     hf-input > input::placeholder { color: currentColor; opacity: .55; }
+    hf-button > button, hf-checkbox > label {
+      display: flex; align-items: center; width: 100%; height: 100%; box-sizing: border-box;
+      margin: 0; font: inherit; letter-spacing: inherit; overflow: hidden; white-space: pre;
+      cursor: pointer;
+    }
+    hf-button { text-align: center; }
+    hf-button > button {
+      display: block; padding: 0 6px; color: var(--hf-foreground, white);
+      text-align: inherit;
+      background: var(--hf-background, #3061a1); border: var(--hf-border, none);
+      border-radius: var(--hf-radius, 4px); box-shadow: var(--hf-shadow, none);
+    }
+    hf-button > button:hover { background: var(--hf-background, #4078b8); }
+    hf-button > button:active { background: var(--hf-background, #215288); }
+    hf-checkbox > label { position: relative; color: inherit; gap: 6px; }
+    hf-checkbox input { position: absolute; opacity: 0; width: 18px; height: 18px; margin: 0; }
+    .checkbox-mark {
+      flex: 0 0 auto; width: var(--checkbox-side); height: var(--checkbox-side);
+      box-sizing: border-box; display: grid; place-items: center;
+      background: var(--hf-background, #364254); border: var(--hf-border, 1px solid #788596);
+      border-radius: var(--hf-radius, 3px); box-shadow: var(--hf-shadow, none);
+      color: var(--hf-foreground, white);
+    }
+    .checkbox-mark::after {
+      content: ""; display: none; width: 45%; height: 26%;
+      border: solid currentColor; border-width: 0 0 2px 2px; transform: translateY(-10%) rotate(-45deg);
+    }
+    hf-checkbox[data-checked="true"] .checkbox-mark { background: var(--hf-background, #3061a1); }
+    hf-checkbox[data-checked="true"] .checkbox-mark::after { display: block; }
+    hf-checkbox[data-disabled="true"] > label, hf-button > button:disabled { cursor: default; }
+    hf-checkbox[data-disabled="true"] .checkbox-mark, hf-button > button:disabled {
+      background: var(--hf-background, #576170);
+    }
+    hf-button:focus-within > button, hf-checkbox:focus-within .checkbox-mark {
+      outline: 1px solid #a1cfff; outline-offset: -1px;
+    }
+    .scroll-viewport {
+      position: absolute; inset: 0; scrollbar-width: thin;
+      scrollbar-color: var(--hf-foreground, #8ca3bd) #242e3b;
+    }
+    .scroll-viewport:focus { outline: 1px solid #a1cfff; outline-offset: -1px; }
+    .scroll-content { position: relative; overflow: hidden; }
     hf-slider { color: #63a6ed; cursor: pointer; touch-action: none; }
     .slider-track, .slider-fill, .slider-thumb {
       position: absolute;
@@ -979,9 +1021,11 @@ input:focus { border: 1px solid var(--accent); }
     svg text { fill: currentColor; font: inherit; letter-spacing: inherit; }
     circle { fill: currentColor; r: var(--hf-stroke, 3px); pointer-events: auto; }
   `;
+  const containerChildren = ["rectangle", "text", "input", "slider", "button", "checkbox", "scroll-panel", "polyline", "plot"];
   const nodeChildren = {
-    canvas: ["rectangle", "text", "input", "slider", "polyline", "plot"],
-    rectangle: ["rectangle", "text", "input", "slider", "polyline", "plot"],
+    canvas: containerChildren,
+    rectangle: containerChildren,
+    "scroll-panel": containerChildren,
     text: ["span"],
     polyline: ["point"],
     plot: ["axis", "line", "area", "scatter", "bar", "column"]
@@ -1009,7 +1053,7 @@ input:focus { border: 1px solid var(--accent); }
       const fail = message => { throw new Error(`Line ${line}. ${message}`); };
       if (!match) fail("Expected a complete CSS rule.");
       offset = block.lastIndex;
-      const parts = /^(?:(\.?)([\w-]+))?(?:\[series=(?:"([^"]+)"|'([^']+)')\])?(?::(hover|active|focus|visible|hidden|negative))?$/.exec(match[1].trim());
+      const parts = /^(?:(\.?)([\w-]+))?(?:\[series=(?:"([^"]+)"|'([^']+)')\])?(?::(hover|active|focus|visible|hidden|negative|checked|disabled))?$/.exec(match[1].trim());
       if (!parts || (!parts[2] && !parts[3] && !parts[4] && parts[5] !== "negative")) {
         fail("Use a Canvas tag, class, or plot selector.");
       }
@@ -1020,7 +1064,7 @@ input:focus { border: 1px solid var(--accent); }
       if (state) {
         selector += "[data-node][data-node][data-node]";
         if (state === "visible" || state === "hidden") selector += '[data-visible="' + (state === "visible") + '"]';
-        else if (state === "negative") selector += '[data-negative="true"]';
+        else if (state === "negative" || state === "checked" || state === "disabled") selector += `[data-${state}="true"]`;
         else if (state === "active") selector += ':is(:active, [data-sliding])';
         else selector += state === "focus" ? ":focus-within" : ":" + state;
       }
@@ -1038,6 +1082,7 @@ input:focus { border: 1px solid var(--accent); }
         const validation = name === "canvas-opacity" ? "opacity" : name === "corner-radius" ? "border-radius" : name;
         if (!isConstant && !CSS.supports(validation, value)) fail(`Invalid ${name} value.`);
         declarations.push(`${property}:${value}`);
+        if (property === "color") declarations.push(`--hf-foreground:${value}`);
         if (property === "opacity" && selector.startsWith("hf-canvas")) {
           declarations.pop();
           declarations.push(`--hf-root-opacity:${value}`);
@@ -1097,7 +1142,9 @@ input:focus { border: 1px solid var(--accent); }
   function previewNode(xml, {resolve, bindingUpdates}) {
     const node = document.createElement(`hf-${xml.nodeName}`);
     node.dataset.node = "";
-    node.dataset.visible = shown(xml, resolve);
+    const visibility = () => { node.dataset.visible = shown(xml, resolve); };
+    if (bindingPath(xml.getAttribute("visibility"))) bindingUpdates.push(visibility);
+    visibility();
     const names = xml.getAttribute("class") || "";
     if (names.includes("${")) {
       const update = () => { node.className = formatText(names, resolve, ""); };
@@ -1112,6 +1159,15 @@ input:focus { border: 1px solid var(--accent); }
   function place(node, x, y, width, height) {
     Object.assign(node.style, {left: `${x}px`, top: `${y}px`,
       width: `${Math.max(0, width)}px`, height: `${Math.max(0, height)}px`});
+  }
+
+  function nodeBox(xml, bounds, resolve) {
+    const kind = xml.nodeName;
+    const position = xml.hasAttribute("position") ? numberPair(xml.getAttribute("position"), resolve, `${kind} position`) : [0, 0];
+    const size = xml.hasAttribute("size") ? numberPair(xml.getAttribute("size"), resolve, `${kind} size`) : [];
+    const [x, width] = layoutSpan(bounds[0], position[0], size[0]);
+    const [y, height] = layoutSpan(bounds[1], position[1], size[1]);
+    return [x, y, width, height];
   }
 
   function svgElement(name, attributes = {}) {
@@ -1870,22 +1926,144 @@ input:focus { border: 1px solid var(--accent); }
     });
   }
 
+  function booleanControl(xml, name, resolve) {
+    const literal = xml.getAttribute(name)?.trim() ?? "false";
+    const path = bindingPath(literal);
+    return {
+      path,
+      read() {
+        const value = path ? resolve(path) ?? false : literal;
+        if (value === true || value === "true") return true;
+        if (value === false || value === "false") return false;
+        throw new Error(`Expected a Boolean value for ${xml.nodeName} ${name}.`);
+      },
+    };
+  }
+
+  function controlEvent(xml, name) {
+    const value = xml.getAttribute(name);
+    const path = bindingPath(value);
+    if (value !== null && !path) throw new Error(`A ${xml.nodeName} ${name} handler must be a binding.`);
+    return path;
+  }
+
+  function renderAction(xml, node, width, height, {resolve, bindingUpdates}) {
+    const checkbox = xml.nodeName === "checkbox";
+    const wrapper = document.createElement(checkbox ? "label" : "button");
+    const caption = document.createElement("span");
+    const input = checkbox ? document.createElement("input") : wrapper;
+    const disabled = booleanControl(xml, "disabled", resolve);
+    const onClick = controlEvent(xml, "onclick");
+    let checked, onChange;
+    if (checkbox) {
+      checked = booleanControl(xml, "checked", resolve);
+      onChange = controlEvent(xml, "onchange");
+      input.type = "checkbox";
+      const mark = document.createElement("span");
+      mark.className = "checkbox-mark";
+      mark.setAttribute("aria-hidden", "true");
+      node.style.setProperty("--checkbox-side", Math.max(0, Math.min(width, height, 18)) + "px");
+      wrapper.append(input, mark);
+      input.addEventListener("change", () => {
+        const value = input.checked;
+        node.dataset.checked = value;
+        if (checked.path) {
+          inputValues.set(checked.path, value);
+          for (const update of bindingUpdates) update();
+        }
+        if (onChange) $("event-state").textContent = `Event: ${onChange}(${value})`;
+        if (onClick) $("event-state").textContent = `Event: ${onClick}`;
+      });
+    } else {
+      input.type = "button";
+      input.addEventListener("click", () => {
+        if (onClick) $("event-state").textContent = `Event: ${onClick}`;
+      });
+    }
+    node.addEventListener("click", event => event.stopPropagation());
+    input.addEventListener("keydown", event => {
+      if (event.key === "Escape") input.blur();
+      if (event.ctrlKey || event.altKey || event.metaKey || !["Enter", " "].includes(event.key)) return;
+      if (event.repeat) event.preventDefault();
+      else if (checkbox && event.key === "Enter") {
+        event.preventDefault();
+        input.click();
+      }
+    });
+    wrapper.append(caption);
+    node.append(wrapper);
+
+    const label = xml.textContent.trim();
+    function update() {
+      caption.textContent = formatText(label, resolve, "");
+      node.dataset.disabled = input.disabled = disabled.read();
+      if (checked && (checked.path || !node.hasAttribute("data-checked")))
+        node.dataset.checked = input.checked = checked.read();
+    }
+    bindingUpdates.push(update);
+    update();
+  }
+
+  function renderScrollPanel(xml, node, width, height, context) {
+    const {resolve} = context;
+    const viewport = document.createElement("div");
+    viewport.className = "scroll-viewport";
+    const content = document.createElement("div");
+    content.className = "scroll-content";
+    let contentWidth = width, contentHeight = height;
+    if (xml.hasAttribute("content-size")) {
+      const [w, h] = numberPair(xml.getAttribute("content-size"), resolve, "scroll-panel content-size");
+      if (w < 0 || h < 0) throw new Error("Scroll panel content-size cannot be negative.");
+      contentWidth = Math.max(width, w);
+      contentHeight = Math.max(height, h);
+    } else {
+      for (const child of xml.children) {
+        if (!shown(child, resolve)) continue;
+        const [x, y, w, h] = nodeBox(child, [width, height], resolve);
+        if (w > 0 && h > 0) {
+          contentWidth = Math.max(contentWidth, x + w);
+          contentHeight = Math.max(contentHeight, y + h);
+        }
+      }
+    }
+    viewport.style.overflowX = contentWidth > width ? "auto" : "hidden";
+    viewport.style.overflowY = contentHeight > height ? "auto" : "hidden";
+    if (contentWidth > width || contentHeight > height) {
+      viewport.tabIndex = 0;
+      viewport.setAttribute("role", "region");
+      viewport.setAttribute("aria-label", "Scroll panel");
+    }
+    viewport.addEventListener("keydown", event => {
+      if (event.target !== viewport || event.ctrlKey || event.altKey || event.metaKey) return;
+      const offsets = {ArrowLeft: [-36, 0], ArrowRight: [36, 0], ArrowUp: [0, -36], ArrowDown: [0, 36],
+        PageUp: [0, -height], PageDown: [0, height]};
+      if (Object.hasOwn(offsets, event.key)) viewport.scrollBy(...offsets[event.key]);
+      else if (event.key === "Home") viewport.scrollTo(0, 0);
+      else if (event.key === "End") viewport.scrollTo(contentWidth, contentHeight);
+      else if (event.key === "Escape") viewport.blur();
+      else return;
+      event.preventDefault();
+    });
+    content.style.width = contentWidth + "px";
+    content.style.height = contentHeight + "px";
+    for (const child of xml.children) content.append(renderNode(child, [contentWidth, contentHeight], context));
+    viewport.append(content);
+    node.append(viewport);
+  }
+
   function renderNode(xml, bounds, context) {
     const kind = xml.nodeName;
     const {resolve, bindingUpdates} = context;
     const node = previewNode(xml, context);
-    const position = xml.hasAttribute("position") ? numberPair(xml.getAttribute("position"), resolve, `${kind} position`) : [0, 0];
-    const size = xml.hasAttribute("size") ? numberPair(xml.getAttribute("size"), resolve, `${kind} size`) : [];
-    const [x, width] = layoutSpan(bounds[0], position[0], size[0]);
-    const [y, height] = layoutSpan(bounds[1], position[1], size[1]);
+    const [x, y, width, height] = nodeBox(xml, bounds, resolve);
     place(node, x, y, width, height);
     if (width < 0 || height < 0) node.style.display = "none";
-    const event = bindingPath(xml.getAttribute("onclick"));
+    const event = kind === "button" || kind === "checkbox" ? undefined : bindingPath(xml.getAttribute("onclick"));
     if (event) {
       const activate = () => { $("event-state").textContent = `Event: ${event}`; };
       node.dataset.event = "";
       node.addEventListener("click", click => { click.stopPropagation(); activate(); });
-      if (kind !== "input") {
+      if (kind !== "input" && kind !== "scroll-panel") {
         node.setAttribute("role", "button");
         node.tabIndex = shown(xml, resolve) ? 0 : -1;
         node.addEventListener("keydown", key => {
@@ -1923,6 +2101,10 @@ input:focus { border: 1px solid var(--accent); }
       node.append(input);
     } else if (kind === "slider") {
       renderSlider(xml, node, width, height, context);
+    } else if (kind === "button" || kind === "checkbox") {
+      renderAction(xml, node, width, height, context);
+    } else if (kind === "scroll-panel") {
+      renderScrollPanel(xml, node, width, height, context);
     } else if (kind === "polyline") {
       renderPolyline(xml, node, resolve, width, height);
     } else if (kind === "plot") {

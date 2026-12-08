@@ -71,6 +71,15 @@ Visibility visibility(std::string_view value, const SourceLocation& source) {
     fail(source, "expected visible, hidden, true, false, or a visibility binding");
 }
 
+Boolean booleanBinding(std::string_view value, const SourceLocation& source) {
+    value = trim(value);
+    if (value.starts_with("${"))
+        return std::string(bindingPath(value, source));
+    if (auto parsed = detail::parseBoolean(value))
+        return *parsed;
+    fail(source, "expected true, false, or a Boolean binding");
+}
+
 Color color(std::string_view value, const SourceLocation& source) {
     if (value == "black") return {0, 0, 0, 1};
     if (value == "white") return {1, 1, 1, 1};
@@ -351,6 +360,12 @@ void loadStyle(Canvas& canvas, const std::filesystem::path& file) {
         } else if (selector.ends_with(":negative")) {
             selector.remove_suffix(9);
             rule.negative = true;
+        } else if (selector.ends_with(":checked")) {
+            selector.remove_suffix(8);
+            rule.checked = true;
+        } else if (selector.ends_with(":disabled")) {
+            selector.remove_suffix(9);
+            rule.disabled = true;
         }
         if (auto attribute = selector.find("[series="); attribute != selector.npos) {
             auto value = selector.substr(attribute + 8);
@@ -361,7 +376,7 @@ void loadStyle(Canvas& canvas, const std::filesystem::path& file) {
             selector = selector.substr(0, attribute);
         }
         const bool root = selector == "canvas";
-        if (root && (rule.hover || rule.active || rule.focus))
+        if (root && (rule.hover || rule.active || rule.focus || rule.checked || rule.disabled))
             fail(source, "the canvas selector does not support input states");
         if (root && (rule.negative || rule.seriesName))
             fail(source, "the canvas selector does not support plot states");
@@ -457,6 +472,7 @@ private:
         Container* container = nullptr;
         Text* text = nullptr;
         std::optional<Color> textColor;
+        std::string* caption = nullptr;
     };
 
     const std::filesystem::path& path;
@@ -489,8 +505,11 @@ private:
 
     static void XMLCALL endElement(void* data, const char*) {
         auto& reader = *static_cast<XmlReader*>(data);
-        if (!reader.error)
+        if (!reader.error) reader.dispatch([&] {
+            if (auto* caption = reader.stack.back().caption)
+                *caption = std::string(trim(*caption));
             reader.stack.pop_back();
+        });
     }
 
     static void XMLCALL characters(void* data, const char* characters, int length) {
@@ -509,8 +528,10 @@ private:
                     else
                         label.spans.push_back({start, label.content.size(), *element.textColor});
                 }
-            } else if (!trim(text).empty())
-                fail(reader.source(), "character data is only allowed inside text");
+            } else if (!reader.stack.empty() && reader.stack.back().caption)
+                reader.stack.back().caption->append(text);
+            else if (!trim(text).empty())
+                fail(reader.source(), "character data is only allowed inside text, button, or checkbox");
         });
     }
 
@@ -571,6 +592,9 @@ private:
         Point* point = nullptr;
         TextInput* input = nullptr;
         Slider* slider = nullptr;
+        Button* button = nullptr;
+        Checkbox* checkbox = nullptr;
+        ScrollPanel* scrollPanel = nullptr;
         Plot* plot = nullptr;
         PlotAxis* axis = nullptr;
         PlotSeries* series = nullptr;
@@ -584,7 +608,15 @@ private:
             element.node = input = &parent->add<TextInput>();
         else if (name == "slider")
             element.node = slider = &parent->add<Slider>();
-        else if (name == "point")
+        else if (name == "scroll-panel")
+            element.node = element.container = scrollPanel = &parent->add<ScrollPanel>();
+        else if (name == "button") {
+            element.node = button = &parent->add<Button>();
+            element.caption = &button->label;
+        } else if (name == "checkbox") {
+            element.node = checkbox = &parent->add<Checkbox>();
+            element.caption = &checkbox->label;
+        } else if (name == "point")
             element.node = point = &parent->add<Point>();
         else if (name == "plot") {
             plot = &parent->add<Plot>();
@@ -621,6 +653,14 @@ private:
                 input->valueBinding = bindingPath(value, location);
             else if (input && key == "placeholder")
                 input->placeholder = value;
+            else if ((button || checkbox) && key == "disabled")
+                (button ? button->disabled : checkbox->disabled) = booleanBinding(value, location);
+            else if (checkbox && key == "checked")
+                checkbox->checked = booleanBinding(value, location);
+            else if (checkbox && key == "onchange")
+                checkbox->onChange = bindingPath(trim(value), location);
+            else if (scrollPanel && key == "content-size")
+                scrollPanel->contentSize = coordinates(value, location);
             else if (slider && key == "value")
                 slider->value = numberBinding(value, location);
             else if (slider && key == "onchange")
@@ -663,6 +703,10 @@ private:
             fail(location, "a point requires a position");
         if (input && input->valueBinding.empty())
             fail(location, "an input requires a value binding");
+        if (scrollPanel && scrollPanel->contentSize)
+            for (const auto& dimension : *scrollPanel->contentSize)
+                if (const auto* extent = std::get_if<float>(&dimension); extent && *extent < 0)
+                    fail(location, "content-size cannot be negative");
         if (plot && plot->dataBinding.empty())
             fail(location, "a plot requires a data binding");
         if (axis && (!axisNamed || axis->sourceBinding.empty()))
@@ -696,6 +740,24 @@ public:
             add(*path, BindingType::number, slider.source, {}, true);
         if (!slider.onChange.empty())
             add(slider.onChange, BindingType::changeEvent, slider.source);
+    }
+    void visit(const Button& button) override {
+        node(button);
+        boolean(button.disabled, button.source);
+        textBindings(button.label, button.source);
+    }
+    void visit(const Checkbox& checkbox) override {
+        node(checkbox);
+        boolean(checkbox.disabled, checkbox.source);
+        boolean(checkbox.checked, checkbox.source, true);
+        textBindings(checkbox.label, checkbox.source);
+        if (!checkbox.onChange.empty())
+            add(checkbox.onChange, BindingType::checkEvent, checkbox.source);
+    }
+    void visit(const ScrollPanel& panel) override {
+        node(panel);
+        numbers(panel.contentSize, panel.source);
+        children(panel);
     }
     void visit(const Point& point) override {
         std::string prefix;
@@ -768,6 +830,11 @@ private:
     void visibility(const Node& node, std::string_view prefix = {}) {
         if (const auto* path = std::get_if<std::string>(&node.visibility))
             add(*path, BindingType::boolean, node.source, prefix);
+    }
+
+    void boolean(const Boolean& binding, const SourceLocation& source, bool writable = false) {
+        if (const auto* path = std::get_if<std::string>(&binding))
+            add(*path, BindingType::boolean, source, {}, writable);
     }
 
     void textBindings(std::string_view text, const SourceLocation& source, std::string_view prefix = {}) {

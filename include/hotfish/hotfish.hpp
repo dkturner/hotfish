@@ -1299,7 +1299,7 @@ private:
     Value value{};
 };
 
-/// A key press or repeat used to navigate or edit text.
+/// A key press or repeat used to navigate, activate controls, or edit text.
 struct EditKeyEvent {
     /// Supported navigation, editing, and shortcut keys.
     enum class Key {
@@ -1317,7 +1317,10 @@ struct EditKeyEvent {
         v,             ///< V key, used with modifiers for paste.
         x,             ///< X key, used with modifiers for cut.
         up,            ///< Up arrow.
-        down           ///< Down arrow.
+        down,          ///< Down arrow.
+        space,         ///< Space bar.
+        pageUp,        ///< Page Up key.
+        pageDown       ///< Page Down key.
     };
     /// Key that was pressed or repeated.
     Key key;
@@ -1325,10 +1328,16 @@ struct EditKeyEvent {
     KeyboardModifierState modifiers;
 };
 
+/// A mouse wheel or trackpad scroll event.
+struct ScrollEvent {
+    WindowCoordinate position; ///< Window content coordinates of the pointer.
+    WindowCoordinate delta; ///< The scroll delta reported by the window system.
+};
+
 /// An ordered window input event. Text is delivered as a Unicode code point.
 struct WindowInputEvent {
-    /// Payload for a pointer event, editing key, or committed Unicode code point.
-    using Data = std::variant<PointerEvent, EditKeyEvent, char32_t>;
+    /// Payload for pointer motion, a key, a committed Unicode code point, or scrolling.
+    using Data = std::variant<PointerEvent, EditKeyEvent, char32_t, ScrollEvent>;
     std::uint64_t sequence; ///< Monotonically increasing within the window, starting at one.
     /// Payload delivered in sequence order.
     Data data;
@@ -1459,7 +1468,7 @@ class Window : public Device {
     virtual MouseButtonState mouseButtons() = 0;
     /// Primary-button events and focus loss collected by the last pollEvents().
     virtual std::span<const PointerEvent> pointerEvents() const { return {}; }
-    /// Pointer events, editing keys and committed text from the last poll, in delivery order.
+    /// Pointer events, keys, committed text, and scroll events from the last poll, in delivery order.
     virtual std::span<const WindowInputEvent> inputEvents() const { return {}; }
     /// Read UTF-8 text from the system clipboard.
     virtual std::string clipboardText() const { return {}; }

@@ -100,6 +100,18 @@ int testCanvasSubpasses() {
     slider.size = Coordinates{24.0f, 96.0f};
     slider.orientation = Slider::Orientation::vertical;
     slider.value = 0.5f;
+    auto& panel = canvas.add<ScrollPanel>();
+    panel.position = Coordinates{20.0f, 100.0f};
+    panel.size = Coordinates{195.0f, 50.0f};
+    panel.contentSize = Coordinates{195.0f, 120.0f};
+    auto& button = panel.add<Button>();
+    button.size = Coordinates{90.0f, 30.0f};
+    button.label = "Reset";
+    auto& checkbox = panel.add<Checkbox>();
+    checkbox.position = Coordinates{10.0f, 35.0f};
+    checkbox.size = Coordinates{115.0f, 30.0f};
+    checkbox.label = "Checked";
+    checkbox.checked = true;
 
     const std::filesystem::path assets(HOTFISH_CANVAS_TEST_FONTS);
     const auto image = assets / "OpenSans-Regular.png", metrics = assets / "OpenSans-Regular.json";
@@ -500,6 +512,21 @@ int main(int argc, char** argv) {
         editor.clamp(1);
         expect(eq(editor.anchor, std::size_t{1}));
         expect(!editor.replace(text, {}));
+    };
+
+    "writes a nested checkbox binding before delivering a Boolean handler"_test = [] {
+        PropertyBag root, panel;
+        panel.set("enabled", false);
+        root.set("panel", panel);
+        bool received = false;
+        root.setCheckHandler("toggle", [&](bool checked) {
+            received = checked;
+            expect(toString(property(property(root, "panel"), "enabled")) == "true");
+        });
+        setBooleanProperty(root, "panel.enabled", true);
+        checkHandler(root, "toggle")(true);
+        expect(received);
+        expect(toString(property(panel, "enabled")) == "false");
     };
 
     "adapts application types with free functions"_test = [] {

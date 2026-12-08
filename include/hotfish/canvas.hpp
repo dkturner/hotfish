@@ -38,7 +38,8 @@ using Color = std::array<float, 4>;
 using Number = std::variant<float, std::string>;
 /// Horizontal and vertical values in virtual canvas coordinates.
 using Coordinates = std::array<Number, 2>;
-using Visibility = std::variant<bool, std::string>; ///< A literal or a dotted visibility binding path.
+using Boolean = std::variant<bool, std::string>; ///< A Boolean literal or dotted binding path.
+using Visibility = Boolean; ///< A literal or a dotted visibility binding path.
 
 /// A solid rectangle border.
 struct Border {
@@ -95,9 +96,10 @@ enum class BindingType {
     number,  ///< Numeric coordinate, size component, or slider value.
     list,    ///< Ordered items used by a plot or to repeat a polyline point.
     event,   ///< Callback associated with a named event.
-    boolean, ///< The visibility of a node.
+    boolean, ///< A Boolean value such as visibility or a checkbox state.
     formatter, ///< A function mapping a numeric axis tick to text.
-    changeEvent ///< Slider movement callback receiving a float in the range zero to one.
+    changeEvent, ///< Slider movement callback receiving a float in the range zero to one.
+    checkEvent ///< Checkbox change callback receiving the new Boolean state.
 };
 
 /// A binding required by a Canvas and where it was declared.
@@ -105,7 +107,7 @@ struct BindingRequirement {
     std::string path;       ///< Dotted binding path or event name.
     BindingType type;       ///< Expected binding type.
     SourceLocation source; ///< Location of the declaration.
-    bool writable = false; ///< The Canvas can write edited text back to this binding.
+    bool writable = false; ///< The Canvas can write the edited value back to this binding.
 };
 
 struct Canvas;
@@ -113,6 +115,9 @@ struct Rectangle;
 struct Text;
 struct TextInput;
 struct Slider;
+struct Button;
+struct Checkbox;
+struct ScrollPanel;
 struct Polyline;
 struct Point;
 struct Plot;
@@ -144,6 +149,12 @@ public:
     virtual void visit(const PlotSeries&) {}
     /// Visit a slider control.
     virtual void visit(const Slider&) {}
+    /// Visit a push button.
+    virtual void visit(const Button&) {}
+    /// Visit a checkbox.
+    virtual void visit(const Checkbox&) {}
+    /// Visit a scrollable container.
+    virtual void visit(const ScrollPanel&) {}
 };
 
 /// Base class for an element in a Canvas tree.
@@ -198,10 +209,12 @@ struct StyleRule {
     Style style;            ///< Style applied when the rule matches.
     bool active = false;  ///< The node has pointer capture and the pointer is inside its bounds.
     std::string tagName;    ///< Element tag matched when the class name is empty.
-    bool focus = false;    ///< Restrict the rule to the text field with keyboard focus.
+    bool focus = false;    ///< Restrict the rule to the node with keyboard focus.
     std::optional<bool> visibility; ///< Restrict the rule to visible or hidden elements.
     std::optional<std::string> seriesName; ///< Restrict the rule to a named plot series.
     bool negative = false; ///< Restrict the rule to negative plot values.
+    bool checked = false;  ///< Restrict the rule to checked checkboxes.
+    bool disabled = false; ///< Restrict the rule to disabled buttons or checkboxes.
 };
 
 /// The root of a declarative 2D overlay tree.
@@ -265,6 +278,28 @@ struct Slider final : Node {
     Orientation orientation = Orientation::horizontal; ///< Values increase to the right or upward.
     Number value = 0.0f; ///< Initial literal value or dotted path to a numeric binding.
     std::string onChange; ///< Named callback invoked when the user changes the value.
+    void accept(NodeVisitor& visitor) const override { visitor.visit(*this); }
+};
+
+/// A button activated by a click or the keyboard.
+struct Button final : Node {
+    std::string label; ///< Caption with optional text bindings.
+    Boolean disabled = false; ///< Disable activation and keyboard focus.
+    void accept(NodeVisitor& visitor) const override { visitor.visit(*this); }
+};
+
+/// A checkbox that edits a Boolean value.
+struct Checkbox final : Node {
+    std::string label; ///< Caption with optional text bindings.
+    Boolean checked = false; ///< Initial literal or dotted path to a Boolean binding.
+    Boolean disabled = false; ///< Disable activation and keyboard focus.
+    std::string onChange; ///< Named callback invoked with the new checked state.
+    void accept(NodeVisitor& visitor) const override { visitor.visit(*this); }
+};
+
+/// A clipped viewport whose children scroll in either direction.
+struct ScrollPanel final : Container {
+    std::optional<Coordinates> contentSize; ///< Scrollable width and height. Omit to infer from child bounds.
     void accept(NodeVisitor& visitor) const override { visitor.visit(*this); }
 };
 
@@ -332,8 +367,9 @@ public:
     /// Process pointer and keyboard input and evaluate bindings for this frame.
     /// @param frame Drawing context for the frame to update.
     /// @param object Binding source. Custom objects may define
-    /// eventHandler(T&, string_view) returning EventHandler, moveHandler(T&, string_view) returning MoveHandler,
-    /// and setProperty(T&, string_view path, string_view or float value) for writable controls.
+    /// eventHandler(T&, string_view), changeHandler(T&, string_view), and checkHandler(T&, string_view).
+    /// Provide setProperty(T&, string_view path, string_view or float value) for text inputs and sliders,
+    /// or setBooleanProperty(T&, string_view path, bool value) for writable checkboxes.
     template <typename T>
     void update(DrawContext& frame, T& object) {
         InputBindings input;
@@ -343,8 +379,12 @@ public:
             input.number = [&object](std::string_view path, float value) { setProperty(object, path, value); };
         if constexpr (requires(std::string_view name) { eventHandler(object, name); })
             input.click = [&object](std::string_view name) { return eventHandler(object, name); };
-        if constexpr (requires(std::string_view name) { moveHandler(object, name); })
+        if constexpr (requires(std::string_view name) { changeHandler(object, name); })
             input.change = [&object](std::string_view name) { return changeHandler(object, name); };
+        if constexpr (requires(std::string_view name) { checkHandler(object, name); })
+            input.check = [&object](std::string_view name) { return checkHandler(object, name); };
+        if constexpr (requires(std::string_view path, bool value) { setBooleanProperty(object, path, value); })
+            input.boolean = [&object](std::string_view path, bool value) { setBooleanProperty(object, path, value); };
         update(frame, PropertyValue::borrow(object), input);
     }
 
@@ -359,6 +399,8 @@ private:
         std::function<ValueHandler(std::string_view)> change;
         TextWriter text;
         std::function<void(std::string_view, float)> number;
+        std::function<CheckHandler(std::string_view)> check;
+        std::function<void(std::string_view, bool)> boolean;
     };
     HOTFISH_PUBLIC void update(DrawContext&, const PropertyValue&, const InputBindings&);
     HOTFISH_PUBLIC void update(DrawContext&, const PropertyValue&, const HandlerLookup&, const TextWriter&);

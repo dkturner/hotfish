@@ -929,9 +929,10 @@ private:
     }
 
     static void scrollCallback(GLFWwindow* window, double xoffset, double yoffset) {
-        auto me = reinterpret_cast<VulkanWindow*>(glfwGetWindowUserPointer(window));
-        me->scroll.x += xoffset;
-        me->scroll.y += yoffset;
+        auto* self = static_cast<VulkanWindow*>(glfwGetWindowUserPointer(window));
+        self->scroll.x += xoffset;
+        self->scroll.y += yoffset;
+        self->queueInput(hotfish::ScrollEvent{self->pointerEventPosition(), {xoffset, yoffset}});
     }
 
     void queueInput(hotfish::WindowInputEvent::Data event) {
@@ -940,6 +941,8 @@ private:
 
     static void keyCallback(GLFWwindow* window, int key, int, int action, int mods) {
         if (action != GLFW_PRESS && action != GLFW_REPEAT)
+            return;
+        if (action == GLFW_REPEAT && (key == GLFW_KEY_SPACE || key == GLFW_KEY_ENTER || key == GLFW_KEY_KP_ENTER))
             return;
         const bool shortcut = (mods & (GLFW_MOD_CONTROL | GLFW_MOD_SUPER)) && !(mods & GLFW_MOD_ALT);
         if (!shortcut && (key == GLFW_KEY_A || key == GLFW_KEY_C || key == GLFW_KEY_V || key == GLFW_KEY_X))
@@ -951,6 +954,9 @@ private:
         case GLFW_KEY_RIGHT: editKey = Key::right; break;
         case GLFW_KEY_UP: editKey = Key::up; break;
         case GLFW_KEY_DOWN: editKey = Key::down; break;
+        case GLFW_KEY_SPACE: editKey = Key::space; break;
+        case GLFW_KEY_PAGE_UP: editKey = Key::pageUp; break;
+        case GLFW_KEY_PAGE_DOWN: editKey = Key::pageDown; break;
         case GLFW_KEY_HOME: editKey = Key::home; break;
         case GLFW_KEY_END: editKey = Key::end; break;
         case GLFW_KEY_BACKSPACE: editKey = Key::backspace; break;
@@ -974,15 +980,18 @@ private:
         self->queueInput(static_cast<char32_t>(codepoint));
     }
 
+    hotfish::WindowCoordinate pointerEventPosition() {
+        // On X11, querying the cursor can see motion that GLFW has yet to deliver.
+        return cursorEventPosition ? *cursorEventPosition : mousePosition();
+    }
+
     static void mouseButtonCallback(GLFWwindow* window, int button, int action, int) {
         if (button != GLFW_MOUSE_BUTTON_LEFT)
             return;
         auto* self = static_cast<VulkanWindow*>(glfwGetWindowUserPointer(window));
         using Type = hotfish::PointerEvent::Type;
-        // On X11, querying the cursor can see motion that GLFW has yet to deliver.
-        const auto position = self->cursorEventPosition ? *self->cursorEventPosition : self->mousePosition();
         self->queueInput(hotfish::PointerEvent{
-            action == GLFW_PRESS ? Type::press : Type::release, position});
+            action == GLFW_PRESS ? Type::press : Type::release, self->pointerEventPosition()});
     }
 
     static void cursorPositionCallback(GLFWwindow* window, double x, double y) {

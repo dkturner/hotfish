@@ -226,10 +226,15 @@ void bindDirect(py::module_& root) {
         .value("TAB", EditKeyEvent::Key::tab).value("ENTER", EditKeyEvent::Key::enter)
         .value("ESCAPE", EditKeyEvent::Key::escape).value("A", EditKeyEvent::Key::a)
         .value("C", EditKeyEvent::Key::c).value("V", EditKeyEvent::Key::v).value("X", EditKeyEvent::Key::x)
-        .value("UP", EditKeyEvent::Key::up).value("DOWN", EditKeyEvent::Key::down);
+        .value("UP", EditKeyEvent::Key::up).value("DOWN", EditKeyEvent::Key::down)
+        .value("SPACE", EditKeyEvent::Key::space).value("PAGE_UP", EditKeyEvent::Key::pageUp)
+        .value("PAGE_DOWN", EditKeyEvent::Key::pageDown);
     py::class_<EditKeyEvent>(module, "EditKeyEvent", HF_DOC(hotfish::EditKeyEvent))
         .def_readonly("key", &EditKeyEvent::key)
         .def_readonly("modifiers", &EditKeyEvent::modifiers);
+    py::class_<ScrollEvent>(module, "ScrollEvent", HF_DOC(hotfish::ScrollEvent))
+        .def_readonly("position", &ScrollEvent::position)
+        .def_readonly("delta", &ScrollEvent::delta);
     py::class_<WindowInputEvent>(module, "WindowInputEvent", HF_DOC(hotfish::WindowInputEvent))
         .def_readonly("sequence", &WindowInputEvent::sequence, HF_DOC(hotfish::WindowInputEvent::sequence))
         .def_readonly("data", &WindowInputEvent::data);

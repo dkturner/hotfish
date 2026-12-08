@@ -43,7 +43,7 @@ empty. The same positioning rules apply to numeric bindings and to points inside
 
 ## Selectors and precedence
 
-Use one tag or one class per rule. Styled tags include `canvas`, `rectangle`, `text`, `input`, `slider`, `polyline`, `plot`, `axis`, `line`, `area`, `scatter`, `bar`, and `column`. Classes come from the XML `class` attribute. Tags and classes can take one state suffix. `:hover` matches nodes under the pointer. `:active` matches a slider throughout a drag and other pressed controls while the pointer is inside them. `:focus` matches the text input or slider with keyboard focus. `:visible` and `:hidden` match the element's own visibility value. The root `canvas` tag accepts the two visibility states. Plot marks also support `:negative` and named series selectors.
+Use one tag or one class per rule. Styled tags include `canvas`, `rectangle`, `text`, `input`, `slider`, `button`, `checkbox`, `scroll-panel`, `polyline`, `plot`, `axis`, `line`, `area`, `scatter`, `bar`, and `column`. Classes come from the XML `class` attribute. Tags and classes can take one state suffix. `:hover` matches nodes under the pointer. `:active` matches sliders and scroll panels during a drag and other pressed controls while the pointer is inside them. `:focus` matches the control with keyboard focus. `:visible` and `:hidden` match the element's own visibility value. The root `canvas` tag accepts the two visibility states. Plot marks also support `:negative` and named series selectors.
 
 The precedence from weakest to strongest is tag, class, tag with a state, and class with a state. Later rules win within each group. Styles set directly on a node in C++ or Python override matching rules. `color`, `font-family`, `font-size`, `letter-spacing`, and `text-align` inherit from the parent.
 
@@ -120,6 +120,17 @@ Gradients run top to bottom by default. For another direction, put an angle in d
 ```css
 slider { background: #263341; color: #63a6ed; }
 slider:focus { border: 1px solid #dbeaff; }
+```
+
+## Button, checkbox, and scroll panel styling
+
+Buttons and scroll panels accept backgrounds, borders, corner radii, and shadows. These properties paint the square on a checkbox. `color` styles the caption and check mark on a checkbox, the caption on a button, and the scrollbar thumb on a scroll panel.
+
+```css
+button:hover { background: #3157a8; }
+button:disabled { opacity: 0.55; }
+checkbox:checked { background: #274b96; }
+scroll-panel { background: #121a25; color: #a5c7ef; }
 ```
 
 ## Plot styling

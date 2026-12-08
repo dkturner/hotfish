@@ -96,6 +96,10 @@ void setProperty(PythonBindings& bindings, std::string_view path, float number) 
     writeProperty(bindings, path, py::float_(number));
 }
 
+void setBooleanProperty(PythonBindings& bindings, std::string_view path, bool value) {
+    writeProperty(bindings, path, py::bool_(value));
+}
+
 py::object eventCallback(const PythonBindings& bindings, std::string_view name) {
     py::object callback;
     if (!bindings.events.is_none())
@@ -119,6 +123,12 @@ ValueHandler changeHandler(const PythonBindings& bindings, std::string_view name
     auto callback = eventCallback(bindings, name);
     if (callback.is_none()) return {};
     return [callback = std::move(callback)](float value) { callback(value); };
+}
+
+CheckHandler checkHandler(const PythonBindings& bindings, std::string_view name) {
+    auto callback = eventCallback(bindings, name);
+    if (callback.is_none()) return {};
+    return [callback = std::move(callback)](bool value) { callback(value); };
 }
 
 template <typename T>
@@ -207,7 +217,7 @@ void bindCanvas(py::module_& root) {
         .value("TEXT", BindingType::text).value("NUMBER", BindingType::number)
         .value("LIST", BindingType::list).value("EVENT", BindingType::event)
         .value("BOOLEAN", BindingType::boolean).value("FORMATTER", BindingType::formatter)
-        .value("CHANGE_EVENT", BindingType::changeEvent);
+        .value("CHANGE_EVENT", BindingType::changeEvent).value("CHECK_EVENT", BindingType::checkEvent);
     py::class_<Border>(module, "Border", HF_DOC(hotfish::canvas::Border))
         .def(py::init<float, Color>(), py::arg("width"), py::arg("color"))
         .def_readwrite("width", &Border::width, HF_DOC(hotfish::canvas::Border::width))
@@ -259,7 +269,9 @@ void bindCanvas(py::module_& root) {
         .def_readwrite("focus", &StyleRule::focus, HF_DOC(hotfish::canvas::StyleRule::focus))
         .def_readwrite("visibility", &StyleRule::visibility, HF_DOC(hotfish::canvas::StyleRule::visibility))
         .def_readwrite("series_name", &StyleRule::seriesName)
-        .def_readwrite("negative", &StyleRule::negative);
+        .def_readwrite("negative", &StyleRule::negative)
+        .def_readwrite("checked", &StyleRule::checked, HF_DOC(hotfish::canvas::StyleRule::checked))
+        .def_readwrite("disabled", &StyleRule::disabled, HF_DOC(hotfish::canvas::StyleRule::disabled));
     py::class_<SourceLocation>(module, "SourceLocation", HF_DOC(hotfish::canvas::SourceLocation))
         .def_readonly("file", &SourceLocation::file, HF_DOC(hotfish::canvas::SourceLocation::file))
         .def_readonly("line", &SourceLocation::line, HF_DOC(hotfish::canvas::SourceLocation::line))
@@ -281,6 +293,16 @@ void bindCanvas(py::module_& root) {
         .def_readwrite("value", &Slider::value, HF_DOC(hotfish::canvas::Slider::value))
         .def_readwrite("orientation", &Slider::orientation, HF_DOC(hotfish::canvas::Slider::orientation))
         .def_readwrite("on_change", &Slider::onChange, HF_DOC(hotfish::canvas::Slider::onChange));
+    py::class_<Button, Node>(module, "Button", HF_DOC(hotfish::canvas::Button))
+        .def_readwrite("label", &Button::label, HF_DOC(hotfish::canvas::Button::label))
+        .def_readwrite("disabled", &Button::disabled, HF_DOC(hotfish::canvas::Button::disabled));
+    py::class_<Checkbox, Node>(module, "Checkbox", HF_DOC(hotfish::canvas::Checkbox))
+        .def_readwrite("label", &Checkbox::label, HF_DOC(hotfish::canvas::Checkbox::label))
+        .def_readwrite("checked", &Checkbox::checked, HF_DOC(hotfish::canvas::Checkbox::checked))
+        .def_readwrite("disabled", &Checkbox::disabled, HF_DOC(hotfish::canvas::Checkbox::disabled))
+        .def_readwrite("on_change", &Checkbox::onChange, HF_DOC(hotfish::canvas::Checkbox::onChange));
+    py::class_<ScrollPanel, Container>(module, "ScrollPanel", HF_DOC(hotfish::canvas::ScrollPanel))
+        .def_readwrite("content_size", &ScrollPanel::contentSize, HF_DOC(hotfish::canvas::ScrollPanel::contentSize));
     py::class_<Polyline, Container> polyline(module, "Polyline", HF_DOC(hotfish::canvas::Polyline));
     py::class_<Point, Node> point(module, "Point", HF_DOC(hotfish::canvas::Point));
     py::enum_<PlotAxis::Dimension>(module, "PlotDimension")
@@ -356,7 +378,42 @@ void bindCanvas(py::module_& root) {
       }, "Append a slider with a literal value or dotted numeric binding path.", py::arg("value") = 0.0f,
          py::arg("position") = py::none(), py::arg("size") = py::none(), py::kw_only(),
          py::arg("orientation") = Slider::Orientation::horizontal, py::arg("on_change") = "",
-         py::arg("classes") = std::vector<std::string>{}, Policy::reference_internal);
+         py::arg("classes") = std::vector<std::string>{}, Policy::reference_internal)
+      .def("add_button", [](Container& parent, std::string label, std::optional<Coordinates> position,
+                            std::optional<Coordinates> size, std::string onClick, Boolean disabled,
+                            std::vector<std::string> classes) -> Button& {
+          auto& child = addElement<Button>(parent, std::move(position), std::move(size), std::move(classes));
+          child.label = std::move(label);
+          child.onClick = std::move(onClick);
+          child.disabled = std::move(disabled);
+          return child;
+      }, "Append a button with a caption and an optional click handler.", py::arg("label") = "",
+         py::arg("position") = py::none(), py::arg("size") = py::none(), py::kw_only(),
+         py::arg("on_click") = "", py::arg("disabled") = false,
+         py::arg("classes") = std::vector<std::string>{}, Policy::reference_internal)
+      .def("add_checkbox", [](Container& parent, std::string label, std::optional<Coordinates> position,
+                              std::optional<Coordinates> size, Boolean checked, std::string onChange,
+                              Boolean disabled, std::vector<std::string> classes) -> Checkbox& {
+          auto& child = addElement<Checkbox>(parent, std::move(position), std::move(size), std::move(classes));
+          child.label = std::move(label);
+          child.checked = std::move(checked);
+          child.onChange = std::move(onChange);
+          child.disabled = std::move(disabled);
+          return child;
+      }, "Append a checkbox with a literal or bound checked state.", py::arg("label") = "",
+         py::arg("position") = py::none(), py::arg("size") = py::none(), py::kw_only(),
+         py::arg("checked") = false, py::arg("on_change") = "", py::arg("disabled") = false,
+         py::arg("classes") = std::vector<std::string>{}, Policy::reference_internal)
+      .def("add_scroll_panel", [](Container& parent, std::optional<Coordinates> position,
+                                  std::optional<Coordinates> size, std::optional<Coordinates> contentSize,
+                                  std::vector<std::string> classes) -> ScrollPanel& {
+          auto& child = addElement<ScrollPanel>(parent, std::move(position), std::move(size), std::move(classes));
+          child.contentSize = std::move(contentSize);
+          return child;
+      }, "Append a clipped container with optionally explicit scrollable dimensions.",
+         py::arg("position") = py::none(), py::arg("size") = py::none(), py::kw_only(),
+         py::arg("content_size") = py::none(), py::arg("classes") = std::vector<std::string>{},
+         Policy::reference_internal);
     rootCanvas.def(py::init<>())
         .def_static("load", &Canvas::load, HF_DOC(hotfish::canvas::Canvas::load), py::arg("filename"))
         .def("add_font", [](Canvas& canvas, std::string_view family,
@@ -406,7 +463,7 @@ void bindCanvas(py::module_& root) {
              py::arg("events") = py::none(),
              "Process pointer and keyboard input and evaluate bindings for this frame.\n\n"
              "Bindings can be a dictionary, a PropertyBag, or an object with attributes. "
-             "Text inputs and sliders update writable mapping entries or attributes. Supply an events dictionary "
+             "Text inputs, sliders, and checkboxes update writable mapping entries or attributes. Supply an events dictionary "
              "to provide named callbacks separately.")
         .def("draw", &PythonCanvasRenderer::draw, HF_DOC(hotfish::canvas::CanvasRenderer::draw), py::arg("frame"));
 }

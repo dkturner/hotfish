@@ -498,6 +498,54 @@ class PythonBindings(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "slider orientation"):
                 canvas.Canvas.load(path)
 
+    def test_canvas_buttons_checkboxes_and_scroll_panels(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "ui.xml"
+            (path.parent / "ui.css").write_text(
+                "button:disabled { opacity: 0.5; } checkbox:checked { color: blue; }", encoding="utf-8")
+            path.write_text("""<canvas stylesheet="ui.css">
+              <button onclick="${reset}" disabled="${ui.busy}"> Reset ${mode} </button>
+              <scroll-panel content-size="200,${height}">
+                <checkbox checked="${ui.enabled}" onchange="${toggle}"> Enable &amp; show </checkbox>
+              </scroll-panel>
+            </canvas>""", encoding="utf-8")
+            ui = canvas.Canvas.load(path)
+            button, panel = ui.children
+            self.assertIsInstance(button, canvas.Button)
+            self.assertEqual(button.label, "Reset ${mode}")
+            self.assertEqual(button.on_click, "reset")
+            self.assertEqual(button.disabled, "ui.busy")
+            self.assertIsInstance(panel, canvas.ScrollPanel)
+            self.assertEqual(list(panel.content_size), [200, "height"])
+            [checkbox] = panel.children
+            self.assertIsInstance(checkbox, canvas.Checkbox)
+            self.assertEqual(checkbox.label, "Enable & show")
+            self.assertEqual(checkbox.checked, "ui.enabled")
+            self.assertEqual(checkbox.on_change, "toggle")
+            self.assertTrue(ui.stylesheet[0].disabled)
+            self.assertTrue(ui.stylesheet[1].checked)
+            self.assertEqual({(item.path, item.type, item.writable) for item in ui.binding_requirements()}, {
+                ("reset", canvas.BindingType.EVENT, False),
+                ("ui.busy", canvas.BindingType.BOOLEAN, False),
+                ("mode", canvas.BindingType.TEXT, False),
+                ("height", canvas.BindingType.NUMBER, False),
+                ("ui.enabled", canvas.BindingType.BOOLEAN, True),
+                ("toggle", canvas.BindingType.CHECK_EVENT, False),
+            })
+            added = ui.add_scroll_panel(size=(120, 100))
+            self.assertIsNone(added.content_size)
+            self.assertIs(added.add_checkbox("Enabled", checked=True).checked, True)
+            self.assertIs(added.add_button("Reset", disabled=True).disabled, True)
+
+            for markup, message in (
+                ('<checkbox checked="yes"/>', "expected true, false"),
+                ('<scroll-panel content-size="-10,20"/>', "content-size cannot be negative"),
+                ("<button><checkbox/></button>", "invalid parent"),
+            ):
+                path.write_text("<canvas>" + markup + "</canvas>", encoding="utf-8")
+                with self.assertRaisesRegex(RuntimeError, message):
+                    canvas.Canvas.load(path)
+
     def test_headless_tensor_program(self):
         try:
             device = direct.Device(validation=True)

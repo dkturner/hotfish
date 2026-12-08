@@ -80,12 +80,24 @@ inline std::string_view nextWord(std::string_view& text) {
     return word;
 }
 
-inline std::optional<bool> parseVisibility(std::string_view value) {
+inline std::optional<bool> parseBoolean(std::string_view value) {
     value = trim(value);
-    if (value == "visible" || value == "true") return true;
-    if (value == "hidden" || value == "false") return false;
+    if (value == "true") return true;
+    if (value == "false") return false;
     return {};
 }
+
+inline std::optional<bool> parseVisibility(std::string_view value) {
+    value = trim(value);
+    if (value == "visible") return true;
+    if (value == "hidden") return false;
+    return parseBoolean(value);
+}
+
+struct ControlState {
+    bool checked = false;
+    bool disabled = false;
+};
 
 struct Appearance {
     float opacity = 1;
@@ -226,7 +238,7 @@ inline std::string interpolateText(std::string_view text, const PropertyValue& s
 inline Style resolveStyle(const Node& node, std::string_view tag, const Style& inherited,
                           std::span<const StyleRule> rules, bool hovered, bool active, bool focused = false,
                           bool visible = true, const PropertyValue& scope = {}, std::string_view seriesName = {},
-                          bool negative = false) {
+                          bool negative = false, ControlState control = {}) {
     std::span<const std::string> classes = node.classes;
     std::vector<std::string> expanded;
     if (std::ranges::any_of(classes, [](const auto& name) { return name.find("${") != name.npos; })) {
@@ -248,10 +260,12 @@ inline Style resolveStyle(const Node& node, std::string_view tag, const Style& i
     for (int specificity = 0; specificity < 8; ++specificity) {
         for (const auto& rule : rules) {
             const bool hasClass = !rule.className.empty();
-            const bool stateRule = rule.hover || rule.active || rule.focus || rule.visibility || rule.negative;
+            const bool stateRule = rule.hover || rule.active || rule.focus || rule.visibility || rule.negative ||
+                                   rule.checked || rule.disabled;
             if (specificity != 4 * stateRule + 2 * rule.seriesName.has_value() + hasClass ||
                 (rule.hover && !hovered) || (rule.active && !active) || (rule.focus && !focused) ||
                 (rule.visibility && *rule.visibility != visible) || (rule.negative && !negative) ||
+                (rule.checked && !control.checked) || (rule.disabled && !control.disabled) ||
                 (rule.seriesName && (seriesName.empty() || *rule.seriesName != seriesName)))
                 continue;
             const bool matches = hasClass ? std::ranges::find(classes, rule.className) != classes.end()
