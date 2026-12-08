@@ -4,7 +4,7 @@
 #include <hotfish/canvas.hpp>
 #include <hotfish/dynstruct.hpp>
 
-#include "../hotfish/canvas_internal.hpp"
+#include "../hotfish/canvas_grid.hpp"
 #include "../hotfish/canvas_plot.hpp"
 #include "ut.hpp"
 
@@ -112,6 +112,14 @@ int testCanvasSubpasses() {
     checkbox.size = Coordinates{115.0f, 30.0f};
     checkbox.label = "Checked";
     checkbox.checked = true;
+    auto& grid = canvas.add<Grid>();
+    grid.position = Coordinates{78.0f, 66.0f};
+    grid.size = Coordinates{136.0f, 30.0f};
+    grid.columns = {{GridTrack::Kind::automatic, 0}, {GridTrack::Kind::fraction, 1}};
+    grid.rows = {{GridTrack::Kind::fixed, 30}};
+    grid.gap = {4, 0};
+    grid.add<Text>().content = "${name}";
+    grid.add<Button>().label = "Reset";
 
     const std::filesystem::path assets(HOTFISH_CANVAS_TEST_FONTS);
     const auto image = assets / "OpenSans-Regular.png", metrics = assets / "OpenSans-Regular.json";
@@ -165,6 +173,34 @@ int main(int argc, char** argv) {
         expect(layoutSpan(40, 60, 15, -10) == std::array{55.0f, 50.0f});
         expect(edgePosition(40, 240, -15) == 225.0f);
         expect(edgePosition(40, 240, 15) == 55.0f);
+    };
+
+    "reserves explicit grid placements and sizes fixed, auto, and fraction tracks"_test = [] {
+        using hotfish::canvas::detail::arrangeGrid;
+        using hotfish::canvas::detail::sizeGridAxis;
+        using Kind = GridTrack::Kind;
+        Grid grid;
+        grid.columns = {{Kind::fixed, 40}, {Kind::automatic, 0}, {Kind::fraction, 1}, {Kind::fraction, 2}};
+        grid.gap = {5, 3};
+        grid.add<Text>();
+        grid.add<Text>().gridColumn.span = 2;
+        auto& reserved = grid.add<Text>();
+        reserved.gridColumn = {1, 2};
+        reserved.gridRow = {1, 1};
+        grid.add<Text>().gridRow.start = 2;
+        grid.add<Text>().gridColumn.start = 4;
+        const auto arrangement = arrangeGrid(grid);
+        expect(arrangement.count == std::array<std::size_t, 2>{4, 2});
+        expect(arrangement.cells[0].start == std::array<std::size_t, 2>{2, 0});
+        expect(arrangement.cells[1].start == std::array<std::size_t, 2>{1, 1});
+        expect(arrangement.cells[2].start == std::array<std::size_t, 2>{0, 0});
+        expect(arrangement.cells[3].start == std::array<std::size_t, 2>{0, 1});
+        expect(arrangement.cells[4].start == std::array<std::size_t, 2>{3, 0});
+        const auto axis = sizeGridAxis(grid, arrangement, 0, 220.0f, [](auto item, auto) {
+            return item == 2 ? 90.0f : 0.0f;
+        });
+        expect(axis.starts == std::vector{0.0f, 45.0f, 95.0f, 140.0f});
+        expect(axis.ends == std::vector{40.0f, 90.0f, 135.0f, 220.0f});
     };
 
     "maps slider positions to normalized values in both orientations"_test = [] {

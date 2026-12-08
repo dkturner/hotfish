@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #define HOTFISH_SAUCE
-#include "canvas_internal.hpp"
+#include "canvas_grid.hpp"
 #include "canvas_plot.hpp"
 #include "common.hpp"
 
@@ -129,6 +129,7 @@ std::string_view nodeTag(const Node& node) {
         void visit(const Button&) override { tag = "button"; }
         void visit(const Checkbox&) override { tag = "checkbox"; }
         void visit(const ScrollPanel&) override { tag = "scroll-panel"; }
+        void visit(const Grid&) override { tag = "grid"; }
         void visit(const Polyline&) override { tag = "polyline"; }
         void visit(const Point&) override { tag = "point"; }
         void visit(const Plot&) override { tag = "plot"; }
@@ -975,6 +976,7 @@ public:
     std::vector<Hit> hits;
     Transitions transitions;
     float canvasOpacity = 1;
+    bool hasGrid = false;
 
     Layout(const Fonts& fonts, const PropertyValue& scope, const Transform& transform,
            const Transitions& previous, VisibilityTransition::Time now, const HoverPath& hover,
@@ -1006,6 +1008,7 @@ public:
     void visit(const Button& button) override { element(button, "button"); }
     void visit(const Checkbox& checkbox) override { element(checkbox, "checkbox"); }
     void visit(const ScrollPanel& panel) override { element(panel, "scroll-panel"); }
+    void visit(const Grid& grid) override { hasGrid = true; element(grid, "grid"); }
     void visit(const Polyline& line) override { element(line, "polyline"); }
     void visit(const Plot& plot) override { element(plot, "plot"); }
 
@@ -1020,6 +1023,113 @@ private:
         auto previous = std::exchange(state, {box, state.clip.intersect(box), std::move(style), id});
         children(rect);
         state = std::move(previous);
+    }
+
+    void paint(const Grid& grid, Box box, Style style) {
+        const auto clip = state.clip.intersect(box);
+        if (clip.empty()) return;
+        const auto radius = radiusInBox(style.cornerRadius.value_or(0), box);
+        const auto id = hit(grid, box, radius);
+        if (buildMesh) paintRectangle(box, radius, style);
+        const auto arrangement = detail::arrangeGrid(grid);
+        const auto [columns, rows] = measureGrid(grid, arrangement, style, box.end - box.start);
+        auto previous = std::exchange(state, {box, clip, std::move(style), id});
+        for (std::size_t i = 0; i < grid.children.size(); ++i) {
+            const auto& [start, span] = arrangement.cells[i];
+            const Vec topLeft{columns.starts[start[0]], rows.starts[start[1]]};
+            const Vec bottomRight{columns.ends[start[0] + span[0] - 1], rows.ends[start[1] + span[1] - 1]};
+            state.bounds = {box.start + topLeft, box.start + bottomRight};
+            state.clip = clip.intersect(state.bounds);
+            if (!state.clip.empty()) grid.children[i]->accept(*this);
+        }
+        state = std::move(previous);
+    }
+
+    std::array<detail::GridAxisLayout, 2> measureGrid(const Grid& grid, const detail::GridArrangement& arrangement,
+                                                     const Style& inherited, std::optional<Vec> extent) const {
+        std::vector<std::optional<Vec>> measurements(grid.children.size());
+        const auto measure = [&](std::size_t index, std::size_t axis) {
+            auto& size = measurements[index];
+            if (!size) size = gridItemSize(*grid.children[index], inherited);
+            return (*size)[axis];
+        };
+        return {
+            detail::sizeGridAxis(grid, arrangement, 0, extent ? std::optional{extent->x} : std::nullopt, measure),
+            detail::sizeGridAxis(grid, arrangement, 1, extent ? std::optional{extent->y} : std::nullopt, measure),
+        };
+    }
+
+    Vec gridItemSize(const Node& node, const Style& inherited) const {
+        const auto position = node.position ? resolveCoordinates(*node.position, scope, node.source) : Vec{};
+        const auto size = node.size ? std::optional{resolveCoordinates(*node.size, scope, node.source)} : std::nullopt;
+        const auto content = size && size->x >= 0 && size->y >= 0 ? Vec{} : intrinsicSize(node, inherited);
+        const auto width = size ? (size->x < 0 ? content.x - size->x : size->x) : content.x;
+        const auto height = size ? (size->y < 0 ? content.y - size->y : size->y) : content.y;
+        return {width + std::abs(position.x), height + std::abs(position.y)};
+    }
+
+    Vec intrinsicSize(const Node& node, const Style& inherited) const {
+        if (const auto* slider = dynamic_cast<const Slider*>(&node))
+            return slider->orientation == Slider::Orientation::vertical ? Vec{24, 100} : Vec{100, 24};
+        const auto tag = nodeTag(node);
+        const auto visible = isVisible(node, scope, *stylesheet, tag);
+        detail::ControlState control;
+        if (const auto* checkbox = dynamic_cast<const Checkbox*>(&node)) {
+            control.checked = checkedValue(scope, *checkbox, controls);
+            control.disabled = boundBoolean(checkbox->disabled, scope, node.source) || !canCheck(*checkbox, checkboxWritable);
+        } else if (const auto* button = dynamic_cast<const Button*>(&node)) {
+            control.disabled = boundBoolean(button->disabled, scope, node.source);
+        }
+        const auto style = detail::resolveStyle(node, tag, inherited, *stylesheet, false, false, false,
+                                                visible, scope, {}, false, control);
+        if (const auto* grid = dynamic_cast<const Grid*>(&node)) {
+            const auto [columns, rows] = measureGrid(*grid, detail::arrangeGrid(*grid), style, {});
+            return {columns.extent(), rows.extent()};
+        }
+        if (const auto* container = dynamic_cast<const Container*>(&node)) {
+            if (dynamic_cast<const Plot*>(&node) || dynamic_cast<const Polyline*>(&node)) return {};
+            Vec content{};
+            for (const auto& child : container->children) {
+                const auto size = gridItemSize(*child, style);
+                content = {std::max(content.x, size.x), std::max(content.y, size.y)};
+            }
+            return content;
+        }
+
+        auto measure = [&](std::u32string_view content) {
+            const auto size = std::max(0.0f, style.fontSize.value_or(12));
+            const auto chain = fonts.resolve(style.fontFamilies);
+            const auto& face = *chain.front()->data;
+            std::vector<SelectedGlyph> glyphs;
+            return Vec{std::max(0.0f, layoutGlyphs(content, chain, size, style.letterSpacing.value_or(0), glyphs)),
+                       size * (face.ascender - face.descender)};
+        };
+        auto interpolate = [&](std::string_view content) {
+            std::string label;
+            detail::visitTextParts(content, node.source, [&](std::string_view part, bool bound) {
+                if (!bound) label += part;
+                else label += evaluate(scope, part, node.source, [](const auto& value) {
+                    return value ? toString(value) : std::string{};
+                });
+            });
+            return label;
+        };
+        if (const auto* text = dynamic_cast<const Text*>(&node))
+            return measure(decodeUtf8(interpolate(text->content)));
+        if (const auto* button = dynamic_cast<const Button*>(&node)) {
+            const auto label = measure(singleLine(interpolate(button->label)));
+            return {label.x + 12, std::max(24.0f, label.y)};
+        }
+        if (const auto* checkbox = dynamic_cast<const Checkbox*>(&node)) {
+            const auto label = measure(singleLine(interpolate(checkbox->label)));
+            return {label.x + 24, std::max(24.0f, label.y)};
+        }
+        if (const auto* input = dynamic_cast<const TextInput*>(&node)) {
+            const auto text = boundText(scope, *input);
+            const auto label = measure(text.empty() ? singleLine(input->placeholder) : text);
+            return {std::max(40.0f, label.x + 10), std::max(24.0f, label.y)};
+        }
+        return {};
     }
 
     void paint(const Text& text, Box box, const Style& style) {
@@ -1916,6 +2026,7 @@ struct CanvasRenderer::Impl {
     std::optional<ScrollDrag> scrollDrag;
     bool inputLayoutChanged = false;
     bool haveLayout = false;
+    bool hasGrid = false;
 
     Impl(const Canvas& canvas, ResourceGroup& owner, Subpass& scene, Subpass& layer, Subpass& output,
          const std::shared_ptr<const FontData>& defaultData = {})
@@ -2434,18 +2545,20 @@ struct CanvasRenderer::Impl {
         const bool writable = bool(bindings.text);
         const bool sliderWritable = bool(bindings.number);
         const bool checkboxWritable = bool(bindings.boolean);
+        syncFonts();
         auto refreshHits = [&](bool keepTransitions = false) {
             const auto hover = hoverPath(hits, mouse);
             Layout initial(fonts, scope, transform, transitions, now, hover, mouse, captured,
                            editor, controls, writable, sliderWritable, checkboxWritable, false);
             canvas.accept(initial);
             hits = std::move(initial.hits);
+            hasGrid = initial.hasGrid;
             if (keepTransitions) transitions = std::move(initial.transitions);
         };
         if (!haveLayout) {
             refreshHits(true);
         } else if (window && (!window->inputEvents().empty() || !window->pointerEvents().empty()) &&
-                   std::ranges::any_of(canvas.stylesheet, [](const StyleRule& rule) { return rule.style.visibility.has_value(); })) {
+                   (hasGrid || std::ranges::any_of(canvas.stylesheet, [](const StyleRule& rule) { return rule.style.visibility.has_value(); }))) {
             refreshHits();
         }
         if (captured) {
@@ -2487,7 +2600,6 @@ struct CanvasRenderer::Impl {
             std::vector<const Node*> path;
             return !findNodePath(canvas, entry.first, path);
         });
-        syncFonts();
         auto pressedAt = [&](const std::vector<Hit>& targets) {
             const auto hit = std::ranges::find(targets, captured, &Hit::id);
             if (hit == targets.end()) return std::uint64_t{0};
@@ -2497,6 +2609,7 @@ struct CanvasRenderer::Impl {
         auto pressed = pressedAt(hits);
         auto acceptLayout = [&](Layout& latest) {
             hits = std::move(latest.hits);
+            hasGrid = latest.hasGrid;
             mesh = std::move(latest.mesh);
             transitions = std::move(latest.transitions);
             canvasOpacity = latest.canvasOpacity;

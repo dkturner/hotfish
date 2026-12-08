@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #define HOTFISH_SAUCE
-#include "canvas_internal.hpp"
+#include "canvas_grid.hpp"
 
 #include <expat.h>
 
@@ -46,6 +46,87 @@ float pixels(std::string_view value, const SourceLocation& source, bool allowNeg
     const float result = number(value, source);
     if (result < 0 && !allowNegative)
         fail(source, "length cannot be negative");
+    return result;
+}
+
+float gridLength(std::string_view value, const SourceLocation& source) {
+    if (value.ends_with("px")) value.remove_suffix(2);
+    const auto length = number(value, source);
+    if (length < 0) fail(source, "grid lengths must be nonnegative");
+    return length;
+}
+
+std::vector<GridTrack> gridTracks(std::string_view value, const SourceLocation& source) {
+    using Kind = GridTrack::Kind;
+    std::vector<GridTrack> tracks;
+    for (auto word = nextWord(value); !word.empty(); word = nextWord(value)) {
+        if (word == "auto") {
+            tracks.push_back({});
+        } else if (word.ends_with("fr")) {
+            const auto fraction = number(word.substr(0, word.size() - 2), source);
+            if (fraction < 0) fail(source, "grid fractions must be nonnegative");
+            tracks.push_back({Kind::fraction, fraction});
+        } else {
+            tracks.push_back({Kind::fixed, gridLength(word, source)});
+        }
+    }
+    if (tracks.empty()) fail(source, "expected at least one grid track");
+    if (tracks.size() > detail::maxGridTracks) fail(source, "too many grid tracks");
+    return tracks;
+}
+
+std::array<float, 2> gridGap(std::string_view value, const SourceLocation& source) {
+    const auto row = gridLength(nextWord(value), source);
+    const auto column = nextWord(value);
+    if (!trim(value).empty()) fail(source, "grid gap requires one or two lengths");
+    return {column.empty() ? row : gridLength(column, source), row};
+}
+
+std::size_t gridIndex(std::string_view value, const SourceLocation& source) {
+    value = trim(value);
+    if (value.empty()) fail(source, "expected a grid index or span");
+    std::size_t index = 0;
+    const auto end = std::from_chars(value.data(), value.data() + value.size(), index);
+    if (end.ec != std::errc{} || end.ptr != value.data() + value.size() ||
+        !index || index > detail::maxGridTracks)
+        fail(source, "expected a positive grid index or span within the supported track range");
+    return index;
+}
+
+GridPlacement gridPlacement(std::optional<std::string_view> value, std::optional<std::string_view> alias,
+                            const SourceLocation& source) {
+    GridPlacement result;
+    std::optional<std::size_t> span;
+    if (value) {
+        const auto slash = value->find('/');
+        const auto start = trim(value->substr(0, slash));
+        auto rest = start;
+        if (slash == value->npos && nextWord(rest) == "span")
+            span = gridIndex(rest, source);
+        else {
+            if (start != "auto") result.start = gridIndex(start, source);
+            if (slash != value->npos) {
+                const auto end = trim(value->substr(slash + 1));
+                rest = end;
+                if (nextWord(rest) == "span") {
+                    span = gridIndex(rest, source);
+                } else {
+                    const auto line = gridIndex(end, source);
+                    if (!result.start || line <= *result.start)
+                        fail(source, "grid end must follow its explicit start");
+                    span = line - *result.start;
+                }
+            }
+        }
+    }
+    if (alias) {
+        const auto count = gridIndex(*alias, source);
+        if (span && *span != count) fail(source, "conflicting grid spans");
+        span = count;
+    }
+    result.span = span.value_or(1);
+    if (result.span > detail::maxGridTracks - result.start.value_or(1) + 1)
+        fail(source, "grid placement exceeds the supported track range");
     return result;
 }
 
@@ -619,6 +700,7 @@ private:
         Button* button = nullptr;
         Checkbox* checkbox = nullptr;
         ScrollPanel* scrollPanel = nullptr;
+        Grid* grid = nullptr;
         Plot* plot = nullptr;
         PlotAxis* axis = nullptr;
         PlotSeries* series = nullptr;
@@ -634,6 +716,8 @@ private:
             element.node = slider = &parent->add<Slider>();
         else if (name == "scroll-panel")
             element.node = element.container = scrollPanel = &parent->add<ScrollPanel>();
+        else if (name == "grid")
+            element.node = element.container = grid = &parent->add<Grid>();
         else if (name == "button") {
             element.node = button = &parent->add<Button>();
             element.caption = &button->label;
@@ -657,6 +741,8 @@ private:
             fail(location, "unsupported element '" + std::string(name) + "'");
         auto& node = *element.node;
         node.source = location;
+        const bool gridChild = dynamic_cast<const Grid*>(parent) != nullptr;
+        std::optional<std::string_view> gridColumn, gridRow, columnSpan, rowSpan;
         bool axisNamed = false;
         for (; *attrs; attrs += 2) {
             std::string_view key(attrs[0]), value(attrs[1]);
@@ -685,6 +771,20 @@ private:
                 checkbox->onChange = bindingPath(trim(value), location);
             else if (scrollPanel && key == "content-size")
                 scrollPanel->contentSize = coordinates(value, location);
+            else if (grid && key == "columns")
+                grid->columns = gridTracks(value, location);
+            else if (grid && key == "rows")
+                grid->rows = gridTracks(value, location);
+            else if (grid && key == "gap")
+                grid->gap = gridGap(value, location);
+            else if (gridChild && key == "grid-column")
+                gridColumn = value;
+            else if (gridChild && key == "grid-row")
+                gridRow = value;
+            else if (gridChild && key == "column-span")
+                columnSpan = value;
+            else if (gridChild && key == "row-span")
+                rowSpan = value;
             else if (slider && key == "value")
                 slider->value = numberBinding(value, location);
             else if (slider && key == "onchange")
@@ -737,6 +837,10 @@ private:
             fail(location, "an axis requires a name and a source binding");
         if (series && series->fields[0].empty())
             fail(location, "a plot series requires a points attribute");
+        if (gridChild) {
+            node.gridColumn = gridPlacement(gridColumn, columnSpan, location);
+            node.gridRow = gridPlacement(gridRow, rowSpan, location);
+        }
         stack.push_back(element);
     }
 };
@@ -783,6 +887,7 @@ public:
         numbers(panel.contentSize, panel.source);
         children(panel);
     }
+    void visit(const Grid& grid) override { node(grid); children(grid); }
     void visit(const Point& point) override {
         std::string prefix;
         if (!point.listBinding.empty()) {

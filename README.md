@@ -330,6 +330,28 @@ In Python, pass callbacks in the `events` dictionary and create controls with `a
 
 Use `active-group="${selectedGroup}"` with a literal `active-key` to give matching elements the `active` class. An application callback can update the shared key, and CSS can highlight selectors or show the matching panel. See the [active-group XML and CSS example](doc/canvas-css.md#active-groups).
 
+## Canvas grids
+
+```xml
+<canvas vsize="320,120">
+  <grid position="12,12" size="296,94" columns="auto 1fr" rows="26 28 28" gap="6">
+    <text column-span="2">Settings</text>
+    <text>Volume</text>
+    <slider value="${settings.volume}"/>
+    <text grid-row="3" grid-column="1">Grid lines</text>
+    <checkbox grid-row="3" grid-column="2" checked="${settings.showGrid}">Show</checkbox>
+  </grid>
+</canvas>
+```
+
+`columns` and `rows` are space-separated lists of fixed lengths in virtual units, `auto` tracks sized from their contents, or `fr` tracks that divide the remaining space by weight. Fixed lengths may include `px`. A single `gap` applies in both directions. A two-value gap gives the row gap first and the column gap second. The default is one flexible column with content-sized rows, and additional tracks created by placement are content-sized.
+
+Position a child with the one-based `grid-column` and `grid-row` attributes. Use `1 / span 2` or `1 / 3` to occupy two tracks starting on the first. `column-span` and `row-span` also work with automatic placement. Canvas reserves fully specified cells first, places partially specified children along their free axis, then fills remaining cells in XML order, left to right and top to bottom. Hidden children keep their cells.
+
+Each child uses its assigned cell or span as its coordinate space. Its usual `position` and `size` attributes can offset or inset it within that area, and the grid clips drawing and input to the assigned area. Use the `grid` CSS selector to style the container like a rectangle.
+
+In C++, add a `Grid` and configure its `columns`, `rows`, and `gap`. Set `gridColumn` and `gridRow` on its children. In Python, use `add_grid`, `GridTrack`, and `GridPlacement` with the children's `grid_column` and `grid_row` attributes. The programmatic `gap` pair is horizontal, then vertical.
+
 ## Canvas plots
 
 Bind `<plot>` to an ordered list of records in the data you pass to `CanvasRenderer.update`. Axis sources, point coordinates, and scatter labels use paths relative to each record.

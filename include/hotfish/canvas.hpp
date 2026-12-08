@@ -119,6 +119,7 @@ struct Slider;
 struct Button;
 struct Checkbox;
 struct ScrollPanel;
+struct Grid;
 struct Polyline;
 struct Point;
 struct Plot;
@@ -156,6 +157,14 @@ public:
     virtual void visit(const Checkbox&) {}
     /// Visit a scrollable container.
     virtual void visit(const ScrollPanel&) {}
+    /// Visit a grid container.
+    virtual void visit(const Grid&) {}
+};
+
+/// The placement of a grid child along one axis.
+struct GridPlacement {
+    std::optional<std::size_t> start; ///< One-based track index. Omit for automatic placement.
+    std::size_t span = 1;             ///< Number of consecutive tracks to occupy.
 };
 
 /// Base class for an element in a Canvas tree.
@@ -179,6 +188,8 @@ public:
     Visibility visibility = true;       ///< Show or hide this element using a literal or a binding path.
     std::string activeGroup;             ///< Dotted path to the shared selection value, without the `${}` delimiters.
     std::string activeKey;               ///< Literal key that gives this element the active class when selected.
+    GridPlacement gridColumn;            ///< Horizontal placement when this node is a direct child of a grid.
+    GridPlacement gridRow;               ///< Vertical placement when this node is a direct child of a grid.
 
     /// Get the identifier assigned to this node when it was created.
     std::uint64_t id() const { return nodeId; }
@@ -303,6 +314,21 @@ struct Checkbox final : Node {
 /// A clipped viewport whose children scroll in either direction.
 struct ScrollPanel final : Container {
     std::optional<Coordinates> contentSize; ///< Scrollable width and height. Omit to infer from child bounds.
+    void accept(NodeVisitor& visitor) const override { visitor.visit(*this); }
+};
+
+/// A fixed, content-sized, or flexible grid track.
+struct GridTrack {
+    enum class Kind { fixed, automatic, fraction };
+    Kind kind = Kind::automatic; ///< Sizing method for this track.
+    float value = 0;             ///< Length in virtual units for fixed tracks or weight for fraction tracks.
+};
+
+/// A container that assigns its children row-and-column coordinate spaces.
+struct Grid final : Container {
+    std::vector<GridTrack> columns{{GridTrack::Kind::fraction, 1}}; ///< Columns from left to right.
+    std::vector<GridTrack> rows; ///< Rows from top to bottom. Implicit tracks are content-sized.
+    std::array<float, 2> gap{}; ///< Horizontal and vertical space between tracks, in virtual units.
     void accept(NodeVisitor& visitor) const override { visitor.visit(*this); }
 };
 

@@ -589,6 +589,45 @@ class PythonBindings(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, message):
                     canvas.Canvas.load(path)
 
+    def test_canvas_grid(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "ui.xml"
+            path.write_text("""<canvas><grid columns="auto 1fr 2fr" rows="24px 28" gap="4 6">
+                <text column-span="3">Heading</text>
+                <text grid-row="2" grid-column="2 / 4">Label</text>
+                <button grid-column="1" grid-row="2 / span 2">Button</button>
+                <rectangle grid-row="span 2" grid-column="auto"/>
+              </grid></canvas>""", encoding="utf-8")
+            ui = canvas.Canvas.load(path)
+            [grid] = ui.children
+            self.assertIsInstance(grid, canvas.Grid)
+            self.assertEqual([track.kind for track in grid.columns],
+                             [canvas.GridTrackKind.AUTO, canvas.GridTrackKind.FRACTION, canvas.GridTrackKind.FRACTION])
+            self.assertEqual([track.value for track in grid.columns], [0, 1, 2])
+            self.assertEqual([track.value for track in grid.rows], [24, 28])
+            self.assertEqual(tuple(grid.gap), (6, 4))
+            heading, label, button, rectangle = grid.children
+            self.assertIsNone(heading.grid_column.start)
+            self.assertEqual(heading.grid_column.span, 3)
+            self.assertEqual((label.grid_column.start, label.grid_column.span), (2, 2))
+            self.assertEqual((button.grid_row.start, button.grid_row.span), (2, 2))
+            self.assertEqual((rectangle.grid_row.start, rectangle.grid_row.span), (None, 2))
+
+            added = ui.add_grid(columns=[canvas.GridTrack(canvas.GridTrackKind.FRACTION, 1)])
+            item = added.add_button("Placed")
+            item.grid_row = canvas.GridPlacement(3, 2)
+            self.assertEqual((item.grid_row.start, item.grid_row.span), (3, 2))
+
+            for content, error in (
+                ('<grid columns="-1fr"/>', "grid fractions must be nonnegative"),
+                ('<grid><text grid-row="2 / 1"/></grid>', "grid end must follow"),
+                ('<grid><text grid-column="1 / span 2" column-span="3"/></grid>', "conflicting grid spans"),
+                ('<text grid-row="1"/>', "unsupported text attribute"),
+            ):
+                path.write_text("<canvas>" + content + "</canvas>", encoding="utf-8")
+                with self.assertRaisesRegex(RuntimeError, error):
+                    canvas.Canvas.load(path)
+
     def test_headless_tensor_program(self):
         try:
             device = direct.Device(validation=True)

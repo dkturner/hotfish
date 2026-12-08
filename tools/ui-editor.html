@@ -909,7 +909,7 @@ input:focus { border: 1px solid var(--accent); }
       color: black;
       opacity: calc(clamp(0, var(--hf-canvas-opacity, 1), 1) * clamp(0, var(--hf-opacity), 1));
     }
-    hf-rectangle::before, hf-plot::before, hf-scroll-panel::before {
+    hf-rectangle::before, hf-plot::before, hf-scroll-panel::before, hf-grid::before {
       content: "";
       position: absolute;
       inset: 0;
@@ -921,6 +921,8 @@ input:focus { border: 1px solid var(--accent); }
       pointer-events: none;
     }
     .clip { position: absolute; inset: 0; overflow: hidden; }
+    .grid-cell { pointer-events: none; }
+    :where(.grid-cell) > :where([data-node]) { pointer-events: auto; }
     hf-text { align-content: center; white-space: pre; overflow: hidden; }
     hf-input > input {
       width: 100%; height: 100%; box-sizing: border-box; padding: 0 min(5px, 25%); min-width: 0;
@@ -1023,11 +1025,12 @@ input:focus { border: 1px solid var(--accent); }
     svg text { fill: currentColor; font: inherit; letter-spacing: inherit; }
     circle { fill: currentColor; r: var(--hf-stroke, 3px); pointer-events: auto; }
   `;
-  const containerChildren = ["rectangle", "text", "input", "slider", "button", "checkbox", "scroll-panel", "polyline", "plot"];
+  const containerChildren = ["rectangle", "text", "input", "slider", "button", "checkbox", "scroll-panel", "grid", "polyline", "plot"];
   const nodeChildren = {
     canvas: containerChildren,
     rectangle: containerChildren,
     "scroll-panel": containerChildren,
+    grid: containerChildren,
     text: ["span"],
     polyline: ["point"],
     plot: ["axis", "line", "area", "scatter", "bar", "column"]
@@ -1206,6 +1209,185 @@ input:focus { border: 1px solid var(--accent); }
     const [x, width] = layoutSpan(bounds[0], position[0], size[0]);
     const [y, height] = layoutSpan(bounds[1], position[1], size[1]);
     return [x, y, width, height];
+  }
+
+  const maxGridTracks = 65536;
+  const gridNumber = /^-?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/;
+
+  function gridLength(source) {
+    const value = source.replace(/px$/, "");
+    if (!gridNumber.test(value) || !Number.isFinite(Math.fround(Number(value))) || Number(value) < 0)
+      throw new Error(`Invalid grid length "${source}".`);
+    return Number(value);
+  }
+
+  function gridTracks(value) {
+    const words = value.trim().split(/\s+/);
+    if (!words[0] || words.length > maxGridTracks) throw new Error("Invalid grid track list.");
+    return words.map(word => {
+      if (word === "auto") return {kind: "auto", value: 0};
+      if (word.endsWith("fr")) {
+        const weight = word.slice(0, -2);
+        if (!gridNumber.test(weight) || !Number.isFinite(Math.fround(Number(weight))) || Number(weight) < 0)
+          throw new Error(`Invalid grid fraction "${word}".`);
+        return {kind: "fraction", value: Number(weight)};
+      }
+      return {kind: "fixed", value: gridLength(word)};
+    });
+  }
+
+  function gridIndex(source) {
+    const value = source.trim();
+    if (!/^\d+$/.test(value) || Number(value) === 0 || Number(value) > maxGridTracks)
+      throw new Error("Expected a positive grid index or span within the supported track range.");
+    return Number(value);
+  }
+
+  function gridPlacement(value, alias) {
+    let start = null;
+    let span;
+    if (value !== null) {
+      const parts = value.split("/").map(part => part.trim());
+      const [first, last] = parts;
+      const autoSpan = parts.length === 1 && /^span\s+(.+)$/.exec(first);
+      if (parts.length > 2) throw new Error("Invalid grid placement.");
+      if (autoSpan) span = gridIndex(autoSpan[1]);
+      else {
+        if (first !== "auto") start = gridIndex(first);
+        if (parts.length === 2) {
+          const endSpan = /^span\s+(.+)$/.exec(last);
+          if (endSpan) span = gridIndex(endSpan[1]);
+          else {
+            const end = gridIndex(last);
+            if (start === null || end <= start) throw new Error("Grid end must follow its explicit start.");
+            span = end - start;
+          }
+        }
+      }
+    }
+    if (alias !== null) {
+      const count = gridIndex(alias);
+      if (span !== undefined && span !== count) throw new Error("Conflicting grid spans.");
+      span = count;
+    }
+    span ??= 1;
+    if ((start ?? 1) + span - 1 > maxGridTracks) throw new Error("Grid placement exceeds the supported track range.");
+    return {start, span};
+  }
+
+  function arrangeGrid(xml) {
+    const columns = gridTracks(xml.getAttribute("columns") ?? "1fr");
+    const rows = xml.hasAttribute("rows") ? gridTracks(xml.getAttribute("rows")) : [];
+    const gaps = (xml.getAttribute("gap") ?? "0").trim().split(/\s+/);
+    if (gaps.length > 2) throw new Error("Grid gap requires one or two lengths.");
+    const [rowGap, columnGap = rowGap] = gaps.map(gridLength);
+    const cells = [...xml.children].map(child => {
+      const column = gridPlacement(child.getAttribute("grid-column"), child.getAttribute("column-span"));
+      const row = gridPlacement(child.getAttribute("grid-row"), child.getAttribute("row-span"));
+      return {child, column, row, x: (column.start ?? 1) - 1, y: (row.start ?? 1) - 1,
+        width: column.span, height: row.span};
+    });
+    let counts = [columns.length, rows.length];
+    for (const cell of cells) counts[0] = Math.max(counts[0], cell.x + cell.width);
+    const occupied = [];
+    function reserve(cell) {
+      const end = cell.x + cell.width;
+      const bottom = cell.y + cell.height;
+      if (end > maxGridTracks || bottom > maxGridTracks) throw new Error("Too many implicit grid tracks.");
+      for (let row = cell.y; row < bottom; row++) {
+        const intervals = occupied[row] ??= [];
+        let first = intervals.findIndex(interval => interval[1] >= cell.x);
+        if (first < 0) first = intervals.length;
+        let last = first;
+        let [left, right] = [cell.x, end];
+        while (last < intervals.length && intervals[last][0] <= right) {
+          left = Math.min(left, intervals[last][0]);
+          right = Math.max(right, intervals[last++][1]);
+        }
+        intervals.splice(first, last - first, [left, right]);
+      }
+      counts = [Math.max(counts[0], end), Math.max(counts[1], bottom)];
+    }
+    function nextColumn(cell) {
+      let next = cell.x;
+      for (let row = cell.y; row < Math.min(cell.y + cell.height, occupied.length); row++) {
+        const interval = occupied[row]?.find(interval => interval[1] > cell.x);
+        if (interval && interval[0] < cell.x + cell.width) next = Math.max(next, interval[1]);
+      }
+      return next;
+    }
+    for (const cell of cells)
+      if (cell.column.start !== null && cell.row.start !== null) reserve(cell);
+    for (const cell of cells) {
+      if (cell.column.start === null && cell.row.start !== null) {
+        for (let column = nextColumn(cell); column !== cell.x; column = nextColumn(cell)) cell.x = column;
+      } else if (cell.column.start !== null && cell.row.start === null) {
+        while (nextColumn(cell) !== cell.x) cell.y++;
+      } else continue;
+      reserve(cell);
+    }
+    const firstFit = new Map();
+    for (const cell of cells) {
+      if (cell.column.start !== null || cell.row.start !== null) continue;
+      const key = cell.width * (maxGridTracks + 1) + cell.height;
+      [cell.x, cell.y] = firstFit.get(key) ?? [0, 0];
+      for (;;) {
+        if (cell.x + cell.width > counts[0]) {
+          cell.x = 0;
+          cell.y++;
+        }
+        const column = nextColumn(cell);
+        if (column === cell.x) break;
+        cell.x = column;
+      }
+      reserve(cell);
+      firstFit.set(key, [cell.x, cell.y]);
+    }
+    return {cells, tracks: [columns, rows], gaps: [columnGap, rowGap], counts};
+  }
+
+  function sizeGridAxis(arrangement, axis, available, measure) {
+    const {cells, tracks, gaps, counts} = arrangement;
+    const gap = gaps[axis];
+    const track = i => tracks[axis][i] ?? {kind: "auto", value: 0};
+    const intrinsic = item => item.kind === "auto" || (available === null && item.kind === "fraction" && item.value > 0);
+    const sizes = Array.from({length: counts[axis]}, (_, i) => track(i).kind === "fixed" ? track(i).value : 0);
+    if (sizes.some((_, i) => intrinsic(track(i)))) {
+      const order = cells.map((cell, index) => ({index, start: axis === 0 ? cell.x : cell.y,
+        span: axis === 0 ? cell.width : cell.height})).sort((a, b) => a.span - b.span);
+      for (const {index, start, span} of order) {
+        let allotted = gap * (span - 1);
+        let flexible = false;
+        const autos = [];
+        for (let i = start; i < start + span; i++) {
+          const item = track(i);
+          allotted += sizes[i];
+          if (intrinsic(item)) autos.push(i);
+          if (available !== null && item.kind === "fraction" && item.value > 0) flexible = true;
+        }
+        if (!autos.length || flexible) continue;
+        const extra = (measure(index)[axis] - allotted) / autos.length;
+        if (extra > 0) for (const i of autos) sizes[i] += extra;
+      }
+    }
+    const fraction = i => track(i).kind === "fraction" ? track(i).value : 0;
+    const weight = sizes.reduce((sum, _, i) => sum + fraction(i), 0);
+    if (weight > 0) {
+      const gapTotal = Math.max(0, sizes.length - 1) * gap;
+      const unit = available === null
+        ? sizes.reduce((max, size, i) => fraction(i) > 0 ? Math.max(max, size / fraction(i)) : max, 0)
+        : Math.max(0, available - sizes.reduce((sum, size) => sum + size, gapTotal)) / weight;
+      for (let i = 0; i < sizes.length; i++)
+        if (track(i).kind === "fraction") sizes[i] = unit * fraction(i);
+    }
+    let offset = 0;
+    return sizes.map(size => {
+      const start = offset;
+      const end = start + size;
+      if (!Number.isFinite(Math.fround(end))) throw new Error("Grid is too large.");
+      offset = end + gap;
+      return [start, end];
+    });
   }
 
   function svgElement(name, attributes = {}) {
@@ -1888,7 +2070,7 @@ input:focus { border: 1px solid var(--accent); }
     appendText();
   }
 
-  function renderSlider(xml, node, width, height, {resolve, bindingUpdates}) {
+  function renderSlider(xml, node, width, height, {resolve, bindingUpdates, localControlValues}) {
     const orientation = xml.getAttribute("orientation") ?? "horizontal";
     if (orientation !== "horizontal" && orientation !== "vertical") {
       throw new Error("A slider orientation must be horizontal or vertical.");
@@ -1917,15 +2099,17 @@ input:focus { border: 1px solid var(--accent); }
     input.setAttribute("aria-orientation", orientation);
     node.append(track, fill, thumb, input);
 
-    const radius = Math.max(0, Math.min(width, height, 20)) / 2;
-    const thickness = Math.min(6, radius * 0.8);
-    const travel = Math.max(0, (vertical ? height : width) - 2 * radius);
-    if (vertical) {
-      place(track, (width - thickness) / 2, radius, thickness, travel);
-    } else {
-      place(track, radius, (height - thickness) / 2, travel, thickness);
+    let radius, thickness, travel, current;
+    function resize(nextWidth, nextHeight) {
+      width = nextWidth;
+      height = nextHeight;
+      radius = Math.max(0, Math.min(width, height, 20)) / 2;
+      thickness = Math.min(6, radius * 0.8);
+      travel = Math.max(0, (vertical ? height : width) - 2 * radius);
+      if (vertical) place(track, (width - thickness) / 2, radius, thickness, travel);
+      else place(track, radius, (height - thickness) / 2, travel, thickness);
+      if (current !== undefined) display(current);
     }
-    let current;
     const clamp = value => Math.max(0, Math.min(1, value));
     function display(value) {
       current = value;
@@ -1940,7 +2124,7 @@ input:focus { border: 1px solid var(--accent); }
       }
     }
     function sync() {
-      const value = path ? resolve(path) ?? 0 : literal;
+      const value = path ? resolve(path) ?? 0 : localControlValues.get(xml) ?? literal;
       if (!Number.isFinite(value)) throw new Error("Expected a finite slider value.");
       display(clamp(value));
     }
@@ -1950,11 +2134,13 @@ input:focus { border: 1px solid var(--accent); }
       if (path) {
         inputValues.set(path, value);
         for (const update of bindingUpdates) update();
-      }
+      } else localControlValues.set(xml, value);
       if (handler) $("event-state").textContent = "Event: " + handler + "(" + Number(value.toFixed(3)) + ")";
     }
     if (path) bindingUpdates.push(sync);
+    resize(width, height);
     sync();
+    node.resizeSlider = resize;
     input.addEventListener("input", () => move(input.valueAsNumber));
 
     let drag;
@@ -2022,7 +2208,7 @@ input:focus { border: 1px solid var(--accent); }
     return path;
   }
 
-  function renderAction(xml, node, width, height, {resolve, bindingUpdates}) {
+  function renderAction(xml, node, width, height, {resolve, bindingUpdates, localControlValues}) {
     const checkbox = xml.nodeName === "checkbox";
     const wrapper = document.createElement(checkbox ? "label" : "button");
     const caption = document.createElement("span");
@@ -2045,7 +2231,7 @@ input:focus { border: 1px solid var(--accent); }
         if (checked.path) {
           inputValues.set(checked.path, value);
           for (const update of bindingUpdates) update();
-        }
+        } else localControlValues.set(xml, value);
         if (onChange) $("event-state").textContent = `Event: ${onChange}(${value})`;
         if (onClick) $("event-state").textContent = `Event: ${onClick}`;
       });
@@ -2073,7 +2259,7 @@ input:focus { border: 1px solid var(--accent); }
       caption.textContent = formatText(label, resolve, "");
       node.dataset.disabled = input.disabled = disabled.read();
       if (checked && (checked.path || !node.hasAttribute("data-checked")))
-        node.dataset.checked = input.checked = checked.read();
+        node.dataset.checked = input.checked = checked.path ? checked.read() : localControlValues.get(xml) ?? checked.read();
     }
     bindingUpdates.push(update);
     update();
@@ -2126,9 +2312,141 @@ input:focus { border: 1px solid var(--accent); }
     node.append(viewport);
   }
 
+  let gridTextContext;
+
+  function gridItemSize(xml, parent, context) {
+    const {resolve} = context;
+    const position = xml.hasAttribute("position") ? numberPair(xml.getAttribute("position"), resolve, "grid item position") : [0, 0];
+    const size = xml.hasAttribute("size") ? numberPair(xml.getAttribute("size"), resolve, "grid item size") : null;
+    const intrinsic = size?.every(value => value >= 0) ? [0, 0] : gridIntrinsicSize(xml, parent, context);
+    return intrinsic.map((value, axis) => Math.abs(position[axis]) +
+      (size === null ? value : size[axis] < 0 ? value - size[axis] : size[axis]));
+  }
+
+  function gridIntrinsicSize(xml, parent, context) {
+    const kind = xml.nodeName;
+    const {resolve} = context;
+    if (kind === "slider") return xml.getAttribute("orientation") === "vertical" ? [24, 100] : [100, 24];
+    if (kind === "plot" || kind === "polyline") return [0, 0];
+    const probe = previewNode(xml, {...context, bindingUpdates: []});
+    probe.style.visibility = "hidden";
+    parent.append(probe);
+    try {
+      if (kind === "button" || kind === "checkbox")
+        probe.dataset.disabled = booleanControl(xml, "disabled", resolve).read();
+      if (kind === "checkbox") {
+        const checked = booleanControl(xml, "checked", resolve);
+        probe.dataset.checked = checked.path ? checked.read() : context.localControlValues.get(xml) ?? checked.read();
+      }
+      if (kind === "grid") {
+        const axes = measureGrid(arrangeGrid(xml), probe, context, [null, null]);
+        return axes.map(tracks => tracks.at(-1)?.[1] ?? 0);
+      }
+      if (kind === "rectangle" || kind === "scroll-panel") {
+        const size = [0, 0];
+        for (const child of xml.children) {
+          const [w, h] = gridItemSize(child, probe, context);
+          size[0] = Math.max(size[0], w);
+          size[1] = Math.max(size[1], h);
+        }
+        return size;
+      }
+      const style = getComputedStyle(probe);
+      const text = gridTextContext ??= document.createElement("canvas").getContext("2d");
+      text.font = `${style.fontSize} ${style.fontFamily}`;
+      const label = formatText(kind === "text" ? xml.textContent : xml.textContent.trim(), resolve, "");
+      const content = kind === "input" ? String(resolve(bindingPath(xml.getAttribute("value")) || "") ??
+        "").replace(/[\r\n\t]/g, " ") || xml.getAttribute("placeholder") || "" : label;
+      const metrics = text.measureText(content);
+      const width = Math.max(0, metrics.width + Math.max(0, [...content].length - 1) * (parseFloat(style.letterSpacing) || 0));
+      const height = (metrics.fontBoundingBoxAscent + metrics.fontBoundingBoxDescent) || parseFloat(style.fontSize);
+      if (kind === "button") return [width + 12, Math.max(24, height)];
+      if (kind === "checkbox") return [width + 24, Math.max(24, height)];
+      if (kind === "input") return [Math.max(40, width + 10), Math.max(24, height)];
+      return [width, height];
+    } finally {
+      probe.remove();
+    }
+  }
+
+  function measureGrid(arrangement, node, context, extent) {
+    const measurements = [];
+    const measure = index => measurements[index] ??= gridItemSize(arrangement.cells[index].child, node, context);
+    return extent.map((available, axis) => sizeGridAxis(arrangement, axis, available, measure));
+  }
+
+  function preserveGridFocus(wrapper) {
+    const focus = sceneHost.activeElement;
+    if (!focus || !wrapper.contains(focus)) return;
+    const path = [];
+    for (let element = focus; element !== wrapper; element = element.parentElement)
+      path.unshift(Array.prototype.indexOf.call(element.parentElement.children, element));
+    const start = focus.selectionStart, end = focus.selectionEnd;
+    return () => {
+      const next = path.reduce((element, index) => element?.children[index], wrapper);
+      if (!next || next.nodeName !== focus.nodeName) return;
+      next.focus({preventScroll: true});
+      if (start != null && end != null) next.setSelectionRange(start, end);
+    };
+  }
+
+  function renderGrid(xml, node, width, height, context) {
+    const arrangement = arrangeGrid(xml);
+    const clip = document.createElement("div");
+    clip.className = "clip";
+    node.append(clip);
+    const items = arrangement.cells.map(cell => {
+      const wrapper = document.createElement("div");
+      wrapper.className = "grid-cell clip";
+      wrapper.style.right = wrapper.style.bottom = "auto";
+      clip.append(wrapper);
+      return {cell, wrapper};
+    });
+
+    function layout() {
+      const [columns, rows] = measureGrid(arrangement, node, context, [width, height]);
+      for (const item of items) {
+        const {cell, wrapper} = item;
+        const left = columns[cell.x][0], top = rows[cell.y][0];
+        const cellWidth = columns[cell.x + cell.width - 1][1] - left;
+        const cellHeight = rows[cell.y + cell.height - 1][1] - top;
+        place(wrapper, left, top, cellWidth, cellHeight);
+        const [x, y, w, h] = nodeBox(cell.child, [cellWidth, cellHeight], context.resolve);
+        wrapper.inert = Math.max(0, x, -left) >= Math.min(cellWidth, x + w, width - left) ||
+          Math.max(0, y, -top) >= Math.min(cellHeight, y + h, height - top);
+        const changed = w !== item.width || h !== item.height;
+        if (!item.node || (changed && !item.node.resizeSlider)) {
+          const restoreFocus = preserveGridFocus(wrapper);
+          const local = {...context, bindingUpdates: [], plotLayouts: []};
+          item.node = renderNode(cell.child, [cellWidth, cellHeight], local);
+          item.updates = local.bindingUpdates;
+          wrapper.replaceChildren(item.node);
+          for (const update of local.plotLayouts) update();
+          restoreFocus?.();
+        } else {
+          place(item.node, x, y, w, h);
+          if (changed) {
+            item.node.style.display = w < 0 || h < 0 ? "none" : "";
+            item.node.resizeSlider(w, h);
+          }
+        }
+        item.width = w;
+        item.height = h;
+      }
+    }
+    context.plotLayouts.push(layout);
+    context.bindingUpdates.push(() => {
+      layout();
+      for (const item of items) for (const update of item.updates) update();
+    });
+  }
+
   function renderNode(xml, bounds, context) {
     const kind = xml.nodeName;
     const {resolve, bindingUpdates} = context;
+    if (xml.parentElement?.nodeName !== "grid" &&
+        ["grid-column", "grid-row", "column-span", "row-span"].some(name => xml.hasAttribute(name)))
+      throw new Error("Grid placement requires a grid parent.");
     const node = previewNode(xml, context);
     const [x, y, width, height] = nodeBox(xml, bounds, resolve);
     place(node, x, y, width, height);
@@ -2180,6 +2498,8 @@ input:focus { border: 1px solid var(--accent); }
       renderAction(xml, node, width, height, context);
     } else if (kind === "scroll-panel") {
       renderScrollPanel(xml, node, width, height, context);
+    } else if (kind === "grid") {
+      renderGrid(xml, node, width, height, context);
     } else if (kind === "polyline") {
       renderPolyline(xml, node, width, height, context);
     } else if (kind === "plot") {
@@ -2203,6 +2523,7 @@ input:focus { border: 1px solid var(--accent); }
 
   function render() {
     let section = "XML";
+    let style, scene;
     try {
       const xml = parseXml(buffers.xml.text);
       void associateStylesheet(xml.getAttribute("stylesheet") || "");
@@ -2214,17 +2535,20 @@ input:focus { border: 1px solid var(--accent); }
       const data = JSON.parse(buffers.data.text.trim() || "{}");
       if (!data || Array.isArray(data) || typeof data !== "object") throw new Error("Enter a JSON object.");
       section = "CSS";
-      const style = document.createElement("style");
+      style = document.createElement("style");
       const {css, visibilityRules} = compileStyles(buffers.css.text);
       style.textContent = previewBase + css;
       section = "XML";
       const resolve = path => inputValues.has(path) ? inputValues.get(path) : getValue(data, path);
-      const scene = document.createElement("div");
+      scene = document.createElement("div");
       scene.className = "scene";
       const plotLayouts = [];
-      scene.append(renderNode(xml, [width, height], {resolve, bindingUpdates: [], plotLayouts, visibilityRules}));
-      sceneHost.replaceChildren(style, scene);
+      const localControlValues = new WeakMap();
+      scene.append(renderNode(xml, [width, height], {resolve, bindingUpdates: [], plotLayouts, visibilityRules, localControlValues}));
+      sceneHost.append(style, scene);
       for (const layout of plotLayouts) layout();
+      for (const child of [...sceneHost.children])
+        if (child !== style && child !== scene) child.remove();
       rendered = {scene, width, height, mode};
       fitPreview();
       $("dimensions").textContent = `${width} × ${height}`;
@@ -2233,6 +2557,8 @@ input:focus { border: 1px solid var(--accent); }
       $("preview-state").textContent = "Live";
       $("preview-state").dataset.error = "false";
     } catch (error) {
+      style?.remove();
+      scene?.remove();
       $("preview-error").textContent = `${section} · ${error.message}`;
       $("preview-error").hidden = false;
       $("preview-state").textContent = rendered ? "Last valid preview" : "Preview unavailable";

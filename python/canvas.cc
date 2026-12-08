@@ -304,6 +304,21 @@ void bindCanvas(py::module_& root) {
         .def_readwrite("on_change", &Checkbox::onChange, HF_DOC(hotfish::canvas::Checkbox::onChange));
     py::class_<ScrollPanel, Container>(module, "ScrollPanel", HF_DOC(hotfish::canvas::ScrollPanel))
         .def_readwrite("content_size", &ScrollPanel::contentSize, HF_DOC(hotfish::canvas::ScrollPanel::contentSize));
+    py::enum_<GridTrack::Kind>(module, "GridTrackKind")
+        .value("FIXED", GridTrack::Kind::fixed).value("AUTO", GridTrack::Kind::automatic)
+        .value("FRACTION", GridTrack::Kind::fraction);
+    py::class_<GridTrack>(module, "GridTrack", HF_DOC(hotfish::canvas::GridTrack))
+        .def(py::init<GridTrack::Kind, float>(), py::arg("kind") = GridTrack::Kind::automatic, py::arg("value") = 0.0f)
+        .def_readwrite("kind", &GridTrack::kind, HF_DOC(hotfish::canvas::GridTrack::kind))
+        .def_readwrite("value", &GridTrack::value, HF_DOC(hotfish::canvas::GridTrack::value));
+    py::class_<GridPlacement>(module, "GridPlacement", HF_DOC(hotfish::canvas::GridPlacement))
+        .def(py::init<std::optional<std::size_t>, std::size_t>(), py::arg("start") = py::none(), py::arg("span") = 1)
+        .def_readwrite("start", &GridPlacement::start, HF_DOC(hotfish::canvas::GridPlacement::start))
+        .def_readwrite("span", &GridPlacement::span, HF_DOC(hotfish::canvas::GridPlacement::span));
+    py::class_<Grid, Container>(module, "Grid", HF_DOC(hotfish::canvas::Grid))
+        .def_readwrite("columns", &Grid::columns, HF_DOC(hotfish::canvas::Grid::columns))
+        .def_readwrite("rows", &Grid::rows, HF_DOC(hotfish::canvas::Grid::rows))
+        .def_readwrite("gap", &Grid::gap, HF_DOC(hotfish::canvas::Grid::gap));
     py::class_<Polyline, Container> polyline(module, "Polyline", HF_DOC(hotfish::canvas::Polyline));
     py::class_<Point, Node> point(module, "Point", HF_DOC(hotfish::canvas::Point));
     py::enum_<PlotAxis::Dimension>(module, "PlotDimension")
@@ -336,6 +351,8 @@ void bindCanvas(py::module_& root) {
         .def_readwrite("visibility", &Node::visibility, HF_DOC(hotfish::canvas::Node::visibility))
         .def_readwrite("active_group", &Node::activeGroup, HF_DOC(hotfish::canvas::Node::activeGroup))
         .def_readwrite("active_key", &Node::activeKey, HF_DOC(hotfish::canvas::Node::activeKey))
+        .def_readwrite("grid_column", &Node::gridColumn, HF_DOC(hotfish::canvas::Node::gridColumn))
+        .def_readwrite("grid_row", &Node::gridRow, HF_DOC(hotfish::canvas::Node::gridRow))
         .def_readonly("source", &Node::source, HF_DOC(hotfish::canvas::Node::source));
     container.def_property_readonly("children", [](py::object self) {
         const auto& children = self.cast<const Container&>().children;
@@ -416,7 +433,19 @@ void bindCanvas(py::module_& root) {
       }, "Append a clipped container with optionally explicit scrollable dimensions.",
          py::arg("position") = py::none(), py::arg("size") = py::none(), py::kw_only(),
          py::arg("content_size") = py::none(), py::arg("classes") = std::vector<std::string>{},
-         Policy::reference_internal);
+         Policy::reference_internal)
+      .def("add_grid", [](Container& parent, std::optional<Coordinates> position, std::optional<Coordinates> size,
+                          std::vector<GridTrack> columns, std::vector<GridTrack> rows, std::array<float, 2> gap,
+                          std::vector<std::string> classes) -> Grid& {
+          auto& child = addElement<Grid>(parent, std::move(position), std::move(size), std::move(classes));
+          child.columns = std::move(columns);
+          child.rows = std::move(rows);
+          child.gap = gap;
+          return child;
+      }, "Append a grid container.", py::arg("position") = py::none(), py::arg("size") = py::none(), py::kw_only(),
+         py::arg("columns") = std::vector<GridTrack>{{GridTrack::Kind::fraction, 1}},
+         py::arg("rows") = std::vector<GridTrack>{}, py::arg("gap") = std::array<float, 2>{},
+         py::arg("classes") = std::vector<std::string>{}, Policy::reference_internal);
     rootCanvas.def(py::init<>())
         .def_static("load", &Canvas::load, HF_DOC(hotfish::canvas::Canvas::load), py::arg("filename"))
         .def("add_font", [](Canvas& canvas, std::string_view family,
