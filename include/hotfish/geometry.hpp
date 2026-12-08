@@ -15,6 +15,8 @@
 #include <optional>
 #include <random>
 #include <set>
+#include <span>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <typeindex>
@@ -855,6 +857,31 @@ inline auto mapRange(int begin, int end, MapFn map) {
 
 struct TriangleMesh;
 struct PolygonMesh;
+template <typename Mesh> class MeshEdit;
+
+/// Cutting plane given by dot(normal, point) = offset.
+struct Plane {
+    Vec3 normal;
+    double offset = 0;
+};
+
+/// Problems reported by solid validation.
+enum class SolidIssueCode {
+    invalid_geometry, degenerate_face, boundary_edge, non_manifold_edge, non_manifold_vertex,
+    inconsistent_winding, non_orientable, inverted_shell, self_intersection
+};
+
+struct SolidIssue {
+    SolidIssueCode code;
+    int face = -1;
+    int otherFace = -1;
+    std::string message;
+};
+
+struct SolidValidation {
+    std::vector<SolidIssue> issues;
+    [[nodiscard]] bool valid() const noexcept { return issues.empty(); }
+};
 
 /// @brief A proxy class for a triangle in a @ref TriangleMesh
 class Triangle {
@@ -863,6 +890,8 @@ class Triangle {
     int i;
     Triangle(const TriangleMesh* m, int i) : m(m), i(i) {}
 public:
+    /// Index of this triangle in its mesh.
+    int index() const noexcept { return i; }
     /// @brief Return the first vertex of the triangle
     const Vec3& v0() const noexcept;
     /// @brief Return the second vertex of the triangle
@@ -934,6 +963,22 @@ public:
 
     /// @brief Construct a triangle mesh from a surface mesh
     TriangleMesh(const PolygonMesh& mesh);
+
+    /// Construct an indexed triangle mesh with checked indices.
+    static HOTFISH_PUBLIC TriangleMesh fromTriangles(
+        std::span<const Vec3> positions, std::span<const Vec3i> triangles);
+    /// Get the triangle at the given index.
+    Triangle triangle(int index) const { return Triangle(this, index); }
+    /// Start an owning edit that produces a TriangleMesh.
+    MeshEdit<TriangleMesh> edit() const;
+    /// Vertex bounds. Empty meshes have invalid bounds.
+    HOTFISH_PUBLIC BoundingBox bounds() const noexcept;
+    /// Oriented volume of a closed surface, including cavities.
+    HOTFISH_PUBLIC double signedVolume() const;
+    /// Separate surfaces connected by shared topological edges.
+    HOTFISH_PUBLIC std::vector<TriangleMesh> connectedComponents() const;
+    /// Check whether this surface bounds a consistently oriented solid.
+    HOTFISH_PUBLIC SolidValidation validateSolid() const;
 
     /// @brief The number of vertices in the mesh
     int numVertices() const noexcept { return vertices.size(); }
@@ -1066,6 +1111,10 @@ public:
             const_cast<PolygonMeshData*>(this)->positionData =
                 const_cast<DynamicAttributeSet&>(vertices).property<Vec3>("position");
         return positionData.data();
+    }
+    /// Writable vertex positions. Editing positions leaves connectivity intact.
+    Vec3* positions() noexcept {
+        return const_cast<Vec3*>(static_cast<const PolygonMeshData&>(*this).positions());
     }
     /// @return A pointer to the vertex indices corresponding to the corners
     const int* c2v() const noexcept {
@@ -1293,6 +1342,8 @@ struct PolygonMesh : PolygonMeshData {
 
     /// @brief Copy constructor
     PolygonMesh(const PolygonMesh& other) = default;
+    /// Move geometry and its connectivity caches together.
+    PolygonMesh(PolygonMesh&& other) noexcept = default;
     /// @brief Construct a `PolygonMesh` from `PolygonMeshData`
     PolygonMesh(const PolygonMeshData& data) : PolygonMeshData(data) {
         rebuildConnectivity();
@@ -1312,6 +1363,22 @@ struct PolygonMesh : PolygonMeshData {
         : PolygonMeshData(v, p) {
         rebuildConnectivity();
     }
+
+    /// Construct a surface from faces, each with an outer loop and optional inner loops.
+    static HOTFISH_PUBLIC PolygonMesh fromLoops(
+        std::span<const Vec3> positions, std::span<const std::vector<std::vector<int>>> faces);
+    /// Triangulate with normals, UVs, material IDs, and a topology map across render seams.
+    HOTFISH_PUBLIC TriangleMesh toTriangleMesh() const;
+    /// Start an owning edit that produces a PolygonMesh.
+    MeshEdit<PolygonMesh> edit() const;
+    /// Vertex bounds. Empty meshes have invalid bounds.
+    HOTFISH_PUBLIC BoundingBox bounds() const noexcept;
+    /// Oriented volume of a closed surface, including cavities.
+    HOTFISH_PUBLIC double signedVolume() const;
+    /// Separate surfaces connected by shared topological edges.
+    HOTFISH_PUBLIC std::vector<PolygonMesh> connectedComponents() const;
+    /// Check whether this surface bounds a consistently oriented solid.
+    HOTFISH_PUBLIC SolidValidation validateSolid() const;
 
     /// @brief Implicit conversion to `PolygonMeshData` for copying
     const PolygonMeshData& operator ()() const { return *this; }
@@ -1575,6 +1642,130 @@ struct PolygonMesh : PolygonMeshData {
     }
 };
 
+/// Solid set operations on closed, consistently oriented meshes.
+enum class BooleanOp { unite, intersection, difference };
+
+/// Side of a Boolean operation from which an output face came.
+enum class MeshOperand { left, right };
+
+/// Origin of an output face. The index refers to a polygon or triangle in its source mesh.
+struct FaceOrigin {
+    MeshOperand operand;
+    int face;
+    bool reversed;
+};
+
+/// Triangulated Boolean result and one source record per output face.
+template <typename Mesh>
+struct BooleanResult {
+    Mesh mesh;
+    std::vector<FaceOrigin> faceOrigins;
+};
+
+/// Compute a solid Boolean with face provenance. Mixed inputs produce a PolygonMesh.
+HOTFISH_PUBLIC BooleanResult<PolygonMesh> meshBoolean(const PolygonMesh& left, const PolygonMesh& right, BooleanOp op);
+HOTFISH_PUBLIC BooleanResult<PolygonMesh> meshBoolean(const PolygonMesh& left, const TriangleMesh& right, BooleanOp op);
+HOTFISH_PUBLIC BooleanResult<PolygonMesh> meshBoolean(const TriangleMesh& left, const PolygonMesh& right, BooleanOp op);
+HOTFISH_PUBLIC BooleanResult<TriangleMesh> meshBoolean(const TriangleMesh& left, const TriangleMesh& right, BooleanOp op);
+
+namespace detail {
+    HOTFISH_PUBLIC TriangleMesh editBoolean(const TriangleMesh& left, const PolygonMesh& right, BooleanOp op);
+    HOTFISH_PUBLIC PolygonMesh transformMesh(const PolygonMesh&, const Mat4f&);
+    HOTFISH_PUBLIC TriangleMesh transformMesh(const TriangleMesh&, const Mat4f&);
+    HOTFISH_PUBLIC Mat4f meshRotation(const Vec3& axis, float radians);
+    HOTFISH_PUBLIC PolygonMesh flipMesh(const PolygonMesh&);
+    HOTFISH_PUBLIC TriangleMesh flipMesh(const TriangleMesh&);
+    HOTFISH_PUBLIC PolygonMesh orientMesh(const PolygonMesh&);
+    HOTFISH_PUBLIC TriangleMesh orientMesh(const TriangleMesh&);
+    HOTFISH_PUBLIC PolygonMesh weldMesh(const PolygonMesh&, double tolerance);
+    HOTFISH_PUBLIC TriangleMesh weldMesh(const TriangleMesh&, double tolerance);
+    HOTFISH_PUBLIC PolygonMesh recomputeMeshNormals(const PolygonMesh&);
+    HOTFISH_PUBLIC TriangleMesh recomputeMeshNormals(const TriangleMesh&);
+    HOTFISH_PUBLIC PolygonMesh clipMesh(const PolygonMesh&, Plane);
+    HOTFISH_PUBLIC TriangleMesh clipMesh(const TriangleMesh&, Plane);
+    HOTFISH_PUBLIC std::pair<PolygonMesh, PolygonMesh> splitMesh(const PolygonMesh&, Plane);
+    HOTFISH_PUBLIC std::pair<TriangleMesh, TriangleMesh> splitMesh(const TriangleMesh&, Plane);
+}
+
+/// An owning, one-shot geometry edit with a fixed output mesh type.
+template <typename Mesh>
+class MeshEdit {
+    std::unique_ptr<Mesh> working;
+
+    const Mesh& current() const {
+        if (!working)
+            throw std::logic_error("mesh edit is already finished");
+        return *working;
+    }
+
+    template <typename Other>
+    MeshEdit apply(const Other& right, BooleanOp op) const {
+        if constexpr (std::is_same_v<Mesh, TriangleMesh> && std::is_same_v<Other, PolygonMesh>)
+            return MeshEdit(detail::editBoolean(current(), right, op));
+        else
+            return MeshEdit(meshBoolean(current(), right, op).mesh);
+    }
+
+public:
+    /// Start an edit with a copy of an existing mesh.
+    explicit MeshEdit(const Mesh& mesh) : working(std::make_unique<Mesh>(mesh)) {}
+    /// Start an edit by taking ownership of a mesh.
+    explicit MeshEdit(Mesh&& mesh) : working(std::make_unique<Mesh>(std::move(mesh))) {}
+    MeshEdit(MeshEdit&&) noexcept = default;
+    MeshEdit& operator=(MeshEdit&&) noexcept = default;
+
+    template <typename Other>
+    [[nodiscard]] MeshEdit operator|(const Other& right) const { return apply(right, BooleanOp::unite); }
+    template <typename Other>
+    [[nodiscard]] MeshEdit operator&(const Other& right) const { return apply(right, BooleanOp::intersection); }
+    template <typename Other>
+    [[nodiscard]] MeshEdit operator-(const Other& right) const { return apply(right, BooleanOp::difference); }
+
+    /// Apply an invertible affine matrix, correcting winding for reflections.
+    [[nodiscard]] MeshEdit transform(const Mat4f& matrix) const {
+        return MeshEdit(detail::transformMesh(current(), matrix));
+    }
+    [[nodiscard]] MeshEdit translate(const Vec3& offset) const {
+        return transform(linalg::translate(Mat4f::I(), offset.x, offset.y, offset.z));
+    }
+    [[nodiscard]] MeshEdit rotate(const Vec3& axis, float radians) const {
+        return transform(detail::meshRotation(axis, radians));
+    }
+    [[nodiscard]] MeshEdit scale(const Vec3& factors) const {
+        auto matrix = Mat4f::I();
+        for (int i = 0; i < 3; ++i)
+            matrix[i][i] = factors[i];
+        return transform(matrix);
+    }
+    [[nodiscard]] MeshEdit scale(float factor) const { return scale(Vec3(factor)); }
+    /// Reverse face winding and its authored orientation attributes.
+    [[nodiscard]] MeshEdit flipOrientation() const { return MeshEdit(detail::flipMesh(current())); }
+    /// Orient closed shells, including cavity boundaries.
+    [[nodiscard]] MeshEdit orientSolid() const { return MeshEdit(detail::orientMesh(current())); }
+    /// Weld topology within a distance tolerance, preserving render seams.
+    [[nodiscard]] MeshEdit weld(double tolerance = 0) const { return MeshEdit(detail::weldMesh(current(), tolerance)); }
+    /// Recompute shading normals from the current surface.
+    [[nodiscard]] MeshEdit recomputeNormals() const { return MeshEdit(detail::recomputeMeshNormals(current())); }
+    /// Keep the positive side of a plane and close the cut.
+    [[nodiscard]] MeshEdit clipByPlane(Plane plane) const { return MeshEdit(detail::clipMesh(current(), plane)); }
+    /// Return the capped positive and negative halves, respectively.
+    [[nodiscard]] std::pair<MeshEdit, MeshEdit> splitByPlane(Plane plane) const {
+        auto [positive, negative] = detail::splitMesh(current(), plane);
+        return {MeshEdit(std::move(positive)), MeshEdit(std::move(negative))};
+    }
+
+    /// Consume the edit and return its mesh.
+    [[nodiscard]] Mesh finish() {
+        if (!working)
+            throw std::logic_error("mesh edit is already finished");
+        auto mesh = std::move(working);
+        return std::move(*mesh);
+    }
+};
+
+inline MeshEdit<PolygonMesh> PolygonMesh::edit() const { return MeshEdit(*this); }
+inline MeshEdit<TriangleMesh> TriangleMesh::edit() const { return MeshEdit(*this); }
+
 /// @brief A triangulation of a polygon mesh
 ///
 /// Each triangle in the `triangles` vector is a triple of corner indices in counter-clockwise
@@ -1784,7 +1975,7 @@ inline TriangleMesh::TriangleMesh(const PolygonMesh& mesh) {
 }
 
 inline BoundingVolumeHierarchy<Triangle> TriangleMesh::boundingVolumeHierarchy() const {
-    auto allTris = mapRange(0, numTriangles() - 1, [this](int i) { return Triangle(this, i); });
+    auto allTris = mapRange(0, numTriangles(), [this](int i) { return Triangle(this, i); });
     return BoundingVolumeHierarchy<Triangle>(
         allTris.begin(), allTris.end(),
         [](const Triangle& p) { return p.bbox(); },

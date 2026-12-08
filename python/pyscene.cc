@@ -232,6 +232,15 @@ void bindScene(py::module_& root) {
         }, "Copy positions and zero-based triangle indices into a scene mesh. Optional normals and texture coordinates are per vertex.",
            py::arg("positions"), py::arg("triangles"), py::kw_only(), py::arg("normals") = py::none(),
            py::arg("texcoords") = py::none(), py::arg("name") = "", Policy::reference_internal)
+        .def("add_mesh", [](Scene& scene, const geom::PolygonMesh& mesh, std::string name) {
+            auto copy = std::make_unique<geom::TriangleMesh>(mesh.toTriangleMesh());
+            return named(scene.add<Mesh>(std::move(copy)), std::move(name));
+        }, "Copy polygon geometry into a renderable scene mesh.", py::arg("mesh"), py::kw_only(),
+           py::arg("name") = "", Policy::reference_internal)
+        .def("add_mesh", [](Scene& scene, const geom::TriangleMesh& mesh, std::string name) {
+            return named(scene.add<Mesh>(std::make_unique<geom::TriangleMesh>(mesh)), std::move(name));
+        }, "Copy triangle geometry into a renderable scene mesh.", py::arg("mesh"), py::kw_only(),
+           py::arg("name") = "", Policy::reference_internal)
         .def("add_resource", [](Scene& scene, py::object input) {
             auto data = objectBytes(input);
             return scene.resources.add(data.cbegin(), data.cend());

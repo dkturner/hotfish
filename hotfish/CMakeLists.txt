@@ -14,6 +14,9 @@ set(hotfish_SOURCES
     shaders.cc
     techniques.cc
     geometry.cc
+    geometry_boolean.cc
+    geometry_edit.cc
+    geometry_validation.cc
     base64.cc
     window.cc
     cuda.cc 
@@ -123,6 +126,7 @@ target_link_libraries(hotfish
         glslang
         SPIRV
         nlohmann_json::nlohmann_json
+        manifold
 )
 add_dependencies(hotfish spv_shaders ${file_embed_SOURCES})
 

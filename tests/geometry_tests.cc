@@ -50,8 +50,126 @@ static bool segment_intersects_convex(const Vec2& A, const Vec2& B,
            eps;  // some portion of AB is inside the convex polygon
 }
 
+static PolygonMesh shiftedCube(Vec3 offset) {
+    auto mesh = PolygonMesh::cuboid();
+    for (int i = 0; i < mesh.numVertices(); ++i)
+        mesh.positions()[i] += offset;
+    return mesh;
+}
+
+static double signedVolume(const TriangleMesh& mesh) {
+    double volume = 0;
+    for (int i = 0; i < mesh.numTriangles(); ++i) {
+        const auto t = mesh.triangle(i);
+        volume += dot(t.v0(), cross(t.v1(), t.v2())) / 6.0;
+    }
+    return volume;
+}
+
 int main() {
     using namespace boost::ut;
+
+    "solid_mesh_edits"_test = [] {
+        const auto a = PolygonMesh::cuboid();
+        const auto b = shiftedCube({0.5f, 0, 0});
+        auto edit = MeshEdit{a};
+        edit = edit | b;
+        expect(std::abs(signedVolume(edit.finish().toTriangleMesh()) - 1.5) < 1e-6);
+        expect(throws<std::logic_error>([&] { (void)edit.finish(); }));
+        const auto triangles = a.toTriangleMesh();
+        expect(std::abs(signedVolume((triangles.edit() & b).finish()) - 0.5) < 1e-6);
+        const auto chained = ((triangles.edit() | b) - b.toTriangleMesh()).finish();
+        expect(std::abs(signedVolume(chained) - 0.5) < 1e-6);
+        expect(chained.vertices.attributeIsType<Vec2>("texcoord"));
+        expect(chained.vertices.attributeIsType<int>("topology_vertex"));
+        expect(std::abs(signedVolume(a.toTriangleMesh()) - 1.0) < 1e-6);
+    };
+
+    "solid_mesh_contact_and_provenance"_test = [] {
+        const auto cube = PolygonMesh::cuboid();
+        const auto adjacent = shiftedCube({1, 0, 0});
+        const auto touching = (cube.edit() | adjacent).finish().toTriangleMesh();
+        expect(std::abs(signedVolume(touching) - 2.0) < 1e-6);
+        expect(std::abs(signedVolume((touching.edit() - adjacent).finish()) - 1.0) < 1e-6);
+        expect((cube.edit() & adjacent).finish().numPolygons() == 0_i);
+        expect((cube.edit() - cube).finish().numPolygons() == 0_i);
+        for (const Vec3 offset : {Vec3{1, 1, 0}, Vec3{1, 1, 1}, Vec3{2, 0, 0}}) {
+            const auto disjoint = (cube.edit() | shiftedCube(offset)).finish();
+            expect(std::abs(signedVolume(disjoint.toTriangleMesh()) - 2.0) < 1e-6);
+        }
+
+        auto inner = cube.toTriangleMesh();
+        auto ids = inner.triangles.addProperty<int>("material_id");
+        std::fill(ids.begin(), ids.end(), 17);
+        auto cavity = meshBoolean(PolygonMesh::cuboid(2, 2, 2), inner, BooleanOp::difference);
+        expect(std::abs(signedVolume(cavity.mesh.toTriangleMesh()) - 7.0) < 1e-6);
+        expect(cavity.faceOrigins.size() == static_cast<std::size_t>(cavity.mesh.numPolygons()));
+        const auto* materials = cavity.mesh.polygons.data<int>("material_id");
+        bool foundCavityFace = false;
+        for (std::size_t i = 0; i < cavity.faceOrigins.size(); ++i) {
+            const auto& origin = cavity.faceOrigins[i];
+            if (origin.operand == MeshOperand::right) {
+                foundCavityFace = true;
+                expect(origin.reversed && origin.face >= 0 && origin.face < inner.numTriangles());
+                expect(materials[i] == 17_i);
+            }
+        }
+        expect(foundCavityFace);
+    };
+
+    "mesh_edit_rejects_open_and_reversed_solids"_test = [] {
+        const auto solid = PolygonMesh::cuboid();
+        auto edit = solid.edit();
+        const auto open = PolygonMesh({{0, 0, 0}, {1, 0, 0}, {0, 1, 0}}, {{0, 1, 2}});
+        expect(throws<std::invalid_argument>([&] { (void)(edit | open); }));
+        expect(edit.finish().numPolygons() == 6_i);
+        auto reversed = solid.toTriangleMesh();
+        for (int i = 0; i < reversed.numTriangles(); ++i)
+            std::swap(reversed.indices()[i][0], reversed.indices()[i][1]);
+        expect(throws<std::invalid_argument>([&] { (void)(solid.edit() | reversed); }));
+    };
+
+    "mesh_bvh_includes_only_or_last_primitive"_test = [] {
+        const PolygonMesh mesh({{0, 0, 0}, {1, 0, 0}, {0, 1, 0}}, {{0, 1, 2}});
+        const auto triangle = mesh.toTriangleMesh();
+        auto polygonTree = mesh.boundingVolumeHierarchy();
+        auto triangleTree = triangle.boundingVolumeHierarchy();
+        auto polygonHit = polygonTree.intersect({0.25f, 0.25f, 1}, {0, 0, -1});
+        auto triangleHit = triangleTree.intersect({0.25f, 0.25f, 1}, {0, 0, -1});
+        expect(polygonHit && polygonHit->first.index() == 0);
+        expect(triangleHit && triangleHit->first.index() == 0);
+        expect(!PolygonMesh{}.boundingVolumeHierarchy().intersect({0, 0, 1}, {0, 0, -1}));
+        expect(!TriangleMesh{}.boundingVolumeHierarchy().intersect({0, 0, 1}, {0, 0, -1}));
+    };
+
+    "affine_mesh_edit_preserves_orientation"_test = [] {
+        const auto cube = PolygonMesh::cuboid();
+        auto source = cube.edit();
+        const auto mirrored = source.scale({-2, 3, 4}).translate({10, 0, 0}).finish();
+        expect(std::abs(mirrored.signedVolume() - 24.0) < 1e-6);
+        expect(mirrored.validateSolid().valid());
+        expect(mirrored.bounds().min.x == 9.0_f);
+        expect(mirrored.bounds().max.x == 11.0_f);
+        expect(throws<std::invalid_argument>([&] { (void)source.scale({1, 0, 1}); }));
+        expect(source.finish().signedVolume() == 1.0);
+        const auto inverted = cube.toTriangleMesh().edit().flipOrientation().finish();
+        expect(inverted.signedVolume() == -1.0);
+        expect(!inverted.validateSolid().valid());
+        expect(inverted.edit().orientSolid().finish().signedVolume() == 1.0);
+    };
+
+    "plane_split_caps_remain_boolean_operands"_test = [] {
+        const auto source = PolygonMesh::cuboid().toTriangleMesh();
+        auto [positiveEdit, negativeEdit] = source.edit().splitByPlane({{2, 0, 0}, 0.5});
+        const auto positive = positiveEdit.finish();
+        const auto negative = negativeEdit.finish();
+        expect(std::abs(positive.signedVolume() - 0.25) < 1e-6);
+        expect(std::abs(negative.signedVolume() - 0.75) < 1e-6);
+        expect(positive.validateSolid().valid() && negative.validateSolid().valid());
+        const auto* cap = positive.triangles.data<Boolean>("cap");
+        expect(cap && std::any_of(cap, cap + positive.numTriangles(), [](Boolean b) { return b; }));
+        expect(std::abs((positive.edit() | negative).finish().signedVolume() - 1.0) < 1e-6);
+    };
 
     "vertex_split_predicate_counts_matching_corners"_test = [] {
         const auto mesh = PolygonMesh({{0,0,0},{1,0,0},{1,1,0},{0,1,0}}, {{0,1,2},{2,3,0}});

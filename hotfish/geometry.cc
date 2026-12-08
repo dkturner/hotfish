@@ -73,7 +73,7 @@ void HOTFISH_PUBLIC PolygonMesh::rebuildConnectivity() {
     c_opp.assign(C, INVALID);
     std::unordered_map<EdgeKey, int, EdgeHash> edge_map;
     edge_map.reserve(C * 2);
-    c2e.resize(C);
+    c2e.assign(C, INVALID);
     e2c_first.clear();
     e2c_first.reserve(C / 2 + C / 8);
 
@@ -82,8 +82,8 @@ void HOTFISH_PUBLIC PolygonMesh::rebuildConnectivity() {
         int e = l2c_ofs[l + 1];
         for (int c = b; c < e; ++c) {
             int v0 = c2v[c];
-            int v1 = c2v[c2v[c_next[c]] ? c_next[c] : INVALID];  // sanity
-            if (v0 == INVALID || v1 == INVALID) continue;
+            int v1 = c2v[c_next[c]];
+            if (v0 < 0 || v0 >= V || v1 < 0 || v1 >= V) continue;
 
             EdgeKey key{v1, v0};  // reversed orientation for match
             auto it = edge_map.find(key);
@@ -100,6 +100,7 @@ void HOTFISH_PUBLIC PolygonMesh::rebuildConnectivity() {
             }
         }
     }
+    edges.resize(static_cast<int>(e2c_first.size()));
 }
 
 static inline float crossz(const Vec2& a, const Vec2& b, const Vec2& c) {
@@ -523,6 +524,16 @@ HOTFISH_PUBLIC TriangulationMap PolygonMesh::triangulate(bool force_ccw) const {
         // 1) collect rings
         auto rings = gatherFaceRings(this, p);
         if (rings.empty() || rings[0].size() < 3) continue;
+        if (rings.size() == 1 && rings[0].size() == 3) {
+            const auto& face = rings[0];
+            const auto a = pos[c2v[face[0]]], b = pos[c2v[face[1]]], c = pos[c2v[face[2]]];
+            const auto n = cross(b - a, c - a);
+            if (n.x != 0 || n.y != 0 || n.z != 0) {
+                indices.push_back({face[0], face[1], face[2]});
+                polyIndices.push_back(p);
+            }
+            continue;
+        }
 
         // 2) face plane from outer ring; basis
         std::vector<Vec3> outer3;
@@ -649,6 +660,8 @@ std::vector<Vec3> PolygonMesh::calculateVertexNormals() const {
 }
 
 std::vector<Vec3> PolygonMesh::calculateCornerNormals() const {
+    if (const auto* normals = corners.data<Vec3>("normal"))
+        return {normals, normals + numCorners()};
     auto c2v = this->c2v();
     std::vector<Vec3> N_vert, N_poly;
     calcNormals(this, &N_poly, &N_vert);
@@ -660,7 +673,7 @@ std::vector<Vec3> PolygonMesh::calculateCornerNormals() const {
         bool sharpPoly = polySharp != nullptr && polySharp[p];
         for (int l = p2l_ofs[p]; l < p2l_ofs[p+1]; ++ l) {
             for (int c = l2c_ofs[l]; c < l2c_ofs[l+1]; ++ c) {
-                if (polySharp || edgeSharp != nullptr && edgeSharp[c2e[c]])
+                if (sharpPoly || (edgeSharp && c2e[c] != INVALID && edgeSharp[c2e[c]]))
                     N_corner[c] = N_poly[p];
                 else
                     N_corner[c] = N_vert[c2v[c]];
@@ -673,7 +686,7 @@ std::vector<Vec3> PolygonMesh::calculateCornerNormals() const {
 using Mat3 = linalg::Mat3f;
 
 BoundingVolumeHierarchy<Polygon> PolygonMesh::boundingVolumeHierarchy() const {
-    auto allPolys = mapRange(0, numPolygons() - 1,
+    auto allPolys = mapRange(0, numPolygons(),
                              [this](int i) { return Polygon(this, i); });
     return BoundingVolumeHierarchy<Polygon>(
         allPolys.begin(), allPolys.end(),

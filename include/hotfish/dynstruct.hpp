@@ -9,7 +9,9 @@
 
 #include <algorithm>
 #include <cstring>
+#include <limits>
 #include <memory>
+#include <span>
 #include <typeindex>
 #include <vector>
 #include <hotfish/platform.hpp>
@@ -748,6 +750,7 @@ class DynamicAttributeSet {
         virtual void resize(std::size_t n) = 0;
         virtual std::size_t dataByteLength() const noexcept = 0;
         virtual std::unique_ptr<ArrayBase> copy() const noexcept = 0;
+        virtual std::unique_ptr<ArrayBase> select(std::span<const int> rows) const = 0;
         virtual void insert(int i, int n) = 0;
         virtual std::unique_ptr<DataStream> stream() const noexcept = 0;
     };
@@ -765,6 +768,13 @@ class DynamicAttributeSet {
         std::size_t dataByteLength() const noexcept override { return sizeof(T) * data.size(); }
         std::unique_ptr<ArrayBase> copy() const noexcept override {
             return std::unique_ptr<ArrayBase>(new TypedArray<T>(*this));
+        }
+        std::unique_ptr<ArrayBase> select(std::span<const int> rows) const override {
+            auto result = std::make_unique<TypedArray<T>>(name, 0);
+            result->data.reserve(rows.size());
+            for (int row : rows)
+                result->data.push_back(data[row]);
+            return result;
         }
         void insert(int i, int n) override { data.insert(data.begin() + i, n, T {}); }
         std::unique_ptr<DataStream> stream() const noexcept override {
@@ -911,7 +921,9 @@ public:
         /// @brief Gets a constant pointer to the underlying data for this property
         const T* data() const noexcept { return t->data.data(); }
         /// @brief `true` if this accessor belongs to the given array
-        inline bool belongsTo(const DynamicAttributeSet& array) const noexcept { return a == &array; }
+        inline bool belongsTo(const DynamicAttributeSet& array) const noexcept {
+            return a == &array && p >= 0 && static_cast<std::size_t>(p) < array.a.size() && array.a[p].get() == t;
+        }
     };
 
     /// @brief Append a new element to the array
@@ -995,6 +1007,33 @@ public:
     /// @brief Returns the size of the array
     /// @return The size of the array
     int size() const noexcept { return n; }
+
+    /// Copy selected rows in the requested order, retaining every attribute type.
+    DynamicAttributeSet select(std::span<const int> rows) const {
+        if (std::ranges::any_of(rows, [&](int index) { return index < 0 || index >= n; }))
+            throw std::out_of_range("attribute row is out of range");
+        if (rows.size() > static_cast<std::size_t>(std::numeric_limits<int>::max()))
+            throw std::length_error("too many attribute rows");
+        DynamicAttributeSet result;
+        result.n = static_cast<int>(rows.size());
+        for (const auto& array : a) {
+            result.a.push_back(array->select(rows));
+            result.m.insert_or_assign(result.a.back()->name, static_cast<int>(result.a.size() - 1));
+        }
+        return result;
+    }
+
+    /// Copy one attribute from the specified rows of another domain.
+    void copyAttribute(std::string_view name, const DynamicAttributeSet& source, std::span<const int> rows) {
+        if (rows.size() != static_cast<std::size_t>(n) ||
+            std::ranges::any_of(rows, [&](int index) { return index < 0 || index >= source.n; }))
+            throw std::out_of_range("attribute rows do not match the target domain");
+        if (m.contains(name))
+            throw std::invalid_argument("target attribute already exists");
+        const auto& array = source.a.at(source.m.at(name));
+        a.push_back(array->select(rows));
+        m.emplace(a.back()->name, static_cast<int>(a.size() - 1));
+    }
 
     /// @brief Resizes the array, default-initializing any new properties
     /// @param n The new size of the array
@@ -1126,8 +1165,12 @@ public:
         auto it = m.find(name);
         if (it == m.end())
             return false;
-        a.erase(a.begin() + it->second);
+        const int index = it->second;
         m.erase(it);
+        a.erase(a.begin() + index);
+        for (auto& [_, position] : m)
+            if (position > index)
+                --position;
         return true;
     }
 

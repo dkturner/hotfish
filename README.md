@@ -121,6 +121,7 @@ The wheel includes the Hotfish DLL and requires a Vulkan 1.3 driver.
 
 - `hotfish.direct` exposes windows, render passes, subpasses, pipelines, buffers, and frame recording.
 - `hotfish.pyscene` loads and builds scene graphs and compiles them into render graphs.
+- `hotfish.geom` edits polygon and triangle meshes, runs solid Booleans, and builds spatial indices.
 - `hotfish.canvas` loads XML/CSS or builds a Canvas in Python. Its renderer accepts a live dictionary or `PropertyBag` and uses the built-in Open Sans atlas by default.
 - `hotfish.tensor` compiles symbolic expressions into reusable Vulkan compute programs.
 
@@ -141,6 +142,41 @@ The teapot demo uses `hotfish.linalg` for its camera and model transforms. The m
 ```bash
 PYTHONPATH=build/python python samples/teapot.py --canvas
 ```
+
+## Mesh editing
+
+Use `mesh.edit()` to start an owning edit. In C++ you can also construct one with `hotfish::geom::MeshEdit{mesh}`. The operators `|`, `&`, and `-` compute union, intersection, and difference. Each operation returns a new edit, leaving the input meshes available. Call `finish()` once to consume the edit and get the mesh back.
+
+```python
+from hotfish import geom, pyscene
+
+body = geom.PolygonMesh.cuboid(2, 2, 2)
+cutter = geom.PolygonMesh.cuboid(1, 1, 1).to_triangle_mesh()
+result = (body.edit() - cutter).finish()
+scene = pyscene.Scene()
+mesh = scene.add_mesh(result)
+```
+
+An edit returns the mesh type it started with. Both mesh types work as operands. For output face provenance, call `geom.boolean(left, right, geom.BooleanOp.DIFFERENCE)`. This returns the mesh and a source operand and face index for each output face. The index refers to a polygon or triangle on that operand. Mixed operands produce a `PolygonMesh` through this function.
+
+Solid Booleans take closed, consistently oriented surfaces that bound a volume without self-intersections. A result can contain multiple connected components or be empty. Outputs carry normals and UVs across cuts, and integer `material` and `material_id` face attributes follow their source face. Use a `TriangleMesh`'s `topology_vertices` to share topology across coincident render vertices with distinct attributes. BVHs built from Python hold a snapshot and return face indices for overlap and ray queries.
+
+An edit can apply any invertible affine `Mat4f` with `transform()`, or use `translate()`, `rotate(axis, radians)`, and `scale()`. Reflections correct face winding and update normal and tangent directions. Use `flip_orientation()` to explicitly reverse a surface, and `recompute_normals()` to refresh its shading normals.
+
+```python
+moved = result.edit().scale((-1, 1, 1)).translate((2, 0, 0)).finish()
+report = moved.validate_solid()
+if report:
+    positive, negative = moved.edit().split_by_plane((1, 0, 0), 2)
+    half = positive.finish()
+    print(half.bounds.min, half.signed_volume())
+```
+
+`validate_solid()` reports topology problems, inconsistent shell orientation, and geometric face crossings or overlaps. `orient_solid()` can repair winding on orientable closed surfaces and accounts for nested cavities. `weld(tolerance=0)` uses exact positions by default. A positive tolerance snaps vertices to a nearby representative and retains UV and normal seams. `connected_components()` extracts edge-connected surfaces, including cavity boundaries as separate components. `signed_volume()` measures oriented volume on closed surfaces.
+
+The plane equation is `dot(normal, point) = offset`. `split_by_plane()` returns the capped positive and negative edits in that order. `clip_by_plane()` keeps just the capped positive side. New caps have planar UVs and a Boolean `cap` face attribute. Use the same operations in C++ with `validateSolid()`, `orientSolid()`, `connectedComponents()`, `signedVolume()`, `splitByPlane()`, and `clipByPlane()`.
+
+Source builds fetch a pinned Manifold release for the Boolean kernel. For an offline build, set the CMake variable `FETCHCONTENT_SOURCE_DIR_MANIFOLD` to a local checkout of the pinned version.
 
 ## Release checks
 

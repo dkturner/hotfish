@@ -20,6 +20,7 @@ import weakref
 import hotfish
 import hotfish.canvas as canvas
 import hotfish.direct as direct
+import hotfish.geom as geom
 import hotfish.linalg as linalg
 import hotfish.pyscene as pyscene
 import hotfish.tensor as tensor
@@ -189,6 +190,191 @@ class PythonBindings(unittest.TestCase):
             scene.add_triangle_mesh(points, [(0, 1, 3)])
         with self.assertRaisesRegex(ValueError, "vertex attribute"):
             scene.add_triangle_mesh(points, [(0, 1, 2)], normals=[(0, 0, 1)])
+
+    def test_geometry_edit_and_provenance(self):
+        left = geom.PolygonMesh.cuboid()
+        right = geom.PolygonMesh.cuboid()
+        right.positions = [(x + 0.5, y, z) for x, y, z in right.positions]
+        right.polygon_attributes.set("material_id", geom.AttributeType.INT, [7] * right.num_polygons)
+        solid = geom.boolean(left, right.to_triangle_mesh(), geom.BooleanOp.DIFFERENCE)
+        self.assertIsInstance(solid.mesh, geom.PolygonMesh)
+        self.assertEqual(solid.mesh.num_polygons, len(solid.face_origins))
+        materials = solid.mesh.polygon_attributes["material_id"]
+        right_faces = [(origin, material) for origin, material in zip(solid.face_origins, materials)
+                       if origin.operand == geom.MeshOperand.RIGHT]
+        self.assertTrue(right_faces)
+        self.assertTrue(all(origin.reversed and material == 7 for origin, material in right_faces))
+        self.assertEqual(left.num_polygons, 6)
+
+        result = ((geom.MeshEdit(left.to_triangle_mesh()) | right) - right.to_triangle_mesh()).finish()
+        self.assertIsInstance(result, geom.TriangleMesh)
+        self.assertGreater(result.num_vertices, len(set(result.topology_vertices)))
+        self.assertIn("texcoord", result.vertex_attributes.names)
+        self.assertEqual((result.edit() & right).finish().num_triangles, 0)
+        scene = pyscene.Scene()
+        self.assertEqual(scene.add_mesh(result).index_count, 3 * result.num_triangles)
+
+    def test_geometry_topology_and_spatial_queries(self):
+        surface = geom.PolygonMesh([(0, 0, 0), (1, 0, 0), (0, 1, 0)], [(0, 1, 2)])
+        corner = surface.corner(2).next()
+        self.assertEqual(corner.vertex().index, 0)
+        self.assertIsNone(corner.opposite())
+        self.assertEqual(len(surface.polygon(0).loops[0].corners), 3)
+        with self.assertRaises(IndexError):
+            surface.corner(3)
+        tree = surface.bounding_volume_hierarchy()
+        hit = tree.intersect((0.25, 0.25, 1), (0, 0, -1))
+        self.assertEqual(hit, (0, 1.0))
+        self.assertEqual(tree.overlaps(geom.BoundingBox((-1, -1, -1), (2, 2, 2))), [0])
+        surface.positions = [(x, y, z + 1) for x, y, z in surface.positions]
+        del surface
+        gc.collect()
+        self.assertEqual(corner.vertex().position, [0, 0, 1])
+        self.assertEqual(tree.intersect((0.25, 0.25, 1), (0, 0, -1)), hit)
+
+        edit = geom.PolygonMesh.cuboid().edit()
+        invalid = geom.TriangleMesh([(0, 0, 0), (1, 0, 0), (0, 1, 0)], [(0, 1, 2)])
+        with self.assertRaisesRegex(ValueError, "right operand.*closed"):
+            edit | invalid
+        self.assertEqual(edit.finish().num_polygons, 6)
+        with self.assertRaisesRegex(RuntimeError, "already finished"):
+            edit.finish()
+
+    def test_geometry_boolean_polygon_loops_and_small_solids(self):
+        outer = [(-1, -1), (1, -1), (1, 1), (-1, 1)]
+        inner = [(x / 2, y / 2) for x, y in outer]
+        positions = [(x, y, z) for z in (-1, 1) for x, y in outer + inner]
+        faces = [[[8, 9, 10, 11], [15, 14, 13, 12]], [[3, 2, 1, 0], [4, 5, 6, 7]]]
+        for i in range(4):
+            j = (i + 1) % 4
+            faces.extend([[[i, j, 8 + j, 8 + i]], [[4 + j, 4 + i, 12 + i, 12 + j]]])
+        tube = geom.PolygonMesh.from_loops(positions, faces)
+        plug = geom.PolygonMesh.cuboid(0.5, 0.5, 0.5)
+        self.assertEqual((tube.edit() & plug).finish().num_polygons, 0)
+        self.assertEqual(tube.polygon(0).loops[1].is_interior, True)
+
+        small = geom.PolygonMesh.cuboid(1e-4, 1e-4, 1e-4)
+        result = (small.edit() & small.to_triangle_mesh()).finish()
+        self.assertEqual(result.num_polygons, 12)
+        self.assertEqual(len(result.triangulate().triangles), result.num_polygons)
+
+    def test_geometry_affine_transforms_and_orientation(self):
+        mesh = geom.PolygonMesh.cuboid()
+        mesh.corner_attributes.set("normal", geom.AttributeType.VEC3, mesh.calculate_corner_normals())
+        mesh.corner_attributes.set("tangent", geom.AttributeType.VEC4, [(1, 0, 0, 1)] * mesh.num_corners)
+        reflected = mesh.edit().scale((-2, 3, 4)).translate((10, 0, 0)).finish()
+        self.assertEqual(reflected.bounds.min, [9, -1.5, -2])
+        self.assertEqual(reflected.bounds.max, [11, 1.5, 2])
+        self.assertAlmostEqual(reflected.signed_volume(), 24)
+        self.assertTrue(reflected.validate_solid())
+        self.assertTrue(all(tangent[3] == -1 for tangent in reflected.corner_attributes["tangent"]))
+        self.assertEqual(reflected.corner_attributes["normal"][0], [0, -1, 0])
+
+        shear = linalg.Mat4f.identity()
+        shear[1][0] = 1
+        sheared = mesh.edit().transform(shear).finish()
+        face = sheared.polygon(2)
+        normal = sheared.corner_attributes["normal"][face.corners[0].index]
+        self.assertAlmostEqual(normal[0], 2 ** -0.5)
+        self.assertAlmostEqual(normal[1], -(2 ** -0.5))
+        self.assertAlmostEqual(sheared.signed_volume(), 1)
+        turned = mesh.edit().rotate((0, 0, 1), pi / 2).finish()
+        self.assertAlmostEqual(turned.signed_volume(), 1, places=6)
+        with self.assertRaisesRegex(ValueError, "invertible"):
+            mesh.edit().scale((0, 1, 1))
+        shear[0][3] = 1
+        with self.assertRaisesRegex(ValueError, "affine"):
+            mesh.edit().transform(shear)
+
+        inverted = mesh.edit().flip_orientation().finish()
+        self.assertAlmostEqual(inverted.signed_volume(), -1)
+        self.assertEqual(inverted.validate_solid().issues[0].code, geom.SolidIssueCode.INVERTED_SHELL)
+        self.assertTrue(inverted.edit().orient_solid().finish().validate_solid())
+        normals = inverted.edit().recompute_normals().finish().corner_attributes["normal"]
+        self.assertTrue(all(abs(sum(value * value for value in n) - 1) < 1e-6 for n in normals))
+
+    def test_geometry_validation_components_and_welding(self):
+        cube = geom.PolygonMesh.cuboid()
+
+        def combine(a, b):
+            offset = a.num_vertices
+            return geom.PolygonMesh.from_loops(
+                a.positions + b.positions,
+                a.faces + [[[v + offset for v in loop] for loop in face] for face in b.faces],
+            )
+
+        two_shells = combine(geom.PolygonMesh.cuboid(2, 2, 2), cube)
+        self.assertEqual(two_shells.validate_solid().issues[0].code, geom.SolidIssueCode.INVERTED_SHELL)
+        oriented = two_shells.edit().orient_solid().finish()
+        self.assertTrue(oriented.validate_solid())
+        self.assertAlmostEqual(oriented.signed_volume(), 7)
+        self.assertEqual(sorted(component.signed_volume() for component in oriented.connected_components()), [-1, 8])
+
+        crossing = combine(cube, cube.edit().translate((0.25, 0.25, 0.25)).finish())
+        self.assertIn(geom.SolidIssueCode.SELF_INTERSECTION, {issue.code for issue in crossing.validate_solid().issues})
+        with self.assertRaisesRegex(ValueError, "cross or overlap"):
+            crossing.edit().orient_solid()
+
+        rendered = cube.to_triangle_mesh()
+        raw = geom.TriangleMesh(rendered.positions, rendered.triangles)
+        uv = rendered.vertex_attributes["texcoord"]
+        raw.vertex_attributes.set("texcoord", geom.AttributeType.VEC2, uv)
+        raw.positions = [(x + (i % 3) * 1e-5, y, z) for i, (x, y, z) in enumerate(raw.positions)]
+        self.assertIn(geom.SolidIssueCode.BOUNDARY_EDGE, {issue.code for issue in raw.validate_solid().issues})
+        welded = raw.edit().weld(1e-4).finish()
+        self.assertTrue(welded.validate_solid())
+        self.assertEqual(welded.vertex_attributes["texcoord"], uv)
+        self.assertEqual(len(set(welded.topology_vertices)), 8)
+        self.assertAlmostEqual(welded.signed_volume(), 1, places=4)
+        with self.assertRaisesRegex(ValueError, "collapse"):
+            raw.edit().weld(2)
+
+        triangles = rendered.triangles
+        triangles[0] = triangles[0][::-1]
+        scrambled = geom.TriangleMesh(rendered.positions, triangles)
+        scrambled.topology_vertices = rendered.topology_vertices
+        self.assertIn(geom.SolidIssueCode.INCONSISTENT_WINDING,
+                      {issue.code for issue in scrambled.validate_solid().issues})
+        self.assertTrue(scrambled.edit().orient_solid().finish().validate_solid())
+
+        positions, faces = [], []
+        for face in cube.faces:
+            loop = face[0]
+            faces.append(list(range(len(positions), len(positions) + len(loop))))
+            positions.extend(cube.positions[v] for v in loop)
+        detached = geom.PolygonMesh(positions, faces)
+        uv = [(i / 24, 1) for i in range(len(positions))]
+        detached.vertex_attributes.set("texcoord", geom.AttributeType.VEC2, uv)
+        welded_polygons = detached.edit().weld().finish()
+        self.assertEqual(welded_polygons.num_vertices, 8)
+        self.assertTrue(welded_polygons.validate_solid())
+        for got, expected in zip(welded_polygons.corner_attributes["texcoord"], uv):
+            self.assertAlmostEqual(got[0], expected[0])
+            self.assertEqual(got[1], expected[1])
+
+        flat = geom.PolygonMesh([(0, 0, 0), (1, 0, 0), (2, 0, 0), (3, 0, 0)], [[0, 1, 2, 3]])
+        self.assertTrue(any(issue.code == geom.SolidIssueCode.DEGENERATE_FACE and issue.face == 0
+                            for issue in flat.validate_solid().issues))
+
+    def test_geometry_capped_plane_clipping(self):
+        cube = geom.PolygonMesh.cuboid()
+        for name, source in (("polygon", cube), ("triangle", cube.to_triangle_mesh())):
+            with self.subTest(mesh=name):
+                positive, negative = (half.finish() for half in source.edit().split_by_plane(geom.Plane((2, 0, 0), 0.5)))
+                self.assertIsInstance(positive, type(source))
+                self.assertTrue(positive.validate_solid())
+                self.assertTrue(negative.validate_solid())
+                self.assertAlmostEqual(positive.bounds.min[0], 0.25)
+                self.assertAlmostEqual(negative.bounds.max[0], 0.25)
+                self.assertAlmostEqual(positive.signed_volume(), 0.25)
+                self.assertAlmostEqual(negative.signed_volume(), 0.75)
+                self.assertAlmostEqual((positive.edit() | negative).finish().signed_volume(), 1)
+                self.assertAlmostEqual(source.edit().clip_by_plane((2, 0, 0), 0.5).finish().signed_volume(), 0.25)
+                self.assertEqual(source.edit().clip_by_plane((1, 0, 0), 4).finish().num_vertices, 0)
+                faces = positive.polygon_attributes if name == "polygon" else positive.triangle_attributes
+                self.assertTrue(any(faces["cap"]))
+                with self.assertRaisesRegex(ValueError, "nonzero finite normal"):
+                    source.edit().split_by_plane((0, 0, 0))
 
     def test_canvas_xml_and_programmatic_tree(self):
         document = canvas.Canvas.load(ASSETS / "canvas-ui.xml")

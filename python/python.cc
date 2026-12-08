@@ -27,6 +27,7 @@ PYBIND11_MODULE(_hotfish, hf) {
     ;
 
     hotfish::python::bindLinalg(hf);
+    hotfish::python::bindGeometry(hf);
     hotfish::python::bindDirect(hf);
     hotfish::python::bindTensor(hf);
     hotfish::python::bindScene(hf);

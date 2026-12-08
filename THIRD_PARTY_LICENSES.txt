@@ -18,6 +18,8 @@ Other build and runtime dependencies
 ------------------------------------
 
 Expat and nlohmann/json use the MIT License. SPIRV-Tools uses Apache-2.0.
+Manifold, copyright The Manifold Authors, uses Apache-2.0 and supplies the
+mesh Boolean implementation. See https://github.com/elalish/manifold.
 glslang contains code under several licenses. Refer to the glslang license
 file for the terms and attributions for its individual components.
 

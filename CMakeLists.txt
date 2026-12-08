@@ -108,6 +108,20 @@ if (CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
     target_compile_options(VulkanMemoryAllocator INTERFACE -Wno-nullability-completeness)
 endif()
 
+include(FetchContent)
+function(hotfish_add_manifold)
+    set(BUILD_SHARED_LIBS OFF)
+    set(MANIFOLD_CROSS_SECTION OFF)
+    set(MANIFOLD_DOWNLOADS OFF)
+    set(MANIFOLD_TEST OFF)
+    FetchContent_Declare(manifold
+        URL https://codeload.github.com/elalish/manifold/tar.gz/refs/tags/v3.2.1
+        URL_HASH SHA256=c2fddb0f4b2289caff660b29677883f0324415a9901f8f2aed4c83851f994c13
+        DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
+    FetchContent_MakeAvailable(manifold)
+endfunction()
+hotfish_add_manifold()
+
 add_subdirectory(hotfish)
 if(HOTFISH_BUILD_SAMPLES)
     add_subdirectory(samples)
