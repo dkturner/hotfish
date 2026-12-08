@@ -1,0 +1,52 @@
+Hotfish changes
+===============
+
+1.1.1
+-----
+
+Canvas
+
+- Added a grid container with fixed, content-sized, and fractional tracks,
+  automatic placement, gaps, and one-based row and column placement and spans.
+- Added horizontal and vertical sliders with bindable values, buttons,
+  checkboxes with two-way Boolean bindings, and two-axis scroll panels.
+- Added active groups so a shared selection can style controls and panels.
+  CSS visibility rules hide elements from pointer and keyboard input as soon
+  as they start fading out.
+- Added data-bound CSS classes, inline text colors via spans, and negative
+  coordinates and sizes for positioning and insetting from container edges.
+
+Charts
+
+- Added grouped and stacked bar and column charts, merged category lists
+  across series, and support for signed values such as population pyramids.
+- Added named area stacks and CSS selectors for named series and negative
+  values.
+- Added axis tick formatter callbacks. Improved automatic axis ranges and
+  label spacing to reduce clipping and overlap.
+
+Tools, builds, and documentation
+
+- Added the standalone Canvas editor at tools/ui-editor.html. It edits local
+  XML and associated CSS with a live preview, syntax highlighting,
+  auto-indentation, and preview data.
+- Updated the checked-in Python docstrings to match the bindings and fixed
+  the formatting of overloaded Python signatures in the API reference.
+- Improved the Python tutorial and normalized line endings in downloadable
+  sample archives so they are independent of Git checkout settings.
+
+1.0.0
+-----
+
+Initial stable release, tagged 1.0 in Git.
+
+- C++20 and Python APIs for windowed and headless Vulkan rendering, custom
+  shaders, compute dispatches, and rendering to textures and tensors.
+- Scene and render graphs with OBJ, glTF, and supported Blender asset import,
+  built-in materials, and GPU skinning.
+- Canvas XML and CSS for data-bound overlays, single-line text input, and
+  line, area, and scatter plots.
+- Reusable GPU tensor programs with buffer access tracking and DLPack
+  sharing, including CUDA-backed PyTorch interop.
+- CMake SDK packaging, Linux Python wheel builds, and runnable tutorial
+  samples.
