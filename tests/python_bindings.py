@@ -5,6 +5,7 @@
 
 import gc
 import io
+from itertools import chain
 import json
 from math import pi
 import os
@@ -758,6 +759,108 @@ void main() { output_data.values[gl_GlobalInvocationID.x] = data.value; }
         sequence.submit(device, repetitions=3).wait()
         self.assertEqual(struct.unpack("=2f", state.view.buffer.get_data()), (22, 30))
 
+
+    def _ogc_device(self):
+        with patch.dict(os.environ):
+            os.environ.pop("DISPLAY", None)
+            os.environ.pop("WAYLAND_DISPLAY", None)
+            try:
+                return direct.Device(graphics=True, validation=True)
+            except RuntimeError as error:
+                if str(error) == "no Vulkan graphics and compute device found":
+                    self.skipTest(str(error))
+                raise
+
+    def test_cloth_ogc_contact(self):
+        examples = ASSETS.resolve().parent / "doc" / "tutorial" / "examples"
+        with patch.object(sys, "path", [str(examples), *sys.path]):
+            from cloth_ogc import SelfContact, upload
+
+        device = self._ogc_device()
+        cases = (
+            ("vertex-facet", [(0, 0, 0), (1, 0, 0), (0, 1, 0), (0.3, 0.2, 0.012)],
+             [(0, 1, 2)], 0.012),
+            ("edge-edge", [(-0.8, 0, 0), (0.8, 0, 0), (-0.4, -0.65, 0),
+                           (0, -0.8, 0.014), (0, 0.8, 0.014), (0.65, 0.7, 0.014)],
+             [(0, 1, 2), (3, 4, 5)], 0.014),
+            ("outside the force radius", [(0, 0, 0), (1, 0, 0), (0, 1, 0), (0.3, 0.2, 0.05)],
+             [(0, 1, 2)], 0.05),
+        )
+        radius = 0.03
+        for feature, points, faces, separation in cases:
+            with self.subTest(feature=feature):
+                count = len(points)
+                shape = (count, 3)
+                state = upload(device, shape, chain.from_iterable(points))
+                candidate = upload(device, shape, (v for x, y, z in points for v in (x, y, z + 0.2)))
+                contact = SelfContact(device, points, faces, state, radius=radius)
+                blocks = tensor.input("blocks", (count, 4, 3))
+                position = tensor.input("position", shape)
+                read = tensor.compile(device, [blocks, position], [blocks[:, 0], position])
+                forces = tensor.Tensor(device, shape, host_visible=True)
+                result = tensor.Tensor(device, shape, host_visible=True)
+                frame = device.draw_context()
+                contact.detect(frame)
+                contact.commit(frame, candidate, count)
+                read.record(frame, [contact.blocks.view, state.view], [forces.view, result.view])
+                frame.submit().wait()
+
+                z_forces = memoryview(forces.view.buffer.get_data()).cast("f")[2::3]
+                if separation < radius:
+                    self.assertTrue(all(force < 0 for force in z_forces[:3]))
+                    self.assertTrue(all(force > 0 for force in z_forces[3:]))
+                    self.assertAlmostEqual(sum(z_forces), 0.0, places=6)
+                else:
+                    self.assertEqual(list(z_forces), [0.0] * count)
+                heights = memoryview(result.view.buffer.get_data()).cast("f")[2::3]
+                # The closest pair bounds its participants on both sides.
+                for vertex in (0, 1, 2, 3):
+                    self.assertAlmostEqual(heights[vertex] - points[vertex][2],
+                                           0.45 * (separation - 2e-6), places=6)
+
+    def test_cloth_ogc_walking_character(self):
+        examples = ASSETS.resolve().parent / "doc" / "tutorial" / "examples"
+        with patch.object(sys, "path", [str(examples), *sys.path]):
+            from cloth_collision import read_fields
+            from cloth_ogc import Cloth, make_grid
+            from cloth_walk import Walk
+
+        device = self._ogc_device()
+        scene = pyscene.Scene()
+        builder = scene.add_renderer()
+        drawable = builder.add_drawable(scene.load_blender(ASSETS / "basic-male-cc.blend"))
+        target = device.allocate_image(64, 64)
+        graph = builder.create(device, device.add_render_pass(target))
+        rigs = [graph.rig(drawable, i) for i in range(graph.rig_count(drawable))]
+        walk = Walk(device, rigs)
+        fields = read_fields(ASSETS / "basic-male-collision.sdf", rigs[0])
+        cells = 20
+        rest, _, faces = make_grid(cells)
+        cloth = Cloth(device, rest, rest, [(0, 0, 0)] * len(rest), faces, cells, character=True)
+        cloth.set_obstacles(device, fields, faces)
+
+        shape = (len(rest), 3)
+        before, projected, after = (tensor.input(name, shape) for name in ("before", "projected", "after"))
+        measure = tensor.compile(device, [before, projected, after],
+                                 [tensor.norm(projected - before, axis=1), tensor.norm(projected - after, axis=1)])
+        requested = tensor.Tensor(device, (len(rest),), host_visible=True)
+        clipped = tensor.Tensor(device, (len(rest),), host_visible=True)
+        substeps = round((1 / 60) / cloth.dt)
+        largest_correction = 0.0
+        for tick in range(33):
+            poses = [walk.sample((tick * substeps + step) * cloth.dt) for step in range(substeps + 1)]
+            frame = device.draw_context()
+            cloth.record(frame, poses)
+            # Sample around shoulder contact, after the sheet has landed on the head.
+            if tick >= 26:
+                measure.record(frame, [cloth.contact.reference.view, cloth.obstacle_positions.view,
+                                       cloth.positions.view], [requested.view, clipped.view])
+            frame.submit().wait()
+            if tick >= 26:
+                corrections = memoryview(requested.view.buffer.get_data()).cast("f")
+                largest_correction = max(largest_correction, max(corrections))
+                self.assertLess(max(memoryview(clipped.view.buffer.get_data()).cast("f")), 0.005)
+        self.assertGreater(largest_correction, 0.001)
 
     def test_headless_graphics(self):
         with patch.dict(os.environ):

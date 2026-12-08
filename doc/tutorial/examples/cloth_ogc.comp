@@ -1,0 +1,407 @@
+#version 450
+// Copyright (c) 2026 David Turner
+// SPDX-License-Identifier: Apache-2.0
+
+// Offset Geometric Contact (Chen et al. 2025), sections 3.2–3.7 and algorithms 1–2.
+layout(local_size_x = 64) in;
+
+struct Box { vec4 lower; vec4 upper; };
+layout(std430, binding = 0) buffer Positions { float values[]; } positions;
+layout(std430, binding = 1) readonly buffer Topology { uint values[]; } topology;
+layout(std430, binding = 2) buffer Hierarchy { Box values[]; } hierarchy;
+layout(std430, binding = 3) buffer ContactBlocks { uint values[]; } blocks;
+layout(std430, binding = 4) buffer Distances { uint squared[]; } distances;
+layout(std430, binding = 5) buffer Reference { float values[]; } reference;
+layout(std430, binding = 6) readonly buffer Color { uint vertices[]; } color;
+layout(std430, binding = 7) readonly buffer Updates { float values[]; } updates;
+
+layout(push_constant) uniform Parameters {
+    uint vertexCount;
+    uint triangleCount;
+    uint edgeCount;
+    uint triangleLeaves;
+    uint edgeLeaves;
+    uint edgeData;
+    uint vertexData;
+    float radius;
+    float queryRadius;
+    float dtSquared;
+    uint pass;
+    uint count;       // Number of source nodes during refit, or vertices to commit.
+    uint edgeTree;
+    uint boundsOnly;
+} params;
+
+const uint missing = 0xffffffffu;
+const float distanceMargin = 2e-6;
+const float boundFraction = 0.45;
+const float floorClearance = 0.009; // Match the shared obstacle shader.
+
+vec3 position(uint vertex) {
+    uint i = 3u * vertex;
+    return vec3(positions.values[i], positions.values[i + 1u], positions.values[i + 2u]);
+}
+
+uvec3 triangle(uint id) {
+    uint i = 6u * id;
+    return uvec3(topology.values[i], topology.values[i + 1u], topology.values[i + 2u]);
+}
+
+uvec2 edge(uint id) {
+    uint i = params.edgeData + 5u * id;
+    return uvec2(topology.values[i], topology.values[i + 1u]);
+}
+
+bool contains(uvec2 vertices, uint vertex) {
+    return any(equal(vertices, uvec2(vertex)));
+}
+
+uint vertexLinks(uint vertex) {
+    return topology.values[params.vertexData + vertex];
+}
+
+Box box(vec3 a, vec3 b) {
+    return Box(vec4(min(a, b), 0), vec4(max(a, b), 0));
+}
+
+Box join(Box a, Box b) {
+    return Box(min(a.lower, b.lower), max(a.upper, b.upper));
+}
+
+shared Box localTree[128];
+
+void refit(uint id) {
+    uint lane = gl_LocalInvocationID.x;
+    uint tree = params.edgeTree != 0u ? 2u * params.triangleLeaves : 0u;
+    uint width = min(params.count, 64u);
+
+    if (lane < width) {
+        uint node = tree + params.count + id;
+        if (params.pass == 1u) {
+            Box bounds = Box(vec4(1e20), vec4(-1e20));
+            if (params.edgeTree != 0u && id < params.edgeCount) {
+                uvec2 e = edge(id);
+                bounds = box(position(e.x), position(e.y));
+            } else if (params.edgeTree == 0u && id < params.triangleCount) {
+                uvec3 t = triangle(id);
+                vec3 c = position(t.z);
+                bounds = join(box(position(t.x), position(t.y)), box(c, c));
+            }
+            hierarchy.values[node] = bounds;
+            localTree[width + lane] = bounds;
+        } else {
+            localTree[width + lane] = hierarchy.values[node];
+        }
+    }
+
+    // Refit a subtree per workgroup. A subsequent dispatch joins the subtrees.
+    for (uint level = width; level > 1u; level /= 2u) {
+        barrier();
+        if (lane < level / 2u) {
+            Box bounds = join(localTree[level + 2u * lane], localTree[level + 2u * lane + 1u]);
+            localTree[level / 2u + lane] = bounds;
+            uint node = params.count * level / (2u * width) + gl_WorkGroupID.x * (level / 2u) + lane;
+            hierarchy.values[tree + node] = bounds;
+        }
+    }
+}
+
+bool overlaps(Box a, Box b) {
+    return all(lessThanEqual(a.lower.xyz, b.upper.xyz)) &&
+           all(lessThanEqual(b.lower.xyz, a.upper.xyz));
+}
+
+Box expanded(Box bounds) {
+    vec4 margin = vec4(vec3(params.queryRadius + distanceMargin), 0);
+    return Box(bounds.lower - margin, bounds.upper + margin);
+}
+
+// Walk the implicit binary tree without a traversal stack.
+uint nextNode(uint node) {
+    while ((node & 1u) != 0u)
+        node /= 2u;
+    return node == 0u ? 0u : node + 1u;
+}
+
+float lengthSquared(vec3 v) {
+    return dot(v, v);
+}
+
+float segmentParameter(vec3 p, vec3 a, vec3 b) {
+    vec3 axis = b - a;
+    float squared = lengthSquared(axis);
+    return squared > 0.0 ? clamp(dot(p - a, axis) / squared, 0.0, 1.0) : 0.0;
+}
+
+vec3 triangleWeights(vec3 p, vec3 a, vec3 b, vec3 c, out uint support) {
+    vec3 ab = b - a, ac = c - a, ap = p - a;
+    vec3 normal = cross(ab, ac);
+    float squared = lengthSquared(normal);
+    if (squared > 0.0) {
+        float v = dot(cross(ap, ac), normal) / squared;
+        float w = dot(cross(ab, ap), normal) / squared;
+        if (min(min(v, w), 1.0 - v - w) > 0.0) {
+            support = 3u; // The facet interior.
+            return vec3(1.0 - v - w, v, w);
+        }
+    }
+
+    vec3 corners[3] = vec3[3](a, b, c);
+    float best = 1e30;
+    vec3 weights = vec3(1, 0, 0);
+    support = 0u;
+    for (uint side = 0u; side < 3u; ++side) {
+        uint next = (side + 1u) % 3u;
+        float t = segmentParameter(p, corners[side], corners[next]);
+        float distance = lengthSquared(p - mix(corners[side], corners[next], t));
+        if (distance < best) {
+            best = distance;
+            weights = vec3(0);
+            weights[side] = 1.0 - t;
+            weights[next] = t;
+            // 0–2 select a vertex, 4–6 an edge.
+            support = t <= 0.0 ? side : (t >= 1.0 ? next : 4u + side);
+        }
+    }
+    return weights;
+}
+
+vec2 edgeParameters(vec3 a, vec3 b, vec3 c, vec3 d, out float measure) {
+    vec3 u = b - a, v = d - c, normal = cross(u, v);
+    float squared = lengthSquared(normal);
+    measure = squared / max(lengthSquared(u) * lengthSquared(v), 1e-30);
+    if (squared > 0.0) {
+        vec2 st = vec2(dot(cross(c - a, v), normal), dot(cross(c - a, u), normal)) / squared;
+        if (all(greaterThanEqual(st, vec2(0))) && all(lessThanEqual(st, vec2(1))))
+            return st;
+    }
+
+    vec2 candidates[4] = vec2[4](vec2(0, segmentParameter(a, c, d)),
+                                vec2(1, segmentParameter(b, c, d)),
+                                vec2(segmentParameter(c, a, b), 0),
+                                vec2(segmentParameter(d, a, b), 1));
+    float best = 1e30;
+    vec2 weights = vec2(0);
+    for (uint i = 0u; i < 4u; ++i) {
+        vec2 st = candidates[i];
+        float distance = lengthSquared(mix(a, b, st.x) - mix(c, d, st.y));
+        if (distance < best) {
+            best = distance;
+            weights = st;
+        }
+    }
+    return weights;
+}
+
+bool inVertexBlock(uint vertex, vec3 delta) {
+    vec3 p = position(vertex);
+    for (uint i = vertexLinks(vertex) + 1u; i < vertexLinks(vertex + 1u); ++i) {
+        uvec2 e = edge(topology.values[i]);
+        uint neighbor = e.x == vertex ? e.y : e.x;
+        if (dot(delta, position(neighbor) - p) > 0.0)
+            return false;
+    }
+    return true;
+}
+
+bool inEdgeBlock(uint id, vec3 delta) {
+    uint first = params.edgeData + 5u * id;
+    uvec2 e = edge(id);
+    vec3 a = position(e.x), axis = position(e.y) - a;
+    for (uint i = 2u; i < 4u; ++i) {
+        uint opposite = topology.values[first + i];
+        if (opposite != missing) {
+            vec3 inward = position(opposite) - a;
+            float t = dot(inward, axis) / lengthSquared(axis);
+            if (dot(delta, inward - t * axis) > 0.0)
+                return false;
+        }
+    }
+    return true;
+}
+
+bool ownsEndpoint(uint id, uint vertex, uvec2 other) {
+    // The first disjoint incident edge owns a vertex–edge contact.
+    for (uint i = vertexLinks(vertex) + 1u; i < vertexLinks(vertex + 1u); ++i) {
+        uint candidate = topology.values[i];
+        uvec2 e = edge(candidate);
+        if (!contains(other, e.x) && !contains(other, e.y))
+            return candidate == id;
+    }
+    return false;
+}
+
+void atomicAddFloat(uint index, float value) {
+    if (value == 0.0)
+        return;
+    uint previous = atomicAdd(blocks.values[index], 0u);
+    for (;;) {
+        uint expected = previous;
+        uint sum = floatBitsToUint(uintBitsToFloat(expected) + value);
+        previous = atomicCompSwap(blocks.values[index], expected, sum);
+        if (previous == expected)
+            return;
+    }
+}
+
+void addContact(uvec4 ids, vec4 weights, vec3 delta, float squared, float mollifier) {
+    // Matching the first and second derivatives at tau = radius/2 gives
+    // k' = k * tau * (radius - tau) for the logarithmic branch.
+    const float stiffness = 20000.0;
+    float distance = sqrt(squared);
+    if (distance == 0.0)
+        return; // The displacement bound is zero for this pair.
+    float tau = 0.5 * params.radius;
+    float d = max(distance, distanceMargin);
+    float logStiffness = stiffness * tau * (params.radius - tau);
+    float force = d < tau ? logStiffness / d : stiffness * (params.radius - d);
+    float hessian = d < tau ? logStiffness / (d * d) : stiffness;
+    float scale = mollifier * params.dtSquared;
+    vec3 n = delta / distance;
+    for (uint i = 0u; i < 4u; ++i) {
+        float w = weights[i];
+        if (w == 0.0)
+            continue;
+        uint first = 12u * ids[i];
+        for (uint axis = 0u; axis < 3u; ++axis)
+            atomicAddFloat(first + axis, scale * force * w * n[axis]);
+        // Keep the positive normal curvature with closest-point weights frozen.
+        for (uint row = 0u; row < 3u; ++row) {
+            for (uint col = 0u; col < 3u; ++col)
+                atomicAddFloat(first + 3u + 3u * row + col, scale * hessian * w * w * n[row] * n[col]);
+        }
+    }
+}
+
+void limitDistance(uvec4 vertices, float squared) {
+    // Distances always constrain motion, including pairs outside the force blocks.
+    if (squared >= params.queryRadius * params.queryRadius)
+        return;
+    uint bits = floatBitsToUint(squared);
+    for (uint i = 0u; i < 4u; ++i)
+        atomicMin(distances.squared[vertices[i]], bits);
+}
+
+void vertexFacet(uint vertex, uint face, vec3 p) {
+    uvec3 t = triangle(face);
+    if (any(equal(t, uvec3(vertex))))
+        return;
+    vec3 a = position(t.x), b = position(t.y), c = position(t.z);
+    uint support;
+    vec3 weights = triangleWeights(p, a, b, c, support);
+    vec3 delta = (p - a) - weights.y * (b - a) - weights.z * (c - a);
+    float squared = lengthSquared(delta);
+    uvec4 ids = uvec4(vertex, t);
+    limitDistance(ids, squared);
+
+    if (params.boundsOnly != 0u || squared >= params.radius * params.radius)
+        return;
+    // Each lower-dimensional support has a single owner facet. A query vertex
+    // in that facet cannot be in the corresponding vertex or edge block.
+    if (support < 3u) {
+        uint v = t[support];
+        if (topology.values[vertexLinks(v)] != face || !inVertexBlock(v, delta))
+            return;
+    } else if (support > 3u) {
+        uint e = topology.values[6u * face + support - 1u];
+        if (topology.values[params.edgeData + 5u * e + 4u] != face || !inEdgeBlock(e, delta))
+            return;
+    }
+    addContact(ids, vec4(1, -weights), delta, squared, 1.0);
+}
+
+void edgeEdge(uint first, uint second, uvec2 e, vec3 a, vec3 b) {
+    uvec2 f = edge(second);
+    if (contains(f, e.x) || contains(f, e.y))
+        return;
+    vec3 c = position(f.x), d = position(f.y);
+    float measure;
+    vec2 st = edgeParameters(a, b, c, d, measure);
+    vec3 delta = (a - c) + st.x * (b - a) - st.y * (d - c);
+    float squared = lengthSquared(delta);
+    uvec4 ids = uvec4(e, f);
+    limitDistance(ids, squared);
+
+    if (params.boundsOnly != 0u || squared >= params.radius * params.radius)
+        return;
+    bool eInterior = st.x > 0.0 && st.x < 1.0;
+    bool fInterior = st.y > 0.0 && st.y < 1.0;
+    float mollifier = 1.0;
+    if (eInterior && fInterior) {
+        // Fade the ill-conditioned interior contact as the edges approach parallelism.
+        float ratio = min(1.0, measure / 0.001);
+        mollifier = ratio * (2.0 - ratio);
+    } else if (eInterior || fInterior) {
+        uint vertex = eInterior ? f[uint(st.y)] : e[uint(st.x)];
+        if (eInterior) {
+            if (!ownsEndpoint(second, vertex, e) || !inVertexBlock(vertex, delta))
+                return;
+        } else if (!ownsEndpoint(first, vertex, f) || !inVertexBlock(vertex, -delta)) {
+            return;
+        }
+    } else {
+        // Vertex–vertex contact is already supplied by the facet queries.
+        return;
+    }
+    addContact(ids, vec4(1.0 - st.x, st.x, st.y - 1.0, -st.y), delta, squared, mollifier);
+}
+
+void findContacts(uint id, bool edges) {
+    uvec2 e = edges ? edge(id) : uvec2(id);
+    vec3 a = position(e.x), b = edges ? position(e.y) : a;
+    Box query = expanded(box(a, b));
+    uint tree = edges ? 2u * params.triangleLeaves : 0u;
+    uint leaves = edges ? params.edgeLeaves : params.triangleLeaves;
+    uint count = edges ? params.edgeCount : params.triangleCount;
+    uint node = 1u;
+    while (node != 0u) {
+        if (overlaps(query, hierarchy.values[tree + node])) {
+            if (node < leaves) {
+                node *= 2u;
+                continue;
+            }
+            uint candidate = node - leaves;
+            if (candidate < count) {
+                if (!edges)
+                    vertexFacet(id, candidate, a);
+                else if (candidate > id)
+                    edgeEdge(id, candidate, e, a, b);
+            }
+        }
+        node = nextNode(node);
+    }
+}
+
+void main() {
+    uint id = gl_GlobalInvocationID.x;
+    if (params.pass == 1u || params.pass == 2u) {
+        refit(id);
+    } else if (params.pass == 0u && id < params.vertexCount) {
+        distances.squared[id] = floatBitsToUint(params.queryRadius * params.queryRadius);
+        for (uint i = 0u; i < 3u; ++i)
+            reference.values[3u * id + i] = positions.values[3u * id + i];
+        if (params.boundsOnly == 0u) {
+            for (uint i = 0u; i < 12u; ++i)
+                blocks.values[12u * id + i] = 0u;
+        }
+    } else if (params.pass == 3u && id < params.vertexCount) {
+        findContacts(id, false);
+    } else if (params.pass == 4u && id < params.edgeCount) {
+        findContacts(id, true);
+    } else if (params.pass >= 5u && id < params.count) {
+        uint vertex = params.pass == 5u ? color.vertices[id] : id;
+        uint first = 3u * vertex;
+        uint row = 3u * id;
+        vec3 anchor = vec3(reference.values[first], reference.values[first + 1u], reference.values[first + 2u]);
+        vec3 candidate = vec3(updates.values[row], updates.values[row + 1u], updates.values[row + 2u]);
+        // The segment between the anchor and candidate stays above the floor.
+        candidate.z = max(candidate.z, floorClearance);
+        vec3 step = candidate - anchor;
+        // Equation 21: b_v is strictly below half the minimum primitive distance.
+        float bound = boundFraction * max(0.0, sqrt(uintBitsToFloat(distances.squared[vertex])) - distanceMargin);
+        vec3 point = anchor + step * min(1.0, bound / max(length(step), 1e-20));
+        // Absolute candidates from different colors share the same reference state.
+        for (uint i = 0u; i < 3u; ++i)
+            positions.values[first + i] = point[i];
+    }
+}
