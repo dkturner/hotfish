@@ -25,6 +25,35 @@ input { background: var(--field-bg); color: #182038; letter-spacing: normal; }
 input:focus { border: 1px solid #506fff; }
 ```
 
+## From Python
+
+Use `parse_xml` for XML text or a readable stream and `load_xml` for a filename.
+The optional second argument supplies a full stylesheet. Use `parse_css` and `load_css`
+to create a `Style` from CSS declarations for a single element.
+
+```python
+from hotfish import canvas
+
+ui = canvas.parse_xml(
+    '<canvas><rectangle class="panel"/></canvas>',
+    css_text=".panel { background: #1f2937; }",
+)
+ui.children[0].style = canvas.parse_css("corner-radius: 8px;")
+
+ui = canvas.load_xml("ui.xml", css_filename="theme.css")
+ui.children[0].style = canvas.load_css("panel-declarations.css")
+```
+
+The `parse_*` functions accept strings, UTF-8 bytes, and file-like objects whose `read()`
+returns either. They read from the stream's current position and leave it open.
+The `load_*` functions accept strings and path-like objects such as `pathlib.Path`.
+An explicit CSS argument takes precedence over an XML stylesheet reference.
+Explicit relative filenames resolve from the working directory. A stylesheet reference
+inside a named XML file resolves beside that file.
+
+The `Canvas` and `Style` constructors also accept text and streams.
+Use `Canvas(stylesheet=css)` to load a stylesheet before adding elements in Python.
+
 ## Position and size
 
 Canvas resolves each axis relative to the immediate container. A nonnegative position is measured

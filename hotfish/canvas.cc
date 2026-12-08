@@ -397,8 +397,7 @@ std::string expandConstants(std::string_view text, const CssConstants& constants
     return result;
 }
 
-void loadStyle(Canvas& canvas, const std::filesystem::path& file) {
-    auto contents = read(file);
+void stripCssComments(std::string& contents, const std::filesystem::path& file) {
     for (auto start = contents.find("/*"); start != contents.npos; start = contents.find("/*", start)) {
         const auto end = contents.find("*/", start + 2);
         if (end == contents.npos)
@@ -407,6 +406,34 @@ void loadStyle(Canvas& canvas, const std::filesystem::path& file) {
             if (contents[start] != '\n')
                 contents[start] = ' ';
     }
+}
+
+template <typename Handler>
+void forEachDeclaration(std::string_view css, const SourceLocation& source, Handler&& handler) {
+    while (!(css = trim(css)).empty()) {
+        const auto end = css.find(';');
+        const auto item = trim(css.substr(0, end));
+        css.remove_prefix(end == css.npos ? css.size() : end + 1);
+        if (item.empty())
+            continue;
+        const auto colon = item.find(':');
+        if (colon == item.npos)
+            fail(source, "expected a CSS declaration");
+        handler(trim(item.substr(0, colon)), trim(item.substr(colon + 1)));
+    }
+}
+
+std::string_view resolveCssValue(std::string_view value, const CssConstants& constants, const SourceLocation& source,
+                                std::string& expanded) {
+    if (value.find("var(") == value.npos)
+        return value;
+    std::vector<std::string_view> resolving;
+    expanded = expandConstants(value, constants, source, resolving);
+    return trim(expanded);
+}
+
+void parseStylesheet(Canvas& canvas, std::string contents, const std::filesystem::path& file) {
+    stripCssComments(contents, file);
     struct Rule {
         StyleRule styleRule;
         SourceLocation source;
@@ -473,20 +500,7 @@ void loadStyle(Canvas& canvas, const std::filesystem::path& file) {
             fail(source, "expected a tag or class selector");
         (classSelector ? rule.className : rule.tagName) = selector;
         auto& parsed = rules.emplace_back(Rule{std::move(rule), source, root, {}});
-        while (!(declarations = trim(declarations)).empty()) {
-            auto end = declarations.find(';');
-            auto item = trim(declarations.substr(0, end));
-            if (end == declarations.npos)
-                declarations = {};
-            else
-                declarations.remove_prefix(end + 1);
-            if (item.empty())
-                continue;
-            auto colon = item.find(':');
-            if (colon == item.npos)
-                fail(source, "expected a CSS declaration");
-            const auto name = trim(item.substr(0, colon));
-            const auto value = trim(item.substr(colon + 1));
+        forEachDeclaration(declarations, source, [&](std::string_view name, std::string_view value) {
             if (name.starts_with("--")) {
                 if (!root || parsed.styleRule.visibility)
                     fail(source, "CSS constants can only be declared in a canvas rule");
@@ -496,18 +510,13 @@ void loadStyle(Canvas& canvas, const std::filesystem::path& file) {
             } else {
                 parsed.declarations.emplace_back(name, value);
             }
-        }
+        });
     }
 
-    std::vector<std::string_view> resolving;
     for (auto& [rule, source, root, declarations] : rules) {
         for (const auto& [name, rawValue] : declarations) {
             std::string expanded;
-            auto value = rawValue;
-            if (value.find("var(") != value.npos) {
-                expanded = expandConstants(value, constants, source, resolving);
-                value = trim(expanded);
-            }
+            const auto value = resolveCssValue(rawValue, constants, source, expanded);
             const bool plainCanvas = root && !rule.visibility;
             if (name == "visibility") {
                 if (detail::hasSelectorState(rule) || rule.seriesName)
@@ -540,8 +549,8 @@ public:
 
     ~XmlReader() { XML_ParserFree(parser); }
 
-    std::unique_ptr<Canvas> load() {
-        auto xml = read(path);
+    std::unique_ptr<Canvas> parse(std::string_view xml, std::optional<std::string_view> css,
+                                  const std::filesystem::path& cssFile = "<stylesheet>") {
         if (xml.size() > std::numeric_limits<int>::max())
             fail({path}, "canvas document is too large");
         if (XML_Parse(parser, xml.data(), static_cast<int>(xml.size()), XML_TRUE) == XML_STATUS_ERROR) {
@@ -549,8 +558,12 @@ public:
                 std::rethrow_exception(error);
             fail(source(), XML_ErrorString(XML_GetErrorCode(parser)));
         }
-        if (!stylesheet.empty())
-            loadStyle(*canvas, path.parent_path() / stylesheet);
+        if (css) {
+            parseStylesheet(*canvas, std::string(*css), cssFile);
+        } else if (!stylesheet.empty()) {
+            const auto file = path.parent_path() / stylesheet;
+            parseStylesheet(*canvas, read(file), file);
+        }
         canvas->bindingRequirements();
         return std::move(canvas);
     }
@@ -996,8 +1009,37 @@ Node::Node() {
     nodeId = next.fetch_add(1, std::memory_order_relaxed);
 }
 
+Style Style::parse(std::string_view css, const std::filesystem::path& source) {
+    const SourceLocation location{source.empty() ? std::filesystem::path("<style>") : source, 1, 1};
+    std::string contents(css);
+    stripCssComments(contents, location.file);
+    Style style;
+    const CssConstants constants;
+    forEachDeclaration(contents, location, [&](std::string_view name, std::string_view rawValue) {
+        std::string expanded;
+        declaration(style, name, resolveCssValue(rawValue, constants, location, expanded), location);
+    });
+    return style;
+}
+
+Style Style::load(const std::filesystem::path& css) {
+    return parse(read(css), css);
+}
+
 std::unique_ptr<Canvas> Canvas::load(const std::filesystem::path& xml) {
-    return XmlReader(xml).load();
+    return parse(read(xml), xml);
+}
+
+std::unique_ptr<Canvas> Canvas::load(const std::filesystem::path& xml, const std::filesystem::path& css) {
+    const auto xmlText = read(xml);
+    const auto cssText = read(css);
+    return XmlReader(xml).parse(xmlText, cssText, css);
+}
+
+std::unique_ptr<Canvas> Canvas::parse(std::string_view xml, const std::filesystem::path& source,
+                                     std::optional<std::string_view> stylesheet) {
+    const auto file = source.empty() ? std::filesystem::path("<canvas>") : source;
+    return XmlReader(file).parse(xml, stylesheet);
 }
 
 std::vector<BindingRequirement> Canvas::bindingRequirements() const {

@@ -145,6 +145,38 @@ T& addElement(Container& parent, std::optional<Coordinates> position,
     return child;
 }
 
+std::string readTextSource(const py::object& source) {
+    if (py::isinstance<py::str>(source) || py::isinstance<py::bytes>(source))
+        return source.cast<std::string>();
+    auto read = py::getattr(source, "read", py::none());
+    if (!PyCallable_Check(read.ptr()))
+        throw py::type_error("expected text, bytes, or a readable stream");
+    auto contents = read();
+    if (py::isinstance<py::str>(contents) || py::isinstance<py::bytes>(contents))
+        return contents.cast<std::string>();
+    throw py::type_error("the stream's read() must return text or bytes");
+}
+
+std::filesystem::path sourceName(const py::object& source) {
+    auto name = py::getattr(source, "name", py::none());
+    if (py::isinstance<py::str>(name) || py::isinstance<py::bytes>(name) || py::hasattr(name, "__fspath__"))
+        return name.cast<std::filesystem::path>();
+    return {};
+}
+
+Style parseCss(const py::object& css) {
+    return Style::parse(readTextSource(css), sourceName(css));
+}
+
+std::unique_ptr<Canvas> parseXml(const py::object& xml, const py::object& css) {
+    const auto xmlText = readTextSource(xml);
+    const auto path = sourceName(xml);
+    if (css.is_none())
+        return Canvas::parse(xmlText, path);
+    const auto cssText = readTextSource(css);
+    return Canvas::parse(xmlText, path, cssText);
+}
+
 std::string readFontStream(const py::object& read, bool allowText) {
     auto contents = read();
     if (py::isinstance<py::bytes>(contents) || (allowText && py::isinstance<py::str>(contents)))
@@ -237,6 +269,7 @@ void bindCanvas(py::module_& root) {
         .def_readwrite("inset", &BoxShadow::inset, HF_DOC(hotfish::canvas::BoxShadow::inset));
     py::class_<Style>(module, "Style", HF_DOC(hotfish::canvas::Style))
         .def(py::init<>())
+        .def(py::init(&parseCss), "Parse CSS declarations from text, UTF-8 bytes, or a readable stream.", py::arg("css"))
         .def_readwrite("background", &Style::background, HF_DOC(hotfish::canvas::Style::background))
         .def_readwrite("color", &Style::color, HF_DOC(hotfish::canvas::Style::color))
         .def_readwrite("border", &Style::border, HF_DOC(hotfish::canvas::Style::border))
@@ -447,7 +480,15 @@ void bindCanvas(py::module_& root) {
          py::arg("rows") = std::vector<GridTrack>{}, py::arg("gap") = std::array<float, 2>{},
          py::arg("classes") = std::vector<std::string>{}, Policy::reference_internal);
     rootCanvas.def(py::init<>())
-        .def_static("load", &Canvas::load, HF_DOC(hotfish::canvas::Canvas::load), py::arg("filename"))
+        .def(py::init([](const py::object& xml, const py::object& stylesheet) {
+            if (xml.is_none())
+                return parseXml(py::str("<canvas/>"), stylesheet);
+            return parseXml(xml, stylesheet);
+        }), "Parse Canvas XML and an optional CSS stylesheet from text, UTF-8 bytes, or readable streams. "
+            "Supply only stylesheet to create a styled empty Canvas.",
+            py::arg("xml") = py::none(), py::kw_only(), py::arg("stylesheet") = py::none())
+        .def_static("load", py::overload_cast<const std::filesystem::path&>(&Canvas::load),
+                    HF_DOC(hotfish::canvas::Canvas::load, "(const std::filesystem::path&)"), py::arg("filename"))
         .def("add_font", [](Canvas& canvas, std::string_view family,
                            const py::object& atlasImage, const py::object& atlasMetrics) {
             withFontSources(atlasImage, atlasMetrics, [&](auto&& image, auto&& metrics) {
@@ -461,6 +502,18 @@ void bindCanvas(py::module_& root) {
         .def_readwrite("stylesheet", &Canvas::stylesheet, HF_DOC(hotfish::canvas::Canvas::stylesheet))
         .def("binding_requirements", &Canvas::bindingRequirements,
              HF_DOC(hotfish::canvas::Canvas::bindingRequirements));
+    module.def("parse_css", &parseCss,
+               "Parse CSS declarations for one element from text, UTF-8 bytes, or a readable stream.",
+               py::arg("css_text"));
+    module.def("load_css", &Style::load, HF_DOC(hotfish::canvas::Style::load), py::arg("filename"));
+    module.def("parse_xml", &parseXml,
+               "Parse Canvas XML and an optional overriding CSS stylesheet from text, UTF-8 bytes, or readable streams.",
+               py::arg("xml_text"), py::arg("css_text") = py::none());
+    module.def("load_xml", [](const std::filesystem::path& filename,
+                              const std::optional<std::filesystem::path>& cssFilename) {
+        return cssFilename ? Canvas::load(filename, *cssFilename) : Canvas::load(filename);
+    }, "Load Canvas XML and an optional overriding CSS stylesheet from filenames.",
+       py::arg("filename"), py::arg("css_filename") = py::none());
     py::class_<TextSpan>(module, "TextSpan", HF_DOC(hotfish::canvas::TextSpan))
         .def(py::init<std::size_t, std::size_t, Color>(), py::arg("start"), py::arg("end"), py::arg("color"))
         .def_readwrite("start", &TextSpan::start)

@@ -82,6 +82,11 @@ struct Style {
     std::optional<std::array<float, 2>> translation; ///< Horizontal and vertical offsets in virtual canvas units.
     std::optional<float> transitionDuration; ///< Time in seconds to animate opacity and translation changes.
     std::optional<bool> visibility; ///< Override the element's visibility, including whether it receives input.
+
+    /// Parse a list of CSS declarations for one element. Use source for diagnostics.
+    static HOTFISH_PUBLIC Style parse(std::string_view css, const std::filesystem::path& source = {});
+    /// Load a list of CSS declarations for one element from a file.
+    static HOTFISH_PUBLIC Style load(const std::filesystem::path& css);
 };
 
 /// Location of a declaration in a Canvas source file.
@@ -243,6 +248,14 @@ struct Canvas final : Container {
 
     /// Load a Canvas tree from XML, including any referenced stylesheet.
     static HOTFISH_PUBLIC std::unique_ptr<Canvas> load(const std::filesystem::path& xml);
+    /// Load a Canvas tree from XML and use the given CSS file in place of any XML stylesheet reference.
+    static HOTFISH_PUBLIC std::unique_ptr<Canvas> load(
+        const std::filesystem::path& xml, const std::filesystem::path& css);
+    /// Parse XML in memory. Resolve referenced stylesheets relative to source, the XML filename.
+    /// When supplied, stylesheet gives the CSS text and takes precedence over the XML reference.
+    static HOTFISH_PUBLIC std::unique_ptr<Canvas> parse(
+        std::string_view xml, const std::filesystem::path& source = {},
+        std::optional<std::string_view> stylesheet = std::nullopt);
     /// Register or replace a font family from an MSDF image and matching JSON metrics file.
     /// Family names are matched without regard to ASCII case. The stream overload accepts the same data.
     HOTFISH_PUBLIC void addFont(std::string_view family, const std::filesystem::path& atlasImage,

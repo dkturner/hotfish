@@ -215,6 +215,112 @@ class PythonBindings(unittest.TestCase):
         model.event_handler("rename")()
         self.assertEqual(model["label"], "renamed")
 
+    def test_canvas_xml_constructor(self):
+        xml = '<canvas vsize="320,200" stylesheet="panel.css"><text>Été</text></canvas>'
+        css = "canvas { --size: 16px; canvas-opacity: 0.5; } text { font-size: var(--size); }"
+        for xml_source, css_source in (
+            (xml, css),
+            (xml.encode(), css.encode()),
+            (io.StringIO(xml), io.BytesIO(css.encode())),
+            (io.BytesIO(xml.encode()), io.StringIO(css)),
+        ):
+            with self.subTest(source=type(xml_source)):
+                ui = canvas.Canvas(xml_source, stylesheet=css_source)
+                self.assertEqual(ui.virtual_size, [320, 200])
+                self.assertEqual(ui.children[0].content, "Été")
+                self.assertEqual(ui.opacity, 0.5)
+                self.assertEqual(ui.stylesheet[0].style.font_size, 16)
+
+        ui = canvas.Canvas(stylesheet=css)
+        self.assertEqual(ui.children, ())
+        self.assertEqual(ui.stylesheet[0].tag_name, "text")
+        self.assertEqual(canvas.Canvas(xml, stylesheet="").stylesheet, [])
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            (path / "panel.xml").write_text(xml, encoding="utf-8")
+            (path / "panel.css").write_text(css, encoding="utf-8")
+            with (path / "panel.xml").open("rb") as stream:
+                ui = canvas.Canvas(stream)
+            self.assertEqual(ui.source.file, path / "panel.xml")
+            self.assertEqual(ui.stylesheet[0].style.font_size, 16)
+
+        with self.assertRaisesRegex(RuntimeError, "expected a canvas root element"):
+            canvas.Canvas("<rectangle/>")
+        with self.assertRaisesRegex(RuntimeError, "DOCTYPE is unsupported"):
+            canvas.Canvas("<!DOCTYPE canvas><canvas/>")
+        with self.assertRaisesRegex(TypeError, "readable stream"):
+            canvas.Canvas(42)
+
+    def test_canvas_style_constructor(self):
+        css = "/* panel */ background: var(--color, #ff0000); border-radius: 8px; font-family: 'Été';"
+        for source in (css, css.encode(), io.StringIO(css), io.BytesIO(css.encode())):
+            with self.subTest(source=type(source)):
+                style = canvas.Style(source)
+                self.assertEqual(style.background, [1, 0, 0, 1])
+                self.assertEqual(style.corner_radius, 8)
+                self.assertEqual(style.font_families, ["Été"])
+
+        with self.assertRaisesRegex(RuntimeError, "unsupported CSS property"):
+            canvas.Style("unsupported: 2")
+        with self.assertRaisesRegex(RuntimeError, "expected a CSS declaration"):
+            canvas.Style("background")
+        with self.assertRaisesRegex(TypeError, "readable stream"):
+            canvas.Style(42)
+
+    def test_canvas_parse_and_load_css(self):
+        declarations = "font-size: 16px; color: #008000;"
+        style = canvas.parse_css(css_text=declarations)
+        self.assertIsInstance(style, canvas.Style)
+        self.assertEqual(style.font_size, 16)
+        with io.BytesIO(declarations.encode()) as stream:
+            self.assertEqual(canvas.parse_css(stream).color, style.color)
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "style.css"
+            path.write_text(declarations, encoding="utf-8")
+            self.assertEqual(canvas.load_css(filename=str(path)).font_size, 16)
+            self.assertEqual(canvas.load_css(path).color, style.color)
+            path.write_text("undefined: 12px", encoding="utf-8")
+            with self.assertRaisesRegex(RuntimeError, "unsupported CSS property") as error:
+                canvas.load_css(path)
+            self.assertIn(str(path), str(error.exception))
+
+    def test_canvas_parse_and_load_xml(self):
+        xml = '<canvas stylesheet="linked.css"><text>Été</text></canvas>'
+        stylesheet = "text { font-size: 20px; }"
+        with io.StringIO(xml) as xml_stream, io.BytesIO(stylesheet.encode()) as css_stream:
+            ui = canvas.parse_xml(xml_text=xml_stream, css_text=css_stream)
+            self.assertFalse(xml_stream.closed)
+            self.assertFalse(css_stream.closed)
+        self.assertIsInstance(ui, canvas.Canvas)
+        self.assertEqual(ui.children[0].content, "Été")
+        self.assertEqual(ui.stylesheet[0].style.font_size, 20)
+        self.assertEqual(canvas.parse_xml("<canvas/>").children, ())
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            xml_file = root / "ui.xml"
+            linked_css = root / "linked.css"
+            explicit_css = root / "theme.css"
+            xml_file.write_text(xml, encoding="utf-8")
+            linked_css.write_text("text { font-size: 12px; }", encoding="utf-8")
+            explicit_css.write_text(stylesheet, encoding="utf-8")
+
+            self.assertEqual(canvas.load_xml(str(xml_file)).stylesheet[0].style.font_size, 12)
+            with xml_file.open(encoding="utf-8") as stream:
+                self.assertEqual(canvas.parse_xml(stream).stylesheet[0].style.font_size, 12)
+            linked_css.unlink()
+            ui = canvas.load_xml(filename=xml_file, css_filename=str(explicit_css))
+            self.assertEqual(ui.source.file, xml_file)
+            self.assertEqual(ui.stylesheet[0].style.font_size, 20)
+
+            explicit_css.write_text("", encoding="utf-8")
+            self.assertEqual(canvas.load_xml(xml_file, explicit_css).stylesheet, [])
+            explicit_css.write_text("text { undefined: 12px; }", encoding="utf-8")
+            with self.assertRaisesRegex(RuntimeError, "unsupported CSS property") as error:
+                canvas.load_xml(xml_file, explicit_css)
+            self.assertIn(str(explicit_css), str(error.exception))
+
     def test_canvas_plot_xml(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "plot.xml"
