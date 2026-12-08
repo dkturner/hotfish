@@ -113,7 +113,36 @@ private:
     }
 };
 
-bool isVisible(const Node& node, const PropertyValue& scope) {
+std::string_view seriesTag(PlotSeries::Kind kind) {
+    constexpr std::array<std::string_view, 5> tags{"line", "area", "scatter", "bar", "column"};
+    return tags[static_cast<std::size_t>(kind)];
+}
+
+std::string_view nodeTag(const Node& node) {
+    struct TagVisitor final : NodeVisitor {
+        std::string_view tag;
+        void visit(const Canvas&) override { tag = "canvas"; }
+        void visit(const Rectangle&) override { tag = "rectangle"; }
+        void visit(const Text&) override { tag = "text"; }
+        void visit(const TextInput&) override { tag = "input"; }
+        void visit(const Slider&) override { tag = "slider"; }
+        void visit(const Button&) override { tag = "button"; }
+        void visit(const Checkbox&) override { tag = "checkbox"; }
+        void visit(const ScrollPanel&) override { tag = "scroll-panel"; }
+        void visit(const Polyline&) override { tag = "polyline"; }
+        void visit(const Point&) override { tag = "point"; }
+        void visit(const Plot&) override { tag = "plot"; }
+        void visit(const PlotAxis&) override { tag = "axis"; }
+        void visit(const PlotSeries& series) override { tag = seriesTag(series.kind); }
+    } visitor;
+    node.accept(visitor);
+    return visitor.tag;
+}
+
+bool isVisible(const Node& node, const PropertyValue& scope, std::span<const StyleRule> rules,
+               std::string_view tag = {}) {
+    if (const auto styled = detail::styledVisibility(node, tag.empty() ? nodeTag(node) : tag, rules, scope))
+        return *styled;
     if (const auto* literal = std::get_if<bool>(&node.visibility))
         return *literal;
     return evaluate(scope, std::get<std::string>(node.visibility), node.source, [](const auto& value) {
@@ -193,7 +222,8 @@ struct PlotContent {
     std::size_t lanes = 0;
 };
 
-PlotContent collectPlot(const Plot& plot, PlotData& data, const PropertyValue& scope) {
+PlotContent collectPlot(const Plot& plot, PlotData& data, const PropertyValue& scope,
+                        std::span<const StyleRule> rules) {
     PlotContent result;
     result.categoryAxis = detail::plotCategoryAxis(plot);
     std::unordered_map<std::string_view, std::size_t> palette;
@@ -212,7 +242,7 @@ PlotContent collectPlot(const Plot& plot, PlotData& data, const PropertyValue& s
             continue;
         }
         const auto* series = dynamic_cast<const PlotSeries*>(child.get());
-        if (!series || !isVisible(*series, scope)) continue;
+        if (!series || !isVisible(*series, scope, rules, seriesTag(series->kind))) continue;
         std::array<const std::vector<double>*, 2> fields{};
         const std::vector<std::string>* categories = nullptr;
         for (std::size_t dimension = 0; dimension < fields.size(); ++dimension) {
@@ -930,10 +960,10 @@ bool findNodePath(const Node& node, std::uint64_t id, std::vector<const Node*>& 
     return true;
 }
 
-const Node* findVisibleNode(const Node& node, std::uint64_t id, const PropertyValue& scope) {
+const Node* findVisibleNode(const Canvas& canvas, std::uint64_t id, const PropertyValue& scope) {
     std::vector<const Node*> path;
-    if (findNodePath(node, id, path) && std::ranges::all_of(path | std::views::reverse, [&](const auto* item) {
-            return isVisible(*item, scope);
+    if (findNodePath(canvas, id, path) && std::ranges::all_of(path | std::views::reverse, [&](const auto* item) {
+            return isVisible(*item, scope, canvas.stylesheet);
         }))
         return path.front();
     return nullptr;
@@ -957,7 +987,7 @@ public:
 
     void visit(const Canvas& canvas) override {
         stylesheet = &canvas.stylesheet;
-        interactive = isVisible(canvas, scope);
+        interactive = isVisible(canvas, scope, *stylesheet, "canvas");
         auto style = styleFor(canvas, "canvas", interactive);
         auto value = appearance(canvas, style, interactive);
         if (!value)
@@ -1137,7 +1167,7 @@ private:
             contentSize = {std::max(size.x, extent.x), std::max(size.y, extent.y)};
         } else {
             for (const auto& child : panel.children) {
-                if (!isVisible(*child, scope)) continue;
+                if (!isVisible(*child, scope, *stylesheet)) continue;
                 const auto childBox = bounds(*child, box);
                 if (childBox.empty()) continue;
                 const auto extent = childBox.end - box.start;
@@ -1192,7 +1222,7 @@ private:
             if (!point || !point->position)
                 fail(child->source, "a polyline requires points with positions");
             auto emit = [&](const PropertyValue& item) {
-                if (isVisible(*point, item)) {
+                if (isVisible(*point, item, *stylesheet, "point")) {
                     const auto [x, y] = resolveCoordinates(*point->position, item, point->source);
                     points.push_back({detail::edgePosition(box.start.x, box.end.x, x),
                                       detail::edgePosition(box.start.y, box.end.y, y)});
@@ -1242,7 +1272,7 @@ private:
     };
 
     PlotAxisStyle plotAxisStyle(const PlotAxis* axis, const Style& inherited, std::string_view title) const {
-        const bool shown = !axis || isVisible(*axis, scope);
+        const bool shown = !axis || isVisible(*axis, scope, *stylesheet, "axis");
         auto style = axis ? detail::resolveStyle(*axis, "axis", inherited, *stylesheet, false, false, false, shown, scope)
                           : detail::inheritedStyle(inherited);
         if (axis && axis->label)
@@ -1311,7 +1341,7 @@ private:
         PlotData data{evaluate(scope, plot.dataBinding, plot.source, [](const auto& value) {
             return value ? value.elements() : std::vector<PropertyValue>{};
         }), {}};
-        const auto content = collectPlot(plot, data, scope);
+        const auto content = collectPlot(plot, data, scope, *stylesheet);
         const auto xAxis = plotAxisStyle(content.axes[0], style, "X");
         const auto yAxis = plotAxisStyle(content.axes[1], style, "Y");
         const auto size = box.end - box.start;
@@ -1449,13 +1479,12 @@ private:
         using Kind = PlotSeries::Kind;
         const auto& series = *layer.source;
         const auto kind = series.kind;
-        constexpr std::array<std::string_view, 5> tags{"line", "area", "scatter", "bar", "column"};
         constexpr std::array<Color, 6> palette{{
             {0.17f, 0.43f, 0.81f, 1}, {0.83f, 0.40f, 0.23f, 1}, {0.17f, 0.60f, 0.44f, 1},
             {0.58f, 0.42f, 0.78f, 1}, {0.76f, 0.57f, 0.15f, 1}, {0.20f, 0.62f, 0.68f, 1}
         }};
         inherited.color = palette[layer.paletteIndex % palette.size()];
-        const auto tag = tags[static_cast<std::size_t>(kind)];
+        const auto tag = seriesTag(kind);
         auto resolve = [&](bool negative) {
             auto style = detail::resolveStyle(series, tag, inherited, *stylesheet, false, false, false, true,
                                               scope, layer.name, negative);
@@ -1660,7 +1689,7 @@ private:
 
     template <typename T>
     void element(const T& node, std::string_view tag) {
-        const bool visible = isVisible(node, scope);
+        const bool visible = isVisible(node, scope, *stylesheet, tag);
         detail::ControlState control;
         if constexpr (std::same_as<T, Button>)
             control.disabled = boundBoolean(node.disabled, scope, node.source);
@@ -1986,7 +2015,11 @@ struct CanvasRenderer::Impl {
             }
         }
         if (dragging) lastSliderMove = value;
-        if (callback) callback(value);
+        if (bindings.number && std::holds_alternative<std::string>(setting)) inputLayoutChanged = true;
+        if (callback) {
+            callback(value);
+            inputLayoutChanged = true;
+        }
     }
 
     void dragSlider(Vec at, const PropertyValue& scope, const InputBindings& bindings) {
@@ -2041,6 +2074,7 @@ struct CanvasRenderer::Impl {
             auto callback = bindings.click ? bindings.click(name) : EventHandler{};
             if (!callback) fail(source, "missing event handler '" + name + "'");
             callback();
+            inputLayoutChanged = true;
         }
     }
 
@@ -2336,6 +2370,7 @@ struct CanvasRenderer::Impl {
             const auto source = field->source;
             try {
                 bindings.text(binding, encodeUtf8(value));
+                inputLayoutChanged = true;
             } catch (const std::exception& error) {
                 fail(source, "writing binding '" + binding + "': " + error.what());
             }
@@ -2407,7 +2442,12 @@ struct CanvasRenderer::Impl {
             hits = std::move(initial.hits);
             if (keepTransitions) transitions = std::move(initial.transitions);
         };
-        if (!haveLayout) refreshHits(true);
+        if (!haveLayout) {
+            refreshHits(true);
+        } else if (window && (!window->inputEvents().empty() || !window->pointerEvents().empty()) &&
+                   std::ranges::any_of(canvas.stylesheet, [](const StyleRule& rule) { return rule.style.visibility.has_value(); })) {
+            refreshHits();
+        }
         if (captured) {
             const auto* target = findVisibleNode(canvas, captured, scope);
             const auto* slider = dynamic_cast<const Slider*>(target);

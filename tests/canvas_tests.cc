@@ -373,6 +373,37 @@ int main(int argc, char** argv) {
         expect(inactive.color == blue);
     };
 
+    "shares the active class and resolves CSS visibility before transition states"_test = [] {
+        using hotfish::canvas::detail::resolveStyle;
+        using hotfish::canvas::detail::styledVisibility;
+        Button button;
+        Rectangle panel;
+        button.activeGroup = panel.activeGroup = "view";
+        button.activeKey = panel.activeKey = "logs";
+        panel.classes = {"panel"};
+        const std::array rules{
+            StyleRule{.className = "panel", .style = {.visibility = false}},
+            StyleRule{.className = "active", .style = {.opacity = 1, .visibility = true}},
+            StyleRule{.style = {.visibility = false}, .tagName = "rectangle"},
+            StyleRule{.className = "panel", .style = {.opacity = 0}, .visibility = false},
+        };
+        PropertyBag scope;
+        auto model = PropertyValue::borrow(scope);
+        expect(styledVisibility(panel, "rectangle", rules, model) == false);
+        scope.set("view", "Logs");
+        expect(!styledVisibility(button, "button", rules, model).has_value());
+        scope.set("view", "logs");
+        expect(styledVisibility(panel, "rectangle", rules, model) == true);
+        expect(resolveStyle(button, "button", {}, rules, false, false, false, true, model).opacity == 1.0f);
+        expect(panel.classes == std::vector<std::string>{"panel"});
+        scope.set("view", "settings");
+        const auto visible = styledVisibility(panel, "rectangle", rules, model);
+        expect(visible == false);
+        expect(resolveStyle(panel, "rectangle", {}, rules, false, false, false, visible.value_or(true), model).opacity == 0.0f);
+        panel.style.visibility = true;
+        expect(styledVisibility(panel, "rectangle", rules, model) == true);
+    };
+
     "selects visibility styles and reverses an in-flight transition"_test = [] {
         using namespace hotfish::canvas::detail;
         using namespace std::chrono_literals;

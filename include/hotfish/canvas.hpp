@@ -81,6 +81,7 @@ struct Style {
     std::optional<float> opacity;         ///< Alpha multiplier for this element and its children, from zero to one.
     std::optional<std::array<float, 2>> translation; ///< Horizontal and vertical offsets in virtual canvas units.
     std::optional<float> transitionDuration; ///< Time in seconds to animate opacity and translation changes.
+    std::optional<bool> visibility; ///< Override the element's visibility, including whether it receives input.
 };
 
 /// Location of a declaration in a Canvas source file.
@@ -176,6 +177,8 @@ public:
     std::string onClick;                 ///< Named event fired if the pointer is released inside after pressing here.
     SourceLocation source;              ///< Location of the element declaration, when loaded from XML.
     Visibility visibility = true;       ///< Show or hide this element using a literal or a binding path.
+    std::string activeGroup;             ///< Dotted path to the shared selection value, without the `${}` delimiters.
+    std::string activeKey;               ///< Literal key that gives this element the active class when selected.
 
     /// Get the identifier assigned to this node when it was created.
     std::uint64_t id() const { return nodeId; }

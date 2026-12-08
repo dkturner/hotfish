@@ -53,6 +53,7 @@ inline void overlayStyle(Style& base, const Style& rule) {
     if (rule.opacity) base.opacity = rule.opacity;
     if (rule.translation) base.translation = rule.translation;
     if (rule.transitionDuration) base.transitionDuration = rule.transitionDuration;
+    if (rule.visibility) base.visibility = rule.visibility;
 }
 
 inline Style inheritedStyle(const Style& inherited) {
@@ -235,14 +236,18 @@ inline std::string interpolateText(std::string_view text, const PropertyValue& s
     return content;
 }
 
-inline Style resolveStyle(const Node& node, std::string_view tag, const Style& inherited,
-                          std::span<const StyleRule> rules, bool hovered, bool active, bool focused = false,
-                          bool visible = true, const PropertyValue& scope = {}, std::string_view seriesName = {},
-                          bool negative = false, ControlState control = {}) {
-    std::span<const std::string> classes = node.classes;
-    std::vector<std::string> expanded;
-    if (std::ranges::any_of(classes, [](const auto& name) { return name.find("${") != name.npos; })) {
-        for (const auto& name : classes) {
+inline bool inActiveGroup(const Node& node, const PropertyValue& scope) {
+    if (node.activeGroup.empty() || node.activeKey.empty()) return false;
+    return evaluate(scope, node.activeGroup, node.source, [&](const auto& value) {
+        return value && toString(value) == node.activeKey;
+    });
+}
+
+inline std::span<const std::string> resolvedClasses(const Node& node, const PropertyValue& scope,
+                                                    std::vector<std::string>& expanded) {
+    const bool selected = inActiveGroup(node, scope);
+    if (std::ranges::any_of(node.classes, [](const auto& name) { return name.find("${") != name.npos; })) {
+        for (const auto& name : node.classes) {
             if (name.find("${") == name.npos) {
                 expanded.push_back(name);
                 continue;
@@ -252,16 +257,53 @@ inline Style resolveStyle(const Node& node, std::string_view tag, const Style& i
             for (auto word = nextWord(words); !word.empty(); word = nextWord(words))
                 expanded.emplace_back(word);
         }
-        classes = expanded;
+    } else if (selected) {
+        expanded = node.classes;
+    } else {
+        return node.classes;
     }
+    if (selected && std::ranges::find(expanded, "active") == expanded.end()) expanded.emplace_back("active");
+    return expanded;
+}
 
+inline bool hasSelectorState(const StyleRule& rule) {
+    return rule.hover || rule.active || rule.focus || rule.visibility || rule.negative || rule.checked || rule.disabled;
+}
+
+inline std::optional<bool> styledVisibility(const Node& node, std::string_view tag,
+                                             std::span<const StyleRule> rules, const PropertyValue& scope) {
+    if (node.style.visibility) return node.style.visibility;
+    std::vector<std::string> expanded;
+    std::optional<std::span<const std::string>> classes;
+    std::optional<bool> result;
+    bool matchedClass = false;
+    for (const auto& rule : rules) {
+        if (!rule.style.visibility || hasSelectorState(rule) || rule.seriesName) continue;
+        if (rule.className.empty()) {
+            if (!matchedClass && rule.tagName == tag) result = rule.style.visibility;
+        } else {
+            if (!classes) classes = resolvedClasses(node, scope, expanded);
+            if (std::ranges::find(*classes, rule.className) != classes->end()) {
+                result = rule.style.visibility;
+                matchedClass = true;
+            }
+        }
+    }
+    return result;
+}
+
+inline Style resolveStyle(const Node& node, std::string_view tag, const Style& inherited,
+                          std::span<const StyleRule> rules, bool hovered, bool active, bool focused = false,
+                          bool visible = true, const PropertyValue& scope = {}, std::string_view seriesName = {},
+                          bool negative = false, ControlState control = {}) {
+    std::vector<std::string> expanded;
+    const auto classes = resolvedClasses(node, scope, expanded);
     auto result = inheritedStyle(inherited);
     // Apply rules in specificity order. Source order breaks ties.
     for (int specificity = 0; specificity < 8; ++specificity) {
         for (const auto& rule : rules) {
             const bool hasClass = !rule.className.empty();
-            const bool stateRule = rule.hover || rule.active || rule.focus || rule.visibility || rule.negative ||
-                                   rule.checked || rule.disabled;
+            const bool stateRule = hasSelectorState(rule);
             if (specificity != 4 * stateRule + 2 * rule.seriesName.has_value() + hasClass ||
                 (rule.hover && !hovered) || (rule.active && !active) || (rule.focus && !focused) ||
                 (rule.visibility && *rule.visibility != visible) || (rule.negative && !negative) ||

@@ -43,7 +43,7 @@ empty. The same positioning rules apply to numeric bindings and to points inside
 
 ## Selectors and precedence
 
-Use one tag or one class per rule. Styled tags include `canvas`, `rectangle`, `text`, `input`, `slider`, `button`, `checkbox`, `scroll-panel`, `polyline`, `plot`, `axis`, `line`, `area`, `scatter`, `bar`, and `column`. Classes come from the XML `class` attribute. Tags and classes can take one state suffix. `:hover` matches nodes under the pointer. `:active` matches sliders and scroll panels during a drag and other pressed controls while the pointer is inside them. `:focus` matches the control with keyboard focus. `:visible` and `:hidden` match the element's own visibility value. The root `canvas` tag accepts the two visibility states. Plot marks also support `:negative` and named series selectors.
+Use one tag or one class per rule. Styled tags include `canvas`, `rectangle`, `text`, `input`, `slider`, `button`, `checkbox`, `scroll-panel`, `polyline`, `plot`, `axis`, `line`, `area`, `scatter`, `bar`, and `column`. Classes come from the XML `class` attribute and selection bindings. Tags and classes can take one state suffix. `:hover` matches nodes under the pointer. `:active` matches sliders and scroll panels during a drag and other pressed controls while the pointer is inside them. `:focus` matches the control with keyboard focus. `:visible` and `:hidden` match the element's own resolved visibility. The root `canvas` tag accepts the two visibility states. Plot marks also support `:negative` and named series selectors.
 
 The precedence from weakest to strongest is tag, class, tag with a state, and class with a state. Later rules win within each group. Styles set directly on a node in C++ or Python override matching rules. `color`, `font-family`, `font-size`, `letter-spacing`, and `text-align` inherit from the parent.
 
@@ -65,6 +65,34 @@ whitespace-separated classes, or an empty string to contribute none.
 Set `panelActive` to `"active"` to apply `.active`, or to `""` to clear it. The button fades
 between the two opacity values when `panelActive` changes. Static and bound classes follow
 the same selector precedence. The same bindings work in the C++ and Python `classes` lists.
+
+## Active groups
+
+Give Canvas elements an `active-group="${path}"` and a literal `active-key`. Each element whose key exactly matches the bound value as text gets the `active` class in addition to its authored classes. Several elements can share a key. An absent binding or a value that matches no key leaves all members unselected.
+
+```xml
+<canvas stylesheet="tabs.css" vsize="320,200">
+  <button position="12,12" size="100,28" active-group="${selectedGroup}"
+          active-key="logs" onclick="${showLogs}">Logs</button>
+  <button position="124,12" size="100,28" active-group="${selectedGroup}"
+          active-key="settings" onclick="${showSettings}">Settings</button>
+  <rectangle class="tab-panel" position="12,52" size="296,136"
+             active-group="${selectedGroup}" active-key="logs"><text>Log view</text></rectangle>
+  <rectangle class="tab-panel" position="12,52" size="296,136"
+             active-group="${selectedGroup}" active-key="settings"><text>Settings view</text></rectangle>
+</canvas>
+```
+
+```css
+.tab-panel { visibility: hidden; transition-duration: 180ms; }
+.active { visibility: visible; }
+.tab-panel:visible { opacity: 1; }
+.tab-panel:hidden { opacity: 0; }
+```
+
+Set `selectedGroup` to `"logs"` in the `showLogs` callback and to `"settings"` in `showSettings`. Selection is a read-only binding on each element. In C++, assign the dotted path to `activeGroup` and the literal to `activeKey`. In Python, use `active_group` and `active_key`. In the editor preview, set the selected key in the Preview Data panel.
+
+`.active` represents selection. Canvas uses `:active` for a pointer press.
 
 ## Inline text colors
 
@@ -96,6 +124,7 @@ Lengths use `px` in virtual canvas coordinates. Zero can be written as `0`. Colo
 | --- | --- |
 | `canvas-opacity` | A number clamped to 0–1. Applies to the entire composited Canvas. |
 | `opacity` | A number clamped to 0–1, with a default of 1. Multiplies the alpha of each painted primitive in the subtree. On the root `canvas`, it multiplies `canvas-opacity` when the layer is composited. |
+| `visibility` | `visible` or `hidden`. A matching tag or class rule overrides the element's XML visibility. A hidden element and its descendants stop receiving input. |
 | `translate` | An x offset and optional y offset, such as `12px -4px`. `none` resets both offsets to zero. Moves the element and its children in virtual canvas coordinates. |
 | `transition-duration` | A duration such as `180ms` or `0.18s`. Interpolates changes in `opacity` and `translate` linearly. Defaults to zero. |
 | `background` | A color or a two-stop `linear-gradient(...)`. Fills rectangles, inputs, and polyline contours. |
@@ -159,7 +188,7 @@ and ordinary numeric plots. Lines and areas switch styles at zero, including bet
 
 ## Visibility transitions
 
-An element is visible by default. Use `visibility="hidden"` or `visibility="visible"` in XML, or bind visibility to a Boolean in the application's update data.
+An element is visible by default. Use `visibility="hidden"` or `visibility="visible"` in XML, or bind visibility to a Boolean in the application's update data. CSS visibility declarations use plain tag or class selectors. Canvas resolves them before matching `:visible` or `:hidden` for transition styles.
 
 ```xml
 <canvas stylesheet="ui.css">

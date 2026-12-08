@@ -377,6 +377,49 @@ class PythonBindings(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "unterminated text binding"):
                 canvas.Canvas.load(document)
 
+    def test_canvas_active_groups(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "ui.xml"
+            css = path.with_suffix(".css")
+            css.write_text(""".tab-panel { visibility: var(--inactive); }
+                              canvas { --inactive: hidden; }
+                              .active { visibility: visible; }
+                              .tab-panel:hidden { opacity: 0; }""", encoding="utf-8")
+            path.write_text("""<canvas stylesheet="ui.css">
+              <button active-group="${ui.selected}" active-key="logs">Logs</button>
+              <rectangle class="tab-panel" active-group="${ui.selected}" active-key="logs"/>
+              <polyline><point list-binding="${samples}" position="0,0"
+                active-group="${key}" active-key="logs"/></polyline>
+            </canvas>""", encoding="utf-8")
+            ui = canvas.Canvas.load(path)
+            button, panel, polyline = ui.children
+            self.assertEqual(button.active_group, "ui.selected")
+            self.assertEqual(panel.active_key, "logs")
+            self.assertEqual(polyline.children[0].active_group, "key")
+            self.assertEqual({(item.path, item.type, item.writable) for item in ui.binding_requirements()}, {
+                ("ui.selected", canvas.BindingType.TEXT, False),
+                ("samples", canvas.BindingType.LIST, False),
+                ("samples[].key", canvas.BindingType.TEXT, False),
+            })
+            self.assertIs(ui.stylesheet[0].style.visibility, False)
+            self.assertIs(ui.stylesheet[1].style.visibility, True)
+            self.assertIs(ui.stylesheet[2].visibility, False)
+            self.assertIsNone(ui.stylesheet[2].style.visibility)
+
+            panel.active_group = "other"
+            panel.active_key = "settings"
+            self.assertEqual((panel.active_group, panel.active_key), ("other", "settings"))
+            panel.style.visibility = False
+            self.assertIs(panel.style.visibility, False)
+
+            path.write_text('<canvas><rectangle active-group="${selected}"/></canvas>', encoding="utf-8")
+            with self.assertRaisesRegex(RuntimeError, "specified together"):
+                canvas.Canvas.load(path)
+            path.write_text('<canvas stylesheet="ui.css"><rectangle/></canvas>', encoding="utf-8")
+            css.write_text("rectangle:hidden { visibility: visible; }", encoding="utf-8")
+            with self.assertRaisesRegex(RuntimeError, "plain tag or class"):
+                canvas.Canvas.load(path)
+
     def test_canvas_css_constants(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)

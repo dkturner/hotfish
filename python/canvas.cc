@@ -251,7 +251,8 @@ void bindCanvas(py::module_& root) {
         .def_readwrite("stroke_width", &Style::strokeWidth, HF_DOC(hotfish::canvas::Style::strokeWidth))
         .def_readwrite("opacity", &Style::opacity, HF_DOC(hotfish::canvas::Style::opacity))
         .def_readwrite("translation", &Style::translation, HF_DOC(hotfish::canvas::Style::translation))
-        .def_readwrite("transition_duration", &Style::transitionDuration, HF_DOC(hotfish::canvas::Style::transitionDuration));
+        .def_readwrite("transition_duration", &Style::transitionDuration, HF_DOC(hotfish::canvas::Style::transitionDuration))
+        .def_readwrite("visibility", &Style::visibility, HF_DOC(hotfish::canvas::Style::visibility));
     py::class_<StyleRule>(module, "StyleRule", HF_DOC(hotfish::canvas::StyleRule))
         .def(py::init([](std::string name, Style style, bool hover, bool active, std::string tag, bool focus,
                          std::optional<bool> visibility, std::optional<std::string> seriesName, bool negative) {
@@ -333,6 +334,8 @@ void bindCanvas(py::module_& root) {
         .def_readwrite("style", &Node::style, HF_DOC(hotfish::canvas::Node::style))
         .def_readwrite("on_click", &Node::onClick, HF_DOC(hotfish::canvas::Node::onClick))
         .def_readwrite("visibility", &Node::visibility, HF_DOC(hotfish::canvas::Node::visibility))
+        .def_readwrite("active_group", &Node::activeGroup, HF_DOC(hotfish::canvas::Node::activeGroup))
+        .def_readwrite("active_key", &Node::activeKey, HF_DOC(hotfish::canvas::Node::activeKey))
         .def_readonly("source", &Node::source, HF_DOC(hotfish::canvas::Node::source));
     container.def_property_readonly("children", [](py::object self) {
         const auto& children = self.cast<const Container&>().children;

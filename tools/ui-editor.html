@@ -898,14 +898,16 @@ input:focus { border: 1px solid var(--accent); }
       --hf-radius: initial;
       --hf-shadow: initial;
       --hf-stroke: initial;
-      transition-property: opacity, translate;
+      --hf-opacity: 1;
+      opacity: clamp(0, var(--hf-opacity), 1);
+      transition-property: opacity, translate, visibility;
       transition-timing-function: linear;
     }
     [data-visible="false"] { visibility: hidden; pointer-events: none; }
     hf-canvas {
       font: 12px/1.2 "Open Sans", sans-serif;
       color: black;
-      opacity: calc(clamp(0, var(--hf-canvas-opacity, 1), 1) * clamp(0, var(--hf-root-opacity, 1), 1));
+      opacity: calc(clamp(0, var(--hf-canvas-opacity, 1), 1) * clamp(0, var(--hf-opacity), 1));
     }
     hf-rectangle::before, hf-plot::before, hf-scroll-panel::before {
       content: "";
@@ -1035,7 +1037,7 @@ input:focus { border: 1px solid var(--accent); }
     ["corner-radius", "--hf-radius"], ["box-shadow", "--hf-shadow"], ["stroke-width", "--hf-stroke"],
     ["canvas-opacity", "--hf-canvas-opacity"], ["color", "color"], ["font-family", "font-family"],
     ["font-size", "font-size"], ["letter-spacing", "letter-spacing"], ["text-align", "text-align"],
-    ["opacity", "opacity"], ["translate", "translate"], ["transition-duration", "transition-duration"]
+    ["opacity", "--hf-opacity"], ["translate", "translate"], ["transition-duration", "transition-duration"]
   ]);
 
   function compileStyles(source) {
@@ -1045,6 +1047,8 @@ input:focus { border: 1px solid var(--accent); }
     });
     const block = /\s*([^{}]+)\{([^{}]*)\}/y;
     const compiled = [];
+    const constants = new Map();
+    const visibilityRules = [];
     let offset = 0;
     while (css.slice(offset).trim()) {
       block.lastIndex = offset;
@@ -1076,6 +1080,12 @@ input:focus { border: 1px solid var(--accent); }
         const name = rule.slice(0, colon).trim();
         const value = rule.slice(colon + 1).trim();
         const isConstant = /^--[\w-]+$/.test(name) && !name.startsWith("--hf-");
+        if (isConstant && selector === "hf-canvas") constants.set(name, value);
+        if (name === "visibility") {
+          if (state || series !== undefined) fail("Visibility requires a plain tag or class selector.");
+          visibilityRules.push({name: parts[2], classSelector: Boolean(classSelector), value, fail});
+          continue;
+        }
         const property = isConstant ? name : cssProperties.get(name);
         if (!property) fail(`Unsupported property ${name}.`);
         if (!value || /!\s*important\b/i.test(value)) fail(`Invalid ${name} value.`);
@@ -1083,14 +1093,24 @@ input:focus { border: 1px solid var(--accent); }
         if (!isConstant && !CSS.supports(validation, value)) fail(`Invalid ${name} value.`);
         declarations.push(`${property}:${value}`);
         if (property === "color") declarations.push(`--hf-foreground:${value}`);
-        if (property === "opacity" && selector.startsWith("hf-canvas")) {
-          declarations.pop();
-          declarations.push(`--hf-root-opacity:${value}`);
-        }
       }
       compiled.push(`${selector}{${declarations.join(";")}}`);
     }
-    return compiled.join("\n");
+    for (const rule of visibilityRules) {
+      let value = rule.value;
+      const visited = new Set();
+      for (let variable; (variable = /^var\(\s*(--[\w-]+)\s*(?:,\s*([\s\S]*))?\)$/.exec(value));) {
+        const [, name, fallback] = variable;
+        if (constants.has(name)) {
+          if (visited.has(name)) rule.fail(`Cyclic CSS constant ${name}.`);
+          visited.add(name);
+        }
+        value = (constants.get(name) ?? fallback ?? "").trim();
+      }
+      if (value !== "visible" && value !== "hidden") rule.fail("Visibility must be visible or hidden.");
+      rule.visible = value === "visible";
+    }
+    return {css: compiled.join("\n"), visibilityRules};
   }
 
   function parseXml(source) {
@@ -1118,7 +1138,27 @@ input:focus { border: 1px solid var(--accent); }
     }).replace(/[\n\r\t]/g, " ");
   }
 
-  function shown(node, resolve) {
+  function nodeClasses(node, resolve) {
+    const classes = formatText(node.getAttribute("class") || "", resolve, "").trim().split(/\s+/).filter(Boolean);
+    const group = node.getAttribute("active-group");
+    const key = node.getAttribute("active-key");
+    if (group !== null || key !== null) {
+      const path = bindingPath(group);
+      if (!path || !/^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*$/.test(path) || !key?.trim())
+        throw new Error("Active-group requires a binding and a nonempty active-key.");
+      const value = resolve(path);
+      if (value != null && String(value) === key && !classes.includes("active")) classes.push("active");
+    }
+    return classes;
+  }
+
+  function shown(node, resolve, rules, classes = nodeClasses(node, resolve)) {
+    let matched;
+    for (const rule of rules) {
+      if (rule.classSelector ? classes.includes(rule.name) : !matched?.classSelector && rule.name === node.nodeName)
+        matched = rule;
+    }
+    if (matched) return matched.visible;
     const attribute = node.getAttribute("visibility");
     const path = bindingPath(attribute);
     const value = path ? resolve(path) : attribute;
@@ -1139,20 +1179,18 @@ input:focus { border: 1px solid var(--accent); }
     });
   }
 
-  function previewNode(xml, {resolve, bindingUpdates}) {
+  function previewNode(xml, {resolve, bindingUpdates, visibilityRules}) {
     const node = document.createElement(`hf-${xml.nodeName}`);
     node.dataset.node = "";
-    const visibility = () => { node.dataset.visible = shown(xml, resolve); };
-    if (bindingPath(xml.getAttribute("visibility"))) bindingUpdates.push(visibility);
-    visibility();
-    const names = xml.getAttribute("class") || "";
-    if (names.includes("${")) {
-      const update = () => { node.className = formatText(names, resolve, ""); };
-      bindingUpdates.push(update);
-      update();
-    } else {
-      node.className = names;
+    function update() {
+      const classes = nodeClasses(xml, resolve);
+      node.className = classes.join(" ");
+      const visible = shown(xml, resolve, visibilityRules, classes);
+      node.dataset.visible = visible;
+      node.inert = !visible;
     }
+    if (hasBoundPresentation(xml)) bindingUpdates.push(update);
+    update();
     return node;
   }
 
@@ -1202,22 +1240,32 @@ input:focus { border: 1px solid var(--accent); }
     return fromEnd ? [other, anchor - other] : [anchor, other - anchor];
   }
 
-  function renderPolyline(xml, node, resolve, width, height) {
-    const points = [];
-    for (const point of xml.children) {
-      const position = point.getAttribute("position");
-      if (!position) throw new Error("A <point> requires a position.");
-      const path = bindingPath(point.getAttribute("list-binding"));
-      const rows = path ? resolve(path) : null;
-      const scopes = path ? (Array.isArray(rows) ? rows.map(row => key => getValue(row, key)) : []) : [resolve];
-      for (const scope of scopes) {
-        if (shown(point, scope)) {
-          const [x, y] = numberPair(position, scope, "point position");
-          points.push([edgePosition(width, x), edgePosition(height, y)]);
+  function hasBoundPresentation(xml) {
+    return xml.hasAttribute("active-group") || Boolean(bindingPath(xml.getAttribute("visibility"))) ||
+      Boolean(xml.getAttribute("class")?.includes("${"));
+  }
+
+  function renderPolyline(xml, node, width, height, {resolve, visibilityRules, bindingUpdates}) {
+    function update() {
+      const points = [];
+      for (const point of xml.children) {
+        const position = point.getAttribute("position");
+        if (!position) throw new Error("A <point> requires a position.");
+        const path = bindingPath(point.getAttribute("list-binding"));
+        const rows = path ? resolve(path) : null;
+        const scopes = path ? (Array.isArray(rows) ? rows.map(row => key => getValue(row, key)) : []) : [resolve];
+        for (const scope of scopes) {
+          if (shown(point, scope, visibilityRules)) {
+            const [x, y] = numberPair(position, scope, "point position");
+            points.push([edgePosition(width, x), edgePosition(height, y)]);
+          }
         }
       }
+      node.replaceChildren();
+      addPath(node, points, {fill: true, stroke: true});
     }
-    addPath(node, points, {fill: true, stroke: true});
+    if ([...xml.children].some(hasBoundPresentation)) bindingUpdates.push(update);
+    update();
   }
 
   function plotScale(values, tickCount) {
@@ -1470,7 +1518,7 @@ input:focus { border: 1px solid var(--accent); }
     });
   }
 
-  function collectPreviewPlot(xml, rows, resolve) {
+  function collectPreviewPlot(xml, rows, {resolve, visibilityRules}) {
     const categoryAxes = new Set(Array.from(xml.children).filter(child => plotMarkIsBar(child.nodeName))
       .map(child => child.nodeName === "bar" ? 1 : 0));
     if (categoryAxes.size > 1) throw new Error("A plot cannot mix horizontal bars and vertical columns.");
@@ -1506,7 +1554,7 @@ input:focus { border: 1px solid var(--accent); }
       if (child.hasAttribute("stack") && !plotMarkIsBar(child.nodeName) && child.nodeName !== "area") {
         throw new Error("The stack attribute applies to bars, columns, and areas.");
       }
-      if (!shown(child, resolve)) continue;
+      if (!shown(child, resolve, visibilityRules)) continue;
       const attribute = child.getAttribute("series");
       const seriesField = bindingPath(attribute) || attribute?.trim();
       if (attribute !== null && !/^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*$/.test(seriesField || "")) {
@@ -1590,16 +1638,43 @@ input:focus { border: 1px solid var(--accent); }
   }
 
   function renderPlot(xml, node, width, height, context) {
+    const styledChildren = [...xml.children].filter(hasBoundPresentation);
+    if (!styledChildren.length) {
+      buildPlot(xml, node, width, height, context);
+      return;
+    }
+    const {resolve, visibilityRules} = context;
+    const layout = () => JSON.stringify(styledChildren.map(child => {
+      const classes = nodeClasses(child, resolve);
+      return [classes, shown(child, resolve, visibilityRules, classes)];
+    }));
+    let previous = layout();
+    const local = {...context, bindingUpdates: [], plotLayouts: []};
+    buildPlot(xml, node, width, height, local);
+    context.plotLayouts.push(...local.plotLayouts);
+    context.bindingUpdates.push(() => {
+      const next = layout();
+      if (next === previous) return;
+      previous = next;
+      local.bindingUpdates.length = 0;
+      local.plotLayouts.length = 0;
+      node.replaceChildren();
+      buildPlot(xml, node, width, height, local);
+      for (const layout of local.plotLayouts) layout();
+    });
+  }
+
+  function buildPlot(xml, node, width, height, context) {
     const {resolve} = context;
     const records = resolve(bindingPath(xml.getAttribute("data")) || "");
     const rows = Array.isArray(records) ? records : [];
-    const content = collectPreviewPlot(xml, rows, resolve);
+    const content = collectPreviewPlot(xml, rows, context);
     const {axes, ranges, categories, categoryAxis} = content;
     const clip = document.createElement("div");
     clip.className = "clip";
     node.append(clip);
     const previewAxes = axes.map((xmlAxis, dimension) => {
-      if (xmlAxis && !shown(xmlAxis, resolve)) return null;
+      if (xmlAxis && !shown(xmlAxis, resolve, context.visibilityRules)) return null;
       const layer = previewNode(xmlAxis || document.createElement("axis"), context);
       place(layer, 0, 0, width, height);
       const svg = svgElement("svg", {"aria-hidden": "true"});
@@ -2018,7 +2093,7 @@ input:focus { border: 1px solid var(--accent); }
       contentHeight = Math.max(height, h);
     } else {
       for (const child of xml.children) {
-        if (!shown(child, resolve)) continue;
+        if (!shown(child, resolve, context.visibilityRules)) continue;
         const [x, y, w, h] = nodeBox(child, [width, height], resolve);
         if (w > 0 && h > 0) {
           contentWidth = Math.max(contentWidth, x + w);
@@ -2065,7 +2140,7 @@ input:focus { border: 1px solid var(--accent); }
       node.addEventListener("click", click => { click.stopPropagation(); activate(); });
       if (kind !== "input" && kind !== "scroll-panel") {
         node.setAttribute("role", "button");
-        node.tabIndex = shown(xml, resolve) ? 0 : -1;
+        node.tabIndex = 0;
         node.addEventListener("keydown", key => {
           if (key.target === node && (key.key === "Enter" || key.key === " ")) {
             key.preventDefault();
@@ -2106,7 +2181,7 @@ input:focus { border: 1px solid var(--accent); }
     } else if (kind === "scroll-panel") {
       renderScrollPanel(xml, node, width, height, context);
     } else if (kind === "polyline") {
-      renderPolyline(xml, node, resolve, width, height);
+      renderPolyline(xml, node, width, height, context);
     } else if (kind === "plot") {
       renderPlot(xml, node, width, height, context);
     }
@@ -2140,13 +2215,14 @@ input:focus { border: 1px solid var(--accent); }
       if (!data || Array.isArray(data) || typeof data !== "object") throw new Error("Enter a JSON object.");
       section = "CSS";
       const style = document.createElement("style");
-      style.textContent = previewBase + compileStyles(buffers.css.text);
+      const {css, visibilityRules} = compileStyles(buffers.css.text);
+      style.textContent = previewBase + css;
       section = "XML";
       const resolve = path => inputValues.has(path) ? inputValues.get(path) : getValue(data, path);
       const scene = document.createElement("div");
       scene.className = "scene";
       const plotLayouts = [];
-      scene.append(renderNode(xml, [width, height], {resolve, bindingUpdates: [], plotLayouts}));
+      scene.append(renderNode(xml, [width, height], {resolve, bindingUpdates: [], plotLayouts, visibilityRules}));
       sceneHost.replaceChildren(style, scene);
       for (const layout of plotLayouts) layout();
       rendered = {scene, width, height, mode};

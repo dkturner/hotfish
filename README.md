@@ -326,6 +326,10 @@ A scroll panel clips its children to its viewport and scrolls along each axis th
 
 In Python, pass callbacks in the `events` dictionary and create controls with `add_button`, `add_checkbox`, and `add_scroll_panel`. In C++, use `PropertyBag::setEventHandler` for button callbacks and `PropertyBag::setCheckHandler` for callbacks that receive the checkbox state. Custom C++ models can write checkbox values through `setBooleanProperty(T&, std::string_view path, bool value)`.
 
+## Canvas active groups
+
+Use `active-group="${selectedGroup}"` with a literal `active-key` to give matching elements the `active` class. An application callback can update the shared key, and CSS can highlight selectors or show the matching panel. See the [active-group XML and CSS example](doc/canvas-css.md#active-groups).
+
 ## Canvas plots
 
 Bind `<plot>` to an ordered list of records in the data you pass to `CanvasRenderer.update`. Axis sources, point coordinates, and scatter labels use paths relative to each record.

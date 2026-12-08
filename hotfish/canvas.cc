@@ -174,6 +174,10 @@ void declaration(Style& style, std::string_view name, std::string_view value,
             style.background = color(value, source);
             style.backgroundGradient.reset();
         }
+    } else if (name == "visibility") {
+        if (value == "visible") style.visibility = true;
+        else if (value == "hidden") style.visibility = false;
+        else fail(source, "visibility must be visible or hidden");
     } else if (name == "opacity")
         style.opacity = std::clamp(number(value, source), 0.0f, 1.0f);
     else if (name == "translate") {
@@ -424,7 +428,11 @@ void loadStyle(Canvas& canvas, const std::filesystem::path& file) {
                 value = trim(expanded);
             }
             const bool plainCanvas = root && !rule.visibility;
-            if (plainCanvas && name == "canvas-opacity") {
+            if (name == "visibility") {
+                if (detail::hasSelectorState(rule) || rule.seriesName)
+                    fail(source, "visibility requires a plain tag or class selector");
+                declaration(rule.style, name, value, source);
+            } else if (plainCanvas && name == "canvas-opacity") {
                 canvas.opacity = std::clamp(number(value, source), 0.0f, 1.0f);
             } else if (plainCanvas && (name == "font-family" || name == "font-size" || name == "letter-spacing"))
                 declaration(canvas.style, name, value, source);
@@ -433,7 +441,7 @@ void loadStyle(Canvas& canvas, const std::filesystem::path& file) {
             else
                 declaration(rule.style, name, value, source);
         }
-        if (!root || rule.style.opacity || rule.style.translation || rule.style.transitionDuration)
+        if (!root || rule.style.opacity || rule.style.translation || rule.style.transitionDuration || rule.style.visibility)
             canvas.stylesheet.push_back(std::move(rule));
     }
 }
@@ -467,6 +475,19 @@ public:
     }
 
 private:
+    static bool activeAttribute(Node& node, std::string_view key, std::string_view value, const SourceLocation& source) {
+        if (key == "active-group") {
+            node.activeGroup = bindingPath(trim(value), source);
+            return true;
+        }
+        if (key == "active-key") {
+            if (trim(value).empty()) fail(source, "active-key must be a nonempty literal");
+            node.activeKey = value;
+            return true;
+        }
+        return false;
+    }
+
     struct Element {
         Node* node;
         Container* container = nullptr;
@@ -564,9 +585,12 @@ private:
                     else fail(location, "unsupported canvas scale");
                 } else if (key == "visibility")
                     canvas->visibility = visibility(value, location);
+                else if (key == "class")
+                    for (auto word = nextWord(value); !word.empty(); word = nextWord(value))
+                        canvas->classes.emplace_back(word);
                 else if (key == "stylesheet")
                     stylesheet = value;
-                else
+                else if (!activeAttribute(*canvas, key, value, location))
                     fail(location, "unsupported canvas attribute '" + std::string(key) + "'");
             }
             stack.push_back({canvas.get(), canvas.get()});
@@ -642,7 +666,7 @@ private:
                 node.visibility = visibility(value, location);
             else if (!point && !plotChild && key == "size")
                 node.size = coordinates(value, location);
-            else if (!point && key == "class")
+            else if (key == "class")
                 for (auto word = nextWord(value); !word.empty(); word = nextWord(value))
                     node.classes.emplace_back(word);
             else if (!point && !plotChild && key == "onclick")
@@ -696,7 +720,7 @@ private:
                 detail::validatePath(series->seriesBinding, location);
             } else if (series && (detail::isBar(series->kind) || series->kind == PlotSeries::Kind::area) && key == "stack")
                 series->stack = trim(value);
-            else
+            else if (!activeAttribute(node, key, value, location))
                 fail(location, "unsupported " + std::string(name) + " attribute '" + std::string(key) + "'");
         }
         if (point && !point->position)
@@ -766,6 +790,7 @@ public:
             prefix = point.listBinding + "[].";
         }
         visibility(point, prefix);
+        classBindings(point, prefix);
         numbers(point.position, point.source, prefix);
     }
     void visit(const Plot& plot) override {
@@ -844,9 +869,13 @@ private:
         });
     }
 
-    void classBindings(const Node& node) {
+    void classBindings(const Node& node, std::string_view prefix = {}) {
+        if (node.activeGroup.empty() != node.activeKey.empty())
+            fail(node.source, "active-group and active-key must be specified together");
+        if (!node.activeGroup.empty())
+            add(node.activeGroup, BindingType::text, node.source, prefix);
         for (const auto& name : node.classes)
-            textBindings(name, node.source);
+            textBindings(name, node.source, prefix);
     }
 
     void children(const Container& node) {
