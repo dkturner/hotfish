@@ -413,6 +413,31 @@ std::u32string boundText(const PropertyValue& scope, const TextInput& input) {
     }));
 }
 
+struct SliderState {
+    float initial, value;
+};
+using SliderValues = std::unordered_map<std::uint64_t, SliderState>;
+
+float sliderValue(const PropertyValue& scope, const Slider& slider, const SliderValues& values) {
+    double value;
+    if (const auto* initial = std::get_if<float>(&slider.value)) {
+        const auto found = values.find(slider.id());
+        if (found != values.end() && found->second.initial == *initial)
+            return found->second.value;
+        value = *initial;
+    } else {
+        const auto& path = std::get<std::string>(slider.value);
+        detail::validatePath(path, slider.source);
+        value = evaluate(scope, path, slider.source, [](const auto& property) { return property ? toFloat(property) : 0.0; });
+    }
+    if (!std::isfinite(value)) fail(slider.source, "expected a finite slider value");
+    return static_cast<float>(std::clamp(value, 0.0, 1.0));
+}
+
+bool canMove(const Slider& slider, bool writable) {
+    return std::holds_alternative<float>(slider.value) || writable || !slider.onChange.empty();
+}
+
 std::uint64_t kernKey(char32_t left, char32_t right) {
     return (std::uint64_t(left) << 32) | right;
 }
@@ -773,12 +798,22 @@ struct Mesh {
     }
 };
 
+struct SliderHit {
+    detail::SliderRange range;
+    Vec thumb;
+    float radius;
+    bool vertical;
+
+    float coordinate(Vec point) const { return vertical ? point.y : point.x; }
+};
+
 struct Hit {
     std::uint64_t id;
     std::size_t parent;
     Box box, clip;
     float radius;
     std::vector<float> caretColumns;
+    std::optional<SliderHit> slider;
 
     bool contains(Vec at) const {
         if (!clip.contains(at) || !box.contains(at))
@@ -848,9 +883,11 @@ public:
 
     Layout(const Fonts& fonts, const PropertyValue& scope, const Transform& transform,
            const Transitions& previous, VisibilityTransition::Time now, const HoverPath& hover,
-           Vec pointer, std::uint64_t pressed, TextEditor& editor, bool writable, bool buildMesh = true)
+           Vec pointer, std::uint64_t pressed, TextEditor& editor, const SliderValues& sliders,
+           bool writable, bool sliderWritable, bool buildMesh = true)
         : fonts(fonts), scope(scope), transform(transform), hover(hover), pointer(pointer), pressed(pressed),
-          editor(editor), writable(writable), buildMesh(buildMesh), previous(previous), now(now) {}
+          editor(editor), sliders(sliders), writable(writable), sliderWritable(sliderWritable), buildMesh(buildMesh),
+          previous(previous), now(now) {}
 
     void visit(const Canvas& canvas) override {
         stylesheet = &canvas.stylesheet;
@@ -869,6 +906,7 @@ public:
     void visit(const Rectangle& rect) override { element(rect, "rectangle"); }
     void visit(const Text& text) override { element(text, "text"); }
     void visit(const TextInput& input) override { element(input, "input"); }
+    void visit(const Slider& slider) override { element(slider, "slider"); }
     void visit(const Polyline& line) override { element(line, "polyline"); }
     void visit(const Plot& plot) override { element(plot, "plot"); }
 
@@ -939,6 +977,38 @@ private:
             paintText(singleLine(input.placeholder), hint, box, clip);
         }
         paintText(content, style, box, clip, field);
+    }
+
+    void paint(const Slider& slider, Box box, Style style) {
+        if (box.empty() || state.clip.intersect(box).empty()) return;
+        const auto size = box.end - box.start;
+        const auto center = (box.start + box.end) * 0.5f;
+        const auto radius = std::min({size.x, size.y, 20.0f}) / 2;
+        const auto halfTrack = std::min(3.0f, radius * 0.4f);
+        const bool vertical = slider.orientation == Slider::Orientation::vertical;
+        const auto range = vertical ? detail::SliderRange{box.end.y - radius, box.start.y + radius}
+                                    : detail::SliderRange{box.start.x + radius, box.end.x - radius};
+        const auto position = range.position(sliderValue(scope, slider, sliders));
+        const auto thumb = vertical ? Vec{center.x, position} : Vec{position, center.y};
+        const auto id = hit(slider, box);
+        if (id != noParent && canMove(slider, sliderWritable))
+            hits[id].slider = SliderHit{range, thumb, radius, vertical};
+        if (!buildMesh) return;
+
+        const auto track = vertical ? Box{{center.x - halfTrack, range.one}, {center.x + halfTrack, range.zero}}
+                                    : Box{{range.zero, center.y - halfTrack}, {range.one, center.y + halfTrack}};
+        if (!style.background && !style.backgroundGradient)
+            style.background = Color{0.21f, 0.26f, 0.33f, 1};
+        auto fill = track;
+        if (vertical) fill.start.y = position;
+        else fill.end.x = position;
+        Style accent;
+        accent.background = style.color.value_or(Color{0.39f, 0.65f, 0.93f, 1});
+        if (!track.empty()) paintRectangle(track, radiusInBox(style.cornerRadius.value_or(halfTrack), track), style);
+        if (!fill.empty()) paintRectangle(fill, radiusInBox(style.cornerRadius.value_or(halfTrack), fill), accent);
+        if (editor.field == slider.id()) accent.border = Border{1, {1, 1, 1, 0.9f}};
+        const Vec extent{radius, radius};
+        paintRectangle({thumb - extent, thumb + extent}, radius, accent);
     }
 
     void paint(const Polyline& line, Box box, const Style& style) {
@@ -1393,7 +1463,9 @@ private:
     Vec pointer;
     std::uint64_t pressed;
     TextEditor& editor;
+    const SliderValues& sliders;
     bool writable;
+    bool sliderWritable;
     bool buildMesh;
     const Transitions& previous;
     VisibilityTransition::Time now;
@@ -1619,6 +1691,10 @@ struct CanvasRenderer::Impl {
     std::uint64_t captured = 0;
     std::uint64_t lastInput = 0;
     TextEditor editor;
+    SliderValues sliders;
+    float sliderGrab = 0;
+    std::optional<float> dragPosition;
+    std::optional<float> lastSliderMove;
     bool haveLayout = false;
 
     Impl(const Canvas& canvas, ResourceGroup& owner, Subpass& scene, Subpass& layer, Subpass& output,
@@ -1687,21 +1763,83 @@ struct CanvasRenderer::Impl {
         editor.move(caret);
     }
 
+    void moveSlider(const Slider& slider, float value, const PropertyValue& scope,
+                    const InputBindings& bindings, bool dragging = false) {
+        const auto previous = dragging && lastSliderMove
+            ? *lastSliderMove : sliderValue(scope, slider, sliders);
+        if (value == previous) return;
+        const auto id = slider.id();
+        const auto source = slider.source;
+        const auto setting = slider.value;
+        const auto name = slider.onChange;
+        ValueHandler callback;
+        if (!name.empty()) {
+            if (bindings.change) callback = bindings.change(name);
+            if (!callback) fail(source, "missing move event handler '" + name + "'");
+        }
+        if (const auto* initial = std::get_if<float>(&setting)) {
+            sliders.insert_or_assign(id, SliderState{*initial, value});
+        } else if (bindings.number) {
+            const auto& path = std::get<std::string>(setting);
+            try {
+                bindings.number(path, value);
+            } catch (const std::exception& error) {
+                fail(source, "writing binding '" + path + "': " + error.what());
+            }
+        }
+        if (dragging) lastSliderMove = value;
+        if (callback) callback(value);
+    }
+
+    void dragSlider(Vec at, const PropertyValue& scope, const InputBindings& bindings) {
+        const auto hit = std::ranges::find(hits, captured, &Hit::id);
+        if (hit == hits.end() || !hit->slider) return;
+        const auto* slider = dynamic_cast<const Slider*>(findVisibleNode(canvas, captured, scope));
+        const auto& control = *hit->slider;
+        const auto position = control.coordinate(at);
+        if (slider && canMove(*slider, bool(bindings.number)) && control.range.zero != control.range.one &&
+            position != dragPosition) {
+            dragPosition = position;
+            moveSlider(*slider, control.range.value(position - sliderGrab), scope, bindings, true);
+        }
+    }
+
     void pointer(PointerEvent event, const Transform& transform, const PropertyValue& scope,
-                 const HandlerLookup& handler, bool writable) {
+                 const InputBindings& bindings) {
         using Type = PointerEvent::Type;
         if (event.type == Type::cancel) {
             captured = 0;
+            lastSliderMove.reset();
             editor = {};
             return;
         }
         const auto at = transform.fromWindow(event.position);
+        if (event.type == Type::move) {
+            dragSlider(at, scope, bindings);
+            return;
+        }
         if (event.type == Type::press) {
             captured = 0;
+            sliderGrab = 0;
+            dragPosition.reset();
+            lastSliderMove.reset();
             const auto* target = transform.visible.contains(at) ? findHit(hits, at, [&](const Hit& hit) {
                 return findVisibleNode(canvas, hit.id, scope) != nullptr;
             }) : nullptr;
-            if (writable && target && !target->caretColumns.empty()) {
+            if (target && target->slider) {
+                const auto& control = *target->slider;
+                focus(*target, 0);
+                captured = target->id;
+                const auto delta = at - control.thumb;
+                if (dot(delta, delta) <= control.radius * control.radius) {
+                    sliderGrab = control.coordinate(delta);
+                    dragPosition = control.coordinate(at);
+                } else {
+                    dragSlider(at, scope, bindings);
+                }
+                return;
+            }
+            if (bindings.text && target && !target->caretColumns.empty()) {
                 const auto& columns = target->caretColumns;
                 auto nearest = std::ranges::min_element(columns, {}, [&](float x) { return std::abs(x - at.x); });
                 focus(*target, nearest - columns.begin());
@@ -1719,6 +1857,8 @@ struct CanvasRenderer::Impl {
             return;
         }
 
+        dragSlider(at, scope, bindings);
+        lastSliderMove.reset();
         const auto id = std::exchange(captured, 0);
         if (!transform.visible.contains(at) || !containsHit(hits, id, at))
             return;
@@ -1726,16 +1866,16 @@ struct CanvasRenderer::Impl {
         if (!node || node->onClick.empty())
             return;
         auto name = node->onClick;
-        auto callback = handler(name);
+        auto callback = bindings.click ? bindings.click(name) : EventHandler{};
         if (!callback)
             fail(node->source, "missing event handler '" + name + "'");
         callback();
     }
 
-    void tab(bool reverse, const PropertyValue& scope) {
+    void tab(bool reverse, const PropertyValue& scope, bool writable) {
         std::vector<const Hit*> fields;
         for (const auto& hit : hits)
-            if (!hit.caretColumns.empty() && findVisibleNode(canvas, hit.id, scope))
+            if (((writable && !hit.caretColumns.empty()) || hit.slider) && findVisibleNode(canvas, hit.id, scope))
                 fields.push_back(&hit);
         if (fields.empty())
             return;
@@ -1743,7 +1883,7 @@ struct CanvasRenderer::Impl {
         const auto count = fields.size();
         const std::size_t index = current == fields.end() ? (reverse ? count - 1 : 0)
             : (static_cast<std::size_t>(current - fields.begin()) + (reverse ? count - 1 : 1)) % count;
-        focus(*fields[index], fields[index]->caretColumns.size() - 1);
+        focus(*fields[index], fields[index]->slider ? 0 : fields[index]->caretColumns.size() - 1);
     }
 
     bool editKey(EditKeyEvent event, std::u32string& text) {
@@ -1791,24 +1931,46 @@ struct CanvasRenderer::Impl {
             break;
         case Key::enter:
         case Key::escape: editor = {}; break;
-        case Key::tab: break;
+        case Key::tab:
+        case Key::up:
+        case Key::down: break;
         }
         return false;
     }
 
-    void edit(const WindowInputEvent::Data& event, const PropertyValue& scope, const TextWriter& write) {
-        if (!write)
-            return;
+    void edit(const WindowInputEvent::Data& event, const PropertyValue& scope, const InputBindings& bindings) {
+        using Key = EditKeyEvent::Key;
         const auto* key = std::get_if<EditKeyEvent>(&event);
-        if (key && key->key == EditKeyEvent::Key::tab) {
-            const auto modifiers = key->modifiers;
-            if (!modifiers.controlPressed() && !modifiers.altPressed() && !modifiers.SuperPressed())
-                tab(modifiers.shiftPressed(), scope);
+        const bool navigation = key && !key->modifiers.controlPressed() && !key->modifiers.altPressed() &&
+                                !key->modifiers.SuperPressed();
+        if (key && key->key == Key::tab) {
+            if (navigation) tab(key->modifiers.shiftPressed(), scope, bool(bindings.text));
             return;
         }
-        const auto* field = editor.field ? dynamic_cast<const TextInput*>(findVisibleNode(canvas, editor.field, scope))
-                                         : nullptr;
-        if (!field)
+        if (!editor.field) return;
+        const auto* focused = findVisibleNode(canvas, editor.field, scope);
+        if (const auto* slider = dynamic_cast<const Slider*>(focused)) {
+            if (!navigation || !canMove(*slider, bool(bindings.number))) return;
+            if (key->key == Key::escape) {
+                editor = {};
+                return;
+            }
+            const auto current = sliderValue(scope, *slider, sliders);
+            float value;
+            switch (key->key) {
+            case Key::left:
+            case Key::down: value = std::max(0.0f, current - 0.01f); break;
+            case Key::right:
+            case Key::up: value = std::min(1.0f, current + 0.01f); break;
+            case Key::home: value = 0; break;
+            case Key::end: value = 1; break;
+            default: return;
+            }
+            moveSlider(*slider, value, scope, bindings);
+            return;
+        }
+        const auto* field = dynamic_cast<const TextInput*>(focused);
+        if (!field || !bindings.text)
             return;
         auto value = boundText(scope, *field);
         editor.clamp(value.size());
@@ -1819,21 +1981,21 @@ struct CanvasRenderer::Impl {
             const auto binding = field->valueBinding;
             const auto source = field->source;
             try {
-                write(binding, encodeUtf8(value));
+                bindings.text(binding, encodeUtf8(value));
             } catch (const std::exception& error) {
                 fail(source, "writing binding '" + binding + "': " + error.what());
             }
         }
     }
 
-    void input(const Transform& transform, const PropertyValue& scope, const HandlerLookup& handler,
-               const TextWriter& write) {
+    void input(const Transform& transform, const PropertyValue& scope, const InputBindings& bindings) {
         const auto pending = window->inputEvents();
         if (pending.empty()) {
             const auto pointers = window->pointerEvents();
             const std::vector<PointerEvent> events(pointers.begin(), pointers.end());
             for (auto event : events)
-                pointer(event, transform, scope, handler, bool(write));
+                pointer(event, transform, scope, bindings);
+            if (captured) dragSlider(transform.fromWindow(window->mousePosition()), scope, bindings);
             return;
         }
         const std::vector<WindowInputEvent> events(pending.begin(), pending.end());
@@ -1842,13 +2004,13 @@ struct CanvasRenderer::Impl {
                 continue;
             lastInput = event.sequence;
             if (auto* mouse = std::get_if<PointerEvent>(&event.data))
-                pointer(*mouse, transform, scope, handler, bool(write));
+                pointer(*mouse, transform, scope, bindings);
             else
-                edit(event.data, scope, write);
+                edit(event.data, scope, bindings);
         }
     }
 
-    void update(DrawContext& frame, const PropertyValue& scope, const HandlerLookup& handler, const TextWriter& write) {
+    void update(DrawContext& frame, const PropertyValue& scope, const InputBindings& bindings) {
         const auto targetSize = frame.renderTargetSize(*compositePipeline->renderPass());
         const Transform transform(canvas, window ? window->windowSize() : targetSize, targetSize);
         if (transform.visible.empty()) {
@@ -1862,28 +2024,41 @@ struct CanvasRenderer::Impl {
 
         const auto mouse = window ? transform.fromWindow(window->mousePosition()) : Vec{-1, -1};
         const auto now = std::chrono::steady_clock::now();
-        const bool writable = bool(write);
-        if (!writable)
-            editor = {};
+        const bool writable = bool(bindings.text);
+        const bool sliderWritable = bool(bindings.number);
         if (!haveLayout) {
             const HoverPath empty;
-            Layout initial(fonts, scope, transform, transitions, now, empty, mouse, 0, editor, writable, false);
+            Layout initial(fonts, scope, transform, transitions, now, empty, mouse, 0, editor, sliders, writable, sliderWritable, false);
             canvas.accept(initial);
             hits = std::move(initial.hits);
             transitions = std::move(initial.transitions);
         }
         if (captured) {
             const auto* target = findVisibleNode(canvas, captured, scope);
-            if (!target || (target->onClick.empty() && !(writable && dynamic_cast<const TextInput*>(target))))
+            const auto* slider = dynamic_cast<const Slider*>(target);
+            if (!target || (target->onClick.empty() && !(writable && dynamic_cast<const TextInput*>(target)) &&
+                            !(slider && canMove(*slider, sliderWritable))))
                 captured = 0;
         }
-        if (editor.field && !findVisibleNode(canvas, editor.field, scope))
-            editor = {};
+        if (editor.field) {
+            const auto* focused = findVisibleNode(canvas, editor.field, scope);
+            const auto* slider = dynamic_cast<const Slider*>(focused);
+            if (!focused || (slider ? !canMove(*slider, sliderWritable) : !writable)) editor = {};
+        }
         if (window)
-            input(transform, scope, handler, write);
+            input(transform, scope, bindings);
+        std::erase_if(sliders, [&](const auto& entry) {
+            std::vector<const Node*> path;
+            if (!findNodePath(canvas, entry.first, path)) return true;
+            const auto* slider = static_cast<const Slider*>(path.front());
+            const auto* initial = std::get_if<float>(&slider->value);
+            return !initial || *initial != entry.second.initial;
+        });
         syncFonts();
         auto pressedAt = [&](const std::vector<Hit>& targets) {
-            return transform.visible.contains(mouse) && containsHit(targets, captured, mouse) ? captured : 0;
+            const auto hit = std::ranges::find(targets, captured, &Hit::id);
+            if (hit == targets.end()) return std::uint64_t{0};
+            return hit->slider || (transform.visible.contains(mouse) && hit->contains(mouse)) ? captured : 0;
         };
         auto hover = hoverPath(hits, mouse);
         auto pressed = pressedAt(hits);
@@ -1893,12 +2068,12 @@ struct CanvasRenderer::Impl {
             transitions = std::move(latest.transitions);
             canvasOpacity = latest.canvasOpacity;
         };
-        Layout layout(fonts, scope, transform, transitions, now, hover, mouse, pressed, editor, writable);
+        Layout layout(fonts, scope, transform, transitions, now, hover, mouse, pressed, editor, sliders, writable, sliderWritable);
         canvas.accept(layout);
         auto current = hoverPath(layout.hits, mouse);
         auto currentPressed = pressedAt(layout.hits);
         if (current != hover || currentPressed != pressed) {
-            Layout resized(fonts, scope, transform, transitions, now, current, mouse, currentPressed, editor, writable);
+            Layout resized(fonts, scope, transform, transitions, now, current, mouse, currentPressed, editor, sliders, writable, sliderWritable);
             canvas.accept(resized);
             acceptLayout(resized);
         } else {
@@ -1907,7 +2082,7 @@ struct CanvasRenderer::Impl {
         if (captured && !findVisibleNode(canvas, captured, scope))
             captured = 0;
         if (editor.field && std::ranges::none_of(hits, [&](const Hit& hit) {
-                return hit.id == editor.field && !hit.caretColumns.empty();
+                return hit.id == editor.field && (!hit.caretColumns.empty() || hit.slider);
             }))
             editor = {};
         haveLayout = true;
@@ -1965,9 +2140,13 @@ CanvasRenderer::CanvasRenderer(const Canvas& canvas, ResourceGroup& resources, S
 
 CanvasRenderer::~CanvasRenderer() = default;
 
+void CanvasRenderer::update(DrawContext& frame, const PropertyValue& object, const InputBindings& bindings) {
+    impl->update(frame, object, bindings);
+}
+
 void CanvasRenderer::update(DrawContext& frame, const PropertyValue& object, const HandlerLookup& handler,
                             const TextWriter& write) {
-    impl->update(frame, object, handler, write);
+    update(frame, object, InputBindings{.click = handler, .text = write});
 }
 
 void CanvasRenderer::draw(DrawContext& frame) { impl->draw(frame); }

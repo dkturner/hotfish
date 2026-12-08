@@ -473,6 +473,31 @@ class PythonBindings(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "input requires a value binding"):
                 canvas.Canvas.load(document)
 
+    def test_canvas_slider(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "ui.xml"
+            path.write_text('<canvas><slider orientation="vertical" value="${audio.volume}" '
+                            'onchange="${setVolume}" size="24,140"/><slider/></canvas>', encoding="utf-8")
+            ui = canvas.Canvas.load(path)
+            vertical, horizontal = ui.children
+            self.assertIsInstance(vertical, canvas.Slider)
+            self.assertEqual(vertical.orientation, canvas.SliderOrientation.VERTICAL)
+            self.assertEqual(vertical.value, "audio.volume")
+            self.assertEqual(vertical.on_change, "setVolume")
+            self.assertEqual(horizontal.orientation, canvas.SliderOrientation.HORIZONTAL)
+            self.assertEqual(horizontal.value, 0.0)
+            self.assertEqual({(item.path, item.type, item.writable) for item in ui.binding_requirements()}, {
+                ("audio.volume", canvas.BindingType.NUMBER, True),
+                ("setVolume", canvas.BindingType.CHANGE_EVENT, False),
+            })
+            added = ui.add_slider(0.5, position=(12, 12), size=(200, 24), on_change="change")
+            self.assertEqual(added.value, 0.5)
+            self.assertEqual(added.on_change, "change")
+
+            path.write_text('<canvas><slider orientation="diagonal"/></canvas>', encoding="utf-8")
+            with self.assertRaisesRegex(RuntimeError, "slider orientation"):
+                canvas.Canvas.load(path)
+
     def test_headless_tensor_program(self):
         try:
             device = direct.Device(validation=True)

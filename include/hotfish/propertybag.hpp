@@ -26,6 +26,8 @@ namespace hotfish::canvas {
 
 /// Callback invoked for a named Canvas event.
 using EventHandler = std::function<void()>;
+/// Callback invoked with a slider's new value in the range zero to one.
+using ValueHandler = std::function<void(float)>;
 
 /// A read-only view of an owned or borrowed binding value. User types can
 /// provide property(const T&, string_view), toString(const T&), toFloat(const T&)
@@ -86,6 +88,7 @@ private:
         virtual std::vector<PropertyValue> listValues() const = 0;
         virtual PropertyValue withText(std::string_view path, std::string_view text) const = 0;
         virtual std::string formatNumber(double number) const = 0;
+        virtual PropertyValue withNumber(std::string_view path, float number) const = 0;
     };
 
     std::shared_ptr<const Interface> impl;
@@ -189,6 +192,15 @@ private:
                 return std::string(object(number));
             throw std::invalid_argument("expected a formatter function returning text");
         }
+
+        PropertyValue withNumber(std::string_view path, float number) const override {
+            if constexpr (std::copy_constructible<T> && requires(T& object) { setProperty(object, path, number); }) {
+                auto copy = value;
+                setProperty(copy, path, number);
+                return PropertyValue(std::move(copy));
+            }
+            throw std::invalid_argument("expected a writable numeric parent property");
+        }
     };
 };
 
@@ -212,6 +224,12 @@ public:
         return *this;
     }
 
+    /// Register a callback for a named slider movement event.
+    PropertyBag& setEventHandler(std::string_view name, ValueHandler handler) {
+        valueHandlers.insert_or_assign(std::string(name), std::move(handler));
+        return *this;
+    }
+
     /// Look up one property name, returning an empty value if it is absent.
     friend PropertyValue property(const PropertyBag& bag, std::string_view name) {
         auto it = bag.properties.find(name);
@@ -224,22 +242,43 @@ public:
         return it == bag.handlers.end() ? EventHandler{} : it->second;
     }
 
+    /// Look up a slider movement callback by name.
+    friend ValueHandler changeHandler(const PropertyBag& bag, std::string_view name) {
+        auto it = bag.valueHandlers.find(name);
+        return it == bag.valueHandlers.end() ? ValueHandler{} : it->second;
+    }
+
     /// Write a string to a binding path. Intermediate properties must already exist and be writable.
     friend void setProperty(PropertyBag& bag, std::string_view path, std::string_view text) {
-        auto dot = path.find('.');
-        if (dot == path.npos) {
-            bag.set(path, text);
-            return;
-        }
-        auto parent = bag.properties.find(path.substr(0, dot));
-        if (parent == bag.properties.end())
-            throw std::invalid_argument("missing parent property '" + std::string(path.substr(0, dot)) + "'");
-        parent->second = parent->second.require().withText(path.substr(dot + 1), text);
+        bag.write(path, text);
+    }
+
+    /// Write a number to a binding path. Intermediate properties must already exist and be writable.
+    friend void setProperty(PropertyBag& bag, std::string_view path, float value) {
+        bag.write(path, value);
     }
 
 private:
+    template <typename Value>
+    void write(std::string_view path, Value value) {
+        auto dot = path.find('.');
+        if (dot == path.npos) {
+            set(path, value);
+            return;
+        }
+        auto parent = properties.find(path.substr(0, dot));
+        if (parent == properties.end())
+            throw std::invalid_argument("missing parent property '" + std::string(path.substr(0, dot)) + "'");
+        const auto child = path.substr(dot + 1);
+        if constexpr (std::same_as<Value, float>)
+            parent->second = parent->second.require().withNumber(child, value);
+        else
+            parent->second = parent->second.require().withText(child, value);
+    }
+
     std::map<std::string, PropertyValue, std::less<>> properties;
     std::map<std::string, EventHandler, std::less<>> handlers;
+    std::map<std::string, ValueHandler, std::less<>> valueHandlers;
 };
 
 } // namespace hotfish::canvas

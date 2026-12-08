@@ -27,6 +27,15 @@ constexpr std::array<float, 2> layoutSpan(float start, float end, float position
     return fromEnd ? std::array{other, anchor} : std::array{anchor, other};
 }
 
+struct SliderRange {
+    float zero, one;
+
+    float position(float value) const { return std::lerp(zero, one, value); }
+    float value(float position) const {
+        return zero == one ? 0.0f : std::clamp((position - zero) / (one - zero), 0.0f, 1.0f);
+    }
+};
+
 inline void overlayStyle(Style& base, const Style& rule) {
     if (rule.background || rule.backgroundGradient) {
         base.background = rule.background;

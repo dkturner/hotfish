@@ -66,7 +66,7 @@ PropertyValue property(const PythonBindings& bindings, std::string_view name) {
     return toProperty(lookup(bindings.values, name));
 }
 
-void setProperty(PythonBindings& bindings, std::string_view path, std::string_view text) {
+void writeProperty(PythonBindings& bindings, std::string_view path, const py::object& value) {
     auto parent = bindings.values;
     while (true) {
         if (parent.is_none())
@@ -75,7 +75,6 @@ void setProperty(PythonBindings& bindings, std::string_view path, std::string_vi
         const auto name = path.substr(0, dot);
         if (dot == path.npos) {
             const auto key = py::str(name);
-            const auto value = py::str(text);
             if (PyMapping_Check(parent.ptr()) && py::hasattr(parent, "get")) {
                 if (PyObject_SetItem(parent.ptr(), key.ptr(), value.ptr()) < 0)
                     throw py::error_already_set();
@@ -89,7 +88,15 @@ void setProperty(PythonBindings& bindings, std::string_view path, std::string_vi
     }
 }
 
-EventHandler eventHandler(const PythonBindings& bindings, std::string_view name) {
+void setProperty(PythonBindings& bindings, std::string_view path, std::string_view text) {
+    writeProperty(bindings, path, py::str(text));
+}
+
+void setProperty(PythonBindings& bindings, std::string_view path, float number) {
+    writeProperty(bindings, path, py::float_(number));
+}
+
+py::object eventCallback(const PythonBindings& bindings, std::string_view name) {
     py::object callback;
     if (!bindings.events.is_none())
         callback = lookup(bindings.events, name);
@@ -97,11 +104,21 @@ EventHandler eventHandler(const PythonBindings& bindings, std::string_view name)
         callback = bindings.values.attr("event_handler")(py::str(name));
     else
         callback = lookup(bindings.values, name);
-    if (callback.is_none())
-        return {};
-    if (!PyCallable_Check(callback.ptr()))
+    if (!callback.is_none() && !PyCallable_Check(callback.ptr()))
         throw py::type_error("Canvas event handler '" + std::string(name) + "' is not callable");
+    return callback;
+}
+
+EventHandler eventHandler(const PythonBindings& bindings, std::string_view name) {
+    auto callback = eventCallback(bindings, name);
+    if (callback.is_none()) return {};
     return [callback = std::move(callback)] { callback(); };
+}
+
+ValueHandler changeHandler(const PythonBindings& bindings, std::string_view name) {
+    auto callback = eventCallback(bindings, name);
+    if (callback.is_none()) return {};
+    return [callback = std::move(callback)](float value) { callback(value); };
 }
 
 template <typename T>
@@ -189,7 +206,8 @@ void bindCanvas(py::module_& root) {
     py::enum_<BindingType>(module, "BindingType", HF_DOC(hotfish::canvas::BindingType))
         .value("TEXT", BindingType::text).value("NUMBER", BindingType::number)
         .value("LIST", BindingType::list).value("EVENT", BindingType::event)
-        .value("BOOLEAN", BindingType::boolean).value("FORMATTER", BindingType::formatter);
+        .value("BOOLEAN", BindingType::boolean).value("FORMATTER", BindingType::formatter)
+        .value("CHANGE_EVENT", BindingType::changeEvent);
     py::class_<Border>(module, "Border", HF_DOC(hotfish::canvas::Border))
         .def(py::init<float, Color>(), py::arg("width"), py::arg("color"))
         .def_readwrite("width", &Border::width, HF_DOC(hotfish::canvas::Border::width))
@@ -257,6 +275,12 @@ void bindCanvas(py::module_& root) {
     py::class_<Rectangle, Container>(module, "Rectangle", HF_DOC(hotfish::canvas::Rectangle));
     py::class_<Text, Node> text(module, "Text", HF_DOC(hotfish::canvas::Text));
     py::class_<TextInput, Node> input(module, "TextInput", HF_DOC(hotfish::canvas::TextInput));
+    py::enum_<Slider::Orientation>(module, "SliderOrientation")
+        .value("HORIZONTAL", Slider::Orientation::horizontal).value("VERTICAL", Slider::Orientation::vertical);
+    py::class_<Slider, Node>(module, "Slider", HF_DOC(hotfish::canvas::Slider))
+        .def_readwrite("value", &Slider::value, HF_DOC(hotfish::canvas::Slider::value))
+        .def_readwrite("orientation", &Slider::orientation, HF_DOC(hotfish::canvas::Slider::orientation))
+        .def_readwrite("on_change", &Slider::onChange, HF_DOC(hotfish::canvas::Slider::onChange));
     py::class_<Polyline, Container> polyline(module, "Polyline", HF_DOC(hotfish::canvas::Polyline));
     py::class_<Point, Node> point(module, "Point", HF_DOC(hotfish::canvas::Point));
     py::enum_<PlotAxis::Dimension>(module, "PlotDimension")
@@ -320,6 +344,18 @@ void bindCanvas(py::module_& root) {
           return child;
       }, "Append a single-line text input bound to a dotted property path.", py::arg("value_binding"),
          py::arg("position") = py::none(), py::arg("size") = py::none(), py::kw_only(), py::arg("placeholder") = "",
+         py::arg("classes") = std::vector<std::string>{}, Policy::reference_internal)
+      .def("add_slider", [](Container& parent, Number value, std::optional<Coordinates> position,
+                            std::optional<Coordinates> size, Slider::Orientation orientation, std::string onChange,
+                            std::vector<std::string> classes) -> Slider& {
+          auto& child = addElement<Slider>(parent, std::move(position), std::move(size), std::move(classes));
+          child.value = std::move(value);
+          child.orientation = orientation;
+          child.onChange = std::move(onChange);
+          return child;
+      }, "Append a slider with a literal value or dotted numeric binding path.", py::arg("value") = 0.0f,
+         py::arg("position") = py::none(), py::arg("size") = py::none(), py::kw_only(),
+         py::arg("orientation") = Slider::Orientation::horizontal, py::arg("on_change") = "",
          py::arg("classes") = std::vector<std::string>{}, Policy::reference_internal);
     rootCanvas.def(py::init<>())
         .def_static("load", &Canvas::load, HF_DOC(hotfish::canvas::Canvas::load), py::arg("filename"))
@@ -370,7 +406,7 @@ void bindCanvas(py::module_& root) {
              py::arg("events") = py::none(),
              "Process pointer and keyboard input and evaluate bindings for this frame.\n\n"
              "Bindings can be a dictionary, a PropertyBag, or an object with attributes. "
-             "Text inputs update writable mapping entries or attributes. Supply an events dictionary "
+             "Text inputs and sliders update writable mapping entries or attributes. Supply an events dictionary "
              "to provide named callbacks separately.")
         .def("draw", &PythonCanvasRenderer::draw, HF_DOC(hotfish::canvas::CanvasRenderer::draw), py::arg("frame"));
 }

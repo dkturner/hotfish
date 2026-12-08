@@ -95,6 +95,11 @@ int testCanvasSubpasses() {
     input.position = Coordinates{20.0f, std::string("inputBottom")};
     input.size = Coordinates{std::string("inputRight"), 30.0f};
     input.valueBinding = "name";
+    auto& slider = canvas.add<Slider>();
+    slider.position = Coordinates{240.0f, 70.0f};
+    slider.size = Coordinates{24.0f, 96.0f};
+    slider.orientation = Slider::Orientation::vertical;
+    slider.value = 0.5f;
 
     const std::filesystem::path assets(HOTFISH_CANVAS_TEST_FONTS);
     const auto image = assets / "OpenSans-Regular.png", metrics = assets / "OpenSans-Regular.json";
@@ -148,6 +153,15 @@ int main(int argc, char** argv) {
         expect(layoutSpan(40, 60, 15, -10) == std::array{55.0f, 50.0f});
         expect(edgePosition(40, 240, -15) == 225.0f);
         expect(edgePosition(40, 240, 15) == 55.0f);
+    };
+
+    "maps slider positions to normalized values in both orientations"_test = [] {
+        using hotfish::canvas::detail::SliderRange;
+        const SliderRange horizontal{10, 110}, vertical{110, 10};
+        expect(horizontal.value(-5) == 0.0f && horizontal.value(140) == 1.0f);
+        expect(vertical.value(-5) == 1.0f && vertical.value(140) == 0.0f);
+        expect(horizontal.value(35) == 0.25f && vertical.value(85) == 0.25f);
+        expect(horizontal.position(0.25f) == 35.0f && vertical.position(0.25f) == 85.0f);
     };
 
     "scales fractional and signed plot ticks without noisy labels"_test = [] {
@@ -455,6 +469,7 @@ int main(int argc, char** argv) {
         PropertyBag root;
         PropertyBag user;
         user.set("details", EditableModel{"Before"});
+        user.set("volume", 0.25f);
         root.set("user", user);
         auto copy = root;
         setProperty(copy, "user.details.name", "Après");
@@ -465,6 +480,13 @@ int main(int argc, char** argv) {
         expect(read(root) == "Before");
         expect(throws<std::invalid_argument>([&] { setProperty(copy, "user.missing.name", "x"); }));
         expect(read(copy) == "Après");
+        float received = 0;
+        copy.setEventHandler("changeVolume", [&](float value) { received = value; });
+        setProperty(copy, "user.volume", 0.75f);
+        changeHandler(copy, "changeVolume")(0.75f);
+        expect(received == 0.75f);
+        expect(toFloat(property(property(copy, "user"), "volume")) == 0.75);
+        expect(toFloat(property(property(root, "user"), "volume")) == 0.25);
     };
 
     "replaces selections in Unicode scalar units and clamps after external changes"_test = [] {

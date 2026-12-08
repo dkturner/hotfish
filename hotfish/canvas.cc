@@ -49,17 +49,17 @@ float pixels(std::string_view value, const SourceLocation& source, bool allowNeg
     return result;
 }
 
+Number numberBinding(std::string_view value, const SourceLocation& source) {
+    value = trim(value);
+    if (value.starts_with("${")) return std::string(bindingPath(value, source));
+    return number(value, source);
+}
+
 Coordinates coordinates(std::string_view value, const SourceLocation& source) {
     const auto comma = value.find(',');
     if (comma == value.npos)
         fail(source, "expected two comma-separated coordinates");
-    auto coordinate = [&](std::string_view part) -> Number {
-        part = trim(part);
-        if (part.starts_with("${"))
-            return std::string(bindingPath(part, source));
-        return number(part, source);
-    };
-    return {coordinate(value.substr(0, comma)), coordinate(value.substr(comma + 1))};
+    return {numberBinding(value.substr(0, comma), source), numberBinding(value.substr(comma + 1), source)};
 }
 
 Visibility visibility(std::string_view value, const SourceLocation& source) {
@@ -570,6 +570,7 @@ private:
         Element element{};
         Point* point = nullptr;
         TextInput* input = nullptr;
+        Slider* slider = nullptr;
         Plot* plot = nullptr;
         PlotAxis* axis = nullptr;
         PlotSeries* series = nullptr;
@@ -581,6 +582,8 @@ private:
             element.node = element.text = &parent->add<Text>();
         else if (name == "input")
             element.node = input = &parent->add<TextInput>();
+        else if (name == "slider")
+            element.node = slider = &parent->add<Slider>();
         else if (name == "point")
             element.node = point = &parent->add<Point>();
         else if (name == "plot") {
@@ -618,7 +621,15 @@ private:
                 input->valueBinding = bindingPath(value, location);
             else if (input && key == "placeholder")
                 input->placeholder = value;
-            else if (plot && key == "data")
+            else if (slider && key == "value")
+                slider->value = numberBinding(value, location);
+            else if (slider && key == "onchange")
+                slider->onChange = bindingPath(trim(value), location);
+            else if (slider && key == "orientation") {
+                if (value == "horizontal") slider->orientation = Slider::Orientation::horizontal;
+                else if (value == "vertical") slider->orientation = Slider::Orientation::vertical;
+                else fail(location, "a slider orientation must be horizontal or vertical");
+            } else if (plot && key == "data")
                 plot->dataBinding = bindingPath(trim(value), location);
             else if (axis && key == "name") {
                 if (value == "X" || value == "x") axis->dimension = PlotAxis::Dimension::x;
@@ -678,6 +689,13 @@ public:
     void visit(const TextInput& input) override {
         node(input);
         add(input.valueBinding, BindingType::text, input.source, {}, true);
+    }
+    void visit(const Slider& slider) override {
+        node(slider);
+        if (const auto* path = std::get_if<std::string>(&slider.value))
+            add(*path, BindingType::number, slider.source, {}, true);
+        if (!slider.onChange.empty())
+            add(slider.onChange, BindingType::changeEvent, slider.source);
     }
     void visit(const Point& point) override {
         std::string prefix;

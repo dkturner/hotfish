@@ -1240,13 +1240,14 @@ struct WindowCoordinate {
     }
 };
 
-/// A primary-button or pointer cancellation event.
+/// A primary-button, drag motion, or pointer cancellation event.
 struct PointerEvent {
     /// Kind of pointer event.
     enum class Type {
         press,   ///< Primary mouse button was pressed.
         release, ///< Primary mouse button was released.
-        cancel   ///< Cancel pointer interaction when the window loses focus.
+        cancel,  ///< Cancel pointer interaction when the window loses focus.
+        move     ///< The pointer moved while the primary mouse button was held.
     };
     Type type;  ///< The type of this event.
     WindowCoordinate position;  ///< Window content coordinates at the event.
@@ -1314,7 +1315,9 @@ struct EditKeyEvent {
         a,             ///< A key, used with modifiers for select all.
         c,             ///< C key, used with modifiers for copy.
         v,             ///< V key, used with modifiers for paste.
-        x              ///< X key, used with modifiers for cut.
+        x,             ///< X key, used with modifiers for cut.
+        up,            ///< Up arrow.
+        down           ///< Down arrow.
     };
     /// Key that was pressed or repeated.
     Key key;

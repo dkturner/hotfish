@@ -203,7 +203,7 @@ void bindDirect(py::module_& root) {
     py::enum_<PointerEvent::Type>(module, "PointerEventType", HF_DOC(hotfish::PointerEvent::Type))
         .value("PRESS", PointerEvent::Type::press)
         .value("RELEASE", PointerEvent::Type::release)
-        .value("CANCEL", PointerEvent::Type::cancel);
+        .value("CANCEL", PointerEvent::Type::cancel).value("MOVE", PointerEvent::Type::move);
     py::class_<PointerEvent>(module, "PointerEvent", HF_DOC(hotfish::PointerEvent))
         .def_readonly("type", &PointerEvent::type, HF_DOC(hotfish::PointerEvent::type))
         .def_readonly("position", &PointerEvent::position, HF_DOC(hotfish::PointerEvent::position));
@@ -225,7 +225,8 @@ void bindDirect(py::module_& root) {
         .value("BACKSPACE", EditKeyEvent::Key::backspace).value("DELETE", EditKeyEvent::Key::deleteForward)
         .value("TAB", EditKeyEvent::Key::tab).value("ENTER", EditKeyEvent::Key::enter)
         .value("ESCAPE", EditKeyEvent::Key::escape).value("A", EditKeyEvent::Key::a)
-        .value("C", EditKeyEvent::Key::c).value("V", EditKeyEvent::Key::v).value("X", EditKeyEvent::Key::x);
+        .value("C", EditKeyEvent::Key::c).value("V", EditKeyEvent::Key::v).value("X", EditKeyEvent::Key::x)
+        .value("UP", EditKeyEvent::Key::up).value("DOWN", EditKeyEvent::Key::down);
     py::class_<EditKeyEvent>(module, "EditKeyEvent", HF_DOC(hotfish::EditKeyEvent))
         .def_readonly("key", &EditKeyEvent::key)
         .def_readonly("modifiers", &EditKeyEvent::modifiers);

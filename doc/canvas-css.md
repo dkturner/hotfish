@@ -43,7 +43,7 @@ empty. The same positioning rules apply to numeric bindings and to points inside
 
 ## Selectors and precedence
 
-Use one tag or one class per rule. Styled tags include `canvas`, `rectangle`, `text`, `input`, `polyline`, `plot`, `axis`, `line`, `area`, `scatter`, `bar`, and `column`. Classes come from the XML `class` attribute. Tags and classes can take one state suffix. `:hover` matches nodes under the pointer, `:active` matches the pressed control while the pointer is inside it, and `:focus` matches the text input with keyboard focus. `:visible` and `:hidden` match the element's own visibility value. The root `canvas` tag accepts the two visibility states. Plot marks also support `:negative` and named series selectors.
+Use one tag or one class per rule. Styled tags include `canvas`, `rectangle`, `text`, `input`, `slider`, `polyline`, `plot`, `axis`, `line`, `area`, `scatter`, `bar`, and `column`. Classes come from the XML `class` attribute. Tags and classes can take one state suffix. `:hover` matches nodes under the pointer. `:active` matches a slider throughout a drag and other pressed controls while the pointer is inside them. `:focus` matches the text input or slider with keyboard focus. `:visible` and `:hidden` match the element's own visibility value. The root `canvas` tag accepts the two visibility states. Plot marks also support `:negative` and named series selectors.
 
 The precedence from weakest to strongest is tag, class, tag with a state, and class with a state. Later rules win within each group. Styles set directly on a node in C++ or Python override matching rules. `color`, `font-family`, `font-size`, `letter-spacing`, and `text-align` inherit from the parent.
 
@@ -112,6 +112,15 @@ Lengths use `px` in virtual canvas coordinates. Zero can be written as `0`. Colo
 Alongside constant declarations, the `canvas` selector accepts `canvas-opacity`, `font-family`, `font-size`, and `letter-spacing`. The `canvas`, `canvas:visible`, and `canvas:hidden` selectors also accept `opacity`, `translate`, and `transition-duration`.
 
 Gradients run top to bottom by default. For another direction, put an angle in degrees or `to top`, `to right`, `to bottom`, or `to left` before the colors. For example, `linear-gradient(135deg, #223a4c, #0b1a28)`.
+
+## Slider styling
+
+`background` paints the track, `color` paints the filled portion and thumb, and `border` outlines the track. `border-radius` rounds the track and filled portion.
+
+```css
+slider { background: #263341; color: #63a6ed; }
+slider:focus { border: 1px solid #dbeaff; }
+```
 
 ## Plot styling
 

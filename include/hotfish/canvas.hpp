@@ -92,11 +92,12 @@ struct SourceLocation {
 /// Kind of value or handler required by a Canvas binding.
 enum class BindingType {
     text,    ///< Text interpolation or the value of an editable field.
-    number,  ///< Numeric position or size component.
+    number,  ///< Numeric coordinate, size component, or slider value.
     list,    ///< Ordered items used by a plot or to repeat a polyline point.
     event,   ///< Callback associated with a named event.
     boolean, ///< The visibility of a node.
-    formatter ///< A function mapping a numeric axis tick to text.
+    formatter, ///< A function mapping a numeric axis tick to text.
+    changeEvent ///< Slider movement callback receiving a float in the range zero to one.
 };
 
 /// A binding required by a Canvas and where it was declared.
@@ -111,6 +112,7 @@ struct Canvas;
 struct Rectangle;
 struct Text;
 struct TextInput;
+struct Slider;
 struct Polyline;
 struct Point;
 struct Plot;
@@ -140,6 +142,8 @@ public:
     virtual void visit(const PlotAxis&) {}
     /// Visit one layer of plot marks.
     virtual void visit(const PlotSeries&) {}
+    /// Visit a slider control.
+    virtual void visit(const Slider&) {}
 };
 
 /// Base class for an element in a Canvas tree.
@@ -255,6 +259,15 @@ struct TextInput final : Node {
     void accept(NodeVisitor& visitor) const override { visitor.visit(*this); }
 };
 
+/// A control for choosing a value in the range zero to one.
+struct Slider final : Node {
+    enum class Orientation { horizontal, vertical };
+    Orientation orientation = Orientation::horizontal; ///< Values increase to the right or upward.
+    Number value = 0.0f; ///< Initial literal value or dotted path to a numeric binding.
+    std::string onChange; ///< Named callback invoked when the user changes the value.
+    void accept(NodeVisitor& visitor) const override { visitor.visit(*this); }
+};
+
 /// An ordered sequence of straight segments with an optional fill.
 struct Polyline final : Container {
     /// Dispatch this polyline to the visitor.
@@ -319,18 +332,20 @@ public:
     /// Process pointer and keyboard input and evaluate bindings for this frame.
     /// @param frame Drawing context for the frame to update.
     /// @param object Binding source. Custom objects may define
-    /// eventHandler(T&, string_view) returning EventHandler and
-    /// setProperty(T&, string_view path, string_view value) for editing text.
+    /// eventHandler(T&, string_view) returning EventHandler, moveHandler(T&, string_view) returning MoveHandler,
+    /// and setProperty(T&, string_view path, string_view or float value) for writable controls.
     template <typename T>
     void update(DrawContext& frame, T& object) {
-        TextWriter write;
+        InputBindings input;
         if constexpr (requires(std::string_view path, std::string_view value) { setProperty(object, path, value); })
-            write = [&object](std::string_view path, std::string_view value) { setProperty(object, path, value); };
-        update(frame, PropertyValue::borrow(object), [&object](std::string_view name) -> EventHandler {
-            if constexpr (requires { eventHandler(object, name); })
-                return eventHandler(object, name);
-            return {};
-        }, write);
+            input.text = [&object](std::string_view path, std::string_view value) { setProperty(object, path, value); };
+        if constexpr (requires(std::string_view path, float value) { setProperty(object, path, value); })
+            input.number = [&object](std::string_view path, float value) { setProperty(object, path, value); };
+        if constexpr (requires(std::string_view name) { eventHandler(object, name); })
+            input.click = [&object](std::string_view name) { return eventHandler(object, name); };
+        if constexpr (requires(std::string_view name) { moveHandler(object, name); })
+            input.change = [&object](std::string_view name) { return changeHandler(object, name); };
+        update(frame, PropertyValue::borrow(object), input);
     }
 
     /// Draw the updated Canvas into the layer subpass and composite it over the scene.
@@ -339,6 +354,13 @@ public:
 private:
     using HandlerLookup = std::function<EventHandler(std::string_view)>;
     using TextWriter = std::function<void(std::string_view, std::string_view)>;
+    struct InputBindings {
+        HandlerLookup click;
+        std::function<ValueHandler(std::string_view)> change;
+        TextWriter text;
+        std::function<void(std::string_view, float)> number;
+    };
+    HOTFISH_PUBLIC void update(DrawContext&, const PropertyValue&, const InputBindings&);
     HOTFISH_PUBLIC void update(DrawContext&, const PropertyValue&, const HandlerLookup&, const TextWriter&);
     struct Impl;
     std::unique_ptr<Impl> impl;

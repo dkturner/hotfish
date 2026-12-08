@@ -298,14 +298,14 @@ A slider accepts a literal or bound number between `0.0` and `1.0`. The default 
 
 ```xml
 <canvas vsize="320,180">
-  <slider position="12,12" size="240,24" value="${audio.volume}" onmove="${setVolume}"/>
+  <slider position="12,12" size="240,24" value="${audio.volume}" onchange="${setVolume}"/>
   <slider position="276,12" size="24,140" orientation="vertical" value="0.5"/>
 </canvas>
 ```
 
-Click or drag to change the value. Use Tab to focus the slider, arrow keys to adjust the value by `0.01`, and Home or End to jump to an endpoint. Each user-driven change writes the new float to the bound property before calling `onmove`. A literal value is maintained by the renderer. Changes to the bound value from the application update the slider on the next frame.
+Click or drag to change the value. Use Tab to focus the slider, arrow keys to adjust the value by `0.01`, and Home or End to jump to an endpoint. Each user-driven change writes the new float to the bound property before calling `onchange`. A literal value is maintained by the renderer. Changes to the bound value from the application update the slider on the next frame.
 
-In Python, register the callback through `renderer.update(frame, bindings, events={"setVolume": on_move})`, where `on_move(value)` takes one float. In C++, use `PropertyBag::setMoveHandler("setVolume", callback)` or define `MoveHandler moveHandler(const T&, std::string_view name)` alongside your binding functions. A custom C++ model can provide `setProperty(T&, std::string_view path, float value)` to make the binding writable.
+In Python, register the callback through `renderer.update(frame, bindings, events={"setVolume": on_change})`, where `on_change(value)` takes one float. In C++, use `PropertyBag::setEventHandler("setVolume", callback)` or define `ValueHandler changeHandler(const T&, std::string_view name)` alongside your binding functions. A custom C++ model can provide `setProperty(T&, std::string_view path, float value)` to make the binding writable.
 
 ## Canvas plots
 
