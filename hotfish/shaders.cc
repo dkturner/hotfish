@@ -423,6 +423,7 @@ public:
     const std::vector<Node*>& nodes;
     const std::vector<StageTransitionNode*>& transitions;
     std::unordered_map<AbstractOutput*, std::string>& symtab;
+    std::string_view cameraUniform;
     std::set<std::string> requirements;
 
     static inline bool emit_lit(std::ostream& s, Input<Vec2f>* in) noexcept {
@@ -513,8 +514,8 @@ public:
 
     CodeGen(std::ostream& str, const std::vector<Node*>& nodes,
             const std::vector<StageTransitionNode*>& transitions,
-            std::unordered_map<AbstractOutput*, std::string>& symtab)
-        : str(str), nodes(nodes), transitions(transitions), symtab(symtab) {}
+            std::unordered_map<AbstractOutput*, std::string>& symtab, std::string_view cameraUniform)
+        : str(str), nodes(nodes), transitions(transitions), symtab(symtab), cameraUniform(cameraUniform) {}
 
     void visit(TextureSample* node) override {
         if (!node->rgba.isConnected()) return;
@@ -576,6 +577,14 @@ public:
             str << "max(" << input(*in[0]) << ", " << input(*in[1]) << ");" << std::endl;
         else
             str << input(*in[0]) << char(node->op) << input(*in[1]) << ";" << std::endl;
+    }
+    void visit(IntrinsicNode* node) override {
+        const auto& args = node->inputs();
+        str << declare(node->outputs()[0]) << " = " << IntrinsicNode::signature(node->operation()).name
+            << "(" << input(*args[0]);
+        for (std::size_t i = 1; i < args.size(); ++i)
+            str << ", " << input(*args[i]);
+        str << ");\n";
     }
     void visit(DotProduct3* node) override {
         str << declare(&node->dot) << " = dot(" << input(node->v1) << ", " << input(node->v2) << ");" << std::endl;
@@ -672,11 +681,45 @@ public:
             ++i;
         }
     }
+    void transformCoordinate(AbstractInput& value, AbstractOutput* result, VectorSpace from, VectorSpace to,
+                             VectorTransform kind) {
+        str << declare(result) << " = ";
+        if (from == to) {
+            str << input(value) << ";\n";
+            return;
+        }
+        // Compose the source-to-world and world-to-target matrices in that order.
+        const auto toWorld = from == VectorSpace::Object ? "pc.model" : std::string(cameraUniform) + ".viewInv";
+        const auto fromWorld = to == VectorSpace::Object ? "inverse(pc.model)" : std::string(cameraUniform) + ".view";
+        const auto matrix = from == VectorSpace::World ? fromWorld
+            : to == VectorSpace::World ? toWorld : fromWorld + " * " + toWorld;
+        switch (kind) {
+            case VectorTransform::Point:
+                str << "vec3((" << matrix << ") * vec4(" << input(value) << ", 1.0))";
+                break;
+            case VectorTransform::Vector:
+                str << "mat3(" << matrix << ") * " << input(value);
+                break;
+            case VectorTransform::Covector:
+                str << "transpose(inverse(mat3(" << matrix << "))) * " << input(value);
+                break;
+            default:
+                throw ShaderCompileError("unsupported coordinate transform");
+        }
+        str << ";\n";
+    }
     void visit(LocalToWorld* node) override {
-        if (!node->world.isConnected()) return;
-        //str << declare(&node->world) << " = (pc.model * vec4(" << input(node->local) << ", 1)).xyz;" << std::endl;
-        // TODO: handle vector transforms correctly
-        str << declare(&node->world) << " = transpose(inverse(mat3(pc.model))) * " << input(node->local) << ";" << std::endl;
+        transformCoordinate(node->local, &node->world, VectorSpace::Object, VectorSpace::World, VectorTransform::Covector);
+    }
+    void visit(CoordinateTransform* node) override {
+        transformCoordinate(node->value, &node->result, node->from, node->to, node->transform);
+    }
+    void visit(SurfacePosition* node) override {
+        str << declare(&node->position) << " = ";
+        if (node->space == VectorSpace::World)
+            str << "xVertexPosition;\n";
+        else
+            str << "vec3(" << cameraUniform << ".view * vec4(xVertexPosition, 1.0));\n";
     }
     void visit(VertexPosition* node) override {
         str << "const vec4 posWS = pc.model * " << input(node->position) << ";" << std::endl;
@@ -976,10 +1019,10 @@ struct DefBuilder {
             << std::endl;
         auto vertexSymbols = generate_symbols(vertex->impl->nodes, vertexMain);
         auto fragmentSymbols = generate_symbols(fragment->impl->nodes, fragmentMain);
-        CodeGen vcg(vertexMain, vertex->impl->nodes, transitions, vertexSymbols);
+        CodeGen vcg(vertexMain, vertex->impl->nodes, transitions, vertexSymbols, "_cam");
         for (auto n : vertex->impl->nodes) n->receive(&vcg);
         vertex->impl->extensions = std::vector<std::string>(vcg.requirements.begin(), vcg.requirements.end());
-        CodeGen fcg(fragmentMain, fragment->impl->nodes, transitions, fragmentSymbols);
+        CodeGen fcg(fragmentMain, fragment->impl->nodes, transitions, fragmentSymbols, "ubo");
         for (auto n : fragment->impl->nodes) n->receive(&fcg);
         fragment->impl->extensions = std::vector<std::string>(fcg.requirements.begin(), fcg.requirements.end());
         vertexMain << "}" << std::endl;
@@ -1069,16 +1112,12 @@ struct DefBuilder {
                     transitions.push_back(xn);
                     fn.emplace(xn);
                     vq.push_back(xn);
-                    auto bn = dynamic_cast<BindingNode*>(src->node());
-                    if (bn != nullptr && bn->scope() == BindingScope::VERTEX) {
-                        if (dynamic_cast<VertexAttributeBinding<Vec3f>*>(src->node())) {
-                            // fragment shader operates in world space by default,
-                            // and vertex attributes are in local space by default,
-                            // so we need to convert to world coordinates in the
-                            // vertex shader
-                            auto ltw = graph->add<LocalToWorld>();
-                            graph->sandwich(&ltw->local, &ltw->world, xn->input());
-                            vq.push_back(ltw);
+                    if (const auto* attribute = dynamic_cast<VertexAttributeBinding<Vec3f>*>(src->node())) {
+                        const auto kind = interpolatedTransform(*attribute);
+                        if (kind != VectorTransform::Nontransforming) {
+                            auto* transform = graph->add<CoordinateTransform>(VectorSpace::Object, VectorSpace::World, kind);
+                            graph->sandwich(&transform->value, &transform->result, xn->input());
+                            vq.push_back(transform);
                         }
                     }
                 } else {
@@ -1093,14 +1132,38 @@ struct DefBuilder {
         std::copy(fn.begin(), fn.end(), std::back_inserter(fragment->impl->nodes));
     }
 
+    VectorTransform interpolatedTransform(const VertexAttributeBinding<Vec3f>& attribute) const {
+        if (attribute.raw)
+            return VectorTransform::Nontransforming;
+        const auto it = vertexAttributes.find(std::string(attribute.bindingName()));
+        if (it == vertexAttributes.end())
+            throw ShaderCompileError("undeclared vertex attribute: " + std::string(attribute.bindingName()));
+        const auto& parameter = it->second;
+        if (parameter.space == VectorSpace::Object) {
+            switch (parameter.transform) {
+                case VectorTransform::Point:
+                case VectorTransform::Vector:
+                case VectorTransform::Covector:
+                    return parameter.transform;
+                default:
+                    return VectorTransform::Nontransforming;
+            }
+        }
+        // Older techniques declare these mesh streams by name and type only.
+        if (parameter.space == VectorSpace::Nonvector) {
+            if (parameter.name == "position") return VectorTransform::Point;
+            if (parameter.name == "normal") return VectorTransform::Covector;
+            if (parameter.name == "tangent" || parameter.name == "bitangent") return VectorTransform::Vector;
+        }
+        return VectorTransform::Nontransforming;
+    }
+
     void vertex_closure(std::set<Node*>& vn, std::deque<Node*>& vq) {
         while (!vq.empty()) {
             auto n = vq.front(); vq.pop_front();
             if (vn.contains(n)) continue; // already seen
             if (!n->stageValidity().anySet(NodeStageValidity::VERTEX))
-                throw ShaderCompileError(
-                    typeid(n).name() +
-                    std::string(": non-vertex node used in vertex logic"));
+                throw ShaderCompileError(n->name() + ": non-vertex node used in vertex logic");
             vn.emplace(n);
             for (auto i : n->inputs()) {
                 auto src = i->source();

@@ -8,7 +8,7 @@ import gc
 import io
 from itertools import chain
 import json
-from math import cos, pi, sin
+from math import cos, pi, sin, tan
 import os
 from pathlib import Path
 import struct
@@ -246,6 +246,39 @@ class PythonBindings(unittest.TestCase):
         self.assertEqual(material.param("tint"), [1, .5, .25])
         self.assertEqual(material.param("scale"), .75)
         self.assertGreater(program.shader(direct.ShaderType.FRAGMENT).size_bytes(), 0)
+
+    def test_shader_node_stages_and_types(self):
+        graph = pyscene.ShaderGraph()
+        space = pyscene.ShaderSpace
+        x, y, z = graph.split(graph.object_position())
+        snapped = graph.vec3(graph.floor(x), y, z)
+        view = graph.transform_point(snapped, space.OBJECT, space.VIEW)
+        local = graph.transform_point(view, space.VIEW, space.OBJECT)
+        graph.vertex_position(graph.vec4(*graph.split(local), 1))
+        width = graph.fwidth(graph.world_position())
+        graph.fragment(graph.rgba(width[0], width[1], width[2]))
+        program = graph.compile()
+        self.assertIn("floor(", program.glsl(direct.ShaderType.VERTEX))
+        self.assertNotIn("fwidth(", program.glsl(direct.ShaderType.VERTEX))
+        self.assertIn("fwidth(", program.glsl(direct.ShaderType.FRAGMENT))
+        self.assertEqual(program.spirv(direct.ShaderType.VERTEX)[0], 0x07230203)
+        self.assertEqual(program.spirv(direct.ShaderType.FRAGMENT)[0], 0x07230203)
+
+        for name, bad_value in (("fwidth", lambda g: g.fwidth(1)),
+                                ("World Position", lambda g: g.world_position()[0]),
+                                ("View Position", lambda g: g.view_position()[0])):
+            graph = pyscene.ShaderGraph()
+            graph.vertex_position(graph.vec4(bad_value(graph), 0, 0, 1))
+            graph.fragment((1, 1, 1, 1))
+            with self.assertRaisesRegex(direct.ShaderCompileError, f"{name}: non-vertex"):
+                graph.compile()
+
+        with self.assertRaisesRegex(TypeError, "requires 3-vectors"):
+            graph.cross((0, 1), (1, 0))
+        with self.assertRaisesRegex(TypeError, "requires vectors"):
+            graph.normalize(1)
+        with self.assertRaisesRegex(TypeError, "matching vector widths"):
+            graph.smoothstep((0, 0), (1, 1, 1), .5)
 
     def test_geometry_edit_and_provenance(self):
         left = geom.PolygonMesh.cuboid()
@@ -1422,6 +1455,7 @@ void main() { output_data.values[gl_GlobalInvocationID.x] = data.value; }
             render_to_tensor_test(device, holder)
             scene_lighting_test(device, holder)
             shader_graph_render_test(device, holder)
+            shader_node_render_test(device, holder)
             image = holder.allocate_image(120, 64)
             rigging_render_test(device, holder, holder.add_render_pass(image))
             render_plot_test(device, holder)
@@ -1732,6 +1766,66 @@ def shader_graph_render_test(device, holder):
         offset = (int(coord.y) * width + int(coord.x)) * 16
         actual = struct.unpack_from("=4f", data, offset)
         assert all(abs(a - b) < 1e-5 for a, b in zip(actual, expected)), (actual, expected)
+
+
+def shader_node_render_test(device, holder):
+    scene = pyscene.Scene()
+    shader = pyscene.ShaderGraph()
+    space = pyscene.ShaderSpace
+    local = shader.object_position()
+    shader.vertex_position(shader.vec4(local[0], local[1], local[2] + .5, 1))
+    world = shader.world_position()
+    view = shader.view_position()
+
+    def squared_error(value, expected):
+        delta = value - expected
+        return shader.dot(delta, delta)
+
+    point_error = (squared_error(local, (0, 0, 0)) + squared_error(world, (1, -.5, 4))
+                   + squared_error(view, (0, 0, -5))
+                   + squared_error(shader.attribute("position"), (1, -.5, 2))
+                   + squared_error(shader.transform_point(local, target=space.VIEW), (0, 0, -7))
+                   + squared_error(shader.transform_point(view, space.VIEW, space.OBJECT), (0, 0, .5))
+                   + squared_error(shader.transform_point(view, space.VIEW, space.WORLD), (1, -.5, 4)))
+    normal = shader.transform_normal(shader.attribute("normal", raw=True))
+    direction = shader.transform_direction((1, 1, 1))
+    vector_error = (squared_error(direction, (2, 3, 4))
+                    + squared_error(normal, (.5, 1 / 3, .25))
+                    + squared_error(shader.attribute("normal"), (.5, 1 / 3, .25))
+                    + squared_error(shader.normalize(direction), (2 / 29**.5, 3 / 29**.5, 4 / 29**.5))
+                    + squared_error(shader.cross((1, 0, 0), (0, 1, 0)), (0, 0, 1))
+                    + squared_error(shader.reflect((1, 0, -1), (0, 0, 1)), (1, 0, 1)))
+
+    x = world[0] - 1.25
+    floor = shader.floor(shader.vec3(x, x + 1, x + 2))
+    fract = shader.fract(x)
+    mod = shader.mod(x, 2)
+    clamp = shader.clamp(shader.vec3(x, x + 1, x + 2), 0, 1)
+    step = shader.step(.5, fract)
+    smooth = shader.smoothstep(0, 1, 1 - fract)
+    math_error = (squared_error(floor, (-1, 0, 1)) + squared_error(clamp, (0, .75, 1))
+                  + squared_error(shader.vec3(fract, mod, step), (.75, 1.75, 1))
+                  + (smooth - .15625) * (smooth - .15625))
+    shader.fragment(shader.rgba(point_error, vector_error, math_error, shader.fwidth(world)[0]))
+
+    material = scene.add_technique(shader).create_material()
+    mesh = scene.add_triangle_mesh([(-1, -1, 0), (1, -1, 0), (0, 1, 0)], [(0, 1, 2)],
+                                   normals=[(1, 1, 1)] * 3)
+    transform = scene.add_transform().scale(2, 3, 4).translate(1, -.5, 2)
+    node = scene.add_apply().set(transform).set(material).then(mesh)
+    size = 33
+    image = holder.allocate_image(size, size, format=direct.ImageFormat.RGBA_FLOAT32)
+    graph, drawable = scene.create_drawables(holder, [node], holder.add_render_pass(image))
+    graph.camera((1, -.5, 9), (1, -.5, 4), (0, 1, 0))
+    pixels = tensor.Tensor(holder, (size, size, 4), host_visible=True)
+    with direct.DrawScope(device) as frame:
+        drawable.draw(frame)
+        tensor.copy_from_image(frame, image, pixels.view)
+        submission = frame.submit()
+    submission.wait()
+    actual = struct.unpack_from("=4f", pixels.view.buffer.get_data(), (size * (size // 2) + size // 2) * 16)
+    assert all(abs(error) < 1e-5 for error in actual[:3]), actual
+    assert abs(actual[3] - 10 * tan(pi / 8) / size) < 1e-5, actual
 
 
 def rigging_render_test(device, holder, render_pass=None):

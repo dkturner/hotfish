@@ -9,35 +9,10 @@
 
 #include <list>
 #include <unordered_map>
+#include <hotfish/hotfish.hpp>
 #include <hotfish/shaders/nodes.hpp>
 
 namespace hotfish::shader {
-
-/// @brief Vector spaces
-///
-/// This is used as metadata for a shader input to indicate which space it lives in.
-enum class VectorSpace {
-    Nonvector,  ///< Input is not a vector
-    Object,     ///< Object (local) space
-    World,      ///< World space
-    Tangent,    ///< Tangent space
-    UV,         ///< UV (texture coordinate) space
-    View,       ///< View space (relative to camera)
-    Clip,       ///< Clip space (homogeneous)
-    NDC         ///< Normalized device coordinates (-1, -1, 0) -> (1, 1, 1)
-};
-
-/// @brief Vector transformation class
-///
-/// This is used as metadata for a shader input to indicate how a vector transforms
-/// as its representation changes from space to space.
-enum class VectorTransform {
-    Nontransforming, ///< Does not transform
-    Point,           ///< Point-like (homogenous if a 4-vector)
-    Vector,          ///< Vector-like (magnitude and direction), or a ray if a 4-vector with w=0
-    Covector,        ///< Covector / dual vector - transforms by inverse-transpose
-    UV               ///< Texture space transforms
-};
 
 /// @brief Represents a vertex input to a shader graph
 ///
@@ -47,8 +22,8 @@ enum class VectorTransform {
 struct VertexParameter {
     GLSLType type;              ///< GLSL type
     std::string name;           ///< Name of the parameter
-    VectorSpace space;          ///< Space the vector belongs to (if a vector)
-    VectorTransform transform;  ///< Transformation class (if a vector)
+    VectorSpace space = VectorSpace::Nonvector; ///< Space the vector belongs to (if a vector)
+    VectorTransform transform = VectorTransform::Nontransforming; ///< Transformation class (if a vector)
 
     /// Create an empty vertex parameter for later assignment.
     VertexParameter() = default;

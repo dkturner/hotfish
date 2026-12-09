@@ -7,6 +7,7 @@
 #ifndef INC_HOTFISH_SHADERS_NODES_HPP
 #define INC_HOTFISH_SHADERS_NODES_HPP
 
+#include <array>
 #include <string>
 #include <vector>
 #include <hotfish/dynstruct.hpp>
@@ -24,6 +25,41 @@ enum class BinaryOperator {
     pow      = '^',  ///< exponentiation
     min      = 'v',  ///< minimum
     max      = 'x',  ///< maximum
+};
+
+/// @brief Coordinate spaces for shader values and vertex attributes.
+enum class VectorSpace {
+    Nonvector, ///< Input is not a spatial vector.
+    Object,    ///< Object-local space.
+    World,     ///< World space.
+    Tangent,   ///< Tangent space.
+    UV,        ///< Texture coordinate space.
+    View,      ///< Camera-relative view space.
+    Clip,      ///< Homogeneous clip space.
+    NDC        ///< Normalized device coordinates.
+};
+
+/// @brief How a value transforms between coordinate spaces.
+enum class VectorTransform {
+    Nontransforming, ///< Unchanged by coordinate transforms.
+    Point,           ///< A point that includes translation.
+    Vector,          ///< A vector transformed by the linear part of the matrix.
+    Covector,        ///< A normal transformed by the inverse transpose.
+    UV               ///< A texture coordinate.
+};
+
+/// @brief Built-in shader functions returning a scalar or a vector.
+enum class Intrinsic {
+    floor,      ///< Round down, componentwise.
+    fract,      ///< Fractional part, componentwise.
+    mod,        ///< Floor-based modulo, componentwise.
+    clamp,      ///< Clamp each component to the given bounds.
+    step,       ///< Return zero below an edge and one at or above it.
+    smoothstep, ///< Cubic interpolation from zero to one between two edges.
+    fwidth,     ///< Sum of absolute screen-space x and y derivatives.
+    normalize,  ///< Scale a vector to unit length.
+    cross,      ///< Cross product of two 3-vectors.
+    reflect     ///< Reflect an incident vector about a unit normal.
 };
 
 /// @brief Represents the scope of a binding based on its intended use case
@@ -88,6 +124,7 @@ class ArrayLookup;
 class BindingNode;
 class ConstantValue;
 class BinaryOperation;
+class IntrinsicNode;
 class DotProduct3;
 class DotProduct4;
 class TextureSample;
@@ -106,6 +143,8 @@ class MixRGB;
 class RGBASplit;
 class MakeRGBA;
 class LocalToWorld;
+class CoordinateTransform;
+class SurfacePosition;
 class VertexPosition;
 class HorizonPlane;
 class CameraPosition;
@@ -153,6 +192,8 @@ public:
     virtual void visit(ConstantValue* node) = 0;
     /// @brief Visit a binary operator
     virtual void visit(BinaryOperation* node) = 0;
+    /// @brief Visit a built-in shader function.
+    virtual void visit(IntrinsicNode*) { throw std::logic_error("shader visitor does not support intrinsics"); }
     /// @brief Visit a 3-vector dot product
     virtual void visit(DotProduct3* node) = 0;
     /// @brief Visit a 4-vector dot product
@@ -161,6 +202,10 @@ public:
     virtual void visit(ArrayLookup* node) = 0;
     /// @brief Visit a local-to-world transform
     virtual void visit(LocalToWorld* node) = 0;
+    /// @brief Visit an explicit point, direction, or normal transform.
+    virtual void visit(CoordinateTransform*) { throw std::logic_error("shader visitor does not support coordinate transforms"); }
+    /// @brief Visit the shaded surface position.
+    virtual void visit(SurfacePosition*) { throw std::logic_error("shader visitor does not support surface position"); }
     /// @brief Visit a gl_Position node
     virtual void visit(VertexPosition* node) = 0;
     /// @brief Visit the far horizon plane generator
@@ -538,6 +583,93 @@ public:
     }
     /// @brief Gets the type of the operands
     GLSLType operandsType() const override { return glType<Operand>(); }
+};
+
+/// @brief A call to a built-in shader function.
+class IntrinsicNode : public AbstractShaderNode {
+public:
+    /// Name and argument count of an intrinsic.
+    struct Signature {
+        std::string_view name; ///< Function name in the generated shader.
+        std::size_t arity; ///< Argument count.
+    };
+
+    /// Look up the function name and argument count.
+    static constexpr Signature signature(Intrinsic operation) {
+        switch (operation) {
+            case Intrinsic::floor: return {"floor", 1};
+            case Intrinsic::fract: return {"fract", 1};
+            case Intrinsic::mod: return {"mod", 2};
+            case Intrinsic::clamp: return {"clamp", 3};
+            case Intrinsic::step: return {"step", 2};
+            case Intrinsic::smoothstep: return {"smoothstep", 3};
+            case Intrinsic::fwidth: return {"fwidth", 1};
+            case Intrinsic::normalize: return {"normalize", 1};
+            case Intrinsic::cross: return {"cross", 2};
+            case Intrinsic::reflect: return {"reflect", 2};
+        }
+        throw std::invalid_argument("unknown shader intrinsic");
+    }
+
+    /// The function emitted for this node.
+    Intrinsic operation() const { return function; }
+
+    NodeStageValidity stageValidity() const override {
+        return function == Intrinsic::fwidth ? NodeStageValidity::FRAGMENT : NodeStageValidity::ALL;
+    }
+
+    void receive(AbstractShaderNodeVisitor* visitor) override { visitor->visit(this); }
+
+protected:
+    /// Construct and validate an intrinsic overload.
+    IntrinsicNode(AbstractNodeContainer* graph, Intrinsic function, std::size_t arity, GLSLType type)
+        : AbstractShaderNode(graph, signature(function).name), function(function) {
+        if (signature(function).arity != arity)
+            throw std::invalid_argument("incorrect argument count for " + name());
+        const auto base = type.baseType;
+        const bool vector = base == "vec2" || base == "vec3" || base == "vec4";
+        if (!type.arrayDims.empty() || (!vector && base != "float"))
+            throw std::invalid_argument("shader intrinsic requires float or vector arguments: " + name());
+        if (function == Intrinsic::cross && base != "vec3")
+            throw std::invalid_argument("cross requires 3-vector arguments");
+        if ((function == Intrinsic::reflect || function == Intrinsic::normalize) && !vector)
+            throw std::invalid_argument(name() + " requires vector arguments");
+    }
+
+    /// Copy the intrinsic into a different graph.
+    IntrinsicNode(AbstractNodeContainer* graph, const IntrinsicNode& other)
+        : AbstractShaderNode(graph, other.name()), function(other.function) {}
+
+private:
+    Intrinsic function;
+};
+
+/// @brief An intrinsic whose arguments and result share a GLSL type.
+template <typename Value, std::size_t Arity>
+class TypedIntrinsic : public IntrinsicNode {
+    template <typename T> friend class NodeFactory;
+
+    template <std::size_t... Indices>
+    static auto makeArguments(std::index_sequence<Indices...>) {
+        constexpr std::array names{"x", "y", "z"};
+        return std::array<Input<Value>, Arity>{Input<Value>(names[Indices], Value{})...};
+    }
+
+    static_assert(Arity >= 1 && Arity <= 3);
+
+    TypedIntrinsic(AbstractNodeContainer* graph, Intrinsic function)
+        : IntrinsicNode(graph, function, Arity, glType<Value>()), arguments(makeArguments(std::make_index_sequence<Arity>{})) {}
+
+    TypedIntrinsic(AbstractNodeContainer* graph, const TypedIntrinsic& other)
+        : IntrinsicNode(graph, other), arguments(other.arguments), result(other.result) {}
+
+public:
+    std::array<Input<Value>, Arity> arguments; ///< Function arguments in GLSL order.
+    Output<Value> result = {"result"}; ///< Value returned by the function.
+
+    AbstractShaderNode* copy(AbstractNodeContainer* target) const override {
+        return target->add(std::unique_ptr<TypedIntrinsic>(new TypedIntrinsic(target, *this)));
+    }
 };
 
 /// @brief Constant value
@@ -1196,9 +1328,7 @@ public:
     };
 };
 
-/// @brief Shader node that converts local coordinates to world coordinates
-///
-/// This is equivalent to multiplying by the Model matrix
+/// @brief Transform a local normal to world space using the inverse transpose.
 class LocalToWorld : public AbstractShaderNode {
     template<typename T> friend class NodeFactory;
     LocalToWorld(AbstractNodeContainer* graph) : AbstractShaderNode(graph, "Local to World") {}
@@ -1217,6 +1347,63 @@ public:
     void receive(AbstractShaderNodeVisitor* visitor) override {
         visitor->visit(this);
     }
+};
+
+/// @brief Transform a 3D point, direction, or normal between object, world, and view space.
+class CoordinateTransform : public AbstractShaderNode {
+    template <typename T> friend class NodeFactory;
+
+    CoordinateTransform(AbstractNodeContainer* graph, VectorSpace source, VectorSpace target, VectorTransform kind)
+        : AbstractShaderNode(graph, "Coordinate Transform"), from(source), to(target), transform(kind) {
+        const auto supported = [](VectorSpace space) {
+            return space == VectorSpace::Object || space == VectorSpace::World || space == VectorSpace::View;
+        };
+        if (!supported(source) || !supported(target))
+            throw std::invalid_argument("coordinate transforms support object, world, and view space");
+        if (kind != VectorTransform::Point && kind != VectorTransform::Vector && kind != VectorTransform::Covector)
+            throw std::invalid_argument("coordinate transforms require a point, direction, or normal");
+    }
+
+    CoordinateTransform(AbstractNodeContainer* graph, const CoordinateTransform& other)
+        : AbstractShaderNode(graph, other.name()), from(other.from), to(other.to), transform(other.transform),
+          value(other.value), result(other.result) {}
+
+public:
+    const VectorSpace from; ///< Space of the input.
+    const VectorSpace to; ///< Space of the result.
+    const VectorTransform transform; ///< How to transform the input.
+    Input<Vec3f> value = {"value", Vec3f{}}; ///< Coordinate to transform.
+    Output<Vec3f> result = {"result"}; ///< Transformed coordinate.
+
+    AbstractShaderNode* copy(AbstractNodeContainer* target) const override {
+        return target->add(std::unique_ptr<CoordinateTransform>(new CoordinateTransform(target, *this)));
+    }
+    NodeStageValidity stageValidity() const override { return NodeStageValidity::VERTEX | NodeStageValidity::FRAGMENT; }
+    void receive(AbstractShaderNodeVisitor* visitor) override { visitor->visit(this); }
+};
+
+/// @brief The shaded surface position in world or view space after vertex displacement.
+class SurfacePosition : public AbstractShaderNode {
+    template <typename T> friend class NodeFactory;
+
+    SurfacePosition(AbstractNodeContainer* graph, VectorSpace space)
+        : AbstractShaderNode(graph, space == VectorSpace::World ? "World Position" : "View Position"), space(space) {
+        if (space != VectorSpace::World && space != VectorSpace::View)
+            throw std::invalid_argument("surface position supports world or view space");
+    }
+
+    SurfacePosition(AbstractNodeContainer* graph, const SurfacePosition& other)
+        : AbstractShaderNode(graph, other.name()), space(other.space), position(other.position) {}
+
+public:
+    const VectorSpace space; ///< Space of the position.
+    Output<Vec3f> position = {"position"}; ///< Interpolated surface position.
+
+    AbstractShaderNode* copy(AbstractNodeContainer* target) const override {
+        return target->add(std::unique_ptr<SurfacePosition>(new SurfacePosition(target, *this)));
+    }
+    NodeStageValidity stageValidity() const override { return NodeStageValidity::FRAGMENT; }
+    void receive(AbstractShaderNodeVisitor* visitor) override { visitor->visit(this); }
 };
 
 /// @brief Terminal node representing the vertex position output from the vertex
@@ -1402,11 +1589,12 @@ public:
 template <typename Value>
 class VertexAttributeBinding : public BindingNode {
     template<typename T> friend class NodeFactory;
-    VertexAttributeBinding(AbstractNodeContainer* graph, std::string_view name) 
-        : BindingNode(graph, std::string("vertex:") + std::string(name)) { m_name = name; }
+    VertexAttributeBinding(AbstractNodeContainer* graph, std::string_view name, bool raw = false)
+        : BindingNode(graph, std::string("vertex:") + std::string(name)), raw(raw) { m_name = name; }
     VertexAttributeBinding(AbstractNodeContainer* graph, const VertexAttributeBinding& other)
-        : BindingNode(graph, other.name()) { m_name = other.m_name; }
+        : BindingNode(graph, other.name()), raw(other.raw) { m_name = other.m_name; }
 public:
+    const bool raw; ///< Interpolate without an automatic object-to-world transform.
     /// @brief Value of the parameter
     Output<Value> value = {"value"};
     AbstractShaderNode* copy(AbstractNodeContainer* target) const override {
@@ -1682,13 +1870,30 @@ public:
         return n;
     }
 
-    /// @brief Convert a vector in local (model) space to world space
-    /// @param vector Input vector
+    /// @brief Convert a normal in local (model) space to world space
+    /// @param vector Input normal
     /// @return Reference to output pin
     inline OutputRef<Vec3f> localToWorld(OutputRef<Vec3f> vector) {
         auto ltw = add<LocalToWorld>();
         ltw->local = vector;
         return &ltw->world;
+    }
+
+    /// Read the original mesh position in object space.
+    inline OutputRef<Vec3f> objectPosition() { return vertexAttr<Vec3f>("position", true); }
+
+    /// Read the shaded surface position in world space in a fragment shader.
+    inline OutputRef<Vec3f> worldPosition() { return &add<SurfacePosition>(VectorSpace::World)->position; }
+
+    /// Read the shaded surface position in view space in a fragment shader.
+    inline OutputRef<Vec3f> viewPosition() { return &add<SurfacePosition>(VectorSpace::View)->position; }
+
+    /// Transform a 3-vector between object, world, or view space.
+    template <typename T>
+    OutputRef<Vec3f> transformCoordinate(T value, VectorSpace source, VectorSpace target, VectorTransform kind) {
+        auto* node = add<CoordinateTransform>(source, target, kind);
+        attach(node->value, value);
+        return &node->result;
     }
 
     /// @brief Get the camera position in world space
@@ -1747,8 +1952,17 @@ public:
     /// @param name Name of the attribute
     /// @return A pointer to an output providing the attribute value
     template <typename T>
-    inline OutputRef<T> vertexAttr(std::string_view name) {
-        return &add<VertexAttributeBinding<T>>(name)->value;
+    inline OutputRef<T> vertexAttr(std::string_view name, bool raw = false) {
+        return &add<VertexAttributeBinding<T>>(name, raw)->value;
+    }
+
+    /// Apply a typed shader intrinsic. Arguments of vector intrinsics share the result type.
+    template <typename T, typename... Args>
+    OutputRef<T> intrinsic(Intrinsic function, Args... values) {
+        auto* node = add<TypedIntrinsic<T, sizeof...(Args)>>(function);
+        std::size_t i = 0;
+        (attach(node->arguments[i++], values), ...);
+        return &node->result;
     }
 
     /// @brief Create a constant float value

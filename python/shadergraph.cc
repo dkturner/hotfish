@@ -156,6 +156,34 @@ Value binary(const std::shared_ptr<GraphData>& graph, BinaryOperator op, py::han
     });
 }
 
+template <std::size_t Arity>
+Value intrinsic(const std::shared_ptr<GraphData>& graph, Intrinsic operation,
+                const std::array<py::handle, Arity>& sources) {
+    const bool vectorOnly = operation == Intrinsic::normalize || operation == Intrinsic::reflect ||
+                            operation == Intrinsic::cross;
+    std::string_view type = "float";
+    for (const auto& source : sources) {
+        const auto operand = typeOf(source);
+        if ((vectorOnly && operand == "float") || (operation == Intrinsic::cross && operand != "vec3"))
+            throw py::type_error(std::string(IntrinsicNode::signature(operation).name) +
+                                 (operation == Intrinsic::cross ? " requires 3-vectors" : " requires vectors"));
+        if (operand == "float")
+            continue;
+        if (type != "float" && type != operand)
+            throw py::type_error("shader intrinsic arguments must have matching vector widths");
+        type = operand;
+    }
+    return numericType(type, [&]<typename T> {
+        std::array<Argument<T>, Arity> args;
+        for (std::size_t i = 0; i < Arity; ++i)
+            args[i] = arithmeticArg<T>(graph, sources[i]);
+        auto* node = graph->graph.add<TypedIntrinsic<T, Arity>>(operation);
+        for (std::size_t i = 0; i < Arity; ++i)
+            assign(*graph, node->arguments[i], args[i]);
+        return Value{graph, &node->result};
+    });
+}
+
 void checkName(std::string_view name) {
     const auto letter = [](char c) { return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_'; };
     if (name.empty() || !letter(name.front()) ||
@@ -246,7 +274,7 @@ public:
         });
     }
 
-    Value attribute(const std::string& name, const std::optional<std::string>& type) {
+    Value attribute(const std::string& name, const std::optional<std::string>& type, bool raw) {
         checkName(name);
         auto attr = VertexParameter(glType<Vec3f>(), name);
         if (name == "position") attr = VertexParameter::position();
@@ -259,8 +287,13 @@ public:
             attr.type = numericType(*type, []<typename T> { return glType<T>(); });
         addAttribute(*data, attr);
         return numericType(attr.type.baseType, [&]<typename T> {
-            return Value{data, data->graph.vertexAttr<T>(name).output};
+            return Value{data, data->graph.vertexAttr<T>(name, raw).output};
         });
+    }
+
+    Value objectPosition() {
+        addAttribute(*data, VertexParameter::position());
+        return {data, data->graph.objectPosition().output};
     }
 
     Value texture(const std::string& slot, py::handle uv, py::handle fallback) {
@@ -366,6 +399,10 @@ void bindShaderGraph(py::module_& module, py::class_<Scene>& scene) {
     using namespace pybind11::literals;
     using Policy = py::return_value_policy;
 
+    py::enum_<VectorSpace>(module, "ShaderSpace", "Coordinate spaces for shader transforms.")
+        .value("OBJECT", VectorSpace::Object)
+        .value("WORLD", VectorSpace::World)
+        .value("VIEW", VectorSpace::View);
     auto value = py::class_<Value>(module, "ShaderValue", "A typed output from a shader node.");
     value.def_property_readonly("type", &Value::type)
         .def("__getitem__", [](const Value& value, int index) {
@@ -396,13 +433,52 @@ void bindShaderGraph(py::module_& module, py::class_<Scene>& scene) {
             return binary(graph.data, op, a, b);
         }, "a"_a, "b"_a);
     }
+    for (auto operation : {Intrinsic::floor, Intrinsic::fract, Intrinsic::fwidth, Intrinsic::normalize}) {
+        graph.def(IntrinsicNode::signature(operation).name.data(), [operation](PythonShaderGraph& graph, py::handle x) {
+            return intrinsic(graph.data, operation, std::array{x});
+        }, "value"_a);
+    }
+    for (auto [name, kind, doc] : {
+             std::tuple{"transform_point", VectorTransform::Point, "Transform a 3D point including translation."},
+             {"transform_direction", VectorTransform::Vector, "Transform a 3D direction using the linear matrix."},
+             {"transform_normal", VectorTransform::Covector, "Transform a normal using the inverse transpose."}}) {
+        graph.def(name, [kind](PythonShaderGraph& graph, py::handle value, VectorSpace source, VectorSpace target) {
+            const auto input = read<Vec3f>(graph.data, value);
+            auto* node = graph.data->graph.add<CoordinateTransform>(source, target, kind);
+            assign(*graph.data, node->value, input);
+            return Value{graph.data, &node->result};
+        }, "value"_a, "source"_a = VectorSpace::Object, "target"_a = VectorSpace::World, doc);
+    }
 
     graph.def(py::init<>())
         .def("constant", &PythonShaderGraph::constant, "value"_a)
         .def("param", &PythonShaderGraph::param, "name"_a, "default"_a,
              "Declare a material parameter. Its type is inferred from its default value.")
-        .def("attribute", &PythonShaderGraph::attribute, "name"_a, "type"_a = py::none(),
-             "Read a vertex attribute. Built-in attribute names infer a type.")
+        .def("attribute", &PythonShaderGraph::attribute, "name"_a, "type"_a = py::none(), py::kw_only(), "raw"_a = false,
+             "Read a vertex attribute. Raw attributes keep their original coordinates in the fragment shader.")
+        .def("object_position", &PythonShaderGraph::objectPosition, "Read the original mesh position in object space.")
+        .def("world_position", [](PythonShaderGraph& g) { return Value{g.data, g.data->graph.worldPosition().output}; },
+             "Read the shaded surface position in world space in the fragment shader.")
+        .def("view_position", [](PythonShaderGraph& g) { return Value{g.data, g.data->graph.viewPosition().output}; },
+             "Read the shaded surface position in view space in the fragment shader.")
+        .def("mod", [](PythonShaderGraph& g, py::handle value, py::handle divisor) {
+            return intrinsic(g.data, Intrinsic::mod, std::array{value, divisor});
+        }, "value"_a, "divisor"_a, "Compute GLSL floor-based modulo.")
+        .def("clamp", [](PythonShaderGraph& g, py::handle value, py::handle lower, py::handle upper) {
+            return intrinsic(g.data, Intrinsic::clamp, std::array{value, lower, upper});
+        }, "value"_a, "lower"_a, "upper"_a)
+        .def("step", [](PythonShaderGraph& g, py::handle edge, py::handle value) {
+            return intrinsic(g.data, Intrinsic::step, std::array{edge, value});
+        }, "edge"_a, "value"_a)
+        .def("smoothstep", [](PythonShaderGraph& g, py::handle edge0, py::handle edge1, py::handle value) {
+            return intrinsic(g.data, Intrinsic::smoothstep, std::array{edge0, edge1, value});
+        }, "edge0"_a, "edge1"_a, "value"_a)
+        .def("cross", [](PythonShaderGraph& g, py::handle a, py::handle b) {
+            return intrinsic(g.data, Intrinsic::cross, std::array{a, b});
+        }, "a"_a, "b"_a)
+        .def("reflect", [](PythonShaderGraph& g, py::handle incident, py::handle normal) {
+            return intrinsic(g.data, Intrinsic::reflect, std::array{incident, normal});
+        }, "incident"_a, "normal"_a, "Reflect an incident vector about a unit normal.")
         .def("texture", &PythonShaderGraph::texture, "slot"_a, "uv"_a = py::none(),
              "fallback"_a = std::array<float, 4>{1, 1, 1, 1},
              "Sample a named material texture using the given UVs or the texcoord attribute.")

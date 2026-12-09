@@ -99,6 +99,45 @@ with `direct.ShaderType.VERTEX` or `direct.ShaderType.FRAGMENT` to inspect or
 reuse a stage. `program.dot_graph()` returns Graphviz DOT. The
 `barycentric()` node requires fragment shader barycentrics on the device.
 
+Procedural math and coordinates
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+`floor()`, `fract()`, `mod()`, `clamp()`, `step()`, and `smoothstep()` work
+componentwise on floats and vectors. Scalar arguments broadcast across vector
+components. `fwidth()` measures screen-space variation in fragment shaders.
+`normalize()` and `reflect()` take vectors, and `cross()` takes two 3-vectors.
+
+`object_position()` reads the original mesh position in either shader stage.
+`world_position()` and `view_position()` read the shaded surface in the
+fragment stage, including any displacement from `vertex_position()`.
+`transform_point()`, `transform_direction()`, and `transform_normal()` work
+in either stage. They take `ShaderSpace.OBJECT`, `ShaderSpace.WORLD`, or
+`ShaderSpace.VIEW` for their `source` and `target` arguments. The default is
+object to world. Point transforms include translation. Direction transforms
+use the linear matrix. Normal transforms use its inverse transpose. Use
+`attribute("normal", raw=True)` to get an object-space normal for an explicit
+transform. Built-in spatial attributes otherwise convert to world space when
+interpolated into the fragment shader.
+
+This world-space checker uses the screen-space footprint to soften tile edges
+and works on meshes with positions and normals.
+
+.. code-block:: python
+
+   shader = pyscene.ShaderGraph()
+   world = shader.world_position()
+   xy = shader.vec2(world[0], world[1]) * 4
+   cell = shader.floor(xy)
+   parity = shader.mod(cell[0] + cell[1], 2)
+   fraction = shader.fract(xy)
+   edge = shader.min(fraction, 1 - fraction)
+   width = shader.max(shader.fwidth(xy), 0.0001)
+   coverage = shader.smoothstep(0, width, edge)
+   checker = 0.5 + (parity - 0.5) * coverage[0] * coverage[1]
+   color = shader.mix((0.12, 0.18, 0.23), (0.8, 0.65, 0.35), checker)
+   shader.fragment(shader.pbr(color, roughness=0.5))
+   material = scene.add_technique(shader, name="World checker").create_material()
+
 .. _cloth tutorial: ../tutorial/#cloth
 
 .. automodule:: hotfish.pyscene
