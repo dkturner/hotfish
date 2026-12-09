@@ -171,10 +171,14 @@ repeatedly and choose the next command from its current observation.
 
 The `samples/differentiable_walker.py` sample uses a PyTorch controller to
 drive hip and knee motors, and a second network to score the resulting
-motion. It checks alternating support over 1.2 seconds, compares the
-controller gradient with a finite difference over a 180-step training
-window, and checks that an SGD update reduces the loss. Contact transitions
-can make finite-difference comparisons sensitive to the perturbation size.
+motion. It checks alternating support over 1.2 seconds. For training it
+turns recorded feedback observations into commands for a checkpointed
+rollout, compares the controller gradient with a finite difference over
+one gait cycle, and checks that an SGD update reduces the loss. Use
+`--headless` to run just the checks or `--cuda` to keep the controller and
+rollout tensors on a compatible NVIDIA GPU. See :doc:`tensor` for the
+rollout API. Contact transitions can make finite-difference comparisons
+sensitive to the perturbation size.
 This planar solver uses penalty contact and compliant links. The AVBD
 `World` continues to provide forward rigid and deformable simulation.
 

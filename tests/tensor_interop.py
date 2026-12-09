@@ -213,6 +213,105 @@ def check_autodiff(framework, adapter):
         np.testing.assert_allclose(poisson_gradient, 2 * measure * strain**2 * (d_lambda / 2 + d_mu), rtol=2e-5)
 
 
+def check_rollout(framework, cuda, adapter):
+    from contextlib import nullcontext
+    import numpy as np
+
+    device = direct.Device(validation=True, adapter=adapter)
+    ordinal = device.cuda_sharing.device_index if cuda else None
+    if cuda and ordinal is None:
+        raise RuntimeError(device.cuda_sharing.unavailable_reason)
+    position = tensor.input("position", (2, 3))
+    velocity = tensor.input("velocity", (2, 3))
+    command = tensor.input("command", (2, 1))
+    gain = tensor.input("gain", ())
+    v_next = .8 * velocity + gain * command
+    x_next = position + v_next
+    observations = (x_next, v_next[0, 0])
+
+    inputs = (np.arange(6, dtype=np.float32).reshape(2, 3), np.full((2, 3), .25, np.float32),
+              np.arange(14, dtype=np.float32).reshape(7, 2, 1) / 20, np.float32(.5))
+
+    def reference(state, controls, coefficient, stack):
+        x, v = state
+        positions = []
+        for action in controls:
+            v = .8 * v + coefficient * action
+            x = x + v
+            positions.append(x)
+        return x, v, stack(positions)
+
+    if framework == "torch":
+        import torch
+
+        place = torch.device("cpu" if ordinal is None else f"cuda:{ordinal}")
+        stream = nullcontext() if ordinal is None else torch.cuda.stream(torch.cuda.Stream(device=place))
+        with stream:
+            values = tuple(torch.tensor(array, device=place, requires_grad=True) for array in inputs)
+            expected = reference(values[:2], values[2], values[3], torch.stack)
+            reference_gradients = torch.autograd.grad(expected[1].sum() + expected[2].square().mean(), values)
+            single = tensor.as_torch(device, [position, velocity, command, gain], [x_next, v_next], cuda_shared=cuda)
+            one = single(*values[:2], values[2][0], values[3])
+            assert all(result.device == place for result in one)
+            one_grad = torch.autograd.grad(one[0].sum(), values)[2]
+            assert one_grad.device == place
+            torch.testing.assert_close(one_grad[0], torch.full_like(one_grad[0], 1.5))
+            assert not one_grad[1:].any()
+            for interval in (1, 3, None, 20):
+                rollout = tensor.compile_rollout(device, [position, velocity], command, [x_next, v_next],
+                                                 observations=observations, parameters=[gain],
+                                                 checkpoint_interval=interval, cuda_shared=cuda).as_torch()
+                final, trace = rollout(values[:2], values[2], values[3:])
+                rollout(values[:2], values[2][:3] + .1, values[3:])
+                assert all(result.device == place for result in (*final, *trace))
+                for actual, target in zip((*final, trace[0]), expected):
+                    torch.testing.assert_close(actual, target)
+                assert trace[1].shape == (7,)
+                loss = final[1].sum() + trace[0].square().mean()
+                for retain in (True, False):
+                    gradients = torch.autograd.grad(loss, values, retain_graph=retain)
+                    for actual, target in zip(gradients, reference_gradients):
+                        torch.testing.assert_close(actual, target)
+    else:
+        import tensorflow as tf
+
+        with tf.device("/CPU:0" if ordinal is None else f"/GPU:{ordinal}"):
+            values = tuple(tf.Variable(array) for array in inputs)
+            with tf.GradientTape() as tape:
+                expected = reference(values[:2], values[2], values[3], tf.stack)
+                loss = tf.reduce_sum(expected[1]) + tf.reduce_mean(expected[2]**2)
+            reference_gradients = tape.gradient(loss, values)
+            single = tensor.as_tensorflow(device, [position, velocity, command, gain], [x_next, v_next], cuda_shared=cuda)
+            with tf.GradientTape() as tape:
+                one = single(*values[:2], values[2][0], values[3])
+                loss = tf.reduce_sum(one[0])
+            one_grad = tape.gradient(loss, values[2])
+            if cuda:
+                assert all(result.device.endswith(f"GPU:{ordinal}") for result in (*one, one_grad))
+            np.testing.assert_allclose(one_grad[0].numpy(), 1.5)
+            assert not one_grad[1:].numpy().any()
+            rollout = tensor.compile_rollout(device, [position, velocity], command, [x_next, v_next],
+                                             observations=observations, parameters=[gain], checkpoint_interval=3,
+                                             cuda_shared=cuda).as_tensorflow()
+
+            def evaluate(x, v, actions, coefficient):
+                args = (x, v, actions, coefficient)
+                with tf.GradientTape() as tape:
+                    tape.watch(args)
+                    final, trace = rollout((x, v), actions, (coefficient,))
+                    loss = tf.reduce_sum(final[1]) + tf.reduce_mean(trace[0]**2)
+                return (*final, trace[0], *tape.gradient(loss, args))
+
+            graph = tf.function(evaluate, autograph=False, input_signature=[tf.TensorSpec(shape, tf.float32)
+                                for shape in ((2, 3), (2, 3), (None, 2, 1), ())])
+            for callback in (evaluate, graph):
+                result = callback(*(value.read_value() for value in values))
+                if cuda:
+                    assert all(value.device.endswith(f"GPU:{ordinal}") for value in result)
+                for actual, target in zip(result, (*expected, *reference_gradients)):
+                    np.testing.assert_allclose(actual.numpy(), target.numpy(), rtol=2e-5, atol=2e-6)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("framework", choices=["torch", "tensorflow"])
@@ -223,5 +322,7 @@ if __name__ == "__main__":
     print(f"{args.framework} shared tensor test passed ({'CUDA' if args.cuda else 'CPU'})")
     check_autodiff(args.framework, args.adapter)
     print(f"{args.framework} elastic energy and gradients passed")
+    check_rollout(args.framework, args.cuda, args.adapter)
+    print(f"{args.framework} checkpointed rollout and gradients passed ({'CUDA' if args.cuda else 'CPU'})")
     if args.cuda and args.framework == "torch":
         render_round_trip(args.adapter)

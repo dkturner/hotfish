@@ -159,6 +159,13 @@ void Tensor::endExternalAccess() {
     externalBuffer(values).endExternalAccess();
 }
 
+size_t storageBufferAlignment(Device& device) {
+    auto* vulkan = dynamic_cast<IVulkanDevice*>(&device);
+    if (!vulkan)
+        throw std::invalid_argument("tensor storage alignment requires a Vulkan device");
+    return vulkan->vkDeviceProperties()->limits.minStorageBufferOffsetAlignment;
+}
+
 struct ExprNode {
     enum class Kind { input, parameter, constant, literal, binary, gather, select, insert, unsqueeze, sum, norm, scatterSum };
 

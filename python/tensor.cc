@@ -6,6 +6,7 @@
 #include <dlpack/dlpack.h>
 #include <hotfish/geometry.hpp>
 #include <hotfish/tensor.hpp>
+#include <limits>
 #include <pybind11/operators.h>
 #include <pybind11/stl.h>
 
@@ -81,6 +82,43 @@ public:
             return capsule<DLManagedTensorVersioned>({DLPACK_MAJOR_VERSION, minor});
         }
         return capsule<DLManagedTensor>({});
+    }
+
+    void copyCuda(const py::capsule& capsule, size_t width, size_t rows, bool toHotfish) {
+        const auto [type, index] = device();
+        if (type != kDLCUDA || cudaStream)
+            throw py::value_error("a CUDA copy requires blocking external access to CUDA storage");
+        auto* managed = static_cast<DLManagedTensor*>(PyCapsule_GetPointer(capsule.ptr(), "dltensor"));
+        if (!managed)
+            throw py::error_already_set();
+        const auto& external = managed->dl_tensor;
+        const auto& view = owner.cast<const tensor::Tensor&>().view();
+        const auto bytes = view.region().byteSize;
+        const auto code = view.dtype() == DType::float32 ? kDLFloat : kDLUInt;
+        if (!width || !rows || width % 4 || bytes % rows || width > bytes / rows ||
+            external.ndim < 0 || external.ndim > 8 || !external.data || (external.ndim && !external.shape) ||
+            external.device.device_type != kDLCUDA || external.device.device_id != index ||
+            external.dtype.code != code || external.dtype.bits != 32 || external.dtype.lanes != 1 || external.byte_offset % 4)
+            throw py::value_error("the DLPack tensor must match the CUDA device, dtype and copy layout");
+        size_t elements = 1;
+        const auto required = width / 4 * rows;
+        for (int axis = external.ndim - 1; axis >= 0; --axis) {
+            const auto n = external.shape[axis];
+            if (n <= 0 || uint64_t(n) > required / elements ||
+                (external.strides && n > 1 && external.strides[axis] != int64_t(elements)))
+                throw py::value_error("the DLPack tensor must be packed and match the number of copied items");
+            elements *= size_t(n);
+        }
+        if (elements != required || external.byte_offset > std::numeric_limits<std::uintptr_t>::max() -
+                                                          reinterpret_cast<std::uintptr_t>(external.data))
+            throw py::value_error("the DLPack tensor size or byte offset is invalid");
+        auto* pointer = reinterpret_cast<void*>(reinterpret_cast<std::uintptr_t>(external.data) + external.byte_offset);
+        transfer([&](tensor::Tensor&) {
+            if (toHotfish)
+                tensor::copyCudaRows(index, memory.data, bytes / rows, pointer, width, width, rows);
+            else
+                tensor::copyCudaRows(index, pointer, width, memory.data, bytes / rows, width, rows);
+        });
     }
 
 private:
@@ -194,6 +232,8 @@ void bindTensor(py::module_& root) {
         .def("__enter__", &ExternalAccess::open, Policy::reference_internal)
         .def("__exit__", [](ExternalAccess& access, py::object, py::object, py::object) { access.close(); })
         .def("__dlpack_device__", &ExternalAccess::device)
+        .def("_copy_cuda", &ExternalAccess::copyCuda, py::arg("capsule"), py::arg("width"),
+             py::arg("rows"), py::arg("to_hotfish"))
         .def("__dlpack__", [](const ExternalAccess& access, const py::object& stream, std::optional<std::pair<uint32_t, uint32_t>> version,
                              std::optional<std::pair<int, int>> device, std::optional<bool> copy) {
             return access.dlpack(stream, version, device, copy);
@@ -218,6 +258,7 @@ void bindTensor(py::module_& root) {
     module.def("copy_from_image", [](PythonDrawContext& frame, Image& image, const TensorView& destination) {
         frame.get().copyToTensor(image, destination);
     }, HF_DOC(hotfish::DrawContext::copyToTensor), py::arg("frame"), py::arg("image"), py::arg("destination"));
+    module.def("_storage_buffer_alignment", &storageBufferAlignment, py::arg("device"));
 
     py::class_<Expr>(module, "Expr", HF_DOC(hotfish::tensor::Expr))
         .def(py::init<float>(), py::arg("constant"))

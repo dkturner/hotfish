@@ -1,0 +1,156 @@
+# Copyright (c) 2026 David Turner
+# SPDX-License-Identifier: Apache-2.0
+
+from math import prod
+from threading import Lock
+from weakref import WeakKeyDictionary
+
+from .._hotfish.tensor import Tensor, TensorView, _storage_buffer_alignment
+
+
+_device_locks = WeakKeyDictionary()
+_device_locks_guard = Lock()
+
+
+def device_lock(device):
+    # The Vulkan queue and command pool are shared by every bridge on this device.
+    with _device_locks_guard:
+        return _device_locks.setdefault(device, Lock())
+
+
+class Storage:
+    def __init__(self, device, shape, dtype, cuda_shared, *, steps=None):
+        self.shape = tuple(shape)
+        self.dtype = dtype
+        self.width = prod(shape)
+        self.steps = steps
+        if steps is not None:
+            alignment = max(4, _storage_buffer_alignment(device))
+            self.pitch = ((self.width * 4 + alignment - 1) // alignment * alignment) // 4
+            allocation = (steps, self.pitch)
+        else:
+            self.pitch = self.width
+            allocation = shape
+        self.tensor = Tensor(device, allocation, dtype=dtype, host_visible=not cuda_shared, cuda_shared=cuda_shared)
+        self.view = self.tensor.view
+
+    @property
+    def logical_shape(self):
+        return self.shape if self.steps is None else (self.steps, *self.shape)
+
+    def slot(self, index):
+        return TensorView(self.view.buffer, self.shape, offset=index * self.pitch * 4, dtype=self.dtype)
+
+    def unpack(self, array):
+        if self.steps is None:
+            return array
+        return array[:, :self.width].reshape(self.logical_shape)
+
+
+def check_layout(value, shape, dtype):
+    if tuple(value.shape) != shape or value.dtype != dtype:
+        raise ValueError(f"expected Hotfish tensor with shape {shape} and dtype {dtype}")
+
+
+class HostTransfer:
+    cuda_shared = False
+
+    def write(self, storage, value):
+        import numpy as np
+
+        check_layout(value, storage.logical_shape, np.dtype(storage.dtype.name))
+        if storage.steps is not None and storage.pitch != storage.width:
+            array = np.zeros((storage.steps, storage.pitch), dtype=value.dtype)
+            array[:, :storage.width] = value.reshape((storage.steps, storage.width))
+        else:
+            array = np.ascontiguousarray(value)
+        storage.view.buffer.set_data(0, array)
+
+    def read(self, storage):
+        import numpy as np
+
+        data = storage.view.buffer.get_data(0, storage.view.byte_size)
+        array = np.frombuffer(data, dtype=storage.dtype.name).reshape(storage.view.shape)
+        return storage.unpack(array).copy()
+
+
+def cuda_index(device):
+    sharing = device.cuda_sharing
+    if sharing.device_index is None:
+        raise ValueError(f"Hotfish CUDA sharing is unavailable ({sharing.unavailable_reason})")
+    return sharing.device_index
+
+
+class TorchTransfer:
+    cuda_shared = True
+
+    def __init__(self, device, torch):
+        self.torch = torch
+        self.device = torch.device("cuda", cuda_index(device))
+
+    def write(self, storage, value):
+        check_layout(value, storage.logical_shape, getattr(self.torch, storage.dtype.name))
+        if value.device != self.device:
+            raise ValueError(f"Hotfish CUDA inputs must be on {self.device}")
+        stream = self.torch.cuda.current_stream(self.device)
+        with storage.tensor.external_access(stream=stream.cuda_stream) as shared:
+            storage.unpack(self.torch.from_dlpack(shared)).copy_(value.detach())
+
+    def read(self, storage):
+        stream = self.torch.cuda.current_stream(self.device)
+        with storage.tensor.external_access(stream=stream.cuda_stream) as shared:
+            return storage.unpack(self.torch.from_dlpack(shared)).clone(memory_format=self.torch.contiguous_format)
+
+
+class TensorFlowTransfer:
+    cuda_shared = True
+
+    def __init__(self, device, tf):
+        self.tf = tf
+        self.device = f"/GPU:{cuda_index(device)}"
+
+    def write(self, storage, value):
+        check_layout(value, storage.logical_shape, self.tf.as_dtype(storage.dtype.name))
+        # This export also orders the copy after TensorFlow's producer on its own stream.
+        capsule = self.tf.experimental.dlpack.to_dlpack(value)
+        with storage.tensor.external_access() as shared:
+            shared._copy_cuda(capsule, storage.width * 4, storage.steps or 1, True)
+
+    def read(self, storage):
+        tf = self.tf
+        with tf.device(self.device):
+            # The fresh TensorFlow allocation is initialized completely before it is returned.
+            value = tf.raw_ops.Empty(shape=storage.logical_shape, dtype=tf.as_dtype(storage.dtype.name), init=False)
+        capsule = tf.experimental.dlpack.to_dlpack(value)
+        with storage.tensor.external_access() as shared:
+            shared._copy_cuda(capsule, storage.width * 4, storage.steps or 1, False)
+        return value
+
+
+def torch_inputs(transfer, values):
+    if not values or any(value.device != values[0].device for value in values):
+        raise ValueError("Hotfish PyTorch arguments must be on one device")
+    if transfer.cuda_shared:
+        return values
+    return tuple(value.detach().cpu().numpy() for value in values)
+
+
+def torch_outputs(transfer, values, device, torch):
+    if transfer.cuda_shared:
+        return tuple(values)
+    return tuple(torch.from_numpy(value).to(device) for value in values)
+
+
+def tensorflow_call(tf, transfer, callback, args, outputs):
+    dtypes = [tf.as_dtype(dtype.name) for _, dtype in outputs]
+    if transfer.cuda_shared:
+        if tf.executing_eagerly():
+            results = callback(*args)
+        else:
+            with tf.device(transfer.device):
+                results = tf.py_function(callback, args, dtypes)
+    else:
+        results = tf.numpy_function(callback, args, dtypes)
+    for result, (shape, _) in zip(results, outputs):
+        result.set_shape(shape)
+    return tuple(results)

@@ -43,10 +43,9 @@ PyTorch and TensorFlow
 expressions into callables for PyTorch autograd and TensorFlow `GradientTape`.
 Inputs have the declared shapes and types. Pass a scalar parameter as a
 float32 scalar tensor. A callable returns one tensor for a single output and
-a tuple for multiple outputs. Vulkan does the computation and the bridge
-copies values through host-visible storage. Both adapters expose first-order
-gradients. TensorFlow supports eager execution and process-local `tf.function`
-execution with its Python runtime.
+a tuple for multiple outputs. Vulkan does the computation. The default bridge
+copies through host-visible storage. Both adapters expose first-order gradients.
+TensorFlow supports eager execution and process-local `tf.function` execution.
 
 .. code-block:: python
 
@@ -65,6 +64,57 @@ execution with its Python runtime.
    with tf.GradientTape() as tape:
        result = fn(value)
    gradient = tape.gradient(result, value)
+
+Checkpointed rollouts
+---------------------
+
+`compile_rollout()` compiles one functional step into a reusable rollout.
+State, actions, and parameters are float32 tensor declarations. Enable a
+batch dimension in the step expressions to simulate independent environments.
+The action sequence adds a leading time axis to the declared action shape.
+Each optional observation expression evaluates inside the step and returns
+a trajectory with leading time. The callable returns `(final_state, observations)`
+with each part a tuple. A rollout accepts one or more timesteps.
+
+.. code-block:: python
+
+   state = tensor.input("state", (8, 3))
+   action = tensor.input("action", (8, 3))
+   gain = tensor.input("gain", ())
+   next_state = state + gain * action
+   program = tensor.compile_rollout(
+       device, (state,), action, (next_state,), parameters=(gain,),
+       observations=(next_state,),
+   )
+   rollout = program.as_torch()
+   final_state, (trajectory,) = rollout((initial_state,), actions, (gain_value,))
+   trajectory.square().mean().backward()
+
+The same program can be used with `program.as_tensorflow()`. Reverse mode
+propagates cotangents from the final state and any observations into the
+initial state, actions, and parameters. Intermediate states are rebuilt in
+blocks from saved checkpoints using the forward program. The default interval
+is approximately the square root of the number of steps. Set
+`checkpoint_interval` to trade saved states for recomputation. Action sequences
+and returned observations occupy storage proportional to the number of steps.
+PyTorch retains the checkpoints from the forward pass. TensorFlow reconstructs
+them from the original inputs in its backward callback.
+
+CUDA-resident framework integration
+-----------------------------------
+
+Pass `cuda_shared=True` to `as_torch()`, `as_tensorflow()`, or
+`compile_rollout()` to keep inputs, outputs, and gradients on a CUDA GPU.
+The framework tensors and the Vulkan device must use the same NVIDIA adapter.
+Check `device.cuda_sharing` for its CUDA device index. Declare scalars as
+`input(name, ())` so the bridge can pass them in GPU buffers.
+
+Vulkan works on shared allocations. Device-to-device copies at the framework
+boundary keep returned tensors independent from scratch storage. PyTorch orders
+the handoffs on its current CUDA stream. TensorFlow uses blocking DLPack
+handoffs and supports eager or process-local `tf.function` execution. A rollout
+reuses Vulkan buffers for the state between timesteps and transfers data across
+the framework boundary at the beginning and end of each pass.
 
 Sharing GPU data
 ----------------

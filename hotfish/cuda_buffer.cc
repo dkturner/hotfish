@@ -3,6 +3,7 @@
 
 #define HOTFISH_SAUCE
 #include "common.hpp"
+#include <hotfish/tensor.hpp>
 
 #if defined(BUILD_CUDA_SUPPORT) && defined(__linux__)
 #include <cuda_runtime_api.h>
@@ -259,5 +260,16 @@ std::unique_ptr<CudaSharedAllocation> _allocateCudaSharedBuffer(IVulkanDevice& d
     return std::make_unique<LinuxCudaAllocation>(device, info);
 #else
     throw std::runtime_error("CUDA-shared buffers require a Linux build with HOTFISH_ENABLE_CUDA enabled");
+#endif
+}
+
+void hotfish::tensor::copyCudaRows(int cudaDevice, void* destination, size_t destinationPitch,
+                                  const void* source, size_t sourcePitch, size_t width, size_t rows) {
+#if defined(BUILD_CUDA_SUPPORT) && defined(__linux__)
+    DeviceScope select(cudaDevice);
+    checkCuda(cudaMemcpy2D(destination, destinationPitch, source, sourcePitch, width, rows, cudaMemcpyDeviceToDevice),
+              "copying tensor rows on CUDA");
+#else
+    throw std::runtime_error("CUDA tensor copies require a Linux build with HOTFISH_ENABLE_CUDA enabled");
 #endif
 }

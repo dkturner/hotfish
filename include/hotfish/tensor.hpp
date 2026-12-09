@@ -77,6 +77,13 @@ private:
     TensorView values;
 };
 
+/// Byte alignment required for compute storage buffer offsets on this device.
+HOTFISH_PUBLIC size_t storageBufferAlignment(Device& device);
+
+/// Copy rows between CUDA allocations during external access. The caller owns both allocations.
+HOTFISH_PUBLIC void copyCudaRows(int cudaDevice, void* destination, size_t destinationPitch,
+                                const void* source, size_t sourcePitch, size_t width, size_t rows);
+
 /// Sample a signed distance grid directly from Vulkan tensor buffers.
 class SignedDistanceSampler {
 public:

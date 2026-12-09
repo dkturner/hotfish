@@ -4,7 +4,7 @@
 """Train a PyTorch controller through Hotfish dynamics and replay its walker."""
 
 import argparse
-from math import cos, hypot, isclose, sin, tau
+from math import ceil, cos, hypot, isclose, sin, tau
 from time import perf_counter
 
 from hotfish import direct, geom, physics, pyscene, tensor
@@ -16,6 +16,7 @@ from torch import nn
 TORSO, HIP, LEFT_KNEE, LEFT_FOOT, RIGHT_KNEE, RIGHT_FOOT = range(6)
 DT = 1 / 300
 BATCH = 2
+STRIDE_HZ = 1.56
 
 
 def walker():
@@ -55,21 +56,18 @@ def networks():
     return policy, readout
 
 
-def simulate(step, policy, initial, phases, *, trace=False):
+def simulate(step, policy, initial, phases):
     positions, velocities = initial
-    history = [positions] if trace else None
+    history, feedback = [positions], []
     for phase in phases:
         tilt = positions[TORSO, :, 0] - positions[HIP, :, 0]
         tilt_rate = velocities[TORSO, :, 0] - velocities[HIP, :, 0]
         observation = torch.cat((phase.expand(BATCH, 2), tilt[:, None], tilt_rate[:, None]), dim=1)
         commands = policy(observation).T
         positions, velocities = step(positions, velocities, commands)
-        if history is not None:
-            history.append(positions)
-    if history is not None:
-        return torch.stack(history)
-    return torch.stack((positions[HIP, :, 0] - initial[0][HIP, :, 0], velocities[HIP, :, 0],
-                        positions[HIP, :, 1] - initial[0][HIP, :, 1]), dim=1)
+        history.append(positions)
+        feedback.append(observation)
+    return torch.stack(history), torch.stack(feedback)
 
 
 def check_gait(trace):
@@ -90,9 +88,13 @@ def check_gait(trace):
     return distance, switches
 
 
-def train_check(step, policy, readout, initial, phases):
+def train_check(rollout, policy, readout, initial, feedback):
     def evaluate():
-        return readout(simulate(step, policy, initial, phases))
+        commands = policy(feedback).transpose(1, 2)
+        _, (hip, horizontal_speed) = rollout(initial, commands)
+        displacement = hip - initial[0][HIP]
+        observation = torch.stack((displacement[..., 0], horizontal_speed, displacement[..., 1]), dim=-1)
+        return readout(observation)
 
     with torch.no_grad():
         target = evaluate() + .05
@@ -214,6 +216,7 @@ def play_walker(trace, validation, frame_limit):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--validation", action="store_true", help="Enable Vulkan validation")
+    parser.add_argument("--cuda", action="store_true", help="Keep simulation and controller tensors on one NVIDIA GPU")
     playback = parser.add_mutually_exclusive_group()
     playback.add_argument("--headless", action="store_true", help="Run the checks without opening a window")
     playback.add_argument("--frames", type=int, help="Close the replay after this many rendered frames")
@@ -222,27 +225,40 @@ def main():
         parser.error("--frames must be positive")
 
     device = direct.Device(validation=args.validation)
+    if args.cuda:
+        ordinal = device.cuda_sharing.device_index
+        if ordinal is None:
+            parser.error(device.cuda_sharing.unavailable_reason)
+        torch_device = torch.device("cuda", ordinal)
+    else:
+        torch_device = torch.device("cpu")
     model = walker()
-    rest = torch.tensor(model.rest_positions, dtype=torch.float32)
+    rest = torch.tensor(model.rest_positions, dtype=torch.float32, device=torch_device)
     positions = rest[:, None, :].expand(-1, BATCH, -1)
     velocities = torch.zeros_like(positions)
-    velocities[:, :, 0] = torch.tensor([.145, .155])
+    velocities[:, :, 0] = rest.new_tensor([.145, .155])
     initial = positions, velocities
     x = tensor.input("positions", tuple(positions.shape))
     v = tensor.input("velocities", tuple(velocities.shape))
     action = tensor.input("commands", (model.action_count, BATCH))
-    step = tensor.as_torch(device, [x, v, action], model.step(x, v, action, DT))
-    phases = torch.tensor([(sin(tau*1.56*i*DT), cos(tau*1.56*i*DT)) for i in range(360)], dtype=torch.float32)
+    next_state = model.step(x, v, action, DT)
+    step = tensor.as_torch(device, [x, v, action], next_state, cuda_shared=args.cuda)
+    phases = rest.new_tensor([(sin(tau*STRIDE_HZ*i*DT), cos(tau*STRIDE_HZ*i*DT)) for i in range(360)])
     policy, readout = networks()
+    policy.to(torch_device)
+    readout.to(torch_device)
 
     with torch.no_grad():
-        trace = simulate(step, policy, initial, phases, trace=True)
+        trace, feedback = simulate(step, policy, initial, phases)
     distance, switches = check_gait(trace)
     print(f"Hip travel over {len(phases) * DT:g} s (m)  {[round(float(x), 3) for x in distance]}")
     print(f"Foot support switches  {switches}")
-    training_phases = phases[:180]
-    analytic, numerical, before, after = train_check(step, policy, readout, initial, training_phases)
-    print(f"Policy gradient over {len(training_phases)} steps  {analytic:.6g} (finite difference {numerical:.6g})")
+    observations = (next_state[0][HIP], next_state[1][HIP, :, 0])
+    rollout = tensor.compile_rollout(device, (x, v), action, next_state, observations=observations,
+                                    cuda_shared=args.cuda).as_torch()
+    training_feedback = feedback[:ceil(1 / (STRIDE_HZ * DT))]
+    analytic, numerical, before, after = train_check(rollout, policy, readout, initial, training_feedback)
+    print(f"Policy gradient over {len(training_feedback)} steps  {analytic:.6g} (finite difference {numerical:.6g})")
     print(f"Loss after one SGD update  {before:.6g} → {after:.6g}")
     if not args.headless:
         play_walker(trace, args.validation, args.frames)

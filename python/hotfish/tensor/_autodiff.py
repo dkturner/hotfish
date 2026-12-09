@@ -1,65 +1,65 @@
 # Copyright (c) 2026 David Turner
 # SPDX-License-Identifier: Apache-2.0
 
-from threading import Lock
-
 from .. import DType
-from .._hotfish.tensor import Tensor, compile, input, vjp
+from .._hotfish.tensor import compile, input, vjp
+from ._transfer import (HostTransfer, Storage, TensorFlowTransfer, TorchTransfer, check_layout, device_lock,
+                        tensorflow_call, torch_inputs, torch_outputs)
+
+
+def auxiliary_inputs(inputs, outputs, prefix):
+    names = {expr.name for expr in inputs}
+    while any(name.startswith(prefix) for name in names):
+        prefix = "@" + prefix
+    return tuple(input(f"{prefix}{i}", expr.shape) for i, expr in enumerate(outputs))
 
 
 class _Invocation:
-    def __init__(self, device, inputs, outputs):
-        import numpy as np
-
+    def __init__(self, device, inputs, outputs, transfer):
         self.device = device
-        self.program = compile(device, inputs, outputs)
-        self.inputs = [None if expr.is_parameter else self._storage(expr) for expr in inputs]
-        self.outputs = [self._storage(expr) for expr in outputs]
+        self.transfer = transfer
+        self.lock = device_lock(device)
+        with self.lock:
+            self.program = compile(device, inputs, outputs)
+            self.inputs = [None if expr.is_parameter else Storage(device, expr.shape, expr.dtype, transfer.cuda_shared)
+                           for expr in inputs]
+            self.outputs = [Storage(device, expr.shape, expr.dtype, transfer.cuda_shared) for expr in outputs]
         self.output_views = [storage.view for storage in self.outputs]
-        self.input_specs = [(tuple(expr.shape), np.dtype(expr.dtype.name)) for expr in inputs]
-        self.output_specs = [(tuple(expr.shape), np.dtype(expr.dtype.name)) for expr in outputs]
-        self.lock = Lock()
-
-    def _storage(self, expr):
-        return Tensor(self.device, expr.shape, dtype=expr.dtype, host_visible=True)
+        self.input_specs = [(tuple(expr.shape), expr.dtype) for expr in inputs]
+        self.output_specs = [(tuple(expr.shape), expr.dtype) for expr in outputs]
 
     def __call__(self, *arrays):
-        import numpy as np
-
         if len(arrays) != len(self.inputs):
             raise ValueError(f"expected {len(self.inputs)} Hotfish arguments, got {len(arrays)}")
         with self.lock:
             bindings = []
             for array, (shape, dtype), storage in zip(arrays, self.input_specs, self.inputs):
-                if array.shape != shape or array.dtype != dtype:
-                    raise ValueError(f"expected Hotfish input with shape {shape} and dtype {dtype}")
                 if storage is None:
+                    import numpy as np
+
+                    check_layout(array, shape, np.dtype(dtype.name))
                     bindings.append(float(array))
                 else:
-                    view = storage.view
-                    view.buffer.set_data(view.offset, np.ascontiguousarray(array))
-                    bindings.append(view)
+                    self.transfer.write(storage, array)
+                    bindings.append(storage.view)
             self.program.run(self.device, bindings, self.output_views)
-            return tuple(np.frombuffer(view.buffer.get_data(view.offset, view.byte_size), dtype)
-                         .copy().reshape(shape) for view, (shape, dtype) in zip(self.output_views, self.output_specs))
+            return tuple(self.transfer.read(storage) for storage in self.outputs)
 
 
 class _DifferentiableProgram:
-    def __init__(self, device, inputs, outputs):
+    def __init__(self, device, inputs, outputs, transfer):
         inputs, outputs = tuple(inputs), tuple(outputs)
         if not inputs or not outputs or any(expr.dtype != DType.float32 for expr in outputs):
             raise ValueError("a differentiable Hotfish program needs inputs and float32 outputs")
-        self.forward = _Invocation(device, inputs, outputs)
+        if transfer.cuda_shared and any(expr.is_parameter for expr in inputs):
+            raise ValueError("CUDA-shared programs use tensor.input(name, ()) for scalar inputs")
+        self.forward = _Invocation(device, inputs, outputs, transfer)
         self.targets = [index for index, expr in enumerate(inputs) if expr.dtype == DType.float32]
         self.backward = None
         if self.targets:
-            names = {expr.name for expr in inputs}
-            prefix = "@hotfish/cotangent/"
-            while any(name.startswith(prefix) for name in names):
-                prefix = "@" + prefix
-            cotangents = tuple(input(f"{prefix}{i}", expr.shape) for i, expr in enumerate(outputs))
+            cotangents = auxiliary_inputs(inputs, outputs, "@hotfish/cotangent/")
             gradients = vjp(outputs, [inputs[index] for index in self.targets], cotangents)
-            self.backward = _Invocation(device, inputs + cotangents, gradients)
+            self.backward = _Invocation(device, inputs + cotangents, gradients, transfer)
 
     def expand_gradients(self, gradients):
         result = [None] * len(self.forward.inputs)
@@ -68,49 +68,45 @@ class _DifferentiableProgram:
         return tuple(result)
 
 
-def as_torch(device, inputs, outputs):
+def as_torch(device, inputs, outputs, *, cuda_shared=False):
     """Compile a Hotfish expression program as a first-order PyTorch callable."""
     import torch
     from torch.autograd.function import once_differentiable
 
-    program = _DifferentiableProgram(device, inputs, outputs)
+    transfer = TorchTransfer(device, torch) if cuda_shared else HostTransfer()
+    program = _DifferentiableProgram(device, inputs, outputs, transfer)
 
     class HotfishFunction(torch.autograd.Function):
         @staticmethod
         def forward(ctx, *args):
-            if not args or any(arg.device != args[0].device for arg in args):
-                raise ValueError("Hotfish PyTorch arguments must be on one device")
-            result = program.forward(*(arg.detach().cpu().numpy() for arg in args))
+            result = program.forward(*torch_inputs(transfer, args))
             ctx.save_for_backward(*args)
-            tensors = tuple(torch.from_numpy(array).to(args[0].device) for array in result)
+            tensors = torch_outputs(transfer, result, args[0].device, torch)
             return tensors[0] if len(tensors) == 1 else tensors
 
         @staticmethod
         @once_differentiable
         def backward(ctx, *cotangents):
             args = ctx.saved_tensors
-            arrays = (arg.detach().cpu().numpy() for arg in (*args, *cotangents))
-            gradients = program.backward(*arrays)
-            return program.expand_gradients(torch.from_numpy(array).to(args[0].device) for array in gradients)
+            gradients = program.backward(*torch_inputs(transfer, (*args, *cotangents)))
+            return program.expand_gradients(torch_outputs(transfer, gradients, args[0].device, torch))
 
     return HotfishFunction.apply
 
 
-def as_tensorflow(device, inputs, outputs):
+def as_tensorflow(device, inputs, outputs, *, cuda_shared=False):
     """Compile a Hotfish expression program as a first-order TensorFlow callable."""
     import tensorflow as tf
 
-    program = _DifferentiableProgram(device, inputs, outputs)
+    transfer = TensorFlowTransfer(device, tf) if cuda_shared else HostTransfer()
+    program = _DifferentiableProgram(device, inputs, outputs, transfer)
 
     def invoke(execution, args):
         specs = execution.input_specs
         if len(args) != len(specs):
             raise ValueError(f"expected {len(specs)} Hotfish arguments, got {len(args)}")
         args = [tf.ensure_shape(arg, shape) for arg, (shape, _) in zip(args, specs)]
-        results = tf.numpy_function(execution, args, [tf.as_dtype(dtype) for _, dtype in execution.output_specs])
-        for result, (shape, _) in zip(results, execution.output_specs):
-            result.set_shape(shape)
-        return tuple(results)
+        return tensorflow_call(tf, transfer, execution, args, execution.output_specs)
 
     @tf.custom_gradient
     def hotfish_function(*args):
