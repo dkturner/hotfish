@@ -16,6 +16,7 @@ INTRO = ("teapot.py", "teapot.obj", "canvas_panel.py", "panel.xml", "panel.css",
          "scene_gallery.py", "scene_independent.py", "tensor_scale.py", "tensor_teapot.py", "torch_teapot.py")
 CLOTH = [EXAMPLES / name for name in ("cloth.py", "cloth_collision.py", "cloth_walk.py")]
 CLOTH.append(ROOT / "samples" / "cloth_collision.comp")
+CLOTH_TUTORIAL = [*CLOTH, EXAMPLES / "cloth_ogc.py", EXAMPLES / "cloth_ogc.comp"]
 SHOWCASE = ("showcase.py", "showcase.xml", "showcase.css", "showcase_rig.py")
 WALK_FILES = ("demo.py", "train.py", "view.py", "walker.py", "hud.xml", "hud.css", "README.md")
 FIELD_FILES = ("neural_field.py", "panel.xml", "panel.css", "field.vert", "field.frag", "README.md")
@@ -29,9 +30,15 @@ Run these commands from the extracted folder:
     python cloth.py --stage fall
     python cloth.py
 
+Run the Offset Geometric Contact example with a sphere or try cloth self-contact
+in the fold stage. Both commands use procedural assets.
+
+    python cloth_ogc.py
+    python cloth_ogc.py --stage fold
+
 Middle mouse drag orbits the camera. Scroll to zoom.
-To use the C++ sample's character, pass --character followed by the path to
-basic-male-cc.blend in the repository's samples folder. Keep the original
+Both scripts accept --character with the path to basic-male-cc.blend in the
+repository's samples folder. Keep the original
 basic-male-collision.sdf beside the model, or give its path with --fields.
 Pass --bake-fields to bake bone-local colliders directly from the model.
 Use --show-colliders to start with the collider surfaces visible. Space toggles
@@ -79,9 +86,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true", help="Verify archive contents without repacking")
     check = parser.parse_args().check
-    package_archive("hotfish-cloth.zip", CLOTH, CLOTH_HELP, check=check)
+    package_archive("hotfish-cloth.zip", CLOTH_TUTORIAL, CLOTH_HELP, check=check)
     walk = ROOT / "samples" / "learn_to_walk"
-    package_archive("hotfish-tutorial.zip", [*(EXAMPLES / name for name in INTRO), *CLOTH],
+    package_archive("hotfish-tutorial.zip", [*(EXAMPLES / name for name in INTRO), *CLOTH_TUTORIAL],
                     "Run python teapot.py from this folder to start the tutorial.\n"
                     "See learn_to_walk/README.md for the live walking demo setup.\n\n" + CLOTH_HELP, check=check,
                     extra_sources=((f"learn_to_walk/{name}", walk / name) for name in WALK_FILES))

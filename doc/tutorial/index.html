@@ -825,7 +825,7 @@ if __name__ == &quot;__main__&quot;:
 <p class="checkpoint"><strong>What you should see.</strong> The character walks in place. The fabric falls onto the moving body and slides as the joints move.</p>
   <p>For a repeatable run, use <code>--frames 120</code>. That advances the simulation by two seconds at a fixed 60 displayed frames per second, regardless of how long those frames took to compute.</p>
   <p>Compare the Python implementation with <a href="https://github.com/dkturner/hotfish/blob/main/samples/cloth.cc">the C++ cloth sample</a> and the <code>cloth_collision.comp</code> shader you saved in the previous lesson. Try lowering the diagonal spring stiffness in <code>make_springs()</code> and watch how the grid changes shape on contact.</p>
-  <p>Download the <a href="hotfish-cloth.zip" download>finished cloth simulation (.zip)</a> for comparison, or get <a href="hotfish-tutorial.zip" download>all tutorial examples (.zip)</a>.</p>
+  <p>Both downloads include the finished cloth simulation and the Offset Geometric Contact example. Run <code>python cloth_ogc.py --stage fold</code> from the extracted folder to see a sheet fold onto itself. <a href="hotfish-cloth.zip" download>Download the cloth examples (.zip)</a> or <a href="hotfish-tutorial.zip" download>download all tutorial examples (.zip)</a>.</p>
 </section>
 <footer class="chapter-footer lesson-nav">
   <a class="previous-lesson" href="#cloth-contact">Back to forces and contact</a>
