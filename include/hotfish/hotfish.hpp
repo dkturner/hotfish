@@ -444,6 +444,7 @@ enum class BufferUsageFlag : uint32_t {
     Storage = 0x00020,   ///< Storage buffer (SSBO)
     Indices = 0x00040,   ///< Index buffer
     Vertices = 0x00080,  ///< Vertex buffer
+    Indirect = 0x00100,  ///< Indirect dispatch arguments
     Writable = 0x10000,  ///< Buffer can be written to multiple times
     Shared = 0x20000,    ///< Buffer is in shared memory
     CudaShared = 0x40000, ///< Allocate dedicated Vulkan memory that CUDA can import.
@@ -639,6 +640,10 @@ struct ComputeDispatch {
     std::span<const std::byte> pushConstants = {};
     /// Number of workgroups along the x, y, and z axes.
     std::array<uint32_t, 3> groups = {1, 1, 1};
+    /// Optional 12 bytes of x, y and z workgroup counts that earlier GPU work may write. When set, the
+    /// counts read as the dispatch starts replace groups, and zero counts skip the dispatch. The buffer
+    /// needs BufferUsageFlag::Indirect and the offset a multiple of four. Groups still bound the counts.
+    BufferRegion indirect = {};
 };
 
 /// Completion of an asynchronous GPU submission.

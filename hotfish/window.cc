@@ -406,6 +406,7 @@ static bool createGraphicsDevice(IVulkanDevice& owner, VkPhysicalDevice device,
         .runtimeDescriptorArray = enabled12.runtimeDescriptorArray != VK_FALSE,
         .sampledImageArrayDynamicIndexing = enabled.features.shaderSampledImageArrayDynamicIndexing != VK_FALSE,
         .fragmentShaderBarycentric = barycentrics.fragmentShaderBarycentric != VK_FALSE,
+        .storageBuffer16BitAccess = enabled16.storageBuffer16BitAccess != VK_FALSE,
         .cudaSemaphoreHandles = cudaSemaphoreHandles,
     };
     return true;
@@ -1159,12 +1160,20 @@ private:
         VkPhysicalDeviceTimelineSemaphoreFeatures timeline{
             .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES,
         };
+        VkPhysicalDevice16BitStorageFeatures storage16{
+            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_16BIT_STORAGE_FEATURES, .pNext = &timeline,
+        };
         VkPhysicalDeviceFeatures2 features{
-            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &timeline,
+            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &storage16,
         };
         vkGetPhysicalDeviceFeatures2(physical, &features);
         if (!timeline.timelineSemaphore)
             return false;
+        // Float16 tensors need only storage access; their arithmetic runs at float32 precision.
+        const VkPhysicalDevice16BitStorageFeatures enabled16{
+            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_16BIT_STORAGE_FEATURES, .pNext = &timeline,
+            .storageBuffer16BitAccess = storage16.storageBuffer16BitAccess,
+        };
 
         std::vector<const char*> extensions;
 #if defined(BUILD_CUDA_SUPPORT) && defined(__linux__)
@@ -1184,11 +1193,12 @@ private:
             .queueFamilyIndex = index, .queueCount = 1, .pQueuePriorities = &priority,
         };
         VkDeviceCreateInfo deviceInfo{
-            .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, .pNext = &timeline,
+            .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, .pNext = &enabled16,
             .queueCreateInfoCount = 1, .pQueueCreateInfos = &queueInfo,
             .enabledExtensionCount = static_cast<uint32_t>(extensions.size()), .ppEnabledExtensionNames = extensions.data(),
         };
         guard_config("creating the compute device", vkCreateDevice(physical, &deviceInfo, nullptr, &vkDevice));
+        this->features.storageBuffer16BitAccess = enabled16.storageBuffer16BitAccess != VK_FALSE;
         return true;
     }
 

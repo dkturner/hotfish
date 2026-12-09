@@ -524,7 +524,7 @@ matched by CSS. The optional `label` accepts record bindings for custom tooltip 
 
 ## Tensor compute
 
-Tensor supports float32 expressions, uint32 indices, broadcasting, strided inputs, and packed outputs. A program specializes on shapes and dtypes and accepts new buffers, strides, and scalar parameters on each run. Buffer offsets follow the device's storage-buffer alignment. Outputs must have byte ranges disjoint from all other bindings.
+Tensor expressions hold float16, float32, int32, or uint32 elements, with NumPy-style broadcasting, strided inputs, and packed outputs. Float16 values are stored at half precision and computed in float32. Combining integer and floating-point operands, or int32 and uint32, needs an explicit `tensor.cast`. Python numbers adopt the type of the expression they combine with. A program specializes on dtypes and on fixed extents, and accepts new buffers, strides, run-time extents, and scalar parameters on each run. Buffer offsets follow the device's storage-buffer alignment. Outputs must have byte ranges disjoint from all other bindings.
 
 ```python
 from struct import pack, unpack
@@ -570,6 +570,34 @@ Bind the edges with a `Tensor` or `TensorView` of dtype `DType.uint32`. The outp
 
 Gather replaces the leading axis with the index shape and yields zero for out-of-range indices. Scatter replaces a matching prefix of the values shape with one destination axis, sums repeated destinations, and skips out-of-range indices. Floating-point scatter sums may vary slightly with GPU accumulation order. `Program.shaders` lists generated GLSL in execution order.
 
+### Math, shapes, and contractions
+
+Elementwise functions include `exp`, `log`, `sin`, `cos`, `tanh`, `abs`, `sqrt`, `floor`, `pow` (or `**`), `atan2`, `minimum`, `maximum`, and `where`. The comparisons `less`, `greater`, and `equal`, and the operators `<` and `>`, return float32 masks. `sum`, `mean`, `amax`, `amin`, and `norm` reduce one axis. `reshape`, `permute`, and `transpose` rearrange elements, and `matmul` (or `@`) and `einsum` contract floating-point operands. All of these propagate gradients.
+
+```python
+a = tensor.input("a", (8, 3, 4))
+b = tensor.input("b", (4, 5))
+scores = a @ b  # the same as tensor.einsum("bij,jk->bik", a, b)
+shifted = tensor.exp(scores - tensor.amax(scores, axis=-1)[:, :, None])
+softmax = shifted / tensor.sum(shifted, axis=-1)[:, :, None]
+columns = softmax.reshape(8, -1).transpose()  # shape (15, 8)
+```
+
+Each contraction result is a serial loop over the summed labels. This suits the small per-element products common in simulation, such as 3×3 transforms. It does not use tiled matrix multiplication for large dense products. `tensor.constant(values)` embeds a NumPy array in a program, and `tensor.full(shape, value, dtype)` fills a shape with one value.
+
+### Run-time extents
+
+Name an extent with a string to resolve it from the bound views on every run. A single program then serves any number of rows.
+
+```python
+points = tensor.input("points", ("n", 3))
+weights = tensor.input("weights", ("n",))
+centroid = tensor.sum(points * weights[:, None], axis=0) / tensor.sum(weights, axis=0)
+program = tensor.compile(device, [points, weights], [centroid, tensor.mean(points, axis=0)])
+```
+
+Every extent with the same name must have the same size in one run. A named extent broadcasts only against itself or 1. Indexing with an integer, `stack`, and `reshape` with `-1` need fixed extents on the axes they use. Programs grow their temporary storage for the largest run so far. In C++, `tensor::dim("n")` makes the same extent. `as_torch` and `as_tensorflow` accept named extents, and TensorFlow sees them as `None`.
+
 ### Ordered updates to persistent state
 
 Bind compiled programs to buffers and scalars with `Sequence.append`. Each stage sees writes from earlier stages. Repeating a sequence reuses the same storage, including temporary buffers. The two stages below read persistent positions and then write the result back to the same allocation.
@@ -584,6 +612,25 @@ step.run(device, repetitions=8)
 ```
 
 `Sequence.run` submits all repetitions in one batch. Use `step.record(frame, repetitions=8)` before the first render pass to make the new positions available to rendering in the same frame. In C++, `hotfish::tensor::Sequence` exposes the same `append`, `run`, and `record` methods. Keep the device and bound buffers alive. Each program's output regions must be disjoint from its inputs and other outputs. Use a temporary and a later stage when a computation needs to read and then overwrite persistent state.
+
+### Conditional and iterative steps
+
+`append_if(condition, body)` appends a copy of another sequence that runs only when the first element of `condition` is nonzero. `append_while(condition, body, max_iterations)` repeats the body while the condition holds, testing before each pass. The GPU reads the condition when the step is reached, so earlier steps and the body itself can write it. The host is not involved between passes.
+
+```python
+residual = tensor.input("residual", (n,))
+check = tensor.compile(device, [residual], [tensor.reshape(tensor.greater(tensor.amax(residual, axis=0), 1e-4), (1,))])
+iterate = tensor.Sequence()
+iterate.append(relax, [state.view], [scratch.view, errors.view])
+iterate.append(publish, [scratch.view], [state.view])
+iterate.append(check, [errors.view], [unconverged.view])
+solve = tensor.Sequence()
+solve.append(check, [errors.view], [unconverged.view])
+solve.append_while(unconverged.view, iterate, max_iterations=50)
+solve.run(device)
+```
+
+The condition is a float32, int32, or uint32 view whose offset meets the storage-buffer alignment. Each of the `max_iterations` passes is recorded as indirect dispatches. After the condition clears, each remaining pass still costs a few empty dispatches. Bodies can nest conditions and loops. In C++, use `Sequence::appendIf` and `Sequence::appendWhile`.
 
 The `cloth` sample drops a mass–spring sheet onto a walking, skinned Blender character. Tensor programs predict the positions and compute the normals. A compute shader resolves contact with signed distance fields attached to the bones. SceneGraph reads the updated vertex buffers directly. The CPU selects candidate fields using a bounding volume hierarchy.
 
@@ -643,7 +690,7 @@ with positions.external_access() as shared:
 
 Use framework aliases only while the allocation has an active `external_access()` context. Framework aliases keep the allocation alive. A PyTorch alias can be used again in later contexts. Create a fresh TensorFlow alias in each context because TensorFlow treats eager tensors as immutable and may reuse an earlier host readback.
 
-Leave the context before binding the shared tensor to a Hotfish dispatch or frame. Finish recording any open frame before a handoff, and serialize Hotfish calls on the device. The default CUDA handoff waits for outstanding work on either side, including work on framework-created streams. Complete asynchronous CPU work before leaving a host-memory context. The shared allocation is created by Hotfish. Importing an existing framework allocation requires a copy into Hotfish storage.
+Leave the context before binding the shared tensor to a Hotfish dispatch or frame. Finish recording any open frame before a handoff, and serialize Hotfish calls on the device. The default CUDA handoff waits for outstanding work on either side, including work on framework-created streams. Complete asynchronous CPU work before leaving a host-memory context. The shared allocation is created by Hotfish. To give Hotfish access to PyTorch's own tensors without copies, allocate them from a Hotfish memory pool, as described below.
 
 When all access to a shared tensor happens on one CUDA stream, pass that stream's handle to enqueue the handoffs without blocking for GPU completion. Import and use the alias on that same stream. Hotfish orders later render and compute work after the CUDA work enqueued inside the scope.
 
@@ -653,6 +700,25 @@ with torch.cuda.stream(stream), positions.external_access(stream=stream.cuda_str
     torch_positions = torch.from_dlpack(shared)
     torch_positions.add_(1)
 ```
+
+### Use PyTorch allocations directly
+
+`tensor.cuda_memory_pool()` returns a `torch.cuda.MemPool` backed by CUDA virtual memory that Vulkan can import. Tensors allocated in that pool can be bound to Hotfish programs in place with `tensor.from_torch(device, tensor)`.
+
+```python
+import torch
+
+gpu = torch.device("cuda", device.cuda_sharing.device_index)
+pool = tensor.cuda_memory_pool()
+with torch.cuda.use_mem_pool(pool, device=gpu):
+    positions = torch.rand(1024, 3, device=gpu)
+    forces = torch.empty_like(positions)
+
+torch.cuda.synchronize(gpu)
+program.run(device, [tensor.from_torch(device, positions)], [tensor.from_torch(device, forces)])
+```
+
+The view uses the tensor's shape and strides and keeps the tensor alive. Transposed and other non-negative strided views work. The tensor's dtype must be float16, float32, int32, or uint32. Its storage offset must meet the device's storage-buffer alignment, which tensors allocated directly from the pool satisfy. Hotfish does not track PyTorch streams for imported views. Finish the PyTorch work that produces an input before a Hotfish run, and wait for any Hotfish submission before PyTorch reads its outputs. Tensors from PyTorch's default allocator raise a `ValueError`. This needs a CUDA-enabled Linux build and a PyTorch version with `torch.cuda.MemPool`. In C++, `tensor::allocateCudaMemory` and `tensor::importCudaBuffer` provide the same import. `hotfish_cuda_malloc` and `hotfish_cuda_free` are the pluggable-allocator entry points.
 
 The optional framework tests run with `python tests/tensor_interop.py torch` or `python tests/tensor_interop.py tensorflow`. Add `--cuda` with a CUDA-enabled build on compatible hardware. [PyTorch DLPack](https://docs.pytorch.org/docs/stable/dlpack.html) · [TensorFlow DLPack](https://www.tensorflow.org/api_docs/python/tf/experimental/dlpack/from_dlpack)
 

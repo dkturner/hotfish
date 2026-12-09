@@ -9,6 +9,7 @@
 
 #include <hotfish/hotfish.hpp>
 
+#include <string_view>
 #include <variant>
 
 namespace hotfish::geom { class SignedDistanceField; }
@@ -16,9 +17,20 @@ namespace hotfish::geom { class SignedDistanceField; }
 namespace hotfish::tensor {
 
 /// Axis extents from outermost to innermost. An empty shape represents a scalar.
+/// An extent made by dim() names a dimension whose size is known only when a program runs.
 using Shape = std::vector<uint32_t>;
 
-/// A strided float32 or uint32 interpretation of a Direct buffer region.
+/// Extent codes at or above this value name dimensions bound at run time. See dim().
+inline constexpr uint32_t firstDynamicExtent = 0xffff0000u;
+/// Check whether an extent names a dimension bound at run time.
+constexpr bool isDynamic(uint32_t extent) { return extent >= firstDynamicExtent; }
+/// Get the extent code of a dimension whose size is bound when a program runs.
+/// The same name always gives the same code. Bindings that share a name must agree on its size.
+HOTFISH_PUBLIC uint32_t dim(std::string_view name);
+/// Get the name of an extent code made by dim().
+HOTFISH_PUBLIC std::string dimName(uint32_t extent);
+
+/// A strided float16, float32, int32 or uint32 interpretation of a Direct buffer region.
 class TensorView {
 public:
     /// Use element strides. An empty stride list selects a packed row-major layout.
@@ -84,6 +96,28 @@ HOTFISH_PUBLIC size_t storageBufferAlignment(Device& device);
 HOTFISH_PUBLIC void copyCudaRows(int cudaDevice, void* destination, size_t destinationPitch,
                                 const void* source, size_t sourcePitch, size_t width, size_t rows);
 
+/// A CUDA allocation that Vulkan can import, made by allocateCudaMemory().
+struct CudaAllocation {
+    void* base;      ///< First byte of the allocation in the CUDA address space.
+    size_t size;     ///< Allocation size in bytes, rounded up to the device granularity.
+    int cudaDevice;  ///< CUDA device that owns the allocation.
+    uint64_t serial; ///< Distinguishes allocations that reuse an address.
+};
+
+/// Allocate device-local CUDA memory that Vulkan can import with importCudaBuffer().
+/// Returns nullptr when the allocation fails or CUDA support is unavailable.
+/// PyTorch can allocate from it through the C entry points hotfish_cuda_malloc and hotfish_cuda_free.
+HOTFISH_PUBLIC void* allocateCudaMemory(size_t size, int cudaDevice);
+/// Release memory from allocateCudaMemory(). Vulkan buffers imported from it keep it alive.
+HOTFISH_PUBLIC void freeCudaMemory(void* pointer);
+/// Find the importable allocation that contains a CUDA address, if there is one.
+HOTFISH_PUBLIC std::optional<CudaAllocation> findCudaAllocation(const void* pointer);
+/// Import the allocation containing a pointer from allocateCudaMemory() as a Vulkan storage buffer.
+/// The buffer covers the whole allocation and aliases CUDA memory with no handoff: finish CUDA writes
+/// before Vulkan reads it, and wait for Vulkan before CUDA uses the results. External access on the
+/// buffer waits for the Vulkan queue, and ending it synchronizes CUDA.
+HOTFISH_PUBLIC Buffer* importCudaBuffer(ResourceGroup& resources, const void* pointer);
+
 /// Sample a signed distance grid directly from Vulkan tensor buffers.
 class SignedDistanceSampler {
 public:
@@ -102,11 +136,17 @@ private:
 };
 
 struct ExprNode;
+struct ExprAccess;
 
 /// A symbolic tensor expression with inferred shape and scalar type.
+///
+/// Tensors hold float16, float32, int32 or uint32 elements. Floating-point arithmetic runs at float32
+/// precision. A float16 result rounds to half precision when it is stored or cast. Mixing floating and
+/// integer operands, or int32 and uint32 operands, requires cast(). A scalar constant such as `2.f`
+/// takes the type of the other operand, and must hold a whole number when that type is an integer.
 class Expr {
 public:
-    /// Create a scalar constant.
+    /// Create a scalar constant that adopts the type of the other operand.
     HOTFISH_PUBLIC Expr(float constant);
     /// Get the inferred extents of the expression result.
     HOTFISH_PUBLIC const Shape& shape() const;
@@ -116,95 +156,134 @@ public:
     HOTFISH_PUBLIC const std::string& name() const;
     /// Whether this declaration binds a scalar push constant instead of a tensor buffer.
     HOTFISH_PUBLIC bool isParameter() const;
-    /// Gather rows using a uint32 expression.
+    /// Gather rows using a uint32 or int32 expression.
     HOTFISH_PUBLIC Expr operator[](const Expr& indices) const;
 
-    /// Add two float32 expressions elementwise with broadcasting.
+    /// Add two expressions elementwise with broadcasting.
     friend HOTFISH_PUBLIC Expr operator+(const Expr& lhs, const Expr& rhs);
-    /// Subtract the right float32 expression from the left elementwise with broadcasting.
+    /// Subtract the right expression from the left elementwise with broadcasting.
     friend HOTFISH_PUBLIC Expr operator-(const Expr& lhs, const Expr& rhs);
-    /// Multiply two float32 expressions elementwise with broadcasting.
+    /// Multiply two expressions elementwise with broadcasting.
     friend HOTFISH_PUBLIC Expr operator*(const Expr& lhs, const Expr& rhs);
-    /// Divide the left float32 expression by the right elementwise with broadcasting.
+    /// Divide elementwise with broadcasting. Integer division truncates, and dividing by zero gives zero.
     friend HOTFISH_PUBLIC Expr operator/(const Expr& lhs, const Expr& rhs);
+    /// Negate a floating-point or int32 expression.
+    friend HOTFISH_PUBLIC Expr operator-(const Expr& values);
 
 private:
     std::shared_ptr<const ExprNode> node;
     explicit Expr(std::shared_ptr<const ExprNode> node) : node(std::move(node)) {}
-    static Expr binary(char op, const Expr& lhs, const Expr& rhs);
-
-    friend HOTFISH_PUBLIC Expr input(std::string name, Shape shape, DType dtype);
-    friend HOTFISH_PUBLIC Expr parameter(std::string name);
-    friend HOTFISH_PUBLIC Expr constant(Shape shape, std::span<const float> values);
-    friend HOTFISH_PUBLIC Expr constant(Shape shape, std::span<const uint32_t> values);
-    friend HOTFISH_PUBLIC Expr gather(const Expr& values, const Expr& indices);
-    friend HOTFISH_PUBLIC Expr select(const Expr& values, uint32_t axis, uint32_t index);
-    friend HOTFISH_PUBLIC Expr unsqueeze(const Expr& values, uint32_t axis);
-    friend HOTFISH_PUBLIC Expr maximum(const Expr& lhs, const Expr& rhs);
-    friend HOTFISH_PUBLIC Expr less(const Expr& lhs, const Expr& rhs);
-    friend HOTFISH_PUBLIC Expr sqrt(const Expr& values);
-    friend HOTFISH_PUBLIC Expr floor(const Expr& values);
-    friend HOTFISH_PUBLIC Expr grid_index(const Expr& coordinates, uint32_t width, uint32_t height);
-    friend HOTFISH_PUBLIC Expr atan2(const Expr& y, const Expr& x);
-    friend HOTFISH_PUBLIC Expr stack(std::span<const Expr> values);
-    friend HOTFISH_PUBLIC Expr materialize(const Expr& values);
-    friend HOTFISH_PUBLIC Expr sum(const Expr& values, uint32_t axis);
-    friend HOTFISH_PUBLIC Expr norm(const Expr& values, uint32_t axis);
-    friend HOTFISH_PUBLIC Expr scatter_sum(const Expr& indices, const Expr& values, uint32_t size);
-    friend HOTFISH_PUBLIC std::vector<Expr> vjp(std::span<const Expr> outputs, std::span<const Expr> wrt,
-                                              std::span<const Expr> cotangents);
-    friend class Program;
+    friend struct ExprAccess;
 };
 
-/// Declare a tensor input with a compile-time shape.
+/// Declare a tensor input. The shape may contain dynamic extents made by dim().
 HOTFISH_PUBLIC Expr input(std::string name, Shape shape, DType dtype = DType::float32);
-/// Declare a runtime scalar parameter.
+/// Declare a runtime float32 scalar parameter.
 HOTFISH_PUBLIC Expr parameter(std::string name);
 /// Embed a packed, immutable float32 tensor in the program.
 HOTFISH_PUBLIC Expr constant(Shape shape, std::span<const float> values);
 /// Embed a packed, immutable uint32 tensor in the program.
 HOTFISH_PUBLIC Expr constant(Shape shape, std::span<const uint32_t> values);
+/// Embed a packed, immutable int32 tensor in the program.
+HOTFISH_PUBLIC Expr constant(Shape shape, std::span<const int32_t> values);
+/// Fill a shape with one value of the given type. Integer types require a whole number in range.
+HOTFISH_PUBLIC Expr full(Shape shape, double value, DType dtype = DType::float32);
 
-/// Replace the first axis of values with the shape of indices. Out-of-range indices yield zero.
+/// Replace the first axis of values with the shape of indices. Out-of-range or negative indices yield zero.
 HOTFISH_PUBLIC Expr gather(const Expr& values, const Expr& indices);
-/// Select a fixed index on an axis and remove that axis.
+/// Select a fixed index on a static axis and remove that axis.
 HOTFISH_PUBLIC Expr select(const Expr& values, uint32_t axis, uint32_t index);
 /// Insert a size-one axis.
 HOTFISH_PUBLIC Expr unsqueeze(const Expr& values, uint32_t axis);
-/// Elementwise maximum of two float32 expressions.
+/// Reinterpret the packed elements with a new shape of the same size.
+/// Dynamic extents must appear in both shapes the same number of times.
+HOTFISH_PUBLIC Expr reshape(const Expr& values, Shape shape);
+/// Reorder axes: axis k of the result is axis `axes[k]` of values.
+HOTFISH_PUBLIC Expr permute(const Expr& values, std::span<const uint32_t> axes);
+/// Swap two axes.
+HOTFISH_PUBLIC Expr transpose(const Expr& values, uint32_t first, uint32_t second);
+
+/// Elementwise maximum with broadcasting.
 HOTFISH_PUBLIC Expr maximum(const Expr& lhs, const Expr& rhs);
-/// Float32 comparison mask with zero derivative on either branch.
+/// Elementwise minimum with broadcasting.
+HOTFISH_PUBLIC Expr minimum(const Expr& lhs, const Expr& rhs);
+/// Floating-point power. A negative base needs a whole exponent, and zero to the power zero is one.
+HOTFISH_PUBLIC Expr pow(const Expr& base, const Expr& exponent);
+/// Float32 mask that is one where lhs < rhs, with zero derivative.
 HOTFISH_PUBLIC Expr less(const Expr& lhs, const Expr& rhs);
+/// Float32 mask that is one where lhs > rhs, with zero derivative.
+HOTFISH_PUBLIC Expr greater(const Expr& lhs, const Expr& rhs);
+/// Float32 mask that is one where lhs == rhs, with zero derivative.
+HOTFISH_PUBLIC Expr equal(const Expr& lhs, const Expr& rhs);
+/// Choose elementwise between two values of one type where the condition is nonzero.
+/// The derivative flows only to the chosen value, but both values are evaluated.
+HOTFISH_PUBLIC Expr where(const Expr& condition, const Expr& whenTrue, const Expr& whenFalse);
+/// Convert to another tensor dtype. Floats convert to integers by truncation, saturating at the range
+/// limits, with NaN giving zero. int32 and uint32 convert to each other by two's complement.
+HOTFISH_PUBLIC Expr cast(const Expr& values, DType dtype);
+
 HOTFISH_PUBLIC Expr sqrt(const Expr& values);
 HOTFISH_PUBLIC Expr floor(const Expr& values);
+HOTFISH_PUBLIC Expr exp(const Expr& values);
+/// Natural logarithm. Negative values give NaN.
+HOTFISH_PUBLIC Expr log(const Expr& values);
+HOTFISH_PUBLIC Expr sin(const Expr& values);
+HOTFISH_PUBLIC Expr cos(const Expr& values);
+HOTFISH_PUBLIC Expr tanh(const Expr& values);
+/// Absolute value of a floating-point or integer expression.
+HOTFISH_PUBLIC Expr abs(const Expr& values);
+HOTFISH_PUBLIC Expr atan2(const Expr& y, const Expr& x);
 /// Convert XYZ cell coordinates to x-fastest uint32 indices. Invalid cells yield UINT32_MAX.
 HOTFISH_PUBLIC Expr grid_index(const Expr& coordinates, uint32_t width, uint32_t height);
-HOTFISH_PUBLIC Expr atan2(const Expr& y, const Expr& x);
-/// Stack matching float32 expressions along a new trailing axis.
+/// Stack expressions of one shape and dtype along a new trailing axis.
 HOTFISH_PUBLIC Expr stack(std::span<const Expr> values);
 /// Evaluate a reused intermediate in its own dispatch.
 HOTFISH_PUBLIC Expr materialize(const Expr& values);
-/// Sum float32 elements along an axis and remove that axis.
+
+/// Sum along an axis and remove that axis. Integer sums wrap.
 HOTFISH_PUBLIC Expr sum(const Expr& values, uint32_t axis);
-/// Take the float32 Euclidean norm along an axis and remove that axis.
+/// Average floating-point values along an axis and remove that axis.
+HOTFISH_PUBLIC Expr mean(const Expr& values, uint32_t axis);
+/// Take the largest element along an axis and remove that axis. Ties share the derivative equally.
+HOTFISH_PUBLIC Expr amax(const Expr& values, uint32_t axis);
+/// Take the smallest element along an axis and remove that axis. Ties share the derivative equally.
+HOTFISH_PUBLIC Expr amin(const Expr& values, uint32_t axis);
+/// Take the floating-point Euclidean norm along an axis and remove that axis.
 HOTFISH_PUBLIC Expr norm(const Expr& values, uint32_t axis);
 /// Replace the index-shaped prefix of values with one axis of the given size, summing repeated destinations.
-/// Out-of-range indices are skipped. Vulkan may sum floating-point contributions in any order.
+/// The size may be a dynamic extent. Out-of-range indices are skipped.
+/// Vulkan may sum floating-point contributions in any order.
 HOTFISH_PUBLIC Expr scatter_sum(const Expr& indices, const Expr& values, uint32_t size);
 
-/// Differentiate float32 outputs with respect to float32 inputs or scalar parameters.
+/// Matrix product with NumPy semantics: vectors gain and then lose a unit axis, and leading
+/// batch axes broadcast. Each result element is a serial loop over the contracted axis.
+HOTFISH_PUBLIC Expr matmul(const Expr& lhs, const Expr& rhs);
+/// Contract floating-point operands with an Einstein summation subscript such as "bij,bjk->bik".
+/// Labels are letters, "..." stands for broadcast leading axes, and an omitted output keeps the
+/// ellipsis followed by the labels used once, in alphabetical order. A label may not repeat
+/// within one operand. More than two operands contract from left to right.
+HOTFISH_PUBLIC Expr einsum(std::string_view subscripts, std::span<const Expr> operands);
+/// Contract operands listed as arguments, as in einsum("ij,jk->ik", a, b).
+template <typename... Rest>
+Expr einsum(std::string_view subscripts, const Expr& first, const Rest&... rest) {
+    const std::array<Expr, 1 + sizeof...(Rest)> operands{first, Expr(rest)...};
+    return einsum(subscripts, std::span<const Expr>(operands));
+}
+
+/// Differentiate floating-point outputs with respect to floating-point inputs or scalar parameters.
 /// One cotangent of the same shape is required per output. Results are in wrt order.
 HOTFISH_PUBLIC std::vector<Expr> vjp(std::span<const Expr> outputs, std::span<const Expr> wrt,
                                   std::span<const Expr> cotangents);
-/// Differentiate a scalar loss with respect to a float32 input or scalar parameter.
+/// Differentiate a scalar loss with respect to a floating-point input or scalar parameter.
 HOTFISH_PUBLIC Expr grad(const Expr& loss, const Expr& wrt);
 
 /// Runtime input bound to either a scalar parameter or a Vulkan buffer view.
 using Argument = std::variant<float, TensorView>;
 /// Reference evaluator input containing packed host data or a scalar parameter.
-using HostArgument = std::variant<std::span<const float>, float, std::span<const uint32_t>>;
-/// Packed typed output from the CPU reference evaluator.
-using HostResult = std::variant<std::vector<float>, std::vector<uint32_t>>;
+/// Float16 inputs take float values, which round to half precision.
+using HostArgument = std::variant<std::span<const float>, float, std::span<const uint32_t>, std::span<const int32_t>>;
+/// Packed typed output from the CPU reference evaluator. Float16 results are floats rounded to half precision.
+using HostResult = std::variant<std::vector<float>, std::vector<uint32_t>, std::vector<int32_t>>;
 
 /// A reusable Vulkan program that evaluates tensor expressions in ordered dispatches.
 class Program {
@@ -220,11 +299,12 @@ public:
     HOTFISH_PUBLIC const std::string& glsl() const;
     /// Generated GLSL in dispatch order.
     HOTFISH_PUBLIC std::vector<std::string> shaders() const;
-    /// Workgroup counts for the first dispatch.
+    /// Workgroup counts for the first dispatch, or zeros when its size depends on dynamic extents.
     HOTFISH_PUBLIC std::array<uint32_t, 3> workgroups() const;
-    /// Evaluate float32 outputs on the CPU with packed inputs for reference.
+    /// Evaluate float outputs on the CPU with packed inputs for reference.
     HOTFISH_PUBLIC std::vector<std::vector<float>> evaluate(std::span<const HostArgument> inputs) const;
     /// Evaluate typed outputs on the CPU with packed inputs for reference.
+    /// Dynamic extents are inferred from input sizes, so each must be the only unknown extent of some input.
     HOTFISH_PUBLIC std::vector<HostResult> evaluateTyped(std::span<const HostArgument> inputs) const;
     /// Execute the program and wait for completion.
     HOTFISH_PUBLIC void run(Device& device, std::span<const Argument> inputs,
@@ -249,6 +329,7 @@ private:
 };
 
 /// Compile symbolic expressions into Vulkan dispatches. Arguments are bound in declaration order.
+/// Dynamic extents are read from the bound views each time the program runs.
 HOTFISH_PUBLIC Program compile(ResourceGroup& resources, std::span<const Expr> inputs,
                                std::span<const Expr> outputs);
 
@@ -268,6 +349,15 @@ public:
     /// The caller owns the bound buffers. A stage's outputs may not overlap its own bindings.
     HOTFISH_PUBLIC void append(const Program& program, std::span<const Argument> inputs,
                                std::span<const TensorView> outputs);
+    /// Append a copy of body that runs only when the first element of condition is nonzero.
+    /// The condition is read on the GPU when the step is reached, so earlier steps may write it.
+    /// It must be a float32, int32 or uint32 view whose offset meets storageBufferAlignment().
+    HOTFISH_PUBLIC void appendIf(const TensorView& condition, const Sequence& body);
+    /// Append a copy of body that repeats while the first element of condition is nonzero, testing
+    /// before each pass, for at most maxIterations passes. The body usually rewrites the condition,
+    /// for example with less(tolerance, residual). Every pass is recorded, so skipped passes still
+    /// cost a small dispatch each. Conditions follow the rules of appendIf().
+    HOTFISH_PUBLIC void appendWhile(const TensorView& condition, const Sequence& body, uint32_t maxIterations);
     /// Submit the sequence as one batch, in order, and wait for completion.
     HOTFISH_PUBLIC void run(Device& device, uint32_t repetitions = 1) const;
     /// Submit the sequence as one batch and return without waiting on the host.
@@ -281,5 +371,12 @@ private:
 };
 
 } // namespace hotfish::tensor
+
+extern "C" {
+/// PyTorch pluggable allocator entry point backed by hotfish::tensor::allocateCudaMemory().
+HOTFISH_PUBLIC void* hotfish_cuda_malloc(size_t size, int device, void* stream);
+/// PyTorch pluggable allocator entry point that synchronizes the stream and frees the memory.
+HOTFISH_PUBLIC void hotfish_cuda_free(void* pointer, size_t size, int device, void* stream);
+}
 
 #endif

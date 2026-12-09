@@ -6,8 +6,11 @@
 #include <hotfish/tensor.hpp>
 
 #if defined(BUILD_CUDA_SUPPORT) && defined(__linux__)
+#include <cuda.h>
 #include <cuda_runtime_api.h>
 #include <cstring>
+#include <map>
+#include <mutex>
 #include <unistd.h>
 
 namespace {
@@ -225,8 +228,297 @@ private:
     }
 };
 
+// The CUDA virtual memory API makes allocations that Vulkan can import. The static runtime
+// resolves the driver entry points, so Hotfish does not link libcuda directly.
+struct DriverApi {
+    decltype(&cuMemCreate) create;
+    decltype(&cuMemRelease) release;
+    decltype(&cuMemAddressReserve) reserve;
+    decltype(&cuMemAddressFree) addressFree;
+    decltype(&cuMemMap) map;
+    decltype(&cuMemUnmap) unmap;
+    decltype(&cuMemSetAccess) setAccess;
+    decltype(&cuMemGetAllocationGranularity) granularity;
+    decltype(&cuMemExportToShareableHandle) exportHandle;
+};
+
+const DriverApi& driver() {
+    static const DriverApi api = [] {
+        DriverApi api{};
+        const auto load = [](const char* name, auto& target) {
+            void* function = nullptr;
+            cudaDriverEntryPointQueryResult status{};
+            checkCuda(cudaGetDriverEntryPoint(name, &function, cudaEnableDefault, &status),
+                      "resolving a CUDA driver function");
+            if (!function || status != cudaDriverEntryPointSuccess)
+                throw std::runtime_error(std::string("the CUDA driver lacks ") + name);
+            target = reinterpret_cast<std::remove_reference_t<decltype(target)>>(function);
+        };
+        load("cuMemCreate", api.create);
+        load("cuMemRelease", api.release);
+        load("cuMemAddressReserve", api.reserve);
+        load("cuMemAddressFree", api.addressFree);
+        load("cuMemMap", api.map);
+        load("cuMemUnmap", api.unmap);
+        load("cuMemSetAccess", api.setAccess);
+        load("cuMemGetAllocationGranularity", api.granularity);
+        load("cuMemExportToShareableHandle", api.exportHandle);
+        return api;
+    }();
+    return api;
+}
+
+void checkDriver(CUresult result, const char* action) {
+    if (result != CUDA_SUCCESS)
+        throw std::runtime_error(std::string(action) + ": CUDA driver error " + std::to_string(int(result)));
+}
+
+struct Importable {
+    CUmemGenericAllocationHandle handle;
+    size_t size;
+    int device;
+    uint64_t serial;
+};
+
+struct ImportableRegistry {
+    std::mutex mutex;
+    std::map<std::uintptr_t, Importable> allocations;
+    uint64_t serial = 0;
+};
+
+ImportableRegistry& importables() {
+    static ImportableRegistry registry;
+    return registry;
+}
+
+std::optional<std::pair<std::uintptr_t, Importable>> findImportable(const void* pointer) {
+    auto& registry = importables();
+    const auto address = reinterpret_cast<std::uintptr_t>(pointer);
+    std::lock_guard lock(registry.mutex);
+    auto found = registry.allocations.upper_bound(address);
+    if (found == registry.allocations.begin())
+        return std::nullopt;
+    --found;
+    if (address - found->first >= found->second.size)
+        return std::nullopt;
+    return *found;
+}
+
+// Vulkan memory imported from a CUDA virtual memory allocation. CUDA keeps the same address,
+// so external access only orders the two APIs.
+class ImportedCudaAllocation final : public CudaSharedAllocation {
+public:
+    ImportedCudaAllocation(IVulkanDevice& device, const Importable& source, void* address)
+        : device(device), index(source.device), data(address) {
+        if (cudaDeviceFor(device.vkPhysicalDevice()) != source.device)
+            throw std::invalid_argument("the CUDA allocation belongs to another device than Vulkan");
+        int fd = -1;
+        checkDriver(driver().exportHandle(&fd, source.handle, CU_MEM_HANDLE_TYPE_POSIX_FILE_DESCRIPTOR, 0),
+                    "exporting CUDA memory to Vulkan");
+        try {
+            VkExternalMemoryBufferCreateInfo external{
+                .sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO, .handleTypes = memoryHandle,
+            };
+            const VkBufferCreateInfo info{
+                .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .pNext = &external, .size = source.size,
+                .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
+                         VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+            };
+            guard_config("creating a buffer for CUDA memory", vkCreateBuffer(device.vkDevice, &info, nullptr, &buffer));
+            VkMemoryRequirements requirements;
+            vkGetBufferMemoryRequirements(device.vkDevice, buffer, &requirements);
+            if (requirements.size > source.size)
+                throw std::runtime_error("the CUDA allocation is smaller than Vulkan requires");
+            VkPhysicalDeviceMemoryProperties properties;
+            vkGetPhysicalDeviceMemoryProperties(device.vkPhysicalDevice(), &properties);
+            uint32_t type = 0;
+            while (type < properties.memoryTypeCount &&
+                   (!(requirements.memoryTypeBits & (1u << type)) ||
+                    !(properties.memoryTypes[type].propertyFlags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)))
+                ++type;
+            if (type == properties.memoryTypeCount)
+                throw std::runtime_error("no device-local Vulkan memory type can import CUDA memory");
+            VkImportMemoryFdInfoKHR import{
+                .sType = VK_STRUCTURE_TYPE_IMPORT_MEMORY_FD_INFO_KHR, .handleType = memoryHandle, .fd = fd,
+            };
+            const VkMemoryAllocateInfo allocation{
+                .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .pNext = &import,
+                .allocationSize = source.size, .memoryTypeIndex = type,
+            };
+            guard_config("importing CUDA memory into Vulkan", vkAllocateMemory(device.vkDevice, &allocation, nullptr, &memory));
+            fd = -1; // Vulkan owns the descriptor after a successful import.
+            guard_config("binding imported CUDA memory", vkBindBufferMemory(device.vkDevice, buffer, memory, 0));
+        } catch (...) {
+            if (fd >= 0)
+                close(fd);
+            dispose();
+            throw;
+        }
+    }
+
+    ~ImportedCudaAllocation() override { dispose(); }
+
+    IBuffer::ExternalMemory acquire(std::optional<std::uintptr_t> cudaStream) override {
+        guard_config("waiting for Vulkan before CUDA access", vkQueueWaitIdle(device.vkGraphicsQueue()));
+        activeStream = cudaStream;
+        owned = true;
+        return {data, index};
+    }
+
+    void release() override {
+        DeviceScope select(index);
+        if (activeStream)
+            checkCuda(cudaStreamSynchronize(reinterpret_cast<cudaStream_t>(*activeStream)),
+                      "completing CUDA work on imported memory");
+        else
+            checkCuda(cudaDeviceSynchronize(), "completing CUDA work on imported memory");
+        activeStream.reset();
+        owned = false;
+    }
+
+    bool externallyOwned() const noexcept override { return owned; }
+
+private:
+    IVulkanDevice& device;
+    int index;
+    void* data;
+    std::optional<std::uintptr_t> activeStream;
+    bool owned = false;
+
+    void dispose() noexcept {
+        if (buffer) vkDestroyBuffer(device.vkDevice, buffer, nullptr);
+        if (memory) vkFreeMemory(device.vkDevice, memory, nullptr);
+        buffer = VK_NULL_HANDLE;
+        memory = VK_NULL_HANDLE;
+    }
+};
+
 } // namespace
 #endif
+
+namespace hotfish::tensor {
+
+void* allocateCudaMemory(size_t size, int cudaDevice) {
+#if defined(BUILD_CUDA_SUPPORT) && defined(__linux__)
+    try {
+        const auto& api = driver();
+        DeviceScope select(cudaDevice);
+        CUmemAllocationProp properties{};
+        properties.type = CU_MEM_ALLOCATION_TYPE_PINNED;
+        properties.location = {CU_MEM_LOCATION_TYPE_DEVICE, cudaDevice};
+        properties.requestedHandleTypes = CU_MEM_HANDLE_TYPE_POSIX_FILE_DESCRIPTOR;
+        size_t granularity = 0;
+        checkDriver(api.granularity(&granularity, &properties, CU_MEM_ALLOC_GRANULARITY_RECOMMENDED),
+                    "querying CUDA allocation granularity");
+        const auto padded = (std::max<size_t>(size, 1) + granularity - 1) / granularity * granularity;
+        CUmemGenericAllocationHandle handle;
+        checkDriver(api.create(&handle, padded, &properties, 0), "allocating importable CUDA memory");
+        CUdeviceptr address = 0;
+        if (api.reserve(&address, padded, granularity, 0, 0) != CUDA_SUCCESS) {
+            api.release(handle);
+            return nullptr;
+        }
+        const CUmemAccessDesc access{{CU_MEM_LOCATION_TYPE_DEVICE, cudaDevice}, CU_MEM_ACCESS_FLAGS_PROT_READWRITE};
+        if (api.map(address, padded, 0, handle, 0) != CUDA_SUCCESS) {
+            api.addressFree(address, padded);
+            api.release(handle);
+            return nullptr;
+        }
+        if (api.setAccess(address, padded, &access, 1) != CUDA_SUCCESS) {
+            api.unmap(address, padded);
+            api.addressFree(address, padded);
+            api.release(handle);
+            return nullptr;
+        }
+        auto& registry = importables();
+        std::lock_guard lock(registry.mutex);
+        registry.allocations[address] = {handle, padded, cudaDevice, ++registry.serial};
+        return reinterpret_cast<void*>(address);
+    } catch (const std::exception&) {
+        return nullptr;
+    }
+#else
+    (void)size;
+    (void)cudaDevice;
+    return nullptr;
+#endif
+}
+
+void freeCudaMemory(void* pointer) {
+#if defined(BUILD_CUDA_SUPPORT) && defined(__linux__)
+    if (!pointer)
+        return;
+    Importable entry;
+    {
+        auto& registry = importables();
+        std::lock_guard lock(registry.mutex);
+        auto found = registry.allocations.find(reinterpret_cast<std::uintptr_t>(pointer));
+        if (found == registry.allocations.end())
+            return;
+        entry = found->second;
+        registry.allocations.erase(found);
+    }
+    const auto& api = driver();
+    const auto address = reinterpret_cast<CUdeviceptr>(pointer);
+    api.unmap(address, entry.size);
+    api.addressFree(address, entry.size);
+    api.release(entry.handle);
+#else
+    (void)pointer;
+#endif
+}
+
+std::optional<CudaAllocation> findCudaAllocation(const void* pointer) {
+#if defined(BUILD_CUDA_SUPPORT) && defined(__linux__)
+    if (auto found = findImportable(pointer))
+        return CudaAllocation{reinterpret_cast<void*>(found->first), found->second.size, found->second.device,
+                              found->second.serial};
+#else
+    (void)pointer;
+#endif
+    return std::nullopt;
+}
+
+Buffer* importCudaBuffer(ResourceGroup& resources, const void* pointer) {
+#if defined(BUILD_CUDA_SUPPORT) && defined(__linux__)
+    auto* group = dynamic_cast<IResourceGroup*>(&resources);
+    if (!group)
+        throw std::invalid_argument("CUDA memory import requires a Vulkan resource group");
+    const auto found = findImportable(pointer);
+    if (!found)
+        throw std::invalid_argument("the pointer is not in memory from allocateCudaMemory");
+    const auto& [base, entry] = *found;
+    auto allocation = std::make_unique<ImportedCudaAllocation>(*group->device, entry, reinterpret_cast<void*>(base));
+    const BufferUsage usage = BufferUsageFlag::Storage | BufferUsageFlag::Writable | BufferUsageFlag::CudaShared;
+    return group->own(_newImportedBuffer(*group->device, entry.size, usage, std::move(allocation)));
+#else
+    (void)resources;
+    (void)pointer;
+    throw std::runtime_error("CUDA memory import requires a Linux build with HOTFISH_ENABLE_CUDA enabled");
+#endif
+}
+
+} // namespace hotfish::tensor
+
+extern "C" void* hotfish_cuda_malloc(size_t size, int device, void*) {
+    return hotfish::tensor::allocateCudaMemory(size, device);
+}
+
+extern "C" void hotfish_cuda_free(void* pointer, size_t, int device, void* stream) {
+#if defined(BUILD_CUDA_SUPPORT) && defined(__linux__)
+    // PyTorch may return memory before work queued on its stream has finished.
+    try {
+        DeviceScope select(device);
+        cudaStreamSynchronize(static_cast<cudaStream_t>(stream));
+    } catch (const std::exception&) {
+    }
+#else
+    (void)device;
+    (void)stream;
+#endif
+    hotfish::tensor::freeCudaMemory(pointer);
+}
 
 int _cudaSharingDevice(const IVulkanDevice& device, VkBufferUsageFlags usage) {
 #if defined(BUILD_CUDA_SUPPORT) && defined(__linux__)

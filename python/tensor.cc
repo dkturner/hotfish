@@ -8,11 +8,24 @@
 #include <hotfish/tensor.hpp>
 #include <algorithm>
 #include <limits>
+#include <pybind11/numpy.h>
 #include <pybind11/operators.h>
 #include <pybind11/stl.h>
+#ifdef __linux__
+#include <dlfcn.h>
+#endif
 
 namespace hotfish::python {
 namespace {
+
+DLDataType dlpackType(DType dtype) {
+    switch (dtype) {
+    case DType::float16: return {kDLFloat, 16, 1};
+    case DType::float32: return {kDLFloat, 32, 1};
+    case DType::int32: return {kDLInt, 32, 1};
+    default: return {kDLUInt, 32, 1};
+    }
+}
 
 template <typename Managed>
 struct DLPackExport {
@@ -95,17 +108,19 @@ public:
         const auto& external = managed->dl_tensor;
         const auto& view = owner.cast<const tensor::Tensor&>().view();
         const auto bytes = view.region().byteSize;
-        const auto code = view.dtype() == DType::float32 ? kDLFloat : kDLUInt;
-        if (!width || !rows || width % 4 || bytes % rows || width > bytes / rows ||
+        const auto element = dlpackType(view.dtype());
+        const auto item = dtype_size(view.dtype());
+        if (!width || !rows || width % item || bytes % rows || width > bytes / rows ||
             external.ndim < 0 || external.ndim > 8 || !external.data || (external.ndim && !external.shape) ||
             external.device.device_type != kDLCUDA || external.device.device_id != index ||
-            external.dtype.code != code || external.dtype.bits != 32 || external.dtype.lanes != 1 || external.byte_offset % 4)
+            external.dtype.code != element.code || external.dtype.bits != element.bits || external.dtype.lanes != 1 ||
+            external.byte_offset % item)
             throw py::value_error("the DLPack tensor must match the CUDA device, dtype and copy layout");
         if (matchShape && (size_t(external.ndim) != view.shape().size() ||
             !std::equal(view.shape().begin(), view.shape().end(), external.shape)))
             throw py::value_error("the DLPack tensor shape must match Hotfish storage");
         size_t elements = 1;
-        const auto required = width / 4 * rows;
+        const auto required = width / item * rows;
         for (int axis = external.ndim - 1; axis >= 0; --axis) {
             const auto n = external.shape[axis];
             if (n <= 0 || uint64_t(n) > required / elements ||
@@ -170,7 +185,7 @@ private:
         managed.dl_tensor = {
             .data = memory.data, .device = {static_cast<DLDeviceType>(type), index},
             .ndim = static_cast<int32_t>(exported->shape.size()),
-            .dtype = {static_cast<uint8_t>(view.dtype() == DType::float32 ? kDLFloat : kDLUInt), 32, 1},
+            .dtype = dlpackType(view.dtype()),
             .shape = exported->shape.data(), .strides = exported->strides.data(), .byte_offset = 0,
         };
         if constexpr (std::is_same_v<Managed, DLManagedTensorVersioned>)
@@ -183,6 +198,103 @@ private:
         return result;
     }
 };
+
+// Python shapes name dynamic extents with strings.
+tensor::Shape toShape(const py::handle& value) {
+    tensor::Shape shape;
+    for (auto item : py::reinterpret_borrow<py::sequence>(value)) {
+        if (py::isinstance<py::str>(item)) {
+            shape.push_back(tensor::dim(item.cast<std::string>()));
+            continue;
+        }
+        const auto extent = item.cast<int64_t>();
+        if (extent <= 0 || extent >= int64_t(tensor::firstDynamicExtent))
+            throw py::value_error("tensor extents must be positive integers or dimension names");
+        shape.push_back(uint32_t(extent));
+    }
+    return shape;
+}
+
+py::list fromShape(const tensor::Shape& shape) {
+    py::list result;
+    for (auto extent : shape) {
+        if (tensor::isDynamic(extent))
+            result.append(py::str(tensor::dimName(extent)));
+        else
+            result.append(py::int_(extent));
+    }
+    return result;
+}
+
+uint32_t axisOf(const tensor::Expr& values, int64_t axis, size_t extra = 0) {
+    const auto rank = int64_t(values.shape().size() + extra);
+    if (axis < 0)
+        axis += rank;
+    if (axis < 0 || axis >= rank)
+        throw std::invalid_argument("tensor axis is out of range");
+    return uint32_t(axis);
+}
+
+tensor::Expr reshapeTo(const tensor::Expr& values, const py::sequence& target) {
+    // Resolve one -1 from the static extents when every extent is known.
+    std::vector<int64_t> requested;
+    py::list named;
+    std::optional<size_t> inferred;
+    for (auto item : target) {
+        if (!py::isinstance<py::str>(item) && item.cast<int64_t>() == -1) {
+            if (inferred)
+                throw py::value_error("reshape can infer only one extent");
+            inferred = named.size();
+            named.append(py::int_(1));
+        } else {
+            named.append(item);
+        }
+    }
+    auto shape = toShape(named);
+    if (inferred) {
+        if (std::ranges::any_of(values.shape(), tensor::isDynamic) || std::ranges::any_of(shape, tensor::isDynamic))
+            throw py::value_error("reshape can infer an extent only between static shapes");
+        uint64_t total = 1, known = 1;
+        for (auto extent : values.shape())
+            total *= extent;
+        for (auto extent : shape)
+            known *= extent;
+        if (total % known)
+            throw py::value_error("reshape must preserve the number of elements");
+        shape[*inferred] = uint32_t(total / known);
+    }
+    return tensor::reshape(values, std::move(shape));
+}
+
+std::vector<uint32_t> axesOf(const tensor::Expr& values, const std::vector<int64_t>& axes) {
+    std::vector<uint32_t> result;
+    for (auto axis : axes)
+        result.push_back(axisOf(values, axis));
+    return result;
+}
+
+tensor::Expr constantOf(const py::object& values, std::optional<DType> dtype) {
+    auto numpy = py::module_::import("numpy");
+    py::array array = numpy.attr("asarray")(values);
+    tensor::Shape shape;
+    for (py::ssize_t axis = 0; axis < array.ndim(); ++axis)
+        shape.push_back(uint32_t(array.shape(axis)));
+    const auto kind = array.dtype().kind();
+    const auto type = dtype.value_or(kind == 'f' ? DType::float32 : kind == 'u' ? DType::uint32 : DType::int32);
+    if (type == DType::float32 || type == DType::float16) {
+        auto data = py::array_t<float, py::array::c_style | py::array::forcecast>(array);
+        auto result = tensor::constant(shape, std::span<const float>(data.data(), size_t(data.size())));
+        return type == DType::float16 ? tensor::cast(result, DType::float16) : result;
+    }
+    if (type == DType::uint32) {
+        auto data = py::array_t<uint32_t, py::array::c_style | py::array::forcecast>(array);
+        return tensor::constant(shape, std::span<const uint32_t>(data.data(), size_t(data.size())));
+    }
+    if (type != DType::int32)
+        throw py::value_error("tensor constants support float16, float32, int32 and uint32");
+    auto data = py::array_t<int32_t, py::array::c_style | py::array::forcecast>(array);
+    return tensor::constant(shape, std::span<const int32_t>(data.data(), size_t(data.size())));
+}
 
 tensor::Expr subscript(tensor::Expr expression, const py::object& key) {
     if (py::isinstance<tensor::Expr>(key))
@@ -274,31 +386,141 @@ void bindTensor(py::module_& root) {
         frame.get().copyToTensor(image, destination);
     }, HF_DOC(hotfish::DrawContext::copyToTensor), py::arg("frame"), py::arg("image"), py::arg("destination"));
     module.def("_storage_buffer_alignment", &storageBufferAlignment, py::arg("device"));
+    module.def("_find_cuda_allocation", [](std::uintptr_t pointer) -> std::optional<py::tuple> {
+        const auto found = findCudaAllocation(reinterpret_cast<const void*>(pointer));
+        if (!found)
+            return std::nullopt;
+        return py::make_tuple(reinterpret_cast<std::uintptr_t>(found->base), found->size, found->cudaDevice,
+                              found->serial);
+    }, py::arg("pointer"));
+    module.def("_import_cuda", [](py::object resources, std::uintptr_t pointer, Shape shape, Shape strides,
+                                  DType dtype, py::object owner) {
+        // The view owns a child group holding the import, so it lives as long as the view and its users.
+        auto group = std::shared_ptr<ResourceGroup>(resources.cast<ResourceGroup&>().addResourceGroup());
+        auto* buffer = importCudaBuffer(*group, reinterpret_cast<const void*>(pointer));
+        const auto base = reinterpret_cast<std::uintptr_t>(findCudaAllocation(reinterpret_cast<const void*>(pointer))->base);
+        const auto offset = size_t(pointer - base);
+        auto view = py::cast(TensorView({buffer, offset, buffer->size() - offset}, std::move(shape),
+                                        std::move(strides), dtype));
+        auto import = py::capsule(new std::shared_ptr<ResourceGroup>(std::move(group)), [](void* group) {
+            delete static_cast<std::shared_ptr<ResourceGroup>*>(group);
+        });
+        py::detail::keep_alive_impl(view, import);
+        py::detail::keep_alive_impl(view, resources);
+        if (!owner.is_none())
+            py::detail::keep_alive_impl(view, owner);
+        return view;
+    }, py::arg("resources"), py::arg("pointer"), py::arg("shape"), py::arg("strides"), py::arg("dtype"),
+       py::arg("owner") = py::none());
+    module.def("_cuda_allocator_library", []() -> std::optional<std::string> {
+#ifdef __linux__
+        Dl_info info{};
+        if (dladdr(reinterpret_cast<void*>(&hotfish_cuda_malloc), &info) && info.dli_fname)
+            return std::string(info.dli_fname);
+#endif
+        return std::nullopt;
+    });
 
     py::class_<Expr>(module, "Expr", HF_DOC(hotfish::tensor::Expr))
         .def(py::init<float>(), py::arg("constant"))
-        .def_property_readonly("shape", &Expr::shape)
+        .def_property_readonly("shape", [](const Expr& expr) { return fromShape(expr.shape()); },
+                               "Extents, with dynamic dimensions given by name.")
         .def_property_readonly("dtype", &Expr::dtype)
         .def_property_readonly("name", &Expr::name)
         .def_property_readonly("is_parameter", &Expr::isParameter)
         .def("__getitem__", &subscript, py::arg("index"),
-             "Gather by uint32 expression, select an integer index, or insert an axis with None.")
+             "Gather by integer expression, select an integer index, or insert an axis with None.")
         .def(py::self + py::self).def(py::self + float()).def(float() + py::self)
         .def(py::self - py::self).def(py::self - float()).def(float() - py::self)
         .def(py::self * py::self).def(py::self * float()).def(float() * py::self)
-        .def(py::self / py::self).def(py::self / float()).def(float() / py::self);
+        .def(py::self / py::self).def(py::self / float()).def(float() / py::self)
+        .def(-py::self)
+        .def("__abs__", [](const Expr& values) { return tensor::abs(values); })
+        .def("__pow__", [](const Expr& base, const Expr& exponent) { return tensor::pow(base, exponent); })
+        .def("__rpow__", [](const Expr& exponent, float base) { return tensor::pow(Expr(base), exponent); })
+        .def("__matmul__", [](const Expr& lhs, const Expr& rhs) { return tensor::matmul(lhs, rhs); })
+        .def("__lt__", [](const Expr& lhs, const Expr& rhs) { return tensor::less(lhs, rhs); })
+        .def("__gt__", [](const Expr& lhs, const Expr& rhs) { return tensor::greater(lhs, rhs); })
+        .def("reshape", [](const Expr& values, py::args shape) {
+            const bool packed = shape.size() == 1 && py::isinstance<py::sequence>(shape[0]) &&
+                                !py::isinstance<py::str>(shape[0]);
+            return reshapeTo(values, packed ? shape[0].cast<py::sequence>() : py::sequence(shape));
+        }, "Reshape to the given extents. One extent may be -1 when both shapes are static.")
+        .def("permute", [](const Expr& values, py::args axes) {
+            return tensor::permute(values, axesOf(values, axes.size() == 1 && py::isinstance<py::sequence>(axes[0])
+                ? axes[0].cast<std::vector<int64_t>>() : axes.cast<std::vector<int64_t>>()));
+        }, "Reorder axes.")
+        .def("transpose", [](const Expr& values, int64_t first, int64_t second) {
+            return tensor::transpose(values, axisOf(values, first), axisOf(values, second));
+        }, py::arg("dim0") = -2, py::arg("dim1") = -1, "Swap two axes, by default the last two.")
+        .def("astype", &tensor::cast, py::arg("dtype"), "Convert to another dtype.");
     py::implicitly_convertible<float, Expr>();
-    module.def("input", &input, HF_DOC(hotfish::tensor::input), py::arg("name"), py::arg("shape"),
-               py::arg("dtype") = DType::float32);
+    // Integer literals such as x > 0 or x ** 2 convert through the float constructor.
+    py::implicitly_convertible<py::int_, Expr>();
+    module.def("input", [](std::string name, const py::sequence& shape, DType dtype) {
+        return input(std::move(name), toShape(shape), dtype);
+    }, HF_DOC(hotfish::tensor::input), py::arg("name"), py::arg("shape"), py::arg("dtype") = DType::float32);
     module.def("parameter", &parameter, HF_DOC(hotfish::tensor::parameter), py::arg("name"));
+    module.def("constant", &constantOf,
+               "Embed array data in a program. The dtype defaults to float32, int32 or uint32 from the data.",
+               py::arg("values"), py::arg("dtype") = py::none());
+    module.def("full", [](const py::sequence& shape, double value, DType dtype) {
+        return full(toShape(shape), value, dtype);
+    }, HF_DOC(hotfish::tensor::full), py::arg("shape"), py::arg("value"), py::arg("dtype") = DType::float32);
     module.def("gather", &gather, HF_DOC(hotfish::tensor::gather), py::arg("values"), py::arg("indices"));
-    module.def("select", &select, HF_DOC(hotfish::tensor::select), py::arg("values"), py::arg("axis"), py::arg("index"));
-    module.def("unsqueeze", &unsqueeze, HF_DOC(hotfish::tensor::unsqueeze), py::arg("values"), py::arg("axis"));
+    module.def("select", [](const Expr& values, int64_t axis, uint32_t index) {
+        return select(values, axisOf(values, axis), index);
+    }, HF_DOC(hotfish::tensor::select), py::arg("values"), py::arg("axis"), py::arg("index"));
+    module.def("unsqueeze", [](const Expr& values, int64_t axis) {
+        return unsqueeze(values, axisOf(values, axis, 1));
+    }, HF_DOC(hotfish::tensor::unsqueeze), py::arg("values"), py::arg("axis"));
+    module.def("reshape", [](const Expr& values, const py::sequence& shape) { return reshapeTo(values, shape); },
+               HF_DOC(hotfish::tensor::reshape), py::arg("values"), py::arg("shape"));
+    module.def("permute", [](const Expr& values, const std::vector<int64_t>& axes) {
+        return permute(values, axesOf(values, axes));
+    }, HF_DOC(hotfish::tensor::permute), py::arg("values"), py::arg("axes"));
+    module.def("transpose", [](const Expr& values, int64_t first, int64_t second) {
+        return transpose(values, axisOf(values, first), axisOf(values, second));
+    }, HF_DOC(hotfish::tensor::transpose), py::arg("values"), py::arg("dim0") = -2, py::arg("dim1") = -1);
+    module.def("matmul", &matmul, HF_DOC(hotfish::tensor::matmul), py::arg("lhs"), py::arg("rhs"));
+    module.def("einsum", [](std::string_view subscripts, py::args operands) {
+        return einsum(subscripts, operands.cast<std::vector<Expr>>());
+    }, HF_DOC(hotfish::tensor::einsum, "(std::string_view,std::span<const Expr>)"), py::arg("subscripts"));
     module.def("maximum", &maximum, HF_DOC(hotfish::tensor::maximum), py::arg("lhs"), py::arg("rhs"));
-    module.def("sum", &sum, HF_DOC(hotfish::tensor::sum), py::arg("values"), py::arg("axis"));
-    module.def("norm", &norm, HF_DOC(hotfish::tensor::norm), py::arg("values"), py::arg("axis"));
-    module.def("scatter_sum", &scatter_sum, HF_DOC(hotfish::tensor::scatter_sum),
-               py::arg("indices"), py::arg("values"), py::arg("size"));
+    module.def("minimum", &minimum, HF_DOC(hotfish::tensor::minimum), py::arg("lhs"), py::arg("rhs"));
+    module.def("pow", &tensor::pow, HF_DOC(hotfish::tensor::pow), py::arg("base"), py::arg("exponent"));
+    module.def("less", &less, HF_DOC(hotfish::tensor::less), py::arg("lhs"), py::arg("rhs"));
+    module.def("greater", &greater, HF_DOC(hotfish::tensor::greater), py::arg("lhs"), py::arg("rhs"));
+    module.def("equal", &equal, HF_DOC(hotfish::tensor::equal), py::arg("lhs"), py::arg("rhs"));
+    module.def("where", &where, HF_DOC(hotfish::tensor::where), py::arg("condition"), py::arg("when_true"),
+               py::arg("when_false"));
+    module.def("cast", &cast, HF_DOC(hotfish::tensor::cast), py::arg("values"), py::arg("dtype"));
+    module.def("sqrt", &tensor::sqrt, "Elementwise square root.", py::arg("values"));
+    module.def("floor", &tensor::floor, "Elementwise floor, with zero derivative.", py::arg("values"));
+    module.def("exp", &tensor::exp, "Elementwise natural exponential.", py::arg("values"));
+    module.def("log", &tensor::log, HF_DOC(hotfish::tensor::log), py::arg("values"));
+    module.def("sin", &tensor::sin, "Elementwise sine.", py::arg("values"));
+    module.def("cos", &tensor::cos, "Elementwise cosine.", py::arg("values"));
+    module.def("tanh", &tensor::tanh, "Elementwise hyperbolic tangent.", py::arg("values"));
+    module.def("abs", &tensor::abs, HF_DOC(hotfish::tensor::abs), py::arg("values"));
+    module.def("atan2", &tensor::atan2, "Elementwise four-quadrant arctangent of y / x.", py::arg("y"), py::arg("x"));
+    module.def("grid_index", &grid_index, HF_DOC(hotfish::tensor::grid_index), py::arg("coordinates"),
+               py::arg("width"), py::arg("height"));
+    module.def("stack", [](const std::vector<Expr>& values) { return stack(values); },
+               HF_DOC(hotfish::tensor::stack), py::arg("values"));
+    module.def("materialize", &materialize, HF_DOC(hotfish::tensor::materialize), py::arg("values"));
+    const auto reduction = [&](const char* name, Expr (*function)(const Expr&, uint32_t), const char* doc) {
+        module.def(name, [function](const Expr& values, int64_t axis) { return function(values, axisOf(values, axis)); },
+                   doc, py::arg("values"), py::arg("axis"));
+    };
+    reduction("sum", &sum, HF_DOC(hotfish::tensor::sum));
+    reduction("mean", &mean, HF_DOC(hotfish::tensor::mean));
+    reduction("amax", &amax, HF_DOC(hotfish::tensor::amax));
+    reduction("amin", &amin, HF_DOC(hotfish::tensor::amin));
+    reduction("norm", &norm, HF_DOC(hotfish::tensor::norm));
+    module.def("scatter_sum", [](const Expr& indices, const Expr& values, const py::object& size) {
+        return scatter_sum(indices, values, toShape(py::make_tuple(size)).front());
+    }, HF_DOC(hotfish::tensor::scatter_sum), py::arg("indices"), py::arg("values"), py::arg("size"));
     module.def("vjp", [](const std::vector<Expr>& outputs, const std::vector<Expr>& wrt,
                          const std::vector<Expr>& cotangents) { return vjp(outputs, wrt, cotangents); },
                HF_DOC(hotfish::tensor::vjp), py::arg("outputs"), py::arg("wrt"), py::arg("cotangents"));
@@ -347,6 +569,15 @@ void bindTensor(py::module_& root) {
             py::detail::keep_alive_impl(self, outputSnapshot);
         }, HF_DOC(hotfish::tensor::Sequence::append), py::arg("program"), py::arg("inputs"), py::arg("outputs"),
            py::keep_alive<1, 2>())
+        .def("append_if", [](py::object self, const TensorView& condition, py::object body) {
+            self.cast<Sequence&>().appendIf(condition, body.cast<const Sequence&>());
+            py::detail::keep_alive_impl(self, body);
+        }, HF_DOC(hotfish::tensor::Sequence::appendIf), py::arg("condition"), py::arg("body"), py::keep_alive<1, 2>())
+        .def("append_while", [](py::object self, const TensorView& condition, py::object body, uint32_t iterations) {
+            self.cast<Sequence&>().appendWhile(condition, body.cast<const Sequence&>(), iterations);
+            py::detail::keep_alive_impl(self, body);
+        }, HF_DOC(hotfish::tensor::Sequence::appendWhile), py::arg("condition"), py::arg("body"),
+           py::arg("max_iterations"), py::keep_alive<1, 2>())
         .def("run", &Sequence::run, HF_DOC(hotfish::tensor::Sequence::run), py::arg("device"), py::arg("repetitions") = 1)
         .def("submit", &Sequence::submit, HF_DOC(hotfish::tensor::Sequence::submit), py::arg("device"),
              py::arg("repetitions") = 1, py::keep_alive<0, 2>())

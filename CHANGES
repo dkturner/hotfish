@@ -1,6 +1,28 @@
 Hotfish changes
 ===============
 
+Unreleased
+----------
+
+Tensor
+
+- Added exp, log, sin, cos, tanh, abs, pow, minimum, greater, equal, where,
+  and cast, with gradients.
+- Added mean, amax, and amin reductions; reshape, permute, and transpose;
+  and matmul and einsum contractions.
+- Added float16 and int32 tensors. Float16 is stored at half precision and
+  computed in float32.
+- Added extents named in a shape and read from the bound views on each run.
+  as_torch and as_tensorflow accept them too.
+- Added Sequence.append_if and Sequence.append_while, which test a condition
+  on the GPU.
+- Added cuda_memory_pool and from_torch to bind PyTorch CUDA tensors to
+  programs without copies.
+- Python integers now combine with expressions, as in x > 0 and x ** 2.
+- Fixed programs over more than about 4.2 million elements on devices that
+  allow only 65,535 workgroups per dispatch dimension.
+- Fixed as_tensorflow callables with a single output on the host bridge.
+
 1.2.0
 -----
 

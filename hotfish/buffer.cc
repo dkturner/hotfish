@@ -216,6 +216,14 @@ public:
         coherent = (properties & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) != 0;
     }
 
+    // Wrap memory imported from another API. Reads and writes go through Vulkan transfers.
+    VulkanBuffer(IVulkanDevice* device, size_t size, hotfish::BufferUsage usage,
+                 std::unique_ptr<CudaSharedAllocation> imported)
+        : IBuffer(size), bufferUsage(usage), device(device), allocMgr(device->allocMgr()),
+          cuda(std::move(imported)), bufferSize(size) {
+        vkBuffer = cuda->buffer;
+    }
+
     virtual ~VulkanBuffer() {
         ltrace();
         static_cast<IResourceOwner*>(this)->dispose();
@@ -366,4 +374,9 @@ private:
 IBuffer* _newBuffer(IVulkanDevice* window, IResourceGroup* resourceGroup,
                     size_t size, hotfish::BufferUsage usage) {
     return new VulkanBuffer(window, size, usage);
+}
+
+std::unique_ptr<IBuffer> _newImportedBuffer(IVulkanDevice& device, size_t size, hotfish::BufferUsage usage,
+                                            std::unique_ptr<CudaSharedAllocation> imported) {
+    return std::make_unique<VulkanBuffer>(&device, size, usage, std::move(imported));
 }

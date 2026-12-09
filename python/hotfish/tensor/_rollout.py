@@ -45,6 +45,8 @@ class Rollout:
         outputs = (*next_state, *observations)
         if any(expr.dtype != DType.float32 for expr in (*inputs, *outputs)):
             raise ValueError("rollout declarations and outputs must use float32")
+        if any(isinstance(extent, str) for expr in (*inputs, *outputs) for extent in expr.shape):
+            raise ValueError("rollout declarations and outputs need shapes known when they are compiled")
         if any(expr.is_parameter for expr in inputs):
             raise ValueError("rollouts use tensor.input(name, ()) for scalar parameters")
         if any(len(expr.shape) >= 8 for expr in (action, *observations)):

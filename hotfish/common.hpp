@@ -140,6 +140,7 @@ public:
         bool runtimeDescriptorArray = false;
         bool sampledImageArrayDynamicIndexing = false;
         bool fragmentShaderBarycentric = false;
+        bool storageBuffer16BitAccess = false;
         VkExternalSemaphoreHandleTypeFlags cudaSemaphoreHandles = 0;
     } features;
     virtual bool supportsCompute() const { return true; }
@@ -353,6 +354,8 @@ public:
 };
 
 std::unique_ptr<CudaSharedAllocation> _allocateCudaSharedBuffer(IVulkanDevice&, const VkBufferCreateInfo&);
+std::unique_ptr<IBuffer> _newImportedBuffer(IVulkanDevice&, size_t, hotfish::BufferUsage,
+                                            std::unique_ptr<CudaSharedAllocation>);
 int _cudaSharingDevice(const IVulkanDevice&, VkBufferUsageFlags);
 void _recordBufferHandoff(IVulkanDevice&, VkCommandBuffer, VkBuffer, bool toExternal, bool cuda,
                           VkCommandBufferUsageFlags);
@@ -391,6 +394,8 @@ struct HOTFISH_LOCAL RecordedCompute {
     std::array<uint32_t, 3> groups;
     std::vector<std::byte> pushConstants;
     std::vector<BufferAccess> accesses;
+    VkBuffer indirect = VK_NULL_HANDLE;
+    VkDeviceSize indirectOffset = 0;
 
     void record(VkCommandBuffer command, BufferAccessTracker& tracker) const;
 };

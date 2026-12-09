@@ -15,14 +15,42 @@ GPU work on the same device uses the declared buffer accesses to resolve
 dependencies automatically. `record()` closes the active render pass and
 records compute inside the frame. A `Sequence` runs multiple programs in order.
 
+Elements are float16, float32, int32, or uint32. Float16 is stored at half
+precision and computed in float32. Use `cast()` to combine integers with
+floats, or int32 with uint32. Besides arithmetic, programs support `exp()`,
+`log()`, `sin()`, `cos()`, `tanh()`, `abs()`, `pow()`, `where()`, and
+comparisons; `sum()`, `mean()`, `amax()`, `amin()`, and `norm()` reductions;
+`reshape()`, `permute()`, and `transpose()`; and `matmul()` and `einsum()`
+contractions.
+
+A string in a shape names an extent that is read from the bound views on
+each run, so `input("points", ("n", 3))` accepts any number of rows. Every
+extent with the same name must agree within one run.
+
+.. code-block:: python
+
+   points = tensor.input("points", ("n", 3))
+   program = tensor.compile(device, [points], [tensor.mean(points, axis=0)])
+
+Conditional and iterative sequences
+-----------------------------------
+
+`Sequence.append_if(condition, body)` runs a copy of another sequence when
+the first element of `condition` is nonzero. `Sequence.append_while(condition,
+body, max_iterations)` repeats it while the condition holds, testing before
+each pass. The GPU reads the condition when the step is reached, so earlier
+steps and the body can rewrite it, for example with `greater(error, tolerance)`.
+Each pass up to `max_iterations` is recorded, and passes after the condition
+clears cost a few empty dispatches.
+
 Automatic differentiation
 -------------------------
 
 `grad(loss, wrt)` returns a symbolic gradient of a scalar loss.
 `vjp(outputs, wrt, cotangents)` computes a vector–Jacobian product for one
 or more outputs. Give each output a cotangent with exactly the same shape.
-The results follow the order of the float32 inputs and scalar parameters in
-`wrt`. Compile these gradients with `compile()` and run or record them like
+The results follow the order of the floating-point inputs and scalar
+parameters in `wrt`, and have their dtypes. Compile these gradients with `compile()` and run or record them like
 any other tensor expressions.
 
 .. code-block:: python
@@ -31,18 +59,22 @@ any other tensor expressions.
    loss = tensor.sum(x * x, 0)
    program = tensor.compile(device, [x], [loss, tensor.grad(loss, x)])
 
-Arithmetic, broadcasting, indexing, axis insertion, reductions, gathers,
-and scatter-sums propagate gradients. An unused input receives zero. Integer
-indices are discrete. At a tie, `maximum()` sends the gradient to its first
-argument. A norm of a zero vector has a zero gradient.
+Arithmetic, elementwise functions, broadcasting, indexing, axis insertion,
+reshapes, reductions, contractions, gathers, and scatter-sums propagate
+gradients. An unused input receives zero. Integer values, indices, and
+comparison masks are discrete. At a tie, `maximum()` and `minimum()` send the
+gradient to their first argument, and `amax()` and `amin()` share it equally.
+`where()` sends it only to the chosen value. A norm of a zero vector has a
+zero gradient.
 
 PyTorch and TensorFlow
 ~~~~~~~~~~~~~~~~~~~~~~
 
 `as_torch()` and `as_tensorflow()` compile the same forward and backward
 expressions into callables for PyTorch autograd and TensorFlow `GradientTape`.
-Inputs have the declared shapes and types. Pass a scalar parameter as a
-float32 scalar tensor. A callable returns one tensor for a single output and
+Inputs have the declared shapes and types. A named extent accepts any size,
+and TensorFlow sees it as `None`. Outputs and differentiated inputs can be
+float16 or float32. Pass a scalar parameter as a float32 scalar tensor. A callable returns one tensor for a single output and
 a tuple for multiple outputs. Vulkan does the computation. The default bridge
 copies through host-visible storage. Both adapters expose first-order gradients.
 TensorFlow supports eager execution and process-local `tf.function` execution.
@@ -69,7 +101,8 @@ Checkpointed rollouts
 ---------------------
 
 `compile_rollout()` compiles one functional step into a reusable rollout.
-State, actions, and parameters are float32 tensor declarations. Enable a
+State, actions, and parameters are float32 tensor declarations with fixed
+extents. Enable a
 batch dimension in the step expressions to simulate independent environments.
 The action sequence adds a leading time axis to the declared action shape.
 Each optional observation expression evaluates inside the step and returns
@@ -134,6 +167,13 @@ Pass `stream=stream.cuda_stream` to `external_access()` to queue both handoffs
 on a single CUDA stream. Import the DLPack view and enqueue all uses of the
 allocation on that same stream while the scope is active. Subsequent Vulkan
 work waits on the CUDA handoff through an external semaphore.
+
+To use PyTorch tensors in place, allocate them inside
+``with torch.cuda.use_mem_pool(cuda_memory_pool(), device=gpu):`` and pass
+each one to `from_torch(device, tensor)`. The returned `TensorView` aliases
+the tensor's memory with its shape and strides and keeps it alive. Hotfish
+does not track PyTorch streams for these views, so synchronize before a
+Hotfish run and wait for a Hotfish submission before reading its outputs.
 
 .. _Tensor lesson: ../tutorial/#tensor
 .. _PyTorch sharing: ../tutorial/#torch

@@ -1193,6 +1193,184 @@ void main() { output_data.values[gl_GlobalInvocationID.x] = data.value; }
         sequence.submit(device, repetitions=3).wait()
         self.assertEqual(struct.unpack("=2f", state.view.buffer.get_data()), (22, 30))
 
+    def _compute_device(self):
+        try:
+            return direct.Device(validation=True)
+        except RuntimeError as error:
+            if str(error) == "no Vulkan compute device found":
+                self.skipTest(str(error))
+            raise
+
+    def _numpy(self):
+        try:
+            import numpy
+        except ImportError:
+            self.skipTest("numpy is unavailable")
+        return numpy
+
+    def _torch(self):
+        try:
+            import torch
+        except ImportError:
+            self.skipTest("PyTorch is unavailable")
+        return torch
+
+    def test_tensor_math_and_shapes(self):
+        np = self._numpy()
+        device = self._compute_device()
+        rng = np.random.default_rng(3)
+        a_data = rng.uniform(-1, 1, (2, 3, 4)).astype(np.float32)
+        b_data = rng.uniform(-1, 1, (4, 5)).astype(np.float32)
+        a, b = tensor.input("a", (2, 3, 4)), tensor.input("b", (4, 5))
+        ramp = tensor.constant(np.arange(4, dtype=np.float32))
+        cases = [
+            (tensor.exp(a) - tensor.log(a * a + 1) + tensor.sin(a) * tensor.cos(a) + tensor.tanh(a),
+             np.exp(a_data) - np.log(a_data**2 + 1) + np.sin(a_data) * np.cos(a_data) + np.tanh(a_data)),
+            (abs(a) ** 1.5 + 2 ** a - a ** 2, np.abs(a_data)**1.5 + 2**a_data - a_data**2),
+            (tensor.where(a > 0, a, 0.5 * a) - tensor.minimum(a, 0) + -a,
+             np.where(a_data > 0, a_data, .5 * a_data) - np.minimum(a_data, 0) - a_data),
+            (tensor.mean(a, axis=-1), a_data.mean(-1)),
+            (tensor.amax(a, axis=0), a_data.max(0)),
+            (tensor.amin(a, axis=1), a_data.min(1)),
+            (a @ b, a_data @ b_data),
+            (tensor.einsum("bij,jk->kib", a, b), np.einsum("bij,jk->kib", a_data, b_data)),
+            (a.reshape(4, -1).transpose(), a_data.reshape(4, -1).T),
+            (a.permute(2, 0, 1) * ramp[:, None, None], a_data.transpose(2, 0, 1) * np.arange(4)[:, None, None]),
+            (tensor.cast(tensor.constant([1, -2, 3]), hotfish.DType.float32) * a[0, :, 0],
+             np.array([1, -2, 3], np.float32) * a_data[0, :, 0]),
+        ]
+        program = tensor.compile(device, [a, b], [expr for expr, _ in cases])
+        results = run_program(device, program, [a_data, b_data], [expr for expr, _ in cases])
+        for index, (actual, (expr, expected)) in enumerate(zip(results, cases)):
+            with self.subTest(case=index):
+                self.assertEqual(tuple(expr.shape), expected.shape)
+                np.testing.assert_allclose(actual, expected, rtol=1e-4, atol=1e-5)
+        with self.assertRaisesRegex(ValueError, "broadcast"):
+            a + b
+        with self.assertRaisesRegex(ValueError, "einsum"):
+            tensor.einsum("ij->k", b)
+
+    def test_tensor_types_and_dynamic_extents(self):
+        np = self._numpy()
+        device = self._compute_device()
+        half = tensor.input("half", (5,), dtype=hotfish.DType.float16)
+        whole = tensor.input("whole", (5,), dtype=hotfish.DType.int32)
+        h_data = np.array([.1, 1.5, -2.25, 1000.3, 6e-5], np.float16)
+        i_data = np.array([-3, 0, 7, 100000, -2**20], np.int32)
+        outputs = [half * 3 + 1, whole * 2 - 7, tensor.cast(whole, hotfish.DType.float32) * half,
+                   tensor.where(whole > 0, whole, -whole), tensor.amax(whole, axis=0)]
+        self.assertEqual([expr.dtype for expr in outputs], [hotfish.DType.float16, hotfish.DType.int32,
+                         hotfish.DType.float32, hotfish.DType.int32, hotfish.DType.int32])
+        program = tensor.compile(device, [half, whole], outputs)
+        results = run_program(device, program, [h_data, i_data], outputs)
+        widened = h_data.astype(np.float32)
+        np.testing.assert_allclose(results[0], (widened * 3 + 1).astype(np.float16), rtol=1e-3)
+        np.testing.assert_array_equal(results[1], i_data * 2 - 7)
+        np.testing.assert_allclose(results[2], i_data * widened, rtol=1e-6)
+        np.testing.assert_array_equal(results[3], np.abs(i_data))
+        self.assertEqual(int(results[4]), 100000)
+        with self.assertRaisesRegex(ValueError, "cast"):
+            whole + half
+
+        points = tensor.input("points", ("n", 3))
+        weights = tensor.input("weights", (3,))
+        self.assertEqual(points.shape, ["n", 3])
+        outputs = [tensor.sum(points * weights, axis=1), tensor.mean(points, axis=0)]
+        self.assertEqual(outputs[0].shape, ["n"])
+        program = tensor.compile(device, [points, weights], outputs)
+        w_data = np.array([1, -2, .5], np.float32)
+        for rows in (1, 7, 300):
+            p_data = np.arange(rows * 3, dtype=np.float32).reshape(rows, 3) / 7
+            results = run_program(device, program, [p_data, w_data], [(rows,), (3,)])
+            np.testing.assert_allclose(results[0], p_data @ w_data, rtol=1e-5, atol=1e-5)
+            np.testing.assert_allclose(results[1], p_data.mean(0), rtol=1e-5)
+        with self.assertRaises(ValueError):
+            run_program(device, program, [np.zeros((4, 3), np.float32), w_data], [(5,), (3,)])
+
+    def test_tensor_sequence_control_flow(self):
+        device = self._compute_device()
+        x = tensor.input("x", (2,))
+        halve = tensor.compile(device, [x], [tensor.stack([x[0] * .5, x[1] + 1])])
+        copy = tensor.compile(device, [x], [x])
+        test = tensor.compile(device, [x], [tensor.reshape(tensor.greater(x[0], 1), (1,))])
+        state = tensor.Tensor(device, (2,), host_visible=True)
+        scratch = tensor.Tensor(device, (2,))
+        condition = tensor.Tensor(device, (1,), host_visible=True)
+        body = tensor.Sequence()
+        body.append(halve, [state.view], [scratch.view])
+        body.append(copy, [scratch.view], [state.view])
+        body.append(test, [state.view], [condition.view])
+        for value, limit, expected in ((37, 20, (.578125, 6)), (1e9, 5, (1e9 / 32, 5)), (.5, 20, (.5, 0))):
+            with self.subTest(value=value, limit=limit):
+                loop = tensor.Sequence()
+                loop.append(test, [state.view], [condition.view])
+                loop.append_while(condition.view, body, max_iterations=limit)
+                state.view.buffer.set_data(0, struct.pack("=2f", value, 0))
+                loop.run(device)
+                self.assertEqual(struct.unpack("=2f", state.view.buffer.get_data()), expected)
+        once = tensor.Sequence()
+        once.append(test, [state.view], [condition.view])
+        once.append_if(condition.view, body)
+        # Each repetition retests the condition, so the body runs at most twice.
+        for value, expected in ((3, (.75, 2)), (1.5, (.75, 1)), (.75, (.75, 0))):
+            state.view.buffer.set_data(0, struct.pack("=2f", value, 0))
+            once.run(device, repetitions=2)
+            self.assertEqual(struct.unpack("=2f", state.view.buffer.get_data()), expected)
+
+    def test_tensor_torch_dynamic_and_half(self):
+        torch = self._torch()
+        device = self._compute_device()
+        points = tensor.input("points", ("n", 3))
+        weights = tensor.input("weights", (3,))
+        energy = tensor.sum(tensor.exp(points * weights), axis=1)
+        function = tensor.as_torch(device, [points, weights], [energy])
+        for rows in (2, 5, 2):
+            p = torch.rand(rows, 3, requires_grad=True)
+            w = torch.rand(3, requires_grad=True)
+            actual = function(p, w)
+            expected = torch.exp(p * w).sum(1)
+            torch.testing.assert_close(actual, expected)
+            seed = torch.rand(rows)
+            for got, want in zip(torch.autograd.grad(actual, (p, w), seed),
+                                 torch.autograd.grad(expected, (p, w), seed)):
+                torch.testing.assert_close(got, want)
+        half = tensor.input("half", (4,), dtype=hotfish.DType.float16)
+        square = tensor.as_torch(device, [half], [half * half])
+        h = torch.tensor([.5, -1.25, 3, 7], dtype=torch.float16, requires_grad=True)
+        result = square(h)
+        self.assertEqual(result.dtype, torch.float16)
+        torch.testing.assert_close(result, h.detach() * h.detach())
+        (gradient,) = torch.autograd.grad(result.sum(), h)
+        self.assertEqual(gradient.dtype, torch.float16)
+        torch.testing.assert_close(gradient, 2 * h.detach())
+
+    def test_tensor_torch_memory_pool(self):
+        torch = self._torch()
+        if not torch.cuda.is_available() or not hasattr(torch.cuda, "MemPool"):
+            self.skipTest("PyTorch CUDA memory pools are unavailable")
+        device = self._compute_device()
+        index = device.cuda_sharing.device_index
+        if index is None:
+            self.skipTest(device.cuda_sharing.unavailable_reason)
+        gpu = torch.device("cuda", index)
+        pool = tensor.cuda_memory_pool()
+        with torch.cuda.use_mem_pool(pool, device=gpu):
+            source = torch.arange(6, dtype=torch.float32, device=gpu).reshape(2, 3)
+            target = torch.zeros(3, 2, device=gpu)
+            counts = torch.zeros(3, dtype=torch.int32, device=gpu)
+        x = tensor.input("x", (3, 2))
+        program = tensor.compile(device, [x], [x * 2 + 1, tensor.cast(tensor.sum(x, axis=1), hotfish.DType.int32)])
+        torch.cuda.synchronize(gpu)
+        program.run(device, [tensor.from_torch(device, source.t())],
+                    [tensor.from_torch(device, target), tensor.from_torch(device, counts)])
+        torch.testing.assert_close(target, source.t() * 2 + 1)
+        torch.testing.assert_close(counts, source.sum(0).to(torch.int32))
+        with self.assertRaisesRegex(ValueError, "cuda_memory_pool"):
+            tensor.from_torch(device, torch.zeros(3, device=gpu))
+        with self.assertRaisesRegex(ValueError, "float64"):
+            tensor.from_torch(device, source.double())
+        del program, source, target, counts
+
 
     def _graphics_compute_device(self):
         with patch.dict(os.environ):
@@ -1508,6 +1686,28 @@ void main() { output_data.values[gl_GlobalInvocationID.x] = data.value; }
             rigging_render_test(device, holder, holder.add_render_pass(image))
             render_plot_test(device, holder)
             render_text_spans_test(device, holder)
+
+
+def run_program(device, program, arguments, outputs):
+    """Run a compiled program on host-visible copies of NumPy arrays and return NumPy results.
+
+    Each output is an expression or a shape; shapes use float32.
+    """
+    import numpy as np
+
+    keep, bindings = [], []
+    for value in arguments:
+        array = np.ascontiguousarray(value)
+        storage = tensor.Tensor(device, array.shape, host_visible=True, dtype=getattr(hotfish.DType, array.dtype.name))
+        storage.view.buffer.set_data(0, array)
+        keep.append(storage)
+        bindings.append(storage.view)
+    specs = [(tuple(spec.shape), spec.dtype) if isinstance(spec, tensor.Expr) else (tuple(spec), hotfish.DType.float32)
+             for spec in outputs]
+    results = [tensor.Tensor(device, shape, host_visible=True, dtype=dtype) for shape, dtype in specs]
+    program.run(device, bindings, [result.view for result in results])
+    return [np.frombuffer(result.view.buffer.get_data(), dtype=dtype.name).reshape(shape)
+            for result, (shape, dtype) in zip(results, specs)]
 
 
 def fullscreen_pipeline(holder, subpass, vertex, fragment, descriptors=None, constants=0):

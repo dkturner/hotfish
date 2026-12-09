@@ -7,7 +7,9 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <bit>
 #include <iostream>
+#include <numeric>
 #include <string_view>
 #include <utility>
 
@@ -30,6 +32,55 @@ std::vector<T> download(const Tensor& tensor) {
     auto region = tensor.view().region();
     std::vector<T> values(region.byteSize / sizeof(T));
     region.buffer->getData(region.byteOffset, reinterpret_cast<char*>(values.data()), region.byteSize);
+    return values;
+}
+
+constexpr auto shared = BufferUsageFlag::Shared;
+
+// Reduce every axis so a test loss is a scalar.
+Expr total(Expr value) {
+    while (!value.shape().empty())
+        value = sum(value, 0);
+    return value;
+}
+
+bool near(float actual, float expected, float tolerance = 1e-5f) {
+    return std::abs(actual - expected) <= tolerance * std::max(1.f, std::abs(expected)) ||
+           (std::isnan(actual) && std::isnan(expected));
+}
+
+bool allNear(std::span<const float> actual, std::span<const float> expected, float tolerance = 1e-5f) {
+    return actual.size() == expected.size() &&
+           std::ranges::equal(actual, expected, [&](float a, float b) { return near(a, b, tolerance); });
+}
+
+float halfToFloat(uint16_t half) {
+    const uint32_t sign = uint32_t(half & 0x8000u) << 16, exponent = (half >> 10) & 0x1fu, mantissa = half & 0x3ffu;
+    if (!exponent)
+        return (sign ? -1.f : 1.f) * float(mantissa) * 5.9604644775390625e-8f;
+    if (exponent == 31)
+        return std::bit_cast<float>(sign | 0x7f800000u | mantissa << 13);
+    return std::bit_cast<float>(sign | (exponent + 112) << 23 | mantissa << 13);
+}
+
+// Run a program with host-visible outputs shaped like its expressions and return them as floats.
+std::vector<std::vector<float>> runFloat(Device& device, const Program& program, std::span<const Argument> inputs,
+                                         std::span<const Expr> outputs) {
+    std::vector<Tensor> results;
+    std::vector<TensorView> views;
+    for (const auto& output : outputs)
+        views.push_back(results.emplace_back(device, output.shape(), shared, output.dtype()).view());
+    program.run(device, inputs, views);
+    std::vector<std::vector<float>> values;
+    for (size_t i = 0; i < results.size(); ++i) {
+        if (outputs[i].dtype() == DType::float16) {
+            auto half = download<uint16_t>(results[i]);
+            values.emplace_back(half.size());
+            std::ranges::transform(half, values.back().begin(), halfToFloat);
+        } else {
+            values.push_back(download<float>(results[i]));
+        }
+    }
     return values;
 }
 
@@ -479,6 +530,397 @@ void main() {
     };
 }
 
+void testMath(Device& device) {
+    "elementwise math, choices and reductions agree with the CPU reference"_test = [&] {
+        const auto x = input("x", {4, 3});
+        const std::array<float, 12> data{.5f, -1.25f, 2.f, 3.f, -.75f, .1f, 1.5f, -2.f, 0.f, 4.f, .25f, -3.f};
+        const auto positive = abs(x) + .5f;
+        const std::array outputs{
+            exp(x * .5f), tensor::log(positive), sin(x), cos(x), tanh(x * 4.f), abs(x), -x, pow(x, 2.f),
+            pow(positive, .5f * x), pow(x, 3.f), where(less(x, 0.f), x * 3.f, x), minimum(x, .25f),
+            mean(x, 0), amax(x, 1), amin(x, 0), equal(x, 0.f), greater(x, 1.f),
+        };
+        const auto program = compile(device, std::array{x}, outputs);
+        const auto cpu = program.evaluate(std::array<HostArgument, 1>{std::span<const float>(data)});
+        for (size_t i = 0; i < data.size(); ++i) {
+            const auto v = data[i];
+            expect(near(cpu[0][i], std::exp(v * .5f)) && near(cpu[1][i], std::log(std::abs(v) + .5f)));
+            expect(near(cpu[7][i], v * v) && near(cpu[9][i], v * v * v));
+            expect(cpu[10][i] == (v < 0 ? v * 3 : v) && cpu[11][i] == std::min(v, .25f));
+        }
+        expect(allNear(cpu[12], std::array{(.5f + 3.f + 1.5f + 4.f) / 4, (-1.25f - .75f - 2.f + .25f) / 4,
+                                           (2.f + .1f + 0.f - 3.f) / 4}));
+        expect(std::ranges::equal(cpu[13], std::array{2.f, 3.f, 1.5f, 4.f}));
+        expect(std::ranges::equal(cpu[14], std::array{.5f, -2.f, -3.f}));
+
+        Tensor in(device, x.shape(), shared);
+        upload(in, std::span<const float>(data));
+        const auto gpu = runFloat(device, program, std::array<Argument, 1>{in.view()}, outputs);
+        for (size_t k = 0; k < outputs.size(); ++k)
+            expect(allNear(gpu[k], cpu[k], 2e-5f)) << "output" << k;
+        expect(throws<std::invalid_argument>([&] { exp(input("i", {2}, DType::int32)); }));
+        expect(throws<std::invalid_argument>([&] { mean(input("u", {2}, DType::uint32), 0); }));
+    };
+
+    "new operations differentiate like finite differences"_test = [&] {
+        const auto x = input("x", {2, 3}), w = input("w", {3, 2});
+        const auto loss = total(matmul(tanh(x), w) * matmul(tanh(x), w)) + total(einsum("ij,jk->ik", sin(x), cos(w))) +
+            total(transpose(reshape(x, {3, 2}), 0, 1) * exp(transpose(w, 0, 1) * .2f)) +
+            total(where(less(x, .2f), tensor::log(abs(x) + 1.f), pow(abs(x) + .5f, transpose(w, 0, 1)))) +
+            total(mean(x, 1) * amax(x, 1)) + total(amin(w, 1)) + total(minimum(x, .1f)) +
+            total(permute(x, std::array<uint32_t, 2>{1, 0}) * w) + total(-abs(w)) +
+            total(einsum("...i,...i->...", x, x));
+        const auto gradients = vjp(std::array{loss}, std::array{x, w}, std::array{Expr(1.f)});
+        const auto forward = compile(device, std::array{x, w}, std::array{loss});
+        const auto backward = compile(device, std::array{x, w}, gradients);
+        std::array<float, 6> xs{.3f, -.7f, 1.1f, -1.4f, .9f, .05f}, ws{.4f, -.6f, .8f, .25f, -1.2f, .7f};
+        const auto evaluate = [&] {
+            return forward.evaluate(std::array<HostArgument, 2>{std::span<const float>(xs), std::span<const float>(ws)})[0][0];
+        };
+        const auto analytic = backward.evaluate(std::array<HostArgument, 2>{std::span<const float>(xs),
+                                                                          std::span<const float>(ws)});
+        for (auto [values, gradient] : {std::pair{&xs, &analytic[0]}, std::pair{&ws, &analytic[1]}}) {
+            for (size_t i = 0; i < values->size(); ++i) {
+                constexpr float h = 1e-2f;
+                const auto original = (*values)[i];
+                (*values)[i] = original + h;
+                const auto up = evaluate();
+                (*values)[i] = original - h;
+                const auto down = evaluate();
+                (*values)[i] = original;
+                expect(near((*gradient)[i], (up - down) / (2 * h), 2e-2f)) << i << (*gradient)[i] << (up - down) / (2 * h);
+            }
+        }
+        Tensor xt(device, x.shape(), shared), wt(device, w.shape(), shared);
+        upload(xt, std::span<const float>(xs));
+        upload(wt, std::span<const float>(ws));
+        const auto gpu = runFloat(device, backward, std::array<Argument, 2>{xt.view(), wt.view()}, gradients);
+        expect(allNear(gpu[0], analytic[0], 1e-4f) && allNear(gpu[1], analytic[1], 1e-4f));
+    };
+}
+
+void testShapes(Device& device) {
+    "reshape, permute, matmul and einsum match explicit loops"_test = [&] {
+        const auto a = input("a", {2, 3, 4}), b = input("b", {4, 5}), v = input("v", {4});
+        std::vector<float> as(24), bs(20), vs{1.f, -2.f, .5f, 3.f};
+        std::iota(as.begin(), as.end(), -6.f);
+        for (size_t i = 0; i < bs.size(); ++i)
+            bs[i] = float(i % 7) * .25f - .5f;
+        const std::array outputs{
+            matmul(a, b), matmul(a, v), matmul(v, b), einsum("bij,jk->bik", a, b), einsum("bij->jb", a),
+            einsum("bij,j,jk", a, v, b), permute(a, std::array<uint32_t, 3>{2, 0, 1}), reshape(a, {6, 4}),
+            einsum("ij,ij->", reshape(a, {6, 4}), reshape(a, {6, 4})), matmul(unsqueeze(b, 0), transpose(b, 0, 1)),
+        };
+        const auto program = compile(device, std::array{a, b, v}, outputs);
+        const std::array<HostArgument, 3> host{std::span<const float>(as), std::span<const float>(bs),
+                                               std::span<const float>(vs)};
+        const auto cpu = program.evaluate(host);
+        const auto A = [&](int i, int j, int k) { return as[i * 12 + j * 4 + k]; };
+        const auto B = [&](int j, int k) { return bs[j * 5 + k]; };
+        for (int i = 0; i < 2; ++i)
+            for (int j = 0; j < 3; ++j)
+                for (int k = 0; k < 5; ++k) {
+                    float dot = 0, weighted = 0;
+                    for (int m = 0; m < 4; ++m) {
+                        dot += A(i, j, m) * B(m, k);
+                        weighted += A(i, j, m) * vs[m] * B(m, k);
+                    }
+                    expect(near(cpu[0][(i * 3 + j) * 5 + k], dot) && near(cpu[3][(i * 3 + j) * 5 + k], dot));
+                    expect(near(cpu[5][(i * 3 + j) * 5 + k], weighted));
+                }
+        for (int i = 0; i < 2; ++i)
+            for (int j = 0; j < 3; ++j) {
+                float dot = 0;
+                for (int m = 0; m < 4; ++m)
+                    dot += A(i, j, m) * vs[m];
+                expect(near(cpu[1][i * 3 + j], dot));
+                for (int m = 0; m < 4; ++m)
+                    expect(cpu[6][(m * 2 + i) * 3 + j] == A(i, j, m));
+            }
+        for (int i = 0; i < 2; ++i)
+            for (int m = 0; m < 4; ++m)
+                expect(near(cpu[4][m * 2 + i], A(i, 0, m) + A(i, 1, m) + A(i, 2, m)));
+        expect(outputs[2].shape() == Shape{5} && outputs[8].shape().empty() && outputs[9].shape() == Shape{1, 4, 4});
+        expect(std::ranges::equal(cpu[7], as));
+        expect(near(cpu[8][0], std::inner_product(as.begin(), as.end(), as.begin(), 0.f)));
+
+        Tensor at(device, a.shape(), shared), bt(device, b.shape(), shared), vt(device, v.shape(), shared);
+        upload(at, std::span<const float>(as));
+        upload(bt, std::span<const float>(bs));
+        upload(vt, std::span<const float>(vs));
+        const auto gpu = runFloat(device, program, std::array<Argument, 3>{at.view(), bt.view(), vt.view()}, outputs);
+        for (size_t k = 0; k < outputs.size(); ++k)
+            expect(allNear(gpu[k], cpu[k], 1e-5f)) << "output" << k;
+        expect(throws<std::invalid_argument>([&] { matmul(a, a); }));
+        expect(throws<std::invalid_argument>([&] { einsum("ii->i", std::array{reshape(b, {2, 10})}); }));
+        expect(throws<std::invalid_argument>([&] { einsum("ij->k", std::array{b}); }));
+        expect(throws<std::invalid_argument>([&] { reshape(a, {5, 5}); }));
+        expect(throws<std::invalid_argument>([&] { permute(a, std::array<uint32_t, 3>{0, 0, 1}); }));
+    };
+
+    "programs over more than four million elements use a two-dimensional grid"_test = [&] {
+        constexpr uint32_t count = 5'000'000;
+        const auto x = input("x", {count}, DType::uint32);
+        const auto program = compile(device, std::array{x}, std::array{x * 3.f + 1.f});
+        expect(program.workgroups() == std::array<uint32_t, 3>{65535, 2, 1});
+        std::vector<uint32_t> values(count);
+        std::iota(values.begin(), values.end(), 0u);
+        Tensor in(device, {count}, shared, DType::uint32), out(device, {count}, shared, DType::uint32);
+        upload(in, std::span<const uint32_t>(values));
+        program.run(device, std::array<Argument, 1>{in.view()}, std::array{out.view()});
+        const auto result = download<uint32_t>(out);
+        bool exact = true;
+        for (uint32_t i = 0; i < count; ++i)
+            exact = exact && result[i] == 3 * i + 1;
+        expect(exact);
+    };
+}
+
+void testTypes(Device& device) {
+    "int32 arithmetic, casts and integer reductions are exact"_test = [&] {
+        const auto i = input("i", {5}, DType::int32), u = input("u", {5}, DType::uint32);
+        const auto table = tensor::constant({3}, std::array{10.f, 20.f, 30.f});
+        const std::array outputs{
+            i * 3.f + 1.f, i / 2.f, -i, abs(i), cast(cast(i, DType::float32) * 1.5f, DType::int32),
+            where(i, u, u * 2.f), cast(u, DType::int32), scatter_sum(u, i, 4), full({2}, -7, DType::int32),
+            i / tensor::constant({5}, std::array<int32_t, 5>{0, -1, 2, 3, -2}),
+        };
+        const auto program = compile(device, std::array{i, u}, outputs);
+        const std::array<int32_t, 5> is{-7, 0, 5, -2147483647 - 1, 9};
+        const std::array<uint32_t, 5> us{1, 3, 3, 0, 4294967295u};
+        const auto cpu = program.evaluateTyped(std::array<HostArgument, 2>{std::span<const int32_t>(is),
+                                                                           std::span<const uint32_t>(us)});
+        const auto ints = [&](size_t k) { return std::get<std::vector<int32_t>>(cpu[k]); };
+        const auto uints = [&](size_t k) { return std::get<std::vector<uint32_t>>(cpu[k]); };
+        expect(ints(0) == std::vector<int32_t>{-20, 1, 16, -2147483647, 28});
+        expect(ints(1) == std::vector<int32_t>{-3, 0, 2, -1073741824, 4});
+        expect(ints(2) == std::vector<int32_t>{7, 0, -5, -2147483647 - 1, -9});
+        expect(ints(3) == std::vector<int32_t>{7, 0, 5, -2147483647 - 1, 9});
+        expect(ints(4) == std::vector<int32_t>{-10, 0, 7, -2147483647 - 1, 13});
+        expect(uints(5) == std::vector<uint32_t>{1, 6, 3, 0, 4294967295u});
+        expect(ints(6) == std::vector<int32_t>{1, 3, 3, 0, -1});
+        expect(ints(7) == std::vector<int32_t>{-2147483647 - 1, -7, 0, 5});
+        expect(ints(8) == std::vector<int32_t>{-7, -7});
+        expect(ints(9) == std::vector<int32_t>{0, 0, 2, -715827882, -4});
+
+        Tensor it(device, {5}, shared, DType::int32), ut(device, {5}, shared, DType::uint32);
+        upload(it, std::span<const int32_t>(is));
+        upload(ut, std::span<const uint32_t>(us));
+        std::vector<Tensor> results;
+        std::vector<TensorView> views;
+        for (const auto& output : outputs)
+            views.push_back(results.emplace_back(device, output.shape(), shared, output.dtype()).view());
+        program.run(device, std::array<Argument, 2>{it.view(), ut.view()}, views);
+        for (size_t k = 0; k < outputs.size(); ++k) {
+            if (outputs[k].dtype() == DType::uint32)
+                expect(download<uint32_t>(results[k]) == uints(k)) << "output" << k;
+            else
+                expect(download<int32_t>(results[k]) == ints(k)) << "output" << k;
+        }
+        const auto gathered = compile(device, std::array{i}, std::array{table[i]});
+        const auto rows = gathered.evaluate(std::array<HostArgument, 1>{std::span<const int32_t>(is)});
+        expect(std::ranges::equal(rows[0], std::array{0.f, 10.f, 0.f, 0.f, 0.f}));
+        expect(throws<std::invalid_argument>([&] { i + u; }));
+        expect(throws<std::invalid_argument>([&] { i + input("f", {5}); }));
+        expect(throws<std::invalid_argument>([&] { i * 1.5f; }));
+        expect(throws<std::invalid_argument>([&] { -u; }));
+    };
+
+    "float16 storage rounds on store and computes at float32 precision"_test = [&] {
+        const auto h = input("h", {4}, DType::float16), f = input("f", {4});
+        const std::array outputs{h * f, cast(f, DType::float16), h + 1.f, sum(h, 0), cast(f, DType::float16) * 1.f};
+        std::optional<Program> compiled;
+        try {
+            compiled.emplace(compile(device, std::array{h, f}, outputs));
+        } catch (const feature_not_available& error) {
+            std::cerr << "skipping float16 programs: " << error.what() << '\n';
+            return;
+        }
+        const auto& program = *compiled;
+        expect(program.glsl().find("GL_EXT_shader_16bit_storage") != std::string::npos);
+        // Half bit patterns for 1.5, -2.25, 1000.5 and the nearest half to 0.1.
+        const std::array<uint16_t, 4> halves{0x3e00, 0xc080, 0x63d1, 0x2e66};
+        std::array<float, 4> hs{};
+        std::ranges::transform(halves, hs.begin(), halfToFloat);
+        const std::array fs{2.f, .5f, 3.f, .1f};
+        const auto cpu = program.evaluate(std::array<HostArgument, 2>{std::span<const float>(hs), std::span<const float>(fs)});
+        for (size_t k = 0; k < 4; ++k)
+            expect(cpu[0][k] == hs[k] * fs[k]);
+        expect(std::ranges::equal(cpu[1], std::array{2.f, .5f, 3.f, halfToFloat(0x2e66)}));
+        expect(std::ranges::equal(cpu[2], std::array{2.5f, -1.25f, 1001.5f, halfToFloat(0x3c66)}));
+        expect(cpu[3][0] == 1000.f); // 999.849976 rounds to the nearest half.
+        Tensor ht(device, {4}, shared, DType::float16), ft(device, {4}, shared);
+        upload(ht, std::span<const uint16_t>(halves));
+        upload(ft, std::span<const float>(fs));
+        const auto gpu = runFloat(device, program, std::array<Argument, 2>{ht.view(), ft.view()}, outputs);
+        for (size_t k = 0; k < outputs.size(); ++k)
+            expect(std::ranges::equal(gpu[k], cpu[k])) << "output" << k;
+        const auto g = grad(total(h * h), h);
+        expect(g.dtype() == DType::float16);
+    };
+}
+
+void testDynamic(Device& device) {
+    "dynamic extents bind at run time and grow scratch storage"_test = [&] {
+        const auto n = dim("particles"), edges = dim("edges");
+        expect(dim("particles") == n && isDynamic(n) && dimName(n) == "particles");
+        const auto x = input("x", {n, 3}), v = input("v", {n, 3}), e = input("e", {edges, 2}, DType::uint32);
+        const auto dt = parameter("dt");
+        const auto moved = materialize(x + dt * v);
+        const auto counts = scatter_sum(select(e, 1, 0), full({edges}, 1), n);
+        const std::array outputs{moved * 2.f, norm(v, 1), counts, x - unsqueeze(mean(x, 0), 0),
+                                 total(moved), matmul(x, transpose(v, 0, 1))};
+        expect(outputs[5].shape() == Shape{n, n});
+        const auto program = compile(device, std::array{x, v, e, dt}, outputs);
+        expect(program.workgroups() == std::array<uint32_t, 3>{0, 0, 0});
+        for (uint32_t particles : {5u, 200u, 3u}) {
+            const uint32_t links = particles + 7;
+            std::vector<float> xs(particles * 3), vs(particles * 3);
+            std::vector<uint32_t> es(links * 2);
+            for (size_t i = 0; i < xs.size(); ++i) {
+                xs[i] = std::sin(float(i)) * 3;
+                vs[i] = std::cos(float(i) * .7f);
+            }
+            for (size_t i = 0; i < es.size(); ++i)
+                es[i] = uint32_t(i * 7 % (particles + 1));
+            const auto cpu = program.evaluate(std::array<HostArgument, 4>{
+                std::span<const float>(xs), std::span<const float>(vs), std::span<const uint32_t>(es), .25f});
+            expect(cpu[2].size() == particles && cpu[5].size() == particles * particles);
+            std::vector<float> histogram(particles);
+            for (uint32_t k = 0; k < links; ++k)
+                if (es[2 * k] < particles)
+                    histogram[es[2 * k]] += 1;
+            expect(cpu[2] == histogram);
+            Tensor xt(device, {particles, 3}, shared), vt(device, {particles, 3}, shared);
+            Tensor et(device, {links, 2}, shared, DType::uint32);
+            upload(xt, std::span<const float>(xs));
+            upload(vt, std::span<const float>(vs));
+            upload(et, std::span<const uint32_t>(es));
+            std::vector<Tensor> results;
+            std::vector<TensorView> views;
+            for (const auto& shape : {Shape{particles, 3}, Shape{particles}, Shape{particles}, Shape{particles, 3},
+                                      Shape{}, Shape{particles, particles}})
+                views.push_back(results.emplace_back(device, shape, shared).view());
+            program.run(device, std::array<Argument, 4>{xt.view(), vt.view(), et.view(), .25f}, views);
+            for (size_t k = 0; k < outputs.size(); ++k)
+                expect(allNear(download<float>(results[k]), cpu[k], 1e-4f)) << "output" << k << "particles" << particles;
+            if (particles == 3)
+                expect(throws<std::invalid_argument>([&] {
+                    Tensor wrong(device, {4, 3});
+                    program.run(device, std::array<Argument, 4>{xt.view(), wrong.view(), et.view(), .25f}, views);
+                }));
+        }
+        expect(throws<std::invalid_argument>([&] { select(input("y", {n, 2}), 0, 0); }));
+        expect(throws<std::invalid_argument>([&] { input("y", {n, 2}) + input("z", {4, 2}); }));
+    };
+}
+
+void testControl(Device& device) {
+    "sequences branch and loop on conditions computed on the GPU"_test = [&] {
+        const auto x = input("x", {1});
+        auto copy = compile(device, std::array{x}, std::array{x});
+        auto increment = compile(device, std::array{x}, std::array{x + 1.f});
+        auto newton = compile(device, std::array{x}, std::array{.5f * (x + 2.f / x)});
+        auto unconverged = compile(device, std::array{x}, std::array{greater(abs(x * x - 2.f), 1e-6f)});
+        auto belowThree = compile(device, std::array{x}, std::array{less(x, 3.f)});
+        auto belowTwo = compile(device, std::array{x}, std::array{less(x, 2.f)});
+        auto zero = compile(device, std::array{x}, std::array{x * 0.f});
+        const auto view = [](const Tensor& tensor) { return std::array{tensor.view()}; };
+        const auto args = [](const Tensor& tensor) { return std::array<Argument, 1>{tensor.view()}; };
+
+        Tensor estimate(device, {1}, shared), next(device, {1}), flag(device, {1}, shared), passes(device, {1}, shared);
+        upload(estimate, std::span<const float>(std::array{1.f}));
+        upload(passes, std::span<const float>(std::array{0.f}));
+        Sequence body;
+        body.append(newton, args(estimate), view(next));
+        body.append(copy, args(next), view(estimate));
+        body.append(increment, args(passes), view(next));
+        body.append(copy, args(next), view(passes));
+        body.append(unconverged, args(estimate), view(flag));
+        Sequence solve;
+        solve.append(unconverged, args(estimate), view(flag));
+        solve.appendWhile(flag.view(), body, 50);
+        solve.run(device);
+        expect(near(download<float>(estimate)[0], std::sqrt(2.f), 1e-6f));
+        const auto iterations = download<float>(passes)[0];
+        expect(iterations >= 3.f && iterations <= 6.f) << iterations;
+        expect(download<float>(flag)[0] == 0.f);
+        solve.run(device, 2); // Converged: the loop is entered but its body is skipped.
+        expect(download<float>(passes)[0] == iterations);
+
+        Tensor gate(device, {1}, shared), counter(device, {1}, shared);
+        upload(counter, std::span<const float>(std::array{0.f}));
+        Sequence bump;
+        bump.append(increment, args(counter), view(next));
+        bump.append(copy, args(next), view(counter));
+        Sequence branch;
+        branch.appendIf(gate.view(), bump);
+        for (float open : {0.f, 1.f, -0.f, 2.f}) {
+            upload(gate, std::span<const float>(std::array{open}));
+            branch.run(device);
+        }
+        expect(download<float>(counter)[0] == 2.f);
+
+        // while (a < 3) { a += 1; b = 0; while (b < 2) { b += 1; total += 1; } }
+        Tensor a(device, {1}, shared), b(device, {1}, shared), sum(device, {1}, shared);
+        Tensor outer(device, {1}, shared), inner(device, {1}, shared);
+        for (const auto* tensor : {&a, &b, &sum})
+            upload(*tensor, std::span<const float>(std::array{0.f}));
+        Sequence innerBody, outerBody, program;
+        innerBody.append(increment, args(b), view(next));
+        innerBody.append(copy, args(next), view(b));
+        innerBody.append(increment, args(sum), view(next));
+        innerBody.append(copy, args(next), view(sum));
+        innerBody.append(belowTwo, args(b), view(inner));
+        outerBody.append(increment, args(a), view(next));
+        outerBody.append(copy, args(next), view(a));
+        outerBody.append(zero, args(a), view(b));
+        outerBody.append(belowTwo, args(b), view(inner));
+        outerBody.appendWhile(inner.view(), innerBody, 10);
+        outerBody.append(belowThree, args(a), view(outer));
+        program.append(belowThree, args(a), view(outer));
+        program.appendWhile(outer.view(), outerBody, 10);
+        program.submit(device)->wait();
+        expect(download<float>(a)[0] == 3.f && download<float>(b)[0] == 2.f && download<float>(sum)[0] == 6.f);
+
+        Tensor halfFlag(device, {1}, {}, DType::float16);
+        expect(throws<std::invalid_argument>([&] { program.appendIf(halfFlag.view(), bump); }));
+    };
+}
+
+void testCuda(Device& device) {
+    "importable CUDA memory aliases a Vulkan buffer and outlives its CUDA handle"_test = [&] {
+        const auto sharing = device.cudaSharing();
+        if (!sharing.deviceIndex) {
+            std::cerr << "skipping CUDA import: " << sharing.unavailableReason << '\n';
+            return;
+        }
+        auto* pointer = static_cast<char*>(allocateCudaMemory(4096, *sharing.deviceIndex));
+        if (!pointer) {
+            std::cerr << "skipping CUDA import: the allocator is unavailable\n";
+            return;
+        }
+        const auto allocation = findCudaAllocation(pointer + 100);
+        expect(allocation && allocation->base == pointer && allocation->size >= 4096);
+        expect(!findCudaAllocation(pointer + allocation->size));
+        auto* buffer = importCudaBuffer(device, pointer + 256);
+        expect(buffer->size() == allocation->size);
+        const TensorView values({buffer, 256, 16}, {4});
+        const std::array data{1.f, 2.f, 3.f, 4.f};
+        buffer->setData(256, reinterpret_cast<const char*>(data.data()), sizeof(data));
+        const auto x = input("x", {4});
+        const auto program = compile(device, std::array{x}, std::array{x * 2.f});
+        Tensor out(device, {4}, shared);
+        program.run(device, std::array<Argument, 1>{values}, std::array{out.view()});
+        expect(std::ranges::equal(download<float>(out), std::array{2.f, 4.f, 6.f, 8.f}));
+        freeCudaMemory(pointer);
+        expect(!findCudaAllocation(pointer));
+        program.run(device, std::array<Argument, 1>{values}, std::array{out.view()});
+        expect(std::ranges::equal(download<float>(out), std::array{2.f, 4.f, 6.f, 8.f}));
+        expect(throws<std::invalid_argument>([&] { importCudaBuffer(device, pointer); }));
+    };
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -489,6 +931,12 @@ int main(int argc, char** argv) {
         TestGroup{"plane_friction", [](Device& device) { testFriction(device, false); }},
         TestGroup{"sdf_friction", [](Device& device) { testFriction(device, true); }},
         TestGroup{"execution", testExecution},
+        TestGroup{"math", testMath},
+        TestGroup{"shapes", testShapes},
+        TestGroup{"types", testTypes},
+        TestGroup{"dynamic", testDynamic},
+        TestGroup{"control", testControl},
+        TestGroup{"cuda", testCuda},
     };
     const auto selected = argc == 2 ? std::ranges::find(groups, argv[1], &TestGroup::first) : groups.end();
     if (argc > 2 || (argc == 2 && selected == groups.end())) {

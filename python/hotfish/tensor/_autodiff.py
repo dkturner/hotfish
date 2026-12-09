@@ -3,15 +3,18 @@
 
 from .. import DType
 from .._hotfish.tensor import compile, input, vjp
-from ._transfer import (HostTransfer, Storage, TensorFlowTransfer, TorchTransfer, check_layout, device_lock,
-                        tensorflow_call, torch_inputs, torch_outputs)
+from ._transfer import (HostTransfer, Storage, TensorFlowTransfer, TorchTransfer, check_layout, concrete_shape,
+                        device_lock, is_dynamic, resolve_extents, static_shape, tensorflow_call, torch_inputs,
+                        torch_outputs)
+
+_differentiable = (DType.float16, DType.float32)
 
 
 def auxiliary_inputs(inputs, outputs, prefix):
     names = {expr.name for expr in inputs}
     while any(name.startswith(prefix) for name in names):
         prefix = "@" + prefix
-    return tuple(input(f"{prefix}{i}", expr.shape) for i, expr in enumerate(outputs))
+    return tuple(input(f"{prefix}{i}", expr.shape, expr.dtype) for i, expr in enumerate(outputs))
 
 
 class _Invocation:
@@ -19,19 +22,34 @@ class _Invocation:
         self.device = device
         self.transfer = transfer
         self.lock = device_lock(device)
-        with self.lock:
-            self.program = compile(device, inputs, outputs)
-            self.inputs = [None if expr.is_parameter else Storage(device, expr.shape, expr.dtype, transfer.cuda_shared)
-                           for expr in inputs]
-            self.outputs = [Storage(device, expr.shape, expr.dtype, transfer.cuda_shared) for expr in outputs]
-        self.output_views = [storage.view for storage in self.outputs]
         self.input_specs = [(tuple(expr.shape), expr.dtype) for expr in inputs]
         self.output_specs = [(tuple(expr.shape), expr.dtype) for expr in outputs]
+        self.parameters = [expr.is_parameter for expr in inputs]
+        self.dynamic = any(is_dynamic(shape) for shape, _ in (*self.input_specs, *self.output_specs))
+        self.extents = None
+        with self.lock:
+            self.program = compile(device, inputs, outputs)
+            if not self.dynamic:
+                self.allocate({})
+
+    def allocate(self, extents):
+        # Storage for run-time extents is replaced whenever the extents change; results are always copied out.
+        def storage(shape, dtype):
+            return Storage(self.device, concrete_shape(shape, extents), dtype, self.transfer.cuda_shared)
+
+        self.inputs = [None if parameter else storage(*spec) for parameter, spec in zip(self.parameters, self.input_specs)]
+        self.outputs = [storage(*spec) for spec in self.output_specs]
+        self.output_views = [storage.view for storage in self.outputs]
+        self.extents = extents
 
     def __call__(self, *arrays):
-        if len(arrays) != len(self.inputs):
-            raise ValueError(f"expected {len(self.inputs)} Hotfish arguments, got {len(arrays)}")
+        if len(arrays) != len(self.input_specs):
+            raise ValueError(f"expected {len(self.input_specs)} Hotfish arguments, got {len(arrays)}")
         with self.lock:
+            if self.dynamic:
+                extents = resolve_extents(self.input_specs, arrays)
+                if extents != self.extents:
+                    self.allocate(extents)
             bindings = []
             for array, (shape, dtype), storage in zip(arrays, self.input_specs, self.inputs):
                 if storage is None:
@@ -49,12 +67,12 @@ class _Invocation:
 class _DifferentiableProgram:
     def __init__(self, device, inputs, outputs, transfer):
         inputs, outputs = tuple(inputs), tuple(outputs)
-        if not inputs or not outputs or any(expr.dtype != DType.float32 for expr in outputs):
-            raise ValueError("a differentiable Hotfish program needs inputs and float32 outputs")
+        if not inputs or not outputs or any(expr.dtype not in _differentiable for expr in outputs):
+            raise ValueError("a differentiable Hotfish program needs inputs and float16 or float32 outputs")
         if transfer.cuda_shared and any(expr.is_parameter for expr in inputs):
             raise ValueError("CUDA-shared programs use tensor.input(name, ()) for scalar inputs")
         self.forward = _Invocation(device, inputs, outputs, transfer)
-        self.targets = [index for index, expr in enumerate(inputs) if expr.dtype == DType.float32]
+        self.targets = [index for index, expr in enumerate(inputs) if expr.dtype in _differentiable]
         self.backward = None
         if self.targets:
             cotangents = auxiliary_inputs(inputs, outputs, "@hotfish/cotangent/")
@@ -105,7 +123,7 @@ def as_tensorflow(device, inputs, outputs, *, cuda_shared=False):
         specs = execution.input_specs
         if len(args) != len(specs):
             raise ValueError(f"expected {len(specs)} Hotfish arguments, got {len(args)}")
-        args = [tf.ensure_shape(arg, shape) for arg, (shape, _) in zip(args, specs)]
+        args = [tf.ensure_shape(arg, static_shape(shape)) for arg, (shape, _) in zip(args, specs)]
         return tensorflow_call(tf, transfer, execution, args, execution.output_specs)
 
     @tf.custom_gradient

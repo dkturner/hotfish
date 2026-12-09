@@ -312,6 +312,75 @@ def check_rollout(framework, cuda, adapter):
                     np.testing.assert_allclose(actual.numpy(), target.numpy(), rtol=2e-5, atol=2e-6)
 
 
+def check_dynamic(framework, cuda, adapter):
+    """Single-output programs with a run-time extent, and float16 values and gradients."""
+    import numpy as np
+
+    device = direct.Device(validation=True, adapter=adapter)
+    ordinal = device.cuda_sharing.device_index if cuda else None
+    if cuda and ordinal is None:
+        raise RuntimeError(device.cuda_sharing.unavailable_reason)
+    points = tensor.input("points", ("n", 3))
+    weights = tensor.input("weights", (3,))
+    half = tensor.input("half", (4,), dtype=DType.float16)
+    rng = np.random.default_rng(5)
+    arrays = [(rng.random((rows, 3), np.float32), rng.random(3, np.float32)) for rows in (2, 6, 2)]
+    h = np.array([.5, -1.25, 3, 7], np.float16)
+    if framework == "torch":
+        import torch
+
+        place = torch.device("cpu" if ordinal is None else f"cuda:{ordinal}")
+        energy = tensor.as_torch(device, [points, weights], [tensor.sum(tensor.exp(points * weights), axis=1)],
+                                 cuda_shared=cuda)
+        square = tensor.as_torch(device, [half], [half * half], cuda_shared=cuda)
+        for p, w in arrays:
+            values = [torch.tensor(x, device=place, requires_grad=True) for x in (p, w)]
+            actual = energy(*values)
+            expected = torch.exp(values[0] * values[1]).sum(1)
+            torch.testing.assert_close(actual, expected)
+            seed = torch.arange(1, len(p) + 1, dtype=torch.float32, device=place)
+            for got, want in zip(torch.autograd.grad(actual, values, seed), torch.autograd.grad(expected, values, seed)):
+                torch.testing.assert_close(got, want)
+        value = torch.tensor(h, device=place, requires_grad=True)
+        result = square(value)
+        (gradient,) = torch.autograd.grad(result.sum(), value)
+        assert result.dtype == gradient.dtype == torch.float16
+        torch.testing.assert_close(result, value.detach() ** 2)
+        torch.testing.assert_close(gradient, 2 * value.detach())
+    else:
+        import tensorflow as tf
+
+        energy = tensor.as_tensorflow(device, [points, weights], [tensor.sum(tensor.exp(points * weights), axis=1)],
+                                      cuda_shared=cuda)
+        square = tensor.as_tensorflow(device, [half], [half * half], cuda_shared=cuda)
+
+        def evaluate(function, p, w):
+            with tf.GradientTape() as tape:
+                tape.watch((p, w))
+                out = function(p, w)
+                loss = tf.reduce_sum(out * tf.range(1, tf.shape(out)[0] + 1, dtype=tf.float32))
+            return (out, *tape.gradient(loss, (p, w)))
+
+        reference = lambda p, w: tf.reduce_sum(tf.exp(p * w), axis=1)
+        graph = tf.function(lambda p, w: evaluate(energy, p, w), autograph=False,
+                            input_signature=[tf.TensorSpec((None, 3), tf.float32), tf.TensorSpec((3,), tf.float32)])
+        with tf.device("/CPU:0" if ordinal is None else f"/GPU:{ordinal}"):
+            for p, w in arrays:
+                p, w = tf.constant(p), tf.constant(w)
+                expected = evaluate(reference, p, w)
+                for actual in (evaluate(energy, p, w), graph(p, w)):
+                    for got, want in zip(actual, expected):
+                        np.testing.assert_allclose(got.numpy(), want.numpy(), rtol=2e-5, atol=1e-6)
+            value = tf.constant(h)
+            with tf.GradientTape() as tape:
+                tape.watch(value)
+                result = square(value)
+            gradient = tape.gradient(result, value)
+            assert result.dtype == gradient.dtype == tf.float16
+            np.testing.assert_allclose(result.numpy(), h * h)
+            np.testing.assert_allclose(gradient.numpy(), 2 * h)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("framework", choices=["torch", "tensorflow"])
@@ -324,5 +393,7 @@ if __name__ == "__main__":
     print(f"{args.framework} elastic energy and gradients passed")
     check_rollout(args.framework, args.cuda, args.adapter)
     print(f"{args.framework} checkpointed rollout and gradients passed ({'CUDA' if args.cuda else 'CPU'})")
+    check_dynamic(args.framework, args.cuda, args.adapter)
+    print(f"{args.framework} run-time extents and float16 passed ({'CUDA' if args.cuda else 'CPU'})")
     if args.cuda and args.framework == "torch":
         render_round_trip(args.adapter)

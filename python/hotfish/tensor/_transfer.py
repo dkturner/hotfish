@@ -10,6 +10,43 @@ from .._hotfish.tensor import Tensor, TensorView, _storage_buffer_alignment
 
 _device_locks = WeakKeyDictionary()
 _device_locks_guard = Lock()
+_item_bytes = {"float16": 2, "float32": 4, "int32": 4, "uint32": 4}
+
+
+def item_bytes(dtype):
+    try:
+        return _item_bytes[dtype.name]
+    except KeyError:
+        raise ValueError(f"Hotfish tensors do not support {dtype.name}") from None
+
+
+def static_shape(shape):
+    """Replace named run-time extents with None, as TensorFlow spells unknown dimensions."""
+    return tuple(None if isinstance(extent, str) else extent for extent in shape)
+
+
+def is_dynamic(shape):
+    return any(isinstance(extent, str) for extent in shape)
+
+
+def resolve_extents(specs, values):
+    """Bind each named extent in the declared shapes to the matching size of the supplied values."""
+    extents = {}
+    for (shape, _), value in zip(specs, values):
+        actual = tuple(int(extent) for extent in value.shape)
+        if len(actual) != len(shape):
+            raise ValueError(f"expected a Hotfish argument with shape {shape}, got {actual}")
+        for declared, size in zip(shape, actual):
+            if isinstance(declared, str) and extents.setdefault(declared, size) != size:
+                raise ValueError(f"extent {declared!r} is {extents[declared]} in one argument and {size} in another")
+    return extents
+
+
+def concrete_shape(shape, extents):
+    try:
+        return tuple(extents[extent] if isinstance(extent, str) else extent for extent in shape)
+    except KeyError as error:
+        raise ValueError(f"the arguments do not determine the extent {error.args[0]!r}") from None
 
 
 def device_lock(device):
@@ -23,10 +60,13 @@ class Storage:
         self.shape = tuple(shape)
         self.dtype = dtype
         self.width = prod(shape)
+        self.itemsize = item_bytes(dtype)
         self.steps = steps
         if steps is not None:
+            # Storage-buffer alignments are powers of two at least as large as any element.
             alignment = max(4, _storage_buffer_alignment(device))
-            self.pitch = ((self.width * 4 + alignment - 1) // alignment * alignment) // 4
+            row = self.width * self.itemsize
+            self.pitch = ((row + alignment - 1) // alignment * alignment) // self.itemsize
             allocation = (steps, self.pitch)
         else:
             self.pitch = self.width
@@ -39,7 +79,7 @@ class Storage:
         return self.shape if self.steps is None else (self.steps, *self.shape)
 
     def slot(self, index):
-        return TensorView(self.view.buffer, self.shape, offset=index * self.pitch * 4, dtype=self.dtype)
+        return TensorView(self.view.buffer, self.shape, offset=index * self.pitch * self.itemsize, dtype=self.dtype)
 
     def unpack(self, array):
         if self.steps is None:
@@ -114,7 +154,7 @@ class TensorFlowTransfer:
         # This export also orders the copy after TensorFlow's producer on its own stream.
         capsule = self.tf.experimental.dlpack.to_dlpack(value)
         with storage.tensor.external_access() as shared:
-            shared._copy_cuda(capsule, storage.width * 4, storage.steps or 1, True)
+            shared._copy_cuda(capsule, storage.width * storage.itemsize, storage.steps or 1, True)
 
     def read(self, storage):
         tf = self.tf
@@ -123,7 +163,7 @@ class TensorFlowTransfer:
             value = tf.raw_ops.Empty(shape=storage.logical_shape, dtype=tf.as_dtype(storage.dtype.name), init=False)
         capsule = tf.experimental.dlpack.to_dlpack(value)
         with storage.tensor.external_access() as shared:
-            shared._copy_cuda(capsule, storage.width * 4, storage.steps or 1, False)
+            shared._copy_cuda(capsule, storage.width * storage.itemsize, storage.steps or 1, False)
         return value
 
 
@@ -151,6 +191,9 @@ def tensorflow_call(tf, transfer, callback, args, outputs):
                 results = tf.py_function(callback, args, dtypes)
     else:
         results = tf.numpy_function(callback, args, dtypes)
+    if not isinstance(results, (list, tuple)):
+        # TensorFlow returns a bare tensor rather than a list when there is one output.
+        results = (results,)
     for result, (shape, _) in zip(results, outputs):
-        result.set_shape(shape)
+        result.set_shape(static_shape(shape))
     return tuple(results)

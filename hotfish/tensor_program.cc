@@ -7,10 +7,15 @@
 
 #include <algorithm>
 #include <bit>
+#include <cmath>
+#include <functional>
 #include <iterator>
 #include <limits>
 #include <locale>
 #include <map>
+#include <mutex>
+#include <numeric>
+#include <optional>
 #include <set>
 #include <sstream>
 #include <unordered_map>
@@ -20,18 +25,44 @@ namespace hotfish::tensor {
 namespace {
 
 constexpr uint32_t workgroupSize = 64;
+// The minimum workgroup count Vulkan guarantees on each axis.
+constexpr uint32_t maxGroups = 65535;
 constexpr uint32_t maxRank = 8;
 
-uint32_t elements(const Shape& shape) {
+struct DimensionNames {
+    std::mutex mutex;
+    std::vector<std::string> names;
+    std::unordered_map<std::string, uint32_t> codes;
+};
+
+DimensionNames& dimensionNames() {
+    static DimensionNames registry;
+    return registry;
+}
+
+bool hasDynamic(const Shape& shape) {
+    return std::ranges::any_of(shape, isDynamic);
+}
+
+// Product of the static extents. Dynamic extents count as one.
+uint32_t staticElements(const Shape& shape) {
     if (shape.size() > maxRank)
         throw std::invalid_argument("tensor rank exceeds eight");
     uint64_t count = 1;
     for (auto extent : shape) {
+        if (isDynamic(extent))
+            continue;
         count *= extent;
         if (!extent || count > std::numeric_limits<uint32_t>::max())
             throw std::invalid_argument("tensor extents must be positive with a 32-bit element count");
     }
     return static_cast<uint32_t>(count);
+}
+
+uint32_t elements(const Shape& shape) {
+    if (hasDynamic(shape))
+        throw std::invalid_argument("tensor storage requires static extents");
+    return staticElements(shape);
 }
 
 Shape packedStrides(const Shape& shape) {
@@ -45,9 +76,21 @@ Shape packedStrides(const Shape& shape) {
     return strides;
 }
 
+bool isFloating(DType type) { return type == DType::float16 || type == DType::float32; }
+
+const char* dtypeName(DType type) {
+    switch (type) {
+    case DType::float16: return "float16";
+    case DType::float32: return "float32";
+    case DType::int32: return "int32";
+    case DType::uint32: return "uint32";
+    default: return "an unsupported dtype";
+    }
+}
+
 size_t tensorElementBytes(DType dtype) {
-    if (dtype != DType::float32 && dtype != DType::uint32)
-        throw std::invalid_argument("tensor storage supports float32 and uint32");
+    if (dtype != DType::float16 && dtype != DType::float32 && dtype != DType::int32 && dtype != DType::uint32)
+        throw std::invalid_argument("tensor storage supports float16, float32, int32 and uint32");
     return dtype_size(dtype);
 }
 
@@ -64,6 +107,7 @@ size_t viewBytes(const Shape& shape, const Shape& strides, size_t elementBytes) 
     return static_cast<size_t>(count) * elementBytes;
 }
 
+// Dynamic extents broadcast only against themselves or one.
 Shape broadcast(const Shape& a, const Shape& b) {
     Shape result(std::max(a.size(), b.size()), 1);
     for (const auto* shape : {&a, &b}) {
@@ -76,7 +120,7 @@ Shape broadcast(const Shape& a, const Shape& b) {
             current = std::max(current, extent);
         }
     }
-    elements(result);
+    staticElements(result);
     return result;
 }
 
@@ -94,7 +138,62 @@ void requireFrameBindings(std::span<const Argument> inputs, std::span<const Tens
         view.requireFrame(frame);
 }
 
+// Round to the nearest half-precision value, ties to even.
+uint16_t toHalf(float value) {
+    const auto bits = std::bit_cast<uint32_t>(value);
+    const auto sign = uint16_t((bits >> 16) & 0x8000u);
+    const auto magnitude = bits & 0x7fffffffu;
+    if (magnitude > 0x7f800000u)
+        return sign | 0x7e00u;
+    if (magnitude >= 0x477ff000u) // 65520 and above round to infinity.
+        return sign | 0x7c00u;
+    if (magnitude < 0x38800000u) // Below the smallest normal half.
+        return sign | uint16_t(std::nearbyint(std::bit_cast<float>(magnitude) * 16777216.f));
+    auto half = uint32_t(((magnitude >> 23) - 112) << 10 | (magnitude & 0x7fffffu) >> 13);
+    const auto rest = magnitude & 0x1fffu;
+    if (rest > 0x1000u || (rest == 0x1000u && (half & 1)))
+        ++half;
+    return sign | uint16_t(half);
+}
+
+float fromHalf(uint16_t half) {
+    const uint32_t sign = uint32_t(half & 0x8000u) << 16;
+    const uint32_t exponent = (half >> 10) & 0x1fu, mantissa = half & 0x3ffu;
+    if (!exponent)
+        return std::bit_cast<float>(sign | std::bit_cast<uint32_t>(float(mantissa) * 5.9604644775390625e-8f));
+    if (exponent == 31)
+        return std::bit_cast<float>(sign | 0x7f800000u | mantissa << 13);
+    return std::bit_cast<float>(sign | (exponent + 112) << 23 | mantissa << 13);
+}
+
+float roundHalf(float value) { return fromHalf(toHalf(value)); }
+
 } // namespace
+
+uint32_t dim(std::string_view name) {
+    if (name.empty())
+        throw std::invalid_argument("dynamic extents need a name");
+    auto& registry = dimensionNames();
+    std::lock_guard lock(registry.mutex);
+    auto [found, inserted] = registry.codes.try_emplace(std::string(name), uint32_t(registry.names.size()));
+    if (inserted) {
+        if (registry.names.size() > std::numeric_limits<uint32_t>::max() - firstDynamicExtent) {
+            registry.codes.erase(found);
+            throw std::length_error("too many dynamic extent names");
+        }
+        registry.names.emplace_back(name);
+    }
+    return firstDynamicExtent + found->second;
+}
+
+std::string dimName(uint32_t extent) {
+    if (!isDynamic(extent))
+        throw std::invalid_argument("extent is not dynamic");
+    auto& registry = dimensionNames();
+    std::lock_guard lock(registry.mutex);
+    const auto id = extent - firstDynamicExtent;
+    return id < registry.names.size() ? registry.names[id] : "dim" + std::to_string(id);
+}
 
 TensorView::TensorView(BufferRegion region, Shape shape, Shape strides, DType dtype)
     : dimensions(std::move(shape)), elementStrides(std::move(strides)), storage(region), type(dtype) {
@@ -166,33 +265,100 @@ size_t storageBufferAlignment(Device& device) {
     return vulkan->vkDeviceProperties()->limits.minStorageBufferOffsetAlignment;
 }
 
+enum class Op : uint8_t {
+    add, subtract, multiply, divide, maximum, minimum, power, atan2, less, equal,
+    negate, sqrt, floor, exp, log, sin, cos, tanh, abs,
+    sum, mean, norm, max, min,
+};
+
+// Einstein summation over labelled axes. Labels index the extents. Summed labels are those
+// absent from the output. An output label absent from both operands broadcasts.
+struct Contraction {
+    std::vector<uint32_t> lhs, rhs, out;
+    Shape extents;
+    bool binary = false;
+};
+
 struct ExprNode {
-    enum class Kind { input, parameter, constant, literal, binary, gather, select, insert, unsqueeze, sum, norm,
-                      scatterSum, squareRoot, floor, gridIndex, materialize };
+    enum class Kind { input, parameter, constant, literal, unary, binary, choose, cast, gather, select, insert,
+                      unsqueeze, reshape, permute, reduce, contract, scatterSum, gridIndex, extent, materialize };
 
     Kind kind;
     Shape shape;
     DType type = DType::float32;
     std::string name;
-    float value = 0;
-    char op = 0;
+    double value = 0;
+    Op op{};
     uint32_t axis = 0, index = 0;
-    std::shared_ptr<const ExprNode> lhs, rhs;
+    // A scalar constant written in host code adopts the type of the operand it meets.
+    bool weak = false;
+    std::shared_ptr<const ExprNode> lhs, rhs, third;
     std::shared_ptr<const std::vector<uint32_t>> data;
+    std::vector<uint32_t> axes;
+    std::shared_ptr<const Contraction> contraction;
+};
+
+struct ExprAccess {
+    static Expr make(ExprNode node) { return Expr(std::make_shared<const ExprNode>(std::move(node))); }
+    static Expr wrap(std::shared_ptr<const ExprNode> node) { return Expr(std::move(node)); }
+    static const std::shared_ptr<const ExprNode>& of(const Expr& value) { return value.node; }
 };
 
 namespace {
 
 using Kind = ExprNode::Kind;
+using NodePtr = std::shared_ptr<const ExprNode>;
 
-void requireFloat(DType type) {
-    if (type != DType::float32)
-        throw std::invalid_argument("tensor arithmetic and reductions require float32 expressions");
+Expr make(ExprNode node) { return ExprAccess::make(std::move(node)); }
+Expr wrap(NodePtr node) { return ExprAccess::wrap(std::move(node)); }
+const NodePtr& of(const Expr& value) { return ExprAccess::of(value); }
+
+void requireFloating(DType type, const std::string& operation) {
+    if (!isFloating(type))
+        throw std::invalid_argument(operation + " requires float16 or float32 expressions");
 }
 
 void requireIndices(DType type) {
-    if (type != DType::uint32)
-        throw std::invalid_argument("tensor indices must have dtype uint32");
+    if (type != DType::uint32 && type != DType::int32)
+        throw std::invalid_argument("tensor indices must have dtype uint32 or int32");
+}
+
+void requireIntegral(double value, DType type) {
+    const auto low = type == DType::int32 ? double(std::numeric_limits<int32_t>::min()) : 0.0;
+    const auto high = type == DType::int32 ? double(std::numeric_limits<int32_t>::max())
+                                           : double(std::numeric_limits<uint32_t>::max());
+    if (std::floor(value) != value || value < low || value > high)
+        throw std::invalid_argument(std::string("constant does not fit in ") + dtypeName(type));
+}
+
+NodePtr adopt(const NodePtr& node, DType type) {
+    if (!node->weak || node->type == type)
+        return node;
+    if (!isFloating(type))
+        requireIntegral(node->value, type);
+    auto copy = *node;
+    copy.type = type;
+    copy.weak = false;
+    return std::make_shared<const ExprNode>(std::move(copy));
+}
+
+DType common(DType a, DType b) {
+    if (a == b)
+        return a;
+    if (isFloating(a) && isFloating(b))
+        return DType::float32;
+    throw std::invalid_argument(std::string("tensor operands of types ") + dtypeName(a) + " and " + dtypeName(b) +
+                                " need an explicit cast");
+}
+
+std::pair<NodePtr, NodePtr> unify(const Expr& lhs, const Expr& rhs, DType& type) {
+    auto a = of(lhs), b = of(rhs);
+    if (a->weak && !b->weak)
+        a = adopt(a, b->type);
+    else if (b->weak && !a->weak)
+        b = adopt(b, a->type);
+    type = common(a->type, b->type);
+    return {a, b};
 }
 
 Shape removeAxis(Shape shape, uint32_t axis) {
@@ -202,33 +368,725 @@ Shape removeAxis(Shape shape, uint32_t axis) {
     return shape;
 }
 
+Expr binary(Op op, const Expr& lhs, const Expr& rhs) {
+    DType type;
+    auto [a, b] = unify(lhs, rhs, type);
+    if (op == Op::power || op == Op::atan2)
+        requireFloating(type, "pow and atan2");
+    const bool mask = op == Op::less || op == Op::equal;
+    return make({.kind = Kind::binary, .shape = broadcast(a->shape, b->shape),
+                 .type = mask ? DType::float32 : type, .op = op, .lhs = a, .rhs = b});
+}
+
+Expr unary(Op op, const Expr& values) {
+    const auto type = values.dtype();
+    if (op == Op::negate) {
+        if (type == DType::uint32)
+            throw std::invalid_argument("negation requires a signed expression");
+    } else if (op != Op::abs) {
+        requireFloating(type, "this elementwise function");
+    }
+    return make({.kind = Kind::unary, .shape = values.shape(), .type = type, .op = op, .lhs = of(values)});
+}
+
+Expr reduce(Op op, const Expr& values, uint32_t axis) {
+    if (op == Op::mean || op == Op::norm)
+        requireFloating(values.dtype(), "mean and norm");
+    return make({.kind = Kind::reduce, .shape = removeAxis(values.shape(), axis), .type = values.dtype(),
+                 .op = op, .axis = axis, .lhs = of(values)});
+}
+
+Expr fill(const Shape& shape, double value, DType type = DType::float32) {
+    staticElements(shape);
+    return make({.kind = Kind::constant, .shape = shape, .type = type, .value = value});
+}
+
+// The extent of an axis as a float32 scalar, read from the bindings when it is dynamic.
+Expr extentOf(uint32_t extent) {
+    if (!isDynamic(extent))
+        return fill({}, extent);
+    return make({.kind = Kind::extent, .axis = extent});
+}
+
+Expr contract(const Expr& lhs, const Expr* rhs, Contraction spec) {
+    NodePtr a = of(lhs), b;
+    DType type = a->type;
+    if (rhs)
+        std::tie(a, b) = unify(lhs, *rhs, type);
+    requireFloating(type, "tensor contraction");
+    const auto check = [&](const ExprNode& node, const std::vector<uint32_t>& labels) {
+        if (labels.size() != node.shape.size())
+            throw std::invalid_argument("contraction needs one label per operand axis");
+        std::set<uint32_t> seen;
+        for (size_t axis = 0; axis < labels.size(); ++axis) {
+            const auto label = labels[axis];
+            if (label >= spec.extents.size() || !seen.insert(label).second)
+                throw std::invalid_argument("contraction labels may not repeat within an operand");
+            if (node.shape[axis] != 1 && node.shape[axis] != spec.extents[label])
+                throw std::invalid_argument("contraction operand extents do not match");
+        }
+    };
+    check(*a, spec.lhs);
+    if (b)
+        check(*b, spec.rhs);
+    else
+        spec.rhs.clear();
+    spec.binary = b != nullptr;
+    Shape shape;
+    std::set<uint32_t> seen;
+    for (auto label : spec.out) {
+        if (label >= spec.extents.size() || !seen.insert(label).second)
+            throw std::invalid_argument("contraction output labels must be distinct");
+        shape.push_back(spec.extents[label]);
+    }
+    staticElements(shape);
+    return make({.kind = Kind::contract, .shape = std::move(shape), .type = type, .lhs = a, .rhs = b,
+                 .contraction = std::make_shared<const Contraction>(std::move(spec))});
+}
+
+std::vector<uint32_t> inversePermutation(const std::vector<uint32_t>& axes) {
+    std::vector<uint32_t> inverse(axes.size());
+    for (uint32_t k = 0; k < axes.size(); ++k)
+        inverse[axes[k]] = k;
+    return inverse;
+}
+
+} // namespace
+
+Expr::Expr(float constant)
+    : node(std::make_shared<ExprNode>(ExprNode{.kind = Kind::constant, .value = constant, .weak = true})) {}
+
+const Shape& Expr::shape() const { return node->shape; }
+DType Expr::dtype() const { return node->type; }
+const std::string& Expr::name() const { return node->name; }
+bool Expr::isParameter() const { return node->kind == Kind::parameter; }
+Expr Expr::operator[](const Expr& indices) const { return gather(*this, indices); }
+
+Expr input(std::string name, Shape shape, DType dtype) {
+    staticElements(shape);
+    tensorElementBytes(dtype);
+    return make({.kind = Kind::input, .shape = std::move(shape), .type = dtype, .name = std::move(name)});
+}
+
+Expr parameter(std::string name) {
+    return make({.kind = Kind::parameter, .name = std::move(name)});
+}
+
+namespace {
+
+template <typename T>
+Expr literalOf(Shape shape, std::span<const T> values, DType type) {
+    if (elements(shape) != values.size())
+        throw std::invalid_argument("tensor constant data must match its shape");
+    auto data = std::make_shared<std::vector<uint32_t>>();
+    data->reserve(values.size());
+    std::ranges::transform(values, std::back_inserter(*data), [](T x) { return std::bit_cast<uint32_t>(x); });
+    return make({.kind = Kind::literal, .shape = std::move(shape), .type = type, .data = std::move(data)});
+}
+
+} // namespace
+
+Expr constant(Shape shape, std::span<const float> values) { return literalOf(std::move(shape), values, DType::float32); }
+Expr constant(Shape shape, std::span<const uint32_t> values) { return literalOf(std::move(shape), values, DType::uint32); }
+Expr constant(Shape shape, std::span<const int32_t> values) { return literalOf(std::move(shape), values, DType::int32); }
+
+Expr full(Shape shape, double value, DType dtype) {
+    tensorElementBytes(dtype);
+    if (!isFloating(dtype))
+        requireIntegral(value, dtype);
+    else if (dtype == DType::float16)
+        value = roundHalf(float(value));
+    return fill(shape, value, dtype);
+}
+
+Expr operator+(const Expr& lhs, const Expr& rhs) { return binary(Op::add, lhs, rhs); }
+Expr operator-(const Expr& lhs, const Expr& rhs) { return binary(Op::subtract, lhs, rhs); }
+Expr operator*(const Expr& lhs, const Expr& rhs) { return binary(Op::multiply, lhs, rhs); }
+Expr operator/(const Expr& lhs, const Expr& rhs) { return binary(Op::divide, lhs, rhs); }
+Expr operator-(const Expr& values) { return unary(Op::negate, values); }
+Expr maximum(const Expr& lhs, const Expr& rhs) { return binary(Op::maximum, lhs, rhs); }
+Expr minimum(const Expr& lhs, const Expr& rhs) { return binary(Op::minimum, lhs, rhs); }
+Expr pow(const Expr& base, const Expr& exponent) { return binary(Op::power, base, exponent); }
+Expr less(const Expr& lhs, const Expr& rhs) { return binary(Op::less, lhs, rhs); }
+Expr greater(const Expr& lhs, const Expr& rhs) { return binary(Op::less, rhs, lhs); }
+Expr equal(const Expr& lhs, const Expr& rhs) { return binary(Op::equal, lhs, rhs); }
+Expr atan2(const Expr& y, const Expr& x) { return binary(Op::atan2, y, x); }
+Expr sqrt(const Expr& values) { return unary(Op::sqrt, values); }
+Expr floor(const Expr& values) { return unary(Op::floor, values); }
+Expr exp(const Expr& values) { return unary(Op::exp, values); }
+Expr log(const Expr& values) { return unary(Op::log, values); }
+Expr sin(const Expr& values) { return unary(Op::sin, values); }
+Expr cos(const Expr& values) { return unary(Op::cos, values); }
+Expr tanh(const Expr& values) { return unary(Op::tanh, values); }
+Expr abs(const Expr& values) { return unary(Op::abs, values); }
+
+Expr where(const Expr& condition, const Expr& whenTrue, const Expr& whenFalse) {
+    DType type;
+    auto [a, b] = unify(whenTrue, whenFalse, type);
+    const auto& c = of(condition);
+    tensorElementBytes(c->type);
+    auto shape = broadcast(broadcast(c->shape, a->shape), b->shape);
+    return make({.kind = Kind::choose, .shape = std::move(shape), .type = type, .lhs = a, .rhs = b, .third = c});
+}
+
+Expr cast(const Expr& values, DType dtype) {
+    tensorElementBytes(dtype);
+    if (values.dtype() == dtype && !of(values)->weak)
+        return values;
+    return make({.kind = Kind::cast, .shape = values.shape(), .type = dtype, .lhs = of(values)});
+}
+
+Expr grid_index(const Expr& coordinates, uint32_t width, uint32_t height) {
+    requireFloating(coordinates.dtype(), "grid_index");
+    if (coordinates.shape().empty() || coordinates.shape().back() != 3 || !width || !height ||
+        isDynamic(width) || isDynamic(height) || uint64_t(width) * height > std::numeric_limits<uint32_t>::max())
+        throw std::invalid_argument("grid indices need XYZ coordinates and positive 32-bit plane extents");
+    auto shape = coordinates.shape();
+    shape.pop_back();
+    return make({.kind = Kind::gridIndex, .shape = std::move(shape), .type = DType::uint32,
+                 .axis = width, .index = height, .lhs = of(coordinates)});
+}
+
+Expr materialize(const Expr& values) {
+    return make({.kind = Kind::materialize, .shape = values.shape(), .type = values.dtype(), .lhs = of(values)});
+}
+
+Expr stack(std::span<const Expr> values) {
+    if (values.empty() || values.size() > std::numeric_limits<uint32_t>::max())
+        throw std::invalid_argument("stack needs a nonempty list of expressions");
+    const auto& component = values.front().shape();
+    const auto type = values.front().dtype();
+    auto shape = component;
+    shape.push_back(uint32_t(values.size()));
+    staticElements(shape);
+    Expr result(0.f);
+    for (uint32_t i = 0; i < values.size(); ++i) {
+        if (values[i].shape() != component || values[i].dtype() != type)
+            throw std::invalid_argument("stack requires matching shapes and dtypes");
+        auto inserted = make({.kind = Kind::insert, .shape = shape, .type = type,
+                              .axis = uint32_t(component.size()), .index = i, .lhs = of(values[i])});
+        result = i == 0 ? inserted : result + inserted;
+    }
+    return result;
+}
+
+Expr gather(const Expr& values, const Expr& indices) {
+    requireIndices(indices.dtype());
+    if (values.shape().empty())
+        throw std::invalid_argument("gather requires values with at least one axis");
+    auto shape = indices.shape();
+    shape.insert(shape.end(), values.shape().begin() + 1, values.shape().end());
+    staticElements(shape);
+    return make({.kind = Kind::gather, .shape = std::move(shape), .type = values.dtype(),
+                 .lhs = of(values), .rhs = of(indices)});
+}
+
+Expr select(const Expr& values, uint32_t axis, uint32_t index) {
+    auto shape = removeAxis(values.shape(), axis);
+    if (isDynamic(values.shape()[axis]))
+        throw std::invalid_argument("tensor selection requires a static axis");
+    if (index >= values.shape()[axis])
+        throw std::invalid_argument("tensor selection index is out of range");
+    return make({.kind = Kind::select, .shape = std::move(shape), .type = values.dtype(),
+                 .axis = axis, .index = index, .lhs = of(values)});
+}
+
+Expr unsqueeze(const Expr& values, uint32_t axis) {
+    auto shape = values.shape();
+    if (axis > shape.size())
+        throw std::invalid_argument("tensor axis is out of range");
+    shape.insert(shape.begin() + axis, 1);
+    staticElements(shape);
+    return make({.kind = Kind::unsqueeze, .shape = std::move(shape), .type = values.dtype(),
+                 .axis = axis, .lhs = of(values)});
+}
+
+Expr reshape(const Expr& values, Shape shape) {
+    const auto dynamic = [](const Shape& extents) {
+        Shape codes;
+        std::ranges::copy_if(extents, std::back_inserter(codes), isDynamic);
+        std::ranges::sort(codes);
+        return codes;
+    };
+    if (staticElements(shape) != staticElements(values.shape()) || dynamic(shape) != dynamic(values.shape()))
+        throw std::invalid_argument("reshape must preserve the number of elements");
+    if (shape == values.shape())
+        return values;
+    return make({.kind = Kind::reshape, .shape = std::move(shape), .type = values.dtype(), .lhs = of(values)});
+}
+
+Expr permute(const Expr& values, std::span<const uint32_t> axes) {
+    const auto& source = values.shape();
+    std::vector<uint32_t> order(axes.begin(), axes.end());
+    auto sorted = order;
+    std::ranges::sort(sorted);
+    std::vector<uint32_t> identity(source.size());
+    std::iota(identity.begin(), identity.end(), 0u);
+    if (sorted != identity)
+        throw std::invalid_argument("permute needs each axis exactly once");
+    if (order == identity)
+        return values;
+    Shape shape;
+    for (auto axis : order)
+        shape.push_back(source[axis]);
+    return make({.kind = Kind::permute, .shape = std::move(shape), .type = values.dtype(), .lhs = of(values),
+                 .axes = std::move(order)});
+}
+
+Expr transpose(const Expr& values, uint32_t first, uint32_t second) {
+    std::vector<uint32_t> axes(values.shape().size());
+    std::iota(axes.begin(), axes.end(), 0u);
+    if (first >= axes.size() || second >= axes.size())
+        throw std::invalid_argument("tensor axis is out of range");
+    std::swap(axes[first], axes[second]);
+    return permute(values, axes);
+}
+
+Expr sum(const Expr& values, uint32_t axis) { return reduce(Op::sum, values, axis); }
+Expr mean(const Expr& values, uint32_t axis) { return reduce(Op::mean, values, axis); }
+Expr amax(const Expr& values, uint32_t axis) { return reduce(Op::max, values, axis); }
+Expr amin(const Expr& values, uint32_t axis) { return reduce(Op::min, values, axis); }
+Expr norm(const Expr& values, uint32_t axis) { return reduce(Op::norm, values, axis); }
+
+Expr scatter_sum(const Expr& indices, const Expr& values, uint32_t size) {
+    requireIndices(indices.dtype());
+    tensorElementBytes(values.dtype());
+    if (indices.shape().size() > values.shape().size() ||
+        !std::equal(indices.shape().begin(), indices.shape().end(), values.shape().begin()))
+        throw std::invalid_argument("scatter indices must match the leading shape of the values");
+    Shape shape{size};
+    shape.insert(shape.end(), values.shape().begin() + indices.shape().size(), values.shape().end());
+    staticElements(shape);
+    auto contributions = adopt(of(values), DType::float32);
+    const auto type = contributions->type;
+    return make({.kind = Kind::scatterSum, .shape = std::move(shape), .type = type,
+                 .lhs = of(indices), .rhs = std::move(contributions)});
+}
+
+Expr matmul(const Expr& lhs, const Expr& rhs) {
+    const auto& a = lhs.shape();
+    const auto& b = rhs.shape();
+    if (a.empty() || b.empty())
+        throw std::invalid_argument("matmul operands need at least one axis");
+    const bool rowVector = a.size() == 1, columnVector = b.size() == 1;
+    const Shape batchA(a.begin(), a.end() - (rowVector ? 1 : 2));
+    const Shape batchB(b.begin(), b.end() - (columnVector ? 1 : 2));
+    Contraction spec{.extents = broadcast(batchA, batchB)};
+    const auto rank = uint32_t(spec.extents.size());
+    const auto inner = a.back();
+    if (inner != (columnVector ? b.front() : b[b.size() - 2]))
+        throw std::invalid_argument("matmul inner extents differ");
+    const uint32_t row = rank, contracted = rank + 1, column = rank + 2;
+    spec.extents.insert(spec.extents.end(), {rowVector ? 1u : a[a.size() - 2], inner, columnVector ? 1u : b.back()});
+    for (auto label = uint32_t(rank - batchA.size()); label < rank; ++label)
+        spec.lhs.push_back(label);
+    if (!rowVector)
+        spec.lhs.push_back(row);
+    spec.lhs.push_back(contracted);
+    for (auto label = uint32_t(rank - batchB.size()); label < rank; ++label)
+        spec.rhs.push_back(label);
+    spec.rhs.push_back(contracted);
+    if (!columnVector)
+        spec.rhs.push_back(column);
+    for (uint32_t label = 0; label < rank; ++label)
+        spec.out.push_back(label);
+    if (!rowVector)
+        spec.out.push_back(row);
+    if (!columnVector)
+        spec.out.push_back(column);
+    return contract(lhs, &rhs, std::move(spec));
+}
+
+Expr einsum(std::string_view subscripts, std::span<const Expr> operands) {
+    std::string text;
+    std::ranges::copy_if(subscripts, std::back_inserter(text), [](char c) { return !std::isspace((unsigned char)c); });
+    const auto arrow = text.find("->");
+    std::vector<std::string> terms;
+    const auto operandText = text.substr(0, arrow);
+    for (size_t begin = 0;;) {
+        const auto comma = operandText.find(',', begin);
+        terms.push_back(operandText.substr(begin, comma - begin));
+        if (comma == std::string::npos)
+            break;
+        begin = comma + 1;
+    }
+    if (operands.empty() || terms.size() != operands.size())
+        throw std::invalid_argument("einsum needs one subscript term per operand");
+
+    struct Term { std::string before, after; bool ellipsis = false; };
+    const auto parse = [](const std::string& term) {
+        Term parsed;
+        const auto dots = term.find("...");
+        parsed.ellipsis = dots != std::string::npos;
+        parsed.before = term.substr(0, dots);
+        if (parsed.ellipsis)
+            parsed.after = term.substr(dots + 3);
+        for (const auto* part : {&parsed.before, &parsed.after})
+            if (!std::ranges::all_of(*part, [](char c) { return std::isalpha((unsigned char)c); }))
+                throw std::invalid_argument("einsum subscripts use letters and at most one ellipsis per term");
+        return parsed;
+    };
+    std::vector<Term> parsed;
+    uint32_t ellipsisRank = 0;
+    for (size_t k = 0; k < terms.size(); ++k) {
+        parsed.push_back(parse(terms[k]));
+        const auto explicitAxes = parsed.back().before.size() + parsed.back().after.size();
+        const auto rank = operands[k].shape().size();
+        if (parsed.back().ellipsis ? explicitAxes > rank : explicitAxes != rank)
+            throw std::invalid_argument("einsum subscript rank does not match its operand");
+        if (parsed.back().ellipsis)
+            ellipsisRank = std::max(ellipsisRank, uint32_t(rank - explicitAxes));
+    }
+
+    // Labels 0 to ellipsisRank - 1 are broadcast axes. Letters follow in order of appearance.
+    std::map<char, uint32_t> letters;
+    std::map<char, uint32_t> uses;
+    Shape extents(ellipsisRank, 1);
+    const auto label = [&](char letter) {
+        auto [found, inserted] = letters.try_emplace(letter, uint32_t(extents.size()));
+        if (inserted)
+            extents.push_back(1);
+        return found->second;
+    };
+    std::vector<std::vector<uint32_t>> labels(operands.size());
+    for (size_t k = 0; k < operands.size(); ++k) {
+        const auto& shape = operands[k].shape();
+        const auto& term = parsed[k];
+        for (char c : term.before) {
+            labels[k].push_back(label(c));
+            ++uses[c];
+        }
+        const auto broadcastAxes = uint32_t(shape.size() - term.before.size() - term.after.size());
+        for (auto axis = ellipsisRank - broadcastAxes; axis < ellipsisRank; ++axis)
+            labels[k].push_back(axis);
+        for (char c : term.after) {
+            labels[k].push_back(label(c));
+            ++uses[c];
+        }
+        for (size_t axis = 0; axis < shape.size(); ++axis) {
+            auto& extent = extents[labels[k][axis]];
+            if (shape[axis] != 1 && extent != 1 && extent != shape[axis])
+                throw std::invalid_argument("einsum extents differ for one label");
+            if (shape[axis] != 1)
+                extent = shape[axis];
+        }
+    }
+
+    std::vector<uint32_t> out;
+    if (arrow != std::string::npos) {
+        const auto result = parse(text.substr(arrow + 2));
+        for (char c : result.before + (result.ellipsis ? std::string(1, '.') : std::string()) + result.after) {
+            if (c == '.') {
+                for (uint32_t axis = 0; axis < ellipsisRank; ++axis)
+                    out.push_back(axis);
+            } else if (auto found = letters.find(c); found != letters.end()) {
+                out.push_back(found->second);
+            } else {
+                throw std::invalid_argument("einsum output labels must appear in an operand");
+            }
+        }
+    } else {
+        for (uint32_t axis = 0; axis < ellipsisRank; ++axis)
+            out.push_back(axis);
+        for (const auto& [c, count] : uses)
+            if (count == 1)
+                out.push_back(letters.at(c));
+    }
+
+    if (operands.size() == 1)
+        return contract(operands[0], nullptr, {.lhs = labels[0], .out = out, .extents = extents});
+    Expr result = operands[0];
+    auto current = labels[0];
+    for (size_t k = 1; k < operands.size(); ++k) {
+        std::vector<uint32_t> keep;
+        if (k + 1 == operands.size()) {
+            keep = out;
+        } else {
+            for (const auto* source : {&current, &labels[k]})
+                for (auto id : *source) {
+                    const bool later = std::ranges::find(out, id) != out.end() ||
+                        std::any_of(labels.begin() + k + 1, labels.end(),
+                                    [&](const auto& other) { return std::ranges::find(other, id) != other.end(); });
+                    if (later && std::ranges::find(keep, id) == keep.end())
+                        keep.push_back(id);
+                }
+        }
+        result = contract(result, &operands[k], {.lhs = current, .rhs = labels[k], .out = keep, .extents = extents});
+        current = std::move(keep);
+    }
+    return result;
+}
+
+std::vector<Expr> vjp(std::span<const Expr> outputs, std::span<const Expr> wrt,
+                      std::span<const Expr> cotangents) {
+    if (outputs.empty() || outputs.size() != cotangents.size())
+        throw std::invalid_argument("vjp requires one cotangent per output");
+    for (const auto& target : wrt) {
+        requireFloating(target.dtype(), "vjp");
+        if (of(target)->kind != Kind::input && of(target)->kind != Kind::parameter)
+            throw std::invalid_argument("vjp targets must be tensor inputs or scalar parameters");
+    }
+
+    const auto unbroadcast = [](Expr value, const Shape& shape) {
+        const auto extra = value.shape().size() - shape.size();
+        for (size_t i = 0; i < extra; ++i)
+            value = sum(value, 0);
+        for (uint32_t axis = 0; axis < shape.size(); ++axis)
+            if (shape[axis] == 1 && value.shape()[axis] != 1)
+                value = unsqueeze(sum(value, axis), axis);
+        return value;
+    };
+
+    std::vector<NodePtr> order;
+    std::unordered_set<const ExprNode*> visited;
+    const auto visit = [&](auto&& walk, const NodePtr& node) -> void {
+        if (!node || !isFloating(node->type) || !visited.insert(node.get()).second)
+            return;
+        walk(walk, node->lhs);
+        walk(walk, node->rhs);
+        walk(walk, node->third);
+        order.push_back(node);
+    };
+    std::unordered_map<const ExprNode*, Expr> adjoints;
+    const auto add = [&](const NodePtr& node, const Expr& value) {
+        if (node->kind == Kind::constant || node->kind == Kind::literal || node->kind == Kind::extent ||
+            !isFloating(node->type))
+            return;
+        if (node->shape != value.shape())
+            throw std::logic_error("tensor adjoint does not match its operand shape");
+        auto [it, inserted] = adjoints.try_emplace(node.get(), value);
+        if (!inserted)
+            it->second = it->second + value;
+    };
+    for (size_t i = 0; i < outputs.size(); ++i) {
+        requireFloating(outputs[i].dtype(), "vjp");
+        requireFloating(cotangents[i].dtype(), "vjp");
+        if (outputs[i].shape() != cotangents[i].shape())
+            throw std::invalid_argument("vjp cotangents must have the exact shape of their outputs");
+        visit(visit, of(outputs[i]));
+        add(of(outputs[i]), cotangents[i]);
+    }
+
+    for (auto it = order.rbegin(); it != order.rend(); ++it) {
+        const auto& node = *it;
+        const auto found = adjoints.find(node.get());
+        if (found == adjoints.end())
+            continue;
+        const Expr g = found->second;
+        const Expr y = wrap(node);
+        const Expr a = node->lhs ? wrap(node->lhs) : Expr(0.f), b = node->rhs ? wrap(node->rhs) : Expr(0.f);
+        switch (node->kind) {
+        case Kind::binary: {
+            const auto lhs = [&](const Expr& value) { add(node->lhs, unbroadcast(value, a.shape())); };
+            const auto rhs = [&](const Expr& value) { add(node->rhs, unbroadcast(value, b.shape())); };
+            switch (node->op) {
+            case Op::add: lhs(g); rhs(g); break;
+            case Op::subtract: lhs(g); rhs(-g); break;
+            case Op::multiply: lhs(g * b); rhs(g * a); break;
+            case Op::divide: {
+                const auto scaled = g / b;
+                lhs(scaled);
+                rhs(-scaled * y);
+                break;
+            }
+            case Op::maximum: {
+                const auto mask = less(a, b);
+                lhs(g * (1.f - mask));
+                rhs(g * mask);
+                break;
+            }
+            case Op::minimum: {
+                const auto mask = less(b, a);
+                lhs(g * (1.f - mask));
+                rhs(g * mask);
+                break;
+            }
+            case Op::power:
+                lhs(g * b * pow(a, b - 1.f));
+                rhs(g * y * log(where(greater(a, 0.f), a, 1.f)));
+                break;
+            case Op::atan2: {
+                const auto scale = g / maximum(1e-12f, a * a + b * b);
+                lhs(scale * b);
+                rhs(-(scale * a));
+                break;
+            }
+            default: break; // Comparisons are locally constant.
+            }
+            break;
+        }
+        case Kind::unary:
+            switch (node->op) {
+            case Op::negate: add(node->lhs, -g); break;
+            case Op::sqrt: add(node->lhs, 0.5f * g / maximum(1e-12f, y)); break;
+            case Op::exp: add(node->lhs, g * y); break;
+            case Op::log: add(node->lhs, g / a); break;
+            case Op::sin: add(node->lhs, g * cos(a)); break;
+            case Op::cos: add(node->lhs, -(g * sin(a))); break;
+            case Op::tanh: add(node->lhs, g * (1.f - y * y)); break;
+            case Op::abs: add(node->lhs, g * (less(0.f, a) - less(a, 0.f))); break;
+            default: break; // floor
+            }
+            break;
+        case Kind::choose:
+            add(node->lhs, unbroadcast(where(wrap(node->third), g, 0.f), a.shape()));
+            add(node->rhs, unbroadcast(where(wrap(node->third), 0.f, g), b.shape()));
+            break;
+        case Kind::cast:
+            add(node->lhs, g);
+            break;
+        case Kind::gather:
+            add(node->lhs, scatter_sum(b, g, a.shape().front()));
+            break;
+        case Kind::scatterSum:
+            add(node->rhs, gather(g, a));
+            break;
+        case Kind::select:
+            add(node->lhs, make({.kind = Kind::insert, .shape = a.shape(), .type = g.dtype(),
+                                 .axis = node->axis, .index = node->index, .lhs = of(g)}));
+            break;
+        case Kind::insert:
+        case Kind::unsqueeze:
+            add(node->lhs, select(g, node->axis, node->index));
+            break;
+        case Kind::reshape:
+            add(node->lhs, reshape(g, a.shape()));
+            break;
+        case Kind::permute:
+            add(node->lhs, permute(g, inversePermutation(node->axes)));
+            break;
+        case Kind::reduce: {
+            const auto spread = [&](const Expr& value) { return unsqueeze(value, node->axis) + fill(a.shape(), 0); };
+            switch (node->op) {
+            case Op::sum: add(node->lhs, spread(g)); break;
+            case Op::mean: add(node->lhs, spread(g / extentOf(a.shape()[node->axis]))); break;
+            case Op::norm: {
+                const auto safe = y + (1.f - less(0.f, y));
+                add(node->lhs, a * unsqueeze(g / safe, node->axis));
+                break;
+            }
+            default: { // max and min share the derivative among ties.
+                const auto mask = equal(a, unsqueeze(y, node->axis));
+                add(node->lhs, mask * unsqueeze(g / sum(mask, node->axis), node->axis));
+                break;
+            }
+            }
+            break;
+        }
+        case Kind::contract: {
+            const auto& spec = *node->contraction;
+            const auto gradient = [&](const std::vector<uint32_t>& labels, const Shape& shape,
+                                      const Expr* other, const std::vector<uint32_t>& otherLabels) {
+                Contraction adjoint{.lhs = spec.out, .rhs = otherLabels, .extents = spec.extents};
+                for (size_t axis = 0; axis < labels.size(); ++axis) {
+                    if (shape[axis] == 1 && spec.extents[labels[axis]] != 1) {
+                        // A broadcast axis sums its contributions into a fresh unit label.
+                        adjoint.out.push_back(uint32_t(adjoint.extents.size()));
+                        adjoint.extents.push_back(1);
+                    } else {
+                        adjoint.out.push_back(labels[axis]);
+                    }
+                }
+                return contract(g, other, std::move(adjoint));
+            };
+            if (spec.binary) {
+                add(node->lhs, gradient(spec.lhs, a.shape(), &b, spec.rhs));
+                add(node->rhs, gradient(spec.rhs, b.shape(), &a, spec.lhs));
+            } else {
+                add(node->lhs, gradient(spec.lhs, a.shape(), nullptr, {}));
+            }
+            break;
+        }
+        case Kind::materialize:
+            add(node->lhs, materialize(g));
+            break;
+        case Kind::input:
+        case Kind::parameter:
+        case Kind::constant:
+        case Kind::literal:
+        case Kind::gridIndex:
+        case Kind::extent:
+            break;
+        }
+    }
+
+    std::vector<Expr> gradients;
+    gradients.reserve(wrt.size());
+    for (const auto& target : wrt) {
+        const auto found = adjoints.find(of(target).get());
+        gradients.push_back(cast(found == adjoints.end() ? fill(target.shape(), 0) : found->second, target.dtype()));
+    }
+    return gradients;
+}
+
+Expr grad(const Expr& loss, const Expr& wrt) {
+    const Expr one(1.f);
+    return vjp({&loss, 1}, {&wrt, 1}, {&one, 1}).front();
+}
+
+namespace {
+
+std::string literal(uint64_t number) { return std::to_string(number) + "u"; }
+
+enum class Num { real, sint, uint };
+
+Num numOf(DType type) {
+    return isFloating(type) ? Num::real : type == DType::int32 ? Num::sint : Num::uint;
+}
+
+// GLSL type of a value held in registers. Float16 values compute at float32 precision.
+const char* computeType(DType type) {
+    switch (numOf(type)) {
+    case Num::real: return "float";
+    case Num::sint: return "int";
+    default: return "uint";
+    }
+}
+
+const char* storageType(DType type) {
+    return type == DType::float16 ? "float16_t" : computeType(type);
+}
+
+const char* zero(DType type) {
+    switch (numOf(type)) {
+    case Num::real: return "0.0";
+    case Num::sint: return "0";
+    default: return "0u";
+    }
+}
+
+// Scratch buffers keep float16 intermediates at float32 precision.
+DType scratchType(DType type) { return type == DType::float16 ? DType::float32 : type; }
+
+using Extents = std::map<uint32_t, uint32_t>;
+
+Shape resolve(const Shape& shape, const Extents& extents) {
+    Shape result;
+    for (auto extent : shape)
+        result.push_back(isDynamic(extent) ? extents.at(extent) : extent);
+    return result;
+}
+
+std::array<uint32_t, 3> groupsFor(uint32_t count) {
+    const auto groups = (count - 1) / workgroupSize + 1;
+    if (groups <= maxGroups)
+        return {groups, 1, 1};
+    return {maxGroups, (groups - 1) / maxGroups + 1, 1};
+}
+
 struct Layout {
     Shape shape;
-    Shape strides;
-    uint32_t size;
-    explicit Layout(Shape shape) : shape(std::move(shape)), strides(packedStrides(this->shape)),
-                                   size(elements(this->shape)) {}
+    Shape strides; // Packed strides of a static shape.
+    uint32_t size = 0; // Element count of a static shape.
+    bool dynamic = false;
+    explicit Layout(Shape extents) : shape(std::move(extents)), dynamic(hasDynamic(shape)) {
+        auto count = staticElements(shape);
+        if (!dynamic) {
+            strides = packedStrides(shape);
+            size = count;
+        }
+    }
 };
-
-std::string literal(uint32_t number) { return std::to_string(number) + "u"; }
-
-const char* typeName(DType type) { return type == DType::uint32 ? "uint" : "float"; }
-
-std::string coordinate(const std::string& index, const Layout& layout, size_t axis) {
-    return "(" + index + " / " + literal(layout.strides[axis]) + " % " + literal(layout.shape[axis]) + ")";
-}
-
-// The input has already been checked to broadcast to the output shape.
-std::string broadcastIndex(const std::string& index, const Layout& output, const Layout& input) {
-    if (input.shape == output.shape)
-        return index;
-    const auto shift = output.shape.size() - input.shape.size();
-    std::string result = "0u";
-    for (size_t axis = 0; axis < input.shape.size(); ++axis)
-        if (input.shape[axis] != 1)
-            result += " + " + coordinate(index, output, axis + shift) + " * " + literal(input.strides[axis]);
-    return "(" + result + ")";
-}
 
 uint32_t broadcastIndex(uint32_t index, const Layout& output, const Layout& input) {
     if (input.shape == output.shape)
@@ -243,321 +1101,12 @@ uint32_t broadcastIndex(uint32_t index, const Layout& output, const Layout& inpu
     return result;
 }
 
-// Introduce an axis at a fixed index, keeping the coordinates on the other axes.
-std::string axisIndex(const std::string& index, const Layout& input, uint32_t axis, const std::string& fixed) {
-    const auto stride = literal(input.strides[axis]);
-    const auto band = literal(input.strides[axis] * input.shape[axis]);
-    return "(" + index + " / " + stride + " * " + band + " + " + fixed + " * " + stride +
-           " + " + index + " % " + stride + ")";
-}
-
 uint32_t axisIndex(uint32_t index, const Layout& input, uint32_t axis, uint32_t fixed) {
     const auto stride = input.strides[axis];
     return index / stride * (stride * input.shape[axis]) + fixed * stride + index % stride;
 }
 
 } // namespace
-
-Expr::Expr(float constant)
-    : node(std::make_shared<ExprNode>(ExprNode{.kind = Kind::constant, .value = constant})) {}
-
-const Shape& Expr::shape() const { return node->shape; }
-DType Expr::dtype() const { return node->type; }
-const std::string& Expr::name() const { return node->name; }
-bool Expr::isParameter() const { return node->kind == Kind::parameter; }
-Expr Expr::operator[](const Expr& indices) const { return gather(*this, indices); }
-
-Expr input(std::string name, Shape shape, DType dtype) {
-    elements(shape);
-    if (dtype != DType::float32 && dtype != DType::uint32)
-        throw std::invalid_argument("tensor inputs support float32 and uint32");
-    return Expr(std::make_shared<ExprNode>(ExprNode{
-        .kind = Kind::input, .shape = std::move(shape), .type = dtype, .name = std::move(name),
-    }));
-}
-
-Expr parameter(std::string name) {
-    return Expr(std::make_shared<ExprNode>(ExprNode{.kind = Kind::parameter, .name = std::move(name)}));
-}
-
-Expr constant(Shape shape, std::span<const uint32_t> values) {
-    if (elements(shape) != values.size())
-        throw std::invalid_argument("tensor constant data must match its shape");
-    return Expr(std::make_shared<ExprNode>(ExprNode{.kind = Kind::literal, .shape = std::move(shape),
-        .type = DType::uint32, .data = std::make_shared<std::vector<uint32_t>>(values.begin(), values.end())}));
-}
-
-Expr constant(Shape shape, std::span<const float> values) {
-    if (elements(shape) != values.size())
-        throw std::invalid_argument("tensor constant data must match its shape");
-    auto data = std::make_shared<std::vector<uint32_t>>();
-    data->reserve(values.size());
-    std::ranges::transform(values, std::back_inserter(*data), [](float x) { return std::bit_cast<uint32_t>(x); });
-    return Expr(std::make_shared<ExprNode>(ExprNode{.kind = Kind::literal, .shape = std::move(shape),
-        .data = std::move(data)}));
-}
-
-Expr Expr::binary(char op, const Expr& lhs, const Expr& rhs) {
-    requireFloat(lhs.dtype());
-    requireFloat(rhs.dtype());
-    return Expr(std::make_shared<ExprNode>(ExprNode{.kind = Kind::binary,
-        .shape = broadcast(lhs.shape(), rhs.shape()), .op = op, .lhs = lhs.node, .rhs = rhs.node,
-    }));
-}
-
-Expr operator+(const Expr& lhs, const Expr& rhs) { return Expr::binary('+', lhs, rhs); }
-Expr operator-(const Expr& lhs, const Expr& rhs) { return Expr::binary('-', lhs, rhs); }
-Expr operator*(const Expr& lhs, const Expr& rhs) { return Expr::binary('*', lhs, rhs); }
-Expr operator/(const Expr& lhs, const Expr& rhs) { return Expr::binary('/', lhs, rhs); }
-Expr maximum(const Expr& lhs, const Expr& rhs) { return Expr::binary('m', lhs, rhs); }
-Expr less(const Expr& lhs, const Expr& rhs) { return Expr::binary('<', lhs, rhs); }
-Expr atan2(const Expr& y, const Expr& x) { return Expr::binary('a', y, x); }
-
-Expr sqrt(const Expr& values) {
-    requireFloat(values.dtype());
-    return Expr(std::make_shared<ExprNode>(ExprNode{.kind = Kind::squareRoot, .shape = values.shape(), .lhs = values.node}));
-}
-
-Expr floor(const Expr& values) {
-    requireFloat(values.dtype());
-    return Expr(std::make_shared<ExprNode>(ExprNode{.kind = Kind::floor, .shape = values.shape(), .lhs = values.node}));
-}
-
-Expr grid_index(const Expr& coordinates, uint32_t width, uint32_t height) {
-    requireFloat(coordinates.dtype());
-    if (coordinates.shape().empty() || coordinates.shape().back() != 3 || !width || !height ||
-        uint64_t(width) * height > std::numeric_limits<uint32_t>::max())
-        throw std::invalid_argument("grid indices need XYZ coordinates and positive 32-bit plane extents");
-    auto shape = coordinates.shape();
-    shape.pop_back();
-    return Expr(std::make_shared<ExprNode>(ExprNode{.kind = Kind::gridIndex, .shape = std::move(shape),
-        .type = DType::uint32, .axis = width, .index = height, .lhs = coordinates.node}));
-}
-
-Expr materialize(const Expr& values) {
-    return Expr(std::make_shared<ExprNode>(ExprNode{
-        .kind = Kind::materialize, .shape = values.shape(), .type = values.dtype(), .lhs = values.node}));
-}
-
-Expr stack(std::span<const Expr> values) {
-    if (values.empty() || values.size() > std::numeric_limits<uint32_t>::max())
-        throw std::invalid_argument("stack needs a nonempty list of expressions");
-    const auto& component = values.front().shape();
-    auto shape = component;
-    shape.push_back(uint32_t(values.size()));
-    elements(shape);
-    Expr result(0.f);
-    for (uint32_t i = 0; i < values.size(); ++i) {
-        requireFloat(values[i].dtype());
-        if (values[i].shape() != component)
-            throw std::invalid_argument("stack requires matching shapes");
-        auto inserted = Expr(std::make_shared<ExprNode>(ExprNode{.kind = Kind::insert, .shape = shape,
-                            .axis = uint32_t(component.size()), .index = i, .lhs = values[i].node}));
-        result = i == 0 ? inserted : result + inserted;
-    }
-    return result;
-}
-
-Expr gather(const Expr& values, const Expr& indices) {
-    requireIndices(indices.dtype());
-    if (values.shape().empty())
-        throw std::invalid_argument("gather requires values with at least one axis");
-    auto shape = indices.shape();
-    shape.insert(shape.end(), values.shape().begin() + 1, values.shape().end());
-    elements(shape);
-    return Expr(std::make_shared<ExprNode>(ExprNode{.kind = Kind::gather,
-        .shape = std::move(shape), .type = values.dtype(), .lhs = values.node, .rhs = indices.node,
-    }));
-}
-
-Expr select(const Expr& values, uint32_t axis, uint32_t index) {
-    auto shape = removeAxis(values.shape(), axis);
-    if (index >= values.shape()[axis])
-        throw std::invalid_argument("tensor selection index is out of range");
-    return Expr(std::make_shared<ExprNode>(ExprNode{.kind = Kind::select,
-        .shape = std::move(shape), .type = values.dtype(), .axis = axis, .index = index, .lhs = values.node,
-    }));
-}
-
-Expr unsqueeze(const Expr& values, uint32_t axis) {
-    auto shape = values.shape();
-    if (axis > shape.size())
-        throw std::invalid_argument("tensor axis is out of range");
-    shape.insert(shape.begin() + axis, 1);
-    elements(shape);
-    return Expr(std::make_shared<ExprNode>(ExprNode{.kind = Kind::unsqueeze,
-        .shape = std::move(shape), .type = values.dtype(), .axis = axis, .lhs = values.node,
-    }));
-}
-
-Expr sum(const Expr& values, uint32_t axis) {
-    requireFloat(values.dtype());
-    return Expr(std::make_shared<ExprNode>(ExprNode{.kind = Kind::sum,
-        .shape = removeAxis(values.shape(), axis), .axis = axis, .lhs = values.node,
-    }));
-}
-
-Expr norm(const Expr& values, uint32_t axis) {
-    requireFloat(values.dtype());
-    return Expr(std::make_shared<ExprNode>(ExprNode{.kind = Kind::norm,
-        .shape = removeAxis(values.shape(), axis), .axis = axis, .lhs = values.node,
-    }));
-}
-
-Expr scatter_sum(const Expr& indices, const Expr& values, uint32_t size) {
-    requireIndices(indices.dtype());
-    requireFloat(values.dtype());
-    if (indices.shape().size() > values.shape().size() ||
-        !std::equal(indices.shape().begin(), indices.shape().end(), values.shape().begin()))
-        throw std::invalid_argument("scatter indices must match the leading shape of the values");
-    Shape shape{size};
-    shape.insert(shape.end(), values.shape().begin() + indices.shape().size(), values.shape().end());
-    elements(shape);
-    return Expr(std::make_shared<ExprNode>(ExprNode{.kind = Kind::scatterSum,
-        .shape = std::move(shape), .lhs = indices.node, .rhs = values.node,
-    }));
-}
-
-std::vector<Expr> vjp(std::span<const Expr> outputs, std::span<const Expr> wrt,
-                      std::span<const Expr> cotangents) {
-    if (outputs.empty() || outputs.size() != cotangents.size())
-        throw std::invalid_argument("vjp requires one cotangent per output");
-    for (const auto& target : wrt) {
-        requireFloat(target.dtype());
-        if (target.node->kind != Kind::input && target.node->kind != Kind::parameter)
-            throw std::invalid_argument("vjp targets must be tensor inputs or scalar parameters");
-    }
-
-    const auto fill = [](const Shape& shape, float value) {
-        return Expr(std::make_shared<ExprNode>(ExprNode{.kind = Kind::constant, .shape = shape, .value = value}));
-    };
-    const auto unbroadcast = [](Expr value, const Shape& shape) {
-        const auto extra = value.shape().size() - shape.size();
-        for (size_t i = 0; i < extra; ++i)
-            value = sum(value, 0);
-        for (uint32_t axis = 0; axis < shape.size(); ++axis)
-            if (shape[axis] == 1 && value.shape()[axis] != 1)
-                value = unsqueeze(sum(value, axis), axis);
-        return value;
-    };
-
-    std::vector<std::shared_ptr<const ExprNode>> order;
-    std::unordered_set<const ExprNode*> visited;
-    const auto visit = [&](auto&& walk, const std::shared_ptr<const ExprNode>& node) -> void {
-        if (!node || node->type != DType::float32 || !visited.insert(node.get()).second)
-            return;
-        walk(walk, node->lhs);
-        walk(walk, node->rhs);
-        order.push_back(node);
-    };
-    std::unordered_map<const ExprNode*, Expr> adjoints;
-    const auto add = [&](const std::shared_ptr<const ExprNode>& node, const Expr& value) {
-        if (node->kind == Kind::constant || node->kind == Kind::literal)
-            return;
-        if (node->shape != value.shape())
-            throw std::logic_error("tensor adjoint does not match its operand shape");
-        auto [it, inserted] = adjoints.try_emplace(node.get(), value);
-        if (!inserted)
-            it->second = it->second + value;
-    };
-    for (size_t i = 0; i < outputs.size(); ++i) {
-        requireFloat(outputs[i].dtype());
-        requireFloat(cotangents[i].dtype());
-        if (outputs[i].shape() != cotangents[i].shape())
-            throw std::invalid_argument("vjp cotangents must have the exact shape of their outputs");
-        visit(visit, outputs[i].node);
-        add(outputs[i].node, cotangents[i]);
-    }
-
-    for (auto it = order.rbegin(); it != order.rend(); ++it) {
-        const auto& node = *it;
-        const auto found = adjoints.find(node.get());
-        if (found == adjoints.end())
-            continue;
-        const Expr g = found->second;
-        const Expr a(node->lhs), b(node->rhs);
-        switch (node->kind) {
-        case Kind::binary: {
-            const auto lhs = [&](const Expr& value) { add(node->lhs, unbroadcast(value, a.shape())); };
-            const auto rhs = [&](const Expr& value) { add(node->rhs, unbroadcast(value, b.shape())); };
-            switch (node->op) {
-            case '+': lhs(g); rhs(g); break;
-            case '-': lhs(g); rhs(0.f - g); break;
-            case '*': lhs(g * b); rhs(g * a); break;
-            case '/': {
-                const auto scaled = g / b;
-                lhs(scaled);
-                rhs((0.f - scaled) * Expr(node));
-                break;
-            }
-            case 'm': {
-                const auto mask = Expr::binary('<', a, b);
-                lhs(g * (1.f - mask));
-                rhs(g * mask);
-                break;
-            }
-            case 'a': {
-                const auto scale = g / maximum(1e-12f, a * a + b * b);
-                lhs(scale * b);
-                rhs(0.f - scale * a);
-                break;
-            }
-            case '<': break; // Branch selection is locally constant.
-            }
-            break;
-        }
-        case Kind::gather:
-            add(node->lhs, scatter_sum(b, g, a.shape().front()));
-            break;
-        case Kind::scatterSum:
-            add(node->rhs, gather(g, a));
-            break;
-        case Kind::select:
-            add(node->lhs, Expr(std::make_shared<ExprNode>(ExprNode{.kind = Kind::insert, .shape = a.shape(),
-                .axis = node->axis, .index = node->index, .lhs = g.node})));
-            break;
-        case Kind::insert:
-        case Kind::unsqueeze:
-            add(node->lhs, select(g, node->axis, node->index));
-            break;
-        case Kind::sum:
-            add(node->lhs, unsqueeze(g, node->axis) + fill(a.shape(), 0.f));
-            break;
-        case Kind::norm: {
-            const Expr magnitude(node);
-            const auto safe = magnitude + (1.f - Expr::binary('<', 0.f, magnitude));
-            add(node->lhs, a * unsqueeze(g / safe, node->axis));
-            break;
-        }
-        case Kind::squareRoot:
-            add(node->lhs, 0.5f * g / maximum(1e-12f, Expr(node)));
-            break;
-        case Kind::materialize:
-            add(node->lhs, materialize(g));
-            break;
-        case Kind::input:
-        case Kind::parameter:
-        case Kind::constant:
-        case Kind::literal:
-        case Kind::floor:
-        case Kind::gridIndex:
-            break;
-        }
-    }
-
-    std::vector<Expr> gradients;
-    gradients.reserve(wrt.size());
-    for (const auto& target : wrt) {
-        const auto found = adjoints.find(target.node.get());
-        gradients.push_back(found == adjoints.end() ? fill(target.shape(), 0.f) : found->second);
-    }
-    return gradients;
-}
-
-Expr grad(const Expr& loss, const Expr& wrt) {
-    const Expr one(1.f);
-    return vjp({&loss, 1}, {&wrt, 1}, {&one, 1}).front();
-}
 
 struct Program::Impl {
     struct Input {
@@ -571,12 +1120,22 @@ struct Program::Impl {
         Kind kind;
         Layout layout;
         DType type;
-        size_t a = 0, b = 0;
-        char op;
-        float value;
+        size_t a = 0, b = 0, c = 0;
+        Op op;
+        double value;
         uint32_t axis, index;
         size_t scratchSlot = 0;
         std::shared_ptr<const std::vector<uint32_t>> data;
+        std::vector<uint32_t> axes;
+        std::shared_ptr<const Contraction> contraction;
+    };
+
+    // Intermediate storage. Dynamic slots grow on demand and keep earlier buffers, which
+    // pending submissions and sequences may still use, until the program is released.
+    struct Scratch {
+        Layout layout;
+        size_t elementBytes;
+        mutable BufferRegion region{};
     };
 
     struct Stage {
@@ -589,15 +1148,17 @@ struct Program::Impl {
         std::vector<uint32_t> pushWords;
         std::string source;
         ComputePipeline* pipeline = nullptr;
-        std::array<uint32_t, 3> groups;
+        Layout domain{{}};
+        std::array<uint32_t, 3> groups{};
     };
 
     struct Invocation {
         std::vector<ComputeBinding> bindings;
         std::vector<uint32_t> constants;
+        std::array<uint32_t, 3> groups;
 
         ComputeDispatch dispatch(const Stage& stage) const {
-            return {stage.pipeline, bindings, std::as_bytes(std::span(constants)), stage.groups};
+            return {stage.pipeline, bindings, std::as_bytes(std::span(constants)), groups};
         }
     };
 
@@ -605,9 +1166,25 @@ struct Program::Impl {
     std::vector<Input> inputs;
     std::vector<Instruction> instructions;
     std::vector<size_t> outputs;
+    // Dynamic extent codes. Push word pushWords + k carries the bound value of symbols[k].
+    std::vector<uint32_t> symbols;
     std::unique_ptr<ResourceGroup> resources;
-    std::vector<BufferRegion> scratch;
+    std::vector<Scratch> scratch;
+    mutable std::mutex scratchMutex;
     std::vector<Stage> stages;
+
+    uint32_t symbolWord(uint32_t extent) const {
+        auto found = std::ranges::find(symbols, extent);
+        if (found == symbols.end())
+            throw std::logic_error("unregistered dynamic tensor extent");
+        return pushWords + uint32_t(found - symbols.begin());
+    }
+
+    void addSymbols(const Shape& shape) {
+        for (auto extent : shape)
+            if (isDynamic(extent) && std::ranges::find(symbols, extent) == symbols.end())
+                symbols.push_back(extent);
+    }
 
     template<class Submit>
     auto withCommands(std::span<const Argument> inputs, std::span<const TensorView> outputs, Submit submit) const {
@@ -624,18 +1201,26 @@ struct Program::Impl {
                  const std::unordered_map<const ExprNode*, size_t>& args) {
         if (auto found = values.find(&node); found != values.end())
             return found->second;
-        Instruction step{.kind = node.kind, .layout = Layout(node.shape), .type = node.type,
-                         .op = node.op, .value = node.value, .axis = node.axis, .index = node.index, .data = node.data};
+        Instruction step{.kind = node.kind, .layout = Layout(node.shape), .type = node.type, .op = node.op,
+                         .value = node.value, .axis = node.axis, .index = node.index, .data = node.data,
+                         .axes = node.axes, .contraction = node.contraction};
         if (node.lhs)
             step.a = lower(*node.lhs, values, args);
         if (node.rhs)
             step.b = lower(*node.rhs, values, args);
+        if (node.third)
+            step.c = lower(*node.third, values, args);
         if (node.kind == Kind::input || node.kind == Kind::parameter) {
             auto found = args.find(&node);
             if (found == args.end())
                 throw std::invalid_argument("missing declaration for tensor input " + node.name);
             step.a = found->second;
         }
+        addSymbols(node.shape);
+        if (node.kind == Kind::extent)
+            addSymbols({node.axis});
+        if (node.contraction)
+            addSymbols(node.contraction->extents);
         auto index = instructions.size();
         instructions.push_back(std::move(step));
         values.emplace(&node, index);
@@ -647,6 +1232,8 @@ struct Program::Impl {
         struct Scope {
             std::string indent;
             std::map<std::pair<size_t, std::string>, std::string> values;
+            // Values emitted outside a block stay in scope inside it.
+            Scope nested() const { return {indent + "    ", values}; }
         };
 
         const Impl& program;
@@ -654,6 +1241,7 @@ struct Program::Impl {
         std::map<size_t, Stage::Binding> bindings;
         std::set<uint32_t> words;
         size_t variableCount = 0;
+        bool usesPow = false;
 
         explicit ShaderEmitter(const Impl& program) : program(program) {}
 
@@ -662,9 +1250,77 @@ struct Program::Impl {
             return "b" + std::to_string(slot) + ".data";
         }
 
+        std::string load(size_t slot, DType type, const std::string& offset) {
+            auto element = buffer(slot, type, ComputeAccess::read) + "[" + offset + "]";
+            return type == DType::float16 ? "float(" + element + ")" : element;
+        }
+
         std::string push(uint32_t word) {
             words.insert(word);
             return "args.p" + std::to_string(word);
+        }
+
+        std::string extent(uint32_t value) {
+            return isDynamic(value) ? push(program.symbolWord(value)) : literal(value);
+        }
+
+        std::string product(const Shape& shape, size_t begin, size_t end) {
+            uint64_t constant = 1;
+            std::vector<std::string> terms;
+            for (auto axis = begin; axis < end; ++axis) {
+                if (isDynamic(shape[axis]))
+                    terms.push_back(push(program.symbolWord(shape[axis])));
+                else
+                    constant *= shape[axis];
+            }
+            if (terms.empty())
+                return literal(constant);
+            if (constant != 1)
+                terms.push_back(literal(constant));
+            std::string result = terms.front();
+            for (size_t k = 1; k < terms.size(); ++k)
+                result += " * " + terms[k];
+            return terms.size() == 1 ? result : "(" + result + ")";
+        }
+
+        std::string stride(const Layout& layout, size_t axis) {
+            return product(layout.shape, axis + 1, layout.shape.size());
+        }
+
+        std::string count(const Layout& layout) { return product(layout.shape, 0, layout.shape.size()); }
+
+        // The index is always an element of the layout, so the outer axis needs no modulus.
+        std::string coordinate(const std::string& index, const Layout& layout, size_t axis) {
+            auto step = stride(layout, axis);
+            auto value = step == "1u" ? index : "(" + index + " / " + step + ")";
+            return axis == 0 ? value : "(" + value + " % " + extent(layout.shape[axis]) + ")";
+        }
+
+        std::string broadcastIndex(const std::string& index, const Layout& output, const Layout& input) {
+            if (input.shape == output.shape)
+                return index;
+            const auto shift = output.shape.size() - input.shape.size();
+            std::string result;
+            for (size_t axis = 0; axis < input.shape.size(); ++axis) {
+                if (input.shape[axis] == 1)
+                    continue;
+                auto term = coordinate(index, output, axis + shift);
+                auto step = stride(input, axis);
+                if (step != "1u")
+                    term += " * " + step;
+                result += (result.empty() ? "" : " + ") + term;
+            }
+            return result.empty() ? "0u" : "(" + result + ")";
+        }
+
+        // Introduce an axis at a fixed index, keeping the coordinates on the other axes.
+        std::string axisIndex(const std::string& index, const Layout& input, uint32_t axis, const std::string& fixed) {
+            const auto step = stride(input, axis);
+            const auto band = product(input.shape, axis, input.shape.size());
+            if (step == "1u")
+                return "(" + index + " * " + band + " + " + fixed + ")";
+            return "(" + index + " / " + step + " * " + band + " + " + fixed + " * " + step +
+                   " + " + index + " % " + step + ")";
         }
 
         void line(const Scope& scope, const std::string& statement) {
@@ -673,100 +1329,238 @@ struct Program::Impl {
 
         std::string temporary() { return "v" + std::to_string(variableCount++); }
 
+        const Instruction& at(size_t id) const { return program.instructions[id]; }
+
+        std::string binaryCode(Op op, Num num, const std::string& a, const std::string& b) {
+            switch (op) {
+            case Op::add: return a + " + " + b;
+            case Op::subtract: return a + " - " + b;
+            case Op::multiply: return a + " * " + b;
+            case Op::divide:
+                if (num == Num::real)
+                    return a + " / " + b;
+                if (num == Num::uint)
+                    return "(" + b + " == 0u ? 0u : " + a + " / " + b + ")";
+                return "(" + b + " == 0 ? 0 : (" + b + " == -1 ? -" + a + " : " + a + " / " + b + "))";
+            case Op::maximum: return "(" + a + " < " + b + " ? " + b + " : " + a + ")";
+            case Op::minimum: return "(" + b + " < " + a + " ? " + b + " : " + a + ")";
+            case Op::power:
+                usesPow = true;
+                return "hf_pow(" + a + ", " + b + ")";
+            case Op::atan2:
+                return "(" + b + " != 0.0 ? atan(" + a + ", " + b + ") : (" + a +
+                       " > 0.0 ? 1.57079632679 : (" + a + " < 0.0 ? -1.57079632679 : 0.0)))";
+            case Op::less: return "(" + a + " < " + b + " ? 1.0 : 0.0)";
+            case Op::equal: return "(" + a + " == " + b + " ? 1.0 : 0.0)";
+            default: throw std::logic_error("unknown binary tensor operation");
+            }
+        }
+
+        static std::string castCode(const std::string& x, DType from, DType to) {
+            const auto source = numOf(from), target = numOf(to);
+            std::string value;
+            if (source == Num::real && target == Num::sint)
+                return "(isnan(" + x + ") ? 0 : int(clamp(" + x + ", -2147483648.0, 2147483520.0)))";
+            if (source == Num::real && target == Num::uint)
+                return "(isnan(" + x + ") ? 0u : uint(clamp(" + x + ", 0.0, 4294967040.0)))";
+            if (target == Num::real)
+                value = source == Num::real ? x : "float(" + x + ")";
+            else
+                return std::string(computeType(to)) + "(" + x + ")";
+            if (to == DType::float16)
+                return "unpackHalf2x16(packHalf2x16(vec2(" + value + ", 0.0))).x";
+            return value;
+        }
+
         std::string emit(size_t id, const std::string& index, Scope& scope) {
             auto key = std::pair{id, index};
             if (auto found = scope.values.find(key); found != scope.values.end())
                 return found->second;
-            const auto& step = program.instructions[id];
-            const auto type = std::string(typeName(step.type));
+            const auto& step = at(id);
+            const auto type = std::string(computeType(step.type));
             auto result = temporary();
             auto assign = [&](const std::string& expression) {
                 line(scope, type + " " + result + " = " + expression + ";");
             };
             switch (step.kind) {
             case Kind::constant:
-                assign("uintBitsToFloat(" + literal(std::bit_cast<uint32_t>(step.value)) + ")");
+                if (isFloating(step.type))
+                    assign("uintBitsToFloat(" + literal(std::bit_cast<uint32_t>(float(step.value))) + ")");
+                else if (step.type == DType::int32)
+                    assign("int(" + literal(std::bit_cast<uint32_t>(int32_t(step.value))) + ")");
+                else
+                    assign(literal(uint32_t(step.value)));
                 break;
             case Kind::literal:
-                assign(buffer(step.scratchSlot, step.type, ComputeAccess::read) + "[" + index + "]");
+                assign(load(step.scratchSlot, step.type, index));
                 break;
             case Kind::parameter:
                 assign("uintBitsToFloat(" + push(program.inputs[step.a].pushOffset) + ")");
                 break;
+            case Kind::extent:
+                assign("float(" + extent(step.axis) + ")");
+                break;
             case Kind::input: {
                 const auto& input = program.inputs[step.a];
-                std::string offset = "0u";
+                std::string offset;
                 for (size_t axis = 0; axis < input.layout.shape.size(); ++axis)
                     if (input.layout.shape[axis] != 1)
-                        offset += " + " + coordinate(index, input.layout, axis) + " * " + push(input.pushOffset + axis);
-                assign(buffer(input.buffer, step.type, ComputeAccess::read) + "[" + offset + "]");
+                        offset += (offset.empty() ? "" : " + ") + coordinate(index, input.layout, axis) + " * " +
+                                  push(input.pushOffset + uint32_t(axis));
+                assign(load(input.buffer, step.type, offset.empty() ? "0u" : offset));
+                break;
+            }
+            case Kind::unary: {
+                const auto x = emit(step.a, index, scope);
+                switch (step.op) {
+                case Op::negate: assign("-" + x); break;
+                case Op::abs: assign(numOf(step.type) == Num::uint ? x : "abs(" + x + ")"); break;
+                case Op::sqrt: assign("sqrt(" + x + ")"); break;
+                case Op::floor: assign("floor(" + x + ")"); break;
+                case Op::exp: assign("exp(" + x + ")"); break;
+                case Op::log: assign("log(" + x + ")"); break;
+                case Op::sin: assign("sin(" + x + ")"); break;
+                case Op::cos: assign("cos(" + x + ")"); break;
+                // Large arguments overflow some driver implementations of tanh.
+                case Op::tanh: assign("tanh(clamp(" + x + ", -15.0, 15.0))"); break;
+                default: throw std::logic_error("unknown unary tensor operation");
+                }
                 break;
             }
             case Kind::binary: {
-                auto a = emit(step.a, broadcastIndex(index, step.layout, program.instructions[step.a].layout), scope);
-                auto b = emit(step.b, broadcastIndex(index, step.layout, program.instructions[step.b].layout), scope);
-                if (step.op == 'm')
-                    assign("(" + a + " < " + b + " ? " + b + " : " + a + ")");
-                else if (step.op == '<')
-                    assign("(" + a + " < " + b + " ? 1.0 : 0.0)");
-                else if (step.op == 'a')
-                    assign("(" + b + " != 0.0 ? atan(" + a + ", " + b + ") : (" + a +
-                           " > 0.0 ? 1.57079632679 : (" + a + " < 0.0 ? -1.57079632679 : 0.0)))");
-                else
-                    assign(a + " " + step.op + " " + b);
+                const auto a = emit(step.a, broadcastIndex(index, step.layout, at(step.a).layout), scope);
+                const auto b = emit(step.b, broadcastIndex(index, step.layout, at(step.b).layout), scope);
+                assign(binaryCode(step.op, numOf(at(step.a).type), a, b));
                 break;
             }
+            case Kind::choose: {
+                const auto c = emit(step.c, broadcastIndex(index, step.layout, at(step.c).layout), scope);
+                const auto a = emit(step.a, broadcastIndex(index, step.layout, at(step.a).layout), scope);
+                const auto b = emit(step.b, broadcastIndex(index, step.layout, at(step.b).layout), scope);
+                assign("(" + c + " != " + zero(at(step.c).type) + " ? " + a + " : " + b + ")");
+                break;
+            }
+            case Kind::cast:
+                assign(castCode(emit(step.a, index, scope), at(step.a).type, step.type));
+                break;
             case Kind::select:
-                result = emit(step.a, axisIndex(index, program.instructions[step.a].layout, step.axis,
-                                               literal(step.index)), scope);
+                result = emit(step.a, axisIndex(index, at(step.a).layout, step.axis, literal(step.index)), scope);
                 break;
             case Kind::insert: {
-                const auto stride = literal(step.layout.strides[step.axis]);
-                const auto band = literal(step.layout.strides[step.axis] * step.layout.shape[step.axis]);
-                assign("0.0");
+                const auto step_ = stride(step.layout, step.axis);
+                const auto band = product(step.layout.shape, step.axis, step.layout.shape.size());
+                assign(zero(step.type));
                 line(scope, "if (" + coordinate(index, step.layout, step.axis) + " == " + literal(step.index) + ") {");
-                Scope inside{scope.indent + "    "};
-                const auto source = "(" + index + " / " + band + " * " + stride + " + " + index + " % " + stride + ")";
+                auto inside = scope.nested();
+                const auto source = "(" + index + " / " + band + " * " + step_ + " + " + index + " % " + step_ + ")";
                 line(inside, result + " = " + emit(step.a, source, inside) + ";");
                 line(scope, "}");
                 break;
             }
             case Kind::unsqueeze:
+            case Kind::reshape:
                 result = emit(step.a, index, scope);
                 break;
+            case Kind::permute: {
+                const auto& source = at(step.a).layout;
+                std::string offset;
+                for (size_t axis = 0; axis < step.axes.size(); ++axis) {
+                    if (step.layout.shape[axis] == 1)
+                        continue;
+                    auto term = coordinate(index, step.layout, axis);
+                    auto step_ = stride(source, step.axes[axis]);
+                    if (step_ != "1u")
+                        term += " * " + step_;
+                    offset += (offset.empty() ? "" : " + ") + term;
+                }
+                result = emit(step.a, offset.empty() ? "0u" : "(" + offset + ")", scope);
+                break;
+            }
             case Kind::gather: {
-                const auto& source = program.instructions[step.a].layout;
-                const auto width = literal(source.strides.front());
-                auto row = emit(step.b, "(" + index + " / " + width + ")", scope);
-                assign(step.type == DType::uint32 ? "0u" : "0.0");
-                line(scope, "if (" + row + " < " + literal(source.shape.front()) + ") {");
-                Scope inside{scope.indent + "    "};
+                const auto& source = at(step.a).layout;
+                const auto width = stride(source, 0);
+                const auto row = "uint(" + emit(step.b, "(" + index + " / " + width + ")", scope) + ")";
+                assign(zero(step.type));
+                line(scope, "if (" + row + " < " + extent(source.shape.front()) + ") {");
+                auto inside = scope.nested();
                 auto value = emit(step.a, "(" + row + " * " + width + " + " + index + " % " + width + ")", inside);
                 line(inside, result + " = " + value + ";");
                 line(scope, "}");
                 break;
             }
-            case Kind::sum:
-            case Kind::norm: {
-                const auto& source = program.instructions[step.a].layout;
+            case Kind::reduce: {
+                const auto& source = at(step.a).layout;
+                const auto n = extent(source.shape[step.axis]);
+                const auto num = numOf(step.type);
                 auto axis = temporary();
-                assign("0.0");
-                line(scope, "for (uint " + axis + " = 0u; " + axis + " < " +
-                            literal(source.shape[step.axis]) + "; ++" + axis + ") {");
-                Scope inside{scope.indent + "    "};
+                switch (step.op) {
+                case Op::max:
+                    assign(num == Num::real ? "uintBitsToFloat(0xff800000u)" : num == Num::sint ? "int(0x80000000u)" : "0u");
+                    break;
+                case Op::min:
+                    assign(num == Num::real ? "uintBitsToFloat(0x7f800000u)" : num == Num::sint ? "0x7fffffff" : "0xffffffffu");
+                    break;
+                default:
+                    assign(zero(step.type));
+                }
+                line(scope, "for (uint " + axis + " = 0u; " + axis + " < " + n + "; ++" + axis + ") {");
+                auto inside = scope.nested();
                 auto item = emit(step.a, axisIndex(index, source, step.axis, axis), inside);
-                line(inside, result + " += " + (step.kind == Kind::norm ? item + " * " + item : item) + ";");
+                switch (step.op) {
+                case Op::norm: line(inside, result + " += " + item + " * " + item + ";"); break;
+                case Op::max: line(inside, result + " = " + binaryCode(Op::maximum, num, result, item) + ";"); break;
+                case Op::min: line(inside, result + " = " + binaryCode(Op::minimum, num, result, item) + ";"); break;
+                default: line(inside, result + " += " + item + ";");
+                }
                 line(scope, "}");
-                if (step.kind == Kind::norm)
+                if (step.op == Op::norm)
                     line(scope, result + " = sqrt(" + result + ");");
+                else if (step.op == Op::mean)
+                    line(scope, result + " /= float(" + n + ");");
                 break;
             }
-            case Kind::squareRoot:
-                assign("sqrt(" + emit(step.a, index, scope) + ")");
+            case Kind::contract: {
+                const auto& spec = *step.contraction;
+                std::map<uint32_t, std::string> coordinates;
+                for (size_t axis = 0; axis < spec.out.size(); ++axis)
+                    coordinates[spec.out[axis]] = step.layout.shape[axis] == 1 ? "0u" : coordinate(index, step.layout, axis);
+                std::vector<uint32_t> summed;
+                for (const auto* labels : {&spec.lhs, &spec.rhs})
+                    for (auto label : *labels)
+                        if (!coordinates.contains(label) && std::ranges::find(summed, label) == summed.end())
+                            summed.push_back(label);
+                assign("0.0");
+                std::vector<Scope> scopes{scope};
+                for (auto label : summed) {
+                    auto variable = temporary();
+                    coordinates[label] = variable;
+                    line(scopes.back(), "for (uint " + variable + " = 0u; " + variable + " < " +
+                                        extent(spec.extents[label]) + "; ++" + variable + ") {");
+                    scopes.push_back(scopes.back().nested());
+                }
+                const auto offset = [&](size_t operand, const std::vector<uint32_t>& labels) {
+                    const auto& layout = at(operand).layout;
+                    std::string value;
+                    for (size_t axis = 0; axis < labels.size(); ++axis) {
+                        if (layout.shape[axis] == 1)
+                            continue;
+                        auto term = coordinates.at(labels[axis]);
+                        auto step_ = stride(layout, axis);
+                        if (step_ != "1u")
+                            term += " * " + step_;
+                        value += (value.empty() ? "" : " + ") + term;
+                    }
+                    return value.empty() ? std::string("0u") : "(" + value + ")";
+                };
+                auto& inner = scopes.back();
+                auto product = emit(step.a, offset(step.a, spec.lhs), inner);
+                if (spec.binary)
+                    product += " * " + emit(step.b, offset(step.b, spec.rhs), inner);
+                line(inner, result + " += " + product + ";");
+                for (size_t k = scopes.size() - 1; k > 0; --k)
+                    line(scopes[k - 1], "}");
                 break;
-            case Kind::floor:
-                assign("floor(" + emit(step.a, index, scope) + ")");
-                break;
+            }
             case Kind::gridIndex: {
                 const auto base = "(" + index + " * 3u";
                 const auto x = emit(step.a, base + ")", scope), y = emit(step.a, base + " + 1u)", scope);
@@ -776,13 +1570,13 @@ struct Program::Impl {
                 assign("0xffffffffu");
                 line(scope, "if (all(greaterThanEqual(" + valid + ", vec3(0))) && all(lessThan(" + valid +
                             ", vec3(4294967296.0)))) {");
-                Scope inside{scope.indent + "    "};
+                auto inside = scope.nested();
                 const auto cell = temporary();
                 line(inside, "uvec3 " + cell + " = uvec3(" + valid + ");");
-                const auto xy = temporary(), layer = literal(step.axis * step.index);
+                const auto xy = temporary(), layer = literal(uint64_t(step.axis) * step.index);
                 line(inside, "if (" + cell + ".x < " + literal(step.axis) + " && " + cell + ".y < " +
                              literal(step.index) + ") {");
-                Scope indexed{inside.indent + "    "};
+                auto indexed = inside.nested();
                 line(indexed, "uint " + xy + " = " + cell + ".x + " + literal(step.axis) + " * " + cell + ".y;");
                 line(indexed, "if (" + cell + ".z <= (0xfffffffeu - " + xy + ") / " + layer + ") " + result +
                               " = " + xy + " + " + layer + " * " + cell + ".z;");
@@ -792,24 +1586,31 @@ struct Program::Impl {
             }
             case Kind::scatterSum:
             case Kind::materialize:
-                assign(buffer(step.scratchSlot, step.type, ComputeAccess::read) + "[" + index + "]");
+                assign(load(step.scratchSlot, scratchType(step.type), index));
                 break;
             }
             scope.values.emplace(std::move(key), result);
             return result;
         }
 
-        Stage finish(uint32_t count) const {
+        Stage finish(const Layout& domain) {
             Stage stage;
-            stage.groups = {(count - 1) / workgroupSize + 1, 1, 1};
+            stage.domain = domain;
+            const bool simple = !domain.dynamic && groupsFor(domain.size)[1] == 1;
+            if (!domain.dynamic)
+                stage.groups = groupsFor(domain.size);
+            const auto total = count(domain);
             std::ostringstream glsl;
             glsl.imbue(std::locale::classic());
-            glsl << "#version 450\nlayout(local_size_x = " << workgroupSize << ") in;\n";
+            glsl << "#version 450\n";
+            if (std::ranges::any_of(bindings, [](const auto& entry) { return entry.second.type == DType::float16; }))
+                glsl << "#extension GL_EXT_shader_16bit_storage : require\n";
+            glsl << "layout(local_size_x = " << workgroupSize << ") in;\n";
             for (const auto& [slot, binding] : bindings) {
                 glsl << "layout(std430, binding = " << stage.bindings.size() << ") ";
                 if (binding.access == ComputeAccess::read) glsl << "readonly ";
                 if (binding.access == ComputeAccess::write) glsl << "writeonly ";
-                glsl << "buffer B" << slot << " { " << typeName(binding.type) << " data[]; } b" << slot << ";\n";
+                glsl << "buffer B" << slot << " { " << storageType(binding.type) << " data[]; } b" << slot << ";\n";
                 stage.bindings.push_back(binding);
             }
             if (!words.empty()) {
@@ -819,42 +1620,76 @@ struct Program::Impl {
                 glsl << "} args;\n";
                 stage.pushWords.assign(words.begin(), words.end());
             }
-            glsl << "void main() {\n    uint i = gl_GlobalInvocationID.x;\n"
-                 << "    if (i >= " << count << "u) return;\n" << body.str() << "}\n";
+            if (usesPow)
+                glsl << "float hf_pow(float a, float b) {\n"
+                        "    if (b == 0.0) return 1.0;\n"
+                        "    if (b == 1.0) return a;\n"
+                        "    if (b == 2.0) return a * a;\n"
+                        "    float m = exp2(b * log2(abs(a)));\n"
+                        "    if (a >= 0.0 || isnan(a)) return m;\n"
+                        "    if (floor(b) != b) return uintBitsToFloat(0x7fc00000u);\n"
+                        "    return mod(b, 2.0) == 1.0 ? -m : m;\n"
+                        "}\n";
+            glsl << "void main() {\n";
+            if (simple) {
+                glsl << "    uint i = gl_GlobalInvocationID.x;\n    if (i >= " << total << ") return;\n";
+            } else {
+                // Large or dynamic domains use a second grid axis. Compare rows to avoid 32-bit overflow.
+                glsl << "    uint hf_width = gl_NumWorkGroups.x * " << workgroupSize << "u;\n"
+                     << "    uint hf_count = " << total << ";\n"
+                     << "    uint hf_rows = hf_count / hf_width;\n"
+                     << "    if (gl_GlobalInvocationID.y > hf_rows || (gl_GlobalInvocationID.y == hf_rows &&\n"
+                     << "        gl_GlobalInvocationID.x >= hf_count % hf_width)) return;\n"
+                     << "    uint i = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * hf_width;\n";
+            }
+            glsl << body.str() << "}\n";
             stage.source = glsl.str();
             return stage;
         }
     };
 
+    size_t addScratch(const Layout& layout, DType type, ComputeAccess) {
+        const auto slot = inputBuffers + outputs.size() + scratch.size();
+        auto& entry = scratch.emplace_back(Scratch{layout, dtype_size(type)});
+        if (!layout.dynamic) {
+            const auto bytes = viewBytes(layout.shape, layout.strides, entry.elementBytes);
+            entry.region = {resources->allocateBuffer(bytes, BufferUsageFlag::Storage), 0, bytes};
+        }
+        return slot;
+    }
+
     void emitScatterStages(Instruction& step) {
-        step.scratchSlot = inputBuffers + outputs.size() + scratch.size();
-        auto bytes = viewBytes(step.layout.shape, step.layout.strides, dtype_size(step.type));
-        auto* storage = resources->allocateBuffer(bytes, BufferUsageFlag::Storage);
-        scratch.push_back({storage, 0, bytes});
+        const auto storage = scratchType(step.type);
+        step.scratchSlot = addScratch(step.layout, storage, ComputeAccess::readWrite);
 
         ShaderEmitter clear(*this);
         auto cleared = clear.buffer(step.scratchSlot, DType::uint32, ComputeAccess::write);
         clear.line({"    "}, cleared + "[i] = 0u;");
-        stages.push_back(clear.finish(step.layout.size));
+        stages.push_back(clear.finish(step.layout));
 
         ShaderEmitter scatter(*this);
         ShaderEmitter::Scope scope{"    "};
-        const auto width = literal(step.layout.strides.front());
-        auto row = scatter.emit(step.a, "(i / " + width + ")", scope);
-        scatter.line(scope, "if (" + row + " >= " + literal(step.layout.shape.front()) + ") return;");
+        const auto width = scatter.stride(step.layout, 0);
+        auto row = "uint(" + scatter.emit(step.a, "(i / " + width + ")", scope) + ")";
+        scatter.line(scope, "if (" + row + " >= " + scatter.extent(step.layout.shape.front()) + ") return;");
         auto value = scatter.emit(step.b, "i", scope);
-        auto target = scatter.buffer(step.scratchSlot, DType::uint32, ComputeAccess::readWrite) +
-                      "[" + row + " * " + width + " + i % " + width + "]";
-        // Use core uint32 atomics on the bit pattern of the float accumulator.
-        scatter.line(scope, "uint old = atomicAdd(" + target + ", 0u);");
-        scatter.line(scope, "while (true) {");
-        ShaderEmitter::Scope loop{"        "};
-        scatter.line(loop, "uint updated = floatBitsToUint(uintBitsToFloat(old) + " + value + ");");
-        scatter.line(loop, "uint previous = atomicCompSwap(" + target + ", old, updated);");
-        scatter.line(loop, "if (previous == old) break;");
-        scatter.line(loop, "old = previous;");
-        scatter.line(scope, "}");
-        stages.push_back(scatter.finish(instructions[step.b].layout.size));
+        const auto target = "[" + row + " * " + width + " + i % " + width + "]";
+        if (isFloating(step.type)) {
+            // Use core uint32 atomics on the bit pattern of the float accumulator.
+            const auto word = scatter.buffer(step.scratchSlot, DType::uint32, ComputeAccess::readWrite) + target;
+            scatter.line(scope, "uint old = atomicAdd(" + word + ", 0u);");
+            scatter.line(scope, "while (true) {");
+            ShaderEmitter::Scope loop{"        "};
+            scatter.line(loop, "uint updated = floatBitsToUint(uintBitsToFloat(old) + " + value + ");");
+            scatter.line(loop, "uint previous = atomicCompSwap(" + word + ", old, updated);");
+            scatter.line(loop, "if (previous == old) break;");
+            scatter.line(loop, "old = previous;");
+            scatter.line(scope, "}");
+        } else {
+            scatter.line(scope, "atomicAdd(" + scatter.buffer(step.scratchSlot, step.type, ComputeAccess::readWrite) +
+                                target + ", " + value + ");");
+        }
+        stages.push_back(scatter.finish(instructions[step.b].layout));
     }
 
     void emitStages(ResourceGroup& owner) {
@@ -865,19 +1700,18 @@ struct Program::Impl {
                 auto* storage = resources->allocateBuffer(bytes.size(), BufferUsageFlag::Storage | BufferUsageFlag::Writable);
                 storage->setData(0, reinterpret_cast<const char*>(bytes.data()), bytes.size());
                 step.scratchSlot = inputBuffers + outputs.size() + scratch.size();
-                scratch.push_back({storage, 0, bytes.size()});
+                scratch.push_back({step.layout, dtype_size(step.type), {storage, 0, bytes.size()}});
             } else if (step.kind == Kind::scatterSum) {
                 emitScatterStages(step);
             } else if (step.kind == Kind::materialize) {
-                step.scratchSlot = inputBuffers + outputs.size() + scratch.size();
-                const auto bytes = viewBytes(step.layout.shape, step.layout.strides, dtype_size(step.type));
-                scratch.push_back({resources->allocateBuffer(bytes, BufferUsageFlag::Storage), 0, bytes});
+                const auto storage = scratchType(step.type);
+                step.scratchSlot = addScratch(step.layout, storage, ComputeAccess::write);
                 ShaderEmitter emitter(*this);
                 ShaderEmitter::Scope scope{"    "};
                 const auto value = emitter.emit(step.a, "i", scope);
-                const auto target = emitter.buffer(step.scratchSlot, step.type, ComputeAccess::write);
+                const auto target = emitter.buffer(step.scratchSlot, storage, ComputeAccess::write);
                 emitter.line(scope, target + "[i] = " + value + ";");
-                stages.push_back(emitter.finish(step.layout.size));
+                stages.push_back(emitter.finish(step.layout));
             }
         }
 
@@ -898,11 +1732,12 @@ struct Program::Impl {
             ShaderEmitter::Scope scope{"    "};
             for (auto output : group) {
                 auto id = outputs[output];
+                const auto type = instructions[id].type;
                 auto value = emitter.emit(id, "i", scope);
-                auto buffer = emitter.buffer(inputBuffers + output, instructions[id].type, ComputeAccess::write);
-                emitter.line(scope, buffer + "[i] = " + value + ";");
+                auto buffer = emitter.buffer(inputBuffers + output, type, ComputeAccess::write);
+                emitter.line(scope, buffer + "[i] = " + (type == DType::float16 ? "float16_t(" + value + ")" : value) + ";");
             }
-            stages.push_back(emitter.finish(instructions[outputs[group.front()]].layout.size));
+            stages.push_back(emitter.finish(instructions[outputs[group.front()]].layout));
         }
         for (auto& stage : stages) {
             auto shader = Shader::compile(stage.source, ShaderType::compute);
@@ -911,10 +1746,37 @@ struct Program::Impl {
         }
     }
 
+    // Record a dynamic extent bound by a view, or check a static one.
+    static void unifyShape(const Shape& declared, const Shape& actual, Extents& extents, const char* error) {
+        if (declared.size() != actual.size())
+            throw std::invalid_argument(error);
+        for (size_t axis = 0; axis < declared.size(); ++axis) {
+            if (!isDynamic(declared[axis])) {
+                if (declared[axis] != actual[axis])
+                    throw std::invalid_argument(error);
+                continue;
+            }
+            auto [found, inserted] = extents.try_emplace(declared[axis], actual[axis]);
+            if (!inserted && found->second != actual[axis])
+                throw std::invalid_argument("dynamic extent " + dimName(declared[axis]) + " is bound to both " +
+                                            std::to_string(found->second) + " and " + std::to_string(actual[axis]));
+        }
+    }
+
+    void requireSymbols(const Extents& extents) const {
+        for (auto symbol : symbols)
+            if (!extents.contains(symbol))
+                throw std::invalid_argument("dynamic extent " + dimName(symbol) + " is not bound by any input or output");
+        for (const auto& step : instructions)
+            if (step.layout.dynamic)
+                elements(resolve(step.layout.shape, extents));
+    }
+
     std::vector<Invocation> bind(std::span<const Argument> args, std::span<const TensorView> targets) const {
         if (args.size() != inputs.size() || targets.size() != outputs.size())
             throw std::invalid_argument("tensor program argument count mismatch");
 
+        Extents extents;
         std::vector<BufferRegion> regions;
         std::vector<uint32_t> constants;
         for (size_t i = 0; i < inputs.size(); ++i) {
@@ -926,8 +1788,9 @@ struct Program::Impl {
                 constants.push_back(std::bit_cast<uint32_t>(*value));
             } else {
                 const auto* view = std::get_if<TensorView>(&args[i]);
-                if (!view || view->shape() != input.layout.shape || view->dtype() != input.type)
+                if (!view || view->dtype() != input.type)
                     throw std::invalid_argument("tensor program input shape or dtype mismatch");
+                unifyShape(input.layout.shape, view->shape(), extents, "tensor program input shape or dtype mismatch");
                 constants.insert(constants.end(), view->strides().begin(), view->strides().end());
                 regions.push_back(view->region());
             }
@@ -935,15 +1798,34 @@ struct Program::Impl {
         for (size_t i = 0; i < targets.size(); ++i) {
             const auto& step = instructions[outputs[i]];
             const auto& out = targets[i];
-            if (out.shape() != step.layout.shape || out.strides() != step.layout.strides ||
-                out.dtype() != step.type)
-                throw std::invalid_argument("tensor program requires packed outputs with the compiled shape and dtype");
+            constexpr auto error = "tensor program requires packed outputs with the compiled shape and dtype";
+            if (out.dtype() != step.type || !out.isPacked())
+                throw std::invalid_argument(error);
+            unifyShape(step.layout.shape, out.shape(), extents, error);
             for (auto region : regions)
                 if (overlaps(region, out.region()))
                     throw std::invalid_argument("tensor program outputs must not overlap any other binding");
             regions.push_back(out.region());
         }
-        regions.insert(regions.end(), scratch.begin(), scratch.end());
+        requireSymbols(extents);
+        for (auto symbol : symbols)
+            constants.push_back(extents.at(symbol));
+        {
+            std::lock_guard lock(scratchMutex);
+            for (const auto& entry : scratch) {
+                if (!entry.layout.dynamic) {
+                    regions.push_back(entry.region);
+                    continue;
+                }
+                const auto shape = resolve(entry.layout.shape, extents);
+                const auto bytes = viewBytes(shape, packedStrides(shape), entry.elementBytes);
+                if (!entry.region.buffer || bytes > entry.region.byteSize) {
+                    const auto capacity = std::max(bytes, entry.region.byteSize * 2);
+                    entry.region = {resources->allocateBuffer(capacity, BufferUsageFlag::Storage), 0, capacity};
+                }
+                regions.push_back({entry.region.buffer, 0, bytes});
+            }
+        }
 
         std::vector<Invocation> result;
         result.reserve(stages.size());
@@ -953,8 +1835,54 @@ struct Program::Impl {
                 invocation.bindings.push_back({regions[binding.slot], binding.access});
             for (auto word : stage.pushWords)
                 invocation.constants.push_back(constants[word]);
+            invocation.groups = stage.domain.dynamic ? groupsFor(elements(resolve(stage.domain.shape, extents)))
+                                                     : stage.groups;
         }
         return result;
+    }
+
+    // Dynamic extents in packed host inputs are inferred one unknown at a time.
+    Extents inferExtents(std::span<const HostArgument> args) const {
+        Extents extents;
+        const auto sizeOf = [](const HostArgument& arg) {
+            return std::visit([](const auto& value) -> size_t {
+                if constexpr (std::is_same_v<std::decay_t<decltype(value)>, float>)
+                    return 1;
+                else
+                    return value.size();
+            }, arg);
+        };
+        for (bool progress = true; progress;) {
+            progress = false;
+            for (size_t i = 0; i < inputs.size(); ++i) {
+                if (inputs[i].kind != Kind::input)
+                    continue;
+                uint64_t known = 1;
+                std::vector<uint32_t> unknown;
+                for (auto extent : inputs[i].layout.shape) {
+                    if (!isDynamic(extent))
+                        known *= extent;
+                    else if (auto found = extents.find(extent); found != extents.end())
+                        known *= found->second;
+                    else
+                        unknown.push_back(extent);
+                }
+                const auto size = sizeOf(args[i]);
+                if (unknown.size() != 1 || !known || size % known)
+                    continue;
+                const auto value = size / known;
+                if (!value || value >= firstDynamicExtent)
+                    throw std::invalid_argument("tensor program input size cannot bind dynamic extent " +
+                                                dimName(unknown.front()));
+                extents.emplace(unknown.front(), uint32_t(value));
+                progress = true;
+            }
+        }
+        for (auto symbol : symbols)
+            if (!extents.contains(symbol))
+                throw std::invalid_argument("the reference evaluator cannot infer dynamic extent " + dimName(symbol) +
+                                            " from packed input sizes");
+        return extents;
     }
 };
 
@@ -979,8 +1907,9 @@ Program Program::make(ResourceGroup& resources, std::span<const Expr> inputs, st
     auto program = std::make_shared<Impl>();
     std::unordered_map<const ExprNode*, size_t> arguments, values;
     std::unordered_set<std::string> names;
+    bool halfStorage = false;
     for (const auto& input : inputs) {
-        const auto& node = *input.node;
+        const auto& node = *of(input);
         if (node.kind != Kind::input && node.kind != Kind::parameter)
             throw std::invalid_argument("tensor program inputs must be declarations");
         if (node.name.empty() || !names.insert(node.name).second)
@@ -991,13 +1920,23 @@ Program Program::make(ResourceGroup& resources, std::span<const Expr> inputs, st
         if (node.kind == Kind::input) {
             arg.buffer = program->inputBuffers++;
             program->pushWords += node.shape.size();
+            halfStorage |= node.type == DType::float16;
+            program->addSymbols(node.shape);
         } else {
             ++program->pushWords;
         }
         program->inputs.push_back(std::move(arg));
     }
-    for (const auto& output : outputs)
-        program->outputs.push_back(program->lower(*output.node, values, arguments));
+    for (const auto& output : outputs) {
+        program->outputs.push_back(program->lower(*of(output), values, arguments));
+        halfStorage |= output.dtype() == DType::float16;
+    }
+    if (halfStorage) {
+        auto* device = dynamic_cast<IVulkanDevice*>(resources.ownerDevice());
+        if (device && !device->features.storageBuffer16BitAccess)
+            throw feature_not_available("float16 tensor programs need 16-bit storage buffer access",
+                                        VK_ERROR_FEATURE_NOT_PRESENT);
+    }
     program->emitStages(resources);
     return Program(std::move(program));
 }
@@ -1005,6 +1944,116 @@ Program Program::make(ResourceGroup& resources, std::span<const Expr> inputs, st
 Program compile(ResourceGroup& resources, std::span<const Expr> inputs, std::span<const Expr> outputs) {
     return Program::make(resources, inputs, outputs);
 }
+
+namespace {
+
+float asFloat(uint32_t word) { return std::bit_cast<float>(word); }
+uint32_t fromFloat(float number) { return std::bit_cast<uint32_t>(number); }
+int32_t asInt(uint32_t word) { return std::bit_cast<int32_t>(word); }
+
+float power(float a, float b) {
+    if (b == 0.f)
+        return 1.f;
+    if (b == 2.f)
+        return a * a;
+    return std::pow(a, b);
+}
+
+uint32_t binaryWord(Op op, Num num, uint32_t x, uint32_t y) {
+    if (num == Num::real) {
+        const auto a = asFloat(x), b = asFloat(y);
+        switch (op) {
+        case Op::add: return fromFloat(a + b);
+        case Op::subtract: return fromFloat(a - b);
+        case Op::multiply: return fromFloat(a * b);
+        case Op::divide: return fromFloat(a / b);
+        case Op::maximum: return fromFloat(a < b ? b : a);
+        case Op::minimum: return fromFloat(b < a ? b : a);
+        case Op::power: return fromFloat(power(a, b));
+        case Op::atan2: return fromFloat(std::atan2(a, b));
+        case Op::less: return fromFloat(a < b ? 1.f : 0.f);
+        case Op::equal: return fromFloat(a == b ? 1.f : 0.f);
+        default: break;
+        }
+    } else {
+        // Two's complement arithmetic wraps on unsigned words.
+        const bool sign = num == Num::sint;
+        const auto lt = [&](uint32_t p, uint32_t q) { return sign ? asInt(p) < asInt(q) : p < q; };
+        switch (op) {
+        case Op::add: return x + y;
+        case Op::subtract: return x - y;
+        case Op::multiply: return x * y;
+        case Op::divide:
+            if (!y)
+                return 0;
+            if (!sign)
+                return x / y;
+            if (asInt(y) == -1)
+                return 0u - x;
+            return std::bit_cast<uint32_t>(asInt(x) / asInt(y));
+        case Op::maximum: return lt(x, y) ? y : x;
+        case Op::minimum: return lt(y, x) ? y : x;
+        case Op::less: return fromFloat(lt(x, y) ? 1.f : 0.f);
+        case Op::equal: return fromFloat(x == y ? 1.f : 0.f);
+        default: break;
+        }
+    }
+    throw std::logic_error("unknown binary tensor operation");
+}
+
+uint32_t unaryWord(Op op, Num num, uint32_t x) {
+    if (num != Num::real) {
+        if (op == Op::negate)
+            return 0u - x;
+        return num == Num::sint && asInt(x) < 0 ? 0u - x : x; // abs
+    }
+    const auto a = asFloat(x);
+    switch (op) {
+    case Op::negate: return fromFloat(-a);
+    case Op::abs: return fromFloat(std::abs(a));
+    case Op::sqrt: return fromFloat(std::sqrt(a));
+    case Op::floor: return fromFloat(std::floor(a));
+    case Op::exp: return fromFloat(std::exp(a));
+    case Op::log: return fromFloat(std::log(a));
+    case Op::sin: return fromFloat(std::sin(a));
+    case Op::cos: return fromFloat(std::cos(a));
+    case Op::tanh: return fromFloat(std::tanh(a));
+    default: throw std::logic_error("unknown unary tensor operation");
+    }
+}
+
+uint32_t castWord(uint32_t word, DType from, DType to) {
+    const auto source = numOf(from), target = numOf(to);
+    if (source == Num::real) {
+        const auto x = asFloat(word);
+        if (target == Num::real)
+            return fromFloat(to == DType::float16 ? roundHalf(x) : x);
+        if (std::isnan(x))
+            return 0;
+        if (target == Num::sint)
+            return std::bit_cast<uint32_t>(int32_t(std::clamp(x, -2147483648.f, 2147483520.f)));
+        return uint32_t(std::clamp(x, 0.f, 4294967040.f));
+    }
+    if (target == Num::real) {
+        const auto x = source == Num::sint ? float(asInt(word)) : float(word);
+        return fromFloat(to == DType::float16 ? roundHalf(x) : x);
+    }
+    return word;
+}
+
+bool nonzero(uint32_t word, DType type) {
+    return isFloating(type) ? asFloat(word) != 0.f : word != 0;
+}
+
+uint32_t constantWord(double value, DType type) {
+    switch (numOf(type)) {
+    case Num::real: return fromFloat(float(value));
+    case Num::sint: return std::bit_cast<uint32_t>(int32_t(value));
+    default: return uint32_t(value);
+    }
+}
+
+} // namespace
 
 std::vector<HostResult> Program::evaluateTyped(std::span<const HostArgument> args) const {
     if (args.size() != impl->inputs.size())
@@ -1014,27 +2063,42 @@ std::vector<HostResult> Program::evaluateTyped(std::span<const HostArgument> arg
         if (input.kind == Kind::parameter) {
             if (!std::holds_alternative<float>(args[i]))
                 throw std::invalid_argument("tensor program expected a scalar");
-        } else if (input.type == DType::uint32) {
-            const auto* values = std::get_if<std::span<const uint32_t>>(&args[i]);
-            if (!values || values->size() != input.layout.size)
-                throw std::invalid_argument("tensor program expected packed uint32 input");
-        } else {
-            const auto* values = std::get_if<std::span<const float>>(&args[i]);
-            if (!values || values->size() != input.layout.size)
-                throw std::invalid_argument("tensor program expected packed float32 input");
+            continue;
         }
+        const bool matches = input.type == DType::uint32 ? std::holds_alternative<std::span<const uint32_t>>(args[i])
+                           : input.type == DType::int32 ? std::holds_alternative<std::span<const int32_t>>(args[i])
+                           : std::holds_alternative<std::span<const float>>(args[i]);
+        if (!matches)
+            throw std::invalid_argument(std::string("tensor program expected packed ") + dtypeName(input.type) + " input");
     }
+    const auto extents = impl->inferExtents(args);
+    for (size_t i = 0; i < args.size(); ++i) {
+        const auto& input = impl->inputs[i];
+        if (input.kind == Kind::input &&
+            std::visit([](const auto& value) -> size_t {
+                if constexpr (std::is_same_v<std::decay_t<decltype(value)>, float>) return 1;
+                else return value.size();
+            }, args[i]) != elements(resolve(input.layout.shape, extents)))
+            throw std::invalid_argument(std::string("tensor program expected packed ") + dtypeName(input.type) +
+                                        " input of its declared size");
+    }
+    impl->requireSymbols(extents);
+    std::vector<Layout> layouts;
+    layouts.reserve(impl->instructions.size());
+    for (const auto& step : impl->instructions)
+        layouts.emplace_back(resolve(step.layout.shape, extents));
+    const auto resolvedExtent = [&](uint32_t extent) { return isDynamic(extent) ? extents.at(extent) : extent; };
 
-    // Store both scalar types by bit pattern so index data stays exact.
+    // Store every scalar type by bit pattern so integer data stays exact.
     std::vector<std::vector<uint32_t>> values;
     values.reserve(impl->instructions.size());
-    auto fromFloat = [](float number) { return std::bit_cast<uint32_t>(number); };
-    auto asFloat = [](uint32_t word) { return std::bit_cast<float>(word); };
-    for (const auto& step : impl->instructions) {
-        auto& out = values.emplace_back(step.layout.size);
+    for (size_t id = 0; id < impl->instructions.size(); ++id) {
+        const auto& step = impl->instructions[id];
+        const auto& layout = layouts[id];
+        auto& out = values.emplace_back(layout.size);
         switch (step.kind) {
         case Kind::constant:
-            std::ranges::fill(out, fromFloat(step.value));
+            std::ranges::fill(out, constantWord(step.value, step.type));
             break;
         case Kind::literal:
             out = *step.data;
@@ -1042,46 +2106,67 @@ std::vector<HostResult> Program::evaluateTyped(std::span<const HostArgument> arg
         case Kind::parameter:
             out[0] = fromFloat(std::get<float>(args[step.a]));
             break;
+        case Kind::extent:
+            out[0] = fromFloat(float(resolvedExtent(step.axis)));
+            break;
         case Kind::input:
             if (step.type == DType::uint32)
                 std::ranges::copy(std::get<std::span<const uint32_t>>(args[step.a]), out.begin());
+            else if (step.type == DType::int32)
+                std::ranges::transform(std::get<std::span<const int32_t>>(args[step.a]), out.begin(),
+                                       [](int32_t x) { return std::bit_cast<uint32_t>(x); });
             else
-                std::ranges::transform(std::get<std::span<const float>>(args[step.a]), out.begin(), fromFloat);
+                std::ranges::transform(std::get<std::span<const float>>(args[step.a]), out.begin(), [&](float x) {
+                    return fromFloat(step.type == DType::float16 ? roundHalf(x) : x);
+                });
             break;
-        case Kind::binary:
-            for (uint32_t i = 0; i < out.size(); ++i) {
-                const auto ai = broadcastIndex(i, step.layout, impl->instructions[step.a].layout);
-                const auto bi = broadcastIndex(i, step.layout, impl->instructions[step.b].layout);
-                const auto a = asFloat(values[step.a][ai]), b = asFloat(values[step.b][bi]);
-                switch (step.op) {
-                case '+': out[i] = fromFloat(a + b); break;
-                case '-': out[i] = fromFloat(a - b); break;
-                case '*': out[i] = fromFloat(a * b); break;
-                case '/': out[i] = fromFloat(a / b); break;
-                case 'm': out[i] = fromFloat(std::max(a, b)); break;
-                case '<': out[i] = fromFloat(a < b ? 1.f : 0.f); break;
-                case 'a': out[i] = fromFloat(std::atan2(a, b)); break;
-                }
-            }
+        case Kind::unary:
+            std::ranges::transform(values[step.a], out.begin(),
+                                   [&](uint32_t word) { return unaryWord(step.op, numOf(step.type), word); });
+            break;
+        case Kind::binary: {
+            const auto num = numOf(impl->instructions[step.a].type);
+            for (uint32_t i = 0; i < out.size(); ++i)
+                out[i] = binaryWord(step.op, num, values[step.a][broadcastIndex(i, layout, layouts[step.a])],
+                                    values[step.b][broadcastIndex(i, layout, layouts[step.b])]);
+            break;
+        }
+        case Kind::choose: {
+            const auto conditionType = impl->instructions[step.c].type;
+            for (uint32_t i = 0; i < out.size(); ++i)
+                out[i] = nonzero(values[step.c][broadcastIndex(i, layout, layouts[step.c])], conditionType)
+                    ? values[step.a][broadcastIndex(i, layout, layouts[step.a])]
+                    : values[step.b][broadcastIndex(i, layout, layouts[step.b])];
+            break;
+        }
+        case Kind::cast:
+            std::ranges::transform(values[step.a], out.begin(), [&](uint32_t word) {
+                return castWord(word, impl->instructions[step.a].type, step.type);
+            });
             break;
         case Kind::select:
             for (uint32_t i = 0; i < out.size(); ++i)
-                out[i] = values[step.a][axisIndex(i, impl->instructions[step.a].layout, step.axis, step.index)];
+                out[i] = values[step.a][axisIndex(i, layouts[step.a], step.axis, step.index)];
             break;
         case Kind::insert:
             for (uint32_t i = 0; i < values[step.a].size(); ++i)
-                out[axisIndex(i, step.layout, step.axis, step.index)] = values[step.a][i];
+                out[axisIndex(i, layout, step.axis, step.index)] = values[step.a][i];
             break;
         case Kind::unsqueeze:
+        case Kind::reshape:
         case Kind::materialize:
             out = values[step.a];
             break;
-        case Kind::squareRoot:
-            std::ranges::transform(values[step.a], out.begin(), [&](auto word) { return fromFloat(std::sqrt(asFloat(word))); });
+        case Kind::permute: {
+            const auto& source = layouts[step.a];
+            for (uint32_t i = 0; i < out.size(); ++i) {
+                uint32_t offset = 0;
+                for (size_t axis = 0; axis < step.axes.size(); ++axis)
+                    offset += i / layout.strides[axis] % layout.shape[axis] * source.strides[step.axes[axis]];
+                out[i] = values[step.a][offset];
+            }
             break;
-        case Kind::floor:
-            std::ranges::transform(values[step.a], out.begin(), [&](auto word) { return fromFloat(std::floor(asFloat(word))); });
-            break;
+        }
         case Kind::gridIndex:
             for (uint32_t i = 0; i < out.size(); ++i) {
                 const auto& p = values[step.a];
@@ -1091,12 +2176,12 @@ std::vector<HostResult> Program::evaluateTyped(std::span<const HostArgument> arg
                 if (!std::ranges::all_of(coords, [](float x) { return x >= 0.f && x < 4294967296.f; })) continue;
                 const auto x = uint32_t(coords[0]), y = uint32_t(coords[1]), z = uint32_t(coords[2]);
                 if (x >= step.axis || y >= step.index) continue;
-                const uint64_t flat = uint64_t(x) + uint64_t(step.axis) * y + uint64_t(step.axis * step.index) * z;
+                const uint64_t flat = uint64_t(x) + uint64_t(step.axis) * y + uint64_t(step.axis) * step.index * z;
                 if (flat < invalid) out[i] = uint32_t(flat);
             }
             break;
         case Kind::gather: {
-            const auto& source = impl->instructions[step.a].layout;
+            const auto& source = layouts[step.a];
             const auto width = source.strides.front();
             for (uint32_t i = 0; i < out.size(); ++i) {
                 auto row = values[step.b][i / width];
@@ -1105,27 +2190,92 @@ std::vector<HostResult> Program::evaluateTyped(std::span<const HostArgument> arg
             }
             break;
         }
-        case Kind::sum:
-        case Kind::norm: {
-            const auto& source = impl->instructions[step.a].layout;
-            const bool euclidean = step.kind == Kind::norm;
+        case Kind::reduce: {
+            const auto& source = layouts[step.a];
+            const auto num = numOf(step.type);
+            const auto n = source.shape[step.axis];
             for (uint32_t i = 0; i < out.size(); ++i) {
-                float total = 0;
-                for (uint32_t axis = 0; axis < source.shape[step.axis]; ++axis) {
-                    auto item = asFloat(values[step.a][axisIndex(i, source, step.axis, axis)]);
-                    total += euclidean ? item * item : item;
+                uint32_t accumulator;
+                switch (step.op) {
+                case Op::max:
+                    accumulator = num == Num::real ? 0xff800000u : num == Num::sint ? 0x80000000u : 0u;
+                    break;
+                case Op::min:
+                    accumulator = num == Num::real ? 0x7f800000u : num == Num::sint ? 0x7fffffffu : 0xffffffffu;
+                    break;
+                default:
+                    accumulator = 0;
                 }
-                out[i] = fromFloat(euclidean ? std::sqrt(total) : total);
+                for (uint32_t k = 0; k < n; ++k) {
+                    const auto item = values[step.a][axisIndex(i, source, step.axis, k)];
+                    switch (step.op) {
+                    case Op::max: accumulator = binaryWord(Op::maximum, num, accumulator, item); break;
+                    case Op::min: accumulator = binaryWord(Op::minimum, num, accumulator, item); break;
+                    case Op::norm:
+                        accumulator = fromFloat(asFloat(accumulator) + asFloat(item) * asFloat(item));
+                        break;
+                    default: accumulator = binaryWord(Op::add, num, accumulator, item);
+                    }
+                }
+                if (step.op == Op::norm)
+                    accumulator = fromFloat(std::sqrt(asFloat(accumulator)));
+                else if (step.op == Op::mean)
+                    accumulator = fromFloat(asFloat(accumulator) / float(n));
+                out[i] = accumulator;
+            }
+            break;
+        }
+        case Kind::contract: {
+            const auto& spec = *step.contraction;
+            const auto& lhs = layouts[step.a];
+            const auto* rhs = spec.binary ? &layouts[step.b] : nullptr;
+            std::vector<uint32_t> summed;
+            for (const auto* labels : {&spec.lhs, &spec.rhs})
+                for (auto label : *labels)
+                    if (std::ranges::find(spec.out, label) == spec.out.end() &&
+                        std::ranges::find(summed, label) == summed.end())
+                        summed.push_back(label);
+            std::vector<uint32_t> coordinates(spec.extents.size());
+            const auto offset = [&](const Layout& operand, const std::vector<uint32_t>& labels) {
+                uint32_t value = 0;
+                for (size_t axis = 0; axis < labels.size(); ++axis)
+                    if (operand.shape[axis] != 1)
+                        value += coordinates[labels[axis]] * operand.strides[axis];
+                return value;
+            };
+            for (uint32_t i = 0; i < out.size(); ++i) {
+                for (size_t axis = 0; axis < spec.out.size(); ++axis)
+                    coordinates[spec.out[axis]] = i / layout.strides[axis] % layout.shape[axis];
+                for (auto label : summed)
+                    coordinates[label] = 0;
+                float total = 0;
+                // Visit summed labels in the nesting order of the generated loops.
+                for (bool more = true; more;) {
+                    auto term = asFloat(values[step.a][offset(lhs, spec.lhs)]);
+                    if (rhs)
+                        term *= asFloat(values[step.b][offset(*rhs, spec.rhs)]);
+                    total += term;
+                    more = false;
+                    for (size_t k = summed.size(); k-- > 0;) {
+                        if (++coordinates[summed[k]] < resolvedExtent(spec.extents[summed[k]])) {
+                            more = true;
+                            break;
+                        }
+                        coordinates[summed[k]] = 0;
+                    }
+                }
+                out[i] = fromFloat(total);
             }
             break;
         }
         case Kind::scatterSum: {
-            const auto width = step.layout.strides.front();
+            const auto num = numOf(step.type);
+            const auto width = layout.strides.front();
             for (uint32_t i = 0; i < values[step.b].size(); ++i) {
                 auto row = values[step.a][i / width];
-                if (row < step.layout.shape.front()) {
+                if (row < layout.shape.front()) {
                     auto& accumulator = out[row * width + i % width];
-                    accumulator = fromFloat(asFloat(accumulator) + asFloat(values[step.b][i]));
+                    accumulator = binaryWord(Op::add, num, accumulator, values[step.b][i]);
                 }
             }
             break;
@@ -1135,12 +2285,18 @@ std::vector<HostResult> Program::evaluateTyped(std::span<const HostArgument> arg
 
     std::vector<HostResult> result;
     for (auto id : impl->outputs) {
-        if (impl->instructions[id].type == DType::uint32) {
+        const auto type = impl->instructions[id].type;
+        if (type == DType::uint32) {
             result.emplace_back(values[id]);
+        } else if (type == DType::int32) {
+            std::vector<int32_t> output(values[id].size());
+            std::ranges::transform(values[id], output.begin(), asInt);
+            result.emplace_back(std::move(output));
         } else {
-            std::vector<float> output;
-            output.reserve(values[id].size());
-            std::ranges::transform(values[id], std::back_inserter(output), asFloat);
+            std::vector<float> output(values[id].size());
+            std::ranges::transform(values[id], output.begin(), [&](uint32_t word) {
+                return type == DType::float16 ? roundHalf(asFloat(word)) : asFloat(word);
+            });
             result.emplace_back(std::move(output));
         }
     }
@@ -1153,7 +2309,7 @@ std::vector<std::vector<float>> Program::evaluate(std::span<const HostArgument> 
     for (auto& output : typed) {
         auto* values = std::get_if<std::vector<float>>(&output);
         if (!values)
-            throw std::invalid_argument("evaluate supports float32 outputs; use evaluateTyped for uint32 outputs");
+            throw std::invalid_argument("evaluate supports floating-point outputs; use evaluateTyped for integers");
         result.push_back(std::move(*values));
     }
     return result;
@@ -1175,15 +2331,96 @@ void Program::record(DrawContext& frame, std::span<const Argument> inputs, std::
         frame.dispatch(invocations[i].dispatch(impl->stages[i]));
 }
 
+namespace {
+
+// Evaluates one loop or branch test on the GPU. The control buffer holds a latch per loop, then
+// indirect dispatch arguments for every governed slot, then the workgroup counts each slot restores.
+// A pass writes its direct children's arguments, and zeroes deeper loops' arguments when it stops,
+// because their own tests are skipped with it.
+constexpr const char* controlShader = R"glsl(#version 450
+layout(local_size_x = 64) in;
+layout(std430, binding = 0) readonly buffer Condition { uint word[]; } condition;
+layout(std430, binding = 1) buffer Control { uint word[]; } control;
+layout(push_constant, std430) uniform Arguments {
+    uint latch, first, floating, childBegin, childEnd, descendantEnd, slotBase, templateBase;
+} args;
+shared bool running;
+void main() {
+    uint lane = gl_LocalInvocationIndex;
+    if (lane == 0u) {
+        uint bits = condition.word[0];
+        bool holds = args.floating != 0u ? (bits & 0x7fffffffu) != 0u : bits != 0u;
+        running = holds && (args.first != 0u || control.word[args.latch] != 0u);
+        control.word[args.latch] = running ? 1u : 0u;
+    }
+    barrier();
+    for (uint slot = args.childBegin + lane; slot < args.descendantEnd; slot += 64u) {
+        uint base = args.slotBase + 3u * slot;
+        if (slot < args.childEnd) {
+            uint source = args.templateBase + 3u * slot;
+            for (uint axis = 0u; axis < 3u; ++axis)
+                control.word[base + axis] = running ? control.word[source + axis] : 0u;
+        } else if (!running) {
+            for (uint axis = 0u; axis < 3u; ++axis)
+                control.word[base + axis] = 0u;
+        }
+    }
+}
+)glsl";
+
+} // namespace
+
 struct Sequence::Impl {
-    struct Step {
-        std::shared_ptr<const Program::Impl> program;
-        std::vector<Program::Impl::Invocation> invocations;
+    using Invocation = Program::Impl::Invocation;
+
+    struct Dispatch {
+        std::shared_ptr<const Program::Impl> program; // Keeps pipelines and scratch storage alive.
+        ComputePipeline* pipeline;
+        std::shared_ptr<const Invocation> invocation;
     };
-    std::vector<Step> steps;
+    struct Loop;
+    using Node = std::variant<Dispatch, std::shared_ptr<const Loop>>;
+    struct Loop {
+        BufferRegion condition;
+        bool floating;
+        uint32_t iterations;
+        std::vector<Node> body;
+    };
+
+    struct Command {
+        ComputePipeline* pipeline;
+        std::shared_ptr<const Invocation> invocation;
+        BufferRegion indirect{};
+
+        ComputeDispatch dispatch() const {
+            return {pipeline, invocation->bindings, std::as_bytes(std::span(invocation->constants)),
+                    invocation->groups, indirect};
+        }
+    };
+
+    std::vector<Node> nodes;
     std::vector<std::weak_ptr<IResourceOwner>> resources;
     IVulkanDevice* device = nullptr;
-    size_t dispatchCount = 0;
+
+    // Commands are flattened from the nodes when the sequence first runs after a change.
+    mutable std::mutex mutex;
+    mutable bool built = false;
+    mutable std::vector<Command> commands;
+    mutable std::unique_ptr<ResourceGroup> control;
+
+    void require(IResourceOwner& resource, std::vector<std::weak_ptr<IResourceOwner>>& added) const {
+        auto owner = resource.weak_from_this();
+        auto same = [&](const auto& other) { return !owner.owner_before(other) && !other.owner_before(owner); };
+        if (std::ranges::none_of(resources, same) && std::ranges::none_of(added, same))
+            added.push_back(std::move(owner));
+    }
+
+    void useDevice(IVulkanDevice* other) {
+        if (device && other && device != other)
+            throw std::invalid_argument("tensor sequence programs and buffers must use the same device");
+        if (other)
+            device = other;
+    }
 
     std::vector<std::shared_ptr<ResourceGroupStorage>> retain() const {
         std::vector<std::shared_ptr<ResourceGroupStorage>> groups;
@@ -1199,27 +2436,110 @@ struct Sequence::Impl {
         return groups;
     }
 
-    template <typename Dispatch>
-    void execute(uint32_t repetitions, Dispatch dispatch) const {
-        for (uint32_t repeat = 0; repeat < repetitions; ++repeat)
-            for (const auto& step : steps)
-                for (size_t i = 0; i < step.invocations.size(); ++i)
-                    dispatch(step.invocations[i].dispatch(step.program->stages[i]));
+    struct LoopLayout {
+        uint32_t latch, childBegin, childEnd, descendantEnd;
+        std::vector<LoopLayout> nested;
+    };
+
+    void build() const {
+        if (built)
+            return;
+        commands.clear();
+        control.reset();
+        uint32_t latches = 0;
+        std::vector<std::array<uint32_t, 3>> templates;
+        const auto allocate = [&](auto&& self, const Loop& loop) -> LoopLayout {
+            LoopLayout layout{.latch = latches++, .childBegin = uint32_t(templates.size())};
+            for (const auto& node : loop.body) {
+                if (const auto* dispatch = std::get_if<Dispatch>(&node))
+                    templates.push_back(dispatch->invocation->groups);
+                else
+                    templates.push_back({1, 1, 1});
+            }
+            layout.childEnd = uint32_t(templates.size());
+            for (const auto& node : loop.body)
+                if (const auto* nested = std::get_if<std::shared_ptr<const Loop>>(&node))
+                    layout.nested.push_back(self(self, **nested));
+            layout.descendantEnd = uint32_t(templates.size());
+            return layout;
+        };
+        std::vector<LoopLayout> layouts;
+        for (const auto& node : nodes)
+            if (const auto* loop = std::get_if<std::shared_ptr<const Loop>>(&node))
+                layouts.push_back(allocate(allocate, **loop));
+
+        Buffer* buffer = nullptr;
+        ComputePipeline* pipeline = nullptr;
+        const auto slotBase = latches, templateBase = latches + 3 * uint32_t(templates.size());
+        if (latches) {
+            control = device->publicDevice()->addResourceGroup();
+            std::vector<uint32_t> words(templateBase + 3 * templates.size());
+            for (size_t slot = 0; slot < templates.size(); ++slot)
+                std::ranges::copy(templates[slot], words.begin() + templateBase + 3 * slot);
+            const auto bytes = words.size() * sizeof(uint32_t);
+            buffer = control->allocateBuffer(bytes, BufferUsageFlag::Storage | BufferUsageFlag::Indirect |
+                                                    BufferUsageFlag::Writable);
+            buffer->setData(0, reinterpret_cast<const char*>(words.data()), bytes);
+            pipeline = control->addComputePipeline(Shader::compile(controlShader, ShaderType::compute), 2,
+                                                   8 * sizeof(uint32_t));
+        }
+        const auto slot = [&](uint32_t index) {
+            return BufferRegion{buffer, (slotBase + 3 * size_t(index)) * sizeof(uint32_t), 3 * sizeof(uint32_t)};
+        };
+        const auto emit = [&](auto&& self, const Loop& loop, const LoopLayout& layout,
+                              std::optional<uint32_t> governor) -> void {
+            const auto test = [&](bool first) {
+                return std::make_shared<const Invocation>(Invocation{
+                    .bindings = {{loop.condition, ComputeAccess::read},
+                                 {{buffer, 0, buffer->size()}, ComputeAccess::readWrite}},
+                    .constants = {layout.latch, first, loop.floating, layout.childBegin, layout.childEnd,
+                                  layout.descendantEnd, slotBase, templateBase},
+                    .groups = {1, 1, 1}});
+            };
+            const auto firstTest = test(true), laterTest = test(false);
+            const auto testSlot = governor ? slot(*governor) : BufferRegion{};
+            for (uint32_t pass = 0; pass < loop.iterations; ++pass) {
+                commands.push_back({pipeline, pass ? laterTest : firstTest, testSlot});
+                size_t nested = 0;
+                for (uint32_t k = 0; k < loop.body.size(); ++k) {
+                    const auto& node = loop.body[k];
+                    if (const auto* dispatch = std::get_if<Dispatch>(&node))
+                        commands.push_back({dispatch->pipeline, dispatch->invocation, slot(layout.childBegin + k)});
+                    else
+                        self(self, *std::get<std::shared_ptr<const Loop>>(node), layout.nested[nested++],
+                             layout.childBegin + k);
+                }
+            }
+        };
+        size_t next = 0;
+        for (const auto& node : nodes) {
+            if (const auto* dispatch = std::get_if<Dispatch>(&node))
+                commands.push_back({dispatch->pipeline, dispatch->invocation});
+            else
+                emit(emit, *std::get<std::shared_ptr<const Loop>>(node), layouts[next++], std::nullopt);
+        }
+        built = true;
     }
 
     template<class Submit>
     auto withCommands(Device& target, uint32_t repetitions, Submit submit) const {
-        std::vector<ComputeDispatch> commands;
-        if (!repetitions || !dispatchCount)
-            return submit(commands);
+        std::lock_guard lock(mutex);
+        std::vector<ComputeDispatch> dispatches;
+        if (!repetitions || nodes.empty())
+            return submit(dispatches);
         if (dynamic_cast<IVulkanDevice*>(&target) != device)
             throw std::invalid_argument("tensor sequence belongs to another device");
         auto retained = retain();
-        if (repetitions > commands.max_size() / dispatchCount)
+        build();
+        if (commands.empty())
+            return submit(dispatches);
+        if (repetitions > dispatches.max_size() / commands.size())
             throw std::length_error("too many tensor sequence dispatches");
-        commands.reserve(repetitions * dispatchCount);
-        execute(repetitions, [&](const auto& command) { commands.push_back(command); });
-        return submit(commands);
+        dispatches.reserve(repetitions * commands.size());
+        for (uint32_t repeat = 0; repeat < repetitions; ++repeat)
+            for (const auto& command : commands)
+                dispatches.push_back(command.dispatch());
+        return submit(dispatches);
     }
 };
 
@@ -1239,10 +2559,7 @@ void Sequence::append(const Program& program, std::span<const Argument> inputs,
         if (device && group->device != device)
             throw std::invalid_argument("tensor sequence programs and buffers must use the same device");
         device = group->device;
-        auto owner = resource.weak_from_this();
-        auto same = [&](const auto& other) { return !owner.owner_before(other) && !other.owner_before(owner); };
-        if (std::ranges::none_of(impl->resources, same) && std::ranges::none_of(resources, same))
-            resources.push_back(std::move(owner));
+        impl->require(resource, resources);
     };
     for (size_t i = 0; i < invocations.size(); ++i) {
         auto* pipeline = dynamic_cast<IComputePipeline*>(program.impl->stages[i].pipeline);
@@ -1260,18 +2577,61 @@ void Sequence::append(const Program& program, std::span<const Argument> inputs,
                 throw std::invalid_argument("invalid tensor sequence storage buffer range or alignment");
         }
     }
+    std::lock_guard lock(impl->mutex);
     impl->resources.reserve(impl->resources.size() + resources.size());
-    impl->steps.reserve(impl->steps.size() + 1);
+    impl->nodes.reserve(impl->nodes.size() + invocations.size());
     impl->resources.insert(impl->resources.end(), resources.begin(), resources.end());
-    impl->dispatchCount += invocations.size();
-    impl->steps.push_back({program.impl, std::move(invocations)});
+    for (size_t i = 0; i < invocations.size(); ++i)
+        impl->nodes.push_back(Impl::Dispatch{program.impl, program.impl->stages[i].pipeline,
+                                             std::make_shared<const Program::Impl::Invocation>(std::move(invocations[i]))});
     impl->device = device;
+    impl->built = false;
+}
+
+void Sequence::appendIf(const TensorView& condition, const Sequence& body) {
+    appendWhile(condition, body, 1);
+}
+
+void Sequence::appendWhile(const TensorView& condition, const Sequence& body, uint32_t maxIterations) {
+    condition.requireFrame(nullptr);
+    if (condition.dtype() == DType::float16)
+        throw std::invalid_argument("sequence conditions must be float32, int32 or uint32");
+    auto* buffer = dynamic_cast<IBuffer*>(condition.region().buffer);
+    if (!buffer || !buffer->usage().has(BufferUsageFlag::Storage))
+        throw std::invalid_argument("sequence conditions require Vulkan storage buffers");
+    auto* conditionDevice = buffer->activeGroup()->device;
+    if (condition.region().byteOffset % conditionDevice->vkDeviceProperties()->limits.minStorageBufferOffsetAlignment)
+        throw std::invalid_argument("sequence conditions need an offset aligned for storage buffers");
+    std::vector<Impl::Node> nodes;
+    std::vector<std::weak_ptr<IResourceOwner>> resources;
+    {
+        std::lock_guard lock(body.impl->mutex);
+        nodes = body.impl->nodes;
+        resources = body.impl->resources;
+    }
+    std::lock_guard lock(impl->mutex);
+    impl->useDevice(conditionDevice);
+    impl->useDevice(body.impl->device);
+    std::vector<std::weak_ptr<IResourceOwner>> added;
+    impl->require(*buffer, added);
+    for (const auto& resource : resources)
+        if (auto owner = resource.lock())
+            impl->require(*owner, added);
+    if (!maxIterations)
+        return;
+    impl->resources.insert(impl->resources.end(), added.begin(), added.end());
+    const auto region = condition.region();
+    impl->nodes.push_back(std::make_shared<const Impl::Loop>(Impl::Loop{
+        {region.buffer, region.byteOffset, sizeof(uint32_t)}, condition.dtype() == DType::float32, maxIterations,
+        std::move(nodes)}));
+    impl->built = false;
 }
 
 void Sequence::run(Device& device, uint32_t repetitions) const {
-    if (!repetitions || !impl->dispatchCount)
-        return;
-    impl->withCommands(device, repetitions, [&](const auto& commands) { device.dispatchBatch(commands); });
+    impl->withCommands(device, repetitions, [&](const auto& commands) {
+        if (!commands.empty())
+            device.dispatchBatch(commands);
+    });
 }
 
 std::shared_ptr<ComputeSubmission> Sequence::submit(Device& device, uint32_t repetitions) const {
@@ -1279,10 +2639,14 @@ std::shared_ptr<ComputeSubmission> Sequence::submit(Device& device, uint32_t rep
 }
 
 void Sequence::record(DrawContext& frame, uint32_t repetitions) const {
-    if (!repetitions || !impl->dispatchCount)
+    std::lock_guard lock(impl->mutex);
+    if (!repetitions || impl->nodes.empty())
         return;
     auto retained = impl->retain();
-    impl->execute(repetitions, [&](const auto& command) { frame.dispatch(command); });
+    impl->build();
+    for (uint32_t repeat = 0; repeat < repetitions; ++repeat)
+        for (const auto& command : impl->commands)
+            frame.dispatch(command.dispatch());
 }
 
 } // namespace hotfish::tensor

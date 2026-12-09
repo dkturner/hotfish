@@ -81,6 +81,21 @@ RecordedCompute _prepareCompute(IVulkanDevice& device, const ComputeDispatch& co
     retain(*pipeline);
     std::vector<VkDescriptorBufferInfo> buffers;
     std::vector<BufferAccess> accesses;
+    VkBuffer indirect = VK_NULL_HANDLE;
+    if (command.indirect.buffer) {
+        constexpr size_t argumentBytes = 3 * sizeof(uint32_t);
+        const auto& region = command.indirect;
+        auto* buffer = dynamic_cast<IBuffer*>(region.buffer);
+        if (!buffer || !buffer->usage().has(BufferUsageFlag::Indirect))
+            throw std::invalid_argument("indirect dispatch arguments require an Indirect buffer");
+        if (region.byteOffset % sizeof(uint32_t) || region.byteSize < argumentBytes ||
+            region.byteOffset > buffer->size() || buffer->size() - region.byteOffset < argumentBytes)
+            throw std::invalid_argument("invalid indirect dispatch argument range or alignment");
+        retain(*buffer);
+        indirect = buffer->vkBuffer;
+        accesses.push_back({buffer, region.byteOffset, argumentBytes, VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT,
+                            VK_ACCESS_INDIRECT_COMMAND_READ_BIT});
+    }
     for (const auto& [region, access] : command.bindings) {
         auto* buffer = dynamic_cast<IBuffer*>(region.buffer);
         if (!buffer || !buffer->usage().has(BufferUsageFlag::Storage))
@@ -111,7 +126,7 @@ RecordedCompute _prepareCompute(IVulkanDevice& device, const ComputeDispatch& co
         });
     vkUpdateDescriptorSets(device.vkDevice, writes.size(), writes.data(), 0, nullptr);
     return {pipeline, set, command.groups, {command.pushConstants.begin(), command.pushConstants.end()},
-            std::move(accesses)};
+            std::move(accesses), indirect, command.indirect.byteOffset};
 }
 
 void RecordedCompute::record(VkCommandBuffer command, BufferAccessTracker& tracker) const {
@@ -121,7 +136,10 @@ void RecordedCompute::record(VkCommandBuffer command, BufferAccessTracker& track
     if (!pushConstants.empty())
         vkCmdPushConstants(command, pipeline->layout, VK_SHADER_STAGE_COMPUTE_BIT, 0,
                            pushConstants.size(), pushConstants.data());
-    vkCmdDispatch(command, groups[0], groups[1], groups[2]);
+    if (indirect)
+        vkCmdDispatchIndirect(command, indirect, indirectOffset);
+    else
+        vkCmdDispatch(command, groups[0], groups[1], groups[2]);
 }
 
 class PendingSubmission final : public ComputeSubmission {
