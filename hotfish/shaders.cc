@@ -291,31 +291,36 @@ inline std::ostream& operator <<(std::ostream& s, const GLSLType& t) {
 
 static std::size_t baseAlign(std::string_view gltype) {
     static std::unordered_map<std::string_view, std::size_t> m = {
-        { "float", 4 }, { "int", 4 }, { "bool", 4 },
+        { "float", 4 }, { "int", 4 }, { "uint", 4 }, { "bool", 4 },
         { "vec2", 8 }, { "vec3", 16 }, { "vec4", 16 },
-        { "mat3", 16*3 }, { "mat4", 16*4 }
+        { "ivec2", 8 }, { "ivec3", 16 }, { "mat3", 16 }, { "mat4", 16 }
     };
     auto it = m.find(gltype);
     if (it == m.end()) throw std::logic_error("invalid gltype " + std::string(gltype));
     return it->second;
 }
 
-static inline std::size_t glSize(const GLSLType& type, bool std430 = true) {
-    auto b = baseAlign(type.baseType);
-    if (type.arrayDims.size() > 0) {
-        if (!std430 && b < 16) b = 16; // std140
-        for (auto d: type.arrayDims)
-            b *= d;
-    }
-    return b;
+static inline std::size_t roundUp(std::size_t size, std::size_t alignment) {
+    return (size + alignment - 1) & ~(alignment - 1);
+}
+
+std::size_t StructureLayout::sizeOf(int index) const {
+    const auto& type = m_defs[index].type;
+    const auto element = GLSLType{type.baseType, {}};
+    auto size = element.baseType == "mat3" ? 48 : element.size();
+    if (!type.arrayDims.empty())
+        size = roundUp(size, baseAlign(element.baseType));
+    for (auto dim : type.arrayDims)
+        size *= dim;
+    return size;
 }
 
 void StructureLayout::add(const GLSLType& type, std::string_view name) {
-    std::size_t ofs = offsetOf(size());
+    const auto offset = roundUp(m_offsets.back(), baseAlign(type.baseType));
     m_defs.emplace_back(type, name);
-    m_bytesize = ofs + glSize(type);
-    m_offsets.push_back(m_bytesize);
-    m_bytesize = (m_bytesize + 15) & (~15);
+    m_offsets.back() = offset;
+    m_offsets.push_back(offset + sizeOf(size() - 1));
+    m_bytesize = roundUp(m_offsets.back(), 16);
 }
 
 void StructureLayout::optimize() {
@@ -327,12 +332,12 @@ void DynamicGLSLStructArray::copyFrom(const DynamicGLSLStructArray& other) {
     m_data.resize(layout.byteSize() * n);
     for (int i = 0; i < layout.size(); ++i) {
         for (int j = 0; j < other.layout.size(); ++j) {
-            if (layout[i].name == other.layout[j].name) {
+            if (layout[i] == other.layout[j]) {
                 size_t dofs = layout.offsetOf(i);
                 size_t sofs = other.layout.offsetOf(j);
                 const size_t dstride = layout.byteSize();
                 const size_t sstride = other.layout.byteSize();
-                const size_t m = glSize(layout[i].type);
+                const size_t m = layout.sizeOf(i);
                 for (int k = 0; k < n; ++k) {
                     std::memcpy(m_data.data() + dofs, other.m_data.data() + sofs, m);
                     dofs += dstride;
@@ -420,38 +425,47 @@ public:
     std::unordered_map<AbstractOutput*, std::string>& symtab;
     std::set<std::string> requirements;
 
+    static inline bool emit_lit(std::ostream& s, Input<Vec2f>* in) noexcept {
+        if (in == nullptr) return false;
+        const auto& v = in->defaultValue();
+        s << "vec2(" << floatRepr(v.x) << "," << floatRepr(v.y) << ")";
+        return true;
+    }
+
     static inline bool emit_lit(std::ostream& s, Input<Vec3f>* in) noexcept {
         if (in == nullptr) return false;
         auto& v = in->defaultValue();
-        s << "vec3(" << v.x << "," << v.y << "," << v.z << ")";
+        s << "vec3(" << floatRepr(v.x) << "," << floatRepr(v.y) << "," << floatRepr(v.z) << ")";
         return true;
     }
 
     static inline bool emit_lit(std::ostream& s, Input<Vec4f>* in) noexcept {
         if (in == nullptr) return false;
         auto& v = in->defaultValue();
-        s << "vec4(" << v.x << "," << v.y << "," << v.z << "," << v.w << ")";
+        s << "vec4(" << floatRepr(v.x) << "," << floatRepr(v.y) << ","
+          << floatRepr(v.z) << "," << floatRepr(v.w) << ")";
         return true;
     }
 
     static inline bool emit_lit(std::ostream& s, Input<RGB>* in) noexcept {
         if (in == nullptr) return false;
         auto& v = in->defaultValue();
-        s << "vec3(" << v.r << "," << v.g << "," << v.b << ")";
+        s << "vec3(" << floatRepr(v.r) << "," << floatRepr(v.g) << "," << floatRepr(v.b) << ")";
         return true;
     }
 
     static inline bool emit_lit(std::ostream& s, Input<RGBA>* in) noexcept {
         if (in == nullptr) return false;
         auto& v = in->defaultValue();
-        s << "vec4(" << v.r << "," << v.g << "," << v.b << "," << v.a << ")";
+        s << "vec4(" << floatRepr(v.r) << "," << floatRepr(v.g) << ","
+          << floatRepr(v.b) << "," << floatRepr(v.a) << ")";
         return true;
     }
 
     static inline bool emit_lit(std::ostream& s, Input<float>* in) noexcept {
         if (in == nullptr) return false;
         auto& v = in->defaultValue();
-        s << v;
+        s << floatRepr(v);
         return true;
     }
 
@@ -463,6 +477,7 @@ public:
     }
 
     static std::ostream& literal(std::ostream& s, AbstractInput& in) {
+        if (emit_lit(s, dynamic_cast<Input<Vec2f>*>(&in))) return s;
         if (emit_lit(s, dynamic_cast<Input<Vec3f>*>(&in))) return s;
         if (emit_lit(s, dynamic_cast<Input<Vec4f>*>(&in))) return s;
         if (emit_lit(s, dynamic_cast<Input<RGB>*>(&in))) return s;
@@ -851,8 +866,8 @@ HOTFISH_PUBLIC ShaderDef::ShaderDef(ShaderDef&& x) noexcept
       stages(std::move(x.stages)),
       vertexInputs(std::move(x.vertexInputs)),
       parameters(std::move(x.parameters)),
-      pushConstants(std::move(x.parameters)),
       defaultValues(std::move(x.defaultValues)),
+      pushConstants(std::move(x.pushConstants)),
       textures(std::move(x.textures)) {
     for (auto& s : stages) s.shaderDef = this;
 }

@@ -12,10 +12,10 @@ namespace hotfish::scene {
 
 namespace {
 
-class BuiltinTechniqueNode final : public Technique {
+class GeneratedTechnique final : public Technique {
 public:
-    BuiltinTechniqueNode(Scene* scene, const ShaderDef& def, const PipelineConfiguration& config,
-                         const ShaderDef* fallback)
+    GeneratedTechnique(Scene* scene, const ShaderDef& def, const PipelineConfiguration& config,
+                       const ShaderDef* fallback = nullptr)
         : Technique(scene, def, config), originalFragment(shader(ShaderType::fragment)),
           fragmentSource(source(def, config)), solidSource(fallback ? source(*fallback, config) : std::string{}) {}
 
@@ -39,7 +39,7 @@ private:
         for (const auto& stage : def.stages)
             if (stage.type == ShaderStageDef::fragmentShader)
                 return stage.bind(config).glsl();
-        throw std::logic_error("built-in technique has no fragment shader");
+        throw std::logic_error("generated technique has no fragment shader");
     }
 };
 
@@ -55,7 +55,7 @@ static Technique* guardBuild(Scene* s, const ShaderGraph& g, const VertexParamet
         throw;
     }
     try {
-        return s->add<BuiltinTechniqueNode>(def, c, fallback);
+        return s->add<GeneratedTechnique>(def, c, fallback);
     } catch (const hotfish::ShaderCompileError& err) {
         hf_dbg("shader",
                "\033[91mShader compile "
@@ -159,11 +159,17 @@ HOTFISH_PUBLIC Technique* Scene::builtinTechnique(std::string_view name) {
     return teq;
 }
 
+Technique* Scene::addTechnique(const ShaderDef& definition, const PipelineConfiguration& configuration) {
+    auto* technique = add<GeneratedTechnique>(definition, configuration);
+    technique->strictVertexInputs = true;
+    return technique;
+}
+
 }  // namespace hotfish::scene
 
 std::optional<hotfish::Shader> _fallbackSceneFragment(
     const Technique& technique, const IVulkanDevice& device, size_t textureCount) {
-    if (const auto* builtin = dynamic_cast<const hotfish::scene::BuiltinTechniqueNode*>(&technique))
-        return builtin->fallbackFragment(device, textureCount);
+    if (const auto* generated = dynamic_cast<const hotfish::scene::GeneratedTechnique*>(&technique))
+        return generated->fallbackFragment(device, textureCount);
     return std::nullopt;
 }

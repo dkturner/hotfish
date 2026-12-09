@@ -247,9 +247,7 @@ struct StructureLayout {
     /// @brief Return the byte size allocated to the member at `index`
     /// @param index Index of the member
     /// @return The number of bytes the member occupies in the structure
-    std::size_t sizeOf(int index) const {
-        return m_offsets[index + 1] - m_offsets[index];
-    }
+    HOTFISH_PUBLIC std::size_t sizeOf(int index) const;
     /// @brief Get the byte offset of the named parameter
     /// @param name Parameter name
     /// @return The byte-offset of the parameter from the start of the structure
@@ -312,7 +310,7 @@ struct StructureLayout {
    private:
     std::vector<NameDef> m_defs;
     std::vector<std::size_t> m_offsets = { 0 };
-    std::size_t m_bytesize;
+    std::size_t m_bytesize = 0;
 };
 
 /// @brief An array of in-memory structures, with layout defined by `StructureLayout`
@@ -410,11 +408,13 @@ public:
         std::vector<char> newData(newSize * n);
         std::size_t oldOfs = 0;
         std::size_t newOfs = 0;
-        for (int i = 0; i < n; ++i) {
-            std::memcpy(newData.data() + newOfs, m_data.data() + oldOfs,
-                        oldSize);
-            oldOfs += oldSize;
-            newOfs += newSize;
+        if (oldSize != 0) {
+            for (int i = 0; i < n; ++i) {
+                std::memcpy(newData.data() + newOfs, m_data.data() + oldOfs,
+                            oldSize);
+                oldOfs += oldSize;
+                newOfs += newSize;
+            }
         }
         m_data = std::move(newData);
         return idx;
@@ -476,7 +476,8 @@ public:
         const std::size_t ofs = bs * idx;
         const std::size_t len = bs * s.n;
         guardBounds(ofs, len);
-        std::memcpy(m_data.data() + ofs, s.m_data.data(), len);
+        if (len != 0)
+            std::memcpy(m_data.data() + ofs, s.m_data.data(), len);
         return idx;
     }
 

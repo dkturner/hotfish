@@ -913,6 +913,9 @@ public:
     /// @param name Name of the technique
     /// @return A `Technique` node
     HOTFISH_PUBLIC Technique* builtinTechnique(std::string_view name);
+    /// Add a generated shader technique compatible with the scene render graph.
+    HOTFISH_PUBLIC Technique* addTechnique(const shader::ShaderDef& definition,
+                                           const shader::PipelineConfiguration& configuration);
     /// @brief Load a Wavefront .obj file from a stream
     HOTFISH_PUBLIC SceneNode* loadWavefrontObj(std::istream& stream);
     /// @brief Load a Wavefront .obj file from a file
@@ -1470,6 +1473,8 @@ public:
     shader::PipelineConfiguration configuration;
     /// @brief The vertex inputs
     std::vector<shader::VertexInput> vertexInputs;
+    /// Whether the render graph checks mesh streams against the technique's vertex inputs.
+    bool requiresVertexInputs() const { return strictVertexInputs; }
     /// @brief Default parameter values
     DynamicGLSLStruct defaultParameterValues;
     /// @brief `true` if this pipeline has a shader for the specified stage
@@ -1521,6 +1526,7 @@ protected:
 
 private:
     ShaderMap m_shaders;
+    bool strictVertexInputs = false;
 
     void assemble(const shader::ShaderDef& def,
                   const shader::PipelineConfiguration& config) {

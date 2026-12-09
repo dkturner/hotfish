@@ -212,6 +212,41 @@ class PythonBindings(unittest.TestCase):
                 setattr(light, name, invalid)
             self.assertEqual(getattr(light, name), previous)
 
+    def test_shader_graph(self):
+        graph = pyscene.ShaderGraph()
+        with self.assertRaisesRegex(ValueError, "fragment output"):
+            graph.compile()
+        tint = graph.param("tint", (1, .5, .25))
+        scale = graph.param("scale", .75)
+        with self.assertRaisesRegex(ValueError, "already declared"):
+            graph.param("scale", 2)
+        with self.assertRaisesRegex(ValueError, "different graphs"):
+            tint + pyscene.ShaderGraph().constant(1)
+        with self.assertRaisesRegex(TypeError, "widths"):
+            tint * graph.vec2(1, 2)
+        with self.assertRaises(IndexError):
+            tint[3]
+
+        color = graph.mix(tint, (0, 1, 0), scale)
+        normal = graph.normal_map((.5, .5, 1), tangent=(1, 0, 0))
+        graph.fragment(graph.pbr(color, roughness=1 / (2 + scale), normal=normal))
+        with self.assertRaisesRegex(ValueError, "already has a fragment output"):
+            graph.fragment((0, 0, 0, 1))
+        program = graph.compile()
+        self.assertEqual(program.parameters, {"tint": "vec3", "scale": "float"})
+        self.assertEqual(program.vertex_inputs, {"normal": "vec3", "position": "vec3"})
+        self.assertIn("digraph shader_graph", program.dot_graph())
+        self.assertIn("m_tint", program.glsl(direct.ShaderType.FRAGMENT))
+        self.assertEqual(program.spirv(direct.ShaderType.VERTEX)[0], 0x07230203)
+        with self.assertRaisesRegex(ValueError, "no stage"):
+            program.glsl(direct.ShaderType.COMPUTE)
+        del graph, tint, scale, color, normal
+        scene = pyscene.Scene()
+        material = scene.add_technique(program, name="Test material").create_material()
+        self.assertEqual(material.param("tint"), [1, .5, .25])
+        self.assertEqual(material.param("scale"), .75)
+        self.assertGreater(program.shader(direct.ShaderType.FRAGMENT).size_bytes(), 0)
+
     def test_geometry_edit_and_provenance(self):
         left = geom.PolygonMesh.cuboid()
         right = geom.PolygonMesh.cuboid()
@@ -1386,6 +1421,7 @@ void main() { output_data.values[gl_GlobalInvocationID.x] = data.value; }
                 holder.add_render_pass()
             render_to_tensor_test(device, holder)
             scene_lighting_test(device, holder)
+            shader_graph_render_test(device, holder)
             image = holder.allocate_image(120, 64)
             rigging_render_test(device, holder, holder.add_render_pass(image))
             render_plot_test(device, holder)
@@ -1589,12 +1625,17 @@ void main() { color = texelFetch(source, ivec2(gl_FragCoord.xy), 0); }
 
 
 def scene_lighting_test(device, holder):
-    for technique in (None, "pbr"):
+    for technique in (None, "pbr", "generated"):
         scene = pyscene.Scene()
         mesh = scene.add_triangle_mesh([(-2, -2, 0), (2, -2, 0), (0, 2, 0)], [(0, 1, 2)],
                                        normals=[(0, 0, 1)] * 3, texcoords=[(0, 0), (1, 0), (.5, 1)])
         model = mesh
-        if technique:
+        if technique == "generated":
+            shader = pyscene.ShaderGraph()
+            shader.fragment(shader.pbr((1, 1, 1), metallic=0))
+            material = scene.add_technique(shader).create_material()
+            model = scene.add_apply().set(material).then(mesh)
+        elif technique:
             material = (scene.add_material(technique).set_param("baseColorFactor", (1, 1, 1, 1))
                         .set_param("roughnessFactor", .5).set_param("metallicFactor", 0))
             model = scene.add_apply().set(material).then(mesh)
@@ -1647,6 +1688,50 @@ def scene_lighting_test(device, holder):
         assert pixel() == center
         spot.direction = (0, 1, 0)
         assert pixel() == ambient
+
+
+def shader_graph_render_test(device, holder):
+    scene = pyscene.Scene()
+    shader = pyscene.ShaderGraph()
+    gain = shader.param("gain", .5)
+    tint = shader.param("tint", (.8, .6, .4))
+    opacity = shader.param("opacity", .9)
+    bias = shader.param("bias", (.1, .05))
+    uv = shader.attribute("texcoord") + shader.vec2(bias[0], 0)
+    base = shader.texture("base", uv, fallback=(.25, .5, .75, 1))
+    weights = shader.split(gain * tint)
+    shader.fragment(shader.rgba(base[0] * weights[0], base[1] * weights[1],
+                                base[2] * weights[2] + bias[1], opacity))
+    program = shader.compile()
+    assert program.texture_slots == ["base"]
+    technique = scene.add_technique(program)
+    untextured = technique.create_material()
+    tex = scene.add_texture(scene.add_resource(b"P6\n1 1\n255\n\xff\x00\xff"))
+    textured = technique.create_material().set_param("gain", 1).bind_texture("base", tex)
+    points = [(-.9, -.8, 0), (.9, -.8, 0), (0, .8, 0)]
+    mesh = scene.add_triangle_mesh(points, [(0, 1, 2)], texcoords=[(0, 0), (1, 0), (.5, 1)])
+    missing_uv = scene.add_triangle_mesh(points, [(0, 1, 2)])
+    with unittest.TestCase().assertRaisesRegex(ValueError, "required vertex attribute: texcoord"):
+        scene.add_renderer().add_drawable(scene.add_apply().set(untextured).then(missing_uv))
+    left = scene.add_apply().set(scene.add_transform().translate(-1, 0, 0)).set(untextured).then(mesh)
+    right = scene.add_apply().set(scene.add_transform().translate(1, 0, 0)).set(textured).then(mesh)
+    width, height = 66, 33
+    image = holder.allocate_image(width, height, format=direct.ImageFormat.RGBA_FLOAT32)
+    graph, left, right = scene.create_drawables(holder, [left, right], holder.add_render_pass(image))
+    graph.camera((0, 0, 5), (0, 0, 0), (0, 1, 0))
+    pixels = tensor.Tensor(holder, (height, width, 4), host_visible=True)
+    with direct.DrawScope(device) as frame:
+        left.draw(frame)
+        right.draw(frame)
+        tensor.copy_from_image(frame, image, pixels.view)
+        submission = frame.submit()
+    submission.wait()
+    data = pixels.view.buffer.get_data()
+    for x, expected in ((-1, (.1, .15, .2, .9)), (1, (.8, 0, .45, .9))):
+        coord = graph.screen_coordinate(x, 0, 0)
+        offset = (int(coord.y) * width + int(coord.x)) * 16
+        actual = struct.unpack_from("=4f", data, offset)
+        assert all(abs(a - b) < 1e-5 for a, b in zip(actual, expected)), (actual, expected)
 
 
 def rigging_render_test(device, holder, render_pass=None):

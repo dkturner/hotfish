@@ -6,6 +6,7 @@ set(python_binding_sources
     direct.cc
     linalg.cc
     pyscene.cc
+    shadergraph.cc
     canvas.cc
     geometry.cc
     tensor.cc

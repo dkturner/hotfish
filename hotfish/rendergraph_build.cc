@@ -149,17 +149,19 @@ struct BuildGeometry {
         hf_dbg("rendergraph", "Constructing render data for mesh '{0}'", mesh->name);
         auto draw = DrawMesh::BakedState {};
         auto& vins = pcs.technique ? pcs.technique->vertexInputs : defaultVertexInputs;
+        const bool strictInputs = pcs.technique && pcs.technique->requiresVertexInputs();
         if (pcs.technique == nullptr)
             build.materialArray(nullptr);
         // auto& vertexBindings = pcs.layout->vertexBindings;
-        int maxLoc = 0;
+        int maxLoc = -1;
         for (auto& vi : vins) maxLoc = std::max(maxLoc, vi.location);
         std::vector<build_buffer_id> vertexBuffers;
         auto& namedBuffers = build.vabufs[mesh];
         auto* skinned = pcs.rig < 0 ? nullptr : &build.rigs[pcs.rig].primitives.emplace_back(
             RenderGraphBuildData::SkinPrimitive{mesh});
         constexpr std::array<std::string_view, 3> attributes{"position", "normal", "tangent"};
-        vertexBuffers.resize(maxLoc + 1);
+        constexpr auto missing = static_cast<build_buffer_id>(-1);
+        vertexBuffers.resize(maxLoc + 1, strictInputs ? missing : 0);
         int boundCount = 0;
         for (auto vb : mesh->vertexAttributes()) {
             std::string name = vb.name;
@@ -187,6 +189,8 @@ struct BuildGeometry {
             }
             ++boundCount;
             auto dt = dtype(vi->type);
+            if (strictInputs && (vb.type.type != dt.type || vb.type.nelems != dt.nelems))
+                throw std::invalid_argument("mesh vertex attribute has the wrong type for this technique: " + name);
             if (arrayDim > 1) {
                 // single buffer but we have to interlace the data from multiple
                 // vertex data entries
@@ -202,6 +206,11 @@ struct BuildGeometry {
                 }
                 namedBuffers.push_back({vb.name, vertexBuffers[vi->location], vb.type, dt});
             }
+        }
+        if (strictInputs) {
+            for (const auto& input : vins)
+                if (vertexBuffers[input.location] == missing)
+                    throw std::invalid_argument("mesh is missing required vertex attribute: " + input.name);
         }
         if (boundCount < vins.size())
             hf_dbg("rendergraph", "\033[91mVertex data matched {0}/{1} vertex inputs\033[0m", boundCount, vins.size());

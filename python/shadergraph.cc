@@ -1,0 +1,522 @@
+// Copyright (c) 2026 David Turner
+// SPDX-License-Identifier: Apache-2.0
+
+#define HOTFISH_SAUCE
+#include "bindings.hpp"
+
+#include <hotfish/scenegraph.hpp>
+#include <pybind11/stl.h>
+
+#include <algorithm>
+#include <variant>
+
+namespace hotfish::python {
+namespace {
+
+using namespace hotfish::shader;
+using namespace hotfish::linalg;
+using scene::Scene;
+using scene::Technique;
+
+struct GraphData {
+    ShaderGraph graph;
+    VertexParameters vertices;
+    PipelineConfiguration pipeline = PipelineConfiguration::builtIn();
+    DynamicGLSLStruct defaults;
+    bool vertexOutput = false;
+    bool fragmentOutput = false;
+};
+
+struct Value {
+    std::shared_ptr<GraphData> owner;
+    AbstractOutput* pin;
+
+    std::string_view type() const { return pin->glType().baseType; }
+};
+
+struct Program {
+    ShaderDef definition;
+    PipelineConfiguration pipeline;
+
+    ExecutableShaderStage stage(ShaderType type) const {
+        for (const auto& stage : definition.stages)
+            if (ShaderType(stage.type) == type)
+                return stage.bind(pipeline);
+        throw py::value_error("shader graph has no stage of that type");
+    }
+};
+
+template <typename T>
+constexpr std::size_t components = std::is_same_v<T, float> ? 1
+    : std::is_same_v<T, Vec2f> ? 2
+    : std::is_same_v<T, Vec3f> || std::is_same_v<T, RGB> ? 3 : 4;
+
+template <typename T>
+T literal(py::handle value) {
+    if constexpr (std::is_same_v<T, float>) {
+        return value.cast<float>();
+    } else {
+        const auto values = value.cast<std::array<float, components<T>>>();
+        return std::apply([](auto... x) { return T(x...); }, values);
+    }
+}
+
+template <typename T>
+using Argument = std::variant<T, AbstractOutput*>;
+
+template <typename T>
+Argument<T> read(const std::shared_ptr<GraphData>& graph, py::handle source) {
+    if (py::isinstance<Value>(source)) {
+        const auto& value = source.cast<const Value&>();
+        if (value.owner != graph)
+            throw py::value_error("shader values belong to different graphs");
+        if (value.pin->glType() != glType<T>())
+            throw py::type_error("shader input expects " + std::string(glType<T>().baseType) +
+                                 ", got " + std::string(value.type()));
+        return value.pin;
+    }
+    return literal<T>(source);
+}
+
+template <typename T>
+void assign(GraphData& graph, Input<T>& input, const Argument<T>& argument) {
+    if (const auto* value = std::get_if<T>(&argument)) {
+        input = *value;
+        input = InputBinding{};
+    } else {
+        graph.graph.link(std::get<AbstractOutput*>(argument), &input);
+    }
+}
+
+template <typename Function>
+decltype(auto) numericType(std::string_view type, const Function& function) {
+    if (type == "float") return function.template operator()<float>();
+    if (type == "vec2") return function.template operator()<Vec2f>();
+    if (type == "vec3") return function.template operator()<Vec3f>();
+    if (type == "vec4") return function.template operator()<Vec4f>();
+    throw py::value_error("shader value type must be float, vec2, vec3, or vec4");
+}
+
+std::string_view typeOf(py::handle value) {
+    if (py::isinstance<Value>(value))
+        return value.cast<const Value&>().type();
+    if (PySequence_Check(value.ptr()) && !PyUnicode_Check(value.ptr()) && !PyBytes_Check(value.ptr())) {
+        switch (py::len(value)) {
+        case 2: return "vec2";
+        case 3: return "vec3";
+        case 4: return "vec4";
+        default: throw py::value_error("a shader vector must have two, three, or four components");
+        }
+    }
+    return "float";
+}
+
+template <typename T>
+Value compose(const std::shared_ptr<GraphData>& graph, const std::array<Argument<float>, components<T>>& args) {
+    AbstractShaderNode* node;
+    if constexpr (std::is_same_v<T, Vec2f>) node = graph->graph.add<MakeVec2>();
+    else if constexpr (std::is_same_v<T, Vec3f>) node = graph->graph.add<MakeVec3>();
+    else if constexpr (std::is_same_v<T, Vec4f>) node = graph->graph.add<MakeVec4>();
+    else if constexpr (std::is_same_v<T, RGB>) node = graph->graph.add<MakeRGB>();
+    else node = graph->graph.add<MakeRGBA>();
+    for (std::size_t i = 0; i < args.size(); ++i)
+        assign(*graph, static_cast<Input<float>&>(*node->inputs()[i]), args[i]);
+    return {graph, node->outputs()[0]};
+}
+
+template <typename T, typename... Args>
+Value vector(const std::shared_ptr<GraphData>& graph, Args... args) {
+    return compose<T>(graph, {read<float>(graph, args)...});
+}
+
+template <typename T>
+Argument<T> arithmeticArg(const std::shared_ptr<GraphData>& graph, py::handle source) {
+    if constexpr (!std::is_same_v<T, float>) {
+        if (typeOf(source) == "float") {
+            std::array<Argument<float>, components<T>> args;
+            args.fill(read<float>(graph, source));
+            return compose<T>(graph, args).pin;
+        }
+    }
+    return read<T>(graph, source);
+}
+
+Value binary(const std::shared_ptr<GraphData>& graph, BinaryOperator op, py::handle left, py::handle right) {
+    const auto leftType = typeOf(left);
+    const auto rightType = typeOf(right);
+    if (leftType != rightType && leftType != "float" && rightType != "float")
+        throw py::type_error("shader arithmetic requires equal vector widths or a scalar");
+    return numericType(leftType == "float" ? rightType : leftType, [&]<typename T> {
+        const auto a = arithmeticArg<T>(graph, left);
+        const auto b = arithmeticArg<T>(graph, right);
+        auto* node = graph->graph.add<TypedBinaryOperation<T>>(op);
+        assign(*graph, node->in1, a);
+        assign(*graph, node->in2, b);
+        return Value{graph, &node->out};
+    });
+}
+
+void checkName(std::string_view name) {
+    const auto letter = [](char c) { return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_'; };
+    if (name.empty() || !letter(name.front()) ||
+        !std::ranges::all_of(name, [&](char c) { return letter(c) || (c >= '0' && c <= '9'); }))
+        throw py::value_error("shader binding names must be ASCII identifiers");
+}
+
+void addAttribute(GraphData& graph, const VertexParameter& attr) {
+    if (std::get<0>(graph.pipeline.parameters.find(attr.name)))
+        throw py::value_error("attribute and material binding share a name: " + attr.name);
+    const auto existing = std::ranges::find(graph.vertices, attr.name, &VertexParameter::name);
+    if (existing == graph.vertices.end())
+        graph.vertices.push_back(attr);
+    else if (existing->type != attr.type)
+        throw py::type_error("vertex attribute already has a different type: " + attr.name);
+}
+
+void requireAvailableBinding(GraphData& graph, const std::string& name) {
+    checkName(name);
+    if (std::ranges::find(graph.vertices, name, &VertexParameter::name) != graph.vertices.end())
+        throw py::value_error("attribute and material binding share a name: " + name);
+}
+
+std::vector<Value> split(const std::shared_ptr<GraphData>& graph, const Value& value) {
+    if (value.owner != graph)
+        throw py::value_error("shader values belong to different graphs");
+    AbstractShaderNode* node;
+    if (value.type() == "vec2") node = graph->graph.add<Vec2Split>();
+    else if (value.type() == "vec3") node = graph->graph.add<Vec3Split>();
+    else if (value.type() == "vec4") node = graph->graph.add<Vec4Split>();
+    else throw py::type_error("split requires a vector or color");
+    graph->graph.link(value.pin, node->inputs()[0]);
+    std::vector<Value> outputs;
+    for (auto* pin : node->outputs())
+        outputs.push_back({graph, pin});
+    return outputs;
+}
+
+Argument<RGB> rgbArg(const std::shared_ptr<GraphData>& graph, py::handle rgb) {
+    if (typeOf(rgb) != "vec4")
+        return read<RGB>(graph, rgb);
+    if (!py::isinstance<Value>(rgb)) {
+        const auto rgba = literal<RGBA>(rgb);
+        return RGB(rgba.r, rgba.g, rgba.b);
+    }
+    const auto parts = split(graph, rgb.cast<const Value&>());
+    return compose<RGB>(graph, {parts[0].pin, parts[1].pin, parts[2].pin}).pin;
+}
+
+template <typename T>
+Argument<T> optionalBinding(const std::shared_ptr<GraphData>& graph, py::handle value,
+                            const VertexParameter& attribute) {
+    if (!value.is_none())
+        return read<T>(graph, value);
+    addAttribute(*graph, attribute);
+    return graph->graph.vertexAttr<T>(attribute.name).output;
+}
+
+class PythonShaderGraph {
+public:
+    std::shared_ptr<GraphData> data = std::make_shared<GraphData>();
+
+    Value constant(py::handle value) {
+        if (py::isinstance<Value>(value))
+            throw py::type_error("constant requires a number or sequence of numbers");
+        return numericType(typeOf(value), [&]<typename T> {
+            if constexpr (std::is_same_v<T, float>) {
+                return Value{data, data->graph.k(literal<float>(value)).output};
+            } else {
+                const auto values = value.cast<std::array<float, components<T>>>();
+                std::array<Argument<float>, components<T>> args;
+                for (std::size_t i = 0; i < args.size(); ++i)
+                    args[i] = values[i];
+                return compose<T>(data, args);
+            }
+        });
+    }
+
+    Value param(const std::string& name, py::handle value) {
+        requireAvailableBinding(*data, name);
+        if (std::get<0>(data->pipeline.parameters.find(name)))
+            throw py::value_error("material binding is already declared: " + name);
+        return numericType(typeOf(value), [&]<typename T> {
+            const auto initial = literal<T>(value);
+            data->pipeline.parameters.add<T>(name);
+            data->defaults.setOrAdd<T>(name, initial);
+            return Value{data, data->graph.param<T>(name).output};
+        });
+    }
+
+    Value attribute(const std::string& name, const std::optional<std::string>& type) {
+        checkName(name);
+        auto attr = VertexParameter(glType<Vec3f>(), name);
+        if (name == "position") attr = VertexParameter::position();
+        else if (name == "normal") attr = VertexParameter::normal();
+        else if (name == "tangent") attr = VertexParameter::tangent();
+        else if (name == "bitangent") attr = VertexParameter::bitangent();
+        else if (name == "texcoord") attr = VertexParameter::texCoord();
+        else if (!type) throw py::value_error("a custom vertex attribute requires a type");
+        if (type)
+            attr.type = numericType(*type, []<typename T> { return glType<T>(); });
+        addAttribute(*data, attr);
+        return numericType(attr.type.baseType, [&]<typename T> {
+            return Value{data, data->graph.vertexAttr<T>(name).output};
+        });
+    }
+
+    Value texture(const std::string& slot, py::handle uv, py::handle fallback) {
+        requireAvailableBinding(*data, slot);
+        auto& pipeline = data->pipeline;
+        if (std::ranges::find(pipeline.textureSlots, slot) == pipeline.textureSlots.end() &&
+            std::get<0>(pipeline.parameters.find(slot)))
+            throw py::value_error("material binding is already declared: " + slot);
+        if (slot == "texcoord" && uv.is_none())
+            throw py::value_error("texture slot and UV attribute share a name: " + slot);
+        const auto color = read<RGBA>(data, fallback);
+        const auto coords = optionalBinding<Vec2f>(data, uv, VertexParameter::texCoord());
+        if (std::ranges::find(pipeline.textureSlots, slot) == pipeline.textureSlots.end()) {
+            pipeline.parameters.add<int>(slot);
+            pipeline.textureSlots.push_back(slot);
+        }
+        auto* node = data->graph.add<TextureSample>();
+        node->image = binding(slot);
+        assign(*data, node->uv, coords);
+        assign(*data, node->defaultColor, color);
+        return {data, &node->rgba};
+    }
+
+    Value pbr(py::handle color, py::handle metallic, py::handle roughness, py::handle ior,
+              py::handle alpha, py::handle normal) {
+        const auto bc = rgbArg(data, color);
+        const auto m = read<float>(data, metallic);
+        const auto r = read<float>(data, roughness);
+        const auto i = read<float>(data, ior);
+        const auto a = read<float>(data, alpha);
+        const auto n = optionalBinding<Vec3f>(data, normal, VertexParameter::normal());
+        auto* node = data->graph.add<PhysicallyBasedMaterial>();
+        assign(*data, node->baseColor, bc);
+        assign(*data, node->metallic, m);
+        assign(*data, node->roughness, r);
+        assign(*data, node->IOR, i);
+        assign(*data, node->alpha, a);
+        assign(*data, node->normal, n);
+        return {data, &node->color};
+    }
+
+    void fragment(py::handle color) {
+        if (data->fragmentOutput)
+            throw py::value_error("shader graph already has a fragment output");
+        const auto source = read<RGBA>(data, color);
+        assign(*data, data->graph.add<FragmentColor>()->color, source);
+        data->fragmentOutput = true;
+    }
+
+    void checkVertexOutput() const {
+        if (data->vertexOutput)
+            throw py::value_error("shader graph already has a vertex output");
+    }
+
+    void vertexPosition(py::handle position) {
+        checkVertexOutput();
+        const auto source = read<Vec4f>(data, position);
+        assign(*data, data->graph.add<VertexPosition>()->position, source);
+        data->vertexOutput = true;
+    }
+
+    Value horizonPlane() {
+        checkVertexOutput();
+        auto result = data->graph.horizonPlane();
+        data->vertexOutput = true;
+        return {data, result.output};
+    }
+
+    Program compile() const {
+        if (!data->fragmentOutput)
+            throw py::value_error("shader graph needs a fragment output");
+        auto vertices = data->vertices;
+        if (!data->vertexOutput) {
+            const auto existing = std::ranges::find(vertices, "position", &VertexParameter::name);
+            if (existing == vertices.end()) {
+                if (std::get<0>(data->pipeline.parameters.find("position")))
+                    throw py::value_error("position is reserved for the default vertex input");
+                vertices.push_back(VertexParameter::position());
+            }
+        }
+        auto definition = data->graph.compile(vertices);
+        auto defaults = data->pipeline.parameters.createStruct();
+        defaults.copyFrom(definition.defaultValues);
+        defaults.copyFrom(data->defaults);
+        definition.defaultValues = std::move(defaults);
+        return {std::move(definition), data->pipeline};
+    }
+};
+
+Technique* addTechnique(Scene& scene, const Program& program, std::string name) {
+    try {
+        auto* technique = scene.addTechnique(program.definition, program.pipeline);
+        technique->name = std::move(name);
+        return technique;
+    } catch (const ShaderDefinitionError& error) {
+        throw error.compileError;
+    }
+}
+
+} // namespace
+
+void bindShaderGraph(py::module_& module, py::class_<Scene>& scene) {
+    using namespace pybind11::literals;
+    using Policy = py::return_value_policy;
+
+    auto value = py::class_<Value>(module, "ShaderValue", "A typed output from a shader node.");
+    value.def_property_readonly("type", &Value::type)
+        .def("__getitem__", [](const Value& value, int index) {
+            const auto count = value.type() == "float" ? 0 : int(value.type().back() - '0');
+            if (index < 0) index += count;
+            if (index < 0 || index >= count)
+                throw py::index_error("shader component index is out of range");
+            return split(value.owner, value)[index];
+        });
+    auto graph = py::class_<PythonShaderGraph>(module, "ShaderGraph", HF_DOC(hotfish::shader::ShaderGraph));
+    for (auto [op, method, reverse, name] : {
+             std::tuple{BinaryOperator::add, "__add__", "__radd__", "add"},
+             {BinaryOperator::subtract, "__sub__", "__rsub__", "subtract"},
+             {BinaryOperator::multiply, "__mul__", "__rmul__", "multiply"},
+             {BinaryOperator::divide, "__truediv__", "__rtruediv__", "divide"},
+             {BinaryOperator::pow, "__pow__", "__rpow__", "pow"},
+             {BinaryOperator::min, "", "", "min"},
+             {BinaryOperator::max, "", "", "max"}}) {
+        if (*method) {
+            value.def(method, [op](py::object self, py::object other) {
+                return binary(self.cast<const Value&>().owner, op, self, other);
+            }, py::is_operator());
+            value.def(reverse, [op](py::object self, py::object other) {
+                return binary(self.cast<const Value&>().owner, op, other, self);
+            }, py::is_operator());
+        }
+        graph.def(name, [op](PythonShaderGraph& graph, py::handle a, py::handle b) {
+            return binary(graph.data, op, a, b);
+        }, "a"_a, "b"_a);
+    }
+
+    graph.def(py::init<>())
+        .def("constant", &PythonShaderGraph::constant, "value"_a)
+        .def("param", &PythonShaderGraph::param, "name"_a, "default"_a,
+             "Declare a material parameter. Its type is inferred from its default value.")
+        .def("attribute", &PythonShaderGraph::attribute, "name"_a, "type"_a = py::none(),
+             "Read a vertex attribute. Built-in attribute names infer a type.")
+        .def("texture", &PythonShaderGraph::texture, "slot"_a, "uv"_a = py::none(),
+             "fallback"_a = std::array<float, 4>{1, 1, 1, 1},
+             "Sample a named material texture using the given UVs or the texcoord attribute.")
+        .def("pbr", &PythonShaderGraph::pbr, "base_color"_a = std::array<float, 3>{.5f, .5f, .5f},
+             "metallic"_a = .05f, "roughness"_a = .5f, "ior"_a = 1.5f, "alpha"_a = 1.f, "normal"_a = py::none(),
+             "Shade a surface using the scene lights and metallic-roughness PBR.")
+        .def("fragment", &PythonShaderGraph::fragment, "color"_a, "Set the RGBA fragment output.")
+        .def("vertex_position", &PythonShaderGraph::vertexPosition, "position"_a,
+             "Set the homogeneous model-space position. The default is the mesh position.")
+        .def("vec2", [](PythonShaderGraph& g, py::handle x, py::handle y) {
+            return vector<Vec2f>(g.data, x, y);
+        }, "x"_a, "y"_a)
+        .def("vec3", [](PythonShaderGraph& g, py::handle x, py::handle y, py::handle z) {
+            return vector<Vec3f>(g.data, x, y, z);
+        }, "x"_a, "y"_a, "z"_a)
+        .def("vec4", [](PythonShaderGraph& g, py::handle x, py::handle y, py::handle z, py::handle w) {
+            return vector<Vec4f>(g.data, x, y, z, w);
+        }, "x"_a, "y"_a, "z"_a, "w"_a)
+        .def("rgb", [](PythonShaderGraph& graph, py::handle r, py::handle g, py::handle b) {
+            return vector<RGB>(graph.data, r, g, b);
+        }, "r"_a, "g"_a, "b"_a)
+        .def("rgba", [](PythonShaderGraph& graph, py::handle r, py::handle g, py::handle b, py::handle a) {
+            return vector<RGBA>(graph.data, r, g, b, a);
+        }, "r"_a, "g"_a, "b"_a, "a"_a = 1.f)
+        .def("split", [](PythonShaderGraph& g, const Value& value) { return split(g.data, value); }, "value"_a)
+        .def("dot", [](PythonShaderGraph& g, py::handle a, py::handle b) {
+            const auto left = read<Vec3f>(g.data, a);
+            const auto right = read<Vec3f>(g.data, b);
+            auto* node = g.data->graph.add<DotProduct3>();
+            assign(*g.data, node->v1, left);
+            assign(*g.data, node->v2, right);
+            return Value{g.data, &node->dot};
+        }, "a"_a, "b"_a)
+        .def("mix", [](PythonShaderGraph& g, py::handle a, py::handle b, py::handle factor) {
+            const auto first = rgbArg(g.data, a);
+            const auto second = rgbArg(g.data, b);
+            const auto t = read<float>(g.data, factor);
+            auto* node = g.data->graph.add<MixRGB>();
+            assign(*g.data, node->rgb1, first);
+            assign(*g.data, node->rgb2, second);
+            assign(*g.data, node->factor, t);
+            return Value{g.data, &node->rgb};
+        }, "a"_a, "b"_a, "factor"_a)
+        .def("normal_map", [](PythonShaderGraph& g, py::handle color, py::handle strength,
+                              py::handle normal, py::handle tangent) {
+            const auto rgb = rgbArg(g.data, color);
+            const auto amount = read<float>(g.data, strength);
+            const auto n = optionalBinding<Vec3f>(g.data, normal, VertexParameter::normal());
+            const auto t = optionalBinding<Vec3f>(g.data, tangent, VertexParameter::tangent());
+            auto* node = g.data->graph.add<NormalMap>();
+            assign(*g.data, node->rgb, rgb);
+            assign(*g.data, node->strength, amount);
+            assign(*g.data, node->normal, n);
+            assign(*g.data, node->tangent, t);
+            return Value{g.data, &node->mappedNormal};
+        }, "color"_a, "strength"_a = 1.f, "normal"_a = py::none(), "tangent"_a = py::none())
+        .def("bump_map", [](PythonShaderGraph& g, py::handle height, py::handle strength, py::handle distance,
+                            py::handle normal, py::handle tangent) {
+            const auto h = read<float>(g.data, height);
+            const auto s = read<float>(g.data, strength);
+            const auto d = read<float>(g.data, distance);
+            const auto n = optionalBinding<Vec3f>(g.data, normal, VertexParameter::normal());
+            const auto t = optionalBinding<Vec3f>(g.data, tangent, VertexParameter::tangent());
+            auto* node = g.data->graph.add<BumpMap>();
+            assign(*g.data, node->height, h);
+            assign(*g.data, node->strength, s);
+            assign(*g.data, node->distance, d);
+            assign(*g.data, node->normal, n);
+            assign(*g.data, node->tangent, t);
+            return Value{g.data, &node->bumpedNormal};
+        }, "height"_a, "strength"_a = 1.f, "distance"_a = 1.f, "normal"_a = py::none(), "tangent"_a = py::none())
+        .def("camera_position", [](PythonShaderGraph& g) { return Value{g.data, g.data->graph.cameraPos().output}; })
+        .def("camera_ray", [](PythonShaderGraph& g) { return Value{g.data, g.data->graph.cameraRay().output}; })
+        .def("horizon_plane", &PythonShaderGraph::horizonPlane,
+             "Set a horizon vertex output and return the camera ray.")
+        .def("skybox", [](PythonShaderGraph& g, py::handle origin, py::handle ray, py::handle groundZ) {
+            const auto camera = read<Vec3f>(g.data, origin);
+            const auto direction = read<Vec3f>(g.data, ray);
+            const auto ground = read<float>(g.data, groundZ);
+            auto* node = g.data->graph.add<Skybox>();
+            assign(*g.data, node->origin, camera);
+            assign(*g.data, node->ray, direction);
+            assign(*g.data, node->groundZ, ground);
+            return Value{g.data, &node->color};
+        }, "origin"_a, "ray"_a, "ground_z"_a = 0.f)
+        .def("barycentric", [](PythonShaderGraph& g, bool noPerspective) {
+            return Value{g.data, g.data->graph.barycentric(noPerspective)};
+        }, "no_perspective"_a = false)
+        .def("compile", &PythonShaderGraph::compile, "Compile the graph to a reusable shader program.");
+
+    py::class_<Program>(module, "ShaderProgram", "A compiled shader graph and its material layout.")
+        .def("glsl", [](const Program& p, ShaderType stage) { return p.stage(stage).glsl(); }, "stage"_a)
+        .def("spirv", [](const Program& p, ShaderType stage) { return p.stage(stage).spirv(); }, "stage"_a)
+        .def("shader", [](const Program& p, ShaderType stage) { return Shader(p.stage(stage)); }, "stage"_a)
+        .def("dot_graph", [](const Program& p) { return p.definition.dotGraph(); })
+        .def_property_readonly("parameters", [](const Program& p) {
+            py::dict result;
+            for (const auto& parameter : p.pipeline.parameters)
+                result[py::str(parameter.name)] = py::str(parameter.type.baseType);
+            return result;
+        })
+        .def_property_readonly("vertex_inputs", [](const Program& p) {
+            py::dict result;
+            for (const auto& input : p.definition.vertexInputs)
+                result[py::str(input.name)] = py::str(input.type.baseType);
+            return result;
+        })
+        .def_property_readonly("texture_slots", [](const Program& p) { return p.pipeline.textureSlots; });
+
+    scene.def("add_technique", &addTechnique, "program"_a, "name"_a = "",
+              Policy::reference_internal, HF_DOC(hotfish::scene::Scene::addTechnique))
+        .def("add_technique", [](Scene& scene, const PythonShaderGraph& graph, std::string name) {
+            return addTechnique(scene, graph.compile(), std::move(name));
+        }, "graph"_a, "name"_a = "", Policy::reference_internal);
+}
+
+} // namespace hotfish::python

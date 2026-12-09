@@ -14,6 +14,8 @@
     return doc; \
 }())
 
+namespace hotfish::scene { class Scene; }
+
 namespace hotfish::python {
 
 namespace py = pybind11;
@@ -40,6 +42,7 @@ private:
 void bindDirect(py::module_& root);
 void bindLinalg(py::module_& root);
 void bindScene(py::module_& root);
+void bindShaderGraph(py::module_& module, py::class_<scene::Scene>& scene);
 void bindCanvas(py::module_& root);
 void bindTensor(py::module_& root);
 void bindGeometry(py::module_& root);

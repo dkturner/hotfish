@@ -136,7 +136,8 @@ public:
         }
         for (int i = 0; i < vertexBuffers.size(); ++ i)
             vbufRegions[i] = getBuffer(state, vertexBuffers[i]);
-        dc->vertexBuffers(0, vbufRegions.data(), vbufRegions.size());
+        if (!vbufRegions.empty())
+            dc->vertexBuffers(0, vbufRegions.data(), vbufRegions.size());
         dc->indexBuffer(getBuffer(state, indexBuffer), indexDType);
         dc->drawIndices(indexCount);
     }

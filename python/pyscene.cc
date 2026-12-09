@@ -182,6 +182,7 @@ void bindScene(py::module_& root) {
     borrowed_class<Drawable> drawable(module, "Drawable", HF_DOC(hotfish::scene::Drawable));
     borrowed_class<Animation> animation(module, "Animation", HF_DOC(hotfish::scene::Animation));
     borrowed_class<Rig> rig(module, "Rig", HF_DOC(hotfish::scene::Rig));
+    bindShaderGraph(module, scene);
     py::class_<JointPose>(module, "JointPose", HF_DOC(hotfish::scene::JointPose))
         .def(py::init<std::array<float, 3>, std::array<float, 4>, std::array<float, 3>>(),
              py::arg("translation") = std::array<float, 3>{},

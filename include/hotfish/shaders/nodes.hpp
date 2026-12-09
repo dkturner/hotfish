@@ -712,6 +712,7 @@ class TextureSample : public AbstractShaderNode {
         : AbstractShaderNode(graph, other.name()),
           image(other.image),
           uv(other.uv),
+          defaultColor(other.defaultColor),
           rgba(other.rgba) {}
 
 public:

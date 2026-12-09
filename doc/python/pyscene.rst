@@ -64,6 +64,41 @@ have inverse-square falloff. Their optional `range` is in world units, with
 zero for an unbounded light. Spot angles are half-angles in radians. Use
 `set_cone(inner_angle, outer_angle)` to change both together.
 
+Shader graphs
+-------------
+
+Use `ShaderGraph` to build a vertex and fragment shader for a scene technique.
+Graph values support arithmetic with other values or numeric literals.
+`split()` and indexing return scalar components. `param()` infers a `float`
+or a two-, three-, or four-component float vector from its default value.
+Materials can override those defaults through `Material.set_param()`.
+
+.. code-block:: python
+
+   shader = pyscene.ShaderGraph()
+   tint = shader.param("tint", (0.8, 0.55, 0.3))
+   roughness = shader.param("roughness", 0.45)
+   shader.fragment(shader.pbr(tint, roughness=roughness))
+
+   program = shader.compile()
+   technique = scene.add_technique(program, name="Tinted surface")
+   material = technique.create_material().set_param("roughness", 0.3)
+   model = scene.add_apply().set(material).then(mesh)
+
+The default vertex output uses the mesh's `position` stream. `pbr()` uses
+the `normal` stream by default, and `texture()` uses `texcoord`. Use
+`texture("albedo")` to declare and sample a slot, then bind an image with
+`material.bind_texture("albedo", filename)`. Normal and bump maps also use
+the mesh's `tangent` stream by default. Supply matching vertex streams or
+provide graph values for those inputs explicitly. Set material parameters
+and bind textures before building the render graph.
+
+`Scene.add_technique()` also accepts a graph directly. Use
+`program.glsl(stage)`, `program.spirv(stage)`, or `program.shader(stage)`
+with `direct.ShaderType.VERTEX` or `direct.ShaderType.FRAGMENT` to inspect or
+reuse a stage. `program.dot_graph()` returns Graphviz DOT. The
+`barycentric()` node requires fragment shader barycentrics on the device.
+
 .. _cloth tutorial: ../tutorial/#cloth
 
 .. automodule:: hotfish.pyscene
