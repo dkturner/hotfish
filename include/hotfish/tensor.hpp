@@ -112,11 +112,12 @@ HOTFISH_PUBLIC void* allocateCudaMemory(size_t size, int cudaDevice);
 HOTFISH_PUBLIC void freeCudaMemory(void* pointer);
 /// Find the importable allocation that contains a CUDA address, if there is one.
 HOTFISH_PUBLIC std::optional<CudaAllocation> findCudaAllocation(const void* pointer);
-/// Import the allocation containing a pointer from allocateCudaMemory() as a Vulkan storage buffer.
-/// The buffer covers the whole allocation and aliases CUDA memory with no handoff: finish CUDA writes
-/// before Vulkan reads it, and wait for Vulkan before CUDA uses the results. External access on the
-/// buffer waits for the Vulkan queue, and ending it synchronizes CUDA.
-HOTFISH_PUBLIC Buffer* importCudaBuffer(ResourceGroup& resources, const void* pointer);
+/// Import the allocation containing a pointer from allocateCudaMemory() as a Vulkan storage buffer,
+/// and return the region from the pointer to the end of the allocation. The buffer covers the whole
+/// allocation and aliases CUDA memory with no handoff: finish CUDA writes before Vulkan reads it, and
+/// wait for Vulkan before CUDA uses the results. External access on the buffer waits for the Vulkan
+/// queue, and ending it synchronizes CUDA. The import keeps the memory alive after freeCudaMemory().
+HOTFISH_PUBLIC BufferRegion importCudaBuffer(ResourceGroup& resources, const void* pointer);
 
 /// Sample a signed distance grid directly from Vulkan tensor buffers.
 class SignedDistanceSampler {

@@ -903,9 +903,11 @@ void testCuda(Device& device) {
         const auto allocation = findCudaAllocation(pointer + 100);
         expect(allocation && allocation->base == pointer && allocation->size >= 4096);
         expect(!findCudaAllocation(pointer + allocation->size));
-        auto* buffer = importCudaBuffer(device, pointer + 256);
-        expect(buffer->size() == allocation->size);
-        const TensorView values({buffer, 256, 16}, {4});
+        const auto region = importCudaBuffer(device, pointer + 256);
+        auto* buffer = region.buffer;
+        expect(buffer->size() == allocation->size && region.byteOffset == 256 &&
+               region.byteSize == allocation->size - 256);
+        const TensorView values({buffer, region.byteOffset, 16}, {4});
         const std::array data{1.f, 2.f, 3.f, 4.f};
         buffer->setData(256, reinterpret_cast<const char*>(data.data()), sizeof(data));
         const auto x = input("x", {4});

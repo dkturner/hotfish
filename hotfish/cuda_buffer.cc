@@ -291,38 +291,80 @@ ImportableRegistry& importables() {
     return registry;
 }
 
-std::optional<std::pair<std::uintptr_t, Importable>> findImportable(const void* pointer) {
-    auto& registry = importables();
+// Find the allocation containing an address. The caller holds the registry lock.
+auto locateImportable(ImportableRegistry& registry, const void* pointer) {
     const auto address = reinterpret_cast<std::uintptr_t>(pointer);
-    std::lock_guard lock(registry.mutex);
     auto found = registry.allocations.upper_bound(address);
     if (found == registry.allocations.begin())
-        return std::nullopt;
+        return registry.allocations.end();
     --found;
-    if (address - found->first >= found->second.size)
+    return address - found->first < found->second.size ? found : registry.allocations.end();
+}
+
+std::optional<std::pair<std::uintptr_t, Importable>> findImportable(const void* pointer) {
+    auto& registry = importables();
+    std::lock_guard lock(registry.mutex);
+    const auto found = locateImportable(registry, pointer);
+    if (found == registry.allocations.end())
         return std::nullopt;
     return *found;
+}
+
+struct ExportedImportable {
+    std::uintptr_t base;
+    Importable entry;
+    int fd;
+};
+
+// Export while holding the registry lock, so a concurrent free cannot release the handle first.
+// The descriptor keeps the physical memory alive even if the allocation is freed afterwards.
+std::optional<ExportedImportable> exportImportable(const void* pointer) {
+    auto& registry = importables();
+    std::lock_guard lock(registry.mutex);
+    const auto found = locateImportable(registry, pointer);
+    if (found == registry.allocations.end())
+        return std::nullopt;
+    int fd = -1;
+    checkDriver(driver().exportHandle(&fd, found->second.handle, CU_MEM_HANDLE_TYPE_POSIX_FILE_DESCRIPTOR, 0),
+                "exporting CUDA memory to Vulkan");
+    return ExportedImportable{found->first, found->second, fd};
+}
+
+constexpr VkBufferUsageFlags importUsage =
+    VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+
+// Check that the device enabled external memory and can import an opaque descriptor into a buffer
+// without a dedicated allocation, which CUDA virtual memory cannot provide.
+void requireCudaImport(const IVulkanDevice& device) {
+    if (!device.features.externalMemory)
+        throw std::runtime_error("the Vulkan device was created without VK_KHR_external_memory_fd, "
+                                 "so it cannot import CUDA memory");
+    const VkPhysicalDeviceExternalBufferInfo info{
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_BUFFER_INFO, .usage = importUsage, .handleType = memoryHandle,
+    };
+    VkExternalBufferProperties capabilities{.sType = VK_STRUCTURE_TYPE_EXTERNAL_BUFFER_PROPERTIES};
+    vkGetPhysicalDeviceExternalBufferProperties(device.vkPhysicalDevice(), &info, &capabilities);
+    const auto features = capabilities.externalMemoryProperties.externalMemoryFeatures;
+    if (!(features & VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT) || (features & VK_EXTERNAL_MEMORY_FEATURE_DEDICATED_ONLY_BIT))
+        throw std::runtime_error("the Vulkan device cannot import CUDA memory into storage buffers");
 }
 
 // Vulkan memory imported from a CUDA virtual memory allocation. CUDA keeps the same address,
 // so external access only orders the two APIs.
 class ImportedCudaAllocation final : public CudaSharedAllocation {
 public:
-    ImportedCudaAllocation(IVulkanDevice& device, const Importable& source, void* address)
+    // Takes ownership of fd, a descriptor exported from source, and closes it if the import fails.
+    ImportedCudaAllocation(IVulkanDevice& device, const Importable& source, void* address, int fd)
         : device(device), index(source.device), data(address) {
-        if (cudaDeviceFor(device.vkPhysicalDevice()) != source.device)
-            throw std::invalid_argument("the CUDA allocation belongs to another device than Vulkan");
-        int fd = -1;
-        checkDriver(driver().exportHandle(&fd, source.handle, CU_MEM_HANDLE_TYPE_POSIX_FILE_DESCRIPTOR, 0),
-                    "exporting CUDA memory to Vulkan");
         try {
+            if (cudaDeviceFor(device.vkPhysicalDevice()) != source.device)
+                throw std::invalid_argument("the CUDA allocation belongs to another device than Vulkan");
             VkExternalMemoryBufferCreateInfo external{
                 .sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO, .handleTypes = memoryHandle,
             };
             const VkBufferCreateInfo info{
                 .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .pNext = &external, .size = source.size,
-                .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
-                         VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                .usage = importUsage,
                 .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
             };
             guard_config("creating a buffer for CUDA memory", vkCreateBuffer(device.vkDevice, &info, nullptr, &buffer));
@@ -480,18 +522,21 @@ std::optional<CudaAllocation> findCudaAllocation(const void* pointer) {
     return std::nullopt;
 }
 
-Buffer* importCudaBuffer(ResourceGroup& resources, const void* pointer) {
+BufferRegion importCudaBuffer(ResourceGroup& resources, const void* pointer) {
 #if defined(BUILD_CUDA_SUPPORT) && defined(__linux__)
     auto* group = dynamic_cast<IResourceGroup*>(&resources);
     if (!group)
         throw std::invalid_argument("CUDA memory import requires a Vulkan resource group");
-    const auto found = findImportable(pointer);
-    if (!found)
+    requireCudaImport(*group->device);
+    const auto exported = exportImportable(pointer);
+    if (!exported)
         throw std::invalid_argument("the pointer is not in memory from allocateCudaMemory");
-    const auto& [base, entry] = *found;
-    auto allocation = std::make_unique<ImportedCudaAllocation>(*group->device, entry, reinterpret_cast<void*>(base));
+    const auto& [base, entry, fd] = *exported;
+    auto allocation = std::make_unique<ImportedCudaAllocation>(*group->device, entry, reinterpret_cast<void*>(base), fd);
     const BufferUsage usage = BufferUsageFlag::Storage | BufferUsageFlag::Writable | BufferUsageFlag::CudaShared;
-    return group->own(_newImportedBuffer(*group->device, entry.size, usage, std::move(allocation)));
+    auto* buffer = group->own(_newImportedBuffer(*group->device, entry.size, usage, std::move(allocation)));
+    const auto offset = reinterpret_cast<std::uintptr_t>(pointer) - base;
+    return {buffer, offset, entry.size - offset};
 #else
     (void)resources;
     (void)pointer;

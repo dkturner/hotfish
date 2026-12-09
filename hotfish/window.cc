@@ -325,6 +325,7 @@ static bool createGraphicsDevice(IVulkanDevice& owner, VkPhysicalDevice device,
         enabled12.pNext = &barycentrics;
     }
     VkExternalSemaphoreHandleTypeFlags cudaSemaphoreHandles = 0;
+    bool externalMemoryEnabled = false;
 #ifdef BUILD_CUDA_SUPPORT
 #ifdef _WIN64
     constexpr auto externalMemory = VK_KHR_EXTERNAL_MEMORY_WIN32_EXTENSION_NAME;
@@ -343,6 +344,7 @@ static bool createGraphicsDevice(IVulkanDevice& owner, VkPhysicalDevice device,
     if (hasExtension(externalMemory) && hasExtension(externalSemaphore)) {
         extensions.push_back(externalMemory);
         extensions.push_back(externalSemaphore);
+        externalMemoryEnabled = true;
         VkSemaphoreTypeCreateInfo timeline{
             .sType = VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO,
             .semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE,
@@ -407,6 +409,7 @@ static bool createGraphicsDevice(IVulkanDevice& owner, VkPhysicalDevice device,
         .sampledImageArrayDynamicIndexing = enabled.features.shaderSampledImageArrayDynamicIndexing != VK_FALSE,
         .fragmentShaderBarycentric = barycentrics.fragmentShaderBarycentric != VK_FALSE,
         .storageBuffer16BitAccess = enabled16.storageBuffer16BitAccess != VK_FALSE,
+        .externalMemory = externalMemoryEnabled,
         .cudaSemaphoreHandles = cudaSemaphoreHandles,
     };
     return true;
@@ -1199,6 +1202,9 @@ private:
         };
         guard_config("creating the compute device", vkCreateDevice(physical, &deviceInfo, nullptr, &vkDevice));
         this->features.storageBuffer16BitAccess = enabled16.storageBuffer16BitAccess != VK_FALSE;
+        this->features.externalMemory = std::ranges::any_of(extensions, [](const char* name) {
+            return std::string_view(name) == VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME;
+        });
         return true;
     }
 

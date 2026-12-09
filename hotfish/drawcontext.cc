@@ -476,6 +476,14 @@ public:
             if (vkQueueSubmit(device->vkGraphicsQueue(), 1, &consumeAcquire, VK_NULL_HANDLE) == VK_SUCCESS)
                 vkQueueWaitIdle(device->vkGraphicsQueue());
         }
+        // releaseFrame() hands this frame's descriptor pools to other contexts for reuse, so the GPU
+        // must be done with them. A lost device runs nothing, so a failed wait is safe to ignore.
+        if (submission) {
+            try {
+                submission->wait();
+            } catch (const std::exception&) {
+            }
+        }
         releaseFrame();
         vkDestroySemaphore(device->vkDevice, imageAvailableSemaphore, nullptr);
         vkFreeCommandBuffers(device->vkDevice, gfxCmdPool, 1, &renderCmdBuf);

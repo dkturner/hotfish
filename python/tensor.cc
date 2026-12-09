@@ -397,11 +397,8 @@ void bindTensor(py::module_& root) {
                                   DType dtype, py::object owner) {
         // The view owns a child group holding the import, so it lives as long as the view and its users.
         auto group = std::shared_ptr<ResourceGroup>(resources.cast<ResourceGroup&>().addResourceGroup());
-        auto* buffer = importCudaBuffer(*group, reinterpret_cast<const void*>(pointer));
-        const auto base = reinterpret_cast<std::uintptr_t>(findCudaAllocation(reinterpret_cast<const void*>(pointer))->base);
-        const auto offset = size_t(pointer - base);
-        auto view = py::cast(TensorView({buffer, offset, buffer->size() - offset}, std::move(shape),
-                                        std::move(strides), dtype));
+        const auto region = importCudaBuffer(*group, reinterpret_cast<const void*>(pointer));
+        auto view = py::cast(TensorView(region, std::move(shape), std::move(strides), dtype));
         auto import = py::capsule(new std::shared_ptr<ResourceGroup>(std::move(group)), [](void* group) {
             delete static_cast<std::shared_ptr<ResourceGroup>*>(group);
         });

@@ -141,6 +141,7 @@ public:
         bool sampledImageArrayDynamicIndexing = false;
         bool fragmentShaderBarycentric = false;
         bool storageBuffer16BitAccess = false;
+        bool externalMemory = false; ///< The platform's external memory extension is enabled.
         VkExternalSemaphoreHandleTypeFlags cudaSemaphoreHandles = 0;
     } features;
     virtual bool supportsCompute() const { return true; }
