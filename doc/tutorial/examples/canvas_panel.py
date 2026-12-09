@@ -13,12 +13,9 @@ def main():
     scene = pyscene.Scene()
     model = scene.load_wavefront_obj(TEAPOT)
 
-    render_pass = window.add_render_pass()
-    graph, teapot = scene.create_drawables(window, [model], render_pass)
-    scene_pass = render_pass.get_subpass(0)
-    layer, composite = render_pass.add_subpass(), render_pass.add_subpass()
+    graph, teapot = scene.create_drawables(window, [model])
     document = canvas.Canvas.load(Path(__file__).with_name("panel.xml"))
-    ui = canvas.CanvasRenderer(document, window, scene_pass, layer, composite)
+    ui = canvas.CanvasRenderer(document, graph)
     graph.camera((0, -49, 24), (0, 0, 0))
 
     playing = True

@@ -243,7 +243,7 @@ struct RenderGraphBuilder::impl {
 
     impl(Scene* scene) : build(scene) {}
 
-    void buildRenderPasses(RenderResources* g, RenderPass* attachToPass) {
+    void buildRenderPasses(RenderResources* g, RenderPass* attachToPass, Subpass* targetSubpass) {
         if (attachToPass)
             g->outputPass.renderPass = attachToPass;
         else
@@ -255,7 +255,7 @@ struct RenderGraphBuilder::impl {
         for (auto teq : build.techniques) {
             auto& subpass = g->outputPass.subpasses.emplace_back();
             subpass.subpassId = build.teqSubpassIds[teq];
-            subpass.subpass = renderPass->addSubpass();
+            subpass.subpass = targetSubpass ? targetSubpass : renderPass->addSubpass();
             auto pb = g->rg->addPipeline();
             pb->vertexShader(teq->shader(ShaderType::vertex));
             auto fallback = device ? _fallbackSceneFragment(*teq, *device, g->images.size()) : std::nullopt;
@@ -290,10 +290,10 @@ struct RenderGraphBuilder::impl {
         }
     }
 
-    void buildDefaultTechnique(RenderResources* g) {
+    void buildDefaultTechnique(RenderResources* g, Subpass* targetSubpass) {
         hf_dbg("rendergraph", "Generating default technique");
         auto& subpass = g->outputPass.subpasses.emplace_back();
-        subpass.subpass = g->outputPass.renderPass->addSubpass();
+        subpass.subpass = targetSubpass ? targetSubpass : g->outputPass.renderPass->addSubpass();
         auto pb = g->rg->addPipeline();
         pb->vertexShader(Shader(default_vert_spv_data, default_vert_spv_size));
         auto* device = dynamic_cast<IVulkanDevice*>(g->rg->ownerDevice());
@@ -426,7 +426,7 @@ struct RenderGraphBuilder::impl {
     }
 
     std::unique_ptr<RenderGraph> createRenderGraph(
-        ResourceGroup* parentResourceGroup, RenderPass* renderPass) {
+        ResourceGroup* parentResourceGroup, RenderPass* renderPass, Subpass* targetSubpass = nullptr) {
         auto rgImpl = std::make_unique<RenderGraph::impl>(parentResourceGroup);
         auto g = &rgImpl->resources;
         g->images.push_back(
@@ -434,9 +434,9 @@ struct RenderGraphBuilder::impl {
         for (auto img : build.images)
             g->images.push_back(g->rg->loadImage(img.data, img.size));
         buildBaseDescriptorSet(g);
-        buildRenderPasses(g, renderPass);
+        buildRenderPasses(g, renderPass, targetSubpass);
         if (build.requireDefaultTechnique)
-            buildDefaultTechnique(g);
+            buildDefaultTechnique(g, targetSubpass);
         auto bufs = buildBuffers(g);
         g->rigRanges = build.rigRanges;
         for (const auto& rig : build.rigs)
@@ -539,4 +539,9 @@ void RenderGraphBuilder::bindVertexTensor(Mesh* mesh, std::string_view attribute
 HOTFISH_PUBLIC std::unique_ptr<RenderGraph> RenderGraphBuilder::create(
     ResourceGroup* parentResourceGroup, RenderPass* renderPass) {
     return pImpl->createRenderGraph(parentResourceGroup, renderPass);
+}
+
+HOTFISH_PUBLIC std::unique_ptr<RenderGraph> RenderGraphBuilder::create(
+    ResourceGroup* parentResourceGroup, Subpass& subpass) {
+    return pImpl->createRenderGraph(parentResourceGroup, subpass.renderPass(), &subpass);
 }

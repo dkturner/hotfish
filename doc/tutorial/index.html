@@ -219,29 +219,22 @@ text:hover {
 </div>
 </section>
 <section class="lesson-section">
-  <h2>2. Decide where each image is drawn</h2>
-  <p>Picture the teapot printed on one sheet and the panel drawn on a transparent sheet above it. Hotfish draws each image into its own GPU <strong>attachment</strong>. A <strong>render pass</strong> names those images and lays out the ordered stages that use them. Each stage is a <strong>subpass</strong>.</p>
-  <ol class="data-flow" aria-label="Render pass subpasses in order">
-    <li><strong>1. Draw the scene</strong><span>Write the teapot’s colors to an image. A depth attachment keeps track of which surface is closest at each pixel.</span></li>
-    <li><strong>2. Draw the interface</strong><span>Write the panel, button, and text into a transparent image. Pixels outside the panel stay clear.</span></li>
-    <li><strong>3. Blend the images</strong><span>Read both images as input attachments. Blend their colors using the overlay’s opacity and write the result to the window image.</span></li>
-  </ol>
-  <p>The starter lets Hotfish pick a pass for one scene. Here you make a pass explicitly, add two more subpasses, and give all three to <code>CanvasRenderer</code>. It sets up the drawing rules and tells Vulkan when the outputs from one subpass are ready to read in the next.</p>
-  <p>For the attachment layouts and synchronization rules behind this, see the <a href="https://docs.vulkan.org/spec/latest/chapters/renderpass.html">Vulkan specification’s Render Pass chapter</a>.</p>
+  <h2>2. Set up the overlay</h2>
 <p>Create an empty <code>canvas_panel.py</code> beside the other files. Import Canvas support and reuse the model path and rotation helper from your first lesson.</p>
 <div class="code-block">
   <div class="code-bar"><span>canvas_panel.py</span><div class="code-actions"><button type="button" data-copy="canvas-start" hidden>Copy</button></div></div>
   <pre tabindex="0"><code id="canvas-start" class="language-python" data-source="examples/canvas_panel.py" data-start="from pathlib import Path" data-end="model = scene.load_wavefront_obj(TEAPOT)">Loading example code...</code></pre>
 </div>
-<p>Append the render pass setup inside <code>main()</code>, indented four spaces.</p>
+<p>Create the teapot drawable as in the first lesson. Load <code>panel.xml</code> and give the document and scene graph to <code>CanvasRenderer</code>. Append these lines inside <code>main()</code>, indented four spaces.</p>
   <div class="code-block">
   <div class="code-bar"><span>canvas_panel.py</span><div class="code-actions"><button type="button" data-copy="canvas-setup" hidden>Copy</button></div></div>
-  <pre tabindex="0"><code id="canvas-setup" class="language-python" data-source="examples/canvas_panel.py" data-start="render_pass = window.add_render_pass()" data-end="graph.camera((0, -49, 24), (0, 0, 0))">Loading example code...</code></pre>
+  <pre tabindex="0"><code id="canvas-setup" class="language-python" data-source="examples/canvas_panel.py" data-start="graph, teapot = scene.create_drawables(window, [model])" data-end="graph.camera((0, -49, 24), (0, 0, 0))">Loading example code...</code></pre>
 </div>
+<p>Canvas automatically overlays the scene drawn by the graph you created above. For finer control, you can choose the scene, layer, and composite subpasses yourself. See the <a href="../python/canvas.html">Canvas API reference</a>.</p>
 </section>
 <section class="lesson-section">
   <h2>3. Record the frame in order</h2>
-  <p><code>ui.update(frame, bindings)</code> reads events and fills the XML’s named fields for this frame. Draw the scene next. <code>ui.draw(frame)</code> records the layer and composite stages. The usual <code>DrawScope</code> presents the last image.</p>
+  <p><code>ui.update(frame, bindings)</code> reads input and updates the panel. Draw the teapot, then call <code>ui.draw(frame)</code> to put the panel on top. <code>DrawScope</code> presents the result at the end of the frame.</p>
 <p>Append this loop inside <code>main()</code> with the indentation shown. An empty <code>PropertyBag</code> is enough for a static panel.</p>
 <div class="code-block">
   <div class="code-bar"><span>canvas_panel.py</span><div class="code-actions"><button type="button" data-copy="canvas-record" hidden>Copy</button></div></div>

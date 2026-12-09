@@ -9,6 +9,12 @@ elements and their layout. The stylesheet controls appearance and interaction
 states. Positions are measured in the document’s coordinate system and are
 relative to each element’s parent.
 
+Create the scene graph first, then construct `CanvasRenderer(document, graph)`
+to append the overlay to its render pass. For direct drawing, construct
+`CanvasRenderer(document, window)` and attach graphics pipelines to
+`renderer.render_pass`. The explicit constructor accepts scene, layer, and
+composite subpasses for custom passes.
+
 Use `CanvasRenderer.update()` before drawing to deliver input and fill in
 values from a mapping or `PropertyBag`. Draw the scene, then call
 `CanvasRenderer.draw()` to record the overlay and blend it over the scene.

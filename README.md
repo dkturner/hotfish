@@ -300,6 +300,25 @@ The copy ends the active pass. You can record a Hotfish tensor program or start 
 
 The same offscreen capture works in `DrawScope(window)` for applications that also present to a display. Create the window with `direct.Window(...)` and allocate the capture resources on that window or one of its resource groups.
 
+## Canvas overlays on a window
+
+With a scene graph, create the graph first and pass it to `canvas.CanvasRenderer(document, graph)` before drawing. Canvas appends its layer and composite after the graph's final scene subpass.
+
+`canvas.CanvasRenderer(document, window)` creates the scene, Canvas layer, and composite subpasses. Attach a configured graphics pipeline to `ui.render_pass` to draw into the scene subpass. Binding that pipeline selects the subpass for direct draw commands.
+
+```python
+ui = canvas.CanvasRenderer(document, window)
+pipeline = pipeline_builder.attach(ui.render_pass)
+
+with direct.DrawScope(window) as frame:
+    ui.update(frame, bindings)
+    frame.pipeline(pipeline)
+    frame.draw_vertices(3)
+    ui.draw(frame)
+```
+
+Set `multisample_level` on the renderer to enable MSAA. Use `ui.scene_subpass` to set the scene clear color before rendering, or pass your own scene, layer, and composite subpasses for a custom render pass. The C++ equivalents are `CanvasRenderer(document, window)`, `renderPass()`, and `sceneSubpass()`.
+
 ## Canvas fonts
 
 See the [Canvas CSS reference][canvas-css] for supported selectors and style properties.
@@ -325,7 +344,7 @@ document.add_font("Interface Serif", "MyFont.png", "MyFont.json")
 with open("Mono.png", "rb") as atlas, open("Mono.json", encoding="utf-8") as metrics:
     document.add_font("Interface Mono", atlas, metrics)
 
-ui = canvas.CanvasRenderer(document, window, scene_pass, layer, composite)
+ui = canvas.CanvasRenderer(document, window)
 ```
 
 ```css

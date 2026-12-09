@@ -7,6 +7,7 @@
 #include "common.hpp"
 
 #include <hotfish/color.hpp>
+#include <hotfish/scenegraph.hpp>
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
@@ -1990,6 +1991,11 @@ void Canvas::addFont(std::string_view family, std::istream& atlasImage, std::ist
 }
 
 struct CanvasRenderer::Impl {
+    struct Subpasses {
+        Subpass& scene;
+        Subpass& layer;
+        Subpass& output;
+    };
     struct Slot {
         std::unique_ptr<ResourceGroup> resources;
         Buffer* vertices = nullptr;
@@ -2006,6 +2012,7 @@ struct CanvasRenderer::Impl {
     std::unique_ptr<ResourceGroup> resources;
     Fonts fonts;
     Window* window;
+    Subpass* sceneSubpass;
     int samples;
     std::vector<Slot> slots;
     Pipeline *layerPipeline, *compositePipeline;
@@ -2028,11 +2035,31 @@ struct CanvasRenderer::Impl {
     bool haveLayout = false;
     bool hasGrid = false;
 
-    Impl(const Canvas& canvas, ResourceGroup& owner, Subpass& scene, Subpass& layer, Subpass& output,
+    static Subpasses makeSubpasses(ResourceGroup& group, int multisampleLevel) {
+        auto* pass = group.addRenderPass(multisampleLevel);
+        return {*pass->addSubpass(), *pass->addSubpass(), *pass->addSubpass()};
+    }
+
+    static Subpasses makeSubpasses(ResourceGroup&, Subpass* scene) {
+        auto* pass = scene->renderPass();
+        if (pass->finalized())
+            throw std::invalid_argument("create CanvasRenderer before drawing or finalizing the render graph's pass");
+        if (pass->getSubpass(-1) != scene)
+            throw std::invalid_argument("the render graph's last scene subpass must end the pass before adding Canvas");
+        return {*scene, *pass->addSubpass(), *pass->addSubpass()};
+    }
+
+    static Subpasses makeSubpasses(ResourceGroup&, Subpasses subpasses) { return subpasses; }
+
+    template <typename Target>
+    Impl(const Canvas& canvas, ResourceGroup& owner, Target target,
          const std::shared_ptr<const FontData>& defaultData = {})
         : canvas(canvas), resources(owner.addResourceGroup()), fonts(*resources, defaultData),
-          window(owner.window()), samples(scene.renderPass()->sampleCount()), slots(owner.ownerDevice()->frameSlotCount()) {
+          window(owner.window()), slots(owner.ownerDevice()->frameSlotCount()) {
+        auto [scene, layer, output] = makeSubpasses(*resources, target);
+        sceneSubpass = &scene;
         auto* pass = scene.renderPass();
+        samples = pass->sampleCount();
         if (pass != layer.renderPass() || pass != output.renderPass() ||
             scene.index() + 1 != layer.index() || layer.index() + 1 != output.index())
             throw std::invalid_argument("Canvas needs consecutive scene, layer and composite subpasses");
@@ -2671,21 +2698,51 @@ struct CanvasRenderer::Impl {
     }
 };
 
+CanvasRenderer::CanvasRenderer(const Canvas& canvas, scene::RenderGraph& graph)
+    : impl(std::make_unique<Impl>(canvas, graph.resourceGroup(), &graph.lastSceneSubpass())) {}
+
+CanvasRenderer::CanvasRenderer(const Canvas& canvas, scene::RenderGraph& graph, const std::filesystem::path& atlasImage,
+                               const std::filesystem::path& atlasMetrics)
+    : impl(std::make_unique<Impl>(canvas, graph.resourceGroup(), &graph.lastSceneSubpass(),
+                                 loadFont(atlasImage, atlasMetrics))) {}
+
+CanvasRenderer::CanvasRenderer(const Canvas& canvas, scene::RenderGraph& graph, std::istream& atlasImage,
+                               std::istream& atlasMetrics)
+    : impl(std::make_unique<Impl>(canvas, graph.resourceGroup(), &graph.lastSceneSubpass(),
+                                 loadFont(atlasImage, atlasMetrics))) {}
+
+CanvasRenderer::CanvasRenderer(const Canvas& canvas, Window& window, int multisampleLevel)
+    : impl(std::make_unique<Impl>(canvas, window, multisampleLevel)) {}
+
+CanvasRenderer::CanvasRenderer(const Canvas& canvas, Window& window, const std::filesystem::path& atlasImage,
+                               const std::filesystem::path& atlasMetrics, int multisampleLevel)
+    : impl(std::make_unique<Impl>(canvas, window, multisampleLevel, loadFont(atlasImage, atlasMetrics))) {}
+
+CanvasRenderer::CanvasRenderer(const Canvas& canvas, Window& window, std::istream& atlasImage,
+                               std::istream& atlasMetrics, int multisampleLevel)
+    : impl(std::make_unique<Impl>(canvas, window, multisampleLevel, loadFont(atlasImage, atlasMetrics))) {}
+
 CanvasRenderer::CanvasRenderer(const Canvas& canvas, ResourceGroup& resources, Subpass& scene,
                                Subpass& layer, Subpass& destination)
-    : impl(std::make_unique<Impl>(canvas, resources, scene, layer, destination)) {}
+    : impl(std::make_unique<Impl>(canvas, resources, Impl::Subpasses{scene, layer, destination})) {}
 
 CanvasRenderer::CanvasRenderer(const Canvas& canvas, ResourceGroup& resources, Subpass& scene,
                                Subpass& layer, Subpass& destination, const std::filesystem::path& atlasImage,
                                const std::filesystem::path& atlasMetrics)
-    : impl(std::make_unique<Impl>(canvas, resources, scene, layer, destination, loadFont(atlasImage, atlasMetrics))) {}
+    : impl(std::make_unique<Impl>(canvas, resources, Impl::Subpasses{scene, layer, destination},
+                                 loadFont(atlasImage, atlasMetrics))) {}
 
 CanvasRenderer::CanvasRenderer(const Canvas& canvas, ResourceGroup& resources, Subpass& scene,
                                Subpass& layer, Subpass& destination, std::istream& atlasImage,
                                std::istream& atlasMetrics)
-    : impl(std::make_unique<Impl>(canvas, resources, scene, layer, destination, loadFont(atlasImage, atlasMetrics))) {}
+    : impl(std::make_unique<Impl>(canvas, resources, Impl::Subpasses{scene, layer, destination},
+                                 loadFont(atlasImage, atlasMetrics))) {}
 
 CanvasRenderer::~CanvasRenderer() = default;
+
+RenderPass* CanvasRenderer::renderPass() const { return sceneSubpass()->renderPass(); }
+
+Subpass* CanvasRenderer::sceneSubpass() const { return impl->sceneSubpass; }
 
 void CanvasRenderer::update(DrawContext& frame, const PropertyValue& object, const InputBindings& bindings) {
     impl->update(frame, object, bindings);

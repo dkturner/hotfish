@@ -5,6 +5,7 @@
 #include "bindings.hpp"
 
 #include <hotfish/canvas.hpp>
+#include <hotfish/scenegraph.hpp>
 #include <pybind11/functional.h>
 #include <pybind11/stl.h>
 #include <pybind11/stl/filesystem.h>
@@ -202,21 +203,27 @@ void withFontSources(const py::object& image, const py::object& metrics, Load&& 
 
 class PythonCanvasRenderer {
 public:
+    PythonCanvasRenderer(const Canvas& canvas, scene::RenderGraph& graph,
+                         const py::object& atlasImage, const py::object& atlasMetrics)
+        : device(graph.ownerDevice()), renderer(withDefaultFont(atlasImage, atlasMetrics, [&](auto&&... sources) {
+            return std::make_unique<CanvasRenderer>(canvas, graph, sources...);
+        })) {}
+
+    PythonCanvasRenderer(const Canvas& canvas, Window& window, int multisampleLevel,
+                         const py::object& atlasImage, const py::object& atlasMetrics)
+        : device(&window), renderer(withDefaultFont(atlasImage, atlasMetrics, [&](auto&&... sources) {
+            return std::make_unique<CanvasRenderer>(canvas, window, sources..., multisampleLevel);
+        })) {}
+
     PythonCanvasRenderer(const Canvas& canvas, ResourceGroup& resources, Subpass& scene,
                          Subpass& layer, Subpass& destination,
                          const py::object& atlasImage, const py::object& atlasMetrics)
-        : device(resources.ownerDevice()) {
-        if (atlasImage.is_none() != atlasMetrics.is_none())
-            throw py::value_error("a custom font requires both an atlas image and its metrics");
-        if (atlasImage.is_none()) {
-            renderer = std::make_unique<CanvasRenderer>(canvas, resources, scene, layer, destination);
-        } else {
-            withFontSources(atlasImage, atlasMetrics, [&](auto&& image, auto&& metrics) {
-                renderer = std::make_unique<CanvasRenderer>(canvas, resources, scene, layer, destination,
-                                                           image, metrics);
-            });
-        }
-    }
+        : device(resources.ownerDevice()), renderer(withDefaultFont(atlasImage, atlasMetrics, [&](auto&&... sources) {
+            return std::make_unique<CanvasRenderer>(canvas, resources, scene, layer, destination, sources...);
+        })) {}
+
+    RenderPass* renderPass() const { return renderer->renderPass(); }
+    Subpass* sceneSubpass() const { return renderer->sceneSubpass(); }
 
     void update(PythonDrawContext& frame, py::object values, py::object events) {
         PythonBindings bindings{std::move(values), std::move(events)};
@@ -229,6 +236,20 @@ public:
     void draw(PythonDrawContext& frame) { renderer->draw(frame.get(device)); }
 
 private:
+    template <typename Factory>
+    static std::unique_ptr<CanvasRenderer> withDefaultFont(const py::object& atlasImage,
+                                                           const py::object& atlasMetrics, Factory&& create) {
+        if (atlasImage.is_none() != atlasMetrics.is_none())
+            throw py::value_error("a custom font requires both an atlas image and its metrics");
+        if (atlasImage.is_none())
+            return create();
+        std::unique_ptr<CanvasRenderer> result;
+        withFontSources(atlasImage, atlasMetrics, [&](auto&& image, auto&& metrics) {
+            result = create(image, metrics);
+        });
+        return result;
+    }
+
     Device* device;
     std::unique_ptr<CanvasRenderer> renderer;
 };
@@ -536,6 +557,18 @@ void bindCanvas(py::module_& root) {
        py::arg("position"), py::arg("list_binding") = "", Policy::reference_internal);
 
     py::class_<PythonCanvasRenderer>(module, "CanvasRenderer", HF_DOC(hotfish::canvas::CanvasRenderer))
+        .def(py::init<const Canvas&, scene::RenderGraph&, const py::object&, const py::object&>(),
+             "Append Canvas to the render graph's last scene subpass. Construct before drawing the graph.",
+             py::arg("canvas"), py::arg("graph"), py::kw_only(),
+             py::arg("atlas_image") = py::none(), py::arg("atlas_metrics") = py::none(),
+             py::keep_alive<1, 2>(), py::keep_alive<1, 3>())
+        .def(py::init<const Canvas&, Window&, int, const py::object&, const py::object&>(),
+             "Create the scene, Canvas layer, and composite subpasses for a window. "
+             "Attach a graphics pipeline to render_pass to draw into the scene subpass.",
+             py::arg("canvas"), py::arg("window"), py::kw_only(),
+             py::arg("multisample_level") = int(MSAA_NONE),
+             py::arg("atlas_image") = py::none(), py::arg("atlas_metrics") = py::none(),
+             py::keep_alive<1, 2>(), py::keep_alive<1, 3>())
         .def(py::init<const Canvas&, ResourceGroup&, Subpass&, Subpass&, Subpass&,
                       const py::object&, const py::object&>(),
              "Use the built-in Open Sans atlas by default. Supply a pair of paths or readable streams "
@@ -544,6 +577,10 @@ void bindCanvas(py::module_& root) {
              py::arg("atlas_image") = py::none(), py::arg("atlas_metrics") = py::none(),
              py::keep_alive<1, 2>(), py::keep_alive<1, 3>(), py::keep_alive<1, 4>(),
              py::keep_alive<1, 5>(), py::keep_alive<1, 6>())
+        .def_property_readonly("render_pass", &PythonCanvasRenderer::renderPass,
+             HF_DOC(hotfish::canvas::CanvasRenderer::renderPass), Policy::reference_internal)
+        .def_property_readonly("scene_subpass", &PythonCanvasRenderer::sceneSubpass,
+             HF_DOC(hotfish::canvas::CanvasRenderer::sceneSubpass), Policy::reference_internal)
         .def("update", &PythonCanvasRenderer::update, py::arg("frame"), py::arg("bindings") = py::none(),
              py::arg("events") = py::none(),
              "Process pointer and keyboard input and evaluate bindings for this frame.\n\n"

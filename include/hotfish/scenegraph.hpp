@@ -22,6 +22,7 @@
 #include <hotfish/tensor.hpp>
 
 namespace hotfish {
+namespace canvas { class CanvasRenderer; }
 namespace scene {
 
 /// @brief Get the @ref hotfish::DTypeVec equivalent to a @ref hotfish::GLSLType
@@ -277,6 +278,8 @@ public:
 
     /// @brief Hotfish window this render graph is associated with
     HOTFISH_PUBLIC Window* window() const;
+    /// The device that owns this render graph.
+    HOTFISH_PUBLIC Device* ownerDevice() const;
     /// @brief Retrieve a drawable by its ID
     HOTFISH_PUBLIC Drawable* drawable(drawable_id node);
     /// @brief Get an animation by its ID
@@ -368,6 +371,10 @@ public:
 private:
     friend class RenderGraphBuilder;
     friend class Drawable;
+    friend class hotfish::canvas::CanvasRenderer;
+
+    ResourceGroup& resourceGroup() const;
+    Subpass& lastSceneSubpass() const;
 
     struct impl;
     std::unique_ptr<impl> pImpl;
@@ -396,6 +403,8 @@ public:
     /// @brief Create a render graph attached to a specific resource group and (optionally) render pass
     std::unique_ptr<RenderGraph> HOTFISH_PUBLIC create(
         ResourceGroup* resourceGroup, RenderPass* renderPass = nullptr);
+    /// Create a render graph whose graphics pipelines all draw into the given subpass.
+    std::unique_ptr<RenderGraph> HOTFISH_PUBLIC create(ResourceGroup* resourceGroup, Subpass& subpass);
     /// @brief Create a drawable from a scene node and its descendants
     drawable_id HOTFISH_PUBLIC addDrawable(SceneNode* node);
     /// @brief Add a collection of drawables from scene nodes, returning their IDs

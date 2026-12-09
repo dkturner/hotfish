@@ -17,6 +17,8 @@
 #include <unordered_map>
 #include <variant>
 
+namespace hotfish::scene { class RenderGraph; }
+
 namespace hotfish::canvas {
 
 /// How virtual coordinates are fitted to the window.
@@ -386,9 +388,29 @@ struct PlotSeries final : Node {
     void accept(NodeVisitor& visitor) const override { visitor.visit(*this); }
 };
 
-/// GPU renderer for a Canvas. Subpasses are declared before rendering starts.
+/// GPU renderer for a Canvas. It can create a window pass or use application-supplied subpasses.
 class CanvasRenderer {
 public:
+    /// Append Canvas layer and composite subpasses after the graph's final scene subpass.
+    /// Keep the graph alive and create the renderer before drawing the pass.
+    HOTFISH_PUBLIC CanvasRenderer(const Canvas& canvas, scene::RenderGraph& graph);
+    /// Append Canvas to a render graph and load the default font from files.
+    HOTFISH_PUBLIC CanvasRenderer(const Canvas& canvas, scene::RenderGraph& graph,
+                                  const std::filesystem::path& atlasImage,
+                                  const std::filesystem::path& atlasMetrics);
+    /// Append Canvas to a render graph and read the default font from streams.
+    HOTFISH_PUBLIC CanvasRenderer(const Canvas& canvas, scene::RenderGraph& graph,
+                                  std::istream& atlasImage, std::istream& atlasMetrics);
+    /// Create a window pass with scene, Canvas layer, and composite subpasses.
+    /// Attach scene pipelines to renderPass() to use the first subpass.
+    HOTFISH_PUBLIC CanvasRenderer(const Canvas& canvas, Window& window, int multisampleLevel = MSAA_NONE);
+    /// Create a window pass and use a font atlas and metrics from files.
+    HOTFISH_PUBLIC CanvasRenderer(const Canvas& canvas, Window& window,
+                                  const std::filesystem::path& atlasImage,
+                                  const std::filesystem::path& atlasMetrics, int multisampleLevel = MSAA_NONE);
+    /// Create a window pass and read the default font's atlas and metrics from streams.
+    HOTFISH_PUBLIC CanvasRenderer(const Canvas& canvas, Window& window,
+                                  std::istream& atlasImage, std::istream& atlasMetrics, int multisampleLevel = MSAA_NONE);
     /// The layer is cleared to transparent black. The destination composites
     /// the layer over the scene. All three subpasses belong to the same pass.
     /// Uses the built-in Open Sans Regular atlas.
@@ -405,6 +427,12 @@ public:
                                   std::istream& atlasImage, std::istream& atlasMetrics);
     /// Release the renderer's GPU resources when outstanding draws no longer need them.
     HOTFISH_PUBLIC ~CanvasRenderer();
+
+    /// Get the render pass shared by the scene and Canvas. For an automatic window pass,
+    /// a pipeline attached to this pass draws into the scene subpass.
+    HOTFISH_PUBLIC RenderPass* renderPass() const;
+    /// Get the scene subpass that Canvas composites over.
+    HOTFISH_PUBLIC Subpass* sceneSubpass() const;
 
     /// Process pointer and keyboard input and evaluate bindings for this frame.
     /// @param frame Drawing context for the frame to update.

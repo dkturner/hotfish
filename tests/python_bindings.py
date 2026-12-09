@@ -1886,9 +1886,29 @@ def render():
     else:
         raise AssertionError("a presented frame accepted drawing commands")
 
+    overlay = canvas.parse_xml("<canvas vsize='320,180'><rectangle position='20,20' size='80,40'/></canvas>",
+                               "rectangle { background: #ff0000; }")
+    image_path = FONTS / "OpenSans-Regular.png"
+    metrics_path = FONTS / "OpenSans-Regular.json"
+    for ui in (canvas.CanvasRenderer(overlay, window),
+               canvas.CanvasRenderer(overlay, window, multisample_level=direct.MultisampleLevel.X4,
+                                     atlas_image=io.BytesIO(image_path.read_bytes()),
+                                     atlas_metrics=io.StringIO(metrics_path.read_text()))):
+        assert ui.render_pass.subpass_count() == 3
+        assert ui.render_pass.get_subpass(0) is ui.scene_subpass
+        assert not ui.render_pass.finalized()
+        direct_draw = fullscreen_pipeline(holder, ui.render_pass, FULLSCREEN_VERTEX, FRAGMENT)
+        assert direct_draw.render_pass() is ui.render_pass
+        window.poll_events()
+        with direct.DrawScope(window) as frame:
+            ui.update(frame)
+            frame.pipeline(direct_draw)
+            frame.draw_vertices(3)
+            ui.draw(frame)
+    window.wait_idle()
+
     scene = pyscene.Scene()
     mesh = scene.load_wavefront_obj(ASSETS / "teapot.obj")["Teapot01"]
-    scene_pass = holder.add_render_pass(direct.MultisampleLevel.X4)
     source = mesh.get_vertex_stream("position").read()
     shape = (len(source) // 12, 3)
     positions = tensor.Tensor(holder, shape)
@@ -1933,17 +1953,21 @@ def render():
     builder.bind_vertex_buffer(mesh, "normal", normal_tensor.view)
     normal_owner = weakref.ref(normal_tensor)
     del normal_tensor
-    graph = builder.create(holder, scene_pass)
-    wireframe_drawable = graph.drawable(wireframe_id)
-    drawable = graph.drawable(drawable_id)
-    graph.camera((0, -30, 20), (0, 0, 0))
-    layer, destination = scene_pass.add_subpass(), scene_pass.add_subpass()
     document = canvas.Canvas.load(ASSETS / "canvas-ui.xml")
     document.add_text_input("teapot.name", (30, 820), (240, 40), placeholder="Name")
     image = FONTS / "OpenSans-Regular.png"
     metrics = FONTS / "OpenSans-Regular.json"
-    ui = canvas.CanvasRenderer(document, holder, scene_pass.get_subpass(layer.index() - 1), layer, destination,
+    graph = builder.create(holder)
+    ui = canvas.CanvasRenderer(document, graph,
                                atlas_image=io.BytesIO(image.read_bytes()), atlas_metrics=io.StringIO(metrics.read_text()))
+    assert ui.scene_subpass.index() == 1
+    assert ui.render_pass.subpass_count() == 4
+    with check.assertRaisesRegex(ValueError, "last scene subpass must end the pass"):
+        canvas.CanvasRenderer(document, graph)
+    assert ui.render_pass.subpass_count() == 4
+    wireframe_drawable = graph.drawable(wireframe_id)
+    drawable = graph.drawable(drawable_id)
+    graph.camera((0, -30, 20), (0, 0, 0))
     document.add_font("Sample Face", io.BytesIO(image.read_bytes()), io.BytesIO(metrics.read_bytes()))
     document.style.font_families = ["Sample Face"]
     del document, graph, builder, scene, mesh

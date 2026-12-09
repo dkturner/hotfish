@@ -180,7 +180,22 @@ size_t RenderGraph::rigCount(drawable_id id) const {
 }
 
 HOTFISH_PUBLIC Window* RenderGraph::window() const {
-    return pImpl->resources.rg->window();
+    return resourceGroup().window();
+}
+
+Device* RenderGraph::ownerDevice() const {
+    return resourceGroup().ownerDevice();
+}
+
+ResourceGroup& RenderGraph::resourceGroup() const {
+    return *pImpl->resources.rg;
+}
+
+Subpass& RenderGraph::lastSceneSubpass() const {
+    const auto& subpasses = pImpl->resources.outputPass.subpasses;
+    if (subpasses.empty())
+        throw std::invalid_argument("the render graph has no scene subpass");
+    return *subpasses.back().subpass;
 }
 
 HOTFISH_PUBLIC void RenderGraph::worldRay(WindowCoordinate coord,

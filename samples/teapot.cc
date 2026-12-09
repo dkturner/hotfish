@@ -219,7 +219,12 @@ int main([[maybe_unused]] int argc, [[maybe_unused]] char** argv) {
     auto tex = db->addTexture(teximg);
     auto ds = db->create();
 
+#ifdef HOTFISH_CANVAS_SAMPLE
+    CanvasRenderer ui(*canvas, *app, hotfish::MSAA_8X);
+    auto renderPass = ui.renderPass();
+#else
     auto renderPass = app->addRenderPass(hotfish::MSAA_8X);
+#endif
     auto pb = app->addPipeline();
     try {
         pb->vertexShader(vertexShaderCode);
@@ -250,10 +255,6 @@ int main([[maybe_unused]] int argc, [[maybe_unused]] char** argv) {
     auto floorPipeline = pb->attach(renderPass);
 
 #ifdef HOTFISH_CANVAS_SAMPLE
-    auto layer = renderPass->addSubpass();
-    auto composite = renderPass->addSubpass();
-    CanvasRenderer ui(*canvas, *app, *renderPass->getSubpass(0), *layer, *composite);
-
     std::vector<PropertyBag> prices;
     for (auto point : {std::pair{0, 287}, {76, 266}, {152, 294}, {228, 218}, {304, 239},
                        {380, 151}, {456, 180}, {532, 93}, {608, 42}})

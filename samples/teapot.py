@@ -186,8 +186,13 @@ if __name__ == "__main__":
     ubo = dsb.add_uniform(Uniforms)
     dsb.add_texture(texture)
     ds = dsb.create()
-    rp = window.add_render_pass(MultisampleLevel.X8)
-    scene_pass = rp.add_subpass()
+    if args.canvas:
+        document = canvas.Canvas.load(assets / "canvas-ui.xml")
+        ui = canvas.CanvasRenderer(document, window, multisample_level=MultisampleLevel.X8)
+        rp = ui.render_pass
+    else:
+        ui = None
+        rp = window.add_render_pass(MultisampleLevel.X8)
     plb = window.add_pipeline()
     plb.vertex_shader(TEAPOT_VERTEX_SHADER)
     plb.fragment_shader(TEAPOT_FRAG_SHADER)
@@ -198,12 +203,12 @@ if __name__ == "__main__":
         plb.add_vertex_binding(location, attribute.type, [attribute.nelems])
         vertex_streams.append(mesh.get_vertex_stream(name))
     plb.add_descriptor_set(ds)
-    teapotPipeline = plb.attach(scene_pass)
+    teapotPipeline = plb.attach(rp)
     plb = window.add_pipeline()
     plb.vertex_shader(FLOOR_VERTEX_SHADER)
     plb.fragment_shader(FLOOR_FRAG_SHADER)
     plb.add_descriptor_set(ds)
-    floorPipeline = plb.attach(scene_pass)
+    floorPipeline = plb.attach(rp)
     indices = mesh.get_index_stream()
     vertex_size = sum(stream.bytes_remaining() for stream in vertex_streams)
     buf = window.allocate_buffer(vertex_size + indices.bytes_remaining())
@@ -214,10 +219,7 @@ if __name__ == "__main__":
         offset += buf.set_data(offset, stream)
     buf.set_data(vertex_size, indices)
 
-    ui = None
-    if args.canvas:
-        document = canvas.Canvas.load(assets / "canvas-ui.xml")
-        ui = canvas.CanvasRenderer(document, window, scene_pass, rp.add_subpass(), rp.add_subpass())
+    if ui is not None:
         teapot = {
             "name": "Rotating Teapot",
             "price": [{"x": x, "y": y} for x, y in (

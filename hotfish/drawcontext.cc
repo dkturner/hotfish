@@ -303,6 +303,7 @@ public:
                                   std::vector<VkCommandBuffer>(pass->subpassCount(), VK_NULL_HANDLE), {}, {}});
         commands.emplace_back(recordedPasses.size() - 1);
         this->currentPass = pass;
+        currentSubpass = 0;
         graphicsBindings.clear();
         graphicsBindings.resize(pass->subpassCount());
     }

@@ -321,7 +321,10 @@ void bindScene(py::module_& root) {
                 requireSameScene(scene, *node);
                 ids.push_back(builder->addDrawable(node));
             }
-            auto native = builder->create(&resources.cast<ResourceGroup&>(), pass.cast<RenderPass*>());
+            auto* group = &resources.cast<ResourceGroup&>();
+            auto native = py::isinstance<Subpass>(pass)
+                ? builder->create(group, pass.cast<Subpass&>())
+                : builder->create(group, pass.cast<RenderPass*>());
             auto* renderGraph = native.get();
             auto owner = py::cast(std::move(native));
             py::detail::keep_alive_impl(owner, self);
@@ -333,7 +336,9 @@ void bindScene(py::module_& root) {
             for (std::size_t i = 0; i < ids.size(); ++i)
                 result[i + 1] = py::cast(renderGraph->drawable(ids[i]), Policy::reference_internal, owner);
             return result;
-        }, "Create a render graph and drawables for the given nodes. The result is a tuple starting with the render graph, followed by one drawable per node.", py::arg("resource_group").none(false), py::arg("nodes"), py::arg("render_pass") = py::none());
+        }, "Create a render graph followed by one drawable per node. An optional RenderPass receives new scene "
+           "subpasses. Pass a Subpass to draw the entire scene into it.",
+           py::arg("resource_group").none(false), py::arg("nodes"), py::arg("render_pass") = py::none());
 
     node
         .def_readwrite("name", &SceneNode::name, HF_DOC(hotfish::scene::SceneNode::name))
@@ -466,9 +471,14 @@ void bindScene(py::module_& root) {
              HF_DOC(hotfish::scene::RenderGraphBuilder::animateVertexAttribute),
              py::arg("mesh").none(false), py::arg("attribute"), py::arg("asynchronous") = false,
              py::keep_alive<1, 2>())
-        .def("create", &RenderGraphBuilder::create,
-             HF_DOC(hotfish::scene::RenderGraphBuilder::create), py::arg("resource_group").none(false),
-             py::arg("render_pass") = nullptr, py::keep_alive<0, 1>(), py::keep_alive<0, 2>(), py::keep_alive<0, 3>());
+        .def("create", py::overload_cast<ResourceGroup*, RenderPass*>(&RenderGraphBuilder::create),
+             HF_DOC(hotfish::scene::RenderGraphBuilder::create, "(ResourceGroup*,RenderPass*)"),
+             py::arg("resource_group").none(false), py::arg("render_pass") = nullptr,
+             py::keep_alive<0, 1>(), py::keep_alive<0, 2>(), py::keep_alive<0, 3>())
+        .def("create", py::overload_cast<ResourceGroup*, Subpass&>(&RenderGraphBuilder::create),
+             HF_DOC(hotfish::scene::RenderGraphBuilder::create, "(ResourceGroup*,Subpass&)"),
+             py::arg("resource_group").none(false), py::arg("subpass").none(false),
+             py::keep_alive<0, 1>(), py::keep_alive<0, 2>(), py::keep_alive<0, 3>());
     graph
         .def("window", &RenderGraph::window, HF_DOC(hotfish::scene::RenderGraph::window), Policy::reference)
         .def("drawable", &RenderGraph::drawable,
