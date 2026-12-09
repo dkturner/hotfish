@@ -22,9 +22,23 @@ foreach(TEST IN LISTS test_LIST)
     target_include_directories(${TEST}_tests PRIVATE ${PROJECT_SOURCE_DIR}/../include)
     set_target_properties(${TEST}_tests PROPERTIES CXX_STANDARD 20)
     target_link_libraries(${TEST}_tests PRIVATE hotfish)
-    add_test(NAME ${TEST}_tests COMMAND ${TEST}_tests)
+    if("${TEST}" STREQUAL "tensor_program")
+        set(test_cases)
+        foreach(group IN ITEMS autodiff joints plane_friction sdf_friction execution)
+            set(test_case tensor_program_tests_${group})
+            add_test(NAME ${test_case} COMMAND tensor_program_tests ${group})
+            list(APPEND test_cases ${test_case})
+        endforeach()
+        set_tests_properties(${test_cases} PROPERTIES
+            SKIP_RETURN_CODE 77
+            TIMEOUT 30
+            FAIL_REGULAR_EXPRESSION "Validation Error|VUID|SYNC-HAZARD")
+    else()
+        set(test_cases ${TEST}_tests)
+        add_test(NAME ${TEST}_tests COMMAND ${TEST}_tests)
+    endif()
     if(WIN32)
-        set_tests_properties(${TEST}_tests PROPERTIES
+        set_tests_properties(${test_cases} PROPERTIES
             ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:hotfish>")
     endif()
 endforeach()
@@ -51,11 +65,6 @@ set_tests_properties(resource_lifetime_tests PROPERTIES
     SKIP_RETURN_CODE 77
     TIMEOUT 30
     FAIL_REGULAR_EXPRESSION "Validation Error")
-
-set_tests_properties(tensor_program_tests PROPERTIES
-    SKIP_RETURN_CODE 77
-    TIMEOUT 30
-    FAIL_REGULAR_EXPRESSION "Validation Error|VUID|SYNC-HAZARD")
 
 if(TARGET cloth)
     add_test(NAME cloth_collision_tests COMMAND cloth --test-collision)
