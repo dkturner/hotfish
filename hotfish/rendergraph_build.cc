@@ -53,6 +53,7 @@ struct BuildGeometry {
         Technique* technique;
         Material* material;
         int rig = -1;
+        glm::mat4 model{1.0f};
     };
 
     BuildGeometry(RenderGraphBuildData& build)
@@ -107,31 +108,28 @@ struct BuildGeometry {
             auto draw = it->accept<BakedCommandId>(*this, applied);
             if (draw != nodraw) stateKids.push_back(draw);
         }
-        if (container->actions().size() > 0)
-            stateKids.push_back(nodraw);
-        uint32_t state_start = build.childLists.size();
-        build.childLists.insert(build.childLists.end(), stateKids.begin(), stateKids.end());
-        uint32_t state_n = build.childLists.size() - state_start;
         std::vector<BakedCommandId> actionKids;
         for (auto it : container->actions()) {
             BuildState childState(applied);
             auto draw = it->accept<BakedCommandId>(*this, childState);
             if (draw != nodraw) actionKids.push_back(draw);
         }
-        uint32_t action_start = build.childLists.size();
-        build.childLists.insert(build.childLists.end(), actionKids.begin(), actionKids.end());
-        uint32_t action_n = build.childLists.size() - action_start;
-        if (action_n > 0) {
-            auto action_id = build.bakeCommand(DrawList::BakedState{{action_start, action_n}});
-            build.childLists[state_start + state_n - 1] = action_id;
+        if (!actionKids.empty()) {
+            const auto actionStart = uint32_t(build.childLists.size());
+            build.childLists.insert(build.childLists.end(), actionKids.begin(), actionKids.end());
+            stateKids.push_back(build.bakeCommand(DrawList::BakedState{{actionStart, uint32_t(actionKids.size())}}));
         }
-        return build.bakeCommand(DrawSharedStateList::BakedState{{state_start, state_n}});
+        if (stateKids.empty())
+            return nodraw;
+        const auto stateStart = uint32_t(build.childLists.size());
+        build.childLists.insert(build.childLists.end(), stateKids.begin(), stateKids.end());
+        return build.bakeCommand(DrawSharedStateList::BakedState{{stateStart, uint32_t(stateKids.size())}});
     }
 
     BakedCommandId visit(Transform* transform, BuildState& pcs) {
-        return build.bakeCommand(DrawTransform::BakedState {
-            transform->get<glm::mat4>()
-        });
+        const auto local = transform->get<glm::mat4>();
+        pcs.model *= local;
+        return build.bakeCommand(DrawTransform::BakedState{local});
     }
 
     BakedCommandId visit(Texture* texture, BuildState& pcs) {
@@ -223,6 +221,11 @@ struct BuildGeometry {
         int mi = build.materialIndex(mat);
         int subpassId = build.subpassId(mat->technique());
         return build.bakeCommand(DrawHorizon::BakedState{subpassId});
+    }
+
+    BakedCommandId visit(Light* light, BuildState& pcs) {
+        build.lights.emplace_back(*light, pcs.model);
+        return nodraw;
     }
 };
 
@@ -360,8 +363,12 @@ struct RenderGraphBuilder::impl {
     void buildBaseDescriptorSet(RenderResources* g) {
         auto dsb = g->rg->addDescriptorSet();
         g->uniformBinding = dsb->addUniform<Uniforms>();
-        dsb->addData(g->rg.get(), build.lights.data(),
-                     build.lights.size() * sizeof(Light));
+        g->lights = build.lights;
+        g->packedLights.resize(g->lights.size());
+        if (!g->lights.empty())
+            g->lightFrameTimes.resize(g->rg->ownerDevice()->frameSlotCount());
+        g->lightsBinding = dsb->addPerFrameData(g->lights.size() * sizeof(LightData),
+                                               BufferUsageFlag::Storage | BufferUsageFlag::Shared);
         dsb->addTextureArray(g->images);
         g->baseDescriptorSet = dsb->create();
     }
@@ -457,6 +464,10 @@ HOTFISH_PUBLIC drawable_id RenderGraphBuilder::addDrawable(SceneNode* node) {
     auto& build = pImpl->build;
     const auto firstRig = build.rigs.size();
     auto id = BuildGeometry(build).scan(node);
+    if (id == BuildGeometry::nodraw) {
+        id = build.drawCons.size();
+        build.drawCons.emplace_back([](Hydrator*) -> DrawCommandPtr { return {}; });
+    }
     build.drawables.push_back(id);
     build.rigRanges.emplace(id, std::pair{firstRig, build.rigs.size() - firstRig});
     return id;

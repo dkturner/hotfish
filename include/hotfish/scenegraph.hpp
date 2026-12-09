@@ -13,6 +13,7 @@
 #include <istream>
 #include <iterator>
 #include <memory>
+#include <numbers>
 #include <optional>
 #include <type_traits>
 #include <typeindex>
@@ -411,7 +412,8 @@ public:
         ResourceGroup* resourceGroup, RenderPass* renderPass = nullptr);
     /// Create a render graph whose graphics pipelines all draw into the given subpass.
     std::unique_ptr<RenderGraph> HOTFISH_PUBLIC create(ResourceGroup* resourceGroup, Subpass& subpass);
-    /// @brief Create a drawable from a scene node and its descendants
+    /// @brief Create a drawable from a scene node and its descendants.
+    /// Light nodes in this subtree illuminate all drawables in the compiled graph.
     drawable_id HOTFISH_PUBLIC addDrawable(SceneNode* node);
     /// @brief Add a collection of drawables from scene nodes, returning their IDs
     template <typename ...Nodes>
@@ -1979,15 +1981,50 @@ private:
     Material* mat;
 };
 
-/// @brief A light source
+/// @brief Types of direct light supported by the scene renderer.
+enum class LightType : std::uint32_t {
+    directional = 0, ///< A parallel beam defined by its direction.
+    point = 1,       ///< A source that radiates in all directions.
+    spot = 2         ///< A source that radiates within a cone.
+};
+
+/// @brief Properties of a scene light.
+struct LightParameters {
+    LightType type = LightType::directional; ///< Shape of the emitted light.
+    std::array<float, 3> color{1, 1, 1}; ///< Linear RGB.
+    float intensity = 1; ///< Nonnegative light strength.
+    std::array<float, 3> position{}; ///< Local position of a point or spot light.
+    std::array<float, 3> direction{0, 0, -1}; ///< Local direction in which light travels.
+    float range = 0; ///< Point or spot cutoff distance in world units. Zero is unbounded.
+    float innerAngle = std::numbers::pi_v<float> / 8; ///< Spot inner half-angle in radians.
+    float outerAngle = std::numbers::pi_v<float> / 4; ///< Spot outer half-angle in radians, up to pi/2.
+};
+
+/// @brief A directional, point, or spot light included through the render graph's scene roots.
 class Light : public SceneNode {
+public:
+    /// Current light parameters in the node's local coordinate system.
+    const LightParameters& parameters() const { return *data; }
+
+    /// Set the light parameters. Changes are picked up when recording the next frame.
+    HOTFISH_PUBLIC void setParameters(LightParameters parameters);
+
 protected:
     friend class Scene;
-    /// @brief Construct a default light source
-    /// @param scene The scene that owns the light
-    Light(Scene* scene) : SceneNode(scene) {}
+    /// Construct a light of the specified type, with default parameters.
+    Light(Scene* scene, LightType type = LightType::directional)
+        : Light(scene, LightParameters{.type = type}) {}
+    /// Construct a light with the given parameters.
+    Light(Scene* scene, const LightParameters& parameters)
+        : SceneNode(scene), data(std::make_shared<LightParameters>()) {
+        setParameters(parameters);
+    }
 
     HOTFISH_ACCEPTS_VISITORS(hotfish, Light)
+
+private:
+    friend struct LightInstance;
+    std::shared_ptr<LightParameters> data;
 };
 
 namespace helpers {

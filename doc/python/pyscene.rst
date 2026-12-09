@@ -35,6 +35,35 @@ or an angle in radians. Create it when the pointer presses a handle, then call
 projection used by `world_ray()` and `screen_coordinate()`. The projection
 can also be used for direct draw commands.
 
+Scene lights
+------------
+
+`Scene.add_light()` creates a directional, point, or spot light. Pass the
+light as a scene root or place it under a node included in the render graph.
+Every collected light illuminates the graph's PBR surfaces. A graph with no
+light nodes uses the built-in sun.
+
+.. code-block:: python
+
+   sun = scene.add_light("Sun", type=pyscene.LightType.DIRECTIONAL,
+                         direction=(1, -1, -2), intensity=1.5)
+   bulb = scene.add_light("Bulb", type=pyscene.LightType.POINT,
+                          position=(0, 0, 2), color=(1, .65, .4), intensity=8, range=6)
+   spot = scene.add_light("Spot", type=pyscene.LightType.SPOT,
+                          position=(2, 0, 3), direction=(-1, 0, -2), intensity=12,
+                          inner_angle=.2, outer_angle=.45)
+   graph, draw_model, *_ = scene.create_drawables(window, [model, sun, bulb, spot])
+
+   # Update a light before drawing the next frame.
+   bulb.position = (1, 0, 2)
+
+Positions and directions are local to the light node. An `Apply` with a
+`Transform` places a light in its parent coordinate system when the graph is
+built. Light properties can be edited between frames. Point and spot lights
+have inverse-square falloff. Their optional `range` is in world units, with
+zero for an unbounded light. Spot angles are half-angles in radians. Use
+`set_cone(inner_angle, outer_angle)` to change both together.
+
 .. _cloth tutorial: ../tutorial/#cloth
 
 .. automodule:: hotfish.pyscene

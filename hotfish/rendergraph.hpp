@@ -34,24 +34,23 @@ struct Uniforms {
 /**
  * Light structure. LAYOUT MATTERS. Currently hard-coded in shaders.preamble.frag
  */
-struct LightData {
+struct alignas(16) LightData {
     // 0: color & intensity
     glm::vec3 color;  // linear RGB
     float intensity;  // luminous intensity scalar (unitless or photometric if you prefer)
 
-    // 1: position or direction (in VIEW space)
-    glm::vec3 pv; // for POINT/SPOT: position (view space), for DIRECTIONAL:
-                  // direction (view space, normalized)
+    // 1: world-space position or direction
+    glm::vec3 pv; // POINT/SPOT position or normalized DIRECTIONAL direction
     float range;  // POINT/SPOT: max radius; DIRECTIONAL: unused (can be 0)
 
     // 2: spot parameters
-    glm::vec3 dv;    // SPOT: direction (view space, normalized); others: unused
+    glm::vec3 dv;    // SPOT: normalized world-space direction
     float cosOuter;  // SPOT: cos(outer angle); others: 1
 
     // 3: precomputed falloff helpers
     float cosInner;       // SPOT
-    float invAngleScale;  // SPOT: 1/max(1e-4, cosInner - cosOuter)
-    float invRange2;      // POINT/SPOT: 1 / max(1e-6, range*range)
+    float invAngleScale;  // SPOT: 1 / (cosInner - cosOuter), or 0 for a hard edge
+    float invRange2;      // POINT/SPOT: inverse squared range, or 0 for unbounded
     std::uint32_t type_flags;      // lower bits: type; higher bits: feature flags
 
     // 4: shadowing / indexing
@@ -60,6 +59,22 @@ struct LightData {
     std::uint32_t _pad0;        // pad to 16B
     std::uint32_t _pad1;
 };
+static_assert(sizeof(LightData) == 80 && offsetof(LightData, intensity) == 12 &&
+              offsetof(LightData, pv) == 16 && offsetof(LightData, dv) == 32 &&
+              offsetof(LightData, cosInner) == 48 && offsetof(LightData, shadowIndex) == 64);
+
+namespace hotfish::scene {
+
+struct LightInstance {
+    LightInstance(const Light& light, const glm::mat4& model) : data(light.data), model(model) {}
+
+    LightData pack() const;
+
+    std::shared_ptr<const LightParameters> data;
+    glm::mat4 model;
+};
+
+} // namespace hotfish::scene
 
 struct BuiltinPushConstants {
     glm::mat4 model;
@@ -264,9 +279,11 @@ struct RenderResources {
     Uniforms uniforms;
     Size2D lastTargetSize;
     std::array<float, 2> projectionOffset{};
-    binding_t uniformBinding;   // set 0 binding 1
-    binding_t lightsBinding;    // set 0 binding 2
-    binding_t texturesBinding;  // set 0 binding 3
+    std::vector<LightInstance> lights;
+    std::vector<LightData> packedLights;
+    std::vector<std::optional<std::chrono::high_resolution_clock::time_point>> lightFrameTimes;
+    binding_t uniformBinding;   // set 0 binding 0
+    binding_t lightsBinding;    // set 0 binding 1
     DescriptorSet* baseDescriptorSet;
 
     RenderResources(ResourceGroup* prg);
@@ -274,6 +291,7 @@ struct RenderResources {
     void createBufferGroup(int grp, int n, const std::vector<size_t>& offsets);
     void initBufferGroup(int grp, const std::vector<StreamPtr>& streams);
     void updateProjection(DrawContext& frame, std::array<float, 2> offset);
+    void updateLights(DrawContext& frame);
     void startDraw(DrawContext* dc, RgDrawState& state);
     void executeDraw(DrawContext* dc, class DrawCommand* command,
                      RgDrawState& state);

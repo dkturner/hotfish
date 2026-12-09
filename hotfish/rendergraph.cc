@@ -1,6 +1,7 @@
 // Copyright (c) 2026 David Turner
 // SPDX-License-Identifier: Apache-2.0
 
+#include <algorithm>
 #include <functional>
 #include <mutex>
 #include <utility>
@@ -16,6 +17,66 @@ extern "C" uint8_t  interpass_frag_spv_data[];
 extern "C" unsigned interpass_frag_spv_size;
 extern "C" uint8_t  interpass_vert_spv_data[];
 extern "C" unsigned interpass_vert_spv_size;
+
+void Light::setParameters(LightParameters parameters) {
+    if (parameters.type != LightType::directional && parameters.type != LightType::point &&
+        parameters.type != LightType::spot)
+        throw std::invalid_argument("invalid scene light type");
+    if (!std::ranges::all_of(parameters.color, [](float value) { return std::isfinite(value) && value >= 0; }))
+        throw std::invalid_argument("light color must be finite and nonnegative");
+    if (!std::isfinite(parameters.intensity) || parameters.intensity < 0)
+        throw std::invalid_argument("light intensity must be finite and nonnegative");
+    if (!std::ranges::all_of(parameters.position, [](float value) { return std::isfinite(value); }))
+        throw std::invalid_argument("light position must be finite");
+    auto& direction = parameters.direction;
+    const auto length = std::hypot(double(direction[0]), double(direction[1]), double(direction[2]));
+    if (!(length > 0) || !std::isfinite(length))
+        throw std::invalid_argument("light direction must be finite and nonzero");
+    for (float& component : direction)
+        component = float(component / length);
+    if (!std::isfinite(parameters.range) || parameters.range < 0)
+        throw std::invalid_argument("light range must be finite and nonnegative");
+    if (!(parameters.innerAngle >= 0 && parameters.outerAngle >= parameters.innerAngle &&
+          parameters.outerAngle > 0 && parameters.outerAngle <= std::numbers::pi_v<float> / 2))
+        throw std::invalid_argument("spot light angles must satisfy 0 <= inner <= outer <= pi/2 and outer > 0");
+    *data = parameters;
+}
+
+LightData LightInstance::pack() const {
+    const auto& light = *data;
+    const auto inverseRange = light.range > 0 ? 1.0f / light.range : 0.0f;
+    LightData packed{
+        .color = glm::make_vec3(light.color.data()),
+        .intensity = light.intensity,
+        .pv = glm::vec3(0),
+        .range = light.range,
+        .dv = glm::vec3(0),
+        .cosOuter = std::cos(light.outerAngle),
+        .cosInner = std::cos(light.innerAngle),
+        .invRange2 = inverseRange * inverseRange,
+        .type_flags = uint32_t(light.type),
+        .shadowIndex = ~0u,
+        .cookieIndex = ~0u,
+    };
+    if (packed.cosInner > packed.cosOuter)
+        packed.invAngleScale = 1.0f / (packed.cosInner - packed.cosOuter);
+    if (light.type != LightType::directional) {
+        packed.pv = glm::vec3(model * glm::vec4(glm::make_vec3(light.position.data()), 1));
+        if (!std::isfinite(packed.pv.x) || !std::isfinite(packed.pv.y) || !std::isfinite(packed.pv.z))
+            packed.intensity = 0;
+    }
+    if (light.type != LightType::point) {
+        const auto direction = glm::mat3(model) * glm::make_vec3(light.direction.data());
+        const auto length = std::hypot(double(direction.x), double(direction.y), double(direction.z));
+        if (length > 0 && std::isfinite(length)) {
+            auto& out = light.type == LightType::directional ? packed.pv : packed.dv;
+            out = {float(direction.x / length), float(direction.y / length), float(direction.z / length)};
+        } else {
+            packed.intensity = 0;
+        }
+    }
+    return packed;
+}
 
 
 RenderResources::RenderResources(ResourceGroup* prg) {
@@ -133,9 +194,23 @@ void RenderResources::updateProjection(DrawContext& frame, std::array<float, 2> 
     }
 }
 
+void RenderResources::updateLights(DrawContext& frame) {
+    if (lights.empty())
+        return;
+    auto& recorded = lightFrameTimes.at(frame.frameSlot());
+    const auto timestamp = frame.timestamp();
+    if (recorded == timestamp)
+        return;
+    std::ranges::transform(lights, packedLights.begin(), &LightInstance::pack);
+    frame.setPerFrameData(baseDescriptorSet, lightsBinding, reinterpret_cast<const char*>(packedLights.data()),
+                          packedLights.size() * sizeof(LightData));
+    recorded = timestamp;
+}
+
 void RenderResources::startDraw(DrawContext* dc, RgDrawState& state) {
     updateProjection(*dc, projectionOffset);
     dc->setUniform(baseDescriptorSet, uniformBinding, uniforms);
+    updateLights(*dc);
 }
 
 void RenderResources::executeDraw(DrawContext* dc, class DrawCommand* command, RgDrawState& state) {

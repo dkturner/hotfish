@@ -19,7 +19,7 @@
 
 - **Scene and render graphs.** Compose transforms, materials, textures, and meshes into named scene nodes. Build independent drawables and set camera and projection transforms. Orbit controls, screen projection, and ray construction support interactive views. [Scene API](include/hotfish/scenegraph.hpp) · [Independent drawables example](doc/tutorial/examples/scene_independent.py)
 - **Model import and procedural geometry.** Load Wavefront OBJ, glTF/GLB, and supported Blender `.blend` assets. Build indexed meshes in application code and inspect vertex and index streams. C++ geometry utilities include polygon triangulation, bounding boxes, BVHs, and ray intersections. [Python scene bindings](python/pyscene.cc) · [Geometry API](include/hotfish/geometry.hpp)
-- **Lighting and materials.** Built-in techniques include metallic-roughness PBR with base-color and material textures, a procedural sky and horizon, and wireframe with a solid fallback on devices without fragment barycentrics. [Built-in techniques](hotfish/techniques.cc)
+- **Lighting and materials.** Place directional, point, and spot lights in a scene and edit their properties between frames in C++ or Python. Built-in techniques include metallic-roughness PBR with base-color and material textures, a procedural sky and horizon, and wireframe with a solid fallback on devices without fragment barycentrics. [Scene lights](doc/python/pyscene.rst#scene-lights) · [Built-in techniques](hotfish/techniques.cc)
 - **GPU skinning and mesh updates.** Import glTF skin data and Blender armatures and weights. Edit local joint poses by name or record a packed pose tensor directly. Stream per-frame vertex attributes from the host or bind packed tensor views as vertex attributes. Skinning exposes frame-local joint transforms and deformed vertices to other GPU work. [Mesh tensor bindings](README.md#drive-mesh-attributes-from-tensors) · [Rig inputs and outputs](README.md#drive-a-scenegraph-rig)
 
 ### Canvas UI and plots
@@ -47,7 +47,7 @@
 ## In progress
 
 - **Hardware verification.** The Radeon source build passed headless compute and graphics checks with CUDA compiled in. Remaining Radeon coverage includes the installed wheel and windowed presentation on a DRI3-capable X11 session. [Radeon setup](README.md#radeon-hardware-checks)
-- **Advanced SceneGraph lighting and materials.** The built-in technique system still needs fuller scene-light integration, transparency ordering, shadows, and broader tangent-space material support. [Render graph builder](hotfish/rendergraph_build.cc) · [Built-in techniques](hotfish/techniques.cc)
+- **Advanced SceneGraph lighting and materials.** Further work includes light import, transparency ordering, shadows, and broader tangent-space material support. [Render graph builder](hotfish/rendergraph_build.cc) · [Built-in techniques](hotfish/techniques.cc)
 
 ## Experimental
 

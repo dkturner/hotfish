@@ -8,7 +8,7 @@ import gc
 import io
 from itertools import chain
 import json
-from math import pi
+from math import cos, pi, sin
 import os
 from pathlib import Path
 import struct
@@ -192,6 +192,25 @@ class PythonBindings(unittest.TestCase):
             scene.add_triangle_mesh(points, [(0, 1, 3)])
         with self.assertRaisesRegex(ValueError, "vertex attribute"):
             scene.add_triangle_mesh(points, [(0, 1, 2)], normals=[(0, 0, 1)])
+
+    def test_scene_light_parameters(self):
+        scene = pyscene.Scene()
+        light = scene.add_light("Lamp")
+        self.assertEqual(light.name, "Lamp")
+        self.assertEqual(light.type, pyscene.LightType.DIRECTIONAL)
+        light.type = pyscene.LightType.SPOT
+        light.direction = (0, -2, 0)
+        self.assertEqual(light.direction, [0, -1, 0])
+        light.set_cone(0.3, 0.4)
+        self.assertAlmostEqual(light.inner_angle, 0.3)
+        self.assertAlmostEqual(light.outer_angle, 0.4)
+        for name, invalid in (("position", (0, 0, float("inf"))), ("direction", (0, 0, 0)),
+                              ("color", (1, -1, 0)), ("intensity", -1), ("range", -1),
+                              ("inner_angle", 1), ("outer_angle", float("nan"))):
+            previous = getattr(light, name)
+            with self.assertRaises(ValueError):
+                setattr(light, name, invalid)
+            self.assertEqual(getattr(light, name), previous)
 
     def test_geometry_edit_and_provenance(self):
         left = geom.PolygonMesh.cuboid()
@@ -1366,6 +1385,7 @@ void main() { output_data.values[gl_GlobalInvocationID.x] = data.value; }
             with self.assertRaisesRegex(RuntimeError, "presentation pass requires a window"):
                 holder.add_render_pass()
             render_to_tensor_test(device, holder)
+            scene_lighting_test(device, holder)
             image = holder.allocate_image(120, 64)
             rigging_render_test(device, holder, holder.add_render_pass(image))
             render_plot_test(device, holder)
@@ -1566,6 +1586,67 @@ void main() { color = texelFetch(source, ivec2(gl_FragCoord.xy), 0); }
     assert struct.unpack(fmt, resampled.view.buffer.get_data()) == expected
     assert struct.unpack(fmt, doubled.view.buffer.get_data()) == tuple(channel * 2 for channel in expected)
     assert struct.unpack_from(fmt, data, offset)[2::4] == (value - 10,) * (width * height)
+
+
+def scene_lighting_test(device, holder):
+    for technique in (None, "pbr"):
+        scene = pyscene.Scene()
+        mesh = scene.add_triangle_mesh([(-2, -2, 0), (2, -2, 0), (0, 2, 0)], [(0, 1, 2)],
+                                       normals=[(0, 0, 1)] * 3, texcoords=[(0, 0), (1, 0), (.5, 1)])
+        model = mesh
+        if technique:
+            material = (scene.add_material(technique).set_param("baseColorFactor", (1, 1, 1, 1))
+                        .set_param("roughnessFactor", .5).set_param("metallicFactor", 0))
+            model = scene.add_apply().set(material).then(mesh)
+        sun = scene.add_light("Sun", color=(1, 0, 0), intensity=0)
+        bulb = scene.add_light("Bulb", type=pyscene.LightType.POINT, color=(0, 1, 0), intensity=0)
+        spot = scene.add_light("Spot", type=pyscene.LightType.SPOT, color=(0, 0, 1), intensity=0,
+                               direction=(1, 0, 0), inner_angle=.2, outer_angle=.5)
+        turn = scene.add_transform().rotate(0, .5 ** .5, 0, .5 ** .5)
+        swivel = scene.add_apply().set(turn).then(bulb).then(spot)
+        above = scene.add_apply().set(scene.add_transform().translate(0, 0, 2)).then(swivel)
+        image = holder.allocate_image(33, 33, format=direct.ImageFormat.RGBA_FLOAT32)
+        graph, surface, _, _ = scene.create_drawables(holder, [model, sun, above], holder.add_render_pass(image))
+        graph.camera((0, 0, 5), (0, 0, 0), (0, 1, 0))
+        pixels = tensor.Tensor(holder, (33, 33, 4), host_visible=True)
+
+        def pixel():
+            with direct.DrawScope(device) as frame:
+                surface.draw(frame)
+                tensor.copy_from_image(frame, image, pixels.view)
+                submission = frame.submit()
+            submission.wait()
+            return struct.unpack_from("=4f", pixels.view.buffer.get_data(), (16 * 33 + 16) * 16)
+
+        ambient = pixel()
+        assert ambient[3] == 1
+        sun.intensity = 1
+        lit = pixel()
+        assert lit[0] > ambient[0] + .1 and lit[1:] == ambient[1:], (technique, lit, ambient)
+        sun.direction = (0, 0, 1)
+        assert pixel() == ambient
+        sun.intensity = 0
+
+        bulb.intensity = 4
+        near = pixel()
+        assert near[1] > ambient[1] + .1 and near[2] == ambient[2]
+        bulb.position = (-2, 0, 0)
+        far = pixel()
+        assert abs((near[1] - ambient[1]) - 4 * (far[1] - ambient[1])) < 1e-4
+        bulb.range = 3
+        assert pixel() == ambient
+        bulb.intensity = 0
+
+        spot.intensity = 4
+        center = pixel()
+        assert center[2] > ambient[2] + .1 and center[:2] == ambient[:2]
+        spot.direction = (cos(.35), sin(.35), 0)
+        edge = pixel()
+        assert ambient[2] < edge[2] < center[2]
+        spot.set_cone(.4, .4)
+        assert pixel() == center
+        spot.direction = (0, 1, 0)
+        assert pixel() == ambient
 
 
 def rigging_render_test(device, holder, render_pass=None):

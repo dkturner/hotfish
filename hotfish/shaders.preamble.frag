@@ -21,18 +21,18 @@ struct Light
     vec3  color;          // linear RGB
     float intensity;      // luminous intensity scalar (unitless or photometric if you prefer)
 
-    // 1: position or direction (in VIEW space)
-    vec3  pv;             // for POINT/SPOT: position (view space), for DIRECTIONAL: direction (view space, normalized)
+    // 1: world-space position or direction
+    vec3  pv;             // POINT/SPOT position or normalized DIRECTIONAL direction
     float range;          // POINT/SPOT: max radius; DIRECTIONAL: unused (can be 0)
 
     // 2: spot parameters
-    vec3  dv;             // SPOT: direction (view space, normalized); others: unused
+    vec3  dv;             // SPOT: normalized world-space direction
     float cosOuter;       // SPOT: cos(outer angle); others: 1
 
     // 3: precomputed falloff helpers
     float cosInner;       // SPOT
-    float invAngleScale;  // SPOT: 1/max(1e-4, cosInner - cosOuter)
-    float invRange2;      // POINT/SPOT: 1 / max(1e-6, range*range)
+    float invAngleScale;  // SPOT: 1 / (cosInner - cosOuter), or 0 for a hard edge
+    float invRange2;      // POINT/SPOT: inverse squared range, or 0 for unbounded
     uint  type_flags;     // lower bits: type; higher bits: feature flags
 
     // 4: shadowing / indexing
@@ -177,17 +177,18 @@ vec3 F_energyComp(vec3 F0, float roughness)
 // Lambert
 vec3 diffuseLambert(vec3 albedo) { return albedo / M_PI; }
 
-// Point/spot attenuation (soft polynomial falloff to 0 at range)
+// Inverse-square attenuation with a smooth cutoff when a range is set.
 float attenPoint(float dist2, float invRange2)
 {
     float x = saturate(1.0 - dist2 * invRange2);
-    return x * x;
+    return x * x / dist2;
 }
 
 // Smooth spot factor (outer→inner)
-float spotTerm(vec3 L, vec3 d, float cosInner, float cosOuter, float invAngleScale)
+float spotTerm(vec3 L, vec3 d, float cosOuter, float invAngleScale)
 {
-    float cd = dot(normalize(-L), normalize(d));  // cos(theta)
+    float cd = dot(-L, d);  // cos(theta)
+    if (invAngleScale == 0.0) return step(cosOuter, cd);
     float t  = saturate((cd - cosOuter) * invAngleScale);
     return t * t;
 }
@@ -391,6 +392,7 @@ vec3 pbrLightBRDF(
     vec3 P, vec3 N, vec3 V,
     vec3 baseColor, float metalness, float roughness, float ior
 ) {
+    if (Lgt.intensity <= 0.0) return vec3(0.0);
     // Dielectric F0 from IOR; mix with baseColor for metals
     float  f0_dielectric = pow((ior - 1.0) / (ior + 1.0), 2.0);
     vec3   F0            = mix(vec3(f0_dielectric), baseColor, metalness);
@@ -406,7 +408,7 @@ vec3 pbrLightBRDF(
 
     uint type = (Lgt.type_flags & 3u);
     if (type == LT_DIRECTIONAL) {
-        L   = normalize(-Lgt.pv); // pv holds dir (to light) for directional
+        L   = -Lgt.pv;
         NoL = max(dot(N, L), 0.0);
         Li  = Lgt.intensity;
         if (NoL <= 0.0) return vec3(0.0);
@@ -419,7 +421,7 @@ vec3 pbrLightBRDF(
         if (NoL <= 0.0) return vec3(0.0);
         float att    = attenPoint(d2, Lgt.invRange2);
         if (att <= 0.0) return vec3(0.0);
-        float cone   = (type == LT_SPOT) ? spotTerm(toLight, Lgt.dv, Lgt.cosInner, Lgt.cosOuter, Lgt.invAngleScale) : 1.0;
+        float cone   = (type == LT_SPOT) ? spotTerm(L, Lgt.dv, Lgt.cosOuter, Lgt.invAngleScale) : 1.0;
         Li           = Lgt.intensity * att * cone;
     }
 
@@ -451,7 +453,7 @@ vec3 pbrLightBRDF(
 }
 
 // ---------- Final PBR entry point ----------
-// P: vertex position, in view space
+// P: vertex position, in world space
 // N: shading normal, normalized
 // V: view direction (from surface to camera), normalized
 // baseColor: linear RGB base color (gltf baseColor)

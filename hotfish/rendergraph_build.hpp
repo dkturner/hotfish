@@ -73,7 +73,7 @@ struct RenderGraphBuildData {
     std::unordered_map<drawable_id, std::pair<size_t, size_t>> rigRanges;
     std::unordered_map<Mesh*, VertexAttrBufIndices> vabufs;
     std::set<Technique*> techniques;
-    std::vector<LightData> lights;
+    std::vector<LightInstance> lights;
     std::vector<char> drawBakes;
     std::vector<std::function<DrawCommandPtr (Hydrator*)>> drawCons;
     std::vector<BakedCommandId> childLists;
