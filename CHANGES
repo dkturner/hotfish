@@ -1,6 +1,21 @@
 Hotfish changes
 ===============
 
+1.2.0
+-----
+
+- Added GPU physics for interacting rigid, soft, and articulated bodies.
+- Added differentiable simulation and tensor operations for PyTorch and
+  TensorFlow, with examples of learned control.
+- Expanded Blender import to support Blender 5 files, including compressed
+  saves, and improved texture and material fidelity.
+- Added scene lighting controls and Python shader graphs for custom materials.
+- Added mesh editing and solid Booleans for polygon and triangle meshes, plus
+  a Python solid editor with glTF export.
+- Simplified loading Canvas documents and styles and overlaying UI on a scene.
+- Added cloth self-contact and friction, improved the cloth demo lighting,
+  and included the OGC example in the tutorial downloads.
+
 1.1.1
 -----
 
