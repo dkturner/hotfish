@@ -331,7 +331,7 @@ Expr unsqueeze(const Expr& values, uint32_t axis) {
     shape.insert(shape.begin() + axis, 1);
     elements(shape);
     return Expr(std::make_shared<ExprNode>(ExprNode{.kind = Kind::unsqueeze,
-        .shape = std::move(shape), .type = values.dtype(), .lhs = values.node,
+        .shape = std::move(shape), .type = values.dtype(), .axis = axis, .lhs = values.node,
     }));
 }
 
@@ -399,6 +399,8 @@ std::vector<Expr> vjp(std::span<const Expr> outputs, std::span<const Expr> wrt,
     const auto add = [&](const std::shared_ptr<const ExprNode>& node, const Expr& value) {
         if (node->kind == Kind::constant || node->kind == Kind::literal)
             return;
+        if (node->shape != value.shape())
+            throw std::logic_error("tensor adjoint does not match its operand shape");
         auto [it, inserted] = adjoints.try_emplace(node.get(), value);
         if (!inserted)
             it->second = it->second + value;

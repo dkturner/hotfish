@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include <hotfish/tensor.hpp>
+#include <hotfish/physics.hpp>
 
 #include <array>
 #include <cmath>
@@ -72,6 +73,63 @@ int main() {
         expect(std::ranges::equal(download<float>(du), cpu[2], close));
         expect(throws<std::invalid_argument>([&] { grad(outputs[0], x); }));
         expect(throws<std::invalid_argument>([&] { vjp(outputs, targets, std::array{1.f * x}); }));
+    };
+
+    "reverse mode preserves the axis of a broadcast inserted dimension"_test = [&] {
+        const auto weights = input("weights", {3});
+        const auto data = tensor::constant({3, 2}, std::array{1.f, 2.f, 3.f, 4.f, 5.f, 6.f});
+        const auto loss = sum(sum(unsqueeze(weights, 1) * data, 1), 0);
+        const auto program = compile(*device, std::array{weights}, std::array{grad(loss, weights)});
+        constexpr auto shared = BufferUsageFlag::Shared;
+        const std::array values{.1f, .2f, .3f};
+        Tensor in(*device, weights.shape(), shared), out(*device, weights.shape(), shared);
+        upload(in, std::span<const float>(values));
+        program.run(*device, std::array<Argument, 1>{in.view()}, std::array{out.view()});
+        expect(std::ranges::equal(download<float>(out), std::array{3.f, 7.f, 11.f}));
+    };
+
+    "planar motor torque exchanges momentum and differentiates independently per environment"_test = [&] {
+        physics::PlanarModel mechanism({0, 0});
+        const auto a = mechanism.addParticle({-1, 0}, 1);
+        const auto pivot = mechanism.addParticle({0, 0}, 1);
+        const auto b = mechanism.addParticle({0, 1}, 1);
+        const auto motor = mechanism.addMotor(mechanism.addHinge(a, pivot, b), 2);
+        expect(motor == 0_u);
+
+        const auto x = input("positions", {3, 2, 2}), v = input("velocities", {3, 2, 2});
+        const auto u = input("commands", {1, 2});
+        const auto next = mechanism.step(x, v, u, .01f);
+        const auto loss = sum(select(select(next[1], 0, b), 1, 0), 0);
+        const auto program = compile(*device, std::array{x, v, u}, std::array{next[1], grad(loss, u)});
+        constexpr auto shared = BufferUsageFlag::Shared;
+        Tensor positions(*device, x.shape(), shared), velocities(*device, v.shape(), shared);
+        Tensor actions(*device, u.shape(), shared), result(*device, v.shape(), shared), derivative(*device, u.shape(), shared);
+        const std::array initial{-1.f, 0.f, -1.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 1.f};
+        const std::array<float, 12> stationary{};
+        const std::array commands{.5f, -.5f};
+        upload(positions, std::span<const float>(initial));
+        upload(velocities, std::span<const float>(stationary));
+        upload(actions, std::span<const float>(commands));
+        program.run(*device, std::array<Argument, 3>{positions.view(), velocities.view(), actions.view()},
+                    std::array{result.view(), derivative.view()});
+        const auto close = [](float a, float b) { return std::abs(a - b) < 1e-6f; };
+        const std::array expected{0.f, .01f, 0.f, -.01f, .01f, -.01f, -.01f, .01f, -.01f, 0.f, .01f, 0.f};
+        expect(std::ranges::equal(download<float>(result), expected, close));
+        expect(std::ranges::equal(download<float>(derivative), std::array{-.02f, -.02f}, close));
+    };
+
+    "planar ground only applies normal force and friction at contacting particles"_test = [&] {
+        physics::PlanarModel model({0, -9.81f}, 0, physics::PlanarGround{});
+        model.addParticle({0, .05f}, 1, .05f);
+        const auto x = input("positions", {1, 2, 2}), v = input("velocities", {1, 2, 2});
+        const auto next = model.step(x, v, std::nullopt, .001f);
+        const auto program = compile(*device, std::array{x, v}, next);
+        const std::array initial{0.f, .046f, 0.f, .2f};
+        const std::array velocity{.3f, 0.f, .3f, 0.f};
+        const auto result = program.evaluate(std::array<HostArgument, 2>{std::span<const float>(initial),
+                                                                        std::span<const float>(velocity)});
+        expect(result[1][0] < .3f && result[1][1] > 0.f);
+        expect(result[1][2] == .3f && std::abs(result[1][3] + .00981f) < 1e-6f);
     };
 
     "fused Euler program agrees with the CPU and accepts new bindings"_test = [&] {

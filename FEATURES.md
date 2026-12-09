@@ -53,6 +53,7 @@
 ## Experimental
 
 - **Coupled physics.** One Vulkan world simulates rigid bodies, triangle shells, and tetrahedral solids. Rigid bodies exchange forces and torques with deformable meshes through analytic and signed-distance-field colliders. World instances can advance in batches and expose GPU state as tensors. [C++ API](include/hotfish/physics.hpp) · [Python API](doc/python/physics.rst) · [Coupling sample](samples/physics_coupling.py)
+- **Differentiable planar mechanisms.** Batched point masses, spring links, driven hinges, and frictional ground contact compile to differentiable tensor steps. A PyTorch walker sample learns from the motion produced by its motor commands. [Physics API](doc/python/physics.rst#differentiable-planar-mechanisms) · [Walker sample](samples/differentiable_walker.py)
 - **Cloth and rigid-body demonstrations.** Samples compose declarative tensor programs, custom compute, and GPU-backed drawables. Cloth uses a mass–spring sheet and signed-distance-field contact against a skinned character or sphere. The rigid-body example demonstrates integration and rendering of state held in GPU buffers. [Cloth tutorial](doc/tutorial/index.html#cloth) · [Rigid-body sample](samples/rigidbody.cc)
 - **Learning to walk.** The sample trains and replays a planar walking policy while rendering a skinned character and a live HUD. PyTorch trains the policy and MuJoCo supplies CPU contact dynamics. [Walking sample](samples/learn_to_walk/README.md)
 

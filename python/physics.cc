@@ -66,6 +66,25 @@ void bindPhysics(py::module_& root) {
     py::class_<AVBD>(module, "AVBD", "Augmented vertex block descent solver settings.")
         .def(py::init<uint32_t>(), "iterations"_a = AVBD{}.iterations)
         .def_readonly("iterations", &AVBD::iterations);
+    py::class_<PlanarGround>(module, "PlanarGround", "Penalty contact and friction at height zero.")
+        .def(py::init<float, float, float, float>(), py::kw_only(), "stiffness"_a = PlanarGround{}.stiffness,
+             "damping"_a = PlanarGround{}.damping, "friction"_a = PlanarGround{}.friction,
+             "slip_speed"_a = PlanarGround{}.slipSpeed)
+        .def_readonly("stiffness", &PlanarGround::stiffness)
+        .def_readonly("damping", &PlanarGround::damping)
+        .def_readonly("friction", &PlanarGround::friction)
+        .def_readonly("slip_speed", &PlanarGround::slipSpeed);
+    py::class_<PlanarModel>(module, "PlanarModel", "Differentiable planar masses, links, hinges and motors.")
+        .def(py::init<PlanarModel::Point, float, std::optional<PlanarGround>>(), py::kw_only(),
+             "gravity"_a = PlanarModel::Point{0, -9.81f}, "drag"_a = 0.f, "ground"_a = py::none())
+        .def("add_particle", &PlanarModel::addParticle, "rest_position"_a, "mass"_a, "radius"_a = 0.f)
+        .def("add_link", &PlanarModel::addLink, "a"_a, "b"_a, "stiffness"_a, "damping"_a = 0.f)
+        .def("add_hinge", &PlanarModel::addHinge, "a"_a, "pivot"_a, "b"_a, "stiffness"_a = 0.f, "damping"_a = 0.f)
+        .def("add_motor", &PlanarModel::addMotor, "hinge"_a, "max_torque"_a)
+        .def_property_readonly("rest_positions", &PlanarModel::restPositions)
+        .def_property_readonly("action_count", &PlanarModel::actionCount)
+        .def("step", &PlanarModel::step, "Build symbolic next positions and velocities for one step.",
+             "positions"_a, "velocities"_a, "actions"_a, "dt"_a);
     py::enum_<RigidBody>(module, "RigidBody", "Model-local rigid body handle.");
     py::enum_<DeformableBody>(module, "DeformableBody", "Model-local deformable body handle.");
 

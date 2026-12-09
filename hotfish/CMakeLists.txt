@@ -37,6 +37,7 @@ set(hotfish_SOURCES
     tensor_sdf.comp
     physics.cc
     physics.comp
+    planar_physics.cc
     rendergraph.cc
     rendergraph_build.cc
     rigging.cc

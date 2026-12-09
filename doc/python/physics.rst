@@ -134,4 +134,48 @@ described in :doc:`tensor`. `elastic_energy_density()` evaluates the local
 strain term in joules per cubic metre from packed Green strain. Use
 `(xx, yy, xy)` for plane stress or `(xx, yy, zz, xy, xz, yz)` for a solid.
 
+Differentiable planar mechanisms
+--------------------------------
+
+`PlanarModel` describes point masses joined by axial springs and angular
+hinges. `add_motor()` applies equal and opposite torques across a hinge
+and returns the actuator row. Its command is normalized, with limits
+at -1 and 1 and a configurable maximum torque in N·m. `PlanarGround`
+adds normal forces and regularized sliding friction at zero height.
+Lengths are in metres and the two coordinates are horizontal position
+and height.
+
+`PlanarModel.step()` builds tensor expressions for a semi-implicit step.
+Positions and velocities have shape `(particles, batch, 2)`, and the
+commands have shape `(actuators, batch)`. Pass `None` for a model with
+no motors. The expressions expose gradients through one step to its
+input state and commands. A feedback policy can call the compiled step
+repeatedly and choose the next command from its current observation.
+
+.. code-block:: python
+
+   from hotfish import direct, physics, tensor
+
+   device = direct.Device()
+   model = physics.PlanarModel(ground=physics.PlanarGround())
+   a = model.add_particle((-.2, .7), mass=1)
+   pivot = model.add_particle((0, .5), mass=1)
+   b = model.add_particle((.2, .2), mass=.5, radius=.06)
+   model.add_link(a, pivot, stiffness=4000, damping=25)
+   model.add_link(pivot, b, stiffness=4000, damping=25)
+   model.add_motor(model.add_hinge(a, pivot, b, damping=1), max_torque=10)
+   x = tensor.input("positions", (3, 2, 2))
+   v = tensor.input("velocities", (3, 2, 2))
+   u = tensor.input("commands", (1, 2))
+   step = tensor.as_torch(device, [x, v, u], model.step(x, v, u, dt=1 / 300))
+
+The `samples/differentiable_walker.py` sample uses a PyTorch controller to
+drive hip and knee motors, and a second network to score the resulting
+motion. It checks alternating support over 1.2 seconds, compares the
+controller gradient with a finite difference over a 180-step training
+window, and checks that an SGD update reduces the loss. Contact transitions
+can make finite-difference comparisons sensitive to the perturbation size.
+This planar solver uses penalty contact and compliant links. The AVBD
+`World` continues to provide forward rigid and deformable simulation.
+
 .. automodule:: hotfish.physics

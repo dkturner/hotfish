@@ -10,6 +10,7 @@
 #include <array>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <span>
 #include <variant>
 
@@ -170,6 +171,42 @@ private:
     friend class Model;
     struct Impl;
     World(const Model::Impl& model, ResourceGroup& resources, AVBD solver, uint32_t batchSize, bool cudaShared);
+    std::unique_ptr<Impl> impl;
+};
+
+/// Penalty contact and regularized sliding friction at planar height zero.
+struct PlanarGround {
+    float stiffness = 6000;
+    float damping = 35;
+    float friction = 0.9f;
+    float slipSpeed = 0.04f;
+};
+
+/// Differentiable planar mechanics with lumped masses, axial links, hinges and torque actuators.
+class PlanarModel {
+public:
+    using Point = std::array<float, 2>;
+
+    HOTFISH_PUBLIC explicit PlanarModel(Point gravity = {0, -9.81f}, float drag = 0,
+                                        std::optional<PlanarGround> ground = std::nullopt);
+    HOTFISH_PUBLIC ~PlanarModel();
+    HOTFISH_PUBLIC uint32_t addParticle(Point restPosition, float mass, float radius = 0);
+    /// Link two particles with an axial spring and damper. Rest length comes from the initial geometry.
+    HOTFISH_PUBLIC void addLink(uint32_t a, uint32_t b, float stiffness, float damping = 0);
+    /// Add an angular spring and damper at a pivot. The initial geometry defines its rest angle.
+    HOTFISH_PUBLIC uint32_t addHinge(uint32_t a, uint32_t pivot, uint32_t b, float stiffness = 0, float damping = 0);
+    /// Drive a hinge with a normalized command. The returned index selects its action row.
+    HOTFISH_PUBLIC uint32_t addMotor(uint32_t hinge, float maxTorque);
+    HOTFISH_PUBLIC std::vector<Point> restPositions() const;
+    HOTFISH_PUBLIC uint32_t actionCount() const;
+
+    /// Build a semi-implicit step returning next positions and velocities as tensor expressions.
+    /// States have shape (particles, batch, 2). Actions have shape (actuators, batch), or are omitted for a passive model.
+    HOTFISH_PUBLIC std::array<tensor::Expr, 2> step(const tensor::Expr& positions, const tensor::Expr& velocities,
+                                                 const std::optional<tensor::Expr>& actions, float dt) const;
+
+private:
+    struct Impl;
     std::unique_ptr<Impl> impl;
 };
 
