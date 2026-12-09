@@ -6,6 +6,7 @@
 #include <dlpack/dlpack.h>
 #include <hotfish/geometry.hpp>
 #include <hotfish/tensor.hpp>
+#include <algorithm>
 #include <limits>
 #include <pybind11/operators.h>
 #include <pybind11/stl.h>
@@ -84,7 +85,7 @@ public:
         return capsule<DLManagedTensor>({});
     }
 
-    void copyCuda(const py::capsule& capsule, size_t width, size_t rows, bool toHotfish) {
+    void copyCuda(const py::capsule& capsule, size_t width, size_t rows, bool toHotfish, bool matchShape = false) {
         const auto [type, index] = device();
         if (type != kDLCUDA || cudaStream)
             throw py::value_error("a CUDA copy requires blocking external access to CUDA storage");
@@ -100,6 +101,9 @@ public:
             external.device.device_type != kDLCUDA || external.device.device_id != index ||
             external.dtype.code != code || external.dtype.bits != 32 || external.dtype.lanes != 1 || external.byte_offset % 4)
             throw py::value_error("the DLPack tensor must match the CUDA device, dtype and copy layout");
+        if (matchShape && (size_t(external.ndim) != view.shape().size() ||
+            !std::equal(view.shape().begin(), view.shape().end(), external.shape)))
+            throw py::value_error("the DLPack tensor shape must match Hotfish storage");
         size_t elements = 1;
         const auto required = width / 4 * rows;
         for (int axis = external.ndim - 1; axis >= 0; --axis) {
@@ -119,6 +123,11 @@ public:
             else
                 tensor::copyCudaRows(index, pointer, width, memory.data, bytes / rows, width, rows);
         });
+    }
+
+    void copyPackedCuda(const py::capsule& capsule, bool toHotfish) {
+        const auto bytes = owner.cast<const tensor::Tensor&>().view().region().byteSize;
+        copyCuda(capsule, bytes, 1, toHotfish, true);
     }
 
 private:
@@ -233,7 +242,13 @@ void bindTensor(py::module_& root) {
         .def("__exit__", [](ExternalAccess& access, py::object, py::object, py::object) { access.close(); })
         .def("__dlpack_device__", &ExternalAccess::device)
         .def("_copy_cuda", &ExternalAccess::copyCuda, py::arg("capsule"), py::arg("width"),
-             py::arg("rows"), py::arg("to_hotfish"))
+             py::arg("rows"), py::arg("to_hotfish"), py::arg("match_shape") = false)
+        .def("copy_from_dlpack", [](ExternalAccess& access, const py::capsule& source) {
+            access.copyPackedCuda(source, true);
+        }, "Copy a packed CUDA DLPack tensor into this allocation during blocking external access.", py::arg("source"))
+        .def("copy_to_dlpack", [](ExternalAccess& access, const py::capsule& destination) {
+            access.copyPackedCuda(destination, false);
+        }, "Copy this allocation into a packed CUDA DLPack tensor during blocking external access.", py::arg("destination"))
         .def("__dlpack__", [](const ExternalAccess& access, const py::object& stream, std::optional<std::pair<uint32_t, uint32_t>> version,
                              std::optional<std::pair<int, int>> device, std::optional<bool> copy) {
             return access.dlpack(stream, version, device, copy);

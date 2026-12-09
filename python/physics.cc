@@ -110,10 +110,18 @@ void bindPhysics(py::module_& root) {
         .def_readonly("normal_smoothing", &RigidContactSettings::normalSmoothing);
 
     py::class_<World>(module, "World", "Batched Vulkan physics state and solver.")
-        .def("step", &World::step, "dt"_a, "substeps"_a = 1, py::call_guard<py::gil_scoped_release>())
-        .def("record", [](World& world, PythonDrawContext& frame, float dt, uint32_t substeps) {
-            world.record(frame.get(), dt, substeps);
-        }, "frame"_a, "dt"_a, "substeps"_a = 1)
+        .def("step", [](World& world, float dt, uint32_t substeps, const std::optional<tensor::TensorView>& commands) {
+            py::gil_scoped_release release;
+            if (commands) world.step(dt, substeps, *commands);
+            else world.step(dt, substeps);
+        }, "dt"_a, "substeps"_a = 1, "commands"_a = py::none())
+        .def("submit", &World::submit, "dt"_a, "substeps"_a = 1, "commands"_a = py::none(),
+             py::keep_alive<0, 1>(), py::call_guard<py::gil_scoped_release>())
+        .def("record", [](World& world, PythonDrawContext& frame, float dt, uint32_t substeps,
+                          const std::optional<tensor::TensorView>& commands) {
+            if (commands) world.record(frame.get(), dt, substeps, *commands);
+            else world.record(frame.get(), dt, substeps);
+        }, "frame"_a, "dt"_a, "substeps"_a = 1, "commands"_a = py::none())
         .def("reset", [](World& world, const std::optional<std::vector<uint32_t>>& instances) {
             py::gil_scoped_release release;
             if (instances)
@@ -135,6 +143,8 @@ void bindPhysics(py::module_& root) {
         .def("rigid_velocity", &World::rigidVelocity, "body"_a, "instance"_a = 0, py::keep_alive<0, 1>())
         .def_property_readonly("position_tensor", &World::positionTensor, py::return_value_policy::reference_internal)
         .def_property_readonly("pose_tensor", &World::poseTensor, py::return_value_policy::reference_internal)
+        .def_property_readonly("joint_tensor", &World::jointTensor, py::return_value_policy::reference_internal)
+        .def_property_readonly("contact_force_tensor", &World::contactForceTensor, py::return_value_policy::reference_internal)
         .def_property_readonly("batch_size", &World::batchSize);
 
     py::class_<Model>(module, "Model", "Declare rigid colliders, deformable rest meshes, and attachments.")
@@ -159,9 +169,20 @@ void bindPhysics(py::module_& root) {
         .def("add_motor", &Model::addMotor, "joint"_a, "max_effort"_a)
         .def_property_readonly("action_count", &Model::actionCount)
         .def_property_readonly("rigid_rest_poses", &Model::rigidRestPoses)
+        .def_property_readonly("deformable_rest_positions", &Model::deformableRestPositions)
         .def("rigid_step", &Model::rigidStep, "Build differentiable rigid state expressions for one timestep.",
              "positions"_a, "orientations"_a, "linear_velocity"_a, "angular_velocity"_a, "actions"_a, "dt"_a,
              py::kw_only(), "contact"_a = RigidContactSettings{}, "friction_scale"_a = py::none())
+        .def("coupled_step", [](const Model& model, const std::vector<tensor::Expr>& state,
+                               const std::optional<tensor::Expr>& actions, float dt, RigidContactSettings contact,
+                               const std::optional<tensor::Expr>& frictionScale, const std::optional<tensor::Expr>& elasticityScale) {
+            if (state.size() != 6) throw py::value_error("coupled_step requires six state expressions");
+            py::gil_scoped_release release;
+            return model.coupledStep({state[0], state[1], state[2], state[3], state[4], state[5]}, actions, dt,
+                                     contact, frictionScale, elasticityScale);
+        }, "Build differentiable rigid and deformable state expressions for one timestep.",
+             "state"_a, "actions"_a, "dt"_a, py::kw_only(), "contact"_a = RigidContactSettings{},
+             "friction_scale"_a = py::none(), "elasticity_scale"_a = py::none())
         .def("joint_coordinates", &Model::jointCoordinates, "positions"_a, "orientations"_a)
         .def("add_kinematic", [](Model& model, Collider collider, const std::optional<Pose>& pose,
                                 const std::optional<Vec3>& position, ContactMaterial contact) {

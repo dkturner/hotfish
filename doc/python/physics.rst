@@ -106,6 +106,58 @@ The headless sample `samples/physics_coupling.py` runs a dynamic box and
 elastic patch with either an analytic box (`--validation`) or a voxel SDF
 (`--sdf --validation`).
 
+Batched motor feedback
+----------------------
+
+Pass a packed float32 `commands` tensor view of shape `(batch, motors)` to
+`step()`, `submit()` or `record()`. The command rows follow environment
+order and motor declaration order. The solver reads the commands on the
+GPU, clamps them to `[-1, 1]`, and treats nonfinite entries as zero.
+Tensor commands apply to that step and its substeps. `set_motor_commands()`
+sets the persistent host commands used by steps with no tensor argument.
+
+Use `submit()` to enqueue work on a compute device and keep the returned
+completion handle when a host wait is needed. `record()` lets a tensor
+program write the command buffer and the world consume it in the same
+graphics frame. The next program can read the resulting observations
+directly in that frame.
+
+`joint_tensor` has shape `(batch, joints, 2)` and stores each coordinate
+and rate. `contact_force_tensor` has shape `(batch, rigid_bodies, 3)` and
+reports net collision force in world-space newtons, averaged across the
+most recent step's substeps. This includes reactions on static and
+kinematic bodies, as well as forces from rigid–deformable contacts.
+The forces exclude gravity, motors, joints and point attachments. Reset
+clears contact forces in the selected environments. An empty joint or
+rigid-body axis is represented by one zero row.
+
+For a PyTorch feedback loop on a compatible CUDA GPU, compile the world
+and allocate the commands with `cuda_shared=True`. Use one CUDA stream for
+observation reads, policy inference and command writes.
+
+.. code-block:: python
+
+   world = model.compile(device, batch_size=batch_size, cuda_shared=True)
+   commands = tensor.Tensor(device, (batch_size, model.action_count), cuda_shared=True)
+   stream = torch.cuda.Stream(device=device.cuda_sharing.device_index)
+   with torch.cuda.stream(stream), torch.no_grad():
+       for _ in range(60):
+           with world.joint_tensor.external_access(stream=stream.cuda_stream) as shared:
+               joints = torch.from_dlpack(shared).clone()
+           with world.contact_force_tensor.external_access(stream=stream.cuda_stream) as shared:
+               forces = torch.from_dlpack(shared).clone()
+           with commands.external_access(stream=stream.cuda_stream) as shared:
+               torch.from_dlpack(shared).copy_(policy(joints, forces))
+           finished = world.submit(1 / 120, substeps=3, commands=commands.view)
+   finished.wait()
+
+With TensorFlow, copy observations to a fresh CUDA tensor using
+`copy_to_dlpack()` on blocking `external_access()`. Pass the capsule from
+`tf.experimental.dlpack.to_dlpack()`. Use `copy_from_dlpack()` on the
+command allocation to copy the packed policy output back on the GPU.
+The tensors must match shape, dtype and CUDA device. See the
+`check_cuda_feedback()` release case for a complete TensorFlow loop.
+
 Differentiate elastic energy
 ----------------------------
 
@@ -229,7 +281,7 @@ probes. SDF contact differentiates the trilinear interpolant and its normal
 inside each voxel. Grazing probes, feature changes and hinge angle wrapping
 can affect finite-difference comparisons. This rigid rollout is suited to
 small systems with short substeps. Prescribe stationary and kinematic poses
-as inputs. Shell and solid contact uses the forward AVBD world.
+as inputs.
 
 .. code-block:: python
 
@@ -249,5 +301,48 @@ The `samples/articulated_wheel.py` test drives a hinged wheel on a cart
 and checks gradients of chassis travel with respect to both motor command
 and friction. `--sdf` uses a finite grid floor. `--cuda` keeps the rollout
 on a compatible NVIDIA GPU.
+
+Differentiable coupling
+-----------------------
+
+`Model.coupled_step()` integrates rigid bodies, elastic triangle shells
+and tetrahedral solids in one differentiable step. Its state is the four
+rigid expressions accepted by `rigid_step()` followed by deformable
+positions and velocities, each with float32 shape `(vertices, batch, 3)`.
+The vertex axis concatenates the deformable bodies in declaration order.
+`deformable_rest_positions` supplies world-space rest positions in this
+same order. The result returns six next-state expressions in input order.
+
+The step uses membrane, shell bending and solid elasticity. Pins retain
+their rest positions and attachments act as damped springs. The surface
+contact model samples triangle corners and centroids against the rigid
+shape's signed distance. The rigid body receives the opposite force, and
+the deformable vertices share the reaction according to the sample's
+barycentric weights. Analytic spheres, boxes and planes and sampled SDF
+colliders use the same regularized normal and friction laws. Contact
+sampling depends on mesh resolution. Use short timesteps for stiff
+elastic materials and contacts.
+
+`friction_scale` and `elasticity_scale` accept float32 scalar or
+`(batch,)` expressions. An elasticity scale multiplies each deformable
+body's declared Young's modulus for that environment. The following
+example assumes the rigid state declarations and motor input from above.
+
+.. code-block:: python
+
+   vertices = len(model.deformable_rest_positions)
+   y = tensor.input("soft_positions", (vertices, batch_size, 3))
+   dy = tensor.input("soft_velocities", (vertices, batch_size, 3))
+   elastic = tensor.input("elasticity_scale", (batch_size,))
+   state = (x, q, v, w, y, dy)
+   following = model.coupled_step(state, u, dt=1 / 600,
+                                  friction_scale=friction, elasticity_scale=elastic)
+   rollout = tensor.compile_rollout(device, state, u, following,
+                                    parameters=(friction, elastic))
+   torch_step = rollout.as_torch()
+   tensorflow_step = rollout.as_tensorflow()
+
+The forward AVBD world and the differentiable step have separate contact
+and integration algorithms. Gradients describe the semi-implicit rollout.
 
 .. automodule:: hotfish.physics

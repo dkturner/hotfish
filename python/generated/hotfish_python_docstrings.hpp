@@ -891,6 +891,8 @@ inline constexpr Entry entries[] = {
      "Compile symbolic expressions into Vulkan dispatches. Arguments are bound in declaration order."},
     {"hotfish::tensor::gather", "",
      "Replace the first axis of values with the shape of indices. Out-of-range indices yield zero."},
+    {"hotfish::tensor::grad", "",
+     "Differentiate a scalar loss with respect to a float32 input or scalar parameter."},
     {"hotfish::tensor::input", "",
      "Declare a tensor input with a compile-time shape."},
     {"hotfish::tensor::maximum", "",
@@ -907,6 +909,8 @@ inline constexpr Entry entries[] = {
      "Sum float32 elements along an axis and remove that axis."},
     {"hotfish::tensor::unsqueeze", "",
      "Insert a size-one axis."},
+    {"hotfish::tensor::vjp", "",
+     "Differentiate float32 outputs with respect to float32 inputs or scalar parameters. One cotangent of the same shape is required per output. Results are in wrt order."},
 };
 
 constexpr const char* find(std::string_view name, std::string_view signature = {}) {

@@ -158,7 +158,7 @@ static_assert(sizeof(glm::vec4) == 16);
 
 class RepeatedStep {
 public:
-    std::array<ComputeBinding, 6> bindings;
+    std::array<ComputeBinding, 9> bindings;
     ComputePipeline* pipeline;
 
     ComputeDispatch command(const Parameters& parameters) const {
@@ -437,13 +437,62 @@ std::vector<Pose> Model::rigidRestPoses() const {
     return result;
 }
 
+std::vector<Vec3> Model::deformableRestPositions() const {
+    std::vector<Vec3> result;
+    for (const auto& body : impl->soft)
+        for (const auto& vertex : body.vertices)
+            result.push_back(asArray(vertex));
+    return result;
+}
+
 std::array<tensor::Expr, 4> Model::rigidStep(const tensor::Expr& positions, const tensor::Expr& orientations,
     const tensor::Expr& linearVelocity, const tensor::Expr& angularVelocity, const std::optional<tensor::Expr>& actions,
     float dt, RigidContactSettings contact, const std::optional<tensor::Expr>& frictionScale) const {
     if (!impl->soft.empty())
         throw std::invalid_argument("rigid_step accepts rigid-only models");
-    return detail::rigidStep(impl->rigid, impl->joints, impl->motors, impl->gravity, positions, orientations,
-                             linearVelocity, angularVelocity, actions, dt, contact, frictionScale);
+    return detail::step(impl->rigid, impl->joints, impl->motors, impl->gravity, positions, orientations,
+                        linearVelocity, angularVelocity, actions, dt, contact, frictionScale).rigid;
+}
+
+std::array<tensor::Expr, 6> Model::coupledStep(const std::array<tensor::Expr, 6>& state,
+    const std::optional<tensor::Expr>& actions, float dt, RigidContactSettings contact,
+    const std::optional<tensor::Expr>& frictionScale, const std::optional<tensor::Expr>& elasticityScale) const {
+    if (impl->rigid.empty() || impl->soft.empty())
+        throw std::invalid_argument("coupled_step requires rigid and deformable bodies");
+    detail::SoftStep soft{state[4], state[5], elasticityScale.value_or(tensor::Expr(1.f)), {}, {}, {}, {}};
+    std::vector<Index> offsets;
+    for (const auto& body : impl->soft) {
+        const auto first = indexOf(soft.vertices.size());
+        indexOf(soft.vertices.size() + body.vertices.size());
+        offsets.push_back(first);
+        const auto coeff = elasticity(body.young, body.poisson, body.thickness);
+        for (size_t i = 0; i < body.vertices.size(); ++i) {
+            const float inverseMass = body.masses[i] > 0 ? 1 / body.masses[i] : 0;
+            if (!std::isfinite(inverseMass))
+                throw std::invalid_argument("deformable mass exceeds float32 range");
+            soft.vertices.push_back({asArray(body.vertices[i]), inverseMass});
+        }
+        for (const auto& face : body.faces)
+            soft.faces.push_back({{first + face[0], first + face[1], first + face[2]}, body.contact.friction, .5f * body.thickness});
+        for (const auto& element : body.elements) {
+            auto ids = element.vertices;
+            for (auto& id : ids)
+                if (id != absent) id += first;
+            detail::SoftElement copy{ids, {}, element.measure, element.restAngle, coeff.x, coeff.y, coeff.z};
+            std::ranges::transform(element.gradients, copy.gradients.begin(), asArray);
+            soft.elements[element.kind].push_back(copy);
+        }
+    }
+    for (const auto& attachment : impl->attachments) {
+        const auto vertex = offsets[Index(attachment.body)] + attachment.vertex;
+        const auto rigid = Index(attachment.rigid);
+        if (soft.vertices[vertex].inverseMass == 0 && impl->rigid[rigid].motion != Motion::dynamic)
+            throw std::invalid_argument("an attachment needs at least one dynamic endpoint");
+        soft.attachments.push_back({vertex, rigid, attachment.localPoint});
+    }
+    const auto step = detail::step(impl->rigid, impl->joints, impl->motors, impl->gravity, state[0], state[1],
+                                  state[2], state[3], actions, dt, contact, frictionScale, &soft);
+    return {step.rigid[0], step.rigid[1], step.rigid[2], step.rigid[3], step.deformable[0], step.deformable[1]};
 }
 
 tensor::Expr Model::jointCoordinates(const tensor::Expr& positions, const tensor::Expr& orientations) const {
@@ -613,7 +662,7 @@ struct World::Impl {
     Device* device;
     Parameters parameters{};
     RepeatedStep solver{};
-    std::unique_ptr<tensor::Tensor> positions, poses;
+    std::unique_ptr<tensor::Tensor> positions, poses, jointReadings, contactForces;
     std::vector<SoftRange> soft;
     std::vector<Motion> motions;
     Buffer* state;
@@ -768,6 +817,8 @@ struct World::Impl {
         indexOf(std::size_t(capacity) * batch);
         indexOf(std::size_t(vertexCount) * batch * 3);
         indexOf(std::size_t(bodyCount) * batch * 7);
+        indexOf(std::size_t(jointCount) * batch * 2);
+        indexOf(std::size_t(model.motors) * batch);
         indexOf(grid.size());
         std::vector<Word> table = std::move(vertices);
         const auto append = [&](const auto& data) {
@@ -786,6 +837,8 @@ struct World::Impl {
         positions = std::make_unique<tensor::Tensor>(*resources, tensor::Shape{batch, std::max(1u, vertexCount), 3},
                                                      flags | Flag::Vertices);
         poses = std::make_unique<tensor::Tensor>(*resources, tensor::Shape{batch, std::max(1u, bodyCount), 7}, flags);
+        jointReadings = std::make_unique<tensor::Tensor>(*resources, tensor::Shape{batch, std::max(1u, jointCount), 2}, flags);
+        contactForces = std::make_unique<tensor::Tensor>(*resources, tensor::Shape{batch, std::max(1u, bodyCount), 3}, flags);
         const size_t stateBytes = std::size_t(stride) * batch * sizeof(glm::vec4);
         state = resources->allocateBuffer(stateBytes, Flag::Storage | Flag::Shared);
         constexpr std::size_t contactStride = 7 * sizeof(Word);
@@ -796,7 +849,12 @@ struct World::Impl {
                            ComputeBinding{{state, 0, stateBytes}, ComputeAccess::readWrite},
                            ComputeBinding{upload(*resources, table), ComputeAccess::read},
                            ComputeBinding{upload(*resources, grid), ComputeAccess::read},
-                           ComputeBinding{contacts, ComputeAccess::readWrite}};
+                           ComputeBinding{contacts, ComputeAccess::readWrite},
+                           ComputeBinding{jointReadings->view().region(), ComputeAccess::write},
+                           ComputeBinding{contactForces->view().region(), ComputeAccess::readWrite},
+                           {}};
+        // The unbound-command path reads the per-environment commands from state.
+        solver.bindings.back() = {BufferRegion{solver.bindings[3].region.buffer, 0, sizeof(Word)}, ComputeAccess::read};
         solver.pipeline = resources->addComputePipeline(Shader(physics_comp_spv_data, physics_comp_spv_size),
                                                         solver.bindings.size(), sizeof(Parameters));
         device->dispatch(solver.command(parameters));
@@ -813,6 +871,21 @@ struct World::Impl {
         pc.steps[1] = substeps;
         pc.timing[3] = h;
         return pc;
+    }
+
+    RepeatedStep withCommands(const tensor::TensorView& commands, const DrawContext* frame) const {
+        commands.requireFrame(frame);
+        const auto motors = parameters.joints[2];
+        if (!motors || commands.shape() != tensor::Shape{parameters.batch[0], motors} ||
+            commands.dtype() != DType::float32 || !commands.isPacked())
+            throw std::invalid_argument("motor commands require a packed float32 (batch, motors) tensor");
+        const auto region = commands.region();
+        for (const auto& binding : solver.bindings)
+            if (binding.access != ComputeAccess::read && binding.region.buffer == region.buffer)
+                throw std::invalid_argument("motor commands must not alias writable world storage");
+        auto result = solver;
+        result.bindings.back() = {region, ComputeAccess::read};
+        return result;
     }
 
     void checkInstance(Index instance) const {
@@ -857,6 +930,19 @@ void World::step(float dt, uint32_t substeps) {
     impl->device->dispatch(impl->solver.command(pc));
 }
 
+void World::step(float dt, uint32_t substeps, const tensor::TensorView& commands) {
+    submit(dt, substeps, commands)->wait();
+}
+
+std::shared_ptr<ComputeSubmission> World::submit(float dt, uint32_t substeps, const std::optional<tensor::TensorView>& commands) {
+    auto pc = impl->forStep(dt, substeps);
+    pc.joints[3] = bool(commands);
+    const auto solver = commands ? impl->withCommands(*commands, nullptr) : impl->solver;
+    const auto dispatch = solver.command(pc);
+    std::lock_guard lock(impl->submissionMutex);
+    return impl->device->submitCompute({&dispatch, 1});
+}
+
 void World::record(DrawContext& frame, float dt, uint32_t substeps) {
     if (frame.ownerDevice() != impl->device)
         throw std::invalid_argument("physics frame belongs to another device");
@@ -864,6 +950,17 @@ void World::record(DrawContext& frame, float dt, uint32_t substeps) {
         throw std::logic_error("physics recording requires an active frame");
     const auto pc = impl->forStep(dt, substeps);
     frame.dispatch(impl->solver.command(pc));
+}
+
+void World::record(DrawContext& frame, float dt, uint32_t substeps, const tensor::TensorView& commands) {
+    if (frame.ownerDevice() != impl->device)
+        throw std::invalid_argument("physics frame belongs to another device");
+    if (!frame.isActive())
+        throw std::logic_error("physics recording requires an active frame");
+    auto pc = impl->forStep(dt, substeps);
+    pc.joints[3] = 1;
+    const auto solver = impl->withCommands(commands, &frame);
+    frame.dispatch(solver.command(pc));
 }
 
 void World::reset() {
@@ -970,6 +1067,8 @@ tensor::TensorView World::rigidVelocity(RigidBody body, uint32_t instance) const
 }
 const tensor::Tensor& World::positionTensor() const { return *impl->positions; }
 const tensor::Tensor& World::poseTensor() const { return *impl->poses; }
+const tensor::Tensor& World::jointTensor() const { return *impl->jointReadings; }
+const tensor::Tensor& World::contactForceTensor() const { return *impl->contactForces; }
 uint32_t World::batchSize() const { return impl->parameters.batch[0]; }
 
 } // namespace hotfish::physics

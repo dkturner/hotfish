@@ -141,12 +141,21 @@ public:
     HOTFISH_PUBLIC uint32_t addMotor(Joint joint, float maxEffort);
     HOTFISH_PUBLIC uint32_t actionCount() const;
     HOTFISH_PUBLIC std::vector<Pose> rigidRestPoses() const;
+    /// Rest positions of all deformable vertices in world space, in model declaration order.
+    HOTFISH_PUBLIC std::vector<Vec3> deformableRestPositions() const;
 
     /// Semi-implicit rigid step with differentiable joint forces and rigid contact.
     /// Origins, XYZW rotations, centre velocities, and angular velocities each use (bodies, batch, components).
     HOTFISH_PUBLIC std::array<tensor::Expr, 4> rigidStep(const tensor::Expr& positions, const tensor::Expr& orientations,
         const tensor::Expr& linearVelocity, const tensor::Expr& angularVelocity, const std::optional<tensor::Expr>& actions,
         float dt, RigidContactSettings contact = {}, const std::optional<tensor::Expr>& frictionScale = std::nullopt) const;
+    /// Semi-implicit step for rigid bodies and elastic shells or solids with two-way penalty contact.
+    /// State contains the four rigid tensors of rigidStep, then float32 (vertices, batch, 3) positions and velocities.
+    /// Each optional scale is a float32 scalar or a float32 (batch,) tensor.
+    HOTFISH_PUBLIC std::array<tensor::Expr, 6> coupledStep(const std::array<tensor::Expr, 6>& state,
+        const std::optional<tensor::Expr>& actions, float dt, RigidContactSettings contact = {},
+        const std::optional<tensor::Expr>& frictionScale = std::nullopt,
+        const std::optional<tensor::Expr>& elasticityScale = std::nullopt) const;
     /// Observe the joint angles and linear slides as a (joints, batch) tensor expression.
     HOTFISH_PUBLIC tensor::Expr jointCoordinates(const tensor::Expr& positions, const tensor::Expr& orientations) const;
 
@@ -180,8 +189,15 @@ public:
     HOTFISH_PUBLIC ~World();
     /// Advance the world by dt seconds, divided into equally sized substeps.
     HOTFISH_PUBLIC void step(float dt, uint32_t substeps = 1);
+    /// Advance using packed float32 (batch, motors) commands for this step.
+    HOTFISH_PUBLIC void step(float dt, uint32_t substeps, const tensor::TensorView& commands);
+    /// Enqueue a compute step and return a completion handle. Optional commands override the host commands for this step.
+    HOTFISH_PUBLIC std::shared_ptr<ComputeSubmission> submit(float dt, uint32_t substeps = 1,
+        const std::optional<tensor::TensorView>& commands = std::nullopt);
     /// Enqueue the same computation inside a rendering frame.
     HOTFISH_PUBLIC void record(DrawContext& frame, float dt, uint32_t substeps = 1);
+    /// Read packed float32 (batch, motors) commands in GPU execution order for this step.
+    HOTFISH_PUBLIC void record(DrawContext& frame, float dt, uint32_t substeps, const tensor::TensorView& commands);
     /// Reset all environments to the compiled initial state.
     HOTFISH_PUBLIC void reset();
     /// Reset only the selected environments.
@@ -209,6 +225,11 @@ public:
     HOTFISH_PUBLIC const tensor::Tensor& positionTensor() const;
     /// Storage for all rigid poses, with a leading batch dimension.
     HOTFISH_PUBLIC const tensor::Tensor& poseTensor() const;
+    /// Packed (batch, max(1, joints), 2) coordinates and rates after the last step.
+    HOTFISH_PUBLIC const tensor::Tensor& jointTensor() const;
+    /// Packed (batch, max(1, rigid bodies), 3) world-space forces in newtons, averaged over the last step.
+    /// Includes collision reactions on static and kinematic bodies. Point attachments are excluded.
+    HOTFISH_PUBLIC const tensor::Tensor& contactForceTensor() const;
     HOTFISH_PUBLIC uint32_t batchSize() const;
 
 private:

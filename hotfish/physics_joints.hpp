@@ -32,10 +32,32 @@ struct JointDefinition {
     float maxEffort = 0;
 };
 
-std::array<tensor::Expr, 4> rigidStep(std::span<const RigidDefinition> bodies, std::span<const JointDefinition> joints,
+struct SoftVertex { Vec3 rest; float inverseMass; };
+struct SoftFace { std::array<uint32_t, 3> vertices; float friction, margin; };
+struct SoftElement {
+    std::array<uint32_t, 4> vertices;
+    std::array<Vec3, 4> gradients;
+    float measure, restAngle, lambda, mu, bending;
+};
+struct SoftAttachment { uint32_t vertex, rigid; Vec3 localPoint; };
+
+struct SoftStep {
+    tensor::Expr positions, velocities, elasticityScale;
+    std::vector<SoftVertex> vertices;
+    std::vector<SoftFace> faces;
+    std::array<std::vector<SoftElement>, 3> elements;
+    std::vector<SoftAttachment> attachments;
+};
+
+struct StepResult {
+    std::array<tensor::Expr, 4> rigid;
+    std::array<tensor::Expr, 2> deformable;
+};
+
+StepResult step(std::span<const RigidDefinition> bodies, std::span<const JointDefinition> joints,
     uint32_t motors, Vec3 gravity, const tensor::Expr& positions, const tensor::Expr& orientations,
     const tensor::Expr& linearVelocity, const tensor::Expr& angularVelocity, const std::optional<tensor::Expr>& actions,
-    float dt, RigidContactSettings contact, const std::optional<tensor::Expr>& frictionScale);
+    float dt, RigidContactSettings contact, const std::optional<tensor::Expr>& frictionScale, const SoftStep* soft = nullptr);
 
 tensor::Expr jointCoordinates(size_t bodyCount, std::span<const JointDefinition> joints,
                               const tensor::Expr& positions, const tensor::Expr& orientations);

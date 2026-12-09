@@ -7,10 +7,10 @@ import argparse
 from contextlib import nullcontext
 from math import hypot, isclose, isfinite
 from pathlib import Path
-from struct import unpack
+from struct import pack, unpack
 import sys
 
-from hotfish import direct, physics
+from hotfish import direct, geom, physics, tensor
 
 
 def require(condition, message):
@@ -91,6 +91,33 @@ def check_forward(device):
     require(replay_error <= 2e-5, f"maximum reset and replay error {replay_error:.3g} exceeds 2e-5")
     print(f"Forward physics passed: 5 s runs, sustained floor contact and joint stop, replay error {replay_error:.3g}")
 
+    readings = read(world.joint_tensor.view)
+    require(readings == (*snapshot(0)[2], *snapshot(1)[2]), "joint tensor disagrees with scalar joint readings")
+    forces = read(world.contact_force_tensor.view)
+    require(forces[2] > 1. and all(abs(a + b) < 1e-5 for a, b in zip(forces[:3], forces[3:6])),
+            f"the ball and floor must report equal and opposite forces: {forces[:6]}")
+    require(forces[6:] == (0.,) * 6, "one world's contacts leaked into the other")
+    world.reset()
+    require(read(world.contact_force_tensor.view) == (0.,) * 12, "reset left stale contact forces")
+
+    readings = tensor.input("joints", (2, 1, 2))
+    targets = tensor.input("targets", (2, 1))
+    policy = tensor.compile(device, [readings, targets], [targets - readings[:, :, 0]])
+    setpoints = tensor.Tensor(device, (2, 1), host_visible=True)
+    setpoints.view.buffer.set_data(0, pack("=2f", .55, -.9))
+    commands = tensor.Tensor(device, (2, 1), host_visible=True)
+    with direct.DrawScope(device) as frame:
+        for _ in range(2):
+            policy.record(frame, [world.joint_tensor.view, setpoints.view], [commands.view])
+            world.record(frame, 1 / 30, substeps=12, commands=commands.view)
+        frame.submit().wait()
+    actual = read(commands.view)
+    require(actual[0] < .53 and actual[1] > -.88, f"policy did not read the previous GPU step: {actual}")
+    require(snapshot(0)[2][0] > .08 and snapshot(1)[2][0] < -.08, "tensor commands did not drive both environments")
+    world.step(1 / 30, substeps=12, commands=commands.view)
+    require(snapshot(0)[2][0] > .14, "synchronous step did not advance with tensor commands")
+    print("Batched Vulkan joint feedback and contact forces passed")
+
 
 MOTOR = .65
 FRICTION = 1.
@@ -167,6 +194,185 @@ def check_tensorflow(rollout, rest, steps, ordinal, label):
         check_traction(label, response, float(distance), float(angle), tuple(map(float, gradients)))
 
 
+def coupled_rollout(device, cuda, use_sdf):
+    model = physics.Model(gravity=(0, 0, 0))
+    contact = physics.ContactMaterial(friction=.65)
+    if use_sdf:
+        origin = (.012, -.006, .072)
+        proxy = geom.PolygonMesh.cuboid(.19, .17, .16)
+        field = geom.SignedDistanceField.from_mesh(proxy, voxel_size=.017, padding=.05)
+        rigid = model.add_rigid(physics.SDFCollider(field), position=origin, contact=contact,
+                                mass_properties=physics.MassProperties.from_mesh(proxy, .4))
+        material = physics.ElasticMaterial(density=1800, young_modulus=7500)
+        vertices = [(-.11, -.1, -.12), (.11, -.1, -.12), (0, .1, -.12), (0, 0, 0)]
+        soft = model.add_solid(vertices, [(0, 1, 2, 3)], material, contact=contact)
+    else:
+        origin = (.008, -.012, .125)
+        rigid = model.add_rigid(physics.Sphere(.13), mass=.4, position=origin, contact=contact)
+        vertices = [(-.12, -.105, 0), (.12, -.105, 0), (.12, .105, 0), (-.12, .105, 0), (0, 0, 0)]
+        mesh = geom.TriangleMesh(vertices, [(0, 1, 4), (1, 2, 4), (2, 3, 4), (3, 0, 4)])
+        material = physics.ElasticMaterial(density=1800, young_modulus=35000)
+        soft = model.add_shell(mesh, material, thickness=.018, contact=contact)
+    free = len(vertices) - 1
+    model.pin_vertices(soft, list(range(free)))
+    drive = model.add_joint(physics.JointType.SLIDER, None, rigid, anchor=origin, axis=(1, 0, 0),
+                            settings=physics.JointSettings(stiffness=0, damping=0, angular_stiffness=0, angular_damping=0))
+    model.add_motor(drive, max_effort=.8)
+
+    state = tuple(tensor.input(name, (rows, 2, width)) for name, rows, width in (
+        ("rigid_position", 1, 3), ("orientation", 1, 4), ("rigid_velocity", 1, 3), ("spin", 1, 3),
+        ("deformable_position", len(vertices), 3), ("deformable_velocity", len(vertices), 3)))
+    command = tensor.input("command", (1, 2))
+    elasticity = tensor.input("elasticity", (2,))
+    friction = tensor.input("friction", ())
+    following = model.coupled_step(state, command, 1 / 600, elasticity_scale=elasticity, friction_scale=friction,
+                                   contact=physics.RigidContactSettings(stiffness=3500, damping=15))
+    rollout = tensor.compile_rollout(device, state, command, following, parameters=(elasticity, friction),
+                                    checkpoint_interval=6, cuda_shared=cuda)
+    pose, = model.rigid_rest_poses
+    zero = [(0., 0., 0.)] * 2
+    initial = ([(pose.position,) * 2], [(pose.orientation,) * 2], [[(.3, 0, -.15), (.15, 0, -.15)]], [zero],
+               [[position] * 2 for position in model.deformable_rest_positions], [zero for _ in vertices])
+    return rollout, initial, free
+
+
+def check_coupled(device, framework, ordinal, use_sdf):
+    label = f"{framework} {'CUDA' if ordinal is not None else 'CPU'} {'solid/SDF' if use_sdf else 'shell/sphere'}"
+    rollout, initial, free = coupled_rollout(device, ordinal is not None, use_sdf)
+    arguments = (.34, (1., 1.), 1.)
+
+    def compare(response, result, gradients):
+        for i in range(free):
+            actual = tuple(float(component) for component in result[4][i, 0])
+            require(all(isclose(a, b, abs_tol=1e-7) for a, b in zip(actual, initial[4][i][0])),
+                    f"{label}: pinned vertex moved")
+        require(float(result[2][0, 0, 2]) > .1 and float(result[4][free, 0, 2]) < -.005,
+                f"{label}: expected the rigid body to rebound and push the free vertex downward")
+        require(abs(float(gradients[1][1])) < 1e-7, f"{label}: elasticity gradient leaked between environments")
+        values = tuple(float(value) for value in (gradients[0], gradients[1][0], gradients[2]))
+        motor, elastic, friction = arguments
+        delta = .01
+        estimates = ((float(response(motor + delta, elastic, friction)[0]) -
+                      float(response(motor - delta, elastic, friction)[0])) / (2 * delta),
+                     (float(response(motor, (elastic[0] + delta, 1.), friction)[0]) -
+                      float(response(motor, (elastic[0] - delta, 1.), friction)[0])) / (2 * delta),
+                     (float(response(motor, elastic, friction + delta)[0]) -
+                      float(response(motor, elastic, friction - delta)[0])) / (2 * delta))
+        print(f"{label}: coupled rebound and deformation passed")
+        for name, value, estimate in zip(("motor", "elasticity", "friction"), values, estimates):
+            require(min(abs(value), abs(estimate)) > 1e-5 and isclose(value, estimate, rel_tol=.06, abs_tol=1e-5),
+                    f"{label}: {name} gradient {value:.6g} disagrees with finite difference {estimate:.6g}")
+            print(f"  {name} gradient {value:.6g}, finite difference {estimate:.6g}")
+
+    if framework == "torch":
+        import torch
+
+        run = rollout.as_torch()
+        place = torch.device("cpu" if ordinal is None else f"cuda:{ordinal}")
+        stream = nullcontext() if ordinal is None else torch.cuda.stream(torch.cuda.Stream(device=place))
+        with stream:
+            def convert(value):
+                return torch.as_tensor(value, device=place, dtype=torch.float32)
+
+            state = tuple(map(convert, initial))
+
+            def evaluate(motor, elasticity, friction):
+                actions = convert(motor).expand(24, 1, 2)
+                final, _ = run(state, actions, (convert(elasticity), convert(friction)))
+                require(all(value.device == place for value in final), f"{label}: rollout outputs must be on {place}")
+                return final[2][0, 0, 0] + .1 * final[5][free, 0, 2], final
+
+            values = tuple(convert(value).requires_grad_() for value in arguments)
+            loss, result = evaluate(*values)
+            gradients = torch.autograd.grad(loss, values)
+            require(all(value.device == place for value in gradients), f"{label}: gradients must be on {place}")
+            with torch.no_grad():
+                compare(evaluate, tuple(value.detach() for value in result), gradients)
+    else:
+        import tensorflow as tf
+
+        run = rollout.as_tensorflow()
+        place = "CPU:0" if ordinal is None else f"GPU:{ordinal}"
+        with tf.device(f"/{place}"):
+            def convert(value):
+                return tf.convert_to_tensor(value, dtype=tf.float32)
+
+            state = tuple(map(convert, initial))
+
+            def evaluate(motor, elasticity, friction):
+                actions = tf.broadcast_to(convert(motor), (24, 1, 2))
+                final, _ = run(state, actions, (convert(elasticity), convert(friction)))
+                require(all(value.device.endswith(place) for value in final), f"{label}: rollout outputs must be on {place}")
+                return final[2][0, 0, 0] + .1 * final[5][free, 0, 2], final
+
+            values = tuple(map(convert, arguments))
+            with tf.GradientTape() as tape:
+                tape.watch(values)
+                loss, result = evaluate(*values)
+            gradients = tape.gradient(loss, values)
+            require(all(value is not None and value.device.endswith(place) for value in gradients),
+                    f"{label}: gradients must be on {place}")
+            compare(evaluate, result, gradients)
+
+
+def check_cuda_feedback(device, framework, ordinal):
+    model = physics.Model()
+    ball = model.add_rigid(physics.Sphere(.1), mass=.4, position=(0, 0, .10))
+    model.add_static(physics.Plane())
+    joint = model.add_joint(physics.JointType.SLIDER, None, ball, anchor=(0, 0, .10), axis=(1, 0, 0))
+    model.add_motor(joint, max_effort=6)
+    world = model.compile(device, batch_size=2, cuda_shared=True)
+    commands = tensor.Tensor(device, (2, 1), cuda_shared=True)
+    joint_data, contacts = world.joint_tensor, world.contact_force_tensor
+
+    if framework == "torch":
+        import torch
+
+        place = torch.device(f"cuda:{ordinal}")
+        stream = torch.cuda.Stream(device=place)
+        with torch.cuda.stream(stream):
+            targets = torch.tensor([[.75], [-.75]], device=place)
+
+            def read_cuda(storage):
+                with storage.external_access(stream=stream.cuda_stream) as source:
+                    return torch.from_dlpack(source).clone()
+
+            for _ in range(6):
+                current, force = read_cuda(joint_data), read_cuda(contacts)
+                with commands.external_access(stream=stream.cuda_stream) as output:
+                    torch.from_dlpack(output).copy_(targets - current[:, :, 0] - .01 * force[:, :1, 0])
+                submission = world.submit(1 / 60, substeps=6, commands=commands.view)
+            final, force = read_cuda(joint_data), read_cuda(contacts)
+        stream.synchronize()
+    else:
+        import tensorflow as tf
+
+        with tf.device(f"/GPU:{ordinal}"):
+            targets = tf.constant([[.75], [-.75]], dtype=tf.float32)
+
+            def read_cuda(storage):
+                value = tf.raw_ops.Empty(shape=storage.view.shape, dtype=tf.float32, init=False)
+                with storage.external_access() as source:
+                    source.copy_to_dlpack(tf.experimental.dlpack.to_dlpack(value))
+                return value
+
+            for _ in range(6):
+                current, force = read_cuda(joint_data), read_cuda(contacts)
+                action = targets - current[:, :, 0] - .01 * force[:, :1, 0]
+                with commands.external_access() as output:
+                    output.copy_from_dlpack(tf.experimental.dlpack.to_dlpack(action))
+                submission = world.submit(1 / 60, substeps=6, commands=commands.view)
+            final, force = read_cuda(joint_data), read_cuda(contacts)
+
+    submission.wait()
+    first, second = float(final[0, 0, 0]), float(final[1, 0, 0])
+    require(first > .01 and second < -.01,
+            f"{framework}: CUDA commands failed to move the sliders in opposite directions: {first:.6f}, {second:.6f}")
+    require(float(force[0, 0, 2]) > 1. and abs(float(force[0, 0, 2] + force[0, 1, 2])) < 1e-4,
+            f"{framework}: CUDA observation missed the support force and floor reaction")
+    print(f"{framework} CUDA: batched headless feedback and contact forces passed")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("case", choices=("forward", "torch", "tensorflow"))
@@ -175,7 +381,7 @@ def main():
     args = parser.parse_args()
     if args.cuda and args.case == "forward":
         parser.error("--cuda requires torch or tensorflow; use --adapter to select a Vulkan device for forward physics")
-    device = direct.Device(validation=True, adapter=args.adapter)
+    device = direct.Device(graphics=args.case == "forward", validation=True, adapter=args.adapter)
     if args.case == "forward":
         check_forward(device)
         return
@@ -188,11 +394,14 @@ def main():
     from articulated_wheel import STEPS, cart, make_rollout
 
     check = check_torch if args.case == "torch" else check_tensorflow
+    if args.cuda:
+        check_cuda_feedback(device, args.case, ordinal)
     for use_sdf in (False, True):
         label = f"{args.case} {'CUDA' if args.cuda else 'CPU'} with {'SDF' if use_sdf else 'analytic'} contact"
         model = cart(use_sdf)
         rollout = make_rollout(device, model, cuda_shared=args.cuda)
         check(rollout, model.rigid_rest_poses, STEPS, ordinal, label)
+        check_coupled(device, args.case, ordinal, use_sdf)
 
 
 if __name__ == "__main__":

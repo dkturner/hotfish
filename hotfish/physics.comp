@@ -21,6 +21,9 @@ struct Contact {
     vec4 properties; // Friction, current stiffness, initial stiffness, unused.
 };
 layout(std430, binding = 5) buffer Contacts { Contact values[]; } contacts;
+layout(std430, binding = 6) writeonly buffer JointReadings { vec2 values[]; } jointReadings;
+layout(std430, binding = 7) buffer ContactForces { float values[]; } contactForces;
+layout(std430, binding = 8) readonly buffer MotorCommands { float values[]; } motorCommands;
 layout(push_constant) uniform Parameters {
     uvec4 counts; // Vertices, rigid bodies, faces, contact capacity.
     uvec4 offsets; // Elements, faces, rigid definitions, rigid surface samples.
@@ -28,7 +31,7 @@ layout(push_constant) uniform Parameters {
     uvec4 batch; // Batch size, scratch stride, first environment, environment count.
     uvec4 steps; // Iterations, substeps, number of materials, unused.
     vec4 timing; // Gravity and substep duration.
-    uvec4 joints; // Joint definitions, joint count, motor count, unused.
+    uvec4 joints; // Joint definitions, joint count, motor count, use input tensor.
 } pc;
 
 #include "sdf_sampling.glsl"
@@ -159,9 +162,12 @@ JointPose jointPose(uint joint) {
 }
 
 void measureJoints() {
+    uint first = env * max(1u, pc.joints.y);
+    if (pc.joints.y == 0) jointReadings.values[first] = vec2(0);
     for (uint i = 0; i < pc.joints.y; ++i) {
         JointPose pose = jointPose(i);
         state.values[jointState(i)] = vec4(pose.coordinate,pose.rate,0,0);
+        jointReadings.values[first+i] = vec2(pose.coordinate,pose.rate);
     }
 }
 
@@ -185,7 +191,11 @@ void accumulateJoints() {
         float error = joint.coordinate-clamp(joint.coordinate,limits.x,limits.y);
         float damping = error*joint.rate > 0 ? joint.rate : 0;
         float command = 0;
-        if (joint.ids.w != NONE) command = limits.z*state.values[motorState(joint.ids.w)].x;
+        if (joint.ids.w != NONE) {
+            float value = pc.joints.w == 0 ? state.values[motorState(joint.ids.w)].x :
+                                               motorCommands.values[env*pc.joints.z+joint.ids.w];
+            command = limits.z*(isnan(value) || isinf(value) ? 0 : clamp(value,-1,1));
+        }
         vec3 force = k.x*joint.displacement+k.y*joint.relativeSpeed;
         vec3 torque = k.z*joint.angularError+k.w*joint.relativeSpin;
         if (joint.ids.z == SLIDER) {
@@ -676,6 +686,26 @@ void updateMultipliers() {
     }
 }
 
+uint forceIndex(uint body) { return 3u*(env*max(1u,pc.counts.y)+body); }
+
+void addContactForce(uvec4 ids, vec3 force) {
+    if (!rigidEndpoint(ids)) return;
+    uint start = forceIndex(ids.x);
+    contactForces.values[start] += force.x;
+    contactForces.values[start+1] += force.y;
+    contactForces.values[start+2] += force.z;
+}
+
+void measureContacts() {
+    for (uint i = 0; i < contactCount; ++i) {
+        Contact c = contacts.values[contactBase+i];
+        if (dot(c.plane.xyz,c.plane.xyz) == 0) continue;
+        vec3 force = c.multiplier.xyz/float(pc.steps.y);
+        addContactForce(c.a,force);
+        addContactForce(c.b,-force);
+    }
+}
+
 void main() {
     uint group = gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x;
     uint i = group * gl_WorkGroupSize.x + gl_LocalInvocationID.x;
@@ -683,6 +713,9 @@ void main() {
     env = pc.batch.z+i;
     scratchBase = env*pc.batch.y;
     contactBase = env*pc.counts.w;
+    uint forceStart = forceIndex(0);
+    for (uint j = 0; j < 3u*max(1u,pc.counts.y); ++j)
+        contactForces.values[forceStart+j] = 0;
     if (pc.steps.y == 0) {
         resetWorld();
         return;
@@ -697,6 +730,7 @@ void main() {
             for (uint body = 0; body < pc.counts.y; ++body) solveRigid(body);
             updateMultipliers();
         }
+        measureContacts();
         finishStep();
     }
     measureJoints();
