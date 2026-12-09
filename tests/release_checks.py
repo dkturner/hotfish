@@ -70,13 +70,18 @@ def check_python(label, script, *args, cwd, env=None, isolated=True):
         raise RuntimeError(f"{label} skipped a required check")
 
 
-def check_cuda(adapter, *, isolated):
+def headless_validation_env():
     env = os.environ.copy()
     env.pop("DISPLAY", None)
     env.pop("WAYLAND_DISPLAY", None)
     enables = env.get("VK_LAYER_ENABLES", "").split(",")
     if SYNC_VALIDATION not in enables:
         env["VK_LAYER_ENABLES"] = ",".join(filter(None, [*enables, SYNC_VALIDATION]))
+    return env
+
+
+def check_cuda(adapter, *, isolated):
+    env = headless_validation_env()
 
     with TemporaryDirectory(prefix="hotfish-cuda-check-") as work:
         check_python("PyTorch CUDA sharing and headless render round trip", ROOT / "tests" / "tensor_interop.py",
@@ -88,7 +93,7 @@ def check_cuda(adapter, *, isolated):
                      env=env, isolated=isolated)
 
 
-def check_wheel(expected_version, cuda, adapter):
+def check_installed_wheel(expected_version):
     import hotfish
 
     installed = distribution("hotfish")
@@ -100,6 +105,21 @@ def check_wheel(expected_version, cuda, adapter):
         raise RuntimeError(f"Expected Hotfish {expected_version}, installed {installed.version}")
     print(f"Checking installed Hotfish {installed.version} at {module}")
 
+
+def check_physics(case, cuda, adapter, *, isolated):
+    env = headless_validation_env()
+    if cuda and case == "tensorflow":
+        env.setdefault("TF_FORCE_GPU_ALLOW_GROWTH", "true")
+    args = [case, "--adapter", adapter]
+    if cuda:
+        args.append("--cuda")
+    with TemporaryDirectory(prefix="hotfish-physics-check-") as work:
+        check_python(f"articulated physics ({case})", ROOT / "tests" / "physics_release.py", *args,
+                     cwd=work, env=env, isolated=isolated)
+
+
+def check_wheel(expected_version, cuda, adapter):
+    check_installed_wheel(expected_version)
     bindings = ROOT / "tests" / "python_bindings.py"
     samples = ROOT / "samples"
     with TemporaryDirectory(prefix="hotfish-wheel-check-") as directory:
@@ -112,6 +132,7 @@ def check_wheel(expected_version, cuda, adapter):
         showcase = work / "showcase" / "showcase.py"
         check_python("downloadable showcase", showcase, "--frames", "120", "--validation", cwd=showcase.parent)
 
+    check_physics("forward", False, adapter, isolated=True)
     if cuda:
         check_cuda(adapter, isolated=True)
 
@@ -126,9 +147,15 @@ def main():
     wheel = commands.add_parser("wheel", help="Test an installed wheel in the active Python environment")
     wheel.add_argument("--version", required=True, help="Expected version from the version command")
     wheel.add_argument("--cuda", action="store_true", help="Also run the PyTorch CUDA and neural field checks")
-    wheel.add_argument("--adapter", default="", help="Vulkan adapter UUID for the CUDA checks")
+    wheel.add_argument("--adapter", default="", help="Vulkan adapter UUID for the physics and CUDA checks")
     cuda = commands.add_parser("cuda", help="Run the headless CUDA release tests against the active Hotfish build")
     cuda.add_argument("--adapter", default="", help="Vulkan adapter UUID for the CUDA checks")
+    physics = commands.add_parser("physics", help="Run the headless articulated physics release tests")
+    physics.add_argument("case", choices=("forward", "torch", "tensorflow"),
+                         help="Forward simulation or differentiable rollouts with the named framework")
+    physics.add_argument("--cuda", action="store_true", help="Require GPU inputs, outputs and gradients")
+    physics.add_argument("--adapter", default="", help="Vulkan adapter UUID")
+    physics.add_argument("--version", help="Require this version of Hotfish from a wheel in the active environment")
     args = parser.parse_args()
 
     try:
@@ -138,6 +165,11 @@ def main():
             check_ctest(args.build_dir)
         elif args.command == "cuda":
             check_cuda(args.adapter, isolated=False)
+        elif args.command == "physics":
+            if args.version is not None:
+                check_installed_wheel(args.version)
+            check_physics(args.case, args.cuda, args.adapter,
+                          isolated=args.version is not None or sys.flags.ignore_environment)
         else:
             check_wheel(args.version, args.cuda, args.adapter)
     except (ImportError, OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:

@@ -228,6 +228,29 @@ On a machine with a matching NVIDIA Vulkan and CUDA device, install CUDA-enabled
 PYTHONPATH="$PWD/build/python" python tests/release_checks.py cuda
 ```
 
+### Articulated physics release checks
+
+Use a Python environment with the candidate wheel installed. The `torch` and `tensorflow` cases also need the named framework in that environment. They can run in separate environments. On Linux, set `software_vulkan` to the path of your Mesa lavapipe driver manifest.
+
+```sh
+version=$(python tests/release_checks.py version)
+software_vulkan=/usr/share/vulkan/icd.d/lvp_icd.json
+VK_DRIVER_FILES="$software_vulkan" python -I tests/release_checks.py physics forward --version "$version"
+VK_DRIVER_FILES="$software_vulkan" python -I tests/release_checks.py physics torch --version "$version"
+VK_DRIVER_FILES="$software_vulkan" python -I tests/release_checks.py physics tensorflow --version "$version"
+```
+
+The forward case runs twice for five simulated seconds with a 1/360 s substep. It checks sustained floor contact, settling at a joint limit, and replay within `2e-5` after resetting one environment. The gradient cases use the same 24-step wheel rollout at 1/400 s per step. They compare motor and friction gradients with centered finite differences for both a plane and an SDF floor. The perturbations exercise traction in an established contact configuration. Grazing contact and changes in the closest feature can make finite differences sensitive to step size.
+
+Run the same gradients on an NVIDIA Vulkan and CUDA device with GPU-enabled framework builds. Pass `--adapter UUID` to select a device on a multi-GPU system.
+
+```sh
+python -I tests/release_checks.py physics torch --cuda --version "$version"
+python -I tests/release_checks.py physics tensorflow --cuda --version "$version"
+```
+
+The `wheel` release check also runs the forward case. To run a case against a source build, use `PYTHONPATH="$PWD/build/python" python tests/release_checks.py physics forward` with the Python interpreter that matches the build.
+
 ### Radeon hardware checks
 
 On an Ubuntu runner, install the [Ubuntu build packages](#ubuntu-source-builds), including `python3-dev`, then add the Vulkan diagnostic tools and validation layer. The workflow uses `curl` to fetch the static CUDA runtime for the CUDA-enabled build.

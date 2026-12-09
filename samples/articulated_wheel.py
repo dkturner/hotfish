@@ -8,7 +8,9 @@ from math import isclose
 
 from hotfish import direct, geom, physics, tensor
 
-import torch
+
+DT = 1 / 400
+STEPS = 24
 
 
 def cart(use_sdf):
@@ -29,20 +31,8 @@ def cart(use_sdf):
     return model
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--sdf", action="store_true", help="Use a finite signed-distance-field floor")
-    parser.add_argument("--cuda", action="store_true", help="Keep framework tensors on the Vulkan device's matching CUDA GPU")
-    parser.add_argument("--validation", action="store_true", help="Enable Vulkan validation")
-    args = parser.parse_args()
-    device = direct.Device(validation=args.validation)
-    if args.cuda and device.cuda_sharing.device_index is None:
-        parser.error(device.cuda_sharing.unavailable_reason)
-    torch_device = torch.device("cuda", device.cuda_sharing.device_index) if args.cuda else torch.device("cpu")
-
-    model = cart(args.sdf)
-    rest = model.rigid_rest_poses
-    n = len(rest)
+def make_rollout(device, model, *, cuda_shared=False):
+    n = len(model.rigid_rest_poses)
     x = tensor.input("origin", (n, 1, 3))
     q = tensor.input("orientation", (n, 1, 4))
     v = tensor.input("velocity", (n, 1, 3))
@@ -50,11 +40,29 @@ def main():
     command = tensor.input("motor", (model.action_count, 1))
     friction_scale = tensor.input("friction_scale", ())
     state = x, q, v, w
-    next_state = model.rigid_step(*state, command, 1 / 400, friction_scale=friction_scale)
+    next_state = model.rigid_step(*state, command, DT, friction_scale=friction_scale)
     angles = model.joint_coordinates(*next_state[:2])
-    rollout = tensor.compile_rollout(device, state, command, next_state,
-                                    observations=(next_state[0][0, 0, 0], angles[0, 0]),
-                                    parameters=(friction_scale,), cuda_shared=args.cuda).as_torch()
+    return tensor.compile_rollout(device, state, command, next_state,
+                                  observations=(next_state[0][0, 0, 0], angles[0, 0]),
+                                  parameters=(friction_scale,), cuda_shared=cuda_shared)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--sdf", action="store_true", help="Use a finite signed-distance-field floor")
+    parser.add_argument("--cuda", action="store_true", help="Keep framework tensors on the Vulkan device's matching CUDA GPU")
+    parser.add_argument("--validation", action="store_true", help="Enable Vulkan validation")
+    args = parser.parse_args()
+    import torch
+
+    device = direct.Device(validation=args.validation)
+    if args.cuda and device.cuda_sharing.device_index is None:
+        parser.error(device.cuda_sharing.unavailable_reason)
+    torch_device = torch.device("cuda", device.cuda_sharing.device_index) if args.cuda else torch.device("cpu")
+
+    model = cart(args.sdf)
+    rest = model.rigid_rest_poses
+    rollout = make_rollout(device, model, cuda_shared=args.cuda).as_torch()
     origins = torch.tensor([pose.position for pose in rest], dtype=torch.float32, device=torch_device)[:, None]
     orientations = origins.new_tensor([pose.orientation for pose in rest])[:, None]
     initial = origins, orientations, torch.zeros_like(origins), torch.zeros_like(origins)
@@ -62,7 +70,7 @@ def main():
     friction = origins.new_tensor(1.).requires_grad_()
 
     def response(motor_value, friction_value):
-        _, (distance, angle) = rollout(initial, motor_value.expand(24, 1, 1), (friction_value,))
+        _, (distance, angle) = rollout(initial, motor_value.expand(STEPS, 1, 1), (friction_value,))
         return distance[-1], angle[-1]
 
     distance, angle = response(motor, friction)
