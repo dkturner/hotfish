@@ -1,0 +1,44 @@
+#version 450
+// Copyright (c) 2026 David Turner
+// SPDX-License-Identifier: Apache-2.0
+
+layout(local_size_x = 64) in;
+layout(std430, binding = 0) readonly buffer Grid { float values[]; } grid;
+layout(std430, binding = 1) readonly buffer Points { float values[]; } points;
+layout(std430, binding = 2) writeonly buffer Samples { vec4 values[]; } samples;
+layout(push_constant) uniform Parameters {
+    vec3 origin;
+    float spacing;
+    uvec3 size;
+    uint count;
+} params;
+
+void main() {
+    uint group = gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x;
+    uint id = group * gl_WorkGroupSize.x + gl_LocalInvocationID.x;
+    if (id >= params.count) return;
+    vec3 point = vec3(points.values[3 * id], points.values[3 * id + 1], points.values[3 * id + 2]);
+    if (any(isnan(point)) || any(isinf(point))) {
+        samples.values[id] = vec4(uintBitsToFloat(0x7fc00000u));
+        return;
+    }
+    vec3 p = (point - params.origin) / params.spacing;
+    vec3 end = vec3(params.size - 1u);
+    vec3 coordinates = clamp(p, vec3(0), end);
+    uvec3 cell = min(uvec3(coordinates), params.size - 2u);
+    vec3 f = coordinates - vec3(cell);
+    uint row = params.size.x, layer = row * params.size.y;
+    uint i = cell.x + row * cell.y + layer * cell.z;
+    float a = grid.values[i], b = grid.values[i + 1];
+    float c = grid.values[i + row], d = grid.values[i + row + 1];
+    float e = grid.values[i + layer], h = grid.values[i + layer + 1];
+    float j = grid.values[i + layer + row], k = grid.values[i + layer + row + 1];
+    float lower = mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+    float upper = mix(mix(e, h, f.x), mix(j, k, f.x), f.y);
+    vec3 gradient = vec3(mix(mix(b - a, d - c, f.y), mix(h - e, k - j, f.y), f.z),
+                         mix(mix(c - a, d - b, f.x), mix(j - e, k - h, f.x), f.z),
+                         upper - lower) / params.spacing;
+    for (uint axis = 0; axis < 3; ++axis)
+        if (p[axis] < 0 || p[axis] > end[axis]) gradient[axis] = 0;
+    samples.values[id] = vec4(mix(lower, upper, f.z), gradient);
+}

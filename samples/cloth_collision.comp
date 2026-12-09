@@ -27,9 +27,10 @@ layout(push_constant) uniform Step {
     uint vertices;
     float dt;
     uint surfacePass;
+    float clearance;
 } params;
 
-const float clearance = 0.009;
+const float floorClearance = 0.009;
 const float friction = 0.4;
 
 bool sampleGrid(Grid grid, vec3 localPoint, out float distance, out vec3 gradient) {
@@ -87,7 +88,7 @@ Contact findContact(vec3 point, uint oldPoses, uint currentPoses, uint fieldCoun
         vec3 gradient;
         if (!sampleGrid(grids.values[id], localPoint, distance, gradient))
             continue;
-        float depth = clearance - distance;
+        float depth = params.clearance - distance;
         if (depth <= deepest)
             continue;
         float slope = length(gradient);
@@ -181,8 +182,8 @@ void main() {
     }
 
     // Keep the cloth clear of the rendered ground plane at z = 0.
-    if (point.z < clearance) {
-        point.z = clearance;
+    if (point.z < floorClearance) {
+        point.z = floorClearance;
         velocity.z = max(0.0, velocity.z);
     }
     for (uint axis = 0; axis < 3; ++axis) {

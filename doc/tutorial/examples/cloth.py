@@ -12,7 +12,8 @@ from time import perf_counter
 
 from hotfish import direct, linalg, pyscene, tensor, uint32
 
-from cloth_collision import Collision, read_fields, sphere_field
+from cloth_collision import (DEFAULT_CLEARANCE, DEFAULT_VOXEL_SIZE, ColliderPreview, Collision,
+                             add_collider_options, bake_character_fields, collider_path, read_fields, sphere_field)
 from cloth_walk import Walk
 
 CELLS = 40
@@ -175,7 +176,8 @@ def make_sphere(scene):
     return scene.add_apply("Sphere").set(material).then(mesh)
 
 
-def create_scene(window, stage, character_path, fields_path):
+def create_scene(window, stage, character_path, fields_path, *, voxel_size=DEFAULT_VOXEL_SIZE,
+                 clearance=DEFAULT_CLEARANCE, show_colliders=False):
     scene = pyscene.Scene()
     positions, uv, faces = make_grid(CELLS)
     mesh = scene.add_triangle_mesh(positions, faces, normals=[(0, 0, 1)] * len(positions), texcoords=uv)
@@ -184,59 +186,73 @@ def create_scene(window, stage, character_path, fields_path):
     fabric_node = scene.add_apply("Cloth").set(fabric).then(mesh)
     horizon = scene.add_horizon(scene.add_material("skybox"))
 
-    builder = scene.add_renderer()
-    background_id = builder.add_drawable(horizon)
-    cloth_id = builder.add_drawable(fabric_node)
-    obstacle_id = None
+    obstacle_node = None
     if character_path is not None:
-        obstacle_id = builder.add_drawable(scene.load_blender(character_path))
+        obstacle_node = scene.load_blender(character_path)
     elif stage == "drape":
-        obstacle_id = builder.add_drawable(make_sphere(scene))
+        obstacle_node = make_sphere(scene)
 
     cloth = None
     if stage != "mesh":
         cloth = Cloth(window, positions, faces, CELLS)
-        cloth.bind(builder, mesh)
+    builder, background_id, cloth_id, obstacle_id = build_drawables(scene, horizon, fabric_node, obstacle_node, cloth, mesh)
     graph = builder.create(window)
-    graph.camera((2.15, -3.35, 1.9), (0, 0, 0.9))
-    orbit = pyscene.OrbitControl(graph, hypot(2.15, -3.35, 1))
     walk = None
     if character_path is not None:
         rigs = [graph.rig(obstacle_id, i) for i in range(graph.rig_count(obstacle_id))]
         if not rigs:
             raise RuntimeError("The Blender file does not contain the cloth sample's armature")
-        fields = read_fields(fields_path, rigs[0])
         walk = Walk(window, rigs)
+        fields = (read_fields(fields_path, rigs[0]) if fields_path is not None
+                  else bake_character_fields(obstacle_node, walk, voxel_size))
     elif cloth is not None:
         fields = [sphere_field(RADIUS)]
     collision = None
+    preview = None
     if cloth is not None:
         collision = Collision(window, fields, faces, cloth.positions.view, cloth.velocities.view,
-                              cloth.predicted.view, MAX_SUBSTEPS)
+                              cloth.predicted.view, MAX_SUBSTEPS, clearance)
+        if obstacle_id is not None and show_colliders:
+            builder, background_id, cloth_id, obstacle_id = build_drawables(
+                scene, horizon, fabric_node, obstacle_node, cloth, mesh)
+            preview = ColliderPreview(window, scene, builder, collision)
+            graph = builder.create(window)
+            preview.attach(graph)
+            if walk is not None:
+                walk.rigs = [graph.rig(obstacle_id, i) for i in range(graph.rig_count(obstacle_id))]
+    graph.camera((2.15, -3.35, 1.9), (0, 0, 0.9))
+    orbit = pyscene.OrbitControl(graph, hypot(2.15, -3.35, 1))
     obstacle = graph.drawable(obstacle_id) if obstacle_id is not None else None
-    return cloth, collision, graph.drawable(background_id), graph.drawable(cloth_id), obstacle, walk, orbit
+    return cloth, collision, graph.drawable(background_id), graph.drawable(cloth_id), obstacle, walk, orbit, preview
+
+
+def build_drawables(scene, horizon, fabric, obstacle, cloth, cloth_mesh):
+    builder = scene.add_renderer()
+    background_id = builder.add_drawable(horizon)
+    cloth_id = builder.add_drawable(fabric)
+    obstacle_id = None if obstacle is None else builder.add_drawable(obstacle)
+    if cloth is not None:
+        cloth.bind(builder, cloth_mesh)
+    return builder, background_id, cloth_id, obstacle_id
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--stage", choices=("mesh", "fall", "drape"), default="drape")
     parser.add_argument("--character", type=Path, help="Path to the C++ sample's Blender model")
-    parser.add_argument("--fields", type=Path, help="Path to its baked collision grids")
+    add_collider_options(parser)
     parser.add_argument("--frames", type=int, help="Render this many frames at a fixed 60 Hz before exiting")
     args = parser.parse_args()
     if args.frames is not None and args.frames < 1:
         parser.error("--frames must be positive")
-    if args.fields and not args.character:
-        parser.error("--fields requires --character")
     if args.character and args.stage != "drape":
         parser.error("--character is available in the drape stage")
-    fields_path = args.fields
-    if args.character and fields_path is None:
-        fields_path = args.character.with_name("basic-male-collision.sdf")
+    fields_path = collider_path(parser, args)
 
     window = direct.Window(title="Hotfish \u00b7 Cloth", width=1200, height=750)
-    cloth, collision, background, fabric, obstacle, walk, orbit = create_scene(
-        window, args.stage, args.character, fields_path)
+    cloth, collision, background, fabric, obstacle, walk, orbit, preview = create_scene(
+        window, args.stage, args.character, fields_path, voxel_size=args.voxel_size,
+        clearance=args.clearance, show_colliders=args.show_colliders)
     sample_pose = walk.sample if walk is not None else sphere_pose
 
     last = perf_counter()
@@ -247,6 +263,8 @@ def main():
         while not window.should_close() and (args.frames is None or shown < args.frames):
             window.poll_events()
             orbit.update()
+            if preview is not None:
+                preview.update()
             with direct.DrawScope(window) as frame:
                 now = perf_counter()
                 elapsed = 1 / 60 if args.frames is not None else now - last
@@ -268,6 +286,8 @@ def main():
                 elif obstacle is not None:
                     transform = tuple(tuple(column) for column in sphere_pose(ticks * DT)[0])
                     obstacle.draw(frame, transform)
+                if preview is not None and preview.visible:
+                    preview.draw(frame, sample_pose(ticks * DT))
                 fabric.draw(frame)
             shown += 1
     finally:

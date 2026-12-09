@@ -178,6 +178,34 @@ The plane equation is `dot(normal, point) = offset`. `split_by_plane()` returns 
 
 Source builds fetch a pinned Manifold release for the Boolean kernel. For an offline build, set the CMake variable `FETCHCONTENT_SOURCE_DIR_MANIFOLD` to a local checkout of the pinned version.
 
+## Signed distance fields
+
+Bake a closed, oriented `PolygonMesh` or `TriangleMesh` into a `geom.SignedDistanceField`. Voxel size controls how much detail the grid captures. Distances are negative inside the solid. Extra padding reserves space for extracting outward offsets.
+
+```python
+from hotfish import geom
+
+mesh = geom.PolygonMesh.cuboid(1, 1, 1)
+field = geom.SignedDistanceField.from_mesh(mesh, voxel_size=0.025, padding=0.1)
+distance, gradient = field.sample((0.55, 0, 0))
+clearance_mesh = field.to_mesh(offset=0.05)
+```
+
+`sample()` returns the trilinear distance and its gradient, with coordinates clamped to the grid. `to_mesh()` returns a new triangle mesh with normals. Its geometry approximates the sampled surface at the chosen resolution. Extraction requires the surface to fit inside the grid by default. Use `allow_open=True` to inspect a cropped grid. Existing float32 grids can be passed as contiguous buffers to `SignedDistanceField(origin, size, voxel_size, values)`. The size is in x, y, z order and the buffer has shape `(nz, ny, nx)`.
+
+For Vulkan, `tensor.SignedDistanceSampler(resources, field)` uploads the grid once. Call `sampler.run(device, points.view, samples.view)` or `sampler.record(frame, points.view, samples.view)` with packed float32 tensors of shape `(N, 3)` and `(N, 4)`. Each output row contains the distance followed by the three gradient components. The corresponding C++ types are `geom::SignedDistanceField` and `tensor::SignedDistanceSampler`.
+
+The Python cloth samples can bake bone-local convex proxies from the imported character's skin weights. With `--show-colliders`, Space toggles the collider surfaces and Up and Down step through clearance levels used by both the cloth and the preview.
+
+```sh
+PYTHONPATH=build/python python doc/tutorial/examples/cloth_ogc.py \
+    --character samples/basic-male-cc.blend --bake-fields --show-colliders
+```
+
+Use `--fields` to preview an existing cloth SDF file. The samples use the bundled `basic-male-collision.sdf` when it sits beside the model and bake from the rig if the file is absent. `--voxel-size` adjusts the bake resolution.
+
+In `cloth_ogc.py`, use `--stage fold` to see cloth-on-cloth friction and floor stiction. Adjust cloth-on-cloth friction with `--self-friction` (default `0.65`) and floor grip with `--floor-friction` (default `0.8`). A coefficient of `0` disables friction for that contact.
+
 ## Release checks
 
 The distribution workflow checks the release tag against the CMake version, verifies the sample archives and Python docstrings, and runs the source tests with software Vulkan. It installs the repaired Linux wheels into clean environments and runs headless and windowed tests, including render-to-tensor and the downloaded showcase. It also builds a separate C++ consumer against the packaged SDK and checks the result of a Vulkan tensor dispatch.

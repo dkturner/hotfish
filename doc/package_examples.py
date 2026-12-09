@@ -33,6 +33,9 @@ Middle mouse drag orbits the camera. Scroll to zoom.
 To use the C++ sample's character, pass --character followed by the path to
 basic-male-cc.blend in the repository's samples folder. Keep the original
 basic-male-collision.sdf beside the model, or give its path with --fields.
+Pass --bake-fields to bake bone-local colliders directly from the model.
+Use --show-colliders to start with the collider surfaces visible. Space toggles
+the surfaces and Up/Down adjust collision clearance.
 """
 
 SHOWCASE_HELP = """Hotfish Python testing showcase

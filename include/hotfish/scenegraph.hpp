@@ -1753,6 +1753,11 @@ struct IndexData {
 /// an arbitrary set of vertex data can also be included.
 class Mesh : public SceneNode {
 public:
+    /// Original polygon geometry, if this scene mesh was built from polygons.
+    const geom::PolygonMesh* polygonGeometry() const noexcept { return polymesh.get(); }
+    /// Original triangle geometry, if this scene mesh was built from triangles.
+    const geom::TriangleMesh* triangleGeometry() const noexcept { return polymesh ? nullptr : trimesh.get(); }
+
     /// @brief Get a list of vertex attributes available in this mesh
     /// @return A vector of @ref VertexAttribute
     std::vector<VertexAttribute> vertexAttributes() const {

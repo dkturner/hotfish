@@ -6,6 +6,7 @@
 
 #include <hotfish/geometry.hpp>
 #include <pybind11/stl.h>
+#include <cstring>
 #include <numeric>
 #include <unordered_map>
 
@@ -98,7 +99,8 @@ void setPositions(Mesh& mesh, const std::vector<Position>& positions) {
     std::ranges::copy(points, mesh.positions());
 }
 
-enum class AttributeType { scalar, integer, unsignedInteger, boolean, vec2, vec3, vec4, ivec3 };
+enum class AttributeType { scalar, integer, unsignedInteger, boolean, vec2, vec3, vec4, ivec3, uvec4 };
+using UVec4 = std::array<uint32_t, 4>;
 
 template <typename Function>
 decltype(auto) withAttributeType(AttributeType type, Function operation) {
@@ -111,6 +113,7 @@ decltype(auto) withAttributeType(AttributeType type, Function operation) {
     case AttributeType::vec3: return operation.template operator()<Vec3>();
     case AttributeType::vec4: return operation.template operator()<Vec4>();
     case AttributeType::ivec3: return operation.template operator()<Vec3i>();
+    case AttributeType::uvec4: return operation.template operator()<UVec4>();
     }
     throw py::value_error("unknown mesh attribute type");
 }
@@ -126,6 +129,7 @@ AttributeType attributeType(const DynamicAttributeSet& data, std::string_view na
     if (data.attributeIsType<Vec3>(name)) return AttributeType::vec3;
     if (data.attributeIsType<Vec4>(name)) return AttributeType::vec4;
     if (data.attributeIsType<Vec3i>(name)) return AttributeType::ivec3;
+    if (data.attributeIsType<UVec4>(name)) return AttributeType::uvec4;
     throw py::type_error("mesh attribute type has no Python representation");
 }
 
@@ -301,7 +305,8 @@ void bindGeometry(py::module_& root) {
         .value("VEC2", AttributeType::vec2)
         .value("VEC3", AttributeType::vec3)
         .value("VEC4", AttributeType::vec4)
-        .value("IVEC3", AttributeType::ivec3);
+        .value("IVEC3", AttributeType::ivec3)
+        .value("UVEC4", AttributeType::uvec4);
     py::class_<DynamicAttributeSet>(module, "Attributes")
         .def("__len__", &DynamicAttributeSet::size)
         .def_property_readonly("names", [](const DynamicAttributeSet& data) {
@@ -472,6 +477,11 @@ void bindGeometry(py::module_& root) {
             return TriangleMesh::fromTriangles(nativeValues<Vec3>(positions), nativeValues<Vec3i>(indices));
         }), py::arg("positions"), py::arg("triangles"))
         .def(py::init([](const PolygonMesh& mesh) { return mesh.toTriangleMesh(); }), py::arg("mesh"))
+        .def_static("convex_hull", [](const std::vector<Position>& positions) {
+            auto points = nativeValues<Vec3>(positions);
+            py::gil_scoped_release release;
+            return TriangleMesh::convexHull(points);
+        }, py::arg("positions"))
         .def_property("positions", [](const TriangleMesh& mesh) {
             return values(mesh.positions(), mesh.numVertices());
         }, &setPositions<TriangleMesh>)
@@ -494,6 +504,49 @@ void bindGeometry(py::module_& root) {
         .def("connected_components", &TriangleMesh::connectedComponents)
         .def("validate_solid", &TriangleMesh::validateSolid)
         .def("edit", &TriangleMesh::edit);
+
+    using SDF = SignedDistanceField;
+    py::class_<SDF>(module, "SignedDistanceField", "A regular float32 signed distance grid.", py::buffer_protocol())
+        .def(py::init([](const Position& origin, SDF::Size size, float spacing, const py::buffer& values) {
+            const auto buffer = values.request();
+            if (!buffer.item_type_is_equivalent_to<float>() || buffer.size < 0 || buffer.size > 32 * 1024 * 1024)
+                throw py::value_error("SDF values must be native float32 and contain at most 32 million samples");
+            py::ssize_t stride = sizeof(float);
+            for (int axis = buffer.ndim; axis-- > 0;) {
+                if (buffer.shape[axis] > 1 && buffer.strides[axis] != stride)
+                    throw py::value_error("SDF values must be contiguous in x-fastest order");
+                stride *= buffer.shape[axis];
+            }
+            std::vector<float> samples(buffer.size);
+            if (!samples.empty())
+                std::memcpy(samples.data(), buffer.ptr, samples.size() * sizeof(float));
+            return SDF(point(origin), size, spacing, std::move(samples));
+        }), py::arg("origin"), py::arg("size"), py::arg("voxel_size"), py::arg("values"))
+        .def_static("from_mesh", [](const TriangleMesh& mesh, float voxelSize, float padding) {
+            TriangleMesh snapshot(mesh);
+            py::gil_scoped_release release;
+            return SDF::fromMesh(snapshot, voxelSize, padding);
+        }, py::arg("mesh"), py::arg("voxel_size"), py::arg("padding") = 0)
+        .def_static("from_mesh", [](const PolygonMesh& mesh, float voxelSize, float padding) {
+            PolygonMesh snapshot(mesh);
+            py::gil_scoped_release release;
+            return SDF::fromMesh(snapshot, voxelSize, padding);
+        }, py::arg("mesh"), py::arg("voxel_size"), py::arg("padding") = 0)
+        .def_property_readonly("origin", [](const SDF& field) { return exportValue(field.origin()); })
+        .def_property_readonly("size", &SDF::size)
+        .def_property_readonly("voxel_size", &SDF::voxelSize)
+        .def("sample", [](const SDF& field, const Position& at) {
+            const auto sample = field.sample(point(at));
+            return std::pair{sample.distance, exportValue(sample.gradient)};
+        }, py::arg("point"))
+        .def("to_mesh", &SDF::toMesh, py::arg("offset") = 0, py::kw_only(), py::arg("allow_open") = false,
+             py::call_guard<py::gil_scoped_release>())
+        .def_buffer([](const SDF& field) {
+            const auto [x, y, z] = field.size();
+            const auto element = py::ssize_t(sizeof(float));
+            return py::buffer_info(const_cast<float*>(field.values().data()), element, py::format_descriptor<float>::format(),
+                                   3, {z, y, x}, {element * x * y, element * x, element}, true);
+        });
 
     py::enum_<BooleanOp>(module, "BooleanOp")
         .value("UNION", BooleanOp::unite)

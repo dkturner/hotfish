@@ -3,6 +3,7 @@
 
 """Exercise the public Python package using built-in and packaged sample assets."""
 
+from array import array
 import gc
 import io
 from itertools import chain
@@ -13,6 +14,7 @@ from pathlib import Path
 import struct
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 import weakref
@@ -375,6 +377,38 @@ class PythonBindings(unittest.TestCase):
                 self.assertTrue(any(faces["cap"]))
                 with self.assertRaisesRegex(ValueError, "nonzero finite normal"):
                     source.edit().split_by_plane((0, 0, 0))
+
+    def test_signed_distance_field_round_trip(self):
+        box = geom.PolygonMesh.cuboid()
+        field = geom.SignedDistanceField.from_mesh(box, 0.125, padding=0.25)
+        self.assertEqual(field.sample((0, 0, 0))[0], -0.5)
+        self.assertAlmostEqual(field.sample((0.6, 0, 0))[0], 0.1)
+        self.assertEqual(field.sample((0.6, 0, 0))[1], [1, 0, 0])
+        view = memoryview(field)
+        self.assertTrue(view.readonly)
+        self.assertEqual(view.shape, tuple(reversed(field.size)))
+        copy = geom.SignedDistanceField(field.origin, field.size, field.voxel_size, view)
+        self.assertEqual(copy.sample((0, 0, 0)), field.sample((0, 0, 0)))
+        expanded = field.to_mesh(0.125)
+        self.assertTrue(expanded.validate_solid())
+        self.assertEqual(expanded.bounds.max, [0.625] * 3)
+        self.assertGreater(expanded.signed_volume(), 1)
+        contracted = field.to_mesh(-0.125)
+        self.assertTrue(contracted.validate_solid())
+        self.assertEqual(contracted.bounds.max, [0.375] * 3)
+        self.assertTrue(field.to_mesh().validate_solid())
+        with self.assertRaisesRegex(ValueError, "boundary"):
+            field.to_mesh(0.5)
+        with self.assertRaisesRegex(ValueError, "oriented solid"):
+            geom.SignedDistanceField.from_mesh(geom.TriangleMesh(box.positions[:3], [(0, 1, 2)]), 0.125)
+
+        shell = (geom.PolygonMesh.cuboid(2, 2, 2).edit() - box).finish().to_triangle_mesh()
+        hollow = geom.SignedDistanceField.from_mesh(shell, 0.125)
+        self.assertEqual(hollow.sample((0, 0, 0))[0], 0.5)
+        self.assertAlmostEqual(hollow.sample((0.75, 0, 0))[0], -0.25)
+        surface = hollow.to_mesh()
+        self.assertTrue(surface.validate_solid())
+        self.assertEqual(len(surface.connected_components()), 2)
 
     def test_canvas_xml_and_programmatic_tree(self):
         document = canvas.Canvas.load(ASSETS / "canvas-ui.xml")
@@ -952,6 +986,26 @@ void main() { output_data.values[gl_GlobalInvocationID.x] = 4.0 + gl_GlobalInvoc
         self.assertEqual(struct.unpack("=2f", position.view.buffer.get_data()), (6.5, 8.0))
         self.assertEqual(struct.unpack("=2f", speed.view.buffer.get_data()), (5.0, 6.0))
 
+    def test_signed_distance_tensor_sampler(self):
+        device = self._graphics_compute_device()
+        values = array("f", (x * y + 2 * y - z for z in range(2) for y in range(2) for x in range(2)))
+        field = geom.SignedDistanceField((-1, -1, -1), (2, 2, 2), 0.5, values)
+        points = [(-0.8, -0.6, -0.7), (-0.4, -0.8, -1), (-0.7, -1.1, -0.2)]
+        query = tensor.Tensor(device, (len(points), 3), host_visible=True)
+        result = tensor.Tensor(device, (len(points), 4), host_visible=True)
+        query.view.buffer.set_data(0, array("f", chain.from_iterable(points)))
+        sampler = tensor.SignedDistanceSampler(device, field)
+        expected = [(distance, *gradient) for distance, gradient in map(field.sample, points)]
+        sampler.run(device, query.view, result.view)
+        values = list(memoryview(result.view.buffer.get_data()).cast("f"))
+        recorded = tensor.Tensor(device, (len(points), 4), host_visible=True)
+        frame = device.draw_context()
+        sampler.record(frame, query.view, recorded.view)
+        frame.submit().wait()
+        self.assertEqual(values, list(memoryview(recorded.view.buffer.get_data()).cast("f")))
+        for actual, target in zip(values, chain.from_iterable(expected)):
+            self.assertAlmostEqual(actual, target, places=6)
+
     def test_async_compute_ranges(self):
         try:
             device = direct.Device(validation=True)
@@ -1052,7 +1106,7 @@ void main() { output_data.values[gl_GlobalInvocationID.x] = data.value; }
         self.assertEqual(struct.unpack("=2f", state.view.buffer.get_data()), (22, 30))
 
 
-    def _ogc_device(self):
+    def _graphics_compute_device(self):
         with patch.dict(os.environ):
             os.environ.pop("DISPLAY", None)
             os.environ.pop("WAYLAND_DISPLAY", None)
@@ -1068,7 +1122,7 @@ void main() { output_data.values[gl_GlobalInvocationID.x] = data.value; }
         with patch.object(sys, "path", [str(examples), *sys.path]):
             from cloth_ogc import SelfContact, upload
 
-        device = self._ogc_device()
+        device = self._graphics_compute_device()
         cases = (
             ("vertex-facet", [(0, 0, 0), (1, 0, 0), (0, 1, 0), (0.3, 0.2, 0.012)],
              [(0, 1, 2)], 0.012),
@@ -1110,26 +1164,160 @@ void main() { output_data.values[gl_GlobalInvocationID.x] = data.value; }
                     self.assertAlmostEqual(heights[vertex] - points[vertex][2],
                                            0.45 * (separation - 2e-6), places=6)
 
+    def test_cloth_ogc_self_friction(self):
+        examples = ASSETS.resolve().parent / "doc" / "tutorial" / "examples"
+        with patch.object(sys, "path", [str(examples), *sys.path]):
+            from cloth_ogc import SELF_FRICTION, SelfContact, upload
+
+        device = self._graphics_compute_device()
+        cases = (
+            ("vertex-facet", [(0, 0, 0), (1, 0, 0), (0, 1, 0), (0.3, 0.2, 0.012)], [(0, 1, 2)]),
+            ("edge-edge", [(-0.8, 0, 0), (0.8, 0, 0), (-0.4, -0.65, 0),
+                           (0, -0.8, 0.014), (0, 0.8, 0.014), (0.65, 0.7, 0.014)], [(0, 1, 2), (3, 4, 5)]),
+        )
+        for feature, points, faces in cases:
+            with self.subTest(feature=feature):
+                count = len(points)
+                state = upload(device, (count, 3), chain.from_iterable(points))
+                previous = tensor.Tensor(device, (count, 3), host_visible=True)
+                blocks = tensor.input("blocks", (count, 4, 3))
+                read = tensor.compile(device, [blocks], [blocks])
+                result = tensor.Tensor(device, blocks.shape, host_visible=True)
+                contacts = [
+                    SelfContact(device, points, faces, state, 0.03, previous=previous, friction=coefficient)
+                    for coefficient in (0.0, SELF_FRICTION)
+                ]
+
+                def solve(contact, offsets):
+                    samples = array("f", (value for (x, y, z), dx in zip(points, offsets) for value in (x - dx, y, z)))
+                    previous.view.buffer.set_data(0, samples)
+                    frame = device.draw_context()
+                    contact.detect(frame)
+                    read.record(frame, [contact.blocks.view], [result.view])
+                    frame.submit().wait()
+                    return list(memoryview(result.view.buffer.get_data()).cast("f"))
+
+                slip = [0.0] * 3 + [0.01] * (count - 3)
+                frictionless = solve(contacts[0], slip)
+                rough = solve(contacts[1], slip)
+                translating = solve(contacts[1], [0.01] * count)
+                extra_force = sum(rough[i * 12] - frictionless[i * 12] for i in range(3, count))
+                normal = sum(frictionless[i * 12 + 2] for i in range(3, count))
+                self.assertGreater(normal, 0)
+                self.assertGreaterEqual(extra_force, -SELF_FRICTION * normal - 1e-6)
+                self.assertLess(extra_force, -0.9 * SELF_FRICTION * normal)
+                self.assertAlmostEqual(sum(rough[::12]), 0, places=6)
+                for a, b in zip(frictionless[2::12], rough[2::12]):
+                    self.assertAlmostEqual(a, b, places=6)
+                for a, b in zip(frictionless[::12], translating[::12]):
+                    self.assertAlmostEqual(a, b, places=5)
+                self.assertGreater(sum(rough[7::12]), sum(frictionless[7::12]))
+
+    def test_cloth_ogc_color_sweep(self):
+        examples = ASSETS.resolve().parent / "doc" / "tutorial" / "examples"
+        with patch.object(sys, "path", [str(examples), *sys.path]):
+            from cloth_ogc import ColorSweep, spring_data, upload
+
+        for cells in (2, 11, 40):
+            springs, _, colors = spring_data(cells)
+            by_vertex = {vertex: color for color, group in enumerate(colors) for vertex in group}
+            self.assertEqual(len(by_vertex), len(springs))
+            self.assertEqual(len(colors), 5)
+            for vertex, links in enumerate(springs):
+                self.assertTrue(all(neighbor == vertex or by_vertex[neighbor] != by_vertex[vertex]
+                                    for neighbor, *_ in links))
+
+        device = self._graphics_compute_device()
+        initial = [0, 0, 1, 2, 0, 1]
+        state = upload(device, (2, 3), initial)
+        previous = upload(device, (2, 3), initial)
+        neighbors = upload(device, (2, 1), [1, 0], "I")
+        springs = upload(device, (2, 1, 3), [1, 100, 0] * 2)
+        blocks = upload(device, (2, 4, 3), [0] * 24)
+        distance = upload(device, (2,), [16, 16])
+        contact = SimpleNamespace(blocks=blocks, reference=previous, distances=distance.view.buffer)
+        sweep = ColorSweep(device, state, previous, previous, neighbors, springs, contact, [[0], [1]],
+                           dt=0.1, floor_friction=0.8)
+        host = tensor.Tensor(device, (2, 3), host_visible=True)
+        points = tensor.input("points", (2, 3))
+        download = tensor.compile(device, [points], [points])
+        frame = device.draw_context()
+        sweep.record(frame)
+        download.record(frame, [state.view], [host.view])
+        frame.submit().wait()
+        for actual, expected in zip(struct.unpack("=6f", host.view.buffer.get_data()), (0.5, 0, 1, 1.75, 0, 1)):
+            self.assertAlmostEqual(actual, expected, places=6)
+
+    def test_cloth_ogc_floor_stiction(self):
+        examples = ASSETS.resolve().parent / "doc" / "tutorial" / "examples"
+        with patch.object(sys, "path", [str(examples), *sys.path]):
+            from cloth_ogc import DT, ColorSweep, upload
+
+        device = self._graphics_compute_device()
+        height = 0.009
+        initial = [0, 0, height, 0, 0, height, 0, 0, height + 0.02]
+        previous = upload(device, (3, 3), initial)
+        target = upload(device, (3, 3), [0.005, 0, height - 0.01,
+                                         0.020, 0, height - 0.01,
+                                         0.005, 0, height + 0.02])
+        neighbors = upload(device, (3, 1), [0, 1, 2], "I")
+        springs = upload(device, (3, 1, 3), [0] * 9)
+        # A stiffer horizontal block makes the trial force differ from the trial displacement.
+        blocks = upload(device, (3, 4, 3), [0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0] * 3)
+        distance = upload(device, (3,), [1] * 3)
+        contact = SimpleNamespace(blocks=blocks, reference=previous, distances=distance.view.buffer)
+        result = tensor.Tensor(device, (3, 3), host_visible=True)
+        positions = tensor.input("positions", (3, 3))
+        download = tensor.compile(device, [positions], [positions])
+        for coefficient, expected_x in ((0.0, (0.0025, 0.010, 0.0025)), (0.8, (0, 0.006, 0.0025))):
+            with self.subTest(coefficient=coefficient):
+                state = upload(device, (3, 3), initial)
+                sweep = ColorSweep(device, state, previous, target, neighbors, springs, contact, [[0, 1, 2]],
+                                   dt=DT, floor_friction=coefficient)
+                frame = device.draw_context()
+                sweep.record(frame)
+                download.record(frame, [state.view], [result.view])
+                frame.submit().wait()
+                actual = struct.unpack("=9f", result.view.buffer.get_data())
+                for index, expected in enumerate(expected_x):
+                    self.assertAlmostEqual(actual[index * 3], expected, places=6)
+                    self.assertAlmostEqual(actual[index * 3 + 1], 0, places=6)
+                    expected_z = height + 0.02 if index == 2 else height
+                    self.assertAlmostEqual(actual[index * 3 + 2], expected_z, places=6)
+
     def test_cloth_ogc_walking_character(self):
         examples = ASSETS.resolve().parent / "doc" / "tutorial" / "examples"
         with patch.object(sys, "path", [str(examples), *sys.path]):
-            from cloth_collision import read_fields
+            from cloth_collision import bake_character_fields, read_fields
             from cloth_ogc import Cloth, make_grid
             from cloth_walk import Walk
 
-        device = self._ogc_device()
+        device = self._graphics_compute_device()
         scene = pyscene.Scene()
         builder = scene.add_renderer()
-        drawable = builder.add_drawable(scene.load_blender(ASSETS / "basic-male-cc.blend"))
+        character = scene.load_blender(ASSETS / "basic-male-cc.blend")
+        drawable = builder.add_drawable(character)
         target = device.allocate_image(64, 64)
         graph = builder.create(device, device.add_render_pass(target))
         rigs = [graph.rig(drawable, i) for i in range(graph.rig_count(drawable))]
         walk = Walk(device, rigs)
         fields = read_fields(ASSETS / "basic-male-collision.sdf", rigs[0])
+        baked = {walk.names[field.joint]: field for field in bake_character_fields(character, walk, 0.024)}
+        self.assertIn("Head", baked)
+        self.assertIn("LeftForeArm", baked)
+        self.assertIn("RightLeg", baked)
+        for region in ("Head", "LeftForeArm", "RightLeg"):
+            surface = baked[region].grid().to_mesh(0.009)
+            self.assertGreater(surface.num_triangles, 0)
+            self.assertTrue(surface.validate_solid())
         cells = 20
         rest, _, faces = make_grid(cells)
         cloth = Cloth(device, rest, rest, [(0, 0, 0)] * len(rest), faces, cells, character=True)
         cloth.set_obstacles(device, fields, faces)
+        pose_sampler = walk.fixed_step_sampler(cloth.dt)
+        self.assertIs(pose_sampler(9), pose_sampler(round(walk.PERIOD / cloth.dt) + 9))
+        self.assertEqual([bytes(matrix) for matrix in pose_sampler(9)],
+                         [bytes(matrix) for matrix in walk.sample(9 * cloth.dt)])
 
         shape = (len(rest), 3)
         before, projected, after = (tensor.input(name, shape) for name in ("before", "projected", "after"))
@@ -1140,7 +1328,7 @@ void main() { output_data.values[gl_GlobalInvocationID.x] = data.value; }
         substeps = round((1 / 60) / cloth.dt)
         largest_correction = 0.0
         for tick in range(33):
-            poses = [walk.sample((tick * substeps + step) * cloth.dt) for step in range(substeps + 1)]
+            poses = [pose_sampler(tick * substeps + step) for step in range(substeps + 1)]
             frame = device.draw_context()
             cloth.record(frame, poses)
             # Sample around shoulder contact, after the sheet has landed on the head.

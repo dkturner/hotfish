@@ -16,6 +16,7 @@ set(hotfish_SOURCES
     geometry.cc
     geometry_boolean.cc
     geometry_edit.cc
+    geometry_sdf.cc
     geometry_validation.cc
     base64.cc
     window.cc
@@ -32,6 +33,8 @@ set(hotfish_SOURCES
     image.cc
     semaphore.cc
     tensor_program.cc
+    tensor_sdf.cc
+    tensor_sdf.comp
     rendergraph.cc
     rendergraph_build.cc
     rigging.cc

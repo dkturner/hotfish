@@ -676,6 +676,33 @@ class BoundingVolumeHierarchy {
             visitOverlaps(*node.r, query, visitor);
     }
 
+    static double boxDistanceSquared(const BoundingBox& box, const Vec3& point) {
+        double distance = 0;
+        for (int axis = 0; axis < 3; ++axis) {
+            const double delta = std::max({double(box.min[axis]) - point[axis],
+                                           double(point[axis]) - box.max[axis], 0.0});
+            distance += delta * delta;
+        }
+        return distance;
+    }
+
+    template <typename Distance>
+    void nearest(const BVHNode& node, const Vec3& point, double& best, const Distance& distance) const {
+        for (const auto& object : node.c)
+            best = std::min(best, distance(object, point));
+        const BVHNode* first = node.l.get();
+        const BVHNode* second = node.r.get();
+        const double missing = std::numeric_limits<double>::infinity();
+        double a = first ? boxDistanceSquared(first->bb, point) : missing;
+        double b = second ? boxDistanceSquared(second->bb, point) : missing;
+        if (b < a) {
+            std::swap(first, second);
+            std::swap(a, b);
+        }
+        if (a < best) nearest(*first, point, best, distance);
+        if (b < best) nearest(*second, point, best, distance);
+    }
+
 public:
     /// @brief Construct using the center and ray intersection of each object's bounding box.
     template <typename Iterator, typename BBoxFn>
@@ -736,6 +763,16 @@ public:
     void visitOverlaps(const BoundingBox& query, Visitor&& visitor) const {
         if (root)
             visitOverlaps(*root, query, visitor);
+    }
+
+    /// Return the minimum squared Euclidean distance, or infinity for an empty hierarchy.
+    /// The distance callback takes an object and the query point.
+    template <typename Distance>
+    double nearestDistanceSquared(const Vec3& point, const Distance& distance) const {
+        double best = std::numeric_limits<double>::infinity();
+        if (root)
+            nearest(*root, point, best, distance);
+        return best;
     }
 
     /// @brief Finds the closest intersection and returns the object and the distance
@@ -967,6 +1004,8 @@ public:
     /// Construct an indexed triangle mesh with checked indices.
     static HOTFISH_PUBLIC TriangleMesh fromTriangles(
         std::span<const Vec3> positions, std::span<const Vec3i> triangles);
+    /// Enclose noncoplanar points in a convex triangle mesh.
+    static HOTFISH_PUBLIC TriangleMesh convexHull(std::span<const Vec3> positions);
     /// Get the triangle at the given index.
     Triangle triangle(int index) const { return Triangle(this, index); }
     /// Start an owning edit that produces a TriangleMesh.
@@ -1016,6 +1055,37 @@ inline const Vec3& Triangle::v0() const noexcept { return m->positions()[m->indi
 inline const Vec3& Triangle::v1() const noexcept { return m->positions()[m->indices()[i].i1]; }
 inline const Vec3& Triangle::v2() const noexcept { return m->positions()[m->indices()[i].i2]; }
 inline const Vec3& Triangle::vertex(int j) const noexcept { return m->positions()[m->indices()[i][j]]; }
+
+/// A dense, uniformly spaced float32 signed distance grid. Distances are negative inside.
+class SignedDistanceField {
+public:
+    using Size = std::array<uint32_t, 3>;
+    struct Sample {
+        float distance;
+        Vec3 gradient;
+    };
+
+    /// Construct from samples in x-fastest order, with size in x, y, z order.
+    HOTFISH_PUBLIC SignedDistanceField(Vec3 origin, Size size, float voxelSize, std::vector<float> values);
+    /// Bake a closed, oriented solid. Padding reserves space for outward offsets in world units.
+    static HOTFISH_PUBLIC SignedDistanceField fromMesh(const TriangleMesh& mesh, float voxelSize, float padding = 0);
+    static HOTFISH_PUBLIC SignedDistanceField fromMesh(const PolygonMesh& mesh, float voxelSize, float padding = 0);
+    /// Coordinates of grid sample (0, 0, 0).
+    const Vec3& origin() const noexcept { return first; }
+    const Size& size() const noexcept { return dimensions; }
+    float voxelSize() const noexcept { return spacing; }
+    std::span<const float> values() const noexcept { return samples; }
+    /// Sample the trilinear interpolant and its gradient. Coordinates clamp to the grid.
+    HOTFISH_PUBLIC Sample sample(const Vec3& point) const;
+    /// Extract the given level. Positive offsets expand the solid. By default the level must fit inside the grid.
+    HOTFISH_PUBLIC TriangleMesh toMesh(float offset = 0, bool allowOpen = false) const;
+
+private:
+    Vec3 first;
+    Size dimensions;
+    float spacing;
+    std::vector<float> samples;
+};
 
 /// @brief Data storage for a @ref PolygonMesh.
 ///

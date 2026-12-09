@@ -371,7 +371,14 @@ void bindScene(py::module_& root) {
         .def_property_readonly("state", [](py::object self) { return nodeTuple(self.cast<Apply&>().state(), self); },
              HF_DOC(hotfish::scene::Apply::state))
         .def_property_readonly("actions", [](py::object self) { return nodeTuple(self.cast<Apply&>().actions(), self); },
-             HF_DOC(hotfish::scene::Apply::actions));
+             HF_DOC(hotfish::scene::Apply::actions))
+        .def_property_readonly("skin_joint_names", [](const Apply& node) {
+            std::vector<std::string> result;
+            if (const auto& skin = node.skin())
+                for (const auto& joint : skin->joints)
+                    result.push_back(joint.name);
+            return result;
+        }, "Joint names in vertex influence order, or an empty list for an unskinned scope.");
     transform
         .def_property("matrix", [](const Transform& value) { return copyMatrix(value.matrix); },
                      [](Transform& transform, const Matrix& matrix) { transform.set(matrix); },
@@ -385,6 +392,13 @@ void bindScene(py::module_& root) {
              HF_DOC(hotfish::scene::Transform::scale, "(float, float, float)"), Policy::reference_internal);
     texture.def("image_resource", &Texture::imageResource, HF_DOC(hotfish::scene::Texture::imageResource));
     mesh
+        .def("geometry", [](const Mesh& node) -> py::object {
+            if (const auto* source = node.polygonGeometry())
+                return py::cast(geom::PolygonMesh(*source));
+            if (const auto* source = node.triangleGeometry())
+                return py::cast(geom::TriangleMesh(*source));
+            return py::none();
+        }, "Copy the source geometry of a geometry-backed scene mesh.")
         .def("vertex_attributes", &Mesh::vertexAttributes, HF_DOC(hotfish::scene::Mesh::vertexAttributes))
         .def("topology", &Mesh::topology, HF_DOC(hotfish::scene::Mesh::topology))
         .def("index_type", &Mesh::indexType, HF_DOC(hotfish::scene::Mesh::indexType))

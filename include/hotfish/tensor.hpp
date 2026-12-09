@@ -11,6 +11,8 @@
 
 #include <variant>
 
+namespace hotfish::geom { class SignedDistanceField; }
+
 namespace hotfish::tensor {
 
 /// Axis extents from outermost to innermost. An empty shape represents a scalar.
@@ -73,6 +75,23 @@ public:
 private:
     std::unique_ptr<ResourceGroup> resources;
     TensorView values;
+};
+
+/// Sample a signed distance grid directly from Vulkan tensor buffers.
+class SignedDistanceSampler {
+public:
+    /// Upload a snapshot of the field to the resource group.
+    HOTFISH_PUBLIC SignedDistanceSampler(ResourceGroup& resources, const geom::SignedDistanceField& field);
+    HOTFISH_PUBLIC ~SignedDistanceSampler();
+    /// Sample packed float32 (N, 3) points into packed (N, 4) distance and gradient rows, synchronously.
+    /// Coordinates clamp to the grid. Nonfinite points produce NaNs.
+    HOTFISH_PUBLIC void run(Device& device, const TensorView& points, const TensorView& samples) const;
+    /// Record sampling in the current frame, before consuming the output.
+    HOTFISH_PUBLIC void record(DrawContext& frame, const TensorView& points, const TensorView& samples) const;
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl;
 };
 
 struct ExprNode;

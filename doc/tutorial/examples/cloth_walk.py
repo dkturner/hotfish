@@ -4,7 +4,8 @@
 """The C++ cloth sample's four-key walk, shared by skinning and collision."""
 
 from array import array
-from math import cos, hypot, pi, sin
+from functools import lru_cache
+from math import cos, hypot, isclose, pi, sin
 
 from hotfish import linalg, tensor
 
@@ -20,6 +21,8 @@ def joint_matrix(pose):
 
 
 class Walk:
+    PERIOD = 1.05
+
     def __init__(self, window, rigs):
         self.rigs = rigs
         rig = rigs[0]
@@ -33,8 +36,8 @@ class Walk:
         for index in range(len(self.names)):
             pose = rig.joint_pose(index)
             rest.append([*pose.translation, *pose.rotation, *pose.scale])
-        rest_world = self.world_transforms(rest)
-        self.keys = [self.make_key(rest, rest_world, beat) for beat in range(4)]
+        self.rest_world = self.world_transforms(rest)
+        self.keys = [self.make_key(rest, self.rest_world, beat) for beat in range(4)]
 
         self.shape = (len(self.names), 10)
         self.key_buffers = []
@@ -62,6 +65,8 @@ class Walk:
         pose = [row.copy() for row in rest]
 
         def bend(name, angle):
+            if name not in self.names:
+                return
             index = self.names.index(name)
             # Express the scene's X axis in this joint's local coordinates.
             local = linalg.inverse(rest_world[index]) * linalg.Vec4f(1, 0, 0, 0)
@@ -84,14 +89,15 @@ class Walk:
         bend("RightArm", -0.27 * stride)
         bend("LeftForeArm", -0.20 - 0.10 * stride)
         bend("RightForeArm", -0.20 + 0.10 * stride)
-        hips = pose[self.names.index("Hips")]
-        hips[0] += 0.028 * stride
-        hips[2] += 0.035 * abs(lift)
+        if "Hips" in self.names:
+            hips = pose[self.names.index("Hips")]
+            hips[0] += 0.028 * stride
+            hips[2] += 0.035 * abs(lift)
         return pose
 
     @staticmethod
     def phase(seconds):
-        cycle = (seconds * 4 / 1.05) % 4
+        cycle = (seconds * 4 / Walk.PERIOD) % 4
         beat = int(cycle)
         return beat, (beat + 1) % 4, cycle - beat
 
@@ -102,6 +108,18 @@ class Walk:
             for left, right in zip(self.keys[first], self.keys[second])
         ]
         return self.world_transforms(poses)
+
+    def fixed_step_sampler(self, dt):
+        """Return a tick sampler that reuses collider transforms for the looping walk."""
+        steps = round(self.PERIOD / dt)
+        if not isclose(steps * dt, self.PERIOD, rel_tol=1e-12):
+            return lambda tick: self.sample(tick * dt)
+
+        @lru_cache(maxsize=steps)
+        def sample_phase(tick):
+            return tuple(self.sample(tick * dt))
+
+        return lambda tick: sample_phase(tick % steps)
 
     def record(self, frame, seconds):
         first, second, blend = self.phase(seconds)

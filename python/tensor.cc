@@ -4,6 +4,7 @@
 #include "bindings.hpp"
 
 #include <dlpack/dlpack.h>
+#include <hotfish/geometry.hpp>
 #include <hotfish/tensor.hpp>
 #include <pybind11/operators.h>
 #include <pybind11/stl.h>
@@ -245,6 +246,14 @@ void bindTensor(py::module_& root) {
         return tensor::compile(resources, inputs, outputs);
     }, HF_DOC(hotfish::tensor::compile), py::arg("resources"), py::arg("inputs"), py::arg("outputs"),
        py::keep_alive<0, 1>());
+
+    py::class_<SignedDistanceSampler>(module, "SignedDistanceSampler", "Sample an SDF using Vulkan tensors.")
+        .def(py::init<ResourceGroup&, const geom::SignedDistanceField&>(), py::arg("resources"), py::arg("field"),
+             py::keep_alive<1, 2>())
+        .def("run", &SignedDistanceSampler::run, py::arg("device"), py::arg("points"), py::arg("samples"))
+        .def("record", [](const SignedDistanceSampler& sampler, PythonDrawContext& frame, const TensorView& points,
+                          const TensorView& samples) { sampler.record(frame.get(), points, samples); },
+             py::arg("frame"), py::arg("points"), py::arg("samples"));
 
     py::class_<Program>(module, "Program", HF_DOC(hotfish::tensor::Program))
         .def_property_readonly("glsl", &Program::glsl, HF_DOC(hotfish::tensor::Program::glsl))
