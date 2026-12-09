@@ -14,6 +14,8 @@ those examples.
 * Use `canvas` to put text and controls over the resulting image.
 * Use `tensor` to compile GPU calculations and share tensors with libraries
   that support DLPack.
+* Use `physics` to simulate rigid bodies, deformable shells, and solids together
+  and feed their GPU state into rendering or tensor programs.
 
 .. toctree::
    :maxdepth: 2
@@ -23,6 +25,7 @@ those examples.
    canvas
    linalg
    tensor
+   physics
 
 `Hotfish homepage`_ | `Advanced cloth`_ | `Testing showcase`_ | `C++ reference`_
 

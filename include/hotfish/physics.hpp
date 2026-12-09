@@ -1,0 +1,169 @@
+// Copyright (c) 2026 David Turner
+// SPDX-License-Identifier: Apache-2.0
+
+/// @file
+/// @brief Physics model declarations and GPU simulation worlds.
+
+#ifndef INC_HOTFISH_PHYSICS_HPP
+#define INC_HOTFISH_PHYSICS_HPP
+
+#include <array>
+#include <cstdint>
+#include <memory>
+#include <span>
+#include <variant>
+
+#include <hotfish/geometry.hpp>
+#include <hotfish/tensor.hpp>
+
+namespace hotfish::physics {
+
+using Vec3 = std::array<float, 3>;
+using Quaternion = std::array<float, 4>;
+using Tetrahedron = std::array<uint32_t, 4>;
+
+/// Pose in metres with an XYZW quaternion.
+struct Pose {
+    Vec3 position{};
+    Quaternion orientation{0, 0, 0, 1};
+};
+
+/// Box collider defined by its full side lengths.
+struct Box {
+    Vec3 size;
+};
+
+/// Sphere collider.
+struct Sphere {
+    float radius;
+};
+
+/// Half space with the solid below its local XY plane.
+struct Plane {};
+
+/// Body-local signed distance grid shared between collider instances.
+class SDFCollider {
+public:
+    HOTFISH_PUBLIC SDFCollider(const geom::SignedDistanceField& field, float margin = 0);
+    float margin() const { return clearance; }
+
+private:
+    friend class Model;
+    friend class World;
+    std::shared_ptr<const geom::SignedDistanceField> grid;
+    float clearance;
+};
+
+using Collider = std::variant<Box, Sphere, Plane, SDFCollider>;
+
+/// Mass, centre of mass and symmetric inertia in the collider's local frame.
+struct MassProperties {
+    float mass;
+    Vec3 inertia; ///< Diagonal entries Ixx, Iyy, Izz about the centre of mass.
+    Vec3 center{};
+    Vec3 inertiaProducts{}; ///< Off-diagonal matrix entries Ixy, Ixz, Iyz.
+
+    /// Integrate a uniform mass distribution over a closed, oriented triangle mesh.
+    static HOTFISH_PUBLIC MassProperties fromMesh(const geom::TriangleMesh& mesh, float mass);
+    static HOTFISH_PUBLIC MassProperties fromMesh(const geom::PolygonMesh& mesh, float mass);
+};
+
+struct ContactMaterial {
+    float friction = 0.5f;
+};
+
+/// Isotropic elastic material for shells and solids.
+struct ElasticMaterial {
+    float density = 1000;
+    float youngModulus = 500000;
+    float poissonRatio = 0.3f;
+};
+
+/// Settings for the block descent solve and augmented-Lagrangian constraints.
+struct AVBD {
+    uint32_t iterations = 8;
+};
+
+/// Stable index into a model's rigid bodies.
+enum class RigidBody : uint32_t {};
+/// Stable index into a model's deformable bodies.
+enum class DeformableBody : uint32_t {};
+
+class World;
+
+/// Builder for collision shapes, rest geometry and constraints.
+class Model {
+public:
+    HOTFISH_PUBLIC explicit Model(Vec3 gravity = {0, 0, -9.81f});
+    HOTFISH_PUBLIC ~Model();
+
+    /// Infer mass properties for a dynamic box or sphere.
+    HOTFISH_PUBLIC RigidBody addRigid(Collider collider, float mass, Pose pose = {}, ContactMaterial contact = {});
+    /// Add a dynamic body with supplied mass properties.
+    HOTFISH_PUBLIC RigidBody addRigid(Collider collider, MassProperties mass, Pose pose = {}, ContactMaterial contact = {});
+    HOTFISH_PUBLIC RigidBody addStatic(Collider collider, Pose pose = {}, ContactMaterial contact = {});
+    HOTFISH_PUBLIC RigidBody addKinematic(Collider collider, Pose pose = {}, ContactMaterial contact = {});
+
+    /// Add an indexed, oriented rest surface with uniform thickness in metres.
+    HOTFISH_PUBLIC DeformableBody addShell(const geom::TriangleMesh& restMesh, ElasticMaterial material = {},
+                                           float thickness = 0.001f, Pose pose = {}, ContactMaterial contact = {});
+    /// Add a tetrahedral rest mesh and derive its collision boundary.
+    HOTFISH_PUBLIC DeformableBody addSolid(std::span<const Vec3> vertices, std::span<const Tetrahedron> tetrahedra,
+                                           ElasticMaterial material = {}, Pose pose = {}, ContactMaterial contact = {});
+    /// Fix mesh vertices at their initial world positions.
+    HOTFISH_PUBLIC void pinVertices(DeformableBody body, std::span<const uint32_t> vertices);
+    /// Constrain a deformable vertex to a point in a body's local frame.
+    HOTFISH_PUBLIC void attachVertex(DeformableBody body, uint32_t vertex, RigidBody rigid, Vec3 localPoint);
+    /// Compile a snapshot of this model for one or more independent environments.
+    HOTFISH_PUBLIC std::unique_ptr<World> compile(ResourceGroup& resources, AVBD solver = {},
+                                                  uint32_t batchSize = 1, bool cudaShared = false) const;
+
+private:
+    friend class World;
+    struct Impl;
+    std::unique_ptr<Impl> impl;
+};
+
+/// GPU state and solver for a compiled physics model.
+class World {
+public:
+    HOTFISH_PUBLIC ~World();
+    /// Advance the world by dt seconds, divided into equally sized substeps.
+    HOTFISH_PUBLIC void step(float dt, uint32_t substeps = 1);
+    /// Enqueue the same computation inside a rendering frame.
+    HOTFISH_PUBLIC void record(DrawContext& frame, float dt, uint32_t substeps = 1);
+    /// Reset all environments to the compiled initial state.
+    HOTFISH_PUBLIC void reset();
+    /// Reset only the selected environments.
+    HOTFISH_PUBLIC void reset(std::span<const uint32_t> instances);
+    /// Set a body's pose and world-space linear and angular velocities.
+    HOTFISH_PUBLIC void setRigidState(RigidBody body, Pose pose, Vec3 linearVelocity = {},
+                                      Vec3 angularVelocity = {}, uint32_t instance = 0);
+    /// Prescribe a kinematic pose and world-space velocities for subsequent contacts.
+    HOTFISH_PUBLIC void setKinematicPose(RigidBody body, Pose pose, Vec3 linearVelocity = {},
+                                        Vec3 angularVelocity = {}, uint32_t instance = 0);
+    /// Update elastic coefficients without changing the rest mesh or mass.
+    HOTFISH_PUBLIC void setElasticity(DeformableBody body, float youngModulus, float poissonRatio,
+                                      uint32_t instance = 0);
+    /// Read a packed (vertex_count, 3) view of one deformable.
+    HOTFISH_PUBLIC tensor::TensorView positions(DeformableBody body, uint32_t instance = 0) const;
+    /// Read a packed (7,) view of a body-frame origin and XYZW orientation.
+    HOTFISH_PUBLIC tensor::TensorView pose(RigidBody body, uint32_t instance = 0) const;
+    /// Read a strided (2, 3) view of linear and angular velocity in world space.
+    HOTFISH_PUBLIC tensor::TensorView rigidVelocity(RigidBody body, uint32_t instance = 0) const;
+    /// Storage for all deformable positions, with a leading batch dimension.
+    HOTFISH_PUBLIC const tensor::Tensor& positionTensor() const;
+    /// Storage for all rigid poses, with a leading batch dimension.
+    HOTFISH_PUBLIC const tensor::Tensor& poseTensor() const;
+    HOTFISH_PUBLIC uint32_t batchSize() const;
+
+private:
+    friend class Model;
+    struct Impl;
+    World(const Model::Impl& model, ResourceGroup& resources, AVBD solver, uint32_t batchSize, bool cudaShared);
+    std::unique_ptr<Impl> impl;
+};
+
+} // namespace hotfish::physics
+
+#endif

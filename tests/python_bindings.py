@@ -8,7 +8,7 @@ import gc
 import io
 from itertools import chain
 import json
-from math import cos, pi, sin, tan
+from math import cos, hypot, isfinite, pi, sin, tan
 import os
 from pathlib import Path
 import struct
@@ -24,6 +24,7 @@ import hotfish.canvas as canvas
 import hotfish.direct as direct
 import hotfish.geom as geom
 import hotfish.linalg as linalg
+import hotfish.physics as physics
 import hotfish.pyscene as pyscene
 import hotfish.tensor as tensor
 
@@ -1456,6 +1457,7 @@ void main() { output_data.values[gl_GlobalInvocationID.x] = data.value; }
             scene_lighting_test(device, holder)
             shader_graph_render_test(device, holder)
             shader_node_render_test(device, holder)
+            physics_coupling_test(device, holder)
             image = holder.allocate_image(120, 64)
             rigging_render_test(device, holder, holder.add_render_pass(image))
             render_plot_test(device, holder)
@@ -1826,6 +1828,120 @@ def shader_node_render_test(device, holder):
     actual = struct.unpack_from("=4f", pixels.view.buffer.get_data(), (size * (size // 2) + size // 2) * 16)
     assert all(abs(error) < 1e-5 for error in actual[:3]), actual
     assert abs(actual[3] - 10 * tan(pi / 8) / size) < 1e-5, actual
+
+
+def physics_coupling_test(device, holder):
+    check = unittest.TestCase()
+
+    def read(view):
+        data = view.buffer.get_data(view.offset, view.byte_size)
+        return struct.unpack(f"={len(data) // 4}f", data)
+
+    cells = 8
+    stride = cells + 1
+    points = [(x / cells - .5, y / cells - .5, 0) for y in range(stride) for x in range(stride)]
+    faces = []
+    for y in range(cells):
+        for x in range(cells):
+            i = y * stride + x
+            faces.extend(((i, i + 1, i + stride + 1), (i, i + stride + 1, i + stride)))
+    pins = [0, cells, stride * cells, stride * stride - 1]
+    patch = geom.TriangleMesh(points, faces)
+    size = (.31, .24, .18)
+    proxy = geom.PolygonMesh.cuboid(*size)
+    x, y, z = size
+    mass = .25
+    inertia = tuple(mass * v / 12 for v in (y*y + z*z, z*z + x*x, x*x + y*y))
+    properties = physics.MassProperties.from_mesh(proxy, mass)
+    assert max(abs(a-b) for a, b in zip(properties.inertia, inertia)) < 1e-7
+    assert hypot(*properties.center) < 1e-7
+    offset = (.2, -.3, .4)
+    rotated = proxy.edit().rotate((0, 0, 1), pi / 4).translate(offset).finish().to_triangle_mesh()
+    rotated_properties = physics.MassProperties.from_mesh(rotated, mass)
+    assert max(abs(a-b) for a, b in zip(rotated_properties.center, offset)) < 1e-7
+    assert abs(rotated_properties.inertia_products[0] - (inertia[0] - inertia[1]) / 2) < 1e-7
+    field = geom.SignedDistanceField.from_mesh(proxy, voxel_size=.025, padding=.06)
+    with check.assertRaisesRegex(ValueError, "margin must fit"):
+        physics.SDFCollider(field, margin=.5)
+
+    for use_sdf in (False, True):
+        model = physics.Model(gravity=(0, 0, 0))
+        shell = model.add_shell(patch, physics.ElasticMaterial(young_modulus=700000), thickness=.002)
+        model.pin_vertices(shell, pins)
+        start = (.12, .07, .24)
+        if use_sdf:
+            box = model.add_rigid(physics.SDFCollider(field, margin=.005), position=start,
+                                  mass_properties=properties)
+        else:
+            box = model.add_rigid(physics.Box(size), mass=mass, position=start)
+        world = model.compile(holder, solver=physics.AVBD(iterations=8), batch_size=2)
+        initial_positions = read(world.positions(shell, instance=1))
+        initial_pose = read(world.pose(box, instance=1))
+        world.set_rigid_state(box, physics.Pose(start), linear_velocity=(0, 0, -1.5))
+        for _ in range(56):
+            world.step(1 / 240)
+        pose = read(world.pose(box))
+        deformed = read(world.positions(shell))
+        assert all(isfinite(v) for v in (*pose, *deformed))
+        assert min(deformed[2::3]) < -.015
+        assert hypot(*pose[3:6]) > .002 and abs(hypot(*pose[3:]) - 1) < 1e-5
+        # An uncoupled box would be below -0.1 m after these steps.
+        assert pose[2] > -.01
+        for pin in pins:
+            assert deformed[3*pin:3*pin+3] == initial_positions[3*pin:3*pin+3]
+        assert read(world.pose(box, instance=1)) == initial_pose
+        assert max(abs(a-b) for a, b in zip(read(world.positions(shell, instance=1)), initial_positions)) < 1e-6
+        world.reset([0])
+        assert read(world.pose(box)) == initial_pose
+        assert read(world.positions(shell)) == initial_positions
+
+    # An isolated collision should keep the two bodies separated and exchange momentum.
+    model = physics.Model(gravity=(0, 0, 0))
+    a = model.add_rigid(physics.Sphere(.1), mass=.4)
+    b = model.add_rigid(physics.Sphere(.1), mass=.6)
+    world = model.compile(holder, solver=physics.AVBD(iterations=24))
+    world.set_rigid_state(a, physics.Pose((-.13, 0, 0)), linear_velocity=(.6, 0, 0))
+    world.set_rigid_state(b, physics.Pose((.13, 0, 0)), linear_velocity=(-.2, 0, 0))
+    for _ in range(48):
+        world.step(1 / 240)
+    va, vb = read(world.rigid_velocity(a))[0], read(world.rigid_velocity(b))[0]
+    assert va < .3 and vb > 0
+    assert abs(.4*va + .6*vb - .12) < .002, (va, vb)
+    assert read(world.pose(b))[0] - read(world.pose(a))[0] > .199
+
+    # A pinned tetrahedron follows a prescribed rigid anchor, with physics and draw
+    # reading and writing the same vertex storage in a single Vulkan frame.
+    model = physics.Model(gravity=(0, 0, 0))
+    v = [(0, 0, 0), (1, 0, 0), (0, 1, 0), (0, 0, 1)]
+    solid = model.add_solid(v, [(0, 1, 2, 3)], physics.ElasticMaterial(young_modulus=25000))
+    model.pin_vertices(solid, [0, 1, 2])
+    anchor = model.add_kinematic(physics.Sphere(.02), position=(0, 0, 1.3))
+    model.attach_vertex(solid, 3, anchor, (0, 0, -.3))
+    world = model.compile(holder)
+    old = read(world.positions(solid))
+    world.set_kinematic_pose(anchor, physics.Pose((0, 0, 1.36)))
+    scene = pyscene.Scene()
+    mesh = scene.add_triangle_mesh(v, [(0, 1, 3), (0, 3, 2), (1, 2, 3), (0, 2, 1)])
+    shader = pyscene.ShaderGraph()
+    shader.fragment((.25, .5, .75, 1))
+    node = scene.add_apply().set(scene.add_technique(shader).create_material()).then(mesh)
+    builder = scene.add_renderer()
+    drawable = builder.add_drawable(node)
+    builder.bind_vertex_buffer(mesh, "position", world.positions(solid))
+    width, height = 32, 24
+    image = holder.allocate_image(width, height, format=direct.ImageFormat.RGBA_FLOAT32)
+    graph = builder.create(holder, holder.add_render_pass(image))
+    graph.camera((2, -3, 2), (.3, .3, .4))
+    capture = tensor.Tensor(holder, (height, width, 4), host_visible=True)
+    with direct.DrawScope(device) as frame:
+        world.record(frame, 1 / 240, substeps=4)
+        graph.drawable(drawable).draw(frame)
+        tensor.copy_from_image(frame, image, capture.view)
+        submission = frame.submit()
+    submission.wait()
+    result = read(world.positions(solid))
+    assert result[:9] == old[:9] and abs(result[11] - 1.06) < .002, result
+    assert max(read(capture.view)[0::4]) >= .25
 
 
 def rigging_render_test(device, holder, render_pass=None):

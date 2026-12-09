@@ -46,5 +46,6 @@ void bindShaderGraph(py::module_& module, py::class_<scene::Scene>& scene);
 void bindCanvas(py::module_& root);
 void bindTensor(py::module_& root);
 void bindGeometry(py::module_& root);
+void bindPhysics(py::module_& root);
 
 } // namespace hotfish::python

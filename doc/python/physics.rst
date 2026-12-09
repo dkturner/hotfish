@@ -1,0 +1,109 @@
+.. Copyright (c) 2026 David Turner
+   SPDX-License-Identifier: Apache-2.0
+
+Physics
+=======
+
+A `physics.Model` declares rigid bodies, deformable rest meshes and
+attachments. `compile()` builds a snapshot on a Vulkan device. The
+resulting `World` owns the simulation state for each environment.
+
+.. code-block:: python
+
+   from hotfish import physics
+
+   model = physics.Model(gravity=(0, 0, -9.81))
+   material = physics.ElasticMaterial(density=1000, young_modulus=700_000, poisson_ratio=.3)
+   cloth = model.add_shell(
+       patch,  # geom.TriangleMesh
+       material=material,
+       thickness=.002,
+       contact=physics.ContactMaterial(friction=.4),
+   )
+   model.pin_vertices(cloth, corners)
+   box = model.add_rigid(
+       physics.Box(size=(.31, .24, .18)), mass=.25, position=(.12, .07, .24),
+       contact=physics.ContactMaterial(friction=.45),
+   )
+
+   world = model.compile(device, solver=physics.AVBD(iterations=8), batch_size=4)
+   world.step(dt=1 / 60, substeps=4)
+   cloth_positions = world.positions(cloth, instance=0)  # packed (N, 3)
+   box_pose = world.pose(box, instance=0)                # (x, y, z, qx, qy, qz, qw)
+
+Lengths are in metres, time in seconds, mass in kilograms, density in
+kg/m³ and Young's modulus in pascals. `Pose.position` is the body-frame
+origin. Inertia is about the body's centre of mass, expressed in its
+local axes. Box sizes are full side lengths. A `Plane` has its solid
+half space below local Z = 0.
+
+`ElasticMaterial` supplies density, Young's modulus, and Poisson's ratio
+for both shells and solids. `add_shell()` takes a uniform thickness
+in metres, defaulting to `0.001`, and uses triangular plane-stress membrane
+elements and dihedral bending hinges. `add_solid(vertices, tetrahedra, material)`
+uses tetrahedral elastic elements and extracts their boundary faces for contact.
+`pin_vertices()` fixes selected vertices at their initial
+world positions. `attach_vertex(soft, index, rigid, local_point)` makes
+a two-way point attachment. Contact friction is the geometric mean of
+the materials' coefficients.
+
+SDF colliders
+-------------
+
+An SDF collider stores one body-local signed distance grid. The world
+reuses its upload across instances of the same collider. Give the
+grid positive padding beyond the requested contact margin on every
+side. A world culls samples outside the padded grid bounds. Contact uses
+the distance and gradient in world space, and applies reactions to both
+endpoints.
+
+.. code-block:: python
+
+   from hotfish import geom, physics
+
+   field = geom.SignedDistanceField.from_mesh(proxy, voxel_size=.005, padding=.02)
+   collider = physics.SDFCollider(field, margin=.005)
+   box = model.add_rigid(
+       collider, mass_properties=physics.MassProperties.from_mesh(proxy, mass=.25)
+   )
+
+Use the same closed, oriented proxy for the SDF bake and the mass
+integral, or pass explicit `MassProperties`. For a fixed obstacle use
+`add_static()`. For prescribed movement use `add_kinematic()` and update
+the pose and world-space velocities with `set_kinematic_pose()`.
+The same field grid follows the body's pose.
+
+Stepping, rendering and ML access
+---------------------------------
+
+`step(dt, substeps)` advances every environment by `dt` seconds and waits
+for completion. `record(frame, dt, substeps)` queues the work in a draw
+frame. A scene renderer can bind `world.positions(cloth)` as its position
+stream, then draw after recording physics in that frame.
+
+`reset()` restores the compiled state and material coefficients.
+`reset([0, 2])` resets only those environments. Use `set_rigid_state()`
+to change a dynamic body's pose and world-space velocities, and
+`set_elasticity()` to update a deformable's Young's modulus and Poisson's
+ratio between steps. A pose view identifies the body-frame origin. A
+rigid velocity view contains the linear velocity of the centre of mass
+followed by angular velocity, both in world coordinates.
+
+`position_tensor` and `pose_tensor` expose batched GPU storage, in model
+declaration order. On a compatible CUDA device use `cuda_shared=True`
+when compiling and follow the Tensor external-access rules for PyTorch
+and DLPack. Render and step with the graphics device that compiled the
+world. A compute-only device is sufficient for headless simulation.
+
+The initial solver performs serial block sweeps within each GPU
+environment and runs independent environments in parallel. It solves
+discrete rigid–rigid and rigid–deformable contacts and point attachments.
+Rigid contact uses analytic fields for primitives and sampled fields
+for complex shapes. Use smaller substeps for fast or thin bodies.
+This backend targets small coupled scenes and batched experiments.
+
+The headless sample `samples/physics_coupling.py` runs a dynamic box and
+elastic patch with either an analytic box (`--validation`) or a voxel SDF
+(`--sdf --validation`).
+
+.. automodule:: hotfish.physics

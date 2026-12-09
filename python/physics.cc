@@ -1,0 +1,128 @@
+// Copyright (c) 2026 David Turner
+// SPDX-License-Identifier: Apache-2.0
+
+#define HOTFISH_SAUCE
+#include "bindings.hpp"
+
+#include <hotfish/physics.hpp>
+#include <pybind11/stl.h>
+
+namespace hotfish::python {
+namespace {
+
+using namespace physics;
+
+Pose initialPose(const std::optional<Pose>& pose, const std::optional<Vec3>& position) {
+    if (pose && position)
+        throw py::value_error("supply pose or position");
+    return pose.value_or(Pose{position.value_or(Vec3{})});
+}
+
+} // namespace
+
+void bindPhysics(py::module_& root) {
+    using namespace physics;
+    using namespace pybind11::literals;
+    auto module = root.def_submodule("physics", "Coupled rigid and deformable simulation.");
+    py::class_<Pose>(module, "Pose", "Body-frame origin and XYZW orientation.")
+        .def(py::init<Vec3, Quaternion>(), "position"_a = Vec3{}, "orientation"_a = Quaternion{0, 0, 0, 1})
+        .def_readwrite("position", &Pose::position)
+        .def_readwrite("orientation", &Pose::orientation);
+    py::class_<Box>(module, "Box", "Box described by its full side lengths.")
+        .def(py::init<Vec3>(), "size"_a)
+        .def_readonly("size", &Box::size);
+    py::class_<Sphere>(module, "Sphere", "Sphere described by its radius.")
+        .def(py::init<float>(), "radius"_a)
+        .def_readonly("radius", &Sphere::radius);
+    py::class_<Plane>(module, "Plane", "Half space below the local XY plane.")
+        .def(py::init<>());
+    py::class_<SDFCollider>(module, "SDFCollider", "A reusable signed distance grid in collider-local coordinates.")
+        .def(py::init<const geom::SignedDistanceField&, float>(), "field"_a, "margin"_a = 0.f)
+        .def_property_readonly("margin", &SDFCollider::margin);
+    py::class_<MassProperties>(module, "MassProperties", "Mass, local centre of mass, and symmetric inertia.")
+        .def(py::init<float, Vec3, Vec3, Vec3>(), "mass"_a, "inertia"_a, "center"_a = Vec3{},
+             "inertia_products"_a = Vec3{})
+        .def_static("from_mesh", py::overload_cast<const geom::TriangleMesh&, float>(&MassProperties::fromMesh),
+                    "mesh"_a, "mass"_a)
+        .def_static("from_mesh", py::overload_cast<const geom::PolygonMesh&, float>(&MassProperties::fromMesh),
+                    "mesh"_a, "mass"_a)
+        .def_readonly("mass", &MassProperties::mass)
+        .def_readonly("inertia", &MassProperties::inertia)
+        .def_readonly("center", &MassProperties::center)
+        .def_readonly("inertia_products", &MassProperties::inertiaProducts);
+    py::class_<ContactMaterial>(module, "ContactMaterial")
+        .def(py::init<float>(), "friction"_a = ContactMaterial{}.friction)
+        .def_readonly("friction", &ContactMaterial::friction);
+    py::class_<ElasticMaterial>(module, "ElasticMaterial", "Isotropic elastic material for shells and solids.")
+        .def(py::init<float, float, float>(), py::kw_only(),
+             "density"_a = ElasticMaterial{}.density, "young_modulus"_a = ElasticMaterial{}.youngModulus,
+             "poisson_ratio"_a = ElasticMaterial{}.poissonRatio)
+        .def_readonly("density", &ElasticMaterial::density)
+        .def_readonly("young_modulus", &ElasticMaterial::youngModulus)
+        .def_readonly("poisson_ratio", &ElasticMaterial::poissonRatio);
+    py::class_<AVBD>(module, "AVBD", "Augmented vertex block descent solver settings.")
+        .def(py::init<uint32_t>(), "iterations"_a = AVBD{}.iterations)
+        .def_readonly("iterations", &AVBD::iterations);
+    py::enum_<RigidBody>(module, "RigidBody", "Model-local rigid body handle.");
+    py::enum_<DeformableBody>(module, "DeformableBody", "Model-local deformable body handle.");
+
+    py::class_<World>(module, "World", "Batched Vulkan physics state and solver.")
+        .def("step", &World::step, "dt"_a, "substeps"_a = 1, py::call_guard<py::gil_scoped_release>())
+        .def("record", [](World& world, PythonDrawContext& frame, float dt, uint32_t substeps) {
+            world.record(frame.get(), dt, substeps);
+        }, "frame"_a, "dt"_a, "substeps"_a = 1)
+        .def("reset", [](World& world, const std::optional<std::vector<uint32_t>>& instances) {
+            py::gil_scoped_release release;
+            if (instances)
+                world.reset(*instances);
+            else
+                world.reset();
+        }, "instances"_a = py::none())
+        .def("set_kinematic_pose", &World::setKinematicPose, "body"_a, "pose"_a,
+             "linear_velocity"_a = Vec3{}, "angular_velocity"_a = Vec3{}, "instance"_a = 0)
+        .def("set_rigid_state", &World::setRigidState, "body"_a, "pose"_a,
+             "linear_velocity"_a = Vec3{}, "angular_velocity"_a = Vec3{}, "instance"_a = 0)
+        .def("set_elasticity", &World::setElasticity, "body"_a, "young_modulus"_a, "poisson_ratio"_a, "instance"_a = 0)
+        .def("positions", &World::positions, "body"_a, "instance"_a = 0, py::keep_alive<0, 1>())
+        .def("pose", &World::pose, "body"_a, "instance"_a = 0, py::keep_alive<0, 1>())
+        .def("rigid_velocity", &World::rigidVelocity, "body"_a, "instance"_a = 0, py::keep_alive<0, 1>())
+        .def_property_readonly("position_tensor", &World::positionTensor, py::return_value_policy::reference_internal)
+        .def_property_readonly("pose_tensor", &World::poseTensor, py::return_value_policy::reference_internal)
+        .def_property_readonly("batch_size", &World::batchSize);
+
+    py::class_<Model>(module, "Model", "Declare rigid colliders, deformable rest meshes, and attachments.")
+        .def(py::init<Vec3>(), "gravity"_a = Vec3{0, 0, -9.81f})
+        .def("add_rigid", [](Model& model, Collider collider, const std::optional<float>& mass,
+                             const std::optional<MassProperties>& massProperties, const std::optional<Pose>& pose,
+                             const std::optional<Vec3>& position, ContactMaterial contact) {
+            if (mass.has_value() == massProperties.has_value())
+                throw py::value_error("supply mass or mass_properties");
+            const auto initial = initialPose(pose, position);
+            if (mass)
+                return model.addRigid(std::move(collider), *mass, initial, contact);
+            return model.addRigid(std::move(collider), *massProperties, initial, contact);
+        }, "collider"_a, py::kw_only(), "mass"_a = py::none(), "mass_properties"_a = py::none(),
+           "pose"_a = py::none(), "position"_a = py::none(), "contact"_a = ContactMaterial{})
+        .def("add_static", [](Model& model, Collider collider, const std::optional<Pose>& pose,
+                             const std::optional<Vec3>& position, ContactMaterial contact) {
+            return model.addStatic(std::move(collider), initialPose(pose, position), contact);
+        }, "collider"_a, py::kw_only(), "pose"_a = py::none(), "position"_a = py::none(), "contact"_a = ContactMaterial{})
+        .def("add_kinematic", [](Model& model, Collider collider, const std::optional<Pose>& pose,
+                                const std::optional<Vec3>& position, ContactMaterial contact) {
+            return model.addKinematic(std::move(collider), initialPose(pose, position), contact);
+        }, "collider"_a, py::kw_only(), "pose"_a = py::none(), "position"_a = py::none(), "contact"_a = ContactMaterial{})
+        .def("add_shell", &Model::addShell, "rest_mesh"_a, "material"_a = ElasticMaterial{},
+             "thickness"_a = 0.001f, "pose"_a = Pose{}, "contact"_a = ContactMaterial{})
+        .def("add_solid", [](Model& model, const std::vector<Vec3>& vertices, const std::vector<Tetrahedron>& tetrahedra,
+                            ElasticMaterial material, Pose pose, ContactMaterial contact) {
+            return model.addSolid(vertices, tetrahedra, material, pose, contact);
+        }, "vertices"_a, "tetrahedra"_a, "material"_a = ElasticMaterial{}, "pose"_a = Pose{}, "contact"_a = ContactMaterial{})
+        .def("pin_vertices", [](Model& model, DeformableBody body, const std::vector<uint32_t>& vertices) {
+            model.pinVertices(body, vertices);
+        }, "body"_a, "vertices"_a)
+        .def("attach_vertex", &Model::attachVertex, "body"_a, "vertex"_a, "rigid"_a, "local_point"_a)
+        .def("compile", &Model::compile, "resources"_a.none(false), "solver"_a = AVBD{}, "batch_size"_a = 1,
+             "cuda_shared"_a = false, py::keep_alive<0, 2>());
+}
+
+} // namespace hotfish::python

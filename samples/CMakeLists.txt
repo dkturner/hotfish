@@ -57,6 +57,7 @@ set(FILES_TO_COPY
     basic-male-collision.sdf
     hello_triangle.py
     csg_editor.py
+    physics_coupling.py
     teapot.py
     canvas-ui.xml
     canvas-ui.css

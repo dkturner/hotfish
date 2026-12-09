@@ -35,6 +35,8 @@ set(hotfish_SOURCES
     tensor_program.cc
     tensor_sdf.cc
     tensor_sdf.comp
+    physics.cc
+    physics.comp
     rendergraph.cc
     rendergraph_build.cc
     rigging.cc
@@ -65,9 +67,13 @@ foreach(SHADER IN LISTS SHADERS)
     get_filename_component(FILENAME ${SHADER} NAME)
     if(FILENAME IN_LIST hotfish_SOURCES)
         message("Will embed SPIRV for ${FILENAME}")
+        set(shader_dependencies ${SHADER})
+        if(FILENAME STREQUAL "physics.comp" OR FILENAME STREQUAL "tensor_sdf.comp")
+            list(APPEND shader_dependencies "${CMAKE_CURRENT_SOURCE_DIR}/sdf_sampling.glsl")
+        endif()
         add_custom_command(OUTPUT ${PROJECT_BINARY_DIR}/hotfish/${FILENAME}.spv
             COMMAND ${Vulkan_GLSLC_EXECUTABLE} ${SHADER} -o ${PROJECT_BINARY_DIR}/hotfish/${FILENAME}.spv
-            DEPENDS ${SHADER}
+            DEPENDS ${shader_dependencies}
             COMMENT "Compiling shader {$FILENAME}")
         list(APPEND SPV_SHADERS ${PROJECT_BINARY_DIR}/hotfish/${FILENAME}.spv)
     else()

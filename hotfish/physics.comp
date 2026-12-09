@@ -1,0 +1,585 @@
+#version 450
+// Copyright (c) 2026 David Turner
+// SPDX-License-Identifier: Apache-2.0
+
+#extension GL_GOOGLE_include_directive : require
+
+// Each invocation owns an independent world. Blocks within the world are
+// updated in Gauss-Seidel order, with a dual update after each primal sweep.
+layout(local_size_x = 32) in;
+layout(std430, binding = 0) buffer Positions { float values[]; } positions;
+layout(std430, binding = 1) buffer Poses { float values[]; } poses;
+layout(std430, binding = 2) buffer State { vec4 values[]; } state;
+layout(std430, binding = 3) readonly buffer Model { uvec4 words[]; } model;
+layout(std430, binding = 4) readonly buffer Grid { float values[]; } grid;
+
+struct Contact {
+    uvec4 a, b; // Soft vertex indices, or rigid body index with the second slot empty.
+    vec4 wa, wb; // Barycentric weights, or the local point on a rigid body.
+    vec4 plane; // World normal and gap. A zero normal denotes a point attachment.
+    vec4 multiplier;
+    vec4 properties; // Friction, current stiffness, initial stiffness, unused.
+};
+layout(std430, binding = 5) buffer Contacts { Contact values[]; } contacts;
+layout(push_constant) uniform Parameters {
+    uvec4 counts; // Vertices, rigid bodies, faces, contact capacity.
+    uvec4 offsets; // Elements, faces, rigid definitions, rigid surface samples.
+    uvec4 extra; // Element incidence, attachments, attachment count, materials.
+    uvec4 batch; // Batch size, scratch stride, first environment, environment count.
+    uvec4 steps; // Iterations, substeps, number of materials, unused.
+    vec4 timing; // Gravity and substep duration.
+} pc;
+
+#include "sdf_sampling.glsl"
+
+const uint NONE = 0xffffffffu;
+const uint BOX = 0u, SPHERE = 1u, PLANE = 2u, SDF = 3u;
+const uint DYNAMIC = 0u, STATIC = 1u, KINEMATIC = 2u;
+const mat3 IDENTITY = mat3(1);
+const float noDistance = 1e20;
+
+uint env, scratchBase, contactBase, contactCount;
+float h, invH2;
+
+vec4 modelFloat(uint index) { return uintBitsToFloat(model.words[index]); }
+uint bodyBase(uint i) { return pc.offsets.z + 9u * i; }
+uint vertexState(uint i) { return scratchBase + 3u * i; }
+uint bodyState(uint i) { return scratchBase + 3u * pc.counts.x + 6u * i; }
+uint materialState(uint i) { return scratchBase + 3u * pc.counts.x + 6u * pc.counts.y + i; }
+
+vec3 vertex(uint i) {
+    uint j = 3u * (env * max(1u, pc.counts.x) + i);
+    return vec3(positions.values[j], positions.values[j+1], positions.values[j+2]);
+}
+void setVertex(uint i, vec3 p) {
+    uint j = 3u * (env * max(1u, pc.counts.x) + i);
+    positions.values[j] = p.x;
+    positions.values[j+1] = p.y;
+    positions.values[j+2] = p.z;
+}
+vec3 origin(uint i) {
+    uint j = 7u * (env * max(1u, pc.counts.y) + i);
+    return vec3(poses.values[j], poses.values[j+1], poses.values[j+2]);
+}
+vec4 orientation(uint i) {
+    uint j = 7u * (env * max(1u, pc.counts.y) + i) + 3u;
+    return vec4(poses.values[j], poses.values[j+1], poses.values[j+2], poses.values[j+3]);
+}
+void setPose(uint i, vec3 p, vec4 q) {
+    uint j = 7u * (env * max(1u, pc.counts.y) + i);
+    poses.values[j] = p.x;
+    poses.values[j+1] = p.y;
+    poses.values[j+2] = p.z;
+    poses.values[j+3] = q.x;
+    poses.values[j+4] = q.y;
+    poses.values[j+5] = q.z;
+    poses.values[j+6] = q.w;
+}
+
+vec4 conjugate(vec4 q) { return vec4(-q.xyz, q.w); }
+vec4 product(vec4 a, vec4 b) {
+    return vec4(a.w * b.xyz + b.w * a.xyz + cross(a.xyz, b.xyz), a.w*b.w - dot(a.xyz,b.xyz));
+}
+vec3 rotate(vec4 q, vec3 p) {
+    vec3 t = 2 * cross(q.xyz, p);
+    return p + q.w*t + cross(q.xyz, t);
+}
+vec4 increment(vec3 angle) {
+    float a = length(angle);
+    if (a < 1e-6) return normalize(vec4(0.5 * angle, 1));
+    return vec4(sin(0.5 * a) * angle / a, cos(0.5 * a));
+}
+vec3 rotationDelta(vec4 q, vec4 reference) {
+    vec4 relative = product(q, conjugate(reference));
+    if (relative.w < 0) relative = -relative;
+    float s = length(relative.xyz);
+    return s < 1e-6 ? 2 * relative.xyz : (2 * atan(s, relative.w) / s) * relative.xyz;
+}
+vec3 center(uint body) { return origin(body) + rotate(orientation(body), modelFloat(bodyBase(body)+3u).xyz); }
+void setCenter(uint body, vec3 p, vec4 q) {
+    setPose(body, p - rotate(q, modelFloat(bodyBase(body)+3u).xyz), q);
+}
+mat3 worldMatrix(vec4 q, mat3 localMatrix) {
+    const mat3 rotation = mat3(rotate(q,vec3(1,0,0)),rotate(q,vec3(0,1,0)),rotate(q,vec3(0,0,1)));
+    return rotation * localMatrix * transpose(rotation);
+}
+mat3 inverseInertia(uint b) {
+    vec3 diagonal = modelFloat(b+2u).xyz, off = modelFloat(b+8u).xyz;
+    return mat3(diagonal.x,off.x,off.y,off.x,diagonal.y,off.z,off.y,off.z,diagonal.z);
+}
+
+void resetWorld() {
+    for (uint i = 0; i < pc.counts.x; ++i) {
+        setVertex(i, modelFloat(2u*i).xyz);
+        for (uint j = 0; j < 3u; ++j) state.values[vertexState(i)+j] = vec4(0);
+    }
+    for (uint i = 0; i < pc.counts.y; ++i) {
+        uint b = bodyBase(i);
+        setPose(i, modelFloat(b).xyz, modelFloat(b+1u));
+        for (uint j = 0; j < 6u; ++j) state.values[bodyState(i)+j] = vec4(0);
+    }
+    for (uint i = 0; i < pc.steps.z; ++i)
+        state.values[materialState(i)] = modelFloat(pc.extra.w+i);
+}
+
+void predict() {
+    for (uint i = 0; i < pc.counts.x; ++i) {
+        uint s = vertexState(i);
+        vec3 p = vertex(i);
+        state.values[s] = vec4(p,0);
+        if (modelFloat(2u*i).w > 0)
+            p += h * (state.values[s+2u].xyz + h * pc.timing.xyz);
+        state.values[s+1u] = vec4(p,0);
+        setVertex(i, p);
+    }
+    for (uint i = 0; i < pc.counts.y; ++i) {
+        uint b = bodyBase(i), s = bodyState(i), motion = model.words[b+7u].y;
+        vec3 p = center(i);
+        vec4 q = orientation(i);
+        vec3 v = state.values[s+4u].xyz, w = state.values[s+5u].xyz;
+        if (motion == KINEMATIC) {
+            state.values[s] = vec4(p - h*v,0);
+            state.values[s+1u] = normalize(product(increment(-h*w), q));
+        } else {
+            state.values[s] = vec4(p,0);
+            state.values[s+1u] = q;
+        }
+        if (motion == DYNAMIC) {
+            mat3 invI = inverseInertia(b);
+            vec3 angularMomentum = worldMatrix(q, inverse(invI)) * w;
+            vec4 midpoint = normalize(product(increment(0.5 * h*w), q));
+            w = worldMatrix(midpoint, invI) * angularMomentum;
+            q = normalize(product(increment(h*w), q));
+            p += h * (v + h * pc.timing.xyz);
+            setCenter(i, p, q);
+        }
+        state.values[s+2u] = vec4(p,0);
+        state.values[s+3u] = q;
+    }
+}
+
+void finishStep() {
+    for (uint i = 0; i < pc.counts.x; ++i) {
+        uint s = vertexState(i);
+        state.values[s+2u] = vec4((vertex(i)-state.values[s].xyz)/h, 0);
+    }
+    for (uint i = 0; i < pc.counts.y; ++i) {
+        uint b = bodyBase(i), s = bodyState(i);
+        if (model.words[b+7u].y != DYNAMIC) continue;
+        vec4 q = orientation(i);
+        mat3 invI = inverseInertia(b);
+        vec3 L = worldMatrix(state.values[s+1u], inverse(invI)) * state.values[s+5u].xyz;
+        vec3 dw = rotationDelta(q, state.values[s+3u]) / h;
+        state.values[s+4u] = vec4((center(i)-state.values[s].xyz)/h, 0);
+        state.values[s+5u] = vec4(worldMatrix(q, invI)*L + dw, 0);
+    }
+}
+
+vec3 localPoint(uint i, vec3 p) { return rotate(conjugate(orientation(i)), p - origin(i)); }
+vec3 worldPoint(uint i, vec3 p) { return origin(i) + rotate(orientation(i), p); }
+
+// Signed distance and local outward gradient. In contrast to an ordinary
+// grid lookup, collision never extends a clamped boundary across the scene.
+vec4 distanceAt(uint rigid, vec3 p) {
+    uint b = bodyBase(rigid), type = model.words[b+7u].x;
+    vec3 hi = modelFloat(b+5u).xyz;
+    if (type == PLANE)
+        return vec4(p.z, 0, 0, 1);
+    if (type == SPHERE) {
+        float r = length(p);
+        return vec4(r-hi.x, r > 1e-8 ? p/r : vec3(0,0,1));
+    }
+    if (type == BOX) {
+        vec3 d = abs(p) - hi, outside = max(d, 0);
+        float lengthOutside = length(outside);
+        vec3 signP = mix(vec3(-1), vec3(1), greaterThanEqual(p, vec3(0)));
+        if (lengthOutside > 1e-8)
+            return vec4(lengthOutside, signP * outside/lengthOutside);
+        uint axis = d.x > d.y ? (d.x > d.z ? 0u : 2u) : (d.y > d.z ? 1u : 2u);
+        vec3 normal = vec3(0);
+        normal[axis] = signP[axis];
+        return vec4(d[axis], normal);
+    }
+    vec3 lo = modelFloat(b+4u).xyz;
+    if (any(lessThan(p, lo)) || any(greaterThan(p, hi)))
+        return vec4(noDistance, 0, 0, 0);
+    uvec4 dims = model.words[b+6u];
+    return sampleGrid(p, lo, modelFloat(b+5u).w, dims.xyz, dims.w);
+}
+
+bool rigidEndpoint(uvec4 ids) { return ids.w == 1u; }
+
+vec3 endpoint(uvec4 ids, vec4 weights, bool previous) {
+    if (rigidEndpoint(ids)) {
+        uint body = ids.x;
+        if (!previous) return worldPoint(body, weights.xyz);
+        uint s = bodyState(body);
+        vec3 relative = weights.xyz - modelFloat(bodyBase(body)+3u).xyz;
+        return state.values[s].xyz + rotate(state.values[s+1u], relative);
+    }
+    vec3 p = vec3(0);
+    for (uint i = 0; i < 3u; ++i) {
+        if (ids[i] == NONE) continue;
+        p += weights[i] * (previous ? state.values[vertexState(ids[i])].xyz : vertex(ids[i]));
+    }
+    return p;
+}
+
+float inverseMass(uvec4 ids, vec4 weights) {
+    if (rigidEndpoint(ids)) return modelFloat(bodyBase(ids.x)).w;
+    float mass = 0;
+    for (uint i = 0; i < 3; ++i)
+        if (ids[i] != NONE) mass += weights[i]*weights[i] * modelFloat(2u*ids[i]).w;
+    return mass;
+}
+
+uvec4 rigidID(uint body) { return uvec4(body, NONE, NONE, 1); }
+
+Contact makeContact(uvec4 a, vec3 wa, uvec4 b, vec3 wb, vec3 normal, float margin, float friction) {
+    float mass = inverseMass(a,vec4(wa,0)) + inverseMass(b,vec4(wb,0));
+    float stiffness = mass > 0 ? invH2 / mass : 0;
+    return Contact(a,b,vec4(wa,0),vec4(wb,0),vec4(normal,margin),vec4(0),
+                   vec4(friction,stiffness,stiffness,0));
+}
+
+void appendContact(Contact c) {
+    if (c.properties.y > 0 && contactCount < pc.counts.w)
+        contacts.values[contactBase + contactCount++] = c;
+}
+
+float shapeMargin(uint i) { return modelFloat(bodyBase(i)+4u).w; }
+float shapeFriction(uint i) { return modelFloat(bodyBase(i)+3u).w; }
+float pairFriction(float a, float b) { return sqrt(a) * sqrt(b); }
+
+// Barycentric coordinates of the closest point, including edges and vertices.
+vec3 closestTriangle(vec3 p, vec3 a, vec3 b, vec3 c) {
+    vec3 u = b-a, v = c-a, w = p-a;
+    float aa = dot(u,u), bb = dot(u,v), cc = dot(v,v);
+    float d = aa*cc-bb*bb;
+    if (d > 1e-22) {
+        float y = (cc*dot(u,w)-bb*dot(v,w))/d;
+        float z = (aa*dot(v,w)-bb*dot(u,w))/d;
+        if (y >= 0 && z >= 0 && y+z <= 1) return vec3(1-y-z,y,z);
+    }
+    float s = clamp(dot(w,u)/max(aa,1e-22),0,1);
+    float t = clamp(dot(w,v)/max(cc,1e-22),0,1);
+    vec3 edge = c-b;
+    float r = clamp(dot(p-b,edge)/max(dot(edge,edge),1e-22),0,1);
+    vec3 za = a+s*u-p, zb = a+t*v-p, zc = b+r*edge-p;
+    float da = dot(za,za), db = dot(zb,zb), dc = dot(zc,zc);
+    if (da <= db && da <= dc) return vec3(1-s,s,0);
+    if (db <= dc) return vec3(1-t,0,t);
+    return vec3(0,1-r,r);
+}
+
+vec3 atTriangle(vec3 bary, vec3 a, vec3 b, vec3 c) { return bary.x*a + bary.y*b + bary.z*c; }
+
+void softRigid(uint face, uint rigid) {
+    uvec3 ids = model.words[pc.offsets.y + 2u*face].xyz;
+    vec4 surface = modelFloat(pc.offsets.y + 2u*face + 1u);
+    uint rb = bodyBase(rigid), type = model.words[rb+7u].x;
+    float margin = surface.y + shapeMargin(rigid);
+    vec3 a = localPoint(rigid,vertex(ids.x)), b = localPoint(rigid,vertex(ids.y)), c = localPoint(rigid,vertex(ids.z));
+    vec3 lo = modelFloat(rb+4u).xyz, hi = modelFloat(rb+5u).xyz;
+    if (type != PLANE && (any(greaterThan(min(a,min(b,c)),hi+margin)) ||
+                          any(lessThan(max(a,max(b,c)),lo-margin)))) return;
+
+    vec3 bary = closestTriangle((lo+hi)*0.5,a,b,c);
+    vec4 sampleValue = distanceAt(rigid, atTriangle(bary,a,b,c));
+    if (type == SPHERE && dot(atTriangle(bary,a,b,c),atTriangle(bary,a,b,c)) < 1e-16) {
+        vec3 faceNormal = cross(b-a,c-a);
+        if (dot(faceNormal,faceNormal) > 1e-20) sampleValue.yzw = normalize(faceNormal);
+    }
+    if (type != SPHERE) {
+        // Start on the face interior and along its edges, then improve the
+        // witness by projected descent on the live triangle for general fields.
+        const vec3 probes[7] = vec3[7](vec3(1,0,0),vec3(0,1,0),vec3(0,0,1),
+            vec3(.5,.5,0),vec3(.5,0,.5),vec3(0,.5,.5),vec3(1.0/3));
+        for (int i = 0; i < 7; ++i) {
+            vec4 trial = distanceAt(rigid,atTriangle(probes[i],a,b,c));
+            if (trial.x < sampleValue.x) {
+                bary = probes[i];
+                sampleValue = trial;
+            }
+        }
+        if (type != PLANE) {
+            float stride = max(length(a-b),max(length(a-c),length(b-c)))*0.25;
+            for (int i = 0; i < 6; ++i) {
+                float g = length(sampleValue.yzw);
+                if (g < 1e-6) break;
+                vec3 point = atTriangle(bary,a,b,c) - stride * sampleValue.yzw / g;
+                vec3 nextBary = closestTriangle(point,a,b,c);
+                vec4 trial = distanceAt(rigid,atTriangle(nextBary,a,b,c));
+                if (trial.x < sampleValue.x) {
+                    bary = nextBary;
+                    sampleValue = trial;
+                } else stride *= 0.5;
+            }
+        }
+    }
+    if (sampleValue.x > margin || dot(sampleValue.yzw,sampleValue.yzw) < 1e-12) return;
+    vec3 localNormal = normalize(sampleValue.yzw);
+    vec3 witness = atTriangle(bary,a,b,c) - sampleValue.x * localNormal;
+    vec3 n = rotate(orientation(rigid),localNormal);
+    appendContact(makeContact(uvec4(ids,0),bary,rigidID(rigid),witness,n,margin,
+                              pairFriction(surface.x,shapeFriction(rigid))));
+}
+
+// Keep up to eight spatially distinct witnesses from the two shape queries.
+void keepRigidContact(Contact candidate, vec3 midpoint, float depth, uint start,
+                      inout vec4 witnesses[8]) {
+    if (candidate.properties.y <= 0) return;
+    uint remaining = contactCount-start;
+    uint least = 0;
+    for (uint j = 0; j < remaining; ++j) {
+        if (distance(witnesses[j].xyz,midpoint) < 1e-5) return;
+        if (witnesses[j].w > witnesses[least].w) least = j;
+    }
+    if (remaining < 8u) {
+        witnesses[remaining] = vec4(midpoint,depth);
+        appendContact(candidate);
+    } else if (depth < witnesses[least].w) {
+        witnesses[least] = vec4(midpoint,depth);
+        contacts.values[contactBase+start+least] = candidate;
+    }
+}
+
+void rigidProbes(uint a, uint b, uint start, inout vec4 witnesses[8]) {
+    uvec4 shape = model.words[bodyBase(a)+7u];
+    if (shape.x == PLANE) return;
+    float margin = max(shapeMargin(a),shapeMargin(b));
+    float friction = pairFriction(shapeFriction(a),shapeFriction(b));
+    if (shape.x == SPHERE) {
+        vec3 centerLocal = localPoint(b,origin(a));
+        vec4 query = distanceAt(b,centerLocal);
+        float radius = modelFloat(bodyBase(a)+5u).x;
+        if (query.x < noDistance*0.5 && dot(query.yzw,query.yzw) > 1e-12) {
+            float gap = query.x-radius;
+            if (gap <= margin) {
+                vec3 normal = normalize(query.yzw);
+                vec3 n = rotate(orientation(b),normal);
+                vec3 point = origin(a)-radius*n;
+                Contact c = makeContact(rigidID(a),localPoint(a,point),rigidID(b),centerLocal-query.x*normal,
+                                        n,margin,friction);
+                keepRigidContact(c,point-0.5*gap*n,gap,start,witnesses);
+            }
+            return;
+        }
+    }
+    for (uint i = 0; i < shape.w; ++i) {
+        vec3 local = modelFloat(pc.offsets.w+shape.z+i).xyz, point = worldPoint(a,local);
+        vec3 p = localPoint(b,point);
+        vec4 query = distanceAt(b,p);
+        if (query.x > margin || dot(query.yzw,query.yzw) < 1e-12) continue;
+        vec3 normal = normalize(query.yzw), n = rotate(orientation(b),normal);
+        Contact c = makeContact(rigidID(a),local,rigidID(b),p-query.x*normal,n,margin,friction);
+        keepRigidContact(c,point-0.5*query.x*n,query.x,start,witnesses);
+    }
+}
+
+void generateContacts() {
+    contactCount = 0;
+    for (uint i = 0; i < pc.extra.z; ++i) {
+        uint j = pc.extra.y+2u*i;
+        uvec4 pair = model.words[j];
+        appendContact(makeContact(uvec4(pair.x,NONE,NONE,0),vec3(1,0,0),
+            rigidID(pair.y),modelFloat(j+1u).xyz,vec3(0),0,0));
+    }
+    for (uint i = 0; i < pc.counts.y; ++i) {
+        for (uint f = 0; f < pc.counts.z; ++f)
+            softRigid(f,i);
+        for (uint j = i+1u; j < pc.counts.y; ++j) {
+            if (modelFloat(bodyBase(i)).w == 0 && modelFloat(bodyBase(j)).w == 0) continue;
+            if (model.words[bodyBase(i)+7u].x == SPHERE && model.words[bodyBase(j)+7u].x == SPHERE) {
+                vec4 unused[8];
+                rigidProbes(i,j,contactCount,unused);
+                continue;
+            }
+            uint start = contactCount;
+            vec4 witnesses[8];
+            rigidProbes(i,j,start,witnesses);
+            rigidProbes(j,i,start,witnesses);
+        }
+    }
+}
+
+struct Linearization { vec3 force; mat3 hessian; float error; };
+
+Linearization evaluateContact(Contact c) {
+    vec3 displacement = endpoint(c.a,c.wa,false)-endpoint(c.b,c.wb,false);
+    float k = c.properties.y;
+    vec3 n = c.plane.xyz;
+    if (dot(n,n) == 0)
+        return Linearization(c.multiplier.xyz-k*displacement,k*IDENTITY,length(displacement));
+    float gap = dot(displacement,n)-c.plane.w;
+    float pressure = max(0,dot(c.multiplier.xyz,n)-k*gap);
+    if (pressure == 0) return Linearization(vec3(0),mat3(0),0);
+    mat3 normalProjector = outerProduct(n,n), tangent = IDENTITY-normalProjector;
+    vec3 previous = endpoint(c.a,c.wa,true)-endpoint(c.b,c.wb,true);
+    vec3 trial = tangent*(c.multiplier.xyz-k*(displacement-previous));
+    float trialLength = length(trial);
+    float limit = c.properties.x*pressure;
+    float fraction = limit > 0 ? (trialLength > 0 ? min(1,limit/trialLength) : 1) : 0;
+    return Linearization(pressure*n+fraction*trial,k*(normalProjector+fraction*tangent),max(0,-gap));
+}
+
+float weightFor(uvec4 ids, vec4 weights, uint vertexID) {
+    if (rigidEndpoint(ids)) return 0;
+    for (uint i = 0; i < 3; ++i)
+        if (ids[i] == vertexID) return weights[i];
+    return 0;
+}
+
+mat3 crossMatrix(vec3 v) {
+    return mat3(0,v.z,-v.y,-v.z,0,v.x,v.y,-v.x,0);
+}
+
+mat3 normalDerivative(vec3 a, vec3 b, vec3 c, vec3 n, float scale, uint i) {
+    mat3 jacobian = i == 0u ? crossMatrix(c-b) : i == 1u ? -crossMatrix(c-a)
+                                                   : i == 2u ? crossMatrix(b-a) : mat3(0);
+    return (IDENTITY-outerProduct(n,n))*jacobian/scale;
+}
+
+void bending(uvec4 indices, uint local, float measure, float restAngle, float stiffness,
+             inout vec3 gradient, inout mat3 hessian) {
+    vec3 a=vertex(indices.x), b=vertex(indices.y), c=vertex(indices.z), d=vertex(indices.w);
+    vec3 e=b-a, r=cross(e,c-a), s=cross(-e,d-b);
+    float le=length(e), lr=length(r), ls=length(s);
+    if (min(le,min(lr,ls)) < 1e-10) return;
+    e/=le; r/=lr; s/=ls;
+    mat3 dr = normalDerivative(a,b,c,r,lr,local);
+    mat3 ds = normalDerivative(b,a,d,s,ls,local == 0u ? 1u : local == 1u ? 0u : local == 3u ? 2u : 3u);
+    mat3 de = (IDENTITY-outerProduct(e,e))/le*(local==0u ? -1 : local==1u ? 1 : 0);
+    float cosine=dot(r,s), sine=dot(e,cross(r,s));
+    vec3 dc=transpose(dr)*s+transpose(ds)*r;
+    vec3 dy=transpose(de)*cross(r,s)+transpose(dr)*cross(s,e)+transpose(ds)*cross(e,r);
+    vec3 jacobian=(cosine*dy-sine*dc)/max(cosine*cosine+sine*sine,1e-8);
+    float angle=atan(sine,cosine)-restAngle;
+    float k=measure*stiffness;
+    gradient += k*atan(sin(angle),cos(angle))*jacobian;
+    hessian += k*outerProduct(jacobian,jacobian);
+}
+
+void elasticBlock(uint element, uint index, inout vec3 gradient, inout mat3 hessian) {
+    uint i = pc.offsets.x+6u*element;
+    uvec4 verts = model.words[i], info = model.words[i+5u];
+    uint local = verts.x==index ? 0u : verts.y==index ? 1u : verts.z==index ? 2u : 3u;
+    vec4 coeff = state.values[materialState(info.z)];
+    float measure = uintBitsToFloat(info.x);
+    if (info.w == 2u) {
+        bending(verts,local,measure,uintBitsToFloat(info.y),coeff.z,gradient,hessian);
+        return;
+    }
+    vec3 g = modelFloat(i+1u+local).xyz;
+    mat3 F = mat3(0);
+    vec3 base = vertex(verts.x);
+    for (uint j = 1; j < 4u; ++j)
+        if (verts[j] != NONE) F += outerProduct(vertex(verts[j])-base, modelFloat(i+1u+j).xyz);
+    mat3 E = 0.5*(transpose(F)*F-IDENTITY);
+    if (info.w == 0u) E[2][2] = 0;
+    mat3 stress = coeff.x*(E[0][0]+E[1][1]+E[2][2])*IDENTITY+2*coeff.y*E;
+    gradient += measure*F*stress*g;
+    vec3 Fg = F*g;
+    // Keep the local block positive under compression while using the exact stress in the force.
+    hessian += measure*(max(0,dot(g,stress*g))*IDENTITY + coeff.y*dot(g,g)*(F*transpose(F))
+                         +(coeff.x+coeff.y)*outerProduct(Fg,Fg));
+}
+
+void solveVertex(uint index) {
+    float inverseMassValue = modelFloat(2u*index).w;
+    if (inverseMassValue == 0) return;
+    vec3 x = vertex(index);
+    float inertia = invH2/inverseMassValue;
+    vec3 gradient = inertia*(x-state.values[vertexState(index)+1u].xyz);
+    mat3 H = inertia*IDENTITY;
+    uvec4 star = model.words[2u*index+1u];
+    for (uint j = 0; j < star.y; ++j)
+        elasticBlock(model.words[pc.extra.x+star.x+j].x,index,gradient,H);
+    for (uint i = 0; i < contactCount; ++i) {
+        const Contact c = contacts.values[contactBase+i];
+        float weight = weightFor(c.a,c.wa,index)-weightFor(c.b,c.wb,index);
+        if (weight == 0) continue;
+        Linearization term = evaluateContact(c);
+        gradient -= weight*term.force;
+        H += weight*weight*term.hessian;
+    }
+    // Inversion at a normalized scale avoids overflow in the determinant.
+    setVertex(index, x - inverse(H / inertia)*(gradient / inertia));
+}
+
+void rigidContact(uint index, uvec4 ids, vec4 w, float sign, Linearization term,
+                  inout vec3 linear, inout vec3 angular, inout mat3 A, inout mat3 B, inout mat3 C) {
+    if (!rigidEndpoint(ids) || ids.x != index) return;
+    vec3 r = rotate(orientation(index),w.xyz-modelFloat(bodyBase(index)+3u).xyz);
+    mat3 J = -crossMatrix(r);
+    linear -= sign*term.force;
+    angular -= sign*transpose(J)*term.force;
+    A += term.hessian;
+    B += term.hessian*J;
+    C += transpose(J)*term.hessian*J;
+}
+
+void solveRigid(uint index) {
+    uint b = bodyBase(index), s = bodyState(index);
+    float invMass = modelFloat(b).w;
+    if (invMass == 0) return;
+    vec3 p = center(index);
+    vec4 q = orientation(index);
+    float inertia = invH2/invMass;
+    mat3 A = inertia*IDENTITY, B = mat3(0);
+    mat3 C = invH2*worldMatrix(state.values[s+3u],inverse(inverseInertia(b)));
+    vec3 linear = inertia*(p-state.values[s+2u].xyz);
+    vec3 angular = C*rotationDelta(q,state.values[s+3u]);
+    for (uint j = 0; j < contactCount; ++j) {
+        Contact c = contacts.values[contactBase+j];
+        if (!(rigidEndpoint(c.a) && c.a.x == index) && !(rigidEndpoint(c.b) && c.b.x == index))
+            continue;
+        Linearization term = evaluateContact(c);
+        rigidContact(index,c.a,c.wa,1,term,linear,angular,A,B,C);
+        rigidContact(index,c.b,c.wb,-1,term,linear,angular,A,B,C);
+    }
+    mat3 coupling = inverse(A/inertia)*(B/inertia);
+    vec3 translation = inverse(A/inertia)*(linear/inertia);
+    mat3 schur = C-transpose(B)*coupling;
+    float scale = max(schur[0][0],max(schur[1][1],schur[2][2]));
+    vec3 spin = inverse(schur/scale)*((angular-transpose(B)*translation)/scale);
+    float fraction = 1.0/max(1.0,length(spin)/0.35);
+    setCenter(index,p-fraction*(translation-coupling*spin), normalize(product(increment(-fraction*spin),q)));
+}
+
+void updateMultipliers() {
+    for (uint i = 0; i < contactCount; ++i) {
+        uint j = contactBase+i;
+        Contact c = contacts.values[j];
+        Linearization term = evaluateContact(c);
+        contacts.values[j].multiplier = vec4(term.force,0);
+        // Increase the penalty on unresolved constraints while retaining the dual force estimate.
+        if (term.error > 1e-5)
+            contacts.values[j].properties.y = min(1.5*c.properties.y,64*c.properties.z);
+    }
+}
+
+void main() {
+    uint group = gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x;
+    uint i = group * gl_WorkGroupSize.x + gl_LocalInvocationID.x;
+    if (i >= pc.batch.w) return;
+    env = pc.batch.z+i;
+    scratchBase = env*pc.batch.y;
+    contactBase = env*pc.counts.w;
+    if (pc.steps.y == 0) {
+        resetWorld();
+        return;
+    }
+    h = pc.timing.w;
+    invH2 = 1/(h*h);
+    for (uint substep = 0; substep < pc.steps.y; ++substep) {
+        predict();
+        generateContacts();
+        for (uint iteration = 0; iteration < pc.steps.x; ++iteration) {
+            for (uint vertexID = 0; vertexID < pc.counts.x; ++vertexID) solveVertex(vertexID);
+            for (uint body = 0; body < pc.counts.y; ++body) solveRigid(body);
+            updateMultipliers();
+        }
+        finishStep();
+    }
+}

@@ -1,0 +1,796 @@
+// Copyright (c) 2026 David Turner
+// SPDX-License-Identifier: Apache-2.0
+
+#define HOTFISH_SAUCE
+#include <hotfish/physics.hpp>
+
+#include <glm/glm.hpp>
+#include <glm/gtc/quaternion.hpp>
+
+#include <algorithm>
+#include <bit>
+#include <cmath>
+#include <limits>
+#include <map>
+#include <mutex>
+#include <type_traits>
+#include <unordered_map>
+
+extern "C" {
+extern uint8_t physics_comp_spv_data[];
+extern unsigned physics_comp_spv_size;
+}
+
+namespace hotfish::physics {
+namespace {
+
+using Flag = BufferUsageFlag;
+using Word = std::array<uint32_t, 4>;
+using Index = uint32_t;
+constexpr Index absent = std::numeric_limits<Index>::max();
+constexpr Index samplesPerPair = 8;
+
+enum class Motion : Index { dynamic, stationary, kinematic };
+
+struct RigidDefinition {
+    Collider collider;
+    Pose pose;
+    MassProperties mass;
+    ContactMaterial contact;
+    Motion motion;
+};
+
+struct Element {
+    std::array<Index, 4> vertices;
+    std::array<glm::vec3, 4> gradients{};
+    float measure; // Rest area times thickness, volume, or hinge weight.
+    float restAngle = 0;
+    Index kind = 0; // Membrane, tetrahedron, hinge.
+};
+
+struct SoftDefinition {
+    std::vector<glm::vec3> vertices;
+    std::vector<std::array<Index, 3>> faces;
+    std::vector<float> masses;
+    std::vector<Element> elements;
+    ContactMaterial contact;
+    float thickness;
+    float young;
+    float poisson;
+};
+
+struct Attachment {
+    DeformableBody body;
+    Index vertex;
+    RigidBody rigid;
+    Vec3 localPoint;
+};
+
+struct SoftRange {
+    Index first, count;
+    float thickness;
+    float young, poisson;
+};
+
+glm::vec3 asGlm(Vec3 v) { return {v[0], v[1], v[2]}; }
+glm::quat asGlm(Quaternion q) { return {q[3], q[0], q[1], q[2]}; }
+
+template <typename Range>
+bool finite(const Range& values) {
+    return std::ranges::all_of(values, [](float x) { return std::isfinite(x); });
+}
+
+glm::mat3 inverseInertia(const MassProperties& mass) {
+    const auto [x, y, z] = mass.inertia;
+    const auto [xy, xz, yz] = mass.inertiaProducts;
+    const glm::dmat3 inertia(x, xy, xz, xy, y, yz, xz, yz, z);
+    if (!finite(mass.inertia) || !finite(mass.inertiaProducts) || !(x > 0) ||
+        !(double(x) * y > double(xy) * xy) || !(glm::determinant(inertia) > 0))
+        throw std::invalid_argument("rigid inertia must be finite and positive definite");
+    const glm::mat3 inverse(glm::inverse(inertia));
+    for (int col = 0; col < 3; ++col)
+        for (int row = 0; row < 3; ++row)
+            if (!std::isfinite(inverse[col][row]))
+                throw std::invalid_argument("rigid inverse inertia exceeds float32 range");
+    return inverse;
+}
+
+Pose checkedPose(Pose pose) {
+    if (!finite(pose.position) || !finite(pose.orientation))
+        throw std::invalid_argument("physics pose must be finite");
+    const auto q = asGlm(pose.orientation);
+    const float norm = glm::length(q);
+    if (!(norm > 0) || !std::isfinite(norm))
+        throw std::invalid_argument("physics orientation must be a nonzero quaternion");
+    pose.orientation = {q.x / norm, q.y / norm, q.z / norm, q.w / norm};
+    return pose;
+}
+
+void checkPositive(float value, const char* name) {
+    if (!(value > 0) || !std::isfinite(value))
+        throw std::invalid_argument(std::string(name) + " must be positive and finite");
+}
+
+void checkContact(ContactMaterial contact) {
+    if (!(contact.friction >= 0) || !std::isfinite(contact.friction))
+        throw std::invalid_argument("friction must be nonnegative and finite");
+}
+
+glm::vec4 elasticity(float young, float poisson, float thickness) {
+    checkPositive(young, "Young's modulus");
+    if (!(poisson > -1 && poisson < 0.5f))
+        throw std::invalid_argument("Poisson's ratio must be between -1 and 0.5");
+    const float mu = young / (2 * (1 + poisson));
+    const float lambda = thickness > 0 ? young * poisson / (1 - poisson * poisson)
+                                       : 2 * mu * poisson / (1 - 2 * poisson);
+    const float bending = young * thickness * thickness * thickness / (12 * (1 - poisson * poisson));
+    if (!std::isfinite(mu) || !std::isfinite(lambda) || !std::isfinite(bending))
+        throw std::invalid_argument("elastic coefficients exceed float32 range");
+    return {lambda, mu, bending, 0};
+}
+
+void checkCollider(const Collider& collider) {
+    if (const auto* box = std::get_if<Box>(&collider)) {
+        for (const float side : box->size)
+            checkPositive(side, "box size");
+    } else if (const auto* sphere = std::get_if<Sphere>(&collider)) {
+        checkPositive(sphere->radius, "sphere radius");
+    }
+}
+
+Index indexOf(std::size_t size) {
+    if (size >= absent)
+        throw std::length_error("physics model exceeds 32-bit GPU indexing");
+    return static_cast<Index>(size);
+}
+
+Word pack(float x, float y, float z, float w) {
+    return {std::bit_cast<Index>(x), std::bit_cast<Index>(y), std::bit_cast<Index>(z), std::bit_cast<Index>(w)};
+}
+
+Word pack(glm::vec3 v, float w = 0) { return pack(v.x, v.y, v.z, w); }
+
+struct Parameters {
+    Word counts, offsets, extra, batch, steps;
+    std::array<float, 4> timing;
+};
+static_assert(sizeof(Parameters) == 96);
+static_assert(sizeof(glm::vec4) == 16);
+
+class RepeatedStep {
+public:
+    std::array<ComputeBinding, 6> bindings;
+    ComputePipeline* pipeline;
+
+    ComputeDispatch command(const Parameters& parameters) const {
+        const auto groups = (parameters.batch[3] - 1) / 32 + 1;
+        const auto x = std::min(groups, 65535u);
+        return {pipeline, bindings, std::as_bytes(std::span(&parameters, 1)),
+                {x, (groups - 1) / x + 1, 1}};
+    }
+};
+
+BufferRegion upload(ResourceGroup& resources, std::span<const std::byte> data) {
+    auto* buffer = resources.allocateBuffer(std::max<std::size_t>(16, data.size()), Flag::Storage | Flag::Writable);
+    if (!data.empty())
+        buffer->setData(0, reinterpret_cast<const char*>(data.data()), data.size());
+    return {buffer, 0, buffer->size()};
+}
+
+template <class T>
+BufferRegion upload(ResourceGroup& resources, const std::vector<T>& data) {
+    return upload(resources, std::as_bytes(std::span(data)));
+}
+
+void checkFace(const std::array<Index, 3>& face, std::span<const glm::vec3> vertices) {
+    if (std::ranges::any_of(face, [&](Index i) { return i >= vertices.size(); }))
+        throw std::invalid_argument("physics triangle index is out of range");
+    const auto [a, b, c] = face;
+    const float area2 = glm::length(glm::cross(vertices[b] - vertices[a], vertices[c] - vertices[a]));
+    if (!(area2 > 1e-12f) || !std::isfinite(area2))
+        throw std::invalid_argument("physics surface contains a degenerate triangle");
+}
+
+glm::vec3 transform(Pose pose, glm::vec3 p) { return asGlm(pose.orientation) * p + asGlm(pose.position); }
+
+Element membrane(const std::array<Index, 3>& face, std::span<const glm::vec3> points, float thickness) {
+    const auto [a, b, c] = face;
+    const auto u = points[b] - points[a], v = points[c] - points[a];
+    const float length = glm::length(u), area2 = glm::length(glm::cross(u, v));
+    const float height = area2 / length;
+    const float x = glm::dot(u, v) / length;
+    Element element{{a, b, c, absent}};
+    element.gradients[1] = {1 / length, -x / (length * height), 0};
+    element.gradients[2] = {0, 1 / height, 0};
+    element.gradients[0] = -element.gradients[1] - element.gradients[2];
+    element.measure = 0.5f * area2 * thickness;
+    return element;
+}
+
+void addHinges(SoftDefinition& shell) {
+    struct Edge { Index a, b, opposite; unsigned uses; };
+    std::map<std::pair<Index, Index>, Edge> edges;
+    for (const auto& face : shell.faces) {
+        for (unsigned i = 0; i < 3; ++i) {
+            const auto a = face[i], b = face[(i + 1) % 3], c = face[(i + 2) % 3];
+            const auto [it, added] = edges.try_emplace({std::min(a, b), std::max(a, b)}, Edge{a, b, c, 1});
+            if (added)
+                continue;
+            auto& edge = it->second;
+            if (++edge.uses > 2 || edge.a != b || edge.b != a)
+                throw std::invalid_argument("shell rest mesh must be consistently oriented and edge-manifold");
+            const auto p0 = shell.vertices[edge.a], p1 = shell.vertices[edge.b];
+            const auto e = p1 - p0;
+            const auto raw0 = glm::cross(e, shell.vertices[edge.opposite] - p0);
+            const auto raw1 = glm::cross(-e, shell.vertices[c] - p1);
+            const auto n0 = glm::normalize(raw0), n1 = glm::normalize(raw1);
+            Element hinge{{edge.a, edge.b, edge.opposite, c}};
+            hinge.kind = 2;
+            hinge.measure = 2 * glm::dot(e, e) / (glm::length(raw0) + glm::length(raw1));
+            hinge.restAngle = std::atan2(glm::dot(glm::normalize(e), glm::cross(n0, n1)), glm::dot(n0, n1));
+            shell.elements.push_back(hinge);
+        }
+    }
+}
+
+} // namespace
+
+struct Model::Impl {
+    Vec3 gravity;
+    std::vector<RigidDefinition> rigid;
+    std::vector<SoftDefinition> soft;
+    std::vector<Attachment> attachments;
+};
+
+MassProperties MassProperties::fromMesh(const geom::TriangleMesh& mesh, float mass) {
+    checkPositive(mass, "mesh mass");
+    const auto validation = mesh.validateSolid();
+    if (mesh.numTriangles() == 0 || !validation.valid())
+        throw std::invalid_argument("mass properties require a closed, oriented solid");
+    const auto vector = [](const auto& p) { return glm::dvec3(p.x, p.y, p.z); };
+    const auto bounds = mesh.bounds();
+    const auto reference = (vector(bounds.min) + vector(bounds.max)) * 0.5;
+    double volume = 0;
+    glm::dvec3 first(0);
+    glm::dmat3 second(0);
+    for (int i = 0; i < mesh.numTriangles(); ++i) {
+        const auto triangle = mesh.triangle(i);
+        const auto a = vector(triangle.v0()) - reference;
+        const auto b = vector(triangle.v1()) - reference;
+        const auto c = vector(triangle.v2()) - reference;
+        const auto sum = a + b + c;
+        const auto dv = glm::dot(a, glm::cross(b, c)) / 6;
+        volume += dv;
+        first += (dv / 4) * sum;
+        second += (dv / 20) * (glm::outerProduct(sum, sum) + glm::outerProduct(a, a) +
+                                glm::outerProduct(b, b) + glm::outerProduct(c, c));
+    }
+    if (!(volume > 0) || !std::isfinite(volume))
+        throw std::invalid_argument("mass properties require a positive solid volume");
+    const auto localCenter = first / volume;
+    const auto center = reference + localCenter;
+    const auto cov = second / volume - glm::outerProduct(localCenter, localCenter);
+    const auto inertia = double(mass) * (glm::dmat3(cov[0][0] + cov[1][1] + cov[2][2]) - cov);
+    MassProperties result{mass, {float(inertia[0][0]), float(inertia[1][1]), float(inertia[2][2])},
+                           {float(center.x), float(center.y), float(center.z)},
+                           {float(inertia[0][1]), float(inertia[0][2]), float(inertia[1][2])}};
+    inverseInertia(result);
+    return result;
+}
+
+MassProperties MassProperties::fromMesh(const geom::PolygonMesh& mesh, float mass) {
+    return fromMesh(mesh.toTriangleMesh(), mass);
+}
+
+SDFCollider::SDFCollider(const geom::SignedDistanceField& field, float margin)
+    : grid(std::make_shared<geom::SignedDistanceField>(field)), clearance(margin) {
+    if (!(margin >= 0) || !std::isfinite(margin))
+        throw std::invalid_argument("SDF margin must be nonnegative and finite");
+    const auto [nx, ny, nz] = field.size();
+    const auto values = field.values();
+    for (Index z = 0; z < nz; ++z)
+        for (Index y = 0; y < ny; ++y)
+            for (Index x = 0; x < nx; ++x)
+                if ((x == 0 || y == 0 || z == 0 || x == nx - 1 || y == ny - 1 || z == nz - 1) &&
+                    values[(std::size_t(z) * ny + y) * nx + x] <= margin)
+                    throw std::invalid_argument("SDF contact margin must fit inside the positive grid boundary");
+    if (std::ranges::none_of(values, [](float d) { return d < 0; }))
+        throw std::invalid_argument("SDF collider must contain an interior");
+}
+
+Model::Model(Vec3 gravity) : impl(std::make_unique<Impl>()) {
+    if (!finite(gravity))
+        throw std::invalid_argument("gravity must be finite");
+    impl->gravity = gravity;
+}
+Model::~Model() = default;
+
+RigidBody Model::addRigid(Collider collider, float mass, Pose pose, ContactMaterial contact) {
+    checkPositive(mass, "rigid mass");
+    Vec3 inertia;
+    if (const auto* box = std::get_if<Box>(&collider)) {
+        const auto [x, y, z] = box->size;
+        inertia = {mass * (y * y + z * z) / 12, mass * (z * z + x * x) / 12, mass * (x * x + y * y) / 12};
+    } else if (const auto* sphere = std::get_if<Sphere>(&collider)) {
+        inertia.fill(0.4f * mass * sphere->radius * sphere->radius);
+    } else {
+        throw std::invalid_argument("rigid SDF colliders require explicit mass properties");
+    }
+    return addRigid(std::move(collider), MassProperties{mass, inertia}, pose, contact);
+}
+
+RigidBody Model::addRigid(Collider collider, MassProperties mass, Pose pose, ContactMaterial contact) {
+    checkCollider(collider);
+    checkContact(contact);
+    if (std::holds_alternative<Plane>(collider))
+        throw std::invalid_argument("a plane must be static or kinematic");
+    checkPositive(mass.mass, "rigid mass");
+    inverseInertia(mass);
+    if (!finite(mass.center) || !std::isfinite(1 / mass.mass))
+        throw std::invalid_argument("rigid mass properties exceed float32 range");
+    const auto id = RigidBody(indexOf(impl->rigid.size()));
+    impl->rigid.push_back({std::move(collider), checkedPose(pose), mass, contact, Motion::dynamic});
+    return id;
+}
+
+RigidBody Model::addStatic(Collider collider, Pose pose, ContactMaterial contact) {
+    checkCollider(collider);
+    checkContact(contact);
+    const auto id = RigidBody(indexOf(impl->rigid.size()));
+    impl->rigid.push_back({std::move(collider), checkedPose(pose), {}, contact, Motion::stationary});
+    return id;
+}
+
+RigidBody Model::addKinematic(Collider collider, Pose pose, ContactMaterial contact) {
+    const auto id = addStatic(std::move(collider), pose, contact);
+    impl->rigid.back().motion = Motion::kinematic;
+    return id;
+}
+
+DeformableBody Model::addShell(const geom::TriangleMesh& mesh, ElasticMaterial material, float thickness, Pose pose,
+                              ContactMaterial contact) {
+    checkPositive(material.density, "shell density");
+    checkPositive(thickness, "shell thickness");
+    elasticity(material.youngModulus, material.poissonRatio, thickness);
+    checkContact(contact);
+    pose = checkedPose(pose);
+    if (mesh.numTriangles() == 0 || mesh.numVertices() == 0)
+        throw std::invalid_argument("shell requires an indexed triangle mesh");
+    SoftDefinition shell{{}, {}, {}, {}, contact, thickness, material.youngModulus, material.poissonRatio};
+    shell.masses.resize(mesh.numVertices());
+    shell.vertices.reserve(mesh.numVertices());
+    for (int i = 0; i < mesh.numVertices(); ++i) {
+        const auto p = mesh.positions()[i];
+        if (!finite(Vec3{p.x, p.y, p.z}))
+            throw std::invalid_argument("shell rest positions must be finite");
+        shell.vertices.push_back(transform(pose, {p.x, p.y, p.z}));
+    }
+    for (int i = 0; i < mesh.numTriangles(); ++i) {
+        const auto t = mesh.indices()[i];
+        const std::array face{Index(t[0]), Index(t[1]), Index(t[2])};
+        checkFace(face, shell.vertices);
+        const auto element = membrane(face, shell.vertices, thickness);
+        for (auto vertex : face)
+            shell.masses[vertex] += material.density * element.measure / 3;
+        shell.elements.push_back(element);
+        shell.faces.push_back(face);
+    }
+    for (const float mass : shell.masses)
+        checkPositive(mass, "shell vertex mass");
+    addHinges(shell);
+    const auto id = DeformableBody(indexOf(impl->soft.size()));
+    impl->soft.push_back(std::move(shell));
+    return id;
+}
+
+DeformableBody Model::addSolid(std::span<const Vec3> vertices, std::span<const Tetrahedron> tetrahedra,
+                               ElasticMaterial material, Pose pose, ContactMaterial contact) {
+    checkPositive(material.density, "solid density");
+    elasticity(material.youngModulus, material.poissonRatio, 0);
+    checkContact(contact);
+    pose = checkedPose(pose);
+    if (vertices.empty() || tetrahedra.empty())
+        throw std::invalid_argument("solid requires a tetrahedral mesh");
+    SoftDefinition solid{{}, {}, {}, {}, contact, 0, material.youngModulus, material.poissonRatio};
+    solid.masses.resize(vertices.size());
+    solid.vertices.reserve(vertices.size());
+    for (const auto& vertex : vertices) {
+        if (!finite(vertex))
+            throw std::invalid_argument("solid rest positions must be finite");
+        solid.vertices.push_back(transform(pose, asGlm(vertex)));
+    }
+    struct BoundaryFace { std::array<Index, 3> face; int winding; unsigned uses; };
+    std::map<std::array<Index, 3>, BoundaryFace> boundary;
+    for (auto indices : tetrahedra) {
+        if (std::ranges::any_of(indices, [&](Index index) { return index >= vertices.size(); }))
+            throw std::invalid_argument("tetrahedron index is out of range");
+        const auto a = solid.vertices[indices[0]];
+        glm::mat3 rest(solid.vertices[indices[1]] - a, solid.vertices[indices[2]] - a, solid.vertices[indices[3]] - a);
+        float det = glm::determinant(rest);
+        if (std::abs(det) <= 1e-15f || !std::isfinite(det))
+            throw std::invalid_argument("solid contains a degenerate tetrahedron");
+        if (det < 0) {
+            std::swap(indices[1], indices[2]);
+            std::swap(rest[0], rest[1]);
+            det = -det;
+        }
+        const auto inverseTranspose = glm::transpose(glm::inverse(rest));
+        Element element{indices};
+        element.kind = 1;
+        element.measure = det / 6;
+        for (unsigned i = 0; i < 3; ++i) {
+            element.gradients[i + 1] = inverseTranspose[i];
+            element.gradients[0] -= inverseTranspose[i];
+        }
+        solid.elements.push_back(element);
+        for (auto index : indices)
+            solid.masses[index] += material.density * element.measure / 4;
+        const auto [i, j, k, l] = indices;
+        for (const auto face : {std::array{j, k, l}, {i, l, k}, {i, j, l}, {i, k, j}}) {
+            auto key = face;
+            std::ranges::sort(key);
+            const int winding = ((face[0] > face[1]) + (face[0] > face[2]) + (face[1] > face[2])) % 2;
+            auto [it, added] = boundary.try_emplace(key, BoundaryFace{face, winding, 1});
+            if (!added && (++it->second.uses > 2 || it->second.winding == winding))
+                throw std::invalid_argument("tetrahedral mesh has overlapping or non-manifold faces");
+        }
+    }
+    for (auto& [key, face] : boundary)
+        if (face.uses == 1)
+            solid.faces.push_back(face.face);
+    for (const float mass : solid.masses)
+        checkPositive(mass, "solid vertex mass");
+    const auto id = DeformableBody(indexOf(impl->soft.size()));
+    impl->soft.push_back(std::move(solid));
+    return id;
+}
+
+void Model::pinVertices(DeformableBody body, std::span<const uint32_t> vertices) {
+    auto& soft = impl->soft.at(Index(body));
+    if (std::ranges::any_of(vertices, [&](Index v) { return v >= soft.masses.size(); }))
+        throw std::out_of_range("pin vertex is out of range");
+    for (auto v : vertices)
+        soft.masses[v] = 0;
+}
+
+void Model::attachVertex(DeformableBody body, uint32_t vertex, RigidBody rigid, Vec3 localPoint) {
+    if (vertex >= impl->soft.at(Index(body)).vertices.size() || Index(rigid) >= impl->rigid.size())
+        throw std::out_of_range("attachment endpoint is out of range");
+    if (!finite(localPoint))
+        throw std::invalid_argument("attachment point must be finite");
+    impl->attachments.push_back({body, vertex, rigid, localPoint});
+}
+
+struct World::Impl {
+    std::unique_ptr<ResourceGroup> resources;
+    Device* device;
+    Parameters parameters{};
+    RepeatedStep solver{};
+    std::unique_ptr<tensor::Tensor> positions, poses;
+    std::vector<SoftRange> soft;
+    std::vector<Motion> motions;
+    Buffer* state;
+    std::mutex submissionMutex;
+
+    Impl(const Model::Impl& model, ResourceGroup& owner, AVBD settings, Index batch, bool cudaShared)
+        : resources(owner.addResourceGroup()), device(owner.ownerDevice()) {
+        if (!device || batch == 0 || settings.iterations == 0)
+            throw std::invalid_argument("physics requires a device, a positive batch size and solver iterations");
+        if (model.soft.empty() && model.rigid.empty())
+            throw std::invalid_argument("physics model is empty");
+
+        std::vector<Word> vertices, elements, faces, rigids, samples, attachments, coefficients;
+        std::vector<std::vector<Index>> incidence;
+        std::vector<float> grid;
+        std::unordered_map<const geom::SignedDistanceField*, std::array<Index, 3>> grids;
+        for (const auto& body : model.soft) {
+            const Index first = indexOf(vertices.size() / 2), material = indexOf(soft.size());
+            soft.push_back({first, indexOf(body.vertices.size()), body.thickness, body.young, body.poisson});
+            const auto k = elasticity(body.young, body.poisson, body.thickness);
+            coefficients.push_back(pack(k.x, k.y, k.z, 0));
+            incidence.resize(first + body.vertices.size());
+            for (const auto& element : body.elements) {
+                auto ids = element.vertices;
+                const Index id = indexOf(elements.size() / 6);
+                for (auto& v : ids) {
+                    if (v == absent)
+                        continue;
+                    v += first;
+                    incidence[v].push_back(id);
+                }
+                elements.push_back(ids);
+                for (const auto& g : element.gradients)
+                    elements.push_back(pack(g));
+                auto packed = pack(element.measure, element.restAngle, 0, 0);
+                packed[2] = material;
+                packed[3] = element.kind;
+                elements.push_back(packed);
+            }
+            for (const auto& face : body.faces) {
+                faces.push_back({first + face[0], first + face[1], first + face[2], material});
+                faces.push_back(pack(body.contact.friction, 0.5f * body.thickness, 0, 0));
+            }
+            for (Index v = 0; v < body.vertices.size(); ++v) {
+                const float mass = body.masses[v];
+                const float inverseMass = mass > 0 ? 1 / mass : 0;
+                if (!std::isfinite(inverseMass))
+                    throw std::invalid_argument("deformable mass exceeds float32 range");
+                vertices.push_back(pack(body.vertices[v], inverseMass));
+                vertices.push_back({});
+            }
+        }
+        std::vector<Word> adjacency;
+        for (Index v = 0; v < incidence.size(); ++v) {
+            vertices[2 * v + 1] = {indexOf(adjacency.size()), indexOf(incidence[v].size()), 0, 0};
+            for (Index id : incidence[v])
+                adjacency.push_back({id, 0, 0, 0});
+        }
+        for (const auto& attachment : model.attachments) {
+            const auto a = soft.at(Index(attachment.body)).first + attachment.vertex;
+            if (vertices[2 * a][3] == 0 && model.rigid.at(Index(attachment.rigid)).motion != Motion::dynamic)
+                throw std::invalid_argument("an attachment needs at least one dynamic endpoint");
+            attachments.push_back({a, Index(attachment.rigid), 0, 0});
+            attachments.push_back(pack(asGlm(attachment.localPoint)));
+        }
+        for (const auto& body : model.rigid) {
+            const bool moving = body.motion == Motion::dynamic;
+            motions.push_back(body.motion);
+            rigids.push_back(pack(asGlm(body.pose.position), moving ? 1 / body.mass.mass : 0));
+            const auto q = body.pose.orientation;
+            rigids.push_back(pack(q[0], q[1], q[2], q[3]));
+            const auto inertia = moving ? inverseInertia(body.mass) : glm::mat3(0);
+            rigids.push_back(pack(inertia[0][0], inertia[1][1], inertia[2][2], 0));
+            rigids.push_back(pack(asGlm(body.mass.center), body.contact.friction));
+            const Index firstSample = indexOf(samples.size());
+            glm::vec3 lo(0), hi(0);
+            float margin = 0, spacing = 0;
+            Word dims{};
+            Index type = 0, sampleOffset = firstSample, sampleCount = 0;
+            if (const auto* box = std::get_if<Box>(&body.collider)) {
+                hi = 0.5f * asGlm(box->size);
+                lo = -hi;
+                for (int x = -1; x <= 1; ++x)
+                    for (int y = -1; y <= 1; ++y)
+                        for (int z = -1; z <= 1; ++z)
+                            if (x || y || z)
+                                samples.push_back(pack(hi * glm::vec3(x, y, z)));
+            } else if (const auto* sphere = std::get_if<Sphere>(&body.collider)) {
+                type = 1;
+                hi = glm::vec3(sphere->radius);
+                lo = -hi;
+                for (int x = -1; x <= 1; ++x)
+                    for (int y = -1; y <= 1; ++y)
+                        for (int z = -1; z <= 1; ++z)
+                            if (x || y || z)
+                                samples.push_back(pack(sphere->radius * glm::normalize(glm::vec3(x, y, z))));
+            } else if (std::holds_alternative<Plane>(body.collider)) {
+                type = 2;
+            } else {
+                type = 3;
+                const auto& sdf = std::get<SDFCollider>(body.collider);
+                const auto& field = *sdf.grid;
+                margin = sdf.clearance;
+                spacing = field.voxelSize();
+                const auto [nx, ny, nz] = field.size();
+                const auto origin = field.origin();
+                lo = {origin.x, origin.y, origin.z};
+                hi = lo + spacing * glm::vec3(nx - 1, ny - 1, nz - 1);
+                auto [it, fresh] = grids.try_emplace(&field, std::array{indexOf(grid.size()), firstSample, 0u});
+                if (fresh) {
+                    const auto values = field.values();
+                    grid.insert(grid.end(), values.begin(), values.end());
+                    // A small, deterministic sample of the zero surface for use as the source in rigid pairs.
+                    const auto surface = field.toMesh(0);
+                    const auto count = surface.numVertices();
+                    for (int x = -1; x <= 1; ++x)
+                        for (int y = -1; y <= 1; ++y)
+                            for (int z = -1; z <= 1; ++z) {
+                                if ((!x && !y && !z) || !count) continue;
+                                const auto* p = std::max_element(surface.positions(), surface.positions() + count,
+                                    [=](auto a, auto b) { return a.x*x + a.y*y + a.z*z < b.x*x + b.y*y + b.z*z; });
+                                const auto point = pack(p->x, p->y, p->z, 0);
+                                if (std::find(samples.begin() + firstSample, samples.end(), point) == samples.end())
+                                    samples.push_back(point);
+                            }
+                    it->second[2] = indexOf(samples.size() - firstSample);
+                }
+                dims = {nx, ny, nz, it->second[0]};
+                sampleOffset = it->second[1];
+                sampleCount = it->second[2];
+            }
+            if (type != 3)
+                sampleCount = indexOf(samples.size() - firstSample);
+            rigids.push_back(pack(lo, margin));
+            rigids.push_back(pack(hi, spacing));
+            rigids.push_back(dims);
+            rigids.push_back({type, Index(body.motion), sampleOffset, sampleCount});
+            rigids.push_back(pack(inertia[0][1], inertia[0][2], inertia[1][2], 0));
+        }
+        const auto bodyCount = indexOf(model.rigid.size());
+        const auto vertexCount = indexOf(vertices.size() / 2);
+        const auto faceCount = indexOf(faces.size() / 2);
+        const auto attachmentCount = indexOf(attachments.size() / 2);
+        const auto capacity = indexOf(std::max<std::size_t>(1, std::size_t(faceCount) * bodyCount +
+            std::size_t(bodyCount) * (bodyCount ? bodyCount - 1 : 0) / 2 * samplesPerPair + attachmentCount));
+        const auto stride = indexOf(std::max<std::size_t>(1, 3ull * vertexCount + 6ull * bodyCount + soft.size()));
+        indexOf(std::size_t(stride) * batch);
+        indexOf(std::size_t(capacity) * batch);
+        indexOf(std::size_t(vertexCount) * batch * 3);
+        indexOf(std::size_t(bodyCount) * batch * 7);
+        indexOf(grid.size());
+        std::vector<Word> table = std::move(vertices);
+        const auto append = [&](const auto& data) {
+            const Index offset = indexOf(table.size());
+            table.insert(table.end(), data.begin(), data.end());
+            return offset;
+        };
+        const auto eo = append(elements), fo = append(faces), ro = append(rigids);
+        const auto ao = append(adjacency), jo = append(attachments), mo = append(coefficients);
+        const auto so = append(samples);
+        parameters = {{vertexCount, bodyCount, faceCount, capacity}, {eo, fo, ro, so},
+                      {ao, jo, attachmentCount, mo}, {batch, stride, 0, batch},
+                      {settings.iterations, 0, indexOf(soft.size()), 0},
+                      {model.gravity[0], model.gravity[1], model.gravity[2], 0}};
+        const auto flags = Flag::Storage | (cudaShared ? Flag::CudaShared : Flag::Shared);
+        positions = std::make_unique<tensor::Tensor>(*resources, tensor::Shape{batch, std::max(1u, vertexCount), 3},
+                                                     flags | Flag::Vertices);
+        poses = std::make_unique<tensor::Tensor>(*resources, tensor::Shape{batch, std::max(1u, bodyCount), 7}, flags);
+        const size_t stateBytes = std::size_t(stride) * batch * sizeof(glm::vec4);
+        state = resources->allocateBuffer(stateBytes, Flag::Storage | Flag::Shared);
+        constexpr std::size_t contactStride = 7 * sizeof(Word);
+        const size_t contactBytes = std::size_t(capacity) * batch * contactStride;
+        const auto contacts = BufferRegion{resources->allocateBuffer(contactBytes, Flag::Storage), 0, contactBytes};
+        solver.bindings = {ComputeBinding{positions->view().region(), ComputeAccess::readWrite},
+                           ComputeBinding{poses->view().region(), ComputeAccess::readWrite},
+                           ComputeBinding{{state, 0, stateBytes}, ComputeAccess::readWrite},
+                           ComputeBinding{upload(*resources, table), ComputeAccess::read},
+                           ComputeBinding{upload(*resources, grid), ComputeAccess::read},
+                           ComputeBinding{contacts, ComputeAccess::readWrite}};
+        solver.pipeline = resources->addComputePipeline(Shader(physics_comp_spv_data, physics_comp_spv_size),
+                                                        solver.bindings.size(), sizeof(Parameters));
+        device->dispatch(solver.command(parameters));
+    }
+
+    Parameters forStep(float dt, uint32_t substeps) const {
+        checkPositive(dt, "physics timestep");
+        if (!substeps)
+            throw std::invalid_argument("physics substep count must be positive");
+        const float h = dt / float(substeps);
+        if (!(h * h > 0) || !std::isfinite(h * h) || !std::isfinite(1 / (h * h)))
+            throw std::invalid_argument("physics substep is outside float32 range");
+        auto pc = parameters;
+        pc.steps[1] = substeps;
+        pc.timing[3] = h;
+        return pc;
+    }
+
+    void checkInstance(Index instance) const {
+        if (instance >= parameters.batch[0])
+            throw std::out_of_range("physics instance is out of range");
+    }
+
+    size_t velocityOffset(RigidBody body, Index instance) const {
+        checkInstance(instance);
+        motions.at(Index(body));
+        return (std::size_t(instance) * parameters.batch[1] + 3ull * parameters.counts[0] +
+                6ull * Index(body) + 4) * sizeof(Word);
+    }
+
+    tensor::TensorView view(const tensor::Tensor& data, Index instance, Index first, Index count, Index width) const {
+        checkInstance(instance);
+        const auto all = data.view().region();
+        const auto offset = (std::size_t(instance) * data.view().shape()[1] + first) * width * sizeof(float);
+        const auto span = std::size_t(count) * width * sizeof(float);
+        tensor::Shape shape = width == 7 ? tensor::Shape{7} : tensor::Shape{count, width};
+        return tensor::TensorView({all.buffer, offset, span}, std::move(shape));
+    }
+};
+
+World::World(const Model::Impl& model, ResourceGroup& resources, AVBD settings, uint32_t batchSize, bool cudaShared)
+    : impl(std::make_unique<Impl>(model, resources, settings, batchSize, cudaShared)) {}
+World::~World() = default;
+
+std::unique_ptr<World> Model::compile(ResourceGroup& resources, AVBD settings, uint32_t batchSize, bool cudaShared) const {
+    return std::unique_ptr<World>(new World(*impl, resources, settings, batchSize, cudaShared));
+}
+
+void World::step(float dt, uint32_t substeps) {
+    const auto pc = impl->forStep(dt, substeps);
+    std::lock_guard lock(impl->submissionMutex);
+    impl->device->dispatch(impl->solver.command(pc));
+}
+
+void World::record(DrawContext& frame, float dt, uint32_t substeps) {
+    if (frame.ownerDevice() != impl->device)
+        throw std::invalid_argument("physics frame belongs to another device");
+    if (!frame.isActive())
+        throw std::logic_error("physics recording requires an active frame");
+    const auto pc = impl->forStep(dt, substeps);
+    frame.dispatch(impl->solver.command(pc));
+}
+
+void World::reset() {
+    std::lock_guard lock(impl->submissionMutex);
+    impl->device->dispatch(impl->solver.command(impl->parameters));
+}
+
+void World::reset(std::span<const uint32_t> instances) {
+    if (instances.empty())
+        return;
+    auto indices = std::vector(instances.begin(), instances.end());
+    for (auto index : indices)
+        impl->checkInstance(index);
+    std::ranges::sort(indices);
+    indices.erase(std::unique(indices.begin(), indices.end()), indices.end());
+    std::vector<Parameters> updates;
+    for (std::size_t first = 0; first < indices.size();) {
+        std::size_t end = first + 1;
+        while (end < indices.size() && indices[end] == indices[end - 1] + 1)
+            ++end;
+        auto pc = impl->parameters;
+        pc.batch[2] = indices[first];
+        pc.batch[3] = indexOf(end - first);
+        updates.push_back(pc);
+        first = end;
+    }
+    std::vector<ComputeDispatch> commands;
+    commands.reserve(updates.size());
+    for (const auto& pc : updates)
+        commands.push_back(impl->solver.command(pc));
+    std::lock_guard lock(impl->submissionMutex);
+    impl->device->dispatchBatch(commands);
+}
+
+void World::setRigidState(RigidBody body, Pose pose, Vec3 linear, Vec3 angular, uint32_t instance) {
+    if (impl->motions.at(Index(body)) == Motion::stationary)
+        throw std::invalid_argument("static body state is part of the compiled model");
+    if (!finite(linear) || !finite(angular))
+        throw std::invalid_argument("rigid velocities must be finite");
+    pose = checkedPose(pose);
+    const auto region = this->pose(body, instance).region();
+    const auto& p = pose.position;
+    const auto& q = pose.orientation;
+    const std::array values{p[0], p[1], p[2], q[0], q[1], q[2], q[3]};
+    const auto offset = impl->velocityOffset(body, instance);
+    const std::array velocities{pack(asGlm(linear)), pack(asGlm(angular))};
+    std::lock_guard lock(impl->submissionMutex);
+    impl->device->waitIdle();
+    region.buffer->setData(region.byteOffset, values.begin(), values.end());
+    impl->state->setData(offset, velocities.begin(), velocities.end());
+}
+
+void World::setKinematicPose(RigidBody body, Pose pose, Vec3 linear, Vec3 angular, uint32_t instance) {
+    if (impl->motions.at(Index(body)) != Motion::kinematic)
+        throw std::invalid_argument("prescribed motion requires a kinematic body");
+    setRigidState(body, pose, linear, angular, instance);
+}
+
+void World::setElasticity(DeformableBody body, float young, float poisson, uint32_t instance) {
+    impl->checkInstance(instance);
+    const auto& range = impl->soft.at(Index(body));
+    const auto k = elasticity(young, poisson, range.thickness);
+    const auto stride = impl->parameters.batch[1];
+    const auto offset = std::size_t(instance) * stride + 3ull * impl->parameters.counts[0] +
+                        6ull * impl->parameters.counts[1] + Index(body);
+    std::lock_guard lock(impl->submissionMutex);
+    impl->device->waitIdle();
+    impl->state->setData(offset * sizeof(glm::vec4), reinterpret_cast<const char*>(&k), sizeof(k));
+}
+
+tensor::TensorView World::positions(DeformableBody body, uint32_t instance) const {
+    const auto& range = impl->soft.at(Index(body));
+    return impl->view(*impl->positions, instance, range.first, range.count, 3);
+}
+tensor::TensorView World::pose(RigidBody body, uint32_t instance) const {
+    impl->motions.at(Index(body));
+    return impl->view(*impl->poses, instance, Index(body), 1, 7);
+}
+tensor::TensorView World::rigidVelocity(RigidBody body, uint32_t instance) const {
+    const auto offset = impl->velocityOffset(body, instance);
+    return tensor::TensorView({impl->state, offset, 7 * sizeof(float)}, {2, 3}, {4, 1});
+}
+const tensor::Tensor& World::positionTensor() const { return *impl->positions; }
+const tensor::Tensor& World::poseTensor() const { return *impl->poses; }
+uint32_t World::batchSize() const { return impl->parameters.batch[0]; }
+
+} // namespace hotfish::physics
