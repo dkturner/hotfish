@@ -219,7 +219,7 @@ public:
 
     void dispatch(const hotfish::ComputeDispatch& command) override {
         guardRecordMode();
-        auto compute = _prepareCompute(*device, command, computeDescriptors,
+        auto compute = _prepareCompute(*device, command, descriptorPools,
                                        [this](IResourceOwner& resource) { retain(resource); });
         endActivePass();
         commands.emplace_back(std::move(compute));
@@ -252,20 +252,21 @@ public:
     }
 
     VkDescriptorSet attachmentDescriptors(
-        IDescriptorSet* set, IVulkanPipeline& pipeline,
-        const std::function<VkDescriptorSet(VkDescriptorPool&)>& create) override {
+        IDescriptorSet* set, IVulkanPipeline& pipeline, std::span<const VkDescriptorPoolSize> sizes,
+        const std::function<void(VkDescriptorSet)>& write) override {
         auto key = std::tuple{set, pipeline.internalRenderPass, framebufferIndex(), pipeline.subpassIndex};
         auto [it, inserted] = frameDescriptors.try_emplace(key);
         if (inserted) {
             try {
-                it->second.set = create(it->second.pool);
+                it->second = device->transientDescriptors.allocate(
+                    device->vkDevice, descriptorPools, set->layout->handle, sizes);
+                write(it->second);
             } catch (...) {
-                vkDestroyDescriptorPool(device->vkDevice, it->second.pool, nullptr);
                 frameDescriptors.erase(it);
                 throw;
             }
         }
-        return it->second.set;
+        return it->second;
     }
 
     void renderPass(hotfish::RenderPass* renderPass) override {
@@ -514,11 +515,6 @@ private:
         std::map<hotfish::set_t, BoundSet> sets;
     };
 
-    struct FrameDescriptors {
-        VkDescriptorPool pool = VK_NULL_HANDLE;
-        VkDescriptorSet set = VK_NULL_HANDLE;
-    };
-
     IVulkanDevice* device;
     IVulkanWindow* window;
     VkCommandBuffer renderCmdBuf;
@@ -535,8 +531,8 @@ private:
     std::vector<uint64_t> signalValues;
     std::vector<VkPipelineStageFlags> waitStages;
     std::vector<std::shared_ptr<ResourceGroupStorage>> groups;
-    std::vector<std::unique_ptr<ComputeDescriptors>> computeDescriptors;
-    std::map<std::tuple<IDescriptorSet*, IRenderPass*, uint32_t, uint32_t>, FrameDescriptors> frameDescriptors;
+    TransientDescriptorPools::Batch descriptorPools;
+    std::map<std::tuple<IDescriptorSet*, IRenderPass*, uint32_t, uint32_t>, VkDescriptorSet> frameDescriptors;
     std::vector<VkCommandBuffer> secondaryBuffers;
     std::vector<RecordedPass> recordedPasses;
     std::vector<std::variant<size_t, RecordedCompute, RecordedCopy>> commands;
@@ -682,10 +678,8 @@ private:
         recording = false;
         currentPass = nullptr;
         currentPipeline = nullptr;
-        for (const auto& [key, descriptors] : frameDescriptors)
-            vkDestroyDescriptorPool(device->vkDevice, descriptors.pool, nullptr);
         frameDescriptors.clear();
-        computeDescriptors.clear();
+        device->transientDescriptors.recycle(descriptorPools);
         recordedPasses.clear();
         commands.clear();
         imageStates.clear();

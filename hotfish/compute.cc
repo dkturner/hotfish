@@ -15,8 +15,6 @@ void IComputePipeline::dispose(bool) {
     vkDestroyDescriptorSetLayout(device, descriptors, nullptr);
 }
 
-ComputeDescriptors::~ComputeDescriptors() { vkDestroyDescriptorPool(device, pool, nullptr); }
-
 std::unique_ptr<IComputePipeline> _newComputePipeline(
     IVulkanDevice& device, const Shader& shader, uint32_t bindingCount, uint32_t pushConstantBytes) {
     if (!device.supportsCompute())
@@ -67,7 +65,7 @@ std::unique_ptr<IComputePipeline> _newComputePipeline(
 }
 
 RecordedCompute _prepareCompute(IVulkanDevice& device, const ComputeDispatch& command,
-                                std::vector<std::unique_ptr<ComputeDescriptors>>& descriptorPools,
+                                TransientDescriptorPools::Batch& descriptorPools,
                                 const std::function<void(IResourceOwner&)>& retain) {
     auto* pipeline = dynamic_cast<IComputePipeline*>(command.pipeline);
     if (!pipeline || pipeline->device != device.vkDevice)
@@ -101,21 +99,9 @@ RecordedCompute _prepareCompute(IVulkanDevice& device, const ComputeDispatch& co
         });
     }
 
-    auto descriptors = std::make_unique<ComputeDescriptors>(device.vkDevice);
-    VkDescriptorPoolSize poolSize{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, pipeline->bindingCount};
-    VkDescriptorPoolCreateInfo poolInfo{
-        .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
-        .maxSets = 1, .poolSizeCount = pipeline->bindingCount ? 1u : 0u, .pPoolSizes = &poolSize,
-    };
-    guard_config("creating compute descriptor pool",
-                 vkCreateDescriptorPool(device.vkDevice, &poolInfo, nullptr, &descriptors->pool));
-    VkDescriptorSetAllocateInfo allocation{
-        .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
-        .descriptorPool = descriptors->pool, .descriptorSetCount = 1,
-        .pSetLayouts = &pipeline->descriptors,
-    };
-    VkDescriptorSet set;
-    guard_config("allocating compute descriptors", vkAllocateDescriptorSets(device.vkDevice, &allocation, &set));
+    const VkDescriptorPoolSize poolSize{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, pipeline->bindingCount};
+    const auto sizes = std::span(&poolSize, pipeline->bindingCount ? 1u : 0u);
+    const auto set = device.transientDescriptors.allocate(device.vkDevice, descriptorPools, pipeline->descriptors, sizes);
     std::vector<VkWriteDescriptorSet> writes;
     for (uint32_t i = 0; i < pipeline->bindingCount; ++i)
         writes.push_back({
@@ -124,8 +110,6 @@ RecordedCompute _prepareCompute(IVulkanDevice& device, const ComputeDispatch& co
             .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .pBufferInfo = &buffers[i],
         });
     vkUpdateDescriptorSets(device.vkDevice, writes.size(), writes.data(), 0, nullptr);
-    descriptorPools.push_back(std::move(descriptors));
-
     return {pipeline, set, command.groups, {command.pushConstants.begin(), command.pushConstants.end()},
             std::move(accesses)};
 }
@@ -162,14 +146,17 @@ public:
             guard_config("waiting for submitted GPU work", vkWaitForFences(device, 1, &fence, VK_TRUE, UINT64_MAX));
     }
 
-    void retire() noexcept {
+    void retire(TransientDescriptorPools* poolCache = nullptr) noexcept {
         std::lock_guard lock(mutex);
         if (fence)
             vkDestroyFence(device, std::exchange(fence, VK_NULL_HANDLE), nullptr);
         if (buffer)
             vkFreeCommandBuffers(device, pool, 1, &buffer);
         buffer = VK_NULL_HANDLE;
-        descriptors.clear();
+        if (poolCache)
+            poolCache->recycle(descriptors);
+        else
+            descriptors.clear();
         groups.clear();
     }
 
@@ -178,24 +165,24 @@ public:
     VkCommandBuffer buffer = VK_NULL_HANDLE;
     VkFence fence = VK_NULL_HANDLE;
     std::vector<std::shared_ptr<ResourceGroupStorage>> groups;
-    std::vector<std::unique_ptr<ComputeDescriptors>> descriptors;
+    TransientDescriptorPools::Batch descriptors;
 
 private:
     mutable std::shared_mutex mutex;
 };
 
 void _collectSubmissions(IVulkanDevice& device) {
-    std::erase_if(device.pendingSubmissions, [](const auto& job) {
+    std::erase_if(device.pendingSubmissions, [&device](const auto& job) {
         if (!job->ready())
             return false;
-        job->retire();
+        job->retire(&device.transientDescriptors);
         return true;
     });
 }
 
 void _retireSubmissions(IVulkanDevice& device) noexcept {
     for (const auto& job : device.pendingSubmissions)
-        job->retire();
+        job->retire(&device.transientDescriptors);
     device.pendingSubmissions.clear();
 }
 

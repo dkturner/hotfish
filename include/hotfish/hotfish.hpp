@@ -175,9 +175,10 @@ inline unsigned imageFormatBytesPerPixel(ImageFormat format) {
         case ImageFormat::D32_Float:
         case ImageFormat::E5BGR9:
             return 4;
-        case ImageFormat::RGBA_Float16:
         case ImageFormat::R8:
         case ImageFormat::R8_sRGB:
+            return 1;
+        case ImageFormat::RGBA_Float16:
             return 8;
         case ImageFormat::RGBA_Float32:
             return 16;
@@ -690,7 +691,7 @@ public:
     template <typename It>
     inline static void wait(It begin, It end, uint64_t value) {
         std::vector<Semaphore*> list(begin, end);
-        std::vector<uint64_t > values(value, list.size());
+        std::vector<uint64_t> values(list.size(), value);
         wait(list.data(), values.data(), list.size(), false, UINT64_MAX);
     }
 
@@ -702,7 +703,7 @@ public:
     template<typename It>
     inline static void waitAny(It begin, It end, uint64_t value) {
         std::vector<Semaphore*> list(begin, end);
-        std::vector<uint64_t> values(value, list.size());
+        std::vector<uint64_t> values(list.size(), value);
         wait(list.data(), values.data(), list.size(), true, UINT64_MAX);
     }
 
@@ -861,7 +862,7 @@ class PipelineBuilder {
                                        const VertexLayout* attributes) = 0;
     /// Add a tightly packed binding for consecutive attributes of the same data type.
     inline binding_t addVertexBinding(int loc, DType dtype, int numAttributes, const std::size_t* elementCounts) {
-        VertexLayout attrs[numAttributes];
+        std::vector<VertexLayout> attrs(numAttributes);
         int ofs = 0;
         for (int i = 0; i < numAttributes; ++ i) {
             attrs[i].location = loc;
@@ -871,7 +872,7 @@ class PipelineBuilder {
             ofs += elementCounts[i] * dtype_size(dtype);
             ++loc;
         }
-        return addVertexBinding(ofs, numAttributes, attrs);
+        return addVertexBinding(ofs, numAttributes, attrs.data());
     }
     /// Add a vertex binding with a byte stride and a list of attribute layouts.
     inline binding_t addVertexBinding(
@@ -1137,47 +1138,41 @@ class CudaDevice {
     void queueWait(cuda_mapped_semaphore_t semaphore, uint64_t value, cuda_stream_t stream = 0) {
         queueWait(stream, &semaphore, &value, 1);
     }
-    /// Intended to signal a range of imported semaphores at a shared timeline value.
-    /// @warning The current overload constructs the timeline value array with reversed arguments.
+    /// Queue signals on a range of imported semaphores, all to the same timeline value.
     template <typename TIter>
     void queueSignal(TIter begin, TIter end, uint64_t value, cuda_stream_t stream = 0) {
         std::vector<cuda_mapped_semaphore_t> arr(begin, end);
-        std::vector<uint64_t> values(value, arr.size());
+        std::vector<uint64_t> values(arr.size(), value);
         queueSignal(stream, arr.data(), values.data(), arr.size());
     }
-    /// Intended to wait on a range of imported semaphores at a shared timeline value.
-    /// @warning The current overload constructs the timeline value array with reversed arguments.
+    /// Queue waits on a range of imported semaphores, all for the same timeline value.
     template <typename TIter>
     void queueWait(TIter begin, TIter end, uint64_t value, cuda_stream_t stream = 0) {
         std::vector<cuda_mapped_semaphore_t> arr(begin, end);
-        std::vector<uint64_t> values(value, arr.size());
+        std::vector<uint64_t> values(arr.size(), value);
         queueWait(stream, arr.data(), values.data(), arr.size());
     }
-    /// Intended to enqueue the signalSemaphore and signalValue fields of each entry.
-    /// @warning This range overload is incomplete.
+    /// Queue a signal for each entry's signalSemaphore (an imported semaphore) and signalValue.
     template<typename It>
     void queueSignal(It begin, It end, cuda_stream_t stream = 0) {
         std::vector<cuda_mapped_semaphore_t> arr;
         std::vector<uint64_t> values;
-        int i = 0;
         for (It it = begin; it != end; ++it) {
-            arr[i] = it->signalSemaphore;
-            values[i] = it->signalValue;
+            arr.push_back(it->signalSemaphore);
+            values.push_back(it->signalValue);
         }
         queueSignal(stream, arr.data(), values.data(), arr.size());
     }
-    /// Intended to enqueue the waitSemaphore and waitValue fields of each entry.
-    /// @warning This range overload is incomplete.
+    /// Queue a wait for each entry's waitSemaphore (an imported semaphore) and waitValue.
     template <typename It>
     void queueWait(It begin, It end, cuda_stream_t stream = 0) {
         std::vector<cuda_mapped_semaphore_t> arr;
         std::vector<uint64_t> values;
-        int i = 0;
         for (It it = begin; it != end; ++it) {
-            arr[i] = it->waitSemaphore;
-            values[i] = it->waitValue;
+            arr.push_back(it->waitSemaphore);
+            values.push_back(it->waitValue);
         }
-        queueSignal(stream, arr.data(), values.data(), arr.size());
+        queueWait(stream, arr.data(), values.data(), arr.size());
     }
     /// Wait for previously submitted CUDA work on the device to finish.
     virtual void deviceSynchronize() = 0;

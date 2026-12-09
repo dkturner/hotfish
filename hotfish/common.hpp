@@ -12,6 +12,7 @@
 #include <vector>
 #include <list>
 #include <memory>
+#include <mutex>
 #include <math.h>
 #ifdef _WIN64
 #define VK_USE_PLATFORM_WIN32_KHR
@@ -96,11 +97,43 @@ class ISwapchain;
 class IDrawContext;
 class PendingSubmission;
 
+class HOTFISH_LOCAL TransientDescriptorPools {
+    struct Pool {
+        Pool(VkDevice device, std::span<const VkDescriptorPoolSize> sizes);
+        ~Pool();
+        Pool(const Pool&) = delete;
+        Pool& operator=(const Pool&) = delete;
+
+        bool fits(std::span<const VkDescriptorPoolSize> sizes) const;
+        VkDescriptorSet allocate(VkDescriptorSetLayout layout, std::span<const VkDescriptorPoolSize> sizes);
+        bool reset() noexcept;
+
+        VkDevice device;
+        VkDescriptorPool handle = VK_NULL_HANDLE;
+        uint32_t remainingSets;
+        std::vector<VkDescriptorPoolSize> capacity;
+        std::vector<VkDescriptorPoolSize> remaining;
+    };
+
+public:
+    using Batch = std::list<Pool>;
+
+    VkDescriptorSet allocate(VkDevice device, Batch& batch, VkDescriptorSetLayout layout,
+                             std::span<const VkDescriptorPoolSize> sizes);
+    void recycle(Batch& batch) noexcept;
+    void clear() noexcept;
+
+private:
+    std::mutex mutex;
+    Batch available;
+};
+
 class HOTFISH_LOCAL IVulkanDevice {
 public:
     virtual ~IVulkanDevice() = default;
     VkDevice vkDevice = VK_NULL_HANDLE;
     std::vector<std::shared_ptr<PendingSubmission>> pendingSubmissions;
+    TransientDescriptorPools transientDescriptors;
     struct {
         bool samplerAnisotropy = false;
         bool nullDescriptor = false;
@@ -292,8 +325,8 @@ class HOTFISH_LOCAL IDrawContext : public hotfish::DrawContext,
     virtual void collectCompleted() = 0;
     virtual void retain(IResourceOwner& resource) = 0;
     virtual VkDescriptorSet attachmentDescriptors(
-        IDescriptorSet* set, IVulkanPipeline& pipeline,
-        const std::function<VkDescriptorSet(VkDescriptorPool&)>& create) = 0;
+        IDescriptorSet* set, IVulkanPipeline& pipeline, std::span<const VkDescriptorPoolSize> sizes,
+        const std::function<void(VkDescriptorSet)>& write) = 0;
 };
 
 class HOTFISH_LOCAL IBuffer : public hotfish::Buffer, public IResourceOwner {
@@ -349,13 +382,6 @@ protected:
     void dispose(bool disposing) override;
 };
 
-struct HOTFISH_LOCAL ComputeDescriptors {
-    explicit ComputeDescriptors(VkDevice device) : device(device) {}
-    ~ComputeDescriptors();
-    VkDevice device;
-    VkDescriptorPool pool = VK_NULL_HANDLE;
-};
-
 HOTFISH_LOCAL std::unique_ptr<IComputePipeline> _newComputePipeline(
     IVulkanDevice& device, const hotfish::Shader& shader, uint32_t bindingCount,
     uint32_t pushConstantBytes);
@@ -371,7 +397,7 @@ struct HOTFISH_LOCAL RecordedCompute {
 
 HOTFISH_LOCAL RecordedCompute _prepareCompute(
     IVulkanDevice& device, const hotfish::ComputeDispatch& command,
-    std::vector<std::unique_ptr<ComputeDescriptors>>& descriptors,
+    TransientDescriptorPools::Batch& descriptors,
     const std::function<void(IResourceOwner&)>& retain);
 HOTFISH_LOCAL std::shared_ptr<hotfish::ComputeSubmission> _submitCompute(
     IVulkanDevice& device, std::span<const hotfish::ComputeDispatch> commands);

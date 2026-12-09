@@ -6,6 +6,102 @@
 
 namespace {
 
+constexpr uint32_t setsPerPool = 32;
+constexpr uint32_t descriptorsPerType = 128;
+constexpr size_t maxIdlePools = 32;
+
+}  // namespace
+
+TransientDescriptorPools::Pool::Pool(VkDevice device, std::span<const VkDescriptorPoolSize> sizes)
+    : device(device), remainingSets(setsPerPool), capacity(sizes.begin(), sizes.end()) {
+    for (auto& size : capacity)
+        size.descriptorCount = std::max(size.descriptorCount, descriptorsPerType);
+    remaining = capacity;
+    const VkDescriptorPoolCreateInfo info{
+        .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
+        .maxSets = setsPerPool,
+        .poolSizeCount = static_cast<uint32_t>(capacity.size()),
+        .pPoolSizes = capacity.data(),
+    };
+    guard_config("creating a transient descriptor pool", vkCreateDescriptorPool(device, &info, nullptr, &handle));
+}
+
+TransientDescriptorPools::Pool::~Pool() { vkDestroyDescriptorPool(device, handle, nullptr); }
+
+bool TransientDescriptorPools::Pool::fits(std::span<const VkDescriptorPoolSize> sizes) const {
+    return remainingSets && std::ranges::all_of(sizes, [this](const auto& size) {
+        const auto it = std::ranges::find(remaining, size.type, &VkDescriptorPoolSize::type);
+        return it != remaining.end() && it->descriptorCount >= size.descriptorCount;
+    });
+}
+
+VkDescriptorSet TransientDescriptorPools::Pool::allocate(
+    VkDescriptorSetLayout layout, std::span<const VkDescriptorPoolSize> sizes) {
+    const VkDescriptorSetAllocateInfo info{
+        .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
+        .descriptorPool = handle,
+        .descriptorSetCount = 1,
+        .pSetLayouts = &layout,
+    };
+    VkDescriptorSet set;
+    guard_config("allocating a transient descriptor set", vkAllocateDescriptorSets(device, &info, &set));
+    --remainingSets;
+    for (const auto& size : sizes) {
+        auto it = std::ranges::find(remaining, size.type, &VkDescriptorPoolSize::type);
+        it->descriptorCount -= size.descriptorCount;
+    }
+    return set;
+}
+
+bool TransientDescriptorPools::Pool::reset() noexcept {
+    if (vkResetDescriptorPool(device, handle, 0) != VK_SUCCESS)
+        return false;
+    remainingSets = setsPerPool;
+    std::ranges::copy(capacity, remaining.begin());
+    return true;
+}
+
+VkDescriptorSet TransientDescriptorPools::allocate(
+    VkDevice device, Batch& batch, VkDescriptorSetLayout layout, std::span<const VkDescriptorPoolSize> sizes) {
+    const auto fits = [&](const Pool& pool) { return pool.fits(sizes); };
+    if (auto pool = std::ranges::find_if(batch, fits); pool != batch.end())
+        return pool->allocate(layout, sizes);
+
+    bool reused;
+    {
+        std::lock_guard lock(mutex);
+        auto pool = std::ranges::find_if(available, fits);
+        reused = pool != available.end();
+        if (reused)
+            batch.splice(batch.begin(), available, pool);
+    }
+    if (!reused)
+        batch.emplace_front(device, sizes);
+    return batch.front().allocate(layout, sizes);
+}
+
+void TransientDescriptorPools::recycle(Batch& batch) noexcept {
+    if (batch.empty())
+        return;
+    for (auto it = batch.begin(); it != batch.end();) {
+        if (it->reset())
+            ++it;
+        else
+            it = batch.erase(it);
+    }
+    std::lock_guard lock(mutex);
+    available.splice(available.begin(), batch);
+    while (available.size() > maxIdlePools)
+        available.pop_back();
+}
+
+void TransientDescriptorPools::clear() noexcept {
+    std::lock_guard lock(mutex);
+    available.clear();
+}
+
+namespace {
+
 struct BufferBinding {
     hotfish::binding_t binding;
     VkDescriptorType type;
@@ -67,7 +163,7 @@ public:
 
         if (bindings.attachments.empty()) {
             sets.resize(device->publicDevice()->frameSlotCount());
-            allocateSets(pool, sets.data(), sets.size());
+            allocateSets();
             for (int slot = 0; slot < sets.size(); ++slot)
                 writeDescriptors(sets[slot], slot, nullptr, nullptr);
         }
@@ -77,12 +173,8 @@ public:
         if (bindings.attachments.empty())
             return sets.at(frame.slotIndex);
         // Input attachments depend on both the acquired image and the subpass.
-        // The frame owns these sets until its submission fence signals.
-        return frame.attachmentDescriptors(this, pipeline, [&](VkDescriptorPool& framePool) {
-            VkDescriptorSet set;
-            allocateSets(framePool, &set, 1);
+        return frame.attachmentDescriptors(this, pipeline, poolSizes, [&](VkDescriptorSet set) {
             writeDescriptors(set, frame.slotIndex, &frame, &pipeline);
-            return set;
         });
     }
 
@@ -185,7 +277,8 @@ private:
         return *it;
     }
 
-    void allocateSets(VkDescriptorPool& targetPool, VkDescriptorSet* sets, uint32_t count) {
+    void allocateSets() {
+        const auto count = static_cast<uint32_t>(sets.size());
         auto sizes = poolSizes;
         for (auto& size : sizes)
             size.descriptorCount *= count;
@@ -197,14 +290,14 @@ private:
             .pPoolSizes = sizes.data(),
         };
         guard_config("creating a descriptor pool",
-                     vkCreateDescriptorPool(device->vkDevice, &poolInfo, nullptr, &targetPool));
+                     vkCreateDescriptorPool(device->vkDevice, &poolInfo, nullptr, &pool));
         VkDescriptorSetAllocateInfo allocInfo{
             .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
-            .descriptorPool = targetPool,
+            .descriptorPool = pool,
             .descriptorSetCount = count,
             .pSetLayouts = layouts.data(),
         };
-        guard_config("allocating descriptor sets", vkAllocateDescriptorSets(device->vkDevice, &allocInfo, sets));
+        guard_config("allocating descriptor sets", vkAllocateDescriptorSets(device->vkDevice, &allocInfo, sets.data()));
     }
 
     void writeDescriptors(VkDescriptorSet set, int slot, IDrawContext* frame, IVulkanPipeline* pipeline) {

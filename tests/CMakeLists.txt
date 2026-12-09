@@ -6,6 +6,7 @@ cmake_minimum_required(VERSION 3.11)
 project(hotfish_tests)
 
 set(test_LIST
+    direct
     geometry
     blender
     threading
@@ -57,6 +58,11 @@ if(WIN32)
         ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:hotfish>")
 endif()
 set_tests_properties(canvas_vulkan_tests PROPERTIES
+    SKIP_RETURN_CODE 77
+    TIMEOUT 30
+    FAIL_REGULAR_EXPRESSION "Validation Error|VUID|SYNC-HAZARD")
+
+set_tests_properties(direct_tests PROPERTIES
     SKIP_RETURN_CODE 77
     TIMEOUT 30
     FAIL_REGULAR_EXPRESSION "Validation Error|VUID|SYNC-HAZARD")

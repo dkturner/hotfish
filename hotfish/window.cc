@@ -668,6 +668,7 @@ protected:
         currentSwapchain.reset();
         allocator.reset();
         if (vkDevice) {
+            transientDescriptors.clear();
             vkDestroyCommandPool(vkDevice, gfxCmdPool, nullptr);
             vkDestroyDevice(vkDevice, nullptr);
         }
@@ -1197,6 +1198,7 @@ private:
         closeResources();
         allocator.reset();
         if (vkDevice) {
+            transientDescriptors.clear();
             vkDestroyCommandPool(vkDevice, pool, nullptr);
             vkDestroyDevice(vkDevice, nullptr);
         }

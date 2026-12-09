@@ -5,11 +5,6 @@
 #include "common.hpp"
 #include <atomic>
 #include <cstring>
-#ifdef _WIN64
-#define WIN32_LEAN_AND_MEAN
-#include <windows.h>
-#include <versionhelpers.h>
-#endif
 
 #include "debug.hpp"
 
@@ -24,24 +19,8 @@ AllocationManager::AllocationManager(VkInstance instance, VkDevice device,
         .instance = instance,
         .vulkanApiVersion = VK_API_VERSION_1_3,
     };
-    VkPhysicalDeviceMemoryProperties memProps;
-    vkGetPhysicalDeviceMemoryProperties(physicalDevice, &memProps);
-    VkExternalMemoryHandleTypeFlagsKHR exportable = 0;
-#ifdef _WIN64
-    if (IsWindows8Point1OrGreater())
-        exportable = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32_BIT;
-    else
-        exportable = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32_KMT_BIT;
-#else
-    exportable = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT_KHR;
-#endif
-    std::vector<VkExternalMemoryHandleTypeFlagsKHR> exportFlags(memProps.memoryTypeCount);
-    for (int i = 0; i < memProps.memoryTypeCount; ++ i)
-        exportFlags.push_back(
-            (memProps.memoryTypes[i].propertyFlags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) != 0 ?
-                exportable : 0
-        );
-    createInfo.pTypeExternalMemoryHandleTypes = exportFlags.data();
+    // VMA allocations are not exportable. CUDA-shared buffers use dedicated
+    // exportable allocations instead (see cuda_buffer.cc).
     vmaCreateAllocator(&createInfo, &this->allocator);
     this->device = device;
     this->graphicsQueue = graphicsQueue;
