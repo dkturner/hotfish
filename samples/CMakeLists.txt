@@ -59,6 +59,7 @@ set(FILES_TO_COPY
     csg_editor.py
     physics_coupling.py
     differentiable_walker.py
+    articulated_wheel.py
     teapot.py
     canvas-ui.xml
     canvas-ui.css

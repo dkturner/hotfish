@@ -28,6 +28,7 @@ layout(push_constant) uniform Parameters {
     uvec4 batch; // Batch size, scratch stride, first environment, environment count.
     uvec4 steps; // Iterations, substeps, number of materials, unused.
     vec4 timing; // Gravity and substep duration.
+    uvec4 joints; // Joint definitions, joint count, motor count, unused.
 } pc;
 
 #include "sdf_sampling.glsl"
@@ -35,6 +36,7 @@ layout(push_constant) uniform Parameters {
 const uint NONE = 0xffffffffu;
 const uint BOX = 0u, SPHERE = 1u, PLANE = 2u, SDF = 3u;
 const uint DYNAMIC = 0u, STATIC = 1u, KINEMATIC = 2u;
+const uint HINGE = 1u, SLIDER = 2u;
 const mat3 IDENTITY = mat3(1);
 const float noDistance = 1e20;
 
@@ -46,6 +48,8 @@ uint bodyBase(uint i) { return pc.offsets.z + 9u * i; }
 uint vertexState(uint i) { return scratchBase + 3u * i; }
 uint bodyState(uint i) { return scratchBase + 3u * pc.counts.x + 6u * i; }
 uint materialState(uint i) { return scratchBase + 3u * pc.counts.x + 6u * pc.counts.y + i; }
+uint jointState(uint i) { return materialState(pc.steps.z + i); }
+uint motorState(uint i) { return jointState(pc.joints.y + i); }
 
 vec3 vertex(uint i) {
     uint j = 3u * (env * max(1u, pc.counts.x) + i);
@@ -108,6 +112,109 @@ mat3 inverseInertia(uint b) {
     return mat3(diagonal.x,off.x,off.y,off.x,diagonal.y,off.z,off.y,off.z,diagonal.z);
 }
 
+struct JointPose {
+    uvec4 ids;
+    vec3 axis, point, displacement, relativeSpeed, relativeSpin, angularError;
+    float coordinate, rate;
+};
+
+vec3 jointArm(uint body, vec3 point) { return body == NONE ? vec3(0) : point-center(body); }
+vec3 jointSpin(uint body) { return body == NONE ? vec3(0) : state.values[bodyState(body)+5u].xyz; }
+vec3 jointVelocity(uint body, vec3 point) {
+    if (body == NONE) return vec3(0);
+    return state.values[bodyState(body)+4u].xyz+cross(jointSpin(body),jointArm(body,point));
+}
+float jointAngularMobility(uint body) { return body == NONE ? 0 : modelFloat(bodyBase(body)+2u).w; }
+float jointLinearMobility(uint body, vec3 point) {
+    if (body == NONE) return 0;
+    vec3 arm = jointArm(body,point);
+    return modelFloat(bodyBase(body)).w + dot(arm,arm)*jointAngularMobility(body);
+}
+
+JointPose jointPose(uint joint) {
+    uint offset = pc.joints.x+9u*joint;
+    uvec4 ids = model.words[offset];
+    vec4 qa = ids.x == NONE ? vec4(0,0,0,1) : orientation(ids.x), qb = orientation(ids.y);
+    vec3 pa = rotate(qa,modelFloat(offset+1u).xyz);
+    if (ids.x != NONE) pa += origin(ids.x);
+    vec3 pb = origin(ids.y)+rotate(qb,modelFloat(offset+4u).xyz);
+    vec3 a = rotate(qa,modelFloat(offset+2u).xyz), b = rotate(qb,modelFloat(offset+5u).xyz);
+    vec3 ra = rotate(qa,modelFloat(offset+3u).xyz), rb = rotate(qb,modelFloat(offset+6u).xyz);
+    vec3 delta = pb-pa, dv = jointVelocity(ids.y,pb)-jointVelocity(ids.x,pb);
+    vec3 dw = jointSpin(ids.y)-jointSpin(ids.x);
+    vec3 error = cross(a,b);
+    float coordinate = 0, rate = 0;
+    if (ids.z == HINGE) {
+        float sine = dot(a,cross(ra,rb)), cosine = dot(ra,rb);
+        coordinate = cosine != 0 ? atan(sine,cosine) : sign(sine)*1.57079632679;
+        rate = dot(a,dw);
+    } else {
+        error = 0.5*(error+cross(ra,rb)+cross(cross(a,ra),cross(b,rb)));
+        if (ids.z == SLIDER) {
+            coordinate = dot(a,delta);
+            rate = dot(a,dv);
+        }
+    }
+    return JointPose(ids,a,pb,delta,dv,dw,error,coordinate,rate);
+}
+
+void measureJoints() {
+    for (uint i = 0; i < pc.joints.y; ++i) {
+        JointPose pose = jointPose(i);
+        state.values[jointState(i)] = vec4(pose.coordinate,pose.rate,0,0);
+    }
+}
+
+void addJointWrench(uint body, vec3 point, vec3 force, vec3 torque) {
+    if (body == NONE || model.words[bodyBase(body)+7u].y != DYNAMIC) return;
+    uint index = bodyState(body);
+    state.values[index+2u].xyz += force;
+    state.values[index+3u].xyz += torque+cross(jointArm(body,point),force);
+}
+
+void accumulateJoints() {
+    if (pc.joints.y == 0) return;
+    for (uint body = 0; body < pc.counts.y; ++body) {
+        state.values[bodyState(body)+2u] = vec4(0);
+        state.values[bodyState(body)+3u] = vec4(0);
+    }
+    for (uint i = 0; i < pc.joints.y; ++i) {
+        JointPose joint = jointPose(i);
+        uint offset = pc.joints.x+9u*i;
+        vec4 k = modelFloat(offset+7u), limits = modelFloat(offset+8u);
+        float error = joint.coordinate-clamp(joint.coordinate,limits.x,limits.y);
+        float damping = error*joint.rate > 0 ? joint.rate : 0;
+        float command = 0;
+        if (joint.ids.w != NONE) command = limits.z*state.values[motorState(joint.ids.w)].x;
+        vec3 force = k.x*joint.displacement+k.y*joint.relativeSpeed;
+        vec3 torque = k.z*joint.angularError+k.w*joint.relativeSpin;
+        if (joint.ids.z == SLIDER) {
+            force += joint.axis*(k.x*(error-joint.coordinate)+k.y*(damping-joint.rate));
+        } else if (joint.ids.z == HINGE) {
+            torque += joint.axis*(k.z*error+k.w*(damping-joint.rate));
+        }
+        // A local implicit spring update uses a bound on endpoint mobility.
+        float linear = jointLinearMobility(joint.ids.x,joint.point)+jointLinearMobility(joint.ids.y,joint.point);
+        float angular = jointAngularMobility(joint.ids.x)+jointAngularMobility(joint.ids.y);
+        force /= 1+h*(k.y+h*k.x)*linear;
+        torque /= 1+h*(k.w+h*k.z)*angular;
+        if (joint.ids.z == SLIDER) force -= command*joint.axis;
+        if (joint.ids.z == HINGE) torque -= command*joint.axis;
+        addJointWrench(joint.ids.x,joint.point,force,torque);
+        addJointWrench(joint.ids.y,joint.point,-force,-torque);
+    }
+}
+
+bool jointCollisionsDisabled(uint a, uint b) {
+    for (uint i = 0; i < pc.joints.y; ++i) {
+        uint offset = pc.joints.x+9u*i;
+        uvec2 ends = model.words[offset].xy;
+        if (((ends.x == a && ends.y == b) || (ends.x == b && ends.y == a)) && modelFloat(offset+8u).w == 0)
+            return true;
+    }
+    return false;
+}
+
 void resetWorld() {
     for (uint i = 0; i < pc.counts.x; ++i) {
         setVertex(i, modelFloat(2u*i).xyz);
@@ -120,9 +227,13 @@ void resetWorld() {
     }
     for (uint i = 0; i < pc.steps.z; ++i)
         state.values[materialState(i)] = modelFloat(pc.extra.w+i);
+    for (uint i = 0; i < pc.joints.z; ++i)
+        state.values[motorState(i)] = vec4(0);
+    measureJoints();
 }
 
 void predict() {
+    accumulateJoints();
     for (uint i = 0; i < pc.counts.x; ++i) {
         uint s = vertexState(i);
         vec3 p = vertex(i);
@@ -146,6 +257,11 @@ void predict() {
         }
         if (motion == DYNAMIC) {
             mat3 invI = inverseInertia(b);
+            if (pc.joints.y != 0) {
+                v += h * modelFloat(b).w * state.values[s+2u].xyz;
+                w += h * worldMatrix(q,invI) * state.values[s+3u].xyz;
+                state.values[s+5u] = vec4(w,0);
+            }
             vec3 angularMomentum = worldMatrix(q, inverse(invI)) * w;
             vec4 midpoint = normalize(product(increment(0.5 * h*w), q));
             w = worldMatrix(midpoint, invI) * angularMomentum;
@@ -390,6 +506,7 @@ void generateContacts() {
             softRigid(f,i);
         for (uint j = i+1u; j < pc.counts.y; ++j) {
             if (modelFloat(bodyBase(i)).w == 0 && modelFloat(bodyBase(j)).w == 0) continue;
+            if (jointCollisionsDisabled(i,j)) continue;
             if (model.words[bodyBase(i)+7u].x == SPHERE && model.words[bodyBase(j)+7u].x == SPHERE) {
                 vec4 unused[8];
                 rigidProbes(i,j,contactCount,unused);
@@ -582,4 +699,5 @@ void main() {
         }
         finishStep();
     }
+    measureJoints();
 }

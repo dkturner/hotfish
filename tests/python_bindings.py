@@ -1895,6 +1895,22 @@ def physics_coupling_test(device, holder):
         assert read(world.pose(box)) == initial_pose
         assert read(world.positions(shell)) == initial_positions
 
+    # Contact excites the constrained axes of a light driven arm.
+    model = physics.Model(gravity=(0, 0, 0))
+    shell = model.add_shell(patch, physics.ElasticMaterial(young_modulus=320_000), thickness=.002)
+    model.pin_vertices(shell, pins)
+    arm = model.add_rigid(physics.Box((.60, .15, .09)), mass=.26, position=(0, 0, .18))
+    hinge = model.add_joint(physics.JointType.HINGE, None, arm, anchor=(-.27, 0, .18), axis=(0, 1, 0))
+    model.add_motor(hinge, max_effort=.21)
+    world = model.compile(holder)
+    world.set_motor_commands([.75])
+    for _ in range(96):
+        world.step(1 / 240, substeps=2)
+    angle, rate = read(world.joint_state(hinge))
+    deformed = read(world.positions(shell))
+    assert all(isfinite(value) for value in (*read(world.pose(arm)), *deformed, angle, rate))
+    assert .15 < angle < .6 and min(deformed[2::3]) < -.01
+
     # An isolated collision should keep the two bodies separated and exchange momentum.
     model = physics.Model(gravity=(0, 0, 0))
     a = model.add_rigid(physics.Sphere(.1), mass=.4)

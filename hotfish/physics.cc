@@ -3,6 +3,7 @@
 
 #define HOTFISH_SAUCE
 #include <hotfish/physics.hpp>
+#include "physics_joints.hpp"
 
 #include <glm/glm.hpp>
 #include <glm/gtc/quaternion.hpp>
@@ -13,6 +14,7 @@
 #include <limits>
 #include <map>
 #include <mutex>
+#include <numbers>
 #include <type_traits>
 #include <unordered_map>
 
@@ -30,15 +32,10 @@ using Index = uint32_t;
 constexpr Index absent = std::numeric_limits<Index>::max();
 constexpr Index samplesPerPair = 8;
 
-enum class Motion : Index { dynamic, stationary, kinematic };
-
-struct RigidDefinition {
-    Collider collider;
-    Pose pose;
-    MassProperties mass;
-    ContactMaterial contact;
-    Motion motion;
-};
+using detail::JointDefinition;
+using detail::JointFrame;
+using detail::Motion;
+using detail::RigidDefinition;
 
 struct Element {
     std::array<Index, 4> vertices;
@@ -73,6 +70,7 @@ struct SoftRange {
 };
 
 glm::vec3 asGlm(Vec3 v) { return {v[0], v[1], v[2]}; }
+Vec3 asArray(glm::vec3 v) { return {v.x, v.y, v.z}; }
 glm::quat asGlm(Quaternion q) { return {q[3], q[0], q[1], q[2]}; }
 
 template <typename Range>
@@ -153,8 +151,9 @@ Word pack(glm::vec3 v, float w = 0) { return pack(v.x, v.y, v.z, w); }
 struct Parameters {
     Word counts, offsets, extra, batch, steps;
     std::array<float, 4> timing;
+    Word joints;
 };
-static_assert(sizeof(Parameters) == 96);
+static_assert(sizeof(Parameters) == 112);
 static_assert(sizeof(glm::vec4) == 16);
 
 class RepeatedStep {
@@ -240,7 +239,17 @@ struct Model::Impl {
     std::vector<RigidDefinition> rigid;
     std::vector<SoftDefinition> soft;
     std::vector<Attachment> attachments;
+    std::vector<JointDefinition> joints;
+    Index motors = 0;
 };
+
+float detail::inverseInertiaBound(const RigidDefinition& body) {
+    if (body.motion != Motion::dynamic)
+        return 0.f;
+    const auto i = inverseInertia(body.mass);
+    return std::max({glm::dot(glm::abs(i[0]), glm::vec3(1)), glm::dot(glm::abs(i[1]), glm::vec3(1)),
+                     glm::dot(glm::abs(i[2]), glm::vec3(1))});
+}
 
 MassProperties MassProperties::fromMesh(const geom::TriangleMesh& mesh, float mass) {
     checkPositive(mass, "mesh mass");
@@ -373,6 +382,72 @@ RigidBody Model::addKinematic(Collider collider, Pose pose, ContactMaterial cont
     const auto id = addStatic(std::move(collider), pose, contact);
     impl->rigid.back().motion = Motion::kinematic;
     return id;
+}
+
+Joint Model::addJoint(JointType type, std::optional<RigidBody> parent, RigidBody child, Vec3 anchor, Vec3 axis,
+                      std::optional<std::array<float, 2>> limits, JointSettings settings) {
+    const auto& b = impl->rigid.at(Index(child));
+    const auto* a = parent ? &impl->rigid.at(Index(*parent)) : nullptr;
+    if ((parent && *parent == child) || (b.motion != Motion::dynamic && (!a || a->motion != Motion::dynamic)))
+        throw std::invalid_argument("a joint needs distinct endpoints and at least one dynamic body");
+    if (type != JointType::fixed && type != JointType::hinge && type != JointType::slider)
+        throw std::invalid_argument("invalid rigid joint type");
+    if (!finite(anchor) || !finite(axis))
+        throw std::invalid_argument("joint anchor and axis must be finite");
+    const float length = glm::length(asGlm(axis));
+    checkPositive(length, "joint axis length");
+    const auto direction = asGlm(axis) / length;
+    const glm::vec3 basis = std::abs(direction.z) < .8f ? glm::vec3(0, 0, 1) : glm::vec3(0, 1, 0);
+    const auto reference = glm::normalize(glm::cross(direction, basis));
+    if (limits && (!finite(*limits) || (*limits)[0] > (*limits)[1] || type == JointType::fixed ||
+                   (type == JointType::hinge && ((*limits)[0] <= -std::numbers::pi_v<float> ||
+                                                  (*limits)[1] >= std::numbers::pi_v<float>))))
+        throw std::invalid_argument("joint limits must be ordered and hinge limits must lie within (-pi, pi)");
+    const std::array coefficients{settings.stiffness, settings.damping, settings.angularStiffness, settings.angularDamping};
+    if (!finite(coefficients) || std::ranges::any_of(coefficients, [](float k) { return k < 0; }))
+        throw std::invalid_argument("joint coefficients must be finite and nonnegative");
+    const auto frame = [&](Pose pose) {
+        const auto inverse = glm::conjugate(asGlm(pose.orientation));
+        return JointFrame{asArray(inverse * (asGlm(anchor) - asGlm(pose.position))),
+                          asArray(inverse * direction), asArray(inverse * reference)};
+    };
+    const auto id = Joint(indexOf(impl->joints.size()));
+    impl->joints.push_back({type, parent ? Index(*parent) : absent, Index(child), frame(a ? a->pose : Pose{}),
+                           frame(b.pose), settings, limits});
+    return id;
+}
+
+uint32_t Model::addMotor(Joint id, float maxEffort) {
+    checkPositive(maxEffort, "motor effort");
+    auto& joint = impl->joints.at(Index(id));
+    if (joint.type == JointType::fixed || joint.motor != absent)
+        throw std::invalid_argument("one motor can be attached to a hinge or slider");
+    joint.motor = indexOf(impl->motors);
+    joint.maxEffort = maxEffort;
+    return impl->motors++;
+}
+
+uint32_t Model::actionCount() const { return impl->motors; }
+
+std::vector<Pose> Model::rigidRestPoses() const {
+    std::vector<Pose> result;
+    result.reserve(impl->rigid.size());
+    for (const auto& body : impl->rigid)
+        result.push_back(body.pose);
+    return result;
+}
+
+std::array<tensor::Expr, 4> Model::rigidStep(const tensor::Expr& positions, const tensor::Expr& orientations,
+    const tensor::Expr& linearVelocity, const tensor::Expr& angularVelocity, const std::optional<tensor::Expr>& actions,
+    float dt, RigidContactSettings contact, const std::optional<tensor::Expr>& frictionScale) const {
+    if (!impl->soft.empty())
+        throw std::invalid_argument("rigid_step accepts rigid-only models");
+    return detail::rigidStep(impl->rigid, impl->joints, impl->motors, impl->gravity, positions, orientations,
+                             linearVelocity, angularVelocity, actions, dt, contact, frictionScale);
+}
+
+tensor::Expr Model::jointCoordinates(const tensor::Expr& positions, const tensor::Expr& orientations) const {
+    return detail::jointCoordinates(impl->rigid.size(), impl->joints, positions, orientations);
 }
 
 DeformableBody Model::addShell(const geom::TriangleMesh& mesh, ElasticMaterial material, float thickness, Pose pose,
@@ -551,7 +626,7 @@ struct World::Impl {
         if (model.soft.empty() && model.rigid.empty())
             throw std::invalid_argument("physics model is empty");
 
-        std::vector<Word> vertices, elements, faces, rigids, samples, attachments, coefficients;
+        std::vector<Word> vertices, elements, faces, rigids, samples, attachments, coefficients, joints;
         std::vector<std::vector<Index>> incidence;
         std::vector<float> grid;
         std::unordered_map<const geom::SignedDistanceField*, std::array<Index, 3>> grids;
@@ -611,7 +686,7 @@ struct World::Impl {
             const auto q = body.pose.orientation;
             rigids.push_back(pack(q[0], q[1], q[2], q[3]));
             const auto inertia = moving ? inverseInertia(body.mass) : glm::mat3(0);
-            rigids.push_back(pack(inertia[0][0], inertia[1][1], inertia[2][2], 0));
+            rigids.push_back(pack(inertia[0][0], inertia[1][1], inertia[2][2], detail::inverseInertiaBound(body)));
             rigids.push_back(pack(asGlm(body.mass.center), body.contact.friction));
             const Index firstSample = indexOf(samples.size());
             glm::vec3 lo(0), hi(0);
@@ -651,19 +726,8 @@ struct World::Impl {
                 if (fresh) {
                     const auto values = field.values();
                     grid.insert(grid.end(), values.begin(), values.end());
-                    // A small, deterministic sample of the zero surface for use as the source in rigid pairs.
-                    const auto surface = field.toMesh(0);
-                    const auto count = surface.numVertices();
-                    for (int x = -1; x <= 1; ++x)
-                        for (int y = -1; y <= 1; ++y)
-                            for (int z = -1; z <= 1; ++z) {
-                                if ((!x && !y && !z) || !count) continue;
-                                const auto* p = std::max_element(surface.positions(), surface.positions() + count,
-                                    [=](auto a, auto b) { return a.x*x + a.y*y + a.z*z < b.x*x + b.y*y + b.z*z; });
-                                const auto point = pack(p->x, p->y, p->z, 0);
-                                if (std::find(samples.begin() + firstSample, samples.end(), point) == samples.end())
-                                    samples.push_back(point);
-                            }
+                    for (const auto& point : detail::surfaceSamples(field))
+                        samples.push_back(pack(asGlm(point)));
                     it->second[2] = indexOf(samples.size() - firstSample);
                 }
                 dims = {nx, ny, nz, it->second[0]};
@@ -682,9 +746,24 @@ struct World::Impl {
         const auto vertexCount = indexOf(vertices.size() / 2);
         const auto faceCount = indexOf(faces.size() / 2);
         const auto attachmentCount = indexOf(attachments.size() / 2);
+        const auto jointCount = indexOf(model.joints.size());
+        for (const auto& joint : model.joints) {
+            const auto& k = joint.settings;
+            const float infinity = std::numeric_limits<float>::infinity();
+            const auto limits = joint.limits.value_or(std::array{-infinity, infinity});
+            joints.push_back({joint.parent, joint.child, Index(joint.type), joint.motor});
+            for (const auto& frame : {joint.a, joint.b}) {
+                joints.push_back(pack(asGlm(frame.anchor)));
+                joints.push_back(pack(asGlm(frame.axis)));
+                joints.push_back(pack(asGlm(frame.reference)));
+            }
+            joints.push_back(pack(k.stiffness, k.damping, k.angularStiffness, k.angularDamping));
+            joints.push_back(pack(limits[0], limits[1], joint.maxEffort, float(k.collideConnected)));
+        }
         const auto capacity = indexOf(std::max<std::size_t>(1, std::size_t(faceCount) * bodyCount +
             std::size_t(bodyCount) * (bodyCount ? bodyCount - 1 : 0) / 2 * samplesPerPair + attachmentCount));
-        const auto stride = indexOf(std::max<std::size_t>(1, 3ull * vertexCount + 6ull * bodyCount + soft.size()));
+        const auto stride = indexOf(std::max<std::size_t>(1, 3ull * vertexCount + 6ull * bodyCount +
+                                                         soft.size() + jointCount + model.motors));
         indexOf(std::size_t(stride) * batch);
         indexOf(std::size_t(capacity) * batch);
         indexOf(std::size_t(vertexCount) * batch * 3);
@@ -698,11 +777,11 @@ struct World::Impl {
         };
         const auto eo = append(elements), fo = append(faces), ro = append(rigids);
         const auto ao = append(adjacency), jo = append(attachments), mo = append(coefficients);
-        const auto so = append(samples);
+        const auto so = append(samples), rjo = append(joints);
         parameters = {{vertexCount, bodyCount, faceCount, capacity}, {eo, fo, ro, so},
                       {ao, jo, attachmentCount, mo}, {batch, stride, 0, batch},
                       {settings.iterations, 0, indexOf(soft.size()), 0},
-                      {model.gravity[0], model.gravity[1], model.gravity[2], 0}};
+                      {model.gravity[0], model.gravity[1], model.gravity[2], 0}, {rjo, jointCount, model.motors, 0}};
         const auto flags = Flag::Storage | (cudaShared ? Flag::CudaShared : Flag::Shared);
         positions = std::make_unique<tensor::Tensor>(*resources, tensor::Shape{batch, std::max(1u, vertexCount), 3},
                                                      flags | Flag::Vertices);
@@ -746,6 +825,12 @@ struct World::Impl {
         motions.at(Index(body));
         return (std::size_t(instance) * parameters.batch[1] + 3ull * parameters.counts[0] +
                 6ull * Index(body) + 4) * sizeof(Word);
+    }
+
+    size_t jointOffset(Index instance) const {
+        checkInstance(instance);
+        return (std::size_t(instance) * parameters.batch[1] + 3ull * parameters.counts[0] +
+                6ull * parameters.counts[1] + parameters.steps[2]) * sizeof(Word);
     }
 
     tensor::TensorView view(const tensor::Tensor& data, Index instance, Index first, Index count, Index width) const {
@@ -847,6 +932,28 @@ void World::setElasticity(DeformableBody body, float young, float poisson, uint3
     std::lock_guard lock(impl->submissionMutex);
     impl->device->waitIdle();
     impl->state->setData(offset * sizeof(glm::vec4), reinterpret_cast<const char*>(&k), sizeof(k));
+}
+
+void World::setMotorCommands(std::span<const float> commands, uint32_t instance) {
+    const auto offset = impl->jointOffset(instance) + std::size_t(impl->parameters.joints[1]) * sizeof(Word);
+    if (commands.size() != impl->parameters.joints[2] || !finite(commands))
+        throw std::invalid_argument("one finite command is required per rigid motor");
+    if (commands.empty())
+        return;
+    std::vector<Word> padded;
+    padded.reserve(commands.size());
+    for (float command : commands)
+        padded.push_back(pack(std::clamp(command, -1.f, 1.f), 0, 0, 0));
+    std::lock_guard lock(impl->submissionMutex);
+    impl->device->waitIdle();
+    impl->state->setData(offset, padded.begin(), padded.end());
+}
+
+tensor::TensorView World::jointState(Joint joint, uint32_t instance) const {
+    if (Index(joint) >= impl->parameters.joints[1])
+        throw std::out_of_range("physics joint is out of range");
+    const auto offset = impl->jointOffset(instance) + std::size_t(Index(joint)) * sizeof(Word);
+    return tensor::TensorView({impl->state, offset, 2 * sizeof(float)}, {2});
 }
 
 tensor::TensorView World::positions(DeformableBody body, uint32_t instance) const {

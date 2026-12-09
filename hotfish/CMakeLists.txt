@@ -38,6 +38,7 @@ set(hotfish_SOURCES
     physics.cc
     physics.comp
     planar_physics.cc
+    articulated.cc
     rendergraph.cc
     rendergraph_build.cc
     rigging.cc

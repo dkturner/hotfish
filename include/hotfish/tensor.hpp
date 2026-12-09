@@ -141,6 +141,13 @@ private:
     friend HOTFISH_PUBLIC Expr select(const Expr& values, uint32_t axis, uint32_t index);
     friend HOTFISH_PUBLIC Expr unsqueeze(const Expr& values, uint32_t axis);
     friend HOTFISH_PUBLIC Expr maximum(const Expr& lhs, const Expr& rhs);
+    friend HOTFISH_PUBLIC Expr less(const Expr& lhs, const Expr& rhs);
+    friend HOTFISH_PUBLIC Expr sqrt(const Expr& values);
+    friend HOTFISH_PUBLIC Expr floor(const Expr& values);
+    friend HOTFISH_PUBLIC Expr grid_index(const Expr& coordinates, uint32_t width, uint32_t height);
+    friend HOTFISH_PUBLIC Expr atan2(const Expr& y, const Expr& x);
+    friend HOTFISH_PUBLIC Expr stack(std::span<const Expr> values);
+    friend HOTFISH_PUBLIC Expr materialize(const Expr& values);
     friend HOTFISH_PUBLIC Expr sum(const Expr& values, uint32_t axis);
     friend HOTFISH_PUBLIC Expr norm(const Expr& values, uint32_t axis);
     friend HOTFISH_PUBLIC Expr scatter_sum(const Expr& indices, const Expr& values, uint32_t size);
@@ -166,6 +173,17 @@ HOTFISH_PUBLIC Expr select(const Expr& values, uint32_t axis, uint32_t index);
 HOTFISH_PUBLIC Expr unsqueeze(const Expr& values, uint32_t axis);
 /// Elementwise maximum of two float32 expressions.
 HOTFISH_PUBLIC Expr maximum(const Expr& lhs, const Expr& rhs);
+/// Float32 comparison mask with zero derivative on either branch.
+HOTFISH_PUBLIC Expr less(const Expr& lhs, const Expr& rhs);
+HOTFISH_PUBLIC Expr sqrt(const Expr& values);
+HOTFISH_PUBLIC Expr floor(const Expr& values);
+/// Convert XYZ cell coordinates to x-fastest uint32 indices. Invalid cells yield UINT32_MAX.
+HOTFISH_PUBLIC Expr grid_index(const Expr& coordinates, uint32_t width, uint32_t height);
+HOTFISH_PUBLIC Expr atan2(const Expr& y, const Expr& x);
+/// Stack matching float32 expressions along a new trailing axis.
+HOTFISH_PUBLIC Expr stack(std::span<const Expr> values);
+/// Evaluate a reused intermediate in its own dispatch.
+HOTFISH_PUBLIC Expr materialize(const Expr& values);
 /// Sum float32 elements along an axis and remove that axis.
 HOTFISH_PUBLIC Expr sum(const Expr& values, uint32_t axis);
 /// Take the float32 Euclidean norm along an axis and remove that axis.

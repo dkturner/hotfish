@@ -132,6 +132,97 @@ int main() {
         expect(result[1][2] == .3f && std::abs(result[1][3] + .00981f) < 1e-6f);
     };
 
+    "rigid world joints enforce their axes, limit travel, and reset motor commands"_test = [&] {
+        using namespace physics;
+        Model mechanism({0, 0, -9.81f});
+        const auto sliderBody = mechanism.addRigid(Sphere{.1f}, 1, {{2, 0, 1}});
+        const auto hingeBody = mechanism.addRigid(Box{{.35f, .2f, .18f}}, 1, {{0, 0, 1}});
+        const auto fixedBody = mechanism.addRigid(Sphere{.1f}, 1, {{4, 0, 1}});
+        const auto slide = mechanism.addJoint(JointType::slider, std::nullopt, sliderBody, {2, 0, 1}, {1, 0, 0},
+                                             std::array{-.12f, .12f});
+        const auto hinge = mechanism.addJoint(JointType::hinge, std::nullopt, hingeBody, {0, 0, 1}, {0, 0, 1},
+                                             std::array{-.3f, .3f});
+        mechanism.addJoint(JointType::fixed, std::nullopt, fixedBody, {4, 0, 1});
+        mechanism.addMotor(slide, 10);
+        mechanism.addMotor(hinge, 1);
+        auto world = mechanism.compile(*device, {}, 2);
+        world->setMotorCommands(std::array{1.f, 1.f});
+        world->setMotorCommands(std::array{-1.f, -1.f}, 1);
+        for (int i = 0; i < 180; ++i)
+            world->step(1.f / 300, 2);
+
+        const auto read = [](const TensorView& view, unsigned index = 0) {
+            const auto storage = view.region();
+            float value;
+            storage.buffer->getData(storage.byteOffset + index * sizeof(float), reinterpret_cast<char*>(&value), sizeof(value));
+            return value;
+        };
+        const float angle = read(world->jointState(hinge)), travel = read(world->jointState(slide));
+        expect(angle > .2f && angle < .36f);
+        expect(travel > .08f && travel < .16f);
+        expect(read(world->jointState(hinge, 1)) < -.2f);
+        expect(read(world->jointState(slide, 1)) < -.08f);
+        expect(std::abs(read(world->pose(fixedBody), 2) - 1.f) < .01f);
+        world->reset(std::array<uint32_t, 1>{0});
+        for (int i = 0; i < 12; ++i)
+            world->step(1.f / 300, 2);
+        expect(std::abs(read(world->jointState(hinge))) < 1e-6f);
+        expect(std::abs(read(world->jointState(slide))) < 1e-6f);
+        expect(read(world->jointState(hinge, 1)) < -.2f);
+    };
+
+    "differentiable 3D friction matches finite differences on planes and SDFs"_test = [&] {
+        using namespace physics;
+        const auto field = geom::SignedDistanceField::fromMesh(geom::PolygonMesh::cuboid(2, 2, .4f), .05f, .12f);
+        for (bool sdf : {false, true}) {
+            Model model({0, 0, 0});
+            model.addRigid(Sphere{.2f}, 1, {{0, 0, .19f}}, {.8f});
+            if (sdf) model.addStatic(SDFCollider(field), {{0, 0, -.2f}}, {.8f});
+            else model.addStatic(Plane{}, {}, {.8f});
+            const auto x = input("origin", {2, 1, 3});
+            const auto q = input("orientation", {2, 1, 4});
+            const auto v = input("velocity", {2, 1, 3});
+            const auto w = input("spin", {2, 1, 3});
+            const auto mu = parameter("friction_scale");
+            const std::array inputs{x, q, v, w, mu};
+            const auto motion = model.rigidStep(x, q, v, w, std::nullopt, .001f, {}, mu);
+            const auto loss = select(select(select(motion[2], 0, 0), 0, 0), 0, 0);
+            auto forward = compile(*device, inputs, std::array{loss});
+            auto backward = compile(*device, inputs, std::array{grad(loss, mu), grad(loss, x)});
+
+            std::array<float, 6> origins{.07f, .09f, .19f, 0, 0, sdf ? -.2f : 0.f};
+            const std::array<float, 8> orientations{0, 0, 0, 1, 0, 0, 0, 1};
+            const std::array<float, 6> velocities{1, .2f, 0, 0, 0, 0};
+            const std::array<float, 6> spins{};
+            const auto evaluate = [&](float friction) {
+                return forward.evaluate(std::array<HostArgument, 5>{std::span<const float>(origins),
+                    std::span<const float>(orientations), std::span<const float>(velocities), std::span<const float>(spins), friction})[0][0];
+            };
+            const float muDerivative = (evaluate(1.002f) - evaluate(.998f)) / .004f;
+            origins[2] += .0001f;
+            const float above = evaluate(1);
+            origins[2] -= .0002f;
+            const float below = evaluate(1);
+            origins[2] = .19f;
+            const float heightDerivative = (above - below) / .0002f;
+
+            constexpr auto shared = BufferUsageFlag::Shared;
+            Tensor pBuf(*device, x.shape(), shared), qBuf(*device, q.shape(), shared);
+            Tensor vBuf(*device, v.shape(), shared), wBuf(*device, w.shape(), shared);
+            Tensor muGrad(*device, {}, shared), xGrad(*device, x.shape(), shared);
+            upload(pBuf, std::span<const float>(origins));
+            upload(qBuf, std::span<const float>(orientations));
+            upload(vBuf, std::span<const float>(velocities));
+            upload(wBuf, std::span<const float>(spins));
+            backward.run(*device, std::array<Argument, 5>{pBuf.view(), qBuf.view(), vBuf.view(), wBuf.view(), 1.f},
+                         std::array{muGrad.view(), xGrad.view()});
+            expect(muDerivative < -.008f && std::abs(download<float>(muGrad)[0] - muDerivative) < 4e-5f);
+            expect(heightDerivative > 1.f && std::abs(download<float>(xGrad)[2] - heightDerivative) < .005f);
+            origins[2] = .21f;
+            expect(evaluate(1) == 1.f);
+        }
+    };
+
     "fused Euler program agrees with the CPU and accepts new bindings"_test = [&] {
         constexpr uint32_t n = 65;
         const Shape vectors{n, 3}, masses{n, 1};

@@ -182,4 +182,72 @@ sensitive to the perturbation size.
 This planar solver uses penalty contact and compliant links. The AVBD
 `World` continues to provide forward rigid and deformable simulation.
 
+Articulated rigid bodies
+------------------------
+
+`Model.add_joint()` connects a parent and child body at a world-space rest
+anchor. Pass `None` as the parent to anchor the joint to the world. The
+rest axis defines the free rotation of a hinge or the free translation of a
+slider. A fixed joint constrains both. The rest configuration has joint
+coordinate zero. Optional limits are radians for a hinge and metres for
+a slider. `JointSettings` sets the linear and angular stiffness and damping.
+Connected bodies skip mutual collision by default.
+
+.. code-block:: python
+
+   hinge = model.add_joint(physics.JointType.HINGE, chassis, wheel,
+                           anchor=(.22, 0, .196), axis=(0, 1, 0))
+   motor = model.add_motor(hinge, max_effort=.65)
+   world = model.compile(device, batch_size=2)
+   world.set_motor_commands([.65], instance=0)
+   world.step(1 / 120, substeps=4)
+   angle_and_rate = world.joint_state(hinge, instance=0)
+
+Motor rows are assigned in declaration order. Commands are clamped to
+`[-1, 1]` and scaled to torque in N·m for hinges or force in N for sliders.
+The state view reports the coordinate and rate after each step or reset.
+The same world can include rigid obstacles, shells and tetrahedral solids.
+Use small substeps for stiff joints or light links.
+
+Differentiable contact and friction
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+`Model.rigid_step()` builds a differentiable semi-implicit step from the
+same rigid bodies, joints and actuators. Provide `(bodies, batch, 3)`
+origins, centre-of-mass linear velocities and world angular velocities,
+plus `(bodies, batch, 4)` unit XYZW orientations. The returned expressions
+are origins, orientations, linear velocities and angular velocities, in
+that order. Motor commands are `(motors, batch)` or `None` for a passive
+model. `joint_coordinates()` returns a `(joints, batch)` observation.
+
+The functional step computes contact forces from signed gaps using a
+smoothed penalty and a regularized Coulomb friction law. A scalar or
+per-environment `friction_scale` expression lets the gradient reach the
+friction coefficient. Sphere contacts against spheres, boxes and planes use
+analytic distances. Boxes and signed-distance fields also use fixed surface
+probes. SDF contact differentiates the trilinear interpolant and its normal
+inside each voxel. Grazing probes, feature changes and hinge angle wrapping
+can affect finite-difference comparisons. This rigid rollout is suited to
+small systems with short substeps. Prescribe stationary and kinematic poses
+as inputs. Shell and solid contact uses the forward AVBD world.
+
+.. code-block:: python
+
+   x = tensor.input("origins", (body_count, batch_size, 3))
+   q = tensor.input("orientations", (body_count, batch_size, 4))
+   v = tensor.input("linear_velocity", (body_count, batch_size, 3))
+   w = tensor.input("angular_velocity", (body_count, batch_size, 3))
+   u = tensor.input("commands", (model.action_count, batch_size))
+   friction = tensor.input("friction_scale", ())
+   state = (x, q, v, w)
+   following = model.rigid_step(*state, u, dt=1 / 400, friction_scale=friction)
+   angles = model.joint_coordinates(*following[:2])
+   rollout = tensor.compile_rollout(device, state, u, following,
+                                    observations=(angles,), parameters=(friction,)).as_torch()
+
+The `samples/articulated_wheel.py` test drives a hinged wheel on a cart
+and checks gradients of chassis travel with respect to both motor command
+and friction. `--sdf` uses a finite grid floor. `--cuda` keeps the rollout
+on a compatible NVIDIA GPU.
+
 .. automodule:: hotfish.physics

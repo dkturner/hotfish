@@ -47,6 +47,7 @@ class SDFCollider {
 public:
     HOTFISH_PUBLIC SDFCollider(const geom::SignedDistanceField& field, float margin = 0);
     float margin() const { return clearance; }
+    const geom::SignedDistanceField& field() const { return *grid; }
 
 private:
     friend class Model;
@@ -95,6 +96,27 @@ enum class RigidBody : uint32_t {};
 /// Stable index into a model's deformable bodies.
 enum class DeformableBody : uint32_t {};
 
+/// The degrees of freedom left by a rigid-body joint.
+enum class JointType : uint32_t { fixed, hinge, slider };
+enum class Joint : uint32_t {};
+
+/// Joint compliance and collision behavior. Angular coefficients use radians.
+struct JointSettings {
+    float stiffness = 4000;
+    float damping = 40;
+    float angularStiffness = 120;
+    float angularDamping = 4;
+    bool collideConnected = false;
+};
+
+/// Penalty law for differentiable rigid contacts.
+struct RigidContactSettings {
+    float stiffness = 6000;
+    float damping = 35;
+    float slipSpeed = 0.04f;
+    float normalSmoothing = 0.001f;
+};
+
 class World;
 
 /// Builder for collision shapes, rest geometry and constraints.
@@ -109,6 +131,24 @@ public:
     HOTFISH_PUBLIC RigidBody addRigid(Collider collider, MassProperties mass, Pose pose = {}, ContactMaterial contact = {});
     HOTFISH_PUBLIC RigidBody addStatic(Collider collider, Pose pose = {}, ContactMaterial contact = {});
     HOTFISH_PUBLIC RigidBody addKinematic(Collider collider, Pose pose = {}, ContactMaterial contact = {});
+
+    /// Attach two body-local joint frames defined by a world-space rest anchor and axis.
+    /// An empty parent anchors the joint to the world. Limits are radians for hinges and metres for sliders.
+    HOTFISH_PUBLIC Joint addJoint(JointType type, std::optional<RigidBody> parent, RigidBody child, Vec3 anchor,
+                                 Vec3 axis = {0, 0, 1}, std::optional<std::array<float, 2>> limits = std::nullopt,
+                                 JointSettings settings = {});
+    /// Add a normalized torque or force actuator to a hinge or slider.
+    HOTFISH_PUBLIC uint32_t addMotor(Joint joint, float maxEffort);
+    HOTFISH_PUBLIC uint32_t actionCount() const;
+    HOTFISH_PUBLIC std::vector<Pose> rigidRestPoses() const;
+
+    /// Semi-implicit rigid step with differentiable joint forces and rigid contact.
+    /// Origins, XYZW rotations, centre velocities, and angular velocities each use (bodies, batch, components).
+    HOTFISH_PUBLIC std::array<tensor::Expr, 4> rigidStep(const tensor::Expr& positions, const tensor::Expr& orientations,
+        const tensor::Expr& linearVelocity, const tensor::Expr& angularVelocity, const std::optional<tensor::Expr>& actions,
+        float dt, RigidContactSettings contact = {}, const std::optional<tensor::Expr>& frictionScale = std::nullopt) const;
+    /// Observe the joint angles and linear slides as a (joints, batch) tensor expression.
+    HOTFISH_PUBLIC tensor::Expr jointCoordinates(const tensor::Expr& positions, const tensor::Expr& orientations) const;
 
     /// Add an indexed, oriented rest surface with uniform thickness in metres.
     HOTFISH_PUBLIC DeformableBody addShell(const geom::TriangleMesh& restMesh, ElasticMaterial material = {},
@@ -155,6 +195,10 @@ public:
     /// Update elastic coefficients without changing the rest mesh or mass.
     HOTFISH_PUBLIC void setElasticity(DeformableBody body, float youngModulus, float poissonRatio,
                                       uint32_t instance = 0);
+    /// Set the normalized actuator commands for an environment until the next update or reset.
+    HOTFISH_PUBLIC void setMotorCommands(std::span<const float> commands, uint32_t instance = 0);
+    /// View the joint coordinate and its rate in radians or metres and seconds.
+    HOTFISH_PUBLIC tensor::TensorView jointState(Joint joint, uint32_t instance = 0) const;
     /// Read a packed (vertex_count, 3) view of one deformable.
     HOTFISH_PUBLIC tensor::TensorView positions(DeformableBody body, uint32_t instance = 0) const;
     /// Read a packed (7,) view of a body-frame origin and XYZW orientation.

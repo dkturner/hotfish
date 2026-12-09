@@ -87,6 +87,27 @@ void bindPhysics(py::module_& root) {
              "positions"_a, "velocities"_a, "actions"_a, "dt"_a);
     py::enum_<RigidBody>(module, "RigidBody", "Model-local rigid body handle.");
     py::enum_<DeformableBody>(module, "DeformableBody", "Model-local deformable body handle.");
+    py::enum_<Joint>(module, "Joint", "Model-local rigid joint handle.");
+    py::enum_<JointType>(module, "JointType")
+        .value("FIXED", JointType::fixed).value("HINGE", JointType::hinge).value("SLIDER", JointType::slider);
+    py::class_<JointSettings>(module, "JointSettings", "Joint compliance and damping.")
+        .def(py::init<float, float, float, float, bool>(), py::kw_only(),
+             "stiffness"_a = JointSettings{}.stiffness, "damping"_a = JointSettings{}.damping,
+             "angular_stiffness"_a = JointSettings{}.angularStiffness, "angular_damping"_a = JointSettings{}.angularDamping,
+             "collide_connected"_a = false)
+        .def_readonly("stiffness", &JointSettings::stiffness)
+        .def_readonly("damping", &JointSettings::damping)
+        .def_readonly("angular_stiffness", &JointSettings::angularStiffness)
+        .def_readonly("angular_damping", &JointSettings::angularDamping)
+        .def_readonly("collide_connected", &JointSettings::collideConnected);
+    py::class_<RigidContactSettings>(module, "RigidContactSettings", "Differentiable rigid penalty contact and friction.")
+        .def(py::init<float, float, float, float>(), py::kw_only(),
+             "stiffness"_a = RigidContactSettings{}.stiffness, "damping"_a = RigidContactSettings{}.damping,
+             "slip_speed"_a = RigidContactSettings{}.slipSpeed, "normal_smoothing"_a = RigidContactSettings{}.normalSmoothing)
+        .def_readonly("stiffness", &RigidContactSettings::stiffness)
+        .def_readonly("damping", &RigidContactSettings::damping)
+        .def_readonly("slip_speed", &RigidContactSettings::slipSpeed)
+        .def_readonly("normal_smoothing", &RigidContactSettings::normalSmoothing);
 
     py::class_<World>(module, "World", "Batched Vulkan physics state and solver.")
         .def("step", &World::step, "dt"_a, "substeps"_a = 1, py::call_guard<py::gil_scoped_release>())
@@ -105,6 +126,10 @@ void bindPhysics(py::module_& root) {
         .def("set_rigid_state", &World::setRigidState, "body"_a, "pose"_a,
              "linear_velocity"_a = Vec3{}, "angular_velocity"_a = Vec3{}, "instance"_a = 0)
         .def("set_elasticity", &World::setElasticity, "body"_a, "young_modulus"_a, "poisson_ratio"_a, "instance"_a = 0)
+        .def("set_motor_commands", [](World& world, const std::vector<float>& commands, uint32_t instance) {
+            world.setMotorCommands(commands, instance);
+        }, "commands"_a, "instance"_a = 0)
+        .def("joint_state", &World::jointState, "joint"_a, "instance"_a = 0, py::keep_alive<0, 1>())
         .def("positions", &World::positions, "body"_a, "instance"_a = 0, py::keep_alive<0, 1>())
         .def("pose", &World::pose, "body"_a, "instance"_a = 0, py::keep_alive<0, 1>())
         .def("rigid_velocity", &World::rigidVelocity, "body"_a, "instance"_a = 0, py::keep_alive<0, 1>())
@@ -129,6 +154,15 @@ void bindPhysics(py::module_& root) {
                              const std::optional<Vec3>& position, ContactMaterial contact) {
             return model.addStatic(std::move(collider), initialPose(pose, position), contact);
         }, "collider"_a, py::kw_only(), "pose"_a = py::none(), "position"_a = py::none(), "contact"_a = ContactMaterial{})
+        .def("add_joint", &Model::addJoint, "type"_a, "parent"_a, "child"_a, "anchor"_a,
+             "axis"_a = Vec3{0, 0, 1}, "limits"_a = py::none(), "settings"_a = JointSettings{})
+        .def("add_motor", &Model::addMotor, "joint"_a, "max_effort"_a)
+        .def_property_readonly("action_count", &Model::actionCount)
+        .def_property_readonly("rigid_rest_poses", &Model::rigidRestPoses)
+        .def("rigid_step", &Model::rigidStep, "Build differentiable rigid state expressions for one timestep.",
+             "positions"_a, "orientations"_a, "linear_velocity"_a, "angular_velocity"_a, "actions"_a, "dt"_a,
+             py::kw_only(), "contact"_a = RigidContactSettings{}, "friction_scale"_a = py::none())
+        .def("joint_coordinates", &Model::jointCoordinates, "positions"_a, "orientations"_a)
         .def("add_kinematic", [](Model& model, Collider collider, const std::optional<Pose>& pose,
                                 const std::optional<Vec3>& position, ContactMaterial contact) {
             return model.addKinematic(std::move(collider), initialPose(pose, position), contact);

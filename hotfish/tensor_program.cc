@@ -167,7 +167,8 @@ size_t storageBufferAlignment(Device& device) {
 }
 
 struct ExprNode {
-    enum class Kind { input, parameter, constant, literal, binary, gather, select, insert, unsqueeze, sum, norm, scatterSum };
+    enum class Kind { input, parameter, constant, literal, binary, gather, select, insert, unsqueeze, sum, norm,
+                      scatterSum, squareRoot, floor, gridIndex, materialize };
 
     Kind kind;
     Shape shape;
@@ -309,6 +310,53 @@ Expr operator-(const Expr& lhs, const Expr& rhs) { return Expr::binary('-', lhs,
 Expr operator*(const Expr& lhs, const Expr& rhs) { return Expr::binary('*', lhs, rhs); }
 Expr operator/(const Expr& lhs, const Expr& rhs) { return Expr::binary('/', lhs, rhs); }
 Expr maximum(const Expr& lhs, const Expr& rhs) { return Expr::binary('m', lhs, rhs); }
+Expr less(const Expr& lhs, const Expr& rhs) { return Expr::binary('<', lhs, rhs); }
+Expr atan2(const Expr& y, const Expr& x) { return Expr::binary('a', y, x); }
+
+Expr sqrt(const Expr& values) {
+    requireFloat(values.dtype());
+    return Expr(std::make_shared<ExprNode>(ExprNode{.kind = Kind::squareRoot, .shape = values.shape(), .lhs = values.node}));
+}
+
+Expr floor(const Expr& values) {
+    requireFloat(values.dtype());
+    return Expr(std::make_shared<ExprNode>(ExprNode{.kind = Kind::floor, .shape = values.shape(), .lhs = values.node}));
+}
+
+Expr grid_index(const Expr& coordinates, uint32_t width, uint32_t height) {
+    requireFloat(coordinates.dtype());
+    if (coordinates.shape().empty() || coordinates.shape().back() != 3 || !width || !height ||
+        uint64_t(width) * height > std::numeric_limits<uint32_t>::max())
+        throw std::invalid_argument("grid indices need XYZ coordinates and positive 32-bit plane extents");
+    auto shape = coordinates.shape();
+    shape.pop_back();
+    return Expr(std::make_shared<ExprNode>(ExprNode{.kind = Kind::gridIndex, .shape = std::move(shape),
+        .type = DType::uint32, .axis = width, .index = height, .lhs = coordinates.node}));
+}
+
+Expr materialize(const Expr& values) {
+    return Expr(std::make_shared<ExprNode>(ExprNode{
+        .kind = Kind::materialize, .shape = values.shape(), .type = values.dtype(), .lhs = values.node}));
+}
+
+Expr stack(std::span<const Expr> values) {
+    if (values.empty() || values.size() > std::numeric_limits<uint32_t>::max())
+        throw std::invalid_argument("stack needs a nonempty list of expressions");
+    const auto& component = values.front().shape();
+    auto shape = component;
+    shape.push_back(uint32_t(values.size()));
+    elements(shape);
+    Expr result(0.f);
+    for (uint32_t i = 0; i < values.size(); ++i) {
+        requireFloat(values[i].dtype());
+        if (values[i].shape() != component)
+            throw std::invalid_argument("stack requires matching shapes");
+        auto inserted = Expr(std::make_shared<ExprNode>(ExprNode{.kind = Kind::insert, .shape = shape,
+                            .axis = uint32_t(component.size()), .index = i, .lhs = values[i].node}));
+        result = i == 0 ? inserted : result + inserted;
+    }
+    return result;
+}
 
 Expr gather(const Expr& values, const Expr& indices) {
     requireIndices(indices.dtype());
@@ -448,6 +496,12 @@ std::vector<Expr> vjp(std::span<const Expr> outputs, std::span<const Expr> wrt,
                 rhs(g * mask);
                 break;
             }
+            case 'a': {
+                const auto scale = g / maximum(1e-12f, a * a + b * b);
+                lhs(scale * b);
+                rhs(0.f - scale * a);
+                break;
+            }
             case '<': break; // Branch selection is locally constant.
             }
             break;
@@ -475,10 +529,18 @@ std::vector<Expr> vjp(std::span<const Expr> outputs, std::span<const Expr> wrt,
             add(node->lhs, a * unsqueeze(g / safe, node->axis));
             break;
         }
+        case Kind::squareRoot:
+            add(node->lhs, 0.5f * g / maximum(1e-12f, Expr(node)));
+            break;
+        case Kind::materialize:
+            add(node->lhs, materialize(g));
+            break;
         case Kind::input:
         case Kind::parameter:
         case Kind::constant:
         case Kind::literal:
+        case Kind::floor:
+        case Kind::gridIndex:
             break;
         }
     }
@@ -647,6 +709,9 @@ struct Program::Impl {
                     assign("(" + a + " < " + b + " ? " + b + " : " + a + ")");
                 else if (step.op == '<')
                     assign("(" + a + " < " + b + " ? 1.0 : 0.0)");
+                else if (step.op == 'a')
+                    assign("(" + b + " != 0.0 ? atan(" + a + ", " + b + ") : (" + a +
+                           " > 0.0 ? 1.57079632679 : (" + a + " < 0.0 ? -1.57079632679 : 0.0)))");
                 else
                     assign(a + " " + step.op + " " + b);
                 break;
@@ -696,7 +761,37 @@ struct Program::Impl {
                     line(scope, result + " = sqrt(" + result + ");");
                 break;
             }
+            case Kind::squareRoot:
+                assign("sqrt(" + emit(step.a, index, scope) + ")");
+                break;
+            case Kind::floor:
+                assign("floor(" + emit(step.a, index, scope) + ")");
+                break;
+            case Kind::gridIndex: {
+                const auto base = "(" + index + " * 3u";
+                const auto x = emit(step.a, base + ")", scope), y = emit(step.a, base + " + 1u)", scope);
+                const auto z = emit(step.a, base + " + 2u)", scope);
+                const auto valid = temporary();
+                line(scope, "vec3 " + valid + " = vec3(" + x + ", " + y + ", " + z + ");");
+                assign("0xffffffffu");
+                line(scope, "if (all(greaterThanEqual(" + valid + ", vec3(0))) && all(lessThan(" + valid +
+                            ", vec3(4294967296.0)))) {");
+                Scope inside{scope.indent + "    "};
+                const auto cell = temporary();
+                line(inside, "uvec3 " + cell + " = uvec3(" + valid + ");");
+                const auto xy = temporary(), layer = literal(step.axis * step.index);
+                line(inside, "if (" + cell + ".x < " + literal(step.axis) + " && " + cell + ".y < " +
+                             literal(step.index) + ") {");
+                Scope indexed{inside.indent + "    "};
+                line(indexed, "uint " + xy + " = " + cell + ".x + " + literal(step.axis) + " * " + cell + ".y;");
+                line(indexed, "if (" + cell + ".z <= (0xfffffffeu - " + xy + ") / " + layer + ") " + result +
+                              " = " + xy + " + " + layer + " * " + cell + ".z;");
+                line(inside, "}");
+                line(scope, "}");
+                break;
+            }
             case Kind::scatterSum:
+            case Kind::materialize:
                 assign(buffer(step.scratchSlot, step.type, ComputeAccess::read) + "[" + index + "]");
                 break;
             }
@@ -773,6 +868,16 @@ struct Program::Impl {
                 scratch.push_back({storage, 0, bytes.size()});
             } else if (step.kind == Kind::scatterSum) {
                 emitScatterStages(step);
+            } else if (step.kind == Kind::materialize) {
+                step.scratchSlot = inputBuffers + outputs.size() + scratch.size();
+                const auto bytes = viewBytes(step.layout.shape, step.layout.strides, dtype_size(step.type));
+                scratch.push_back({resources->allocateBuffer(bytes, BufferUsageFlag::Storage), 0, bytes});
+                ShaderEmitter emitter(*this);
+                ShaderEmitter::Scope scope{"    "};
+                const auto value = emitter.emit(step.a, "i", scope);
+                const auto target = emitter.buffer(step.scratchSlot, step.type, ComputeAccess::write);
+                emitter.line(scope, target + "[i] = " + value + ";");
+                stages.push_back(emitter.finish(step.layout.size));
             }
         }
 
@@ -955,6 +1060,7 @@ std::vector<HostResult> Program::evaluateTyped(std::span<const HostArgument> arg
                 case '/': out[i] = fromFloat(a / b); break;
                 case 'm': out[i] = fromFloat(std::max(a, b)); break;
                 case '<': out[i] = fromFloat(a < b ? 1.f : 0.f); break;
+                case 'a': out[i] = fromFloat(std::atan2(a, b)); break;
                 }
             }
             break;
@@ -967,7 +1073,27 @@ std::vector<HostResult> Program::evaluateTyped(std::span<const HostArgument> arg
                 out[axisIndex(i, step.layout, step.axis, step.index)] = values[step.a][i];
             break;
         case Kind::unsqueeze:
+        case Kind::materialize:
             out = values[step.a];
+            break;
+        case Kind::squareRoot:
+            std::ranges::transform(values[step.a], out.begin(), [&](auto word) { return fromFloat(std::sqrt(asFloat(word))); });
+            break;
+        case Kind::floor:
+            std::ranges::transform(values[step.a], out.begin(), [&](auto word) { return fromFloat(std::floor(asFloat(word))); });
+            break;
+        case Kind::gridIndex:
+            for (uint32_t i = 0; i < out.size(); ++i) {
+                const auto& p = values[step.a];
+                const std::array coords{asFloat(p[3u * i]), asFloat(p[3u * i + 1]), asFloat(p[3u * i + 2])};
+                constexpr auto invalid = std::numeric_limits<uint32_t>::max();
+                out[i] = invalid;
+                if (!std::ranges::all_of(coords, [](float x) { return x >= 0.f && x < 4294967296.f; })) continue;
+                const auto x = uint32_t(coords[0]), y = uint32_t(coords[1]), z = uint32_t(coords[2]);
+                if (x >= step.axis || y >= step.index) continue;
+                const uint64_t flat = uint64_t(x) + uint64_t(step.axis) * y + uint64_t(step.axis * step.index) * z;
+                if (flat < invalid) out[i] = uint32_t(flat);
+            }
             break;
         case Kind::gather: {
             const auto& source = impl->instructions[step.a].layout;
