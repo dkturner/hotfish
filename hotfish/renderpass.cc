@@ -460,14 +460,15 @@ private:
                     VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
                     VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
                     VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
-                .srcAccessMask = prevSubpass == VK_SUBPASS_EXTERNAL && !target ? 0u :
+                .srcAccessMask =
                     VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
                 .dstAccessMask =
                     VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
                     VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
                     VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
                     VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
-                .dependencyFlags = VK_DEPENDENCY_BY_REGION_BIT,
+                // Framebuffer reuse must wait for earlier writes before transitioning attachments.
+                .dependencyFlags = prevSubpass == VK_SUBPASS_EXTERNAL ? 0u : VK_DEPENDENCY_BY_REGION_BIT,
             });
             prevSubpass = sp.subpassIndex;
             int firstInputIdx = references.size();

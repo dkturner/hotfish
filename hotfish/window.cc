@@ -872,20 +872,30 @@ private:
 
         std::vector<VkQueueFamilyProperties> queueFamilies(queueFamilyCount);
         vkGetPhysicalDeviceQueueFamilyProperties(device, &queueFamilyCount, queueFamilies.data());    
-        int i = 0;
-        for (const auto& queueFamily : queueFamilies) {
+        std::optional<uint32_t> graphicsPresentFamily;
+        for (uint32_t i = 0; i < queueFamilyCount; ++i) {
+            const auto& queueFamily = queueFamilies[i];
+            const bool graphics = queueFamily.queueFlags & VK_QUEUE_GRAPHICS_BIT;
             const bool compute = queueFamily.queueFlags & VK_QUEUE_COMPUTE_BIT;
-            if ((queueFamily.queueFlags & VK_QUEUE_GRAPHICS_BIT) &&
-                (compute || !indices.graphicsSupportsCompute)) {
-                indices.graphicsFamily = i;
-                indices.graphicsSupportsCompute = compute;
-            }
             VkBool32 presentSupport = false;
             guard_config("querying window presentation support",
                          vkGetPhysicalDeviceSurfaceSupportKHR(device, i, surface, &presentSupport));
-            if (presentSupport)
+            // Prefer one queue for graphics, compute, and presentation when available.
+            if (graphics && presentSupport && compute)
+                return {.graphicsFamily = i, .presentFamily = i, .graphicsSupportsCompute = true};
+            if (graphics && (compute || !indices.graphicsSupportsCompute)) {
+                indices.graphicsFamily = i;
+                indices.graphicsSupportsCompute = compute;
+            }
+            if (presentSupport) {
                 indices.presentFamily = i;
-            i++;
+                if (graphics)
+                    graphicsPresentFamily = i;
+            }
+        }
+        if (!indices.graphicsSupportsCompute && graphicsPresentFamily) {
+            indices.graphicsFamily = graphicsPresentFamily;
+            indices.presentFamily = graphicsPresentFamily;
         }
         return indices;
     }
