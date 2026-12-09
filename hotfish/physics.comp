@@ -24,6 +24,8 @@ layout(std430, binding = 5) buffer Contacts { Contact values[]; } contacts;
 layout(std430, binding = 6) writeonly buffer JointReadings { vec2 values[]; } jointReadings;
 layout(std430, binding = 7) buffer ContactForces { float values[]; } contactForces;
 layout(std430, binding = 8) readonly buffer MotorCommands { float values[]; } motorCommands;
+layout(std430, binding = 9) buffer CollisionScratch { uint words[]; } collisionScratch;
+layout(std430, binding = 10) buffer CollisionStats { uvec4 values[]; } collisionStats;
 layout(push_constant) uniform Parameters {
     uvec4 counts; // Vertices, rigid bodies, faces, contact capacity.
     uvec4 offsets; // Elements, faces, rigid definitions, rigid surface samples.
@@ -32,6 +34,7 @@ layout(push_constant) uniform Parameters {
     uvec4 steps; // Iterations, substeps, number of materials, unused.
     vec4 timing; // Gravity and substep duration.
     uvec4 joints; // Joint definitions, joint count, motor count, use input tensor.
+    uvec4 search; // Topology table, scratch words per world, checkpoint offset, dispatch mode.
 } pc;
 
 #include "sdf_sampling.glsl"
@@ -43,7 +46,9 @@ const uint HINGE = 1u, SLIDER = 2u;
 const mat3 IDENTITY = mat3(1);
 const float noDistance = 1e20;
 
-uint env, scratchBase, contactBase, contactCount;
+uint env, scratchBase, contactBase, contactCount, candidateCount;
+uint boundsBase, listBase, referencesBase;
+bool overflow;
 float h, invH2;
 
 vec4 modelFloat(uint index) { return uintBitsToFloat(model.words[index]); }
@@ -226,6 +231,8 @@ bool jointCollisionsDisabled(uint a, uint b) {
 }
 
 void resetWorld() {
+    if (pc.counts.x == 0) setVertex(0,vec3(0));
+    if (pc.counts.y == 0) setPose(0,vec3(0),vec4(0,0,0,1));
     for (uint i = 0; i < pc.counts.x; ++i) {
         setVertex(i, modelFloat(2u*i).xyz);
         for (uint j = 0; j < 3u; ++j) state.values[vertexState(i)+j] = vec4(0);
@@ -369,8 +376,12 @@ Contact makeContact(uvec4 a, vec3 wa, uvec4 b, vec3 wb, vec3 normal, float margi
 }
 
 void appendContact(Contact c) {
-    if (c.properties.y > 0 && contactCount < pc.counts.w)
-        contacts.values[contactBase + contactCount++] = c;
+    if (!(c.properties.y > 0)) return;
+    if (contactCount == pc.counts.w) {
+        overflow = true;
+        return;
+    }
+    contacts.values[contactBase + contactCount++] = c;
 }
 
 float shapeMargin(uint i) { return modelFloat(bodyBase(i)+4u).w; }
@@ -401,6 +412,7 @@ vec3 closestTriangle(vec3 p, vec3 a, vec3 b, vec3 c) {
 vec3 atTriangle(vec3 bary, vec3 a, vec3 b, vec3 c) { return bary.x*a + bary.y*b + bary.z*c; }
 
 void softRigid(uint face, uint rigid) {
+    candidateCount += uint(candidateCount != NONE);
     uvec3 ids = model.words[pc.offsets.y + 2u*face].xyz;
     vec4 surface = modelFloat(pc.offsets.y + 2u*face + 1u);
     uint rb = bodyBase(rigid), type = model.words[rb+7u].x;
@@ -503,30 +515,200 @@ void rigidProbes(uint a, uint b, uint start, inout vec4 witnesses[8]) {
     }
 }
 
-void generateContacts() {
+void rigidPair(uint a, uint b) {
+    if (modelFloat(bodyBase(a)).w == 0 && modelFloat(bodyBase(b)).w == 0) return;
+    if (jointCollisionsDisabled(a,b)) return;
+    candidateCount += uint(candidateCount != NONE);
+    uint start = contactCount;
+    vec4 witnesses[8];
+    rigidProbes(a,b,start,witnesses);
+    if (model.words[bodyBase(a)+7u].x != SPHERE || model.words[bodyBase(b)+7u].x != SPHERE)
+        rigidProbes(b,a,start,witnesses);
+}
+
+struct Bounds { vec3 lo, hi; };
+
+Bounds padded(vec3 lo, vec3 hi) {
+    // Allow for world/local transforms and interpolation at a touching boundary.
+    vec3 eps = (16.0 * 1.1920929e-7) * max(vec3(1),max(abs(lo),abs(hi)));
+    return Bounds(lo-eps,hi+eps);
+}
+
+float maxMagnitude(vec3 xyz) {
+    vec3 magnitude = abs(xyz);
+    return max(magnitude.x,max(magnitude.y,magnitude.z));
+}
+
+Bounds rigidBounds(uint body) {
+    uint b = bodyBase(body);
+    vec3 lo = modelFloat(b+4u).xyz, hi = modelFloat(b+5u).xyz;
+    vec3 halfSize = 0.5*hi - 0.5*lo + vec3(shapeMargin(body));
+    vec4 q = orientation(body);
+    vec3 center = worldPoint(body,0.5*lo+0.5*hi);
+    vec3 size = model.words[b+7u].x == SPHERE ? halfSize : abs(rotate(q,vec3(halfSize.x,0,0))) +
+                abs(rotate(q,vec3(0,halfSize.y,0))) + abs(rotate(q,vec3(0,0,halfSize.z)));
+    float error = (16.0 * 1.1920929e-7) * max(maxMagnitude(origin(body)),max(maxMagnitude(lo),maxMagnitude(hi)));
+    return padded(center-size-vec3(error),center+size+vec3(error));
+}
+
+Bounds faceBounds(uint face) {
+    uvec3 v = model.words[pc.offsets.y+2u*face].xyz;
+    vec3 a = vertex(v.x), b = vertex(v.y), c = vertex(v.z);
+    vec3 margin = vec3(modelFloat(pc.offsets.y+2u*face+1u).y);
+    return padded(min(a,min(b,c))-margin,max(a,max(b,c))+margin);
+}
+
+vec3 loadVec3(uint at) {
+    return uintBitsToFloat(uvec3(collisionScratch.words[at],collisionScratch.words[at+1],collisionScratch.words[at+2]));
+}
+
+void storeVec3(uint at, vec3 value) {
+    uvec3 bits = floatBitsToUint(value);
+    collisionScratch.words[at] = bits.x;
+    collisionScratch.words[at+1] = bits.y;
+    collisionScratch.words[at+2] = bits.z;
+}
+
+Bounds readBounds(uint node) {
+    uint at = boundsBase+6u*node;
+    return Bounds(loadVec3(at),loadVec3(at+3));
+}
+
+bool overlaps(Bounds a, Bounds b) {
+    return !any(lessThan(a.hi,b.lo)) && !any(lessThan(b.hi,a.lo));
+}
+
+bool overlapsPlane(Bounds b, vec3 point, vec3 normal, float margin) {
+    vec3 corner = mix(b.lo,b.hi,lessThan(normal,vec3(0)));
+    float error = (16.0 * 1.1920929e-7) * (maxMagnitude(point)+maxMagnitude(corner));
+    return !(dot(corner-point,normal) > margin+error);
+}
+
+uvec4 searchNode(uint i) { return model.words[pc.search.x+1u+i]; }
+
+void refitBounds(uvec4 trees) {
+    for (uint i = trees.y; i > 0;) {
+        --i;
+        uvec4 node = searchNode(i);
+        Bounds b;
+        if (node.x == NONE) {
+            Bounds left = readBounds(i+1), right = readBounds(node.y);
+            b = Bounds(min(left.lo,right.lo),max(left.hi,right.hi));
+        } else if (i < trees.x) {
+            b = rigidBounds(node.x);
+        } else {
+            b = faceBounds(node.x);
+        }
+        uint at = boundsBase+6u*i;
+        storeVec3(at,b.lo);
+        storeVec3(at+3,b.hi);
+    }
+}
+
+void queryFaces(uint body, uvec4 trees, bool plane) {
+    if (trees.x == trees.y) {
+        for (uint f = 0; f < pc.counts.z && !overflow; ++f)
+            softRigid(f,body);
+        return;
+    }
+    Bounds query = rigidBounds(body);
+    vec3 point = origin(body), normal = rotate(orientation(body),vec3(0,0,1));
+    float margin = shapeMargin(body);
+    for (uint i = trees.x; i < trees.y && !overflow;) {
+        uvec4 node = searchNode(i);
+        Bounds b = readBounds(i);
+        // An infinite plane culls using the corner furthest in its negative normal direction.
+        bool hit = plane ? overlapsPlane(b,point,normal,margin) : overlaps(b,query);
+        if (!hit) {
+            i = node.z;
+        } else {
+            if (node.x != NONE) softRigid(node.x,body);
+            ++i;
+        }
+    }
+}
+
+void queryRigids(uint body, uvec4 trees, bool plane) {
+    if (trees.x == 0 || plane) {
+        for (uint other = body+1; other < pc.counts.y && !overflow; ++other)
+            rigidPair(body,other);
+        return;
+    }
+    Bounds query = rigidBounds(body);
+    for (uint i = 0; i < trees.x && !overflow;) {
+        uvec4 node = searchNode(i);
+        if (node.w <= body || !overlaps(query,readBounds(i))) {
+            i = node.z;
+        } else {
+            if (node.x != NONE) rigidPair(body,node.x);
+            ++i;
+        }
+    }
+    for (uint i = 0; i < trees.w && !overflow; ++i) {
+        uint other = model.words[trees.z+i].x;
+        if (other > body) rigidPair(body,other);
+    }
+}
+
+void generateContacts(uvec4 trees) {
     contactCount = 0;
-    for (uint i = 0; i < pc.extra.z; ++i) {
+    candidateCount = 0;
+    overflow = false;
+    for (uint i = 0; i < pc.extra.z && !overflow; ++i) {
         uint j = pc.extra.y+2u*i;
         uvec4 pair = model.words[j];
         appendContact(makeContact(uvec4(pair.x,NONE,NONE,0),vec3(1,0,0),
             rigidID(pair.y),modelFloat(j+1u).xyz,vec3(0),0,0));
     }
-    for (uint i = 0; i < pc.counts.y; ++i) {
-        for (uint f = 0; f < pc.counts.z; ++f)
-            softRigid(f,i);
-        for (uint j = i+1u; j < pc.counts.y; ++j) {
-            if (modelFloat(bodyBase(i)).w == 0 && modelFloat(bodyBase(j)).w == 0) continue;
-            if (jointCollisionsDisabled(i,j)) continue;
-            if (model.words[bodyBase(i)+7u].x == SPHERE && model.words[bodyBase(j)+7u].x == SPHERE) {
-                vec4 unused[8];
-                rigidProbes(i,j,contactCount,unused);
-                continue;
-            }
-            uint start = contactCount;
-            vec4 witnesses[8];
-            rigidProbes(i,j,start,witnesses);
-            rigidProbes(j,i,start,witnesses);
-        }
+    if (trees.y != 0 && !overflow) refitBounds(trees);
+    for (uint i = 0; i < pc.counts.y && !overflow; ++i) {
+        bool plane = model.words[bodyBase(i)+7u].x == PLANE;
+        queryFaces(i,trees,plane);
+        queryRigids(i,trees,plane);
+    }
+}
+
+void indexBlock(uint block, uint contact, bool writeReference) {
+    uint at = listBase+block;
+    if (writeReference) {
+        uint slot = --collisionScratch.words[at];
+        collisionScratch.words[referencesBase+slot] = contact;
+    } else {
+        ++collisionScratch.words[at];
+    }
+}
+
+void indexEndpoint(uvec4 ids, vec4 weights, uint contact, bool writeReference) {
+    if (rigidEndpoint(ids)) {
+        if (modelFloat(bodyBase(ids.x)).w > 0) indexBlock(pc.counts.x+ids.x,contact,writeReference);
+        return;
+    }
+    for (uint i = 0; i < 3; ++i)
+        if (ids[i] != NONE && weights[i] != 0 && modelFloat(2u*ids[i]).w > 0)
+            indexBlock(ids[i],contact,writeReference);
+}
+
+void indexContacts() {
+    uint blocks = pc.counts.x+pc.counts.y;
+    for (uint i = 0; i < blocks; ++i)
+        collisionScratch.words[listBase+i] = 0;
+    for (uint i = 0; i < contactCount; ++i) {
+        Contact c = contacts.values[contactBase+i];
+        indexEndpoint(c.a,c.wa,i,false);
+        indexEndpoint(c.b,c.wb,i,false);
+    }
+    uint total = 0;
+    for (uint i = 0; i < blocks; ++i) {
+        total += collisionScratch.words[listBase+i];
+        collisionScratch.words[listBase+i] = total;
+    }
+    collisionScratch.words[listBase+blocks] = total;
+    // Fill each range in reverse to preserve the narrow phase's order of accumulation.
+    for (uint i = contactCount; i > 0;) {
+        --i;
+        Contact c = contacts.values[contactBase+i];
+        indexEndpoint(c.a,c.wa,i,true);
+        indexEndpoint(c.b,c.wb,i,true);
     }
 }
 
@@ -622,13 +804,16 @@ void solveVertex(uint index) {
     uvec4 star = model.words[2u*index+1u];
     for (uint j = 0; j < star.y; ++j)
         elasticBlock(model.words[pc.extra.x+star.x+j].x,index,gradient,H);
-    for (uint i = 0; i < contactCount; ++i) {
-        const Contact c = contacts.values[contactBase+i];
-        float weight = weightFor(c.a,c.wa,index)-weightFor(c.b,c.wb,index);
-        if (weight == 0) continue;
-        Linearization term = evaluateContact(c);
-        gradient -= weight*term.force;
-        H += weight*weight*term.hessian;
+    if (contactCount != 0) {
+        uint first = collisionScratch.words[listBase+index], end = collisionScratch.words[listBase+index+1];
+        for (uint i = first; i < end; ++i) {
+            Contact c = contacts.values[contactBase+collisionScratch.words[referencesBase+i]];
+            float weight = weightFor(c.a,c.wa,index)-weightFor(c.b,c.wb,index);
+            if (weight == 0) continue;
+            Linearization term = evaluateContact(c);
+            gradient -= weight*term.force;
+            H += weight*weight*term.hessian;
+        }
     }
     // Inversion at a normalized scale avoids overflow in the determinant.
     setVertex(index, x - inverse(H / inertia)*(gradient / inertia));
@@ -657,13 +842,15 @@ void solveRigid(uint index) {
     mat3 C = invH2*worldMatrix(state.values[s+3u],inverse(inverseInertia(b)));
     vec3 linear = inertia*(p-state.values[s+2u].xyz);
     vec3 angular = C*rotationDelta(q,state.values[s+3u]);
-    for (uint j = 0; j < contactCount; ++j) {
-        Contact c = contacts.values[contactBase+j];
-        if (!(rigidEndpoint(c.a) && c.a.x == index) && !(rigidEndpoint(c.b) && c.b.x == index))
-            continue;
-        Linearization term = evaluateContact(c);
-        rigidContact(index,c.a,c.wa,1,term,linear,angular,A,B,C);
-        rigidContact(index,c.b,c.wb,-1,term,linear,angular,A,B,C);
+    if (contactCount != 0) {
+        uint block = pc.counts.x+index;
+        uint first = collisionScratch.words[listBase+block], end = collisionScratch.words[listBase+block+1];
+        for (uint i = first; i < end; ++i) {
+            Contact c = contacts.values[contactBase+collisionScratch.words[referencesBase+i]];
+            Linearization term = evaluateContact(c);
+            rigidContact(index,c.a,c.wa,1,term,linear,angular,A,B,C);
+            rigidContact(index,c.b,c.wb,-1,term,linear,angular,A,B,C);
+        }
     }
     mat3 coupling = inverse(A/inertia)*(B/inertia);
     vec3 translation = inverse(A/inertia)*(linear/inertia);
@@ -706,25 +893,89 @@ void measureContacts() {
     }
 }
 
+void checkpoint(bool restore) {
+    uint at = boundsBase+pc.search.z;
+    for (uint i = 0; i < pc.batch.y; ++i) {
+        if (restore) {
+            state.values[scratchBase+i] = uintBitsToFloat(uvec4(collisionScratch.words[at],collisionScratch.words[at+1],
+                                                               collisionScratch.words[at+2],collisionScratch.words[at+3]));
+        } else {
+            uvec4 bits = floatBitsToUint(state.values[scratchBase+i]);
+            for (uint j = 0; j < 4; ++j) collisionScratch.words[at+j] = bits[j];
+        }
+        at += 4;
+    }
+    for (uint i = 0; i < 3u*pc.counts.x; ++i,++at) {
+        uint row = env*3u*pc.counts.x+i;
+        if (restore) positions.values[row] = uintBitsToFloat(collisionScratch.words[at]);
+        else collisionScratch.words[at] = floatBitsToUint(positions.values[row]);
+    }
+    for (uint i = 0; i < 7u*pc.counts.y; ++i,++at) {
+        uint row = env*7u*pc.counts.y+i;
+        if (restore) poses.values[row] = uintBitsToFloat(collisionScratch.words[at]);
+        else collisionScratch.words[at] = floatBitsToUint(poses.values[row]);
+    }
+    for (uint i = 0; i < 3u*max(1u,pc.counts.y); ++i,++at) {
+        uint row = forceIndex(0)+i;
+        if (restore) contactForces.values[row] = uintBitsToFloat(collisionScratch.words[at]);
+        else collisionScratch.words[at] = floatBitsToUint(contactForces.values[row]);
+    }
+    if (restore) {
+        for (uint i = 0; i < pc.joints.y; ++i)
+            jointReadings.values[env*pc.joints.y+i] = state.values[jointState(i)].xy;
+    }
+}
+
 void main() {
     uint group = gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x;
     uint i = group * gl_WorkGroupSize.x + gl_LocalInvocationID.x;
     if (i >= pc.batch.w) return;
+    if (pc.search.w == 1u) {
+        collisionScratch.words[1] = 0;
+        return;
+    }
     env = pc.batch.z+i;
     scratchBase = env*pc.batch.y;
     contactBase = env*pc.counts.w;
+    boundsBase = 2u+env*pc.search.y;
+    if (pc.search.w == 2u) {
+        if (collisionScratch.words[1] != 0) {
+            checkpoint(true);
+            collisionStats.values[env].w = 1;
+            if (env == 0) collisionScratch.words[0] = 1;
+        }
+        return;
+    }
+    if (pc.steps.y != 0 && pc.search.z != 0 && collisionScratch.words[0] != 0) return;
+    collisionStats.values[env] = uvec4(0);
+    if (pc.steps.y != 0 && pc.search.z != 0) checkpoint(false);
     uint forceStart = forceIndex(0);
     for (uint j = 0; j < 3u*max(1u,pc.counts.y); ++j)
         contactForces.values[forceStart+j] = 0;
     if (pc.steps.y == 0) {
+        if (pc.batch.z == 0 && pc.batch.w == pc.batch.x) {
+            if (env == 0) collisionScratch.words[0] = 0;
+        } else {
+            collisionStats.values[env].w = collisionScratch.words[0];
+        }
         resetWorld();
         return;
     }
     h = pc.timing.w;
     invH2 = 1/(h*h);
+    uvec4 trees = model.words[pc.search.x];
+    listBase = boundsBase+6u*trees.y;
+    referencesBase = listBase+pc.counts.x+pc.counts.y+1u;
     for (uint substep = 0; substep < pc.steps.y; ++substep) {
         predict();
-        generateContacts();
+        generateContacts(trees);
+        collisionStats.values[env].xy = max(collisionStats.values[env].xy,uvec2(candidateCount,contactCount));
+        if (overflow) {
+            collisionStats.values[env].z = 1;
+            atomicOr(collisionScratch.words[1],1u);
+            return;
+        }
+        if (contactCount != 0) indexContacts();
         for (uint iteration = 0; iteration < pc.steps.x; ++iteration) {
             for (uint vertexID = 0; vertexID < pc.counts.x; ++vertexID) solveVertex(vertexID);
             for (uint body = 0; body < pc.counts.y; ++body) solveRigid(body);

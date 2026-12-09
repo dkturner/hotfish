@@ -100,7 +100,33 @@ environment and runs independent environments in parallel. It solves
 discrete rigid–rigid and rigid–deformable contacts and point attachments.
 Rigid contact uses analytic fields for primitives and sampled fields
 for complex shapes. Use smaller substeps for fast or thin bodies.
-This backend targets small coupled scenes and batched experiments.
+Each rigid body and deformable vertex visits its own contacts in the solve.
+For larger scenes, the GPU refits bounding-volume hierarchies to predicted
+body poses and deformed surface triangles each substep. Bounds include
+the collision margins. Infinite planes use a separate half-space query.
+Small scenes use a direct pair scan. `AVBD(broad_phase=False)` selects the
+direct scan for comparison. Both paths use the same narrow-phase tests.
+
+Contact storage and overflow
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+`AVBD(contact_capacity=0)` sizes compact contact storage from the model.
+Use a positive value to request an initial number of contact slots per
+environment. `World.contact_capacity` reports the allocated slot count.
+If a dense scene exceeds the allocation, the GPU restores the entire
+batch to its state before that step, including poses, velocities and
+observations. A blocking `step()` grows storage and retries the step.
+
+For `submit()` or `record()`, read `world.collision_stats_tensor` after
+the work completes. Its packed uint32 rows in environment order are
+`(peak_candidate_pairs, peak_stored_contacts, overflow, rolled_back)`.
+The first two columns are the largest per-substep counts during the step.
+`overflow` identifies environments that exhausted storage, and
+`rolled_back` is set for every environment if the batch was restored.
+The failure stays visible and pauses subsequent steps until storage grows
+or the whole world is reset. Use `world.reserve_contacts(capacity)` to
+grow storage before resubmitting the failed step. Reserve outside the
+current graphics frame.
 
 The headless sample `samples/physics_coupling.py` runs a dynamic box and
 elastic patch with either an analytic box (`--validation`) or a voxel SDF

@@ -134,16 +134,30 @@ layout(push_constant) uniform Parameters {
     float friction;
     float slipRegularization;
     uint pass;
-    uint count;       // Number of source nodes during refit, or vertices to commit.
-    uint edgeTree;
-    uint boundsOnly;
+    uint firstCount;  // Face nodes for a refit, vertices for a query or commit.
+    uint secondCount; // Edge nodes for a refit, edges for a query.
+    uint boundsMode;  // Contact and bounds, all bounds, or bounds for moved vertices.
 } params;
 
 const uint missing = 0xffffffffu;
+const uint SEED = 0u, REFIT = 1u, QUERY = 2u, COMMIT = 3u;
+
+uint groupsFor(uint count) { return (count + 63u) / 64u; }
 
 vec3 position(uint vertex) {
     uint i = 3u * vertex;
     return vec3(positions.values[i], positions.values[i + 1u], positions.values[i + 2u]);
+}
+
+vec3 candidatePosition(uint vertex) {
+    uint i = 3u * vertex;
+    return vec3(updates.values[i], updates.values[i + 1u], updates.values[i + 2u]);
+}
+
+bool moved(uint vertex, vec3 current) {
+    vec3 candidate = candidatePosition(vertex);
+    candidate.z = max(candidate.z, floorClearance);
+    return any(notEqual(candidate, current));
 }
 
 vec3 displacement(uint vertex) {
@@ -181,22 +195,35 @@ Box join(Box a, Box b) {
 
 shared Box localTree[128];
 
-void refit(uint id) {
+void refit(uint group) {
+    uint firstGroups = groupsFor(params.firstCount);
+    if (group >= firstGroups + groupsFor(params.secondCount))
+        return;
+    bool edgeTree = group >= firstGroups;
+    if (edgeTree)
+        group -= firstGroups;
     uint lane = gl_LocalInvocationID.x;
-    uint tree = params.edgeTree != 0u ? 2u * params.triangleLeaves : 0u;
-    uint width = min(params.count, 64u);
+    uint id = 64u * group + lane;
+    uint tree = edgeTree ? 2u * params.triangleLeaves : 0u;
+    uint count = edgeTree ? params.secondCount : params.firstCount;
+    uint width = min(count, 64u);
 
     if (lane < width) {
-        uint node = tree + params.count + id;
-        if (params.pass == 1u) {
+        uint node = tree + count + id;
+        if (params.pass == SEED) {
             Box bounds = Box(vec4(1e20), vec4(-1e20));
-            if (params.edgeTree != 0u && id < params.edgeCount) {
+            if (edgeTree && id < params.edgeCount) {
                 uvec2 e = edge(id);
-                bounds = box(position(e.x), position(e.y));
-            } else if (params.edgeTree == 0u && id < params.triangleCount) {
+                vec3 a = position(e.x), b = position(e.y);
+                bounds = box(a, b);
+                if (params.boundsMode == 2u)
+                    bounds.upper.w = float(moved(e.x, a) || moved(e.y, b));
+            } else if (!edgeTree && id < params.triangleCount) {
                 uvec3 t = triangle(id);
-                vec3 c = position(t.z);
-                bounds = join(box(position(t.x), position(t.y)), box(c, c));
+                vec3 a = position(t.x), b = position(t.y), c = position(t.z);
+                bounds = join(box(a, b), box(c, c));
+                if (params.boundsMode == 2u)
+                    bounds.upper.w = float(moved(t.x, a) || moved(t.y, b) || moved(t.z, c));
             }
             hierarchy.values[node] = bounds;
             localTree[width + lane] = bounds;
@@ -211,7 +238,7 @@ void refit(uint id) {
         if (lane < level / 2u) {
             Box bounds = join(localTree[level + 2u * lane], localTree[level + 2u * lane + 1u]);
             localTree[level / 2u + lane] = bounds;
-            uint node = params.count * level / (2u * width) + gl_WorkGroupID.x * (level / 2u) + lane;
+            uint node = count * level / (2u * width) + group * (level / 2u) + lane;
             hierarchy.values[tree + node] = bounds;
         }
     }
@@ -229,9 +256,10 @@ Box expanded(Box bounds) {
 
 // Walk the implicit binary tree without a traversal stack.
 uint nextNode(uint node) {
-    while ((node & 1u) != 0u)
-        node /= 2u;
-    return node == 0u ? 0u : node + 1u;
+    // Adding one carries through the right-child path. Strip those trailing bits.
+    uint sibling = node + 1u;
+    sibling >>= max(0, findLSB(sibling));
+    return sibling == 1u ? 0u : sibling;
 }
 
 float lengthSquared(vec3 v) {
@@ -421,7 +449,7 @@ void vertexFacet(uint vertex, uint face, vec3 p) {
     uvec4 ids = uvec4(vertex, t);
     limitDistance(ids, squared);
 
-    if (params.boundsOnly != 0u || squared >= params.radius * params.radius)
+    if (params.boundsMode != 0u || squared >= params.radius * params.radius)
         return;
     // Each lower-dimensional support has a single owner facet. A query vertex
     // in that facet cannot be in the corresponding vertex or edge block.
@@ -449,7 +477,7 @@ void edgeEdge(uint first, uint second, uvec2 e, vec3 a, vec3 b) {
     uvec4 ids = uvec4(e, f);
     limitDistance(ids, squared);
 
-    if (params.boundsOnly != 0u || squared >= params.radius * params.radius)
+    if (params.boundsMode != 0u || squared >= params.radius * params.radius)
         return;
     bool eInterior = st.x > 0.0 && st.x < 1.0;
     bool fInterior = st.y > 0.0 && st.y < 1.0;
@@ -480,9 +508,14 @@ void findContacts(uint id, bool edges) {
     uint tree = edges ? 2u * params.triangleLeaves : 0u;
     uint leaves = edges ? params.edgeLeaves : params.triangleLeaves;
     uint count = edges ? params.edgeCount : params.triangleCount;
-    uint node = 1u;
+    bool queryMoves = params.boundsMode != 2u || moved(e.x, a) || (edges && moved(e.y, b));
+    if (!queryMoves && hierarchy.values[tree + 1u].upper.w <= 0.0)
+        return;
+    // Edge pairs are owned by their smaller edge ID. Skip the whole prefix.
+    uint node = edges ? nextNode(leaves + id) : 1u;
     while (node != 0u) {
-        if (overlaps(query, hierarchy.values[tree + node])) {
+        Box bounds = hierarchy.values[tree + node];
+        if ((queryMoves || bounds.upper.w > 0.0) && overlaps(query, bounds)) {
             if (node < leaves) {
                 node *= 2u;
                 continue;
@@ -491,7 +524,7 @@ void findContacts(uint id, bool edges) {
             if (candidate < count) {
                 if (!edges)
                     vertexFacet(id, candidate, a);
-                else if (candidate > id)
+                else
                     edgeEdge(id, candidate, e, a, b);
             }
         }
@@ -499,26 +532,39 @@ void findContacts(uint id, bool edges) {
     }
 }
 
+void resetContact(uint vertex) {
+    distances.squared[vertex] = floatBitsToUint(params.queryRadius * params.queryRadius);
+    for (uint i = 0u; i < 3u; ++i)
+        reference.values[3u * vertex + i] = positions.values[3u * vertex + i];
+    if (params.boundsMode == 0u) {
+        for (uint i = 0u; i < 12u; ++i)
+            blocks.values[12u * vertex + i] = 0u;
+    }
+}
+
 void main() {
-    uint id = gl_GlobalInvocationID.x;
-    if (params.pass == 1u || params.pass == 2u) {
-        refit(id);
-    } else if (params.pass == 0u && id < params.vertexCount) {
-        distances.squared[id] = floatBitsToUint(params.queryRadius * params.queryRadius);
-        for (uint i = 0u; i < 3u; ++i)
-            reference.values[3u * id + i] = positions.values[3u * id + i];
-        if (params.boundsOnly == 0u) {
-            for (uint i = 0u; i < 12u; ++i)
-                blocks.values[12u * id + i] = 0u;
+    uint group = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+    uint id = 64u * group + gl_LocalInvocationID.x;
+    uint vertexGroups = groupsFor(params.vertexCount);
+    if (params.pass == SEED) {
+        if (group < vertexGroups) {
+            if (id < params.vertexCount) resetContact(id);
+        } else {
+            refit(group - vertexGroups);
         }
-    } else if (params.pass == 3u && id < params.vertexCount) {
-        findContacts(id, false);
-    } else if (params.pass == 4u && id < params.edgeCount) {
-        findContacts(id, true);
-    } else if (params.pass == 5u && id < params.count) {
+    } else if (params.pass == REFIT) {
+        refit(group);
+    } else if (params.pass == QUERY) {
+        if (group < vertexGroups) {
+            if (id < params.vertexCount) findContacts(id, false);
+        } else {
+            uint edgeId = id - 64u * vertexGroups;
+            if (edgeId < params.edgeCount) findContacts(edgeId, true);
+        }
+    } else if (params.pass == COMMIT && id < params.firstCount) {
         uint first = 3u * id;
         vec3 anchor = vec3(reference.values[first], reference.values[first + 1u], reference.values[first + 2u]);
-        vec3 candidate = vec3(updates.values[first], updates.values[first + 1u], updates.values[first + 2u]);
+        vec3 candidate = candidatePosition(id);
         vec3 point = boundedPosition(anchor, candidate, uintBitsToFloat(distances.squared[id]));
         for (uint i = 0u; i < 3u; ++i)
             positions.values[first + i] = point[i];

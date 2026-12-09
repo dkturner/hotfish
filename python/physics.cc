@@ -64,8 +64,11 @@ void bindPhysics(py::module_& root) {
                "St. Venant–Kirchhoff energy density from packed Green strain.",
                "strain"_a, "young_modulus"_a, "poisson_ratio"_a, "plane_stress"_a = false);
     py::class_<AVBD>(module, "AVBD", "Augmented vertex block descent solver settings.")
-        .def(py::init<uint32_t>(), "iterations"_a = AVBD{}.iterations)
-        .def_readonly("iterations", &AVBD::iterations);
+        .def(py::init<uint32_t, uint32_t, bool>(), "iterations"_a = AVBD{}.iterations, py::kw_only(),
+             "contact_capacity"_a = AVBD{}.contactCapacity, "broad_phase"_a = AVBD{}.broadPhase)
+        .def_readonly("iterations", &AVBD::iterations)
+        .def_readonly("contact_capacity", &AVBD::contactCapacity)
+        .def_readonly("broad_phase", &AVBD::broadPhase);
     py::class_<PlanarGround>(module, "PlanarGround", "Penalty contact and friction at height zero.")
         .def(py::init<float, float, float, float>(), py::kw_only(), "stiffness"_a = PlanarGround{}.stiffness,
              "damping"_a = PlanarGround{}.damping, "friction"_a = PlanarGround{}.friction,
@@ -145,6 +148,9 @@ void bindPhysics(py::module_& root) {
         .def_property_readonly("pose_tensor", &World::poseTensor, py::return_value_policy::reference_internal)
         .def_property_readonly("joint_tensor", &World::jointTensor, py::return_value_policy::reference_internal)
         .def_property_readonly("contact_force_tensor", &World::contactForceTensor, py::return_value_policy::reference_internal)
+        .def_property_readonly("collision_stats_tensor", &World::collisionStatsTensor, py::return_value_policy::reference_internal)
+        .def_property_readonly("contact_capacity", &World::contactCapacity)
+        .def("reserve_contacts", &World::reserveContacts, "capacity"_a, py::call_guard<py::gil_scoped_release>())
         .def_property_readonly("batch_size", &World::batchSize);
 
     py::class_<Model>(module, "Model", "Declare rigid colliders, deformable rest meshes, and attachments.")

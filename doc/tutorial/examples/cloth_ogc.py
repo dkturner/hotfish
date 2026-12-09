@@ -121,7 +121,7 @@ def compile_ogc_shader(*, color_sweep=False):
 
 
 class SelfContact:
-    RESET, LEAVES, PARENTS, VERTEX_FACET, EDGE_EDGE, COMMIT = range(6)
+    SEED, REFIT, QUERY, COMMIT = range(4)
     PUSH = Struct("<7I5f4I")
 
     def __init__(self, resources, rest, faces, state, radius, *, dt=DT,
@@ -131,6 +131,11 @@ class SelfContact:
         vertex_count, face_count = len(rest), len(faces)
         data, edge_offset, vertex_offset, edge_count = contact_topology(rest, faces)
         self.leaves = tuple(1 << (count - 1).bit_length() for count in (face_count, edge_count))
+        self.refit_levels = []
+        level = self.leaves
+        while max(level) > 64:
+            level = tuple(count // 64 if count > 64 else 0 for count in level)
+            self.refit_levels.append(level)
         self.params = (vertex_count, face_count, edge_count, *self.leaves, edge_offset, vertex_offset,
                        radius, 2.5 * radius, dt * dt, friction, dt * SLIP_SPEED)
         self.pipeline = resources.add_compute_pipeline(compile_ogc_shader(), binding_count=8,
@@ -149,11 +154,11 @@ class SelfContact:
         state, reference, blocks = state.view.buffer, self.reference.view.buffer, self.blocks.view.buffer
         unused = bind(topology, read)
         self.unused = unused
-        self.reset = [bind(state, read), unused, unused, bind(blocks, write),
-                      bind(self.distances, write), bind(reference, write), unused, unused]
-        self.reset_bounds = [*self.reset]
-        self.reset_bounds[3] = unused
-        self.refit = [bind(state, read), unused, bind(self.hierarchy, read_write), unused,
+        self.seed = [bind(state, read), bind(topology, read), bind(self.hierarchy, write), bind(blocks, write),
+                     bind(self.distances, write), bind(reference, write), unused, unused]
+        self.seed_bounds = [*self.seed]
+        self.seed_bounds[3] = unused
+        self.refit = [unused, unused, bind(self.hierarchy, read_write), unused,
                       unused, unused, unused, unused]
         self.query = [bind(state, read), unused, bind(self.hierarchy, read), bind(blocks, read_write),
                       bind(self.distances, read_write), unused, unused, bind(previous, read)]
@@ -163,22 +168,29 @@ class SelfContact:
         self.commit_bindings = [bind(state, write), unused, unused, unused,
                                 bind(self.distances, read), bind(reference, read)]
 
-    def dispatch(self, frame, bindings, mode, count, *, edge_tree=False, bounds_only=False):
-        constants = self.PUSH.pack(*self.params, mode, count, edge_tree, bounds_only)
-        frame.dispatch(self.pipeline, bindings, groups=((count + 63) // 64, 1, 1), push_constants=constants)
+    def dispatch(self, frame, bindings, mode, first_count, second_count=0, *, bounds_mode=0):
+        constants = self.PUSH.pack(*self.params, mode, first_count, second_count, bounds_mode)
+        groups = (first_count + 63) // 64 + (second_count + 63) // 64
+        if mode == self.SEED:
+            groups += (self.params[0] + 63) // 64
+        width = min(groups, 65535)
+        frame.dispatch(self.pipeline, bindings, groups=(width, (groups + width - 1) // width, 1),
+                       push_constants=constants)
 
-    def detect(self, frame, *, bounds_only=False):
+    def detect(self, frame, *, bounds_only=False, updates=None):
         vertices, _, edges = self.params[:3]
-        reset = self.reset_bounds if bounds_only else self.reset
+        mode = int(bounds_only)
+        seed = self.seed_bounds if bounds_only else self.seed
         query = self.query_bounds if bounds_only else self.query
-        self.dispatch(frame, reset, self.RESET, vertices, bounds_only=bounds_only)
-        for edge_tree, count in enumerate(self.leaves):
-            self.dispatch(frame, self.refit, self.LEAVES, count, edge_tree=edge_tree)
-            while count > 64:
-                count //= 64
-                self.dispatch(frame, self.refit, self.PARENTS, count, edge_tree=edge_tree)
-        self.dispatch(frame, query, self.VERTEX_FACET, vertices, bounds_only=bounds_only)
-        self.dispatch(frame, query, self.EDGE_EDGE, edges, bounds_only=bounds_only)
+        if updates is not None:
+            mode = 2
+            candidates = direct.ComputeBinding(updates.view.buffer, direct.ComputeAccess.READ)
+            seed = [*self.seed_bounds[:6], candidates, self.unused]
+            query = [*self.query_bounds[:6], candidates, self.unused]
+        self.dispatch(frame, seed, self.SEED, *self.leaves, bounds_mode=mode)
+        for level in self.refit_levels:
+            self.dispatch(frame, self.refit, self.REFIT, *level)
+        self.dispatch(frame, query, self.QUERY, vertices, edges, bounds_mode=mode)
 
     def commit(self, frame, candidate, count):
         updates = direct.ComputeBinding(candidate.view.buffer, direct.ComputeAccess.READ)
@@ -317,8 +329,8 @@ class Cloth:
 
             # An external obstacle correction is also a cloth displacement.
             # Bound it against the latest sheet so it cannot bypass self-contact.
-            self.contact.detect(frame, bounds_only=True)
             self.collision.record(frame, step, self.dt)
+            self.contact.detect(frame, updates=self.obstacle_positions)
             self.contact.commit(frame, self.obstacle_positions, self.count)
             self.finish.record(frame)
         self.shade.record(frame)

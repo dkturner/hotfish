@@ -1252,6 +1252,52 @@ void main() { output_data.values[gl_GlobalInvocationID.x] = data.value; }
                     self.assertAlmostEqual(heights[vertex] - points[vertex][2],
                                            0.45 * (separation - 2e-6), places=6)
 
+    def test_cloth_ogc_projection_bounds(self):
+        examples = ASSETS.resolve().parent / "doc" / "tutorial" / "examples"
+        with patch.object(sys, "path", [str(examples), *sys.path]):
+            from cloth_ogc import SelfContact, upload
+
+        device = self._graphics_compute_device()
+        cases = (
+            ("vertex-facet", [(0, 0, .2), (1, 0, .2), (0, 1, .2), (.3, .2, .212)], [(0, 1, 2)]),
+            ("edge-edge", [(-.8, 0, .2), (.8, 0, .2), (-.4, -.65, .2),
+                           (0, -.8, .214), (0, .8, .214), (.65, .7, .214)], [(0, 1, 2), (3, 4, 5)]),
+        )
+        for feature, points, faces in cases:
+            # Force an additional refit level for the edge tree only.
+            for i in range(24):
+                start = len(points)
+                z = 1.0 + i * .2
+                points.extend(((0, 0, z), (.1, 0, z), (0, .1, z)))
+                faces.append((start, start + 1, start + 2))
+            shape = (len(points), 3)
+            original = upload(device, shape, chain.from_iterable(points))
+            state = tensor.Tensor(device, shape)
+            result = tensor.Tensor(device, shape, host_visible=True)
+            positions = tensor.input("positions", shape)
+            copy = tensor.compile(device, [positions], [positions])
+            contact = SelfContact(device, points, faces, state, radius=.03)
+
+            def project(candidate, selective):
+                frame = device.draw_context()
+                copy.record(frame, [original.view], [state.view])
+                contact.detect(frame, bounds_only=True, updates=candidate if selective else None)
+                contact.commit(frame, candidate, len(points))
+                copy.record(frame, [state.view], [result.view])
+                frame.submit().wait()
+                return result.view.buffer.get_data()
+
+            for moved in (None, 0, 3):
+                with self.subTest(feature=feature, moved=moved):
+                    projected = [(x, y, z + .2 * (i == moved)) for i, (x, y, z) in enumerate(points)]
+                    candidate = upload(device, shape, chain.from_iterable(projected))
+                    actual = project(candidate, True)
+                    self.assertEqual(actual, project(candidate, False))
+                    if moved is not None:
+                        height = memoryview(actual).cast("f")[3 * moved + 2]
+                        self.assertGreater(height, points[moved][2])
+                        self.assertLess(height, points[moved][2] + .01)
+
     def test_cloth_ogc_self_friction(self):
         examples = ASSETS.resolve().parent / "doc" / "tutorial" / "examples"
         with patch.object(sys, "path", [str(examples), *sys.path]):

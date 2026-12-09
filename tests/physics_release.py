@@ -23,6 +23,125 @@ def read(view):
     return unpack(f"={len(data) // 4}f", data)
 
 
+def collision_rows(world):
+    view = world.collision_stats_tensor.view
+    data = view.buffer.get_data(view.offset, view.byte_size)
+    values = unpack(f"={len(data) // 4}I", data)
+    return list(zip(values[::4], values[1::4], values[2::4], values[3::4]))
+
+
+def world_snapshot(world):
+    return tuple(read(storage.view) for storage in (world.pose_tensor, world.position_tensor,
+                                                    world.joint_tensor, world.contact_force_tensor))
+
+
+def check_collision_search(device):
+    model = physics.Model(gravity=(0, 0, -3))
+    start = [(-2., 0., -.19)] + [(4. + i * .7, 0., .2) for i in range(23)]
+    for position in start[:8]:
+        model.add_rigid(physics.Sphere(.12), mass=.4, position=position)
+    model.add_static(physics.Plane(), position=(0, 0, -.3))
+    for position in start[8:]:
+        model.add_rigid(physics.Sphere(.12), mass=.4, position=position)
+    moving = model.add_rigid(physics.Sphere(.14), mass=.35, position=(-4, 0, 1))
+    proxy = geom.PolygonMesh.cuboid(.28, .24, .12).edit().translate((.03, -.02, 0)).finish()
+    sdf = geom.SignedDistanceField.from_mesh(proxy, voxel_size=.025, padding=.08)
+    platform = model.add_kinematic(physics.SDFCollider(sdf, margin=.006), position=(5, 0, 1))
+    cells, side = 8, 9
+    vertices = [(x / cells - .5, y / cells - .5, 0) for y in range(side) for x in range(side)]
+    faces = []
+    for y in range(cells):
+        for x in range(cells):
+            i = y * side + x
+            faces.extend(((i, i + 1, i + side + 1), (i, i + side + 1, i + side)))
+    shell = model.add_shell(geom.TriangleMesh(vertices, faces), thickness=.006)
+    model.pin_vertices(shell, [0, side - 1, side * (side - 1), side * side - 1])
+
+    def drive(world):
+        world.set_rigid_state(moving, physics.Pose((.24, .18, .11)), linear_velocity=(0, 0, -.15))
+        world.set_kinematic_pose(platform, physics.Pose((-.26, -.01, -.04), (.12, 0, 0, .992774)),
+                                 linear_velocity=(0, 0, .1))
+        trace = []
+        for _ in range(12):
+            world.step(1 / 240, substeps=2)
+            trace.append((collision_rows(world), read(world.contact_force_tensor.view)))
+        return world_snapshot(world), trace
+
+    accelerated = model.compile(device, batch_size=2)
+    direct_scan = model.compile(device, solver=physics.AVBD(broad_phase=False), batch_size=2)
+    actual, trace = drive(accelerated)
+    expected, baseline = drive(direct_scan)
+    for group_a, group_b in zip(actual, expected):
+        require(all(isfinite(a) and isclose(a, b, rel_tol=.003, abs_tol=.001) for a, b in zip(group_a, group_b)),
+                f"broad phase changed the brute-force result by {max(abs(a-b) for a, b in zip(group_a, group_b)):.6g}")
+    peaks = [max(stats[env][1] for stats, _ in trace) for env in range(2)]
+    require(peaks[0] > peaks[1] > 0,
+            f"expected both environments to contact their floor and only one to hit the patch: {peaks}")
+    for (fast, forces), (slow, reference) in zip(trace, baseline):
+        for a, b in zip(fast, slow):
+            require(a[1:] == b[1:] and a[0] * 2 < b[0],
+                    f"expected fewer candidate tests and the same contacts: {a} versus {b}")
+        require(all(isclose(a, b, rel_tol=.003, abs_tol=.002) for a, b in zip(forces, reference)),
+                "broad phase changed the brute-force contact forces")
+    accelerated.reset()
+    require(drive(accelerated) == (actual, trace), "hierarchy traversal and contact lists changed replay")
+    print(f"Collision search passed: {trace[0][0][0][0]} candidates versus {baseline[0][0][0][0]}, {peaks[0]} peak contacts")
+
+
+def check_collision_overflow(device):
+    model = physics.Model()
+    model.add_static(physics.Plane())
+    settled = model.add_rigid(physics.Sphere(.12), mass=.4, position=(.55, 0, .12))
+    falling = model.add_rigid(physics.Sphere(.12), mass=.4, position=(0, 0, .5))
+    model.add_joint(physics.JointType.SLIDER, None, settled, anchor=(.55, 0, .12), axis=(1, 0, 0),
+                    settings=physics.JointSettings(stiffness=0, damping=0, angular_stiffness=0, angular_damping=0))
+    patch = geom.TriangleMesh([(3, 0, .3), (3.2, 0, .3), (3, .2, .3)], [(0, 1, 2)])
+    model.add_shell(patch, thickness=.008)
+    batch = 33
+    compact = model.compile(device, solver=physics.AVBD(contact_capacity=1), batch_size=batch)
+    reference = model.compile(device, batch_size=batch)
+
+    def initialize(world):
+        world.set_rigid_state(settled, physics.Pose((.55, 0, .12)), linear_velocity=(.4, 0, 0))
+        world.set_rigid_state(falling, physics.Pose((0, 0, .129)), linear_velocity=(0, 0, -.175), instance=batch - 1)
+        # The first substep has one contact. A second contact appears on a later substep in environment 32.
+
+    def complete_snapshot(world):
+        return world_snapshot(world), read(world.rigid_velocity(settled)), read(world.rigid_velocity(falling, batch - 1))
+
+    initialize(compact)
+    initialize(reference)
+    before = complete_snapshot(compact)
+    compact.submit(.06, substeps=3).wait()
+    stats = collision_rows(compact)
+    require(all(row[2:] == (0, 1) for row in stats[:-1]) and stats[-1][2:] == (1, 1),
+            f"overflow in one workgroup did not roll back the full batch: {stats}")
+    require(complete_snapshot(compact) == before, "failed step changed pose, velocity or force observations")
+    compact.submit(.02).wait()
+    require(complete_snapshot(compact) == before and collision_rows(compact) == stats,
+            "a queued step advanced or hid the failed batch before the storage was grown")
+    compact.reserve_contacts(4)
+    compact.submit(.06, substeps=3).wait()
+    reference.step(.06, substeps=3)
+    expected = complete_snapshot(reference)
+    require(complete_snapshot(compact) == expected and collision_rows(compact) == collision_rows(reference),
+            "explicit retry after growing the buffer disagrees with the reference step")
+
+    # Repeat through the blocking API, which retries internally. Exercise the recorded API before that retry.
+    automatic = model.compile(device, solver=physics.AVBD(contact_capacity=1), batch_size=batch)
+    initialize(automatic)
+    before_recording = complete_snapshot(automatic)
+    with direct.DrawScope(device) as frame:
+        automatic.record(frame, .06, substeps=3)
+        frame.submit().wait()
+    require(complete_snapshot(automatic) == before_recording and collision_rows(automatic)[0][3] == 1,
+            "recorded solve exposed a partially advanced world after overflow")
+    automatic.step(.06, substeps=3)
+    require(automatic.contact_capacity >= 2 and complete_snapshot(automatic) == expected,
+            "blocking solve failed to grow contact storage and replay the step")
+    print("Collision overflow passed: full batched rollback, recorded rollback and synchronous retry")
+
+
 def check_forward(device):
     radius = .14
     lower, upper = -.4, 1.15
@@ -384,6 +503,8 @@ def main():
     device = direct.Device(graphics=args.case == "forward", validation=True, adapter=args.adapter)
     if args.case == "forward":
         check_forward(device)
+        check_collision_search(device)
+        check_collision_overflow(device)
         return
 
     ordinal = device.cuda_sharing.device_index if args.cuda else None

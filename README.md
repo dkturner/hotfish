@@ -240,7 +240,7 @@ VK_DRIVER_FILES="$software_vulkan" python -I tests/release_checks.py physics tor
 VK_DRIVER_FILES="$software_vulkan" python -I tests/release_checks.py physics tensorflow --version "$version"
 ```
 
-The forward case runs twice for five simulated seconds with a 1/360 s substep. It checks sustained floor contact, settling at a joint limit, replay within `2e-5` after resetting one environment, and batched GPU feedback through joint and contact force tensors. The framework cases compare gradients with centered finite differences for a wheel on plane and SDF floors and for two-way rigid contact against an elastic shell and solid. The coupled cases check motor, friction, and elastic stiffness gradients over 24 steps at 1/600 s per step. Grazing contact and changes in the closest feature can make finite differences sensitive to step size.
+The forward case checks five-second replay, sustained floor contact, joint limits, and batched GPU feedback. It compares accelerated rigid and deformable contact with a direct scan, then forces a late-substep overflow to verify batched rollback and retry. The framework cases compare gradients with centered finite differences for a wheel on plane and SDF floors and for two-way rigid contact against an elastic shell and solid. The coupled cases check motor, friction, and elastic stiffness gradients over 24 steps at 1/600 s per step. Grazing contact and changes in the closest feature can make finite differences sensitive to step size.
 
 Run the same gradients and a headless CUDA feedback loop on an NVIDIA Vulkan and CUDA device with GPU-enabled framework builds. Pass `--adapter UUID` to select a device on a multi-GPU system.
 
