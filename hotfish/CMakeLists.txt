@@ -138,6 +138,7 @@ target_link_libraries(hotfish
         SPIRV
         nlohmann_json::nlohmann_json
         manifold
+        libzstd_static
 )
 add_dependencies(hotfish spv_shaders ${file_embed_SOURCES})
 
@@ -189,6 +190,7 @@ configure_file("${PROJECT_SOURCE_DIR}/extern/VulkanMemoryAllocator/LICENSE.txt"
     "${hotfish_notice_dir}/VulkanMemoryAllocator-LICENSE.txt" COPYONLY)
 configure_file("${PROJECT_SOURCE_DIR}/extern/stb/LICENSE" "${hotfish_notice_dir}/stb-LICENSE.txt" COPYONLY)
 configure_file("${PROJECT_SOURCE_DIR}/extern/dlpack/LICENSE" "${hotfish_notice_dir}/DLPack-LICENSE.txt" COPYONLY)
+configure_file("${zstd_SOURCE_DIR}/LICENSE" "${hotfish_notice_dir}/Zstandard-LICENSE.txt" COPYONLY)
 if(json_SOURCE_DIR)
     configure_file("${json_SOURCE_DIR}/LICENSE.MIT" "${hotfish_notice_dir}/nlohmann-json-LICENSE.txt" COPYONLY)
 endif()

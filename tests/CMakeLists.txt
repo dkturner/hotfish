@@ -31,7 +31,8 @@ endforeach()
 
 target_link_libraries(blender_tests PRIVATE glm::glm)
 target_compile_definitions(blender_tests PRIVATE
-    HOTFISH_BLENDER_TEST_ASSET="${PROJECT_SOURCE_DIR}/../samples/basic-male-cc.blend")
+    HOTFISH_BLENDER_TEST_ASSET="${PROJECT_SOURCE_DIR}/../samples/basic-male-cc.blend"
+    HOTFISH_BLENDER_5_TEST_ASSET="${CMAKE_CURRENT_SOURCE_DIR}/assets/blender/textured.blend")
 
 target_compile_definitions(canvas_tests PRIVATE
     HOTFISH_CANVAS_TEST_ASSETS="${PROJECT_SOURCE_DIR}/../samples"

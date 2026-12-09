@@ -16,30 +16,39 @@ class GeneratedTechnique final : public Technique {
 public:
     GeneratedTechnique(Scene* scene, const ShaderDef& def, const PipelineConfiguration& config,
                        const ShaderDef* fallback = nullptr)
-        : Technique(scene, def, config), originalFragment(shader(ShaderType::fragment)),
-          fragmentSource(source(def, config)), solidSource(fallback ? source(*fallback, config) : std::string{}) {}
+        : Technique(scene, def, config), originalVertex(shader(ShaderType::vertex)),
+          originalFragment(shader(ShaderType::fragment)), vertexSource(source(def, config, ShaderType::vertex)),
+          fragmentSource(source(def, config, ShaderType::fragment)),
+          solidSource(fallback ? source(*fallback, config, ShaderType::fragment) : std::string{}) {}
 
-    std::optional<Shader> fallbackFragment(const IVulkanDevice& device, size_t textureCount) const {
-        const bool solid = !device.features.fragmentShaderBarycentric && !solidSource.empty();
+    std::optional<Shader> fallbackShader(const IVulkanDevice& device, size_t textureCount, ShaderType stage) const {
+        const bool vertex = stage == ShaderType::vertex;
+        if (vertex && vertexSource.find("#define HOTFISH_VERTEX_TEXTURES\n") == std::string::npos)
+            return std::nullopt;
+        const bool solid = !vertex && !device.features.fragmentShaderBarycentric && !solidSource.empty();
         if (!solid && device.features.runtimeDescriptorArray && device.features.sampledImageArrayDynamicIndexing)
             return std::nullopt;
-        const auto& current = shader(ShaderType::fragment);
-        if (current.sizeBytes() != originalFragment.sizeBytes() ||
-            std::memcmp(current.data(), originalFragment.data(), current.sizeBytes()) != 0)
+        const auto& current = shader(stage);
+        const auto& original = vertex ? originalVertex : originalFragment;
+        if (current.sizeBytes() != original.sizeBytes() ||
+            std::memcmp(current.data(), original.data(), current.sizeBytes()) != 0)
             return std::nullopt;
-        return _compileSceneFragment(solid ? solidSource : fragmentSource, device, textureCount);
+        const auto& glsl = vertex ? vertexSource : (solid ? solidSource : fragmentSource);
+        return _compileSceneShader(glsl, device, textureCount, stage);
     }
 
 private:
+    Shader originalVertex;
     Shader originalFragment;
+    std::string vertexSource;
     std::string fragmentSource;
     std::string solidSource;
 
-    static std::string source(const ShaderDef& def, const PipelineConfiguration& config) {
+    static std::string source(const ShaderDef& def, const PipelineConfiguration& config, ShaderType type) {
         for (const auto& stage : def.stages)
-            if (stage.type == ShaderStageDef::fragmentShader)
+            if (ShaderType(stage.type) == type)
                 return stage.bind(config).glsl();
-        throw std::logic_error("generated technique has no fragment shader");
+        throw std::logic_error("generated technique is missing a shader stage");
     }
 };
 
@@ -167,9 +176,14 @@ Technique* Scene::addTechnique(const ShaderDef& definition, const PipelineConfig
 
 }  // namespace hotfish::scene
 
-std::optional<hotfish::Shader> _fallbackSceneFragment(
-    const Technique& technique, const IVulkanDevice& device, size_t textureCount) {
+Technique* _addImportedTechnique(Scene& scene, const shader::ShaderDef& definition,
+                                 const shader::PipelineConfiguration& configuration) {
+    return scene.add<hotfish::scene::GeneratedTechnique>(definition, configuration);
+}
+
+std::optional<hotfish::Shader> _fallbackSceneShader(
+    const Technique& technique, const IVulkanDevice& device, size_t textureCount, hotfish::ShaderType stage) {
     if (const auto* generated = dynamic_cast<const hotfish::scene::GeneratedTechnique*>(&technique))
-        return generated->fallbackFragment(device, textureCount);
+        return generated->fallbackShader(device, textureCount, stage);
     return std::nullopt;
 }

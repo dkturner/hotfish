@@ -178,7 +178,7 @@ if report:
 
 The plane equation is `dot(normal, point) = offset`. `split_by_plane()` returns the capped positive and negative edits in that order. `clip_by_plane()` keeps just the capped positive side. New caps have planar UVs and a Boolean `cap` face attribute. Use the same operations in C++ with `validateSolid()`, `orientSolid()`, `connectedComponents()`, `signedVolume()`, `splitByPlane()`, and `clipByPlane()`.
 
-Source builds fetch a pinned Manifold release for the Boolean kernel. For an offline build, set the CMake variable `FETCHCONTENT_SOURCE_DIR_MANIFOLD` to a local checkout of the pinned version.
+Source builds fetch pinned releases of Manifold for mesh Booleans and Zstandard for Blender import. For offline builds, point `FETCHCONTENT_SOURCE_DIR_MANIFOLD` and `FETCHCONTENT_SOURCE_DIR_ZSTD` at local checkouts of the pinned versions.
 
 ## Signed distance fields
 

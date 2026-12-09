@@ -69,6 +69,9 @@ vec4 sampleSceneTexture(int index, vec2 uv) {
 #endif
 }
 
+float alphaDitherThreshold(vec2 pixel) {
+    return fract(52.9829189 * fract(dot(floor(pixel), vec2(0.06711056, 0.00583715))));
+}
 
 float phongShading(vec4 material, vec3 eyeDir, vec3 lightDir, vec3 normal) {
     vec3 refl = 2 * dot(normal, lightDir) * normal - lightDir;

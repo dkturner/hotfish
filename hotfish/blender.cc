@@ -9,9 +9,13 @@
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/quaternion.hpp>
 #include <glm/gtc/type_ptr.hpp>
+#include <zstd.h>
 #include <array>
+#include <charconv>
 #include <cstring>
 #include <fstream>
+#include <limits>
+#include <span>
 #include <sstream>
 #include <iomanip>
 
@@ -21,6 +25,9 @@ namespace h = hotfish;
 namespace s = hotfish::scene;
 namespace g = hotfish::geom;
 namespace f = hotfish::shader;
+
+s::Technique* _addImportedTechnique(s::Scene& scene, const f::ShaderDef& definition,
+                                    const f::PipelineConfiguration& configuration);
 
 struct BlenderType;
 
@@ -48,7 +55,7 @@ int product(const TList& list) {
     return p;
 }
 
-static std::array<const char*, 16> primitiveTypenames = {
+static constexpr std::array<std::string_view, 16> primitiveTypenames = {
     "void", "bool", "char", "uchar", "int8_t",  "uint8_t",  "short", "ushort",
     "int",  "uint", "long", "ulong", "int64_t", "uint64_t", "float", "double"};
 
@@ -167,34 +174,24 @@ class BlenderList;
 class BlenderArray;
 class BlenderFile;
 
+static std::string blendString(std::span<const char> bytes) {
+    if (bytes.empty()) return {};
+    const auto* end = static_cast<const char*>(std::memchr(bytes.data(), 0, bytes.size()));
+    return std::string(bytes.data(), end ? end : bytes.data() + bytes.size());
+}
+
 class BlenderObject {
    public:
     class FieldValue {
        public:
-        std::string str() const {
-            if (m_field == nullptr)
-                return std::string();
-            if (m_field->indirection > 0) {
-                if (m_field->type->primitiveType == bdChar) {
-                    if (m_data == nullptr)
-                        return std::string();
-                    return std::string(reinterpret_cast<const char*>(m_data));
-                }
-                return std::string("*") + m_field->type->name + "=" + ptrToHex(m_data);
-            }
-            if (m_field->shape.size() == 1 && m_field->type->primitiveType == bdChar)
-                return std::string(reinterpret_cast<const char*>(m_data));
-            if (m_field->shape.size() > 0) return arrayStr(m_field, m_data);
-            if (m_field->type->primitiveType > 0)
-                return primitiveStr(m_field->type, m_data);
-            return std::string("<") + m_field->type->name + ">";
-        }
+        std::string str() const;
 
         operator std::string() const { return str(); }
         operator BlenderObject();
         operator BlenderArray();
         operator BlenderList();
         operator int() const {
+            if (!m_field) throw std::runtime_error("Missing Blender integer field");
             return primitiveInt(m_field->type, m_data);
         }
         float asFloat() const {
@@ -230,7 +227,7 @@ class BlenderObject {
 
         template <typename T>
         const T* asArray() const {
-            if (m_field->indirection == 0) return nullptr;
+            if (!m_field || m_field->indirection != 0 || m_field->shape.size() != 1) return nullptr;
             return reinterpret_cast<const T*>(m_data);
         }
 
@@ -309,8 +306,9 @@ class BlenderObject {
         AttributesView(const BlenderObject* object): obj(object) {}
     };
 
-    BlenderObject(const BlenderFile* file, const BlenderType* type, const char* baseData, int arraySize)
-        : m_file(file), m_type(type), m_baseData(baseData), m_arraySize(arraySize) {}
+    BlenderObject(const BlenderFile* file, const BlenderType* type, const char* baseData,
+                  int arraySize, size_t byteSize)
+        : m_file(file), m_type(type), m_baseData(baseData), m_arraySize(arraySize), m_byteSize(byteSize) {}
 
     BlenderObject(): m_file(nullptr), m_type(nullptr), m_baseData(nullptr), m_arraySize(0) {}
 
@@ -349,7 +347,7 @@ class BlenderObject {
     const BlenderType* type() const { return m_type; }
 
     inline bool isType(std::string_view typeName) const {
-        return typeName.compare(m_type->name) == 0;
+        return m_type && typeName == m_type->name;
     }
 
     inline bool isNull() const {
@@ -374,7 +372,7 @@ class BlenderObject {
     }
 
     inline const void* objPtr() const { return m_baseData; }
-    inline const char* rawData() const { return m_baseData; }
+    std::span<const char> bytes() const { return {m_baseData, m_byteSize}; }
 
     static const BlenderObject Null;
 
@@ -385,6 +383,7 @@ class BlenderObject {
     const BlenderType* m_type;
     const char* m_baseData;
     int m_arraySize;
+    size_t m_byteSize = 0;
 };
 
 const BlenderObject::FieldValue BlenderObject::FieldValue::Null = BlenderObject::FieldValue();
@@ -457,7 +456,10 @@ public:
     BlenderObject operator[] (int index) {
         if (index < 0 || index >= obj.m_arraySize)
             throw std::out_of_range("bad index");
-        return BlenderObject(obj.m_file, field->type, obj.m_baseData + index * field->type->size, 1);
+        const size_t stride = field->type->size;
+        if ((index + size_t(1)) * stride > obj.m_byteSize)
+            throw std::runtime_error("Truncated Blender array data");
+        return BlenderObject(obj.m_file, field->type, obj.m_baseData + index * stride, 1, stride);
     }
 
     inline bool isNull() const {
@@ -538,6 +540,7 @@ public:
 BlenderArray BlenderArray::Null;
 
 BlenderObject::FieldValue::operator BlenderArray() {
+    if (!m_field) return BlenderArray::Null;
     BlenderObject obj = *this;
     return BlenderArray(m_field, obj);
 }
@@ -616,17 +619,81 @@ inline void swapEndianArray(char* data, int size) {
         swapEndian(*(typed+i));
 }
 
-struct Header {
-    char magic[7];
-    char pointerSize;
-    char byteOrder;
-    char version[3];
+class BlendInput {
+public:
+    explicit BlendInput(std::istream& stream) : stream(stream) {
+        refill();
+        constexpr unsigned char zstdMagic[] = {0x28, 0xb5, 0x2f, 0xfd};
+        if (input.size >= sizeof(zstdMagic) &&
+            std::memcmp(encoded.data(), zstdMagic, sizeof(zstdMagic)) == 0) {
+            decoder.reset(ZSTD_createDCtx());
+            if (!decoder) throw std::bad_alloc();
+        } else if (input.size >= 2 && static_cast<unsigned char>(encoded[0]) == 0x1f &&
+                   static_cast<unsigned char>(encoded[1]) == 0x8b) {
+            throw std::runtime_error("Legacy gzip-compressed Blender files must be decompressed before import");
+        }
+    }
+
+    void read(std::span<char> destination, const char* error) {
+        while (!destination.empty()) {
+            if (available.empty() && !readChunk()) throw std::runtime_error(error);
+            auto count = std::min(available.size(), destination.size());
+            std::memcpy(destination.data(), available.data(), count);
+            destination = destination.subspan(count);
+            available = available.subspan(count);
+        }
+    }
+
+    void finish() {
+        if (decoder && (!available.empty() || readChunk()))
+            throw std::runtime_error("Unexpected data after the Blender end block");
+    }
+
+private:
+    std::istream& stream;
+    std::array<char, 65536> encoded;
+    std::array<char, 65536> decoded;
+    std::unique_ptr<ZSTD_DCtx, decltype(&ZSTD_freeDCtx)> decoder{nullptr, ZSTD_freeDCtx};
+    ZSTD_inBuffer input{};
+    std::span<const char> available;
+    size_t frameRemaining = 0;
+
+    void refill() {
+        stream.read(encoded.data(), encoded.size());
+        if (stream.bad() || (stream.fail() && !stream.eof()))
+            throw std::runtime_error("Could not read Blender file");
+        input = {encoded.data(), static_cast<size_t>(stream.gcount()), 0};
+    }
+
+    bool readChunk() {
+        if (!decoder) {
+            if (input.pos == input.size && !stream.eof()) refill();
+            available = {encoded.data() + input.pos, input.size - input.pos};
+            input.pos = input.size;
+            return !available.empty();
+        }
+
+        ZSTD_outBuffer output{decoded.data(), decoded.size(), 0};
+        while (output.pos == 0) {
+            if (input.pos == input.size && !stream.eof()) refill();
+            if (input.pos == input.size && frameRemaining == 0) return false;
+            frameRemaining = ZSTD_decompressStream(decoder.get(), &output, &input);
+            if (ZSTD_isError(frameRemaining))
+                throw std::runtime_error(std::string("Invalid compressed Blender file: ") +
+                                         ZSTD_getErrorName(frameRemaining));
+            if (output.pos == 0 && input.pos == input.size && stream.eof() && frameRemaining != 0)
+                throw std::runtime_error("Truncated compressed Blender file");
+        }
+        available = {decoded.data(), output.pos};
+        return true;
+    }
 };
 
 struct TypedPtr {
     const BlenderType* type;
     int arraySize;
     char* data;
+    size_t byteSize;
 };
 
 struct Block {
@@ -645,22 +712,40 @@ class BlenderFile {
     std::vector<BlenderObject> rootObjects;
 
     BlenderFile(std::istream& stream) {
-        Header header;
-        stream.read(reinterpret_cast<char*>(&header), sizeof(Header));
-        if (stream.gcount() < sizeof(Header) || std::strncmp(header.magic, "BLENDER", 7) != 0)
+        BlendInput input(stream);
+        std::array<char, 17> header;
+        input.read(std::span(header).first(12), "Truncated Blender file header");
+        if (std::string_view(header.data(), 7) != "BLENDER")
             throw std::runtime_error("Not a valid Blender file");
-        endianSwap = is_big_endian() != (header.byteOrder == 'V');
-        ptr32bit = (header.pointerSize == '_');
+        largeBlocks = header[7] != '-' && header[7] != '_';
+        int endianOffset = 8;
+        if (largeBlocks) {
+            if (std::string_view(header.data() + 7, 5) != "17-01")
+                throw std::runtime_error("Unsupported Blender file header format");
+            input.read(std::span(header).subspan(12), "Truncated Blender file header");
+            endianOffset = 12;
+        }
+        const char endian = header[endianOffset];
+        const auto version = std::span(header).subspan(endianOffset + 1, largeBlocks ? 4 : 3);
+        if ((endian != 'v' && (endian != 'V' || largeBlocks)) ||
+            !std::ranges::all_of(version, [](char ch) { return ch >= '0' && ch <= '9'; }))
+            throw std::runtime_error("Invalid Blender file header");
+        endianSwap = is_big_endian() != (endian == 'V');
+        ptr32bit = header[7] == '_';
         if (ptr32bit)
             ptr32Map.push_back(nullptr);
         //descr = std::make_unique<std::ofstream>("bmap.xml");
         //*descr << "<blender>";
-        readBlocks(stream);
+        readBlocks(input);
         if (globBlock == blocks.end())
             throw std::runtime_error("No globals block in Blender file");
         if (sdnaBlock == blocks.end())
             throw std::runtime_error("No type information in Blender file");
         readTypes();
+        for (const auto& block : blocks) {
+            if (block.type >= structTypes.size())
+                throw std::runtime_error("Invalid Blender block type index");
+        }
         for (auto it : idBlocks) decodeBlock(it);
         globals = decodeBlock(globBlock);
         //*descr << "</blender>";
@@ -689,16 +774,18 @@ class BlenderFile {
             int arraySize = product(asField->shape);
             if (arraySize != typed->arraySize)
                 throw std::runtime_error("cast reinterprets array length");
-            return BlenderObject(this, asField->type, typed->data, arraySize);
+            return BlenderObject(this, asField->type, typed->data, arraySize, typed->byteSize);
         }
-        return BlenderObject(this, typed->type, typed->data, typed->arraySize);
+        return BlenderObject(this, typed->type, typed->data, typed->arraySize, typed->byteSize);
     }
 
    private:
     using blkit = std::list<Block>::iterator;
     bool endianSwap;
     bool ptr32bit;
+    bool largeBlocks;
     std::list<Block> blocks;
+    std::unordered_map<uint64_t, blkit> blocksByAddress;
     std::list<TypedPtr> virtualBlocks;
     std::vector<blkit> idBlocks;
     blkit sdnaBlock;
@@ -722,176 +809,186 @@ class BlenderFile {
                 r[i] = *(--d);
             return result;
         } else {
-            return *reinterpret_cast<const T*>(data);
+            T result;
+            std::memcpy(&result, data, sizeof(T));
+            return result;
         }
     }
 
-    void readBlocks(std::istream& stream) {
+    size_t pointerSize() const { return ptr32bit ? 4 : 8; }
+    friend class BlenderArray;
+
+    void readBlocks(BlendInput& input) {
         globBlock = blocks.end();
         sdnaBlock = blocks.end();
-        char scratch[4];
-        while (!stream.eof()) {
-            auto it = blocks.emplace(blocks.end());
-            Block& blk = *it;
-            stream.read(blk.code, 4);
-            if (descr) { *descr << "<block code='" << blk.code[0] << blk.code[1]; if(blk.code[2]) *descr << blk.code[2] << blk.code[3]; }
-            if (code_is(blk.code, "ENDB")) {
-                if (descr) *descr << "'/>" << std::endl;
+        std::array<char, 32> header;
+        std::array<char, 65536> chunk;
+        const size_t headerSize = largeBlocks ? 32 : (ptr32bit ? 20 : 24);
+        while (true) {
+            input.read(std::span(header).first(headerSize), "Truncated Blender block header or missing end block");
+            if (code_is(header.data(), "ENDB")) {
+                input.finish();
                 return;
             }
-            read_binary(stream, blk.size);
-            if (ptr32bit) {
-                uint32_t addressShort;
-                read_binary(stream, addressShort);
-                if (endianSwap)
-                    swapEndian(addressShort);
-                blk.address = addressShort;
+            auto it = blocks.emplace(blocks.end());
+            Block& blk = *it;
+            std::memcpy(blk.code, header.data(), sizeof(blk.code));
+            uint64_t size;
+            uint64_t count;
+            if (largeBlocks) {
+                blk.type = fetch<uint32_t>(header.data() + 4);
+                blk.address = fetch<uint64_t>(header.data() + 8);
+                size = fetch<uint64_t>(header.data() + 16);
+                count = fetch<uint64_t>(header.data() + 24);
             } else {
-                read_binary(stream, blk.address);
-                if (endianSwap)
-                    swapEndian(blk.address);
+                size = fetch<uint32_t>(header.data() + 4);
+                blk.address = ptr32bit ? fetch<uint32_t>(header.data() + 8)
+                                      : fetch<uint64_t>(header.data() + 8);
+                blk.type = fetch<uint32_t>(header.data() + headerSize - 8);
+                count = fetch<uint32_t>(header.data() + headerSize - 4);
             }
-            read_binary(stream, blk.type);
-            read_binary(stream, blk.count);
-            if (endianSwap) {
-                swapEndian(blk.size);
-                swapEndian(blk.type);
-                swapEndian(blk.count);
-            }
-            if (descr) {
-                *descr << "' size='" << blk.size;
-                *descr << "' address='" << std::hex << blk.address << std::dec;
-                *descr << "' type='" << blk.type << "' count='" << blk.count << "'/>" << std::endl;
-            }
+            if (size > std::numeric_limits<int>::max() || count > std::numeric_limits<int>::max())
+                throw std::runtime_error("Blender block exceeds the supported size or element count");
+            if (size > std::numeric_limits<uint64_t>::max() - blk.address)
+                throw std::runtime_error("Invalid Blender block address range");
+            blk.size = static_cast<uint32_t>(size);
+            blk.count = static_cast<uint32_t>(count);
             if (code_is(blk.code, "DNA1"))
                 sdnaBlock = it;
             if (code_is(blk.code, "GLOB"))
                 globBlock = it;
             if (blk.code[2] == 0 && blk.code[3] == 0)
                 idBlocks.push_back(it);
-            blk.data.resize(blk.size);
-            stream.read(blk.data.data(), blk.size);
-            //if ((blk.size & 3) != 0)
-            //    stream.read(scratch, 4 - (blk.size & 3));
+            while (blk.data.size() < blk.size) {
+                auto length = std::min(chunk.size(), blk.size - blk.data.size());
+                input.read(std::span(chunk).first(length), "Truncated Blender block data");
+                blk.data.insert(blk.data.end(), chunk.data(), chunk.data() + length);
+            }
             blk.decoded.type = nullptr;
             blk.decoded.arraySize = blk.count;
             blk.decoded.data = blk.data.data();
+            blk.decoded.byteSize = blk.size;
+            if (blk.address != 0) blocksByAddress.try_emplace(blk.address, it);
         }
     }
 
     const char* parseDecl(const std::string& decl, BlenderField* field) {
-        if (decl[decl.size() - 1] == ')') {
-            // function pointer
+        if (decl.empty()) throw std::runtime_error("Empty Blender field declaration");
+        if (decl.back() == ')') {
             field->indirection = 1;
             return decl.data();
         }
-        while (field->indirection < decl.size() &&
-               decl[field->indirection] == '*')
-            ++field->indirection;
-        int r = decl.size() - 1;
-        while (r >= 0 && decl[r] == ']') {
-            int l;
-            for (l = r - 1; l >= 0 && decl[l] != '['; --l);
-            int s = 0;
-            for (int i = l + 1; i < r; ++ i)
-                s = s * 10 + decl[i] - '0';
-            field->shape.insert(field->shape.begin(), s);
-            r = l - 1;
+        const auto first = decl.find_first_not_of('*');
+        if (first == std::string::npos)
+            throw std::runtime_error("Invalid Blender field declaration");
+        field->indirection = static_cast<int>(first);
+        auto end = decl.size();
+        while (end > first && decl[end - 1] == ']') {
+            auto open = decl.rfind('[', end - 1);
+            if (open == std::string::npos || open <= first)
+                throw std::runtime_error("Invalid Blender array declaration");
+            int dimension = 0;
+            const char* last = decl.data() + end - 1;
+            auto parsed = std::from_chars(decl.data() + open + 1, last, dimension);
+            if (parsed.ec != std::errc{} || parsed.ptr != last || dimension <= 0)
+                throw std::runtime_error("Invalid Blender array dimension");
+            field->shape.insert(field->shape.begin(), dimension);
+            end = open;
         }
-        if (field->indirection > 0 || field->shape.size() > 0) {
-            memberNames.push_back(decl.substr(field->indirection, r - field->indirection + 1));
-            return memberNames.back().data();
-        }
+        if (first != 0 || end != decl.size())
+            return memberNames.emplace_back(decl.substr(first, end - first)).data();
         return decl.data();
     }
 
-    int fieldSize(BlenderField* field) {
-        int size = field->type->size;
-        if (field->indirection > 0)
-            size = ptr32bit ? 4 : 8;
-        for (int i = 0; i < field->shape.size(); ++ i)
-            size *= field->shape[i];
-        return size;
+    int fieldSize(const BlenderField& field) const {
+        int elements = 1;
+        for (int dimension : field.shape) {
+            if (dimension > std::numeric_limits<int>::max() / elements)
+                throw std::runtime_error("Blender field has too many array elements");
+            elements *= dimension;
+        }
+        const int stride = field.indirection > 0 ? (ptr32bit ? 4 : 8) : field.type->size;
+        if (stride > std::numeric_limits<int>::max() / elements)
+            throw std::runtime_error("Blender field exceeds the supported size");
+        return stride * elements;
     }
 
     void readTypes() {
-        Block& block = *sdnaBlock;
-        char* ptr = block.data.data() + 8;
-        uint32_t namesLen = fetch<uint32_t>(ptr);
-        ptr += 4;
-        int count = 0;
-        names.resize(namesLen);
-        for (int i = 0; i < namesLen; ++ i) {
-            names[i] = std::string(ptr);
-            count += names[i].size() + 1;
-            ptr += names[i].size() + 1;
-        }
-        if ((count & 3) != 0) ptr += 4 - (count & 3);
-        count = count & (~3);
-        if (!code_is(ptr, "TYPE"))
-            throw new std::runtime_error("unexpected data in Blender SDNA record");
-        ptr += 4;
-        uint32_t typesLen = fetch<uint32_t>(ptr);
-        ptr += 4;
-        typeNames.resize(typesLen);
-        for (int i = 0; i < typesLen; ++i) {
-            typeNames[i] = std::string(ptr);
-            count += typeNames[i].size() + 1;
-            ptr += typeNames[i].size() + 1;
-            for (int j = 0; j < primitiveTypenames.size(); ++j)
-                if (primitiveTypenames[j] == typeNames[i])
-                    primitiveTypenames[j] = typeNames[i].data();
-        }
-        if ((count & 3) != 0) ptr += 4 - (count & 3);
-        count = count & (~3);
-        if (!code_is(ptr, "TLEN"))
-            throw new std::runtime_error(
-                "unexpected data in Blender SDNA record");
-        ptr += 4;
-        for (int i = 0; i < typesLen; ++ i) {
-            auto typeLen = fetch<uint16_t>(ptr);
-            types.emplace(typeNames[i].data(), BlenderType {
-                .name = typeNames[i].data(),
-                .size = typeLen
-            });
-            ptr += 2;
-            count += 2;
-        }
-        if ((count & 3) != 0) ptr += 4 - (count & 3);
-        count = count & (~3);
-        if (!code_is(ptr, "STRC"))
-            throw new std::runtime_error(
-                "unexpected data in Blender SDNA record");
-        ptr += 4;
-        uint32_t structsLen = fetch<uint32_t>(ptr);
-        ptr += 4;
-        structTypes.resize(structsLen);
-        for (int i = 0; i < structsLen; ++ i) {
-            auto typeIdx = fetch<uint16_t>(ptr);
-            structTypes[i] = typeIdx;
-            const char* typeName = typeNames[typeIdx].data();
-            auto nFields = fetch<uint16_t>(ptr+2);
-            BlenderType& typeDecl = types[typeName];
-            ptr += 4;
-            typeDecl.fields.resize(nFields);
-            for (int j = 0; j < nFields; ++ j) {
-                auto fieldTypeIdx = fetch<uint16_t>(ptr);
-                const char* fieldTypeName = typeNames[fieldTypeIdx].data();
-                auto fieldNameIdx = fetch<uint16_t>(ptr + 2);
-                const std::string& decl = names[fieldNameIdx];
-                BlenderField field {};
-                field.decl = decl.data();
-                field.type = &types[fieldTypeName];
-                field.name = parseDecl(decl, &field);
-                field.totalSize = fieldSize(&field);
-                typeDecl.fields[j] = std::move(field);
-                ptr += 4;
+        const auto bytes = std::span<const char>(sdnaBlock->data);
+        size_t offset = 0;
+        auto take = [&](size_t count) {
+            if (count > bytes.size() - offset)
+                throw std::runtime_error("Truncated Blender SDNA record");
+            const char* data = bytes.data() + offset;
+            offset += count;
+            return data;
+        };
+        auto tag = [&](const char* expected) {
+            if (!code_is(take(4), expected))
+                throw std::runtime_error("Unexpected section in Blender SDNA record");
+        };
+        auto align = [&] { take((4 - offset % 4) % 4); };
+        auto readNames = [&](std::vector<std::string>& output) {
+            auto count = fetch<uint32_t>(take(4));
+            if (count > bytes.size() - offset)
+                throw std::runtime_error("Invalid string count in Blender SDNA record");
+            output.reserve(count);
+            for (uint32_t i = 0; i < count; ++i) {
+                const char* start = bytes.data() + offset;
+                const auto* end = static_cast<const char*>(std::memchr(start, 0, bytes.size() - offset));
+                if (!end)
+                    throw std::runtime_error("Unterminated string in Blender SDNA record");
+                output.emplace_back(start, end);
+                offset += end - start + 1;
             }
+            align();
+        };
+
+        tag("SDNA");
+        tag("NAME");
+        readNames(names);
+        tag("TYPE");
+        readNames(typeNames);
+        tag("TLEN");
+        for (const auto& name : typeNames) {
+            const auto primitive = std::ranges::find(primitiveTypenames, name);
+            types.emplace(name.data(), BlenderType{
+                .name = name.data(),
+                .size = fetch<uint16_t>(take(2)),
+                .primitiveType = primitive == primitiveTypenames.end() ? bdVoid :
+                    static_cast<int>(primitive - primitiveTypenames.begin())
+            });
         }
-        for (auto it = types.begin(); it != types.end(); ++it) {
-            for (int i = 0; i < primitiveTypenames.size(); ++i) {
-                if (it->first == primitiveTypenames[i])
-                    it->second.primitiveType = i;
+        align();
+        tag("STRC");
+        auto structCount = fetch<uint32_t>(take(4));
+        if (structCount > (bytes.size() - offset) / 4)
+            throw std::runtime_error("Invalid structure count in Blender SDNA record");
+        structTypes.reserve(structCount);
+        for (uint32_t i = 0; i < structCount; ++i) {
+            auto typeIdx = fetch<uint16_t>(take(2));
+            auto fieldCount = fetch<uint16_t>(take(2));
+            if (typeIdx >= typeNames.size() || fieldCount > (bytes.size() - offset) / 4)
+                throw std::runtime_error("Invalid structure definition in Blender SDNA record");
+            structTypes.push_back(typeIdx);
+            auto& type = types.at(typeNames[typeIdx].data());
+            type.fields.reserve(fieldCount);
+            int remaining = type.size;
+            for (uint16_t j = 0; j < fieldCount; ++j) {
+                auto fieldTypeIdx = fetch<uint16_t>(take(2));
+                auto fieldNameIdx = fetch<uint16_t>(take(2));
+                if (fieldTypeIdx >= typeNames.size() || fieldNameIdx >= names.size())
+                    throw std::runtime_error("Invalid field index in Blender SDNA record");
+                const auto& decl = names[fieldNameIdx];
+                BlenderField field{};
+                field.decl = decl.data();
+                field.type = &types.at(typeNames[fieldTypeIdx].data());
+                field.name = parseDecl(decl, &field);
+                field.totalSize = fieldSize(field);
+                if (field.totalSize > remaining)
+                    throw std::runtime_error(std::string("Invalid field layout for Blender type ") + type.name);
+                remaining -= field.totalSize;
+                type.fields.push_back(std::move(field));
             }
         }
     }
@@ -902,6 +999,16 @@ class BlenderFile {
         if (blk.type == 0) {
             if (refField == nullptr)
                 return BlenderObject::Null;
+            if (refField->indirection > 1) {
+                if (blk.size % pointerSize() != 0)
+                    throw std::runtime_error("Invalid Blender pointer array size");
+                const int count = blk.size / pointerSize();
+                blk.decoded.type = refField->type;
+                blk.decoded.arraySize = count;
+                char* data = blk.data.data();
+                decodeObjectPtrs(data, nullptr, count);
+                return BlenderObject(this, refField->type, blk.data.data(), count, blk.size);
+            }
             // infer type from referring field
             if (refField->type->primitiveType > 0) {
                 if (endianSwap) {
@@ -912,29 +1019,21 @@ class BlenderFile {
                     else if (refField->type->size == 2)
                         swapEndianArray<uint16_t>(blk.data.data(), blk.size);
                 }
-                return BlenderObject(this, refField->type, blk.data.data(), blk.count);
+                blk.decoded.type = refField->type;
+                return BlenderObject(this, refField->type, blk.data.data(), blk.count, blk.size);
             } else {
-                if (refField->indirection < 2 && refField->shape.size() > 0)
+                if (!refField->shape.empty())
                     throw std::runtime_error("pointer to array not implemented");
-                if (refField->indirection > 1) {
-                    // field is pointer-to-pointer, so block represents a pointer
-                    if (blk.size != (ptr32bit ? 4 : 8))
-                        throw std::runtime_error("pointer indirection block of unexpected size");
-                    if (blk.decoded.type == nullptr) {
-                        // todo: should really provide dereferenced type
-                        blk.decoded.type = refField->type;
-                        char* data = blk.data.data();
-                        decodeObjectPtr(data, nullptr);
-                    }
-                    return BlenderObject(this, refField->type, blk.data.data(), blk.count);
-                }
                 type = refField->type;
             }
         } else {
             type = &types[typeNames[structTypes[blk.type]].data()];
         }
-        if (type->size != 0 && blk.size != type->size * blk.count)
-            throw std::runtime_error("block size doesn't match type size");
+        if (type->size != 0 && blk.size != uint64_t(type->size) * blk.count)
+            throw std::runtime_error(std::string("Invalid Blender block size for ") + type->name +
+                                     " (" + std::to_string(blk.size) + " bytes for " +
+                                     std::to_string(blk.count) + " elements of size " +
+                                     std::to_string(type->size) + ")");
         if (blk.decoded.type == nullptr) {
             if (blk.code[2] == 0 && blk.code[3] == 0)
                 curLibElem.push_back(blkIt);
@@ -947,7 +1046,7 @@ class BlenderFile {
                     char* oldData = data;
                     if (descr) *descr << "<field decl='" << field->decl << "'>";
                     if (field->indirection > 0)  // pointer
-                        decodeObjectPtr(data, field);
+                        decodeObjectPtrs(data, field, product(field->shape));
                     else if (field->type->primitiveType == 0) // inline struct
                         decodeObjectInline(&blk, data, field);
                     else if (field->shape.size() == 0) // simple value
@@ -967,7 +1066,7 @@ class BlenderFile {
             if (blk.code[2] == 0 && blk.code[3] == 0)
                 curLibElem.pop_back();
         }
-        return BlenderObject(this, type, blk.data.data(), blk.count);
+        return BlenderObject(this, type, blk.data.data(), blk.count, blk.size);
     }
 
     void decodeObjectInline(Block* block, char*& data, const BlenderField* structField) {
@@ -983,7 +1082,7 @@ class BlenderFile {
                 const BlenderField* field = &type->fields[i];
                 if (descr) *descr << "<field decl='" << field->decl << "'>";
                 if (field->indirection > 0)  // pointer
-                    decodeObjectPtr(data, field);
+                    decodeObjectPtrs(data, field, product(field->shape));
                 else if (field->type->primitiveType == 0)  // inline struct
                     decodeObjectInline(block, data, field);
                 else if (field->shape.size() == 0)  // simple value
@@ -999,74 +1098,60 @@ class BlenderFile {
     TypedPtr* mapPointer(uint64_t oldAddress, const BlenderField* refField) {
         if (oldAddress == 0)
             return nullptr;
-        blkit it;
-        // look for a local data block belonging to the current library element first
-        if (curLibElem.size() > 0) {
-            it = curLibElem.back();
+        auto resolve = [&](blkit it) {
+            if (it->decoded.type == nullptr) decodeBlock(it, refField);
+            return &it->decoded;
+        };
+        // Blender can reuse data block addresses across different IDs.
+        if (!curLibElem.empty()) {
+            auto it = curLibElem.back();
             do {
-                if (oldAddress >= it->address && oldAddress < it->address + it->size) {
-                    if (it->decoded.type == nullptr)
-                        decodeBlock(it, refField);
-                    if (oldAddress == it->address)
-                        return &it->decoded;
-                    virtualBlocks.push_back(TypedPtr {
-                        .type = refField->type,
-                        .arraySize = product(refField->shape),
-                        .data = it->data.data() + (oldAddress - it->address)
-                    });
-                    return &virtualBlocks.back();
-                }
+                if (oldAddress == it->address) return resolve(it);
                 ++it;
-            } while (code_is(it->code, "DATA"));
+            } while (it != blocks.end() && code_is(it->code, "DATA"));
         }
-        // global search if we didn't find local data
-        for (it = blocks.begin(); it != blocks.end(); ++it) {
-            if (oldAddress >= it->address && oldAddress < it->address + it->size) {
-                if (it->decoded.type == nullptr) decodeBlock(it, refField);
-                if (oldAddress == it->address)
-                    return &it->decoded;
-                virtualBlocks.push_back(TypedPtr{
-                    .type = refField->type,
-                    .arraySize = product(refField->shape),
-                    .data = it->data.data() + (oldAddress - it->address)
-                });
-                return &virtualBlocks.back();
-            }
+        if (auto it = blocksByAddress.find(oldAddress); it != blocksByAddress.end())
+            return resolve(it->second);
+        // The wide header uses opaque block IDs. Some legacy files contain interior pointers.
+        if (largeBlocks || refField == nullptr) return nullptr;
+        for (auto it = blocks.begin(); it != blocks.end(); ++it) {
+            if (oldAddress <= it->address || oldAddress >= it->address + it->size) continue;
+            resolve(it);
+            const auto offset = oldAddress - it->address;
+            return &virtualBlocks.emplace_back(TypedPtr{
+                .type = refField->type,
+                .arraySize = product(refField->shape),
+                .data = it->data.data() + offset,
+                .byteSize = static_cast<size_t>(it->size - offset)
+            });
         }
         return nullptr;
     }
 
-    TypedPtr* decodeObjectPtr(char*& data, const BlenderField* field) {
-        int nelem = 1;
-        if (field != nullptr) {
-            for (int i = 0; i < field->shape.size(); ++i)
-                nelem *= field->shape[i];
-        }
-        
-        TypedPtr* ptr = nullptr;
+    void decodeObjectPtrs(char*& data, const BlenderField* field, int count) {
         if (ptr32bit) {
-            for (int i = 0; i < nelem; ++ i) {
+            for (int i = 0; i < count; ++i) {
                 uint32_t addr32 = *reinterpret_cast<uint32_t*>(data);
                 if (endianSwap)
                     swapEndian(addr32);
                 *reinterpret_cast<uint32_t*>(data) = ptr32Map.size();
                 if (descr) *descr << "<pointer addr='" << std::hex << addr32 << std::dec << "'/>";
-                ptr = mapPointer(addr32, field);
-                ptr32Map.push_back(ptr);
+                ptr32Map.push_back(nullptr);
+                const size_t index = ptr32Map.size() - 1;
+                ptr32Map[index] = mapPointer(addr32, field);
                 data += 4;
             }
         } else {
-            for (int i = 0; i < nelem; ++ i) {
+            for (int i = 0; i < count; ++i) {
                 uint64_t* addr64 = reinterpret_cast<uint64_t*>(data);
                 if (endianSwap)
                     swapEndian(*addr64);
                 if (descr) *descr << "<pointer addr='" << std::hex << *addr64 << std::dec << "'/>";
-                ptr = mapPointer(*addr64, field);
+                const auto ptr = mapPointer(*addr64, field);
                 *addr64 = reinterpret_cast<uint64_t>(ptr);
                 data += 8;
             }
         }
-        return ptr;
     }
 
     void decodePrimitive(char*& data, const BlenderField* field) {
@@ -1109,7 +1194,26 @@ class BlenderFile {
 
 inline BlenderObject BlenderArray::objectAt(int index) const {
     if (field->indirection != 2) throw std::logic_error("not supported");
-    return obj.m_file->objectFromFilePtr(obj.m_baseData + index * sizeof(void*));
+    if (index < 0 || index >= obj.m_arraySize)
+        throw std::out_of_range("Invalid Blender pointer array index");
+    const auto stride = obj.m_file->pointerSize();
+    if ((index + size_t(1)) * stride > obj.m_byteSize)
+        throw std::runtime_error("Truncated Blender pointer array data");
+    return obj.m_file->objectFromFilePtr(obj.m_baseData + index * stride);
+}
+
+std::string BlenderObject::FieldValue::str() const {
+    if (!m_field) return {};
+    if (m_field->indirection != 0) {
+        if (m_field->indirection == 1 && m_field->type->primitiveType == bdChar && m_field->shape.empty())
+            return blendString(m_object->m_file->objectFromFilePtr(m_data).bytes());
+        return std::string("*") + m_field->type->name + "=" + ptrToHex(m_data);
+    }
+    if (m_field->shape.size() == 1 && m_field->type->primitiveType == bdChar)
+        return blendString({m_data, static_cast<size_t>(m_field->totalSize)});
+    if (!m_field->shape.empty()) return arrayStr(m_field, m_data);
+    if (m_field->type->primitiveType > 0) return primitiveStr(m_field->type, m_data);
+    return std::string("<") + m_field->type->name + ">";
 }
 
 BlenderObject::FieldValue::operator BlenderObject() {
@@ -1119,7 +1223,7 @@ BlenderObject::FieldValue::operator BlenderObject() {
             throw std::bad_cast();
         // inline struct
         int arraySize = product(m_field->shape);
-        return BlenderObject(m_object->m_file, m_field->type, m_data, arraySize);
+        return BlenderObject(m_object->m_file, m_field->type, m_data, arraySize, m_field->totalSize);
     }
     // passing nullptr instead of m_field because we want the polymorphic type
     return m_object->m_file->objectFromFilePtr(m_data, nullptr);
@@ -1214,49 +1318,46 @@ struct NodeLink {
 struct Node {
     std::string idname;
     std::unordered_map<std::string, NodeLink> inputLinks;
-    std::unordered_map<std::string, NodeLink> outputLinks;
     std::unordered_map<std::string, BlenderObject> defaultValues;
-    std::unordered_map<std::string, std::string> defaultAttrNames;
     BlenderObject id;
     BlenderObject storage;
+    BlenderObject outputValue;
+    int space;
 };
 
 struct NodeTree {
     std::list<Node> nodes;
-    std::unordered_map<const void*, Node*> m;
+    std::unordered_map<const void*, Node*> byAddress;
+    Node* materialOutput = nullptr;
 
-    NodeTree(BlenderObject bNodeTree) {
-        BlenderList ln = bNodeTree["nodes"];
-        for (auto n : ln) {
-            auto& node = nodes.emplace_back(Node {
-                .idname = n["idname"].str(),
-                .id = n.obj("id"),
-                .storage = n.obj("storage")
+    explicit NodeTree(BlenderObject tree) {
+        constexpr int doOutput = 1 << 6;
+        BlenderList sourceNodes = tree["nodes"];
+        for (auto source : sourceNodes) {
+            auto& node = nodes.emplace_back(Node{
+                .idname = source["idname"].str(),
+                .id = source.obj("id"),
+                .storage = source.obj("storage"),
+                .outputValue = source.obj("outputs").obj("first").obj("default_value"),
+                .space = source["custom1"]
             });
-            auto ins = BlenderList(n["inputs"]);
-            for (auto& i : ins) {
-                auto name = i["name"].str();
-                BlenderObject val = i["default_value"];
-                auto dan = i["default_attribute_name"].str();
-                node.defaultValues.emplace(name, val);
-                node.defaultAttrNames.emplace(name, dan);
-            }
-            m.insert_or_assign(n.objPtr(), &nodes.back());
+            BlenderList inputs = source["inputs"];
+            for (const auto& input : inputs)
+                node.defaultValues.emplace(input["name"].str(), input.obj("default_value"));
+            byAddress.emplace(source.objPtr(), &node);
+            if (node.idname == "ShaderNodeOutputMaterial" &&
+                (!materialOutput || (int(source["flag"]) & doOutput)))
+                materialOutput = &node;
         }
-        BlenderList ll = bNodeTree["links"];
-        for (auto l : ll) {
-            Node* fn = m[l.obj("fromnode").objPtr()];
-            Node* tn = m[l.obj("tonode").objPtr()];
-            auto fs = l.obj("fromsock")["name"].str();
-            auto ts = l.obj("tosock")["name"].str();
-            fn->outputLinks[fs] = NodeLink {
-                .node = tn,
-                .name = ts
-            };
-            tn->inputLinks[ts] = NodeLink {
-                .node = fn,
-                .name = fs
-            };
+        constexpr int mutedLink = 1 << 4;
+        BlenderList links = tree["links"];
+        for (auto link : links) {
+            if (int(link["flag"]) & mutedLink) continue;
+            const auto from = byAddress.find(link.obj("fromnode").objPtr());
+            const auto to = byAddress.find(link.obj("tonode").objPtr());
+            if (from == byAddress.end() || to == byAddress.end()) continue;
+            to->second->inputLinks.insert_or_assign(
+                link.obj("tosock")["name"].str(), NodeLink{from->second, link.obj("fromsock")["name"].str()});
         }
     }
 };
@@ -1279,6 +1380,56 @@ static h::DynamicAttributeSet getLayers(BlenderObject customData, int size) {
         }
     }
     return result;
+}
+
+template<typename T>
+static void copyStoredAttribute(const BlenderObject& storage, std::string_view name,
+                                bool single, h::DynamicAttributeSet& destination) {
+    static_assert(std::is_trivially_copyable_v<T>);
+    const auto bytes = storage.obj("data").bytes();
+    const size_t count = single ? 1 : destination.size();
+    if (count > bytes.size() / sizeof(T))
+        throw std::runtime_error("Truncated Blender mesh attribute: " + std::string(name));
+    auto values = destination.addProperty<T>(name);
+    if (single) {
+        T value;
+        std::memcpy(&value, bytes.data(), sizeof(value));
+        std::fill(values.begin(), values.end(), value);
+    } else if (count != 0) {
+        std::memcpy(values.data(), bytes.data(), count * sizeof(T));
+    }
+}
+
+static void readStoredAttributes(const BlenderObject& mesh, g::PolygonMeshData& data, std::string& uvName) {
+    auto attributes = mesh.obj("attribute_storage").array("dna_attributes");
+    if (attributes.size() == 0) return;
+    // The on-disk domains are point, edge, face and corner, in that order.
+    const std::array domains{&data.vertices, &data.edges, &data.polygons, &data.corners};
+    auto activeUV = blendString(mesh.obj("default_uv_map_attribute").bytes());
+    if (activeUV.empty()) activeUV = blendString(mesh.obj("active_uv_map_attribute").bytes());
+    for (int i = 0; i < attributes.size(); ++i) {
+        const auto attribute = attributes[i];
+        const int domain = attribute["domain"];
+        if (domain < 0 || domain >= int(domains.size())) continue;
+        auto& destination = *domains[domain];
+        auto name = attribute["name"].str();
+        if (name.empty() || destination.hasProperty(name)) continue;
+        const auto storage = attribute.obj("data");
+        const bool single = storage.isNull() ? false : storage.isType("AttributeSingle");
+        if (storage.isNull() || (!single && !storage.isType("AttributeArray"))) continue;
+        if (!single && int(storage["size"]) != destination.size())
+            throw std::runtime_error("Invalid Blender mesh attribute length: " + name);
+        switch (int(attribute["data_type"])) {
+            case 0: copyStoredAttribute<g::Boolean>(storage, name, single, destination); break;
+            case 3: copyStoredAttribute<int32_t>(storage, name, single, destination); break;
+            case 4: copyStoredAttribute<g::Vec2i>(storage, name, single, destination); break;
+            case 6:
+                copyStoredAttribute<g::Vec2>(storage, name, single, destination);
+                if (domain == 3 && (uvName.empty() || name == activeUV)) uvName = name;
+                break;
+            case 7: copyStoredAttribute<g::Vec3>(storage, name, single, destination); break;
+        }
+    }
 }
 
 static glm::mat4 readMatrix(const BlenderArray& array) {
@@ -1423,10 +1574,11 @@ static bool readVertexWeights(const BlenderObject& object, const BlenderObject& 
 
 struct TextureReader {
     s::Scene* scene;
+    s::resource_resolver_t resolver;
     std::unordered_map<const void*, s::Texture*> textures;
 
-    TextureReader(s::Scene* scene) : scene(scene) {
-    }
+    TextureReader(s::Scene* scene, s::resource_resolver_t resolver)
+        : scene(scene), resolver(resolver ? std::move(resolver) : s::ResourceCollection::fileResolver()) {}
 
     s::Texture* getTexture(const BlenderObject& ima, const BlenderObject& iuser) {
         const void* ptr = ima.objPtr();
@@ -1437,49 +1589,55 @@ struct TextureReader {
         return tex;
     }
 
-    s::Texture* readTexture(const BlenderObject& ima,
-                            const BlenderObject& iuser) {
-        int source = ima["source"];
-        BlenderList tiles = ima["tiles"];
-        BlenderList files = ima["packedfiles"];
-        s::Texture* last = nullptr;
-        auto pf = ima.obj("packedfile");
-        if (!pf.isNull()) {
-            const char* data = pf.obj("data").rawData();
-            int size = pf["size"];
-            int seek = pf["seek"];
-            auto rid = scene->resources.add(data + seek, data + seek + size);
-            hf_dbg("blender", "texture size {0} named {1}", size,
-                   ima["name"].str());
-            return scene->add<s::Texture>(rid);
+    s::Texture* readPackedTexture(const BlenderObject& packed, bool srgb) {
+        const auto bytes = packed.obj("data").bytes();
+        const int size = packed["size"];
+        if (size <= 0 || static_cast<size_t>(size) > bytes.size())
+            throw std::runtime_error("Invalid packed Blender image data");
+        return scene->add<s::Texture>(scene->resources.add(bytes.data(), bytes.data() + size), srgb);
+    }
+
+    s::Texture* readTexture(const BlenderObject& image, const BlenderObject&) {
+        const auto encoding = image.obj("colorspace_settings")["name"].str();
+        const bool srgb = encoding != "Non-Color" && encoding != "Raw";
+        auto packed = image.obj("packedfile");
+        if (!packed.isNull()) return readPackedTexture(packed, srgb);
+        BlenderList files = image["packedfiles"];
+        for (const auto& file : files) {
+            packed = file.obj("packedfile");
+            if (!packed.isNull()) return readPackedTexture(packed, srgb);
         }
-        for (auto& f : files) {
-            const char* data = pf.obj("data").rawData();
-            int size = f["size"];
-            int seek = f["seek"];
-            auto rid = scene->resources.add(data + seek, data + seek + size);
-            last = scene->add<s::Texture>(rid);
+        auto path = image["name"].str();
+        if (path.starts_with("//")) {
+            path.erase(0, 2);
+            std::ranges::replace(path, '\\', '/');
         }
-        if (last == nullptr) {
-            throw std::logic_error("cannot find blender image resource");
-        }
-        return last;
+        constexpr int singleFile = 1; // IMA_SRC_FILE
+        if (path.empty() || int(image["source"]) != singleFile)
+            throw std::runtime_error("Blender image must be packed or reference a single file");
+        auto stream = resolver(path, s::binary);
+        if (!stream || !*stream)
+            throw std::runtime_error("Could not open Blender image: " + path);
+        const std::vector<char> bytes{std::istreambuf_iterator<char>(*stream), {}};
+        if (bytes.empty()) throw std::runtime_error("Empty Blender image: " + path);
+        return scene->add<s::Texture>(scene->resources.add(bytes.begin(), bytes.end()), srgb);
     }
 };
 
 struct TechniqueCache {
     s::Scene* scene;
-    std::unordered_map<uint64_t, s::Technique*> existing;
-    TechniqueCache(s::Scene* scene) : scene(scene) {}
+    std::map<std::vector<std::string>, s::Technique*> existing;
+    explicit TechniqueCache(s::Scene* scene) : scene(scene) {}
 
-    s::Technique* get(const f::ShaderGraph& sg,
-                      const f::VertexParameters& vertexParams,
+    s::Technique* get(const f::ShaderGraph& graph, const f::VertexParameters& vertexParams,
                       const f::PipelineConfiguration& config) {
-        auto def = sg.compile(vertexParams);
-        auto h = def.hash();
-        auto it = existing.find(h);
-        if (it != existing.end()) return it->second;
-        return existing.emplace(h, scene->add<s::Technique>(def, config)).first->second;
+        auto def = graph.compile(vertexParams);
+        // The topology hash omits literal values and shader operation settings.
+        std::vector<std::string> sources;
+        for (const auto& stage : def.stages) sources.push_back(stage.bind(config).glsl());
+        if (auto it = existing.find(sources); it != existing.end()) return it->second;
+        auto* technique = _addImportedTechnique(*scene, def, config);
+        return existing.emplace(std::move(sources), technique).first->second;
     }
 };
 
@@ -1489,226 +1647,378 @@ struct TextureBinding {
 };
 
 struct MaterialReader {
-    struct DeferredLink {
-        Node* fromNode;
-        Node* toNode;
-        std::string fromPin;
-        std::string toPin;
-        f::AbstractInput* input;
-        f::AbstractOutput* output;
-    };
+    using Pins = std::unordered_map<std::string, f::AbstractOutput*>;
+    enum Space { tangentSpace = 0, objectSpace = 1, worldSpace = 2 };
+
     f::ShaderGraph sg;
-    s::Scene* scene;
-    f::VertexParameters vertexParams;
-    f::PipelineConfiguration config;
+    f::VertexParameters vertexParams{f::VertexParameter::position(), f::VertexParameter::normal()};
+    f::PipelineConfiguration config = f::PipelineConfiguration::builtIn();
     TechniqueCache& teqCache;
     TextureReader& texReader;
-    std::vector<DeferredLink> dls;
+    // Compile separate image samples for surface shading and vertex displacement.
+    std::array<std::unordered_map<const Node*, Pins>, 2> outputs;
     std::vector<TextureBinding> texBindings;
-    bool hasTexture = false;
+    bool vertexStage = false;
     bool needTangents = false;
 
-    MaterialReader(s::Scene* scene, TechniqueCache& teqCache,
-                   TextureReader& texReader)
-        : scene(scene),
-          teqCache(teqCache),
-          texReader(texReader),
-          config(f::PipelineConfiguration::builtIn()),
-          sg() {
-        vertexParams.emplace_back(f::VertexParameter::position());
-        vertexParams.emplace_back(f::VertexParameter::normal());
+    MaterialReader(TechniqueCache& teqCache, TextureReader& texReader)
+        : teqCache(teqCache), texReader(texReader) {}
+
+    void addTarget(const Node& node, std::string_view name, f::AbstractOutput* pin) {
+        outputs[vertexStage].at(&node).emplace(name, pin);
     }
 
-    void setFloat(f::AbstractInput* in, const BlenderObject& obj) {
-        auto fin = dynamic_cast<f::Input<float>*>(in);
-        if (fin == nullptr)
-            hf_dbg("blender", "\033[91mcan't assign float to {0}\033[0m", demangle(typeid(in).name()));
-        else
-            *fin = obj["value"].asFloat();
+    void setDefault(f::AbstractInput* input, const BlenderObject& socket) {
+        const auto value = socket["value"];
+        if (value.isNull()) return;
+        if (socket.isType("bNodeSocketValueFloat")) {
+            if (auto* pin = dynamic_cast<f::Input<float>*>(input)) *pin = value.asFloat();
+        } else if (socket.isType("bNodeSocketValueRGBA")) {
+            const auto color = value.asVec4();
+            if (auto* pin = dynamic_cast<f::Input<h::RGB>*>(input))
+                *pin = h::RGB(color.x, color.y, color.z);
+            else if (auto* pin = dynamic_cast<f::Input<h::RGBA>*>(input))
+                *pin = h::RGBA(color.x, color.y, color.z, color.w);
+            else if (auto* pin = dynamic_cast<f::Input<g::Vec3>*>(input))
+                *pin = g::Vec3(color.x, color.y, color.z);
+            else if (auto* pin = dynamic_cast<f::Input<g::Vec4>*>(input))
+                *pin = color;
+        } else if (socket.isType("bNodeSocketValueVector")) {
+            if (auto* pin = dynamic_cast<f::Input<g::Vec2>*>(input)) *pin = value.asVec2();
+            else if (auto* pin = dynamic_cast<f::Input<g::Vec3>*>(input)) *pin = value.asVec3();
+        }
     }
 
-    void setVector(f::AbstractInput* in, const BlenderObject& obj) {
-        if (obj["value"].isNull()) return;
-        auto v2 = dynamic_cast<f::Input<g::Vec2>*>(in);
-        auto v3 = dynamic_cast<f::Input<g::Vec3>*>(in);
-        auto v4 = dynamic_cast<f::Input<g::Vec4>*>(in);
-        if (v2 != nullptr) *v2 = obj["value"].asVec2();
-        else if (v3 != nullptr) *v3 = obj["value"].asVec3();
-        else if (v4 != nullptr) *v4 = obj["value"].asVec4();
-        else hf_dbg("blender", "\033[91mcan't assign vector to {0}\033[0m", demangle(typeid(in).name()));
-    }
-
-    void addSource(Node&n, std::string_view pin, f::AbstractInput* in) {
-        auto pinStr = std::string(pin);
-        auto it = n.inputLinks.find(pinStr);
-        if (it == n.inputLinks.end()) {
-            auto dit = n.defaultValues.find(pinStr);
-            if (dit != n.defaultValues.end() && !dit->second.isNull()) {
-                auto tn = std::string(dit->second.type()->name);
-                if (tn == "bNodeSocketValueFloat") setFloat(in, dit->second);
-                else if (tn == "bNodeSocketValueVector") setVector(in, dit->second);
-                else hf_dbg("blender", "\033[91munrecognized pin type {0}\033[0m", tn);
-            }
+    bool link(f::AbstractOutput* source, f::AbstractInput* input) {
+        const auto from = source->glType();
+        const auto to = input->glType();
+        if (from == to) {
+            sg.link(source, input);
+        } else if (from.baseType == "vec3" && to.baseType == "float") {
+            auto* dot = sg.add<f::DotProduct3>();
+            sg.link(source, &dot->v1);
+            // Blender uses luminance for colors and the mean for ordinary vectors.
+            dot->v2 = dynamic_cast<f::Output<h::RGB>*>(source) ?
+                g::Vec3(0.2126f, 0.7152f, 0.0722f) : g::Vec3(1.0f / 3.0f);
+            sg.link(&dot->dot, input);
+        } else if (from.baseType == "float" && to.baseType == "vec3") {
+            auto* vec = sg.add<f::MakeVec3>();
+            sg.link(source, &vec->x);
+            sg.link(source, &vec->y);
+            sg.link(source, &vec->z);
+            sg.link(&vec->xyz, input);
+        } else if (from.baseType == "vec3" && to.baseType == "vec4") {
+            auto* split = sg.add<f::Vec3Split>();
+            sg.link(source, &split->xyz);
+            auto* vec = sg.add<f::MakeVec4>();
+            vec->x = &split->x;
+            vec->y = &split->y;
+            vec->z = &split->z;
+            vec->w = 1.0f;
+            sg.link(&vec->xyzw, input);
         } else {
-            for (auto& dl : dls) {
-                if (dl.toNode == &n && dl.fromNode == it->second.node && dl.toPin == pin && dl.fromPin == it->second.name) {
-                    dl.input = in;
-                    return;
-                }
-            }
-            dls.emplace_back(
-                it->second.node, &n,
-                it->second.name, pinStr,
-                in, nullptr
-            );
+            return false;
+        }
+        return true;
+    }
+
+    void addSource(const Node& node, const char* name, f::AbstractInput* input, bool useDefault = true) {
+        if (useDefault) {
+            const auto value = node.defaultValues.find(name);
+            if (value != node.defaultValues.end() && !value->second.isNull())
+                setDefault(input, value->second);
+        }
+        const auto incoming = node.inputLinks.find(name);
+        if (incoming == node.inputLinks.end()) return;
+        auto& upstream = *incoming->second.node;
+        readNode(upstream);
+        const auto& pins = outputs[vertexStage].at(&upstream);
+        const auto pin = pins.find(incoming->second.name);
+        if (pin == pins.end() || !link(pin->second, input))
+            hf_dbg("blender", "Unsupported shader link from {0}:{1} to {2}:{3}",
+                   upstream.idname, incoming->second.name, node.idname, name);
+    }
+
+    void readCoverage(f::FragmentColor& output, const BlenderObject& material) {
+        auto* source = output.color.source();
+        auto* surface = source ? dynamic_cast<f::PhysicallyBasedMaterial*>(source->node()) : nullptr;
+        if (!surface || (!surface->alpha.source() && surface->alpha.defaultValue() >= 1.0f)) return;
+
+        constexpr int deferred = 0; // MA_SURFACE_METHOD_DEFERRED (Dithered in Blender)
+        constexpr int clip = 3; // MA_BM_CLIP
+        constexpr int hashed = 4; // MA_BM_HASHED
+        const auto renderMethod = material["surface_render_method"];
+        if (!renderMethod.isNull() && int(renderMethod) != deferred) return;
+        const auto blendMethod = material["blend_method"];
+        if (!blendMethod.isNull() && int(blendMethod) == clip) {
+            output.coverage = f::FragmentColor::Coverage::Clip;
+            const auto threshold = material["alpha_threshold"];
+            if (!threshold.isNull() && std::isfinite(threshold.asFloat()))
+                output.alphaCutoff = std::clamp(threshold.asFloat(), 0.0f, 1.0f);
+        } else if (!renderMethod.isNull() || (!blendMethod.isNull() && int(blendMethod) == hashed)) {
+            output.coverage = f::FragmentColor::Coverage::Dithered;
         }
     }
 
-    void addTarget(Node&n, std::string_view pin, f::AbstractOutput* out) {
-        auto pinStr = std::string(pin);
-        auto it = n.outputLinks.find(pinStr);
-        if (it == n.outputLinks.end()) return;
-        for (auto& dl : dls) {
-            if (dl.fromNode == &n && dl.toNode == it->second.node &&
-                dl.fromPin == pin && dl.toPin == it->second.name) {
-                dl.output = out;
-                return;
-            }
+    void readOutput(const Node& node, const BlenderObject& material) {
+        auto* color = sg.add<f::FragmentColor>();
+        addSource(node, "Surface", &color->color);
+        readCoverage(*color, material);
+        const auto displacement = node.inputLinks.find("Displacement");
+        if (displacement == node.inputLinks.end()) return;
+        auto& upstream = *displacement->second.node;
+        if (upstream.idname != "ShaderNodeDisplacement" &&
+            upstream.idname != "ShaderNodeVectorDisplacement") {
+            hf_dbg("blender", "Unsupported Material Output displacement source: {0}", upstream.idname);
+            return;
         }
-        dls.emplace_back(
-            &n, it->second.node, 
-            pinStr, it->second.name, 
-            nullptr, out
-        );
+        vertexStage = true;
+        readNode(upstream);
+        const auto& pins = outputs[vertexStage].at(&upstream);
+        if (const auto offset = pins.find(displacement->second.name); offset != pins.end()) {
+            auto* add = sg.add<f::TypedBinaryOperation<g::Vec3>>(f::BinaryOperator::add);
+            add->in1 = sg.objectPosition();
+            sg.link(offset->second, &add->in2);
+            auto* xyz = sg.add<f::Vec3Split>();
+            xyz->xyz = &add->out;
+            auto* position = sg.add<f::MakeVec4>();
+            position->x = &xyz->x;
+            position->y = &xyz->y;
+            position->z = &xyz->z;
+            position->w = 1.0f;
+            sg.add<f::VertexPosition>()->position = &position->xyzw;
+        }
+        vertexStage = false;
     }
 
-    void readOutput(Node& n) {
-        auto clr = sg.add<f::FragmentColor>();
-        addSource(n, "Surface", &clr->color);
+    void readPbr(const Node& node) {
+        auto* pbr = sg.add<f::PhysicallyBasedMaterial>();
+        addTarget(node, "BSDF", &pbr->color);
+        addSource(node, "Base Color", &pbr->baseColor);
+        addSource(node, "Metallic", &pbr->metallic);
+        addSource(node, "Roughness", &pbr->roughness);
+        addSource(node, "IOR", &pbr->IOR);
+        addSource(node, "Alpha", &pbr->alpha);
+        addSource(node, "Normal", &pbr->normal, false);
     }
 
-    void readPbr(Node& n) {
-        auto pbr = sg.add<f::PhysicallyBasedMaterial>();
-        addTarget(n, "BSDF", &pbr->color);
-        addSource(n, "Base Color", &pbr->baseColor);
-        addSource(n, "Metallic", &pbr->metallic);
-        addSource(n, "Roughness", &pbr->roughness);
-        addSource(n, "IOR", &pbr->IOR);
-        addSource(n, "Alpha", &pbr->alpha);
-        addSource(n, "Normal", &pbr->normal);
+    void readTex(const Node& node) {
+        if (node.id.isNull()) return;
+        auto* tex = sg.add<f::TextureSample>(vertexStage);
+        auto* channels = sg.split(&tex->rgba);
+        auto rgb = sg.makeRGB(&channels->r, &channels->g, &channels->b);
+        addTarget(node, "Color", rgb);
+        addTarget(node, "Alpha", &channels->a);
+        auto* image = texReader.getTexture(node.id, node.storage["iuser"]);
+        auto slot = "tex_" + std::to_string(texBindings.size() + 1);
+        tex->image = f::binding(slot);
+        config.parameters.add(h::glType<int32_t>(), slot);
+        config.textureSlots.emplace_back(slot);
+        texBindings.emplace_back(std::move(slot), image);
     }
 
-    void readTex(Node& n) {
-        hasTexture = true;
-        auto tex = sg.add<f::TextureSample>();
-        auto spl = sg.split(&tex->rgba);
-        auto rgb = sg.makeRGB(&spl->r, &spl->g, &spl->b);
-        addTarget(n, "Color", rgb);
-        addTarget(n, "Alpha", &spl->a);
-        auto tn = texReader.getTexture(n.id, n.storage["iuser"]);
-        std::string name = "tex_" + std::to_string(texBindings.size() + 1);
-        tex->image = f::binding(name);
-        config.parameters.add(hotfish::glType<int32_t>(), name);
-        config.textureSlots.emplace_back(name);
-        texBindings.emplace_back(name, tn);
-    }
-
-    void readBump(Node& n) {
+    void readBump(const Node& node) {
         needTangents = true;
-        auto bm = sg.add<f::BumpMap>();
-        addTarget(n, "Normal", &bm->bumpedNormal);
-        addSource(n, "Height", &bm->height);
-        addSource(n, "Normal", &bm->normal);
-        addSource(n, "Strength", &bm->strength);
-        addSource(n, "Distance", &bm->distance);
+        auto* bump = sg.add<f::BumpMap>();
+        bump->tangent = worldTangent();
+        addTarget(node, "Normal", &bump->bumpedNormal);
+        addSource(node, "Height", &bump->height);
+        addSource(node, "Normal", &bump->normal, false);
+        addSource(node, "Strength", &bump->strength);
+        addSource(node, "Distance", &bump->distance);
     }
 
-    void readNormalMap(Node& n) {
+    void readNormalMap(const Node& node) {
         needTangents = true;
-        auto nm = sg.add<f::NormalMap>();
-        addTarget(n, "Normal", &nm->mappedNormal);
-        addSource(n, "Color", &nm->rgb);
-        addSource(n, "Normal", &nm->normal);
-        addSource(n, "Strength", &nm->strength);
+        auto* normal = sg.add<f::NormalMap>();
+        normal->tangent = worldTangent();
+        addTarget(node, "Normal", &normal->mappedNormal);
+        addSource(node, "Color", &normal->rgb);
+        addSource(node, "Normal", &normal->normal, false);
+        addSource(node, "Strength", &normal->strength);
     }
 
-    void readMixRGB(Node& n) {
-        auto m = sg.add<f::MixRGB>();
-        addTarget(n, "Color", &m->rgb);
-        addSource(n, "Color1", &m->rgb1);
-        addSource(n, "Color2", &m->rgb2);
-        addSource(n, "Fac", &m->factor);
+    void readMixRGB(const Node& node) {
+        auto* mix = sg.add<f::MixRGB>();
+        addTarget(node, "Color", &mix->rgb);
+        addSource(node, "Color1", &mix->rgb1);
+        addSource(node, "Color2", &mix->rgb2);
+        addSource(node, "Fac", &mix->factor);
     }
 
-    void readObjectInfo(Node& n) { 
-        //throw std::logic_error("not implemented"); 
+    f::Vec4Split* readTangent() {
+        auto* tangent = sg.add<f::Vec4Split>();
+        tangent->xyzw = sg.vertexAttr<g::Vec4>("tangent", true);
+        return tangent;
     }
 
-    void mapNodes(NodeTree& tree) {
-        for (auto& n : tree.nodes) {
-            std::string name = n.idname;
-            if (name == "ShaderNodeOutputMaterial") readOutput(n);
-            else if (name == "ShaderNodeBsdfPrincipled") readPbr(n);
-            else if (name == "ShaderNodeTexImage") readTex(n);
-            else if (name == "ShaderNodeBump") readBump(n);
-            else if (name == "ShaderNodeMixRGB") readMixRGB(n);
-            else if (name == "ShaderNodeNormalMap") readNormalMap(n);
-            else if (name == "ShaderNodeObjectInfo") readObjectInfo(n);
-            else hf_dbg("blender", "\033[91munrecognized node type {0}\033[0m", name);
+    f::OutputRef<g::Vec3> tangentDirection(f::Vec4Split& tangent) {
+        auto* xyz = sg.add<f::MakeVec3>();
+        xyz->x = &tangent.x;
+        xyz->y = &tangent.y;
+        xyz->z = &tangent.z;
+        return &xyz->xyz;
+    }
+
+    f::OutputRef<g::Vec3> worldTangent() {
+        return sg.transformCoordinate(tangentDirection(*readTangent()), f::VectorSpace::Object,
+                                      f::VectorSpace::World, f::VectorTransform::Vector);
+    }
+
+    void readDisplacement(const Node& node) {
+        auto* height = sg.add<f::TypedBinaryOperation<float>>(f::BinaryOperator::subtract);
+        height->in2 = 0.5f;
+        addSource(node, "Height", &height->in1);
+        addSource(node, "Midlevel", &height->in2);
+        auto* amount = sg.add<f::TypedBinaryOperation<float>>(f::BinaryOperator::multiply);
+        amount->in1 = &height->out;
+        amount->in2 = 1.0f;
+        addSource(node, "Scale", &amount->in2);
+
+        auto normal = sg.vertexAttr<g::Vec3>("normal", true);
+        if (node.space == worldSpace)
+            normal = sg.transformCoordinate(normal, f::VectorSpace::Object, f::VectorSpace::World,
+                                            f::VectorTransform::Covector);
+        auto* unit = sg.add<f::TypedIntrinsic<g::Vec3, 1>>(f::Intrinsic::normalize);
+        unit->arguments[0] = normal;
+        // Blender Normal links provide a world-space normal.
+        if (node.inputLinks.contains("Normal")) {
+            auto* linked = sg.add<f::TypedIntrinsic<g::Vec3, 1>>(f::Intrinsic::normalize);
+            linked->arguments[0] = node.space == worldSpace ? normal :
+                sg.transformCoordinate(normal, f::VectorSpace::Object, f::VectorSpace::World,
+                                       f::VectorTransform::Covector);
+            addSource(node, "Normal", &linked->arguments[0], false);
+            if (node.space == worldSpace) {
+                unit->arguments[0] = &linked->result;
+            } else {
+                unit->arguments[0] = sg.transformCoordinate(f::OutputRef<g::Vec3>(&linked->result),
+                    f::VectorSpace::World, f::VectorSpace::Object, f::VectorTransform::Covector);
+            }
         }
+        auto* scale = sg.add<f::MakeVec3>();
+        scale->x = scale->y = scale->z = &amount->out;
+        auto offset = f::OutputRef<g::Vec3>(&unit->result) * f::OutputRef<g::Vec3>(&scale->xyz);
+        storeDisplacement(node, offset);
     }
 
-    void linkNodes() {
-        for (auto& dl : dls) {
-            if (dl.input == nullptr || dl.output == nullptr)
-                hf_dbg("blender", "\033[91munable to link between {0}:{1} and {2}:{3}",
-                    dl.fromNode->idname, dl.fromPin, dl.toNode->idname, dl.toPin);
-            else
-                sg.link(dl.output, dl.input);
+    void readVectorDisplacement(const Node& node) {
+        auto* midlevel = sg.add<f::MakeVec3>();
+        auto* scale = sg.add<f::MakeVec3>();
+        scale->x = scale->y = scale->z = 1.0f;
+        for (auto* pin : {&midlevel->x, &midlevel->y, &midlevel->z}) addSource(node, "Midlevel", pin);
+        for (auto* pin : {&scale->x, &scale->y, &scale->z}) addSource(node, "Scale", pin);
+        auto* difference = sg.add<f::TypedBinaryOperation<g::Vec3>>(f::BinaryOperator::subtract);
+        difference->in2 = &midlevel->xyz;
+        addSource(node, "Vector", &difference->in1);
+        auto offset = f::OutputRef<g::Vec3>(&difference->out) * f::OutputRef<g::Vec3>(&scale->xyz);
+        if (node.space == tangentSpace) {
+            needTangents = true;
+            auto* xyz = sg.add<f::Vec3Split>();
+            xyz->xyz = offset;
+            auto normal = sg.intrinsic<g::Vec3>(f::Intrinsic::normalize, sg.vertexAttr<g::Vec3>("normal", true));
+            auto* frame = readTangent();
+            auto tangent = sg.intrinsic<g::Vec3>(f::Intrinsic::normalize, tangentDirection(*frame));
+            auto bitangent = sg.intrinsic<g::Vec3>(f::Intrinsic::cross, normal, tangent);
+            auto* signedZ = sg.add<f::TypedBinaryOperation<float>>(f::BinaryOperator::multiply);
+            signedZ->in1 = &xyz->z;
+            signedZ->in2 = &frame->w;
+            auto splat = [&](f::Output<float>* value) {
+                auto* result = sg.add<f::MakeVec3>();
+                result->x = result->y = result->z = value;
+                return f::OutputRef<g::Vec3>(&result->xyz);
+            };
+            offset = tangent * splat(&xyz->x) + normal * splat(&xyz->y) + bitangent * splat(&signedZ->out);
         }
+        storeDisplacement(node, offset);
     }
 
-    s::Material* buildShader() {
-        if (needTangents)
-            vertexParams.emplace_back(f::VertexParameter::tangent());
-        if (hasTexture)
-            vertexParams.emplace_back(f::VertexParameter::texCoord());
+    void storeDisplacement(const Node& node, f::OutputRef<g::Vec3> offset) {
+        if (node.space == worldSpace)
+            offset = sg.transformCoordinate(offset, f::VectorSpace::World, f::VectorSpace::Object,
+                                            f::VectorTransform::Vector);
+        addTarget(node, "Displacement", offset);
+    }
+
+    void readNode(const Node& node) {
+        if (!outputs[vertexStage].try_emplace(&node).second) return;
+        const auto& name = node.idname;
+        if (name == "ShaderNodeTexImage") readTex(node);
+        else if (name == "ShaderNodeMixRGB") readMixRGB(node);
+        else if (name == "ShaderNodeValue" && !node.outputValue.isNull())
+            addTarget(node, "Value", sg.k(node.outputValue["value"].asFloat()));
+        else if (name == "ShaderNodeRGB" && !node.outputValue.isNull()) {
+            const auto color = node.outputValue["value"].asVec4();
+            addTarget(node, "Color", sg.makeRGB(color.x, color.y, color.z));
+        } else if (vertexStage && name == "ShaderNodeDisplacement") readDisplacement(node);
+        else if (vertexStage && name == "ShaderNodeVectorDisplacement") readVectorDisplacement(node);
+        else if (!vertexStage && name == "ShaderNodeBsdfPrincipled") readPbr(node);
+        else if (!vertexStage && name == "ShaderNodeBump") readBump(node);
+        else if (!vertexStage && name == "ShaderNodeNormalMap") readNormalMap(node);
+        else hf_dbg("blender", "Unsupported shader node: {0}", name);
+    }
+
+    s::Material* readMaterial(const BlenderObject& material) {
+        const auto nodeTree = material.obj("nodetree");
+        if (nodeTree.isNull()) throw std::logic_error("Blender material has no shader node tree");
+        const NodeTree tree(nodeTree);
+        if (tree.materialOutput) readOutput(*tree.materialOutput, material);
+
+        if (needTangents) vertexParams.emplace_back(h::glType<g::Vec4>(), "tangent");
+        if (!texBindings.empty()) vertexParams.emplace_back(f::VertexParameter::texCoord());
         try {
-            auto teq = teqCache.get(sg, vertexParams, config);
-            auto mat = teq->createMaterial();
-            for (auto& tb : texBindings)
-                mat->bindTexture(tb.slotName, tb.texture);
-            return mat;
-        } catch (const f::ShaderDefinitionError& err) {
-            hf_dbg("blender",
-                   "\033[91mshader definition error:\033[0m\n{0}\n\n"
-                   "-------------------------------------------\n\n{1}"
-                   "-------------------------------------------\n\n{2}",
-                   err.what(), err.dotGraph, err.compileError.code());
+            auto* technique = teqCache.get(sg, vertexParams, config);
+            auto* result = technique->createMaterial();
+            for (const auto& binding : texBindings)
+                result->bindTexture(binding.slotName, binding.texture);
+            return result;
+        } catch (const f::ShaderDefinitionError& error) {
+            hf_dbg("blender", "Shader definition error: {0}\n{1}\n{2}",
+                   error.what(), error.dotGraph, error.compileError.code());
             return nullptr;
         }
     }
-
-    s::Material* readMaterial(const BlenderObject& data) {
-        auto nt = data.obj("nodetree");
-        BlenderList nodes = nt["nodes"];
-        if (!nt.isNull()) {
-            auto tree = NodeTree(nt);
-            mapNodes(tree);
-            linkNodes();
-            return buildShader();
-        } else {
-            throw std::logic_error("not implemented");
-            // TODO: Blender basic materials (deprecated anyway)
-        }
-        // curMat->set(props);
-        return nullptr;
-    }
 };
+
+static void addBlenderTangents(g::PolygonMesh& mesh, const std::vector<g::Vec3>& normals) {
+    using h::linalg::cross;
+    using h::linalg::dot;
+    std::vector<g::Vec3> tangents(normals.size());
+    std::vector<g::Vec3> bitangents(normals.size());
+    if (mesh.corners.hasProperty("texcoord")) {
+        const auto uv = mesh.corners.property<g::Vec2>("texcoord");
+        const auto vertices = mesh.c2v();
+        const auto positions = mesh.positions();
+        const auto [triangles, polygons] = mesh.triangulate();
+        for (const auto& face : triangles) {
+            const auto e1 = positions[vertices[face.i1]] - positions[vertices[face.i0]];
+            const auto e2 = positions[vertices[face.i2]] - positions[vertices[face.i0]];
+            const auto uv1 = uv[face.i1] - uv[face.i0];
+            const auto uv2 = uv[face.i2] - uv[face.i0];
+            const float determinant = uv1.x * uv2.y - uv1.y * uv2.x;
+            if (std::abs(determinant) < 1e-12f) continue;
+            const auto tangent = (e1 * uv2.y - e2 * uv1.y) / determinant;
+            // The imported V coordinate is flipped relative to Blender's tangent space.
+            const auto bitangent = (e2 * uv1.x - e1 * uv2.x) / -determinant;
+            for (const auto corner : {face.i0, face.i1, face.i2}) {
+                tangents[corner] += tangent;
+                bitangents[corner] += bitangent;
+            }
+        }
+    }
+    std::vector<g::Vec4> frames(normals.size());
+    for (size_t i = 0; i < normals.size(); ++i) {
+        const auto& normal = normals[i];
+        const auto tangent = tangents[i] - normal * dot(tangents[i], normal);
+        const auto axis = std::abs(normal.z) < 0.9f ? g::Vec3(0, 0, 1) : g::Vec3(0, 1, 0);
+        const auto direction = (tangent.norm() > 1e-10f ? tangent : cross(axis, normal)).normalized();
+        const float sign = dot(cross(normal, direction), bitangents[i]) < 0 ? -1.0f : 1.0f;
+        frames[i] = g::Vec4(direction, sign);
+    }
+    mesh.corners.addProperty("tangent", frames);
+}
 
 struct SceneReader {
     s::Scene* scene;
-    s::resource_resolver_t resolver;
     TechniqueCache teqCache;
     TextureReader texReader;
     std::unordered_map<const void*, s::Apply*> gobjects;
@@ -1721,17 +2031,14 @@ struct SceneReader {
     std::vector<s::Material*> obMats;
     const char* matbits;
 
-    SceneReader(s::Scene* scene, s::resource_resolver_t resolver) 
-        : scene(scene), resolver(resolver), texReader(scene), teqCache(scene) { 
-        if (resolver == nullptr)
-            resolver = s::ResourceCollection::fileResolver();
-    }
+    SceneReader(s::Scene* scene, s::resource_resolver_t resolver)
+        : scene(scene), teqCache(scene), texReader(scene, std::move(resolver)) {}
 
     s::Material* readMaterial(const BlenderObject& data) {
         if (data.isNull()) return nullptr;
         auto it = materials.find(data.objPtr());
         if (it != materials.end()) return it->second;
-        MaterialReader rdr(scene, teqCache, texReader);
+        MaterialReader rdr(teqCache, texReader);
         auto mat = rdr.readMaterial(data);
         materials.emplace(data.objPtr(), mat);
         return mat;
@@ -1798,84 +2105,95 @@ struct SceneReader {
         int totedge = data["totedge"];
         int totpoly = data["totpoly"];
         int totloop = data["totloop"];
+        if (totvert <= 0 || totedge < 0 || totloop < 0 || totpoly > totloop / 3)
+            throw std::runtime_error("Invalid Blender mesh element counts");
         g::PolygonMeshData meshData;
-        if (data.hasAttr("vdata"))
-            meshData.vertices = getLayers(data["vdata"], totvert);
-        else if (data.hasAttr("mvert"))
-            copyMvert(data.array("mvert"), "position", meshData.vertices);
-        else
-            throw std::runtime_error("no vertex data in mesh");
-        if (data.hasAttr("ldata")) {
-            auto ld = getLayers(data["ldata"], totloop);
-            if (!ld.hasProperty(".corner_vert"))
-                throw std::runtime_error("no corner_vert in loop data");
-            ld.renameProperty(".corner_vert", "vertex");
-            if (ld.hasProperty(".corner_edge"))
-                ld.renameProperty(".corner_edge", "edge");
-            meshData.corners = ld;
-        } else if (data.hasAttr("mloop")) {
-            BlenderArray mloop = data.array("mloop");
-            h::DynamicAttributeSet cornerData;
-            cornerData.resize(totloop);
-            int32_t* cornerVert =
-                cornerData.addProperty<int32_t>("vertex").data();
-            int32_t* cornerEdge =
-                cornerData.addProperty<int32_t>("edge").data();
+        meshData.vertices = getLayers(data.obj("vdata"), totvert);
+        meshData.edges = getLayers(data.obj("edata"), totedge);
+        meshData.polygons = getLayers(data.obj("pdata"), totpoly);
+        meshData.corners = getLayers(data.obj("ldata"), totloop);
+        std::string uvName;
+        readStoredAttributes(data, meshData, uvName);
+
+        if (!meshData.vertices.hasProperty("position")) {
+            auto vertices = data.array("mvert");
+            if (vertices.size() != totvert)
+                throw std::runtime_error("Missing Blender mesh vertex positions");
+            copyMvert(vertices, "position", meshData.vertices);
+        }
+        if (meshData.corners.hasProperty(".corner_vert")) {
+            meshData.corners.renameProperty(".corner_vert", "vertex");
+            if (meshData.corners.hasProperty(".corner_edge"))
+                meshData.corners.renameProperty(".corner_edge", "edge");
+        } else {
+            auto corners = data.array("mloop");
+            if (corners.size() != totloop)
+                throw std::runtime_error("Missing Blender mesh corner indices");
+            auto vertex = meshData.corners.addProperty<int32_t>("vertex");
+            auto edge = meshData.corners.addProperty<int32_t>("edge");
             for (int i = 0; i < totloop; ++i) {
-                BlenderObject lp = mloop[i];
-                cornerVert[i] = lp["v"];
-                cornerEdge[i] = lp["e"];
+                const auto corner = corners[i];
+                vertex[i] = corner["v"];
+                edge[i] = corner["e"];
             }
-            meshData.corners = cornerData;
-        } else {
-            throw std::runtime_error("no loop data in mesh");
         }
-        if (data.hasAttr("pdata"))
-            meshData.polygons = getLayers(data["pdata"], totpoly);
-        else
-            meshData.polygons.resize(totpoly);
-        if (data.hasAttr("edata"))
-            meshData.edges = getLayers(data["edata"], totedge);
+        const std::span cornerVertices(meshData.corners.property<int32_t>("vertex").data(),
+                                       static_cast<size_t>(totloop));
+        if (std::ranges::any_of(cornerVertices, [totvert](int index) {
+                return index < 0 || index >= totvert;
+            }))
+            throw std::runtime_error("Blender mesh corner references an invalid vertex");
+
+        meshData.loops.resize(totpoly);
+        meshData.p2l_ofs.resize(totpoly + 1);
+        meshData.l2c_ofs.resize(totpoly + 1);
+        for (int i = 0; i <= totpoly; ++i) meshData.p2l_ofs[i] = i;
         if (data.hasAttr("poly_offset_indices")) {
-            auto off = data.array("poly_offset_indices").asArray<int32_t>();
-            meshData.loops.resize(totpoly);
-            meshData.p2l_ofs.resize(totpoly + 1);
-            for (int i = 0; i < totpoly + 1; ++i) meshData.p2l_ofs[i] = i;
-            meshData.l2c_ofs.assign(off, off + totpoly + 1);
+            const auto offsets = data.obj("poly_offset_indices").bytes();
+            const size_t bytesNeeded = meshData.l2c_ofs.size() * sizeof(int32_t);
+            if (bytesNeeded > offsets.size())
+                throw std::runtime_error("Truncated Blender mesh face offsets");
+            std::memcpy(meshData.l2c_ofs.data(), offsets.data(), bytesNeeded);
         } else {
-            // compute offsets from totloop in mpoly
-            BlenderArray mpoly = data.array("mpoly");
-            meshData.loops.resize(totpoly);
-            int offset = 0;
+            auto faces = data.array("mpoly");
+            if (faces.size() != totpoly)
+                throw std::runtime_error("Missing Blender mesh face offsets");
             for (int i = 0; i < totpoly; ++i) {
-                BlenderObject poly = mpoly[i];
-                meshData.p2l_ofs.push_back(i);
-                meshData.l2c_ofs.push_back(offset);
-                offset += poly["totloop"];
+                const int count = faces[i]["totloop"];
+                if (count < 3 || count > totloop - meshData.l2c_ofs[i])
+                    throw std::runtime_error("Invalid Blender mesh face size");
+                meshData.l2c_ofs[i + 1] = meshData.l2c_ofs[i] + count;
             }
-            meshData.p2l_ofs.push_back(totpoly);
-            meshData.l2c_ofs.push_back(offset);
         }
-        // texture coordinates
-        // TODO: secondary UV maps e.g. for normal mapping
-        // A comment here - Blender's handling of wiring UV maps to shaders is
-        // flaky, to put it politely, and largely works by accident.
-        auto looplayers = data.obj("ldata").array("layers");
-        for (int i = 0; i < looplayers.size(); ++i) {
-            BlenderObject layer = looplayers[i];
-            int type = layer["type"];
-            if (type != 49) continue;
-            auto name = layer["name"].str();
-            meshData.corners.renameProperty(name, "texcoord");
-            auto data = meshData.corners.property<g::Vec2>("texcoord");
-            for (int i = 0; i < totloop; ++ i)
-                data[i] = g::Vec2(data[i].x, 1 - data[i].y);
+        if (meshData.l2c_ofs.front() != 0 || meshData.l2c_ofs.back() != totloop)
+            throw std::runtime_error("Invalid Blender mesh face offsets");
+        for (int i = 0; i < totpoly; ++i) {
+            const int first = meshData.l2c_ofs[i];
+            const int next = meshData.l2c_ofs[i + 1];
+            if (next > totloop || next < first || next - first < 3)
+                throw std::runtime_error("Invalid Blender mesh face offsets");
+        }
+
+        if (uvName.empty()) {
+            auto layers = data.obj("ldata").array("layers");
+            for (int i = 0; i < layers.size(); ++i) {
+                const auto layer = layers[i];
+                if (int(layer["type"]) == 49) { // CD_PROP_FLOAT2
+                    uvName = layer["name"].str();
+                    break;
+                }
+            }
+        }
+        if (!uvName.empty()) {
+            if (uvName != "texcoord") meshData.corners.renameProperty(uvName, "texcoord");
+            auto uv = meshData.corners.property<g::Vec2>("texcoord");
+            for (auto& coordinate : uv) coordinate.y = 1 - coordinate.y;
         }
         auto skin = readSkin(object, data, meshData.vertices);
         auto polymesh = std::make_unique<g::PolygonMesh>(meshData);
-        // if (needTangents)...
         auto normals = polymesh->calculateCornerNormals();
         polymesh->corners.addProperty("normal", normals);
+        if (needTangents) addBlenderTangents(*polymesh, normals);
         hf_dbg("blender", "loaded mesh {0}:{1} with {2} polygons", owner->name,
                data.obj("id")["name"].str().substr(2), totpoly);
         if (skin) {
@@ -2059,9 +2377,10 @@ namespace hotfish {
 namespace scene {
 SceneNode* Scene::loadBlender(std::string_view filename) {
     auto path = std::filesystem::path(filename);
+    std::ifstream file(path, std::ios::binary);
+    if (!file) throw std::runtime_error("Could not open Blender file: " + path.string());
     auto resolver = ResourceCollection::fileResolver(path.parent_path().string());
-    auto file = resolver(filename, binary);
-    return loadBlender(*file, resolver);
+    return loadBlender(file, std::move(resolver));
 }
 
 HOTFISH_PUBLIC SceneNode* Scene::loadBlender(std::istream& stream, resource_resolver_t resolver) {

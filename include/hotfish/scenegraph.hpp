@@ -926,6 +926,12 @@ public:
         return loadWavefrontObj(*file);
     }
     /// @brief Load a Blender file from a stream, with a resolver for external resources
+    /// Supports legacy and Blender 5.x file headers, including Zstandard compression.
+    /// The resolver receives external image paths, with Blender's `//` prefix removed
+    /// for paths relative to the blend file. Decompress legacy gzip files before importing.
+    /// Individual data blocks are limited to 2 GiB minus one byte.
+    /// Displacement and Vector Displacement connected to Material Output offset
+    /// the imported vertices at render time. The mesh's existing resolution is used.
     /// Imports the rest skeleton and bone vertex-group weights from the first
     /// render-enabled Armature modifier that uses vertex groups on each mesh.
     /// Each weighted mesh has a rig in its own bind space and uses linear blend
@@ -1420,6 +1426,8 @@ class Texture : public SceneNode {
 public:
     /// @brief Gets the resource id for this texture (forces load to memory)
     resource_t imageResource() const { return resource; }
+    /// Whether the RGB channels use the sRGB transfer function.
+    bool usesSRGB() const { return srgb; }
 protected:
     friend class Scene;
     /// @brief Load a texture from an image file
@@ -1427,13 +1435,14 @@ protected:
         resource = scene->resources.addFromFile(filename);
     }
     /// @brief Load a texture from a resource
-    Texture(Scene* scene, resource_t imageResource)
-        : SceneNode(scene), resource(imageResource) {}
+    Texture(Scene* scene, resource_t imageResource, bool srgb = true)
+        : SceneNode(scene), resource(imageResource), srgb(srgb) {}
 
     HOTFISH_ACCEPTS_VISITORS(hotfish, Texture)
 
 private:
     resource_t resource;
+    bool srgb = true;
 };
 
 /// @brief A render buffer (~= Vulkan render pass attachment)

@@ -122,6 +122,34 @@ function(hotfish_add_manifold)
 endfunction()
 hotfish_add_manifold()
 
+function(hotfish_add_zstd)
+    set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+    set(CMAKE_C_VISIBILITY_PRESET hidden)
+    set(ZSTD_BUILD_SHARED OFF)
+    set(ZSTD_BUILD_STATIC ON)
+    set(ZSTD_BUILD_PROGRAMS OFF)
+    set(ZSTD_BUILD_TESTS OFF)
+    set(ZSTD_BUILD_COMPRESSION OFF)
+    set(ZSTD_BUILD_DICTBUILDER OFF)
+    set(ZSTD_BUILD_DEPRECATED OFF)
+    set(ZSTD_LEGACY_SUPPORT OFF)
+    set(ZSTD_MULTITHREAD_SUPPORT OFF)
+    FetchContent_Declare(zstd
+        URL https://codeload.github.com/facebook/zstd/tar.gz/refs/tags/v1.5.7
+        URL_HASH SHA256=37d7284556b20954e56e1ca85b80226768902e2edabd3b649e9e72c0c9012ee3
+        DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+        SOURCE_SUBDIR build/cmake)
+    FetchContent_MakeAvailable(zstd)
+    set_property(DIRECTORY "${zstd_SOURCE_DIR}/build/cmake" PROPERTY EXCLUDE_FROM_ALL TRUE)
+    if(NOT WIN32 AND CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_definitions(libzstd_static PRIVATE
+            "ZSTDLIB_VISIBLE=__attribute__((visibility(\"hidden\")))"
+            "ZSTDERRORLIB_VISIBLE=__attribute__((visibility(\"hidden\")))")
+    endif()
+endfunction()
+hotfish_add_zstd()
+FetchContent_GetProperties(zstd)
+
 add_subdirectory(hotfish)
 if(HOTFISH_BUILD_SAMPLES)
     add_subdirectory(samples)

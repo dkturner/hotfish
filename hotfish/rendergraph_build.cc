@@ -20,9 +20,10 @@ static std::vector<hotfish::shader::VertexInput> defaultVertexInputs = {
     {glType<Vec2f>(), "texcoord", 2},
 };
 
-Shader _compileSceneFragment(std::string_view source, const IVulkanDevice& device, size_t textureCount) {
+Shader _compileSceneShader(std::string_view source, const IVulkanDevice& device, size_t textureCount,
+                          ShaderType stage) {
     if (device.features.runtimeDescriptorArray && device.features.sampledImageArrayDynamicIndexing)
-        return Shader::compile(source, ShaderType::fragment);
+        return Shader::compile(source, stage);
 
     auto preamble = source.find('\n') + 1;
     std::string text(source.substr(0, preamble));
@@ -32,12 +33,16 @@ Shader _compileSceneFragment(std::string_view source, const IVulkanDevice& devic
         text += "#define HOTFISH_STATIC_TEXTURE_ACCESS switch (index) { ";
         for (size_t i = 0; i < textureCount; ++i) {
             const auto index = std::to_string(i);
-            text += "case " + index + ": return texture(samplers[" + index + "], uv); ";
+            text += "case " + index + ": return ";
+            if (stage == ShaderType::vertex)
+                text += "textureLod(samplers[" + index + "], uv, 0.0); ";
+            else
+                text += "texture(samplers[" + index + "], uv); ";
         }
         text += "default: return vec4(1.0); }\n";
     }
     text += source.substr(preamble);
-    return Shader::compile(text, ShaderType::fragment);
+    return Shader::compile(text, stage);
 }
 
 RenderGraphBuildData::RenderGraphBuildData(Scene* scene) {
@@ -269,9 +274,12 @@ struct RenderGraphBuilder::impl {
             subpass.subpassId = build.teqSubpassIds[teq];
             subpass.subpass = targetSubpass ? targetSubpass : renderPass->addSubpass();
             auto pb = g->rg->addPipeline();
-            pb->vertexShader(teq->shader(ShaderType::vertex));
-            auto fallback = device ? _fallbackSceneFragment(*teq, *device, g->images.size()) : std::nullopt;
-            pb->fragmentShader(fallback ? *fallback : teq->shader(ShaderType::fragment));
+            auto vertex = device ? _fallbackSceneShader(*teq, *device, g->images.size(), ShaderType::vertex)
+                                 : std::nullopt;
+            auto fragment = device ? _fallbackSceneShader(*teq, *device, g->images.size(), ShaderType::fragment)
+                                   : std::nullopt;
+            pb->vertexShader(vertex ? *vertex : teq->shader(ShaderType::vertex));
+            pb->fragmentShader(fragment ? *fragment : teq->shader(ShaderType::fragment));
             auto dsb = g->rg->addDescriptorSet();
             const auto& ma = build.mas[teq];
             size_t materialsBytes = ma.byteSize();
@@ -311,7 +319,7 @@ struct RenderGraphBuilder::impl {
         auto* device = dynamic_cast<IVulkanDevice*>(g->rg->ownerDevice());
         if (device && (!device->features.runtimeDescriptorArray || !device->features.sampledImageArrayDynamicIndexing)) {
             std::string_view source(reinterpret_cast<const char*>(default_frag_data), default_frag_size);
-            pb->fragmentShader(_compileSceneFragment(source, *device, g->images.size()));
+            pb->fragmentShader(_compileSceneShader(source, *device, g->images.size(), ShaderType::fragment));
         } else {
             pb->fragmentShader(Shader(default_frag_spv_data, default_frag_spv_size));
         }
@@ -447,8 +455,16 @@ struct RenderGraphBuilder::impl {
         auto g = &rgImpl->resources;
         g->images.push_back(
             g->rg->loadImage((char*)checker_png_data, checker_png_size));
-        for (auto img : build.images)
-            g->images.push_back(g->rg->loadImage(img.data, img.size));
+        for (const auto& img : build.images) {
+            if (img.srgb) {
+                g->images.push_back(g->rg->loadImage(img.data, img.size));
+            } else {
+                const ImageReader decoded(img.data, img.size);
+                const ImageDescriptor info{ImageFormat::RGBA32, uint32_t(decoded.width), uint32_t(decoded.height),
+                                           1, 1, 1, false};
+                g->images.push_back(g->rg->loadImage(info, decoded.pixels));
+            }
+        }
         buildBaseDescriptorSet(g);
         buildRenderPasses(g, renderPass, targetSubpass);
         if (build.requireDefaultTechnique)

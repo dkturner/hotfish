@@ -385,7 +385,17 @@ int main(int argc, char** argv) {
     auto window = Window::create(validationEnabled, "Cloth demo", 1600, 900);
     Scene scene;
     auto* riggedModel = scene.loadBlender("basic-male-cc.blend");
-    auto* skybox = scene.add<Horizon>(scene.builtinTechnique("skybox"));
+    auto* backgroundNode = scene.add<Parallel>();
+    backgroundNode->add(scene.add<Horizon>(scene.builtinTechnique("skybox")));
+    backgroundNode->add(scene.add<Light>(LightParameters{
+        .color = {1.0f, 0.95f, 0.85f},
+        .intensity = 3.14f,
+        .direction = {0.2f, 0.1f, -0.99f}
+    }));
+    backgroundNode->add(scene.add<Light>(LightParameters{
+        .intensity = 1.3f,
+        .direction = {0.0f, 1.0f, 0.0f}
+    }));
     auto meshData = makeMesh();
     const Topology topology(*meshData);
     Cloth simulation(*window, *meshData, topology);
@@ -394,7 +404,7 @@ int main(int argc, char** argv) {
     material->params().member<RGBA>("baseColorFactor") = RGBA(0.2f, 0.3f, 0.9f, 1.0f);
     auto* node = scene.add<Apply>("Cloth")->set(material)->then(mesh);
     auto builder = scene.addRenderer();
-    const auto [bgId, modelId, clothId] = builder->addDrawables(skybox, riggedModel, node);
+    const auto [bgId, modelId, clothId] = builder->addDrawables(backgroundNode, riggedModel, node);
     builder->bindVertexBuffer(mesh, "position", simulation.positions());
     builder->bindVertexBuffer(mesh, "normal", simulation.normals());
     auto graph = builder->create(window.get());

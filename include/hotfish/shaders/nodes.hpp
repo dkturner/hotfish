@@ -839,13 +839,16 @@ template<> inline GLSLType glType<shader::ImageUri>() { return { "int", {}}; }
 /// @brief Sample from a texture
 class TextureSample : public AbstractShaderNode {
     template<typename T> friend class NodeFactory;
-    TextureSample(AbstractNodeContainer* graph) : AbstractShaderNode(graph, "Texture Sample") {}
+    TextureSample(AbstractNodeContainer* graph, bool vertexSample = false)
+        : AbstractShaderNode(graph, "Texture Sample"), vertexSample(vertexSample) {}
     TextureSample(AbstractNodeContainer* graph, const TextureSample& other)
         : AbstractShaderNode(graph, other.name()),
+          vertexSample(other.vertexSample),
           image(other.image),
           uv(other.uv),
           defaultColor(other.defaultColor),
           rgba(other.rgba) {}
+    const bool vertexSample;
 
 public:
     /// @brief URI identifying the image
@@ -861,7 +864,7 @@ public:
             new TextureSample(target, *this)));
     }
     NodeStageValidity stageValidity() const override {
-        return NodeStageValidity::FRAGMENT;
+        return vertexSample ? NodeStageValidity::VERTEX : NodeStageValidity::FRAGMENT;
     }
     void receive(AbstractShaderNodeVisitor* visitor) override {
         visitor->visit(this);
@@ -1493,11 +1496,17 @@ class FragmentColor : public FragmentOutput {
     template<typename T> friend class NodeFactory;
     FragmentColor(AbstractNodeContainer* graph) : FragmentOutput(graph, "Fragment Color") {}
     FragmentColor(AbstractNodeContainer* graph, const FragmentColor& other)
-        : FragmentOutput(graph, other.name()), color(other.color) {}
+        : FragmentOutput(graph, other.name()), color(other.color),
+          coverage(other.coverage), alphaCutoff(other.alphaCutoff) {}
 
 public:
     /// @brief Fragment color
     Input<RGBA> color = {"color", RGBA()};
+    /// @brief How alpha controls coverage before a fragment writes color and depth.
+    enum class Coverage { Solid, Clip, Dithered };
+    Coverage coverage = Coverage::Solid;
+    /// @brief Minimum alpha for a fragment when using clipped coverage.
+    float alphaCutoff = 0.5f;
 
     AbstractShaderNode* copy(AbstractNodeContainer* target) const override {
         return target->add(std::unique_ptr<FragmentColor>(

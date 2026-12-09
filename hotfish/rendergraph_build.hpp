@@ -10,13 +10,17 @@
 #include "rendergraph.hpp"
 #include "rendergraph_drawcommand.hpp"
 
-hotfish::Shader _compileSceneFragment(std::string_view source, const IVulkanDevice& device, size_t textureCount);
-std::optional<hotfish::Shader> _fallbackSceneFragment(
-    const Technique& technique, const IVulkanDevice& device, size_t textureCount);
+hotfish::Shader _compileSceneShader(std::string_view source, const IVulkanDevice& device,
+                                   size_t textureCount, hotfish::ShaderType stage);
+std::optional<hotfish::Shader> _fallbackSceneShader(
+    const Technique& technique, const IVulkanDevice& device, size_t textureCount, hotfish::ShaderType stage);
+Technique* _addImportedTechnique(Scene& scene, const shader::ShaderDef& definition,
+                                 const shader::PipelineConfiguration& configuration);
 
 struct ImageDataRef {
     const char* data;
     size_t size;
+    bool srgb;
 };
 
 typedef uint32_t BakedCommandId;
@@ -140,7 +144,7 @@ struct RenderGraphBuildData {
         int32_t idx = images.size() + 1;
         texIndices[tex] = idx;
         auto view = scene->resources[tex->imageResource()];
-        images.push_back(ImageDataRef{view.data, view.size});
+        images.push_back(ImageDataRef{view.data, view.size, tex->usesSRGB()});
         return idx;
     }
 

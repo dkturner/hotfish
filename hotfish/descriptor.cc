@@ -308,7 +308,7 @@ public:
         for (auto image : images)
             track(*static_cast<IVulkanImage*>(image));
         auto binding = addLayoutBinding(VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, images.size(),
-                                        VK_SHADER_STAGE_FRAGMENT_BIT);
+                                        VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT);
         for (auto image : images)
             addTextureViewAndSampler(*static_cast<IVulkanImage*>(image), binding);
         return binding;

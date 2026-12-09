@@ -425,6 +425,7 @@ public:
     std::unordered_map<AbstractOutput*, std::string>& symtab;
     std::string_view cameraUniform;
     std::set<std::string> requirements;
+    bool samplesTextures = false;
 
     static inline bool emit_lit(std::ostream& s, Input<Vec2f>* in) noexcept {
         if (in == nullptr) return false;
@@ -519,6 +520,7 @@ public:
 
     void visit(TextureSample* node) override {
         if (!node->rgba.isConnected()) return;
+        samplesTextures = true;
         str << declare(&node->rgba) << " = (" << input(node->image) << " < 0 ? "
             << input(node->defaultColor) << " : sampleSceneTexture("
             << input(node->image) << ", " << input(node->uv) << "));"
@@ -754,6 +756,13 @@ public:
     }
     void visit(FragmentColor* node) override {
         str << "outColor = " << input(node->color) << ";" << std::endl;
+        if (node->coverage == FragmentColor::Coverage::Clip) {
+            str << "if (outColor.a <= " << floatRepr(node->alphaCutoff) << ") discard;\n"
+                << "outColor.a = 1.0;\n";
+        } else if (node->coverage == FragmentColor::Coverage::Dithered) {
+            str << "if (outColor.a <= alphaDitherThreshold(gl_FragCoord.xy)) discard;\n"
+                << "outColor.a = 1.0;\n";
+        }
     }
     inline std::string bindingExpr(BindingNode* node) const {
         switch (node->scope()) {
@@ -813,6 +822,7 @@ struct ShaderStageDefImpl {
     std::vector<AbstractShaderNode*> nodes;
     std::vector<VertexInput> vertexInputs;
     std::vector<std::string> extensions;
+    bool samplesTextures = false;
 };
 
 HOTFISH_PUBLIC ShaderStageDef::ShaderStageDef(ShaderDef* def, ShaderStageDef::ShaderType type)
@@ -1022,6 +1032,7 @@ struct DefBuilder {
         CodeGen vcg(vertexMain, vertex->impl->nodes, transitions, vertexSymbols, "_cam");
         for (auto n : vertex->impl->nodes) n->receive(&vcg);
         vertex->impl->extensions = std::vector<std::string>(vcg.requirements.begin(), vcg.requirements.end());
+        vertex->impl->samplesTextures = vcg.samplesTextures;
         CodeGen fcg(fragmentMain, fragment->impl->nodes, transitions, fragmentSymbols, "ubo");
         for (auto n : fragment->impl->nodes) n->receive(&fcg);
         fragment->impl->extensions = std::vector<std::string>(fcg.requirements.begin(), fcg.requirements.end());
@@ -1347,6 +1358,8 @@ inline std::vector<std::string> generateGLSL(const ExecutableShaderStage* stage)
     std::string defs;
     if (stage->def.type == ShaderStageDef::ShaderType::vertexShader) {
         pre = VertexPreamble;
+        if (stage->def.impl->samplesTextures)
+            pre.insert(pre.find('\n') + 1, "#define HOTFISH_VERTEX_TEXTURES\n");
         auto& vi = stage->def.impl->vertexInputs;
         std::sort(vi.begin(), vi.end(), [](const auto& a, const auto& b) { 
             return std::cmp_less(a.location, b.location); });

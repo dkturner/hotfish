@@ -176,6 +176,15 @@ def make_sphere(scene):
     return scene.add_apply("Sphere").set(material).then(mesh)
 
 
+def make_background(scene):
+    background = scene.add_parallel()
+    background.add(scene.add_horizon(scene.add_material("skybox")))
+    background.add(scene.add_light("Overhead key", color=(1.0, 0.95, 0.85), intensity=3.14,
+                                   direction=(0.2, 0.1, -0.99)))
+    background.add(scene.add_light("Front fill", intensity=1.3, direction=(0, 1, 0)))
+    return background
+
+
 def create_scene(window, stage, character_path, fields_path, *, voxel_size=DEFAULT_VOXEL_SIZE,
                  clearance=DEFAULT_CLEARANCE, show_colliders=False):
     scene = pyscene.Scene()
@@ -184,7 +193,7 @@ def create_scene(window, stage, character_path, fields_path, *, voxel_size=DEFAU
     fabric = scene.add_material("wireframe")
     fabric.set_param("baseColorFactor", (0.2, 0.3, 0.9, 1))
     fabric_node = scene.add_apply("Cloth").set(fabric).then(mesh)
-    horizon = scene.add_horizon(scene.add_material("skybox"))
+    background = make_background(scene)
 
     obstacle_node = None
     if character_path is not None:
@@ -195,7 +204,8 @@ def create_scene(window, stage, character_path, fields_path, *, voxel_size=DEFAU
     cloth = None
     if stage != "mesh":
         cloth = Cloth(window, positions, faces, CELLS)
-    builder, background_id, cloth_id, obstacle_id = build_drawables(scene, horizon, fabric_node, obstacle_node, cloth, mesh)
+    builder, background_id, cloth_id, obstacle_id = build_drawables(
+        scene, background, fabric_node, obstacle_node, cloth, mesh)
     graph = builder.create(window)
     walk = None
     if character_path is not None:
@@ -214,7 +224,7 @@ def create_scene(window, stage, character_path, fields_path, *, voxel_size=DEFAU
                               cloth.predicted.view, MAX_SUBSTEPS, clearance)
         if obstacle_id is not None and show_colliders:
             builder, background_id, cloth_id, obstacle_id = build_drawables(
-                scene, horizon, fabric_node, obstacle_node, cloth, mesh)
+                scene, background, fabric_node, obstacle_node, cloth, mesh)
             preview = ColliderPreview(window, scene, builder, collision)
             graph = builder.create(window)
             preview.attach(graph)
@@ -226,9 +236,9 @@ def create_scene(window, stage, character_path, fields_path, *, voxel_size=DEFAU
     return cloth, collision, graph.drawable(background_id), graph.drawable(cloth_id), obstacle, walk, orbit, preview
 
 
-def build_drawables(scene, horizon, fabric, obstacle, cloth, cloth_mesh):
+def build_drawables(scene, background, fabric, obstacle, cloth, cloth_mesh):
     builder = scene.add_renderer()
-    background_id = builder.add_drawable(horizon)
+    background_id = builder.add_drawable(background)
     cloth_id = builder.add_drawable(fabric)
     obstacle_id = None if obstacle is None else builder.add_drawable(obstacle)
     if cloth is not None:

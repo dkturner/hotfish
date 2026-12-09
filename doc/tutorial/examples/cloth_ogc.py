@@ -22,7 +22,7 @@ from time import perf_counter
 from hotfish import direct, pyscene, tensor, uint32
 
 from cloth import DT as CHARACTER_DT
-from cloth import (EPSILON, RADIUS, build_drawables, make_face_normals, make_grid, make_sphere,
+from cloth import (EPSILON, RADIUS, build_drawables, make_background, make_face_normals, make_grid, make_sphere,
                    make_springs, make_vertex_normals, sphere_pose)
 from cloth_collision import (DEFAULT_CLEARANCE, DEFAULT_VOXEL_SIZE, ColliderPreview, Collision,
                              add_collider_options, bake_character_fields, collider_path, read_fields, sphere_field)
@@ -361,7 +361,7 @@ def create_scene(window, stage, character_path, fields_path, cells, *, voxel_siz
     fabric = scene.add_material("wireframe")
     fabric.set_param("baseColorFactor", (0.2, 0.3, 0.9, 1))
     fabric_node = scene.add_apply("Cloth").set(fabric).then(mesh)
-    horizon = scene.add_horizon(scene.add_material("skybox"))
+    background = make_background(scene)
 
     obstacle_node = None
     if character_path is not None:
@@ -373,7 +373,8 @@ def create_scene(window, stage, character_path, fields_path, cells, *, voxel_siz
     if stage != "mesh":
         cloth = Cloth(window, rest, positions, velocities, faces, cells, character=character_path is not None,
                       self_friction=self_friction, floor_friction=floor_friction)
-    builder, background_id, cloth_id, obstacle_id = build_drawables(scene, horizon, fabric_node, obstacle_node, cloth, mesh)
+    builder, background_id, cloth_id, obstacle_id = build_drawables(
+        scene, background, fabric_node, obstacle_node, cloth, mesh)
     graph = builder.create(window)
     walk = None
     if character_path is not None:
@@ -390,7 +391,7 @@ def create_scene(window, stage, character_path, fields_path, cells, *, voxel_siz
         cloth.set_obstacles(window, fields, faces, clearance)
         if obstacle_id is not None and show_colliders:
             builder, background_id, cloth_id, obstacle_id = build_drawables(
-                scene, horizon, fabric_node, obstacle_node, cloth, mesh)
+                scene, background, fabric_node, obstacle_node, cloth, mesh)
             preview = ColliderPreview(window, scene, builder, cloth.collision)
             graph = builder.create(window)
             preview.attach(graph)
