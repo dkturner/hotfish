@@ -105,6 +105,10 @@ public:
     HOTFISH_PUBLIC const Shape& shape() const;
     /// Get the inferred scalar type of the expression result.
     HOTFISH_PUBLIC DType dtype() const;
+    /// The name of an input declaration. Other expressions have an empty name.
+    HOTFISH_PUBLIC const std::string& name() const;
+    /// Whether this declaration binds a scalar push constant instead of a tensor buffer.
+    HOTFISH_PUBLIC bool isParameter() const;
     /// Gather rows using a uint32 expression.
     HOTFISH_PUBLIC Expr operator[](const Expr& indices) const;
 
@@ -124,6 +128,8 @@ private:
 
     friend HOTFISH_PUBLIC Expr input(std::string name, Shape shape, DType dtype);
     friend HOTFISH_PUBLIC Expr parameter(std::string name);
+    friend HOTFISH_PUBLIC Expr constant(Shape shape, std::span<const float> values);
+    friend HOTFISH_PUBLIC Expr constant(Shape shape, std::span<const uint32_t> values);
     friend HOTFISH_PUBLIC Expr gather(const Expr& values, const Expr& indices);
     friend HOTFISH_PUBLIC Expr select(const Expr& values, uint32_t axis, uint32_t index);
     friend HOTFISH_PUBLIC Expr unsqueeze(const Expr& values, uint32_t axis);
@@ -131,6 +137,8 @@ private:
     friend HOTFISH_PUBLIC Expr sum(const Expr& values, uint32_t axis);
     friend HOTFISH_PUBLIC Expr norm(const Expr& values, uint32_t axis);
     friend HOTFISH_PUBLIC Expr scatter_sum(const Expr& indices, const Expr& values, uint32_t size);
+    friend HOTFISH_PUBLIC std::vector<Expr> vjp(std::span<const Expr> outputs, std::span<const Expr> wrt,
+                                              std::span<const Expr> cotangents);
     friend class Program;
 };
 
@@ -138,6 +146,10 @@ private:
 HOTFISH_PUBLIC Expr input(std::string name, Shape shape, DType dtype = DType::float32);
 /// Declare a runtime scalar parameter.
 HOTFISH_PUBLIC Expr parameter(std::string name);
+/// Embed a packed, immutable float32 tensor in the program.
+HOTFISH_PUBLIC Expr constant(Shape shape, std::span<const float> values);
+/// Embed a packed, immutable uint32 tensor in the program.
+HOTFISH_PUBLIC Expr constant(Shape shape, std::span<const uint32_t> values);
 
 /// Replace the first axis of values with the shape of indices. Out-of-range indices yield zero.
 HOTFISH_PUBLIC Expr gather(const Expr& values, const Expr& indices);
@@ -154,6 +166,13 @@ HOTFISH_PUBLIC Expr norm(const Expr& values, uint32_t axis);
 /// Replace the index-shaped prefix of values with one axis of the given size, summing repeated destinations.
 /// Out-of-range indices are skipped. Vulkan may sum floating-point contributions in any order.
 HOTFISH_PUBLIC Expr scatter_sum(const Expr& indices, const Expr& values, uint32_t size);
+
+/// Differentiate float32 outputs with respect to float32 inputs or scalar parameters.
+/// One cotangent of the same shape is required per output. Results are in wrt order.
+HOTFISH_PUBLIC std::vector<Expr> vjp(std::span<const Expr> outputs, std::span<const Expr> wrt,
+                                  std::span<const Expr> cotangents);
+/// Differentiate a scalar loss with respect to a float32 input or scalar parameter.
+HOTFISH_PUBLIC Expr grad(const Expr& loss, const Expr& wrt);
 
 /// Runtime input bound to either a scalar parameter or a Vulkan buffer view.
 using Argument = std::variant<float, TensorView>;

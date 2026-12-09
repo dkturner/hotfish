@@ -305,6 +305,34 @@ Model::Model(Vec3 gravity) : impl(std::make_unique<Impl>()) {
 }
 Model::~Model() = default;
 
+static tensor::Expr strainEnergy(const tensor::Expr& trace, const tensor::Expr& squareNorm,
+                                const tensor::Expr& young, const tensor::Expr& poisson, bool planeStress) {
+    const auto mu = young / (2.f * (1.f + poisson));
+    const auto lambda = planeStress ? young * poisson / (1.f - poisson * poisson)
+                                    : 2.f * mu * poisson / (1.f - 2.f * poisson);
+    return 0.5f * lambda * trace * trace + mu * squareNorm;
+}
+
+tensor::Expr elasticEnergyDensity(const tensor::Expr& strain, const tensor::Expr& young,
+                                  const tensor::Expr& poisson, bool planeStress) {
+    const uint32_t diagonalCount = planeStress ? 2 : 3;
+    const uint32_t components = planeStress ? 3 : 6;
+    if (strain.shape().empty() || strain.shape().back() != components)
+        throw std::invalid_argument("elastic strain must have three plane-stress or six solid components");
+    const auto axis = uint32_t(strain.shape().size() - 1);
+    tensor::Expr trace(0), squareNorm(0);
+    for (uint32_t i = 0; i < components; ++i) {
+        auto value = tensor::select(strain, axis, i);
+        if (i < diagonalCount) {
+            trace = trace + value;
+            squareNorm = squareNorm + value * value;
+        } else {
+            squareNorm = squareNorm + 2.f * value * value;
+        }
+    }
+    return strainEnergy(trace, squareNorm, young, poisson, planeStress);
+}
+
 RigidBody Model::addRigid(Collider collider, float mass, Pose pose, ContactMaterial contact) {
     checkPositive(mass, "rigid mass");
     Vec3 inertia;
@@ -459,6 +487,50 @@ void Model::attachVertex(DeformableBody body, uint32_t vertex, RigidBody rigid, 
     if (!finite(localPoint))
         throw std::invalid_argument("attachment point must be finite");
     impl->attachments.push_back({body, vertex, rigid, localPoint});
+}
+
+tensor::Expr Model::elasticEnergy(DeformableBody body, const tensor::Expr& positions,
+                                  const tensor::Expr& young, const tensor::Expr& poisson) const {
+    using namespace tensor;
+    const auto& rest = impl->soft.at(Index(body));
+    if (positions.shape() != Shape{indexOf(rest.vertices.size()), 3} || positions.dtype() != DType::float32)
+        throw std::invalid_argument("elastic energy expects float32 (vertex_count, 3) positions");
+    if (!young.shape().empty() || !poisson.shape().empty())
+        throw std::invalid_argument("elastic energy requires scalar material parameters");
+
+    const bool planeStress = rest.thickness > 0;
+    const Index dimensions = planeStress ? 2 : 3;
+    const Index corners = dimensions + 1;
+    std::vector<Index> indices;
+    std::vector<float> gradients, measures;
+    for (const auto& element : rest.elements) {
+        if (element.kind == 2)
+            continue;
+        indices.insert(indices.end(), element.vertices.begin(), element.vertices.begin() + corners);
+        for (Index corner = 0; corner < corners; ++corner)
+            for (Index axis = 0; axis < dimensions; ++axis)
+                gradients.push_back(element.gradients[corner][axis]);
+        measures.push_back(element.measure);
+    }
+
+    const Index count = indexOf(measures.size());
+    const auto points = gather(positions, constant({count, corners}, indices));
+    const auto edges = points - unsqueeze(select(points, 1, 0), 1);
+    const auto basis = constant({count, corners, dimensions}, gradients);
+    std::vector<Expr> columns;
+    Expr trace(0), squareNorm(0);
+    for (Index axis = 0; axis < dimensions; ++axis) {
+        const auto column = sum(edges * unsqueeze(select(basis, 2, axis), 2), 1);
+        const auto diagonal = 0.5f * (sum(column * column, 1) - 1.f);
+        trace = trace + diagonal;
+        squareNorm = squareNorm + diagonal * diagonal;
+        for (const auto& previous : columns) {
+            const auto shear = 0.5f * sum(column * previous, 1);
+            squareNorm = squareNorm + 2.f * shear * shear;
+        }
+        columns.push_back(column);
+    }
+    return sum(constant({count}, measures) * strainEnergy(trace, squareNorm, young, poisson, planeStress), 0);
 }
 
 struct World::Impl {

@@ -223,6 +223,8 @@ void bindTensor(py::module_& root) {
         .def(py::init<float>(), py::arg("constant"))
         .def_property_readonly("shape", &Expr::shape)
         .def_property_readonly("dtype", &Expr::dtype)
+        .def_property_readonly("name", &Expr::name)
+        .def_property_readonly("is_parameter", &Expr::isParameter)
         .def("__getitem__", &subscript, py::arg("index"),
              "Gather by uint32 expression, select an integer index, or insert an axis with None.")
         .def(py::self + py::self).def(py::self + float()).def(float() + py::self)
@@ -241,6 +243,10 @@ void bindTensor(py::module_& root) {
     module.def("norm", &norm, HF_DOC(hotfish::tensor::norm), py::arg("values"), py::arg("axis"));
     module.def("scatter_sum", &scatter_sum, HF_DOC(hotfish::tensor::scatter_sum),
                py::arg("indices"), py::arg("values"), py::arg("size"));
+    module.def("vjp", [](const std::vector<Expr>& outputs, const std::vector<Expr>& wrt,
+                         const std::vector<Expr>& cotangents) { return vjp(outputs, wrt, cotangents); },
+               HF_DOC(hotfish::tensor::vjp), py::arg("outputs"), py::arg("wrt"), py::arg("cotangents"));
+    module.def("grad", &grad, HF_DOC(hotfish::tensor::grad), py::arg("loss"), py::arg("wrt"));
     module.def("compile", [](ResourceGroup& resources, const std::vector<Expr>& inputs,
                               const std::vector<Expr>& outputs) {
         return tensor::compile(resources, inputs, outputs);

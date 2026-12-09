@@ -106,4 +106,32 @@ The headless sample `samples/physics_coupling.py` runs a dynamic box and
 elastic patch with either an analytic box (`--validation`) or a voxel SDF
 (`--sdf --validation`).
 
+Differentiate elastic energy
+----------------------------
+
+`Model.elastic_energy(body, positions, young_modulus, poisson_ratio)` builds
+a scalar expression from a deformable body's rest mesh and the supplied
+world-space positions. The energy includes shell membrane strain or
+tetrahedral solid strain, with shell thickness or solid volume applied to
+each element. It is the elastic strain term of the solver. Use it to obtain
+energy gradients with respect to positions and the two elastic material
+parameters. The stateful `World.step()` and `record()` calls provide forward
+simulation.
+
+.. code-block:: python
+
+   from hotfish import tensor
+
+   xyz = tensor.input("positions", (patch.num_vertices, 3))
+   young = tensor.parameter("young_modulus")
+   poisson = tensor.parameter("poisson_ratio")
+   energy = model.elastic_energy(cloth, xyz, young, poisson)
+   forces = 0.0 - tensor.grad(energy, xyz)
+   energy_and_forces = tensor.compile(device, [xyz, young, poisson], [energy, forces])
+
+The same energy expression works with the PyTorch and TensorFlow adapters
+described in :doc:`tensor`. `elastic_energy_density()` evaluates the local
+strain term in joules per cubic metre from packed Green strain. Use
+`(xx, yy, xy)` for plane stress or `(xx, yy, zz, xy, xz, yz)` for a solid.
+
 .. automodule:: hotfish.physics

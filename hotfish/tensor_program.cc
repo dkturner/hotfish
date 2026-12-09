@@ -160,7 +160,7 @@ void Tensor::endExternalAccess() {
 }
 
 struct ExprNode {
-    enum class Kind { input, parameter, constant, binary, gather, select, unsqueeze, sum, norm, scatterSum };
+    enum class Kind { input, parameter, constant, literal, binary, gather, select, insert, unsqueeze, sum, norm, scatterSum };
 
     Kind kind;
     Shape shape;
@@ -170,6 +170,7 @@ struct ExprNode {
     char op = 0;
     uint32_t axis = 0, index = 0;
     std::shared_ptr<const ExprNode> lhs, rhs;
+    std::shared_ptr<const std::vector<uint32_t>> data;
 };
 
 namespace {
@@ -254,6 +255,8 @@ Expr::Expr(float constant)
 
 const Shape& Expr::shape() const { return node->shape; }
 DType Expr::dtype() const { return node->type; }
+const std::string& Expr::name() const { return node->name; }
+bool Expr::isParameter() const { return node->kind == Kind::parameter; }
 Expr Expr::operator[](const Expr& indices) const { return gather(*this, indices); }
 
 Expr input(std::string name, Shape shape, DType dtype) {
@@ -267,6 +270,23 @@ Expr input(std::string name, Shape shape, DType dtype) {
 
 Expr parameter(std::string name) {
     return Expr(std::make_shared<ExprNode>(ExprNode{.kind = Kind::parameter, .name = std::move(name)}));
+}
+
+Expr constant(Shape shape, std::span<const uint32_t> values) {
+    if (elements(shape) != values.size())
+        throw std::invalid_argument("tensor constant data must match its shape");
+    return Expr(std::make_shared<ExprNode>(ExprNode{.kind = Kind::literal, .shape = std::move(shape),
+        .type = DType::uint32, .data = std::make_shared<std::vector<uint32_t>>(values.begin(), values.end())}));
+}
+
+Expr constant(Shape shape, std::span<const float> values) {
+    if (elements(shape) != values.size())
+        throw std::invalid_argument("tensor constant data must match its shape");
+    auto data = std::make_shared<std::vector<uint32_t>>();
+    data->reserve(values.size());
+    std::ranges::transform(values, std::back_inserter(*data), [](float x) { return std::bit_cast<uint32_t>(x); });
+    return Expr(std::make_shared<ExprNode>(ExprNode{.kind = Kind::literal, .shape = std::move(shape),
+        .data = std::move(data)}));
 }
 
 Expr Expr::binary(char op, const Expr& lhs, const Expr& rhs) {
@@ -343,6 +363,131 @@ Expr scatter_sum(const Expr& indices, const Expr& values, uint32_t size) {
     }));
 }
 
+std::vector<Expr> vjp(std::span<const Expr> outputs, std::span<const Expr> wrt,
+                      std::span<const Expr> cotangents) {
+    if (outputs.empty() || outputs.size() != cotangents.size())
+        throw std::invalid_argument("vjp requires one cotangent per output");
+    for (const auto& target : wrt) {
+        requireFloat(target.dtype());
+        if (target.node->kind != Kind::input && target.node->kind != Kind::parameter)
+            throw std::invalid_argument("vjp targets must be tensor inputs or scalar parameters");
+    }
+
+    const auto fill = [](const Shape& shape, float value) {
+        return Expr(std::make_shared<ExprNode>(ExprNode{.kind = Kind::constant, .shape = shape, .value = value}));
+    };
+    const auto unbroadcast = [](Expr value, const Shape& shape) {
+        const auto extra = value.shape().size() - shape.size();
+        for (size_t i = 0; i < extra; ++i)
+            value = sum(value, 0);
+        for (uint32_t axis = 0; axis < shape.size(); ++axis)
+            if (shape[axis] == 1 && value.shape()[axis] != 1)
+                value = unsqueeze(sum(value, axis), axis);
+        return value;
+    };
+
+    std::vector<std::shared_ptr<const ExprNode>> order;
+    std::unordered_set<const ExprNode*> visited;
+    const auto visit = [&](auto&& walk, const std::shared_ptr<const ExprNode>& node) -> void {
+        if (!node || node->type != DType::float32 || !visited.insert(node.get()).second)
+            return;
+        walk(walk, node->lhs);
+        walk(walk, node->rhs);
+        order.push_back(node);
+    };
+    std::unordered_map<const ExprNode*, Expr> adjoints;
+    const auto add = [&](const std::shared_ptr<const ExprNode>& node, const Expr& value) {
+        if (node->kind == Kind::constant || node->kind == Kind::literal)
+            return;
+        auto [it, inserted] = adjoints.try_emplace(node.get(), value);
+        if (!inserted)
+            it->second = it->second + value;
+    };
+    for (size_t i = 0; i < outputs.size(); ++i) {
+        requireFloat(outputs[i].dtype());
+        requireFloat(cotangents[i].dtype());
+        if (outputs[i].shape() != cotangents[i].shape())
+            throw std::invalid_argument("vjp cotangents must have the exact shape of their outputs");
+        visit(visit, outputs[i].node);
+        add(outputs[i].node, cotangents[i]);
+    }
+
+    for (auto it = order.rbegin(); it != order.rend(); ++it) {
+        const auto& node = *it;
+        const auto found = adjoints.find(node.get());
+        if (found == adjoints.end())
+            continue;
+        const Expr g = found->second;
+        const Expr a(node->lhs), b(node->rhs);
+        switch (node->kind) {
+        case Kind::binary: {
+            const auto lhs = [&](const Expr& value) { add(node->lhs, unbroadcast(value, a.shape())); };
+            const auto rhs = [&](const Expr& value) { add(node->rhs, unbroadcast(value, b.shape())); };
+            switch (node->op) {
+            case '+': lhs(g); rhs(g); break;
+            case '-': lhs(g); rhs(0.f - g); break;
+            case '*': lhs(g * b); rhs(g * a); break;
+            case '/': {
+                const auto scaled = g / b;
+                lhs(scaled);
+                rhs((0.f - scaled) * Expr(node));
+                break;
+            }
+            case 'm': {
+                const auto mask = Expr::binary('<', a, b);
+                lhs(g * (1.f - mask));
+                rhs(g * mask);
+                break;
+            }
+            case '<': break; // Branch selection is locally constant.
+            }
+            break;
+        }
+        case Kind::gather:
+            add(node->lhs, scatter_sum(b, g, a.shape().front()));
+            break;
+        case Kind::scatterSum:
+            add(node->rhs, gather(g, a));
+            break;
+        case Kind::select:
+            add(node->lhs, Expr(std::make_shared<ExprNode>(ExprNode{.kind = Kind::insert, .shape = a.shape(),
+                .axis = node->axis, .index = node->index, .lhs = g.node})));
+            break;
+        case Kind::insert:
+        case Kind::unsqueeze:
+            add(node->lhs, select(g, node->axis, node->index));
+            break;
+        case Kind::sum:
+            add(node->lhs, unsqueeze(g, node->axis) + fill(a.shape(), 0.f));
+            break;
+        case Kind::norm: {
+            const Expr magnitude(node);
+            const auto safe = magnitude + (1.f - Expr::binary('<', 0.f, magnitude));
+            add(node->lhs, a * unsqueeze(g / safe, node->axis));
+            break;
+        }
+        case Kind::input:
+        case Kind::parameter:
+        case Kind::constant:
+        case Kind::literal:
+            break;
+        }
+    }
+
+    std::vector<Expr> gradients;
+    gradients.reserve(wrt.size());
+    for (const auto& target : wrt) {
+        const auto found = adjoints.find(target.node.get());
+        gradients.push_back(found == adjoints.end() ? fill(target.shape(), 0.f) : found->second);
+    }
+    return gradients;
+}
+
+Expr grad(const Expr& loss, const Expr& wrt) {
+    const Expr one(1.f);
+    return vjp({&loss, 1}, {&wrt, 1}, {&one, 1}).front();
+}
+
 struct Program::Impl {
     struct Input {
         Kind kind;
@@ -360,6 +505,7 @@ struct Program::Impl {
         float value;
         uint32_t axis, index;
         size_t scratchSlot = 0;
+        std::shared_ptr<const std::vector<uint32_t>> data;
     };
 
     struct Stage {
@@ -408,7 +554,7 @@ struct Program::Impl {
         if (auto found = values.find(&node); found != values.end())
             return found->second;
         Instruction step{.kind = node.kind, .layout = Layout(node.shape), .type = node.type,
-                         .op = node.op, .value = node.value, .axis = node.axis, .index = node.index};
+                         .op = node.op, .value = node.value, .axis = node.axis, .index = node.index, .data = node.data};
         if (node.lhs)
             step.a = lower(*node.lhs, values, args);
         if (node.rhs)
@@ -470,6 +616,9 @@ struct Program::Impl {
             case Kind::constant:
                 assign("uintBitsToFloat(" + literal(std::bit_cast<uint32_t>(step.value)) + ")");
                 break;
+            case Kind::literal:
+                assign(buffer(step.scratchSlot, step.type, ComputeAccess::read) + "[" + index + "]");
+                break;
             case Kind::parameter:
                 assign("uintBitsToFloat(" + push(program.inputs[step.a].pushOffset) + ")");
                 break;
@@ -487,6 +636,8 @@ struct Program::Impl {
                 auto b = emit(step.b, broadcastIndex(index, step.layout, program.instructions[step.b].layout), scope);
                 if (step.op == 'm')
                     assign("(" + a + " < " + b + " ? " + b + " : " + a + ")");
+                else if (step.op == '<')
+                    assign("(" + a + " < " + b + " ? 1.0 : 0.0)");
                 else
                     assign(a + " " + step.op + " " + b);
                 break;
@@ -495,6 +646,17 @@ struct Program::Impl {
                 result = emit(step.a, axisIndex(index, program.instructions[step.a].layout, step.axis,
                                                literal(step.index)), scope);
                 break;
+            case Kind::insert: {
+                const auto stride = literal(step.layout.strides[step.axis]);
+                const auto band = literal(step.layout.strides[step.axis] * step.layout.shape[step.axis]);
+                assign("0.0");
+                line(scope, "if (" + coordinate(index, step.layout, step.axis) + " == " + literal(step.index) + ") {");
+                Scope inside{scope.indent + "    "};
+                const auto source = "(" + index + " / " + band + " * " + stride + " + " + index + " % " + stride + ")";
+                line(inside, result + " = " + emit(step.a, source, inside) + ";");
+                line(scope, "}");
+                break;
+            }
             case Kind::unsqueeze:
                 result = emit(step.a, index, scope);
                 break;
@@ -593,9 +755,17 @@ struct Program::Impl {
 
     void emitStages(ResourceGroup& owner) {
         resources = owner.addResourceGroup();
-        for (auto& step : instructions)
-            if (step.kind == Kind::scatterSum)
+        for (auto& step : instructions) {
+            if (step.kind == Kind::literal) {
+                const auto bytes = std::as_bytes(std::span(*step.data));
+                auto* storage = resources->allocateBuffer(bytes.size(), BufferUsageFlag::Storage | BufferUsageFlag::Writable);
+                storage->setData(0, reinterpret_cast<const char*>(bytes.data()), bytes.size());
+                step.scratchSlot = inputBuffers + outputs.size() + scratch.size();
+                scratch.push_back({storage, 0, bytes.size()});
+            } else if (step.kind == Kind::scatterSum) {
                 emitScatterStages(step);
+            }
+        }
 
         // Outputs with equal domains share a dispatch and the values emitted in its main block.
         std::vector<std::vector<size_t>> groups;
@@ -750,7 +920,10 @@ std::vector<HostResult> Program::evaluateTyped(std::span<const HostArgument> arg
         auto& out = values.emplace_back(step.layout.size);
         switch (step.kind) {
         case Kind::constant:
-            out[0] = fromFloat(step.value);
+            std::ranges::fill(out, fromFloat(step.value));
+            break;
+        case Kind::literal:
+            out = *step.data;
             break;
         case Kind::parameter:
             out[0] = fromFloat(std::get<float>(args[step.a]));
@@ -772,12 +945,17 @@ std::vector<HostResult> Program::evaluateTyped(std::span<const HostArgument> arg
                 case '*': out[i] = fromFloat(a * b); break;
                 case '/': out[i] = fromFloat(a / b); break;
                 case 'm': out[i] = fromFloat(std::max(a, b)); break;
+                case '<': out[i] = fromFloat(a < b ? 1.f : 0.f); break;
                 }
             }
             break;
         case Kind::select:
             for (uint32_t i = 0; i < out.size(); ++i)
                 out[i] = values[step.a][axisIndex(i, impl->instructions[step.a].layout, step.axis, step.index)];
+            break;
+        case Kind::insert:
+            for (uint32_t i = 0; i < values[step.a].size(); ++i)
+                out[axisIndex(i, step.layout, step.axis, step.index)] = values[step.a][i];
             break;
         case Kind::unsqueeze:
             out = values[step.a];

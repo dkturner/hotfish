@@ -60,6 +60,9 @@ void bindPhysics(py::module_& root) {
         .def_readonly("density", &ElasticMaterial::density)
         .def_readonly("young_modulus", &ElasticMaterial::youngModulus)
         .def_readonly("poisson_ratio", &ElasticMaterial::poissonRatio);
+    module.def("elastic_energy_density", &elasticEnergyDensity,
+               "St. Venant–Kirchhoff energy density from packed Green strain.",
+               "strain"_a, "young_modulus"_a, "poisson_ratio"_a, "plane_stress"_a = false);
     py::class_<AVBD>(module, "AVBD", "Augmented vertex block descent solver settings.")
         .def(py::init<uint32_t>(), "iterations"_a = AVBD{}.iterations)
         .def_readonly("iterations", &AVBD::iterations);
@@ -121,6 +124,8 @@ void bindPhysics(py::module_& root) {
             model.pinVertices(body, vertices);
         }, "body"_a, "vertices"_a)
         .def("attach_vertex", &Model::attachVertex, "body"_a, "vertex"_a, "rigid"_a, "local_point"_a)
+        .def("elastic_energy", &Model::elasticEnergy, "Membrane or solid strain energy at the supplied positions.",
+             "body"_a, "positions"_a, "young_modulus"_a, "poisson_ratio"_a)
         .def("compile", &Model::compile, "resources"_a.none(false), "solver"_a = AVBD{}, "batch_size"_a = 1,
              "cuda_shared"_a = false, py::keep_alive<0, 2>());
 }

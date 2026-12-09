@@ -39,6 +39,41 @@ int main() {
     }
 
     using namespace boost::ut;
+    "reverse mode handles shared inputs, repeated indices and broadcasting"_test = [&] {
+        const auto x = input("x", {3, 2}), divisor = parameter("divisor"), unused = input("unused", {3});
+        const auto rows = tensor::constant({4}, std::array<uint32_t, 4>{0, 0, 2, 8});
+        const auto destinations = tensor::constant({3}, std::array<uint32_t, 3>{0, 0, 5});
+        const std::array outputs{norm(gather(x, rows), 1), maximum(select(x, 1, 0) / divisor, 1.5f),
+                                 scatter_sum(destinations, x, 2)};
+        const std::array seeds{tensor::constant({4}, std::array{2.f, 3.f, 4.f, 7.f}),
+                               tensor::constant({3}, std::array{4.f, 2.f, 1.f}),
+                               tensor::constant({2, 2}, std::array{1.f, 2.f, 3.f, 4.f})};
+        const std::array targets{x, divisor, unused};
+        const auto gradients = vjp(outputs, targets, seeds);
+        const auto program = compile(*device, targets, gradients);
+        const std::array values{3.f, 4.f, -5.f, 12.f, 0.f, 0.f};
+        const std::array ignored{0.f, 1.f, 2.f};
+        const auto cpu = program.evaluate(std::array<HostArgument, 3>{
+            std::span<const float>(values), 2.f, std::span<const float>(ignored)});
+        const auto close = [](float a, float b) { return std::abs(a - b) <= 1e-6f; };
+        expect(std::ranges::equal(cpu[0], std::array{6.f, 6.f, 1.f, 2.f, 0.f, 0.f}, close));
+        expect(std::ranges::equal(cpu[1], std::array{-3.f}));
+        expect(std::ranges::equal(cpu[2], std::array{0.f, 0.f, 0.f}));
+
+        constexpr auto shared = BufferUsageFlag::Shared;
+        Tensor in(*device, x.shape(), shared), extra(*device, unused.shape(), shared);
+        Tensor dx(*device, x.shape(), shared), dp(*device, divisor.shape(), shared), du(*device, unused.shape(), shared);
+        upload(in, std::span<const float>(values));
+        upload(extra, std::span<const float>(ignored));
+        program.run(*device, std::array<Argument, 3>{in.view(), 2.f, extra.view()},
+                    std::array{dx.view(), dp.view(), du.view()});
+        expect(std::ranges::equal(download<float>(dx), cpu[0], close));
+        expect(std::ranges::equal(download<float>(dp), cpu[1], close));
+        expect(std::ranges::equal(download<float>(du), cpu[2], close));
+        expect(throws<std::invalid_argument>([&] { grad(outputs[0], x); }));
+        expect(throws<std::invalid_argument>([&] { vjp(outputs, targets, std::array{1.f * x}); }));
+    };
+
     "fused Euler program agrees with the CPU and accepts new bindings"_test = [&] {
         constexpr uint32_t n = 65;
         const Shape vectors{n, 3}, masses{n, 1};

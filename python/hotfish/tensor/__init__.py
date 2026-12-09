@@ -4,3 +4,4 @@
 """Compile symbolic tensor expressions into reusable Vulkan compute programs."""
 
 from .._hotfish.tensor import *
+from ._autodiff import as_tensorflow, as_torch

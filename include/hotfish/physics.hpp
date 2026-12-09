@@ -79,6 +79,11 @@ struct ElasticMaterial {
     float poissonRatio = 0.3f;
 };
 
+/// St. Venant–Kirchhoff strain energy density as a differentiable tensor expression.
+/// Pack Green strain as (xx, yy, xy) for plane stress or (xx, yy, zz, xy, xz, yz) for a solid.
+HOTFISH_PUBLIC tensor::Expr elasticEnergyDensity(const tensor::Expr& strain, const tensor::Expr& youngModulus,
+                                                const tensor::Expr& poissonRatio, bool planeStress = false);
+
 /// Settings for the block descent solve and augmented-Lagrangian constraints.
 struct AVBD {
     uint32_t iterations = 8;
@@ -114,6 +119,10 @@ public:
     HOTFISH_PUBLIC void pinVertices(DeformableBody body, std::span<const uint32_t> vertices);
     /// Constrain a deformable vertex to a point in a body's local frame.
     HOTFISH_PUBLIC void attachVertex(DeformableBody body, uint32_t vertex, RigidBody rigid, Vec3 localPoint);
+    /// Membrane or solid strain energy over the rest elements of a body, given (vertex_count, 3) positions.
+    /// This expression includes the body volume or shell thickness and uses scalar elastic coefficients.
+    HOTFISH_PUBLIC tensor::Expr elasticEnergy(DeformableBody body, const tensor::Expr& positions,
+                                              const tensor::Expr& youngModulus, const tensor::Expr& poissonRatio) const;
     /// Compile a snapshot of this model for one or more independent environments.
     HOTFISH_PUBLIC std::unique_ptr<World> compile(ResourceGroup& resources, AVBD solver = {},
                                                   uint32_t batchSize = 1, bool cudaShared = false) const;

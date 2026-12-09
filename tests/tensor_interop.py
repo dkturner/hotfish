@@ -8,7 +8,7 @@ import gc
 import struct
 import weakref
 
-from hotfish import DType, direct, tensor
+from hotfish import DType, direct, geom, physics, tensor
 
 
 def run(framework, cuda, adapter):
@@ -147,6 +147,72 @@ void main() { color = vertex_color; }
     print(f"PyTorch rendered and captured {count} headless frames per CUDA handoff mode on {device.adapter.name}")
 
 
+def check_autodiff(framework, adapter):
+    import numpy as np
+
+    device = direct.Device(validation=True, adapter=adapter)
+    for shell in (True, False):
+        model = physics.Model()
+        points = [(0, 0, 0), (1, 0, 0), (0, 1, 0), (0, 0, 1)]
+        if shell:
+            points = points[:3]
+            body = model.add_shell(geom.TriangleMesh(points, [(0, 1, 2)]), thickness=.02)
+            measure = .01
+        else:
+            body = model.add_solid(points, [(0, 1, 2, 3)])
+            measure = 1 / 6
+        xyz = tensor.input("@hotfish/cotangent/0", (len(points), 3))
+        young, nu = tensor.parameter("young"), tensor.input("nu", ())
+        energy = model.elastic_energy(body, xyz, young, nu)
+        tip = xyz[1, 0]
+        p = np.asarray(points, np.float32)
+        p[1, 0] = 1.1
+        e, v = 40_000., .25
+        mu = e / (2 * (1 + v))
+        lam = e * v / (1 - v*v) if shell else 2 * mu * v / (1 - 2*v)
+        strain = (1.1**2 - 1) / 2
+        expected_energy = measure * (lam / 2 + mu) * strain**2
+        expected_tip_gradient = 2 * measure * (lam + 2*mu) * strain * 1.1 + 3
+
+        if framework == "torch":
+            import torch
+
+            operation = tensor.as_torch(device, [xyz, young, nu], [energy, tip])
+            values = [torch.tensor(x, dtype=torch.float32, requires_grad=True) for x in (p, e, v)]
+            result, endpoint = operation(*values)
+            operation(values[0] * 1.1, values[1], values[2])  # Reuse buffers before the first backward.
+            gradients = torch.autograd.grad(2*result + 3*endpoint, values)
+            actual = (result.item(), *(g.detach().numpy() for g in gradients))
+        else:
+            import tensorflow as tf
+
+            operation = tensor.as_tensorflow(device, [xyz, young, nu], [energy, tip])
+            values = [tf.Variable(x, dtype=tf.float32) for x in (p, e, v)]
+
+            def differentiate():
+                with tf.GradientTape() as tape:
+                    result, endpoint = operation(*values)
+                    loss = 2*result + 3*endpoint
+                return (result, *tape.gradient(loss, values))
+
+            eager = differentiate()
+            graph = tf.function(differentiate, autograph=False)()
+            for a, b in zip(eager, graph):
+                np.testing.assert_allclose(a.numpy(), b.numpy(), rtol=1e-6)
+            actual = tuple(x.numpy() for x in graph)
+
+        actual_energy, force_gradient, young_gradient, poisson_gradient = actual
+        np.testing.assert_allclose(actual_energy, expected_energy, rtol=2e-5)
+        np.testing.assert_allclose(force_gradient[1, 0], expected_tip_gradient, rtol=2e-5)
+        np.testing.assert_allclose(young_gradient, 2 * expected_energy / e, rtol=2e-5)
+        if shell:
+            d_lambda = e * (1 + v*v) / (1 - v*v)**2
+        else:
+            d_lambda = e * (1 + 2*v*v) / ((1 + v) * (1 - 2*v))**2
+        d_mu = -e / (2 * (1 + v)**2)
+        np.testing.assert_allclose(poisson_gradient, 2 * measure * strain**2 * (d_lambda / 2 + d_mu), rtol=2e-5)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("framework", choices=["torch", "tensorflow"])
@@ -155,5 +221,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
     run(args.framework, args.cuda, args.adapter)
     print(f"{args.framework} shared tensor test passed ({'CUDA' if args.cuda else 'CPU'})")
+    check_autodiff(args.framework, args.adapter)
+    print(f"{args.framework} elastic energy and gradients passed")
     if args.cuda and args.framework == "torch":
         render_round_trip(args.adapter)
