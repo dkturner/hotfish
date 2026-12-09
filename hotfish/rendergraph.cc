@@ -117,17 +117,24 @@ BufferRegion FrameAnimation::acquireWriteBuffer(DrawContext* frame) {
     return region(*frame);
 }
 
-void RenderResources::startDraw(DrawContext* dc, RgDrawState& state) {
-    const auto size = dc->renderTargetSize(*outputPass.renderPass);
-    if (size.width > 0 && size.height > 0 && size != lastTargetSize) {
+void RenderResources::updateProjection(DrawContext& frame, std::array<float, 2> offset) {
+    const auto size = frame.renderTargetSize(*outputPass.renderPass);
+    if (size.width > 0 && size.height > 0 && (size != lastTargetSize || offset != projectionOffset)) {
         uniforms.proj =
             OpenGLToVulkan *
             glm::perspective(glm::radians(45.0f),
                              size.width / (float)size.height, 0.1f,
                              1000.0f);
+        uniforms.proj[2][0] -= offset[0];
+        uniforms.proj[2][1] -= offset[1];
         uniforms.projInv = glm::inverse(uniforms.proj);
         lastTargetSize = size;
+        projectionOffset = offset;
     }
+}
+
+void RenderResources::startDraw(DrawContext* dc, RgDrawState& state) {
+    updateProjection(*dc, projectionOffset);
     dc->setUniform(baseDescriptorSet, uniformBinding, uniforms);
 }
 
@@ -198,6 +205,16 @@ Subpass& RenderGraph::lastSceneSubpass() const {
     return *subpasses.back().subpass;
 }
 
+void RenderGraph::prepareProjection(DrawContext& frame, std::array<float, 2> offset) {
+    if (frame.ownerDevice() != ownerDevice())
+        throw std::invalid_argument("draw context belongs to another device");
+    if (!frame.isActive())
+        throw std::logic_error("preparing a projection requires an active frame");
+    if (!std::isfinite(offset[0]) || !std::isfinite(offset[1]))
+        throw std::invalid_argument("projection offset must be finite");
+    pImpl->resources.updateProjection(frame, offset);
+}
+
 HOTFISH_PUBLIC void RenderGraph::worldRay(WindowCoordinate coord,
                                           float result[2][3]) {
     const auto& resources = pImpl->resources;
@@ -237,6 +254,29 @@ HOTFISH_PUBLIC WindowCoordinate RenderGraph::screenCoordinate(float x, float y,
         throw std::logic_error("screen coordinate requires a drawable viewport");
     return WindowCoordinate{.x = (xyz.x + 1) / 2 * ws.width,
                             .y = (xyz.y + 1) / 2 * ws.height};
+}
+
+linalg::Vec3f OrbitControl::target() const {
+    const auto camera = linalg::affineInverse(rg->view<linalg::Mat4f>());
+    const auto point = camera[3] - viewDistance * camera[2];
+    return {point.x, point.y, point.z};
+}
+
+void OrbitControl::frame(const linalg::Vec3f& target, float distance) {
+    if (!(distance > 0) || !std::isfinite(distance))
+        throw std::invalid_argument("orbit distance must be positive and finite");
+    if (!std::isfinite(target.x) || !std::isfinite(target.y) || !std::isfinite(target.z))
+        throw std::invalid_argument("orbit target must be finite");
+    const auto camera = linalg::affineInverse(rg->view<linalg::Mat4f>());
+    const linalg::Vec3f back{camera[2].x, camera[2].y, camera[2].z};
+    const linalg::Vec3f up{camera[1].x, camera[1].y, camera[1].z};
+    if (dragmode != NONE) {
+        rg->window()->cursorMode(prevCursorMode);
+        dragmode = NONE;
+    }
+    slerp = false;
+    viewDistance = distance;
+    rg->camera(target + distance * back, target, up);
 }
 
 HOTFISH_PUBLIC float RenderGraph::elapsedSeconds(DrawContext* dc) {

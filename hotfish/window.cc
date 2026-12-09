@@ -444,10 +444,9 @@ public:
     }
 
     void pollEvents() override {
-        dscroll.x = scroll.x;
-        dscroll.y = scroll.y;
-        scroll = {};
         glfwPollEvents();
+        dscroll = scroll;
+        scroll = {};
         inputFrame.clear();
         inputPending.swap(inputFrame);
         pointerFrame.clear();

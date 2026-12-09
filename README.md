@@ -145,6 +145,8 @@ PYTHONPATH=build/python python samples/teapot.py --canvas
 
 ## Mesh editing
 
+Try the [Python CSG editor](samples/csg_editor.py) with `PYTHONPATH=build/python python samples/csg_editor.py`. Add boxes, spheres and cylinders, then use the world-axis handles to move, rotate, or scale the selected solid. Pick a second solid with **Pick B** or Shift-click, then apply **Union**, **Intersect**, or **Subtract** (A minus B). **Export glTF** writes the visible solids to a self-contained text `.gltf` file.
+
 Use `mesh.edit()` to start an owning edit. In C++ you can also construct one with `hotfish::geom::MeshEdit{mesh}`. The operators `|`, `&`, and `-` compute union, intersection, and difference. Each operation returns a new edit, leaving the input meshes available. Call `finish()` once to consume the edit and get the mesh back.
 
 ```python

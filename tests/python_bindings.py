@@ -1833,6 +1833,44 @@ def render_stacked_plot_test(device, holder):
         assert {(True, False, False), (False, True, False), (False, False, True)} <= colors, (mark, colors)
 
 
+def scene_controls_test(graph, frame):
+    check = unittest.TestCase()
+    target = (1, 2, 3)
+    graph.camera((0, 0, 6), (0, 0, 0), (0, 1, 0))
+    orbit = pyscene.OrbitControl(graph, 6)
+    view = graph.view()
+    orbit.frame(target, 12)
+    orbit.update(allow_input=False)
+    assert graph.view()[:3] == view[:3]
+    for actual, expected in zip(orbit.target, target):
+        check.assertAlmostEqual(actual, expected)
+
+    size = graph.window().size
+    graph.prepare_projection(frame, offset=(.2, -.1))
+    center = graph.screen_coordinate(*target)
+    check.assertAlmostEqual(center.x / size.width, .6, places=5)
+    check.assertAlmostEqual(center.y / size.height, .45, places=5)
+
+    axis = (0, 0, 1)
+    coord = direct.WindowCoordinate
+    start = graph.screen_coordinate(2, 2, 3)
+    drag = pyscene.AxisDrag(graph, pyscene.AxisDragMode.LINEAR, target, axis, start, coord(3, 4), .1)
+    check.assertAlmostEqual(drag.update(coord(start.x + 6, start.y + 8)), 1)
+    check.assertAlmostEqual(drag.update(coord(start.x - 6, start.y - 8)), -1)
+
+    drag = pyscene.AxisDrag(graph, pyscene.AxisDragMode.ANGULAR, target, axis, start, coord(0, -1), .01)
+    for point, angle in (((1, 3, 3), .5 * pi), ((0, 2, 3), pi), ((1, 1, 3), 1.5 * pi)):
+        check.assertAlmostEqual(drag.update(graph.screen_coordinate(*point)), angle, places=4)
+
+    drag = pyscene.AxisDrag(graph, pyscene.AxisDragMode.ANGULAR, target, (0, 1, 0), start, coord(1, 0), .01)
+    check.assertAlmostEqual(drag.update(coord(start.x + 40, start.y)), .4)
+
+    graph.prepare_projection(frame)
+    center = graph.screen_coordinate(*target)
+    check.assertAlmostEqual(center.x / size.width, .5)
+    check.assertAlmostEqual(center.y / size.height, .5)
+
+
 def render():
     try:
         window = direct.Window(flags=direct.WindowCreateFlags.ENABLE_VALIDATION,
@@ -1852,6 +1890,7 @@ def render():
     assert timeline.value() == 3
     pass_ = holder.add_render_pass()
     subpass = pass_.add_subpass()
+    camera_graph = pyscene.Scene().add_renderer().create(holder, pass_)
     builder = holder.add_pipeline()
     builder.vertex_shader(direct.Shader.compile(VERTEX, direct.ShaderType.VERTEX))
     builder.fragment_shader(FRAGMENT)
@@ -1875,6 +1914,7 @@ def render():
     with direct.DrawScope(window) as empty:
         size = empty.framebuffer_size()
         assert size.width > 0 and size.height > 0
+        scene_controls_test(camera_graph, empty)
     window.poll_events()
     with direct.DrawScope(window) as frame:
         frame.pipeline(pipeline)

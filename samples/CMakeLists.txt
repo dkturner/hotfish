@@ -56,6 +56,7 @@ set(FILES_TO_COPY
     basic-male-cc.blend
     basic-male-collision.sdf
     hello_triangle.py
+    csg_editor.py
     teapot.py
     canvas-ui.xml
     canvas-ui.css

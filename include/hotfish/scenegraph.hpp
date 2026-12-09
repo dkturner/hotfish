@@ -7,11 +7,13 @@
 #ifndef INC_HOTFISH_SCENEGRAPH_HPP
 #define INC_HOTFISH_SCENEGRAPH_HPP
 
+#include <cmath>
 #include <filesystem>
 #include <list>
 #include <istream>
 #include <iterator>
 #include <memory>
+#include <optional>
 #include <type_traits>
 #include <typeindex>
 #include <hotfish/hotfish.hpp>
@@ -320,6 +322,10 @@ public:
         PVptrs(view, viewInv, proj, projInv);
         return helpers::cons<Mat4>(proj);
     }
+
+    /// Update the projection for the frame before drawing or using the coordinate helpers.
+    /// The optional offset shifts the projected image in normalized device coordinates.
+    HOTFISH_PUBLIC void prepareProjection(DrawContext& frame, std::array<float, 2> offset = {});
 
     /// @brief Set the camera to look at a focal point
     /// @tparam Vec3 3-vector type
@@ -2547,6 +2553,7 @@ class Arcball {
 class OrbitControl {
     RenderGraph* rg;
     enum { NONE, ROTATE, PAN } dragmode = NONE;
+    bool middleWasPressed = false;
     CursorMode prevCursorMode;
     WindowCoordinate dragStart, lastPos;
     linalg::Mat4f initialView;
@@ -2562,8 +2569,6 @@ class OrbitControl {
     void getCurrentView() {
         initialView = rg->view<linalg::Mat4f>();
         auto cam = linalg::affineInverse(initialView);
-        auto r = cam[0];
-        auto u = cam[1];
         auto z = cam[2];
         eye = {cam[3][0], cam[3][1], cam[3][2]};
         auto s = viewDistance;
@@ -2580,12 +2585,22 @@ public:
         : rg(rg), viewDistance(viewDistance) {
         if (!rg || !rg->window())
             throw std::invalid_argument("orbit control requires a window");
+        if (!(viewDistance > 0) || !std::isfinite(viewDistance))
+            throw std::invalid_argument("orbit distance must be positive and finite");
     }
 
-    /// @brief Call this once per frame to update the view based on user input
-    void update() {
-        auto b = rg->window()->mouseButtons();
-        float zoom = float(rg->window()->deltaScroll().y);
+    /// The point around which the current camera orbits.
+    HOTFISH_PUBLIC linalg::Vec3f target() const;
+
+    /// Set the target and distance while preserving the camera's orientation.
+    HOTFISH_PUBLIC void frame(const linalg::Vec3f& target, float distance);
+
+    /// Update the view after polling window events. Passing false blocks new drags and zoom.
+    void update(bool allowInput = true) {
+        const bool middlePressed = rg->window()->mouseButtons().middlePressed();
+        const bool dragStarted = middlePressed && !middleWasPressed;
+        middleWasPressed = middlePressed;
+        float zoom = allowInput ? float(rg->window()->deltaScroll().y) : 0.0f;
         if (zoom != 0) {
             getCurrentView();
             float targetDistance = viewDistance * std::exp(-0.1f * zoom);
@@ -2611,7 +2626,7 @@ public:
                 };
                 rg->camera(eye, focalPoint, cup);
             }
-            if (b.middlePressed()) {
+            if (allowInput && dragStarted) {
                 if (rg->window()->keyboardModifiers().shiftPressed())
                     dragmode = PAN;
                 else
@@ -2662,7 +2677,7 @@ public:
                 focalPoint += delta;
                 rg->camera(eye, focalPoint, {0, 0, 1});
             }
-            if (!b.middlePressed()) {
+            if (!middlePressed) {
                 dragmode = NONE;
                 rg->window()->cursorMode(prevCursorMode);
                 if (inverted) {
@@ -2686,6 +2701,70 @@ public:
             lastPos = pos;
         }
     }
+};
+
+/// Convert pointer motion on a projected world-axis handle to a signed displacement.
+class AxisDrag {
+public:
+    /// The kind of displacement returned for the pointer movement.
+    enum class Mode {
+        linear, ///< Distance along the axis in world units.
+        angular ///< Rotation around the axis in radians.
+    };
+
+    /// Start at a window coordinate. The tangent follows the positive direction of the
+    /// handle on screen. Sensitivity is in world units or radians per window pixel.
+    /// Angular drags follow the projected rotation plane when it can be picked reliably.
+    AxisDrag(RenderGraph& graph, Mode mode, linalg::Vec3f pivot, linalg::Vec3f axis,
+             WindowCoordinate start, WindowCoordinate tangent, float unitsPerPixel)
+        : graph(graph), pivot(pivot), axis(axis), start(start), tangent(tangent),
+          unitsPerPixel(unitsPerPixel) {
+        const auto tangentLength = std::hypot(tangent.x, tangent.y);
+        const auto axisLength = std::hypot(axis.x, axis.y, axis.z);
+        if (!(axisLength > 0) || !std::isfinite(axisLength) ||
+            !(tangentLength > 0) || !std::isfinite(tangentLength) ||
+            !(unitsPerPixel > 0) || !std::isfinite(unitsPerPixel))
+            throw std::invalid_argument("axis drag requires a finite nonzero axis and tangent and positive sensitivity");
+        this->axis = axis / axisLength;
+        this->tangent = {tangent.x / tangentLength, tangent.y / tangentLength};
+        if (mode == Mode::angular)
+            previous = ringVector(start);
+    }
+
+    /// Return the total offset along the axis or angle in radians since the drag started.
+    float update(WindowCoordinate pointer) {
+        if (!previous) {
+            const auto pixels = (pointer.x - start.x) * tangent.x + (pointer.y - start.y) * tangent.y;
+            return float(pixels * unitsPerPixel);
+        }
+        if (const auto current = ringVector(pointer)) {
+            angle += std::atan2(linalg::dot(axis, linalg::cross(*previous, *current)),
+                                linalg::dot(*previous, *current));
+            previous = current;
+        }
+        return angle;
+    }
+
+private:
+    std::optional<linalg::Vec3f> ringVector(WindowCoordinate pointer) const {
+        const auto [origin, direction] = graph.worldRay<linalg::Vec3f>(pointer);
+        const float denominator = linalg::dot(direction, axis);
+        if (std::abs(denominator) < 0.06f)
+            return std::nullopt;
+        const float distance = linalg::dot(pivot - origin, axis) / denominator;
+        const auto radial = origin + distance * direction - pivot;
+        const float length = std::hypot(radial.x, radial.y, radial.z);
+        if (distance > 0 && length > 1e-4f)
+            return radial / length;
+        return std::nullopt;
+    }
+
+    RenderGraph& graph;
+    linalg::Vec3f pivot, axis;
+    WindowCoordinate start, tangent;
+    float unitsPerPixel;
+    std::optional<linalg::Vec3f> previous;
+    float angle = 0;
 };
 
 } // namespace scene

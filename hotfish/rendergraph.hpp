@@ -263,6 +263,7 @@ struct RenderResources {
     std::vector<BufferRegion> externalBuffers;
     Uniforms uniforms;
     Size2D lastTargetSize;
+    std::array<float, 2> projectionOffset{};
     binding_t uniformBinding;   // set 0 binding 1
     binding_t lightsBinding;    // set 0 binding 2
     binding_t texturesBinding;  // set 0 binding 3
@@ -272,6 +273,7 @@ struct RenderResources {
     ~RenderResources();
     void createBufferGroup(int grp, int n, const std::vector<size_t>& offsets);
     void initBufferGroup(int grp, const std::vector<StreamPtr>& streams);
+    void updateProjection(DrawContext& frame, std::array<float, 2> offset);
     void startDraw(DrawContext* dc, RgDrawState& state);
     void executeDraw(DrawContext* dc, class DrawCommand* command,
                      RgDrawState& state);

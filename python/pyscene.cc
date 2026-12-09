@@ -152,7 +152,28 @@ void bindScene(py::module_& root) {
     py::class_<OrbitControl>(module, "OrbitControl", "Orbit a render graph camera with the middle mouse button. Scroll to zoom.")
         .def(py::init<RenderGraph*, float>(), py::arg("graph").none(false), py::arg("view_distance"),
              py::keep_alive<1, 2>())
-        .def("update", &OrbitControl::update, "Update the camera after polling window events.");
+        .def("update", &OrbitControl::update, py::arg("allow_input") = true,
+             HF_DOC(hotfish::scene::OrbitControl::update))
+        .def_property_readonly("target", [](const OrbitControl& control) {
+            const auto target = control.target();
+            return Vec3{target.x, target.y, target.z};
+        }, HF_DOC(hotfish::scene::OrbitControl::target))
+        .def("frame", [](OrbitControl& control, const Vec3& target, float distance) {
+            control.frame({target[0], target[1], target[2]}, distance);
+        }, py::arg("target"), py::arg("distance"), HF_DOC(hotfish::scene::OrbitControl::frame));
+    py::enum_<AxisDrag::Mode>(module, "AxisDragMode")
+        .value("LINEAR", AxisDrag::Mode::linear)
+        .value("ANGULAR", AxisDrag::Mode::angular);
+    py::class_<AxisDrag>(module, "AxisDrag", HF_DOC(hotfish::scene::AxisDrag))
+        .def(py::init([](RenderGraph& graph, AxisDrag::Mode mode, const Vec3& pivot, const Vec3& axis,
+                         WindowCoordinate start, WindowCoordinate tangent, float unitsPerPixel) {
+            return std::make_unique<AxisDrag>(graph, mode, linalg::Vec3f{pivot[0], pivot[1], pivot[2]},
+                                              linalg::Vec3f{axis[0], axis[1], axis[2]}, start, tangent,
+                                              unitsPerPixel);
+        }), py::arg("graph"), py::arg("mode"), py::arg("pivot"), py::arg("axis"), py::arg("start"),
+             py::arg("tangent"), py::arg("units_per_pixel"), py::keep_alive<1, 2>(),
+             HF_DOC(hotfish::scene::AxisDrag::AxisDrag))
+        .def("update", &AxisDrag::update, py::arg("pointer"), HF_DOC(hotfish::scene::AxisDrag::update));
     borrowed_class<Drawable> drawable(module, "Drawable", HF_DOC(hotfish::scene::Drawable));
     borrowed_class<Animation> animation(module, "Animation", HF_DOC(hotfish::scene::Animation));
     borrowed_class<Rig> rig(module, "Rig", HF_DOC(hotfish::scene::Rig));
@@ -500,6 +521,10 @@ void bindScene(py::module_& root) {
              HF_DOC(hotfish::scene::RenderGraph::view))
         .def("projection", [](const RenderGraph& graph) { return copyMatrix(graph.projection<linalg::Mat4f>()); },
              HF_DOC(hotfish::scene::RenderGraph::projection))
+        .def("prepare_projection", [](RenderGraph& graph, PythonDrawContext& frame, std::array<float, 2> offset) {
+            graph.prepareProjection(frame.get(graph.ownerDevice()), offset);
+        }, py::arg("frame"), py::arg("offset") = std::array<float, 2>{},
+             HF_DOC(hotfish::scene::RenderGraph::prepareProjection))
         .def("world_ray", &RenderGraph::worldRay<Vec3>,
              HF_DOC(hotfish::scene::RenderGraph::worldRay), py::arg("coordinate"))
         .def("screen_coordinate", &RenderGraph::screenCoordinate,

@@ -22,9 +22,18 @@ local translation, quaternion in x, y, z, w order, and local scale. Use
 `rig.pose_view(frame)` as a Tensor program output to write directly to the
 rig's pose storage for that frame.
 
-`OrbitControl` uses middle mouse dragging to orbit the camera and scrolling
-to zoom. Call its `update()` after polling input. The `cloth tutorial`_ uses
-these APIs together.
+`OrbitControl` uses middle mouse dragging to orbit, Shift+middle dragging to
+pan, and scrolling to zoom. Call its `update()` after polling input. Pass
+`allow_input=False` while another control owns the pointer. Call `frame()`
+to set a new orbit target and camera distance. The `cloth tutorial`_ uses
+the orbit control with a scene graph.
+
+`AxisDrag` converts pointer movement into a signed offset along a world axis
+or an angle in radians. Create it when the pointer presses a handle, then call
+`update()` with each new pointer position. When picking before drawing, call
+`RenderGraph.prepare_projection()` with the current frame to update the
+projection used by `world_ray()` and `screen_coordinate()`. The projection
+can also be used for direct draw commands.
 
 .. _cloth tutorial: ../tutorial/#cloth
 
