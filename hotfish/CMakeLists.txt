@@ -17,6 +17,7 @@ set(hotfish_SOURCES
     geometry_boolean.cc
     geometry_edit.cc
     geometry_sdf.cc
+    geometry_subdivision.cc
     geometry_validation.cc
     base64.cc
     window.cc

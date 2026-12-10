@@ -9,6 +9,8 @@
 
 #include <bit>
 #include <fstream>
+#include <limits>
+#include <map>
 #include <sstream>
 #include <tuple>
 
@@ -359,6 +361,75 @@ int main() {
                 const bool animated = name == "Wave" || want.joint == "arm" || want.joint == "hand";
                 expect(pose.animated.at(j) == animated) << name << want.joint;
             }
+        }
+    };
+
+    "blender_subdivision_surface_matches_blender"_test = [] {
+        // make_subdivision.py saved subdivision.txt from Blender's evaluation of each object.
+        const auto directory = std::filesystem::path(HOTFISH_BLENDER_5_TEST_ASSET).parent_path();
+        struct Expected {
+            int polygons = 0;
+            std::vector<glm::vec3> vertices;
+            std::vector<std::pair<glm::vec3, glm::vec2>> corners;
+        };
+        std::map<std::string, Expected> expected;
+        std::ifstream text(directory / "subdivision.txt");
+        Expected* current = nullptr;
+        for (std::string line; std::getline(text, line);) {
+            std::istringstream in(line);
+            std::string kind;
+            in >> kind;
+            if (kind == "object") {
+                std::string name;
+                int vertices, corners;
+                current = &expected[(in >> name, name)];
+                in >> vertices >> current->polygons >> corners;
+            } else if (kind == "v") {
+                glm::vec3 p;
+                in >> p.x >> p.y >> p.z;
+                current->vertices.push_back(p);
+            } else if (kind == "c") {
+                glm::vec3 p;
+                glm::vec2 uv;
+                in >> p.x >> p.y >> p.z >> uv.x >> uv.y;
+                current->corners.emplace_back(p, uv);
+            }
+        }
+        expect(expected.size() == 4_u) << "subdivision.txt objects";
+
+        Scene scene;
+        auto* root = dynamic_cast<Parallel*>(scene.loadBlender((directory / "subdivision.blend").string()));
+        if (!root) throw std::runtime_error("subdivision.blend has no scene root");
+        for (const auto& [name, want] : expected) {
+            auto* object = root->child<Apply>(name);
+            const auto* mesh = object ? object->child<Mesh>("") : nullptr;
+            const auto* geometry = mesh ? mesh->polygonGeometry() : nullptr;
+            if (!geometry) throw std::runtime_error("subdivision.blend is missing " + name);
+            expect(geometry->numVertices() == int(want.vertices.size())) << name << geometry->numVertices();
+            expect(geometry->numPolygons() == want.polygons) << name << geometry->numPolygons();
+            expect(geometry->numCorners() == int(want.corners.size())) << name << geometry->numCorners();
+            const auto* positions = geometry->positions();
+            auto position = [&](int v) { return glm::vec3(positions[v].x, positions[v].y, positions[v].z); };
+            // Blender numbers vertices differently, so compare as sets.
+            float worst = 0;
+            for (int v = 0; v < geometry->numVertices(); ++v) {
+                float nearest = std::numeric_limits<float>::max();
+                for (const auto& p : want.vertices) nearest = std::min(nearest, glm::length(position(v) - p));
+                worst = std::max(worst, nearest);
+            }
+            expect(worst < 1e-4f) << name << "vertex error" << worst;
+            const auto* uv = geometry->corners.data<geom::Vec2>("texcoord");
+            if (!uv) throw std::runtime_error(name + " lost its UVs");
+            const auto* c2v = geometry->c2v();
+            float worstUv = 0;
+            for (int c = 0; c < geometry->numCorners(); ++c) {
+                const glm::vec2 texcoord(uv[c].x, 1 - uv[c].y); // the loader flips V
+                float nearest = std::numeric_limits<float>::max();
+                for (const auto& [p, t] : want.corners)
+                    if (glm::length(position(c2v[c]) - p) < 1e-4f) nearest = std::min(nearest, glm::length(texcoord - t));
+                worstUv = std::max(worstUv, nearest);
+            }
+            expect(worstUv < 1e-4f) << name << "UV error" << worstUv;
         }
     };
 

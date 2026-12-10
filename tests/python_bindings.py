@@ -305,6 +305,18 @@ class PythonBindings(unittest.TestCase):
         scene = pyscene.Scene()
         self.assertEqual(scene.add_mesh(result).index_count, 3 * result.num_triangles)
 
+    def test_geometry_subdivision(self):
+        cube = geom.PolygonMesh.cuboid()
+        smooth = cube.edit().subdivide(limit_surface=False).finish()
+        self.assertEqual((smooth.num_vertices, smooth.num_polygons), (26, 24))
+        for x, y, z in smooth.positions[:8]:
+            for value in (x, y, z):
+                self.assertAlmostEqual(abs(value), 5 / 18, places=5)
+        twice = cube.edit().subdivide(levels=2, scheme=geom.SubdivisionScheme.BILINEAR).finish()
+        self.assertEqual(twice.num_polygons, 96)
+        self.assertEqual(twice.positions[:8], cube.positions)
+        self.assertFalse(hasattr(cube.to_triangle_mesh().edit(), "subdivide"))
+
     def test_geometry_topology_and_spatial_queries(self):
         surface = geom.PolygonMesh([(0, 0, 0), (1, 0, 0), (0, 1, 0)], [(0, 1, 2)])
         corner = surface.corner(2).next()

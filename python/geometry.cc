@@ -207,8 +207,8 @@ void bindBVH(py::module_& module, const char* name) {
 template <typename Mesh>
 void bindEdit(py::module_& module, const char* name) {
     using Edit = MeshEdit<Mesh>;
-    py::class_<Edit>(module, name)
-        .def(py::init<const Mesh&>(), py::arg("mesh"))
+    auto edit = py::class_<Edit>(module, name);
+    edit.def(py::init<const Mesh&>(), py::arg("mesh"))
         .def("finish", &Edit::finish, "Consume this edit and return its mesh.")
         .def("transform", &Edit::transform, py::arg("matrix"))
         .def("translate", [](const Edit& edit, const Position& offset) { return edit.translate(point(offset)); },
@@ -237,6 +237,15 @@ void bindEdit(py::module_& module, const char* name) {
         .def("__and__", &Edit::template operator&<TriangleMesh>, py::is_operator())
         .def("__sub__", &Edit::template operator-<PolygonMesh>, py::is_operator())
         .def("__sub__", &Edit::template operator-<TriangleMesh>, py::is_operator());
+    if constexpr (std::is_same_v<Mesh, PolygonMesh>) {
+        edit.def("subdivide", [](const Edit& edit, int levels, SubdivisionScheme scheme, bool keepCorners,
+                                 bool limitSurface, int cornerPatchLevel, bool smoothCornerAttributes) {
+            return edit.subdivide({levels, scheme, keepCorners, limitSurface, cornerPatchLevel, smoothCornerAttributes});
+        }, py::arg("levels") = 1, py::arg("scheme") = SubdivisionScheme::catmullClark,
+           py::arg("keep_corners") = false, py::arg("limit_surface") = true, py::arg("corner_patch_level") = 0,
+           py::arg("smooth_corner_attributes") = true,
+           "Subdivide every polygon, interpolating the mesh's attributes. See subdivideMesh.");
+    }
     module.def("MeshEdit", [](const Mesh& mesh) { return mesh.edit(); }, py::arg("mesh"));
 }
 
@@ -394,6 +403,9 @@ void bindGeometry(py::module_& root) {
     auto triangles = py::class_<TriangleMesh>(module, "TriangleMesh");
     bindBVH<PolygonMesh, Polygon>(module, "PolygonBVH");
     bindBVH<TriangleMesh, Triangle>(module, "TriangleBVH");
+    py::enum_<SubdivisionScheme>(module, "SubdivisionScheme")
+        .value("CATMULL_CLARK", SubdivisionScheme::catmullClark)
+        .value("BILINEAR", SubdivisionScheme::bilinear);
     bindEdit<PolygonMesh>(module, "PolygonMeshEdit");
     bindEdit<TriangleMesh>(module, "TriangleMeshEdit");
     polygons.def(py::init<>())

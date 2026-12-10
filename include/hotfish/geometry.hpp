@@ -1738,6 +1738,75 @@ HOTFISH_PUBLIC BooleanResult<PolygonMesh> meshBoolean(const PolygonMesh& left, c
 HOTFISH_PUBLIC BooleanResult<PolygonMesh> meshBoolean(const TriangleMesh& left, const PolygonMesh& right, BooleanOp op);
 HOTFISH_PUBLIC BooleanResult<TriangleMesh> meshBoolean(const TriangleMesh& left, const TriangleMesh& right, BooleanOp op);
 
+/// Rules for subdividing a polygon mesh.
+enum class SubdivisionScheme {
+    /// Catmull-Clark: a smooth surface that approximates the input.
+    catmullClark,
+    /// Split each polygon without moving any point off it.
+    bilinear,
+};
+
+/// Options for `subdivideMesh`. The defaults match Blender's Subdivision Surface modifier.
+struct SubdivisionOptions {
+    /// Number of subdivision steps. Each turns every polygon of n corners into n quads.
+    int levels = 1;
+    /// Subdivision rules.
+    SubdivisionScheme scheme = SubdivisionScheme::catmullClark;
+    /// Pin boundary vertices that belong to a single polygon, like Blender's "Keep Corners". Otherwise
+    /// they follow the smoothed boundary.
+    bool keepCorners = false;
+    /// Move the final vertices and corner values onto the limit surface, the shape that infinitely many
+    /// steps would reach, like Blender's "Use Limit Surface".
+    bool limitSurface = true;
+    /// With `limitSurface`, place boundary vertices that belong to a single polygon where this many
+    /// subdivision steps from the source mesh would put them, rather than on the exact limit. This
+    /// reproduces OpenSubdiv's legacy sharp corner patches, which Blender evaluates at its Quality
+    /// setting. Zero, or a level no deeper than `levels`, gives the exact limit.
+    int cornerPatchLevel = 0;
+    /// Smooth blendable corner attributes such as UVs where they are continuous, interpolating them
+    /// linearly along their seams and the mesh boundary, like Blender's "Keep Boundaries" UV smoothing.
+    /// Otherwise they are interpolated linearly everywhere.
+    bool smoothCornerAttributes = true;
+};
+
+/// Rows built as weighted sums of source rows, in compressed sparse row form: row `i` sums
+/// `weights[k]` times source row `sources[k]` for `k` in [`offsets[i]`, `offsets[i + 1]`).
+struct RowWeights {
+    /// Start of each row's terms, followed by the total number of terms.
+    std::vector<int> offsets{0};
+    /// Source row of each term.
+    std::vector<int> sources;
+    /// Weight of each term.
+    std::vector<float> weights;
+
+    /// Number of rows.
+    int size() const noexcept { return static_cast<int>(offsets.size()) - 1; }
+    /// Add a term to the row being built.
+    void add(int source, float weight) {
+        sources.push_back(source);
+        weights.push_back(weight);
+    }
+    /// Finish the row being built.
+    void endRow() { offsets.push_back(static_cast<int>(sources.size())); }
+};
+
+/// A subdivided mesh, with the source vertices that make each of its vertices.
+struct Subdivision {
+    /// The subdivided mesh.
+    PolygonMesh mesh;
+    /// One row per output vertex: the weights of the source vertices that blend to it. Use it to carry
+    /// per-vertex data the mesh's own attributes cannot blend, such as skinning influences.
+    RowWeights vertexWeights;
+};
+
+/// Subdivide a mesh. Vertex and corner attributes of type float, double, Vec2, Vec3, or Vec4 are blended:
+/// vertex attributes, including positions, follow the subdivided surface, and corner attributes are
+/// interpolated as `smoothCornerAttributes` describes. Attributes of other types take the value of the
+/// vertex's or corner's heaviest source. Child polygons and loops copy their source polygon's attributes, and child
+/// edges along a source edge copy its attributes. Edges shared by more than two polygons are treated as
+/// boundaries. Throws for polygons with holes.
+HOTFISH_PUBLIC Subdivision subdivideMesh(const PolygonMesh& mesh, const SubdivisionOptions& options = {});
+
 namespace detail {
     HOTFISH_PUBLIC TriangleMesh editBoolean(const TriangleMesh& left, const PolygonMesh& right, BooleanOp op);
     HOTFISH_PUBLIC PolygonMesh transformMesh(const PolygonMesh&, const Mat4f&);
@@ -1816,6 +1885,11 @@ public:
     [[nodiscard]] MeshEdit weld(double tolerance = 0) const { return MeshEdit(detail::weldMesh(current(), tolerance)); }
     /// Recompute shading normals from the current surface.
     [[nodiscard]] MeshEdit recomputeNormals() const { return MeshEdit(detail::recomputeMeshNormals(current())); }
+    /// Subdivide polygons; see `subdivideMesh`.
+    [[nodiscard]] MeshEdit subdivide(const SubdivisionOptions& options = {}) const
+        requires std::is_same_v<Mesh, PolygonMesh> {
+        return MeshEdit(subdivideMesh(current(), options).mesh);
+    }
     /// Keep the positive side of a plane and close the cut.
     [[nodiscard]] MeshEdit clipByPlane(Plane plane) const { return MeshEdit(detail::clipMesh(current(), plane)); }
     /// Return the capped positive and negative halves, respectively.

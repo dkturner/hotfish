@@ -1851,6 +1851,103 @@ static std::vector<bool> maskedVertices(const BlenderObject& object, const Blend
     return keep;
 }
 
+// The object's render-enabled Subdivision Surface modifiers, in stack order.
+static std::vector<g::SubdivisionOptions> subdivisionSteps(const BlenderObject& object) {
+    constexpr int renderEnabled = 1 << 1;      // eModifierMode_Render
+    constexpr int recursive = 1 << 6;          // eSubsurfModifierFlag_UseRecursiveSubdivision
+    constexpr int useCreases = 1 << 4;         // eSubsurfModifierFlag_UseCrease
+    constexpr int simple = 1;                  // SUBSURF_TYPE_SIMPLE
+    constexpr int uvNone = 0, uvKeepBoundaries = 4; // SUBSURF_UV_SMOOTH_*
+    constexpr int keepCorners = 1;             // SUBSURF_BOUNDARY_SMOOTH_PRESERVE_CORNERS
+    const auto name = object.obj("id")["name"].str().substr(2);
+    std::vector<g::SubdivisionOptions> steps;
+    bool masked = false;
+    for (auto modifier = object.obj("modifiers").obj("first"); !modifier.isNull();) {
+        const auto header = modifier.isType("ModifierData") ? modifier : modifier.obj("modifier");
+        const auto next = header.obj("next");
+        if (modifier.isType("MaskModifierData") && !steps.empty()) masked = true;
+        if (modifier.isType("SubsurfModifierData") && (int(header["mode"]) & renderEnabled) &&
+            int(modifier["renderLevels"]) > 0) {
+            const int flags = modifier["flags"];
+            const int uvSmooth = modifier["uv_smooth"];
+            auto& step = steps.emplace_back();
+            step.levels = modifier["renderLevels"];
+            step.scheme = int(modifier["subdivType"]) == simple ? g::SubdivisionScheme::bilinear
+                                                                : g::SubdivisionScheme::catmullClark;
+            step.keepCorners = int(modifier["boundary_smooth"]) == keepCorners;
+            step.limitSurface = !(flags & recursive);
+            step.cornerPatchLevel = modifier["quality"];
+            step.smoothCornerAttributes = uvSmooth != uvNone;
+            if (uvSmooth != uvNone && uvSmooth != uvKeepBoundaries)
+                hf_dbg("blender", "Subdividing UVs of {0} with Keep Boundaries rather than mode {1}", name, uvSmooth);
+            if (flags & useCreases)
+                hf_dbg("blender", "Subdivision creases on {0} are ignored", name);
+        }
+        modifier = next;
+    }
+    if (masked) hf_dbg("blender", "Masking {0} before its Subdivision Surface modifier", name);
+    return steps;
+}
+
+// Subdivide a mesh, carrying its skinning influences along. Each new vertex blends the normalized
+// influences of the vertices it comes from and keeps the strongest that fit in the existing slots.
+static g::PolygonMesh subdivideSkinned(g::PolygonMesh mesh, const g::SubdivisionOptions& options) {
+    using JointIndices = std::array<uint32_t, 4>;
+    using Influence = std::pair<uint32_t, float>;
+    std::vector<std::vector<Influence>> sources(mesh.numVertices());
+    int sets = 0;
+    for (; mesh.vertices.hasProperty("joints[" + std::to_string(sets) + "]"); ++sets) {
+        const auto suffix = "[" + std::to_string(sets) + "]";
+        const auto* joints = mesh.vertices.data<JointIndices>("joints" + suffix);
+        const auto* weights = mesh.vertices.data<h::Vec4f>("weights" + suffix);
+        if (!joints || !weights) throw std::logic_error("Blender skin influences have unexpected types");
+        for (int v = 0; v < mesh.numVertices(); ++v)
+            for (int k = 0; k < 4; ++k)
+                if (weights[v][k] > 0) sources[v].emplace_back(joints[v][k], weights[v][k]);
+        mesh.vertices.deleteProperty("joints" + suffix);
+        mesh.vertices.deleteProperty("weights" + suffix);
+    }
+    for (auto& influences : sources) {
+        float total = 0;
+        for (const auto& [joint, weight] : influences) total += weight;
+        for (auto& [joint, weight] : influences) weight /= total;
+    }
+    mesh.corners.deleteProperty("edge"); // Blender edge indices do not survive subdivision
+    mesh.edges = h::DynamicAttributeSet();
+    mesh.rebuildConnectivity();
+    auto result = g::subdivideMesh(mesh, options);
+    if (sets == 0) return std::move(result.mesh);
+
+    const auto& rows = result.vertexWeights;
+    auto& vertices = result.mesh.vertices;
+    std::vector<h::DynamicAttributeSet::PropArrayRef<JointIndices>> joints;
+    std::vector<h::DynamicAttributeSet::PropArrayRef<h::Vec4f>> weights;
+    for (int set = 0; set < sets; ++set) {
+        const auto suffix = "[" + std::to_string(set) + "]";
+        joints.push_back(vertices.addProperty<JointIndices>("joints" + suffix));
+        weights.push_back(vertices.addProperty<h::Vec4f>("weights" + suffix));
+    }
+    std::vector<Influence> blend;
+    for (int v = 0; v < rows.size(); ++v) {
+        blend.clear();
+        for (int k = rows.offsets[v]; k < rows.offsets[v + 1]; ++k)
+            for (const auto& [joint, weight] : sources[rows.sources[k]]) {
+                auto found = std::ranges::find(blend, joint, &Influence::first);
+                if (found == blend.end()) found = blend.insert(blend.end(), {joint, 0.0f});
+                found->second += rows.weights[k] * weight;
+            }
+        std::ranges::sort(blend, std::greater{}, &Influence::second);
+        blend.resize(std::min(blend.size(), size_t(4 * sets)));
+        float total = 0;
+        for (const auto& [joint, weight] : blend) total += weight;
+        for (size_t i = 0; i < blend.size(); ++i) {
+            joints[i / 4][v][i % 4] = blend[i].first;
+            weights[i / 4][v][i % 4] = total > 0 ? blend[i].second / total : 0.0f;
+        }
+    }
+    return std::move(result.mesh);
+}
+
 // Mix the mesh's relative shape keys into its positions at their saved values, as Blender does before
 // evaluating modifiers. Each key adds its offset from its reference key, scaled by its value and by its
 // vertex group's weights. Shape keys stay baked in: they cannot be animated after loading.
@@ -2619,11 +2716,13 @@ struct SceneReader {
             if (meshData.polygons.size() == 0) return;
         }
         auto polymesh = std::make_unique<g::PolygonMesh>(meshData);
+        for (const auto& step : subdivisionSteps(object))
+            polymesh = std::make_unique<g::PolygonMesh>(subdivideSkinned(std::move(*polymesh), step));
         auto normals = polymesh->calculateCornerNormals();
         polymesh->corners.addProperty("normal", normals);
         if (needTangents) addBlenderTangents(*polymesh, normals);
         hf_dbg("blender", "loaded mesh {0}:{1} with {2} polygons", owner->name,
-               data.obj("id")["name"].str().substr(2), meshData.polygons.size());
+               data.obj("id")["name"].str().substr(2), polymesh->numPolygons());
         if (skin) {
             auto* skinnedMesh = scene->add<s::Apply>();
             skinnedMesh->setSkin(std::move(skin));

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include <iostream>
+#include <array>
 #include <vector>
 #include <algorithm>
 #include <set>
@@ -156,6 +157,186 @@ int main() {
         expect(inverted.signedVolume() == -1.0);
         expect(!inverted.validateSolid().valid());
         expect(inverted.edit().orientSolid().finish().signedVolume() == 1.0);
+    };
+
+    "catmull_clark_cube"_test = [] {
+        const auto cube = PolygonMesh::cuboid();
+        SubdivisionOptions options;
+        options.limitSurface = false;
+        const auto result = subdivideMesh(cube, options);
+        const auto& mesh = result.mesh;
+        expect(mesh.numVertices() == 26_i);
+        expect(mesh.numPolygons() == 24_i);
+        expect(mesh.numCorners() == 96_i);
+        // Closed and manifold: V - E + F = 2 with every edge shared by two quads.
+        expect(mesh.numEdges() == 48_i);
+        const auto* positions = mesh.positions();
+        // Source vertices keep their indices and move to the classic Catmull-Clark position.
+        for (int v = 0; v < 8; ++v)
+            for (int i = 0; i < 3; ++i)
+                expect(std::abs(std::abs(positions[v][i]) - 5.0f / 18) < 1e-6f) << v;
+        int edgePoints = 0, facePoints = 0;
+        for (int v = 8; v < mesh.numVertices(); ++v) {
+            std::array<float, 3> sorted{std::abs(positions[v].x), std::abs(positions[v].y), std::abs(positions[v].z)};
+            std::ranges::sort(sorted);
+            edgePoints += sorted[0] < 1e-6f && std::abs(sorted[1] - 0.375f) < 1e-6f && std::abs(sorted[2] - 0.375f) < 1e-6f;
+            facePoints += sorted[1] < 1e-6f && std::abs(sorted[2] - 0.5f) < 1e-6f;
+        }
+        expect(edgePoints == 12_i && facePoints == 6_i);
+        // The vertex weights rebuild every position from the source vertices.
+        const auto& rows = result.vertexWeights;
+        expect(rows.size() == mesh.numVertices());
+        for (int v = 0; v < rows.size(); ++v) {
+            float total = 0;
+            Vec3 rebuilt;
+            for (int k = rows.offsets[v]; k < rows.offsets[v + 1]; ++k) {
+                total += rows.weights[k];
+                auto term = cube.positions()[rows.sources[k]];
+                term *= rows.weights[k];
+                rebuilt += term;
+            }
+            expect(std::abs(total - 1) < 1e-6f) << v;
+            expect((rebuilt - positions[v]).norm() < 1e-6f) << v;
+        }
+        // Child polygons keep their source polygon's attributes.
+        const auto* sharp = mesh.polygons.data<Boolean>("sharp");
+        expect(sharp && std::all_of(sharp, sharp + mesh.numPolygons(), [](Boolean b) { return bool(b); }));
+        expect(mesh.corners.hasProperty("texcoord"));
+        expect(cube.edit().subdivide(options).finish().numVertices() == 26_i);
+    };
+
+    "subdivision_limit_surface_is_stable"_test = [] {
+        // Points on the limit surface stay put under further subdivision, so the first vertices of two
+        // steps match one step, on a closed surface and along open boundaries.
+        auto grid = PolygonMesh({{0, 0, 0}, {1, 0, 0.3f}, {2, 0, 0}, {0, 1, 0.2f}, {1, 1, 0.9f}, {2, 1, 0.1f},
+                                 {0, 2, 0}, {1, 2, 0.4f}, {2, 2, 0}},
+                                {{0, 1, 4, 3}, {1, 2, 5, 4}, {3, 4, 7, 6}, {4, 5, 8, 7}});
+        for (const auto& source : {grid, PolygonMesh::cuboid(1, 2, 3)}) {
+            for (const bool keepCorners : {false, true}) {
+                SubdivisionOptions one, two;
+                one.keepCorners = two.keepCorners = keepCorners;
+                two.levels = 2;
+                const auto a = subdivideMesh(source, one).mesh;
+                const auto b = subdivideMesh(source, two).mesh;
+                for (int v = 0; v < a.numVertices(); ++v)
+                    expect((a.positions()[v] - b.positions()[v]).norm() < 1e-5f) << v << keepCorners;
+            }
+        }
+        // Blender's sharp corner patches place a smooth corner where three steps would.
+        SubdivisionOptions patched;
+        patched.cornerPatchLevel = 3;
+        SubdivisionOptions three;
+        three.levels = 3;
+        three.limitSurface = false;
+        expect((subdivideMesh(grid, patched).mesh.positions()[0] - subdivideMesh(grid, three).mesh.positions()[0])
+                   .norm() < 1e-6f);
+    };
+
+    "subdivision_boundaries_and_bilinear"_test = [] {
+        const auto quad = PolygonMesh({{0, 0, 0}, {1, 0, 0}, {1, 1, 0}, {0, 1, 0}}, {{0, 1, 2, 3}});
+        SubdivisionOptions options;
+        options.limitSurface = false;
+        // A corner follows the boundary curve: (1, 6, 1) / 8 of its neighbors and itself.
+        auto p = subdivideMesh(quad, options).mesh.positions()[0];
+        expect(std::abs(p.x - 0.125f) < 1e-6f && std::abs(p.y - 0.125f) < 1e-6f);
+        options.keepCorners = true;
+        p = subdivideMesh(quad, options).mesh.positions()[0];
+        expect(p.x == 0.0_f && p.y == 0.0_f);
+        options.scheme = SubdivisionScheme::bilinear;
+        options.limitSurface = true;
+        const auto bilinear = subdivideMesh(quad, options).mesh;
+        expect(bilinear.numVertices() == 9_i);
+        for (int v = 0; v < 4; ++v) expect((bilinear.positions()[v] - quad.positions()[v]).norm() == 0.0_f);
+        const auto* last = bilinear.positions() + 8; // the face point
+        expect(last->x == 0.5_f && last->y == 0.5_f);
+        expect(throws<std::invalid_argument>([] {
+            const std::vector<Vec3> points{{0, 0, 0}, {3, 0, 0}, {3, 3, 0}, {0, 3, 0},
+                                           {1, 1, 0}, {1, 2, 0}, {2, 2, 0}, {2, 1, 0}};
+            const std::vector<std::vector<std::vector<int>>> faces{{{0, 1, 2, 3}, {4, 5, 6, 7}}};
+            (void)subdivideMesh(PolygonMesh::fromLoops(points, faces));
+        }));
+        options.levels = 0;
+        const auto unchanged = subdivideMesh(quad, options);
+        expect(unchanged.mesh.numVertices() == 4_i && unchanged.vertexWeights.size() == 4);
+    };
+
+    "subdivision_attributes"_test = [] {
+        // A 2x2 grid whose UVs follow the positions, except at the center vertex.
+        auto grid = PolygonMesh({{0, 0, 0}, {1, 0, 0}, {2, 0, 0}, {0, 1, 0}, {1, 1, 0}, {2, 1, 0},
+                                 {0, 2, 0}, {1, 2, 0}, {2, 2, 0}},
+                                {{0, 1, 4, 3}, {1, 2, 5, 4}, {3, 4, 7, 6}, {4, 5, 8, 7}});
+        auto uv = grid.corners.addProperty<Vec2>("texcoord");
+        auto tag = grid.corners.addProperty<int>("tag");
+        auto id = grid.vertices.addProperty<int>("id");
+        auto material = grid.polygons.addProperty<int>("material");
+        auto sharp = grid.edges.addProperty<Boolean>("sharp");
+        for (int c = 0; c < grid.numCorners(); ++c) {
+            const auto p = grid.positions()[grid.c2v()[c]];
+            uv[c] = grid.c2v()[c] == 4 ? Vec2(0.6f, 0.5f) : Vec2(p.x / 2, p.y / 2);
+            tag[c] = 100 + c;
+        }
+        for (int v = 0; v < grid.numVertices(); ++v) id[v] = v;
+        for (int f = 0; f < grid.numPolygons(); ++f) material[f] = 10 + f;
+        sharp[grid.c2e[0]] = true; // the boundary edge from vertex 0 to vertex 1
+
+        auto centerUvs = [](const PolygonMesh& mesh) {
+            std::vector<Vec2> result;
+            const auto* values = mesh.corners.data<Vec2>("texcoord");
+            for (int c = 0; c < mesh.numCorners(); ++c)
+                if (mesh.c2v()[c] == 4) result.push_back(values[c]);
+            return result;
+        };
+        SubdivisionOptions options;
+        options.limitSurface = false;
+        const auto smooth = subdivideMesh(grid, options).mesh;
+        // The interior UV follows the vertex rule: (n - 2) / n of itself, 1 / n^2 of each neighbor and centroid.
+        for (const auto& value : centerUvs(smooth))
+            expect(std::abs(value.x - 0.55625f) < 1e-6f && std::abs(value.y - 0.5f) < 1e-6f);
+        options.smoothCornerAttributes = false;
+        for (const auto& value : centerUvs(subdivideMesh(grid, options).mesh))
+            expect(value.x == 0.6_f && value.y == 0.5_f);
+        // A seam down the middle makes the center a boundary value on each side, so it stays put.
+        for (int f : {1, 3})
+            for (int c = grid.l2c_ofs[f]; c < grid.l2c_ofs[f + 1]; ++c) uv[c].x += 5;
+        options.smoothCornerAttributes = true;
+        const auto seamed = subdivideMesh(grid, options).mesh;
+        for (const auto& value : centerUvs(seamed))
+            expect((std::abs(value.x - 0.6f) < 1e-6f || std::abs(value.x - 5.6f) < 1e-6f) && value.y == 0.5_f);
+
+        // Discrete attributes come from the heaviest source; polygons and edges pass to their children.
+        const auto* ids = smooth.vertices.data<int>("id");
+        for (int v = 0; v < grid.numVertices(); ++v) expect(ids[v] == v);
+        const auto* tags = smooth.corners.data<int>("tag");
+        for (int c = 0; c < grid.numCorners(); ++c) expect(tags[4 * c] == 100 + c);
+        const auto* materials = smooth.polygons.data<int>("material");
+        for (int f = 0; f < smooth.numPolygons(); ++f) expect(materials[f] == 10 + f / 4);
+        const auto* sharpEdges = smooth.edges.data<Boolean>("sharp");
+        int sharpCount = 0;
+        for (int e = 0; e < smooth.numEdges(); ++e) {
+            if (!sharpEdges[e]) continue;
+            ++sharpCount;
+            // The children of the sharp edge run from vertices 0 and 1 to the edge's midpoint.
+            const int c = smooth.e2c_first[e];
+            auto onSource = [&](int v) {
+                return v == 0 || v == 1 || (smooth.positions()[v] - Vec3(0.5f, 0, 0)).norm() < 1e-6f;
+            };
+            expect(onSource(smooth.c2v()[c]) && onSource(smooth.c2v()[smooth.c_next[c]]));
+        }
+        expect(sharpCount == 2_i);
+    };
+
+    "small_faces_triangulate_fully"_test = [] {
+        // A quad and a concave L, at scales down to a tenth of a millimeter in meters.
+        for (const float scale : {1.0f, 1e-2f, 1e-4f}) {
+            std::vector<Vec3> points{{0, 0, 0}, {1, 0, 0}, {1, 1, 0}, {0, 1, 0},
+                                     {2, 0, 0}, {4, 0, 0}, {4, 1, 0}, {3, 1, 0}, {3, 2, 0}, {2, 2, 0}};
+            for (auto& p : points) p *= scale;
+            const std::vector<std::vector<std::vector<int>>> faces{{{0, 1, 2, 3}}, {{4, 5, 6, 7, 8, 9}}};
+            const auto mesh = PolygonMesh::fromLoops(points, faces);
+            const auto [triangles, polygons] = mesh.triangulate();
+            expect(triangles.size() == 6_u) << scale;
+            expect(std::ranges::count(polygons, 0) == 2_l && std::ranges::count(polygons, 1) == 4_l) << scale;
+        }
     };
 
     "plane_split_caps_remain_boolean_operands"_test = [] {

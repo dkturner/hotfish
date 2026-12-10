@@ -565,6 +565,18 @@ HOTFISH_PUBLIC TriangulationMap PolygonMesh::triangulate(bool force_ccw) const {
         std::vector<Vec2> P(l2g.size());
         for (size_t li = 0; li < l2g.size(); ++li)
             P[li] = proj(pos[c2v[l2g[li]]], p0, t, b);
+        // Map the face's bounding box to the unit square, so the clipping tolerances are relative to the
+        // face: otherwise a small face (such as a finely subdivided one, in meters) reads as collinear
+        // and loses triangles. Scaling each axis keeps orientation, collinearity and containment.
+        {
+            Vec2 lo = P[0], hi = P[0];
+            for (const auto& q : P) {
+                lo = {std::min(lo.x, q.x), std::min(lo.y, q.y)};
+                hi = {std::max(hi.x, q.x), std::max(hi.y, q.y)};
+            }
+            const float sx = hi.x > lo.x ? 1 / (hi.x - lo.x) : 1, sy = hi.y > lo.y ? 1 / (hi.y - lo.y) : 1;
+            for (auto& q : P) q = {(q.x - lo.x) * sx, (q.y - lo.y) * sy};
+        }
 
         // 4) normalize windings + prune
         auto to_local = [&](const std::vector<int>& r) {

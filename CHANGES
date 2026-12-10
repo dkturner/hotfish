@@ -30,9 +30,23 @@ Scene
   move between them. Blender bone constraints such as IK are not evaluated.
 - The Blender loader drops geometry hidden by vertex group Mask modifiers,
   and bakes relative shape keys into meshes at their saved values.
+- The Blender loader bakes Subdivision Surface modifiers into meshes at their
+  render levels, matching Blender's positions and UVs. Creases are ignored,
+  and UV smoothing modes other than None and Keep Boundaries are
+  approximated.
 - Fixed MixRGB factors read from Blender 5 files, which left materials that
   mix colors white.
 - Added samples/show_blender.py, which cycles through a model's poses.
+
+Geometry
+
+- Added subdivideMesh and MeshEdit::subdivide (PolygonMeshEdit.subdivide in
+  Python) for Catmull-Clark and bilinear subdivision of polygon meshes, with
+  optional limit surface placement.
+  Attributes are interpolated, and the result reports each new vertex's
+  weights over the source vertices.
+- Fixed triangulation that dropped triangles from small polygons, such as
+  finely subdivided faces of a model in meters.
 
 1.2.0
 -----
