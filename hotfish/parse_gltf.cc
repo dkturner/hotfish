@@ -11,7 +11,9 @@
 #include <glm/gtc/quaternion.hpp>
 #include <glm/gtc/type_ptr.hpp>
 #include <glm/gtx/matrix_decompose.hpp>
+#include <algorithm>
 #include <cstring>
+#include <unordered_map>
 
 using json = nlohmann::json;
 using namespace hotfish;
@@ -78,6 +80,7 @@ class Reader {
         readMaterials();
         readMeshes();
         readSkins();
+        readAnimations();
         readNodes();
         for (auto it : document["scenes"]) {
             auto node = scene->add<Container>();
@@ -265,6 +268,7 @@ class Reader {
                     throw std::runtime_error("glTF skin has too few inverse bind matrices");
             }
             auto& skin = skins.emplace_back();
+            skinJoints.push_back(ids);
             for (size_t i = 0; i < ids.size(); ++i) {
                 const auto id = ids[i];
                 auto& joint = skin.joints.emplace_back();
@@ -291,6 +295,184 @@ class Reader {
                     joint.inverseBind = inverseBinds[i];
             }
         }
+    }
+
+    // An accessor's elements as floats, with normalized integers mapped to [0, 1] or [-1, 1].
+    std::vector<float> readFloats(size_t idx, size_t components) {
+        const auto& acc = document.at("accessors").at(idx);
+        if (acc.contains("sparse"))
+            throw std::runtime_error("sparse glTF accessors are not implemented");
+        if (static_cast<size_t>(typeToSize(acc.at("type").get<std::string>())) != components)
+            throw std::runtime_error("glTF accessor has the wrong element type");
+        const auto count = acc.at("count").get<size_t>();
+        std::vector<float> values(count * components);
+        if (!acc.contains("bufferView")) return values;
+        const int componentType = acc.at("componentType");
+        if (componentType != 5126 && !acc.value("normalized", false))
+            throw std::runtime_error("glTF animation data must be float or normalized integers");
+        const auto size = hotfish::dtype_size(componentTypeToDType(componentType));
+        const auto& bv = document.at("bufferViews").at(acc.at("bufferView").get<size_t>());
+        const auto view = scene->resources[buffers.at(bv.at("buffer").get<size_t>())];
+        const auto base = bv.value("byteOffset", size_t{0});
+        const auto length = bv.at("byteLength").get<size_t>();
+        const auto offset = acc.value("byteOffset", size_t{0});
+        const auto bytes = size * components;
+        const auto stride = bv.value("byteStride", bytes);
+        if (base > view.size || length > view.size - base || offset > length || stride < bytes ||
+            (count && (length - offset < bytes || count - 1 > (length - offset - bytes) / stride)))
+            throw std::runtime_error("glTF accessor exceeds its buffer view");
+        for (size_t i = 0; i < count; ++i) {
+            const char* element = view.data + base + offset + i * stride;
+            for (size_t c = 0; c < components; ++c) {
+                const char* data = element + c * size;
+                auto read = [data]<typename T>(T) {
+                    T value;
+                    std::memcpy(&value, data, sizeof(T));
+                    return value;
+                };
+                float& value = values[i * components + c];
+                switch (componentType) {
+                    case 5126: value = read(float{}); break;
+                    case 5120: value = std::max(read(int8_t{}) / 127.0f, -1.0f); break;
+                    case 5121: value = read(uint8_t{}) / 255.0f; break;
+                    case 5122: value = std::max(read(int16_t{}) / 32767.0f, -1.0f); break;
+                    case 5123: value = read(uint16_t{}) / 65535.0f; break;
+                    default: throw std::runtime_error("glTF animation data has an unsupported component type");
+                }
+            }
+        }
+        return values;
+    }
+
+    struct Channel {
+        enum Path { translation, rotation, scale } path;
+        enum Interpolation { step, linear, cubic } interpolation;
+        std::vector<float> times;
+        std::vector<float> values; // cubic splines hold in-tangent, value, out-tangent for each key
+
+        size_t components() const { return path == rotation ? 4 : 3; }
+
+        // The channel's value at a time, held constant outside its keys.
+        std::array<float, 4> sample(float time) const {
+            const size_t n = components();
+            const size_t stride = interpolation == cubic ? 3 * n : n;
+            const size_t center = interpolation == cubic ? n : 0;
+            std::array<float, 4> result{};
+            auto copy = [&](size_t key) {
+                std::copy_n(values.begin() + key * stride + center, n, result.begin());
+                return result;
+            };
+            if (time <= times.front()) return copy(0);
+            if (time >= times.back()) return copy(times.size() - 1);
+            const size_t k = std::upper_bound(times.begin(), times.end(), time) - times.begin() - 1;
+            const float dt = times[k + 1] - times[k];
+            const float u = (time - times[k]) / dt;
+            if (interpolation == step || u <= 0) return copy(k);
+            const float* a = values.data() + k * stride;
+            const float* b = values.data() + (k + 1) * stride;
+            if (interpolation == cubic) {
+                const float u2 = u * u, u3 = u2 * u;
+                for (size_t c = 0; c < n; ++c)
+                    result[c] = (2 * u3 - 3 * u2 + 1) * a[n + c] + (u3 - 2 * u2 + u) * dt * a[2 * n + c] +
+                                (-2 * u3 + 3 * u2) * b[n + c] + (u3 - u2) * dt * b[c];
+            } else if (path == rotation) {
+                const auto q = glm::slerp(glm::quat(a[3], a[0], a[1], a[2]), glm::quat(b[3], b[0], b[1], b[2]), u);
+                result = {q.x, q.y, q.z, q.w};
+            } else {
+                for (size_t c = 0; c < n; ++c) result[c] = a[c] + u * (b[c] - a[c]);
+            }
+            return result;
+        }
+    };
+
+    // Each animation that moves a skin's joints becomes poses of that skin, one at each time where any of
+    // those channels has a key. Joint properties without a channel keep their values from the node.
+    void readAnimations() {
+        if (!document.contains("animations") || skins.empty()) return;
+        const auto& sourceNodes = document.at("nodes");
+        std::vector<std::vector<Skin::Pose>> skinPoses(skins.size());
+        size_t animationIndex = 0;
+        for (const auto& animation : document["animations"]) {
+            const auto name = animation.value("name", "animation" + std::to_string(animationIndex++));
+            const auto& samplers = animation.at("samplers");
+            std::unordered_map<int, std::vector<Channel>> nodeChannels;
+            for (const auto& item : animation.at("channels")) {
+                const auto& target = item.at("target");
+                if (!target.contains("node")) continue;
+                const auto path = target.at("path").get<std::string>();
+                Channel channel;
+                if (path == "translation") channel.path = Channel::translation;
+                else if (path == "rotation") channel.path = Channel::rotation;
+                else if (path == "scale") channel.path = Channel::scale;
+                else continue; // morph target weights
+                const auto& sampler = samplers.at(item.at("sampler").get<size_t>());
+                const auto interpolation = sampler.value("interpolation", std::string("LINEAR"));
+                if (interpolation == "STEP") channel.interpolation = Channel::step;
+                else if (interpolation == "LINEAR") channel.interpolation = Channel::linear;
+                else if (interpolation == "CUBICSPLINE") channel.interpolation = Channel::cubic;
+                else throw std::runtime_error("unknown glTF interpolation " + interpolation);
+                channel.times = readFloats(sampler.at("input"), 1);
+                channel.values = readFloats(sampler.at("output"), channel.components());
+                const size_t perKey = (channel.interpolation == Channel::cubic ? 3 : 1) * channel.components();
+                if (channel.times.empty() || channel.values.size() != channel.times.size() * perKey)
+                    throw std::runtime_error("glTF animation sampler has mismatched input and output");
+                if (!std::ranges::is_sorted(channel.times))
+                    throw std::runtime_error("glTF animation times must increase");
+                nodeChannels[target.at("node").get<int>()].push_back(std::move(channel));
+            }
+            for (size_t s = 0; s < skins.size(); ++s) {
+                const auto& ids = skinJoints[s];
+                std::vector<float> times;
+                for (const auto id : ids)
+                    if (const auto found = nodeChannels.find(id); found != nodeChannels.end())
+                        for (const auto& channel : found->second)
+                            times.insert(times.end(), channel.times.begin(), channel.times.end());
+                if (times.empty()) continue;
+                std::ranges::sort(times);
+                times.erase(std::unique(times.begin(), times.end(), [](float a, float b) { return b - a < 1e-5f; }),
+                            times.end());
+                for (const float time : times) {
+                    auto& pose = skinPoses[s].emplace_back();
+                    pose.name = name;
+                    pose.time = time - times.front();
+                    pose.animated.assign(ids.size(), false);
+                    for (size_t j = 0; j < ids.size(); ++j) {
+                        const auto found = nodeChannels.find(ids[j]);
+                        if (found == nodeChannels.end()) {
+                            pose.joints.push_back(skins[s].joints[j].restPose);
+                            continue;
+                        }
+                        pose.animated[j] = true;
+                        const auto& node = sourceNodes.at(ids[j]);
+                        auto t = node.value("translation", std::array<float, 3>{});
+                        auto q = node.value("rotation", std::array<float, 4>{0, 0, 0, 1});
+                        auto sc = node.value("scale", std::array<float, 3>{1, 1, 1});
+                        for (const auto& channel : found->second) {
+                            const auto value = channel.sample(time);
+                            if (channel.path == Channel::translation) std::copy_n(value.begin(), 3, t.begin());
+                            else if (channel.path == Channel::rotation) q = value;
+                            else std::copy_n(value.begin(), 3, sc.begin());
+                        }
+                        pose.joints.push_back(convertPose(t, q, sc));
+                    }
+                }
+            }
+        }
+        for (size_t s = 0; s < skins.size(); ++s)
+            if (!skinPoses[s].empty())
+                skins[s].poses = std::make_shared<const std::vector<Skin::Pose>>(std::move(skinPoses[s]));
+    }
+
+    // A glTF translation, rotation and scale as a joint pose in the scene's basis (see convertBasis).
+    JointPose convertPose(const std::array<float, 3>& t, const std::array<float, 4>& q,
+                          const std::array<float, 3>& s) const {
+        auto rotation = glm::quat(q[3], q[0], q[1], q[2]);
+        rotation = glm::dot(rotation, rotation) > 0 ? glm::normalize(rotation) : glm::quat(1, 0, 0, 0);
+        if (!flipCoordinates) return {t, {rotation.x, rotation.y, rotation.z, rotation.w}, s};
+        // convertBasis conjugates by a quarter turn about x, taking y to z and z to -y.
+        const auto basis = glm::angleAxis(glm::half_pi<float>(), glm::vec3(1, 0, 0));
+        rotation = glm::normalize(basis * rotation * glm::conjugate(basis));
+        return {{t[0], -t[2], t[1]}, {rotation.x, rotation.y, rotation.z, rotation.w}, {s[0], s[2], s[1]}};
     }
 
     void readNodes() {
@@ -685,6 +867,7 @@ class Reader {
     std::vector<int> parents;
     std::vector<glm::mat4> locals;
     std::vector<Skin> skins;
+    std::vector<std::vector<int>> skinJoints;
     std::set<int> flippedAccessors;
     bool flipCoordinates;
     PipelineConfiguration pipeline = PipelineConfiguration::builtIn();

@@ -10,6 +10,7 @@
 #include <bit>
 #include <fstream>
 #include <sstream>
+#include <tuple>
 
 #include "ut.hpp"
 
@@ -28,6 +29,45 @@ static bool containsInstruction(const Shader& shader, uint16_t opcode, Predicate
         i += count;
     }
     return false;
+}
+
+static bool containsConstant(const Shader& shader, float value) {
+    constexpr uint16_t opConstant = 43;
+    return containsInstruction(shader, opConstant, [value](const uint32_t* words, uint32_t count) {
+        return count == 4 && words[3] == std::bit_cast<uint32_t>(value);
+    });
+}
+
+static const Skin* findSkin(SceneNode* node) {
+    if (auto* apply = dynamic_cast<Apply*>(node); apply && apply->skin()) return apply->skin().get();
+    if (auto* container = dynamic_cast<ContainerBase*>(node))
+        for (auto* child : container->children)
+            if (const auto* skin = findSkin(child)) return skin;
+    return nullptr;
+}
+
+// Scene-space joint matrices for a pose, or for the rest pose.
+static std::vector<glm::mat4> poseGlobals(const Skin& skin, const Skin::Pose* pose) {
+    std::vector<glm::mat4> globals;
+    for (size_t i = 0; i < skin.joints.size(); ++i) {
+        const auto& joint = skin.joints[i];
+        const auto& p = pose ? pose->joints.at(i) : joint.restPose;
+        const auto local = glm::make_mat4(joint.parentTransform.data())
+            * glm::translate(glm::mat4(1), glm::make_vec3(p.translation.data()))
+            * glm::mat4_cast(glm::quat(p.rotation[3], p.rotation[0], p.rotation[1], p.rotation[2]))
+            * glm::scale(glm::mat4(1), glm::make_vec3(p.scale.data()));
+        globals.push_back(joint.parent < 0 ? local : globals.at(joint.parent) * local);
+    }
+    return globals;
+}
+
+// For each joint, the map from a rest point in the scene to its posed position. Unlike the joint matrices,
+// these do not depend on how a format orients each joint's local axes or binds its mesh.
+static std::vector<glm::mat4> poseDeforms(const Skin& skin, const Skin::Pose& pose) {
+    auto deforms = poseGlobals(skin, &pose);
+    const auto rest = poseGlobals(skin, nullptr);
+    for (size_t i = 0; i < deforms.size(); ++i) deforms[i] = deforms[i] * glm::inverse(rest[i]);
+    return deforms;
 }
 
 int main() {
@@ -74,13 +114,6 @@ int main() {
     };
 
     "blender_shader_fan_out_colors_and_displacement"_test = [] {
-        auto containsConstant = [](const Shader& shader, float value) {
-            constexpr uint16_t opConstant = 43;
-            return containsInstruction(shader, opConstant, [value](const uint32_t* words, uint32_t count) {
-                return count == 4 && words[3] == std::bit_cast<uint32_t>(value);
-            });
-        };
-
         Scene scene;
         const auto fixture = std::filesystem::path(HOTFISH_BLENDER_5_TEST_ASSET).parent_path() / "materials.blend";
         auto* root = dynamic_cast<Parallel*>(scene.loadBlender(fixture.string()));
@@ -121,6 +154,24 @@ int main() {
         const auto& vectorVertex = material("VectorDisplacement")->technique()->shader(ShaderType::vertex);
         // Compilers may fold the authored component and its scale into a single literal.
         expect(containsConstant(vectorVertex, 0.75f) || containsConstant(vectorVertex, 0.375f));
+    };
+
+    "blender_5_mix_rgb_factor_socket"_test = [] {
+        // Blender 5 names the MixRGB "Fac" socket "Factor"; its identifier is still "Fac".
+        // Each object mixes white with a texture, so a lost factor leaves the surface white.
+        Scene scene;
+        const auto fixture = std::filesystem::path(HOTFISH_BLENDER_5_TEST_ASSET).parent_path() / "mix_factor.blend";
+        auto* root = dynamic_cast<Parallel*>(scene.loadBlender(fixture.string()));
+        if (!root) throw std::runtime_error("Blender MixRGB test has no scene root");
+        auto fragment = [&](std::string_view name) -> const Shader& {
+            auto* object = root->child<Apply>(name);
+            auto* material = object ? object->child<Material>("") : nullptr;
+            if (!material || !material->texture("tex_1"))
+                throw std::runtime_error("Blender MixRGB material is missing for " + std::string(name));
+            return material->technique()->shader(ShaderType::fragment);
+        };
+        expect(containsConstant(fragment("MixDefault"), 0.6875f)); // unlinked Fac default
+        expect(containsConstant(fragment("MixLinked"), 0.8125f));  // Value node linked to Fac
     };
 
     "blender_rejects_truncated_blocks_and_invalid_dna"_test = [] {
@@ -199,6 +250,7 @@ int main() {
                 expect(std::abs(meshToScene[1][2] - 0.09912f) < 1e-5f);
                 expect(std::abs(meshToScene[3][2] - 1.78895f) < 1e-5f);
             }
+            if (objectName == "Body") expect(!skin.poses) << "basic-male-cc.blend has no actions";
             if (std::string_view(name) == "Shirt") {
                 auto* mesh = skinned->child<Mesh>("");
                 if (!mesh)
@@ -215,5 +267,131 @@ int main() {
                 expect(std::ranges::any_of(values, [](float weight) { return weight > 0; }));
             }
         }
+    };
+
+    "blender_mask_modifiers_and_action_poses"_test = [] {
+        // make_poses.py builds this file and prints the values below from Blender's own evaluation.
+        Scene scene;
+        const auto fixture = std::filesystem::path(HOTFISH_BLENDER_5_TEST_ASSET).parent_path() / "poses.blend";
+        auto* root = dynamic_cast<Parallel*>(scene.loadBlender(fixture.string()));
+        auto* rig = root ? root->child<Apply>("Rig") : nullptr;
+        auto* body = rig ? rig->child<Apply>("Body") : nullptr;
+        auto* skinned = body ? body->child<Apply>("") : nullptr;
+        const auto* mesh = skinned ? skinned->child<Mesh>("") : nullptr;
+        const auto* geometry = mesh ? mesh->polygonGeometry() : nullptr;
+        if (!geometry || !skinned->skin()) throw std::runtime_error("poses.blend is missing the skinned body");
+        // Keep drops vertices with weight 0.5 or none; Cut (inverted) drops the top rows.
+        expect(geometry->numVertices() == 18_i);
+        expect(geometry->numPolygons() == 8_i);
+        // Shape keys Lift (0.5), OnLift (relative to Lift), and Widen (weighted by the "soft" group) apply
+        // before the masks; Muted does not.
+        const std::vector<glm::vec3> shaped{
+            {-0.550000f, 0.3f, 0.200f}, {-0.183333f, 0.3f, 0.200f}, {0.183333f, 0.3f, 0.200f},
+            {-0.550000f, 0.3f, 0.325f}, {-0.183333f, 0.3f, 0.325f}, {0.183333f, 0.3f, 0.325f},
+            {-0.550000f, 0.3f, 0.700f}, {-0.183333f, 0.3f, 0.700f}, {0.183333f, 0.3f, 0.700f},
+            {-0.550000f, 0.3f, 0.825f}, {-0.183333f, 0.3f, 0.825f}, {0.183333f, 0.3f, 0.825f},
+            {-0.500000f, 0.3f, 0.950f}, {-0.166667f, 0.3f, 0.950f}, {0.166667f, 0.3f, 0.950f},
+            {-0.500000f, 0.3f, 1.075f}, {-0.166667f, 0.3f, 1.075f}, {0.166667f, 0.3f, 1.075f},
+        };
+        for (int v = 0; v < std::min<int>(geometry->numVertices(), shaped.size()); ++v) {
+            const auto& p = geometry->positions()[v];
+            expect(glm::length(glm::vec3(p.x, p.y, p.z) - shaped[v]) < 1e-5f) << "vertex" << v;
+        }
+
+        const auto& skin = *skinned->skin();
+        if (!skin.poses) throw std::runtime_error("poses.blend has no poses");
+        const auto& poses = *skin.poses;
+        struct Expected {
+            std::string_view joint;
+            glm::vec3 translation;
+            glm::quat rotation;
+            glm::vec3 scale;
+        };
+        auto q = [](float x, float y, float z, float w) { return glm::quat(w, x, y, z); };
+        const std::vector<std::tuple<std::string_view, float, std::vector<Expected>>> expected{
+            {"Point", 0.0f, {
+                {"root", {0, 0, 0}, q(0.707107f, 0, 0, 0.707107f), {1, 1, 1}},
+                {"spine", {0, 0.5f, 0}, q(0, 0, 0, 1), {1, 1, 1}},
+                {"arm", {0, 0.6f, 0}, q(-0.764961f, -0.325057f, -0.102381f, 0.546526f), {1, 1, 1}},
+                {"hand", {0, 0.6f, 0}, q(0.011816f, 0.462135f, 0.287206f, 0.838930f), {1, 1, 1}},
+            }},
+            {"Wave", 0.0f, {
+                {"root", {0, 0, 0}, q(0.707107f, 0, 0, 0.707107f), {1.2f, 0.9f, 1.1f}},
+                {"spine", {0, 0.5f, 0}, q(0, 0, 0, 1), {1, 1, 1}},
+                {"arm", {0, 0.6f, 0}, q(-0.360754f, -0.360754f, -0.608158f, 0.608158f), {1, 1, 1}},
+                {"hand", {0, 0.6f, 0}, q(-0.004755f, 0.149362f, 0.413828f, 0.898006f), {1, 1, 1}},
+            }},
+            {"Wave", 0.5f, {
+                {"root", {0.1f, -0.15f, -0.05f}, q(0.718631f, -0.129318f, 0.258636f, 0.632419f), {1.2f, 0.9f, 1.1f}},
+                {"spine", {0, 0.5f, 0}, q(0.168491f, -0.058857f, 0.257859f, 0.949555f), {1, 1, 1}},
+                {"arm", {0, 0.6f, 0}, q(-0.524668f, -0.420757f, -0.270726f, 0.688763f), {1, 1, 1}},
+                {"hand", {0, 0.6f, 0}, q(-0.139043f, 0.588997f, 0.182903f, 0.774788f), {1, 1, 1}},
+            }},
+            {"Wave", 1.0f, {
+                {"root", {0.2f, -0.3f, -0.1f}, q(0.665962f, -0.247085f, 0.494169f, 0.501239f), {1.2f, 0.9f, 1.1f}},
+                {"spine", {0, 0.5f, 0}, q(-0.068547f, 0.192540f, 0.107601f, 0.972960f), {1, 1, 1}},
+                {"arm", {0, 0.6f, 0}, q(-0.706778f, -0.349882f, 0.099046f, 0.606826f), {1, 1, 1}},
+                {"hand", {0, 0.6f, 0}, q(-0.139043f, 0.588997f, 0.182903f, 0.774788f), {1, 1, 1}},
+            }},
+        };
+        // The fixture's "Other" action animates the body object, not the rig.
+        expect(poses.size() == expected.size()) << "pose count" << poses.size();
+        auto jointIndex = [&](std::string_view name) {
+            for (size_t i = 0; i < skin.joints.size(); ++i)
+                if (skin.joints[i].name == name) return i;
+            throw std::runtime_error("poses.blend is missing joint " + std::string(name));
+        };
+        for (size_t p = 0; p < std::min(poses.size(), expected.size()); ++p) {
+            const auto& pose = poses[p];
+            const auto& [name, time, joints] = expected[p];
+            expect(pose.name == name) << pose.name;
+            expect(std::abs(pose.time - time) < 1e-5f) << name << pose.time;
+            expect(pose.joints.size() == skin.joints.size() && pose.animated.size() == skin.joints.size());
+            for (const auto& want : joints) {
+                const auto j = jointIndex(want.joint);
+                const auto& got = pose.joints.at(j);
+                const auto translation = glm::make_vec3(got.translation.data());
+                const glm::quat rotation(got.rotation[3], got.rotation[0], got.rotation[1], got.rotation[2]);
+                const auto scale = glm::make_vec3(got.scale.data());
+                expect(glm::length(translation - want.translation) < 1e-4f) << name << time << want.joint;
+                expect(std::abs(glm::dot(rotation, want.rotation)) > 1 - 1e-5f) << name << time << want.joint;
+                expect(glm::length(scale - want.scale) < 1e-4f) << name << time << want.joint;
+                const bool animated = name == "Wave" || want.joint == "arm" || want.joint == "hand";
+                expect(pose.animated.at(j) == animated) << name << want.joint;
+            }
+        }
+    };
+
+    "gltf_animation_poses_match_blender"_test = [] {
+        // Blender exported poses.glb from poses.blend, sampling Wave at every frame.
+        const auto directory = std::filesystem::path(HOTFISH_BLENDER_5_TEST_ASSET).parent_path();
+        Scene scene;
+        const auto* blend = findSkin(scene.loadBlender((directory / "poses.blend").string()));
+        const auto* gltf = findSkin(scene.loadglTF((directory / "poses.glb").string()));
+        if (!blend || !gltf || !blend->poses || !gltf->poses)
+            throw std::runtime_error("poses.blend or poses.glb is missing its skinned poses");
+        const auto& poses = *gltf->poses;
+        expect(poses.size() == 26_u) << "Point, then Wave at 25 frames";
+        expect(std::ranges::none_of(poses, [](const auto& pose) { return pose.name == "Other"; }));
+        auto find = [](const Skin& skin, std::string_view name, float time) -> const Skin::Pose& {
+            for (const auto& pose : *skin.poses)
+                if (pose.name == name && std::abs(pose.time - time) < 1e-4f) return pose;
+            throw std::runtime_error("missing pose " + std::string(name) + " at " + std::to_string(time));
+        };
+        for (const auto& [name, time] : {std::pair{"Point", 0.0f}, {"Wave", 0.0f}, {"Wave", 0.5f}, {"Wave", 1.0f}}) {
+            const auto& gltfPose = find(*gltf, name, time);
+            const auto expected = poseDeforms(*blend, find(*blend, name, time));
+            const auto actual = poseDeforms(*gltf, gltfPose);
+            for (size_t i = 0; i < gltf->joints.size(); ++i) {
+                size_t b = 0;
+                while (b < blend->joints.size() && blend->joints[b].name != gltf->joints[i].name) ++b;
+                if (b == blend->joints.size()) throw std::runtime_error("poses.glb has an unknown joint");
+                for (int col = 0; col < 4; ++col)
+                    expect(glm::length(actual[i][col] - expected[b][col]) < 1e-4f)
+                        << name << time << gltf->joints[i].name << col;
+            }
+        }
+        // Point keys every joint in glTF; the animated flags follow the channels.
+        expect(std::ranges::all_of(find(*gltf, "Point", 0).animated, std::identity{}));
     };
 }

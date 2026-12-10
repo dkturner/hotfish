@@ -61,6 +61,7 @@ set(FILES_TO_COPY
     differentiable_walker.py
     articulated_wheel.py
     teapot.py
+    show_blender.py
     canvas-ui.xml
     canvas-ui.css
     learn_to_walk/walker.py

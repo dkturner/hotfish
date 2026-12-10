@@ -4,6 +4,7 @@
 """Exercise the public Python package using built-in and packaged sample assets."""
 
 from array import array
+import base64
 import gc
 import io
 from itertools import chain
@@ -1429,6 +1430,137 @@ void main() { output_data.values[gl_GlobalInvocationID.x] = data.value; }
                 for vertex in (0, 1, 2, 3):
                     self.assertAlmostEqual(heights[vertex] - points[vertex][2],
                                            0.45 * (separation - 2e-6), places=6)
+
+    def test_gltf_animation_poses(self):
+        # Keys in glTF's Y-up basis come back in hotfish's Z-up basis: (x, y, z) -> (x, -z, y),
+        # scale (x, y, z) -> (x, z, y), and rotations about +Y become rotations about +Z.
+        data = bytearray()
+        views, accessors = [], []
+
+        def accessor(fmt, values, component, kind, count, **metadata):
+            chunk = struct.pack("<" + fmt, *values)
+            data.extend(b"\0" * (-len(data) % 4))
+            views.append(dict(buffer=0, byteOffset=len(data), byteLength=len(chunk)))
+            data.extend(chunk)
+            accessors.append(dict(bufferView=len(views) - 1, componentType=component,
+                                  type=kind, count=count, **metadata))
+            return len(accessors) - 1
+
+        def times(*values):
+            return accessor(f"{len(values)}f", values, 5126, "SCALAR", len(values),
+                            min=[min(values)], max=[max(values)])
+
+        def vec3(*values):
+            return accessor(f"{len(values)}f", values, 5126, "VEC3", len(values) // 3)
+
+        positions = accessor("9f", [0, 0, 0, 1, 0, 0, 0, 1, 0], 5126, "VEC3", 3, min=[0, 0, 0], max=[1, 1, 0])
+        joints = accessor("12B", [0, 1, 0, 0] * 3, 5121, "VEC4", 3)
+        weights = accessor("12f", [1, 0, 0, 0] * 3, 5126, "VEC4", 3)
+        indices = accessor("3H", [0, 1, 2], 5123, "SCALAR", 3)
+        quarter = round(0.5 ** 0.5 * 32767)
+        rotations = accessor("8h", [0, 0, 0, 32767, 0, quarter, 0, quarter], 5122, "VEC4", 2, normalized=True)
+        # Cubic spline outputs are (in-tangent, value, out-tangent) for each key.
+        scales = vec3(0, 0, 0, 1, 1, 1, 2, 0, 0,
+                      0, 0, 4, 3, 1, 2, 0, 0, 0)
+        samplers = [
+            dict(input=times(0.5, 2.5), output=vec3(1, 2, 3, 4, 5, 6), interpolation="STEP"),
+            dict(input=times(0.5, 2.5), output=rotations),
+            dict(input=times(0.5, 2.5), output=scales, interpolation="CUBICSPLINE"),
+            dict(input=times(2.0, 2.5), output=vec3(0, 2, 0, 0, 4, 0), interpolation="LINEAR"),
+        ]
+        channels = [dict(sampler=0, target=dict(node=0, path="translation")),
+                    dict(sampler=1, target=dict(node=0, path="rotation")),
+                    dict(sampler=2, target=dict(node=1, path="scale")),
+                    dict(sampler=3, target=dict(node=1, path="translation"))]
+        document = dict(
+            asset=dict(version="2.0"), scenes=[dict(nodes=[0, 2])],
+            nodes=[dict(name="root", children=[1]), dict(name="child", translation=[0, 1, 0]),
+                   dict(mesh=0, skin=0)],
+            skins=[dict(joints=[0, 1])],
+            meshes=[dict(primitives=[dict(indices=indices, attributes=dict(POSITION=positions, JOINTS_0=joints,
+                                                          WEIGHTS_0=weights))])],
+            animations=[dict(name="Mixed", samplers=samplers, channels=channels),
+                        dict(name="Mesh", samplers=[dict(input=times(0, 1), output=vec3(0, 0, 0, 1, 0, 0))],
+                             channels=[dict(sampler=0, target=dict(node=2, path="translation"))])],
+            buffers=[dict(byteLength=len(data), uri="data:application/octet-stream;base64,"
+                          + base64.b64encode(data).decode())],
+            bufferViews=views, accessors=accessors)
+
+        def hermite(v0, out0, in1, v1, u, dt):
+            return [(2 * u**3 - 3 * u**2 + 1) * a + (u**3 - 2 * u**2 + u) * dt * b
+                    + (-2 * u**3 + 3 * u**2) * d + (u**3 - u**2) * dt * c
+                    for a, b, c, d in zip(v0, out0, in1, v1)]
+
+        def about_z(angle):
+            return [0, 0, sin(angle / 2), cos(angle / 2)]
+
+        def basis(x, y, z):
+            return [x, -z, y]
+
+        middle = hermite([1, 1, 1], [2, 0, 0], [0, 0, 4], [3, 1, 2], 0.75, 2)
+        expected = [  # time, root translation, root rotation, child translation, child scale
+            (0.0, basis(1, 2, 3), about_z(0), basis(0, 2, 0), [1, 1, 1]),
+            (1.5, basis(1, 2, 3), about_z(0.75 * pi / 2), basis(0, 2, 0), [middle[0], middle[2], middle[1]]),
+            (2.0, basis(4, 5, 6), about_z(pi / 2), basis(0, 4, 0), [3, 2, 1]),
+        ]
+
+        device = self._graphics_compute_device()
+        holder = device.add_resource_group()
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "poses.gltf"
+            path.write_text(json.dumps(document), encoding="utf-8")
+            scene = pyscene.Scene()
+            node = scene.load_gltf(path)
+        builder = scene.add_renderer()
+        identifier = builder.add_drawable(node)
+        graph = builder.create(holder, holder.add_render_pass(holder.allocate_image(16, 16)))
+        rig = graph.rig(identifier)
+
+        def close(actual, wanted, places=4):
+            self.assertEqual(len(actual), len(wanted))
+            for a, b in zip(actual, wanted):
+                self.assertAlmostEqual(a, b, places=places, msg=(actual, wanted))
+
+        poses = rig.poses
+        self.assertEqual([(pose.name, pose.time) for pose in poses], [("Mixed", t) for t, *_ in expected])
+        for pose, (_, translation, rotation, child_translation, child_scale) in zip(poses, expected):
+            with self.subTest(time=pose.time):
+                self.assertEqual(pose.animated, [True, True])
+                root, child = pose.joints
+                close(root.translation, translation)
+                close(root.rotation, rotation, places=3)  # normalized int16 keys
+                close(child.translation, child_translation)
+                close(child.scale, child_scale)
+        self.assertEqual(repr(poses[1]), "SkinPose('Mixed', time=1.5)")
+
+        rest = [rig.joint_pose(i) for i in range(2)]
+        rig.apply_pose(poses[2])
+        close(rig.joint_pose("root").translation, expected[2][1])
+        rig.apply_pose(poses[0], weight=0.5)
+        close(rig.joint_pose("root").translation, [2.5, -4.5, 3.5])
+        rig.reset_pose()
+        for i, pose in enumerate(rest):
+            self.assertEqual(rig.joint_pose(i).translation, pose.translation)
+            self.assertEqual(rig.joint_pose(i).rotation, pose.rotation)
+        rig.blend_poses(poses[0], poses[2], 0.5)
+        close(rig.joint_pose("root").rotation, about_z(pi / 4), places=3)
+        close(rig.joint_pose("child").scale, [2, 1.5, 1])
+
+        # A pose that animates only the root leaves the child alone; blending against it moves the child
+        # between its rest pose and the other pose.
+        custom = pyscene.SkinPose("Lift", joints=[pyscene.JointPose(translation=(0, 0, 1)), rest[1]],
+                                  animated=[True, False])
+        self.assertEqual(custom.animated, [True, False])
+        rig.apply_pose(custom)
+        close(rig.joint_pose("root").translation, [0, 0, 1])
+        close(rig.joint_pose("child").scale, [2, 1.5, 1])
+        rig.blend_poses(custom, poses[2], 0.25)
+        close(rig.joint_pose("child").scale, [1.5, 1.25, 1])
+        with self.assertRaisesRegex(ValueError, "one flag per joint"):
+            pyscene.SkinPose("Bad", joints=[rest[0]], animated=[True, False])
+        with self.assertRaises(Exception):
+            rig.apply_pose(pyscene.SkinPose("Short", joints=[rest[0]]))
+        self.assertEqual(pyscene.SkinPose("All", joints=rest).animated, [True, True])
 
     def test_cloth_ogc_projection_bounds(self):
         examples = ASSETS.resolve().parent / "doc" / "tutorial" / "examples"

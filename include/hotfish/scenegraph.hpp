@@ -240,9 +240,22 @@ struct Skin {
         Matrix parentTransform = identity; ///< Fixed transforms of intermediary scene nodes.
         Matrix inverseBind = identity;     ///< Column-major inverse bind matrix.
     };
+    /// A named pose of the skeleton: a pose library entry, or one key of an animation.
+    struct Pose {
+        /// Name of the source pose or animation. The keys of one animation share its name.
+        std::string name;
+        /// Seconds from the first key of the source animation, or zero for a single pose.
+        float time = 0;
+        /// Local joint poses in joint order. A joint the source does not animate holds its rest pose.
+        std::vector<JointPose> joints;
+        /// Whether the source animates each joint, in joint order.
+        std::vector<bool> animated;
+    };
     /// Joints in the order referenced by the vertex influence indices.
     std::vector<Joint> joints;
     Matrix sceneToMesh = identity; ///< Converts the posed skeleton to the drawable's mesh space.
+    /// Loaded poses, ordered by source and then by time, and shared by the skins of one skeleton.
+    std::shared_ptr<const std::vector<Pose>> poses;
 };
 
 /// The pose and deformed vertex buffers for one instance of a skin in a render graph.
@@ -257,6 +270,15 @@ public:
     virtual JointPose jointPose(uint32_t joint) const = 0;
     /// Replace a joint's local CPU pose for subsequent skinning uploads.
     virtual void setJointPose(uint32_t joint, const JointPose& pose) = 0;
+    /// Poses loaded with the skin, ordered by source and then by time.
+    virtual std::span<const Skin::Pose> poses() const = 0;
+    /// Move the joints that `pose` animates toward it by `weight`: 1 sets them, 0 leaves them unchanged.
+    void applyPose(const Skin::Pose& pose, float weight = 1);
+    /// Interpolate the joints that either pose animates from `start` to `end`, with `t` from 0 to 1.
+    /// A joint that only one of them animates moves between that pose and its rest pose.
+    void blendPoses(const Skin::Pose& start, const Skin::Pose& end, float t);
+    /// Return every joint to its rest pose.
+    void resetPose();
     /// Frame-synchronous pose channel. Its storage is a packed float32 tensor of shape (joints, 10).
     virtual Animation& poseAnimation() = 0;
     /// Record forward kinematics and skinning before rendering. Pass false after recording a GPU pose writer.

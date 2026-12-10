@@ -3,7 +3,9 @@
 
 #include "rendergraph_build.hpp"
 
+#include <algorithm>
 #include <bit>
+#include <cmath>
 #include <cstring>
 
 extern "C" {
@@ -35,6 +37,39 @@ void checkPoseView(const Rig& rig, const DrawContext& frame, const tensor::Tenso
     pose.requireFrame(&frame);
     if (pose.dtype() != DType::float32 || pose.shape() != poseShape(rig) || !pose.isPacked())
         throw std::invalid_argument("a rig pose must be a packed float32 tensor of shape (joint_count, 10)");
+}
+
+void checkPose(const Rig& rig, const Skin::Pose& pose) {
+    const auto count = rig.joints().size();
+    if (pose.joints.size() != count || pose.animated.size() != count)
+        throw std::invalid_argument("pose '" + pose.name + "' does not match the rig's joint count");
+}
+
+// Lerp translation and scale, and take the shorter spherical path between rotations.
+JointPose interpolate(const JointPose& a, const JointPose& b, float t) {
+    JointPose result;
+    for (size_t i = 0; i < 3; ++i) {
+        result.translation[i] = a.translation[i] + t * (b.translation[i] - a.translation[i]);
+        result.scale[i] = a.scale[i] + t * (b.scale[i] - a.scale[i]);
+    }
+    float cosine = 0;
+    for (size_t i = 0; i < 4; ++i) cosine += a.rotation[i] * b.rotation[i];
+    const float sign = cosine < 0 ? -1.0f : 1.0f;
+    cosine = std::min(std::abs(cosine), 1.0f);
+    float from = 1 - t, to = t;
+    if (cosine < 0.9995f) {
+        const float angle = std::acos(cosine), sine = std::sin(angle);
+        from = std::sin(from * angle) / sine;
+        to = std::sin(to * angle) / sine;
+    }
+    float length = 0;
+    for (size_t i = 0; i < 4; ++i) {
+        result.rotation[i] = from * a.rotation[i] + sign * to * b.rotation[i];
+        length += result.rotation[i] * result.rotation[i];
+    }
+    length = std::sqrt(length);
+    for (auto& component : result.rotation) component /= length;
+    return result;
 }
 
 constexpr std::array<std::string_view, 3> vertexAttributes{"position", "normal", "tangent"};
@@ -180,9 +215,9 @@ public:
     FrameRig(RenderResources& resources, const RenderGraphBuildData::RigBuild& build,
              const std::vector<BufferRegionRef>& refs)
         : skin(build.skin), device(resources.rg->ownerDevice()),
-          poses(frameBuffers(*resources.rg, skin->joints.size() * sizeof(JointPose),
+          poseBuffers(frameBuffers(*resources.rg, skin->joints.size() * sizeof(JointPose),
                              BufferUsageFlag::Storage | BufferUsageFlag::Shared)),
-          animation(device, poses),
+          animation(device, poseBuffers),
           transforms(frameBuffers(*resources.rg, skin->joints.size() * sizeof(Skin::Matrix))),
           palettes(frameBuffers(*resources.rg, skin->joints.size() * sizeof(Skin::Matrix))) {
         std::vector<JointData> hostJoints;
@@ -198,15 +233,18 @@ public:
                                                          skinBindings, sizeof(uint32_t));
         for (const auto& primitive : build.primitives)
             primitives.emplace_back(resources, primitive, refs, skin->joints.size());
-        for (size_t slot = 0; slot < poses.size(); ++slot) {
-            poses[slot].buffer->setData(poses[slot].byteOffset, cpuPose.begin(), cpuPose.end());
-            dispatch(slot, poses[slot], [&](const auto& command) { device->dispatch(command); });
+        for (size_t slot = 0; slot < poseBuffers.size(); ++slot) {
+            poseBuffers[slot].buffer->setData(poseBuffers[slot].byteOffset, cpuPose.begin(), cpuPose.end());
+            dispatch(slot, poseBuffers[slot], [&](const auto& command) { device->dispatch(command); });
         }
     }
 
     std::span<const Skin::Joint> joints() const override { return skin->joints; }
     JointPose jointPose(uint32_t joint) const override { return cpuPose.at(joint); }
     void setJointPose(uint32_t joint, const JointPose& pose) override { cpuPose.at(joint) = pose; }
+    std::span<const Skin::Pose> poses() const override {
+        return skin->poses ? std::span<const Skin::Pose>(*skin->poses) : std::span<const Skin::Pose>();
+    }
     Animation& poseAnimation() override { return animation; }
 
     void record(DrawContext& frame, bool uploadPose) override {
@@ -245,7 +283,7 @@ private:
     std::shared_ptr<const Skin> skin;
     Device* device;
     std::vector<JointPose> cpuPose;
-    std::vector<BufferRegion> poses;
+    std::vector<BufferRegion> poseBuffers;
     FrameAnimation animation;
     std::vector<BufferRegion> transforms, palettes;
     std::vector<SkinPrimitive> primitives;
@@ -272,6 +310,33 @@ private:
 };
 
 } // namespace
+
+void Rig::applyPose(const Skin::Pose& pose, float weight) {
+    checkPose(*this, pose);
+    if (!(weight > 0)) return;
+    for (uint32_t joint = 0; joint < pose.joints.size(); ++joint)
+        if (pose.animated[joint])
+            setJointPose(joint, weight >= 1 ? pose.joints[joint] :
+                         interpolate(jointPose(joint), pose.joints[joint], weight));
+}
+
+void Rig::blendPoses(const Skin::Pose& start, const Skin::Pose& end, float t) {
+    checkPose(*this, start);
+    checkPose(*this, end);
+    const auto list = joints();
+    for (uint32_t joint = 0; joint < list.size(); ++joint) {
+        if (!start.animated[joint] && !end.animated[joint]) continue;
+        const auto& a = start.animated[joint] ? start.joints[joint] : list[joint].restPose;
+        const auto& b = end.animated[joint] ? end.joints[joint] : list[joint].restPose;
+        setJointPose(joint, interpolate(a, b, std::clamp(t, 0.0f, 1.0f)));
+    }
+}
+
+void Rig::resetPose() {
+    const auto list = joints();
+    for (uint32_t joint = 0; joint < list.size(); ++joint)
+        setJointPose(joint, list[joint].restPose);
+}
 
 tensor::TensorView Rig::poseView(DrawContext& frame) {
     const auto write = poseAnimation().beginWrite(&frame);

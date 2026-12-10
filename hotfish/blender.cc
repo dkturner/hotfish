@@ -13,8 +13,13 @@
 #include <array>
 #include <charconv>
 #include <cstring>
+#include <algorithm>
+#include <cmath>
 #include <fstream>
 #include <limits>
+#include <list>
+#include <numeric>
+#include <optional>
 #include <span>
 #include <sstream>
 #include <iomanip>
@@ -752,6 +757,16 @@ class BlenderFile {
         //descr.reset();
     }
 
+    /// Data-blocks with a two-letter ID code, such as "AC" for actions, in file order.
+    std::vector<BlenderObject> idObjects(std::string_view code) const {
+        std::vector<BlenderObject> result;
+        for (auto it : idBlocks)
+            if (std::string_view(it->code, 2) == code && it->decoded.type)
+                result.emplace_back(this, it->decoded.type, it->decoded.data, it->decoded.arraySize,
+                                    it->decoded.byteSize);
+        return result;
+    }
+
     const BlenderType* getType(std::string_view typeName) const {
         for (int i = 0; i < typeNames.size(); ++ i)
             if (typeName == typeNames[i])
@@ -1315,6 +1330,8 @@ struct NodeLink {
     std::string name;
 };
 
+// Sockets are keyed by identifier: Blender keeps identifiers stable across versions but renames
+// display names (Blender 5 shows the MixRGB "Fac" socket as "Factor").
 struct Node {
     std::string idname;
     std::unordered_map<std::string, NodeLink> inputLinks;
@@ -1343,7 +1360,7 @@ struct NodeTree {
             });
             BlenderList inputs = source["inputs"];
             for (const auto& input : inputs)
-                node.defaultValues.emplace(input["name"].str(), input.obj("default_value"));
+                node.defaultValues.emplace(input["identifier"].str(), input.obj("default_value"));
             byAddress.emplace(source.objPtr(), &node);
             if (node.idname == "ShaderNodeOutputMaterial" &&
                 (!materialOutput || (int(source["flag"]) & doOutput)))
@@ -1357,7 +1374,8 @@ struct NodeTree {
             const auto to = byAddress.find(link.obj("tonode").objPtr());
             if (from == byAddress.end() || to == byAddress.end()) continue;
             to->second->inputLinks.insert_or_assign(
-                link.obj("tosock")["name"].str(), NodeLink{from->second, link.obj("fromsock")["name"].str()});
+                link.obj("tosock")["identifier"].str(),
+                NodeLink{from->second, link.obj("fromsock")["identifier"].str()});
         }
     }
 };
@@ -1447,27 +1465,36 @@ static s::Skin::Matrix copyMatrix(const glm::mat4& matrix) {
     return result;
 }
 
-static glm::mat4 objectLocalTransform(const BlenderObject& object) {
-    glm::quat rotation(1, 0, 0, 0);
-    const int mode = object["rotmode"];
+// Blender rotation modes: 0 is a (w, x, y, z) quaternion, 1 to 6 are the Euler orders XYZ, XZY, YXZ,
+// YZX, ZXY and ZYX, and -1 is an angle about an axis.
+static glm::quat blenderRotation(int mode, const float* quat, const float* euler, const float* axis, float angle) {
     if (mode == 0) {
-        const auto q = object.array("quat").asArray<float>();
-        rotation = glm::normalize(glm::quat(q[0], q[1], q[2], q[3]));
-    } else if (mode == -1) {
-        const auto axis = glm::make_vec3(object.array("rotAxis").asArray<float>());
-        if (glm::dot(axis, axis) > 0)
-            rotation = glm::angleAxis(object["rotAngle"].asFloat(), glm::normalize(axis));
-    } else {
-        constexpr std::array<std::array<int, 3>, 6> orders{{
-            {0, 1, 2}, {0, 2, 1}, {1, 0, 2}, {1, 2, 0}, {2, 0, 1}, {2, 1, 0},
-        }};
-        const auto angles = object.array("rot").asArray<float>();
-        for (const auto index : orders.at(mode - 1)) {
-            glm::vec3 axis(0);
-            axis[index] = 1;
-            rotation = glm::angleAxis(angles[index], axis) * rotation;
-        }
+        const glm::quat q(quat[0], quat[1], quat[2], quat[3]);
+        return glm::dot(q, q) > 0 ? glm::normalize(q) : glm::quat(1, 0, 0, 0);
     }
+    if (mode == -1) {
+        const auto direction = glm::make_vec3(axis);
+        return glm::dot(direction, direction) > 0 ? glm::angleAxis(angle, glm::normalize(direction))
+                                                  : glm::quat(1, 0, 0, 0);
+    }
+    constexpr std::array<std::array<int, 3>, 6> orders{{
+        {0, 1, 2}, {0, 2, 1}, {1, 0, 2}, {1, 2, 0}, {2, 0, 1}, {2, 1, 0},
+    }};
+    glm::quat rotation(1, 0, 0, 0);
+    if (mode < 1 || mode > int(orders.size()))
+        return rotation;
+    for (const auto index : orders[mode - 1]) {
+        glm::vec3 direction(0);
+        direction[index] = 1;
+        rotation = glm::angleAxis(euler[index], direction) * rotation;
+    }
+    return rotation;
+}
+
+static glm::mat4 objectLocalTransform(const BlenderObject& object) {
+    const auto rotation = blenderRotation(object["rotmode"], object.array("quat").asArray<float>(),
+                                          object.array("rot").asArray<float>(),
+                                          object.array("rotAxis").asArray<float>(), object["rotAngle"].asFloat());
     const auto location = glm::make_vec3(object.array("loc").asArray<float>());
     const auto scale = glm::make_vec3(object.array("size").asArray<float>());
     const auto parentInverse = readMatrix(object.array("parentinv"));
@@ -1517,7 +1544,242 @@ struct BlenderArmature {
             readBones(bone["childbase"], index, inverse);
         }
     }
+
+    std::shared_ptr<const std::vector<s::Skin::Pose>> poses;
 };
+
+// An F-curve, evaluated as Blender evaluates keyframes. F-curve modifiers are not applied.
+struct BlenderCurve {
+    static constexpr int constant = 0, linear = 1, bezier = 2; // BEZT_IPO_*
+    struct Key {
+        glm::vec2 left, point, right;
+        int interpolation;
+    };
+    std::vector<Key> keys;
+    bool extrapolateLinear = false;
+    bool discrete = false;
+
+    explicit BlenderCurve(const BlenderObject& curve) {
+        constexpr int discreteValues = 1 << 12; // FCURVE_DISCRETE_VALUES
+        extrapolateLinear = int(curve["extend"]) == 1; // FCURVE_EXTRAPOLATE_LINEAR
+        discrete = int(curve["flag"]) & discreteValues;
+        const int count = curve["totvert"];
+        if (count <= 0) return;
+        if (!curve.obj("bezt").isNull()) {
+            auto points = curve["bezt"].asArray("BezTriple", count);
+            for (int i = 0; i < count; ++i) {
+                const auto point = points[i];
+                const auto vec = point.array("vec");
+                auto at = [&](int row) { return glm::vec2(vec.floatAt({row, 0}), vec.floatAt({row, 1})); };
+                keys.push_back({at(0), at(1), at(2), int(point["ipo"])});
+            }
+        } else if (!curve.obj("fpt").isNull()) {
+            auto points = curve["fpt"].asArray("FPoint", count);
+            for (int i = 0; i < count; ++i) {
+                const auto vec = points[i].array("vec");
+                const glm::vec2 point(vec.floatAt({0}), vec.floatAt({1}));
+                keys.push_back({point, point, point, linear});
+            }
+        }
+    }
+
+    float evaluate(float frame) const {
+        if (frame <= keys.front().point.x) return extrapolate(keys.front(), keys[std::min<size_t>(1, keys.size() - 1)],
+                                                              keys.front().left, frame);
+        if (frame >= keys.back().point.x) return extrapolate(keys.back(), keys[keys.size() - std::min<size_t>(2, keys.size())],
+                                                             keys.back().right, frame);
+        const auto next = std::upper_bound(keys.begin(), keys.end(), frame,
+                                           [](float x, const Key& key) { return x < key.point.x; });
+        const auto& a = *(next - 1);
+        const auto& b = *next;
+        constexpr float exact = 0.01f; // BEZT_BINARYSEARCH_THRESH
+        if (std::abs(frame - a.point.x) < exact) return a.point.y;
+        if (std::abs(frame - b.point.x) < exact) return b.point.y;
+        if (discrete || a.interpolation == constant) return a.point.y;
+        if (a.interpolation != bezier) {
+            if (a.interpolation != linear)
+                hf_dbg("blender", "Easing interpolation {0} is evaluated as linear", a.interpolation);
+            return a.point.y + (frame - a.point.x) / (b.point.x - a.point.x) * (b.point.y - a.point.y);
+        }
+        // Handles may not reach past the neighboring key, which keeps the curve's time monotonic.
+        const float span = b.point.x - a.point.x;
+        auto limit = [span](glm::vec2 end, glm::vec2 handle) {
+            const float length = std::abs(handle.x - end.x);
+            return length > span ? end + (handle - end) * (span / length) : handle;
+        };
+        const auto p0 = a.point, p1 = limit(a.point, a.right), p2 = limit(b.point, b.left), p3 = b.point;
+        auto cubic = [](float c0, float c1, float c2, float c3, float u) {
+            const float v = 1 - u;
+            return v * v * v * c0 + 3 * v * v * u * c1 + 3 * v * u * u * c2 + u * u * u * c3;
+        };
+        float low = 0, high = 1;
+        for (int i = 0; i < 40; ++i) {
+            const float middle = (low + high) / 2;
+            (cubic(p0.x, p1.x, p2.x, p3.x, middle) < frame ? low : high) = middle;
+        }
+        return cubic(p0.y, p1.y, p2.y, p3.y, (low + high) / 2);
+    }
+
+private:
+    // Past an end key, hold its value, or continue toward its neighbor or along its outer handle.
+    float extrapolate(const Key& end, const Key& neighbor, glm::vec2 handle, float frame) const {
+        if (!extrapolateLinear || discrete || end.interpolation == constant || keys.size() == 1)
+            return end.point.y;
+        const auto toward = end.interpolation == linear ? neighbor.point : handle;
+        const float dx = toward.x - end.point.x;
+        return dx == 0 ? end.point.y : end.point.y + (frame - end.point.x) * (toward.y - end.point.y) / dx;
+    }
+};
+
+// Split 'pose.bones["name"].property', undoing Blender's backslash escapes in the name.
+static std::optional<std::pair<std::string, std::string>> bonePath(std::string_view path) {
+    constexpr std::string_view prefix = "pose.bones[\"";
+    if (!path.starts_with(prefix)) return std::nullopt;
+    std::string name;
+    size_t i = prefix.size();
+    for (; i < path.size() && path[i] != '"'; ++i) {
+        if (path[i] == '\\' && i + 1 < path.size()) ++i;
+        name += path[i];
+    }
+    if (!path.substr(i).starts_with("\"].")) return std::nullopt;
+    return std::pair{std::move(name), std::string(path.substr(i + 3))};
+}
+
+// An action's F-curves for an object: those of the slot named for it, or else of its first object slot.
+// Actions saved before Blender 4.4 have no slots and keep their F-curves in a list.
+static std::vector<BlenderObject> actionCurves(const BlenderObject& action, const std::string& objectName) {
+    std::vector<BlenderObject> result;
+    auto count = [](const BlenderObject& owner, std::string_view array, std::string_view size) {
+        return owner.hasAttr(size) ? std::min<int>(owner[size], owner.array(array).size()) : 0;
+    };
+    const int slotCount = count(action, "slot_array", "slot_array_num");
+    if (slotCount == 0) {
+        if (action.hasAttr("curves")) {
+            BlenderList curves = action["curves"];
+            for (const auto& curve : curves) result.push_back(curve);
+        }
+        return result;
+    }
+    int handle = -1;
+    for (int i = 0; i < slotCount; ++i) {
+        const auto slot = action.array("slot_array").objectAt(i);
+        const auto identifier = slot["name"].str();
+        if (identifier == "OB" + objectName) {
+            handle = slot["handle"];
+            break;
+        }
+        if (handle < 0 && identifier.starts_with("OB")) handle = slot["handle"];
+    }
+    if (handle < 0) return result;
+    constexpr int keyframeStrip = 0; // ActionStrip::Type::Keyframe
+    const int dataCount = count(action, "strip_keyframe_data_array", "strip_keyframe_data_array_num");
+    for (int l = 0; l < count(action, "layer_array", "layer_array_num"); ++l) {
+        const auto layer = action.array("layer_array").objectAt(l);
+        for (int s = 0; s < count(layer, "strip_array", "strip_array_num"); ++s) {
+            const auto strip = layer.array("strip_array").objectAt(s);
+            const int index = strip["data_index"];
+            if (int(strip["strip_type"]) != keyframeStrip || index < 0 || index >= dataCount) continue;
+            const auto data = action.array("strip_keyframe_data_array").objectAt(index);
+            for (int b = 0; b < count(data, "channelbag_array", "channelbag_array_num"); ++b) {
+                const auto bag = data.array("channelbag_array").objectAt(b);
+                if (int(bag["slot_handle"]) != handle) continue;
+                for (int c = 0; c < count(bag, "fcurve_array", "fcurve_array_num"); ++c)
+                    result.push_back(bag.array("fcurve_array").objectAt(c));
+            }
+        }
+    }
+    return result;
+}
+
+// Poses from every action that keys the armature's bones. A single-frame action, such as a pose library
+// asset, makes one pose; a longer one makes a pose at each frame where any of its channels has a key.
+// Channels an action does not key hold their identity values, so its unkeyed bones stay at rest.
+static std::vector<s::Skin::Pose> readPoses(const BlenderFile& file, const BlenderObject& armatureObject,
+                                            const std::vector<s::Skin::Joint>& joints, float fps) {
+    std::unordered_map<std::string, size_t> jointIndex;
+    for (size_t i = 0; i < joints.size(); ++i) jointIndex.emplace(joints[i].name, i);
+    std::vector<int> rotationModes(joints.size(), 0);
+    if (const auto pose = armatureObject.obj("pose"); !pose.isNull()) {
+        BlenderList channels = pose["chanbase"];
+        for (const auto& channel : channels)
+            if (const auto found = jointIndex.find(channel["name"].str()); found != jointIndex.end())
+                rotationModes[found->second] = channel["rotmode"];
+    }
+    struct BoneCurves {
+        std::array<const BlenderCurve*, 3> location{}, euler{}, scale{};
+        std::array<const BlenderCurve*, 4> quaternion{}, axisAngle{};
+        bool keyed = false;
+    };
+    const auto objectName = armatureObject.obj("id")["name"].str().substr(2);
+    std::vector<s::Skin::Pose> poses;
+    for (const auto& action : file.idObjects("AC")) {
+        std::list<BlenderCurve> curves;
+        std::vector<BoneCurves> bones(joints.size());
+        std::vector<float> frames;
+        for (const auto& curve : actionCurves(action, objectName)) {
+            constexpr int muted = 1 << 4; // FCURVE_MUTED
+            const auto path = bonePath(curve["rna_path"].str());
+            if ((int(curve["flag"]) & muted) || !path) continue;
+            const auto found = jointIndex.find(path->first);
+            if (found == jointIndex.end()) continue;
+            auto& bone = bones[found->second];
+            const size_t component = int(curve["array_index"]);
+            const BlenderCurve** target = nullptr;
+            if (path->second == "location" && component < 3) target = &bone.location[component];
+            else if (path->second == "rotation_euler" && component < 3) target = &bone.euler[component];
+            else if (path->second == "scale" && component < 3) target = &bone.scale[component];
+            else if (path->second == "rotation_quaternion" && component < 4) target = &bone.quaternion[component];
+            else if (path->second == "rotation_axis_angle" && component < 4) target = &bone.axisAngle[component];
+            if (!target) continue;
+            const auto& parsed = curves.emplace_back(curve);
+            if (parsed.keys.empty()) continue;
+            *target = &parsed;
+            bone.keyed = true;
+            for (const auto& key : parsed.keys) frames.push_back(key.point.x);
+        }
+        if (frames.empty()) continue;
+        std::ranges::sort(frames);
+        frames.erase(std::unique(frames.begin(), frames.end(), [](float a, float b) { return b - a < 1e-3f; }),
+                     frames.end());
+        const auto name = action.obj("id")["name"].str().substr(2);
+        for (const float frame : frames) {
+            auto& pose = poses.emplace_back();
+            pose.name = name;
+            pose.time = (frame - frames.front()) / fps;
+            pose.animated.assign(joints.size(), false);
+            for (size_t j = 0; j < joints.size(); ++j) {
+                const auto& rest = joints[j].restPose;
+                const auto& bone = bones[j];
+                if (!bone.keyed) {
+                    pose.joints.push_back(rest);
+                    continue;
+                }
+                pose.animated[j] = true;
+                auto value = [frame](const BlenderCurve* curve, float identity) {
+                    return curve ? curve->evaluate(frame) : identity;
+                };
+                const glm::vec3 location(value(bone.location[0], 0), value(bone.location[1], 0),
+                                         value(bone.location[2], 0));
+                const glm::vec3 scale(value(bone.scale[0], 1), value(bone.scale[1], 1), value(bone.scale[2], 1));
+                const std::array quaternion{value(bone.quaternion[0], 1), value(bone.quaternion[1], 0),
+                                            value(bone.quaternion[2], 0), value(bone.quaternion[3], 0)};
+                const std::array euler{value(bone.euler[0], 0), value(bone.euler[1], 0), value(bone.euler[2], 0)};
+                const std::array axisAngle{value(bone.axisAngle[0], 0), value(bone.axisAngle[1], 0),
+                                           value(bone.axisAngle[2], 1), value(bone.axisAngle[3], 0)};
+                const auto rotation = blenderRotation(rotationModes[j], quaternion.data(), euler.data(),
+                                                      axisAngle.data() + 1, axisAngle[0]);
+                // Blender applies a bone's channels in its rest frame: rest * T(location) * R * S.
+                const glm::quat restRotation(rest.rotation[3], rest.rotation[0], rest.rotation[1], rest.rotation[2]);
+                const auto translation = glm::make_vec3(rest.translation.data()) + restRotation * location;
+                const auto combined = glm::normalize(restRotation * rotation);
+                pose.joints.push_back({{translation.x, translation.y, translation.z},
+                                       {combined.x, combined.y, combined.z, combined.w},
+                                       {scale.x, scale.y, scale.z}});
+            }
+        }
+    }
+    return poses;
+}
 
 static BlenderArray deformVertices(const BlenderObject& mesh, int count) {
     constexpr int deformVertLayer = 2; // CD_MDEFORMVERT
@@ -1530,6 +1792,161 @@ static BlenderArray deformVertices(const BlenderObject& mesh, int count) {
     return mesh.array("dvert");
 }
 
+static BlenderList vertexGroupNames(const BlenderObject& object, const BlenderObject& mesh) {
+    return mesh.hasAttr("vertex_group_names") ? mesh["vertex_group_names"] : object["defbase"];
+}
+
+// Each vertex's weight in a named vertex group, or nothing if the mesh has no such group or no weights.
+static std::optional<std::vector<float>> groupWeights(const BlenderObject& object, const BlenderObject& mesh,
+                                                      const std::string& group, int count) {
+    int index = -1, position = 0;
+    for (const auto& name : vertexGroupNames(object, mesh)) {
+        if (name["name"].str() == group) index = position;
+        ++position;
+    }
+    auto deform = deformVertices(mesh, count);
+    if (index < 0 || deform.size() == 0) return std::nullopt;
+    if (deform.size() != count)
+        throw std::runtime_error("Blender deform vertex count differs from mesh vertex count");
+    std::vector<float> weights(count, 0.0f);
+    for (int v = 0; v < count; ++v) {
+        auto influences = deform[v].array("dw");
+        for (int i = 0; i < influences.size(); ++i)
+            if (int(influences[i]["def_nr"]) == index) weights[v] = influences[i]["weight"].asFloat();
+    }
+    return weights;
+}
+
+// Vertices that survive the object's render-enabled Mask modifiers, or an empty vector without masks.
+// Like Blender, a vertex group mask keeps vertices weighted above its threshold, or the rest when inverted.
+static std::vector<bool> maskedVertices(const BlenderObject& object, const BlenderObject& mesh, int count) {
+    constexpr int renderEnabled = 1 << 1; // eModifierMode_Render
+    constexpr int armatureMode = 1;       // MOD_MASK_MODE_ARM
+    constexpr int invertMask = 1 << 0;    // MOD_MASK_INV
+    std::vector<bool> keep;
+    for (auto modifier = object.obj("modifiers").obj("first"); !modifier.isNull();) {
+        const auto header = modifier.isType("ModifierData") ? modifier : modifier.obj("modifier");
+        const auto next = header.obj("next");
+        const auto group = modifier.isType("MaskModifierData") ? modifier["vgroup"].str() : std::string();
+        if (group.empty() || !(int(header["mode"]) & renderEnabled)) {
+            modifier = next;
+            continue;
+        }
+        if (int(modifier["mode"]) == armatureMode) {
+            hf_dbg("blender", "Unsupported Mask modifier armature mode on {0}", object.obj("id")["name"].str());
+            modifier = next;
+            continue;
+        }
+        // A missing group or missing weights count as zero weight.
+        const auto weights = groupWeights(object, mesh, group, count);
+        const bool invert = int(modifier["flag"]) & invertMask;
+        const float threshold = modifier["threshold"].asFloat();
+        if (keep.empty()) keep.assign(count, true);
+        for (int v = 0; v < count; ++v) {
+            const float weight = weights ? (*weights)[v] : 0.0f;
+            keep[v] = keep[v] && ((weight > threshold) != invert);
+        }
+        modifier = next;
+    }
+    return keep;
+}
+
+// Mix the mesh's relative shape keys into its positions at their saved values, as Blender does before
+// evaluating modifiers. Each key adds its offset from its reference key, scaled by its value and by its
+// vertex group's weights. Shape keys stay baked in: they cannot be animated after loading.
+static void applyShapeKeys(const BlenderObject& object, const BlenderObject& mesh, std::span<g::Vec3> positions) {
+    constexpr int relativeKeys = 1; // KEY_RELATIVE
+    constexpr int muted = 1 << 0;   // KEYBLOCK_MUTE
+    const auto key = mesh.obj("key");
+    if (key.isNull()) return;
+    const auto meshName = mesh.obj("id")["name"].str().substr(2);
+    if (int(key["type"]) != relativeKeys) {
+        hf_dbg("blender", "Ignoring absolute shape keys on {0}", meshName);
+        return;
+    }
+    const int count = positions.size();
+    std::vector<BlenderObject> blocks;
+    BlenderList list = key["block"];
+    for (const auto& block : list) blocks.push_back(block);
+    auto shape = [count](const BlenderObject& block) {
+        std::vector<g::Vec3> result;
+        if (int(block["totelem"]) != count) return result;
+        const auto bytes = block.obj("data").bytes();
+        if (bytes.size() < count * sizeof(g::Vec3)) return result;
+        result.resize(count);
+        std::memcpy(result.data(), bytes.data(), count * sizeof(g::Vec3));
+        return result;
+    };
+    const auto basis = key.obj("refkey");
+    if (!basis.isNull())
+        if (const auto values = shape(basis); !values.empty())
+            std::ranges::copy(values, positions.begin());
+    for (const auto& block : blocks) {
+        const float value = block["curval"].asFloat();
+        const int reference = block["relative"];
+        if (block.refEquals(basis) || value == 0 || (int(block["flag"]) & muted) || reference < 0 ||
+            reference >= int(blocks.size()))
+            continue;
+        const auto target = shape(block);
+        const auto origin = shape(blocks[reference]);
+        if (target.empty() || origin.empty()) {
+            hf_dbg("blender", "Ignoring shape key {0} on {1}: its size differs from the mesh",
+                   block["name"].str(), meshName);
+            continue;
+        }
+        const auto group = block["vgroup"].str();
+        const auto weights = group.empty() ? std::nullopt : groupWeights(object, mesh, group, count);
+        for (int v = 0; v < count; ++v) {
+            const float scale = value * (weights ? (*weights)[v] : 1.0f);
+            for (int c = 0; c < 3; ++c) positions[v][c] += scale * (target[v][c] - origin[v][c]);
+        }
+    }
+}
+
+// Drop masked vertices, the faces that use them, and the edges those faces no longer reference.
+// Blender meshes have one loop per polygon.
+static void keepVertices(g::PolygonMeshData& data, const std::vector<bool>& keep) {
+    std::vector<int> vertexMap(keep.size(), -1), vertexRows;
+    for (int v = 0; v < int(keep.size()); ++v) {
+        if (!keep[v]) continue;
+        vertexMap[v] = int(vertexRows.size());
+        vertexRows.push_back(v);
+    }
+    const auto* cornerVertex = data.corners.data<int32_t>("vertex");
+    const auto* cornerEdge = data.corners.data<int32_t>("edge");
+    std::vector<int> faceRows, cornerRows, offsets{0}, edgeMap(data.edges.size(), -1), edgeRows;
+    for (int face = 0; face < data.polygons.size(); ++face) {
+        const int first = data.l2c_ofs[face], end = data.l2c_ofs[face + 1];
+        if (!std::all_of(cornerVertex + first, cornerVertex + end, [&](int v) { return keep[v]; }))
+            continue;
+        faceRows.push_back(face);
+        for (int corner = first; corner < end; ++corner) {
+            cornerRows.push_back(corner);
+            const int edge = cornerEdge ? cornerEdge[corner] : -1;
+            if (edge >= 0 && edge < int(edgeMap.size()) && edgeMap[edge] < 0) {
+                edgeMap[edge] = int(edgeRows.size());
+                edgeRows.push_back(edge);
+            }
+        }
+        offsets.push_back(int(cornerRows.size()));
+    }
+    data.vertices = data.vertices.select(vertexRows);
+    data.polygons = data.polygons.select(faceRows);
+    data.corners = data.corners.select(cornerRows);
+    if (cornerEdge) {
+        data.edges = data.edges.select(edgeRows);
+        for (auto& edge : data.corners.property<int32_t>("edge")) edge = edgeMap[edge];
+        if (data.edges.hasProperty(".edge_verts"))
+            for (auto& ends : data.edges.property<g::Vec2i>(".edge_verts"))
+                ends = {vertexMap[ends.i0], vertexMap[ends.i1]};
+    }
+    for (auto& vertex : data.corners.property<int32_t>("vertex")) vertex = vertexMap[vertex];
+    data.loops.resize(int(faceRows.size()));
+    data.l2c_ofs = std::move(offsets);
+    data.p2l_ofs.resize(faceRows.size() + 1);
+    std::iota(data.p2l_ofs.begin(), data.p2l_ofs.end(), 0);
+}
+
 static bool readVertexWeights(const BlenderObject& object, const BlenderObject& mesh,
                               const BlenderArmature& armature, h::DynamicAttributeSet& vertices) {
     auto deform = deformVertices(mesh, vertices.size());
@@ -1537,7 +1954,7 @@ static bool readVertexWeights(const BlenderObject& object, const BlenderObject& 
         return false;
     if (deform.size() != vertices.size())
         throw std::runtime_error("Blender deform vertex count differs from mesh vertex count");
-    BlenderList names = mesh.hasAttr("vertex_group_names") ? mesh["vertex_group_names"] : object["defbase"];
+    BlenderList names = vertexGroupNames(object, mesh);
     std::vector<int32_t> groupJoints;
     for (const auto& group : names) {
         const auto found = armature.deformJoints.find(group["name"].str());
@@ -2030,6 +2447,8 @@ struct SceneReader {
     s::Material* curMat;
     std::vector<s::Material*> obMats;
     const char* matbits;
+    const BlenderFile* file = nullptr;
+    float fps = 24;
 
     SceneReader(s::Scene* scene, s::resource_resolver_t resolver)
         : scene(scene), teqCache(scene), texReader(scene, std::move(resolver)) {}
@@ -2062,8 +2481,11 @@ struct SceneReader {
             return {};
         auto [entry, inserted] = armatures.try_emplace(target.objPtr());
         auto& armature = entry->second;
-        if (inserted)
+        if (inserted) {
             armature.readBones(target.obj("data")["bonebase"], -1, glm::mat4(1));
+            if (auto poses = readPoses(*file, target, armature.joints, fps); !poses.empty())
+                armature.poses = std::make_shared<const std::vector<s::Skin::Pose>>(std::move(poses));
+        }
         if (!readVertexWeights(object, mesh, armature, vertices))
             return {};
 
@@ -2075,6 +2497,7 @@ struct SceneReader {
         auto skin = std::make_shared<s::Skin>();
         skin->sceneToMesh = copyMatrix(glm::inverse(meshWorld));
         skin->joints = armature.joints;
+        skin->poses = armature.poses;
         for (size_t i = 0; i < skin->joints.size(); ++i) {
             auto& joint = skin->joints[i];
             if (joint.parent == -1)
@@ -2189,13 +2612,18 @@ struct SceneReader {
             auto uv = meshData.corners.property<g::Vec2>("texcoord");
             for (auto& coordinate : uv) coordinate.y = 1 - coordinate.y;
         }
+        applyShapeKeys(object, data, {meshData.vertices.property<g::Vec3>("position").data(), size_t(totvert)});
         auto skin = readSkin(object, data, meshData.vertices);
+        if (const auto keep = maskedVertices(object, data, totvert); !keep.empty()) {
+            keepVertices(meshData, keep);
+            if (meshData.polygons.size() == 0) return;
+        }
         auto polymesh = std::make_unique<g::PolygonMesh>(meshData);
         auto normals = polymesh->calculateCornerNormals();
         polymesh->corners.addProperty("normal", normals);
         if (needTangents) addBlenderTangents(*polymesh, normals);
         hf_dbg("blender", "loaded mesh {0}:{1} with {2} polygons", owner->name,
-               data.obj("id")["name"].str().substr(2), totpoly);
+               data.obj("id")["name"].str().substr(2), meshData.polygons.size());
         if (skin) {
             auto* skinnedMesh = scene->add<s::Apply>();
             skinnedMesh->setSkin(std::move(skin));
@@ -2345,6 +2773,11 @@ struct SceneReader {
         auto reader = std::make_unique<BlenderFile>(stream);
         //BlenderObject curViewLayer = reader->globals.obj("cur_view_layer");
         BlenderObject curScene = reader->globals.obj("curscene");
+        file = reader.get();
+        if (const auto render = curScene.obj("r"); !render.isNull()) {
+            const float rate = int(render["frs_sec"]) / render["frs_sec_base"].asFloat();
+            if (std::isfinite(rate) && rate > 0) fps = rate;
+        }
         BlenderObject vll = curScene["view_layers"];
         BlenderList viewLayers = curScene["view_layers"];
         auto first = curScene.obj("view_layers").attr("first");

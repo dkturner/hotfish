@@ -191,6 +191,25 @@ void bindScene(py::module_& root) {
         .def_readwrite("translation", &JointPose::translation)
         .def_readwrite("rotation", &JointPose::rotation)
         .def_readwrite("scale", &JointPose::scale);
+    py::class_<Skin::Pose>(module, "SkinPose", HF_DOC(hotfish::scene::Skin::Pose))
+        .def(py::init([](std::string name, float time, std::vector<JointPose> joints,
+                         std::optional<std::vector<bool>> animated) {
+            if (animated && animated->size() != joints.size())
+                throw py::value_error("animated needs one flag per joint");
+            const auto count = joints.size();
+            return Skin::Pose{std::move(name), time, std::move(joints),
+                              animated ? std::move(*animated) : std::vector<bool>(count, true)};
+        }), py::arg("name") = std::string(), py::arg("time") = 0.0f, py::arg("joints") = std::vector<JointPose>{},
+             py::arg("animated") = py::none(),
+             "Create a pose. Without animated flags, the pose animates every joint it lists.")
+        .def_readwrite("name", &Skin::Pose::name, HF_DOC(hotfish::scene::Skin::Pose::name))
+        .def_readwrite("time", &Skin::Pose::time, HF_DOC(hotfish::scene::Skin::Pose::time))
+        .def_readwrite("joints", &Skin::Pose::joints, HF_DOC(hotfish::scene::Skin::Pose::joints))
+        .def_readwrite("animated", &Skin::Pose::animated, HF_DOC(hotfish::scene::Skin::Pose::animated))
+        .def("__repr__", [](const Skin::Pose& pose) {
+            return "SkinPose(" + py::repr(py::str(pose.name)).cast<std::string>() + ", time=" +
+                   py::repr(py::float_(pose.time)).cast<std::string>() + ")";
+        });
 
     py::class_<SceneResource>(module, "SceneResource", "A copy of a scene resource with a read-only buffer.",
                               py::buffer_protocol())
@@ -615,6 +634,15 @@ void bindScene(py::module_& root) {
        .def("set_joint_pose", [](Rig& instance, std::string_view name, const JointPose& pose) {
            instance.setJointPose(instance.jointIndex(name), pose);
        }, py::arg("name"), py::arg("pose"))
+       .def_property_readonly("poses", [](const Rig& instance) {
+           const auto poses = instance.poses();
+           return std::vector<Skin::Pose>(poses.begin(), poses.end());
+       }, "Copies of the poses loaded with the skin, ordered by source and then by time.")
+       .def("apply_pose", &Rig::applyPose, HF_DOC(hotfish::scene::Rig::applyPose), py::arg("pose"),
+            py::arg("weight") = 1.0f)
+       .def("blend_poses", &Rig::blendPoses, HF_DOC(hotfish::scene::Rig::blendPoses), py::arg("start"),
+            py::arg("end"), py::arg("t"))
+       .def("reset_pose", &Rig::resetPose, HF_DOC(hotfish::scene::Rig::resetPose))
        .def_property_readonly("pose_animation", &Rig::poseAnimation, HF_DOC(hotfish::scene::Rig::poseAnimation),
                               Policy::reference_internal)
        .def("pose_view", [](Rig& instance, PythonDrawContext& frame) { return instance.poseView(frame.get()); },

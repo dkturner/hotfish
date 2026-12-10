@@ -23,6 +23,17 @@ Tensor
   allow only 65,535 workgroups per dispatch dimension.
 - Fixed as_tensorflow callables with a single output on the host bridge.
 
+Scene
+
+- Added skin poses loaded from Blender actions and pose assets and from glTF
+  animations, with Rig.apply_pose, Rig.blend_poses, and Rig.reset_pose to
+  move between them. Blender bone constraints such as IK are not evaluated.
+- The Blender loader drops geometry hidden by vertex group Mask modifiers,
+  and bakes relative shape keys into meshes at their saved values.
+- Fixed MixRGB factors read from Blender 5 files, which left materials that
+  mix colors white.
+- Added samples/show_blender.py, which cycles through a model's poses.
+
 1.2.0
 -----
 
