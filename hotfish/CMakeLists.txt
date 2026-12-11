@@ -56,6 +56,8 @@ set(hotfish_SOURCES
     canvas_composite_msaa.frag
     view.frag
     view_msaa.frag
+    shadow.vert
+    shadow.frag
     default.vert
     default.frag
     horizon.vert

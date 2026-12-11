@@ -19,6 +19,10 @@ static VkSampleCountFlagBits getMultisampleBits(int multisampleLevel) {
     }
 }
 
+uint32_t ISubpass::colorAttachmentCount() const {
+    return 1 + extraColorFormats.size();
+}
+
 class VulkanSubpass;
 
 struct SubpassDependency {
@@ -413,9 +417,11 @@ private:
         int attCount = 2;
         // first pass to count deps and refs so that we can pre-allocated the arrays
         for (auto& sp : this->subpasses) {
+            attCount += sp.extraColorFormats.size();
+            refCount += sp.extraColorFormats.size();
             for (auto& dep : sp.dependencies) {
                 ++depCount;
-                ++refCount;
+                refCount += dep.sourcePass->colorAttachmentCount();
             }
             if (sp.outputShaderAttachments)
                 attCount += 2;
@@ -467,13 +473,29 @@ private:
                 .attachment = caIdx,
                 .layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
             });
+            for (auto extraFormat : sp.extraColorFormats) {
+                const auto index = static_cast<uint32_t>(attachments.size());
+                attachments.push_back({
+                    .format = extraFormat,
+                    .samples = msaaSamples,
+                    .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
+                    .storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
+                    .stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE,
+                    .stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
+                    .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+                    .finalLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                });
+                attachmentUsage.push_back(VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
+                clearValues.resize(index + 1);
+                references.push_back({index, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL});
+            }
             auto daRef = &references.emplace_back(VkAttachmentReference {
                 .attachment = daIdx,
                 .layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
             });
             auto& descr = descriptions.emplace_back(VkSubpassDescription {
                 .pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS,
-                .colorAttachmentCount = 1,
+                .colorAttachmentCount = sp.colorAttachmentCount(),
                 .pColorAttachments = caRef,
                 .pDepthStencilAttachment = daRef,
             });
@@ -510,13 +532,13 @@ private:
                     .dstAccessMask = VK_ACCESS_INPUT_ATTACHMENT_READ_BIT,
                     .dependencyFlags = VK_DEPENDENCY_BY_REGION_BIT,
                 });
-                auto refNum = descriptions.at(dep.sourcePass->subpassIndex).pColorAttachments[0].attachment;
-                dep.destPass->inputAttachmentRefs.push_back(refNum);
-                references.emplace_back(VkAttachmentReference {
-                    .attachment = refNum,
-                    .layout = VK_IMAGE_LAYOUT_GENERAL,
-                });
-                subpassInputAttachments[sp.subpassIndex].push_back(refNum);
+                const auto& source = descriptions.at(dep.sourcePass->subpassIndex);
+                for (uint32_t slot = 0; slot < source.colorAttachmentCount; ++slot) {
+                    const auto refNum = source.pColorAttachments[slot].attachment;
+                    dep.destPass->inputAttachmentRefs.push_back(refNum);
+                    references.push_back({refNum, VK_IMAGE_LAYOUT_GENERAL});
+                    subpassInputAttachments[sp.subpassIndex].push_back(refNum);
+                }
             }
             int inputCount = references.size() - firstInputIdx;
             if (inputCount > 0) {
@@ -592,7 +614,8 @@ private:
                 last = i;
             };
             const auto& sp = descriptions[i];
-            use(sp.pColorAttachments[0].attachment);
+            for (uint32_t slot = 0; slot < sp.colorAttachmentCount; ++slot)
+                use(sp.pColorAttachments[slot].attachment);
             use(sp.pDepthStencilAttachment->attachment);
             for (unsigned input = 0; input < sp.inputAttachmentCount; ++input)
                 use(sp.pInputAttachments[input].attachment);

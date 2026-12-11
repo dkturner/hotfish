@@ -166,6 +166,11 @@ void bindScene(py::module_& root) {
         .value("POINT", LightType::point)
         .value("SPOT", LightType::spot)
         .value("AREA", LightType::area);
+    py::enum_<ShadowMode>(module, "ShadowMode")
+        .value("AUTO", ShadowMode::automatic)
+        .value("PER_LIGHT", ShadowMode::perLight)
+        .value("DEFERRED", ShadowMode::deferred)
+        .value("NONE", ShadowMode::none);
     borrowed_class<Light, SceneNode> light(module, "Light", HF_DOC(hotfish::scene::Light));
     py::enum_<ViewSettings::Transform>(module, "ViewTransform", HF_DOC(hotfish::scene::ViewSettings::Transform))
         .value("NONE", ViewSettings::Transform::none, HF_DOC(hotfish::scene::ViewSettings::Transform::none))
@@ -267,6 +272,7 @@ void bindScene(py::module_& root) {
 
     scene
         .def(py::init<>())
+        .def_readwrite("shadow_mode", &Scene::shadowMode, HF_DOC(hotfish::scene::Scene::shadowMode))
         .def_property("view_settings", [](const Scene& scene) { return scene.viewSettings; },
                       [](Scene& scene, const ViewSettings& settings) { scene.viewSettings = settings; },
                       HF_DOC(hotfish::scene::Scene::viewSettings))
@@ -402,18 +408,18 @@ void bindScene(py::module_& root) {
         }, "Add a horizon node with the given material.", py::arg("material"), Policy::reference_internal)
         .def("add_light", [](Scene& scene, std::string name, LightType type, Vec3 color, float intensity,
                              Vec3 position, Vec3 direction, float range, float innerAngle, float outerAngle,
-                             float radius) {
+                             float radius, bool castsShadows) {
             return named(scene.add<Light>(LightParameters{.type = type, .color = color, .intensity = intensity,
                                                           .position = position, .direction = direction, .range = range,
                                                           .innerAngle = innerAngle, .outerAngle = outerAngle,
-                                                          .radius = radius}),
+                                                          .radius = radius, .castsShadows = castsShadows}),
                          std::move(name));
         }, "Add a directional, point, spot, or area light node.", py::arg("name") = "", py::kw_only(),
              py::arg("type") = lightDefaults.type, py::arg("color") = lightDefaults.color,
              py::arg("intensity") = lightDefaults.intensity, py::arg("position") = lightDefaults.position,
              py::arg("direction") = lightDefaults.direction, py::arg("range") = lightDefaults.range,
              py::arg("inner_angle") = lightDefaults.innerAngle, py::arg("outer_angle") = lightDefaults.outerAngle,
-             py::arg("radius") = lightDefaults.radius, Policy::reference_internal)
+             py::arg("radius") = lightDefaults.radius, py::arg("casts_shadows") = lightDefaults.castsShadows, Policy::reference_internal)
         .def("add_renderer", &Scene::addRenderer, HF_DOC(hotfish::scene::Scene::addRenderer), py::keep_alive<0, 1>())
         .def("create_drawables", [](py::object self, py::object resources,
                                    const std::vector<SceneNode*>& nodes, py::object pass) {
@@ -587,6 +593,7 @@ void bindScene(py::module_& root) {
     lightProperty("direction", &LightParameters::direction, HF_DOC(hotfish::scene::LightParameters::direction));
     lightProperty("range", &LightParameters::range, HF_DOC(hotfish::scene::LightParameters::range));
     lightProperty("radius", &LightParameters::radius, HF_DOC(hotfish::scene::LightParameters::radius));
+    lightProperty("casts_shadows", &LightParameters::castsShadows, HF_DOC(hotfish::scene::LightParameters::castsShadows));
     lightProperty("inner_angle", &LightParameters::innerAngle, HF_DOC(hotfish::scene::LightParameters::innerAngle));
     lightProperty("outer_angle", &LightParameters::outerAngle, HF_DOC(hotfish::scene::LightParameters::outerAngle));
     light.def("set_cone", [](Light& node, float innerAngle, float outerAngle) {
@@ -597,6 +604,7 @@ void bindScene(py::module_& root) {
     }, py::arg("inner_angle"), py::arg("outer_angle"), "Set both spot cone half-angles in radians.");
 
     builder
+        .def_readwrite("shadow_mode", &RenderGraphBuilder::shadowMode, HF_DOC(hotfish::scene::RenderGraphBuilder::shadowMode))
         .def("add_drawable", &RenderGraphBuilder::addDrawable,
              HF_DOC(hotfish::scene::RenderGraphBuilder::addDrawable), py::arg("node").none(false), py::keep_alive<1, 2>())
         .def("bind_vertex_buffer", [](RenderGraphBuilder& builder, Mesh& mesh, std::string_view attribute,
@@ -659,6 +667,7 @@ void bindScene(py::module_& root) {
         .def("elapsed_seconds", [](RenderGraph& graph, PythonDrawContext& frame) {
             return graph.elapsedSeconds(&frame.get());
         }, HF_DOC(hotfish::scene::RenderGraph::elapsedSeconds), py::arg("frame"))
+        .def_property_readonly("shadow_mode", &RenderGraph::shadowMode, HF_DOC(hotfish::scene::RenderGraph::shadowMode))
         .def_property("view_settings", [](const RenderGraph& graph) { return graph.viewSettings(); },
                       &RenderGraph::setViewSettings, HF_DOC(hotfish::scene::RenderGraph::viewSettings));
     drawable.def("draw", [](Drawable& drawable, PythonDrawContext& frame, const std::optional<Matrix>& transform) {

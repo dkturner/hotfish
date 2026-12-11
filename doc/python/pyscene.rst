@@ -42,8 +42,7 @@ Scene lights
 the light as a scene root or place it under a node included in the render
 graph. Every collected light illuminates the graph's PBR surfaces. A graph with
 no light nodes uses a built-in sun and sky light. A graph with light nodes is lit
-by them alone, so PBR surfaces that no light reaches are black. Lights do not
-cast shadows.
+by them alone, so PBR surfaces that no light reaches are black.
 
 .. code-block:: python
 
@@ -80,6 +79,35 @@ The Blender loader imports sun, point, spot, and area lights. It converts
 Blender's watts to these units and draws square and rectangular area lights
 as disks of the same area. It ignores the spread of area lights and blackbody
 light colors.
+
+Shadows and lighting strategies
+-------------------------------
+
+Set `scene.shadow_mode` before creating a graph or set `builder.shadow_mode`
+on an individual renderer. `ShadowMode.AUTO` selects `DEFERRED` at ten scene
+lights when the device and render pass support it. `PER_LIGHT` evaluates
+lighting and shadows in the material's fragment shader. `DEFERRED` first writes
+opaque PBR materials to a G-buffer and then lights them in a fullscreen
+subpass. `NONE` uses per-light shading with all shadow maps disabled, including
+for lights with `casts_shadows=True`. Other materials draw forward, and blended
+draws follow in the translucent subpass. The graph's read-only `shadow_mode`
+reports its selected strategy.
+
+Deferred lighting uses a single-sampled pass. Pass a fresh single-sampled
+`RenderPass` or let Hotfish create one. Auto mode uses `PER_LIGHT` for existing
+subpass layouts, multisampled passes, and devices without G-buffer support.
+
+Enable shadow maps on directional or spot lights before building the graph.
+Opaque triangle meshes submitted to the scene pass cast shadows, using the
+same model transforms and vertex buffers as their visible draws. The graph fits
+directional maps to the submitted mesh bounds and records the maps ahead of the
+scene pass. Use `casts_shadows` to disable a light's allocated map between
+frames. Rebuild the graph to allocate a map for a new shadow-casting light.
+
+.. code-block:: python
+
+   scene.shadow_mode = pyscene.ShadowMode.AUTO
+   sun = scene.add_light("Sun", direction=(1, -1, -2), casts_shadows=True)
 
 View transforms
 ---------------

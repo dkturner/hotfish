@@ -1904,6 +1904,7 @@ void main() { output_data.values[gl_GlobalInvocationID.x] = data.value; }
                 holder.add_render_pass()
             render_to_tensor_test(device, holder)
             scene_lighting_test(device, holder)
+            shadow_modes_test(device, holder)
             scene_changes_test(device, holder)
             shader_graph_render_test(device, holder)
             translucent_render_test(device, holder)
@@ -2220,6 +2221,91 @@ def scene_lighting_test(device, holder):
         assert pixel() == center
         spot.direction = (0, 1, 0)
         assert pixel() == ambient
+
+
+def shadow_modes_test(device, holder):
+    scene = pyscene.Scene()
+    scene.view_settings = pyscene.ViewSettings(pyscene.ViewTransform.STANDARD)
+    shader = pyscene.ShaderGraph()
+    shader.fragment(shader.pbr((.8, .8, .8), metallic=0, roughness=.5))
+    pbr = scene.add_technique(shader).create_material()
+    glass_shader = pyscene.ShaderGraph()
+    glass_shader.fragment((0, 0, 1, .4), coverage="blended")
+    glass = scene.add_technique(glass_shader).create_material()
+
+    def square(material, radius, z):
+        points = [(-radius, -radius, z), (radius, -radius, z), (radius, radius, z), (-radius, radius, z)]
+        mesh = scene.add_triangle_mesh(points, [(0, 1, 2), (0, 2, 3)], normals=[(0, 0, 1)] * 4)
+        return scene.add_apply().set(material).then(mesh)
+
+    floor = square(pbr, 2, 0)
+    occluder = square(pbr, .4, .9)
+    translucent = square(glass, .65, .5)
+    sun = scene.add_light(direction=(1, 0, -1), color=(1, 0, 0), intensity=2, casts_shadows=True)
+    fill = scene.add_light(color=(0, 1, 0), intensity=1, casts_shadows=True)
+    lights = [sun, fill, *(scene.add_light(intensity=0) for _ in range(8))]
+    size = 49
+    pixels = tensor.Tensor(holder, (size, size, 4), host_visible=True)
+
+    def create(mode, light_nodes):
+        scene.shadow_mode = mode
+        image = holder.allocate_image(size, size, format=direct.ImageFormat.RGBA_FLOAT32)
+        render_pass = holder.add_render_pass(image)
+        graph, receiver, caster, overlay, *_ = scene.create_drawables(
+            holder, [floor, occluder, translucent, *light_nodes], render_pass)
+        assert render_pass.subpass_count() == 3 + (graph.shadow_mode == pyscene.ShadowMode.DEFERRED)
+        graph.camera((0, -3, 5), (0, 0, 0), (0, 0, 1))
+
+        def draw(with_glass=False):
+            with direct.DrawScope(device) as frame:
+                receiver.draw(frame)
+                caster.draw(frame)
+                if with_glass:
+                    overlay.draw(frame)
+                tensor.copy_from_image(frame, image, pixels.view)
+                frame.submit().wait()
+            return tuple(struct.iter_unpack("=4f", pixels.view.buffer.get_data()))
+
+        return graph, draw
+
+    mode = pyscene.ShadowMode
+    forward, draw_forward = create(mode.AUTO, lights[:9])
+    deferred, draw_deferred = create(mode.AUTO, lights)
+    assert forward.shadow_mode == mode.PER_LIGHT
+    assert deferred.shadow_mode == mode.DEFERRED
+    assert create(mode.PER_LIGHT, lights)[0].shadow_mode == mode.PER_LIGHT
+    assert create(mode.DEFERRED, lights[:2])[0].shadow_mode == mode.DEFERRED
+    no_shadows, draw_no_shadows = create(mode.NONE, lights)
+    assert no_shadows.shadow_mode == mode.NONE
+
+    unshadowed = draw_no_shadows(with_glass=True)
+    sun.casts_shadows = fill.casts_shadows = False
+    expected = draw_forward(with_glass=True)
+    sun.casts_shadows = fill.casts_shadows = True
+    assert max(abs(x - y) for left, right in zip(unshadowed, expected) for x, y in zip(left, right)) < 1e-5
+
+    unblended = draw_forward()
+    for with_glass in (False, True):
+        a, b = draw_forward(with_glass), draw_deferred(with_glass)
+        error = max(abs(x - y) for left, right in zip(a, b) for x, y in zip(left, right))
+        assert error < .01, error
+        if with_glass:
+            assert any(color[2] - base[2] > .3 for color, base in zip(a, unblended))
+
+    for light_type in (pyscene.LightType.DIRECTIONAL, pyscene.LightType.SPOT):
+        if light_type == pyscene.LightType.SPOT:
+            sun.type = light_type
+            sun.position = (0, 0, 4)
+            sun.direction = (0, 0, -1)
+            sun.intensity = 16
+        for draw in (draw_forward, draw_deferred):
+            shadowed = draw()
+            sun.casts_shadows = False
+            unshadowed = draw()
+            sun.casts_shadows = True
+            # Disabling the red map exposes the casters' shadows while preserving the green light.
+            assert any(lit[0] - dark[0] > .2 for dark, lit in zip(shadowed, unshadowed)), light_type
+            assert max(abs(lit[1] - dark[1]) for dark, lit in zip(shadowed, unshadowed)) < 1e-5
 
 
 def scene_changes_test(device, holder):
@@ -3343,6 +3429,26 @@ def render():
         with direct.DrawScope(window) as frame:
             ui.update(frame)
             sky.draw(frame)
+            ui.draw(frame)
+    window.wait_idle()
+
+    scene = pyscene.Scene()
+    scene.view_settings = pyscene.ViewSettings(pyscene.ViewTransform.AGX)
+    shader = pyscene.ShaderGraph()
+    shader.fragment(shader.pbr((.6, .3, .2)))
+    mesh = scene.add_triangle_mesh([(-2, -2, 0), (2, -2, 0), (0, 2, 0)], [(0, 1, 2)],
+                                   normals=[(0, 0, 1)] * 3)
+    model = scene.add_apply().set(scene.add_technique(shader).create_material()).then(mesh)
+    lights = [scene.add_light(casts_shadows=True), *(scene.add_light(intensity=0) for _ in range(9))]
+    graph, drawable, *_ = scene.create_drawables(holder, [model, *lights])
+    assert graph.shadow_mode == pyscene.ShadowMode.DEFERRED
+    graph.camera((0, 0, 5), (0, 0, 0), (0, 1, 0))
+    ui = canvas.CanvasRenderer(overlay, graph)
+    for _ in range(2):
+        window.poll_events()
+        with direct.DrawScope(window) as frame:
+            ui.update(frame)
+            drawable.draw(frame)
             ui.draw(frame)
     window.wait_idle()
 

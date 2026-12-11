@@ -989,7 +989,7 @@ HOTFISH_PUBLIC ShaderDef::ShaderDef(ShaderDef&& x) noexcept
       defaultValues(std::move(x.defaultValues)),
       pushConstants(std::move(x.pushConstants)),
       textures(std::move(x.textures)),
-      blended(x.blended) {
+      blended(x.blended), alphaTested(x.alphaTested), deferredPbr(x.deferredPbr) {
     for (auto& s : stages) s.shaderDef = this;
 }
 HOTFISH_PUBLIC ShaderDef& ShaderDef::operator=(ShaderDef&& x) noexcept {
@@ -1002,6 +1002,8 @@ HOTFISH_PUBLIC ShaderDef& ShaderDef::operator=(ShaderDef&& x) noexcept {
         defaultValues = std::move(x.defaultValues);
         textures = std::move(x.textures);
         blended = x.blended;
+        alphaTested = x.alphaTested;
+        deferredPbr = x.deferredPbr;
         for (auto& s : stages) s.shaderDef = this;
     }
     return *this;
@@ -1149,8 +1151,11 @@ struct DefBuilder {
 
     void add_missing_outputs() {
         for (auto n : graph->nodes()) {
-            if (const auto* color = dynamic_cast<FragmentColor*>(n))
+            if (const auto* color = dynamic_cast<FragmentColor*>(n)) {
                 def.blended = def.blended || color->coverage == FragmentColor::Coverage::Blended;
+                def.alphaTested = def.alphaTested || color->coverage == FragmentColor::Coverage::Clip ||
+                                  color->coverage == FragmentColor::Coverage::Dithered;
+            }
             if (dynamic_cast<FragmentOutput*>(n) != nullptr)
                 fragmentOutputs.push_back(n);
             else if (dynamic_cast<VertexOutput*>(n) != nullptr)
@@ -1167,6 +1172,14 @@ struct DefBuilder {
             auto pbr = graph->add<PhysicallyBasedMaterial>();
             clr->color = &pbr->color;
             fragmentOutputs.push_back(clr);
+        }
+        if (fragmentOutputs.size() == 1) {
+            auto* color = dynamic_cast<FragmentColor*>(fragmentOutputs.front());
+            def.deferredPbr = color && !def.blended && color->color.source() &&
+                dynamic_cast<const PhysicallyBasedMaterial*>(color->color.source()->node()) &&
+                std::ranges::count_if(graph->nodes(), [](const auto* node) {
+                    return dynamic_cast<const PhysicallyBasedMaterial*>(node) != nullptr;
+                }) == 1;
         }
     }
 

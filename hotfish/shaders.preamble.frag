@@ -44,6 +44,11 @@ struct Light
 };
 
 layout(location = 0) out vec4 outColor;
+#ifdef HOTFISH_GBUFFER
+layout(location = 1) out vec4 gbufferNormal;
+layout(location = 2) out vec4 gbufferPosition;
+layout(location = 3) out vec4 gbufferEmission;
+#endif
 
 layout(set = 0, binding = 0) uniform UniformBufferObject {
     mat4 view;
@@ -402,7 +407,7 @@ Light makeDefaultLight()
     L.invAngleScale= 0.0;
     L.invRange2    = 0.0;
     L.type_flags   = LT_DIRECTIONAL;
-    L.shadowIndex  = 0u;
+    L.shadowIndex  = ~0u;
     L.cookieIndex  = 0u;
     L.radius2      = 0.0;
     L._pad1        = 0u;
@@ -411,6 +416,7 @@ Light makeDefaultLight()
 }
 
 // Based on glTF reference implementation
+// HOTFISH_SHADOW_VISIBILITY
 vec3 pbrLightBRDF(
     in Light Lgt,
     vec3 P, vec3 N, vec3 V,
@@ -474,6 +480,9 @@ vec3 pbrLightBRDF(
     vec3   diffuse       = diffuseLambert(baseColor) * kd;
 
     // Light contribution
+    #ifdef HOTFISH_SHADOW_BASE
+    Li *= shadowVisibility(Lgt, P, NoL);
+#endif
     return (diffuse + specular) * (Lgt.color * (Li * NoL));
 }
 
@@ -489,6 +498,12 @@ vec3 pbrLightBRDF(
 vec4 pbr(vec3 P, vec3 N, vec3 V, vec3 baseColor, float metalness, float roughness, float ior, float alpha,
          vec3 emission)
 {
+#ifdef HOTFISH_GBUFFER
+    gbufferNormal = vec4(normalize(N), roughness);
+    gbufferPosition = vec4(P, 1.0 + metalness);
+    gbufferEmission = vec4(emission, ior);
+    return vec4(baseColor, alpha);
+#else
     // Safety normalize
     N = normalize(N);
 
@@ -516,6 +531,7 @@ vec4 pbr(vec3 P, vec3 N, vec3 V, vec3 baseColor, float metalness, float roughnes
 
     // Light brighter than 1 survives in a float target, for a view transform to map.
     return vec4(max(C, 0.0), alpha);
+#endif
 }
 
 vec3 normalMap(vec3 rgb, vec3 N, vec3 T, float strength) {

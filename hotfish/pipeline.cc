@@ -95,7 +95,11 @@ struct DeferredCreation {
         pipelineInfo.pRasterizationState = &rasterizer;
         pipelineInfo.pMultisampleState = &multisampling;
         pipelineInfo.pDepthStencilState = &depthStencil;
-        pipelineInfo.pColorBlendState = &colorBlending;
+        const std::vector colorAttachments(subpass->colorAttachmentCount(), colorBlendAttachment);
+        auto blending = colorBlending;
+        blending.attachmentCount = colorAttachments.size();
+        blending.pAttachments = colorAttachments.data();
+        pipelineInfo.pColorBlendState = &blending;
         pipelineInfo.pDynamicState = &dynamicState;
         pipelineInfo.layout = pipelineLayout;
         pipelineInfo.renderPass = renderPass->vkRenderPass();

@@ -22,6 +22,16 @@ extern "C" uint8_t  view_frag_spv_data[];
 extern "C" unsigned view_frag_spv_size;
 extern "C" uint8_t  view_msaa_frag_spv_data[];
 extern "C" unsigned view_msaa_frag_spv_size;
+extern "C" uint8_t shaders_preamble_frag_data[];
+extern "C" unsigned shaders_preamble_frag_size;
+extern "C" uint8_t deferred_lighting_frag_data[];
+extern "C" unsigned deferred_lighting_frag_size;
+extern "C" uint8_t shadow_visibility_frag_data[];
+extern "C" unsigned shadow_visibility_frag_size;
+extern "C" uint8_t shadow_vert_spv_data[];
+extern "C" unsigned shadow_vert_spv_size;
+extern "C" uint8_t shadow_frag_spv_data[];
+extern "C" unsigned shadow_frag_spv_size;
 
 static std::vector<hotfish::shader::VertexInput> defaultVertexInputs = {
     {glType<Vec3f>(), "position", 0},
@@ -29,14 +39,38 @@ static std::vector<hotfish::shader::VertexInput> defaultVertexInputs = {
     {glType<Vec2f>(), "texcoord", 2},
 };
 
+static bool supportsGbuffer(IVulkanDevice& device) {
+    const auto& limits = device.vkDeviceProperties()->limits;
+    if (limits.maxColorAttachments < 4 || limits.maxPerStageDescriptorInputAttachments < 4)
+        return false;
+    for (const auto format : {VK_FORMAT_R16G16B16A16_SFLOAT, VK_FORMAT_R32G32B32A32_SFLOAT}) {
+        VkImageFormatProperties properties{};
+        const auto usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT |
+                           VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT;
+        if (vkGetPhysicalDeviceImageFormatProperties(device.vkPhysicalDevice(), format, VK_IMAGE_TYPE_2D,
+                VK_IMAGE_TILING_OPTIMAL, usage, 0, &properties) != VK_SUCCESS)
+            return false;
+    }
+    return true;
+}
+
 Shader _compileSceneShader(std::string_view source, const IVulkanDevice& device, size_t textureCount,
-                          ShaderType stage) {
-    if (device.features.runtimeDescriptorArray && device.features.sampledImageArrayDynamicIndexing)
+                          ShaderType stage, SceneShaderOptions options) {
+    const bool descriptorFallback = !device.features.runtimeDescriptorArray ||
+                                    !device.features.sampledImageArrayDynamicIndexing;
+    if (!descriptorFallback && !options.gbuffer && !options.shadowBase)
         return Shader::compile(source, stage);
 
     auto preamble = source.find('\n') + 1;
     std::string text(source.substr(0, preamble));
-    text += "#define HOTFISH_TEXTURE_COUNT " + std::to_string(textureCount) + "\n";
+    if (options.gbuffer)
+        text += "#define HOTFISH_GBUFFER\n";
+    if (options.shadowBase) {
+        text += "#define HOTFISH_SHADOW_BASE " + std::to_string(*options.shadowBase) + "\n";
+        text += "#define HOTFISH_SHADOW_SIZE " + std::to_string(RenderResources::shadowMapSize) + ".0\n";
+    }
+    if (descriptorFallback)
+        text += "#define HOTFISH_TEXTURE_COUNT " + std::to_string(textureCount) + "\n";
     if (!device.features.sampledImageArrayDynamicIndexing) {
         // Constant indices also work on devices without dynamically indexed sampler arrays.
         text += "#define HOTFISH_STATIC_TEXTURE_ACCESS switch (index) { ";
@@ -49,8 +83,21 @@ Shader _compileSceneShader(std::string_view source, const IVulkanDevice& device,
                 text += "texture(samplers[" + index + "], uv); ";
         }
         text += "default: return vec4(1.0); }\n";
+        if (options.shadowBase) {
+            text += "#define HOTFISH_STATIC_SHADOW_ACCESS switch (index) { ";
+            for (size_t i = *options.shadowBase; i < textureCount; ++i) {
+                const auto index = std::to_string(i);
+                text += "case " + index + ": return texelFetch(samplers[" + index + "], pixel, 0).r; ";
+            }
+            text += "default: return 1.0; }\n";
+        }
     }
     text += source.substr(preamble);
+    if (options.shadowBase) {
+        constexpr std::string_view marker = "// HOTFISH_SHADOW_VISIBILITY";
+        text.replace(text.find(marker), marker.size(), reinterpret_cast<const char*>(shadow_visibility_frag_data),
+                     shadow_visibility_frag_size);
+    }
     return Shader::compile(text, stage);
 }
 
@@ -58,12 +105,11 @@ RenderGraphBuildData::RenderGraphBuildData(Scene* scene) {
     this->scene = scene;
 }
 
-/// The center of a mesh's bounding box, or the origin if its positions are not three floats.
-static glm::vec3 boundsCenter(const Mesh& mesh) {
+static std::optional<std::array<glm::vec3, 2>> meshBounds(const Mesh& mesh) {
     const auto attributes = mesh.vertexAttributes();
     const auto position = std::ranges::find(attributes, std::string("position"), &VertexAttribute::name);
     if (position == attributes.end() || position->type.type != DType::float32 || position->type.nelems != 3)
-        return glm::vec3(0.0f);
+        return std::nullopt;
     auto stream = mesh.getVertexStream("position");
     std::vector<char> bytes(stream->bytesRemaining());
     size_t size = 0;
@@ -80,7 +126,9 @@ static glm::vec3 boundsCenter(const Mesh& mesh) {
         low = glm::min(low, point);
         high = glm::max(high, point);
     }
-    return low.x <= high.x ? (low + high) * 0.5f : glm::vec3(0.0f);
+    if (low.x > high.x)
+        return std::nullopt;
+    return std::array{low, high};
 }
 
 /// Creates the resources for the scene nodes a drawable draws, sharing those that other draws already use.
@@ -131,6 +179,7 @@ struct BuildResolver final : public DrawResolver {
         constexpr auto missing = static_cast<build_buffer_id>(-1);
         vertexBuffers.resize(maxLoc + 1, strictInputs ? missing : 0);
         int boundCount = 0;
+        int positionBinding = -1;
         for (auto vb : mesh->vertexAttributes()) {
             std::string name = vb.name;
             std::size_t arrayOffset = 0;
@@ -157,6 +206,8 @@ struct BuildResolver final : public DrawResolver {
             }
             ++boundCount;
             auto dt = dtype(vi->type);
+            if (name == "position" && vb.type.type == DType::float32 && vb.type.nelems == 3)
+                positionBinding = vi->location;
             if (strictInputs && (vb.type.type != dt.type || vb.type.nelems != dt.nelems))
                 throw std::invalid_argument("mesh vertex attribute has the wrong type for this technique: " + name);
             if (arrayDim > 1) {
@@ -191,7 +242,8 @@ struct BuildResolver final : public DrawResolver {
             .indexDType = mesh->indexType(),
             .indexCount = uint32_t(mesh->indexCount()),
             .topology = mesh->topology(),
-            .center = technique && technique->blended() ? boundsCenter(*mesh) : glm::vec3(0.0f),
+            .positionBinding = positionBinding,
+            .bounds = technique && technique->blended() ? meshBounds(*mesh) : std::nullopt,
         });
         build.meshSlots.emplace(key, index);
         return index;
@@ -224,13 +276,17 @@ struct RenderGraphBuilder::impl {
     /// subpass after it, so that they composite over every solid draw, whatever order drawables draw in.
     void buildTechniques(RenderResources* g, RenderPass* attachToPass, Subpass* targetSubpass,
                          Subpass* translucentSubpass) {
-        auto* pass = attachToPass ? attachToPass : g->rg->addRenderPass(MSAA_4X);
+        auto* pass = attachToPass ? attachToPass :
+            g->rg->addRenderPass(g->shadowMode == ShadowMode::deferred ? MSAA_NONE : MSAA_4X);
         g->outputPass.renderPass = pass;
         g->view.settings = build.scene->viewSettings;
         _checkViewSettings(g->view.settings);
         if (build.techniqueOrder.empty())
             return;
-        g->outputPass.subpass = targetSubpass ? targetSubpass : pass->addSubpass();
+        if (g->shadowMode == ShadowMode::deferred)
+            buildDeferredLighting(g, *pass);
+        else
+            g->outputPass.subpass = targetSubpass ? targetSubpass : pass->addSubpass();
         if (std::ranges::any_of(build.techniqueOrder, [](const Technique* t) { return t && t->blended(); })) {
             if (translucentSubpass)
                 g->outputPass.translucent = translucentSubpass;
@@ -247,6 +303,37 @@ struct RenderGraphBuilder::impl {
             g->techniques.push_back(technique ? buildTechnique(g, *technique) : buildDefaultTechnique(g));
         g->techniqueSlots = build.techniqueSlots;
         g->materials = build.materialSlots;
+    }
+
+    void buildDeferredLighting(RenderResources* g, RenderPass& pass) {
+        auto& output = g->outputPass;
+        output.gbuffer = pass.addSubpass();
+        output.gbuffer->colorFormat(ImageFormat::RGBA_Float16);
+        output.gbuffer->clearColor({0, 0, 0, 0});
+        static_cast<ISubpass*>(output.gbuffer)->extraColorFormats = {
+            VK_FORMAT_R16G16B16A16_SFLOAT, VK_FORMAT_R32G32B32A32_SFLOAT, VK_FORMAT_R16G16B16A16_SFLOAT};
+        output.subpass = pass.addSubpass();
+        output.subpass->waitFor(output.gbuffer);
+        output.subpass->clearColor({0, 0, 0, 1});
+
+        auto descriptors = g->rg->addDescriptorSet();
+        for (unsigned binding = 0; binding < 4; ++binding)
+            descriptors->addInputAttachment(colorAttachment, binding);
+        g->gbufferInputs = descriptors->create();
+        std::string glsl(reinterpret_cast<const char*>(shaders_preamble_frag_data), shaders_preamble_frag_size);
+        glsl.append(reinterpret_cast<const char*>(deferred_lighting_frag_data), deferred_lighting_frag_size);
+        auto pb = g->rg->addPipeline();
+        pb->vertexShader(Shader(canvas_composite_vert_spv_data, canvas_composite_vert_spv_size));
+        auto& device = dynamic_cast<IVulkanDevice&>(*g->rg->ownerDevice());
+        pb->fragmentShader(_compileSceneShader(glsl, device, g->images.size(), ShaderType::fragment,
+                                               {.shadowBase = g->shadowBase}));
+        pb->addDescriptorSet(g->baseDescriptorSet);
+        pb->addDescriptorSet(g->gbufferInputs);
+        if (g->shadowBase)
+            pb->addDescriptorSet(g->shadowMatrixSets.front());
+        pb->depthTest(false);
+        pb->backfaceCull(false);
+        g->deferredLighting = pb->attach(output.subpass);
     }
 
     /// The scene subpasses draw into a float attachment, and a view subpass after them maps it to
@@ -286,7 +373,9 @@ struct RenderGraphBuilder::impl {
         auto pb = g->rg->addPipeline();
         auto vertex = device ? _fallbackSceneShader(teq, *device, g->images.size(), ShaderType::vertex)
                              : std::nullopt;
-        auto fragment = device ? _fallbackSceneShader(teq, *device, g->images.size(), ShaderType::fragment)
+        const bool deferred = g->outputPass.gbuffer && _supportsDeferredLighting(teq);
+        auto fragment = device ? _fallbackSceneShader(teq, *device, g->images.size(), ShaderType::fragment,
+                                                       {.gbuffer = deferred, .shadowBase = g->shadowBase})
                                : std::nullopt;
         pb->vertexShader(vertex ? *vertex : teq.shader(ShaderType::vertex));
         pb->fragmentShader(fragment ? *fragment : teq.shader(ShaderType::fragment));
@@ -303,16 +392,20 @@ struct RenderGraphBuilder::impl {
         }
         pb->addDescriptorSet(g->baseDescriptorSet);
         pb->addDescriptorSet(config.descriptorSet);
+        if (g->shadowBase)
+            pb->addDescriptorSet(g->shadowMatrixSets.front());
         pb->addPushConstants<DefaultPushConstants>();
         pb->backfaceCull(false);
         config.blended = teq.blended();
+        config.castsShadows = !config.blended && !_alphaTests(teq);
         if (config.blended) {
             // Straight alpha over what is behind, keeping the target's alpha a coverage value too.
             pb->colorBlend(BlendOp::add, BlendFactor::sourceAlpha, BlendFactor::oneMinusSourceAlpha,
                            BlendOp::add, BlendFactor::one, BlendFactor::oneMinusSourceAlpha);
             pb->depthWrite(false);
         }
-        config.pipeline = pb->attach(config.blended ? g->outputPass.translucent : g->outputPass.subpass);
+        auto* subpass = deferred ? g->outputPass.gbuffer : g->outputPass.subpass;
+        config.pipeline = pb->attach(config.blended ? g->outputPass.translucent : subpass);
         hf_dbg("rendergraph", "Technique pipeline: {0} material instances, {1} vertex bindings{2}",
                ma.size(), teq.vertexInputs.size(), config.blended ? ", blended" : "");
         return config;
@@ -324,9 +417,13 @@ struct RenderGraphBuilder::impl {
         auto pb = g->rg->addPipeline();
         pb->vertexShader(Shader(default_vert_spv_data, default_vert_spv_size));
         auto* device = dynamic_cast<IVulkanDevice*>(g->rg->ownerDevice());
-        if (device && (!device->features.runtimeDescriptorArray || !device->features.sampledImageArrayDynamicIndexing)) {
+        // The built-in technique has its own environment lighting when there are no scene lights.
+        const bool deferred = g->outputPass.gbuffer && !g->lights.empty();
+        if (device && (deferred || g->shadowBase || !device->features.runtimeDescriptorArray ||
+                       !device->features.sampledImageArrayDynamicIndexing)) {
             std::string_view source(reinterpret_cast<const char*>(default_frag_data), default_frag_size);
-            pb->fragmentShader(_compileSceneShader(source, *device, g->images.size(), ShaderType::fragment));
+            pb->fragmentShader(_compileSceneShader(source, *device, g->images.size(), ShaderType::fragment,
+                                                   {.gbuffer = deferred, .shadowBase = g->shadowBase}));
         } else {
             pb->fragmentShader(Shader(default_frag_spv_data, default_frag_spv_size));
         }
@@ -344,9 +441,11 @@ struct RenderGraphBuilder::impl {
         config.materialsBinding = dsb->addData(config.materialsBuffer, ma.byteSize(), 0);
         config.descriptorSet = dsb->create();
         pb->addDescriptorSet(config.descriptorSet);
+        if (g->shadowBase)
+            pb->addDescriptorSet(g->shadowMatrixSets.front());
         pb->addPushConstants<DefaultPushConstants>();
         pb->backfaceCull(false);
-        config.pipeline = pb->attach(g->outputPass.subpass);
+        config.pipeline = pb->attach(deferred ? g->outputPass.gbuffer : g->outputPass.subpass);
         return config;
     }
 
@@ -385,10 +484,33 @@ struct RenderGraphBuilder::impl {
         return refs;
     }
 
+    void buildShadowMaps(RenderResources* g) {
+        for (size_t i = 0; i < g->lights.size(); ++i) {
+            if (!g->lights[i].data->castsShadows)
+                continue;
+            auto* image = g->rg->allocateImage(RenderResources::shadowMapSize, RenderResources::shadowMapSize,
+                                               ImageFormat::RGBA_Float32);
+            auto* pass = g->rg->addRenderPass(image);
+            auto* subpass = pass->addSubpass();
+            subpass->clearColor({1, 1, 1, 1});
+            auto pb = g->rg->addPipeline();
+            pb->vertexShader(Shader(shadow_vert_spv_data, shadow_vert_spv_size));
+            pb->fragmentShader(Shader(shadow_frag_spv_data, shadow_frag_spv_size));
+            pb->addVertexBinding(0, DType::float32, {3});
+            pb->addPushConstants<glm::mat4>();
+            pb->backfaceCull(false);
+            if (!g->shadowBase)
+                g->shadowBase = g->images.size();
+            g->images.push_back(image);
+            g->shadowMaps.push_back({i, pb->attach(subpass)});
+        }
+        if (g->shadowBase)
+            g->shadowMatrixSets.push_back(g->createShadowMatrices());
+    }
+
     void buildBaseDescriptorSet(RenderResources* g) {
         auto dsb = g->rg->addDescriptorSet();
         g->uniformBinding = dsb->addUniform<Uniforms>();
-        g->lights = build.lights;
         g->packedLights.resize(g->lights.size());
         if (!g->lights.empty())
             g->lightFrameTimes.resize(g->rg->ownerDevice()->frameSlotCount());
@@ -409,6 +531,22 @@ struct RenderGraphBuilder::impl {
             out.indexDType = mesh.indexDType;
             out.indexCount = mesh.indexCount;
             out.topology = mesh.topology;
+            out.positionBinding = mesh.positionBinding;
+            out.bounds = mesh.bounds;
+            if (out.bounds)
+                out.center = ((*out.bounds)[0] + (*out.bounds)[1]) * 0.5f;
+        }
+        if (g->shadowBase) {
+            std::unordered_map<const Mesh*, std::optional<std::array<glm::vec3, 2>>> bounds;
+            for (const auto& [key, index] : build.meshSlots) {
+                auto& mesh = g->meshes[index];
+                if (mesh.positionBinding < 0 || mesh.bounds)
+                    continue;
+                auto [it, inserted] = bounds.try_emplace(key.mesh);
+                if (inserted)
+                    it->second = meshBounds(*key.mesh);
+                mesh.bounds = it->second;
+            }
         }
         g->meshSlots = build.meshSlots;
     }
@@ -447,10 +585,24 @@ struct RenderGraphBuilder::impl {
     }
 
     std::unique_ptr<RenderGraph> createRenderGraph(
-        ResourceGroup* parentResourceGroup, std::shared_ptr<const SceneRevision> revision,
+        ResourceGroup* parentResourceGroup, std::shared_ptr<const SceneRevision> revision, ShadowMode mode,
         RenderPass* renderPass, Subpass* targetSubpass = nullptr, Subpass* translucentSubpass = nullptr) {
         auto rgImpl = std::make_unique<RenderGraph::impl>(parentResourceGroup);
         auto g = rgImpl->resources.get();
+        auto* device = dynamic_cast<IVulkanDevice*>(parentResourceGroup->ownerDevice());
+        if (mode == ShadowMode::deferred || (mode == ShadowMode::automatic && build.lights.size() >= 10)) {
+            const bool compatible = device && !targetSubpass &&
+                (!renderPass || (renderPass->sampleCount() == 1 && renderPass->subpassCount() == 0)) &&
+                supportsGbuffer(*device);
+            if (mode == ShadowMode::deferred && !compatible)
+                throw std::invalid_argument("deferred lighting requires G-buffer support and a fresh single-sampled render pass");
+            mode = compatible ? ShadowMode::deferred : ShadowMode::perLight;
+        } else if (mode == ShadowMode::automatic) {
+            mode = ShadowMode::perLight;
+        }
+        if (mode != ShadowMode::deferred && mode != ShadowMode::perLight && mode != ShadowMode::none)
+            throw std::invalid_argument("unknown shadow mode");
+        g->shadowMode = mode;
         g->sceneRevision = std::move(revision);
         g->images.push_back(
             g->rg->loadImage((char*)checker_png_data, checker_png_size));
@@ -472,6 +624,9 @@ struct RenderGraphBuilder::impl {
         if (const auto* pass = dynamic_cast<IRenderPass*>(renderPass);
             pass && pass->targetImage() && std::ranges::find(g->images, pass->targetImage()) != g->images.end())
             throw std::invalid_argument("a scene texture samples the target that the render graph draws into");
+        g->lights = build.lights;
+        if (mode != ShadowMode::none)
+            buildShadowMaps(g);
         buildBaseDescriptorSet(g);
         buildTechniques(g, renderPass, targetSubpass, translucentSubpass);
         auto bufs = buildBuffers(g);
@@ -486,7 +641,7 @@ struct RenderGraphBuilder::impl {
 };
 
 HOTFISH_PUBLIC RenderGraphBuilder::RenderGraphBuilder(Scene* scene)
-    : pImpl(std::make_unique<impl>(scene)) {
+    : shadowMode(scene->shadowMode), pImpl(std::make_unique<impl>(scene)) {
 }
 
 HOTFISH_PUBLIC RenderGraphBuilder::~RenderGraphBuilder() {}
@@ -585,12 +740,12 @@ void RenderGraphBuilder::bindVertexTensor(Mesh* mesh, std::string_view attribute
 
 HOTFISH_PUBLIC std::unique_ptr<RenderGraph> RenderGraphBuilder::create(
     ResourceGroup* parentResourceGroup, RenderPass* renderPass) {
-    return pImpl->createRenderGraph(parentResourceGroup, pImpl->build.scene->m_revision, renderPass);
+    return pImpl->createRenderGraph(parentResourceGroup, pImpl->build.scene->m_revision, shadowMode, renderPass);
 }
 
 HOTFISH_PUBLIC std::unique_ptr<RenderGraph> RenderGraphBuilder::create(
     ResourceGroup* parentResourceGroup, Subpass& subpass) {
-    return pImpl->createRenderGraph(parentResourceGroup, pImpl->build.scene->m_revision, subpass.renderPass(),
+    return pImpl->createRenderGraph(parentResourceGroup, pImpl->build.scene->m_revision, shadowMode, subpass.renderPass(),
                                     &subpass);
 }
 
@@ -598,6 +753,6 @@ HOTFISH_PUBLIC std::unique_ptr<RenderGraph> RenderGraphBuilder::create(
     ResourceGroup* parentResourceGroup, Subpass& subpass, Subpass& translucent) {
     if (translucent.renderPass() != subpass.renderPass() || translucent.index() <= subpass.index())
         throw std::invalid_argument("the translucent subpass must follow the scene subpass in its render pass");
-    return pImpl->createRenderGraph(parentResourceGroup, pImpl->build.scene->m_revision, subpass.renderPass(),
+    return pImpl->createRenderGraph(parentResourceGroup, pImpl->build.scene->m_revision, shadowMode, subpass.renderPass(),
                                     &subpass, &translucent);
 }

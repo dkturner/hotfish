@@ -342,6 +342,8 @@ public:
     std::vector<std::string> textures;
     /// @brief Whether a fragment output blends over what is behind it (`FragmentColor::Coverage::Blended`)
     bool blended = false;
+    bool alphaTested = false;
+    bool deferredPbr = false;
 
     /// @brief Add a new stage of a specific type
     inline StagePtr add(ShaderStageDef::ShaderType type) {

@@ -148,11 +148,13 @@ struct TechniqueConfig {
     binding_t materialsBinding;    // always set 1 binding 0
     Buffer* materialsBuffer;
     bool blended = false;
+    bool castsShadows = true;
 };
 
 struct RenderPassConfig {
     RenderPass* renderPass;
     Subpass* subpass;  // the subpass that every solid technique draws into, once there is one
+    Subpass* gbuffer = nullptr;
     Subpass* translucent = nullptr;  // the later subpass for blended techniques, if the graph has any
     Subpass* view = nullptr;  // the last subpass, which applies the view transform, if the graph has one
 };
@@ -208,6 +210,8 @@ struct MeshBuffers {
     uint32_t indexCount;
     PrimitiveTopology topology;
     glm::vec3 center{0.0f};  // of the mesh's bounding box, to sort translucent draws
+    int positionBinding = -1;
+    std::optional<std::array<glm::vec3, 2>> bounds;
 };
 
 /// One draw in a drawable's flattened list.
@@ -288,8 +292,26 @@ struct BufferGroup {
 };
 
 struct RenderResources : std::enable_shared_from_this<RenderResources> {
+    static constexpr uint32_t shadowMapSize = 512;
+    struct ShadowMap {
+        size_t light;
+        Pipeline* pipeline;
+    };
+    struct ShadowBatch {
+        DescriptorSet* matrices;
+        std::vector<DrawItem> draws;
+    };
     std::unique_ptr<ResourceGroup> rg;
     RenderPassConfig outputPass;
+    ShadowMode shadowMode = ShadowMode::perLight;
+    Pipeline* deferredLighting = nullptr;
+    DescriptorSet* gbufferInputs = nullptr;
+    std::optional<size_t> shadowBase;
+    std::vector<ShadowMap> shadowMaps;
+    std::vector<DescriptorSet*> shadowMatrixSets;
+    std::optional<std::chrono::high_resolution_clock::time_point> shadowFrame;
+    size_t shadowPassCount = 0;
+    std::weak_ptr<ShadowBatch> shadowBatch;
     ViewPass view;
     std::vector<TechniqueConfig> techniques;
     std::unordered_map<const Technique*, uint32_t> techniqueSlots;  // nullptr is the default technique
@@ -324,6 +346,7 @@ struct RenderResources : std::enable_shared_from_this<RenderResources> {
     void updateLights(DrawContext& frame);
     /// Record the view subpass, once in each instance of the render pass.
     void drawView(DrawContext& frame);
+    DescriptorSet* createShadowMatrices();
     void startDraw(DrawContext* dc);
     /// Bring a drawable's list up to date with its scene.
     void sync(DrawableImpl& drawable);
@@ -340,6 +363,8 @@ private:
     struct DrawState;
     void drawItem(DrawContext* dc, DrawState& state, const DrawItem& item, const glm::mat4& model);
     void deferDraw(IDrawContext& dc, float depth, DrawItem item);
+    void beginShadows(IDrawContext& frame);
+    void recordShadows(DrawContext& frame, const ShadowBatch& batch);
     std::vector<BufferRegion> vertexRegions;  // scratch for binding a mesh's vertex buffers
 };
 

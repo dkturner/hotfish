@@ -413,6 +413,14 @@ struct ViewSettings {
     bool operator==(const ViewSettings&) const = default;
 };
 
+/// Strategy for lighting and sampling shadows in a render graph.
+enum class ShadowMode {
+    automatic, ///< Choose deferred lighting for ten or more scene lights on a compatible pass.
+    perLight,  ///< Evaluate lights and shadows in each material's fragment shader.
+    deferred,  ///< Light opaque PBR surfaces in a separate fullscreen pass.
+    none,      ///< Use per-light shading with shadow maps disabled for the entire graph.
+};
+
 /// @brief A render graph, which contains a collection of drawable objects/scenes
 class RenderGraph {
 public:
@@ -518,6 +526,8 @@ public:
     /// The view transform, exposure and gamma the graph draws with, from its scene's view settings
     /// when it was created.
     HOTFISH_PUBLIC const ViewSettings& viewSettings() const;
+    /// The lighting strategy selected when this graph was built.
+    HOTFISH_PUBLIC ShadowMode shadowMode() const;
     /// Change the view settings from the next frame drawn. A graph created without a view transform
     /// has no view subpass, and one created with a view transform keeps it, so neither can change
     /// between ViewSettings::Transform::none and another transform.
@@ -549,6 +559,8 @@ public:
     HOTFISH_PUBLIC RenderGraphBuilder(Scene* scene);
     /// Destroy the builder and discard its stored build configuration.
     HOTFISH_PUBLIC ~RenderGraphBuilder();
+    /// Lighting strategy to use when creating a graph.
+    ShadowMode shadowMode = ShadowMode::automatic;
     RenderGraphBuilder(const RenderGraphBuilder& that) = delete;
     RenderGraphBuilder& operator =(const RenderGraphBuilder& that) = delete;
     /// @brief Move constructor
@@ -557,8 +569,8 @@ public:
     RenderGraphBuilder& operator =(RenderGraphBuilder&& that) noexcept = default;
     /// @brief Create a render graph attached to a specific resource group and (optionally) render pass
     ///
-    /// Every solid technique's pipeline draws into one subpass, which the graph adds to the pass. If any
-    /// technique is blended (see Technique::blended), the graph adds a translucent subpass after it too.
+    /// The graph adds a scene subpass, preceded by a G-buffer subpass in deferred mode. Blended
+    /// techniques draw in a translucent subpass after the scene (see Technique::blended).
     /// If the scene's view settings have a view transform, the graph adds a view subpass last.
     std::unique_ptr<RenderGraph> HOTFISH_PUBLIC create(
         ResourceGroup* resourceGroup, RenderPass* renderPass = nullptr);
@@ -964,6 +976,8 @@ public:
     /// The view settings that render graphs created from the scene start with. loadBlender sets them
     /// from the file's color management.
     ViewSettings viewSettings;
+    /// Lighting strategy for render graphs created from this scene.
+    ShadowMode shadowMode = ShadowMode::automatic;
     /// @brief Scene root nodes (collection of scene graphs)
     RootNodesView nodes;
     /// @brief All nodes in the scene
@@ -2272,6 +2286,8 @@ struct LightParameters {
     /// Radius of the emitting surface in world units: a point or spot light's sphere, which softens the
     /// inverse-square falloff to 1 / (d² + radius²), or an area light's disk.
     float radius = 0;
+    /// Enable a shadow map for this directional or spot light. Rebuild the graph to allocate a new map.
+    bool castsShadows = false;
 };
 
 /// @brief A directional, point, or spot light included through the render graph's scene roots.

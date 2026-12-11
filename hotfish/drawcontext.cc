@@ -45,7 +45,7 @@ public:
     hotfish::Device* ownerDevice() const override { return device->publicDevice(); }
 
     hotfish::Size2D framebufferSize() const override {
-        const auto size = !window && !recordedPasses.empty() ? recordedPasses.back().extent : extent;
+        const auto size = window ? extent : lastPassExtent;
         return {static_cast<int>(size.width), static_cast<int>(size.height)};
     }
 
@@ -75,6 +75,7 @@ public:
         this->t_frame = std::chrono::high_resolution_clock::now();
         this->currentPass = nullptr;
         this->currentPipeline = nullptr;
+        lastPassExtent = {};
         recordedPasses.clear();
         commands.clear();
         if (swapchain) {
@@ -307,6 +308,7 @@ public:
                                   std::vector<VkCommandBuffer>(pass->subpassCount(), VK_NULL_HANDLE), {}, {}});
         commands.emplace_back(recordedPasses.size() - 1);
         this->currentPass = pass;
+        lastPassExtent = passExtent;
         currentSubpass = 0;
         graphicsBindings.clear();
         graphicsBindings.resize(pass->subpassCount());
@@ -323,6 +325,13 @@ public:
         if (currentPass != subpass.renderPass())
             renderPass(subpass.renderPass());
         graphicsBindings.at(subpass.index()).deferredDraws.push_back({priority, std::move(draw)});
+    }
+
+    void beforePass(std::function<void(hotfish::DrawContext&)> prepare) override {
+        guardRecordMode();
+        if (!currentPass)
+            throw std::logic_error("a pass preparation requires an active render pass");
+        passPreparations.push_back(std::move(prepare));
     }
 
     void pipeline(hotfish::Pipeline* pipeline) override {
@@ -555,6 +564,7 @@ private:
     bool imageAcquired = false;
     bool acquiredPresentedImage = false;
     VkExtent2D extent{};
+    VkExtent2D lastPassExtent{};
     VkSemaphore imageAvailableSemaphore = VK_NULL_HANDLE;
     std::shared_ptr<hotfish::ComputeSubmission> submission;
     std::shared_ptr<ISwapchain> renderSwapchain;
@@ -571,6 +581,7 @@ private:
     std::vector<std::variant<size_t, RecordedCompute, RecordedCopy>> commands;
     std::map<IVulkanImage*, IVulkanImage::Layouts> imageStates;
     std::vector<GraphicsBindings> graphicsBindings;
+    std::vector<std::function<void(hotfish::DrawContext&)>> passPreparations;
     size_t secondaryUsed = 0;
     VkCommandPool gfxCmdPool;
     int currentSubpass;
@@ -624,6 +635,19 @@ private:
             finishPass(recordedPasses.back());
             currentPass = nullptr;
             currentPipeline = nullptr;
+            auto preparations = std::exchange(passPreparations, {});
+            if (!preparations.empty()) {
+                const auto sceneCommand = commands.size() - 1;
+                const auto sceneExtent = lastPassExtent;
+                DisposalGuard reset;
+                reset.guard([this] { flushingDraws = false; });
+                flushingDraws = true;
+                for (const auto& prepare : preparations)
+                    prepare(*this);
+                endActivePass();
+                std::rotate(commands.begin() + sceneCommand, commands.begin() + sceneCommand + 1, commands.end());
+                lastPassExtent = sceneExtent;
+            }
         }
     }
 
@@ -725,12 +749,14 @@ private:
         recording = false;
         currentPass = nullptr;
         currentPipeline = nullptr;
+        lastPassExtent = {};
         frameDescriptors.clear();
         device->transientDescriptors.recycle(descriptorPools);
         recordedPasses.clear();
         commands.clear();
         imageStates.clear();
         graphicsBindings.clear();
+        passPreparations.clear();
         auto finishedGroups = std::move(groups);
         renderSwapchain.reset();
         if (completedGeneration)

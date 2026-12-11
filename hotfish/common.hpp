@@ -293,10 +293,9 @@ class HOTFISH_LOCAL ISubpass : public hotfish::Subpass {
    public:
     uint32_t subpassIndex;
     IRenderPass* internalRenderPass;
-    // TODO: outputShaderAttachments will need to be an
-    // array when we implement more complex cases like
-    // G-Buffering.
     bool outputShaderAttachments;
+    std::vector<VkFormat> extraColorFormats;
+    uint32_t colorAttachmentCount() const;
 };
 
 class HOTFISH_LOCAL ISwapchain : public IResourceOwner {
@@ -330,6 +329,8 @@ class HOTFISH_LOCAL IDrawContext : public hotfish::DrawContext,
     /// The caller must retain the resources the callback will bind before scheduling it.
     virtual void deferDraw(hotfish::Subpass& subpass, float priority,
                            std::function<void(hotfish::DrawContext&)> draw) = 0;
+    /// Record work in front of the active render pass after its draw list has been collected.
+    virtual void beforePass(std::function<void(hotfish::DrawContext&)> prepare) = 0;
     /// Whether the render pass being recorded already has commands for this subpass.
     virtual bool subpassRecorded(hotfish::Subpass& subpass) = 0;
     virtual VkDescriptorSet attachmentDescriptors(

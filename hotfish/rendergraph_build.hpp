@@ -9,10 +9,17 @@
 #include "debug.hpp"
 #include "rendergraph.hpp"
 
+struct SceneShaderOptions {
+    bool gbuffer = false;
+    std::optional<size_t> shadowBase;
+};
 hotfish::Shader _compileSceneShader(std::string_view source, const IVulkanDevice& device,
-                                   size_t textureCount, hotfish::ShaderType stage);
+                                   size_t textureCount, hotfish::ShaderType stage, SceneShaderOptions = {});
 std::optional<hotfish::Shader> _fallbackSceneShader(
-    const Technique& technique, const IVulkanDevice& device, size_t textureCount, hotfish::ShaderType stage);
+    const Technique& technique, const IVulkanDevice& device, size_t textureCount, hotfish::ShaderType stage,
+    SceneShaderOptions = {});
+bool _supportsDeferredLighting(const Technique&);
+bool _alphaTests(const Technique&);
 Technique* _addImportedTechnique(Scene& scene, const shader::ShaderDef& definition,
                                  const shader::PipelineConfiguration& configuration);
 

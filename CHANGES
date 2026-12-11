@@ -27,6 +27,10 @@ Tensor
 
 Scene
 
+- Added shadow maps for directional and spot lights on opaque triangle meshes.
+  Render graphs choose per-light or deferred lighting, with Auto switching at
+  ten lights on compatible single-sampled passes. None uses per-light shading
+  with shadow maps disabled. Blended surfaces draw in the translucent subpass.
 - Added skin poses loaded from Blender actions and pose assets and from glTF
   animations, with Rig.apply_pose, Rig.blend_poses, and Rig.reset_pose to
   move between them.

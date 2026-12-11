@@ -19,22 +19,28 @@ public:
         : Technique(scene, def, config), originalVertex(shader(ShaderType::vertex)),
           originalFragment(shader(ShaderType::fragment)), vertexSource(source(def, config, ShaderType::vertex)),
           fragmentSource(source(def, config, ShaderType::fragment)),
-          solidSource(fallback ? source(*fallback, config, ShaderType::fragment) : std::string{}) {}
+          solidSource(fallback ? source(*fallback, config, ShaderType::fragment) : std::string{}),
+          deferredPbr(def.deferredPbr && !fallback), alphaTested(def.alphaTested) {}
 
-    std::optional<Shader> fallbackShader(const IVulkanDevice& device, size_t textureCount, ShaderType stage) const {
+    bool supportsDeferredLighting() const {
+        return deferredPbr && !blended() && unchanged(ShaderType::fragment);
+    }
+
+    bool alphaTests() const { return alphaTested; }
+
+    std::optional<Shader> fallbackShader(const IVulkanDevice& device, size_t textureCount, ShaderType stage,
+                                         SceneShaderOptions options) const {
         const bool vertex = stage == ShaderType::vertex;
         if (vertex && vertexSource.find("#define HOTFISH_VERTEX_TEXTURES\n") == std::string::npos)
             return std::nullopt;
         const bool solid = !vertex && !device.features.fragmentShaderBarycentric && !solidSource.empty();
-        if (!solid && device.features.runtimeDescriptorArray && device.features.sampledImageArrayDynamicIndexing)
+        if (!options.gbuffer && !options.shadowBase && !solid && device.features.runtimeDescriptorArray &&
+            device.features.sampledImageArrayDynamicIndexing)
             return std::nullopt;
-        const auto& current = shader(stage);
-        const auto& original = vertex ? originalVertex : originalFragment;
-        if (current.sizeBytes() != original.sizeBytes() ||
-            std::memcmp(current.data(), original.data(), current.sizeBytes()) != 0)
+        if (!unchanged(stage))
             return std::nullopt;
         const auto& glsl = vertex ? vertexSource : (solid ? solidSource : fragmentSource);
-        return _compileSceneShader(glsl, device, textureCount, stage);
+        return _compileSceneShader(glsl, device, textureCount, stage, options);
     }
 
 private:
@@ -43,6 +49,15 @@ private:
     std::string vertexSource;
     std::string fragmentSource;
     std::string solidSource;
+    bool deferredPbr;
+    bool alphaTested;
+
+    bool unchanged(ShaderType stage) const {
+        const auto& current = shader(stage);
+        const auto& original = stage == ShaderType::vertex ? originalVertex : originalFragment;
+        return current.sizeBytes() == original.sizeBytes() &&
+            std::memcmp(current.data(), original.data(), current.sizeBytes()) == 0;
+    }
 
     static std::string source(const ShaderDef& def, const PipelineConfiguration& config, ShaderType type) {
         for (const auto& stage : def.stages)
@@ -182,8 +197,19 @@ Technique* _addImportedTechnique(Scene& scene, const shader::ShaderDef& definiti
 }
 
 std::optional<hotfish::Shader> _fallbackSceneShader(
-    const Technique& technique, const IVulkanDevice& device, size_t textureCount, hotfish::ShaderType stage) {
+    const Technique& technique, const IVulkanDevice& device, size_t textureCount, hotfish::ShaderType stage,
+    SceneShaderOptions options) {
     if (const auto* generated = dynamic_cast<const hotfish::scene::GeneratedTechnique*>(&technique))
-        return generated->fallbackShader(device, textureCount, stage);
+        return generated->fallbackShader(device, textureCount, stage, options);
     return std::nullopt;
+}
+
+bool _supportsDeferredLighting(const Technique& technique) {
+    const auto* generated = dynamic_cast<const hotfish::scene::GeneratedTechnique*>(&technique);
+    return generated && generated->supportsDeferredLighting();
+}
+
+bool _alphaTests(const Technique& technique) {
+    const auto* generated = dynamic_cast<const hotfish::scene::GeneratedTechnique*>(&technique);
+    return generated && generated->alphaTests();
 }
