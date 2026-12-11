@@ -201,8 +201,8 @@ public:
         collision.emplace(resources, fields, vertexCount, maxSubsteps, faces);
         const auto lo = startingPosition(0, 0);
         const auto hi = startingPosition(width, height);
-        clothBounds |= Vec3(lo.x - 0.12f, lo.y - 0.12f, -0.02f);
-        clothBounds |= Vec3(hi.x + 0.12f, hi.y + 0.12f, hi.z + 0.15f);
+        clothBounds |= Vec3f(lo.x - 0.12f, lo.y - 0.12f, -0.02f);
+        clothBounds |= Vec3f(hi.x + 0.12f, hi.y + 0.12f, hi.z + 0.15f);
     }
 
     void record(DrawContext& frame, uint32_t substeps, std::span<const glm::mat4> poses) {

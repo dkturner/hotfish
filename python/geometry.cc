@@ -16,15 +16,15 @@ namespace {
 using namespace geom;
 using Position = std::array<float, 3>;
 
-Vec3 point(const Position& p) { return {p[0], p[1], p[2]}; }
+Vec3f point(const Position& p) { return {p[0], p[1], p[2]}; }
 
 template <typename T>
 auto exportValue(const T& v) {
-    if constexpr (std::is_same_v<T, Vec2>)
+    if constexpr (std::is_same_v<T, Vec2f>)
         return std::array{v.x, v.y};
-    else if constexpr (std::is_same_v<T, Vec3>)
+    else if constexpr (std::is_same_v<T, Vec3f>)
         return std::array{v.x, v.y, v.z};
-    else if constexpr (std::is_same_v<T, Vec4>)
+    else if constexpr (std::is_same_v<T, Vec4f>)
         return std::array{v.x, v.y, v.z, v.w};
     else if constexpr (std::is_same_v<T, Vec3i>)
         return std::array{v[0], v[1], v[2]};
@@ -39,11 +39,11 @@ using PythonValue = decltype(exportValue(T{}));
 
 template <typename T>
 T importValue(const PythonValue<T>& value) {
-    if constexpr (std::is_same_v<T, Vec2>)
+    if constexpr (std::is_same_v<T, Vec2f>)
         return {value[0], value[1]};
-    else if constexpr (std::is_same_v<T, Vec3> || std::is_same_v<T, Vec3i>)
+    else if constexpr (std::is_same_v<T, Vec3f> || std::is_same_v<T, Vec3i>)
         return {value[0], value[1], value[2]};
-    else if constexpr (std::is_same_v<T, Vec4>)
+    else if constexpr (std::is_same_v<T, Vec4f>)
         return {value[0], value[1], value[2], value[3]};
     else
         return T(value);
@@ -73,7 +73,7 @@ int checkedIndex(int index, int count) {
     return index;
 }
 
-void checkTopologyPositions(std::span<const Vec3> points, const int* labels) {
+void checkTopologyPositions(std::span<const Vec3f> points, const int* labels) {
     std::unordered_map<int, Position> positions;
     for (std::size_t i = 0; i < points.size(); ++i) {
         const auto current = exportValue(points[i]);
@@ -87,8 +87,8 @@ template <typename Mesh>
 void setPositions(Mesh& mesh, const std::vector<Position>& positions) {
     if (positions.size() != static_cast<std::size_t>(mesh.numVertices()))
         throw py::value_error("position count must match the mesh");
-    auto points = nativeValues<Vec3>(positions);
-    if (std::ranges::any_of(points, [](const Vec3& p) {
+    auto points = nativeValues<Vec3f>(positions);
+    if (std::ranges::any_of(points, [](const Vec3f& p) {
             return !std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z);
         }))
         throw py::value_error("positions must be finite");
@@ -109,9 +109,9 @@ decltype(auto) withAttributeType(AttributeType type, Function operation) {
     case AttributeType::integer: return operation.template operator()<int>();
     case AttributeType::unsignedInteger: return operation.template operator()<uint32_t>();
     case AttributeType::boolean: return operation.template operator()<Boolean>();
-    case AttributeType::vec2: return operation.template operator()<Vec2>();
-    case AttributeType::vec3: return operation.template operator()<Vec3>();
-    case AttributeType::vec4: return operation.template operator()<Vec4>();
+    case AttributeType::vec2: return operation.template operator()<Vec2f>();
+    case AttributeType::vec3: return operation.template operator()<Vec3f>();
+    case AttributeType::vec4: return operation.template operator()<Vec4f>();
     case AttributeType::ivec3: return operation.template operator()<Vec3i>();
     case AttributeType::uvec4: return operation.template operator()<UVec4>();
     }
@@ -125,9 +125,9 @@ AttributeType attributeType(const DynamicAttributeSet& data, std::string_view na
     if (data.attributeIsType<int>(name)) return AttributeType::integer;
     if (data.attributeIsType<uint32_t>(name)) return AttributeType::unsignedInteger;
     if (data.attributeIsType<Boolean>(name)) return AttributeType::boolean;
-    if (data.attributeIsType<Vec2>(name)) return AttributeType::vec2;
-    if (data.attributeIsType<Vec3>(name)) return AttributeType::vec3;
-    if (data.attributeIsType<Vec4>(name)) return AttributeType::vec4;
+    if (data.attributeIsType<Vec2f>(name)) return AttributeType::vec2;
+    if (data.attributeIsType<Vec3f>(name)) return AttributeType::vec3;
+    if (data.attributeIsType<Vec4f>(name)) return AttributeType::vec4;
     if (data.attributeIsType<Vec3i>(name)) return AttributeType::ivec3;
     if (data.attributeIsType<UVec4>(name)) return AttributeType::uvec4;
     throw py::type_error("mesh attribute type has no Python representation");
@@ -414,11 +414,11 @@ void bindGeometry(py::module_& root) {
             withLoops.reserve(faces.size());
             for (const auto& face : faces)
                 withLoops.push_back({face});
-            return PolygonMesh::fromLoops(nativeValues<Vec3>(positions), withLoops);
+            return PolygonMesh::fromLoops(nativeValues<Vec3f>(positions), withLoops);
         }), py::arg("positions"), py::arg("faces"))
         .def_static("from_loops", [](const std::vector<Position>& positions,
                                     const std::vector<std::vector<std::vector<int>>>& faces) {
-            return PolygonMesh::fromLoops(nativeValues<Vec3>(positions), faces);
+            return PolygonMesh::fromLoops(nativeValues<Vec3f>(positions), faces);
         }, py::arg("positions"), py::arg("faces"))
         .def_static("cuboid", &PolygonMesh::cuboid, py::arg("x") = 1, py::arg("y") = 1, py::arg("z") = 1)
         .def_property("positions", [](const PolygonMesh& mesh) {
@@ -486,11 +486,11 @@ void bindGeometry(py::module_& root) {
         .def("edit", &PolygonMesh::edit);
     triangles.def(py::init<>())
         .def(py::init([](const std::vector<Position>& positions, const std::vector<std::array<int, 3>>& indices) {
-            return TriangleMesh::fromTriangles(nativeValues<Vec3>(positions), nativeValues<Vec3i>(indices));
+            return TriangleMesh::fromTriangles(nativeValues<Vec3f>(positions), nativeValues<Vec3i>(indices));
         }), py::arg("positions"), py::arg("triangles"))
         .def(py::init([](const PolygonMesh& mesh) { return mesh.toTriangleMesh(); }), py::arg("mesh"))
         .def_static("convex_hull", [](const std::vector<Position>& positions) {
-            auto points = nativeValues<Vec3>(positions);
+            auto points = nativeValues<Vec3f>(positions);
             py::gil_scoped_release release;
             return TriangleMesh::convexHull(points);
         }, py::arg("positions"))

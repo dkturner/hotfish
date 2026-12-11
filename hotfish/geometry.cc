@@ -103,11 +103,11 @@ void HOTFISH_PUBLIC PolygonMesh::rebuildConnectivity() {
     edges.resize(static_cast<int>(e2c_first.size()));
 }
 
-static inline float crossz(const Vec2& a, const Vec2& b, const Vec2& c) {
+static inline float crossz(const Vec2f& a, const Vec2f& b, const Vec2f& c) {
     return (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
 }
 
-static inline float area2(const std::vector<Vec2>& poly) {
+static inline float area2(const std::vector<Vec2f>& poly) {
     float A = 0;
     size_t n = poly.size();
     for (size_t i = 0; i < n; ++i) {
@@ -118,18 +118,18 @@ static inline float area2(const std::vector<Vec2>& poly) {
     return A;
 }
 
-static inline float area2(const Vec2& a, const Vec2& b, const Vec2& c) {
+static inline float area2(const Vec2f& a, const Vec2f& b, const Vec2f& c) {
     return (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
 }
 
-static inline bool is_ccw(const std::vector<Vec2>& poly) { return area2(poly) > 0; }
+static inline bool is_ccw(const std::vector<Vec2f>& poly) { return area2(poly) > 0; }
 
 static inline bool is_ccw_poly(const std::vector<int>& loop,
-                               const std::vector<Vec2>& P, float eps = 1e-7) {
+                               const std::vector<Vec2f>& P, float eps = 1e-7) {
     float A = 0;
     int n = (int)loop.size();
     for (int i = 0; i < n; i++) {
-        const Vec2 &p = P[loop[i]], &q = P[loop[(i + 1) % n]];
+        const Vec2f &p = P[loop[i]], &q = P[loop[(i + 1) % n]];
         A += (p.x * q.y - q.x * p.y);
     }
     return A > eps;
@@ -139,9 +139,9 @@ static inline bool near_zero(float x, float eps = 1e-7) {
     return std::abs(x) <= eps;
 }
 
-static inline void basis_from_n(const Vec3& n, Vec3& t, Vec3& b) {
-    Vec3 a = (std::fabs(n.z) < 0.9) ? Vec3{0, 0, 1} : Vec3{1, 0, 0};
-    Vec3 tx{a.y * n.z - a.z * n.y, a.z * n.x - a.x * n.z,
+static inline void basis_from_n(const Vec3f& n, Vec3f& t, Vec3f& b) {
+    Vec3f a = (std::fabs(n.z) < 0.9) ? Vec3f{0, 0, 1} : Vec3f{1, 0, 0};
+    Vec3f tx{a.y * n.z - a.z * n.y, a.z * n.x - a.x * n.z,
             a.x * n.y - a.y * n.x};
     float L = std::sqrt(tx.x * tx.x + tx.y * tx.y + tx.z * tx.z);
     if (L == 0) tx = {1, 0, 0}, L = 1;
@@ -149,22 +149,22 @@ static inline void basis_from_n(const Vec3& n, Vec3& t, Vec3& b) {
     b = {n.y * t.z - n.z * t.y, n.z * t.x - n.x * t.z, n.x * t.y - n.y * t.x};
 }
 
-static inline Vec2 proj(const Vec3& p, const Vec3& p0, const Vec3& t,
-                        const Vec3& b) {
-    Vec3 d{p.x - p0.x, p.y - p0.y, p.z - p0.z};
+static inline Vec2f proj(const Vec3f& p, const Vec3f& p0, const Vec3f& t,
+                        const Vec3f& b) {
+    Vec3f d{p.x - p0.x, p.y - p0.y, p.z - p0.z};
     return {d.x * t.x + d.y * t.y + d.z * t.z,
             d.x * b.x + d.y * b.y + d.z * b.z};
 }
 
-static inline bool point_in_tri(const Vec2& p, const Vec2& a, const Vec2& b,
-                         const Vec2& c) {
+static inline bool point_in_tri(const Vec2f& p, const Vec2f& a, const Vec2f& b,
+                         const Vec2f& c) {
     float c1 = crossz(a, b, p), c2 = crossz(b, c, p), c3 = crossz(c, a, p);
     bool has_neg = (c1 < 0) || (c2 < 0) || (c3 < 0);
     bool has_pos = (c1 > 0) || (c2 > 0) || (c3 > 0);
     return !(has_neg && has_pos);
 }
 
-static inline bool point_in_poly(const Vec2& p, const std::vector<Vec2>& poly) {
+static inline bool point_in_poly(const Vec2f& p, const std::vector<Vec2f>& poly) {
     const int n = poly.size();
     bool intersect = false;
     for (int i = 0; i < n; ++ i) {
@@ -178,8 +178,8 @@ static inline bool point_in_poly(const Vec2& p, const std::vector<Vec2>& poly) {
     return intersect;
 }
 
-static inline bool segments_strictly_intersect(const Vec2& a, const Vec2& b,
-                                               const Vec2& c, const Vec2& d,
+static inline bool segments_strictly_intersect(const Vec2f& a, const Vec2f& b,
+                                               const Vec2f& c, const Vec2f& d,
                                                float eps = 1e-7) {
     auto s1 = area2(a, b, c), s2 = area2(a, b, d), s3 = area2(c, d, a),
          s4 = area2(c, d, b);
@@ -191,7 +191,7 @@ static inline bool segments_strictly_intersect(const Vec2& a, const Vec2& b,
 
 // ------------------ triangulation ------------------------------------------------
 
-inline void prune_collinear(std::vector<int>& loop, const std::vector<Vec2>& P, float eps = 1e-7) {
+inline void prune_collinear(std::vector<int>& loop, const std::vector<Vec2f>& P, float eps = 1e-7) {
     if (loop.size() <= 3) return;
     std::vector<int> out;
     out.reserve(loop.size());
@@ -204,8 +204,8 @@ inline void prune_collinear(std::vector<int>& loop, const std::vector<Vec2>& P, 
     if (out.size() >= 3) loop.swap(out);
 }
 
-inline Vec3 newell(const PolygonMesh* mesh, const std::vector<int>& r) {
-    const Vec3* positions = mesh->positions();
+inline Vec3f newell(const PolygonMesh* mesh, const std::vector<int>& r) {
+    const Vec3f* positions = mesh->positions();
     const int* c2v = mesh->c2v();
     double nx = 0, ny = 0, nz = 0;
     size_t n = r.size();
@@ -222,7 +222,7 @@ inline Vec3 newell(const PolygonMesh* mesh, const std::vector<int>& r) {
 }
 
 // ---------- hole bridging (rightmost from each hole) ----------
-static void sanitize_ring(std::vector<int>& loop, const std::vector<Vec2>& P, float eps = 1e-7) {
+static void sanitize_ring(std::vector<int>& loop, const std::vector<Vec2f>& P, float eps = 1e-7) {
     // drop repeated closing vertex
     if (loop.size() >= 2 && loop.front() == loop.back()) loop.pop_back();
 
@@ -249,19 +249,19 @@ static void sanitize_ring(std::vector<int>& loop, const std::vector<Vec2>& P, fl
 }
 
 static int rightmost_vertex(const std::vector<int>& loop,
-                            const std::vector<Vec2>& P) {
+                            const std::vector<Vec2f>& P) {
     int k = 0;
     for (int i = 1; i < (int)loop.size(); ++i) {
-        const Vec2& pi = P[loop[i]];
-        const Vec2& pk = P[loop[k]];
+        const Vec2f& pi = P[loop[i]];
+        const Vec2f& pk = P[loop[k]];
         if (pi.x > pk.x || (pi.x == pk.x && pi.y < pk.y)) k = i;
     }
     return k;
 }
 
-static bool visible_to_outer(const Vec2& h, const Vec2& v,
+static bool visible_to_outer(const Vec2f& h, const Vec2f& v,
                              const std::vector<int>& merged,
-                             const std::vector<Vec2>& P) {
+                             const std::vector<Vec2f>& P) {
     // Check segment (h,v) doesn’t strictly intersect any edge of 'merged'
     int n = (int)merged.size();
     for (int i = 0; i < n; ++i) {
@@ -315,7 +315,7 @@ static void splice_bridge(std::vector<int>& merged,
 
 inline std::vector<int> bridge_holes(std::vector<int> outer_ccw,
                                      std::vector<std::vector<int>> holes_cw,
-                                     const std::vector<Vec2>& P) {
+                                     const std::vector<Vec2f>& P) {
     // Start with CCW simple polygon
     std::vector<int> merged = std::move(outer_ccw);
 
@@ -324,14 +324,14 @@ inline std::vector<int> bridge_holes(std::vector<int> outer_ccw,
     for (auto& H : holes_cw) {
         if (H.size() < 3) continue;
         int hk = rightmost_vertex(H, P);
-        const Vec2& Hk = P[H[hk]];
+        const Vec2f& Hk = P[H[hk]];
 
         // pick candidate merged vertex with max x that is visible
         int mk_best = -1;
         float best_dx = -1e45;
 
         for (int mk = 0; mk < (int)merged.size(); ++mk) {
-            const Vec2& V = P[merged[mk]];
+            const Vec2f& V = P[merged[mk]];
             if (V.x + 1e-12 < Hk.x) continue;  // prefer rightward or align
             if (!visible_to_outer(Hk, V, merged, P)) continue;
 
@@ -345,7 +345,7 @@ inline std::vector<int> bridge_holes(std::vector<int> outer_ccw,
         // Fallback: if none visible to the right, relax to any visible
         if (mk_best < 0) {
             for (int mk = 0; mk < (int)merged.size(); ++mk) {
-                const Vec2& V = P[merged[mk]];
+                const Vec2f& V = P[merged[mk]];
                 if (!visible_to_outer(Hk, V, merged, P)) continue;
                 mk_best = mk;
                 break;
@@ -357,7 +357,7 @@ inline std::vector<int> bridge_holes(std::vector<int> outer_ccw,
         if (mk_best < 0) {
             float best_d2 = 1e45;
             for (int mk = 0; mk < (int)merged.size(); ++mk) {
-                const Vec2& V = P[merged[mk]];
+                const Vec2f& V = P[merged[mk]];
                 if (!visible_to_outer(Hk, V, merged, P)) continue;
                 float d2 =
                     (V.x - Hk.x) * (V.x - Hk.x) + (V.y - Hk.y) * (V.y - Hk.y);
@@ -380,7 +380,7 @@ inline std::vector<int> bridge_holes(std::vector<int> outer_ccw,
 }
 
 // ---------- ear clipping on simple polygon (indices into P) ----------
-static inline void earclip_ccw(const std::vector<Vec2>& P,
+static inline void earclip_ccw(const std::vector<Vec2f>& P,
                         std::vector<int> loop,  // will be modified
                         std::vector<std::array<int, 3>>& outTris,
                         float eps = 1e-7) {
@@ -498,7 +498,7 @@ inline std::vector<std::vector<int>> gatherFaceRings(const PolygonMesh* mesh, in
     int outer_idx = 0;
     double outer_len2 = -1.0;
     for (int i = 0; i < (int)rings.size(); ++i) {
-        Vec3 n = newell(mesh, rings[i]);
+        Vec3f n = newell(mesh, rings[i]);
         double len2 = n.x * n.x + n.y * n.y + n.z * n.z;
         if (len2 > outer_len2) {
             outer_len2 = len2;
@@ -536,12 +536,12 @@ HOTFISH_PUBLIC TriangulationMap PolygonMesh::triangulate(bool force_ccw) const {
         }
 
         // 2) face plane from outer ring; basis
-        std::vector<Vec3> outer3;
+        std::vector<Vec3f> outer3;
         outer3.reserve(rings[0].size());
         for (int v : rings[0]) outer3.push_back(pos[c2v[v]]);
-        Vec3 n = newell(this, rings[0]), t, b;
+        Vec3f n = newell(this, rings[0]), t, b;
         basis_from_n(n, t, b);
-        Vec3 p0 = outer3[0];
+        Vec3f p0 = outer3[0];
 
         // 3) compact map global vid -> local id (per face) and project
         size_t total = 0;
@@ -562,14 +562,14 @@ HOTFISH_PUBLIC TriangulationMap PolygonMesh::triangulate(bool force_ccw) const {
             };
         }
 
-        std::vector<Vec2> P(l2g.size());
+        std::vector<Vec2f> P(l2g.size());
         for (size_t li = 0; li < l2g.size(); ++li)
             P[li] = proj(pos[c2v[l2g[li]]], p0, t, b);
         // Map the face's bounding box to the unit square, so the clipping tolerances are relative to the
         // face: otherwise a small face (such as a finely subdivided one, in meters) reads as collinear
         // and loses triangles. Scaling each axis keeps orientation, collinearity and containment.
         {
-            Vec2 lo = P[0], hi = P[0];
+            Vec2f lo = P[0], hi = P[0];
             for (const auto& q : P) {
                 lo = {std::min(lo.x, q.x), std::min(lo.y, q.y)};
                 hi = {std::max(hi.x, q.x), std::max(hi.y, q.y)};
@@ -588,7 +588,7 @@ HOTFISH_PUBLIC TriangulationMap PolygonMesh::triangulate(bool force_ccw) const {
 
         std::vector<int> outer = to_local(rings[0]);
         {
-            std::vector<Vec2> tmp;
+            std::vector<Vec2f> tmp;
             tmp.reserve(outer.size());
             for (int i : outer) tmp.push_back(P[i]);
             if (!is_ccw(tmp)) std::reverse(outer.begin(), outer.end());
@@ -599,7 +599,7 @@ HOTFISH_PUBLIC TriangulationMap PolygonMesh::triangulate(bool force_ccw) const {
         holes.reserve(rings.size() - 1);
         for (size_t h = 1; h < rings.size(); ++h) {
             auto H = to_local(rings[h]);
-            std::vector<Vec2> tmp;
+            std::vector<Vec2f> tmp;
             tmp.reserve(H.size());
             for (int i : H) tmp.push_back(P[i]);
             if (is_ccw(tmp)) std::reverse(H.begin(), H.end());  // holes CW
@@ -628,13 +628,13 @@ HOTFISH_PUBLIC TriangulationMap PolygonMesh::triangulate(bool force_ccw) const {
 
 // -------------------------- normal calculation --------------------------------------
 
-static inline void calcNormals(const PolygonMesh* m, std::vector<Vec3>* N_p, std::vector<Vec3>* N_v) {
-    std::vector<Vec3> N_poly;
-    std::vector<Vec3> N_vertex;
+static inline void calcNormals(const PolygonMesh* m, std::vector<Vec3f>* N_p, std::vector<Vec3f>* N_v) {
+    std::vector<Vec3f> N_poly;
+    std::vector<Vec3f> N_vertex;
     auto c2v = m->c2v();
-    auto p_normal = m->polygons.data<Vec3>("normal");
+    auto p_normal = m->polygons.data<Vec3f>("normal");
     if (p_normal != nullptr) {
-        N_poly = std::vector<Vec3>(p_normal, p_normal + m->numPolygons());
+        N_poly = std::vector<Vec3f>(p_normal, p_normal + m->numPolygons());
     } else {
         if (N_p != nullptr)
             N_poly.reserve(m->numPolygons());
@@ -659,27 +659,27 @@ static inline void calcNormals(const PolygonMesh* m, std::vector<Vec3>* N_p, std
         *N_v = N_vertex;
 }
 
-std::vector<Vec3> PolygonMesh::calculatePolygonNormals() const {
-    std::vector<Vec3> result;
+std::vector<Vec3f> PolygonMesh::calculatePolygonNormals() const {
+    std::vector<Vec3f> result;
     calcNormals(this, &result, nullptr);
     return result;
 }
 
-std::vector<Vec3> PolygonMesh::calculateVertexNormals() const {
-    std::vector<Vec3> result;
+std::vector<Vec3f> PolygonMesh::calculateVertexNormals() const {
+    std::vector<Vec3f> result;
     calcNormals(this, nullptr, &result);
     return result;
 }
 
-std::vector<Vec3> PolygonMesh::calculateCornerNormals() const {
-    if (const auto* normals = corners.data<Vec3>("normal"))
+std::vector<Vec3f> PolygonMesh::calculateCornerNormals() const {
+    if (const auto* normals = corners.data<Vec3f>("normal"))
         return {normals, normals + numCorners()};
     auto c2v = this->c2v();
-    std::vector<Vec3> N_vert, N_poly;
+    std::vector<Vec3f> N_vert, N_poly;
     calcNormals(this, &N_poly, &N_vert);
     auto edgeSharp = edges.data<Boolean>("sharp");
     auto polySharp = polygons.data<Boolean>("sharp");
-    std::vector<Vec3> N_corner;
+    std::vector<Vec3f> N_corner;
     N_corner.resize(numCorners());
     for (int p = 0; p < numPolygons(); ++ p) {
         bool sharpPoly = polySharp != nullptr && polySharp[p];
@@ -704,29 +704,29 @@ BoundingVolumeHierarchy<Polygon> PolygonMesh::boundingVolumeHierarchy() const {
         allPolys.begin(), allPolys.end(),
         [](const Polygon& p) { return p.bbox(); },
         [](const Polygon& p) { return p.centroid(); },
-        [](const Polygon& p, const Vec3& origin, const Vec3& dir) {
+        [](const Polygon& p, const Vec3f& origin, const Vec3f& dir) {
             return p.intersect(origin, dir);
         });
 }
 
-std::optional<float> Polygon::intersect(const Vec3& origin, const Vec3& dir, float tmax) const noexcept {
+std::optional<float> Polygon::intersect(const Vec3f& origin, const Vec3f& dir, float tmax) const noexcept {
     auto pos = m->positions();
     auto c2v = m->c2v();
     auto rings = gatherFaceRings(m, p);
     if (rings.empty() || rings[0].size() < 3) return std::nullopt;
 
-    std::vector<Vec3> outer3;
+    std::vector<Vec3f> outer3;
     outer3.reserve(rings[0].size());
     for (int v : rings[0]) outer3.push_back(pos[c2v[v]]);
-    Vec3 n = newell(m, rings[0]), t, b;
+    Vec3f n = newell(m, rings[0]), t, b;
     basis_from_n(n, t, b);
-    Vec3 p0 = outer3[0];
+    Vec3f p0 = outer3[0];
     Mat3 Q;
     if (!linalg::inverse(Mat3(t, b, -dir), Q)) return std::nullopt;
-    Vec3 stl = Q * (origin - p0);
+    Vec3f stl = Q * (origin - p0);
     if (stl.z < 1e-7f || stl.z >= tmax) return std::nullopt;
-    Vec2 pi = Vec2(stl.x, stl.y);
-    std::vector<Vec2> xy;
+    Vec2f pi = Vec2f(stl.x, stl.y);
+    std::vector<Vec2f> xy;
     xy.reserve(rings[0].size());
     for (auto& v : outer3) xy.push_back(proj(v, p0, t, b));
     if (!point_in_poly(pi, xy)) return std::nullopt;

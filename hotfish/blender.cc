@@ -202,19 +202,19 @@ class BlenderObject {
         float asFloat() const {
             return primitiveFloat(m_field->type, m_data);
         }
-        g::Vec2 asVec2() const {
+        g::Vec2f asVec2() const {
             auto p = asArray<float>();
-            if (p == nullptr) return g::Vec2();
+            if (p == nullptr) return g::Vec2f();
             return {p[0], p[1]};
         }
-        g::Vec3 asVec3() const {
+        g::Vec3f asVec3() const {
             auto p = asArray<float>();
-            if (p == nullptr) return g::Vec3();
+            if (p == nullptr) return g::Vec3f();
             return {p[0], p[1], p[2]};
         }
-        g::Vec4 asVec4() const {
+        g::Vec4f asVec4() const {
             auto p = asArray<float>();
-            if (p == nullptr) return g::Vec4();
+            if (p == nullptr) return g::Vec4f();
             return {p[0], p[1], p[2], p[3]};
         }
         operator void*() const {
@@ -1272,7 +1272,7 @@ static CustomDataType CD_MPOLY { 25, "MPoly" };
 static CustomDataType CD_MLOOP { 26, "MLoop" };
 
 static void copyMvert(BlenderArray src, std::string_view name, h::DynamicAttributeSet& dst) {
-    g::Vec3* d = dst.addProperty<g::Vec3>(name).data();
+    g::Vec3f* d = dst.addProperty<g::Vec3f>(name).data();
     for (int i = 0; i < src.size(); ++ i) {
         BlenderObject v = src[i];
         BlenderArray co = v["co"];
@@ -1282,7 +1282,7 @@ static void copyMvert(BlenderArray src, std::string_view name, h::DynamicAttribu
 }
 
 static void copyVec3(BlenderArray src, std::string_view name, h::DynamicAttributeSet& dst) {
-    g::Vec3* d = dst.addProperty<g::Vec3>(name).data();
+    g::Vec3f* d = dst.addProperty<g::Vec3f>(name).data();
     float* s = src.asArray<float>();
     for (int i = 0; i < src.size(); ++i) {
         d[i][0] = s[3*i + 0];
@@ -1292,7 +1292,7 @@ static void copyVec3(BlenderArray src, std::string_view name, h::DynamicAttribut
 }
 
 static void copyVec2(BlenderArray src, std::string_view name, h::DynamicAttributeSet& dst) {
-    g::Vec2* d = dst.addProperty<g::Vec2>(name).data();
+    g::Vec2f* d = dst.addProperty<g::Vec2f>(name).data();
     float* s = src.asArray<float>();
     for (int i = 0; i < src.size(); ++i) {
         d[i][0] = s[2*i + 0];
@@ -1442,10 +1442,10 @@ static void readStoredAttributes(const BlenderObject& mesh, g::PolygonMeshData& 
             case 3: copyStoredAttribute<int32_t>(storage, name, single, destination); break;
             case 4: copyStoredAttribute<g::Vec2i>(storage, name, single, destination); break;
             case 6:
-                copyStoredAttribute<g::Vec2>(storage, name, single, destination);
+                copyStoredAttribute<g::Vec2f>(storage, name, single, destination);
                 if (domain == 3 && (uvName.empty() || name == activeUV)) uvName = name;
                 break;
-            case 7: copyStoredAttribute<g::Vec3>(storage, name, single, destination); break;
+            case 7: copyStoredAttribute<g::Vec3f>(storage, name, single, destination); break;
         }
     }
 }
@@ -2089,7 +2089,7 @@ static g::PolygonMesh subdivideSkinned(g::PolygonMesh mesh, const g::Subdivision
 // Mix the mesh's relative shape keys into its positions at their saved values, as Blender does before
 // evaluating modifiers. Each key adds its offset from its reference key, scaled by its value and by its
 // vertex group's weights. Shape keys stay baked in: they cannot be animated after loading.
-static void applyShapeKeys(const BlenderObject& object, const BlenderObject& mesh, std::span<g::Vec3> positions) {
+static void applyShapeKeys(const BlenderObject& object, const BlenderObject& mesh, std::span<g::Vec3f> positions) {
     constexpr int relativeKeys = 1; // KEY_RELATIVE
     constexpr int muted = 1 << 0;   // KEYBLOCK_MUTE
     const auto key = mesh.obj("key");
@@ -2104,12 +2104,12 @@ static void applyShapeKeys(const BlenderObject& object, const BlenderObject& mes
     BlenderList list = key["block"];
     for (const auto& block : list) blocks.push_back(block);
     auto shape = [count](const BlenderObject& block) {
-        std::vector<g::Vec3> result;
+        std::vector<g::Vec3f> result;
         if (int(block["totelem"]) != count) return result;
         const auto bytes = block.obj("data").bytes();
-        if (bytes.size() < count * sizeof(g::Vec3)) return result;
+        if (bytes.size() < count * sizeof(g::Vec3f)) return result;
         result.resize(count);
-        std::memcpy(result.data(), bytes.data(), count * sizeof(g::Vec3));
+        std::memcpy(result.data(), bytes.data(), count * sizeof(g::Vec3f));
         return result;
     };
     const auto basis = key.obj("refkey");
@@ -2331,13 +2331,13 @@ struct MaterialReader {
                 *pin = h::RGB(color.x, color.y, color.z);
             else if (auto* pin = dynamic_cast<f::Input<h::RGBA>*>(input))
                 *pin = h::RGBA(color.x, color.y, color.z, color.w);
-            else if (auto* pin = dynamic_cast<f::Input<g::Vec3>*>(input))
-                *pin = g::Vec3(color.x, color.y, color.z);
-            else if (auto* pin = dynamic_cast<f::Input<g::Vec4>*>(input))
+            else if (auto* pin = dynamic_cast<f::Input<g::Vec3f>*>(input))
+                *pin = g::Vec3f(color.x, color.y, color.z);
+            else if (auto* pin = dynamic_cast<f::Input<g::Vec4f>*>(input))
                 *pin = color;
         } else if (socket.isType("bNodeSocketValueVector")) {
-            if (auto* pin = dynamic_cast<f::Input<g::Vec2>*>(input)) *pin = value.asVec2();
-            else if (auto* pin = dynamic_cast<f::Input<g::Vec3>*>(input)) *pin = value.asVec3();
+            if (auto* pin = dynamic_cast<f::Input<g::Vec2f>*>(input)) *pin = value.asVec2();
+            else if (auto* pin = dynamic_cast<f::Input<g::Vec3f>*>(input)) *pin = value.asVec3();
         }
     }
 
@@ -2351,7 +2351,7 @@ struct MaterialReader {
             sg.link(source, &dot->v1);
             // Blender uses luminance for colors and the mean for ordinary vectors.
             dot->v2 = dynamic_cast<f::Output<h::RGB>*>(source) ?
-                g::Vec3(0.2126f, 0.7152f, 0.0722f) : g::Vec3(1.0f / 3.0f);
+                g::Vec3f(0.2126f, 0.7152f, 0.0722f) : g::Vec3f(1.0f / 3.0f);
             sg.link(&dot->dot, input);
         } else if (from.baseType == "float" && to.baseType == "vec3") {
             auto* vec = sg.add<f::MakeVec3>();
@@ -2428,7 +2428,7 @@ struct MaterialReader {
         readNode(upstream);
         const auto& pins = outputs[vertexStage].at(&upstream);
         if (const auto offset = pins.find(displacement->second.name); offset != pins.end()) {
-            auto* add = sg.add<f::TypedBinaryOperation<g::Vec3>>(f::BinaryOperator::add);
+            auto* add = sg.add<f::TypedBinaryOperation<g::Vec3f>>(f::BinaryOperator::add);
             add->in1 = sg.objectPosition();
             sg.link(offset->second, &add->in2);
             auto* xyz = sg.add<f::Vec3Split>();
@@ -2500,11 +2500,11 @@ struct MaterialReader {
 
     f::Vec4Split* readTangent() {
         auto* tangent = sg.add<f::Vec4Split>();
-        tangent->xyzw = sg.vertexAttr<g::Vec4>("tangent", true);
+        tangent->xyzw = sg.vertexAttr<g::Vec4f>("tangent", true);
         return tangent;
     }
 
-    f::OutputRef<g::Vec3> tangentDirection(f::Vec4Split& tangent) {
+    f::OutputRef<g::Vec3f> tangentDirection(f::Vec4Split& tangent) {
         auto* xyz = sg.add<f::MakeVec3>();
         xyz->x = &tangent.x;
         xyz->y = &tangent.y;
@@ -2512,7 +2512,7 @@ struct MaterialReader {
         return &xyz->xyz;
     }
 
-    f::OutputRef<g::Vec3> worldTangent() {
+    f::OutputRef<g::Vec3f> worldTangent() {
         return sg.transformCoordinate(tangentDirection(*readTangent()), f::VectorSpace::Object,
                                       f::VectorSpace::World, f::VectorTransform::Vector);
     }
@@ -2527,15 +2527,15 @@ struct MaterialReader {
         amount->in2 = 1.0f;
         addSource(node, "Scale", &amount->in2);
 
-        auto normal = sg.vertexAttr<g::Vec3>("normal", true);
+        auto normal = sg.vertexAttr<g::Vec3f>("normal", true);
         if (node.space == worldSpace)
             normal = sg.transformCoordinate(normal, f::VectorSpace::Object, f::VectorSpace::World,
                                             f::VectorTransform::Covector);
-        auto* unit = sg.add<f::TypedIntrinsic<g::Vec3, 1>>(f::Intrinsic::normalize);
+        auto* unit = sg.add<f::TypedIntrinsic<g::Vec3f, 1>>(f::Intrinsic::normalize);
         unit->arguments[0] = normal;
         // Blender Normal links provide a world-space normal.
         if (node.inputLinks.contains("Normal")) {
-            auto* linked = sg.add<f::TypedIntrinsic<g::Vec3, 1>>(f::Intrinsic::normalize);
+            auto* linked = sg.add<f::TypedIntrinsic<g::Vec3f, 1>>(f::Intrinsic::normalize);
             linked->arguments[0] = node.space == worldSpace ? normal :
                 sg.transformCoordinate(normal, f::VectorSpace::Object, f::VectorSpace::World,
                                        f::VectorTransform::Covector);
@@ -2543,13 +2543,13 @@ struct MaterialReader {
             if (node.space == worldSpace) {
                 unit->arguments[0] = &linked->result;
             } else {
-                unit->arguments[0] = sg.transformCoordinate(f::OutputRef<g::Vec3>(&linked->result),
+                unit->arguments[0] = sg.transformCoordinate(f::OutputRef<g::Vec3f>(&linked->result),
                     f::VectorSpace::World, f::VectorSpace::Object, f::VectorTransform::Covector);
             }
         }
         auto* scale = sg.add<f::MakeVec3>();
         scale->x = scale->y = scale->z = &amount->out;
-        auto offset = f::OutputRef<g::Vec3>(&unit->result) * f::OutputRef<g::Vec3>(&scale->xyz);
+        auto offset = f::OutputRef<g::Vec3f>(&unit->result) * f::OutputRef<g::Vec3f>(&scale->xyz);
         storeDisplacement(node, offset);
     }
 
@@ -2559,32 +2559,32 @@ struct MaterialReader {
         scale->x = scale->y = scale->z = 1.0f;
         for (auto* pin : {&midlevel->x, &midlevel->y, &midlevel->z}) addSource(node, "Midlevel", pin);
         for (auto* pin : {&scale->x, &scale->y, &scale->z}) addSource(node, "Scale", pin);
-        auto* difference = sg.add<f::TypedBinaryOperation<g::Vec3>>(f::BinaryOperator::subtract);
+        auto* difference = sg.add<f::TypedBinaryOperation<g::Vec3f>>(f::BinaryOperator::subtract);
         difference->in2 = &midlevel->xyz;
         addSource(node, "Vector", &difference->in1);
-        auto offset = f::OutputRef<g::Vec3>(&difference->out) * f::OutputRef<g::Vec3>(&scale->xyz);
+        auto offset = f::OutputRef<g::Vec3f>(&difference->out) * f::OutputRef<g::Vec3f>(&scale->xyz);
         if (node.space == tangentSpace) {
             needTangents = true;
             auto* xyz = sg.add<f::Vec3Split>();
             xyz->xyz = offset;
-            auto normal = sg.intrinsic<g::Vec3>(f::Intrinsic::normalize, sg.vertexAttr<g::Vec3>("normal", true));
+            auto normal = sg.intrinsic<g::Vec3f>(f::Intrinsic::normalize, sg.vertexAttr<g::Vec3f>("normal", true));
             auto* frame = readTangent();
-            auto tangent = sg.intrinsic<g::Vec3>(f::Intrinsic::normalize, tangentDirection(*frame));
-            auto bitangent = sg.intrinsic<g::Vec3>(f::Intrinsic::cross, normal, tangent);
+            auto tangent = sg.intrinsic<g::Vec3f>(f::Intrinsic::normalize, tangentDirection(*frame));
+            auto bitangent = sg.intrinsic<g::Vec3f>(f::Intrinsic::cross, normal, tangent);
             auto* signedZ = sg.add<f::TypedBinaryOperation<float>>(f::BinaryOperator::multiply);
             signedZ->in1 = &xyz->z;
             signedZ->in2 = &frame->w;
             auto splat = [&](f::Output<float>* value) {
                 auto* result = sg.add<f::MakeVec3>();
                 result->x = result->y = result->z = value;
-                return f::OutputRef<g::Vec3>(&result->xyz);
+                return f::OutputRef<g::Vec3f>(&result->xyz);
             };
             offset = tangent * splat(&xyz->x) + normal * splat(&xyz->y) + bitangent * splat(&signedZ->out);
         }
         storeDisplacement(node, offset);
     }
 
-    void storeDisplacement(const Node& node, f::OutputRef<g::Vec3> offset) {
+    void storeDisplacement(const Node& node, f::OutputRef<g::Vec3f> offset) {
         if (node.space == worldSpace)
             offset = sg.transformCoordinate(offset, f::VectorSpace::World, f::VectorSpace::Object,
                                             f::VectorTransform::Vector);
@@ -2615,7 +2615,7 @@ struct MaterialReader {
         const NodeTree tree(nodeTree);
         if (tree.materialOutput) readOutput(*tree.materialOutput, material);
 
-        if (needTangents) vertexParams.emplace_back(h::glType<g::Vec4>(), "tangent");
+        if (needTangents) vertexParams.emplace_back(h::glType<g::Vec4f>(), "tangent");
         if (!texBindings.empty()) vertexParams.emplace_back(f::VertexParameter::texCoord());
         try {
             auto* technique = teqCache.get(sg, vertexParams, config);
@@ -2631,13 +2631,13 @@ struct MaterialReader {
     }
 };
 
-static void addBlenderTangents(g::PolygonMesh& mesh, const std::vector<g::Vec3>& normals) {
+static void addBlenderTangents(g::PolygonMesh& mesh, const std::vector<g::Vec3f>& normals) {
     using h::linalg::cross;
     using h::linalg::dot;
-    std::vector<g::Vec3> tangents(normals.size());
-    std::vector<g::Vec3> bitangents(normals.size());
+    std::vector<g::Vec3f> tangents(normals.size());
+    std::vector<g::Vec3f> bitangents(normals.size());
     if (mesh.corners.hasProperty("texcoord")) {
-        const auto uv = mesh.corners.property<g::Vec2>("texcoord");
+        const auto uv = mesh.corners.property<g::Vec2f>("texcoord");
         const auto vertices = mesh.c2v();
         const auto positions = mesh.positions();
         const auto [triangles, polygons] = mesh.triangulate();
@@ -2657,14 +2657,14 @@ static void addBlenderTangents(g::PolygonMesh& mesh, const std::vector<g::Vec3>&
             }
         }
     }
-    std::vector<g::Vec4> frames(normals.size());
+    std::vector<g::Vec4f> frames(normals.size());
     for (size_t i = 0; i < normals.size(); ++i) {
         const auto& normal = normals[i];
         const auto tangent = tangents[i] - normal * dot(tangents[i], normal);
-        const auto axis = std::abs(normal.z) < 0.9f ? g::Vec3(0, 0, 1) : g::Vec3(0, 1, 0);
+        const auto axis = std::abs(normal.z) < 0.9f ? g::Vec3f(0, 0, 1) : g::Vec3f(0, 1, 0);
         const auto direction = (tangent.norm() > 1e-10f ? tangent : cross(axis, normal)).normalized();
         const float sign = dot(cross(normal, direction), bitangents[i]) < 0 ? -1.0f : 1.0f;
-        frames[i] = g::Vec4(direction, sign);
+        frames[i] = g::Vec4f(direction, sign);
     }
     mesh.corners.addProperty("tangent", frames);
 }
@@ -2856,10 +2856,10 @@ struct SceneReader {
         }
         if (!uvName.empty()) {
             if (uvName != "texcoord") meshData.corners.renameProperty(uvName, "texcoord");
-            auto uv = meshData.corners.property<g::Vec2>("texcoord");
+            auto uv = meshData.corners.property<g::Vec2f>("texcoord");
             for (auto& coordinate : uv) coordinate.y = 1 - coordinate.y;
         }
-        applyShapeKeys(object, data, {meshData.vertices.property<g::Vec3>("position").data(), size_t(totvert)});
+        applyShapeKeys(object, data, {meshData.vertices.property<g::Vec3f>("position").data(), size_t(totvert)});
         auto skin = readSkin(object, data, meshData.vertices);
         if (const auto keep = maskedVertices(object, data, totvert); !keep.empty()) {
             keepVertices(meshData, keep);
@@ -2926,12 +2926,12 @@ struct SceneReader {
         }
         if (needTangents)
         {
-            std::vector<g::Vec3> tangentData;
+            std::vector<g::Vec3f> tangentData;
             auto& nd = normalData;
             // cheap hack until I implement MikkTSpace in the geometry lib
             for (int i = 0; i < totvert; ++i) {
-                auto N = g::Vec3(nd[3 * i + 0], nd[3 * i + 1], nd[3 * i + 2]);
-                auto T = hotfish::linalg::cross(N, g::Vec3(0, 0, 1)).normalized();
+                auto N = g::Vec3f(nd[3 * i + 0], nd[3 * i + 1], nd[3 * i + 2]);
+                auto T = hotfish::linalg::cross(N, g::Vec3f(0, 0, 1)).normalized();
                 tangentData.push_back(T);
             }
             auto& vb = vertexAttrs.emplace_back();
@@ -2965,8 +2965,8 @@ struct SceneReader {
             int type = layer["type"];
             if (type != 49) continue;
             auto name = layer["name"].str();
-            auto uv_data = sumo.corners.property<g::Vec2>(name).data();
-            std::vector<g::Vec2> uvs;
+            auto uv_data = sumo.corners.property<g::Vec2f>(name).data();
+            std::vector<g::Vec2f> uvs;
             uvs.resize(totvert);
             for (int i = 0; i < totvert; ++i) uvs[i] = uv_data[sumo.v2c_any[i]];
             auto& vb = vertexAttrs.emplace_back();

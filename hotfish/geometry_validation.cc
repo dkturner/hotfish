@@ -16,7 +16,7 @@ namespace {
 using Point = manifold::vec3;
 namespace la = manifold::la;
 
-Point point(const Vec3& v) { return {v.x, v.y, v.z}; }
+Point point(const Vec3f& v) { return {v.x, v.y, v.z}; }
 
 class Groups {
     std::vector<int> parent;
@@ -135,7 +135,7 @@ public:
     }
 };
 
-void checkVertex(const Vec3* positions, int v, int size) {
+void checkVertex(const Vec3f* positions, int v, int size) {
     if (v < 0 || v >= size)
         throw std::invalid_argument("mesh vertex index is out of range");
     const auto& p = positions[v];
@@ -223,7 +223,7 @@ struct Facet {
     Point normal;
     double scale;
 
-    Facet(int face, const Vec3& a, const Vec3& b, const Vec3& c)
+    Facet(int face, const Vec3f& a, const Vec3f& b, const Vec3f& c)
         : face(face), points{point(a), point(b), point(c)} {
         box.extend(a);
         box.extend(b);

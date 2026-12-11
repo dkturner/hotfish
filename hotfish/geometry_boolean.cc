@@ -32,26 +32,26 @@ int checkedCount(std::size_t size) {
     return static_cast<int>(size);
 }
 
-bool finite(const Vec3& p) {
+bool finite(const Vec3f& p) {
     return std::isfinite(p.x) && std::isfinite(p.y) && std::isfinite(p.z);
 }
 
-bool samePosition(const Vec3& a, const Vec3& b) {
+bool samePosition(const Vec3f& a, const Vec3f& b) {
     return a.x == b.x && a.y == b.y && a.z == b.z;
 }
 
-Point point(const Vec3& p) { return {p.x, p.y, p.z}; }
+Point point(const Vec3f& p) { return {p.x, p.y, p.z}; }
 
-Vec3 position(const Point& p) {
+Vec3f position(const Point& p) {
     return {static_cast<float>(p.x), static_cast<float>(p.y), static_cast<float>(p.z)};
 }
 
-Vec3 normal(const Point& p) {
+Vec3f normal(const Point& p) {
     const auto length = la::length(p);
-    return length > 0 && std::isfinite(length) ? position(p / length) : Vec3{};
+    return length > 0 && std::isfinite(length) ? position(p / length) : Vec3f{};
 }
 
-void checkPositions(std::span<const Vec3> positions) {
+void checkPositions(std::span<const Vec3f> positions) {
     if (std::ranges::any_of(positions, [](const auto& p) { return !finite(p); }))
         throw std::invalid_argument("mesh positions must be finite");
 }
@@ -159,9 +159,9 @@ void checkTopology(std::span<const Face> triangles, bool closed) {
 
 struct SourceTriangle {
     int face;
-    std::array<Vec3, 3> positions;
-    std::array<Vec3, 3> normals;
-    std::array<Vec2, 3> texcoords;
+    std::array<Vec3f, 3> positions;
+    std::array<Vec3f, 3> normals;
+    std::array<Vec2f, 3> texcoords;
 };
 
 struct Source {
@@ -187,15 +187,15 @@ class MeshPacker {
 public:
     explicit MeshPacker(bool hasUV) : hasUV(hasUV) { mesh.numProp = propertyCount; }
 
-    void add(const Face& topologyVertices, const std::array<Vec3, 3>& positions,
-             std::array<Vec3, 3> normals, const std::array<Vec2, 3>& uv, int face) {
+    void add(const Face& topologyVertices, const std::array<Vec3f, 3>& positions,
+             std::array<Vec3f, 3> normals, const std::array<Vec2f, 3>& uv, int face) {
         const Point a = point(positions[0]), b = point(positions[1]), c = point(positions[2]);
         const auto faceNormal = normal(la::cross(b - a, c - a));
         if (faceNormal.x == 0 && faceNormal.y == 0 && faceNormal.z == 0)
             throw std::invalid_argument("mesh has a zero-area triangle");
         for (int j = 0; j < 3; ++j) {
             const auto& p = positions[j];
-            Vec3& n = normals[j];
+            Vec3f& n = normals[j];
             if (n.x == 0 && n.y == 0 && n.z == 0)
                 n = faceNormal;
             const Properties properties{p.x, p.y, p.z, n.x, n.y, n.z, uv[j].x, uv[j].y};
@@ -307,7 +307,8 @@ TriangulationMap triangulateSurface(const PolygonMesh& mesh) {
 
 Packed pack(const PolygonMesh& mesh, bool solid) {
     checkPolygonStorage(mesh);
-    const bool hasUV = mesh.corners.attributeIsType<Vec2>("texcoord") || mesh.vertices.attributeIsType<Vec2>("texcoord");
+    const bool hasUV =
+        mesh.corners.attributeIsType<Vec2f>("texcoord") || mesh.vertices.attributeIsType<Vec2f>("texcoord");
     MeshPacker packer(hasUV);
     const auto triangulation = triangulateSurface(mesh);
     const auto* positions = mesh.positions();
@@ -315,14 +316,14 @@ Packed pack(const PolygonMesh& mesh, bool solid) {
     for (std::size_t i = 0; i < triangulation.triangles.size(); ++i) {
         const auto corners = triangulation.triangles[i];
         Face indices;
-        std::array<Vec3, 3> points, normals;
-        std::array<Vec2, 3> uv{};
+        std::array<Vec3f, 3> points, normals;
+        std::array<Vec2f, 3> uv{};
         for (int j = 0; j < 3; ++j) {
             indices[j] = vertex[corners[j]];
             points[j] = positions[indices[j]];
-            if (const auto* source = cornerAttribute<Vec3>(mesh, "normal", corners[j]))
+            if (const auto* source = cornerAttribute<Vec3f>(mesh, "normal", corners[j]))
                 normals[j] = *source;
-            if (const auto* source = cornerAttribute<Vec2>(mesh, "texcoord", corners[j]))
+            if (const auto* source = cornerAttribute<Vec2f>(mesh, "texcoord", corners[j]))
                 uv[j] = *source;
         }
         packer.add(indices, points, normals, uv, triangulation.polyIndices[i]);
@@ -333,15 +334,15 @@ Packed pack(const PolygonMesh& mesh, bool solid) {
 Packed pack(const TriangleMesh& mesh, bool solid) {
     const auto* positions = mesh.positions();
     const auto* indices = mesh.indices();
-    const auto* uv = mesh.vertices.data<Vec2>("texcoord");
-    const auto* normals = mesh.vertices.data<Vec3>("normal");
+    const auto* uv = mesh.vertices.data<Vec2f>("texcoord");
+    const auto* normals = mesh.vertices.data<Vec3f>("normal");
     const auto* topology = mesh.vertices.data<int>("topology_vertex");
     checkPositions({positions, static_cast<std::size_t>(mesh.numVertices())});
     MeshPacker packer(uv != nullptr);
     for (int i = 0; i < mesh.numTriangles(); ++i) {
         Face labels;
-        std::array<Vec3, 3> points, directions;
-        std::array<Vec2, 3> texcoords{};
+        std::array<Vec3f, 3> points, directions;
+        std::array<Vec2f, 3> texcoords{};
         for (int j = 0; j < 3; ++j) {
             const int v = indices[i][j];
             checkIndex(v, mesh.numVertices());
@@ -396,12 +397,12 @@ std::vector<int> topologyMapping(const MeshGL& mesh) {
     return result;
 }
 
-Vec2 texcoord(const MeshGL& mesh, int entry) {
+Vec2f texcoord(const MeshGL& mesh, int entry) {
     const auto i = entry * mesh.numProp + uvOffset;
     return {static_cast<float>(mesh.vertProperties[i]), static_cast<float>(mesh.vertProperties[i + 1])};
 }
 
-Vec3 direction(const MeshGL& mesh, int entry) {
+Vec3f direction(const MeshGL& mesh, int entry) {
     const auto i = entry * mesh.numProp + normalOffset;
     return normal({mesh.vertProperties[i], mesh.vertProperties[i + 1], mesh.vertProperties[i + 2]});
 }
@@ -502,8 +503,8 @@ TriangleMesh unpackTriangles(const MeshGL& mesh, const std::vector<int>& topolog
     TriangleMesh result;
     result.vertices.resize(checkedCount(mesh.NumVert()));
     result.triangles.resize(checkedCount(mesh.NumTri()));
-    auto normals = result.vertices.addProperty<Vec3>("normal");
-    auto uv = hasUV ? result.vertices.addProperty<Vec2>("texcoord") : DynamicAttributeSet::PropArrayRef<Vec2>{};
+    auto normals = result.vertices.addProperty<Vec3f>("normal");
+    auto uv = hasUV ? result.vertices.addProperty<Vec2f>("texcoord") : DynamicAttributeSet::PropArrayRef<Vec2f>{};
     auto labels = mesh.mergeFromVert.empty() ? DynamicAttributeSet::PropArrayRef<int>{}
                                             : result.vertices.addProperty<int>("topology_vertex");
     auto* positions = result.positions();
@@ -541,8 +542,8 @@ PolygonMesh unpackPolygons(const MeshGL& mesh, const std::vector<int>& topology,
     data.polygons.resize(triangles);
     data.loops.resize(triangles);
     data.corners.resize(checkedCount(mesh.NumTri() * 3));
-    auto normals = data.corners.addProperty<Vec3>("normal");
-    auto uv = hasUV ? data.corners.addProperty<Vec2>("texcoord") : DynamicAttributeSet::PropArrayRef<Vec2>{};
+    auto normals = data.corners.addProperty<Vec3f>("normal");
+    auto uv = hasUV ? data.corners.addProperty<Vec2f>("texcoord") : DynamicAttributeSet::PropArrayRef<Vec2f>{};
     auto* vertices = data.corners.data<int>("vertex");
     for (int i = 0; i < triangles; ++i) {
         for (int j = 0; j < 3; ++j) {
@@ -726,7 +727,7 @@ std::pair<TriangleMesh, TriangleMesh> detail::splitMesh(const TriangleMesh& mesh
     return runCut(mesh, plane, true);
 }
 
-TriangleMesh TriangleMesh::fromTriangles(std::span<const Vec3> positions, std::span<const Vec3i> triangles) {
+TriangleMesh TriangleMesh::fromTriangles(std::span<const Vec3f> positions, std::span<const Vec3i> triangles) {
     TriangleMesh result;
     result.vertices.resize(checkedCount(positions.size()));
     result.triangles.resize(checkedCount(triangles.size()));
@@ -742,7 +743,7 @@ TriangleMesh TriangleMesh::fromTriangles(std::span<const Vec3> positions, std::s
     return result;
 }
 
-PolygonMesh PolygonMesh::fromLoops(std::span<const Vec3> positions,
+PolygonMesh PolygonMesh::fromLoops(std::span<const Vec3f> positions,
                                   std::span<const std::vector<std::vector<int>>> faces) {
     PolygonMeshData data;
     const int count = checkedCount(positions.size());

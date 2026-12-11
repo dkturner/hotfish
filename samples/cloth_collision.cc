@@ -104,7 +104,7 @@ BoundingBox gridBounds(const CollisionFields::Grid& grid, const glm::mat4& trans
         const glm::vec4 local(corner & 1 ? upper.x : lower.x, corner & 2 ? upper.y : lower.y,
                               corner & 4 ? upper.z : lower.z, 1);
         const auto world = transform * local;
-        box |= Vec3(world.x, world.y, world.z);
+        box |= Vec3f(world.x, world.y, world.z);
     }
     return box;
 }
@@ -301,13 +301,13 @@ void testMovingCollision(Window& window) {
     };
 
     BoundingBox bounds;
-    bounds |= Vec3(-1, -1, 0);
-    bounds |= Vec3(1, 1, 2);
+    bounds |= Vec3f(-1, -1, 0);
+    bounds |= Vec3f(1, 1, 2);
     check(old, advanced, bounds, 0.04f, 0.06f + clearance, 0.06f / dt);
     check(advanced, old, bounds, 0.06f + clearance, 0.06f + clearance, 0);
     BoundingBox distant;
-    distant |= Vec3(1, 1, 2);
-    distant |= Vec3(2, 2, 3);
+    distant |= Vec3f(1, 1, 2);
+    distant |= Vec3f(2, 2, 3);
     check(old, advanced, distant, 0.04f, 0.06f + clearance, 0.06f / dt);
 
     const Points aboveFloor{0, 0, 2 * clearance};

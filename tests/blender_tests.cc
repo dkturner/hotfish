@@ -515,7 +515,7 @@ int main() {
                 worst = std::max(worst, nearest);
             }
             expect(worst < 1e-4f) << name << "vertex error" << worst;
-            const auto* uv = geometry->corners.data<geom::Vec2>("texcoord");
+            const auto* uv = geometry->corners.data<geom::Vec2f>("texcoord");
             if (!uv) throw std::runtime_error(name + " lost its UVs");
             const auto* c2v = geometry->c2v();
             float worstUv = 0;

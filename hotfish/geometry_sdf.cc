@@ -19,11 +19,11 @@ namespace {
 constexpr size_t maxSamples = 32 * 1024 * 1024;
 using Point = glm::dvec3;
 
-Point toPoint(const Vec3& v) { return {v.x, v.y, v.z}; }
-Vec3 toVec(const Point& v) { return {float(v.x), float(v.y), float(v.z)}; }
-bool finite(const Vec3& v) { return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z); }
+Point toPoint(const Vec3f& v) { return {v.x, v.y, v.z}; }
+Vec3f toVec(const Point& v) { return {float(v.x), float(v.y), float(v.z)}; }
+bool finite(const Vec3f& v) { return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z); }
 
-size_t gridCount(const Vec3& origin, SignedDistanceField::Size size, float spacing) {
+size_t gridCount(const Vec3f& origin, SignedDistanceField::Size size, float spacing) {
     if (!finite(origin) || !std::isfinite(spacing) || spacing <= 0 || !std::isfinite(1.0f / spacing))
         throw std::invalid_argument("SDF origin and voxel size must be finite with positive spacing");
     size_t count = 1;
@@ -46,7 +46,7 @@ double segmentDistance(const Point& p, const Point& a, const Point& b) {
     return squared(p - a - t * edge);
 }
 
-double triangleDistance(const Triangle& triangle, const Vec3& position) {
+double triangleDistance(const Triangle& triangle, const Vec3f& position) {
     const auto p = toPoint(position), a = toPoint(triangle.v0());
     const auto b = toPoint(triangle.v1()), c = toPoint(triangle.v2());
     const auto normal = glm::cross(b - a, c - a);
@@ -86,7 +86,7 @@ std::optional<double> columnCrossing(const Triangle& triangle, const Point& colu
     return std::nullopt;
 }
 
-Point gridPoint(const Vec3& origin, float spacing, uint32_t x, uint32_t y, uint32_t z) {
+Point gridPoint(const Vec3f& origin, float spacing, uint32_t x, uint32_t y, uint32_t z) {
     return toPoint(origin) + double(spacing) * Point{x, y, z};
 }
 
@@ -108,7 +108,7 @@ void gridLayers(uint32_t layers, size_t samples, const Work& work) {
 
 } // namespace
 
-TriangleMesh TriangleMesh::convexHull(std::span<const Vec3> positions) {
+TriangleMesh TriangleMesh::convexHull(std::span<const Vec3f> positions) {
     if (positions.size() < 4 || !std::ranges::all_of(positions, finite))
         throw std::invalid_argument("a convex hull needs at least four finite, noncoplanar points");
     std::vector<manifold::vec3> points;
@@ -121,7 +121,7 @@ TriangleMesh TriangleMesh::convexHull(std::span<const Vec3> positions) {
     const auto mesh = hull.GetMeshGL64();
     if (mesh.NumVert() > size_t(INT_MAX) || mesh.NumTri() > size_t(INT_MAX))
         throw std::overflow_error("convex hull exceeds mesh index range");
-    std::vector<Vec3> vertices;
+    std::vector<Vec3f> vertices;
     std::vector<Vec3i> triangles;
     vertices.reserve(mesh.NumVert());
     triangles.reserve(mesh.NumTri());
@@ -133,7 +133,7 @@ TriangleMesh TriangleMesh::convexHull(std::span<const Vec3> positions) {
     return fromTriangles(vertices, triangles);
 }
 
-SignedDistanceField::SignedDistanceField(Vec3 origin, Size size, float voxelSize, std::vector<float> values)
+SignedDistanceField::SignedDistanceField(Vec3f origin, Size size, float voxelSize, std::vector<float> values)
     : first(origin), dimensions(size), spacing(voxelSize), samples(std::move(values)) {
     if (gridCount(first, size, spacing) != samples.size() ||
         !std::ranges::all_of(samples, [](float value) { return std::isfinite(value); }))
@@ -190,7 +190,7 @@ SignedDistanceField SignedDistanceField::fromMesh(const TriangleMesh& mesh, floa
     return {origin, size, voxelSize, std::move(values)};
 }
 
-SignedDistanceField::Sample SignedDistanceField::sample(const Vec3& point) const {
+SignedDistanceField::Sample SignedDistanceField::sample(const Vec3f& point) const {
     if (!finite(point))
         throw std::invalid_argument("SDF sample point must be finite");
     const auto p = (toPoint(point) - toPoint(first)) / double(spacing);
@@ -230,7 +230,7 @@ TriangleMesh SignedDistanceField::toMesh(float offset, bool allowOpen) const {
                         throw std::invalid_argument("SDF surface reaches the grid boundary; bake with more padding");
     }
     std::unordered_map<uint64_t, int> crossings;
-    std::vector<Vec3> vertices;
+    std::vector<Vec3f> vertices;
     std::vector<Vec3i> faces;
     const auto position = [&](uint32_t i) { return gridPoint(first, spacing, i % nx, i / nx % ny, i / layer); };
     const auto vertex = [&](uint32_t a, uint32_t b) {
@@ -305,7 +305,7 @@ TriangleMesh SignedDistanceField::toMesh(float offset, bool allowOpen) const {
             if (remap == -1) remap = int(used++);
         }
     }
-    std::vector<Vec3> compact(used);
+    std::vector<Vec3f> compact(used);
     for (size_t i = 0; i < index.size(); ++i)
         if (index[i] >= 0) compact[index[i]] = vertices[i];
     for (auto& face : faces)

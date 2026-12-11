@@ -67,8 +67,9 @@ Linear algebra
 
 - Added Vec2, Vec3, Vec4, Mat3, and Mat4 templates over any scalar type, with
   dot, cross, conj, and qrot. Vec2f, Vec3f, Vec4f, Mat3f, and Mat4f derive
-  from them and keep their layout and operations. Code that uses both the
-  linalg and geom namespaces may need to qualify Vec2, Vec3, and Vec4.
+  from them and keep their layout and operations.
+- Removed the geom::Vec2, geom::Vec3, and geom::Vec4 aliases. Use Vec2f,
+  Vec3f, and Vec4f, which geom still makes available.
 - Fixed the quaternion product of two Vec4f, and qrot, which used it. qrot
   expects a unit quaternion.
 

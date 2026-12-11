@@ -15,9 +15,9 @@ namespace {
 using Point = manifold::vec3;
 namespace la = manifold::la;
 
-Point toPoint(const Vec3& point) { return {point.x, point.y, point.z}; }
+Point toPoint(const Vec3f& point) { return {point.x, point.y, point.z}; }
 
-Vec3 toPosition(const Point& point) {
+Vec3f toPosition(const Point& point) {
     constexpr double limit = std::numeric_limits<float>::max();
     if (std::max({std::abs(point.x), std::abs(point.y), std::abs(point.z)}) > limit ||
         !std::isfinite(point.x) || !std::isfinite(point.y) || !std::isfinite(point.z))
@@ -25,9 +25,9 @@ Vec3 toPosition(const Point& point) {
     return {static_cast<float>(point.x), static_cast<float>(point.y), static_cast<float>(point.z)};
 }
 
-Vec3 unit(Point point) {
+Vec3f unit(Point point) {
     const auto length = la::length(point);
-    return length > 0 && std::isfinite(length) ? toPosition(point / length) : Vec3{};
+    return length > 0 && std::isfinite(length) ? toPosition(point / length) : Vec3f{};
 }
 
 std::vector<int> sequence(int size) {
@@ -50,10 +50,10 @@ void assignAttribute(DynamicAttributeSet& attributes, std::string_view name, std
 }
 
 void flipDirections(DynamicAttributeSet& attributes, int first, int end) {
-    if (auto* normals = attributes.data<Vec3>("normal"))
+    if (auto* normals = attributes.data<Vec3f>("normal"))
         for (int i = first; i < end; ++i)
             normals[i] = -normals[i];
-    if (auto* tangents = attributes.data<Vec4>("tangent"))
+    if (auto* tangents = attributes.data<Vec4f>("tangent"))
         for (int i = first; i < end; ++i)
             tangents[i].w = -tangents[i].w;
 }
@@ -62,27 +62,27 @@ void flipDirections(DynamicAttributeSet& attributes) { flipDirections(attributes
 
 void applyDirections(DynamicAttributeSet& attributes, const la::mat<double, 3, 3>& linear,
                      const la::mat<double, 3, 3>& normalMatrix, bool mirrored) {
-    if (auto* normals = attributes.data<Vec3>("normal"))
+    if (auto* normals = attributes.data<Vec3f>("normal"))
         for (int i = 0; i < attributes.size(); ++i)
             normals[i] = unit(normalMatrix * toPoint(normals[i]));
-    auto tangent = [&](Vec3 previous, int i) {
+    auto tangent = [&](Vec3f previous, int i) {
         auto t = linear * toPoint(previous);
-        if (const auto* normals = attributes.data<Vec3>("normal")) {
+        if (const auto* normals = attributes.data<Vec3f>("normal")) {
             const auto n = toPoint(normals[i]);
             t -= la::dot(t, n) * n;
         }
         return unit(t);
     };
-    if (auto* tangents = attributes.data<Vec3>("tangent"))
+    if (auto* tangents = attributes.data<Vec3f>("tangent"))
         for (int i = 0; i < attributes.size(); ++i)
             tangents[i] = tangent(tangents[i], i);
-    if (auto* tangents = attributes.data<Vec4>("tangent"))
+    if (auto* tangents = attributes.data<Vec4f>("tangent"))
         for (int i = 0; i < attributes.size(); ++i) {
             const auto& t = tangents[i];
             const auto xyz = tangent({t.x, t.y, t.z}, i);
             tangents[i] = {xyz.x, xyz.y, xyz.z, mirrored ? -t.w : t.w};
         }
-    if (auto* bitangents = attributes.data<Vec3>("bitangent"))
+    if (auto* bitangents = attributes.data<Vec3f>("bitangent"))
         for (int i = 0; i < attributes.size(); ++i)
             bitangents[i] = unit(linear * toPoint(bitangents[i]));
 }
@@ -237,7 +237,7 @@ Mesh flipped(const Mesh& mesh) {
     return result;
 }
 
-std::vector<int> weldRepresentatives(std::span<const Vec3> points, double tolerance) {
+std::vector<int> weldRepresentatives(std::span<const Vec3f> points, double tolerance) {
     if (tolerance < 0 || !std::isfinite(tolerance))
         throw std::invalid_argument("weld tolerance must be finite and nonnegative");
     // No distinct float32 values can be this close.
@@ -306,7 +306,7 @@ BoundingBox bounds(const Mesh& mesh) noexcept {
 
 } // namespace
 
-Mat4f detail::meshRotation(const Vec3& axis, float radians) {
+Mat4f detail::meshRotation(const Vec3f& axis, float radians) {
     const auto length = la::length(toPoint(axis));
     if (!(length > 0) || !std::isfinite(length) || !std::isfinite(radians))
         throw std::invalid_argument("rotation requires a nonzero finite axis and a finite angle");
@@ -432,16 +432,16 @@ PolygonMesh detail::recomputeMeshNormals(const PolygonMesh& mesh) {
     const auto faces = result.calculatePolygonNormals();
     const auto vertices = result.calculateVertexNormals();
     const auto corners = result.calculateCornerNormals();
-    assignAttribute<Vec3>(result.vertices, "normal", vertices);
-    assignAttribute<Vec3>(result.corners, "normal", corners);
-    assignAttribute<Vec3>(result.polygons, "normal", faces);
+    assignAttribute<Vec3f>(result.vertices, "normal", vertices);
+    assignAttribute<Vec3f>(result.corners, "normal", corners);
+    assignAttribute<Vec3f>(result.polygons, "normal", faces);
     return result;
 }
 
 TriangleMesh detail::recomputeMeshNormals(const TriangleMesh& mesh) {
     TriangleMesh result(mesh);
     std::vector<Point> sums(mesh.numVertices());
-    std::vector<Vec3> faces, vertices;
+    std::vector<Vec3f> faces, vertices;
     faces.reserve(mesh.numTriangles());
     vertices.reserve(mesh.numVertices());
     for (int i = 0; i < mesh.numTriangles(); ++i) {
@@ -453,8 +453,8 @@ TriangleMesh detail::recomputeMeshNormals(const TriangleMesh& mesh) {
     }
     for (const auto& sum : sums)
         vertices.push_back(unit(sum));
-    assignAttribute<Vec3>(result.vertices, "normal", vertices);
-    assignAttribute<Vec3>(result.triangles, "normal", faces);
+    assignAttribute<Vec3f>(result.vertices, "normal", vertices);
+    assignAttribute<Vec3f>(result.triangles, "normal", faces);
     return result;
 }
 

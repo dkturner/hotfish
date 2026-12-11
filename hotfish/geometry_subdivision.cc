@@ -34,8 +34,8 @@ bool visitBlendable(const DynamicAttributeSet& set, std::string_view name, Visit
         return true;
     };
     return attempt(std::type_identity<float>{}) || attempt(std::type_identity<double>{}) ||
-           attempt(std::type_identity<Vec2>{}) || attempt(std::type_identity<Vec3>{}) ||
-           attempt(std::type_identity<Vec4>{});
+           attempt(std::type_identity<Vec2f>{}) || attempt(std::type_identity<Vec3f>{}) ||
+           attempt(std::type_identity<Vec4f>{});
 }
 
 bool isBlendable(const DynamicAttributeSet& set, std::string_view name) {
@@ -374,7 +374,7 @@ void matchCornerValues(const PolygonMesh& mesh, const Faces& faces, std::string_
                        std::vector<int>& firstCorner) {
     const T* data = mesh.corners.data<T>(name);
     std::vector<bool> winding(faces.count(), false);
-    if constexpr (std::is_same_v<T, Vec2>) {
+    if constexpr (std::is_same_v<T, Vec2f>) {
         for (int f = 0; f < faces.count(); ++f) {
             double area = 0;
             for (int c = faces.offsets[f]; c < faces.offsets[f + 1]; ++c) {

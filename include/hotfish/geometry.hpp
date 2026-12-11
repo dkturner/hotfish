@@ -145,12 +145,9 @@ namespace hotfish {
  */
 namespace geom {
 
-/// Four-component float vector used in geometry operations.
-using Vec4 = linalg::Vec4f;
-/// Three-component float vector used for points and directions.
-using Vec3 = linalg::Vec3f;
-/// Two-component float vector used for planar coordinates and texture data.
-using Vec2 = linalg::Vec2f;
+using linalg::Vec4f;
+using linalg::Vec3f;
+using linalg::Vec2f;
 using linalg::Vec3i;
 using linalg::Vec2i;
 
@@ -197,13 +194,13 @@ template<> struct FuzzyKey<float> {
     std::size_t hash() const { return std::hash<std::size_t>()(key); }
 };
 
-/// @brief Fuzzy key for `Vec2`
-template<> struct FuzzyKey<Vec2> {
+/// @brief Fuzzy key for `Vec2f`
+template<> struct FuzzyKey<Vec2f> {
 private:
     FuzzyKey<float> x, y;
 public:
     /// @brief Construct from a vector
-    FuzzyKey(const Vec2& v) : x(v.x), y(v.y) {}
+    FuzzyKey(const Vec2f& v) : x(v.x), y(v.y) {}
     /// @brief Equality
     bool operator==(const FuzzyKey& other) const {
         return x == other.x && y == other.y;
@@ -214,13 +211,13 @@ public:
     }
 };
 
-/// @brief Fuzzy hashable key for `Vec3`
-template<> struct FuzzyKey<Vec3> {
+/// @brief Fuzzy hashable key for `Vec3f`
+template<> struct FuzzyKey<Vec3f> {
 private:
     FuzzyKey<float> x, y, z;
 public:
     /// @brief Construct from a vector
-    FuzzyKey(const Vec3& v) : x(v.x), y(v.y), z(v.z) {}
+    FuzzyKey(const Vec3f& v) : x(v.x), y(v.y), z(v.z) {}
     /// @brief Equality
     bool operator==(const FuzzyKey& other) const {
         return x == other.x && y == other.y && z == other.z;
@@ -231,13 +228,13 @@ public:
     }
 };
 
-/// @brief Fuzzy hashable key for `Vec4`
-template <> struct FuzzyKey<Vec4> {
+/// @brief Fuzzy hashable key for `Vec4f`
+template <> struct FuzzyKey<Vec4f> {
 private:
     FuzzyKey<float> x, y, z, w;
 public:
     /// @brief Construct from a vector
-    FuzzyKey(const Vec4& v) : x(v.x), y(v.y), z(v.z), w(v.w) {}
+    FuzzyKey(const Vec4f& v) : x(v.x), y(v.y), z(v.z), w(v.w) {}
     /// @brief Equality
     bool operator==(const FuzzyKey& other) const {
         return x == other.x && y == other.y && z == other.z && w == other.w;
@@ -397,9 +394,9 @@ struct Boolean {
 /// @brief An axis aligned bounding box
 struct BoundingBox {
     /// @brief minimum coordinates
-    Vec3 min;
+    Vec3f min;
     /// @brief maximum coordinates
-    Vec3 max;
+    Vec3f max;
     /// @brief Initialize as invalid
     BoundingBox() : min(NAN, NAN, NAN), max(NAN, NAN, NAN) {}
     /// @brief `true` if none of the coordinates are NaN
@@ -414,7 +411,7 @@ struct BoundingBox {
     /// @brief Gets the extent of the bounding box along the z axis
     inline float zExtent() const noexcept { return max.z - min.z; }
     /// @brief Extend the bounding box to include `v`
-    void extend(const Vec3& v) {
+    void extend(const Vec3f& v) {
         if (std::isnan(min.x) || min.x > v.x) min.x = v.x;
         if (std::isnan(min.y) || min.y > v.y) min.y = v.y;
         if (std::isnan(min.z) || min.z > v.z) min.z = v.z;
@@ -423,12 +420,12 @@ struct BoundingBox {
         if (std::isnan(max.z) || max.z < v.z) max.z = v.z;
     }
     /// @brief Extend the bounding box to include `v`
-    BoundingBox& operator|=(const Vec3& v) {
+    BoundingBox& operator|=(const Vec3f& v) {
         extend(v);
         return *this;
     }
     /// @brief Calculate the bounding box that contains both arguments
-    BoundingBox operator|(const Vec3& v) {
+    BoundingBox operator|(const Vec3f& v) {
         BoundingBox b = *this;
         b.extend(v);
         return b;
@@ -447,7 +444,7 @@ struct BoundingBox {
         return b;
     }
     /// @brief `true` if the bounding box contains the point
-    bool contains(const Vec3& v) const noexcept {
+    bool contains(const Vec3f& v) const noexcept {
         return min.x <= v.x && v.x <= max.x
             && min.y <= v.y && v.y <= max.y
             && min.z <= v.z && v.z <= max.z;
@@ -465,7 +462,7 @@ struct BoundingBox {
     /// @param tmax Maximum distance for an intersection
     /// @return A float t such that orig + t * dir is the intersection point; or
     /// std::nullopt if no such point exists
-    inline std::optional<float> intersect(const Vec3& orig, const Vec3& dir,
+    inline std::optional<float> intersect(const Vec3f& orig, const Vec3f& dir,
                                           float tmax = 1e12) const {
         // assume dir can be any value; we’ll handle zero dir components
         float tmin = 0.0f;
@@ -495,8 +492,8 @@ struct BoundingBox {
 };
 
 /// @brief Calculate the centroid of a bounding box
-inline Vec3 centroid(const BoundingBox& bb) noexcept {
-    return Vec3((bb.min.x + bb.max.x) / 2,
+inline Vec3f centroid(const BoundingBox& bb) noexcept {
+    return Vec3f((bb.min.x + bb.max.x) / 2,
                 (bb.min.y + bb.max.y) / 2,
                 (bb.min.z + bb.max.z) / 2);
 }
@@ -507,7 +504,7 @@ template <typename Object, typename BBoxFn>
 struct BBoxCentroid {
     BBoxFn bbox;
     BBoxCentroid(BBoxFn fn = BBoxFn()) : bbox(fn) {}
-    Vec3 operator ()(const Object& obj) const noexcept {
+    Vec3f operator ()(const Object& obj) const noexcept {
         return centroid(bbox(obj));
     }
 };
@@ -516,7 +513,7 @@ template <typename Object, typename BBoxFn>
 struct BBoxIntersect {
     BBoxFn bbox;
     BBoxIntersect(BBoxFn fn = BBoxFn()) : bbox(fn) {}
-    std::optional<float> operator ()(const Object& obj, const Vec3& origin, const Vec3& dir) const noexcept {
+    std::optional<float> operator ()(const Object& obj, const Vec3f& origin, const Vec3f& dir) const noexcept {
         return bbox(obj).intersect(origin, dir);
     }
 };
@@ -552,7 +549,7 @@ class BoundingVolumeHierarchy {
     };
 
     std::function<BoundingBox(const Object&)> bbox;
-    std::function<std::optional<float>(const Object&, const Vec3&, const Vec3&)> isect;
+    std::function<std::optional<float>(const Object&, const Vec3f&, const Vec3f&)> isect;
     std::unique_ptr<BVHNode> root;
 
     template <typename BBoxFn, typename CentroidFn = BBoxCentroid<Object, BBoxFn>>
@@ -560,7 +557,7 @@ class BoundingVolumeHierarchy {
         BBoxFn bbox;
         CentroidFn centroid;
         std::vector<Object> obj;
-        std::vector<Vec3> ctr;
+        std::vector<Vec3f> ctr;
         std::default_random_engine gen;
         Builder(BBoxFn bbox, CentroidFn centroid)
             : bbox(bbox), centroid(centroid), gen(std::random_device()()) { }
@@ -622,7 +619,7 @@ class BoundingVolumeHierarchy {
         }
     };
 
-    bool intersectNode(const BVHNode* node, const Vec3& orig, const Vec3& dir,
+    bool intersectNode(const BVHNode* node, const Vec3f& orig, const Vec3f& dir,
                        float& bestT, const Object*& bestObj) const {
         // Leaf?
         if (node->l == nullptr && node->r == nullptr) {
@@ -676,7 +673,7 @@ class BoundingVolumeHierarchy {
             visitOverlaps(*node.r, query, visitor);
     }
 
-    static double boxDistanceSquared(const BoundingBox& box, const Vec3& point) {
+    static double boxDistanceSquared(const BoundingBox& box, const Vec3f& point) {
         double distance = 0;
         for (int axis = 0; axis < 3; ++axis) {
             const double delta = std::max({double(box.min[axis]) - point[axis],
@@ -687,7 +684,7 @@ class BoundingVolumeHierarchy {
     }
 
     template <typename Distance>
-    void nearest(const BVHNode& node, const Vec3& point, double& best, const Distance& distance) const {
+    void nearest(const BVHNode& node, const Vec3f& point, double& best, const Distance& distance) const {
         for (const auto& object : node.c)
             best = std::min(best, distance(object, point));
         const BVHNode* first = node.l.get();
@@ -719,17 +716,17 @@ public:
     /// @param end Iterator after the last object
     /// @param bbox Callable with signature `BoundingBox (const Object&)` returning the
     /// bounding box of an object
-    /// @param centroid Callable with signature `Vec3 (const Object&)` returning the
+    /// @param centroid Callable with signature `Vec3f (const Object&)` returning the
     /// centroid of an object
     /// @param intersect Callable with signature 
-    /// `std::optional<float> (const Object& obj, const Vec3& origin, const Vec3& direction)`
+    /// `std::optional<float> (const Object& obj, const Vec3f& origin, const Vec3f& direction)`
     /// returning the closest intersection with `obj` (if one exists).
     template <typename Iterator, typename BBoxFn, typename CentroidFn, typename IntersectFn>
     BoundingVolumeHierarchy(Iterator begin, Iterator end, BBoxFn bbox,
                             CentroidFn centroid, IntersectFn intersect)
         : bbox([bbox](const Object& obj) { return bbox(obj); }),
           isect(
-            [intersect](const Object& obj, const Vec3& origin, const Vec3& dir) {
+            [intersect](const Object& obj, const Vec3f& origin, const Vec3f& dir) {
                 return intersect(obj, origin, dir);
             }) {
         const int n = std::distance(begin, end);
@@ -768,7 +765,7 @@ public:
     /// Return the minimum squared Euclidean distance, or infinity for an empty hierarchy.
     /// The distance callback takes an object and the query point.
     template <typename Distance>
-    double nearestDistanceSquared(const Vec3& point, const Distance& distance) const {
+    double nearestDistanceSquared(const Vec3f& point, const Distance& distance) const {
         double best = std::numeric_limits<double>::infinity();
         if (root)
             nearest(*root, point, best, distance);
@@ -781,7 +778,8 @@ public:
     /// @param tmax Maximum distance from the origin for an intersection to be found
     /// @return `std::nullopt` if there is no intersection, otherwise a pair consisting
     /// of the intersected object and the distance from the origin
-    std::optional<std::pair<const Object&, float>> intersect(const Vec3& origin, const Vec3& dir, float tmax = 1e12f) const {
+    std::optional<std::pair<const Object&, float>> intersect(const Vec3f& origin, const Vec3f& dir,
+                                                             float tmax = 1e12f) const {
         if (root == nullptr) return std::nullopt;
         if (!root->bb.intersect(origin, dir, tmax)) return std::nullopt;
         const Object* obj = nullptr;
@@ -898,7 +896,7 @@ template <typename Mesh> class MeshEdit;
 
 /// Cutting plane given by dot(normal, point) = offset.
 struct Plane {
-    Vec3 normal;
+    Vec3f normal;
     double offset = 0;
 };
 
@@ -930,13 +928,13 @@ public:
     /// Index of this triangle in its mesh.
     int index() const noexcept { return i; }
     /// @brief Return the first vertex of the triangle
-    const Vec3& v0() const noexcept;
+    const Vec3f& v0() const noexcept;
     /// @brief Return the second vertex of the triangle
-    const Vec3& v1() const noexcept;
+    const Vec3f& v1() const noexcept;
     /// @brief Return the third vertex of the triangle
-    const Vec3& v2() const noexcept;
+    const Vec3f& v2() const noexcept;
     /// @brief Return the `i`th vertex of the triangle
-    const Vec3& vertex(int i) const noexcept;
+    const Vec3f& vertex(int i) const noexcept;
 
     /// @brief Get the bounding box of this triangle
     inline BoundingBox bbox() const noexcept {
@@ -946,23 +944,23 @@ public:
     }
 
     /// @brief Get the centroid of this triangle
-    inline Vec3 centroid() const noexcept {
+    inline Vec3f centroid() const noexcept {
         return (v0() + v1() + v2()) / 3;
     }
 
     /// @brief Intersect a ray with this triangle
-    std::optional<float> intersect(const Vec3& origin, const Vec3& dir, float tmax = 1e12f) const {
+    std::optional<float> intersect(const Vec3f& origin, const Vec3f& dir, float tmax = 1e12f) const {
         // Möller–Trumbore
-        Vec3 e1 = v1() - v0();
-        Vec3 e2 = v2() - v0();
-        Vec3 p = cross(dir, e2);
+        Vec3f e1 = v1() - v0();
+        Vec3f e2 = v2() - v0();
+        Vec3f p = cross(dir, e2);
         float det = dot(e1, p);
         if (std::abs(det) < 1e-8f) return std::nullopt;  // parallel
         float invDet = 1.0f / det;
-        Vec3 t = origin - v0();
+        Vec3f t = origin - v0();
         float u = dot(t, p) * invDet;
         if (u < 0.0f || u > 1.0f) return std::nullopt;
-        Vec3 q = cross(t, e1);
+        Vec3f q = cross(t, e1);
         float v = dot(dir, q) * invDet;
         if (v < 0.0f || u + v > 1.0f) return std::nullopt;
         float tHit = dot(e2, q) * invDet;
@@ -973,25 +971,25 @@ public:
 
 /// @brief A basic triangle mesh, expandable to multiple vertex and triangle properties
 struct TriangleMesh {
-    /// @brief Array of vertex data - must always contain a `Vec3` `position` property
+    /// @brief Array of vertex data - must always contain a `Vec3f` `position` property
     DynamicAttributeSet vertices;
     /// @brief Array of triangle data - must always contain a `Vec3i` `indices` property
     DynamicAttributeSet triangles;
 
 private:
-    DynamicAttributeSet::PropArrayRef<Vec3> posData;
+    DynamicAttributeSet::PropArrayRef<Vec3f> posData;
     DynamicAttributeSet::PropArrayRef<Vec3i> idxData;
 
 public:
     /// Create an empty triangle mesh with position and triangle-index attributes.
     TriangleMesh() {
-        posData = vertices.addProperty<Vec3>("position");
+        posData = vertices.addProperty<Vec3f>("position");
         idxData = triangles.addProperty<Vec3i>("indices");
     }
 
     /// @brief Copy constructor
     TriangleMesh(const TriangleMesh& other) : vertices(other.vertices), triangles(other.triangles) {
-        posData = vertices.property<Vec3>("position");
+        posData = vertices.property<Vec3f>("position");
         idxData = triangles.property<Vec3i>("indices");
     }
 
@@ -1003,9 +1001,9 @@ public:
 
     /// Construct an indexed triangle mesh with checked indices.
     static HOTFISH_PUBLIC TriangleMesh fromTriangles(
-        std::span<const Vec3> positions, std::span<const Vec3i> triangles);
+        std::span<const Vec3f> positions, std::span<const Vec3i> triangles);
     /// Enclose noncoplanar points in a convex triangle mesh.
-    static HOTFISH_PUBLIC TriangleMesh convexHull(std::span<const Vec3> positions);
+    static HOTFISH_PUBLIC TriangleMesh convexHull(std::span<const Vec3f> positions);
     /// Get the triangle at the given index.
     Triangle triangle(int index) const { return Triangle(this, index); }
     /// Start an owning edit that produces a TriangleMesh.
@@ -1025,10 +1023,10 @@ public:
     int numTriangles() const noexcept { return triangles.size(); }
 
     /// @return A pointer to the array of vertex positions
-    const Vec3* positions() const noexcept {
+    const Vec3f* positions() const noexcept {
         if (!posData.belongsTo(vertices))
             const_cast<TriangleMesh*>(this)->posData =
-                const_cast<DynamicAttributeSet&>(vertices).property<Vec3>("position");
+                const_cast<DynamicAttributeSet&>(vertices).property<Vec3f>("position");
         return posData.data();
     }
     /// @return A pointer to the vertex indices corresponding to the corners
@@ -1039,8 +1037,8 @@ public:
         return idxData.data();
     }
     /// @return A pointer to the array of vertex positions
-    Vec3* positions() noexcept {
-        return const_cast<Vec3*>(const_cast<const TriangleMesh*>(this)->positions());
+    Vec3f* positions() noexcept {
+        return const_cast<Vec3f*>(const_cast<const TriangleMesh*>(this)->positions());
     }
     /// @return A pointer to the vertex indices corresponding to the corners
     Vec3i* indices() noexcept {
@@ -1051,10 +1049,10 @@ public:
     BoundingVolumeHierarchy<Triangle> boundingVolumeHierarchy() const;
 };
 
-inline const Vec3& Triangle::v0() const noexcept { return m->positions()[m->indices()[i].i0]; }
-inline const Vec3& Triangle::v1() const noexcept { return m->positions()[m->indices()[i].i1]; }
-inline const Vec3& Triangle::v2() const noexcept { return m->positions()[m->indices()[i].i2]; }
-inline const Vec3& Triangle::vertex(int j) const noexcept { return m->positions()[m->indices()[i][j]]; }
+inline const Vec3f& Triangle::v0() const noexcept { return m->positions()[m->indices()[i].i0]; }
+inline const Vec3f& Triangle::v1() const noexcept { return m->positions()[m->indices()[i].i1]; }
+inline const Vec3f& Triangle::v2() const noexcept { return m->positions()[m->indices()[i].i2]; }
+inline const Vec3f& Triangle::vertex(int j) const noexcept { return m->positions()[m->indices()[i][j]]; }
 
 /// A dense, uniformly spaced float32 signed distance grid. Distances are negative inside.
 class SignedDistanceField {
@@ -1062,26 +1060,26 @@ public:
     using Size = std::array<uint32_t, 3>;
     struct Sample {
         float distance;
-        Vec3 gradient;
+        Vec3f gradient;
     };
 
     /// Construct from samples in x-fastest order, with size in x, y, z order.
-    HOTFISH_PUBLIC SignedDistanceField(Vec3 origin, Size size, float voxelSize, std::vector<float> values);
+    HOTFISH_PUBLIC SignedDistanceField(Vec3f origin, Size size, float voxelSize, std::vector<float> values);
     /// Bake a closed, oriented solid. Padding reserves space for outward offsets in world units.
     static HOTFISH_PUBLIC SignedDistanceField fromMesh(const TriangleMesh& mesh, float voxelSize, float padding = 0);
     static HOTFISH_PUBLIC SignedDistanceField fromMesh(const PolygonMesh& mesh, float voxelSize, float padding = 0);
     /// Coordinates of grid sample (0, 0, 0).
-    const Vec3& origin() const noexcept { return first; }
+    const Vec3f& origin() const noexcept { return first; }
     const Size& size() const noexcept { return dimensions; }
     float voxelSize() const noexcept { return spacing; }
     std::span<const float> values() const noexcept { return samples; }
     /// Sample the trilinear interpolant and its gradient. Coordinates clamp to the grid.
-    HOTFISH_PUBLIC Sample sample(const Vec3& point) const;
+    HOTFISH_PUBLIC Sample sample(const Vec3f& point) const;
     /// Extract the given level. Positive offsets expand the solid. By default the level must fit inside the grid.
     HOTFISH_PUBLIC TriangleMesh toMesh(float offset = 0, bool allowOpen = false) const;
 
 private:
-    Vec3 first;
+    Vec3f first;
     Size dimensions;
     float spacing;
     std::vector<float> samples;
@@ -1126,13 +1124,13 @@ struct PolygonMeshData {
     std::vector<int> l2c_ofs;
 
 private:
-    DynamicAttributeSet::PropArrayRef<Vec3> positionData;
+    DynamicAttributeSet::PropArrayRef<Vec3f> positionData;
     DynamicAttributeSet::PropArrayRef<int> vertexData;
 
 public:
     /// Create empty polygon storage with position and corner-to-vertex attributes.
     PolygonMeshData() {
-        positionData = vertices.addProperty<Vec3>("position");
+        positionData = vertices.addProperty<Vec3f>("position");
         vertexData = corners.addProperty<int>("vertex");
         p2l_ofs.push_back(0);
         l2c_ofs.push_back(0);
@@ -1141,8 +1139,8 @@ public:
     /// @brief Initialize surface mesh data from a list of vertices and simple polygons
     /// @param v A list of vertices
     /// @param p A list of polygons, each of which is a list of vertex indices
-    PolygonMeshData(std::initializer_list<Vec3> v, std::initializer_list<std::initializer_list<int>> p) {
-        auto m_v_pos = positionData = vertices.addProperty<Vec3>("position");
+    PolygonMeshData(std::initializer_list<Vec3f> v, std::initializer_list<std::initializer_list<int>> p) {
+        auto m_v_pos = positionData = vertices.addProperty<Vec3f>("position");
         auto m_c_v = vertexData = corners.addProperty<int>("vertex");
         m_v_pos.insert(m_v_pos.begin(), v.begin(), v.end());
         p2l_ofs.push_back(0);
@@ -1176,15 +1174,15 @@ public:
     }
 
     /// @return A pointer to the array of vertex positions
-    const Vec3* positions() const noexcept {
+    const Vec3f* positions() const noexcept {
         if (!positionData.belongsTo(vertices))
             const_cast<PolygonMeshData*>(this)->positionData =
-                const_cast<DynamicAttributeSet&>(vertices).property<Vec3>("position");
+                const_cast<DynamicAttributeSet&>(vertices).property<Vec3f>("position");
         return positionData.data();
     }
     /// Writable vertex positions. Editing positions leaves connectivity intact.
-    Vec3* positions() noexcept {
-        return const_cast<Vec3*>(static_cast<const PolygonMeshData&>(*this).positions());
+    Vec3f* positions() noexcept {
+        return const_cast<Vec3f*>(static_cast<const PolygonMeshData&>(*this).positions());
     }
     /// @return A pointer to the vertex indices corresponding to the corners
     const int* c2v() const noexcept {
@@ -1224,7 +1222,7 @@ public:
     auto corners() const noexcept;
     /// @brief Get the position of the vertex
     /// @return The position of the vertex
-    Vec3 position() const noexcept;
+    Vec3f position() const noexcept;
 };
 
 /// @brief A surface mesh corner
@@ -1341,20 +1339,21 @@ public:
     BoundingBox bbox() const noexcept;
     /// @brief Gets the centroid of the polygon
     /// @return The centroid
-    Vec3 centroid() const noexcept;
+    Vec3f centroid() const noexcept;
     /// @brief Calculate the intersection of a ray with this polygon
     /// @param origin Origin of the ray
     /// @param dir Direction of the ray
     /// @param tmax Maximum distance for an intersection (in units of `dir`)
     /// @return A float `t` such that `origin + t * dir` intersects the polygon, or `std::nullopt`
     /// if no such `t` exists.
-    HOTFISH_PUBLIC std::optional<float> intersect(const Vec3& origin, const Vec3& dir, float tmax = 1e12) const noexcept;
+    HOTFISH_PUBLIC std::optional<float> intersect(const Vec3f& origin, const Vec3f& dir,
+                                                  float tmax = 1e12) const noexcept;
 };
 
 namespace {
 
 struct VertexFromVec3 {
-    void operator()(DynamicAttributeSet::ObjectRef obj, const Vec3& vec) {
+    void operator()(DynamicAttributeSet::ObjectRef obj, const Vec3f& vec) {
         obj.set("position", vec);
     }
 };
@@ -1428,7 +1427,7 @@ struct PolygonMesh : PolygonMeshData {
     /// @brief Construct a surface mesh from a list of vertices and simple polygons
     /// @param v The list of vertices
     /// @param p The list of polygons, each of which is a list of vertex indices
-    PolygonMesh(std::initializer_list<Vec3> v,
+    PolygonMesh(std::initializer_list<Vec3f> v,
                 std::initializer_list<std::initializer_list<int>> p)
         : PolygonMeshData(v, p) {
         rebuildConnectivity();
@@ -1436,7 +1435,7 @@ struct PolygonMesh : PolygonMeshData {
 
     /// Construct a surface from faces, each with an outer loop and optional inner loops.
     static HOTFISH_PUBLIC PolygonMesh fromLoops(
-        std::span<const Vec3> positions, std::span<const std::vector<std::vector<int>>> faces);
+        std::span<const Vec3f> positions, std::span<const std::vector<std::vector<int>>> faces);
     /// Triangulate with normals, UVs, material IDs, and a topology map across render seams.
     HOTFISH_PUBLIC TriangleMesh toTriangleMesh() const;
     /// Start an owning edit that produces a PolygonMesh.
@@ -1519,7 +1518,7 @@ struct PolygonMesh : PolygonMeshData {
     /// If the polygons array has a property `normal`, then this will be returned.
     /// Otherwise, the Newell normal of the polygon's outer loop will be used.
     /// @return A vector of unit-length normals, one for each polygon
-    HOTFISH_PUBLIC std::vector<Vec3> calculatePolygonNormals() const;
+    HOTFISH_PUBLIC std::vector<Vec3f> calculatePolygonNormals() const;
 
     /// @brief Calculates the normal for each vertex of the mesh
     ///
@@ -1527,7 +1526,7 @@ struct PolygonMesh : PolygonMeshData {
     /// Otherwise, the average of the incident polygons' normals (as per
     /// `calculatePolygonNormals`) will be used.
     /// @return A vector of unit-length normals, one for each vertex
-    HOTFISH_PUBLIC std::vector<Vec3> calculateVertexNormals() const;
+    HOTFISH_PUBLIC std::vector<Vec3f> calculateVertexNormals() const;
 
     /// @brief Calculates the normal for each corner of the mesh
     ///
@@ -1537,7 +1536,7 @@ struct PolygonMesh : PolygonMeshData {
     /// This method will respect the `Boolean` property `sharp` on edges and polygons,
     /// if it exists.
     /// @return A vector of unit-length normals, one for each corner
-    HOTFISH_PUBLIC std::vector<Vec3> calculateCornerNormals() const;
+    HOTFISH_PUBLIC std::vector<Vec3f> calculateCornerNormals() const;
 
     /// @brief Returns a bounding volume hierarchy for this mesh's polygons
     HOTFISH_PUBLIC BoundingVolumeHierarchy<Polygon> boundingVolumeHierarchy() const;
@@ -1556,7 +1555,7 @@ struct PolygonMesh : PolygonMeshData {
         auto s = mesh.polygons.addProperty<Boolean>("sharp");
         for (int i = 0; i < mesh.numPolygons(); ++ i)
             s[i] = true;
-        auto uv = mesh.corners.addProperty<Vec2>("texcoord");
+        auto uv = mesh.corners.addProperty<Vec2f>("texcoord");
         float t = 1.0f/8;
         uv.replace(0, {
             {3*t,1}, {3*t,6*t},{5*t,6*t},{5*t,1},    {5*t,2*t},{5*t,4*t},{3*t,4*t},{3*t,2*t},
@@ -1609,7 +1608,7 @@ struct PolygonMesh : PolygonMeshData {
         /// @brief Add a vertex
         /// @param p Vertex to add
         /// @return Reference to the newly-added vertex
-        Vertex addVertex(const Vec3& p) {
+        Vertex addVertex(const Vec3f& p) {
             auto v = mesh->vertices.append();
             v.set("position", p);
             mesh->v2c_ofs.push_back(
@@ -1799,7 +1798,7 @@ struct Subdivision {
     RowWeights vertexWeights;
 };
 
-/// Subdivide a mesh. Vertex and corner attributes of type float, double, Vec2, Vec3, or Vec4 are blended:
+/// Subdivide a mesh. Vertex and corner attributes of type float, double, Vec2f, Vec3f, or Vec4f are blended:
 /// vertex attributes, including positions, follow the subdivided surface, and corner attributes are
 /// interpolated as `smoothCornerAttributes` describes. Attributes of other types take the value of the
 /// vertex's or corner's heaviest source. Child polygons and loops copy their source polygon's attributes, and child
@@ -1811,7 +1810,7 @@ namespace detail {
     HOTFISH_PUBLIC TriangleMesh editBoolean(const TriangleMesh& left, const PolygonMesh& right, BooleanOp op);
     HOTFISH_PUBLIC PolygonMesh transformMesh(const PolygonMesh&, const Mat4f&);
     HOTFISH_PUBLIC TriangleMesh transformMesh(const TriangleMesh&, const Mat4f&);
-    HOTFISH_PUBLIC Mat4f meshRotation(const Vec3& axis, float radians);
+    HOTFISH_PUBLIC Mat4f meshRotation(const Vec3f& axis, float radians);
     HOTFISH_PUBLIC PolygonMesh flipMesh(const PolygonMesh&);
     HOTFISH_PUBLIC TriangleMesh flipMesh(const TriangleMesh&);
     HOTFISH_PUBLIC PolygonMesh orientMesh(const PolygonMesh&);
@@ -1864,19 +1863,19 @@ public:
     [[nodiscard]] MeshEdit transform(const Mat4f& matrix) const {
         return MeshEdit(detail::transformMesh(current(), matrix));
     }
-    [[nodiscard]] MeshEdit translate(const Vec3& offset) const {
+    [[nodiscard]] MeshEdit translate(const Vec3f& offset) const {
         return transform(linalg::translate(Mat4f::I(), offset.x, offset.y, offset.z));
     }
-    [[nodiscard]] MeshEdit rotate(const Vec3& axis, float radians) const {
+    [[nodiscard]] MeshEdit rotate(const Vec3f& axis, float radians) const {
         return transform(detail::meshRotation(axis, radians));
     }
-    [[nodiscard]] MeshEdit scale(const Vec3& factors) const {
+    [[nodiscard]] MeshEdit scale(const Vec3f& factors) const {
         auto matrix = Mat4f::I();
         for (int i = 0; i < 3; ++i)
             matrix[i][i] = factors[i];
         return transform(matrix);
     }
-    [[nodiscard]] MeshEdit scale(float factor) const { return scale(Vec3(factor)); }
+    [[nodiscard]] MeshEdit scale(float factor) const { return scale(Vec3f(factor)); }
     /// Reverse face winding and its authored orientation attributes.
     [[nodiscard]] MeshEdit flipOrientation() const { return MeshEdit(detail::flipMesh(current())); }
     /// Orient closed shells, including cavity boundaries.
@@ -2011,7 +2010,7 @@ inline auto Vertex::corners() const noexcept {
     return mapRange(b, e, [mesh](int i) { return Corner(mesh, mesh->v2c_idx[i]); });
 }
 
-inline Vec3 Vertex::position() const noexcept { return m->positions()[v]; }
+inline Vec3f Vertex::position() const noexcept { return m->positions()[v]; }
 inline Vertex Corner::vertex() const noexcept { return Vertex(m, m->c2v()[c]); }
 inline Corner Corner::next() const noexcept { return Corner(m, m->c_next[c]); }
 inline Corner Corner::prev() const noexcept { return Corner(m, m->c_prev[c]); }
@@ -2092,8 +2091,8 @@ inline BoundingBox Polygon::bbox() const noexcept {
     return bb;
 }
 
-inline Vec3 Polygon::centroid() const noexcept {
-    auto ctr = Vec3(0);
+inline Vec3f Polygon::centroid() const noexcept {
+    auto ctr = Vec3f(0);
     int n = 0;
     for (auto c : corners()) {
         ctr += c.vertex().position();
@@ -2103,7 +2102,7 @@ inline Vec3 Polygon::centroid() const noexcept {
 }
 
 inline TriangleMesh::TriangleMesh(const PolygonMesh& mesh) {
-    posData = vertices.addProperty<Vec3>("position");
+    posData = vertices.addProperty<Vec3f>("position");
     idxData = triangles.addProperty<Vec3i>("indices");
     auto [tri, pi] = mesh.triangulate();
     auto ci = triangles.addProperty<Vec3i>("cornerIndices");
@@ -2124,7 +2123,7 @@ inline BoundingVolumeHierarchy<Triangle> TriangleMesh::boundingVolumeHierarchy()
         allTris.begin(), allTris.end(),
         [](const Triangle& p) { return p.bbox(); },
         [](const Triangle& p) { return p.centroid(); },
-        [](const Triangle& p, const Vec3& origin, const Vec3& dir) {
+        [](const Triangle& p, const Vec3f& origin, const Vec3f& dir) {
             return p.intersect(origin, dir);
         });
 }

@@ -17,19 +17,19 @@ using namespace hotfish::geom;
 
 // Returns true if segment AB intersects (passes through or touches) convex
 // polygon poly[] (CCW order)
-static bool segment_intersects_convex(const Vec2& A, const Vec2& B,
-                                      const std::vector<Vec2>& poly,
+static bool segment_intersects_convex(const Vec2f& A, const Vec2f& B,
+                                      const std::vector<Vec2f>& poly,
                                       double eps = 1e-12) {
     // Liang–Barsky style parametric clipping for convex polygons
-    Vec2 d = {B.x - A.x, B.y - A.y};
+    Vec2f d = {B.x - A.x, B.y - A.y};
     double tmin = 0.0, tmax = 1.0;
 
     const int n = (int)poly.size();
     for (int i = 0; i < n; ++i) {
-        const Vec2& P = poly[i];
-        const Vec2& Q = poly[(i + 1) % n];
-        Vec2 edge = {Q.x - P.x, Q.y - P.y};
-        Vec2 normal = {edge.y, -edge.x};  // outward for CCW polygon
+        const Vec2f& P = poly[i];
+        const Vec2f& Q = poly[(i + 1) % n];
+        Vec2f edge = {Q.x - P.x, Q.y - P.y};
+        Vec2f normal = {edge.y, -edge.x};  // outward for CCW polygon
         double num = (P.x - A.x) * normal.x + (P.y - A.y) * normal.y;
         double den = d.x * normal.x + d.y * normal.y;
 
@@ -51,7 +51,7 @@ static bool segment_intersects_convex(const Vec2& A, const Vec2& B,
            eps;  // some portion of AB is inside the convex polygon
 }
 
-static PolygonMesh shiftedCube(Vec3 offset) {
+static PolygonMesh shiftedCube(Vec3f offset) {
     auto mesh = PolygonMesh::cuboid();
     for (int i = 0; i < mesh.numVertices(); ++i)
         mesh.positions()[i] += offset;
@@ -81,7 +81,7 @@ int main() {
         expect(std::abs(signedVolume((triangles.edit() & b).finish()) - 0.5) < 1e-6);
         const auto chained = ((triangles.edit() | b) - b.toTriangleMesh()).finish();
         expect(std::abs(signedVolume(chained) - 0.5) < 1e-6);
-        expect(chained.vertices.attributeIsType<Vec2>("texcoord"));
+        expect(chained.vertices.attributeIsType<Vec2f>("texcoord"));
         expect(chained.vertices.attributeIsType<int>("topology_vertex"));
         expect(std::abs(signedVolume(a.toTriangleMesh()) - 1.0) < 1e-6);
     };
@@ -94,7 +94,7 @@ int main() {
         expect(std::abs(signedVolume((touching.edit() - adjacent).finish()) - 1.0) < 1e-6);
         expect((cube.edit() & adjacent).finish().numPolygons() == 0_i);
         expect((cube.edit() - cube).finish().numPolygons() == 0_i);
-        for (const Vec3 offset : {Vec3{1, 1, 0}, Vec3{1, 1, 1}, Vec3{2, 0, 0}}) {
+        for (const Vec3f offset : {Vec3f{1, 1, 0}, Vec3f{1, 1, 1}, Vec3f{2, 0, 0}}) {
             const auto disjoint = (cube.edit() | shiftedCube(offset)).finish();
             expect(std::abs(signedVolume(disjoint.toTriangleMesh()) - 2.0) < 1e-6);
         }
@@ -188,7 +188,7 @@ int main() {
         expect(rows.size() == mesh.numVertices());
         for (int v = 0; v < rows.size(); ++v) {
             float total = 0;
-            Vec3 rebuilt;
+            Vec3f rebuilt;
             for (int k = rows.offsets[v]; k < rows.offsets[v + 1]; ++k) {
                 total += rows.weights[k];
                 auto term = cube.positions()[rows.sources[k]];
@@ -250,7 +250,7 @@ int main() {
         const auto* last = bilinear.positions() + 8; // the face point
         expect(last->x == 0.5_f && last->y == 0.5_f);
         expect(throws<std::invalid_argument>([] {
-            const std::vector<Vec3> points{{0, 0, 0}, {3, 0, 0}, {3, 3, 0}, {0, 3, 0},
+            const std::vector<Vec3f> points{{0, 0, 0}, {3, 0, 0}, {3, 3, 0}, {0, 3, 0},
                                            {1, 1, 0}, {1, 2, 0}, {2, 2, 0}, {2, 1, 0}};
             const std::vector<std::vector<std::vector<int>>> faces{{{0, 1, 2, 3}, {4, 5, 6, 7}}};
             (void)subdivideMesh(PolygonMesh::fromLoops(points, faces));
@@ -265,14 +265,14 @@ int main() {
         auto grid = PolygonMesh({{0, 0, 0}, {1, 0, 0}, {2, 0, 0}, {0, 1, 0}, {1, 1, 0}, {2, 1, 0},
                                  {0, 2, 0}, {1, 2, 0}, {2, 2, 0}},
                                 {{0, 1, 4, 3}, {1, 2, 5, 4}, {3, 4, 7, 6}, {4, 5, 8, 7}});
-        auto uv = grid.corners.addProperty<Vec2>("texcoord");
+        auto uv = grid.corners.addProperty<Vec2f>("texcoord");
         auto tag = grid.corners.addProperty<int>("tag");
         auto id = grid.vertices.addProperty<int>("id");
         auto material = grid.polygons.addProperty<int>("material");
         auto sharp = grid.edges.addProperty<Boolean>("sharp");
         for (int c = 0; c < grid.numCorners(); ++c) {
             const auto p = grid.positions()[grid.c2v()[c]];
-            uv[c] = grid.c2v()[c] == 4 ? Vec2(0.6f, 0.5f) : Vec2(p.x / 2, p.y / 2);
+            uv[c] = grid.c2v()[c] == 4 ? Vec2f(0.6f, 0.5f) : Vec2f(p.x / 2, p.y / 2);
             tag[c] = 100 + c;
         }
         for (int v = 0; v < grid.numVertices(); ++v) id[v] = v;
@@ -280,8 +280,8 @@ int main() {
         sharp[grid.c2e[0]] = true; // the boundary edge from vertex 0 to vertex 1
 
         auto centerUvs = [](const PolygonMesh& mesh) {
-            std::vector<Vec2> result;
-            const auto* values = mesh.corners.data<Vec2>("texcoord");
+            std::vector<Vec2f> result;
+            const auto* values = mesh.corners.data<Vec2f>("texcoord");
             for (int c = 0; c < mesh.numCorners(); ++c)
                 if (mesh.c2v()[c] == 4) result.push_back(values[c]);
             return result;
@@ -318,7 +318,7 @@ int main() {
             // The children of the sharp edge run from vertices 0 and 1 to the edge's midpoint.
             const int c = smooth.e2c_first[e];
             auto onSource = [&](int v) {
-                return v == 0 || v == 1 || (smooth.positions()[v] - Vec3(0.5f, 0, 0)).norm() < 1e-6f;
+                return v == 0 || v == 1 || (smooth.positions()[v] - Vec3f(0.5f, 0, 0)).norm() < 1e-6f;
             };
             expect(onSource(smooth.c2v()[c]) && onSource(smooth.c2v()[smooth.c_next[c]]));
         }
@@ -328,7 +328,7 @@ int main() {
     "small_faces_triangulate_fully"_test = [] {
         // A quad and a concave L, at scales down to a tenth of a millimeter in meters.
         for (const float scale : {1.0f, 1e-2f, 1e-4f}) {
-            std::vector<Vec3> points{{0, 0, 0}, {1, 0, 0}, {1, 1, 0}, {0, 1, 0},
+            std::vector<Vec3f> points{{0, 0, 0}, {1, 0, 0}, {1, 1, 0}, {0, 1, 0},
                                      {2, 0, 0}, {4, 0, 0}, {4, 1, 0}, {3, 1, 0}, {3, 2, 0}, {2, 2, 0}};
             for (auto& p : points) p *= scale;
             const std::vector<std::vector<std::vector<int>>> faces{{{0, 1, 2, 3}}, {{4, 5, 6, 7, 8, 9}}};
@@ -368,8 +368,8 @@ int main() {
         std::array<BoundingBox, ids.size()> boxes;
         auto bounds = [](float min, float max) {
             BoundingBox result;
-            result |= Vec3(min, 0, 0);
-            result |= Vec3(max, 1, 1);
+            result |= Vec3f(min, 0, 0);
+            result |= Vec3f(max, 1, 1);
             return result;
         };
         for (auto i : ids)
@@ -388,7 +388,7 @@ int main() {
         boxes[2] = bounds(16, 17);
         moved.refit();
         expect(overlapping(moved) == std::vector<int>({0, 1, 3}));
-        const auto rayHit = moved.intersect(Vec3(-1, 0.5f, 0.5f), Vec3(1, 0, 0));
+        const auto rayHit = moved.intersect(Vec3f(-1, 0.5f, 0.5f), Vec3f(1, 0, 0));
         expect(rayHit && rayHit->first == 1);
     };
 
@@ -396,11 +396,11 @@ int main() {
         // Use PolygonMesh which initializes vertex property "position"
         PolygonMesh mesh;
         auto mut = mesh.beginEdit();
-        auto v0 = mut.addVertex(Vec3{1.0f, 2.0f, 3.0f});
-        auto v1 = mut.addVertex(Vec3{4.0f, 5.0f, 6.0f});
+        auto v0 = mut.addVertex(Vec3f{1.0f, 2.0f, 3.0f});
+        auto v1 = mut.addVertex(Vec3f{4.0f, 5.0f, 6.0f});
         expect(mesh.numVertices() == 2_i) << "wrong number of vertices";
 
-        const Vec3* data = mesh.vertices.data<Vec3>("position");
+        const Vec3f* data = mesh.vertices.data<Vec3f>("position");
         expect(data != nullptr) << "mesh vertices have no position attribute";
         expect(data[0].x == 1.0_f) << "mesh vertices set incorrectly";
         expect(data[1].z == 6.0_f) << "mesh vertices set incorrectly";
@@ -408,17 +408,17 @@ int main() {
         // resize vertices via mutator
         {
             auto mut2 = mesh.beginEdit();
-            mut2.addVertex(Vec3{0, 0, 0});
+            mut2.addVertex(Vec3f{0, 0, 0});
         }
         expect(mesh.numVertices() == 3_i) << "resized mesh has wrong number of vertices";
     };
 
     "add_vertices_and_append"_test = [] {
         hotfish::DynamicAttributeSet da;
-        da.addProperty<Vec3>("position");
+        da.addProperty<Vec3f>("position");
 
         // addVertices from a vector
-        std::vector<Vec3> verts = {Vec3{0, 0, 0}, Vec3{1, 0, 0}, Vec3{2, 2, 1}};
+        std::vector<Vec3f> verts = {Vec3f{0, 0, 0}, Vec3f{1, 0, 0}, Vec3f{2, 2, 1}};
         // use Mutator::addVertex repeatedly to avoid templated insert
         PolygonMesh mesh;
         {
@@ -460,9 +460,9 @@ int main() {
         PolygonMesh mesh;
         {
             auto mut = mesh.beginEdit();
-            mut.addVertex(Vec3{0, 0, 0});
-            mut.addVertex(Vec3{1, 0, 0});
-            mut.addVertex(Vec3{0, 1, 0});
+            mut.addVertex(Vec3f{0, 0, 0});
+            mut.addVertex(Vec3f{1, 0, 0});
+            mut.addVertex(Vec3f{0, 1, 0});
             mut.addPoly(0, 1, 2);
         }
         auto [tris, pis] = mesh.triangulate();
@@ -473,10 +473,10 @@ int main() {
         PolygonMesh mesh;
         {
             auto mut = mesh.beginEdit();
-            mut.addVertex(Vec3{0, 0, 0});
-            mut.addVertex(Vec3{1, 0, 0});
-            mut.addVertex(Vec3{1, 1, 0});
-            mut.addVertex(Vec3{0, 1, 0});
+            mut.addVertex(Vec3f{0, 0, 0});
+            mut.addVertex(Vec3f{1, 0, 0});
+            mut.addVertex(Vec3f{1, 1, 0});
+            mut.addVertex(Vec3f{0, 1, 0});
             mut.addPoly(0, 1, 2, 3);
         }
         auto [tris, pis] = mesh.triangulate();
@@ -496,11 +496,11 @@ int main() {
         PolygonMesh mesh;
         {
             auto mut = mesh.beginEdit();
-            mut.addVertex(Vec3{0, 0, 0});     // 0
-            mut.addVertex(Vec3{2, 0, 0});     // 1
-            mut.addVertex(Vec3{2, 1, 0});     // 2
-            mut.addVertex(Vec3{1, 0.5f, 0});  // 3 (indent)
-            mut.addVertex(Vec3{0, 1, 0});     // 4
+            mut.addVertex(Vec3f{0, 0, 0});     // 0
+            mut.addVertex(Vec3f{2, 0, 0});     // 1
+            mut.addVertex(Vec3f{2, 1, 0});     // 2
+            mut.addVertex(Vec3f{1, 0.5f, 0});  // 3 (indent)
+            mut.addVertex(Vec3f{0, 1, 0});     // 4
             mut.addPoly(0, 1, 2, 3, 4);
         }
         auto [tris, pis] = mesh.triangulate();
@@ -517,14 +517,14 @@ int main() {
 
     "triangulate_with_hole"_test = [] {
         PolygonMeshData data;
-        data.vertices.append().set<Vec3>("position", Vec3{-1, -1, 0});
-        data.vertices.append().set<Vec3>("position", Vec3{1, -1, 0});
-        data.vertices.append().set<Vec3>("position", Vec3{1, 1, 0});
-        data.vertices.append().set<Vec3>("position", Vec3{-1, 1, 0});
-        data.vertices.append().set<Vec3>("position", Vec3{-0.25f, -0.25f, 0});
-        data.vertices.append().set<Vec3>("position", Vec3{0.25f, -0.25f, 0});
-        data.vertices.append().set<Vec3>("position", Vec3{0.25f, 0.25f, 0});
-        data.vertices.append().set<Vec3>("position", Vec3{-0.25f, 0.25f, 0});
+        data.vertices.append().set<Vec3f>("position", Vec3f{-1, -1, 0});
+        data.vertices.append().set<Vec3f>("position", Vec3f{1, -1, 0});
+        data.vertices.append().set<Vec3f>("position", Vec3f{1, 1, 0});
+        data.vertices.append().set<Vec3f>("position", Vec3f{-1, 1, 0});
+        data.vertices.append().set<Vec3f>("position", Vec3f{-0.25f, -0.25f, 0});
+        data.vertices.append().set<Vec3f>("position", Vec3f{0.25f, -0.25f, 0});
+        data.vertices.append().set<Vec3f>("position", Vec3f{0.25f, 0.25f, 0});
+        data.vertices.append().set<Vec3f>("position", Vec3f{-0.25f, 0.25f, 0});
 
         data.corners.append().set("vertex", 0);
         data.corners.append().set("vertex", 1);
@@ -547,7 +547,7 @@ int main() {
         // ensure hole vertices are not used as part of outer fill (they should
         // be used in triangulation but not as outer boundary) (exploit the fact
         // that everything is in the Z=0 plane to make it easier)
-        auto inner_poly = std::vector<Vec2>({{-0.25f, -0.25f},
+        auto inner_poly = std::vector<Vec2f>({{-0.25f, -0.25f},
                                              {0.25f, -0.25f},
                                              {0.25f, 0.25f},
                                              {-0.25f, 0.25f}});
@@ -589,7 +589,7 @@ int main() {
             e.addLoop(m2.poly(0), { 10,9,8,11 });
         }
         auto [t2, p2] = m2.triangulate();
-        auto inner_poly = std::vector<Vec2>({{0.0f, 0.8f},
+        auto inner_poly = std::vector<Vec2f>({{0.0f, 0.8f},
                                              {0.4f, 0.0f},
                                              {0.0f, -0.8f},
                                              {-0.4f, 0.0f}});
@@ -633,8 +633,8 @@ int main() {
 
         // ray straight down from z=1 through (0.5,0.5)
         {
-            Vec3 origin{0.5f, 0.5f, 1.0f};
-            Vec3 dir{0.0f, 0.0f, -1.0f};
+            Vec3f origin{0.5f, 0.5f, 1.0f};
+            Vec3f dir{0.0f, 0.0f, -1.0f};
 
             auto t = poly.intersect(origin, dir, 100.0f);
             expect((bool)t) << "expected hit on simple quad";
@@ -644,8 +644,8 @@ int main() {
 
         // 2) miss: above (1.5, 0.5) -> outside quad
         {
-            Vec3 origin{1.5f, 0.5f, 1.0f};
-            Vec3 dir{0.0f, 0.0f, -1.0f};
+            Vec3f origin{1.5f, 0.5f, 1.0f};
+            Vec3f dir{0.0f, 0.0f, -1.0f};
             auto t = poly.intersect(origin, dir, 100.0f);
             expect(!t) << "ray should have missed polygon";
         }
@@ -675,8 +675,8 @@ int main() {
 
         // 3a) ray through outer region (e.g. 0.8,0) should hit
         {
-            Vec3 origin{0.8f, 0.0f, 2.0f};
-            Vec3 dir{0.0f, 0.0f, -1.0f};
+            Vec3f origin{0.8f, 0.0f, 2.0f};
+            Vec3f dir{0.0f, 0.0f, -1.0f};
             auto t = holePoly.intersect(origin, dir, 100.0f);
             expect(t.has_value()) << "expected hit on polygon outside the hole";
             expect(std::abs(t.value() - 2.0f) < 1e-5f);
@@ -684,16 +684,16 @@ int main() {
 
         // 3b) ray through the hole center (0,0) should NOT hit
         {
-            Vec3 origin{0.0f, 0.0f, 2.0f};
-            Vec3 dir{0.0f, 0.0f, -1.0f};
+            Vec3f origin{0.0f, 0.0f, 2.0f};
+            Vec3f dir{0.0f, 0.0f, -1.0f};
             auto t = holePoly.intersect(origin, dir, 100.0f);
             expect(!t) << "ray through hole should have been rejected";
         }
 
         // 4) backface / wrong side: same quad as (1), but shoot up
         // {
-        //     Vec3 origin{0.5f, 0.5f, -1.0f};
-        //     Vec3 dir{0.0f, 0.0f, 1.0f};
+        //     Vec3f origin{0.5f, 0.5f, -1.0f};
+        //     Vec3f dir{0.0f, 0.0f, 1.0f};
         //     auto t = poly.intersect(origin, dir, 100.0f);
         //     expect(!t) << "ray from back side should not hit with current "
         //                   "implementation";
@@ -702,15 +702,15 @@ int main() {
 
         // 5) skewed ray: start off to the side, aim at the quad
         {
-            Vec3 origin{-1.0f, 0.5f, 1.0f};
+            Vec3f origin{-1.0f, 0.5f, 1.0f};
             // aim at point (0.5,0.5,0)
-            Vec3 target{0.5f, 0.5f, 0.0f};
-            Vec3 dir = normalize(target - origin);
+            Vec3f target{0.5f, 0.5f, 0.0f};
+            Vec3f dir = normalize(target - origin);
 
             auto t = poly.intersect(origin, dir, 100.0f);
             expect(t.has_value()) << "skewed ray should hit";
             // check that hit is near z=0
-            Vec3 hit = origin + dir * t.value();
+            Vec3f hit = origin + dir * t.value();
             expect(std::abs(hit.z) < 1e-4f)
                 << "skewed ray hit should lie on polygon plane, got z="
                 << hit.z;
