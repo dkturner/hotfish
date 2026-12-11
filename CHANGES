@@ -22,12 +22,27 @@ Tensor
 - Fixed programs over more than about 4.2 million elements on devices that
   allow only 65,535 workgroups per dispatch dimension.
 - Fixed as_tensorflow callables with a single output on the host bridge.
+- A stack of expressions compiles to one invocation per row, which computes
+  the work its components share once.
 
 Scene
 
 - Added skin poses loaded from Blender actions and pose assets and from glTF
   animations, with Rig.apply_pose, Rig.blend_poses, and Rig.reset_pose to
-  move between them. Blender bone constraints such as IK are not evaluated.
+  move between them.
+- Added skin constraints: inverse kinematics, with locked axes, stiffness and
+  limits, and Copy Rotation. The Blender loader reads IK and Copy Rotation
+  bone constraints that target bones of the same armature, and applies them
+  to the poses it loads. Other constraints, and IK pole targets, rotation
+  goals, stretching and partial influence, are ignored. Redundant IK chains
+  can settle a few degrees from Blender's solution.
+- Added Skin::applyConstraints and Rig::applyConstraints (Rig.apply_constraints
+  in Python) to apply constraints to a pose.
+- Added kinematics.hpp, which evaluates constraints with any scalar type, and
+  GpuRigSolver in rig_solver.hpp, which evaluates them for batches of poses
+  on the GPU and can skin a rig from the result.
+- scenegraph.hpp no longer includes tensor.hpp. Include it to pass tensors to
+  Rig::record or to use Rig::poseView.
 - The Blender loader drops geometry hidden by vertex group Mask modifiers,
   and bakes relative shape keys into meshes at their saved values.
 - The Blender loader bakes Subdivision Surface modifiers into meshes at their
@@ -47,6 +62,15 @@ Geometry
   weights over the source vertices.
 - Fixed triangulation that dropped triangles from small polygons, such as
   finely subdivided faces of a model in meters.
+
+Linear algebra
+
+- Added Vec2, Vec3, Vec4, Mat3, and Mat4 templates over any scalar type, with
+  dot, cross, conj, and qrot. Vec2f, Vec3f, Vec4f, Mat3f, and Mat4f derive
+  from them and keep their layout and operations. Code that uses both the
+  linalg and geom namespaces may need to qualify Vec2, Vec3, and Vec4.
+- Fixed the quaternion product of two Vec4f, and qrot, which used it. qrot
+  expects a unit quaternion.
 
 1.2.0
 -----

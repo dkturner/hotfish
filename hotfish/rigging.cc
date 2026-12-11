@@ -3,6 +3,8 @@
 
 #include "rendergraph_build.hpp"
 
+#include <hotfish/tensor.hpp>
+
 #include <algorithm>
 #include <bit>
 #include <cmath>
@@ -214,14 +216,14 @@ class FrameRig final : public Rig {
 public:
     FrameRig(RenderResources& resources, const RenderGraphBuildData::RigBuild& build,
              const std::vector<BufferRegionRef>& refs)
-        : skin(build.skin), device(resources.rg->ownerDevice()),
-          poseBuffers(frameBuffers(*resources.rg, skin->joints.size() * sizeof(JointPose),
+        : definition(build.skin), device(resources.rg->ownerDevice()),
+          poseBuffers(frameBuffers(*resources.rg, definition->joints.size() * sizeof(JointPose),
                              BufferUsageFlag::Storage | BufferUsageFlag::Shared)),
           animation(device, poseBuffers),
-          transforms(frameBuffers(*resources.rg, skin->joints.size() * sizeof(Skin::Matrix))),
-          palettes(frameBuffers(*resources.rg, skin->joints.size() * sizeof(Skin::Matrix))) {
+          transforms(frameBuffers(*resources.rg, definition->joints.size() * sizeof(Skin::Matrix))),
+          palettes(frameBuffers(*resources.rg, definition->joints.size() * sizeof(Skin::Matrix))) {
         std::vector<JointData> hostJoints;
-        for (const auto& joint : skin->joints) {
+        for (const auto& joint : definition->joints) {
             hostJoints.push_back({joint.parentTransform, joint.inverseBind, {joint.parent}});
             cpuPose.push_back(joint.restPose);
         }
@@ -232,19 +234,20 @@ public:
         skinPipeline = resources.rg->addComputePipeline(Shader(rig_skin_comp_spv_data, rig_skin_comp_spv_size),
                                                          skinBindings, sizeof(uint32_t));
         for (const auto& primitive : build.primitives)
-            primitives.emplace_back(resources, primitive, refs, skin->joints.size());
+            primitives.emplace_back(resources, primitive, refs, definition->joints.size());
         for (size_t slot = 0; slot < poseBuffers.size(); ++slot) {
             poseBuffers[slot].buffer->setData(poseBuffers[slot].byteOffset, cpuPose.begin(), cpuPose.end());
             dispatch(slot, poseBuffers[slot], [&](const auto& command) { device->dispatch(command); });
         }
     }
 
-    std::span<const Skin::Joint> joints() const override { return skin->joints; }
+    std::span<const Skin::Joint> joints() const override { return definition->joints; }
     JointPose jointPose(uint32_t joint) const override { return cpuPose.at(joint); }
     void setJointPose(uint32_t joint, const JointPose& pose) override { cpuPose.at(joint) = pose; }
     std::span<const Skin::Pose> poses() const override {
-        return skin->poses ? std::span<const Skin::Pose>(*skin->poses) : std::span<const Skin::Pose>();
+        return definition->poses ? std::span<const Skin::Pose>(*definition->poses) : std::span<const Skin::Pose>();
     }
+    const Skin& skin() const override { return *definition; }
     Animation& poseAnimation() override { return animation; }
 
     void record(DrawContext& frame, bool uploadPose) override {
@@ -280,7 +283,7 @@ public:
     }
 
 private:
-    std::shared_ptr<const Skin> skin;
+    std::shared_ptr<const Skin> definition;
     Device* device;
     std::vector<JointPose> cpuPose;
     std::vector<BufferRegion> poseBuffers;
@@ -294,8 +297,8 @@ private:
         const std::array poseBindings{
             ComputeBinding{pose, Access::read}, ComputeBinding{skeleton, Access::read},
             ComputeBinding{transforms[slot], Access::write}, ComputeBinding{palettes[slot], Access::write}};
-        submit(ComputeDispatch{posePipeline, poseBindings, std::as_bytes(std::span(skin->sceneToMesh)),
-                               groups(skin->joints.size())});
+        submit(ComputeDispatch{posePipeline, poseBindings, std::as_bytes(std::span(definition->sceneToMesh)),
+                               groups(definition->joints.size())});
         for (const auto& primitive : primitives) {
             const std::array bindings{
                 ComputeBinding{primitive.rest, Access::read}, ComputeBinding{primitive.influences, Access::read},

@@ -1692,6 +1692,37 @@ struct Program::Impl {
         stages.push_back(scatter.finish(instructions[step.b].layout));
     }
 
+    // The components of an expression made by stack(), in order: a sum of inserts that fill each index of
+    // its last axis once. Returns nothing for any other expression.
+    std::optional<std::vector<size_t>> stackedComponents(size_t id) const {
+        const auto& top = instructions[id];
+        if (top.layout.shape.empty() || isDynamic(top.layout.shape.back()))
+            return std::nullopt;
+        const auto axis = uint32_t(top.layout.shape.size() - 1);
+        std::vector<size_t> components(top.layout.shape.back(), std::numeric_limits<size_t>::max());
+        size_t filled = 0;
+        std::vector<size_t> pending{id};
+        while (!pending.empty()) {
+            const auto& step = instructions[pending.back()];
+            pending.pop_back();
+            if (step.layout.shape != top.layout.shape)
+                return std::nullopt;
+            if (step.kind == Kind::binary && step.op == Op::add) {
+                pending.push_back(step.a);
+                pending.push_back(step.b);
+            } else if (step.kind == Kind::insert && step.axis == axis &&
+                       components.at(step.index) == std::numeric_limits<size_t>::max()) {
+                components[step.index] = step.a;
+                ++filled;
+            } else {
+                return std::nullopt;
+            }
+        }
+        if (filled != components.size())
+            return std::nullopt;
+        return components;
+    }
+
     void emitStages(ResourceGroup& owner) {
         resources = owner.addResourceGroup();
         for (auto& step : instructions) {
@@ -1715,13 +1746,19 @@ struct Program::Impl {
             }
         }
 
-        // Outputs with equal domains share a dispatch and the values emitted in its main block.
+        // Outputs with equal domains share a dispatch and the values emitted in its main block. An output
+        // made by stack() is written a row at a time, so that its components share the work they have in
+        // common: its domain is the shape of one component.
+        std::vector<std::optional<std::vector<size_t>>> rows;
+        for (const auto output : outputs)
+            rows.push_back(stackedComponents(output));
+        auto domain = [&](size_t output) -> const Layout& {
+            return instructions[rows[output] ? rows[output]->front() : outputs[output]].layout;
+        };
         std::vector<std::vector<size_t>> groups;
         for (size_t i = 0; i < outputs.size(); ++i) {
-            const auto& shape = instructions[outputs[i]].layout.shape;
-            auto group = std::ranges::find_if(groups, [&](const auto& group) {
-                return instructions[outputs[group.front()]].layout.shape == shape;
-            });
+            const auto& shape = domain(i).shape;
+            auto group = std::ranges::find_if(groups, [&](const auto& group) { return domain(group.front()).shape == shape; });
             if (group == groups.end())
                 groups.push_back({i});
             else
@@ -1733,11 +1770,20 @@ struct Program::Impl {
             for (auto output : group) {
                 auto id = outputs[output];
                 const auto type = instructions[id].type;
-                auto value = emitter.emit(id, "i", scope);
                 auto buffer = emitter.buffer(inputBuffers + output, type, ComputeAccess::write);
-                emitter.line(scope, buffer + "[i] = " + (type == DType::float16 ? "float16_t(" + value + ")" : value) + ";");
+                auto store = [&](const std::string& index, const std::string& value) {
+                    emitter.line(scope, buffer + "[" + index + "] = " +
+                                        (type == DType::float16 ? "float16_t(" + value + ")" : value) + ";");
+                };
+                if (!rows[output]) {
+                    store("i", emitter.emit(id, "i", scope));
+                    continue;
+                }
+                const auto& components = *rows[output];
+                for (size_t k = 0; k < components.size(); ++k)
+                    store("i * " + literal(components.size()) + " + " + literal(k), emitter.emit(components[k], "i", scope));
             }
-            stages.push_back(emitter.finish(instructions[outputs[group.front()]].layout));
+            stages.push_back(emitter.finish(domain(group.front())));
         }
         for (auto& stage : stages) {
             auto shader = Shader::compile(stage.source, ShaderType::compute);

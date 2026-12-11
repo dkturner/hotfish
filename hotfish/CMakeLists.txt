@@ -43,6 +43,8 @@ set(hotfish_SOURCES
     rendergraph.cc
     rendergraph_build.cc
     rigging.cc
+    kinematics.cc
+    rig_solver.cc
     rig_pose.comp
     rig_skin.comp
     canvas.cc

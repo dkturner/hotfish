@@ -7,10 +7,12 @@
 #include <glm/gtc/quaternion.hpp>
 #include <glm/gtc/type_ptr.hpp>
 
+#include <array>
 #include <bit>
 #include <fstream>
 #include <limits>
 #include <map>
+#include <numbers>
 #include <sstream>
 #include <tuple>
 
@@ -361,6 +363,101 @@ int main() {
                 const bool animated = name == "Wave" || want.joint == "arm" || want.joint == "hand";
                 expect(pose.animated.at(j) == animated) << name << want.joint;
             }
+        }
+    };
+
+    "blender_constraints_pose_as_blender"_test = [] {
+        // make_constraints.py builds this file and prints the posed joints from Blender's own evaluation.
+        Scene scene;
+        const auto fixture = std::filesystem::path(HOTFISH_BLENDER_5_TEST_ASSET).parent_path() / "constraints.blend";
+        auto* root = dynamic_cast<Parallel*>(scene.loadBlender(fixture.string()));
+        auto* rig = root ? root->child<Apply>("Rig") : nullptr;
+        auto* body = rig ? rig->child<Apply>("Body") : nullptr;
+        auto* skinned = body ? body->child<Apply>("") : nullptr;
+        if (!skinned || !skinned->skin() || !skinned->skin()->poses)
+            throw std::runtime_error("constraints.blend is missing the skinned body or its pose");
+        const auto& skin = *skinned->skin();
+        const std::vector<std::string_view> names{"root", "upper", "lower", "hand", "goal", "tail", "ear"};
+        expect(skin.joints.size() == names.size());
+        for (size_t j = 0; j < std::min(names.size(), skin.joints.size()); ++j)
+            expect(skin.joints[j].name == names[j]) << j;
+        if (skin.joints.size() != names.size())
+            return;
+
+        // IK locks, stiffness and limits, in radians.
+        constexpr float inf = std::numeric_limits<float>::infinity();
+        const auto& upper = skin.joints[1].ik, &lower = skin.joints[2].ik;
+        expect(upper.stiffness == std::array<float, 3>{0.2f, 1, 0.1f});
+        expect(upper.minimum == std::array<float, 3>{-inf, -inf, -inf});
+        expect(lower.stiffness == std::array<float, 3>{0, 1, 1});
+        expect(std::abs(lower.minimum[0] + 170 * std::numbers::pi_v<float> / 180) < 1e-5f);
+        expect(std::abs(lower.maximum[0] - 5 * std::numbers::pi_v<float> / 180) < 1e-5f);
+        expect(lower.maximum[1] == inf && lower.minimum[2] == -inf);
+
+        // The muted constraint is left out; the others keep their order.
+        using Space = Skin::CopyRotation::Space;
+        using Mix = Skin::CopyRotation::Mix;
+        expect(skin.constraints.size() == 4_u);
+        if (skin.constraints.size() != 4)
+            return;
+        const auto* ik = std::get_if<Skin::InverseKinematics>(&skin.constraints[0]);
+        expect(ik && ik->root == 1 && ik->iterations == 500 && ik->goals.size() == 1);
+        if (ik && ik->goals.size() == 1) {
+            const auto& goal = ik->goals[0];
+            // Without use_tail off, the chain's last bone reaches with its tail for the target bone's head.
+            expect(goal.joint == 2 && goal.target == 4 && goal.weight == 1);
+            expect(std::abs(goal.effector[1] - 0.512348f) < 1e-5f && goal.effector[0] == 0 && goal.effector[2] == 0);
+            expect(goal.point == std::array<float, 3>{0, 0, 0});
+        }
+        const auto* hand = std::get_if<Skin::CopyRotation>(&skin.constraints[1]);
+        expect(hand && hand->joint == 3 && hand->target == 4 && hand->ownerSpace == Space::local &&
+               hand->targetSpace == Space::local && hand->order == std::array<uint8_t, 3>{1, 2, 0} &&
+               hand->axes == std::array<bool, 3>{true, false, true} &&
+               hand->invert == std::array<bool, 3>{false, false, true} && hand->mix == Mix::add &&
+               std::abs(hand->influence - 0.7f) < 1e-6f);
+        // An AUTO Euler order takes the owner's rotation mode, here XZY.
+        const auto* tail = std::get_if<Skin::CopyRotation>(&skin.constraints[2]);
+        expect(tail && tail->joint == 5 && tail->target == 1 && tail->ownerSpace == Space::world &&
+               tail->targetSpace == Space::world && tail->order == std::array<uint8_t, 3>{0, 2, 1} &&
+               tail->axes == std::array<bool, 3>{true, true, true} && tail->mix == Mix::before &&
+               tail->influence == 1);
+        const auto* ear = std::get_if<Skin::CopyRotation>(&skin.constraints[3]);
+        expect(ear && ear->joint == 6 && ear->target == 5 && ear->ownerSpace == Space::world &&
+               ear->targetSpace == Space::local && ear->order == std::array<uint8_t, 3>{2, 1, 0} &&
+               ear->axes == std::array<bool, 3>{false, true, true} && ear->mix == Mix::after &&
+               std::abs(ear->influence - 0.5f) < 1e-6f);
+
+        // The loaded pose has the constraints applied, as Blender evaluates it.
+        auto q = [](float x, float y, float z, float w) { return glm::quat(w, x, y, z); };
+        struct Expected {
+            std::string_view joint;
+            glm::vec3 translation;
+            glm::quat rotation;
+            glm::vec3 scale;
+        };
+        const std::vector<Expected> expected{
+            {"root", {0.000000f, 0.000000f, 0.000000f}, q(0.751754f, -0.248221f, -0.035460f, 0.609914f), {1.000000f, 1.000000f, 1.000000f}},
+            {"upper", {0.000000f, 1.000000f, 0.000000f}, q(-0.553738f, -0.287418f, -0.594624f, 0.507136f), {1.000000f, 1.000000f, 1.000000f}},
+            {"lower", {0.000000f, 0.504975f, -0.000000f}, q(-0.189219f, -0.187710f, -0.121959f, 0.956079f), {1.000000f, 1.000000f, 1.000000f}},
+            {"hand", {0.000000f, 0.512348f, 0.000000f}, q(0.296779f, -0.019488f, 0.227703f, 0.927197f), {1.000000f, 1.000000f, 1.000000f}},
+            {"goal", {0.850000f, 0.500000f, -0.100000f}, q(0.299626f, 0.199750f, -0.249688f, 0.898877f), {1.000000f, 1.000000f, 1.000000f}},
+            {"tail", {-0.000000f, 0.400000f, 0.200000f}, q(0.504895f, -0.501292f, 0.532316f, 0.458723f), {1.000000f, 1.000000f, 1.000000f}},
+            {"ear", {0.000000f, 0.412311f, 0.000000f}, q(-0.511686f, -0.223702f, 0.081185f, 0.825557f), {1.000000f, 1.000000f, 1.000000f}},
+        };
+        const auto& poses = *skin.poses;
+        expect(poses.size() == 1_u);
+        if (poses.empty())
+            return;
+        expect(poses[0].name == "Reach");
+        for (size_t j = 0; j < expected.size(); ++j) {
+            const auto& got = poses[0].joints.at(j);
+            const auto& want = expected[j];
+            const glm::quat rotation(got.rotation[3], got.rotation[0], got.rotation[1], got.rotation[2]);
+            expect(glm::length(glm::make_vec3(got.translation.data()) - want.translation) < 1e-5f) << want.joint;
+            expect(std::abs(glm::dot(rotation, want.rotation)) > 1 - 1e-6f) << want.joint;
+            expect(glm::length(glm::make_vec3(got.scale.data()) - want.scale) < 1e-5f) << want.joint;
+            // Every joint is keyed or moved by a constraint that responds to a keyed joint.
+            expect(poses[0].animated.at(j)) << want.joint;
         }
     };
 

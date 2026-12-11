@@ -12,6 +12,7 @@
 #include <list>
 #include <istream>
 #include <iterator>
+#include <limits>
 #include <memory>
 #include <numbers>
 #include <optional>
@@ -22,10 +23,10 @@
 #include <hotfish/geometry.hpp>
 #include <hotfish/dynstruct.hpp>
 #include <hotfish/shadergraph.hpp>
-#include <hotfish/tensor.hpp>
 
 namespace hotfish {
 namespace canvas { class CanvasRenderer; }
+namespace tensor { class TensorView; }
 namespace scene {
 
 /// @brief Get the @ref hotfish::DTypeVec equivalent to a @ref hotfish::GLSLType
@@ -229,6 +230,23 @@ struct Skin {
     using Matrix = std::array<float, 16>;
     /// Identity transform used for unspecified bind or parent transforms.
     static constexpr Matrix identity{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+    /// How inverse kinematics may rotate a joint, about each of its own x, y and z axes.
+    struct IkFreedom {
+        /// Resistance to rotation about each axis, from 0 for none to 1 for a locked axis. A locked axis
+        /// keeps its part of the rotation, measured as for the limits, at the rest pose, unless all three
+        /// axes are locked.
+        std::array<float, 3> stiffness{};
+        /// Lower rotation limits in radians, measured from the rest pose. A rotation is measured as a twist
+        /// about the y axis followed by a swing about an axis in the xz plane, whose x and z components
+        /// are limited. Infinite limits leave an axis unlimited.
+        std::array<float, 3> minimum{-std::numeric_limits<float>::infinity(),
+                                     -std::numeric_limits<float>::infinity(),
+                                     -std::numeric_limits<float>::infinity()};
+        /// Upper rotation limits in radians, measured as for the lower limits.
+        std::array<float, 3> maximum{std::numeric_limits<float>::infinity(),
+                                     std::numeric_limits<float>::infinity(),
+                                     std::numeric_limits<float>::infinity()};
+    };
     /// One joint in the skin's hierarchy and vertex influence index space.
     struct Joint {
         /// Name used for pose lookup.
@@ -239,6 +257,8 @@ struct Skin {
         JointPose restPose;
         Matrix parentTransform = identity; ///< Fixed transforms of intermediary scene nodes.
         Matrix inverseBind = identity;     ///< Column-major inverse bind matrix.
+        /// How inverse kinematic chains through the joint may rotate it.
+        IkFreedom ik;
     };
     /// A named pose of the skeleton: a pose library entry, or one key of an animation.
     struct Pose {
@@ -251,11 +271,69 @@ struct Skin {
         /// Whether the source animates each joint, in joint order.
         std::vector<bool> animated;
     };
+    /// Rotate chains of joints so that points on them reach target joints. Each chain runs from a goal's
+    /// joint up to the root joint, and the goals of one constraint are solved together. A joint's frame
+    /// is its posed transform in asset scene coordinates, as in Rig::jointTransforms.
+    struct InverseKinematics {
+        /// A point on a joint of the chain, and the point on a target joint that it reaches for.
+        struct Goal {
+            uint32_t joint = 0;              ///< Joint at the end of the goal's chain.
+            std::array<float, 3> effector{}; ///< The reaching point in the joint's frame, such as a bone's tail.
+            uint32_t target = 0;             ///< Joint that carries the goal point.
+            std::array<float, 3> point{};    ///< The goal point in the target's frame.
+            float weight = 1;                ///< Importance relative to the other goals.
+        };
+        /// The topmost joint that the solve rotates. It is each goal's joint or one of its ancestors.
+        uint32_t root = 0;
+        /// Points to reach, solved together.
+        std::vector<Goal> goals;
+        /// Most solver iterations. Solving stops sooner when the goals are reached or stop moving.
+        uint32_t iterations = 500;
+    };
+    /// Copy a target joint's rotation onto a joint as Euler angles, blending by influence.
+    struct CopyRotation {
+        /// The frame in which a joint's rotation is measured.
+        enum class Space : uint8_t {
+            world, ///< Asset scene coordinates, as the posed joint's frame.
+            local, ///< Relative to the joint's rest pose, as its own rotation channel.
+        };
+        /// How the copied angles combine with the joint's own rotation.
+        enum class Mix : uint8_t {
+            replace, ///< Copied angles replace the joint's own. Angles that are not copied keep their values.
+            add,     ///< Copied angles add to the joint's own.
+            before,  ///< The copied rotation applies before the joint's own, as if to its parent.
+            after,   ///< The copied rotation applies after the joint's own, as if to a child.
+        };
+        uint32_t joint = 0;  ///< Joint to rotate.
+        uint32_t target = 0; ///< Joint whose rotation is copied.
+        Space ownerSpace = Space::world;  ///< Frame of the joint's rotation.
+        Space targetSpace = Space::world; ///< Frame of the target's rotation.
+        /// Euler axes in the order they rotate, where 0 is x: {0, 1, 2} rotates about x, then y, then z.
+        std::array<uint8_t, 3> order{0, 1, 2};
+        std::array<bool, 3> axes{true, true, true}; ///< Which of the x, y and z angles to copy.
+        std::array<bool, 3> invert{};                ///< Which copied angles to negate.
+        Mix mix = Mix::replace; ///< How copied angles combine with the joint's own rotation.
+        float influence = 1;    ///< Blend from the joint's own rotation, at 0, to the copied one, at 1.
+    };
+    /// A rule that adjusts a posed joint.
+    using Constraint = std::variant<InverseKinematics, CopyRotation>;
+
     /// Joints in the order referenced by the vertex influence indices.
     std::vector<Joint> joints;
     Matrix sceneToMesh = identity; ///< Converts the posed skeleton to the drawable's mesh space.
     /// Loaded poses, ordered by source and then by time, and shared by the skins of one skeleton.
     std::shared_ptr<const std::vector<Pose>> poses;
+    /// Constraints that adjust posed joints, in evaluation order. A constraint evaluates after those on its
+    /// joint's ancestors and on its targets. The constraints of joints in one inverse kinematic chain
+    /// evaluate before the chain's solve, and the solves that share joints run in list order.
+    std::vector<Constraint> constraints;
+
+    /// Apply the constraints to local joint poses in joint order, returning the adjusted poses.
+    /// Throws std::invalid_argument if the constraints are malformed or depend on each other in a cycle.
+    HOTFISH_PUBLIC std::vector<JointPose> applyConstraints(std::span<const JointPose> pose) const;
+    /// Apply the constraints to a pose. A joint becomes animated when a constraint moves it in response
+    /// to an animated joint.
+    HOTFISH_PUBLIC Pose applyConstraints(const Pose& pose) const;
 };
 
 /// The pose and deformed vertex buffers for one instance of a skin in a render graph.
@@ -272,6 +350,8 @@ public:
     virtual void setJointPose(uint32_t joint, const JointPose& pose) = 0;
     /// Poses loaded with the skin, ordered by source and then by time.
     virtual std::span<const Skin::Pose> poses() const = 0;
+    /// The skin this rig instances.
+    virtual const Skin& skin() const = 0;
     /// Move the joints that `pose` animates toward it by `weight`: 1 sets them, 0 leaves them unchanged.
     void applyPose(const Skin::Pose& pose, float weight = 1);
     /// Interpolate the joints that either pose animates from `start` to `end`, with `t` from 0 to 1.
@@ -279,6 +359,8 @@ public:
     void blendPoses(const Skin::Pose& start, const Skin::Pose& end, float t);
     /// Return every joint to its rest pose.
     void resetPose();
+    /// Adjust the CPU pose by the skin's constraints, as Skin::applyConstraints does.
+    void applyConstraints();
     /// Frame-synchronous pose channel. Its storage is a packed float32 tensor of shape (joints, 10).
     virtual Animation& poseAnimation() = 0;
     /// Record forward kinematics and skinning before rendering. Pass false after recording a GPU pose writer.

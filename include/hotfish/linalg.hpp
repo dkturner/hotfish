@@ -23,30 +23,214 @@ namespace hotfish {
 namespace linalg {
 
 
-/// @brief A 2-vector
-struct Vec2f {
-    /// Initialize both vector components to zero.
-    HOTFISH_CUDASHAREDFN Vec2f() : x(0), y(0) {}
-    /// @brief Initialize all coordinates with the same value
-    /// @param k Value for x and y
-    HOTFISH_CUDASHAREDFN Vec2f(float k) : x(k), y(k) {}
+/// @brief A 2-vector over the field `F`
+///
+/// The coordinates may be any type with field arithmetic: float for Vec2f, which derives from Vec2<float>,
+/// or for instance a symbolic expression. Arithmetic on generic vectors gives generic vectors.
+/// @tparam F scalar type
+template <typename F>
+struct Vec2 {
+    /// Default-initialize both coordinates.
+    Vec2() = default;
     /// @brief Initialize explicitly
     /// @param x x-coordinate
     /// @param y y-coordinate
-    HOTFISH_CUDASHAREDFN Vec2f(float x, float y) : x(x), y(y) {}
+    HOTFISH_CUDASHAREDFN Vec2(const F& x, const F& y) : x(x), y(y) {}
     /// @brief Index-based access to coordinates
     /// @param idx Zero-based index
     /// @return The `idx`'th coordinate
-    HOTFISH_CUDASHAREDFN float& operator[](int idx) { return (&x)[idx]; }
+    HOTFISH_CUDASHAREDFN F& operator[](int idx) { return (&x)[idx]; }
     /// @brief Read-only index-based access to coordinates
     /// @param idx Zero-based index
     /// @return The `idx`'th coordinate
-    HOTFISH_CUDASHAREDFN const float& operator[](int idx) const { return (&x)[idx]; }
+    HOTFISH_CUDASHAREDFN const F& operator[](int idx) const { return (&x)[idx]; }
 
     /// @brief x-coordinate
-    float x;
+    F x;
     /// @brief y-coordinate
-    float y;
+    F y;
+
+    /// @brief Vector addition
+    HOTFISH_CUDASHAREDFN friend Vec2 operator+(const Vec2& a, const Vec2& b) { return {a.x + b.x, a.y + b.y}; }
+    /// @brief Vector subtraction
+    HOTFISH_CUDASHAREDFN friend Vec2 operator-(const Vec2& a, const Vec2& b) { return {a.x - b.x, a.y - b.y}; }
+    /// @brief Unary negation
+    HOTFISH_CUDASHAREDFN friend Vec2 operator-(const Vec2& v) { return {-v.x, -v.y}; }
+    /// @brief Scalar multiplication
+    HOTFISH_CUDASHAREDFN friend Vec2 operator*(const Vec2& v, const F& s) { return {v.x * s, v.y * s}; }
+    /// @brief Scalar multiplication
+    HOTFISH_CUDASHAREDFN friend Vec2 operator*(const F& s, const Vec2& v) { return {s * v.x, s * v.y}; }
+    /// @brief Scalar division
+    HOTFISH_CUDASHAREDFN friend Vec2 operator/(const Vec2& v, const F& s) { return {v.x / s, v.y / s}; }
+};
+
+/// @brief A 3-vector over the field `F`
+///
+/// \see Vec2 for the requirements on `F`.
+/// @tparam F scalar type
+template <typename F>
+struct Vec3 {
+    /// Default-initialize the three coordinates.
+    Vec3() = default;
+    /// @brief Initialize explicitly
+    /// @param x x-coordinate
+    /// @param y y-coordinate
+    /// @param z z-coordinate
+    HOTFISH_CUDASHAREDFN Vec3(const F& x, const F& y, const F& z) : x(x), y(y), z(z) {}
+    /// @brief Index-based access to coordinates
+    /// @param idx Zero-based index
+    /// @return The `idx`'th coordinate
+    HOTFISH_CUDASHAREDFN F& operator[](int idx) { return (&x)[idx]; }
+    /// @brief Read-only index-based access to coordinates
+    /// @param idx Zero-based index
+    /// @return The `idx`'th coordinate
+    HOTFISH_CUDASHAREDFN const F& operator[](int idx) const { return (&x)[idx]; }
+
+    /// @brief x-coordinate
+    F x;
+    /// @brief y-coordinate
+    F y;
+    /// @brief z-coordinate
+    F z;
+
+    /// @brief Vector addition
+    HOTFISH_CUDASHAREDFN friend Vec3 operator+(const Vec3& a, const Vec3& b) {
+        return {a.x + b.x, a.y + b.y, a.z + b.z};
+    }
+    /// @brief Vector subtraction
+    HOTFISH_CUDASHAREDFN friend Vec3 operator-(const Vec3& a, const Vec3& b) {
+        return {a.x - b.x, a.y - b.y, a.z - b.z};
+    }
+    /// @brief Unary negation
+    HOTFISH_CUDASHAREDFN friend Vec3 operator-(const Vec3& v) { return {-v.x, -v.y, -v.z}; }
+    /// @brief Scalar multiplication
+    HOTFISH_CUDASHAREDFN friend Vec3 operator*(const Vec3& v, const F& s) { return {v.x * s, v.y * s, v.z * s}; }
+    /// @brief Scalar multiplication
+    HOTFISH_CUDASHAREDFN friend Vec3 operator*(const F& s, const Vec3& v) { return {s * v.x, s * v.y, s * v.z}; }
+    /// @brief Scalar division
+    HOTFISH_CUDASHAREDFN friend Vec3 operator/(const Vec3& v, const F& s) { return {v.x / s, v.y / s, v.z / s}; }
+};
+
+/// @brief A 4-vector over the field `F`
+///
+/// A 4-vector also holds a quaternion as (x, y, z, w), with w the scalar part: the product of two
+/// 4-vectors is their quaternion product. \see Vec2 for the requirements on `F`.
+/// @tparam F scalar type
+template <typename F>
+struct Vec4 {
+    /// Default-initialize the four coordinates.
+    Vec4() = default;
+    /// @brief Initialize explicitly
+    /// @param x x-coordinate
+    /// @param y y-coordinate
+    /// @param z z-coordinate
+    /// @param w w-coordinate
+    HOTFISH_CUDASHAREDFN Vec4(const F& x, const F& y, const F& z, const F& w) : x(x), y(y), z(z), w(w) {}
+    /// @brief Construct from a 3-vector and a w-coordinate
+    /// @param v3 3-vector
+    /// @param w w-coordinate
+    HOTFISH_CUDASHAREDFN Vec4(const Vec3<F>& v3, const F& w) : x(v3.x), y(v3.y), z(v3.z), w(w) {}
+    /// @brief Index-based access to coordinates
+    /// @param idx Zero-based index
+    /// @return The `idx`'th coordinate
+    HOTFISH_CUDASHAREDFN F& operator[](int idx) { return (&x)[idx]; }
+    /// @brief Read-only index-based access to coordinates
+    /// @param idx Zero-based index
+    /// @return The `idx`'th coordinate
+    HOTFISH_CUDASHAREDFN const F& operator[](int idx) const { return (&x)[idx]; }
+
+    /// @brief x-coordinate
+    F x;
+    /// @brief y-coordinate
+    F y;
+    /// @brief z-coordinate
+    F z;
+    /// @brief w-coordinate
+    F w;
+
+    /// @brief Vector addition
+    HOTFISH_CUDASHAREDFN friend Vec4 operator+(const Vec4& a, const Vec4& b) {
+        return {a.x + b.x, a.y + b.y, a.z + b.z, a.w + b.w};
+    }
+    /// @brief Vector subtraction
+    HOTFISH_CUDASHAREDFN friend Vec4 operator-(const Vec4& a, const Vec4& b) {
+        return {a.x - b.x, a.y - b.y, a.z - b.z, a.w - b.w};
+    }
+    /// @brief Unary negation
+    HOTFISH_CUDASHAREDFN friend Vec4 operator-(const Vec4& v) { return {-v.x, -v.y, -v.z, -v.w}; }
+    /// @brief Scalar multiplication
+    HOTFISH_CUDASHAREDFN friend Vec4 operator*(const Vec4& v, const F& s) {
+        return {v.x * s, v.y * s, v.z * s, v.w * s};
+    }
+    /// @brief Scalar multiplication
+    HOTFISH_CUDASHAREDFN friend Vec4 operator*(const F& s, const Vec4& v) {
+        return {s * v.x, s * v.y, s * v.z, s * v.w};
+    }
+    /// @brief Scalar division
+    HOTFISH_CUDASHAREDFN friend Vec4 operator/(const Vec4& v, const F& s) {
+        return {v.x / s, v.y / s, v.z / s, v.w / s};
+    }
+    /// @brief Quaternion product: the rotation that applies `b` and then `a`
+    HOTFISH_CUDASHAREDFN friend Vec4 operator*(const Vec4& a, const Vec4& b) {
+        return {a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,
+                a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
+                a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w,
+                a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z};
+    }
+};
+
+/// @brief Calculates the dot product of two vectors
+template <typename F>
+HOTFISH_CUDASHAREDFN inline F dot(const Vec2<F>& a, const Vec2<F>& b) {
+    return a.x * b.x + a.y * b.y;
+}
+
+/// @brief Calculates the dot product of two vectors
+template <typename F>
+HOTFISH_CUDASHAREDFN inline F dot(const Vec3<F>& a, const Vec3<F>& b) {
+    return a.x * b.x + a.y * b.y + a.z * b.z;
+}
+
+/// @brief Calculates the dot product of two vectors
+template <typename F>
+HOTFISH_CUDASHAREDFN inline F dot(const Vec4<F>& a, const Vec4<F>& b) {
+    return a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w;
+}
+
+/// @brief Calculates the cross product of two vectors
+template <typename F>
+HOTFISH_CUDASHAREDFN inline Vec3<F> cross(const Vec3<F>& a, const Vec3<F>& b) {
+    return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x};
+}
+
+/// @brief Conjugate a quaternion held in a 4-vector
+/// @return The quaternion with the signs of the x, y, and z components flipped
+template <typename F>
+HOTFISH_CUDASHAREDFN inline Vec4<F> conj(const Vec4<F>& q) {
+    return {-q.x, -q.y, -q.z, q.w};
+}
+
+/// @brief Rotate a 3-vector by a unit quaternion held in a 4-vector
+template <typename F>
+HOTFISH_CUDASHAREDFN inline Vec3<F> qrot(const Vec4<F>& q, const Vec3<F>& v) {
+    const Vec3<F> axis(q.x, q.y, q.z);
+    const Vec3<F> t = cross(axis, v) * F(2);
+    return v + q.w * t + cross(axis, t);
+}
+
+/// @brief A 2-vector of floats
+struct Vec2f : Vec2<float> {
+    /// Initialize both vector components to zero.
+    HOTFISH_CUDASHAREDFN Vec2f() : Vec2<float>(0, 0) {}
+    /// @brief Initialize all coordinates with the same value
+    /// @param k Value for x and y
+    HOTFISH_CUDASHAREDFN Vec2f(float k) : Vec2<float>(k, k) {}
+    /// @brief Initialize explicitly
+    /// @param x x-coordinate
+    /// @param y y-coordinate
+    HOTFISH_CUDASHAREDFN Vec2f(float x, float y) : Vec2<float>(x, y) {}
+    /// @brief Convert from a generic vector of floats
+    HOTFISH_CUDASHAREDFN Vec2f(const Vec2<float>& v) : Vec2<float>(v) {}
 
     /// @brief In-place addition
     HOTFISH_CUDASHAREDFN Vec2f& operator+=(const Vec2f& other) {
@@ -99,33 +283,20 @@ struct Vec2f {
     HOTFISH_CUDASHAREDFN friend Vec2f operator/(const Vec2f& v, float s) { return {v.x / s, v.y / s}; }
 };
 
-/// @brief A 3-vector
-struct Vec3f {
+/// @brief A 3-vector of floats
+struct Vec3f : Vec3<float> {
     /// Initialize all three vector components to zero.
-    HOTFISH_CUDASHAREDFN Vec3f() : x(0), y(0), z(0) {}
+    HOTFISH_CUDASHAREDFN Vec3f() : Vec3<float>(0, 0, 0) {}
     /// @brief Initialize all coordinates with the same value
     /// @param k Value for x, y and z
-    HOTFISH_CUDASHAREDFN Vec3f(float k) : x(k), y(k), z(k) {}
+    HOTFISH_CUDASHAREDFN Vec3f(float k) : Vec3<float>(k, k, k) {}
     /// @brief Initialize explicitly
     /// @param x x-coordinate
     /// @param y y-coordinate
     /// @param z z-coordinate
-    HOTFISH_CUDASHAREDFN Vec3f(float x, float y, float z) : x(x), y(y), z(z) {}
-    /// @brief Index-based access to coordinates
-    /// @param idx Zero-based index
-    /// @return The `idx`'th coordinate
-    HOTFISH_CUDASHAREDFN float& operator[](int idx) { return (&x)[idx]; }
-    /// @brief Read-only index-based access to coordinates
-    /// @param idx Zero-based index
-    /// @return The `idx`'th coordinate
-    HOTFISH_CUDASHAREDFN const float& operator[](int idx) const { return (&x)[idx]; }
-
-    /// @brief x-coordinate
-    float x;
-    /// @brief y-coordinate
-    float y;
-    /// @brief z-coordinate
-    float z;
+    HOTFISH_CUDASHAREDFN Vec3f(float x, float y, float z) : Vec3<float>(x, y, z) {}
+    /// @brief Convert from a generic vector of floats
+    HOTFISH_CUDASHAREDFN Vec3f(const Vec3<float>& v) : Vec3<float>(v) {}
 
     /// @brief In-place addition
     HOTFISH_CUDASHAREDFN Vec3f& operator+=(const Vec3f& other) {
@@ -190,40 +361,25 @@ struct Vec3f {
     }
 };
 
-/// @brief A 4-vector
-struct Vec4f {
+/// @brief A 4-vector of floats
+struct Vec4f : Vec4<float> {
     /// Initialize all four vector components to zero.
-    HOTFISH_CUDASHAREDFN Vec4f() : x(0), y(0), z(0), w(0) {}
+    HOTFISH_CUDASHAREDFN Vec4f() : Vec4<float>(0, 0, 0, 0) {}
     /// @brief Initialize all coordinates with the same value
-    /// @param k Value for x, y and z
-    HOTFISH_CUDASHAREDFN Vec4f(float k) : x(k), y(k), z(k), w(k) {}
+    /// @param k Value for x, y, z and w
+    HOTFISH_CUDASHAREDFN Vec4f(float k) : Vec4<float>(k, k, k, k) {}
     /// @brief Initialize explicitly
     /// @param x x-coordinate
     /// @param y y-coordinate
     /// @param z z-coordinate
     /// @param w w-coordinate
-    HOTFISH_CUDASHAREDFN Vec4f(float x, float y, float z, float w) : x(x), y(y), z(z), w(w) {}
+    HOTFISH_CUDASHAREDFN Vec4f(float x, float y, float z, float w) : Vec4<float>(x, y, z, w) {}
     /// @brief Construct from a 3-vector and a w-coordinate
     /// @param v3 3-vector
     /// @param w w-coordinate
-    HOTFISH_CUDASHAREDFN Vec4f(const Vec3f& v3, float w = 1) : x(v3.x), y(v3.y), z(v3.z), w(w) {}
-    /// @brief Index-based access to coordinates
-    /// @param idx Zero-based index
-    /// @return The `idx`'th coordinate
-    HOTFISH_CUDASHAREDFN float& operator[](int idx) { return (&x)[idx]; }
-    /// @brief Read-only index-based access to coordinates
-    /// @param idx Zero-based index
-    /// @return The `idx`'th coordinate
-    HOTFISH_CUDASHAREDFN const float& operator[](int idx) const { return (&x)[idx]; }
-
-    /// @brief x-coordinate
-    float x;
-    /// @brief y-coordinate
-    float y;
-    /// @brief z-coordinate
-    float z;
-    /// @brief w-coordinate
-    float w;
+    HOTFISH_CUDASHAREDFN Vec4f(const Vec3f& v3, float w = 1) : Vec4<float>(v3, w) {}
+    /// @brief Convert from a generic vector of floats
+    HOTFISH_CUDASHAREDFN Vec4f(const Vec4<float>& v) : Vec4<float>(v) {}
 
     /// @brief In-place addition
     HOTFISH_CUDASHAREDFN Vec4f& operator+=(const Vec4f& other) {
@@ -284,6 +440,8 @@ struct Vec4f {
     HOTFISH_CUDASHAREDFN friend Vec4f operator-(const Vec4f& a, const Vec4f& b) {
         return {a.x - b.x, a.y - b.y, a.z - b.z, a.w - b.w};
     }
+    /// @brief Unary negation
+    HOTFISH_CUDASHAREDFN Vec4f operator-() const noexcept { return {-x, -y, -z, -w}; }
     /// @brief Scalar multiplication
     HOTFISH_CUDASHAREDFN friend Vec4f operator*(const Vec4f& v, float s) {
         return {v.x * s, v.y * s, v.z * s, v.w * s};
@@ -337,35 +495,61 @@ HOTFISH_CUDASHAREDFN inline Vec4f normalize(const Vec4f& v) noexcept {
     return v.normalized();
 }
 
+/// @brief A three-by-three matrix over the field `F`, stored by columns
+///
+/// \see Vec2 for the requirements on `F`.
+/// @tparam F scalar type
+/// @tparam Column column vector type: Vec3<F>, or Vec3f for Mat3f
+template <typename F, typename Column = Vec3<F>>
+struct Mat3 {
+    /// Value-initialize the three matrix columns, which sets float columns to zero.
+    HOTFISH_CUDASHAREDFN Mat3() : cols{} {}
+    /// @brief Construct from column vectors
+    HOTFISH_CUDASHAREDFN Mat3(const Column& col0, const Column& col1, const Column& col2)
+        : cols{col0, col1, col2} {}
+    /// @brief Gets the column at `j`
+    HOTFISH_CUDASHAREDFN const Column& operator[](int j) const { return cols[j]; }
+    /// @brief Gets the column at `j`
+    HOTFISH_CUDASHAREDFN Column& operator[](int j) { return cols[j]; }
+    /// @brief Gets the element at column `j`, row `i`
+    HOTFISH_CUDASHAREDFN F& operator()(int j, int i) { return cols[j][i]; }
+    /// @brief Gets the element at column `j`, row `i`
+    HOTFISH_CUDASHAREDFN const F& operator()(int j, int i) const { return cols[j][i]; }
+    /// @brief Gets the `i`'th row
+    HOTFISH_CUDASHAREDFN Column row(int i) const { return {cols[0][i], cols[1][i], cols[2][i]}; }
+
+    /// @brief Matrix left-multiplication of a vector
+    HOTFISH_CUDASHAREDFN friend Column operator*(const Mat3& M, const Vec3<F>& v) {
+        return M.cols[0] * v.x + M.cols[1] * v.y + M.cols[2] * v.z;
+    }
+    /// @brief Matrix multiplication
+    HOTFISH_CUDASHAREDFN friend Mat3 operator*(const Mat3& L, const Mat3& R) {
+        // Cast the columns so that Mat3f's column type cannot select a float overload.
+        return {L * static_cast<const Vec3<F>&>(R.cols[0]), L * static_cast<const Vec3<F>&>(R.cols[1]),
+                L * static_cast<const Vec3<F>&>(R.cols[2])};
+    }
+
+protected:
+    Column cols[3]; ///< Matrix columns
+};
+
 /// @brief A three-by-three real matrix
-struct Mat3f {
+struct Mat3f : Mat3<float, Vec3f> {
     /// Initialize the three matrix columns to zero.
-    HOTFISH_CUDASHAREDFN Mat3f() : cols{} {}
+    HOTFISH_CUDASHAREDFN Mat3f() {}
     /// @brief Construct from column vectors
     HOTFISH_CUDASHAREDFN Mat3f(const Vec3f& col0, const Vec3f& col1, const Vec3f& col2)
-        : cols{col0, col1, col2} {}
+        : Mat3<float, Vec3f>(col0, col1, col2) {}
     /// @brief Construct from matrix elements (column-major indexing)
-    HOTFISH_CUDASHAREDFN Mat3f(float m00, float m01, float m02, 
+    HOTFISH_CUDASHAREDFN Mat3f(float m00, float m01, float m02,
                                float m10, float m11, float m12,
                                float m20, float m21, float m22)
-        : cols{Vec3f(m00, m01, m02), Vec3f(m10, m11, m12), Vec3f(m20, m21, m22)} {}
+        : Mat3<float, Vec3f>(Vec3f(m00, m01, m02), Vec3f(m10, m11, m12), Vec3f(m20, m21, m22)) {}
+    /// @brief Convert from a generic matrix of floats
+    HOTFISH_CUDASHAREDFN Mat3f(const Mat3<float, Vec3f>& m) : Mat3<float, Vec3f>(m) {}
     /// @brief The identity matrix
     HOTFISH_CUDASHAREDFN static inline Mat3f I() noexcept {
         return Mat3f(1, 0, 0, 0, 1, 0, 0, 0, 1);
-    }
-    /// @brief Gets the column at `j`
-    HOTFISH_CUDASHAREDFN const Vec3f& operator[](int j) const {
-        return cols[j];
-    }
-    /// @brief Gets the column at `j`
-    HOTFISH_CUDASHAREDFN Vec3f& operator[](int j) { return cols[j]; }
-    /// @brief Gets the element at column `j`, row `i`
-    HOTFISH_CUDASHAREDFN float& operator()(int j, int i) { return cols[j][i]; }
-    /// @brief Gets the element at column `j`, row `i`
-    HOTFISH_CUDASHAREDFN float operator()(int j, int i) const { return cols[j][i]; }
-    /// @brief Gets the `i`'th row
-    HOTFISH_CUDASHAREDFN Vec3f row(int i) const {
-        return { cols[0][i], cols[1][i], cols[2][i] };
     }
     /// @brief Returns the transpose of the matrix
     HOTFISH_CUDASHAREDFN Mat3f T() const noexcept { return {row(0), row(1), row(2)}; }
@@ -373,9 +557,6 @@ struct Mat3f {
     HOTFISH_CUDASHAREDFN Mat3f& operator *= (float s) { cols[0] *= s; cols[1] *= s; cols[2] *= s; return *this; }
     /// @brief In-place scalar division
     HOTFISH_CUDASHAREDFN Mat3f& operator /= (float s) { cols[0] /= s; cols[1] /= s; cols[2] /= s; return *this; }
-
-private:
-    Vec3f cols[3];
 };
 
 /// @brief 3x3 matrix multiplication
@@ -451,37 +632,64 @@ HOTFISH_CUDASHAREDFN inline bool inverse(const Mat3f& M, Mat3f& A) noexcept {
     return true;
 }
 
+/// @brief A four-by-four matrix over the field `F`, stored by columns
+///
+/// \see Vec2 for the requirements on `F`.
+/// @tparam F scalar type
+/// @tparam Column column vector type: Vec4<F>, or Vec4f for Mat4f
+template <typename F, typename Column = Vec4<F>>
+struct Mat4 {
+    /// Value-initialize the four matrix columns, which sets float columns to zero.
+    HOTFISH_CUDASHAREDFN Mat4() : cols{} {}
+    /// @brief Construct from column vectors
+    HOTFISH_CUDASHAREDFN Mat4(const Column& col0, const Column& col1, const Column& col2, const Column& col3)
+        : cols{col0, col1, col2, col3} {}
+    /// @brief Gets the column at `index`
+    HOTFISH_CUDASHAREDFN const Column& operator[](int index) const { return cols[index]; }
+    /// @brief Gets the column at `index`
+    HOTFISH_CUDASHAREDFN Column& operator[](int index) { return cols[index]; }
+    /// @brief Gets the element at column `j`, row `i`
+    HOTFISH_CUDASHAREDFN F& operator()(int j, int i) { return cols[j][i]; }
+    /// @brief Gets the element at column `j`, row `i`
+    HOTFISH_CUDASHAREDFN const F& operator()(int j, int i) const { return cols[j][i]; }
+    /// @brief Gets the `i`'th row
+    HOTFISH_CUDASHAREDFN Column row(int i) const { return {cols[0][i], cols[1][i], cols[2][i], cols[3][i]}; }
+
+    /// @brief Matrix left-multiplication of a vector
+    HOTFISH_CUDASHAREDFN friend Column operator*(const Mat4& M, const Vec4<F>& v) {
+        return M.cols[0] * v.x + M.cols[1] * v.y + M.cols[2] * v.z + M.cols[3] * v.w;
+    }
+    /// @brief Matrix multiplication
+    HOTFISH_CUDASHAREDFN friend Mat4 operator*(const Mat4& L, const Mat4& R) {
+        // Cast the columns so that Mat4f's column type cannot select a float overload.
+        return {L * static_cast<const Vec4<F>&>(R.cols[0]), L * static_cast<const Vec4<F>&>(R.cols[1]),
+                L * static_cast<const Vec4<F>&>(R.cols[2]), L * static_cast<const Vec4<F>&>(R.cols[3])};
+    }
+
+protected:
+    Column cols[4]; ///< Matrix columns
+};
+
 /// @brief A four-by-four real matrix, used for affine transforms
-struct Mat4f {
+struct Mat4f : Mat4<float, Vec4f> {
     /// Initialize the four matrix columns to zero.
-    HOTFISH_CUDASHAREDFN Mat4f() : cols{} {}
+    HOTFISH_CUDASHAREDFN Mat4f() {}
     /// @brief Construct from column vectors
     HOTFISH_CUDASHAREDFN Mat4f(const Vec4f& col0, const Vec4f& col1, const Vec4f& col2, const Vec4f& col3)
-        : cols{col0, col1, col2, col3} {}
+        : Mat4<float, Vec4f>(col0, col1, col2, col3) {}
     /// @brief Construct from matrix elements (column-major indexing)
     HOTFISH_CUDASHAREDFN Mat4f(float m00, float m01, float m02, float m03,
                                float m10, float m11, float m12, float m13,
                                float m20, float m21, float m22, float m23,
                                float m30, float m31, float m32, float m33)
-        : cols{Vec4f(m00, m01, m02, m03), Vec4f(m10, m11, m12, m13),
-               Vec4f(m20, m21, m22, m23), Vec4f(m30, m31, m32, m33)} {}
+        : Mat4<float, Vec4f>(Vec4f(m00, m01, m02, m03), Vec4f(m10, m11, m12, m13),
+                             Vec4f(m20, m21, m22, m23), Vec4f(m30, m31, m32, m33)) {}
+    /// @brief Convert from a generic matrix of floats
+    HOTFISH_CUDASHAREDFN Mat4f(const Mat4<float, Vec4f>& m) : Mat4<float, Vec4f>(m) {}
 
     /// @brief The identity matrix
     HOTFISH_CUDASHAREDFN static inline Mat4f I() noexcept {
         return Mat4f(1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1);
-    }
-
-    /// @brief Gets the column at `index`
-    HOTFISH_CUDASHAREDFN const Vec4f& operator[](int index) const { return cols[index]; }
-    /// @brief Gets the column at `index`
-    HOTFISH_CUDASHAREDFN Vec4f& operator[](int index) { return cols[index]; }
-    /// @brief Gets the element at column `j`, row `i`
-    HOTFISH_CUDASHAREDFN float& operator()(int j, int i) { return cols[j][i]; }
-    /// @brief Gets the element at column `j`, row `i`
-    HOTFISH_CUDASHAREDFN float operator()(int j, int i) const { return cols[j][i]; }
-    /// @brief Gets the `i`'th row
-    HOTFISH_CUDASHAREDFN Vec4f row(int i) const {
-        return {cols[0][i], cols[1][i], cols[2][i], cols[3][i]};
     }
     /// @brief Returns the transpose of the matrix
     HOTFISH_CUDASHAREDFN Mat4f T() const noexcept { return { row(0), row(1), row(2), row(3) }; }
@@ -489,16 +697,13 @@ struct Mat4f {
     HOTFISH_CUDASHAREDFN Mat4f& operator *= (float s) { cols[0] *= s; cols[1] *= s; cols[2] *= s; cols[3] *= s; return *this; }
     /// @brief In-place scalar division
     HOTFISH_CUDASHAREDFN Mat4f& operator /= (float s) { cols[0] /= s; cols[1] /= s; cols[2] /= s; cols[3] /= s; return *this; }
-
-private:
-    Vec4f cols[4];
 };
 
 /// @brief 4x4 matrix multiplication
-/// @tparam Mat4 matrix type
-template <typename Mat4>
-HOTFISH_CUDASHAREDFN inline Mat4 matmul(const Mat4& L, const Mat4& R) {
-    return Mat4(
+/// @tparam Matrix matrix type
+template <typename Matrix>
+HOTFISH_CUDASHAREDFN inline Matrix matmul(const Matrix& L, const Matrix& R) {
+    return Matrix(
         L[0][0] * R[0][0] + L[1][0] * R[0][1] + L[2][0] * R[0][2] + L[3][0] * R[0][3],  // r1c1
         L[0][1] * R[0][0] + L[1][1] * R[0][1] + L[2][1] * R[0][2] + L[3][1] * R[0][3],  // r2c1
         L[0][2] * R[0][0] + L[1][2] * R[0][1] + L[2][2] * R[0][2] + L[3][2] * R[0][3],  // r3c1
@@ -554,10 +759,10 @@ HOTFISH_CUDASHAREDFN inline Mat4f operator/(const Mat4f& M, float s) noexcept {
 ///    ( 0 1 )
 /// where R is an orthonormal matrix. If the matrix is not in that form, this
 /// function will not return the correct inverse.
-/// @tparam Mat4 matrix type
-template <typename Mat4>
-HOTFISH_CUDASHAREDFN inline Mat4 affineInverse(const Mat4& M) {
-    Mat4 R{};
+/// @tparam Matrix matrix type
+template <typename Matrix>
+HOTFISH_CUDASHAREDFN inline Matrix affineInverse(const Matrix& M) {
+    Matrix R{};
     for (int i = 0; i < 3; ++i)
         for (int j = 0; j < 3; ++j) R[j][i] = M[i][j];
     R[3][0] = -(R[0][0] * M[3][0] + R[1][0] * M[3][1] + R[2][0] * M[3][2]);
@@ -568,9 +773,9 @@ HOTFISH_CUDASHAREDFN inline Mat4 affineInverse(const Mat4& M) {
 }
 
 /// @brief Build a 4x4 rotation matrix from a quaternion `(x, y, z, w)`
-/// @tparam Mat4 matrix type to construct
-template <typename Mat4>
-HOTFISH_CUDASHAREDFN inline Mat4 rotationFromQuaternion(float x, float y, float z, float w) {
+/// @tparam Matrix matrix type to construct
+template <typename Matrix>
+HOTFISH_CUDASHAREDFN inline Matrix rotationFromQuaternion(float x, float y, float z, float w) {
     // Epsilon here seems large, but the difference between the errors
     // in the "normalized" vector and the original error would be less
     // than float32 precision below this threshold.
@@ -583,19 +788,19 @@ HOTFISH_CUDASHAREDFN inline Mat4 rotationFromQuaternion(float x, float y, float 
         x /= n, y /= n, z /= n, w /= n;
     }
     const float s = 2;
-    return Mat4(1 - s * (yy + zz), s * (x * y + z * w), s * (x * z - y * w), 0,
+    return Matrix(1 - s * (yy + zz), s * (x * y + z * w), s * (x * z - y * w), 0,
                 s * (x * y - z * w), 1 - s * (xx + zz), s * (y * z + x * w), 0,
                 s * (x * z + y * w), s * (y * z - x * w), 1 - s * (xx + yy), 0,
                 0, 0, 0, 1);
 }
 
 /// @brief Build a 4x4 rotation matrix from a quaternion `q`
-/// @tparam Mat4 matrix type to construct
-/// @tparam Vec4 quaternion / vector type
+/// @tparam Matrix matrix type to construct
+/// @tparam Quaternion quaternion / vector type
 /// @param q the quaternion: `q[3]` should be the scalar component
-template <typename Mat4, typename Vec4>
-HOTFISH_CUDASHAREDFN inline Mat4 rotationFromQuaternion(const Vec4& q) {
-    return rotationFromQuaternion<Mat4>(q[0], q[1], q[2], q[3]);
+template <typename Matrix, typename Quaternion>
+HOTFISH_CUDASHAREDFN inline Matrix rotationFromQuaternion(const Quaternion& q) {
+    return rotationFromQuaternion<Matrix>(q[0], q[1], q[2], q[3]);
 }
 
 /// @brief Build a 4x4 rotation matrix from a quaternion `q`
@@ -626,17 +831,17 @@ HOTFISH_CUDASHAREDFN inline Mat4f rotationFromAxisAngle(float x, float y, float 
 ///   R = exp{  z  0 -x }
 ///          ( -y  x  0 )
 ///
-template <typename Mat4>
-HOTFISH_CUDASHAREDFN inline Mat4 rotationFromLieCoordinates(float x, float y, float z) {
+template <typename Matrix>
+HOTFISH_CUDASHAREDFN inline Matrix rotationFromLieCoordinates(float x, float y, float z) {
     constexpr float eps = 1 / 4096.0f;
     float x2 = x * x, y2 = y * y, z2 = z * z;
     float s2 = x2 + y2 + z2;
-    if (s2 < eps) return Mat4(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1);
+    if (s2 < eps) return Matrix(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1);
     float s = std::sqrt(s2);
     float k = 1 / s2;
     float cos_s = std::cos(s), sin_s = std::sin(s);
     float ccos = 1 - cos_s;
-    return Mat4(
+    return Matrix(
         k * (x2 + cos_s * (y2 + z2)), k * (x * y * ccos + s * z * sin_s),
         k * (x * z * ccos - s * y * sin_s), 0,
         k * (x * y * ccos - s * z * sin_s), k * (y2 + cos_s * (x2 + z2)),
@@ -647,14 +852,14 @@ HOTFISH_CUDASHAREDFN inline Mat4 rotationFromLieCoordinates(float x, float y, fl
 
 /// @brief Build a 4x4 rotation matrix from Lie algebra coordinates
 ///
-/// \see rotationFromLieCoordinates<Mat4>
+/// \see rotationFromLieCoordinates<Matrix>
 HOTFISH_CUDASHAREDFN inline Mat4f rotationFromLieCoordinates(float x, float y, float z) {
     return rotationFromLieCoordinates<Mat4f>(x, y, z);
 }
 
 /// @brief Construct a quaternion from a start position, end position, and origin
-template <typename Vec4, typename Vec3>
-HOTFISH_CUDASHAREDFN inline Vec4 quaternion(const Vec3& start, const Vec3& end, const Vec3& origin) {
+template <typename Quaternion, typename Vector>
+HOTFISH_CUDASHAREDFN inline Quaternion quaternion(const Vector& start, const Vector& end, const Vector& origin) {
     const float eps = 1e-7;
     float Ax = start[0] - origin[0];
     float Ay = start[1] - origin[1];
@@ -666,7 +871,7 @@ HOTFISH_CUDASHAREDFN inline Vec4 quaternion(const Vec3& start, const Vec3& end, 
     if (std::abs(lenA) < eps) {
         // Start is at the origin, no amount of rotation will make the ends
         // meet.
-        return Vec4(0, 0, 0, 1);
+        return Quaternion(0, 0, 0, 1);
     }
     Ax /= lenA;
     Ay /= lenA;
@@ -692,7 +897,7 @@ HOTFISH_CUDASHAREDFN inline Vec4 quaternion(const Vec3& start, const Vec3& end, 
         float dot = px * Ax + py * Ay + pz * Az;
         px -= dot * Ax, py -= dot * Ay, pz -= dot * Az;
         len = px * px + py * py + pz * pz;
-        return Vec4(px, py, pz, 0);
+        return Quaternion(px, py, pz, 0);
     }
     Hx /= len;
     Hy /= len;
@@ -701,7 +906,7 @@ HOTFISH_CUDASHAREDFN inline Vec4 quaternion(const Vec3& start, const Vec3& end, 
     float Rx = Ay * Hz - Az * Hy;
     float Ry = Az * Hx - Ax * Hz;
     float Rz = Ax * Hy - Ay * Hx;
-    return Vec4(Rx, Ry, Rz, w);
+    return Quaternion(Rx, Ry, Rz, w);
 }
 
 /// @brief Construct a quaternion from a start position, end position, and origin
@@ -710,13 +915,13 @@ HOTFISH_CUDASHAREDFN inline Vec4f quaternion(const Vec3f& start, const Vec3f& en
 }
 
 /// @brief Construct a quaternion from an axis and a rotation angle
-template <typename Vec4, typename Vec3>
-HOTFISH_CUDASHAREDFN inline Vec4 quaternion(const Vec3& axis, float angle) {
+template <typename Quaternion, typename Vector>
+HOTFISH_CUDASHAREDFN inline Quaternion quaternion(const Vector& axis, float angle) {
     auto n = float(
         std::sqrt(axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2]));
     auto c = std::cos(angle / 2);
     auto s = std::sin(angle / 2);
-    return Vec4(axis[0] * s / n, axis[1] * s / n, axis[2] * s / n, c);
+    return Quaternion(axis[0] * s / n, axis[1] * s / n, axis[2] * s / n, c);
 }
 
 /// @brief Construct a quaternion from an axis and a rotation angle
@@ -730,24 +935,20 @@ HOTFISH_CUDASHAREDFN inline Vec4f conj(const Vec4f& q) noexcept {
     return { -q.x, -q.y, -q.z, q.w };
 }
 
-/// @brief Quaternion multiplication
+/// @brief Quaternion multiplication: the rotation that applies `q2` and then `q1`
 HOTFISH_CUDASHAREDFN inline Vec4f operator * (const Vec4f& q1, const Vec4f& q2) {
-    return {q1.w * q2.w - q1.x * q2.x - q1.y * q2.y - q1.z * q2.z,
-            q1.w * q2.x + q1.x * q2.w + q1.y * q2.z - q1.x * q2.y,
-            q1.w * q2.y + q1.y * q2.w + q1.z - q2.x - q1.x * q2.z,
-            q1.w * q2.z + q1.z * q2.w + q1.x * q2.y - q1.y * q2.x};
+    return static_cast<const Vec4<float>&>(q1) * static_cast<const Vec4<float>&>(q2);
 }
 
-/// @brief Rotate a `Vec3f` by a quaternion represented as a `Vec4f`
+/// @brief Rotate a `Vec3f` by a unit quaternion represented as a `Vec4f`
 HOTFISH_CUDASHAREDFN inline Vec3f qrot(const Vec4f& q, const Vec3f& x) noexcept {
-    auto p = q * Vec4f(x, 0) * conj(q);
-    return {p.x, p.y, p.z};
+    return qrot<float>(q, x);
 }
 
 /// @brief Translate a 4x4 matrix
-template <typename Mat4>
-HOTFISH_CUDASHAREDFN inline Mat4 translate(const Mat4& mat, float x, float y, float z) {
-    return Mat4(mat[0][0] + mat[0][3] * x, mat[0][1] + mat[0][3] * y,
+template <typename Matrix>
+HOTFISH_CUDASHAREDFN inline Matrix translate(const Matrix& mat, float x, float y, float z) {
+    return Matrix(mat[0][0] + mat[0][3] * x, mat[0][1] + mat[0][3] * y,
                 mat[0][2] + mat[0][3] * z, mat[0][3], mat[1][0] + mat[1][3] * x,
                 mat[1][1] + mat[1][3] * y, mat[1][2] + mat[1][3] * z, mat[1][3],
                 mat[2][0] + mat[2][3] * x, mat[2][1] + mat[2][3] * y,

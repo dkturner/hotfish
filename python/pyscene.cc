@@ -6,6 +6,7 @@
 #include "pyobjectreader.hpp"
 
 #include <hotfish/scenegraph.hpp>
+#include <hotfish/tensor.hpp>
 #include <pybind11/stl.h>
 #include <pybind11/stl/filesystem.h>
 
@@ -643,6 +644,7 @@ void bindScene(py::module_& root) {
        .def("blend_poses", &Rig::blendPoses, HF_DOC(hotfish::scene::Rig::blendPoses), py::arg("start"),
             py::arg("end"), py::arg("t"))
        .def("reset_pose", &Rig::resetPose, HF_DOC(hotfish::scene::Rig::resetPose))
+       .def("apply_constraints", &Rig::applyConstraints, HF_DOC(hotfish::scene::Rig::applyConstraints))
        .def_property_readonly("pose_animation", &Rig::poseAnimation, HF_DOC(hotfish::scene::Rig::poseAnimation),
                               Policy::reference_internal)
        .def("pose_view", [](Rig& instance, PythonDrawContext& frame) { return instance.poseView(frame.get()); },

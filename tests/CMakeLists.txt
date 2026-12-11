@@ -14,6 +14,7 @@ set(test_LIST
     tensor_program
     resource_lifetime
     canvas
+    kinematics
 )
 
 enable_testing()
@@ -58,6 +59,16 @@ if(WIN32)
         ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:hotfish>")
 endif()
 set_tests_properties(canvas_vulkan_tests PROPERTIES
+    SKIP_RETURN_CODE 77
+    TIMEOUT 30
+    FAIL_REGULAR_EXPRESSION "Validation Error|VUID|SYNC-HAZARD")
+
+add_test(NAME kinematics_vulkan_tests COMMAND kinematics_tests --vulkan)
+if(WIN32)
+    set_tests_properties(kinematics_vulkan_tests PROPERTIES
+        ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:hotfish>")
+endif()
+set_tests_properties(kinematics_vulkan_tests PROPERTIES
     SKIP_RETURN_CODE 77
     TIMEOUT 30
     FAIL_REGULAR_EXPRESSION "Validation Error|VUID|SYNC-HAZARD")

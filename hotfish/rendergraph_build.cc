@@ -3,6 +3,7 @@
 
 #include <deque>
 #include "rendergraph_build.hpp"
+#include <hotfish/tensor.hpp>
 #include "debug.hpp"
 
 extern "C" uint8_t  default_frag_spv_data[];

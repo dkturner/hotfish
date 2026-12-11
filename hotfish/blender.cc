@@ -1523,7 +1523,9 @@ static BlenderObject findArmature(const BlenderObject& object) {
 struct BlenderArmature {
     std::vector<s::Skin::Joint> joints;
     std::vector<glm::mat4> inverseRest;
+    std::vector<float> lengths;
     std::unordered_map<std::string, uint32_t> deformJoints;
+    std::vector<s::Skin::Constraint> constraints;
 
     void readBones(BlenderList bones, int32_t parent, const glm::mat4& parentInverse) {
         constexpr int noDeform = 1 << 12; // BONE_NO_DEFORM
@@ -1539,9 +1541,145 @@ struct BlenderArmature {
             joint.restPose.rotation = {rotation.x, rotation.y, rotation.z, rotation.w};
             const auto inverse = glm::inverse(rest);
             inverseRest.push_back(inverse);
+            lengths.push_back(bone["length"].asFloat());
             if (!(int(bone["flag"]) & noDeform))
                 deformJoints.emplace(joint.name, index);
             readBones(bone["childbase"], index, inverse);
+        }
+    }
+
+    // Read the pose channels' IK settings, and the constraints the skin can evaluate: IK that reaches for
+    // a bone of this armature, and Copy Rotation from such a bone in world or local space. Blender uses
+    // a bone's first active IK constraint. It joins IK chains that end at one root bone into a single
+    // solve, unless the new chain contains every goal of the solve already there, in which case the new
+    // chain is solved afterwards. Pole targets, rotation goals, stretching and partial influence of IK
+    // are not supported, and other constraints are ignored.
+    void readConstraints(const BlenderObject& armature) {
+        const auto pose = armature.obj("pose");
+        if (pose.isNull())
+            return;
+        std::unordered_map<std::string, uint32_t> index;
+        for (uint32_t i = 0; i < joints.size(); ++i)
+            index.emplace(joints[i].name, i);
+        auto bone = [&](const BlenderObject& data) -> std::optional<uint32_t> {
+            const auto object = data.obj("tar");
+            if (object.isNull() || !object.refEquals(armature))
+                return std::nullopt;
+            const auto found = index.find(data["subtarget"].str());
+            return found == index.end() ? std::nullopt : std::optional(found->second);
+        };
+        constexpr int disabled = 1 << 2, muted = 1 << 9;  // CONSTRAINT_DISABLE, CONSTRAINT_OFF
+        constexpr int tip = 1 << 0, position = 1 << 5;     // CONSTRAINT_IK_TIP, CONSTRAINT_IK_POS
+        constexpr int noRotation = 1 << 0, limited = 1 << 3; // BONE_IK_NO_XDOF and BONE_IK_XLIMIT, per axis
+        std::vector<int> rotationModes(joints.size(), 0);
+        BlenderList channels = pose["chanbase"];
+        for (const auto& channel : channels) {
+            const auto found = index.find(channel["name"].str());
+            if (found == index.end())
+                continue;
+            const auto j = found->second;
+            rotationModes[j] = channel["rotmode"];
+            const int flags = channel["ikflag"];
+            const auto stiffness = channel["stiffness"].asVec3(), minimum = channel["limitmin"].asVec3(),
+                       maximum = channel["limitmax"].asVec3();
+            auto& freedom = joints[j].ik;
+            for (size_t axis = 0; axis < 3; ++axis) {
+                freedom.stiffness[axis] = flags & (noRotation << axis) ? 1.f : std::clamp(stiffness[axis], 0.f, 1.f);
+                if (flags & (limited << axis)) {
+                    freedom.minimum[axis] = minimum[axis];
+                    freedom.maximum[axis] = maximum[axis];
+                }
+            }
+        }
+        struct Tree {
+            uint32_t root;
+            size_t constraint;
+        };
+        std::vector<Tree> trees;
+        for (const auto& channel : channels) {
+            const auto found = index.find(channel["name"].str());
+            if (found == index.end())
+                continue;
+            const auto j = found->second;
+            bool solved = false;
+            BlenderList list = channel["constraints"];
+            for (const auto& constraint : list) {
+                const auto data = constraint.obj("data");
+                if ((int(constraint["flag"]) & (disabled | muted)) || !(constraint["enforce"].asFloat() > 0) || data.isNull())
+                    continue;
+                const auto target = bone(data);
+                if (data.isType("bKinematicConstraint")) {
+                    const int flags = data["flag"];
+                    if (solved || !target || int(data["type"]) != 0 || !(flags & position))
+                        continue;
+                    solved = true;
+                    // Without the tail option the chain ends at the parent, reaching with its tail.
+                    const auto parent = joints[j].parent;
+                    if (!(flags & tip) && parent < 0)
+                        continue;
+                    const auto end = flags & tip ? j : uint32_t(parent);
+                    std::vector<uint32_t> chain{end};
+                    const int length = data["rootbone"];
+                    while (joints[chain.back()].parent >= 0 && (length <= 0 || int(chain.size()) < length))
+                        chain.push_back(uint32_t(joints[chain.back()].parent));
+                    s::Skin::InverseKinematics::Goal goal;
+                    goal.joint = end;
+                    goal.effector = {0, lengths[end], 0};
+                    goal.target = *target;
+                    goal.weight = data["weight"].asFloat();
+                    const auto iterations = uint32_t(std::max(int(data["iterations"]), 0));
+                    auto tree = std::ranges::find_if(trees, [&](const Tree& tree) {
+                        if (tree.root != chain.back())
+                            return false;
+                        const auto& goals = std::get<s::Skin::InverseKinematics>(constraints[tree.constraint]).goals;
+                        return std::ranges::any_of(goals, [&](const auto& other) {
+                            return std::ranges::find(chain, other.joint) == chain.end();
+                        });
+                    });
+                    if (tree == trees.end()) {
+                        trees.push_back({chain.back(), constraints.size()});
+                        constraints.push_back(s::Skin::InverseKinematics{chain.back(), {goal}, iterations});
+                    } else {
+                        auto& solve = std::get<s::Skin::InverseKinematics>(constraints[tree->constraint]);
+                        solve.goals.push_back(goal);
+                        solve.iterations = std::max(solve.iterations, iterations);
+                    }
+                } else if (data.isType("bRotateLikeConstraint") && target) {
+                    using Space = s::Skin::CopyRotation::Space;
+                    using Mix = s::Skin::CopyRotation::Mix;
+                    auto space = [](int value) -> std::optional<Space> {
+                        if (value == 0) return Space::world; // CONSTRAINT_SPACE_WORLD
+                        if (value == 1) return Space::local; // CONSTRAINT_SPACE_LOCAL
+                        return std::nullopt;
+                    };
+                    const auto ownerSpace = space(constraint["ownspace"]), targetSpace = space(constraint["tarspace"]);
+                    if (!ownerSpace || !targetSpace)
+                        continue;
+                    constexpr std::array<std::array<uint8_t, 3>, 6> orders{{
+                        {0, 1, 2}, {0, 2, 1}, {1, 0, 2}, {1, 2, 0}, {2, 0, 1}, {2, 1, 0},
+                    }};
+                    // An automatic order follows the owner's Euler rotation mode, or is XYZ.
+                    int order = data["euler_order"];
+                    if (order == 0)
+                        order = rotationModes[j] >= 1 && rotationModes[j] <= 6 ? rotationModes[j] : 1;
+                    s::Skin::CopyRotation copy;
+                    copy.joint = j;
+                    copy.target = *target;
+                    copy.ownerSpace = *ownerSpace;
+                    copy.targetSpace = *targetSpace;
+                    copy.order = orders[std::clamp(order, 1, 6) - 1];
+                    const int flags = data["flag"];
+                    for (size_t axis = 0; axis < 3; ++axis) {
+                        copy.axes[axis] = flags & (1 << axis);       // ROTLIKE_X, ROTLIKE_Y, ROTLIKE_Z
+                        copy.invert[axis] = flags & (16 << axis);    // ROTLIKE_X_INVERT and so on
+                    }
+                    // Replace is 0, Add 2, Before 3 and After 4. The legacy Offset mode, 1, is close to Add.
+                    const int mix = data["mix_mode"];
+                    copy.mix = mix == 3 ? Mix::before : mix == 4 ? Mix::after : mix == 1 || mix == 2 ? Mix::add : Mix::replace;
+                    copy.influence = std::min(constraint["enforce"].asFloat(), 1.f);
+                    constraints.push_back(copy);
+                }
+            }
         }
     }
 
@@ -2578,16 +2716,27 @@ struct SceneReader {
             return {};
         auto [entry, inserted] = armatures.try_emplace(target.objPtr());
         auto& armature = entry->second;
+        const auto armatureWorld = worldTransform(target);
         if (inserted) {
             armature.readBones(target.obj("data")["bonebase"], -1, glm::mat4(1));
-            if (auto poses = readPoses(*file, target, armature.joints, fps); !poses.empty())
+            armature.readConstraints(target);
+            if (auto poses = readPoses(*file, target, armature.joints, fps); !poses.empty()) {
+                // Bake the constraints into the poses, posing the armature where it stands in the scene.
+                s::Skin skeleton;
+                skeleton.joints = armature.joints;
+                for (auto& joint : skeleton.joints)
+                    if (joint.parent == -1)
+                        joint.parentTransform = copyMatrix(armatureWorld);
+                skeleton.constraints = armature.constraints;
+                for (auto& pose : poses)
+                    pose = skeleton.applyConstraints(pose);
                 armature.poses = std::make_shared<const std::vector<s::Skin::Pose>>(std::move(poses));
+            }
         }
         if (!readVertexWeights(object, mesh, armature, vertices))
             return {};
 
         const auto meshWorld = worldTransform(object);
-        const auto armatureWorld = worldTransform(target);
         // Bind from mesh space into each bone's rest space. Posing produces
         // scene-space joints, so skinning must bring the result back to the mesh.
         const auto meshToArmature = glm::inverse(armatureWorld) * meshWorld;
@@ -2595,6 +2744,7 @@ struct SceneReader {
         skin->sceneToMesh = copyMatrix(glm::inverse(meshWorld));
         skin->joints = armature.joints;
         skin->poses = armature.poses;
+        skin->constraints = armature.constraints;
         for (size_t i = 0; i < skin->joints.size(); ++i) {
             auto& joint = skin->joints[i];
             if (joint.parent == -1)

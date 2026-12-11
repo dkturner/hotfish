@@ -658,6 +658,32 @@ void testShapes(Device& device) {
         expect(throws<std::invalid_argument>([&] { permute(a, std::array<uint32_t, 3>{0, 0, 1}); }));
     };
 
+    "a stacked output stores each row from one invocation that shares its components' work"_test = [&] {
+        constexpr uint32_t rows = 300;
+        const auto x = input("x", {rows});
+        const auto shared = sin(x) * x;
+        const auto program = compile(device, std::array{x}, std::array{stack(std::vector<Expr>{
+                                                                shared * 2.f, shared + 1.f, cos(x)})});
+        expect(program.shaders().size() == 1_u);
+        expect(program.workgroups()[0] == (rows + 63) / 64);
+        const auto& glsl = program.glsl();
+        expect(glsl.find("sin(") != std::string::npos && glsl.find("sin(") == glsl.rfind("sin("));
+        std::vector<float> values(rows);
+        for (uint32_t i = 0; i < rows; ++i)
+            values[i] = float(i) * .03f - 4.f;
+        Tensor in(device, {rows}, BufferUsageFlag::Shared), out(device, {rows, 3}, BufferUsageFlag::Shared);
+        upload(in, std::span<const float>(values));
+        program.run(device, std::array<Argument, 1>{in.view()}, std::array{out.view()});
+        const auto result = download<float>(out);
+        bool matches = true;
+        for (uint32_t i = 0; i < rows; ++i) {
+            const float v = values[i], s = std::sin(v) * v;
+            matches = matches && near(result[3 * i], s * 2, 1e-4f) && near(result[3 * i + 1], s + 1, 1e-4f) &&
+                      near(result[3 * i + 2], std::cos(v), 1e-4f);
+        }
+        expect(matches);
+    };
+
     "programs over more than four million elements use a two-dimensional grid"_test = [&] {
         constexpr uint32_t count = 5'000'000;
         const auto x = input("x", {count}, DType::uint32);

@@ -1574,6 +1574,32 @@ void main() { output_data.values[gl_GlobalInvocationID.x] = data.value; }
             rig.apply_pose(pyscene.SkinPose("Short", joints=[rest[0]]))
         self.assertEqual(pyscene.SkinPose("All", joints=rest).animated, [True, True])
 
+    def test_rig_apply_constraints(self):
+        # constraints.blend reaches an arm for the "goal" bone by inverse kinematics and turns the hand by a
+        # copied rotation; its one loaded pose has the constraints applied.
+        fixture = ASSETS.resolve().parent / "tests" / "assets" / "blender" / "constraints.blend"
+        device = self._graphics_compute_device()
+        holder = device.add_resource_group()
+        scene = pyscene.Scene()
+        node = scene.load_blender(fixture)
+        builder = scene.add_renderer()
+        identifier = builder.add_drawable(node)
+        graph = builder.create(holder, holder.add_render_pass(holder.allocate_image(16, 16)))
+        rig = graph.rig(identifier)
+        (reach,) = rig.poses
+
+        # Key the root and the goal alone; the constraints then place the arm and hand as the loaded pose does.
+        rig.reset_pose()
+        for name in ("root", "goal"):
+            rig.set_joint_pose(name, reach.joints[rig.joint_index(name)])
+        rest = rig.joint_pose("upper").rotation
+        rig.apply_constraints()
+        self.assertNotAlmostEqual(rig.joint_pose("upper").rotation[0], rest[0], places=2)
+        for name in ("upper", "lower", "hand"):
+            wanted = reach.joints[rig.joint_index(name)].rotation
+            for got, want in zip(rig.joint_pose(name).rotation, wanted):
+                self.assertAlmostEqual(got, want, places=5, msg=name)
+
     def test_cloth_ogc_projection_bounds(self):
         examples = ASSETS.resolve().parent / "doc" / "tutorial" / "examples"
         with patch.object(sys, "path", [str(examples), *sys.path]):
