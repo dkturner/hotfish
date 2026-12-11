@@ -5,6 +5,9 @@
 
 Pass --no-sky to show the model against a plain background instead.
 
+The view transform comes from the file's color management, as Blender shows it: AgX for a new Blender
+file. Pass --view to choose another, and --exposure to brighten or darken the view in stops.
+
 The model is lit by its own lights. A model without lights is lit by the cloth tutorial's lights.
 
 Poses come from the file: Blender actions (pose library assets and keyframed actions) or glTF
@@ -21,6 +24,8 @@ import time
 from hotfish import direct, pyscene
 
 DEFAULT_MODEL = Path(__file__).with_name("basic-male-cc.blend")
+VIEWS = {"none": pyscene.ViewTransform.NONE, "standard": pyscene.ViewTransform.STANDARD,
+         "agx": pyscene.ViewTransform.AGX, "neutral": pyscene.ViewTransform.KHRONOS_PBR_NEUTRAL}
 CAMERA = (2.15, -3.35, 1.9)
 TARGET = (0, 0, 0.9)
 
@@ -148,6 +153,8 @@ def main():
     parser.add_argument("--target", nargs=3, type=float, default=TARGET, metavar=("X", "Y", "Z"),
                         help="Point the camera looks at")
     parser.add_argument("--no-sky", action="store_true", help="Leave out the sky, showing a plain background")
+    parser.add_argument("--view", choices=VIEWS, help="View transform (default: the file's)")
+    parser.add_argument("--exposure", type=float, help="View exposure in stops (default: the file's)")
     parser.add_argument("--list-joints", action="store_true", help="Print the joint hierarchy of the first rig")
     parser.add_argument("--frames", type=int, help="Render this many frames, then exit")
     args = parser.parse_args()
@@ -159,6 +166,10 @@ def main():
     window = direct.Window(title=f"Hotfish · {args.model.name}", width=1200, height=750)
     scene = pyscene.Scene()
     model_node = load_model(scene, args.model)
+    if args.view:
+        scene.view_settings = scene.view_settings.replace(transform=VIEWS[args.view])
+    if args.exposure is not None:
+        scene.view_settings = scene.view_settings.replace(exposure=args.exposure)
     lights = find_lights(model_node)
     background_node = make_background(scene, sky=not args.no_sky, lights=not lights)
     builder = scene.add_renderer()
@@ -168,8 +179,10 @@ def main():
     background, model = graph.drawable(background_id), graph.drawable(model_id)
 
     rigs = [graph.rig(model_id, i) for i in range(graph.rig_count(model_id))]
+    view = graph.view_settings
     print(f"{args.model.name}: {len(rigs)} rig(s)" + (f", {len(rigs[0].joint_names)} joints" if rigs else "")
-          + f", {len(lights) or 'no'} light(s)")
+          + f", {len(lights) or 'no'} light(s), view {view.transform.name.lower()}"
+          + (f" at {view.exposure:+g} stops" if view.exposure else ""))
     player = None
     if rigs:
         if args.list_joints:

@@ -124,6 +124,26 @@ Scene
   built-in sky light, which added a bluish fill to every surface whatever
   its color, lights only scenes without lights, as the built-in sun does.
   So do the sky fill and reflections of meshes drawn without a material.
+- Added view transforms, which map the light a render graph draws to display
+  colors as Blender's color management does: ViewSettings, with the AgX,
+  Khronos PBR Neutral, and Standard transforms, exposure, and gamma.
+  Scene::viewSettings holds the settings that graphs start with, and
+  RenderGraph::setViewSettings changes them between frames (view_settings in
+  Python). With a transform, a graph draws its scene into a 16-bit float
+  attachment and adds a view subpass after its scene subpasses. AgX is fitted
+  to Blender's and matches its sRGB display to within a few 8-bit levels.
+- The Blender loader sets the scene's view settings from the file's color
+  management. Filmic is drawn as AgX, and other transforms as Standard;
+  looks and curves are ignored. A graph with a view transform needs its scene
+  subpasses to end their pass: to draw a Blender file into a subpass that
+  others follow, as before, set the scene's view settings to
+  ViewSettings{} after loading it.
+- PBR surfaces no longer clip their light at 1, so a float render target
+  receives light brighter than 1, as a view transform needs. 8-bit targets
+  clip it as before.
+- Added Subpass::colorFormat (color_format in Python), which gives the color
+  attachment that a later subpass reads its own format, such as a float
+  format for light brighter than 1.
 
 Geometry
 

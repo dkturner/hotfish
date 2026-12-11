@@ -208,6 +208,8 @@ int main() {
             if (auto* apply = dynamic_cast<Apply*>(child))
                 for (auto* grandchild : apply->children) count += dynamic_cast<Light*>(grandchild) != nullptr;
         expect(count == 6_u);
+        // The scene's color management comes with it.
+        expect(scene.viewSettings == ViewSettings{ViewSettings::Transform::khronosPbrNeutral, 1.5f, 1.25f});
 
         const auto& sun = light("Sun");
         expect(sun.type == LightType::directional);
@@ -251,6 +253,8 @@ int main() {
         const auto fixture = std::filesystem::path(HOTFISH_BLENDER_5_TEST_ASSET).parent_path() / "translucent.blend";
         auto* root = dynamic_cast<Parallel*>(scene.loadBlender(fixture.string()));
         if (!root) throw std::runtime_error("translucent.blend has no scene root");
+        // Blender's default view transform for a new file.
+        expect(scene.viewSettings == ViewSettings{ViewSettings::Transform::agx});
         auto material = [&](std::string_view name) {
             auto* object = root->child<Apply>(name);
             auto* result = object ? object->child<Material>(name) : nullptr;

@@ -514,7 +514,8 @@ vec4 pbr(vec3 P, vec3 N, vec3 V, vec3 baseColor, float metalness, float roughnes
     // C += iblDiffuse(N)  * (baseColor * (1.0 - metalness));
     // C += iblSpecular(...) based on roughness & F0
 
-    return vec4(saturate(C), alpha);
+    // Light brighter than 1 survives in a float target, for a view transform to map.
+    return vec4(max(C, 0.0), alpha);
 }
 
 vec3 normalMap(vec3 rgb, vec3 N, vec3 T, float strength) {

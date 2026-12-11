@@ -231,6 +231,15 @@ class Subpass : public Resource {
     virtual int index() const = 0;
     /// Set the clear color for a color attachment first used in this subpass.
     virtual void clearColor(const std::array<float, 4>& color) = 0;
+    /**
+     * Set the format of the color attachment that this subpass draws into, such as
+     * ImageFormat::RGBA_Float16 to keep colors brighter than 1.
+     *
+     * Consecutive subpasses share a color attachment until one that a later subpass waits for, so
+     * they share its format too. Only such an intermediate attachment can have its own format: the
+     * last subpasses draw into the pass's target, in the target's format.
+     */
+    virtual void colorFormat(ImageFormat format) = 0;
     /// Wait at a shader stage for the specified output of an earlier subpass.
     virtual void stageDependency(
         ShaderType stageToWait,

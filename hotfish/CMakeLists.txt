@@ -54,6 +54,8 @@ set(hotfish_SOURCES
     canvas_composite.vert
     canvas_composite.frag
     canvas_composite_msaa.frag
+    view.frag
+    view_msaa.frag
     default.vert
     default.frag
     horizon.vert
@@ -75,6 +77,9 @@ foreach(SHADER IN LISTS SHADERS)
         set(shader_dependencies ${SHADER})
         if(FILENAME STREQUAL "physics.comp" OR FILENAME STREQUAL "tensor_sdf.comp")
             list(APPEND shader_dependencies "${CMAKE_CURRENT_SOURCE_DIR}/sdf_sampling.glsl")
+        endif()
+        if(FILENAME STREQUAL "view.frag" OR FILENAME STREQUAL "view_msaa.frag")
+            list(APPEND shader_dependencies "${CMAKE_CURRENT_SOURCE_DIR}/view_transform.glsl")
         endif()
         add_custom_command(OUTPUT ${PROJECT_BINARY_DIR}/hotfish/${FILENAME}.spv
             COMMAND ${Vulkan_GLSLC_EXECUTABLE} ${SHADER} -o ${PROJECT_BINARY_DIR}/hotfish/${FILENAME}.spv

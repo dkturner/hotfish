@@ -3483,6 +3483,35 @@ struct SceneReader {
             readLight(apply, ob, data);
     }
 
+    /// Blender's color management for the scene: its view transform, exposure and gamma.
+    void readViewSettings(const BlenderObject& settings) {
+        using Transform = s::ViewSettings::Transform;
+        s::ViewSettings view{.transform = Transform::standard};
+        const auto transform = settings["view_transform"].str();
+        if (transform == "AgX")
+            view.transform = Transform::agx;
+        else if (transform == "Khronos PBR Neutral")
+            view.transform = Transform::khronosPbrNeutral;
+        else if (transform == "Filmic") {
+            // AgX succeeded Filmic as Blender's default, and is closer to it than Standard is.
+            view.transform = Transform::agx;
+            hf_dbg("blender", "View transform Filmic is drawn with AgX");
+        } else if (transform != "Standard")
+            hf_dbg("blender", "Unsupported view transform {0}: drawing with Standard", transform);
+        if (settings.hasAttr("look")) {
+            const auto look = settings["look"].str();
+            if (!look.empty() && look != "None")
+                hf_dbg("blender", "View look {0} is ignored", look);
+        }
+        const float exposure = settings["exposure"].asFloat();
+        const float gamma = settings["gamma"].asFloat();
+        if (std::isfinite(exposure)) view.exposure = exposure;
+        if (std::isfinite(gamma) && gamma > 0) view.gamma = gamma;
+        if (settings.hasAttr("flag") && (int(settings["flag"]) & 1))
+            hf_dbg("blender", "View curve mapping is ignored");
+        scene->viewSettings = view;
+    }
+
     void readCollection(const BlenderObject& collection) {
         BlenderList objects = collection["gobject"];
         for (const BlenderObject& gobj : objects)
@@ -3503,6 +3532,8 @@ struct SceneReader {
             const float rate = int(render["frs_sec"]) / render["frs_sec_base"].asFloat();
             if (std::isfinite(rate) && rate > 0) fps = rate;
         }
+        if (curScene.hasAttr("view_settings"))
+            readViewSettings(curScene.obj("view_settings"));
         BlenderObject vll = curScene["view_layers"];
         BlenderList viewLayers = curScene["view_layers"];
         auto first = curScene.obj("view_layers").attr("first");

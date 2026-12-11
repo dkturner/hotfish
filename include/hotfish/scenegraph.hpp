@@ -385,6 +385,34 @@ public:
     virtual void record(DrawContext& frame, const tensor::TensorView& pose);
 };
 
+/// How a render graph turns the light it draws into display colors, as Blender's color management does.
+///
+/// With a view transform, the graph draws its scene into a 16-bit float attachment, so light can be
+/// brighter than 1, and a view subpass after the scene subpasses maps it to the render target.
+struct ViewSettings {
+    /// The mapping from scene light to display colors.
+    enum class Transform {
+        /// Draw straight into the render target: an 8-bit target clips light above 1, and a float
+        /// target keeps it. The graph has no view subpass, so exposure and gamma do nothing.
+        none,
+        /// Clip light above 1, after exposure. Blender calls this Standard.
+        standard,
+        /// Compress highlights and fade bright colors to white, as Blender's default AgX does.
+        agx,
+        /// Khronos PBR Neutral: keep base colors exact, and compress highlights only.
+        khronosPbrNeutral,
+    };
+    /// The mapping from scene light to display colors.
+    Transform transform = Transform::none;
+    /// Brightness in stops: light is scaled by 2 to this power before the transform.
+    float exposure = 0;
+    /// Display gamma: sRGB-encoded display values are raised to 1/gamma after the transform.
+    float gamma = 1;
+
+    /// Compare all fields.
+    bool operator==(const ViewSettings&) const = default;
+};
+
 /// @brief A render graph, which contains a collection of drawable objects/scenes
 class RenderGraph {
 public:
@@ -487,6 +515,14 @@ public:
     /// @param dc The draw context identifying the frame
     HOTFISH_PUBLIC float elapsedSeconds(DrawContext* dc);
 
+    /// The view transform, exposure and gamma the graph draws with, from its scene's view settings
+    /// when it was created.
+    HOTFISH_PUBLIC const ViewSettings& viewSettings() const;
+    /// Change the view settings from the next frame drawn. A graph created without a view transform
+    /// has no view subpass, and one created with a view transform keeps it, so neither can change
+    /// between ViewSettings::Transform::none and another transform.
+    HOTFISH_PUBLIC void setViewSettings(const ViewSettings& settings);
+
 private:
     friend class RenderGraphBuilder;
     friend class Drawable;
@@ -523,15 +559,18 @@ public:
     ///
     /// Every solid technique's pipeline draws into one subpass, which the graph adds to the pass. If any
     /// technique is blended (see Technique::blended), the graph adds a translucent subpass after it too.
+    /// If the scene's view settings have a view transform, the graph adds a view subpass last.
     std::unique_ptr<RenderGraph> HOTFISH_PUBLIC create(
         ResourceGroup* resourceGroup, RenderPass* renderPass = nullptr);
     /// @brief Create a render graph whose solid pipelines draw into the given subpass.
     ///
-    /// If any technique is blended, the graph adds a translucent subpass after the given one, which must
+    /// If any technique is blended, the graph adds a translucent subpass after the given one, and if the
+    /// scene's view settings have a view transform, a view subpass after those. The given subpass must
     /// then be the last subpass of its unfinalized pass.
     std::unique_ptr<RenderGraph> HOTFISH_PUBLIC create(ResourceGroup* resourceGroup, Subpass& subpass);
     /// Create a render graph whose solid pipelines draw into `subpass`, and whose blended pipelines draw
-    /// into `translucent`, a later subpass of the same render pass.
+    /// into `translucent`, a later subpass of the same render pass. With a view transform, the graph adds
+    /// a view subpass after `translucent`, which must then be the last subpass of its unfinalized pass.
     std::unique_ptr<RenderGraph> HOTFISH_PUBLIC create(ResourceGroup* resourceGroup, Subpass& subpass,
                                                       Subpass& translucent);
     /// @brief Create a drawable from a scene node and its descendants.
@@ -922,6 +961,9 @@ public:
 
     /// @brief Scene in-memory resources
     ResourceCollection resources;
+    /// The view settings that render graphs created from the scene start with. loadBlender sets them
+    /// from the file's color management.
+    ViewSettings viewSettings;
     /// @brief Scene root nodes (collection of scene graphs)
     RootNodesView nodes;
     /// @brief All nodes in the scene
@@ -1079,6 +1121,8 @@ public:
     /// Each weighted mesh has a rig in its own bind space and uses linear blend
     /// skinning. Blender pose animation and the modifier's other deformation
     /// settings are outside the scope of this importer.
+    /// Sets the scene's viewSettings from the file's color management: Standard, AgX and Khronos PBR
+    /// Neutral are drawn as such, Filmic as AgX, and others as Standard. Looks and curves are ignored.
     HOTFISH_PUBLIC SceneNode* loadBlender(std::istream& stream, resource_resolver_t resolver);
     /// @brief Load a Blender file from a stream
     SceneNode* loadBlender(std::istream& stream) { return loadBlender(stream, ResourceCollection::fileResolver()); }

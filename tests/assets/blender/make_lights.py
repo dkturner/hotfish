@@ -1,7 +1,8 @@
 # Copyright (c) 2026 David Turner
 # SPDX-License-Identifier: Apache-2.0
 
-"""Generate lights.blend: one Blender light of each kind, with the settings the importer reads.
+"""Generate lights.blend: one Blender light of each kind, and color management, with the settings the
+importer reads.
 
 Run with Blender 5.3: blender -b --factory-startup --python make_lights.py
 
@@ -13,6 +14,7 @@ Each object and its light share a name.
     Disk   disk area, 40 W, size 3
     Panel  rectangle area, 30 W, 2 x 0.5, not normalized, exposure 1, object scale (1, 3, 1)
     Plate  a mesh, so the file has something to light
+The scene's view transform is Khronos PBR Neutral, with exposure 1.5 and gamma 1.25.
 """
 
 import os
@@ -47,6 +49,10 @@ light("Spot", 'SPOT', 80, (0, 2, 3), spot_size=1.2, spot_blend=.25)
 light("Disk", 'AREA', 40, (0, -2, 3), shape='DISK', size=3)
 light("Panel", 'AREA', 30, (0, 0, 4), scale=(1, 3, 1), shape='RECTANGLE', size=2, size_y=.5, normalize=False,
       exposure=1)
+
+scene.view_settings.view_transform = 'Khronos PBR Neutral'
+scene.view_settings.exposure = 1.5
+scene.view_settings.gamma = 1.25
 
 bpy.ops.mesh.primitive_plane_add(size=10)
 bpy.context.object.name = "Plate"

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include <algorithm>
+#include <cmath>
 #include <functional>
 #include <mutex>
 #include <optional>
@@ -212,10 +213,40 @@ void RenderResources::updateLights(DrawContext& frame) {
     recorded = timestamp;
 }
 
+void RenderResources::drawView(DrawContext& frame) {
+    if (!view.pipeline)
+        return;
+    // Each instance of the pass, such as each face of a cubemap, needs its own view draw.
+    auto* context = dynamic_cast<IDrawContext*>(&frame);
+    if (context && context->subpassRecorded(*outputPass.view))
+        return;
+    frame.pipeline(view.pipeline);
+    frame.descriptorSet(0, view.inputs);
+    frame.pushConstants(ViewPushConstants{
+        .transform = static_cast<int32_t>(view.settings.transform),
+        .exposure = std::exp2(view.settings.exposure),
+        .inverseGamma = 1.0f / view.settings.gamma,
+        .samples = view.samples,
+    });
+    frame.drawVertices(3);
+}
+
 void RenderResources::startDraw(DrawContext* dc) {
     updateProjection(*dc, projectionOffset);
     dc->setUniform(baseDescriptorSet, uniformBinding, uniforms);
     updateLights(*dc);
+    drawView(*dc);
+}
+
+void _checkViewSettings(const ViewSettings& settings) {
+    const auto transform = static_cast<int>(settings.transform);
+    if (transform < static_cast<int>(ViewSettings::Transform::none) ||
+        transform > static_cast<int>(ViewSettings::Transform::khronosPbrNeutral))
+        throw std::invalid_argument("unknown view transform");
+    if (!std::isfinite(settings.exposure))
+        throw std::invalid_argument("view exposure must be finite");
+    if (!std::isfinite(settings.gamma) || settings.gamma <= 0)
+        throw std::invalid_argument("view gamma must be positive and finite");
 }
 
 namespace {
@@ -520,10 +551,25 @@ ResourceGroup& RenderGraph::resourceGroup() const {
 
 Subpass& RenderGraph::lastSceneSubpass() const {
     const auto& output = pImpl->resources.outputPass;
-    auto* subpass = output.translucent ? output.translucent : output.subpass;
+    auto* subpass = output.view ? output.view : output.translucent ? output.translucent : output.subpass;
     if (!subpass)
         throw std::invalid_argument("the render graph has no scene subpass");
     return *subpass;
+}
+
+const ViewSettings& RenderGraph::viewSettings() const {
+    return pImpl->resources.view.settings;
+}
+
+void RenderGraph::setViewSettings(const ViewSettings& settings) {
+    _checkViewSettings(settings);
+    auto& current = pImpl->resources.view.settings;
+    using enum ViewSettings::Transform;
+    if ((settings.transform == none) != (current.transform == none))
+        throw std::logic_error(current.transform == none
+            ? "the render graph was created without a view transform: set the scene's view transform first"
+            : "the render graph was created with a view transform, which can change but not to none");
+    current = settings;
 }
 
 void RenderGraph::prepareProjection(DrawContext& frame, std::array<float, 2> offset) {

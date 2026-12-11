@@ -326,6 +326,8 @@ class HOTFISH_LOCAL IDrawContext : public hotfish::DrawContext,
     virtual uint32_t framebufferIndex() const = 0;
     virtual void collectCompleted() = 0;
     virtual void retain(IResourceOwner& resource) = 0;
+    /// Whether the render pass being recorded already has commands for this subpass.
+    virtual bool subpassRecorded(hotfish::Subpass& subpass) = 0;
     virtual VkDescriptorSet attachmentDescriptors(
         IDescriptorSet* set, IVulkanPipeline& pipeline, std::span<const VkDescriptorPoolSize> sizes,
         const std::function<void(VkDescriptorSet)>& write) = 0;

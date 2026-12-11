@@ -154,6 +154,26 @@ struct RenderPassConfig {
     RenderPass* renderPass;
     Subpass* subpass;  // the subpass that every solid technique draws into, once there is one
     Subpass* translucent = nullptr;  // the later subpass for blended techniques, if the graph has any
+    Subpass* view = nullptr;  // the last subpass, which applies the view transform, if the graph has one
+};
+
+/// The view subpass reads the scene's float color and writes display colors through the view transform.
+struct ViewPass {
+    ViewSettings settings;
+    Pipeline* pipeline = nullptr;  // none without a view transform
+    DescriptorSet* inputs = nullptr;
+    int samples = 1;
+};
+
+/// Throw std::invalid_argument unless the settings name a transform, with a finite exposure and a
+/// positive, finite gamma.
+void _checkViewSettings(const ViewSettings& settings);
+
+struct ViewPushConstants {
+    int32_t transform;
+    float exposure;
+    float inverseGamma;
+    int32_t samples;
 };
 
 /// Where a material's parameters live: its technique's pipeline, and its index in that technique's materials.
@@ -270,6 +290,7 @@ struct BufferGroup {
 struct RenderResources {
     std::unique_ptr<ResourceGroup> rg;
     RenderPassConfig outputPass;
+    ViewPass view;
     std::vector<TechniqueConfig> techniques;
     std::unordered_map<const Technique*, uint32_t> techniqueSlots;  // nullptr is the default technique
     std::unordered_map<const Material*, std::pair<MaterialSlot, const Technique*>> materials;
@@ -301,6 +322,8 @@ struct RenderResources {
     void initBufferGroup(int grp, const std::vector<StreamPtr>& streams);
     void updateProjection(DrawContext& frame, std::array<float, 2> offset);
     void updateLights(DrawContext& frame);
+    /// Record the view subpass, once in each instance of the render pass.
+    void drawView(DrawContext& frame);
     void startDraw(DrawContext* dc);
     /// Bring a drawable's list up to date with its scene.
     void sync(DrawableImpl& drawable);

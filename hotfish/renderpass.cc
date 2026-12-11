@@ -50,6 +50,8 @@ class HOTFISH_LOCAL VulkanSubpass : public ISubpass {
         colorClear = color;
     }
 
+    void colorFormat(hotfish::ImageFormat format) override;
+
     void stageDependency(
         hotfish::ShaderType stageToWait,
         hotfish::Subpass* predecessor,
@@ -72,6 +74,7 @@ class HOTFISH_LOCAL VulkanSubpass : public ISubpass {
     std::vector<SubpassDependency> dependencies;
     std::vector<int> inputAttachmentRefs;
     std::optional<std::array<float, 4>> colorClear;
+    std::optional<VkFormat> requestedFormat;
 };
 
 class HOTFISH_LOCAL VulkanRenderPass : public IRenderPass {
@@ -153,6 +156,7 @@ class HOTFISH_LOCAL VulkanRenderPass : public IRenderPass {
     }
 
     VkRenderPass vkRenderPass() override { return renderPass; }
+    IVulkanDevice* ownerVulkanDevice() const { return device; }
     IVulkanImage* targetImage() const override { return target; }
 
     VkFramebuffer vkFramebuffer(ISwapchain* swapchain, int imageIndex) override {
@@ -368,6 +372,28 @@ private:
         return *framebuffers;
     }
 
+    /// The format of each color attachment, in order: subpasses share one until a subpass that a later
+    /// one reads, and the last is the target's.
+    std::vector<VkFormat> attachmentFormats(VkFormat targetFormat) const {
+        std::vector<VkFormat> formats;
+        std::optional<VkFormat> requested;
+        for (const auto& sp : subpasses) {
+            if (sp.requestedFormat) {
+                if (requested && *requested != *sp.requestedFormat)
+                    throw std::logic_error("subpasses that draw into one color attachment need the same color format");
+                requested = sp.requestedFormat;
+            }
+            if (sp.outputShaderAttachments) {
+                formats.push_back(requested.value_or(targetFormat));
+                requested.reset();
+            }
+        }
+        if (requested && *requested != targetFormat)
+            throw std::logic_error("the last subpasses of a render pass draw into its target, in the target's format");
+        formats.push_back(targetFormat);
+        return formats;
+    }
+
     void createRenderPass(VkFormat format) {
         ltrace();
         if (subpasses.empty())
@@ -400,9 +426,11 @@ private:
         descriptions.reserve(this->subpasses.size());
         dependencies.reserve(depCount);
         references.reserve(refCount);
+        const auto colorFormats = attachmentFormats(format);
+        size_t colorGroup = 0;
         // second pass fills out the structures
         auto colorAttachment = &attachments.emplace_back(VkAttachmentDescription{
-            .format = format,
+            .format = colorFormats[colorGroup],
             .samples = msaaSamples,
             .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
             .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
@@ -501,7 +529,7 @@ private:
                 depthAttachment->finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;//SHADER_READ_ONLY_OPTIMAL;
                 depthAttachment->storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
                 colorAttachment = &attachments.emplace_back(VkAttachmentDescription{
-                    .format = format,
+                    .format = colorFormats[++colorGroup],
                     .samples = msaaSamples,
                     .loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE,
                     .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
@@ -607,6 +635,18 @@ private:
                                &this->renderPass));
     }
 };
+
+void VulkanSubpass::colorFormat(hotfish::ImageFormat format) {
+    if (renderPass()->finalized())
+        throw std::logic_error("cannot change the color format of a finalized render pass");
+    const auto vkFormat = static_cast<VkFormat>(format);
+    auto* device = static_cast<VulkanRenderPass*>(internalRenderPass)->ownerVulkanDevice();
+    VkFormatProperties properties{};
+    vkGetPhysicalDeviceFormatProperties(device->vkPhysicalDevice(), vkFormat, &properties);
+    if (!(properties.optimalTilingFeatures & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT))
+        throw std::invalid_argument("the device cannot draw into a color attachment of this format");
+    requestedFormat = vkFormat;
+}
 
 IRenderPass* _newRenderPass(IVulkanDevice* device, int multisampleLevel, IVulkanImage* target) {
     return new VulkanRenderPass(device, multisampleLevel, target);

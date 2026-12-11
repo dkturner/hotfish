@@ -309,6 +309,11 @@ public:
         graphicsBindings.resize(pass->subpassCount());
     }
 
+    bool subpassRecorded(hotfish::Subpass& subpass) override {
+        return currentPass && static_cast<hotfish::RenderPass*>(currentPass) == subpass.renderPass() &&
+               recordedPasses.back().buffers.at(subpass.index()) != VK_NULL_HANDLE;
+    }
+
     void pipeline(hotfish::Pipeline* pipeline) override {
         ftrace();
         guardRecordMode();

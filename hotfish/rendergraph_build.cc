@@ -16,6 +16,12 @@ extern "C" uint8_t  default_vert_spv_data[];
 extern "C" unsigned default_vert_spv_size;
 extern "C" uint8_t  checker_png_data[];
 extern "C" unsigned checker_png_size;
+extern "C" uint8_t  canvas_composite_vert_spv_data[];
+extern "C" unsigned canvas_composite_vert_spv_size;
+extern "C" uint8_t  view_frag_spv_data[];
+extern "C" unsigned view_frag_spv_size;
+extern "C" uint8_t  view_msaa_frag_spv_data[];
+extern "C" unsigned view_msaa_frag_spv_size;
 
 static std::vector<hotfish::shader::VertexInput> defaultVertexInputs = {
     {glType<Vec3f>(), "position", 0},
@@ -220,6 +226,8 @@ struct RenderGraphBuilder::impl {
                          Subpass* translucentSubpass) {
         auto* pass = attachToPass ? attachToPass : g->rg->addRenderPass(MSAA_4X);
         g->outputPass.renderPass = pass;
+        g->view.settings = build.scene->viewSettings;
+        _checkViewSettings(g->view.settings);
         if (build.techniqueOrder.empty())
             return;
         g->outputPass.subpass = targetSubpass ? targetSubpass : pass->addSubpass();
@@ -232,11 +240,44 @@ struct RenderGraphBuilder::impl {
                 throw std::logic_error("blended materials draw in a subpass after the scene subpass: give the "
                                        "render graph the last subpass of its pass, or a translucent subpass too");
         }
+        if (g->view.settings.transform != ViewSettings::Transform::none)
+            buildView(g, *pass);
         hf_dbg("rendergraph", "Generating {0} technique pipelines", build.techniqueOrder.size());
         for (auto* technique : build.techniqueOrder)
             g->techniques.push_back(technique ? buildTechnique(g, *technique) : buildDefaultTechnique(g));
         g->techniqueSlots = build.techniqueSlots;
         g->materials = build.materialSlots;
+    }
+
+    /// The scene subpasses draw into a float attachment, and a view subpass after them maps it to
+    /// display colors in the next attachment, which is the pass's target unless more subpasses follow.
+    void buildView(RenderResources* g, RenderPass& pass) {
+        auto& output = g->outputPass;
+        auto* scene = output.translucent ? output.translucent : output.subpass;
+        if (pass.getSubpass(pass.subpassCount() - 1) != scene)
+            throw std::logic_error("a view transform draws in a subpass after the scene subpasses: give the "
+                                   "render graph the last subpass of its pass");
+        output.subpass->colorFormat(ImageFormat::RGBA_Float16);
+        if (output.translucent)
+            output.translucent->colorFormat(ImageFormat::RGBA_Float16);
+        output.view = pass.addSubpass();
+        output.view->waitFor(scene);
+        // A frame that records no scene draws shows black, not the attachment's old contents.
+        output.view->clearColor({0, 0, 0, 1});
+        auto descriptors = g->rg->addDescriptorSet();
+        descriptors->addInputAttachment(colorAttachment, 0);
+        g->view.inputs = descriptors->create();
+        g->view.samples = pass.sampleCount();
+        auto pb = g->rg->addPipeline();
+        pb->vertexShader(Shader(canvas_composite_vert_spv_data, canvas_composite_vert_spv_size));
+        pb->fragmentShader(g->view.samples > 1 ? Shader(view_msaa_frag_spv_data, view_msaa_frag_spv_size)
+                                               : Shader(view_frag_spv_data, view_frag_spv_size));
+        pb->addDescriptorSet(g->view.inputs);
+        pb->addPushConstants<ViewPushConstants>();
+        pb->depthTest(false);
+        pb->backfaceCull(false);
+        g->view.pipeline = pb->attach(output.view);
+        hf_dbg("rendergraph", "View subpass {0}, {1} samples", output.view->index(), g->view.samples);
     }
 
     TechniqueConfig buildTechnique(RenderResources* g, Technique& teq) {

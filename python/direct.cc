@@ -448,6 +448,7 @@ void bindDirect(py::module_& root) {
         .def("render_pass", &Subpass::renderPass, HF_DOC(hotfish::Subpass::renderPass), Policy::reference)
         .def("index", &Subpass::index, HF_DOC(hotfish::Subpass::index))
         .def("clear_color", &Subpass::clearColor, HF_DOC(hotfish::Subpass::clearColor), py::arg("color"))
+        .def("color_format", &Subpass::colorFormat, HF_DOC(hotfish::Subpass::colorFormat), py::arg("format"))
         .def("wait_for", &Subpass::waitFor, HF_DOC(hotfish::Subpass::waitFor), py::arg("predecessor").none(false))
         .def("stage_dependency", &Subpass::stageDependency,
              HF_DOC(hotfish::Subpass::stageDependency), py::arg("stage"),

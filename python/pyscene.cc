@@ -7,6 +7,7 @@
 
 #include <hotfish/scenegraph.hpp>
 #include <hotfish/tensor.hpp>
+#include <pybind11/operators.h>
 #include <pybind11/stl.h>
 #include <pybind11/stl/filesystem.h>
 
@@ -166,6 +167,33 @@ void bindScene(py::module_& root) {
         .value("SPOT", LightType::spot)
         .value("AREA", LightType::area);
     borrowed_class<Light, SceneNode> light(module, "Light", HF_DOC(hotfish::scene::Light));
+    py::enum_<ViewSettings::Transform>(module, "ViewTransform", HF_DOC(hotfish::scene::ViewSettings::Transform))
+        .value("NONE", ViewSettings::Transform::none, HF_DOC(hotfish::scene::ViewSettings::Transform::none))
+        .value("STANDARD", ViewSettings::Transform::standard,
+               HF_DOC(hotfish::scene::ViewSettings::Transform::standard))
+        .value("AGX", ViewSettings::Transform::agx, HF_DOC(hotfish::scene::ViewSettings::Transform::agx))
+        .value("KHRONOS_PBR_NEUTRAL", ViewSettings::Transform::khronosPbrNeutral,
+               HF_DOC(hotfish::scene::ViewSettings::Transform::khronosPbrNeutral));
+    // Immutable in Python, so that changing a copy cannot silently do nothing: assign a new value instead.
+    py::class_<ViewSettings>(module, "ViewSettings", HF_DOC(hotfish::scene::ViewSettings))
+        .def(py::init([](ViewSettings::Transform transform, float exposure, float gamma) {
+            return ViewSettings{transform, exposure, gamma};
+        }), py::arg("transform") = ViewSettings::Transform::none, py::arg("exposure") = 0.0f, py::arg("gamma") = 1.0f)
+        .def_readonly("transform", &ViewSettings::transform, HF_DOC(hotfish::scene::ViewSettings::transform))
+        .def_readonly("exposure", &ViewSettings::exposure, HF_DOC(hotfish::scene::ViewSettings::exposure))
+        .def_readonly("gamma", &ViewSettings::gamma, HF_DOC(hotfish::scene::ViewSettings::gamma))
+        .def("replace", [](const ViewSettings& settings, std::optional<ViewSettings::Transform> transform,
+                           std::optional<float> exposure, std::optional<float> gamma) {
+            return ViewSettings{transform.value_or(settings.transform), exposure.value_or(settings.exposure),
+                                gamma.value_or(settings.gamma)};
+        }, py::kw_only(), py::arg("transform") = py::none(), py::arg("exposure") = py::none(),
+           py::arg("gamma") = py::none(), "Return a copy with the given fields changed.")
+        .def(py::self == py::self)
+        .def("__repr__", [](const ViewSettings& settings) {
+            return "ViewSettings(transform=" + py::repr(py::cast(settings.transform)).cast<std::string>() +
+                   ", exposure=" + py::repr(py::cast(settings.exposure)).cast<std::string>() +
+                   ", gamma=" + py::repr(py::cast(settings.gamma)).cast<std::string>() + ")";
+        });
     py::class_<RenderGraphBuilder> builder(module, "RenderGraphBuilder", HF_DOC(hotfish::scene::RenderGraphBuilder));
     py::class_<RenderGraph> graph(module, "RenderGraph", HF_DOC(hotfish::scene::RenderGraph));
     py::class_<OrbitControl>(module, "OrbitControl", "Orbit a render graph camera with the middle mouse button. Scroll to zoom.")
@@ -239,6 +267,9 @@ void bindScene(py::module_& root) {
 
     scene
         .def(py::init<>())
+        .def_property("view_settings", [](const Scene& scene) { return scene.viewSettings; },
+                      [](Scene& scene, const ViewSettings& settings) { scene.viewSettings = settings; },
+                      HF_DOC(hotfish::scene::Scene::viewSettings))
         .def("load_wavefront_obj", [](Scene& scene, const std::filesystem::path& path) {
             auto stream = openSceneFile(path);
             return scene.loadWavefrontObj(stream);
@@ -627,7 +658,9 @@ void bindScene(py::module_& root) {
              HF_DOC(hotfish::scene::RenderGraph::screenCoordinate), py::arg("x"), py::arg("y"), py::arg("z"))
         .def("elapsed_seconds", [](RenderGraph& graph, PythonDrawContext& frame) {
             return graph.elapsedSeconds(&frame.get());
-        }, HF_DOC(hotfish::scene::RenderGraph::elapsedSeconds), py::arg("frame"));
+        }, HF_DOC(hotfish::scene::RenderGraph::elapsedSeconds), py::arg("frame"))
+        .def_property("view_settings", [](const RenderGraph& graph) { return graph.viewSettings(); },
+                      &RenderGraph::setViewSettings, HF_DOC(hotfish::scene::RenderGraph::viewSettings));
     drawable.def("draw", [](Drawable& drawable, PythonDrawContext& frame, const std::optional<Matrix>& transform) {
         if (!transform) {
             drawable.draw(&frame.get());

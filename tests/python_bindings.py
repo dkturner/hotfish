@@ -1903,6 +1903,8 @@ void main() { output_data.values[gl_GlobalInvocationID.x] = data.value; }
             scene_changes_test(device, holder)
             shader_graph_render_test(device, holder)
             translucent_render_test(device, holder)
+            view_transform_test(device, holder)
+            color_format_test(device, holder)
             shader_node_render_test(device, holder)
             procedural_node_render_test(device, holder)
             physics_coupling_test(device, holder)
@@ -2434,8 +2436,12 @@ def translucent_render_test(device, holder):
     display, = (node for node in imported.all if isinstance(node, pyscene.Material) and node.name == "Screen")
     assert display.technique().blended and display.technique().texture_slots == ["tex_1"]
     assert display.texture("tex_1") is placeholder and placeholder.image is None
+    # Blender's default view transform is AgX, and the graph adds a view subpass for it.
+    assert imported.view_settings == pyscene.ViewSettings(pyscene.ViewTransform.AGX)
     view = holder.allocate_image(width, height, format=direct.ImageFormat.RGBA_FLOAT32)
-    graph, drawable = imported.create_drawables(holder, [model], holder.add_render_pass(view))
+    view_pass = holder.add_render_pass(view)
+    graph, drawable = imported.create_drawables(holder, [model], view_pass)
+    assert view_pass.subpass_count() == 3 and graph.view_settings == imported.view_settings
     graph.camera((0, 0, 5), (0, 0, 0), (0, 1, 0))
     magenta, background = render(drawable, target=view)
     assert magenta[3] == 1 and magenta[0] > magenta[1] + .1 and magenta[2] > magenta[1] + .1, magenta
@@ -2444,7 +2450,7 @@ def translucent_render_test(device, holder):
     graph.camera((0, 0, 5), (0, 0, 0), (0, 1, 0))
     blue, _ = render(drawable, target=view)
     # The screen's alpha of 0.4 lets the opaque background through, and it composites to opaque.
-    assert blue[2] > blue[0] + .1 and blue[3] == 1 and all(b <= .4 + 1e-6 for b in blue[:3]), blue
+    assert blue[2] > blue[0] + .1 and blue[3] == 1, blue
     assert render(drawable, target=view, painter=erase) == (background, background)
 
     # A graph cannot sample the target it draws into.
@@ -2471,6 +2477,178 @@ def translucent_render_test(device, holder):
         builder.create(holder, overlay, first)
     builder.create(holder, first, overlay)
     assert shared.subpass_count() == 2
+
+
+def srgb_encode(value):
+    value = min(max(value, 0.0), 1.0)
+    return 12.92 * value if value <= 0.0031308 else 1.055 * value ** (1 / 2.4) - 0.055
+
+
+def srgb_decode(value):
+    return value / 12.92 if value <= 0.04045 else ((value + 0.055) / 1.055) ** 2.4
+
+
+def view_transform_test(device, holder):
+    check = unittest.TestCase()
+    T = pyscene.ViewTransform
+    settings = pyscene.ViewSettings(T.AGX, exposure=1)
+    assert settings.replace(gamma=2) == pyscene.ViewSettings(T.AGX, 1, 2) and settings.gamma == 1
+    with check.assertRaises(AttributeError):
+        settings.exposure = 2
+    assert pyscene.Scene().view_settings == pyscene.ViewSettings(T.NONE)
+
+    image = holder.allocate_image(8, 8, format=direct.ImageFormat.RGBA_FLOAT32)
+    pixels = tensor.Tensor(holder, (8, 8, 4), host_visible=True)
+
+    def graph_of(color, view, alpha=1):
+        scene = pyscene.Scene()
+        scene.view_settings = view
+        shader = pyscene.ShaderGraph()
+        shader.fragment(shader.rgba(*color, alpha), coverage="blended" if alpha < 1 else "solid")
+        triangle = scene.add_triangle_mesh([(-10, -10, 0), (10, -10, 0), (0, 10, 0)], [(0, 1, 2)])
+        node = scene.add_apply().set(scene.add_technique(shader).create_material()).then(triangle)
+        render_pass = holder.add_render_pass(image)
+        graph, drawable = scene.create_drawables(holder, [node], render_pass)
+        graph.camera((0, 0, 5), (0, 0, 0), (0, 1, 0))
+        return graph, drawable, render_pass
+
+    def draw(drawable, between=None):
+        with direct.DrawScope(device) as frame:
+            drawable.draw(frame)
+            if between:
+                between(frame)
+                drawable.draw(frame)
+            tensor.copy_from_image(frame, image, pixels.view)
+            submission = frame.submit()
+        submission.wait()
+        return struct.unpack_from("=4f", pixels.view.buffer.get_data(), (4 * 8 + 4) * 16)
+
+    def render(color, view):
+        return draw(graph_of(color, view)[1])
+
+    # Without a view transform, a float target keeps light brighter than 1.
+    graph, drawable, render_pass = graph_of((4, 2, .5), pyscene.ViewSettings())
+    assert render_pass.subpass_count() == 1 and draw(drawable) == (4, 2, .5, 1)
+    with check.assertRaisesRegex(RuntimeError, "without a view transform"):
+        graph.view_settings = pyscene.ViewSettings(T.STANDARD)
+
+    # Blender's own sRGB display values for these colors of light, from its OpenColorIO configuration.
+    blender = {
+        T.AGX: {(.18, .18, .18): (.4613, .4613, .4613), (2.88, 2.88, 2.88): (.8863, .8863, .8863),
+                (4, .5, .1): (.9772, .6975, .6122), (.05, .3, 2): (.4763, .6301, .8919),
+                (.02, .9, .05): (.4379, .756, .3754)},
+        T.KHRONOS_PBR_NEUTRAL: {(.18, .18, .18): (.4113, .4113, .4113), (2.88, 2.88, 2.88): (.989, .989, .989),
+                                (4, .5, .1): (.9925, .6524, .5963), (.05, .3, 2): (.4009, .5266, .982),
+                                (.02, .9, .05): (.0873, .9255, .211)},
+        T.STANDARD: {(.18, .18, .18): (srgb_encode(.18),) * 3, (4, .5, .1): (1, srgb_encode(.5), srgb_encode(.1))},
+    }
+    # Levels of 255 that each transform may differ from Blender by: AgX is fitted to Blender's lookup table.
+    tolerance = {T.AGX: 4, T.KHRONOS_PBR_NEUTRAL: 2, T.STANDARD: .5}
+    for transform, expected in blender.items():
+        for light, display in expected.items():
+            got = render(light, pyscene.ViewSettings(transform))
+            error = max(abs(srgb_encode(g) - d) * 255 for g, d in zip(got, display))
+            assert error <= tolerance[transform] and got[3] == 1, (transform, light, got, display)
+
+    # Exposure scales light in stops before the transform; gamma applies to the encoded result.
+    graph, drawable, render_pass = graph_of((.18, .18, .18), pyscene.ViewSettings(T.AGX, exposure=2))
+    assert render_pass.subpass_count() == 2
+    brighter = draw(drawable)
+    assert all(abs(a - b) < 1e-5 for a, b in zip(brighter, render((.72, .72, .72), pyscene.ViewSettings(T.AGX))))
+    graph.view_settings = pyscene.ViewSettings(T.STANDARD, gamma=2)
+    gamma = draw(drawable)
+    assert abs(gamma[0] - srgb_decode(srgb_encode(.18) ** .5)) < 1e-3, gamma
+    graph.view_settings = pyscene.ViewSettings(T.STANDARD, exposure=-1)
+    assert abs(draw(drawable)[0] - .09) < 1e-4  # the scene's light passes through a 16-bit float
+    with check.assertRaisesRegex(RuntimeError, "cannot change to none|but not to none"):
+        graph.view_settings = pyscene.ViewSettings()
+    with check.assertRaisesRegex(ValueError, "gamma"):
+        graph.view_settings = pyscene.ViewSettings(T.AGX, gamma=0)
+    with check.assertRaisesRegex(ValueError, "exposure"):
+        graph.view_settings = pyscene.ViewSettings(T.AGX, exposure=float("inf"))
+    assert graph.view_settings == pyscene.ViewSettings(T.STANDARD, exposure=-1)
+
+    # Translucent light blends in the float attachment before the transform clips it: 3 at half coverage
+    # over black is 1.5, which clips to 1, where clipping before blending would give 0.5.
+    graph, drawable, render_pass = graph_of((3, 3, 3), pyscene.ViewSettings(T.STANDARD), alpha=.5)
+    assert render_pass.subpass_count() == 3 and draw(drawable) == (1, 1, 1, 1)
+    graph.view_settings = pyscene.ViewSettings(T.STANDARD, exposure=-2)
+    assert all(abs(c - .375) < 1e-3 for c in draw(drawable)[:3])
+
+    # Drawing the graph again after another pass begins its pass again, and that draw needs the view too.
+    other = holder.add_render_pass(holder.allocate_image(8, 8))
+    vertex = direct.Shader.compile(FULLSCREEN_VERTEX, direct.ShaderType.VERTEX)
+    paint = fullscreen_pipeline(holder, other.add_subpass(), vertex,
+                                "#version 450\nlayout(location = 0) out vec4 color;\nvoid main() { color = vec4(1); }\n")
+
+    def paint_other(frame):
+        frame.pipeline(paint)
+        frame.draw_vertices(3)
+
+    graph, drawable, _ = graph_of((4, 2, 1), pyscene.ViewSettings(T.AGX))
+    once = draw(drawable)
+    assert max(once[:3]) < 1 and draw(drawable, paint_other) == once
+
+    # A graph's view subpass follows its scene subpasses, which must end their pass.
+    scene = pyscene.Scene()
+    scene.view_settings = pyscene.ViewSettings(T.AGX)
+    shader = pyscene.ShaderGraph()
+    shader.fragment(shader.rgba(1, 1, 1, 1))
+    node = scene.add_apply().set(scene.add_technique(shader).create_material()).then(
+        scene.add_triangle_mesh([(-1, -1, 0), (1, -1, 0), (0, 1, 0)], [(0, 1, 2)]))
+    shared = holder.add_render_pass(holder.allocate_image(8, 8))
+    first, _ = shared.add_subpass(), shared.add_subpass()
+    builder = scene.add_renderer()
+    builder.add_drawable(node)
+    with check.assertRaisesRegex(RuntimeError, "after the scene subpasses"):
+        builder.create(holder, first)
+
+
+def color_format_test(device, holder):
+    # An intermediate attachment in a float format carries values above 1 to a later subpass.
+    check = unittest.TestCase()
+    image = holder.allocate_image(4, 4, format=direct.ImageFormat.RGBA_FLOAT32)
+    render_pass = holder.add_render_pass(image)
+    bright, halve = render_pass.add_subpass(), render_pass.add_subpass()
+    bright.color_format(direct.ImageFormat.RGBA_FLOAT16)
+    halve.wait_for(bright)
+    vertex = direct.Shader.compile(FULLSCREEN_VERTEX, direct.ShaderType.VERTEX)
+    write = fullscreen_pipeline(holder, bright, vertex, "#version 450\nlayout(location = 0) out vec4 color;\n"
+                                "void main() { color = vec4(3, 1.5, 0.25, 1); }\n")
+    inputs = holder.add_descriptor_set()
+    inputs.add_input_attachment(direct.PipelineAttachmentType.COLOR)
+    previous = inputs.create()
+    read = fullscreen_pipeline(holder, halve, vertex, """#version 450
+layout(input_attachment_index = 0, set = 0, binding = 0) uniform subpassInput previous;
+layout(location = 0) out vec4 color;
+void main() { color = subpassLoad(previous) * 0.5; }
+""", previous)
+    pixels = tensor.Tensor(holder, (4, 4, 4), host_visible=True)
+    with direct.DrawScope(device) as frame:
+        frame.pipeline(write)
+        frame.draw_vertices(3)
+        frame.pipeline(read)
+        frame.descriptor_set(0, previous)
+        frame.draw_vertices(3)
+        tensor.copy_from_image(frame, image, pixels.view)
+        submission = frame.submit()
+    submission.wait()
+    assert struct.unpack_from("=4f", pixels.view.buffer.get_data(), 0) == (1.5, .75, .125, .5)
+
+    # The last subpasses draw into the target, in its format, and subpasses that share an attachment agree.
+    last = holder.add_render_pass(holder.allocate_image(4, 4))
+    last.add_subpass().color_format(direct.ImageFormat.RGBA_FLOAT16)
+    with check.assertRaisesRegex(RuntimeError, "target's format"):
+        last.finalize()
+    mixed = holder.add_render_pass(holder.allocate_image(4, 4))
+    a, b, c = mixed.add_subpass(), mixed.add_subpass(), mixed.add_subpass()
+    a.color_format(direct.ImageFormat.RGBA_FLOAT16)
+    b.color_format(direct.ImageFormat.RGBA32)
+    c.wait_for(b)
+    with check.assertRaisesRegex(RuntimeError, "same color format"):
+        mixed.finalize()
+    with check.assertRaisesRegex(RuntimeError, "finalized"):
+        render_pass.get_subpass(0).color_format(direct.ImageFormat.RGBA32)
 
 
 def shader_node_render_test(device, holder):
@@ -3102,6 +3280,23 @@ def render():
             ui.update(frame)
             frame.pipeline(direct_draw)
             frame.draw_vertices(3)
+            ui.draw(frame)
+    window.wait_idle()
+
+    # A window's graph draws multisampled, so its view subpass transforms each sample. Canvas
+    # composites over the transformed scene.
+    scene = pyscene.Scene()
+    scene.view_settings = pyscene.ViewSettings(pyscene.ViewTransform.AGX)
+    sky = scene.add_horizon(scene.add_material("skybox"))
+    graph, sky = scene.create_drawables(window, [sky])
+    ui = canvas.CanvasRenderer(overlay, graph)
+    assert ui.render_pass.subpass_count() == 4 and ui.render_pass.sample_count() == 4
+    for exposure in (0, -1):
+        graph.view_settings = graph.view_settings.replace(exposure=exposure)
+        window.poll_events()
+        with direct.DrawScope(window) as frame:
+            ui.update(frame)
+            sky.draw(frame)
             ui.draw(frame)
     window.wait_idle()
 

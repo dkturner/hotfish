@@ -81,6 +81,46 @@ Blender's watts to these units and draws square and rectangular area lights
 as disks of the same area. It ignores the spread of area lights and blackbody
 light colors.
 
+View transforms
+---------------
+
+A render graph can map the light it draws to display colors, as Blender's
+color management does. Set `scene.view_settings` before creating the graph,
+and change the graph's `view_settings` between frames:
+
+.. code-block:: python
+
+   scene.view_settings = pyscene.ViewSettings(pyscene.ViewTransform.AGX)
+   graph, model = scene.create_drawables(window, [bridge])
+
+   # Darken the whole view by one stop from the next frame.
+   graph.view_settings = graph.view_settings.replace(exposure=-1)
+
+`ViewTransform.NONE`, the default, draws straight into the render target: an
+8-bit target clips light at 1, and a float target keeps it. `STANDARD` clips
+light at 1 after exposure. `AGX` compresses highlights and fades bright colors
+to white, as Blender's default AgX does, and matches Blender's sRGB display to
+within a few 8-bit levels. `KHRONOS_PBR_NEUTRAL` keeps base colors exact and
+compresses highlights only. `exposure` scales light by 2 to its power, in
+stops, before the transform. `gamma` raises the sRGB-encoded result to
+1/gamma, as Blender's gamma does. `ViewSettings` values cannot be changed in
+place: assign a new one, or a copy from `replace()`.
+
+With a transform, the graph draws its scene into a 16-bit float attachment,
+so translucent surfaces blend light brighter than 1. A view subpass after the
+scene subpasses then maps it to the target, transforming each sample of a
+multisampled pass before averaging. A graph created with a `Subpass` needs it
+to end its pass, as for translucent surfaces. Because the transform decides
+whether the graph has a view subpass, a graph cannot change between `NONE` and
+another transform. Everything the graph draws passes through the transform,
+including emissive surfaces and textures from other render passes, as in
+Blender. `CanvasRenderer(document, graph)` draws the canvas over the
+transformed scene.
+
+`load_blender()` sets the scene's view settings from the file's color
+management. It draws Filmic as AgX, and other transforms that it does not
+support as Standard. It ignores looks and curves.
+
 Shader graphs
 -------------
 
@@ -128,7 +168,8 @@ A graph created with a `Subpass` adds its translucent subpass after that one,
 which must be the last subpass of its pass. Otherwise, pass a later subpass:
 `builder.create(resources, subpass, translucent)`. A graph without blended
 techniques adds no translucent subpass. `CanvasRenderer(document, graph)`
-layers the canvas after the graph's last subpass.
+layers the canvas after the graph's last subpass, which is its view subpass if
+it has a view transform.
 
 Textures from other render passes
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
