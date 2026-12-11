@@ -178,6 +178,64 @@ int main() {
         expect(containsConstant(fragment("MixLinked"), 0.8125f));  // Value node linked to Fac
     };
 
+    "blender_lights"_test = [] {
+        // See make_lights.py. Blender spreads point and spot power over the sphere, and area power over
+        // the front hemisphere of a Lambertian disk; a sun's strength is its irradiance.
+        Scene scene;
+        const auto fixture = std::filesystem::path(HOTFISH_BLENDER_5_TEST_ASSET).parent_path() / "lights.blend";
+        auto* root = dynamic_cast<Parallel*>(scene.loadBlender(fixture.string()));
+        if (!root) throw std::runtime_error("lights.blend has no scene root");
+        auto light = [&](std::string_view name) -> const LightParameters& {
+            auto* object = root->child<Apply>(name);
+            auto* result = object ? object->child<Light>(name) : nullptr;
+            if (!result) throw std::runtime_error("lights.blend is missing light " + std::string(name));
+            return result->parameters();
+        };
+        auto near = [](float actual, float expected) {
+            return std::abs(actual - expected) <= 1e-5f * std::max(1.0f, std::abs(expected));
+        };
+        constexpr float pi = std::numbers::pi_v<float>;
+        size_t count = 0;
+        for (auto* child : root->children)
+            if (auto* apply = dynamic_cast<Apply*>(child))
+                for (auto* grandchild : apply->children) count += dynamic_cast<Light*>(grandchild) != nullptr;
+        expect(count == 6_u);
+
+        const auto& sun = light("Sun");
+        expect(sun.type == LightType::directional);
+        expect(near(sun.intensity, 2.5f));
+        expect(near(sun.color[1], 0.875f) && near(sun.color[2], 0.75f));
+        expect(sun.direction == std::array<float, 3>{0, 0, -1}); // the object's transform turns it
+
+        const auto& bulb = light("Bulb");
+        expect(bulb.type == LightType::point);
+        expect(near(bulb.intensity, 314 / (4 * pi))) << bulb.intensity;
+        expect(near(bulb.radius, 0.5f)) << bulb.radius; // scaled with the object
+        expect(bulb.range == 0.0f);
+
+        const auto& hard = light("Hard");
+        expect(near(hard.intensity, 50 / (4 * pi)));
+        expect(hard.radius == 0.0f); // without soft falloff, a sphere lights like a point
+        expect(near(hard.range, 12));
+
+        const auto& spot = light("Spot");
+        expect(spot.type == LightType::spot);
+        expect(near(spot.intensity, 80 / (4 * pi)));
+        expect(near(spot.outerAngle, 0.6f));
+        expect(near(std::cos(spot.innerAngle), std::cos(0.6f) + (1 - std::cos(0.6f)) * 0.25f)) << spot.innerAngle;
+
+        const auto& disk = light("Disk");
+        expect(disk.type == LightType::area);
+        expect(near(disk.intensity, 40 / pi));
+        expect(near(disk.radius, 1.5f));
+
+        // A 2 x 1.5 rectangle after scaling, unnormalized so its power grows with its area, at exposure 1.
+        const auto& panel = light("Panel");
+        expect(panel.type == LightType::area);
+        expect(near(panel.intensity, 30 * 2 / pi * 3)) << panel.intensity;
+        expect(near(panel.radius, std::sqrt(3 / pi))) << panel.radius;
+    };
+
     "blender_procedural_textures_and_shader_mixing"_test = [] {
         // See make_procedural.py for how each object's material is built.
         Scene scene;

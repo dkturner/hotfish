@@ -38,10 +38,10 @@ can also be used for direct draw commands.
 Scene lights
 ------------
 
-`Scene.add_light()` creates a directional, point, or spot light. Pass the
-light as a scene root or place it under a node included in the render graph.
-Every collected light illuminates the graph's PBR surfaces. A graph with no
-light nodes uses the built-in sun.
+`Scene.add_light()` creates a directional, point, spot, or area light. Pass
+the light as a scene root or place it under a node included in the render
+graph. Every collected light illuminates the graph's PBR surfaces. A graph with
+no light nodes uses the built-in sun. Lights do not cast shadows.
 
 .. code-block:: python
 
@@ -52,17 +52,32 @@ light nodes uses the built-in sun.
    spot = scene.add_light("Spot", type=pyscene.LightType.SPOT,
                           position=(2, 0, 3), direction=(-1, 0, -2), intensity=12,
                           inner_angle=.2, outer_angle=.45)
-   graph, draw_model, *_ = scene.create_drawables(window, [model, sun, bulb, spot])
+   panel = scene.add_light("Panel", type=pyscene.LightType.AREA,
+                           position=(0, 0, 4), intensity=20, radius=1.5)
+   graph, draw_model, *_ = scene.create_drawables(window, [model, sun, bulb, spot, panel])
 
    # Update a light before drawing the next frame.
    bulb.position = (1, 0, 2)
 
 Positions and directions are local to the light node. An `Apply` with a
 `Transform` places a light in its parent coordinate system when the graph is
-built. Light properties can be edited between frames. Point and spot lights
-have inverse-square falloff. Their optional `range` is in world units, with
-zero for an unbounded light. Spot angles are half-angles in radians. Use
+built. Light properties can be edited between frames. A directional light's
+`intensity` is the irradiance it delivers. Point and spot lights have
+inverse-square falloff. Their optional `range` is in world units, with zero for
+an unbounded light, and their `radius` softens the falloff to
+1 / (d² + radius²) near the light. Spot angles are half-angles in radians. Use
 `set_cone(inner_angle, outer_angle)` to change both together.
+
+An area light is a one-sided disk of the given `radius` that faces along its
+`direction` and lights only what is in front of it. Its `intensity` is
+measured along that direction and falls off with the cosine of the angle from
+it. Lighting is exact for surfaces that face the disk, and approximate for
+other surfaces close to it.
+
+The Blender loader imports sun, point, spot, and area lights. It converts
+Blender's watts to these units and draws square and rectangular area lights
+as disks of the same area. It ignores the spread of area lights and blackbody
+light colors.
 
 Shader graphs
 -------------

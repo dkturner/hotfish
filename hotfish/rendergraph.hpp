@@ -40,28 +40,29 @@ struct alignas(16) LightData {
     float intensity;  // luminous intensity scalar (unitless or photometric if you prefer)
 
     // 1: world-space position or direction
-    glm::vec3 pv; // POINT/SPOT position or normalized DIRECTIONAL direction
+    glm::vec3 pv; // POINT/SPOT/AREA position or normalized DIRECTIONAL direction
     float range;  // POINT/SPOT: max radius; DIRECTIONAL: unused (can be 0)
 
     // 2: spot parameters
-    glm::vec3 dv;    // SPOT: normalized world-space direction
+    glm::vec3 dv;    // SPOT/AREA: normalized world-space direction
     float cosOuter;  // SPOT: cos(outer angle); others: 1
 
     // 3: precomputed falloff helpers
     float cosInner;       // SPOT
     float invAngleScale;  // SPOT: 1 / (cosInner - cosOuter), or 0 for a hard edge
-    float invRange2;      // POINT/SPOT: inverse squared range, or 0 for unbounded
+    float invRange2;      // POINT/SPOT/AREA: inverse squared range, or 0 for unbounded
     std::uint32_t type_flags;      // lower bits: type; higher bits: feature flags
 
     // 4: shadowing / indexing
     std::uint32_t shadowIndex;  // index into shadow maps array, or ~0u if none
     std::uint32_t cookieIndex;  // index into cookie textures, or ~0u if none
-    std::uint32_t _pad0;        // pad to 16B
-    std::uint32_t _pad1;
+    float radius2;              // POINT/SPOT/AREA: squared radius of the emitting surface
+    std::uint32_t _pad1;        // pad to 16B
 };
 static_assert(sizeof(LightData) == 80 && offsetof(LightData, intensity) == 12 &&
               offsetof(LightData, pv) == 16 && offsetof(LightData, dv) == 32 &&
-              offsetof(LightData, cosInner) == 48 && offsetof(LightData, shadowIndex) == 64);
+              offsetof(LightData, cosInner) == 48 && offsetof(LightData, shadowIndex) == 64 &&
+              offsetof(LightData, radius2) == 72);
 
 namespace hotfish::scene {
 

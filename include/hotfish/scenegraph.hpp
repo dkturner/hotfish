@@ -2155,19 +2155,26 @@ private:
 enum class LightType : std::uint32_t {
     directional = 0, ///< A parallel beam defined by its direction.
     point = 1,       ///< A source that radiates in all directions.
-    spot = 2         ///< A source that radiates within a cone.
+    spot = 2,        ///< A source that radiates within a cone.
+    area = 3         ///< A one-sided Lambertian disk that faces along its direction.
 };
 
 /// @brief Properties of a scene light.
 struct LightParameters {
     LightType type = LightType::directional; ///< Shape of the emitted light.
     std::array<float, 3> color{1, 1, 1}; ///< Linear RGB.
-    float intensity = 1; ///< Nonnegative light strength.
-    std::array<float, 3> position{}; ///< Local position of a point or spot light.
+    /// Nonnegative light strength: irradiance for a directional light, radiant intensity for a point or
+    /// spot light, and for an area light its intensity along its direction, which falls off with the
+    /// cosine of the angle from it.
+    float intensity = 1;
+    std::array<float, 3> position{}; ///< Local position of a point, spot, or area light.
     std::array<float, 3> direction{0, 0, -1}; ///< Local direction in which light travels.
-    float range = 0; ///< Point or spot cutoff distance in world units. Zero is unbounded.
+    float range = 0; ///< Point, spot, or area cutoff distance in world units. Zero is unbounded.
     float innerAngle = std::numbers::pi_v<float> / 8; ///< Spot inner half-angle in radians.
     float outerAngle = std::numbers::pi_v<float> / 4; ///< Spot outer half-angle in radians, up to pi/2.
+    /// Radius of the emitting surface in world units: a point or spot light's sphere, which softens the
+    /// inverse-square falloff to 1 / (d² + radius²), or an area light's disk.
+    float radius = 0;
 };
 
 /// @brief A directional, point, or spot light included through the render graph's scene roots.

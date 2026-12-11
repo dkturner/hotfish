@@ -15,6 +15,7 @@
 const uint LT_DIRECTIONAL = 0u;
 const uint LT_POINT       = 1u;
 const uint LT_SPOT        = 2u;
+const uint LT_AREA        = 3u;
 
 const uint LF_SHADOWS     = 1u << 0;
 const uint LF_COOKIE      = 1u << 1;
@@ -27,24 +28,24 @@ struct Light
     float intensity;      // luminous intensity scalar (unitless or photometric if you prefer)
 
     // 1: world-space position or direction
-    vec3  pv;             // POINT/SPOT position or normalized DIRECTIONAL direction
+    vec3  pv;             // POINT/SPOT/AREA position or normalized DIRECTIONAL direction
     float range;          // POINT/SPOT: max radius; DIRECTIONAL: unused (can be 0)
 
     // 2: spot parameters
-    vec3  dv;             // SPOT: normalized world-space direction
+    vec3  dv;             // SPOT/AREA: normalized world-space direction
     float cosOuter;       // SPOT: cos(outer angle); others: 1
 
     // 3: precomputed falloff helpers
     float cosInner;       // SPOT
     float invAngleScale;  // SPOT: 1 / (cosInner - cosOuter), or 0 for a hard edge
-    float invRange2;      // POINT/SPOT: inverse squared range, or 0 for unbounded
+    float invRange2;      // POINT/SPOT/AREA: inverse squared range, or 0 for unbounded
     uint  type_flags;     // lower bits: type; higher bits: feature flags
 
     // 4: shadowing / indexing
     uint  shadowIndex;    // index into shadow maps array, or ~0u if none
     uint  cookieIndex;    // index into cookie textures, or ~0u if none
-    uint  _pad0;          // pad to 16B
-    uint  _pad1;
+    float radius2;        // POINT/SPOT/AREA: squared radius of the emitting surface
+    uint  _pad1;          // pad to 16B
 };
 
 // Matches defaultTechniqueParameters() in rendergraph.hpp.
@@ -438,11 +439,31 @@ vec3 specularAnalytic(vec3 P, vec3 N, vec3 V, vec3 F0, float roughness) {
 // Lambert
 vec3 diffuseLambert(vec3 albedo) { return albedo / M_PI; }
 
-// Inverse-square attenuation with a smooth cutoff when a range is set.
-float attenPoint(float dist2, float invRange2)
+// Inverse-square attenuation with a smooth cutoff when a range is set. The squared radius of the
+// emitting surface softens it near the light, as a disk facing the shaded point would.
+float attenPoint(float dist2, float invRange2, float radius2)
 {
     float x = saturate(1.0 - dist2 * invRange2);
-    return x * x / dist2;
+    return x * x / (dist2 + radius2);
+}
+
+// Attenuation of a one-sided Lambertian disk light, per unit intensity along its axis and divided by
+// N.L for the direction to its center. h is the shaded point's height in front of the disk. The disk's
+// irradiance on a surface facing it has a closed form; other surfaces scale it by the ratio of their
+// cosine to the disk's, using the direction to the center. That is exact on the axis and in the far
+// field. Irradiance cannot exceed that of a disk filling the hemisphere, 1 / radius2.
+float attenArea(float dist2, float h, float NoL, float invRange2, float radius2)
+{
+    if (h <= 0.0) return 0.0;
+    float x = saturate(1.0 - dist2 * invRange2);
+    float d = sqrt(dist2);
+    float sum = dist2 + radius2;
+    float s = sqrt(max(sum * sum - 4.0 * radius2 * max(dist2 - h * h, 0.0), 1e-30));
+    // Two forms of the same expression, each free of cancellation on its side of dist2 = radius2.
+    float att = dist2 >= radius2 ? 2.0 * h * d / (s * (s + dist2 - radius2))
+                                 : (s + radius2 - dist2) * d / (2.0 * radius2 * s * h);
+    if (radius2 > 0.0) att = min(att, 1.0 / (radius2 * NoL));
+    return x * x * att;
 }
 
 // Smooth spot factor (outer→inner)
@@ -471,7 +492,7 @@ Light makeDefaultLight()
     L.type_flags   = LT_DIRECTIONAL;
     L.shadowIndex  = 0u;
     L.cookieIndex  = 0u;
-    L._pad0        = 0u;
+    L.radius2      = 0.0;
     L._pad1        = 0u;
 
     return L;
@@ -504,13 +525,14 @@ vec3 pbrLightBRDF(
         Li  = Lgt.intensity;
         if (NoL <= 0.0) return vec3(0.0);
     } else {
-        vec3 toLight = (Lgt.pv - P); // pv is position for point/spot
+        vec3 toLight = (Lgt.pv - P); // pv is position for point/spot/area
         float d2     = dot(toLight, toLight);
         if (d2 <= 1e-8) return vec3(0.0);
         L            = toLight * inversesqrt(d2);
         NoL          = max(dot(N, L), 0.0);
         if (NoL <= 0.0) return vec3(0.0);
-        float att    = attenPoint(d2, Lgt.invRange2);
+        float att    = (type == LT_AREA) ? attenArea(d2, dot(-toLight, Lgt.dv), NoL, Lgt.invRange2, Lgt.radius2)
+                                         : attenPoint(d2, Lgt.invRange2, Lgt.radius2);
         if (att <= 0.0) return vec3(0.0);
         float cone   = (type == LT_SPOT) ? spotTerm(L, Lgt.dv, Lgt.cosOuter, Lgt.invAngleScale) : 1.0;
         Li           = Lgt.intensity * att * cone;

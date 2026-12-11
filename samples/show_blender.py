@@ -1,7 +1,11 @@
 # Copyright (c) 2026 David Turner
 # SPDX-License-Identifier: Apache-2.0
 
-"""Show a Blender or glTF model under the cloth tutorial's sky and lights, cycling through its poses.
+"""Show a Blender or glTF model under the cloth tutorial's sky, cycling through its poses.
+
+Pass --no-sky to show the model against a plain background instead.
+
+The model is lit by its own lights. A model without lights is lit by the cloth tutorial's lights.
 
 Poses come from the file: Blender actions (pose library assets and keyframed actions) or glTF
 animations. An animation plays through its keys; each pose, and the end of each animation, holds
@@ -21,14 +25,25 @@ CAMERA = (2.15, -3.35, 1.9)
 TARGET = (0, 0, 0.9)
 
 
-def make_background(scene):
-    """The sky and lights of make_background in the tutorial's cloth example."""
+def make_background(scene, sky=True, lights=True):
+    """The sky and lights of make_background in the tutorial's cloth example, each optional."""
     background = scene.add_parallel()
-    background.add(scene.add_horizon(scene.add_material("skybox")))
-    background.add(scene.add_light("Overhead key", color=(1.0, 0.95, 0.85), intensity=3.14,
-                                   direction=(0.2, 0.1, -0.99)))
-    background.add(scene.add_light("Front fill", intensity=1.3, direction=(0, 1, 0)))
+    if sky:
+        background.add(scene.add_horizon(scene.add_material("skybox")))
+    if lights:
+        background.add(scene.add_light("Overhead key", color=(1.0, 0.95, 0.85), intensity=3.14,
+                                       direction=(0.2, 0.1, -0.99)))
+        background.add(scene.add_light("Front fill", intensity=1.3, direction=(0, 1, 0)))
     return background
+
+
+def find_lights(node):
+    """The light nodes in a scene tree."""
+    if isinstance(node, pyscene.Light):
+        return [node]
+    if isinstance(node, pyscene.ContainerBase):
+        return [light for child in node.children for light in find_lights(child)]
+    return []
 
 
 def load_model(scene, path):
@@ -132,6 +147,7 @@ def main():
                         help="Camera position")
     parser.add_argument("--target", nargs=3, type=float, default=TARGET, metavar=("X", "Y", "Z"),
                         help="Point the camera looks at")
+    parser.add_argument("--no-sky", action="store_true", help="Leave out the sky, showing a plain background")
     parser.add_argument("--list-joints", action="store_true", help="Print the joint hierarchy of the first rig")
     parser.add_argument("--frames", type=int, help="Render this many frames, then exit")
     args = parser.parse_args()
@@ -142,8 +158,9 @@ def main():
 
     window = direct.Window(title=f"Hotfish · {args.model.name}", width=1200, height=750)
     scene = pyscene.Scene()
-    background_node = make_background(scene)
     model_node = load_model(scene, args.model)
+    lights = find_lights(model_node)
+    background_node = make_background(scene, sky=not args.no_sky, lights=not lights)
     builder = scene.add_renderer()
     background_id = builder.add_drawable(background_node)
     model_id = builder.add_drawable(model_node)
@@ -151,7 +168,8 @@ def main():
     background, model = graph.drawable(background_id), graph.drawable(model_id)
 
     rigs = [graph.rig(model_id, i) for i in range(graph.rig_count(model_id))]
-    print(f"{args.model.name}: {len(rigs)} rig(s)" + (f", {len(rigs[0].joint_names)} joints" if rigs else ""))
+    print(f"{args.model.name}: {len(rigs)} rig(s)" + (f", {len(rigs[0].joint_names)} joints" if rigs else "")
+          + f", {len(lights) or 'no'} light(s)")
     player = None
     if rigs:
         if args.list_joints:

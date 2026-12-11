@@ -206,8 +206,13 @@ class PythonBindings(unittest.TestCase):
         light.set_cone(0.3, 0.4)
         self.assertAlmostEqual(light.inner_angle, 0.3)
         self.assertAlmostEqual(light.outer_angle, 0.4)
+        light.type = pyscene.LightType.AREA
+        light.radius = .5
+        self.assertEqual(light.radius, .5)
+        self.assertEqual(scene.add_light(radius=2).radius, 2)
         for name, invalid in (("position", (0, 0, float("inf"))), ("direction", (0, 0, 0)),
                               ("color", (1, -1, 0)), ("intensity", -1), ("range", -1),
+                              ("radius", -1), ("radius", float("inf")),
                               ("inner_angle", 1), ("outer_angle", float("nan"))):
             previous = getattr(light, name)
             with self.assertRaises(ValueError):
@@ -2138,9 +2143,10 @@ def scene_lighting_test(device, holder):
         bulb = scene.add_light("Bulb", type=pyscene.LightType.POINT, color=(0, 1, 0), intensity=0)
         spot = scene.add_light("Spot", type=pyscene.LightType.SPOT, color=(0, 0, 1), intensity=0,
                                direction=(1, 0, 0), inner_angle=.2, outer_angle=.5)
+        panel = scene.add_light("Panel", type=pyscene.LightType.AREA, color=(0, 1, 0), intensity=0)
         turn = scene.add_transform().rotate(0, .5 ** .5, 0, .5 ** .5)
         swivel = scene.add_apply().set(turn).then(bulb).then(spot)
-        above = scene.add_apply().set(scene.add_transform().translate(0, 0, 2)).then(swivel)
+        above = scene.add_apply().set(scene.add_transform().translate(0, 0, 2)).then(swivel).then(panel)
         image = holder.allocate_image(33, 33, format=direct.ImageFormat.RGBA_FLOAT32)
         graph, surface, _, _ = scene.create_drawables(holder, [model, sun, above], holder.add_render_pass(image))
         graph.camera((0, 0, 5), (0, 0, 0), (0, 1, 0))
@@ -2171,7 +2177,24 @@ def scene_lighting_test(device, holder):
         assert abs((near[1] - ambient[1]) - 4 * (far[1] - ambient[1])) < 1e-4
         bulb.range = 3
         assert pixel() == ambient
+        bulb.range = 0
+        bulb.position = (0, 0, 0)
+        # On its axis, a radius softens the falloff from 1 / d² to 1 / (d² + radius²), at d = 2 here.
+        bulb.radius = 1
+        soft = pixel()
+        assert abs((soft[1] - ambient[1]) - .8 * (near[1] - ambient[1])) < 1e-4, (soft, near)
+        bulb.radius = 0
         bulb.intensity = 0
+
+        # Straight below, a pointlike area light lights as a point light does; a disk softens it in
+        # the same way. It does not light what is behind it.
+        panel.intensity = 4
+        assert all(abs(a - b) < 1e-5 for a, b in zip(pixel(), near)), (pixel(), near)
+        panel.radius = 1
+        assert all(abs(a - b) < 1e-5 for a, b in zip(pixel(), soft)), (pixel(), soft)
+        panel.direction = (0, 0, 1)
+        assert pixel() == ambient
+        panel.intensity = 0
 
         spot.intensity = 4
         center = pixel()

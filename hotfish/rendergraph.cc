@@ -22,7 +22,7 @@ extern "C" unsigned interpass_vert_spv_size;
 
 void Light::setParameters(LightParameters parameters) {
     if (parameters.type != LightType::directional && parameters.type != LightType::point &&
-        parameters.type != LightType::spot)
+        parameters.type != LightType::spot && parameters.type != LightType::area)
         throw std::invalid_argument("invalid scene light type");
     if (!std::ranges::all_of(parameters.color, [](float value) { return std::isfinite(value) && value >= 0; }))
         throw std::invalid_argument("light color must be finite and nonnegative");
@@ -38,6 +38,8 @@ void Light::setParameters(LightParameters parameters) {
         component = float(component / length);
     if (!std::isfinite(parameters.range) || parameters.range < 0)
         throw std::invalid_argument("light range must be finite and nonnegative");
+    if (!std::isfinite(parameters.radius) || parameters.radius < 0)
+        throw std::invalid_argument("light radius must be finite and nonnegative");
     if (!(parameters.innerAngle >= 0 && parameters.outerAngle >= parameters.innerAngle &&
           parameters.outerAngle > 0 && parameters.outerAngle <= std::numbers::pi_v<float> / 2))
         throw std::invalid_argument("spot light angles must satisfy 0 <= inner <= outer <= pi/2 and outer > 0");
@@ -59,6 +61,7 @@ LightData LightInstance::pack() const {
         .type_flags = uint32_t(light.type),
         .shadowIndex = ~0u,
         .cookieIndex = ~0u,
+        .radius2 = light.type == LightType::directional ? 0.0f : light.radius * light.radius,
     };
     if (packed.cosInner > packed.cosOuter)
         packed.invAngleScale = 1.0f / (packed.cosInner - packed.cosOuter);

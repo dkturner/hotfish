@@ -19,6 +19,7 @@
 #include <functional>
 #include <limits>
 #include <list>
+#include <numbers>
 #include <numeric>
 #include <optional>
 #include <set>
@@ -3376,6 +3377,78 @@ struct SceneReader {
 #endif
     }
 
+    // Blender lights shine along their object's -Z axis, which is the default light direction. Point
+    // and spot powers are radiated over the sphere, and area powers over the front hemisphere of a
+    // Lambertian emitter; a sun's strength is its irradiance.
+    void readLight(s::Apply* owner, const BlenderObject& object, const BlenderObject& light) {
+        constexpr int pointLight = 0, sunLight = 1, spotLight = 2, areaLight = 4; // Light::type
+        constexpr int square = 0, rectangle = 1, disk = 4, ellipse = 5;          // Light::area_shape
+        constexpr int customDistance = 1 << 20, softFalloff = 1 << 21;           // Light::mode
+        constexpr int useTemperature = 1 << 24, unnormalized = 1 << 25;
+        constexpr float pi = std::numbers::pi_v<float>;
+        const int type = light["type"];
+        const int mode = light.hasAttr("mode") ? int(light["mode"]) : 0;
+        const auto name = light.obj("id")["name"].str().substr(2);
+        // Blender 2.8 replaced the energy field; files keep the current one as energy_new.
+        float power = light[light.hasAttr("energy_new") ? "energy_new" : "energy"].asFloat();
+        if (light.hasAttr("exposure")) power *= std::exp2(light["exposure"].asFloat());
+        if (mode & useTemperature) hf_dbg("blender", "Light {0}: blackbody temperature is ignored", name);
+
+        const auto world = glm::mat3(worldTransform(object));
+        const float scaleX = glm::length(world[0]), scaleY = glm::length(world[1]);
+        const float scale = std::cbrt(std::abs(glm::determinant(world)));
+        s::LightParameters parameters;
+        parameters.color = {light["r"].asFloat(), light["g"].asFloat(), light["b"].asFloat()};
+        switch (type) {
+        case sunLight:
+            parameters.type = s::LightType::directional;
+            parameters.intensity = power;
+            break;
+        case pointLight:
+        case spotLight:
+            parameters.type = type == spotLight ? s::LightType::spot : s::LightType::point;
+            parameters.intensity = power / (4 * pi);
+            // Soft falloff treats the sphere as a disk facing the shaded point.
+            if ((mode & softFalloff) && light.hasAttr("radius")) parameters.radius = light["radius"].asFloat() * scale;
+            if (type == spotLight) {
+                const float outer = std::clamp(light["spotsize"].asFloat() / 2, 1e-4f, pi / 2);
+                const float blend = std::clamp(light["spotblend"].asFloat(), 0.0f, 1.0f);
+                const float cosOuter = std::cos(outer);
+                parameters.outerAngle = outer;
+                parameters.innerAngle = std::acos(std::min(1.0f, cosOuter + (1 - cosOuter) * blend));
+            }
+            break;
+        case areaLight: {
+            const int shape = light["area_shape"];
+            const float width = light["area_size"].asFloat() * scaleX;
+            const float height = (shape == rectangle || shape == ellipse ? light["area_sizey"].asFloat()
+                                                                       : light["area_size"].asFloat()) * scaleY;
+            const float area = (shape == disk || shape == ellipse ? pi / 4 : 1.0f) * width * height;
+            parameters.type = s::LightType::area;
+            parameters.intensity = power / pi * ((mode & unnormalized) ? area : 1.0f);
+            parameters.radius = std::sqrt(area / pi);
+            if (shape != square && shape != rectangle && shape != disk && shape != ellipse)
+                hf_dbg("blender", "Light {0}: unknown area shape {1} drawn as a disk", name, shape);
+            if (light.hasAttr("area_spread") && light["area_spread"].asFloat() < pi - 1e-3f)
+                hf_dbg("blender", "Light {0}: area spread is ignored", name);
+            break;
+        }
+        default:
+            hf_dbg("blender", "Light {0}: unsupported light type {1}", name, type);
+            return;
+        }
+        if ((mode & customDistance) && type != sunLight && light.hasAttr("att_dist"))
+            parameters.range = light["att_dist"].asFloat();
+        if (!std::isfinite(parameters.intensity) || parameters.intensity < 0 ||
+            !std::isfinite(parameters.radius) || !std::isfinite(parameters.range)) {
+            hf_dbg("blender", "Light {0}: invalid power or size", name);
+            return;
+        }
+        auto* node = scene->add<s::Light>(parameters);
+        node->name = name;
+        owner->then(node);
+    }
+
     void readObject(const BlenderObject& gobj) {
         const auto ob = gobj.obj("ob");
         if (ob.isNull() || gobjects.contains(ob.objPtr()))
@@ -3395,6 +3468,8 @@ struct SceneReader {
         const auto data = ob.obj("data");
         if (!data.isNull() && data.isType("Mesh") && int(data["totpoly"]) > 0)
             readMesh(apply, ob, data);
+        else if (!data.isNull() && data.isType("Lamp"))
+            readLight(apply, ob, data);
     }
 
     void readCollection(const BlenderObject& collection) {

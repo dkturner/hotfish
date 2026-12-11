@@ -69,6 +69,17 @@ Scene
   C++. PhysicallyBasedMaterial and ShaderGraph.pbr take an emission color.
 - Fixed shader graphs that subtract a negative constant, which failed to
   compile.
+- Added area lights, LightType::area (LightType.AREA in Python): one-sided
+  Lambertian disks. Added LightParameters::radius (Light.radius), which
+  softens the falloff of point and spot lights near the light and sets the
+  size of an area light.
+- The Blender loader imports sun, point, spot, and area lights, with their
+  power, color, exposure, radius, spot cone, area size, and custom distance.
+  Square and rectangular area lights are drawn as disks of the same area.
+  Area spread and blackbody colors are ignored.
+- samples/show_blender.py lights a model with its own lights when it has
+  any, rather than adding the tutorial's lights. Pass --no-sky to show the
+  model against a plain background.
 - Added samples/show_blender.py, which cycles through a model's poses.
 - Render graphs draw every technique into one subpass, rather than adding a
   subpass for each. A drawable draws from a list that the graph builds from
