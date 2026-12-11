@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <iostream>
 #include <memory>
+#include <string_view>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -156,7 +157,16 @@ void testSingleChannelImageUpload(hotfish::Device& device) {
     auto group = device.addResourceGroup();
     for (auto format : {hotfish::ImageFormat::R8, hotfish::ImageFormat::R8_sRGB}) {
         const hotfish::ImageDescriptor descriptor{format, width, height, 1, 1, 1, false};
-        auto* image = group->loadImage(descriptor, pixels.data());
+        hotfish::Image* image;
+        try {
+            image = group->loadImage(descriptor, pixels.data());
+        } catch (const hotfish::configuration_error& error) {
+            if (format != hotfish::ImageFormat::R8_sRGB ||
+                std::string_view(error.what()).find("VK_ERROR_FORMAT_NOT_SUPPORTED") == std::string_view::npos)
+                throw;
+            // Single-channel sRGB is optional and must be rejected before any Vulkan validation error.
+            continue;
+        }
         expect(image != nullptr) << "loading a single-channel image returned no image" << fatal;
         expect(eq(image->width(), int(width)));
         expect(eq(image->height(), int(height)));

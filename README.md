@@ -253,15 +253,24 @@ The `wheel` release check also runs the forward case. To run a case against a so
 
 ### Radeon hardware checks
 
-On an Ubuntu runner, install the [Ubuntu build packages](#ubuntu-source-builds), including `python3-dev`, then add the Vulkan diagnostic tools and validation layer. The workflow uses `curl` to fetch the static CUDA runtime for the CUDA-enabled build.
+On Ubuntu, install Mesa's RADV driver, the Vulkan diagnostic tools, and the validation layer. [Ubuntu Mesa drivers](https://packages.ubuntu.com/resolute/mesa-vulkan-drivers)
 
 ```sh
-sudo apt-get install -y vulkan-tools vulkan-validationlayers curl ca-certificates
+sudo apt-get install -y mesa-vulkan-drivers vulkan-tools vulkan-validationlayers
 ```
 
-Ubuntu packages Mesa's RADV driver in `mesa-vulkan-drivers`. Use your cloud provider's installation instructions if it supplies the driver. Run `vulkaninfo --summary` as the runner user and look for the Radeon device with vendor ID `0x1002` and the `VK_LAYER_KHRONOS_validation` layer. [Ubuntu Mesa drivers](https://packages.ubuntu.com/resolute/mesa-vulkan-drivers)
+Run the checks from an X11 session with DRI3. Set `radeon_vulkan` to the Radeon ICD manifest on your system and confirm `vulkaninfo` reports a device with vendor ID `0x1002` and the `VK_LAYER_KHRONOS_validation` layer.
 
-The Radeon workflow detects the driver manifest. Set the `AMD_VULKAN_ICD` repository variable to the absolute path of the Radeon ICD JSON if the runner needs an explicit selection. The default run covers native tensor compute and the headless Python suite. The `windowed` option also needs an X11 session with DRI3 accessible to the runner.
+```sh
+radeon_vulkan=/usr/share/vulkan/icd.d/radeon_icd.json
+VK_DRIVER_FILES="$radeon_vulkan" vulkaninfo --summary
+version=$(python tests/release_checks.py version)
+VK_DRIVER_FILES="$radeon_vulkan" \
+  VK_LAYER_ENABLES=VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT \
+  path/to/venv/bin/python -I -B tests/release_checks.py wheel --version "$version"
+```
+
+Use a virtual environment with the candidate wheel installed. The release check runs the headless and windowed binding tests, the 120-frame showcase from the downloadable ZIP, and the forward physics checks.
 
 ## GPU selection
 

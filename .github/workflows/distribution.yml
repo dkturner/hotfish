@@ -30,6 +30,11 @@ jobs:
         with:
           submodules: recursive
           persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Check sample archives
+        run: python doc/package_examples.py --check
       - name: Install build and Vulkan runtime dependencies
         run: |
           sudo apt-get update
@@ -62,10 +67,7 @@ jobs:
         with:
           python-version: '3.11'
           update-environment: false
-      - uses: actions/setup-python@v6
-        with:
-          python-version: '3.12'
-      - name: Check release version and sample archives
+      - name: Check release version
         run: |
           python -m pip install 'auditwheel>=6.4,<7' 'twine>=6,<7' packaging
           version_args=()
@@ -74,7 +76,6 @@ jobs:
           fi
           version=$(python tests/release_checks.py version "${version_args[@]}")
           printf 'HOTFISH_RELEASE_VERSION=%s\n' "$version" >> "$GITHUB_ENV"
-          python doc/package_examples.py --check
       - name: Check the source build with software Vulkan
         run: |
           native="$RUNNER_TEMP/native-tests"

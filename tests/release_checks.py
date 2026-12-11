@@ -54,7 +54,7 @@ def check_ctest(build_dir):
                 raise RuntimeError(f"{case.attrib['name']} reported a Vulkan validation failure")
 
 
-def check_python(label, script, *args, cwd, env=None, isolated=True):
+def check_python(label, script, *args, cwd, env=None, isolated=True, reject_skips=True):
     print(f"Checking {label}", flush=True)
     flags = ["-E", "-s", "-B"] if isolated else ["-s", "-B"]
     result = subprocess.run(
@@ -66,7 +66,7 @@ def check_python(label, script, *args, cwd, env=None, isolated=True):
         raise RuntimeError(f"{label} exited with code {result.returncode}")
     if VALIDATION_FAILURE.search(result.stdout):
         raise RuntimeError(f"{label} reported a Vulkan validation failure")
-    if re.search(r"\bskipped=\d+", result.stdout):
+    if reject_skips and re.search(r"\bskipped=\d+", result.stdout):
         raise RuntimeError(f"{label} skipped a required check")
 
 
@@ -124,7 +124,8 @@ def check_wheel(expected_version, cuda, adapter):
     samples = ROOT / "samples"
     with TemporaryDirectory(prefix="hotfish-wheel-check-") as directory:
         work = Path(directory)
-        check_python("headless Python bindings", bindings, samples, cwd=work)
+        # The binding runner checks required skips directly from unittest's results.
+        check_python("headless Python bindings", bindings, samples, "--release", cwd=work, reject_skips=False)
         check_python("windowed Python bindings", bindings, samples, "--vulkan", cwd=work)
 
         with ZipFile(ROOT / "doc" / "tutorial" / "hotfish-showcase.zip") as archive:

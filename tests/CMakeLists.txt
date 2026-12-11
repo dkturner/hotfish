@@ -35,6 +35,8 @@ foreach(TEST IN LISTS test_LIST)
             SKIP_RETURN_CODE 77
             TIMEOUT 30
             FAIL_REGULAR_EXPRESSION "Validation Error|VUID|SYNC-HAZARD")
+        # The rigid joints case compiles the physics shader on first use, which is slow on software Vulkan.
+        set_tests_properties(tensor_program_tests_joints PROPERTIES PROCESSORS 2 TIMEOUT 60)
     else()
         set(test_cases ${TEST}_tests)
         add_test(NAME ${TEST}_tests COMMAND ${TEST}_tests)

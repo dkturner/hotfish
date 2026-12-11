@@ -84,6 +84,13 @@ static VkImageUsageFlags renderTargetUsage(VkFormat format, bool cubemap) {
     return usage;
 }
 
+static void checkImageUploadFormat(IVulkanDevice* device, const VkImageCreateInfo& image) {
+    VkImageFormatProperties limits{};
+    guard_config("checking image upload format",
+        vkGetPhysicalDeviceImageFormatProperties(device->vkPhysicalDevice(), image.format, image.imageType,
+                                                 image.tiling, image.usage, image.flags, &limits));
+}
+
 class VulkanImage : public IVulkanImage {
    public:
     VulkanImage(IVulkanDevice* window, IResourceGroup* resourceGroup, const ImageData* image) {
@@ -110,6 +117,7 @@ class VulkanImage : public IVulkanImage {
         imageInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
         imageInfo.samples = VK_SAMPLE_COUNT_1_BIT;
         imageInfo.flags = 0;  // Optional
+        checkImageUploadFormat(window, imageInfo);
         VmaAllocationCreateInfo allocInfo{};
         allocInfo.usage = VMA_MEMORY_USAGE_AUTO;
         if (vmaCreateImage(allocMgr->allocator, &imageInfo, &allocInfo, &vkImage, &vmaAllocation, nullptr) < 0)
@@ -142,6 +150,8 @@ class VulkanImage : public IVulkanImage {
         imageInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
         imageInfo.samples = VK_SAMPLE_COUNT_1_BIT;
         imageInfo.flags = desc->cubemap ? VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT : 0;
+        if (!target)
+            checkImageUploadFormat(window, imageInfo);
         VmaAllocationCreateInfo allocInfo{};
         allocInfo.usage = VMA_MEMORY_USAGE_AUTO;
         if (vmaCreateImage(allocMgr->allocator, &imageInfo, &allocInfo, &vkImage, &vmaAllocation, nullptr) < 0)

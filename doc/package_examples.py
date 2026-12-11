@@ -4,6 +4,7 @@
 """Refresh or verify the downloadable sample archives."""
 
 import argparse
+from collections import Counter
 from pathlib import Path
 from zipfile import BadZipFile, ZIP_DEFLATED, ZipFile, ZipInfo
 
@@ -71,15 +72,33 @@ def package_archive(filename, sources, help_text, *, check, extra_sources=()):
     entries["README.txt"] = help_text.encode("utf-8")
     target = TUTORIAL / filename
     if check:
-        with ZipFile(target) as archive:
-            names = archive.namelist()
-            if sorted(names) != sorted(entries) or any(archive.read(name) != data for name, data in entries.items()):
-                raise ValueError(f"{target.relative_to(ROOT)} is out of date. Run python doc/package_examples.py")
+        verify_archive(target, entries)
         print(f"Verified {filename}")
         return
     with ZipFile(target, "w") as archive:
         for name, content in sorted(entries.items()):
             archive.writestr(ZipInfo(name), content, compress_type=ZIP_DEFLATED)
+    print(f"Packaged {target.relative_to(ROOT)}")
+
+
+def verify_archive(target, entries):
+    path = target.relative_to(ROOT)
+    refresh = f"Run python doc/package_examples.py and commit the regenerated {path}."
+    try:
+        with ZipFile(target) as archive:
+            counts = Counter(archive.namelist())
+            problems = [f"Missing {name}" for name in sorted(entries.keys() - counts.keys())]
+            problems.extend(f"Unexpected {name}" for name in sorted(counts.keys() - entries.keys()))
+            problems.extend(f"Duplicate {name}" for name, count in sorted(counts.items()) if count > 1)
+            problems.extend(f"Changed {name}" for name in sorted(entries.keys() & counts.keys())
+                            if counts[name] == 1 and archive.read(name) != entries[name])
+    except FileNotFoundError:
+        raise ValueError(f"{path} is missing. {refresh}") from None
+    except BadZipFile as error:
+        raise ValueError(f"{path} is unreadable ({error}). {refresh}") from None
+    if problems:
+        details = "\n".join(f"  {problem}" for problem in problems)
+        raise ValueError(f"{path} is out of date.\n{details}\n{refresh}")
 
 
 def main():

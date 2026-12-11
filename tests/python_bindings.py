@@ -1269,15 +1269,19 @@ void main() { output_data.values[gl_GlobalInvocationID.x] = data.value; }
         try:
             import numpy
         except ImportError:
-            self.skipTest("numpy is unavailable")
+            self._skip_optional("numpy is unavailable")
         return numpy
 
     def _torch(self):
         try:
             import torch
         except ImportError:
-            self.skipTest("PyTorch is unavailable")
+            self._skip_optional("PyTorch is unavailable")
         return torch
+
+    def _skip_optional(self, reason):
+        self._optional_skip = True
+        self.skipTest(reason)
 
     def test_tensor_math_and_shapes(self):
         np = self._numpy()
@@ -1411,11 +1415,11 @@ void main() { output_data.values[gl_GlobalInvocationID.x] = data.value; }
     def test_tensor_torch_memory_pool(self):
         torch = self._torch()
         if not torch.cuda.is_available() or not hasattr(torch.cuda, "MemPool"):
-            self.skipTest("PyTorch CUDA memory pools are unavailable")
+            self._skip_optional("PyTorch CUDA memory pools are unavailable")
         device = self._compute_device()
         index = device.cuda_sharing.device_index
         if index is None:
-            self.skipTest(device.cuda_sharing.unavailable_reason)
+            self._skip_optional(device.cuda_sharing.unavailable_reason)
         gpu = torch.device("cuda", index)
         pool = tensor.cuda_memory_pool()
         with torch.cuda.use_mem_pool(pool, device=gpu):
@@ -3386,4 +3390,12 @@ def render():
 if __name__ == "__main__":
     if VULKAN:
         sys.exit(render())
-    unittest.main(argv=[sys.argv[0]])
+    result = unittest.main(argv=[sys.argv[0]], exit=False).result
+    if "--release" in sys.argv:
+        required_skips = [(test, reason) for test, reason in result.skipped
+                          if not getattr(test, "_optional_skip", False)]
+        for test, reason in required_skips:
+            print(f"Required binding test {test.id()} skipped ({reason})", file=sys.stderr)
+        if required_skips:
+            sys.exit(1)
+    sys.exit(not result.wasSuccessful())
