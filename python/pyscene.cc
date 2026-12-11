@@ -35,6 +35,18 @@ SceneNode* loadScene(Scene& scene, const std::filesystem::path& path, Loader loa
     return (scene.*loader)(stream, ResourceCollection::fileResolver(directory));
 }
 
+/// Keep a GPU image alive for as long as the scene whose texture samples it.
+void retainImage(const Scene& scene, Image& image) {
+    py::detail::keep_alive_impl(py::cast(&scene, py::return_value_policy::reference),
+                                py::cast(&image, py::return_value_policy::reference));
+}
+
+Texture* imageTexture(Scene& scene, Image& image) {
+    auto* texture = scene.add<Texture>(&image);
+    retainImage(scene, image);
+    return texture;
+}
+
 Texture* textureFromFile(Scene& scene, const std::filesystem::path& path) {
     auto stream = openSceneFile(path);
     auto resource = scene.resources.add(std::istreambuf_iterator<char>(stream), {});
@@ -341,6 +353,9 @@ void bindScene(py::module_& root) {
             scene.resources.getStream(resource);
             return scene.add<Texture>(resource);
         }, "Add a texture for an existing scene resource.", py::arg("resource"), Policy::reference_internal)
+        .def("add_texture", &imageTexture,
+             "Add a texture that samples a GPU image, such as another render pass's target. The scene keeps the "
+             "image alive.", py::arg("image").none(false), Policy::reference_internal)
         .def("builtin_technique", &Scene::builtinTechnique,
              HF_DOC(hotfish::scene::Scene::builtinTechnique), py::arg("name"), Policy::reference_internal)
         .def("add_material", [](Scene& scene, std::string_view technique, std::string name) {
@@ -454,7 +469,13 @@ void bindScene(py::module_& root) {
              HF_DOC(hotfish::scene::Transform::scale, "(float)"), Policy::reference_internal)
         .def("scale", py::overload_cast<float, float, float>(&Transform::scale),
              HF_DOC(hotfish::scene::Transform::scale, "(float, float, float)"), Policy::reference_internal);
-    texture.def("image_resource", &Texture::imageResource, HF_DOC(hotfish::scene::Texture::imageResource));
+    texture
+        .def("image_resource", &Texture::imageResource, HF_DOC(hotfish::scene::Texture::imageResource))
+        .def_property("image", &Texture::image, [](Texture& texture, Image* image) {
+            texture.setImage(image);
+            if (image)
+                retainImage(*texture.scene, *image);
+        }, Policy::reference, HF_DOC(hotfish::scene::Texture::setImage));
     mesh
         .def("geometry", [](const Mesh& node) -> py::object {
             if (const auto* source = node.polygonGeometry())
@@ -479,7 +500,11 @@ void bindScene(py::module_& root) {
         .def("shader", [](const Technique& technique, ShaderType type) { return Shader(technique.shader(type)); },
              HF_DOC(hotfish::scene::Technique::shader))
         .def("create_material", &Technique::createMaterial,
-             HF_DOC(hotfish::scene::Technique::createMaterial), Policy::reference_internal);
+             HF_DOC(hotfish::scene::Technique::createMaterial), Policy::reference_internal)
+        .def_property("blended", &Technique::blended, &Technique::setBlended, HF_DOC(hotfish::scene::Technique::blended))
+        .def_property_readonly("texture_slots", [](const Technique& technique) {
+            return technique.configuration.textureSlots;
+        }, "Names of the technique's texture slots, which its materials bind textures to.");
     material
         .def("technique", &Material::technique,
              HF_DOC(hotfish::scene::Material::technique), Policy::reference_internal)
@@ -506,7 +531,12 @@ void bindScene(py::module_& root) {
             material.texture(slot);
             return material.bindTexture(slot, textureFromFile(*material.scene, path));
         },
-             HF_DOC(hotfish::scene::Material::bindTexture, "(std::string_view,std::string_view)"), py::arg("slot"), py::arg("filename"), Policy::reference_internal);
+             HF_DOC(hotfish::scene::Material::bindTexture, "(std::string_view,std::string_view)"), py::arg("slot"), py::arg("filename"), Policy::reference_internal)
+        .def("bind_texture", [](Material& material, std::string_view slot, Image& image) {
+            material.texture(slot);
+            return material.bindTexture(slot, imageTexture(*material.scene, image));
+        }, "Bind a new texture that samples a GPU image, such as another render pass's target, to a named slot.",
+           py::arg("slot"), py::arg("image").none(false), Policy::reference_internal);
     horizon.def_property("material", &Horizon::material, [](Horizon& horizon, Material& material) {
         requireSameScene(*horizon.scene, material);
         horizon.setMaterial(&material);
@@ -560,7 +590,12 @@ void bindScene(py::module_& root) {
         .def("create", py::overload_cast<ResourceGroup*, Subpass&>(&RenderGraphBuilder::create),
              HF_DOC(hotfish::scene::RenderGraphBuilder::create, "(ResourceGroup*,Subpass&)"),
              py::arg("resource_group").none(false), py::arg("subpass").none(false),
-             py::keep_alive<0, 1>(), py::keep_alive<0, 2>(), py::keep_alive<0, 3>());
+             py::keep_alive<0, 1>(), py::keep_alive<0, 2>(), py::keep_alive<0, 3>())
+        .def("create", py::overload_cast<ResourceGroup*, Subpass&, Subpass&>(&RenderGraphBuilder::create),
+             HF_DOC(hotfish::scene::RenderGraphBuilder::create, "(ResourceGroup*,Subpass&,Subpass&)"),
+             py::arg("resource_group").none(false), py::arg("subpass").none(false),
+             py::arg("translucent").none(false),
+             py::keep_alive<0, 1>(), py::keep_alive<0, 2>(), py::keep_alive<0, 3>(), py::keep_alive<0, 4>());
     graph
         .def("window", &RenderGraph::window, HF_DOC(hotfish::scene::RenderGraph::window), Policy::reference)
         .def("drawable", &RenderGraph::drawable,

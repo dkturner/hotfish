@@ -139,18 +139,21 @@ using DrawablePtr = std::unique_ptr<Drawable>;
 using AnimationPtr = std::unique_ptr<Animation>;
 using StreamPtr = std::unique_ptr<DataStream>;
 
-/// A graphics pipeline for one technique, and its materials. All of them draw into the scene subpass.
+/// A graphics pipeline for one technique, and its materials. Solid techniques draw into the scene
+/// subpass, and blended ones into the translucent subpass.
 struct TechniqueConfig {
     Technique* technique;  // nullptr for the default technique
     Pipeline* pipeline;
     DescriptorSet* descriptorSet;
     binding_t materialsBinding;    // always set 1 binding 0
     Buffer* materialsBuffer;
+    bool blended = false;
 };
 
 struct RenderPassConfig {
     RenderPass* renderPass;
-    Subpass* subpass;  // the single subpass that every technique draws into, once there is one
+    Subpass* subpass;  // the subpass that every solid technique draws into, once there is one
+    Subpass* translucent = nullptr;  // the later subpass for blended techniques, if the graph has any
 };
 
 /// Where a material's parameters live: its technique's pipeline, and its index in that technique's materials.
@@ -184,6 +187,7 @@ struct MeshBuffers {
     DType indexDType;
     uint32_t indexCount;
     PrimitiveTopology topology;
+    glm::vec3 center{0.0f};  // of the mesh's bounding box, to sort translucent draws
 };
 
 /// One draw in a drawable's flattened list.
@@ -310,7 +314,10 @@ struct RenderResources {
     }
 
 private:
+    struct DrawState;
+    void drawItem(DrawContext* dc, DrawState& state, const DrawItem& item, const glm::mat4& root);
     std::vector<BufferRegion> vertexRegions;  // scratch for binding a mesh's vertex buffers
+    std::vector<std::pair<float, const DrawItem*>> translucentItems;  // scratch for sorting blended draws
 };
 
 std::vector<BufferRegion> createBufferStorage(ResourceGroup*, size_t, BufferUpdateModel, BufferUsage);

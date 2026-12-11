@@ -108,6 +108,60 @@ the mesh's `tangent` stream by default. Supply matching vertex streams or
 provide graph values for those inputs explicitly. Set material parameters
 and bind textures before building the render graph.
 
+Translucent surfaces
+~~~~~~~~~~~~~~~~~~~~
+
+`fragment(color, coverage="blended")` blends the surface over what is behind
+it by the color's alpha. With `coverage="clip"`, fragments with alpha at or
+below `alpha_cutoff` are discarded instead, and with `"dithered"` they are
+discarded in a pattern as dense as alpha. A render graph draws blended
+techniques after every solid draw, in a translucent subpass that it adds after
+the scene subpass. They composite over everything solid, whatever order the
+drawables draw in. Within a drawable, blended meshes draw from back to front by
+the centers of their bounds. Blended draws of different drawables follow the
+order of the drawables. Blended draws test depth but do not write it. The
+Blender loader draws materials with Blender's Blended render method this way.
+
+A graph created with a `Subpass` adds its translucent subpass after that one,
+which must be the last subpass of its pass. Otherwise, pass a later subpass:
+`builder.create(resources, subpass, translucent)`. A graph without blended
+techniques adds no translucent subpass. `CanvasRenderer(document, graph)`
+layers the canvas after the graph's last subpass.
+
+Textures from other render passes
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A texture can sample a GPU image, such as the target of another render pass,
+rather than an image file. `scene.add_texture(image)` and
+`material.bind_texture(slot, image)` create such a texture. Setting
+`texture.image` redirects an existing texture, such as a placeholder image
+imported from Blender. Imported materials and image textures keep their
+Blender names, so a program can find them in `scene.all`:
+
+.. code-block:: python
+
+   display = resources.allocate_image(512, 256)
+   display_pass = resources.add_render_pass(display)
+   # Attach the pipelines that draw the display to display_pass.add_subpass().
+
+   bridge = scene.load_blender("bridge.blend")
+   for node in scene.all:
+       if isinstance(node, pyscene.Texture) and node.name == "RT | navigation.01":
+           node.image = display
+   graph, model = scene.create_drawables(window, [bridge])
+
+   with direct.DrawScope(window) as frame:
+       ...  # Draw the display with its pipelines first.
+       model.draw(frame)
+
+Set the image before creating the render graph, which reads it once. In each
+frame, record the other pass before the graph's draws, so the scene samples
+what that pass drew in the same frame. A pass cannot sample its own target.
+The scene keeps the image alive. Rows run from the top of the image, as in an
+image file. Scenes sample an `ImageFormat.RGBA32` image's values as stored. To
+store sRGB-encoded colors, as image files do, allocate the image with
+`ImageFormat.RGBA32_SRGB`.
+
 `Scene.add_technique()` also accepts a graph directly. Use
 `program.glsl(stage)`, `program.spirv(stage)`, or `program.shader(stage)`
 with `direct.ShaderType.VERTEX` or `direct.ShaderType.FRAGMENT` to inspect or

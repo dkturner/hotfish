@@ -406,46 +406,71 @@ void RenderResources::refresh(DrawableImpl& drawable) {
         std::ranges::fill(lightFrameTimes, std::nullopt);
 }
 
-void RenderResources::draw(DrawContext* dc, const DrawableImpl& drawable, const glm::mat4& root) {
-    const auto bufset = dc->frameSlot();
-    const bool placed = root != glm::mat4(1.0f);
-    BuiltinPushConstants constants{.model = root, .modelInv = glm::mat4(1.0f), .materialIndex = 0};
+/// What the draw context has bound, so consecutive draws skip rebinding it.
+struct RenderResources::DrawState {
+    BuiltinPushConstants constants{.model = glm::mat4(1.0f), .modelInv = glm::mat4(1.0f), .materialIndex = 0};
     std::optional<uint32_t> technique;
     std::optional<PrimitiveTopology> topology;
     std::optional<int32_t> boundMesh;
+};
+
+void RenderResources::drawItem(DrawContext* dc, DrawState& state, const DrawItem& item, const glm::mat4& root) {
+    const auto bufset = dc->frameSlot();
+    if (state.technique != item.technique) {
+        const auto& config = techniques[item.technique];
+        dc->pipeline(config.pipeline);
+        dc->descriptorSet(0, baseDescriptorSet);
+        dc->descriptorSet(1, config.descriptorSet);
+        state.technique = item.technique;
+        state.topology.reset();  // binding a pipeline restores its own topology
+        state.boundMesh.reset();
+    }
+    state.constants.model = root * item.model;
+    state.constants.materialIndex = item.materialIndex;
+    dc->pushConstants(state.constants);
+    if (item.mesh == DrawItem::horizon) {
+        dc->drawVertices(3);
+        return;
+    }
+    const auto& mesh = meshes[item.mesh];
+    if (state.topology != mesh.topology) {
+        dc->primitiveTopology(mesh.topology);
+        state.topology = mesh.topology;
+    }
+    if (state.boundMesh != item.mesh) {
+        vertexRegions.resize(mesh.vertexBuffers.size());
+        for (size_t i = 0; i < vertexRegions.size(); ++i)
+            vertexRegions[i] = region(mesh.vertexBuffers[i], bufset);
+        if (!vertexRegions.empty())
+            dc->vertexBuffers(0, vertexRegions.data(), vertexRegions.size());
+        dc->indexBuffer(region(mesh.indexBuffer, bufset), mesh.indexDType);
+        state.boundMesh = item.mesh;
+    }
+    dc->drawIndices(mesh.indexCount);
+}
+
+void RenderResources::draw(DrawContext* dc, const DrawableImpl& drawable, const glm::mat4& root) {
+    DrawState state;
+    translucentItems.clear();
+    const glm::vec3 camera(uniforms.viewInv[3]);
     for (const auto& item : drawable.items) {
-        if (technique != item.technique) {
-            const auto& config = techniques[item.technique];
-            dc->pipeline(config.pipeline);
-            dc->descriptorSet(0, baseDescriptorSet);
-            dc->descriptorSet(1, config.descriptorSet);
-            technique = item.technique;
-            topology.reset();  // binding a pipeline restores its own topology
-            boundMesh.reset();
-        }
-        constants.model = placed ? root * item.model : item.model;
-        constants.materialIndex = item.materialIndex;
-        dc->pushConstants(constants);
-        if (item.mesh == DrawItem::horizon) {
-            dc->drawVertices(3);
+        if (!techniques[item.technique].blended) {
+            drawItem(dc, state, item, root);
             continue;
         }
-        const auto& mesh = meshes[item.mesh];
-        if (topology != mesh.topology) {
-            dc->primitiveTopology(mesh.topology);
-            topology = mesh.topology;
+        // A horizon is behind everything; a mesh is as far away as its bounding box's center.
+        float distance = std::numeric_limits<float>::infinity();
+        if (item.mesh != DrawItem::horizon) {
+            const glm::vec3 center(root * item.model * glm::vec4(meshes[item.mesh].center, 1.0f));
+            distance = glm::dot(center - camera, center - camera);
         }
-        if (boundMesh != item.mesh) {
-            vertexRegions.resize(mesh.vertexBuffers.size());
-            for (size_t i = 0; i < vertexRegions.size(); ++i)
-                vertexRegions[i] = region(mesh.vertexBuffers[i], bufset);
-            if (!vertexRegions.empty())
-                dc->vertexBuffers(0, vertexRegions.data(), vertexRegions.size());
-            dc->indexBuffer(region(mesh.indexBuffer, bufset), mesh.indexDType);
-            boundMesh = item.mesh;
-        }
-        dc->drawIndices(mesh.indexCount);
+        translucentItems.emplace_back(distance, &item);
     }
+    // Blended draws go to the translucent subpass, which follows every solid draw. They blend from
+    // back to front; equally distant draws keep their scene order.
+    std::ranges::stable_sort(translucentItems, std::ranges::greater{}, &std::pair<float, const DrawItem*>::first);
+    for (const auto& [distance, item] : translucentItems)
+        drawItem(dc, state, *item, root);
 }
 
 void DrawableImpl::draw(DrawContext* dc, const float transform[16]) {
@@ -494,7 +519,8 @@ ResourceGroup& RenderGraph::resourceGroup() const {
 }
 
 Subpass& RenderGraph::lastSceneSubpass() const {
-    auto* subpass = pImpl->resources.outputPass.subpass;
+    const auto& output = pImpl->resources.outputPass;
+    auto* subpass = output.translucent ? output.translucent : output.subpass;
     if (!subpass)
         throw std::invalid_argument("the render graph has no scene subpass");
     return *subpass;

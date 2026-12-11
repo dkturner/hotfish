@@ -2245,6 +2245,7 @@ struct TextureReader {
         auto it = textures.find(ptr);
         if (it != textures.end()) return it->second;
         auto tex = readTexture(ima, iuser);
+        tex->name = ima.obj("id")["name"].str().substr(2);
         textures.emplace(ptr, tex);
         return tex;
     }
@@ -2295,6 +2296,8 @@ struct TechniqueCache {
         // The topology hash omits literal values and shader operation settings.
         std::vector<std::string> sources;
         for (const auto& stage : def.stages) sources.push_back(stage.bind(config).glsl());
+        // Blended and solid coverage compile alike, but draw with different pipelines.
+        sources.emplace_back(def.blended ? "blended" : "");
         if (auto it = existing.find(sources); it != existing.end()) return it->second;
         auto* technique = _addImportedTechnique(*scene, def, config);
         return existing.emplace(std::move(sources), technique).first->second;
@@ -2412,11 +2415,18 @@ struct MaterialReader {
         if (!translucent) return;
 
         constexpr int deferred = 0; // MA_SURFACE_METHOD_DEFERRED (Dithered in Blender)
+        constexpr int forward = 1; // MA_SURFACE_METHOD_FORWARD (Blended in Blender)
         constexpr int clip = 3; // MA_BM_CLIP
         constexpr int hashed = 4; // MA_BM_HASHED
+        constexpr int blend = 5; // MA_BM_BLEND
         const auto renderMethod = material["surface_render_method"];
-        if (!renderMethod.isNull() && int(renderMethod) != deferred) return;
         const auto blendMethod = material["blend_method"];
+        if (renderMethod.isNull() ? !blendMethod.isNull() && int(blendMethod) == blend
+                                  : int(renderMethod) == forward) {
+            output.coverage = f::FragmentColor::Coverage::Blended;
+            return;
+        }
+        if (!renderMethod.isNull() && int(renderMethod) != deferred) return;
         if (!blendMethod.isNull() && int(blendMethod) == clip) {
             output.coverage = f::FragmentColor::Coverage::Clip;
             const auto threshold = material["alpha_threshold"];
@@ -3076,6 +3086,7 @@ struct SceneReader {
         if (it != materials.end()) return it->second;
         MaterialReader rdr(teqCache, texReader, [this](const BlenderObject& object) { return worldTransform(object); });
         auto mat = rdr.readMaterial(data);
+        if (mat) mat->name = data.obj("id")["name"].str().substr(2);
         materials.emplace(data.objPtr(), mat);
         return mat;
     }

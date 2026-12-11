@@ -898,8 +898,10 @@ class PipelineBuilder {
     virtual offset_t addPushConstants(size_t size) = 0;
     /// Reserve enough push constant bytes for one value of the given type.
     template<typename T> offset_t addPushConstants() { return addPushConstants(sizeof(T)); }
-    /// Enable or disable depth testing.
+    /// Enable or disable depth testing, and writing depth with it.
     virtual void depthTest(bool enabled) = 0;
+    /// Enable or disable depth writes while keeping the depth test, as translucent draws do. Call after depthTest.
+    virtual void depthWrite(bool enabled) = 0;
     /// Configure back-face culling and the front-face winding.
     virtual void backfaceCull(bool enabled, bool clockwise=false) = 0;
     /// Set the blend operation and factors for color and alpha.

@@ -21,6 +21,14 @@
 using namespace hotfish;
 using namespace hotfish::scene;
 
+// The material an imported object applies, which is named after the Blender material.
+static Material* materialOf(ContainerBase* object) {
+    for (auto* child : object->children)
+        if (auto* material = dynamic_cast<Material*>(child))
+            return material;
+    return nullptr;
+}
+
 template<typename Predicate>
 static bool containsInstruction(const Shader& shader, uint16_t opcode, Predicate predicate) {
     // SPIR-V instruction words encode the word count in their high 16 bits.
@@ -99,7 +107,7 @@ int main() {
             expect(uv[i] == 0.25f);
             expect(uv[i + 1] == 0.875f);
         }
-        auto* material = cube->child<Material>("");
+        auto* material = materialOf(cube);
         auto* texture = material ? material->texture("tex_1") : nullptr;
         if (!texture) throw std::runtime_error("Blender 5 import is missing the image texture");
         const auto image = scene.resources[texture->imageResource()];
@@ -124,7 +132,7 @@ int main() {
         if (!root) throw std::runtime_error("Blender material test has no scene root");
         auto material = [&](std::string_view name) {
             auto* object = root->child<Apply>(name);
-            auto* result = object ? object->child<Material>("") : nullptr;
+            auto* result = object ? materialOf(object) : nullptr;
             if (!result) throw std::runtime_error("Blender material is missing for " + std::string(name));
             return result;
         };
@@ -169,7 +177,7 @@ int main() {
         if (!root) throw std::runtime_error("Blender MixRGB test has no scene root");
         auto fragment = [&](std::string_view name) -> const Shader& {
             auto* object = root->child<Apply>(name);
-            auto* material = object ? object->child<Material>("") : nullptr;
+            auto* material = object ? materialOf(object) : nullptr;
             if (!material || !material->texture("tex_1"))
                 throw std::runtime_error("Blender MixRGB material is missing for " + std::string(name));
             return material->technique()->shader(ShaderType::fragment);
@@ -236,6 +244,50 @@ int main() {
         expect(near(panel.radius, std::sqrt(3 / pi))) << panel.radius;
     };
 
+    "blender_blended_materials"_test = [] {
+        // See make_translucent.py. Blended materials that let light through draw blended; their
+        // materials and images keep their Blender names, so a program can find a placeholder image.
+        Scene scene;
+        const auto fixture = std::filesystem::path(HOTFISH_BLENDER_5_TEST_ASSET).parent_path() / "translucent.blend";
+        auto* root = dynamic_cast<Parallel*>(scene.loadBlender(fixture.string()));
+        if (!root) throw std::runtime_error("translucent.blend has no scene root");
+        auto material = [&](std::string_view name) {
+            auto* object = root->child<Apply>(name);
+            auto* result = object ? object->child<Material>(name) : nullptr;
+            if (!result || !result->technique())
+                throw std::runtime_error("translucent.blend is missing material " + std::string(name));
+            return result;
+        };
+        auto discards = [](const Material* material) {
+            const auto& shader = material->technique()->shader(ShaderType::fragment);
+            constexpr uint16_t opKill = 252;
+            constexpr uint16_t opTerminateInvocation = 4416;
+            const auto any = [](const uint32_t*, uint32_t) { return true; };
+            return containsInstruction(shader, opKill, any) || containsInstruction(shader, opTerminateInvocation, any);
+        };
+
+        const auto* screen = material("Screen");
+        expect(screen->technique()->blended());
+        expect(!discards(screen));
+        const auto* placeholder = screen->texture("tex_1");
+        if (!placeholder) throw std::runtime_error("translucent.blend screen has no texture");
+        expect(placeholder->name == "RT | Screen");
+        expect(placeholder->image() == nullptr);
+        expect(scene.resources[placeholder->imageResource()].size > 0_u);
+        // Materials with the same nodes share a technique, and so a pipeline.
+        const auto* monitor = material("Monitor");
+        expect(monitor->technique() == screen->technique());
+        expect(monitor->texture("tex_1") && monitor->texture("tex_1")->name == "RT | Monitor");
+        expect(material("Glass")->technique()->blended());
+        expect(!material("Frosted")->technique()->blended());
+        expect(discards(material("Frosted")));
+        // Blended and solid materials with the same nodes draw with different pipelines.
+        const auto* panel = material("Panel");
+        expect(!panel->technique()->blended());
+        expect(!discards(panel));
+        expect(panel->technique() != material("Glass")->technique());
+    };
+
     "blender_procedural_textures_and_shader_mixing"_test = [] {
         // See make_procedural.py for how each object's material is built.
         Scene scene;
@@ -244,7 +296,7 @@ int main() {
         if (!root) throw std::runtime_error("procedural.blend has no scene root");
         auto object = [&](std::string_view name) {
             auto* result = root->child<Apply>(name);
-            auto* material = result ? result->child<Material>("") : nullptr;
+            auto* material = result ? materialOf(result) : nullptr;
             auto* mesh = result ? result->child<Mesh>("") : nullptr;
             if (!material || !mesh || !mesh->polygonGeometry())
                 throw std::runtime_error("procedural.blend is missing " + std::string(name));
@@ -363,7 +415,7 @@ int main() {
                 throw std::runtime_error(std::string("missing skin for ") + name);
             const std::string_view objectName(name);
             if (objectName == "Body" || objectName == "Hair" || objectName == "Eyebrows") {
-                const auto* material = object->child<Material>("");
+                const auto* material = materialOf(object);
                 if (!material) throw std::runtime_error(std::string("missing material for ") + name);
                 const auto& shader = material->technique()->shader(ShaderType::fragment);
                 constexpr uint16_t opKill = 252;

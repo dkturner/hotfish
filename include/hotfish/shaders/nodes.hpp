@@ -1725,7 +1725,12 @@ public:
     /// @brief Fragment color
     Input<RGBA> color = {"color", RGBA()};
     /// @brief How alpha controls coverage before a fragment writes color and depth.
-    enum class Coverage { Solid, Clip, Dithered };
+    ///
+    /// `Solid` ignores alpha, `Clip` discards fragments at or below @ref alphaCutoff, and `Dithered`
+    /// discards them in a screen-space pattern whose density follows alpha. `Blended` keeps alpha and
+    /// blends the color over what is behind it: a render graph draws such techniques after every solid
+    /// draw, in a translucent subpass of their own, testing depth without writing it.
+    enum class Coverage { Solid, Clip, Dithered, Blended };
     Coverage coverage = Coverage::Solid;
     /// @brief Minimum alpha for a fragment when using clipped coverage.
     float alphaCutoff = 0.5f;

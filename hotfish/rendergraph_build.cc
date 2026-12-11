@@ -1,7 +1,9 @@
 // Copyright (c) 2026 David Turner
 // SPDX-License-Identifier: Apache-2.0
 
+#include <cstring>
 #include <deque>
+#include <limits>
 #include "rendergraph_build.hpp"
 #include <hotfish/tensor.hpp>
 #include "debug.hpp"
@@ -48,6 +50,31 @@ Shader _compileSceneShader(std::string_view source, const IVulkanDevice& device,
 
 RenderGraphBuildData::RenderGraphBuildData(Scene* scene) {
     this->scene = scene;
+}
+
+/// The center of a mesh's bounding box, or the origin if its positions are not three floats.
+static glm::vec3 boundsCenter(const Mesh& mesh) {
+    const auto attributes = mesh.vertexAttributes();
+    const auto position = std::ranges::find(attributes, std::string("position"), &VertexAttribute::name);
+    if (position == attributes.end() || position->type.type != DType::float32 || position->type.nelems != 3)
+        return glm::vec3(0.0f);
+    auto stream = mesh.getVertexStream("position");
+    std::vector<char> bytes(stream->bytesRemaining());
+    size_t size = 0;
+    while (size < bytes.size()) {
+        const auto read = stream->fetchChunk(bytes.data() + size, bytes.size() - size);
+        if (read == 0)
+            break;
+        size += read;
+    }
+    glm::vec3 low(std::numeric_limits<float>::infinity()), high(-std::numeric_limits<float>::infinity());
+    for (size_t offset = 0; offset + sizeof(glm::vec3) <= size; offset += sizeof(glm::vec3)) {
+        glm::vec3 point;
+        std::memcpy(&point, bytes.data() + offset, sizeof(point));
+        low = glm::min(low, point);
+        high = glm::max(high, point);
+    }
+    return low.x <= high.x ? (low + high) * 0.5f : glm::vec3(0.0f);
 }
 
 /// Creates the resources for the scene nodes a drawable draws, sharing those that other draws already use.
@@ -158,6 +185,7 @@ struct BuildResolver final : public DrawResolver {
             .indexDType = mesh->indexType(),
             .indexCount = uint32_t(mesh->indexCount()),
             .topology = mesh->topology(),
+            .center = technique && technique->blended() ? boundsCenter(*mesh) : glm::vec3(0.0f),
         });
         build.meshSlots.emplace(key, index);
         return index;
@@ -185,13 +213,25 @@ struct RenderGraphBuilder::impl {
 
     impl(Scene* scene) : build(scene) {}
 
-    /// Every technique draws into one subpass: draws within a subpass follow their recorded order,
-    /// so techniques need no dependencies between them.
-    void buildTechniques(RenderResources* g, RenderPass* attachToPass, Subpass* targetSubpass) {
-        g->outputPass.renderPass = attachToPass ? attachToPass : g->rg->addRenderPass(MSAA_4X);
+    /// Every solid technique draws into one subpass: draws within a subpass follow their recorded order,
+    /// so techniques need no dependencies between them. Blended techniques draw into a translucent
+    /// subpass after it, so that they composite over every solid draw, whatever order drawables draw in.
+    void buildTechniques(RenderResources* g, RenderPass* attachToPass, Subpass* targetSubpass,
+                         Subpass* translucentSubpass) {
+        auto* pass = attachToPass ? attachToPass : g->rg->addRenderPass(MSAA_4X);
+        g->outputPass.renderPass = pass;
         if (build.techniqueOrder.empty())
             return;
-        g->outputPass.subpass = targetSubpass ? targetSubpass : g->outputPass.renderPass->addSubpass();
+        g->outputPass.subpass = targetSubpass ? targetSubpass : pass->addSubpass();
+        if (std::ranges::any_of(build.techniqueOrder, [](const Technique* t) { return t && t->blended(); })) {
+            if (translucentSubpass)
+                g->outputPass.translucent = translucentSubpass;
+            else if (pass->getSubpass(pass->subpassCount() - 1) == g->outputPass.subpass)
+                g->outputPass.translucent = pass->addSubpass();
+            else
+                throw std::logic_error("blended materials draw in a subpass after the scene subpass: give the "
+                                       "render graph the last subpass of its pass, or a translucent subpass too");
+        }
         hf_dbg("rendergraph", "Generating {0} technique pipelines", build.techniqueOrder.size());
         for (auto* technique : build.techniqueOrder)
             g->techniques.push_back(technique ? buildTechnique(g, *technique) : buildDefaultTechnique(g));
@@ -224,9 +264,16 @@ struct RenderGraphBuilder::impl {
         pb->addDescriptorSet(config.descriptorSet);
         pb->addPushConstants<DefaultPushConstants>();
         pb->backfaceCull(false);
-        config.pipeline = pb->attach(g->outputPass.subpass);
-        hf_dbg("rendergraph", "Technique pipeline: {0} material instances, {1} vertex bindings",
-               ma.size(), teq.vertexInputs.size());
+        config.blended = teq.blended();
+        if (config.blended) {
+            // Straight alpha over what is behind, keeping the target's alpha a coverage value too.
+            pb->colorBlend(BlendOp::add, BlendFactor::sourceAlpha, BlendFactor::oneMinusSourceAlpha,
+                           BlendOp::add, BlendFactor::one, BlendFactor::oneMinusSourceAlpha);
+            pb->depthWrite(false);
+        }
+        config.pipeline = pb->attach(config.blended ? g->outputPass.translucent : g->outputPass.subpass);
+        hf_dbg("rendergraph", "Technique pipeline: {0} material instances, {1} vertex bindings{2}",
+               ma.size(), teq.vertexInputs.size(), config.blended ? ", blended" : "");
         return config;
     }
 
@@ -360,14 +407,19 @@ struct RenderGraphBuilder::impl {
 
     std::unique_ptr<RenderGraph> createRenderGraph(
         ResourceGroup* parentResourceGroup, std::shared_ptr<const SceneRevision> revision,
-        RenderPass* renderPass, Subpass* targetSubpass = nullptr) {
+        RenderPass* renderPass, Subpass* targetSubpass = nullptr, Subpass* translucentSubpass = nullptr) {
         auto rgImpl = std::make_unique<RenderGraph::impl>(parentResourceGroup);
         auto g = &rgImpl->resources;
         g->sceneRevision = std::move(revision);
         g->images.push_back(
             g->rg->loadImage((char*)checker_png_data, checker_png_size));
         for (const auto& img : build.images) {
-            if (img.srgb) {
+            if (img.image) {
+                auto* image = dynamic_cast<IVulkanImage*>(img.image);
+                if (image && image->viewType() != VK_IMAGE_VIEW_TYPE_2D)
+                    throw std::invalid_argument("a scene texture's GPU image must be two-dimensional");
+                g->images.push_back(img.image);
+            } else if (img.srgb) {
                 g->images.push_back(g->rg->loadImage(img.data, img.size));
             } else {
                 const ImageReader decoded(img.data, img.size);
@@ -376,8 +428,11 @@ struct RenderGraphBuilder::impl {
                 g->images.push_back(g->rg->loadImage(info, decoded.pixels));
             }
         }
+        if (const auto* pass = dynamic_cast<IRenderPass*>(renderPass);
+            pass && pass->targetImage() && std::ranges::find(g->images, pass->targetImage()) != g->images.end())
+            throw std::invalid_argument("a scene texture samples the target that the render graph draws into");
         buildBaseDescriptorSet(g);
-        buildTechniques(g, renderPass, targetSubpass);
+        buildTechniques(g, renderPass, targetSubpass, translucentSubpass);
         auto bufs = buildBuffers(g);
         buildMeshes(g, bufs);
         g->rigRanges = build.rigRanges;
@@ -496,4 +551,12 @@ HOTFISH_PUBLIC std::unique_ptr<RenderGraph> RenderGraphBuilder::create(
     ResourceGroup* parentResourceGroup, Subpass& subpass) {
     return pImpl->createRenderGraph(parentResourceGroup, pImpl->build.scene->m_revision, subpass.renderPass(),
                                     &subpass);
+}
+
+HOTFISH_PUBLIC std::unique_ptr<RenderGraph> RenderGraphBuilder::create(
+    ResourceGroup* parentResourceGroup, Subpass& subpass, Subpass& translucent) {
+    if (translucent.renderPass() != subpass.renderPass() || translucent.index() <= subpass.index())
+        throw std::invalid_argument("the translucent subpass must follow the scene subpass in its render pass");
+    return pImpl->createRenderGraph(parentResourceGroup, pImpl->build.scene->m_revision, subpass.renderPass(),
+                                    &subpass, &translucent);
 }

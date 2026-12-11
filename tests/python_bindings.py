@@ -240,6 +240,11 @@ class PythonBindings(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "already has a fragment output"):
             graph.fragment((0, 0, 0, 1))
         program = graph.compile()
+        # Compiling again generates the same code, so materials with equal graphs can share a pipeline.
+        again = graph.compile()
+        for stage in (direct.ShaderType.VERTEX, direct.ShaderType.FRAGMENT):
+            self.assertEqual(program.glsl(stage), again.glsl(stage))
+        self.assertFalse(program.blended)
         self.assertEqual(program.parameters, {"tint": "vec3", "scale": "float"})
         self.assertEqual(program.vertex_inputs, {"normal": "vec3", "position": "vec3"})
         self.assertIn("digraph shader_graph", program.dot_graph())
@@ -1897,6 +1902,7 @@ void main() { output_data.values[gl_GlobalInvocationID.x] = data.value; }
             scene_lighting_test(device, holder)
             scene_changes_test(device, holder)
             shader_graph_render_test(device, holder)
+            translucent_render_test(device, holder)
             shader_node_render_test(device, holder)
             procedural_node_render_test(device, holder)
             physics_coupling_test(device, holder)
@@ -2337,6 +2343,132 @@ def shader_graph_render_test(device, holder):
         offset = (int(coord.y) * width + int(coord.x)) * 16
         actual = struct.unpack_from("=4f", data, offset)
         assert all(abs(a - b) < 1e-5 for a, b in zip(actual, expected)), (actual, expected)
+
+
+def translucent_render_test(device, holder):
+    check = unittest.TestCase()
+    # Another pass paints a screen image that the scene samples as it draws in the same frame.
+    # These channels are exact in an 8-bit image.
+    paint_color = (.2, .6, 1, .4)
+    screen = holder.allocate_image(4, 4)
+    paint_pass = holder.add_render_pass(screen)
+    paint_subpass = paint_pass.add_subpass()
+    vertex = direct.Shader.compile(FULLSCREEN_VERTEX, direct.ShaderType.VERTEX)
+
+    def painter(color):
+        return fullscreen_pipeline(holder, paint_subpass, vertex, "#version 450\nlayout(location = 0) out vec4 color;\n"
+                                   "void main() { color = vec4%s; }\n" % (color,))
+
+    paint, erase = painter(paint_color), painter((0, 0, 0, 0))
+
+    scene = pyscene.Scene()
+    solid = pyscene.ShaderGraph()
+    solid.fragment(solid.rgba(1, 0, 0, 1))
+    red = scene.add_technique(solid).create_material()
+    sampled = pyscene.ShaderGraph()
+    sampled.fragment(sampled.texture("screen"), coverage="blended")
+    program = sampled.compile()
+    assert program.blended and program.texture_slots == ["screen"]
+    glass = scene.add_technique(program)
+    assert glass.blended and glass.texture_slots == ["screen"]
+    data = glass.create_material().bind_texture("screen", screen)
+    assert data.texture("screen").image is screen
+    tint = pyscene.ShaderGraph()
+    tint.fragment(tint.rgba(0, 1, 0, .5), coverage="blended")
+    green = scene.add_technique(tint).create_material()
+    with check.assertRaisesRegex(ValueError, "coverage must be"):
+        pyscene.ShaderGraph().fragment((1, 1, 1, 1), coverage="additive")
+
+    points = [(-1, -1, 0), (1, -1, 0), (0, 1, 0)]
+    mesh = scene.add_triangle_mesh(points, [(0, 1, 2)], texcoords=[(0, 0), (1, 0), (.5, 1)])
+
+    def layer(material, z):
+        return scene.add_apply().set(scene.add_transform().translate(0, 0, z)).set(material).then(mesh)
+
+    # Blended draws sort from back to front, whatever their scene order, after every solid draw.
+    front = scene.add_container()
+    for node in (layer(green, 1), layer(data, 0)):
+        front.add(node)
+    back = layer(red, -1)
+    width, height = 33, 33
+    image = holder.allocate_image(width, height, format=direct.ImageFormat.RGBA_FLOAT32)
+    render_pass = holder.add_render_pass(image)
+    graph, front, back = scene.create_drawables(holder, [front, back], render_pass)
+    assert render_pass.subpass_count() == 2
+    graph.camera((0, 0, 5), (0, 0, 0), (0, 1, 0))
+    pixels = tensor.Tensor(holder, (height, width, 4), host_visible=True)
+
+    def render(*drawables, target=image, painter=paint):
+        with direct.DrawScope(device) as frame:
+            frame.pipeline(painter)
+            frame.draw_vertices(3)
+            for drawable in drawables:
+                drawable.draw(frame)
+            tensor.copy_from_image(frame, target, pixels.view)
+            submission = frame.submit()
+        submission.wait()
+        values = pixels.view.buffer.get_data()
+        center = struct.unpack_from("=4f", values, ((height // 2) * width + width // 2) * 16)
+        corner = struct.unpack_from("=4f", values, 0)
+        return center, corner
+
+    def over(top, below):
+        alpha = top[3]
+        return tuple(t * alpha + b * (1 - alpha) for t, b in zip(top[:3], below[:3])) + (
+            alpha + below[3] * (1 - alpha),)
+
+    center, background = render(front, back)
+    expected = over((0, 1, 0, .5), over(paint_color, (1, 0, 0, 1)))
+    assert all(abs(a - b) < 1e-5 for a, b in zip(center, expected)), (center, expected)
+    # Without the solid triangle, the translucent ones composite over the background.
+    center, _ = render(front)
+    expected = over((0, 1, 0, .5), over(paint_color, background))
+    assert all(abs(a - b) < 1e-5 for a, b in zip(center, expected)), (center, expected)
+
+    # A program finds an imported placeholder image by name and samples another pass's target instead.
+    imported = pyscene.Scene()
+    model = imported.load_blender(ASSETS.resolve().parent / "tests" / "assets" / "blender" / "translucent.blend")
+    placeholder, = (node for node in imported.all if isinstance(node, pyscene.Texture) and node.name == "RT | Screen")
+    display, = (node for node in imported.all if isinstance(node, pyscene.Material) and node.name == "Screen")
+    assert display.technique().blended and display.technique().texture_slots == ["tex_1"]
+    assert display.texture("tex_1") is placeholder and placeholder.image is None
+    view = holder.allocate_image(width, height, format=direct.ImageFormat.RGBA_FLOAT32)
+    graph, drawable = imported.create_drawables(holder, [model], holder.add_render_pass(view))
+    graph.camera((0, 0, 5), (0, 0, 0), (0, 1, 0))
+    magenta, background = render(drawable, target=view)
+    assert magenta[3] == 1 and magenta[0] > magenta[1] + .1 and magenta[2] > magenta[1] + .1, magenta
+    placeholder.image = screen
+    graph, drawable = imported.create_drawables(holder, [model], holder.add_render_pass(view))
+    graph.camera((0, 0, 5), (0, 0, 0), (0, 1, 0))
+    blue, _ = render(drawable, target=view)
+    # The screen's alpha of 0.4 lets the opaque background through, and it composites to opaque.
+    assert blue[2] > blue[0] + .1 and blue[3] == 1 and all(b <= .4 + 1e-6 for b in blue[:3]), blue
+    assert render(drawable, target=view, painter=erase) == (background, background)
+
+    # A graph cannot sample the target it draws into.
+    own = pyscene.Scene()
+    texture = own.add_texture(image)
+    assert texture.image is image
+    with check.assertRaisesRegex(RuntimeError, "GPU image"):
+        texture.image_resource()
+    material = own.add_technique(program).create_material().bind_texture("screen", texture)
+    triangle = own.add_triangle_mesh(points, [(0, 1, 2)], texcoords=[(0, 0), (1, 0), (.5, 1)])
+    with check.assertRaisesRegex(ValueError, "draws into"):
+        own.create_drawables(holder, [own.add_apply().set(material).then(triangle)], render_pass)
+    with check.assertRaisesRegex(ValueError, "no scene resource"):
+        texture.image = None
+
+    # A subpass followed by another cannot take a translucent subpass after it, unless it is given one.
+    shared = holder.add_render_pass(holder.allocate_image(8, 8))
+    first, overlay = shared.add_subpass(), shared.add_subpass()
+    builder = scene.add_renderer()
+    builder.add_drawable(layer(data, 0))
+    with check.assertRaisesRegex(RuntimeError, "subpass after the scene subpass"):
+        builder.create(holder, first)
+    with check.assertRaisesRegex(ValueError, "must follow"):
+        builder.create(holder, overlay, first)
+    builder.create(holder, first, overlay)
+    assert shared.subpass_count() == 2
 
 
 def shader_node_render_test(device, holder):

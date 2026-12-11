@@ -8,6 +8,7 @@
 #include <pybind11/stl.h>
 
 #include <algorithm>
+#include <map>
 #include <variant>
 
 namespace hotfish::python {
@@ -446,11 +447,22 @@ public:
         return {data, &node->result};
     }
 
-    void fragment(py::handle color) {
+    void fragment(py::handle color, const std::string& coverage, float alphaCutoff) {
         if (data->fragmentOutput)
             throw py::value_error("shader graph already has a fragment output");
+        static const std::map<std::string, FragmentColor::Coverage, std::less<>> modes{
+            {"solid", FragmentColor::Coverage::Solid}, {"clip", FragmentColor::Coverage::Clip},
+            {"dithered", FragmentColor::Coverage::Dithered}, {"blended", FragmentColor::Coverage::Blended}};
+        const auto mode = modes.find(coverage);
+        if (mode == modes.end())
+            throw py::value_error("coverage must be 'solid', 'clip', 'dithered', or 'blended'");
+        if (!(alphaCutoff >= 0 && alphaCutoff <= 1))
+            throw py::value_error("alpha cutoff must be between 0 and 1");
         const auto source = read<RGBA>(data, color);
-        assign(*data, data->graph.add<FragmentColor>()->color, source);
+        auto* output = data->graph.add<FragmentColor>();
+        assign(*data, output->color, source);
+        output->coverage = mode->second;
+        output->alphaCutoff = alphaCutoff;
         data->fragmentOutput = true;
     }
 
@@ -611,7 +623,10 @@ void bindShaderGraph(py::module_& module, py::class_<Scene>& scene) {
         .def("map_range", &PythonShaderGraph::mapRange, "value"_a, "from_min"_a = 0.f, "from_max"_a = 1.f,
              "to_min"_a = 0.f, "to_max"_a = 1.f, "interpolation"_a = "linear", "steps"_a = 4.f, "clamp"_a = true,
              "Remap a value from one range to another as Blender's Map Range node does.")
-        .def("fragment", &PythonShaderGraph::fragment, "color"_a, "Set the RGBA fragment output.")
+        .def("fragment", &PythonShaderGraph::fragment, "color"_a, "coverage"_a = "solid", "alpha_cutoff"_a = .5f,
+             "Set the RGBA fragment output. Coverage 'solid' ignores alpha; 'clip' discards fragments with alpha "
+             "at or below the cutoff; 'dithered' discards them in a screen-space pattern as dense as alpha; and "
+             "'blended' blends the color over what is behind it, in the render graph's translucent subpass.")
         .def("vertex_position", &PythonShaderGraph::vertexPosition, "position"_a,
              "Set the homogeneous model-space position. The default is the mesh position.")
         .def("vec2", [](PythonShaderGraph& g, py::handle x, py::handle y) {
@@ -712,7 +727,9 @@ void bindShaderGraph(py::module_& module, py::class_<Scene>& scene) {
                 result[py::str(input.name)] = py::str(input.type.baseType);
             return result;
         })
-        .def_property_readonly("texture_slots", [](const Program& p) { return p.pipeline.textureSlots; });
+        .def_property_readonly("texture_slots", [](const Program& p) { return p.pipeline.textureSlots; })
+        .def_property_readonly("blended", [](const Program& p) { return p.definition.blended; },
+                               "Whether the fragment color blends over what is behind it.");
 
     scene.def("add_technique", &addTechnique, "program"_a, "name"_a = "",
               Policy::reference_internal, HF_DOC(hotfish::scene::Scene::addTechnique))

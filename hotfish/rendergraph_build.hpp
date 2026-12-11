@@ -16,10 +16,12 @@ std::optional<hotfish::Shader> _fallbackSceneShader(
 Technique* _addImportedTechnique(Scene& scene, const shader::ShaderDef& definition,
                                  const shader::PipelineConfiguration& configuration);
 
+/// A texture's encoded image data, or the GPU image it samples instead.
 struct ImageDataRef {
     const char* data;
     size_t size;
     bool srgb;
+    hotfish::Image* image = nullptr;
 };
 
 struct RenderGraphBuildData {
@@ -114,6 +116,10 @@ struct RenderGraphBuildData {
         if (it != texIndices.end()) return it->second;
         int32_t idx = images.size() + 1;
         texIndices[tex] = idx;
+        if (auto* image = tex->image()) {
+            images.push_back(ImageDataRef{nullptr, 0, false, image});
+            return idx;
+        }
         auto view = scene->resources[tex->imageResource()];
         images.push_back(ImageDataRef{view.data, view.size, tex->usesSRGB()});
         return idx;

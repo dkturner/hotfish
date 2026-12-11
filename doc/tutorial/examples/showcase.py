@@ -163,7 +163,8 @@ def run_window(window, frames):
     rig = graph.rig(drawables[-1])
     graph.camera((2.15, -3.65, 1.9), (0.24, 0, 0.9))
 
-    # The render graph added one subpass, which all of its techniques draw into.
+    # The render graph added one subpass, which all of its techniques draw into. A graph with
+    # blended techniques adds a second, for them, so the canvas follows the last subpass.
     scene_subpass = render_pass.get_subpass(render_pass.subpass_count() - 1)
     preview = Preview(window, scene_subpass)
     document = canvas.Canvas.load(HERE / "showcase.xml")

@@ -458,6 +458,8 @@ void bindDirect(py::module_& root) {
     pipelineBuilder
         .def("depth_test", &PipelineBuilder::depthTest,
              HF_DOC(hotfish::PipelineBuilder::depthTest), py::arg("enabled"))
+        .def("depth_write", &PipelineBuilder::depthWrite,
+             HF_DOC(hotfish::PipelineBuilder::depthWrite), py::arg("enabled"))
         .def("backface_cull", &PipelineBuilder::backfaceCull,
              HF_DOC(hotfish::PipelineBuilder::backfaceCull), py::arg("enabled"), py::arg("clockwise") = false)
         .def("color_blend", [](PipelineBuilder& builder, BlendOp::Value colorOp,

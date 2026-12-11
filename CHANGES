@@ -69,6 +69,11 @@ Scene
   C++. PhysicallyBasedMaterial and ShaderGraph.pbr take an emission color.
 - Fixed shader graphs that subtract a negative constant, which failed to
   compile.
+- Shader graphs generate the same code each time they compile, rather than
+  naming interpolated values from a process-wide counter and ordering code
+  by node address. The Blender loader now shares one technique, and so one
+  pipeline, between materials with the same nodes: a scene with twelve
+  identical display materials drew with 37 pipelines rather than 48.
 - Added area lights, LightType::area (LightType.AREA in Python): one-sided
   Lambertian disks. Added LightParameters::radius (Light.radius), which
   softens the falloff of point and spot lights near the light and sets the
@@ -81,8 +86,8 @@ Scene
   any, rather than adding the tutorial's lights. Pass --no-sky to show the
   model against a plain background.
 - Added samples/show_blender.py, which cycles through a model's poses.
-- Render graphs draw every technique into one subpass, rather than adding a
-  subpass for each. A drawable draws from a list that the graph builds from
+- Render graphs draw every solid technique into one subpass, rather than
+  adding a subpass for each. A drawable draws from a list that the graph builds from
   the scene once, rather than walking the scene for each technique on every
   frame. Drawing a Blender scene of 2,054 meshes and 46 techniques took
   0.4 ms of CPU time a frame rather than 2.8 ms.
@@ -98,6 +103,23 @@ Scene
 - RenderGraphBuilder::addDrawable rejects nodes from another scene.
 - Fixed horizons drawn with the parameters of the preceding material rather
   than their own.
+- Added blended surfaces: FragmentColor::Coverage::Blended
+  (ShaderGraph.fragment(color, coverage="blended") in Python) and
+  Technique::blended. A render graph draws blended techniques in a
+  translucent subpass that it adds after the scene subpass, so they composite
+  over every solid draw. They draw from back to front within a drawable,
+  testing depth without writing it. RenderGraphBuilder::create takes a
+  translucent subpass for a graph drawn into a subpass that is not the last.
+- The Blender loader draws materials with the Blended render method, or the
+  Blend mode in older files, blended rather than opaque. Imported materials
+  and image textures are named after their Blender materials and images.
+- Added textures that sample a GPU image, such as the target of another
+  render pass, as it is drawn in each frame: Texture::setImage and
+  Scene::add<Texture>(Image*) (Texture.image, Scene.add_texture(image), and
+  Material.bind_texture(slot, image) in Python). Technique.texture_slots lists
+  a technique's slots in Python.
+- Added PipelineBuilder::depthWrite (depth_write in Python), which turns off
+  depth writes while keeping the depth test.
 
 Geometry
 

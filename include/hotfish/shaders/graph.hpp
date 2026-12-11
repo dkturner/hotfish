@@ -340,6 +340,8 @@ public:
     std::vector<NameDef> pushConstants;
     /// @brief Texture slots
     std::vector<std::string> textures;
+    /// @brief Whether a fragment output blends over what is behind it (`FragmentColor::Coverage::Blended`)
+    bool blended = false;
 
     /// @brief Add a new stage of a specific type
     inline StagePtr add(ShaderStageDef::ShaderType type) {

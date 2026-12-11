@@ -988,7 +988,8 @@ HOTFISH_PUBLIC ShaderDef::ShaderDef(ShaderDef&& x) noexcept
       parameters(std::move(x.parameters)),
       defaultValues(std::move(x.defaultValues)),
       pushConstants(std::move(x.pushConstants)),
-      textures(std::move(x.textures)) {
+      textures(std::move(x.textures)),
+      blended(x.blended) {
     for (auto& s : stages) s.shaderDef = this;
 }
 HOTFISH_PUBLIC ShaderDef& ShaderDef::operator=(ShaderDef&& x) noexcept {
@@ -1000,6 +1001,7 @@ HOTFISH_PUBLIC ShaderDef& ShaderDef::operator=(ShaderDef&& x) noexcept {
         pushConstants = std::move(x.pushConstants);
         defaultValues = std::move(x.defaultValues);
         textures = std::move(x.textures);
+        blended = x.blended;
         for (auto& s : stages) s.shaderDef = this;
     }
     return *this;
@@ -1081,6 +1083,10 @@ struct DefBuilder {
         add_missing_outputs();
         upcast_inputs();
         split_shaders();
+        // Name the interpolated values by their order, rather than by a process-wide counter, so that
+        // equal graphs generate equal code.
+        for (size_t i = 0; i < transitions.size(); ++i)
+            transitions[i]->id = "xt" + std::to_string(i);
         vertex->impl->nodes = topo_sort(vertex->impl->nodes);
         fragment->impl->nodes = topo_sort(fragment->impl->nodes);
         for (int i = 0; i < transitions.size(); ++i) {
@@ -1143,6 +1149,8 @@ struct DefBuilder {
 
     void add_missing_outputs() {
         for (auto n : graph->nodes()) {
+            if (const auto* color = dynamic_cast<FragmentColor*>(n))
+                def.blended = def.blended || color->coverage == FragmentColor::Coverage::Blended;
             if (dynamic_cast<FragmentOutput*>(n) != nullptr)
                 fragmentOutputs.push_back(n);
             else if (dynamic_cast<VertexOutput*>(n) != nullptr)
@@ -1206,10 +1214,19 @@ struct DefBuilder {
             }
         }
         vertex_closure(vn, vq);  // in case we added vertex nodes
-        vertex->impl->nodes.reserve(vertex->impl->nodes.size() + vn.size());
-        std::copy(vn.begin(), vn.end(), std::back_inserter(vertex->impl->nodes));
-        fragment->impl->nodes.reserve(fn.size());
-        std::copy(fn.begin(), fn.end(), std::back_inserter(fragment->impl->nodes));
+        // List each stage's nodes in the order they joined the graph, not in the address order of the
+        // sets, so that equal graphs generate equal code and can share a pipeline.
+        auto& vertexNodes = vertex->impl->nodes;
+        auto& fragmentNodes = fragment->impl->nodes;
+        const auto vertexStart = vertexNodes.size();
+        vertexNodes.reserve(vertexStart + vn.size());
+        fragmentNodes.reserve(fn.size());
+        for (Node* n : graph->nodes()) {
+            if (vn.contains(n)) vertexNodes.push_back(n);
+            if (fn.contains(n)) fragmentNodes.push_back(n);
+        }
+        if (vertexNodes.size() - vertexStart != vn.size() || fragmentNodes.size() != fn.size())
+            throw std::logic_error("a shader stage uses a node from outside its graph");
     }
 
     VectorTransform interpolatedTransform(const VertexAttributeBinding<Vec3f>& attribute) const {

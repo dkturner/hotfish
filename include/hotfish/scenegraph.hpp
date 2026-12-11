@@ -521,11 +521,19 @@ public:
     RenderGraphBuilder& operator =(RenderGraphBuilder&& that) noexcept = default;
     /// @brief Create a render graph attached to a specific resource group and (optionally) render pass
     ///
-    /// Every technique's pipeline draws into one subpass, which the graph adds to the pass.
+    /// Every solid technique's pipeline draws into one subpass, which the graph adds to the pass. If any
+    /// technique is blended (see Technique::blended), the graph adds a translucent subpass after it too.
     std::unique_ptr<RenderGraph> HOTFISH_PUBLIC create(
         ResourceGroup* resourceGroup, RenderPass* renderPass = nullptr);
-    /// Create a render graph whose graphics pipelines all draw into the given subpass.
+    /// @brief Create a render graph whose solid pipelines draw into the given subpass.
+    ///
+    /// If any technique is blended, the graph adds a translucent subpass after the given one, which must
+    /// then be the last subpass of its unfinalized pass.
     std::unique_ptr<RenderGraph> HOTFISH_PUBLIC create(ResourceGroup* resourceGroup, Subpass& subpass);
+    /// Create a render graph whose solid pipelines draw into `subpass`, and whose blended pipelines draw
+    /// into `translucent`, a later subpass of the same render pass.
+    std::unique_ptr<RenderGraph> HOTFISH_PUBLIC create(ResourceGroup* resourceGroup, Subpass& subpass,
+                                                      Subpass& translucent);
     /// @brief Create a drawable from a scene node and its descendants.
     /// The node must belong to the builder's scene.
     /// Light nodes in this subtree illuminate all drawables in the compiled graph.
@@ -1573,27 +1581,57 @@ protected:
 };
 
 /// @brief A texture node
+///
+/// A texture holds encoded image data in a scene resource, or refers to a GPU image, such as the
+/// target of another render pass, that render graphs sample as it is when each frame draws.
 class Texture : public SceneNode {
 public:
     /// @brief Gets the resource id for this texture (forces load to memory)
-    resource_t imageResource() const { return resource; }
-    /// Whether the RGB channels use the sRGB transfer function.
+    /// @throws `std::logic_error` if the texture samples a GPU image
+    resource_t imageResource() const {
+        if (m_image)
+            throw std::logic_error("the texture samples a GPU image, not a scene resource");
+        return resource;
+    }
+    /// Whether the RGB channels use the sRGB transfer function. The format of a GPU image decides this instead.
     bool usesSRGB() const { return srgb; }
+    /// The GPU image the texture samples, or `nullptr` if it samples its scene resource.
+    hotfish::Image* image() const { return m_image; }
+    /// @brief Sample a GPU image instead of the scene resource, or the resource again for `nullptr`.
+    ///
+    /// The image must be a two-dimensional image on the device of the render graphs that draw the
+    /// texture, and it must outlive them. A render graph reads the texture's source when it is created.
+    /// To sample a render target as it is drawn in each frame, record its pass before the graph's draws:
+    /// a draw in the same render pass cannot sample the pass's own target.
+    /// @return `this`, for setter-chaining
+    Texture* setImage(hotfish::Image* image) {
+        if (!image && !hasResource)
+            throw std::invalid_argument("the texture has no scene resource to sample instead of a GPU image");
+        m_image = image;
+        return this;
+    }
 protected:
     friend class Scene;
     /// @brief Load a texture from an image file
-    Texture(Scene* scene, std::string_view filename) : SceneNode(scene) {
+    Texture(Scene* scene, std::string_view filename) : SceneNode(scene), hasResource(true) {
         resource = scene->resources.addFromFile(filename);
     }
     /// @brief Load a texture from a resource
     Texture(Scene* scene, resource_t imageResource, bool srgb = true)
-        : SceneNode(scene), resource(imageResource), srgb(srgb) {}
+        : SceneNode(scene), resource(imageResource), srgb(srgb), hasResource(true) {}
+    /// @brief Sample a GPU image (see @ref setImage)
+    Texture(Scene* scene, hotfish::Image* image) : SceneNode(scene), resource{}, m_image(image) {
+        if (!image)
+            throw std::invalid_argument("a texture requires a GPU image");
+    }
 
     HOTFISH_ACCEPTS_VISITORS(hotfish, Texture)
 
 private:
     resource_t resource;
     bool srgb = true;
+    bool hasResource = false;
+    hotfish::Image* m_image = nullptr;
 };
 
 /// @brief A render buffer (~= Vulkan render pass attachment)
@@ -1635,6 +1673,19 @@ public:
     std::vector<shader::VertexInput> vertexInputs;
     /// Whether the render graph checks mesh streams against the technique's vertex inputs.
     bool requiresVertexInputs() const { return strictVertexInputs; }
+    /// @brief Whether fragments blend over what is behind them, rather than replacing it
+    ///
+    /// A render graph draws blended techniques in a translucent subpass after every solid draw, from
+    /// back to front within each drawable, testing depth without writing it. Their fragment shaders
+    /// output colors with straight (not premultiplied) alpha. A technique compiled from a shader graph
+    /// is blended if its fragment color has `Coverage::Blended`. Render graphs read this when created.
+    bool blended() const { return m_blended; }
+    /// @brief Set whether fragments blend over what is behind them (see @ref blended)
+    /// @return `this`, for setter-chaining
+    Technique* setBlended(bool blended) {
+        m_blended = blended;
+        return this;
+    }
     /// @brief Default parameter values
     DynamicGLSLStruct defaultParameterValues;
     /// @brief `true` if this pipeline has a shader for the specified stage
@@ -1687,12 +1738,14 @@ protected:
 private:
     ShaderMap m_shaders;
     bool strictVertexInputs = false;
+    bool m_blended = false;
 
     void assemble(const shader::ShaderDef& def,
                   const shader::PipelineConfiguration& config) {
         this->configuration = config;
         this->vertexInputs = def.vertexInputs;
         this->defaultParameterValues = def.defaultValues;
+        this->m_blended = def.blended;
         for (auto& stg : def.stages) {
             auto bound = stg.bind(this->configuration);
             try {

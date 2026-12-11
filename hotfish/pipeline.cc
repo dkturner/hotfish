@@ -280,6 +280,10 @@ class VulkanPipelineBuilder : public IVulkanPipelineBuilder {
         state.depthWriteEnable = enabled;
     }
 
+    void depthWrite(bool enabled) override {
+        definition().depthStencil.depthWriteEnable = enabled;
+    }
+
     void backfaceCull(bool enabled, bool clockwise) override {
         definition().rasterizer.cullMode = enabled ? VK_CULL_MODE_BACK_BIT : VK_CULL_MODE_NONE;
         definition().rasterizer.frontFace = clockwise ? VK_FRONT_FACE_CLOCKWISE : VK_FRONT_FACE_COUNTER_CLOCKWISE;
