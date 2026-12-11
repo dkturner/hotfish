@@ -149,6 +149,14 @@ typedef int drawable_id;
 typedef int animation_id;
 
 /// @brief A drawable collection of objects in a render graph
+///
+/// A drawable keeps a list of its draws, which it builds from the scene once. When a node it draws
+/// changes, the next draw rebuilds the list: transforms, the children of containers, and the
+/// material assigned to a mesh or horizon can all change after the graph is created. A drawable
+/// draws only the meshes, materials, techniques, skins, and lights that the graph was created with,
+/// so a change that needs a new one makes `draw` throw `std::logic_error`; create a new graph for
+/// those. Material parameters and textures are read when the graph is created. Once the scene is
+/// destroyed, a drawable keeps drawing its last list.
 class Drawable {
 public:
     virtual ~Drawable() = default;
@@ -512,11 +520,14 @@ public:
     /// @brief Move assignment
     RenderGraphBuilder& operator =(RenderGraphBuilder&& that) noexcept = default;
     /// @brief Create a render graph attached to a specific resource group and (optionally) render pass
+    ///
+    /// Every technique's pipeline draws into one subpass, which the graph adds to the pass.
     std::unique_ptr<RenderGraph> HOTFISH_PUBLIC create(
         ResourceGroup* resourceGroup, RenderPass* renderPass = nullptr);
     /// Create a render graph whose graphics pipelines all draw into the given subpass.
     std::unique_ptr<RenderGraph> HOTFISH_PUBLIC create(ResourceGroup* resourceGroup, Subpass& subpass);
     /// @brief Create a drawable from a scene node and its descendants.
+    /// The node must belong to the builder's scene.
     /// Light nodes in this subtree illuminate all drawables in the compiled graph.
     drawable_id HOTFISH_PUBLIC addDrawable(SceneNode* node);
     /// @brief Add a collection of drawables from scene nodes, returning their IDs
@@ -543,6 +554,14 @@ public:
 private:
     struct impl;
     std::unique_ptr<impl> pImpl;
+};
+
+/// @brief Change counter shared by a scene and the render graphs built from it
+struct SceneRevision {
+    /// Number of the scene's latest change that can alter how it draws.
+    std::uint64_t value = 0;
+    /// `false` once the scene is destroyed.
+    bool alive = true;
 };
 
 /// @brief Scene node - the abstract base class for all scene graph nodes
@@ -575,12 +594,19 @@ public:
     /// @brief Find all nodes of a given type
     template <typename NodeType>
     auto find();
+    /// @brief Scene revision of this node's last change that can alter how it draws, or 0 if none
+    std::uint64_t revision() const noexcept { return m_revision; }
 
 protected:
     /// @brief Constructor (requires a `Scene` object)
     SceneNode(Scene* scene) : scene(scene) {}
     /// @brief Visitor pattern pure virtual function for derived classes to implement
     virtual void acceptImpl(helpers::SceneNodeVisitorBase& visitor) = 0;
+    /// @brief Record a change that can alter how the node draws, so that render graphs update their draw lists
+    inline void changed() noexcept;
+
+private:
+    std::uint64_t m_revision = 0;
 };
 
 /// @brief Mode for retrieving resources from URIs
@@ -899,8 +925,12 @@ public:
     Scene& operator=(const Scene&) = delete;
     /// Release the scene's nodes and resources.
     inline ~Scene() {
+        m_revision->alive = false;
         for (auto node : allNodes) delete node;
     }
+
+    /// @brief Number of the latest change to any node that can alter how the scene draws
+    std::uint64_t revision() const noexcept { return m_revision->value; }
 
     /// @brief Typed scene node collection
     /// @tparam Node Type of node to iterate
@@ -1060,10 +1090,16 @@ public:
 
 private:
     friend class SceneNode;
+    friend class RenderGraphBuilder;
     std::unordered_map<std::string, SceneNode*> rootNodes;
     std::unordered_map<std::string, std::unique_ptr<SceneMetadata>> metadata;
     std::vector<SceneNode*> allNodes;
+    std::shared_ptr<SceneRevision> m_revision = std::make_shared<SceneRevision>();
 };
+
+inline void SceneNode::changed() noexcept {
+    m_revision = ++scene->m_revision->value;
+}
 
 /// @brief Base class for container-like scene nodes
 class ContainerBase : public SceneNode {
@@ -1101,12 +1137,14 @@ protected:
         auto it = m_children.begin();
         std::advance(it, index);
         m_children.insert(it, child);
+        changed();
     }
     /// @brief Overridable - remove a child from the collection at `index`
     virtual void removeChild(int index) {
         auto it = m_children.begin();
         std::advance(it, index);
         m_children.erase(it);
+        changed();
     }
     /// @brief Remove a child by its pointer (calls `removeChild(index)`)
     bool removeChild(SceneNode* node) {
@@ -1246,7 +1284,10 @@ protected:
 class Apply : public ContainerBase {
 public:
     /// Skin the meshes in this scope. Each drawable obtains its own pose and output buffers.
-    void setSkin(std::shared_ptr<const Skin> skin) { appliedSkin = std::move(skin); }
+    void setSkin(std::shared_ptr<const Skin> skin) {
+        appliedSkin = std::move(skin);
+        changed();
+    }
     /// Get the skin assigned to this scope, if any.
     const std::shared_ptr<const Skin>& skin() const { return appliedSkin; }
     /// @brief Set state prior to drawing other children
@@ -1398,14 +1439,15 @@ struct MaybeMatrixIterator
  */
 class Transform : public SceneNode {
 public:
-    /// @brief Transformation affine matrix
-    float matrix[4][4];
+    /// @brief Transformation affine matrix, as four columns. Change it with the methods below.
+    const float (&matrix)[4][4] = m_matrix;
 
     /// @brief Set the transformation from a matrix-like object
     template <typename T>
     Transform* set(const T& otherMatrix) {
         for (int i = 0; i < 4; ++i)
-            for (int j = 0; j < 4; ++j) matrix[i][j] = otherMatrix[i][j];
+            for (int j = 0; j < 4; ++j) m_matrix[i][j] = otherMatrix[i][j];
+        changed();
         return this;
     }
 
@@ -1430,11 +1472,12 @@ public:
                        other[2][2] * matrix[j][2] + other[3][2] * matrix[j][3];
             float i3 = other[0][3] * matrix[j][0] + other[1][3] * matrix[j][1] +
                        other[2][3] * matrix[j][2] + other[3][3] * matrix[j][3];
-            matrix[j][0] = i0;
-            matrix[j][1] = i1;
-            matrix[j][2] = i2;
-            matrix[j][3] = i3;
+            m_matrix[j][0] = i0;
+            m_matrix[j][1] = i1;
+            m_matrix[j][2] = i2;
+            m_matrix[j][3] = i3;
         }
+        changed();
         return this;
     }
 
@@ -1448,20 +1491,22 @@ public:
     /// @brief Translate by `(x, y, z)`
     Transform* translate(float x, float y, float z) {
         for (int j = 0; j < 4; ++ j) {
-            matrix[j][0] += matrix[j][3] * x;
-            matrix[j][1] += matrix[j][3] * y;
-            matrix[j][2] += matrix[j][3] * z;
+            m_matrix[j][0] += m_matrix[j][3] * x;
+            m_matrix[j][1] += m_matrix[j][3] * y;
+            m_matrix[j][2] += m_matrix[j][3] * z;
         }
+        changed();
         return this;
     }
 
     /// @brief Scale by `(x, y, z)`
     Transform* scale(float x, float y, float z) {
         for (int j = 0; j < 4; ++j) {
-            matrix[j][0] *= x;
-            matrix[j][1] *= y;
-            matrix[j][2] *= z;
+            m_matrix[j][0] *= x;
+            m_matrix[j][1] *= y;
+            m_matrix[j][2] *= z;
         }
+        changed();
         return this;
     }
 
@@ -1470,26 +1515,28 @@ public:
 
 protected:
     friend class Scene;
+    /// @brief Matrix storage, as four columns
+    float m_matrix[4][4];
     /// @brief Construct (requires a `Scene`)
     Transform(Scene* scene) : SceneNode(scene) {
         for (int i = 0; i < 4; ++i)
-            for (int j = 0; j < 4; ++j) matrix[i][j] = 0.0f;
-        for (int i = 0; i < 4; ++i) matrix[i][i] = 1.0f;
+            for (int j = 0; j < 4; ++j) m_matrix[i][j] = 0.0f;
+        for (int i = 0; i < 4; ++i) m_matrix[i][i] = 1.0f;
     }
     /// @brief Construct with column-major matrix data
     Transform(Scene* scene, float data[4][4]) : SceneNode(scene) {
         for (int i = 0; i < 4; ++i)
-            for (int j = 0; j < 4; ++j) matrix[i][j] = data[i][j];
+            for (int j = 0; j < 4; ++j) m_matrix[i][j] = data[i][j];
     }
     /// @brief Construct from columns of an affine matrix
     Transform(Scene* scene, float col0[4], float col1[4], float col2[4],
               float col3[4])
         : SceneNode(scene) {
         for (int i = 0; i < 4; ++i) {
-            matrix[0][i] = col0[i];
-            matrix[1][i] = col1[i];
-            matrix[2][i] = col2[i];
-            matrix[3][i] = col3[i];
+            m_matrix[0][i] = col0[i];
+            m_matrix[1][i] = col1[i];
+            m_matrix[2][i] = col2[i];
+            m_matrix[3][i] = col3[i];
         }
     }
     /// @brief Construct from a matrix-like object
@@ -1498,29 +1545,29 @@ protected:
         helpers::MaybeMatrixIterator it(arr);
         for (int j = 0; j < 4; ++j)
             for (int i = 0; i < 4; ++i)
-                matrix[j][i] = *it++;
+                m_matrix[j][i] = *it++;
     }
     /// @brief Construct with explicit matrix entries
     Transform(Scene* scene, float m00, float m01, float m02, float m03,
               float m10, float m11, float m12, float m13, float m20, float m21,
               float m22, float m23, float m30, float m31, float m32, float m33)
         : SceneNode(scene) {
-        matrix[0][0] = m00;
-        matrix[0][1] = m01;
-        matrix[0][2] = m02;
-        matrix[0][3] = m03;
-        matrix[1][0] = m10;
-        matrix[1][1] = m11;
-        matrix[1][2] = m12;
-        matrix[1][3] = m13;
-        matrix[2][0] = m20;
-        matrix[2][1] = m21;
-        matrix[2][2] = m22;
-        matrix[2][3] = m23;
-        matrix[3][0] = m30;
-        matrix[3][1] = m31;
-        matrix[3][2] = m32;
-        matrix[3][3] = m33;
+        m_matrix[0][0] = m00;
+        m_matrix[0][1] = m01;
+        m_matrix[0][2] = m02;
+        m_matrix[0][3] = m03;
+        m_matrix[1][0] = m10;
+        m_matrix[1][1] = m11;
+        m_matrix[1][2] = m12;
+        m_matrix[1][3] = m13;
+        m_matrix[2][0] = m20;
+        m_matrix[2][1] = m21;
+        m_matrix[2][2] = m22;
+        m_matrix[2][3] = m23;
+        m_matrix[3][0] = m30;
+        m_matrix[3][1] = m31;
+        m_matrix[3][2] = m32;
+        m_matrix[3][3] = m33;
     }
     HOTFISH_ACCEPTS_VISITORS(hotfish, Transform)
 };
@@ -1672,6 +1719,7 @@ public:
         auto oldParams = std::move(m_params);
         auto oldTex = std::move(m_texSlots);
         m_technique = technique;
+        changed();
         if (m_technique) {
             auto& cfg = m_technique->configuration;
             m_params = cfg.parameters.createStruct();
@@ -2080,7 +2128,10 @@ public:
     /// @brief Get the @ref Material used to render the horizon
     Material* material() const { return mat; }
     /// @brief Set the `Technique` used torender the horizon
-    void setMaterial(Material* m) { mat = m; }
+    void setMaterial(Material* m) {
+        mat = m;
+        changed();
+    }
 protected:
     friend class Scene;
     /// @brief Construct with a material

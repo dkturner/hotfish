@@ -52,6 +52,23 @@ Scene
 - Fixed MixRGB factors read from Blender 5 files, which left materials that
   mix colors white.
 - Added samples/show_blender.py, which cycles through a model's poses.
+- Render graphs draw every technique into one subpass, rather than adding a
+  subpass for each. A drawable draws from a list that the graph builds from
+  the scene once, rather than walking the scene for each technique on every
+  frame. Drawing a Blender scene of 2,054 meshes and 46 techniques took
+  0.4 ms of CPU time a frame rather than 2.8 ms.
+- Drawables follow changes made to the scene after the render graph is
+  created: to transforms, to the children of containers, and to the
+  materials that meshes and horizons use. A change that needs a mesh,
+  material, technique, skin, or light the graph was not created with throws
+  std::logic_error from Drawable::draw (RuntimeError in Python).
+- Transform::matrix is read-only. Change it with set, multiply, rotate,
+  translate, or scale.
+- A mesh drawn more than once with the same technique shares one set of
+  vertex and index buffers.
+- RenderGraphBuilder::addDrawable rejects nodes from another scene.
+- Fixed horizons drawn with the parameters of the preceding material rather
+  than their own.
 
 Geometry
 

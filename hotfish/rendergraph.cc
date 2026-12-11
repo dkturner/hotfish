@@ -4,6 +4,8 @@
 #include <algorithm>
 #include <functional>
 #include <mutex>
+#include <optional>
+#include <unordered_set>
 #include <utility>
 
 #include "rendergraph.hpp"
@@ -207,33 +209,248 @@ void RenderResources::updateLights(DrawContext& frame) {
     recorded = timestamp;
 }
 
-void RenderResources::startDraw(DrawContext* dc, RgDrawState& state) {
+void RenderResources::startDraw(DrawContext* dc) {
     updateProjection(*dc, projectionOffset);
     dc->setUniform(baseDescriptorSet, uniformBinding, uniforms);
     updateLights(*dc);
 }
 
-void RenderResources::executeDraw(DrawContext* dc, class DrawCommand* command, RgDrawState& state) {
-    state.curPass = &outputPass;
-    for (auto& subpass : outputPass.subpasses) {
-        auto subpassState = state;
-        subpassState.curSubpass = &subpass;
-        subpassState.geometryPass = subpass.subpassId == 0;
-        dc->pipeline(subpass.pipeline);
-        dc->descriptorSet(0, baseDescriptorSet);
-        dc->descriptorSet(1, subpass.descriptorSet);
-        command->draw(subpassState, dc);
+namespace {
+
+struct FlattenState {
+    glm::mat4 model{1.0f};
+    std::optional<MaterialSlot> material;
+    Technique* technique = nullptr;
+    int rig = -1;
+};
+
+/// Walks a scene graph once and records what it draws. A `Container`'s children share state, so
+/// a transform or material applies to the siblings after it; each child of a `Parallel`, and
+/// each action of an `Apply`, starts from its parent's state.
+class SceneFlattener {
+public:
+    explicit SceneFlattener(DrawResolver& resolver) : resolver(resolver) {}
+
+    FlatDrawList run(SceneNode* root) {
+        FlattenState state;
+        enter(root, state);
+        // Draws of a technique keep their scene order. One subpass holds them all, so Vulkan's
+        // primitive order already orders depth tests and blending between them, without barriers.
+        std::ranges::stable_sort(list.items, {}, &DrawItem::technique);
+        return std::move(list);
+    }
+
+    void visit(SceneNode*, FlattenState&) {}
+
+    void visit(Container* container, FlattenState& state) {
+        FlattenState scope(state);
+        for (auto* child : container->children)
+            enter(child, scope);
+    }
+
+    void visit(Parallel* container, FlattenState& state) {
+        for (auto* child : container->children) {
+            FlattenState scope(state);
+            enter(child, scope);
+        }
+    }
+
+    void visit(Apply* container, FlattenState& state) {
+        if (container->size() == 0)
+            return;
+        FlattenState applied(state);
+        if (container->skin())
+            applied.rig = resolver.rig(container);
+        for (auto* child : container->state())
+            enter(child, applied);
+        for (auto* child : container->actions()) {
+            FlattenState scope(applied);
+            enter(child, scope);
+        }
+    }
+
+    void visit(Transform* transform, FlattenState& state) {
+        state.model *= transform->get<glm::mat4>();
+    }
+
+    void visit(Material* material, FlattenState& state) {
+        state.material = resolver.material(material);
+        state.technique = material->technique();
+    }
+
+    void visit(Mesh* mesh, FlattenState& state) {
+        const auto slot = state.material ? *state.material : resolver.defaultMaterial();
+        const auto index = resolver.mesh(mesh, state.technique, state.rig);
+        list.items.push_back({state.model, slot.technique, slot.index, index});
+    }
+
+    void visit(Horizon* horizon, FlattenState& state) {
+        if (auto* material = horizon->material()) {
+            const auto slot = resolver.material(material);
+            list.items.push_back({state.model, slot.technique, slot.index, DrawItem::horizon});
+        }
+    }
+
+    void visit(Light* light, FlattenState& state) {
+        resolver.light(light, state.model);
+    }
+
+private:
+    void enter(SceneNode* node, FlattenState& state) {
+        if (seen.insert(node).second)
+            list.dependencies.push_back(node);
+        node->accept(*this, state);
+    }
+
+    DrawResolver& resolver;
+    FlatDrawList list;
+    std::unordered_set<const SceneNode*> seen;
+};
+
+[[noreturn]] void rebuildRequired(std::string_view reason) {
+    throw std::logic_error("the scene changed in a way that needs a new render graph: " + std::string(reason));
+}
+
+/// Finds the resources made when the graph was created. Anything new needs a new graph.
+class RefreshResolver final : public DrawResolver {
+public:
+    RefreshResolver(const RenderResources& resources, const DrawableImpl& drawable)
+        : resources(resources), drawable(drawable) {}
+
+    MaterialSlot material(Material* material) override {
+        const auto found = resources.materials.find(material);
+        if (found == resources.materials.end())
+            rebuildRequired("it draws a material it did not draw before");
+        if (found->second.second != material->technique())
+            rebuildRequired("a material's technique changed");
+        return found->second.first;
+    }
+
+    MaterialSlot defaultMaterial() override {
+        const auto found = resources.techniqueSlots.find(nullptr);
+        if (found == resources.techniqueSlots.end())
+            rebuildRequired("it draws a mesh without a material, which needs the default technique");
+        return {found->second, 0};
+    }
+
+    int rig(Apply* scope) override {
+        auto& visits = rigVisits[scope];
+        for (size_t i = 0, n = 0; i < drawable.rigs.size(); ++i) {
+            const auto& use = drawable.rigs[i];
+            if (use.scope != scope || n++ < visits)
+                continue;
+            if (use.skin != scope->skin().get())
+                rebuildRequired("a scope's skin changed");
+            ++visits;
+            return int(use.rig);
+        }
+        rebuildRequired("it draws a skinned scope more often than before");
+    }
+
+    int32_t mesh(Mesh* mesh, Technique* technique, int rig) override {
+        const auto found = resources.meshSlots.find({mesh, technique, rig});
+        if (found == resources.meshSlots.end())
+            rebuildRequired("it draws a mesh, or a mesh with a technique or skin, that it did not draw before");
+        return found->second;
+    }
+
+    void light(Light* light, const glm::mat4& model) override {
+        lights.emplace_back(light, model);
+    }
+
+    /// New models for the drawable's lights, which must be the lights it had.
+    const std::vector<std::pair<const Light*, glm::mat4>>& lightModels() const {
+        if (lights.size() != drawable.lightCount)
+            rebuildRequired("lights were added or removed");
+        for (size_t i = 0; i < lights.size(); ++i)
+            if (resources.lights[drawable.firstLight + i].node != lights[i].first)
+                rebuildRequired("lights were added or removed");
+        return lights;
+    }
+
+private:
+    const RenderResources& resources;
+    const DrawableImpl& drawable;
+    std::unordered_map<const Apply*, size_t> rigVisits;
+    std::vector<std::pair<const Light*, glm::mat4>> lights;
+};
+
+} // namespace
+
+FlatDrawList flattenScene(SceneNode* root, DrawResolver& resolver) {
+    return SceneFlattener(resolver).run(root);
+}
+
+void RenderResources::sync(DrawableImpl& drawable) {
+    if (!sceneRevision || !sceneRevision->alive || sceneRevision->value == drawable.revision)
+        return;
+    const auto current = sceneRevision->value;
+    const auto seen = drawable.revision;
+    if (std::ranges::any_of(drawable.dependencies, [seen](const SceneNode* node) { return node->revision() > seen; }))
+        refresh(drawable);
+    drawable.revision = current;
+}
+
+void RenderResources::refresh(DrawableImpl& drawable) {
+    RefreshResolver resolver(*this, drawable);
+    auto list = flattenScene(drawable.root, resolver);
+    const auto& models = resolver.lightModels();
+    drawable.items = std::move(list.items);
+    drawable.dependencies = std::move(list.dependencies);
+    for (size_t i = 0; i < models.size(); ++i)
+        lights[drawable.firstLight + i].model = models[i].second;
+    if (!models.empty())
+        std::ranges::fill(lightFrameTimes, std::nullopt);
+}
+
+void RenderResources::draw(DrawContext* dc, const DrawableImpl& drawable, const glm::mat4& root) {
+    const auto bufset = dc->frameSlot();
+    const bool placed = root != glm::mat4(1.0f);
+    BuiltinPushConstants constants{.model = root, .modelInv = glm::mat4(1.0f), .materialIndex = 0};
+    std::optional<uint32_t> technique;
+    std::optional<PrimitiveTopology> topology;
+    std::optional<int32_t> boundMesh;
+    for (const auto& item : drawable.items) {
+        if (technique != item.technique) {
+            const auto& config = techniques[item.technique];
+            dc->pipeline(config.pipeline);
+            dc->descriptorSet(0, baseDescriptorSet);
+            dc->descriptorSet(1, config.descriptorSet);
+            technique = item.technique;
+            topology.reset();  // binding a pipeline restores its own topology
+            boundMesh.reset();
+        }
+        constants.model = placed ? root * item.model : item.model;
+        constants.materialIndex = item.materialIndex;
+        dc->pushConstants(constants);
+        if (item.mesh == DrawItem::horizon) {
+            dc->drawVertices(3);
+            continue;
+        }
+        const auto& mesh = meshes[item.mesh];
+        if (topology != mesh.topology) {
+            dc->primitiveTopology(mesh.topology);
+            topology = mesh.topology;
+        }
+        if (boundMesh != item.mesh) {
+            vertexRegions.resize(mesh.vertexBuffers.size());
+            for (size_t i = 0; i < vertexRegions.size(); ++i)
+                vertexRegions[i] = region(mesh.vertexBuffers[i], bufset);
+            if (!vertexRegions.empty())
+                dc->vertexBuffers(0, vertexRegions.data(), vertexRegions.size());
+            dc->indexBuffer(region(mesh.indexBuffer, bufset), mesh.indexDType);
+            boundMesh = item.mesh;
+        }
+        dc->drawIndices(mesh.indexCount);
     }
 }
 
 void DrawableImpl::draw(DrawContext* dc, const float transform[16]) {
-    if (commands) {
-        RgDrawState state(initialState);
-        state.bufset = dc->frameSlot();
-        state.pcs.model = glm::make_mat4(transform);
-        rr->startDraw(dc, state);
-        rr->executeDraw(dc, commands.get(), state);
-    }
+    rr->sync(*this);
+    if (items.empty())
+        return;
+    rr->startDraw(dc);
+    rr->draw(dc, *this, glm::make_mat4(transform));
 }
 
 HOTFISH_PUBLIC RenderGraph::RenderGraph(std::unique_ptr<impl>&& pImpl)
@@ -274,10 +491,10 @@ ResourceGroup& RenderGraph::resourceGroup() const {
 }
 
 Subpass& RenderGraph::lastSceneSubpass() const {
-    const auto& subpasses = pImpl->resources.outputPass.subpasses;
-    if (subpasses.empty())
+    auto* subpass = pImpl->resources.outputPass.subpass;
+    if (!subpass)
         throw std::invalid_argument("the render graph has no scene subpass");
-    return *subpasses.back().subpass;
+    return *subpass;
 }
 
 void RenderGraph::prepareProjection(DrawContext& frame, std::array<float, 2> offset) {

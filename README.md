@@ -281,6 +281,10 @@ print(sharing.device_index, sharing.unavailable_reason)
 
 `cuda_sharing.device_index` is the matching CUDA ordinal, or `None` when sharing is unavailable. `unavailable_reason` reports the failed capability or device match. A window also needs presentation support on the chosen adapter. The neural-field sample and the CUDA release check accept `--adapter UUID`.
 
+## Changing a scene after creating its render graph
+
+A render graph draws every technique in one subpass. Each drawable keeps a list of its draws, which the graph builds from the scene once, so a frame binds each pipeline once and does not walk the scene. Moving a transform, adding or removing a child, or applying another material to a mesh updates the list on the next draw. A change that needs a mesh, material, technique, skin, or light that the graph was not created with raises an error from `draw`: create a new graph for it. Material parameters and textures are read when the graph is created.
+
 ## Rendering to textures
 
 `ResourceGroup.allocate_image(width, height)` creates a fixed-size color texture for rendering and sampling. Pass it to `add_render_pass(target=image)`. For a cubemap, allocate a square image with `cubemap=True` and select a `CubeFace` on each `frame.render_pass(pass, face)` call. Image-backed passes use one sample and one mip level.
@@ -327,7 +331,7 @@ The same offscreen capture works in `DrawScope(window)` for applications that al
 
 ## Canvas overlays on a window
 
-With a scene graph, create the graph first and pass it to `canvas.CanvasRenderer(document, graph)` before drawing. Canvas appends its layer and composite after the graph's final scene subpass.
+With a scene graph, create the graph first and pass it to `canvas.CanvasRenderer(document, graph)` before drawing. Canvas appends its layer and composite after the graph's scene subpass.
 
 `canvas.CanvasRenderer(document, window)` creates the scene, Canvas layer, and composite subpasses. Attach a configured graphics pipeline to `ui.render_pass` to draw into the scene subpass. Binding that pipeline selects the subpass for direct draw commands.
 

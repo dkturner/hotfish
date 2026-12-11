@@ -8,7 +8,6 @@
 #include <vector>
 #include "debug.hpp"
 #include "rendergraph.hpp"
-#include "rendergraph_drawcommand.hpp"
 
 hotfish::Shader _compileSceneShader(std::string_view source, const IVulkanDevice& device,
                                    size_t textureCount, hotfish::ShaderType stage);
@@ -22,8 +21,6 @@ struct ImageDataRef {
     size_t size;
     bool srgb;
 };
-
-typedef uint32_t BakedCommandId;
 
 struct RenderGraphBuildData {
     struct Buffer {
@@ -63,11 +60,24 @@ struct RenderGraphBuildData {
     };
     using VertexAttrBufIndices = std::vector<VertexAttrBufIdx>;
 
+    struct DrawableBuild {
+        SceneNode* root;
+        FlatDrawList list;
+        std::uint64_t revision;
+        std::vector<RigUse> rigs;
+        size_t firstLight;
+        size_t lightCount;
+    };
+
     Scene* scene;
-    std::vector<BakedCommandId> drawables;
+    std::vector<DrawableBuild> drawables;
     std::unordered_map<Texture*, int> texIndices;
     std::unordered_map<Material*, int> matIndices;
-    std::unordered_map<Technique*, int> teqSubpassIds;
+    std::vector<Technique*> techniqueOrder;  // by slot; nullptr is the default technique
+    std::unordered_map<const Technique*, uint32_t> techniqueSlots;
+    std::unordered_map<const Material*, std::pair<MaterialSlot, const Technique*>> materialSlots;
+    std::vector<MeshBuffers<build_buffer_id>> meshes;
+    std::unordered_map<MeshKey, int32_t, MeshKeyHash> meshSlots;
     std::vector<ImageDataRef> images;
     std::unordered_map<Technique*, DynamicGLSLStructArray> mas;
     std::vector<Buffer> buffers;
@@ -76,56 +86,17 @@ struct RenderGraphBuildData {
     std::vector<RigBuild> rigs;
     std::unordered_map<drawable_id, std::pair<size_t, size_t>> rigRanges;
     std::unordered_map<Mesh*, VertexAttrBufIndices> vabufs;
-    std::set<Technique*> techniques;
     std::vector<LightInstance> lights;
-    std::vector<char> drawBakes;
-    std::vector<std::function<DrawCommandPtr (Hydrator*)>> drawCons;
-    std::vector<BakedCommandId> childLists;
-    bool requireDefaultTechnique = false;
     animation_id nextanimid = 1;
 
     RenderGraphBuildData(Scene* scene);
 
-    template <typename CommandBake>
-    BakedCommandId bakeCommand(const CommandBake& pod) {
-        using Command = typename CommandBake::Command;
-        std::array<uint32_t, 2> typeAndSize = { uint32_t(Command::TypeId), sizeof(pod) };
-        drawBakes.reserve(drawBakes.size() + 8 + sizeof(pod));
-        const char* start = reinterpret_cast<const char*>(typeAndSize.data());
-        drawBakes.insert(drawBakes.end(), start, start + 8);
-        int ofs = drawBakes.size();
-        int size = sizeof(pod);
-        start = reinterpret_cast<const char*>(&pod);
-        drawBakes.insert(drawBakes.end(), start, start + sizeof(pod));
-        BakedCommandId id = drawCons.size();
-        drawCons.push_back([this, ofs, size](Hydrator* h) {
-            return std::make_unique<Command>(
-                h, reinterpret_cast<CommandBake*>(drawBakes.data() + ofs));
-        });
-        return id;
-    }
-
-    template <typename Data>
-    BakedStructList bakeDataArray(const std::vector<Data>& data) {
-        uint32_t typeId = uint32_t(structTypeId<Data>());
-        auto bytes = sizeof(Data) * data.size();
-        std::array<uint32_t, 2> typeAndSize = { typeId | 0x80000000, uint32_t(bytes) };
-        auto ptr = reinterpret_cast<const char*>(typeAndSize.data());
-        drawBakes.insert(drawBakes.end(), ptr, ptr + 8);
-        uint32_t offset = drawBakes.size();
-        ptr = reinterpret_cast<const char*>(data.data());
-        drawBakes.insert(drawBakes.end(), ptr, ptr + bytes);
-        return BakedStructList {
-            typeId,
-            sizeof(Data),
-            offset,
-            uint32_t(data.size())
-        };
-    }
-
-    static int makeId() {
-        static std::atomic<int> nextId {0};
-        return ++nextId;
+    /// The pipeline slot of a technique, in the order the scene first uses them.
+    uint32_t techniqueSlot(Technique* technique) {
+        const auto [found, added] = techniqueSlots.try_emplace(technique, uint32_t(techniqueOrder.size()));
+        if (added)
+            techniqueOrder.push_back(technique);
+        return found->second;
     }
 
     int getBufGroup(BufferUpdateModel model, BufferUsage usage) {
@@ -157,13 +128,12 @@ struct RenderGraphBuildData {
     DynamicGLSLStructArray& materialArray(Technique* technique) {
         auto it = mas.find(technique);
         if (it != mas.end()) return it->second;
-        if (technique) { 
-            techniques.emplace(technique);
+        techniqueSlot(technique);
+        if (technique) {
             auto [it2, win] = mas.emplace(technique, technique->configuration.parameters);
             return it2->second;
         } else {
             // default technique
-            requireDefaultTechnique = true;
             auto layout = defaultTechniqueParameters();
             auto [it2, win] = mas.emplace(nullptr, layout);
             auto defaults = layout.createStruct();
@@ -174,16 +144,6 @@ struct RenderGraphBuildData {
             it2->second.append(defaults);
             return it2->second;
         }
-    }
-
-    int subpassId(Technique* technique) {
-        if (technique == nullptr) return 0;
-        auto it = teqSubpassIds.find(technique);
-        if (it == teqSubpassIds.end()) {
-            techniques.emplace(technique);
-            return teqSubpassIds.emplace(technique, makeId()).first->second;
-        }
-        return it->second;
     }
 
     int materialIndex(Material* mat) {

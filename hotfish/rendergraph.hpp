@@ -66,12 +66,13 @@ static_assert(sizeof(LightData) == 80 && offsetof(LightData, intensity) == 12 &&
 namespace hotfish::scene {
 
 struct LightInstance {
-    LightInstance(const Light& light, const glm::mat4& model) : data(light.data), model(model) {}
+    LightInstance(const Light& light, const glm::mat4& model) : data(light.data), model(model), node(&light) {}
 
     LightData pack() const;
 
     std::shared_ptr<const LightParameters> data;
     glm::mat4 model;
+    const Light* node;
 };
 
 } // namespace hotfish::scene
@@ -104,50 +105,18 @@ inline int indexOf(const std::vector<Item>& vec, const Comparator& value) {
     return -1;
 }
 
-enum class StructTypeId : uint32_t {
-    uint32               = 0x000001,
-    DrawSetMaterialIndex = 0x000011,
-    DrawTransform        = 0x000012,
-    DrawMesh             = 0x000013,
-    DrawHorizon          = 0x000014,
-    DrawSharedStateList  = 0x001001,
-    DrawList             = 0x001002,
-    BufferRegionRef      = 0x010000,
-    BakedIdList          = 0x020000,
-    BakedStructList      = 0x030000,
-};
-
-template <typename T> constexpr StructTypeId structTypeId() { return T::TypeId; }
-template <> constexpr StructTypeId structTypeId<uint32_t>() { return StructTypeId::uint32; }
-
 struct RenderResources;
-struct RenderPassConfig;
-struct SubpassConfig;
 
 /**
  * Ref to a region of a buffer
  */
 struct BufferRegionRef {
-    static constexpr StructTypeId TypeId = StructTypeId::BufferRegionRef;
     static constexpr uint32_t external = UINT32_MAX;
     uint32_t bufgrp;
     uint32_t bufidx;
 
     BufferRegionRef() : bufgrp{}, bufidx{} {}
     BufferRegionRef(uint32_t group, uint32_t index) : bufgrp(group), bufidx(index) {}
-};
-
-/// @brief Render state
-struct RgDrawState {
-    int frameId;    ///< Frame-level
-    float deltaT;   ///< Frame-level
-    int bufset;  ///< Frame-level
-    RenderPassConfig* curPass;  ///< Pass-level
-    SubpassConfig* curSubpass;  ///< Pass-level
-    BuiltinPushConstants pcs;             ///< Command-level
-    hotfish::PrimitiveTopology topology;  ///< Command-level
-    bool geometryPass;                    ///< Command-level
-    bool pcsDirty;                        ///< Command-level
 };
 
 // deprecated
@@ -165,68 +134,97 @@ struct RigNode {
 
 typedef uint32_t build_buffer_id;
 
-struct BakedIdList {
-    static constexpr StructTypeId TypeId = StructTypeId::BakedIdList;
-    uint32_t offset;
-    uint32_t count;
-};
-
-struct BakedStructList {
-    static constexpr StructTypeId TypeId = StructTypeId::BakedStructList;
-    uint32_t type;
-    uint32_t stride;
-    uint32_t offset;
-    uint32_t count;
-};
-
-class DrawCommand {
-public:
-    RenderResources* resources;
-    DrawCommand(RenderResources* res) : resources(res) {}
-    virtual ~DrawCommand() = default;
-    virtual void draw(RgDrawState& state, DrawContext* dc) = 0;
-    inline const BufferRegion& getBuffer(RgDrawState& state, const BufferRegionRef& ref) const;
-};
-
-using DrawCommandPtr = std::unique_ptr<DrawCommand>;
 using DrawablePtr = std::unique_ptr<Drawable>;
 using AnimationPtr = std::unique_ptr<Animation>;
 using StreamPtr = std::unique_ptr<DataStream>;
 
-class Hydrator {
-public:
-    RenderResources* resources;
-
-    Hydrator(RenderResources* res) : resources(res) {}
-    virtual ~Hydrator() = default;
-    virtual BufferRegionRef getBufferRef(build_buffer_id id) = 0;
-    virtual std::vector<DrawCommandPtr> getChildList(const BakedIdList& list) = 0;
-    virtual const char* getStructData(const BakedStructList& list) = 0;
-    template <typename T>
-    const std::vector<T> getStructVector(const BakedStructList& list) {
-        const char* ptr = getStructData(list);
-        const T* typed = reinterpret_cast<T*>(ptr);
-        return std::vector<T>(typed, typed + list.count);
-    }
-};
-
-struct SubpassConfig {
-    int subpassId;
-    Subpass* subpass;
+/// A graphics pipeline for one technique, and its materials. All of them draw into the scene subpass.
+struct TechniqueConfig {
+    Technique* technique;  // nullptr for the default technique
     Pipeline* pipeline;
     DescriptorSet* descriptorSet;
-    DynamicGLSLStruct pushConstants;
     binding_t materialsBinding;    // always set 1 binding 0
-    binding_t jointsMatrixBinding; // will become dynamic
-    binding_t jointsLutBinding;    // will become dynamic
-    binding_t jointsIbBinding;     // will become dynamic
     Buffer* materialsBuffer;
 };
 
 struct RenderPassConfig {
-    RenderPass * renderPass;
-    std::vector<SubpassConfig> subpasses;
+    RenderPass* renderPass;
+    Subpass* subpass;  // the single subpass that every technique draws into, once there is one
 };
+
+/// Where a material's parameters live: its technique's pipeline, and its index in that technique's materials.
+struct MaterialSlot {
+    uint32_t technique;
+    int32_t index;
+};
+
+/// Identifies the vertex buffers a mesh needs: their layout depends on the technique, and a skin has its own outputs.
+struct MeshKey {
+    const Mesh* mesh;
+    const Technique* technique;
+    int rig;
+
+    bool operator==(const MeshKey&) const = default;
+};
+
+struct MeshKeyHash {
+    size_t operator()(const MeshKey& key) const noexcept {
+        auto hash = std::hash<const void*>{}(key.mesh);
+        hash = hash * 31 + std::hash<const void*>{}(key.technique);
+        return hash * 31 + std::hash<int>{}(key.rig);
+    }
+};
+
+/// Buffers and counts to draw one mesh. Every draw item of the same key shares them.
+template <typename BufferId>
+struct MeshBuffers {
+    std::vector<BufferId> vertexBuffers;  // by vertex input location
+    BufferId indexBuffer;
+    DType indexDType;
+    uint32_t indexCount;
+    PrimitiveTopology topology;
+};
+
+/// One draw in a drawable's flattened list.
+struct DrawItem {
+    static constexpr int32_t horizon = -1;
+    glm::mat4 model;         // relative to the drawable's root
+    uint32_t technique;      // index into RenderResources::techniques
+    int32_t materialIndex;   // index into the technique's materials
+    int32_t mesh;            // index into RenderResources::meshes, or `horizon` for a full screen triangle
+};
+
+/// Supplies the GPU resources for the scene nodes met while flattening a scene into draw items.
+class DrawResolver {
+public:
+    virtual ~DrawResolver() = default;
+    virtual MaterialSlot material(Material* material) = 0;
+    /// The default technique and material, for a mesh drawn without a material.
+    virtual MaterialSlot defaultMaterial() = 0;
+    /// The rig that skins meshes inside a skinned scope, called on each visit of the scope.
+    virtual int rig(Apply* scope) = 0;
+    virtual int32_t mesh(Mesh* mesh, Technique* technique, int rig) = 0;
+    virtual void light(Light* light, const glm::mat4& model) = 0;
+};
+
+/// A drawable's draws, sorted by technique so each pipeline is bound once,
+/// and the nodes whose changes make the list stale.
+struct FlatDrawList {
+    std::vector<DrawItem> items;
+    std::vector<const SceneNode*> dependencies;
+};
+
+/// Walk a scene from `root` once, resolving resources as nodes are met.
+FlatDrawList flattenScene(SceneNode* root, DrawResolver& resolver);
+
+/// The use of a rig by one visit of a skinned scope, in the order a drawable visits its scopes.
+struct RigUse {
+    const Apply* scope;
+    const Skin* skin;
+    size_t rig;
+};
+
+class DrawableImpl;
 
 struct RenderResources;
 
@@ -267,6 +265,12 @@ struct BufferGroup {
 struct RenderResources {
     std::unique_ptr<ResourceGroup> rg;
     RenderPassConfig outputPass;
+    std::vector<TechniqueConfig> techniques;
+    std::unordered_map<const Technique*, uint32_t> techniqueSlots;  // nullptr is the default technique
+    std::unordered_map<const Material*, std::pair<MaterialSlot, const Technique*>> materials;
+    std::vector<MeshBuffers<BufferRegionRef>> meshes;
+    std::unordered_map<MeshKey, int32_t, MeshKeyHash> meshSlots;
+    std::shared_ptr<const SceneRevision> sceneRevision;
     std::unordered_map<drawable_id, Drawable*> drawables;
     std::vector<DrawablePtr> drawableStore;
     std::unordered_map<animation_id, Animation*> animations;
@@ -292,10 +296,20 @@ struct RenderResources {
     void initBufferGroup(int grp, const std::vector<StreamPtr>& streams);
     void updateProjection(DrawContext& frame, std::array<float, 2> offset);
     void updateLights(DrawContext& frame);
-    void startDraw(DrawContext* dc, RgDrawState& state);
-    void executeDraw(DrawContext* dc, class DrawCommand* command,
-                     RgDrawState& state);
-    
+    void startDraw(DrawContext* dc);
+    /// Bring a drawable's list up to date with its scene.
+    void sync(DrawableImpl& drawable);
+    void refresh(DrawableImpl& drawable);
+    void draw(DrawContext* dc, const DrawableImpl& drawable, const glm::mat4& root);
+
+    const BufferRegion& region(const BufferRegionRef& ref, int bufset) const {
+        if (ref.bufgrp == BufferRegionRef::external)
+            return externalBuffers[ref.bufidx];
+        return bufgroups[ref.bufgrp].sets[bufset][ref.bufidx];
+    }
+
+private:
+    std::vector<BufferRegion> vertexRegions;  // scratch for binding a mesh's vertex buffers
 };
 
 std::vector<BufferRegion> createBufferStorage(ResourceGroup*, size_t, BufferUpdateModel, BufferUsage);
@@ -314,12 +328,6 @@ private:
     std::vector<BufferRegion> slots;
 };
 
-const BufferRegion& DrawCommand::getBuffer(RgDrawState& state, const BufferRegionRef& ref) const {
-    if (ref.bufgrp == BufferRegionRef::external)
-        return resources->externalBuffers[ref.bufidx];
-    return resources->bufgroups[ref.bufgrp].sets[state.bufset][ref.bufidx];
-}
-
 using Clock = std::chrono::high_resolution_clock;
 using Time = std::chrono::time_point<Clock>;
 
@@ -330,21 +338,17 @@ struct RenderGraph::impl {
     impl(ResourceGroup* rg) : resources(rg), t0(Clock::now()) {}
 };
 
+/// A drawable's cached draw list. It is rebuilt from the scene when a node it was built from changes.
 class DrawableImpl : public hotfish::scene::Drawable {
 public:
-    RgDrawState initialState = {
-        .pcs {
-            .model = glm::mat4(1),
-            .modelInv = glm::mat4(1),
-            .materialIndex = 0,
-        },
-        .topology = PrimitiveTopology::TRIANGLE_LIST,
-        .geometryPass = false,
-        .pcsDirty = true,
-        //.jointMatrices = nullptr,
-    };
-    DrawCommandPtr commands;
-    RenderResources* rr;
+    RenderResources* rr = nullptr;
+    SceneNode* root = nullptr;
+    std::vector<DrawItem> items;
+    std::vector<const SceneNode*> dependencies;
+    std::uint64_t revision = 0;  // scene revision the list is current with
+    std::vector<RigUse> rigs;
+    size_t firstLight = 0;  // the drawable's lights in RenderResources::lights
+    size_t lightCount = 0;
 
     void draw(hotfish::DrawContext* context, const float transform[16]) override;
 };

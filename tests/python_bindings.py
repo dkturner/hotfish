@@ -1849,6 +1849,7 @@ void main() { output_data.values[gl_GlobalInvocationID.x] = data.value; }
                 holder.add_render_pass()
             render_to_tensor_test(device, holder)
             scene_lighting_test(device, holder)
+            scene_changes_test(device, holder)
             shader_graph_render_test(device, holder)
             shader_node_render_test(device, holder)
             physics_coupling_test(device, holder)
@@ -2140,6 +2141,93 @@ def scene_lighting_test(device, holder):
         assert pixel() == center
         spot.direction = (0, 1, 0)
         assert pixel() == ambient
+
+
+def scene_changes_test(device, holder):
+    check = unittest.TestCase()
+    scene = pyscene.Scene()
+
+    def triangle():
+        return scene.add_triangle_mesh([(-1, -1, 0), (1, -1, 0), (0, 1, 0)], [(0, 1, 2)],
+                                       normals=[(0, 0, 1)] * 3, texcoords=[(0, 0), (1, 0), (.5, 1)])
+
+    def material(color):
+        return (scene.add_material("pbr").set_param("baseColorFactor", color)
+                .set_param("roughnessFactor", .5).set_param("metallicFactor", 0))
+
+    red, blue = material((1, 0, 0, 1)), material((0, 0, 1, 1))
+    left_place = scene.add_transform().translate(-2, 0, 0)
+    left = scene.add_apply().set(left_place).then(triangle())
+    right_mesh = triangle()
+    right = scene.add_container()
+    for node in (scene.add_transform().translate(2, 0, 0), red, right_mesh):
+        right.add(node)
+    root = scene.add_container()
+    for node in (scene.add_light("Sun"), left, right):
+        root.add(node)
+    builder = scene.add_renderer()
+    with check.assertRaisesRegex(ValueError, "another scene"):
+        builder.add_drawable(pyscene.Scene().add_container())
+    drawable_id = builder.add_drawable(root)
+    # Registers blue with the right mesh, without drawing it.
+    builder.add_drawable(scene.add_apply().set(blue).then(right_mesh))
+    image = holder.allocate_image(64, 32, format=direct.ImageFormat.RGBA_FLOAT32)
+    render_pass = holder.add_render_pass(image)
+    graph = builder.create(holder, render_pass)
+    # The default technique and pbr draw into one subpass.
+    assert render_pass.subpass_count() == 1
+    drawable = graph.drawable(drawable_id)
+    graph.camera((0, 0, 6), (0, 0, 0), (0, 1, 0))
+    pixels = tensor.Tensor(holder, (32, 64, 4), host_visible=True)
+
+    def render():
+        with direct.DrawScope(device) as frame:
+            drawable.draw(frame)
+            tensor.copy_from_image(frame, image, pixels.view)
+            submission = frame.submit()
+        submission.wait()
+        values = array("f", pixels.view.buffer.get_data())
+        image_pixels = [tuple(values[i:i + 4]) for i in range(0, len(values), 4)]
+        rows = [image_pixels[row * 64:(row + 1) * 64] for row in range(32)]
+        return [p for row in rows for p in row[:32]], [p for row in rows for p in row[32:]]
+
+    start = render()
+    background = start[0][0]
+
+    def coverage(half):
+        return sum(pixel != background for pixel in half)
+
+    assert render() == start
+    assert coverage(start[0]) > 20 and coverage(start[1]) > 20
+
+    # Transforms changed after the graph was created move what it draws.
+    left_place.translate(0, 10, 0)
+    moved = render()
+    assert coverage(moved[0]) == 0 and moved[1] == start[1]
+    left_place.translate(0, -10, 0)
+    assert render() == start
+
+    # So do added and removed children, and materials the graph already draws.
+    root.remove(right)
+    assert coverage(render()[1]) == 0
+    root.add(right)
+    assert render() == start
+    for node in (red, right_mesh):
+        right.remove(node)
+    right.add(blue)
+    right.add(right_mesh)
+    recolored = render()
+    assert recolored[0] == start[0] and recolored[1] != start[1]
+    assert coverage(recolored[1]) == coverage(start[1])
+
+    # A mesh the graph has no buffers for needs a new graph.
+    stray = triangle()
+    root.add(stray)
+    with direct.DrawScope(device) as frame:
+        with check.assertRaisesRegex(RuntimeError, "needs a new render graph"):
+            drawable.draw(frame)
+    root.remove(stray)
+    assert render() == recolored
 
 
 def shader_graph_render_test(device, holder):
@@ -2808,11 +2896,12 @@ def render():
     graph = builder.create(holder)
     ui = canvas.CanvasRenderer(document, graph,
                                atlas_image=io.BytesIO(image.read_bytes()), atlas_metrics=io.StringIO(metrics.read_text()))
-    assert ui.scene_subpass.index() == 1
-    assert ui.render_pass.subpass_count() == 4
+    # Both techniques draw into one scene subpass, which Canvas follows with its layer and composite.
+    assert ui.scene_subpass.index() == 0
+    assert ui.render_pass.subpass_count() == 3
     with check.assertRaisesRegex(ValueError, "last scene subpass must end the pass"):
         canvas.CanvasRenderer(document, graph)
-    assert ui.render_pass.subpass_count() == 4
+    assert ui.render_pass.subpass_count() == 3
     wireframe_drawable = graph.drawable(wireframe_id)
     drawable = graph.drawable(drawable_id)
     graph.camera((0, -30, 20), (0, 0, 0))

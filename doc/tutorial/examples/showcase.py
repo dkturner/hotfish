@@ -163,7 +163,7 @@ def run_window(window, frames):
     rig = graph.rig(drawables[-1])
     graph.camera((2.15, -3.65, 1.9), (0.24, 0, 0.9))
 
-    # Several materials can produce several scene subpasses sharing one color attachment.
+    # The render graph added one subpass, which all of its techniques draw into.
     scene_subpass = render_pass.get_subpass(render_pass.subpass_count() - 1)
     preview = Preview(window, scene_subpass)
     document = canvas.Canvas.load(HERE / "showcase.xml")

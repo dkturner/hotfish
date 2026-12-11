@@ -50,120 +50,49 @@ RenderGraphBuildData::RenderGraphBuildData(Scene* scene) {
     this->scene = scene;
 }
 
-struct BuildGeometry {
-    static constexpr BakedCommandId nodraw = -1;
+/// Creates the resources for the scene nodes a drawable draws, sharing those that other draws already use.
+struct BuildResolver final : public DrawResolver {
     RenderGraphBuildData& build;
+    std::vector<RigUse> rigUses;
 
-    struct BuildState {
-        int subpassId;
-        Technique* technique;
-        Material* material;
-        int rig = -1;
-        glm::mat4 model{1.0f};
-    };
+    explicit BuildResolver(RenderGraphBuildData& build) : build(build) {}
 
-    BuildGeometry(RenderGraphBuildData& build)
-        : build(build) {}
-
-    BakedCommandId scan(SceneNode* node) {
-        BuildState buildData {};
-        return node->accept<BakedCommandId>(*this, buildData);
-    }
-
-    BakedCommandId visit(SceneNode* unknown, BuildState& pcs) {
-        return nodraw;
-    }
-
-    BakedCommandId visit(Container* container, BuildState& pcs) {
-        std::vector<BakedCommandId> kids;
-        BuildState childState(pcs);
-        for (auto it : container->children) {
-            auto draw = it->accept<BakedCommandId>(*this, childState);
-            if (draw != nodraw) kids.push_back(draw);
+    MaterialSlot material(Material* material) override {
+        if (const auto found = build.materialSlots.find(material); found != build.materialSlots.end()) {
+            if (found->second.second != material->technique())
+                throw std::invalid_argument("a material's technique changed while adding drawables");
+            return found->second.first;
         }
-        uint32_t start = build.childLists.size();
-        build.childLists.insert(build.childLists.end(), kids.begin(), kids.end());
-        uint32_t n = build.childLists.size() - start;
-        if (n == 0) return nodraw;
-        return build.bakeCommand(DrawSharedStateList::BakedState{{start, n}});
+        const auto index = build.materialIndex(material);
+        const MaterialSlot slot{build.techniqueSlot(material->technique()), index};
+        build.materialSlots.try_emplace(material, slot, material->technique());
+        return slot;
     }
 
-    BakedCommandId visit(Parallel* container, BuildState& pcs) {
-        std::vector<BakedCommandId> kids;
-        for (auto it : container->children) {
-            BuildState childState(pcs);
-            auto draw = it->accept<BakedCommandId>(*this, childState);
-            if (draw != nodraw) kids.push_back(draw);
-        }
-        uint32_t start = build.childLists.size();
-        build.childLists.insert(build.childLists.end(), kids.begin(), kids.end());
-        uint32_t n = build.childLists.size() - start;
-        if (n == 0) return nodraw;
-        return build.bakeCommand(DrawList::BakedState{{start, n}});
+    MaterialSlot defaultMaterial() override {
+        build.materialArray(nullptr);
+        return {build.techniqueSlot(nullptr), 0};
     }
 
-    BakedCommandId visit(Apply* container, BuildState& pcs) {
-        if (container->children.size() == 0) return nodraw;
-        std::vector<BakedCommandId> stateKids;
-        BuildState applied(pcs);
-        if (container->skin()) {
-            applied.rig = build.rigs.size();
-            build.rigs.push_back({container->skin(), {}});
-        }
-        for (auto it : container->state()) {
-            auto draw = it->accept<BakedCommandId>(*this, applied);
-            if (draw != nodraw) stateKids.push_back(draw);
-        }
-        std::vector<BakedCommandId> actionKids;
-        for (auto it : container->actions()) {
-            BuildState childState(applied);
-            auto draw = it->accept<BakedCommandId>(*this, childState);
-            if (draw != nodraw) actionKids.push_back(draw);
-        }
-        if (!actionKids.empty()) {
-            const auto actionStart = uint32_t(build.childLists.size());
-            build.childLists.insert(build.childLists.end(), actionKids.begin(), actionKids.end());
-            stateKids.push_back(build.bakeCommand(DrawList::BakedState{{actionStart, uint32_t(actionKids.size())}}));
-        }
-        if (stateKids.empty())
-            return nodraw;
-        const auto stateStart = uint32_t(build.childLists.size());
-        build.childLists.insert(build.childLists.end(), stateKids.begin(), stateKids.end());
-        return build.bakeCommand(DrawSharedStateList::BakedState{{stateStart, uint32_t(stateKids.size())}});
+    int rig(Apply* scope) override {
+        const auto index = build.rigs.size();
+        build.rigs.push_back({scope->skin(), {}});
+        rigUses.push_back({scope, scope->skin().get(), index});
+        return int(index);
     }
 
-    BakedCommandId visit(Transform* transform, BuildState& pcs) {
-        const auto local = transform->get<glm::mat4>();
-        pcs.model *= local;
-        return build.bakeCommand(DrawTransform::BakedState{local});
-    }
-
-    BakedCommandId visit(Texture* texture, BuildState& pcs) {
-        return nodraw;
-    }
-
-    BakedCommandId visit(Material* material, BuildState& pcs) {
-        int materialIndex = build.materialIndex(material);
-        pcs.subpassId = build.subpassId(material->technique());
-        pcs.material = material;
-        pcs.technique = material->technique();
-        return build.bakeCommand(DrawSetMaterialIndex::BakedState{
-            uint32_t(pcs.subpassId), uint32_t(materialIndex)});
-    }
-
-    BakedCommandId visit(Mesh* mesh, BuildState& pcs) {
+    int32_t mesh(Mesh* mesh, Technique* technique, int rig) override {
+        const MeshKey key{mesh, technique, rig};
+        if (const auto found = build.meshSlots.find(key); found != build.meshSlots.end())
+            return found->second;
         hf_dbg("rendergraph", "Constructing render data for mesh '{0}'", mesh->name);
-        auto draw = DrawMesh::BakedState {};
-        auto& vins = pcs.technique ? pcs.technique->vertexInputs : defaultVertexInputs;
-        const bool strictInputs = pcs.technique && pcs.technique->requiresVertexInputs();
-        if (pcs.technique == nullptr)
-            build.materialArray(nullptr);
-        // auto& vertexBindings = pcs.layout->vertexBindings;
+        auto& vins = technique ? technique->vertexInputs : defaultVertexInputs;
+        const bool strictInputs = technique && technique->requiresVertexInputs();
         int maxLoc = -1;
         for (auto& vi : vins) maxLoc = std::max(maxLoc, vi.location);
         std::vector<build_buffer_id> vertexBuffers;
         auto& namedBuffers = build.vabufs[mesh];
-        auto* skinned = pcs.rig < 0 ? nullptr : &build.rigs[pcs.rig].primitives.emplace_back(
+        auto* skinned = rig < 0 ? nullptr : &build.rigs[rig].primitives.emplace_back(
             RenderGraphBuildData::SkinPrimitive{mesh});
         constexpr std::array<std::string_view, 3> attributes{"position", "normal", "tangent"};
         constexpr auto missing = static_cast<build_buffer_id>(-1);
@@ -222,25 +151,20 @@ struct BuildGeometry {
             hf_dbg("rendergraph", "\033[91mVertex data matched {0}/{1} vertex inputs\033[0m", boundCount, vins.size());
         if (mesh->indexCount() == 0)
             throw std::runtime_error("not implemented - unindexed meshes");
-        draw.vertexBuffers = build.bakeDataArray(vertexBuffers);
-        draw.indexDType = mesh->indexType();
-        draw.topology = mesh->topology();
-        draw.indexCount = mesh->indexCount();
-        draw.indexBuffer = build.addBuffer(BufferUsageFlag::Indices, mesh->getIndexStream());
-        return build.bakeCommand(draw);
+        const auto index = int32_t(build.meshes.size());
+        build.meshes.push_back({
+            .vertexBuffers = std::move(vertexBuffers),
+            .indexBuffer = build.addBuffer(BufferUsageFlag::Indices, mesh->getIndexStream()),
+            .indexDType = mesh->indexType(),
+            .indexCount = uint32_t(mesh->indexCount()),
+            .topology = mesh->topology(),
+        });
+        build.meshSlots.emplace(key, index);
+        return index;
     }
 
-    BakedCommandId visit(Horizon* horz, BuildState& pcs) {
-        auto mat = horz->material();
-        if (mat == nullptr) return nodraw;
-        int mi = build.materialIndex(mat);
-        int subpassId = build.subpassId(mat->technique());
-        return build.bakeCommand(DrawHorizon::BakedState{subpassId});
-    }
-
-    BakedCommandId visit(Light* light, BuildState& pcs) {
-        build.lights.emplace_back(*light, pcs.model);
-        return nodraw;
+    void light(Light* light, const glm::mat4& model) override {
+        build.lights.emplace_back(*light, model);
     }
 };
 
@@ -261,60 +185,54 @@ struct RenderGraphBuilder::impl {
 
     impl(Scene* scene) : build(scene) {}
 
-    void buildRenderPasses(RenderResources* g, RenderPass* attachToPass, Subpass* targetSubpass) {
-        if (attachToPass)
-            g->outputPass.renderPass = attachToPass;
-        else
-            g->outputPass.renderPass = g->rg->addRenderPass(MSAA_4X);
-        hf_dbg("rendergraph", "Generating {0} technique subpasses", build.techniques.size());
-        // TODO: technique feature dependency sorting, attachments, etc.
-        auto renderPass = g->outputPass.renderPass;
-        auto* device = dynamic_cast<IVulkanDevice*>(g->rg->ownerDevice());
-        for (auto teq : build.techniques) {
-            auto& subpass = g->outputPass.subpasses.emplace_back();
-            subpass.subpassId = build.teqSubpassIds[teq];
-            subpass.subpass = targetSubpass ? targetSubpass : renderPass->addSubpass();
-            auto pb = g->rg->addPipeline();
-            auto vertex = device ? _fallbackSceneShader(*teq, *device, g->images.size(), ShaderType::vertex)
-                                 : std::nullopt;
-            auto fragment = device ? _fallbackSceneShader(*teq, *device, g->images.size(), ShaderType::fragment)
-                                   : std::nullopt;
-            pb->vertexShader(vertex ? *vertex : teq->shader(ShaderType::vertex));
-            pb->fragmentShader(fragment ? *fragment : teq->shader(ShaderType::fragment));
-            auto dsb = g->rg->addDescriptorSet();
-            const auto& ma = build.mas[teq];
-            size_t materialsBytes = ma.byteSize();
-            subpass.materialsBuffer = g->rg->allocateBuffer(std::max(size_t(16), materialsBytes));
-            subpass.materialsBuffer->setData(0, ma.data(), ma.byteSize());
-            subpass.materialsBinding = dsb->addData(subpass.materialsBuffer, subpass.materialsBuffer->size(), 0);
-            // g->jointsMatrixBinding = dsb->addPerFrameData(
-            //     pImpl->build.jointMatrices.size() * sizeof(glm::mat4));
-            // g->jointsLutBinding =
-            //     dsb->addData(g->rg.get(), pImpl->build.jointLut.data(),
-            //                  pImpl->build.jointLut.size());
-            // g->jointsIbBinding =
-            //     dsb->addData(g->rg.get(), pImpl->build.inverseBinds.data(),
-            //                  pImpl->build.inverseBinds.size());
-            subpass.descriptorSet = dsb->create();
-            for (auto& vi : teq->vertexInputs) {
-                auto dt = dtype(vi.type);
-                pb->addVertexBinding(vi.location, dt.type, {dt.nelems});
-            }
-            pb->addDescriptorSet(g->baseDescriptorSet);
-            pb->addDescriptorSet(subpass.descriptorSet);
-            pb->addPushConstants<DefaultPushConstants>();
-            pb->backfaceCull(false);
-            subpass.pipeline = pb->attach(subpass.subpass);
-            hf_dbg("rendergraph",
-                   "Subpass #{0}: {1} material instances, {2} vertex bindings",
-                   subpass.subpassId, ma.size(), teq->vertexInputs.size());
-        }
+    /// Every technique draws into one subpass: draws within a subpass follow their recorded order,
+    /// so techniques need no dependencies between them.
+    void buildTechniques(RenderResources* g, RenderPass* attachToPass, Subpass* targetSubpass) {
+        g->outputPass.renderPass = attachToPass ? attachToPass : g->rg->addRenderPass(MSAA_4X);
+        if (build.techniqueOrder.empty())
+            return;
+        g->outputPass.subpass = targetSubpass ? targetSubpass : g->outputPass.renderPass->addSubpass();
+        hf_dbg("rendergraph", "Generating {0} technique pipelines", build.techniqueOrder.size());
+        for (auto* technique : build.techniqueOrder)
+            g->techniques.push_back(technique ? buildTechnique(g, *technique) : buildDefaultTechnique(g));
+        g->techniqueSlots = build.techniqueSlots;
+        g->materials = build.materialSlots;
     }
 
-    void buildDefaultTechnique(RenderResources* g, Subpass* targetSubpass) {
+    TechniqueConfig buildTechnique(RenderResources* g, Technique& teq) {
+        TechniqueConfig config{.technique = &teq};
+        auto* device = dynamic_cast<IVulkanDevice*>(g->rg->ownerDevice());
+        auto pb = g->rg->addPipeline();
+        auto vertex = device ? _fallbackSceneShader(teq, *device, g->images.size(), ShaderType::vertex)
+                             : std::nullopt;
+        auto fragment = device ? _fallbackSceneShader(teq, *device, g->images.size(), ShaderType::fragment)
+                               : std::nullopt;
+        pb->vertexShader(vertex ? *vertex : teq.shader(ShaderType::vertex));
+        pb->fragmentShader(fragment ? *fragment : teq.shader(ShaderType::fragment));
+        auto dsb = g->rg->addDescriptorSet();
+        const auto& ma = build.mas[&teq];
+        size_t materialsBytes = ma.byteSize();
+        config.materialsBuffer = g->rg->allocateBuffer(std::max(size_t(16), materialsBytes));
+        config.materialsBuffer->setData(0, ma.data(), ma.byteSize());
+        config.materialsBinding = dsb->addData(config.materialsBuffer, config.materialsBuffer->size(), 0);
+        config.descriptorSet = dsb->create();
+        for (auto& vi : teq.vertexInputs) {
+            auto dt = dtype(vi.type);
+            pb->addVertexBinding(vi.location, dt.type, {dt.nelems});
+        }
+        pb->addDescriptorSet(g->baseDescriptorSet);
+        pb->addDescriptorSet(config.descriptorSet);
+        pb->addPushConstants<DefaultPushConstants>();
+        pb->backfaceCull(false);
+        config.pipeline = pb->attach(g->outputPass.subpass);
+        hf_dbg("rendergraph", "Technique pipeline: {0} material instances, {1} vertex bindings",
+               ma.size(), teq.vertexInputs.size());
+        return config;
+    }
+
+    TechniqueConfig buildDefaultTechnique(RenderResources* g) {
         hf_dbg("rendergraph", "Generating default technique");
-        auto& subpass = g->outputPass.subpasses.emplace_back();
-        subpass.subpass = targetSubpass ? targetSubpass : g->outputPass.renderPass->addSubpass();
+        TechniqueConfig config{.technique = nullptr};
         auto pb = g->rg->addPipeline();
         pb->vertexShader(Shader(default_vert_spv_data, default_vert_spv_size));
         auto* device = dynamic_cast<IVulkanDevice*>(g->rg->ownerDevice());
@@ -333,14 +251,15 @@ struct RenderGraphBuilder::impl {
         auto dsb = g->rg->addDescriptorSet();
         const auto& ma = build.mas[nullptr];
         size_t materialsBytes = ma.byteSize();
-        subpass.materialsBuffer = g->rg->allocateBuffer(materialsBytes);
-        subpass.materialsBuffer->setData(0, ma.data(), ma.byteSize());
-        subpass.materialsBinding = dsb->addData(subpass.materialsBuffer, ma.byteSize(), 0);
-        subpass.descriptorSet = dsb->create();
-        pb->addDescriptorSet(subpass.descriptorSet);
+        config.materialsBuffer = g->rg->allocateBuffer(materialsBytes);
+        config.materialsBuffer->setData(0, ma.data(), ma.byteSize());
+        config.materialsBinding = dsb->addData(config.materialsBuffer, ma.byteSize(), 0);
+        config.descriptorSet = dsb->create();
+        pb->addDescriptorSet(config.descriptorSet);
         pb->addPushConstants<DefaultPushConstants>();
         pb->backfaceCull(false);
-        subpass.pipeline = pb->attach(subpass.subpass);
+        config.pipeline = pb->attach(g->outputPass.subpass);
+        return config;
     }
 
     struct BufLayout {
@@ -391,45 +310,34 @@ struct RenderGraphBuilder::impl {
         g->baseDescriptorSet = dsb->create();
     }
 
-    struct InMemHydrate : public Hydrator {
-        RenderGraphBuildData* build;
-        const std::vector<BufferRegionRef>& bufs;
-        RenderResources* g;
-        std::vector<DrawCommandPtr> drawCommands;
+    void buildMeshes(RenderResources* g, const std::vector<BufferRegionRef>& bufs) {
+        g->meshes.reserve(build.meshes.size());
+        for (const auto& mesh : build.meshes) {
+            auto& out = g->meshes.emplace_back();
+            out.vertexBuffers.reserve(mesh.vertexBuffers.size());
+            for (auto id : mesh.vertexBuffers)
+                out.vertexBuffers.push_back(bufs[id]);
+            out.indexBuffer = bufs[mesh.indexBuffer];
+            out.indexDType = mesh.indexDType;
+            out.indexCount = mesh.indexCount;
+            out.topology = mesh.topology;
+        }
+        g->meshSlots = build.meshSlots;
+    }
 
-        InMemHydrate(RenderGraphBuildData* build,
-                     const std::vector<BufferRegionRef>& bufs,
-                     RenderResources* g)
-            : Hydrator(g), build(build), bufs(bufs), g(g) {
-            drawCommands.reserve(build->drawCons.size());
-            for (auto& f : build->drawCons) 
-                drawCommands.push_back(f(this));
-        }
-
-        BufferRegionRef getBufferRef(build_buffer_id id) override {
-            return bufs[id];
-        }
-        std::vector<DrawCommandPtr> getChildList(const BakedIdList& list) override {
-            std::vector<DrawCommandPtr> out(list.count);
-            for (int i = 0; i < list.count; ++ i) {
-                int childIdx = build->childLists[list.offset + i];
-                assert(drawCommands[childIdx] && "Null child");
-                out[i] = std::move(drawCommands[childIdx]);
-            }
-            return out;
-        }
-        const char* getStructData(const BakedStructList& list) override {
-            return build->drawBakes.data() + list.offset;
-        }
-    };
-
-    void buildDrawables(RenderResources* g, const std::vector<BufferRegionRef>& bufs) {
-        auto h = InMemHydrate(&build, bufs, g);
-        for (auto d : build.drawables) {
+    void buildDrawables(RenderResources* g) {
+        for (size_t id = 0; id < build.drawables.size(); ++id) {
+            const auto& source = build.drawables[id];
             auto drawable = std::make_unique<DrawableImpl>();
-            drawable->commands = std::move(h.drawCommands[d]);
             drawable->rr = g;
-            g->drawables.insert_or_assign(d, drawable.get());
+            drawable->root = source.root;
+            drawable->items = source.list.items;
+            drawable->dependencies = source.list.dependencies;
+            drawable->revision = source.revision;
+            drawable->rigs = source.rigs;
+            drawable->firstLight = source.firstLight;
+            drawable->lightCount = source.lightCount;
+            g->drawables.insert_or_assign(drawable_id(id), drawable.get());
             g->drawableStore.emplace_back(std::move(drawable));
         }
     }
@@ -451,9 +359,11 @@ struct RenderGraphBuilder::impl {
     }
 
     std::unique_ptr<RenderGraph> createRenderGraph(
-        ResourceGroup* parentResourceGroup, RenderPass* renderPass, Subpass* targetSubpass = nullptr) {
+        ResourceGroup* parentResourceGroup, std::shared_ptr<const SceneRevision> revision,
+        RenderPass* renderPass, Subpass* targetSubpass = nullptr) {
         auto rgImpl = std::make_unique<RenderGraph::impl>(parentResourceGroup);
         auto g = &rgImpl->resources;
+        g->sceneRevision = std::move(revision);
         g->images.push_back(
             g->rg->loadImage((char*)checker_png_data, checker_png_size));
         for (const auto& img : build.images) {
@@ -467,14 +377,13 @@ struct RenderGraphBuilder::impl {
             }
         }
         buildBaseDescriptorSet(g);
-        buildRenderPasses(g, renderPass, targetSubpass);
-        if (build.requireDefaultTechnique)
-            buildDefaultTechnique(g, targetSubpass);
+        buildTechniques(g, renderPass, targetSubpass);
         auto bufs = buildBuffers(g);
+        buildMeshes(g, bufs);
         g->rigRanges = build.rigRanges;
         for (const auto& rig : build.rigs)
             g->rigStore.push_back(createRig(*g, rig, bufs));
-        buildDrawables(g, bufs);
+        buildDrawables(g);
         buildAnimations(g, bufs);
         return std::unique_ptr<RenderGraph>(new RenderGraph(std::move(rgImpl)));
     }
@@ -488,13 +397,18 @@ HOTFISH_PUBLIC RenderGraphBuilder::~RenderGraphBuilder() {}
 
 HOTFISH_PUBLIC drawable_id RenderGraphBuilder::addDrawable(SceneNode* node) {
     auto& build = pImpl->build;
+    if (!node)
+        throw std::invalid_argument("a drawable requires a scene node");
+    if (node->scene != build.scene)
+        throw std::invalid_argument("the node belongs to another scene than the render graph builder");
+    const auto id = drawable_id(build.drawables.size());
     const auto firstRig = build.rigs.size();
-    auto id = BuildGeometry(build).scan(node);
-    if (id == BuildGeometry::nodraw) {
-        id = build.drawCons.size();
-        build.drawCons.emplace_back([](Hydrator*) -> DrawCommandPtr { return {}; });
-    }
-    build.drawables.push_back(id);
+    const auto firstLight = build.lights.size();
+    const auto revision = build.scene->revision();
+    BuildResolver resolver(build);
+    auto list = flattenScene(node, resolver);
+    build.drawables.push_back({node, std::move(list), revision, std::move(resolver.rigUses), firstLight,
+                               build.lights.size() - firstLight});
     build.rigRanges.emplace(id, std::pair{firstRig, build.rigs.size() - firstRig});
     return id;
 }
@@ -575,10 +489,11 @@ void RenderGraphBuilder::bindVertexTensor(Mesh* mesh, std::string_view attribute
 
 HOTFISH_PUBLIC std::unique_ptr<RenderGraph> RenderGraphBuilder::create(
     ResourceGroup* parentResourceGroup, RenderPass* renderPass) {
-    return pImpl->createRenderGraph(parentResourceGroup, renderPass);
+    return pImpl->createRenderGraph(parentResourceGroup, pImpl->build.scene->m_revision, renderPass);
 }
 
 HOTFISH_PUBLIC std::unique_ptr<RenderGraph> RenderGraphBuilder::create(
     ResourceGroup* parentResourceGroup, Subpass& subpass) {
-    return pImpl->createRenderGraph(parentResourceGroup, subpass.renderPass(), &subpass);
+    return pImpl->createRenderGraph(parentResourceGroup, pImpl->build.scene->m_revision, subpass.renderPass(),
+                                    &subpass);
 }
