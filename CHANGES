@@ -51,6 +51,24 @@ Scene
   approximated.
 - Fixed MixRGB factors read from Blender 5 files, which left materials that
   mix colors white.
+- The Blender loader reads Noise Texture, Wave Texture, Color Ramp, Map Range,
+  Vector Math, Texture Coordinate, UV Map, Mix Shader, and Transparent BSDF
+  nodes, and Principled BSDF emission. Noise and Wave Texture match Blender's
+  own values to within 1e-5. Noise Texture is always drawn as 3D fBM, Color
+  Ramp spline and HSV or HSL modes as linear RGB, and Texture Coordinate's
+  Camera, Window, and Reflection outputs are not supported. Map Range reads
+  float values only, and Vector Math the add, subtract, multiply, divide,
+  minimum, maximum, cross, dot, normalize, and scale operations.
+- Bump nodes perturb the shading normal as in Blender, rather than being
+  ignored. Hotfish uses screen-space derivatives, so Filter Width is ignored.
+- Added generated texture coordinates to Blender meshes whose materials use
+  them, in the mesh's automatic or explicit texture space, and UV maps that
+  materials name, other than the render map, as uv:NAME corner attributes.
+- Added ShaderGraph.noise, wave, color_ramp, and map_range in Python, and
+  NoiseTexture, WaveTexture, ColorRamp, MapRange, and MixShader shader nodes in
+  C++. PhysicallyBasedMaterial and ShaderGraph.pbr take an emission color.
+- Fixed shader graphs that subtract a negative constant, which failed to
+  compile.
 - Added samples/show_blender.py, which cycles through a model's poses.
 - Render graphs draw every technique into one subpass, rather than adding a
   subpass for each. A drawable draws from a list that the graph builds from

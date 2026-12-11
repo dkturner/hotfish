@@ -249,6 +249,11 @@ class PythonBindings(unittest.TestCase):
         self.assertEqual(material.param("scale"), .75)
         self.assertGreater(program.shader(direct.ShaderType.FRAGMENT).size_bytes(), 0)
 
+        graph = pyscene.ShaderGraph()
+        offset = graph.param("offset", 1.0)
+        graph.fragment(graph.rgba(offset - (-1), offset + (-2), offset * -3, 1))
+        self.assertEqual(graph.compile().spirv(direct.ShaderType.FRAGMENT)[0], 0x07230203)
+
     def test_shader_node_stages_and_types(self):
         graph = pyscene.ShaderGraph()
         space = pyscene.ShaderSpace
@@ -281,6 +286,42 @@ class PythonBindings(unittest.TestCase):
             graph.normalize(1)
         with self.assertRaisesRegex(TypeError, "matching vector widths"):
             graph.smoothstep((0, 0), (1, 1, 1), .5)
+
+    def test_procedural_shader_nodes(self):
+        graph = pyscene.ShaderGraph()
+        fac, color = graph.noise(scale=3, detail=2.5, distortion=.5, normalize=False)
+        bands = graph.wave(graph.object_position() * 2, type="rings", direction="spherical", profile="saw")
+        ramp, alpha = graph.color_ramp(fac, [(.8, (1, 0, 0)), (.2, (0, 0, 1, .5))], interpolation="ease")
+        level = graph.map_range(bands, .2, .8, 0, 1, interpolation="smootherstep")
+        graph.fragment(graph.rgba(ramp[0] * level, color[1], ramp[2], alpha))
+        program = graph.compile()
+        self.assertEqual(program.vertex_inputs, {"position": "vec3"})
+        fragment = program.glsl(direct.ShaderType.FRAGMENT)
+        for call in ("noiseTexture(", "waveTexture(", "mapRange(", "float perlinNoise("):
+            self.assertIn(call, fragment)
+        self.assertEqual(program.spirv(direct.ShaderType.FRAGMENT)[0], 0x07230203)
+
+        plain = pyscene.ShaderGraph()
+        plain.fragment((1, 1, 1, 1))
+        self.assertNotIn("perlinNoise", plain.compile().glsl(direct.ShaderType.FRAGMENT))
+
+        graph = pyscene.ShaderGraph()
+        with self.assertRaisesRegex(ValueError, "'x', 'y', 'z', or 'diagonal'"):
+            graph.wave(direction="spherical")
+        with self.assertRaisesRegex(ValueError, "wave type"):
+            graph.wave(type="stripes")
+        with self.assertRaisesRegex(ValueError, "wave profile"):
+            graph.wave(profile="square")
+        with self.assertRaisesRegex(ValueError, "at least one stop"):
+            graph.color_ramp(.5, [])
+        with self.assertRaisesRegex(TypeError, "RGB or RGBA"):
+            graph.color_ramp(.5, [(0, (1, 1))])
+        with self.assertRaisesRegex(ValueError, "color ramp interpolation"):
+            graph.color_ramp(.5, [(0, (1, 1, 1))], interpolation="b_spline")
+        with self.assertRaisesRegex(ValueError, "map range interpolation"):
+            graph.map_range(.5, interpolation="cubic")
+        with self.assertRaisesRegex(TypeError, "expects vec3"):
+            graph.noise(graph.vec2(1, 2))
 
     def test_geometry_edit_and_provenance(self):
         left = geom.PolygonMesh.cuboid()
@@ -1852,6 +1893,7 @@ void main() { output_data.values[gl_GlobalInvocationID.x] = data.value; }
             scene_changes_test(device, holder)
             shader_graph_render_test(device, holder)
             shader_node_render_test(device, holder)
+            procedural_node_render_test(device, holder)
             physics_coupling_test(device, holder)
             image = holder.allocate_image(120, 64)
             rigging_render_test(device, holder, holder.add_render_pass(image))
@@ -2332,6 +2374,69 @@ def shader_node_render_test(device, holder):
     actual = struct.unpack_from("=4f", pixels.view.buffer.get_data(), (size * (size // 2) + size // 2) * 16)
     assert all(abs(error) < 1e-5 for error in actual[:3]), actual
     assert abs(actual[3] - 10 * tan(pi / 8) / size) < 1e-5, actual
+
+
+def procedural_node_render_test(device, holder):
+    """Procedural textures at fixed points match Blender 5.3's Noise and Wave Texture nodes."""
+    shader = pyscene.ShaderGraph()
+    p, q = (.3, .7, 1.1), (-2.2, .45, -.8)
+
+    def squared_error(value, expected):
+        delta = value - expected
+        return shader.dot(delta, delta) if isinstance(expected, tuple) else delta * delta
+
+    noise_error = (
+        squared_error(shader.noise(p, scale=3, detail=2)[0], .4546571)
+        + squared_error(shader.noise(q, scale=3, detail=2)[0], .4456905)
+        + squared_error(shader.noise(q, scale=5, detail=2.5, roughness=.6, lacunarity=2.3, distortion=1.5,
+                                     normalize=False)[0], .2030634)
+        + squared_error(shader.noise(p, scale=2.5, detail=3)[1], (.4446111, .5617366, .6418252)))
+    wave_error = (
+        squared_error(shader.wave(p, scale=.65, distortion=13, detail=5, detail_scale=2.2,
+                                  direction="diagonal"), .09622005)
+        + squared_error(shader.wave(q, scale=1.3, distortion=2, detail=1.5, phase=.3, type="rings",
+                                    direction="spherical", profile="saw"), .9353428)
+        + squared_error(shader.wave(q, scale=1.1, direction="z", profile="triangle"), .397758))
+
+    stops = [(.2, (1, .1, .3)), (.45, (.2, .9, .5, .4)), (.45, (0, .3, 1, .8)), (.8, (.7, .7, .1, .2))]
+    linear, linear_alpha = shader.color_ramp(.3, stops)
+    upper, _ = shader.color_ramp(.5, stops)
+    ease, _ = shader.color_ramp(.3, stops, interpolation="ease")
+    constant, constant_alpha = shader.color_ramp(.6, stops, interpolation="constant")
+    ramp_error = (squared_error(linear, (.68, .42, .38)) + squared_error(linear_alpha, .76)
+                  + squared_error(upper, (.1, .3 + .4 / 7, 1 - .9 / 7))
+                  + squared_error(ease[1], .1 + .8 * .352)
+                  + squared_error(constant, (0, .3, 1)) + squared_error(constant_alpha, .8)
+                  + squared_error(shader.color_ramp(.1, stops)[0], (1, .1, .3))
+                  + squared_error(shader.color_ramp(.9, stops)[0], (.7, .7, .1)))
+
+    ranges = dict(from_min=.35, from_max=.65, to_min=2, to_max=-1)
+    map_error = (squared_error(shader.map_range(.5, **ranges), .5)
+                 + squared_error(shader.map_range(.9, **ranges), -1)
+                 + squared_error(shader.map_range(.9, clamp=False, **ranges), -3.5)
+                 + squared_error(shader.map_range(.5, interpolation="stepped", steps=3, **ranges), 0)
+                 + squared_error(shader.map_range(.44, interpolation="smoothstep", **ranges), 1.352)
+                 + squared_error(shader.map_range(.44, interpolation="smootherstep", **ranges), 1.51076)
+                 # An empty source range gives 0, as in Cycles and EEVEE.
+                 + squared_error(shader.map_range(.5, .5, .5, to_min=3), 0))
+    shader.fragment(shader.rgba(noise_error, wave_error, ramp_error, map_error))
+
+    scene = pyscene.Scene()
+    material = scene.add_technique(shader).create_material()
+    mesh = scene.add_triangle_mesh([(-1, -1, 0), (1, -1, 0), (0, 1, 0)], [(0, 1, 2)])
+    size = 9
+    image = holder.allocate_image(size, size, format=direct.ImageFormat.RGBA_FLOAT32)
+    graph, drawable = scene.create_drawables(holder, [scene.add_apply().set(material).then(mesh)],
+                                             holder.add_render_pass(image))
+    graph.camera((0, 0, 5), (0, 0, 0), (0, 1, 0))
+    pixels = tensor.Tensor(holder, (size, size, 4), host_visible=True)
+    with direct.DrawScope(device) as frame:
+        drawable.draw(frame)
+        tensor.copy_from_image(frame, image, pixels.view)
+        submission = frame.submit()
+    submission.wait()
+    actual = struct.unpack_from("=4f", pixels.view.buffer.get_data(), (size * (size // 2) + size // 2) * 16)
+    assert all(error < 1e-9 for error in actual), actual
 
 
 def physics_coupling_test(device, holder):

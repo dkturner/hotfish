@@ -140,6 +140,11 @@ class MakeVec2;
 class RGBSplit;
 class MakeRGB;
 class MixRGB;
+class NoiseTexture;
+class WaveTexture;
+class ColorRamp;
+class MapRange;
+class MixShader;
 class RGBASplit;
 class MakeRGBA;
 class LocalToWorld;
@@ -184,6 +189,16 @@ public:
     virtual void visit(MakeRGB* node) = 0;
     /// @brief Visit an RGB color mixing node
     virtual void visit(MixRGB* node) = 0;
+    /// @brief Visit a fractal noise texture.
+    virtual void visit(NoiseTexture*) { throw std::logic_error("shader visitor does not support noise textures"); }
+    /// @brief Visit a wave texture.
+    virtual void visit(WaveTexture*) { throw std::logic_error("shader visitor does not support wave textures"); }
+    /// @brief Visit a color ramp.
+    virtual void visit(ColorRamp*) { throw std::logic_error("shader visitor does not support color ramps"); }
+    /// @brief Visit a range mapping.
+    virtual void visit(MapRange*) { throw std::logic_error("shader visitor does not support range mapping"); }
+    /// @brief Visit a mix of two shaded colors.
+    virtual void visit(MixShader*) { throw std::logic_error("shader visitor does not support shader mixing"); }
     /// @brief Visit an RGBA split-to-components node
     virtual void visit(RGBASplit* node) = 0;
     /// @brief Visit an RGBA constructor node
@@ -958,6 +973,7 @@ class PhysicallyBasedMaterial : public AbstractShaderNode {
           IOR(other.IOR),
           alpha(other.alpha),
           normal(other.normal),
+          emission(other.emission),
           color(other.color) {}
 
 public:
@@ -973,6 +989,8 @@ public:
     Input<float> alpha = { "alpha", 1.0f };
     /// @brief Surface normal
     Input<Vec3f> normal = { "normal", binding("normal") };
+    /// @brief Light the surface emits, added to the reflected light
+    Input<RGB> emission = { "emission", RGB(0, 0, 0) };
     /// @brief Output color
     Output<RGBA> color = { "color" };
 
@@ -1329,6 +1347,210 @@ public:
     void receive(AbstractShaderNodeVisitor* visitor) override {
         visitor->visit(this);
     };
+};
+
+/// @brief Fractal Perlin noise over 3D coordinates, as Blender's Noise Texture computes it in fBM mode.
+///
+/// The factor sums octaves of signed Perlin noise, each `lacunarity` times finer and `roughness` times
+/// weaker than the last. Normalized noise is remapped to about [0, 1]. The color is the factor and two
+/// more noise values sampled at offset coordinates.
+class NoiseTexture : public AbstractShaderNode {
+    template <typename T> friend class NodeFactory;
+    NoiseTexture(AbstractNodeContainer* graph) : AbstractShaderNode(graph, "Noise Texture") {}
+    NoiseTexture(AbstractNodeContainer* graph, const NoiseTexture& other)
+        : AbstractShaderNode(graph, other.name()), vector(other.vector), scale(other.scale),
+          detail(other.detail), roughness(other.roughness), lacunarity(other.lacunarity),
+          distortion(other.distortion), normalized(other.normalized) {}
+
+public:
+    /// @brief Coordinates to sample; the default is the shaded position
+    Input<Vec3f> vector = {"vector", binding("position")};
+    /// @brief Coordinate scale
+    Input<float> scale = {"scale", 5.0f};
+    /// @brief Octaves beyond the first, from 0 to 15; a fraction blends in a partial octave
+    Input<float> detail = {"detail", 2.0f};
+    /// @brief Amplitude ratio between successive octaves
+    Input<float> roughness = {"roughness", 0.5f};
+    /// @brief Frequency ratio between successive octaves
+    Input<float> lacunarity = {"lacunarity", 2.0f};
+    /// @brief Amount of noise that warps the coordinates before sampling
+    Input<float> distortion = {"distortion", 0.0f};
+    /// @brief Remap the sum to about [0, 1] instead of leaving it signed
+    bool normalized = true;
+    /// @brief Noise value
+    Output<float> fac = {"fac"};
+    /// @brief The noise value and two decorrelated noise values
+    Output<RGB> color = {"color"};
+
+    AbstractShaderNode* copy(AbstractNodeContainer* target) const override {
+        return target->add(std::unique_ptr<NoiseTexture>(new NoiseTexture(target, *this)));
+    }
+    NodeStageValidity stageValidity() const override { return NodeStageValidity::ALL; }
+    void receive(AbstractShaderNodeVisitor* visitor) override { visitor->visit(this); }
+};
+
+/// @brief Bands or rings of a periodic profile, as Blender's Wave Texture computes them.
+class WaveTexture : public AbstractShaderNode {
+    template <typename T> friend class NodeFactory;
+    WaveTexture(AbstractNodeContainer* graph) : AbstractShaderNode(graph, "Wave Texture") {}
+    WaveTexture(AbstractNodeContainer* graph, const WaveTexture& other)
+        : AbstractShaderNode(graph, other.name()), vector(other.vector), scale(other.scale),
+          distortion(other.distortion), detail(other.detail), detailScale(other.detailScale),
+          detailRoughness(other.detailRoughness), phase(other.phase), type(other.type),
+          direction(other.direction), profile(other.profile) {}
+
+public:
+    /// @brief Whether the waves run along an axis or around one
+    enum class Type { Bands, Rings };
+    /// @brief The axis of the waves; `All` gives diagonal bands or spherical rings
+    enum class Direction { X, Y, Z, All };
+    /// @brief The shape of one wave
+    enum class Profile { Sine, Saw, Triangle };
+
+    /// @brief Coordinates to sample; the default is the shaded position
+    Input<Vec3f> vector = {"vector", binding("position")};
+    /// @brief Coordinate scale
+    Input<float> scale = {"scale", 5.0f};
+    /// @brief Amount of fractal noise added to the wave phase
+    Input<float> distortion = {"distortion", 0.0f};
+    /// @brief Octaves of the distortion noise beyond the first
+    Input<float> detail = {"detail", 2.0f};
+    /// @brief Coordinate scale of the distortion noise
+    Input<float> detailScale = {"detailScale", 1.0f};
+    /// @brief Amplitude ratio between octaves of the distortion noise
+    Input<float> detailRoughness = {"detailRoughness", 0.5f};
+    /// @brief Phase offset, in radians
+    Input<float> phase = {"phase", 0.0f};
+    /// @brief Bands or rings
+    Type type = Type::Bands;
+    /// @brief Axis of the bands or rings
+    Direction direction = Direction::X;
+    /// @brief Wave shape
+    Profile profile = Profile::Sine;
+    /// @brief Wave value in [0, 1]
+    Output<float> fac = {"fac"};
+
+    AbstractShaderNode* copy(AbstractNodeContainer* target) const override {
+        return target->add(std::unique_ptr<WaveTexture>(new WaveTexture(target, *this)));
+    }
+    NodeStageValidity stageValidity() const override { return NodeStageValidity::ALL; }
+    void receive(AbstractShaderNodeVisitor* visitor) override { visitor->visit(this); }
+};
+
+/// @brief Map a factor to a color by interpolating between color stops.
+///
+/// Factors below the first stop take its color, and factors above the last stop take the last
+/// color. With no stops the color is transparent black.
+class ColorRamp : public AbstractShaderNode {
+    template <typename T> friend class NodeFactory;
+    ColorRamp(AbstractNodeContainer* graph) : AbstractShaderNode(graph, "Color Ramp") {}
+    ColorRamp(AbstractNodeContainer* graph, const ColorRamp& other)
+        : AbstractShaderNode(graph, other.name()), factor(other.factor), stops(other.stops),
+          interpolation(other.interpolation) {}
+
+public:
+    /// @brief A color at a position along the ramp
+    struct Stop {
+        float position; ///< Factor at which the color applies
+        RGBA color;     ///< Linear color and alpha
+    };
+    /// @brief How the color changes between stops
+    enum class Interpolation {
+        Linear,  ///< Linear blend
+        Ease,    ///< Smoothstep blend
+        Constant ///< The color of the stop at or below the factor
+    };
+
+    /// @brief Position along the ramp
+    Input<float> factor = {"factor", 0.5f};
+    /// @brief Color stops in order of position
+    std::vector<Stop> stops;
+    /// @brief Blend between stops
+    Interpolation interpolation = Interpolation::Linear;
+    /// @brief Color at the factor
+    Output<RGB> color = {"color"};
+    /// @brief Alpha at the factor
+    Output<float> alpha = {"alpha"};
+
+    AbstractShaderNode* copy(AbstractNodeContainer* target) const override {
+        return target->add(std::unique_ptr<ColorRamp>(new ColorRamp(target, *this)));
+    }
+    NodeStageValidity stageValidity() const override { return NodeStageValidity::ALL; }
+    void receive(AbstractShaderNodeVisitor* visitor) override { visitor->visit(this); }
+};
+
+/// @brief Remap a value from one range to another, as Blender's Map Range node does.
+///
+/// An empty source range gives zero.
+class MapRange : public AbstractShaderNode {
+    template <typename T> friend class NodeFactory;
+    MapRange(AbstractNodeContainer* graph) : AbstractShaderNode(graph, "Map Range") {}
+    MapRange(AbstractNodeContainer* graph, const MapRange& other)
+        : AbstractShaderNode(graph, other.name()), value(other.value), fromMin(other.fromMin),
+          fromMax(other.fromMax), toMin(other.toMin), toMax(other.toMax), steps(other.steps),
+          interpolation(other.interpolation), clampResult(other.clampResult) {}
+
+public:
+    /// @brief How the value moves through the target range
+    enum class Interpolation {
+        Linear,      ///< Proportionally
+        Stepped,     ///< In `steps` equal steps
+        Smoothstep,  ///< Along a cubic ease, clamped to the range
+        Smootherstep ///< Along a quintic ease, clamped to the range
+    };
+
+    /// @brief Value to remap
+    Input<float> value = {"value", 1.0f};
+    /// @brief Start of the source range
+    Input<float> fromMin = {"fromMin", 0.0f};
+    /// @brief End of the source range
+    Input<float> fromMax = {"fromMax", 1.0f};
+    /// @brief Start of the target range
+    Input<float> toMin = {"toMin", 0.0f};
+    /// @brief End of the target range
+    Input<float> toMax = {"toMax", 1.0f};
+    /// @brief Number of steps for stepped interpolation
+    Input<float> steps = {"steps", 4.0f};
+    /// @brief Interpolation mode
+    Interpolation interpolation = Interpolation::Linear;
+    /// @brief Clamp linear and stepped results to the target range
+    bool clampResult = true;
+    /// @brief The remapped value
+    Output<float> result = {"result"};
+
+    AbstractShaderNode* copy(AbstractNodeContainer* target) const override {
+        return target->add(std::unique_ptr<MapRange>(new MapRange(target, *this)));
+    }
+    NodeStageValidity stageValidity() const override { return NodeStageValidity::ALL; }
+    void receive(AbstractShaderNodeVisitor* visitor) override { visitor->visit(this); }
+};
+
+/// @brief Blend two shaded colors, as Blender's Mix Shader node blends two shaders.
+///
+/// Coverage blends by the factor, and color blends in proportion to each input's coverage, so a
+/// fully transparent input thins the other without darkening it.
+class MixShader : public AbstractShaderNode {
+    template <typename T> friend class NodeFactory;
+    MixShader(AbstractNodeContainer* graph) : AbstractShaderNode(graph, "Mix Shader") {}
+    MixShader(AbstractNodeContainer* graph, const MixShader& other)
+        : AbstractShaderNode(graph, other.name()), shader1(other.shader1), shader2(other.shader2),
+          factor(other.factor) {}
+
+public:
+    /// @brief Shaded color at factor 0
+    Input<RGBA> shader1 = {"shader1", RGBA(0, 0, 0, 1)};
+    /// @brief Shaded color at factor 1
+    Input<RGBA> shader2 = {"shader2", RGBA(0, 0, 0, 1)};
+    /// @brief Blend factor, clamped to [0, 1]
+    Input<float> factor = {"factor", 0.5f};
+    /// @brief The blended color
+    Output<RGBA> rgba = {"rgba"};
+
+    AbstractShaderNode* copy(AbstractNodeContainer* target) const override {
+        return target->add(std::unique_ptr<MixShader>(new MixShader(target, *this)));
+    }
+    NodeStageValidity stageValidity() const override { return NodeStageValidity::FRAGMENT; }
+    void receive(AbstractShaderNodeVisitor* visitor) override { visitor->visit(this); }
 };
 
 /// @brief Transform a local normal to world space using the inverse transpose.

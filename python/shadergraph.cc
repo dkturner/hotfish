@@ -318,8 +318,9 @@ public:
     }
 
     Value pbr(py::handle color, py::handle metallic, py::handle roughness, py::handle ior,
-              py::handle alpha, py::handle normal) {
+              py::handle alpha, py::handle normal, py::handle emission) {
         const auto bc = rgbArg(data, color);
+        const auto e = rgbArg(data, emission);
         const auto m = read<float>(data, metallic);
         const auto r = read<float>(data, roughness);
         const auto i = read<float>(data, ior);
@@ -332,7 +333,117 @@ public:
         assign(*data, node->IOR, i);
         assign(*data, node->alpha, a);
         assign(*data, node->normal, n);
+        assign(*data, node->emission, e);
         return {data, &node->color};
+    }
+
+    py::tuple noise(py::handle vector, py::handle scale, py::handle detail, py::handle roughness,
+                    py::handle lacunarity, py::handle distortion, bool normalize) {
+        const auto co = optionalBinding<Vec3f>(data, vector, VertexParameter::position());
+        const auto s = read<float>(data, scale);
+        const auto d = read<float>(data, detail);
+        const auto r = read<float>(data, roughness);
+        const auto l = read<float>(data, lacunarity);
+        const auto w = read<float>(data, distortion);
+        auto* node = data->graph.add<NoiseTexture>();
+        assign(*data, node->vector, co);
+        assign(*data, node->scale, s);
+        assign(*data, node->detail, d);
+        assign(*data, node->roughness, r);
+        assign(*data, node->lacunarity, l);
+        assign(*data, node->distortion, w);
+        node->normalized = normalize;
+        return py::make_tuple(Value{data, &node->fac}, Value{data, &node->color});
+    }
+
+    Value wave(py::handle vector, py::handle scale, py::handle distortion, py::handle detail,
+               py::handle detailScale, py::handle detailRoughness, py::handle phase,
+               std::string_view type, std::string_view direction, std::string_view profile) {
+        WaveTexture::Type waveType;
+        if (type == "bands") waveType = WaveTexture::Type::Bands;
+        else if (type == "rings") waveType = WaveTexture::Type::Rings;
+        else throw py::value_error("wave type must be 'bands' or 'rings'");
+        const auto all = waveType == WaveTexture::Type::Bands ? "diagonal" : "spherical";
+        WaveTexture::Direction waveDirection;
+        if (direction == "x") waveDirection = WaveTexture::Direction::X;
+        else if (direction == "y") waveDirection = WaveTexture::Direction::Y;
+        else if (direction == "z") waveDirection = WaveTexture::Direction::Z;
+        else if (direction == all) waveDirection = WaveTexture::Direction::All;
+        else throw py::value_error(std::string("wave direction must be 'x', 'y', 'z', or '") + all + "'");
+        WaveTexture::Profile waveProfile;
+        if (profile == "sine") waveProfile = WaveTexture::Profile::Sine;
+        else if (profile == "saw") waveProfile = WaveTexture::Profile::Saw;
+        else if (profile == "triangle") waveProfile = WaveTexture::Profile::Triangle;
+        else throw py::value_error("wave profile must be 'sine', 'saw', or 'triangle'");
+        const auto co = optionalBinding<Vec3f>(data, vector, VertexParameter::position());
+        const auto s = read<float>(data, scale);
+        const auto w = read<float>(data, distortion);
+        const auto d = read<float>(data, detail);
+        const auto ds = read<float>(data, detailScale);
+        const auto dr = read<float>(data, detailRoughness);
+        const auto ph = read<float>(data, phase);
+        auto* node = data->graph.add<WaveTexture>();
+        node->type = waveType;
+        node->direction = waveDirection;
+        node->profile = waveProfile;
+        assign(*data, node->vector, co);
+        assign(*data, node->scale, s);
+        assign(*data, node->distortion, w);
+        assign(*data, node->detail, d);
+        assign(*data, node->detailScale, ds);
+        assign(*data, node->detailRoughness, dr);
+        assign(*data, node->phase, ph);
+        return {data, &node->fac};
+    }
+
+    py::tuple colorRamp(py::handle factor, const std::vector<std::pair<float, py::object>>& stops,
+                        std::string_view interpolation) {
+        ColorRamp::Interpolation mode;
+        if (interpolation == "linear") mode = ColorRamp::Interpolation::Linear;
+        else if (interpolation == "ease") mode = ColorRamp::Interpolation::Ease;
+        else if (interpolation == "constant") mode = ColorRamp::Interpolation::Constant;
+        else throw py::value_error("color ramp interpolation must be 'linear', 'ease', or 'constant'");
+        if (stops.empty()) throw py::value_error("a color ramp needs at least one stop");
+        std::vector<ColorRamp::Stop> converted;
+        for (const auto& [position, color] : stops) {
+            const auto type = typeOf(color);
+            if (py::isinstance<Value>(color) || (type != "vec3" && type != "vec4"))
+                throw py::type_error("color ramp stops take RGB or RGBA colors");
+            converted.push_back({position, type == "vec4" ? literal<RGBA>(color) : RGBA(literal<RGB>(color), 1.0f)});
+        }
+        std::ranges::stable_sort(converted, {}, &ColorRamp::Stop::position);
+        const auto f = read<float>(data, factor);
+        auto* node = data->graph.add<ColorRamp>();
+        node->interpolation = mode;
+        node->stops = std::move(converted);
+        assign(*data, node->factor, f);
+        return py::make_tuple(Value{data, &node->color}, Value{data, &node->alpha});
+    }
+
+    Value mapRange(py::handle value, py::handle fromMin, py::handle fromMax, py::handle toMin, py::handle toMax,
+                   std::string_view interpolation, py::handle steps, bool clamp) {
+        MapRange::Interpolation mode;
+        if (interpolation == "linear") mode = MapRange::Interpolation::Linear;
+        else if (interpolation == "stepped") mode = MapRange::Interpolation::Stepped;
+        else if (interpolation == "smoothstep") mode = MapRange::Interpolation::Smoothstep;
+        else if (interpolation == "smootherstep") mode = MapRange::Interpolation::Smootherstep;
+        else throw py::value_error("map range interpolation must be 'linear', 'stepped', 'smoothstep', or 'smootherstep'");
+        const auto v = read<float>(data, value);
+        const auto a = read<float>(data, fromMin);
+        const auto b = read<float>(data, fromMax);
+        const auto c = read<float>(data, toMin);
+        const auto d = read<float>(data, toMax);
+        const auto n = read<float>(data, steps);
+        auto* node = data->graph.add<MapRange>();
+        node->interpolation = mode;
+        node->clampResult = clamp;
+        assign(*data, node->value, v);
+        assign(*data, node->fromMin, a);
+        assign(*data, node->fromMax, b);
+        assign(*data, node->toMin, c);
+        assign(*data, node->toMax, d);
+        assign(*data, node->steps, n);
+        return {data, &node->result};
     }
 
     void fragment(py::handle color) {
@@ -484,7 +595,22 @@ void bindShaderGraph(py::module_& module, py::class_<Scene>& scene) {
              "Sample a named material texture using the given UVs or the texcoord attribute.")
         .def("pbr", &PythonShaderGraph::pbr, "base_color"_a = std::array<float, 3>{.5f, .5f, .5f},
              "metallic"_a = .05f, "roughness"_a = .5f, "ior"_a = 1.5f, "alpha"_a = 1.f, "normal"_a = py::none(),
-             "Shade a surface using the scene lights and metallic-roughness PBR.")
+             "emission"_a = std::array<float, 3>{0, 0, 0},
+             "Shade a surface using the scene lights and metallic-roughness PBR, adding any emitted light.")
+        .def("noise", &PythonShaderGraph::noise, "vector"_a = py::none(), "scale"_a = 5.f, "detail"_a = 2.f,
+             "roughness"_a = .5f, "lacunarity"_a = 2.f, "distortion"_a = 0.f, "normalize"_a = true,
+             "Sample fractal Perlin noise as Blender's Noise Texture does in 3D fBM mode. Returns the noise "
+             "factor and a color of three decorrelated noise values. The default coordinates are the mesh position.")
+        .def("wave", &PythonShaderGraph::wave, "vector"_a = py::none(), "scale"_a = 5.f, "distortion"_a = 0.f,
+             "detail"_a = 2.f, "detail_scale"_a = 1.f, "detail_roughness"_a = .5f, "phase"_a = 0.f,
+             "type"_a = "bands", "direction"_a = "x", "profile"_a = "sine",
+             "Sample bands or rings as Blender's Wave Texture does. The direction is 'x', 'y', 'z', or "
+             "'diagonal' for bands or 'spherical' for rings. The default coordinates are the mesh position.")
+        .def("color_ramp", &PythonShaderGraph::colorRamp, "factor"_a, "stops"_a, "interpolation"_a = "linear",
+             "Map a factor to a color through (position, color) stops. Returns the RGB color and its alpha.")
+        .def("map_range", &PythonShaderGraph::mapRange, "value"_a, "from_min"_a = 0.f, "from_max"_a = 1.f,
+             "to_min"_a = 0.f, "to_max"_a = 1.f, "interpolation"_a = "linear", "steps"_a = 4.f, "clamp"_a = true,
+             "Remap a value from one range to another as Blender's Map Range node does.")
         .def("fragment", &PythonShaderGraph::fragment, "color"_a, "Set the RGBA fragment output.")
         .def("vertex_position", &PythonShaderGraph::vertexPosition, "position"_a,
              "Set the homogeneous model-space position. The default is the mesh position.")

@@ -178,6 +178,88 @@ int main() {
         expect(containsConstant(fragment("MixLinked"), 0.8125f));  // Value node linked to Fac
     };
 
+    "blender_procedural_textures_and_shader_mixing"_test = [] {
+        // See make_procedural.py for how each object's material is built.
+        Scene scene;
+        const auto fixture = std::filesystem::path(HOTFISH_BLENDER_5_TEST_ASSET).parent_path() / "procedural.blend";
+        auto* root = dynamic_cast<Parallel*>(scene.loadBlender(fixture.string()));
+        if (!root) throw std::runtime_error("procedural.blend has no scene root");
+        auto object = [&](std::string_view name) {
+            auto* result = root->child<Apply>(name);
+            auto* material = result ? result->child<Material>("") : nullptr;
+            auto* mesh = result ? result->child<Mesh>("") : nullptr;
+            if (!material || !mesh || !mesh->polygonGeometry())
+                throw std::runtime_error("procedural.blend is missing " + std::string(name));
+            return std::pair{material, mesh->polygonGeometry()};
+        };
+        auto fragment = [&](std::string_view name) -> const Shader& {
+            return object(name).first->technique()->shader(ShaderType::fragment);
+        };
+        auto discards = [](const Shader& shader) {
+            constexpr uint16_t opKill = 252;
+            constexpr uint16_t opTerminateInvocation = 4416;
+            const auto any = [](const uint32_t*, uint32_t) { return true; };
+            return containsInstruction(shader, opKill, any) || containsInstruction(shader, opTerminateInvocation, any);
+        };
+        // Generated coordinates map the texture space onto [0, 1] on each corner.
+        auto checkGenerated = [&](std::string_view name, glm::vec3 location, glm::vec3 size) {
+            const auto* geometry = object(name).second;
+            const auto* generated = geometry->corners.data<geom::Vec3f>("generated");
+            if (!generated) throw std::runtime_error(std::string(name) + " has no generated coordinates");
+            const auto* positions = geometry->positions();
+            const auto* c2v = geometry->c2v();
+            float worst = 0;
+            for (int c = 0; c < geometry->numCorners(); ++c) {
+                const auto& p = positions[c2v[c]];
+                const auto expected = (glm::vec3(p.x, p.y, p.z) - location) / size * 0.5f + 0.5f;
+                worst = std::max(worst, glm::length(glm::vec3(generated[c].x, generated[c].y, generated[c].z) - expected));
+            }
+            expect(worst < 1e-6f) << name << "generated error" << worst;
+        };
+
+        checkGenerated("Bronze", {1, 0, 0.5f}, {2, 2, 0.5f}); // automatic: the bounding box
+        const auto& bronze = fragment("Bronze");
+        expect(containsConstant(bronze, 180.0f));     // Vector Math scale
+        expect(containsConstant(bronze, 2.75f));      // Noise scale
+        expect(containsConstant(bronze, 0.21875f));   // Map Range minimum
+        expect(containsConstant(bronze, 0.390625f));  // Map Range maximum
+        expect(!discards(bronze));
+
+        checkGenerated("Manual", {0.5f, 0, 0.25f}, {2, 4, 0.5f});
+        expect(containsConstant(fragment("Manual"), 1.625f));
+
+        const auto* marble = object("Marble").second;
+        expect(!marble->corners.data<geom::Vec3f>("generated") && !marble->vertices.data<geom::Vec3f>("generated"));
+        const auto& veins = fragment("Marble");
+        expect(containsConstant(veins, 0.65625f));    // Wave scale
+        expect(containsConstant(veins, 0.40625f));    // Color Ramp stop position
+        expect(containsConstant(veins, 0.828125f));   // Color Ramp stop color
+        expect(containsConstant(veins, 1.5625f));     // Noise scale for the bump height
+        expect(containsConstant(veins, 0.0703125f));  // Bump strength
+
+        const auto& glazing = fragment("Glazing");
+        expect(containsConstant(glazing, 0.0546875f)); // Mix Shader factor
+        expect(discards(glazing));
+
+        expect(containsConstant(fragment("Glow"), 3.5f)); // Emission Strength
+
+        const auto [screen, screenGeometry] = object("Screen");
+        expect(screen->texture("tex_1") != nullptr);
+        expect(containsConstant(screen->technique()->shader(ShaderType::fragment), 1.25f));
+        const auto* display = screenGeometry->corners.data<geom::Vec2f>("uv:DisplayUV");
+        if (!display) throw std::runtime_error("Screen lost its DisplayUV map");
+        const auto* positions = screenGeometry->positions();
+        const auto* c2v = screenGeometry->c2v();
+        float worstUv = 0;
+        for (int c = 0; c < screenGeometry->numCorners(); ++c) {
+            const auto& p = positions[c2v[c]];
+            // DisplayUV is (1/4 + x/8, 3/4 - y/8); the loader flips V as it does for texcoord.
+            const glm::vec2 expected(0.25f + p.x / 8, 0.25f + p.y / 8);
+            worstUv = std::max(worstUv, glm::length(glm::vec2(display[c].x, display[c].y) - expected));
+        }
+        expect(worstUv < 1e-6f) << "DisplayUV error" << worstUv;
+    };
+
     "blender_rejects_truncated_blocks_and_invalid_dna"_test = [] {
         auto check = [](const std::string& data, std::string_view message) {
             Scene scene;

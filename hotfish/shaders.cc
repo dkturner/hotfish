@@ -26,6 +26,7 @@ using namespace glslang;
 
 EMBEDDED_STRING(shaders_preamble_vert, VertexPreamble)
 EMBEDDED_STRING(shaders_preamble_frag, FragmentPreamble)
+EMBEDDED_STRING(shaders_procedural_glsl, ProceduralFunctions)
 
 class ShaderCompiler;
 
@@ -426,6 +427,7 @@ public:
     std::string_view cameraUniform;
     std::set<std::string> requirements;
     bool samplesTextures = false;
+    bool usesProcedural = false;
 
     static inline bool emit_lit(std::ostream& s, Input<Vec2f>* in) noexcept {
         if (in == nullptr) return false;
@@ -550,6 +552,7 @@ public:
             << "," << input(node->roughness)
             << "," << input(node->IOR) 
             << "," << input(node->alpha) 
+            << "," << input(node->emission)
             << ");" << std::endl;
     }
     void visit(StageTransitionNode* node, const GLSLType& glType) override {
@@ -578,7 +581,8 @@ public:
         else if (node->op == BinaryOperator::max)
             str << "max(" << input(*in[0]) << ", " << input(*in[1]) << ");" << std::endl;
         else
-            str << input(*in[0]) << char(node->op) << input(*in[1]) << ";" << std::endl;
+            // Spaces keep a negative literal operand from forming "--" or "+-" tokens.
+            str << input(*in[0]) << ' ' << char(node->op) << ' ' << input(*in[1]) << ";" << std::endl;
     }
     void visit(IntrinsicNode* node) override {
         const auto& args = node->inputs();
@@ -673,6 +677,68 @@ public:
             str << declare(&node->rgb) << " = mix(" << input(node->rgb1) << ", "
                 << input(node->rgb2) << ", " << input(node->factor) << ");"
                 << std::endl;
+    }
+    void visit(NoiseTexture* node) override {
+        if (!node->fac.isConnected() && !node->color.isConnected()) return;
+        usesProcedural = true;
+        const auto noise = symtab[&node->fac] + "_noise";
+        str << "const vec3 " << noise << " = noiseTexture(" << input(node->vector) << ", " << input(node->scale)
+            << ", " << input(node->detail) << ", " << input(node->roughness) << ", " << input(node->lacunarity)
+            << ", " << input(node->distortion) << ", " << (node->normalized ? "true" : "false") << ", "
+            << (node->color.isConnected() ? "true" : "false") << ");\n";
+        if (node->fac.isConnected()) str << declare(&node->fac) << " = " << noise << ".x;\n";
+        if (node->color.isConnected()) str << declare(&node->color) << " = " << noise << ";\n";
+    }
+    void visit(WaveTexture* node) override {
+        if (!node->fac.isConnected()) return;
+        usesProcedural = true;
+        str << declare(&node->fac) << " = waveTexture(" << input(node->vector) << ", " << input(node->scale) << ", "
+            << input(node->distortion) << ", " << input(node->detail) << ", " << input(node->detailScale) << ", "
+            << input(node->detailRoughness) << ", " << input(node->phase) << ", " << int(node->type) << ", "
+            << int(node->direction) << ", " << int(node->profile) << ");\n";
+    }
+    void visit(ColorRamp* node) override {
+        if (!node->color.isConnected() && !node->alpha.isConnected()) return;
+        // Blend through the stops in order: each step is complete once the factor passes its stop.
+        const auto prefix = symtab[&node->color] + "_ramp";
+        const auto& stops = node->stops;
+        auto color = [](const RGBA& c) {
+            return "vec4(" + floatRepr(c.r) + "," + floatRepr(c.g) + "," + floatRepr(c.b) + "," + floatRepr(c.a) + ")";
+        };
+        std::string result = "vec4(0.0)";
+        if (!stops.empty()) {
+            const auto factor = prefix + "_f";
+            str << "const float " << factor << " = " << input(node->factor) << ";\n";
+            str << "const vec4 " << prefix << "0 = " << color(stops[0].color) << ";\n";
+            for (std::size_t i = 1; i < stops.size(); ++i) {
+                const auto from = floatRepr(stops[i - 1].position), to = floatRepr(stops[i].position);
+                std::string weight;
+                if (node->interpolation == ColorRamp::Interpolation::Constant || !(stops[i].position > stops[i - 1].position))
+                    weight = "step(" + to + ", " + factor + ")";
+                else if (node->interpolation == ColorRamp::Interpolation::Ease)
+                    weight = "smoothstep(" + from + ", " + to + ", " + factor + ")";
+                else
+                    weight = "clamp((" + factor + " - " + from + ") / (" + to + " - " + from + "), 0.0, 1.0)";
+                str << "const vec4 " << prefix << i << " = mix(" << prefix << (i - 1) << ", " << color(stops[i].color)
+                    << ", " << weight << ");\n";
+            }
+            result = prefix + std::to_string(stops.size() - 1);
+        }
+        if (node->color.isConnected()) str << declare(&node->color) << " = " << result << ".rgb;\n";
+        if (node->alpha.isConnected()) str << declare(&node->alpha) << " = " << result << ".a;\n";
+    }
+    void visit(MapRange* node) override {
+        if (!node->result.isConnected()) return;
+        usesProcedural = true;
+        str << declare(&node->result) << " = mapRange(" << input(node->value) << ", " << input(node->fromMin) << ", "
+            << input(node->fromMax) << ", " << input(node->toMin) << ", " << input(node->toMax) << ", "
+            << input(node->steps) << ", " << int(node->interpolation) << ", "
+            << (node->clampResult ? "true" : "false") << ");\n";
+    }
+    void visit(MixShader* node) override {
+        if (!node->rgba.isConnected()) return;
+        str << declare(&node->rgba) << " = mixShader(" << input(node->shader1) << ", " << input(node->shader2)
+            << ", " << input(node->factor) << ");\n";
     }
     void visit(RGBSplit* node) override {
         int i = 0;
@@ -823,6 +889,7 @@ struct ShaderStageDefImpl {
     std::vector<VertexInput> vertexInputs;
     std::vector<std::string> extensions;
     bool samplesTextures = false;
+    bool usesProcedural = false;
 };
 
 HOTFISH_PUBLIC ShaderStageDef::ShaderStageDef(ShaderDef* def, ShaderStageDef::ShaderType type)
@@ -1033,9 +1100,11 @@ struct DefBuilder {
         for (auto n : vertex->impl->nodes) n->receive(&vcg);
         vertex->impl->extensions = std::vector<std::string>(vcg.requirements.begin(), vcg.requirements.end());
         vertex->impl->samplesTextures = vcg.samplesTextures;
+        vertex->impl->usesProcedural = vcg.usesProcedural;
         CodeGen fcg(fragmentMain, fragment->impl->nodes, transitions, fragmentSymbols, "ubo");
         for (auto n : fragment->impl->nodes) n->receive(&fcg);
         fragment->impl->extensions = std::vector<std::string>(fcg.requirements.begin(), fcg.requirements.end());
+        fragment->impl->usesProcedural = fcg.usesProcedural;
         vertexMain << "}" << std::endl;
         fragmentMain << "}" << std::endl;
         vertex->impl->main = vertexMain.str();
@@ -1371,6 +1440,10 @@ inline std::vector<std::string> generateGLSL(const ExecutableShaderStage* stage)
     } else {
         pre = FragmentPreamble;
         defs += stageIO(stage->def.inputs, {});
+    }
+    if (stage->def.impl->usesProcedural) {
+        pre += '\n';
+        pre += ProceduralFunctions;
     }
     if (stage->pipeline.parameters.size() > 0) {
         defs += structDef("Material", "m", stage->pipeline.parameters);

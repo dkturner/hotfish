@@ -463,7 +463,9 @@ vec3 pbrLightBRDF(
 // metalness: [0,1], roughness: [0,1]
 // ior: index of refraction (use ~1.5 for plastics; ~2+ for some dielectrics); metals ignore via metalness
 // alpha: final opacity
-vec4 pbr(vec3 P, vec3 N, vec3 V, vec3 baseColor, float metalness, float roughness, float ior, float alpha)
+// emission: light the surface emits, in linear RGB
+vec4 pbr(vec3 P, vec3 N, vec3 V, vec3 baseColor, float metalness, float roughness, float ior, float alpha,
+         vec3 emission)
 {
     // Safety normalize
     N = normalize(N);
@@ -479,6 +481,7 @@ vec4 pbr(vec3 P, vec3 N, vec3 V, vec3 baseColor, float metalness, float roughnes
     }
 
     C += diffuseFallback(N.z);
+    C += emission;
     // float f0d = pow((ior - 1.0) / (ior + 1.0), 2.0);
     // vec3  F0  = mix(vec3(f0d), baseColor, metalness);
     // C += diffuseAnalytic(N, baseColor, metalness);
@@ -499,16 +502,25 @@ vec3 normalMap(vec3 rgb, vec3 N, vec3 T, float strength) {
     return normalize(mix(N, nt, strength));
 }
 
+// Perturb N by the screen-space gradient of a height field, as Blender's Bump node does. The sign
+// of the determinant keeps the result independent of the screen's handedness.
 vec3 bumpMap(float height, vec3 P, vec3 N, vec3 T, float strength, float distance) {
-    return N;
-    /*
-    float dhdx = dFdx(height);
-    float dhdy = dFdy(height);
-    vec3 dpdx = dFdx(P);
-    vec3 dpdy = dFdy(P);
-    vec3 v1 = dpdx + N * dhdx * distance;
-    vec3 v2 = dpdy + N * dhdy * distance;
-    vec3 bumpN = normalize(cross(v1, v2));
-    return normalize(mix(N, bumpN, strength));
-    */
+    N = normalize(N);
+    vec3 dPdx = dFdx(P);
+    vec3 dPdy = dFdy(P);
+    vec3 Rx = cross(dPdy, N);
+    vec3 Ry = cross(N, dPdx);
+    float det = dot(dPdx, Rx);
+    vec3 surfaceGradient = dFdx(height) * Rx + dFdy(height) * Ry;
+    vec3 bumped = abs(det) * N - distance * sign(det) * surfaceGradient;
+    if (dot(bumped, bumped) <= 0.0) return N;
+    return normalize(mix(N, normalize(bumped), max(strength, 0.0)));
+}
+
+// Blend two shaded colors by coverage, as Blender's Mix Shader blends closures.
+vec4 mixShader(vec4 a, vec4 b, float factor) {
+    factor = clamp(factor, 0.0, 1.0);
+    float alpha = mix(a.a, b.a, factor);
+    vec3 color = mix(a.rgb * a.a, b.rgb * b.a, factor);
+    return vec4(alpha > 0.0 ? color / alpha : vec3(0.0), alpha);
 }

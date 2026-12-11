@@ -16,13 +16,16 @@
 #include <algorithm>
 #include <cmath>
 #include <fstream>
+#include <functional>
 #include <limits>
 #include <list>
 #include <numeric>
 #include <optional>
+#include <set>
 #include <span>
 #include <sstream>
 #include <iomanip>
+#include <unordered_set>
 
 #include "debug.hpp"
 
@@ -1339,7 +1342,10 @@ struct Node {
     BlenderObject id;
     BlenderObject storage;
     BlenderObject outputValue;
-    int space;
+    std::unordered_set<std::string> linkedOutputs;
+    // A node-specific setting: the space of a displacement, the operation of a vector math node, or
+    // whether a bump inverts its height.
+    int custom1;
 };
 
 struct NodeTree {
@@ -1356,7 +1362,7 @@ struct NodeTree {
                 .id = source.obj("id"),
                 .storage = source.obj("storage"),
                 .outputValue = source.obj("outputs").obj("first").obj("default_value"),
-                .space = source["custom1"]
+                .custom1 = source["custom1"]
             });
             BlenderList inputs = source["inputs"];
             for (const auto& input : inputs)
@@ -1373,9 +1379,10 @@ struct NodeTree {
             const auto from = byAddress.find(link.obj("fromnode").objPtr());
             const auto to = byAddress.find(link.obj("tonode").objPtr());
             if (from == byAddress.end() || to == byAddress.end()) continue;
-            to->second->inputLinks.insert_or_assign(
-                link.obj("tosock")["identifier"].str(),
-                NodeLink{from->second, link.obj("fromsock")["identifier"].str()});
+            const auto output = link.obj("fromsock")["identifier"].str();
+            from->second->linkedOutputs.insert(output);
+            to->second->inputLinks.insert_or_assign(link.obj("tosock")["identifier"].str(),
+                                                    NodeLink{from->second, output});
         }
     }
 };
@@ -2310,11 +2317,20 @@ struct MaterialReader {
     // Compile separate image samples for surface shading and vertex displacement.
     std::array<std::unordered_map<const Node*, Pins>, 2> outputs;
     std::vector<TextureBinding> texBindings;
+    // The world matrix of an object that texture coordinates refer to.
+    std::function<glm::mat4(const BlenderObject&)> objectWorld;
     bool vertexStage = false;
     bool needTangents = false;
+    bool needTexCoord = false;
+    bool needGenerated = false;
+    // Named UV maps the material reads, as vertex attributes "uv:<name>".
+    std::set<std::string> uvMaps;
+    // Set when the surface reaches a shader that can let light through.
+    bool translucent = false;
 
-    MaterialReader(TechniqueCache& teqCache, TextureReader& texReader)
-        : teqCache(teqCache), texReader(texReader) {}
+    MaterialReader(TechniqueCache& teqCache, TextureReader& texReader,
+                   std::function<glm::mat4(const BlenderObject&)> objectWorld)
+        : teqCache(teqCache), texReader(texReader), objectWorld(std::move(objectWorld)) {}
 
     void addTarget(const Node& node, std::string_view name, f::AbstractOutput* pin) {
         outputs[vertexStage].at(&node).emplace(name, pin);
@@ -2392,9 +2408,7 @@ struct MaterialReader {
     }
 
     void readCoverage(f::FragmentColor& output, const BlenderObject& material) {
-        auto* source = output.color.source();
-        auto* surface = source ? dynamic_cast<f::PhysicallyBasedMaterial*>(source->node()) : nullptr;
-        if (!surface || (!surface->alpha.source() && surface->alpha.defaultValue() >= 1.0f)) return;
+        if (!translucent) return;
 
         constexpr int deferred = 0; // MA_SURFACE_METHOD_DEFERRED (Dithered in Blender)
         constexpr int clip = 3; // MA_BM_CLIP
@@ -2452,11 +2466,299 @@ struct MaterialReader {
         addSource(node, "IOR", &pbr->IOR);
         addSource(node, "Alpha", &pbr->alpha);
         addSource(node, "Normal", &pbr->normal, false);
+        readEmission(node, pbr->emission);
+        if (pbr->alpha.source() || pbr->alpha.defaultValue() < 1.0f) translucent = true;
+    }
+
+    static float socketFloat(const Node& node, const char* name, float fallback) {
+        const auto found = node.defaultValues.find(name);
+        if (found == node.defaultValues.end() || found->second.isNull()) return fallback;
+        const auto value = found->second["value"];
+        return value.isNull() ? fallback : value.asFloat();
+    }
+
+    // Emission is the color times the strength. Blender 4 renamed the color socket from Emission.
+    void readEmission(const Node& node, f::Input<h::RGB>& emission) {
+        const char* color = node.defaultValues.contains("Emission Color") ? "Emission Color" : "Emission";
+        const char* strength = "Emission Strength";
+        if (!node.defaultValues.contains(color)) return;
+        const bool linked = node.inputLinks.contains(color) || node.inputLinks.contains(strength);
+        // Most materials emit nothing; keep emission math out of their shaders.
+        if (!linked && socketFloat(node, strength, 1.0f) == 0.0f) return;
+        auto* scaled = sg.add<f::TypedBinaryOperation<h::RGB>>(f::BinaryOperator::multiply);
+        addSource(node, color, &scaled->in1);
+        auto* amount = sg.add<f::MakeRGB>();
+        for (auto* pin : {&amount->r, &amount->g, &amount->b}) {
+            *pin = 1.0f;
+            addSource(node, strength, pin);
+        }
+        scaled->in2 = &amount->rgb;
+        emission = &scaled->out;
+    }
+
+    // A transparent BSDF passes light in proportion to its color and reflects none, so its coverage
+    // is one minus the color's mean.
+    void readTransparent(const Node& node) {
+        translucent = true;
+        auto* mean = sg.add<f::DotProduct3>();
+        mean->v1 = g::Vec3f(1.0f);
+        addSource(node, "Color", &mean->v1);
+        mean->v2 = g::Vec3f(1.0f / 3.0f);
+        auto* coverage = sg.add<f::TypedBinaryOperation<float>>(f::BinaryOperator::subtract);
+        coverage->in1 = 1.0f;
+        coverage->in2 = &mean->dot;
+        auto* result = sg.add<f::MakeRGBA>();
+        result->r = 0.0f;
+        result->g = 0.0f;
+        result->b = 0.0f;
+        result->a = &coverage->out;
+        addTarget(node, "BSDF", &result->rgba);
+    }
+
+    void readMixShader(const Node& node) {
+        auto* mix = sg.add<f::MixShader>();
+        addTarget(node, "Shader", &mix->rgba);
+        addSource(node, "Fac", &mix->factor);
+        addSource(node, "Shader", &mix->shader1);
+        addSource(node, "Shader_001", &mix->shader2);
+    }
+
+    // Blender's generated coordinates: the mesh's texture space mapped onto the unit cube.
+    f::OutputRef<g::Vec3f> generatedCoordinates() {
+        needGenerated = true;
+        return sg.vertexAttr<g::Vec3f>("generated");
+    }
+
+    // A UV map in Blender's convention. Meshes store V flipped for Vulkan, so flip it back; an image
+    // texture flips it again when it samples. An empty name means the mesh's default map.
+    f::OutputRef<g::Vec3f> blenderUV(const std::string& map) {
+        std::string attribute = "texcoord";
+        if (map.empty()) {
+            needTexCoord = true;
+        } else {
+            attribute = "uv:" + map;
+            uvMaps.insert(map);
+        }
+        auto* uv = sg.add<f::Vec2Split>();
+        uv->xy = sg.vertexAttr<g::Vec2f>(attribute);
+        auto* v = sg.add<f::TypedBinaryOperation<float>>(f::BinaryOperator::subtract);
+        v->in1 = 1.0f;
+        v->in2 = &uv->y;
+        auto* result = sg.add<f::MakeVec3>();
+        result->x = &uv->x;
+        result->y = &v->out;
+        result->z = 0.0f;
+        return &result->xyz;
+    }
+
+    f::OutputRef<g::Vec3f> transformPoint(f::OutputRef<g::Vec3f> point, const glm::mat4& matrix) {
+        auto* result = sg.add<f::MakeVec3>();
+        f::Input<float>* components[] = {&result->x, &result->y, &result->z};
+        for (int i = 0; i < 3; ++i) {
+            auto* row = sg.add<f::DotProduct3>();
+            row->v1 = point;
+            row->v2 = g::Vec3f(matrix[0][i], matrix[1][i], matrix[2][i]);
+            auto* sum = sg.add<f::TypedBinaryOperation<float>>(f::BinaryOperator::add);
+            sum->in1 = &row->dot;
+            sum->in2 = matrix[3][i];
+            *components[i] = &sum->out;
+        }
+        return &result->xyz;
+    }
+
+    // Object coordinates are in the mesh's own space, or in the space of the object the node names.
+    // The world space is that of the imported scene, so a model placed elsewhere keeps its pattern
+    // only when the node names no object.
+    f::OutputRef<g::Vec3f> objectCoordinates(const BlenderObject& target) {
+        auto position = sg.objectPosition();
+        if (target.isNull()) return position;
+        auto world = sg.transformCoordinate(position, f::VectorSpace::Object, f::VectorSpace::World,
+                                            f::VectorTransform::Point);
+        return transformPoint(world, glm::inverse(objectWorld(target)));
+    }
+
+    // Only linked outputs are built, so that a material asks for no mesh data it does not use.
+    void readTexCoord(const Node& node) {
+        const auto& linked = node.linkedOutputs;
+        if (linked.contains("Generated")) addTarget(node, "Generated", generatedCoordinates());
+        if (linked.contains("Normal"))
+            addTarget(node, "Normal",
+                      sg.intrinsic<g::Vec3f>(f::Intrinsic::normalize, sg.vertexAttr<g::Vec3f>("normal", true)));
+        if (linked.contains("UV")) addTarget(node, "UV", blenderUV({}));
+        if (linked.contains("Object")) addTarget(node, "Object", objectCoordinates(node.id));
+        for (const auto* output : {"Camera", "Window", "Reflection"})
+            if (linked.contains(output)) hf_dbg("blender", "Unsupported texture coordinate: {0}", output);
+    }
+
+    void readUVMap(const Node& node) {
+        addTarget(node, "UV", blenderUV(node.storage.isNull() ? std::string() : node.storage["uv_map"].str()));
+    }
+
+    // Procedural textures read generated coordinates unless their vector input is linked.
+    void readCoordinates(const Node& node, f::Input<g::Vec3f>& input) {
+        if (node.inputLinks.contains("Vector"))
+            addSource(node, "Vector", &input, false);
+        else
+            input = generatedCoordinates();
+    }
+
+    void readNoise(const Node& node) {
+        constexpr int fbm = 1, threeD = 3;
+        auto* noise = sg.add<f::NoiseTexture>();
+        if (!node.storage.isNull()) {
+            const int dimensions = node.storage.hasAttr("dimensions") ? int(node.storage["dimensions"]) : threeD;
+            const int type = node.storage.hasAttr("type") ? int(node.storage["type"]) : fbm;
+            if (node.storage.hasAttr("normalize")) noise->normalized = int(node.storage["normalize"]) != 0;
+            if (dimensions != threeD || type != fbm)
+                hf_dbg("blender", "Noise Texture: {0}D noise of type {1} is drawn as 3D fBM noise", dimensions, type);
+        }
+        readCoordinates(node, noise->vector);
+        addSource(node, "Scale", &noise->scale);
+        addSource(node, "Detail", &noise->detail);
+        addSource(node, "Roughness", &noise->roughness);
+        addSource(node, "Lacunarity", &noise->lacunarity);
+        addSource(node, "Distortion", &noise->distortion);
+        addTarget(node, "Fac", &noise->fac);
+        addTarget(node, "Color", &noise->color);
+    }
+
+    void readWave(const Node& node) {
+        using Wave = f::WaveTexture;
+        auto* wave = sg.add<Wave>();
+        if (!node.storage.isNull()) {
+            const auto& storage = node.storage;
+            const bool rings = int(storage["wave_type"]) == 1;
+            wave->type = rings ? Wave::Type::Rings : Wave::Type::Bands;
+            // Files before Blender 2.91 have diagonal bands and spherical rings.
+            const char* direction = rings ? "rings_direction" : "bands_direction";
+            wave->direction = storage.hasAttr(direction)
+                                  ? Wave::Direction(std::clamp(int(storage[direction]), 0, 3)) : Wave::Direction::All;
+            if (storage.hasAttr("wave_profile"))
+                wave->profile = Wave::Profile(std::clamp(int(storage["wave_profile"]), 0, 2));
+        }
+        readCoordinates(node, wave->vector);
+        addSource(node, "Scale", &wave->scale);
+        addSource(node, "Distortion", &wave->distortion);
+        addSource(node, "Detail", &wave->detail);
+        addSource(node, "Detail Scale", &wave->detailScale);
+        addSource(node, "Detail Roughness", &wave->detailRoughness);
+        addSource(node, "Phase Offset", &wave->phase);
+        addTarget(node, "Fac", &wave->fac);
+        addTarget(node, "Color", sg.makeRGB(&wave->fac, &wave->fac, &wave->fac));
+    }
+
+    void readColorRamp(const Node& node) {
+        using Ramp = f::ColorRamp;
+        auto* ramp = sg.add<Ramp>();
+        addSource(node, "Fac", &ramp->factor);
+        addTarget(node, "Color", &ramp->color);
+        addTarget(node, "Alpha", &ramp->alpha);
+        if (node.storage.isNull()) return;
+        constexpr int linear = 0, ease = 1, constant = 4, rgb = 0;
+        const int interpolation = node.storage["ipotype"];
+        ramp->interpolation = interpolation == ease ? Ramp::Interpolation::Ease
+                            : interpolation == constant ? Ramp::Interpolation::Constant : Ramp::Interpolation::Linear;
+        if (interpolation != linear && interpolation != ease && interpolation != constant)
+            hf_dbg("blender", "Color Ramp: spline interpolation {0} is drawn as linear", interpolation);
+        if (int(node.storage["color_mode"]) != rgb)
+            hf_dbg("blender", "Color Ramp: HSV and HSL blending is drawn as RGB");
+        BlenderArray stops = node.storage["data"];
+        const int count = std::clamp(int(node.storage["tot"]), 0, stops.size());
+        for (int i = 0; i < count; ++i) {
+            auto stop = stops[i];
+            ramp->stops.push_back({stop["pos"].asFloat(), h::RGBA(stop["r"].asFloat(), stop["g"].asFloat(),
+                                                                  stop["b"].asFloat(), stop["a"].asFloat())});
+        }
+        std::ranges::stable_sort(ramp->stops, {}, &Ramp::Stop::position);
+    }
+
+    void readMapRange(const Node& node) {
+        constexpr int floatData = 10; // CD_PROP_FLOAT
+        auto* range = sg.add<f::MapRange>();
+        if (!node.storage.isNull()) {
+            if (int(node.storage["data_type"]) != floatData) {
+                hf_dbg("blender", "Unsupported Map Range data type: {0}", int(node.storage["data_type"]));
+                return;
+            }
+            range->interpolation = f::MapRange::Interpolation(std::clamp(int(node.storage["interpolation_type"]), 0, 3));
+            range->clampResult = int(node.storage["clamp"]) != 0;
+        }
+        addSource(node, "Value", &range->value);
+        addSource(node, "From Min", &range->fromMin);
+        addSource(node, "From Max", &range->fromMax);
+        addSource(node, "To Min", &range->toMin);
+        addSource(node, "To Max", &range->toMax);
+        addSource(node, "Steps", &range->steps);
+        addTarget(node, "Result", &range->result);
+    }
+
+    void readVectorMath(const Node& node) {
+        enum Operation { add = 0, subtract = 1, multiply = 2, divide = 3, cross = 4, dot = 7, scale = 10,
+                         normalize = 11, minimum = 18, maximum = 19 };
+        auto binary = [&](f::BinaryOperator op) {
+            auto* result = sg.add<f::TypedBinaryOperation<g::Vec3f>>(op);
+            addSource(node, "Vector", &result->in1);
+            addSource(node, "Vector_001", &result->in2);
+            addTarget(node, "Vector", &result->out);
+        };
+        switch (node.custom1) {
+            case add: binary(f::BinaryOperator::add); break;
+            case subtract: binary(f::BinaryOperator::subtract); break;
+            case multiply: binary(f::BinaryOperator::multiply); break;
+            // Blender gives zero where a divisor component is zero.
+            case divide: binary(f::BinaryOperator::divide); break;
+            case minimum: binary(f::BinaryOperator::min); break;
+            case maximum: binary(f::BinaryOperator::max); break;
+            case cross: {
+                auto* result = sg.add<f::TypedIntrinsic<g::Vec3f, 2>>(f::Intrinsic::cross);
+                addSource(node, "Vector", &result->arguments[0]);
+                addSource(node, "Vector_001", &result->arguments[1]);
+                addTarget(node, "Vector", &result->result);
+                break;
+            }
+            case normalize: {
+                auto* result = sg.add<f::TypedIntrinsic<g::Vec3f, 1>>(f::Intrinsic::normalize);
+                addSource(node, "Vector", &result->arguments[0]);
+                addTarget(node, "Vector", &result->result);
+                break;
+            }
+            case dot: {
+                auto* result = sg.add<f::DotProduct3>();
+                addSource(node, "Vector", &result->v1);
+                addSource(node, "Vector_001", &result->v2);
+                addTarget(node, "Value", &result->dot);
+                break;
+            }
+            case scale: {
+                auto* factor = sg.add<f::MakeVec3>();
+                for (auto* pin : {&factor->x, &factor->y, &factor->z}) {
+                    *pin = 1.0f;
+                    addSource(node, "Scale", pin);
+                }
+                auto* result = sg.add<f::TypedBinaryOperation<g::Vec3f>>(f::BinaryOperator::multiply);
+                addSource(node, "Vector", &result->in1);
+                result->in2 = &factor->xyz;
+                addTarget(node, "Vector", &result->out);
+                break;
+            }
+            default: hf_dbg("blender", "Unsupported vector math operation: {0}", node.custom1);
+        }
     }
 
     void readTex(const Node& node) {
         if (node.id.isNull()) return;
         auto* tex = sg.add<f::TextureSample>(vertexStage);
+        if (node.inputLinks.contains("Vector")) {
+            // Blender's V runs up the image; flip it to sample.
+            auto* vector = sg.add<f::Vec3Split>();
+            addSource(node, "Vector", &vector->xyz, false);
+            auto* v = sg.add<f::TypedBinaryOperation<float>>(f::BinaryOperator::subtract);
+            v->in1 = 1.0f;
+            v->in2 = &vector->y;
+            tex->uv = sg.makeVec2(&vector->x, &v->out);
+        } else {
+            needTexCoord = true;
+        }
         auto* channels = sg.split(&tex->rgba);
         auto rgb = sg.makeRGB(&channels->r, &channels->g, &channels->b);
         addTarget(node, "Color", rgb);
@@ -2477,7 +2779,15 @@ struct MaterialReader {
         addSource(node, "Height", &bump->height);
         addSource(node, "Normal", &bump->normal, false);
         addSource(node, "Strength", &bump->strength);
-        addSource(node, "Distance", &bump->distance);
+        if (node.custom1) { // Invert
+            auto* distance = sg.add<f::TypedBinaryOperation<float>>(f::BinaryOperator::multiply);
+            distance->in1 = 1.0f;
+            addSource(node, "Distance", &distance->in1);
+            distance->in2 = -1.0f;
+            bump->distance = &distance->out;
+        } else {
+            addSource(node, "Distance", &bump->distance);
+        }
     }
 
     void readNormalMap(const Node& node) {
@@ -2528,7 +2838,7 @@ struct MaterialReader {
         addSource(node, "Scale", &amount->in2);
 
         auto normal = sg.vertexAttr<g::Vec3f>("normal", true);
-        if (node.space == worldSpace)
+        if (node.custom1 == worldSpace)
             normal = sg.transformCoordinate(normal, f::VectorSpace::Object, f::VectorSpace::World,
                                             f::VectorTransform::Covector);
         auto* unit = sg.add<f::TypedIntrinsic<g::Vec3f, 1>>(f::Intrinsic::normalize);
@@ -2536,11 +2846,11 @@ struct MaterialReader {
         // Blender Normal links provide a world-space normal.
         if (node.inputLinks.contains("Normal")) {
             auto* linked = sg.add<f::TypedIntrinsic<g::Vec3f, 1>>(f::Intrinsic::normalize);
-            linked->arguments[0] = node.space == worldSpace ? normal :
+            linked->arguments[0] = node.custom1 == worldSpace ? normal :
                 sg.transformCoordinate(normal, f::VectorSpace::Object, f::VectorSpace::World,
                                        f::VectorTransform::Covector);
             addSource(node, "Normal", &linked->arguments[0], false);
-            if (node.space == worldSpace) {
+            if (node.custom1 == worldSpace) {
                 unit->arguments[0] = &linked->result;
             } else {
                 unit->arguments[0] = sg.transformCoordinate(f::OutputRef<g::Vec3f>(&linked->result),
@@ -2563,7 +2873,7 @@ struct MaterialReader {
         difference->in2 = &midlevel->xyz;
         addSource(node, "Vector", &difference->in1);
         auto offset = f::OutputRef<g::Vec3f>(&difference->out) * f::OutputRef<g::Vec3f>(&scale->xyz);
-        if (node.space == tangentSpace) {
+        if (node.custom1 == tangentSpace) {
             needTangents = true;
             auto* xyz = sg.add<f::Vec3Split>();
             xyz->xyz = offset;
@@ -2585,7 +2895,7 @@ struct MaterialReader {
     }
 
     void storeDisplacement(const Node& node, f::OutputRef<g::Vec3f> offset) {
-        if (node.space == worldSpace)
+        if (node.custom1 == worldSpace)
             offset = sg.transformCoordinate(offset, f::VectorSpace::World, f::VectorSpace::Object,
                                             f::VectorTransform::Vector);
         addTarget(node, "Displacement", offset);
@@ -2606,6 +2916,15 @@ struct MaterialReader {
         else if (!vertexStage && name == "ShaderNodeBsdfPrincipled") readPbr(node);
         else if (!vertexStage && name == "ShaderNodeBump") readBump(node);
         else if (!vertexStage && name == "ShaderNodeNormalMap") readNormalMap(node);
+        else if (!vertexStage && name == "ShaderNodeMixShader") readMixShader(node);
+        else if (!vertexStage && name == "ShaderNodeBsdfTransparent") readTransparent(node);
+        else if (name == "ShaderNodeTexCoord") readTexCoord(node);
+        else if (name == "ShaderNodeUVMap") readUVMap(node);
+        else if (name == "ShaderNodeTexNoise") readNoise(node);
+        else if (name == "ShaderNodeTexWave") readWave(node);
+        else if (name == "ShaderNodeValToRGB") readColorRamp(node);
+        else if (name == "ShaderNodeMapRange") readMapRange(node);
+        else if (name == "ShaderNodeVectorMath") readVectorMath(node);
         else hf_dbg("blender", "Unsupported shader node: {0}", name);
     }
 
@@ -2616,7 +2935,9 @@ struct MaterialReader {
         if (tree.materialOutput) readOutput(*tree.materialOutput, material);
 
         if (needTangents) vertexParams.emplace_back(h::glType<g::Vec4f>(), "tangent");
-        if (!texBindings.empty()) vertexParams.emplace_back(f::VertexParameter::texCoord());
+        if (needTexCoord) vertexParams.emplace_back(f::VertexParameter::texCoord());
+        if (needGenerated) vertexParams.emplace_back(h::glType<g::Vec3f>(), "generated");
+        for (const auto& map : uvMaps) vertexParams.emplace_back(h::glType<g::Vec2f>(), "uv:" + map);
         try {
             auto* technique = teqCache.get(sg, vertexParams, config);
             auto* result = technique->createMaterial();
@@ -2669,6 +2990,66 @@ static void addBlenderTangents(g::PolygonMesh& mesh, const std::vector<g::Vec3f>
     mesh.corners.addProperty("tangent", frames);
 }
 
+// Blender's generated coordinates map the mesh's texture space onto the unit cube. The automatic
+// texture space is the bounding box of the undeformed mesh.
+static void addGeneratedCoordinates(const BlenderObject& mesh, h::DynamicAttributeSet& vertices) {
+    const size_t count = vertices.size();
+    constexpr int automatic = 1; // ME_TEXSPACE_FLAG_AUTO
+    const bool modern = mesh.hasAttr("texspace_flag"); // Blender 3.6 renamed the texture space fields
+    const char* flagField = modern ? "texspace_flag" : "texflag";
+    const int flag = mesh.hasAttr(flagField) ? int(mesh[flagField]) : automatic;
+    g::Vec3f location, size;
+    if (flag & automatic) {
+        constexpr float inf = std::numeric_limits<float>::infinity();
+        g::Vec3f low(inf, inf, inf), high(-inf, -inf, -inf);
+        const auto* positions = vertices.data<g::Vec3f>("position");
+        for (size_t i = 0; i < count; ++i)
+            for (int a = 0; a < 3; ++a) {
+                low[a] = std::min(low[a], positions[i][a]);
+                high[a] = std::max(high[a], positions[i][a]);
+            }
+        for (int a = 0; a < 3; ++a) {
+            location[a] = (low[a] + high[a]) / 2;
+            size[a] = (high[a] - low[a]) / 2;
+        }
+    } else {
+        location = mesh[modern ? "texspace_location" : "loc"].asVec3();
+        size = mesh[modern ? "texspace_size" : "size"].asVec3();
+    }
+    for (int a = 0; a < 3; ++a) {
+        if (size[a] == 0) size[a] = 1;
+        else if (std::abs(size[a]) < 1e-5f) size[a] = std::copysign(1e-5f, size[a]);
+    }
+    auto* generated = vertices.addProperty<g::Vec3f>("generated").data();
+    const auto* positions = vertices.data<g::Vec3f>("position");
+    for (size_t i = 0; i < count; ++i)
+        for (int a = 0; a < 3; ++a)
+            generated[i][a] = (positions[i][a] - location[a]) / size[a] * 0.5f + 0.5f;
+}
+
+// Scene meshes draw per-corner attributes, so spread a vertex attribute onto the corners.
+static void spreadToCorners(g::PolygonMesh& mesh, const std::string& name) {
+    const auto* source = mesh.vertices.data<g::Vec3f>(name);
+    if (!source) return;
+    const auto vertices = mesh.c2v();
+    std::vector<g::Vec3f> values(mesh.corners.size());
+    for (size_t corner = 0; corner < values.size(); ++corner) values[corner] = source[vertices[corner]];
+    mesh.vertices.deleteProperty(name);
+    mesh.corners.addProperty(name, values);
+}
+
+// Copy a UV map that a material names to the attribute "uv:<name>", flipped like texcoord. The
+// default map has already become texcoord. A missing map reads as zero, as in Blender.
+static void addNamedUV(h::DynamicAttributeSet& corners, const std::string& attribute, const std::string& defaultMap) {
+    const auto map = attribute.substr(3);
+    auto* result = corners.addProperty<g::Vec2f>(attribute).data();
+    const auto* source = map == defaultMap ? nullptr : corners.data<g::Vec2f>(map);
+    const auto* texcoord = map == defaultMap ? corners.data<g::Vec2f>("texcoord") : nullptr;
+    for (size_t i = 0; i < corners.size(); ++i)
+        result[i] = texcoord ? texcoord[i] : source ? g::Vec2f(source[i].x, 1 - source[i].y) : g::Vec2f(0, 0);
+    if (!texcoord && !source) hf_dbg("blender", "Mesh has no UV map named {0}", map);
+}
+
 struct SceneReader {
     s::Scene* scene;
     TechniqueCache teqCache;
@@ -2692,7 +3073,7 @@ struct SceneReader {
         if (data.isNull()) return nullptr;
         auto it = materials.find(data.objPtr());
         if (it != materials.end()) return it->second;
-        MaterialReader rdr(teqCache, texReader);
+        MaterialReader rdr(teqCache, texReader, [this](const BlenderObject& object) { return worldTransform(object); });
         auto mat = rdr.readMaterial(data);
         materials.emplace(data.objPtr(), mat);
         return mat;
@@ -2759,6 +3140,8 @@ struct SceneReader {
         std::vector<s::Material*> mats;
         mats.resize(matarr.size());
         bool needTangents = false;
+        bool needGenerated = false;
+        std::set<std::string> uvMaps;
         for (int i = 0; i < matarr.size(); ++ i) {
             auto matdef = matarr.objectAt(i);
             if (i < obMats.size() && (matdef.isNull() || (matbits && matbits[i])))
@@ -2766,8 +3149,11 @@ struct SceneReader {
             else if (!matdef.isNull())
                 mats[i] = readMaterial(matdef);
             if (mats[i] != nullptr)
-                for (auto& vi : mats[i]->technique()->vertexInputs)
+                for (auto& vi : mats[i]->technique()->vertexInputs) {
                     if (vi.name == "tangent") needTangents = true;
+                    else if (vi.name == "generated") needGenerated = true;
+                    else if (vi.name.starts_with("uv:")) uvMaps.insert(vi.name);
+                }
         }
         if (mats.size() > 0 && mats[0] != nullptr)
             owner->set(mats[0]);
@@ -2791,6 +3177,8 @@ struct SceneReader {
                 throw std::runtime_error("Missing Blender mesh vertex positions");
             copyMvert(vertices, "position", meshData.vertices);
         }
+        // Generated coordinates follow the mesh before shape keys, and subdivision interpolates them.
+        if (needGenerated) addGeneratedCoordinates(data, meshData.vertices);
         if (meshData.corners.hasProperty(".corner_vert")) {
             meshData.corners.renameProperty(".corner_vert", "vertex");
             if (meshData.corners.hasProperty(".corner_edge"))
@@ -2859,6 +3247,7 @@ struct SceneReader {
             auto uv = meshData.corners.property<g::Vec2f>("texcoord");
             for (auto& coordinate : uv) coordinate.y = 1 - coordinate.y;
         }
+        for (const auto& attribute : uvMaps) addNamedUV(meshData.corners, attribute, uvName);
         applyShapeKeys(object, data, {meshData.vertices.property<g::Vec3f>("position").data(), size_t(totvert)});
         auto skin = readSkin(object, data, meshData.vertices);
         if (const auto keep = maskedVertices(object, data, totvert); !keep.empty()) {
@@ -2871,6 +3260,7 @@ struct SceneReader {
         auto normals = polymesh->calculateCornerNormals();
         polymesh->corners.addProperty("normal", normals);
         if (needTangents) addBlenderTangents(*polymesh, normals);
+        if (needGenerated) spreadToCorners(*polymesh, "generated");
         hf_dbg("blender", "loaded mesh {0}:{1} with {2} polygons", owner->name,
                data.obj("id")["name"].str().substr(2), polymesh->numPolygons());
         if (skin) {

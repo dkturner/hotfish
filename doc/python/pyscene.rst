@@ -138,6 +138,36 @@ and works on meshes with positions and normals.
    shader.fragment(shader.pbr(color, roughness=0.5))
    material = scene.add_technique(shader, name="World checker").create_material()
 
+Procedural textures
+~~~~~~~~~~~~~~~~~~~
+
+`noise()`, `wave()`, `color_ramp()`, and `map_range()` evaluate as Blender's
+Noise Texture, Wave Texture, Color Ramp, and Map Range nodes do, so materials
+built from those nodes look the same in both. The Blender loader uses them.
+`noise()` is fractal Perlin noise, Blender's 3D fBM mode. It returns a factor
+and a color of three decorrelated noise values. `wave()` returns a factor for
+bands or rings. Both take a 3-vector of coordinates and default to the mesh
+position. `color_ramp()` takes `(position, color)` stops with RGB or RGBA
+colors, and returns the color and its alpha. `map_range()` remaps a value
+linearly, in steps, or along a smoothstep or smootherstep curve.
+
+This veined stone takes its colors from wave bands, and its roughness from
+noise:
+
+.. code-block:: python
+
+   shader = pyscene.ShaderGraph()
+   veins = shader.wave(scale=0.65, distortion=13, detail=5, detail_scale=2.2,
+                       direction="diagonal")
+   color, _ = shader.color_ramp(veins, [(0, (0.02, 0.02, 0.02)),
+                                        (0.4, (0.06, 0.06, 0.06)),
+                                        (1, (0.8, 0.8, 0.78))])
+   grain, _ = shader.noise(scale=3, detail=2)
+   roughness = shader.map_range(grain, to_min=0.2, to_max=0.4)
+   shader.fragment(shader.pbr(color, roughness=roughness))
+
+`pbr()` also takes an `emission` color, which it adds to the lit surface.
+
 .. _cloth tutorial: ../tutorial/#cloth
 
 .. automodule:: hotfish.pyscene
