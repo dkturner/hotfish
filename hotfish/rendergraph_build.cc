@@ -450,7 +450,7 @@ struct RenderGraphBuilder::impl {
         ResourceGroup* parentResourceGroup, std::shared_ptr<const SceneRevision> revision,
         RenderPass* renderPass, Subpass* targetSubpass = nullptr, Subpass* translucentSubpass = nullptr) {
         auto rgImpl = std::make_unique<RenderGraph::impl>(parentResourceGroup);
-        auto g = &rgImpl->resources;
+        auto g = rgImpl->resources.get();
         g->sceneRevision = std::move(revision);
         g->images.push_back(
             g->rg->loadImage((char*)checker_png_data, checker_png_size));

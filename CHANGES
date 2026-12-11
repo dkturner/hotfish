@@ -107,9 +107,10 @@ Scene
   (ShaderGraph.fragment(color, coverage="blended") in Python) and
   Technique::blended. A render graph draws blended techniques in a
   translucent subpass that it adds after the scene subpass, so they composite
-  over every solid draw. They draw from back to front within a drawable,
-  testing depth without writing it. RenderGraphBuilder::create takes a
-  translucent subpass for a graph drawn into a subpass that is not the last.
+  over every solid draw. They draw from back to front across drawables by
+  camera depth, testing depth without writing it. RenderGraphBuilder::create
+  takes a translucent subpass for a graph drawn into a subpass that is not the
+  last.
 - The Blender loader draws materials with the Blended render method, or the
   Blend mode in older files, blended rather than opaque. Imported materials
   and image textures are named after their Blender materials and images.

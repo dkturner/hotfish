@@ -326,6 +326,10 @@ class HOTFISH_LOCAL IDrawContext : public hotfish::DrawContext,
     virtual uint32_t framebufferIndex() const = 0;
     virtual void collectCompleted() = 0;
     virtual void retain(IResourceOwner& resource) = 0;
+    /// Schedule a draw in the active instance of a subpass, highest priority first.
+    /// The caller must retain the resources the callback will bind before scheduling it.
+    virtual void deferDraw(hotfish::Subpass& subpass, float priority,
+                           std::function<void(hotfish::DrawContext&)> draw) = 0;
     /// Whether the render pass being recorded already has commands for this subpass.
     virtual bool subpassRecorded(hotfish::Subpass& subpass) = 0;
     virtual VkDescriptorSet attachmentDescriptors(

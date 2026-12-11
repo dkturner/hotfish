@@ -211,6 +211,9 @@ public:
 
     void retain(IResourceOwner& resource) override {
         guardRecordMode();
+        // Deferred draws retained their resources when queued. Their groups may have since closed.
+        if (flushingDraws)
+            return;
         resource.checkAccess();
         retainGroup(resource.activeGroup());
         for (const auto& dependency : resource.dependencyGroups())
@@ -314,6 +317,14 @@ public:
                recordedPasses.back().buffers.at(subpass.index()) != VK_NULL_HANDLE;
     }
 
+    void deferDraw(hotfish::Subpass& subpass, float priority,
+                   std::function<void(hotfish::DrawContext&)> draw) override {
+        guardRecordMode();
+        if (currentPass != subpass.renderPass())
+            renderPass(subpass.renderPass());
+        graphicsBindings.at(subpass.index()).deferredDraws.push_back({priority, std::move(draw)});
+    }
+
     void pipeline(hotfish::Pipeline* pipeline) override {
         ftrace();
         guardRecordMode();
@@ -321,6 +332,8 @@ public:
         retain(*pl);
         if (currentPass != pl->internalRenderPass)
             renderPass(pl->internalRenderPass);
+        if (!flushingDraws)
+            flushDeferredDraws(graphicsBindings.at(pl->subpassIndex));
         pl->construct();
         currentPipeline = pl;
         currentSubpass = pl->subpassIndex;
@@ -519,6 +532,11 @@ private:
         std::vector<BufferAccess> reads;
     };
 
+    struct DeferredDraw {
+        float priority;
+        std::function<void(hotfish::DrawContext&)> draw;
+    };
+
     struct GraphicsBindings {
         struct Index {
             IBuffer* buffer = nullptr;
@@ -526,12 +544,14 @@ private:
         } index;
         std::map<hotfish::binding_t, BufferAccess> vertices;
         std::map<hotfish::set_t, BoundSet> sets;
+        std::vector<DeferredDraw> deferredDraws;
     };
 
     IVulkanDevice* device;
     IVulkanWindow* window;
     VkCommandBuffer renderCmdBuf;
     bool recording = false;
+    bool flushingDraws = false;
     bool imageAcquired = false;
     bool acquiredPresentedImage = false;
     VkExtent2D extent{};
@@ -585,8 +605,22 @@ private:
                 guard_config("ending a subpass command buffer", vkEndCommandBuffer(buffer));
     }
 
+    void flushDeferredDraws(GraphicsBindings& bindings) {
+        if (bindings.deferredDraws.empty())
+            return;
+        auto draws = std::exchange(bindings.deferredDraws, {});
+        std::ranges::stable_sort(draws, std::ranges::greater{}, &DeferredDraw::priority);
+        DisposalGuard reset;
+        reset.guard([this] { flushingDraws = false; });
+        flushingDraws = true;
+        for (const auto& draw : draws)
+            draw.draw(*this);
+    }
+
     void endActivePass() {
         if (currentPass) {
+            for (auto& bindings : graphicsBindings)
+                flushDeferredDraws(bindings);
             finishPass(recordedPasses.back());
             currentPass = nullptr;
             currentPipeline = nullptr;

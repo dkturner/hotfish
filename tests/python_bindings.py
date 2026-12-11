@@ -2393,25 +2393,29 @@ def translucent_render_test(device, holder):
     def layer(material, z):
         return scene.add_apply().set(scene.add_transform().translate(0, 0, z)).set(material).then(mesh)
 
-    # Blended draws sort from back to front, whatever their scene order, after every solid draw.
+    # Exercise the same layers within one drawable and as independent drawables.
+    near_node, middle_node = layer(green, 1), layer(data, 0)
     front = scene.add_container()
-    for node in (layer(green, 1), layer(data, 0)):
+    for node in (near_node, middle_node):
         front.add(node)
-    back = layer(red, -1)
+    back_node = layer(red, -1)
     width, height = 33, 33
     image = holder.allocate_image(width, height, format=direct.ImageFormat.RGBA_FLOAT32)
     render_pass = holder.add_render_pass(image)
-    graph, front, back = scene.create_drawables(holder, [front, back], render_pass)
+    graph, front, back, near, middle = scene.create_drawables(
+        holder, [front, back_node, near_node, middle_node], render_pass)
     assert render_pass.subpass_count() == 2
     graph.camera((0, 0, 5), (0, 0, 0), (0, 1, 0))
     pixels = tensor.Tensor(holder, (height, width, 4), host_visible=True)
 
-    def render(*drawables, target=image, painter=paint):
+    def render(*drawables, target=image, painter=paint, record=None):
         with direct.DrawScope(device) as frame:
             frame.pipeline(painter)
             frame.draw_vertices(3)
             for drawable in drawables:
                 drawable.draw(frame)
+            if record is not None:
+                record(frame)
             tensor.copy_from_image(frame, target, pixels.view)
             submission = frame.submit()
         submission.wait()
@@ -2428,9 +2432,37 @@ def translucent_render_test(device, holder):
     center, background = render(front, back)
     expected = over((0, 1, 0, .5), over(paint_color, (1, 0, 0, 1)))
     assert all(abs(a - b) < 1e-5 for a, b in zip(center, expected)), (center, expected)
+    for drawables in ((near, back, middle), (middle, near, back)):
+        center, _ = render(*drawables)
+        assert all(abs(a - b) < 1e-5 for a, b in zip(center, expected)), (center, expected)
+
+    # The frame owns the queued draws after their graph and resource group are released.
+    target_pass = holder.add_render_pass(image)
+
+    def draw_temporary_graph(frame):
+        group = holder.add_resource_group()
+        graph, *drawables = scene.create_drawables(group, [near_node, back_node, middle_node], target_pass)
+        graph.camera((0, 0, 5), (0, 0, 0), (0, 1, 0))
+        for drawable in drawables:
+            drawable.draw(frame)
+
+    def switch_pass(frame):
+        draw_temporary_graph(frame)
+        # The queued draws must use the screen before this later pass clears it.
+        frame.pipeline(erase)
+        frame.draw_vertices(3)
+
+    center, _ = render(record=switch_pass)
+    assert all(abs(a - b) < 1e-5 for a, b in zip(center, expected)), (center, expected)
+
     # Without the solid triangle, the translucent ones composite over the background.
     center, _ = render(front)
     expected = over((0, 1, 0, .5), over(paint_color, background))
+    assert all(abs(a - b) < 1e-5 for a, b in zip(center, expected)), (center, expected)
+    # The camera can reverse which mesh is behind the other.
+    graph.camera((0, 0, -5), (0, 0, 0), (0, 1, 0))
+    center, _ = render(middle, near)
+    expected = over(paint_color, over((0, 1, 0, .5), background))
     assert all(abs(a - b) < 1e-5 for a, b in zip(center, expected)), (center, expected)
 
     # A program finds an imported placeholder image by name and samples another pass's target instead.
@@ -2471,16 +2503,26 @@ def translucent_render_test(device, holder):
         texture.image = None
 
     # A subpass followed by another cannot take a translucent subpass after it, unless it is given one.
-    shared = holder.add_render_pass(holder.allocate_image(8, 8))
+    shared = holder.add_render_pass(image)
     first, overlay = shared.add_subpass(), shared.add_subpass()
     builder = scene.add_renderer()
-    builder.add_drawable(layer(data, 0))
+    drawable_id = builder.add_drawable(layer(data, 0))
     with check.assertRaisesRegex(RuntimeError, "subpass after the scene subpass"):
         builder.create(holder, first)
     with check.assertRaisesRegex(ValueError, "must follow"):
         builder.create(holder, overlay, first)
-    builder.create(holder, first, overlay)
+    graph = builder.create(holder, first, overlay)
     assert shared.subpass_count() == 2
+    graph.camera((0, 0, 5), (0, 0, 0), (0, 1, 0))
+    white = fullscreen_pipeline(holder, overlay, vertex,
+                                "#version 450\nlayout(location = 0) out vec4 color;\nvoid main() { color = vec4(1); }\n")
+
+    def draw_overlay(frame):
+        frame.pipeline(white)
+        frame.draw_vertices(3)
+
+    # Direct drawing in the shared subpass follows the blended draws already queued there.
+    assert render(graph.drawable(drawable_id), record=draw_overlay) == ((1, 1, 1, 1),) * 2
 
 
 def srgb_encode(value):

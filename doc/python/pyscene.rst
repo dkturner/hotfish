@@ -159,10 +159,12 @@ below `alpha_cutoff` are discarded instead, and with `"dithered"` they are
 discarded in a pattern as dense as alpha. A render graph draws blended
 techniques after every solid draw, in a translucent subpass that it adds after
 the scene subpass. They composite over everything solid, whatever order the
-drawables draw in. Within a drawable, blended meshes draw from back to front by
-the centers of their bounds. Blended draws of different drawables follow the
-order of the drawables. Blended draws test depth but do not write it. The
-Blender loader draws materials with Blender's Blended render method this way.
+drawables draw in. Hotfish sorts blended meshes across drawables in that
+subpass, from back to front by the camera depth of the centers of their
+bounds. It records the queued draws before ending the current render pass.
+Binding a Direct pipeline in that subpass records its queued draws first.
+Blended draws test depth without writing it. The Blender loader draws
+materials with Blender's Blended render method this way.
 
 A graph created with a `Subpass` adds its translucent subpass after that one,
 which must be the last subpass of its pass. Otherwise, pass a later subpass:

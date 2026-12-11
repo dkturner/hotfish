@@ -287,7 +287,7 @@ struct BufferGroup {
     // TODO: TimedBuffer carousels
 };
 
-struct RenderResources {
+struct RenderResources : std::enable_shared_from_this<RenderResources> {
     std::unique_ptr<ResourceGroup> rg;
     RenderPassConfig outputPass;
     ViewPass view;
@@ -338,9 +338,9 @@ struct RenderResources {
 
 private:
     struct DrawState;
-    void drawItem(DrawContext* dc, DrawState& state, const DrawItem& item, const glm::mat4& root);
+    void drawItem(DrawContext* dc, DrawState& state, const DrawItem& item, const glm::mat4& model);
+    void deferDraw(IDrawContext& dc, float depth, DrawItem item);
     std::vector<BufferRegion> vertexRegions;  // scratch for binding a mesh's vertex buffers
-    std::vector<std::pair<float, const DrawItem*>> translucentItems;  // scratch for sorting blended draws
 };
 
 std::vector<BufferRegion> createBufferStorage(ResourceGroup*, size_t, BufferUpdateModel, BufferUsage);
@@ -363,10 +363,10 @@ using Clock = std::chrono::high_resolution_clock;
 using Time = std::chrono::time_point<Clock>;
 
 struct RenderGraph::impl {
-    RenderResources resources;
+    std::shared_ptr<RenderResources> resources;
     Time t0;
 
-    impl(ResourceGroup* rg) : resources(rg), t0(Clock::now()) {}
+    impl(ResourceGroup* rg) : resources(std::make_shared<RenderResources>(rg)), t0(Clock::now()) {}
 };
 
 /// A drawable's cached draw list. It is rebuilt from the scene when a node it was built from changes.
