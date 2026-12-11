@@ -2168,6 +2168,8 @@ def scene_lighting_test(device, holder):
 
         ambient = pixel()
         assert ambient[3] == 1
+        # The built-in sun and sky light only scenes without lights of their own.
+        assert ambient[:3] == (0, 0, 0), (technique, ambient)
         sun.intensity = 1
         lit = pixel()
         assert lit[0] > ambient[0] + .1 and lit[1:] == ambient[1:], (technique, lit, ambient)

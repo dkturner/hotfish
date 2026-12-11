@@ -120,6 +120,10 @@ Scene
   a technique's slots in Python.
 - Added PipelineBuilder::depthWrite (depth_write in Python), which turns off
   depth writes while keeping the depth test.
+- PBR surfaces in a scene with lights are lit by those lights alone. The
+  built-in sky light, which added a bluish fill to every surface whatever
+  its color, lights only scenes without lights, as the built-in sun does.
+  So do the sky fill and reflections of meshes drawn without a material.
 
 Geometry
 

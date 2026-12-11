@@ -494,15 +494,16 @@ vec4 pbr(vec3 P, vec3 N, vec3 V, vec3 baseColor, float metalness, float roughnes
 
     vec3 C = vec3(0.0);
     if (lights.length() == 0) {
+        // A scene without lights gets a built-in sun and sky. A scene with lights gets only its own.
         Light L = makeDefaultLight();
         C += pbrLightBRDF(L, P, N, V, baseColor, metalness, roughness, ior);
+        C += diffuseFallback(N.z);
     } else {
         for (int i = 0; i < lights.length(); ++i) {
             C += pbrLightBRDF(lights[i], P, N, V, baseColor, metalness, roughness, ior);
         }
     }
 
-    C += diffuseFallback(N.z);
     C += emission;
     // float f0d = pow((ior - 1.0) / (ior + 1.0), 2.0);
     // vec3  F0  = mix(vec3(f0d), baseColor, metalness);

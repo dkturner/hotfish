@@ -41,7 +41,9 @@ Scene lights
 `Scene.add_light()` creates a directional, point, spot, or area light. Pass
 the light as a scene root or place it under a node included in the render
 graph. Every collected light illuminates the graph's PBR surfaces. A graph with
-no light nodes uses the built-in sun. Lights do not cast shadows.
+no light nodes uses a built-in sun and sky light. A graph with light nodes is lit
+by them alone, so PBR surfaces that no light reaches are black. Lights do not
+cast shadows.
 
 .. code-block:: python
 
