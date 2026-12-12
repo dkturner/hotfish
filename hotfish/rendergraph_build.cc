@@ -5,7 +5,6 @@
 #include <deque>
 #include <limits>
 #include "rendergraph_build.hpp"
-#include <cstdlib>
 #include <hotfish/tensor.hpp>
 #include "debug.hpp"
 
@@ -378,27 +377,8 @@ struct RenderGraphBuilder::impl {
         auto fragment = device ? _fallbackSceneShader(teq, *device, g->images.size(), ShaderType::fragment,
                                                        {.gbuffer = deferred, .shadowBase = g->shadowBase})
                                : std::nullopt;
-        const std::string_view probe = std::getenv("HOTFISH_RENDER_PROBE") ? std::getenv("HOTFISH_RENDER_PROBE") : "";
-        if (probe == "minimal-scene") {
-            pb->vertexShader("#version 450\n"
-                             "void main() { const vec2 p[3] = vec2[3](vec2(-0.7,-0.7),vec2(0.7,-0.7),vec2(0,0.7));"
-                             " gl_Position = vec4(p[gl_VertexIndex], 0.5, 1); }\n");
-        } else if (probe == "clip-space" || probe == "clip-no-sets") {
-            pb->vertexShader("#version 450\n"
-                             "layout(location=0) in vec3 position;\n"
-                             "void main() { gl_Position = vec4(position.xy * 0.5, 0.5, 1); }\n");
-        } else {
-            pb->vertexShader(vertex ? *vertex : teq.shader(ShaderType::vertex));
-        }
-        if (probe == "no-depth")
-            pb->depthTest(false);
-        if (probe == "clip-space" || probe == "clip-no-sets" || probe == "fragment-only" || probe == "minimal-scene") {
-            pb->fragmentShader("#version 450\n"
-                               "layout(location=0) out vec4 color;\n"
-                               "void main() { color = vec4(1, 0, 0, 1); }\n");
-        } else {
-            pb->fragmentShader(fragment ? *fragment : teq.shader(ShaderType::fragment));
-        }
+        pb->vertexShader(vertex ? *vertex : teq.shader(ShaderType::vertex));
+        pb->fragmentShader(fragment ? *fragment : teq.shader(ShaderType::fragment));
         auto dsb = g->rg->addDescriptorSet();
         const auto& ma = build.mas[&teq];
         size_t materialsBytes = ma.byteSize();
@@ -406,7 +386,6 @@ struct RenderGraphBuilder::impl {
         config.materialsBuffer->setData(0, ma.data(), ma.byteSize());
         config.materialsBinding = dsb->addData(config.materialsBuffer, config.materialsBuffer->size(), 0);
         config.descriptorSet = dsb->create();
-        if (probe != "minimal-scene")
         for (auto& vi : teq.vertexInputs) {
             auto dt = dtype(vi.type);
             pb->addVertexBinding(vi.location, dt.type, {dt.nelems});

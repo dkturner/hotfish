@@ -5,7 +5,6 @@
 #include "common.hpp"
 #include <hotfish/tensor.hpp>
 #include <map>
-#include <cstdlib>
 #include <tuple>
 
 
@@ -355,6 +354,7 @@ public:
         vkCmdBindPipeline(cmdBuf, VK_PIPELINE_BIND_POINT_GRAPHICS,
                           pl->vkPipeline);
         vkCmdSetPrimitiveTopology(cmdBuf, pl->topology);
+        graphicsBindings.at(currentSubpass).topology = pl->topology;
         VkViewport viewport{};
         viewport.x = 0.0f;
         viewport.y = 0.0f;
@@ -436,11 +436,7 @@ public:
                 vertices.erase(binding + i);
         }
         // Bind the same ranges that the buffer access tracker synchronizes.
-        const auto* probe = std::getenv("HOTFISH_RENDER_PROBE");
-        if (probe && std::string_view(probe) == "whole-vertex-buffer")
-            vkCmdBindVertexBuffers(command, binding, count, bufs.data(), offsets.data());
-        else
-            vkCmdBindVertexBuffers2(command, binding, count, bufs.data(), offsets.data(), sizes.data(), nullptr);
+        vkCmdBindVertexBuffers2(command, binding, count, bufs.data(), offsets.data(), sizes.data(), nullptr);
     }
 
     const VkIndexType indexTypes[3] = { VK_INDEX_TYPE_UINT8_EXT, VK_INDEX_TYPE_UINT16, VK_INDEX_TYPE_UINT32 };
@@ -462,7 +458,14 @@ public:
     }
 
     void primitiveTopology(hotfish::PrimitiveTopology topology) override {
-        vkCmdSetPrimitiveTopology(subpassBuffer(), (VkPrimitiveTopology)topology);
+        const auto command = subpassBuffer();
+        auto& boundTopology = graphicsBindings.at(currentSubpass).topology;
+        const auto value = static_cast<VkPrimitiveTopology>(topology);
+        // Reissuing the same dynamic state can suppress indexed draws on MoltenVK.
+        if (boundTopology != value) {
+            vkCmdSetPrimitiveTopology(command, value);
+            boundTopology = value;
+        }
     }
 
     void drawVertices(uint32_t vertexCount, uint32_t instanceCount, uint32_t firstVertex, uint32_t firstInstance) override {
@@ -563,6 +566,7 @@ private:
         std::map<hotfish::binding_t, BufferAccess> vertices;
         std::map<hotfish::set_t, BoundSet> sets;
         std::vector<DeferredDraw> deferredDraws;
+        std::optional<VkPrimitiveTopology> topology;
     };
 
     IVulkanDevice* device;
