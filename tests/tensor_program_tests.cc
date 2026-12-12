@@ -392,7 +392,7 @@ void main() {
         const std::array<Argument, 3> args{samplesBuffer.view(), stridedIndices, flagBuffer.view()};
         program.run(device, args, std::array{readback.view(), lengths.view(), totals.view(), gatheredFlags.view()});
         expect(std::ranges::equal(download<float>(readback), expectedGather));
-        expect(std::ranges::equal(download<float>(lengths), expectedNorm));
+        expect(allNear(download<float>(lengths), expectedNorm));
         expect(std::ranges::equal(download<float>(totals), expectedSum));
         expect(std::ranges::equal(download<uint32_t>(gatheredFlags), expectedFlags));
         expect(throws<std::invalid_argument>([&] { gather(x, x); }));

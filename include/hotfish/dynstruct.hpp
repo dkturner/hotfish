@@ -783,6 +783,17 @@ class DynamicAttributeSet {
         }
     };
 
+    template <typename T>
+    static TypedArray<T>* typedArray(ArrayBase* array) noexcept {
+#ifdef __APPLE__
+        // Hidden RTTI for the same template can have separate identities in the SDK and its clients.
+        return std::string_view(array->type().name()) == typeid(T).name()
+            ? static_cast<TypedArray<T>*>(array) : nullptr;
+#else
+        return dynamic_cast<TypedArray<T>*>(array);
+#endif
+    }
+
     typedef std::unique_ptr<ArrayBase> ArrayPtr;
 
     std::vector<ArrayPtr> a;
@@ -819,13 +830,12 @@ public:
                 throw std::out_of_range(
                     std::string("DynamicAttributeSet does not contain property ") +
                     std::string(name));
-            auto& bp = a->a[it->second];
-            if (bp->type() != typeid(T))
+            auto* property = typedArray<T>(a->a[it->second].get());
+            if (!property)
                 throw std::out_of_range(
                     std::string("DynamicAttributeSet property " + std::string(name) +
                                 " is not of type " + typeid(T).name()));
-            auto p = dynamic_cast<TypedArray<T>*>(bp.get());
-            return p->data[this->i];
+            return property->data[this->i];
         }
 
         /// @brief Sets the value of a property
@@ -874,9 +884,7 @@ public:
         TypedArray<T>* t;
         int p;
 
-        PropArrayRef(DynamicAttributeSet* a, int p) : a(a), p(p) {
-            t = dynamic_cast<TypedArray<T>*>(a->a[p].get());
-        }
+        PropArrayRef(DynamicAttributeSet* a, int p) : a(a), t(typedArray<T>(a->a[p].get())), p(p) {}
     public:
         /// Construct an unbound typed attribute reference.
         PropArrayRef() : a(nullptr), t(nullptr), p(0) {}
@@ -1055,9 +1063,8 @@ public:
     /// @return True if the attribute type matches `T`
     template <typename T>
     bool attributeIsType(std::string_view attribute) const {
-        auto it = m.find(std::string(attribute));
-        if (it == m.end()) return false;
-        return dynamic_cast<TypedArray<T>*>(a[it->second].get());
+        auto it = m.find(attribute);
+        return it != m.end() && typedArray<T>(a[it->second].get());
     }
 
     /// @brief Inserts new elements using a custom inserter
@@ -1191,10 +1198,10 @@ public:
     template <typename T>
     T* data(std::string_view name) {
         auto it = m.find(name);
-        if (it == m.end() || a[it->second]->type() != typeid(T))
+        if (it == m.end())
             return nullptr;
-        auto p = dynamic_cast<TypedArray<T>*>(a[it->second].get());
-        return p->data.data();
+        auto* property = typedArray<T>(a[it->second].get());
+        return property ? property->data.data() : nullptr;
     }
 
     /// @brief Gets a pointer to the storage for a property
@@ -1204,9 +1211,10 @@ public:
     template <typename T>
     const T* data(std::string_view name) const {
         auto it = m.find(name);
-        if (it == m.end() || a[it->second]->type() != typeid(T)) return nullptr;
-        auto p = dynamic_cast<const TypedArray<T>*>(a[it->second].get());
-        return p->data.data();
+        if (it == m.end())
+            return nullptr;
+        const auto* property = typedArray<T>(a[it->second].get());
+        return property ? property->data.data() : nullptr;
     }
 
     /// @brief Gets the byte-length of the storage for a property

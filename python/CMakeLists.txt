@@ -95,7 +95,7 @@ add_dependencies(_hotfish stage_hotfish_python_library)
 if(HOTFISH_BUILD_TESTS AND BUILD_TESTING)
     set(python_binding_test
         ${CMAKE_COMMAND} -E env "PYTHONPATH=${CMAKE_CURRENT_BINARY_DIR}"
-        ${Python3_EXECUTABLE} "${PROJECT_SOURCE_DIR}/tests/python_bindings.py"
+        ${Python3_EXECUTABLE} -X faulthandler "${PROJECT_SOURCE_DIR}/tests/python_bindings.py"
         "${PROJECT_SOURCE_DIR}/samples")
     add_test(NAME python_binding_tests COMMAND ${python_binding_test})
     add_test(NAME python_binding_vulkan_tests COMMAND ${python_binding_test} --vulkan)

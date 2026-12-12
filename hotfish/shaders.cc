@@ -64,7 +64,9 @@ private:
     ShaderCompiler(EShLanguage language) : shader(language), language(language), resources() {
         shader.setEnvInput(EShSourceGlsl, language, EShClientVulkan, EShTargetVulkan_1_3);
         shader.setEnvClient(EShClientVulkan, EShTargetVulkan_1_3);
-        shader.setEnvTarget(EShTargetSpv, EShTargetSpv_1_6);
+        // Newer glslang emits a shader-demote capability for fragment discard at SPIR-V 1.6.
+        // SPIR-V 1.5 keeps discard available on devices without that optional feature.
+        shader.setEnvTarget(EShTargetSpv, language == EShLangFragment ? EShTargetSpv_1_5 : EShTargetSpv_1_6);
         resources.maxLights = 32;
         resources.maxClipPlanes = 6;
         resources.maxTextureUnits = 32;

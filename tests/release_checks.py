@@ -58,7 +58,7 @@ def check_python(label, script, *args, cwd, env=None, isolated=True, reject_skip
     print(f"Checking {label}", flush=True)
     flags = ["-E", "-s", "-B"] if isolated else ["-s", "-B"]
     result = subprocess.run(
-        [sys.executable, *flags, str(script), *map(str, args)], cwd=cwd, env=env,
+        [sys.executable, *flags, "-X", "faulthandler", str(script), *map(str, args)], cwd=cwd, env=env,
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=180,
     )
     print(result.stdout, end="", flush=True)

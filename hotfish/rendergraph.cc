@@ -276,8 +276,8 @@ glm::mat4 shadowProjection(const LightData& light, const std::array<glm::vec3, 2
     if (directional)
         return glm::orthoRH_ZO(low.x - pad.x, high.x + pad.x, low.y - pad.y, high.y + pad.y,
                                -high.z - pad.z, -low.z + pad.z) * view;
-    const float far = std::max(0.02f, -low.z + pad.z);
-    const float cutoff = light.range > 0 ? std::max(0.02f, std::min(light.range, far)) : far;
+    const float farPlane = std::max(0.02f, -low.z + pad.z);
+    const float cutoff = light.range > 0 ? std::max(0.02f, std::min(light.range, farPlane)) : farPlane;
     return glm::perspectiveRH_ZO(std::min(3.13f, 2.0f * std::acos(light.cosOuter)),
                                   1.0f, 0.01f, cutoff) * view;
 }
