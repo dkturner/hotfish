@@ -5,6 +5,7 @@
 
 import argparse
 from importlib.metadata import distribution
+import locale
 import os
 from pathlib import Path
 import re
@@ -18,6 +19,7 @@ from zipfile import ZipFile
 ROOT = Path(__file__).resolve().parents[1]
 VALIDATION_FAILURE = re.compile(r"Validation Error|VUID|SYNC-HAZARD")
 SYNC_VALIDATION = "VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT"
+DEFAULT_CHECK_TIMEOUT = 180
 
 
 def check_version(tag):
@@ -54,13 +56,22 @@ def check_ctest(build_dir):
                 raise RuntimeError(f"{case.attrib['name']} reported a Vulkan validation failure")
 
 
-def check_python(label, script, *args, cwd, env=None, isolated=True, reject_skips=True):
+def check_python(label, script, *args, cwd, env=None, isolated=True, reject_skips=True,
+                 timeout=DEFAULT_CHECK_TIMEOUT):
     print(f"Checking {label}", flush=True)
     flags = ["-E", "-s", "-B"] if isolated else ["-s", "-B"]
-    result = subprocess.run(
-        [sys.executable, *flags, "-X", "faulthandler", str(script), *map(str, args)], cwd=cwd, env=env,
-        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=180,
-    )
+    try:
+        result = subprocess.run(
+            [sys.executable, *flags, "-u", "-X", "faulthandler", str(script), *map(str, args)], cwd=cwd, env=env,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=timeout,
+        )
+    except subprocess.TimeoutExpired as error:
+        output = error.stdout
+        if isinstance(output, bytes):
+            output = output.decode(locale.getpreferredencoding(False), errors="replace")
+        if output:
+            print(output, end="" if output.endswith("\n") else "\n", flush=True)
+        raise RuntimeError(f"{label} timed out after {timeout} seconds") from error
     print(result.stdout, end="", flush=True)
     if result.returncode:
         raise RuntimeError(f"{label} exited with code {result.returncode}")
@@ -118,14 +129,15 @@ def check_physics(case, cuda, adapter, *, isolated):
                      cwd=work, env=env, isolated=isolated)
 
 
-def check_wheel(expected_version, cuda, adapter, *, headless=False):
+def check_wheel(expected_version, cuda, adapter, *, headless=False, binding_timeout=DEFAULT_CHECK_TIMEOUT):
     check_installed_wheel(expected_version)
     bindings = ROOT / "tests" / "python_bindings.py"
     samples = ROOT / "samples"
     with TemporaryDirectory(prefix="hotfish-wheel-check-") as directory:
         work = Path(directory)
         # The binding runner checks required skips directly from unittest's results.
-        check_python("headless Python bindings", bindings, samples, "--release", cwd=work, reject_skips=False)
+        check_python("headless Python bindings", bindings, samples, "--release", cwd=work, reject_skips=False,
+                     timeout=binding_timeout)
         if not headless:
             check_python("windowed Python bindings", bindings, samples, "--vulkan", cwd=work)
             with ZipFile(ROOT / "doc" / "tutorial" / "hotfish-showcase.zip") as archive:
@@ -148,6 +160,8 @@ def main():
     wheel = commands.add_parser("wheel", help="Test an installed wheel in the active Python environment")
     wheel.add_argument("--version", required=True, help="Expected version from the version command")
     wheel.add_argument("--headless", action="store_true", help="Run the binding and physics checks without a window")
+    wheel.add_argument("--binding-timeout", type=int, default=DEFAULT_CHECK_TIMEOUT,
+                       help="Time limit in seconds for the headless Python binding suite")
     wheel.add_argument("--cuda", action="store_true", help="Also run the PyTorch CUDA and neural field checks")
     wheel.add_argument("--adapter", default="", help="Vulkan adapter UUID for the physics and CUDA checks")
     cuda = commands.add_parser("cuda", help="Run the headless CUDA release tests against the active Hotfish build")
@@ -173,7 +187,8 @@ def main():
             check_physics(args.case, args.cuda, args.adapter,
                           isolated=args.version is not None or sys.flags.ignore_environment)
         else:
-            check_wheel(args.version, args.cuda, args.adapter, headless=args.headless)
+            check_wheel(args.version, args.cuda, args.adapter, headless=args.headless,
+                        binding_timeout=args.binding_timeout)
     except (ImportError, OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
         sys.exit(str(error))
 

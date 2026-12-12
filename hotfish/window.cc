@@ -751,7 +751,8 @@ private:
         int width = desiredWidth;
         int height = desiredHeight;
         GLFWmonitor* monitor = glfwGetPrimaryMonitor();
-        if (flags & hotfish::fullscreenWindow) {
+        const bool fullscreen = (flags & hotfish::fullscreenWindow) != 0;
+        if (fullscreen) {
             if (!monitor)
                 throw std::runtime_error("no monitor available for fullscreen");
             auto mode = glfwGetVideoMode(monitor);
@@ -761,24 +762,17 @@ private:
             glfwWindowHint(GLFW_GREEN_BITS, mode->greenBits);
             glfwWindowHint(GLFW_BLUE_BITS, mode->blueBits);
             glfwWindowHint(GLFW_REFRESH_RATE, mode->refreshRate);
-            glfwWindowHint(GLFW_DECORATED, GLFW_FALSE);
             width = mode->width;
             height = mode->height;
-        }
-        if (monitor && (flags & hotfish::unscaledDPI) == 0) {
+        } else if (monitor && (flags & hotfish::unscaledDPI) == 0) {
             float xscale, yscale;
             glfwGetMonitorContentScale(monitor, &xscale, &yscale);
             width = (int)(width * xscale);
             height = (int)(height * yscale);
         }
-        this->window = glfwCreateWindow(width, height, title, nullptr, nullptr);
+        this->window = glfwCreateWindow(width, height, title, fullscreen ? monitor : nullptr, nullptr);
         if (!this->window)
             throw std::runtime_error("failed to create GLFW window");
-        if (flags & hotfish::fullscreenWindow) {
-            int xpos, ypos;
-            glfwGetMonitorPos(monitor, &xpos, &ypos);
-            glfwSetWindowPos(this->window, xpos, ypos);
-        }
         glfwSetWindowUserPointer(this->window, this);
         glfwSetScrollCallback(this->window, scrollCallback);
         glfwSetKeyCallback(this->window, keyCallback);

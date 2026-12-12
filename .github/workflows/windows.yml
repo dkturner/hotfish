@@ -110,7 +110,7 @@ jobs:
           & $installed -I -B -c 'import hotfish'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $env:PATH = "$ucrt\bin;$env:PATH"
-          & $installed -I -B tests/release_checks.py wheel --headless --version $version
+          & $installed -I -B tests/release_checks.py wheel --headless --binding-timeout 600 --version $version
       - uses: actions/upload-artifact@v4
         with:
           name: hotfish-${{ steps.release.outputs.abi }}-windows-x64

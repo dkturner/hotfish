@@ -185,7 +185,7 @@ The tensors must match shape, dtype and CUDA device. See the
 `check_cuda_feedback()` release case for a complete TensorFlow loop.
 
 URDF robots and camera observations
-----------------------------------
+-----------------------------------
 
 `load_urdf()` loads an articulated robot into a `Model`. The returned
 `URDFRobot` exposes link and joint handles by name. Its `motors` mapping
@@ -263,7 +263,7 @@ present. Pass `--instance 0` to focus on the first environment.
    python samples/robot_camera.py --view observations.npz
 
 Steer the simulated arm with your hand
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 .. code-block:: sh
 
