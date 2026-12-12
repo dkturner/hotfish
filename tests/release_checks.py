@@ -118,7 +118,7 @@ def check_physics(case, cuda, adapter, *, isolated):
                      cwd=work, env=env, isolated=isolated)
 
 
-def check_wheel(expected_version, cuda, adapter):
+def check_wheel(expected_version, cuda, adapter, *, headless=False):
     check_installed_wheel(expected_version)
     bindings = ROOT / "tests" / "python_bindings.py"
     samples = ROOT / "samples"
@@ -126,12 +126,12 @@ def check_wheel(expected_version, cuda, adapter):
         work = Path(directory)
         # The binding runner checks required skips directly from unittest's results.
         check_python("headless Python bindings", bindings, samples, "--release", cwd=work, reject_skips=False)
-        check_python("windowed Python bindings", bindings, samples, "--vulkan", cwd=work)
-
-        with ZipFile(ROOT / "doc" / "tutorial" / "hotfish-showcase.zip") as archive:
-            archive.extractall(work / "showcase")
-        showcase = work / "showcase" / "showcase.py"
-        check_python("downloadable showcase", showcase, "--frames", "120", "--validation", cwd=showcase.parent)
+        if not headless:
+            check_python("windowed Python bindings", bindings, samples, "--vulkan", cwd=work)
+            with ZipFile(ROOT / "doc" / "tutorial" / "hotfish-showcase.zip") as archive:
+                archive.extractall(work / "showcase")
+            showcase = work / "showcase" / "showcase.py"
+            check_python("downloadable showcase", showcase, "--frames", "120", "--validation", cwd=showcase.parent)
 
     check_physics("forward", False, adapter, isolated=True)
     if cuda:
@@ -147,6 +147,7 @@ def main():
     ctest.add_argument("build_dir", type=Path)
     wheel = commands.add_parser("wheel", help="Test an installed wheel in the active Python environment")
     wheel.add_argument("--version", required=True, help="Expected version from the version command")
+    wheel.add_argument("--headless", action="store_true", help="Run the binding and physics checks without a window")
     wheel.add_argument("--cuda", action="store_true", help="Also run the PyTorch CUDA and neural field checks")
     wheel.add_argument("--adapter", default="", help="Vulkan adapter UUID for the physics and CUDA checks")
     cuda = commands.add_parser("cuda", help="Run the headless CUDA release tests against the active Hotfish build")
@@ -172,7 +173,7 @@ def main():
             check_physics(args.case, args.cuda, args.adapter,
                           isolated=args.version is not None or sys.flags.ignore_environment)
         else:
-            check_wheel(args.version, args.cuda, args.adapter)
+            check_wheel(args.version, args.cuda, args.adapter, headless=args.headless)
     except (ImportError, OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
         sys.exit(str(error))
 

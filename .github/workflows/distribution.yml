@@ -15,7 +15,12 @@ permissions:
 
 jobs:
   build:
+    name: manylinux x86-64 / CPython ${{ matrix.python }}
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.10', '3.11', '3.12', '3.13', '3.14', '3.15']
     env:
       CMAKE_BUILD_PARALLEL_LEVEL: 2
       CTEST_PARALLEL_LEVEL: 2
@@ -32,8 +37,9 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-python@v6
         with:
-          python-version: '3.12'
+          python-version: ${{ matrix.python }}
       - name: Check sample archives
+        if: matrix.python == '3.12'
         run: python doc/package_examples.py --check
       - name: Install build and Vulkan runtime dependencies
         run: |
@@ -62,12 +68,8 @@ jobs:
           cp -r "$RUNNER_TEMP/cuda-crt/usr/local/cuda-12.8/targets/x86_64-linux/include/crt" "$cuda_root/include/"
           # FindCUDAToolkit locates the runtime from this file when nvcc is absent.
           printf 'CUDA Version %s\n' "$cudart_version" > "$cuda_root/version.txt"
-      - uses: actions/setup-python@v6
-        id: python311
-        with:
-          python-version: '3.11'
-          update-environment: false
       - name: Check release version
+        id: release
         run: |
           python -m pip install 'auditwheel>=6.4,<7' 'twine>=6,<7' packaging
           version_args=()
@@ -76,7 +78,9 @@ jobs:
           fi
           version=$(python tests/release_checks.py version "${version_args[@]}")
           printf 'HOTFISH_RELEASE_VERSION=%s\n' "$version" >> "$GITHUB_ENV"
+          python -c 'import sys; print(f"abi=cp{sys.version_info.major}{sys.version_info.minor}")' >> "$GITHUB_OUTPUT"
       - name: Check the source build with software Vulkan
+        if: matrix.python == '3.12'
         run: |
           native="$RUNNER_TEMP/native-tests"
           cmake -S . -B "$native" -G Ninja -DCMAKE_BUILD_TYPE=Release \
@@ -90,36 +94,28 @@ jobs:
             exit 1
           fi
           xvfb-run -a python tests/release_checks.py ctest "$native"
-      - name: Build, repair, and test Python wheels
-        env:
-          PYTHON311: ${{ steps.python311.outputs.python-path }}
+      - name: Build, repair, and test the Python wheel
         run: |
-          build_wheel() {
-            local abi="$1" interpreter="$2"
-            local raw="$RUNNER_TEMP/raw-$abi" dist="$RUNNER_TEMP/dist-$abi"
-            local venv="$RUNNER_TEMP/wheel-env-$abi"
+          python -m pip wheel --no-deps \
+            --config-settings "build-dir=$RUNNER_TEMP/wheel-build" \
+            --config-settings cmake.define.CMAKE_DISABLE_FIND_PACKAGE_Doxygen=ON \
+            --config-settings cmake.define.HOTFISH_ENABLE_CUDA=ON \
+            --config-settings "cmake.define.CUDAToolkit_ROOT=$RUNNER_TEMP/hotfish-cuda" \
+            --wheel-dir "$RUNNER_TEMP/raw-wheel" .
+          python -m auditwheel repair --plat manylinux_2_39_x86_64 \
+            --wheel-dir "$RUNNER_TEMP/dist-wheel" "$RUNNER_TEMP"/raw-wheel/*.whl
+          python -m twine check --strict "$RUNNER_TEMP"/dist-wheel/*.whl
 
-            "$interpreter" -m pip wheel --no-deps \
-              --config-settings "build-dir=$RUNNER_TEMP/build-$abi" \
-              --config-settings cmake.define.CMAKE_DISABLE_FIND_PACKAGE_Doxygen=ON \
-              --config-settings cmake.define.HOTFISH_ENABLE_CUDA=ON \
-              --config-settings "cmake.define.CUDAToolkit_ROOT=$RUNNER_TEMP/hotfish-cuda" \
-              --wheel-dir "$raw" .
-            python -m auditwheel repair --plat manylinux_2_39_x86_64 --wheel-dir "$dist" "$raw"/*.whl
-            python -m twine check --strict "$dist"/*.whl
-
-            "$interpreter" -m venv "$venv"
-            local installed="$venv/bin/python"
-            "$installed" -m pip install --no-index --no-deps "$dist"/*.whl
-            xvfb-run -a "$installed" -I -B tests/release_checks.py wheel --version "$HOTFISH_RELEASE_VERSION"
-          }
-
-          build_wheel cp311 "$PYTHON311"
-          build_wheel cp312 "$(command -v python)"
+          python -m venv "$RUNNER_TEMP/wheel-env"
+          installed="$RUNNER_TEMP/wheel-env/bin/python"
+          "$installed" -m pip install --no-index --no-deps "$RUNNER_TEMP"/dist-wheel/*.whl
+          xvfb-run -a "$installed" -I -B tests/release_checks.py wheel --version "$HOTFISH_RELEASE_VERSION"
       - name: Build SDK archive
+        if: matrix.python == '3.12'
         run: |
-          cpack --config "$RUNNER_TEMP/build-cp312/CPackConfig.cmake" -G TGZ -B "$RUNNER_TEMP/dist-sdk"
+          cpack --config "$RUNNER_TEMP/wheel-build/CPackConfig.cmake" -G TGZ -B "$RUNNER_TEMP/dist-sdk"
       - name: Test the SDK from a separate build
+        if: matrix.python == '3.12'
         run: |
           prefix="$RUNNER_TEMP/installed-sdk"
           mkdir -p "$prefix"
@@ -130,27 +126,23 @@ jobs:
           cmake --build build
           python "$GITHUB_WORKSPACE/tests/release_checks.py" ctest build
       - uses: actions/upload-artifact@v4
+        if: matrix.python == '3.12'
         with:
           name: hotfish-cpp-sdk-linux-x86_64
           path: ${{ runner.temp }}/dist-sdk/*.tar.gz
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
-          name: hotfish-cp311-linux-x86_64
-          path: ${{ runner.temp }}/dist-cp311/*.whl
-          if-no-files-found: error
-      - uses: actions/upload-artifact@v4
-        with:
-          name: hotfish-cp312-linux-x86_64
-          path: ${{ runner.temp }}/dist-cp312/*.whl
+          name: hotfish-${{ steps.release.outputs.abi }}-linux-x86_64
+          path: ${{ runner.temp }}/dist-wheel/*.whl
           if-no-files-found: error
       - name: Generate and assemble documentation
-        if: github.ref == 'refs/heads/main'
+        if: github.ref == 'refs/heads/main' && matrix.python == '3.12'
         run: |
           cmake -S doc -B "$RUNNER_TEMP/cpp-docs" -G Ninja
           cmake --build "$RUNNER_TEMP/cpp-docs" --target hotfish-doc
 
-          installed="$RUNNER_TEMP/wheel-env-cp312/bin/python"
+          installed="$RUNNER_TEMP/wheel-env/bin/python"
           "$installed" -m pip install 'sphinx>=8,<10'
           site="$RUNNER_TEMP/hotfish-pages"
           mkdir -p "$site"
@@ -163,9 +155,15 @@ jobs:
           done
           test -s "$site/python/objects.inv"
       - uses: actions/upload-pages-artifact@v4
-        if: github.ref == 'refs/heads/main'
+        if: github.ref == 'refs/heads/main' && matrix.python == '3.12'
         with:
           path: ${{ runner.temp }}/hotfish-pages
+
+  macos:
+    uses: ./.github/workflows/macos.yml
+
+  windows:
+    uses: ./.github/workflows/windows.yml
 
   deploy:
     if: github.ref == 'refs/heads/main'

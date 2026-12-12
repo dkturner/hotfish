@@ -130,7 +130,7 @@ static int stb_read(void* user, char* data, int size) {
 
 static void stb_skip(void* user, int n) {
     std::istream* stream = reinterpret_cast<std::istream*>(user);
-    stream->seekg(n, std::_S_cur);
+    stream->seekg(n, std::ios_base::cur);
 }
 
 static int stb_eof(void* user) {

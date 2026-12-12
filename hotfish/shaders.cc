@@ -1035,7 +1035,7 @@ static std::size_t dagHash(Node* node) {
     return hashmix(h, c);
 }
 
-HOTFISH_PUBLIC std::size_t ShaderDef::hash() const {
+HOTFISH_PUBLIC std::uint64_t ShaderDef::hash() const {
     std::set<Node*> nodes(impl->graph.nodes().begin(), impl->graph.nodes().end());
     for (auto& l : impl->graph.links())
         nodes.erase(l.source->node());

@@ -183,6 +183,11 @@ if(WIN32)
     if(HOTFISH_BUILD_PYTHON)
         install(RUNTIME_DEPENDENCY_SET hotfish_runtime ${hotfish_runtime_dependencies}
             RUNTIME DESTINATION hotfish COMPONENT python)
+        if(MINGW AND EXISTS "${hotfish_toolchain_bin}/vulkan-1.dll")
+            install(FILES "${hotfish_toolchain_bin}/vulkan-1.dll" DESTINATION hotfish COMPONENT python)
+            install(FILES "${hotfish_toolchain_bin}/../share/licenses/vulkan-loader/LICENSE"
+                DESTINATION hotfish/licenses RENAME Vulkan-Loader-LICENSE.txt COMPONENT python OPTIONAL)
+        endif()
     endif()
 endif()
 install(DIRECTORY "${PROJECT_SOURCE_DIR}/include/hotfish" DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}" COMPONENT sdk)

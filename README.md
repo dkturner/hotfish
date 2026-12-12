@@ -18,7 +18,7 @@ Install Hotfish in your Python environment:
 python -m pip install hotfish
 ```
 
-If pip has no matching distribution, install a Hotfish wheel built for your operating system and Python version with `python -m pip install` followed by the wheel file. Linux and Windows builds are currently provided for Python 3.10 - 3.15.
+If pip has no matching distribution, install a matching Hotfish wheel from the GitHub Actions artifacts with `python -m pip install` followed by the wheel file. The distribution workflow builds wheels for CPython 3.10 through 3.15 on manylinux x86-64, Windows x64, and macOS 26 or newer on Apple Silicon.
 
 Extract the [tutorial samples](https://dkturner.github.io/hotfish/tutorial/hotfish-tutorial.zip) and run `python teapot.py` from that folder. In a source checkout, run the equivalent command from the repository root.
 
@@ -137,7 +137,7 @@ $env:CMAKE_GENERATOR = "Ninja"
 & $windowsPython -m build --wheel --outdir dist
 ```
 
-The wheel includes the Hotfish DLL and requires a Vulkan 1.3 driver.
+The UCRT64 wheel includes the Hotfish DLL and Vulkan loader. Running Hotfish requires a Vulkan 1.3 driver.
 
 ## Python bindings
 
@@ -149,7 +149,7 @@ The wheel includes the Hotfish DLL and requires a Vulkan 1.3 driver.
 
 Building the `_hotfish` target stages an importable package in the build directory's `python` subdirectory. Source builds require Python 3.10 or newer.
 
-Build a local wheel with `python -m build --wheel`. The distribution workflow builds a C++ SDK archive and `manylinux_2_39_x86_64` wheels, repairs the wheels with auditwheel, and tests each installed artifact outside the checkout. [Distribution workflow](https://github.com/dkturner/hotfish/blob/main/.github/workflows/distribution.yml)
+Build a local wheel with `python -m build --wheel`. The distribution workflow builds a Linux C++ SDK archive and uploads individually tested wheel artifacts for every platform and CPython version. It repairs `manylinux_2_39_x86_64` wheels with auditwheel and macOS arm64 wheels with delocate. The macOS wheels include MoltenVK and its driver manifest. The Windows wheels run the headless release checks with Mesa lavapipe. [Distribution workflow](https://github.com/dkturner/hotfish/blob/main/.github/workflows/distribution.yml)
 
 On Linux x86-64, run `python build_wheels.py <conda-env>` to build a wheel for a Conda environment and repair it for `manylinux_2_39_x86_64` before saving it to `wheelhouse/`. The script uses `auditwheel` and `patchelf` from `PATH` when available and installs them in a temporary virtual environment otherwise.
 

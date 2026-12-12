@@ -132,3 +132,20 @@ install(
 
 install(FILES "$<TARGET_FILE:hotfish>" DESTINATION hotfish
     RENAME "${hotfish_python_library_name}" COMPONENT python)
+
+if(APPLE)
+    option(HOTFISH_BUNDLE_MOLTENVK "Include the LunarG SDK's MoltenVK ICD in the Python package" OFF)
+    if(HOTFISH_BUNDLE_MOLTENVK)
+        find_file(HOTFISH_MOLTENVK_DYLIB NAMES libMoltenVK.dylib
+            PATHS "$ENV{VULKAN_SDK}/lib" "$ENV{VULKAN_SDK}/../MoltenVK/dylib/macOS"
+            NO_DEFAULT_PATH REQUIRED)
+        file(READ "$ENV{VULKAN_SDK}/share/vulkan/icd.d/MoltenVK_icd.json" moltenvk_manifest)
+        string(JSON moltenvk_manifest SET "${moltenvk_manifest}" ICD library_path "\"./libMoltenVK.dylib\"")
+        set(wheel_manifest "${CMAKE_CURRENT_BINARY_DIR}/MoltenVK_icd.json")
+        file(WRITE "${wheel_manifest}" "${moltenvk_manifest}\n")
+        file(REAL_PATH "${HOTFISH_MOLTENVK_DYLIB}" moltenvk_dylib)
+        install(FILES "${moltenvk_dylib}" DESTINATION hotfish/_vulkan
+            RENAME libMoltenVK.dylib COMPONENT python)
+        install(FILES "${wheel_manifest}" DESTINATION hotfish/_vulkan COMPONENT python)
+    endif()
+endif()

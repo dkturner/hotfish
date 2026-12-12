@@ -31,9 +31,11 @@ with the GCC Runtime Library Exception, and MinGW-w64 winpthreads under the
 terms in its COPYING file. See the license notices supplied with the binary
 distribution or the corresponding toolchain packages.
 
-The Vulkan loader and the optional NVIDIA CUDA toolkit and runtime retain
-their own terms. Which components are included depends on the package and
-build configuration.
+The Khronos Vulkan Loader and MoltenVK use Apache-2.0. MoltenVK includes
+SPIRV-Cross, also under Apache-2.0. See https://github.com/KhronosGroup/Vulkan-Loader
+and https://github.com/KhronosGroup/MoltenVK.
+The optional NVIDIA CUDA toolkit and runtime retain their own terms.
+Which components are included depends on the package and build configuration.
 
 Documentation and assets
 ------------------------

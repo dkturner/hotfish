@@ -1,0 +1,118 @@
+# Copyright (c) 2026 David Turner
+# SPDX-License-Identifier: Apache-2.0
+
+name: Windows wheels
+
+on:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows-wheel:
+    name: Windows x64 / CPython ${{ matrix.python }}
+    runs-on: windows-2025
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.10', '3.11', '3.12', '3.13', '3.14', '3.15']
+    env:
+      CMAKE_BUILD_PARALLEL_LEVEL: 2
+      PYTHONDONTWRITEBYTECODE: 1
+      VK_LAYER_ENABLES: VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        id: python
+        with:
+          python-version: ${{ matrix.python }}
+          architecture: x64
+      - uses: msys2/setup-msys2@v2
+        id: msys2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-clang
+            mingw-w64-ucrt-x86_64-lld
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-expat
+            mingw-w64-ucrt-x86_64-nlohmann-json
+            mingw-w64-ucrt-x86_64-glslang
+            mingw-w64-ucrt-x86_64-shaderc
+            mingw-w64-ucrt-x86_64-spirv-tools
+            mingw-w64-ucrt-x86_64-vulkan-headers
+            mingw-w64-ucrt-x86_64-vulkan-loader
+            mingw-w64-ucrt-x86_64-vulkan-validation-layers
+            mingw-w64-ucrt-x86_64-mesa
+      - name: Build the Python wheel with UCRT64
+        shell: msys2 {0}
+        env:
+          CPYTHON: ${{ steps.python.outputs.python-path }}
+        run: |
+          set -euo pipefail
+          python_exe=$(cygpath -au "$CPYTHON")
+          export CC=clang CXX=clang++ CMAKE_GENERATOR=Ninja
+          export VULKAN_SDK="$(cygpath -am "$MINGW_PREFIX")"
+          export PKG_CONFIG_SYSTEM_INCLUDE_PATH="$VULKAN_SDK/include"
+          export PKG_CONFIG_SYSTEM_LIBRARY_PATH="$VULKAN_SDK/lib"
+          "$python_exe" -m pip wheel --no-deps --wheel-dir wheelhouse/windows \
+            --config-settings 'cmake.version=>=3.28,<4' \
+            --config-settings "cmake.define.CMAKE_PREFIX_PATH=$VULKAN_SDK" \
+            --config-settings cmake.define.CMAKE_DISABLE_FIND_PACKAGE_Doxygen=ON .
+      - name: Check and test the installed wheel with lavapipe
+        id: release
+        env:
+          MSYS2_ROOT: ${{ steps.msys2.outputs.msys2-location }}
+        run: |
+          python -m pip install 'twine>=6,<7' packaging
+          $versionArgs = @()
+          if ($env:GITHUB_REF_TYPE -eq 'tag') {
+            $versionArgs = @('--tag', $env:GITHUB_REF_NAME)
+          }
+          $version = python tests/release_checks.py version @versionArgs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -c 'import sys; print(f"abi=cp{sys.version_info.major}{sys.version_info.minor}")' >> $env:GITHUB_OUTPUT
+          $wheels = @(Get-ChildItem wheelhouse/windows -Filter '*.whl' -File)
+          if ($wheels.Count -ne 1 -or $wheels[0].Name -notlike '*-win_amd64.whl') {
+            throw "Expected one win_amd64 wheel"
+          }
+          $wheel = $wheels[0].FullName
+          python -m twine check --strict $wheel
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $ucrt = Join-Path $env:MSYS2_ROOT 'ucrt64'
+          $env:VK_DRIVER_FILES = Join-Path $ucrt 'share/vulkan/icd.d/lvp_icd.x86_64.json'
+          $env:VK_ADD_LAYER_PATH = Join-Path $ucrt 'bin'
+          if (-not (Test-Path $env:VK_DRIVER_FILES)) { throw "The lavapipe ICD is missing" }
+          # Elevated Windows processes discover Vulkan drivers and layers through the registry.
+          $principal = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
+          if ($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+            reg.exe add 'HKLM\SOFTWARE\Khronos\Vulkan\Drivers' /v $env:VK_DRIVER_FILES /t REG_DWORD /d 0 /f
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $validation = Join-Path $env:VK_ADD_LAYER_PATH 'VkLayer_khronos_validation.json'
+            reg.exe add 'HKLM\SOFTWARE\Khronos\Vulkan\ExplicitLayers' /v $validation /t REG_DWORD /d 0 /f
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          $venv = Join-Path $env:RUNNER_TEMP 'wheel-env'
+          python -m venv $venv
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $installed = Join-Path $venv 'Scripts/python.exe'
+          & $installed -m pip install --no-index --no-deps $wheel
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $installed -I -B -c 'import hotfish'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:PATH = "$ucrt\bin;$env:PATH"
+          & $installed -I -B tests/release_checks.py wheel --headless --version $version
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hotfish-${{ steps.release.outputs.abi }}-windows-x64
+          path: wheelhouse/windows/*.whl
+          if-no-files-found: error
