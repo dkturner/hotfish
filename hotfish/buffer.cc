@@ -5,6 +5,7 @@
 #include "common.hpp"
 #include <atomic>
 #include <cstring>
+#include <cstdlib>
 
 #include "debug.hpp"
 
@@ -198,8 +199,10 @@ public:
         }
         VmaAllocationCreateInfo allocInfo {};
         allocInfo.usage = VMA_MEMORY_USAGE_AUTO;
+        if (std::getenv("HOTFISH_RENDER_DEDICATED"))
+            allocInfo.flags = VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT;
         if (usage.shared()) {
-            allocInfo.flags =
+            allocInfo.flags |=
                 VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT |
                 VMA_ALLOCATION_CREATE_MAPPED_BIT;
             allocInfo.preferredFlags = VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;

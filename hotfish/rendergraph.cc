@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <functional>
 #include <mutex>
 #include <optional>
@@ -577,6 +578,8 @@ struct RenderResources::DrawState {
 
 void RenderResources::drawItem(DrawContext* dc, DrawState& state, const DrawItem& item, const glm::mat4& model) {
     const auto bufset = dc->frameSlot();
+    const auto* mode = std::getenv("HOTFISH_RENDER_MODE");
+    const std::string_view probe = mode ? mode : "";
     if (state.technique != item.technique) {
         const auto& config = techniques[item.technique];
         dc->pipeline(config.pipeline);
@@ -585,9 +588,7 @@ void RenderResources::drawItem(DrawContext* dc, DrawState& state, const DrawItem
         if (auto batch = shadowBatch.lock())
             dc->descriptorSet(2, batch->matrices);
         state.technique = item.technique;
-        // Scene pipelines start with a triangle list. Reissuing the same topology
-        // before an indexed draw can suppress it on MoltenVK.
-        state.topology = PrimitiveTopology::TRIANGLE_LIST;
+        state.topology.reset();  // binding a pipeline restores its own topology
         state.boundMesh.reset();
     }
     state.constants.model = model;
@@ -599,7 +600,8 @@ void RenderResources::drawItem(DrawContext* dc, DrawState& state, const DrawItem
     }
     const auto& mesh = meshes[item.mesh];
     if (state.topology != mesh.topology) {
-        dc->primitiveTopology(mesh.topology);
+        if (probe != "skip topology" && probe != "skip both")
+            dc->primitiveTopology(mesh.topology);
         state.topology = mesh.topology;
     }
     if (state.boundMesh != item.mesh) {
@@ -611,7 +613,10 @@ void RenderResources::drawItem(DrawContext* dc, DrawState& state, const DrawItem
         dc->indexBuffer(region(mesh.indexBuffer, bufset), mesh.indexDType);
         state.boundMesh = item.mesh;
     }
-    dc->drawIndices(mesh.indexCount);
+    if (probe == "vertices" || probe == "skip both")
+        dc->drawVertices(mesh.indexCount);
+    else
+        dc->drawIndices(mesh.indexCount);
 }
 
 void RenderResources::deferDraw(IDrawContext& context, float depth, DrawItem item) {

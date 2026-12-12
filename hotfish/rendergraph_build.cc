@@ -5,6 +5,7 @@
 #include <deque>
 #include <limits>
 #include "rendergraph_build.hpp"
+#include <cstdlib>
 #include <hotfish/tensor.hpp>
 #include "debug.hpp"
 
@@ -377,8 +378,40 @@ struct RenderGraphBuilder::impl {
         auto fragment = device ? _fallbackSceneShader(teq, *device, g->images.size(), ShaderType::fragment,
                                                        {.gbuffer = deferred, .shadowBase = g->shadowBase})
                                : std::nullopt;
-        pb->vertexShader(vertex ? *vertex : teq.shader(ShaderType::vertex));
-        pb->fragmentShader(fragment ? *fragment : teq.shader(ShaderType::fragment));
+        const auto* mode = std::getenv("HOTFISH_RENDER_SHADER");
+        const std::string_view probe = mode ? mode : "";
+        if (probe == "inspect vertex" || probe == "inspect fragment" || probe == "multiply") {
+            const std::string uniforms = R"(
+layout(binding=0) uniform Camera {
+    mat4 view, proj, viewInv, projInv;
+} ubo;
+layout(push_constant) uniform Model {
+    mat4 model, modelInv;
+    int material;
+    float time;
+} pc;
+)";
+            const std::string read = "vec4(ubo.view[3][2], ubo.proj[0][0], pc.model[0][0], pc.model[3][3])";
+            const std::string prefix = "#version 450\n";
+            const std::string input = "layout(location=0) in vec3 position;\n";
+            if (probe == "inspect vertex") {
+                pb->vertexShader(prefix + input + uniforms + "layout(location=0) flat out vec4 value;\n"
+                    "void main() { gl_Position=vec4(position.xy*0.5,0.5,1); value = " + read + "; }");
+                pb->fragmentShader(prefix + "layout(location=0) flat in vec4 value;\n"
+                    "layout(location=0) out vec4 color; void main() { color=value; }");
+            } else if (probe == "inspect fragment") {
+                pb->vertexShader(prefix + input + "void main() { gl_Position=vec4(position.xy*0.5,0.5,1); }");
+                pb->fragmentShader(prefix + uniforms +
+                    "layout(location=0) out vec4 color; void main() { color=" + read + "; }");
+            } else {
+                pb->vertexShader(prefix + input + uniforms +
+                    "void main() { gl_Position=ubo.proj * ubo.view * pc.model * vec4(position,1); }");
+                pb->fragmentShader(prefix + "layout(location=0) out vec4 color; void main() { color=vec4(1,0,0,1); }");
+            }
+        } else {
+            pb->vertexShader(vertex ? *vertex : teq.shader(ShaderType::vertex));
+            pb->fragmentShader(fragment ? *fragment : teq.shader(ShaderType::fragment));
+        }
         auto dsb = g->rg->addDescriptorSet();
         const auto& ma = build.mas[&teq];
         size_t materialsBytes = ma.byteSize();
