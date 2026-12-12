@@ -2,3 +2,4 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from .._hotfish.pyscene import *
+from ._webcam import Webcam

@@ -58,6 +58,8 @@ set(FILES_TO_COPY
     hello_triangle.py
     csg_editor.py
     physics_coupling.py
+    robot_camera.py
+    robot_camera.urdf
     differentiable_walker.py
     articulated_wheel.py
     teapot.py

@@ -184,6 +184,105 @@ command allocation to copy the packed policy output back on the GPU.
 The tensors must match shape, dtype and CUDA device. See the
 `check_cuda_feedback()` release case for a complete TensorFlow loop.
 
+URDF robots and camera observations
+----------------------------------
+
+`load_urdf()` loads an articulated robot into a `Model`. The returned
+`URDFRobot` exposes link and joint handles by name. Its `motors` mapping
+gives the column for each motor in a batched command tensor.
+
+The importer supports fixed, revolute, continuous, and prismatic joints,
+with one box, sphere, or cylinder collision per physical link. Cylinder
+contacts use a sampled signed-distance field. Moving links supply mass and
+inertia. The importer applies joint and collision origins and rotates the
+inertia into the collider's local frame. The base is fixed by default.
+An empty root linked to the base by one fixed joint can serve as a world
+frame. Positive joint effort limits create motors. The current solver
+requires bounded hinge limits strictly inside `(-pi, pi)`.
+
+The imported collision geometry is also the geometry used by the camera.
+URDF visuals, mesh and compound collisions, mimic joints, joint velocity
+limits and dynamics tags, actuator transmissions, and simulation extensions
+are outside this importer's supported subset. See the `URDF format guide`_
+for the file schema.
+
+`RobotCamera` renders one view of the robot for each instance of a world
+compiled from its model. Create the world and camera on the same graphics
+device. Use `set_view()` between frames to position each camera in world
+coordinates. A camera can capture after `world.record()` in the same frame,
+using the new poses directly from GPU storage.
+
+.. code-block:: python
+
+   device = direct.Device(graphics=True)
+   robot = physics.load_urdf("samples/robot_camera.urdf")
+   world = robot.model.compile(device, batch_size=2)
+   camera = physics.RobotCamera(device, robot, world, width=320, height=240,
+                                host_visible=True)
+   for i in range(world.batch_size):
+       camera.set_view(i, (0, -3, 0.6), (0, 0, 0.6))
+   with direct.DrawScope(device) as frame:
+       world.record(frame, 1 / 120, substeps=2)
+       observations = camera.record(frame)
+       frame.submit().wait()
+
+The float32 observation tensor has shape `(batch, height, width, 4)` and
+starts at the top-left pixel. The four channels are link ID, depth in metres
+along the camera's forward axis, zero, and validity. Robot pixels have
+validity one. Background pixels are all zero. The read-only `camera.labels`
+mapping gives the ID for each link. Capture overwrites the same GPU tensor.
+Set `cuda_shared=True` in place of `host_visible=True` for CUDA DLPack
+access after submission, as described in :doc:`tensor`.
+
+A local webcam
+~~~~~~~~~~~~~~
+
+`pyscene.Webcam` opens a local camera by device index using OpenCV and
+returns an independent float32 RGB tensor of shape `(height, width, 3)`
+for each frame, resized to the requested width and height. Values are
+normalized to `[0, 1]` and the first row is the top of the image. The webcam
+supplies real RGB frames independently of the simulated depth and masks.
+See the `OpenCV VideoCapture documentation`_.
+
+.. code-block:: sh
+
+   python -m pip install opencv-python
+   python samples/robot_camera.py --webcam 0 --output observations.npz --preview
+
+Omit `--webcam` to run without hardware. The NPZ contains `link_id`,
+`depth_m`, `valid`, and `link_names`, plus `webcam_rgb` if requested.
+Saving or displaying a capture requires NumPy. Omit `--preview` for
+capture without a window, or omit `--output` to preview without saving.
+
+Open a saved capture in a Hotfish window. Both simulated environments appear
+with a shared depth scale and a link legend, alongside the webcam frame if
+present. Pass `--instance 0` to focus on the first environment.
+
+.. code-block:: sh
+
+   python samples/robot_camera.py --view observations.npz
+
+Steer the simulated arm with your hand
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+.. code-block:: sh
+
+   python samples/robot_camera.py --follow
+
+Keep your hand outside the box during calibration. When the prompt changes,
+wave your hand left or right inside the box. The mirrored webcam panel
+marks the largest detected foreground shape. Its horizontal position sets
+the shoulder's target angle, and a motor controller drives the physics
+joint toward it. The arm holds its last target when the shape leaves view.
+Target angle, measured arm angle, and tracking error are displayed in degrees.
+
+Keep the webcam and background steady. Click **Recalibrate** after moving
+the camera or changing the lighting. Use `--webcam 1` to select another
+camera. Tracking uses OpenCV's background subtraction and runs locally.
+
+.. _URDF format guide: https://ros-industrial.github.io/ros2_i_training/_source/urdf/introduction.html
+.. _OpenCV VideoCapture documentation: https://docs.opencv.org/4.x/d8/dfe/classcv_1_1VideoCapture.html
+
 Differentiate elastic energy
 ----------------------------
 

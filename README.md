@@ -49,6 +49,7 @@ PYTHONPATH=build/python python doc/tutorial/examples/teapot.py
 - [Canvas CSS reference][canvas-css] lists the available selectors, properties, and transitions.
 - The C++ API reference is generated from the public headers. With Doxygen installed and `HOTFISH_BUILD_DOC=ON`, run `cmake --build build --target hotfish-doc` and open `build/doc/html/index.html`. The Python bindings expose docstrings through `help()`.
 - [Learning to walk](https://github.com/dkturner/hotfish/blob/main/samples/learn_to_walk/README.md) is an experimental Python sample included in the tutorial ZIP. It visualizes a learned policy while training runs in the background.
+- [Robot camera](samples/robot_camera.py) simulates a URDF arm and captures batched depth and link masks into a tensor. Run `python samples/robot_camera.py --follow` to steer the arm by waving at your webcam. Use `--preview` to display a new capture or `--view observations.npz` to open a saved one. Webcam modes use OpenCV.
 
 After changing a downloadable sample, run `python doc/package_examples.py` to refresh the ZIP files from the source.
 

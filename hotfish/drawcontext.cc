@@ -402,14 +402,16 @@ public:
     void vertexBuffers(hotfish::binding_t binding, const hotfish::BufferRegion* buffers, size_t count) override {
         const auto command = subpassBuffer();
         std::vector<VkBuffer> bufs;
-        std::vector<VkDeviceSize> offsets;
+        std::vector<VkDeviceSize> offsets, sizes;
         bufs.reserve(count);
         offsets.reserve(count);
+        sizes.reserve(count);
         for (size_t i = 0; i < count; ++i) {
             const auto& region = buffers[i];
             if (region.buffer == nullptr) {
                 bufs.push_back(VK_NULL_HANDLE);
                 offsets.push_back(0);
+                sizes.push_back(0);
             } else {
                 auto vb = static_cast<IBuffer*>(region.buffer);
                 if (!vb->usage().has(hotfish::BufferUsageFlag::Vertices))
@@ -419,6 +421,7 @@ public:
                 retain(*vb);
                 bufs.push_back(vb->vkBuffer);
                 offsets.push_back(region.byteOffset);
+                sizes.push_back(region.byteSize);
             }
         }
         auto& vertices = graphicsBindings.at(currentSubpass).vertices;
@@ -431,7 +434,8 @@ public:
             else
                 vertices.erase(binding + i);
         }
-        vkCmdBindVertexBuffers(command, binding, count, bufs.data(), offsets.data());
+        // Bind the same ranges that the buffer access tracker synchronizes.
+        vkCmdBindVertexBuffers2(command, binding, count, bufs.data(), offsets.data(), sizes.data(), nullptr);
     }
 
     const VkIndexType indexTypes[3] = { VK_INDEX_TYPE_UINT8_EXT, VK_INDEX_TYPE_UINT16, VK_INDEX_TYPE_UINT32 };

@@ -1451,6 +1451,157 @@ void main() { output_data.values[gl_GlobalInvocationID.x] = data.value; }
                     self.skipTest(str(error))
                 raise
 
+    def test_urdf_frames_and_motor(self):
+        description = b"""<robot name="slide">
+            <link name="tool">
+                <collision>
+                    <origin xyz=".1 0 0" rpy="0 0 -1.57079632679"/>
+                    <geometry><sphere radius=".08"/></geometry>
+                </collision>
+                <inertial>
+                    <origin xyz=".04 0 0" rpy=".2 .3 .4"/>
+                    <mass value="1"/>
+                    <inertia ixx=".03" iyy=".04" izz=".05" ixy=".002" ixz="0" iyz="0"/>
+                </inertial>
+            </link>
+            <link name="world"/>
+            <link name="base">
+                <collision>
+                    <origin xyz="0 1 0"/>
+                    <geometry><cylinder radius=".1" length=".2"/></geometry>
+                </collision>
+            </link>
+            <joint name="slide" type="prismatic">
+                <parent link="base"/><child link="tool"/>
+                <origin xyz=".3 0 .4" rpy="0 0 1.57079632679"/>
+                <limit lower="0" upper=".4" effort="1" velocity="1"/>
+            </joint>
+            <joint name="mount" type="fixed">
+                <parent link="world"/><child link="base"/>
+                <origin xyz="1 0 0" rpy="0 0 1.57079632679"/>
+            </joint>
+        </robot>"""
+        root_pose = physics.Pose((1, 2, 3), (0, 0, sin(pi / 4), cos(pi / 4)))
+        robot = physics.load_urdf(io.BytesIO(description), base_pose=root_pose, gravity=(0, 0, 0))
+        self.assertEqual(robot.root_link, "base")
+        self.assertEqual(robot.motors, {"slide": 0})
+        self.assertEqual(set(robot.joints), {"slide"})
+        poses = robot.model.rigid_rest_poses
+        for name, expected in (("base", (1, 2, 3)), ("tool", (.7, 2.9, 3.4))):
+            pose = poses[int(robot.links[name])]
+            for actual, wanted in zip(pose.position, expected):
+                self.assertAlmostEqual(actual, wanted, places=5)
+            self.assertAlmostEqual(abs(pose.orientation[2]), 1, places=5)
+
+        device = self._compute_device()
+        world = robot.model.compile(device)
+        world.set_motor_commands([1])
+        for _ in range(36):
+            world.step(1 / 240)
+        coordinate = world.joint_state(robot.joints["slide"])
+        position, velocity = struct.unpack("=2f", coordinate.buffer.get_data(coordinate.offset, coordinate.byte_size))
+        self.assertGreater(position, 0.005)
+        self.assertGreater(velocity, 0)
+
+        with self.assertRaisesRegex(ValueError, "unsupported collision geometry"):
+            physics.load_urdf(io.BytesIO(description.replace(b'<sphere radius=".08"/>', b'<mesh filename="a.stl"/>')))
+        with self.assertRaisesRegex(ValueError, "more than one parent"):
+            duplicate_parent = description.replace(b"</robot>", b"""<joint name="duplicate" type="fixed">
+                <parent link="world"/><child link="tool"/></joint></robot>""")
+            physics.load_urdf(io.BytesIO(duplicate_parent))
+
+    def test_robot_camera_batch(self):
+        device = self._graphics_compute_device()
+        robot = physics.load_urdf(ASSETS / "robot_camera.urdf", gravity=(0, 0, 0))
+        world = robot.model.compile(device, batch_size=2)
+        camera = physics.RobotCamera(device, robot, world, width=81, height=61, host_visible=True)
+        self.assertEqual(camera.labels, {"base": 1, "arm": 2, "tip": 3})
+        camera.set_view(0, (0, -3, .55), (0, 0, .55))
+        camera.set_view(1, (0, -4, .55), (0, 0, .55))
+        commands = tensor.Tensor(device, (2, 1), host_visible=True)
+        commands.view.buffer.set_data(0, struct.pack("=2f", -1, 1))
+
+        def capture(advance=False):
+            with direct.DrawScope(device) as frame:
+                if advance:
+                    world.record(frame, 1 / 12, substeps=20, commands=commands.view)
+                pixels = camera.record(frame)
+                frame.submit().wait()
+            self.assertEqual(pixels.view.shape, [2, 61, 81, 4])
+            values = list(struct.iter_unpack("=4f", pixels.view.buffer.get_data()))
+            return values[:61 * 81], values[61 * 81:]
+
+        for pixels, depth in zip(capture(), (2.92, 3.92)):
+            self.assertEqual(pixels[0], (0, 0, 0, 0))
+            label, distance, unused, valid = pixels[30 * 81 + 40]
+            self.assertEqual((label, unused, valid), (2, 0, 1))
+            self.assertAlmostEqual(distance, depth, places=5)
+            self.assertEqual({pixel[0] for pixel in pixels}, {0, 1, 2, 3})
+
+        camera.set_view(1, (0, -3, .55), (0, 0, .55))
+        for _ in range(4):
+            left, right = capture(advance=True)
+
+        def tip_center(pixels):
+            columns = [i % 81 for i, pixel in enumerate(pixels) if pixel[0] == camera.labels["tip"]]
+            self.assertTrue(columns)
+            return sum(columns) / len(columns)
+
+        self.assertLess(tip_center(left) + 4, tip_center(right))
+
+    def test_webcam_frame_upload(self):
+        numpy = self._numpy()
+        device = self._compute_device()
+        frames = iter((numpy.array([[[64, 128, 255], [0, 32, 192]]], dtype=numpy.uint8),
+                       numpy.zeros((1, 2, 3), dtype=numpy.uint8)))
+        released = []
+
+        def open_camera(device_index):
+            self.assertEqual(device_index, 2)
+            return SimpleNamespace(isOpened=lambda: True, read=lambda: (True, next(frames, None)),
+                                   release=lambda: released.append(True))
+
+        with patch.dict(sys.modules, {"cv2": SimpleNamespace(VideoCapture=open_camera)}):
+            with pyscene.Webcam(device, 2, width=2, height=1) as camera:
+                first = camera.read()
+                second = camera.read()
+                with self.assertRaisesRegex(RuntimeError, "could not read"):
+                    camera.read()
+            camera.close()
+            with self.assertRaisesRegex(RuntimeError, "closed"):
+                camera.read()
+        self.assertEqual(released, [True])
+        self.assertEqual(first.view.shape, [1, 2, 3])
+        pixels = struct.unpack("=6f", first.view.buffer.get_data())
+        for actual, expected in zip(pixels, (255, 128, 64, 192, 32, 0)):
+            self.assertAlmostEqual(actual, expected / 255)
+        self.assertEqual(second.view.buffer.get_data(), bytes(24))
+
+    def test_robot_camera_tracks_foreground(self):
+        numpy = self._numpy()
+        try:
+            import cv2
+        except ImportError:
+            self._skip_optional("OpenCV is unavailable")
+        with patch.object(sys, "path", [str(ASSETS), *sys.path]):
+            from robot_camera import MovingShapeTracker
+
+        tracker = MovingShapeTracker(cv2)
+        background = numpy.full((240, 320, 3), 45, dtype=numpy.uint8)
+        for _ in range(24):
+            self.assertIsNone(tracker.update(background))
+        for x in (72, 144, 235):
+            frame = background.copy()
+            cv2.circle(frame, (x, 120), 22, (198, 134, 80), -1)
+            center, bounds = tracker.update(frame)
+            self.assertAlmostEqual(center[0], x, delta=1)
+            self.assertLess(bounds[0], x)
+            self.assertGreater(bounds[2], x)
+        self.assertIsNone(tracker.update(background))
+        self.assertIsNone(tracker.update(numpy.full_like(background, 210)))
+        tracker.recalibrate()
+        self.assertIsNone(tracker.update(frame))
+
     def test_cloth_ogc_contact(self):
         examples = ASSETS.resolve().parent / "doc" / "tutorial" / "examples"
         with patch.object(sys, "path", [str(examples), *sys.path]):
