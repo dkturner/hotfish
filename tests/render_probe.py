@@ -117,7 +117,7 @@ for name, settings in [
 ]:
     direct_draw(name, **settings)
 
-for mode in ("dump-buffers", "fragment-only", "clip-space", "clip-no-sets", "no-material", "nonindexed",
+for mode in ("dump-buffers", "minimal-scene", "fragment-only", "clip-space", "clip-no-sets", "no-material", "nonindexed",
              "default-topology", "whole-vertex-buffer"):
     os.environ["HOTFISH_RENDER_PROBE"] = mode
     scene = pyscene.Scene()

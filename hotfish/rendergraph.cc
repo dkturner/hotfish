@@ -594,15 +594,19 @@ void RenderResources::drawItem(DrawContext* dc, DrawState& state, const DrawItem
     if (state.technique != item.technique) {
         const auto& config = techniques[item.technique];
         dc->pipeline(config.pipeline);
-        if (!renderProbe("clip-no-sets"))
+        if (!renderProbe("clip-no-sets") && !renderProbe("minimal-scene"))
             dc->descriptorSet(0, baseDescriptorSet);
-        if (!renderProbe("clip-no-sets") && !renderProbe("no-material"))
+        if (!renderProbe("clip-no-sets") && !renderProbe("minimal-scene") && !renderProbe("no-material"))
             dc->descriptorSet(1, config.descriptorSet);
         if (auto batch = shadowBatch.lock())
             dc->descriptorSet(2, batch->matrices);
         state.technique = item.technique;
         state.topology.reset();  // binding a pipeline restores its own topology
         state.boundMesh.reset();
+    }
+    if (renderProbe("minimal-scene")) {
+        dc->drawVertices(3);
+        return;
     }
     state.constants.model = model;
     state.constants.materialIndex = item.materialIndex;
