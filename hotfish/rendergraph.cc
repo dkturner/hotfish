@@ -585,7 +585,9 @@ void RenderResources::drawItem(DrawContext* dc, DrawState& state, const DrawItem
         if (auto batch = shadowBatch.lock())
             dc->descriptorSet(2, batch->matrices);
         state.technique = item.technique;
-        state.topology.reset();  // binding a pipeline restores its own topology
+        // Scene pipelines start with a triangle list. Reissuing the same topology
+        // before an indexed draw can suppress it on MoltenVK.
+        state.topology = PrimitiveTopology::TRIANGLE_LIST;
         state.boundMesh.reset();
     }
     state.constants.model = model;
