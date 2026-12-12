@@ -162,7 +162,7 @@ void RenderResources::initBufferGroup(int grp, const std::vector<StreamPtr>& str
         if (renderProbe("dump-buffers")) {
             std::vector<char> bytes(buffer->size());
             buffer->getData(0, bytes.data(), bytes.size());
-            std::cerr << "Upload usage " << uint32_t(buffer->usage()) << " (" << bytes.size() << " bytes):";
+            std::cerr << "Upload usage " << uint32_t(bg.usage) << " (" << bytes.size() << " bytes):";
             for (const char value : bytes)
                 std::cerr << ' ' << unsigned(static_cast<unsigned char>(value));
             std::cerr << '\n';
