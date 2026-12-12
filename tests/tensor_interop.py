@@ -381,6 +381,88 @@ def check_dynamic(framework, cuda, adapter):
             np.testing.assert_allclose(gradient.numpy(), 2 * h)
 
 
+def check_narrow_types(framework, cuda, adapter):
+    import numpy as np
+
+    device = direct.Device(validation=True, adapter=adapter)
+    ordinal = device.cuda_sharing.device_index if cuda else None
+    if cuda and ordinal is None:
+        raise RuntimeError(device.cuda_sharing.unavailable_reason)
+    pixels = tensor.input("pixels", (5,), dtype=DType.uint8)
+    gain = tensor.input("gain", (), dtype=DType.bfloat16)
+    outputs = [tensor.cast(pixels, DType.bfloat16) * gain, pixels + 10]
+    data = np.array([0, 1, 4, 16, 250], dtype=np.uint8)
+    assert tensor.constant(data).dtype == DType.uint8
+    expected = data.astype(np.float32) * .5
+    observed = np.array([10, 11, 14, 26, 4], dtype=np.uint8)
+
+    if framework == "torch":
+        import torch
+
+        place = torch.device("cpu" if ordinal is None else f"cuda:{ordinal}")
+        run = tensor.as_torch(device, [pixels, gain], outputs, cuda_shared=cuda)
+        value = torch.tensor(.5, dtype=torch.bfloat16, device=place, requires_grad=True)
+        colors, wrapped = run(torch.tensor(data, device=place), value)
+        (gradient,) = torch.autograd.grad(colors.sum(), value)
+        assert not wrapped.requires_grad
+        assert colors.dtype == gradient.dtype == torch.bfloat16 and wrapped.dtype == torch.uint8
+        np.testing.assert_array_equal(colors.float().cpu().detach().numpy(), expected)
+        np.testing.assert_array_equal(wrapped.cpu().numpy(), observed)
+        assert gradient.item() == 272
+        with np.testing.assert_raises(ValueError):
+            run(torch.tensor(data, device=place), torch.tensor(0x3f00, device=place, dtype=torch.int16))
+        if cuda and hasattr(torch.cuda, "MemPool"):
+            pool = tensor.cuda_memory_pool()
+            with torch.cuda.use_mem_pool(pool, device=place):
+                pooled_bytes = torch.tensor(data, device=place)
+                pooled_gain = torch.full((), .5, dtype=torch.bfloat16, device=place)
+            aliases = [tensor.from_torch(device, value) for value in (pooled_bytes, pooled_gain)]
+            assert [view.dtype for view in aliases] == [DType.uint8, DType.bfloat16]
+            direct_op = tensor.compile(device, [pixels, gain], outputs)
+            out = [tensor.Tensor(device, expr.shape, dtype=expr.dtype, host_visible=True) for expr in outputs]
+            torch.cuda.synchronize(place)
+            direct_op.run(device, aliases, [value.view for value in out])
+            colors_bits = np.frombuffer(out[0].view.buffer.get_data(), dtype=np.uint16).astype(np.uint32)
+            np.testing.assert_array_equal((colors_bits << 16).view(np.float32), expected)
+            np.testing.assert_array_equal(np.frombuffer(out[1].view.buffer.get_data(), np.uint8), observed)
+        if not cuda:
+            for dtype, payload, framework_dtype in ((DType.uint8, data, torch.uint8),
+                                                    (DType.bfloat16, np.array([0x3f00], np.uint16), torch.bfloat16)):
+                storage = tensor.Tensor(device, payload.shape, dtype=dtype, host_visible=True)
+                storage.view.buffer.set_data(0, payload)
+                with storage.external_access() as access:
+                    shared = torch.from_dlpack(access)
+                    assert shared.dtype == framework_dtype
+                    np.testing.assert_array_equal(shared.float().numpy(), data if dtype == DType.uint8 else [.5])
+    else:
+        import tensorflow as tf
+
+        run = tensor.as_tensorflow(device, [pixels, gain], outputs, cuda_shared=cuda)
+
+        def evaluate(rgb, value):
+            with tf.GradientTape() as tape:
+                tape.watch(value)
+                colors, wrapped = run(rgb, value)
+                loss = tf.reduce_sum(colors)
+            return colors, wrapped, tape.gradient(loss, value)
+
+        graph = tf.function(evaluate, autograph=False)
+        with tf.device("/CPU:0" if ordinal is None else f"/GPU:{ordinal}"):
+            for invoke in (evaluate, graph):
+                colors, wrapped, gradient = invoke(tf.constant(data), tf.constant(.5, tf.bfloat16))
+                assert colors.dtype == gradient.dtype == tf.bfloat16 and wrapped.dtype == tf.uint8
+                np.testing.assert_array_equal(tf.cast(colors, tf.float32).numpy(), expected)
+                np.testing.assert_array_equal(wrapped.numpy(), observed)
+                assert float(gradient.numpy()) == 272
+        if not cuda:
+            storage = tensor.Tensor(device, (1,), dtype=DType.bfloat16, host_visible=True)
+            storage.view.buffer.set_data(0, np.array([0x3f00], np.uint16))
+            with storage.external_access() as access:
+                shared = tf.experimental.dlpack.from_dlpack(access.__dlpack__())
+                assert shared.dtype == tf.bfloat16
+                assert float(shared.numpy()[0]) == .5
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("framework", choices=["torch", "tensorflow"])
@@ -395,5 +477,7 @@ if __name__ == "__main__":
     print(f"{args.framework} checkpointed rollout and gradients passed ({'CUDA' if args.cuda else 'CPU'})")
     check_dynamic(args.framework, args.cuda, args.adapter)
     print(f"{args.framework} run-time extents and float16 passed ({'CUDA' if args.cuda else 'CPU'})")
+    check_narrow_types(args.framework, args.cuda, args.adapter)
+    print(f"{args.framework} uint8 and bfloat16 passed ({'CUDA' if args.cuda else 'CPU'})")
     if args.cuda and args.framework == "torch":
         render_round_trip(args.adapter)

@@ -21,9 +21,12 @@ namespace {
 DLDataType dlpackType(DType dtype) {
     switch (dtype) {
     case DType::float16: return {kDLFloat, 16, 1};
+    case DType::bfloat16: return {kDLBfloat, 16, 1};
     case DType::float32: return {kDLFloat, 32, 1};
+    case DType::uint8: return {kDLUInt, 8, 1};
     case DType::int32: return {kDLInt, 32, 1};
-    default: return {kDLUInt, 32, 1};
+    case DType::uint32: return {kDLUInt, 32, 1};
+    default: throw py::value_error("unsupported DLPack tensor dtype");
     }
 }
 
@@ -279,19 +282,36 @@ tensor::Expr constantOf(const py::object& values, std::optional<DType> dtype) {
     tensor::Shape shape;
     for (py::ssize_t axis = 0; axis < array.ndim(); ++axis)
         shape.push_back(uint32_t(array.shape(axis)));
-    const auto kind = array.dtype().kind();
-    const auto type = dtype.value_or(kind == 'f' ? DType::float32 : kind == 'u' ? DType::uint32 : DType::int32);
-    if (type == DType::float32 || type == DType::float16) {
+    DType type = DType::int32;
+    if (dtype) {
+        type = *dtype;
+    } else {
+        const auto arrayType = array.dtype();
+        const auto name = arrayType.attr("name").cast<std::string>();
+        if (name == "uint8")
+            type = DType::uint8;
+        else if (name == "bfloat16")
+            type = DType::bfloat16;
+        else if (arrayType.kind() == 'f')
+            type = DType::float32;
+        else if (arrayType.kind() == 'u')
+            type = DType::uint32;
+    }
+    if (type == DType::float32 || type == DType::float16 || type == DType::bfloat16) {
         auto data = py::array_t<float, py::array::c_style | py::array::forcecast>(array);
         auto result = tensor::constant(shape, std::span<const float>(data.data(), size_t(data.size())));
-        return type == DType::float16 ? tensor::cast(result, DType::float16) : result;
+        return type == DType::float32 ? result : tensor::cast(result, type);
+    }
+    if (type == DType::uint8) {
+        auto data = py::array_t<uint8_t, py::array::c_style | py::array::forcecast>(array);
+        return tensor::constant(shape, std::span<const uint8_t>(data.data(), size_t(data.size())));
     }
     if (type == DType::uint32) {
         auto data = py::array_t<uint32_t, py::array::c_style | py::array::forcecast>(array);
         return tensor::constant(shape, std::span<const uint32_t>(data.data(), size_t(data.size())));
     }
     if (type != DType::int32)
-        throw py::value_error("tensor constants support float16, float32, int32 and uint32");
+        throw py::value_error("tensor constants support float16, bfloat16, float32, uint8, int32 and uint32");
     auto data = py::array_t<int32_t, py::array::c_style | py::array::forcecast>(array);
     return tensor::constant(shape, std::span<const int32_t>(data.data(), size_t(data.size())));
 }
@@ -459,7 +479,7 @@ void bindTensor(py::module_& root) {
     }, HF_DOC(hotfish::tensor::input), py::arg("name"), py::arg("shape"), py::arg("dtype") = DType::float32);
     module.def("parameter", &parameter, HF_DOC(hotfish::tensor::parameter), py::arg("name"));
     module.def("constant", &constantOf,
-               "Embed array data in a program. The dtype defaults to float32, int32 or uint32 from the data.",
+               "Embed array data in a program. Byte arrays and bfloat16 arrays keep their dtype by default.",
                py::arg("values"), py::arg("dtype") = py::none());
     module.def("full", [](const py::sequence& shape, double value, DType dtype) {
         return full(toShape(shape), value, dtype);

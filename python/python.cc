@@ -13,6 +13,7 @@ PYBIND11_MODULE(_hotfish, hf) {
     py::enum_<DType>(hf, "DType", HF_DOC(hotfish::DType))
         .value("float8",  DType::float8,  HF_DOC(hotfish::DType::float8))
         .value("float16", DType::float16, HF_DOC(hotfish::DType::float16))
+        .value("bfloat16", DType::bfloat16, HF_DOC(hotfish::DType::bfloat16))
         .value("float32", DType::float32, HF_DOC(hotfish::DType::float32))
         .value("float64", DType::float64, HF_DOC(hotfish::DType::float64))
         .value("int8",  DType::int8,  HF_DOC(hotfish::DType::int8))

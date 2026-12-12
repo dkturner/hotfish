@@ -385,6 +385,7 @@ enum class DType : uint32_t {
     float16 = 0x01,  ///< 16-bit float, IEEE 754 format
     float32 = 0x02,  ///< 32-bit float
     float64 = 0x03,  ///< 64-bit float
+    bfloat16 = 0x05, ///< 16-bit float with the same exponent width as float32
     int8    = 0x10,  ///< 8-bit signed
     int16   = 0x11,  ///< 16-bit signed
     int32   = 0x12,  ///< 32-bit signed

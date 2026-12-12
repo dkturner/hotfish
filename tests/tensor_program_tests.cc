@@ -784,6 +784,99 @@ void testTypes(Device& device) {
         const auto g = grad(total(h * h), h);
         expect(g.dtype() == DType::float16);
     };
+
+    "uint8 views, casts and indexed arithmetic preserve byte semantics"_test = [&] {
+        const auto bytes = input("bytes", {5}, DType::uint8), floats = input("floats", {5});
+        const auto indices = tensor::constant({5}, std::array<uint8_t, 5>{0, 0, 1, 1, 3});
+        const auto integers = tensor::constant({5}, std::array<int32_t, 5>{-1, 256, 257, 1024, 511});
+        const auto wrapped = bytes + 10.f;
+        const std::array outputs{wrapped, cast(materialize(wrapped * 3.f), DType::uint32),
+                                 sum(bytes, 0), cast(scatter_sum(indices, bytes, 4), DType::uint32),
+                                 cast(floats, DType::uint8), cast(integers, DType::uint8),
+                                 gather(bytes, indices)};
+        std::optional<Program> compiled;
+        try {
+            compiled.emplace(compile(device, std::array{bytes, floats}, outputs));
+        } catch (const feature_not_available& error) {
+            std::cerr << "skipping uint8 programs: " << error.what() << '\n';
+            return;
+        }
+        const std::array<uint8_t, 5> data{250, 255, 0, 3, 128};
+        const std::array values{-1.f, 200.9f, 256.f, std::numeric_limits<float>::infinity(),
+                                std::numeric_limits<float>::quiet_NaN()};
+        const auto cpu = compiled->evaluateTyped(std::array<HostArgument, 2>{std::span<const uint8_t>(data),
+                                                                           std::span<const float>(values)});
+        expect(std::get<std::vector<uint8_t>>(cpu[0]) == std::vector<uint8_t>{4, 9, 10, 13, 138});
+        expect(std::get<std::vector<uint32_t>>(cpu[1]) == std::vector<uint32_t>{12, 27, 30, 39, 158});
+        expect(std::get<std::vector<uint8_t>>(cpu[2]) == std::vector<uint8_t>{124});
+        expect(std::get<std::vector<uint32_t>>(cpu[3]) == std::vector<uint32_t>{249, 3, 0, 128});
+        expect(std::get<std::vector<uint8_t>>(cpu[4]) == std::vector<uint8_t>{0, 200, 255, 255, 0});
+        expect(std::get<std::vector<uint8_t>>(cpu[5]) == std::vector<uint8_t>{255, 0, 1, 0, 255});
+        expect(std::get<std::vector<uint8_t>>(cpu[6]) == std::vector<uint8_t>{250, 250, 255, 255, 3});
+
+        Tensor bt(device, {9}, shared, DType::uint8), ft(device, {5}, shared);
+        const std::array<uint8_t, 9> interleaved{250, 42, 255, 42, 0, 42, 3, 42, 128};
+        upload(bt, std::span<const uint8_t>(interleaved));
+        upload(ft, std::span<const float>(values));
+        const TensorView strided(bt.view().region(), {5}, {2}, DType::uint8);
+        std::vector<Tensor> results;
+        std::vector<TensorView> views;
+        for (const auto& output : outputs)
+            views.push_back(results.emplace_back(device, output.shape(), shared, output.dtype()).view());
+        compiled->run(device, std::array<Argument, 2>{strided, ft.view()}, views);
+        for (size_t k = 0; k < outputs.size(); ++k) {
+            if (outputs[k].dtype() == DType::uint8)
+                expect(download<uint8_t>(results[k]) == std::get<std::vector<uint8_t>>(cpu[k])) << "output" << k;
+            else
+                expect(download<uint32_t>(results[k]) == std::get<std::vector<uint32_t>>(cpu[k])) << "output" << k;
+        }
+        expect(throws<std::invalid_argument>([&] { bytes + 256.f; }));
+    };
+
+    "bfloat16 rounds ties and preserves special values while using float32 arithmetic"_test = [&] {
+        const auto b = input("b", {3}, DType::bfloat16), f = input("f", {7});
+        const auto narrowed = cast(f, DType::bfloat16);
+        const auto g = grad(total(b * b), b);
+        const std::array outputs{narrowed, cast(narrowed, DType::float32),
+                                 cast(materialize(b + 1.f) - b, DType::float32), g};
+        std::optional<Program> compiled;
+        try {
+            compiled.emplace(compile(device, std::array{b, f}, outputs));
+        } catch (const feature_not_available& error) {
+            std::cerr << "skipping bfloat16 programs: " << error.what() << '\n';
+            return;
+        }
+        const std::array<uint32_t, 7> bits{0x3f808000, 0x3f818000, 0xbf808000, 0x80000000,
+                                           0x7f800000, 0x7f800001, 0x7f7fffff};
+        const auto asFloat = [](uint32_t word) { return std::bit_cast<float>(word); };
+        std::array<float, 7> values{};
+        std::ranges::transform(bits, values.begin(), asFloat);
+        const std::array<uint16_t, 7> expected{0x3f80, 0x3f82, 0xbf80, 0x8000, 0x7f80, 0x7fc0, 0x7f80};
+        const std::array inputFloats{256.f, -2.f, .25f};
+        const auto cpu = compiled->evaluate(std::array<HostArgument, 2>{std::span<const float>(inputFloats),
+                                                                      std::span<const float>(values)});
+        for (size_t i = 0; i < expected.size(); ++i) {
+            expect(std::bit_cast<uint32_t>(cpu[0][i]) == (uint32_t(expected[i]) << 16));
+            expect(std::bit_cast<uint32_t>(cpu[1][i]) == (uint32_t(expected[i]) << 16));
+        }
+        expect(cpu[2] == std::vector{1.f, 1.f, 1.f});
+        expect(cpu[3] == std::vector{512.f, -4.f, .5f});
+
+        Tensor bt(device, {3}, shared, DType::bfloat16), ft(device, {7}, shared);
+        const std::array<uint16_t, 3> inputBits{0x4380, 0xc000, 0x3e80};
+        upload(bt, std::span<const uint16_t>(inputBits));
+        upload(ft, std::span<const float>(values));
+        Tensor converted(device, {7}, shared, DType::bfloat16), widened(device, {7}, shared),
+               math(device, {3}, shared), gradient(device, {3}, shared, DType::bfloat16);
+        compiled->run(device, std::array<Argument, 2>{bt.view(), ft.view()},
+                      std::array{converted.view(), widened.view(), math.view(), gradient.view()});
+        expect(std::ranges::equal(download<uint16_t>(converted), expected));
+        const auto wide = download<float>(widened);
+        for (size_t i = 0; i < expected.size(); ++i)
+            expect(std::bit_cast<uint32_t>(wide[i]) == (uint32_t(expected[i]) << 16));
+        expect(download<float>(math) == cpu[2]);
+        expect(download<uint16_t>(gradient) == std::vector<uint16_t>{0x4400, 0xc080, 0x3f00});
+    };
 }
 
 void testDynamic(Device& device) {

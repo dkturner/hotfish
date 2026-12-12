@@ -30,7 +30,7 @@ HOTFISH_PUBLIC uint32_t dim(std::string_view name);
 /// Get the name of an extent code made by dim().
 HOTFISH_PUBLIC std::string dimName(uint32_t extent);
 
-/// A strided float16, float32, int32 or uint32 interpretation of a Direct buffer region.
+/// A strided interpretation of a Direct buffer region in a supported tensor element type.
 class TensorView {
 public:
     /// Use element strides. An empty stride list selects a packed row-major layout.
@@ -141,10 +141,11 @@ struct ExprAccess;
 
 /// A symbolic tensor expression with inferred shape and scalar type.
 ///
-/// Tensors hold float16, float32, int32 or uint32 elements. Floating-point arithmetic runs at float32
-/// precision. A float16 result rounds to half precision when it is stored or cast. Mixing floating and
-/// integer operands, or int32 and uint32 operands, requires cast(). A scalar constant such as `2.f`
-/// takes the type of the other operand, and must hold a whole number when that type is an integer.
+/// Tensors hold float16, bfloat16, float32, uint8, int32 or uint32 elements. Floating-point arithmetic
+/// runs at float32 precision. A float16 or bfloat16 result rounds when it is stored or converted from
+/// another type. Unsigned byte arithmetic wraps modulo 256. Mixing integer types or mixing integers
+/// with floating-point operands requires cast(). A scalar constant such as `2.f` takes the other
+/// operand's type and must fit it exactly when it is an integer.
 class Expr {
 public:
     /// Create a scalar constant that adopts the type of the other operand.
@@ -157,7 +158,7 @@ public:
     HOTFISH_PUBLIC const std::string& name() const;
     /// Whether this declaration binds a scalar push constant instead of a tensor buffer.
     HOTFISH_PUBLIC bool isParameter() const;
-    /// Gather rows using a uint32 or int32 expression.
+    /// Gather rows using an integer expression.
     HOTFISH_PUBLIC Expr operator[](const Expr& indices) const;
 
     /// Add two expressions elementwise with broadcasting.
@@ -183,6 +184,8 @@ HOTFISH_PUBLIC Expr input(std::string name, Shape shape, DType dtype = DType::fl
 HOTFISH_PUBLIC Expr parameter(std::string name);
 /// Embed a packed, immutable float32 tensor in the program.
 HOTFISH_PUBLIC Expr constant(Shape shape, std::span<const float> values);
+/// Embed a packed, immutable uint8 tensor in the program.
+HOTFISH_PUBLIC Expr constant(Shape shape, std::span<const uint8_t> values);
 /// Embed a packed, immutable uint32 tensor in the program.
 HOTFISH_PUBLIC Expr constant(Shape shape, std::span<const uint32_t> values);
 /// Embed a packed, immutable int32 tensor in the program.
@@ -220,7 +223,8 @@ HOTFISH_PUBLIC Expr equal(const Expr& lhs, const Expr& rhs);
 /// The derivative flows only to the chosen value, but both values are evaluated.
 HOTFISH_PUBLIC Expr where(const Expr& condition, const Expr& whenTrue, const Expr& whenFalse);
 /// Convert to another tensor dtype. Floats convert to integers by truncation, saturating at the range
-/// limits, with NaN giving zero. int32 and uint32 convert to each other by two's complement.
+/// limits, with NaN giving zero. Integer casts to uint8 keep the low eight bits. int32 and uint32
+/// convert to each other by two's complement.
 HOTFISH_PUBLIC Expr cast(const Expr& values, DType dtype);
 
 HOTFISH_PUBLIC Expr sqrt(const Expr& values);
@@ -281,10 +285,11 @@ HOTFISH_PUBLIC Expr grad(const Expr& loss, const Expr& wrt);
 /// Runtime input bound to either a scalar parameter or a Vulkan buffer view.
 using Argument = std::variant<float, TensorView>;
 /// Reference evaluator input containing packed host data or a scalar parameter.
-/// Float16 inputs take float values, which round to half precision.
-using HostArgument = std::variant<std::span<const float>, float, std::span<const uint32_t>, std::span<const int32_t>>;
-/// Packed typed output from the CPU reference evaluator. Float16 results are floats rounded to half precision.
-using HostResult = std::variant<std::vector<float>, std::vector<uint32_t>, std::vector<int32_t>>;
+/// Float16 and bfloat16 inputs take float values, rounded to the declared precision.
+using HostArgument = std::variant<std::span<const float>, float, std::span<const uint32_t>, std::span<const int32_t>,
+                                  std::span<const uint8_t>>;
+/// Packed typed output. Float16 and bfloat16 results are floats rounded to the declared precision.
+using HostResult = std::variant<std::vector<float>, std::vector<uint32_t>, std::vector<int32_t>, std::vector<uint8_t>>;
 
 /// A reusable Vulkan program that evaluates tensor expressions in ordered dispatches.
 class Program {

@@ -306,6 +306,7 @@ static bool createGraphicsDevice(IVulkanDevice& owner, VkPhysicalDevice device,
 
     VkPhysicalDeviceVulkan12Features enabled12{
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,
+        .storageBuffer8BitAccess = available12.storageBuffer8BitAccess,
         .shaderFloat16 = available12.shaderFloat16,
         .shaderInt8 = available12.shaderInt8,
         .descriptorBindingPartiallyBound = available12.descriptorBindingPartiallyBound,
@@ -409,6 +410,7 @@ static bool createGraphicsDevice(IVulkanDevice& owner, VkPhysicalDevice device,
         .sampledImageArrayDynamicIndexing = enabled.features.shaderSampledImageArrayDynamicIndexing != VK_FALSE,
         .fragmentShaderBarycentric = barycentrics.fragmentShaderBarycentric != VK_FALSE,
         .storageBuffer16BitAccess = enabled16.storageBuffer16BitAccess != VK_FALSE,
+        .storageBuffer8BitAccess = enabled12.storageBuffer8BitAccess != VK_FALSE,
         .externalMemory = externalMemoryEnabled,
         .cudaSemaphoreHandles = cudaSemaphoreHandles,
     };
@@ -1163,8 +1165,11 @@ private:
         VkPhysicalDeviceTimelineSemaphoreFeatures timeline{
             .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES,
         };
+        VkPhysicalDevice8BitStorageFeatures storage8{
+            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_8BIT_STORAGE_FEATURES, .pNext = &timeline,
+        };
         VkPhysicalDevice16BitStorageFeatures storage16{
-            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_16BIT_STORAGE_FEATURES, .pNext = &timeline,
+            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_16BIT_STORAGE_FEATURES, .pNext = &storage8,
         };
         VkPhysicalDeviceFeatures2 features{
             .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &storage16,
@@ -1172,9 +1177,13 @@ private:
         vkGetPhysicalDeviceFeatures2(physical, &features);
         if (!timeline.timelineSemaphore)
             return false;
-        // Float16 tensors need only storage access; their arithmetic runs at float32 precision.
+        // Narrow tensors only need the storage features. Their calculations use 32-bit values.
+        VkPhysicalDevice8BitStorageFeatures enabled8{
+            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_8BIT_STORAGE_FEATURES, .pNext = &timeline,
+            .storageBuffer8BitAccess = storage8.storageBuffer8BitAccess,
+        };
         const VkPhysicalDevice16BitStorageFeatures enabled16{
-            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_16BIT_STORAGE_FEATURES, .pNext = &timeline,
+            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_16BIT_STORAGE_FEATURES, .pNext = &enabled8,
             .storageBuffer16BitAccess = storage16.storageBuffer16BitAccess,
         };
 
@@ -1202,6 +1211,7 @@ private:
         };
         guard_config("creating the compute device", vkCreateDevice(physical, &deviceInfo, nullptr, &vkDevice));
         this->features.storageBuffer16BitAccess = enabled16.storageBuffer16BitAccess != VK_FALSE;
+        this->features.storageBuffer8BitAccess = enabled8.storageBuffer8BitAccess != VK_FALSE;
         this->features.externalMemory = std::ranges::any_of(extensions, [](const char* name) {
             return std::string_view(name) == VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME;
         });

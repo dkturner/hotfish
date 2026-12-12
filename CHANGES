@@ -12,6 +12,8 @@ Tensor
   and matmul and einsum contractions.
 - Added float16 and int32 tensors. Float16 is stored at half precision and
   computed in float32.
+- Added packed uint8 and bfloat16 tensors, including casts, DLPack sharing,
+  and PyTorch and TensorFlow callables. Bfloat16 uses float32 arithmetic.
 - Added extents named in a shape and read from the bound views on each run.
   as_torch and as_tensorflow accept them too.
 - Added Sequence.append_if and Sequence.append_while, which test a condition

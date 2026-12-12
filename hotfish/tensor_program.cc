@@ -76,12 +76,16 @@ Shape packedStrides(const Shape& shape) {
     return strides;
 }
 
-bool isFloating(DType type) { return type == DType::float16 || type == DType::float32; }
+bool isFloating(DType type) {
+    return type == DType::float16 || type == DType::bfloat16 || type == DType::float32;
+}
 
 const char* dtypeName(DType type) {
     switch (type) {
     case DType::float16: return "float16";
+    case DType::bfloat16: return "bfloat16";
     case DType::float32: return "float32";
+    case DType::uint8: return "uint8";
     case DType::int32: return "int32";
     case DType::uint32: return "uint32";
     default: return "an unsupported dtype";
@@ -89,8 +93,8 @@ const char* dtypeName(DType type) {
 }
 
 size_t tensorElementBytes(DType dtype) {
-    if (dtype != DType::float16 && dtype != DType::float32 && dtype != DType::int32 && dtype != DType::uint32)
-        throw std::invalid_argument("tensor storage supports float16, float32, int32 and uint32");
+    if (!isFloating(dtype) && dtype != DType::uint8 && dtype != DType::int32 && dtype != DType::uint32)
+        throw std::invalid_argument("tensor storage supports float16, bfloat16, float32, uint8, int32 and uint32");
     return dtype_size(dtype);
 }
 
@@ -166,7 +170,18 @@ float fromHalf(uint16_t half) {
     return std::bit_cast<float>(sign | (exponent + 112) << 23 | mantissa << 13);
 }
 
-float roundHalf(float value) { return fromHalf(toHalf(value)); }
+float roundFloat(float value, DType type) {
+    if (type == DType::float16)
+        return fromHalf(toHalf(value));
+    if (type == DType::bfloat16) {
+        const auto bits = std::bit_cast<uint32_t>(value);
+        // Round to nearest, ties to even. Keep a payload bit so a NaN never becomes infinity.
+        const auto rounded = (bits & 0x7fffffffu) > 0x7f800000u
+            ? (bits >> 16) | 0x40u : (bits + 0x7fffu + ((bits >> 16) & 1u)) >> 16;
+        return std::bit_cast<float>(rounded << 16);
+    }
+    return value;
+}
 
 } // namespace
 
@@ -315,17 +330,18 @@ const NodePtr& of(const Expr& value) { return ExprAccess::of(value); }
 
 void requireFloating(DType type, const std::string& operation) {
     if (!isFloating(type))
-        throw std::invalid_argument(operation + " requires float16 or float32 expressions");
+        throw std::invalid_argument(operation + " requires float16, bfloat16 or float32 expressions");
 }
 
 void requireIndices(DType type) {
-    if (type != DType::uint32 && type != DType::int32)
-        throw std::invalid_argument("tensor indices must have dtype uint32 or int32");
+    if (type != DType::uint8 && type != DType::uint32 && type != DType::int32)
+        throw std::invalid_argument("tensor indices must have dtype uint8, uint32 or int32");
 }
 
 void requireIntegral(double value, DType type) {
     const auto low = type == DType::int32 ? double(std::numeric_limits<int32_t>::min()) : 0.0;
-    const auto high = type == DType::int32 ? double(std::numeric_limits<int32_t>::max())
+    const auto high = type == DType::uint8 ? double(std::numeric_limits<uint8_t>::max())
+                    : type == DType::int32 ? double(std::numeric_limits<int32_t>::max())
                                            : double(std::numeric_limits<uint32_t>::max());
     if (std::floor(value) != value || value < low || value > high)
         throw std::invalid_argument(std::string("constant does not fit in ") + dtypeName(type));
@@ -381,7 +397,7 @@ Expr binary(Op op, const Expr& lhs, const Expr& rhs) {
 Expr unary(Op op, const Expr& values) {
     const auto type = values.dtype();
     if (op == Op::negate) {
-        if (type == DType::uint32)
+        if (type == DType::uint8 || type == DType::uint32)
             throw std::invalid_argument("negation requires a signed expression");
     } else if (op != Op::abs) {
         requireFloating(type, "this elementwise function");
@@ -480,13 +496,19 @@ Expr literalOf(Shape shape, std::span<const T> values, DType type) {
         throw std::invalid_argument("tensor constant data must match its shape");
     auto data = std::make_shared<std::vector<uint32_t>>();
     data->reserve(values.size());
-    std::ranges::transform(values, std::back_inserter(*data), [](T x) { return std::bit_cast<uint32_t>(x); });
+    std::ranges::transform(values, std::back_inserter(*data), [](T x) -> uint32_t {
+        if constexpr (std::is_same_v<T, uint8_t>)
+            return x;
+        else
+            return std::bit_cast<uint32_t>(x);
+    });
     return make({.kind = Kind::literal, .shape = std::move(shape), .type = type, .data = std::move(data)});
 }
 
 } // namespace
 
 Expr constant(Shape shape, std::span<const float> values) { return literalOf(std::move(shape), values, DType::float32); }
+Expr constant(Shape shape, std::span<const uint8_t> values) { return literalOf(std::move(shape), values, DType::uint8); }
 Expr constant(Shape shape, std::span<const uint32_t> values) { return literalOf(std::move(shape), values, DType::uint32); }
 Expr constant(Shape shape, std::span<const int32_t> values) { return literalOf(std::move(shape), values, DType::int32); }
 
@@ -494,8 +516,8 @@ Expr full(Shape shape, double value, DType dtype) {
     tensorElementBytes(dtype);
     if (!isFloating(dtype))
         requireIntegral(value, dtype);
-    else if (dtype == DType::float16)
-        value = roundHalf(float(value));
+    else
+        value = roundFloat(float(value), dtype);
     return fill(shape, value, dtype);
 }
 
@@ -1034,7 +1056,7 @@ Num numOf(DType type) {
     return isFloating(type) ? Num::real : type == DType::int32 ? Num::sint : Num::uint;
 }
 
-// GLSL type of a value held in registers. Float16 values compute at float32 precision.
+// GLSL type of a value held in registers. Narrow values use 32-bit operations.
 const char* computeType(DType type) {
     switch (numOf(type)) {
     case Num::real: return "float";
@@ -1044,7 +1066,12 @@ const char* computeType(DType type) {
 }
 
 const char* storageType(DType type) {
-    return type == DType::float16 ? "float16_t" : computeType(type);
+    switch (type) {
+    case DType::float16: return "float16_t";
+    case DType::bfloat16: return "uint16_t";
+    case DType::uint8: return "uint8_t";
+    default: return computeType(type);
+    }
 }
 
 const char* zero(DType type) {
@@ -1055,8 +1082,12 @@ const char* zero(DType type) {
     }
 }
 
-// Scratch buffers keep float16 intermediates at float32 precision.
-DType scratchType(DType type) { return type == DType::float16 ? DType::float32 : type; }
+// Scratch buffers use full-width values for intermediates and atomic accumulators.
+DType scratchType(DType type) {
+    if (isFloating(type))
+        return DType::float32;
+    return type == DType::uint8 ? DType::uint32 : type;
+}
 
 using Extents = std::map<uint32_t, uint32_t>;
 
@@ -1241,7 +1272,7 @@ struct Program::Impl {
         std::map<size_t, Stage::Binding> bindings;
         std::set<uint32_t> words;
         size_t variableCount = 0;
-        bool usesPow = false;
+        bool usesPow = false, usesBFloat = false;
 
         explicit ShaderEmitter(const Impl& program) : program(program) {}
 
@@ -1252,7 +1283,27 @@ struct Program::Impl {
 
         std::string load(size_t slot, DType type, const std::string& offset) {
             auto element = buffer(slot, type, ComputeAccess::read) + "[" + offset + "]";
-            return type == DType::float16 ? "float(" + element + ")" : element;
+            switch (type) {
+            case DType::float16: return "float(" + element + ")";
+            case DType::bfloat16: return "uintBitsToFloat(uint(" + element + ") << 16u)";
+            case DType::uint8: return "uint(" + element + ")";
+            default: return element;
+            }
+        }
+
+        std::string toStorage(DType type, const std::string& value) {
+            switch (type) {
+            case DType::float16: return "float16_t(" + value + ")";
+            case DType::bfloat16:
+                usesBFloat = true;
+                return "uint16_t(hf_bfloat(" + value + "))";
+            case DType::uint8: return "uint8_t(" + value + ")";
+            default: return value;
+            }
+        }
+
+        static std::string wrapByte(DType type, const std::string& value) {
+            return type == DType::uint8 ? "((" + value + ") & 255u)" : value;
         }
 
         std::string push(uint32_t word) {
@@ -1356,19 +1407,26 @@ struct Program::Impl {
             }
         }
 
-        static std::string castCode(const std::string& x, DType from, DType to) {
+        std::string castCode(const std::string& x, DType from, DType to) {
             const auto source = numOf(from), target = numOf(to);
-            std::string value;
+            if (to == DType::uint8) {
+                if (source == Num::real)
+                    return "(isnan(" + x + ") ? 0u : uint(clamp(" + x + ", 0.0, 255.0)))";
+                return wrapByte(to, "uint(" + x + ")");
+            }
             if (source == Num::real && target == Num::sint)
                 return "(isnan(" + x + ") ? 0 : int(clamp(" + x + ", -2147483648.0, 2147483520.0)))";
             if (source == Num::real && target == Num::uint)
                 return "(isnan(" + x + ") ? 0u : uint(clamp(" + x + ", 0.0, 4294967040.0)))";
-            if (target == Num::real)
-                value = source == Num::real ? x : "float(" + x + ")";
-            else
+            if (target != Num::real)
                 return std::string(computeType(to)) + "(" + x + ")";
+            const auto value = source == Num::real ? x : "float(" + x + ")";
             if (to == DType::float16)
                 return "unpackHalf2x16(packHalf2x16(vec2(" + value + ", 0.0))).x";
+            if (to == DType::bfloat16) {
+                usesBFloat = true;
+                return "uintBitsToFloat(hf_bfloat(" + value + ") << 16u)";
+            }
             return value;
         }
 
@@ -1392,7 +1450,7 @@ struct Program::Impl {
                     assign(literal(uint32_t(step.value)));
                 break;
             case Kind::literal:
-                assign(load(step.scratchSlot, step.type, index));
+                assign(load(step.scratchSlot, scratchType(step.type), index));
                 break;
             case Kind::parameter:
                 assign("uintBitsToFloat(" + push(program.inputs[step.a].pushOffset) + ")");
@@ -1430,7 +1488,7 @@ struct Program::Impl {
             case Kind::binary: {
                 const auto a = emit(step.a, broadcastIndex(index, step.layout, at(step.a).layout), scope);
                 const auto b = emit(step.b, broadcastIndex(index, step.layout, at(step.b).layout), scope);
-                assign(binaryCode(step.op, numOf(at(step.a).type), a, b));
+                assign(wrapByte(step.type, binaryCode(step.op, numOf(at(step.a).type), a, b)));
                 break;
             }
             case Kind::choose: {
@@ -1517,6 +1575,8 @@ struct Program::Impl {
                     line(scope, result + " = sqrt(" + result + ");");
                 else if (step.op == Op::mean)
                     line(scope, result + " /= float(" + n + ");");
+                else if (step.type == DType::uint8 && step.op == Op::sum)
+                    line(scope, result + " &= 255u;");
                 break;
             }
             case Kind::contract: {
@@ -1586,7 +1646,7 @@ struct Program::Impl {
             }
             case Kind::scatterSum:
             case Kind::materialize:
-                assign(load(step.scratchSlot, scratchType(step.type), index));
+                assign(wrapByte(step.type, load(step.scratchSlot, scratchType(step.type), index)));
                 break;
             }
             scope.values.emplace(std::move(key), result);
@@ -1603,8 +1663,15 @@ struct Program::Impl {
             std::ostringstream glsl;
             glsl.imbue(std::locale::classic());
             glsl << "#version 450\n";
-            if (std::ranges::any_of(bindings, [](const auto& entry) { return entry.second.type == DType::float16; }))
+            const auto needsStorage = [&](size_t bytes) {
+                return std::ranges::any_of(bindings, [bytes](const auto& entry) {
+                    return dtype_size(entry.second.type) == bytes;
+                });
+            };
+            if (needsStorage(2))
                 glsl << "#extension GL_EXT_shader_16bit_storage : require\n";
+            if (needsStorage(1))
+                glsl << "#extension GL_EXT_shader_8bit_storage : require\n";
             glsl << "layout(local_size_x = " << workgroupSize << ") in;\n";
             for (const auto& [slot, binding] : bindings) {
                 glsl << "layout(std430, binding = " << stage.bindings.size() << ") ";
@@ -1629,6 +1696,12 @@ struct Program::Impl {
                         "    if (a >= 0.0 || isnan(a)) return m;\n"
                         "    if (floor(b) != b) return uintBitsToFloat(0x7fc00000u);\n"
                         "    return mod(b, 2.0) == 1.0 ? -m : m;\n"
+                        "}\n";
+            if (usesBFloat)
+                glsl << "uint hf_bfloat(float value) {\n"
+                        "    uint bits = floatBitsToUint(value);\n"
+                        "    if ((bits & 0x7fffffffu) > 0x7f800000u) return (bits >> 16u) | 0x40u;\n"
+                        "    return (bits + 0x7fffu + ((bits >> 16u) & 1u)) >> 16u;\n"
                         "}\n";
             glsl << "void main() {\n";
             if (simple) {
@@ -1686,7 +1759,7 @@ struct Program::Impl {
             scatter.line(loop, "old = previous;");
             scatter.line(scope, "}");
         } else {
-            scatter.line(scope, "atomicAdd(" + scatter.buffer(step.scratchSlot, step.type, ComputeAccess::readWrite) +
+            scatter.line(scope, "atomicAdd(" + scatter.buffer(step.scratchSlot, storage, ComputeAccess::readWrite) +
                                 target + ", " + value + ");");
         }
         stages.push_back(scatter.finish(instructions[step.b].layout));
@@ -1731,7 +1804,7 @@ struct Program::Impl {
                 auto* storage = resources->allocateBuffer(bytes.size(), BufferUsageFlag::Storage | BufferUsageFlag::Writable);
                 storage->setData(0, reinterpret_cast<const char*>(bytes.data()), bytes.size());
                 step.scratchSlot = inputBuffers + outputs.size() + scratch.size();
-                scratch.push_back({step.layout, dtype_size(step.type), {storage, 0, bytes.size()}});
+                scratch.push_back({step.layout, sizeof(uint32_t), {storage, 0, bytes.size()}});
             } else if (step.kind == Kind::scatterSum) {
                 emitScatterStages(step);
             } else if (step.kind == Kind::materialize) {
@@ -1772,8 +1845,7 @@ struct Program::Impl {
                 const auto type = instructions[id].type;
                 auto buffer = emitter.buffer(inputBuffers + output, type, ComputeAccess::write);
                 auto store = [&](const std::string& index, const std::string& value) {
-                    emitter.line(scope, buffer + "[" + index + "] = " +
-                                        (type == DType::float16 ? "float16_t(" + value + ")" : value) + ";");
+                    emitter.line(scope, buffer + "[" + index + "] = " + emitter.toStorage(type, value) + ";");
                 };
                 if (!rows[output]) {
                     store("i", emitter.emit(id, "i", scope));
@@ -1953,7 +2025,11 @@ Program Program::make(ResourceGroup& resources, std::span<const Expr> inputs, st
     auto program = std::make_shared<Impl>();
     std::unordered_map<const ExprNode*, size_t> arguments, values;
     std::unordered_set<std::string> names;
-    bool halfStorage = false;
+    bool storage8 = false, storage16 = false;
+    auto requireStorage = [&](DType type) {
+        storage8 |= dtype_size(type) == 1;
+        storage16 |= dtype_size(type) == 2;
+    };
     for (const auto& input : inputs) {
         const auto& node = *of(input);
         if (node.kind != Kind::input && node.kind != Kind::parameter)
@@ -1966,7 +2042,7 @@ Program Program::make(ResourceGroup& resources, std::span<const Expr> inputs, st
         if (node.kind == Kind::input) {
             arg.buffer = program->inputBuffers++;
             program->pushWords += node.shape.size();
-            halfStorage |= node.type == DType::float16;
+            requireStorage(node.type);
             program->addSymbols(node.shape);
         } else {
             ++program->pushWords;
@@ -1975,12 +2051,14 @@ Program Program::make(ResourceGroup& resources, std::span<const Expr> inputs, st
     }
     for (const auto& output : outputs) {
         program->outputs.push_back(program->lower(*of(output), values, arguments));
-        halfStorage |= output.dtype() == DType::float16;
+        requireStorage(output.dtype());
     }
-    if (halfStorage) {
-        auto* device = dynamic_cast<IVulkanDevice*>(resources.ownerDevice());
-        if (device && !device->features.storageBuffer16BitAccess)
-            throw feature_not_available("float16 tensor programs need 16-bit storage buffer access",
+    if (auto* device = dynamic_cast<IVulkanDevice*>(resources.ownerDevice())) {
+        if (storage16 && !device->features.storageBuffer16BitAccess)
+            throw feature_not_available("float16 and bfloat16 buffers need 16-bit storage buffer access",
+                                        VK_ERROR_FEATURE_NOT_PRESENT);
+        if (storage8 && !device->features.storageBuffer8BitAccess)
+            throw feature_not_available("uint8 buffers need 8-bit storage buffer access",
                                         VK_ERROR_FEATURE_NOT_PRESENT);
     }
     program->emitStages(resources);
@@ -2073,18 +2151,20 @@ uint32_t castWord(uint32_t word, DType from, DType to) {
     if (source == Num::real) {
         const auto x = asFloat(word);
         if (target == Num::real)
-            return fromFloat(to == DType::float16 ? roundHalf(x) : x);
+            return fromFloat(roundFloat(x, to));
         if (std::isnan(x))
             return 0;
+        if (to == DType::uint8)
+            return uint32_t(std::clamp(x, 0.f, 255.f));
         if (target == Num::sint)
             return std::bit_cast<uint32_t>(int32_t(std::clamp(x, -2147483648.f, 2147483520.f)));
         return uint32_t(std::clamp(x, 0.f, 4294967040.f));
     }
     if (target == Num::real) {
         const auto x = source == Num::sint ? float(asInt(word)) : float(word);
-        return fromFloat(to == DType::float16 ? roundHalf(x) : x);
+        return fromFloat(roundFloat(x, to));
     }
-    return word;
+    return to == DType::uint8 ? word & 255u : word;
 }
 
 bool nonzero(uint32_t word, DType type) {
@@ -2111,7 +2191,8 @@ std::vector<HostResult> Program::evaluateTyped(std::span<const HostArgument> arg
                 throw std::invalid_argument("tensor program expected a scalar");
             continue;
         }
-        const bool matches = input.type == DType::uint32 ? std::holds_alternative<std::span<const uint32_t>>(args[i])
+        const bool matches = input.type == DType::uint8 ? std::holds_alternative<std::span<const uint8_t>>(args[i])
+                           : input.type == DType::uint32 ? std::holds_alternative<std::span<const uint32_t>>(args[i])
                            : input.type == DType::int32 ? std::holds_alternative<std::span<const int32_t>>(args[i])
                            : std::holds_alternative<std::span<const float>>(args[i]);
         if (!matches)
@@ -2156,14 +2237,16 @@ std::vector<HostResult> Program::evaluateTyped(std::span<const HostArgument> arg
             out[0] = fromFloat(float(resolvedExtent(step.axis)));
             break;
         case Kind::input:
-            if (step.type == DType::uint32)
+            if (step.type == DType::uint8)
+                std::ranges::copy(std::get<std::span<const uint8_t>>(args[step.a]), out.begin());
+            else if (step.type == DType::uint32)
                 std::ranges::copy(std::get<std::span<const uint32_t>>(args[step.a]), out.begin());
             else if (step.type == DType::int32)
                 std::ranges::transform(std::get<std::span<const int32_t>>(args[step.a]), out.begin(),
                                        [](int32_t x) { return std::bit_cast<uint32_t>(x); });
             else
                 std::ranges::transform(std::get<std::span<const float>>(args[step.a]), out.begin(), [&](float x) {
-                    return fromFloat(step.type == DType::float16 ? roundHalf(x) : x);
+                    return fromFloat(roundFloat(x, step.type));
                 });
             break;
         case Kind::unary:
@@ -2172,9 +2255,10 @@ std::vector<HostResult> Program::evaluateTyped(std::span<const HostArgument> arg
             break;
         case Kind::binary: {
             const auto num = numOf(impl->instructions[step.a].type);
+            const auto mask = step.type == DType::uint8 ? 255u : ~0u;
             for (uint32_t i = 0; i < out.size(); ++i)
                 out[i] = binaryWord(step.op, num, values[step.a][broadcastIndex(i, layout, layouts[step.a])],
-                                    values[step.b][broadcastIndex(i, layout, layouts[step.b])]);
+                                    values[step.b][broadcastIndex(i, layout, layouts[step.b])]) & mask;
             break;
         }
         case Kind::choose: {
@@ -2267,7 +2351,7 @@ std::vector<HostResult> Program::evaluateTyped(std::span<const HostArgument> arg
                     accumulator = fromFloat(std::sqrt(asFloat(accumulator)));
                 else if (step.op == Op::mean)
                     accumulator = fromFloat(asFloat(accumulator) / float(n));
-                out[i] = accumulator;
+                out[i] = step.type == DType::uint8 ? accumulator & 255u : accumulator;
             }
             break;
         }
@@ -2316,12 +2400,13 @@ std::vector<HostResult> Program::evaluateTyped(std::span<const HostArgument> arg
         }
         case Kind::scatterSum: {
             const auto num = numOf(step.type);
+            const auto mask = step.type == DType::uint8 ? 255u : ~0u;
             const auto width = layout.strides.front();
             for (uint32_t i = 0; i < values[step.b].size(); ++i) {
                 auto row = values[step.a][i / width];
                 if (row < layout.shape.front()) {
                     auto& accumulator = out[row * width + i % width];
-                    accumulator = binaryWord(Op::add, num, accumulator, values[step.b][i]);
+                    accumulator = binaryWord(Op::add, num, accumulator, values[step.b][i]) & mask;
                 }
             }
             break;
@@ -2332,7 +2417,9 @@ std::vector<HostResult> Program::evaluateTyped(std::span<const HostArgument> arg
     std::vector<HostResult> result;
     for (auto id : impl->outputs) {
         const auto type = impl->instructions[id].type;
-        if (type == DType::uint32) {
+        if (type == DType::uint8) {
+            result.emplace_back(std::vector<uint8_t>(values[id].begin(), values[id].end()));
+        } else if (type == DType::uint32) {
             result.emplace_back(values[id]);
         } else if (type == DType::int32) {
             std::vector<int32_t> output(values[id].size());
@@ -2341,7 +2428,7 @@ std::vector<HostResult> Program::evaluateTyped(std::span<const HostArgument> arg
         } else {
             std::vector<float> output(values[id].size());
             std::ranges::transform(values[id], output.begin(), [&](uint32_t word) {
-                return type == DType::float16 ? roundHalf(asFloat(word)) : asFloat(word);
+                return roundFloat(asFloat(word), type);
             });
             result.emplace_back(std::move(output));
         }
@@ -2640,7 +2727,7 @@ void Sequence::appendIf(const TensorView& condition, const Sequence& body) {
 
 void Sequence::appendWhile(const TensorView& condition, const Sequence& body, uint32_t maxIterations) {
     condition.requireFrame(nullptr);
-    if (condition.dtype() == DType::float16)
+    if (dtype_size(condition.dtype()) != sizeof(uint32_t))
         throw std::invalid_argument("sequence conditions must be float32, int32 or uint32");
     auto* buffer = dynamic_cast<IBuffer*>(condition.region().buffer);
     if (!buffer || !buffer->usage().has(BufferUsageFlag::Storage))

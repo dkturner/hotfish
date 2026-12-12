@@ -15,9 +15,9 @@ GPU work on the same device uses the declared buffer accesses to resolve
 dependencies automatically. `record()` closes the active render pass and
 records compute inside the frame. A `Sequence` runs multiple programs in order.
 
-Elements are float16, float32, int32, or uint32. Float16 is stored at half
-precision and computed in float32. Use `cast()` to combine integers with
-floats, or int32 with uint32. Besides arithmetic, programs support `exp()`,
+Elements are uint8, int32, uint32, float16, bfloat16, or float32. Use
+`cast()` to combine operands of different integer types or to mix
+integers and floats. Besides arithmetic, programs support `exp()`,
 `log()`, `sin()`, `cos()`, `tanh()`, `abs()`, `pow()`, `where()`, and
 comparisons; `sum()`, `mean()`, `amax()`, `amin()`, and `norm()` reductions;
 `reshape()`, `permute()`, and `transpose()`; and `matmul()` and `einsum()`
@@ -31,6 +31,30 @@ extent with the same name must agree within one run.
 
    points = tensor.input("points", ("n", 3))
    program = tensor.compile(device, [points], [tensor.mean(points, axis=0)])
+
+Byte and reduced-precision tensors
+----------------------------------
+
+Each `uint8` element occupies one byte. Byte arithmetic and sums wrap
+modulo 256. Casting from a floating type to `uint8` truncates toward zero,
+clamps to the range 0–255, and maps NaN to zero. Casting from another
+integer type keeps the low eight bits. Cast pixels to float32 before
+normalizing or computing an average.
+
+.. code-block:: python
+
+   import hotfish
+   from hotfish import tensor
+
+   pixels = tensor.input("pixels", (240, 320, 3), dtype=hotfish.uint8)
+   rgb = tensor.cast(pixels, hotfish.float32) / 255.0
+   preprocess = tensor.compile(device, [pixels], [rgb])
+
+Float16 and bfloat16 each occupy two bytes. Calculations use float32.
+Bfloat16 rounds to nearest with ties to even when stored or cast from
+another type. Mixing bfloat16 with another floating-point tensor dtype
+produces float32. Narrow buffers require Vulkan 8-bit or 16-bit storage
+buffer access for their respective widths.
 
 Conditional and iterative sequences
 -----------------------------------
@@ -73,9 +97,11 @@ PyTorch and TensorFlow
 `as_torch()` and `as_tensorflow()` compile the same forward and backward
 expressions into callables for PyTorch autograd and TensorFlow `GradientTape`.
 Inputs have the declared shapes and types. A named extent accepts any size,
-and TensorFlow sees it as `None`. Outputs and differentiated inputs can be
-float16 or float32. Pass a scalar parameter as a float32 scalar tensor. A callable returns one tensor for a single output and
-a tuple for multiple outputs. Vulkan does the computation. The default bridge
+and TensorFlow sees it as `None`. Floating tensors of type float16,
+bfloat16, or float32 participate in differentiation. Integer tensor inputs
+and results can be passed through the same callable. Pass a scalar parameter
+as a float32 scalar tensor. The callable returns a tensor for a single output
+and a tuple for multiple outputs. Vulkan does the computation. The default bridge
 copies through host-visible storage. Both adapters expose first-order gradients.
 TensorFlow supports eager execution and process-local `tf.function` execution.
 

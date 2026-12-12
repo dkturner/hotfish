@@ -10,7 +10,7 @@ from .._hotfish.tensor import Tensor, TensorView, _storage_buffer_alignment
 
 _device_locks = WeakKeyDictionary()
 _device_locks_guard = Lock()
-_item_bytes = {"float16": 2, "float32": 4, "int32": 4, "uint32": 4}
+_item_bytes = {"float16": 2, "bfloat16": 2, "float32": 4, "uint8": 1, "int32": 4, "uint32": 4}
 
 
 def item_bytes(dtype):
@@ -95,10 +95,15 @@ def check_layout(value, shape, dtype):
 class HostTransfer:
     cuda_shared = False
 
+    @staticmethod
+    def host_dtype(dtype):
+        # NumPy carries the exact bfloat16 bits in a standard 16-bit dtype.
+        return "int16" if dtype.name == "bfloat16" else dtype.name
+
     def write(self, storage, value):
         import numpy as np
 
-        check_layout(value, storage.logical_shape, np.dtype(storage.dtype.name))
+        check_layout(value, storage.logical_shape, np.dtype(self.host_dtype(storage.dtype)))
         if storage.steps is not None and storage.pitch != storage.width:
             array = np.zeros((storage.steps, storage.pitch), dtype=value.dtype)
             array[:, :storage.width] = value.reshape((storage.steps, storage.width))
@@ -110,7 +115,7 @@ class HostTransfer:
         import numpy as np
 
         data = storage.view.buffer.get_data(0, storage.view.byte_size)
-        array = np.frombuffer(data, dtype=storage.dtype.name).reshape(storage.view.shape)
+        array = np.frombuffer(data, dtype=self.host_dtype(storage.dtype)).reshape(storage.view.shape)
         return storage.unpack(array).copy()
 
 
@@ -167,18 +172,31 @@ class TensorFlowTransfer:
         return value
 
 
-def torch_inputs(transfer, values):
+def torch_inputs(transfer, values, specs=None):
     if not values or any(value.device != values[0].device for value in values):
         raise ValueError("Hotfish PyTorch arguments must be on one device")
     if transfer.cuda_shared:
         return values
-    return tuple(value.detach().cpu().numpy() for value in values)
+    import torch
+
+    if specs is not None:
+        for value, (_, dtype) in zip(values, specs):
+            expected = getattr(torch, dtype.name)
+            if value.dtype != expected:
+                raise ValueError(f"expected Hotfish tensor with dtype {expected}")
+    host = [value.detach().cpu() for value in values]
+    return tuple((value.contiguous().view(torch.int16) if value.dtype == torch.bfloat16 else value).numpy()
+                 for value in host)
 
 
-def torch_outputs(transfer, values, device, torch):
+def torch_outputs(transfer, values, device, torch, specs=None):
     if transfer.cuda_shared:
         return tuple(values)
-    return tuple(torch.from_numpy(value).to(device) for value in values)
+    host = tuple(torch.from_numpy(value) for value in values)
+    if specs is not None:
+        host = tuple(value.view(torch.bfloat16) if dtype.name == "bfloat16" else value
+                     for value, (_, dtype) in zip(host, specs))
+    return tuple(value.to(device) for value in host)
 
 
 def tensorflow_call(tf, transfer, callback, args, outputs):
@@ -190,10 +208,15 @@ def tensorflow_call(tf, transfer, callback, args, outputs):
             with tf.device(transfer.device):
                 results = tf.py_function(callback, args, dtypes)
     else:
-        results = tf.numpy_function(callback, args, dtypes)
+        args = [tf.bitcast(arg, tf.int16) if arg.dtype == tf.bfloat16 else arg for arg in args]
+        raw_dtypes = [tf.int16 if dtype == tf.bfloat16 else dtype for dtype in dtypes]
+        results = tf.numpy_function(callback, args, raw_dtypes)
     if not isinstance(results, (list, tuple)):
         # TensorFlow returns a bare tensor rather than a list when there is one output.
         results = (results,)
+    if not transfer.cuda_shared:
+        results = tuple(tf.bitcast(result, dtype) if dtype == tf.bfloat16 else result
+                        for result, dtype in zip(results, dtypes))
     for result, (shape, _) in zip(results, outputs):
         result.set_shape(static_shape(shape))
     return tuple(results)

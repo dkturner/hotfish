@@ -8,7 +8,8 @@ from .._hotfish.tensor import _cuda_allocator_library, _find_cuda_allocation, _i
 
 _allocator = None
 _allocator_lock = Lock()
-_torch_dtypes = {"float16": DType.float16, "float32": DType.float32, "int32": DType.int32, "uint32": DType.uint32}
+_torch_dtypes = {name: getattr(DType, name)
+                 for name in ("float16", "bfloat16", "float32", "uint8", "int32", "uint32")}
 
 
 def _torch_allocator(torch):
