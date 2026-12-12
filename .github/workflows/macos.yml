@@ -1,7 +1,7 @@
 # Copyright (c) 2026 David Turner
 # SPDX-License-Identifier: Apache-2.0
 
-name: macOS wheels with MoltenVK
+name: Diagnose offscreen rendering on macOS
 
 on:
   push:
@@ -38,21 +38,11 @@ jobs:
       - name: Install build and test dependencies
         run: |
           brew install expat nlohmann-json
-          python -m pip install 'cmake>=3.28,<4' delocate 'twine>=6,<7' packaging
-      - name: Check release version
-        id: release
-        run: |
-          version_args=()
-          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
-            version_args=(--tag "$GITHUB_REF_NAME")
-          fi
-          version=$(python tests/release_checks.py version "${version_args[@]}")
-          printf 'HOTFISH_RELEASE_VERSION=%s\n' "$version" >> "$GITHUB_ENV"
-          python -c 'import sys; print(f"abi=cp{sys.version_info.major}{sys.version_info.minor}")' >> "$GITHUB_OUTPUT"
+          python -m pip install 'cmake>=3.28,<4'
       - name: Install the LunarG Vulkan SDK
         run: |
-          sdk_version=1.4.363.1
-          sdk_sha256=a65c707cf0a32bf8c2ca6b9af1985b7af61dbadfc19b352dae51a323f3a547a6
+          sdk_version=1.4.350.1
+          sdk_sha256=2079f1fea64814be86b562903c0d06dae63f2bda0e692839915f3ac5b3ab496b
           sdk_dir="$RUNNER_TEMP/vulkan-sdk"
           mkdir -p "$sdk_dir"
           cd "$sdk_dir"
@@ -71,13 +61,12 @@ jobs:
       - name: Build Hotfish
         if: matrix.python == '3.12'
         run: |
-          python -m pip install numpy
           native="$RUNNER_TEMP/native-tests"
           cmake -S . -B "$native" -G Ninja -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_PREFIX_PATH="$(brew --prefix expat);$(brew --prefix nlohmann-json)" \
             -DCMAKE_DISABLE_FIND_PACKAGE_Doxygen=ON -DHOTFISH_ENABLE_CUDA=OFF \
             -DHOTFISH_BUILD_DOC=OFF -DPython3_EXECUTABLE="$(command -v python)"
-          cmake --build "$native"
+          cmake --build "$native" --target _hotfish
       - name: Test Hotfish with MoltenVK
         id: native-tests
         if: matrix.python == '3.12'
@@ -86,36 +75,5 @@ jobs:
           export VK_DRIVER_FILES="$VULKAN_SDK/share/vulkan/icd.d/MoltenVK_icd.json"
           export VK_ADD_LAYER_PATH="$VULKAN_SDK/share/vulkan/explicit_layer.d"
           vulkaninfo --summary
-          PYTHONPATH="$RUNNER_TEMP/native-tests/python" python -X faulthandler tests/render_probe.py
-          python tests/release_checks.py ctest "$RUNNER_TEMP/native-tests"
-      - name: Capture a geometry crash backtrace
-        if: failure() && steps.native-tests.outcome == 'failure'
-        run: |
-          native="$RUNNER_TEMP/native-tests"
-          failed_tests="$native/Testing/Temporary/LastTestsFailed.log"
-          if [[ -f "$failed_tests" ]] && grep -q ':geometry_tests$' "$failed_tests"; then
-            lldb --batch --one-line run --one-line-on-crash 'thread backtrace all' \
-              -- "$native/tests/geometry_tests"
-          fi
-      - name: Build and repair the Python wheel
-        run: |
-          export DYLD_LIBRARY_PATH="$VULKAN_SDK/lib"
-          python -m pip wheel --no-deps --wheel-dir "$RUNNER_TEMP/raw-wheel" \
-            --config-settings "cmake.define.CMAKE_PREFIX_PATH=$(brew --prefix expat);$(brew --prefix nlohmann-json)" \
-            --config-settings cmake.define.CMAKE_DISABLE_FIND_PACKAGE_Doxygen=ON \
-            --config-settings cmake.define.HOTFISH_BUNDLE_MOLTENVK=ON .
-          delocate-wheel --require-archs arm64 -w "$RUNNER_TEMP/dist-wheel" "$RUNNER_TEMP"/raw-wheel/*.whl
-          python -m twine check --strict "$RUNNER_TEMP"/dist-wheel/*.whl
-      - name: Test the installed wheel with its bundled runtime
-        run: |
-          mv "$VULKAN_SDK" "$VULKAN_SDK.wheel-test"
-          unset VULKAN_SDK DYLD_LIBRARY_PATH VK_DRIVER_FILES VK_ICD_FILENAMES VK_ADD_DRIVER_FILES
-          python -m venv "$RUNNER_TEMP/wheel-env"
-          installed="$RUNNER_TEMP/wheel-env/bin/python"
-          "$installed" -m pip install --no-index --no-deps "$RUNNER_TEMP"/dist-wheel/*.whl
-          "$installed" -I -B tests/release_checks.py wheel --version "$HOTFISH_RELEASE_VERSION"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: hotfish-${{ steps.release.outputs.abi }}-macos-arm64
-          path: ${{ runner.temp }}/dist-wheel/*.whl
-          if-no-files-found: error
+          export PYTHONPATH="$RUNNER_TEMP/native-tests/python"
+          python -X faulthandler tests/render_probe.py

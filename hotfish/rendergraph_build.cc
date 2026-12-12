@@ -5,6 +5,7 @@
 #include <deque>
 #include <limits>
 #include "rendergraph_build.hpp"
+#include <cstdlib>
 #include <hotfish/tensor.hpp>
 #include "debug.hpp"
 
@@ -377,7 +378,16 @@ struct RenderGraphBuilder::impl {
         auto fragment = device ? _fallbackSceneShader(teq, *device, g->images.size(), ShaderType::fragment,
                                                        {.gbuffer = deferred, .shadowBase = g->shadowBase})
                                : std::nullopt;
-        pb->vertexShader(vertex ? *vertex : teq.shader(ShaderType::vertex));
+        const std::string_view probe = std::getenv("HOTFISH_RENDER_PROBE") ? std::getenv("HOTFISH_RENDER_PROBE") : "";
+        if (probe == "clip-space") {
+            pb->vertexShader("#version 450\n"
+                             "layout(location=0) in vec3 position;\n"
+                             "void main() { gl_Position = vec4(position.xy * 0.5, 0.5, 1); }\n");
+        } else {
+            pb->vertexShader(vertex ? *vertex : teq.shader(ShaderType::vertex));
+        }
+        if (probe == "no-depth")
+            pb->depthTest(false);
         pb->fragmentShader(fragment ? *fragment : teq.shader(ShaderType::fragment));
         auto dsb = g->rg->addDescriptorSet();
         const auto& ma = build.mas[&teq];

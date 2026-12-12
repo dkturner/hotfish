@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <functional>
 #include <mutex>
 #include <optional>
@@ -10,6 +11,11 @@
 #include <utility>
 
 #include "rendergraph.hpp"
+
+static bool renderProbe(std::string_view mode) {
+    const char* enabled = std::getenv("HOTFISH_RENDER_PROBE");
+    return enabled && mode == enabled;
+}
 
 static const glm::mat4 OpenGLToVulkan(1.0f,  0.0f, 0.0f, 0.0f,
                                       0.0f, -1.0f, 0.0f, 0.0f,
@@ -109,7 +115,7 @@ std::vector<BufferRegion> createBufferStorage(ResourceGroup* rg, std::size_t siz
     int n;
     switch (model) {
         case BufferUpdateModel::Static:
-            result.emplace_back(rg->allocateBuffer(size, usage), 0, size);
+            result.emplace_back(rg->allocateBuffer(size, renderProbe("host-buffers") ? usage | BufferUsageFlag::Shared : usage), 0, size);
             return result;
         case BufferUpdateModel::FrameSync:
             n = rg->ownerDevice()->frameSlotCount();
@@ -151,7 +157,7 @@ void RenderResources::createBufferGroup(int grp, int n, const std::vector<std::s
 void RenderResources::initBufferGroup(int grp, const std::vector<StreamPtr>& streams) {
     auto& bg = bufgroups[grp];
     auto* buffer = bg.sets[0]->buffer;
-    if (bg.model == BufferUpdateModel::Static) {
+    if (bg.model == BufferUpdateModel::Static && !renderProbe("packed-upload")) {
         buffer->setData(streams.begin(), streams.end());
         return;
     }
@@ -590,7 +596,10 @@ void RenderResources::drawItem(DrawContext* dc, DrawState& state, const DrawItem
     }
     state.constants.model = model;
     state.constants.materialIndex = item.materialIndex;
-    dc->pushConstants(state.constants);
+    if (renderProbe("full-push"))
+        dc->pushConstants(DefaultPushConstants{state.constants, -1, -1});
+    else
+        dc->pushConstants(state.constants);
     if (item.mesh == DrawItem::horizon) {
         dc->drawVertices(3);
         return;
@@ -608,6 +617,22 @@ void RenderResources::drawItem(DrawContext* dc, DrawState& state, const DrawItem
             dc->vertexBuffers(0, vertexRegions.data(), vertexRegions.size());
         dc->indexBuffer(region(mesh.indexBuffer, bufset), mesh.indexDType);
         state.boundMesh = item.mesh;
+    }
+    if (renderProbe("trace")) {
+        std::cerr << "Scene draw " << mesh.indexCount << " indices, "
+                  << vertexRegions.size() << " vertex regions, topology "
+                  << int(mesh.topology) << '\n';
+        for (const auto& region : vertexRegions)
+            std::cerr << "vertex offset " << region.byteOffset << ", size " << region.byteSize << '\n';
+        auto print = [](const char* label, const glm::mat4& matrix) {
+            std::cerr << label;
+            for (const float f : std::span(glm::value_ptr(matrix), 16))
+                std::cerr << ' ' << f;
+            std::cerr << '\n';
+        };
+        print("Model", model);
+        print("View", uniforms.view);
+        print("Projection", uniforms.proj);
     }
     dc->drawIndices(mesh.indexCount);
 }

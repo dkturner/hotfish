@@ -1,3 +1,4 @@
+import os
 import struct
 import sys
 
@@ -117,14 +118,16 @@ for name, settings in [
 ]:
     direct_draw(name, **settings)
 
-scene = pyscene.Scene()
-mesh = scene.add_triangle_mesh([(-1, -1, 0), (1, -1, 0), (0, 1, 0)], [(0, 1, 2)])
-shader = pyscene.ShaderGraph()
-shader.fragment((1, 0, 0, 1))
-material = scene.add_technique(shader).create_material()
-node = scene.add_apply().set(material).then(mesh)
-graph, drawable = scene.create_drawables(holder, [node], holder.add_render_pass(image))
-graph.camera((0, 0, 4), (0, 0, 0), (0, 1, 0))
-with direct.DrawScope(device) as frame:
-    drawable.draw(frame)
-    report("scene graph", frame)
+for mode in ("trace", "full-push", "packed-upload", "host-buffers", "clip-space", "no-depth"):
+    os.environ["HOTFISH_RENDER_PROBE"] = mode
+    scene = pyscene.Scene()
+    mesh = scene.add_triangle_mesh([(-1, -1, 0), (1, -1, 0), (0, 1, 0)], [(0, 1, 2)])
+    shader = pyscene.ShaderGraph()
+    shader.fragment((1, 0, 0, 1))
+    material = scene.add_technique(shader).create_material()
+    node = scene.add_apply().set(material).then(mesh)
+    graph, drawable = scene.create_drawables(holder, [node], holder.add_render_pass(image))
+    graph.camera((0, 0, 4), (0, 0, 0), (0, 1, 0))
+    with direct.DrawScope(device) as frame:
+        drawable.draw(frame)
+        report("scene graph " + mode, frame)
