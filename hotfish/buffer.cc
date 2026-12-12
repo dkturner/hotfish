@@ -5,7 +5,6 @@
 #include "common.hpp"
 #include <atomic>
 #include <cstring>
-#include <cstdlib>
 
 #include "debug.hpp"
 
@@ -199,13 +198,22 @@ public:
         }
         VmaAllocationCreateInfo allocInfo {};
         allocInfo.usage = VMA_MEMORY_USAGE_AUTO;
-        if (std::getenv("HOTFISH_RENDER_DEDICATED"))
-            allocInfo.flags = VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT;
         if (usage.shared()) {
-            allocInfo.flags |=
+            allocInfo.flags =
                 VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT |
                 VMA_ALLOCATION_CREATE_MAPPED_BIT;
             allocInfo.preferredFlags = VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+        }
+        if ((bufferInfo.usage & ~VK_BUFFER_USAGE_TRANSFER_DST_BIT) == VK_BUFFER_USAGE_INDEX_BUFFER_BIT) {
+            VkPhysicalDeviceDriverProperties driver{.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
+            VkPhysicalDeviceProperties2 properties{
+                .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2,
+                .pNext = &driver,
+            };
+            vkGetPhysicalDeviceProperties2(device->vkPhysicalDevice(), &properties);
+            // MoltenVK can drop indexed draws when the index buffer is suballocated.
+            if (driver.driverID == VK_DRIVER_ID_MOLTENVK)
+                allocInfo.flags |= VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT;
         }
         VmaAllocationInfo resultInfo;
         // CPU tensor consumers can require SIMD-aligned host storage.
