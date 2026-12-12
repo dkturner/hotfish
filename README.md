@@ -90,6 +90,27 @@ sudo apt-get install -y \
 
 For Python bindings built with Ubuntu's `python3`, also install `python3-dev`. Hotfish builds against the pinned `extern/pybind11` submodule.
 
+### macOS on Apple Silicon
+
+Install Xcode and its command-line tools, then install the LunarG Vulkan SDK. Set `VULKAN_SDK` to the `macOS` directory inside that installation. The GitHub Actions job runs on macOS 26 using MoltenVK from SDK 1.4.350.1. [LunarG macOS setup](https://vulkan.lunarg.com/doc/view/1.4.350.0/mac/getting_started.html)
+
+```sh
+brew install expat nlohmann-json ninja python@3.12
+python3.12 -m venv build/macos-venv
+source build/macos-venv/bin/activate
+python3 -m pip install 'cmake>=3.28,<4' numpy
+export PATH="$VULKAN_SDK/bin:$PATH"
+export DYLD_LIBRARY_PATH="$VULKAN_SDK/lib${DYLD_LIBRARY_PATH:+:$DYLD_LIBRARY_PATH}"
+export VK_DRIVER_FILES="$VULKAN_SDK/share/vulkan/icd.d/MoltenVK_icd.json"
+export VK_ADD_LAYER_PATH="$VULKAN_SDK/share/vulkan/explicit_layer.d"
+cmake -S . -B build/macos -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_PREFIX_PATH="$(brew --prefix expat);$(brew --prefix nlohmann-json)" \
+  -DCMAKE_DISABLE_FIND_PACKAGE_Doxygen=ON -DHOTFISH_BUILD_DOC=OFF \
+  -DPython3_EXECUTABLE="$(command -v python3)"
+cmake --build build/macos
+python3 tests/release_checks.py ctest build/macos
+```
+
 ### Windows x64
 
 Use the MSYS2 UCRT64 MinGW toolchain and its Vulkan, glslang, SPIRV-Tools, Expat, and nlohmann/json development packages. Run these PowerShell commands with the UCRT64 `bin` directory on `PATH`.

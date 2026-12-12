@@ -1,0 +1,68 @@
+# Copyright (c) 2026 David Turner
+# SPDX-License-Identifier: Apache-2.0
+
+name: Test macOS with LunarG Vulkan
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  macos-vulkan:
+    runs-on: macos-26
+    timeout-minutes: 45
+    env:
+      CMAKE_BUILD_PARALLEL_LEVEL: 2
+      PYTHONDONTWRITEBYTECODE: 1
+      VK_LAYER_ENABLES: VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Install build and test dependencies
+        run: |
+          brew install expat nlohmann-json
+          python -m pip install 'cmake>=3.28,<4' numpy
+      - name: Install the LunarG Vulkan SDK
+        run: |
+          sdk_version=1.4.350.1
+          sdk_sha256=2079f1fea64814be86b562903c0d06dae63f2bda0e692839915f3ac5b3ab496b
+          sdk_dir="$RUNNER_TEMP/vulkan-sdk"
+          mkdir -p "$sdk_dir"
+          cd "$sdk_dir"
+          curl -fsSL --retry 3 "https://sdk.lunarg.com/sdk/download/$sdk_version/mac/vulkan_sdk.zip" -o vulkan_sdk.zip
+          printf '%s  vulkan_sdk.zip\n' "$sdk_sha256" | shasum -a 256 -c -
+          ditto -x -k vulkan_sdk.zip .
+          installer="vulkansdk-macOS-$sdk_version"
+          "./$installer.app/Contents/MacOS/$installer" --root "$sdk_dir/$sdk_version" \
+            --accept-licenses --default-answer --confirm-command install copy_only=1
+
+          vulkan_sdk="$sdk_dir/$sdk_version/macOS"
+          test -x "$vulkan_sdk/bin/glslc"
+          test -f "$vulkan_sdk/share/vulkan/icd.d/MoltenVK_icd.json"
+          printf 'VULKAN_SDK=%s\n' "$vulkan_sdk" >> "$GITHUB_ENV"
+          printf '%s\n' "$vulkan_sdk/bin" >> "$GITHUB_PATH"
+      - name: Build Hotfish
+        run: |
+          native="$RUNNER_TEMP/native-tests"
+          cmake -S . -B "$native" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_PREFIX_PATH="$(brew --prefix expat);$(brew --prefix nlohmann-json)" \
+            -DCMAKE_DISABLE_FIND_PACKAGE_Doxygen=ON -DHOTFISH_ENABLE_CUDA=OFF \
+            -DHOTFISH_BUILD_DOC=OFF -DPython3_EXECUTABLE="$(command -v python)"
+          cmake --build "$native"
+      - name: Test Hotfish with MoltenVK
+        run: |
+          export DYLD_LIBRARY_PATH="$VULKAN_SDK/lib${DYLD_LIBRARY_PATH:+:$DYLD_LIBRARY_PATH}"
+          export VK_DRIVER_FILES="$VULKAN_SDK/share/vulkan/icd.d/MoltenVK_icd.json"
+          export VK_ADD_LAYER_PATH="$VULKAN_SDK/share/vulkan/explicit_layer.d"
+          vulkaninfo --summary
+          python tests/release_checks.py ctest "$RUNNER_TEMP/native-tests"

@@ -2,145 +2,55 @@
 # SPDX-License-Identifier: Apache-2.0
 
 if(WIN32)
-  if(MINGW)
-    set(sys_include_path "$ENV{PKG_CONFIG_SYSTEM_INCLUDE_PATH}")
-    set(sys_library_path "$ENV{PKG_CONFIG_SYSTEM_LIBRARY_PATH}")
-  else()
+  if(NOT MINGW)
     message(FATAL_ERROR "Build environment not supported - maybe update cmake/Findglslang.cmake?")
   endif()
-else()
+  set(sys_include_path "$ENV{PKG_CONFIG_SYSTEM_INCLUDE_PATH}")
+  set(sys_library_path "$ENV{PKG_CONFIG_SYSTEM_LIBRARY_PATH}")
+elseif(DEFINED ENV{VULKAN_SDK})
   set(sys_include_path "$ENV{VULKAN_SDK}/include")
   set(sys_library_path "$ENV{VULKAN_SDK}/lib")
 endif()
+
 find_path(glslang_INCLUDE_DIR NAMES glslang/build_info.h HINTS "${sys_include_path}")
-foreach(component IN ITEMS glslang GenericCodeGen MachineIndependent OGLCompiler OSDependent
-                           SPIRV SPIRV-Tools-static SPIRV-Tools-opt SPIRV-Tools-link SPIRV-Tools-reduce)
-  set(library "${component}")
-  if(component STREQUAL "SPIRV-Tools-static")
-    set(library SPIRV-Tools)
-  endif()
+
+# Recent glslang releases fold the auxiliary archives into libglslang.
+# Older releases still need the separate archives when they are present.
+set(glslang_components glslang SPIRV MachineIndependent OSDependent GenericCodeGen
+                       SPIRV-Tools-opt SPIRV-Tools)
+foreach(component IN LISTS glslang_components)
   if(MINGW)
-    # The shared builds of these dependencies also import the GCC runtime.
-    find_library(${component}_ARCHIVE NAMES "lib${library}.a" HINTS "${sys_library_path}")
-    set(${component}_LIBRARY "${${component}_ARCHIVE}")
+    # Shared libraries import the GCC runtime, which the MinGW SDK links statically.
+    set(library_name "lib${component}.a")
   else()
-    find_library(${component}_LIBRARY NAMES "${library}" HINTS "${sys_library_path}")
+    set(library_name "${component}")
   endif()
+  find_library(${component}_LIBRARY NAMES "${library_name}" HINTS "${sys_library_path}")
+  mark_as_advanced(${component}_LIBRARY)
 endforeach()
 
-set(glslang_INCLUDE_DIRS         ${glslang_INCLUDE_DIR})
-set(glslang_LIBRARIES            ${glslang_LIBRARY})
-set(GenericCodeGen_LIBRARIES     ${GenericCodeGen_LIBRARY})
-set(MachineIndependent_LIBRARIES ${MachineIndependent_LIBRARY})
-set(OGLCompiler_LIBRARIES        ${OGLCompiler_LIBRARY})
-set(OSDependent_LIBRARIES        ${OSDependent_LIBRARY})
-set(SPIRV_LIBRARIES              ${SPIRV_LIBRARY})
-set(SPIRV-Tools-static_LIBRARIES ${SPIRV-Tools-static_LIBRARY})
-set(SPIRV-Tools-opt_LIBRARIES    ${SPIRV-Tools-opt_LIBRARY})
-set(SPIRV-Tools-link_LIBRARIES   ${SPIRV-Tools-link_LIBRARY})
-set(SPIRV-Tools-reduce_LIBRARIES ${SPIRV-Tools-reduce_LIBRARY})
-
 include(FindPackageHandleStandardArgs)
-
-find_package_handle_standard_args(glslang DEFAULT_MSG glslang_LIBRARY glslang_INCLUDE_DIR)
-find_package_handle_standard_args(GenericCodeGen     REQUIRED_VARS GenericCodeGen_LIBRARY     glslang_INCLUDE_DIR NAME_MISMATCHED)
-find_package_handle_standard_args(MachineIndependent REQUIRED_VARS MachineIndependent_LIBRARY glslang_INCLUDE_DIR NAME_MISMATCHED)
-find_package_handle_standard_args(OGLCompiler        REQUIRED_VARS OGLCompiler_LIBRARY        glslang_INCLUDE_DIR NAME_MISMATCHED)
-find_package_handle_standard_args(OSDependent        REQUIRED_VARS OSDependent_LIBRARY        glslang_INCLUDE_DIR NAME_MISMATCHED)
-find_package_handle_standard_args(SPIRV              REQUIRED_VARS SPIRV_LIBRARY              glslang_INCLUDE_DIR NAME_MISMATCHED)
-find_package_handle_standard_args(SPIRV-Tools-static REQUIRED_VARS SPIRV-Tools-static_LIBRARY glslang_INCLUDE_DIR NAME_MISMATCHED)
-find_package_handle_standard_args(SPIRV-Tools-opt    REQUIRED_VARS SPIRV-Tools-static_LIBRARY glslang_INCLUDE_DIR NAME_MISMATCHED)
-find_package_handle_standard_args(SPIRV-Tools-link   REQUIRED_VARS SPIRV-Tools-static_LIBRARY glslang_INCLUDE_DIR NAME_MISMATCHED)
-find_package_handle_standard_args(SPIRV-Tools-reduce REQUIRED_VARS SPIRV-Tools-static_LIBRARY glslang_INCLUDE_DIR NAME_MISMATCHED)
-
-mark_as_advanced(glslang_INCLUDE_DIR glslang_LIBRARY)
+find_package_handle_standard_args(glslang
+  REQUIRED_VARS glslang_INCLUDE_DIR glslang_LIBRARY SPIRV-Tools-opt_LIBRARY SPIRV-Tools_LIBRARY)
+mark_as_advanced(glslang_INCLUDE_DIR)
 
 if(glslang_FOUND AND NOT TARGET glslang)
   add_library(glslang UNKNOWN IMPORTED)
   set_target_properties(glslang PROPERTIES
     IMPORTED_LOCATION "${glslang_LIBRARY}"
-    INTERFACE_INCLUDE_DIRECTORIES "${glslang_INCLUDE_DIRS}")
-endif()
+    INTERFACE_INCLUDE_DIRECTORIES "${glslang_INCLUDE_DIR}")
+  foreach(component IN ITEMS SPIRV MachineIndependent OSDependent GenericCodeGen
+                             SPIRV-Tools-opt SPIRV-Tools)
+    if(${component}_LIBRARY)
+      target_link_libraries(glslang INTERFACE "${${component}_LIBRARY}")
+    endif()
+  endforeach()
 
-if(GenericCodeGen_FOUND AND NOT TARGET GenericCodeGen)
-  add_library(GenericCodeGen UNKNOWN IMPORTED)
-  set_target_properties(GenericCodeGen PROPERTIES
-    IMPORTED_LOCATION "${GenericCodeGen_LIBRARY}"
-    INTERFACE_INCLUDE_DIRECTORIES "${glslang_INCLUDE_DIRS}")
-endif()
-
-if(MachineIndependent_FOUND AND NOT TARGET MachineIndependent)
-  add_library(MachineIndependent UNKNOWN IMPORTED)
-  set_target_properties(MachineIndependent PROPERTIES
-    IMPORTED_LOCATION "${MachineIndependent_LIBRARY}"
-    INTERFACE_INCLUDE_DIRECTORIES "${glslang_INCLUDE_DIRS}")
-endif()
-
-if(OGLCompiler_FOUND AND NOT TARGET OGLCompiler)
-  add_library(OGLCompiler UNKNOWN IMPORTED)
-  set_target_properties(OGLCompiler PROPERTIES
-    IMPORTED_LOCATION "${OGLCompiler_LIBRARY}"
-    INTERFACE_INCLUDE_DIRECTORIES "${glslang_INCLUDE_DIRS}")
-endif()
-
-if(OSDependent_FOUND AND NOT TARGET OSDependent)
-  add_library(OSDependent UNKNOWN IMPORTED)
-  set_target_properties(OSDependent PROPERTIES
-    IMPORTED_LOCATION "${OSDependent_LIBRARY}"
-    INTERFACE_INCLUDE_DIRECTORIES "${glslang_INCLUDE_DIRS}")
-endif()
-
-if(SPIRV_FOUND AND NOT TARGET SPIRV)
-  add_library(SPIRV UNKNOWN IMPORTED)
-  set_target_properties(SPIRV PROPERTIES
-    IMPORTED_LOCATION "${SPIRV_LIBRARY}"
-    INTERFACE_INCLUDE_DIRECTORIES "${glslang_INCLUDE_DIRS}")
-endif()
-
-if(SPIRV-Tools-static_FOUND AND NOT TARGET SPIRV-Tools-static)
-  add_library(SPIRV-Tools-static UNKNOWN IMPORTED)
-  set_target_properties(SPIRV-Tools-static PROPERTIES
-    IMPORTED_LOCATION "${SPIRV-Tools-static_LIBRARY}"
-    INTERFACE_INCLUDE_DIRECTORIES "${glslang_INCLUDE_DIRS}")
-endif()
-
-if(SPIRV-Tools-opt_FOUND AND NOT TARGET SPIRV-Tools-opt)
-  add_library(SPIRV-Tools-opt UNKNOWN IMPORTED)
-  set_target_properties(SPIRV-Tools-opt PROPERTIES
-    IMPORTED_LOCATION "${SPIRV-Tools-opt_LIBRARY}"
-    INTERFACE_INCLUDE_DIRECTORIES "${glslang_INCLUDE_DIRS}")
-endif()
-
-if(SPIRV-Tools-link_FOUND AND NOT TARGET SPIRV-Tools-link)
-  add_library(SPIRV-Tools-link UNKNOWN IMPORTED)
-  set_target_properties(SPIRV-Tools-link PROPERTIES
-    IMPORTED_LOCATION "${SPIRV-Tools-link_LIBRARY}"
-    INTERFACE_INCLUDE_DIRECTORIES "${glslang_INCLUDE_DIRS}")
-endif()
-
-if(SPIRV-Tools-reduce_FOUND AND NOT TARGET SPIRV-Tools-reduce)
-  add_library(SPIRV-Tools-reduce UNKNOWN IMPORTED)
-  set_target_properties(SPIRV-Tools-reduce PROPERTIES
-    IMPORTED_LOCATION "${SPIRV-Tools-reduce_LIBRARY}"
-    INTERFACE_INCLUDE_DIRECTORIES "${glslang_INCLUDE_DIRS}")
-endif()
-
-if("${CMAKE_SYSTEM_NAME}" STREQUAL "Linux")
-  find_library(LIBRT rt)
-  if(LIBRT)
-    target_link_libraries(SPIRV-Tools-static INTERFACE ${LIBRT})
+  target_link_libraries(glslang INTERFACE Threads::Threads)
+  if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    find_library(LIBRT rt)
+    if(LIBRT)
+      target_link_libraries(glslang INTERFACE "${LIBRT}")
+    endif()
   endif()
 endif()
-
-target_link_libraries(SPIRV-Tools-opt    INTERFACE SPIRV-Tools-static)
-target_link_libraries(SPIRV-Tools-reduce INTERFACE SPIRV-Tools-static SPIRV-Tools-opt)
-target_link_libraries(SPIRV-Tools-link   INTERFACE SPIRV-Tools-opt)
-
-set(THREADS_PREFER_PTHREAD_FLAG ON)
-find_package(Threads)
-target_link_libraries(OSDependent        INTERFACE Threads::Threads)
-target_link_libraries(MachineIndependent INTERFACE OSDependent GenericCodeGen)
-target_link_libraries(glslang            INTERFACE OSDependent MachineIndependent)
-
-target_link_libraries(SPIRV              INTERFACE MachineIndependent SPIRV-Tools-opt)
-

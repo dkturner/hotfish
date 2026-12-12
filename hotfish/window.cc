@@ -137,6 +137,26 @@ std::unique_ptr<hotfish::ResourceGroup> BaseResourceGroup<Base>::addResourceGrou
     return std::unique_ptr<hotfish::ResourceGroup>(rg);
 }
 
+static bool hasExtension(std::span<const VkExtensionProperties> extensions, std::string_view name) {
+    return std::ranges::any_of(extensions, [name](const auto& extension) {
+        return extension.extensionName == name;
+    });
+}
+
+// The Vulkan headers expose this name only when beta extensions are enabled.
+static constexpr const char* portabilitySubset = "VK_KHR_portability_subset";
+
+static std::vector<VkExtensionProperties> deviceExtensions(VkPhysicalDevice device) {
+    uint32_t count = 0;
+    guard_config("counting Vulkan device extensions",
+                 vkEnumerateDeviceExtensionProperties(device, nullptr, &count, nullptr));
+    std::vector<VkExtensionProperties> extensions(count);
+    guard_config("enumerating Vulkan device extensions",
+                 vkEnumerateDeviceExtensionProperties(device, nullptr, &count, extensions.data()));
+    extensions.resize(count);
+    return extensions;
+}
+
 static VkInstance createInstance(const char* title, bool validation,
                                  std::span<const char* const> extensions = {}) {
     VkApplicationInfo appInfo{};
@@ -151,8 +171,21 @@ static VkInstance createInstance(const char* title, bool validation,
     createInfo.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
     createInfo.pApplicationInfo = &appInfo;
 
-    createInfo.enabledExtensionCount = extensions.size();
-    createInfo.ppEnabledExtensionNames = extensions.data();
+    uint32_t extensionCount = 0;
+    guard_config("counting Vulkan instance extensions",
+                 vkEnumerateInstanceExtensionProperties(nullptr, &extensionCount, nullptr));
+    std::vector<VkExtensionProperties> availableExtensions(extensionCount);
+    guard_config("enumerating Vulkan instance extensions",
+                 vkEnumerateInstanceExtensionProperties(nullptr, &extensionCount, availableExtensions.data()));
+    availableExtensions.resize(extensionCount);
+
+    std::vector<const char*> enabledExtensions(extensions.begin(), extensions.end());
+    if (hasExtension(availableExtensions, VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME)) {
+        enabledExtensions.push_back(VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME);
+        createInfo.flags |= VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
+    }
+    createInfo.enabledExtensionCount = static_cast<uint32_t>(enabledExtensions.size());
+    createInfo.ppEnabledExtensionNames = enabledExtensions.data();
 
     createInfo.enabledLayerCount = 0;
     const char* validationLayer = "VK_LAYER_KHRONOS_validation";
@@ -256,25 +289,16 @@ static VkFormat chooseDepthFormat(VkPhysicalDevice device) {
 
 static bool createGraphicsDevice(IVulkanDevice& owner, VkPhysicalDevice device,
                                  std::span<const uint32_t> queueFamilies, bool presentation) {
-    uint32_t extensionCount = 0;
-    guard_config("counting graphics device extensions",
-                 vkEnumerateDeviceExtensionProperties(device, nullptr, &extensionCount, nullptr));
-    std::vector<VkExtensionProperties> availableExtensions(extensionCount);
-    guard_config("enumerating graphics device extensions",
-                 vkEnumerateDeviceExtensionProperties(device, nullptr, &extensionCount, availableExtensions.data()));
-    availableExtensions.resize(extensionCount);
-    const auto hasExtension = [&](std::string_view name) {
-        return std::ranges::any_of(availableExtensions, [&](const auto& extension) {
-            return extension.extensionName == name;
-        });
-    };
-    if (presentation && !hasExtension(VK_KHR_SWAPCHAIN_EXTENSION_NAME))
+    const auto availableExtensions = deviceExtensions(device);
+    if (presentation && !hasExtension(availableExtensions, VK_KHR_SWAPCHAIN_EXTENSION_NAME))
         return false;
     std::vector<const char*> extensions;
     if (presentation)
         extensions.push_back(VK_KHR_SWAPCHAIN_EXTENSION_NAME);
-    const bool hasRobustness2 = hasExtension(VK_EXT_ROBUSTNESS_2_EXTENSION_NAME);
-    const bool hasBarycentrics = hasExtension(VK_KHR_FRAGMENT_SHADER_BARYCENTRIC_EXTENSION_NAME);
+    if (hasExtension(availableExtensions, portabilitySubset))
+        extensions.push_back(portabilitySubset);
+    const bool hasRobustness2 = hasExtension(availableExtensions, VK_EXT_ROBUSTNESS_2_EXTENSION_NAME);
+    const bool hasBarycentrics = hasExtension(availableExtensions, VK_KHR_FRAGMENT_SHADER_BARYCENTRIC_EXTENSION_NAME);
     VkPhysicalDeviceRobustness2FeaturesEXT robustness{
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT,
     };
@@ -342,7 +366,7 @@ static bool createGraphicsDevice(IVulkanDevice& owner, VkPhysicalDevice device,
         VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_FD_BIT,
     };
 #endif
-    if (hasExtension(externalMemory) && hasExtension(externalSemaphore)) {
+    if (hasExtension(availableExtensions, externalMemory) && hasExtension(availableExtensions, externalSemaphore)) {
         extensions.push_back(externalMemory);
         extensions.push_back(externalSemaphore);
         externalMemoryEnabled = true;
@@ -1187,16 +1211,13 @@ private:
             .storageBuffer16BitAccess = storage16.storageBuffer16BitAccess,
         };
 
+        const auto availableExtensions = deviceExtensions(physical);
         std::vector<const char*> extensions;
+        if (hasExtension(availableExtensions, portabilitySubset))
+            extensions.push_back(portabilitySubset);
 #if defined(BUILD_CUDA_SUPPORT) && defined(__linux__)
-        uint32_t extensionCount = 0;
-        guard_config("enumerating compute device extensions",
-                     vkEnumerateDeviceExtensionProperties(physical, nullptr, &extensionCount, nullptr));
-        std::vector<VkExtensionProperties> available(extensionCount);
-        guard_config("enumerating compute device extensions",
-                     vkEnumerateDeviceExtensionProperties(physical, nullptr, &extensionCount, available.data()));
         for (const auto* name : {VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME, VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME})
-            if (std::ranges::any_of(available, [&](const auto& ext) { return std::string_view(ext.extensionName) == name; }))
+            if (hasExtension(availableExtensions, name))
                 extensions.push_back(name);
 #endif
         const float priority = 1;

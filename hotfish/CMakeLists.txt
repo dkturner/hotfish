@@ -147,7 +147,6 @@ target_link_libraries(hotfish
         file_embed
         EXPAT::EXPAT
         glslang
-        SPIRV
         nlohmann_json::nlohmann_json
         manifold
         libzstd_static
