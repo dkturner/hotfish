@@ -75,6 +75,10 @@ void main() {
         float distance = roundedBox(uv, parameters.xy, parameters.z);
         float box = edgeCoverage(distance + parameters.w);
         paint *= box * (1.0 - shadowCoverage(halfSize, radius, -effect.w));
+    } else if (shape == 5) {
+        vec2 halfTexel = 0.5 / vec2(textureSize(atlas, 0));
+        vec4 pixel = textureLod(atlas, clamp(uv, halfTexel, 1.0 - halfTexel), 0.0);
+        paint = premultiply(pixel) * color.a;
     }
     if (any(lessThan(position, clipBounds.xy)) || any(greaterThanEqual(position, clipBounds.zw)))
         discard;

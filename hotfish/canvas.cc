@@ -569,6 +569,13 @@ public:
     }
 
 private:
+    static Scale parseScale(std::string_view value, const SourceLocation& source) {
+        if (value == "none") return Scale::none;
+        if (value == "bestfit") return Scale::bestfit;
+        if (value == "maxfit") return Scale::maxfit;
+        fail(source, "unsupported canvas scale");
+    }
+
     static bool activeAttribute(Node& node, std::string_view key, std::string_view value, const SourceLocation& source) {
         if (key == "active-group") {
             node.activeGroup = bindingPath(trim(value), source);
@@ -673,10 +680,7 @@ private:
                         canvas->virtualSize[i] = *part;
                     }
                 } else if (key == "scale") {
-                    if (value == "none") canvas->scale = Scale::none;
-                    else if (value == "bestfit") canvas->scale = Scale::bestfit;
-                    else if (value == "maxfit") canvas->scale = Scale::maxfit;
-                    else fail(location, "unsupported canvas scale");
+                    canvas->scale = parseScale(value, location);
                 } else if (key == "visibility")
                     canvas->visibility = visibility(value, location);
                 else if (key == "class")
@@ -707,6 +711,7 @@ private:
             plotChild != (dynamic_cast<Plot*>(parent) != nullptr))
             fail(location, "invalid parent for " + std::string(name));
         Element element{};
+        Image* image = nullptr;
         Point* point = nullptr;
         TextInput* input = nullptr;
         Slider* slider = nullptr;
@@ -719,6 +724,8 @@ private:
         PlotSeries* series = nullptr;
         if (name == "rectangle")
             element.node = element.container = &parent->add<Rectangle>();
+        else if (name == "image")
+            element.node = image = &parent->add<Image>();
         else if (name == "polyline")
             element.node = element.container = &parent->add<Polyline>();
         else if (name == "text")
@@ -770,6 +777,11 @@ private:
                     node.classes.emplace_back(word);
             else if (!point && !plotChild && key == "onclick")
                 node.onClick = bindingPath(value, location);
+            else if (image && key == "src") {
+                if (!trim(value).empty())
+                    image->src = std::filesystem::absolute(path.parent_path() / value);
+            } else if (image && key == "scale")
+                image->scale = parseScale(value, location);
             else if (point && key == "list-binding")
                 point->listBinding = bindingPath(value, location);
             else if (input && key == "value")
@@ -836,6 +848,8 @@ private:
             else if (!activeAttribute(node, key, value, location))
                 fail(location, "unsupported " + std::string(name) + " attribute '" + std::string(key) + "'");
         }
+        if (image && image->src.empty())
+            fail(location, "an image requires a src path");
         if (point && !point->position)
             fail(location, "a point requires a position");
         if (input && input->valueBinding.empty())
@@ -864,6 +878,7 @@ public:
 
     void visit(const Canvas& canvas) override { visibility(canvas); classBindings(canvas); children(canvas); }
     void visit(const Rectangle& rect) override { node(rect); children(rect); }
+    void visit(const Image& image) override { node(image); }
     void visit(const Polyline& line) override { node(line); children(line); }
     void visit(const Text& text) override {
         node(text);

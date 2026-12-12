@@ -78,6 +78,12 @@ float radiusInBox(float radius, Box box) {
     return std::clamp(radius, 0.0f, 0.5f * std::min(box.end.x - box.start.x, box.end.y - box.start.y));
 }
 
+float fitScale(Scale mode, Vec source, Vec extent) {
+    if (mode == Scale::none) return 1;
+    const float x = extent.x / source.x, y = extent.y / source.y;
+    return mode == Scale::bestfit ? std::min(x, y) : std::max(x, y);
+}
+
 struct Transform {
     Size2D window, framebuffer;
     Vec scale{}, offset{};
@@ -94,8 +100,7 @@ struct Transform {
             scale = {float(framebuffer.width) / window.width, float(framebuffer.height) / window.height};
             offset = {};
         } else {
-            float sx = framebuffer.width / width, sy = framebuffer.height / height;
-            auto uniform = canvas.scale == Scale::bestfit ? std::min(sx, sy) : std::max(sx, sy);
+            const float uniform = fitScale(canvas.scale, {width, height}, {float(framebuffer.width), float(framebuffer.height)});
             scale = {uniform, uniform};
             offset = {(framebuffer.width - width * uniform) / 2, (framebuffer.height - height * uniform) / 2};
         }
@@ -124,6 +129,7 @@ std::string_view nodeTag(const Node& node) {
         std::string_view tag;
         void visit(const Canvas&) override { tag = "canvas"; }
         void visit(const Rectangle&) override { tag = "rectangle"; }
+        void visit(const Image&) override { tag = "image"; }
         void visit(const Text&) override { tag = "text"; }
         void visit(const TextInput&) override { tag = "input"; }
         void visit(const Slider&) override { tag = "slider"; }
@@ -608,20 +614,59 @@ std::shared_ptr<const FontData> loadFont(const std::filesystem::path& image, con
     return loadFont(imageStream, metricsStream, {metrics});
 }
 
-struct Font {
-    std::shared_ptr<const FontData> data;
+struct SampledTexture {
     std::unique_ptr<ResourceGroup> resources;
-    DescriptorSet* atlas;
+    DescriptorSet* descriptor;
+    Vec size, unitRange;
 
-    Font(ResourceGroup& owner, std::shared_ptr<const FontData> data)
-        : data(std::move(data)), resources(owner.addResourceGroup()) {
-        const auto& pixels = this->data->pixels;
+    SampledTexture(ResourceGroup& owner, const ImageReader& pixels, ImageFormat format, Vec unitRange = {})
+        : resources(owner.addResourceGroup()), size{float(pixels.width), float(pixels.height)}, unitRange(unitRange) {
         auto* image = resources->loadImage(
-            {ImageFormat::RGBA32, static_cast<uint32_t>(pixels.width), static_cast<uint32_t>(pixels.height),
-             1, 1, 1, false}, pixels.pixels);
+            {format, static_cast<uint32_t>(pixels.width), static_cast<uint32_t>(pixels.height), 1, 1, 1, false},
+            pixels.pixels);
         auto descriptors = resources->addDescriptorSet();
         descriptors->addTexture(image);
-        atlas = descriptors->create();
+        descriptor = descriptors->create();
+    }
+};
+
+using TexturePtr = std::shared_ptr<const SampledTexture>;
+
+struct Font : SampledTexture {
+    std::shared_ptr<const FontData> data;
+
+    Font(ResourceGroup& owner, std::shared_ptr<const FontData> data)
+        : SampledTexture(owner, data->pixels, ImageFormat::RGBA32, data->unitRange), data(std::move(data)) {}
+};
+
+struct ImageCache {
+    ResourceGroup& resources;
+    struct Entry {
+        TexturePtr texture;
+        std::uint64_t lastUsed;
+    };
+    std::unordered_map<std::filesystem::path, Entry> textures;
+    std::uint64_t generation = 0;
+
+    void finishLayout() {
+        std::erase_if(textures, [&](const auto& item) { return item.second.lastUsed != generation; });
+        ++generation;
+    }
+
+    const TexturePtr& get(const Image& image) {
+        if (auto it = textures.find(image.src); it != textures.end()) {
+            it->second.lastUsed = generation;
+            return it->second.texture;
+        }
+        std::ifstream stream(image.src, std::ios::binary);
+        if (!stream) fail(image.source, "cannot open image '" + image.src.string() + "'");
+        try {
+            ImageReader pixels(stream);
+            auto texture = std::make_shared<SampledTexture>(resources, pixels, ImageFormat::RGBA32_sRGB);
+            return textures.emplace(image.src, Entry{std::move(texture), generation}).first->second.texture;
+        } catch (const std::runtime_error& error) {
+            fail(image.source, "loading image '" + image.src.string() + "': " + error.what());
+        }
     }
 };
 
@@ -735,7 +780,7 @@ Paint backgroundPaint(const Style& style, Box box) {
     return Paint(style.background.value_or(Color{}));
 }
 
-enum class Shape { solid, rectangle, glyph, outerShadow, insetShadow };
+enum class Shape { solid, rectangle, glyph, outerShadow, insetShadow, image };
 
 struct Vertex {
     Vec position, uv;
@@ -748,17 +793,17 @@ struct Vertex {
 struct Mesh {
     struct Batch {
         std::size_t first, count;
-        FontPtr font;
+        TexturePtr texture;
     };
     std::vector<Vertex> vertices;
     std::vector<Batch> batches;
     float opacity = 1;
 
-    void append(std::size_t count, const FontPtr& font) {
-        if (!batches.empty() && batches.back().font == font)
+    void append(std::size_t count, const TexturePtr& texture) {
+        if (!batches.empty() && batches.back().texture == texture)
             batches.back().count += count;
         else
-            batches.push_back({vertices.size(), count, font});
+            batches.push_back({vertices.size(), count, texture});
     }
 
     Vertex vertex(Vec position, Vec uv, const Paint& paint, Box clip, Shape shape,
@@ -779,13 +824,13 @@ struct Mesh {
     }
 
     void quad(Box position, Box uv, const Paint& paint, Box clip, Shape shape,
-              Color border = {}, Color parameters = {}, const FontPtr& font = {}) {
+              Color border = {}, Color parameters = {}, const TexturePtr& texture = {}) {
         const std::array<Vec, 4> points{
             position.start, Vec{position.end.x, position.start.y},
             position.end, Vec{position.start.x, position.end.y}};
         const std::array<Vec, 4> texcoords{
             uv.start, Vec{uv.end.x, uv.start.y}, uv.end, Vec{uv.start.x, uv.end.y}};
-        append(6, font);
+        append(6, texture);
         for (auto i : {0, 1, 2, 0, 2, 3})
             vertices.push_back(vertex(points[i], texcoords[i], paint, clip, shape, border, parameters));
     }
@@ -979,11 +1024,11 @@ public:
     float canvasOpacity = 1;
     bool hasGrid = false;
 
-    Layout(const Fonts& fonts, const PropertyValue& scope, const Transform& transform,
+    Layout(const Fonts& fonts, ImageCache& images, const PropertyValue& scope, const Transform& transform,
            const Transitions& previous, VisibilityTransition::Time now, const HoverPath& hover,
            Vec pointer, std::uint64_t pressed, TextEditor& editor, ControlValues& controls,
            bool writable, bool sliderWritable, bool checkboxWritable, bool buildMesh = true)
-        : fonts(fonts), scope(scope), transform(transform), hover(hover), pointer(pointer), pressed(pressed),
+        : fonts(fonts), images(images), scope(scope), transform(transform), hover(hover), pointer(pointer), pressed(pressed),
           editor(editor), controls(controls), writable(writable), sliderWritable(sliderWritable),
           checkboxWritable(checkboxWritable), buildMesh(buildMesh),
           previous(previous), now(now) {}
@@ -1003,6 +1048,7 @@ public:
     }
 
     void visit(const Rectangle& rect) override { element(rect, "rectangle"); }
+    void visit(const Image& image) override { element(image, "image"); }
     void visit(const Text& text) override { element(text, "text"); }
     void visit(const TextInput& input) override { element(input, "input"); }
     void visit(const Slider& slider) override { element(slider, "slider"); }
@@ -1070,6 +1116,8 @@ private:
     }
 
     Vec intrinsicSize(const Node& node, const Style& inherited) const {
+        if (const auto* image = dynamic_cast<const Image*>(&node))
+            return images.get(*image)->size;
         if (const auto* slider = dynamic_cast<const Slider*>(&node))
             return slider->orientation == Slider::Orientation::vertical ? Vec{24, 100} : Vec{100, 24};
         const auto tag = nodeTag(node);
@@ -1131,6 +1179,19 @@ private:
             return {std::max(40.0f, label.x + 10), std::max(24.0f, label.y)};
         }
         return {};
+    }
+
+    void paint(const Image& image, Box box, const Style&) {
+        const Box clip = state.clip.intersect(box);
+        if (clip.empty()) return;
+        hit(image, box);
+        if (!buildMesh) return;
+        const auto& texture = images.get(image);
+        const Vec extent = box.end - box.start;
+        const Vec size = texture->size * fitScale(image.scale, texture->size, extent);
+        const Vec start = image.scale == Scale::none ? box.start : box.start + (extent - size) * 0.5f;
+        mesh.quad({start, start + size}, {{0, 0}, {1, 1}}, Paint(Color{1, 1, 1, 1}),
+                  clip, Shape::image, {}, {}, texture);
     }
 
     void paint(const Text& text, Box box, const Style& style) {
@@ -1768,6 +1829,7 @@ private:
         std::size_t parent;
     };
     const Fonts& fonts;
+    ImageCache& images;
     const PropertyValue& scope;
     const Transform& transform;
     const HoverPath& hover;
@@ -2011,6 +2073,7 @@ struct CanvasRenderer::Impl {
     const Canvas& canvas;
     std::unique_ptr<ResourceGroup> resources;
     Fonts fonts;
+    ImageCache images{*resources};
     Window* window;
     Subpass* sceneSubpass;
     int samples;
@@ -2069,7 +2132,7 @@ struct CanvasRenderer::Impl {
         auto builder = resources->addPipeline();
         builder->vertexShader(Shader(canvas_vert_spv_data, canvas_vert_spv_size));
         builder->fragmentShader(Shader(canvas_frag_spv_data, canvas_frag_spv_size));
-        builder->addDescriptorSet(fonts.defaultFont->atlas);
+        builder->addDescriptorSet(fonts.defaultFont->descriptor);
         builder->addPushConstants<GeometryPush>();
         builder->addVertexBinding(sizeof(Vertex), {
             {0, offsetof(Vertex, position), 2, DType::float32},
@@ -2575,7 +2638,7 @@ struct CanvasRenderer::Impl {
         syncFonts();
         auto refreshHits = [&](bool keepTransitions = false) {
             const auto hover = hoverPath(hits, mouse);
-            Layout initial(fonts, scope, transform, transitions, now, hover, mouse, captured,
+            Layout initial(fonts, images, scope, transform, transitions, now, hover, mouse, captured,
                            editor, controls, writable, sliderWritable, checkboxWritable, false);
             canvas.accept(initial);
             hits = std::move(initial.hits);
@@ -2641,13 +2704,13 @@ struct CanvasRenderer::Impl {
             transitions = std::move(latest.transitions);
             canvasOpacity = latest.canvasOpacity;
         };
-        Layout layout(fonts, scope, transform, transitions, now, hover, mouse, pressed, editor, controls,
+        Layout layout(fonts, images, scope, transform, transitions, now, hover, mouse, pressed, editor, controls,
                       writable, sliderWritable, checkboxWritable);
         canvas.accept(layout);
         auto current = hoverPath(layout.hits, mouse);
         auto currentPressed = pressedAt(layout.hits);
         if (current != hover || currentPressed != pressed) {
-            Layout resized(fonts, scope, transform, transitions, now, current, mouse, currentPressed, editor, controls,
+            Layout resized(fonts, images, scope, transform, transitions, now, current, mouse, currentPressed, editor, controls,
                            writable, sliderWritable, checkboxWritable);
             canvas.accept(resized);
             acceptLayout(resized);
@@ -2658,6 +2721,7 @@ struct CanvasRenderer::Impl {
             captured = 0;
             scrollDrag.reset();
         }
+        images.finishLayout();
         clearClippedFocus(writable);
         haveLayout = true;
         auto fb = transform.framebuffer;
@@ -2683,10 +2747,10 @@ struct CanvasRenderer::Impl {
             frame.pipeline(layerPipeline);
             frame.vertexBuffer(slot.vertices);
             for (const auto& batch : mesh.batches) {
-                const auto& font = batch.font ? batch.font : fonts.defaultFont;
-                frame.descriptorSet(0, font->atlas);
+                const auto& texture = batch.texture ? batch.texture : fonts.defaultFont;
+                frame.descriptorSet(0, texture->descriptor);
                 auto push = geometry;
-                push.unitRange = font->data->unitRange;
+                push.unitRange = texture->unitRange;
                 frame.pushConstants(push);
                 frame.drawVertices(static_cast<uint32_t>(batch.count), 1, static_cast<uint32_t>(batch.first));
             }

@@ -587,6 +587,24 @@ class PythonBindings(unittest.TestCase):
         model.event_handler("rename")()
         self.assertEqual(model["label"], "renamed")
 
+    def test_canvas_image(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "panel.xml"
+            path.write_text('<canvas><image src="portrait.png" size="${width},32"/></canvas>')
+            document = canvas.Canvas.load(path)
+            image = document.children[0]
+            self.assertIsInstance(image, canvas.Image)
+            self.assertEqual(image.src, path.parent / "portrait.png")
+            self.assertEqual(image.scale, canvas.Scale.BESTFIT)
+            self.assertEqual([b.path for b in document.binding_requirements()], ["width"])
+            for mode in (canvas.Scale.NONE, canvas.Scale.BESTFIT, canvas.Scale.MAXFIT):
+                node = document.add_image(image.src, scale=mode)
+                self.assertEqual(node.scale, mode)
+        for tag in ('<image/>', '<image src=""/>', '<image src="x" scale="stretch"/>',
+                    '<image src="x"><text/></image>'):
+            with self.assertRaises(RuntimeError):
+                canvas.parse_xml(f"<canvas>{tag}</canvas>")
+
     def test_canvas_xml_constructor(self):
         xml = '<canvas vsize="320,200" stylesheet="panel.css"><text>Été</text></canvas>'
         css = "canvas { --size: 16px; canvas-opacity: 0.5; } text { font-size: var(--size); }"
@@ -2183,6 +2201,7 @@ void main() { output_data.values[gl_GlobalInvocationID.x] = data.value; }
             rigging_render_test(device, holder, holder.add_render_pass(image))
             render_plot_test(device, holder)
             render_text_spans_test(device, holder)
+            render_canvas_image_test(device, holder)
 
 
 def run_program(device, program, arguments, outputs):
@@ -3424,6 +3443,48 @@ def rigging_render_test(device, holder, render_pass=None):
     assert all(abs(x - y) < 1e-5 for x, y in zip(d, expected_rest)), d
     normals = struct.unpack("=9f", normal_output.view.buffer.get_data())
     assert all(abs(x - y) < 1e-5 for x, y in zip(normals[3:6], [1, 0, 0])), normals
+
+
+def render_canvas_image_test(device, holder):
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / "panel.xml"
+        # Top-down RGBA TGA with three vertical bands, a white bottom row, and half opacity.
+        header = struct.pack("<BBBHHBHHHHBB", 0, 0, 2, 0, 0, 0, 0, 0, 8, 4, 32, 0x28)
+        bands = [(0, 0, 255), (0, 0, 255)] + [(0, 255, 0)] * 4 + [(255, 0, 0)] * 2
+        pixels = b"".join(bytes((*bgr, 128)) for bgr in bands * 3 + [(255, 255, 255)] * 8)
+        path.with_suffix(".tga").write_bytes(header + pixels)
+        path.write_text('<canvas vsize="16,16"><image src="panel.tga" position="2,2" size="12,12"/></canvas>')
+        document = canvas.Canvas.load(path)
+        image = document.children[0]
+        target = holder.allocate_image(16, 16, format=direct.ImageFormat.RGBA_FLOAT32)
+        result = tensor.Tensor(holder, (16, 16, 4), host_visible=True)
+        render_pass = holder.add_render_pass(target)
+        renderer = canvas.CanvasRenderer(document, holder, *(render_pass.add_subpass() for _ in range(3)))
+
+        def draw(mode):
+            image.scale = mode
+            with direct.DrawScope(device) as frame:
+                renderer.update(frame, {})
+                frame.render_pass(render_pass)
+                renderer.draw(frame)
+                tensor.copy_from_image(frame, target, result.view)
+            device.wait_idle()
+            rgba = memoryview(result.view.buffer.get_data()).cast("f")
+
+            def pixel(x, y):
+                start = (16 * y + x) * 4
+                return tuple(round(v, 2) for v in rgba[start:start + 3])
+
+            return pixel
+
+        black, red, green, blue, white = (0, 0, 0), (.5, 0, 0), (0, .5, 0), (0, 0, .5), (.5, .5, .5)
+        pixel = draw(canvas.Scale.NONE)
+        assert [pixel(2, 2), pixel(9, 2), pixel(2, 5), pixel(10, 2)] == [red, blue, white, black]
+        path.with_suffix(".tga").unlink()  # Subsequent frames reuse the uploaded texture.
+        pixel = draw(canvas.Scale.BESTFIT)
+        assert [pixel(2, 4), pixel(2, 5), pixel(13, 5), pixel(2, 10)] == [black, red, blue, white]
+        pixel = draw(canvas.Scale.MAXFIT)
+        assert [pixel(1, 2), pixel(4, 2), pixel(11, 2), pixel(14, 2)] == [black, green, green, black]
 
 
 def render_text_spans_test(device, holder):

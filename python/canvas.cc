@@ -339,6 +339,9 @@ void bindCanvas(py::module_& root) {
     py::class_<Node> node(module, "Node", HF_DOC(hotfish::canvas::Node));
     py::class_<Container, Node> container(module, "Container", HF_DOC(hotfish::canvas::Container));
     py::class_<Canvas, Container> rootCanvas(module, "Canvas", HF_DOC(hotfish::canvas::Canvas));
+    py::class_<canvas::Image, Node>(module, "Image", HF_DOC(hotfish::canvas::Image))
+        .def_readwrite("src", &canvas::Image::src, HF_DOC(hotfish::canvas::Image::src))
+        .def_readwrite("scale", &canvas::Image::scale, HF_DOC(hotfish::canvas::Image::scale));
     py::class_<Rectangle, Container>(module, "Rectangle", HF_DOC(hotfish::canvas::Rectangle));
     py::class_<Text, Node> text(module, "Text", HF_DOC(hotfish::canvas::Text));
     py::class_<TextInput, Node> input(module, "TextInput", HF_DOC(hotfish::canvas::TextInput));
@@ -419,6 +422,15 @@ void bindCanvas(py::module_& root) {
            "Append a rectangle with optional position, size and stylesheet classes.",
            py::arg("position") = py::none(), py::arg("size") = py::none(),
            py::arg("classes") = std::vector<std::string>{}, Policy::reference_internal)
+      .def("add_image", [](Container& parent, std::filesystem::path src, std::optional<Coordinates> position,
+                           std::optional<Coordinates> size, Scale scale, std::vector<std::string> classes) -> canvas::Image& {
+          auto& image = addElement<canvas::Image>(parent, std::move(position), std::move(size), std::move(classes));
+          image.src = std::move(src);
+          image.scale = scale;
+          return image;
+      }, "Append a bitmap image.", py::arg("src"), py::arg("position") = py::none(), py::arg("size") = py::none(),
+         py::kw_only(), py::arg("scale") = Scale::bestfit, py::arg("classes") = std::vector<std::string>{},
+         Policy::reference_internal)
       .def("add_polyline", &addElement<Polyline>,
            "Append a polyline with optional position, size and stylesheet classes.",
            py::arg("position") = py::none(), py::arg("size") = py::none(),

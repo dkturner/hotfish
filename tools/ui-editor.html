@@ -741,6 +741,25 @@ input:focus { border: 1px solid var(--accent); }
     return parts.length ? parts : null;
   }
 
+  async function fileInFolder(directory, parts) {
+    for (const part of parts.slice(0, -1)) directory = await directory.getDirectoryHandle(part);
+    return directory.getFileHandle(parts.at(-1));
+  }
+
+  async function previewImages(xml) {
+    const images = new Map();
+    for (const element of xml.querySelectorAll("image")) {
+      const src = element.getAttribute("src");
+      if (!src?.trim()) throw new Error("An <image> requires a src path.");
+      if (images.has(src)) continue;
+      const parts = relativeParts(src);
+      if (!parts || !folder) throw new Error("Open the Canvas folder to preview images by relative path.");
+      const handle = await fileInFolder(folder, parts);
+      images.set(src, await createImageBitmap(await handle.getFile()));
+    }
+    return images;
+  }
+
   async function associateStylesheet(path) {
     const css = buffers.css;
     stylesheetPath = path;
@@ -760,10 +779,7 @@ input:focus { border: 1px solid var(--accent); }
     const request = ++stylesheetRequest;
     css.loadingPath = path;
     try {
-      const filename = parts.pop();
-      let directory = activeFolder;
-      for (const part of parts) directory = await directory.getDirectoryHandle(part);
-      const handle = await directory.getFileHandle(filename);
+      const handle = await fileInFolder(activeFolder, parts);
       const raw = await readText(await handle.getFile());
       if (request === stylesheetRequest && buffers.xml === source && path === stylesheetPath
           && buffers.css === css && !dirty(css)) setBuffer("css", makeBuffer(path, raw, handle));
@@ -1025,7 +1041,7 @@ input:focus { border: 1px solid var(--accent); }
     svg text { fill: currentColor; font: inherit; letter-spacing: inherit; }
     circle { fill: currentColor; r: var(--hf-stroke, 3px); pointer-events: auto; }
   `;
-  const containerChildren = ["rectangle", "text", "input", "slider", "button", "checkbox", "scroll-panel", "grid", "polyline", "plot"];
+  const containerChildren = ["rectangle", "image", "text", "input", "slider", "button", "checkbox", "scroll-panel", "grid", "polyline", "plot"];
   const nodeChildren = {
     canvas: containerChildren,
     rectangle: containerChildren,
@@ -2326,6 +2342,10 @@ input:focus { border: 1px solid var(--accent); }
   function gridIntrinsicSize(xml, parent, context) {
     const kind = xml.nodeName;
     const {resolve} = context;
+    if (kind === "image") {
+      const image = context.images.get(xml.getAttribute("src"));
+      return [image.width, image.height];
+    }
     if (kind === "slider") return xml.getAttribute("orientation") === "vertical" ? [24, 100] : [100, 24];
     if (kind === "plot" || kind === "polyline") return [0, 0];
     const probe = previewNode(xml, {...context, bindingUpdates: []});
@@ -2478,6 +2498,17 @@ input:focus { border: 1px solid var(--accent); }
       clip.className = "clip";
       for (const child of xml.children) clip.append(renderNode(child, [width, height], context));
       node.append(clip);
+    } else if (kind === "image") {
+      const image = context.images.get(xml.getAttribute("src"));
+      const mode = scaleMode(xml);
+      const bitmap = document.createElement("canvas");
+      bitmap.width = image.width;
+      bitmap.height = image.height;
+      bitmap.getContext("2d").drawImage(image, 0, 0);
+      Object.assign(bitmap.style, {width: "100%", height: "100%", display: "block",
+        objectFit: {none: "none", bestfit: "contain", maxfit: "cover"}[mode],
+        objectPosition: mode === "none" ? "top left" : "center"});
+      node.append(bitmap);
     } else if (kind === "text") {
       renderTextContents(xml, node, context);
     } else if (kind === "input") {
@@ -2521,7 +2552,15 @@ input:focus { border: 1px solid var(--accent); }
     scene.style.transform = `scale(${scale})`;
   }
 
-  function render() {
+  function scaleMode(xml) {
+    const mode = xml.getAttribute("scale") ?? "bestfit";
+    if (!["none", "bestfit", "maxfit"].includes(mode)) throw new Error(`Unsupported scale ${mode}.`);
+    return mode;
+  }
+
+  let renderRequest = 0;
+  async function render() {
+    const request = ++renderRequest;
     let section = "XML";
     let style, scene;
     try {
@@ -2529,8 +2568,9 @@ input:focus { border: 1px solid var(--accent); }
       void associateStylesheet(xml.getAttribute("stylesheet") || "");
       const [width, height] = numberPair(xml.getAttribute("vsize") ?? "1600,900", null, "canvas vsize");
       if (width <= 0 || height <= 0) throw new Error("The canvas dimensions must be positive.");
-      const mode = xml.getAttribute("scale") ?? "bestfit";
-      if (!["none", "bestfit", "maxfit"].includes(mode)) throw new Error(`Unsupported scale ${mode}.`);
+      const mode = scaleMode(xml);
+      const images = await previewImages(xml);
+      if (request !== renderRequest) return;
       section = "Preview data";
       const data = JSON.parse(buffers.data.text.trim() || "{}");
       if (!data || Array.isArray(data) || typeof data !== "object") throw new Error("Enter a JSON object.");
@@ -2544,7 +2584,7 @@ input:focus { border: 1px solid var(--accent); }
       scene.className = "scene";
       const plotLayouts = [];
       const localControlValues = new WeakMap();
-      scene.append(renderNode(xml, [width, height], {resolve, bindingUpdates: [], plotLayouts, visibilityRules, localControlValues}));
+      scene.append(renderNode(xml, [width, height], {resolve, bindingUpdates: [], plotLayouts, visibilityRules, localControlValues, images}));
       sceneHost.append(style, scene);
       for (const layout of plotLayouts) layout();
       for (const child of [...sceneHost.children])
@@ -2557,6 +2597,7 @@ input:focus { border: 1px solid var(--accent); }
       $("preview-state").textContent = "Live";
       $("preview-state").dataset.error = "false";
     } catch (error) {
+      if (request !== renderRequest) return;
       style?.remove();
       scene?.remove();
       $("preview-error").textContent = `${section} · ${error.message}`;

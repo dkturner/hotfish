@@ -119,6 +119,7 @@ struct BindingRequirement {
 };
 
 struct Canvas;
+struct Image;
 struct Rectangle;
 struct Text;
 struct TextInput;
@@ -166,6 +167,8 @@ public:
     virtual void visit(const ScrollPanel&) {}
     /// Visit a grid container.
     virtual void visit(const Grid&) {}
+    /// Visit a bitmap image.
+    virtual void visit(const Image&) {}
 };
 
 /// The placement of a grid child along one axis.
@@ -276,6 +279,13 @@ private:
 /// A rectangle that can be painted and contain other elements.
 struct Rectangle final : Container {
     /// Dispatch this rectangle to the visitor.
+    void accept(NodeVisitor& visitor) const override { visitor.visit(*this); }
+};
+
+/// A bitmap displayed within its layout bounds.
+struct Image final : Node {
+    std::filesystem::path src;      ///< Path to the image file. XML paths resolve relative to the document.
+    Scale scale = Scale::bestfit;   ///< How the image fits its bounds.
     void accept(NodeVisitor& visitor) const override { visitor.visit(*this); }
 };
 
