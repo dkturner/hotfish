@@ -379,7 +379,7 @@ struct RenderGraphBuilder::impl {
                                                        {.gbuffer = deferred, .shadowBase = g->shadowBase})
                                : std::nullopt;
         const std::string_view probe = std::getenv("HOTFISH_RENDER_PROBE") ? std::getenv("HOTFISH_RENDER_PROBE") : "";
-        if (probe == "clip-space") {
+        if (probe == "clip-space" || probe == "clip-no-sets") {
             pb->vertexShader("#version 450\n"
                              "layout(location=0) in vec3 position;\n"
                              "void main() { gl_Position = vec4(position.xy * 0.5, 0.5, 1); }\n");
@@ -388,7 +388,13 @@ struct RenderGraphBuilder::impl {
         }
         if (probe == "no-depth")
             pb->depthTest(false);
-        pb->fragmentShader(fragment ? *fragment : teq.shader(ShaderType::fragment));
+        if (probe == "clip-space" || probe == "clip-no-sets" || probe == "fragment-only") {
+            pb->fragmentShader("#version 450\n"
+                               "layout(location=0) out vec4 color;\n"
+                               "void main() { color = vec4(1, 0, 0, 1); }\n");
+        } else {
+            pb->fragmentShader(fragment ? *fragment : teq.shader(ShaderType::fragment));
+        }
         auto dsb = g->rg->addDescriptorSet();
         const auto& ma = build.mas[&teq];
         size_t materialsBytes = ma.byteSize();

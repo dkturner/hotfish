@@ -16,12 +16,11 @@ image = holder.allocate_image(width, width, format=direct.ImageFormat.RGBA_FLOAT
 pixels = tensor.Tensor(holder, (width, width, 4), host_visible=True)
 positions = [
     (-0.9, -0.9, 0.625), (0.9, -0.9, 0.625), (0.0, 0.9, 0.625),
-    (-0.9, -0.9, 0.25), (0.9, -0.9, 0.25), (0.0, 0.9, 0.25),
 ]
-vertices = holder.allocate_buffer(72, usage=direct.BufferUsageFlag.VERTICES | direct.BufferUsageFlag.WRITABLE)
-vertices.set_data(0, struct.pack("=18f", *(coord for position in positions for coord in position)))
-index_buffer = holder.allocate_buffer(24, usage=direct.BufferUsageFlag.INDICES | direct.BufferUsageFlag.WRITABLE)
-index_buffer.set_data(0, struct.pack("=6I", 0, 1, 2, 3, 4, 5))
+vertices = holder.allocate_buffer(36, usage=direct.BufferUsageFlag.VERTICES | direct.BufferUsageFlag.WRITABLE)
+vertices.set_data(0, struct.pack("=9f", *(coord for position in positions for coord in position)))
+index_buffer = holder.allocate_buffer(12, usage=direct.BufferUsageFlag.INDICES | direct.BufferUsageFlag.WRITABLE)
+index_buffer.set_data(0, struct.pack("=3I", 0, 1, 2))
 identity = struct.pack("=16f", *(int(i % 5 == 0) for i in range(16)))
 uniform_bytes = identity * 4 + struct.pack("=f", 0)
 push_bytes = identity * 2 + struct.pack("=iii", 0, 0, 0)
@@ -118,7 +117,8 @@ for name, settings in [
 ]:
     direct_draw(name, **settings)
 
-for mode in ("trace", "full-push", "packed-upload", "host-buffers", "clip-space", "no-depth"):
+for mode in ("dump-buffers", "fragment-only", "clip-space", "clip-no-sets", "no-material", "nonindexed",
+             "default-topology", "whole-vertex-buffer"):
     os.environ["HOTFISH_RENDER_PROBE"] = mode
     scene = pyscene.Scene()
     mesh = scene.add_triangle_mesh([(-1, -1, 0), (1, -1, 0), (0, 1, 0)], [(0, 1, 2)])

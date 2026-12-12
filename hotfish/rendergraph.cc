@@ -115,7 +115,7 @@ std::vector<BufferRegion> createBufferStorage(ResourceGroup* rg, std::size_t siz
     int n;
     switch (model) {
         case BufferUpdateModel::Static:
-            result.emplace_back(rg->allocateBuffer(size, renderProbe("host-buffers") ? usage | BufferUsageFlag::Shared : usage), 0, size);
+            result.emplace_back(rg->allocateBuffer(size, (renderProbe("host-buffers") || renderProbe("dump-buffers")) ? usage | BufferUsageFlag::Shared : usage), 0, size);
             return result;
         case BufferUpdateModel::FrameSync:
             n = rg->ownerDevice()->frameSlotCount();
@@ -159,6 +159,14 @@ void RenderResources::initBufferGroup(int grp, const std::vector<StreamPtr>& str
     auto* buffer = bg.sets[0]->buffer;
     if (bg.model == BufferUpdateModel::Static && !renderProbe("packed-upload")) {
         buffer->setData(streams.begin(), streams.end());
+        if (renderProbe("dump-buffers")) {
+            std::vector<char> bytes(buffer->size());
+            buffer->getData(0, bytes.data(), bytes.size());
+            std::cerr << "Upload usage " << uint32_t(buffer->usage()) << " (" << bytes.size() << " bytes):";
+            for (const char value : bytes)
+                std::cerr << ' ' << unsigned(static_cast<unsigned char>(value));
+            std::cerr << '\n';
+        }
         return;
     }
     std::vector<char> contents(bg.size);
@@ -586,8 +594,10 @@ void RenderResources::drawItem(DrawContext* dc, DrawState& state, const DrawItem
     if (state.technique != item.technique) {
         const auto& config = techniques[item.technique];
         dc->pipeline(config.pipeline);
-        dc->descriptorSet(0, baseDescriptorSet);
-        dc->descriptorSet(1, config.descriptorSet);
+        if (!renderProbe("clip-no-sets"))
+            dc->descriptorSet(0, baseDescriptorSet);
+        if (!renderProbe("clip-no-sets") && !renderProbe("no-material"))
+            dc->descriptorSet(1, config.descriptorSet);
         if (auto batch = shadowBatch.lock())
             dc->descriptorSet(2, batch->matrices);
         state.technique = item.technique;
@@ -606,7 +616,8 @@ void RenderResources::drawItem(DrawContext* dc, DrawState& state, const DrawItem
     }
     const auto& mesh = meshes[item.mesh];
     if (state.topology != mesh.topology) {
-        dc->primitiveTopology(mesh.topology);
+        if (!renderProbe("default-topology"))
+            dc->primitiveTopology(mesh.topology);
         state.topology = mesh.topology;
     }
     if (state.boundMesh != item.mesh) {
@@ -618,7 +629,7 @@ void RenderResources::drawItem(DrawContext* dc, DrawState& state, const DrawItem
         dc->indexBuffer(region(mesh.indexBuffer, bufset), mesh.indexDType);
         state.boundMesh = item.mesh;
     }
-    if (renderProbe("trace")) {
+    if (renderProbe("trace") || renderProbe("dump-buffers")) {
         std::cerr << "Scene draw " << mesh.indexCount << " indices, "
                   << vertexRegions.size() << " vertex regions, topology "
                   << int(mesh.topology) << '\n';
@@ -634,7 +645,10 @@ void RenderResources::drawItem(DrawContext* dc, DrawState& state, const DrawItem
         print("View", uniforms.view);
         print("Projection", uniforms.proj);
     }
-    dc->drawIndices(mesh.indexCount);
+    if (renderProbe("nonindexed"))
+        dc->drawVertices(mesh.indexCount);
+    else
+        dc->drawIndices(mesh.indexCount);
 }
 
 void RenderResources::deferDraw(IDrawContext& context, float depth, DrawItem item) {

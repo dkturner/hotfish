@@ -5,6 +5,7 @@
 #include "common.hpp"
 #include <hotfish/tensor.hpp>
 #include <map>
+#include <cstdlib>
 #include <tuple>
 
 
@@ -435,7 +436,11 @@ public:
                 vertices.erase(binding + i);
         }
         // Bind the same ranges that the buffer access tracker synchronizes.
-        vkCmdBindVertexBuffers2(command, binding, count, bufs.data(), offsets.data(), sizes.data(), nullptr);
+        const auto* probe = std::getenv("HOTFISH_RENDER_PROBE");
+        if (probe && std::string_view(probe) == "whole-vertex-buffer")
+            vkCmdBindVertexBuffers(command, binding, count, bufs.data(), offsets.data());
+        else
+            vkCmdBindVertexBuffers2(command, binding, count, bufs.data(), offsets.data(), sizes.data(), nullptr);
     }
 
     const VkIndexType indexTypes[3] = { VK_INDEX_TYPE_UINT8_EXT, VK_INDEX_TYPE_UINT16, VK_INDEX_TYPE_UINT32 };
