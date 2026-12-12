@@ -801,11 +801,15 @@ class BlenderFile {
 
    private:
     using blkit = std::list<Block>::iterator;
+    struct AddressEntry {
+        blkit first;
+        bool duplicated = false;
+    };
     bool endianSwap;
     bool ptr32bit;
     bool largeBlocks;
     std::list<Block> blocks;
-    std::unordered_map<uint64_t, blkit> blocksByAddress;
+    std::unordered_map<uint64_t, AddressEntry> blocksByAddress;
     std::list<TypedPtr> virtualBlocks;
     std::vector<blkit> idBlocks;
     blkit sdnaBlock;
@@ -888,7 +892,10 @@ class BlenderFile {
             blk.decoded.arraySize = blk.count;
             blk.decoded.data = blk.data.data();
             blk.decoded.byteSize = blk.size;
-            if (blk.address != 0) blocksByAddress.try_emplace(blk.address, it);
+            if (blk.address != 0) {
+                auto [entry, inserted] = blocksByAddress.try_emplace(blk.address, it);
+                if (!inserted) entry->second.duplicated = true;
+            }
         }
     }
 
@@ -1122,16 +1129,18 @@ class BlenderFile {
             if (it->decoded.type == nullptr) decodeBlock(it, refField);
             return &it->decoded;
         };
-        // Blender can reuse data block addresses across different IDs.
-        if (!curLibElem.empty()) {
-            auto it = curLibElem.back();
-            do {
-                if (oldAddress == it->address) return resolve(it);
-                ++it;
-            } while (it != blocks.end() && code_is(it->code, "DATA"));
+        if (auto found = blocksByAddress.find(oldAddress); found != blocksByAddress.end()) {
+            const auto& entry = found->second;
+            // Blender can reuse an address across IDs. Prefer the current ID's block in that case.
+            if (entry.duplicated && !curLibElem.empty()) {
+                auto it = curLibElem.back();
+                do {
+                    if (oldAddress == it->address) return resolve(it);
+                    ++it;
+                } while (it != blocks.end() && code_is(it->code, "DATA"));
+            }
+            return resolve(entry.first);
         }
-        if (auto it = blocksByAddress.find(oldAddress); it != blocksByAddress.end())
-            return resolve(it->second);
         // The wide header uses opaque block IDs. Some legacy files contain interior pointers.
         if (largeBlocks || refField == nullptr) return nullptr;
         for (auto it = blocks.begin(); it != blocks.end(); ++it) {
