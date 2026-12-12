@@ -43,8 +43,13 @@ jobs:
         run: python doc/package_examples.py --check
       - name: Install build and Vulkan runtime dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install --no-install-recommends -y \
+          # The build dependencies come from Ubuntu's signed repositories.
+          apt_sources=(
+            -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources
+            -o Dir::Etc::sourceparts=-
+          )
+          sudo apt-get "${apt_sources[@]}" update --error-on=any
+          sudo apt-get "${apt_sources[@]}" install --no-install-recommends -y \
             cmake ninja-build g++ glslang-dev glslc spirv-tools libvulkan-dev libexpat1-dev doxygen graphviz \
             libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev \
             nlohmann-json3-dev mesa-vulkan-drivers vulkan-validationlayers patchelf xvfb xauth
