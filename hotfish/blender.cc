@@ -29,6 +29,7 @@
 #include <unordered_set>
 
 #include "debug.hpp"
+#include "scene_animation.hpp"
 
 namespace h = hotfish;
 namespace s = hotfish::scene;
@@ -1692,6 +1693,7 @@ struct BlenderArmature {
     }
 
     std::shared_ptr<const std::vector<s::Skin::Pose>> poses;
+    std::vector<const s::Transform*> animationJoints;
 };
 
 // An F-curve, evaluated as Blender evaluates keyframes. F-curve modifiers are not applied.
@@ -1791,32 +1793,45 @@ static std::optional<std::pair<std::string, std::string>> bonePath(std::string_v
     return std::pair{std::move(name), std::string(path.substr(i + 3))};
 }
 
-// An action's F-curves for an object: those of the slot named for it, or else of its first object slot.
+// Use the assigned slot or the slot named for the object. Legacy rig poses can also use the first object slot.
 // Actions saved before Blender 4.4 have no slots and keep their F-curves in a list.
-static std::vector<BlenderObject> actionCurves(const BlenderObject& action, const std::string& objectName) {
+static std::vector<BlenderObject> actionCurves(const BlenderObject& action, const BlenderObject& object,
+                                              bool& bound, bool allowFallback) {
     std::vector<BlenderObject> result;
     auto count = [](const BlenderObject& owner, std::string_view array, std::string_view size) {
         return owner.hasAttr(size) ? std::min<int>(owner[size], owner.array(array).size()) : 0;
     };
     const int slotCount = count(action, "slot_array", "slot_array_num");
+    const auto animation = object.hasAttr("adt") ? object.obj("adt") : BlenderObject::Null;
+    bound = !animation.isNull() && animation.obj("action").objPtr() == action.objPtr();
     if (slotCount == 0) {
-        if (action.hasAttr("curves")) {
+        if ((bound || allowFallback) && action.hasAttr("curves")) {
             BlenderList curves = action["curves"];
             for (const auto& curve : curves) result.push_back(curve);
         }
         return result;
     }
     int handle = -1;
-    for (int i = 0; i < slotCount; ++i) {
+    if (bound) {
+        if (animation.hasAttr("slot_handle"))
+            handle = animation["slot_handle"];
+        else if (animation.hasAttr("action_slot_handle"))
+            handle = animation["action_slot_handle"];
+    }
+    const auto objectName = object.obj("id")["name"].str();
+    int fallback = -1;
+    for (int i = 0; handle <= 0 && i < slotCount; ++i) {
         const auto slot = action.array("slot_array").objectAt(i);
         const auto identifier = slot["name"].str();
-        if (identifier == "OB" + objectName) {
+        if (identifier == objectName) {
             handle = slot["handle"];
+            bound = true;
             break;
         }
-        if (handle < 0 && identifier.starts_with("OB")) handle = slot["handle"];
+        if (fallback < 0 && identifier.starts_with("OB")) fallback = slot["handle"];
     }
-    if (handle < 0) return result;
+    if (handle <= 0 && allowFallback) handle = fallback;
+    if (handle <= 0) return result;
     constexpr int keyframeStrip = 0; // ActionStrip::Type::Keyframe
     const int dataCount = count(action, "strip_keyframe_data_array", "strip_keyframe_data_array_num");
     for (int l = 0; l < count(action, "layer_array", "layer_array_num"); ++l) {
@@ -1837,11 +1852,77 @@ static std::vector<BlenderObject> actionCurves(const BlenderObject& action, cons
     return result;
 }
 
-// Poses from every action that keys the armature's bones. A single-frame action, such as a pose library
-// asset, makes one pose; a longer one makes a pose at each frame where any of its channels has a key.
-// Channels an action does not key hold their identity values, so its unkeyed bones stay at rest.
-static std::vector<s::Skin::Pose> readPoses(const BlenderFile& file, const BlenderObject& armatureObject,
-                                            const std::vector<s::Skin::Joint>& joints, float fps) {
+struct BlenderTransformValues {
+    std::array<float, 3> location{}, euler{}, scale{1, 1, 1};
+    std::array<float, 4> quaternion{1, 0, 0, 0}, axisAngle{0, 0, 1, 0};
+
+    glm::quat rotation(int mode) const {
+        return blenderRotation(mode, quaternion.data(), euler.data(), axisAngle.data() + 1, axisAngle[0]);
+    }
+};
+
+struct BlenderTransformCurves {
+    using Curve = std::optional<BlenderCurve>;
+    std::array<Curve, 3> location, euler, scale;
+    std::array<Curve, 4> quaternion, axisAngle;
+    bool keyed = false;
+
+    void add(std::string_view property, size_t component, const BlenderObject& curve, std::vector<float>& frames) {
+        Curve* target = nullptr;
+        if (property == "location" && component < 3) target = &location[component];
+        else if (property == "rotation_euler" && component < 3) target = &euler[component];
+        else if (property == "scale" && component < 3) target = &scale[component];
+        else if (property == "rotation_quaternion" && component < 4) target = &quaternion[component];
+        else if (property == "rotation_axis_angle" && component < 4) target = &axisAngle[component];
+        if (!target) return;
+        BlenderCurve parsed(curve);
+        if (parsed.keys.empty()) return;
+        if (!std::ranges::all_of(parsed.keys, [](const auto& key) { return std::isfinite(key.point.x); }) ||
+            !std::ranges::is_sorted(parsed.keys, {}, [](const auto& key) { return key.point.x; }))
+            throw std::runtime_error("Blender animation keys must be finite and sorted by frame");
+        for (const auto& key : parsed.keys)
+            frames.push_back(key.point.x);
+        *target = std::move(parsed);
+        keyed = true;
+    }
+
+    BlenderTransformValues sample(float frame, BlenderTransformValues values = {}) const {
+        auto evaluate = [frame](auto& output, const auto& curves) {
+            for (size_t i = 0; i < output.size(); ++i)
+                if (curves[i]) output[i] = curves[i]->evaluate(frame);
+        };
+        evaluate(values.location, location);
+        evaluate(values.euler, euler);
+        evaluate(values.scale, scale);
+        evaluate(values.quaternion, quaternion);
+        evaluate(values.axisAngle, axisAngle);
+        return values;
+    }
+};
+
+static s::JointPose sampleBone(const BlenderTransformCurves& curves, const s::JointPose& rest,
+                               int rotationMode, float frame) {
+    const auto value = curves.sample(frame);
+    // Blender's bone channels are local to the rest pose.
+    const glm::quat restRotation(rest.rotation[3], rest.rotation[0], rest.rotation[1], rest.rotation[2]);
+    const auto translation = glm::make_vec3(rest.translation.data()) + restRotation * glm::make_vec3(value.location.data());
+    const auto rotation = glm::normalize(restRotation * value.rotation(rotationMode));
+    return {{translation.x, translation.y, translation.z}, {rotation.x, rotation.y, rotation.z, rotation.w},
+            value.scale};
+}
+
+struct BlenderBoneTrack {
+    BlenderObject action;
+    size_t joint;
+    BlenderTransformCurves curves;
+    int rotationMode;
+    float first, last;
+};
+
+// Produce the legacy pose snapshots, retaining the source curves for playback between keys.
+static std::vector<s::Skin::Pose> readPoses(std::span<const BlenderObject> actions, const BlenderObject& armatureObject,
+                                           const std::vector<s::Skin::Joint>& joints, float fps,
+                                           std::vector<BlenderBoneTrack>& tracks) {
     std::unordered_map<std::string, size_t> jointIndex;
     for (size_t i = 0; i < joints.size(); ++i) jointIndex.emplace(joints[i].name, i);
     std::vector<int> rotationModes(joints.size(), 0);
@@ -1851,37 +1932,18 @@ static std::vector<s::Skin::Pose> readPoses(const BlenderFile& file, const Blend
             if (const auto found = jointIndex.find(channel["name"].str()); found != jointIndex.end())
                 rotationModes[found->second] = channel["rotmode"];
     }
-    struct BoneCurves {
-        std::array<const BlenderCurve*, 3> location{}, euler{}, scale{};
-        std::array<const BlenderCurve*, 4> quaternion{}, axisAngle{};
-        bool keyed = false;
-    };
-    const auto objectName = armatureObject.obj("id")["name"].str().substr(2);
     std::vector<s::Skin::Pose> poses;
-    for (const auto& action : file.idObjects("AC")) {
-        std::list<BlenderCurve> curves;
-        std::vector<BoneCurves> bones(joints.size());
+    for (const auto& action : actions) {
+        std::vector<BlenderTransformCurves> bones(joints.size());
         std::vector<float> frames;
-        for (const auto& curve : actionCurves(action, objectName)) {
+        bool bound = false;
+        for (const auto& curve : actionCurves(action, armatureObject, bound, true)) {
             constexpr int muted = 1 << 4; // FCURVE_MUTED
             const auto path = bonePath(curve["rna_path"].str());
             if ((int(curve["flag"]) & muted) || !path) continue;
             const auto found = jointIndex.find(path->first);
-            if (found == jointIndex.end()) continue;
-            auto& bone = bones[found->second];
-            const size_t component = int(curve["array_index"]);
-            const BlenderCurve** target = nullptr;
-            if (path->second == "location" && component < 3) target = &bone.location[component];
-            else if (path->second == "rotation_euler" && component < 3) target = &bone.euler[component];
-            else if (path->second == "scale" && component < 3) target = &bone.scale[component];
-            else if (path->second == "rotation_quaternion" && component < 4) target = &bone.quaternion[component];
-            else if (path->second == "rotation_axis_angle" && component < 4) target = &bone.axisAngle[component];
-            if (!target) continue;
-            const auto& parsed = curves.emplace_back(curve);
-            if (parsed.keys.empty()) continue;
-            *target = &parsed;
-            bone.keyed = true;
-            for (const auto& key : parsed.keys) frames.push_back(key.point.x);
+            if (found != jointIndex.end())
+                bones[found->second].add(path->second, int(curve["array_index"]), curve, frames);
         }
         if (frames.empty()) continue;
         std::ranges::sort(frames);
@@ -1892,36 +1954,17 @@ static std::vector<s::Skin::Pose> readPoses(const BlenderFile& file, const Blend
             auto& pose = poses.emplace_back();
             pose.name = name;
             pose.time = (frame - frames.front()) / fps;
-            pose.animated.assign(joints.size(), false);
             for (size_t j = 0; j < joints.size(); ++j) {
                 const auto& rest = joints[j].restPose;
-                const auto& bone = bones[j];
-                if (!bone.keyed) {
-                    pose.joints.push_back(rest);
-                    continue;
-                }
-                pose.animated[j] = true;
-                auto value = [frame](const BlenderCurve* curve, float identity) {
-                    return curve ? curve->evaluate(frame) : identity;
-                };
-                const glm::vec3 location(value(bone.location[0], 0), value(bone.location[1], 0),
-                                         value(bone.location[2], 0));
-                const glm::vec3 scale(value(bone.scale[0], 1), value(bone.scale[1], 1), value(bone.scale[2], 1));
-                const std::array quaternion{value(bone.quaternion[0], 1), value(bone.quaternion[1], 0),
-                                            value(bone.quaternion[2], 0), value(bone.quaternion[3], 0)};
-                const std::array euler{value(bone.euler[0], 0), value(bone.euler[1], 0), value(bone.euler[2], 0)};
-                const std::array axisAngle{value(bone.axisAngle[0], 0), value(bone.axisAngle[1], 0),
-                                           value(bone.axisAngle[2], 1), value(bone.axisAngle[3], 0)};
-                const auto rotation = blenderRotation(rotationModes[j], quaternion.data(), euler.data(),
-                                                      axisAngle.data() + 1, axisAngle[0]);
-                // Blender applies a bone's channels in its rest frame: rest * T(location) * R * S.
-                const glm::quat restRotation(rest.rotation[3], rest.rotation[0], rest.rotation[1], rest.rotation[2]);
-                const auto translation = glm::make_vec3(rest.translation.data()) + restRotation * location;
-                const auto combined = glm::normalize(restRotation * rotation);
-                pose.joints.push_back({{translation.x, translation.y, translation.z},
-                                       {combined.x, combined.y, combined.z, combined.w},
-                                       {scale.x, scale.y, scale.z}});
+                pose.animated.push_back(bones[j].keyed);
+                pose.joints.push_back(bones[j].keyed ? sampleBone(bones[j], rest, rotationModes[j], frame) : rest);
             }
+        }
+        // Pre-slot Actions can also be identified by the keyed bone paths.
+        if (bound || !action.hasAttr("slot_array_num") || int(action["slot_array_num"]) == 0) {
+            for (size_t j = 0; j < bones.size(); ++j)
+                if (bones[j].keyed)
+                    tracks.push_back({action, j, std::move(bones[j]), rotationModes[j], frames.front(), frames.back()});
         }
     }
     return poses;
@@ -3062,19 +3105,33 @@ static void addNamedUV(h::DynamicAttributeSet& corners, const std::string& attri
 }
 
 struct SceneReader {
+    struct ImportedClip {
+        float first = std::numeric_limits<float>::infinity();
+        float last = -std::numeric_limits<float>::infinity();
+        std::vector<s::AnimationTrack> tracks;
+    };
+
+    struct ImportedSkin {
+        std::shared_ptr<s::Skin> skin;
+        BlenderObject mesh, armature;
+    };
+
     s::Scene* scene;
     TechniqueCache teqCache;
     TextureReader texReader;
     std::unordered_map<const void*, s::Apply*> gobjects;
     std::vector<BlenderObject> objects;
+    std::vector<BlenderObject> actions;
     std::unordered_map<const void*, glm::mat4> worldTransforms;
     std::unordered_map<const void*, BlenderArmature> armatures;
+    std::unordered_map<const void*, s::Transform*> animationTransforms;
+    std::unordered_map<const void*, ImportedClip> animationClips;
+    std::vector<ImportedSkin> animationSkins;
     std::unordered_map<const void*, s::Material*> materials;
     s::Apply* curObject;
     s::Material* curMat;
     std::vector<s::Material*> obMats;
     const char* matbits;
-    const BlenderFile* file = nullptr;
     float fps = 24;
 
     SceneReader(s::Scene* scene, s::resource_resolver_t resolver)
@@ -3102,6 +3159,13 @@ struct SceneReader {
         return world;
     }
 
+    void addAnimationTrack(const BlenderObject& action, float first, float last, s::AnimationTrack track) {
+        auto& clip = animationClips[action.objPtr()];
+        clip.first = std::min(clip.first, first);
+        clip.last = std::max(clip.last, last);
+        clip.tracks.push_back(std::move(track));
+    }
+
     std::shared_ptr<s::Skin> readSkin(const BlenderObject& object, const BlenderObject& mesh,
                                       h::DynamicAttributeSet& vertices) {
         const auto target = findArmature(object);
@@ -3113,7 +3177,8 @@ struct SceneReader {
         if (inserted) {
             armature.readBones(target.obj("data")["bonebase"], -1, glm::mat4(1));
             armature.readConstraints(target);
-            if (auto poses = readPoses(*file, target, armature.joints, fps); !poses.empty()) {
+            std::vector<BlenderBoneTrack> tracks;
+            if (auto poses = readPoses(actions, target, armature.joints, fps, tracks); !poses.empty()) {
                 // Bake the constraints into the poses, posing the armature where it stands in the scene.
                 s::Skin skeleton;
                 skeleton.joints = armature.joints;
@@ -3124,6 +3189,16 @@ struct SceneReader {
                 for (auto& pose : poses)
                     pose = skeleton.applyConstraints(pose);
                 armature.poses = std::make_shared<const std::vector<s::Skin::Pose>>(std::move(poses));
+            }
+            armature.animationJoints.resize(armature.joints.size());
+            for (auto& track : tracks) {
+                auto*& joint = armature.animationJoints[track.joint];
+                if (!joint) joint = scene->add<s::Transform>();
+                addAnimationTrack(track.action, track.first, track.last,
+                    {joint, [curves = std::move(track.curves), rest = armature.joints[track.joint].restPose,
+                             mode = track.rotationMode](double frame) {
+                        return s::samplePose(sampleBone(curves, rest, mode, static_cast<float>(frame)));
+                    }});
             }
         }
         if (!readVertexWeights(object, mesh, armature, vertices))
@@ -3144,7 +3219,101 @@ struct SceneReader {
                 joint.parentTransform = copyMatrix(armatureWorld);
             joint.inverseBind = copyMatrix(armature.inverseRest[i] * meshToArmature);
         }
+        if (!actions.empty())
+            animationSkins.push_back({skin, object, target});
         return skin;
+    }
+
+    void readObjectAnimation(const BlenderObject& object) {
+        BlenderTransformValues base;
+        std::copy_n(object.array("loc").asArray<float>(), 3, base.location.begin());
+        std::copy_n(object.array("rot").asArray<float>(), 3, base.euler.begin());
+        std::copy_n(object.array("size").asArray<float>(), 3, base.scale.begin());
+        std::copy_n(object.array("quat").asArray<float>(), 4, base.quaternion.begin());
+        base.axisAngle[0] = object["rotAngle"].asFloat();
+        std::copy_n(object.array("rotAxis").asArray<float>(), 3, base.axisAngle.begin() + 1);
+        const int mode = object["rotmode"];
+        auto parentInverse = readMatrix(object.array("parentinv"));
+        const auto parent = object.obj("parent");
+        if (!gobjects.contains(parent.objPtr()))
+            parentInverse = worldTransform(parent) * parentInverse;
+
+        for (const auto& action : actions) {
+            BlenderTransformCurves channels;
+            std::vector<float> frames;
+            bool bound = false;
+            for (const auto& curve : actionCurves(action, object, bound, false)) {
+                constexpr int muted = 1 << 4; // FCURVE_MUTED
+                if (!(int(curve["flag"]) & muted))
+                    channels.add(curve["rna_path"].str(), int(curve["array_index"]), curve, frames);
+            }
+            if (frames.empty()) continue;
+            const auto [first, last] = std::ranges::minmax(frames);
+            addAnimationTrack(action, first, last,
+                {animationTransforms.at(object.objPtr()),
+                 [channels = std::move(channels), base, parentInverse, mode](double frame) {
+                    const auto values = channels.sample(static_cast<float>(frame), base);
+                    return s::AnimationSample{parentInverse *
+                        glm::translate(glm::mat4(1), glm::make_vec3(values.location.data())) *
+                        glm::mat4_cast(values.rotation(mode)) *
+                        glm::scale(glm::mat4(1), glm::make_vec3(values.scale.data())), std::nullopt};
+                 }});
+        }
+    }
+
+    std::vector<const s::Transform*> animationPath(BlenderObject object) const {
+        std::vector<const s::Transform*> path;
+        while (!object.isNull()) {
+            path.push_back(animationTransforms.at(object.objPtr()));
+            object = object.obj("parent");
+            if (!gobjects.contains(object.objPtr()))
+                break;
+        }
+        std::ranges::reverse(path);
+        return path;
+    }
+
+    void publishAnimations(const s::SceneNode& root) {
+        if (actions.empty())
+            return;
+        for (const auto& object : objects)
+            readObjectAnimation(object);
+        for (const auto& item : animationSkins) {
+            const auto armature = item.armature.objPtr();
+            if (!animationTransforms.contains(armature)) {
+                auto* transform = scene->add<s::Transform>();
+                const auto parent = item.armature.obj("parent");
+                transform->set(gobjects.contains(parent.objPtr()) ? objectLocalTransform(item.armature) :
+                                                                  worldTransform(item.armature));
+                animationTransforms.emplace(armature, transform);
+                readObjectAnimation(item.armature);
+            }
+        }
+        if (animationClips.empty())
+            return;
+        for (const auto& item : animationSkins) {
+            auto binding = std::make_shared<s::SkinAnimationBinding>();
+            binding->joints = armatures.at(item.armature.objPtr()).animationJoints;
+            const auto armature = animationPath(item.armature);
+            for (const auto& joint : item.skin->joints)
+                binding->parents.push_back(joint.parent == -1 ? armature : std::vector<const s::Transform*>{});
+            binding->mesh = animationPath(item.mesh);
+            binding->armature = s::SkinAnimationBinding::Armature{
+                armature, glm::make_mat4(item.skin->sceneToMesh.data()) * worldTransform(item.armature)};
+            item.skin->animationBinding = std::move(binding);
+        }
+        for (const auto& action : actions) {
+            const auto found = animationClips.find(action.objPtr());
+            if (found == animationClips.end())
+                continue;
+            auto& clip = found->second;
+            for (auto& track : clip.tracks)
+                track.sample = [sample = std::move(track.sample), first = clip.first, rate = fps](double sec) {
+                    return sample(first + sec * rate);
+                };
+            s::AnimationImport::add(*scene, root, action.obj("id")["name"].str().substr(2),
+                                    (double(clip.last) - clip.first) / fps, std::move(clip.tracks));
+        }
     }
 
     void readMesh(s::Apply* owner, const BlenderObject& object, const BlenderObject& data) {
@@ -3527,7 +3696,7 @@ struct SceneReader {
         auto reader = std::make_unique<BlenderFile>(stream);
         //BlenderObject curViewLayer = reader->globals.obj("cur_view_layer");
         BlenderObject curScene = reader->globals.obj("curscene");
-        file = reader.get();
+        actions = reader->idObjects("AC");
         if (const auto render = curScene.obj("r"); !render.isNull()) {
             const float rate = int(render["frs_sec"]) / render["frs_sec_base"].asFloat();
             if (std::isfinite(rate) && rate > 0) fps = rate;
@@ -3552,12 +3721,14 @@ struct SceneReader {
             const auto matrix = parent == gobjects.end() ? worldTransform(ob) : objectLocalTransform(ob);
             auto* transform = scene->add<s::Transform>();
             transform->set(matrix);
+            animationTransforms.emplace(ob.objPtr(), transform);
             node->set(transform);
             if (parent == gobjects.end())
                 root->add(node);
             else
                 parent->second->then(node);
         }
+        publishAnimations(*root);
         return root;
     }
 };

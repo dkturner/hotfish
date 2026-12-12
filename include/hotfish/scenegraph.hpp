@@ -139,6 +139,8 @@ inline Mat4A cons(float* m) {
 
 class Scene;
 class SceneNode;
+struct AnimationImport;
+struct SkinAnimationBinding;
 class Mesh;
 
 /// Identifier of a resource in a compiled scene.
@@ -342,6 +344,9 @@ struct Skin {
     /// Apply the constraints to a pose. A joint becomes animated when a constraint moves it in response
     /// to an animated joint.
     HOTFISH_PUBLIC Pose applyConstraints(const Pose& pose) const;
+
+    /// Source hierarchy metadata for animation clips loaded by the asset importers.
+    std::shared_ptr<const SkinAnimationBinding> animationBinding;
 };
 
 /// The pose and deformed vertex buffers for one instance of a skin in a render graph.
@@ -421,6 +426,60 @@ enum class ShadowMode {
     none,      ///< Use per-light shading with shadow maps disabled for the entire graph.
 };
 
+/// A named set of imported animation channels sharing a timeline.
+class AnimationClip {
+public:
+    /// The name supplied by the source asset.
+    HOTFISH_PUBLIC const std::string& name() const;
+    /// Length of the clip in seconds.
+    HOTFISH_PUBLIC double duration() const;
+
+private:
+    struct Data;
+    explicit AnimationClip(std::shared_ptr<const Data> data) : data(std::move(data)) {}
+    const std::shared_ptr<const Data> data;
+    friend struct AnimationImport;
+    friend class AnimationLibrary;
+    friend class AnimationPlayer;
+    friend class RenderGraph;
+};
+
+/// Clips imported into a scene, in load order.
+class AnimationLibrary {
+public:
+    /// Get all imported clips in load order.
+    HOTFISH_PUBLIC std::span<const std::shared_ptr<AnimationClip>> clips() const;
+    /// Find a unique clip by name, optionally within a particular imported asset root.
+    HOTFISH_PUBLIC std::shared_ptr<AnimationClip> find(std::string_view name, const SceneNode* root = nullptr) const;
+
+private:
+    friend struct AnimationImport;
+    friend class Scene;
+    AnimationLibrary() = default;
+    AnimationLibrary(const AnimationLibrary&) = delete;
+    AnimationLibrary& operator=(const AnimationLibrary&) = delete;
+    std::vector<std::shared_ptr<AnimationClip>> imported;
+};
+
+/// Playback of an imported clip on a set of render graph drawables.
+class AnimationPlayer {
+public:
+    HOTFISH_PUBLIC ~AnimationPlayer();
+    /// Sample the clip at a time in seconds, clamped to its duration.
+    HOTFISH_PUBLIC void seek(double timeSeconds);
+    /// The sampled position in seconds.
+    HOTFISH_PUBLIC double time() const;
+    /// Apply the sampled channels before drawing, and queue skinning for this frame.
+    /// Passing a time also seeks to that position before applying.
+    HOTFISH_PUBLIC void apply(DrawContext& frame, std::optional<double> timeSeconds = std::nullopt);
+
+private:
+    struct Impl;
+    explicit AnimationPlayer(std::unique_ptr<Impl>);
+    std::unique_ptr<Impl> impl;
+    friend class RenderGraph;
+};
+
 /// @brief A render graph, which contains a collection of drawable objects/scenes
 class RenderGraph {
 public:
@@ -435,6 +494,9 @@ public:
     HOTFISH_PUBLIC Drawable* drawable(drawable_id node);
     /// @brief Get an animation by its ID
     HOTFISH_PUBLIC Animation* animation(animation_id id);
+    /// Bind a scene clip to the selected drawables, or to all matching drawables when none are supplied.
+    HOTFISH_PUBLIC std::unique_ptr<AnimationPlayer> bindAnimation(const AnimationClip& clip,
+                                                                  std::span<Drawable* const> drawables = {});
     /// Get the skin instance at the given index within a drawable.
     HOTFISH_PUBLIC Rig* rig(drawable_id id, size_t index = 0);
     /// Get the number of skin instances within a drawable.
@@ -973,6 +1035,8 @@ public:
 
     /// @brief Scene in-memory resources
     ResourceCollection resources;
+    /// Animations loaded with assets in this scene.
+    AnimationLibrary animations;
     /// The view settings that render graphs created from the scene start with. loadBlender sets them
     /// from the file's color management.
     ViewSettings viewSettings;
@@ -1157,6 +1221,7 @@ public:
 private:
     friend class SceneNode;
     friend class RenderGraphBuilder;
+    friend struct AnimationImport;
     std::unordered_map<std::string, SceneNode*> rootNodes;
     std::unordered_map<std::string, std::unique_ptr<SceneMetadata>> metadata;
     std::vector<SceneNode*> allNodes;

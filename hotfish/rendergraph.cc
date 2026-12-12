@@ -385,7 +385,8 @@ struct FlattenState {
 /// each action of an `Apply`, starts from its parent's state.
 class SceneFlattener {
 public:
-    explicit SceneFlattener(DrawResolver& resolver) : resolver(resolver) {}
+    SceneFlattener(DrawResolver& resolver, const AnimationSamples* animation)
+        : resolver(resolver), animation(animation) {}
 
     FlatDrawList run(SceneNode* root) {
         FlattenState state;
@@ -426,6 +427,12 @@ public:
     }
 
     void visit(Transform* transform, FlattenState& state) {
+        if (animation) {
+            if (const auto found = animation->find(transform); found != animation->end()) {
+                state.model *= found->second.matrix;
+                return;
+            }
+        }
         state.model *= transform->get<glm::mat4>();
     }
 
@@ -459,6 +466,7 @@ private:
     }
 
     DrawResolver& resolver;
+    const AnimationSamples* animation;
     FlatDrawList list;
     std::unordered_set<const SceneNode*> seen;
 };
@@ -533,8 +541,8 @@ private:
 
 } // namespace
 
-FlatDrawList flattenScene(SceneNode* root, DrawResolver& resolver) {
-    return SceneFlattener(resolver).run(root);
+FlatDrawList flattenScene(SceneNode* root, DrawResolver& resolver, const AnimationSamples* animation) {
+    return SceneFlattener(resolver, animation).run(root);
 }
 
 void RenderResources::sync(DrawableImpl& drawable) {
@@ -549,7 +557,7 @@ void RenderResources::sync(DrawableImpl& drawable) {
 
 void RenderResources::refresh(DrawableImpl& drawable) {
     RefreshResolver resolver(*this, drawable);
-    auto list = flattenScene(drawable.root, resolver);
+    auto list = flattenScene(drawable.root, resolver, drawable.animation.get());
     const auto& models = resolver.lightModels();
     drawable.items = std::move(list.items);
     drawable.dependencies = std::move(list.dependencies);
@@ -664,6 +672,7 @@ void DrawableImpl::draw(DrawContext* dc, const float transform[16]) {
     rr->sync(*this);
     if (items.empty())
         return;
+    lastDraw = dc->timestamp();
     rr->startDraw(dc);
     rr->draw(dc, *this, glm::make_mat4(transform));
 }

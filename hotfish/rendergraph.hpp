@@ -14,6 +14,7 @@
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/quaternion.hpp>
 #include <glm/gtc/type_ptr.hpp>
+#include "scene_animation.hpp"
 
 using namespace hotfish;
 using namespace hotfish::scene;
@@ -244,7 +245,7 @@ struct FlatDrawList {
 };
 
 /// Walk a scene from `root` once, resolving resources as nodes are met.
-FlatDrawList flattenScene(SceneNode* root, DrawResolver& resolver);
+FlatDrawList flattenScene(SceneNode* root, DrawResolver& resolver, const AnimationSamples* animation = nullptr);
 
 /// The use of a rig by one visit of a skinned scope, in the order a drawable visits its scopes.
 struct RigUse {
@@ -403,6 +404,8 @@ public:
     std::vector<const SceneNode*> dependencies;
     std::uint64_t revision = 0;  // scene revision the list is current with
     std::vector<RigUse> rigs;
+    std::shared_ptr<const AnimationSamples> animation;
+    std::optional<Time> lastDraw;
     size_t firstLight = 0;  // the drawable's lights in RenderResources::lights
     size_t lightCount = 0;
 

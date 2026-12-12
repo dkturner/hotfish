@@ -4,6 +4,7 @@
 #define HOTFISH_SAUCE
 #define GLM_ENABLE_EXPERIMENTAL
 #include "common.hpp"
+#include "scene_animation.hpp"
 #include <hotfish/scenegraph.hpp>
 #include <hotfish/shadergraph.hpp>
 #include <nlohmann/json.hpp>
@@ -13,6 +14,7 @@
 #include <glm/gtx/matrix_decompose.hpp>
 #include <algorithm>
 #include <cstring>
+#include <map>
 #include <unordered_map>
 
 using json = nlohmann::json;
@@ -88,6 +90,7 @@ class Reader {
             for (auto ci : it["nodes"]) {
                 node->add(nodes[ci]);
             }
+            publishAnimations(*node);
             return node;
         }
         return nullptr;
@@ -385,17 +388,38 @@ class Reader {
         }
     };
 
-    // Each animation that moves a skin's joints becomes poses of that skin, one at each time where any of
-    // those channels has a key. Joint properties without a channel keep their values from the node.
+    struct ImportedAnimation {
+        std::string name;
+        double duration = 0;
+        std::map<int, std::vector<Channel>> channels;
+    };
+
+    static JointPose sourcePose(const json& node) {
+        return {node.value("translation", std::array<float, 3>{}),
+                node.value("rotation", std::array<float, 4>{0, 0, 0, 1}),
+                node.value("scale", std::array<float, 3>{1, 1, 1})};
+    }
+
+    static JointPose sampleChannels(JointPose pose, std::span<const Channel> channels, float time, bool flip) {
+        for (const auto& channel : channels) {
+            const auto value = channel.sample(time);
+            if (channel.path == Channel::translation) std::copy_n(value.begin(), 3, pose.translation.begin());
+            else if (channel.path == Channel::rotation) pose.rotation = value;
+            else std::copy_n(value.begin(), 3, pose.scale.begin());
+        }
+        return convertPose(pose.translation, pose.rotation, pose.scale, flip);
+    }
+
+    // Keep the original channels for scene clips and provide the existing skin pose snapshots.
     void readAnimations() {
-        if (!document.contains("animations") || skins.empty()) return;
+        if (!document.contains("animations")) return;
         const auto& sourceNodes = document.at("nodes");
         std::vector<std::vector<Skin::Pose>> skinPoses(skins.size());
         size_t animationIndex = 0;
         for (const auto& animation : document["animations"]) {
-            const auto name = animation.value("name", "animation" + std::to_string(animationIndex++));
+            ImportedAnimation clip{.name = animation.value("name", "animation" + std::to_string(animationIndex++))};
             const auto& samplers = animation.at("samplers");
-            std::unordered_map<int, std::vector<Channel>> nodeChannels;
+            auto& nodeChannels = clip.channels;
             for (const auto& item : animation.at("channels")) {
                 const auto& target = item.at("target");
                 if (!target.contains("node")) continue;
@@ -416,9 +440,16 @@ class Reader {
                 const size_t perKey = (channel.interpolation == Channel::cubic ? 3 : 1) * channel.components();
                 if (channel.times.empty() || channel.values.size() != channel.times.size() * perKey)
                     throw std::runtime_error("glTF animation sampler has mismatched input and output");
-                if (!std::ranges::is_sorted(channel.times))
-                    throw std::runtime_error("glTF animation times must increase");
-                nodeChannels[target.at("node").get<int>()].push_back(std::move(channel));
+                if (channel.times.front() < 0 ||
+                    !std::ranges::all_of(channel.times, [](float t) { return std::isfinite(t); }) ||
+                    std::ranges::adjacent_find(channel.times, std::ranges::greater_equal{}) != channel.times.end())
+                    throw std::runtime_error("glTF animation times must be finite, nonnegative and strictly increasing");
+                const int node = target.at("node");
+                if (sourceNodes.at(node).contains("matrix"))
+                    throw std::runtime_error("a glTF animation target must use local translation, rotation and scale");
+                clip.duration = std::max(clip.duration, double(channel.times.back()));
+                animatedNodes.insert(node);
+                nodeChannels[node].push_back(std::move(channel));
             }
             for (size_t s = 0; s < skins.size(); ++s) {
                 const auto& ids = skinJoints[s];
@@ -433,7 +464,7 @@ class Reader {
                             times.end());
                 for (const float time : times) {
                     auto& pose = skinPoses[s].emplace_back();
-                    pose.name = name;
+                    pose.name = clip.name;
                     pose.time = time - times.front();
                     pose.animated.assign(ids.size(), false);
                     for (size_t j = 0; j < ids.size(); ++j) {
@@ -443,43 +474,84 @@ class Reader {
                             continue;
                         }
                         pose.animated[j] = true;
-                        const auto& node = sourceNodes.at(ids[j]);
-                        auto t = node.value("translation", std::array<float, 3>{});
-                        auto q = node.value("rotation", std::array<float, 4>{0, 0, 0, 1});
-                        auto sc = node.value("scale", std::array<float, 3>{1, 1, 1});
-                        for (const auto& channel : found->second) {
-                            const auto value = channel.sample(time);
-                            if (channel.path == Channel::translation) std::copy_n(value.begin(), 3, t.begin());
-                            else if (channel.path == Channel::rotation) q = value;
-                            else std::copy_n(value.begin(), 3, sc.begin());
-                        }
-                        pose.joints.push_back(convertPose(t, q, sc));
+                        pose.joints.push_back(sampleChannels(sourcePose(sourceNodes.at(ids[j])), found->second,
+                                                             time, flipCoordinates));
                     }
                 }
             }
+            animations.push_back(std::move(clip));
         }
         for (size_t s = 0; s < skins.size(); ++s)
             if (!skinPoses[s].empty())
                 skins[s].poses = std::make_shared<const std::vector<Skin::Pose>>(std::move(skinPoses[s]));
     }
 
+    void publishAnimations(const SceneNode& root) {
+        for (auto& clip : animations) {
+            std::vector<AnimationTrack> tracks;
+            for (auto& [id, channels] : clip.channels) {
+                tracks.push_back({nodeTransforms.at(id),
+                    [base = sourcePose(document.at("nodes").at(id)), channels = std::move(channels),
+                     flip = flipCoordinates](double time) {
+                        return samplePose(sampleChannels(base, channels, static_cast<float>(time), flip));
+                    }});
+            }
+            AnimationImport::add(*scene, root, std::move(clip.name), clip.duration, std::move(tracks));
+        }
+    }
+
     // A glTF translation, rotation and scale as a joint pose in the scene's basis (see convertBasis).
-    JointPose convertPose(const std::array<float, 3>& t, const std::array<float, 4>& q,
-                          const std::array<float, 3>& s) const {
+    static JointPose convertPose(const std::array<float, 3>& t, const std::array<float, 4>& q,
+                                 const std::array<float, 3>& s, bool flip) {
         auto rotation = glm::quat(q[3], q[0], q[1], q[2]);
         rotation = glm::dot(rotation, rotation) > 0 ? glm::normalize(rotation) : glm::quat(1, 0, 0, 0);
-        if (!flipCoordinates) return {t, {rotation.x, rotation.y, rotation.z, rotation.w}, s};
+        if (!flip) return {t, {rotation.x, rotation.y, rotation.z, rotation.w}, s};
         // convertBasis conjugates by a quarter turn about x, taking y to z and z to -y.
         const auto basis = glm::angleAxis(glm::half_pi<float>(), glm::vec3(1, 0, 0));
         rotation = glm::normalize(basis * rotation * glm::conjugate(basis));
         return {{t[0], -t[2], t[1]}, {rotation.x, rotation.y, rotation.z, rotation.w}, {s[0], s[2], s[1]}};
     }
 
+    std::vector<const Transform*> animationPath(int first, int stop = -1) const {
+        std::vector<const Transform*> path;
+        size_t depth = 0;
+        for (int i = first; i >= 0 && i != stop; i = parents.at(i)) {
+            if (++depth > parents.size())
+                throw std::runtime_error("cycle in a glTF animation hierarchy");
+            if (auto* transform = nodeTransforms.at(i))
+                path.push_back(transform);
+        }
+        std::ranges::reverse(path);
+        return path;
+    }
+
+    void bindAnimationHierarchy(Skin& skin, size_t skinIndex, int mesh) const {
+        if (animations.empty())
+            return;
+        auto binding = std::make_shared<SkinAnimationBinding>();
+        const auto& joints = skinJoints.at(skinIndex);
+        for (size_t j = 0; j < joints.size(); ++j) {
+            const auto node = joints[j];
+            const auto parent = skin.joints[j].parent;
+            binding->joints.push_back(nodeTransforms.at(node));
+            binding->parents.push_back(animationPath(parents.at(node), parent >= 0 ? joints.at(parent) : -1));
+        }
+        binding->mesh = animationPath(mesh);
+        skin.animationBinding = std::move(binding);
+    }
+
     void readNodes() {
+        nodeTransforms.resize(document["nodes"].size());
+        for (size_t i = 0; i < nodeTransforms.size(); ++i) {
+            const auto& n = document["nodes"][i];
+            if (n.contains("matrix") || n.contains("translation") || n.contains("rotation") ||
+                n.contains("scale") || animatedNodes.contains(i)) {
+                const auto local = locals.empty() ? nodeLocal(n) : locals.at(i);
+                nodeTransforms[i] = scene->add<Transform>(glm::value_ptr(local));
+            }
+        }
         size_t nodeIndex = 0;
         for (auto n : document["nodes"]) {
-            bool hasXform = n.contains("matrix") || n.contains("translation") 
-                         || n.contains("rotation") || n.contains("scale");
             bool hasMesh = n.contains("mesh");
             bool hasCamera = n.contains("camera");
             bool hasSkin = n.contains("skin");
@@ -493,16 +565,16 @@ class Reader {
             if (n.contains("name")) name = n["name"];
             if (hasCamera)
                 throw std::runtime_error("camera not implemented");
-            if (hasXform) {
-                const auto local = locals.empty() ? nodeLocal(n) : locals.at(nodeIndex);
-                states.push_back(scene->add<Transform>(glm::value_ptr(local)));
-            }
+            if (auto* transform = nodeTransforms[nodeIndex])
+                states.push_back(transform);
             if (hasSkin && !hasMesh)
                 throw std::runtime_error("glTF skin requires a mesh");
             if (hasMesh) {
                 auto* mesh = meshes.at(n["mesh"].get<size_t>());
                 if (hasSkin) {
-                    auto skin = std::make_shared<Skin>(skins.at(n["skin"].get<size_t>()));
+                    const auto skinIndex = n["skin"].get<size_t>();
+                    auto skin = std::make_shared<Skin>(skins.at(skinIndex));
+                    bindAnimationHierarchy(*skin, skinIndex, nodeIndex);
                     glm::mat4 meshToScene(1);
                     size_t depth = 0;
                     for (int current = nodeIndex; current >= 0; current = parents.at(current)) {
@@ -864,6 +936,9 @@ class Reader {
     std::vector<Material*> materials;
     std::vector<SceneNode*> meshes;
     std::vector<SceneNode*> nodes;
+    std::vector<Transform*> nodeTransforms;
+    std::set<int> animatedNodes;
+    std::vector<ImportedAnimation> animations;
     std::vector<int> parents;
     std::vector<glm::mat4> locals;
     std::vector<Skin> skins;

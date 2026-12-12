@@ -228,6 +228,11 @@ public:
             cpuPose.push_back(joint.restPose);
         }
         skeleton = upload(*resources.rg, hostJoints);
+        if (definition->animationBinding) {
+            animatedSkeleton = frameBuffers(*resources.rg, hostJoints.size() * sizeof(JointData),
+                                             BufferUsageFlag::Storage | BufferUsageFlag::Shared);
+            animatedJoints = std::move(hostJoints);
+        }
         constexpr size_t poseBindings = 4, skinBindings = 6;
         posePipeline = resources.rg->addComputePipeline(Shader(rig_pose_comp_spv_data, rig_pose_comp_spv_size),
                                                          poseBindings, sizeof(Skin::Matrix));
@@ -255,6 +260,27 @@ public:
         if (uploadPose)
             animation.beginWrite(&frame).write(cpuPose.begin(), cpuPose.end());
         dispatch(frame.frameSlot(), pose, [&](const auto& command) { frame.dispatch(command); });
+    }
+
+    void applyAnimation(DrawContext& frame, std::span<const JointPose> pose,
+                        std::span<const Skin::Matrix> parentTransforms, const Skin::Matrix& sceneToMesh,
+                        const std::optional<glm::mat4>& inverseBindCorrection) {
+        const auto input = animation.region(frame);
+        const auto slot = frame.frameSlot();
+        std::ranges::copy(pose, cpuPose.begin());
+        animation.beginWrite(&frame).write(cpuPose.begin(), cpuPose.end());
+        for (size_t i = 0; i < animatedJoints.size(); ++i) {
+            animatedJoints[i].parentTransform = parentTransforms[i];
+            const auto& inverseBind = definition->joints[i].inverseBind;
+            animatedJoints[i].inverseBind = inverseBind;
+            if (inverseBindCorrection) {
+                const auto adjusted = glm::make_mat4(inverseBind.data()) * *inverseBindCorrection;
+                std::copy_n(glm::value_ptr(adjusted), inverseBind.size(), animatedJoints[i].inverseBind.begin());
+            }
+        }
+        const auto joints = animatedSkeleton.at(slot);
+        joints.buffer->setData(joints.byteOffset, animatedJoints.begin(), animatedJoints.end());
+        dispatch(slot, input, joints, sceneToMesh, [&](const auto& command) { frame.dispatch(command); });
     }
 
     void record(DrawContext& frame, const tensor::TensorView& view) override {
@@ -291,13 +317,19 @@ private:
     std::vector<BufferRegion> transforms, palettes;
     std::vector<SkinPrimitive> primitives;
     BufferRegion skeleton;
+    std::vector<BufferRegion> animatedSkeleton;
+    std::vector<JointData> animatedJoints;
     ComputePipeline *posePipeline, *skinPipeline;
 
     void dispatch(size_t slot, BufferRegion pose, auto submit) const {
+        dispatch(slot, pose, skeleton, definition->sceneToMesh, submit);
+    }
+
+    void dispatch(size_t slot, BufferRegion pose, BufferRegion joints, const Skin::Matrix& sceneToMesh, auto submit) const {
         const std::array poseBindings{
-            ComputeBinding{pose, Access::read}, ComputeBinding{skeleton, Access::read},
+            ComputeBinding{pose, Access::read}, ComputeBinding{joints, Access::read},
             ComputeBinding{transforms[slot], Access::write}, ComputeBinding{palettes[slot], Access::write}};
-        submit(ComputeDispatch{posePipeline, poseBindings, std::as_bytes(std::span(definition->sceneToMesh)),
+        submit(ComputeDispatch{posePipeline, poseBindings, std::as_bytes(std::span(sceneToMesh)),
                                groups(definition->joints.size())});
         for (const auto& primitive : primitives) {
             const std::array bindings{
@@ -313,6 +345,12 @@ private:
 };
 
 } // namespace
+
+void applyAnimatedRig(Rig& rig, DrawContext& frame, std::span<const JointPose> pose,
+                      std::span<const Skin::Matrix> parentTransforms, const Skin::Matrix& sceneToMesh,
+                      const std::optional<glm::mat4>& inverseBindCorrection) {
+    static_cast<FrameRig&>(rig).applyAnimation(frame, pose, parentTransforms, sceneToMesh, inverseBindCorrection);
+}
 
 void Rig::applyPose(const Skin::Pose& pose, float weight) {
     checkPose(*this, pose);

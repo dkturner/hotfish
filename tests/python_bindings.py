@@ -1534,15 +1534,17 @@ void main() { output_data.values[gl_GlobalInvocationID.x] = data.value; }
             dict(input=times(0.5, 2.5), output=rotations),
             dict(input=times(0.5, 2.5), output=scales, interpolation="CUBICSPLINE"),
             dict(input=times(2.0, 2.5), output=vec3(0, 2, 0, 0, 4, 0), interpolation="LINEAR"),
+            dict(input=times(0.5, 2.5), output=vec3(0, 0, 0, 2, 0, 0)),
         ]
         channels = [dict(sampler=0, target=dict(node=0, path="translation")),
                     dict(sampler=1, target=dict(node=0, path="rotation")),
                     dict(sampler=2, target=dict(node=1, path="scale")),
-                    dict(sampler=3, target=dict(node=1, path="translation"))]
+                    dict(sampler=3, target=dict(node=1, path="translation")),
+                    dict(sampler=4, target=dict(node=3, path="translation"))]
         document = dict(
-            asset=dict(version="2.0"), scenes=[dict(nodes=[0, 2])],
+            asset=dict(version="2.0"), scenes=[dict(nodes=[3, 2])],
             nodes=[dict(name="root", children=[1]), dict(name="child", translation=[0, 1, 0]),
-                   dict(mesh=0, skin=0)],
+                   dict(mesh=0, skin=0), dict(name="joint parent", children=[0])],
             skins=[dict(joints=[0, 1])],
             meshes=[dict(primitives=[dict(indices=indices, attributes=dict(POSITION=positions, JOINTS_0=joints,
                                                           WEIGHTS_0=weights))])],
@@ -1578,8 +1580,20 @@ void main() { output_data.values[gl_GlobalInvocationID.x] = data.value; }
             path.write_text(json.dumps(document), encoding="utf-8")
             scene = pyscene.Scene()
             node = scene.load_gltf(path)
+            another = scene.load_gltf(path)
+
+            # Use the same geometry and animation data in an ordinary unskinned asset.
+            document["scenes"] = [dict(nodes=[2])]
+            document["nodes"][2].pop("skin")
+            document.pop("skins")
+            document["animations"] = document["animations"][1:]
+            document["meshes"][0]["primitives"][0]["attributes"] = dict(POSITION=positions)
+            path.write_text(json.dumps(document), encoding="utf-8")
+            unskinned = pyscene.Scene()
+            mesh_node = unskinned.load_gltf(path)
         builder = scene.add_renderer()
         identifier = builder.add_drawable(node)
+        second = builder.add_drawable(node)
         graph = builder.create(holder, holder.add_render_pass(holder.allocate_image(16, 16)))
         rig = graph.rig(identifier)
 
@@ -1629,6 +1643,99 @@ void main() { output_data.values[gl_GlobalInvocationID.x] = data.value; }
             rig.apply_pose(pyscene.SkinPose("Short", joints=[rest[0]]))
         self.assertEqual(pyscene.SkinPose("All", joints=rest).animated, [True, True])
 
+        self.assertEqual([(c.name, c.duration) for c in scene.animations],
+                         [("Mixed", 2.5), ("Mesh", 1.0)] * 2)
+        with self.assertRaisesRegex(ValueError, "ambiguous"):
+            scene.animations.find("Mixed")
+        with self.assertRaisesRegex(ValueError, "no targets"):
+            graph.bind_animation(scene.animations.find("Mixed", root=another))
+        clip = scene.animations.find("Mixed", root=node)
+        player = graph.bind_animation(clip, [graph.drawable(identifier)])
+        other_player = graph.bind_animation(clip, [graph.drawable(second)])
+        player.seek(1.5)
+        self.assertEqual(player.time, 1.5)
+        with self.assertRaisesRegex(ValueError, "finite"):
+            player.seek(float("nan"))
+        points = tensor.input("points", (3, 3))
+        copy_points = tensor.compile(holder, [points], [points])
+        output = tensor.Tensor(holder, (3, 3), host_visible=True)
+
+        def read_deformed(frame):
+            buffer, offset, _ = rig.deformed_vertices(frame, 0, "position")
+            copy_points.record(frame, [tensor.TensorView(buffer, (3, 3), offset=offset)], [output.view])
+            frame.submit().wait()
+            return struct.unpack("=9f", output.view.buffer.get_data())[:3]
+
+        frame = device.draw_context()
+        player.apply(frame)
+        other_player.apply(frame, time_seconds=9)
+        self.assertEqual(other_player.time, 2.5)
+        close(rig.joint_pose("root").translation, basis(1, 2, 3))
+        close(rig.joint_pose("root").rotation, about_z(pi / 4), places=3)
+        close(graph.rig(second).joint_pose("root").translation, basis(4, 5, 6))
+        close(read_deformed(frame), [2, -3, 2])  # root pose plus its animated non-joint parent
+
+        frame = device.draw_context()
+        graph.bind_animation(scene.animations.find("Mesh", root=node)).apply(frame, 0.5)
+        close(read_deformed(frame), [-0.5, 0, 0])  # current mesh-space inverse
+
+        size = 32
+        image = holder.allocate_image(size, size, format=direct.ImageFormat.RGBA_FLOAT32)
+        shader = pyscene.ShaderGraph()
+        shader.fragment((1, 0, 0, 1))
+        material = unskinned.add_technique(shader).create_material()
+        painted = unskinned.add_apply().set(material).then(mesh_node)
+        mesh_graph, drawable = unskinned.create_drawables(holder, [painted], holder.add_render_pass(image))
+        mesh_graph.camera((1, -4, 0.4), (1, 0, 0.4), (0, 0, 1))
+        with self.assertRaisesRegex(ValueError, "another scene"):
+            mesh_graph.bind_animation(clip)
+        mesh_player = mesh_graph.bind_animation(unskinned.animations.find("Mesh"))
+        pixels = tensor.Tensor(holder, (size, size, 4), host_visible=True)
+
+        def visible_center(time):
+            frame = device.draw_context()
+            mesh_player.apply(frame, time)
+            drawable.draw(frame)
+            with self.assertRaisesRegex(RuntimeError, "before drawing"):
+                mesh_player.apply(frame)
+            tensor.copy_from_image(frame, image, pixels.view)
+            frame.submit().wait()
+            red = memoryview(pixels.view.buffer.get_data()).cast("f")[::4]
+            columns = [index % size for index, value in enumerate(red) if value > 0.5]
+            self.assertTrue(columns)
+            return sum(columns) / len(columns)
+
+        self.assertLess(visible_center(-1) + 3, visible_center(1))
+
+    def test_blender_animation_clips(self):
+        fixture = ASSETS.resolve().parent / "tests" / "assets" / "blender" / "poses.blend"
+        device = self._graphics_compute_device()
+        holder = device.add_resource_group()
+        scene = pyscene.Scene()
+        node = scene.load_blender(fixture)
+        graph, _ = scene.create_drawables(holder, [node], holder.add_render_pass(holder.allocate_image(16, 16)))
+        self.assertCountEqual([(clip.name, clip.duration) for clip in scene.animations],
+                              [("Point", 0), ("Wave", 1), ("Other", 0)])
+        player = graph.bind_animation(scene.animations.find("Wave"))
+        rig = graph.rig(0)
+        frame = device.draw_context()
+        player.apply(frame, 0.25)
+        buffer, offset, size = rig.deformed_vertices(frame, 0, "position")
+        shape = (size // 12, 3)
+        points = tensor.input("points", shape)
+        copy_points = tensor.compile(holder, [points], [points])
+        output = tensor.Tensor(holder, shape, host_visible=True)
+        copy_points.record(frame, [tensor.TensorView(buffer, shape, offset=offset)], [output.view])
+        frame.submit().wait()
+        for actual, expected in zip(rig.joint_pose("root").translation, (0.05, -0.075, -0.025)):
+            self.assertAlmostEqual(actual, expected)
+        # Blender's evaluated world-space vertices at frame 7 with the body slot also moving.
+        c, s = cos(pi / 6), sin(pi / 6)
+        vertices = [(0.25 + c * (x + 0.5) - s * y, s * (x + 0.5) + c * y, z)
+                    for x, y, z in struct.iter_unpack("=3f", output.view.buffer.get_data())]
+        for u, v, w in ((0.077686, 0.181774, 0.152961), (0.441223, 0.418360, 0.226907)):
+            self.assertLess(min((x - u)**2 + (y - v)**2 + (z - w)**2 for x, y, z in vertices), 1e-8)
+
     def test_rig_apply_constraints(self):
         # constraints.blend reaches an arm for the "goal" bone by inverse kinematics and turns the hand by a
         # copied rotation; its one loaded pose has the constraints applied.
@@ -1643,6 +1750,12 @@ void main() { output_data.values[gl_GlobalInvocationID.x] = data.value; }
         rig = graph.rig(identifier)
         (reach,) = rig.poses
 
+        def check_pose():
+            for name in ("upper", "lower", "hand"):
+                wanted = reach.joints[rig.joint_index(name)].rotation
+                for got, want in zip(rig.joint_pose(name).rotation, wanted):
+                    self.assertAlmostEqual(got, want, places=5, msg=name)
+
         # Key the root and the goal alone; the constraints then place the arm and hand as the loaded pose does.
         rig.reset_pose()
         for name in ("root", "goal"):
@@ -1650,10 +1763,12 @@ void main() { output_data.values[gl_GlobalInvocationID.x] = data.value; }
         rest = rig.joint_pose("upper").rotation
         rig.apply_constraints()
         self.assertNotAlmostEqual(rig.joint_pose("upper").rotation[0], rest[0], places=2)
-        for name in ("upper", "lower", "hand"):
-            wanted = reach.joints[rig.joint_index(name)].rotation
-            for got, want in zip(rig.joint_pose(name).rotation, wanted):
-                self.assertAlmostEqual(got, want, places=5, msg=name)
+        check_pose()
+
+        frame = device.draw_context()
+        graph.bind_animation(scene.animations.find("Reach")).apply(frame)
+        frame.submit().wait()
+        check_pose()
 
     def test_cloth_ogc_projection_bounds(self):
         examples = ASSETS.resolve().parent / "doc" / "tutorial" / "examples"

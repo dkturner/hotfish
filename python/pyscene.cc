@@ -228,6 +228,23 @@ void bindScene(py::module_& root) {
         .def("update", &AxisDrag::update, py::arg("pointer"), HF_DOC(hotfish::scene::AxisDrag::update));
     borrowed_class<Drawable> drawable(module, "Drawable", HF_DOC(hotfish::scene::Drawable));
     borrowed_class<Animation> animation(module, "Animation", HF_DOC(hotfish::scene::Animation));
+    py::class_<AnimationClip, std::shared_ptr<AnimationClip>>(module, "AnimationClip", HF_DOC(hotfish::scene::AnimationClip))
+        .def_property_readonly("name", &AnimationClip::name, HF_DOC(hotfish::scene::AnimationClip::name))
+        .def_property_readonly("duration", &AnimationClip::duration, HF_DOC(hotfish::scene::AnimationClip::duration));
+    py::class_<AnimationLibrary>(module, "AnimationLibrary", HF_DOC(hotfish::scene::AnimationLibrary))
+        .def("find", &AnimationLibrary::find, py::arg("name"), py::arg("root") = nullptr,
+             HF_DOC(hotfish::scene::AnimationLibrary::find))
+        .def("__len__", [](const AnimationLibrary& library) { return library.clips().size(); })
+        .def("__iter__", [](const AnimationLibrary& library) {
+            const auto clips = library.clips();
+            return py::iter(py::cast(std::vector(clips.begin(), clips.end())));
+        });
+    py::class_<AnimationPlayer>(module, "AnimationPlayer", HF_DOC(hotfish::scene::AnimationPlayer))
+        .def("seek", &AnimationPlayer::seek, py::arg("time_seconds"), HF_DOC(hotfish::scene::AnimationPlayer::seek))
+        .def_property_readonly("time", &AnimationPlayer::time, HF_DOC(hotfish::scene::AnimationPlayer::time))
+        .def("apply", [](AnimationPlayer& player, PythonDrawContext& frame, std::optional<double> timeSeconds) {
+            player.apply(frame.get(), timeSeconds);
+        }, py::arg("frame"), py::arg("time_seconds") = py::none(), HF_DOC(hotfish::scene::AnimationPlayer::apply));
     borrowed_class<Rig> rig(module, "Rig", HF_DOC(hotfish::scene::Rig));
     bindShaderGraph(module, scene);
     py::class_<JointPose>(module, "JointPose", HF_DOC(hotfish::scene::JointPose))
@@ -285,6 +302,8 @@ void bindScene(py::module_& root) {
             return loadScene(scene, path, py::overload_cast<std::istream&, resource_resolver_t>(&Scene::loadglTF));
         },
              HF_DOC(hotfish::scene::Scene::loadglTF, "(std::string_view)"), py::arg("filename"), Policy::reference_internal)
+        .def_property_readonly("animations", [](Scene& scene) -> const AnimationLibrary& { return scene.animations; },
+                               HF_DOC(hotfish::scene::Scene::animations), Policy::reference_internal)
         .def("load_blender", [](Scene& scene, const std::filesystem::path& path) {
             return loadScene(scene, path, py::overload_cast<std::istream&, resource_resolver_t>(&Scene::loadBlender));
         },
@@ -641,6 +660,10 @@ void bindScene(py::module_& root) {
              HF_DOC(hotfish::scene::RenderGraph::drawable), py::arg("id"), Policy::reference_internal)
         .def("animation", &RenderGraph::animation,
              HF_DOC(hotfish::scene::RenderGraph::animation), py::arg("id"), Policy::reference_internal)
+        .def("bind_animation", [](RenderGraph& graph, const AnimationClip& clip, const std::vector<Drawable*>& drawables) {
+            return graph.bindAnimation(clip, drawables);
+        }, py::arg("clip"), py::arg("drawables") = std::vector<Drawable*>{}, py::keep_alive<0, 1>(),
+           HF_DOC(hotfish::scene::RenderGraph::bindAnimation))
         .def("rig", &RenderGraph::rig, HF_DOC(hotfish::scene::RenderGraph::rig),
              py::arg("drawable"), py::arg("index") = 0, Policy::reference_internal)
         .def("rig_count", &RenderGraph::rigCount, HF_DOC(hotfish::scene::RenderGraph::rigCount),

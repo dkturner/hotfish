@@ -35,6 +35,40 @@ or an angle in radians. Create it when the pointer presses a handle, then call
 projection used by `world_ray()` and `screen_coordinate()`. The projection
 can also be used for direct draw commands.
 
+Imported animation clips
+------------------------
+
+`Scene.animations` contains the clips imported from glTF and the Actions
+imported from Blender. Each clip has a `name` and a `duration` in seconds.
+A clip can drive local translation, rotation, and scale for multiple objects
+and skin joints on one timeline. Blender Actions use the file's frame rate and
+start at the first supported key. glTF clips use the asset's timestamps.
+
+.. code-block:: python
+
+   model = scene.load_gltf("character.glb")
+   clip = scene.animations.find("Walk", root=model)
+   graph, character = scene.create_drawables(window, [model])
+   player = graph.bind_animation(clip)
+
+   with direct.DrawScope(window) as frame:
+       player.apply(frame, time_seconds=0.75)
+       character.draw(frame)
+
+`player.seek(t)` samples the clip and sets `player.time`. Call
+`player.apply(frame)` to use that sample, or pass a time to `apply()` to seek
+and apply together. Times are clamped to the clip's duration. Apply the
+animation each frame before drawing its targets so the player can queue
+skinning for the current frame. Apply animated light transforms before the
+first draw in the graph. Bone channels use the rig's rest values for unkeyed
+joints.
+
+Use `root` to resolve a clip name shared by multiple imports. Pass
+`drawables=[character]` to `bind_animation()` to limit playback to one
+rendered instance. Separate players can apply the same clip to different
+instances at different times. The imported pose snapshots are also available
+through `rig.poses` and `rig.apply_pose()`.
+
 Scene lights
 ------------
 

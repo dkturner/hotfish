@@ -42,6 +42,7 @@ set(hotfish_SOURCES
     articulated.cc
     rendergraph.cc
     rendergraph_build.cc
+    scene_animation.cc
     rigging.cc
     kinematics.cc
     rig_solver.cc

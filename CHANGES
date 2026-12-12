@@ -34,6 +34,9 @@ Scene
 - Added skin poses loaded from Blender actions and pose assets and from glTF
   animations, with Rig.apply_pose, Rig.blend_poses, and Rig.reset_pose to
   move between them.
+- Added scene animation clips for glTF and Blender object transforms and
+  skeletal animation. Bind a clip to a render graph to seek and apply it to
+  one or more drawables.
 - Added skin constraints: inverse kinematics, with locked axes, stiffness and
   limits, and Copy Rotation. The Blender loader reads IK and Copy Rotation
   bone constraints that target bones of the same armature, and applies them

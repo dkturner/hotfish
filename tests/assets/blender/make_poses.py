@@ -146,10 +146,28 @@ key("hand", "rotation_axis_angle", 13, (1.0, 0, 1, 0), 'CONSTANT')  # held past 
 # An action for another object is not a pose of the rig.
 body.animation_data_create()
 other = bpy.data.actions.new("Other")
+other.use_fake_user = True
 body.animation_data.action = other
 body.keyframe_insert("location", frame=1)
 
+# The Blender playback test exercises object and bone curves in one Action.
+# Give the body's assigned slot a different name from the object.
+body.animation_data.action = wave
+body_slot = wave.slots.new(id_type='OBJECT', name="Body Motion")
+body.animation_data.action_slot = body_slot
+for frame, x in ((1, 0), (25, 2)):
+    body.location.x = x
+    body.keyframe_insert("location", index=0, frame=frame)
+for curve in fcurves(wave):
+    if curve.data_path == "location":
+        for keyframe in curve.keyframe_points:
+            keyframe.interpolation = 'LINEAR'
+scene.frame_set(1)
 bpy.ops.wm.save_as_mainfile(filepath=os.path.join(HERE, "poses.blend"), compress=True)
+
+# Keep the glTF fixture and the pose expectations focused on the bone channels.
+body.animation_data.action = other
+wave.slots.remove(body_slot)
 
 # Masked counts from Blender's evaluated mesh.
 evaluated = body.evaluated_get(bpy.context.evaluated_depsgraph_get()).data
