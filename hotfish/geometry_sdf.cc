@@ -250,6 +250,9 @@ TriangleMesh SignedDistanceField::toMesh(float offset, bool allowOpen) const {
         return index;
     };
     const auto emit = [&](int a, int b, int c, const Point& towardOutside) {
+        // Exact lattice crossings can share a vertex. A fused cross product
+        // can round to a nonzero residual even when two indices are identical.
+        if (a == b || b == c || c == a) return;
         const auto u = toPoint(vertices[b]) - toPoint(vertices[a]);
         const auto v = toPoint(vertices[c]) - toPoint(vertices[a]);
         const auto normal = glm::cross(u, v);

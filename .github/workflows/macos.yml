@@ -78,6 +78,7 @@ jobs:
             -DHOTFISH_BUILD_DOC=OFF -DPython3_EXECUTABLE="$(command -v python)"
           cmake --build "$native"
       - name: Test Hotfish with MoltenVK
+        id: native-tests
         if: matrix.python == '3.12'
         run: |
           export DYLD_LIBRARY_PATH="$VULKAN_SDK/lib${DYLD_LIBRARY_PATH:+:$DYLD_LIBRARY_PATH}"
@@ -85,6 +86,15 @@ jobs:
           export VK_ADD_LAYER_PATH="$VULKAN_SDK/share/vulkan/explicit_layer.d"
           vulkaninfo --summary
           python tests/release_checks.py ctest "$RUNNER_TEMP/native-tests"
+      - name: Capture a geometry crash backtrace
+        if: failure() && steps.native-tests.outcome == 'failure'
+        run: |
+          native="$RUNNER_TEMP/native-tests"
+          failed_tests="$native/Testing/Temporary/LastTestsFailed.log"
+          if [[ -f "$failed_tests" ]] && grep -q ':geometry_tests$' "$failed_tests"; then
+            lldb --batch --one-line run --one-line-on-crash 'thread backtrace all' \
+              -- "$native/tests/geometry_tests"
+          fi
       - name: Build and repair the Python wheel
         run: |
           export DYLD_LIBRARY_PATH="$VULKAN_SDK/lib"

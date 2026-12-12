@@ -100,19 +100,33 @@ int main() {
         }
 
         auto inner = cube.toTriangleMesh();
+        inner.vertices.deleteProperty("normal");
+        auto uv = inner.vertices.property<Vec2f>("texcoord");
+        const Vec2f expectedUV{0.25f, 0.75f};
+        std::fill(uv.begin(), uv.end(), expectedUV);
         auto ids = inner.triangles.addProperty<int>("material_id");
         std::fill(ids.begin(), ids.end(), 17);
         auto cavity = meshBoolean(PolygonMesh::cuboid(2, 2, 2), inner, BooleanOp::difference);
         expect(std::abs(signedVolume(cavity.mesh.toTriangleMesh()) - 7.0) < 1e-6);
         expect(cavity.faceOrigins.size() == static_cast<std::size_t>(cavity.mesh.numPolygons()));
         const auto* materials = cavity.mesh.polygons.data<int>("material_id");
+        const auto* normals = cavity.mesh.corners.data<Vec3f>("normal");
+        const auto* texcoords = cavity.mesh.corners.data<Vec2f>("texcoord");
+        expect((materials && normals && texcoords) >> fatal);
         bool foundCavityFace = false;
         for (std::size_t i = 0; i < cavity.faceOrigins.size(); ++i) {
             const auto& origin = cavity.faceOrigins[i];
             if (origin.operand == MeshOperand::right) {
                 foundCavityFace = true;
-                expect(origin.reversed && origin.face >= 0 && origin.face < inner.numTriangles());
+                expect((origin.reversed && origin.face >= 0 && origin.face < inner.numTriangles()) >> fatal);
                 expect(materials[i] == 17_i);
+                const auto source = inner.triangle(origin.face);
+                const auto inward = normalize(cross(source.v2() - source.v0(), source.v1() - source.v0()));
+                const auto loop = cavity.mesh.p2l_ofs[i];
+                for (int corner = cavity.mesh.l2c_ofs[loop]; corner < cavity.mesh.l2c_ofs[loop + 1]; ++corner) {
+                    expect(dot(normals[corner], inward) > 0.999f);
+                    expect(texcoords[corner].x == expectedUV.x && texcoords[corner].y == expectedUV.y);
+                }
             }
         }
         expect(foundCavityFace);

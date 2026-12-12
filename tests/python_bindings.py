@@ -3804,8 +3804,10 @@ def render():
 if __name__ == "__main__":
     if VULKAN:
         sys.exit(render())
-    result = unittest.main(argv=[sys.argv[0]], exit=False).result
-    if "--release" in sys.argv:
+    release = "--release" in sys.argv
+    verbosity = 2 if release or os.environ.get("CI") else 1
+    result = unittest.main(argv=[sys.argv[0]], verbosity=verbosity, exit=False).result
+    if release:
         required_skips = [(test, reason) for test, reason in result.skipped
                           if not getattr(test, "_optional_skip", False)]
         for test, reason in required_skips:

@@ -395,7 +395,7 @@ inline std::vector<uint32_t> toSpirv(const ExecutableShaderStage& stage) {
 }
 
 /// @brief Compiler error during assembly of shader pipeline
-class ShaderDefinitionError : public std::runtime_error {
+class HOTFISH_PUBLIC ShaderDefinitionError : public std::runtime_error {
 public:
     hotfish::ShaderCompileError compileError;  ///< GLSL compiler error
     std::string dotGraph;                      ///< Shader graph

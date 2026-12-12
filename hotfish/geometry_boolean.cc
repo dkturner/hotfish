@@ -22,9 +22,10 @@ using Face = std::array<int, 3>;
 using Point = manifold::vec3;
 namespace la = manifold::la;
 
-constexpr int normalOffset = 3;
-constexpr int uvOffset = 6;
-constexpr int propertyCount = 8;
+constexpr int normalProperty = 0;  // Manifold's property indices exclude the three position channels.
+constexpr int normalOffset = 3 + normalProperty;
+constexpr int uvOffset = normalOffset + 3;
+constexpr int propertyCount = uvOffset + 2;
 
 int checkedCount(std::size_t size) {
     if (size > std::numeric_limits<int>::max())
@@ -316,7 +317,8 @@ Packed pack(const PolygonMesh& mesh, bool solid) {
     for (std::size_t i = 0; i < triangulation.triangles.size(); ++i) {
         const auto corners = triangulation.triangles[i];
         Face indices;
-        std::array<Vec3f, 3> points, normals;
+        std::array<Vec3f, 3> points;
+        std::array<Vec3f, 3> normals{};
         std::array<Vec2f, 3> uv{};
         for (int j = 0; j < 3; ++j) {
             indices[j] = vertex[corners[j]];
@@ -341,7 +343,8 @@ Packed pack(const TriangleMesh& mesh, bool solid) {
     MeshPacker packer(uv != nullptr);
     for (int i = 0; i < mesh.numTriangles(); ++i) {
         Face labels;
-        std::array<Vec3f, 3> points, directions;
+        std::array<Vec3f, 3> points;
+        std::array<Vec3f, 3> directions{};
         std::array<Vec2f, 3> texcoords{};
         for (int j = 0; j < 3; ++j) {
             const int v = indices[i][j];
@@ -572,7 +575,7 @@ BooleanResult<Result> runBoolean(const Left& left, const Right& right, BooleanOp
     const auto result = combine(solid(a.mesh, "left"), solid(b.mesh, "right"), op);
     if (const auto error = result.Status(); error != manifold::Manifold::Error::NoError)
         throw std::runtime_error("mesh Boolean failed (Manifold status " + std::to_string(static_cast<int>(error)) + ")");
-    auto output = result.GetMeshGL64(normalOffset);
+    auto output = result.GetMeshGL64(normalProperty);
     const auto topology = topologyMapping(output);
     checkOutput(output, topology);
     auto origins = provenance(output, a.source, b.source, firstID, op);
@@ -612,7 +615,7 @@ Mesh unpackCut(const manifold::Manifold& solid, const Packed& input, std::uint32
                const CutPlane& plane, bool positive) {
     if (const auto error = solid.Status(); error != manifold::Manifold::Error::NoError)
         throw std::runtime_error("plane cut failed (Manifold status " + std::to_string(static_cast<int>(error)) + ")");
-    auto output = solid.GetMeshGL64(normalOffset);
+    auto output = solid.GetMeshGL64(normalProperty);
     if (output.NumTri() == 0)
         return {};
 

@@ -126,7 +126,7 @@ private:
 };
 
 /// @brief Exception raised during shader compilation
-class ShaderCompileError : public std::runtime_error {
+class HOTFISH_PUBLIC ShaderCompileError : public std::runtime_error {
     std::string m_code;
 public:
     /// @brief Construct with a message
