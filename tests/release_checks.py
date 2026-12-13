@@ -117,7 +117,7 @@ def check_installed_wheel(expected_version):
     print(f"Checking installed Hotfish {installed.version} at {module}")
 
 
-def check_physics(case, cuda, adapter, *, isolated):
+def check_physics(case, cuda, adapter, *, isolated, timeout=DEFAULT_CHECK_TIMEOUT):
     env = headless_validation_env()
     if cuda and case == "tensorflow":
         env.setdefault("TF_FORCE_GPU_ALLOW_GROWTH", "true")
@@ -126,10 +126,11 @@ def check_physics(case, cuda, adapter, *, isolated):
         args.append("--cuda")
     with TemporaryDirectory(prefix="hotfish-physics-check-") as work:
         check_python(f"articulated physics ({case})", ROOT / "tests" / "physics_release.py", *args,
-                     cwd=work, env=env, isolated=isolated)
+                     cwd=work, env=env, isolated=isolated, timeout=timeout)
 
 
-def check_wheel(expected_version, cuda, adapter, *, headless=False, binding_timeout=DEFAULT_CHECK_TIMEOUT):
+def check_wheel(expected_version, cuda, adapter, *, headless=False, binding_timeout=DEFAULT_CHECK_TIMEOUT,
+                physics_timeout=DEFAULT_CHECK_TIMEOUT):
     check_installed_wheel(expected_version)
     bindings = ROOT / "tests" / "python_bindings.py"
     samples = ROOT / "samples"
@@ -145,7 +146,7 @@ def check_wheel(expected_version, cuda, adapter, *, headless=False, binding_time
             showcase = work / "showcase" / "showcase.py"
             check_python("downloadable showcase", showcase, "--frames", "120", "--validation", cwd=showcase.parent)
 
-    check_physics("forward", False, adapter, isolated=True)
+    check_physics("forward", False, adapter, isolated=True, timeout=physics_timeout)
     if cuda:
         check_cuda(adapter, isolated=True)
 
@@ -162,6 +163,8 @@ def main():
     wheel.add_argument("--headless", action="store_true", help="Run the binding and physics checks without a window")
     wheel.add_argument("--binding-timeout", type=int, default=DEFAULT_CHECK_TIMEOUT,
                        help="Time limit in seconds for the headless Python binding suite")
+    wheel.add_argument("--physics-timeout", type=int, default=DEFAULT_CHECK_TIMEOUT,
+                       help="Time limit in seconds for the forward physics check")
     wheel.add_argument("--cuda", action="store_true", help="Also run the PyTorch CUDA and neural field checks")
     wheel.add_argument("--adapter", default="", help="Vulkan adapter UUID for the physics and CUDA checks")
     cuda = commands.add_parser("cuda", help="Run the headless CUDA release tests against the active Hotfish build")
@@ -188,7 +191,7 @@ def main():
                           isolated=args.version is not None or sys.flags.ignore_environment)
         else:
             check_wheel(args.version, args.cuda, args.adapter, headless=args.headless,
-                        binding_timeout=args.binding_timeout)
+                        binding_timeout=args.binding_timeout, physics_timeout=args.physics_timeout)
     except (ImportError, OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
         sys.exit(str(error))
 
