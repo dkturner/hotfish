@@ -925,6 +925,7 @@ input:focus { border: 1px solid var(--accent); }
       color: black;
       opacity: calc(clamp(0, var(--hf-canvas-opacity, 1), 1) * clamp(0, var(--hf-opacity), 1));
     }
+    hf-canvas, hf-text, hf-image { background: var(--hf-background, transparent); }
     hf-rectangle::before, hf-plot::before, hf-scroll-panel::before, hf-grid::before {
       content: "";
       position: absolute;
@@ -1026,6 +1027,7 @@ input:focus { border: 1px solid var(--accent); }
     hf-area .fill { background: var(--hf-background, color-mix(in srgb, currentColor 22%, transparent)); }
     hf-axis { color: #263345; }
     hf-line, hf-area, hf-scatter, hf-bar, hf-column { color: var(--plot-color, #2b6ecf); pointer-events: none; }
+    hf-pie { background: var(--hf-background, currentColor); color: var(--plot-color); }
     .bar-mark {
       position: absolute;
       box-sizing: border-box;
@@ -1040,7 +1042,10 @@ input:focus { border: 1px solid var(--accent); }
     line { stroke: currentColor; stroke-width: var(--hf-stroke, 1px); }
     .gridline { opacity: .18; }
     svg text { fill: currentColor; font: inherit; letter-spacing: inherit; }
-    circle { fill: currentColor; r: var(--hf-stroke, 3px); pointer-events: auto; }
+    .scatter-mark {
+      position: absolute; width: calc(2 * var(--hf-stroke, 3px)); height: calc(2 * var(--hf-stroke, 3px));
+      translate: -50% -50%; border-radius: 50%; background: var(--hf-background, currentColor); pointer-events: auto;
+    }
   `;
   const containerChildren = ["rectangle", "image", "text", "input", "textarea", "slider", "button", "checkbox", "scroll-panel", "grid", "polyline", "plot"];
   const nodeChildren = {
@@ -1050,7 +1055,7 @@ input:focus { border: 1px solid var(--accent); }
     grid: containerChildren,
     text: ["span"],
     polyline: ["point"],
-    plot: ["axis", "line", "area", "scatter", "bar", "column"]
+    plot: ["axis", "line", "area", "scatter", "bar", "column", "pie"]
   };
   const cssProperties = new Map([
     ["background", "--hf-background"], ["border", "--hf-border"], ["border-radius", "--hf-radius"],
@@ -1111,7 +1116,11 @@ input:focus { border: 1px solid var(--accent); }
         if (!value || /!\s*important\b/i.test(value)) fail(`Invalid ${name} value.`);
         const validation = name === "canvas-opacity" ? "opacity" : name === "corner-radius" ? "border-radius" : name;
         if (!isConstant && !CSS.supports(validation, value)) fail(`Invalid ${name} value.`);
-        declarations.push(`${property}:${value}`);
+        const paint = value.replace(/radial-gradient\(\s*(?!circle\b|\s)/g, (match, offset) => {
+          const prelude = value.slice(offset + match.length);
+          return match + (/^(?:at|closest-side|farthest-corner)\b/.test(prelude) ? "circle " : "circle, ");
+        });
+        declarations.push(`${property}:${paint}`);
         if (property === "color") declarations.push(`--hf-foreground:${value}`);
       }
       compiled.push(`${selector}{${declarations.join(";")}}`);
@@ -1545,6 +1554,23 @@ input:focus { border: 1px solid var(--accent); }
     return measured;
   }
 
+  let strokePatternId = 0;
+  function applyPlotStroke(layer, svg, strokes, {left, top, right, bottom}) {
+    const background = getComputedStyle(layer).getPropertyValue("--hf-background").trim();
+    if (!background) return;
+    const id = "plot-stroke-" + ++strokePatternId;
+    const bounds = {width: right - left, height: bottom - top};
+    const pattern = svgElement("pattern", {id, x: left, y: top, ...bounds, patternUnits: "userSpaceOnUse",
+      viewBox: `0 0 ${bounds.width} ${bounds.height}`});
+    const foreign = svgElement("foreignObject", bounds);
+    const fill = document.createElement("div");
+    Object.assign(fill.style, {width: "100%", height: "100%", background});
+    foreign.append(fill);
+    pattern.append(foreign);
+    svg.prepend(pattern);
+    for (const stroke of strokes) stroke.style.stroke = `url(#${id})`;
+  }
+
   function paintPreviewAxis(layout, frame, graph, vertical, labelOffset = 0, titleOffset = 0) {
     if (!layout.axis) return;
     const {grid} = layout.axis;
@@ -1579,6 +1605,8 @@ input:focus { border: 1px solid var(--accent); }
     grid.append(svgElement("line", vertical
       ? {x1: left, x2: left, y1: top, y2: bottom}
       : {x1: left, x2: right, y1: bottom, y2: bottom}));
+    applyPlotStroke(layout.axis.layer, layout.axis.svg, grid.children,
+      {left: 0, top: 0, right: frame.width, bottom: frame.height});
     const title = layout.title;
     if (title && title.width + 2 * plotPadding <= frame.width) {
       const desired = vertical ? left + title.width / 2 : (left + right) / 2;
@@ -1721,7 +1749,10 @@ input:focus { border: 1px solid var(--accent); }
     const categoryAxes = new Set(Array.from(xml.children).filter(child => plotMarkIsBar(child.nodeName))
       .map(child => child.nodeName === "bar" ? 1 : 0));
     if (categoryAxes.size > 1) throw new Error("A plot cannot mix horizontal bars and vertical columns.");
-    const [categoryAxis = -1] = categoryAxes;
+    const pie = Array.from(xml.children).some(child => child.nodeName === "pie");
+    if (pie && Array.from(xml.children).some(child => child.nodeName !== "pie"))
+      throw new Error("A pie plot only accepts pie series.");
+    const [categoryAxis = pie ? 0 : -1] = categoryAxes;
     const measure = categoryAxis === 1 ? 0 : 1;
     const axes = [null, null];
     const ranges = [[], []];
@@ -1753,6 +1784,18 @@ input:focus { border: 1px solid var(--accent); }
       if (child.hasAttribute("stack") && !plotMarkIsBar(child.nodeName) && child.nodeName !== "area") {
         throw new Error("The stack attribute applies to bars, columns, and areas.");
       }
+      function radius(name, fallback) {
+        const raw = child.getAttribute(name)?.trim();
+        if (raw === undefined) return fallback;
+        if (!raw) return NaN;
+        return raw.endsWith("%") ? Number(raw.slice(0, -1)) / 100 : Number(raw);
+      }
+      const inner = radius("inner-radius", 0), outer = radius("outer-radius", 1);
+      if (pie && !(0 <= inner && inner < outer && outer <= 1)) throw new Error("Invalid pie radii.");
+      const offset = child.getAttribute("outset") ?? "0";
+      const offsetField = bindingPath(offset);
+      if (pie && !offsetField && !(Number.isFinite(Number(offset)) && Number(offset) >= 0))
+        throw new Error("Pie outset must be nonnegative.");
       if (!shown(child, resolve, visibilityRules)) continue;
       const attribute = child.getAttribute("series");
       const seriesField = bindingPath(attribute) || attribute?.trim();
@@ -1761,6 +1804,15 @@ input:focus { border: 1px solid var(--accent); }
       }
       const groups = new Map();
       for (const row of rows) {
+        const coordinate = fields.map(field => getValue(row, field));
+        const category = categoryAxis >= 0 ? plotTextValue(coordinate[categoryAxis]) : "";
+        const value = coordinate[measure];
+        let outset = 0;
+        if (pie) {
+          if (!Number.isFinite(value) || value <= 0) continue;
+          const distance = offsetField ? getValue(row, offsetField) : Number(offset);
+          if (Number.isFinite(distance) && distance > 0) outset = distance;
+        }
         const name = seriesField ? plotTextValue(getValue(row, seriesField)) : "";
         if (!groups.has(name)) {
           if (name && !palette.has(name)) palette.set(name, palette.size);
@@ -1768,12 +1820,18 @@ input:focus { border: 1px solid var(--accent); }
           groups.set(name, layer);
           series.push(layer);
         }
-        const coordinate = fields.map(field => getValue(row, field));
-        const category = categoryAxis >= 0 ? plotTextValue(coordinate[categoryAxis]) : "";
         if (categoryAxis >= 0) coordinate[categoryAxis] = category ? 0 : Number.NaN;
-        groups.get(name).samples.push({row, coordinate, category, baseline: 0, value: coordinate[measure]});
+        groups.get(name).samples.push({row, coordinate, category, baseline: 0, value, outset});
+      }
+      if (pie) {
+        let index = 0;
+        for (const layer of groups.values()) {
+          layer.innerRadius = inner + (outer - inner) * index / groups.size;
+          layer.outerRadius = inner + (outer - inner) * ++index / groups.size;
+        }
       }
     }
+    if (pie) return {pie, series};
     const categories = categoryAxis < 0 ? [] : mergePlotCategories(series.map(layer =>
       layer.samples.filter(sample => sample.coordinate.every(Number.isFinite)).map(sample => sample.category)), extra);
     const indices = new Map(categories.map((name, index) => [name, index]));
@@ -1863,6 +1921,41 @@ input:focus { border: 1px solid var(--accent); }
     });
   }
 
+  const plotPalette = ["#2b6ecf", "#d4663b", "#2b9970", "#946bc7", "#c29126", "#339ead"];
+
+  function renderPie({series}, clip, width, height, context) {
+    const radius = Math.min(width, height) / 2;
+    if (radius <= 0) return;
+    const colors = new Map();
+    for (const {child, name, samples, innerRadius, outerRadius} of series) {
+      const inner = radius * innerRadius, outer = radius * outerRadius;
+      const largest = samples.reduce((max, sample) => Math.max(max, sample.value), 0);
+      const total = samples.reduce((sum, sample) => sum + sample.value / largest, 0);
+      const label = child.getAttribute("label");
+      let cumulative = 0, start = 0;
+      for (const {row, category, value, outset} of samples) {
+        cumulative += value / largest;
+        const end = 2 * Math.PI * (cumulative / total);
+        const mid = (start + end) / 2;
+        const x = width / 2 + outset * Math.sin(mid), y = height / 2 - outset * Math.cos(mid);
+        const mark = previewNode(child, context);
+        mark.dataset.series = name || category;
+        if (!colors.has(category)) colors.set(category, colors.size);
+        mark.style.setProperty("--plot-color", plotPalette[colors.get(category) % plotPalette.length]);
+        const caption = label ? formatText(label, key => getValue(row, key)) : [category, value].join(" ").trim();
+        mark.title = name ? name + ": " + caption : caption;
+        place(mark, x - outer, y - outer, 2 * outer, 2 * outer);
+        const point = (r, angle) => `${outer + r * Math.sin(angle)} ${outer - r * Math.cos(angle)}`;
+        // Two arcs also describe a complete circle when a series has a single slice.
+        const arc = (r, angle, clockwise) => `A ${r} ${r} 0 0 ${clockwise} ${point(r, angle)}`;
+        const hole = inner ? `L ${point(inner, end)} ${arc(inner, mid, 0)} ${arc(inner, start, 0)}` : `L ${outer} ${outer}`;
+        mark.style.clipPath = `path("M ${point(outer, start)} ${arc(outer, mid, 1)} ${arc(outer, end, 1)} ${hole} Z")`;
+        clip.append(mark);
+        start = end;
+      }
+    }
+  }
+
   function buildPlot(xml, node, width, height, context) {
     const {resolve} = context;
     const records = resolve(bindingPath(xml.getAttribute("data")) || "");
@@ -1872,6 +1965,10 @@ input:focus { border: 1px solid var(--accent); }
     const clip = document.createElement("div");
     clip.className = "clip";
     node.append(clip);
+    if (content.pie) {
+      renderPie(content, clip, width, height, context);
+      return;
+    }
     const previewAxes = axes.map((xmlAxis, dimension) => {
       if (xmlAxis && !shown(xmlAxis, resolve, context.visibilityRules)) return null;
       const layer = previewNode(xmlAxis || document.createElement("axis"), context);
@@ -1927,7 +2024,7 @@ input:focus { border: 1px solid var(--accent); }
     const baseline = (point, value) => measure === 0 ? [toX(value), point[1]] : [point[0], toY(value)];
     const span = measure === 0 ? bottom - top : right - left;
     const laneWidth = lanes && categories.length ? 0.8 * span / categories.length / lanes : 0;
-    const palette = ["#2b6ecf", "#d4663b", "#2b9970", "#946bc7", "#c29126", "#339ead"];
+
     for (const {child, name, samples, lane, paletteIndex, areaBands} of series) {
       const kind = child.nodeName;
       const signs = [];
@@ -1942,7 +2039,7 @@ input:focus { border: 1px solid var(--accent); }
             layer.setAttribute("role", "group");
             layer.setAttribute("aria-label", name);
           }
-          layer.style.setProperty("--plot-color", palette[paletteIndex % palette.length]);
+          layer.style.setProperty("--plot-color", plotPalette[paletteIndex % plotPalette.length]);
           clip.append(layer);
           signs[index] = layer;
         }
@@ -1992,6 +2089,8 @@ input:focus { border: 1px solid var(--accent); }
             drawArea(layer, [baseline(run[0], 0), ...run, baseline(run.at(-1), 0)]);
           } else {
             addPath(layer, run, {stroke: true});
+            const svg = layer.lastElementChild;
+            applyPlotStroke(layer, svg, svg.querySelectorAll("polyline"), {left, top, right, bottom});
             if (name) {
               const title = svgElement("title");
               title.textContent = name;
@@ -2001,7 +2100,6 @@ input:focus { border: 1px solid var(--accent); }
         }
         run = [];
       }
-      const dots = [];
       for (const sample of samples) {
         if (!sample.coordinate.every(Number.isFinite)) {
           finish();
@@ -2023,18 +2121,12 @@ input:focus { border: 1px solid var(--accent); }
           else place(mark, point[0] + shift - half, Math.min(point[1], base[1]), half * 2, length);
           markLayer(negative).append(mark);
         } else if (kind === "scatter") {
-          const index = Number(negative);
-          if (!dots[index]) {
-            dots[index] = svgElement("svg");
-            markLayer(negative).append(dots[index]);
-          }
-          const dot = svgElement("circle", {cx: point[0], cy: point[1]});
-          if (label || name) {
-            const title = svgElement("title");
-            title.textContent = tooltip(sample);
-            dot.append(title);
-          }
-          dots[index].append(dot);
+          const dot = document.createElement("div");
+          dot.className = "scatter-mark";
+          dot.style.left = point[0] + "px";
+          dot.style.top = point[1] + "px";
+          if (label || name) dot.title = tooltip(sample);
+          markLayer(negative).append(dot);
         } else {
           if (previous && (previous.value < 0) !== negative) {
             const magnitude = Math.max(Math.abs(previous.value), Math.abs(sample.value));

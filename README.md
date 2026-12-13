@@ -3,7 +3,7 @@
 
 # hotfish
 
-Hotfish is a C++20 and Python library for drawing 3D scenes, adding 2D interfaces, and using GPU calculations in an integrated workflow. It uses Vulkan 1.3. Running a built package requires a compatible Vulkan driver and runtime. Windowed examples need a desktop session. The Linux builds use X11.
+Hotfish is a C++20 and Python library for drawing 3D scenes, adding 2D interfaces, and using GPU calculations in an integrated workflow. It uses Vulkan 1.3 and plays nicely with PyTorch and TensorFlow, particularly on CUDA devices. Running a built package requires a compatible Vulkan driver and runtime. Windowed examples need a desktop session. The Linux builds use X11. The macOS builds use LunarG.
 
 Feedback, suggestions, and feature requests are most welcome! Raise an issue on the [github page](https://github.com/dkturner/hotfish), or [email the developer](mailto:hotfish.obscure734@slmail.me).
 
@@ -558,6 +558,36 @@ The optional `series` binding groups records by name for bars, columns, lines, a
 Each named line or area connects only its own records. Names appear in mark tooltips and can be
 matched by CSS. The optional `label` accepts record bindings for custom tooltip text.
 [Canvas CSS reference][canvas-css]
+
+### Pie and doughnut charts
+
+Each `<pie>` in a plot draws a ring. Its `points` bind a category and a numeric weight per
+record. Positive finite weights divide the ring clockwise from twelve o’clock in record order.
+Each ring has its own total.
+
+```xml
+<plot size="240,240" data="${budget}">
+  <pie points="${category},${planned}" outer-radius="48%"/>
+  <pie points="${category},${actual}" inner-radius="55%" outer-radius="88%" outset="${offset}"/>
+</plot>
+```
+
+For example, bind `budget` to records such as
+`{"category": "Travel", "planned": 30, "actual": 25, "offset": 8}`.
+Radii accept percentages or fractions of half the shorter plot dimension and default to 0 and 1.
+`outset` is a distance in virtual canvas units, given as a literal or a per-record binding.
+It translates that slice along its angular midpoint. Leave room at the edge for outsets to stay
+inside the plot.
+
+Categories share colors across rings. Use `pie[series="Travel"]` to style a category. When a
+`series` binding groups a pie's records, each group gets an equal-width concentric ring within
+the specified radii, in first-seen order, and the selector matches the group name.
+Pie plots contain only pie series. Hover a slice to see its category and value or supply a custom
+`label` with record bindings.
+
+In Python, `plot = ui.add_plot("budget", size=(240, 240))` creates the plot, and
+`plot.add_pie(("category", "actual"), inner_radius=.55, outer_radius=.88, outset="offset")`
+adds a ring using the same records.
 
 ## Tensor compute
 

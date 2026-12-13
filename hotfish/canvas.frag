@@ -53,7 +53,9 @@ float shadowCoverage(vec2 halfSize, float radius, float spread) {
 void main() {
     vec4 paint = premultiply(color);
     if (shape == 0 || shape == 1) {
-        float gradient = clamp(dot(position, effect.xy) + effect.z, 0.0, 1.0);
+        float t = effect.w == 1.0 ? distance(position, effect.xy) * effect.z
+                                  : dot(position, effect.xy) + effect.z;
+        float gradient = clamp(t, 0.0, 1.0);
         paint = mix(paint, premultiply(endColor), gradient);
     }
     if (shape == 1) {

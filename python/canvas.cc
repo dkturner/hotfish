@@ -280,6 +280,13 @@ void bindCanvas(py::module_& root) {
         .def_readwrite("start", &LinearGradient::start, HF_DOC(hotfish::canvas::LinearGradient::start))
         .def_readwrite("end", &LinearGradient::end, HF_DOC(hotfish::canvas::LinearGradient::end))
         .def_readwrite("angle", &LinearGradient::angle, HF_DOC(hotfish::canvas::LinearGradient::angle));
+    py::class_<RadialGradient>(module, "RadialGradient", "A two-stop circular background gradient.")
+        .def(py::init<Color, Color, std::array<float, 2>, bool>(), py::arg("start"), py::arg("end"),
+             py::arg("center") = std::array{0.5f, 0.5f}, py::arg("closest_side") = false)
+        .def_readwrite("start", &RadialGradient::start)
+        .def_readwrite("end", &RadialGradient::end)
+        .def_readwrite("center", &RadialGradient::center)
+        .def_readwrite("closest_side", &RadialGradient::closestSide);
     py::class_<BoxShadow>(module, "BoxShadow", HF_DOC(hotfish::canvas::BoxShadow))
         .def(py::init<std::array<float, 2>, float, float, Color, bool>(), py::arg("offset"), py::arg("blur"),
              py::arg("spread"), py::arg("color"), py::arg("inset") = false)
@@ -301,6 +308,7 @@ void bindCanvas(py::module_& root) {
         .def_readwrite("font_families", &Style::fontFamilies, HF_DOC(hotfish::canvas::Style::fontFamilies))
         .def_readwrite("background_gradient", &Style::backgroundGradient,
              HF_DOC(hotfish::canvas::Style::backgroundGradient))
+        .def_readwrite("radial_gradient", &Style::radialGradient)
         .def_readwrite("box_shadows", &Style::boxShadows, HF_DOC(hotfish::canvas::Style::boxShadows))
         .def_readwrite("stroke_width", &Style::strokeWidth, HF_DOC(hotfish::canvas::Style::strokeWidth))
         .def_readwrite("opacity", &Style::opacity, HF_DOC(hotfish::canvas::Style::opacity))
@@ -390,21 +398,24 @@ void bindCanvas(py::module_& root) {
     py::enum_<PlotSeries::Kind>(module, "PlotMark")
         .value("LINE", PlotSeries::Kind::line).value("AREA", PlotSeries::Kind::area)
         .value("SCATTER", PlotSeries::Kind::scatter).value("BAR", PlotSeries::Kind::bar)
-        .value("COLUMN", PlotSeries::Kind::column);
-    py::class_<Plot, Container>(module, "Plot", "A chart bound to an ordered list of records.")
-        .def_readonly("data_binding", &Plot::dataBinding);
+        .value("COLUMN", PlotSeries::Kind::column).value("PIE", PlotSeries::Kind::pie);
+    py::class_<Plot, Container> plot(module, "Plot", "A chart bound to an ordered list of records.");
+    plot.def_readonly("data_binding", &Plot::dataBinding);
     py::class_<PlotAxis, Node>(module, "PlotAxis", "A plot axis with automatic scaling and tick labels.")
         .def_readonly("dimension", &PlotAxis::dimension)
         .def_readonly("source_binding", &PlotAxis::sourceBinding)
         .def_readonly("label", &PlotAxis::label)
         .def_readwrite("formatter_binding", &PlotAxis::formatterBinding)
         .def_readwrite("formatter", &PlotAxis::formatter);
-    py::class_<PlotSeries, Node>(module, "PlotSeries", "A layer of line, area, scatter, bar, or column marks.")
+    py::class_<PlotSeries, Node>(module, "PlotSeries", "A layer of line, area, scatter, bar, column, or pie marks.")
         .def_readonly("kind", &PlotSeries::kind)
         .def_readonly("fields", &PlotSeries::fields)
         .def_readonly("label", &PlotSeries::label)
         .def_readwrite("series_binding", &PlotSeries::seriesBinding)
-        .def_readwrite("stack", &PlotSeries::stack);
+        .def_readwrite("stack", &PlotSeries::stack)
+        .def_readwrite("inner_radius", &PlotSeries::innerRadius)
+        .def_readwrite("outer_radius", &PlotSeries::outerRadius)
+        .def_readwrite("outset", &PlotSeries::outset);
 
     node.def_property_readonly("id", &Node::id, HF_DOC(hotfish::canvas::Node::id))
         .def_readwrite("position", &Node::position, HF_DOC(hotfish::canvas::Node::position))
@@ -438,6 +449,14 @@ void bindCanvas(py::module_& root) {
       }, "Append a bitmap image.", py::arg("src"), py::arg("position") = py::none(), py::arg("size") = py::none(),
          py::kw_only(), py::arg("scale") = Scale::bestfit, py::arg("classes") = std::vector<std::string>{},
          Policy::reference_internal)
+      .def("add_plot", [](Container& parent, std::string binding, std::optional<Coordinates> position,
+                          std::optional<Coordinates> size, std::vector<std::string> classes) -> Plot& {
+          auto& child = addElement<Plot>(parent, std::move(position), std::move(size), std::move(classes));
+          child.dataBinding = std::move(binding);
+          return child;
+      }, "Append a plot bound to an ordered list of records.", py::arg("data_binding"),
+         py::arg("position") = py::none(), py::arg("size") = py::none(),
+         py::arg("classes") = std::vector<std::string>{}, Policy::reference_internal)
       .def("add_polyline", &addElement<Polyline>,
            "Append a polyline with optional position, size and stylesheet classes.",
            py::arg("position") = py::none(), py::arg("size") = py::none(),
@@ -586,6 +605,20 @@ void bindCanvas(py::module_& root) {
         .def_readwrite("hide_marks", &TextInput::hideMarks, HF_DOC(hotfish::canvas::TextInput::hideMarks))
         .def_readwrite("value_binding", &TextInput::valueBinding, HF_DOC(hotfish::canvas::TextInput::valueBinding))
         .def_readwrite("placeholder", &TextInput::placeholder, HF_DOC(hotfish::canvas::TextInput::placeholder));
+    plot.def("add_pie", [](Plot& parent, std::array<std::string, 2> fields, float inner, float outer,
+                           Number outset, std::string group, std::string label) -> PlotSeries& {
+        auto& pie = parent.add<PlotSeries>();
+        pie.kind = PlotSeries::Kind::pie;
+        pie.fields = std::move(fields);
+        pie.innerRadius = inner;
+        pie.outerRadius = outer;
+        pie.outset = std::move(outset);
+        pie.seriesBinding = std::move(group);
+        pie.label = std::move(label);
+        return pie;
+    }, "Append a pie series with category and weight fields relative to a record.",
+       py::arg("fields"), py::kw_only(), py::arg("inner_radius") = 0, py::arg("outer_radius") = 1,
+       py::arg("outset") = 0.0f, py::arg("series_binding") = "", py::arg("label") = "", Policy::reference_internal);
     point.def_readwrite("list_binding", &Point::listBinding, HF_DOC(hotfish::canvas::Point::listBinding));
     polyline.def("add_point", [](Polyline& parent, Coordinates position, std::string listBinding) -> Point& {
         auto& child = parent.add<Point>();

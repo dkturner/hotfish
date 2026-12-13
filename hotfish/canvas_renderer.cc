@@ -125,7 +125,7 @@ private:
 };
 
 std::string_view seriesTag(PlotSeries::Kind kind) {
-    constexpr std::array<std::string_view, 5> tags{"line", "area", "scatter", "bar", "column"};
+    constexpr std::array<std::string_view, 6> tags{"line", "area", "scatter", "bar", "column", "pie"};
     return tags[static_cast<std::size_t>(kind)];
 }
 
@@ -213,6 +213,7 @@ struct PlotSample {
     double baseline = 0;
     double value = 0;
     bool negative = false;
+    float outset = 0;
 
     bool valid() const { return std::isfinite(coordinate[0]) && std::isfinite(coordinate[1]); }
 };
@@ -224,9 +225,11 @@ struct PlotLayer {
     std::size_t lane = 0;
     std::size_t paletteIndex = 0;
     std::vector<detail::PlotAreaBand> areaBands;
+    float innerRadius = 0, outerRadius = 1;
 };
 
 struct PlotContent {
+    bool pie = false;
     std::array<const PlotAxis*, 2> axes{};
     std::array<PlotDomain, 2> domain;
     std::vector<PlotLayer> layers;
@@ -238,7 +241,9 @@ struct PlotContent {
 PlotContent collectPlot(const Plot& plot, PlotData& data, const PropertyValue& scope,
                         std::span<const StyleRule> rules) {
     PlotContent result;
-    result.categoryAxis = detail::plotCategoryAxis(plot);
+    const auto coordinates = detail::plotCoordinates(plot);
+    result.pie = coordinates.pie;
+    result.categoryAxis = coordinates.categoryAxis;
     std::unordered_map<std::string_view, std::size_t> palette;
     std::vector<std::string_view> extraCategories;
     for (const auto& child : plot.children) {
@@ -265,21 +270,41 @@ PlotContent collectPlot(const Plot& plot, PlotData& data, const PropertyValue& s
                 fields[dimension] = &data.values(series->fields[dimension], series->source);
         }
         const auto* names = series->seriesBinding.empty() ? nullptr : &data.names(series->seriesBinding, series->source);
+        const auto* outsetPath = result.pie ? std::get_if<std::string>(&series->outset) : nullptr;
+        const auto* outsets = outsetPath ? &data.values(*outsetPath, series->source) : nullptr;
+        const auto firstLayer = result.layers.size();
         std::unordered_map<std::string_view, std::size_t> groups;
         for (std::size_t row = 0; row < data.rows.size(); ++row) {
             const auto name = names ? std::string_view((*names)[row]) : std::string_view{};
+            PlotSample sample{row};
+            if (categories) sample.category = (*categories)[row];
+            for (std::size_t dimension = 0; dimension < fields.size(); ++dimension)
+                if (fields[dimension]) sample.coordinate[dimension] = (*fields[dimension])[row];
+            if (result.pie) {
+                sample.value = sample.coordinate[1];
+                if (!std::isfinite(sample.value) || sample.value <= 0) continue;
+                const auto offset = outsets ? (*outsets)[row] : std::get<float>(series->outset);
+                if (std::isfinite(offset) && offset > 0 && offset <= std::numeric_limits<float>::max())
+                    sample.outset = static_cast<float>(offset);
+            }
             auto [group, added] = groups.try_emplace(name, result.layers.size());
             if (added) {
                 auto& layer = result.layers.emplace_back(PlotLayer{series, name});
                 if (!name.empty()) layer.paletteIndex = palette.try_emplace(name, palette.size()).first->second;
             }
-            PlotSample sample{row};
-            if (categories) sample.category = (*categories)[row];
-            for (std::size_t dimension = 0; dimension < fields.size(); ++dimension)
-                if (fields[dimension]) sample.coordinate[dimension] = (*fields[dimension])[row];
             result.layers[group->second].samples.push_back(sample);
         }
+        if (result.pie) {
+            auto boundary = [&](std::size_t index) {
+                return std::lerp(series->innerRadius, series->outerRadius, float(index - firstLayer) / groups.size());
+            };
+            for (auto i = firstLayer; i < result.layers.size(); ++i) {
+                result.layers[i].innerRadius = boundary(i);
+                result.layers[i].outerRadius = boundary(i + 1);
+            }
+        }
     }
+    if (result.pie) return result;
 
     if (result.categoryAxis) {
         std::vector<std::vector<std::string_view>> orders;
@@ -776,6 +801,19 @@ struct Paint {
 };
 
 Paint backgroundPaint(const Style& style, Box box) {
+    if (style.radialGradient && !box.empty()) {
+        const auto& gradient = *style.radialGradient;
+        const auto size = box.end - box.start;
+        const Vec offset{size.x * gradient.center[0], size.y * gradient.center[1]};
+        const auto center = box.start + offset;
+        const auto opposite = size - offset;
+        const auto radius = gradient.closestSide
+            ? std::min({std::abs(offset.x), std::abs(offset.y), std::abs(opposite.x), std::abs(opposite.y)})
+            : std::hypot(std::max(std::abs(offset.x), std::abs(opposite.x)),
+                         std::max(std::abs(offset.y), std::abs(opposite.y)));
+        if (radius == 0) return Paint(gradient.end);
+        return {gradient.start, gradient.end, {center.x, center.y, 1 / radius, 1}};
+    }
     if (style.backgroundGradient && !box.empty()) {
         const auto& gradient = *style.backgroundGradient;
         const float angle = std::remainder(gradient.angle, 360.0f) * std::numbers::pi_v<float> / 180;
@@ -888,9 +926,11 @@ struct Mesh {
     }
 
     void stroke(const std::vector<Vec>& points, Color color, float width, Box clip) {
-        if (points.size() < 2 || width <= 0 || color[3] <= 0)
-            return;
-        const Paint paint(color);
+        stroke(points, Paint(color), width, clip);
+    }
+
+    void stroke(const std::vector<Vec>& points, const Paint& paint, float width, Box clip) {
+        if (points.size() < 2 || width <= 0 || !paint.visible()) return;
         const float halfWidth = width * 0.5f;
         auto normal = [](Vec a, Vec b) {
             auto direction = b - a;
@@ -1071,6 +1111,8 @@ public:
         auto [x, y] = value->translation;
         state = {{{x, y}, {x + canvas.virtualSize[0], y + canvas.virtualSize[1]}},
                  transform.visible, std::move(style), noParent};
+        if (buildMesh && state.style.hasBackground())
+            paintRectangle(state.bounds, 0, state.style);
         children(canvas);
     }
 
@@ -1209,11 +1251,12 @@ private:
         return {};
     }
 
-    void paint(const Image& image, Box box, const Style&) {
+    void paint(const Image& image, Box box, const Style& style) {
         const Box clip = state.clip.intersect(box);
         if (clip.empty()) return;
         hit(image, box);
         if (!buildMesh) return;
+        if (style.hasBackground()) paintRectangle(box, radiusInBox(style.cornerRadius.value_or(0), box), style);
         const auto& texture = images.get(image);
         const Vec extent = box.end - box.start;
         const Vec size = texture->size * fitScale(image.scale, texture->size, extent);
@@ -1229,6 +1272,7 @@ private:
         auto clip = state.clip.intersect(box);
         if (!buildMesh || clip.empty())
             return;
+        if (style.hasBackground()) paintRectangle(box, radiusInBox(style.cornerRadius.value_or(0), box), style);
         if (style.fontSize.value_or(12) <= 0)
             return;
         if (text.spans.empty()) {
@@ -1257,7 +1301,7 @@ private:
         auto* field = id == noParent ? nullptr : &hits[id];
         const bool focused = field && input.id() == editor.field;
         if (buildMesh) {
-            if (!style.background && !style.backgroundGradient)
+            if (!style.hasBackground())
                 style.background = Color{1, 1, 1, 1};
             if (!style.border)
                 style.border = Border{1, focused ? Color{0.15f, 0.43f, 0.90f, 1} : Color{0.56f, 0.58f, 0.63f, 1}};
@@ -1413,7 +1457,7 @@ private:
 
         const auto track = vertical ? Box{{center.x - halfTrack, range.one}, {center.x + halfTrack, range.zero}}
                                     : Box{{range.zero, center.y - halfTrack}, {range.one, center.y + halfTrack}};
-        if (!style.background && !style.backgroundGradient)
+        if (!style.hasBackground())
             style.background = Color{0.21f, 0.26f, 0.33f, 1};
         auto fill = track;
         if (vertical) fill.start.y = position;
@@ -1434,7 +1478,7 @@ private:
         const auto id = hit(button, box, radius);
         if (id != noParent) hits[id].action = !control.disabled;
         if (!buildMesh) return;
-        if (!style.background && !style.backgroundGradient)
+        if (!style.hasBackground())
             style.background = control.disabled ? Color{0.34f, 0.38f, 0.44f, 1}
                 : hovered(button) && pressed == button.id() ? Color{0.13f, 0.32f, 0.53f, 1}
                 : hovered(button) ? Color{0.25f, 0.47f, 0.72f, 1} : Color{0.19f, 0.38f, 0.63f, 1};
@@ -1457,7 +1501,7 @@ private:
         const float side = std::min({size.x, size.y, 18.0f});
         const auto top = box.start.y + (size.y - side) / 2;
         const Box square{{box.start.x, top}, {box.start.x + side, top + side}};
-        if (!style.background && !style.backgroundGradient)
+        if (!style.hasBackground())
             style.background = control.disabled ? Color{0.34f, 0.38f, 0.44f, 1}
                 : control.checked ? Color{0.19f, 0.38f, 0.63f, 1} : Color{0.21f, 0.26f, 0.33f, 1};
         focusBorder(style, checkbox);
@@ -1647,6 +1691,71 @@ private:
         return result;
     }
 
+    static constexpr std::array<Color, 6> palette{{
+        {0.17f, 0.43f, 0.81f, 1}, {0.83f, 0.40f, 0.23f, 1}, {0.17f, 0.60f, 0.44f, 1},
+        {0.58f, 0.42f, 0.78f, 1}, {0.76f, 0.57f, 0.15f, 1}, {0.20f, 0.62f, 0.68f, 1}
+    }};
+
+    void paintPie(const PlotContent& content, const PlotData& data, Box box, Box clip, Style inherited, bool hovered) {
+        const auto size = box.end - box.start;
+        const auto radius = std::min(size.x, size.y) * 0.5f;
+        if (radius <= 0) return;
+        const auto origin = box.start + size * 0.5f;
+        const auto parentOpacity = mesh.opacity;
+        constexpr double turn = 2 * std::numbers::pi;
+        auto direction = [](double angle) -> Vec {
+            return {static_cast<float>(std::sin(angle)), -static_cast<float>(std::cos(angle))};
+        };
+        PlotTooltip tooltip;
+        std::unordered_map<std::string_view, std::size_t> colors;
+        for (const auto& layer : content.layers) {
+            const auto& series = *layer.source;
+            const auto largest = std::ranges::max_element(layer.samples, {}, &PlotSample::value)->value;
+            double total = 0;
+            for (const auto& sample : layer.samples) total += sample.value / largest;
+            const float inner = radius * layer.innerRadius, outer = radius * layer.outerRadius;
+            // Keep chords within a fraction of a framebuffer pixel of the circle.
+            const auto screenRadius = outer * std::max(transform.scale.x, transform.scale.y);
+            const auto fullSegments = std::clamp(std::ceil(std::numbers::pi * std::sqrt(2.0 * screenRadius)), 12.0, 65536.0);
+            double cumulative = 0, start = 0;
+            for (const auto& sample : layer.samples) {
+                cumulative += sample.value / largest;
+                const double end = turn * (cumulative / total);
+                const auto midline = direction((start + end) / 2);
+                const auto center = origin + midline * sample.outset;
+                const auto index = colors.try_emplace(sample.category, colors.size()).first->second;
+                inherited.color = palette[index % palette.size()];
+                const auto selector = layer.name.empty() ? sample.category : layer.name;
+                auto style = detail::resolveStyle(series, "pie", inherited, *stylesheet, false, false, false,
+                                                  true, scope, selector);
+                if (!style.hasBackground()) style.background = style.color;
+                const Vec extent{outer, outer};
+                const auto fill = backgroundPaint(style, {center - extent, center + extent});
+                mesh.opacity = parentOpacity * std::clamp(style.opacity.value_or(1), 0.0f, 1.0f);
+                const int segments = static_cast<int>(std::ceil(fullSegments * ((end - start) / turn)));
+                auto previous = direction(start);
+                for (int i = 1; i <= segments; ++i) {
+                    const auto next = direction(std::lerp(start, end, double(i) / segments));
+                    mesh.solidTriangle(center + previous * inner, center + previous * outer, center + next * outer, fill, clip);
+                    if (inner > 0)
+                        mesh.solidTriangle(center + previous * inner, center + next * outer, center + next * inner, fill, clip);
+                    previous = next;
+                }
+                if (hovered) {
+                    const auto delta = pointer - center;
+                    const auto distance = std::hypot(delta.x, delta.y);
+                    auto angle = std::atan2(double(delta.x), -double(delta.y));
+                    if (angle < 0) angle += turn;
+                    if (distance >= inner && distance <= outer && angle >= start && angle < end)
+                        tooltip = {&layer, &sample, pointer, 0};
+                }
+                start = end;
+            }
+        }
+        mesh.opacity = parentOpacity;
+        if (tooltip.layer) paintPlotTooltip(tooltip, data.rows[tooltip.sample->row], box, clip, inherited);
+    }
+
     void paint(const Plot& plot, Box box, const Style& style) {
         auto clip = state.clip.intersect(box);
         if (clip.empty())
@@ -1660,6 +1769,12 @@ private:
             return value ? value.elements() : std::vector<PropertyValue>{};
         }), {}};
         const auto content = collectPlot(plot, data, scope, *stylesheet);
+        const bool hovered = interactive && clip.contains(pointer) &&
+                             std::ranges::find(hover, plot.id()) != hover.end();
+        if (content.pie) {
+            paintPie(content, data, box, clip, style, hovered);
+            return;
+        }
         const auto xAxis = plotAxisStyle(content.axes[0], style, "X");
         const auto yAxis = plotAxisStyle(content.axes[1], style, "Y");
         const auto size = box.end - box.start;
@@ -1693,8 +1808,6 @@ private:
             return;
 
         PlotTooltip tooltip;
-        const bool hovered = interactive && clip.contains(pointer) &&
-                             std::ranges::find(hover, plot.id()) != hover.end();
         const auto measure = content.categoryAxis == 1 ? 0u : 1u;
         const auto span = measure == 0 ? graph.end.y - graph.start.y : graph.end.x - graph.start.x;
         const auto laneWidth = content.lanes && !content.categories.empty()
@@ -1714,11 +1827,16 @@ private:
         const auto [left, top] = graph.start;
         const auto [right, bottom] = graph.end;
         const auto width = style.strokeWidth.value_or(1);
+        const auto opacity = std::clamp(style.opacity.value_or(1), 0.0f, 1.0f);
         auto foreground = style.color.value_or(Color{0.15f, 0.20f, 0.27f, 1});
-        foreground[3] *= std::clamp(style.opacity.value_or(1), 0.0f, 1.0f);
+        auto ink = style.hasBackground() ? backgroundPaint(style, plot) : Paint(foreground);
+        ink.first[3] *= opacity;
+        ink.last[3] *= opacity;
+        foreground[3] *= opacity;
         style.color = foreground;
-        auto grid = foreground;
-        grid[3] *= 0.18f;
+        auto grid = ink;
+        grid.first[3] *= 0.18f;
+        grid.last[3] *= 0.18f;
         style.fontSize = axis.fontSize;
         style.textAlign = TextAlign::center;
         auto paintLabel = [&](const PlotLabel& label, Vec center) {
@@ -1736,10 +1854,10 @@ private:
             const auto x = std::lerp(left, right, fraction), y = std::lerp(bottom, top, fraction);
             if (vertical) {
                 mesh.stroke({{left, y}, {right, y}}, grid, width, clip);
-                mesh.stroke({{left - tickLength, y}, {left, y}}, foreground, width, clip);
+                mesh.stroke({{left - tickLength, y}, {left, y}}, ink, width, clip);
             } else {
                 mesh.stroke({{x, top}, {x, bottom}}, grid, width, clip);
-                mesh.stroke({{x, bottom}, {x, bottom + tickLength}}, foreground, width, clip);
+                mesh.stroke({{x, bottom}, {x, bottom + tickLength}}, ink, width, clip);
             }
             if (layout.ticks.empty()) continue;
             const auto& label = layout.ticks[i];
@@ -1756,9 +1874,9 @@ private:
         }
 
         if (vertical)
-            mesh.stroke({{left, top}, {left, bottom}}, foreground, width, clip);
+            mesh.stroke({{left, top}, {left, bottom}}, ink, width, clip);
         else
-            mesh.stroke({{left, bottom}, {right, bottom}}, foreground, width, clip);
+            mesh.stroke({{left, bottom}, {right, bottom}}, ink, width, clip);
         const auto& title = layout.title;
         const auto minX = plot.start.x + plotPadding + title.size.x / 2;
         const auto maxX = plot.end.x - plotPadding - title.size.x / 2;
@@ -1797,18 +1915,14 @@ private:
         using Kind = PlotSeries::Kind;
         const auto& series = *layer.source;
         const auto kind = series.kind;
-        constexpr std::array<Color, 6> palette{{
-            {0.17f, 0.43f, 0.81f, 1}, {0.83f, 0.40f, 0.23f, 1}, {0.17f, 0.60f, 0.44f, 1},
-            {0.58f, 0.42f, 0.78f, 1}, {0.76f, 0.57f, 0.15f, 1}, {0.20f, 0.62f, 0.68f, 1}
-        }};
         inherited.color = palette[layer.paletteIndex % palette.size()];
         const auto tag = seriesTag(kind);
         auto resolve = [&](bool negative) {
             auto style = detail::resolveStyle(series, tag, inherited, *stylesheet, false, false, false, true,
                                               scope, layer.name, negative);
-            if (!style.background && !style.backgroundGradient) {
-                if (detail::isBar(kind)) style.background = style.color;
-                else if (kind == Kind::area) {
+            if (!style.hasBackground()) {
+                if (kind != Kind::area) style.background = style.color;
+                else {
                     auto color = *style.color;
                     color[3] *= 0.22f;
                     style.background = color;
@@ -1865,7 +1979,7 @@ private:
             if (kind == Kind::line && previous) {
                 const auto& style = styles[previous->negative];
                 opacity(style);
-                mesh.stroke(run, *style.color, style.strokeWidth.value_or(2), geometry.clip);
+                mesh.stroke(run, fills[previous->negative], style.strokeWidth.value_or(2), geometry.clip);
             }
             run.clear();
         };
@@ -1904,13 +2018,14 @@ private:
                 }
             } else if (kind == Kind::scatter) {
                 opacity(style);
-                const auto color = *style.color;
                 const auto radius = style.strokeWidth.value_or(3);
-                if (radius <= 0 || color[3] <= 0 || mesh.opacity <= 0) continue;
+                if (radius <= 0 || mesh.opacity <= 0) continue;
                 const Vec extent{radius, radius};
+                const auto fill = backgroundPaint(style, {point - extent, point + extent});
+                if (!fill.visible()) continue;
                 const Vec padded = extent + Vec{1 / transform.scale.x, 1 / transform.scale.y};
                 mesh.quad({point - padded, point + padded}, {{-padded.x, -padded.y}, padded},
-                          Paint(color), geometry.markerClip, Shape::rectangle, {}, {radius, radius, radius, 0});
+                          fill, geometry.markerClip, Shape::rectangle, {}, {radius, radius, radius, 0});
                 hover(sample, point, dot(pointer - point, pointer - point), radius + 4);
             } else {
                 if (previous && previous->negative != sample.negative) {

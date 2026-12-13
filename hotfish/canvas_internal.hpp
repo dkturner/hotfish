@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 
 namespace hotfish::canvas::detail {
 
@@ -37,9 +38,10 @@ struct SliderRange {
 };
 
 inline void overlayStyle(Style& base, const Style& rule) {
-    if (rule.background || rule.backgroundGradient) {
+    if (rule.hasBackground()) {
         base.background = rule.background;
         base.backgroundGradient = rule.backgroundGradient;
+        base.radialGradient = rule.radialGradient;
     }
     if (rule.color) base.color = rule.color;
     if (rule.border) base.border = rule.border;
@@ -324,16 +326,32 @@ inline bool isBar(PlotSeries::Kind kind) {
     return kind == PlotSeries::Kind::bar || kind == PlotSeries::Kind::column;
 }
 
-inline std::optional<std::size_t> plotCategoryAxis(const Plot& plot) {
-    std::optional<std::size_t> result;
+struct PlotCoordinates {
+    std::optional<std::size_t> categoryAxis;
+    bool pie = false;
+};
+
+inline PlotCoordinates plotCoordinates(const Plot& plot) {
+    PlotCoordinates result;
+    std::size_t pies = 0;
     for (const auto& child : plot.children) {
         const auto* series = dynamic_cast<const PlotSeries*>(child.get());
-        if (!series || !isBar(series->kind)) continue;
-        const std::size_t axis = series->kind == PlotSeries::Kind::bar ? 1 : 0;
-        if (result && *result != axis)
-            fail(series->source, "a plot cannot mix horizontal bars and vertical columns");
-        result = axis;
+        if (!series) continue;
+        if (series->kind == PlotSeries::Kind::pie) {
+            ++pies;
+            if (!(series->innerRadius >= 0 && series->innerRadius < series->outerRadius && series->outerRadius <= 1))
+                fail(series->source, "pie radii must satisfy 0 <= inner-radius < outer-radius <= 1");
+            if (const auto* offset = std::get_if<float>(&series->outset); offset && !(*offset >= 0 && std::isfinite(*offset)))
+                fail(series->source, "pie outset must be finite and nonnegative");
+        } else if (isBar(series->kind)) {
+            const std::size_t axis = series->kind == PlotSeries::Kind::bar ? 1 : 0;
+            if (result.categoryAxis && *result.categoryAxis != axis)
+                fail(series->source, "a plot cannot mix horizontal bars and vertical columns");
+            result.categoryAxis = axis;
+        }
     }
+    if (pies && pies != plot.children.size()) fail(plot.source, "a pie plot only accepts pie series");
+    if (pies) return {0, true};
     return result;
 }
 

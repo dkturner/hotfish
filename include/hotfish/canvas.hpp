@@ -56,6 +56,13 @@ struct LinearGradient {
     float angle = 180;  ///< Gradient direction in degrees.
 };
 
+/// A two-stop circular gradient measured in virtual canvas units.
+struct RadialGradient {
+    Color start, end; ///< Colors at the center and ending circle, in sRGB.
+    std::array<float, 2> center{0.5f, 0.5f}; ///< Center as fractions of the background box.
+    bool closestSide = false; ///< End at the closest side instead of the farthest corner.
+};
+
 /// A shadow painted inside or outside a rectangle.
 struct BoxShadow {
     std::array<float, 2> offset;  ///< Horizontal and vertical shadow offset.
@@ -84,6 +91,9 @@ struct Style {
     std::optional<std::array<float, 2>> translation; ///< Horizontal and vertical offsets in virtual canvas units.
     std::optional<float> transitionDuration; ///< Time in seconds to animate opacity and translation changes.
     std::optional<bool> visibility; ///< Override the element's visibility, including whether it receives input.
+
+    std::optional<RadialGradient> radialGradient; ///< Circular fill, taking precedence over other backgrounds.
+    bool hasBackground() const { return background || backgroundGradient || radialGradient; }
 
     /// Parse a list of CSS declarations for one element. Use source for diagnostics.
     static HOTFISH_PUBLIC Style parse(std::string_view css, const std::filesystem::path& source = {});
@@ -397,12 +407,14 @@ struct PlotAxis final : Node {
 
 /// One layer of marks, rendered in the order in which it appears in the plot.
 struct PlotSeries final : Node {
-    enum class Kind { line, area, scatter, bar, column };
+    enum class Kind { line, area, scatter, bar, column, pie };
     Kind kind = Kind::line;
-    std::array<std::string, 2> fields; ///< X and Y field paths relative to each record.
+    std::array<std::string, 2> fields; ///< X and Y fields, or category and weight for a pie, relative to each record.
     std::string label; ///< Tooltip with optional `${path}` expressions evaluated per record.
     std::string seriesBinding; ///< Record field that names and groups the series.
     std::string stack; ///< Shared stack name for bars, columns, or areas. Empty keeps the series separate.
+    float innerRadius = 0, outerRadius = 1; ///< Pie radii as fractions of half the shorter plot dimension.
+    Number outset = 0.0f; ///< Pie slice displacement in virtual units, literal or per-record path.
     void accept(NodeVisitor& visitor) const override { visitor.visit(*this); }
 };
 

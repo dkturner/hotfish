@@ -72,7 +72,7 @@ empty. The same positioning rules apply to numeric bindings and to points inside
 
 ## Selectors and precedence
 
-Use one tag or one class per rule. Styled tags include `canvas`, `rectangle`, `image`, `text`, `input`, `textarea`, `slider`, `button`, `checkbox`, `scroll-panel`, `grid`, `polyline`, `plot`, `axis`, `line`, `area`, `scatter`, `bar`, and `column`. Classes come from the XML `class` attribute and selection bindings. Tags and classes can take one state suffix. `:hover` matches nodes under the pointer. `:active` matches sliders and scroll panels during a drag and other pressed controls while the pointer is inside them. `:focus` matches the control with keyboard focus. `:visible` and `:hidden` match the element's own resolved visibility. The root `canvas` tag accepts the two visibility states. Plot marks also support `:negative` and named series selectors.
+Use one tag or one class per rule. Styled tags include `canvas`, `rectangle`, `image`, `text`, `input`, `textarea`, `slider`, `button`, `checkbox`, `scroll-panel`, `grid`, `polyline`, `plot`, `axis`, `line`, `area`, `scatter`, `bar`, `column`, and `pie`. Classes come from the XML `class` attribute and selection bindings. Tags and classes can take one state suffix. `:hover` matches nodes under the pointer. `:active` matches sliders and scroll panels during a drag and other pressed controls while the pointer is inside them. `:focus` matches the control with keyboard focus. `:visible` and `:hidden` match the element's own resolved visibility. The root `canvas` tag accepts the two visibility states. Plot marks also support `:negative` and named series selectors.
 
 The precedence from weakest to strongest is tag, class, tag with a state, and class with a state. Later rules win within each group. Styles set directly on a node in C++ or Python override matching rules. `color`, `font-family`, `font-size`, `letter-spacing`, and `text-align` inherit from the parent.
 
@@ -156,7 +156,7 @@ Lengths use `px` in virtual canvas coordinates. Zero can be written as `0`. Colo
 | `visibility` | `visible` or `hidden`. A matching tag or class rule overrides the element's XML visibility. A hidden element and its descendants stop receiving input. |
 | `translate` | An x offset and optional y offset, such as `12px -4px`. `none` resets both offsets to zero. Moves the element and its children in virtual canvas coordinates. |
 | `transition-duration` | A duration such as `180ms` or `0.18s`. Interpolates changes in `opacity` and `translate` linearly. Defaults to zero. |
-| `background` | A color or a two-stop `linear-gradient(...)`. Fills rectangles, inputs, and polyline contours. |
+| `background` | A color, two-stop `linear-gradient(...)`, or two-stop circular `radial-gradient(...)`. Paints element backgrounds, polyline fills, and plot marks. |
 | `border` | Width, `solid`, and color. Applies to rectangles and inputs. |
 | `border-radius`, `corner-radius` | Corner radius for rectangles and inputs. |
 | `box-shadow` | `none` or a comma-separated list of shadows for rectangles and inputs. Each shadow has optional `inset`, x and y offsets, optional blur and spread, and a color. Offsets and spread may be negative. |
@@ -167,9 +167,15 @@ Lengths use `px` in virtual canvas coordinates. Zero can be written as `0`. Colo
 | `letter-spacing` | Extra space between glyphs, including spaces. Use `normal` (the default), `0`, or a positive or negative length such as `2px` or `-0.5px`. |
 | `text-align` | `left` (the default), `center`, or `right`. |
 
-Alongside constant declarations, the `canvas` selector accepts `canvas-opacity`, `font-family`, `font-size`, and `letter-spacing`. The `canvas`, `canvas:visible`, and `canvas:hidden` selectors also accept `opacity`, `translate`, and `transition-duration`.
+Alongside constant declarations, the `canvas` selector accepts `canvas-opacity`, `font-family`, `font-size`, and `letter-spacing`. The `canvas`, `canvas:visible`, and `canvas:hidden` selectors also accept `background`, `opacity`, `translate`, and `transition-duration`.
 
-Gradients run top to bottom by default. For another direction, put an angle in degrees or `to top`, `to right`, `to bottom`, or `to left` before the colors. For example, `linear-gradient(135deg, #223a4c, #0b1a28)`.
+Linear gradients run top to bottom by default. For another direction, put an angle in degrees or `to top`, `to right`, `to bottom`, or `to left` before the colors. For example, `linear-gradient(135deg, #223a4c, #0b1a28)`.
+
+Circular gradients start at the center and reach the end color at the farthest corner by default.
+Use `circle closest-side` to reach the end color at the nearest side, and `at X% Y%` to move
+the center. Position keywords such as `at top left` also work. Distances use canvas units, so the gradient stays circular in a rectangular box.
+For example, `background: radial-gradient(circle closest-side at 40% 50%, white, blue)` works
+on a canvas, a control, a text or image background, a filled polyline, or a plot mark.
 
 ## Slider styling
 
@@ -196,7 +202,7 @@ scroll-panel { background: #121a25; color: #a5c7ef; }
 `plot`, `bar`, and `column` accept the rectangle background, border, radius, and shadow properties.
 On an explicitly declared `axis`, `color`, `font-size`, and `stroke-width` style the labels and grid.
 `color` sets the line stroke, scatter marker, and default area, bar, or column fill. `background`
-sets an explicit fill. `stroke-width` sets line width or scatter marker radius.
+sets an explicit fill for pie slices, scatter markers, bars, columns, and areas. It can also paint line and axis strokes. `stroke-width` sets line width or scatter marker radius.
 
 ```css
 plot { background: #f2f5ff; border-radius: 8px; }
@@ -204,6 +210,7 @@ axis { color: #354354; font-size: 12px; }
 line { color: #3157a8; stroke-width: 2px; }
 area { background: #3157a830; }
 scatter { color: #3157a8; stroke-width: 3px; }
+pie[series="Travel"] { background: radial-gradient(circle closest-side, #c5e4ff, #3157a8); }
 bar[series="Women"] { background: #3157a8; }
 bar[series="Men"]:negative { background: #c45b49; }
 line:negative { color: #c45b49; }
@@ -211,7 +218,8 @@ area:negative { background: #c45b4960; }
 ```
 
 `[series="name"]` matches the label supplied by the XML `series` binding and can qualify a tag or
-class. Selectors with a series name take precedence over ordinary tag and class selectors within
+class. On a pie without a `series` binding, the selector matches the slice category.
+Selectors with a series name take precedence over ordinary tag and class selectors within
 the same state. `:negative` uses the value axis, which is X for horizontal bars and Y for columns
 and ordinary numeric plots. Lines and areas switch styles at zero, including between data points.
 

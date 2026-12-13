@@ -217,6 +217,43 @@ LinearGradient gradient(std::string_view value, const SourceLocation& source) {
     return {color(parts[parts.size() - 2], source), color(parts.back(), source), angle};
 }
 
+float percentage(std::string_view value, const SourceLocation& source) {
+    if (!value.ends_with('%')) fail(source, "expected a percentage");
+    return number(value.substr(0, value.size() - 1), source) / 100;
+}
+
+RadialGradient radialGradient(std::string_view value, const SourceLocation& source) {
+    constexpr std::string_view prefix = "radial-gradient(";
+    if (!value.ends_with(')')) fail(source, "expected ')' after radial-gradient");
+    auto parts = commaSeparated(value.substr(prefix.size(), value.size() - prefix.size() - 1));
+    if (parts.size() != 2 && parts.size() != 3) fail(source, "radial-gradient requires two colors");
+    RadialGradient result{color(parts[parts.size() - 2], source), color(parts.back(), source)};
+    if (parts.size() == 3) {
+        auto prelude = parts.front();
+        auto word = nextWord(prelude);
+        if (word == "circle") word = nextWord(prelude);
+        if (word == "closest-side" || word == "farthest-corner") {
+            result.closestSide = word == "closest-side";
+            word = nextWord(prelude);
+        }
+        if (word == "at") {
+            auto x = nextWord(prelude), y = nextWord(prelude);
+            if (x.empty()) fail(source, "expected a gradient center after 'at'");
+            if (x == "top" || x == "bottom" || y == "left" || y == "right") std::swap(x, y);
+            auto coordinate = [&](std::string_view token, std::string_view first, std::string_view last) {
+                if (token.empty() || token == "center") return 0.5f;
+                if (token == first) return 0.0f;
+                if (token == last) return 1.0f;
+                return percentage(token, source);
+            };
+            result.center = {coordinate(x, "left", "right"), coordinate(y, "top", "bottom")};
+            word = nextWord(prelude);
+        }
+        if (!word.empty() || parts.front().empty()) fail(source, "invalid circular gradient geometry");
+    }
+    return result;
+}
+
 std::vector<BoxShadow> shadows(std::string_view value, const SourceLocation& source) {
     std::vector<BoxShadow> result;
     if (value == "none")
@@ -248,7 +285,12 @@ std::vector<BoxShadow> shadows(std::string_view value, const SourceLocation& sou
 void declaration(Style& style, std::string_view name, std::string_view value,
                  const SourceLocation& source) {
     if (name == "background") {
-        if (value.starts_with("linear-gradient(")) {
+        style.radialGradient.reset();
+        if (value.starts_with("radial-gradient(")) {
+            style.radialGradient = radialGradient(value, source);
+            style.background.reset();
+            style.backgroundGradient.reset();
+        } else if (value.starts_with("linear-gradient(")) {
             style.backgroundGradient = gradient(value, source);
             style.background.reset();
         } else {
@@ -526,12 +568,12 @@ void parseStylesheet(Canvas& canvas, std::string contents, const std::filesystem
                 canvas.opacity = std::clamp(number(value, source), 0.0f, 1.0f);
             } else if (plainCanvas && (name == "font-family" || name == "font-size" || name == "letter-spacing"))
                 declaration(canvas.style, name, value, source);
-            else if (root && name != "opacity" && name != "translate" && name != "transition-duration")
+            else if (root && name != "background" && name != "opacity" && name != "translate" && name != "transition-duration")
                 fail(source, "unsupported CSS property '" + std::string(name) + "' for this canvas selector");
             else
                 declaration(rule.style, name, value, source);
         }
-        if (!root || rule.style.opacity || rule.style.translation || rule.style.transitionDuration || rule.style.visibility)
+        if (!root || rule.style.hasBackground() || rule.style.opacity || rule.style.translation || rule.style.transitionDuration || rule.style.visibility)
             canvas.stylesheet.push_back(std::move(rule));
     }
 }
@@ -706,7 +748,7 @@ private:
 
         auto* parent = stack.back().container;
         const bool plotChild = name == "axis" || name == "line" || name == "area" || name == "scatter" ||
-                               name == "bar" || name == "column";
+                               name == "bar" || name == "column" || name == "pie";
         if (!parent || (name == "point") != (dynamic_cast<Polyline*>(parent) != nullptr) ||
             plotChild != (dynamic_cast<Plot*>(parent) != nullptr))
             fail(location, "invalid parent for " + std::string(name));
@@ -757,6 +799,7 @@ private:
             if (name == "area") series->kind = PlotSeries::Kind::area;
             if (name == "scatter") series->kind = PlotSeries::Kind::scatter;
             if (name == "bar") series->kind = PlotSeries::Kind::bar;
+            if (name == "pie") series->kind = PlotSeries::Kind::pie;
             if (name == "column") series->kind = PlotSeries::Kind::column;
         } else
             fail(location, "unsupported element '" + std::string(name) + "'");
@@ -849,6 +892,12 @@ private:
                     fail(location, "plot points require two comma-separated bindings");
                 series->fields = {std::string(bindingPath(trim(value.substr(0, comma)), location)),
                                   std::string(bindingPath(trim(value.substr(comma + 1)), location))};
+            } else if (name == "pie" && (key == "inner-radius" || key == "outer-radius")) {
+                value = trim(value);
+                (key == "inner-radius" ? series->innerRadius : series->outerRadius) =
+                    value.ends_with('%') ? percentage(value, location) : number(value, location);
+            } else if (name == "pie" && key == "outset") {
+                series->outset = numberBinding(value, location);
             } else if (series && key == "label")
                 series->label = value;
             else if (series && key == "series") {
@@ -945,7 +994,7 @@ public:
         node(plot);
         add(plot.dataBinding, BindingType::list, plot.source);
         const auto prefix = plot.dataBinding + "[].";
-        const auto categoryAxis = detail::plotCategoryAxis(plot);
+        const auto [categoryAxis, pie] = detail::plotCoordinates(plot);
         auto fieldType = [&](std::size_t axis) { return categoryAxis == axis ? BindingType::text : BindingType::number; };
         std::array<bool, 2> axes{};
         for (const auto& child : plot.children) {
@@ -960,13 +1009,17 @@ public:
                 if (categoryAxis != dimension && !axis->formatter && !axis->formatterBinding.empty())
                     add(axis->formatterBinding, BindingType::formatter, axis->source);
             } else if (const auto* series = dynamic_cast<const PlotSeries*>(child.get())) {
+                if (pie) {
+                    if (const auto* path = std::get_if<std::string>(&series->outset))
+                        add(*path, BindingType::number, series->source, prefix);
+                }
                 for (std::size_t i = 0; i < series->fields.size(); ++i)
                     add(series->fields[i], fieldType(i), series->source, prefix);
                 if (!series->seriesBinding.empty())
                     add(series->seriesBinding, BindingType::text, series->source, prefix);
                 textBindings(series->label, series->source, prefix);
             } else {
-                fail(child->source, "a plot only accepts axis, line, area, scatter, bar, and column children");
+                fail(child->source, "a plot only accepts axis, line, area, scatter, bar, column, and pie children");
             }
         }
     }

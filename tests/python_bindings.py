@@ -776,6 +776,35 @@ class PythonBindings(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "mix horizontal bars and vertical columns"):
                 canvas.Canvas.load(document)
 
+    def test_canvas_pie_and_radial_gradients(self):
+        xml = '<canvas><plot data="${rows}"><pie points="${name},${weight}" %s/></plot></canvas>'
+        doc = canvas.Canvas(xml % 'inner-radius="25%" outer-radius=".75" outset="${gap}" series="group"')
+        pie, = doc.children[0].children
+        self.assertEqual((pie.kind, pie.inner_radius, pie.outer_radius, pie.outset), (canvas.PlotMark.PIE, .25, .75, "gap"))
+        self.assertEqual({(item.path, item.type) for item in doc.binding_requirements()}, {
+            ("rows", canvas.BindingType.LIST), ("rows[].name", canvas.BindingType.TEXT),
+            ("rows[].group", canvas.BindingType.TEXT), ("rows[].weight", canvas.BindingType.NUMBER),
+            ("rows[].gap", canvas.BindingType.NUMBER)})
+        built = canvas.Canvas()
+        plot = built.add_plot("rows")
+        plot.add_pie(("name", "weight"), inner_radius=.25, outer_radius=.75, outset="gap", series_binding="group")
+        self.assertEqual([(item.path, item.type) for item in built.binding_requirements()],
+                         [(item.path, item.type) for item in doc.binding_requirements()])
+        for attributes in ('inner-radius="-1"', 'outer-radius="0"', 'outer-radius="101%"', 'outset="-2"'):
+            with self.subTest(attributes=attributes), self.assertRaises(RuntimeError):
+                canvas.Canvas(xml % attributes)
+        with self.assertRaisesRegex(RuntimeError, "only accepts pie"):
+            canvas.Canvas((xml % "").replace("</plot>", '<line points="${x},${y}"/></plot>'))
+        style = canvas.Style("background: radial-gradient(circle closest-side at 25% 75%, red, transparent);")
+        self.assertEqual(style.radial_gradient.center, [.25, .75])
+        self.assertTrue(style.radial_gradient.closest_side)
+        self.assertEqual(style.radial_gradient.end, [0, 0, 0, 0])
+        for override in ("red", "linear-gradient(blue, white)"):
+            self.assertIsNone(canvas.Style("background: radial-gradient(red, white); background: " + override).radial_gradient)
+        for value in ("red", "ellipse, red, blue", "at, red, blue", "red, blue, black, white"):
+            with self.subTest(value=value), self.assertRaises(RuntimeError):
+                canvas.Style(f"background: radial-gradient({value});")
+
     def test_canvas_stacked_area_xml(self):
         with tempfile.TemporaryDirectory() as directory:
             document = Path(directory) / "area.xml"
@@ -3622,6 +3651,55 @@ def render_plot_test(device, holder):
         rgba = memoryview(pixels.view.buffer.get_data()).cast("f")
         assert any(rgba[::4]), "Canvas did not render into the offscreen target"
         render_stacked_plot_test(device, holder)
+        render_pie_test(device, holder)
+
+
+def render_pie_test(device, holder):
+    document = canvas.Canvas(
+        '<canvas vsize="320,160"><plot size="160,160" data="${rows}">'
+        '<pie class="inner" points="${name},${inner}" inner-radius="20%" outer-radius="45%"/>'
+        '<pie class="outer" points="${name},${outer}" inner-radius="60%" outer-radius="85%" outset="${gap}"/>'
+        '</plot><text position="180,20" size="120,80"/></canvas>',
+        stylesheet='canvas { background: black; --light: white; } .inner { background: blue; } '
+                   '.outer[series="A"] { background: radial-gradient(circle closest-side, var(--light), red); } '
+                   '.outer[series="B"] { background: #0f0; } text { background: radial-gradient(white, black); }')
+    target = holder.allocate_image(320, 160, format=direct.ImageFormat.RGBA_FLOAT32)
+    pixels = tensor.Tensor(holder, (160, 320, 4), host_visible=True)
+    render_pass = holder.add_render_pass(target)
+    scene, layer, destination = (render_pass.add_subpass() for _ in range(3))
+    renderer = canvas.CanvasRenderer(document, holder, scene, layer, destination)
+    def draw(rows):
+        with direct.DrawScope(device) as frame:
+            renderer.update(frame, {"rows": rows})
+            frame.render_pass(render_pass)
+            renderer.draw(frame)
+            tensor.copy_from_image(frame, target, pixels.view)
+        device.wait_idle()
+        return memoryview(pixels.view.buffer.get_data()).cast("f")
+
+    rgba = draw([{"name": "A", "inner": 1, "outer": 1e308, "gap": 12},
+                 {"name": "B", "inner": 0, "outer": 1e308, "gap": 0},
+                 {"name": "C", "inner": -1, "outer": float("nan"), "gap": 80}])
+    def rgb(x, y):
+        offset = 4 * (y * 320 + x)
+        return tuple(rgba[offset:offset + 3])
+    black = (0, 0, 0)
+    assert rgb(80, 80) == black and rgb(100, 80) == (0, 0, 1)  # hole and single-slice inner ring
+    assert rgb(24, 80) == (0, 1, 0) and rgb(125, 80) == black  # left slice and outset gap
+    assert rgb(156, 80)[0] > .95 and 0 < rgb(156, 80)[1] < rgb(140, 80)[1]
+    assert rgb(240, 60)[0] > .98 and abs(rgb(260, 60)[0] - rgb(240, 80)[0]) < .001
+    rgba = draw([])
+    assert rgb(100, 80) == black and rgb(24, 80) == black
+
+    # The same renderer observes group and data changes. Each group now gets a full ring.
+    document.children[0].children[1].series_binding = "name"
+    rgba = draw([{"name": name, "inner": 0, "outer": 1, "gap": 0} for name in ("A", "B")])
+    assert rgb(80, 80) == black
+    for x in (26, 134):
+        red, green, blue = rgb(x, 80)
+        assert red > .95 and green < .2 and blue < .2
+    for x in (16, 144):
+        assert rgb(x, 80) == (0, 1, 0)
 
 
 def render_stacked_plot_test(device, holder):
