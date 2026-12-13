@@ -18,6 +18,12 @@ work inside `with direct.DrawScope(window) as frame:`. Leave the scope to
 submit and present the frame. Call `wait_idle()` before releasing resources
 that the GPU may still be using.
 
+After polling, ``window.input_events()`` returns events in delivery order.
+A ``direct.KeyEvent`` carries the physical key, platform scancode, modifiers,
+and a ``direct.KeyAction`` of ``PRESS``, ``REPEAT``, or ``RELEASE``. For a
+shortcut that should fire once, match both the key and ``PRESS``. Text input
+arrives separately as Unicode characters in the same event stream.
+
 A headless frame starts with `with direct.DrawScope(device) as frame:` and
 submits when the scope exits. Call `frame.submit()` inside the scope if you
 need a completion handle. Call `wait()` on that handle before reading the

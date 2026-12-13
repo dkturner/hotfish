@@ -32,6 +32,31 @@ aspect ratio. `maxfit` centers the image and fills the box, cropping the excess.
 unit. All three modes clip to the box. In Python, use
 `document.add_image(path, size=(120, 80), scale=canvas.Scale.BESTFIT)`.
 
+Use ``<textarea value="${notes}" format="markdown"/>`` for a wrapping, multiline
+editor backed by a writable UTF-8 string. Omit ``format`` for plain text. Markdown
+source is visible by default. Set ``hide-marks="true"`` to edit the formatted text
+while keeping the original Markdown in the binding. To switch views at runtime,
+bind ``hide-marks`` to a Boolean property. Python callers can pass ``hide_marks=True``
+to ``add_text_area``. Copying a selection with marks hidden copies its visible text.
+The editor styles asterisk and underscore
+emphasis, strong emphasis, and ATX headings (one to six leading hash marks).
+Other Markdown syntax is preserved as text.
+
+.. code-block:: xml
+
+   <button position="0,0" size="36,32" format="bold" target="${notes}">B</button>
+   <button position="40,0" size="36,32" format="italic" target="${notes}">I</button>
+   <checkbox position="84,0" size="240,32" checked="${hideMarks}">Hide formatting marks</checkbox>
+   <textarea position="0,40" size="360,160" format="markdown" value="${notes}" hide-marks="${hideMarks}"/>
+
+A formatting button targets the editor with the same binding. Drag or use
+Shift with the arrow keys to select text. The buttons and Ctrl+B / Ctrl+I
+(Command on macOS) toggle emphasis and return focus to the editor. With an
+empty selection, typing starts inside the inserted markers. Enter inserts a
+newline, Tab moves focus, and the wheel scrolls through longer documents.
+
+Run ``python samples/markdown_editor.py`` from the repository root for the demo.
+
 .. _overlay lesson: ../tutorial/#canvas
 
 .. automodule:: hotfish.canvas

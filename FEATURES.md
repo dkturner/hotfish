@@ -13,7 +13,7 @@
 - **Custom shaders.** Use GLSL or SPIR-V for vertex, fragment, and compute shaders. Record compute dispatches between render passes or submit them directly on the device. Build material techniques with shader graphs in C++ or Python. [Custom shader example](samples/custom_shader.cc) · [C++ shader graph API](include/hotfish/shadergraph.hpp) · [Python shader graphs](doc/python/pyscene.rst#shader-graphs)
 - **Render to textures.** Draw to 2D images or individual cubemap faces and sample the result in later passes. Hotfish manages the associated image layout transitions. Image-backed passes use one sample and one mip level. [Render targets](README.md#rendering-to-textures) · [Cubemap example](samples/cubemap_mirror.cc)
 - **Render to tensors.** Copy a rendered `RGBA_FLOAT32` 2D image on the GPU into a packed `float32` tensor shaped `(height, width, 4)`. A Vulkan program can consume the tensor in the same frame. A CUDA consumer can share the tensor buffer after submission. Host readback is available through a host-visible tensor. [Render-to-tensor guide](README.md#render-to-a-tensor)
-- **Window input.** Poll pointer position, buttons, scroll, editing keys, committed text, and keyboard modifiers. Use cursor modes, clipboard access, and raw mouse motion where the platform supports it. [Window API](include/hotfish/hotfish.hpp)
+- **Window input.** Poll pointer position, buttons, scroll, key presses, repeats and releases, committed text, and keyboard modifiers. Use cursor modes, clipboard access, and raw mouse motion where the platform supports it. [Window API](include/hotfish/hotfish.hpp)
 
 ### 3D scenes, meshes, and rigs
 

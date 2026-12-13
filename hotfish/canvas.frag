@@ -62,7 +62,7 @@ void main() {
         float inner = edgeCoverage(distance + parameters.w);
         paint = paint * inner + premultiply(border) * (outer - inner);
     } else if (shape == 2) {
-        float signedDistance = median(texture(atlas, uv).rgb) - 0.5;
+        float signedDistance = median(texture(atlas, uv).rgb) - 0.5 + parameters.x;
         vec2 screenTexSize = 1.0 / max(fwidth(uv), vec2(0.00001));
         float screenRange = max(0.5 * dot(canvas.unitRange, screenTexSize), 1.0);
         paint *= clamp(signedDistance * screenRange + 0.5, 0.0, 1.0);

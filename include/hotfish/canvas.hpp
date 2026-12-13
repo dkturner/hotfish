@@ -303,10 +303,13 @@ struct Text final : Node {
     void accept(NodeVisitor& visitor) const override { visitor.visit(*this); }
 };
 
-/// An editable single-line text field backed by a writable binding.
+/// An editable text field backed by a writable UTF-8 binding.
 struct TextInput final : Node {
+    enum class Mode { singleLine, multiline, markdown };
     std::string valueBinding; ///< Dotted path to the text property, without the `${}` delimiters.
     std::string placeholder;  ///< Text shown while the bound value is empty.
+    Mode mode = Mode::singleLine; ///< Multiline modes wrap text. Markdown styles the source in place.
+    Boolean hideMarks = false; ///< Hide recognized Markdown delimiters, optionally following a Boolean binding.
     /// Dispatch this text field to the visitor.
     void accept(NodeVisitor& visitor) const override { visitor.visit(*this); }
 };
@@ -320,10 +323,15 @@ struct Slider final : Node {
     void accept(NodeVisitor& visitor) const override { visitor.visit(*this); }
 };
 
+/// Inline emphasis applied by a Markdown toolbar button.
+enum class Emphasis { none, bold, italic };
+
 /// A button activated by a click or the keyboard.
 struct Button final : Node {
     std::string label; ///< Caption with optional text bindings.
     Boolean disabled = false; ///< Disable activation and keyboard focus.
+    Emphasis format = Emphasis::none; ///< Markdown formatting applied by this button.
+    std::string targetBinding; ///< Text binding of the Markdown editor controlled by a formatting button.
     void accept(NodeVisitor& visitor) const override { visitor.visit(*this); }
 };
 

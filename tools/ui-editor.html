@@ -940,7 +940,7 @@ input:focus { border: 1px solid var(--accent); }
     .grid-cell { pointer-events: none; }
     :where(.grid-cell) > :where([data-node]) { pointer-events: auto; }
     hf-text { align-content: center; white-space: pre; overflow: hidden; }
-    hf-input > input {
+    hf-input > input, hf-textarea > textarea {
       width: 100%; height: 100%; box-sizing: border-box; padding: 0 min(5px, 25%); min-width: 0;
       background: var(--hf-background, white);
       border: var(--hf-border, 1px solid #8f94a1);
@@ -949,8 +949,9 @@ input:focus { border: 1px solid var(--accent); }
       color: inherit; font: inherit; text-align: inherit; letter-spacing: inherit;
       outline: 0; color-scheme: light;
     }
-    hf-input > input:focus { border: var(--hf-border, 1px solid #266ee6); }
-    hf-input > input::placeholder { color: currentColor; opacity: .55; }
+    hf-textarea > textarea { resize: none; padding-top: 4px; padding-bottom: 4px; }
+    hf-input > input:focus, hf-textarea > textarea:focus { border: var(--hf-border, 1px solid #266ee6); }
+    hf-input > input::placeholder, hf-textarea > textarea::placeholder { color: currentColor; opacity: .55; }
     hf-button > button, hf-checkbox > label {
       display: flex; align-items: center; width: 100%; height: 100%; box-sizing: border-box;
       margin: 0; font: inherit; letter-spacing: inherit; overflow: hidden; white-space: pre;
@@ -1041,7 +1042,7 @@ input:focus { border: 1px solid var(--accent); }
     svg text { fill: currentColor; font: inherit; letter-spacing: inherit; }
     circle { fill: currentColor; r: var(--hf-stroke, 3px); pointer-events: auto; }
   `;
-  const containerChildren = ["rectangle", "image", "text", "input", "slider", "button", "checkbox", "scroll-panel", "grid", "polyline", "plot"];
+  const containerChildren = ["rectangle", "image", "text", "input", "textarea", "slider", "button", "checkbox", "scroll-panel", "grid", "polyline", "plot"];
   const nodeChildren = {
     canvas: containerChildren,
     rectangle: containerChildren,
@@ -2224,6 +2225,199 @@ input:focus { border: 1px solid var(--accent); }
     return path;
   }
 
+  // Use textarea offsets (UTF-16) so browser selection and native input events
+  // refer to the same visible characters. Keep the bound Markdown separately.
+  function markdownProjection(text, pending) {
+    const hidden = new Uint8Array(text.length), spans = [], open = [];
+    function span(a, b, c, d) {
+      hidden.fill(1, a, b);
+      hidden.fill(1, c, d);
+      spans.push([a, b, c, d]);
+    }
+    for (let i = 0; i < text.length;) {
+      if (i === 0 || text[i - 1] === "\n") {
+        if (text[i] === "\n") open.length = 0;
+        if (text[i] === "#") {
+          let j = i;
+          while (text[j] === "#") ++j;
+          if (j - i <= 6 && text[j] === " ") {
+            const newline = text.indexOf("\n", j);
+            const end = newline < 0 ? text.length : newline;
+            span(i, j + 1, end, end);
+          }
+        }
+      }
+      const mark = text[i];
+      if (mark === "\\" && i + 1 < text.length && text[i + 1] !== "\n") {
+        if ("*_#\\".includes(text[i + 1])) span(i, i + 1, i + 2, i + 2);
+        i += 2;
+        continue;
+      }
+      if (mark !== "*" && mark !== "_") { ++i; continue; }
+      if (pending && i === pending.caret - pending.width && text.startsWith("*".repeat(2 * pending.width), i)) {
+        span(i, pending.caret, pending.caret, pending.caret + pending.width);
+        i += 2 * pending.width;
+        continue;
+      }
+      const start = i;
+      while (text[i] === mark) ++i;
+      const before = start > 0 && !/[ \t\n]/.test(text[start - 1]);
+      const after = i < text.length && !/[ \t\n]/.test(text[i]);
+      if (mark === "_" && before && after) continue;
+      let closing = start;
+      while (before && closing < i && open.at(-1)?.mark === mark) {
+        const last = open.at(-1);
+        const n = Math.min(2, last.end - last.start, i - closing);
+        span(last.end - n, last.end, closing, closing + n);
+        closing += n;
+        last.end -= n;
+        if (last.start === last.end) open.pop();
+      }
+      if (after && closing < i) open.push({mark, start: closing, end: i});
+    }
+    const chars = [], columns = [0];
+    for (let i = 0; i < text.length; ++i) {
+      if (!hidden[i]) chars.push(i);
+      columns.push(chars.length);
+    }
+    const value = chars.map(i => text[i]).join("");
+    function source(column, after) {
+      if (!chars.length) return spans[0]?.[1] ?? 0;
+      return column && (after || column === chars.length) ? chars[column - 1] + 1 : chars[column];
+    }
+    return {value, chars, columns, source, spans};
+  }
+
+  function bindMarkdownPreview(area, xml, path, {resolve, bindingUpdates}) {
+    const hide = booleanControl(xml, "hide-marks", resolve);
+    let raw = String(resolve(path) ?? ""), view, pending, rawCaret, selection;
+    function render(start, end, direction) {
+      view = hide.read() ? markdownProjection(raw, pending) : null;
+      const shown = view ? view.value : raw;
+      if (area.value !== shown) area.value = shown;
+      rawCaret = end;
+      area.setSelectionRange(view ? view.columns[start] : start, view ? view.columns[end] : end, direction);
+    }
+    function sourceSelection() {
+      const a = area.selectionStart, b = area.selectionEnd;
+      if (!view) return [a, b];
+      if (a === b && view.columns[rawCaret] === a) return [rawCaret, rawCaret];
+      return [view.source(a), a === b ? view.source(a) : view.source(b, true)];
+    }
+    area.applyFormat = format => {
+      const [a, b] = sourceSelection(), direction = area.selectionDirection;
+      area.value = raw;
+      area.setSelectionRange(a, b, direction);
+      const width = format === "bold" ? 2 : 1;
+      formatSelection(area, format);
+      pending = a === b && area.value.length > raw.length ? {caret: area.selectionEnd, width} : null;
+      commit(area.value, area.selectionStart, area.selectionEnd, direction);
+    };
+    function commit(text, a, b, direction) {
+      raw = text;
+      inputValues.set(path, raw);
+      render(a, b, direction);
+      for (const update of bindingUpdates) update();
+    }
+    area.addEventListener("beforeinput", () => { selection = [area.selectionStart, area.selectionEnd]; });
+    area.addEventListener("input", () => {
+      const value = area.value;
+      if (!view) {
+        pending = null;
+        commit(value, area.selectionStart, area.selectionEnd, area.selectionDirection);
+        return;
+      }
+      // Recover the replaced visible range, including browser deletion, paste
+      // and composition, then keep the surrounding source delimiters balanced.
+      let a = 0, oldEnd = view.value.length, end = value.length;
+      const [left, right] = selection ?? [oldEnd, 0];
+      while (a < left && a < area.selectionStart && view.value[a] === value[a]) ++a;
+      while (oldEnd > Math.max(a, right) && end > a && view.value[oldEnd - 1] === value[end - 1]) { --oldEnd; --end; }
+      const added = value.slice(a, end);
+      let pos = a === oldEnd && view.columns[rawCaret] === a ? rawCaret : view.source(a);
+      if (a === oldEnd && (/^[ \t\n]/.test(added) || /[ \t\n]$/.test(added))) {
+        for (const [l, m, n, r] of view.spans) {
+          if (n === r || m === n) continue;
+          if (pos === n && /^[ \t\n]/.test(added)) pos = r;
+          else if (pos === m && /[ \t\n]$/.test(added)) pos = l;
+        }
+      }
+      const remove = new Uint8Array(raw.length);
+      for (let i = a; i < oldEnd; ++i) remove[view.chars[i]] = 1;
+      for (const [l, m, n, r] of view.spans) {
+        if (raw[l] === "#" && l && remove[l - 1] && !added.endsWith("\n")) remove.fill(1, l, m);
+        if (a === oldEnd || a > view.columns[m] || oldEnd < view.columns[n]) continue;
+        if (added && pos >= m && pos < n) continue;
+        remove.fill(1, l, m);
+        remove.fill(1, n, r);
+      }
+      const kept = (from, to) => raw.slice(from, to).split("").filter((_, i) => !remove[from + i]).join("");
+      const prefix = kept(0, pos) + added;
+      selection = pending = null;
+      commit(prefix + kept(pos, raw.length), prefix.length, prefix.length);
+    });
+    bindingUpdates.push(() => {
+      if (Boolean(view) !== hide.read()) {
+        const [a, b] = sourceSelection();
+        render(a, b, area.selectionDirection);
+      }
+    });
+    render(0, 0);
+  }
+
+  function formatSelection(area, format) {
+    const marker = format === "bold" ? "**" : "*";
+    const {selectionStart: start, selectionEnd: end, selectionDirection} = area;
+    const text = area.value;
+    const selected = text.slice(start, end);
+    // Include delimiters outside the selection on its first and last lines.
+    const lines = selected.split("\n");
+    const ranges = [];
+    let offset = start;
+    for (const line of lines) {
+      let a = offset, b = offset + line.length;
+      offset = b + 1;
+      while (a < b && area.value[a] === " ") ++a;
+      while (b > a && area.value[b - 1] === " ") --b;
+      if (a === b && start !== end) continue;
+      let wrapped = false;
+      for (const delimiter of ["*", "_"]) {
+        let left = a, right = b;
+        while (left < b && text[left] === delimiter) ++left;
+        while (right > left && text[right - 1] === delimiter) --right;
+        if (left === right) { left = a; right = b; }
+        let open = left, close = right;
+        while (open > 0 && text[open - 1] === delimiter) --open;
+        while (close < text.length && text[close] === delimiter) ++close;
+        const count = Math.min(left - open, close - right);
+        if (!count) continue;
+        a = left; b = right;
+        wrapped = marker.length === 2 ? count >= 2 : count % 2 === 1;
+        break;
+      }
+      ranges.push({a, b, wrapped});
+    }
+    const remove = ranges.every(range => range.wrapped);
+    let first = start, last = end;
+    const n = marker.length;
+    for (const {a, b, wrapped} of ranges.reverse()) {
+      if (remove) {
+        area.setRangeText("", b, b + n);
+        area.setRangeText("", a - n, a);
+        const shift = pos => pos - Math.min(n, Math.max(0, pos - b)) - Math.min(n, Math.max(0, pos - a + n));
+        first = shift(first); last = shift(last);
+      } else if (!wrapped) {
+        area.setRangeText(marker, b, b);
+        area.setRangeText(marker, a, a);
+        if (first >= a) first += n;
+        if (last > b) last += n;
+        if (last >= a) last += n;
+      }
+    }
+    area.focus();
+    area.setSelectionRange(first, last, selectionDirection);
+  }
+
   function renderAction(xml, node, width, height, {resolve, bindingUpdates, localControlValues}) {
     const checkbox = xml.nodeName === "checkbox";
     const wrapper = document.createElement(checkbox ? "label" : "button");
@@ -2253,7 +2447,18 @@ input:focus { border: 1px solid var(--accent); }
       });
     } else {
       input.type = "button";
+      const format = xml.getAttribute("format");
+      const target = bindingPath(xml.getAttribute("target"));
+      if (format || target) {
+        if (!target || !["bold", "italic"].includes(format)) throw new Error("A formatting button needs a target and bold or italic format.");
+        if (format === "bold") caption.style.fontWeight = "bold";
+        else caption.style.fontStyle = "italic";
+      }
       input.addEventListener("click", () => {
+        if (format) {
+          const area = [...sceneHost.querySelectorAll("textarea[data-markdown]")].find(area => area.dataset.markdown === target);
+          if (area) area.applyFormat(format);
+        }
         if (onClick) $("event-state").textContent = `Event: ${onClick}`;
       });
     }
@@ -2346,6 +2551,7 @@ input:focus { border: 1px solid var(--accent); }
       const image = context.images.get(xml.getAttribute("src"));
       return [image.width, image.height];
     }
+    if (kind === "textarea") return [160, 80];
     if (kind === "slider") return xml.getAttribute("orientation") === "vertical" ? [24, 100] : [100, 24];
     if (kind === "plot" || kind === "polyline") return [0, 0];
     const probe = previewNode(xml, {...context, bindingUpdates: []});
@@ -2511,17 +2717,34 @@ input:focus { border: 1px solid var(--accent); }
       node.append(bitmap);
     } else if (kind === "text") {
       renderTextContents(xml, node, context);
-    } else if (kind === "input") {
-      const input = document.createElement("input");
+    } else if (kind === "input" || kind === "textarea") {
+      const input = document.createElement(kind);
       const path = bindingPath(xml.getAttribute("value"));
-      if (!path) throw new Error("An <input> requires a value binding.");
-      input.value = resolve(path) ?? "";
+      if (!path) throw new Error(`A <${kind}> requires a value binding.`);
+      if (kind === "textarea") {
+        const format = xml.getAttribute("format") ?? "plain";
+        if (!["plain", "markdown"].includes(format)) throw new Error("Textarea format must be plain or markdown.");
+        if (format === "markdown") {
+          input.dataset.markdown = path;
+          bindMarkdownPreview(input, xml, path, context);
+          input.addEventListener("keydown", event => {
+            const key = event.key.toLowerCase();
+            if ((event.ctrlKey || event.metaKey) && !event.altKey && ["b", "i"].includes(key)) {
+              event.preventDefault();
+              input.applyFormat(key === "b" ? "bold" : "italic");
+            }
+          });
+        }
+      }
       input.placeholder = xml.getAttribute("placeholder") || "";
       input.setAttribute("aria-label", input.placeholder || path);
-      input.addEventListener("input", () => {
-        inputValues.set(path, input.value);
-        for (const update of bindingUpdates) update();
-      });
+      if (!input.dataset.markdown) {
+        input.value = resolve(path) ?? "";
+        input.addEventListener("input", () => {
+          inputValues.set(path, input.value);
+          for (const update of bindingUpdates) update();
+        });
+      }
       node.append(input);
     } else if (kind === "slider") {
       renderSlider(xml, node, width, height, context);

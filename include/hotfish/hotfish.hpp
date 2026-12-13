@@ -1272,6 +1272,36 @@ enum CursorMode {
     lockedCursor = 0x00034003, ///< Capture the pointer for relative motion and hide its cursor.
 };
 
+/// Physical key identifiers using the GLFW key token values and US keyboard layout.
+enum class Key : int {
+    unknown = -1,
+    space = 32, apostrophe = 39, comma = 44, minus = 45, period = 46, slash = 47,
+    digit0 = 48, digit1 = 49, digit2 = 50, digit3 = 51, digit4 = 52, digit5 = 53, digit6 = 54,
+    digit7 = 55, digit8 = 56, digit9 = 57,
+    semicolon = 59, equal = 61,
+    a = 65, b = 66, c = 67, d = 68, e = 69, f = 70, g = 71, h = 72, i = 73, j = 74, k = 75, l = 76,
+    m = 77, n = 78, o = 79, p = 80, q = 81, r = 82, s = 83, t = 84, u = 85, v = 86, w = 87, x = 88,
+    y = 89, z = 90,
+    leftBracket = 91, backslash = 92, rightBracket = 93, graveAccent = 96, world1 = 161,
+    world2 = 162,
+    escape = 256, enter = 257, tab = 258, backspace = 259, insert = 260, deleteKey = 261,
+    right = 262, left = 263, down = 264, up = 265, pageUp = 266, pageDown = 267, home = 268,
+    end = 269,
+    capsLock = 280, scrollLock = 281, numLock = 282, printScreen = 283, pause = 284,
+    f1 = 290, f2 = 291, f3 = 292, f4 = 293, f5 = 294, f6 = 295, f7 = 296, f8 = 297, f9 = 298,
+    f10 = 299, f11 = 300, f12 = 301, f13 = 302, f14 = 303, f15 = 304, f16 = 305, f17 = 306,
+    f18 = 307, f19 = 308, f20 = 309, f21 = 310, f22 = 311, f23 = 312, f24 = 313, f25 = 314,
+    keypad0 = 320, keypad1 = 321, keypad2 = 322, keypad3 = 323, keypad4 = 324, keypad5 = 325,
+    keypad6 = 326, keypad7 = 327, keypad8 = 328, keypad9 = 329,
+    keypadDecimal = 330, keypadDivide = 331, keypadMultiply = 332, keypadSubtract = 333,
+    keypadAdd = 334, keypadEnter = 335, keypadEqual = 336,
+    leftShift = 340, leftControl = 341, leftAlt = 342, leftSuper = 343, rightShift = 344,
+    rightControl = 345, rightAlt = 346, rightSuper = 347, menu = 348,
+};
+
+/// Transitions reported by the window system.
+enum class KeyAction { release = 0, press = 1, repeat = 2 };
+
 // WinCon uses these names for its own modifier flags.
 #ifdef SHIFT_PRESSED
 #undef SHIFT_PRESSED
@@ -1311,33 +1341,12 @@ private:
     Value value{};
 };
 
-/// A key press or repeat used to navigate, activate controls, or edit text.
-struct EditKeyEvent {
-    /// Supported navigation, editing, and shortcut keys.
-    enum class Key {
-        left,          ///< Left arrow.
-        right,         ///< Right arrow.
-        home,          ///< Home key.
-        end,           ///< End key.
-        backspace,     ///< Backward delete key.
-        deleteForward, ///< Forward delete key.
-        tab,           ///< Tab key.
-        enter,         ///< Enter key.
-        escape,        ///< Escape key.
-        a,             ///< A key, used with modifiers for select all.
-        c,             ///< C key, used with modifiers for copy.
-        v,             ///< V key, used with modifiers for paste.
-        x,             ///< X key, used with modifiers for cut.
-        up,            ///< Up arrow.
-        down,          ///< Down arrow.
-        space,         ///< Space bar.
-        pageUp,        ///< Page Up key.
-        pageDown       ///< Page Down key.
-    };
-    /// Key that was pressed or repeated.
-    Key key;
-    /// Modifier mask at the time of the key event.
-    KeyboardModifierState modifiers;
+/// A physical keyboard event. Committed text is delivered separately.
+struct KeyEvent {
+    Key key; ///< Layout-independent key token, or Key::unknown for an unmapped key.
+    int scancode; ///< Platform-specific physical key code, including for unmapped keys.
+    KeyAction action; ///< Press, repeat, or release.
+    KeyboardModifierState modifiers; ///< Modifier mask at the time of the event.
 };
 
 /// A mouse wheel or trackpad scroll event.
@@ -1349,7 +1358,7 @@ struct ScrollEvent {
 /// An ordered window input event. Text is delivered as a Unicode code point.
 struct WindowInputEvent {
     /// Payload for pointer motion, a key, a committed Unicode code point, or scrolling.
-    using Data = std::variant<PointerEvent, EditKeyEvent, char32_t, ScrollEvent>;
+    using Data = std::variant<PointerEvent, KeyEvent, char32_t, ScrollEvent>;
     std::uint64_t sequence; ///< Monotonically increasing within the window, starting at one.
     /// Payload delivered in sequence order.
     Data data;

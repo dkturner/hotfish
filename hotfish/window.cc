@@ -973,40 +973,10 @@ private:
         inputPending.push_back({++inputSequence, event});
     }
 
-    static void keyCallback(GLFWwindow* window, int key, int, int action, int mods) {
-        if (action != GLFW_PRESS && action != GLFW_REPEAT)
-            return;
-        if (action == GLFW_REPEAT && (key == GLFW_KEY_SPACE || key == GLFW_KEY_ENTER || key == GLFW_KEY_KP_ENTER))
-            return;
-        const bool shortcut = (mods & (GLFW_MOD_CONTROL | GLFW_MOD_SUPER)) && !(mods & GLFW_MOD_ALT);
-        if (!shortcut && (key == GLFW_KEY_A || key == GLFW_KEY_C || key == GLFW_KEY_V || key == GLFW_KEY_X))
-            return;
-        using Key = hotfish::EditKeyEvent::Key;
-        Key editKey;
-        switch (key) {
-        case GLFW_KEY_LEFT: editKey = Key::left; break;
-        case GLFW_KEY_RIGHT: editKey = Key::right; break;
-        case GLFW_KEY_UP: editKey = Key::up; break;
-        case GLFW_KEY_DOWN: editKey = Key::down; break;
-        case GLFW_KEY_SPACE: editKey = Key::space; break;
-        case GLFW_KEY_PAGE_UP: editKey = Key::pageUp; break;
-        case GLFW_KEY_PAGE_DOWN: editKey = Key::pageDown; break;
-        case GLFW_KEY_HOME: editKey = Key::home; break;
-        case GLFW_KEY_END: editKey = Key::end; break;
-        case GLFW_KEY_BACKSPACE: editKey = Key::backspace; break;
-        case GLFW_KEY_DELETE: editKey = Key::deleteForward; break;
-        case GLFW_KEY_TAB: editKey = Key::tab; break;
-        case GLFW_KEY_ENTER:
-        case GLFW_KEY_KP_ENTER: editKey = Key::enter; break;
-        case GLFW_KEY_ESCAPE: editKey = Key::escape; break;
-        case GLFW_KEY_A: editKey = Key::a; break;
-        case GLFW_KEY_C: editKey = Key::c; break;
-        case GLFW_KEY_V: editKey = Key::v; break;
-        case GLFW_KEY_X: editKey = Key::x; break;
-        default: return;
-        }
+    static void keyCallback(GLFWwindow* window, int key, int scancode, int action, int mods) {
         auto* self = static_cast<VulkanWindow*>(glfwGetWindowUserPointer(window));
-        self->queueInput(hotfish::EditKeyEvent{editKey, hotfish::KeyboardModifierState(mods)});
+        self->queueInput(hotfish::KeyEvent{static_cast<hotfish::Key>(key), scancode,
+                                           static_cast<hotfish::KeyAction>(action), hotfish::KeyboardModifierState(mods)});
     }
 
     static void charCallback(GLFWwindow* window, unsigned int codepoint) {

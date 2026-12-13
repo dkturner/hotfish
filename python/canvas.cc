@@ -345,6 +345,11 @@ void bindCanvas(py::module_& root) {
     py::class_<Rectangle, Container>(module, "Rectangle", HF_DOC(hotfish::canvas::Rectangle));
     py::class_<Text, Node> text(module, "Text", HF_DOC(hotfish::canvas::Text));
     py::class_<TextInput, Node> input(module, "TextInput", HF_DOC(hotfish::canvas::TextInput));
+    py::enum_<TextInput::Mode>(module, "TextMode")
+        .value("SINGLE_LINE", TextInput::Mode::singleLine).value("MULTILINE", TextInput::Mode::multiline)
+        .value("MARKDOWN", TextInput::Mode::markdown);
+    py::enum_<Emphasis>(module, "Emphasis")
+        .value("NONE", Emphasis::none).value("BOLD", Emphasis::bold).value("ITALIC", Emphasis::italic);
     py::enum_<Slider::Orientation>(module, "SliderOrientation")
         .value("HORIZONTAL", Slider::Orientation::horizontal).value("VERTICAL", Slider::Orientation::vertical);
     py::class_<Slider, Node>(module, "Slider", HF_DOC(hotfish::canvas::Slider))
@@ -352,6 +357,8 @@ void bindCanvas(py::module_& root) {
         .def_readwrite("orientation", &Slider::orientation, HF_DOC(hotfish::canvas::Slider::orientation))
         .def_readwrite("on_change", &Slider::onChange, HF_DOC(hotfish::canvas::Slider::onChange));
     py::class_<Button, Node>(module, "Button", HF_DOC(hotfish::canvas::Button))
+        .def_readwrite("format", &Button::format, HF_DOC(hotfish::canvas::Button::format))
+        .def_readwrite("target_binding", &Button::targetBinding, HF_DOC(hotfish::canvas::Button::targetBinding))
         .def_readwrite("label", &Button::label, HF_DOC(hotfish::canvas::Button::label))
         .def_readwrite("disabled", &Button::disabled, HF_DOC(hotfish::canvas::Button::disabled));
     py::class_<Checkbox, Node>(module, "Checkbox", HF_DOC(hotfish::canvas::Checkbox))
@@ -453,6 +460,19 @@ void bindCanvas(py::module_& root) {
       }, "Append a single-line text input bound to a dotted property path.", py::arg("value_binding"),
          py::arg("position") = py::none(), py::arg("size") = py::none(), py::kw_only(), py::arg("placeholder") = "",
          py::arg("classes") = std::vector<std::string>{}, Policy::reference_internal)
+      .def("add_text_area", [](Container& parent, std::string valueBinding, std::optional<Coordinates> position,
+                               std::optional<Coordinates> size, bool markdown, Boolean hideMarks, std::string placeholder,
+                               std::vector<std::string> classes) -> TextInput& {
+          auto& child = addElement<TextInput>(parent, std::move(position), std::move(size), std::move(classes));
+          child.hideMarks = std::move(hideMarks);
+          child.mode = markdown ? TextInput::Mode::markdown : TextInput::Mode::multiline;
+          child.valueBinding = std::move(valueBinding);
+          child.placeholder = std::move(placeholder);
+          return child;
+      }, "Append a multiline text editor.", py::arg("value_binding"), py::arg("position") = py::none(),
+         py::arg("size") = py::none(), py::kw_only(), py::arg("markdown") = false, py::arg("hide_marks") = false,
+         py::arg("placeholder") = "",
+         py::arg("classes") = std::vector<std::string>{}, Policy::reference_internal)
       .def("add_slider", [](Container& parent, Number value, std::optional<Coordinates> position,
                             std::optional<Coordinates> size, Slider::Orientation orientation, std::string onChange,
                             std::vector<std::string> classes) -> Slider& {
@@ -467,16 +487,21 @@ void bindCanvas(py::module_& root) {
          py::arg("classes") = std::vector<std::string>{}, Policy::reference_internal)
       .def("add_button", [](Container& parent, std::string label, std::optional<Coordinates> position,
                             std::optional<Coordinates> size, std::string onClick, Boolean disabled,
-                            std::vector<std::string> classes) -> Button& {
+                            std::vector<std::string> classes, Emphasis format, std::string targetBinding) -> Button& {
+          if ((format == Emphasis::none) != targetBinding.empty())
+              throw py::value_error("a formatting button requires both format and target_binding");
           auto& child = addElement<Button>(parent, std::move(position), std::move(size), std::move(classes));
           child.label = std::move(label);
+          child.format = format;
+          child.targetBinding = std::move(targetBinding);
           child.onClick = std::move(onClick);
           child.disabled = std::move(disabled);
           return child;
       }, "Append a button with a caption and an optional click handler.", py::arg("label") = "",
          py::arg("position") = py::none(), py::arg("size") = py::none(), py::kw_only(),
          py::arg("on_click") = "", py::arg("disabled") = false,
-         py::arg("classes") = std::vector<std::string>{}, Policy::reference_internal)
+         py::arg("classes") = std::vector<std::string>{}, py::arg("format") = Emphasis::none,
+         py::arg("target_binding") = "", Policy::reference_internal)
       .def("add_checkbox", [](Container& parent, std::string label, std::optional<Coordinates> position,
                               std::optional<Coordinates> size, Boolean checked, std::string onChange,
                               Boolean disabled, std::vector<std::string> classes) -> Checkbox& {
@@ -557,7 +582,9 @@ void bindCanvas(py::module_& root) {
         label.spans.clear();
     }, HF_DOC(hotfish::canvas::Text::content))
         .def_readwrite("spans", &Text::spans, HF_DOC(hotfish::canvas::Text::spans));
-    input.def_readwrite("value_binding", &TextInput::valueBinding, HF_DOC(hotfish::canvas::TextInput::valueBinding))
+    input.def_readwrite("mode", &TextInput::mode, HF_DOC(hotfish::canvas::TextInput::mode))
+        .def_readwrite("hide_marks", &TextInput::hideMarks, HF_DOC(hotfish::canvas::TextInput::hideMarks))
+        .def_readwrite("value_binding", &TextInput::valueBinding, HF_DOC(hotfish::canvas::TextInput::valueBinding))
         .def_readwrite("placeholder", &TextInput::placeholder, HF_DOC(hotfish::canvas::TextInput::placeholder));
     point.def_readwrite("list_binding", &Point::listBinding, HF_DOC(hotfish::canvas::Point::listBinding));
     polyline.def("add_point", [](Polyline& parent, Coordinates position, std::string listBinding) -> Point& {

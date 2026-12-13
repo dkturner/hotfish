@@ -1013,6 +1013,26 @@ class PythonBindings(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "input requires a value binding"):
                 canvas.Canvas.load(document)
 
+    def test_canvas_multiline_markdown(self):
+        document = canvas.parse_xml('<canvas><textarea format="markdown" value="${notes}"/>'
+                                    '<button format="bold" target="${notes}">B</button></canvas>')
+        area, button = document.children
+        self.assertEqual(area.mode, canvas.TextMode.MARKDOWN)
+        self.assertEqual((button.format, button.target_binding), (canvas.Emphasis.BOLD, "notes"))
+        self.assertEqual([(b.path, b.writable) for b in document.binding_requirements()], [("notes", True)])
+        self.assertEqual(document.add_text_area("notes").mode, canvas.TextMode.MULTILINE)
+        self.assertEqual(document.add_text_area("notes", markdown=True).mode, canvas.TextMode.MARKDOWN)
+        self.assertFalse(area.hide_marks)
+        bound = document.add_text_area("notes", markdown=True, hide_marks="hidden")
+        self.assertEqual(bound.hide_marks, "hidden")
+        self.assertIn(("hidden", False), [(b.path, b.writable) for b in document.binding_requirements()])
+        literal = canvas.parse_xml('<canvas><textarea value="${notes}" format="markdown" hide-marks="true"/></canvas>')
+        self.assertIs(literal.children[0].hide_marks, True)
+        for tag in ('<textarea/>', '<textarea value="${notes}" hide-marks="maybe"/>', '<textarea value="${notes}" format="html"/>',
+                    '<button format="bold"/>', '<button target="${notes}" format="other"/>'):
+            with self.assertRaises(RuntimeError):
+                canvas.parse_xml(f"<canvas>{tag}</canvas>")
+
     def test_canvas_slider(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "ui.xml"
@@ -2200,6 +2220,7 @@ void main() { output_data.values[gl_GlobalInvocationID.x] = data.value; }
             image = holder.allocate_image(120, 64)
             rigging_render_test(device, holder, holder.add_render_pass(image))
             render_plot_test(device, holder)
+            render_markdown_editor_test(device, holder)
             render_text_spans_test(device, holder)
             render_canvas_image_test(device, holder)
 
@@ -3485,6 +3506,41 @@ def render_canvas_image_test(device, holder):
         assert [pixel(2, 4), pixel(2, 5), pixel(13, 5), pixel(2, 10)] == [black, red, blue, white]
         pixel = draw(canvas.Scale.MAXFIT)
         assert [pixel(1, 2), pixel(4, 2), pixel(11, 2), pixel(14, 2)] == [black, green, green, black]
+
+
+def render_markdown_editor_test(device, holder):
+    document = canvas.parse_xml('<canvas vsize="160,120"><textarea value="${notes}" format="markdown" hide-marks="${hidden}"/>'
+                                '</canvas>', 'textarea { background: white; color: black; font-size: 20px; }')
+    area = document.children[0]
+    target = holder.allocate_image(160, 120, format=direct.ImageFormat.RGBA_FLOAT32)
+    pixels = tensor.Tensor(holder, (120, 160, 4), host_visible=True)
+    render_pass = holder.add_render_pass(target)
+    renderer = canvas.CanvasRenderer(document, holder, *(render_pass.add_subpass() for _ in range(3)))
+
+    def draw(mode, notes="Notes\n**Bold**\n*Italic*", hidden=False):
+        area.mode = mode
+        with direct.DrawScope(device) as frame:
+            renderer.update(frame, {"notes": notes, "hidden": hidden})
+            frame.render_pass(render_pass)
+            renderer.draw(frame)
+            tensor.copy_from_image(frame, target, pixels.view)
+        device.wait_idle()
+        return list(memoryview(pixels.view.buffer.get_data()).cast("f")[::4])
+
+    plain = draw(canvas.TextMode.MULTILINE)
+    formatted = draw(canvas.TextMode.MARKDOWN)
+    def changed(top, bottom):
+        return sum(abs(a - b) for a, b in zip(plain[top * 160:bottom * 160], formatted[top * 160:bottom * 160]))
+    assert changed(0, 28) == 0, "unmarked line changed"
+    assert changed(32, 53) > 1, "missing bold text"
+    assert changed(58, 81) > 1, "missing italic text"
+
+    heading = "# Long heading that wraps"
+    strong = "**Long heading that wraps**"
+    markdown = canvas.TextMode.MARKDOWN
+    assert draw(markdown, heading, True) == draw(markdown, strong, True)
+    assert draw(markdown, strong, True) != draw(markdown, strong, False)
+    assert draw(markdown, r"\*literal*", True) == draw(canvas.TextMode.MULTILINE, "*literal*")
 
 
 def render_text_spans_test(device, holder):

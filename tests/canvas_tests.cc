@@ -5,6 +5,7 @@
 #include <hotfish/dynstruct.hpp>
 
 #include "../hotfish/canvas_grid.hpp"
+#include "../hotfish/canvas_markdown.hpp"
 #include "../hotfish/canvas_plot.hpp"
 #include "ut.hpp"
 
@@ -604,6 +605,105 @@ int main(int argc, char** argv) {
         editor.clamp(1);
         expect(eq(editor.anchor, std::size_t{1}));
         expect(!editor.replace(text, {}));
+    };
+
+    "Markdown toolbar preserves Unicode selections, blank lines and caret positions"_test = [] {
+        using hotfish::canvas::detail::TextEditor;
+        using hotfish::canvas::detail::toggleEmphasis;
+        TextEditor editor;
+        std::u32string text = U"abc\n\n東京";
+        editor.move(text.size());
+        editor.move(0, true);
+        toggleEmphasis(editor, text, Emphasis::bold);
+        expect(text == U"**abc**\n\n**東京**");
+        expect(editor.caret == 2_u && editor.anchor == text.size() - 2);
+        toggleEmphasis(editor, text, Emphasis::italic);
+        expect(text == U"***abc***\n\n***東京***");
+        toggleEmphasis(editor, text, Emphasis::bold);
+        expect(text == U"*abc*\n\n*東京*");
+        toggleEmphasis(editor, text, Emphasis::italic);
+        expect(text == U"abc\n\n東京");
+        editor.move(1);
+        toggleEmphasis(editor, text, Emphasis::bold);
+        expect(editor.caret == 3_u && editor.anchor == 3_u);
+        editor.replace(text, U"é");
+        expect(text == U"a**é**bc\n\n東京");
+        text = U"__été__";
+        editor.move(0);
+        editor.move(text.size(), true);
+        toggleEmphasis(editor, text, Emphasis::bold);
+        expect(text == U"été");
+    };
+
+    "Markdown emphasis shortcuts act once per modified press"_test = [] {
+        using namespace hotfish;
+        using namespace hotfish::canvas::detail;
+        std::u32string text = U"note";
+        TextEditor editor;
+        editor.move(text.size(), true);
+        KeyEvent event{Key::b, 0, KeyAction::press, {}};
+        expect(!markdownShortcut(editor, text, event));
+        event.modifiers |= KeyboardModifierState::CONTROL_PRESSED;
+        expect(markdownShortcut(editor, text, event));
+        for (auto action : {KeyAction::repeat, KeyAction::release}) {
+            event.action = action;
+            expect(!markdownShortcut(editor, text, event));
+        }
+        expect(text == U"**note**");
+        event = {Key::i, 0, KeyAction::press, KeyboardModifierState(KeyboardModifierState::SUPER_PRESSED)};
+        expect(markdownShortcut(editor, text, event));
+        event.modifiers |= KeyboardModifierState::ALT_PRESSED;
+        expect(!markdownShortcut(editor, text, event));
+        expect(text == U"***note***");
+    };
+
+    "Markdown styles paired emphasis and headings while retaining source offsets"_test = [] {
+        using hotfish::canvas::detail::markdownStyles;
+        const std::u32string text = U"# Heading\n**bold and *both*** _italic_ \\*literal*";
+        const auto styles = markdownStyles(text);
+        expect(styles.size() == text.size());
+        expect(styles[text.find(U"Heading")].bold);
+        expect(styles[text.find(U"bold")].bold && !styles[text.find(U"bold")].italic);
+        expect(styles[text.find(U"both")].bold && styles[text.find(U"both")].italic);
+        expect(styles[text.find(U"italic")].italic);
+        expect(!styles[text.find(U"literal")].italic);
+        expect(!markdownStyles(U"**unfinished")[3].bold);
+    };
+
+    "hidden Markdown maps visible characters and edits back to source"_test = [] {
+        using namespace hotfish::canvas::detail;
+        std::u32string text = U"# été\n**ab** *cd* snake_case \\* **unfinished";
+        MarkdownOffsets offsets;
+        markdownStyles(text, &offsets);
+        std::u32string visible;
+        for (auto index : offsets.characters) visible += text[index];
+        expect(visible == U"été\nab cd snake_case * **unfinished");
+        expect(offsets.source(0) == 2_u);
+        expect(offsets.display(text.find(U"ab")) == 4_u);
+        TextEditor editor;
+        editor.move(text.find(U"ab") + 1);
+        editor.move(text.find(U"cd") + 1, true);
+        offsets.replace(editor, text, U"x");
+        expect(text == U"# été\n**ax***d* snake_case \\* **unfinished");
+        text = U"**é**";
+        offsets = {};
+        markdownStyles(text, &offsets);
+        editor.move(3);
+        offsets.replace(editor, text, U"\n");
+        expect(text == U"**é**\n");
+        offsets = {};
+        markdownStyles(text, &offsets);
+        editor.move(2);
+        editor.move(3, true);
+        offsets.replace(editor, text, {});
+        expect(text == U"\n");
+        text.clear();
+        editor.move(0);
+        toggleEmphasis(editor, text, Emphasis::bold);
+        offsets = {};
+        markdownStyles(text, &offsets, editor.caret, editor.pendingMarkerWidth);
+        expect(offsets.characters.empty());
+        expect(offsets.source(0) == 2_u);
     };
 
     "writes a nested checkbox binding before delivering a Boolean handler"_test = [] {

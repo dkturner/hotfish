@@ -30,6 +30,8 @@ layout(location = 8) flat out vec4 effect;
 
 void main() {
     position = vertexPosition;
+    if (vertexShape == 2.0)
+        position.x += (vertexParameters.z - position.y) * vertexParameters.y;
     uv = vertexUV;
     color = vertexColor;
     border = vertexBorder;

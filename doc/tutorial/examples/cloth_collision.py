@@ -209,13 +209,13 @@ class ColliderPreview:
     def update(self):
         for event in self.window.input_events():
             key = event.data
-            if not isinstance(key, direct.EditKeyEvent):
+            if not isinstance(key, direct.KeyEvent) or key.action == direct.KeyAction.RELEASE:
                 continue
-            if key.key == direct.EditKey.SPACE:
+            if key.key == direct.Key.SPACE and key.action == direct.KeyAction.PRESS:
                 self.visible = not self.visible
-            elif key.key in (direct.EditKey.UP, direct.EditKey.DOWN):
+            elif key.key in (direct.Key.UP, direct.Key.DOWN):
                 level = self.collision.clearance
-                if key.key == direct.EditKey.UP:
+                if key.key == direct.Key.UP:
                     index = min(len(self.levels) - 1, bisect_right(self.levels, level))
                 else:
                     index = max(0, bisect_left(self.levels, level) - 1)

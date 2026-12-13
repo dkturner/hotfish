@@ -730,9 +730,10 @@ private:
             element.node = element.container = &parent->add<Polyline>();
         else if (name == "text")
             element.node = element.text = &parent->add<Text>();
-        else if (name == "input")
+        else if (name == "input" || name == "textarea") {
             element.node = input = &parent->add<TextInput>();
-        else if (name == "slider")
+            if (name == "textarea") input->mode = TextInput::Mode::multiline;
+        } else if (name == "slider")
             element.node = slider = &parent->add<Slider>();
         else if (name == "scroll-panel")
             element.node = element.container = scrollPanel = &parent->add<ScrollPanel>();
@@ -786,6 +787,17 @@ private:
                 point->listBinding = bindingPath(value, location);
             else if (input && key == "value")
                 input->valueBinding = bindingPath(value, location);
+            else if (name == "textarea" && key == "hide-marks")
+                input->hideMarks = booleanBinding(value, location);
+            else if (name == "textarea" && key == "format") {
+                if (value == "markdown") input->mode = TextInput::Mode::markdown;
+                else if (value != "plain") fail(location, "textarea format must be plain or markdown");
+            } else if (button && key == "format") {
+                if (value == "bold") button->format = Emphasis::bold;
+                else if (value == "italic") button->format = Emphasis::italic;
+                else fail(location, "button format must be bold or italic");
+            } else if (button && key == "target")
+                button->targetBinding = bindingPath(value, location);
             else if (input && key == "placeholder")
                 input->placeholder = value;
             else if ((button || checkbox) && key == "disabled")
@@ -852,6 +864,8 @@ private:
             fail(location, "an image requires a src path");
         if (point && !point->position)
             fail(location, "a point requires a position");
+        if (button && (button->format == Emphasis::none) != button->targetBinding.empty())
+            fail(location, "a formatting button requires both format and target");
         if (input && input->valueBinding.empty())
             fail(location, "an input requires a value binding");
         if (scrollPanel && scrollPanel->contentSize)
@@ -889,6 +903,7 @@ public:
     void visit(const TextInput& input) override {
         node(input);
         add(input.valueBinding, BindingType::text, input.source, {}, true);
+        if (input.mode == TextInput::Mode::markdown) boolean(input.hideMarks, input.source);
     }
     void visit(const Slider& slider) override {
         node(slider);

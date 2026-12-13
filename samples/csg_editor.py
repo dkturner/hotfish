@@ -668,7 +668,8 @@ class Editor:
         pointer = direct.PointerEventType
         for event in window.input_events():
             data = event.data
-            if isinstance(data, direct.EditKeyEvent) and data.key == direct.EditKey.ESCAPE:
+            if (isinstance(data, direct.KeyEvent) and data.key == direct.Key.ESCAPE
+                    and data.action == direct.KeyAction.PRESS):
                 if self.drag is not None:
                     self.solids[self.primary] = self.drag.solid
                     self.drag = None
