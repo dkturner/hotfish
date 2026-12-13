@@ -24,19 +24,7 @@ vec3 srgbDecode(vec3 c) {
     return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(0.04045, c));
 }
 
-vec3 rgbToHsv(vec3 c) {
-    const vec4 k = vec4(0.0, -1.0 / 3.0, 2.0 / 3.0, -1.0);
-    vec4 p = mix(vec4(c.bg, k.wz), vec4(c.gb, k.xy), step(c.b, c.g));
-    vec4 q = mix(vec4(p.xyw, c.r), vec4(c.r, p.yzx), step(p.x, c.r));
-    float d = q.x - min(q.w, q.y);
-    return vec3(abs(q.z + (q.w - q.y) / (6.0 * d + 1e-10)), d / (q.x + 1e-10), q.x);
-}
-
-vec3 hsvToRgb(vec3 c) {
-    const vec4 k = vec4(1.0, 2.0 / 3.0, 1.0 / 3.0, 3.0);
-    vec3 p = abs(fract(c.xxx + k.xyz) * 6.0 - k.www);
-    return c.z * mix(k.xxx, clamp(p - k.xxx, 0.0, 1.0), c.y);
-}
+#include "hsv.glsl"
 
 // AgX's tone curve over log-encoded light: mid grey sits at 0.4, and a power-2.4 display value
 // comes out. The toe and shoulder are hyperbolic curves that meet at mid grey with a common slope.

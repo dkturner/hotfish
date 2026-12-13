@@ -2863,6 +2863,16 @@ struct MaterialReader {
         addSource(node, "Strength", &normal->strength);
     }
 
+    void readHueSaturation(const Node& node) {
+        auto* hsv = sg.add<f::HueSaturationValue>();
+        addSource(node, "Color", &hsv->color);
+        addSource(node, "Hue", &hsv->hue);
+        addSource(node, "Saturation", &hsv->saturation);
+        addSource(node, "Value", &hsv->value);
+        addSource(node, "Fac", &hsv->factor);
+        addTarget(node, "Color", &hsv->result);
+    }
+
     void readMixRGB(const Node& node) {
         auto* mix = sg.add<f::MixRGB>();
         addTarget(node, "Color", &mix->rgb);
@@ -2968,6 +2978,7 @@ struct MaterialReader {
         if (!outputs[vertexStage].try_emplace(&node).second) return;
         const auto& name = node.idname;
         if (name == "ShaderNodeTexImage") readTex(node);
+        else if (name == "ShaderNodeHueSaturation") readHueSaturation(node);
         else if (name == "ShaderNodeMixRGB") readMixRGB(node);
         else if (name == "ShaderNodeValue" && !node.outputValue.isNull())
             addTarget(node, "Value", sg.k(node.outputValue["value"].asFloat()));

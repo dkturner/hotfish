@@ -359,7 +359,10 @@ int main() {
 
         const auto [screen, screenGeometry] = object("Screen");
         expect(screen->texture("tex_1") != nullptr);
-        expect(containsConstant(screen->technique()->shader(ShaderType::fragment), 1.25f));
+        const auto& screenShader = screen->technique()->shader(ShaderType::fragment);
+        expect(containsConstant(screenShader, 1.25f)); // Emission Strength
+        for (float control : {0.09375f, 0.46875f, 1.53125f, 0.78125f})
+            expect(containsConstant(screenShader, control)) << "missing HSV input" << control;
         const auto* display = screenGeometry->corners.data<geom::Vec2f>("uv:DisplayUV");
         if (!display) throw std::runtime_error("Screen lost its DisplayUV map");
         const auto* positions = screenGeometry->positions();

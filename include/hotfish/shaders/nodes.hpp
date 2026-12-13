@@ -140,6 +140,7 @@ class MakeVec2;
 class RGBSplit;
 class MakeRGB;
 class MixRGB;
+class HueSaturationValue;
 class NoiseTexture;
 class WaveTexture;
 class ColorRamp;
@@ -237,6 +238,8 @@ public:
     virtual void visit(Skybox* node) = 0;
     /// @brief Visit barycentric coordinate
     virtual void visit(BarycentricCoordinate* node) = 0;
+    /// @brief Visit an HSV color adjustment.
+    virtual void visit(HueSaturationValue*) { throw std::logic_error("shader visitor does not support HSV adjustment"); }
 };
 
 //---------------------------------------- Factory ------------------------------------------------
@@ -1347,6 +1350,28 @@ public:
     void receive(AbstractShaderNodeVisitor* visitor) override {
         visitor->visit(this);
     };
+};
+
+/// Adjust the hue, saturation and value of a linear RGB color as in Blender.
+class HueSaturationValue : public AbstractShaderNode {
+    template<typename T> friend class NodeFactory;
+    HueSaturationValue(AbstractNodeContainer* graph) : AbstractShaderNode(graph, "Hue/Saturation/Value") {}
+    HueSaturationValue(AbstractNodeContainer* graph, const HueSaturationValue& other)
+        : AbstractShaderNode(graph, other.name()), color(other.color), hue(other.hue), saturation(other.saturation),
+          value(other.value), factor(other.factor) {}
+public:
+    Input<RGB> color = {"color", RGB(0.8f)};
+    Input<float> hue = {"hue", 0.5f};
+    Input<float> saturation = {"saturation", 1.0f};
+    Input<float> value = {"value", 1.0f};
+    Input<float> factor = {"factor", 1.0f};
+    Output<RGB> result = {"result"};
+
+    AbstractShaderNode* copy(AbstractNodeContainer* target) const override {
+        return target->add(std::unique_ptr<HueSaturationValue>(new HueSaturationValue(target, *this)));
+    }
+    NodeStageValidity stageValidity() const override { return NodeStageValidity::ALL; }
+    void receive(AbstractShaderNodeVisitor* visitor) override { visitor->visit(this); }
 };
 
 /// @brief Fractal Perlin noise over 3D coordinates, as Blender's Noise Texture computes it in fBM mode.

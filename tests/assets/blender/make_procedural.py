@@ -12,7 +12,7 @@ find them in the compiled shaders.
     Marble   object coordinates through Wave and Color Ramp into base color, and Noise into Bump
     Glazing  Mix Shader of Transparent and Principled BSDFs
     Glow     Principled emission
-    Screen   an image sampled through a second UV map, DisplayUV, set to (1/4 + x/8, 3/4 - y/8)
+    Screen   an HSV-adjusted image sampled through DisplayUV, set to (1/4 + x/8, 3/4 - y/8)
 """
 
 import os
@@ -142,7 +142,15 @@ def screen():
     image = nodes.new("ShaderNodeTexImage")
     image.image = bpy.data.images.load(os.path.join(HERE, "textures", "color.png"))
     links.new(uv.outputs["UV"], image.inputs["Vector"])
-    links.new(image.outputs["Color"], bsdf.inputs["Emission Color"])
+    hsv = nodes.new("ShaderNodeHueSaturation")
+    hsv.inputs["Hue"].default_value = .09375
+    hsv.inputs["Saturation"].default_value = .46875
+    hsv.inputs["Value"].default_value = 1.53125
+    factor = nodes.new("ShaderNodeValue")
+    factor.outputs[0].default_value = .78125
+    links.new(factor.outputs[0], hsv.inputs["Fac"])
+    links.new(image.outputs["Color"], hsv.inputs["Color"])
+    links.new(hsv.outputs["Color"], bsdf.inputs["Emission Color"])
     bsdf.inputs["Emission Strength"].default_value = 1.25
 
 

@@ -28,6 +28,7 @@ using namespace glslang;
 EMBEDDED_STRING(shaders_preamble_vert, VertexPreamble)
 EMBEDDED_STRING(shaders_preamble_frag, FragmentPreamble)
 EMBEDDED_STRING(shaders_procedural_glsl, ProceduralFunctions)
+EMBEDDED_STRING(hsv_glsl, HsvFunctions)
 
 class ShaderCompiler;
 
@@ -431,6 +432,7 @@ public:
     std::set<std::string> requirements;
     bool samplesTextures = false;
     bool usesProcedural = false;
+    bool usesHsv = false;
 
     static inline bool emit_lit(std::ostream& s, Input<Vec2f>* in) noexcept {
         if (in == nullptr) return false;
@@ -681,6 +683,13 @@ public:
                 << input(node->rgb2) << ", " << input(node->factor) << ");"
                 << std::endl;
     }
+    void visit(HueSaturationValue* node) override {
+        if (!node->result.isConnected()) return;
+        usesHsv = true;
+        str << declare(&node->result) << " = adjustHueSaturationValue(" << input(node->color) << ", "
+            << input(node->hue) << ", " << input(node->saturation) << ", " << input(node->value) << ", "
+            << input(node->factor) << ");\n";
+    }
     void visit(NoiseTexture* node) override {
         if (!node->fac.isConnected() && !node->color.isConnected()) return;
         usesProcedural = true;
@@ -893,6 +902,7 @@ struct ShaderStageDefImpl {
     std::vector<std::string> extensions;
     bool samplesTextures = false;
     bool usesProcedural = false;
+    bool usesHsv = false;
 };
 
 HOTFISH_PUBLIC ShaderStageDef::ShaderStageDef(ShaderDef* def, ShaderStageDef::ShaderType type)
@@ -1112,10 +1122,12 @@ struct DefBuilder {
         vertex->impl->extensions = std::vector<std::string>(vcg.requirements.begin(), vcg.requirements.end());
         vertex->impl->samplesTextures = vcg.samplesTextures;
         vertex->impl->usesProcedural = vcg.usesProcedural;
+        vertex->impl->usesHsv = vcg.usesHsv;
         CodeGen fcg(fragmentMain, fragment->impl->nodes, transitions, fragmentSymbols, "ubo");
         for (auto n : fragment->impl->nodes) n->receive(&fcg);
         fragment->impl->extensions = std::vector<std::string>(fcg.requirements.begin(), fcg.requirements.end());
         fragment->impl->usesProcedural = fcg.usesProcedural;
+        fragment->impl->usesHsv = fcg.usesHsv;
         vertexMain << "}" << std::endl;
         fragmentMain << "}" << std::endl;
         vertex->impl->main = vertexMain.str();
@@ -1473,6 +1485,10 @@ inline std::vector<std::string> generateGLSL(const ExecutableShaderStage* stage)
     } else {
         pre = FragmentPreamble;
         defs += stageIO(stage->def.inputs, {});
+    }
+    if (stage->def.impl->usesHsv) {
+        pre += '\n';
+        pre += HsvFunctions;
     }
     if (stage->def.impl->usesProcedural) {
         pre += '\n';
