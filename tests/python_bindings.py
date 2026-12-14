@@ -394,6 +394,35 @@ class PythonBindings(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "already finished"):
             edit.finish()
 
+    def test_geometry_bvh_refit(self):
+        # Enough faces to exercise internal bounds when the first face moves past the last.
+        positions = [(3 * i + x, y, 0) for i in range(8) for x, y in ((0, 0), (1, 0), (0, 1))]
+        faces = [(i, i + 1, i + 2) for i in range(0, len(positions), 3)]
+        moved = [(x + 30, y, 2) for x, y, _ in positions[:3]] + positions[3:]
+        direction = (0, 0, -1)
+        query = geom.BoundingBox((30, 0, 1), (31, 1, 3))
+        for mesh_type in (geom.PolygonMesh, geom.TriangleMesh):
+            with self.subTest(mesh=mesh_type):
+                mesh = mesh_type(positions, faces)
+                tree = mesh.bounding_volume_hierarchy()
+                packed = array("f", chain.from_iterable(moved))
+                rows = memoryview(packed).cast("B").cast("f", (len(moved), 3))
+                interleaved = array("f", chain.from_iterable((v, -1) for v in packed))
+                for pose in (moved, rows, memoryview(interleaved)[::2]):
+                    tree.refit(positions=pose)
+                    self.assertEqual(mesh.positions[0], list(positions[0]))
+                    self.assertEqual(tree.intersect((30.25, .25, 3), direction), (0, 1))
+                    self.assertIsNone(tree.intersect((.25, .25, 3), direction))
+                    self.assertEqual(tree.overlaps(query), [0])
+                    tree.refit(positions)
+                    self.assertEqual(tree.intersect((.25, .25, 3), direction), (0, 3))
+                    self.assertEqual(tree.overlaps(query), [])
+                for invalid in (moved[:-1], [(float("nan"), 0, 0)] + moved[1:],
+                                array("d", packed), rows.cast("B").cast("f", (3, len(moved)))):
+                    with self.assertRaises(ValueError):
+                        tree.refit(invalid)
+                    self.assertEqual(tree.intersect((.25, .25, 3), direction), (0, 3))
+
     def test_geometry_boolean_polygon_loops_and_small_solids(self):
         outer = [(-1, -1), (1, -1), (1, 1), (-1, 1)]
         inner = [(x / 2, y / 2) for x, y in outer]

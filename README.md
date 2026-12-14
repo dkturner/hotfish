@@ -185,7 +185,7 @@ mesh = scene.add_mesh(result)
 
 An edit returns the mesh type it started with. Both mesh types work as operands. For output face provenance, call `geom.boolean(left, right, geom.BooleanOp.DIFFERENCE)`. This returns the mesh and a source operand and face index for each output face. The index refers to a polygon or triangle on that operand. Mixed operands produce a `PolygonMesh` through this function.
 
-Solid Booleans take closed, consistently oriented surfaces that bound a volume without self-intersections. A result can contain multiple connected components or be empty. Outputs carry normals and UVs across cuts, and integer `material` and `material_id` face attributes follow their source face. Use a `TriangleMesh`'s `topology_vertices` to share topology across coincident render vertices with distinct attributes. BVHs built from Python hold a snapshot and return face indices for overlap and ray queries.
+Solid Booleans take closed, consistently oriented surfaces that bound a volume without self-intersections. A result can contain multiple connected components or be empty. Outputs carry normals and UVs across cuts, and integer `material` and `material_id` face attributes follow their source face. Use a `TriangleMesh`'s `topology_vertices` to share topology across coincident render vertices with distinct attributes.
 
 An edit can apply any invertible affine `Mat4f` with `transform()`, or use `translate()`, `rotate(axis, radians)`, and `scale()`. Reflections correct face winding and update normal and tangent directions. Use `flip_orientation()` to explicitly reverse a surface, and `recompute_normals()` to refresh its shading normals.
 
@@ -203,6 +203,23 @@ if report:
 The plane equation is `dot(normal, point) = offset`. `split_by_plane()` returns the capped positive and negative edits in that order. `clip_by_plane()` keeps just the capped positive side. New caps have planar UVs and a Boolean `cap` face attribute. Use the same operations in C++ with `validateSolid()`, `orientSolid()`, `connectedComponents()`, `signedVolume()`, `splitByPlane()`, and `clipByPlane()`.
 
 Source builds fetch pinned releases of Manifold for mesh Booleans and Zstandard for Blender import. For offline builds, point `FETCHCONTENT_SOURCE_DIR_MANIFOLD` and `FETCHCONTENT_SOURCE_DIR_ZSTD` at local checkouts of the pinned versions.
+
+## Python mesh BVHs
+
+Build a BVH once, then call `refit(positions)` when a triangle or polygon mesh changes pose.
+The BVH owns its geometry and preserves face indices across refits. Supply the new positions in
+the original vertex order. Build a new BVH if the mesh connectivity changes.
+
+```python
+mesh = geom.PolygonMesh.cuboid().to_triangle_mesh()
+tree = mesh.bounding_volume_hierarchy()
+tree.refit([(x + 2, y, z) for x, y, z in mesh.positions])
+hit = tree.intersect((2, 0, 3), (0, 0, -1))  # (face index, ray parameter), or None
+```
+
+`refit` also accepts native float32 buffers shaped `(vertex_count, 3)` or `(3 * vertex_count,)`.
+For skinned positions copied to a host-visible buffer, wait for the copy to finish and pass
+`memoryview(buffer.get_data(offset, byte_size)).cast("f")`. Positions and queries must use the same coordinate space.
 
 ## Signed distance fields
 

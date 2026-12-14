@@ -84,10 +84,9 @@ void checkTopologyPositions(std::span<const Vec3f> points, const int* labels) {
 }
 
 template <typename Mesh>
-void setPositions(Mesh& mesh, const std::vector<Position>& positions) {
-    if (positions.size() != static_cast<std::size_t>(mesh.numVertices()))
+void assignPositions(Mesh& mesh, std::span<const Vec3f> points) {
+    if (points.size() != static_cast<std::size_t>(mesh.numVertices()))
         throw py::value_error("position count must match the mesh");
-    auto points = nativeValues<Vec3f>(positions);
     if (std::ranges::any_of(points, [](const Vec3f& p) {
             return !std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z);
         }))
@@ -97,6 +96,11 @@ void setPositions(Mesh& mesh, const std::vector<Position>& positions) {
             checkTopologyPositions(points, labels);
     }
     std::ranges::copy(points, mesh.positions());
+}
+
+template <typename Mesh>
+void setPositions(Mesh& mesh, const std::vector<Position>& positions) {
+    assignPositions(mesh, nativeValues<Vec3f>(positions));
 }
 
 enum class AttributeType { scalar, integer, unsignedInteger, boolean, vec2, vec3, vec4, ivec3, uvec4 };
@@ -189,8 +193,27 @@ struct MeshBVH {
 template <typename Mesh, typename Primitive>
 void bindBVH(py::module_& module, const char* name) {
     using BVH = MeshBVH<Mesh, Primitive>;
-    py::class_<BVH>(module, name, "A spatial index over a snapshot of a mesh.")
+    py::class_<BVH>(module, name, "A spatial index over an owned mesh snapshot with refittable vertex positions.")
         .def(py::init<const Mesh&>(), py::arg("mesh"))
+        .def("refit", [](BVH& tree, const py::buffer& positions) {
+            const auto info = positions.request();
+            const auto count = tree.mesh->numVertices();
+            if (!info.item_type_is_equivalent_to<float>())
+                throw py::value_error("position buffer must contain native float32 coordinates");
+            if (!(info.ndim == 2 && info.shape[0] == count && info.shape[1] == 3) &&
+                !(info.ndim == 1 && info.shape[0] == 3LL * count))
+                throw py::value_error("position buffer shape must be (vertex_count, 3) or (3 * vertex_count,)");
+            static_assert(std::is_trivially_copyable_v<Vec3f> && sizeof(Vec3f) == 3 * sizeof(float));
+            std::vector<Vec3f> points(count);
+            if (count && PyBuffer_ToContiguous(points.data(), info.view(), std::span(points).size_bytes(), 'C') < 0)
+                throw py::error_already_set();
+            assignPositions(*tree.mesh, points);
+            tree.hierarchy.refit();
+        }, py::arg("positions"), "Update the BVH from a native float32 XYZ buffer in vertex order.")
+        .def("refit", [](BVH& tree, const std::vector<Position>& positions) {
+            setPositions(*tree.mesh, positions);
+            tree.hierarchy.refit();
+        }, py::arg("positions"), "Update the BVH from one XYZ row per vertex, preserving its face indices.")
         .def("intersect", [](const BVH& tree, const Position& origin, const Position& direction,
                              float tmax) -> std::optional<std::pair<int, float>> {
             if (auto hit = tree.hierarchy.intersect(point(origin), point(direction), tmax))

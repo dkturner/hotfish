@@ -22,6 +22,14 @@ local translation, quaternion in x, y, z, w order, and local scale. Use
 `rig.pose_view(frame)` as a Tensor program output to write directly to the
 rig's pose storage for that frame.
 
+For CPU spatial queries on a skinned primitive, build its triangle BVH once
+with `mesh.bounding_volume_hierarchy()`. Use the same vertex order and triangle
+indices as the rendered primitive. After recording skinning, obtain the current
+frame's packed mesh-space positions with `rig.deformed_vertices(frame, primitive, "position")`.
+Copy that buffer region to host-visible storage and wait for the submission.
+Then call `tree.refit(memoryview(readback.view.buffer.get_data()).cast("f"))`
+with the packed XYZ data. Ray and overlap queries now use the new pose in mesh space.
+
 `OrbitControl` uses middle mouse dragging to orbit, Shift+middle dragging to
 pan, and scrolling to zoom. Call its `update()` after polling input. Pass
 `allow_input=False` while another control owns the pointer. Call `frame()`
