@@ -12,8 +12,8 @@ from time import perf_counter
 
 from hotfish import canvas, direct, linalg, pyscene, tensor
 
-from cloth import Cloth, DT, MAX_SUBSTEPS, RADIUS, make_grid, make_sphere, sphere_pose
-from cloth_collision import Collision, sphere_field
+from cloth import Cloth, DT, MAX_SUBSTEPS, make_grid, make_sphere, sphere_pose
+from cloth_collision import DEFAULT_VOXEL_SIZE, Collision
 from showcase_rig import make_pennant
 
 HERE = Path(__file__).resolve().parent
@@ -147,12 +147,12 @@ def run_window(window, frames):
     mesh = scene.add_triangle_mesh(positions, faces, normals=[(0, 0, 1)] * len(positions), texcoords=uv)
     material = scene.add_material("wireframe").set_param("baseColorFactor", (0.28, 0.65, 1, 1))
     fabric = scene.add_apply("Sheet").set(material).then(mesh)
-    sphere = make_sphere(scene)
+    sphere, sphere_field = make_sphere(scene, DEFAULT_VOXEL_SIZE)
     placement = scene.add_transform().translate(1.38, 0.05, 0.28)
     pennant = scene.add_apply("Skinned pennant").set(placement).then(make_pennant(scene))
 
     cloth = Cloth(window, positions, faces, cells)
-    collision = Collision(window, [sphere_field(RADIUS)], faces, cloth.positions.view, cloth.velocities.view,
+    collision = Collision(window, [sphere_field], faces, cloth.positions.view, cloth.velocities.view,
                           cloth.predicted.view, MAX_SUBSTEPS)
     render_pass = window.add_render_pass()
     builder = scene.add_renderer()

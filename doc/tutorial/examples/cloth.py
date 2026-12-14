@@ -12,9 +12,8 @@ from time import perf_counter
 
 from hotfish import direct, linalg, pyscene, tensor, uint32
 
-from cloth_collision import (DEFAULT_CLEARANCE, DEFAULT_VOXEL_SIZE, ColliderPreview, Collision,
-                             add_collider_options, bake_character_fields, collider_path, read_fields, sphere_field)
-from cloth_walk import Walk
+from cloth_collision import (DEFAULT_CLEARANCE, DEFAULT_VOXEL_SIZE, ColliderPreview, Collision, DistanceField,
+                             add_collider_options, collider_path, read_fields)
 
 CELLS = 40
 DT = 1 / 480
@@ -149,7 +148,7 @@ def sphere_pose(seconds):
     return [linalg.translation(center)]
 
 
-def make_sphere(scene):
+def make_sphere(scene, voxel_size):
     rings, sides = 16, 32
     normals = [(0, 0, -1)]
     for ring in range(1, rings):
@@ -173,7 +172,8 @@ def make_sphere(scene):
     mesh = scene.add_triangle_mesh(vertices, faces, normals=normals, texcoords=[(0, 0)] * len(vertices))
     material = scene.add_material("pbr")
     material.set_param("baseColorFactor", (0.9, 0.34, 0.12, 1))
-    return scene.add_apply("Sphere").set(material).then(mesh)
+    sphere = scene.add_apply("Sphere").set(material).then(mesh)
+    return sphere, DistanceField.from_mesh(0, mesh.geometry(), voxel_size)
 
 
 def make_background(scene):
@@ -196,10 +196,12 @@ def create_scene(window, stage, character_path, fields_path, *, voxel_size=DEFAU
     background = make_background(scene)
 
     obstacle_node = None
+    fields = []
     if character_path is not None:
         obstacle_node = scene.load_blender(character_path)
     elif stage == "drape":
-        obstacle_node = make_sphere(scene)
+        obstacle_node, sphere_field = make_sphere(scene, voxel_size)
+        fields = [sphere_field]
 
     cloth = None
     if stage != "mesh":
@@ -209,14 +211,15 @@ def create_scene(window, stage, character_path, fields_path, *, voxel_size=DEFAU
     graph = builder.create(window)
     walk = None
     if character_path is not None:
+        from cloth_collision import bake_character_fields
+        from cloth_walk import Walk
+
         rigs = [graph.rig(obstacle_id, i) for i in range(graph.rig_count(obstacle_id))]
         if not rigs:
             raise RuntimeError("The Blender file does not contain the cloth sample's armature")
         walk = Walk(window, rigs)
         fields = (read_fields(fields_path, rigs[0]) if fields_path is not None
                   else bake_character_fields(obstacle_node, walk, voxel_size))
-    elif cloth is not None:
-        fields = [sphere_field(RADIUS)]
     collision = None
     preview = None
     if cloth is not None:

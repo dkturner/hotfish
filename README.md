@@ -225,10 +225,10 @@ The Python cloth samples can bake bone-local convex proxies from the imported ch
 
 ```sh
 PYTHONPATH=build/python python doc/tutorial/examples/cloth_ogc.py \
-    --character samples/basic-male-cc.blend --bake-fields --show-colliders
+    --character samples/basic-male-cc.blend --show-colliders
 ```
 
-Use `--fields` to preview an existing cloth SDF file. The samples use the bundled `basic-male-collision.sdf` when it sits beside the model and bake from the rig if the file is absent. `--voxel-size` adjusts the bake resolution.
+The cloth examples call `geom.SignedDistanceField.from_mesh()` at startup on the sphere mesh or the character’s bone-local hulls. Use `--voxel-size` to adjust the grid spacing. Pass `--fields samples/basic-male-collision.sdf` with `--character` to load the original cloth bake.
 
 In `cloth_ogc.py`, use `--stage fold` to see cloth-on-cloth friction and floor stiction. Adjust cloth-on-cloth friction with `--self-friction` (default `0.65`) and floor grip with `--floor-friction` (default `0.8`). A coefficient of `0` disables friction for that contact.
 

@@ -6,7 +6,7 @@
 from array import array
 from bisect import bisect_left, bisect_right
 from dataclasses import dataclass
-from math import isfinite, prod, sqrt
+from math import isfinite, prod
 from pathlib import Path
 from struct import Struct
 from sys import byteorder
@@ -25,22 +25,17 @@ DEFAULT_VOXEL_SIZE = 0.012
 @dataclass
 class DistanceField:
     joint: int
-    size: tuple
-    spacing: float
-    origin: tuple
-    distances: bytes
+    grid: geom.SignedDistanceField
+
+    @classmethod
+    def from_mesh(cls, joint, mesh, voxel_size):
+        grid = geom.SignedDistanceField.from_mesh(mesh, voxel_size, padding=MAX_CLEARANCE)
+        return cls(joint, grid)
 
     def bounds(self):
-        extent = tuple(0.5 * (n - 1) * self.spacing for n in self.size)
-        center = tuple(x + e for x, e in zip(self.origin, extent))
+        extent = tuple(0.5 * (n - 1) * self.grid.voxel_size for n in self.grid.size)
+        center = tuple(x + e for x, e in zip(self.grid.origin, extent))
         return center, extent
-
-    def grid(self):
-        values = array("f")
-        values.frombytes(self.distances)
-        if byteorder != "little":
-            values.byteswap()
-        return geom.SignedDistanceField(self.origin, self.size, self.spacing, values)
 
 
 def read_fields(path, rig):
@@ -74,19 +69,12 @@ def read_fields(path, rig):
             total += prod(size)
             if total > 16 * 1024 * 1024:
                 raise ValueError(f"Too many distance samples in {path}")
-            fields.append(DistanceField(joint, size, spacing, (x, y, z), read(4 * prod(size))))
+            values = array("f")
+            values.frombytes(read(4 * prod(size)))
+            if byteorder != "little":
+                values.byteswap()
+            fields.append(DistanceField(joint, geom.SignedDistanceField((x, y, z), size, spacing, values)))
     return fields
-
-
-def sphere_field(radius):
-    spacing = 0.04
-    size = 31
-    coordinates = [(i - (size - 1) / 2) * spacing for i in range(size)]
-    distances = array("f", (
-        sqrt(x * x + y * y + z * z) - radius
-        for z in coordinates for y in coordinates for x in coordinates
-    ))
-    return DistanceField(0, (size,) * 3, spacing, (coordinates[0],) * 3, distances.tobytes())
 
 
 def character_meshes(node, matrix=None, joints=()):
@@ -151,8 +139,7 @@ def bake_character_fields(root, walk, voxel_size):
             mesh = geom.TriangleMesh.convex_hull(positions)
         except ValueError:
             continue  # A region needs a three-dimensional hull to act as a solid collider.
-        grid = geom.SignedDistanceField.from_mesh(mesh, voxel_size, padding=MAX_CLEARANCE)
-        fields.append(DistanceField(joint, grid.size, grid.voxel_size, grid.origin, memoryview(grid).tobytes()))
+        fields.append(DistanceField.from_mesh(joint, mesh, voxel_size))
     if not fields:
         raise ValueError("The character has no skin weights that bound a collider volume")
     return fields
@@ -160,7 +147,7 @@ def bake_character_fields(root, walk, voxel_size):
 
 def add_collider_options(parser):
     parser.add_argument("--fields", type=Path, help="Path to existing bone-local collision grids")
-    parser.add_argument("--bake-fields", action="store_true", help="Bake colliders from the imported character")
+    parser.add_argument("--bake-fields", action="store_true", help="Bake colliders from the imported character (default)")
     parser.add_argument("--voxel-size", type=float, default=DEFAULT_VOXEL_SIZE, help="Voxel size for a new bake")
     parser.add_argument("--show-colliders", action="store_true", help="Start with collider surfaces visible")
     parser.add_argument("--clearance", type=float, default=DEFAULT_CLEARANCE, help="Collider clearance in scene units")
@@ -175,10 +162,7 @@ def collider_path(parser, args):
         parser.error("--voxel-size must be positive and finite")
     if not 0 <= args.clearance <= MAX_CLEARANCE:
         parser.error(f"--clearance must be between 0 and {MAX_CLEARANCE}")
-    if args.character and not args.bake_fields:
-        bundled = args.character.with_name("basic-male-collision.sdf")
-        return args.fields or (bundled if bundled.is_file() else None)
-    return None
+    return args.fields
 
 
 class ColliderPreview:
@@ -191,16 +175,15 @@ class ColliderPreview:
         )})
         material = scene.add_material("wireframe")
         material.set_param("baseColorFactor", (0.1, 0.9, 0.45, 1))
-        grids = [(field.joint, field.grid()) for field in collision.fields]
         self.ids = {}
         # Keep the variants in the same render pass so they share the scene's depth buffer.
         for offset in self.levels:
             ids = self.ids[offset] = []
-            for joint, grid in grids:
-                surface = grid.to_mesh(offset, allow_open=True)
+            for field in collision.fields:
+                surface = field.grid.to_mesh(offset, allow_open=True)
                 if surface.num_triangles:
                     node = scene.add_apply("Collider").set(material).then(scene.add_mesh(surface))
-                    ids.append((joint, builder.add_drawable(node)))
+                    ids.append((field.joint, builder.add_drawable(node)))
 
     def attach(self, graph):
         self.drawables = {offset: [(joint, graph.drawable(drawable)) for joint, drawable in ids]
@@ -277,8 +260,9 @@ class Collision:
         metadata = bytearray()
         distances = bytearray()
         for field in fields:
-            metadata.extend(GRID.pack(*field.origin, 1 / field.spacing, *field.size, len(distances) // 4))
-            distances.extend(field.distances)
+            grid = field.grid
+            metadata.extend(GRID.pack(*grid.origin, 1 / grid.voxel_size, *grid.size, len(distances) // 4))
+            distances.extend(memoryview(grid).cast("B"))
 
         usage = direct.BufferUsageFlag.STORAGE | direct.BufferUsageFlag.WRITABLE
 
@@ -289,16 +273,17 @@ class Collision:
 
         shader = direct.Shader.compile(shader_source(), direct.ShaderType.COMPUTE)
         self.pipeline = window.add_compute_pipeline(shader, binding_count=9, push_constant_bytes=STEP.size)
-        grids, samples = upload(metadata), upload(distances)
+        # Vulkan requires nonempty bindings. Four bytes hold zero complete grid records in the floor-only stage.
+        grids, samples = upload(metadata or bytes(4)), upload(distances or bytes(4))
         links = upload(surface_links(self.vertex_count, faces))
         scratch = window.allocate_buffer(positions.byte_size, usage)
         per_frame = direct.BufferUsageFlag.STORAGE | direct.BufferUsageFlag.SHARED
         self.poses = [
-            window.allocate_buffer(64 * len(fields) * (max_substeps + 1), per_frame)
+            window.allocate_buffer(max(4, 64 * len(fields) * (max_substeps + 1)), per_frame)
             for _ in range(window.frame_slot_count())
         ]
         self.candidates = [
-            window.allocate_buffer(4 * len(fields), per_frame)
+            window.allocate_buffer(max(4, 4 * len(fields)), per_frame)
             for _ in self.poses
         ]
 
@@ -324,7 +309,8 @@ class Collision:
                 packed.extend(matrix)
                 if not floor_only and overlaps_cloth(memoryview(matrix).cast("f"), self.bounds[index]):
                     candidates.add(index)
-        self.poses[slot].set_data(0, packed)
+        if packed:
+            self.poses[slot].set_data(0, packed)
         if candidates:
             self.candidates[slot].set_data(0, array("I", sorted(candidates)))
         self.candidate_count = len(candidates)

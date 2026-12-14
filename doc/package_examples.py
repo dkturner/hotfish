@@ -24,7 +24,7 @@ FIELD_FILES = ("neural_field.py", "panel.xml", "panel.css", "field.vert", "field
 
 CLOTH_HELP = """Hotfish Python cloth sample
 
-Use a Hotfish build that includes Scene.add_triangle_mesh and OrbitControl.
+Use a Hotfish build that includes geom.SignedDistanceField.from_mesh.
 Run these commands from the extracted folder:
 
     python cloth.py --stage mesh
@@ -39,9 +39,9 @@ in the fold stage. Both commands use procedural assets.
 
 Middle mouse drag orbits the camera. Scroll to zoom.
 Both scripts accept --character with the path to basic-male-cc.blend in the
-repository's samples folder. Keep the original
-basic-male-collision.sdf beside the model, or give its path with --fields.
-Pass --bake-fields to bake bone-local colliders directly from the model.
+repository's samples folder. They bake bone-local colliders from the model at
+startup. Set --voxel-size to adjust the grid spacing, or use --fields with the
+path to basic-male-collision.sdf to load the original character grids.
 Use --show-colliders to start with the collider surfaces visible. Space toggles
 the surfaces and Up/Down adjust collision clearance.
 """

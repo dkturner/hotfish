@@ -22,10 +22,10 @@ from time import perf_counter
 from hotfish import direct, pyscene, tensor, uint32
 
 from cloth import DT as CHARACTER_DT
-from cloth import (EPSILON, RADIUS, build_drawables, make_background, make_face_normals, make_grid, make_sphere,
+from cloth import (EPSILON, build_drawables, make_background, make_face_normals, make_grid, make_sphere,
                    make_springs, make_vertex_normals, sphere_pose)
 from cloth_collision import (DEFAULT_CLEARANCE, DEFAULT_VOXEL_SIZE, ColliderPreview, Collision,
-                             add_collider_options, bake_character_fields, collider_path, read_fields, sphere_field)
+                             add_collider_options, bake_character_fields, collider_path, read_fields)
 from cloth_walk import Walk
 
 CELLS = 40
@@ -364,10 +364,12 @@ def create_scene(window, stage, character_path, fields_path, cells, *, voxel_siz
     background = make_background(scene)
 
     obstacle_node = None
+    fields = []
     if character_path is not None:
         obstacle_node = scene.load_blender(character_path)
     elif stage == "drape":
-        obstacle_node = make_sphere(scene)
+        obstacle_node, sphere_field = make_sphere(scene, voxel_size)
+        fields = [sphere_field]
 
     cloth = None
     if stage != "mesh":
@@ -384,8 +386,6 @@ def create_scene(window, stage, character_path, fields_path, cells, *, voxel_siz
         walk = Walk(window, rigs)
         fields = (read_fields(fields_path, rigs[0]) if fields_path is not None
                   else bake_character_fields(obstacle_node, walk, voxel_size))
-    elif cloth is not None:
-        fields = [sphere_field(RADIUS)]
     preview = None
     if cloth is not None:
         cloth.set_obstacles(window, fields, faces, clearance)

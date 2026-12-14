@@ -2177,7 +2177,7 @@ void main() { output_data.values[gl_GlobalInvocationID.x] = data.value; }
         self.assertIn("LeftForeArm", baked)
         self.assertIn("RightLeg", baked)
         for region in ("Head", "LeftForeArm", "RightLeg"):
-            surface = baked[region].grid().to_mesh(0.009)
+            surface = baked[region].grid.to_mesh(0.009)
             self.assertGreater(surface.num_triangles, 0)
             self.assertTrue(surface.validate_solid())
         cells = 20

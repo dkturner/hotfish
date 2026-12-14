@@ -654,7 +654,7 @@ if __name__ == &quot;__main__&quot;:
 <p>Create an empty <code>cloth.py</code> beside <code>cloth_grid.py</code>. Add the module description, imports, and constants below. You’ll create <code>cloth_collision.py</code> in step 4.</p>
 <div class="code-block">
   <div class="code-bar"><span>cloth.py</span><div class="code-actions"><button type="button" data-copy="cloth-imports" hidden>Copy</button></div></div>
-  <pre tabindex="0"><code id="cloth-imports" class="language-python" data-source="examples/cloth.py" data-start="&quot;&quot;&quot;Drop a simulated cloth onto a moving sphere or the C++ sample&#x27;s walking rig.&quot;&quot;&quot;" data-end="from cloth_collision import Collision, read_fields, sphere_field">Loading example code...</code></pre>
+  <pre tabindex="0"><code id="cloth-imports" class="language-python" data-source="examples/cloth.py" data-start="&quot;&quot;&quot;Drop a simulated cloth onto a moving sphere or the C++ sample&#x27;s walking rig.&quot;&quot;&quot;" data-end="add_collider_options, collider_path, read_fields)">Loading example code...</code></pre>
 </div>
 <div class="code-block">
   <div class="code-bar"><span>cloth.py</span><div class="code-actions"><button type="button" data-copy="cloth-constants" hidden>Copy</button></div></div>
@@ -689,21 +689,21 @@ if __name__ == &quot;__main__&quot;:
 </section>
 <section class="lesson-section">
   <h2>4. Correct positions that enter an obstacle</h2>
-  <p>A <strong>signed distance field</strong> describes a shape with numbers sampled throughout a 3D grid. Positive values are outside the surface, negative values are inside, and zero is at the surface. For the sphere, a grid value is the distance from the center minus the radius. The shader reads the surrounding samples to estimate how far it is from the surface and which direction leads out.</p>
+  <p>A <strong>signed distance field</strong> describes a shape with numbers sampled throughout a 3D grid. Positive values are outside the surface, negative values are inside, and zero is at the surface. Bake the moving sphere once with <code>geom.SignedDistanceField.from_mesh()</code>, using the same closed triangle mesh you draw. <code>voxel_size</code> sets the spacing between samples. Padding by <code>MAX_CLEARANCE</code> leaves room outside the surface for contact and its preview. The shader samples this grid in the sphere’s local coordinates as it moves.</p>
   <p>The Vulkan <strong>compute shader</strong> is a small program that runs over the cloth vertices in parallel. <code>cloth_collision.comp</code>, shared with the C++ sample, takes the predicted position, pushes it outward if necessary, and updates velocity so the cloth can slide with friction. The floor check stops vertices at Z = 0.009, leaving a small gap above the ground drawn at Z = 0 so both surfaces have distinct depth values. Later passes also test points along edges and inside faces, which helps catch cases where the corners clear the surface but the fabric between them crosses it.</p>
   <p>Each pass alternates which buffer it reads and which it writes. This gives neighboring vertices a consistent set of positions during one pass. The push constants are a small record with the current tick number, vertex count, time step, and which pass to run. The larger arrays are bound as storage buffers.</p>
 <p>Create an empty <code>cloth_collision.py</code> beside <code>cloth.py</code>. Save the <a href="https://raw.githubusercontent.com/dkturner/hotfish/main/samples/cloth_collision.comp">shared shader</a> as <code>cloth_collision.comp</code> beside them.</p>
-<p>Add the module description, imports, the distance-field data type, and the helpers that read or generate distance fields.</p>
+<p>Add the imports, the wrapper that pairs a grid with its joint, and the optional file reader. <code>DistanceField.from_mesh()</code> calls the built-in generator. The collision shader and the wireframe preview use the same grid.</p>
 <div class="code-block">
   <div class="code-bar"><span>cloth_collision.py</span><div class="code-actions"><button type="button" data-copy="cloth-field-helpers" hidden>Copy</button></div></div>
-  <pre tabindex="0"><code id="cloth-field-helpers" class="language-python" data-source="examples/cloth_collision.py" data-start="&quot;&quot;&quot;Host setup for the collision shader shared with the C++ cloth sample.&quot;&quot;&quot;" data-end="return DistanceField(0, (size,) * 3, spacing, (coordinates[0],) * 3, distances.tobytes())">Loading example code...</code></pre>
+  <pre tabindex="0"><code id="cloth-field-helpers" class="language-python" data-source="examples/cloth_collision.py" data-start="&quot;&quot;&quot;Host setup for the collision shader shared with the C++ cloth sample.&quot;&quot;&quot;" data-end="return fields">Loading example code...</code></pre>
 </div>
-<p>Below those, add the geometry and shader helpers. The setup builds the mesh’s edge and face links and allocates one slot of collision inputs per simulation step.</p>
+<p>Next add the collider options, wireframe preview, and geometry and shader helpers. The setup builds the cloth’s edge and face links for the contact passes.</p>
 <div class="code-block">
   <div class="code-bar"><span>cloth_collision.py</span><div class="code-actions"><button type="button" data-copy="cloth-collision-helpers" hidden>Copy</button></div></div>
-  <pre tabindex="0"><code id="cloth-collision-helpers" class="language-python" data-source="examples/cloth_collision.py" data-start="def surface_links(vertex_count, faces):" data-end="raise FileNotFoundError(f&quot;Extract {bundled.name} beside {here.name} from the cloth sample ZIP&quot;)">Loading example code...</code></pre>
+  <pre tabindex="0"><code id="cloth-collision-helpers" class="language-python" data-source="examples/cloth_collision.py" data-start="def add_collider_options(parser):" data-end="raise FileNotFoundError(f&quot;Extract {bundled.name} beside {here.name} from the cloth sample ZIP&quot;)">Loading example code...</code></pre>
 </div>
-<p>Continue with the collision class. Its constructor sets up the compute pipeline, and <code>prepare()</code> uploads the poses and candidates for one step.</p>
+<p>Continue with the collision class. Its constructor sets up the compute pipeline, and <code>prepare()</code> uploads the joint poses for every simulation step in the frame and the fields that could contact the cloth.</p>
 <div class="code-block">
   <div class="code-bar"><span>cloth_collision.py</span><div class="code-actions"><button type="button" data-copy="cloth-collision-setup" hidden>Copy</button></div></div>
   <pre tabindex="0"><code id="cloth-collision-setup" class="language-python" data-source="examples/cloth_collision.py" data-start="class Collision:" data-end="self.query_bounds = (-float(&quot;inf&quot;),) * 4 + (float(&quot;inf&quot;),) * 4 if floor_only else CLOTH_BOUNDS">Loading example code...</code></pre>
@@ -744,7 +744,7 @@ if __name__ == &quot;__main__&quot;:
 <p>Append the sphere helpers and scene setup at the left margin in <code>cloth.py</code>. The setup can create a wireframe grid, a floor-only simulation, or the moving sphere. It also has a branch for the walking rig, which you’ll enable in the next lesson.</p>
 <div class="code-block">
   <div class="code-bar"><span>cloth.py</span><div class="code-actions"><button type="button" data-copy="cloth-scene-setup" hidden>Copy</button></div></div>
-  <pre tabindex="0"><code id="cloth-scene-setup" class="language-python" data-source="examples/cloth.py" data-start="def sphere_pose(seconds):" data-end="return cloth, collision, graph.drawable(background_id), graph.drawable(cloth_id), obstacle, walk, orbit">Loading example code...</code></pre>
+  <pre tabindex="0"><code id="cloth-scene-setup" class="language-python" data-source="examples/cloth.py" data-start="def sphere_pose(seconds):" data-end="return builder, background_id, cloth_id, obstacle_id">Loading example code...</code></pre>
 </div>
 <p>Add <code>main()</code> and the entry point below the scene setup. Each frame, advance the simulation, then draw the background, obstacle, and cloth.</p>
 <div class="code-block">
@@ -770,12 +770,17 @@ if __name__ == &quot;__main__&quot;:
 <header class="chapter-heading">
   <p class="eyebrow"><span></span>Advanced cloth simulation</p>
   <h1 id="cloth-character-title" tabindex="-1">Drape a walking character</h1>
-  <p class="lead">Use the original C++ sample’s Blender rig, walk cycle, and collision fields.</p>
+  <p class="lead">Bake collision fields from the C++ sample’s Blender character and move them with its walk cycle.</p>
 </header>
 <section class="lesson-section">
-  <h2>1. Load the same two assets</h2>
-  <p>Use <code>basic-male-cc.blend</code> and <code>basic-male-collision.sdf</code> from the repository’s <code>samples/</code> directory. The Blender file contains the character and its skeleton. The SDF file contains a distance grid for each collision body, identified by a bone name. Keep the files beside each other or pass the grid file separately with <code>--fields</code>.</p>
-<p>Keep these paths handy while you add the walking rig to the simulation from the previous lesson.</p>
+  <h2>1. Bake a distance field for each body region</h2>
+  <p>Use <code>samples/basic-male-cc.blend</code> from the repository. The file contains the character’s rest mesh, skeleton, and skin weights. The example builds its collision fields from this file at startup.</p>
+  <p>Group the rest vertices by the bones that influence them. Transform each group into its joint’s local coordinates and enclose it with <code>geom.TriangleMesh.convex_hull()</code>. Each hull is a closed mesh that the same <code>DistanceField.from_mesh()</code> helper used for the sphere can bake. As the character walks, the shader uses each joint’s pose to sample its grid.</p>
+  <p class="placement"><strong>Where it goes.</strong> Add these two functions to <code>cloth_collision.py</code> after <code>read_fields()</code>.</p>
+  <div class="code-block">
+    <div class="code-bar"><span>cloth_collision.py</span><div class="code-actions"><button type="button" data-copy="cloth-character-fields" hidden>Copy</button></div></div>
+    <pre tabindex="0"><code id="cloth-character-fields" class="language-python" data-source="examples/cloth_collision.py" data-start="def character_meshes(node, matrix=None, joints=()):" data-end="return fields">Loading example code...</code></pre>
+  </div>
 </section>
 <section class="lesson-section">
   <h2>2. Make skinning and collision share the same walk</h2>
@@ -797,7 +802,7 @@ if __name__ == &quot;__main__&quot;:
   <pre tabindex="0"><code id="cloth-walk-key" class="language-python" data-source="examples/cloth_walk.py" data-start="def make_key(self, rest, rest_world, beat):" data-end="return beat, (beat + 1) % 4, cycle - beat">Loading example code...</code></pre>
 </div>
   <p>On the CPU, <code>Walk.sample()</code> uses those matrices to place the distance fields at every simulation tick. On the GPU, <code>Walk.record()</code> writes the blended key poses to the view returned by <code>rig.pose_view(frame)</code> and runs skinning at the last tick of the frame. The cloth contacts and the character you see use the same clock.</p>
-  <p class="placement"><strong>Where it goes.</strong> These are the final two methods of <code>class Walk</code> in <code>cloth_walk.py</code>, immediately after <code>phase()</code>. Indent both methods four spaces.</p>
+  <p class="placement"><strong>Where it goes.</strong> These are the final methods of <code>class Walk</code> in <code>cloth_walk.py</code>, immediately after <code>phase()</code>. Indent the methods four spaces.</p>
   <div class="code-block">
   <div class="code-bar"><span>cloth_walk.py</span><div class="code-actions"><button type="button" data-copy="cloth-walk" hidden>Copy</button></div></div>
   <pre tabindex="0"><code id="cloth-walk" class="language-python" data-source="examples/cloth_walk.py" data-start="def sample(self, seconds):" data-end="rig.record(frame, pose=target)">Loading example code...</code></pre>
@@ -812,17 +817,13 @@ if __name__ == &quot;__main__&quot;:
   <div class="code-bar"><span>cloth.py</span><div class="code-actions"><button type="button" data-copy="cloth-clock" hidden>Copy</button></div></div>
   <pre tabindex="0"><code id="cloth-clock" class="language-python" data-source="examples/cloth.py" data-start="remainder = min(remainder + elapsed, MAX_SUBSTEPS * DT)" data-end="ticks += steps">Loading example code...</code></pre>
 </div>
-<p>Enable the character branch by adding the following import immediately after <code>from cloth_collision import ...</code> at the top of <code>cloth.py</code>.</p>
-<div class="code-block">
-  <div class="code-bar"><span>cloth.py</span><div class="code-actions"><button type="button" data-copy="cloth-walk-import" hidden>Copy</button></div></div>
-  <pre tabindex="0"><code id="cloth-walk-import" class="language-python">from cloth_walk import Walk</code></pre>
-</div>
 <p>Run the script from its folder and substitute the path to your Blender file.</p>
 <div class="code-block">
   <div class="code-bar"><span>Terminal</span><div class="code-actions"><button type="button" data-copy="cloth-character-run" hidden>Copy</button></div></div>
   <pre tabindex="0"><code id="cloth-character-run" class="language-bash">python cloth.py --character &quot;path/to/basic-male-cc.blend&quot;</code></pre>
 </div>
 <p class="checkpoint"><strong>What you should see.</strong> The character walks in place. The fabric falls onto the moving body and slides as the joints move.</p>
+  <p>Add <code>--show-colliders</code> to see the baked surfaces over the character. Adjust <code>--voxel-size</code> to change the grid spacing. To reuse the original sample’s bake, pass <code>--fields path/to/basic-male-collision.sdf</code>.</p>
   <p>For a repeatable run, use <code>--frames 120</code>. That advances the simulation by two seconds at a fixed 60 displayed frames per second, regardless of how long those frames took to compute.</p>
   <p>Compare the Python implementation with <a href="https://github.com/dkturner/hotfish/blob/main/samples/cloth.cc">the C++ cloth sample</a> and the <code>cloth_collision.comp</code> shader you saved in the previous lesson. Try lowering the diagonal spring stiffness in <code>make_springs()</code> and watch how the grid changes shape on contact.</p>
   <p>Both downloads include the finished cloth simulation and the Offset Geometric Contact example. Run <code>python cloth_ogc.py --stage fold</code> from the extracted folder to see a sheet fold onto itself. <a href="hotfish-cloth.zip" download>Download the cloth examples (.zip)</a> or <a href="hotfish-tutorial.zip" download>download all tutorial examples (.zip)</a>.</p>
