@@ -377,6 +377,16 @@ int main() {
         expect(worstUv < 1e-6f) << "DisplayUV error" << worstUv;
     };
 
+    "blender_imports_mesh_with_baked_point_cache"_test = [] {
+        // PTCacheMem stores its raw vertex data through an inline array of pointers.
+        Scene scene;
+        const auto fixture = std::filesystem::path(HOTFISH_BLENDER_5_TEST_ASSET).parent_path() / "point_cache.blend";
+        auto* root = scene.loadBlender(fixture.string());
+        auto* plane = root->find<Apply>("Plane");
+        auto* mesh = plane ? plane->find<Mesh>("") : nullptr;
+        expect(mesh && mesh->indexCount() == 6);
+    };
+
     "blender_rejects_truncated_blocks_and_invalid_dna"_test = [] {
         auto check = [](const std::string& data, std::string_view message) {
             Scene scene;

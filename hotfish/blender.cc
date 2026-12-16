@@ -756,8 +756,10 @@ class BlenderFile {
             if (block.type >= structTypes.size())
                 throw std::runtime_error("Invalid Blender block type index");
         }
-        for (auto it : idBlocks) decodeBlock(it);
-        globals = decodeBlock(globBlock);
+        for (auto it : idBlocks) decodeReachable(it);
+        decodeReachable(globBlock);
+        const auto& g = globBlock->decoded;
+        globals = BlenderObject(this, g.type, g.data, g.arraySize, g.byteSize);
         //*descr << "</blender>";
         //descr.reset();
     }
@@ -815,7 +817,25 @@ class BlenderFile {
     blkit sdnaBlock;
     blkit globBlock;
     std::vector<TypedPtr*> ptr32Map;
-    std::vector<blkit> curLibElem;
+    blkit currentId;
+    struct PendingBlock {
+        blkit block, owner;
+        const BlenderField* field;
+    };
+    std::vector<PendingBlock> pending;
+
+    // Linked action curves, poses and custom properties can span thousands of blocks.
+    // Pointer slots reference stable TypedPtr records, so their targets can be decoded later.
+    void decodeReachable(blkit root) {
+        pending.push_back({root, blocks.end(), nullptr});
+        while (!pending.empty()) {
+            auto [it, owner, field] = pending.back();
+            pending.pop_back();
+            if (it->decoded.type) continue;
+            currentId = it->code[2] == 0 && it->code[3] == 0 ? it : owner;
+            decodeBlock(it, field);
+        }
+    }
     std::vector<std::string> names;
     std::vector<std::string> typeNames;
     std::vector<int> structTypes;
@@ -1048,11 +1068,10 @@ class BlenderFile {
                 }
                 blk.decoded.type = refField->type;
                 return BlenderObject(this, refField->type, blk.data.data(), blk.count, blk.size);
-            } else {
-                if (!refField->shape.empty())
-                    throw std::runtime_error("pointer to array not implemented");
-                type = refField->type;
             }
+            // For a field such as PTCacheMem::data[8], the dimensions count pointer
+            // slots in the owner. Each slot refers independently to its target block.
+            type = refField->type;
         } else {
             type = &types[typeNames[structTypes[blk.type]].data()];
         }
@@ -1062,8 +1081,6 @@ class BlenderFile {
                                      std::to_string(blk.count) + " elements of size " +
                                      std::to_string(type->size) + ")");
         if (blk.decoded.type == nullptr) {
-            if (blk.code[2] == 0 && blk.code[3] == 0)
-                curLibElem.push_back(blkIt);
             blk.decoded.type = type;
             char* data = blk.data.data();
             if (descr) *descr << "<content type='" << type->name << "' address='" << std::hex << blk.address << std::dec << "'>";
@@ -1090,8 +1107,6 @@ class BlenderFile {
                 }
             }
             if (descr) *descr << "</content>" << std::endl;
-            if (blk.code[2] == 0 && blk.code[3] == 0)
-                curLibElem.pop_back();
         }
         return BlenderObject(this, type, blk.data.data(), blk.count, blk.size);
     }
@@ -1126,14 +1141,15 @@ class BlenderFile {
         if (oldAddress == 0)
             return nullptr;
         auto resolve = [&](blkit it) {
-            if (it->decoded.type == nullptr) decodeBlock(it, refField);
+            if (!it->decoded.type && (it->type || refField))
+                pending.push_back({it, currentId, refField});
             return &it->decoded;
         };
         if (auto found = blocksByAddress.find(oldAddress); found != blocksByAddress.end()) {
             const auto& entry = found->second;
             // Blender can reuse an address across IDs. Prefer the current ID's block in that case.
-            if (entry.duplicated && !curLibElem.empty()) {
-                auto it = curLibElem.back();
+            if (entry.duplicated && currentId != blocks.end()) {
+                auto it = currentId;
                 do {
                     if (oldAddress == it->address) return resolve(it);
                     ++it;
@@ -1408,6 +1424,12 @@ static h::DynamicAttributeSet getLayers(BlenderObject customData, int size) {
         std::string name = layer["name"];
         switch (tt) {
             case 0:  /* CD_MVERT */         copyMvert(layer["data"], name, result); break;
+            case 10: { // CD_PROP_FLT
+                const auto bytes = layer.obj("data").bytes();
+                if (bytes.size() < size * sizeof(float)) throw std::runtime_error("Truncated float attribute: " + name);
+                std::memcpy(result.addProperty<float>(name).data(), bytes.data(), size * sizeof(float));
+                break;
+            }
             case 46: /* CD_PROP_INT32_2D */ copyVec2i(layer["data"], name, result); break;
             case 48: /* CD_PROP_FLOAT3 */   copyVec3(layer["data"], name, result); break;
             case 49: /* CD_PROP_FLOAT2 */   copyVec2(layer["data"], name, result); break;
@@ -1459,6 +1481,7 @@ static void readStoredAttributes(const BlenderObject& mesh, g::PolygonMeshData& 
             case 0: copyStoredAttribute<g::Boolean>(storage, name, single, destination); break;
             case 3: copyStoredAttribute<int32_t>(storage, name, single, destination); break;
             case 4: copyStoredAttribute<g::Vec2i>(storage, name, single, destination); break;
+            case 5: copyStoredAttribute<float>(storage, name, single, destination); break;
             case 6:
                 copyStoredAttribute<g::Vec2f>(storage, name, single, destination);
                 if (domain == 3 && (uvName.empty() || name == activeUV)) uvName = name;
@@ -2196,6 +2219,44 @@ static void applyShapeKeys(const BlenderObject& object, const BlenderObject& mes
             for (int c = 0; c < 3; ++c) positions[v][c] += scale * (target[v][c] - origin[v][c]);
         }
     }
+}
+
+// Blender polygons have one loop per face. Select the requested faces and compact all domains together.
+static g::PolygonMeshData faceSubset(const g::PolygonMeshData& mesh, const std::vector<int>& faces) {
+    const auto* vertex = mesh.c2v();
+    const auto* edge = mesh.corners.data<int32_t>("edge");
+    std::vector<int> vertices, edges, corners, offsets{0};
+    std::vector<int> vertexMap(mesh.vertices.size(), -1), edgeMap(mesh.edges.size(), -1);
+    auto include = [](int index, auto& remap, auto& rows) {
+        if (remap.at(index) < 0) {
+            remap[index] = rows.size();
+            rows.push_back(index);
+        }
+    };
+    for (int f : faces) {
+        for (int k = mesh.l2c_ofs[f]; k < mesh.l2c_ofs[f + 1]; ++k) {
+            corners.push_back(k);
+            include(vertex[k], vertexMap, vertices);
+            if (edge) include(edge[k], edgeMap, edges);
+        }
+        offsets.push_back(corners.size());
+    }
+    g::PolygonMeshData part;
+    part.vertices = mesh.vertices.select(vertices);
+    part.polygons = mesh.polygons.select(faces);
+    part.loops = mesh.loops.select(faces);
+    part.corners = mesh.corners.select(corners);
+    part.edges = mesh.edges.select(edges);
+    for (int& v : part.corners.property<int32_t>("vertex")) v = vertexMap[v];
+    if (edge)
+        for (int& e : part.corners.property<int32_t>("edge")) e = edgeMap[e];
+    if (part.edges.hasProperty(".edge_verts"))
+        for (auto& ends : part.edges.property<g::Vec2i>(".edge_verts"))
+            ends = {vertexMap[ends.i0], vertexMap[ends.i1]};
+    part.l2c_ofs = std::move(offsets);
+    part.p2l_ofs.resize(faces.size() + 1);
+    std::iota(part.p2l_ofs.begin(), part.p2l_ofs.end(), 0);
+    return part;
 }
 
 // Drop masked vertices, the faces that use them, and the edges those faces no longer reference.
@@ -3356,8 +3417,7 @@ struct SceneReader {
                     else if (vi.name.starts_with("uv:")) uvMaps.insert(vi.name);
                 }
         }
-        if (mats.size() > 0 && mats[0] != nullptr)
-            owner->set(mats[0]);
+        if (!mats.empty() && mats.front()) owner->set(mats.front());
         int totvert = data["totvert"];
         int totedge = data["totedge"];
         int totpoly = data["totpoly"];
@@ -3470,7 +3530,21 @@ struct SceneReader {
             owner->then(skinnedMesh);
             owner = skinnedMesh;
         }
-        owner->then(scene->add<s::Mesh>(std::move(polymesh)));
+        const auto* slots = polymesh->polygons.data<int32_t>("material_index");
+        if (slots && mats.size() > 1) {
+            std::map<int, std::vector<int>> groups;
+            for (int f = 0; f < polymesh->numPolygons(); ++f)
+                groups[slots[f] >= 0 && size_t(slots[f]) < mats.size() ? slots[f] : 0].push_back(f);
+            for (const auto& [slot, faces] : groups) {
+                auto* part = scene->add<s::Apply>();
+                if (mats[slot]) part->set(mats[slot]);
+                auto geometry = std::make_unique<g::PolygonMesh>(faceSubset(*polymesh, faces));
+                part->then(scene->add<s::Mesh>(std::move(geometry)));
+                owner->then(part);
+            }
+        } else {
+            owner->then(scene->add<s::Mesh>(std::move(polymesh)));
+        }
 #if false
         // legacy code that generates hard triangulated meshes
         auto sumo = g::PolygonMesh(meshData);
@@ -3654,8 +3728,25 @@ struct SceneReader {
         if (ob.isNull() || gobjects.contains(ob.objPtr()))
             return;
         auto* apply = scene->add<s::Apply>(ob.obj("id")["name"].str().substr(2));
+        const auto custom = ob.obj("id").obj("properties");
+        if (!custom.isNull()) {
+            BlenderList properties = custom.obj("data")["group"];
+            for (const auto& p : properties)
+                if (int(p["type"]) == 0 && int(p["subtype"]) == 0) // IDP_STRING, UTF-8
+                    apply->properties[p["name"].str()] = blendString(p.obj("data").obj("pointer").bytes());
+        }
+        for (auto mod = ob.obj("modifiers").obj("first"); !mod.isNull();) {
+            const auto header = mod.isType("ModifierData") ? mod : mod.obj("modifier");
+            if (mod.isType("CollisionModifierData") && (int(header["mode"]) & 2))
+                apply->properties["blender.collision"] = "true";
+            mod = header.obj("next");
+        }
+        if (const auto arm = findArmature(ob); !arm.isNull())
+            apply->properties["blender.armature"] = arm.obj("id")["name"].str().substr(2);
         gobjects.emplace(ob.objPtr(), apply);
         objects.push_back(ob);
+        // Keep the transform in the hierarchy for visible children of hidden objects.
+        if (ob.hasAttr("restrictflag") && (int(ob["restrictflag"]) & 4)) return;
         auto mats = ob.array("mat");
         obMats.clear();
         obMats.resize(mats.size());

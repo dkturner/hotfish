@@ -2279,7 +2279,9 @@ private:
             update_pred<float>(va, set, pred);
         }
         for (auto name : polymesh->vertices.attributes()) {
-            if (name.starts_with("joints[") && polymesh->vertices.attributeIsType<std::array<uint32_t, 4>>(name))
+            if (polymesh->vertices.attributeIsType<float>(name) && !set.hasProperty(name))
+                copyVertexAttribute<float>(name);
+            else if (name.starts_with("joints[") && polymesh->vertices.attributeIsType<std::array<uint32_t, 4>>(name))
                 copyVertexAttribute<std::array<uint32_t, 4>>(name);
             else if (name.starts_with("weights[") && polymesh->vertices.attributeIsType<Vec4f>(name))
                 copyVertexAttribute<Vec4f>(name);
@@ -2554,7 +2556,9 @@ public:
             ++(*this);
         }
         /// @brief Visit a node of the desired type
-        void visit(NodeType* node) { 
+        void visit(NodeType* node) {
+            if constexpr (std::is_base_of_v<ContainerBase, NodeType>)
+                collection.push_front(std::make_pair(node, node->children.begin()));
             current = node;
         }
         /// @brief Get the currently indexed node
