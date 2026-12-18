@@ -44,6 +44,7 @@ PropertyValue property(const PythonBindings& bindings, std::string_view name);
 PropertyValue toProperty(py::object value) {
     if (value.is_none())
         return {};
+    if (py::hasattr(value, "__fspath__")) value = value.attr("__fspath__")();
     if (py::isinstance<py::str>(value))
         return PropertyValue(value.cast<std::string>());
     if (py::isinstance<py::bool_>(value))
@@ -84,7 +85,9 @@ void writeProperty(PythonBindings& bindings, std::string_view path, const py::ob
             }
             return;
         }
-        parent = lookup(parent, name);
+        const auto part = canvas::detail::indexedProperty(name);
+        parent = lookup(parent, part.name);
+        if (part.index) parent = parent[py::int_(*part.index)];
         path.remove_prefix(dot + 1);
     }
 }
@@ -130,6 +133,15 @@ CheckHandler checkHandler(const PythonBindings& bindings, std::string_view name)
     auto callback = eventCallback(bindings, name);
     if (callback.is_none()) return {};
     return [callback = std::move(callback)](bool value) { callback(value); };
+}
+
+void setImageSource(canvas::Image& image, std::filesystem::path src) {
+    auto expression = src.generic_string();
+    if (expression.find("${") != expression.npos)
+        image.attributeBindings.insert_or_assign("src", std::move(expression));
+    else
+        image.attributeBindings.erase("src");
+    image.src = std::move(src);
 }
 
 template <typename T>
@@ -348,7 +360,10 @@ void bindCanvas(py::module_& root) {
     py::class_<Container, Node> container(module, "Container", HF_DOC(hotfish::canvas::Container));
     py::class_<Canvas, Container> rootCanvas(module, "Canvas", HF_DOC(hotfish::canvas::Canvas));
     py::class_<canvas::Image, Node>(module, "Image", HF_DOC(hotfish::canvas::Image))
-        .def_readwrite("src", &canvas::Image::src, HF_DOC(hotfish::canvas::Image::src))
+        .def_property("src", [](const canvas::Image& image) {
+            auto bound = image.attributeBindings.find("src");
+            return bound == image.attributeBindings.end() ? image.src : std::filesystem::path(bound->second);
+        }, &setImageSource, HF_DOC(hotfish::canvas::Image::src))
         .def_readwrite("scale", &canvas::Image::scale, HF_DOC(hotfish::canvas::Image::scale));
     py::class_<Rectangle, Container>(module, "Rectangle", HF_DOC(hotfish::canvas::Rectangle));
     py::class_<Text, Node> text(module, "Text", HF_DOC(hotfish::canvas::Text));
@@ -420,6 +435,8 @@ void bindCanvas(py::module_& root) {
     node.def_property_readonly("id", &Node::id, HF_DOC(hotfish::canvas::Node::id))
         .def_readwrite("position", &Node::position, HF_DOC(hotfish::canvas::Node::position))
         .def_readwrite("size", &Node::size, HF_DOC(hotfish::canvas::Node::size))
+        .def_readwrite("attribute_bindings", &Node::attributeBindings, HF_DOC(hotfish::canvas::Node::attributeBindings))
+        .def_readwrite("list_binding", &Node::listBinding, HF_DOC(hotfish::canvas::Node::listBinding))
         .def_readwrite("classes", &Node::classes, HF_DOC(hotfish::canvas::Node::classes))
         .def_readwrite("style", &Node::style, HF_DOC(hotfish::canvas::Node::style))
         .def_readwrite("on_click", &Node::onClick, HF_DOC(hotfish::canvas::Node::onClick))
@@ -443,7 +460,7 @@ void bindCanvas(py::module_& root) {
       .def("add_image", [](Container& parent, std::filesystem::path src, std::optional<Coordinates> position,
                            std::optional<Coordinates> size, Scale scale, std::vector<std::string> classes) -> canvas::Image& {
           auto& image = addElement<canvas::Image>(parent, std::move(position), std::move(size), std::move(classes));
-          image.src = std::move(src);
+          setImageSource(image, std::move(src));
           image.scale = scale;
           return image;
       }, "Append a bitmap image.", py::arg("src"), py::arg("position") = py::none(), py::arg("size") = py::none(),
@@ -595,10 +612,12 @@ void bindCanvas(py::module_& root) {
         .def(py::init<std::size_t, std::size_t, Color>(), py::arg("start"), py::arg("end"), py::arg("color"))
         .def_readwrite("start", &TextSpan::start)
         .def_readwrite("end", &TextSpan::end)
-        .def_readwrite("color", &TextSpan::color);
+        .def_readwrite("color", &TextSpan::color)
+        .def_readwrite("color_template", &TextSpan::colorTemplate);
     text.def_property("content", [](const Text& label) { return label.content; }, [](Text& label, std::string value) {
         label.content = std::move(value);
         label.spans.clear();
+        label.repeats.clear();
     }, HF_DOC(hotfish::canvas::Text::content))
         .def_readwrite("spans", &Text::spans, HF_DOC(hotfish::canvas::Text::spans));
     input.def_readwrite("mode", &TextInput::mode, HF_DOC(hotfish::canvas::TextInput::mode))
@@ -619,7 +638,6 @@ void bindCanvas(py::module_& root) {
     }, "Append a pie series with category and weight fields relative to a record.",
        py::arg("fields"), py::kw_only(), py::arg("inner_radius") = 0, py::arg("outer_radius") = 1,
        py::arg("outset") = 0.0f, py::arg("series_binding") = "", py::arg("label") = "", Policy::reference_internal);
-    point.def_readwrite("list_binding", &Point::listBinding, HF_DOC(hotfish::canvas::Point::listBinding));
     polyline.def("add_point", [](Polyline& parent, Coordinates position, std::string listBinding) -> Point& {
         auto& child = parent.add<Point>();
         child.position = std::move(position);

@@ -616,6 +616,53 @@ class PythonBindings(unittest.TestCase):
         model.event_handler("rename")()
         self.assertEqual(model["label"], "renamed")
 
+    def test_canvas_list_binding_scopes(self):
+        ui = canvas.parse_xml("""<canvas><rectangle list-binding="${people}">
+            <input value="${name}"/>
+            <text><span color="red" list-binding="${teams}">${name}</span></text>
+            <plot data="${scores}">
+                <axis list-binding="${axes}" name="X" source="${position}" formatter="${format}"/>
+                <scatter points="${x},${y}"/>
+                <bar list-binding="${bars}" points="${amount},${category}" label="${name}"/>
+            </plot>
+        </rectangle><text>${name}</text></canvas>""")
+        self.assertEqual(ui.children[0].list_binding, "people")
+        ui.children[0].list_binding = "staff"
+        requirements = {item.path: item.writable for item in ui.binding_requirements()}
+        self.assertEqual(set(requirements), {
+            "staff", "staff[].name", "staff[].teams", "staff[].teams[].name", "staff[].scores",
+            "staff[].axes", "staff[].axes[].position", "staff[].axes[].format",
+            "staff[].scores[].x", "staff[].scores[].y", "staff[].bars", "staff[].bars[].amount",
+            "staff[].bars[].category", "staff[].bars[].name", "name",
+        })
+        self.assertTrue(requirements["staff[].name"])
+        with self.assertRaisesRegex(RuntimeError, "list-binding"):
+            canvas.parse_xml('<canvas list-binding="${people}"/>')
+        with self.assertRaisesRegex(RuntimeError, "binding"):
+            canvas.parse_xml('<canvas><button list-binding="people"/></canvas>')
+
+    def test_canvas_attribute_templates(self):
+        doc = canvas.parse_xml("""<canvas vsize="${w},${h}" scale="${scale}" stylesheet="${theme}">
+          <grid rows="${rows}" columns="${cols}" gap="${gap}">
+            <image list-binding="${people}" grid-row="${row}" column-span="${span}"
+                   src="images/${file}" scale="${fit}" active-group="${selected}" active-key="${key}"/>
+            <slider orientation="${direction}"/>
+            <button format="${emphasis}" target="${notes}">Format</button>
+            <textarea value="${notes}" placeholder="Enter ${hint}" format="${mode}" hide-marks="${hide}"/>
+          </grid>
+          <plot data="${scores}"><axis name="${dimension}" source="${x}" label="${title}"/>
+            <area points="${x},${y}" stack="${stack}"/></plot>
+          <plot data="${slices}"><pie points="${name},${weight}" inner-radius="${inner}" outer-radius="${outer}"/></plot>
+        </canvas>""")
+        paths = {item.path for item in doc.binding_requirements()}
+        self.assertEqual(paths, {
+            "w", "h", "scale", "theme", "rows", "cols", "gap", "people", "people[].row", "people[].span",
+            "people[].file", "people[].fit", "people[].selected", "people[].key", "direction", "emphasis",
+            "notes", "hint", "mode", "hide", "scores", "dimension", "title", "scores[].x", "scores[].y",
+            "stack", "slices", "inner", "outer", "slices[].name", "slices[].weight",
+        })
+        self.assertEqual(canvas.parse_xml('<canvas stylesheet="${theme}"/>', "").binding_requirements(), [])
+
     def test_canvas_image(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "panel.xml"
@@ -2280,7 +2327,9 @@ void main() { output_data.values[gl_GlobalInvocationID.x] = data.value; }
             render_plot_test(device, holder)
             render_markdown_editor_test(device, holder)
             render_text_spans_test(device, holder)
+            render_list_binding_test(device, holder)
             render_canvas_image_test(device, holder)
+            render_bound_image_sources_test(device, holder)
 
 
 def run_program(device, program, arguments, outputs):
@@ -3566,6 +3615,41 @@ def render_canvas_image_test(device, holder):
         assert [pixel(1, 2), pixel(4, 2), pixel(11, 2), pixel(14, 2)] == [black, green, green, black]
 
 
+def render_bound_image_sources_test(device, holder):
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / "panel.xml"
+        for name, width, color in [("red", 4, (0, 0, 255)), ("blue", 8, (255, 0, 0))]:
+            header = struct.pack("<BBBHHBHHHHBB", 0, 0, 2, 0, 0, 0, 0, 0, width, 4, 24, 0x20)
+            path.with_name(name + ".tga").write_bytes(header + bytes(color) * (width * 4))
+        path.with_suffix(".css").write_text("canvas { background: white; }")
+        path.write_text("""<canvas vsize="${dimensions}" scale="${fit}" stylesheet="${theme}">
+            <grid columns="${tracks}" rows="4" gap="${gap}">
+                <rectangle list-binding="${people}"><image src="${photo}" scale="${fit}"/></rectangle>
+            </grid></canvas>""")
+        ui = canvas.load_xml(path)
+        model = dict(dimensions=[16, 4], fit="none", theme="panel.css", tracks=["auto", "auto"], gap=1,
+                     photo="missing.tga", people=[dict(photo="red.tga", fit="none"), dict(photo="blue.tga", fit="none")])
+        target = holder.allocate_image(16, 4, format=direct.ImageFormat.RGBA_FLOAT32)
+        result = tensor.Tensor(holder, (4, 16, 4), host_visible=True)
+        render_pass = holder.add_render_pass(target)
+        overlay = canvas.CanvasRenderer(ui, holder, *(render_pass.add_subpass() for _ in range(3)))
+        def draw():
+            with direct.DrawScope(device) as frame:
+                overlay.update(frame, model)
+                frame.render_pass(render_pass)
+                overlay.draw(frame)
+                tensor.copy_from_image(frame, target, result.view)
+            device.wait_idle()
+            row = memoryview(result.view.buffer.get_data()).cast("f")[:16 * 4]
+            return [tuple(round(v) for v in row[i:i+3]) for i in range(0, len(row), 4)]
+        red, blue, white = (1, 0, 0), (0, 0, 1), (1, 1, 1)
+        assert draw() == [red] * 4 + [white] + [blue] * 8 + [white] * 3
+        model["people"].reverse()
+        assert draw() == [blue] * 8 + [white] + [red] * 4 + [white] * 3
+        model["people"].clear()
+        assert draw() == [white] * 16
+
+
 def render_markdown_editor_test(device, holder):
     document = canvas.parse_xml('<canvas vsize="160,120"><textarea value="${notes}" format="markdown" hide-marks="${hidden}"/>'
                                 '</canvas>', 'textarea { background: white; color: black; font-size: 20px; }')
@@ -3599,6 +3683,64 @@ def render_markdown_editor_test(device, holder):
     assert draw(markdown, heading, True) == draw(markdown, strong, True)
     assert draw(markdown, strong, True) != draw(markdown, strong, False)
     assert draw(markdown, r"\*literal*", True) == draw(canvas.TextMode.MULTILINE, "*literal*")
+
+
+def render_list_binding_test(device, holder):
+    width, height = 180, 96
+    target = holder.allocate_image(width, height, format=direct.ImageFormat.RGBA_FLOAT32)
+    pixels = tensor.Tensor(holder, (height, width, 4), host_visible=True)
+    css = ".first { background: blue; } .second { background: red; } text { color: white; }"
+
+    def renderer(rows):
+        xml = f'<canvas vsize="{width},{height}"><grid columns="1fr" rows="24 24 24 24">{rows}</grid></canvas>'
+        document = canvas.parse_xml(xml, css)
+        render_pass = holder.add_render_pass(target)
+        return canvas.CanvasRenderer(document, holder, *(render_pass.add_subpass() for _ in range(3))), render_pass
+
+    def draw(ui, bindings):
+        overlay, render_pass = ui
+        with direct.DrawScope(device) as frame:
+            overlay.update(frame, bindings)
+            frame.render_pass(render_pass)
+            overlay.draw(frame)
+            tensor.copy_from_image(frame, target, pixels.view)
+        device.wait_idle()
+        return bytes(pixels.view.buffer.get_data())
+
+    repeated = renderer('<rectangle list-binding="${people}" class="${color}"><text>${name}'
+                        '<span color="white" list-binding="${teams}">[${name}'
+                        '<span color="${ink}" list-binding="${tags}">${name}</span>]</span></text>'
+                        '</rectangle><text>${name}</text>')
+    ada = {"name": "Ada", "color": "first", "teams": [{"name": "A", "tags": [{"name": "x", "ink": "blue"}, {"name": "y", "ink": "blue"}]},
+                                                      {"name": "B", "tags": []}]}
+    lin = {"name": "Lin", "color": "second", "teams": []}
+    ada_row = '<rectangle class="first"><text>Ada<span color="white">[A<span color="blue">xy</span>][B]</span></text></rectangle>'
+    lin_row = '<rectangle class="second"><text>Lin</text></rectangle>'
+    for people, explicit in [([ada, lin], ada_row + lin_row), ([], ""), ([lin], lin_row)]:
+        actual = draw(repeated, {"name": "End", "people": people})
+        expected = draw(renderer(explicit + "<text>End</text>"), {})
+        assert actual == expected, "list instances should render exactly like explicit siblings"
+
+
+    controls = ('<textarea grid-row="{row}" format="{mode}" value="${{notes}}" placeholder="{hint}"/>'
+                '<slider grid-row="1" orientation="{direction}" value=".75"/>')
+    model = dict(row=2, mode="markdown", notes="", hint="Notes", direction="vertical")
+    values = {key: "${" + key + "}" for key in model}
+    assert draw(renderer(controls.format_map(values)), model) == draw(renderer(controls.format_map(model)), model)
+
+    ticks = [[], []]
+    def formatter(index):
+        def format_tick(value):
+            ticks[index].append(value)
+            return str(value)
+        return format_tick
+    axes = [dict(dimension="X", limit=10, title="First", format=formatter(0)),
+            dict(dimension="Y", limit=30, title="Second", format=formatter(1))]
+    chart = renderer('<plot row-span="4" data="${rows}"><axis list-binding="${axes}" name="${dimension}" '
+                     'source="${limit}" label="${title}" formatter="${format}"/>'
+                     '<scatter list-binding="${samples}" points="${x},${y}"/></plot>')
+    draw(chart, {"rows": [], "axes": axes, "samples": [dict(x=2, y=3), dict(x=4, y=8)]})
+    assert ticks[0] and ticks[1], "each repeated axis should call the formatter on its own item"
 
 
 def render_text_spans_test(device, holder):

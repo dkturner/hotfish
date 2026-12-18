@@ -3,6 +3,7 @@
 
 #define HOTFISH_SAUCE
 #include "canvas_grid.hpp"
+#include "canvas_instances.hpp"
 
 #include <expat.h>
 
@@ -578,6 +579,89 @@ void parseStylesheet(Canvas& canvas, std::string contents, const std::filesystem
     }
 }
 
+static Scale parseScale(std::string_view value, const SourceLocation& source) {
+    if (value == "none") return Scale::none;
+    if (value == "bestfit") return Scale::bestfit;
+    if (value == "maxfit") return Scale::maxfit;
+    fail(source, "unsupported canvas scale");
+}
+
+// These attributes use the same literal grammar at load time and after interpolation.
+bool literalAttribute(Node& node, std::string_view key, std::string_view value,
+                      const std::filesystem::path& directory, bool parseBindings = true) {
+    const auto& source = node.source;
+    const bool bound = parseBindings && value.find("${") != value.npos;
+    auto assign = [&](const auto& setter) {
+        if (bound) node.attributeBindings.emplace(key, value);
+        else setter();
+        return true;
+    };
+    if (key == "active-key") return assign([&] {
+        if (trim(value).empty()) fail(source, "active-key must be nonempty");
+        node.activeKey = value;
+    });
+    if (auto* canvas = dynamic_cast<Canvas*>(&node)) {
+        if (key == "vsize") return assign([&] {
+            auto size = coordinates(value, source);
+            for (std::size_t i = 0; i < 2; ++i) {
+                const auto* n = std::get_if<float>(&size[i]);
+                if (!n || *n <= 0) fail(source, "canvas vsize must contain two positive constants");
+                canvas->virtualSize[i] = *n;
+            }
+        });
+        if (key == "scale") return assign([&] { canvas->scale = parseScale(value, source); });
+    }
+    if (auto* image = dynamic_cast<Image*>(&node)) {
+        if (key == "src") return assign([&] {
+            if (trim(value).empty()) fail(source, "an image requires a src path");
+            image->src = std::filesystem::absolute(directory / value);
+        });
+        if (key == "scale") return assign([&] { image->scale = parseScale(value, source); });
+    }
+    if (auto* input = dynamic_cast<TextInput*>(&node)) {
+        if (key == "placeholder") return assign([&] { input->placeholder = value; });
+        if (input->mode != TextInput::Mode::singleLine && key == "format") return assign([&] {
+            if (value == "markdown") input->mode = TextInput::Mode::markdown;
+            else if (value == "plain") input->mode = TextInput::Mode::multiline;
+            else fail(source, "textarea format must be plain or markdown");
+        });
+    }
+    if (auto* button = dynamic_cast<Button*>(&node); button && key == "format") return assign([&] {
+        if (value == "bold") button->format = Emphasis::bold;
+        else if (value == "italic") button->format = Emphasis::italic;
+        else fail(source, "button format must be bold or italic");
+    });
+    if (auto* slider = dynamic_cast<Slider*>(&node); slider && key == "orientation") return assign([&] {
+        if (value == "horizontal") slider->orientation = Slider::Orientation::horizontal;
+        else if (value == "vertical") slider->orientation = Slider::Orientation::vertical;
+        else fail(source, "a slider orientation must be horizontal or vertical");
+    });
+    if (auto* grid = dynamic_cast<Grid*>(&node)) {
+        if (key == "columns") return assign([&] { grid->columns = gridTracks(value, source); });
+        if (key == "rows") return assign([&] { grid->rows = gridTracks(value, source); });
+        if (key == "gap") return assign([&] { grid->gap = gridGap(value, source); });
+    }
+    if (auto* axis = dynamic_cast<PlotAxis*>(&node)) {
+        if (key == "label") return assign([&] { axis->label = value; });
+        if (key == "name") return assign([&] {
+            if (value == "X" || value == "x") axis->dimension = PlotAxis::Dimension::x;
+            else if (value == "Y" || value == "y") axis->dimension = PlotAxis::Dimension::y;
+            else fail(source, "an axis name must be X or Y");
+        });
+    }
+    if (auto* series = dynamic_cast<PlotSeries*>(&node)) {
+        if ((detail::isBar(series->kind) || series->kind == PlotSeries::Kind::area) && key == "stack")
+            return assign([&] { series->stack = trim(value); });
+        if (series->kind == PlotSeries::Kind::pie && (key == "inner-radius" || key == "outer-radius"))
+            return assign([&] {
+                value = trim(value);
+                (key == "inner-radius" ? series->innerRadius : series->outerRadius) =
+                    value.ends_with('%') ? percentage(value, source) : number(value, source);
+            });
+    }
+    return false;
+}
+
 class XmlReader {
 public:
     explicit XmlReader(const std::filesystem::path& path) : path(path), parser(XML_ParserCreate("UTF-8")) {
@@ -601,6 +685,7 @@ public:
             fail(source(), XML_ErrorString(XML_GetErrorCode(parser)));
         }
         if (css) {
+            canvas->attributeBindings.erase("stylesheet");
             parseStylesheet(*canvas, std::string(*css), cssFile);
         } else if (!stylesheet.empty()) {
             const auto file = path.parent_path() / stylesheet;
@@ -611,21 +696,9 @@ public:
     }
 
 private:
-    static Scale parseScale(std::string_view value, const SourceLocation& source) {
-        if (value == "none") return Scale::none;
-        if (value == "bestfit") return Scale::bestfit;
-        if (value == "maxfit") return Scale::maxfit;
-        fail(source, "unsupported canvas scale");
-    }
-
     static bool activeAttribute(Node& node, std::string_view key, std::string_view value, const SourceLocation& source) {
         if (key == "active-group") {
             node.activeGroup = bindingPath(trim(value), source);
-            return true;
-        }
-        if (key == "active-key") {
-            if (trim(value).empty()) fail(source, "active-key must be a nonempty literal");
-            node.activeKey = value;
             return true;
         }
         return false;
@@ -637,6 +710,8 @@ private:
         Text* text = nullptr;
         std::optional<Color> textColor;
         std::string* caption = nullptr;
+        TextRepeat* repeatedSpan = nullptr;
+        std::string colorTemplate;
     };
 
     const std::filesystem::path& path;
@@ -672,6 +747,8 @@ private:
         if (!reader.error) reader.dispatch([&] {
             if (auto* caption = reader.stack.back().caption)
                 *caption = std::string(trim(*caption));
+            if (const auto& element = reader.stack.back(); element.repeatedSpan)
+                element.repeatedSpan->end = element.text->content.size();
             reader.stack.pop_back();
         });
     }
@@ -687,10 +764,10 @@ private:
                 label.content.append(text);
                 if (element.textColor && !text.empty()) {
                     if (!label.spans.empty() && label.spans.back().end == start &&
-                        label.spans.back().color == *element.textColor)
+                        label.spans.back().color == *element.textColor && label.spans.back().colorTemplate == element.colorTemplate)
                         label.spans.back().end = label.content.size();
                     else
-                        label.spans.push_back({start, label.content.size(), *element.textColor});
+                        label.spans.push_back({start, label.content.size(), *element.textColor, element.colorTemplate});
                 }
             } else if (!reader.stack.empty() && reader.stack.back().caption)
                 reader.stack.back().caption->append(text);
@@ -713,23 +790,18 @@ private:
             canvas->source = location;
             for (; *attrs; attrs += 2) {
                 std::string_view key(attrs[0]), value(attrs[1]);
-                if (key == "vsize") {
-                    auto size = coordinates(value, location);
-                    for (std::size_t i = 0; i < size.size(); ++i) {
-                        auto part = std::get_if<float>(&size[i]);
-                        if (!part || *part <= 0)
-                            fail(location, "canvas vsize must contain two positive constants");
-                        canvas->virtualSize[i] = *part;
-                    }
-                } else if (key == "scale") {
-                    canvas->scale = parseScale(value, location);
-                } else if (key == "visibility")
+                if (literalAttribute(*canvas, key, value, path.parent_path())) continue;
+                if (key == "visibility")
                     canvas->visibility = visibility(value, location);
                 else if (key == "class")
                     for (auto word = nextWord(value); !word.empty(); word = nextWord(value))
                         canvas->classes.emplace_back(word);
-                else if (key == "stylesheet")
-                    stylesheet = value;
+                else if (key == "stylesheet") {
+                    if (value.find("${") != value.npos) {
+                        canvas->attributeBindings.emplace(key, value);
+                        canvas->assetDirectory = std::filesystem::absolute(path).parent_path();
+                    } else stylesheet = value;
+                }
                 else if (!activeAttribute(*canvas, key, value, location))
                     fail(location, "unsupported canvas attribute '" + std::string(key) + "'");
             }
@@ -740,9 +812,27 @@ private:
         if (name == "span") {
             auto* text = stack.back().text;
             if (!text) fail(location, "a span must be inside text");
-            if (!attrs[0] || std::string_view(attrs[0]) != "color" || attrs[2])
-                fail(location, "a span requires a color attribute");
-            stack.push_back({nullptr, nullptr, text, color(trim(attrs[1]), location)});
+            std::optional<Color> foreground;
+            std::string list, colorTemplate;
+            for (; *attrs; attrs += 2) {
+                const std::string_view key(attrs[0]);
+                if (key == "color") {
+                    const std::string_view value(attrs[1]);
+                    if (value.find("${") == value.npos) foreground = color(trim(value), location);
+                    else { foreground = Color{}; colorTemplate = value; }
+                }
+                else if (key == "list-binding") list = bindingPath(attrs[1], location);
+                else fail(location, "unsupported span attribute '" + std::string(key) + "'");
+            }
+            if (!foreground) fail(location, "a span requires a color attribute");
+            TextRepeat* repeat = nullptr;
+            if (!list.empty()) {
+                auto* ranges = &text->repeats;
+                for (const auto& ancestor : stack)
+                    if (ancestor.repeatedSpan) ranges = &ancestor.repeatedSpan->children;
+                repeat = &ranges->emplace_back(TextRepeat{text->content.size(), text->content.size(), std::move(list)});
+            }
+            stack.push_back({nullptr, nullptr, text, foreground, nullptr, repeat, std::move(colorTemplate)});
             return;
         }
 
@@ -810,6 +900,17 @@ private:
         bool axisNamed = false;
         for (; *attrs; attrs += 2) {
             std::string_view key(attrs[0]), value(attrs[1]);
+            if (literalAttribute(node, key, value, path.parent_path())) {
+                if (axis && key == "name") axisNamed = true;
+                if (image && key == "src") node.assetDirectory = std::filesystem::absolute(path).parent_path();
+                continue;
+            }
+            const bool coordinatePair = (!plotChild && key == "position") ||
+                (!point && !plotChild && key == "size") || (scrollPanel && key == "content-size");
+            if (coordinatePair && value.find(',') == value.npos && trim(value).starts_with("${")) {
+                node.attributeBindings.emplace(key, value);
+                continue;
+            }
             if (!plotChild && key == "position")
                 node.position = coordinates(value, location);
             else if (key == "visibility")
@@ -821,28 +922,14 @@ private:
                     node.classes.emplace_back(word);
             else if (!point && !plotChild && key == "onclick")
                 node.onClick = bindingPath(value, location);
-            else if (image && key == "src") {
-                if (!trim(value).empty())
-                    image->src = std::filesystem::absolute(path.parent_path() / value);
-            } else if (image && key == "scale")
-                image->scale = parseScale(value, location);
-            else if (point && key == "list-binding")
-                point->listBinding = bindingPath(value, location);
+            else if (key == "list-binding")
+                node.listBinding = bindingPath(value, location);
             else if (input && key == "value")
                 input->valueBinding = bindingPath(value, location);
             else if (name == "textarea" && key == "hide-marks")
                 input->hideMarks = booleanBinding(value, location);
-            else if (name == "textarea" && key == "format") {
-                if (value == "markdown") input->mode = TextInput::Mode::markdown;
-                else if (value != "plain") fail(location, "textarea format must be plain or markdown");
-            } else if (button && key == "format") {
-                if (value == "bold") button->format = Emphasis::bold;
-                else if (value == "italic") button->format = Emphasis::italic;
-                else fail(location, "button format must be bold or italic");
-            } else if (button && key == "target")
+            else if (button && key == "target")
                 button->targetBinding = bindingPath(value, location);
-            else if (input && key == "placeholder")
-                input->placeholder = value;
             else if ((button || checkbox) && key == "disabled")
                 (button ? button->disabled : checkbox->disabled) = booleanBinding(value, location);
             else if (checkbox && key == "checked")
@@ -851,12 +938,6 @@ private:
                 checkbox->onChange = bindingPath(trim(value), location);
             else if (scrollPanel && key == "content-size")
                 scrollPanel->contentSize = coordinates(value, location);
-            else if (grid && key == "columns")
-                grid->columns = gridTracks(value, location);
-            else if (grid && key == "rows")
-                grid->rows = gridTracks(value, location);
-            else if (grid && key == "gap")
-                grid->gap = gridGap(value, location);
             else if (gridChild && key == "grid-column")
                 gridColumn = value;
             else if (gridChild && key == "grid-row")
@@ -869,21 +950,10 @@ private:
                 slider->value = numberBinding(value, location);
             else if (slider && key == "onchange")
                 slider->onChange = bindingPath(trim(value), location);
-            else if (slider && key == "orientation") {
-                if (value == "horizontal") slider->orientation = Slider::Orientation::horizontal;
-                else if (value == "vertical") slider->orientation = Slider::Orientation::vertical;
-                else fail(location, "a slider orientation must be horizontal or vertical");
-            } else if (plot && key == "data")
+            else if (plot && key == "data")
                 plot->dataBinding = bindingPath(trim(value), location);
-            else if (axis && key == "name") {
-                if (value == "X" || value == "x") axis->dimension = PlotAxis::Dimension::x;
-                else if (value == "Y" || value == "y") axis->dimension = PlotAxis::Dimension::y;
-                else fail(location, "an axis name must be X or Y");
-                axisNamed = true;
-            } else if (axis && key == "source")
+            else if (axis && key == "source")
                 axis->sourceBinding = bindingPath(trim(value), location);
-            else if (axis && key == "label")
-                axis->label = value;
             else if (axis && key == "formatter")
                 axis->formatterBinding = bindingPath(trim(value), location);
             else if (series && key == "points") {
@@ -892,10 +962,6 @@ private:
                     fail(location, "plot points require two comma-separated bindings");
                 series->fields = {std::string(bindingPath(trim(value.substr(0, comma)), location)),
                                   std::string(bindingPath(trim(value.substr(comma + 1)), location))};
-            } else if (name == "pie" && (key == "inner-radius" || key == "outer-radius")) {
-                value = trim(value);
-                (key == "inner-radius" ? series->innerRadius : series->outerRadius) =
-                    value.ends_with('%') ? percentage(value, location) : number(value, location);
             } else if (name == "pie" && key == "outset") {
                 series->outset = numberBinding(value, location);
             } else if (series && key == "label")
@@ -904,16 +970,14 @@ private:
                 value = trim(value);
                 series->seriesBinding = value.starts_with("${") ? bindingPath(value, location) : value;
                 detail::validatePath(series->seriesBinding, location);
-            } else if (series && (detail::isBar(series->kind) || series->kind == PlotSeries::Kind::area) && key == "stack")
-                series->stack = trim(value);
-            else if (!activeAttribute(node, key, value, location))
+            } else if (!activeAttribute(node, key, value, location))
                 fail(location, "unsupported " + std::string(name) + " attribute '" + std::string(key) + "'");
         }
-        if (image && image->src.empty())
+        if (image && image->src.empty() && !node.attributeBindings.contains("src"))
             fail(location, "an image requires a src path");
-        if (point && !point->position)
+        if (point && !point->position && !node.attributeBindings.contains("position"))
             fail(location, "a point requires a position");
-        if (button && (button->format == Emphasis::none) != button->targetBinding.empty())
+        if (button && (button->format == Emphasis::none && !node.attributeBindings.contains("format")) != button->targetBinding.empty())
             fail(location, "a formatting button requires both format and target");
         if (input && input->valueBinding.empty())
             fail(location, "an input requires a value binding");
@@ -928,8 +992,16 @@ private:
         if (series && series->fields[0].empty())
             fail(location, "a plot series requires a points attribute");
         if (gridChild) {
-            node.gridColumn = gridPlacement(gridColumn, columnSpan, location);
-            node.gridRow = gridPlacement(gridRow, rowSpan, location);
+            auto placement = [&](auto start, auto span, auto startName, auto spanName) {
+                if (start.value_or("").find("${") == std::string_view::npos &&
+                    span.value_or("").find("${") == std::string_view::npos)
+                    return gridPlacement(start, span, location);
+                if (start) node.attributeBindings.emplace(startName, *start);
+                if (span) node.attributeBindings.emplace(spanName, *span);
+                return GridPlacement{};
+            };
+            node.gridColumn = placement(gridColumn, columnSpan, "grid-column", "column-span");
+            node.gridRow = placement(gridRow, rowSpan, "grid-row", "row-span");
         }
         stack.push_back(element);
     }
@@ -939,20 +1011,30 @@ class Requirements : public NodeVisitor {
 public:
     std::vector<BindingRequirement> items;
 
-    void visit(const Canvas& canvas) override { visibility(canvas); classBindings(canvas); children(canvas); }
+    void visit(const Canvas& canvas) override {
+        if (!canvas.listBinding.empty()) fail(canvas.source, "list-binding is unsupported on canvas");
+        attributes(canvas);
+        visibility(canvas);
+        classBindings(canvas);
+        children(canvas);
+    }
     void visit(const Rectangle& rect) override { node(rect); children(rect); }
     void visit(const Image& image) override { node(image); }
     void visit(const Polyline& line) override { node(line); children(line); }
     void visit(const Text& text) override {
         node(text);
-        detail::visitTextColors(text, [&](std::string_view content, const Color*) {
-            textBindings(content, text.source);
+        detail::visitTextTemplate(text, std::string{}, [&](const auto& parent, const auto& path, const auto& visit) {
+            add(path, BindingType::list, text.source, parent);
+            visit(parent + path + "[].");
+        }, [&](std::string_view content, const TextSpan* span, const auto& prefix) {
+            if (span) textBindings(span->colorTemplate, text.source, prefix);
+            textBindings(content, text.source, prefix);
         });
     }
     void visit(const TextInput& input) override {
         node(input);
         add(input.valueBinding, BindingType::text, input.source, {}, true);
-        if (input.mode == TextInput::Mode::markdown) boolean(input.hideMarks, input.source);
+        if (input.mode == TextInput::Mode::markdown || input.attributeBindings.contains("format")) boolean(input.hideMarks, input.source);
     }
     void visit(const Slider& slider) override {
         node(slider);
@@ -981,14 +1063,7 @@ public:
     }
     void visit(const Grid& grid) override { node(grid); children(grid); }
     void visit(const Point& point) override {
-        std::string prefix;
-        if (!point.listBinding.empty()) {
-            add(point.listBinding, BindingType::list, point.source);
-            prefix = point.listBinding + "[].";
-        }
-        visibility(point, prefix);
-        classBindings(point, prefix);
-        numbers(point.position, point.source, prefix);
+        node(point);
     }
     void visit(const Plot& plot) override {
         node(plot);
@@ -998,37 +1073,43 @@ public:
         auto fieldType = [&](std::size_t axis) { return categoryAxis == axis ? BindingType::text : BindingType::number; };
         std::array<bool, 2> axes{};
         for (const auto& child : plot.children) {
-            visibility(*child);
-            classBindings(*child);
-            if (const auto* axis = dynamic_cast<const PlotAxis*>(child.get())) {
-                auto& declared = axes[axis->dimension == PlotAxis::Dimension::y];
-                if (std::exchange(declared, true))
-                    fail(axis->source, "a plot can declare each axis only once");
-                const auto dimension = axis->dimension == PlotAxis::Dimension::y ? 1u : 0u;
-                add(axis->sourceBinding, fieldType(dimension), axis->source, prefix);
-                if (categoryAxis != dimension && !axis->formatter && !axis->formatterBinding.empty())
-                    add(axis->formatterBinding, BindingType::formatter, axis->source);
-            } else if (const auto* series = dynamic_cast<const PlotSeries*>(child.get())) {
-                if (pie) {
-                    if (const auto* path = std::get_if<std::string>(&series->outset))
-                        add(*path, BindingType::number, series->source, prefix);
+            inScope(*child, [&] {
+                const auto recordPrefix = child->listBinding.empty() ? prefix : std::string{};
+                attributes(*child);
+                visibility(*child);
+                classBindings(*child);
+                if (const auto* axis = dynamic_cast<const PlotAxis*>(child.get())) {
+                    auto& declared = axes[axis->dimension == PlotAxis::Dimension::y];
+                    if (!axis->attributeBindings.contains("name") && std::exchange(declared, true))
+                        fail(axis->source, "a plot can declare each axis only once");
+                    const auto dimension = axis->dimension == PlotAxis::Dimension::y ? 1u : 0u;
+                    add(axis->sourceBinding, fieldType(dimension), axis->source, recordPrefix);
+                    if (categoryAxis != dimension && !axis->formatter && !axis->formatterBinding.empty())
+                        add(axis->formatterBinding, BindingType::formatter, axis->source);
+                } else if (const auto* series = dynamic_cast<const PlotSeries*>(child.get())) {
+                    if (pie) {
+                        if (const auto* path = std::get_if<std::string>(&series->outset))
+                            add(*path, BindingType::number, series->source, recordPrefix);
+                    }
+                    for (std::size_t i = 0; i < series->fields.size(); ++i)
+                        add(series->fields[i], fieldType(i), series->source, recordPrefix);
+                    if (!series->seriesBinding.empty())
+                        add(series->seriesBinding, BindingType::text, series->source, recordPrefix);
+                    textBindings(series->label, series->source, recordPrefix);
+                } else {
+                    fail(child->source, "a plot only accepts axis, line, area, scatter, bar, column, and pie children");
                 }
-                for (std::size_t i = 0; i < series->fields.size(); ++i)
-                    add(series->fields[i], fieldType(i), series->source, prefix);
-                if (!series->seriesBinding.empty())
-                    add(series->seriesBinding, BindingType::text, series->source, prefix);
-                textBindings(series->label, series->source, prefix);
-            } else {
-                fail(child->source, "a plot only accepts axis, line, area, scatter, bar, column, and pie children");
-            }
+            });
         }
     }
 
 private:
+    std::string scopePrefix;
+
     void add(std::string_view path, BindingType type, const SourceLocation& source,
              std::string_view prefix = {}, bool writable = false) {
         detail::validatePath(path, source);
-        auto name = std::string(prefix) + std::string(path);
+        auto name = scopePrefix + std::string(prefix) + std::string(path);
         auto same = [&](const auto& item) { return item.path == name && item.type == type; };
         if (auto found = std::ranges::find_if(items, same); found != items.end())
             found->writable |= writable;
@@ -1044,7 +1125,12 @@ private:
                     add(*path, BindingType::number, source, prefix);
     }
 
+    void attributes(const Node& node) {
+        for (const auto& [key, expression] : node.attributeBindings) textBindings(expression, node.source);
+    }
+
     void node(const Node& node) {
+        attributes(node);
         visibility(node);
         classBindings(node);
         numbers(node.position, node.source);
@@ -1071,7 +1157,7 @@ private:
     }
 
     void classBindings(const Node& node, std::string_view prefix = {}) {
-        if (node.activeGroup.empty() != node.activeKey.empty())
+        if (node.activeGroup.empty() != (node.activeKey.empty() && !node.attributeBindings.contains("active-key")))
             fail(node.source, "active-group and active-key must be specified together");
         if (!node.activeGroup.empty())
             add(node.activeGroup, BindingType::text, node.source, prefix);
@@ -1079,13 +1165,133 @@ private:
             textBindings(name, node.source, prefix);
     }
 
+    void inScope(const Node& child, const auto& visit) {
+        const auto length = scopePrefix.size();
+        if (!child.listBinding.empty()) {
+            add(child.listBinding, BindingType::list, child.source);
+            scopePrefix += child.listBinding + "[].";
+        }
+        visit();
+        scopePrefix.resize(length);
+    }
+
     void children(const Container& node) {
         for (const auto& child : node.children)
-            child->accept(*this);
+            inScope(*child, [&] { child->accept(*this); });
     }
 };
 
 } // namespace
+
+namespace detail {
+
+Color templateColor(const TextSpan& span, const PropertyValue& scope, const SourceLocation& source) {
+    return span.colorTemplate.empty() ? span.color : color(trim(interpolateText(span.colorTemplate, scope, source)), source);
+}
+
+// Copy the current programmatic values, leaving ownership of children and GPU resources
+// with the authored document. Only nodes with deferred attributes need an overlay.
+class AttributeCopy final : public NodeVisitor {
+public:
+    std::unique_ptr<Node> result;
+    template <typename T, typename... Fields>
+    void copy(const T& source, Fields... fields) {
+        auto node = std::make_unique<T>();
+        ((node.get()->*fields = source.*fields), ...);
+        node->source = source.source;
+        node->style = source.style;
+        node->position = source.position;
+        node->size = source.size;
+        node->classes = source.classes;
+        node->onClick = source.onClick;
+        node->visibility = source.visibility;
+        node->activeGroup = source.activeGroup;
+        node->activeKey = source.activeKey;
+        node->listBinding = source.listBinding;
+        node->gridColumn = source.gridColumn;
+        node->gridRow = source.gridRow;
+        result = std::move(node);
+    }
+    void visit(const Canvas& n) override { copy(n, &Canvas::virtualSize, &Canvas::scale, &Canvas::opacity, &Canvas::stylesheet); }
+    void visit(const Rectangle& n) override { copy(n); }
+    void visit(const Grid& n) override { copy(n, &Grid::rows, &Grid::columns, &Grid::gap); }
+    void visit(const Image& n) override { copy(n, &Image::src, &Image::scale); }
+    void visit(const ScrollPanel& n) override { copy(n, &ScrollPanel::contentSize); }
+    void visit(const Polyline& n) override { copy(n); }
+    void visit(const Point& n) override { copy(n); }
+    void visit(const Text& n) override { copy(n, &Text::content, &Text::spans, &Text::repeats); }
+    void visit(const TextInput& n) override { copy(n, &TextInput::valueBinding, &TextInput::placeholder, &TextInput::mode, &TextInput::hideMarks); }
+    void visit(const Slider& n) override { copy(n, &Slider::orientation, &Slider::value, &Slider::onChange); }
+    void visit(const Button& n) override { copy(n, &Button::label, &Button::disabled, &Button::format, &Button::targetBinding); }
+    void visit(const Checkbox& n) override { copy(n, &Checkbox::label, &Checkbox::disabled, &Checkbox::checked, &Checkbox::onChange); }
+    void visit(const Plot& n) override { copy(n, &Plot::dataBinding); }
+    void visit(const PlotAxis& n) override { copy(n, &PlotAxis::dimension, &PlotAxis::sourceBinding, &PlotAxis::label, &PlotAxis::formatterBinding, &PlotAxis::formatter); }
+    void visit(const PlotSeries& n) override {
+        copy(n, &PlotSeries::kind, &PlotSeries::fields, &PlotSeries::label, &PlotSeries::seriesBinding,
+             &PlotSeries::stack, &PlotSeries::innerRadius, &PlotSeries::outerRadius, &PlotSeries::outset);
+    }
+};
+
+std::string attributeValue(std::string_view key, std::string_view expression, const PropertyValue& scope,
+                           const SourceLocation& source) {
+    const bool pair = key == "vsize" || key == "position" || key == "size" || key == "content-size";
+    const bool tracks = key == "columns" || key == "rows" || key == "gap";
+    if ((pair || tracks) && expression.starts_with("${") && expression.find('}') == expression.size() - 1) {
+        return evaluate(scope, bindingPath(expression, source), source, [&](const PropertyValue& value) {
+            try { return toString(value); }
+            catch (const std::invalid_argument&) {
+                std::string result;
+                for (const auto& item : value.elements()) {
+                    if (!result.empty()) result += pair ? ',' : ' ';
+                    result += toString(item);
+                }
+                return result;
+            }
+        });
+    }
+    return interpolateText(expression, scope, source);
+}
+
+std::unique_ptr<Node> resolveAttributes(const Node& authored, const PropertyValue& scope, StylesheetCache& cache) {
+    if (authored.attributeBindings.empty()) return {};
+    AttributeCopy copy;
+    authored.accept(copy);
+    auto& node = *copy.result;
+    std::optional<std::string> col, row, colSpan, rowSpan;
+    for (const auto& [key, expression] : authored.attributeBindings) {
+        auto value = attributeValue(key, expression, scope, node.source);
+        if (key == "grid-column") col = value;
+        else if (key == "grid-row") row = value;
+        else if (key == "column-span") colSpan = value;
+        else if (key == "row-span") rowSpan = value;
+        else if (key == "position") node.position = coordinates(value, node.source);
+        else if (key == "size") node.size = coordinates(value, node.source);
+        else if (key == "content-size" && dynamic_cast<ScrollPanel*>(&node))
+            static_cast<ScrollPanel&>(node).contentSize = coordinates(value, node.source);
+        else if (key == "stylesheet" && dynamic_cast<Canvas*>(&node)) {
+            auto& canvas = static_cast<Canvas&>(node);
+            if (value.empty()) continue;
+            const auto file = authored.assetDirectory / value;
+            if (!cache.document || file != cache.path) {
+                auto sheet = std::make_unique<Canvas>();
+                parseStylesheet(*sheet, read(file), file);
+                cache.document = std::move(sheet);
+                cache.path = file;
+            }
+            canvas.stylesheet.insert(canvas.stylesheet.begin(), cache.document->stylesheet.begin(), cache.document->stylesheet.end());
+            auto style = cache.document->style;
+            overlayStyle(style, canvas.style);
+            canvas.style = std::move(style);
+            canvas.opacity *= cache.document->opacity;
+        } else if (!literalAttribute(node, key, value, authored.assetDirectory, false))
+            fail(node.source, "unsupported attribute binding '" + key + "'");
+    }
+    if (col || colSpan) node.gridColumn = gridPlacement(col, colSpan, node.source);
+    if (row || rowSpan) node.gridRow = gridPlacement(row, rowSpan, node.source);
+    return std::move(copy.result);
+}
+
+} // namespace detail
 
 Node::Node() {
     static std::atomic<std::uint64_t> next{1};

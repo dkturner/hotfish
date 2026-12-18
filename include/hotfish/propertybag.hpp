@@ -7,6 +7,7 @@
 #ifndef INC_HOTFISH_PROPERTYBAG_HPP
 #define INC_HOTFISH_PROPERTYBAG_HPP
 
+#include <charconv>
 #include <cmath>
 #include <concepts>
 #include <cstdint>
@@ -14,6 +15,7 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <optional>
 #include <ranges>
 #include <stdexcept>
 #include <string>
@@ -30,6 +32,25 @@ using EventHandler = std::function<void()>;
 using ValueHandler = std::function<void(float)>;
 /// Callback invoked with a checkbox's new checked state.
 using CheckHandler = std::function<void(bool)>;
+
+namespace detail {
+// Runtime writers receive concrete paths such as people[2].address.city.
+struct IndexedProperty {
+    std::string_view name;
+    std::optional<std::size_t> index;
+};
+
+inline IndexedProperty indexedProperty(std::string_view part) {
+    auto open = part.find('[');
+    if (open == part.npos) return {part, {}};
+    if (!part.ends_with(']')) throw std::invalid_argument("invalid list index");
+    std::size_t index;
+    const auto end = part.data() + part.size() - 1;
+    auto parsed = std::from_chars(part.data() + open + 1, end, index);
+    if (parsed.ec != std::errc{} || parsed.ptr != end) throw std::invalid_argument("invalid list index");
+    return {part.substr(0, open), index};
+}
+} // namespace detail
 
 /// A read-only view of an owned or borrowed binding value. User types can
 /// provide property(const T&, string_view), toString(const T&), toFloat(const T&)
@@ -78,11 +99,19 @@ public:
     /// Return the items of an ordered range as individual property values.
     std::vector<PropertyValue> elements() const { return require().listValues(); }
 
+    /// Look up an event on this item's binding object.
+    EventHandler clickHandler(std::string_view name) const { return handler(name, &Interface::click); }
+    ValueHandler valueHandler(std::string_view name) const { return handler(name, &Interface::change); }
+    CheckHandler booleanHandler(std::string_view name) const { return handler(name, &Interface::check); }
+
 private:
     friend class PropertyBag;
 
     struct Interface {
         virtual ~Interface() = default;
+        virtual EventHandler click(std::string_view name) const = 0;
+        virtual ValueHandler change(std::string_view name) const = 0;
+        virtual CheckHandler check(std::string_view name) const = 0;
         virtual PropertyValue lookup(std::string_view name) const = 0;
         virtual std::string stringValue() const = 0;
         virtual double floatValue() const = 0;
@@ -95,6 +124,15 @@ private:
     };
 
     std::shared_ptr<const Interface> impl;
+
+    template <class Handler>
+    Handler handler(std::string_view name, Handler (Interface::*lookup)(std::string_view) const) const {
+        if (!impl) return {};
+        if (auto found = (impl.get()->*lookup)(name)) return found;
+        auto dot = name.find('.');
+        if (dot == name.npos) return {};
+        return property(*this, name.substr(0, dot)).handler(name.substr(dot + 1), lookup);
+    }
 
     const Interface& require() const {
         if (!impl)
@@ -118,6 +156,22 @@ private:
     struct Model final : Interface {
         T value;
         explicit Model(T value) : value(std::move(value)) {}
+
+        EventHandler click(std::string_view name) const override {
+            const auto& object = unwrap(value);
+            if constexpr (requires { eventHandler(object, name); }) return eventHandler(object, name);
+            return {};
+        }
+        ValueHandler change(std::string_view name) const override {
+            const auto& object = unwrap(value);
+            if constexpr (requires { changeHandler(object, name); }) return changeHandler(object, name);
+            return {};
+        }
+        CheckHandler check(std::string_view name) const override {
+            const auto& object = unwrap(value);
+            if constexpr (requires { checkHandler(object, name); }) return checkHandler(object, name);
+            return {};
+        }
 
         PropertyValue lookup(std::string_view name) const override {
             const auto& object = unwrap(value);
@@ -295,16 +349,23 @@ private:
             set(path, value);
             return;
         }
-        auto parent = properties.find(path.substr(0, dot));
+        const auto [name, index] = detail::indexedProperty(path.substr(0, dot));
+        auto parent = properties.find(name);
         if (parent == properties.end())
-            throw std::invalid_argument("missing parent property '" + std::string(path.substr(0, dot)) + "'");
+            throw std::invalid_argument("missing parent property '" + std::string(name) + "'");
         const auto child = path.substr(dot + 1);
-        if constexpr (std::same_as<Value, bool>)
-            parent->second = parent->second.require().withBoolean(child, value);
-        else if constexpr (std::same_as<Value, float>)
-            parent->second = parent->second.require().withNumber(child, value);
-        else
-            parent->second = parent->second.require().withText(child, value);
+        auto update = [&](const PropertyValue& item) {
+            if constexpr (std::same_as<Value, bool>) return item.require().withBoolean(child, value);
+            else if constexpr (std::same_as<Value, float>) return item.require().withNumber(child, value);
+            else return item.require().withText(child, value);
+        };
+        if (index) {
+            auto items = parent->second.elements();
+            items.at(*index) = update(items.at(*index));
+            parent->second = PropertyValue(std::move(items));
+        } else {
+            parent->second = update(parent->second);
+        }
     }
 
     std::map<std::string, PropertyValue, std::less<>> properties;

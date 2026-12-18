@@ -201,6 +201,10 @@ public:
     /// Extent from each position anchor. A negative value is an inset from the opposite parent edge.
     /// Omit the size to extend to the opposite edges.
     std::optional<Coordinates> size;
+    /// XML value templates for attributes resolved separately for each instance.
+    std::map<std::string, std::string, std::less<>> attributeBindings;
+    std::filesystem::path assetDirectory; ///< Base directory for bound XML asset paths.
+    std::string listBinding; ///< Repeat this subtree for each item at this binding path (except the root).
     std::vector<std::string> classes;   ///< Stylesheet classes, with optional `${path}` text bindings.
     Style style;                        ///< Inline style for the element.
     std::string onClick;                 ///< Named event fired if the pointer is released inside after pressing here.
@@ -303,11 +307,20 @@ struct Image final : Node {
 struct TextSpan {
     std::size_t start, end; ///< Inclusive start and exclusive end in the source text.
     Color color; ///< Foreground color in sRGB.
+    std::string colorTemplate; ///< Optional foreground color with text bindings.
+};
+
+/// A repeated inline span, in UTF-8 byte offsets into the label content.
+struct TextRepeat {
+    std::size_t start, end;
+    std::string listBinding;
+    std::vector<TextRepeat> children;
 };
 
 /// A text element that can interpolate binding values and paint inline colors.
 struct Text final : Node {
     std::string content;  ///< Literal text with optional `${path}` binding expressions.
+    std::vector<TextRepeat> repeats; ///< Nested repeated ranges from XML spans.
     std::vector<TextSpan> spans; ///< Ordered, non-overlapping color overrides in content.
     /// Dispatch this text label to the visitor.
     void accept(NodeVisitor& visitor) const override { visitor.visit(*this); }
@@ -383,7 +396,6 @@ struct Polyline final : Container {
 
 /// A polyline vertex, optionally evaluated for each item in a list.
 struct Point final : Node {
-    std::string listBinding;  ///< Binding path to a list used to repeat this point.
     /// Dispatch this point to the visitor.
     void accept(NodeVisitor& visitor) const override { visitor.visit(*this); }
 };

@@ -570,6 +570,26 @@ int main(int argc, char** argv) {
         expect(throws<std::invalid_argument>([&] { toFloat(property(app, "name")); }));
     };
 
+    "writes and dispatches to the selected list item"_test = [] {
+        int calls = 0;
+        PropertyBag item;
+        item.set("name", "old").setEventHandler("select", [&] { ++calls; });
+        PropertyBag group, root;
+        group.set("people", std::vector{item, item});
+        root.set("groups", std::vector{group});
+        setProperty(root, "groups[0].people[1].name", "new");
+        setProperty(root, "groups[0].people[1].volume", 0.5f);
+        setBooleanProperty(root, "groups[0].people[1].enabled", true);
+        const auto people = property(property(root, "groups").elements().at(0), "people").elements();
+        expect(toString(property(people[0], "name")) == "old");
+        expect(toString(property(people[1], "name")) == "new");
+        expect(toFloat(property(people[1], "volume")) == 0.5);
+        expect(toInt(property(people[1], "enabled")) == 1);
+        people[1].clickHandler("select")();
+        expect(calls == 1);
+        expect(throws<std::out_of_range>([&] { setProperty(root, "groups[9].name", "x"); }));
+    };
+
     "edits nested bindings and preserves independent copies of a bag"_test = [] {
         PropertyBag root;
         PropertyBag user;

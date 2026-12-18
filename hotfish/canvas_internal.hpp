@@ -202,10 +202,45 @@ void visitTextColors(const Text& text, Visitor&& visit) {
             !boundary(span.start) || !boundary(span.end))
             fail(text.source, "text spans must be ordered, non-overlapping UTF-8 ranges within the text");
         if (span.start > offset) visit(content.substr(offset, span.start - offset), nullptr);
-        visit(content.substr(span.start, span.end - span.start), &span.color);
+        visit(content.substr(span.start, span.end - span.start), &span);
         offset = span.end;
     }
     if (offset < content.size()) visit(content.substr(offset), nullptr);
+}
+
+// Walk the same inline template for binding discovery, grid measurement and painting.
+template <typename Scope, typename Repeat, typename Emit>
+void visitTextTemplate(const Text& text, const Scope& scope, Repeat repeat, Emit emit) {
+    if (text.repeats.empty()) {
+        visitTextColors(text, [&](auto part, auto color) { emit(part, color, scope); });
+        return;
+    }
+    struct Run { std::size_t start, end; const TextSpan* color; };
+    std::vector<Run> runs;
+    visitTextColors(text, [&](std::string_view part, const TextSpan* color) {
+        const auto start = static_cast<std::size_t>(part.data() - text.content.data());
+        runs.push_back({start, start + part.size(), color});
+    });
+    auto walk = [&](auto& self, const auto& ranges, std::size_t start, std::size_t end, const Scope& local) -> void {
+        auto literal = [&](std::size_t until) {
+            for (auto run = std::ranges::upper_bound(runs, start, {}, &Run::end); start < until; ++run) {
+                const auto stop = std::min(until, run->end);
+                emit(std::string_view(text.content).substr(start, stop - start), run->color, local);
+                start = stop;
+            }
+        };
+        for (const auto& range : ranges) {
+            if (range.start < start || range.end < range.start || range.end > end)
+                fail(text.source, "invalid repeated span range");
+            literal(range.start);
+            repeat(local, range.listBinding, [&](const Scope& item) {
+                self(self, range.children, range.start, range.end, item);
+            });
+            start = range.end;
+        }
+        literal(end);
+    };
+    walk(walk, text.repeats, 0, text.content.size(), scope);
 }
 
 template <typename Callback>
@@ -227,6 +262,11 @@ auto evaluate(const PropertyValue& scope, std::string_view name,
     }
 }
 
+inline std::vector<PropertyValue> listItems(const PropertyValue& scope, std::string_view path,
+                                            const SourceLocation& source) {
+    return evaluate(scope, path, source, [](const auto& value) { return value.elements(); });
+}
+
 inline std::string interpolateText(std::string_view text, const PropertyValue& scope, const SourceLocation& source) {
     std::string content;
     visitTextParts(text, source, [&](std::string_view part, bool bound) {
@@ -236,6 +276,19 @@ inline std::string interpolateText(std::string_view text, const PropertyValue& s
             content += part;
     });
     return content;
+}
+
+Color templateColor(const TextSpan& span, const PropertyValue& scope, const SourceLocation& source);
+
+inline void visitBoundText(const Text& text, const PropertyValue& scope, const auto& emit) {
+    visitTextTemplate(text, scope, [&](const PropertyValue& parent, const auto& path, const auto& visit) {
+        for (const auto& item : listItems(parent, path, text.source)) visit(item);
+    }, [&](std::string_view part, const TextSpan* span, const PropertyValue& local) {
+        if (span) {
+            const auto color = templateColor(*span, local, text.source);
+            emit(part, &color, local);
+        } else emit(part, nullptr, local);
+    });
 }
 
 inline bool inActiveGroup(const Node& node, const PropertyValue& scope) {
@@ -331,15 +384,16 @@ struct PlotCoordinates {
     bool pie = false;
 };
 
-inline PlotCoordinates plotCoordinates(const Plot& plot) {
+inline PlotCoordinates plotCoordinates(const Plot& plot, const auto& children) {
     PlotCoordinates result;
     std::size_t pies = 0;
-    for (const auto& child : plot.children) {
-        const auto* series = dynamic_cast<const PlotSeries*>(child.get());
+    for (const Node& child : children) {
+        const auto* series = dynamic_cast<const PlotSeries*>(&child);
         if (!series) continue;
         if (series->kind == PlotSeries::Kind::pie) {
             ++pies;
-            if (!(series->innerRadius >= 0 && series->innerRadius < series->outerRadius && series->outerRadius <= 1))
+            if (!series->attributeBindings.contains("inner-radius") && !series->attributeBindings.contains("outer-radius") &&
+                !(series->innerRadius >= 0 && series->innerRadius < series->outerRadius && series->outerRadius <= 1))
                 fail(series->source, "pie radii must satisfy 0 <= inner-radius < outer-radius <= 1");
             if (const auto* offset = std::get_if<float>(&series->outset); offset && !(*offset >= 0 && std::isfinite(*offset)))
                 fail(series->source, "pie outset must be finite and nonnegative");
@@ -350,9 +404,13 @@ inline PlotCoordinates plotCoordinates(const Plot& plot) {
             result.categoryAxis = axis;
         }
     }
-    if (pies && pies != plot.children.size()) fail(plot.source, "a pie plot only accepts pie series");
+    if (pies && pies != children.size()) fail(plot.source, "a pie plot only accepts pie series");
     if (pies) return {0, true};
     return result;
+}
+
+inline PlotCoordinates plotCoordinates(const Plot& plot) {
+    return plotCoordinates(plot, plot.children | std::views::transform([](const auto& child) -> const Node& { return *child; }));
 }
 
 constexpr bool shortcutModifier(KeyboardModifierState mods) {

@@ -97,7 +97,7 @@ the same selector precedence. The same bindings work in the C++ and Python `clas
 
 ## Active groups
 
-Give Canvas elements an `active-group="${path}"` and a literal `active-key`. Each element whose key exactly matches the bound value as text gets the `active` class in addition to its authored classes. Several elements can share a key. An absent binding or a value that matches no key leaves all members unselected.
+Give Canvas elements an `active-group="${path}"` and a literal or bound `active-key`. Each element whose key exactly matches the bound value as text gets the `active` class in addition to its authored classes. Several elements can share a key. An absent binding or a value that matches no key leaves all members unselected.
 
 ```xml
 <canvas stylesheet="tabs.css" vsize="320,200">

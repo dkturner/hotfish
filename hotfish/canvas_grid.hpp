@@ -24,14 +24,14 @@ struct GridArrangement {
     std::array<std::size_t, 2> count;
 };
 
-inline GridArrangement arrangeGrid(const Grid& grid) {
-    GridArrangement result{std::vector<GridCell>(grid.children.size()), {std::max(std::size_t{1}, grid.columns.size()),
+inline GridArrangement arrangeGrid(const Grid& grid, const auto& children) {
+    GridArrangement result{std::vector<GridCell>(children.size()), {std::max(std::size_t{1}, grid.columns.size()),
                                                                         grid.rows.size()}};
     for (auto count : result.count)
         if (count > maxGridTracks) fail(grid.source, "too many grid tracks");
 
-    for (std::size_t i = 0; i < grid.children.size(); ++i) {
-        const auto& child = *grid.children[i];
+    for (std::size_t i = 0; i < children.size(); ++i) {
+        const auto& child = children[i];
         const std::array axes{child.gridColumn, child.gridRow};
         auto& cell = result.cells[i];
         for (std::size_t axis = 0; axis < axes.size(); ++axis) {
@@ -81,12 +81,12 @@ inline GridArrangement arrangeGrid(const Grid& grid) {
     };
 
     // Reserve fixed positions before finding room for partially and fully automatic items.
-    for (std::size_t i = 0; i < grid.children.size(); ++i) {
-        const auto& child = *grid.children[i];
+    for (std::size_t i = 0; i < children.size(); ++i) {
+        const auto& child = children[i];
         if (child.gridColumn.start && child.gridRow.start) reserve(result.cells[i], child.source);
     }
-    for (std::size_t i = 0; i < grid.children.size(); ++i) {
-        const auto& child = *grid.children[i];
+    for (std::size_t i = 0; i < children.size(); ++i) {
+        const auto& child = children[i];
         auto& cell = result.cells[i];
         if (child.gridRow.start && !child.gridColumn.start) {
             for (auto column = nextColumn(cell); column != cell.start[0]; column = nextColumn(cell))
@@ -99,8 +99,8 @@ inline GridArrangement arrangeGrid(const Grid& grid) {
         reserve(cell, child.source);
     }
     std::unordered_map<std::uint64_t, std::array<std::size_t, 2>> firstFit;
-    for (std::size_t i = 0; i < grid.children.size(); ++i) {
-        const auto& child = *grid.children[i];
+    for (std::size_t i = 0; i < children.size(); ++i) {
+        const auto& child = children[i];
         if (child.gridColumn.start || child.gridRow.start) continue;
         auto& cell = result.cells[i];
         auto& cursor = firstFit[std::uint64_t(cell.span[0]) * (maxGridTracks + 1) + cell.span[1]];
@@ -118,6 +118,10 @@ inline GridArrangement arrangeGrid(const Grid& grid) {
         cursor = cell.start;
     }
     return result;
+}
+
+inline GridArrangement arrangeGrid(const Grid& grid) {
+    return arrangeGrid(grid, grid.children | std::views::transform([](const auto& child) -> const Node& { return *child; }));
 }
 
 struct GridAxisLayout {

@@ -3,6 +3,8 @@
 
 #define HOTFISH_SAUCE
 #include "canvas_grid.hpp"
+#include "canvas_instances.hpp"
+#include <deque>
 #include "canvas_markdown.hpp"
 #include "canvas_plot.hpp"
 #include "common.hpp"
@@ -39,6 +41,7 @@ extern unsigned OpenSans_Regular_json_size;
 namespace hotfish::canvas {
 namespace {
 
+using detail::NodeInstance;
 using json = nlohmann::json;
 using detail::evaluate;
 using detail::fail;
@@ -221,6 +224,8 @@ struct PlotSample {
 struct PlotLayer {
     const PlotSeries* source;
     std::string_view name;
+    const NodeInstance& instance;
+    const PlotData& data;
     std::vector<PlotSample> samples;
     std::size_t lane = 0;
     std::size_t paletteIndex = 0;
@@ -230,7 +235,8 @@ struct PlotLayer {
 
 struct PlotContent {
     bool pie = false;
-    std::array<const PlotAxis*, 2> axes{};
+    std::array<std::vector<const NodeInstance*>, 2> axes;
+    std::deque<PlotData> repeatedData;
     std::array<PlotDomain, 2> domain;
     std::vector<PlotLayer> layers;
     std::vector<std::string_view> categories;
@@ -238,18 +244,23 @@ struct PlotContent {
     std::size_t lanes = 0;
 };
 
-PlotContent collectPlot(const Plot& plot, PlotData& data, const PropertyValue& scope,
+PlotContent collectPlot(const Plot& plot, PlotData& records, const NodeInstance& instance,
                         std::span<const StyleRule> rules) {
     PlotContent result;
-    const auto coordinates = detail::plotCoordinates(plot);
+    const auto coordinates = detail::plotCoordinates(plot, instance.children() | std::views::transform(
+        [](const NodeInstance& child) -> const Node& { return child.node; }));
     result.pie = coordinates.pie;
     result.categoryAxis = coordinates.categoryAxis;
     std::unordered_map<std::string_view, std::size_t> palette;
     std::vector<std::string_view> extraCategories;
-    for (const auto& child : plot.children) {
-        if (const auto* axis = dynamic_cast<const PlotAxis*>(child.get())) {
+    for (const auto& child : instance.children()) {
+        auto& data = child.node.listBinding.empty() ? records : result.repeatedData.emplace_back(PlotData{{child.scope}});
+        if (const auto* axis = dynamic_cast<const PlotAxis*>(&child.node)) {
             const auto dimension = axis->dimension == PlotAxis::Dimension::y ? 1u : 0u;
-            result.axes[dimension] = axis;
+            auto& copies = result.axes[dimension];
+            if (!copies.empty() && &copies.front()->authored != &child.authored)
+                fail(axis->source, "a plot can declare each axis only once");
+            copies.push_back(&child);
             if (dimension == result.categoryAxis) {
                 for (const auto& name : data.names(axis->sourceBinding, axis->source))
                     if (!name.empty()) extraCategories.push_back(name);
@@ -259,8 +270,8 @@ PlotContent collectPlot(const Plot& plot, PlotData& data, const PropertyValue& s
             }
             continue;
         }
-        const auto* series = dynamic_cast<const PlotSeries*>(child.get());
-        if (!series || !isVisible(*series, scope, rules, seriesTag(series->kind))) continue;
+        const auto* series = dynamic_cast<const PlotSeries*>(&child.node);
+        if (!series || !isVisible(*series, child.scope, rules, seriesTag(series->kind))) continue;
         std::array<const std::vector<double>*, 2> fields{};
         const std::vector<std::string>* categories = nullptr;
         for (std::size_t dimension = 0; dimension < fields.size(); ++dimension) {
@@ -289,7 +300,7 @@ PlotContent collectPlot(const Plot& plot, PlotData& data, const PropertyValue& s
             }
             auto [group, added] = groups.try_emplace(name, result.layers.size());
             if (added) {
-                auto& layer = result.layers.emplace_back(PlotLayer{series, name});
+                auto& layer = result.layers.emplace_back(PlotLayer{series, name, child, data});
                 if (!name.empty()) layer.paletteIndex = palette.try_emplace(name, palette.size()).first->second;
             }
             result.layers[group->second].samples.push_back(sample);
@@ -506,10 +517,10 @@ struct ControlValues {
     std::unordered_map<std::uint64_t, Vec> scrollOffsets;
 };
 
-float sliderValue(const PropertyValue& scope, const Slider& slider, const ControlValues& controls) {
+float sliderValue(const PropertyValue& scope, const Slider& slider, const ControlValues& controls, std::uint64_t id) {
     double value;
     if (const auto* initial = std::get_if<float>(&slider.value)) {
-        const auto found = controls.sliders.find(slider.id());
+        const auto found = controls.sliders.find(id);
         if (found != controls.sliders.end() && found->second.initial == *initial)
             return found->second.value;
         value = *initial;
@@ -526,8 +537,8 @@ bool canMove(const Slider& slider, bool writable) {
     return std::holds_alternative<float>(slider.value) || writable || !slider.onChange.empty();
 }
 
-bool checkedValue(const PropertyValue& scope, const Checkbox& checkbox, const ControlValues& controls) {
-    const auto found = controls.checkboxes.find(checkbox.id());
+bool checkedValue(const PropertyValue& scope, const Checkbox& checkbox, const ControlValues& controls, std::uint64_t id) {
+    const auto found = controls.checkboxes.find(id);
     const auto* initial = std::get_if<bool>(&checkbox.checked);
     if (initial && found != controls.checkboxes.end() && found->second.initial == *initial)
         return found->second.value;
@@ -1062,27 +1073,6 @@ HoverPath hoverPath(const std::vector<Hit>& hits, Vec point) {
     return result;
 }
 
-bool findNodePath(const Node& node, std::uint64_t id, std::vector<const Node*>& path) {
-    if (node.id() != id) {
-        const auto* container = dynamic_cast<const Container*>(&node);
-        if (!container || !std::ranges::any_of(container->children, [&](const auto& child) {
-                return findNodePath(*child, id, path);
-            }))
-            return false;
-    }
-    path.push_back(&node);
-    return true;
-}
-
-const Node* findVisibleNode(const Canvas& canvas, std::uint64_t id, const PropertyValue& scope) {
-    std::vector<const Node*> path;
-    if (findNodePath(canvas, id, path) && std::ranges::all_of(path | std::views::reverse, [&](const auto* item) {
-            return isVisible(*item, scope, canvas.stylesheet);
-        }))
-        return path.front();
-    return nullptr;
-}
-
 class Layout : public NodeVisitor {
 public:
     Mesh mesh;
@@ -1091,20 +1081,20 @@ public:
     float canvasOpacity = 1;
     bool needsFreshInputLayout = false;
 
-    Layout(const Fonts& fonts, ImageCache& images, const PropertyValue& scope, const Transform& transform,
+    Layout(const Fonts& fonts, ImageCache& images, const NodeInstance& root, const Transform& transform,
            const Transitions& previous, VisibilityTransition::Time now, const HoverPath& hover,
            Vec pointer, std::uint64_t pressed, TextEditor& editor, ControlValues& controls,
            bool writable, bool sliderWritable, bool checkboxWritable, bool buildMesh = true)
-        : fonts(fonts), images(images), scope(scope), transform(transform), hover(hover), pointer(pointer), pressed(pressed),
+        : fonts(fonts), images(images), current(&root), transform(transform), hover(hover), pointer(pointer), pressed(pressed),
           editor(editor), controls(controls), writable(writable), sliderWritable(sliderWritable),
           checkboxWritable(checkboxWritable), buildMesh(buildMesh),
           previous(previous), now(now) {}
 
     void visit(const Canvas& canvas) override {
         stylesheet = &canvas.stylesheet;
-        interactive = isVisible(canvas, scope, *stylesheet, "canvas");
+        interactive = isVisible(canvas, current->scope, *stylesheet, "canvas");
         auto style = styleFor(canvas, "canvas", interactive);
-        auto value = appearance(canvas, style, interactive);
+        auto value = appearance(style, interactive);
         if (!value)
             return;
         canvasOpacity = value->opacity;
@@ -1113,7 +1103,7 @@ public:
                  transform.visible, std::move(style), noParent};
         if (buildMesh && state.style.hasBackground())
             paintRectangle(state.bounds, 0, state.style);
-        children(canvas);
+        children();
     }
 
     void visit(const Rectangle& rect) override { element(rect, "rectangle"); }
@@ -1133,11 +1123,11 @@ private:
         if (box.empty())
             return;
         auto radius = radiusInBox(style.cornerRadius.value_or(0), box);
-        const auto id = hit(rect, box, radius);
+        const auto id = hit(box, radius);
         if (buildMesh)
             paintRectangle(box, radius, style);
         auto previous = std::exchange(state, {box, state.clip.intersect(box), std::move(style), id});
-        children(rect);
+        children();
         state = std::move(previous);
     }
 
@@ -1145,28 +1135,33 @@ private:
         const auto clip = state.clip.intersect(box);
         if (clip.empty()) return;
         const auto radius = radiusInBox(style.cornerRadius.value_or(0), box);
-        const auto id = hit(grid, box, radius);
+        const auto id = hit(box, radius);
         if (buildMesh) paintRectangle(box, radius, style);
-        const auto arrangement = detail::arrangeGrid(grid);
-        const auto [columns, rows] = measureGrid(grid, arrangement, style, box.end - box.start);
+        const auto arrangement = arrangeGrid(*current, grid);
+        const auto [columns, rows] = measureGrid(*current, grid, arrangement, style, box.end - box.start);
         auto previous = std::exchange(state, {box, clip, std::move(style), id});
-        for (std::size_t i = 0; i < grid.children.size(); ++i) {
+        for (std::size_t i = 0; i < current->children().size(); ++i) {
             const auto& [start, span] = arrangement.cells[i];
             const Vec topLeft{columns.starts[start[0]], rows.starts[start[1]]};
             const Vec bottomRight{columns.ends[start[0] + span[0] - 1], rows.ends[start[1] + span[1] - 1]};
             state.bounds = {box.start + topLeft, box.start + bottomRight};
             state.clip = clip.intersect(state.bounds);
-            if (!state.clip.empty()) grid.children[i]->accept(*this);
+            if (!state.clip.empty()) visitChild(current->children()[i]);
         }
         state = std::move(previous);
     }
 
-    std::array<detail::GridAxisLayout, 2> measureGrid(const Grid& grid, const detail::GridArrangement& arrangement,
+    static detail::GridArrangement arrangeGrid(const NodeInstance& instance, const Grid& grid) {
+        return detail::arrangeGrid(grid, instance.children() | std::views::transform(
+            [](const NodeInstance& child) -> const Node& { return child.node; }));
+    }
+
+    std::array<detail::GridAxisLayout, 2> measureGrid(const NodeInstance& instance, const Grid& grid, const detail::GridArrangement& arrangement,
                                                      const Style& inherited, std::optional<Vec> extent) const {
-        std::vector<std::optional<Vec>> measurements(grid.children.size());
+        std::vector<std::optional<Vec>> measurements(instance.children().size());
         const auto measure = [&](std::size_t index, std::size_t axis) {
             auto& size = measurements[index];
-            if (!size) size = gridItemSize(*grid.children[index], inherited);
+            if (!size) size = gridItemSize(instance.children()[index], inherited);
             return (*size)[axis];
         };
         return {
@@ -1175,40 +1170,42 @@ private:
         };
     }
 
-    Vec gridItemSize(const Node& node, const Style& inherited) const {
-        const auto position = node.position ? resolveCoordinates(*node.position, scope, node.source) : Vec{};
-        const auto size = node.size ? std::optional{resolveCoordinates(*node.size, scope, node.source)} : std::nullopt;
-        const auto content = size && size->x >= 0 && size->y >= 0 ? Vec{} : intrinsicSize(node, inherited);
+    Vec gridItemSize(const NodeInstance& instance, const Style& inherited) const {
+        const auto& node = instance.node;
+        const auto position = node.position ? resolveCoordinates(*node.position, instance.scope, node.source) : Vec{};
+        const auto size = node.size ? std::optional{resolveCoordinates(*node.size, instance.scope, node.source)} : std::nullopt;
+        const auto content = size && size->x >= 0 && size->y >= 0 ? Vec{} : intrinsicSize(instance, inherited);
         const auto width = size ? (size->x < 0 ? content.x - size->x : size->x) : content.x;
         const auto height = size ? (size->y < 0 ? content.y - size->y : size->y) : content.y;
         return {width + std::abs(position.x), height + std::abs(position.y)};
     }
 
-    Vec intrinsicSize(const Node& node, const Style& inherited) const {
+    Vec intrinsicSize(const NodeInstance& instance, const Style& inherited) const {
+        const auto& node = instance.node;
         if (const auto* image = dynamic_cast<const Image*>(&node))
             return images.get(*image)->size;
         if (const auto* slider = dynamic_cast<const Slider*>(&node))
             return slider->orientation == Slider::Orientation::vertical ? Vec{24, 100} : Vec{100, 24};
         const auto tag = nodeTag(node);
-        const auto visible = isVisible(node, scope, *stylesheet, tag);
+        const auto visible = isVisible(node, instance.scope, *stylesheet, tag);
         detail::ControlState control;
         if (const auto* checkbox = dynamic_cast<const Checkbox*>(&node)) {
-            control.checked = checkedValue(scope, *checkbox, controls);
-            control.disabled = boundBoolean(checkbox->disabled, scope, node.source) || !canCheck(*checkbox, checkboxWritable);
+            control.checked = checkedValue(instance.scope, *checkbox, controls, instance.id);
+            control.disabled = boundBoolean(checkbox->disabled, instance.scope, node.source) || !canCheck(*checkbox, checkboxWritable);
         } else if (const auto* button = dynamic_cast<const Button*>(&node)) {
-            control.disabled = boundBoolean(button->disabled, scope, node.source) || (button->format != Emphasis::none && !writable);
+            control.disabled = boundBoolean(button->disabled, instance.scope, node.source) || (button->format != Emphasis::none && !writable);
         }
         const auto style = detail::resolveStyle(node, tag, inherited, *stylesheet, false, false, false,
-                                                visible, scope, {}, false, control);
+                                                visible, instance.scope, {}, false, control);
         if (const auto* grid = dynamic_cast<const Grid*>(&node)) {
-            const auto [columns, rows] = measureGrid(*grid, detail::arrangeGrid(*grid), style, {});
+            const auto [columns, rows] = measureGrid(instance, *grid, arrangeGrid(instance, *grid), style, {});
             return {columns.extent(), rows.extent()};
         }
-        if (const auto* container = dynamic_cast<const Container*>(&node)) {
+        if (dynamic_cast<const Container*>(&node)) {
             if (dynamic_cast<const Plot*>(&node) || dynamic_cast<const Polyline*>(&node)) return {};
             Vec content{};
-            for (const auto& child : container->children) {
-                const auto size = gridItemSize(*child, style);
+            for (const auto& child : instance.children()) {
+                const auto size = gridItemSize(child, style);
                 content = {std::max(content.x, size.x), std::max(content.y, size.y)};
             }
             return content;
@@ -1222,7 +1219,7 @@ private:
             return Vec{std::max(0.0f, layoutGlyphs(content, chain, size, style.letterSpacing.value_or(0), glyphs)),
                        size * (face.ascender - face.descender)};
         };
-        auto interpolate = [&](std::string_view content) {
+        auto interpolate = [&](std::string_view content, const PropertyValue& scope) {
             std::string label;
             detail::visitTextParts(content, node.source, [&](std::string_view part, bool bound) {
                 if (!bound) label += part;
@@ -1232,19 +1229,24 @@ private:
             });
             return label;
         };
-        if (const auto* text = dynamic_cast<const Text*>(&node))
-            return measure(decodeUtf8(interpolate(text->content)));
+        if (const auto* text = dynamic_cast<const Text*>(&node)) {
+            std::string content;
+            detail::visitBoundText(*text, instance.scope, [&](auto part, const Color*, const auto& scope) {
+                content += interpolate(part, scope);
+            });
+            return measure(decodeUtf8(content));
+        }
         if (const auto* button = dynamic_cast<const Button*>(&node)) {
-            const auto label = measure(singleLine(interpolate(button->label)));
+            const auto label = measure(singleLine(interpolate(button->label, instance.scope)));
             return {label.x + 12, std::max(24.0f, label.y)};
         }
         if (const auto* checkbox = dynamic_cast<const Checkbox*>(&node)) {
-            const auto label = measure(singleLine(interpolate(checkbox->label)));
+            const auto label = measure(singleLine(interpolate(checkbox->label, instance.scope)));
             return {label.x + 24, std::max(24.0f, label.y)};
         }
         if (const auto* input = dynamic_cast<const TextInput*>(&node)) {
             if (input->mode != TextInput::Mode::singleLine) return {160, 80};
-            const auto text = boundText(scope, *input);
+            const auto text = boundText(instance.scope, *input);
             const auto label = measure(text.empty() ? singleLine(input->placeholder) : text);
             return {std::max(40.0f, label.x + 10), std::max(24.0f, label.y)};
         }
@@ -1254,7 +1256,7 @@ private:
     void paint(const Image& image, Box box, const Style& style) {
         const Box clip = state.clip.intersect(box);
         if (clip.empty()) return;
-        hit(image, box);
+        hit(box);
         if (!buildMesh) return;
         if (style.hasBackground()) paintRectangle(box, radiusInBox(style.cornerRadius.value_or(0), box), style);
         const auto& texture = images.get(image);
@@ -1268,22 +1270,22 @@ private:
     void paint(const Text& text, Box box, const Style& style) {
         if (box.empty())
             return;
-        hit(text, box);
+        hit(box);
         auto clip = state.clip.intersect(box);
         if (!buildMesh || clip.empty())
             return;
         if (style.hasBackground()) paintRectangle(box, radiusInBox(style.cornerRadius.value_or(0), box), style);
         if (style.fontSize.value_or(12) <= 0)
             return;
-        if (text.spans.empty()) {
-            paintText(decodeUtf8(interpolateText(text.content, scope, text.source)), style, box, clip);
+        if (text.spans.empty() && text.repeats.empty()) {
+            paintText(decodeUtf8(interpolateText(text.content, current->scope, text.source)), style, box, clip);
             return;
         }
         std::u32string content;
         std::vector<TextPaintSpan> spans;
-        detail::visitTextColors(text, [&](std::string_view part, const Color* color) {
+        detail::visitBoundText(text, current->scope, [&](std::string_view part, const Color* color, const PropertyValue& local) {
             const auto start = content.size();
-            content += decodeUtf8(interpolateText(part, scope, text.source));
+            content += decodeUtf8(interpolateText(part, local, text.source));
             if (color && content.size() > start)
                 spans.push_back({start, content.size(), Paint(*color)});
         });
@@ -1297,9 +1299,9 @@ private:
         if (clip.empty())
             return;
         auto radius = radiusInBox(style.cornerRadius.value_or(4), box);
-        auto id = hit(input, box, radius);
+        auto id = hit(box, radius);
         auto* field = id == noParent ? nullptr : &hits[id];
-        const bool focused = field && input.id() == editor.field;
+        const bool focused = field && current->id == editor.field;
         if (buildMesh) {
             if (!style.hasBackground())
                 style.background = Color{1, 1, 1, 1};
@@ -1311,7 +1313,7 @@ private:
         box.start.x += inset;
         box.end.x -= inset;
         clip = clip.intersect(box);
-        auto content = boundText(scope, input);
+        auto content = boundText(current->scope, input);
         if (input.mode != TextInput::Mode::singleLine) {
             const float verticalInset = std::min(4.0f, (box.end.y - box.start.y) / 4);
             box.start.y += verticalInset;
@@ -1334,12 +1336,12 @@ private:
                        Box box, Box clip, Hit* field) {
         const float size = style.fontSize.value_or(12);
         if (!(size > 0) || clip.empty()) return;
-        const bool focused = field && writable && editor.field == input.id();
+        const bool focused = field && writable && editor.field == current->id;
         if (focused) editor.clamp(content.size());
         const bool markdown = input.mode == TextInput::Mode::markdown;
         // A binding can change the text or its source offsets between input frames.
         needsFreshInputLayout |= markdown;
-        const bool hideMarks = markdown && boundBoolean(input.hideMarks, scope, input.source);
+        const bool hideMarks = markdown && boundBoolean(input.hideMarks, current->scope, input.source);
         detail::MarkdownOffsets offsets;
         const auto emphasis = markdown && (buildMesh || hideMarks)
             ? detail::markdownStyles(content, hideMarks ? &offsets : nullptr, editor.caret,
@@ -1384,7 +1386,7 @@ private:
             lines, caret - size_t(editor.upstream && caret > 0), {}, &decltype(lines)::value_type::first)
             - lines.begin() - 1) : 0;
         const float limit = std::max(0.0f, lines.size() * lineHeight - extent.y);
-        float& scroll = controls.scrollOffsets[input.id()].y;
+        float& scroll = controls.scrollOffsets[current->id].y;
         if (focused && editor.revealCaret) {
             const float top = caretRow * lineHeight;
             scroll = std::clamp(scroll, std::min(top, top + lineHeight - extent.y), top);
@@ -1448,9 +1450,9 @@ private:
         const bool vertical = slider.orientation == Slider::Orientation::vertical;
         const auto range = vertical ? detail::SliderRange{box.end.y - radius, box.start.y + radius}
                                     : detail::SliderRange{box.start.x + radius, box.end.x - radius};
-        const auto position = range.position(sliderValue(scope, slider, controls));
+        const auto position = range.position(sliderValue(current->scope, slider, controls, current->id));
         const auto thumb = vertical ? Vec{center.x, position} : Vec{position, center.y};
-        const auto id = hit(slider, box);
+        const auto id = hit(box);
         if (id != noParent && canMove(slider, sliderWritable))
             hits[id].slider = SliderHit{range, thumb, radius, vertical};
         if (!buildMesh) return;
@@ -1466,7 +1468,7 @@ private:
         accent.background = style.color.value_or(Color{0.39f, 0.65f, 0.93f, 1});
         if (!track.empty()) paintRectangle(track, radiusInBox(style.cornerRadius.value_or(halfTrack), track), style);
         if (!fill.empty()) paintRectangle(fill, radiusInBox(style.cornerRadius.value_or(halfTrack), fill), accent);
-        if (editor.field == slider.id()) accent.border = Border{1, {1, 1, 1, 0.9f}};
+        if (editor.field == current->id) accent.border = Border{1, {1, 1, 1, 0.9f}};
         const Vec extent{radius, radius};
         paintRectangle({thumb - extent, thumb + extent}, radius, accent);
     }
@@ -1475,16 +1477,16 @@ private:
         const auto clip = state.clip.intersect(box);
         if (clip.empty()) return;
         const auto radius = radiusInBox(style.cornerRadius.value_or(4), box);
-        const auto id = hit(button, box, radius);
+        const auto id = hit(box, radius);
         if (id != noParent) hits[id].action = !control.disabled;
         if (!buildMesh) return;
         if (!style.hasBackground())
             style.background = control.disabled ? Color{0.34f, 0.38f, 0.44f, 1}
-                : hovered(button) && pressed == button.id() ? Color{0.13f, 0.32f, 0.53f, 1}
-                : hovered(button) ? Color{0.25f, 0.47f, 0.72f, 1} : Color{0.19f, 0.38f, 0.63f, 1};
+                : hovered() && pressed == current->id ? Color{0.13f, 0.32f, 0.53f, 1}
+                : hovered() ? Color{0.25f, 0.47f, 0.72f, 1} : Color{0.19f, 0.38f, 0.63f, 1};
         if (!style.color) style.color = Color{1, 1, 1, 1};
         if (!style.textAlign) style.textAlign = TextAlign::center;
-        focusBorder(style, button);
+        focusBorder(style);
         paintRectangle(box, radius, style);
         box.start.x += 6;
         box.end.x -= 6;
@@ -1494,7 +1496,7 @@ private:
     void paint(const Checkbox& checkbox, Box box, Style style, detail::ControlState control) {
         const auto clip = state.clip.intersect(box);
         if (clip.empty()) return;
-        const auto id = hit(checkbox, box);
+        const auto id = hit(box);
         if (id != noParent) hits[id].action = !control.disabled;
         if (!buildMesh) return;
         const auto size = box.end - box.start;
@@ -1504,7 +1506,7 @@ private:
         if (!style.hasBackground())
             style.background = control.disabled ? Color{0.34f, 0.38f, 0.44f, 1}
                 : control.checked ? Color{0.19f, 0.38f, 0.63f, 1} : Color{0.21f, 0.26f, 0.33f, 1};
-        focusBorder(style, checkbox);
+        focusBorder(style);
         if (!style.border && !control.checked) style.border = Border{1, {0.47f, 0.52f, 0.59f, 1}};
         paintRectangle(square, radiusInBox(style.cornerRadius.value_or(3), square), style);
         if (control.checked) {
@@ -1523,33 +1525,33 @@ private:
         const auto size = box.end - box.start;
         auto contentSize = size;
         if (panel.contentSize) {
-            const auto extent = resolveCoordinates(*panel.contentSize, scope, panel.source);
+            const auto extent = resolveCoordinates(*panel.contentSize, current->scope, panel.source);
             if (extent.x < 0 || extent.y < 0) fail(panel.source, "content-size cannot be negative");
             contentSize = {std::max(size.x, extent.x), std::max(size.y, extent.y)};
         } else {
-            for (const auto& child : panel.children) {
-                if (!isVisible(*child, scope, *stylesheet)) continue;
-                const auto childBox = bounds(*child, box);
+            for (const auto& child : current->children()) {
+                if (!isVisible(child.node, child.scope, *stylesheet)) continue;
+                const auto childBox = bounds(child, box);
                 if (childBox.empty()) continue;
                 const auto extent = childBox.end - box.start;
                 contentSize = {std::max(contentSize.x, extent.x), std::max(contentSize.y, extent.y)};
             }
         }
         Vec offset{};
-        if (auto found = controls.scrollOffsets.find(panel.id()); found != controls.scrollOffsets.end()) {
+        if (auto found = controls.scrollOffsets.find(current->id); found != controls.scrollOffsets.end()) {
             const auto limit = contentSize - size;
             offset = found->second = {std::clamp(found->second.x, 0.0f, limit.x), std::clamp(found->second.y, 0.0f, limit.y)};
         }
         const auto scroll = scrollGeometry(box, contentSize, offset);
         const auto radius = radiusInBox(style.cornerRadius.value_or(0), box);
-        const auto id = hit(panel, box);
+        const auto id = hit(box);
         if (id != noParent && (scroll.limit.x > 0 || scroll.limit.y > 0)) hits[id].scroll = scroll;
         if (buildMesh) {
-            focusBorder(style, panel);
+            focusBorder(style);
             paintRectangle(box, radius, style);
         }
         auto previous = std::exchange(state, {{box.start - offset, box.start + contentSize - offset}, clip, style, id});
-        children(panel);
+        children();
         if (buildMesh) {
             Style track, thumb;
             track.background = Color{0.14f, 0.18f, 0.23f, 0.8f};
@@ -1563,40 +1565,31 @@ private:
         state = std::move(previous);
     }
 
-    void focusBorder(Style& style, const Node& node) const {
-        if (editor.field == node.id() && !style.border)
+    void focusBorder(Style& style) const {
+        if (editor.field == current->id && !style.border)
             style.border = Border{1, {0.63f, 0.81f, 1, 1}};
     }
 
     void paintCaption(std::string_view label, const SourceLocation& source, const Style& style, Box box, Box clip,
                       Emphasis emphasis = Emphasis::none) {
         if (!label.empty() && !box.empty())
-            paintText(singleLine(interpolateText(label, scope, source)), style, box, clip.intersect(box), nullptr, {}, emphasis);
+            paintText(singleLine(interpolateText(label, current->scope, source)), style, box, clip.intersect(box), nullptr, {}, emphasis);
     }
 
     void paint(const Polyline& line, Box box, const Style& style) {
-        hit(line, box);
+        hit(box);
         if (!buildMesh)
             return;
         std::vector<Vec> points;
-        for (const auto& child : line.children) {
-            const auto* point = dynamic_cast<const Point*>(child.get());
+        for (const auto& child : current->children()) {
+            const auto* point = dynamic_cast<const Point*>(&child.node);
             if (!point || !point->position)
-                fail(child->source, "a polyline requires points with positions");
-            auto emit = [&](const PropertyValue& item) {
-                if (isVisible(*point, item, *stylesheet, "point")) {
-                    const auto [x, y] = resolveCoordinates(*point->position, item, point->source);
-                    points.push_back({detail::edgePosition(box.start.x, box.end.x, x),
-                                      detail::edgePosition(box.start.y, box.end.y, y)});
-                }
-            };
-            if (point->listBinding.empty())
-                emit(scope);
-            else
-                evaluate(scope, point->listBinding, point->source, [&](const auto& list) {
-                    for (const auto& item : list.elements())
-                        emit(item);
-                });
+                fail(child.node.source, "a polyline requires points with positions");
+            if (isVisible(*point, child.scope, *stylesheet, "point")) {
+                const auto [x, y] = resolveCoordinates(*point->position, child.scope, point->source);
+                points.push_back({detail::edgePosition(box.start.x, box.end.x, x),
+                                  detail::edgePosition(box.start.y, box.end.y, y)});
+            }
         }
         points.erase(std::unique(points.begin(), points.end()), points.end());
         auto fill = backgroundPaint(style, box);
@@ -1633,9 +1626,10 @@ private:
         float distance = std::numeric_limits<float>::infinity();
     };
 
-    PlotAxisStyle plotAxisStyle(const PlotAxis* axis, const Style& inherited, std::string_view title) const {
-        const bool shown = !axis || isVisible(*axis, scope, *stylesheet, "axis");
-        auto style = axis ? detail::resolveStyle(*axis, "axis", inherited, *stylesheet, false, false, false, shown, scope)
+    PlotAxisStyle plotAxisStyle(const NodeInstance* instance, const Style& inherited, std::string_view title) const {
+        const auto* axis = instance ? static_cast<const PlotAxis*>(&instance->node) : nullptr;
+        const bool shown = !axis || isVisible(*axis, instance->scope, *stylesheet, "axis");
+        auto style = axis ? detail::resolveStyle(*axis, "axis", inherited, *stylesheet, false, false, false, shown, instance->scope)
                           : detail::inheritedStyle(inherited);
         if (axis && axis->label)
             title = *axis->label;
@@ -1644,7 +1638,8 @@ private:
     }
 
     PlotAxisLayout layoutPlotAxis(PlotScale scale, const PlotAxisStyle& axis,
-                                  const PlotAxis* declaration) const {
+                                  const NodeInstance* instance) const {
+        const auto* declaration = instance ? static_cast<const PlotAxis*>(&instance->node) : nullptr;
         PlotAxisLayout result{std::move(scale)};
         if (axis.fontSize <= 0)
             return result;
@@ -1676,7 +1671,7 @@ private:
             if (declaration && declaration->formatter)
                 return declaration->formatter(static_cast<double>(tick.value));
             if (declaration && !declaration->formatterBinding.empty())
-                return evaluate(scope, declaration->formatterBinding, declaration->source, [&](const auto& value) {
+                return evaluate(instance->scope, declaration->formatterBinding, declaration->source, [&](const auto& value) {
                     return value.formatNumber(static_cast<double>(tick.value));
                 });
             return tick.label;
@@ -1696,7 +1691,7 @@ private:
         {0.58f, 0.42f, 0.78f, 1}, {0.76f, 0.57f, 0.15f, 1}, {0.20f, 0.62f, 0.68f, 1}
     }};
 
-    void paintPie(const PlotContent& content, const PlotData& data, Box box, Box clip, Style inherited, bool hovered) {
+    void paintPie(const PlotContent& content, Box box, Box clip, Style inherited, bool hovered) {
         const auto size = box.end - box.start;
         const auto radius = std::min(size.x, size.y) * 0.5f;
         if (radius <= 0) return;
@@ -1727,7 +1722,7 @@ private:
                 inherited.color = palette[index % palette.size()];
                 const auto selector = layer.name.empty() ? sample.category : layer.name;
                 auto style = detail::resolveStyle(series, "pie", inherited, *stylesheet, false, false, false,
-                                                  true, scope, selector);
+                                                  true, layer.instance.scope, selector);
                 if (!style.hasBackground()) style.background = style.color;
                 const Vec extent{outer, outer};
                 const auto fill = backgroundPaint(style, {center - extent, center + extent});
@@ -1753,57 +1748,82 @@ private:
             }
         }
         mesh.opacity = parentOpacity;
-        if (tooltip.layer) paintPlotTooltip(tooltip, data.rows[tooltip.sample->row], box, clip, inherited);
+        if (tooltip.layer) paintPlotTooltip(tooltip, tooltip.layer->data.rows[tooltip.sample->row], box, clip, inherited);
     }
 
     void paint(const Plot& plot, Box box, const Style& style) {
         auto clip = state.clip.intersect(box);
         if (clip.empty())
             return;
-        hit(plot, box);
+        hit(box);
         if (!buildMesh)
             return;
         paintRectangle(box, radiusInBox(style.cornerRadius.value_or(0), box), style);
 
-        PlotData data{evaluate(scope, plot.dataBinding, plot.source, [](const auto& value) {
+        PlotData data{evaluate(current->scope, plot.dataBinding, plot.source, [](const auto& value) {
             return value ? value.elements() : std::vector<PropertyValue>{};
         }), {}};
-        const auto content = collectPlot(plot, data, scope, *stylesheet);
+        const auto content = collectPlot(plot, data, *current, *stylesheet);
         const bool hovered = interactive && clip.contains(pointer) &&
-                             std::ranges::find(hover, plot.id()) != hover.end();
+                             std::ranges::find(hover, current->id) != hover.end();
         if (content.pie) {
-            paintPie(content, data, box, clip, style, hovered);
+            paintPie(content, box, clip, style, hovered);
             return;
         }
-        const auto xAxis = plotAxisStyle(content.axes[0], style, "X");
-        const auto yAxis = plotAxisStyle(content.axes[1], style, "Y");
-        const auto size = box.end - box.start;
-        auto scale = [&](std::size_t dimension, float length, float spacing) {
-            if (content.categoryAxis == dimension)
-                return PlotScale(content.categories, dimension == 1);
-            return PlotScale(content.domain[dimension], static_cast<int>(std::clamp(length / spacing, 2.0f, 8.0f)));
+        struct AxisCopy { PlotAxisStyle style; PlotAxisLayout layout; };
+        struct AxisGroup {
+            std::vector<AxisCopy> copies;
+            bool visible = false;
+            Vec largestTick{};
+            float titleHeight = 0, firstHalf = 0, lastHalf = 0;
         };
-        const auto y = layoutPlotAxis(scale(1, size.y, std::max(32.0f, yAxis.fontSize * 2.5f)), yAxis, content.axes[1]);
-        const auto x = layoutPlotAxis(scale(0, size.x - y.largestTick.x,
-                                           std::max(52.0f, xAxis.fontSize * 3.5f)), xAxis, content.axes[0]);
-        const auto firstHalf = x.ticks.empty() ? 0.0f : x.ticks.front().size.x / 2;
-        const auto lastHalf = x.ticks.empty() ? 0.0f : x.ticks.back().size.x / 2;
+        auto axes = [&](std::size_t dimension, float length) {
+            AxisGroup group;
+            auto declarations = content.axes[dimension];
+            if (declarations.empty()) declarations.push_back(nullptr);
+            std::vector<PlotAxisStyle> styles;
+            float fontSize = 0;
+            for (const auto* declaration : declarations) {
+                auto& axis = styles.emplace_back(plotAxisStyle(declaration, style, dimension ? "Y" : "X"));
+                fontSize = std::max(fontSize, axis.fontSize);
+            }
+            const auto spacing = dimension ? std::max(32.0f, fontSize * 2.5f) : std::max(52.0f, fontSize * 3.5f);
+            const auto scale = content.categoryAxis == dimension ? PlotScale(content.categories, dimension == 1)
+                : PlotScale(content.domain[dimension], static_cast<int>(std::clamp(length / spacing, 2.0f, 8.0f)));
+            for (std::size_t i = 0; i < declarations.size(); ++i) {
+                auto& axis = styles[i];
+                auto layout = layoutPlotAxis(scale, axis, declarations[i]);
+                group.visible |= axis.visible;
+                group.largestTick.x = std::max(group.largestTick.x, layout.largestTick.x);
+                group.largestTick.y = std::max(group.largestTick.y, layout.largestTick.y);
+                group.titleHeight = std::max(group.titleHeight, layout.title.size.y);
+                if (!layout.ticks.empty()) {
+                    group.firstHalf = std::max(group.firstHalf, layout.ticks.front().size.x / 2);
+                    group.lastHalf = std::max(group.lastHalf, layout.ticks.back().size.x / 2);
+                }
+                group.copies.push_back({std::move(axis), std::move(layout)});
+            }
+            return group;
+        };
+        const auto size = box.end - box.start;
+        const auto y = axes(1, size.y);
+        const auto x = axes(0, size.x - y.largestTick.x);
         const auto yHalf = y.largestTick.y / 2;
-        const auto yGutter = yAxis.visible ? tickLength + (y.largestTick.x > 0 ? y.largestTick.x + labelGap : 0) : 0;
+        const auto yGutter = y.visible ? tickLength + (y.largestTick.x > 0 ? y.largestTick.x + labelGap : 0) : 0;
         const auto xLabelOffset = std::max(tickLength, yHalf) + labelGap;
         const auto xTitleOffset = xLabelOffset + (x.largestTick.y > 0 ? x.largestTick.y + labelGap : 0);
-        const auto bottomInset = x.title.size.y > 0 ? xTitleOffset + x.title.size.y
+        const auto bottomInset = x.titleHeight > 0 ? xTitleOffset + x.titleHeight
             : x.largestTick.y > 0 ? xLabelOffset + x.largestTick.y
-            : std::max(yHalf, xAxis.visible ? tickLength : 0.0f);
-        const Box graph{{box.start.x + plotPadding + std::max(yGutter, firstHalf),
-                         box.start.y + plotPadding + yHalf + (y.title.size.y > 0 ? y.title.size.y + labelGap : 0)},
-                        {box.end.x - plotPadding - lastHalf, box.end.y - plotPadding - bottomInset}};
+            : std::max(yHalf, x.visible ? tickLength : 0.0f);
+        const Box graph{{box.start.x + plotPadding + std::max(yGutter, x.firstHalf),
+                         box.start.y + plotPadding + yHalf + (y.titleHeight > 0 ? y.titleHeight + labelGap : 0)},
+                        {box.end.x - plotPadding - x.lastHalf, box.end.y - plotPadding - bottomInset}};
         if (graph.empty())
             return;
 
         auto graphClip = clip.intersect(graph);
-        paintPlotAxis(box, graph, clip, x, xAxis, xLabelOffset, xTitleOffset, false);
-        paintPlotAxis(box, graph, clip, y, yAxis, 0, 0, true);
+        for (const auto& axis : x.copies) paintPlotAxis(box, graph, clip, axis.layout, axis.style, xLabelOffset, xTitleOffset, false);
+        for (const auto& axis : y.copies) paintPlotAxis(box, graph, clip, axis.layout, axis.style, 0, 0, true);
         if (graphClip.empty())
             return;
 
@@ -1813,10 +1833,10 @@ private:
         const auto laneWidth = content.lanes && !content.categories.empty()
             ? 0.8f * span / content.categories.size() / content.lanes : 0.0f;
         for (const auto& layer : content.layers)
-            paintPlotSeries(layer, style, {x.scale, y.scale, graph, graphClip, clip, measure, laneWidth, content.lanes},
+            paintPlotSeries(layer, style, {x.copies.front().layout.scale, y.copies.front().layout.scale, graph, graphClip, clip, measure, laneWidth, content.lanes},
                             hovered, tooltip);
         if (tooltip.layer)
-            paintPlotTooltip(tooltip, data.rows[tooltip.sample->row], box, clip, style);
+            paintPlotTooltip(tooltip, tooltip.layer->data.rows[tooltip.sample->row], box, clip, style);
     }
 
     void paintPlotAxis(Box plot, Box graph, Box clip, const PlotAxisLayout& layout, const PlotAxisStyle& axis,
@@ -1919,7 +1939,7 @@ private:
         const auto tag = seriesTag(kind);
         auto resolve = [&](bool negative) {
             auto style = detail::resolveStyle(series, tag, inherited, *stylesheet, false, false, false, true,
-                                              scope, layer.name, negative);
+                                              layer.instance.scope, layer.name, negative);
             if (!style.hasBackground()) {
                 if (kind != Kind::area) style.background = style.color;
                 else {
@@ -2091,7 +2111,7 @@ private:
     };
     const Fonts& fonts;
     ImageCache& images;
-    const PropertyValue& scope;
+    const NodeInstance* current;
     const Transform& transform;
     const HoverPath& hover;
     Vec pointer;
@@ -2108,14 +2128,14 @@ private:
     const std::vector<StyleRule>* stylesheet;
     State state{};
 
-    std::optional<Appearance> appearance(const Node& node, const Style& style, bool visible) {
+    std::optional<Appearance> appearance(const Style& style, bool visible) {
         const Appearance target{std::clamp(style.opacity.value_or(1), 0.0f, 1.0f),
                                 style.translation.value_or(std::array<float, 2>{})};
         const auto duration = std::max(0.0f, style.transitionDuration.value_or(0));
-        auto found = previous.find(node.id());
+        auto found = previous.find(current->id);
         auto transition = found == previous.end() ? VisibilityTransition{visible, target, target} : found->second;
         transition.retarget(visible, target, duration, now);
-        transitions.insert_or_assign(node.id(), transition);
+        transitions.insert_or_assign(current->id, transition);
         if (transition.painting(now))
             return transition.sample(now);
         return {};
@@ -2123,19 +2143,19 @@ private:
 
     template <typename T>
     void element(const T& node, std::string_view tag) {
-        const bool visible = isVisible(node, scope, *stylesheet, tag);
+        const bool visible = isVisible(node, current->scope, *stylesheet, tag);
         detail::ControlState control;
         if constexpr (std::same_as<T, Button>)
-            control.disabled = boundBoolean(node.disabled, scope, node.source) || (node.format != Emphasis::none && !writable);
+            control.disabled = boundBoolean(node.disabled, current->scope, node.source) || (node.format != Emphasis::none && !writable);
         if constexpr (std::same_as<T, Checkbox>) {
-            control.checked = checkedValue(scope, node, controls);
-            control.disabled = boundBoolean(node.disabled, scope, node.source) || !canCheck(node, checkboxWritable);
+            control.checked = checkedValue(current->scope, node, controls, current->id);
+            control.disabled = boundBoolean(node.disabled, current->scope, node.source) || !canCheck(node, checkboxWritable);
         }
         auto style = styleFor(node, tag, visible, control);
-        auto value = appearance(node, style, visible);
+        auto value = appearance(style, visible);
         if (!value)
             return;
-        auto box = bounds(node, state.bounds);
+        auto box = bounds(*current, state.bounds);
         if (box.start.x > box.end.x || box.start.y > box.end.y)
             return;
         const auto [x, y] = value->translation;
@@ -2266,37 +2286,44 @@ private:
         drawShadows(true);
     }
 
-    void children(const Container& container) {
-        if (!state.clip.empty())
-            for (const auto& child : container.children)
-                child->accept(*this);
+    void visitChild(const NodeInstance& child) {
+        const auto previous = std::exchange(current, &child);
+        child.node.accept(*this);
+        current = previous;
     }
 
-    Box bounds(const Node& node, Box parent) const {
-        const auto [x, y] = node.position ? resolveCoordinates(*node.position, scope, node.source) : Vec{};
-        const auto size = node.size ? std::optional{resolveCoordinates(*node.size, scope, node.source)} : std::nullopt;
+    void children() {
+        if (!state.clip.empty())
+            for (const auto& child : current->children())
+                visitChild(child);
+    }
+
+    static Box bounds(const NodeInstance& instance, Box parent) {
+        const Node& node = instance.node;
+        const auto [x, y] = node.position ? resolveCoordinates(*node.position, instance.scope, node.source) : Vec{};
+        const auto size = node.size ? std::optional{resolveCoordinates(*node.size, instance.scope, node.source)} : std::nullopt;
         const auto [start, end] = parent;
         const auto [left, right] = detail::layoutSpan(start.x, end.x, x, size ? std::optional{size->x} : std::nullopt);
         const auto [top, bottom] = detail::layoutSpan(start.y, end.y, y, size ? std::optional{size->y} : std::nullopt);
         return {{left, top}, {right, bottom}};
     }
 
-    bool hovered(const Node& node) const {
-        return std::ranges::find(hover, node.id()) != hover.end();
+    bool hovered() const {
+        return std::ranges::find(hover, current->id) != hover.end();
     }
 
     Style styleFor(const Node& node, std::string_view tag, bool visible, detail::ControlState control = {}) const {
         const bool enabled = interactive && visible;
-        return detail::resolveStyle(node, tag, state.style, *stylesheet, enabled && hovered(node),
-                                    enabled && node.id() == pressed && !control.disabled,
-                                    enabled && node.id() == editor.field && !control.disabled,
-                                    visible, scope, {}, false, control);
+        return detail::resolveStyle(node, tag, state.style, *stylesheet, enabled && hovered(),
+                                    enabled && current->id == pressed && !control.disabled,
+                                    enabled && current->id == editor.field && !control.disabled,
+                                    visible, current->scope, {}, false, control);
     }
 
-    std::size_t hit(const Node& node, Box bounds, float radius = 0) {
+    std::size_t hit(Box bounds, float radius = 0) {
         if (!interactive)
             return noParent;
-        hits.push_back({node.id(), state.parent, bounds, state.clip, radius});
+        hits.push_back({current->id, state.parent, bounds, state.clip, radius});
         return hits.size() - 1;
     }
 };
@@ -2337,6 +2364,15 @@ struct CanvasRenderer::Impl {
     };
 
     const Canvas& canvas;
+    detail::CanvasInstances instances;
+
+    const Node* visibleNode(std::uint64_t id) const {
+        const auto* instance = instances.find(id);
+        for (auto* item = instance; item; item = item->parent)
+            if (!isVisible(item->node, item->scope, instances.canvas().stylesheet)) return nullptr;
+        return instance ? &instance->node : nullptr;
+    }
+
     std::unique_ptr<ResourceGroup> resources;
     Fonts fonts;
     ImageCache images{*resources};
@@ -2460,18 +2496,19 @@ struct CanvasRenderer::Impl {
             editor = {};
     }
 
-    void moveSlider(const Slider& slider, float value, const PropertyValue& scope,
+    void moveSlider(const Slider& slider, float value, const NodeInstance& instance,
                     const InputBindings& bindings, bool dragging = false) {
         const auto previous = dragging && lastSliderMove
-            ? *lastSliderMove : sliderValue(scope, slider, controls);
+            ? *lastSliderMove : sliderValue(instance.scope, slider, controls, instance.id);
         if (value == previous) return;
-        const auto id = slider.id();
+        const auto id = instance.id;
         const auto source = slider.source;
         const auto setting = slider.value;
         const auto name = slider.onChange;
         ValueHandler callback;
         if (!name.empty()) {
-            if (bindings.change) callback = bindings.change(name);
+            if (bindings.change) callback = bindings.change(instance.prefix + name);
+            if (!callback && !instance.prefix.empty()) callback = instance.scope.valueHandler(name);
             if (!callback) fail(source, "missing move event handler '" + name + "'");
         }
         if (const auto* initial = std::get_if<float>(&setting)) {
@@ -2479,7 +2516,7 @@ struct CanvasRenderer::Impl {
         } else if (bindings.number) {
             const auto& path = std::get<std::string>(setting);
             try {
-                bindings.number(path, value);
+                bindings.number(instance.prefix + path, value);
             } catch (const std::exception& error) {
                 fail(source, "writing binding '" + path + "': " + error.what());
             }
@@ -2492,16 +2529,16 @@ struct CanvasRenderer::Impl {
         }
     }
 
-    void dragSlider(Vec at, const PropertyValue& scope, const InputBindings& bindings) {
+    void dragSlider(Vec at, const InputBindings& bindings) {
         const auto hit = std::ranges::find(hits, captured, &Hit::id);
         if (hit == hits.end() || !hit->slider) return;
-        const auto* slider = dynamic_cast<const Slider*>(findVisibleNode(canvas, captured, scope));
+        const auto* slider = dynamic_cast<const Slider*>(visibleNode(captured));
         const auto& control = *hit->slider;
         const auto position = control.coordinate(at);
         if (slider && canMove(*slider, bool(bindings.number)) && control.range.zero != control.range.one &&
             position != dragPosition) {
             dragPosition = position;
-            moveSlider(*slider, control.range.value(position - sliderGrab), scope, bindings, true);
+            moveSlider(*slider, control.range.value(position - sliderGrab), *instances.find(captured), bindings, true);
         }
     }
 
@@ -2513,39 +2550,41 @@ struct CanvasRenderer::Impl {
         return false;
     }
 
-    void activate(const Node& node, const PropertyValue& scope, const InputBindings& bindings) {
+    void activate(const Node& node, const NodeInstance& instance, const InputBindings& bindings) {
         const auto* checkbox = dynamic_cast<const Checkbox*>(&node);
-        if ((checkbox || dynamic_cast<const Button*>(&node)) && !actionEnabled(node, scope, bindings))
+        if ((checkbox || dynamic_cast<const Button*>(&node)) && !actionEnabled(node, instance.scope, bindings))
             return;
         const auto source = node.source;
-        const auto name = node.onClick;
+        const auto name = node.onClick.empty() ? std::string{} : instance.prefix + node.onClick;
+        const auto clickName = node.onClick;
         if (const auto* button = dynamic_cast<const Button*>(&node); button && button->format != Emphasis::none) {
             for (const auto& target : hits) {
                 if (target.rows.empty()) continue;
-                const auto* input = dynamic_cast<const TextInput*>(findVisibleNode(canvas, target.id, scope));
-                if (!input || input->mode != TextInput::Mode::markdown || input->valueBinding != button->targetBinding)
+                const auto* input = dynamic_cast<const TextInput*>(visibleNode(target.id));
+                if (!input || input->mode != TextInput::Mode::markdown || instances.find(target.id)->prefix + input->valueBinding != instance.prefix + button->targetBinding)
                     continue;
-                auto value = boundText(scope, *input);
+                auto value = boundText(instances.find(target.id)->scope, *input);
                 editor = lastTextArea.field == target.id ? lastTextArea : TextEditor{.field = target.id};
                 detail::toggleEmphasis(editor, value, button->format);
-                writeText(*input, value, bindings);
+                writeText(*input, *instances.find(target.id), value, bindings);
                 break;
             }
         }
         if (checkbox) {
-            const auto value = !checkedValue(scope, *checkbox, controls);
+            const auto value = !checkedValue(instance.scope, *checkbox, controls, instance.id);
             const auto checked = checkbox->checked;
             CheckHandler callback;
             if (!checkbox->onChange.empty()) {
-                if (bindings.check) callback = bindings.check(checkbox->onChange);
+                if (bindings.check) callback = bindings.check(instance.prefix + checkbox->onChange);
+                if (!callback && !instance.prefix.empty()) callback = instance.scope.booleanHandler(checkbox->onChange);
                 if (!callback) fail(source, "missing checkbox change handler '" + checkbox->onChange + "'");
             }
             if (const auto* initial = std::get_if<bool>(&checked))
-                controls.checkboxes.insert_or_assign(node.id(), EditedValue{*initial, value});
+                controls.checkboxes.insert_or_assign(instance.id, EditedValue{*initial, value});
             else if (bindings.boolean) {
                 const auto& path = std::get<std::string>(checked);
                 try {
-                    bindings.boolean(path, value);
+                    bindings.boolean(instance.prefix + path, value);
                 } catch (const std::exception& error) {
                     fail(source, "writing binding '" + path + "': " + error.what());
                 }
@@ -2555,6 +2594,7 @@ struct CanvasRenderer::Impl {
         }
         if (!name.empty()) {
             auto callback = bindings.click ? bindings.click(name) : EventHandler{};
+            if (!callback && !instance.prefix.empty()) callback = instance.scope.clickHandler(clickName);
             if (!callback) fail(source, "missing event handler '" + name + "'");
             callback();
             inputLayoutChanged = true;
@@ -2571,12 +2611,12 @@ struct CanvasRenderer::Impl {
         return offset - scroll.offset;
     }
 
-    void wheel(const ScrollEvent& event, const Transform& transform, const PropertyValue& scope) {
+    void wheel(const ScrollEvent& event, const Transform& transform) {
         constexpr float step = 36;
         Vec delta{static_cast<float>(event.delta.x) * -step, static_cast<float>(event.delta.y) * -step};
         const auto at = transform.fromWindow(event.position);
         auto* hit = findHit(hits, at, [&](const Hit& candidate) {
-            return findVisibleNode(canvas, candidate.id, scope) != nullptr;
+            return visibleNode(candidate.id) != nullptr;
         });
         for (; hit && delta != Vec{}; hit = parentOf(hits, *hit)) {
             if (hit->scroll && hit->contains(at))
@@ -2631,8 +2671,8 @@ struct CanvasRenderer::Impl {
         editor.upstream = column == row->end() && row->start < column;
     }
 
-    void pointer(PointerEvent event, const Transform& transform, const PropertyValue& scope,
-                 const InputBindings& bindings) {
+    void pointer(PointerEvent event, const Transform& transform,
+                 const InputBindings& bindings, const auto& updateHits) {
         using Type = PointerEvent::Type;
         if (event.type == Type::cancel) {
             captured = 0;
@@ -2648,7 +2688,7 @@ struct CanvasRenderer::Impl {
                      hit != hits.end() && !hit->rows.empty() && editor.field == captured) {
                 placeTextCaret(*hit, at, true);
                 inputLayoutChanged = true;
-            } else dragSlider(at, scope, bindings);
+            } else dragSlider(at, bindings);
             return;
         }
         if (event.type == Type::press) {
@@ -2658,7 +2698,7 @@ struct CanvasRenderer::Impl {
             lastSliderMove.reset();
             scrollDrag.reset();
             const auto* target = transform.visible.contains(at) ? findHit(hits, at, [&](const Hit& hit) {
-                return findVisibleNode(canvas, hit.id, scope) != nullptr;
+                return visibleNode(hit.id) != nullptr;
             }) : nullptr;
             if (startScrollDrag(target, at)) return;
             if (target && target->slider) {
@@ -2670,7 +2710,7 @@ struct CanvasRenderer::Impl {
                     sliderGrab = control.coordinate(delta);
                     dragPosition = control.coordinate(at);
                 } else {
-                    dragSlider(at, scope, bindings);
+                    dragSlider(at, bindings);
                 }
                 return;
             }
@@ -2688,8 +2728,8 @@ struct CanvasRenderer::Impl {
                 return;
             }
             if (target && target->action) {
-                const auto* node = findVisibleNode(canvas, target->id, scope);
-                if (node && actionEnabled(*node, scope, bindings)) {
+                const auto* node = visibleNode(target->id);
+                if (node && actionEnabled(*node, instances.find(target->id)->scope, bindings)) {
                     focus(*target, 0);
                     captured = target->id;
                 } else {
@@ -2699,7 +2739,7 @@ struct CanvasRenderer::Impl {
             }
             editor = {};
             for (auto* hit = target; hit; hit = parentOf(hits, *hit)) {
-                auto* node = findVisibleNode(canvas, hit->id, scope);
+                auto* node = visibleNode(hit->id);
                 if (dynamic_cast<const Button*>(node) || dynamic_cast<const Checkbox*>(node))
                     return;
                 if (hit->scroll && !editor.field) focus(*hit, 0);
@@ -2717,21 +2757,22 @@ struct CanvasRenderer::Impl {
             captured = 0;
             return;
         }
-        dragSlider(at, scope, bindings);
+        dragSlider(at, bindings);
+        updateHits();
         lastSliderMove.reset();
         const auto id = std::exchange(captured, 0);
         if (!transform.visible.contains(at) || !containsHit(hits, id, at))
             return;
-        const auto* node = findVisibleNode(canvas, id, scope);
-        if (node) activate(*node, scope, bindings);
+        const auto* node = visibleNode(id);
+        if (node) activate(*node, *instances.find(id), bindings);
     }
 
-    void tab(bool reverse, const PropertyValue& scope, const InputBindings& bindings) {
+    void tab(bool reverse, const InputBindings& bindings) {
         std::vector<const Hit*> fields;
         for (const auto& hit : hits) {
             if (!hit.canFocus(bool(bindings.text))) continue;
-            const auto* node = findVisibleNode(canvas, hit.id, scope);
-            if (node && (!hit.action || actionEnabled(*node, scope, bindings)))
+            const auto* node = visibleNode(hit.id);
+            if (node && (!hit.action || actionEnabled(*node, instances.find(hit.id)->scope, bindings)))
                 fields.push_back(&hit);
         }
         if (fields.empty())
@@ -2857,24 +2898,24 @@ struct CanvasRenderer::Impl {
         return false;
     }
 
-    void edit(const WindowInputEvent::Data& event, const PropertyValue& scope, const InputBindings& bindings) {
+    void edit(const WindowInputEvent::Data& event, const InputBindings& bindings) {
         const auto* key = std::get_if<KeyEvent>(&event);
         if (key && key->action == KeyAction::release) return;
         const bool navigation = key && !key->modifiers.controlPressed() && !key->modifiers.altPressed() &&
                                 !key->modifiers.SuperPressed();
         if (key && key->key == Key::tab) {
-            if (navigation) tab(key->modifiers.shiftPressed(), scope, bindings);
+            if (navigation) tab(key->modifiers.shiftPressed(), bindings);
             return;
         }
         if (!editor.field) return;
-        const auto* focused = findVisibleNode(canvas, editor.field, scope);
+        const auto* focused = visibleNode(editor.field);
         if (const auto* slider = dynamic_cast<const Slider*>(focused)) {
             if (!navigation || !canMove(*slider, bool(bindings.number))) return;
             if (key->key == Key::escape) {
                 editor = {};
                 return;
             }
-            const auto current = sliderValue(scope, *slider, controls);
+            const auto current = sliderValue(instances.find(editor.field)->scope, *slider, controls, editor.field);
             float value;
             switch (key->key) {
             case Key::left:
@@ -2885,7 +2926,7 @@ struct CanvasRenderer::Impl {
             case Key::end: value = 1; break;
             default: return;
             }
-            moveSlider(*slider, value, scope, bindings);
+            moveSlider(*slider, value, *instances.find(editor.field), bindings);
             return;
         }
         if (dynamic_cast<const Button*>(focused) || dynamic_cast<const Checkbox*>(focused)) {
@@ -2893,7 +2934,7 @@ struct CanvasRenderer::Impl {
             if (key->key == Key::escape) editor = {};
             else if (key->action == KeyAction::press &&
                      (key->key == Key::space || key->key == Key::enter || key->key == Key::keypadEnter))
-                activate(*focused, scope, bindings);
+                activate(*focused, *instances.find(editor.field), bindings);
             return;
         }
         if (dynamic_cast<const ScrollPanel*>(focused)) {
@@ -2924,7 +2965,7 @@ struct CanvasRenderer::Impl {
         const auto* field = dynamic_cast<const TextInput*>(focused);
         if (!field || !bindings.text)
             return;
-        auto value = boundText(scope, *field);
+        auto value = boundText(instances.find(editor.field)->scope, *field);
         editor.clamp(value.size());
         const auto* letter = std::get_if<char32_t>(&event);
         const auto hit = std::ranges::find(hits, editor.field, &Hit::id);
@@ -2933,11 +2974,11 @@ struct CanvasRenderer::Impl {
             : letter && printable(*letter) && (offsets ? offsets->replace(editor, value, {letter, 1})
                                                       : editor.replace(value, {letter, 1}));
         if (field->mode != TextInput::Mode::singleLine && editor.revealCaret) inputLayoutChanged = true;
-        if (changed) writeText(*field, value, bindings);
+        if (changed) writeText(*field, *instances.find(editor.field), value, bindings);
     }
 
-    void writeText(const TextInput& field, const std::u32string& value, const InputBindings& bindings) {
-        const auto path = field.valueBinding;
+    void writeText(const TextInput& field, const NodeInstance& instance, const std::u32string& value, const InputBindings& bindings) {
+        const auto path = instance.prefix + field.valueBinding;
         const auto source = field.source;
         try {
             bindings.text(path, encodeUtf8(value));
@@ -2947,7 +2988,7 @@ struct CanvasRenderer::Impl {
         inputLayoutChanged = true;
     }
 
-    void input(const Transform& transform, const PropertyValue& scope, const InputBindings& bindings,
+    void input(const Transform& transform, const InputBindings& bindings,
                const auto& refreshHits) {
         auto updateHits = [&] {
             if (std::exchange(inputLayoutChanged, false)) {
@@ -2960,13 +3001,13 @@ struct CanvasRenderer::Impl {
             const auto pointers = window->pointerEvents();
             const std::vector<PointerEvent> events(pointers.begin(), pointers.end());
             for (auto event : events) {
-                pointer(event, transform, scope, bindings);
+                pointer(event, transform, bindings, updateHits);
                 updateHits();
             }
             if (captured) {
                 const auto at = transform.fromWindow(window->mousePosition());
                 if (scrollDrag) dragScroll(at);
-                else dragSlider(at, scope, bindings);
+                else dragSlider(at, bindings);
                 updateHits();
             }
             return;
@@ -2977,18 +3018,23 @@ struct CanvasRenderer::Impl {
                 continue;
             lastInput = event.sequence;
             if (auto* mouse = std::get_if<PointerEvent>(&event.data))
-                pointer(*mouse, transform, scope, bindings);
+                pointer(*mouse, transform, bindings, updateHits);
             else if (auto* scroll = std::get_if<ScrollEvent>(&event.data))
-                wheel(*scroll, transform, scope);
+                wheel(*scroll, transform);
             else
-                edit(event.data, scope, bindings);
+                edit(event.data, bindings);
             updateHits();
         }
     }
 
     void update(DrawContext& frame, const PropertyValue& scope, const InputBindings& bindings) {
         const auto targetSize = frame.renderTargetSize(*compositePipeline->renderPass());
-        const Transform transform(canvas, window ? window->windowSize() : targetSize, targetSize);
+        struct FrameInstances {
+            detail::CanvasInstances& instances;
+            ~FrameInstances() { instances.clear(); }
+        } frameInstances{instances};
+        instances.rebuild(canvas, scope);
+        Transform transform(instances.canvas(), window ? window->windowSize() : targetSize, targetSize);
         if (transform.visible.empty()) {
             captured = 0;
             scrollDrag.reset();
@@ -2999,7 +3045,7 @@ struct CanvasRenderer::Impl {
             return;
         }
 
-        const auto mouse = window ? transform.fromWindow(window->mousePosition()) : Vec{-1, -1};
+        auto mouse = window ? transform.fromWindow(window->mousePosition()) : Vec{-1, -1};
         const auto now = std::chrono::steady_clock::now();
         const bool writable = bool(bindings.text);
         const bool sliderWritable = bool(bindings.number);
@@ -3007,9 +3053,9 @@ struct CanvasRenderer::Impl {
         syncFonts();
         auto refreshHits = [&](bool keepTransitions = false) {
             const auto hover = hoverPath(hits, mouse);
-            Layout initial(fonts, images, scope, transform, transitions, now, hover, mouse, captured,
+            Layout initial(fonts, images, *instances.root, transform, transitions, now, hover, mouse, captured,
                            editor, controls, writable, sliderWritable, checkboxWritable, false);
-            canvas.accept(initial);
+            instances.canvas().accept(initial);
             hits = std::move(initial.hits);
             needsFreshInputLayout = initial.needsFreshInputLayout;
             if (keepTransitions) transitions = std::move(initial.transitions);
@@ -3017,47 +3063,51 @@ struct CanvasRenderer::Impl {
         if (!haveLayout) {
             refreshHits(true);
         } else if (window && (!window->inputEvents().empty() || !window->pointerEvents().empty()) &&
-                   (needsFreshInputLayout || std::ranges::any_of(canvas.stylesheet, [](const StyleRule& rule) { return rule.style.visibility.has_value(); }))) {
+                   (instances.hasDynamicLayout() || needsFreshInputLayout || std::ranges::any_of(instances.canvas().stylesheet, [](const StyleRule& rule) { return rule.style.visibility.has_value(); }))) {
             refreshHits();
         }
         if (captured) {
-            const auto* target = findVisibleNode(canvas, captured, scope);
+            const auto* target = visibleNode(captured);
             const auto* slider = dynamic_cast<const Slider*>(target);
             if (!target || (target->onClick.empty() && !(writable && dynamic_cast<const TextInput*>(target)) &&
-                            !(slider && canMove(*slider, sliderWritable)) && !actionEnabled(*target, scope, bindings) &&
+                            !(slider && canMove(*slider, sliderWritable)) && !actionEnabled(*target, instances.find(captured)->scope, bindings) &&
                             !scrollDrag)) {
                 captured = 0;
                 scrollDrag.reset();
             }
         }
         if (editor.field) {
-            const auto* focused = findVisibleNode(canvas, editor.field, scope);
+            const auto* focused = visibleNode(editor.field);
             const auto* slider = dynamic_cast<const Slider*>(focused);
             if (!focused || (slider && !canMove(*slider, sliderWritable)) ||
                 (dynamic_cast<const TextInput*>(focused) && !writable) ||
                 ((dynamic_cast<const Button*>(focused) || dynamic_cast<const Checkbox*>(focused)) &&
-                 !actionEnabled(*focused, scope, bindings)))
+                 !actionEnabled(*focused, instances.find(editor.field)->scope, bindings)))
                 editor = {};
         }
         if (window)
-            input(transform, scope, bindings, refreshHits);
+            input(transform, bindings, [&] {
+                instances.rebuild(canvas, scope);
+                transform = Transform(instances.canvas(), transform.window, targetSize);
+                mouse = transform.fromWindow(window->mousePosition());
+                refreshHits();
+            });
         std::erase_if(controls.sliders, [&](const auto& entry) {
-            std::vector<const Node*> path;
-            if (!findNodePath(canvas, entry.first, path)) return true;
-            const auto* slider = static_cast<const Slider*>(path.front());
+            const auto* instance = instances.find(entry.first);
+            if (!instance) return true;
+            const auto* slider = static_cast<const Slider*>(&instance->node);
             const auto* initial = std::get_if<float>(&slider->value);
             return !initial || *initial != entry.second.initial;
         });
         std::erase_if(controls.checkboxes, [&](const auto& entry) {
-            std::vector<const Node*> path;
-            if (!findNodePath(canvas, entry.first, path)) return true;
-            const auto* checkbox = static_cast<const Checkbox*>(path.front());
+            const auto* instance = instances.find(entry.first);
+            if (!instance) return true;
+            const auto* checkbox = static_cast<const Checkbox*>(&instance->node);
             const auto* initial = std::get_if<bool>(&checkbox->checked);
             return !initial || *initial != entry.second.initial;
         });
         std::erase_if(controls.scrollOffsets, [&](const auto& entry) {
-            std::vector<const Node*> path;
-            return !findNodePath(canvas, entry.first, path);
+            return !instances.find(entry.first);
         });
         auto pressedAt = [&](const std::vector<Hit>& targets) {
             const auto hit = std::ranges::find(targets, captured, &Hit::id);
@@ -3071,22 +3121,22 @@ struct CanvasRenderer::Impl {
             needsFreshInputLayout = latest.needsFreshInputLayout;
             mesh = std::move(latest.mesh);
             transitions = std::move(latest.transitions);
-            canvasOpacity = latest.canvasOpacity;
+            canvasOpacity = latest.canvasOpacity * std::clamp(instances.canvas().opacity, 0.0f, 1.0f);
         };
-        Layout layout(fonts, images, scope, transform, transitions, now, hover, mouse, pressed, editor, controls,
+        Layout layout(fonts, images, *instances.root, transform, transitions, now, hover, mouse, pressed, editor, controls,
                       writable, sliderWritable, checkboxWritable);
-        canvas.accept(layout);
+        instances.canvas().accept(layout);
         auto current = hoverPath(layout.hits, mouse);
         auto currentPressed = pressedAt(layout.hits);
         if (current != hover || currentPressed != pressed) {
-            Layout resized(fonts, images, scope, transform, transitions, now, current, mouse, currentPressed, editor, controls,
+            Layout resized(fonts, images, *instances.root, transform, transitions, now, current, mouse, currentPressed, editor, controls,
                            writable, sliderWritable, checkboxWritable);
-            canvas.accept(resized);
+            instances.canvas().accept(resized);
             acceptLayout(resized);
         } else {
             acceptLayout(layout);
         }
-        if (captured && !findVisibleNode(canvas, captured, scope)) {
+        if (captured && !visibleNode(captured)) {
             captured = 0;
             scrollDrag.reset();
         }
@@ -3126,7 +3176,7 @@ struct CanvasRenderer::Impl {
         }
         frame.pipeline(compositePipeline);
         frame.descriptorSet(0, compositeSet);
-        frame.pushConstants(CompositePush{std::clamp(canvas.opacity, 0.0f, 1.0f) * canvasOpacity, samples});
+        frame.pushConstants(CompositePush{canvasOpacity, samples});
         frame.drawVertices(3);
     }
 };

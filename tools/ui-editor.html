@@ -196,10 +196,10 @@
       <div><p>Hotfish</p><h1>Canvas Editor</h1></div>
     </div>
     <div class="file-actions">
-      <button type="button" id="open-xml" class="primary">Open XML</button>
+      <button type="button" id="open-xml" class="primary" title="Select an XML file and optionally its matching JSON file">Open XML</button>
       <button type="button" id="open-css">Open CSS</button>
       <button type="button" id="open-folder" hidden>Open folder</button>
-      <input type="file" id="pick-xml" accept=".xml,text/xml,application/xml" hidden>
+      <input type="file" id="pick-xml" accept=".xml,.json,text/xml,application/xml,application/json" multiple hidden>
       <input type="file" id="pick-css" accept=".css,text/css" hidden>
     </div>
   </header>
@@ -323,6 +323,11 @@ input:focus { border: 1px solid var(--accent); }
   let stylesheetRequest = 0;
   let tabToFocus = false;
   const inputValues = new Map();
+  let layoutBindings = new Set();
+  function writePreviewValue(path, value) {
+    inputValues.set(path, value);
+    if (layoutBindings.has(path)) scheduleRender();
+  }
 
   function sourceIndent(text) {
     const code = text.replace(/<!--[\s\S]*?-->|\/\*[\s\S]*?\*\//g, comment => comment.replace(/[^\n]/g, ""));
@@ -377,9 +382,9 @@ input:focus { border: 1px solid var(--accent); }
     const missingCss = stylesheetPath && !buffers.css.text && !buffers.css.handle && !manualCss;
     $("file-help").textContent = fileNotice || (missingCss
       ? `Open CSS to load ${stylesheetPath} for the current XML.`
-      : nativeFolders ? "Open a folder to load the XML and its linked stylesheet together. Linked files refresh after edits on disk."
-        : nativeFiles ? "Linked files refresh after edits on disk."
-          : "Opened files are local copies. Reopen a file to pick up disk edits, or download your edited copy.");
+      : nativeFolders ? "Open a folder to load the XML, its stylesheet, and matching JSON preview data together."
+        : nativeFiles ? "Open XML can also load a matching JSON file selected with it."
+          : "Select the XML and its matching JSON together to load preview data. Opened files are local copies.");
     if (hasDrafts()) window.addEventListener("beforeunload", leaveWarning);
     else window.removeEventListener("beforeunload", leaveWarning);
   }
@@ -657,11 +662,30 @@ input:focus { border: 1px solid var(--accent); }
     return !names.length || window.confirm(`Discard unsaved edits to ${names.join(" and ")}?`);
   }
 
-  async function loadFile(kind, file, handle = null, directory = null) {
-    const raw = await readText(file);
+  const sampleName = xmlName => xmlName.replace(/\.xml$/i, "") + ".json";
+
+  async function readBuffer(entry) {
+    const handle = entry.getFile ? entry : null;
+    const file = handle ? await handle.getFile() : entry;
+    return makeBuffer(entry.name, await readText(file), handle);
+  }
+
+  async function previewData(xmlName, directory, selected) {
+    const name = sampleName(xmlName);
+    try {
+      const entry = selected || (directory && await directory.getFileHandle(name));
+      if (entry) return await readBuffer(entry);
+    } catch (error) {
+      if (error.name !== "NotFoundError") fileNotice = `Unable to load ${name}: ${error.message}`;
+    }
+    return makeBuffer("Preview values", "{}");
+  }
+
+  async function loadFile(kind, entry, directory = null, selectedData = null) {
+    const buffer = await readBuffer(entry);
     if (!mayReplace(kind)) return;
-    const buffer = makeBuffer(file.name, raw, handle);
     if (kind === "xml") {
+      const data = await previewData(buffer.name, directory, selectedData);
       folder = directory;
       manualCss = false;
       stylesheetPath = "";
@@ -669,7 +693,7 @@ input:focus { border: 1px solid var(--accent); }
       inputValues.clear();
       $("event-state").textContent = "";
       setBuffer("css", makeBuffer("ui.css"));
-      setBuffer("data", makeBuffer("Preview values", "{}"));
+      setBuffer("data", data);
     } else {
       manualCss = true;
       stylesheetRequest++;
@@ -678,11 +702,25 @@ input:focus { border: 1px solid var(--accent); }
     setBuffer(kind, buffer);
     if (kind === "xml") {
       try {
-        await associateStylesheet(parseXml(buffer.text).getAttribute("stylesheet") || "");
+        const stylesheet = parseXml(buffer.text).getAttribute("stylesheet") || "";
+        if (!stylesheet.includes("${")) await associateStylesheet(stylesheet);
       } catch {
         // The preview reports XML errors and can retry as the user types.
       }
     }
+  }
+
+  async function openSelection(kind, entries) {
+    if (kind !== "xml") return loadFile(kind, entries[0]);
+    const files = entries.filter(entry => /\.xml$/i.test(entry.name));
+    if (files.length !== 1) throw new Error("Select one XML file and optionally its matching JSON file.");
+    const [xml] = files;
+    const data = entries.find(entry => entry.name === sampleName(xml.name));
+    // A file picker grants access to the selected files. Reuse a previously opened
+    // directory only when it actually contains this XML file.
+    let directory = null;
+    if (folder && xml.getFile && (await folder.resolve(xml))?.length === 1) directory = folder;
+    await loadFile(kind, xml, directory, data);
   }
 
   async function pickFile(kind) {
@@ -691,15 +729,18 @@ input:focus { border: 1px solid var(--accent); }
       return;
     }
     await runFileAction(async () => {
-      let handle;
+      let entries;
       try {
-        [handle] = await window.showOpenFilePicker({id: "hotfish-canvas", types: fileTypes[kind]});
+        const types = kind === "xml"
+          ? [{description: "Canvas XML and preview JSON", accept: {"text/xml": [".xml"], "application/json": [".json"]}}]
+          : fileTypes[kind];
+        entries = await window.showOpenFilePicker({id: "hotfish-canvas", types, multiple: kind === "xml"});
       } catch (error) {
         if (error.name !== "SecurityError") throw error;
         $(`pick-${kind}`).click();
         return;
       }
-      await loadFile(kind, await handle.getFile(), handle);
+      await openSelection(kind, entries);
     });
   }
 
@@ -723,7 +764,7 @@ input:focus { border: 1px solid var(--accent); }
         if (dialog.returnValue !== "open") return;
         handle = files[Number(select.value)];
       }
-      await loadFile("xml", await handle.getFile(), handle, directory);
+      await loadFile("xml", handle, directory);
     });
   }
 
@@ -797,6 +838,7 @@ input:focus { border: 1px solid var(--accent); }
     const replace = buffer.text !== incoming.text;
     Object.assign(buffer, {raw: incoming.raw, saved: incoming.text, text: incoming.text,
       indent: incoming.indent, incoming: null, error: ""});
+    if (replace && kind === "data") inputValues.clear();
     if (replace && activeTab === kind) showBuffer();
     else updateControls();
     if (replace) scheduleRender();
@@ -816,7 +858,7 @@ input:focus { border: 1px solid var(--accent); }
     if (polling || busy) return;
     polling = true;
     try {
-      await Promise.all(editableFiles.map(async kind => {
+      await Promise.all(["xml", "css", "data"].map(async kind => {
         const buffer = buffers[kind];
         if (!buffer.handle) return;
         const baseline = buffer.raw;
@@ -1160,6 +1202,60 @@ input:focus { border: 1px solid var(--accent); }
     }
     return scope;
   }
+  // Expand before layout so each copy occupies its own cell and owns its controls.
+  // Qualify paths in the preview tree so edits and subsequent binding updates reach the same item.
+  const repeatedPlotRows = new WeakMap();
+  function expandLists(root, resolve, dependencies) {
+    if (root.hasAttribute("list-binding")) throw new Error("A canvas cannot have a list-binding.");
+    const references = new Set(["class", "visibility", "active-group", "value", "target", "onclick", "onchange",
+      "checked", "disabled", "hide-marks", "data", "formatter"]);
+    const recordFields = new Set(["points", "source", "series", "outset"]);
+    function copy(element, prefix) {
+      const instance = element.cloneNode(false);
+      instance.removeAttribute("list-binding");
+      const qualify = text => text.replace(/\$\{([\w.-]+)\}/g, (_, path) => "${" + prefix + path + "}");
+      for (const attr of instance.attributes) {
+        if (!attr.value.includes("${")) continue;
+        if (recordFields.has(attr.name) || (attr.name === "label" && element.nodeName !== "axis")) continue;
+        if (references.has(attr.name)) {
+          attr.value = qualify(attr.value);
+        } else {
+          attr.value = attr.value.replace(/\$\{([\w.-]+)\}/g, (_, path) => {
+            dependencies.add(prefix + path);
+            const value = resolve(prefix + path);
+            if (value == null) throw new Error("Missing binding " + prefix + path);
+            if (Array.isArray(value))
+              return value.join(["columns", "rows", "gap"].includes(attr.name) ? " " : ",");
+            return String(value);
+          });
+        }
+      }
+      for (const child of element.childNodes) {
+        if (child.nodeType !== Node.ELEMENT_NODE) {
+          const text = child.cloneNode();
+          if (prefix && (text.nodeType === Node.TEXT_NODE || text.nodeType === Node.CDATA_SECTION_NODE))
+            text.data = qualify(text.data);
+          instance.append(text);
+        } else if (child.hasAttribute("list-binding")) {
+          const path = bindingPath(child.getAttribute("list-binding"));
+          if (!path) throw new Error("Expected a list-binding of the form ${name}.");
+          const list = resolve(prefix + path);
+          if (!Array.isArray(list)) throw new Error("Expected an ordered list at " + prefix + path);
+          list.forEach((_, index) => {
+            const item = prefix + path + "." + index;
+            const clone = copy(child, item + ".");
+            if (element.nodeName === "plot") repeatedPlotRows.set(clone, {item, template: child});
+            instance.append(clone);
+          });
+        } else {
+          instance.append(copy(child, prefix));
+        }
+      }
+      return instance;
+    }
+    return copy(root, "");
+  }
+
   function formatText(text, resolve, missing) {
     return text.replace(/\$\{([\w.-]+)\}/g, (token, path) => {
       const value = resolve(path);
@@ -1173,7 +1269,7 @@ input:focus { border: 1px solid var(--accent); }
     const key = node.getAttribute("active-key");
     if (group !== null || key !== null) {
       const path = bindingPath(group);
-      if (!path || !/^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*$/.test(path) || !key?.trim())
+      if (!path || !/^[A-Za-z_]\w*(?:\.(?:[A-Za-z_]\w*|\d+))*$/.test(path) || !key?.trim())
         throw new Error("Active-group requires a binding and a nonempty active-key.");
       const value = resolve(path);
       if (value != null && String(value) === key && !classes.includes("active")) classes.push("active");
@@ -1459,14 +1555,9 @@ input:focus { border: 1px solid var(--accent); }
       for (const point of xml.children) {
         const position = point.getAttribute("position");
         if (!position) throw new Error("A <point> requires a position.");
-        const path = bindingPath(point.getAttribute("list-binding"));
-        const rows = path ? resolve(path) : null;
-        const scopes = path ? (Array.isArray(rows) ? rows.map(row => key => getValue(row, key)) : []) : [resolve];
-        for (const scope of scopes) {
-          if (shown(point, scope, visibilityRules)) {
-            const [x, y] = numberPair(position, scope, "point position");
-            points.push([edgePosition(width, x), edgePosition(height, y)]);
-          }
+        if (shown(point, resolve, visibilityRules)) {
+          const [x, y] = numberPair(position, resolve, "point position");
+          points.push([edgePosition(width, x), edgePosition(height, y)]);
         }
       }
       node.replaceChildren();
@@ -1745,7 +1836,7 @@ input:focus { border: 1px solid var(--accent); }
     });
   }
 
-  function collectPreviewPlot(xml, rows, {resolve, visibilityRules}) {
+  function collectPreviewPlot(xml, plotRows, {resolve, visibilityRules}) {
     const categoryAxes = new Set(Array.from(xml.children).filter(child => plotMarkIsBar(child.nodeName))
       .map(child => child.nodeName === "bar" ? 1 : 0));
     if (categoryAxes.size > 1) throw new Error("A plot cannot mix horizontal bars and vertical columns.");
@@ -1754,18 +1845,21 @@ input:focus { border: 1px solid var(--accent); }
       throw new Error("A pie plot only accepts pie series.");
     const [categoryAxis = pie ? 0 : -1] = categoryAxes;
     const measure = categoryAxis === 1 ? 0 : 1;
-    const axes = [null, null];
+    const axes = [[], []];
     const ranges = [[], []];
     const extra = [];
     const series = [];
     const palette = new Map();
     for (const child of xml.children) {
+      const repeated = repeatedPlotRows.get(child);
+      const rows = repeated ? [resolve(repeated.item)] : plotRows;
       if (child.nodeName === "axis") {
         const axis = (child.getAttribute("name") || "").toLowerCase();
         if (axis !== "x" && axis !== "y") throw new Error("An axis name must be X or Y.");
         const index = Number(axis === "y");
-        if (axes[index]) throw new Error("A plot can declare each axis only once.");
-        axes[index] = child;
+        if (axes[index].length && (!repeated || repeatedPlotRows.get(axes[index][0])?.template !== repeated.template))
+          throw new Error("A plot can declare each axis only once.");
+        axes[index].push(child);
         const source = bindingPath(child.getAttribute("source"));
         if (!source) throw new Error("An axis requires a source binding.");
         for (const row of rows) {
@@ -1969,7 +2063,7 @@ input:focus { border: 1px solid var(--accent); }
       renderPie(content, clip, width, height, context);
       return;
     }
-    const previewAxes = axes.map((xmlAxis, dimension) => {
+    const makeAxis = (xmlAxis, dimension) => {
       if (xmlAxis && !shown(xmlAxis, resolve, context.visibilityRules)) return null;
       const layer = previewNode(xmlAxis || document.createElement("axis"), context);
       place(layer, 0, 0, width, height);
@@ -1986,33 +2080,43 @@ input:focus { border: 1px solid var(--accent); }
       layer.append(svg);
       clip.append(layer);
       return {layer, svg, grid, title, formatter};
-    });
+    };
+    const previewAxes = axes.map((copies, dimension) =>
+      (copies.length ? copies : [null]).map(axis => makeAxis(axis, dimension)));
     context.plotLayouts.push(() => {
-      for (const axis of previewAxes) {
+      for (const axis of previewAxes.flat()) {
         if (axis) axis.fontSize = parseFloat(getComputedStyle(axis.layer).fontSize);
       }
-      const tickCount = (length, spacing) => Math.trunc(Math.min(8, Math.max(2, length / spacing)));
-      const scale = (dimension, count) => dimension === categoryAxis
-        ? categoricalPlotScale(categories, dimension === 1) : plotScale(ranges[dimension], count);
-      const y = measurePlotAxis(previewAxes[1], scale(1,
-        tickCount(height, Math.max(32, (previewAxes[1]?.fontSize ?? 0) * 2.5))));
-      const x = measurePlotAxis(previewAxes[0], scale(0,
-        tickCount(width - y.width, Math.max(52, (previewAxes[0]?.fontSize ?? 0) * 3.5))));
+      function measure(dimension, length) {
+        const copies = previewAxes[dimension];
+        const font = copies.reduce((n, axis) => Math.max(n, axis?.fontSize ?? 0), 0);
+        const spacing = dimension ? Math.max(32, font * 2.5) : Math.max(52, font * 3.5);
+        const ticks = Math.trunc(Math.min(8, Math.max(2, length / spacing)));
+        const scale = dimension === categoryAxis
+          ? categoricalPlotScale(categories, dimension === 1) : plotScale(ranges[dimension], ticks);
+        const layouts = copies.map(axis => measurePlotAxis(axis, scale));
+        const max = metric => layouts.reduce((n, layout) => Math.max(n, metric(layout)), 0);
+        return {scale, layouts, visible: copies.some(Boolean), width: max(l => l.width), height: max(l => l.height),
+          title: max(l => l.title?.height ?? 0), first: max(l => l.ticks[0]?.width ?? 0),
+          last: max(l => l.ticks.at(-1)?.width ?? 0)};
+      }
+      const y = measure(1, height);
+      const x = measure(0, width - y.width);
       const yHalf = y.height / 2;
-      const yGutter = y.axis ? plotTickLength + (y.width > 0 ? y.width + plotLabelGap : 0) : 0;
+      const yGutter = y.visible ? plotTickLength + (y.width > 0 ? y.width + plotLabelGap : 0) : 0;
       const xLabelOffset = Math.max(plotTickLength, yHalf) + plotLabelGap;
       const xTitleOffset = xLabelOffset + (x.height > 0 ? x.height + plotLabelGap : 0);
-      const bottomInset = x.title ? xTitleOffset + x.title.height
-        : x.height > 0 ? xLabelOffset + x.height : Math.max(yHalf, x.axis ? plotTickLength : 0);
-      const left = plotPadding + Math.max(yGutter, (x.ticks[0]?.width ?? 0) / 2);
-      const top = plotPadding + yHalf + (y.title ? y.title.height + plotLabelGap : 0);
-      const right = width - plotPadding - (x.ticks.at(-1)?.width ?? 0) / 2;
+      const bottomInset = x.title ? xTitleOffset + x.title
+        : x.height > 0 ? xLabelOffset + x.height : Math.max(yHalf, x.visible ? plotTickLength : 0);
+      const left = plotPadding + Math.max(yGutter, x.first / 2);
+      const top = plotPadding + yHalf + (y.title ? y.title + plotLabelGap : 0);
+      const right = width - plotPadding - x.last / 2;
       const bottom = height - plotPadding - bottomInset;
       if (right <= left || bottom <= top) return;
       const frame = {width, height};
       const graph = {left, top, right, bottom};
-      paintPreviewAxis(x, frame, graph, false, xLabelOffset, xTitleOffset);
-      paintPreviewAxis(y, frame, graph, true);
+      for (const axis of x.layouts) paintPreviewAxis(axis, frame, graph, false, xLabelOffset, xTitleOffset);
+      for (const axis of y.layouts) paintPreviewAxis(axis, frame, graph, true);
       renderPlotSeries(content, graph, x.scale, y.scale, clip, frame, context);
     });
   }
@@ -2241,7 +2345,7 @@ input:focus { border: 1px solid var(--accent); }
       if (value === current) return;
       display(value);
       if (path) {
-        inputValues.set(path, value);
+        writePreviewValue(path, value);
         for (const update of bindingUpdates) update();
       } else localControlValues.set(xml, value);
       if (handler) $("event-state").textContent = "Event: " + handler + "(" + Number(value.toFixed(3)) + ")";
@@ -2407,7 +2511,7 @@ input:focus { border: 1px solid var(--accent); }
     };
     function commit(text, a, b, direction) {
       raw = text;
-      inputValues.set(path, raw);
+      writePreviewValue(path, raw);
       render(a, b, direction);
       for (const update of bindingUpdates) update();
     }
@@ -2531,7 +2635,7 @@ input:focus { border: 1px solid var(--accent); }
         const value = input.checked;
         node.dataset.checked = value;
         if (checked.path) {
-          inputValues.set(checked.path, value);
+          writePreviewValue(checked.path, value);
           for (const update of bindingUpdates) update();
         } else localControlValues.set(xml, value);
         if (onChange) $("event-state").textContent = `Event: ${onChange}(${value})`;
@@ -2833,7 +2937,7 @@ input:focus { border: 1px solid var(--accent); }
       if (!input.dataset.markdown) {
         input.value = resolve(path) ?? "";
         input.addEventListener("input", () => {
-          inputValues.set(path, input.value);
+          writePreviewValue(path, input.value);
           for (const update of bindingUpdates) update();
         });
       }
@@ -2879,22 +2983,26 @@ input:focus { border: 1px solid var(--accent); }
     let section = "XML";
     let style, scene;
     try {
-      const xml = parseXml(buffers.xml.text);
+      const template = parseXml(buffers.xml.text);
+      section = "Preview data";
+      const data = JSON.parse(buffers.data.text.trim() || "{}");
+      if (!data || Array.isArray(data) || typeof data !== "object") throw new Error("Enter a JSON object.");
+      const resolve = path => inputValues.has(path) ? inputValues.get(path) : getValue(data, path);
+      section = "XML";
+      const dependencies = new Set();
+      const xml = expandLists(template, resolve, dependencies);
       void associateStylesheet(xml.getAttribute("stylesheet") || "");
       const [width, height] = numberPair(xml.getAttribute("vsize") ?? "1600,900", null, "canvas vsize");
       if (width <= 0 || height <= 0) throw new Error("The canvas dimensions must be positive.");
       const mode = scaleMode(xml);
       const images = await previewImages(xml);
       if (request !== renderRequest) return;
-      section = "Preview data";
-      const data = JSON.parse(buffers.data.text.trim() || "{}");
-      if (!data || Array.isArray(data) || typeof data !== "object") throw new Error("Enter a JSON object.");
+      layoutBindings = dependencies;
       section = "CSS";
       style = document.createElement("style");
       const {css, visibilityRules} = compileStyles(buffers.css.text);
       style.textContent = previewBase + css;
       section = "XML";
-      const resolve = path => inputValues.has(path) ? inputValues.get(path) : getValue(data, path);
       scene = document.createElement("div");
       scene.className = "scene";
       const plotLayouts = [];
@@ -2942,9 +3050,9 @@ input:focus { border: 1px solid var(--accent); }
   for (const kind of editableFiles) {
     $(`open-${kind}`).addEventListener("click", () => void pickFile(kind));
     $(`pick-${kind}`).addEventListener("change", event => {
-      const file = event.target.files[0];
+      const files = [...event.target.files];
       event.target.value = "";
-      if (file) void runFileAction(() => loadFile(kind, file));
+      if (files.length) void runFileAction(() => openSelection(kind, files));
     });
   }
   $("open-folder").hidden = !nativeFolders;
