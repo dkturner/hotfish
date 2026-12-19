@@ -954,6 +954,7 @@ input:focus { border: 1px solid var(--accent); }
       --hf-background: initial;
       --hf-border: initial;
       --hf-radius: initial;
+      --hf-corner-shape: initial;
       --hf-shadow: initial;
       --hf-stroke: initial;
       --hf-opacity: 1;
@@ -967,17 +968,22 @@ input:focus { border: 1px solid var(--accent); }
       color: black;
       opacity: calc(clamp(0, var(--hf-canvas-opacity, 1), 1) * clamp(0, var(--hf-opacity), 1));
     }
-    hf-canvas, hf-text, hf-image { background: var(--hf-background, transparent); }
-    hf-rectangle::before, hf-plot::before, hf-scroll-panel::before, hf-grid::before {
+    hf-canvas { background: var(--hf-background, transparent); }
+    hf-text, hf-image { isolation: isolate; }
+    hf-text::before, hf-image::before { z-index: -1; }
+    hf-text::before, hf-image::before, hf-rectangle::before, hf-plot::before, hf-scroll-panel::before, hf-grid::before {
       content: "";
       position: absolute;
       inset: 0;
       box-sizing: border-box;
       background: var(--hf-background, transparent);
-      border: var(--hf-border, none);
+      corner-shape: var(--hf-corner-shape, round);
       border-radius: var(--hf-radius, 0);
-      box-shadow: var(--hf-shadow, none);
       pointer-events: none;
+    }
+    hf-rectangle::before, hf-plot::before, hf-scroll-panel::before, hf-grid::before {
+      border: var(--hf-border, none);
+      box-shadow: var(--hf-shadow, none);
     }
     .clip { position: absolute; inset: 0; overflow: hidden; }
     .grid-cell { pointer-events: none; }
@@ -987,6 +993,7 @@ input:focus { border: 1px solid var(--accent); }
       width: 100%; height: 100%; box-sizing: border-box; padding: 0 min(5px, 25%); min-width: 0;
       background: var(--hf-background, white);
       border: var(--hf-border, 1px solid #8f94a1);
+      corner-shape: var(--hf-corner-shape, round);
       border-radius: var(--hf-radius, 4px);
       box-shadow: var(--hf-shadow, none);
       color: inherit; font: inherit; text-align: inherit; letter-spacing: inherit;
@@ -1005,6 +1012,7 @@ input:focus { border: 1px solid var(--accent); }
       display: block; padding: 0 6px; color: var(--hf-foreground, white);
       text-align: inherit;
       background: var(--hf-background, #3061a1); border: var(--hf-border, none);
+      corner-shape: var(--hf-corner-shape, round);
       border-radius: var(--hf-radius, 4px); box-shadow: var(--hf-shadow, none);
     }
     hf-button > button:hover { background: var(--hf-background, #4078b8); }
@@ -1015,6 +1023,7 @@ input:focus { border: 1px solid var(--accent); }
       flex: 0 0 auto; width: var(--checkbox-side); height: var(--checkbox-side);
       box-sizing: border-box; display: grid; place-items: center;
       background: var(--hf-background, #364254); border: var(--hf-border, 1px solid #788596);
+      corner-shape: var(--hf-corner-shape, round);
       border-radius: var(--hf-radius, 3px); box-shadow: var(--hf-shadow, none);
       color: var(--hf-foreground, white);
     }
@@ -1048,7 +1057,7 @@ input:focus { border: 1px solid var(--accent); }
       border: var(--hf-border, none);
       box-shadow: var(--hf-shadow, none);
     }
-    .slider-track, .slider-fill { border-radius: var(--hf-radius, 100px); }
+    .slider-track, .slider-fill { border-radius: var(--hf-radius, 100px); corner-shape: var(--hf-corner-shape, round); }
     .slider-fill, .slider-thumb { background: currentColor; }
     .slider-thumb { border-radius: 50%; }
     hf-slider:focus-within .slider-thumb { border: 1px solid white; }
@@ -1075,6 +1084,7 @@ input:focus { border: 1px solid var(--accent); }
       box-sizing: border-box;
       background: var(--hf-background, currentColor);
       border: var(--hf-border, none);
+      corner-shape: var(--hf-corner-shape, round);
       border-radius: var(--hf-radius, 0);
       box-shadow: var(--hf-shadow, none);
       pointer-events: auto;
@@ -1101,7 +1111,7 @@ input:focus { border: 1px solid var(--accent); }
   };
   const cssProperties = new Map([
     ["background", "--hf-background"], ["border", "--hf-border"], ["border-radius", "--hf-radius"],
-    ["corner-radius", "--hf-radius"], ["box-shadow", "--hf-shadow"], ["stroke-width", "--hf-stroke"],
+    ["corner-shape", "--hf-corner-shape"], ["corner-radius", "--hf-radius"], ["box-shadow", "--hf-shadow"], ["stroke-width", "--hf-stroke"],
     ["canvas-opacity", "--hf-canvas-opacity"], ["color", "color"], ["font-family", "font-family"],
     ["font-size", "font-size"], ["letter-spacing", "letter-spacing"], ["text-align", "text-align"],
     ["opacity", "--hf-opacity"], ["translate", "translate"], ["transition-duration", "transition-duration"]
@@ -1156,6 +1166,8 @@ input:focus { border: 1px solid var(--accent); }
         const property = isConstant ? name : cssProperties.get(name);
         if (!property) fail(`Unsupported property ${name}.`);
         if (!value || /!\s*important\b/i.test(value)) fail(`Invalid ${name} value.`);
+        if (name === "corner-shape" && !["round", "bevel"].includes(value) && !value.startsWith("var("))
+          fail("corner-shape must be round or bevel.");
         const validation = name === "canvas-opacity" ? "opacity" : name === "corner-radius" ? "border-radius" : name;
         if (!isConstant && !CSS.supports(validation, value)) fail(`Invalid ${name} value.`);
         const paint = value.replace(/radial-gradient\(\s*(?!circle\b|\s)/g, (match, offset) => {

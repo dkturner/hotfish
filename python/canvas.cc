@@ -276,6 +276,8 @@ void bindCanvas(py::module_& root) {
         .value("NONE", Scale::none, HF_DOC(hotfish::canvas::Scale::none))
         .value("BESTFIT", Scale::bestfit, HF_DOC(hotfish::canvas::Scale::bestfit))
         .value("MAXFIT", Scale::maxfit, HF_DOC(hotfish::canvas::Scale::maxfit));
+    py::enum_<CornerShape>(module, "CornerShape", HF_DOC(hotfish::canvas::CornerShape))
+        .value("ROUND", CornerShape::round).value("BEVEL", CornerShape::bevel);
     py::enum_<TextAlign>(module, "TextAlign", HF_DOC(hotfish::canvas::TextAlign))
         .value("LEFT", TextAlign::left).value("CENTER", TextAlign::center).value("RIGHT", TextAlign::right);
     py::enum_<BindingType>(module, "BindingType", HF_DOC(hotfish::canvas::BindingType))
@@ -313,6 +315,7 @@ void bindCanvas(py::module_& root) {
         .def_readwrite("background", &Style::background, HF_DOC(hotfish::canvas::Style::background))
         .def_readwrite("color", &Style::color, HF_DOC(hotfish::canvas::Style::color))
         .def_readwrite("border", &Style::border, HF_DOC(hotfish::canvas::Style::border))
+        .def_readwrite("corner_shape", &Style::cornerShape, HF_DOC(hotfish::canvas::Style::cornerShape))
         .def_readwrite("corner_radius", &Style::cornerRadius, HF_DOC(hotfish::canvas::Style::cornerRadius))
         .def_readwrite("font_size", &Style::fontSize, HF_DOC(hotfish::canvas::Style::fontSize))
         .def_readwrite("letter_spacing", &Style::letterSpacing, HF_DOC(hotfish::canvas::Style::letterSpacing))

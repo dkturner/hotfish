@@ -2328,6 +2328,7 @@ void main() { output_data.values[gl_GlobalInvocationID.x] = data.value; }
             render_markdown_editor_test(device, holder)
             render_text_spans_test(device, holder)
             render_list_binding_test(device, holder)
+            render_corner_shape_test(device, holder)
             render_canvas_image_test(device, holder)
             render_bound_image_sources_test(device, holder)
 
@@ -3571,6 +3572,35 @@ def rigging_render_test(device, holder, render_pass=None):
     assert all(abs(x - y) < 1e-5 for x, y in zip(d, expected_rest)), d
     normals = struct.unpack("=9f", normal_output.view.buffer.get_data())
     assert all(abs(x - y) < 1e-5 for x, y in zip(normals[3:6], [1, 0, 0])), normals
+
+
+def render_corner_shape_test(device, holder):
+    document = canvas.Canvas(
+        '<canvas vsize="128,64"><rectangle size="48,48"/><rectangle position="64,0" size="48,48" class="cut"/></canvas>',
+        stylesheet='canvas { background: black; } rectangle { border-radius: 16px; background: white; '
+                   'border: 3px solid #0f0; box-shadow: 8px 8px red, inset 0 8px blue; } .cut { corner-shape: bevel; }')
+    target = holder.allocate_image(128, 64, format=direct.ImageFormat.RGBA_FLOAT32)
+    pixels = tensor.Tensor(holder, (64, 128, 4), host_visible=True)
+    render_pass = holder.add_render_pass(target)
+    renderer = canvas.CanvasRenderer(document, holder, *(render_pass.add_subpass() for _ in range(3)))
+    with direct.DrawScope(device) as frame:
+        renderer.update(frame, {})
+        frame.render_pass(render_pass)
+        renderer.draw(frame)
+        tensor.copy_from_image(frame, target, pixels.view)
+    device.wait_idle()
+    rgba = memoryview(pixels.view.buffer.get_data()).cast("f")
+
+    def pixel(x, y):
+        offset = (128 * y + x) * 4
+        return tuple(rgba[offset:offset + 3])
+
+    black, green, blue = (0, 0, 0), (0, 1, 0), (0, 0, 1)
+    assert pixel(5, 5) == green and pixel(64 + 5, 5) == black
+    assert pixel(64 + 8, 9) == green       # Diagonal border.
+    assert pixel(64 + 11, 11) == blue      # Inset shadow along the diagonal.
+    assert pixel(64 + 24, 24) == (1, 1, 1)
+    assert pixel(50, 50) == (1, 0, 0) and pixel(64 + 50, 50) == black
 
 
 def render_canvas_image_test(device, holder):

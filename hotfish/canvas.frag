@@ -25,7 +25,17 @@ vec4 premultiply(vec4 color) {
     return vec4(color.rgb * color.a, color.a);
 }
 
-float roundedBox(vec2 position, vec2 halfSize, float radius) {
+float boxDistance(vec2 position, vec2 halfSize, float radius) {
+    if (parameters.z < 0.0) {
+        vec2 delta = abs(position) - halfSize;
+        float major = max(delta.x, delta.y), minor = min(delta.x, delta.y);
+        // Nearest feature is the diagonal, its endpoint, or an axis-aligned side.
+        if (major - minor <= radius)
+            return (major + minor + radius) * inversesqrt(2.0);
+        if (minor > -radius)
+            return length(vec2(major, minor + radius));
+        return major;
+    }
     vec2 q = abs(position) - halfSize + vec2(radius);
     return length(max(q, vec2(0))) + min(max(q.x, q.y), 0.0) - radius;
 }
@@ -38,12 +48,17 @@ float edgeCoverage(float distance) {
     return clamp(0.5 - distance / max(fwidth(distance), 0.0001), 0.0, 1.0);
 }
 
+// Keep the beveled diagonal parallel when expanding or contracting a box.
+float offsetRadius(float radius, float offset) {
+    return max(radius + offset * (parameters.z < 0.0 ? 2.0 - sqrt(2.0) : 1.0), 0.0);
+}
+
 float shadowCoverage(vec2 halfSize, float radius, float spread) {
     vec2 shadowSize = halfSize + spread;
     if (any(lessThanEqual(shadowSize, vec2(0))))
         return 0.0;
-    float shadowRadius = radius > 0.0 ? max(radius + spread, 0.0) : 0.0;
-    float distance = roundedBox(uv - effect.xy, shadowSize, shadowRadius);
+    float shadowRadius = radius > 0.0 ? offsetRadius(radius, spread) : 0.0;
+    float distance = boxDistance(uv - effect.xy, shadowSize, shadowRadius);
     if (effect.z <= 0.0)
         return edgeCoverage(distance);
     float softness = max(1.25 * effect.z, 0.5 * fwidth(distance));
@@ -59,7 +74,7 @@ void main() {
         paint = mix(paint, premultiply(endColor), gradient);
     }
     if (shape == 1) {
-        float distance = roundedBox(uv, parameters.xy, parameters.z);
+        float distance = boxDistance(uv, parameters.xy, abs(parameters.z));
         float outer = edgeCoverage(distance);
         float inner = edgeCoverage(distance + parameters.w);
         paint = paint * inner + premultiply(border) * (outer - inner);
@@ -69,12 +84,12 @@ void main() {
         float screenRange = max(0.5 * dot(canvas.unitRange, screenTexSize), 1.0);
         paint *= clamp(signedDistance * screenRange + 0.5, 0.0, 1.0);
     } else if (shape == 3) {
-        float box = edgeCoverage(roundedBox(uv, parameters.xy, parameters.z));
-        paint *= (1.0 - box) * shadowCoverage(parameters.xy, parameters.z, effect.w);
+        float box = edgeCoverage(boxDistance(uv, parameters.xy, abs(parameters.z)));
+        paint *= (1.0 - box) * shadowCoverage(parameters.xy, abs(parameters.z), effect.w);
     } else if (shape == 4) {
         vec2 halfSize = parameters.xy - parameters.w;
-        float radius = max(parameters.z - parameters.w, 0.0);
-        float distance = roundedBox(uv, parameters.xy, parameters.z);
+        float radius = offsetRadius(abs(parameters.z), -parameters.w);
+        float distance = boxDistance(uv, parameters.xy, abs(parameters.z));
         float box = edgeCoverage(distance + parameters.w);
         paint *= box * (1.0 - shadowCoverage(halfSize, radius, -effect.w));
     } else if (shape == 5) {

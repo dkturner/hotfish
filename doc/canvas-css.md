@@ -158,7 +158,8 @@ Lengths use `px` in virtual canvas coordinates. Zero can be written as `0`. Colo
 | `transition-duration` | A duration such as `180ms` or `0.18s`. Interpolates changes in `opacity` and `translate` linearly. Defaults to zero. |
 | `background` | A color, two-stop `linear-gradient(...)`, or two-stop circular `radial-gradient(...)`. Paints element backgrounds, polyline fills, and plot marks. |
 | `border` | Width, `solid`, and color. Applies to rectangles and inputs. |
-| `border-radius`, `corner-radius` | Corner radius for rectangles and inputs. |
+| `border-radius`, `corner-radius` | Corner radius in virtual canvas units. |
+| `corner-shape` | `round` (default) or `bevel`. For example, `border-radius: 12px; corner-shape: bevel;` cuts a straight diagonal between points 12 units along each adjoining edge. A zero radius leaves square corners. |
 | `box-shadow` | `none` or a comma-separated list of shadows for rectangles and inputs. Each shadow has optional `inset`, x and y offsets, optional blur and spread, and a color. Offsets and spread may be negative. |
 | `color` | Text and input foreground, or polyline stroke color. |
 | `stroke-width` | Polyline stroke width. Zero hides the stroke. |
@@ -179,7 +180,7 @@ on a canvas, a control, a text or image background, a filled polyline, or a plot
 
 ## Slider styling
 
-`background` paints the track, `color` paints the filled portion and thumb, and `border` outlines the track. `border-radius` rounds the track and filled portion.
+`background` paints the track, `color` paints the filled portion and thumb, and `border` outlines the track. `border-radius` and `corner-shape` shape the ends of the track and filled portion.
 
 ```css
 slider { background: #263341; color: #63a6ed; }
@@ -188,7 +189,7 @@ slider:focus { border: 1px solid #dbeaff; }
 
 ## Button, checkbox, and scroll panel styling
 
-Buttons and scroll panels accept backgrounds, borders, corner radii, and shadows. These properties paint the square on a checkbox. `color` styles the caption and check mark on a checkbox, the caption on a button, and the scrollbar thumb on a scroll panel.
+Buttons and scroll panels accept backgrounds, borders, corner radii and shapes, and shadows. These properties paint the square on a checkbox. `color` styles the caption and check mark on a checkbox, the caption on a button, and the scrollbar thumb on a scroll panel.
 
 ```css
 button:hover { background: #3157a8; }
@@ -199,7 +200,7 @@ scroll-panel { background: #121a25; color: #a5c7ef; }
 
 ## Plot styling
 
-`plot`, `bar`, and `column` accept the rectangle background, border, radius, and shadow properties.
+`plot`, `bar`, and `column` accept the rectangle background, border, corner radius, corner shape, and shadow properties.
 On an explicitly declared `axis`, `color`, `font-size`, and `stroke-width` style the labels and grid.
 `color` sets the line stroke, scatter marker, and default area, bar, or column fill. `background`
 sets an explicit fill for pie slices, scatter markers, bars, columns, and areas. It can also paint line and axis strokes. `stroke-width` sets line width or scatter marker radius.

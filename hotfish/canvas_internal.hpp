@@ -45,6 +45,7 @@ inline void overlayStyle(Style& base, const Style& rule) {
     }
     if (rule.color) base.color = rule.color;
     if (rule.border) base.border = rule.border;
+    if (rule.cornerShape) base.cornerShape = rule.cornerShape;
     if (rule.cornerRadius) base.cornerRadius = rule.cornerRadius;
     if (rule.fontSize) base.fontSize = rule.fontSize;
     if (rule.letterSpacing) base.letterSpacing = rule.letterSpacing;

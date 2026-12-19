@@ -1020,6 +1020,7 @@ struct Hit {
     std::size_t parent;
     Box box, clip;
     float radius;
+    CornerShape cornerShape;
     std::vector<float> caretColumns;
     std::vector<CaretRow> rows;
     std::optional<detail::MarkdownOffsets> markdown;
@@ -1040,7 +1041,8 @@ struct Hit {
             return false;
         auto nearestX = std::clamp(at.x, box.start.x + radius, box.end.x - radius);
         auto nearestY = std::clamp(at.y, box.start.y + radius, box.end.y - radius);
-        return std::hypot(at.x - nearestX, at.y - nearestY) <= radius;
+        const float dx = at.x - nearestX, dy = at.y - nearestY;
+        return (cornerShape == CornerShape::bevel ? std::abs(dx) + std::abs(dy) : std::hypot(dx, dy)) <= radius;
     }
 };
 
@@ -1123,7 +1125,7 @@ private:
         if (box.empty())
             return;
         auto radius = radiusInBox(style.cornerRadius.value_or(0), box);
-        const auto id = hit(box, radius);
+        const auto id = hit(box, radius, style.cornerShape);
         if (buildMesh)
             paintRectangle(box, radius, style);
         auto previous = std::exchange(state, {box, state.clip.intersect(box), std::move(style), id});
@@ -1135,7 +1137,7 @@ private:
         const auto clip = state.clip.intersect(box);
         if (clip.empty()) return;
         const auto radius = radiusInBox(style.cornerRadius.value_or(0), box);
-        const auto id = hit(box, radius);
+        const auto id = hit(box, radius, style.cornerShape);
         if (buildMesh) paintRectangle(box, radius, style);
         const auto arrangement = arrangeGrid(*current, grid);
         const auto [columns, rows] = measureGrid(*current, grid, arrangement, style, box.end - box.start);
@@ -1299,7 +1301,7 @@ private:
         if (clip.empty())
             return;
         auto radius = radiusInBox(style.cornerRadius.value_or(4), box);
-        auto id = hit(box, radius);
+        auto id = hit(box, radius, style.cornerShape);
         auto* field = id == noParent ? nullptr : &hits[id];
         const bool focused = field && current->id == editor.field;
         if (buildMesh) {
@@ -1467,7 +1469,11 @@ private:
         Style accent;
         accent.background = style.color.value_or(Color{0.39f, 0.65f, 0.93f, 1});
         if (!track.empty()) paintRectangle(track, radiusInBox(style.cornerRadius.value_or(halfTrack), track), style);
-        if (!fill.empty()) paintRectangle(fill, radiusInBox(style.cornerRadius.value_or(halfTrack), fill), accent);
+        if (!fill.empty()) {
+            accent.cornerShape = style.cornerShape;
+            paintRectangle(fill, radiusInBox(style.cornerRadius.value_or(halfTrack), fill), accent);
+            accent.cornerShape.reset();
+        }
         if (editor.field == current->id) accent.border = Border{1, {1, 1, 1, 0.9f}};
         const Vec extent{radius, radius};
         paintRectangle({thumb - extent, thumb + extent}, radius, accent);
@@ -1477,7 +1483,7 @@ private:
         const auto clip = state.clip.intersect(box);
         if (clip.empty()) return;
         const auto radius = radiusInBox(style.cornerRadius.value_or(4), box);
-        const auto id = hit(box, radius);
+        const auto id = hit(box, radius, style.cornerShape);
         if (id != noParent) hits[id].action = !control.disabled;
         if (!buildMesh) return;
         if (!style.hasBackground())
@@ -2253,7 +2259,8 @@ private:
         const Vec pad{1 / transform.scale.x, 1 / transform.scale.y};
         const Box antialiased{box.start - pad, box.end + pad};
         auto border = style.border.value_or(Border{});
-        const Color parameters{half.x, half.y, radius, border.width};
+        // The radius sign selects the corner shape for the fill, border and shadow passes.
+        const Color parameters{half.x, half.y, style.cornerShape == CornerShape::bevel ? -radius : radius, border.width};
 
         auto draw = [&](Box area, const Paint& paint, Shape shape, Color edge = {}) {
             if (!area.intersect(state.clip).empty())
@@ -2320,10 +2327,10 @@ private:
                                     visible, current->scope, {}, false, control);
     }
 
-    std::size_t hit(Box bounds, float radius = 0) {
+    std::size_t hit(Box bounds, float radius = 0, std::optional<CornerShape> cornerShape = {}) {
         if (!interactive)
             return noParent;
-        hits.push_back({current->id, state.parent, bounds, state.clip, radius});
+        hits.push_back({current->id, state.parent, bounds, state.clip, radius, cornerShape.value_or(CornerShape::round)});
         return hits.size() - 1;
     }
 };

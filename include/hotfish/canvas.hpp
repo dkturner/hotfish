@@ -27,6 +27,9 @@ enum class Scale {
     bestfit,  ///< Center and scale uniformly so the entire canvas fits.
     maxfit,   ///< Center and scale uniformly to fill the window, cropping the excess.
 };
+/// Shape of a rectangle corner within its corner radius.
+enum class CornerShape { round, bevel };
+
 /// Horizontal alignment of text within its node.
 enum class TextAlign {
     left,   ///< Align text to the left edge of the node.
@@ -93,6 +96,7 @@ struct Style {
     std::optional<bool> visibility; ///< Override the element's visibility, including whether it receives input.
 
     std::optional<RadialGradient> radialGradient; ///< Circular fill, taking precedence over other backgrounds.
+    std::optional<CornerShape> cornerShape; ///< Rectangle corner shape. Defaults to round.
     bool hasBackground() const { return background || backgroundGradient || radialGradient; }
 
     /// Parse a list of CSS declarations for one element. Use source for diagnostics.

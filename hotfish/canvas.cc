@@ -335,7 +335,11 @@ void declaration(Style& style, std::string_view name, std::string_view value,
         style.color = color(value, source);
     else if (name == "corner-radius" || name == "border-radius")
         style.cornerRadius = pixels(value, source);
-    else if (name == "font-size")
+    else if (name == "corner-shape") {
+        if (value == "round") style.cornerShape = CornerShape::round;
+        else if (value == "bevel") style.cornerShape = CornerShape::bevel;
+        else fail(source, "corner-shape must be round or bevel");
+    } else if (name == "font-size")
         style.fontSize = pixels(value, source);
     else if (name == "letter-spacing")
         style.letterSpacing = value == "normal" ? 0.0f : pixels(value, source, true);
