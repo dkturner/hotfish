@@ -761,8 +761,9 @@ SelectedGlyph resolveGlyph(char32_t code, const std::vector<FontPtr>& fonts) {
 }
 
 float layoutGlyphs(std::u32string_view content, const std::vector<FontPtr>& chain, float size, float spacing,
-                   std::vector<SelectedGlyph>& glyphs, std::vector<float>* columns = nullptr) {
-    glyphs.reserve(content.size());
+                   std::vector<SelectedGlyph>& glyphs, std::vector<float>* columns = nullptr, std::size_t textOffset = 0) {
+    const auto first = glyphs.size();
+    glyphs.reserve(first + content.size());
     if (columns) {
         columns->reserve(content.size() + 1);
         columns->push_back(0);
@@ -775,14 +776,14 @@ float layoutGlyphs(std::u32string_view content, const std::vector<FontPtr>& chai
             code = U' ';
         auto selected = resolveGlyph(code, chain);
         if (selected.glyph) {
-            if (!glyphs.empty()) {
+            if (glyphs.size() > first) {
                 width += spacing;
                 // Place the caret halfway across the added space.
                 if (columns)
                     columns->back() += spacing * 0.5f;
             }
             selected.x = width;
-            selected.textIndex = index;
+            selected.textIndex = textOffset + index;
             if (previous.glyph && selected.fontIndex == previous.fontIndex)
                 selected.x += size * chain[selected.fontIndex]->data->kern(previous.glyph->codepoint,
                                                                           selected.glyph->codepoint);
@@ -794,6 +795,66 @@ float layoutGlyphs(std::u32string_view content, const std::vector<FontPtr>& chai
         previous = selected;
     }
     return width;
+}
+
+struct TextLayout {
+    struct Line {
+        std::size_t first, end;
+        float width;
+    };
+    std::vector<SelectedGlyph> glyphs;
+    std::vector<Line> lines;
+    Vec size{};
+    float lineHeight;
+};
+
+TextLayout layoutText(std::u32string_view content, const std::vector<FontPtr>& chain, const Style& style,
+                      std::optional<float> available) {
+    TextLayout layout;
+    const float size = std::max(0.0f, style.fontSize.value_or(12));
+    const auto& face = *chain.front()->data;
+    layout.lineHeight = size * std::max(1.25f, face.descender - face.ascender);
+    auto& glyphs = layout.glyphs;
+    glyphs.reserve(content.size());
+    const auto space = [&](std::size_t i) {
+        const auto code = content[glyphs[i].textIndex];
+        return code == U' ' || code == U'\t';
+    };
+    const auto width = [&](std::size_t first, std::size_t end) {
+        if (first == end) return 0.0f;
+        const auto& last = glyphs[end - 1];
+        return last.x - glyphs[first].x + size * last.glyph->advance;
+    };
+    for (std::size_t offset = 0;;) {
+        const auto newline = content.find_first_of(U"\r\n", offset);
+        const auto first = glyphs.size();
+        layoutGlyphs(content.substr(offset, newline - offset), chain, size, style.letterSpacing.value_or(0),
+                     glyphs, nullptr, offset);
+        auto start = first;
+        do {
+            auto end = glyphs.size(), next = end;
+            if (style.textWrap == TextWrap::wrap && available) {
+                auto lastBreak = start;
+                for (auto i = start + 1; i < glyphs.size(); ++i) {
+                    if (space(i) && !space(i - 1)) lastBreak = i;
+                    if (width(start, i + 1) <= *available) continue;
+                    end = lastBreak > start ? lastBreak : i;
+                    next = end;
+                    while (next < glyphs.size() && space(next)) ++next;
+                    break;
+                }
+            }
+            const auto advance = width(start, end);
+            layout.lines.push_back({start, end, advance});
+            layout.size.x = std::max(layout.size.x, advance);
+            start = next;
+        } while (start < glyphs.size());
+        if (newline == content.npos) break;
+        offset = newline + 1;
+        if (content[newline] == U'\r' && offset < content.size() && content[offset] == U'\n') ++offset;
+    }
+    layout.size.y = layout.lines.size() * layout.lineHeight;
+    return layout;
 }
 
 Color linear(Color color) {
@@ -1140,7 +1201,9 @@ private:
         const auto id = hit(box, radius, style.cornerShape);
         if (buildMesh) paintRectangle(box, radius, style);
         const auto arrangement = arrangeGrid(*current, grid);
-        const auto [columns, rows] = measureGrid(*current, grid, arrangement, style, box.end - box.start);
+        const auto extent = box.end - box.start;
+        const auto columns = measureGridAxis(*current, grid, arrangement, style, 0, extent.x);
+        const auto rows = measureGridAxis(*current, grid, arrangement, style, 1, extent.y, &columns);
         auto previous = std::exchange(state, {box, clip, std::move(style), id});
         for (std::size_t i = 0; i < current->children().size(); ++i) {
             const auto& [start, span] = arrangement.cells[i];
@@ -1158,36 +1221,40 @@ private:
             [](const NodeInstance& child) -> const Node& { return child.node; }));
     }
 
-    std::array<detail::GridAxisLayout, 2> measureGrid(const NodeInstance& instance, const Grid& grid, const detail::GridArrangement& arrangement,
-                                                     const Style& inherited, std::optional<Vec> extent) const {
-        std::vector<std::optional<Vec>> measurements(instance.children().size());
-        const auto measure = [&](std::size_t index, std::size_t axis) {
-            auto& size = measurements[index];
-            if (!size) size = gridItemSize(instance.children()[index], inherited);
-            return (*size)[axis];
-        };
-        return {
-            detail::sizeGridAxis(grid, arrangement, 0, extent ? std::optional{extent->x} : std::nullopt, measure),
-            detail::sizeGridAxis(grid, arrangement, 1, extent ? std::optional{extent->y} : std::nullopt, measure),
-        };
+    detail::GridAxisLayout measureGridAxis(const NodeInstance& instance, const Grid& grid,
+                                           const detail::GridArrangement& arrangement, const Style& inherited,
+                                           std::size_t axis, std::optional<float> extent,
+                                           const detail::GridAxisLayout* columns = nullptr) const {
+        return detail::sizeGridAxis(grid, arrangement, axis, extent, [&](std::size_t i, std::size_t) {
+            std::optional<float> width;
+            if (columns) {
+                const auto& cell = arrangement.cells[i];
+                width = columns->ends[cell.start[0] + cell.span[0] - 1] - columns->starts[cell.start[0]];
+            }
+            return gridItemSize(instance.children()[i], inherited, axis, width);
+        });
     }
 
-    Vec gridItemSize(const NodeInstance& instance, const Style& inherited) const {
+    float gridItemSize(const NodeInstance& instance, const Style& inherited, std::size_t axis,
+                       std::optional<float> parentWidth) const {
         const auto& node = instance.node;
         const auto position = node.position ? resolveCoordinates(*node.position, instance.scope, node.source) : Vec{};
         const auto size = node.size ? std::optional{resolveCoordinates(*node.size, instance.scope, node.source)} : std::nullopt;
-        const auto content = size && size->x >= 0 && size->y >= 0 ? Vec{} : intrinsicSize(instance, inherited);
-        const auto width = size ? (size->x < 0 ? content.x - size->x : size->x) : content.x;
-        const auto height = size ? (size->y < 0 ? content.y - size->y : size->y) : content.y;
-        return {width + std::abs(position.x), height + std::abs(position.y)};
+        const auto margin = std::abs(position[axis]);
+        if (size && (*size)[axis] >= 0) return margin + (*size)[axis];
+        std::optional<float> width;
+        if (size && size->x >= 0) width = size->x;
+        else if (parentWidth) width = std::max(0.0f, *parentWidth - std::abs(position.x) + (size ? size->x : 0));
+        return margin + intrinsicSize(instance, inherited, axis, width) - (size ? (*size)[axis] : 0);
     }
 
-    Vec intrinsicSize(const NodeInstance& instance, const Style& inherited) const {
+    float intrinsicSize(const NodeInstance& instance, const Style& inherited, std::size_t axis,
+                        std::optional<float> width) const {
         const auto& node = instance.node;
         if (const auto* image = dynamic_cast<const Image*>(&node))
-            return images.get(*image)->size;
+            return images.get(*image)->size[axis];
         if (const auto* slider = dynamic_cast<const Slider*>(&node))
-            return slider->orientation == Slider::Orientation::vertical ? Vec{24, 100} : Vec{100, 24};
+            return (slider->orientation == Slider::Orientation::vertical ? Vec{24, 100} : Vec{100, 24})[axis];
         const auto tag = nodeTag(node);
         const auto visible = isVisible(node, instance.scope, *stylesheet, tag);
         detail::ControlState control;
@@ -1200,16 +1267,16 @@ private:
         const auto style = detail::resolveStyle(node, tag, inherited, *stylesheet, false, false, false,
                                                 visible, instance.scope, {}, false, control);
         if (const auto* grid = dynamic_cast<const Grid*>(&node)) {
-            const auto [columns, rows] = measureGrid(instance, *grid, arrangeGrid(instance, *grid), style, {});
-            return {columns.extent(), rows.extent()};
+            const auto arrangement = arrangeGrid(instance, *grid);
+            const auto columns = measureGridAxis(instance, *grid, arrangement, style, 0, width);
+            if (axis == 0) return columns.extent();
+            return measureGridAxis(instance, *grid, arrangement, style, 1, {}, &columns).extent();
         }
         if (dynamic_cast<const Container*>(&node)) {
-            if (dynamic_cast<const Plot*>(&node) || dynamic_cast<const Polyline*>(&node)) return {};
-            Vec content{};
-            for (const auto& child : instance.children()) {
-                const auto size = gridItemSize(child, style);
-                content = {std::max(content.x, size.x), std::max(content.y, size.y)};
-            }
+            if (dynamic_cast<const Plot*>(&node) || dynamic_cast<const Polyline*>(&node)) return 0;
+            float content = 0;
+            for (const auto& child : instance.children())
+                content = std::max(content, gridItemSize(child, style, axis, width));
             return content;
         }
 
@@ -1236,21 +1303,21 @@ private:
             detail::visitBoundText(*text, instance.scope, [&](auto part, const Color*, const auto& scope) {
                 content += interpolate(part, scope);
             });
-            return measure(decodeUtf8(content));
+            return layoutText(decodeUtf8(content), fonts.resolve(style.fontFamilies), style, width).size[axis];
         }
         if (const auto* button = dynamic_cast<const Button*>(&node)) {
             const auto label = measure(singleLine(interpolate(button->label, instance.scope)));
-            return {label.x + 12, std::max(24.0f, label.y)};
+            return Vec{label.x + 12, std::max(24.0f, label.y)}[axis];
         }
         if (const auto* checkbox = dynamic_cast<const Checkbox*>(&node)) {
             const auto label = measure(singleLine(interpolate(checkbox->label, instance.scope)));
-            return {label.x + 24, std::max(24.0f, label.y)};
+            return Vec{label.x + 24, std::max(24.0f, label.y)}[axis];
         }
         if (const auto* input = dynamic_cast<const TextInput*>(&node)) {
-            if (input->mode != TextInput::Mode::singleLine) return {160, 80};
+            if (input->mode != TextInput::Mode::singleLine) return Vec{160, 80}[axis];
             const auto text = boundText(instance.scope, *input);
             const auto label = measure(text.empty() ? singleLine(input->placeholder) : text);
-            return {std::max(40.0f, label.x + 10), std::max(24.0f, label.y)};
+            return Vec{std::max(40.0f, label.x + 10), std::max(24.0f, label.y)}[axis];
         }
         return {};
     }
@@ -1279,10 +1346,6 @@ private:
         if (style.hasBackground()) paintRectangle(box, radiusInBox(style.cornerRadius.value_or(0), box), style);
         if (style.fontSize.value_or(12) <= 0)
             return;
-        if (text.spans.empty() && text.repeats.empty()) {
-            paintText(decodeUtf8(interpolateText(text.content, current->scope, text.source)), style, box, clip);
-            return;
-        }
         std::u32string content;
         std::vector<TextPaintSpan> spans;
         detail::visitBoundText(text, current->scope, [&](std::string_view part, const Color* color, const PropertyValue& local) {
@@ -1291,7 +1354,32 @@ private:
             if (color && content.size() > start)
                 spans.push_back({start, content.size(), Paint(*color)});
         });
-        paintText(content, style, box, clip, nullptr, spans);
+        const auto chain = fonts.resolve(style.fontFamilies);
+        const auto extent = box.end - box.start;
+        const auto layout = layoutText(content, chain, style, extent.x);
+        const auto& face = *chain.front()->data;
+        const float size = style.fontSize.value_or(12);
+        const float spare = extent.y - layout.size.y;
+        float top = box.start.y;
+        switch (style.verticalAlignment.value_or(VerticalAlignment::center)) {
+        case VerticalAlignment::top: break;
+        case VerticalAlignment::center: top += spare * 0.5f; break;
+        case VerticalAlignment::bottom: top += spare; break;
+        }
+        float baseline = top + (layout.lineHeight - size * (face.ascender + face.descender)) * 0.5f;
+        const Paint ink(style.color.value_or(Color{0, 0, 0, 1}));
+        auto span = spans.begin();
+        for (const auto& line : layout.lines) {
+            float x = box.start.x + textOffsetX(style, extent.x - line.width);
+            if (line.first < line.end) x -= layout.glyphs[line.first].x;
+            for (auto i = line.first; i < line.end; ++i) {
+                const auto& glyph = layout.glyphs[i];
+                while (span != spans.end() && glyph.textIndex >= span->end) ++span;
+                const auto& paint = span != spans.end() && glyph.textIndex >= span->start ? span->paint : ink;
+                paintGlyph(glyph, chain[glyph.fontIndex], {x, baseline}, size, paint, clip, {});
+            }
+            baseline += layout.lineHeight;
+        }
     }
 
     void paint(const TextInput& input, Box box, Style style) {
@@ -1406,9 +1494,7 @@ private:
             glyphs.clear();
             columns.clear();
             const float width = layoutGlyphs(displayed.substr(first, end - first), chain, size, spacing, glyphs, &columns);
-            float x = box.start.x;
-            if (style.textAlign == TextAlign::right) x += extent.x - width;
-            if (style.textAlign == TextAlign::center) x += (extent.x - width) * 0.5f;
+            float x = box.start.x + textOffsetX(style, extent.x - width);
             for (auto& column : columns) column += x;
             if (draw) {
                 const float baseline = top + (lineHeight - size * (face.ascender + face.descender)) * 0.5f;
@@ -1579,7 +1665,7 @@ private:
     void paintCaption(std::string_view label, const SourceLocation& source, const Style& style, Box box, Box clip,
                       Emphasis emphasis = Emphasis::none) {
         if (!label.empty() && !box.empty())
-            paintText(singleLine(interpolateText(label, current->scope, source)), style, box, clip.intersect(box), nullptr, {}, emphasis);
+            paintText(singleLine(interpolateText(label, current->scope, source)), style, box, clip.intersect(box), nullptr, emphasis);
     }
 
     void paint(const Polyline& line, Box box, const Style& style) {
@@ -2182,8 +2268,14 @@ private:
         Paint paint;
     };
 
+    static float textOffsetX(const Style& style, float spare) {
+        if (style.textAlign == TextAlign::right) return spare;
+        if (style.textAlign == TextAlign::center) return spare * 0.5f;
+        return 0;
+    }
+
     void paintText(std::u32string_view content, const Style& style, Box box, Box clip, Hit* field = nullptr,
-                   std::span<const TextPaintSpan> spans = {}, Emphasis emphasis = Emphasis::none) {
+                   Emphasis emphasis = Emphasis::none) {
         const auto size = style.fontSize.value_or(12);
         if (size <= 0 || clip.empty())
             return;
@@ -2195,13 +2287,7 @@ private:
         float cursor = box.start.x;
         const float available = box.end.x - box.start.x;
         const float caretWidth = std::min(available, 1 / transform.scale.x);
-        if (!field || width <= available) {
-            switch (style.textAlign.value_or(TextAlign::left)) {
-            case TextAlign::left: break;
-            case TextAlign::center: cursor += (available - width) * 0.5f; break;
-            case TextAlign::right: cursor += available - width; break;
-            }
-        }
+        if (!field || width <= available) cursor += textOffsetX(style, available - width);
         const bool focused = columns && field->id == editor.field;
         if (focused) {
             editor.clamp(content.size());
@@ -2230,11 +2316,8 @@ private:
                           clip, Shape::solid);
             }
         }
-        auto span = spans.begin();
         for (const auto& selected : glyphs) {
-            while (span != spans.end() && selected.textIndex >= span->end) ++span;
-            const auto& glyphPaint = span != spans.end() && selected.textIndex >= span->start ? span->paint : paint;
-            paintGlyph(selected, chain[selected.fontIndex], {cursor, baseline}, size, glyphPaint, clip,
+            paintGlyph(selected, chain[selected.fontIndex], {cursor, baseline}, size, paint, clip,
                        {emphasis == Emphasis::bold, emphasis == Emphasis::italic});
         }
         if (focused) {

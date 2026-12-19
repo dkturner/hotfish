@@ -2327,6 +2327,7 @@ void main() { output_data.values[gl_GlobalInvocationID.x] = data.value; }
             render_plot_test(device, holder)
             render_markdown_editor_test(device, holder)
             render_text_spans_test(device, holder)
+            render_text_layout_test(device, holder)
             render_list_binding_test(device, holder)
             render_corner_shape_test(device, holder)
             render_canvas_image_test(device, holder)
@@ -3771,6 +3772,58 @@ def render_list_binding_test(device, holder):
                      '<scatter list-binding="${samples}" points="${x},${y}"/></plot>')
     draw(chart, {"rows": [], "axes": axes, "samples": [dict(x=2, y=3), dict(x=4, y=8)]})
     assert ticks[0] and ticks[1], "each repeated axis should call the formatter on its own item"
+
+
+def render_text_layout_test(device, holder):
+    width, height = 55, 112
+    document = canvas.parse_xml(
+        '<canvas vsize="55,112"><text><span color="red">${first}</span><span color="blue">${last}</span></text></canvas>',
+        'canvas { text-wrap: wrap; } text { font-size: 18px; text-align: right; vertical-alignment: top; }')
+    label = document.children[0]
+    target = holder.allocate_image(width, height, format=direct.ImageFormat.RGBA_FLOAT32)
+    pixels = tensor.Tensor(holder, (height, width, 4), host_visible=True)
+    render_pass = holder.add_render_pass(target)
+    renderer = canvas.CanvasRenderer(document, holder, *(render_pass.add_subpass() for _ in range(3)))
+
+    def draw(first, last):
+        with direct.DrawScope(device) as frame:
+            renderer.update(frame, {"first": first, "last": last})
+            frame.render_pass(render_pass)
+            renderer.draw(frame)
+            tensor.copy_from_image(frame, target, pixels.view)
+        device.wait_idle()
+        return bytes(pixels.view.buffer.get_data())
+
+    def ink_bounds(image, channel):
+        ink = memoryview(image).cast("f")[channel::4]
+        rows = [i // width for i, value in enumerate(ink) if value > .5]
+        return min(rows), max(rows)
+
+    top = draw("Word ", "tail")
+    assert top == draw("Word\r\n", "tail")
+    assert ink_bounds(top, 0)[1] < ink_bounds(top, 2)[0]
+    label.style.vertical_alignment = canvas.VerticalAlignment.CENTER
+    center = draw("Word ", "tail")
+    label.style.vertical_alignment = canvas.VerticalAlignment.BOTTOM
+    bottom = draw("Word ", "tail")
+    assert ink_bounds(top, 0)[0] < ink_bounds(center, 0)[0] < ink_bounds(bottom, 0)[0]
+    assert ink_bounds(top, 2)[1] < ink_bounds(center, 2)[1] < ink_bounds(bottom, 2)[1]
+    long_word = draw("WWW", "WWW")
+    assert ink_bounds(long_word, 2)[1] > ink_bounds(long_word, 0)[1]
+    label.style.text_wrap = canvas.TextWrap.NOWRAP
+    single = draw("Word ", "tail")
+    assert ink_bounds(single, 0)[1] >= ink_bounds(single, 2)[0]
+
+    # The auto row reflows when a binding changes in a width-constrained cell.
+    document = canvas.parse_xml(
+        '<canvas vsize="55,112"><grid columns="1fr" rows="auto 4"><text>${first}</text>'
+        '<rectangle/></grid></canvas>',
+        'text { font-size: 18px; text-wrap: wrap; } rectangle { background: #0f0; }')
+    render_pass = holder.add_render_pass(target)
+    renderer = canvas.CanvasRenderer(document, holder, *(render_pass.add_subpass() for _ in range(3)))
+    short = ink_bounds(draw("Word", ""), 1)
+    wrapped = ink_bounds(draw("Word tail", ""), 1)
+    assert wrapped[0] > short[1] and wrapped == ink_bounds(draw("Word\ntail", ""), 1)
 
 
 def render_text_spans_test(device, holder):

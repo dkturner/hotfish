@@ -74,7 +74,7 @@ empty. The same positioning rules apply to numeric bindings and to points inside
 
 Use one tag or one class per rule. Styled tags include `canvas`, `rectangle`, `image`, `text`, `input`, `textarea`, `slider`, `button`, `checkbox`, `scroll-panel`, `grid`, `polyline`, `plot`, `axis`, `line`, `area`, `scatter`, `bar`, `column`, and `pie`. Classes come from the XML `class` attribute and selection bindings. Tags and classes can take one state suffix. `:hover` matches nodes under the pointer. `:active` matches sliders and scroll panels during a drag and other pressed controls while the pointer is inside them. `:focus` matches the control with keyboard focus. `:visible` and `:hidden` match the element's own resolved visibility. The root `canvas` tag accepts the two visibility states. Plot marks also support `:negative` and named series selectors.
 
-The precedence from weakest to strongest is tag, class, tag with a state, and class with a state. Later rules win within each group. Styles set directly on a node in C++ or Python override matching rules. `color`, `font-family`, `font-size`, `letter-spacing`, and `text-align` inherit from the parent.
+The precedence from weakest to strongest is tag, class, tag with a state, and class with a state. Later rules win within each group. Styles set directly on a node in C++ or Python override matching rules. `color`, `font-family`, `font-size`, `letter-spacing`, `text-align`, and `text-wrap` inherit from the parent.
 
 ## Bound classes
 
@@ -166,9 +166,20 @@ Lengths use `px` in virtual canvas coordinates. Zero can be written as `0`. Colo
 | `font-family` | Comma-separated preference list of font names, optionally quoted. Canvas tries them per glyph and falls back to its default atlas. |
 | `font-size` | Text and input size. Defaults to `12px`. |
 | `letter-spacing` | Extra space between glyphs, including spaces. Use `normal` (the default), `0`, or a positive or negative length such as `2px` or `-0.5px`. |
-| `text-align` | `left` (the default), `center`, or `right`. |
+| `text-align` | `left` (the default), `center`, or `right`. Aligns each line horizontally. |
+| `text-wrap` | `nowrap` (default) or `wrap`. In a `<text>` element, `wrap` breaks at spaces and tabs, splitting a word across lines if it exceeds the box width. Both modes honor explicit line breaks. |
+| `vertical-alignment`, `vertical-align` | Positions the whole text block within its element. Accepts `top`, `center` (default, also `middle`), or `bottom`. |
 
-Alongside constant declarations, the `canvas` selector accepts `canvas-opacity`, `font-family`, `font-size`, and `letter-spacing`. The `canvas`, `canvas:visible`, and `canvas:hidden` selectors also accept `background`, `opacity`, `translate`, and `transition-duration`.
+For example, a caption can wrap within its box and stay against the bottom edge as the bound text changes.
+
+```css
+.caption {
+  text-wrap: wrap;
+  vertical-alignment: bottom;
+}
+```
+
+Alongside constant declarations, the `canvas` selector accepts `canvas-opacity`, `font-family`, `font-size`, `letter-spacing`, and `text-wrap`. The `canvas`, `canvas:visible`, and `canvas:hidden` selectors also accept `background`, `opacity`, `translate`, and `transition-duration`.
 
 Linear gradients run top to bottom by default. For another direction, put an angle in degrees or `to top`, `to right`, `to bottom`, or `to left` before the colors. For example, `linear-gradient(135deg, #223a4c, #0b1a28)`.
 

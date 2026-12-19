@@ -348,6 +348,15 @@ void declaration(Style& style, std::string_view name, std::string_view value,
         if (nextWord(value) != "solid")
             fail(source, "only solid borders are supported");
         style.border = Border{width, color(trim(value), source)};
+    } else if (name == "text-wrap") {
+        if (value == "wrap") style.textWrap = TextWrap::wrap;
+        else if (value == "nowrap") style.textWrap = TextWrap::nowrap;
+        else fail(source, "text-wrap must be wrap or nowrap");
+    } else if (name == "vertical-alignment" || name == "vertical-align") {
+        if (value == "top") style.verticalAlignment = VerticalAlignment::top;
+        else if (value == "middle" || value == "center") style.verticalAlignment = VerticalAlignment::center;
+        else if (value == "bottom") style.verticalAlignment = VerticalAlignment::bottom;
+        else fail(source, "vertical-alignment must be top, center, middle or bottom");
     } else if (name == "text-align") {
         if (value == "left") style.textAlign = TextAlign::left;
         else if (value == "center") style.textAlign = TextAlign::center;
@@ -571,7 +580,7 @@ void parseStylesheet(Canvas& canvas, std::string contents, const std::filesystem
                 declaration(rule.style, name, value, source);
             } else if (plainCanvas && name == "canvas-opacity") {
                 canvas.opacity = std::clamp(number(value, source), 0.0f, 1.0f);
-            } else if (plainCanvas && (name == "font-family" || name == "font-size" || name == "letter-spacing"))
+            } else if (plainCanvas && (name == "font-family" || name == "font-size" || name == "letter-spacing" || name == "text-wrap"))
                 declaration(canvas.style, name, value, source);
             else if (root && name != "background" && name != "opacity" && name != "translate" && name != "transition-duration")
                 fail(source, "unsupported CSS property '" + std::string(name) + "' for this canvas selector");

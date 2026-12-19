@@ -37,6 +37,12 @@ enum class TextAlign {
     right   ///< Align text to the right edge of the node.
 };
 
+/// Soft wrapping of text to its element width.
+enum class TextWrap { nowrap, wrap };
+
+/// Vertical placement of a text block within its element.
+enum class VerticalAlignment { top, center, bottom };
+
 /// Red, green, blue, and alpha components in the range zero to one, with sRGB color channels.
 using Color = std::array<float, 4>;
 /// Scalar literal or dotted path to a number in the binding source.
@@ -97,6 +103,8 @@ struct Style {
 
     std::optional<RadialGradient> radialGradient; ///< Circular fill, taking precedence over other backgrounds.
     std::optional<CornerShape> cornerShape; ///< Rectangle corner shape. Defaults to round.
+    std::optional<TextWrap> textWrap; ///< Inherited soft wrapping mode for text. Defaults to nowrap.
+    std::optional<VerticalAlignment> verticalAlignment; ///< Vertical placement of text. Defaults to center.
     bool hasBackground() const { return background || backgroundGradient || radialGradient; }
 
     /// Parse a list of CSS declarations for one element. Use source for diagnostics.

@@ -954,6 +954,7 @@ input:focus { border: 1px solid var(--accent); }
       --hf-background: initial;
       --hf-border: initial;
       --hf-radius: initial;
+      --hf-vertical-alignment: initial;
       --hf-corner-shape: initial;
       --hf-shadow: initial;
       --hf-stroke: initial;
@@ -988,7 +989,12 @@ input:focus { border: 1px solid var(--accent); }
     .clip { position: absolute; inset: 0; overflow: hidden; }
     .grid-cell { pointer-events: none; }
     :where(.grid-cell) > :where([data-node]) { pointer-events: auto; }
-    hf-text { align-content: center; white-space: pre; overflow: hidden; }
+    hf-text {
+      align-content: var(--hf-vertical-alignment, unsafe center);
+      white-space: pre; text-wrap-mode: var(--hf-text-wrap, nowrap);
+      overflow-wrap: anywhere; tab-size: 1; overflow: hidden;
+    }
+    hf-text::after { content: "\\200b"; } /* Keep an empty final line in the text block. */
     hf-input > input, hf-textarea > textarea {
       width: 100%; height: 100%; box-sizing: border-box; padding: 0 min(5px, 25%); min-width: 0;
       background: var(--hf-background, white);
@@ -1114,6 +1120,7 @@ input:focus { border: 1px solid var(--accent); }
     ["corner-shape", "--hf-corner-shape"], ["corner-radius", "--hf-radius"], ["box-shadow", "--hf-shadow"], ["stroke-width", "--hf-stroke"],
     ["canvas-opacity", "--hf-canvas-opacity"], ["color", "color"], ["font-family", "font-family"],
     ["font-size", "font-size"], ["letter-spacing", "letter-spacing"], ["text-align", "text-align"],
+    ["text-wrap", "--hf-text-wrap"], ["vertical-alignment", "--hf-vertical-alignment"], ["vertical-align", "--hf-vertical-alignment"],
     ["opacity", "--hf-opacity"], ["translate", "translate"], ["transition-duration", "transition-duration"]
   ]);
 
@@ -1126,6 +1133,7 @@ input:focus { border: 1px solid var(--accent); }
     const compiled = [];
     const constants = new Map();
     const visibilityRules = [];
+    const textLayoutRules = [];
     let offset = 0;
     while (css.slice(offset).trim()) {
       block.lastIndex = offset;
@@ -1168,6 +1176,11 @@ input:focus { border: 1px solid var(--accent); }
         if (!value || /!\s*important\b/i.test(value)) fail(`Invalid ${name} value.`);
         if (name === "corner-shape" && !["round", "bevel"].includes(value) && !value.startsWith("var("))
           fail("corner-shape must be round or bevel.");
+        if (property === "--hf-text-wrap" || property === "--hf-vertical-alignment") {
+          textLayoutRules.push({name, value, property, declarations, index: declarations.length, fail});
+          declarations.push("");
+          continue;
+        }
         const validation = name === "canvas-opacity" ? "opacity" : name === "corner-radius" ? "border-radius" : name;
         if (!isConstant && !CSS.supports(validation, value)) fail(`Invalid ${name} value.`);
         const paint = value.replace(/radial-gradient\(\s*(?!circle\b|\s)/g, (match, offset) => {
@@ -1177,9 +1190,9 @@ input:focus { border: 1px solid var(--accent); }
         declarations.push(`${property}:${paint}`);
         if (property === "color") declarations.push(`--hf-foreground:${value}`);
       }
-      compiled.push(`${selector}{${declarations.join(";")}}`);
+      compiled.push({selector, declarations});
     }
-    for (const rule of visibilityRules) {
+    function resolveKeyword(rule) {
       let value = rule.value;
       const visited = new Set();
       for (let variable; (variable = /^var\(\s*(--[\w-]+)\s*(?:,\s*([\s\S]*))?\)$/.exec(value));) {
@@ -1190,10 +1203,22 @@ input:focus { border: 1px solid var(--accent); }
         }
         value = (constants.get(name) ?? fallback ?? "").trim();
       }
+      return value;
+    }
+    for (const rule of textLayoutRules) {
+      const value = resolveKeyword(rule);
+      const align = {top: "unsafe start", center: "unsafe center", middle: "unsafe center", bottom: "unsafe end"};
+      const css = rule.name === "text-wrap" ? (["wrap", "nowrap"].includes(value) ? value : null)
+        : Object.hasOwn(align, value) ? align[value] : null;
+      if (!css) rule.fail(`Invalid ${rule.name} value.`);
+      rule.declarations[rule.index] = `${rule.property}:${css}`;
+    }
+    for (const rule of visibilityRules) {
+      const value = resolveKeyword(rule);
       if (value !== "visible" && value !== "hidden") rule.fail("Visibility must be visible or hidden.");
       rule.visible = value === "visible";
     }
-    return {css: compiled.join("\n"), visibilityRules};
+    return {css: compiled.map(({selector, declarations}) => `${selector}{${declarations.join(";")}}`).join("\n"), visibilityRules};
   }
 
   function parseXml(source) {
@@ -1500,7 +1525,7 @@ input:focus { border: 1px solid var(--accent); }
           if (available !== null && item.kind === "fraction" && item.value > 0) flexible = true;
         }
         if (!autos.length || flexible) continue;
-        const extra = (measure(index)[axis] - allotted) / autos.length;
+        const extra = (measure(index) - allotted) / autos.length;
         if (extra > 0) for (const i of autos) sizes[i] += extra;
       }
     }
@@ -2743,25 +2768,26 @@ input:focus { border: 1px solid var(--accent); }
 
   let gridTextContext;
 
-  function gridItemSize(xml, parent, context) {
+  function gridItemSize(xml, parent, context, axis, parentWidth) {
     const {resolve} = context;
     const position = xml.hasAttribute("position") ? numberPair(xml.getAttribute("position"), resolve, "grid item position") : [0, 0];
     const size = xml.hasAttribute("size") ? numberPair(xml.getAttribute("size"), resolve, "grid item size") : null;
-    const intrinsic = size?.every(value => value >= 0) ? [0, 0] : gridIntrinsicSize(xml, parent, context);
-    return intrinsic.map((value, axis) => Math.abs(position[axis]) +
-      (size === null ? value : size[axis] < 0 ? value - size[axis] : size[axis]));
+    if (size && size[axis] >= 0) return Math.abs(position[axis]) + size[axis];
+    const width = size && size[0] >= 0 ? size[0] : parentWidth === null ? null :
+      Math.max(0, parentWidth - Math.abs(position[0]) + (size?.[0] ?? 0));
+    return Math.abs(position[axis]) + gridIntrinsicSize(xml, parent, context, axis, width) - (size?.[axis] ?? 0);
   }
 
-  function gridIntrinsicSize(xml, parent, context) {
+  function gridIntrinsicSize(xml, parent, context, axis, availableWidth) {
     const kind = xml.nodeName;
     const {resolve} = context;
     if (kind === "image") {
       const image = context.images.get(xml.getAttribute("src"));
-      return [image.width, image.height];
+      return [image.width, image.height][axis];
     }
-    if (kind === "textarea") return [160, 80];
-    if (kind === "slider") return xml.getAttribute("orientation") === "vertical" ? [24, 100] : [100, 24];
-    if (kind === "plot" || kind === "polyline") return [0, 0];
+    if (kind === "textarea") return [160, 80][axis];
+    if (kind === "slider") return xml.getAttribute("orientation") === "vertical" ? [24, 100][axis] : [100, 24][axis];
+    if (kind === "plot" || kind === "polyline") return 0;
     const probe = previewNode(xml, {...context, bindingUpdates: []});
     probe.style.visibility = "hidden";
     parent.append(probe);
@@ -2773,40 +2799,46 @@ input:focus { border: 1px solid var(--accent); }
         probe.dataset.checked = checked.path ? checked.read() : context.localControlValues.get(xml) ?? checked.read();
       }
       if (kind === "grid") {
-        const axes = measureGrid(arrangeGrid(xml), probe, context, [null, null]);
-        return axes.map(tracks => tracks.at(-1)?.[1] ?? 0);
+        const arrangement = arrangeGrid(xml);
+        const columns = measureGridAxis(arrangement, probe, context, 0, availableWidth);
+        const tracks = axis === 0 ? columns : measureGridAxis(arrangement, probe, context, 1, null, columns);
+        return tracks.at(-1)?.[1] ?? 0;
       }
       if (kind === "rectangle" || kind === "scroll-panel") {
-        const size = [0, 0];
-        for (const child of xml.children) {
-          const [w, h] = gridItemSize(child, probe, context);
-          size[0] = Math.max(size[0], w);
-          size[1] = Math.max(size[1], h);
-        }
-        return size;
+        let extent = 0;
+        for (const child of xml.children)
+          extent = Math.max(extent, gridItemSize(child, probe, context, axis, availableWidth));
+        return extent;
+      }
+      if (kind === "text") {
+        renderTextContents(xml, probe, {...context, bindingUpdates: []});
+        probe.style.width = availableWidth === null ? "max-content" : availableWidth + "px";
+        return parseFloat(getComputedStyle(probe)[axis === 0 ? "width" : "height"]);
       }
       const style = getComputedStyle(probe);
       const text = gridTextContext ??= document.createElement("canvas").getContext("2d");
       text.font = `${style.fontSize} ${style.fontFamily}`;
-      const label = formatText(kind === "text" ? xml.textContent : xml.textContent.trim(), resolve, "");
+      const label = formatText(xml.textContent.trim(), resolve, "");
       const content = kind === "input" ? String(resolve(bindingPath(xml.getAttribute("value")) || "") ??
         "").replace(/[\r\n\t]/g, " ") || xml.getAttribute("placeholder") || "" : label;
       const metrics = text.measureText(content);
       const width = Math.max(0, metrics.width + Math.max(0, [...content].length - 1) * (parseFloat(style.letterSpacing) || 0));
       const height = (metrics.fontBoundingBoxAscent + metrics.fontBoundingBoxDescent) || parseFloat(style.fontSize);
-      if (kind === "button") return [width + 12, Math.max(24, height)];
-      if (kind === "checkbox") return [width + 24, Math.max(24, height)];
-      if (kind === "input") return [Math.max(40, width + 10), Math.max(24, height)];
-      return [width, height];
+      if (kind === "button") return [width + 12, Math.max(24, height)][axis];
+      if (kind === "checkbox") return [width + 24, Math.max(24, height)][axis];
+      if (kind === "input") return [Math.max(40, width + 10), Math.max(24, height)][axis];
+      return [width, height][axis];
     } finally {
       probe.remove();
     }
   }
 
-  function measureGrid(arrangement, node, context, extent) {
-    const measurements = [];
-    const measure = index => measurements[index] ??= gridItemSize(arrangement.cells[index].child, node, context);
-    return extent.map((available, axis) => sizeGridAxis(arrangement, axis, available, measure));
+  function measureGridAxis(arrangement, node, context, axis, extent, columns = null) {
+    return sizeGridAxis(arrangement, axis, extent, index => {
+      const cell = arrangement.cells[index];
+      const width = columns ? columns[cell.x + cell.width - 1][1] - columns[cell.x][0] : null;
+      return gridItemSize(cell.child, node, context, axis, width);
+    });
   }
 
   function preserveGridFocus(wrapper) {
@@ -2838,7 +2870,8 @@ input:focus { border: 1px solid var(--accent); }
     });
 
     function layout() {
-      const [columns, rows] = measureGrid(arrangement, node, context, [width, height]);
+      const columns = measureGridAxis(arrangement, node, context, 0, width);
+      const rows = measureGridAxis(arrangement, node, context, 1, height, columns);
       for (const item of items) {
         const {cell, wrapper} = item;
         const left = columns[cell.x][0], top = rows[cell.y][0];
