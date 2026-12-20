@@ -6,7 +6,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="Learn Hotfish in Python. Draw your first 3D scene, add an interface, run GPU calculations, and build an advanced cloth simulation.">
+  <meta name="description" content="Learn Hotfish with Python. Animate a teapot, control it with a 2D panel, then use GPU tensors to deform its mesh and simulate cloth.">
   <title>Hotfish Python tutorial</title>
   <link rel="stylesheet" href="../hotfish.css">
   <link rel="stylesheet" href="tutorial.css">
@@ -37,21 +37,21 @@
           <p><span></span>2D interface</p>
           <ul>
             <li><a href="#canvas" data-step="canvas">Add a Canvas overlay</a></li>
-            <li><a href="#canvas-events" data-step="canvas-events">Handle a button click</a></li>
+            <li><a href="#canvas-events" data-step="canvas-events">Pause and resume</a></li>
           </ul>
         </div>
         <div class="nav-group route-scene">
           <p><span></span>3D scenes</p>
           <ul>
             <li><a href="#scene" data-step="scene">Build a scene graph</a></li>
-            <li><a href="#scene-motion" data-step="scene-motion">Animate objects separately</a></li>
+            <li><a href="#scene-motion" data-step="scene-motion">Spin each teapot in place</a></li>
           </ul>
         </div>
         <div class="nav-group route-tensor">
           <p><span></span>GPU computation</p>
           <ul>
-            <li><a href="#tensor" data-step="tensor">Run a Tensor program</a></li>
-            <li><a href="#tensor-draw" data-step="tensor-draw">Draw the result</a></li>
+            <li><a href="#tensor" data-step="tensor">Run a tensor program</a></li>
+            <li><a href="#tensor-draw" data-step="tensor-draw">Deform the teapot</a></li>
             <li><a href="#torch" data-step="torch">Share with PyTorch</a></li>
           </ul>
         </div>
@@ -74,121 +74,134 @@
   <div class="lesson-hero">
     <header class="hero-heading">
       <h1 id="start-title" tabindex="-1">Draw your first <em>3D scene</em></h1>
-      <p class="lead">Open a window, load a teapot, and make it turn. This tutorial assumes you can run a Python script.</p>
+      <p class="lead">Hotfish is a Python and C++ library for 3D graphics and GPU computing. You'll start with a rotating teapot, then use a GPU calculation to bend its surface as it turns.</p>
       <a class="button" href="#first-frame">Get started</a>
     </header>
     <figure class="render-shot hero-shot">
       <div class="render-viewport"><img src="assets/teapot.webp" width="960" height="600" alt="A checker-patterned teapot with a curved handle and spout"></div>
-      <figcaption>The first sample rendered by Hotfish</figcaption>
+      <figcaption>One full turn takes about eight seconds.</figcaption>
     </figure>
   </div>
 
   <section class="lesson-section" id="first-frame">
     <h2>1. Install Hotfish</h2>
-    <p>The graphics processor, or GPU, turns the model into an image. Vulkan is the interface Hotfish uses to send drawing and calculation work to it.</p>
-    <p>Open a terminal in the Python environment you want to use. You’ll need a Hotfish wheel that matches your operating system and Python version, a driver with Vulkan 1.3 support, and a desktop session for windowed examples. The examples use the Vulkan runtime provided by your system and driver. The Vulkan SDK is used for building Hotfish from source.</p>
+    <p>Hotfish uses Vulkan for both drawing and computation. You'll need a graphics driver that supports Vulkan 1.3 and a desktop session for the windowed examples. No prior knowledge of Vulkan is needed.</p>
+    <p>In a terminal, install Hotfish in your Python environment.</p>
     <div class="code-block">
-  <div class="code-bar"><span>Terminal · your Python environment</span><div class="code-actions"><button type="button" data-copy="install-code" hidden>Copy</button></div></div>
-  <pre tabindex="0"><code id="install-code">python -m pip install hotfish</code></pre>
-</div>
-    <p>If pip has no matching distribution, install the matching <code>.whl</code> file from a Hotfish build using <code>python -m pip install</code> followed by the wheel’s filename. Use the same <code>python</code> command to install and run throughout the tutorial.</p>
-  </section>
-
-  <section class="lesson-section">
-    <h2>2. Create the file and open a window</h2>
-    <p>A <strong>mesh</strong> is a surface made of triangles. Its <strong>vertices</strong> are the points at the triangle corners. The OBJ file stores that information for the teapot. Save <a href="examples/teapot.obj" download>teapot.obj</a> in an empty folder.</p>
-    <p class="placement"><strong>Where it goes.</strong> Create an empty <code>teapot.py</code> beside the model. Add the imports, the model path, and a helper that turns an angle into a rotation matrix.</p>
-    <div class="code-block">
-  <div class="code-bar"><span>teapot.py</span><div class="code-actions"><button type="button" data-copy="starter-script" hidden>Copy</button></div></div>
-  <pre tabindex="0"><code id="starter-script" class="language-python" data-source="examples/teapot.py" data-start="from math import cos, sin" data-end="return ((c, s, 0, 0), (-s, c, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1))">Loading example code...</code></pre>
-</div>
-<p>Below the helper, start <code>main()</code>. Create the window and scene, load the model, and point the camera at the origin.</p>
-<div class="code-block">
-  <div class="code-bar"><span>teapot.py</span><div class="code-actions"><button type="button" data-copy="starter-setup" hidden>Copy</button></div></div>
-  <pre tabindex="0"><code id="starter-setup" class="language-python" data-source="examples/teapot.py" data-start="def main():" data-end="renderer.camera((0, -49, 24), (0, 0, 0))">Loading example code...</code></pre>
-</div>
-</section>
-<section class="lesson-section">
-<h2>3. Draw and animate the teapot</h2>
-<p>Append the frame loop inside <code>main()</code>. Indent the whole block four spaces.</p>
-<div class="code-block">
-  <div class="code-bar"><span>teapot.py</span><div class="code-actions"><button type="button" data-copy="starter-loop" hidden>Copy</button></div></div>
-  <pre tabindex="0"><code id="starter-loop" class="language-python" data-source="examples/teapot.py" data-start="start = perf_counter()" data-end="window.wait_idle()">Loading example code...</code></pre>
-</div>
-<p>At the bottom of the file, add the entry point at the left margin. The guard lets later lessons import the helper without opening another window.</p>
-<div class="code-block">
-  <div class="code-bar"><span>teapot.py</span><div class="code-actions"><button type="button" data-copy="starter-entry" hidden>Copy</button></div></div>
-  <pre tabindex="0"><code id="starter-entry" class="language-python" data-source="examples/teapot.py" data-start="if __name__ == &quot;__main__&quot;:" data-end="main()">Loading example code...</code></pre>
-</div>
-    <p>Open a terminal in the folder containing the two files and run the script.</p>
-    <div class="code-block">
-  <div class="code-bar"><span>Terminal · sample directory</span><div class="code-actions"><button type="button" data-copy="start-run" hidden>Copy</button></div></div>
-  <pre tabindex="0"><code id="start-run">python teapot.py</code></pre>
-</div>
-    <p class="checkpoint"><strong>What you should see.</strong> A window opens with a teapot turning around its vertical axis. Close the window when you’re ready to edit the script.</p>
-  </section>
-
-  <section class="lesson-section">
-    <h2>4. Follow one frame through the program</h2>
-    <ol class="walkthrough">
-      <li><strong>Open a window.</strong> <code>direct.Window()</code> creates the surface where Hotfish will show each image and connects to a Vulkan device.</li>
-      <li><strong>Prepare the scene.</strong> A <code>Scene</code> contains model data. <code>load_wavefront_obj()</code> adds the teapot and returns a scene node. <code>create_drawables()</code> turns the description into a renderer and a <code>Drawable</code> that can record GPU drawing commands.</li>
-      <li><strong>Place the camera.</strong> <code>camera((0, -49, 24), (0, 0, 0))</code> gives the eye and the point to look at as <code>(x, y, z)</code> coordinates. Hotfish uses Z as up by default. The eye is above the model and on its negative-Y side.</li>
-      <li><strong>Read events and compute a pose.</strong> <code>poll_events()</code> lets the window respond to input. The difference between two <code>perf_counter()</code> readings is elapsed time in seconds. At 0.8 radians per second the teapot makes one turn in roughly eight seconds, independently of the number of frames drawn.</li>
-      <li><strong>Draw and present.</strong> <code>rotation_z()</code> turns the angle into a matrix, a set of numbers that maps each point to its rotated position. Hotfish expects four columns. <code>teapot.draw()</code> records the draw in the current <code>DrawScope</code>. When the <code>with</code> block ends, Hotfish submits the work and presents the resulting image.</li>
-      <li><strong>Finish outstanding work on exit.</strong> <code>wait_idle()</code> waits for the GPU before the program releases its rendering resources.</li>
-    </ol>
-    <p>Try changing <code>0.8</code> to <code>1.6</code> in the loop. The teapot should rotate twice as fast. Set the camera’s Y coordinate to <code>-65</code> to move it farther away.</p>
-
+      <div class="code-bar"><span>Terminal · Python environment</span><div class="code-actions"><button type="button" data-copy="install-code" hidden>Copy</button></div></div>
+      <pre tabindex="0"><code id="install-code">python -m pip install hotfish</code></pre>
+    </div>
     <details class="lesson-note">
-      <summary>If the sample doesn’t open</summary>
+      <summary>If pip can't find a matching distribution</summary>
       <ul>
-        <li><code>No module named hotfish</code> usually means the script is using a different Python from pip. Check with <code>python -m pip show hotfish</code>.</li>
-        <li>If it can’t find the model, check that <code>teapot.obj</code> is beside <code>teapot.py</code>.</li>
-        <li>If Vulkan or window creation fails, check that the Vulkan 1.3 driver is installed and that you’re running in a desktop session. The Linux builds use X11.</li>
-        <li>If code blocks don’t load in an offline copy, open the complete samples. To preview the checkout with snippets, run <code>python -m http.server 8000 --directory doc</code> from the repository root and visit <code>http://localhost:8000/tutorial/</code>.</li>
+        <li>Choose a Hotfish wheel (<code>.whl</code>) that matches your operating system, processor and Python version. Run <code>python -m pip install</code> followed by the path to that file.</li>
+        <li>Use the same <code>python</code> command to install Hotfish and run the examples. The wheels use the Vulkan runtime on your system. You only need the Vulkan SDK if you're building Hotfish from source.</li>
       </ul>
     </details>
-    <p>Download the finished <a href="examples/teapot.py" download>teapot.py</a> for comparison.</p>
-</section>
+  </section>
 
-  <footer class="chapter-footer">
-    <h2>What would you like to build next?</h2>
+  <section class="lesson-section">
+    <h2>2. Run the teapot example</h2>
+    <p><a href="hotfish-tutorial.zip" download>Download the tutorial examples (ZIP)</a> and extract them. Open a terminal in the folder containing the script <a href="examples/teapot.py" download>teapot.py</a> and the model <a href="examples/teapot.obj" download>teapot.obj</a>.</p>
+    <div class="code-block">
+      <div class="code-bar"><span>Terminal · example folder</span><div class="code-actions"><button type="button" data-copy="start-run" hidden>Copy</button></div></div>
+      <pre tabindex="0"><code id="start-run">python teapot.py</code></pre>
+    </div>
+    <p class="checkpoint"><strong>Watch the spout.</strong> It should turn steadily around the vertical axis. Close the window, then open <code>teapot.py</code> in your editor.</p>
+    <details class="lesson-note">
+      <summary>If the window doesn't open</summary>
+      <ul>
+        <li>For <code>No module named hotfish</code>, run <code>python -m pip show hotfish</code> to check the active environment.</li>
+        <li>If the model is missing, check that <code>teapot.obj</code> sits beside <code>teapot.py</code>. The script looks for the model relative to its own location.</li>
+        <li>If Vulkan or window creation fails, check your driver and desktop session. The Linux builds use X11.</li>
+      </ul>
+    </details>
+    <p class="placement"><strong>Building from scratch?</strong> In a separate folder, put the OBJ file beside an empty <code>teapot.py</code> and copy the blocks in order. Where the heading says <strong>indent 4 spaces</strong>, add four spaces to every line.</p>
+  </section>
+
+  <section class="lesson-section">
+    <h2>3. Set up the scene once</h2>
+    <p>The first script uses two Hotfish modules. <code>direct</code> manages the window and the work you submit each frame. <code>pyscene</code> describes what to draw.</p>
+    <p>Hotfish uses Z as the up axis by default. The helper <code>rotation_z()</code> returns a transform in the four columns Hotfish expects. The first three rotate the model around Z. The fourth adds no translation.</p>
+    <div class="code-block">
+      <div class="code-bar"><span>teapot.py</span><div class="code-actions"><button type="button" data-copy="starter-script" hidden>Copy</button></div></div>
+      <pre tabindex="0"><code id="starter-script" class="language-python" data-source="examples/teapot.py" data-start="from math import cos, sin" data-end="return ((c, s, 0, 0), (-s, c, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1))">Loading example code...</code></pre>
+    </div>
+    <p>In <code>main()</code>, <code>direct.Window()</code> opens a window and connects to a Vulkan device. Then <code>pyscene</code> prepares the teapot for drawing.</p>
+    <div class="code-block">
+      <div class="code-bar"><span>teapot.py</span><div class="code-actions"><button type="button" data-copy="starter-setup" hidden>Copy</button></div></div>
+      <pre tabindex="0"><code id="starter-setup" class="language-python" data-source="examples/teapot.py" data-start="def main():" data-end="renderer.camera((0, -49, 24), (0, 0, 0))">Loading example code...</code></pre>
+    </div>
+    <ol class="walkthrough">
+      <li><strong>Describe the scene.</strong> A <code>pyscene.Scene</code> holds the model and its settings. <code>load_wavefront_obj()</code> returns a node in that scene.</li>
+      <li><strong>Prepare it for drawing.</strong> Pass the node to <code>create_drawables()</code>. You get a render graph, called <code>renderer</code> here, and a <code>Drawable</code> called <code>teapot</code>. The graph organizes the rendering work. You'll call <code>teapot.draw()</code> each frame.</li>
+      <li><strong>Aim the camera.</strong> <code>camera()</code> takes the eye position and the point to look at. From <code>(0, -49, 24)</code> you're above the teapot, looking down at the origin.</li>
+    </ol>
+  </section>
+
+  <section class="lesson-section">
+    <h2>4. Draw one frame at a time</h2>
+    <p>The mesh and camera stay fixed. Only the angle changes. Add the loop after <code>renderer.camera(...)</code>.</p>
+    <div class="code-block">
+      <div class="code-bar"><span>teapot.py · inside main() · indent 4 spaces</span><div class="code-actions"><button type="button" data-copy="starter-loop" hidden>Copy</button></div></div>
+      <pre tabindex="0"><code id="starter-loop" class="language-python" data-source="examples/teapot.py" data-start="start = perf_counter()" data-end="window.wait_idle()">Loading example code...</code></pre>
+    </div>
+    <p>Each frame starts with <code>poll_events()</code> to handle window events. Inside <code>direct.DrawScope</code>, <code>teapot.draw()</code> records a draw command with the current rotation. Leaving the <code>with</code> block tells Hotfish to submit the commands and display the image.</p>
+    <p>Subtracting <code>start</code> from <code>perf_counter()</code> gives the elapsed time in seconds. Multiplying by <code>0.8</code> makes the teapot turn at 0.8 radians per second, whatever the frame rate.</p>
+    <p>After the loop, <code>wait_idle()</code> lets the GPU finish before the window closes. The final <code>if</code> block lets later examples import <code>TEAPOT</code> and <code>rotation_z</code> without opening a second window.</p>
+    <div class="code-block">
+      <div class="code-bar"><span>teapot.py · file level</span><div class="code-actions"><button type="button" data-copy="starter-entry" hidden>Copy</button></div></div>
+      <pre tabindex="0"><code id="starter-entry" class="language-python" data-source="examples/teapot.py" data-start="if __name__ == &quot;__main__&quot;:" data-end="main()">Loading example code...</code></pre>
+    </div>
+    <p class="checkpoint"><strong>Try it.</strong> Change <code>0.8</code> to <code>1.6</code> and run <code>python teapot.py</code> again. One turn now takes about four seconds. Then change the camera's Y coordinate from <code>-49</code> to <code>-65</code>. The teapot should look smaller from farther away.</p>
+    <details class="lesson-note">
+      <summary>Viewing the tutorial from a source checkout</summary>
+      <ul>
+        <li>If the code blocks stay empty, run <code>python -m http.server 8000 --directory doc</code> from the repository root. Open <code>http://localhost:8000/tutorial/</code> so the page can load the example files.</li>
+      </ul>
+    </details>
+  </section>
+
+  <footer class="chapter-footer" id="next-lessons">
+    <h2>What would you like to try next?</h2>
+    <p>These three lessons are independent. Pick the one that interests you.</p>
     <nav class="branches" aria-label="Next lessons">
-      <a class="branch-card route-canvas" href="#canvas"><strong>Add a panel</strong><span class="branch-description">Draw a 2D interface over the teapot and give it a button.</span></a>
-      <a class="branch-card route-scene" href="#scene"><strong>Arrange a scene</strong><span class="branch-description">Put two copies of one model in the same frame.</span></a>
-      <a class="branch-card route-tensor" href="#tensor"><strong>Calculate on the GPU</strong><span class="branch-description">Start with six numbers, then use the result to change a model.</span></a>
+      <a class="branch-card route-canvas" href="#canvas"><strong>Add a pause button</strong><span class="branch-description">Draw a panel over the scene and connect it to a Python function.</span></a>
+      <a class="branch-card route-scene" href="#scene"><strong>Draw two teapots</strong><span class="branch-description">Share a mesh, change its material and experiment with the pivot point.</span></a>
+      <a class="branch-card route-tensor" href="#tensor"><strong>Bend the mesh</strong><span class="branch-description">Start with six numbers, then use the GPU to move every vertex.</span></a>
     </nav>
   </footer>
 </article>
 
 <article id="canvas" class="chapter route-canvas" aria-labelledby="canvas-title">
-<header class="chapter-heading">
-  <p class="eyebrow"><span></span>2D interface</p>
-  <h1 id="canvas-title" tabindex="-1">Add a Canvas overlay</h1>
-  <p class="lead">Keep the teapot in 3D and put a panel of text and controls over it.</p>
-</header>
-<figure class="render-shot">
-  <div class="render-viewport"><img src="assets/canvas.webp" width="960" height="600" loading="lazy" alt="A small control panel appears in front of the teapot, with a Pause rotation button"></div>
-  <figcaption>The scene and overlay share one window image.</figcaption>
-</figure>
-<section class="lesson-section">
-  <h2>1. Describe the panel</h2>
-<p>Create an empty <code>panel.xml</code> beside <code>teapot.py</code> and <code>teapot.obj</code>. The Canvas uses the window’s 960 × 600 coordinate space. Add a panel with a title and a static status label.</p>
-<div class="code-block">
-  <div class="code-bar"><span>panel.xml</span><div class="code-actions"><button type="button" data-copy="panel-xml" hidden>Copy</button></div></div>
-  <pre tabindex="0"><code id="panel-xml" class="language-markup">&lt;?xml version=&quot;1.0&quot; encoding=&quot;utf-8&quot;?&gt;
+  <header class="chapter-heading">
+    <p class="eyebrow"><span></span>2D interface</p>
+    <h1 id="canvas-title" tabindex="-1">Add a Canvas overlay</h1>
+    <p class="lead">The teapot turns, but its controls should stay put. Use Canvas to draw a panel in window coordinates over the 3D scene.</p>
+  </header>
+  <figure class="render-shot">
+    <div class="render-viewport"><img src="assets/canvas.webp" width="960" height="600" loading="lazy" alt="A small control panel appears in front of the teapot, with a Pause rotation button"></div>
+    <figcaption>You'll add the title and status now. The next lesson adds the button shown here.</figcaption>
+  </figure>
+
+  <section class="lesson-section">
+    <h2>1. Lay out the panel</h2>
+    <p>Keep <code>teapot.py</code> and <code>teapot.obj</code> from <a href="#start">your first scene</a>. The ZIP contains the finished panel. To build it in stages, start in a separate folder with just those two files.</p>
+    <p>Canvas reads the layout from XML and the styling from CSS. Create <code>panel.xml</code>. Here <code>vsize</code> sets a 960 &times; 600 coordinate system to match the window. The rectangle starts at <code>(24, 24)</code>, and the text positions are relative to that rectangle.</p>
+    <div class="code-block">
+      <div class="code-bar"><span>panel.xml</span><div class="code-actions"><button type="button" data-copy="panel-xml" hidden>Copy</button></div></div>
+      <pre tabindex="0"><code id="panel-xml" class="language-markup">&lt;?xml version=&quot;1.0&quot; encoding=&quot;utf-8&quot;?&gt;
 &lt;canvas vsize=&quot;960,600&quot; stylesheet=&quot;panel.css&quot;&gt;
   &lt;rectangle class=&quot;panel&quot; position=&quot;24,24&quot; size=&quot;232,135&quot;&gt;
     &lt;text class=&quot;title&quot; position=&quot;16,12&quot; size=&quot;200,28&quot;&gt;Teapot controls&lt;/text&gt;
     &lt;text class=&quot;status&quot; position=&quot;16,42&quot; size=&quot;200,24&quot;&gt;Rotating&lt;/text&gt;
   &lt;/rectangle&gt;
 &lt;/canvas&gt;</code></pre>
-</div>
-<p>Create an empty <code>panel.css</code> in the same folder. Add the rules for the panel and its labels.</p>
-<div class="code-block">
-  <div class="code-bar"><span>panel.css</span><div class="code-actions"><button type="button" data-copy="panel-css" hidden>Copy</button></div></div>
-  <pre tabindex="0"><code id="panel-css" class="language-css">canvas {
+    </div>
+    <p>Save the following as <code>panel.css</code> beside the XML file. The <code>text</code> rule applies to both labels. The <code>.title</code> and <code>.status</code> rules pick out individual labels by their XML classes.</p>
+    <div class="code-block">
+      <div class="code-bar"><span>panel.css</span><div class="code-actions"><button type="button" data-copy="panel-css" hidden>Copy</button></div></div>
+      <pre tabindex="0"><code id="panel-css" class="language-css">canvas {
     canvas-opacity: 0.96;
 }
 
@@ -216,29 +229,29 @@ text:hover {
     color: #aab7dc;
     font-size: 16px;
 }</code></pre>
-</div>
-</section>
-<section class="lesson-section">
-  <h2>2. Set up the overlay</h2>
-<p>Create an empty <code>canvas_panel.py</code> beside the other files. Import Canvas support and reuse the model path and rotation helper from your first lesson.</p>
-<div class="code-block">
-  <div class="code-bar"><span>canvas_panel.py</span><div class="code-actions"><button type="button" data-copy="canvas-start" hidden>Copy</button></div></div>
-  <pre tabindex="0"><code id="canvas-start" class="language-python" data-source="examples/canvas_panel.py" data-start="from pathlib import Path" data-end="model = scene.load_wavefront_obj(TEAPOT)">Loading example code...</code></pre>
-</div>
-<p>Create the teapot drawable as in the first lesson. Load <code>panel.xml</code> and give the document and scene graph to <code>CanvasRenderer</code>. Append these lines inside <code>main()</code>, indented four spaces.</p>
-  <div class="code-block">
-  <div class="code-bar"><span>canvas_panel.py</span><div class="code-actions"><button type="button" data-copy="canvas-setup" hidden>Copy</button></div></div>
-  <pre tabindex="0"><code id="canvas-setup" class="language-python" data-source="examples/canvas_panel.py" data-start="graph, teapot = scene.create_drawables(window, [model])" data-end="graph.camera((0, -49, 24), (0, 0, 0))">Loading example code...</code></pre>
-</div>
-<p>Canvas automatically overlays the scene drawn by the graph you created above. For finer control, you can choose the scene, layer, and composite subpasses yourself. See the <a href="../python/canvas.html">Canvas API reference</a>.</p>
-</section>
-<section class="lesson-section">
-  <h2>3. Record the frame in order</h2>
-  <p><code>ui.update(frame, bindings)</code> reads input and updates the panel. Draw the teapot, then call <code>ui.draw(frame)</code> to put the panel on top. <code>DrawScope</code> presents the result at the end of the frame.</p>
-<p>Append this loop inside <code>main()</code> with the indentation shown. An empty <code>PropertyBag</code> is enough for a static panel.</p>
-<div class="code-block">
-  <div class="code-bar"><span>canvas_panel.py</span><div class="code-actions"><button type="button" data-copy="canvas-record" hidden>Copy</button></div></div>
-  <pre tabindex="0"><code id="canvas-record" class="language-python">    bindings = canvas.PropertyBag()
+    </div>
+  </section>
+
+  <section class="lesson-section">
+    <h2>2. Connect Canvas to the scene</h2>
+    <p>Start <code>canvas_panel.py</code> with the same window and model setup. This time, import the path and rotation helper from <code>teapot.py</code>.</p>
+    <div class="code-block">
+      <div class="code-bar"><span>canvas_panel.py</span><div class="code-actions"><button type="button" data-copy="canvas-start" hidden>Copy</button></div></div>
+      <pre tabindex="0"><code id="canvas-start" class="language-python" data-source="examples/canvas_panel.py" data-start="from pathlib import Path" data-end="model = scene.load_wavefront_obj(TEAPOT)">Loading example code...</code></pre>
+    </div>
+    <p>Here <code>graph</code> is the render graph called <code>renderer</code> in the first example. Pass it and the XML document to <code>CanvasRenderer</code> so the teapot and panel share a frame.</p>
+    <div class="code-block">
+      <div class="code-bar"><span>canvas_panel.py · inside main() · indent 4 spaces</span><div class="code-actions"><button type="button" data-copy="canvas-setup" hidden>Copy</button></div></div>
+      <pre tabindex="0"><code id="canvas-setup" class="language-python" data-source="examples/canvas_panel.py" data-start="graph, teapot = scene.create_drawables(window, [model])" data-end="graph.camera((0, -49, 24), (0, 0, 0))">Loading example code...</code></pre>
+    </div>
+  </section>
+
+  <section class="lesson-section">
+    <h2>3. Update the panel, then draw both layers</h2>
+    <p>An empty <code>PropertyBag</code> is enough while the labels are fixed. Each frame, <code>ui.update()</code> processes input, <code>teapot.draw()</code> draws the scene and <code>ui.draw()</code> adds the panel on top. Keep all three calls in the same <code>DrawScope</code>.</p>
+    <div class="code-block">
+      <div class="code-bar"><span>canvas_panel.py · indentation included</span><div class="code-actions"><button type="button" data-copy="canvas-record" hidden>Copy</button></div></div>
+      <pre tabindex="0"><code id="canvas-record" class="language-python">    bindings = canvas.PropertyBag()
     start = perf_counter()
     while not window.should_close():
         window.poll_events()
@@ -248,363 +261,411 @@ text:hover {
             teapot.draw(frame, rotation_z(angle))
             ui.draw(frame)
     window.wait_idle()</code></pre>
-</div>
-<p>Add the entry point at the left margin, then run the script.</p>
-<div class="code-block">
-  <div class="code-bar"><span>canvas_panel.py</span><div class="code-actions"><button type="button" data-copy="canvas-entry" hidden>Copy</button></div></div>
-  <pre tabindex="0"><code id="canvas-entry" class="language-python" data-source="examples/canvas_panel.py" data-start="if __name__ == &quot;__main__&quot;:" data-end="main()">Loading example code...</code></pre>
-</div>
-  <div class="code-block">
-  <div class="code-bar"><span>Terminal · sample directory</span><div class="code-actions"><button type="button" data-copy="canvas-run" hidden>Copy</button></div></div>
-  <pre tabindex="0"><code id="canvas-run">python canvas_panel.py</code></pre>
-</div>
-  <p class="checkpoint"><strong>What you should see.</strong> The teapot continues to turn and the panel stays fixed in the upper left.</p>
-</section>
-<footer class="chapter-footer lesson-nav"><a class="previous-lesson" href="#start">Back to your first scene</a><a class="button button--secondary route-canvas" href="#canvas-events">Next · Handle a button click</a></footer>
+    </div>
+    <div class="code-block">
+      <div class="code-bar"><span>canvas_panel.py · file level</span><div class="code-actions"><button type="button" data-copy="canvas-entry" hidden>Copy</button></div></div>
+      <pre tabindex="0"><code id="canvas-entry" class="language-python" data-source="examples/canvas_panel.py" data-start="if __name__ == &quot;__main__&quot;:" data-end="main()">Loading example code...</code></pre>
+    </div>
+    <div class="code-block">
+      <div class="code-bar"><span>Terminal · example folder</span><div class="code-actions"><button type="button" data-copy="canvas-run" hidden>Copy</button></div></div>
+      <pre tabindex="0"><code id="canvas-run">python canvas_panel.py</code></pre>
+    </div>
+    <p class="checkpoint"><strong>Check the overlay.</strong> The panel stays in the upper left as the teapot turns. Move the pointer over the title to see the <code>text:hover</code> rule take effect. The space below “Rotating” is for the button.</p>
+    <p>The <a href="../python/canvas.html">Canvas API reference</a> covers how to control the scene, layer and composite subpasses yourself.</p>
+  </section>
+
+  <footer class="chapter-footer lesson-nav">
+    <a class="previous-lesson" href="#start">Back to your first scene</a>
+    <a class="button button--secondary route-canvas" href="#canvas-events">Next · Pause and resume</a>
+  </footer>
 </article>
 
 <article id="canvas-events" class="chapter route-canvas" aria-labelledby="canvas-events-title">
-<header class="chapter-heading">
-  <p class="eyebrow"><span></span>2D interface</p>
-  <h1 id="canvas-events-title" tabindex="-1">Handle a button click</h1>
-  <p class="lead">Connect a Canvas control to Python and keep the animation clock in sync.</p>
-</header>
-<section class="lesson-section">
-  <h2>1. Give the XML values and a handler</h2>
-<p>Continue with <code>canvas_panel.py</code>, <code>panel.xml</code>, and <code>panel.css</code> from the overlay lesson. Replace the contents of <code>panel.xml</code> with the version below. <code>${status}</code> and <code>${action}</code> read values from <code>PropertyBag</code>, and <code>onclick="${toggle}"</code> calls a registered Python function.</p>
-<div class="code-block">
-  <div class="code-bar"><span>panel.xml</span><div class="code-actions"><button type="button" data-copy="panel-events-xml" hidden>Copy</button></div></div>
-  <pre tabindex="0"><code id="panel-events-xml" class="language-markup" data-source="examples/panel.xml">Loading example code...</code></pre>
-</div>
-  <p class="placement"><strong>Where it goes.</strong> In <code>canvas_panel.py</code>, replace <code>bindings = canvas.PropertyBag()</code> with this block. Indent it four spaces inside <code>main()</code>.</p>
-  <div class="code-block">
-  <div class="code-bar"><span>canvas_panel.py</span><div class="code-actions"><button type="button" data-copy="canvas-binding" hidden>Copy</button></div></div>
-  <pre tabindex="0"><code id="canvas-binding" class="language-python" data-source="examples/canvas_panel.py" data-start="playing = True" data-end="bindings.set_event_handler(&quot;toggle&quot;, toggle)">Loading example code...</code></pre>
-</div>
-</section>
-<section class="lesson-section">
-  <h2>2. Keep time even while paused</h2>
-  <p>Each frame measures the time since the previous one. When <code>playing</code> is true, add that time multiplied by 0.8 to the angle. Update <code>previous</code> on every frame so the teapot doesn’t jump ahead when you resume.</p>
-  <p class="placement"><strong>Where it goes.</strong> Inside <code>main()</code> in <code>canvas_panel.py</code>, replace your loop from <code>start = perf_counter()</code> through <code>window.wait_idle()</code>. Indent it four spaces. Leave the final <code>if __name__ == ...</code> block in place.</p>
-  <div class="code-block">
-  <div class="code-bar"><span>canvas_panel.py</span><div class="code-actions"><button type="button" data-copy="canvas-frame" hidden>Copy</button></div></div>
-  <pre tabindex="0"><code id="canvas-frame" class="language-python" data-source="examples/canvas_panel.py" data-start="angle = 0.0" data-end="window.wait_idle()">Loading example code...</code></pre>
-</div>
-</section>
-<section class="lesson-section">
-  <h2>3. Show which control is under the pointer</h2>
-  <p>Canvas matches <code>.button</code> against the rectangle’s <code>class="button"</code>. The <code>:hover</code> rule changes the color when the pointer is over it. <code>:active</code> applies while you hold the button down.</p>
-  <p class="placement"><strong>Where it goes.</strong> Append these rules to the bottom of <code>panel.css</code>.</p>
-  <div class="code-block">
-  <div class="code-bar"><span>panel.css</span><div class="code-actions"><button type="button" data-copy="button-css" hidden>Copy</button></div></div>
-  <pre tabindex="0"><code id="button-css" class="language-css" data-source="examples/panel.css" data-start=".button {">Loading example code...</code></pre>
-</div>
-  <p class="checkpoint"><strong>What you should see.</strong> Run <code>python canvas_panel.py</code> again. Hover over the button, click to pause, then click to resume. The label changes and the teapot continues from the angle where it stopped.</p>
-  <p>Download the finished files for comparison: <a href="examples/canvas_panel.py" download>canvas_panel.py</a>, <a href="examples/panel.xml" download>panel.xml</a>, <a href="examples/panel.css" download>panel.css</a>.</p>
-</section>
-<footer class="chapter-footer lesson-nav"><a class="previous-lesson" href="#canvas">Back to the overlay</a><a class="button button--secondary route-scene" href="#scene">Next · Build a scene graph</a></footer>
+  <header class="chapter-heading">
+    <p class="eyebrow"><span></span>2D interface</p>
+    <h1 id="canvas-events-title" tabindex="-1">Pause and resume</h1>
+    <p class="lead">Give the panel a button that stops the teapot mid-turn. When you resume, the spout should carry on from exactly where it stopped.</p>
+  </header>
+
+  <section class="lesson-section">
+    <h2>1. Connect the button to Python</h2>
+    <p>Continue with the three files from <a href="#canvas">the overlay lesson</a>. Replace <code>panel.xml</code> with the version below. The status and button text now come from Python, and the rectangle has a click handler.</p>
+    <div class="code-block">
+      <div class="code-bar"><span>panel.xml</span><div class="code-actions"><button type="button" data-copy="panel-events-xml" hidden>Copy</button></div></div>
+      <pre tabindex="0"><code id="panel-events-xml" class="language-markup" data-source="examples/panel.xml">Loading example code...</code></pre>
+    </div>
+    <p>The names in the XML match entries in a <code>PropertyBag</code>. Canvas reads <code>${status}</code> and <code>${action}</code> to display the two labels. Clicking the rectangle invokes the Python function registered as <code>toggle</code>.</p>
+    <p class="placement">In <code>canvas_panel.py</code>, replace <code>bindings = canvas.PropertyBag()</code> with this block.</p>
+    <div class="code-block">
+      <div class="code-bar"><span>canvas_panel.py · inside main() · indent 4 spaces</span><div class="code-actions"><button type="button" data-copy="canvas-binding" hidden>Copy</button></div></div>
+      <pre tabindex="0"><code id="canvas-binding" class="language-python" data-source="examples/canvas_panel.py" data-start="playing = True" data-end="bindings.set_event_handler(&quot;toggle&quot;, toggle)">Loading example code...</code></pre>
+    </div>
+    <p>The function changes <code>playing</code> and updates both labels. The status tells you what the teapot is doing. The button tells you what the next click will do.</p>
+  </section>
+
+  <section class="lesson-section">
+    <h2>2. Count only the time spent turning</h2>
+    <p>The original loop used time since startup. Pause for five seconds and the teapot would jump ahead by four radians when you resumed.</p>
+    <p>Instead, measure the interval between frames. Update <code>previous</code> every frame, but add <code>0.8 * (now - previous)</code> to the angle only while <code>playing</code> is true.</p>
+    <p class="placement">Replace the lines from <code>start = perf_counter()</code> through <code>window.wait_idle()</code>, including both. Keep the entry point below them.</p>
+    <div class="code-block">
+      <div class="code-bar"><span>canvas_panel.py · inside main() · indent 4 spaces</span><div class="code-actions"><button type="button" data-copy="canvas-frame" hidden>Copy</button></div></div>
+      <pre tabindex="0"><code id="canvas-frame" class="language-python" data-source="examples/canvas_panel.py" data-start="angle = 0.0" data-end="window.wait_idle()">Loading example code...</code></pre>
+    </div>
+  </section>
+
+  <section class="lesson-section">
+    <h2>3. Show when the button is pressed</h2>
+    <p>Append these rules to <code>panel.css</code>. The <code>.button:hover</code> rule applies when the pointer is over the rectangle. The <code>.button:active</code> rule applies while you hold the mouse button down.</p>
+    <div class="code-block">
+      <div class="code-bar"><span>panel.css</span><div class="code-actions"><button type="button" data-copy="button-css" hidden>Copy</button></div></div>
+      <pre tabindex="0"><code id="button-css" class="language-css" data-source="examples/panel.css" data-start=".button {">Loading example code...</code></pre>
+    </div>
+    <p class="checkpoint"><strong>Test the pause.</strong> Run <code>python canvas_panel.py</code>. Pause with the spout pointing left, wait a few seconds, then click “Resume rotation”. The spout should still point left as it starts moving again.</p>
+    <p>Compare your files with <a href="examples/canvas_panel.py" download>canvas_panel.py</a>, <a href="examples/panel.xml" download>panel.xml</a> and <a href="examples/panel.css" download>panel.css</a>.</p>
+  </section>
+
+  <footer class="chapter-footer lesson-nav">
+    <a class="previous-lesson" href="#canvas">Back to the overlay</a>
+    <a class="button button--secondary route-scene" href="#scene">Next · Build a scene graph</a>
+  </footer>
 </article>
 
 <article id="scene" class="chapter route-scene" aria-labelledby="scene-title">
-<header class="chapter-heading">
-  <p class="eyebrow"><span></span>3D scenes</p>
-  <h1 id="scene-title" tabindex="-1">Build a scene graph</h1>
-  <p class="lead">Reuse the teapot geometry to draw two objects with different colors and placements.</p>
-</header>
-<figure class="render-shot">
-  <div class="render-viewport"><img src="assets/scene.webp" width="960" height="600" loading="lazy" alt="Two differently colored teapots share a scene"></div>
-  <figcaption>The gallery uses the same mesh for both teapots.</figcaption>
-</figure>
-<section class="lesson-section">
-  <h2>1. Give one mesh two appearances</h2>
-  <p>Create an empty <code>scene_gallery.py</code> beside <code>teapot.py</code> and <code>teapot.obj</code>. Add these imports at the top to reuse your model path and rotation helper. A <strong>scene graph</strong> organizes what you draw and the settings it draws with. You can refer to one mesh from multiple nodes. Each use can have its own <strong>material</strong>, which describes appearance, and <strong>transform</strong>, which describes placement.</p>
-<div class="code-block">
-  <div class="code-bar"><span>scene_gallery.py</span><div class="code-actions"><button type="button" data-copy="scene-imports" hidden>Copy</button></div></div>
-  <pre tabindex="0"><code id="scene-imports" class="language-python" data-source="examples/scene_gallery.py" data-start="from time import perf_counter" data-end="from teapot import TEAPOT, rotation_z">Loading example code...</code></pre>
-</div>
-  <p><code>add_apply()</code> ties a set of settings to a child. Read <code>.set(placement).set(material).then(mesh)</code> as “draw this mesh with this placement and material.” The built-in <code>pbr</code> material uses physically based rendering, which makes its appearance depend on the lighting and material settings. <code>baseColorFactor</code> sets its red, green, blue, and opacity components on a 0–1 scale.</p>
-  <p class="placement"><strong>Where it goes.</strong> This is the <code>instance()</code> helper in <code>scene_gallery.py</code>. Place it at the top level, below the imports.</p>
-  <div class="code-block">
-  <div class="code-bar"><span>scene_gallery.py</span><div class="code-actions"><button type="button" data-copy="scene-instance" hidden>Copy</button></div></div>
-  <pre tabindex="0"><code id="scene-instance" class="language-python" data-source="examples/scene_gallery.py" data-start="def instance(scene, mesh, name, x, color):" data-end="return scene.add_apply(name).set(placement).set(material).then(mesh)">Loading example code...</code></pre>
-</div>
-</section>
-<section class="lesson-section">
-  <h2>2. Group the two objects</h2>
-  <p>The left and right uses both point to <code>Teapot01</code>, the teapot mesh inside the loaded OBJ. The left teapot moves 18 units along negative X and the right teapot moves 18 units the other way. A <code>Parallel</code> node keeps the two settings independent within one group.</p>
-  <p class="placement"><strong>Where it goes.</strong> Start <code>main()</code> below <code>instance()</code>. Load the teapot mesh, give each instance its own settings, and put both in the gallery.</p>
-  <div class="code-block">
-  <div class="code-bar"><span>scene_gallery.py</span><div class="code-actions"><button type="button" data-copy="scene-group" hidden>Copy</button></div></div>
-  <pre tabindex="0"><code id="scene-group" class="language-python" data-source="examples/scene_gallery.py" data-start="def main():" data-end="graph.camera((0, -84, 37), (0, 0, 0))">Loading example code...</code></pre>
-</div>
-  <p><code>create_drawables(window, [gallery])</code> produces one drawable for the entire group. When the loop rotates that drawable, both placements rotate around the group’s center.</p>
-<p>Append the loop inside <code>main()</code>, indented four spaces. Add the entry point below it at the left margin.</p>
-<div class="code-block">
-  <div class="code-bar"><span>scene_gallery.py</span><div class="code-actions"><button type="button" data-copy="scene-loop" hidden>Copy</button></div></div>
-  <pre tabindex="0"><code id="scene-loop" class="language-python" data-source="examples/scene_gallery.py" data-start="start = perf_counter()" data-end="window.wait_idle()">Loading example code...</code></pre>
-</div>
-<div class="code-block">
-  <div class="code-bar"><span>scene_gallery.py</span><div class="code-actions"><button type="button" data-copy="scene-entry" hidden>Copy</button></div></div>
-  <pre tabindex="0"><code id="scene-entry" class="language-python" data-source="examples/scene_gallery.py" data-start="if __name__ == &quot;__main__&quot;:" data-end="main()">Loading example code...</code></pre>
-</div>
-  <div class="code-block">
-  <div class="code-bar"><span>Terminal · sample directory</span><div class="code-actions"><button type="button" data-copy="scene-run" hidden>Copy</button></div></div>
-  <pre tabindex="0"><code id="scene-run">python scene_gallery.py</code></pre>
-</div>
-  <p class="checkpoint"><strong>What you should see.</strong> A blue and an orange teapot move together around the middle of the frame. Try changing the positions or colors in the two calls to <code>instance()</code>.</p>
-  <p>Download the finished files for comparison: <a href="examples/scene_gallery.py" download>scene_gallery.py</a>.</p>
-</section>
-<footer class="chapter-footer lesson-nav"><a class="previous-lesson" href="#start">Back to your first scene</a><a class="button button--secondary route-scene" href="#scene-motion">Next · Animate objects separately</a></footer>
+  <header class="chapter-heading">
+    <p class="eyebrow"><span></span>3D scenes</p>
+    <h1 id="scene-title" tabindex="-1">Build a scene graph</h1>
+    <p class="lead">Load one mesh and draw it twice. Give each teapot its own color and position, then rotate the pair around a common center.</p>
+  </header>
+  <figure class="render-shot">
+    <div class="render-viewport"><img src="assets/scene.webp" width="960" height="600" loading="lazy" alt="Two differently colored teapots share a scene"></div>
+    <figcaption>The blue and orange teapots share the same geometry.</figcaption>
+  </figure>
+
+  <section class="lesson-section">
+    <h2>1. Give one mesh two appearances</h2>
+    <p>Start <a href="examples/scene_gallery.py" download>scene_gallery.py</a> beside <code>teapot.py</code> and <code>teapot.obj</code> from <a href="#start">the first lesson</a>. You can skip the Canvas examples.</p>
+    <div class="code-block">
+      <div class="code-bar"><span>scene_gallery.py</span><div class="code-actions"><button type="button" data-copy="scene-imports" hidden>Copy</button></div></div>
+      <pre tabindex="0"><code id="scene-imports" class="language-python" data-source="examples/scene_gallery.py" data-start="from time import perf_counter" data-end="from teapot import TEAPOT, rotation_z">Loading example code...</code></pre>
+    </div>
+    <p>A <strong>scene graph</strong> describes what to draw and which settings apply to each object. Here two branches lead to the same mesh. Each branch supplies its own transform and material.</p>
+    <div class="code-block">
+      <div class="code-bar"><span>scene_gallery.py</span><div class="code-actions"><button type="button" data-copy="scene-instance" hidden>Copy</button></div></div>
+      <pre tabindex="0"><code id="scene-instance" class="language-python" data-source="examples/scene_gallery.py" data-start="def instance(scene, mesh, name, x, color):" data-end="return scene.add_apply(name).set(placement).set(material).then(mesh)">Loading example code...</code></pre>
+    </div>
+    <p>Read the last line of <code>instance()</code> from left to right. <code>add_apply()</code> creates a node, the two <code>set()</code> calls give it a placement and a material, and <code>then(mesh)</code> applies those settings to the mesh.</p>
+    <p>The built-in <code>pbr</code> material uses physically based rendering. Its <code>baseColorFactor</code> takes red, green, blue and opacity values from 0 to 1.</p>
+  </section>
+
+  <section class="lesson-section">
+    <h2>2. Rotate the pair as a group</h2>
+    <p>In <code>main()</code>, select <code>Teapot01</code> by name from the loaded OBJ. Place one instance at X = -18 and the other at X = 18. A <code>Parallel</code> node groups the branches while keeping their settings independent.</p>
+    <div class="code-block">
+      <div class="code-bar"><span>scene_gallery.py</span><div class="code-actions"><button type="button" data-copy="scene-group" hidden>Copy</button></div></div>
+      <pre tabindex="0"><code id="scene-group" class="language-python" data-source="examples/scene_gallery.py" data-start="def main():" data-end="graph.camera((0, -84, 37), (0, 0, 0))">Loading example code...</code></pre>
+    </div>
+    <p>Look at the list passed to <code>create_drawables()</code>. It contains one node, <code>gallery</code>, so you get one drawable, <code>pair</code>, for the entire group. A rotation applied to <code>pair</code> rotates the two offsets as well as the teapots.</p>
+    <div class="code-block">
+      <div class="code-bar"><span>scene_gallery.py · inside main() · indent 4 spaces</span><div class="code-actions"><button type="button" data-copy="scene-loop" hidden>Copy</button></div></div>
+      <pre tabindex="0"><code id="scene-loop" class="language-python" data-source="examples/scene_gallery.py" data-start="start = perf_counter()" data-end="window.wait_idle()">Loading example code...</code></pre>
+    </div>
+    <div class="code-block">
+      <div class="code-bar"><span>scene_gallery.py · file level</span><div class="code-actions"><button type="button" data-copy="scene-entry" hidden>Copy</button></div></div>
+      <pre tabindex="0"><code id="scene-entry" class="language-python" data-source="examples/scene_gallery.py" data-start="if __name__ == &quot;__main__&quot;:" data-end="main()">Loading example code...</code></pre>
+    </div>
+    <div class="code-block">
+      <div class="code-bar"><span>Terminal · example folder</span><div class="code-actions"><button type="button" data-copy="scene-run" hidden>Copy</button></div></div>
+      <pre tabindex="0"><code id="scene-run">python scene_gallery.py</code></pre>
+    </div>
+    <p class="checkpoint"><strong>Follow the blue teapot.</strong> Half a turn later it should be on the other side of the frame. Change <code>0.35</code> to <code>-0.35</code> in the loop. Both teapots should reverse direction together.</p>
+  </section>
+
+  <footer class="chapter-footer lesson-nav">
+    <a class="previous-lesson" href="#start">Back to your first scene</a>
+    <a class="button button--secondary route-scene" href="#scene-motion">Next · Spin each teapot in place</a>
+  </footer>
 </article>
 
 <article id="scene-motion" class="chapter route-scene" aria-labelledby="scene-motion-title">
-<header class="chapter-heading">
-  <p class="eyebrow"><span></span>3D scenes</p>
-  <h1 id="scene-motion-title" tabindex="-1">Animate objects separately</h1>
-  <p class="lead">Keep each teapot in one spot and turn them at different speeds.</p>
-</header>
-<section class="lesson-section">
-  <h2>1. Put the pivot at each teapot’s center</h2>
-  <p>Create an empty <code>scene_independent.py</code> beside <code>scene_gallery.py</code>, <code>teapot.py</code>, and <code>teapot.obj</code>. The new script reuses <code>instance()</code>. Both uses start at X = 0, which keeps each object’s center on its own rotation axis. The draw call gives each object its final X position.</p>
-  <p>The first three columns of <code>rotation_z()</code> rotate the axes around Z. <code>rotate_at_x()</code> keeps those columns and sets the fourth column to move the already rotated points along X.</p>
-<div class="code-block">
-  <div class="code-bar"><span>scene_independent.py</span><div class="code-actions"><button type="button" data-copy="independent-imports" hidden>Copy</button></div></div>
-  <pre tabindex="0"><code id="independent-imports" class="language-python" data-source="examples/scene_independent.py" data-start="from time import perf_counter" data-end="from teapot import TEAPOT, rotation_z">Loading example code...</code></pre>
-</div>
-  <p class="placement"><strong>Where it goes.</strong> In <code>scene_independent.py</code>, add this helper below the imports at the left margin.</p>
-  <div class="code-block">
-  <div class="code-bar"><span>scene_independent.py</span><div class="code-actions"><button type="button" data-copy="independent-transform" hidden>Copy</button></div></div>
-  <pre tabindex="0"><code id="independent-transform" class="language-python" data-source="examples/scene_independent.py" data-start="def rotate_at_x(angle, x):" data-end="return (*rotation_z(angle)[:3], (x, 0, 0, 1))">Loading example code...</code></pre>
-</div>
-</section>
-<section class="lesson-section">
-  <h2>2. Create separate drawables</h2>
-  <p>Pass the left and right nodes as two entries to <code>create_drawables()</code>. Python unpacks the result in the same order. Each drawable can now take a different transform.</p>
-  <p class="placement"><strong>Where it goes.</strong> Start <code>main()</code> below the helper. Keep the indentation shown.</p>
-  <div class="code-block">
-  <div class="code-bar"><span>scene_independent.py</span><div class="code-actions"><button type="button" data-copy="independent-setup" hidden>Copy</button></div></div>
-  <pre tabindex="0"><code id="independent-setup" class="language-python" data-source="examples/scene_independent.py" data-start="def main():" data-end="graph.camera((0, -84, 37), (0, 0, 0))">Loading example code...</code></pre>
-</div>
-  <p class="placement"><strong>Where it goes.</strong> This block follows the camera setup in that same <code>main()</code>. Indent it four spaces, then add the entry point at the left margin.</p>
-  <div class="code-block">
-  <div class="code-bar"><span>scene_independent.py</span><div class="code-actions"><button type="button" data-copy="independent-frame" hidden>Copy</button></div></div>
-  <pre tabindex="0"><code id="independent-frame" class="language-python" data-source="examples/scene_independent.py" data-start="start = perf_counter()" data-end="window.wait_idle()">Loading example code...</code></pre>
-</div>
-<div class="code-block">
-  <div class="code-bar"><span>scene_independent.py</span><div class="code-actions"><button type="button" data-copy="independent-entry" hidden>Copy</button></div></div>
-  <pre tabindex="0"><code id="independent-entry" class="language-python" data-source="examples/scene_independent.py" data-start="if __name__ == &quot;__main__&quot;:" data-end="main()">Loading example code...</code></pre>
-</div>
-  <div class="code-block">
-  <div class="code-bar"><span>Terminal · sample directory</span><div class="code-actions"><button type="button" data-copy="independent-run" hidden>Copy</button></div></div>
-  <pre tabindex="0"><code id="independent-run">python scene_independent.py</code></pre>
-</div>
-  <p class="checkpoint"><strong>What you should see.</strong> The two teapots spin in opposite directions while each stays on its own side of the window.</p>
-  <p>Download the finished files for comparison: <a href="examples/scene_independent.py" download>scene_independent.py</a>.</p>
-</section>
-<footer class="chapter-footer lesson-nav"><a class="previous-lesson" href="#scene">Back to the grouped teapots</a><a class="button button--secondary route-tensor" href="#tensor">Next · Run a Tensor program</a></footer>
+  <header class="chapter-heading">
+    <p class="eyebrow"><span></span>3D scenes</p>
+    <h1 id="scene-motion-title" tabindex="-1">Spin each teapot in place</h1>
+    <p class="lead">How do you make each teapot turn without changing places? Give each one a drawable and move it into position after rotating it.</p>
+  </header>
+
+  <section class="lesson-section">
+    <h2>1. Change the order of the transforms</h2>
+    <p>In <a href="#scene">the gallery</a>, you placed the teapots on either side of the origin and then rotated the group. This time you'll rotate each teapot at the origin first. Its final translation will be the same in every frame.</p>
+    <p>Start <a href="examples/scene_independent.py" download>scene_independent.py</a> in the same folder. Keep <code>scene_gallery.py</code> for its <code>instance()</code> helper.</p>
+    <div class="code-block">
+      <div class="code-bar"><span>scene_independent.py</span><div class="code-actions"><button type="button" data-copy="independent-imports" hidden>Copy</button></div></div>
+      <pre tabindex="0"><code id="independent-imports" class="language-python" data-source="examples/scene_independent.py" data-start="from time import perf_counter" data-end="from teapot import TEAPOT, rotation_z">Loading example code...</code></pre>
+    </div>
+    <p><code>rotate_at_x()</code> keeps the first three columns of <code>rotation_z()</code>. Replacing the fourth column with <code>(x, 0, 0, 1)</code> shifts the rotated points along X.</p>
+    <div class="code-block">
+      <div class="code-bar"><span>scene_independent.py</span><div class="code-actions"><button type="button" data-copy="independent-transform" hidden>Copy</button></div></div>
+      <pre tabindex="0"><code id="independent-transform" class="language-python" data-source="examples/scene_independent.py" data-start="def rotate_at_x(angle, x):" data-end="return (*rotation_z(angle)[:3], (x, 0, 0, 1))">Loading example code...</code></pre>
+    </div>
+  </section>
+
+  <section class="lesson-section">
+    <h2>2. Give each teapot a draw call</h2>
+    <p>Both calls to <code>instance()</code> now use an X offset of zero. Pass both nodes to <code>create_drawables()</code>. After the render graph, Hotfish returns one drawable per node, in the order you supplied them.</p>
+    <div class="code-block">
+      <div class="code-bar"><span>scene_independent.py</span><div class="code-actions"><button type="button" data-copy="independent-setup" hidden>Copy</button></div></div>
+      <pre tabindex="0"><code id="independent-setup" class="language-python" data-source="examples/scene_independent.py" data-start="def main():" data-end="graph.camera((0, -84, 37), (0, 0, 0))">Loading example code...</code></pre>
+    </div>
+    <p>Both draw calls use the same elapsed time. The sign of the angular velocity sets the direction of rotation. The second argument to <code>rotate_at_x()</code> sets the teapot's position.</p>
+    <div class="code-block">
+      <div class="code-bar"><span>scene_independent.py · inside main() · indent 4 spaces</span><div class="code-actions"><button type="button" data-copy="independent-frame" hidden>Copy</button></div></div>
+      <pre tabindex="0"><code id="independent-frame" class="language-python" data-source="examples/scene_independent.py" data-start="start = perf_counter()" data-end="window.wait_idle()">Loading example code...</code></pre>
+    </div>
+    <div class="code-block">
+      <div class="code-bar"><span>scene_independent.py · file level</span><div class="code-actions"><button type="button" data-copy="independent-entry" hidden>Copy</button></div></div>
+      <pre tabindex="0"><code id="independent-entry" class="language-python" data-source="examples/scene_independent.py" data-start="if __name__ == &quot;__main__&quot;:" data-end="main()">Loading example code...</code></pre>
+    </div>
+    <div class="code-block">
+      <div class="code-bar"><span>Terminal · example folder</span><div class="code-actions"><button type="button" data-copy="independent-run" hidden>Copy</button></div></div>
+      <pre tabindex="0"><code id="independent-run">python scene_independent.py</code></pre>
+    </div>
+    <p class="checkpoint"><strong>Check the pivots.</strong> The teapots turn in opposite directions and stay on their own sides. Set the right teapot's speed to <code>0.0</code>. Only the left teapot should keep turning.</p>
+  </section>
+
+  <footer class="chapter-footer lesson-nav">
+    <a class="previous-lesson" href="#scene">Back to the scene graph</a>
+    <a class="button button--secondary route-tensor" href="#tensor">Next · Run a tensor program</a>
+  </footer>
 </article>
 
 <article id="tensor" class="chapter route-tensor" aria-labelledby="tensor-title">
-<header class="chapter-heading">
-  <p class="eyebrow"><span></span>GPU computation</p>
-  <h1 id="tensor-title" tabindex="-1">Run a Tensor program</h1>
-  <p class="lead">Multiply a small table of numbers on the GPU and print the result. This example needs no window.</p>
-</header>
-<section class="lesson-section">
-  <h2>1. Set up a calculation with a predictable result</h2>
-  <p>A <strong>tensor</strong> is an array with a shape. Here the six numbers form a table with shape <code>(2, 3)</code>, or two rows and three columns. The example multiplies every element by <code>1.5</code>.</p>
-  <p class="placement"><strong>Where it goes.</strong> Create an empty <code>tensor_scale.py</code>. Add the imports and start <code>main()</code> by allocating buffers for the input and output.</p>
-  <div class="code-block">
-  <div class="code-bar"><span>tensor_scale.py</span><div class="code-actions"><button type="button" data-copy="tensor-scale" hidden>Copy</button></div></div>
-  <pre tabindex="0"><code id="tensor-scale" class="language-python" data-source="examples/tensor_scale.py" data-start="from array import array" data-end="result = tensor.Tensor(device, shape, host_visible=True)">Loading example code...</code></pre>
-</div>
-<p>Append the calculation inside <code>main()</code>, indented four spaces. Describe the multiplication, compile it, run it with a gain of 1.5, and read back the result.</p>
-<div class="code-block">
-  <div class="code-bar"><span>tensor_scale.py</span><div class="code-actions"><button type="button" data-copy="tensor-scale-compute" hidden>Copy</button></div></div>
-  <pre tabindex="0"><code id="tensor-scale-compute" class="language-python" data-source="examples/tensor_scale.py" data-start="x = tensor.input(&quot;values&quot;, shape)" data-end="print(memoryview(result.view.buffer.get_data()).cast(&quot;f&quot;).tolist())">Loading example code...</code></pre>
-</div>
-<p>Add the entry point at the left margin.</p>
-<div class="code-block">
-  <div class="code-bar"><span>tensor_scale.py</span><div class="code-actions"><button type="button" data-copy="tensor-scale-entry" hidden>Copy</button></div></div>
-  <pre tabindex="0"><code id="tensor-scale-entry" class="language-python" data-source="examples/tensor_scale.py" data-start="if __name__ == &quot;__main__&quot;:" data-end="main()">Loading example code...</code></pre>
-</div>
-  <div class="code-block">
-  <div class="code-bar"><span>Terminal · sample directory</span><div class="code-actions"><button type="button" data-copy="tensor-run" hidden>Copy</button></div></div>
-  <pre tabindex="0"><code id="tensor-run">python tensor_scale.py</code></pre>
-</div>
-  <p class="checkpoint"><strong>What you should see.</strong> The terminal prints <code>[1.5, 3.0, 4.5, 6.0, 7.5, 9.0]</code>.</p>
-</section>
-<section class="lesson-section">
-  <h2>2. Follow the numbers</h2>
-  <ol class="walkthrough">
-    <li><strong>Allocate the storage.</strong> <code>direct.Device()</code> opens a Vulkan device for computation. A <code>Tensor</code> gives a GPU <strong>buffer</strong>, a block of memory, a shape and an element type. <code>set_data()</code> copies the six Python floats to the input buffer.</li>
-    <li><strong>Describe the calculation.</strong> <code>tensor.input()</code> is a placeholder for the table. <code>tensor.parameter()</code> is a placeholder for one number. <code>x * gain</code> describes the operation. <code>tensor.compile()</code> turns it into a reusable program that the GPU can execute.</li>
-    <li><strong>Run with real values.</strong> <code>run()</code> gives the program a view of the input buffer, the gain, and a view of the output buffer. It completes before Python reads the result.</li>
-    <li><strong>Read back for this check.</strong> <code>host_visible=True</code> allows Python to read that output memory. <code>memoryview(...).cast("f")</code> interprets the bytes as 32-bit floats.</li>
-  </ol>
-  <p>Change the gain to <code>2.0</code> and check the output. Changing the gain leaves the compiled program reusable. Changing the table’s shape also requires updating the input and output declarations.</p>
-  <p>Download the finished files for comparison: <a href="examples/tensor_scale.py" download>tensor_scale.py</a>.</p>
-</section>
-<footer class="chapter-footer lesson-nav"><a class="previous-lesson" href="#start">Back to your first scene</a><a class="button button--secondary route-tensor" href="#tensor-draw">Next · Draw the result</a></footer>
+  <header class="chapter-heading">
+    <p class="eyebrow"><span></span>GPU computation</p>
+    <h1 id="tensor-title" tabindex="-1">Run a tensor program</h1>
+    <p class="lead">Scale a 2 &times; 3 array on the GPU. You'll compile the multiplication once, then run it with two different scale factors.</p>
+  </header>
+
+  <section class="lesson-section">
+    <h2>1. Allocate the input and output</h2>
+    <p>Once you've <a href="#first-frame">installed Hotfish</a>, you can run <a href="examples/tensor_scale.py" download>tensor_scale.py</a> in a terminal. You won't need a window or a model.</p>
+    <p>A <code>direct.Device</code> gives the program access to a Vulkan device. Create two tensors with shape <code>(2, 3)</code>. One holds the numbers 1 through 6. The other will hold the result.</p>
+    <div class="code-block">
+      <div class="code-bar"><span>tensor_scale.py</span><div class="code-actions"><button type="button" data-copy="tensor-scale" hidden>Copy</button></div></div>
+      <pre tabindex="0"><code id="tensor-scale" class="language-python" data-source="examples/tensor_scale.py" data-start="from array import array" data-end="result = tensor.Tensor(device, shape, host_visible=True)">Loading example code...</code></pre>
+    </div>
+    <p><code>tensor.Tensor</code> allocates storage. Its <code>view</code> describes the data in that storage, including the shape and element type. Here <code>set_data()</code> copies the six floats into the input buffer. Setting <code>host_visible=True</code> on the output lets Python read the answer.</p>
+  </section>
+
+  <section class="lesson-section">
+    <h2>2. Describe the calculation, then run it</h2>
+    <p>The tensor <code>source</code> holds your data. In the next block, <code>x</code> is a symbolic input that can stand for any compatible table. Likewise, <code>gain</code> stands for the number you'll multiply by.</p>
+    <div class="code-block">
+      <div class="code-bar"><span>tensor_scale.py · inside main() · indent 4 spaces</span><div class="code-actions"><button type="button" data-copy="tensor-scale-compute" hidden>Copy</button></div></div>
+      <pre tabindex="0"><code id="tensor-scale-compute" class="language-python" data-source="examples/tensor_scale.py" data-start="x = tensor.input(&quot;values&quot;, shape)" data-end="print(memoryview(result.view.buffer.get_data()).cast(&quot;f&quot;).tolist())">Loading example code...</code></pre>
+    </div>
+    <ol class="walkthrough">
+      <li><strong>Compile once.</strong> The expression <code>x * gain</code> describes an elementwise multiplication. <code>tensor.compile()</code> turns it into a reusable GPU program.</li>
+      <li><strong>Supply the values.</strong> <code>scale.run()</code> pairs <code>x</code> with <code>source.view</code> and <code>gain</code> with <code>1.5</code>. The program writes its answer to <code>result.view</code> and finishes before Python reads it.</li>
+      <li><strong>Inspect the result.</strong> The final line reads the buffer as 32-bit floats. It prints a flat list, even though the tensor still has two rows and three columns.</li>
+    </ol>
+    <div class="code-block">
+      <div class="code-bar"><span>tensor_scale.py · file level</span><div class="code-actions"><button type="button" data-copy="tensor-scale-entry" hidden>Copy</button></div></div>
+      <pre tabindex="0"><code id="tensor-scale-entry" class="language-python" data-source="examples/tensor_scale.py" data-start="if __name__ == &quot;__main__&quot;:" data-end="main()">Loading example code...</code></pre>
+    </div>
+    <div class="code-block">
+      <div class="code-bar"><span>Terminal · example folder</span><div class="code-actions"><button type="button" data-copy="tensor-run" hidden>Copy</button></div></div>
+      <pre tabindex="0"><code id="tensor-run">python tensor_scale.py</code></pre>
+    </div>
+    <p class="checkpoint"><strong>Check the numbers.</strong> The terminal should print <code>[1.5, 3.0, 4.5, 6.0, 7.5, 9.0]</code>.</p>
+    <p>Inside <code>main()</code>, duplicate the <code>scale.run()</code> and <code>print()</code> lines. Set the gain in the second call to <code>2.0</code> and run the script again. You should get <code>[2.0, 4.0, 6.0, 8.0, 10.0, 12.0]</code> without compiling a second program.</p>
+    <p>In the next example the renderer reads the output buffer directly. That lets you use the result every frame without copying it back to Python.</p>
+  </section>
+
+  <footer class="chapter-footer lesson-nav">
+    <a class="previous-lesson" href="#start">Back to your first scene</a>
+    <a class="button button--secondary route-tensor" href="#tensor-draw">Next · Deform the teapot</a>
+  </footer>
 </article>
 
 <article id="tensor-draw" class="chapter route-tensor" aria-labelledby="tensor-draw-title">
-<header class="chapter-heading">
-  <p class="eyebrow"><span></span>GPU computation</p>
-  <h1 id="tensor-draw-title" tabindex="-1">Draw the result</h1>
-  <p class="lead">Use a Tensor program to move the teapot’s vertices and draw directly from its output.</p>
-</header>
-<figure class="render-shot">
-  <div class="render-viewport"><img src="assets/tensor.webp" width="960" height="600" loading="lazy" alt="A teapot whose body and handle have been bent into a wave"></div>
-  <figcaption>The shader writes new vertex positions before the model is drawn.</figcaption>
-</figure>
-<section class="lesson-section">
-  <h2>1. Compile a calculation for the vertex positions</h2>
-  <p>Create an empty <code>tensor_teapot.py</code> beside <code>teapot.py</code> and <code>teapot.obj</code>. Add the four blocks in order.</p>
-  <p>Each vertex has an X, Y, and Z coordinate. Read the original coordinates once into a buffer with one row per vertex. Precompute a vertical offset for each row using the vertex’s X coordinate. The program takes the original positions <code>p</code>, the offsets <code>d</code>, and a number <code>wave</code>, and calculates <code>p + wave * d</code>.</p>
-  <p class="placement"><strong>Where it goes.</strong> Block 1 goes at the top of <code>tensor_teapot.py</code>. It includes the imports and starts <code>main()</code>, so keep its indentation as copied.</p>
-  <div class="code-block">
-  <div class="code-bar"><span>tensor_teapot.py</span><div class="code-actions"><button type="button" data-copy="tensor-offsets" hidden>Copy</button></div></div>
-  <pre tabindex="0"><code id="tensor-offsets" class="language-python" data-source="examples/tensor_teapot.py" data-start="from array import array" data-end="deform = tensor.compile(window, inputs=[p, d, wave], outputs=[p + wave * d])">Loading example code...</code></pre>
-</div>
-</section>
-<section class="lesson-section">
-  <h2>2. Tell drawing to read the computed positions</h2>
-  <p><code>bind_vertex_buffer()</code> tells the render graph to read the mesh’s <code>position</code> attribute directly from the result’s tensor view. Each row holds the XYZ position of one vertex. The triangle indices and other attributes still come from the model. This lesson keeps the original <strong>normals</strong>, the directions used for lighting. The cloth lesson recalculates them as the surface changes.</p>
-  <p class="placement"><strong>Where it goes.</strong> Block 2 goes next in <code>main()</code>, directly after <code>deform = tensor.compile(...)</code>. Indent all its lines four spaces.</p>
-  <div class="code-block">
-  <div class="code-bar"><span>tensor_teapot.py</span><div class="code-actions"><button type="button" data-copy="tensor-binding" hidden>Copy</button></div></div>
-  <pre tabindex="0"><code id="tensor-binding" class="language-python" data-source="examples/tensor_teapot.py" data-start="builder = scene.add_renderer()" data-end="graph.camera((0, -49, 24), (0, 0, 0))">Loading example code...</code></pre>
-</div>
-</section>
-<section class="lesson-section">
-  <h2>3. Compute and draw in the same frame</h2>
-  <p>Use the time since startup to vary the wave between −1 and 1. <code>deform.record()</code> queues the calculation before <code>teapot.draw()</code>. Hotfish coordinates the GPU write and read on the same buffer. Python passes the wave amplitude each frame, and the positions stay on the GPU.</p>
-  <p class="placement"><strong>Where it goes.</strong> Block 3 goes at the end of <code>main()</code> after <code>graph.camera(...)</code>. Indent the whole block four spaces to preserve the loop and <code>with</code> nesting.</p>
-  <div class="code-block">
-  <div class="code-bar"><span>tensor_teapot.py</span><div class="code-actions"><button type="button" data-copy="tensor-frame" hidden>Copy</button></div></div>
-  <pre tabindex="0"><code id="tensor-frame" class="language-python" data-source="examples/tensor_teapot.py" data-start="start = perf_counter()" data-end="window.wait_idle()">Loading example code...</code></pre>
-</div>
-  <p class="placement"><strong>Where it goes.</strong> Block 4 goes after <code>main()</code> at the bottom of <code>tensor_teapot.py</code>. Start <code>if</code> at the left margin.</p>
-  <div class="code-block">
-  <div class="code-bar"><span>tensor_teapot.py</span><div class="code-actions"><button type="button" data-copy="tensor-entry" hidden>Copy</button></div></div>
-  <pre tabindex="0"><code id="tensor-entry" class="language-python" data-source="examples/tensor_teapot.py" data-start="if __name__ == &quot;__main__&quot;:" data-end="main()">Loading example code...</code></pre>
-</div>
-  <div class="code-block">
-  <div class="code-bar"><span>Terminal · sample directory</span><div class="code-actions"><button type="button" data-copy="tensor-draw-run" hidden>Copy</button></div></div>
-  <pre tabindex="0"><code id="tensor-draw-run">python tensor_teapot.py</code></pre>
-</div>
-  <p class="checkpoint"><strong>What you should see.</strong> The teapot turns and its surface bends in a wave. Change <code>sin(3 * elapsed)</code> to <code>sin(elapsed)</code> to slow the bending.</p>
-  <p>Continue to cloth to use the same compute-to-draw idea in a simulation, or <a href="#torch">share a GPU calculation with PyTorch</a> on a CUDA-enabled Linux build.</p>
-  <p>Download the finished files for comparison: <a href="examples/tensor_teapot.py" download>tensor_teapot.py</a>.</p>
-</section>
-<footer class="chapter-footer lesson-nav"><a class="previous-lesson" href="#tensor">Back to the first Tensor program</a><a class="button button--secondary route-cloth" href="#cloth">Next · Build the cloth grid</a></footer>
+  <header class="chapter-heading">
+    <p class="eyebrow"><span></span>GPU computation</p>
+    <h1 id="tensor-draw-title" tabindex="-1">Deform the teapot</h1>
+    <p class="lead">A rotation moves the whole teapot. To bend the spout and handle, you'll change the positions of individual vertices and draw the result in the same frame.</p>
+  </header>
+  <figure class="render-shot">
+    <div class="render-viewport"><img src="assets/tensor.webp" width="960" height="600" loading="lazy" alt="A teapot whose body and handle have been bent into a wave"></div>
+    <figcaption>The wave changes the height of each vertex according to its position along X.</figcaption>
+  </figure>
+
+  <section class="lesson-section">
+    <h2>1. Calculate a displacement for each vertex</h2>
+    <p>Open <a href="examples/tensor_teapot.py" download>tensor_teapot.py</a> beside <code>teapot.py</code> and <code>teapot.obj</code> from <a href="#start">your first scene</a>. You'll use the same pattern as in <a href="#tensor">the multiplication example</a>, with one row per vertex and three columns for X, Y and Z.</p>
+    <ol class="data-flow">
+      <li><strong>Original positions</strong><span><code>p</code> stands for the coordinates in <code>positions.view</code>.</span></li>
+      <li><strong>Offsets</strong><span><code>d</code> stands for the vertical offsets in <code>displacements.view</code>.</span></li>
+      <li><strong>New positions</strong><span>The program writes <code>p + wave * d</code> to <code>vertices.view</code>.</span></li>
+    </ol>
+    <div class="code-block">
+      <div class="code-bar"><span>tensor_teapot.py</span><div class="code-actions"><button type="button" data-copy="tensor-offsets" hidden>Copy</button></div></div>
+      <pre tabindex="0"><code id="tensor-offsets" class="language-python" data-source="examples/tensor_teapot.py" data-start="from array import array" data-end="deform = tensor.compile(window, inputs=[p, d, wave], outputs=[p + wave * d])">Loading example code...</code></pre>
+    </div>
+    <p>At startup, Python calculates <code>2.0 * sin(x / 4.0)</code> for each vertex's vertical offset. Each frame, the GPU scales those offsets by a single number, <code>wave</code>. At <code>0</code> you get the original mesh. At <code>1</code> you get the full bend. At <code>-1</code> the bend reverses.</p>
+  </section>
+
+  <section class="lesson-section">
+    <h2>2. Bind the output to the mesh</h2>
+    <p>Until now, <code>create_drawables()</code> has set up the render graph for you. Here you need to change where the renderer gets its vertex positions. Use <code>scene.add_renderer()</code> to make that change before calling <code>builder.create(window)</code>.</p>
+    <div class="code-block">
+      <div class="code-bar"><span>tensor_teapot.py · inside main() · indent 4 spaces</span><div class="code-actions"><button type="button" data-copy="tensor-binding" hidden>Copy</button></div></div>
+      <pre tabindex="0"><code id="tensor-binding" class="language-python" data-source="examples/tensor_teapot.py" data-start="builder = scene.add_renderer()" data-end="graph.camera((0, -49, 24), (0, 0, 0))">Loading example code...</code></pre>
+    </div>
+    <p><code>bind_vertex_buffer()</code> connects the mesh's <code>position</code> attribute to <code>vertices.view</code>. The triangle indices and other attributes still come from the OBJ. For simplicity, the teapot keeps its original normals, so the lighting only approximates the bent surface. The cloth example will update the normals too.</p>
+  </section>
+
+  <section class="lesson-section">
+    <h2>3. Record the calculation before the draw</h2>
+    <p>The multiplication example used <code>run()</code> so Python could read the answer. Here <code>deform.record()</code> adds the calculation to the current frame. Record it before <code>teapot.draw()</code> and Hotfish coordinates the write and the subsequent read of the same buffer.</p>
+    <div class="code-block">
+      <div class="code-bar"><span>tensor_teapot.py · inside main() · indent 4 spaces</span><div class="code-actions"><button type="button" data-copy="tensor-frame" hidden>Copy</button></div></div>
+      <pre tabindex="0"><code id="tensor-frame" class="language-python" data-source="examples/tensor_teapot.py" data-start="start = perf_counter()" data-end="window.wait_idle()">Loading example code...</code></pre>
+    </div>
+    <div class="code-block">
+      <div class="code-bar"><span>tensor_teapot.py · file level</span><div class="code-actions"><button type="button" data-copy="tensor-entry" hidden>Copy</button></div></div>
+      <pre tabindex="0"><code id="tensor-entry" class="language-python" data-source="examples/tensor_teapot.py" data-start="if __name__ == &quot;__main__&quot;:" data-end="main()">Loading example code...</code></pre>
+    </div>
+    <div class="code-block">
+      <div class="code-bar"><span>Terminal · example folder</span><div class="code-actions"><button type="button" data-copy="tensor-draw-run" hidden>Copy</button></div></div>
+      <pre tabindex="0"><code id="tensor-draw-run">python tensor_teapot.py</code></pre>
+    </div>
+    <p class="checkpoint"><strong>Separate the two motions.</strong> Replace <code>sin(3 * elapsed)</code> with <code>0.0</code>. The teapot should still turn, but its shape should stay fixed. Try <code>sin(elapsed)</code> to bring back the wave at one third of the original speed.</p>
+    <p>Every frame starts from the original positions. In <a href="#cloth">the cloth simulation</a>, each step starts from the result of the previous one. If you use CUDA on Linux, you can also <a href="#torch">generate the offsets with PyTorch</a>.</p>
+  </section>
+
+  <footer class="chapter-footer lesson-nav">
+    <a class="previous-lesson" href="#tensor">Back to the tensor program</a>
+    <a class="button button--secondary route-cloth" href="#cloth">Next · Build the cloth grid</a>
+  </footer>
 </article>
 
 <article id="torch" class="chapter route-torch" aria-labelledby="torch-title">
-<header class="chapter-heading">
-  <p class="eyebrow"><span></span>GPU computation · Optional</p>
-  <h1 id="torch-title" tabindex="-1">Share with PyTorch</h1>
-  <p class="lead">Calculate offsets in CUDA with PyTorch and let Vulkan read them from the same GPU allocation.</p>
-</header>
-<section class="lesson-section">
-  <h2>1. Set up one GPU for both APIs</h2>
-  <p>This lesson uses Linux, a CUDA-capable NVIDIA GPU with a compatible driver, and CUDA-enabled PyTorch. Linux distribution wheels include CUDA interop. Linux source builds enable it when the CUDA toolkit and static runtime are available. Vulkan and CUDA must both use the same physical GPU. On Windows, run the <a href="#tensor-draw">Hotfish-only deformation</a>.</p>
-  <p>Create an empty <code>torch_teapot.py</code> beside <code>teapot.py</code> and <code>teapot.obj</code>. Add the four blocks in order.</p>
-</section>
-<section class="lesson-section">
-  <h2>2. Share the buffer for the offsets</h2>
-  <p>The model comes from a file, so the original coordinates are uploaded once at startup. <code>cuda_shared=True</code> allocates the offset tensor’s storage for sharing between Vulkan and CUDA. Inside <code>external_access()</code>, <code>torch.from_dlpack(shared)</code> gives PyTorch a view of those same bytes. DLPack carries the address, shape, and type across the two libraries.</p>
-  <p><code>phase</code> lives on that CUDA device after the setup upload. The Hotfish program reads the base positions and the shared offsets to produce the final vertex positions.</p>
-  <p class="placement"><strong>Where it goes.</strong> Block 1 goes at the top of <code>torch_teapot.py</code>. Keep the imports and the first part of <code>main()</code> at the indentation shown.</p>
-  <div class="code-block">
-  <div class="code-bar"><span>torch_teapot.py</span><div class="code-actions"><button type="button" data-copy="torch-offsets" hidden>Copy</button></div></div>
-  <pre tabindex="0"><code id="torch-offsets" class="language-python" data-source="examples/torch_teapot.py" data-start="import sys" data-end="deform = tensor.compile(window, inputs=[p, d], outputs=[p + d])">Loading example code...</code></pre>
-</div>
-</section>
-<section class="lesson-section">
-  <h2>3. Bind the final positions for drawing</h2>
-  <p>The drawable reads the same <code>vertices</code> buffer that the Hotfish program writes. This binding is established once before creating the render graph.</p>
-  <p class="placement"><strong>Where it goes.</strong> Block 2 goes inside <code>main()</code> of <code>torch_teapot.py</code> after <code>deform = tensor.compile(...)</code>. Indent it four spaces.</p>
-  <div class="code-block">
-  <div class="code-bar"><span>torch_teapot.py</span><div class="code-actions"><button type="button" data-copy="torch-binding" hidden>Copy</button></div></div>
-  <pre tabindex="0"><code id="torch-binding" class="language-python" data-source="examples/torch_teapot.py" data-start="builder = scene.add_renderer()" data-end="graph.camera((0, -49, 24), (0, 0, 0))">Loading example code...</code></pre>
-</div>
-</section>
-<section class="lesson-section">
-  <h2>4. Hand the offsets from CUDA to Vulkan every frame</h2>
-  <ol class="walkthrough">
-    <li><strong>Take CUDA access.</strong> Enter <code>offsets.external_access()</code> before recording the frame. Hotfish synchronizes the previous Vulkan use of the buffer.</li>
-    <li><strong>Calculate on CUDA.</strong> PyTorch evaluates the wave for all vertices and writes the results into the Z column of <code>torch_offsets</code>. The calculation stays on the device.</li>
-    <li><strong>Return access to Vulkan.</strong> Leave the sharing scope. Hotfish synchronizes the handoff. Then <code>deform.record()</code> reads those offsets and <code>teapot.draw()</code> uses the computed positions.</li>
-  </ol>
-  <p class="placement"><strong>Where it goes.</strong> Block 3 is the rest of <code>main()</code> after <code>graph.camera(...)</code>. Indent it four spaces. The CUDA sharing block and the drawing block both sit inside the loop, one after the other.</p>
-  <div class="code-block">
-  <div class="code-bar"><span>torch_teapot.py</span><div class="code-actions"><button type="button" data-copy="torch-frame" hidden>Copy</button></div></div>
-  <pre tabindex="0"><code id="torch-frame" class="language-python" data-source="examples/torch_teapot.py" data-start="start = perf_counter()" data-end="window.wait_idle()">Loading example code...</code></pre>
-</div>
-  <p class="placement"><strong>Where it goes.</strong> Block 4 goes at the bottom of <code>torch_teapot.py</code> after <code>main()</code>. Start <code>if</code> at the left margin.</p>
-  <div class="code-block">
-  <div class="code-bar"><span>torch_teapot.py</span><div class="code-actions"><button type="button" data-copy="torch-entry" hidden>Copy</button></div></div>
-  <pre tabindex="0"><code id="torch-entry" class="language-python" data-source="examples/torch_teapot.py" data-start="if __name__ == &quot;__main__&quot;:" data-end="main()">Loading example code...</code></pre>
-</div>
-  <div class="code-block">
-  <div class="code-bar"><span>Terminal · sample directory</span><div class="code-actions"><button type="button" data-copy="torch-run" hidden>Copy</button></div></div>
-  <pre tabindex="0"><code id="torch-run">python torch_teapot.py</code></pre>
-</div>
-  <p class="checkpoint"><strong>What you should see.</strong> A wave travels across the turning teapot. Python handles timing and submits the work. The original positions, CUDA offsets, and final positions stay on their device between frames.</p>
-  <p>Download the finished <a href="examples/torch_teapot.py" download>torch_teapot.py</a> for comparison.</p>
-  <p>Try the <a href="hotfish-neural-field.zip" download>neural field showcase</a> to train a network live, inspect its predicted field and residuals, and compare training runs. Extract the archive and run <code>python neural_field.py</code> in the same CUDA-enabled environment.</p>
-</section>
-<footer class="chapter-footer lesson-nav"><a class="previous-lesson" href="#tensor-draw">Back to Hotfish-only deformation</a><a class="button button--secondary route-cloth" href="#cloth">Next · Build the cloth grid</a></footer>
+  <header class="chapter-heading">
+    <p class="eyebrow"><span></span>GPU computation · Optional</p>
+    <h1 id="torch-title" tabindex="-1">Share with PyTorch</h1>
+    <p class="lead">Let PyTorch generate a traveling wave on CUDA. Hotfish reads the offsets from the same GPU memory and draws the teapot with Vulkan.</p>
+  </header>
+
+  <section class="lesson-section">
+    <h2>1. Use one GPU for both libraries</h2>
+    <p>This optional lesson needs Linux, a CUDA-capable NVIDIA GPU with a compatible driver, CUDA-enabled PyTorch and a Hotfish build with CUDA interop. Vulkan and CUDA must select the same physical GPU. The <a href="#cloth">cloth simulation</a> builds directly on <a href="#tensor-draw">the previous lesson</a>, so you can skip this chapter.</p>
+    <details class="lesson-note">
+      <summary>Which Hotfish build do I need?</summary>
+      <ul>
+        <li>Linux distribution wheels include CUDA interop. When building from source on Linux, make the CUDA toolkit and static runtime available to the build.</li>
+        <li>On Windows, use the <a href="#tensor-draw">Vulkan example</a> for this part of the tutorial.</li>
+      </ul>
+    </details>
+  </section>
+
+  <section class="lesson-section">
+    <h2>2. Share the offset buffer</h2>
+    <p>Open <a href="examples/torch_teapot.py" download>torch_teapot.py</a> in the teapot folder. Look for the three tensors. <code>positions</code> holds the original mesh, <code>offsets</code> is shared with PyTorch and <code>vertices</code> holds the positions Hotfish will draw.</p>
+    <div class="code-block">
+      <div class="code-bar"><span>torch_teapot.py</span><div class="code-actions"><button type="button" data-copy="torch-offsets" hidden>Copy</button></div></div>
+      <pre tabindex="0"><code id="torch-offsets" class="language-python" data-source="examples/torch_teapot.py" data-start="import sys" data-end="deform = tensor.compile(window, inputs=[p, d], outputs=[p + d])">Loading example code...</code></pre>
+    </div>
+    <p><code>cuda_shared=True</code> makes the offset buffer accessible to both APIs. Inside <code>external_access()</code>, <code>torch.from_dlpack(shared)</code> creates a PyTorch view of that same allocation. DLPack describes the memory, shape and element type.</p>
+    <p>The setup also puts each vertex's phase, <code>x / 4.0</code>, on the CUDA device. This time PyTorch calculates the entire displacement, so the Hotfish expression simplifies to <code>p + d</code>.</p>
+  </section>
+
+  <section class="lesson-section">
+    <h2>3. Keep the vertex binding</h2>
+    <p>The source of the offsets has changed. The renderer still reads <code>vertices.view</code>, so you can reuse the binding from the last lesson.</p>
+    <div class="code-block">
+      <div class="code-bar"><span>torch_teapot.py · inside main() · indent 4 spaces</span><div class="code-actions"><button type="button" data-copy="torch-binding" hidden>Copy</button></div></div>
+      <pre tabindex="0"><code id="torch-binding" class="language-python" data-source="examples/torch_teapot.py" data-start="builder = scene.add_renderer()" data-end="graph.camera((0, -49, 24), (0, 0, 0))">Loading example code...</code></pre>
+    </div>
+  </section>
+
+  <section class="lesson-section">
+    <h2>4. Hand the offsets back to Vulkan</h2>
+    <p>The two <code>with</code> blocks run in sequence each frame. Keep the PyTorch writes inside <code>offsets.external_access()</code>, even though you created the PyTorch view earlier.</p>
+    <div class="code-block">
+      <div class="code-bar"><span>torch_teapot.py · inside main() · indent 4 spaces</span><div class="code-actions"><button type="button" data-copy="torch-frame" hidden>Copy</button></div></div>
+      <pre tabindex="0"><code id="torch-frame" class="language-python" data-source="examples/torch_teapot.py" data-start="start = perf_counter()" data-end="window.wait_idle()">Loading example code...</code></pre>
+    </div>
+    <ol class="walkthrough">
+      <li><strong>Enter the sharing scope.</strong> Hotfish waits for Vulkan's previous use of the offset buffer before PyTorch writes to it.</li>
+      <li><strong>Write the wave.</strong> PyTorch puts <code>2.0 * torch.sin(phase + 3 * elapsed)</code> in the Z column. Adding time to the phase moves the wave across the surface.</li>
+      <li><strong>Leave the scope.</strong> Hotfish synchronizes access so Vulkan can read the new offsets. Inside <code>DrawScope</code>, record the addition and draw the resulting positions.</li>
+    </ol>
+    <div class="code-block">
+      <div class="code-bar"><span>torch_teapot.py · file level</span><div class="code-actions"><button type="button" data-copy="torch-entry" hidden>Copy</button></div></div>
+      <pre tabindex="0"><code id="torch-entry" class="language-python" data-source="examples/torch_teapot.py" data-start="if __name__ == &quot;__main__&quot;:" data-end="main()">Loading example code...</code></pre>
+    </div>
+    <div class="code-block">
+      <div class="code-bar"><span>Terminal · example folder</span><div class="code-actions"><button type="button" data-copy="torch-run" hidden>Copy</button></div></div>
+      <pre tabindex="0"><code id="torch-run">python torch_teapot.py</code></pre>
+    </div>
+    <p class="checkpoint"><strong>Follow a crest.</strong> In the previous example the bend grew and shrank in place. Here the crest travels along the teapot. The original positions, offsets and results stay on the GPU between frames.</p>
+    <p>To see the same arrangement during training, extract the <a href="hotfish-neural-field.zip" download>neural field example (ZIP)</a> into its own folder and run <code>python neural_field.py</code> there. Compare the network's prediction with its error as training progresses.</p>
+  </section>
+
+  <footer class="chapter-footer lesson-nav">
+    <a class="previous-lesson" href="#tensor-draw">Back to the teapot deformation</a>
+    <a class="button button--secondary route-cloth" href="#cloth">Next · Build the cloth grid</a>
+  </footer>
 </article>
 
 <article id="cloth" class="chapter route-cloth" aria-labelledby="cloth-title">
-<header class="chapter-heading">
-  <p class="eyebrow"><span></span>Advanced cloth simulation</p>
-  <h1 id="cloth-title" tabindex="-1">Build the cloth grid</h1>
-  <p class="lead">Port the C++ cloth sample to Python. Start with a flat sheet, then make it fall, collide, and drape over a walking character.</p>
-</header>
-<section class="lesson-section">
-  <h2>1. Create a script for the flat sheet</h2>
-  <p>Follow <a href="#tensor-draw">Draw the result</a> first. It introduces a GPU calculation that writes directly to the memory a mesh draws from. Cloth uses that same connection for both positions and normals.</p>
+  <header class="chapter-heading">
+    <p class="eyebrow"><span></span>Advanced cloth simulation</p>
+    <h1 id="cloth-title" tabindex="-1">Build the cloth grid</h1>
+    <p class="lead">A sheet of cloth starts as a flat mesh. Build the mesh first, then let it fall onto a sphere and finally onto a walking character.</p>
+  </header>
 
-<p>Create an empty <code>cloth_grid.py</code>. Add these imports and set the number of cells along each edge. This first program needs only procedural geometry.</p>
-<div class="code-block">
-  <div class="code-bar"><span>cloth_grid.py</span><div class="code-actions"><button type="button" data-copy="cloth-grid-imports" hidden>Copy</button></div></div>
-  <pre tabindex="0"><code id="cloth-grid-imports" class="language-python">from math import hypot
+  <section class="lesson-section">
+    <h2>1. Start with a square sheet</h2>
+    <p>The <a href="#tensor-draw">bending teapot</a> showed how to draw a mesh from a GPU buffer. For cloth you'll use two such buffers, one for positions and one for normals. First, check the geometry while everything is still.</p>
+    <p>If you have the tutorial ZIP, you already have the finished simulation. Otherwise, <a href="hotfish-cloth.zip" download>download the cloth examples (ZIP)</a> and extract them. Run <code>python cloth.py --stage mesh</code> to see the grid on its own.</p>
+    <p>To build the grid from scratch, create a separate file called <code>cloth_grid.py</code>. The script generates all its geometry in Python.</p>
+    <div class="code-block">
+      <div class="code-bar"><span>cloth_grid.py</span><div class="code-actions"><button type="button" data-copy="cloth-grid-imports" hidden>Copy</button></div></div>
+      <pre tabindex="0"><code id="cloth-grid-imports" class="language-python">from math import hypot
 
 from hotfish import direct, pyscene
 
 CELLS = 40</code></pre>
-</div>
-</section>
-<section class="lesson-section">
-  <h2>2. Turn a square into a mesh</h2>
-  <p>The sheet starts two units above the floor. Forty cells along each side means 41 × 41 points, since neighboring squares share their edges. Number the points left to right, then bottom to top. One row starts every 41 vertices. This is why the index at grid coordinate <code>(x, y)</code> is <code>y * stride + x</code>.</p>
-  <table class="grid-indices">
-    <caption>Vertex indices for a smaller grid with two cells on each side</caption>
-    <thead><tr><th scope="col">Row</th><th scope="col">X = 0</th><th scope="col">X = 1</th><th scope="col">X = 2</th></tr></thead>
-    <tbody>
-      <tr><th scope="row">Y = 2</th><td>6</td><td>7</td><td>8</td></tr>
-      <tr><th scope="row">Y = 1</th><td>3</td><td>4</td><td>5</td></tr>
-      <tr><th scope="row">Y = 0</th><td>0</td><td>1</td><td>2</td></tr>
-    </tbody>
-  </table>
-  <p>Each square supplies two triangles, for a total of 3,200. The numbers in each triangle point to three entries in the vertex list. Ordering its corners counterclockwise as seen from above makes its face point up. The UV pairs tell a material where each vertex lies in a 2D image, on a scale from 0 to 1.</p>
-  <p class="placement"><strong>Where it goes.</strong> Add <code>make_grid()</code> at the left margin below the constant in <code>cloth_grid.py</code>.</p>
-  <div class="code-block">
-  <div class="code-bar"><span>cloth_grid.py</span><div class="code-actions"><button type="button" data-copy="cloth-grid" hidden>Copy</button></div></div>
-  <pre tabindex="0"><code id="cloth-grid" class="language-python" data-source="examples/cloth.py" data-start="def make_grid(cells):" data-end="return positions, uv, faces">Loading example code...</code></pre>
-</div>
-</section>
-<section class="lesson-section">
-  <h2>3. Give the renderer the grid</h2>
-  <p>Create a mesh from the positions and triangles. A <strong>normal</strong> describes which way a surface faces. The flat sheet starts with <code>(0, 0, 1)</code> at every vertex. The wireframe material draws the triangle edges so you can see how the mesh is divided.</p>
-<p>Start <code>main()</code> below <code>make_grid()</code>. Keep the indentation shown.</p>
-<div class="code-block">
-  <div class="code-bar"><span>cloth_grid.py</span><div class="code-actions"><button type="button" data-copy="cloth-mesh" hidden>Copy</button></div></div>
-  <pre tabindex="0"><code id="cloth-mesh" class="language-python">def main():
+    </div>
+  </section>
+
+  <section class="lesson-section" id="grid-topology">
+    <h2>2. Connect the vertices into triangles</h2>
+    <p>The sheet spans X and Y from -1 to 1 at height Z = 2. Forty cells along an edge need 41 vertices. That gives you 41 &times; 41 = 1,681 vertices in all.</p>
+    <p>Number the vertices from left to right, starting at the bottom. In the smaller example below, moving one row up adds three to the index. In the full grid, it adds 41. This row length is the <code>stride</code> in <code>y * stride + x</code>.</p>
+    <table class="grid-indices">
+      <caption>Vertex indices for a 2 &times; 2 grid of cells</caption>
+      <thead><tr><th scope="col">Row</th><th scope="col">X = 0</th><th scope="col">X = 1</th><th scope="col">X = 2</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">Y = 2</th><td>6</td><td>7</td><td>8</td></tr>
+        <tr><th scope="row">Y = 1</th><td>3</td><td>4</td><td>5</td></tr>
+        <tr><th scope="row">Y = 0</th><td>0</td><td>1</td><td>2</td></tr>
+      </tbody>
+    </table>
+    <p>Look at the lower-left cell. Its corners are 0, 1, 3 and 4. Split it along the diagonal from 1 to 3 and you get triangles <code>(0, 1, 3)</code> and <code>(1, 4, 3)</code>. Both wind counterclockwise when viewed from above.</p>
+    <div class="code-block">
+      <div class="code-bar"><span>cloth_grid.py</span><div class="code-actions"><button type="button" data-copy="cloth-grid" hidden>Copy</button></div></div>
+      <pre tabindex="0"><code id="cloth-grid" class="language-python" data-source="examples/cloth.py" data-start="def make_grid(cells):" data-end="return positions, uv, faces">Loading example code...</code></pre>
+    </div>
+    <p><code>make_grid()</code> repeats that split for every cell, producing 3,200 triangles. The UV coordinates run from 0 to 1 across the sheet so a material can map an image onto it.</p>
+  </section>
+
+  <section class="lesson-section">
+    <h2>3. Inspect the wireframe</h2>
+    <p>Start <code>main()</code> below <code>make_grid()</code>. Give every vertex the same upward normal, <code>(0, 0, 1)</code>, and choose a wireframe material so you can see the diagonal in each cell.</p>
+    <div class="code-block">
+      <div class="code-bar"><span>cloth_grid.py</span><div class="code-actions"><button type="button" data-copy="cloth-mesh" hidden>Copy</button></div></div>
+      <pre tabindex="0"><code id="cloth-mesh" class="language-python">def main():
     window = direct.Window(title=&quot;Cloth grid&quot;, width=1200, height=750)
     scene = pyscene.Scene()
     positions, uv, faces = make_grid(CELLS)
@@ -613,11 +674,11 @@ CELLS = 40</code></pre>
     fabric.set_param(&quot;baseColorFactor&quot;, (0.2, 0.3, 0.9, 1))
     fabric_node = scene.add_apply(&quot;Cloth&quot;).set(fabric).then(mesh)
     horizon = scene.add_horizon(scene.add_material(&quot;skybox&quot;))</code></pre>
-</div>
-<p>Append the renderer and drawing loop inside <code>main()</code>. Update the orbit control before drawing each frame. Add the entry point at the left margin as shown.</p>
-<div class="code-block">
-  <div class="code-bar"><span>cloth_grid.py</span><div class="code-actions"><button type="button" data-copy="cloth-grid-loop" hidden>Copy</button></div></div>
-  <pre tabindex="0"><code id="cloth-grid-loop" class="language-python">    graph, background, sheet = scene.create_drawables(window, [horizon, fabric_node])
+    </div>
+    <p>Draw the horizon and sheet separately. <code>OrbitControl</code> updates the camera before each frame so you can inspect the mesh from different angles.</p>
+    <div class="code-block">
+      <div class="code-bar"><span>cloth_grid.py · indentation included</span><div class="code-actions"><button type="button" data-copy="cloth-grid-loop" hidden>Copy</button></div></div>
+      <pre tabindex="0"><code id="cloth-grid-loop" class="language-python">    graph, background, sheet = scene.create_drawables(window, [horizon, fabric_node])
     graph.camera((2.15, -3.35, 1.9), (0, 0, 0.9))
     orbit = pyscene.OrbitControl(graph, hypot(2.15, -3.35, 1))
 
@@ -633,206 +694,251 @@ CELLS = 40</code></pre>
 
 if __name__ == &quot;__main__&quot;:
     main()</code></pre>
-</div>
-<div class="code-block">
-  <div class="code-bar"><span>Terminal</span><div class="code-actions"><button type="button" data-copy="cloth-mesh-run" hidden>Copy</button></div></div>
-  <pre tabindex="0"><code id="cloth-mesh-run" class="language-bash">python cloth_grid.py</code></pre>
-</div>
-<p class="checkpoint"><strong>What you should see.</strong> A square blue grid hangs above the horizon. Drag with the middle mouse button to orbit and scroll to zoom.</p>
-</section>
-<footer class="chapter-footer lesson-nav"><a class="previous-lesson" href="#tensor-draw">Back to drawing a Tensor output</a><a class="button button--secondary route-cloth" href="#cloth-contact">Next · Add forces and contact</a></footer>
+    </div>
+    <div class="code-block">
+      <div class="code-bar"><span>Terminal</span><div class="code-actions"><button type="button" data-copy="cloth-mesh-run" hidden>Copy</button></div></div>
+      <pre tabindex="0"><code id="cloth-mesh-run" class="language-bash">python cloth_grid.py</code></pre>
+    </div>
+    <p class="checkpoint"><strong>Inspect a single cell.</strong> Drag with the middle mouse button to orbit and scroll to zoom. If the grid is too dense to follow, set <code>CELLS = 2</code> and run it again. You should see the eight triangles from the small grid above.</p>
+  </section>
+
+  <footer class="chapter-footer lesson-nav">
+    <a class="previous-lesson" href="#tensor-draw">Back to the teapot deformation</a>
+    <a class="button button--secondary route-cloth" href="#cloth-contact">Next · Add forces and contact</a>
+  </footer>
 </article>
 
 <article id="cloth-contact" class="chapter route-cloth" aria-labelledby="cloth-contact-title">
-<header class="chapter-heading">
-  <p class="eyebrow"><span></span>Advanced cloth simulation</p>
-  <h1 id="cloth-contact-title" tabindex="-1">Add forces and contact</h1>
-  <p class="lead">Make the grid behave like fabric, then keep it above the floor and outside a moving sphere.</p>
-</header>
-<section class="lesson-section">
-  <h2>1. Set up the simulation script</h2>
-<p>Create an empty <code>cloth.py</code> beside <code>cloth_grid.py</code>. Add the module description, imports, and constants below. You’ll create <code>cloth_collision.py</code> in step 4.</p>
-<div class="code-block">
-  <div class="code-bar"><span>cloth.py</span><div class="code-actions"><button type="button" data-copy="cloth-imports" hidden>Copy</button></div></div>
-  <pre tabindex="0"><code id="cloth-imports" class="language-python" data-source="examples/cloth.py" data-start="&quot;&quot;&quot;Drop a simulated cloth onto a moving sphere or the C++ sample&#x27;s walking rig.&quot;&quot;&quot;" data-end="add_collider_options, collider_path, read_fields)">Loading example code...</code></pre>
-</div>
-<div class="code-block">
-  <div class="code-bar"><span>cloth.py</span><div class="code-actions"><button type="button" data-copy="cloth-constants" hidden>Copy</button></div></div>
-  <pre tabindex="0"><code id="cloth-constants" class="language-python" data-source="examples/cloth.py" data-start="CELLS = 40" data-end="RADIUS = 0.47">Loading example code...</code></pre>
-</div>
-<p>Copy your <code>make_grid()</code> function from <code>cloth_grid.py</code> below the constants.</p>
-</section>
-<section class="lesson-section">
-  <h2>2. Connect the vertices with springs</h2>
-  <p>Think of each vertex as a small mass and each spring as a connection with a preferred length. Horizontal and vertical springs resist stretching. Diagonal springs keep a square from folding into a narrow diamond. Links two vertices apart resist sharp bends. Each spring records its starting length, stiffness, and damping. Damping resists how quickly the two ends move toward or away from each other.</p>
-  <p>Store each connection in both directions. This lets each row describe the force on one endpoint. A later operation adds all the rows that affect the same vertex.</p>
-  <p class="placement"><strong>Where it goes.</strong> In <code>cloth.py</code>, this entire top-level function goes after <code>make_grid()</code> and at the left margin.</p>
-  <div class="code-block">
-  <div class="code-bar"><span>cloth.py</span><div class="code-actions"><button type="button" data-copy="cloth-springs" hidden>Copy</button></div></div>
-  <pre tabindex="0"><code id="cloth-springs" class="language-python" data-source="examples/cloth.py" data-start="def make_springs(cells):" data-end="return edges, properties">Loading example code...</code></pre>
-</div>
-</section>
-<section class="lesson-section">
-  <h2>3. Predict the next position</h2>
-  <ol class="walkthrough">
-    <li><strong>Look up both endpoints.</strong> Each row of <code>edges</code> contains two vertex indices. <code>x[neighbor] - x[source]</code> looks up both positions and subtracts them. The result is one three-component displacement per spring.</li>
-    <li><strong>Find the spring force.</strong> <code>norm(..., axis=1)</code> measures each spring’s current length. Divide by that length to get a unit direction. A small lower bound keeps the calculation defined if two points coincide. The difference from the starting length determines how hard the spring pulls.</li>
-    <li><strong>Combine forces at each vertex.</strong> <code>scatter_sum()</code> deposits each spring’s contribution into the row indexed by its source. Add gravity along negative Z and subtract some velocity to represent drag.</li>
-    <li><strong>Take one small step.</strong> Use the acceleration to update velocity, then use that velocity to predict a position. <code>DT</code> is 1/480 second. Small fixed steps help the stiff springs stay stable.</li>
-  </ol>
-  <p class="placement"><strong>Where it goes.</strong> This entire top-level <code>make_step()</code> function goes in <code>cloth.py</code> after <code>make_springs()</code> at the left margin. It compiles once when <code>Cloth</code> is created.</p>
-  <div class="code-block">
-  <div class="code-bar"><span>cloth.py</span><div class="code-actions"><button type="button" data-copy="cloth-step" hidden>Copy</button></div></div>
-  <pre tabindex="0"><code id="cloth-step" class="language-python" data-source="examples/cloth.py" data-start="def make_step(resources, vertex_count, spring_count):" data-end="return tensor.compile(resources, [x, v, edges, spring, basis], [predicted])">Loading example code...</code></pre>
-</div>
+  <header class="chapter-heading">
+    <p class="eyebrow"><span></span>Advanced cloth simulation</p>
+    <h1 id="cloth-contact-title" tabindex="-1">Add forces and contact</h1>
+    <p class="lead">Let the sheet fall twice. First it lands flat on the floor. Then a moving sphere catches the middle of the sheet while the edges keep falling.</p>
+  </header>
 
-</section>
-<section class="lesson-section">
-  <h2>4. Correct positions that enter an obstacle</h2>
-  <p>A <strong>signed distance field</strong> describes a shape with numbers sampled throughout a 3D grid. Positive values are outside the surface, negative values are inside, and zero is at the surface. Bake the moving sphere once with <code>geom.SignedDistanceField.from_mesh()</code>, using the same closed triangle mesh you draw. <code>voxel_size</code> sets the spacing between samples. Padding by <code>MAX_CLEARANCE</code> leaves room outside the surface for contact and its preview. The shader samples this grid in the sphere’s local coordinates as it moves.</p>
-  <p>The Vulkan <strong>compute shader</strong> is a small program that runs over the cloth vertices in parallel. <code>cloth_collision.comp</code>, shared with the C++ sample, takes the predicted position, pushes it outward if necessary, and updates velocity so the cloth can slide with friction. The floor check stops vertices at Z = 0.009, leaving a small gap above the ground drawn at Z = 0 so both surfaces have distinct depth values. Later passes also test points along edges and inside faces, which helps catch cases where the corners clear the surface but the fabric between them crosses it.</p>
-  <p>Each pass alternates which buffer it reads and which it writes. This gives neighboring vertices a consistent set of positions during one pass. The push constants are a small record with the current tick number, vertex count, time step, and which pass to run. The larger arrays are bound as storage buffers.</p>
-<p>Create an empty <code>cloth_collision.py</code> beside <code>cloth.py</code>. Save the <a href="https://raw.githubusercontent.com/dkturner/hotfish/main/samples/cloth_collision.comp">shared shader</a> as <code>cloth_collision.comp</code> beside them.</p>
-<p>Add the imports, the wrapper that pairs a grid with its joint, and the optional file reader. <code>DistanceField.from_mesh()</code> calls the built-in generator. The collision shader and the wireframe preview use the same grid.</p>
-<div class="code-block">
-  <div class="code-bar"><span>cloth_collision.py</span><div class="code-actions"><button type="button" data-copy="cloth-field-helpers" hidden>Copy</button></div></div>
-  <pre tabindex="0"><code id="cloth-field-helpers" class="language-python" data-source="examples/cloth_collision.py" data-start="&quot;&quot;&quot;Host setup for the collision shader shared with the C++ cloth sample.&quot;&quot;&quot;" data-end="return fields">Loading example code...</code></pre>
-</div>
-<p>Next add the collider options, wireframe preview, and geometry and shader helpers. The setup builds the cloth’s edge and face links for the contact passes.</p>
-<div class="code-block">
-  <div class="code-bar"><span>cloth_collision.py</span><div class="code-actions"><button type="button" data-copy="cloth-collision-helpers" hidden>Copy</button></div></div>
-  <pre tabindex="0"><code id="cloth-collision-helpers" class="language-python" data-source="examples/cloth_collision.py" data-start="def add_collider_options(parser):" data-end="raise FileNotFoundError(f&quot;Extract {bundled.name} beside {here.name} from the cloth sample ZIP&quot;)">Loading example code...</code></pre>
-</div>
-<p>Continue with the collision class. Its constructor sets up the compute pipeline, and <code>prepare()</code> uploads the joint poses for every simulation step in the frame and the fields that could contact the cloth.</p>
-<div class="code-block">
-  <div class="code-bar"><span>cloth_collision.py</span><div class="code-actions"><button type="button" data-copy="cloth-collision-setup" hidden>Copy</button></div></div>
-  <pre tabindex="0"><code id="cloth-collision-setup" class="language-python" data-source="examples/cloth_collision.py" data-start="class Collision:" data-end="self.query_bounds = (-float(&quot;inf&quot;),) * 4 + (float(&quot;inf&quot;),) * 4 if floor_only else CLOTH_BOUNDS">Loading example code...</code></pre>
-</div>
-  <p class="placement"><strong>Where it goes.</strong> In <code>cloth_collision.py</code>, this is the final method of <code>class Collision</code>, immediately after <code>prepare()</code>. Indent the method four spaces inside the class.</p>
-  <div class="code-block">
-  <div class="code-bar"><span>cloth_collision.py</span><div class="code-actions"><button type="button" data-copy="cloth-collision-dispatch" hidden>Copy</button></div></div>
-  <pre tabindex="0"><code id="cloth-collision-dispatch" class="language-python" data-source="examples/cloth_collision.py" data-start="def record(self, frame, step, dt):" data-end="frame.dispatch(self.pipeline, bindings, groups=self.groups, push_constants=constants)">Loading example code...</code></pre>
-</div>
-</section>
-<section class="lesson-section">
-  <h2>5. Recalculate the normals before drawing</h2>
-  <p>For each triangle, subtract its first position from the other two to get two edges. Their cross product produces a vector perpendicular to the triangle. Normalize it to length one. The second Tensor program adds the normals of the faces that meet at each vertex and normalizes the sum. That lets curved parts of the sheet respond smoothly to light.</p>
-<p>Return to <code>cloth.py</code>. Append this normalization helper after <code>make_step()</code>.</p>
-<div class="code-block">
-  <div class="code-bar"><span>cloth.py</span><div class="code-actions"><button type="button" data-copy="cloth-unit-rows" hidden>Copy</button></div></div>
-  <pre tabindex="0"><code id="cloth-unit-rows" class="language-python" data-source="examples/cloth.py" data-start="def unit_rows(values):" data-end="return values / tensor.maximum(tensor.norm(values, axis=1)[:, None], EPSILON)">Loading example code...</code></pre>
-</div>
-  <p class="placement"><strong>Where it goes.</strong> These two top-level functions in <code>cloth.py</code> go after <code>unit_rows()</code> and before <code>class Cloth:</code>. The class links them with <code>tensor.Sequence()</code> so the vertex pass can read the face pass’s output.</p>
-  <div class="code-block">
-  <div class="code-bar"><span>cloth.py</span><div class="code-actions"><button type="button" data-copy="cloth-normals" hidden>Copy</button></div></div>
-  <pre tabindex="0"><code id="cloth-normals" class="language-python" data-source="examples/cloth.py" data-start="def make_face_normals(resources, vertex_count, face_count):" data-end="return tensor.compile(resources, [normals, corners], [unit_rows(totals)])">Loading example code...</code></pre>
-</div>
-<p>Append the <code>Cloth</code> class below the normal functions. Its constructor creates the simulation buffers and compiles the programs that fill them. The final method in this block binds the live position and normal buffers to the renderer.</p>
-<div class="code-block">
-  <div class="code-bar"><span>cloth.py</span><div class="code-actions"><button type="button" data-copy="cloth-class" hidden>Copy</button></div></div>
-  <pre tabindex="0"><code id="cloth-class" class="language-python" data-source="examples/cloth.py" data-start="class Cloth:" data-end="builder.bind_vertex_buffer(mesh, attribute, data)">Loading example code...</code></pre>
-</div>
-  <p>A displayed frame may contain several simulation steps. For each one, predict a position and resolve its contact. Recompute the normals once after the last step, then draw from the updated buffers.</p>
-  <p class="placement"><strong>Where it goes.</strong> In <code>class Cloth</code> in <code>cloth.py</code>, put this whole method immediately after <code>bind()</code>, indented four spaces inside the class.</p>
-  <div class="code-block">
-  <div class="code-bar"><span>cloth.py</span><div class="code-actions"><button type="button" data-copy="cloth-record" hidden>Copy</button></div></div>
-  <pre tabindex="0"><code id="cloth-record" class="language-python" data-source="examples/cloth.py" data-start="def record(self, frame, collision, poses, *, floor_only=False):" data-end="self.shade.record(frame)">Loading example code...</code></pre>
-</div>
-</section>
-<section class="lesson-section">
-  <h2>6. Connect the solver to the frame loop</h2>
-<p>Append the sphere helpers and scene setup at the left margin in <code>cloth.py</code>. The setup can create a wireframe grid, a floor-only simulation, or the moving sphere. It also has a branch for the walking rig, which you’ll enable in the next lesson.</p>
-<div class="code-block">
-  <div class="code-bar"><span>cloth.py</span><div class="code-actions"><button type="button" data-copy="cloth-scene-setup" hidden>Copy</button></div></div>
-  <pre tabindex="0"><code id="cloth-scene-setup" class="language-python" data-source="examples/cloth.py" data-start="def sphere_pose(seconds):" data-end="return builder, background_id, cloth_id, obstacle_id">Loading example code...</code></pre>
-</div>
-<p>Add <code>main()</code> and the entry point below the scene setup. Each frame, advance the simulation, then draw the background, obstacle, and cloth.</p>
-<div class="code-block">
-  <div class="code-bar"><span>cloth.py</span><div class="code-actions"><button type="button" data-copy="cloth-sim-main" hidden>Copy</button></div></div>
-  <pre tabindex="0"><code id="cloth-sim-main" class="language-python" data-source="examples/cloth.py" data-start="def main():">Loading example code...</code></pre>
-</div>
-<div class="code-block">
-  <div class="code-bar"><span>Terminal</span><div class="code-actions"><button type="button" data-copy="cloth-fall-run" hidden>Copy</button></div></div>
-  <pre tabindex="0"><code id="cloth-fall-run" class="language-bash">python cloth.py --stage fall</code></pre>
-</div>
-<p class="checkpoint"><strong>What you should see.</strong> The sheet falls and settles just above the floor. It starts at its springs’ rest lengths, so it stays flat.</p>
-<p>Run again with the moving sphere.</p>
-  <div class="code-block">
-  <div class="code-bar"><span>Terminal · sample directory</span><div class="code-actions"><button type="button" data-copy="cloth-drape-run" hidden>Copy</button></div></div>
-  <pre tabindex="0"><code id="cloth-drape-run">python cloth.py</code></pre>
-</div>
-  <p class="checkpoint"><strong>What you should see.</strong> The sheet drops onto an orange sphere, bends around it, and shifts as the sphere moves. The camera controls from the first checkpoint still work.</p>
-</section>
-<footer class="chapter-footer lesson-nav"><a class="previous-lesson" href="#cloth">Back to the grid</a><a class="button button--secondary route-cloth" href="#cloth-character">Next · Drape a walking character</a></footer>
+  <section class="lesson-section" id="cloth-runs">
+    <h2>1. Compare the two runs</h2>
+    <p>Use the files from <a href="#cloth">the grid lesson</a> or extract the <a href="hotfish-cloth.zip" download>cloth examples (ZIP)</a>. You'll need a Hotfish build that includes <code>geom.SignedDistanceField.from_mesh()</code>. Run both commands from the extracted folder, closing the first window before starting the second.</p>
+    <div class="code-block">
+      <div class="code-bar"><span>Terminal</span><div class="code-actions"><button type="button" data-copy="cloth-fall-run" hidden>Copy</button></div></div>
+      <pre tabindex="0"><code id="cloth-fall-run" class="language-bash">python cloth.py --stage fall</code></pre>
+    </div>
+    <p class="checkpoint"><strong>Floor only.</strong> The springs start at their rest lengths and gravity acts equally on every vertex. The sheet should fall flat and settle just above the floor.</p>
+    <div class="code-block">
+      <div class="code-bar"><span>Terminal · example folder</span><div class="code-actions"><button type="button" data-copy="cloth-drape-run" hidden>Copy</button></div></div>
+      <pre tabindex="0"><code id="cloth-drape-run">python cloth.py</code></pre>
+    </div>
+    <p class="checkpoint"><strong>Moving sphere.</strong> Watch where the sheet touches the orange sphere. The middle slows down first. As the sphere moves, the fabric slides over it and the folds shift.</p>
+    <p>The simulation can take several small steps between images. Repeat the first two operations for each step, then draw the final shape.</p>
+    <ol class="data-flow">
+      <li><strong>Predict</strong><span>Use the spring forces, drag and gravity to advance one step.</span></li>
+      <li><strong>Resolve contact</strong><span>Correct positions and velocities before the next step.</span></li>
+      <li><strong>Draw</strong><span>Update the normals once, then draw the final shape.</span></li>
+    </ol>
+  </section>
+
+  <section class="lesson-section">
+    <h2>2. Set up the simulation</h2>
+    <p>Follow along in the finished files or assemble your own in a separate folder. <code>cloth.py</code> runs the simulation and draws the scene. <code>cloth_collision.py</code> prepares the data for <code>cloth_collision.comp</code>, the shader that handles contact. You'll only need <code>cloth_walk.py</code> for the character.</p>
+    <p>Start <code>cloth.py</code> with the imports and constants below. If you're assembling the files, wait until step 7 to run the script.</p>
+    <div class="code-block">
+      <div class="code-bar"><span>cloth.py</span><div class="code-actions"><button type="button" data-copy="cloth-imports" hidden>Copy</button></div></div>
+      <pre tabindex="0"><code id="cloth-imports" class="language-python" data-source="examples/cloth.py" data-start="&quot;&quot;&quot;Drop a simulated cloth onto a moving sphere or the C++ sample&#x27;s walking rig.&quot;&quot;&quot;" data-end="add_collider_options, collider_path, read_fields)">Loading example code...</code></pre>
+    </div>
+    <div class="code-block">
+      <div class="code-bar"><span>cloth.py</span><div class="code-actions"><button type="button" data-copy="cloth-constants" hidden>Copy</button></div></div>
+      <pre tabindex="0"><code id="cloth-constants" class="language-python" data-source="examples/cloth.py" data-start="CELLS = 40" data-end="RADIUS = 0.47">Loading example code...</code></pre>
+    </div>
+    <p>Add <code>make_grid()</code> from <a href="#grid-topology">the previous lesson</a> below the constants. Keep <code>CELLS = 40</code> here, even if you tried the smaller grid.</p>
+  </section>
+
+  <section class="lesson-section">
+    <h2>3. Connect the vertices with springs</h2>
+    <p>A triangle tells the renderer which points form a surface. A spring tells the simulation how two points should move relative to each other. The same vertices serve both purposes.</p>
+    <p>In <code>make_springs()</code>, the first two entries in each tuple are grid offsets. Horizontal and vertical links resist stretching. Diagonals resist shear, which would turn a square into a diamond. Longer links span two cells and resist sharp bends.</p>
+    <div class="code-block">
+      <div class="code-bar"><span>cloth.py</span><div class="code-actions"><button type="button" data-copy="cloth-springs" hidden>Copy</button></div></div>
+      <pre tabindex="0"><code id="cloth-springs" class="language-python" data-source="examples/cloth.py" data-start="def make_springs(cells):" data-end="return edges, properties">Loading example code...</code></pre>
+    </div>
+    <p>Each spring stores its rest length, stiffness and damping. A stretched spring pulls its endpoints together. Damping resists their relative motion along the spring.</p>
+    <p>Why store both <code>(a, b)</code> and <code>(b, a)</code>? Each row describes the force on its first vertex. Reversing the row gives the force on the other end, so the same calculation works for both.</p>
+  </section>
+
+  <section class="lesson-section">
+    <h2>4. Predict one step</h2>
+    <p><code>make_step()</code> compiles a tensor program once, when you create the cloth. Watch how the array shapes change. The calculation starts with one row per vertex, works with one row per directed spring, then returns to one row per vertex.</p>
+    <div class="code-block">
+      <div class="code-bar"><span>cloth.py</span><div class="code-actions"><button type="button" data-copy="cloth-step" hidden>Copy</button></div></div>
+      <pre tabindex="0"><code id="cloth-step" class="language-python" data-source="examples/cloth.py" data-start="def make_step(resources, vertex_count, spring_count):" data-end="return tensor.compile(resources, [x, v, edges, spring, basis], [predicted])">Loading example code...</code></pre>
+    </div>
+    <ol class="walkthrough">
+      <li><strong>Look up the endpoints.</strong> <code>x[neighbor] - x[source]</code> gives a displacement vector for each directed spring. Divide by its length to get the direction. <code>EPSILON</code> prevents division by zero.</li>
+      <li><strong>Calculate the force.</strong> The spring term depends on how far the length differs from its rest length. The damping term depends on how fast the endpoints are moving apart or together.</li>
+      <li><strong>Sum by vertex.</strong> <code>scatter_sum()</code> adds the contributions with the same source index. Gravity acts along negative Z, and drag opposes velocity.</li>
+      <li><strong>Predict the position.</strong> Advance velocity by one time step, then use that velocity to predict the new position. A step of <code>1/480</code> second helps keep the stiff springs stable.</li>
+    </ol>
+  </section>
+
+  <section class="lesson-section">
+    <h2>5. Correct for contact</h2>
+    <p>The prediction can put a vertex inside the sphere. To find out how far it has crossed the surface, the shader samples a <strong>signed distance field</strong>. The distance is positive outside, zero on the surface and negative inside.</p>
+    <p>Hotfish samples the sphere's mesh once to build a 3D grid of distances in the sphere's own coordinates. As the sphere moves, the shader transforms each query point into those coordinates. The grid itself stays the same.</p>
+    <p>The first pass pushes vertices out of the obstacle and adjusts their velocities for friction. A triangle can still cut through the sphere even when all three corners are outside. Three more passes check points along the edges and inside the faces. The floor test keeps the cloth at least <code>0.009</code> units above Z = 0.</p>
+    <p class="placement">If you're building along, copy <a href="examples/cloth_collision.py" download>cloth_collision.py</a> and the <a href="https://raw.githubusercontent.com/dkturner/hotfish/main/samples/cloth_collision.comp">shared shader</a> into your folder beside <code>cloth.py</code>. Save the shader as <code>cloth_collision.comp</code>. You can also assemble the Python module below.</p>
+    <details class="lesson-note">
+      <summary>Inside cloth_collision.py</summary>
+      <p>Start with the <code>DistanceField</code> wrapper and the optional reader for saved fields. <code>voxel_size</code> sets the sample spacing. Padding by <code>MAX_CLEARANCE</code> leaves room outside the mesh for contact and for the wireframe preview.</p>
+      <div class="code-block">
+        <div class="code-bar"><span>cloth_collision.py</span><div class="code-actions"><button type="button" data-copy="cloth-field-helpers" hidden>Copy</button></div></div>
+        <pre tabindex="0"><code id="cloth-field-helpers" class="language-python" data-source="examples/cloth_collision.py" data-start="&quot;&quot;&quot;Host setup for the collision shader shared with the C++ cloth sample.&quot;&quot;&quot;" data-end="return fields">Loading example code...</code></pre>
+      </div>
+      <p>Append the command-line options, preview and geometry helpers. <code>surface_links()</code> records the neighboring vertices and faces that the later contact passes need.</p>
+      <div class="code-block">
+        <div class="code-bar"><span>cloth_collision.py</span><div class="code-actions"><button type="button" data-copy="cloth-collision-helpers" hidden>Copy</button></div></div>
+        <pre tabindex="0"><code id="cloth-collision-helpers" class="language-python" data-source="examples/cloth_collision.py" data-start="def add_collider_options(parser):" data-end="raise FileNotFoundError(f&quot;Extract {bundled.name} beside {here.name} from the cloth sample ZIP&quot;)">Loading example code...</code></pre>
+      </div>
+      <p>The <code>Collision</code> constructor compiles the shader and allocates the buffers. Before each frame, <code>prepare()</code> uploads the obstacle poses for all the steps in that frame and identifies which fields could touch the cloth.</p>
+      <div class="code-block">
+        <div class="code-bar"><span>cloth_collision.py</span><div class="code-actions"><button type="button" data-copy="cloth-collision-setup" hidden>Copy</button></div></div>
+        <pre tabindex="0"><code id="cloth-collision-setup" class="language-python" data-source="examples/cloth_collision.py" data-start="class Collision:" data-end="self.query_bounds = (-float(&quot;inf&quot;),) * 4 + (float(&quot;inf&quot;),) * 4 if floor_only else CLOTH_BOUNDS">Loading example code...</code></pre>
+      </div>
+      <p>Add <code>record()</code> after <code>prepare()</code> in <code>Collision</code>. The passes alternate between two position buffers so every vertex in a pass reads the same version of its neighbors. The large arrays stay in storage buffers. The small values that change between dispatches, such as the step and pass numbers, travel as Vulkan push constants.</p>
+      <div class="code-block">
+        <div class="code-bar"><span>cloth_collision.py · inside Collision · indent 4 spaces</span><div class="code-actions"><button type="button" data-copy="cloth-collision-dispatch" hidden>Copy</button></div></div>
+        <pre tabindex="0"><code id="cloth-collision-dispatch" class="language-python" data-source="examples/cloth_collision.py" data-start="def record(self, frame, step, dt):" data-end="frame.dispatch(self.pipeline, bindings, groups=self.groups, push_constants=constants)">Loading example code...</code></pre>
+      </div>
+    </details>
+  </section>
+
+  <section class="lesson-section">
+    <h2>6. Update the normals for lighting</h2>
+    <p>Return to <code>cloth.py</code> and add <code>unit_rows()</code> after <code>make_step()</code>. The sheet is no longer flat, so a single upward normal won't describe it.</p>
+    <div class="code-block">
+      <div class="code-bar"><span>cloth.py</span><div class="code-actions"><button type="button" data-copy="cloth-unit-rows" hidden>Copy</button></div></div>
+      <pre tabindex="0"><code id="cloth-unit-rows" class="language-python" data-source="examples/cloth.py" data-start="def unit_rows(values):" data-end="return values / tensor.maximum(tensor.norm(values, axis=1)[:, None], EPSILON)">Loading example code...</code></pre>
+    </div>
+    <p>The first program takes the cross product of two edges of each triangle and normalizes it. The second adds the face normals that meet at each vertex and normalizes the sum. Once again, <code>scatter_sum()</code> gathers contributions by vertex.</p>
+    <div class="code-block">
+      <div class="code-bar"><span>cloth.py</span><div class="code-actions"><button type="button" data-copy="cloth-normals" hidden>Copy</button></div></div>
+      <pre tabindex="0"><code id="cloth-normals" class="language-python" data-source="examples/cloth.py" data-start="def make_face_normals(resources, vertex_count, face_count):" data-end="return tensor.compile(resources, [normals, corners], [unit_rows(totals)])">Loading example code...</code></pre>
+    </div>
+    <p>The <code>Cloth</code> class connects the programs with <code>tensor.Sequence()</code> so the vertex calculation can read the face normals. Its <code>bind()</code> method connects the position and normal buffers to the renderer, just as you bound the teapot's positions.</p>
+    <div class="code-block">
+      <div class="code-bar"><span>cloth.py</span><div class="code-actions"><button type="button" data-copy="cloth-class" hidden>Copy</button></div></div>
+      <pre tabindex="0"><code id="cloth-class" class="language-python" data-source="examples/cloth.py" data-start="class Cloth:" data-end="builder.bind_vertex_buffer(mesh, attribute, data)">Loading example code...</code></pre>
+    </div>
+    <p>Add <code>record()</code> after <code>bind()</code>. Notice where the loop ends. Prediction and contact happen once per simulation step, while <code>self.shade.record(frame)</code> runs once after the last step.</p>
+    <div class="code-block">
+      <div class="code-bar"><span>cloth.py · inside Cloth · indent 4 spaces</span><div class="code-actions"><button type="button" data-copy="cloth-record" hidden>Copy</button></div></div>
+      <pre tabindex="0"><code id="cloth-record" class="language-python" data-source="examples/cloth.py" data-start="def record(self, frame, collision, poses, *, floor_only=False):" data-end="self.shade.record(frame)">Loading example code...</code></pre>
+    </div>
+  </section>
+
+  <section class="lesson-section">
+    <h2>7. Connect the simulation to the scene</h2>
+    <p>Below the <code>Cloth</code> class, add the sphere helpers and the scene setup. Look for <code>build_drawables()</code>. The mesh stays the same across the three stages, but the two simulated stages bind the buffers that <code>Cloth</code> updates.</p>
+    <div class="code-block">
+      <div class="code-bar"><span>cloth.py</span><div class="code-actions"><button type="button" data-copy="cloth-scene-setup" hidden>Copy</button></div></div>
+      <pre tabindex="0"><code id="cloth-scene-setup" class="language-python" data-source="examples/cloth.py" data-start="def sphere_pose(seconds):" data-end="return builder, background_id, cloth_id, obstacle_id">Loading example code...</code></pre>
+    </div>
+    <p>Finish <code>cloth.py</code> with <code>main()</code> and the entry point. Each frame, the loop works out how many steps are due, samples the obstacle's motion and records the cloth update before drawing.</p>
+    <div class="code-block">
+      <div class="code-bar"><span>cloth.py</span><div class="code-actions"><button type="button" data-copy="cloth-sim-main" hidden>Copy</button></div></div>
+      <pre tabindex="0"><code id="cloth-sim-main" class="language-python" data-source="examples/cloth.py" data-start="def main():">Loading example code...</code></pre>
+    </div>
+    <p>If you built the files yourself, <a href="#cloth-runs">run the two tests</a> now.</p>
+    <p class="checkpoint"><strong>Try changing one property.</strong> Lower the stiffness of both diagonal springs in <code>make_springs()</code> from <code>4500</code> to <code>1500</code>. Run <code>python cloth.py</code> again and watch the angles between the grid lines near the sphere. Restore the original stiffness before moving on.</p>
+  </section>
+
+  <footer class="chapter-footer lesson-nav">
+    <a class="previous-lesson" href="#cloth">Back to the grid</a>
+    <a class="button button--secondary route-cloth" href="#cloth-character">Next · Drape a walking character</a>
+  </footer>
 </article>
 
 <article id="cloth-character" class="chapter route-cloth" aria-labelledby="cloth-character-title">
-<header class="chapter-heading">
-  <p class="eyebrow"><span></span>Advanced cloth simulation</p>
-  <h1 id="cloth-character-title" tabindex="-1">Drape a walking character</h1>
-  <p class="lead">Bake collision fields from the C++ sample’s Blender character and move them with its walk cycle.</p>
-</header>
-<section class="lesson-section">
-  <h2>1. Bake a distance field for each body region</h2>
-  <p>Use <code>samples/basic-male-cc.blend</code> from the repository. The file contains the character’s rest mesh, skeleton, and skin weights. The example builds its collision fields from this file at startup.</p>
-  <p>Group the rest vertices by the bones that influence them. Transform each group into its joint’s local coordinates and enclose it with <code>geom.TriangleMesh.convex_hull()</code>. Each hull is a closed mesh that the same <code>DistanceField.from_mesh()</code> helper used for the sphere can bake. As the character walks, the shader uses each joint’s pose to sample its grid.</p>
-  <p class="placement"><strong>Where it goes.</strong> Add these two functions to <code>cloth_collision.py</code> after <code>read_fields()</code>.</p>
-  <div class="code-block">
-    <div class="code-bar"><span>cloth_collision.py</span><div class="code-actions"><button type="button" data-copy="cloth-character-fields" hidden>Copy</button></div></div>
-    <pre tabindex="0"><code id="cloth-character-fields" class="language-python" data-source="examples/cloth_collision.py" data-start="def character_meshes(node, matrix=None, joints=()):" data-end="return fields">Loading example code...</code></pre>
-  </div>
-</section>
-<section class="lesson-section">
-  <h2>2. Make skinning and collision share the same walk</h2>
-  <p>A <strong>rig</strong> is a skeleton attached to a mesh. Each joint has a pose relative to its parent. Moving a joint moves the mesh vertices influenced by it. This is called <strong>skinning</strong>. The sample starts with four poses around one stride and blends between neighboring poses as time advances.</p>
-  <p>Collision needs the position and orientation of each body in scene coordinates. A joint’s local matrix describes its pose relative to its parent. Multiplying by the parent’s scene matrix gives the joint’s scene matrix. The asset orders parents before their children, so the loop can look up the parent that it already calculated.</p>
-<p>Create an empty <code>cloth_walk.py</code> beside <code>cloth.py</code>. Add the module description, imports, the pose-to-matrix helper, and the start of <code>Walk</code>. The constructor prepares the four key poses and the program for blending them.</p>
-<div class="code-block">
-  <div class="code-bar"><span>cloth_walk.py</span><div class="code-actions"><button type="button" data-copy="cloth-walk-start" hidden>Copy</button></div></div>
-  <pre tabindex="0"><code id="cloth-walk-start" class="language-python" data-source="examples/cloth_walk.py" data-start="&quot;&quot;&quot;The C++ cloth sample&#x27;s four-key walk, shared by skinning and collision.&quot;&quot;&quot;" data-end="self.interpolate = tensor.compile(window, [a, b, blend], [a + blend * (b - a)])">Loading example code...</code></pre>
-</div>
-  <p class="placement"><strong>Where it goes.</strong> In <code>cloth_walk.py</code>, this method goes inside <code>class Walk</code> after <code>__init__()</code>. Indent <code>def</code> four spaces.</p>
-  <div class="code-block">
-  <div class="code-bar"><span>cloth_walk.py</span><div class="code-actions"><button type="button" data-copy="cloth-world" hidden>Copy</button></div></div>
-  <pre tabindex="0"><code id="cloth-world" class="language-python" data-source="examples/cloth_walk.py" data-start="def world_transforms(self, poses):" data-end="return transforms">Loading example code...</code></pre>
-</div>
-<p>Still inside <code>Walk</code>, append the key-pose builder and the function that picks where the walk is in its cycle. Indent this block four spaces.</p>
-<div class="code-block">
-  <div class="code-bar"><span>cloth_walk.py</span><div class="code-actions"><button type="button" data-copy="cloth-walk-key" hidden>Copy</button></div></div>
-  <pre tabindex="0"><code id="cloth-walk-key" class="language-python" data-source="examples/cloth_walk.py" data-start="def make_key(self, rest, rest_world, beat):" data-end="return beat, (beat + 1) % 4, cycle - beat">Loading example code...</code></pre>
-</div>
-  <p>On the CPU, <code>Walk.sample()</code> uses those matrices to place the distance fields at every simulation tick. On the GPU, <code>Walk.record()</code> writes the blended key poses to the view returned by <code>rig.pose_view(frame)</code> and runs skinning at the last tick of the frame. The cloth contacts and the character you see use the same clock.</p>
-  <p class="placement"><strong>Where it goes.</strong> These are the final methods of <code>class Walk</code> in <code>cloth_walk.py</code>, immediately after <code>phase()</code>. Indent the methods four spaces.</p>
-  <div class="code-block">
-  <div class="code-bar"><span>cloth_walk.py</span><div class="code-actions"><button type="button" data-copy="cloth-walk" hidden>Copy</button></div></div>
-  <pre tabindex="0"><code id="cloth-walk" class="language-python" data-source="examples/cloth_walk.py" data-start="def sample(self, seconds):" data-end="rig.record(frame, pose=target)">Loading example code...</code></pre>
-</div>
-</section>
-<section class="lesson-section">
-  <h2>3. Match the simulation clock to the display</h2>
-  <p>The render loop accumulates time from <code>perf_counter()</code> and spends it in 1/480-second intervals. A slow frame can do up to 24 steps. At each step the collision shader receives both the previous and current collider poses so it can account for the surface’s motion.</p>
-  <p>The candidate list is an optimization. Python checks which transformed field boxes overlap the cloth’s working bounds at any tick in the frame. For a point outside those bounds, the shader tests all fields. The C++ sample uses a bounding volume hierarchy to speed up its candidate search. The Python port checks the boxes in a loop and runs the same contact shader.</p>
-  <p class="placement"><strong>Where it goes.</strong> Find this loop in <code>main()</code> in the <code>cloth.py</code> you built in the previous lesson. It now samples poses from <code>Walk</code> when a character is present.</p>
-  <div class="code-block">
-  <div class="code-bar"><span>cloth.py</span><div class="code-actions"><button type="button" data-copy="cloth-clock" hidden>Copy</button></div></div>
-  <pre tabindex="0"><code id="cloth-clock" class="language-python" data-source="examples/cloth.py" data-start="remainder = min(remainder + elapsed, MAX_SUBSTEPS * DT)" data-end="ticks += steps">Loading example code...</code></pre>
-</div>
-<p>Run the script from its folder and substitute the path to your Blender file.</p>
-<div class="code-block">
-  <div class="code-bar"><span>Terminal</span><div class="code-actions"><button type="button" data-copy="cloth-character-run" hidden>Copy</button></div></div>
-  <pre tabindex="0"><code id="cloth-character-run" class="language-bash">python cloth.py --character &quot;path/to/basic-male-cc.blend&quot;</code></pre>
-</div>
-<p class="checkpoint"><strong>What you should see.</strong> The character walks in place. The fabric falls onto the moving body and slides as the joints move.</p>
-  <p>Add <code>--show-colliders</code> to see the baked surfaces over the character. Adjust <code>--voxel-size</code> to change the grid spacing. To reuse the original sample’s bake, pass <code>--fields path/to/basic-male-collision.sdf</code>.</p>
-  <p>For a repeatable run, use <code>--frames 120</code>. That advances the simulation by two seconds at a fixed 60 displayed frames per second, regardless of how long those frames took to compute.</p>
-  <p>Compare the Python implementation with <a href="https://github.com/dkturner/hotfish/blob/main/samples/cloth.cc">the C++ cloth sample</a> and the <code>cloth_collision.comp</code> shader you saved in the previous lesson. Try lowering the diagonal spring stiffness in <code>make_springs()</code> and watch how the grid changes shape on contact.</p>
-  <p>Both downloads include the finished cloth simulation and the Offset Geometric Contact example. Run <code>python cloth_ogc.py --stage fold</code> from the extracted folder to see a sheet fold onto itself. <a href="hotfish-cloth.zip" download>Download the cloth examples (.zip)</a> or <a href="hotfish-tutorial.zip" download>download all tutorial examples (.zip)</a>.</p>
-</section>
-<footer class="chapter-footer lesson-nav">
-  <a class="previous-lesson" href="#cloth-contact">Back to forces and contact</a>
-  <a class="button button--secondary" href="../#showcase">Run the testing showcase</a>
-</footer>
+  <header class="chapter-heading">
+    <p class="eyebrow"><span></span>Advanced cloth simulation</p>
+    <h1 id="cloth-character-title" tabindex="-1">Drape a walking character</h1>
+    <p class="lead">Unlike the sphere, a walking character bends at the joints. Give each body region its own collision field and drive the fields and the visible mesh with the same walk cycle.</p>
+  </header>
+
+  <section class="lesson-section" id="character-model">
+    <h2>1. Get the character model</h2>
+    <p>Use the <a href="#cloth-contact">cloth simulation</a> and the repository's <a href="https://github.com/dkturner/hotfish/blob/main/samples/basic-male-cc.blend">samples/basic-male-cc.blend</a>. The Blender file is a separate download. It contains the rest mesh, skeleton and skin weights that tell you how strongly each bone influences each vertex.</p>
+    <p>If you're using the finished examples, run this command now. Replace the quoted path with the path to your Blender file. If you're assembling the scripts, run it after step 3.</p>
+    <div class="code-block">
+      <div class="code-bar"><span>Terminal</span><div class="code-actions"><button type="button" data-copy="cloth-character-run" hidden>Copy</button></div></div>
+      <pre tabindex="0"><code id="cloth-character-run" class="language-bash">python cloth.py --character &quot;path/to/basic-male-cc.blend&quot;</code></pre>
+    </div>
+    <p class="checkpoint"><strong>Watch the shoulders.</strong> The character walks in place as the sheet settles over the body. Run again with <code>--show-colliders</code> to see the shapes the cloth touches. Press Space to hide or show them and the Up and Down arrows to adjust the clearance.</p>
+  </section>
+
+  <section class="lesson-section">
+    <h2>2. Build a distance field for each body region</h2>
+    <p>For the sphere, you built one distance grid in local coordinates. The same idea works for a forearm. Build its field in the forearm joint's coordinates and move the field with that joint as the elbow bends.</p>
+    <p>At startup, <code>bake_character_fields()</code> groups vertices by their skin weights and transforms them into each joint's coordinates. <code>geom.TriangleMesh.convex_hull()</code> wraps each region in a closed mesh. The same <code>DistanceField.from_mesh()</code> helper you used for the sphere then builds a grid from that mesh.</p>
+    <p class="placement">In <code>cloth_collision.py</code>, look for the two functions below. If you built the shorter module in the previous lesson, insert them after <code>read_fields()</code>. The complete module already includes them.</p>
+    <div class="code-block">
+      <div class="code-bar"><span>cloth_collision.py</span><div class="code-actions"><button type="button" data-copy="cloth-character-fields" hidden>Copy</button></div></div>
+      <pre tabindex="0"><code id="cloth-character-fields" class="language-python" data-source="examples/cloth_collision.py" data-start="def character_meshes(node, matrix=None, joints=()):" data-end="return fields">Loading example code...</code></pre>
+    </div>
+  </section>
+
+  <section class="lesson-section">
+    <h2>3. Drive the mesh and the colliders from one walk cycle</h2>
+    <p>The walk has four key poses. Between two keys, the character needs a pose for each physics step, even when the renderer will show only the last one. Both calculations use the same interpolation, <code>a + blend * (b - a)</code>.</p>
+    <p>Start <code>cloth_walk.py</code> beside <code>cloth.py</code>. The <code>Walk</code> constructor builds the four poses from the rest pose, uploads them and compiles the interpolation program.</p>
+    <div class="code-block">
+      <div class="code-bar"><span>cloth_walk.py</span><div class="code-actions"><button type="button" data-copy="cloth-walk-start" hidden>Copy</button></div></div>
+      <pre tabindex="0"><code id="cloth-walk-start" class="language-python" data-source="examples/cloth_walk.py" data-start="&quot;&quot;&quot;The C++ cloth sample&#x27;s four-key walk, shared by skinning and collision.&quot;&quot;&quot;" data-end="self.interpolate = tensor.compile(window, [a, b, blend], [a + blend * (b - a)])">Loading example code...</code></pre>
+    </div>
+    <p>Add <code>world_transforms()</code> to <code>Walk</code>. A joint's local transform places it relative to its parent. To place the forearm in the scene, for example, multiply the upper arm's world transform by the forearm's local transform. The model lists parents first, so the loop already has the matrix it needs.</p>
+    <div class="code-block">
+      <div class="code-bar"><span>cloth_walk.py · inside Walk · indent 4 spaces</span><div class="code-actions"><button type="button" data-copy="cloth-world" hidden>Copy</button></div></div>
+      <pre tabindex="0"><code id="cloth-world" class="language-python" data-source="examples/cloth_walk.py" data-start="def world_transforms(self, poses):" data-end="return transforms">Loading example code...</code></pre>
+    </div>
+    <p>Next, <code>make_key()</code> sets the joint angles for each of the four poses. <code>phase()</code> takes a time in seconds and returns two neighboring keys and the fraction of the way between them. The last key blends back into the first.</p>
+    <div class="code-block">
+      <div class="code-bar"><span>cloth_walk.py · inside Walk · indent 4 spaces</span><div class="code-actions"><button type="button" data-copy="cloth-walk-key" hidden>Copy</button></div></div>
+      <pre tabindex="0"><code id="cloth-walk-key" class="language-python" data-source="examples/cloth_walk.py" data-start="def make_key(self, rest, rest_world, beat):" data-end="return beat, (beat + 1) % 4, cycle - beat">Loading example code...</code></pre>
+    </div>
+    <p>Finish <code>Walk</code> with the methods below. On the CPU, <code>sample()</code> places the collision fields at each step. On the GPU, <code>record()</code> writes the blended pose into <code>rig.pose_view(frame)</code> and runs <strong>skinning</strong>, which moves the visible mesh according to the joint poses and skin weights.</p>
+    <div class="code-block">
+      <div class="code-bar"><span>cloth_walk.py · inside Walk · indent 4 spaces</span><div class="code-actions"><button type="button" data-copy="cloth-walk" hidden>Copy</button></div></div>
+      <pre tabindex="0"><code id="cloth-walk" class="language-python" data-source="examples/cloth_walk.py" data-start="def sample(self, seconds):" data-end="rig.record(frame, pose=target)">Loading example code...</code></pre>
+    </div>
+    <p>If you're assembling the files, <a href="#character-model">run the character example</a> now.</p>
+  </section>
+
+  <section class="lesson-section">
+    <h2>4. Follow one frame through the simulation</h2>
+    <p>At 60 frames per second, each frame spans eight steps of <code>1/480</code> second. For those eight steps the solver needs nine poses, one at the start and one at the end of each step. Each pair tells the shader how the surface moved during that interval.</p>
+    <p>Find this loop in the existing <code>main()</code> in <code>cloth.py</code>. You've already added it. Look for <code>steps + 1</code> when it samples the poses.</p>
+    <div class="code-block">
+      <div class="code-bar"><span>cloth.py · already in main()</span><div class="code-actions"><button type="button" data-copy="cloth-clock" hidden>Copy</button></div></div>
+      <pre tabindex="0"><code id="cloth-clock" class="language-python" data-source="examples/cloth.py" data-start="remainder = min(remainder + elapsed, MAX_SUBSTEPS * DT)" data-end="ticks += steps">Loading example code...</code></pre>
+    </div>
+    <p>In interactive mode the loop accumulates elapsed time and takes up to 24 steps per frame. It carries any fractional step forward. The renderer uses the pose at <code>ticks * DT</code>, so the body you see matches the pose used for the final contact calculation.</p>
+    <details class="lesson-note">
+      <summary>How does the shader choose which fields to test?</summary>
+      <p>Python checks which moving field bounds overlap the cloth's working region during the frame. For points inside that region, the shader tests only those candidates. Outside it, the shader tests all fields. The <a href="https://github.com/dkturner/hotfish/blob/main/samples/cloth.cc">C++ cloth sample</a> uses a bounding volume hierarchy to speed up the search. Both versions use the same contact shader.</p>
+    </details>
+  </section>
+
+  <section class="lesson-section">
+    <h2>5. Compare two runs</h2>
+    <p>Add <code>--frames 120</code> to the character command for two seconds of simulated time. Each frame now advances the simulation by exactly <code>1/60</code> second, regardless of how long it takes to draw.</p>
+    <p>Try a different grid spacing with <code>--voxel-size</code> and compare the collider outlines at the same point in the walk. Smaller voxels sample the surface more finely. To reuse the original sample's precomputed fields, pass <code>--fields path/to/basic-male-collision.sdf</code> instead.</p>
+    <p>The turning teapot needed one new matrix per frame. The cloth needs new coordinates and normals for 1,681 vertices. In both cases, you describe the scene once in Python. Each frame, you record just the work needed to update and draw it.</p>
+    <p class="checkpoint"><strong>Try self-contact.</strong> Run <code>python cloth_ogc.py --stage fold</code> from the <a href="hotfish-cloth.zip" download>cloth examples</a> or the <a href="hotfish-tutorial.zip" download>full tutorial ZIP</a>. This Offset Geometric Contact example shows what happens when the obstacle is another part of the same sheet.</p>
+  </section>
+
+  <footer class="chapter-footer lesson-nav">
+    <a class="previous-lesson" href="#cloth-contact">Back to forces and contact</a>
+    <a class="button button--secondary" href="../#showcase">Run the testing showcase</a>
+  </footer>
 </article>
+
     </main>
   </div>
   <div id="copy-status" class="visually-hidden" role="status"></div>
