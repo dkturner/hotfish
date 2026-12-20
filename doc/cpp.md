@@ -13,6 +13,7 @@ to do.
 | Calculate with Vulkan without creating a window | @ref hotfish::Device and @ref hotfish::tensor::Program |
 | Import or build a scene, then draw its models | @ref hotfish::scene::Scene and @ref hotfish::scene::RenderGraph |
 | Put text and controls over a scene | @ref hotfish::canvas::Canvas and @ref hotfish::canvas::CanvasRenderer |
+| Define a Canvas overlay and style its controls | [Canvas XML elements and attributes](canvas.md) and [Canvas CSS](canvas-css.md) |
 | Work with points, vectors, and transforms | @ref hotfish::linalg::Vec3f and @ref hotfish::linalg::Mat4f |
 
 In a windowed application, poll events before each frame. Record work in a

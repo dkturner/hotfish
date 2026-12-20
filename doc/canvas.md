@@ -1,7 +1,7 @@
+# Canvas XML elements and attributes
+
 <!-- Copyright (c) 2026 David Turner
      SPDX-License-Identifier: Apache-2.0 -->
-
-# Canvas XML elements and attributes
 
 A Hotfish Canvas document has one `<canvas>` root. Its children describe the overlay in drawing order. For example, this panel edits a name and displays the current value in a greeting.
 
@@ -12,7 +12,7 @@ A Hotfish Canvas document has one `<canvas>` root. Its children describe the ove
 </canvas>
 ```
 
-Save this as `panel.xml` and load it with `canvas.load_xml("panel.xml")` in Python or `Canvas::load("panel.xml")` in C++. In Python, passing `{"user": {"name": "Ada"}}` to `renderer.update(frame, values)` displays “Hello, Ada!” and gives the input a writable string. For styling and a complete rendering example, see the [Canvas CSS reference](canvas-css.md) and [overlay tutorial](tutorial/examples/canvas_panel.py).
+Save this as `panel.xml` and load it with `canvas.load_xml("panel.xml")` in Python or `Canvas::load("panel.xml")` in C++. In Python, passing `{"user": {"name": "Ada"}}` to `renderer.update(frame, values)` displays “Hello, Ada!” and gives the input a writable string. For styling and a complete rendering example, see the [Canvas CSS reference](canvas-css.md) and [overlay tutorial](https://dkturner.github.io/hotfish/tutorial/#canvas).
 
 ## Root and shared attributes
 
@@ -36,7 +36,7 @@ The root also accepts `class`, `visibility`, `active-group`, and `active-key`. T
 | `size` | Layout elements | Comma-separated `width,height`. Omitting it extends the element from its position to the opposite edges of its container. |
 | `onclick` | Layout elements | Named event binding such as `${reset}`. A click invokes the handler with no arguments. |
 
-Here **layout elements** are `<rectangle>`, `<image>`, `<text>`, `<input>`, `<textarea>`, `<slider>`, `<button>`, `<checkbox>`, `<scroll-panel>`, `<grid>`, `<polyline>`, and `<plot>`. Direct children of a grid also accept the [grid placement attributes](#grid).
+Here **layout elements** are `<rectangle>`, `<image>`, `<text>`, `<input>`, `<textarea>`, `<slider>`, `<button>`, `<checkbox>`, `<scroll-panel>`, `<grid>`, `<polyline>`, and `<plot>`. Direct children of a grid also accept the [grid placement attributes](#canvas-grid).
 
 For `position` and `size`, each component is a number in virtual units or a numeric binding, such as `position="12,${ui.top}"`. On each axis, a nonnegative position starts at the left or top edge. A negative position anchors from the right or bottom edge. A nonnegative size extends from that anchor toward the opposite edge. A negative size sets an inset from that opposite edge. For example, `position="-12,8" size="80,24"` places an 80-unit-wide box 12 units from the right, while `position="12,8" size="-12,24"` leaves 12 units on **both** sides.
 
@@ -106,6 +106,8 @@ For example, these controls all operate on the same Markdown document. The butto
 ## Scroll panel
 
 `<scroll-panel>` clips its children to its viewport and scrolls on each axis where the content overflows. `position` and `size` place the viewport. Optional `content-size="width,height"` defines the scrollable area in virtual units. Each extent can be a nonnegative number or a numeric binding. Omit `content-size` to infer it from visible children. With an explicit content size, a negative child position anchors to the far edge of the scrollable area.
+
+<a id="canvas-grid"></a>
 
 ## Grid
 

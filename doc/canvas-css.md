@@ -1,10 +1,10 @@
+# Canvas CSS
+
 <!-- Copyright (c) 2026 David Turner
      SPDX-License-Identifier: Apache-2.0 -->
 
-# Canvas CSS
-
 The [Canvas overlay tutorial](https://dkturner.github.io/hotfish/tutorial/#canvas) walks through
-adding a styled panel to a window. The XML describes which controls exist
+adding a styled panel to a window. The [Canvas XML](canvas.md) describes which controls exist
 and where they sit. Canvas CSS changes their appearance and how it responds
 to input. Positions and sizes in the XML are measured in the Canvas design
 area, which Hotfish scales to fit the window.
@@ -259,4 +259,4 @@ The first update uses the initial visibility immediately. A node stops receiving
 
 Visibility on a polyline `point` adds or omits the vertex immediately. When a point uses `list-binding`, its visibility binding is evaluated for each item.
 
-See the [Canvas fonts guide](../README.md#canvas-fonts) for registering MSDF fonts and [the sample stylesheet](../samples/canvas-ui.css) for more examples.
+See the [Canvas fonts guide](https://github.com/dkturner/hotfish/blob/main/README.md#canvas-fonts) for registering MSDF fonts and [the sample stylesheet](https://github.com/dkturner/hotfish/blob/main/samples/canvas-ui.css) for more examples.
