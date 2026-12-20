@@ -1,0 +1,71 @@
+# Drop a sphere onto a plane
+
+<!-- Copyright (c) 2026 David Turner
+     SPDX-License-Identifier: Apache-2.0 -->
+
+A @ref hotfish::physics::Model describes bodies, rest geometry and constraints.
+Compiling it creates a @ref hotfish::physics::World with its own simulation
+state. Start with a sphere falling under gravity, then read its height from
+the GPU. Include `<hotfish/physics.hpp>`, `<array>` and `<iostream>`. Place
+the following blocks in `main()`.
+
+## Set up the rest state
+
+```cpp
+using namespace hotfish;
+using namespace hotfish::physics;
+auto device = Device::create();
+Model model;
+model.addStatic(Plane{});
+auto ball = model.addRigid(Sphere{0.25f}, 1.0f, Pose{{0, 0, 1}});
+auto world = model.compile(*device);
+```
+
+The identity plane bounds the solid below Z = 0. The sphere starts with its
+center one metre above the plane. Its radius is 0.25 m and its mass is 1 kg.
+The model computes the inertia from the collider and mass. Keep the returned
+body handle to identify its pose in the compiled world.
+
+## Advance time and measure the height
+
+```cpp
+auto height = [&] {
+    auto region = world->pose(ball).region();
+    std::array<float, 7> pose;
+    region.buffer->getData(region.byteOffset,
+                           reinterpret_cast<char*>(pose.data()), sizeof(pose));
+    return pose[2];
+};
+std::cout << "Initial height: " << height() << '\n';
+for (int i = 0; i < 60; ++i)
+    world->step(1.0f / 60, 4);
+std::cout << "Height after one second: " << height() << '\n';
+world->reset();
+std::cout << "Reset height: " << height() << '\n';
+```
+
+Each call advances 1/60 second in four equal substeps. The center falls from
+1 m and comes to rest near the radius above the floor. Reset restores the
+initial height. The pose view packs XYZ followed by an XYZW quaternion.
+Read from its byte offset because different bodies occupy different slices
+of the same allocation.
+
+## Add constraints or simulate several environments
+
+Declare a hinge or slider with `addJoint` before compiling. Give the joint a
+world-space rest anchor and axis, then call `addMotor` to assign an actuator.
+On the compiled world, `setMotorCommands` takes one normalized command per
+motor. Inspect `jointState` after stepping to read the coordinate and rate.
+For a deformable surface, supply an indexed rest mesh to `addShell`, pin
+vertices on the model, and read the updated vertices through `world->positions`.
+
+To simulate several independent copies of the setup, supply a batch size to
+`compile` and an instance index to `pose` or `setMotorCommands`. GPU-generated
+commands can go directly into `step` or `record` as a packed float32 view
+shaped `{batch, motors}`. Use `world->record(*frame, dt, substeps)` before a
+draw that consumes a deformable's positions. This keeps the simulation and
+rendering in GPU order without a host read per frame.
+
+For differentiable dynamics, `Model::rigidStep` and `Model::coupledStep`
+build expressions from their input state. Compile them with the
+[tensor API](tensor.md) when you need gradients of a trajectory.

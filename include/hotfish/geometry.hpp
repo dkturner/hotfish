@@ -29,7 +29,7 @@
 namespace hotfish {
 
 /**
- * \namespace geom
+ * \namespace hotfish::geom
  * \brief Classes for manipulating geometry using high-level abstractions (polygon, edge, loop, corner)
  *
  * This namespace implements @ref hotfish::geom::PolygonMesh, which is a container for complex geometry.
@@ -39,6 +39,8 @@ namespace hotfish {
  * incident polygons). An overview of the definitions used is given in the diagram below.
  *
  * \image html surface-geometry.svg "Surface Geometry Definitions and Conventions" width=80%
+ *
+ * For a worked solid edit and distance field, see [Cut a solid and sample its surface](geometry.md).
  *
  * ----------------------------------------------------------------------------
  * \section topo_primitives Topological primitives

@@ -27,6 +27,7 @@
 namespace hotfish {
 namespace canvas { class CanvasRenderer; }
 namespace tensor { class TensorView; }
+/// Scene assets and their drawable instances. See [rendering a model](scene.md) and [posing a rig](rigs.md).
 namespace scene {
 
 /// @brief Get the @ref hotfish::DTypeVec equivalent to a @ref hotfish::GLSLType

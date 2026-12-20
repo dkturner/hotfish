@@ -14,6 +14,7 @@
 
 namespace hotfish::geom { class SignedDistanceField; }
 
+/// Tensor storage and GPU programs. See [Compile a tensor update and run it on Vulkan](tensor.md).
 namespace hotfish::tensor {
 
 /// Axis extents from outermost to innermost. An empty shape represents a scalar.

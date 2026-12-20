@@ -10,13 +10,14 @@
 namespace hotfish {
 
 /**
- * \namespace shader
+ * \namespace hotfish::shader
  * \brief Classes for constructing shader graphs
  * 
  * The central class in this namespace is @ref hotfish::shader::ShaderGraph. This acts
  * both as a container for shader nodes, and as a factory, providing convenience methods
  * such as @ref hotfish::shader::ShaderGraph::pbr.
  * 
+ * See [Give a mesh a parameterized shader](materials.md) for a complete material.
  * \see hotfish::shader::ShaderGraph for more details
  */
 namespace shader { }

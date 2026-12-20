@@ -17,6 +17,7 @@
 #include <hotfish/geometry.hpp>
 #include <hotfish/tensor.hpp>
 
+/// Rigid and deformable body simulation. See [Drop a sphere onto a plane](physics.md).
 namespace hotfish::physics {
 
 using Vec3 = std::array<float, 3>;

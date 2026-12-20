@@ -13,11 +13,12 @@
 namespace hotfish {
 
 /**
- * \namespace linalg
+ * \namespace hotfish::linalg
  * \brief Implements basic linear algebra classes compatible with GLM / GLSL
  * 
  * These classes are used internally for the hotfish implementation, but may also be used
  * as a lightweight replacement for GLM or Eigen classes.
+ * For matrix composition and quaternion rotation, see [Place a point and a direction in world space](transforms.md).
  * 
  */
 namespace linalg {
