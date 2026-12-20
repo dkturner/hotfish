@@ -792,29 +792,6 @@ HOTFISH_PUBLIC WindowCoordinate RenderGraph::screenCoordinate(float x, float y,
                             .y = (xyz.y + 1) / 2 * ws.height};
 }
 
-linalg::Vec3f OrbitControl::target() const {
-    const auto camera = linalg::affineInverse(rg->view<linalg::Mat4f>());
-    const auto point = camera[3] - viewDistance * camera[2];
-    return {point.x, point.y, point.z};
-}
-
-void OrbitControl::frame(const linalg::Vec3f& target, float distance) {
-    if (!(distance > 0) || !std::isfinite(distance))
-        throw std::invalid_argument("orbit distance must be positive and finite");
-    if (!std::isfinite(target.x) || !std::isfinite(target.y) || !std::isfinite(target.z))
-        throw std::invalid_argument("orbit target must be finite");
-    const auto camera = linalg::affineInverse(rg->view<linalg::Mat4f>());
-    const linalg::Vec3f back{camera[2].x, camera[2].y, camera[2].z};
-    const linalg::Vec3f up{camera[1].x, camera[1].y, camera[1].z};
-    if (dragmode != NONE) {
-        rg->window()->cursorMode(prevCursorMode);
-        dragmode = NONE;
-    }
-    slerp = false;
-    viewDistance = distance;
-    rg->camera(target + distance * back, target, up);
-}
-
 HOTFISH_PUBLIC float RenderGraph::elapsedSeconds(DrawContext* dc) {
     if (!dc || dc->ownerDevice() != pImpl->resources->rg->ownerDevice())
         throw std::invalid_argument("draw context belongs to another device");

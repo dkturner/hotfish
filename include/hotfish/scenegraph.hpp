@@ -2987,10 +2987,29 @@ public:
     }
 
     /// The point around which the current camera orbits.
-    HOTFISH_PUBLIC linalg::Vec3f target() const;
+    linalg::Vec3f target() const {
+        const auto camera = linalg::affineInverse(rg->view<linalg::Mat4f>());
+        const auto point = camera[3] - viewDistance * camera[2];
+        return {point.x, point.y, point.z};
+    }
 
     /// Set the target and distance while preserving the camera's orientation.
-    HOTFISH_PUBLIC void frame(const linalg::Vec3f& target, float distance);
+    void frame(const linalg::Vec3f& target, float distance) {
+        if (!(distance > 0) || !std::isfinite(distance))
+            throw std::invalid_argument("orbit distance must be positive and finite");
+        if (!std::isfinite(target.x) || !std::isfinite(target.y) || !std::isfinite(target.z))
+            throw std::invalid_argument("orbit target must be finite");
+        const auto camera = linalg::affineInverse(rg->view<linalg::Mat4f>());
+        const linalg::Vec3f back{camera[2].x, camera[2].y, camera[2].z};
+        const linalg::Vec3f up{camera[1].x, camera[1].y, camera[1].z};
+        if (dragmode != NONE) {
+            rg->window()->cursorMode(prevCursorMode);
+            dragmode = NONE;
+        }
+        slerp = false;
+        viewDistance = distance;
+        rg->camera(target + distance * back, target, up);
+    }
 
     /// Update the view after polling window events. Passing false blocks new drags and zoom.
     void update(bool allowInput = true) {
