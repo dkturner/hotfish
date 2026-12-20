@@ -251,7 +251,7 @@ In `cloth_ogc.py`, use `--stage fold` to see cloth-on-cloth friction and floor s
 
 ## Release checks
 
-Every push and pull request runs the Linux source tests with software Vulkan and builds the documentation. The tests check the generated Python docstrings. The documentation workflow verifies the sample archives, builds the C++ and Python references, and publishes the site from `main`. [Source tests](.github/workflows/tests.yml) · [Documentation](.github/workflows/documentation.yml)
+Every push and pull request runs the Linux source tests with software Vulkan and builds the documentation. Both use the same CMake build and Python bindings. The workflow checks the generated docstrings and sample archives, builds the C++ and Python references, and publishes the site after a successful run on `main`. [Linux source tests and documentation](.github/workflows/tests.yml)
 
 Pushing a version tag such as `v1.3.1` starts the distribution workflow. You can also run it manually against a release tag. It verifies that the tag matches the CMake version before starting the Linux, macOS, and Windows wheel builds. It installs the repaired Linux wheels into clean environments and runs headless and windowed tests, including render-to-tensor and the downloaded showcase. It also builds a separate C++ consumer against the packaged SDK and checks the result of a Vulkan tensor dispatch.
 

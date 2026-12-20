@@ -1,7 +1,7 @@
 # Copyright (c) 2026 David Turner
 # SPDX-License-Identifier: Apache-2.0
 
-name: Source tests
+name: Linux source tests and documentation
 
 on:
   push:
@@ -27,21 +27,58 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
-      - name: Install build and test dependencies
+      - name: Check sample archives
+        run: python doc/package_examples.py --check
+      - name: Install build, test, and documentation dependencies
         run: |
-          bash .github/install-build-deps.sh doxygen mesa-vulkan-drivers vulkan-validationlayers xvfb xauth
-          python -m pip install numpy
-      - name: Check the source build with software Vulkan
+          bash .github/install-build-deps.sh doxygen graphviz mesa-vulkan-drivers vulkan-validationlayers xvfb xauth
+          python -m pip install numpy 'sphinx>=8,<10'
+      - name: Build Hotfish, tests, and C++ documentation
         run: |
-          native="$RUNNER_TEMP/native-tests"
-          cmake -S . -B "$native" -G Ninja -DCMAKE_BUILD_TYPE=Release \
-            -DHOTFISH_ENABLE_CUDA=OFF -DHOTFISH_BUILD_DOC=OFF \
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DHOTFISH_ENABLE_CUDA=OFF -DHOTFISH_BUILD_DOC=ON \
             -DHOTFISH_BUILD_PYTHON=ON -DHOTFISH_BUILD_SAMPLES=ON -DHOTFISH_BUILD_TESTS=ON \
             -DPython3_EXECUTABLE="$(command -v python)"
-          cmake --build "$native"
+          cmake --build build
+      - name: Check generated Python docstrings
+        run: |
           if ! cmake -E compare_files python/generated/hotfish_python_docstrings.hpp \
-              "$native/python/docstrings/hotfish_python_docstrings.hpp"; then
+              build/python/docstrings/hotfish_python_docstrings.hpp; then
             echo 'Python docstrings are out of date. Build the update-python-docstrings target.' >&2
             exit 1
           fi
-          xvfb-run -a python tests/release_checks.py ctest "$native"
+      - name: Run source tests with software Vulkan
+        run: xvfb-run -a python tests/release_checks.py ctest build
+      - name: Build Python documentation and assemble the site
+        run: |
+          site="$RUNNER_TEMP/hotfish-pages"
+          mkdir -p "$site"
+          cp doc/index.html doc/hotfish.css LICENSE NOTICE THIRD_PARTY_LICENSES.txt "$site/"
+          cp -R doc/tutorial "$site/tutorial"
+          cp -R "build/doc/html" "$site/cpp"
+          PYTHONPATH=build/python python -m sphinx -W -b html doc/python "$site/python"
+          for entry in index.html cpp/index.html python/index.html tutorial/index.html; do
+            test -s "$site/$entry"
+          done
+          test -s "$site/python/objects.inv"
+      - uses: actions/upload-pages-artifact@v4
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        with:
+          path: ${{ runner.temp }}/hotfish-pages
+
+  deploy:
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    needs: test
+    concurrency:
+      group: github-pages
+      cancel-in-progress: false
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/deploy-pages@v4
+        id: deployment
