@@ -373,6 +373,7 @@ void bindCanvas(py::module_& root) {
             auto bound = image.attributeBindings.find("src");
             return bound == image.attributeBindings.end() ? image.src : std::filesystem::path(bound->second);
         }, &setImageSource, HF_DOC(hotfish::canvas::Image::src))
+        .def_readwrite("src_bb", &canvas::Image::srcBB, HF_DOC(hotfish::canvas::Image::srcBB))
         .def_readwrite("scale", &canvas::Image::scale, HF_DOC(hotfish::canvas::Image::scale));
     py::class_<Rectangle, Container>(module, "Rectangle", HF_DOC(hotfish::canvas::Rectangle));
     py::class_<Text, Node> text(module, "Text", HF_DOC(hotfish::canvas::Text));
@@ -467,14 +468,16 @@ void bindCanvas(py::module_& root) {
            py::arg("position") = py::none(), py::arg("size") = py::none(),
            py::arg("classes") = std::vector<std::string>{}, Policy::reference_internal)
       .def("add_image", [](Container& parent, std::filesystem::path src, std::optional<Coordinates> position,
-                           std::optional<Coordinates> size, Scale scale, std::vector<std::string> classes) -> canvas::Image& {
+                           std::optional<Coordinates> size, Scale scale, std::vector<std::string> classes,
+                           std::optional<std::array<uint32_t, 4>> srcBB) -> canvas::Image& {
           auto& image = addElement<canvas::Image>(parent, std::move(position), std::move(size), std::move(classes));
           setImageSource(image, std::move(src));
           image.scale = scale;
+          image.srcBB = srcBB;
           return image;
       }, "Append a bitmap image.", py::arg("src"), py::arg("position") = py::none(), py::arg("size") = py::none(),
          py::kw_only(), py::arg("scale") = Scale::bestfit, py::arg("classes") = std::vector<std::string>{},
-         Policy::reference_internal)
+         py::arg("src_bb") = py::none(), Policy::reference_internal)
       .def("add_plot", [](Container& parent, std::string binding, std::optional<Coordinates> position,
                           std::optional<Coordinates> size, std::vector<std::string> classes) -> Plot& {
           auto& child = addElement<Plot>(parent, std::move(position), std::move(size), std::move(classes));

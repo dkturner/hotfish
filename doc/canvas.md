@@ -79,9 +79,18 @@ An `<input value="${name}"/>` inside the rectangle edits that person's name. Eac
 | Element | Attributes and content |
 | --- | --- |
 | `<rectangle>` | A box that can paint a background and border and position child elements. Uses the shared attributes. |
-| `<image>` | **Required** `src` supplies a nonempty bitmap path, literal or bound. Relative paths resolve beside the XML document. `scale="bestfit"` (default) centers the full image in its box. `maxfit` centers and crops it to fill the box. `none` places one source pixel per virtual unit from the top left. All three clip to the box. |
+| `<image>` | **Required** `src` supplies a nonempty bitmap path, literal or bound. Relative paths resolve beside the XML document. Optional `src-bb="x,y,width,height"` selects a rectangle in whole pixels from the bitmap's top left. It must lie inside the bitmap and have positive dimensions. Omitting it selects the full bitmap. `scale="bestfit"` (default) centers the selection in the layout box. `maxfit` centers and crops it to fill the box. `none` places one source pixel per virtual unit from the top left. All three clip to the layout box. |
 | `<text>` | The element body supplies the label, including `${path}` substitutions and optional `<span>` children. |
 | `<span>` | Inside `<text>` or another `<span>`. Its **required** `color` attribute overrides the foreground for its contents. Use an sRGB hex color (`#RGB`, `#RGBA`, `#RRGGBB`, `#RRGGBBAA`) or `black`, `white`, `red`, `blue`, or `transparent`. After a span ends, text resumes the enclosing color. |
+
+These two icons share one uploaded texture. Each icon contributes its selected size when a grid track is sized automatically.
+
+```xml
+<grid columns="auto auto" rows="auto">
+  <image src="icons.png" src-bb="0,0,24,24"/>
+  <image src="icons.png" src-bb="24,0,24,24"/>
+</grid>
+```
 
 ## Controls
 

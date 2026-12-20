@@ -533,6 +533,8 @@ inline constexpr Entry entries[] = {
      "How the image fits its bounds."},
     {"hotfish::canvas::Image::src", "",
      "Path to the image file. XML paths resolve relative to the document."},
+    {"hotfish::canvas::Image::srcBB", "",
+     "Source x, y, width and height in pixels from the top left. Defaults to the full bitmap."},
     {"hotfish::canvas::LinearGradient", "",
      "A two-stop gradient. Angles run clockwise from bottom-to-top."},
     {"hotfish::canvas::LinearGradient::angle", "",

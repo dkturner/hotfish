@@ -672,10 +672,17 @@ class PythonBindings(unittest.TestCase):
             self.assertIsInstance(image, canvas.Image)
             self.assertEqual(image.src, path.parent / "portrait.png")
             self.assertEqual(image.scale, canvas.Scale.BESTFIT)
+            self.assertIsNone(image.src_bb)
             self.assertEqual([b.path for b in document.binding_requirements()], ["width"])
             for mode in (canvas.Scale.NONE, canvas.Scale.BESTFIT, canvas.Scale.MAXFIT):
-                node = document.add_image(image.src, scale=mode)
+                node = document.add_image(image.src, scale=mode, src_bb=(3, 4, 5, 6))
                 self.assertEqual(node.scale, mode)
+                self.assertEqual(node.src_bb, [3, 4, 5, 6])
+            icon = canvas.parse_xml('<canvas><image src="icons.png" src-bb="24, 0, 24, 16"/></canvas>').children[0]
+            self.assertEqual(icon.src_bb, [24, 0, 24, 16])
+        for box in ("0,1,2", "0,,1,2", "-1,0,1,2", "0,0,0,2", "0,0,2,0", "0,0,2.5,1"):
+            with self.subTest(box=box), self.assertRaisesRegex(RuntimeError, "src-bb"):
+                canvas.parse_xml(f'<canvas><image src="icons.png" src-bb="{box}"/></canvas>')
         for tag in ('<image/>', '<image src=""/>', '<image src="x" scale="stretch"/>',
                     '<image src="x"><text/></image>'):
             with self.assertRaises(RuntimeError):
@@ -3645,6 +3652,16 @@ def render_canvas_image_test(device, holder):
         pixel = draw(canvas.Scale.MAXFIT)
         assert [pixel(1, 2), pixel(4, 2), pixel(11, 2), pixel(14, 2)] == [black, green, green, black]
 
+        # Both crops use the cached atlas after its file has been removed.
+        image.src_bb = (2, 1, 4, 2)
+        document.add_image(image.src, position=(0, 0), size=(2, 2), src_bb=(6, 3, 1, 1))
+        pixel = draw(canvas.Scale.NONE)
+        assert [pixel(0, 0), pixel(2, 2), pixel(5, 3), pixel(6, 3)] == [white, green, green, black]
+        pixel = draw(canvas.Scale.BESTFIT)
+        assert [pixel(1, 1), pixel(2, 4), pixel(2, 5), pixel(13, 10), pixel(2, 11)] == [white, black, green, green, black]
+        pixel = draw(canvas.Scale.MAXFIT)
+        assert [pixel(2, 2), pixel(13, 13)] == [green, green]
+
 
 def render_bound_image_sources_test(device, holder):
     with tempfile.TemporaryDirectory() as directory:
@@ -3655,11 +3672,12 @@ def render_bound_image_sources_test(device, holder):
         path.with_suffix(".css").write_text("canvas { background: white; }")
         path.write_text("""<canvas vsize="${dimensions}" scale="${fit}" stylesheet="${theme}">
             <grid columns="${tracks}" rows="4" gap="${gap}">
-                <rectangle list-binding="${people}"><image src="${photo}" scale="${fit}"/></rectangle>
+                <rectangle list-binding="${people}"><image src="${photo}" scale="${fit}" src-bb="${crop}"/></rectangle>
             </grid></canvas>""")
         ui = canvas.load_xml(path)
         model = dict(dimensions=[16, 4], fit="none", theme="panel.css", tracks=["auto", "auto"], gap=1,
-                     photo="missing.tga", people=[dict(photo="red.tga", fit="none"), dict(photo="blue.tga", fit="none")])
+                     photo="missing.tga", people=[dict(photo="red.tga", fit="none", crop=[0, 0, 4, 4]),
+                                                  dict(photo="blue.tga", fit="none", crop=[0, 0, 8, 4])])
         target = holder.allocate_image(16, 4, format=direct.ImageFormat.RGBA_FLOAT32)
         result = tensor.Tensor(holder, (4, 16, 4), host_visible=True)
         render_pass = holder.add_render_pass(target)
@@ -3677,6 +3695,8 @@ def render_bound_image_sources_test(device, holder):
         assert draw() == [red] * 4 + [white] + [blue] * 8 + [white] * 3
         model["people"].reverse()
         assert draw() == [blue] * 8 + [white] + [red] * 4 + [white] * 3
+        model["people"][0]["crop"] = [3, 1, 2, 2]
+        assert draw() == [blue] * 2 + [white] + [red] * 4 + [white] * 9
         model["people"].clear()
         assert draw() == [white] * 16
 

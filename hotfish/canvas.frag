@@ -93,8 +93,9 @@ void main() {
         float box = edgeCoverage(distance + parameters.w);
         paint *= box * (1.0 - shadowCoverage(halfSize, radius, -effect.w));
     } else if (shape == 5) {
-        vec2 halfTexel = 0.5 / vec2(textureSize(atlas, 0));
-        vec4 pixel = textureLod(atlas, clamp(uv, halfTexel, 1.0 - halfTexel), 0.0);
+        // Clamp to the selected texel centers so filtering cannot pick up adjacent icons.
+        vec2 texel = clamp(uv, parameters.xy + 0.5, parameters.zw - 0.5);
+        vec4 pixel = textureLod(atlas, texel / vec2(textureSize(atlas, 0)), 0.0);
         paint = premultiply(pixel) * color.a;
     }
     if (any(lessThan(position, clipBounds.xy)) || any(greaterThanEqual(position, clipBounds.zw)))

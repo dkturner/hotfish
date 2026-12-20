@@ -630,6 +630,20 @@ bool literalAttribute(Node& node, std::string_view key, std::string_view value,
             image->src = std::filesystem::absolute(directory / value);
         });
         if (key == "scale") return assign([&] { image->scale = parseScale(value, source); });
+        if (key == "src-bb") return assign([&] {
+            const auto parts = commaSeparated(value);
+            std::array<uint32_t, 4> box;
+            if (parts.size() != box.size()) fail(source, "src-bb requires x,y,width,height in pixels");
+            for (std::size_t i = 0; i < box.size(); ++i) {
+                const auto part = parts[i];
+                const auto end = part.data() + part.size();
+                const auto parsed = std::from_chars(part.data(), end, box[i]);
+                if (parsed.ec != std::errc{} || parsed.ptr != end)
+                    fail(source, "src-bb requires nonnegative integer pixel coordinates and dimensions");
+            }
+            if (!box[2] || !box[3]) fail(source, "src-bb requires positive width and height");
+            image->srcBB = box;
+        });
     }
     if (auto* input = dynamic_cast<TextInput*>(&node)) {
         if (key == "placeholder") return assign([&] { input->placeholder = value; });
@@ -1228,7 +1242,7 @@ public:
     void visit(const Canvas& n) override { copy(n, &Canvas::virtualSize, &Canvas::scale, &Canvas::opacity, &Canvas::stylesheet); }
     void visit(const Rectangle& n) override { copy(n); }
     void visit(const Grid& n) override { copy(n, &Grid::rows, &Grid::columns, &Grid::gap); }
-    void visit(const Image& n) override { copy(n, &Image::src, &Image::scale); }
+    void visit(const Image& n) override { copy(n, &Image::src, &Image::srcBB, &Image::scale); }
     void visit(const ScrollPanel& n) override { copy(n, &ScrollPanel::contentSize); }
     void visit(const Polyline& n) override { copy(n); }
     void visit(const Point& n) override { copy(n); }
@@ -1247,15 +1261,15 @@ public:
 
 std::string attributeValue(std::string_view key, std::string_view expression, const PropertyValue& scope,
                            const SourceLocation& source) {
-    const bool pair = key == "vsize" || key == "position" || key == "size" || key == "content-size";
+    const bool coordinates = key == "vsize" || key == "position" || key == "size" || key == "content-size" || key == "src-bb";
     const bool tracks = key == "columns" || key == "rows" || key == "gap";
-    if ((pair || tracks) && expression.starts_with("${") && expression.find('}') == expression.size() - 1) {
+    if ((coordinates || tracks) && expression.starts_with("${") && expression.find('}') == expression.size() - 1) {
         return evaluate(scope, bindingPath(expression, source), source, [&](const PropertyValue& value) {
             try { return toString(value); }
             catch (const std::invalid_argument&) {
                 std::string result;
                 for (const auto& item : value.elements()) {
-                    if (!result.empty()) result += pair ? ',' : ' ';
+                    if (!result.empty()) result += coordinates ? ',' : ' ';
                     result += toString(item);
                 }
                 return result;

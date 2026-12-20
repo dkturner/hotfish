@@ -677,6 +677,14 @@ struct SampledTexture {
 
 using TexturePtr = std::shared_ptr<const SampledTexture>;
 
+Box sourceBox(const Image& image, Vec textureSize) {
+    if (!image.srcBB) return {{0, 0}, textureSize};
+    const auto [x, y, width, height] = *image.srcBB;
+    if (!width || !height || double(x) + width > textureSize.x || double(y) + height > textureSize.y)
+        fail(image.source, "src-bb must cover pixels inside image '" + image.src.string() + "'");
+    return {{float(x), float(y)}, {float(x + width), float(y + height)}};
+}
+
 struct Font : SampledTexture {
     std::shared_ptr<const FontData> data;
 
@@ -1251,8 +1259,10 @@ private:
     float intrinsicSize(const NodeInstance& instance, const Style& inherited, std::size_t axis,
                         std::optional<float> width) const {
         const auto& node = instance.node;
-        if (const auto* image = dynamic_cast<const Image*>(&node))
-            return images.get(*image)->size[axis];
+        if (const auto* image = dynamic_cast<const Image*>(&node)) {
+            const auto source = sourceBox(*image, images.get(*image)->size);
+            return (source.end - source.start)[axis];
+        }
         if (const auto* slider = dynamic_cast<const Slider*>(&node))
             return (slider->orientation == Slider::Orientation::vertical ? Vec{24, 100} : Vec{100, 24})[axis];
         const auto tag = nodeTag(node);
@@ -1329,11 +1339,13 @@ private:
         if (!buildMesh) return;
         if (style.hasBackground()) paintRectangle(box, radiusInBox(style.cornerRadius.value_or(0), box), style);
         const auto& texture = images.get(image);
+        const Box source = sourceBox(image, texture->size);
+        const Vec sourceSize = source.end - source.start;
         const Vec extent = box.end - box.start;
-        const Vec size = texture->size * fitScale(image.scale, texture->size, extent);
+        const Vec size = sourceSize * fitScale(image.scale, sourceSize, extent);
         const Vec start = image.scale == Scale::none ? box.start : box.start + (extent - size) * 0.5f;
-        mesh.quad({start, start + size}, {{0, 0}, {1, 1}}, Paint(Color{1, 1, 1, 1}),
-                  clip, Shape::image, {}, {}, texture);
+        mesh.quad({start, start + size}, source, Paint(Color{1, 1, 1, 1}), clip, Shape::image, {},
+                  {source.start.x, source.start.y, source.end.x, source.end.y}, texture);
     }
 
     void paint(const Text& text, Box box, const Style& style) {

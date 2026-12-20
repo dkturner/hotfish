@@ -32,6 +32,11 @@ aspect ratio. `maxfit` centers the image and fills the box, cropping the excess.
 unit. All three modes clip to the box. In Python, use
 `document.add_image(path, size=(120, 80), scale=canvas.Scale.BESTFIT)`.
 
+To draw one icon from a bitmap, set ``src-bb="24,0,24,24"`` in XML or pass
+``src_bb=(24, 0, 24, 24)`` to ``add_image``. The four integers give the left
+offset, top offset, width and height in source pixels. Scaling applies to the
+selected region, and icons using the same source path share a texture.
+
 Use ``<textarea value="${notes}" format="markdown"/>`` for a wrapping, multiline
 editor backed by a writable UTF-8 string. Omit ``format`` for plain text. Markdown
 source is visible by default. Set ``hide-marks="true"`` to edit the formatted text

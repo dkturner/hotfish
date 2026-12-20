@@ -2768,6 +2768,18 @@ input:focus { border: 1px solid var(--accent); }
 
   let gridTextContext;
 
+  function imageSourceBox(xml, image) {
+    const attribute = xml.getAttribute("src-bb");
+    if (attribute === null) return [0, 0, image.width, image.height];
+    const parts = attribute.split(",").map(value => value.trim());
+    if (parts.length !== 4 || parts.some(value => !/^\d+$/.test(value)))
+      throw new Error("Image src-bb requires x,y,width,height in integer pixels.");
+    const [x, y, width, height] = parts.map(Number);
+    if (!width || !height || x + width > image.width || y + height > image.height)
+      throw new Error("Image src-bb must cover pixels inside the source bitmap.");
+    return [x, y, width, height];
+  }
+
   function gridItemSize(xml, parent, context, axis, parentWidth) {
     const {resolve} = context;
     const position = xml.hasAttribute("position") ? numberPair(xml.getAttribute("position"), resolve, "grid item position") : [0, 0];
@@ -2783,7 +2795,7 @@ input:focus { border: 1px solid var(--accent); }
     const {resolve} = context;
     if (kind === "image") {
       const image = context.images.get(xml.getAttribute("src"));
-      return [image.width, image.height][axis];
+      return imageSourceBox(xml, image)[2 + axis];
     }
     if (kind === "textarea") return [160, 80][axis];
     if (kind === "slider") return xml.getAttribute("orientation") === "vertical" ? [24, 100][axis] : [100, 24][axis];
@@ -2949,9 +2961,10 @@ input:focus { border: 1px solid var(--accent); }
       const image = context.images.get(xml.getAttribute("src"));
       const mode = scaleMode(xml);
       const bitmap = document.createElement("canvas");
-      bitmap.width = image.width;
-      bitmap.height = image.height;
-      bitmap.getContext("2d").drawImage(image, 0, 0);
+      const [x, y, width, height] = imageSourceBox(xml, image);
+      bitmap.width = width;
+      bitmap.height = height;
+      bitmap.getContext("2d").drawImage(image, x, y, width, height, 0, 0, width, height);
       Object.assign(bitmap.style, {width: "100%", height: "100%", display: "block",
         objectFit: {none: "none", bestfit: "contain", maxfit: "cover"}[mode],
         objectPosition: mode === "none" ? "top left" : "center"});

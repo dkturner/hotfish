@@ -311,6 +311,7 @@ struct Rectangle final : Container {
 /// A bitmap displayed within its layout bounds.
 struct Image final : Node {
     std::filesystem::path src;      ///< Path to the image file. XML paths resolve relative to the document.
+    std::optional<std::array<uint32_t, 4>> srcBB; ///< Source x, y, width and height in pixels from the top left. Defaults to the full bitmap.
     Scale scale = Scale::bestfit;   ///< How the image fits its bounds.
     void accept(NodeVisitor& visitor) const override { visitor.visit(*this); }
 };
