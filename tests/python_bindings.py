@@ -3592,7 +3592,7 @@ def render_corner_shape_test(device, holder):
     render_pass = holder.add_render_pass(target)
     renderer = canvas.CanvasRenderer(document, holder, *(render_pass.add_subpass() for _ in range(3)))
     with direct.DrawScope(device) as frame:
-        renderer.update(frame, {})
+        renderer.update(frame, None)
         frame.render_pass(render_pass)
         renderer.draw(frame)
         tensor.copy_from_image(frame, target, pixels.view)
@@ -3630,7 +3630,7 @@ def render_canvas_image_test(device, holder):
         def draw(mode):
             image.scale = mode
             with direct.DrawScope(device) as frame:
-                renderer.update(frame, {})
+                renderer.update(frame)
                 frame.render_pass(render_pass)
                 renderer.draw(frame)
                 tensor.copy_from_image(frame, target, result.view)

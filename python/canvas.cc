@@ -686,6 +686,7 @@ void bindCanvas(py::module_& root) {
         .def("update", &PythonCanvasRenderer::update, py::arg("frame"), py::arg("bindings") = py::none(),
              py::arg("events") = py::none(),
              "Process pointer and keyboard input and evaluate bindings for this frame.\n\n"
+             "Omit bindings or pass None for a canvas without bound values. "
              "Bindings can be a dictionary, a PropertyBag, or an object with attributes. "
              "Text inputs, sliders, and checkboxes update writable mapping entries or attributes. Supply an events dictionary "
              "to provide named callbacks separately.")

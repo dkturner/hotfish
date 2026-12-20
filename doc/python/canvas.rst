@@ -16,7 +16,8 @@ to append the overlay to its render pass. For direct drawing, construct
 composite subpasses for custom passes.
 
 Use `CanvasRenderer.update()` before drawing to deliver input and fill in
-values from a mapping or `PropertyBag`. Draw the scene, then call
+values from a mapping or `PropertyBag`. For a canvas without bound values,
+call `renderer.update(frame)` or `renderer.update(frame, None)`. Draw the scene, then call
 `CanvasRenderer.draw()` to record the overlay and blend it over the scene.
 The `overlay lesson`_ includes working XML, CSS, and Python files.
 
