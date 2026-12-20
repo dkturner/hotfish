@@ -509,8 +509,13 @@ public:
 
     hotfish::CursorMode cursorMode(hotfish::CursorMode mode) override {
         auto oldMode = hotfish::CursorMode(glfwGetInputMode(window, GLFW_CURSOR));
-        if (mode != oldMode) cursorEventPosition.reset();
+        if (mode == oldMode) return oldMode;
+        cursorEventPosition.reset();
+        if (mode == hotfish::lockedCursor)
+            cursorBeforeLock = mousePosition();
         glfwSetInputMode(window, GLFW_CURSOR, mode);
+        if (oldMode == hotfish::lockedCursor)
+            restoreCursorAfterLock();
         return oldMode;
     }
 
@@ -737,6 +742,16 @@ private:
     bool glfwInitialized = false;
     hotfish::WindowCoordinate scroll, dscroll;
     std::optional<hotfish::WindowCoordinate> cursorEventPosition;
+    std::optional<hotfish::WindowCoordinate> cursorBeforeLock;
+
+    void restoreCursorAfterLock() {
+        if (!cursorBeforeLock || !glfwGetWindowAttrib(window, GLFW_FOCUSED)) return;
+        const auto at = *cursorBeforeLock;
+        glfwSetCursorPos(window, at.x, at.y);
+        cursorEventPosition = at;
+        cursorBeforeLock.reset();
+    }
+
     std::vector<hotfish::PointerEvent> pointerFrame;
     std::vector<hotfish::WindowInputEvent> inputPending, inputFrame;
     std::uint64_t inputSequence = 0;
@@ -1008,8 +1023,10 @@ private:
     }
 
     static void focusCallback(GLFWwindow* window, int focused) {
-        if (!focused) {
-            auto* self = static_cast<VulkanWindow*>(glfwGetWindowUserPointer(window));
+        auto* self = static_cast<VulkanWindow*>(glfwGetWindowUserPointer(window));
+        if (focused) {
+            if (self->cursorMode() != hotfish::lockedCursor) self->restoreCursorAfterLock();
+        } else {
             self->cursorEventPosition.reset();
             self->queueInput(hotfish::PointerEvent{hotfish::PointerEvent::Type::cancel, {}});
         }
