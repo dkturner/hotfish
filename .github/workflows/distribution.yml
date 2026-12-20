@@ -4,9 +4,7 @@
 name: Build distribution and publish documentation
 
 on:
-  pull_request:
   push:
-    branches: [main]
     tags: ['v*']
   workflow_dispatch:
 
