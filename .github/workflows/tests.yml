@@ -1,0 +1,47 @@
+# Copyright (c) 2026 David Turner
+# SPDX-License-Identifier: Apache-2.0
+
+name: Source tests
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    env:
+      CMAKE_BUILD_PARALLEL_LEVEL: 2
+      CTEST_PARALLEL_LEVEL: 2
+      VK_DRIVER_FILES: /usr/share/vulkan/icd.d/lvp_icd.json
+      VK_LAYER_ENABLES: VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Install build and test dependencies
+        run: |
+          bash .github/install-build-deps.sh doxygen mesa-vulkan-drivers vulkan-validationlayers xvfb xauth
+          python -m pip install numpy
+      - name: Check the source build with software Vulkan
+        run: |
+          native="$RUNNER_TEMP/native-tests"
+          cmake -S . -B "$native" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DHOTFISH_ENABLE_CUDA=OFF -DHOTFISH_BUILD_DOC=OFF \
+            -DHOTFISH_BUILD_PYTHON=ON -DHOTFISH_BUILD_SAMPLES=ON -DHOTFISH_BUILD_TESTS=ON \
+            -DPython3_EXECUTABLE="$(command -v python)"
+          cmake --build "$native"
+          if ! cmake -E compare_files python/generated/hotfish_python_docstrings.hpp \
+              "$native/python/docstrings/hotfish_python_docstrings.hpp"; then
+            echo 'Python docstrings are out of date. Build the update-python-docstrings target.' >&2
+            exit 1
+          fi
+          xvfb-run -a python tests/release_checks.py ctest "$native"

@@ -1,18 +1,38 @@
 # Copyright (c) 2026 David Turner
 # SPDX-License-Identifier: Apache-2.0
 
-name: Build distribution and publish documentation
+name: Build and test release wheels and SDK
 
 on:
   push:
-    tags: ['v*']
+    tags: ['v[0-9]*']
   workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
+  release:
+    if: github.ref_type == 'tag' && startsWith(github.ref_name, 'v') && !github.event.deleted
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.release.outputs.version }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Verify the release tag matches the package version
+        id: release
+        run: |
+          python -m pip install packaging
+          version=$(python tests/release_checks.py version --tag "$GITHUB_REF_NAME")
+          printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
+
   build:
+    needs: release
     name: manylinux x86-64 / CPython ${{ matrix.python }}
     runs-on: ubuntu-24.04
     strategy:
@@ -21,7 +41,7 @@ jobs:
         python: ['3.10', '3.11', '3.12', '3.13', '3.14', '3.15']
     env:
       CMAKE_BUILD_PARALLEL_LEVEL: 2
-      CTEST_PARALLEL_LEVEL: 2
+      HOTFISH_RELEASE_VERSION: ${{ needs.release.outputs.version }}
       VK_DRIVER_FILES: /usr/share/vulkan/icd.d/lvp_icd.json
       VK_LAYER_ENABLES: VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT
       PYTHONDONTWRITEBYTECODE: 1
@@ -36,21 +56,8 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: ${{ matrix.python }}
-      - name: Check sample archives
-        if: matrix.python == '3.12'
-        run: python doc/package_examples.py --check
       - name: Install build and Vulkan runtime dependencies
-        run: |
-          # The build dependencies come from Ubuntu's signed repositories.
-          apt_sources=(
-            -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources
-            -o Dir::Etc::sourceparts=-
-          )
-          sudo apt-get "${apt_sources[@]}" update --error-on=any
-          sudo apt-get "${apt_sources[@]}" install --no-install-recommends -y \
-            cmake ninja-build g++ glslang-dev glslc spirv-tools libvulkan-dev libexpat1-dev doxygen graphviz \
-            libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev \
-            nlohmann-json3-dev mesa-vulkan-drivers vulkan-validationlayers patchelf xvfb xauth
+        run: bash .github/install-build-deps.sh mesa-vulkan-drivers vulkan-validationlayers patchelf xvfb xauth
       - name: Prepare CUDA runtime for Linux distribution builds
         run: |
           cd "$RUNNER_TEMP"
@@ -71,32 +78,11 @@ jobs:
           cp -r "$RUNNER_TEMP/cuda-crt/usr/local/cuda-12.8/targets/x86_64-linux/include/crt" "$cuda_root/include/"
           # FindCUDAToolkit locates the runtime from this file when nvcc is absent.
           printf 'CUDA Version %s\n' "$cudart_version" > "$cuda_root/version.txt"
-      - name: Check release version
-        id: release
+      - name: Prepare wheel tools
+        id: wheel
         run: |
-          python -m pip install 'auditwheel>=6.4,<7' 'twine>=6,<7' packaging
-          version_args=()
-          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
-            version_args=(--tag "$GITHUB_REF_NAME")
-          fi
-          version=$(python tests/release_checks.py version "${version_args[@]}")
-          printf 'HOTFISH_RELEASE_VERSION=%s\n' "$version" >> "$GITHUB_ENV"
+          python -m pip install 'auditwheel>=6.4,<7' 'twine>=6,<7'
           python -c 'import sys; print(f"abi=cp{sys.version_info.major}{sys.version_info.minor}")' >> "$GITHUB_OUTPUT"
-      - name: Check the source build with software Vulkan
-        if: matrix.python == '3.12'
-        run: |
-          native="$RUNNER_TEMP/native-tests"
-          cmake -S . -B "$native" -G Ninja -DCMAKE_BUILD_TYPE=Release \
-            -DHOTFISH_ENABLE_CUDA=OFF -DHOTFISH_BUILD_DOC=OFF \
-            -DHOTFISH_BUILD_PYTHON=ON -DHOTFISH_BUILD_SAMPLES=ON -DHOTFISH_BUILD_TESTS=ON \
-            -DPython3_EXECUTABLE="$(command -v python)"
-          cmake --build "$native"
-          if ! cmake -E compare_files python/generated/hotfish_python_docstrings.hpp \
-              "$native/python/docstrings/hotfish_python_docstrings.hpp"; then
-            echo 'Python docstrings are out of date. Build the update-python-docstrings target.' >&2
-            exit 1
-          fi
-          xvfb-run -a python tests/release_checks.py ctest "$native"
       - name: Build, repair, and test the Python wheel
         run: |
           python -m pip wheel --no-deps \
@@ -136,51 +122,18 @@ jobs:
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
-          name: hotfish-${{ steps.release.outputs.abi }}-linux-x86_64
+          name: hotfish-${{ steps.wheel.outputs.abi }}-linux-x86_64
           path: ${{ runner.temp }}/dist-wheel/*.whl
           if-no-files-found: error
-      - name: Generate and assemble documentation
-        if: github.ref == 'refs/heads/main' && matrix.python == '3.12'
-        run: |
-          cmake -S doc -B "$RUNNER_TEMP/cpp-docs" -G Ninja
-          cmake --build "$RUNNER_TEMP/cpp-docs" --target hotfish-doc
-
-          installed="$RUNNER_TEMP/wheel-env/bin/python"
-          "$installed" -m pip install 'sphinx>=8,<10'
-          site="$RUNNER_TEMP/hotfish-pages"
-          mkdir -p "$site"
-          cp doc/index.html doc/hotfish.css LICENSE NOTICE THIRD_PARTY_LICENSES.txt "$site/"
-          cp -R doc/tutorial "$site/tutorial"
-          cp -R "$RUNNER_TEMP/cpp-docs/html" "$site/cpp"
-          "$installed" -I -m sphinx -W -b html doc/python "$site/python"
-          for entry in index.html cpp/index.html python/index.html tutorial/index.html; do
-            test -s "$site/$entry"
-          done
-          test -s "$site/python/objects.inv"
-      - uses: actions/upload-pages-artifact@v4
-        if: github.ref == 'refs/heads/main' && matrix.python == '3.12'
-        with:
-          path: ${{ runner.temp }}/hotfish-pages
 
   macos:
+    needs: release
     uses: ./.github/workflows/macos.yml
+    with:
+      version: ${{ needs.release.outputs.version }}
 
   windows:
+    needs: release
     uses: ./.github/workflows/windows.yml
-
-  deploy:
-    if: github.ref == 'refs/heads/main'
-    runs-on: ubuntu-24.04
-    needs: build
-    concurrency:
-      group: github-pages
-      cancel-in-progress: false
-    permissions:
-      pages: write
-      id-token: write
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
-    steps:
-      - uses: actions/deploy-pages@v4
-        id: deployment
+    with:
+      version: ${{ needs.release.outputs.version }}

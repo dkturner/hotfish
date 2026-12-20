@@ -5,7 +5,10 @@ name: Windows wheels
 
 on:
   workflow_call:
-  workflow_dispatch:
+    inputs:
+      version:
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -20,6 +23,7 @@ jobs:
       matrix:
         python: ['3.10', '3.11', '3.12', '3.13', '3.14', '3.15']
     env:
+      HOTFISH_RELEASE_VERSION: ${{ inputs.version }}
       CMAKE_BUILD_PARALLEL_LEVEL: 2
       PYTHONDONTWRITEBYTECODE: 1
       VK_LAYER_ENABLES: VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT
@@ -73,12 +77,6 @@ jobs:
           MSYS2_ROOT: ${{ steps.msys2.outputs.msys2-location }}
         run: |
           python -m pip install 'twine>=6,<7' packaging
-          $versionArgs = @()
-          if ($env:GITHUB_REF_TYPE -eq 'tag') {
-            $versionArgs = @('--tag', $env:GITHUB_REF_NAME)
-          }
-          $version = python tests/release_checks.py version @versionArgs
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -c 'import sys; print(f"abi=cp{sys.version_info.major}{sys.version_info.minor}")' >> $env:GITHUB_OUTPUT
           $wheels = @(Get-ChildItem wheelhouse/windows -Filter '*.whl' -File)
           if ($wheels.Count -ne 1 -or $wheels[0].Name -notlike '*-win_amd64.whl') {
@@ -110,7 +108,7 @@ jobs:
           & $installed -I -B -c 'import hotfish'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $env:PATH = "$ucrt\bin;$env:PATH"
-          & $installed -I -B tests/release_checks.py wheel --headless --binding-timeout 600 --physics-timeout 600 --version $version
+          & $installed -I -B tests/release_checks.py wheel --headless --binding-timeout 600 --physics-timeout 600 --version $env:HOTFISH_RELEASE_VERSION
       - uses: actions/upload-artifact@v4
         with:
           name: hotfish-${{ steps.release.outputs.abi }}-windows-x64
