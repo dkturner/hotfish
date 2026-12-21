@@ -3083,15 +3083,17 @@ public:
                     focalPoint[2] + viewDistance * std::sin(alt)};
                 rg->camera(eye, focalPoint, {0, 0, inverted ? -1.0f : 1.0f});
             } else {
-                //auto azi = azi0 - float(pos.x - dragStart.x) / 360;
                 float d = viewDistance / 1000;
                 d = d + std::exp(-100 * viewDistance);
                 float dx = float(pos.x - lastPos.x) * d;
                 float dy = float(pos.y - lastPos.y) * d;
-                Vec3f delta = {dx * std::sin(azi), -dx * std::cos(azi), dy};
+                const auto camera = linalg::affineInverse(rg->view<linalg::Mat4f>());
+                const linalg::Vec3f cameraRight{camera[0].x, camera[0].y, camera[0].z};
+                const linalg::Vec3f cameraUp{camera[1].x, camera[1].y, camera[1].z};
+                const auto delta = dy * cameraUp - dx * cameraRight;
                 eye += delta;
                 focalPoint += delta;
-                rg->camera(eye, focalPoint, {0, 0, 1});
+                rg->camera(eye, focalPoint, cameraUp);
             }
             if (!middlePressed) {
                 dragmode = NONE;
