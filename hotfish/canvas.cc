@@ -5,7 +5,7 @@
 #include "canvas_grid.hpp"
 #include "canvas_instances.hpp"
 
-#include <expat.h>
+#include HOTFISH_EXPAT_HEADER
 
 #include <algorithm>
 #include <charconv>
@@ -749,7 +749,14 @@ private:
     std::filesystem::path stylesheet;
 
     SourceLocation source() const {
-        return {path, XML_GetCurrentLineNumber(parser), XML_GetCurrentColumnNumber(parser) + 1};
+#if XML_MAJOR_VERSION > 2 || (XML_MAJOR_VERSION == 2 && XML_MINOR_VERSION >= 9)
+        const auto line = XML_GetCurrentLineNumber64(parser);
+        const auto column = XML_GetCurrentColumnNumber64(parser);
+#else
+        const auto line = XML_GetCurrentLineNumber(parser);
+        const auto column = XML_GetCurrentColumnNumber(parser);
+#endif
+        return {path, std::size_t(line), std::size_t(column) + 1};
     }
 
     template <typename Callback>

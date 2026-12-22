@@ -7,7 +7,10 @@ if(MINGW)
     set(EXPAT_LIBRARY_RELEASE "${HOTFISH_EXPAT_ARCHIVE}")
     set(EXPAT_LIBRARY_DEBUG "${HOTFISH_EXPAT_ARCHIVE}")
 endif()
-find_package(EXPAT REQUIRED)
+find_package(EXPAT MODULE REQUIRED)
+# Other dependencies can put a different expat.h ahead of the system headers.
+set_source_files_properties(canvas.cc PROPERTIES
+    COMPILE_DEFINITIONS "HOTFISH_EXPAT_HEADER=\"${EXPAT_INCLUDE_DIR}/expat.h\"")
 
 set(hotfish_SOURCES
     util.cc 

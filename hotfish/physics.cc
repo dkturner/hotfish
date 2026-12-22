@@ -1016,11 +1016,17 @@ struct World::Impl {
             throw std::out_of_range("physics instance is out of range");
     }
 
+    Index rigidBodyIndex(RigidBody body) const {
+        const auto index = Index(body);
+        if (index >= motions.size())
+            throw std::out_of_range("physics rigid body is out of range");
+        return index;
+    }
+
     size_t velocityOffset(RigidBody body, Index instance) const {
         checkInstance(instance);
-        motions.at(Index(body));
         return (std::size_t(instance) * parameters.batch[1] + 3ull * parameters.counts[0] +
-                6ull * Index(body) + 4) * sizeof(Word);
+                6ull * rigidBodyIndex(body) + 4) * sizeof(Word);
     }
 
     size_t jointOffset(Index instance) const {
@@ -1184,8 +1190,7 @@ tensor::TensorView World::positions(DeformableBody body, uint32_t instance) cons
     return impl->view(*impl->positions, instance, range.first, range.count, 3);
 }
 tensor::TensorView World::pose(RigidBody body, uint32_t instance) const {
-    impl->motions.at(Index(body));
-    return impl->view(*impl->poses, instance, Index(body), 1, 7);
+    return impl->view(*impl->poses, instance, impl->rigidBodyIndex(body), 1, 7);
 }
 tensor::TensorView World::rigidVelocity(RigidBody body, uint32_t instance) const {
     const auto offset = impl->velocityOffset(body, instance);
