@@ -85,7 +85,7 @@ public:
             if (result == VK_ERROR_OUT_OF_DATE_KHR)
                 return false;
             if (result == VK_SUBOPTIMAL_KHR)
-                window->invalidateSwapchain();
+                window->invalidateSwapchain(result);
             else
                 guard_config("acquiring a swapchain image", result);
             imageAcquired = true;
@@ -194,7 +194,7 @@ public:
         if (result == VK_SUCCESS || result == VK_SUBOPTIMAL_KHR)
             renderSwapchain->markPresented(imageIndex);
         if (result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_SUBOPTIMAL_KHR)
-            window->invalidateSwapchain();
+            window->invalidateSwapchain(result);
         else
             guard_config("presenting a swapchain image", result);
         return submission;

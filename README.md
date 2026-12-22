@@ -20,6 +20,8 @@ python -m pip install hotfish
 
 If pip has no matching distribution, install a matching Hotfish wheel from the GitHub Actions artifacts with `python -m pip install` followed by the wheel file. The distribution workflow builds wheels for CPython 3.10 through 3.15 on manylinux x86-64, Windows x64, and macOS 26 or newer on Apple Silicon.
 
+On GNOME Wayland, install the GTK plugin for libdecor to use the desktop theme for window borders and title bars. On Ubuntu, run `sudo apt install libdecor-0-plugin-1-gtk` and relaunch the application. This applies to Python and C++ applications. Fullscreen windows have no frame.
+
 Extract the [tutorial samples](https://dkturner.github.io/hotfish/tutorial/hotfish-tutorial.zip) and run `python teapot.py` from that folder. In a source checkout, run the equivalent command from the repository root.
 
 ```sh
@@ -83,7 +85,8 @@ sudo apt-get update
 sudo apt-get install -y \
   build-essential cmake git ninja-build \
   glslc glslang-dev spirv-tools libvulkan-dev libexpat1-dev nlohmann-json3-dev \
-  libwayland-dev libxkbcommon-dev libxcb1-dev libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev
+  libwayland-dev libxkbcommon-dev libxcb1-dev libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev \
+  libdecor-0-plugin-1-gtk
 ```
 
 `glslc` compiles the bundled shaders at build time. Hotfish links against glslang to compile shaders at runtime. Ubuntu's `libshaderc-dev` pulls in `glslang-dev` as a dependency. [Ubuntu Shaderc package](https://packages.ubuntu.com/resolute/libshaderc-dev)

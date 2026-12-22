@@ -706,8 +706,9 @@ public:
         return dcPool.size();
     }
 
-    void invalidateSwapchain() override {
-        swapchainInvalid = true;
+    void invalidateSwapchain(VkResult reason) override {
+        if (swapchainStatus != VK_ERROR_OUT_OF_DATE_KHR)
+            swapchainStatus = reason;
     }
 
     void presentationCompleted(int generation) override {
@@ -770,7 +771,9 @@ private:
     std::vector<IDrawContext*> dcPool;
     int dcIndex;
     VkFormat depthFormat;
-    bool swapchainInvalid = true;
+    using ResizeClock = std::chrono::steady_clock;
+    ResizeClock::time_point resizeDeadline{};
+    VkResult swapchainStatus = VK_SUCCESS;
     hotfish::Size2D swapchainFramebufferSize {};
     ICudaDevice* cudaSupport = nullptr;
     bool firstShow = true;
@@ -803,6 +806,8 @@ private:
         int height = desiredHeight;
         GLFWmonitor* monitor = glfwGetPrimaryMonitor();
         const bool fullscreen = (flags & hotfish::fullscreenWindow) != 0;
+        glfwWindowHint(GLFW_DECORATED, fullscreen ? GLFW_FALSE : GLFW_TRUE);
+        glfwWindowHint(GLFW_SCALE_TO_MONITOR, !fullscreen && (flags & hotfish::unscaledDPI) == 0);
         if (fullscreen) {
             if (!monitor)
                 throw std::runtime_error("no monitor available for fullscreen");
@@ -815,17 +820,16 @@ private:
             glfwWindowHint(GLFW_REFRESH_RATE, mode->refreshRate);
             width = mode->width;
             height = mode->height;
-        } else if (monitor && (flags & hotfish::unscaledDPI) == 0) {
-            float xscale, yscale;
-            glfwGetMonitorContentScale(monitor, &xscale, &yscale);
-            width = (int)(width * xscale);
-            height = (int)(height * yscale);
         }
         this->window = glfwCreateWindow(width, height, title, fullscreen ? monitor : nullptr, nullptr);
         if (!this->window)
             throw std::runtime_error("failed to create GLFW window");
         fileDrag = hotfish::platform::createFileDrag(window);
         glfwSetWindowUserPointer(this->window, this);
+        glfwSetFramebufferSizeCallback(window, [](GLFWwindow* window, int, int) {
+            auto* self = static_cast<VulkanWindow*>(glfwGetWindowUserPointer(window));
+            self->resizeDeadline = ResizeClock::now() + std::chrono::milliseconds(120);
+        });
         glfwSetScrollCallback(this->window, scrollCallback);
         glfwSetDropCallback(this->window, dropCallback);
         glfwSetKeyCallback(this->window, keyCallback);
@@ -981,9 +985,13 @@ private:
     void ensureValidSwapchain() {
         int width, height;
         glfwGetFramebufferSize(window, &width, &height);
-        if (swapchainInvalid || !currentSwapchain ||
-            swapchainFramebufferSize != hotfish::Size2D{width, height})
+        if (!currentSwapchain || swapchainStatus == VK_ERROR_OUT_OF_DATE_KHR || width == 0 || height == 0) {
             recreateSwapchain();
+        } else if ((swapchainStatus == VK_SUBOPTIMAL_KHR ||
+                    swapchainFramebufferSize != hotfish::Size2D{width, height}) &&
+                   ResizeClock::now() >= resizeDeadline) {
+            recreateSwapchain();
+        }
     }
 
     void recreateSwapchain() {
@@ -992,10 +1000,19 @@ private:
             throw std::logic_error("finish recording active frames before recreating the swapchain");
         int width, height;
         glfwGetFramebufferSize(window, &width, &height);
-        while (width == 0 || height == 0) {
+        // If acquisition or presentation requires new images mid-drag, collect
+        // size events before allocating, but let a long drag make progress.
+        const auto maxWait = ResizeClock::now() + std::chrono::milliseconds(500);
+        for (;;) {
+            const auto remaining = std::min(resizeDeadline, maxWait) - ResizeClock::now();
+            if (width && height && (!currentSwapchain || remaining <= ResizeClock::duration::zero()))
+                break;
             if (glfwWindowShouldClose(window))
                 throw std::runtime_error("window closed while waiting for a drawable framebuffer");
-            glfwWaitEvents();
+            if (width == 0 || height == 0)
+                glfwWaitEvents();
+            else
+                glfwWaitEventsTimeout(std::chrono::duration<double>(remaining).count());
             glfwGetFramebufferSize(window, &width, &height);
         }
         swapchainSupport = querySwapchainSupport(physicalDevice);
@@ -1007,7 +1024,7 @@ private:
             retiredSwapchains.emplace_back(std::move(currentSwapchain));
         currentSwapchain.reset(_newSwapchain(this, width, height, oldSwapchain));
         swapchainFramebufferSize = {width, height};
-        swapchainInvalid = false;
+        swapchainStatus = VK_SUCCESS;
     }
 
     void createAllocator() {

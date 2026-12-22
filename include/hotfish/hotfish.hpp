@@ -1211,7 +1211,7 @@ class CudaDevice {
 enum WindowCreateFlags {
     defaultWindowStyle = 0x00, ///< Create an ordinary window using the monitor's content scale.
     fullscreenWindow = 0x01,   ///< Create a borderless window covering the primary monitor.
-    unscaledDPI = 0x02,         ///< Skip monitor content scaling when choosing the initial window size.
+    unscaledDPI = 0x02,         ///< Skip automatic window-size scaling on platforms with pixel-based window coordinates.
     validationEnabled = 0x100, ///< Enable Vulkan validation.
 };
 
@@ -1474,6 +1474,7 @@ class Window : public Device {
     /// Wait for outstanding device work to finish.
     void waitIdle() override = 0;
     /// Acquire a drawing context for the next frame.
+    /// During a resize, framebufferSize() on the context gives this frame's rendering extent.
     DrawContext* drawContext() override = 0;
     /// Get the highest multisample level supported by the device.
     virtual int maxMultisampleLevel() = 0;

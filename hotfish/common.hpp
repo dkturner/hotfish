@@ -485,7 +485,7 @@ class HOTFISH_LOCAL IVulkanWindow : public hotfish::Window, public IVulkanDevice
     virtual const SwapchainSupportDetails& vkSwapchainSupport() = 0;
     virtual ISwapchain* swapchain() = 0;
     int frameSlotCount() override = 0;
-    virtual void invalidateSwapchain() = 0;
+    virtual void invalidateSwapchain(VkResult reason) = 0;
     virtual void presentationCompleted(int generation) = 0;
     virtual VkQueue vkPresentQueue() = 0;
     VkFormat preferredDepthFormat() override = 0;
