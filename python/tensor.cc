@@ -45,7 +45,7 @@ struct DLPackExport {
 class ExternalAccess {
 public:
     ExternalAccess(py::object owner, std::optional<std::uintptr_t> cudaStream)
-        : owner(std::move(owner)), cudaStream(cudaStream) {}
+        : owner(std::move(owner)), view(this->owner.cast<const tensor::TensorView&>()), cudaStream(cudaStream) {}
 
     ~ExternalAccess() {
         if (memory.data) {
@@ -61,17 +61,17 @@ public:
     ExternalAccess& open() {
         if (handoff || memory.data)
             throw std::logic_error("external tensor access is already active");
-        transfer([&](tensor::Tensor& storage) {
-            memory = cudaStream ? storage.beginExternalAccess(*cudaStream) : storage.beginExternalAccess();
-        });
+        transfer([&] { memory = tensor::beginExternalAccess(view, cudaStream); });
         return *this;
     }
 
     void close() {
         if (handoff)
             throw std::logic_error("an external tensor handoff is already in progress");
-        if (memory.data)
-            transfer([&](tensor::Tensor& storage) { storage.endExternalAccess(); memory = {}; });
+        if (memory.data) {
+            transfer([&] { tensor::endExternalAccess(view); });
+            memory = {};
+        }
     }
 
     std::pair<int, int> device() const {
@@ -109,7 +109,8 @@ public:
         if (!managed)
             throw py::error_already_set();
         const auto& external = managed->dl_tensor;
-        const auto& view = owner.cast<const tensor::Tensor&>().view();
+        if (!view.isPacked())
+            throw py::value_error("a CUDA copy requires a packed Hotfish view");
         const auto bytes = view.region().byteSize;
         const auto element = dlpackType(view.dtype());
         const auto item = dtype_size(view.dtype());
@@ -135,7 +136,7 @@ public:
                                                           reinterpret_cast<std::uintptr_t>(external.data))
             throw py::value_error("the DLPack tensor size or byte offset is invalid");
         auto* pointer = reinterpret_cast<void*>(reinterpret_cast<std::uintptr_t>(external.data) + external.byte_offset);
-        transfer([&](tensor::Tensor&) {
+        transfer([&] {
             if (toHotfish)
                 tensor::copyCudaRows(index, memory.data, bytes / rows, pointer, width, width, rows);
             else
@@ -144,22 +145,22 @@ public:
     }
 
     void copyPackedCuda(const py::capsule& capsule, bool toHotfish) {
-        const auto bytes = owner.cast<const tensor::Tensor&>().view().region().byteSize;
+        const auto bytes = view.region().byteSize;
         copyCuda(capsule, bytes, 1, toHotfish, true);
     }
 
 private:
     py::object owner;
+    const tensor::TensorView& view;
     std::optional<std::uintptr_t> cudaStream;
     tensor::Tensor::ExternalMemory memory{};
     bool handoff = false;
 
     void transfer(auto operation) {
-        auto& storage = owner.cast<tensor::Tensor&>();
         handoff = true;
         try {
             py::gil_scoped_release unlock;
-            operation(storage);
+            operation();
         } catch (...) {
             handoff = false;
             throw;
@@ -176,7 +177,6 @@ private:
 
     template <typename Managed>
     py::capsule capsule(DLPackVersion version) const {
-        const auto& view = owner.cast<const tensor::Tensor&>().view();
         const auto [type, index] = device();
         auto exported = std::make_unique<DLPackExport<Managed>>();
         exported->owner = owner;
@@ -355,20 +355,6 @@ void bindTensor(py::module_& root) {
     using Policy = py::return_value_policy;
     auto module = root.def_submodule("tensor", "Declarative numerical computation on Direct buffers.");
 
-    py::class_<TensorView>(module, "TensorView", HF_DOC(hotfish::tensor::TensorView))
-        .def(py::init([](Buffer& buffer, Shape shape, Shape strides, size_t offset, DType dtype) {
-            if (offset > buffer.size())
-                throw py::value_error("tensor view offset exceeds the buffer size");
-            return TensorView({&buffer, offset, buffer.size() - offset}, std::move(shape), std::move(strides), dtype);
-        }), py::arg("buffer"), py::arg("shape"), py::arg("strides") = Shape{}, py::arg("offset") = 0,
-            py::kw_only(), py::arg("dtype") = DType::float32, py::keep_alive<1, 2>())
-        .def_property_readonly("shape", &TensorView::shape)
-        .def_property_readonly("strides", &TensorView::strides)
-        .def_property_readonly("dtype", &TensorView::dtype, HF_DOC(hotfish::tensor::TensorView::dtype))
-        .def_property_readonly("offset", [](const TensorView& view) { return view.region().byteOffset; })
-        .def_property_readonly("byte_size", [](const TensorView& view) { return view.region().byteSize; })
-        .def_property_readonly("buffer", [](const TensorView& view) { return view.region().buffer; },
-                               Policy::reference_internal);
     py::class_<ExternalAccess>(module, "ExternalAccess", "Exclusive access to tensor storage from another framework.")
         .def("__enter__", &ExternalAccess::open, Policy::reference_internal)
         .def("__exit__", [](ExternalAccess& access, py::object, py::object, py::object) { access.close(); })
@@ -386,6 +372,24 @@ void bindTensor(py::module_& root) {
             return access.dlpack(stream, version, device, copy);
         }, py::arg("stream") = py::none(), py::kw_only(), py::arg("max_version") = py::none(),
            py::arg("dl_device") = py::none(), py::arg("copy") = py::none());
+    py::class_<TensorView>(module, "TensorView", HF_DOC(hotfish::tensor::TensorView))
+        .def(py::init([](Buffer& buffer, Shape shape, Shape strides, size_t offset, DType dtype) {
+            if (offset > buffer.size())
+                throw py::value_error("tensor view offset exceeds the buffer size");
+            return TensorView({&buffer, offset, buffer.size() - offset}, std::move(shape), std::move(strides), dtype);
+        }), py::arg("buffer"), py::arg("shape"), py::arg("strides") = Shape{}, py::arg("offset") = 0,
+            py::kw_only(), py::arg("dtype") = DType::float32, py::keep_alive<1, 2>())
+        .def_property_readonly("shape", &TensorView::shape)
+        .def_property_readonly("strides", &TensorView::strides)
+        .def_property_readonly("dtype", &TensorView::dtype, HF_DOC(hotfish::tensor::TensorView::dtype))
+        .def_property_readonly("offset", [](const TensorView& view) { return view.region().byteOffset; })
+        .def_property_readonly("byte_size", [](const TensorView& view) { return view.region().byteSize; })
+        .def_property_readonly("buffer", [](const TensorView& view) { return view.region().buffer; },
+                               Policy::reference_internal)
+        .def("external_access", [](py::object self, std::optional<std::uintptr_t> stream) {
+            return std::make_unique<ExternalAccess>(std::move(self), stream);
+        }, HF_DOC(hotfish::tensor::beginExternalAccess),
+           py::kw_only(), py::arg("stream") = py::none());
     py::class_<Tensor>(module, "Tensor", HF_DOC(hotfish::tensor::Tensor))
         .def(py::init([](ResourceGroup& resources, Shape shape, bool hostVisible, DType dtype, bool cudaShared) {
             auto usage = BufferUsage{};
@@ -398,7 +402,7 @@ void bindTensor(py::module_& root) {
             py::arg("dtype") = DType::float32, py::arg("cuda_shared") = false, py::keep_alive<1, 2>())
         .def_property_readonly("view", &Tensor::view, Policy::reference_internal)
         .def("external_access", [](py::object self, std::optional<std::uintptr_t> stream) {
-            return std::make_unique<ExternalAccess>(std::move(self), stream);
+            return std::make_unique<ExternalAccess>(self.attr("view"), stream);
         }, "Hand this allocation to a DLPack consumer. Pass a CUDA stream handle to enqueue the handoffs on that stream.",
            py::kw_only(), py::arg("stream") = py::none());
 

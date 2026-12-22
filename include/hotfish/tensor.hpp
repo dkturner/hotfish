@@ -64,7 +64,7 @@ class Tensor {
 public:
     /// Borrowed pointer and device information for the current external access period.
     struct ExternalMemory {
-        /// Base address of the allocation in host memory or on the CUDA device.
+        /// Address of the first view element in host memory or on the CUDA device.
         void* data;
         int cudaDevice; ///< CUDA device index, or -1 for host memory.
     };
@@ -89,6 +89,13 @@ private:
     std::unique_ptr<ResourceGroup> resources;
     TensorView values;
 };
+
+/// Hand a persistent tensor view to an external consumer. Access requires host-coherent or CUDA-shared
+/// storage. A CUDA stream handle queues the handoffs on that stream. Omit it to wait on the host.
+HOTFISH_PUBLIC Tensor::ExternalMemory beginExternalAccess(const TensorView& view,
+                                                          std::optional<std::uintptr_t> cudaStream = {});
+/// Return the view's storage to Vulkan before submitting work that uses it.
+HOTFISH_PUBLIC void endExternalAccess(const TensorView& view);
 
 /// Byte alignment required for compute storage buffer offsets on this device.
 HOTFISH_PUBLIC size_t storageBufferAlignment(Device& device);
@@ -116,8 +123,9 @@ HOTFISH_PUBLIC std::optional<CudaAllocation> findCudaAllocation(const void* poin
 /// Import the allocation containing a pointer from allocateCudaMemory() as a Vulkan storage buffer,
 /// and return the region from the pointer to the end of the allocation. The buffer covers the whole
 /// allocation and aliases CUDA memory with no handoff: finish CUDA writes before Vulkan reads it, and
-/// wait for Vulkan before CUDA uses the results. External access on the buffer waits for the Vulkan
-/// queue, and ending it synchronizes CUDA. The import keeps the memory alive after freeCudaMemory().
+/// wait for Vulkan before CUDA uses the results. For stream-ordered access, bracket CUDA work with
+/// beginExternalAccess(view, stream) and endExternalAccess(view).
+/// Keep the CUDA allocation mapped for external access. The Vulkan import remains valid after freeCudaMemory().
 HOTFISH_PUBLIC BufferRegion importCudaBuffer(ResourceGroup& resources, const void* pointer);
 
 /// Sample a signed distance grid directly from Vulkan tensor buffers.

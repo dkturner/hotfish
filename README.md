@@ -802,16 +802,27 @@ with torch.cuda.stream(stream), positions.external_access(stream=stream.cuda_str
 import torch
 
 gpu = torch.device("cuda", device.cuda_sharing.device_index)
+producer = torch.cuda.Stream(device=gpu)
+consumer = torch.cuda.Stream(device=gpu)
 pool = tensor.cuda_memory_pool()
-with torch.cuda.use_mem_pool(pool, device=gpu):
-    positions = torch.rand(1024, 3, device=gpu)
+with torch.cuda.stream(producer), torch.cuda.use_mem_pool(pool, device=gpu):
+    positions = torch.empty((1024, 3), device=gpu)
     forces = torch.empty_like(positions)
 
-torch.cuda.synchronize(gpu)
-program.run(device, [tensor.from_torch(device, positions)], [tensor.from_torch(device, forces)])
+inputs = tensor.from_torch(device, positions)
+outputs = tensor.from_torch(device, forces)
+with torch.cuda.stream(producer), inputs.external_access(stream=producer.cuda_stream):
+    positions.uniform_()
+
+program.submit(device, [inputs], [outputs])
+
+with torch.cuda.stream(consumer), outputs.external_access(stream=consumer.cuda_stream):
+    magnitudes = forces.norm(dim=1)
 ```
 
-The view uses the tensor's shape and strides and keeps the tensor alive. Transposed and other non-negative strided views work. Supported dtypes are uint8, int32, uint32, float16, bfloat16, and float32. Its storage offset must meet the device's storage-buffer alignment, which tensors allocated directly from the pool satisfy. Hotfish does not track PyTorch streams for imported views. Finish the PyTorch work that produces an input before a Hotfish run, and wait for any Hotfish submission before PyTorch reads its outputs. Tensors from PyTorch's default allocator raise a `ValueError`. This needs a CUDA-enabled Linux build and a PyTorch version with `torch.cuda.MemPool`. In C++, `tensor::allocateCudaMemory` and `tensor::importCudaBuffer` provide the same import. `hotfish_cuda_malloc` and `hotfish_cuda_free` are the pluggable-allocator entry points.
+The view uses the tensor's shape and strides and keeps the tensor alive. Transposed and other non-negative strided views work. Supported dtypes are uint8, int32, uint32, float16, bfloat16, and float32. Its storage offset must meet the device's storage-buffer alignment, which tensors allocated directly from the pool satisfy.
+
+Use the same imported view for the handoffs and Vulkan bindings. Entering the scope queues a wait for earlier Vulkan work on the specified CUDA stream. Leaving it makes later Vulkan work wait for that stream. Keep the view and its tensor alive through their last asynchronous use, and order any other streams touching the same bytes. Callers that already synchronize explicitly can continue to use the view directly. Tensors from PyTorch's default allocator raise a `ValueError`. This needs a CUDA-enabled Linux build and a PyTorch version with `torch.cuda.MemPool`. In C++, `tensor::allocateCudaMemory` and `tensor::importCudaBuffer` provide the same import. `hotfish_cuda_malloc` and `hotfish_cuda_free` are the pluggable-allocator entry points.
 
 The optional framework tests run with `python tests/tensor_interop.py torch` or `python tests/tensor_interop.py tensorflow`. Add `--cuda` with a CUDA-enabled build on compatible hardware. [PyTorch DLPack](https://docs.pytorch.org/docs/stable/dlpack.html) · [TensorFlow DLPack](https://www.tensorflow.org/api_docs/python/tf/experimental/dlpack/from_dlpack)
 

@@ -197,9 +197,11 @@ work waits on the CUDA handoff through an external semaphore.
 To use PyTorch tensors in place, allocate them inside
 ``with torch.cuda.use_mem_pool(cuda_memory_pool(), device=gpu):`` and pass
 each one to `from_torch(device, tensor)`. The returned `TensorView` aliases
-the tensor's memory with its shape and strides and keeps it alive. Hotfish
-does not track PyTorch streams for these views, so synchronize before a
-Hotfish run and wait for a Hotfish submission before reading its outputs.
+the tensor's memory with its shape and strides and keeps it alive. Enqueue
+PyTorch writes inside the input view's `external_access(stream=...)` scope,
+submit the Vulkan program, then read the output in the output view's scope
+on the consumer stream. Use the specified stream for all CUDA work in each
+scope and retain the views through their last asynchronous use.
 
 .. _Tensor lesson: ../tutorial/#tensor
 .. _PyTorch sharing: ../tutorial/#torch

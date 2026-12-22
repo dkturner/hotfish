@@ -259,18 +259,28 @@ static IBuffer& externalBuffer(const TensorView& values) {
     return *buffer;
 }
 
+Tensor::ExternalMemory beginExternalAccess(const TensorView& view, std::optional<std::uintptr_t> cudaStream) {
+    view.requireFrame(nullptr);
+    const auto storage = view.region();
+    auto memory = externalBuffer(view).beginExternalAccess(cudaStream, storage.byteOffset, storage.byteSize);
+    return {static_cast<char*>(memory.data) + storage.byteOffset, memory.cudaDevice};
+}
+
+void endExternalAccess(const TensorView& view) {
+    view.requireFrame(nullptr);
+    externalBuffer(view).endExternalAccess();
+}
+
 Tensor::ExternalMemory Tensor::beginExternalAccess() {
-    auto data = externalBuffer(values).beginExternalAccess(std::nullopt);
-    return {data.data, data.cudaDevice};
+    return tensor::beginExternalAccess(values);
 }
 
 Tensor::ExternalMemory Tensor::beginExternalAccess(std::uintptr_t cudaStream) {
-    auto data = externalBuffer(values).beginExternalAccess(cudaStream);
-    return {data.data, data.cudaDevice};
+    return tensor::beginExternalAccess(values, cudaStream);
 }
 
 void Tensor::endExternalAccess() {
-    externalBuffer(values).endExternalAccess();
+    tensor::endExternalAccess(values);
 }
 
 size_t storageBufferAlignment(Device& device) {

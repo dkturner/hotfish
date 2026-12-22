@@ -8,11 +8,11 @@
    native Wayland, X11, Windows, and macOS. Check that drawing resumes at the
    new size and that the next click, release, and drop each arrive once.
 
-2. **Tensor — stream ordering for imported PyTorch buffers.** Hotfish-owned
-   tensors already support stream-scoped external access. Give callers using
-   `from_torch` an equally explicit handoff for pool-allocated tensors. Verify
-   that a producer on one CUDA stream can feed a Vulkan program and a consumer
-   on another stream can read its result without a device-wide wait.
+2. **Tensor — optimize contractions and scatter from measured workloads.**
+   Benchmark a batched controller matrix product and the cloth spring-force
+   scatter separately. Record GPU time and temporary storage before choosing
+   a tiled contraction or a segmented reduction. Compare values and gradients
+   with the reference evaluator on small and irregular shapes.
 
 3. **SceneGraph — load glTF scenes that contain cameras.** A camera node
    currently aborts the whole import, even when the caller only wants a mesh.
@@ -51,16 +51,10 @@
    the Markdown editor. Copying and pasting a cluster should preserve its UTF-8
    text.
 
-9. **Tensor — optimize contractions and scatter from measured workloads.**
-   Benchmark a batched controller matrix product and the cloth spring-force
-   scatter separately. Record GPU time and temporary storage before choosing
-   a tiled contraction or a segmented reduction. Compare values and gradients
-   with the reference evaluator on small and irregular shapes.
-
-10. **Physics — continuous collision detection for fast bodies.** Start with
-    a sphere crossing a thin box within one substep. Resolve the first impact
-    and compare the contact time and rebound with a finely substepped run.
-    Use that case to measure the extra cost before extending shape coverage.
+9. **Physics — continuous collision detection for fast bodies.** Start with
+   a sphere crossing a thin box within one substep. Resolve the first impact
+   and compare the contact time and rebound with a finely substepped run.
+   Use that case to measure the extra cost before extending shape coverage.
 
 ## Later
 

@@ -1697,17 +1697,39 @@ void main() { output_data.values[gl_GlobalInvocationID.x] = data.value; }
             self._skip_optional(device.cuda_sharing.unavailable_reason)
         gpu = torch.device("cuda", index)
         pool = tensor.cuda_memory_pool()
-        with torch.cuda.use_mem_pool(pool, device=gpu):
-            source = torch.arange(6, dtype=torch.float32, device=gpu).reshape(2, 3)
-            target = torch.zeros(3, 2, device=gpu)
-            counts = torch.zeros(3, dtype=torch.int32, device=gpu)
+        producer = torch.cuda.Stream(device=gpu)
+        consumer = torch.cuda.Stream(device=gpu)
+        with torch.cuda.stream(producer), torch.cuda.use_mem_pool(pool, device=gpu):
+            # Start at an aligned, nonzero offset inside a pooled allocation.
+            source = torch.empty(262, device=gpu)[256:].reshape(2, 3)
+            target = torch.empty((3, 2), device=gpu)
+            counts = torch.empty(3, dtype=torch.int32, device=gpu)
+            pattern = torch.arange(6, dtype=torch.float32, device=gpu).reshape(2, 3)
+        src = tensor.from_torch(device, source.t())
+        self.assertGreater(src.offset, 0)
+        dst = tensor.from_torch(device, target)
+        sums = tensor.from_torch(device, counts)
         x = tensor.input("x", (3, 2))
         program = tensor.compile(device, [x], [x * 2 + 1, tensor.cast(tensor.sum(x, axis=1), hotfish.DType.int32)])
-        torch.cuda.synchronize(gpu)
-        program.run(device, [tensor.from_torch(device, source.t())],
-                    [tensor.from_torch(device, target), tensor.from_torch(device, counts)])
-        torch.testing.assert_close(target, source.t() * 2 + 1)
-        torch.testing.assert_close(counts, source.sum(0).to(torch.int32))
+        results = []
+        for step in range(4):
+            with torch.cuda.stream(producer), src.external_access(stream=producer.cuda_stream) as access:
+                alias = torch.from_dlpack(access)
+                self.assertEqual(alias.data_ptr(), source.data_ptr())
+                self.assertEqual(alias.stride(), source.t().stride())
+                source.copy_(pattern + step)
+                if step == 0:
+                    with self.assertRaisesRegex(RuntimeError, "external tensor access"):
+                        program.submit(device, [src], [dst, sums])
+            program.submit(device, [src], [dst, sums])
+            with torch.cuda.stream(consumer), dst.external_access(stream=consumer.cuda_stream), \
+                    sums.external_access(stream=consumer.cuda_stream):
+                results.append((target.clone(), counts.clone()))
+        consumer.synchronize()
+        for step, (actual, totals) in enumerate(results):
+            expected = torch.arange(6, dtype=torch.float32).reshape(2, 3) + step
+            torch.testing.assert_close(actual.cpu(), expected.t() * 2 + 1)
+            torch.testing.assert_close(totals.cpu(), expected.sum(0).to(torch.int32))
         with self.assertRaisesRegex(ValueError, "cuda_memory_pool"):
             tensor.from_torch(device, torch.zeros(3, device=gpu))
         with self.assertRaisesRegex(ValueError, "float64"):

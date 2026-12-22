@@ -1025,6 +1025,8 @@ inline constexpr Entry entries[] = {
      "Take the largest element along an axis and remove that axis. Ties share the derivative equally."},
     {"hotfish::tensor::amin", "",
      "Take the smallest element along an axis and remove that axis. Ties share the derivative equally."},
+    {"hotfish::tensor::beginExternalAccess", "",
+     "Hand a persistent tensor view to an external consumer. Access requires host-coherent or CUDA-shared storage. A CUDA stream handle queues the handoffs on that stream. Omit it to wait on the host."},
     {"hotfish::tensor::cast", "",
      "Convert to another tensor dtype. Floats convert to integers by truncation, saturating at the range limits, with NaN giving zero. Integer casts to uint8 keep the low eight bits. int32 and uint32 convert to each other by two's complement."},
     {"hotfish::tensor::compile", "",

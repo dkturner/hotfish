@@ -38,8 +38,9 @@ def from_torch(device, tensor):
     """Return a :class:`TensorView` that aliases a PyTorch CUDA tensor from :func:`cuda_memory_pool`.
 
     The view keeps the tensor alive and uses its shape and element strides. Programs that use the view
-    read and write the tensor's memory directly; order that work against PyTorch's streams yourself, for
-    example with ``torch.cuda.synchronize()`` before a Hotfish run and after it.
+    read and write the tensor's memory directly. Enqueue PyTorch work inside
+    ``with torch.cuda.stream(s), view.external_access(stream=s.cuda_stream):`` to order that stream
+    with Vulkan. Keep the view alive through its last asynchronous use.
     """
     import torch
 

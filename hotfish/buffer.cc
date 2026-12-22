@@ -105,7 +105,8 @@ static void handoffHostBuffer(IVulkanDevice& device, VkBuffer buffer) {
 }
 
 void _recordBufferHandoff(IVulkanDevice& device, VkCommandBuffer command, VkBuffer buffer,
-                          bool toExternal, bool cuda, VkCommandBufferUsageFlags flags) {
+                          bool toExternal, bool cuda, VkCommandBufferUsageFlags flags,
+                          size_t offset, VkDeviceSize size) {
     VkCommandBufferBeginInfo begin{
         .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, .flags = flags,
     };
@@ -123,7 +124,7 @@ void _recordBufferHandoff(IVulkanDevice& device, VkCommandBuffer command, VkBuff
         .dstAccessMask = toExternal ? externalAccess : gpuAccess,
         .srcQueueFamilyIndex = toExternal ? deviceFamily : externalFamily,
         .dstQueueFamilyIndex = toExternal ? externalFamily : deviceFamily,
-        .buffer = buffer, .offset = 0, .size = VK_WHOLE_SIZE,
+        .buffer = buffer, .offset = offset, .size = size,
     };
     vkCmdPipelineBarrier(command, toExternal ? gpuStage : externalStage, toExternal ? externalStage : gpuStage,
                          0, 0, nullptr, 1, &barrier, 0, nullptr);
@@ -250,7 +251,7 @@ public:
 
     hotfish::BufferUsage usage() const override { return bufferUsage; }
 
-    ExternalMemory beginExternalAccess(std::optional<std::uintptr_t> cudaStream) override {
+    ExternalMemory beginExternalAccess(std::optional<std::uintptr_t> cudaStream, size_t offset, size_t bytes) override {
         checkAccess();
         device->requireNoActiveFrame();
         if (cudaStream && !cuda)
@@ -261,7 +262,7 @@ public:
             throw std::logic_error("buffer is currently held for external tensor access");
         try {
             if (cuda)
-                return cuda->acquire(cudaStream);
+                return cuda->acquire(cudaStream, offset, bytes);
             handoffHostBuffer(*device, vkBuffer);
             return {pData, -1};
         } catch (...) {
@@ -275,11 +276,10 @@ public:
         if (!external)
             throw std::logic_error("buffer has no active external access");
         device->requireNoActiveFrame();
-        if (cuda) {
+        // A view can cover only part of the buffer. Keep the Vulkan access
+        // history so later uses still order against earlier reads and writes.
+        if (cuda)
             cuda->release();
-            // The acquire from CUDA already made this allocation visible to the Vulkan queue.
-            submittedAccess.clear();
-        }
         // Coherent host writes made before submission are made available by queue submission.
         external = false;
     }

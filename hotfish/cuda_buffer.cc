@@ -50,17 +50,17 @@ int cudaDeviceFor(VkPhysicalDevice physical) {
     throw std::runtime_error("no CUDA device matches the selected Vulkan device");
 }
 
-class LinuxCudaAllocation final : public CudaSharedAllocation {
+// A Vulkan release and CUDA wait open the scope; a CUDA signal and Vulkan acquire close it.
+class CudaBufferHandoff {
 public:
-    LinuxCudaAllocation(IVulkanDevice& device, const VkBufferCreateInfo& info)
-        : device(device), index(_cudaSharingDevice(device, info.usage)) {
-        getMemoryFd = reinterpret_cast<PFN_vkGetMemoryFdKHR>(vkGetDeviceProcAddr(device.vkDevice, "vkGetMemoryFdKHR"));
+    CudaBufferHandoff(IVulkanDevice& device, int index, VkBuffer buffer, size_t offset, VkDeviceSize size)
+        : device(device), index(index) {
         getSemaphoreFd = reinterpret_cast<PFN_vkGetSemaphoreFdKHR>(
             vkGetDeviceProcAddr(device.vkDevice, "vkGetSemaphoreFdKHR"));
+        if (!getSemaphoreFd)
+            throw std::runtime_error("stream handoff requires Vulkan external semaphore file descriptors");
         DeviceScope select(index);
         try {
-            createBuffer(info);
-            checkCuda(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking), "creating the CUDA handoff stream");
             makeSemaphore(vulkanReady, cudaWait);
             makeSemaphore(cudaReady, cudaSignal);
             const VkCommandBufferAllocateInfo allocation{
@@ -69,15 +69,16 @@ public:
             };
             guard_config("allocating CUDA handoff commands",
                          vkAllocateCommandBuffers(device.vkDevice, &allocation, handoffs.data()));
-            _recordBufferHandoff(device, handoffs[0], buffer, true, true, VK_COMMAND_BUFFER_USAGE_SIMULTANEOUS_USE_BIT);
-            _recordBufferHandoff(device, handoffs[1], buffer, false, true, VK_COMMAND_BUFFER_USAGE_SIMULTANEOUS_USE_BIT);
+            constexpr auto flags = VK_COMMAND_BUFFER_USAGE_SIMULTANEOUS_USE_BIT;
+            _recordBufferHandoff(device, handoffs[0], buffer, true, true, flags, offset, size);
+            _recordBufferHandoff(device, handoffs[1], buffer, false, true, flags, offset, size);
         } catch (...) {
             dispose();
             throw;
         }
     }
 
-    ~LinuxCudaAllocation() override {
+    ~CudaBufferHandoff() {
         int previous = -1;
         cudaGetDevice(&previous);
         cudaSetDevice(index);
@@ -86,8 +87,10 @@ public:
             cudaSetDevice(previous);
     }
 
-    IBuffer::ExternalMemory acquire(std::optional<std::uintptr_t> cudaStream) override {
+    void acquire(std::optional<std::uintptr_t> cudaStream) {
         DeviceScope select(index);
+        if (!cudaStream && !stream)
+            checkCuda(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking), "creating the CUDA handoff stream");
         const auto target = cudaStream ? reinterpret_cast<cudaStream_t>(*cudaStream) : stream;
         if (cudaStream) {
             unsigned flags;
@@ -102,10 +105,9 @@ public:
             lastHandoff->wait();
             checkCuda(cudaStreamSynchronize(stream), "acquiring the CUDA tensor on the host");
         }
-        return {data, index};
     }
 
-    void release() override {
+    void release() {
         DeviceScope select(index);
         if (!cudaSignaled) {
             // A blocking scope allows the consumer to use any CUDA stream.
@@ -124,15 +126,12 @@ public:
         activeStream.reset();
     }
 
-    bool externallyOwned() const noexcept override { return ownedByCuda; }
+    bool externallyOwned() const noexcept { return ownedByCuda; }
 
 private:
     IVulkanDevice& device;
     int index;
-    PFN_vkGetMemoryFdKHR getMemoryFd;
     PFN_vkGetSemaphoreFdKHR getSemaphoreFd;
-    cudaExternalMemory_t imported = nullptr;
-    void* data = nullptr;
     cudaStream_t stream = nullptr;
     VkSemaphore vulkanReady = VK_NULL_HANDLE, cudaReady = VK_NULL_HANDLE;
     cudaExternalSemaphore_t cudaWait = nullptr, cudaSignal = nullptr;
@@ -141,6 +140,80 @@ private:
     std::optional<std::uintptr_t> activeStream;
     bool ownedByCuda = false;
     bool cudaSignaled = false;
+
+    void makeSemaphore(VkSemaphore& semaphore, cudaExternalSemaphore_t& target) {
+        VkExportSemaphoreCreateInfo external{
+            .sType = VK_STRUCTURE_TYPE_EXPORT_SEMAPHORE_CREATE_INFO, .handleTypes = semaphoreHandle,
+        };
+        VkSemaphoreCreateInfo info{.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, .pNext = &external};
+        guard_config("creating an exportable Vulkan semaphore", vkCreateSemaphore(device.vkDevice, &info, nullptr, &semaphore));
+        VkSemaphoreGetFdInfoKHR request{
+            .sType = VK_STRUCTURE_TYPE_SEMAPHORE_GET_FD_INFO_KHR, .semaphore = semaphore, .handleType = semaphoreHandle,
+        };
+        cudaExternalSemaphoreHandleDesc handle{};
+        handle.type = cudaExternalSemaphoreHandleTypeOpaqueFd;
+        guard_config("exporting a Vulkan semaphore to CUDA", getSemaphoreFd(device.vkDevice, &request, &handle.handle.fd));
+        const auto result = cudaImportExternalSemaphore(&target, &handle);
+        if (result != cudaSuccess)
+            close(handle.handle.fd);
+        checkCuda(result, "importing a Vulkan semaphore into CUDA");
+    }
+
+    void dispose() noexcept {
+        if (lastHandoff) {
+            try { lastHandoff->wait(); } catch (...) {}
+        }
+        if (ownedByCuda) cudaDeviceSynchronize();
+        if (stream) cudaStreamSynchronize(stream);
+        if (cudaWait) cudaDestroyExternalSemaphore(cudaWait);
+        if (cudaSignal) cudaDestroyExternalSemaphore(cudaSignal);
+        if (stream) cudaStreamDestroy(stream);
+        if (vulkanReady) vkDestroySemaphore(device.vkDevice, vulkanReady, nullptr);
+        if (cudaReady) vkDestroySemaphore(device.vkDevice, cudaReady, nullptr);
+        if (handoffs[0])
+            vkFreeCommandBuffers(device.vkDevice, device.vkCommandPool(), handoffs.size(), handoffs.data());
+    }
+};
+
+class LinuxCudaAllocation final : public CudaSharedAllocation {
+public:
+    LinuxCudaAllocation(IVulkanDevice& device, const VkBufferCreateInfo& info)
+        : device(device), index(_cudaSharingDevice(device, info.usage)) {
+        getMemoryFd = reinterpret_cast<PFN_vkGetMemoryFdKHR>(vkGetDeviceProcAddr(device.vkDevice, "vkGetMemoryFdKHR"));
+        DeviceScope select(index);
+        try {
+            createBuffer(info);
+            handoff = std::make_unique<CudaBufferHandoff>(device, index, buffer, 0, VK_WHOLE_SIZE);
+        } catch (...) {
+            dispose();
+            throw;
+        }
+    }
+
+    ~LinuxCudaAllocation() override {
+        int previous = -1;
+        cudaGetDevice(&previous);
+        cudaSetDevice(index);
+        dispose();
+        if (previous >= 0)
+            cudaSetDevice(previous);
+    }
+
+    IBuffer::ExternalMemory acquire(std::optional<std::uintptr_t> stream, size_t, size_t) override {
+        handoff->acquire(stream);
+        return {data, index};
+    }
+
+    void release() override { handoff->release(); }
+    bool externallyOwned() const noexcept override { return handoff->externallyOwned(); }
+
+private:
+    IVulkanDevice& device;
+    int index;
+    PFN_vkGetMemoryFdKHR getMemoryFd;
+    cudaExternalMemory_t imported = nullptr;
+    void* data = nullptr;
+    std::unique_ptr<CudaBufferHandoff> handoff;
 
     void createBuffer(VkBufferCreateInfo info) {
         VkExternalMemoryBufferCreateInfo external{
@@ -190,39 +263,10 @@ private:
         checkCuda(cudaExternalMemoryGetMappedBuffer(&data, imported, &mapping), "mapping the shared CUDA buffer");
     }
 
-    void makeSemaphore(VkSemaphore& semaphore, cudaExternalSemaphore_t& target) {
-        VkExportSemaphoreCreateInfo external{
-            .sType = VK_STRUCTURE_TYPE_EXPORT_SEMAPHORE_CREATE_INFO, .handleTypes = semaphoreHandle,
-        };
-        VkSemaphoreCreateInfo info{.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, .pNext = &external};
-        guard_config("creating an exportable Vulkan semaphore", vkCreateSemaphore(device.vkDevice, &info, nullptr, &semaphore));
-        VkSemaphoreGetFdInfoKHR request{
-            .sType = VK_STRUCTURE_TYPE_SEMAPHORE_GET_FD_INFO_KHR, .semaphore = semaphore, .handleType = semaphoreHandle,
-        };
-        cudaExternalSemaphoreHandleDesc handle{};
-        handle.type = cudaExternalSemaphoreHandleTypeOpaqueFd;
-        guard_config("exporting a Vulkan semaphore to CUDA", getSemaphoreFd(device.vkDevice, &request, &handle.handle.fd));
-        const auto result = cudaImportExternalSemaphore(&target, &handle);
-        if (result != cudaSuccess)
-            close(handle.handle.fd);
-        checkCuda(result, "importing a Vulkan semaphore into CUDA");
-    }
-
     void dispose() noexcept {
-        if (lastHandoff) {
-            try { lastHandoff->wait(); } catch (...) {}
-        }
-        if (ownedByCuda) cudaDeviceSynchronize();
-        if (stream) cudaStreamSynchronize(stream);
-        if (cudaWait) cudaDestroyExternalSemaphore(cudaWait);
-        if (cudaSignal) cudaDestroyExternalSemaphore(cudaSignal);
-        if (stream) cudaStreamDestroy(stream);
+        handoff.reset();
         if (data) cudaFree(data);
         if (imported) cudaDestroyExternalMemory(imported);
-        if (vulkanReady) vkDestroySemaphore(device.vkDevice, vulkanReady, nullptr);
-        if (cudaReady) vkDestroySemaphore(device.vkDevice, cudaReady, nullptr);
-        if (handoffs[0])
-            vkFreeCommandBuffers(device.vkDevice, device.vkCommandPool(), handoffs.size(), handoffs.data());
         if (buffer) vkDestroyBuffer(device.vkDevice, buffer, nullptr);
         if (memory) vkFreeMemory(device.vkDevice, memory, nullptr);
     }
@@ -401,34 +445,29 @@ public:
 
     ~ImportedCudaAllocation() override { dispose(); }
 
-    IBuffer::ExternalMemory acquire(std::optional<std::uintptr_t> cudaStream) override {
-        guard_config("waiting for Vulkan before CUDA access", vkQueueWaitIdle(device.vkGraphicsQueue()));
-        activeStream = cudaStream;
-        owned = true;
+    IBuffer::ExternalMemory acquire(std::optional<std::uintptr_t> stream, size_t offset, size_t bytes) override {
+        // PyTorch can suballocate unrelated tensors from the same CUDA allocation.
+        if (!handoff || offset != handoffOffset || bytes != handoffBytes) {
+            handoff = std::make_unique<CudaBufferHandoff>(device, index, buffer, offset, bytes);
+            handoffOffset = offset;
+            handoffBytes = bytes;
+        }
+        handoff->acquire(stream);
         return {data, index};
     }
 
-    void release() override {
-        DeviceScope select(index);
-        if (activeStream)
-            checkCuda(cudaStreamSynchronize(reinterpret_cast<cudaStream_t>(*activeStream)),
-                      "completing CUDA work on imported memory");
-        else
-            checkCuda(cudaDeviceSynchronize(), "completing CUDA work on imported memory");
-        activeStream.reset();
-        owned = false;
-    }
-
-    bool externallyOwned() const noexcept override { return owned; }
+    void release() override { handoff->release(); }
+    bool externallyOwned() const noexcept override { return handoff && handoff->externallyOwned(); }
 
 private:
     IVulkanDevice& device;
     int index;
     void* data;
-    std::optional<std::uintptr_t> activeStream;
-    bool owned = false;
+    std::unique_ptr<CudaBufferHandoff> handoff;
+    size_t handoffOffset = 0, handoffBytes = 0;
 
     void dispose() noexcept {
+        handoff.reset();
         if (buffer) vkDestroyBuffer(device.vkDevice, buffer, nullptr);
         if (memory) vkFreeMemory(device.vkDevice, memory, nullptr);
         buffer = VK_NULL_HANDLE;

@@ -348,7 +348,7 @@ class HOTFISH_LOCAL IBuffer : public hotfish::Buffer, public IResourceOwner {
     virtual VkDeviceMemory deviceMemory() = 0;
     virtual char* hostPointer() = 0;
     virtual hotfish::BufferUsage usage() const = 0;
-    virtual ExternalMemory beginExternalAccess(std::optional<std::uintptr_t> cudaStream) = 0;
+    virtual ExternalMemory beginExternalAccess(std::optional<std::uintptr_t> cudaStream, size_t offset, size_t bytes) = 0;
     virtual void endExternalAccess() = 0;
 };
 
@@ -357,7 +357,7 @@ public:
     virtual ~CudaSharedAllocation() = default;
     VkBuffer buffer = VK_NULL_HANDLE;
     VkDeviceMemory memory = VK_NULL_HANDLE;
-    virtual IBuffer::ExternalMemory acquire(std::optional<std::uintptr_t> cudaStream) = 0;
+    virtual IBuffer::ExternalMemory acquire(std::optional<std::uintptr_t> cudaStream, size_t offset, size_t bytes) = 0;
     virtual void release() = 0;
     virtual bool externallyOwned() const noexcept = 0;
 };
@@ -367,7 +367,7 @@ std::unique_ptr<IBuffer> _newImportedBuffer(IVulkanDevice&, size_t, hotfish::Buf
                                             std::unique_ptr<CudaSharedAllocation>);
 int _cudaSharingDevice(const IVulkanDevice&, VkBufferUsageFlags);
 void _recordBufferHandoff(IVulkanDevice&, VkCommandBuffer, VkBuffer, bool toExternal, bool cuda,
-                          VkCommandBufferUsageFlags);
+                          VkCommandBufferUsageFlags, size_t offset = 0, VkDeviceSize size = VK_WHOLE_SIZE);
 std::shared_ptr<hotfish::ComputeSubmission> _submitBufferHandoff(IVulkanDevice&, VkCommandBuffer, bool toExternal,
                                                                  VkSemaphore = VK_NULL_HANDLE);
 
