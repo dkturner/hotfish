@@ -97,12 +97,17 @@ def main(argv=None):
         nargs="*",
         help="Conda env names or prefixes. If omitted, build for all envs.",
     )
+    parser.add_argument(
+        "--skip-repair",
+        action="store_true",
+        help="Save the raw wheel for local testing and skip Linux auditwheel setup and repair.",
+    )
     args = parser.parse_args(argv)
 
     WHEELHOUSE.mkdir(parents=True, exist_ok=True)
 
     envs = resolve_env_specs(args.env)
-    repair_linux = sys.platform == "linux" and platform.machine() == "x86_64"
+    repair_linux = not args.skip_repair and sys.platform == "linux" and platform.machine() == "x86_64"
 
     with TemporaryDirectory(dir=WHEELHOUSE, prefix=".build-") as directory:
         staging = Path(directory)
