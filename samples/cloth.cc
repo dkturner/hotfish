@@ -72,7 +72,7 @@ std::unique_ptr<TriangleMesh> makeMesh() {
 }
 
 struct Topology {
-    std::vector<std::array<uint32_t, 2>> springs;
+    std::vector<uint32_t> springSources, springNeighbours;
     std::vector<std::array<float, 3>> springProperties;
     std::vector<std::array<uint32_t, 3>> triangles;
     std::vector<std::array<uint32_t, 2>> corners;
@@ -98,8 +98,8 @@ struct Topology {
                     const std::array properties{(mesh.positions()[to] - mesh.positions()[from]).norm(),
                                                 spring.stiffness, spring.damping};
                     // Each directed spring contributes to one endpoint, so one scatter accumulates all forces.
-                    springs.push_back({from, to});
-                    springs.push_back({to, from});
+                    springSources.insert(springSources.end(), {from, to});
+                    springNeighbours.insert(springNeighbours.end(), {to, from});
                     springProperties.push_back(properties);
                     springProperties.push_back(properties);
                 }
@@ -126,14 +126,15 @@ tensor::Expr normalizedRows(const tensor::Expr& values) {
     return values / tensor::maximum(tensor::unsqueeze(tensor::norm(values, 1), 1), epsilon);
 }
 
-tensor::Program compileStep(ResourceGroup& resources, uint32_t vertices, uint32_t springs) {
+tensor::Program compileStep(ResourceGroup& resources, uint32_t vertices, const Topology& topology) {
+    const auto springs = static_cast<uint32_t>(topology.springSources.size());
     const auto x = tensor::input("position", {vertices, 3});
     const auto v = tensor::input("velocity", {vertices, 3});
-    const auto edges = tensor::input("springs", {springs, 2}, DType::uint32);
     const auto properties = tensor::input("springProperties", {springs, 3});
     const auto basis = tensor::input("basis", {3, 3});
     const auto up = tensor::select(basis, 0, 2);
-    const auto from = tensor::select(edges, 1, 0), to = tensor::select(edges, 1, 1);
+    const auto from = tensor::constant({springs}, topology.springSources);
+    const auto to = tensor::constant({springs}, topology.springNeighbours);
     const auto displacement = x[to] - x[from];
     const auto length = tensor::norm(displacement, 1);
     const auto direction = displacement / tensor::unsqueeze(tensor::maximum(length, epsilon), 1);
@@ -141,29 +142,29 @@ tensor::Program compileStep(ResourceGroup& resources, uint32_t vertices, uint32_
     const auto extension = length - tensor::select(properties, 1, 0);
     const auto springForce = extension * tensor::select(properties, 1, 1) +
                              relativeSpeed * tensor::select(properties, 1, 2);
-    const auto acceleration = tensor::scatter_sum(from, direction * tensor::unsqueeze(springForce, 1), vertices)
+    const auto contribution = tensor::materialize(direction * tensor::unsqueeze(springForce, 1));
+    const auto acceleration = tensor::scatter_sum(from, contribution, vertices)
                               - 9.81f * up - 1.5f * v;
 
     const auto dt = static_cast<float>(timeStep.count());
     const auto predicted = x + dt * (v + dt * acceleration);
-    return tensor::compile(resources, std::array{x, v, edges, properties, basis}, std::array{predicted});
+    return tensor::compile(resources, std::array{x, v, properties, basis}, std::array{predicted});
 }
 
 class Cloth {
 public:
     Cloth(ResourceGroup& resources, const TriangleMesh& mesh, const Topology& topology)
-        : vertexCount(mesh.numVertices()), springCount(topology.springs.size()), faceCount(topology.triangles.size()),
+        : vertexCount(mesh.numVertices()), springCount(topology.springSources.size()), faceCount(topology.triangles.size()),
           position(resources, {vertexCount, 3}), velocity(resources, {vertexCount, 3}),
           predicted(resources, {vertexCount, 3}),
           normal(resources, {vertexCount, 3}), faceNormal(resources, {faceCount, 3}),
-          springs(resources, {springCount, 2}, {}, DType::uint32), springProperties(resources, {springCount, 3}),
+          springProperties(resources, {springCount, 3}),
           triangles(resources, {faceCount, 3}, {}, DType::uint32),
           corners(resources, {3 * faceCount, 2}, {}, DType::uint32), basis(resources, {3, 3}),
-          integrate(compileStep(resources, vertexCount, springCount)) {
+          integrate(compileStep(resources, vertexCount, topology)) {
         static_assert(sizeof(Vec3f) == 3 * sizeof(float));
         position.view().region().buffer->setData(mesh.positions(), mesh.positions() + vertexCount);
         upload(velocity, std::vector<float>(3 * vertexCount, 0));
-        upload(springs, topology.springs);
         upload(springProperties, topology.springProperties);
         upload(triangles, topology.triangles);
         upload(corners, topology.corners);
@@ -209,8 +210,8 @@ public:
         if (!substeps)
             return;
         collision->prepare(frame.frameSlot(), poses, jointCount, clothBounds);
-        const std::array<tensor::Argument, 5> inputs{
-            position.view(), velocity.view(), springs.view(), springProperties.view(), basis.view(),
+        const std::array<tensor::Argument, 4> inputs{
+            position.view(), velocity.view(), springProperties.view(), basis.view(),
         };
         for (uint32_t substep = 1; substep <= substeps; ++substep) {
             integrate.record(frame, inputs, std::array{predicted.view()});
@@ -228,7 +229,7 @@ private:
 
     const uint32_t vertexCount, springCount, faceCount;
     tensor::Tensor position, velocity, predicted, normal, faceNormal;
-    tensor::Tensor springs, springProperties, triangles, corners, basis;
+    tensor::Tensor springProperties, triangles, corners, basis;
     tensor::Program integrate;
     tensor::Sequence shade;
     std::optional<cloth_demo::ClothCollision> collision;

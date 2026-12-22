@@ -85,6 +85,59 @@ std::vector<std::vector<float>> runFloat(Device& device, const Program& program,
 }
 
 void testAutodiff(Device& device) {
+    "fixed scatter values and adjoints match the reference on strided irregular shapes"_test = [&] {
+        const auto ids = tensor::constant({2, 5}, std::array<int32_t, 10>{2, 0, -1, 2, 4, 2, 0, 1, 9, 1});
+        const auto width = dim("components");
+        const auto edges = input("edges", {2, 5, width}), vertices = input("vertices", {5, width});
+        const auto scattered = scatter_sum(ids, edges, 5);
+        const auto scatterAdjoint = vjp(std::array{scattered}, std::array{edges}, std::array{vertices}).front();
+        const auto gatherAdjoint = vjp(std::array{vertices[ids]}, std::array{vertices}, std::array{edges}).front();
+        const auto forward = compile(device, std::array{edges}, std::array{scattered});
+        const auto backward = compile(device, std::array{edges, vertices}, std::array{scatterAdjoint, gatherAdjoint});
+        expect(forward.shaders().size() == 1_u);
+        for (uint32_t n : {1u, 3u, 7u}) {
+            Tensor backing(device, {20 * n}, shared), seeds(device, {5, n}, shared);
+            Tensor rows(device, {5, n}, shared), sources(device, {2, 5, n}, shared);
+            TensorView strided(backing.view().region(), {2, 5, n}, {10 * n, 2 * n, 2});
+            std::vector<float> data(10 * n), interleaved(20 * n, -99.f), cotangents(5 * n);
+            for (size_t i = 0; i < data.size(); ++i)
+                interleaved[2 * i] = data[i] = .125f * float(i) - 2.f;
+            std::iota(cotangents.begin(), cotangents.end(), -3.f);
+            upload(backing, std::span<const float>(interleaved));
+            upload(seeds, std::span<const float>(cotangents));
+            forward.run(device, std::array<Argument, 1>{strided}, std::array{rows.view()});
+            const auto values = forward.evaluate(std::array<HostArgument, 1>{std::span<const float>(data)});
+            expect(allNear(download<float>(rows), values[0]));
+            backward.run(device, std::array<Argument, 2>{strided, seeds.view()}, std::array{sources.view(), rows.view()});
+            const auto gradients = backward.evaluate(std::array<HostArgument, 2>{
+                std::span<const float>(data), std::span<const float>(cotangents)});
+            expect(allNear(download<float>(sources), gradients[0]));
+            expect(allNear(download<float>(rows), gradients[1]));
+        }
+    };
+
+    "batched controller product and both adjoints match the reference"_test = [&] {
+        const auto x = input("state", {2, 7, 5}), w = input("weights", {5, 3});
+        const auto y = matmul(x, w), seed = input("seed", y.shape());
+        const auto grads = vjp(std::array{y}, std::array{x, w}, std::array{seed});
+        const std::array outputs{y, grads[0], grads[1]};
+        const auto program = compile(device, std::array{x, w, seed}, outputs);
+        Tensor xt(device, x.shape(), shared), wt(device, w.shape(), shared), st(device, seed.shape(), shared);
+        auto values = [](Tensor& t) {
+            std::vector<float> data(t.view().region().byteSize / sizeof(float));
+            for (size_t i = 0; i < data.size(); ++i)
+                data[i] = .125f * float(i % 11) - .75f;
+            upload(t, std::span<const float>(data));
+            return data;
+        };
+        const auto xs = values(xt), ws = values(wt), seeds = values(st);
+        const auto cpu = program.evaluate(std::array<HostArgument, 3>{
+            std::span<const float>(xs), std::span<const float>(ws), std::span<const float>(seeds)});
+        const auto gpu = runFloat(device, program, std::array<Argument, 3>{xt.view(), wt.view(), st.view()}, outputs);
+        for (size_t i = 0; i < cpu.size(); ++i)
+            expect(allNear(gpu[i], cpu[i]));
+    };
+
     "reverse mode handles shared inputs, repeated indices and broadcasting"_test = [&] {
         const auto x = input("x", {3, 2}), divisor = parameter("divisor"), unused = input("unused", {3});
         const auto rows = tensor::constant({4}, std::array<uint32_t, 4>{0, 0, 2, 8});

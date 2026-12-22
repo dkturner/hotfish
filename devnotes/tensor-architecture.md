@@ -126,6 +126,32 @@ The semantics of conflicting writes must be explicit. Scatter operations should 
 
 The library should treat irregular and topology-dependent computation as a first-class concern, rather than an extension to dense matrix algebra.
 
+### Controller and cloth benchmarks
+
+The walking controller has a 32-unit hidden layer. We measured its float32 matrix product at the sample's default batch of 24 and at 4,096 rows. For cloth, we measured accumulation alone, then included the displacement, normalization, stiffness and damping calculations that produce each spring force. The 41 × 41 grid has 19,356 directed springs and at most 12 contributions per vertex.
+
+| Workload | GPU time (µs) | Dispatches | Writable temporary storage |
+| --- | ---: | ---: | ---: |
+| Controller, (24 × 32) @ (32 × 32) | 2.10 | 1 | 0 B |
+| Controller, (4,096 × 32) @ (32 × 32) | 3.89 | 1 | 0 B |
+| Cloth scatter, runtime indices | 17.01 | 3 | 20,172 B |
+| Cloth scatter, fixed indices | 2.37 | 1 | 0 B |
+| Cloth forces and scatter, runtime indices | 23.26 | 3 | 20,172 B |
+| Cloth forces and scatter, fixed indices | 6.76 | 2 | 232,272 B |
+
+The segmented kernel assigns one invocation to each output component. The compiler groups source indices by destination once and uploads an 80,688-byte read-only table for this mesh. Each column contains the next contribution to each vertex in original input order. Empty slots end the sum. A standalone scatter writes straight to its output. The force benchmark also stores three float32 force components per directed spring so expensive edge calculations run in parallel. When a larger expression consumes the reduction, as in the cloth integrator, its vertex result uses another 20,172 bytes. The table and the reported writable storage exclude user inputs and outputs.
+
+This path applies to literal indices, a fixed destination count, and contributions held in an input, a literal, or a materialized expression. Runtime topology, sparse destination ranges, and long or heavily padded segments use the atomic scatter. On this GPU the scatter was the larger cost, so the controller keeps its existing single-dispatch contraction.
+
+To reproduce the measurements, configure with `HOTFISH_BUILD_TESTS=ON` and run:
+
+```sh
+cmake --build build --target tensor_benchmark
+./build/tests/tensor_benchmark
+```
+
+The table reports one NVIDIA GeForce RTX 4090 run. Each value is the median of eleven GPU timestamp intervals following three warm-ups. Each interval covers 64 executions in one submission. The benchmark queues the work before releasing a timeline semaphore, excluding CPU recording and submission time. The reported storage counts tensor buffer payloads, independent of driver allocation granularity.
+
 ## 6. Computational Intermediate Representation
 
 Expressions should be translated into a typed, backend-independent intermediate representation.

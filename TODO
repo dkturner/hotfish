@@ -8,11 +8,10 @@
    native Wayland, X11, Windows, and macOS. Check that drawing resumes at the
    new size and that the next click, release, and drop each arrive once.
 
-2. **Tensor — optimize contractions and scatter from measured workloads.**
-   Benchmark a batched controller matrix product and the cloth spring-force
-   scatter separately. Record GPU time and temporary storage before choosing
-   a tiled contraction or a segmented reduction. Compare values and gradients
-   with the reference evaluator on small and irregular shapes.
+2. **Tensor — optimize contractions and scatter from measured workloads (complete).**
+   The fixed cloth topology uses a segmented spring-force reduction. Controller
+   contractions retain their existing kernel. See the GPU measurements and
+   storage costs in [the tensor architecture note](devnotes/tensor-architecture.md#controller-and-cloth-benchmarks).
 
 3. **SceneGraph — load glTF scenes that contain cameras.** A camera node
    currently aborts the whole import, even when the caller only wants a mesh.

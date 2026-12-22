@@ -1741,10 +1741,81 @@ struct Program::Impl {
         return slot;
     }
 
-    void emitScatterStages(Instruction& step) {
-        const auto storage = scratchType(step.type);
-        step.scratchSlot = addScratch(step.layout, storage, ComputeAccess::readWrite);
+    BufferRegion uploadWords(std::span<const uint32_t> words) {
+        const auto bytes = std::as_bytes(words);
+        auto* storage = resources->allocateBuffer(bytes.size(), BufferUsageFlag::Storage | BufferUsageFlag::Writable);
+        storage->setData(0, reinterpret_cast<const char*>(bytes.data()), bytes.size());
+        return {storage, 0, bytes.size()};
+    }
 
+    // Column k lists the kth contribution to each destination. Adjacent rows
+    // read adjacent entries, including when the original indices are unsorted.
+    std::vector<uint32_t> scatterSegments(const Instruction& indices, uint32_t rows) const {
+        if (indices.kind != Kind::literal || isDynamic(rows) || rows > indices.data->size())
+            return {};
+        std::vector<uint32_t> counts(rows);
+        for (auto row : *indices.data)
+            if (row < rows)
+                ++counts[row];
+        const auto width = std::ranges::max(counts);
+        const uint64_t words = uint64_t(width) * rows;
+        // Long or mostly empty padded rows cost more than the atomic path.
+        if (!width || width > workgroupSize || words > 2 * uint64_t(indices.data->size()) || words >= firstDynamicExtent)
+            return {};
+        if (auto* device = dynamic_cast<IVulkanDevice*>(resources->ownerDevice());
+            device && words * sizeof(uint32_t) > device->vkDeviceProperties()->limits.maxStorageBufferRange)
+            return {};
+        std::vector<uint32_t> table(words, UINT32_MAX);
+        std::ranges::fill(counts, 0u);
+        for (uint32_t i = 0; i < indices.data->size(); ++i) {
+            const auto row = (*indices.data)[i];
+            if (row < rows)
+                table[counts[row]++ * rows + row] = i;
+        }
+        return table;
+    }
+
+    bool emitSegmentedScatter(Instruction& step, std::span<const uint32_t> segments) {
+        const auto storage = scratchType(step.type);
+        const auto slot = inputBuffers + outputs.size() + scratch.size();
+        scratch.push_back({Layout({uint32_t(segments.size())}), sizeof(uint32_t), uploadWords(segments)});
+        ShaderEmitter reduce(*this);
+        ShaderEmitter::Scope scope{"    "};
+        const auto table = reduce.buffer(slot, DType::uint32, ComputeAccess::read);
+        const auto width = reduce.stride(step.layout, 0);
+        reduce.line(scope, "uint row = i / " + width + ";");
+        reduce.line(scope, std::string(computeType(step.type)) + " acc = " + zero(step.type) + ";");
+        const auto rows = step.layout.shape.front();
+        reduce.line(scope, "for (uint k = 0u; k < " + literal(segments.size() / rows) + "; ++k) {");
+        auto inner = scope.nested();
+        reduce.line(inner, "uint sourceRow = " + table + "[k * " + literal(rows) + " + row];");
+        reduce.line(inner, "if (sourceRow == 0xffffffffu) break;");
+        reduce.line(inner, "uint source = sourceRow * " + width + " + i % " + width + ";");
+        const auto value = reduce.emit(step.b, "source", inner);
+        reduce.line(inner, "acc += " + value + ";");
+        reduce.line(scope, "}");
+        const bool final = outputs.size() == 1 && &step == &instructions[outputs.front()];
+        step.scratchSlot = final ? inputBuffers : addScratch(step.layout, storage, ComputeAccess::write);
+        const auto type = final ? step.type : storage;
+        reduce.line(scope, reduce.buffer(step.scratchSlot, type, ComputeAccess::write) +
+                           "[i] = " + reduce.toStorage(type, "acc") + ";");
+        stages.push_back(reduce.finish(step.layout));
+        return final;
+    }
+
+    // Returns true when the reduction has written the program's sole output directly.
+    bool emitScatterStages(Instruction& step) {
+        const auto storage = scratchType(step.type);
+        const auto values = instructions[step.b].kind;
+        // Stored values make each iteration a load. An unmaterialized expression
+        // keeps the existing parallel evaluation over source elements.
+        const bool stored = values == Kind::input || values == Kind::materialize || values == Kind::literal;
+        const auto segments = stored ? scatterSegments(instructions[step.a], step.layout.shape.front())
+                                     : std::vector<uint32_t>{};
+        if (!segments.empty())
+            return emitSegmentedScatter(step, segments);
+
+        step.scratchSlot = addScratch(step.layout, storage, ComputeAccess::readWrite);
         ShaderEmitter clear(*this);
         auto cleared = clear.buffer(step.scratchSlot, DType::uint32, ComputeAccess::write);
         clear.line({"    "}, cleared + "[i] = 0u;");
@@ -1773,6 +1844,7 @@ struct Program::Impl {
                                 target + ", " + value + ");");
         }
         stages.push_back(scatter.finish(instructions[step.b].layout));
+        return false;
     }
 
     // The components of an expression made by stack(), in order: a sum of inserts that fill each index of
@@ -1806,29 +1878,7 @@ struct Program::Impl {
         return components;
     }
 
-    void emitStages(ResourceGroup& owner) {
-        resources = owner.addResourceGroup();
-        for (auto& step : instructions) {
-            if (step.kind == Kind::literal) {
-                const auto bytes = std::as_bytes(std::span(*step.data));
-                auto* storage = resources->allocateBuffer(bytes.size(), BufferUsageFlag::Storage | BufferUsageFlag::Writable);
-                storage->setData(0, reinterpret_cast<const char*>(bytes.data()), bytes.size());
-                step.scratchSlot = inputBuffers + outputs.size() + scratch.size();
-                scratch.push_back({step.layout, sizeof(uint32_t), {storage, 0, bytes.size()}});
-            } else if (step.kind == Kind::scatterSum) {
-                emitScatterStages(step);
-            } else if (step.kind == Kind::materialize) {
-                const auto storage = scratchType(step.type);
-                step.scratchSlot = addScratch(step.layout, storage, ComputeAccess::write);
-                ShaderEmitter emitter(*this);
-                ShaderEmitter::Scope scope{"    "};
-                const auto value = emitter.emit(step.a, "i", scope);
-                const auto target = emitter.buffer(step.scratchSlot, storage, ComputeAccess::write);
-                emitter.line(scope, target + "[i] = " + value + ";");
-                stages.push_back(emitter.finish(step.layout));
-            }
-        }
-
+    void emitOutputStages() {
         // Outputs with equal domains share a dispatch and the values emitted in its main block. An output
         // made by stack() is written a row at a time, so that its components share the work they have in
         // common: its domain is the shape of one component.
@@ -1867,7 +1917,42 @@ struct Program::Impl {
             }
             stages.push_back(emitter.finish(domain(group.front())));
         }
+    }
+
+    void emitStages(ResourceGroup& owner) {
+        resources = owner.addResourceGroup();
+        // A literal used only to build the segment table needs no device allocation.
+        std::map<size_t, const std::vector<uint32_t>*> literals;
+        const size_t firstScratch = inputBuffers + outputs.size();
+        bool outputWritten = false;
+        for (auto& step : instructions) {
+            if (step.kind == Kind::literal) {
+                step.scratchSlot = firstScratch + scratch.size();
+                scratch.push_back({step.layout, sizeof(uint32_t)});
+                literals.emplace(step.scratchSlot, step.data.get());
+            } else if (step.kind == Kind::scatterSum) {
+                outputWritten = emitScatterStages(step);
+            } else if (step.kind == Kind::materialize) {
+                const auto storage = scratchType(step.type);
+                step.scratchSlot = addScratch(step.layout, storage, ComputeAccess::write);
+                ShaderEmitter emitter(*this);
+                ShaderEmitter::Scope scope{"    "};
+                const auto value = emitter.emit(step.a, "i", scope);
+                const auto target = emitter.buffer(step.scratchSlot, storage, ComputeAccess::write);
+                emitter.line(scope, target + "[i] = " + value + ";");
+                stages.push_back(emitter.finish(step.layout));
+            }
+        }
+
+        if (!outputWritten)
+            emitOutputStages();
         for (auto& stage : stages) {
+            for (const auto& binding : stage.bindings) {
+                if (auto literal = literals.find(binding.slot); literal != literals.end()) {
+                    scratch[binding.slot - firstScratch].region = uploadWords(*literal->second);
+                    literals.erase(literal);
+                }
+            }
             auto shader = Shader::compile(stage.source, ShaderType::compute);
             stage.pipeline = resources->addComputePipeline(
                 shader, stage.bindings.size(), stage.pushWords.size() * sizeof(uint32_t));

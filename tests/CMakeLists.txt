@@ -19,6 +19,10 @@ set(test_LIST
 
 enable_testing()
 
+# Opt-in GPU measurements, independent of the correctness suite.
+add_executable(tensor_benchmark EXCLUDE_FROM_ALL tensor_benchmark.cc)
+target_link_libraries(tensor_benchmark PRIVATE hotfish glfw Vulkan::Vulkan GPUOpen::VulkanMemoryAllocator)
+
 foreach(TEST IN LISTS test_LIST)
     add_executable(${TEST}_tests ${TEST}_tests.cc)
     target_include_directories(${TEST}_tests PRIVATE ${PROJECT_SOURCE_DIR}/../include)
