@@ -253,7 +253,9 @@ In `cloth_ogc.py`, use `--stage fold` to see cloth-on-cloth friction and floor s
 
 Every push and pull request runs the Linux source tests with software Vulkan and builds the documentation. Both use the same CMake build and Python bindings. The workflow checks the generated docstrings and sample archives, builds the C++ and Python references, and publishes the site after a successful run on `main`. [Linux source tests and documentation](.github/workflows/tests.yml)
 
-Pushing a version tag such as `v1.3.1` starts the distribution workflow. You can also run it manually against a release tag. It verifies that the tag matches the CMake version before starting the Linux, macOS, and Windows wheel builds. It installs the repaired Linux wheels into clean environments and runs headless and windowed tests, including render-to-tensor and the downloaded showcase. It also builds a separate C++ consumer against the packaged SDK and checks the result of a Vulkan tensor dispatch.
+Pushing a Git tag such as `v1.3.2` or publishing a GitHub Release for a `v*` tag starts the distribution workflow. Pushing the tag and later publishing the release can start two builds. To build a branch manually, open **Actions → Build and test release wheels and SDK → Run workflow** and select the branch. Branch builds use the CMake package version. Tagged builds also verify that the tag matches that version before starting the Linux, macOS, and Windows jobs.
+
+The workflow installs the repaired Linux wheels into clean environments and runs headless and windowed tests, including render-to-tensor and the downloaded showcase. It also builds a separate C++ consumer against the packaged SDK and checks the result of a Vulkan tensor dispatch.
 
 To repeat the checks on Linux, use an existing CMake build with tests and samples enabled, an installed wheel in a clean virtual environment, and Vulkan validation layers. Install `packaging` in the Python environment used for the version command. `--tag` can verify an intended release tag before pushing it.
 
