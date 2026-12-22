@@ -444,8 +444,8 @@ enum class PrimitiveTopology : uint32_t {
 struct VertexLayout {
     int location;         ///< Shader input location number
     size_t byteOffset;    ///< Byte offset within the binding structure
-    size_t elementCount;  ///< Number of elements in the attribute (e.g. 3 for vec3)
-    DType dtype;          ///< Data type of each element (e.g. float for vec3)
+    size_t elementCount;  ///< Number of elements in the attribute (e.g. 3 for vec3).
+    DType dtype;          ///< Data type of each element (e.g. float for vec3).
 };
 
 /// @brief Flags indicating how a buffer will be used
@@ -1224,7 +1224,7 @@ inline WindowCreateFlags operator & (WindowCreateFlags a, WindowCreateFlags b) {
     return static_cast<WindowCreateFlags>(static_cast<int>(a) & static_cast<int>(b));
 }
 
-/// @brief A size in screen-space (pixels)
+/// @brief A size in screen-space (pixels).
 struct Size2D {
     int width;   ///< Width in pixels
     int height;  ///< Height in pixels
@@ -1236,7 +1236,7 @@ struct Size2D {
     inline bool operator != (const Size2D& other) const { return !(*this == other); }
 };
 
-/// @brief A window coordinate in screen space (pixels)
+/// @brief A window coordinate in screen space (pixels).
 struct WindowCoordinate {
     double x;  ///< X coordinate in pixels
     double y;  ///< Y coordinate in pixels

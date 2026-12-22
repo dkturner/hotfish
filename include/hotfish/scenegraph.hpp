@@ -1079,7 +1079,7 @@ public:
     ViewSettings viewSettings;
     /// Lighting strategy for render graphs created from this scene.
     ShadowMode shadowMode = ShadowMode::automatic;
-    /// @brief Scene root nodes (collection of scene graphs)
+    /// @brief Scene root nodes (collection of scene graphs).
     RootNodesView nodes;
     /// @brief All nodes in the scene
     CollectionView<std::vector<SceneNode*>> all;
@@ -1665,14 +1665,14 @@ public:
         return this;
     }
 
-    /// @brief Rotate about an axis with angle `w`
+    /// @brief Rotate about an axis with angle `w`.
     Transform* rotate(float x, float y, float z, float w) {
         auto R = linalg::rotationFromQuaternion(x, y, z, w);
         multiply(R);
         return this;
     }
 
-    /// @brief Translate by `(x, y, z)`
+    /// @brief Translate by `(x, y, z)`.
     Transform* translate(float x, float y, float z) {
         for (int j = 0; j < 4; ++ j) {
             m_matrix[j][0] += m_matrix[j][3] * x;
@@ -1683,7 +1683,7 @@ public:
         return this;
     }
 
-    /// @brief Scale by `(x, y, z)`
+    /// @brief Scale by `(x, y, z)`.
     Transform* scale(float x, float y, float z) {
         for (int j = 0; j < 4; ++j) {
             m_matrix[j][0] *= x;
@@ -1694,7 +1694,7 @@ public:
         return this;
     }
 
-    /// @brief Scale all coordinates by `s`
+    /// @brief Scale all coordinates by `s`.
     inline Transform* scale(float s) { return scale(s, s, s); }
 
 protected:
@@ -1762,7 +1762,7 @@ protected:
 /// target of another render pass, that render graphs sample as it is when each frame draws.
 class Texture : public SceneNode {
 public:
-    /// @brief Gets the resource id for this texture (forces load to memory)
+    /// @brief Gets the resource id for this texture (forces load to memory).
     /// @throws `std::logic_error` if the texture samples a GPU image
     resource_t imageResource() const {
         if (m_image)

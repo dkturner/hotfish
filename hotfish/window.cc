@@ -3,6 +3,7 @@
 
 #define HOTFISH_SAUCE
 #include "common.hpp"
+#include <hotfish/displays.hpp>
 #include "debug.hpp"
 #include "platform_file_drag.hpp"
 #include <cstring>
@@ -656,6 +657,8 @@ public:
     VkQueue vkPresentQueue() override { return presentQueue; }
     VkPhysicalDeviceProperties* vkDeviceProperties() override { return &deviceProperties; }
     VkFormat preferredDepthFormat() override { return depthFormat; }
+
+    GLFWwindow* glfwWindow() const { return window; }
 
     virtual hotfish::Size2D windowSize() override {
         hotfish::Size2D size;
@@ -1346,6 +1349,69 @@ CudaSharingInfo Device::cudaSharing() const {
     } catch (const std::runtime_error& error) {
         return {std::nullopt, error.what()};
     }
+}
+
+std::vector<WindowDisplay> windowDisplays(Window& window) {
+    auto* native = dynamic_cast<VulkanWindow&>(window).glfwWindow();
+    auto* current = glfwGetWindowMonitor(native);
+    const bool locate = !current && glfwGetPlatform() != GLFW_PLATFORM_WAYLAND;
+    int x{}, y{}, width{}, height{};
+    if (locate) {
+        glfwGetWindowPos(native, &x, &y);
+        glfwGetWindowSize(native, &width, &height);
+    }
+    int count{};
+    auto monitors = glfwGetMonitors(&count);
+    std::vector<WindowDisplay> result;
+    int64_t bestArea = 0;
+    for (int i = 0; i < count; ++i) {
+        auto* monitor = monitors[i];
+        const auto* mode = glfwGetVideoMode(monitor);
+        if (!mode) continue;
+        if (locate) {
+            int mx, my;
+            glfwGetMonitorPos(monitor, &mx, &my);
+            const int w = std::max(0, std::min(x + width, mx + mode->width) - std::max(x, mx));
+            const int h = std::max(0, std::min(y + height, my + mode->height) - std::max(y, my));
+            const auto area = int64_t(w) * h;
+            if (area > bestArea) {
+                current = monitor;
+                bestArea = area;
+            }
+        }
+        const char* name = glfwGetMonitorName(monitor);
+        result.push_back({reinterpret_cast<std::uintptr_t>(monitor), name ? name : "Monitor",
+                          {mode->width, mode->height}, false});
+    }
+    for (auto& display : result)
+        display.current = display.id == reinterpret_cast<std::uintptr_t>(current);
+    return result;
+}
+
+bool moveToDisplay(Window& window, std::uintptr_t id) {
+    auto* native = dynamic_cast<VulkanWindow&>(window).glfwWindow();
+    int count{};
+    auto monitors = glfwGetMonitors(&count);
+    for (int i = 0; i < count; ++i) {
+        auto* target = monitors[i];
+        if (reinterpret_cast<std::uintptr_t>(target) != id) continue;
+        auto* current = glfwGetWindowMonitor(native);
+        if (current == target) return true;
+        glfwGetError(nullptr);
+        if (current || glfwGetPlatform() == GLFW_PLATFORM_WAYLAND) {
+            const auto* mode = glfwGetVideoMode(target);
+            if (!mode) return false;
+            glfwSetWindowMonitor(native, target, 0, 0, mode->width, mode->height, mode->refreshRate);
+        } else {
+            int x, y, width, height, windowWidth, windowHeight;
+            glfwGetMonitorWorkarea(target, &x, &y, &width, &height);
+            glfwGetWindowSize(native, &windowWidth, &windowHeight);
+            glfwSetWindowPos(native, x + std::max(0, (width - windowWidth) / 2),
+                                     y + std::max(0, (height - windowHeight) / 2));
+        }
+        return glfwGetError(nullptr) == GLFW_NO_ERROR;
+    }
+    return false;
 }
 
 std::unique_ptr<Window> Window::create(WindowCreateFlags flags, std::string_view title, int width, int height) {
