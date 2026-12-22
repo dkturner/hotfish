@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<!-- Copyright (c) 2026 David Turner
+     SPDX-License-Identifier: Apache-2.0 -->
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>GPU cloth simulation in Python | Hotfish</title>
+    <meta name="description" content="Drop a spring-connected sheet onto a moving sphere and compare it with a floor-only simulation using the Hotfish Python cloth example.">
+    <link rel="canonical" href="https://dkturner.github.io/hotfish/guides/python-gpu-cloth-simulation.html">
+    <link rel="stylesheet" href="../hotfish.css">
+</head>
+<body>
+    <a class="skip-link" href="#main">Skip to content</a>
+    <header class="site-header">
+        <div class="site-header-inner">
+            <a class="brand" href="../index.html">Hotfish</a>
+            <nav class="site-nav" aria-label="Main navigation">
+                <a href="../index.html#guides">Topic guides</a>
+                <a href="../index.html#documentation">Documentation</a>
+                <a href="https://github.com/dkturner/hotfish">GitHub</a>
+            </nav>
+        </div>
+    </header>
+    <main id="main" class="guide section container">
+        <article>
+            <h1>GPU cloth simulation in Python</h1>
+            <p>Start with a square grid. Horizontal and vertical springs resist stretching, diagonal springs resist shearing, and springs spanning two vertices resist bending. The Python example compiles the spring update into a Vulkan tensor program, then uses a collision pass to correct the predicted positions.</p>
+            <h2>Compare two drops</h2>
+            <p>Install Hotfish on a machine with a Vulkan display, extract the <a href="../tutorial/hotfish-cloth.zip">cloth example and shaders</a>, and run these commands from that folder. Each run ends after 120 frames.</p>
+            <pre tabindex="0"><code class="language-sh">python cloth.py --stage fall --frames 120
+python cloth.py --stage drape --frames 120</code></pre>
+            <p>The first sheet falls to the floor. The second meets a moving sphere, so vertices near the point of contact stop falling before the edges do. Both runs use the same spring model.</p>
+            <h2>From spring forces to the mesh</h2>
+            <p>In <code>make_step</code>, each directed spring contributes a force to its source vertex. The rows of <code>x</code> and <code>v</code> hold vertex positions and velocities. The following expressions sum the contributions and predict the next position.</p>
+            <pre tabindex="0"><code class="language-python">acceleration = tensor.scatter_sum(source, direction * force[:, None], size=vertex_count)
+acceleration = acceleration - 9.81 * basis[2] - 1.5 * v
+predicted = x + DT * (v + DT * acceleration)</code></pre>
+            <p>The solver uses a fixed step of 1/480 second. After the collision pass it updates the surface normals and draws from the resulting vertex buffers. Follow the <a href="../tutorial/#cloth-contact">forces and contact lesson</a> to see how the spring and collision passes fit into a frame.</p>
+            <nav aria-label="Related guides">
+                <h2>Related guides</h2>
+                <ul>
+                    <li><a href="python-vulkan-graphics.html">Building interactive Vulkan applications in Python</a></li>
+                </ul>
+            </nav>
+        </article>
+    </main>
+    <footer class="site-footer">
+        <div class="site-footer-inner"><p>Hotfish is open source under the Apache 2.0 license.</p></div>
+    </footer>
+</body>
+</html>

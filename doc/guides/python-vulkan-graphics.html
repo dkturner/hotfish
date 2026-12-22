@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<!-- Copyright (c) 2026 David Turner
+     SPDX-License-Identifier: Apache-2.0 -->
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Building interactive Vulkan applications in Python | Hotfish</title>
+    <meta name="description" content="Open a Hotfish window, load a 3D mesh, and orbit it with the mouse using a short Python render loop.">
+    <link rel="canonical" href="https://dkturner.github.io/hotfish/guides/python-vulkan-graphics.html">
+    <link rel="stylesheet" href="../hotfish.css">
+</head>
+<body>
+    <a class="skip-link" href="#main">Skip to content</a>
+    <header class="site-header">
+        <div class="site-header-inner">
+            <a class="brand" href="../index.html">Hotfish</a>
+            <nav class="site-nav" aria-label="Main navigation">
+                <a href="../index.html#guides">Topic guides</a>
+                <a href="../index.html#documentation">Documentation</a>
+                <a href="https://github.com/dkturner/hotfish">GitHub</a>
+            </nav>
+        </div>
+    </header>
+    <main id="main" class="guide section container">
+        <article>
+            <h1>Building interactive Vulkan applications in Python</h1>
+            <p>A model viewer needs a window, a camera, and a mesh that can be drawn repeatedly. Build the scene once. Each frame, poll input, update the camera, and record a draw. Leaving <code>DrawScope</code> submits the frame and presents it.</p>
+            <h2>Orbit the teapot</h2>
+            <p>Install Hotfish and save this script next to <code>teapot.obj</code> in the extracted <a href="../tutorial/hotfish-tutorial.zip">tutorial archive</a>. Run it with a Vulkan-capable display. Drag with the middle mouse button to orbit and scroll to zoom.</p>
+            <pre tabindex="0"><code class="language-python">from pathlib import Path
+from hotfish import direct, pyscene
+
+window = direct.Window(title="Teapot viewer", width=800, height=600)
+scene = pyscene.Scene()
+model = scene.load_wavefront_obj(Path(__file__).with_name("teapot.obj"))
+graph, teapot = scene.create_drawables(window, [model])
+graph.camera((0, -49, 24), (0, 0, 0))
+orbit = pyscene.OrbitControl(graph, (49**2 + 24**2)**0.5)
+
+while not window.should_close():
+    window.poll_events()
+    orbit.update()
+    with direct.DrawScope(window) as frame:
+        teapot.draw(frame)
+window.wait_idle()</code></pre>
+            <p>To add a pause button or a status panel, the <a href="../tutorial/#canvas-events">Canvas events lesson</a> shows how to handle a button press in the same frame loop.</p>
+            <nav aria-label="Related guides">
+                <h2>Related guides</h2>
+                <ul>
+                    <li><a href="pytorch-3d-rendering.html">Real-time 3D rendering with PyTorch</a></li>
+                    <li><a href="hotfish-cpp.html">Getting started with Hotfish in C++20</a></li>
+                </ul>
+            </nav>
+        </article>
+    </main>
+    <footer class="site-footer">
+        <div class="site-footer-inner"><p>Hotfish is open source under the Apache 2.0 license.</p></div>
+    </footer>
+</body>
+</html>

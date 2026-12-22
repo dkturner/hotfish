@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<!-- Copyright (c) 2026 David Turner
+     SPDX-License-Identifier: Apache-2.0 -->
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Visualizing reinforcement learning agents in real time | Hotfish</title>
+    <meta name="description" content="Watch a walking policy train in PyTorch and replay its best checkpoint on a skinned character in a live Hotfish window.">
+    <link rel="canonical" href="https://dkturner.github.io/hotfish/guides/reinforcement-learning-visualization.html">
+    <link rel="stylesheet" href="../hotfish.css">
+</head>
+<body>
+    <a class="skip-link" href="#main">Skip to content</a>
+    <header class="site-header">
+        <div class="site-header-inner">
+            <a class="brand" href="../index.html">Hotfish</a>
+            <nav class="site-nav" aria-label="Main navigation">
+                <a href="../index.html#guides">Topic guides</a>
+                <a href="../index.html#documentation">Documentation</a>
+                <a href="https://github.com/dkturner/hotfish">GitHub</a>
+            </nav>
+        </div>
+    </header>
+    <main id="main" class="guide section container">
+        <article>
+            <h1>Visualizing reinforcement learning agents in real time</h1>
+            <p>A reward curve tells you how a walking policy scores. Watching its hips, knees, and feet tells you whether it takes a step, shuffles, or falls. The walking demo runs training in a background process while a Hotfish viewer replays a saved policy and displays travel distance, muscle activation, and training progress.</p>
+            <h2>Watch a training run</h2>
+            <p>Run this from the root of a Hotfish source checkout using a Python environment with Hotfish installed. The checkout supplies the Blender character and the viewer’s HUD. MuJoCo simulates contact and the CPU runs policy inference. Vulkan draws the character.</p>
+            <pre tabindex="0"><code class="language-sh">python -m pip install "mujoco&gt;=3.3,&lt;4" torch
+python samples/learn_to_walk/demo.py --seed 1002</code></pre>
+            <p>The viewer waits for the first checkpoint. Each replay keeps one policy fixed and picks up the latest best checkpoint at the start of the next replay. A new training update therefore cannot change the agent halfway through a step.</p>
+            <h2>Turn a simulation step into a pose</h2>
+            <p>The viewer advances the replay in fixed simulation steps using the elapsed wall time. It maps MuJoCo joint coordinates onto Blender bones, then records the rig update before drawing the figure. Here is the pose-and-draw part of one frame.</p>
+            <pre tabindex="0"><code class="language-python">replay.advance(now - previous)
+character.pose(replay.env.data.qpos)
+y = -replay.env.distance
+transform = ((1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, y, 0, 1))
+with direct.DrawScope(window) as frame:
+    character.record(frame)
+    figure.draw(frame, transform)</code></pre>
+            <p>The <a href="https://github.com/dkturner/hotfish/tree/main/samples/learn_to_walk">walking sample</a> also includes a standalone checkpoint viewer. Use the same replay seed when comparing policies to give them the same starting perturbation.</p>
+            <nav aria-label="Related guides">
+                <h2>Related guides</h2>
+                <ul>
+                    <li><a href="python-vulkan-graphics.html">Building interactive Vulkan applications in Python</a></li>
+                    <li><a href="pytorch-3d-rendering.html">Real-time 3D rendering with PyTorch</a></li>
+                </ul>
+            </nav>
+        </article>
+    </main>
+    <footer class="site-footer">
+        <div class="site-footer-inner"><p>Hotfish is open source under the Apache 2.0 license.</p></div>
+    </footer>
+</body>
+</html>

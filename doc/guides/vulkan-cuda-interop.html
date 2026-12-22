@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<!-- Copyright (c) 2026 David Turner
+     SPDX-License-Identifier: Apache-2.0 -->
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Zero-copy GPU visualization with Vulkan and CUDA | Hotfish</title>
+    <meta name="description" content="Write a height field with a CUDA kernel and shade it in Vulkan from the same buffer region. Use a timeline semaphore to hand the region back safely.">
+    <link rel="canonical" href="https://dkturner.github.io/hotfish/guides/vulkan-cuda-interop.html">
+    <link rel="stylesheet" href="../hotfish.css">
+</head>
+<body>
+    <a class="skip-link" href="#main">Skip to content</a>
+    <header class="site-header">
+        <div class="site-header-inner">
+            <a class="brand" href="../index.html">Hotfish</a>
+            <nav class="site-nav" aria-label="Main navigation">
+                <a href="../index.html#guides">Topic guides</a>
+                <a href="../index.html#documentation">Documentation</a>
+                <a href="https://github.com/dkturner/hotfish">GitHub</a>
+            </nav>
+        </div>
+    </header>
+    <main id="main" class="guide section container">
+        <article>
+            <h1>Zero-copy GPU visualization with Vulkan and CUDA</h1>
+            <p>The <a href="https://github.com/dkturner/hotfish/blob/main/samples/cuda_interop.cu">CUDA height-field sample</a> draws a rippling surface. CUDA writes one float per grid point. A Vulkan fragment shader reads neighboring heights from that allocation to calculate the surface normal and lighting. The height field stays on the GPU between updates and draws.</p>
+            <h2>Hand one region back to CUDA</h2>
+            <p>At startup the sample maps a Hotfish triple buffer with <code>cuda-&gt;mapBuffer(buf)</code> and binds the same buffer to a Vulkan descriptor set. The producer and renderer take turns using each region. This excerpt refreshes a region after the draw has queued its signal.</p>
+            <pre tabindex="0"><code class="language-cpp">cuda-&gt;queueWait(region-&gt;semaphore, region-&gt;value, cudaStream);
+float* heights = cudaBuf + region-&gt;offset / sizeof(float);
+cudaDraw&lt;&lt;&lt;blocks, threads, 0, cudaStream&gt;&gt;&gt;(
+    noiseRe, noiseIm, heights, bufferWidth, bufferHeight, time);
+cuda-&gt;queueSignal(region-&gt;semaphore, ++region-&gt;value, cudaStream);</code></pre>
+            <p>The byte offset is converted to a float offset before calling the kernel. On the next draw of that region, Vulkan waits for the new semaphore value and binds the descriptor at <code>region-&gt;offset</code>. This lets the renderer use one region while CUDA prepares another.</p>
+            <h2>Run the height field</h2>
+            <p>From a Linux source checkout with the Hotfish build dependencies, an NVIDIA GPU, the CUDA toolkit, and its compiler installed, build and run the sample.</p>
+            <pre tabindex="0"><code class="language-sh">cmake -S . -B build-cuda -DHOTFISH_ENABLE_CUDA=ON -DHOTFISH_BUILD_SAMPLES=ON
+cmake --build build-cuda --target cuda_interop
+./build-cuda/samples/cuda_interop</code></pre>
+            <nav aria-label="Related guides">
+                <h2>Related guides</h2>
+                <ul>
+                    <li><a href="dlpack-gpu-visualization.html">Sharing GPU tensors with DLPack</a></li>
+                    <li><a href="pytorch-3d-rendering.html">Real-time 3D rendering with PyTorch</a></li>
+                </ul>
+            </nav>
+        </article>
+    </main>
+    <footer class="site-footer">
+        <div class="site-footer-inner"><p>Hotfish is open source under the Apache 2.0 license.</p></div>
+    </footer>
+</body>
+</html>

@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<!-- Copyright (c) 2026 David Turner
+     SPDX-License-Identifier: Apache-2.0 -->
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Sharing GPU tensors with DLPack | Hotfish</title>
+    <meta name="description" content="Use PyTorch to write a Hotfish GPU tensor through DLPack, then hand the same allocation back to Vulkan for a computation.">
+    <link rel="canonical" href="https://dkturner.github.io/hotfish/guides/dlpack-gpu-visualization.html">
+    <link rel="stylesheet" href="../hotfish.css">
+</head>
+<body>
+    <a class="skip-link" href="#main">Skip to content</a>
+    <header class="site-header">
+        <div class="site-header-inner">
+            <a class="brand" href="../index.html">Hotfish</a>
+            <nav class="site-nav" aria-label="Main navigation">
+                <a href="../index.html#guides">Topic guides</a>
+                <a href="../index.html#documentation">Documentation</a>
+                <a href="https://github.com/dkturner/hotfish">GitHub</a>
+            </nav>
+        </div>
+    </header>
+    <main id="main" class="guide section container">
+        <article>
+            <h1>Sharing GPU tensors with DLPack</h1>
+            <p>Use DLPack when a model and a renderer need to work on the same array. Hotfish owns the allocation and describes its shape and element type. Inside an external access scope, PyTorch can import that description and write directly to the underlying storage.</p>
+            <h2>Pass four values from PyTorch to Vulkan and back</h2>
+            <p>This headless example requires a CUDA-enabled Linux build of Hotfish and PyTorch on the same NVIDIA adapter. The first scope fills the input. After the scope exits, a Vulkan program doubles it. The second scope lets PyTorch inspect the result.</p>
+            <pre tabindex="0"><code class="language-python">import torch
+from hotfish import direct, tensor
+
+device = direct.Device()
+if device.cuda_sharing.device_index is None:
+    raise RuntimeError(device.cuda_sharing.unavailable_reason)
+values = tensor.Tensor(device, (4,), cuda_shared=True)
+result = tensor.Tensor(device, (4,), cuda_shared=True)
+x = tensor.input("x", (4,))
+double = tensor.compile(device, [x], [x * 2])
+
+with values.external_access() as shared:
+    torch.from_dlpack(shared).fill_(3)
+double.run(device, [values.view], [result.view])
+with result.external_access() as shared:
+    print(torch.from_dlpack(shared).tolist())  # [6.0, 6.0, 6.0, 6.0]</code></pre>
+            <p>Only the final <code>tolist()</code> needs a host copy for printing. For visualization, the renderer can consume a suitably shaped output as a vertex buffer. Keep PyTorch’s reads and writes inside the access scope so the next Vulkan operation sees completed work. The <a href="../python/tensor.html#sharing-gpu-data">tensor reference</a> also covers handoffs on a specified CUDA stream.</p>
+            <nav aria-label="Related guides">
+                <h2>Related guides</h2>
+                <ul>
+                    <li><a href="pytorch-3d-rendering.html">Real-time 3D rendering with PyTorch</a></li>
+                    <li><a href="vulkan-cuda-interop.html">Zero-copy GPU visualization with Vulkan and CUDA</a></li>
+                </ul>
+            </nav>
+        </article>
+    </main>
+    <footer class="site-footer">
+        <div class="site-footer-inner"><p>Hotfish is open source under the Apache 2.0 license.</p></div>
+    </footer>
+</body>
+</html>

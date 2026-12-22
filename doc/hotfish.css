@@ -250,3 +250,14 @@ a.doc-card:focus-visible :is(h2, h3) {
 }
 
 .site-footer p { margin: 0; }
+
+.guide-list {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 26rem), 1fr));
+    gap: .75rem 2.5rem;
+    padding-inline-start: 1.25rem;
+}
+
+.guide { max-inline-size: 76ch; }
+.guide h1 { font-size: clamp(2.25rem, 5vw, 3.75rem); }
+.guide h2 { margin-block-start: 1.5em; }

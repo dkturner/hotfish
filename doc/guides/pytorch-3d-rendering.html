@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<!-- Copyright (c) 2026 David Turner
+     SPDX-License-Identifier: Apache-2.0 -->
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Real-time 3D rendering with PyTorch | Hotfish</title>
+    <meta name="description" content="Animate a teapot with a PyTorch sine wave. Hotfish reads the offsets on the GPU and draws the deformed mesh with Vulkan.">
+    <link rel="canonical" href="https://dkturner.github.io/hotfish/guides/pytorch-3d-rendering.html">
+    <link rel="stylesheet" href="../hotfish.css">
+</head>
+<body>
+    <a class="skip-link" href="#main">Skip to content</a>
+    <header class="site-header">
+        <div class="site-header-inner">
+            <a class="brand" href="../index.html">Hotfish</a>
+            <nav class="site-nav" aria-label="Main navigation">
+                <a href="../index.html#guides">Topic guides</a>
+                <a href="../index.html#documentation">Documentation</a>
+                <a href="https://github.com/dkturner/hotfish">GitHub</a>
+            </nav>
+        </div>
+    </header>
+    <main id="main" class="guide section container">
+        <article>
+            <h1>Real-time 3D rendering with PyTorch</h1>
+            <p>Give every vertex a phase based on its original x-coordinate. As time advances, PyTorch writes a different vertical offset at each vertex. A Hotfish tensor program adds those offsets to the rest positions, so a wave travels across the teapot while it turns.</p>
+            <h2>Draw one frame of the wave</h2>
+            <p>In the tutorial’s <code>torch_teapot.py</code>, <code>offsets</code> is a shared float32 tensor with one row per vertex and three columns for x, y, and z. The renderer binds <code>vertices.view</code> to the mesh’s position attribute once at startup. This is the update inside the event loop.</p>
+            <pre tabindex="0"><code class="language-python">elapsed = perf_counter() - start
+with offsets.external_access() as shared:
+    delta = torch.from_dlpack(shared)
+    delta[:, 2].copy_(2.0 * torch.sin(phase + 3 * elapsed))
+
+with direct.DrawScope(window) as frame:
+    deform.record(frame, [positions.view, offsets.view], [vertices.view])
+    teapot.draw(frame, rotation_z(0.8 * elapsed))</code></pre>
+            <p>Change <code>2.0</code> to reduce or increase the height of the wave. Change <code>3</code> to adjust its speed without changing the rotation.</p>
+            <h2>Run the teapot</h2>
+            <p>Use Linux with a CUDA-enabled Hotfish build, CUDA-enabled PyTorch, and a shared NVIDIA adapter. Extract the <a href="../tutorial/hotfish-tutorial.zip">tutorial archive</a> and run the following in the extracted folder. The <a href="../tutorial/#torch">PyTorch lesson</a> shows the mesh, buffers, and camera setup.</p>
+            <pre tabindex="0"><code class="language-sh">python torch_teapot.py</code></pre>
+            <nav aria-label="Related guides">
+                <h2>Related guides</h2>
+                <ul>
+                    <li><a href="vulkan-cuda-interop.html">Zero-copy GPU visualization with Vulkan and CUDA</a></li>
+                    <li><a href="dlpack-gpu-visualization.html">Sharing GPU tensors with DLPack</a></li>
+                </ul>
+            </nav>
+        </article>
+    </main>
+    <footer class="site-footer">
+        <div class="site-footer-inner"><p>Hotfish is open source under the Apache 2.0 license.</p></div>
+    </footer>
+</body>
+</html>
