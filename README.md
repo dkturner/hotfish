@@ -158,7 +158,7 @@ On Linux x86-64, run `python build_wheels.py <conda-env>` to build a wheel for a
 
 For quick local tests, run `python build_wheels.py --skip-repair <conda-env>` to save the raw wheel directly to `wheelhouse/`.
 
-Python docstrings come from Doxygen comments in the public C++ headers. In a binding, use `HF_DOC(hotfish::Type::member)` or supply a parameter list such as `HF_DOC(hotfish::Window::cursorMode, "(CursorMode)")` to select an overload. With Doxygen installed, CMake regenerates the docstrings as part of the Python build, including when `HOTFISH_BUILD_DOC` is off. Run the following command and include the updated generated header when changing mapped comments or bindings. Builds without Doxygen use that header.
+Python docstrings come from Doxygen comments in the public C++ headers. In a binding, use `HF_DOC(hotfish::Type::member)` or supply a parameter list such as `HF_DOC(hotfish::Window::cursorMode, "(CursorMode)")` to select an overload. With Doxygen installed, building `_hotfish` also updates the checked-in docstring header, even when `HOTFISH_BUILD_DOC` is off. Include any header changes in your commit so builds without Doxygen use the same docstrings. To refresh just the header, run:
 
 ```bash
 cmake --build build --target update-python-docstrings

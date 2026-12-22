@@ -42,9 +42,8 @@ jobs:
           cmake --build build
       - name: Check generated Python docstrings
         run: |
-          if ! cmake -E compare_files python/generated/hotfish_python_docstrings.hpp \
-              build/python/docstrings/hotfish_python_docstrings.hpp; then
-            echo 'Python docstrings are out of date. Build the update-python-docstrings target.' >&2
+          if ! git diff --exit-code HEAD -- python/generated/hotfish_python_docstrings.hpp; then
+            echo 'Build _hotfish with Doxygen installed and commit the updated docstring header.' >&2
             exit 1
           fi
       - name: Run source tests with software Vulkan

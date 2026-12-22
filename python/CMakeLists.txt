@@ -39,13 +39,13 @@ if(Doxygen_FOUND)
         WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
         COMMENT "Generating Python docstrings from Doxygen XML"
         VERBATIM)
-    target_sources(_hotfish PRIVATE "${generated_docstrings}")
     add_custom_target(update-python-docstrings
         COMMAND ${CMAKE_COMMAND} -E make_directory "${python_docstrings_fallback}"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "${generated_docstrings}"
                 "${python_docstrings_fallback}/${python_docstrings_header}"
         DEPENDS "${generated_docstrings}"
         VERBATIM)
+    add_dependencies(_hotfish update-python-docstrings)
 else()
     set(python_docstrings_dir "${python_docstrings_fallback}")
 endif()
