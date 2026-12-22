@@ -1355,10 +1355,15 @@ struct ScrollEvent {
     WindowCoordinate delta; ///< The scroll delta reported by the window system.
 };
 
+/// Files or directories dropped onto a window in one operation.
+struct FileDropEvent {
+    std::vector<std::string> paths; ///< Owned UTF-8 paths in the order supplied by the window system.
+};
+
 /// An ordered window input event. Text is delivered as a Unicode code point.
 struct WindowInputEvent {
-    /// Payload for pointer motion, a key, a committed Unicode code point, or scrolling.
-    using Data = std::variant<PointerEvent, KeyEvent, char32_t, ScrollEvent>;
+    /// Pointer, key, committed text, scroll, or file drop payload.
+    using Data = std::variant<PointerEvent, KeyEvent, char32_t, ScrollEvent, FileDropEvent>;
     std::uint64_t sequence; ///< Monotonically increasing within the window, starting at one.
     /// Payload delivered in sequence order.
     Data data;
@@ -1489,7 +1494,7 @@ class Window : public Device {
     virtual MouseButtonState mouseButtons() = 0;
     /// Primary-button events and focus loss collected by the last pollEvents().
     virtual std::span<const PointerEvent> pointerEvents() const { return {}; }
-    /// Pointer events, keys, committed text, and scroll events from the last poll, in delivery order.
+    /// Pointer, key, committed text, scroll, and file drop events from the last poll, in delivery order.
     virtual std::span<const WindowInputEvent> inputEvents() const { return {}; }
     /// Read UTF-8 text from the system clipboard.
     virtual std::string clipboardText() const { return {}; }

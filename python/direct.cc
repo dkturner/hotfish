@@ -272,6 +272,8 @@ void bindDirect(py::module_& root) {
     py::class_<ScrollEvent>(module, "ScrollEvent", HF_DOC(hotfish::ScrollEvent))
         .def_readonly("position", &ScrollEvent::position)
         .def_readonly("delta", &ScrollEvent::delta);
+    py::class_<FileDropEvent>(module, "FileDropEvent", HF_DOC(hotfish::FileDropEvent))
+        .def_readonly("paths", &FileDropEvent::paths, HF_DOC(hotfish::FileDropEvent::paths));
     py::class_<WindowInputEvent>(module, "WindowInputEvent", HF_DOC(hotfish::WindowInputEvent))
         .def_readonly("sequence", &WindowInputEvent::sequence, HF_DOC(hotfish::WindowInputEvent::sequence))
         .def_readonly("data", &WindowInputEvent::data);

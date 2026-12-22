@@ -3123,7 +3123,7 @@ struct CanvasRenderer::Impl {
                 pointer(*mouse, transform, bindings, updateHits);
             else if (auto* scroll = std::get_if<ScrollEvent>(&event.data))
                 wheel(*scroll, transform);
-            else
+            else if (std::holds_alternative<KeyEvent>(event.data) || std::holds_alternative<char32_t>(event.data))
                 edit(event.data, bindings);
             updateHits();
         }

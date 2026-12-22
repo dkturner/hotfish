@@ -24,6 +24,18 @@ and a ``direct.KeyAction`` of ``PRESS``, ``REPEAT``, or ``RELEASE``. For a
 shortcut that should fire once, match both the key and ``PRESS``. Text input
 arrives separately as Unicode characters in the same event stream.
 
+Dropping files or directories onto a window produces one
+``direct.FileDropEvent`` per drop. Its ``paths`` list contains all the paths
+from that drop, in the order supplied by the desktop.
+
+.. code-block:: python
+
+   window.poll_events()
+   for event in window.input_events():
+       if isinstance(event.data, direct.FileDropEvent):
+           for path in event.data.paths:
+               print(path)
+
 A headless frame starts with `with direct.DrawScope(device) as frame:` and
 submits when the scope exits. Call `frame.submit()` inside the scope if you
 need a completion handle. Call `wait()` on that handle before reading the

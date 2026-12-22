@@ -790,6 +790,7 @@ private:
             throw std::runtime_error("failed to create GLFW window");
         glfwSetWindowUserPointer(this->window, this);
         glfwSetScrollCallback(this->window, scrollCallback);
+        glfwSetDropCallback(this->window, dropCallback);
         glfwSetKeyCallback(this->window, keyCallback);
         glfwSetCharCallback(this->window, charCallback);
         glfwSetMouseButtonCallback(this->window, mouseButtonCallback);
@@ -984,8 +985,14 @@ private:
         self->queueInput(hotfish::ScrollEvent{self->pointerEventPosition(), {xoffset, yoffset}});
     }
 
+    static void dropCallback(GLFWwindow* window, int count, const char** paths) {
+        if (count == 0) return;
+        auto* self = static_cast<VulkanWindow*>(glfwGetWindowUserPointer(window));
+        self->queueInput(hotfish::FileDropEvent{std::vector<std::string>(paths, paths + count)});
+    }
+
     void queueInput(hotfish::WindowInputEvent::Data event) {
-        inputPending.push_back({++inputSequence, event});
+        inputPending.push_back({++inputSequence, std::move(event)});
     }
 
     static void keyCallback(GLFWwindow* window, int key, int scancode, int action, int mods) {
