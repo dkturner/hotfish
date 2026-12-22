@@ -36,6 +36,35 @@ from that drop, in the order supplied by the desktop.
            for path in event.data.paths:
                print(path)
 
+To drag files out, call ``window.begin_file_drag(paths)`` on the window thread
+while the primary mouse button is held. Pass a nonempty sequence of existing
+file or directory paths as strings or ``pathlib.Path`` objects. For example,
+a file browser can remember the selection on press and start a drag after
+the pointer moves a few pixels.
+
+.. code-block:: python
+
+   # Set press = None before the render loop. Run this after each poll_events().
+   for event in window.input_events():
+       pointer = event.data
+       if not isinstance(pointer, direct.PointerEvent):
+           continue
+       x, y = pointer.position.x, pointer.position.y
+       if pointer.type == direct.PointerEventType.PRESS:
+           press = (x, y, selected_paths_at(x, y))  # Hit-test your file list.
+       elif pointer.type == direct.PointerEventType.MOVE and press:
+           px, py, paths = press
+           if paths and (x - px) ** 2 + (y - py) ** 2 >= 16:
+               window.begin_file_drag(paths)
+               press = None
+       else:
+           press = None
+
+The desktop offers a copy. The method returns ``True`` when a drag starts,
+including a drag the user later cancels. On Windows the call returns after
+the native drag loop ends. Keep polling the source window to service X11
+drop requests. The C++ equivalent is ``Window::beginFileDrag(paths)``.
+
 A headless frame starts with `with direct.DrawScope(device) as frame:` and
 submits when the scope exits. Call `frame.submit()` inside the scope if you
 need a completion handle. Call `wait()` on that handle before reading the

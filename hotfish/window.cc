@@ -4,6 +4,7 @@
 #define HOTFISH_SAUCE
 #include "common.hpp"
 #include "debug.hpp"
+#include "platform_file_drag.hpp"
 #include <cstring>
 
 
@@ -475,6 +476,7 @@ public:
 
     void pollEvents() override {
         glfwPollEvents();
+        if (fileDrag) fileDrag->poll();
         dscroll = scroll;
         scroll = {};
         inputFrame.clear();
@@ -494,6 +496,35 @@ public:
             return;
         vkDeviceWaitIdle(vkDevice);
         static_cast<IResourceOwner*>(this)->dispose();
+    }
+
+    bool beginFileDrag(std::span<const std::filesystem::path> paths) override {
+        ensureValidState();
+        if (paths.empty()) throw std::invalid_argument("a file drag requires at least one path");
+        if (!primaryGesture || cursorMode() == hotfish::lockedCursor) return false;
+        std::vector<std::filesystem::path> absolute;
+        absolute.reserve(paths.size());
+        for (const auto& path : paths) {
+            if (path.empty() || path.native().find(std::filesystem::path::value_type{}) != path.native().npos ||
+                !std::filesystem::exists(path))
+                throw std::invalid_argument("a file drag requires existing file or directory paths");
+            absolute.push_back(std::filesystem::absolute(path));
+        }
+        const auto at = pointerEventPosition();
+        // A native drag loop may deliver button and focus events before begin returns.
+        dragTookPointer = true;
+        try {
+            if (!fileDrag->begin(absolute, at.x, at.y)) {
+                dragTookPointer = false;
+                return false;
+            }
+        } catch (...) {
+            dragTookPointer = false;
+            throw;
+        }
+        primaryGesture = false;
+        queueInput(hotfish::PointerEvent{hotfish::PointerEvent::Type::cancel, at});
+        return true;
     }
 
     bool rawMouseMotion(bool on = true) override {
@@ -527,7 +558,7 @@ public:
     
     hotfish::MouseButtonState mouseButtons() override {
         hotfish::MouseButtonState state {};
-        if (glfwGetMouseButton(window, GLFW_MOUSE_BUTTON_LEFT) == GLFW_PRESS)   
+        if (!dragTookPointer && glfwGetMouseButton(window, GLFW_MOUSE_BUTTON_LEFT) == GLFW_PRESS)
             state |= hotfish::MouseButtonState::LEFT_PRESSED;
         if (glfwGetMouseButton(window, GLFW_MOUSE_BUTTON_RIGHT) == GLFW_PRESS)
             state |= hotfish::MouseButtonState::RIGHT_PRESSED;
@@ -711,6 +742,7 @@ protected:
             vkDestroySurfaceKHR(vulkan, surface, nullptr);
             vkDestroyInstance(vulkan, nullptr);
         }
+        fileDrag.reset();
         if (window)
             glfwDestroyWindow(window);
         if (glfwInitialized)
@@ -719,6 +751,9 @@ protected:
 
 private:
     GLFWwindow* window = nullptr;
+    std::unique_ptr<hotfish::platform::FileDrag> fileDrag;
+    bool primaryGesture = false;
+    bool dragTookPointer = false;
     VkInstance vulkan = VK_NULL_HANDLE;
     VkPhysicalDevice physicalDevice = VK_NULL_HANDLE;
     VkPhysicalDeviceProperties deviceProperties;
@@ -758,6 +793,7 @@ private:
 
     void initVulkan(const char* title, int desiredWidth, int desiredHeight,
                     hotfish::WindowCreateFlags flags) {
+        glfwInitVulkanLoader(vkGetInstanceProcAddr);
         if (!glfwInit())
             throw std::runtime_error("failed to initialize GLFW");
         glfwInitialized = true;
@@ -788,6 +824,7 @@ private:
         this->window = glfwCreateWindow(width, height, title, fullscreen ? monitor : nullptr, nullptr);
         if (!this->window)
             throw std::runtime_error("failed to create GLFW window");
+        fileDrag = hotfish::platform::createFileDrag(window);
         glfwSetWindowUserPointer(this->window, this);
         glfwSetScrollCallback(this->window, scrollCallback);
         glfwSetDropCallback(this->window, dropCallback);
@@ -997,6 +1034,10 @@ private:
 
     static void keyCallback(GLFWwindow* window, int key, int scancode, int action, int mods) {
         auto* self = static_cast<VulkanWindow*>(glfwGetWindowUserPointer(window));
+        if (key == GLFW_KEY_ESCAPE && action == GLFW_PRESS) {
+            self->primaryGesture = false;
+            self->fileDrag->cancel();
+        }
         self->queueInput(hotfish::KeyEvent{static_cast<hotfish::Key>(key), scancode,
                                            static_cast<hotfish::KeyAction>(action), hotfish::KeyboardModifierState(mods)});
     }
@@ -1015,6 +1056,14 @@ private:
         if (button != GLFW_MOUSE_BUTTON_LEFT)
             return;
         auto* self = static_cast<VulkanWindow*>(glfwGetWindowUserPointer(window));
+        self->primaryGesture = action == GLFW_PRESS;
+        if (self->primaryGesture) {
+            self->dragTookPointer = false;
+            self->fileDrag->press();
+        } else {
+            self->fileDrag->release();
+            if (std::exchange(self->dragTookPointer, false)) return;
+        }
         using Type = hotfish::PointerEvent::Type;
         self->queueInput(hotfish::PointerEvent{
             action == GLFW_PRESS ? Type::press : Type::release, self->pointerEventPosition()});
@@ -1024,7 +1073,8 @@ private:
         auto* self = static_cast<VulkanWindow*>(glfwGetWindowUserPointer(window));
         const hotfish::WindowCoordinate position{x, y};
         self->cursorEventPosition = position;
-        if (glfwGetMouseButton(window, GLFW_MOUSE_BUTTON_LEFT) != GLFW_PRESS)
+        self->fileDrag->move(x, y);
+        if (self->dragTookPointer || glfwGetMouseButton(window, GLFW_MOUSE_BUTTON_LEFT) != GLFW_PRESS)
             return;
         self->queueInput(hotfish::PointerEvent{hotfish::PointerEvent::Type::move, position});
     }
@@ -1035,7 +1085,10 @@ private:
             if (self->cursorMode() != hotfish::lockedCursor) self->restoreCursorAfterLock();
         } else {
             self->cursorEventPosition.reset();
-            self->queueInput(hotfish::PointerEvent{hotfish::PointerEvent::Type::cancel, {}});
+            self->primaryGesture = false;
+            self->fileDrag->cancel();
+            if (!self->dragTookPointer)
+                self->queueInput(hotfish::PointerEvent{hotfish::PointerEvent::Type::cancel, {}});
         }
     }
 };

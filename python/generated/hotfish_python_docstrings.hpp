@@ -377,6 +377,8 @@ inline constexpr Entry entries[] = {
      "Shader input location number."},
     {"hotfish::Window", "",
      "A window with a Vulkan presentation surface, input state and GPU resources."},
+    {"hotfish::Window::beginFileDrag", "",
+     "Start a desktop copy drag of existing files or directories during a primary-button gesture. Call on the window thread. Returns false if the gesture is no longer active or the desktop declines the drag. Acceptance does not imply that the target copied the files."},
     {"hotfish::Window::clipboardText", "",
      "Read UTF-8 text from the system clipboard."},
     {"hotfish::Window::close", "",

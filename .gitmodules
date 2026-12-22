@@ -4,7 +4,6 @@
 [submodule "extern/glfw3"]
 	path = extern/glfw3
 	url = ../../glfw/glfw
-	branch = 3.3-stable
 [submodule "extern/glm"]
 	path = extern/glm
 	url = ../../g-truc/glm

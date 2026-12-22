@@ -458,6 +458,9 @@ void bindDirect(py::module_& root) {
         .def("mouse_buttons", &Window::mouseButtons, HF_DOC(hotfish::Window::mouseButtons))
         .def("keyboard_modifiers", &Window::keyboardModifiers, HF_DOC(hotfish::Window::keyboardModifiers))
         .def("delta_scroll", &Window::deltaScroll, HF_DOC(hotfish::Window::deltaScroll))
+        .def("begin_file_drag", [](Window& window, const std::vector<std::filesystem::path>& paths) {
+            return window.beginFileDrag(paths);
+        }, py::arg("paths"), HF_DOC(hotfish::Window::beginFileDrag), py::call_guard<py::gil_scoped_release>())
         .def("pointer_events", [](const Window& self) {
             auto events = self.pointerEvents();
             return std::vector<PointerEvent>(events.begin(), events.end());

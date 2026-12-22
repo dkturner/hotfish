@@ -12,4 +12,4 @@ apt_sources=(
 sudo apt-get "${apt_sources[@]}" update --error-on=any
 sudo apt-get "${apt_sources[@]}" install --no-install-recommends -y \
   cmake ninja-build g++ glslang-dev glslc spirv-tools libvulkan-dev libexpat1-dev \
-  libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev nlohmann-json3-dev "$@"
+  libwayland-dev libxkbcommon-dev libxcb1-dev libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev nlohmann-json3-dev "$@"

@@ -4212,6 +4212,13 @@ def render():
         raise
 
     assert window.adapter.uuid in {adapter.uuid for adapter in direct.Device.adapters()}
+    assert not window.begin_file_drag([ASSETS / "dragon.png"])
+    try:
+        window.begin_file_drag([])
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("an empty file drag was accepted")
     holder = window.add_resource_group()
     timeline = holder.create_semaphore(2)
     timeline.signal(3)

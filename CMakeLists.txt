@@ -96,9 +96,12 @@ set(GLFW_BUILD_DOCS OFF CACHE BOOL "" FORCE)
 set(GLFW_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 set(GLFW_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
 set(GLFW_INSTALL OFF CACHE BOOL "" FORCE)
-# The bundled GLFW and Direct must use the same loader, including after wheel repair.
-if(NOT BUILD_SHARED_LIBS)
-    set(GLFW_VULKAN_STATIC ON)
+# Migrate the old GLFW 3.3 cache option. Fresh Linux builds include both backends.
+if(DEFINED GLFW_USE_WAYLAND)
+    if(GLFW_USE_WAYLAND AND NOT DEFINED GLFW_BUILD_X11)
+        set(GLFW_BUILD_X11 OFF CACHE BOOL "Build GLFW's X11 backend")
+    endif()
+    unset(GLFW_USE_WAYLAND CACHE)
 endif()
 add_subdirectory(extern/glfw3)
 

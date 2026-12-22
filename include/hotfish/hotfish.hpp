@@ -14,6 +14,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <exception>
+#include <filesystem>
 #include <functional>
 #include <iostream>
 #include <map>
@@ -1504,6 +1505,11 @@ class Window : public Device {
     virtual KeyboardModifierState keyboardModifiers() = 0;
     /// Get the scroll offset collected by the last event poll.
     virtual WindowCoordinate deltaScroll() = 0;
+
+    /// Start a desktop copy drag of existing files or directories during a primary-button gesture.
+    /// Call on the window thread. Returns false if the gesture is no longer active or the desktop
+    /// declines the drag. Acceptance does not imply that the target copied the files.
+    virtual bool beginFileDrag(std::span<const std::filesystem::path> paths) { return false; }
 
     /// Poll window events until a close is requested.
     void mainLoop() {

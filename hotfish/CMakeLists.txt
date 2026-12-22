@@ -118,6 +118,33 @@ set(open_sans_notices
 )
 add_library(hotfish SHARED ${hotfish_SOURCES})
 add_library(hotfish::hotfish ALIAS hotfish)
+if(WIN32)
+    target_sources(hotfish PRIVATE platform_windows.cc)
+    target_link_libraries(hotfish PRIVATE ole32 shell32 uuid)
+elseif(APPLE)
+    enable_language(OBJCXX)
+    target_sources(hotfish PRIVATE platform_macos.cc)
+    set_source_files_properties(platform_macos.cc PROPERTIES LANGUAGE OBJCXX COMPILE_OPTIONS -fobjc-arc)
+    set_target_properties(hotfish PROPERTIES OBJCXX_STANDARD 20 OBJCXX_STANDARD_REQUIRED YES)
+    target_link_libraries(hotfish PRIVATE "-framework AppKit")
+elseif(UNIX)
+    target_sources(hotfish PRIVATE platform_linux.cc)
+    if(GLFW_BUILD_X11)
+        find_package(PkgConfig REQUIRED)
+        pkg_check_modules(XCB REQUIRED IMPORTED_TARGET xcb)
+        find_package(X11 REQUIRED)
+        target_sources(hotfish PRIVATE platform_x11.cc)
+        target_link_libraries(hotfish PRIVATE PkgConfig::XCB X11::X11)
+        target_compile_definitions(hotfish PRIVATE HOTFISH_DRAG_X11)
+    endif()
+    if(GLFW_BUILD_WAYLAND)
+        # The originating button serial and seat belong to GLFW. Compile this adapter
+        # with GLFW's private backend definitions and its loaded Wayland client API.
+        target_sources(glfw PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/platform_wayland.cc")
+        target_compile_features(glfw PRIVATE cxx_std_20)
+        target_compile_definitions(hotfish PRIVATE HOTFISH_DRAG_WAYLAND)
+    endif()
+endif()
 set_target_properties(hotfish PROPERTIES
     VERSION ${PROJECT_VERSION}
     SOVERSION ${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR}

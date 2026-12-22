@@ -3,7 +3,7 @@
 
 # hotfish
 
-Hotfish is a C++20 and Python library for drawing 3D scenes, adding 2D interfaces, and using GPU calculations in an integrated workflow. It uses Vulkan 1.3 and plays nicely with PyTorch and TensorFlow, particularly on CUDA devices. Running a built package requires a compatible Vulkan driver and runtime. Windowed examples need a desktop session. The Linux builds use X11. The macOS builds use LunarG.
+Hotfish is a C++20 and Python library for drawing 3D scenes, adding 2D interfaces, and using GPU calculations in an integrated workflow. It uses Vulkan 1.3 and plays nicely with PyTorch and TensorFlow, particularly on CUDA devices. Running a built package requires a compatible Vulkan driver and runtime. Windowed examples need a desktop session. The Linux builds support Wayland and X11. The macOS builds use LunarG.
 
 Feedback, suggestions, and feature requests are most welcome! Raise an issue on the [github page](https://github.com/dkturner/hotfish), or [email the developer](mailto:hotfish.obscure734@slmail.me).
 
@@ -55,7 +55,7 @@ After changing a downloadable sample, run `python doc/package_examples.py` to re
 
 ## Building the C++ source
 
-Build with CMake 3.24 or newer, a C++20 compiler, and the Vulkan development tools including `glslc`. Hotfish also uses glslang, SPIRV-Tools, Expat, and nlohmann/json. Install the X11 development libraries on Linux. Initialize the pinned submodules with `git submodule update --init --recursive`. See the [Ubuntu package list](#ubuntu-source-builds) for a source build on Ubuntu.
+Build with CMake 3.24 or newer, a C++20 compiler, and the Vulkan development tools including `glslc`. Hotfish also uses glslang, SPIRV-Tools, Expat, and nlohmann/json. Install the Wayland and X11 development libraries on Linux. Initialize the pinned submodules with `git submodule update --init --recursive`. See the [Ubuntu package list](#ubuntu-source-builds) for a source build on Ubuntu.
 
 ```sh
 cmake -S . -B build-sdk -DCMAKE_BUILD_TYPE=Release -DHOTFISH_BUILD_PYTHON=OFF \
@@ -76,14 +76,14 @@ Linux distribution builds include CUDA interop. Linux source builds enable it au
 
 ### Ubuntu source builds
 
-Install the build tools and development packages. The Linux build compiles GLFW with X11 support, so these headers are required even for headless tests.
+Install the build tools and development packages. The Linux build compiles GLFW with Wayland and X11 support, so these headers are required even for headless tests.
 
 ```sh
 sudo apt-get update
 sudo apt-get install -y \
   build-essential cmake git ninja-build \
   glslc glslang-dev spirv-tools libvulkan-dev libexpat1-dev nlohmann-json3-dev \
-  libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev
+  libwayland-dev libxkbcommon-dev libxcb1-dev libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev
 ```
 
 `glslc` compiles the bundled shaders at build time. Hotfish links against glslang to compile shaders at runtime. Ubuntu's `libshaderc-dev` pulls in `glslang-dev` as a dependency. [Ubuntu Shaderc package](https://packages.ubuntu.com/resolute/libshaderc-dev)
