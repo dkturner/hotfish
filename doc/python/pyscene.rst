@@ -77,6 +77,46 @@ rendered instance. Separate players can apply the same clip to different
 instances at different times. The imported pose snapshots are also available
 through `rig.poses` and `rig.apply_pose()`.
 
+Mesh morph targets
+------------------
+
+Both `Scene.load_blender()` and `Scene.load_gltf()` accept the keyword
+`morph_mode`. The default, `pyscene.MorphMode.BAKE`, applies the file's saved
+weights to the geometry and discards the targets and their weight tracks.
+Other channels in the same clip remain available. For glTF, a node's weights
+override the mesh defaults. Omitted defaults are zero.
+
+Use `pyscene.MorphMode.RETAIN` to keep the basis geometry and its target
+deltas. The first draw uses the saved weights. A clip bound with
+`graph.bind_animation()` drives the weights of its selected drawables.
+You can also supply weights directly, in the order given by `morph.names`.
+
+.. code-block:: python
+
+   model = scene.load_blender("face.blend", morph_mode=pyscene.MorphMode.RETAIN)
+   graph, face = scene.create_drawables(window, [model])
+   morph = graph.morph(0)
+   weights = morph.weights
+   weights[morph.names.index("Smile")] = 0.6
+   morph.weights = weights
+
+   with direct.DrawScope(window) as frame:
+       morph.record(frame)
+       face.draw(frame)
+
+All material primitives of a logical mesh share its weights. Separate
+drawable instances can use different weights. On a skinned mesh,
+`rig.record(frame)` applies the current morph weights before skinning, so one
+recording suffices. Use `graph.morph_count(drawable_id)` to enumerate morph
+instances and `mesh.morph_targets` to inspect their mesh-space deltas.
+
+The Blender loader supports relative shape keys, including per-key references
+and vertex-group masks. Muted keys start at zero. Retained shapes blend
+per-target shading directions, so lighting on a mixture can differ from
+Blender's normals calculated on the final shape. The glTF loader supports
+position, normal and tangent XYZ deltas, sparse accessors, and step, linear
+and cubic-spline weight tracks.
+
 Scene lights
 ------------
 

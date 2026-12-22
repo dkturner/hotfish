@@ -1812,8 +1812,7 @@ private:
 };
 
 // Split 'pose.bones["name"].property', undoing Blender's backslash escapes in the name.
-static std::optional<std::pair<std::string, std::string>> bonePath(std::string_view path) {
-    constexpr std::string_view prefix = "pose.bones[\"";
+static std::optional<std::pair<std::string, std::string>> keyedPath(std::string_view path, std::string_view prefix) {
     if (!path.starts_with(prefix)) return std::nullopt;
     std::string name;
     size_t i = prefix.size();
@@ -1971,7 +1970,7 @@ static std::vector<s::Skin::Pose> readPoses(std::span<const BlenderObject> actio
         bool bound = false;
         for (const auto& curve : actionCurves(action, armatureObject, bound, true)) {
             constexpr int muted = 1 << 4; // FCURVE_MUTED
-            const auto path = bonePath(curve["rna_path"].str());
+            const auto path = keyedPath(curve["rna_path"].str(), "pose.bones[\"");
             if ((int(curve["flag"]) & muted) || !path) continue;
             const auto found = jointIndex.find(path->first);
             if (found != jointIndex.end())
@@ -2169,20 +2168,24 @@ static g::PolygonMesh subdivideSkinned(g::PolygonMesh mesh, const g::Subdivision
     return std::move(result.mesh);
 }
 
-// Mix the mesh's relative shape keys into its positions at their saved values, as Blender does before
-// evaluating modifiers. Each key adds its offset from its reference key, scaled by its value and by its
-// vertex group's weights. Shape keys stay baked in: they cannot be animated after loading.
-static void applyShapeKeys(const BlenderObject& object, const BlenderObject& mesh, std::span<g::Vec3f> positions) {
+// Temporary channels follow the same vertex stencils and material remaps as their basis.
+static std::string shapeChannel(size_t slot) { return "\x1fshape" + std::to_string(slot); }
+
+static s::MorphWeights readShapeKeys(const BlenderObject& object, const BlenderObject& mesh,
+                                     h::DynamicAttributeSet& vertices, s::MorphMode mode,
+                                     std::set<std::string>& mutedNames) {
+    s::MorphWeights morph;
+    auto positions = vertices.property<g::Vec3f>("position");
     constexpr int relativeKeys = 1; // KEY_RELATIVE
     constexpr int muted = 1 << 0;   // KEYBLOCK_MUTE
     const auto key = mesh.obj("key");
-    if (key.isNull()) return;
+    if (key.isNull()) return morph;
     const auto meshName = mesh.obj("id")["name"].str().substr(2);
     if (int(key["type"]) != relativeKeys) {
         hf_dbg("blender", "Ignoring absolute shape keys on {0}", meshName);
-        return;
+        return morph;
     }
-    const int count = positions.size();
+    const int count = vertices.size();
     std::vector<BlenderObject> blocks;
     BlenderList list = key["block"];
     for (const auto& block : list) blocks.push_back(block);
@@ -2200,9 +2203,10 @@ static void applyShapeKeys(const BlenderObject& object, const BlenderObject& mes
         if (const auto values = shape(basis); !values.empty())
             std::ranges::copy(values, positions.begin());
     for (const auto& block : blocks) {
-        const float value = block["curval"].asFloat();
+        const bool isMuted = int(block["flag"]) & muted;
+        const float value = isMuted ? 0.0f : block["curval"].asFloat();
         const int reference = block["relative"];
-        if (block.refEquals(basis) || value == 0 || (int(block["flag"]) & muted) || reference < 0 ||
+        if (block.refEquals(basis) || (mode == s::MorphMode::bake && value == 0) || reference < 0 ||
             reference >= int(blocks.size()))
             continue;
         const auto target = shape(block);
@@ -2214,11 +2218,20 @@ static void applyShapeKeys(const BlenderObject& object, const BlenderObject& mes
         }
         const auto group = block["vgroup"].str();
         const auto weights = group.empty() ? std::nullopt : groupWeights(object, mesh, group, count);
+        g::Vec3f* displacements = nullptr;
+        if (mode == s::MorphMode::retain) {
+            displacements = vertices.addProperty<g::Vec3f>(shapeChannel(morph.weights.size())).data();
+            morph.names.push_back(block["name"].str());
+            morph.weights.push_back(value);
+            if (isMuted) mutedNames.insert(morph.names.back());
+        }
         for (int v = 0; v < count; ++v) {
-            const float scale = value * (weights ? (*weights)[v] : 1.0f);
-            for (int c = 0; c < 3; ++c) positions[v][c] += scale * (target[v][c] - origin[v][c]);
+            auto delta = (target[v] - origin[v]) * (weights ? (*weights)[v] : 1.0f);
+            if (displacements) displacements[v] = delta;
+            else positions[v] += value * delta;
         }
     }
+    return morph;
 }
 
 // Blender polygons have one loop per face. Select the requested faces and compact all domains together.
@@ -3198,6 +3211,7 @@ struct SceneReader {
     };
 
     s::Scene* scene;
+    s::MorphMode morphMode;
     TechniqueCache teqCache;
     TextureReader texReader;
     std::unordered_map<const void*, s::Apply*> gobjects;
@@ -3215,8 +3229,8 @@ struct SceneReader {
     const char* matbits;
     float fps = 24;
 
-    SceneReader(s::Scene* scene, s::resource_resolver_t resolver)
-        : scene(scene), teqCache(scene), texReader(scene, std::move(resolver)) {}
+    SceneReader(s::Scene* scene, s::resource_resolver_t resolver, s::MorphMode mode)
+        : scene(scene), morphMode(mode), teqCache(scene), texReader(scene, std::move(resolver)) {}
 
     s::Material* readMaterial(const BlenderObject& data) {
         if (data.isNull()) return nullptr;
@@ -3397,6 +3411,39 @@ struct SceneReader {
         }
     }
 
+    void readShapeAnimation(const BlenderObject& key, s::Apply* scope, const s::MorphWeights& morph,
+                            const std::set<std::string>& muted) {
+        for (const auto& action : actions) {
+            bool bound = false;
+            std::vector<std::pair<size_t, BlenderCurve>> channels;
+            float first = std::numeric_limits<float>::infinity(), last = -first;
+            for (const auto& curve : actionCurves(action, key, bound, false)) {
+                if ((int(curve["flag"]) & (1 << 4)) || int(curve["array_index"]) != 0) continue;
+                auto path = keyedPath(curve["rna_path"].str(), "key_blocks[\"");
+                if (!path || path->second != "value" || muted.contains(path->first)) continue;
+                auto slot = std::ranges::find(morph.names, path->first);
+                if (slot == morph.names.end()) continue;
+                BlenderCurve parsed(curve);
+                if (parsed.keys.empty()) continue;
+                for (const auto& point : parsed.keys)
+                    if (!std::isfinite(point.point.x)) throw std::runtime_error("nonfinite Blender shape key time");
+                if (!std::ranges::is_sorted(parsed.keys, {}, [](const auto& p) { return p.point.x; }))
+                    throw std::runtime_error("unsorted Blender shape key times");
+                first = std::min(first, parsed.keys.front().point.x);
+                last = std::max(last, parsed.keys.back().point.x);
+                channels.emplace_back(slot - morph.names.begin(), std::move(parsed));
+            }
+            if (!channels.empty())
+                addAnimationTrack(action, first, last, {scope,
+                    [channels = std::move(channels), weights = morph.weights](double frame) {
+                        s::AnimationSample sample{.weights = weights};
+                        for (const auto& [slot, curve] : channels)
+                            sample.weights[slot] = curve.evaluate(static_cast<float>(frame));
+                        return sample;
+                    }});
+        }
+    }
+
     void readMesh(s::Apply* owner, const BlenderObject& object, const BlenderObject& data) {
         auto matarr = data.array("mat");
         std::vector<s::Material*> mats;
@@ -3509,7 +3556,8 @@ struct SceneReader {
             for (auto& coordinate : uv) coordinate.y = 1 - coordinate.y;
         }
         for (const auto& attribute : uvMaps) addNamedUV(meshData.corners, attribute, uvName);
-        applyShapeKeys(object, data, {meshData.vertices.property<g::Vec3f>("position").data(), size_t(totvert)});
+        std::set<std::string> mutedKeys;
+        auto morph = readShapeKeys(object, data, meshData.vertices, morphMode, mutedKeys);
         auto skin = readSkin(object, data, meshData.vertices);
         if (const auto keep = maskedVertices(object, data, totvert); !keep.empty()) {
             keepVertices(meshData, keep);
@@ -3524,12 +3572,57 @@ struct SceneReader {
         if (needGenerated) spreadToCorners(*polymesh, "generated");
         hf_dbg("blender", "loaded mesh {0}:{1} with {2} polygons", owner->name,
                data.obj("id")["name"].str().substr(2), polymesh->numPolygons());
-        if (skin) {
+        if (skin || !morph.weights.empty()) {
             auto* skinnedMesh = scene->add<s::Apply>();
-            skinnedMesh->setSkin(std::move(skin));
+            if (skin) skinnedMesh->setSkin(std::move(skin));
+            if (!morph.weights.empty()) {
+                skinnedMesh->setMorph(std::make_shared<s::MorphWeights>(morph));
+                readShapeAnimation(data.obj("key"), skinnedMesh, morph, mutedKeys);
+            }
             owner->then(skinnedMesh);
             owner = skinnedMesh;
         }
+        // Evaluate shading directions on the whole object, before splitting it at material boundaries.
+        if (!morph.weights.empty()) {
+            auto shaped = *polymesh;
+            shaped.corners.deleteProperty("normal");
+            const auto basis = polymesh->positions();
+            auto positions = shaped.positions();
+            for (size_t slot = 0; slot < morph.weights.size(); ++slot) {
+                const auto name = shapeChannel(slot);
+                const auto delta = shaped.vertices.property<g::Vec3f>(name);
+                for (size_t v = 0; v < shaped.vertices.size(); ++v) positions[v] = basis[v] + delta[v];
+                auto shapedNormals = shaped.calculateCornerNormals();
+                if (needTangents) {
+                    shaped.corners.deleteProperty("tangent");
+                    addBlenderTangents(shaped, shapedNormals);
+                    const auto base = polymesh->corners.property<g::Vec4f>("tangent");
+                    const auto target = shaped.corners.property<g::Vec4f>("tangent");
+                    auto tangents = polymesh->corners.addProperty<g::Vec3f>(name + "t");
+                    for (size_t c = 0; c < normals.size(); ++c)
+                        tangents[c] = {target[c].x - base[c].x, target[c].y - base[c].y, target[c].z - base[c].z};
+                }
+                for (size_t c = 0; c < normals.size(); ++c) shapedNormals[c] -= normals[c];
+                polymesh->corners.addProperty(name, shapedNormals);
+            }
+        }
+        auto primitive = [&](std::unique_ptr<g::PolygonMesh> geometry) {
+            std::vector<s::MorphTarget> targets;
+            auto take = [](auto& domain, const std::string& name) {
+                auto values = domain.template property<g::Vec3f>(name);
+                std::vector<g::Vec3f> result(values.begin(), values.end());
+                domain.deleteProperty(name);
+                return result;
+            };
+            for (size_t slot = 0; slot < morph.weights.size(); ++slot) {
+                auto name = shapeChannel(slot);
+                auto& target = targets.emplace_back();
+                target.positions = take(geometry->vertices, name);
+                target.normals = take(geometry->corners, name);
+                if (needTangents) target.tangents = take(geometry->corners, name + "t");
+            }
+            return scene->add<s::Mesh>(std::move(geometry), std::move(targets));
+        };
         const auto* slots = polymesh->polygons.data<int32_t>("material_index");
         if (slots && mats.size() > 1) {
             std::map<int, std::vector<int>> groups;
@@ -3539,11 +3632,11 @@ struct SceneReader {
                 auto* part = scene->add<s::Apply>();
                 if (mats[slot]) part->set(mats[slot]);
                 auto geometry = std::make_unique<g::PolygonMesh>(faceSubset(*polymesh, faces));
-                part->then(scene->add<s::Mesh>(std::move(geometry)));
+                part->then(primitive(std::move(geometry)));
                 owner->then(part);
             }
         } else {
-            owner->then(scene->add<s::Mesh>(std::move(polymesh)));
+            owner->then(primitive(std::move(polymesh)));
         }
 #if false
         // legacy code that generates hard triangulated meshes
@@ -3847,15 +3940,23 @@ struct SceneReader {
 namespace hotfish {
 namespace scene {
 SceneNode* Scene::loadBlender(std::string_view filename) {
+    return loadBlender(filename, MorphMode::bake);
+}
+
+SceneNode* Scene::loadBlender(std::string_view filename, MorphMode mode) {
     auto path = std::filesystem::path(filename);
     std::ifstream file(path, std::ios::binary);
     if (!file) throw std::runtime_error("Could not open Blender file: " + path.string());
     auto resolver = ResourceCollection::fileResolver(path.parent_path().string());
-    return loadBlender(file, std::move(resolver));
+    return loadBlender(file, std::move(resolver), mode);
 }
 
 HOTFISH_PUBLIC SceneNode* Scene::loadBlender(std::istream& stream, resource_resolver_t resolver) {
-    auto reader = SceneReader(this, resolver);
+    return loadBlender(stream, std::move(resolver), MorphMode::bake);
+}
+
+HOTFISH_PUBLIC SceneNode* Scene::loadBlender(std::istream& stream, resource_resolver_t resolver, MorphMode mode) {
+    auto reader = SceneReader(this, resolver, mode);
     return reader.readFile(stream);
 }
 

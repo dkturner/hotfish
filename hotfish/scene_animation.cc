@@ -132,6 +132,12 @@ struct AnimationPlayer::Impl {
     std::shared_ptr<const AnimationClip::Data> clip;
     std::vector<Target> drawables;
     std::vector<Rig*> rigs;
+    struct MorphBinding {
+        const Apply* scope;
+        Morph* morph;
+        bool recordsWithRig;
+    };
+    std::vector<MorphBinding> morphs;
     std::shared_ptr<const AnimationSamples> samples;
     double time = 0;
 };
@@ -194,6 +200,10 @@ void AnimationPlayer::apply(DrawContext& frame, std::optional<double> timeSecond
             drawable.revision = resources->sceneRevision->value;
         }
     }
+    for (const auto& binding : impl->morphs) {
+        binding.morph->setWeights(impl->samples->at(binding.scope).weights);
+        if (!binding.recordsWithRig) binding.morph->record(frame);
+    }
     for (const auto& pose : poses)
         applyAnimatedRig(*pose.rig, frame, pose.pose, pose.parents, pose.sceneToMesh, pose.inverseBindCorrection);
 }
@@ -220,17 +230,21 @@ std::unique_ptr<AnimationPlayer> RenderGraph::bindAnimation(const AnimationClip&
             return;
         resources->sync(*instance);
         const bool transforms = std::ranges::any_of(instance->dependencies, [&](auto* node) {
-            return targets.contains(node);
+            return dynamic_cast<const Transform*>(node) && targets.contains(node);
         });
         const auto first = playback->rigs.size();
+        const auto firstMorph = playback->morphs.size();
         for (const auto& use : instance->rigs) {
             auto* rig = resources->rigStore.at(use.rig).get();
-            const auto& binding = rig->skin().animationBinding;
-            if (binding && (animatesPath(binding->joints, targets) || animatesPath(binding->mesh, targets) ||
-                std::ranges::any_of(binding->parents, [&](const auto& path) { return animatesPath(path, targets); })))
+            const auto* binding = use.skin ? use.skin->animationBinding.get() : nullptr;
+            bool animatedPose = binding && (animatesPath(binding->joints, targets) || animatesPath(binding->mesh, targets) ||
+                std::ranges::any_of(binding->parents, [&](const auto& path) { return animatesPath(path, targets); }));
+            if (animatedPose)
                 playback->rigs.push_back(rig);
+            if (use.morph && targets.contains(use.scope))
+                playback->morphs.push_back({use.scope, dynamic_cast<Morph*>(rig), animatedPose});
         }
-        if (transforms || first != playback->rigs.size())
+        if (transforms || first != playback->rigs.size() || firstMorph != playback->morphs.size())
             playback->drawables.push_back({instance, transforms});
     };
     if (drawables.empty()) {

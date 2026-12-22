@@ -30,10 +30,10 @@ std::ifstream openSceneFile(const std::filesystem::path& path) {
 }
 
 template <typename Loader>
-SceneNode* loadScene(Scene& scene, const std::filesystem::path& path, Loader loader) {
+SceneNode* loadScene(Scene& scene, const std::filesystem::path& path, MorphMode mode, Loader loader) {
     auto stream = openSceneFile(path);
     const auto directory = path.parent_path().string();
-    return (scene.*loader)(stream, ResourceCollection::fileResolver(directory));
+    return (scene.*loader)(stream, ResourceCollection::fileResolver(directory), mode);
 }
 
 /// Keep a GPU image alive for as long as the scene whose texture samples it.
@@ -166,6 +166,10 @@ void bindScene(py::module_& root) {
         .value("POINT", LightType::point)
         .value("SPOT", LightType::spot)
         .value("AREA", LightType::area);
+    py::enum_<MorphMode>(module, "MorphMode", "Import mesh morph targets at their saved weights or retain editable targets.")
+        .value("BAKE", MorphMode::bake)
+        .value("RETAIN", MorphMode::retain);
+    borrowed_class<Morph> morph(module, "Morph", "Morph targets of a mesh instance in a compiled drawable.");
     py::enum_<ShadowMode>(module, "ShadowMode")
         .value("AUTO", ShadowMode::automatic)
         .value("PER_LIGHT", ShadowMode::perLight)
@@ -298,16 +302,16 @@ void bindScene(py::module_& root) {
             return scene.loadWavefrontObj(stream);
         },
              HF_DOC(hotfish::scene::Scene::loadWavefrontObj, "(std::string_view)"), py::arg("filename"), Policy::reference_internal)
-        .def("load_gltf", [](Scene& scene, const std::filesystem::path& path) {
-            return loadScene(scene, path, py::overload_cast<std::istream&, resource_resolver_t>(&Scene::loadglTF));
-        },
-             HF_DOC(hotfish::scene::Scene::loadglTF, "(std::string_view)"), py::arg("filename"), Policy::reference_internal)
+        .def("load_gltf", [](Scene& scene, const std::filesystem::path& path, MorphMode mode) {
+            return loadScene(scene, path, mode, py::overload_cast<std::istream&, resource_resolver_t, MorphMode>(&Scene::loadglTF));
+        }, py::arg("filename"), py::kw_only(), py::arg("morph_mode") = MorphMode::bake, Policy::reference_internal,
+           "Bake the saved morph weights into geometry, or retain targets and their weight animations.")
         .def_property_readonly("animations", [](Scene& scene) -> const AnimationLibrary& { return scene.animations; },
                                HF_DOC(hotfish::scene::Scene::animations), Policy::reference_internal)
-        .def("load_blender", [](Scene& scene, const std::filesystem::path& path) {
-            return loadScene(scene, path, py::overload_cast<std::istream&, resource_resolver_t>(&Scene::loadBlender));
-        },
-             HF_DOC(hotfish::scene::Scene::loadBlender, "(std::string_view)"), py::arg("filename"), Policy::reference_internal)
+        .def("load_blender", [](Scene& scene, const std::filesystem::path& path, MorphMode mode) {
+            return loadScene(scene, path, mode, py::overload_cast<std::istream&, resource_resolver_t, MorphMode>(&Scene::loadBlender));
+        }, py::arg("filename"), py::kw_only(), py::arg("morph_mode") = MorphMode::bake, Policy::reference_internal,
+           "Bake the saved morph weights into geometry, or retain targets and their weight animations.")
         .def("add_triangle_mesh", [](Scene& scene, const std::vector<Vec3>& positions,
                                    const std::vector<std::array<uint32_t, 3>>& triangles,
                                    const std::optional<std::vector<Vec3>>& normals,
@@ -507,6 +511,12 @@ void bindScene(py::module_& root) {
              HF_DOC(hotfish::scene::Apply::state))
         .def_property_readonly("actions", [](py::object self) { return nodeTuple(self.cast<Apply&>().actions(), self); },
              HF_DOC(hotfish::scene::Apply::actions))
+        .def_property_readonly("morph_names", [](const Apply& scope) {
+            return scope.morph() ? scope.morph()->names : std::vector<std::string>{};
+        })
+        .def_property_readonly("morph_weights", [](const Apply& scope) {
+            return scope.morph() ? scope.morph()->weights : std::vector<float>{};
+        })
         .def_property_readonly("skin_joint_names", [](const Apply& node) {
             std::vector<std::string> result;
             if (const auto& skin = node.skin())
@@ -532,7 +542,12 @@ void bindScene(py::module_& root) {
             if (image)
                 retainImage(*texture.scene, *image);
         }, Policy::reference, HF_DOC(hotfish::scene::Texture::setImage));
+    py::class_<MorphTarget>(module, "MorphTarget", "Mesh-space XYZ deltas in rendered vertex order.")
+        .def_readonly("positions", &MorphTarget::positions)
+        .def_readonly("normals", &MorphTarget::normals)
+        .def_readonly("tangents", &MorphTarget::tangents);
     mesh
+        .def_property_readonly("morph_targets", &Mesh::morphTargets, Policy::reference_internal)
         .def("geometry", [](const Mesh& node) -> py::object {
             if (const auto* source = node.polygonGeometry())
                 return py::cast(geom::PolygonMesh(*source));
@@ -664,6 +679,8 @@ void bindScene(py::module_& root) {
             return graph.bindAnimation(clip, drawables);
         }, py::arg("clip"), py::arg("drawables") = std::vector<Drawable*>{}, py::keep_alive<0, 1>(),
            HF_DOC(hotfish::scene::RenderGraph::bindAnimation))
+        .def("morph", &RenderGraph::morph, py::arg("drawable"), py::arg("index") = 0, Policy::reference_internal)
+        .def("morph_count", &RenderGraph::morphCount, py::arg("drawable"))
         .def("rig", &RenderGraph::rig, HF_DOC(hotfish::scene::RenderGraph::rig),
              py::arg("drawable"), py::arg("index") = 0, Policy::reference_internal)
         .def("rig_count", &RenderGraph::rigCount, HF_DOC(hotfish::scene::RenderGraph::rigCount),
@@ -709,6 +726,14 @@ void bindScene(py::module_& root) {
         return py::make_tuple(py::cast(region.buffer, Policy::reference_internal, owner),
                               region.byteOffset, region.byteSize);
     };
+    morph.def_property_readonly("names", [](const Morph& instance) { return instance.morphWeights().names; })
+         .def_property("weights", [](const Morph& instance) { return instance.morphWeights().weights; },
+                       [](Morph& instance, const std::vector<float>& values) { instance.setWeights(values); })
+         .def("record", [](Morph& instance, PythonDrawContext& frame) { instance.record(frame.get()); })
+         .def("deformed_vertices", [bufferRegion](py::object self, PythonDrawContext& frame, uint32_t primitive,
+                                                  std::string_view attribute) {
+             return bufferRegion(self, self.cast<Morph&>().deformedVertices(frame.get(), primitive, attribute));
+         }, py::arg("frame"), py::arg("primitive"), py::arg("attribute"));
     rig.def_property_readonly("joint_names", [](const Rig& instance) {
            std::vector<std::string> names;
            for (const auto& joint : instance.joints())

@@ -128,41 +128,70 @@ std::vector<BufferRegion> frameBuffers(ResourceGroup& resources, size_t size,
     return createBufferStorage(&resources, size, BufferUpdateModel::FrameSync, usage);
 }
 
+MeshRestBuffer packRest(ResourceGroup& group, const Mesh& mesh, const std::vector<VertexAttribute>& attributes) {
+    auto find = [&](std::string_view name) { return std::ranges::find(attributes, name, &VertexAttribute::name); };
+    auto position = readAttribute(mesh, "position");
+    const auto positions = find("position");
+    if (positions == attributes.end() || positions->type.type != DType::float32 || positions->type.nelems != 3 ||
+        position.empty() || position.size() % (3 * sizeof(float)))
+        throw std::invalid_argument("skinning requires float32 vertex positions");
+    const size_t vertexCount = position.size() / (3 * sizeof(float));
+    if (vertexCount > UINT32_MAX / (1 + mesh.morphTargets().size()))
+        throw std::invalid_argument("morph targets exceed the shader's vertex index range");
+    std::vector<RestVertex> vertices(vertexCount);
+    for (size_t v = 0; v < vertexCount; ++v) {
+        std::memcpy(vertices[v].position.data(), position.data() + 3 * v * sizeof(float), 3 * sizeof(float));
+        vertices[v].position[3] = 1;
+    }
+    for (size_t channel = 0; channel < vertexAttributes.size(); ++channel) {
+        const auto name = vertexAttributes[channel];
+        const auto width = vertexWidths[channel];
+        const size_t bytes = vertexCount * width * sizeof(float);
+        if (channel != 0 && find(name) != attributes.end()) {
+            const auto attr = find(name);
+            const auto values = readAttribute(mesh, name);
+            if (attr->type.type != DType::float32 || attr->type.nelems != width || values.size() != bytes)
+                throw std::invalid_argument("invalid skinned vertex attribute '" + std::string(name) + "'");
+            for (size_t v = 0; v < vertexCount; ++v) {
+                auto& vector = channel == 1 ? vertices[v].normal : vertices[v].tangent;
+                std::memcpy(vector.data(), values.data() + v * width * sizeof(float), width * sizeof(float));
+            }
+        }
+    }
+    for (const auto& target : mesh.morphTargets()) {
+        for (const auto* channel : {&target.positions, &target.normals, &target.tangents})
+            if (!channel->empty() && channel->size() != vertexCount)
+                throw std::invalid_argument("morph delta count differs from vertex count");
+        const auto start = vertices.size();
+        vertices.resize(start + vertexCount);
+        for (size_t v = 0; v < vertexCount; ++v) {
+            auto& delta = vertices[start + v];
+            if (!target.positions.empty()) std::copy_n(&target.positions[v].x, 3, delta.position.begin());
+            if (!target.normals.empty()) std::copy_n(&target.normals[v].x, 3, delta.normal.begin());
+            if (!target.tangents.empty()) std::copy_n(&target.tangents[v].x, 3, delta.tangent.begin());
+        }
+    }
+    return {upload(group, vertices), static_cast<uint32_t>(vertexCount)};
+}
+
 struct SkinPrimitive {
     BufferRegion rest, influences;
     uint32_t vertexCount, influenceCount;
     std::array<std::vector<BufferRegion>, 3> output;
 
     SkinPrimitive(RenderResources& resources, const RenderGraphBuildData::SkinPrimitive& source,
-                  const std::vector<BufferRegionRef>& refs, size_t joints) {
+                  const std::vector<BufferRegionRef>& refs, size_t joints, size_t targetCount, MeshRestBuffers& rests) {
         const auto& mesh = *source.mesh;
         const auto attributes = mesh.vertexAttributes();
         auto find = [&](std::string_view name) { return std::ranges::find(attributes, name, &VertexAttribute::name); };
-        auto position = readAttribute(mesh, "position");
-        const auto positions = find("position");
-        if (positions == attributes.end() || positions->type.type != DType::float32 || positions->type.nelems != 3 ||
-            position.empty() || position.size() % (3 * sizeof(float)))
-            throw std::invalid_argument("skinning requires float32 vertex positions");
-        vertexCount = position.size() / (3 * sizeof(float));
-        std::vector<RestVertex> vertices(vertexCount);
-        for (size_t v = 0; v < vertexCount; ++v) {
-            std::memcpy(vertices[v].position.data(), position.data() + 3 * v * sizeof(float), 3 * sizeof(float));
-            vertices[v].position[3] = 1;
-        }
+        if (mesh.morphTargets().size() != targetCount)
+            throw std::invalid_argument("morph target count differs from its scope");
+        auto [entry, inserted] = rests.try_emplace(&mesh);
+        if (inserted) entry->second = packRest(*resources.rg, mesh, attributes);
+        rest = entry->second.region;
+        vertexCount = entry->second.vertexCount;
         for (size_t channel = 0; channel < vertexAttributes.size(); ++channel) {
-            const auto name = vertexAttributes[channel];
-            const auto width = vertexWidths[channel];
-            const size_t bytes = vertexCount * width * sizeof(float);
-            if (channel != 0 && find(name) != attributes.end()) {
-                const auto attr = find(name);
-                const auto values = readAttribute(mesh, name);
-                if (attr->type.type != DType::float32 || attr->type.nelems != width || values.size() != bytes)
-                    throw std::invalid_argument("invalid skinned vertex attribute '" + std::string(name) + "'");
-                for (size_t v = 0; v < vertexCount; ++v) {
-                    auto& vector = channel == 1 ? vertices[v].normal : vertices[v].tangent;
-                    std::memcpy(vector.data(), values.data() + v * width * sizeof(float), width * sizeof(float));
-                }
-            }
+            const size_t bytes = size_t(vertexCount) * vertexWidths[channel] * sizeof(float);
             if (source.outputs[channel] >= 0) {
                 const auto ref = refs.at(source.outputs[channel]);
                 for (auto* slot : resources.bufgroups.at(ref.bufgrp).sets)
@@ -171,7 +200,11 @@ struct SkinPrimitive {
                 output[channel] = frameBuffers(*resources.rg, bytes);
             }
         }
-        rest = upload(*resources.rg, vertices);
+        if (joints == 0) {
+            influenceCount = 0;
+            influences = rest; // Unused read-only binding for morph-only dispatches.
+            return;
+        }
 
         const auto sets = std::ranges::count_if(attributes, [](const auto& attribute) {
             return attribute.name.starts_with("joints[");
@@ -212,36 +245,48 @@ struct SkinPrimitive {
     }
 };
 
-class FrameRig final : public Rig {
+class FrameRig final : public Rig, public Morph {
 public:
     FrameRig(RenderResources& resources, const RenderGraphBuildData::RigBuild& build,
-             const std::vector<BufferRegionRef>& refs)
-        : definition(build.skin), device(resources.rg->ownerDevice()),
-          poseBuffers(frameBuffers(*resources.rg, definition->joints.size() * sizeof(JointPose),
-                             BufferUsageFlag::Storage | BufferUsageFlag::Shared)),
-          animation(device, poseBuffers),
-          transforms(frameBuffers(*resources.rg, definition->joints.size() * sizeof(Skin::Matrix))),
-          palettes(frameBuffers(*resources.rg, definition->joints.size() * sizeof(Skin::Matrix))) {
-        std::vector<JointData> hostJoints;
-        for (const auto& joint : definition->joints) {
-            hostJoints.push_back({joint.parentTransform, joint.inverseBind, {joint.parent}});
-            cpuPose.push_back(joint.restPose);
+             const std::vector<BufferRegionRef>& refs, MeshRestBuffers& rests)
+        : definition(build.skin), weights(build.morph ? *build.morph : MorphWeights{}),
+          device(resources.rg->ownerDevice()),
+          poseBuffers(frameBuffers(*resources.rg, definition ? definition->joints.size() * sizeof(JointPose) : weights.weights.size() * sizeof(float),
+                                   BufferUsageFlag::Storage | BufferUsageFlag::Shared)),
+          animation(device, poseBuffers) {
+        if (weights.names.empty()) weights.names.resize(weights.weights.size());
+        if (weights.names.size() != weights.weights.size())
+            throw std::invalid_argument("morph names and weights must have the same length");
+        setWeights(weights.weights);
+        if (!definition) weightBuffers = poseBuffers;
+        else if (!weights.weights.empty())
+            weightBuffers = frameBuffers(*resources.rg, weights.weights.size() * sizeof(float),
+                                         BufferUsageFlag::Storage | BufferUsageFlag::Shared);
+        if (definition) {
+            transforms = frameBuffers(*resources.rg, definition->joints.size() * sizeof(Skin::Matrix));
+            palettes = frameBuffers(*resources.rg, definition->joints.size() * sizeof(Skin::Matrix));
+            std::vector<JointData> hostJoints;
+            for (const auto& joint : definition->joints) {
+                hostJoints.push_back({joint.parentTransform, joint.inverseBind, {joint.parent}});
+                cpuPose.push_back(joint.restPose);
+            }
+            skeleton = upload(*resources.rg, hostJoints);
+            if (definition->animationBinding) {
+                animatedSkeleton = frameBuffers(*resources.rg, hostJoints.size() * sizeof(JointData),
+                                                 BufferUsageFlag::Storage | BufferUsageFlag::Shared);
+                animatedJoints = std::move(hostJoints);
+            }
+            constexpr size_t poseBindings = 4;
+            posePipeline = resources.rg->addComputePipeline(Shader(rig_pose_comp_spv_data, rig_pose_comp_spv_size),
+                                                             poseBindings, sizeof(Skin::Matrix));
         }
-        skeleton = upload(*resources.rg, hostJoints);
-        if (definition->animationBinding) {
-            animatedSkeleton = frameBuffers(*resources.rg, hostJoints.size() * sizeof(JointData),
-                                             BufferUsageFlag::Storage | BufferUsageFlag::Shared);
-            animatedJoints = std::move(hostJoints);
-        }
-        constexpr size_t poseBindings = 4, skinBindings = 6;
-        posePipeline = resources.rg->addComputePipeline(Shader(rig_pose_comp_spv_data, rig_pose_comp_spv_size),
-                                                         poseBindings, sizeof(Skin::Matrix));
         skinPipeline = resources.rg->addComputePipeline(Shader(rig_skin_comp_spv_data, rig_skin_comp_spv_size),
-                                                         skinBindings, sizeof(uint32_t));
+                                                         7, 3 * sizeof(uint32_t));
         for (const auto& primitive : build.primitives)
-            primitives.emplace_back(resources, primitive, refs, definition->joints.size());
+            primitives.emplace_back(resources, primitive, refs, definition ? definition->joints.size() : 0,
+                                    weights.weights.size(), rests);
         for (size_t slot = 0; slot < poseBuffers.size(); ++slot) {
-            poseBuffers[slot].buffer->setData(poseBuffers[slot].byteOffset, cpuPose.begin(), cpuPose.end());
+            if (definition) poseBuffers[slot].buffer->setData(poseBuffers[slot].byteOffset, cpuPose.begin(), cpuPose.end());
             dispatch(slot, poseBuffers[slot], [&](const auto& command) { device->dispatch(command); });
         }
     }
@@ -253,11 +298,19 @@ public:
         return definition->poses ? std::span<const Skin::Pose>(*definition->poses) : std::span<const Skin::Pose>();
     }
     const Skin& skin() const override { return *definition; }
+    const MorphWeights& morphWeights() const override { return weights; }
+    void setWeights(std::span<const float> values) override {
+        if (values.size() != weights.weights.size() ||
+            !std::ranges::all_of(values, [](float v) { return std::isfinite(v); }))
+            throw std::invalid_argument("expected one finite weight per morph target");
+        if (values.data() != weights.weights.data()) std::ranges::copy(values, weights.weights.begin());
+    }
+    void record(DrawContext& frame) override { record(frame, true); }
     Animation& poseAnimation() override { return animation; }
 
     void record(DrawContext& frame, bool uploadPose) override {
         const auto pose = animation.region(frame);
-        if (uploadPose)
+        if (uploadPose && definition)
             animation.beginWrite(&frame).write(cpuPose.begin(), cpuPose.end());
         dispatch(frame.frameSlot(), pose, [&](const auto& command) { frame.dispatch(command); });
     }
@@ -310,35 +363,44 @@ public:
 
 private:
     std::shared_ptr<const Skin> definition;
+    MorphWeights weights;
+    std::vector<BufferRegion> weightBuffers;
     Device* device;
     std::vector<JointPose> cpuPose;
     std::vector<BufferRegion> poseBuffers;
     FrameAnimation animation;
     std::vector<BufferRegion> transforms, palettes;
     std::vector<SkinPrimitive> primitives;
-    BufferRegion skeleton;
+    BufferRegion skeleton{};
     std::vector<BufferRegion> animatedSkeleton;
     std::vector<JointData> animatedJoints;
-    ComputePipeline *posePipeline, *skinPipeline;
+    ComputePipeline* posePipeline = nullptr;
+    ComputePipeline* skinPipeline;
 
     void dispatch(size_t slot, BufferRegion pose, auto submit) const {
-        dispatch(slot, pose, skeleton, definition->sceneToMesh, submit);
+        dispatch(slot, pose, skeleton, definition ? definition->sceneToMesh : Skin::identity, submit);
     }
 
     void dispatch(size_t slot, BufferRegion pose, BufferRegion joints, const Skin::Matrix& sceneToMesh, auto submit) const {
-        const std::array poseBindings{
-            ComputeBinding{pose, Access::read}, ComputeBinding{joints, Access::read},
-            ComputeBinding{transforms[slot], Access::write}, ComputeBinding{palettes[slot], Access::write}};
-        submit(ComputeDispatch{posePipeline, poseBindings, std::as_bytes(std::span(sceneToMesh)),
-                               groups(definition->joints.size())});
+        if (definition) {
+            const std::array poseBindings{
+                ComputeBinding{pose, Access::read}, ComputeBinding{joints, Access::read},
+                ComputeBinding{transforms[slot], Access::write}, ComputeBinding{palettes[slot], Access::write}};
+            submit(ComputeDispatch{posePipeline, poseBindings, std::as_bytes(std::span(sceneToMesh)),
+                                   groups(definition->joints.size())});
+        }
+        const auto weightRegion = weightBuffers.empty() ? pose : weightBuffers[slot];
+        if (!weightBuffers.empty())
+            weightRegion.buffer->setData(weightRegion.byteOffset, weights.weights.begin(), weights.weights.end());
         for (const auto& primitive : primitives) {
             const std::array bindings{
                 ComputeBinding{primitive.rest, Access::read}, ComputeBinding{primitive.influences, Access::read},
-                ComputeBinding{palettes[slot], Access::read},
+                ComputeBinding{definition ? palettes[slot] : pose, Access::read},
                 ComputeBinding{primitive.output[0][slot], Access::write},
                 ComputeBinding{primitive.output[1][slot], Access::write},
-                ComputeBinding{primitive.output[2][slot], Access::write}};
-            submit(ComputeDispatch{skinPipeline, bindings, std::as_bytes(std::span(&primitive.influenceCount, 1)),
+                ComputeBinding{primitive.output[2][slot], Access::write}, ComputeBinding{weightRegion, Access::read}};
+            const std::array params{primitive.influenceCount, primitive.vertexCount, uint32_t(weights.weights.size())};
+            submit(ComputeDispatch{skinPipeline, bindings, std::as_bytes(std::span(params)),
                                    groups(primitive.vertexCount)});
         }
     }
@@ -396,7 +458,10 @@ void Rig::record(DrawContext& frame, const tensor::TensorView& pose) {
 } // namespace hotfish::scene
 
 std::unique_ptr<Rig> createRig(RenderResources& resources, const RenderGraphBuildData::RigBuild& build,
-                               const std::vector<BufferRegionRef>& refs) {
+                               const std::vector<BufferRegionRef>& refs, MeshRestBuffers& rests) {
+    if (!build.skin && build.morph && !build.morph->weights.empty() && !build.primitives.empty())
+        return std::make_unique<hotfish::scene::FrameRig>(resources, build, refs, rests);
+    if (!build.skin) throw std::invalid_argument("empty morph scope");
     const auto& joints = build.skin->joints;
     if (joints.empty() || build.primitives.empty())
         throw std::invalid_argument("a rig requires both joints and skinned mesh primitives");
@@ -406,5 +471,5 @@ std::unique_ptr<Rig> createRig(RenderResources& resources, const RenderGraphBuil
             if (parent < 0 || size_t(parent) >= joints.size() || ++depth >= joints.size())
                 throw std::invalid_argument("invalid or cyclic skin joint hierarchy");
     }
-    return std::make_unique<hotfish::scene::FrameRig>(resources, build, refs);
+    return std::make_unique<hotfish::scene::FrameRig>(resources, build, refs, rests);
 }

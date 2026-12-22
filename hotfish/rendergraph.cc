@@ -416,7 +416,7 @@ public:
         if (container->size() == 0)
             return;
         FlattenState applied(state);
-        if (container->skin())
+        if (container->skin() || container->morph())
             applied.rig = resolver.rig(container);
         for (auto* child : container->state())
             enter(child, applied);
@@ -503,8 +503,8 @@ public:
             const auto& use = drawable.rigs[i];
             if (use.scope != scope || n++ < visits)
                 continue;
-            if (use.skin != scope->skin().get())
-                rebuildRequired("a scope's skin changed");
+            if (use.skin != scope->skin().get() || use.morph != scope->morph().get())
+                rebuildRequired("a scope's skin or morph targets changed");
             ++visits;
             return int(use.rig);
         }
@@ -692,14 +692,24 @@ HOTFISH_PUBLIC Animation* RenderGraph::animation(animation_id id) {
 
 Rig* RenderGraph::rig(drawable_id id, size_t index) {
     auto& resources = *pImpl->resources;
-    const auto [start, count] = resources.rigRanges.at(id);
-    if (index >= count)
-        throw std::out_of_range("drawable has no rig at this index");
-    return resources.rigStore.at(start + index).get();
+    for (const auto& use : resources.drawableStore.at(id)->rigs)
+        if (use.skin && index-- == 0) return resources.rigStore.at(use.rig).get();
+    throw std::out_of_range("drawable has no rig at this index");
 }
 
 size_t RenderGraph::rigCount(drawable_id id) const {
-    return pImpl->resources->rigRanges.at(id).second;
+    return std::ranges::count_if(pImpl->resources->drawableStore.at(id)->rigs, &RigUse::skin);
+}
+
+Morph* RenderGraph::morph(drawable_id id, size_t index) {
+    auto& resources = *pImpl->resources;
+    for (const auto& use : resources.drawableStore.at(id)->rigs)
+        if (use.morph && index-- == 0) return dynamic_cast<Morph*>(resources.rigStore.at(use.rig).get());
+    throw std::out_of_range("drawable has no morph at this index");
+}
+
+size_t RenderGraph::morphCount(drawable_id id) const {
+    return std::ranges::count_if(pImpl->resources->drawableStore.at(id)->rigs, &RigUse::morph);
 }
 
 HOTFISH_PUBLIC Window* RenderGraph::window() const {

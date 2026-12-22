@@ -23,14 +23,15 @@ struct SkinAnimationBinding {
 };
 
 struct AnimationSample {
-    glm::mat4 matrix;
+    glm::mat4 matrix{1};
     std::optional<JointPose> pose;
+    std::vector<float> weights;
 };
 
-using AnimationSamples = std::unordered_map<const Transform*, AnimationSample>;
+using AnimationSamples = std::unordered_map<const SceneNode*, AnimationSample>;
 
 struct AnimationTrack {
-    const Transform* target;
+    const SceneNode* target;
     std::function<AnimationSample(double)> sample;
 };
 

@@ -178,6 +178,131 @@ class PythonBindings(unittest.TestCase):
                              (1, -3, 2, 4, -6, 5, 7, -9, 8))
             self.assertEqual(struct.unpack("<9f", mesh.get_vertex_stream("normal").read()), (0, 0, 1) * 3)
 
+    def test_gltf_morph_modes(self):
+        binary = bytearray()
+        views, accessors = [], []
+
+        def view(fmt, *values):
+            binary.extend(bytes(-len(binary) % 4))
+            start = len(binary)
+            binary.extend(struct.pack("<" + fmt, *values))
+            views.append(dict(buffer=0, byteOffset=start, byteLength=len(binary) - start))
+            return len(views) - 1
+
+        def accessor(kind, count, fmt, values, component=5126):
+            accessors.append(dict(bufferView=view(fmt, *values), componentType=component, type=kind, count=count))
+            return len(accessors) - 1
+
+        position = accessor("VEC3", 3, "9f", [0, 0, 0, 1, 0, 0, 0, 1, 0])
+        delta = len(accessors)
+        accessors.append(dict(type="VEC3", count=3, componentType=5126, sparse=dict(count=1,
+            indices=dict(bufferView=view("B", 1), componentType=5121), values=dict(bufferView=view("3f", 1, 2, 3)))))
+        attrs = dict(POSITION=position, NORMAL=accessor("VEC3", 3, "9f", [0, 1, 0] * 3),
+                     JOINTS_0=accessor("VEC4", 3, "12B", [0] * 12, 5121),
+                     WEIGHTS_0=accessor("VEC4", 3, "12f", [1, 0, 0, 0] * 3))
+        attrs["TANGENT"] = accessor("VEC4", 3, "12f", [1, 0, 0, -1] * 3)
+        normals = accessor("VEC3", 3, "9f", [1, 0, 0] * 3)
+        tangents = accessor("VEC3", 3, "9f", [0, 0, 1] * 3)
+        # Five targets exercise variable-width scalar channels. Only the fifth weight is animated.
+        primitive = dict(attributes=attrs, targets=[dict(POSITION=delta, NORMAL=normals, TANGENT=tangents)] * 5)
+        defaults = [0, 0, 0, 0, 0.25]
+        override = [0, 0, 0, 0, 0.75]
+        times = accessor("SCALAR", 2, "2f", [0, 1])
+        cubic = accessor("SCALAR", 30, "30f", [0] * 14 + [2] + [0] * 9 + [1] + [0] * 5)
+        translations = accessor("VEC3", 2, "6f", [0, 0, 0, 0, 4, 0])
+        clip = dict(name="Bend", samplers=[dict(input=times, output=cubic, interpolation="CUBICSPLINE"),
+                                            dict(input=times, output=translations, interpolation="LINEAR")],
+                    channels=[dict(sampler=0, target=dict(node=0, path="weights")),
+                              dict(sampler=1, target=dict(node=2, path="translation"))])
+        doc = dict(asset=dict(version="2.0"), scenes=[dict(nodes=[0, 1, 2])],
+                   nodes=[dict(mesh=0, skin=0), dict(mesh=0, weights=override), dict(scale=[2, 1, 1])],
+                   skins=[dict(joints=[2])], meshes=[dict(weights=defaults, primitives=[primitive, primitive])],
+                   accessors=accessors, bufferViews=views, animations=[clip],
+                   buffers=[dict(byteLength=len(binary), uri="data:application/octet-stream;base64," +
+                                 base64.b64encode(binary).decode())])
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "shapes.gltf"
+            path.write_text(json.dumps(doc))
+            baked = pyscene.Scene()
+            baked.load_gltf(path)
+            meshes = [n for n in baked.all if isinstance(n, pyscene.Mesh)]
+            self.assertTrue(all(not m.morph_targets for m in meshes))
+            self.assertEqual([struct.unpack("=9f", m.get_vertex_stream("position").read())[3:6] for m in meshes],
+                             [(1.25, -0.75, 0.5)] * 2 + [(1.75, -2.25, 1.5)] * 2)
+            nx, ny, nz = struct.unpack("=3f", meshes[0].get_vertex_stream("normal").read(12))
+            tx, ty, tz, sign = struct.unpack("=4f", meshes[0].get_vertex_stream("tangent").read(16))
+            self.assertAlmostEqual(nx, 0.25 / hypot(0.25, 1))
+            self.assertAlmostEqual(nx*tx + ny*ty + nz*tz, 0, places=6)
+            self.assertEqual(sign, -1)
+            self.assertEqual([c.name for c in baked.animations], ["Bend"])  # joint animation survives baking
+            scene = pyscene.Scene()
+            root = scene.load_gltf(path, morph_mode=pyscene.MorphMode.RETAIN)
+            meshes = [n for n in scene.all if isinstance(n, pyscene.Mesh)]
+            self.assertEqual(len(meshes), 2)
+            self.assertEqual(len(meshes[0].morph_targets), 5)
+            doc["nodes"][1]["weights"] = [1]
+            path.write_text(json.dumps(doc))
+            with self.assertRaisesRegex(RuntimeError, "weight count"):
+                pyscene.Scene().load_gltf(path)
+
+        device = self._graphics_compute_device()
+        group = device.add_resource_group()
+        graph, draw = scene.create_drawables(group, [root], group.add_render_pass(group.allocate_image(16, 16)))
+        self.assertEqual((graph.morph_count(0), graph.rig_count(0)), (2, 1))
+        skinned, other = graph.morph(0), graph.morph(0, 1)
+        self.assertEqual((skinned.weights, other.weights), (defaults, override))
+        with self.assertRaises(ValueError):
+            other.weights = [1]
+        frame = device.draw_context()
+        graph.bind_animation(scene.animations.find("Bend"), [draw]).apply(frame, 0.5)
+        self.assertEqual(skinned.weights, [0, 0, 0, 0, 0.75])
+        # Read one primitive of each instance. The joint scales X and translates Z after morphing.
+        self.assertEqual(self._morph_positions(group, frame, skinned, 1)[1], (3.5, -2.25, 3.5))
+        frame = device.draw_context()
+        other.weights = [0, 0, 0, 0, -1]
+        other.record(frame)
+        self.assertEqual(self._morph_positions(group, frame, other, 0)[1], (0, 3, -2))
+
+    def _morph_positions(self, group, frame, morph, primitive):
+        buffer, offset, size = morph.deformed_vertices(frame, primitive, "position")
+        shape = (size // 12, 3)
+        points = tensor.input("points", shape)
+        copy = tensor.compile(group, [points], [points])
+        out = tensor.Tensor(group, shape, host_visible=True)
+        copy.record(frame, [tensor.TensorView(buffer, shape, offset=offset)], [out.view])
+        frame.submit().wait()
+        return list(struct.iter_unpack("=3f", out.view.buffer.get_data()))
+
+    def test_blender_morph_modes(self):
+        path = ASSETS.resolve().parent / "tests/assets/blender/morphs.blend"
+        baked, retained = pyscene.Scene(), pyscene.Scene()
+        baked.load_blender(path)
+        root = retained.load_blender(path, morph_mode=pyscene.MorphMode.RETAIN)
+        self.assertEqual(list(baked.animations), [])
+        self.assertEqual([(c.name, c.duration) for c in retained.animations], [("Fold sheet", 1)])
+        def meshes(scene):
+            return [n for n in scene.all if isinstance(n, pyscene.Mesh)]
+        self.assertEqual(len(meshes(retained)), 2)
+        for basis, saved in zip(meshes(retained), meshes(baked)):
+            self.assertEqual(len(basis.morph_targets), 2)
+            self.assertEqual(saved.morph_targets, [])
+            for mesh, height in [(basis, 0), (saved, 0.25)]:
+                vertices = struct.iter_unpack("=3f", mesh.get_vertex_stream("position").read())
+                self.assertEqual({z for _, _, z in vertices}, {height})
+        fold = meshes(retained)[1].morph_targets[1]
+        self.assertTrue(any(n.x or n.y for n in fold.normals))
+        device = self._graphics_compute_device()
+        group = device.add_resource_group()
+        graph, draw, other = retained.create_drawables(group, [root, root], group.add_render_pass(group.allocate_image(16, 16)))
+        morph = graph.morph(0)
+        self.assertEqual(morph.names, ["Lift", "Fold"])
+        frame = device.draw_context()
+        retained_clip = retained.animations.find("Fold sheet")
+        graph.bind_animation(retained_clip, [draw]).apply(frame, 0.5)
+        self.assertEqual(morph.weights, [0.25, 0.5])
+        self.assertEqual(graph.morph(1).weights, [0.25, 0])
+        self.assertIn((1, 1, 0.75), self._morph_positions(group, frame, morph, 1))
+
     def test_procedural_triangle_mesh(self):
         scene = pyscene.Scene()
         points = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]

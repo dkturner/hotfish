@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <cstring>
 #include <map>
+#include <numeric>
 #include <unordered_map>
 
 using json = nlohmann::json;
@@ -32,8 +33,8 @@ inline static std::string toLower(const std::string& str) {
 
 class Reader {
    public:
-    Reader(Scene* scene, std::istream& stream, resource_resolver_t resolver, bool flipCoordinates=true) :
-        scene(scene), resolver(resolver), flipCoordinates(flipCoordinates) {
+    Reader(Scene* scene, std::istream& stream, resource_resolver_t resolver, MorphMode mode, bool flipCoordinates=true) :
+        scene(scene), resolver(resolver), morphMode(mode), flipCoordinates(flipCoordinates) {
         if (stream.peek() == 'g')
             readGlb(stream);
         else
@@ -300,67 +301,95 @@ class Reader {
         }
     }
 
-    // An accessor's elements as floats, with normalized integers mapped to [0, 1] or [-1, 1].
+    // Read an accessor without modifying the source buffer. Different semantics can alias its bytes.
+    std::vector<char> denseAccessor(const json& acc) {
+        const auto count = acc.at("count").get<size_t>();
+        const size_t width = typeToSize(acc.at("type").get_ref<const std::string&>()) * dtype_size(componentTypeToDType(acc.at("componentType")));
+        if (count == 0 || count > std::vector<char>().max_size() / width)
+            throw std::runtime_error("invalid glTF accessor size");
+        std::vector<char> result(count * width);
+        auto rows = [&](const json& part, size_t n, size_t bytes, auto consume) {
+            const auto& bv = document.at("bufferViews").at(part.at("bufferView").get<size_t>());
+            const auto source = scene->resources[buffers.at(bv.at("buffer").get<size_t>())];
+            const auto base = bv.value("byteOffset", size_t{}), length = bv.at("byteLength").get<size_t>();
+            const auto offset = part.value("byteOffset", size_t{}), stride = bv.value("byteStride", bytes);
+            if (base > source.size || length > source.size - base || offset > length || stride < bytes ||
+                (n && (bytes > length - offset || n - 1 > (length - offset - bytes) / stride)))
+                throw std::runtime_error("glTF accessor exceeds its buffer view");
+            for (size_t i = 0; i < n; ++i)
+                consume(i, source.data + base + offset + i * stride);
+        };
+        if (acc.contains("bufferView"))
+            rows(acc, count, width, [&](size_t i, const char* data) {
+                std::memcpy(result.data() + i * width, data, width);
+            });
+        if (acc.contains("sparse")) {
+            const auto& sparse = acc.at("sparse");
+            const auto n = sparse.at("count").get<size_t>();
+            if (n == 0 || n > count) throw std::runtime_error("invalid glTF sparse count");
+            const auto& indices = sparse.at("indices");
+            const int type = indices.at("componentType");
+            if (type != 5121 && type != 5123 && type != 5125)
+                throw std::runtime_error("invalid glTF sparse index type");
+            const auto bytes = dtype_size(componentTypeToDType(type));
+            std::vector<uint32_t> index(n);
+            rows(indices, n, bytes, [&](size_t i, const char* data) {
+                std::memcpy(&index[i], data, bytes);
+                if (index[i] >= count || (i && index[i] <= index[i-1]))
+                    throw std::runtime_error("invalid glTF sparse index");
+            });
+            rows(sparse.at("values"), n, width, [&](size_t i, const char* data) {
+                std::memcpy(result.data() + index[i] * width, data, width);
+            });
+        }
+        return result;
+    }
+
     std::vector<float> readFloats(size_t idx, size_t components) {
         const auto& acc = document.at("accessors").at(idx);
-        if (acc.contains("sparse"))
-            throw std::runtime_error("sparse glTF accessors are not implemented");
-        if (static_cast<size_t>(typeToSize(acc.at("type").get<std::string>())) != components)
+        if (size_t(typeToSize(acc.at("type").get_ref<const std::string&>())) != components)
             throw std::runtime_error("glTF accessor has the wrong element type");
-        const auto count = acc.at("count").get<size_t>();
-        std::vector<float> values(count * components);
-        if (!acc.contains("bufferView")) return values;
         const int componentType = acc.at("componentType");
         if (componentType != 5126 && !acc.value("normalized", false))
-            throw std::runtime_error("glTF animation data must be float or normalized integers");
-        const auto size = hotfish::dtype_size(componentTypeToDType(componentType));
-        const auto& bv = document.at("bufferViews").at(acc.at("bufferView").get<size_t>());
-        const auto view = scene->resources[buffers.at(bv.at("buffer").get<size_t>())];
-        const auto base = bv.value("byteOffset", size_t{0});
-        const auto length = bv.at("byteLength").get<size_t>();
-        const auto offset = acc.value("byteOffset", size_t{0});
-        const auto bytes = size * components;
-        const auto stride = bv.value("byteStride", bytes);
-        if (base > view.size || length > view.size - base || offset > length || stride < bytes ||
-            (count && (length - offset < bytes || count - 1 > (length - offset - bytes) / stride)))
-            throw std::runtime_error("glTF accessor exceeds its buffer view");
-        for (size_t i = 0; i < count; ++i) {
-            const char* element = view.data + base + offset + i * stride;
-            for (size_t c = 0; c < components; ++c) {
-                const char* data = element + c * size;
-                auto read = [data]<typename T>(T) {
-                    T value;
-                    std::memcpy(&value, data, sizeof(T));
-                    return value;
-                };
-                float& value = values[i * components + c];
-                switch (componentType) {
-                    case 5126: value = read(float{}); break;
-                    case 5120: value = std::max(read(int8_t{}) / 127.0f, -1.0f); break;
-                    case 5121: value = read(uint8_t{}) / 255.0f; break;
-                    case 5122: value = std::max(read(int16_t{}) / 32767.0f, -1.0f); break;
-                    case 5123: value = read(uint16_t{}) / 65535.0f; break;
-                    default: throw std::runtime_error("glTF animation data has an unsupported component type");
-                }
+            throw std::runtime_error("glTF accessor must be float or normalized integers");
+        const auto bytes = denseAccessor(acc);
+        const size_t size = dtype_size(componentTypeToDType(componentType));
+        std::vector<float> values(bytes.size() / size);
+        for (size_t i = 0; i < values.size(); ++i) {
+            const char* data = bytes.data() + i * size;
+            auto read = [data]<typename T>(T) {
+                T value;
+                std::memcpy(&value, data, sizeof(T));
+                return value;
+            };
+            float& value = values[i];
+            switch (componentType) {
+                case 5126: value = read(float{}); break;
+                case 5120: value = std::max(read(int8_t{}) / 127.0f, -1.0f); break;
+                case 5121: value = read(uint8_t{}) / 255.0f; break;
+                case 5122: value = std::max(read(int16_t{}) / 32767.0f, -1.0f); break;
+                case 5123: value = read(uint16_t{}) / 65535.0f; break;
+                default: throw std::runtime_error("glTF animation data has an unsupported component type");
             }
         }
         return values;
     }
 
     struct Channel {
-        enum Path { translation, rotation, scale } path;
+        enum Path { translation, rotation, scale, weights } path;
+        size_t weightCount = 0;
         enum Interpolation { step, linear, cubic } interpolation;
         std::vector<float> times;
         std::vector<float> values; // cubic splines hold in-tangent, value, out-tangent for each key
 
-        size_t components() const { return path == rotation ? 4 : 3; }
+        size_t components() const { return path == weights ? weightCount : path == rotation ? 4 : 3; }
 
         // The channel's value at a time, held constant outside its keys.
-        std::array<float, 4> sample(float time) const {
+        std::vector<float> sample(float time) const {
             const size_t n = components();
             const size_t stride = interpolation == cubic ? 3 * n : n;
             const size_t center = interpolation == cubic ? n : 0;
-            std::array<float, 4> result{};
+            std::vector<float> result(n);
             auto copy = [&](size_t key) {
                 std::copy_n(values.begin() + key * stride + center, n, result.begin());
                 return result;
@@ -392,6 +421,7 @@ class Reader {
         std::string name;
         double duration = 0;
         std::map<int, std::vector<Channel>> channels;
+        std::map<int, Channel> weights;
     };
 
     static JointPose sourcePose(const json& node) {
@@ -404,7 +434,7 @@ class Reader {
         for (const auto& channel : channels) {
             const auto value = channel.sample(time);
             if (channel.path == Channel::translation) std::copy_n(value.begin(), 3, pose.translation.begin());
-            else if (channel.path == Channel::rotation) pose.rotation = value;
+            else if (channel.path == Channel::rotation) std::copy_n(value.begin(), 4, pose.rotation.begin());
             else std::copy_n(value.begin(), 3, pose.scale.begin());
         }
         return convertPose(pose.translation, pose.rotation, pose.scale, flip);
@@ -428,7 +458,12 @@ class Reader {
                 if (path == "translation") channel.path = Channel::translation;
                 else if (path == "rotation") channel.path = Channel::rotation;
                 else if (path == "scale") channel.path = Channel::scale;
-                else continue; // morph target weights
+                else if (path == "weights" && morphMode == MorphMode::retain) {
+                    channel.path = Channel::weights;
+                    const auto& node = sourceNodes.at(target.at("node").get<size_t>());
+                    channel.weightCount = meshMorphs.at(node.at("mesh").get<size_t>()).weights.size();
+                    if (!channel.weightCount) throw std::runtime_error("glTF weights track has no morph targets");
+                } else continue;
                 const auto& sampler = samplers.at(item.at("sampler").get<size_t>());
                 const auto interpolation = sampler.value("interpolation", std::string("LINEAR"));
                 if (interpolation == "STEP") channel.interpolation = Channel::step;
@@ -436,7 +471,7 @@ class Reader {
                 else if (interpolation == "CUBICSPLINE") channel.interpolation = Channel::cubic;
                 else throw std::runtime_error("unknown glTF interpolation " + interpolation);
                 channel.times = readFloats(sampler.at("input"), 1);
-                channel.values = readFloats(sampler.at("output"), channel.components());
+                channel.values = readFloats(sampler.at("output"), channel.path == Channel::weights ? 1 : channel.components());
                 const size_t perKey = (channel.interpolation == Channel::cubic ? 3 : 1) * channel.components();
                 if (channel.times.empty() || channel.values.size() != channel.times.size() * perKey)
                     throw std::runtime_error("glTF animation sampler has mismatched input and output");
@@ -445,9 +480,14 @@ class Reader {
                     std::ranges::adjacent_find(channel.times, std::ranges::greater_equal{}) != channel.times.end())
                     throw std::runtime_error("glTF animation times must be finite, nonnegative and strictly increasing");
                 const int node = target.at("node");
+                clip.duration = std::max(clip.duration, double(channel.times.back()));
+                if (channel.path == Channel::weights) {
+                    if (!clip.weights.emplace(node, std::move(channel)).second)
+                        throw std::runtime_error("duplicate glTF weights track");
+                    continue;
+                }
                 if (sourceNodes.at(node).contains("matrix"))
                     throw std::runtime_error("a glTF animation target must use local translation, rotation and scale");
-                clip.duration = std::max(clip.duration, double(channel.times.back()));
                 animatedNodes.insert(node);
                 nodeChannels[node].push_back(std::move(channel));
             }
@@ -496,6 +536,10 @@ class Reader {
                         return samplePose(sampleChannels(base, channels, static_cast<float>(time), flip));
                     }});
             }
+            for (auto& [id, channel] : clip.weights)
+                tracks.push_back({nodeMorphs.at(id), [channel = std::move(channel)](double time) {
+                    return AnimationSample{.weights = channel.sample(static_cast<float>(time))};
+                }});
             AnimationImport::add(*scene, root, std::move(clip.name), clip.duration, std::move(tracks));
         }
     }
@@ -557,8 +601,7 @@ class Reader {
             bool hasSkin = n.contains("skin");
             bool hasWeights = n.contains("weights");
             bool hasChildren = n.contains("children") && n["children"].size() > 0;
-            if (hasWeights)
-                throw std::runtime_error("morph targets not implemented");
+            if (hasWeights && !hasMesh) throw std::runtime_error("glTF node weights require a mesh");
             std::vector<SceneNode*> states;
             std::vector<SceneNode*> actions;
             std::string name;
@@ -570,7 +613,26 @@ class Reader {
             if (hasSkin && !hasMesh)
                 throw std::runtime_error("glTF skin requires a mesh");
             if (hasMesh) {
-                auto* mesh = meshes.at(n["mesh"].get<size_t>());
+                const auto index = n["mesh"].get<size_t>();
+                auto morph = meshMorphs.at(index);
+                if (hasWeights) {
+                    const auto values = n.at("weights").get<std::vector<float>>();
+                    if (values.size() != morph.weights.size())
+                        throw std::runtime_error("glTF node weight count differs from its mesh");
+                    morph.weights = values;
+                }
+                auto* mesh = meshes.at(index);
+                if (morphMode == MorphMode::bake && morph.weights != meshMorphs[index].weights) {
+                    auto [it, inserted] = bakedMeshes.try_emplace({index, morph.weights});
+                    if (inserted) it->second = readMesh(document.at("meshes").at(index), morph.weights);
+                    mesh = it->second;
+                }
+                Apply* scope = nullptr;
+                if (morphMode == MorphMode::retain && !morph.weights.empty()) {
+                    scope = scene->add<Apply>();
+                    scope->setMorph(std::make_shared<MorphWeights>(std::move(morph)));
+                    nodeMorphs.emplace(nodeIndex, scope);
+                }
                 if (hasSkin) {
                     const auto skinIndex = n["skin"].get<size_t>();
                     auto skin = std::make_shared<Skin>(skins.at(skinIndex));
@@ -586,11 +648,10 @@ class Reader {
                         throw std::runtime_error("glTF skinned mesh transform is singular");
                     const auto sceneToMesh = glm::inverse(meshToScene);
                     skin->sceneToMesh = copyFloats<16>(glm::value_ptr(sceneToMesh));
-                    auto* skinned = scene->add<Apply>();
-                    skinned->setSkin(std::move(skin));
-                    mesh = skinned->then(mesh);
+                    if (!scope) scope = scene->add<Apply>();
+                    scope->setSkin(std::move(skin));
                 }
-                actions.push_back(mesh);
+                actions.push_back(scope ? scope->then(mesh) : mesh);
             }
             if (hasChildren) {
                 auto cc = scene->add<Parallel>();
@@ -665,35 +726,119 @@ class Reader {
     }
 
     void readMeshes() {
-        for (auto mesh : document["meshes"]) {
-            Container* container = nullptr;
-            if (mesh["primitives"].size() > 1) {
-                container = scene->add<Container>();
-                container->name = mesh["name"];
-                meshes.push_back(container);
-            }
-            for (auto prim : mesh["primitives"]) {
-                auto m = readPrimitive(prim);
-                if (container == nullptr) {
-                    m->name = mesh.contains("name") ? std::string(mesh["name"]) : std::string();
-                    meshes.push_back(m);
-                } else {
-                    container->add(m);
-                }
-            }
+        for (const auto& mesh : document["meshes"]) {
+            const auto& primitives = mesh.at("primitives");
+            const auto count = primitives.at(0).value("targets", json::array()).size();
+            MorphWeights morph;
+            morph.weights = mesh.value("weights", std::vector<float>(count));
+            morph.names.resize(count);
+            if (mesh.contains("extras") && mesh["extras"].contains("targetNames"))
+                morph.names = mesh["extras"]["targetNames"].get<std::vector<std::string>>();
+            if (morph.weights.size() != count || morph.names.size() != count)
+                throw std::runtime_error("glTF mesh weights or names differ from target count");
+            for (const auto& prim : primitives)
+                if (prim.value("targets", json::array()).size() != count)
+                    throw std::runtime_error("glTF primitives have different morph target counts");
+            meshes.push_back(readMesh(mesh, morph.weights));
+            meshMorphs.push_back(std::move(morph));
         }
     }
 
-    SceneNode* readPrimitive(json data) {
+    SceneNode* readMesh(const json& mesh, const std::vector<float>& weights) {
+        Container* container = mesh.at("primitives").size() > 1 ? scene->add<Container>() : nullptr;
+        SceneNode* result = container;
+        for (const auto& prim : mesh.at("primitives")) {
+            auto* piece = readPrimitive(prim, weights);
+            if (container) container->add(piece);
+            else result = piece;
+        }
+        result->name = mesh.value("name", std::string{});
+        return result;
+    }
+
+    // Rotate positions and directions from glTF to scene coordinates. A tangent's W is handedness.
+    std::vector<float> readDirection(int index, size_t width) {
+        const auto& acc = document.at("accessors").at(index);
+        if (acc.at("componentType") != 5126 || acc.at("type") != (width == 3 ? "VEC3" : "VEC4"))
+            throw std::runtime_error("invalid glTF mesh direction type");
+        auto values = readFloats(index, width);
+        if (flipCoordinates)
+            for (size_t i = 0; i < values.size(); i += width) {
+                std::swap(values[i + 1], values[i + 2]);
+                values[i + 1] = -values[i + 1];
+            }
+        return values;
+    }
+
+    SceneNode* readPrimitive(const json& data, const std::vector<float>& weights) {
         std::vector<VertexData> vertexData;
         IndexData indexData{};
-        for (auto& a : data["attributes"].items()) {
-            int bufferView, count;
-            auto attr = readVertexAccessor(a.key(), a.value(), bufferView, count);
+        std::vector<MorphTarget> targets(weights.size());
+        const auto& attrs = data.at("attributes");
+        const auto count = document.at("accessors").at(attrs.at("POSITION").get<size_t>()).at("count").get<size_t>();
+
+        // Decode only the channels actually present. Keep their storage out of the material inputs.
+        for (size_t slot = 0; slot < targets.size(); ++slot) {
+            for (const auto& [name, index] : data.at("targets").at(slot).items()) {
+                if (!attrs.contains(name)) throw std::runtime_error("glTF morph target lacks its base attribute");
+                auto& target = targets[slot];
+                auto* out = name == "POSITION" ? &target.positions : name == "NORMAL" ? &target.normals :
+                            name == "TANGENT" ? &target.tangents : nullptr;
+                if (!out) throw std::runtime_error("unsupported glTF morph attribute " + name);
+                const auto delta = readDirection(index, 3);
+                if (delta.size() / 3 != count)
+                    throw std::runtime_error("glTF morph target differs from its base vertex count");
+                out->reserve(count);
+                for (size_t i = 0; i < delta.size(); i += 3)
+                    out->emplace_back(delta[i], delta[i + 1], delta[i + 2]);
+            }
+        }
+        std::vector<Vec3f> bakedNormals;
+        std::map<std::string, resource_t> directions;
+        for (const std::string name : {"POSITION", "NORMAL", "TANGENT"}) {
+            if (!attrs.contains(name)) continue;
+            const size_t width = name == "TANGENT" ? 4 : 3;
+            auto values = readDirection(attrs.at(name), width);
+            if (values.size() / width != count)
+                throw std::runtime_error("glTF direction count differs from position count");
+            if (!targets.empty() && morphMode == MorphMode::bake) {
+                for (size_t v = 0; v < count; ++v) {
+                    float* base = values.data() + v * width;
+                    Vec3f value{base[0], base[1], base[2]};
+                    for (size_t t = 0; t < targets.size(); ++t) {
+                        const auto& delta = name == "POSITION" ? targets[t].positions :
+                                            name == "NORMAL" ? targets[t].normals : targets[t].tangents;
+                        if (!delta.empty()) value += weights[t] * delta[v];
+                    }
+                    if (name == "TANGENT" && !bakedNormals.empty())
+                        value -= bakedNormals[v] * linalg::dot(value, bakedNormals[v]);
+                    if (name != "POSITION") value = value.normalized();
+                    if (name == "NORMAL") bakedNormals.push_back(value);
+                    std::copy_n(&value.x, 3, base);
+                }
+            }
+            directions.emplace(name, scene->resources.add(values.begin(), values.end()));
+        }
+        for (const auto& [name, accessor] : attrs.items()) {
+            const auto& acc = document.at("accessors").at(accessor.get<size_t>());
             auto& vd = vertexData.emplace_back();
-            auto bv = document["bufferViews"][bufferView];
-            vd.type = { attr.dtype, attr.elementCount };
-            vd.name = toLower(a.key());
+            vd.type = {componentTypeToDType(acc.at("componentType")),
+                       size_t(typeToSize(acc.at("type").get_ref<const std::string&>()))};
+            vd.count = acc.at("count");
+            vd.stride = dtype_size(vd.type);
+            vd.byteOffset = 0;
+            if (const auto found = directions.find(name); found != directions.end()) {
+                vd.resource = found->second;
+            } else if (acc.contains("sparse") || !acc.contains("bufferView")) {
+                const auto bytes = denseAccessor(acc);
+                vd.resource = scene->resources.add(bytes.begin(), bytes.end());
+            } else {
+                const auto& bv = document.at("bufferViews").at(acc["bufferView"].get<size_t>());
+                vd.resource = buffers.at(bv.at("buffer").get<size_t>());
+                vd.byteOffset = bv.value("byteOffset", size_t{}) + acc.value("byteOffset", size_t{});
+                vd.stride = bv.value("byteStride", vd.stride);
+            }
+            vd.name = toLower(name);
             if (vd.name.starts_with("texcoord_"))
                 vd.name = "texcoord[" + vd.name.substr(9) + "]";
             if (vd.name.starts_with("color_"))
@@ -702,15 +847,8 @@ class Reader {
                 vd.name = "joints[" + vd.name.substr(7) + "]";
             if (vd.name.starts_with("weights_"))
                 vd.name = "weights[" + vd.name.substr(8) + "]";
-            vd.resource = buffers[bv["buffer"]];
-            vd.byteOffset = bv.contains("byteOffset") ? (int)bv["byteOffset"] : 0;
-            vd.byteOffset += attr.byteOffset;
-            vd.stride =
-                bv.contains("byteStride")
-                    ? (int)bv["byteStride"]
-                    : attr.elementCount * dtype_size(attr.dtype);
-            vd.count = count;
         }
+        if (morphMode == MorphMode::bake) targets.clear();
         PrimitiveTopology topology = PrimitiveTopology::TRIANGLE_LIST;
         if (data.contains("mode"))
             topology = modeToTopology(data["mode"]);
@@ -729,8 +867,13 @@ class Reader {
                 indexData.byteOffset += (int)bv["byteOffset"];
             if (acc.contains("byteOffset"))
                 indexData.byteOffset += (int)acc["byteOffset"];
+        } else if (!weights.empty()) {
+            // The renderer consumes indexed primitives. A non-indexed glTF uses consecutive vertices.
+            std::vector<uint32_t> indices(count);
+            std::iota(indices.begin(), indices.end(), 0u);
+            indexData = {DType::uint32, scene->resources.add(indices.begin(), indices.end()), 0, sizeof(uint32_t), count};
         }
-        SceneNode* result = scene->add<Mesh>(topology, std::move(vertexData), std::move(indexData));
+        SceneNode* result = scene->add<Mesh>(topology, std::move(vertexData), std::move(indexData), std::move(targets));
         if (data.contains("material"))
             result = scene->add<Apply>()->set(materials[data["material"]])->then(result);
         return result;
@@ -763,27 +906,6 @@ class Reader {
         else if (type == "MAT4")
             return 16;
         throw std::runtime_error("invalid data type");
-    }
-
-    VertexLayout readVertexAccessor(const std::string& vertexType, int idx, int& bufferView, int& count) {
-        auto acc = document["accessors"][idx];
-        VertexLayout va {};
-        va.dtype = componentTypeToDType(acc["componentType"]);
-        std::string type = acc["type"];
-        bool isVec3or4 = (type == "VEC3") || (type == "VEC4");
-        va.elementCount = typeToSize(type);
-        bufferView = acc["bufferView"];
-        count = acc["count"];
-        if (acc.contains("byteOffset"))
-            va.byteOffset = acc["byteOffset"];
-        if (acc.contains("sparse"))
-            throw std::runtime_error("sparse not implemented");
-        if (flipCoordinates && isVec3or4 && flippedAccessors.find(idx) == flippedAccessors.end()) {
-            if (vertexType == "NORMAL" || vertexType == "POSITION" || vertexType == "TANGENT")
-                flipAccessorVertices(idx, bufferView, va.byteOffset, count, va.elementCount, va.dtype); // TODO: can accessors overlap? spec is unclear on this
-        }
-        // TODO: bbox?
-        return va;
     }
 
     std::vector<Skin::Matrix> readInverseBinds(size_t idx) {
@@ -822,40 +944,6 @@ class Reader {
             case 6: return hotfish::PrimitiveTopology::TRIANGLE_FAN;
             default: throw std::runtime_error("unrecognized topology mode");
         }
-    }
-
-    void flipAccessorVertices(int accIdx, int bvIdx, size_t byteOffset,
-                              int count, int elementCount, DType dtype) {
-        if (!dtype_is_float(dtype))
-            throw std::runtime_error("vertices of non-float type are not supported");
-        void (*flip)(char*);
-        switch (dtype_size(dtype)) {
-            case 4: flip = flipVertex<float>; break;
-            case 8: flip = flipVertex<double>; break;
-            default: throw std::runtime_error("only float and double vertex types are supported");
-        }
-        flippedAccessors.emplace(accIdx);
-        auto bv = document["bufferViews"][bvIdx];
-        int stride = elementCount * dtype_size(dtype);
-        if (bv.contains("byteStride")) stride = bv["byteStride"];
-        if (bv.contains("byteOffset")) byteOffset += (int)bv["byteOffset"];
-        int bufIdx = bv["buffer"];
-        auto view = scene->resources[buffers[bufIdx]];
-        for (int i = 0; i < count; ++i) {
-            if (byteOffset >= view.size)
-                throw std::runtime_error("gltf binary resource is too small");
-            flip(const_cast<char*>(view.data) + byteOffset);
-            byteOffset += stride;
-        }
-    }
-
-    template<typename T>
-    static void flipVertex(char* data) {
-        T* v = reinterpret_cast<T*>(data);
-        T x = v[0], y = -v[2], z = v[1];
-        v[0] = x;
-        v[1] = y;
-        v[2] = z;
     }
 
     bool haveVertexAttr(std::string_view name) {
@@ -943,7 +1031,10 @@ class Reader {
     std::vector<glm::mat4> locals;
     std::vector<Skin> skins;
     std::vector<std::vector<int>> skinJoints;
-    std::set<int> flippedAccessors;
+    std::vector<MorphWeights> meshMorphs;
+    std::map<std::pair<size_t, std::vector<float>>, SceneNode*> bakedMeshes;
+    std::map<int, Apply*> nodeMorphs;
+    MorphMode morphMode;
     bool flipCoordinates;
     PipelineConfiguration pipeline = PipelineConfiguration::builtIn();
     VertexParameters vertexAttrs;
@@ -953,7 +1044,11 @@ class Reader {
 namespace hotfish {
 
 HOTFISH_PUBLIC SceneNode* Scene::loadglTF(std::istream& stream, resource_resolver_t resolver) {
-    Reader reader(this, stream, resolver, true);
+    return loadglTF(stream, std::move(resolver), MorphMode::bake);
+}
+
+HOTFISH_PUBLIC SceneNode* Scene::loadglTF(std::istream& stream, resource_resolver_t resolver, MorphMode mode) {
+    Reader reader(this, stream, resolver, mode);
     return reader.buildGraph();
 }
 

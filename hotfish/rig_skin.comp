@@ -10,7 +10,8 @@ layout(std430, binding = 2) readonly buffer SkinMatrices { mat4 values[]; } skin
 layout(std430, binding = 3) writeonly buffer Positions { float values[]; } positions;
 layout(std430, binding = 4) writeonly buffer Normals { float values[]; } normals;
 layout(std430, binding = 5) writeonly buffer Tangents { float values[]; } tangents;
-layout(push_constant) uniform Params { uint count; } params;
+layout(std430, binding = 6) readonly buffer Weights { float values[]; } morph;
+layout(push_constant) uniform Params { uint count; uint vertices; uint targets; } params;
 
 vec3 unit(vec3 vector) {
     float lengthSquared = dot(vector, vector);
@@ -19,7 +20,7 @@ vec3 unit(vec3 vector) {
 
 void main() {
     uint index = gl_GlobalInvocationID.x;
-    if (index >= rest.values.length())
+    if (index >= params.vertices)
         return;
     mat4 blend = mat4(0);
     float total = 0.0;
@@ -33,6 +34,14 @@ void main() {
     }
     blend = total > 0.0 ? blend / total : mat4(1);
     Vertex vertex = rest.values[index];
+    for (uint target = 0; target < params.targets; ++target) {
+        float weight = morph.values[target];
+        if (weight == 0.0) continue;
+        Vertex delta = rest.values[(target + 1u) * params.vertices + index];
+        vertex.position.xyz += weight * delta.position.xyz;
+        vertex.normal.xyz += weight * delta.normal.xyz;
+        vertex.tangent.xyz += weight * delta.tangent.xyz;
+    }
     vec3 p = (blend * vertex.position).xyz;
     mat3 linear = mat3(blend);
     float det = determinant(linear);

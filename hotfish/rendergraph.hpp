@@ -136,7 +136,6 @@ struct RigNode {
 
 typedef uint32_t build_buffer_id;
 
-using DrawablePtr = std::unique_ptr<Drawable>;
 using AnimationPtr = std::unique_ptr<Animation>;
 using StreamPtr = std::unique_ptr<DataStream>;
 
@@ -251,6 +250,7 @@ FlatDrawList flattenScene(SceneNode* root, DrawResolver& resolver, const Animati
 struct RigUse {
     const Apply* scope;
     const Skin* skin;
+    const MorphWeights* morph;
     size_t rig;
 };
 
@@ -321,11 +321,10 @@ struct RenderResources : std::enable_shared_from_this<RenderResources> {
     std::unordered_map<MeshKey, int32_t, MeshKeyHash> meshSlots;
     std::shared_ptr<const SceneRevision> sceneRevision;
     std::unordered_map<drawable_id, Drawable*> drawables;
-    std::vector<DrawablePtr> drawableStore;
+    std::vector<std::unique_ptr<DrawableImpl>> drawableStore;
     std::unordered_map<animation_id, Animation*> animations;
     std::vector<AnimationPtr> animationStore;
     std::vector<std::unique_ptr<Rig>> rigStore;
-    std::unordered_map<drawable_id, std::pair<size_t, size_t>> rigRanges;
     std::vector<Image*> images;
     std::vector<BufferGroup> bufgroups;
     std::vector<BufferRegion> externalBuffers;

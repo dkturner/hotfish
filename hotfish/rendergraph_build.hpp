@@ -58,6 +58,7 @@ struct RenderGraphBuildData {
     };
     struct RigBuild {
         std::shared_ptr<const Skin> skin;
+        std::shared_ptr<const MorphWeights> morph;
         std::vector<SkinPrimitive> primitives;
     };
 
@@ -93,7 +94,6 @@ struct RenderGraphBuildData {
     std::vector<BufGroup> bufgroups;
     std::vector<BufAnimation> bufanims;
     std::vector<RigBuild> rigs;
-    std::unordered_map<drawable_id, std::pair<size_t, size_t>> rigRanges;
     std::unordered_map<Mesh*, VertexAttrBufIndices> vabufs;
     std::vector<LightInstance> lights;
     animation_id nextanimid = 1;
@@ -208,7 +208,14 @@ struct RenderGraphBuildData {
     }
 };
 
+// Immutable basis vertices followed by target deltas, shared by instances in one graph.
+struct MeshRestBuffer {
+    BufferRegion region;
+    uint32_t vertexCount;
+};
+using MeshRestBuffers = std::unordered_map<const Mesh*, MeshRestBuffer>;
+
 std::unique_ptr<Rig> createRig(RenderResources&, const RenderGraphBuildData::RigBuild&,
-                               const std::vector<BufferRegionRef>&);
+                               const std::vector<BufferRegionRef>&, MeshRestBuffers&);
 
 #endif  // INC_HOTFISH_RENDERGRAPH_BUILD_HPP

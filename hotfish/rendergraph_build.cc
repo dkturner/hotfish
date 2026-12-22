@@ -157,8 +157,8 @@ struct BuildResolver final : public DrawResolver {
 
     int rig(Apply* scope) override {
         const auto index = build.rigs.size();
-        build.rigs.push_back({scope->skin(), {}});
-        rigUses.push_back({scope, scope->skin().get(), index});
+        build.rigs.push_back({scope->skin(), scope->morph(), {}});
+        rigUses.push_back({scope, scope->skin().get(), scope->morph().get(), index});
         return int(index);
     }
 
@@ -631,9 +631,9 @@ struct RenderGraphBuilder::impl {
         buildTechniques(g, renderPass, targetSubpass, translucentSubpass);
         auto bufs = buildBuffers(g);
         buildMeshes(g, bufs);
-        g->rigRanges = build.rigRanges;
+        MeshRestBuffers restBuffers;
         for (const auto& rig : build.rigs)
-            g->rigStore.push_back(createRig(*g, rig, bufs));
+            g->rigStore.push_back(createRig(*g, rig, bufs, restBuffers));
         buildDrawables(g);
         buildAnimations(g, bufs);
         return std::unique_ptr<RenderGraph>(new RenderGraph(std::move(rgImpl)));
@@ -653,14 +653,12 @@ HOTFISH_PUBLIC drawable_id RenderGraphBuilder::addDrawable(SceneNode* node) {
     if (node->scene != build.scene)
         throw std::invalid_argument("the node belongs to another scene than the render graph builder");
     const auto id = drawable_id(build.drawables.size());
-    const auto firstRig = build.rigs.size();
     const auto firstLight = build.lights.size();
     const auto revision = build.scene->revision();
     BuildResolver resolver(build);
     auto list = flattenScene(node, resolver);
     build.drawables.push_back({node, std::move(list), revision, std::move(resolver.rigUses), firstLight,
                                build.lights.size() - firstLight});
-    build.rigRanges.emplace(id, std::pair{firstRig, build.rigs.size() - firstRig});
     return id;
 }
 
@@ -682,7 +680,7 @@ HOTFISH_PUBLIC animation_id RenderGraphBuilder::animateVertexAttribute(Mesh* mes
     if (pImpl->build.buffers[bufidx].external.buffer)
         throw std::invalid_argument("external vertex buffers are updated by their caller");
     if (pImpl->build.bufgroups[pImpl->build.buffers[bufidx].group].usage.has(BufferUsageFlag::Storage))
-        throw std::invalid_argument("a skinned vertex attribute is updated by its rig");
+        throw std::invalid_argument("a skinned or morphed vertex attribute is updated by its deformation scope");
     auto id = pImpl->build.nextanimid++;
     pImpl->build.bufanims.emplace_back(id, bufidx, async);
     auto model = async ? BufferUpdateModel::Async : BufferUpdateModel::FrameSync;
@@ -702,7 +700,7 @@ void RenderGraphBuilder::bindVertexBuffer(Mesh* mesh, std::string_view attribute
         const auto index = input.buffer;
         auto& buffer = build.buffers[index];
         if (build.bufgroups[buffer.group].usage.has(BufferUsageFlag::Storage))
-            throw std::invalid_argument("a skinned vertex attribute is updated by its rig");
+            throw std::invalid_argument("a skinned or morphed vertex attribute is updated by its deformation scope");
         if (!buffer.stream)
             throw std::logic_error("bind a vertex buffer before creating the render graph");
         if (std::ranges::any_of(build.bufanims, [index](const auto& animation) { return animation.bufidx == index; }))

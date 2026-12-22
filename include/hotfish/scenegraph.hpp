@@ -419,6 +419,38 @@ struct ViewSettings {
     bool operator==(const ViewSettings&) const = default;
 };
 
+/// How an importer handles mesh shape keys.
+enum class MorphMode {
+    bake,   ///< Fold saved weights into geometry and discard the weight tracks.
+    retain, ///< Keep the basis geometry, target deltas, initial weights, and animation tracks.
+};
+
+/// Ordered target names and the initial weights of one logical mesh.
+struct MorphWeights {
+    std::vector<std::string> names;
+    std::vector<float> weights;
+};
+
+/// Mesh-space displacements, indexed like the primitive's base vertices.
+/// Empty attribute arrays contribute zero. Tangents displace XYZ only.
+struct MorphTarget {
+    std::vector<Vec3f> positions, normals, tangents;
+};
+
+/// One drawable's live morph weights. Record before drawing, or record its rig.
+class Morph {
+public:
+    virtual ~Morph() = default;
+    /// Current weights and their target names in file order.
+    virtual const MorphWeights& morphWeights() const = 0;
+    /// Set one finite weight per target for subsequent recordings.
+    virtual void setWeights(std::span<const float> values) = 0;
+    /// Apply weights and the current CPU joint pose to this frame.
+    virtual void record(DrawContext& frame) = 0;
+    /// Final mesh-space positions, normals, or tangents of a primitive.
+    virtual BufferRegion deformedVertices(DrawContext& frame, uint32_t primitive, std::string_view attribute) const = 0;
+};
+
 /// Strategy for lighting and sampling shadows in a render graph.
 enum class ShadowMode {
     automatic, ///< Choose deferred lighting for ten or more scene lights on a compatible pass.
@@ -498,6 +530,10 @@ public:
     /// Bind a scene clip to the selected drawables, or to all matching drawables when none are supplied.
     HOTFISH_PUBLIC std::unique_ptr<AnimationPlayer> bindAnimation(const AnimationClip& clip,
                                                                   std::span<Drawable* const> drawables = {});
+    /// Get a morph instance in traversal order.
+    HOTFISH_PUBLIC Morph* morph(drawable_id id, size_t index = 0);
+    /// Number of morph instances in this drawable.
+    HOTFISH_PUBLIC size_t morphCount(drawable_id id) const;
     /// Get the skin instance at the given index within a drawable.
     HOTFISH_PUBLIC Rig* rig(drawable_id id, size_t index = 0);
     /// Get the number of skin instances within a drawable.
@@ -1203,20 +1239,29 @@ public:
     /// Sets the scene's viewSettings from the file's color management: Standard, AgX and Khronos PBR
     /// Neutral are drawn as such, Filmic as AgX, and others as Standard. Looks and curves are ignored.
     HOTFISH_PUBLIC SceneNode* loadBlender(std::istream& stream, resource_resolver_t resolver);
+    /// Load using the specified morph target policy.
+    HOTFISH_PUBLIC SceneNode* loadBlender(std::istream& stream, resource_resolver_t resolver, MorphMode mode);
     /// @brief Load a Blender file from a stream
-    SceneNode* loadBlender(std::istream& stream) { return loadBlender(stream, ResourceCollection::fileResolver()); }
+    SceneNode* loadBlender(std::istream& stream, MorphMode mode = MorphMode::bake) {
+        return loadBlender(stream, ResourceCollection::fileResolver(), mode);
+    }
     /// @brief Load a Blender file given a filename
     HOTFISH_PUBLIC SceneNode* loadBlender(std::string_view filename);
+    HOTFISH_PUBLIC SceneNode* loadBlender(std::string_view filename, MorphMode mode);
     /// @brief Load a glTF file from a stream, with a resolver for external resources
     HOTFISH_PUBLIC SceneNode* loadglTF(std::istream& stream, resource_resolver_t resolver);
+    /// Load using the specified morph target policy.
+    HOTFISH_PUBLIC SceneNode* loadglTF(std::istream& stream, resource_resolver_t resolver, MorphMode mode);
     /// @brief Load a glTF file from a stream
-    inline SceneNode* loadglTF(std::istream& stream) { return loadglTF(stream, ResourceCollection::fileResolver()); }
+    inline SceneNode* loadglTF(std::istream& stream, MorphMode mode = MorphMode::bake) {
+        return loadglTF(stream, ResourceCollection::fileResolver(), mode);
+    }
     /// @brief Load a glTF file given a filename
-    inline SceneNode* loadglTF(std::string_view filename) {
+    inline SceneNode* loadglTF(std::string_view filename, MorphMode mode = MorphMode::bake) {
         auto path = std::filesystem::path(filename);
         auto resolver = ResourceCollection::fileResolver(path.parent_path().string());
-        auto file = resolver(filename, binary);
-        return loadglTF(*file, resolver);
+        auto file = resolver(path.filename().string(), binary);
+        return loadglTF(*file, resolver, mode);
     }
 
 private:
@@ -1415,6 +1460,12 @@ protected:
  */
 class Apply : public ContainerBase {
 public:
+    /// Initial weights shared by the mesh primitives in this scope.
+    void setMorph(std::shared_ptr<const MorphWeights> value) {
+        appliedMorph = std::move(value);
+        changed();
+    }
+    const std::shared_ptr<const MorphWeights>& morph() const { return appliedMorph; }
     /// Skin the meshes in this scope. Each drawable obtains its own pose and output buffers.
     void setSkin(std::shared_ptr<const Skin> skin) {
         appliedSkin = std::move(skin);
@@ -1459,6 +1510,7 @@ protected:
     int stateCount;
     /// Skin definition applied to the scope's meshes.
     std::shared_ptr<const Skin> appliedSkin;
+    std::shared_ptr<const MorphWeights> appliedMorph;
     /// @brief Construct (requires a `Scene`)
     Apply(Scene* scene) : ContainerBase(scene), stateCount(0) {}
     /// @brief Construct with a name
@@ -2114,6 +2166,8 @@ struct IndexData {
 /// an arbitrary set of vertex data can also be included.
 class Mesh : public SceneNode {
 public:
+    /// Target deltas in rendered vertex order, relative to the base vertex streams.
+    const std::vector<MorphTarget>& morphTargets() const { return targets; }
     /// Original polygon geometry, if this scene mesh was built from polygons.
     const geom::PolygonMesh* polygonGeometry() const noexcept { return polymesh.get(); }
     /// Original triangle geometry, if this scene mesh was built from triangles.
@@ -2178,29 +2232,32 @@ protected:
     /// @param topology Topology used by the index data
     /// @param vertexData The vertex data
     /// @param indexData The index data
+    /// @param morphs Optional deltas in vertex stream order
     Mesh(Scene* scene, PrimitiveTopology topology,
-         std::vector<VertexData>&& vertexData, IndexData&& indexData)
+         std::vector<VertexData>&& vertexData, IndexData&& indexData, std::vector<MorphTarget> morphs = {})
         : SceneNode(scene),
           m_topology(topology),
           m_vertexData(std::move(vertexData)),
-          m_indexData(std::move(indexData)) {}
+          m_indexData(std::move(indexData)), targets(std::move(morphs)) {}
 
     /// @brief Construct with a polygon mesh
     /// @param scene The scene that owns the mesh
     /// @param mesh The mesh
-    Mesh(Scene* scene, std::unique_ptr<geom::PolygonMesh>&& mesh)
+    /// @param morphs Optional deltas with vertex-domain positions and corner-domain shading directions
+    Mesh(Scene* scene, std::unique_ptr<geom::PolygonMesh>&& mesh, std::vector<MorphTarget> morphs = {})
         : SceneNode(scene),
           polymesh(std::move(mesh)),
           m_topology(PrimitiveTopology::TRIANGLE_LIST) {
-        polyToTri();
+        polyToTri(std::move(morphs));
     }
 
     /// @brief Construct with a triangle mesh
     /// @param scene The scene that owns the mesh
     /// @param mesh The mesh
-    Mesh(Scene* scene, std::unique_ptr<geom::TriangleMesh>&& mesh)
+    /// @param morphs Optional deltas in triangle vertex order
+    Mesh(Scene* scene, std::unique_ptr<geom::TriangleMesh>&& mesh, std::vector<MorphTarget> morphs = {})
         : SceneNode(scene),
-          trimesh(std::move(mesh)),
+          trimesh(std::move(mesh)), targets(std::move(morphs)),
           m_topology(PrimitiveTopology::TRIANGLE_LIST) {}
 
     HOTFISH_ACCEPTS_VISITORS(hotfish, Mesh)
@@ -2211,6 +2268,7 @@ private:
     IndexData m_indexData;
     std::unique_ptr<geom::TriangleMesh> trimesh;
     std::unique_ptr<geom::PolygonMesh> polymesh;
+    std::vector<MorphTarget> targets;
     geom::VertexSplitMap p2tmap;
     std::vector<int> r2c;
     std::function<void()> copyattrs;
@@ -2263,7 +2321,7 @@ private:
         };
     }
 
-    void polyToTri() {
+    void polyToTri(std::vector<MorphTarget> morphs) {
         copyattrs = [this]() mutable {
             auto vp = polymesh->positions();
             auto vt = trimesh->positions();
@@ -2287,10 +2345,34 @@ private:
             else if (name.starts_with("weights[") && polymesh->vertices.attributeIsType<Vec4f>(name))
                 copyVertexAttribute<Vec4f>(name);
         }
-        p2tmap = polymesh->vertexSplit(pred);
+        for (const auto& target : morphs) {
+            if ((!target.positions.empty() && target.positions.size() != polymesh->vertices.size()) ||
+                (!target.normals.empty() && target.normals.size() != set.size()) ||
+                (!target.tangents.empty() && target.tangents.size() != set.size()))
+                throw std::invalid_argument("polygon morph target has the wrong size");
+        }
+        p2tmap = polymesh->vertexSplit([&](int a, int b) {
+            if (!pred(a, b)) return false;
+            for (const auto& target : morphs)
+                if ((!target.normals.empty() && !geom::fuzzy_equal(target.normals[a], target.normals[b])) ||
+                    (!target.tangents.empty() && !geom::fuzzy_equal(target.tangents[a], target.tangents[b])))
+                    return false;
+            return true;
+        });
         auto& c2r = p2tmap.c2r;
         r2c.resize(p2tmap.n_c.size());
         for (int i = 0; i < p2tmap.c2r.size(); ++ i) r2c[c2r[i]] = i;
+        auto remap = [](const auto& values, const auto& indices) {
+            std::vector<Vec3f> result;
+            if (!values.empty()) {
+                result.reserve(indices.size());
+                for (int i : indices) result.push_back(values[i]);
+            }
+            return result;
+        };
+        for (const auto& target : morphs)
+            targets.push_back({remap(target.positions, p2tmap.r2t), remap(target.normals, r2c),
+                               remap(target.tangents, r2c)});
         auto [tris, pis] = polymesh->triangulate();
         trimesh->triangles.resize(tris.size());
         trimesh->vertices.resize(p2tmap.r2t.size());
