@@ -697,6 +697,8 @@ inline constexpr Entry entries[] = {
      "Soft wrapping of text to its element width."},
     {"hotfish::canvas::VerticalAlignment", "",
      "Vertical placement of a text block within its element."},
+    {"hotfish::physics::World::reserveMaxContacts", "",
+     "Reserve enough contact slots per environment for every contact the compiled model can generate. Call before submitting or recording steps. Throws if the required storage cannot be allocated."},
     {"hotfish::physics::World::solverStatsTensor", "",
      "Packed uint32 (batch, 2) prediction-only substeps and total block sweeps in the last step. Counters are zero after reset or rollback. The sweep count saturates at UINT32_MAX."},
     {"hotfish::scene::Animation", "",

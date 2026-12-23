@@ -133,7 +133,7 @@ void checkCollider(const Collider& collider) {
     }
 }
 
-Index indexOf(std::size_t size) {
+Index indexOf(uint64_t size) {
     if (size >= absent)
         throw std::length_error("physics model exceeds 32-bit GPU indexing");
     return static_cast<Index>(size);
@@ -1447,6 +1447,9 @@ uint32_t World::contactCapacity() const {
 void World::reserveContacts(uint32_t capacity) {
     std::lock_guard lock(impl->submissionMutex);
     impl->reserveContacts(capacity);
+}
+void World::reserveMaxContacts() {
+    reserveContacts(impl->worstContacts);
 }
 uint32_t World::batchSize() const { return impl->parameters.batch[0]; }
 

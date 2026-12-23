@@ -310,6 +310,9 @@ public:
     HOTFISH_PUBLIC uint32_t contactCapacity() const;
     /// Increase contact storage up to the model's worst case without resetting the world.
     HOTFISH_PUBLIC void reserveContacts(uint32_t capacity);
+    /// Reserve enough contact slots per environment for every contact the compiled model can generate.
+    /// Call before submitting or recording steps. Throws if the required storage cannot be allocated.
+    HOTFISH_PUBLIC void reserveMaxContacts();
     HOTFISH_PUBLIC uint32_t batchSize() const;
 
 private:

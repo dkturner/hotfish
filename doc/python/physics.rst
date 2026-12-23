@@ -157,6 +157,13 @@ If a dense scene exceeds the allocation, the GPU restores the entire
 batch to its state before that step, including poses, velocities and
 observations. A blocking `step()` grows storage and retries the step.
 
+To guarantee capacity up front, call `world.reserve_max_contacts()` once
+before submitting or recording steps. It reserves the compiled model's
+worst-case contact count for each environment and preserves the current
+simulation state. Subsequent steps can skip the contact-overflow checkpoint.
+The call raises an exception if the required buffers exceed device limits or
+available memory.
+
 For `submit()` or `record()`, read `world.collision_stats_tensor` after
 the work completes. Its packed uint32 rows in environment order are
 `(peak_candidate_pairs, peak_stored_contacts, overflow, rolled_back)`.

@@ -90,6 +90,11 @@ def check_collision_search(device):
                 "broad phase changed the brute-force contact forces")
     accelerated.reset()
     require(drive(accelerated) == (actual, trace), "hierarchy traversal and contact lists changed replay")
+    initial_capacity = accelerated.contact_capacity
+    accelerated.reserve_max_contacts()
+    direct_scan.reserve_contacts(2**32 - 1)
+    require(accelerated.contact_capacity == direct_scan.contact_capacity > initial_capacity,
+            "maximum reservation failed to grow past the initial contact estimate")
     print(f"Collision search passed: {trace[0][0][0][0]} candidates versus {baseline[0][0][0][0]}, {peaks[0]} peak contacts")
 
 
@@ -132,6 +137,19 @@ def check_collision_overflow(device):
     expected = complete_snapshot(reference)
     require(complete_snapshot(compact) == expected and collision_rows(compact) == collision_rows(reference),
             "explicit retry after growing the buffer disagrees with the reference step")
+
+    guaranteed = model.compile(device, solver=physics.AVBD(contact_capacity=1), batch_size=batch)
+    initialize(guaranteed)
+    guaranteed.reserve_max_contacts()
+    capacity = guaranteed.contact_capacity
+    # The default allocation covers the full bound for this small model.
+    require(capacity == reference.contact_capacity and capacity > 1, "maximum contact reservation was too small")
+    guaranteed.reserve_max_contacts()
+    require(guaranteed.contact_capacity == capacity and complete_snapshot(guaranteed) == before,
+            "reserving maximum contact storage twice changed the capacity or simulation state")
+    guaranteed.submit(.06, substeps=3).wait()
+    require(complete_snapshot(guaranteed) == expected and collision_rows(guaranteed) == collision_rows(reference),
+            "one asynchronous step with maximum contact storage disagrees with the reference")
 
     # Repeat through the blocking API, which retries internally. Exercise the recorded API before that retry.
     automatic = model.compile(device, solver=physics.AVBD(contact_capacity=1), batch_size=batch)

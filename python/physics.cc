@@ -217,6 +217,8 @@ void bindPhysics(py::module_& root) {
                                HF_DOC(hotfish::physics::World::solverStatsTensor))
         .def_property_readonly("contact_capacity", &World::contactCapacity)
         .def("reserve_contacts", &World::reserveContacts, "capacity"_a, py::call_guard<py::gil_scoped_release>())
+        .def("reserve_max_contacts", &World::reserveMaxContacts, HF_DOC(hotfish::physics::World::reserveMaxContacts),
+             py::call_guard<py::gil_scoped_release>())
         .def_property_readonly("batch_size", &World::batchSize);
 
     py::class_<Model>(module, "Model", "Declare rigid colliders, deformable rest meshes, and attachments.")
