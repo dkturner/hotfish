@@ -1210,7 +1210,7 @@ class CudaDevice {
 /// Flags controlling how a window and its Vulkan device are created.
 enum WindowCreateFlags {
     defaultWindowStyle = 0x00, ///< Create an ordinary window using the monitor's content scale.
-    fullscreenWindow = 0x01,   ///< Create a borderless window covering the primary monitor.
+    fullscreenWindow = 0x01,   ///< Cover the primary display with a borderless, non-exclusive window.
     unscaledDPI = 0x02,         ///< Skip automatic window-size scaling on platforms with pixel-based window coordinates.
     validationEnabled = 0x100, ///< Enable Vulkan validation.
 };

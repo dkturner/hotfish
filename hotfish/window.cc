@@ -447,7 +447,7 @@ class VulkanWindow : public BaseResourceGroup<IVulkanWindow> {
 public:
     VulkanWindow(const char* title, int desiredWidth, int desiredHeight, hotfish::WindowCreateFlags flags,
                  std::string_view adapter) :
-        BaseResourceGroup(this) {
+        BaseResourceGroup(this), fullscreen((flags & hotfish::fullscreenWindow) != 0) {
         ltrace();
         try {
             initVulkan(title, desiredWidth, desiredHeight, flags);
@@ -659,6 +659,7 @@ public:
     VkFormat preferredDepthFormat() override { return depthFormat; }
 
     GLFWwindow* glfwWindow() const { return window; }
+    bool isFullscreen() const { return fullscreen; }
 
     virtual hotfish::Size2D windowSize() override {
         hotfish::Size2D size;
@@ -755,6 +756,7 @@ protected:
 
 private:
     GLFWwindow* window = nullptr;
+    const bool fullscreen;
     std::unique_ptr<hotfish::platform::FileDrag> fileDrag;
     bool primaryGesture = false;
     bool dragTookPointer = false;
@@ -805,26 +807,32 @@ private:
         glfwInitialized = true;
         glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
         glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
+        glfwWindowHint(GLFW_AUTO_ICONIFY, GLFW_FALSE);
         int width = desiredWidth;
         int height = desiredHeight;
-        GLFWmonitor* monitor = glfwGetPrimaryMonitor();
-        const bool fullscreen = (flags & hotfish::fullscreenWindow) != 0;
+        int x = GLFW_ANY_POSITION, y = GLFW_ANY_POSITION;
+        GLFWmonitor* fullscreenMonitor = nullptr;
         glfwWindowHint(GLFW_DECORATED, fullscreen ? GLFW_FALSE : GLFW_TRUE);
         glfwWindowHint(GLFW_SCALE_TO_MONITOR, !fullscreen && (flags & hotfish::unscaledDPI) == 0);
         if (fullscreen) {
+            auto* monitor = glfwGetPrimaryMonitor();
             if (!monitor)
                 throw std::runtime_error("no monitor available for fullscreen");
             auto mode = glfwGetVideoMode(monitor);
             if (!mode)
                 throw std::runtime_error("failed to query fullscreen video mode");
-            glfwWindowHint(GLFW_RED_BITS, mode->redBits);
-            glfwWindowHint(GLFW_GREEN_BITS, mode->greenBits);
-            glfwWindowHint(GLFW_BLUE_BITS, mode->blueBits);
-            glfwWindowHint(GLFW_REFRESH_RATE, mode->refreshRate);
             width = mode->width;
             height = mode->height;
+            // Wayland delegates placement to the compositor. Elsewhere use an ordinary
+            // borderless window at the display bounds so it participates in normal stacking.
+            if (glfwGetPlatform() == GLFW_PLATFORM_WAYLAND)
+                fullscreenMonitor = monitor;
+            else
+                glfwGetMonitorPos(monitor, &x, &y);
         }
-        this->window = glfwCreateWindow(width, height, title, fullscreen ? monitor : nullptr, nullptr);
+        glfwWindowHint(GLFW_POSITION_X, x);
+        glfwWindowHint(GLFW_POSITION_Y, y);
+        this->window = glfwCreateWindow(width, height, title, fullscreenMonitor, nullptr);
         if (!this->window)
             throw std::runtime_error("failed to create GLFW window");
         fileDrag = hotfish::platform::createFileDrag(window);
@@ -1389,7 +1397,8 @@ std::vector<WindowDisplay> windowDisplays(Window& window) {
 }
 
 bool moveToDisplay(Window& window, std::uintptr_t id) {
-    auto* native = dynamic_cast<VulkanWindow&>(window).glfwWindow();
+    auto& vkWindow = dynamic_cast<VulkanWindow&>(window);
+    auto* native = vkWindow.glfwWindow();
     int count{};
     auto monitors = glfwGetMonitors(&count);
     for (int i = 0; i < count; ++i) {
@@ -1398,10 +1407,13 @@ bool moveToDisplay(Window& window, std::uintptr_t id) {
         auto* current = glfwGetWindowMonitor(native);
         if (current == target) return true;
         glfwGetError(nullptr);
-        if (current || glfwGetPlatform() == GLFW_PLATFORM_WAYLAND) {
+        const bool wayland = glfwGetPlatform() == GLFW_PLATFORM_WAYLAND;
+        if (vkWindow.isFullscreen() || wayland) {
             const auto* mode = glfwGetVideoMode(target);
             if (!mode) return false;
-            glfwSetWindowMonitor(native, target, 0, 0, mode->width, mode->height, mode->refreshRate);
+            int x = 0, y = 0;
+            if (!wayland) glfwGetMonitorPos(target, &x, &y);
+            glfwSetWindowMonitor(native, wayland ? target : nullptr, x, y, mode->width, mode->height, GLFW_DONT_CARE);
         } else {
             int x, y, width, height, windowWidth, windowHeight;
             glfwGetMonitorWorkarea(target, &x, &y, &width, &height);
