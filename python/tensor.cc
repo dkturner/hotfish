@@ -529,6 +529,30 @@ void bindTensor(py::module_& root) {
                py::arg("width"), py::arg("height"));
     module.def("stack", [](const std::vector<Expr>& values) { return stack(values); },
                HF_DOC(hotfish::tensor::stack), py::arg("values"));
+    module.def("concat", [](py::iterable parts, int32_t axis) -> py::object {
+        // Own the inputs through the dispatch, including tensors yielded by generators.
+        const py::tuple snapshot(parts);
+        if (snapshot.size() == 0) throw py::value_error("concat needs at least one tensor");
+        const bool symbolic = py::isinstance<Expr>(snapshot[0]);
+        for (const auto& part : snapshot) {
+            if (symbolic ? !py::isinstance<Expr>(part) : !py::isinstance<Tensor>(part))
+                throw py::type_error("concat parts must be all tensors or all expressions");
+        }
+        if (symbolic)
+            return py::cast(tensor::concat(snapshot.cast<std::vector<Expr>>(), axis));
+        const auto tensors = snapshot.cast<std::vector<const Tensor*>>();
+        std::unique_ptr<Tensor> joined;
+        {
+            py::gil_scoped_release release;
+            joined = Tensor::concat(tensors, axis);
+        }
+        auto owner = py::cast(joined->ownerDevice(), Policy::reference);
+        auto result = py::cast(std::move(joined));
+        py::detail::keep_alive_impl(result, owner);
+        return result;
+    }, "Join tensors or expressions along an existing axis. Tensors produce a new packed allocation on the same device.",
+       py::arg("parts"), py::arg("axis") = 0);
+    module.attr("Tensor").attr("concat") = py::staticmethod(module.attr("concat"));
     module.def("materialize", &materialize, HF_DOC(hotfish::tensor::materialize), py::arg("values"));
     const auto reduction = [&](const char* name, Expr (*function)(const Expr&, uint32_t), const char* doc) {
         module.def(name, [function](const Expr& values, int64_t axis) { return function(values, axisOf(values, axis)); },

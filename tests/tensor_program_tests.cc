@@ -653,6 +653,38 @@ void testMath(Device& device) {
 }
 
 void testShapes(Device& device) {
+    "concat preserves middle-axis ordering and accumulates adjoints for repeated parts"_test = [&] {
+        const auto x = input("x", {2, 1, 2}), y = input("y", {2, 2, 2});
+        const auto joined = concat(std::array{x, y, x}, -2);
+        expect(joined.shape() == Shape{2, 4, 2});
+        std::array<float, 16> weights;
+        std::iota(weights.begin(), weights.end(), 1.f);
+        const auto seed = input("seed", joined.shape());
+        const auto derivatives = vjp(std::array{joined}, std::array{x, y}, std::array{seed});
+        const auto rejoined = vjp(derivatives, std::array{seed}, std::array{x, y}).front();
+        const std::array outputs{joined, derivatives[0], derivatives[1], rejoined};
+        const auto program = compile(device, std::array{x, y, seed}, outputs);
+        const std::array xs{1.f, 2.f, 3.f, 4.f};
+        const std::array ys{5.f, 6.f, 7.f, 8.f, 9.f, 10.f, 11.f, 12.f};
+        const auto cpu = program.evaluate(std::array<HostArgument, 3>{std::span<const float>(xs),
+                                                                     std::span<const float>(ys),
+                                                                     std::span<const float>(weights)});
+        expect(std::ranges::equal(cpu[0], std::array{1.f, 2.f, 5.f, 6.f, 7.f, 8.f, 1.f, 2.f,
+                                                    3.f, 4.f, 9.f, 10.f, 11.f, 12.f, 3.f, 4.f}));
+        expect(std::ranges::equal(cpu[1], std::array{8.f, 10.f, 24.f, 26.f}));
+        expect(std::ranges::equal(cpu[2], std::array{3.f, 4.f, 5.f, 6.f, 11.f, 12.f, 13.f, 14.f}));
+        expect(cpu[3] == cpu[0]);
+
+        const std::array padded{1.f, 2.f, -1.f, 3.f, 4.f, -1.f};
+        Tensor xt(device, {2, 3}, shared), yt(device, y.shape(), shared), wt(device, seed.shape(), shared);
+        upload(xt, std::span<const float>(padded));
+        upload(yt, std::span<const float>(ys));
+        upload(wt, std::span<const float>(weights));
+        TensorView strided(xt.view().region(), x.shape(), {3, 2, 1});
+        const auto gpu = runFloat(device, program, std::array<Argument, 3>{strided, yt.view(), wt.view()}, outputs);
+        expect(gpu == cpu);
+    };
+
     "reshape, permute, matmul and einsum match explicit loops"_test = [&] {
         const auto a = input("a", {2, 3, 4}), b = input("b", {4, 5}), v = input("v", {4});
         std::vector<float> as(24), bs(20), vs{1.f, -2.f, .5f, 3.f};

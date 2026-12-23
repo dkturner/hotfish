@@ -23,6 +23,22 @@ comparisons; `sum()`, `mean()`, `amax()`, `amin()`, and `norm()` reductions;
 `reshape()`, `permute()`, and `transpose()`; and `matmul()` and `einsum()`
 contractions.
 
+`Tensor.concat(parts, axis=0)` joins along an existing axis. With owned
+tensors on one device it returns a fresh packed tensor, inheriting the
+first input's buffer usage. With expressions it builds a differentiable
+operation that can be compiled and recorded in a frame. The module-level
+`tensor.concat` has the same behavior. Parts must agree in rank, dtype,
+and all extents outside the joined axis. Negative axes count from the end.
+
+.. code-block:: python
+
+   position = tensor.input("position", ("batch", 3))
+   velocity = tensor.input("velocity", ("batch", 3))
+   observation = tensor.concat([position, velocity], axis=-1)  # (batch, 6)
+
+When joining multiple expressions, the joined axis must have a known width
+in each part. Other axes can use named extents.
+
 A string in a shape names an extent that is read from the bound views on
 each run, so `input("points", ("n", 3))` accepts any number of rows. Every
 extent with the same name must agree within one run.

@@ -72,6 +72,11 @@ public:
     /// Allocate packed row-major storage owned by a child of the supplied resource group.
     HOTFISH_PUBLIC Tensor(ResourceGroup& resources, Shape shape, BufferUsage usage = {},
                           DType dtype = DType::float32);
+    /// Join same-device tensors along an existing axis into a new packed allocation.
+    /// Waits for the copy and preserves the first tensor's buffer usage.
+    static HOTFISH_PUBLIC std::unique_ptr<Tensor> concat(std::span<const Tensor* const> parts, int32_t axis = 0);
+    /// The device owning this allocation.
+    Device* ownerDevice() const { return resources->ownerDevice(); }
     /// Get the tensor's packed buffer view.
     const TensorView& view() const { return values; }
 
@@ -251,6 +256,9 @@ HOTFISH_PUBLIC Expr atan2(const Expr& y, const Expr& x);
 HOTFISH_PUBLIC Expr grid_index(const Expr& coordinates, uint32_t width, uint32_t height);
 /// Stack expressions of one shape and dtype along a new trailing axis.
 HOTFISH_PUBLIC Expr stack(std::span<const Expr> values);
+/// Join same-dtype expressions along an existing axis. Negative axes count from the end.
+/// Other extents must match and may be named. Joining multiple parts requires known widths on the joined axis.
+HOTFISH_PUBLIC Expr concat(std::span<const Expr> parts, int32_t axis = 0);
 /// Evaluate a reused intermediate in its own dispatch.
 HOTFISH_PUBLIC Expr materialize(const Expr& values);
 

@@ -1593,6 +1593,68 @@ void main() { output_data.values[gl_GlobalInvocationID.x] = data.value; }
         with self.assertRaisesRegex(ValueError, "einsum"):
             tensor.einsum("ij->k", b)
 
+    def test_tensor_concat(self):
+        np = self._numpy()
+        device = self._compute_device()
+        a = tensor.input("a", (1, 2), dtype=hotfish.DType.int32)
+        b = tensor.input("b", (2, 2), dtype=hotfish.DType.int32)
+        joined = tensor.Tensor.concat([a, b])
+        columns = tensor.concat((a.transpose(), b.transpose()), axis=-1)
+        x = np.array([[2**24 + 1, -7]], np.int32)
+        y = np.array([[5, -3], [6, 9]], np.int32)
+        self.assertEqual(joined.shape, [3, 2])
+        self.assertEqual(joined.dtype, hotfish.DType.int32)
+        outputs = [joined, columns]
+        actual = run_program(device, tensor.compile(device, [a, b], outputs), [x, y], outputs)
+        np.testing.assert_array_equal(actual[0], np.concatenate((x, y)))
+        np.testing.assert_array_equal(actual[1], np.concatenate((x.T, y.T), axis=-1))
+
+        def owned(values):
+            result = tensor.Tensor(device, values.shape, host_visible=True, dtype=hotfish.DType.int32)
+            result.view.buffer.set_data(0, np.ascontiguousarray(values))
+            return result
+
+        storage = tensor.Tensor.concat([owned(x.T), owned(y.T)], axis=-1)
+        self.assertEqual(storage.view.shape, [2, 3])
+        self.assertEqual(storage.view.dtype, hotfish.DType.int32)
+        np.testing.assert_array_equal(np.frombuffer(storage.view.buffer.get_data(), np.int32).reshape(2, 3),
+                                      np.concatenate((x.T, y.T), axis=-1))
+
+        many = np.arange(128, dtype=np.int32).reshape(64, 1, 2)
+        packed = tensor.concat([owned(part) for part in many])
+        np.testing.assert_array_equal(np.frombuffer(packed.view.buffer.get_data(), np.int32), many.ravel())
+        declarations = [tensor.input(f"part{i}", (1, 2)) for i in range(len(many))]
+        expression = tensor.concat(declarations)
+        program = tensor.compile(device, declarations, [expression])
+        many = many.astype(np.float32)
+        actual, = run_program(device, program, many, [expression])
+        np.testing.assert_array_equal(actual, many.reshape(64, 2))
+        seed = tensor.input("seed", expression.shape)
+        gradients = tensor.vjp([expression], declarations, [seed])
+        backward = tensor.compile(device, [seed], gradients)
+        actual = run_program(device, backward, [many.reshape(64, 2)], gradients)
+        np.testing.assert_array_equal(np.stack(actual), many)
+
+        left = tensor.input("left", ("rows", 1))
+        right = tensor.input("right", ("rows", 2))
+        self.assertEqual(tensor.concat([left]).shape, left.shape)
+        result = tensor.concat([left, right], axis=1)
+        self.assertEqual(result.shape, ["rows", 3])
+        program = tensor.compile(device, [left, right], [result])
+        for rows in (1, 5):
+            x = np.arange(rows, dtype=np.float32)[:, None]
+            y = np.arange(rows * 2, dtype=np.float32).reshape(rows, 2)
+            actual, = run_program(device, program, [x, y], [(rows, 3)])
+            np.testing.assert_array_equal(actual, np.concatenate((x, y), axis=1))
+
+        for parts, axis in [([], 0), ([a], 2), ([a], -3), ([left, left], 0), ([tensor.input("scalar", ())], 0),
+                            ([a, b], 1), ([a, a.reshape(2)], 0), ([a, a.astype(hotfish.DType.float32)], 0)]:
+            with self.subTest(axis=axis, shapes=[part.shape for part in parts]), self.assertRaises(ValueError):
+                tensor.concat(parts, axis)
+        other = tensor.Tensor(self._compute_device(), (2, 3), dtype=hotfish.DType.int32)
+        with self.assertRaisesRegex(ValueError, "device"):
+            tensor.Tensor.concat([storage, other])
+
     def test_tensor_types_and_dynamic_extents(self):
         np = self._numpy()
         device = self._compute_device()

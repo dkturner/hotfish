@@ -306,7 +306,7 @@ struct Contraction {
 
 struct ExprNode {
     enum class Kind { input, parameter, constant, literal, unary, binary, choose, cast, gather, select, insert,
-                      unsqueeze, reshape, permute, reduce, contract, scatterSum, gridIndex, extent, materialize };
+                      unsqueeze, reshape, permute, concat, slice, reduce, contract, scatterSum, gridIndex, extent, materialize };
 
     Kind kind;
     Shape shape;
@@ -599,6 +599,68 @@ Expr stack(std::span<const Expr> values) {
                               .axis = uint32_t(component.size()), .index = i, .lhs = of(values[i])});
         result = i == 0 ? inserted : result + inserted;
     }
+    return result;
+}
+
+Expr concat(std::span<const Expr> parts, int32_t axis) {
+    if (parts.empty())
+        throw std::invalid_argument("concat needs at least one tensor");
+    const auto& first = parts.front();
+    const auto& shape = first.shape();
+    const auto rank = int32_t(shape.size());
+    if (axis < 0) axis += rank;
+    if (axis < 0 || axis >= rank)
+        throw std::invalid_argument("concat axis is out of range");
+    if (parts.size() == 1) return first;
+
+    uint64_t width = 0;
+    for (const auto& part : parts) {
+        if (part.dtype() != first.dtype() || part.shape().size() != shape.size())
+            throw std::invalid_argument("concat needs matching ranks and dtypes");
+        for (size_t i = 0; i < shape.size(); ++i)
+            if (i != size_t(axis) && part.shape()[i] != shape[i])
+                throw std::invalid_argument("concat extents must match outside the joined axis");
+        if (isDynamic(part.shape()[axis]))
+            throw std::invalid_argument("concat needs static extents on the joined axis");
+        width += part.shape()[axis];
+        if (width >= firstDynamicExtent)
+            throw std::invalid_argument("concat extent exceeds the static tensor extent range");
+    }
+    auto joined = shape;
+    joined[axis] = uint32_t(width);
+    staticElements(joined);
+
+    // A balanced tree selects a part in logarithmic depth and preserves declaration order.
+    const auto join = [axis](auto&& self, std::span<const Expr> range) -> Expr {
+        if (range.size() == 1) return range.front();
+        const auto mid = range.size() / 2;
+        const auto left = self(self, range.first(mid)), right = self(self, range.subspan(mid));
+        auto shape = left.shape();
+        shape[axis] += right.shape()[axis];
+        return make({.kind = Kind::concat, .shape = std::move(shape), .type = left.dtype(),
+                     .axis = uint32_t(axis), .lhs = of(left), .rhs = of(right)});
+    };
+    return join(join, parts);
+}
+
+std::unique_ptr<Tensor> Tensor::concat(std::span<const Tensor* const> parts, int32_t axis) {
+    if (parts.empty() || !parts.front() || !parts.front()->ownerDevice())
+        throw std::invalid_argument("concat needs at least one tensor on a device");
+    auto& device = *parts.front()->ownerDevice();
+    std::vector<Expr> inputs;
+    std::vector<Argument> buffers;
+    for (const auto* part : parts) {
+        if (!part || part->ownerDevice() != &device)
+            throw std::invalid_argument("concat inputs must belong to the same device");
+        const auto& view = part->view();
+        inputs.push_back(input("part" + std::to_string(inputs.size()), view.shape(), view.dtype()));
+        buffers.emplace_back(view);
+    }
+    const auto expression = tensor::concat(inputs, axis);
+    const auto usage = externalBuffer(parts.front()->view()).usage();
+    auto result = std::make_unique<Tensor>(device, expression.shape(), usage, expression.dtype());
+    auto program = compile(device, inputs, std::span(&expression, 1));
+    program.run(device, buffers, std::span(&result->view(), 1));
     return result;
 }
 
@@ -967,6 +1029,28 @@ std::vector<Expr> vjp(std::span<const Expr> outputs, std::span<const Expr> wrt,
         case Kind::cast:
             add(node->lhs, g);
             break;
+        case Kind::concat:
+            add(node->lhs, make({.kind = Kind::slice, .shape = a.shape(), .type = g.dtype(),
+                                 .axis = node->axis, .index = 0, .lhs = of(g)}));
+            add(node->rhs, make({.kind = Kind::slice, .shape = b.shape(), .type = g.dtype(),
+                                 .axis = node->axis, .index = a.shape()[node->axis], .lhs = of(g)}));
+            break;
+        case Kind::slice: {
+            // Scatter the slice's cotangent back into its original interval.
+            const auto axis = node->axis;
+            const auto padding = [&](uint32_t width) {
+                auto shape = a.shape();
+                shape[axis] = width;
+                return fill(shape, 0, g.dtype());
+            };
+            std::vector<Expr> parts;
+            if (node->index) parts.push_back(padding(node->index));
+            parts.push_back(g);
+            const auto end = node->index + g.shape()[axis];
+            if (end < a.shape()[axis]) parts.push_back(padding(a.shape()[axis] - end));
+            add(node->lhs, concat(parts, int32_t(axis)));
+            break;
+        }
         case Kind::gather:
             add(node->lhs, scatter_sum(b, g, a.shape().front()));
             break;
@@ -1187,6 +1271,7 @@ struct Program::Impl {
         };
         std::vector<Binding> bindings;
         std::vector<uint32_t> pushWords;
+        std::set<size_t> fusedConcats;
         std::string source;
         ComputePipeline* pipeline = nullptr;
         Layout domain{{}};
@@ -1281,6 +1366,8 @@ struct Program::Impl {
         std::ostringstream body;
         std::map<size_t, Stage::Binding> bindings;
         std::set<uint32_t> words;
+        std::set<size_t> fusedConcats;
+        bool insideConcat = false;
         size_t variableCount = 0;
         bool usesPow = false, usesBFloat = false;
 
@@ -1514,6 +1601,48 @@ struct Program::Impl {
             case Kind::select:
                 result = emit(step.a, axisIndex(index, at(step.a).layout, step.axis, literal(step.index)), scope);
                 break;
+            case Kind::concat: {
+                if (step.scratchSlot) {
+                    assign(load(step.scratchSlot, scratchType(step.type), index));
+                    break;
+                }
+                const bool nested = std::exchange(insideConcat, true);
+                if (!nested) fusedConcats.insert(id);
+                // Each outer row contains a contiguous band from each operand.
+                const auto band = product(step.layout.shape, step.axis, step.layout.shape.size());
+                const auto& left = at(step.a).layout;
+                const auto& right = at(step.b).layout;
+                const auto leftBand = product(left.shape, step.axis, left.shape.size());
+                const auto rightBand = product(right.shape, step.axis, right.shape.size());
+                const auto row = temporary(), offset = temporary();
+                line(scope, "uint " + row + " = " + index + " / " + band + ";");
+                line(scope, "uint " + offset + " = " + index + " % " + band + ";");
+                line(scope, type + " " + result + ";");
+                const auto readPart = [&](size_t part, const std::string& width, const std::string& within) {
+                    auto branch = scope.nested();
+                    const auto source = temporary();
+                    line(branch, "uint " + source + " = " + row + " * " + width + " + " + within + ";");
+                    line(branch, result + " = " + emit(part, source, branch) + ";");
+                };
+                line(scope, "if (" + offset + " < " + leftBand + ") {");
+                readPart(step.a, leftBand, offset);
+                line(scope, "} else {");
+                readPart(step.b, rightBand, offset + " - " + leftBand);
+                line(scope, "}");
+                insideConcat = nested;
+                break;
+            }
+            case Kind::slice: {
+                const auto& input = at(step.a).layout;
+                const auto inBand = product(input.shape, step.axis, input.shape.size());
+                const auto outBand = product(step.layout.shape, step.axis, step.layout.shape.size());
+                const auto offset = extent(step.index) + " * " + stride(input, step.axis);
+                const auto source = temporary();
+                line(scope, "uint " + source + " = " + index + " / " + outBand + " * " + inBand +
+                            " + " + offset + " + " + index + " % " + outBand + ";");
+                result = emit(step.a, source, scope);
+                break;
+            }
             case Kind::insert: {
                 const auto step_ = stride(step.layout, step.axis);
                 const auto band = product(step.layout.shape, step.axis, step.layout.shape.size());
@@ -1665,6 +1794,7 @@ struct Program::Impl {
 
         Stage finish(const Layout& domain) {
             Stage stage;
+            stage.fusedConcats = std::move(fusedConcats);
             stage.domain = domain;
             const bool simple = !domain.dynamic && groupsFor(domain.size)[1] == 1;
             if (!domain.dynamic)
@@ -1878,6 +2008,14 @@ struct Program::Impl {
         return components;
     }
 
+    bool fitsDevice(const Stage& stage) const {
+        auto* device = dynamic_cast<IVulkanDevice*>(resources->ownerDevice());
+        if (!device) return true;
+        const auto& limits = device->vkDeviceProperties()->limits;
+        const auto maxBuffers = std::min(limits.maxDescriptorSetStorageBuffers, limits.maxPerStageDescriptorStorageBuffers);
+        return stage.bindings.size() <= maxBuffers && stage.pushWords.size() * sizeof(uint32_t) <= limits.maxPushConstantsSize;
+    }
+
     void emitOutputStages() {
         // Outputs with equal domains share a dispatch and the values emitted in its main block. An output
         // made by stack() is written a row at a time, so that its components share the work they have in
@@ -1897,7 +2035,7 @@ struct Program::Impl {
             else
                 group->push_back(i);
         }
-        for (const auto& group : groups) {
+        const auto emitGroup = [&](auto&& emit, std::span<const size_t> group) -> void {
             ShaderEmitter emitter(*this);
             ShaderEmitter::Scope scope{"    "};
             for (auto output : group) {
@@ -1915,23 +2053,56 @@ struct Program::Impl {
                 for (size_t k = 0; k < components.size(); ++k)
                     store("i * " + literal(components.size()) + " + " + literal(k), emitter.emit(components[k], "i", scope));
             }
-            stages.push_back(emitter.finish(domain(group.front())));
-        }
+            auto stage = emitter.finish(domain(group.front()));
+            if (group.size() > 1 && !fitsDevice(stage)) {
+                const auto middle = group.size() / 2;
+                emit(emit, group.first(middle));
+                emit(emit, group.subspan(middle));
+            } else {
+                stages.push_back(std::move(stage));
+            }
+        };
+        for (const auto& group : groups)
+            emitGroup(emitGroup, group);
     }
 
-    void emitStages(ResourceGroup& owner) {
-        resources = owner.addResourceGroup();
-        // A literal used only to build the segment table needs no device allocation.
-        std::map<size_t, const std::vector<uint32_t>*> literals;
+    // Write each side in a separate dispatch. Its row maps to the corresponding band
+    // in the joined tensor, even when the concatenation axis is inside the shape.
+    void emitSplitConcat(Instruction& step) {
+        const auto storage = scratchType(step.type);
+        step.scratchSlot = addScratch(step.layout, storage, ComputeAccess::write);
+        const auto write = [&](size_t part, uint32_t start) {
+            ShaderEmitter emitter(*this);
+            ShaderEmitter::Scope scope{"    "};
+            const auto& layout = instructions[part].layout;
+            const auto band = emitter.product(layout.shape, step.axis, layout.shape.size());
+            const auto fullBand = emitter.product(step.layout.shape, step.axis, step.layout.shape.size());
+            const auto offset = emitter.extent(start) + " * " + emitter.stride(layout, step.axis);
+            const auto index = "i / " + band + " * " + fullBand + " + " + offset + " + i % " + band;
+            const auto value = emitter.emit(part, "i", scope);
+            const auto target = emitter.buffer(step.scratchSlot, storage, ComputeAccess::write);
+            emitter.line(scope, target + "[" + index + "] = " + emitter.toStorage(storage, value) + ";");
+            stages.push_back(emitter.finish(layout));
+        };
+        write(step.a, 0);
+        write(step.b, instructions[step.a].layout.shape[step.axis]);
+    }
+
+    using LiteralTable = std::map<size_t, const std::vector<uint32_t>*>;
+
+    void planStages(const std::set<size_t>& splitConcats, LiteralTable& literals) {
         const size_t firstScratch = inputBuffers + outputs.size();
         bool outputWritten = false;
-        for (auto& step : instructions) {
+        for (size_t id = 0; id < instructions.size(); ++id) {
+            auto& step = instructions[id];
             if (step.kind == Kind::literal) {
                 step.scratchSlot = firstScratch + scratch.size();
                 scratch.push_back({step.layout, sizeof(uint32_t)});
                 literals.emplace(step.scratchSlot, step.data.get());
             } else if (step.kind == Kind::scatterSum) {
                 outputWritten = emitScatterStages(step);
+            } else if (step.kind == Kind::concat && splitConcats.contains(id)) {
+                emitSplitConcat(step);
             } else if (step.kind == Kind::materialize) {
                 const auto storage = scratchType(step.type);
                 step.scratchSlot = addScratch(step.layout, storage, ComputeAccess::write);
@@ -1946,6 +2117,28 @@ struct Program::Impl {
 
         if (!outputWritten)
             emitOutputStages();
+    }
+
+    void emitStages(ResourceGroup& owner) {
+        // Keep small joins fused. Split only joins in a stage that exceeds the actual
+        // device budget. Each retry exposes smaller subtrees of the balanced join.
+        std::set<size_t> splitConcats;
+        LiteralTable literals;
+        for (;;) {
+            stages.clear();
+            scratch.clear();
+            literals.clear();
+            resources = owner.addResourceGroup();
+            planStages(splitConcats, literals);
+            const auto previous = splitConcats.size();
+            for (auto& stage : stages) {
+                if (!fitsDevice(stage))
+                    splitConcats.insert(stage.fusedConcats.begin(), stage.fusedConcats.end());
+                stage.fusedConcats.clear();
+            }
+            if (splitConcats.size() == previous) break;
+        }
+        const size_t firstScratch = inputBuffers + outputs.size();
         for (auto& stage : stages) {
             for (const auto& binding : stage.bindings) {
                 if (auto literal = literals.find(binding.slot); literal != literals.end()) {
@@ -2373,6 +2566,27 @@ std::vector<HostResult> Program::evaluateTyped(std::span<const HostArgument> arg
             for (uint32_t i = 0; i < out.size(); ++i)
                 out[i] = values[step.a][axisIndex(i, layouts[step.a], step.axis, step.index)];
             break;
+        case Kind::concat: {
+            const auto stride = layout.strides[step.axis];
+            const auto left = layouts[step.a].shape[step.axis] * stride;
+            const auto right = layouts[step.b].shape[step.axis] * stride;
+            const auto band = left + right;
+            for (size_t row = 0; row < out.size() / band; ++row) {
+                auto destination = out.begin() + row * band;
+                std::copy_n(values[step.a].begin() + row * left, left, destination);
+                std::copy_n(values[step.b].begin() + row * right, right, destination + left);
+            }
+            break;
+        }
+        case Kind::slice: {
+            const auto stride = layout.strides[step.axis];
+            const auto inBand = layouts[step.a].shape[step.axis] * stride;
+            const auto outBand = layout.shape[step.axis] * stride;
+            const auto offset = resolvedExtent(step.index) * stride;
+            for (size_t row = 0; row < out.size() / outBand; ++row)
+                std::copy_n(values[step.a].begin() + row * inBand + offset, outBand, out.begin() + row * outBand);
+            break;
+        }
         case Kind::insert:
             for (uint32_t i = 0; i < values[step.a].size(); ++i)
                 out[axisIndex(i, layout, step.axis, step.index)] = values[step.a][i];
