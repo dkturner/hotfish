@@ -1722,6 +1722,106 @@ void main() { output_data.values[gl_GlobalInvocationID.x] = data.value; }
             once.run(device, repetitions=2)
             self.assertEqual(struct.unpack("=2f", state.view.buffer.get_data()), expected)
 
+    def test_tensor_stream_fifo(self):
+        device = self._graphics_compute_device()
+        source = tensor.Tensor(device, (2,), host_visible=True)
+        outputs = [tensor.Tensor(device, (2,), host_visible=True) for _ in range(4)]
+        count = tensor.Tensor(device, (), dtype=hotfish.DType.uint32, host_visible=True)
+        graph = tensor.StreamGraph(device)
+        stream = graph.stream((2,), slots=2)
+        x = graph.input(source.view)
+        stream.write(x + 10)
+        stream.write(x + 20)
+        stream.write(x + 30, count=x[0].astype(hotfish.DType.uint32))
+        first, second, third = stream.read(), stream.read(), stream.read()
+        graph.output(first, outputs[0])
+        graph.output(second, outputs[1])
+        graph.output(third, outputs[2])
+        graph.output(third.count, count)
+        # This consumer still reads the first chunk after the third writer requested its slot.
+        graph.output(first.items * 2, outputs[3])
+        program = graph.compile()
+        replay = graph.compile()
+        del graph, stream, first, second, third
+        for n in (0, 1, 7):
+            source.view.buffer.set_data(0, struct.pack("=2f", n, 5))
+            if n == 0:
+                program.run(device)
+            elif n == 1:
+                replay.submit(device).wait()
+            else:
+                frame = device.draw_context()
+                program.record(frame)
+                frame.submit().wait()
+            result = [struct.unpack("=2f", target.view.buffer.get_data()) for target in outputs]
+            self.assertEqual(result[0], (n + 10, 15))
+            self.assertEqual(result[1], (n + 20, 25))
+            self.assertEqual(result[2][:min(n, 2)], (n + 30, 35)[:min(n, 2)])
+            self.assertEqual(result[3], (2 * (n + 10), 30))
+            self.assertEqual(struct.unpack("=I", count.view.buffer.get_data()), (min(n, 2),))
+
+    def test_tensor_stream_reuse_and_alias(self):
+        device = self._compute_device()
+        state = tensor.Tensor(device, (1,), host_visible=True)
+        result = tensor.Tensor(device, (1,), host_visible=True)
+        condition = tensor.Tensor(device, (1,), host_visible=True)
+
+        def build():
+            graph = tensor.StreamGraph(device)
+            stream = graph.stream((1,), slots=1)
+            x = graph.input(state)
+            bias = tensor.Tensor(device, (1,), host_visible=True)
+            bias.view.buffer.set_data(0, struct.pack("=f", 1))
+            stream.write(x + graph.input(bias))
+            first = stream.read()
+            stream.write(first + 3, count=first.count)
+            second = stream.read()
+            graph.output(x + 10, state.view)
+            graph.output(second + x, result.view)
+            return graph.compile()
+
+        once = tensor.Sequence()
+        once.append_if(condition.view, build())
+        for enabled, expected_state, expected_result in ((0, 2, -1), (1, 22, 38)):
+            state.view.buffer.set_data(0, struct.pack("=f", 2))
+            result.view.buffer.set_data(0, struct.pack("=f", -1))
+            condition.view.buffer.set_data(0, struct.pack("=f", enabled))
+            once.run(device, repetitions=2)
+            self.assertEqual(struct.unpack("=f", state.view.buffer.get_data()), (expected_state,))
+            self.assertEqual(struct.unpack("=f", result.view.buffer.get_data()), (expected_result,))
+        pending = [once.submit(device) for _ in range(2)]
+        pending[-1].wait()
+        self.assertEqual(struct.unpack("=f", result.view.buffer.get_data()), (78,))
+
+    def test_tensor_stream_validation(self):
+        device = self._compute_device()
+        graph = tensor.StreamGraph(device)
+        with self.assertRaises(ValueError):
+            graph.stream((2,), slots=0)
+        stream = graph.stream((2,), slots=1)
+        x = tensor.full((2,), 1)
+        for bad in (tensor.full((3,), 1), x.astype(hotfish.DType.int32)):
+            with self.assertRaises(ValueError):
+                stream.write(bad)
+        for bad in (tensor.Expr(1.), tensor.full((1,), 1, dtype=hotfish.DType.uint32)):
+            with self.assertRaises(ValueError):
+                stream.write(x, count=bad)
+        stream.write(x)
+        with self.assertRaises(ValueError):
+            graph.compile()
+        first = stream.read()
+        stream.write(x)
+        second = stream.read()
+        # The single program needs both generations of the same physical slot at once.
+        graph.output(first + second, tensor.Tensor(device, (2,)))
+        with self.assertRaises(ValueError):
+            graph.compile()
+        other = tensor.StreamGraph(device)
+        destination = tensor.Tensor(device, (2,))
+        with self.assertRaises(ValueError):
+            other.output(first, destination)
+            other.compile()
+
     def test_tensor_torch_dynamic_and_half(self):
         torch = self._torch()
         device = self._compute_device()

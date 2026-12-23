@@ -72,6 +72,50 @@ another type. Mixing bfloat16 with another floating-point tensor dtype
 produces float32. Narrow buffers require Vulkan 8-bit or 16-bit storage
 buffer access for their respective widths.
 
+Deferred tensor streams
+-----------------------
+
+A `StreamGraph` connects GPU producers and consumers through bounded FIFO
+streams. `write()` publishes one chunk and `read()` consumes the next one.
+Both calls record work. A chunk is an ordinary tensor expression in subsequent
+calculations, so several consumers can use the same read.
+
+.. code-block:: python
+
+   # positions and velocities are existing (64, 3) tensors on device.
+   predicted = tensor.Tensor(device, (64, 3))
+   speeds_squared = tensor.Tensor(device, (64,))
+   graph = tensor.StreamGraph(device)
+   observations = graph.stream((64, 3), slots=2)
+   observations.write(graph.input(velocities))
+   batch = observations.read()
+   graph.output(graph.input(positions) + 0.01 * batch, predicted)
+   graph.output(tensor.sum(batch * batch, axis=1), speeds_squared)
+   sequence = graph.compile()
+   submission = sequence.submit(device)
+
+The chunk shape is fixed. For a partially filled chunk, pass `count=` to
+`write()`. The count can be a Python integer or a scalar uint32 tensor
+expression computed by earlier GPU work. `batch.count` gives the number of
+valid leading rows, capped at the first extent. Expressions using `batch` see
+the full shape, so consumers processing partial chunks should use the count to
+select valid rows. Forwarding a chunk with `other_stream.write(batch)`
+preserves its count. Writing a plain expression defaults to every row.
+
+`slots` limits the number of chunks a stream can hold at once. Compilation
+orders each write before its readers and holds the slot through the last use
+of either the payload or the count. It can schedule a consumer ahead of a
+later write to free a slot. If an operation needs two generations of a
+one-slot stream simultaneously, compilation reports the dependency cycle.
+Increasing the slot count allows those chunks to coexist.
+
+Compile a window with one read for each write. The resulting `Sequence` can
+be submitted, recorded in a frame, repeated, or appended as a conditional
+body. Every replay starts with the first chunk of that window and reads the
+current contents of its external inputs. Writes to overlapping external
+buffers retain their ordering relative to other uses. The GPU handles the
+buffer dependencies once the window has been submitted.
+
 Conditional and iterative sequences
 -----------------------------------
 

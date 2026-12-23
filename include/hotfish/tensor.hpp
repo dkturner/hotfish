@@ -389,8 +389,59 @@ public:
     HOTFISH_PUBLIC void record(DrawContext& frame, uint32_t repetitions = 1) const;
 
 private:
+    friend class StreamGraph;
+    void retainTensor(std::shared_ptr<Tensor> tensor);
     struct Impl;
     std::unique_ptr<Impl> impl;
+};
+
+class TensorStream;
+
+/// A deferred graph of tensor computations and bounded FIFO streams on one device.
+/// Compile a window of writes, reads and external outputs into a reusable Sequence.
+class StreamGraph {
+public:
+    /// Create an empty graph. The device must outlive the graph and compiled sequence.
+    HOTFISH_PUBLIC explicit StreamGraph(Device& device);
+    /// Bind a persistent tensor view as an expression. Its data is read when a consuming stage executes.
+    HOTFISH_PUBLIC Expr input(const TensorView& view);
+    /// Create a FIFO with up to slots chunks in flight. Shape describes one fixed-capacity chunk.
+    /// Its first extent is the maximum number of valid rows.
+    HOTFISH_PUBLIC TensorStream stream(Shape shape, uint32_t slots = 2, DType dtype = DType::float32);
+    /// Store an expression into a persistent output view when the sequence executes.
+    HOTFISH_PUBLIC void output(const Expr& value, const TensorView& destination);
+    /// Schedule a balanced window of reads and writes. The sequence owns its stream storage.
+    /// Keep externally supplied buffers alive through execution. A capacity or dependency cycle
+    /// is reported before submission.
+    HOTFISH_PUBLIC Sequence compile() const;
+
+private:
+    friend class TensorStream;
+    struct Impl;
+    std::shared_ptr<Impl> impl;
+};
+
+/// A fixed-capacity tensor expression for one FIFO entry. Any number of consumers can reuse it.
+struct StreamChunk : Expr {
+    Expr count; ///< Scalar uint32 number of valid leading rows.
+};
+
+/// Handle for recording writes and reads of whole tensor chunks in one StreamGraph.
+class TensorStream {
+public:
+    /// Enqueue a chunk. A scalar uint32 count selects valid leading rows, capped at the chunk height.
+    /// Omitting count makes all rows valid.
+    HOTFISH_PUBLIC void write(const Expr& items, const std::optional<Expr>& count = std::nullopt);
+    /// Forward both the payload and the valid row count from another read.
+    void write(const StreamChunk& chunk) { write(chunk, chunk.count); }
+    /// Consume the next FIFO entry once. Using the returned expressions again reads the same entry.
+    HOTFISH_PUBLIC StreamChunk read();
+
+private:
+    friend class StreamGraph;
+    TensorStream(std::shared_ptr<StreamGraph::Impl> graph, size_t index);
+    std::shared_ptr<StreamGraph::Impl> graph;
+    size_t index;
 };
 
 } // namespace hotfish::tensor

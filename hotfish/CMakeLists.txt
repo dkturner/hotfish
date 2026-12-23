@@ -37,6 +37,7 @@ set(hotfish_SOURCES
     image.cc
     semaphore.cc
     tensor_program.cc
+    tensor_stream.cc
     tensor_sdf.cc
     tensor_sdf.comp
     physics.cc

@@ -1020,6 +1020,34 @@ void testDynamic(Device& device) {
 }
 
 void testControl(Device& device) {
+    "conditional sequence retains its compiled stream body and schedules a later producer"_test = [&] {
+        Sequence sequence;
+        Tensor gate(device, {1}, shared), result(device, {2}, shared), rows(device, {}, shared, DType::uint32);
+        upload(gate, std::span<const float>(std::array{1.f}));
+        {
+            StreamGraph graph(device);
+            auto stream = graph.stream({2}, 1);
+            auto relay = graph.stream({2}, 1);
+            const auto first = stream.read();
+            const auto batch = relay.read();
+            graph.output(batch + 2.f, result.view());
+            graph.output(batch.count, rows.view());
+            relay.write(first);
+            stream.write(full({2}, 5.f), full({}, 1, DType::uint32));
+            sequence.appendIf(gate.view(), graph.compile());
+        }
+        sequence.run(device);
+        expect(download<float>(result) == std::vector<float>{7.f, 7.f});
+        expect(download<uint32_t>(rows) == std::vector<uint32_t>{1});
+
+        StreamGraph expired(device);
+        {
+            Tensor source(device, {2});
+            expired.output(expired.input(source.view()), result.view());
+        }
+        expect(throws<std::logic_error>([&] { expired.compile(); }));
+    };
+
     "sequences branch and loop on conditions computed on the GPU"_test = [&] {
         const auto x = input("x", {1});
         auto copy = compile(device, std::array{x}, std::array{x});

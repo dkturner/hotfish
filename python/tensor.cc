@@ -348,6 +348,48 @@ tensor::Expr subscript(tensor::Expr expression, const py::object& key) {
     return expression;
 }
 
+const tensor::TensorView& tensorViewOf(const py::object& value) {
+    if (py::isinstance<tensor::Tensor>(value)) return value.cast<const tensor::Tensor&>().view();
+    if (py::isinstance<tensor::TensorView>(value)) return value.cast<const tensor::TensorView&>();
+    throw py::type_error("expected a Tensor or TensorView");
+}
+
+tensor::Expr streamGraphInput(py::object graph, const py::object& value) {
+    auto input = graph.cast<tensor::StreamGraph&>().input(tensorViewOf(value));
+    py::detail::keep_alive_impl(graph, value);
+    return input;
+}
+
+struct PythonTensorStream {
+    tensor::TensorStream stream;
+    py::object graph;
+
+    tensor::Expr expression(const py::object& value) const {
+        if (py::isinstance<tensor::Expr>(value)) return value.cast<tensor::Expr>();
+        return streamGraphInput(graph, value);
+    }
+
+    void write(const py::object& items, const py::object& count) {
+        if (count.is_none() && py::isinstance<tensor::StreamChunk>(items)) {
+            stream.write(items.cast<const tensor::StreamChunk&>());
+            return;
+        }
+        std::optional<tensor::Expr> valid;
+        if (PyIndex_Check(count.ptr())) {
+            uint32_t size;
+            try {
+                size = count.cast<uint32_t>();
+            } catch (const py::cast_error&) {
+                throw py::value_error("a stream count must be a nonnegative uint32 value");
+            }
+            valid = tensor::full({}, size, DType::uint32);
+        } else if (!count.is_none()) {
+            valid = expression(count);
+        }
+        stream.write(expression(items), valid);
+    }
+};
+
 } // namespace
 
 void bindTensor(py::module_& root) {
@@ -625,10 +667,36 @@ void bindTensor(py::module_& root) {
            py::arg("max_iterations"), py::keep_alive<1, 2>())
         .def("run", &Sequence::run, HF_DOC(hotfish::tensor::Sequence::run), py::arg("device"), py::arg("repetitions") = 1)
         .def("submit", &Sequence::submit, HF_DOC(hotfish::tensor::Sequence::submit), py::arg("device"),
-             py::arg("repetitions") = 1, py::keep_alive<0, 2>())
+             py::arg("repetitions") = 1, py::keep_alive<0, 1>(), py::keep_alive<0, 2>())
         .def("record", [](const Sequence& sequence, PythonDrawContext& frame, uint32_t repetitions) {
             sequence.record(frame.get(), repetitions);
-        }, HF_DOC(hotfish::tensor::Sequence::record), py::arg("frame"), py::arg("repetitions") = 1);
+        }, HF_DOC(hotfish::tensor::Sequence::record), py::arg("frame"), py::arg("repetitions") = 1,
+           py::keep_alive<2, 1>());
+
+    py::class_<StreamChunk, Expr>(module, "StreamChunk", HF_DOC(hotfish::tensor::StreamChunk))
+        .def_property_readonly("items", [](py::object self) { return self; }, "The payload expression.")
+        .def_readonly("count", &StreamChunk::count, "Scalar uint32 expression giving the valid row count.");
+
+    py::class_<PythonTensorStream>(module, "TensorStream", HF_DOC(hotfish::tensor::TensorStream))
+        .def("write", &PythonTensorStream::write,
+             HF_DOC(hotfish::tensor::TensorStream::write, "(const Expr&,const std::optional<Expr>&)"),
+             py::arg("items"), py::arg("count") = py::none())
+        .def("read", [](PythonTensorStream& self) { return self.stream.read(); },
+             HF_DOC(hotfish::tensor::TensorStream::read));
+
+    py::class_<StreamGraph>(module, "StreamGraph", HF_DOC(hotfish::tensor::StreamGraph))
+        .def(py::init<Device&>(), py::arg("device"), py::keep_alive<1, 2>())
+        .def("input", &streamGraphInput, HF_DOC(hotfish::tensor::StreamGraph::input), py::arg("source"))
+        .def("stream", [](py::object self, Shape shape, uint32_t slots, DType dtype) {
+            auto stream = self.cast<StreamGraph&>().stream(std::move(shape), slots, dtype);
+            return PythonTensorStream{std::move(stream), std::move(self)};
+        }, HF_DOC(hotfish::tensor::StreamGraph::stream), py::arg("shape"), py::arg("slots") = 2,
+           py::arg("dtype") = DType::float32)
+        .def("output", [](py::object self, const Expr& value, const py::object& destination) {
+            self.cast<StreamGraph&>().output(value, tensorViewOf(destination));
+            py::detail::keep_alive_impl(self, destination);
+        }, HF_DOC(hotfish::tensor::StreamGraph::output), py::arg("value"), py::arg("destination"))
+        .def("compile", &StreamGraph::compile, HF_DOC(hotfish::tensor::StreamGraph::compile), py::keep_alive<0, 1>());
 }
 
 } // namespace hotfish::python

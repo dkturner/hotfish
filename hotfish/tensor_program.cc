@@ -3,7 +3,7 @@
 
 #define HOTFISH_SAUCE
 #include "common.hpp"
-#include <hotfish/tensor.hpp>
+#include "tensor_stream.hpp"
 
 #include <algorithm>
 #include <bit>
@@ -126,11 +126,6 @@ Shape broadcast(const Shape& a, const Shape& b) {
     }
     staticElements(result);
     return result;
-}
-
-bool overlaps(BufferRegion a, BufferRegion b) {
-    return a.buffer == b.buffer && a.byteOffset < b.byteOffset + b.byteSize &&
-           b.byteOffset < a.byteOffset + a.byteSize;
 }
 
 void requireFrameBindings(std::span<const Argument> inputs, std::span<const TensorView> outputs,
@@ -2357,6 +2352,30 @@ Program compile(ResourceGroup& resources, std::span<const Expr> inputs, std::spa
     return Program::make(resources, inputs, outputs);
 }
 
+StreamInputIndex::StreamInputIndex(std::span<const Expr> declarations) {
+    for (size_t i = 0; i < declarations.size(); ++i) indices.emplace(of(declarations[i]).get(), i);
+}
+
+std::vector<size_t> StreamInputIndex::used(std::span<const Expr> outputs) const {
+    std::unordered_set<const ExprNode*> visited;
+    std::vector<size_t> used;
+    const auto visit = [&](auto&& self, const NodePtr& node) -> void {
+        if (!node || !visited.insert(node.get()).second) return;
+        if (node->kind == Kind::input || node->kind == Kind::parameter) {
+            const auto found = indices.find(node.get());
+            if (found == indices.end())
+                throw std::invalid_argument("stream expression uses an input outside this graph");
+            used.push_back(found->second);
+            return;
+        }
+        self(self, node->lhs);
+        self(self, node->rhs);
+        self(self, node->third);
+    };
+    for (const auto& value : outputs) visit(visit, of(value));
+    return used;
+}
+
 namespace {
 
 float asFloat(uint32_t word) { return std::bit_cast<float>(word); }
@@ -2827,6 +2846,7 @@ struct Sequence::Impl {
         bool floating;
         uint32_t iterations;
         std::vector<Node> body;
+        std::vector<std::shared_ptr<Tensor>> ownedTensors;
     };
 
     struct Command {
@@ -2841,6 +2861,7 @@ struct Sequence::Impl {
     };
 
     std::vector<Node> nodes;
+    std::vector<std::shared_ptr<Tensor>> ownedTensors;
     std::vector<std::weak_ptr<IResourceOwner>> resources;
     IVulkanDevice* device = nullptr;
 
@@ -2990,6 +3011,10 @@ Sequence::~Sequence() = default;
 Sequence::Sequence(Sequence&&) noexcept = default;
 Sequence& Sequence::operator=(Sequence&&) noexcept = default;
 
+void Sequence::retainTensor(std::shared_ptr<Tensor> tensor) {
+    impl->ownedTensors.emplace_back(std::move(tensor));
+}
+
 void Sequence::append(const Program& program, std::span<const Argument> inputs,
                       std::span<const TensorView> outputs) {
     requireFrameBindings(inputs, outputs);
@@ -3045,10 +3070,12 @@ void Sequence::appendWhile(const TensorView& condition, const Sequence& body, ui
     if (condition.region().byteOffset % conditionDevice->vkDeviceProperties()->limits.minStorageBufferOffsetAlignment)
         throw std::invalid_argument("sequence conditions need an offset aligned for storage buffers");
     std::vector<Impl::Node> nodes;
+    std::vector<std::shared_ptr<Tensor>> ownedTensors;
     std::vector<std::weak_ptr<IResourceOwner>> resources;
     {
         std::lock_guard lock(body.impl->mutex);
         nodes = body.impl->nodes;
+        ownedTensors = body.impl->ownedTensors;
         resources = body.impl->resources;
     }
     std::lock_guard lock(impl->mutex);
@@ -3065,7 +3092,7 @@ void Sequence::appendWhile(const TensorView& condition, const Sequence& body, ui
     const auto region = condition.region();
     impl->nodes.push_back(std::make_shared<const Impl::Loop>(Impl::Loop{
         {region.buffer, region.byteOffset, sizeof(uint32_t)}, condition.dtype() == DType::float32, maxIterations,
-        std::move(nodes)}));
+        std::move(nodes), std::move(ownedTensors)}));
     impl->built = false;
 }
 
