@@ -112,6 +112,13 @@ struct JointSettings {
     bool collideConnected = false;
 };
 
+/// Spring stiffness (N/m) and damping (N s/m) of one point attachment in the differentiable rollout.
+/// The AVBD world enforces a point constraint.
+struct AttachmentSettings {
+    float stiffness = 6000;
+    float damping = 35;
+};
+
 /// Penalty law for differentiable rigid contacts.
 struct RigidContactSettings {
     float stiffness = 6000;
@@ -122,11 +129,34 @@ struct RigidContactSettings {
 
 class World;
 
+/// Named entity-major fields for tensor computations. Each field has shape (entities, batch, components).
+struct StateExpressions {
+    struct Rigid { tensor::Expr origin, orientation, linearVelocity, angularVelocity; };
+    struct Deformable { tensor::Expr position, velocity; };
+    std::optional<Rigid> rigid;
+    std::optional<Deformable> deformable;
+
+    /// Fields in the order accepted by tensor rollout programs, skipping absent body types.
+    HOTFISH_PUBLIC std::vector<tensor::Expr> fields() const;
+};
+
+/// Expressions over a live world's buffers. Compile with inputs and bind views in the same order.
+/// Use the views as program inputs only. The world must outlive their use.
+struct StateBinding {
+    StateExpressions state;
+    std::vector<tensor::Expr> inputs;
+    std::vector<tensor::TensorView> views;
+};
+
 /// Builder for collision shapes, rest geometry and constraints.
 class Model {
 public:
     HOTFISH_PUBLIC explicit Model(Vec3 gravity = {0, 0, -9.81f});
     HOTFISH_PUBLIC ~Model();
+
+    /// Append the bodies, joints and motors of a separate rigid-only model.
+    /// Returns the offsets to add to its body, joint and motor indices, respectively.
+    HOTFISH_PUBLIC std::array<uint32_t, 3> appendRigidAssembly(const Model& assembly);
 
     /// Infer mass properties for a dynamic box or sphere.
     HOTFISH_PUBLIC RigidBody addRigid(Collider collider, float mass, Pose pose = {}, ContactMaterial contact = {});
@@ -146,6 +176,15 @@ public:
     HOTFISH_PUBLIC std::vector<Pose> rigidRestPoses() const;
     /// Rest positions of all deformable vertices in world space, in model declaration order.
     HOTFISH_PUBLIC std::vector<Vec3> deformableRestPositions() const;
+
+    /// Declare named inputs for the bodies in this model, using the functional solver's layout.
+    HOTFISH_PUBLIC StateExpressions stateInputs(uint32_t batchSize = 1, std::string_view namePrefix = {}) const;
+    /// Build constant expressions for rest poses, rest vertices and zero velocities.
+    HOTFISH_PUBLIC StateExpressions initialState(uint32_t batchSize = 1) const;
+    /// Build one functional rigid or coupled step using named fields.
+    HOTFISH_PUBLIC StateExpressions stepState(const StateExpressions& state,
+        const std::optional<tensor::Expr>& actions, float dt, RigidContactSettings contact = {},
+        const std::optional<tensor::Expr>& frictionScale = {}, const std::optional<tensor::Expr>& elasticityScale = {}) const;
 
     /// Semi-implicit rigid step with differentiable joint forces and rigid contact.
     /// Origins, XYZW rotations, centre velocities, and angular velocities each use (bodies, batch, components).
@@ -172,6 +211,9 @@ public:
     HOTFISH_PUBLIC void pinVertices(DeformableBody body, std::span<const uint32_t> vertices);
     /// Constrain a deformable vertex to a point in a body's local frame.
     HOTFISH_PUBLIC void attachVertex(DeformableBody body, uint32_t vertex, RigidBody rigid, Vec3 localPoint);
+    /// Constrain a vertex and specify its differentiable spring response.
+    HOTFISH_PUBLIC void attachVertexWithSettings(DeformableBody body, uint32_t vertex, RigidBody rigid,
+                                                 Vec3 localPoint, AttachmentSettings settings);
     /// Membrane or solid strain energy over the rest elements of a body, given (vertex_count, 3) positions.
     /// This expression includes the body volume or shell thickness and uses scalar elastic coefficients.
     HOTFISH_PUBLIC tensor::Expr elasticEnergy(DeformableBody body, const tensor::Expr& positions,
@@ -184,6 +226,22 @@ private:
     friend class World;
     struct Impl;
     std::unique_ptr<Impl> impl;
+};
+
+/// Prescribed state for the bodies returned by World::kinematicBodies(), in that order.
+/// Poses are packed float32 (batch, kinematic bodies, 7), with XYZ followed by XYZW.
+/// Velocities are packed float32 (batch, kinematic bodies, 2, 3), linear then angular, in world space.
+/// A row with nonfinite values or an invalid quaternion leaves that body's state untouched.
+struct KinematicTargets {
+    tensor::TensorView poses;
+    tensor::TensorView velocities;
+};
+
+/// GPU inputs read in submission order. Commands override host commands for this step.
+/// Targets set kinematic state before the first substep and persist until updated or reset.
+struct StepInputs {
+    std::optional<tensor::TensorView> commands;
+    std::optional<KinematicTargets> kinematicTargets;
 };
 
 /// GPU state and solver for a compiled physics model.
@@ -201,6 +259,14 @@ public:
     HOTFISH_PUBLIC void record(DrawContext& frame, float dt, uint32_t substeps = 1);
     /// Read packed float32 (batch, motors) commands in GPU execution order for this step.
     HOTFISH_PUBLIC void record(DrawContext& frame, float dt, uint32_t substeps, const tensor::TensorView& commands);
+    /// Advance with GPU-produced motor commands and/or kinematic targets.
+    HOTFISH_PUBLIC void stepWithInputs(float dt, uint32_t substeps, const StepInputs& inputs);
+    /// Submit an asynchronous step with the same inputs as step().
+    HOTFISH_PUBLIC std::shared_ptr<ComputeSubmission> submitWithInputs(float dt, uint32_t substeps, const StepInputs& inputs);
+    /// Record a step consuming its inputs after earlier work in this frame.
+    HOTFISH_PUBLIC void recordWithInputs(DrawContext& frame, float dt, uint32_t substeps, const StepInputs& inputs);
+    /// Kinematic body handles in target tensor row order.
+    HOTFISH_PUBLIC std::span<const RigidBody> kinematicBodies() const;
     /// Reset all environments to the compiled initial state.
     HOTFISH_PUBLIC void reset();
     /// Reset only the selected environments.
@@ -226,6 +292,8 @@ public:
     HOTFISH_PUBLIC tensor::TensorView rigidVelocity(RigidBody body, uint32_t instance = 0) const;
     /// Storage for all deformable positions, with a leading batch dimension.
     HOTFISH_PUBLIC const tensor::Tensor& positionTensor() const;
+    /// Bind live state in functional layout without a host read. Reuse the binding after each step.
+    HOTFISH_PUBLIC StateBinding bindState(std::string_view namePrefix = {}) const;
     /// Storage for all rigid poses, with a leading batch dimension.
     HOTFISH_PUBLIC const tensor::Tensor& poseTensor() const;
     /// Packed (batch, max(1, joints), 2) coordinates and rates after the last step.

@@ -4,12 +4,14 @@
 """Import a tree of URDF rigid links into a Hotfish model."""
 
 from dataclasses import dataclass, field
+from functools import cached_property
 from math import cos, hypot, isfinite, pi, sin, tau
 from types import MappingProxyType
 from typing import Mapping
 from xml.etree import ElementTree
 
 from .. import geom, linalg
+from ._mesh import BodyMesh
 from .._hotfish.physics import (
     Box, ContactMaterial, Joint, JointType, MassProperties, Model, Pose, RigidBody,
     SDFCollider, Sphere,
@@ -27,6 +29,12 @@ class URDFRobot:
     joints: Mapping[str, Joint]
     motors: Mapping[str, int]
     _shapes: tuple = field(repr=False)
+
+    @cached_property
+    def meshes(self):
+        """Body-local collision meshes labelled by link name, built on first access."""
+        return tuple(BodyMesh(self.links[name], shape.mesh().to_triangle_mesh(), name)
+                     for name, shape in self._shapes)
 
 
 @dataclass(frozen=True)
@@ -302,3 +310,19 @@ def load_urdf(path, *, fixed_base=True, base_pose=None, gravity=(0, 0, -9.81), c
         handles[joint_name] = handle
     return URDFRobot(name, physical_root, model, MappingProxyType(bodies), MappingProxyType(handles),
                      MappingProxyType(motors), tuple(shapes))
+
+
+def import_urdf(model, path, *, fixed_base=True, base_pose=None, contact=None):
+    """Add an articulated robot to an existing model and return its model-local handles.
+
+    The robot is fully parsed and validated before any bodies are appended.
+    The destination supplies gravity. Repeated imports have independent link,
+    joint and motor mappings even when their URDF names match.
+    """
+    robot = load_urdf(path, fixed_base=fixed_base, base_pose=base_pose, contact=contact)
+    bodies, joints, motors = model.append_rigid_assembly(robot.model)
+    return URDFRobot(robot.name, robot.root_link, model,
+                     MappingProxyType({name: RigidBody(bodies + int(body)) for name, body in robot.links.items()}),
+                     MappingProxyType({name: Joint(joints + int(joint)) for name, joint in robot.joints.items()}),
+                     MappingProxyType({name: motors + motor for name, motor in robot.motors.items()}),
+                     robot._shapes)

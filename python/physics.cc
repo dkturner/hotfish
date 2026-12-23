@@ -18,12 +18,49 @@ Pose initialPose(const std::optional<Pose>& pose, const std::optional<Vec3>& pos
     return pose.value_or(Pose{position.value_or(Vec3{})});
 }
 
+// Use ordinary tuples so named state can go straight into tensor.compile and compile_rollout.
+struct StateTypes {
+    py::object rigid, deformable, coupled, binding;
+
+    py::object pack(const StateExpressions& state) const {
+        auto fields = py::tuple(py::cast(state.fields()));
+        if (state.rigid) return (state.deformable ? coupled : rigid)(*fields);
+        if (state.deformable) return deformable(*fields);
+        throw py::value_error("state requires a nonempty model");
+    }
+};
+
+StateExpressions unpackState(const std::vector<tensor::Expr>& fields) {
+    StateExpressions result;
+    if (fields.size() == 4 || fields.size() == 6)
+        result.rigid = {fields[0], fields[1], fields[2], fields[3]};
+    if (fields.size() == 6)
+        result.deformable = {fields[4], fields[5]};
+    if (fields.size() == 2)
+        result.deformable = {fields[0], fields[1]};
+    if (!result.rigid && !result.deformable)
+        throw py::value_error("expected rigid, coupled or deformable state fields");
+    return result;
+}
+
 } // namespace
 
 void bindPhysics(py::module_& root) {
     using namespace physics;
     using namespace pybind11::literals;
     auto module = root.def_submodule("physics", "Coupled rigid and deformable simulation.");
+    const auto namedTuple = py::module_::import("collections").attr("namedtuple");
+    const auto declare = [&](const char* name, const char* fields) {
+        auto cls = namedTuple(name, fields, "module"_a = "hotfish.physics");
+        module.attr(name) = cls;
+        return cls;
+    };
+    StateTypes states{
+        declare("RigidState", "origin orientation linear_velocity angular_velocity"),
+        declare("DeformableState", "deformable_position deformable_velocity"),
+        declare("CoupledState", "origin orientation linear_velocity angular_velocity deformable_position deformable_velocity"),
+        declare("StateBinding", "state inputs views")
+    };
     py::class_<Pose>(module, "Pose", "Body-frame origin and XYZW orientation.")
         .def(py::init<Vec3, Quaternion>(), "position"_a = Vec3{}, "orientation"_a = Quaternion{0, 0, 0, 1})
         .def_readwrite("position", &Pose::position)
@@ -103,6 +140,11 @@ void bindPhysics(py::module_& root) {
         .def_readonly("angular_stiffness", &JointSettings::angularStiffness)
         .def_readonly("angular_damping", &JointSettings::angularDamping)
         .def_readonly("collide_connected", &JointSettings::collideConnected);
+    py::class_<AttachmentSettings>(module, "AttachmentSettings", "Point attachment spring response in differentiable rollouts.")
+        .def(py::init<float, float>(), py::kw_only(), "stiffness"_a = AttachmentSettings{}.stiffness,
+             "damping"_a = AttachmentSettings{}.damping)
+        .def_readonly("stiffness", &AttachmentSettings::stiffness)
+        .def_readonly("damping", &AttachmentSettings::damping);
     py::class_<RigidContactSettings>(module, "RigidContactSettings", "Differentiable rigid penalty contact and friction.")
         .def(py::init<float, float, float, float>(), py::kw_only(),
              "stiffness"_a = RigidContactSettings{}.stiffness, "damping"_a = RigidContactSettings{}.damping,
@@ -112,19 +154,31 @@ void bindPhysics(py::module_& root) {
         .def_readonly("slip_speed", &RigidContactSettings::slipSpeed)
         .def_readonly("normal_smoothing", &RigidContactSettings::normalSmoothing);
 
+    py::class_<KinematicTargets>(module, "KinematicTargets", "Batched prescribed poses and velocities in world.kinematic_bodies order.")
+        .def(py::init<tensor::TensorView, tensor::TensorView>(), "poses"_a, "velocities"_a,
+             py::keep_alive<1, 2>(), py::keep_alive<1, 3>())
+        .def_readonly("poses", &KinematicTargets::poses)
+        .def_readonly("velocities", &KinematicTargets::velocities);
+
     py::class_<World>(module, "World", "Batched Vulkan physics state and solver.")
-        .def("step", [](World& world, float dt, uint32_t substeps, const std::optional<tensor::TensorView>& commands) {
-            py::gil_scoped_release release;
-            if (commands) world.step(dt, substeps, *commands);
-            else world.step(dt, substeps);
-        }, "dt"_a, "substeps"_a = 1, "commands"_a = py::none())
-        .def("submit", &World::submit, "dt"_a, "substeps"_a = 1, "commands"_a = py::none(),
-             py::keep_alive<0, 1>(), py::call_guard<py::gil_scoped_release>())
+        .def("step", [](World& world, float dt, uint32_t substeps, const std::optional<tensor::TensorView>& commands,
+                        const std::optional<KinematicTargets>& targets) {
+            world.stepWithInputs(dt, substeps, StepInputs{commands, targets});
+        }, "dt"_a, "substeps"_a = 1, "commands"_a = py::none(), py::kw_only(), "kinematic_targets"_a = py::none(),
+           py::call_guard<py::gil_scoped_release>())
+        .def("submit", [](World& world, float dt, uint32_t substeps, const std::optional<tensor::TensorView>& commands,
+                          const std::optional<KinematicTargets>& targets) {
+            return world.submitWithInputs(dt, substeps, StepInputs{commands, targets});
+        }, "dt"_a, "substeps"_a = 1, "commands"_a = py::none(), py::kw_only(), "kinematic_targets"_a = py::none(),
+           py::keep_alive<0, 1>(), py::call_guard<py::gil_scoped_release>())
         .def("record", [](World& world, PythonDrawContext& frame, float dt, uint32_t substeps,
-                          const std::optional<tensor::TensorView>& commands) {
-            if (commands) world.record(frame.get(), dt, substeps, *commands);
-            else world.record(frame.get(), dt, substeps);
-        }, "frame"_a, "dt"_a, "substeps"_a = 1, "commands"_a = py::none())
+                          const std::optional<tensor::TensorView>& commands, const std::optional<KinematicTargets>& targets) {
+            world.recordWithInputs(frame.get(), dt, substeps, StepInputs{commands, targets});
+        }, "frame"_a, "dt"_a, "substeps"_a = 1, "commands"_a = py::none(), py::kw_only(), "kinematic_targets"_a = py::none())
+        .def_property_readonly("kinematic_bodies", [](const World& world) {
+            const auto bodies = world.kinematicBodies();
+            return std::vector<RigidBody>(bodies.begin(), bodies.end());
+        })
         .def("reset", [](World& world, const std::optional<std::vector<uint32_t>>& instances) {
             py::gil_scoped_release release;
             if (instances)
@@ -144,6 +198,16 @@ void bindPhysics(py::module_& root) {
         .def("positions", &World::positions, "body"_a, "instance"_a = 0, py::keep_alive<0, 1>())
         .def("pose", &World::pose, "body"_a, "instance"_a = 0, py::keep_alive<0, 1>())
         .def("rigid_velocity", &World::rigidVelocity, "body"_a, "instance"_a = 0, py::keep_alive<0, 1>())
+        .def("bind_state", [states](py::object owner, std::string_view prefix) {
+            auto binding = owner.cast<const World&>().bindState(prefix);
+            py::tuple views(binding.views.size());
+            for (size_t i = 0; i < binding.views.size(); ++i) {
+                auto view = py::cast(std::move(binding.views[i]));
+                py::detail::keep_alive_impl(view, owner);
+                views[i] = std::move(view);
+            }
+            return states.binding(states.pack(binding.state), py::tuple(py::cast(binding.inputs)), views);
+        }, "Bind named, entity-major expressions to live world buffers for a tensor program.", "name_prefix"_a = "")
         .def_property_readonly("position_tensor", &World::positionTensor, py::return_value_policy::reference_internal)
         .def_property_readonly("pose_tensor", &World::poseTensor, py::return_value_policy::reference_internal)
         .def_property_readonly("joint_tensor", &World::jointTensor, py::return_value_policy::reference_internal)
@@ -155,6 +219,8 @@ void bindPhysics(py::module_& root) {
 
     py::class_<Model>(module, "Model", "Declare rigid colliders, deformable rest meshes, and attachments.")
         .def(py::init<Vec3>(), "gravity"_a = Vec3{0, 0, -9.81f})
+        .def("append_rigid_assembly", &Model::appendRigidAssembly, "assembly"_a,
+             "Append a separate rigid-only model and return its body, joint and motor index offsets.")
         .def("add_rigid", [](Model& model, Collider collider, const std::optional<float>& mass,
                              const std::optional<MassProperties>& massProperties, const std::optional<Pose>& pose,
                              const std::optional<Vec3>& position, ContactMaterial contact) {
@@ -176,6 +242,18 @@ void bindPhysics(py::module_& root) {
         .def_property_readonly("action_count", &Model::actionCount)
         .def_property_readonly("rigid_rest_poses", &Model::rigidRestPoses)
         .def_property_readonly("deformable_rest_positions", &Model::deformableRestPositions)
+        .def("state_inputs", [states](const Model& model, uint32_t batch, std::string_view prefix) {
+            return states.pack(model.stateInputs(batch, prefix));
+        }, "Declare named functional state inputs with model-derived shapes.", "batch_size"_a = 1, py::kw_only(), "name_prefix"_a = "")
+        .def("initial_state", [states](const Model& model, uint32_t batch) {
+            return states.pack(model.initialState(batch));
+        }, "Named constant expressions for rest positions, orientations and zero velocities.", "batch_size"_a = 1)
+        .def("step_state", [states](const Model& model, const std::vector<tensor::Expr>& fields,
+                                   const std::optional<tensor::Expr>& actions, float dt, RigidContactSettings contact,
+                                   const std::optional<tensor::Expr>& friction, const std::optional<tensor::Expr>& elasticity) {
+            return states.pack(model.stepState(unpackState(fields), actions, dt, contact, friction, elasticity));
+        }, "Build a functional step returning named fields.", "state"_a, "actions"_a, "dt"_a, py::kw_only(),
+           "contact"_a = RigidContactSettings{}, "friction_scale"_a = py::none(), "elasticity_scale"_a = py::none())
         .def("rigid_step", &Model::rigidStep, "Build differentiable rigid state expressions for one timestep.",
              "positions"_a, "orientations"_a, "linear_velocity"_a, "angular_velocity"_a, "actions"_a, "dt"_a,
              py::kw_only(), "contact"_a = RigidContactSettings{}, "friction_scale"_a = py::none())
@@ -203,7 +281,8 @@ void bindPhysics(py::module_& root) {
         .def("pin_vertices", [](Model& model, DeformableBody body, const std::vector<uint32_t>& vertices) {
             model.pinVertices(body, vertices);
         }, "body"_a, "vertices"_a)
-        .def("attach_vertex", &Model::attachVertex, "body"_a, "vertex"_a, "rigid"_a, "local_point"_a)
+        .def("attach_vertex", &Model::attachVertexWithSettings,
+             "body"_a, "vertex"_a, "rigid"_a, "local_point"_a, py::kw_only(), "settings"_a = AttachmentSettings{})
         .def("elastic_energy", &Model::elasticEnergy, "Membrane or solid strain energy at the supplied positions.",
              "body"_a, "positions"_a, "young_modulus"_a, "poisson_ratio"_a)
         .def("compile", &Model::compile, "resources"_a.none(false), "solver"_a = AVBD{}, "batch_size"_a = 1,

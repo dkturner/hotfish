@@ -191,7 +191,7 @@ struct Probes {
     std::vector<GridProbes> grids;
 };
 
-Probes contactProbes(std::span<const RigidDefinition> bodies, std::span<const JointDefinition> joints) {
+Probes contactProbes(std::span<const RigidDefinition> bodies, std::span<const BodyPair> exclusions) {
     Probes result;
     std::unordered_map<const geom::SignedDistanceField*, std::vector<Vec3>> samples;
     const auto n = count(bodies.size());
@@ -256,9 +256,8 @@ Probes contactProbes(std::span<const RigidDefinition> bodies, std::span<const Jo
         for (uint32_t j = i + 1; j < n; ++j) {
             if (bodies[i].motion != Motion::dynamic && bodies[j].motion != Motion::dynamic)
                 continue;
-            if (std::ranges::any_of(joints, [&](const auto& def) {
-                return !def.settings.collideConnected && ((def.parent == i && def.child == j) || (def.parent == j && def.child == i));
-            })) continue;
+            if (std::ranges::binary_search(exclusions, BodyPair{i, j}))
+                continue;
             const auto& a = bodies[i].collider;
             const auto& b = bodies[j].collider;
             if (std::holds_alternative<Plane>(a)) add(j, i, Surface::plane);
@@ -352,10 +351,10 @@ Expr contactForce(const Expr& gap, const Expr& normal, const Expr& relative, con
     return expand(pressure) * (normal - tangent * expand(friction / frictionDenominator));
 }
 
-void addContacts(Wrenches& result, std::span<const RigidDefinition> bodies, std::span<const JointDefinition> joints,
+void addContacts(Wrenches& result, std::span<const RigidDefinition> bodies, std::span<const BodyPair> exclusions,
                  const Expr& positions, const Expr& rotations, const Velocities& velocity,
                  RigidContactSettings contact, const Expr& frictionScale) {
-    const auto groups = contactProbes(bodies, joints);
+    const auto groups = contactProbes(bodies, exclusions);
     const auto solve = [&](Surface surface, std::span<const ContactProbe> probes, const geom::SignedDistanceField* field = nullptr) {
         if (probes.empty()) return;
         const auto a = indices(probes, [](const auto& p) { return p.source; });
@@ -388,7 +387,7 @@ void softReaction(Wrenches& rigid, const Expr& ids, const Expr& point, const Exp
     rigid.torque = rigid.torque - scatter_sum(ids, cross(point - gather(centers, ids), force), bodyCount);
 }
 
-Expr softContact(Wrenches& rigid, std::span<const RigidDefinition> bodies, const SoftStep& soft,
+Expr softContact(Wrenches& rigid, std::span<const RigidDefinition> bodies, const SoftTopology& soft,
                  const Expr& positions, const Expr& rotations, const Velocities& velocity,
                  const Expr& softPosition, const Expr& softVelocity, RigidContactSettings contact, const Expr& frictionScale) {
     const auto vertices = count(soft.vertices.size());
@@ -442,15 +441,18 @@ Expr softContact(Wrenches& rigid, std::span<const RigidDefinition> bodies, const
         const auto body = indices(links, [](const auto& a) { return a.rigid; });
         const auto local = vectors(links, [](const auto& a) { return a.localPoint; });
         const auto anchor = materialize(gather(positions, body) + basis(gather(rotations, body)).transform(local));
-        const auto force = materialize(contact.stiffness * (anchor - gather(softPosition, vertex)) +
-                                       contact.damping * (velocity.at(body, anchor) - gather(softVelocity, vertex)));
+        const auto stiffness = expand(scalars(links, [](const auto& link) { return link.response.stiffness; }));
+        const auto damping = expand(scalars(links, [](const auto& link) { return link.response.damping; }));
+        const auto force = materialize(stiffness * (anchor - gather(softPosition, vertex)) +
+                                       damping * (velocity.at(body, anchor) - gather(softVelocity, vertex)));
         result = result + scatter_sum(vertex, force, vertices);
         softReaction(rigid, body, anchor, force, velocity.centers, bodyCount);
     }
     return result;
 }
 
-Expr strainForces(std::span<const SoftElement> elements, uint32_t dimensions, const Expr& positions) {
+Expr strainForces(std::span<const SoftElement> elements, std::span<const ElasticCoefficients> materials,
+                  uint32_t dimensions, const Expr& positions) {
     if (elements.empty()) return Expr(0.f);
     const auto corners = dimensions + 1;
     const auto vertex = [&](uint32_t i) { return indices(elements, [i](const auto& e) { return e.vertices[i]; }); };
@@ -473,8 +475,8 @@ Expr strainForces(std::span<const SoftElement> elements, uint32_t dimensions, co
             strain[j][i] = strain[i][j] = materialize(.5f * (dot(columns[i], columns[j]) - float(i == j)));
         trace = trace + strain[i][i];
     }
-    const auto lambdaTrace = materialize(expand(trace * scalars(elements, [](const auto& e) { return e.lambda; })));
-    const auto twoMu = 2.f * scalars(elements, [](const auto& e) { return e.mu; });
+    const auto lambdaTrace = materialize(expand(trace * scalars(elements, [&](const auto& e) { return materials[e.material].lambda; })));
+    const auto twoMu = 2.f * scalars(elements, [&](const auto& e) { return materials[e.material].mu; });
     const auto weight = expand(scalars(elements, [](const auto& e) { return -e.measure; }));
     std::array<Expr, 3> stress{0.f, 0.f, 0.f};
     for (uint32_t j = 0; j < dimensions; ++j) {
@@ -493,7 +495,7 @@ Expr strainForces(std::span<const SoftElement> elements, uint32_t dimensions, co
     return result;
 }
 
-Expr bendingForces(std::span<const SoftElement> hinges, const Expr& positions) {
+Expr bendingForces(std::span<const SoftElement> hinges, std::span<const ElasticCoefficients> materials, const Expr& positions) {
     if (hinges.empty()) return Expr(0.f);
     const auto vertex = [&](uint32_t i) { return indices(hinges, [i](const auto& e) { return e.vertices[i]; }); };
     const auto a = gather(positions, vertex(0)), b = gather(positions, vertex(1));
@@ -511,7 +513,7 @@ Expr bendingForces(std::span<const SoftElement> hinges, const Expr& positions) {
     const auto restCosine = scalars(hinges, [](const auto& hinge) { return std::cos(hinge.restAngle); });
     const auto angle = atan2(valid * (sine * restCosine - cosine * restSine),
                              valid * (cosine * restCosine + sine * restSine) + (1.f - valid));
-    const auto factor = materialize(expand(scalars(hinges, [](const auto& h) { return -h.measure * h.bending; }) *
+    const auto factor = materialize(expand(scalars(hinges, [&](const auto& h) { return -h.measure * materials[h.material].bending; }) *
                                   angle * valid / maximum(eps, sine * sine + cosine * cosine)));
     const auto project = [](const Expr& direction, const Expr& length, const Expr& gradient) {
         return (gradient - direction * expand(dot(direction, gradient))) / expand(maximum(eps, length));
@@ -574,7 +576,7 @@ std::vector<Vec3> surfaceSamples(const geom::SignedDistanceField& field) {
 }
 
 StepResult step(std::span<const RigidDefinition> bodies, std::span<const JointDefinition> joints,
-    uint32_t motors, Vec3 gravity, const Expr& positions, const Expr& orientations, const Expr& linearVelocity,
+    std::span<const BodyPair> exclusions, uint32_t motors, Vec3 gravity, const Expr& positions, const Expr& orientations, const Expr& linearVelocity,
     const Expr& angularVelocity, const std::optional<Expr>& actions, float dt, RigidContactSettings contact,
     const std::optional<Expr>& frictionScale, const SoftStep* soft) {
     checkState(bodies.size(), positions, orientations);
@@ -596,7 +598,7 @@ StepResult step(std::span<const RigidDefinition> bodies, std::span<const JointDe
     if (frictionScale && !validScale(*frictionScale))
         throw std::invalid_argument("rigid friction scale must be a float32 scalar or one value per environment");
     if (soft) {
-        const Shape shape{count(soft->vertices.size()), batch, 3};
+        const Shape shape{count(soft->topology.vertices.size()), batch, 3};
         if (soft->positions.shape() != shape || soft->velocities.shape() != shape ||
             soft->positions.dtype() != DType::float32 || soft->velocities.dtype() != DType::float32)
             throw std::invalid_argument("deformable positions and velocities require float32 shape (vertices, batch, 3)");
@@ -618,18 +620,20 @@ StepResult step(std::span<const RigidDefinition> bodies, std::span<const JointDe
         addJointWrenches(wrenches, joints, positions, orientations, velocity, actions,
                           inverseMass, scalars(bodies, inverseInertiaBound), dt);
     const auto friction = frictionScale.value_or(Expr(1.f));
-    addContacts(wrenches, bodies, joints, positions, orientations, velocity, contact, friction);
+    addContacts(wrenches, bodies, exclusions, positions, orientations, velocity, contact, friction);
     std::array<Expr, 2> nextSoft{0.f, 0.f};
     if (soft) {
-        const std::span<const SoftVertex> vertices(soft->vertices);
+        const auto& topology = soft->topology;
+        const std::span<const SoftVertex> vertices(topology.vertices);
         const auto inverse = scalars(vertices, [](const auto& v) { return v.inverseMass; });
         const auto free = expand(less(0.f, inverse));
         const auto rest = vectors(vertices, [](const auto& v) { return v.rest; });
         const auto xyz = materialize(free * soft->positions + (1.f - free) * rest);
         const auto speed = materialize(free * soft->velocities);
-        const auto elastic = strainForces(soft->elements[0], 2, xyz) + strainForces(soft->elements[1], 3, xyz) +
-                             bendingForces(soft->elements[2], xyz);
-        const auto loads = softContact(wrenches, bodies, *soft, positions, orientations, velocity, xyz, speed, contact, friction);
+        const auto elastic = strainForces(topology.elements[0], topology.materials, 2, xyz) +
+                             strainForces(topology.elements[1], topology.materials, 3, xyz) +
+                             bendingForces(topology.elements[2], topology.materials, xyz);
+        const auto loads = softContact(wrenches, bodies, topology, positions, orientations, velocity, xyz, speed, contact, friction);
         const auto stiffness = unsqueeze(maximum(0.f, soft->elasticityScale), uint32_t(soft->elasticityScale.shape().size()));
         const auto nextSpeed = materialize(speed + dt * (free * constant({3}, gravity) + expand(inverse) * (loads + stiffness * elastic)));
         nextSoft = {xyz + dt * nextSpeed, nextSpeed};

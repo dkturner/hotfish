@@ -73,6 +73,25 @@ integral, or pass explicit `MassProperties`. For a fixed obstacle use
 the pose and world-space velocities with `set_kinematic_pose()`.
 The same field grid follows the body's pose.
 
+Animation and controller programs can supply these updates in GPU order.
+Use packed float32 pose and velocity views. For `K = len(world.kinematic_bodies)`,
+their shapes are `(batch, K, 7)` and `(batch, K, 2, 3)`. Body rows follow
+`world.kinematic_bodies` in declaration order. Each pose is XYZ followed
+by an XYZW quaternion. Each velocity row contains world-space linear
+and angular velocity. The solver normalizes each quaternion and skips an
+entire row if a component is nonfinite or its quaternion has invalid length.
+
+.. code-block:: python
+
+   targets = physics.KinematicTargets(poses.view, velocities.view)
+   animation.record(frame, inputs, [poses.view, velocities.view])
+   world.record(frame, dt, kinematic_targets=targets)
+
+`step` and `submit` accept the same keyword alongside motor commands.
+The solver applies targets before the first substep. Their poses and velocities
+remain prescribed until the next update or reset. Contact overflow restores the
+state from before the targets were applied.
+
 Stepping, rendering and ML access
 ---------------------------------
 
@@ -95,8 +114,9 @@ when compiling and follow the Tensor external-access rules for PyTorch
 and DLPack. Render and step with the graphics device that compiled the
 world. A compute-only device is sufficient for headless simulation.
 
-The initial solver performs serial block sweeps within each GPU
-environment and runs independent environments in parallel. It solves
+The solver runs independent environments in parallel. A small, rigid-only
+single world can also distribute independent body updates within a workgroup.
+Both schedules preserve the dependencies of the block sweep. It solves
 discrete rigid–rigid and rigid–deformable contacts and point attachments.
 Rigid contact uses analytic fields for primitives and sampled fields
 for complex shapes. Use smaller substeps for fast or thin bodies.
@@ -191,6 +211,18 @@ URDF robots and camera observations
 `URDFRobot` exposes link and joint handles by name. Its `motors` mapping
 gives the column for each motor in a batched command tensor.
 
+Use `import_urdf(model, path)` to add a robot to a model that already has
+terrain or other robots. It validates the assembly before adding it.
+Each import returns its own name mappings. Instances of the same file can
+therefore use the same link names and still have independent handles.
+
+.. code-block:: python
+
+   model = physics.Model()
+   model.add_static(physics.Plane())
+   left = physics.import_urdf(model, "arm.urdf", base_pose=physics.Pose((-2, 0, 0)))
+   right = physics.import_urdf(model, "arm.urdf", base_pose=physics.Pose((2, 0, 0)))
+
 The importer supports fixed, revolute, continuous, and prismatic joints,
 with one box, sphere, or cylinder collision per physical link. Cylinder
 contacts use a sampled signed-distance field. Moving links supply mass and
@@ -233,6 +265,19 @@ validity one. Background pixels are all zero. The read-only `camera.labels`
 mapping gives the ID for each link. Capture overwrites the same GPU tensor.
 Set `cuda_shared=True` in place of `host_visible=True` for CUDA DLPack
 access after submission, as described in :doc:`tensor`.
+
+`PoseCamera` also works with hand-built or replayed scenes. Supply a float32
+pose view of shape `(batch, bodies, 7)` containing XYZ origins and unit XYZW
+quaternions, followed by body-local triangle meshes. The pose view can come
+from a world or an ordinary tensor on the camera's device. Each distinct
+label receives an ID in order of appearance. Meshes sharing a label share
+an ID. Imported robots expose their collision meshes through `robot.meshes`.
+
+.. code-block:: python
+
+   mesh = geom.PolygonMesh.cuboid(.4, .4, .4).to_triangle_mesh()
+   bindings = [physics.BodyMesh(tool_body, mesh, "tool")]
+   camera = physics.PoseCamera(device, poses.view, bindings)
 
 A local webcam
 ~~~~~~~~~~~~~~
@@ -386,6 +431,38 @@ The state view reports the coordinate and rate after each step or reset.
 The same world can include rigid obstacles, shells and tetrahedral solids.
 Use small substeps for stiff joints or light links.
 
+Named state and live world bindings
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+`model.state_inputs(batch_size)` declares entity-major tensor inputs with named fields.
+`model.initial_state(batch_size)` produces constant expressions with the same shapes
+and the model's rest state. Use `physics.initial_values(model, batch_size)` to obtain
+the same values as NumPy arrays for PyTorch or TensorFlow.
+`model.step_state(state, actions, dt)` builds a rigid or
+coupled rollout step and returns the corresponding named tuple. These tuples also
+work as sequences in `tensor.compile` and `tensor.compile_rollout`.
+When combining two states in one graph, pass distinct `name_prefix` strings
+to `state_inputs` or `bind_state` so their input declarations have unique names.
+
+To use a live world as the input to a controller or observation program, build
+its binding once. For example, to capture linear velocities into a packed tensor:
+
+.. code-block:: python
+
+   live = world.bind_state()
+   velocity = live.state.linear_velocity
+   output = tensor.Tensor(device, velocity.shape)
+   observe = tensor.compile(device, live.inputs, [velocity])
+   # Record after world.record(frame, ...) to observe the updated velocities.
+   observe.record(frame, live.views, [output.view])
+
+Use the binding views only as program inputs. They read the current world
+buffers in GPU order. The expressions unpack poses and velocities into `(entity, batch, components)` fields. Only fields
+present in the model appear in the tuple. Rigid origins are in world space and
+linear velocities refer to centres of mass. Motor commands for a world are
+`(batch, motors)`. A functional controller producing `(motors, batch)` can
+use `commands.transpose(0, 1)` as its output expression to supply a world.
+
 Differentiable contact and friction
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
@@ -439,7 +516,12 @@ The vertex axis concatenates the deformable bodies in declaration order.
 same order. The result returns six next-state expressions in input order.
 
 The step uses membrane, shell bending and solid elasticity. Pins retain
-their rest positions and attachments act as damped springs. The surface
+their rest positions. Each attachment acts as a damped spring with its own
+`AttachmentSettings(stiffness=6000, damping=35)` defaults. Pass `settings=`
+to `attach_vertex` to tune these in N/m and N s/m independently of collision
+response. To reproduce a rollout that previously used custom contact stiffness
+and damping for attachments, pass those values to each attachment. The forward
+world enforces the point attachment as a constraint. The differentiable surface
 contact model samples triangle corners and centroids against the rigid
 shape's signed distance. The rigid body receives the opposite force, and
 the deformable vertices share the reaction according to the sample's
@@ -467,6 +549,9 @@ example assumes the rigid state declarations and motor input from above.
    torch_step = rollout.as_torch()
    tensorflow_step = rollout.as_tensorflow()
 
+The forward AVBD world searches each triangle for a contact point. A small
+sphere can touch a triangle between its corners and centroid, producing forward
+contact while all four differentiable samples are outside the sphere.
 The forward AVBD world and the differentiable step have separate contact
 and integration algorithms. Gradients describe the semi-implicit rollout.
 

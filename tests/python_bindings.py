@@ -1748,6 +1748,77 @@ void main() { output_data.values[gl_GlobalInvocationID.x] = data.value; }
                     self.skipTest(str(error))
                 raise
 
+    def test_joint_collision_exclusions(self):
+        import numpy as np
+
+        device = self._graphics_compute_device()
+        model = physics.Model(gravity=(0, 0, 0))
+        a = model.add_rigid(physics.Sphere(.1), mass=1)
+        b = model.add_rigid(physics.Sphere(.1), mass=1, position=(.19, 0, 0))
+        xyz = np.array([[[0, 0, 0]], [[.19, 0, 0]]], dtype=np.float32)
+        origin = tensor.input("origin", xyz.shape)
+        q = tensor.constant(np.array([[[0, 0, 0, 1]]] * 2, dtype=np.float32))
+        zero = tensor.constant(np.zeros_like(xyz))
+        outputs = []
+        for parent, child, collide in ((b, a, True), (a, b, False), (b, a, True)):
+            model.add_joint(physics.JointType.FIXED, parent, child, anchor=(0, 0, 0),
+                            settings=physics.JointSettings(stiffness=0, angular_stiffness=0, damping=0,
+                                                           angular_damping=0, collide_connected=collide))
+            world = model.compile(device)
+            world.step(.001)
+            stats = np.frombuffer(world.collision_stats_tensor.view.buffer.get_data(), dtype=np.uint32)
+            self.assertEqual(stats[1], 1 if not outputs else 0)
+            outputs.append(model.rigid_step(origin, q, zero, zero, None, .001)[2])
+
+        program = tensor.compile(device, [origin], outputs)
+        allowed, blocked, still_blocked = run_program(device, program, [xyz], outputs)
+        self.assertGreater(allowed[1, 0, 0], 0)
+        np.testing.assert_array_equal(blocked, np.zeros_like(xyz))
+        np.testing.assert_array_equal(still_blocked, blocked)
+
+    def test_attachment_response_and_triangle_witness(self):
+        import numpy as np
+
+        device = self._graphics_compute_device()
+        model = physics.Model(gravity=(0, 0, 0))
+        triangle = geom.TriangleMesh([(0, 0, 0), (1, 0, 0), (0, 1, 0)], [(0, 1, 2)])
+        anchor = model.add_static(physics.Sphere(.05), position=(.2, .5, -.02))
+        material = physics.ElasticMaterial(density=600)
+        model.add_shell(triangle, material, thickness=.01, pose=physics.Pose((3, 0, 0)))
+        shell = model.add_shell(triangle, material, thickness=.01)
+        dt = .01
+        # The sphere intersects the triangle between the differentiable solver's four samples.
+        world = model.compile(device)
+        world.step(dt)
+        stats = np.frombuffer(world.collision_stats_tensor.view.buffer.get_data(), dtype=np.uint32)
+        self.assertEqual(stats[1], 1)
+
+        rigid = np.array([[[.2, .5, -.02]]], dtype=np.float32)
+        rest = np.asarray(model.deformable_rest_positions, dtype=np.float32)[:, None, :]
+        v = tensor.input("velocities", rest.shape)
+        state = (tensor.constant(rigid), tensor.constant(np.array([[[0, 0, 0, 1]]], dtype=np.float32)),
+                 tensor.constant(0 * rigid), tensor.constant(0 * rigid), tensor.constant(rest), v)
+        free = model.coupled_step(state, None, dt)[5]
+        # Each triangle vertex has unit mass. Both anchors are one metre ahead along X.
+        for index, (stiffness, damping) in enumerate(((3, 2), (9, 0))):
+            target = (index + .8, -.5, .02)
+            model.attach_vertex(shell, index, anchor, target,
+                                settings=physics.AttachmentSettings(stiffness=stiffness, damping=damping))
+        with self.assertRaisesRegex(ValueError, "attachment stiffness"):
+            model.attach_vertex(shell, 0, anchor, (0, 0, 0), settings=physics.AttachmentSettings(damping=-1))
+        outputs = [free] + [model.coupled_step(state, None, dt, contact=contact)[5] for contact in (
+            physics.RigidContactSettings(), physics.RigidContactSettings(stiffness=1200, damping=7))]
+        program = tensor.compile(device, [v], outputs)
+        velocities = np.zeros_like(rest)
+        velocities[:, :, 0] = .5
+        unbound, normal, retuned = run_program(device, program, [velocities], outputs)
+        np.testing.assert_allclose(unbound, velocities, atol=1e-6)
+        expected = velocities.copy()
+        expected[3, 0, 0] += dt * (3 - 2 * .5)
+        expected[4, 0, 0] += dt * 9
+        np.testing.assert_allclose(normal, expected, atol=1e-6)
+        np.testing.assert_array_equal(normal, retuned)
+
     def test_urdf_frames_and_motor(self):
         description = b"""<robot name="slide">
             <link name="tool">
@@ -1806,6 +1877,56 @@ void main() { output_data.values[gl_GlobalInvocationID.x] = data.value; }
             duplicate_parent = description.replace(b"</robot>", b"""<joint name="duplicate" type="fixed">
                 <parent link="world"/><child link="tool"/></joint></robot>""")
             physics.load_urdf(io.BytesIO(duplicate_parent))
+
+    def test_import_urdf_into_existing_model(self):
+        model = physics.Model(gravity=(0, 0, 0))
+        model.add_static(physics.Plane(), position=(0, 0, -2))
+        path = ASSETS / "robot_camera.urdf"
+        left = physics.import_urdf(model, path, base_pose=physics.Pose((-2, 0, 0)))
+        invalid = path.read_bytes().replace(b'upper="1.4"', b'upper="4"')
+        with self.assertRaisesRegex(ValueError, "hinge limits"):
+            physics.import_urdf(model, io.BytesIO(invalid))
+        right = physics.import_urdf(model, path, base_pose=physics.Pose((2, 0, 0)))
+        self.assertIs(right.model, model)
+        self.assertEqual((int(left.links["base"]), int(right.links["base"])), (1, 4))
+        self.assertEqual((left.motors["shoulder"], right.motors["shoulder"]), (0, 1))
+        self.assertEqual((int(left.joints["shoulder"]), int(right.joints["shoulder"])), (0, 2))
+        self.assertEqual([binding.body for binding in right.meshes], list(right.links.values()))
+        self.assertEqual(len(model.rigid_rest_poses), 7)
+        device = self._compute_device()
+        world = model.compile(device)
+        world.set_motor_commands([1, -1])
+        for _ in range(12):
+            world.step(1 / 240)
+
+        def angle(robot):
+            view = world.joint_state(robot.joints["shoulder"])
+            return struct.unpack("=2f", view.buffer.get_data(view.offset, view.byte_size))[0]
+
+        self.assertGreater(angle(left), 0.001)
+        self.assertLess(angle(right), -0.001)
+
+    def test_pose_camera_from_replayed_poses(self):
+        device = self._graphics_compute_device()
+        poses = tensor.Tensor(device, (1, 1, 7), host_visible=True)
+        mesh = geom.PolygonMesh.cuboid(.4, .4, .4).to_triangle_mesh()
+        camera = physics.PoseCamera(device, poses.view, [physics.BodyMesh(0, mesh, "cube")],
+                                    width=21, height=21, host_visible=True)
+        camera.set_view(0, (0, -2, 0), (0, 0, 0))
+
+        def center_pixel(x):
+            poses.view.buffer.set_data(0, struct.pack("=7f", x, 0, 0, 0, 0, 0, 1))
+            with direct.DrawScope(device) as frame:
+                pixels = camera.record(frame)
+                frame.submit().wait()
+            return struct.unpack("=4f", pixels.view.buffer.get_data((10 * 21 + 10) * 16, 16))
+
+        label, depth, _, valid = center_pixel(0)
+        self.assertEqual((label, valid), (camera.labels["cube"], 1))
+        self.assertAlmostEqual(depth, 1.8, places=5)
+        self.assertEqual(center_pixel(2), (0, 0, 0, 0))
+        with self.assertRaisesRegex(ValueError, "outside the pose tensor"):
+            physics.PoseCamera(device, poses.view, [physics.BodyMesh(1, mesh, "cube")])
 
     def test_robot_camera_batch(self):
         device = self._graphics_compute_device()

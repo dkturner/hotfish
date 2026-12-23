@@ -326,6 +326,8 @@ class HOTFISH_LOCAL IDrawContext : public hotfish::DrawContext,
     virtual uint32_t framebufferIndex() const = 0;
     virtual void collectCompleted() = 0;
     virtual void retain(IResourceOwner& resource) = 0;
+    /// Queue the whole compute batch only after every dispatch has been prepared.
+    virtual void dispatchBatch(std::span<const hotfish::ComputeDispatch> passes) = 0;
     /// Schedule a draw in the active instance of a subpass, highest priority first.
     /// The caller must retain the resources the callback will bind before scheduling it.
     virtual void deferDraw(hotfish::Subpass& subpass, float priority,

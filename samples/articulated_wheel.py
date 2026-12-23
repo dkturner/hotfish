@@ -32,18 +32,13 @@ def cart(use_sdf):
 
 
 def make_rollout(device, model, *, cuda_shared=False):
-    n = len(model.rigid_rest_poses)
-    x = tensor.input("origin", (n, 1, 3))
-    q = tensor.input("orientation", (n, 1, 4))
-    v = tensor.input("velocity", (n, 1, 3))
-    w = tensor.input("angular_velocity", (n, 1, 3))
+    state = model.state_inputs()
     command = tensor.input("motor", (model.action_count, 1))
     friction_scale = tensor.input("friction_scale", ())
-    state = x, q, v, w
-    next_state = model.rigid_step(*state, command, DT, friction_scale=friction_scale)
-    angles = model.joint_coordinates(*next_state[:2])
+    next_state = model.step_state(state, command, DT, friction_scale=friction_scale)
+    angles = model.joint_coordinates(next_state.origin, next_state.orientation)
     return tensor.compile_rollout(device, state, command, next_state,
-                                  observations=(next_state[0][0, 0, 0], angles[0, 0]),
+                                  observations=(next_state.origin[0, 0, 0], angles[0, 0]),
                                   parameters=(friction_scale,), cuda_shared=cuda_shared)
 
 
@@ -61,13 +56,11 @@ def main():
     torch_device = torch.device("cuda", device.cuda_sharing.device_index) if args.cuda else torch.device("cpu")
 
     model = cart(args.sdf)
-    rest = model.rigid_rest_poses
     rollout = make_rollout(device, model, cuda_shared=args.cuda).as_torch()
-    origins = torch.tensor([pose.position for pose in rest], dtype=torch.float32, device=torch_device)[:, None]
-    orientations = origins.new_tensor([pose.orientation for pose in rest])[:, None]
-    initial = origins, orientations, torch.zeros_like(origins), torch.zeros_like(origins)
-    motor = origins.new_tensor(.65).requires_grad_()
-    friction = origins.new_tensor(1.).requires_grad_()
+    initial = physics.RigidState(*(torch.as_tensor(field, device=torch_device)
+                                   for field in physics.initial_values(model)))
+    motor = initial.origin.new_tensor(.65).requires_grad_()
+    friction = initial.origin.new_tensor(1.).requires_grad_()
 
     def response(motor_value, friction_value):
         _, (distance, angle) = rollout(initial, motor_value.expand(STEPS, 1, 1), (friction_value,))

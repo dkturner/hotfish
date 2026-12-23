@@ -41,6 +41,7 @@ set(hotfish_SOURCES
     tensor_sdf.comp
     physics.cc
     physics.comp
+    physics_kinematic.comp
     planar_physics.cc
     articulated.cc
     rendergraph.cc
@@ -97,6 +98,13 @@ foreach(SHADER IN LISTS SHADERS)
         list(APPEND SHADER_EMBEDDED ${SHADER})
     endif()
 endforeach()
+# Compile the cooperative variant separately to keep shared-memory resources
+# and register pressure out of the one-invocation-per-world batch pipeline.
+set(rigid_spv ${PROJECT_BINARY_DIR}/hotfish/physics_rigid.comp.spv)
+add_custom_command(OUTPUT ${rigid_spv}
+    COMMAND ${Vulkan_GLSLC_EXECUTABLE} -DCOOPERATIVE_RIGID ${CMAKE_CURRENT_SOURCE_DIR}/physics.comp -o ${rigid_spv}
+    DEPENDS physics.comp physics_rigid.glsl sdf_sampling.glsl)
+list(APPEND SPV_SHADERS ${rigid_spv})
 add_custom_target(spv_shaders ALL DEPENDS ${SPV_SHADERS})
 
 include(FileEmbed)

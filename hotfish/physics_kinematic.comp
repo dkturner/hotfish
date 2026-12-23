@@ -1,0 +1,43 @@
+#version 450
+// Copyright (c) 2026 David Turner
+// SPDX-License-Identifier: Apache-2.0
+
+// One invocation per prescribed body and environment. The enclosing physics
+// step checkpoints before this pass so local and batched rollback cover it.
+layout(local_size_x = 32) in;
+layout(std430, binding = 0) readonly buffer TargetPoses { float values[]; } targetPoses;
+layout(std430, binding = 1) readonly buffer TargetVelocities { float values[]; } targetVelocities;
+layout(std430, binding = 2) readonly buffer BodyIDs { uint values[]; } bodyIDs;
+layout(std430, binding = 3) writeonly buffer WorldPoses { float values[]; } worldPoses;
+layout(std430, binding = 4) writeonly buffer WorldState { vec4 values[]; } worldState;
+layout(std430, binding = 5) readonly buffer CollisionStatus { uint paused; } status;
+layout(push_constant) uniform Targets {
+    uint rows, targetsPerWorld, bodiesPerWorld, stateStride;
+    uint firstVelocity, bodyStride;
+} pc;
+
+void main() {
+    uint group = gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x;
+    uint row = group*gl_WorkGroupSize.x + gl_LocalInvocationIndex;
+    if (row >= pc.rows || status.paused != 0) return;
+    uint p = 7u*row, v = 6u*row;
+    vec3 position, linear, angular;
+    vec4 rotation;
+    for (uint i = 0; i < 3; ++i) {
+        position[i] = targetPoses.values[p+i];
+        linear[i] = targetVelocities.values[v+i];
+        angular[i] = targetVelocities.values[v+3u+i];
+    }
+    for (uint i = 0; i < 4; ++i) rotation[i] = targetPoses.values[p+3u+i];
+    float magnitude = length(rotation);
+    if (any(isnan(position)) || any(isinf(position)) || any(isnan(linear)) || any(isinf(linear)) ||
+        any(isnan(angular)) || any(isinf(angular)) || !(magnitude > 0) || isinf(magnitude)) return;
+
+    uint env = row / pc.targetsPerWorld, body = bodyIDs.values[row % pc.targetsPerWorld];
+    uint pose = 7u*(env*pc.bodiesPerWorld+body);
+    for (uint i = 0; i < 3; ++i) worldPoses.values[pose+i] = position[i];
+    for (uint i = 0; i < 4; ++i) worldPoses.values[pose+3u+i] = rotation[i]/magnitude;
+    uint vel = env*pc.stateStride + pc.firstVelocity + body*pc.bodyStride;
+    worldState.values[vel] = vec4(linear,0);
+    worldState.values[vel+1u] = vec4(angular,0);
+}

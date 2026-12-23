@@ -66,6 +66,16 @@ shaped `{batch, motors}`. Use `world->record(*frame, dt, substeps)` before a
 draw that consumes a deformable's positions. This keeps the simulation and
 rendering in GPU order without a host read per frame.
 
+An animation program can prescribe several kinematic bodies in GPU order.
+Pass `StepInputs{commands, KinematicTargets{poses, velocities}}` to
+`world->recordWithInputs(*frame, dt, substeps, inputs)`, where `commands`
+can be `std::nullopt`. The two packed float32 views use shapes
+`{batch, kinematicBodies, 7}` and `{batch, kinematicBodies, 2, 3}`.
+The body rows follow `world->kinematicBodies()`. Each target holds the
+XYZ origin, XYZW orientation, world linear velocity and world angular
+velocity. Targets apply once before the first substep. Use `stepWithInputs`
+or `submitWithInputs` for headless simulation.
+
 For differentiable dynamics, `Model::rigidStep` and `Model::coupledStep`
 build expressions from their input state. Compile them with the
 [tensor API](tensor.md) when you need gradients of a trajectory.

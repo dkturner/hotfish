@@ -22,6 +22,10 @@
 extern "C" {
 extern uint8_t physics_comp_spv_data[];
 extern unsigned physics_comp_spv_size;
+extern uint8_t physics_rigid_comp_spv_data[];
+extern unsigned physics_rigid_comp_spv_size;
+extern uint8_t physics_kinematic_comp_spv_data[];
+extern unsigned physics_kinematic_comp_spv_size;
 }
 
 namespace hotfish::physics {
@@ -53,21 +57,13 @@ struct SoftDefinition {
     std::vector<Element> elements;
     ContactMaterial contact;
     float thickness;
-    float young;
-    float poisson;
-};
-
-struct Attachment {
-    DeformableBody body;
-    Index vertex;
-    RigidBody rigid;
-    Vec3 localPoint;
+    glm::vec4 coefficients;
 };
 
 struct SoftRange {
     Index first, count;
+    Index firstStrainElement, strainElementCount;
     float thickness;
-    float young, poisson;
 };
 
 glm::vec3 asGlm(Vec3 v) { return {v[0], v[1], v[2]}; }
@@ -143,6 +139,14 @@ Index indexOf(std::size_t size) {
     return static_cast<Index>(size);
 }
 
+// Reserve without changing logical contents, so multi-table model edits can commit together.
+template<class T>
+void reserveAppend(std::vector<T>& output, size_t extra) {
+    const auto total = indexOf(output.size() + extra);
+    if (total > output.capacity())
+        output.reserve(std::max<size_t>(total, std::min<size_t>(absent - 1, 2 * output.size())));
+}
+
 Word pack(float x, float y, float z, float w) {
     return {std::bit_cast<Index>(x), std::bit_cast<Index>(y), std::bit_cast<Index>(z), std::bit_cast<Index>(w)};
 }
@@ -161,25 +165,35 @@ class RepeatedStep {
 public:
     std::array<ComputeBinding, 11> bindings;
     ComputePipeline* pipeline;
+    std::array<ComputeBinding, 6> targetBindings{};
+    std::array<Index, 6> targetParameters{};
+    ComputePipeline* targetPipeline = nullptr;
+
+    static std::array<uint32_t, 3> workgroups(uint32_t invocations) {
+        const auto groups = (invocations - 1) / 32 + 1;
+        const auto x = std::min(groups, 65535u);
+        return {x, (groups - 1) / x + 1, 1};
+    }
 
     ComputeDispatch command(const Parameters& parameters) const {
-        const auto groups = (parameters.batch[3] - 1) / 32 + 1;
-        const auto x = std::min(groups, 65535u);
-        return {pipeline, bindings, std::as_bytes(std::span(&parameters, 1)),
-                {x, (groups - 1) / x + 1, 1}};
+        return {pipeline, bindings, std::as_bytes(std::span(&parameters, 1)), workgroups(parameters.batch[3])};
     }
 
     decltype(auto) advance(const Parameters& parameters, auto&& run) const {
-        if (parameters.search[2] == 0) {
-            const auto single = command(parameters);
-            return run(std::span<const ComputeDispatch>(&single, 1));
-        }
-        auto clear = parameters, restore = parameters;
-        clear.batch[3] = 1;
-        clear.search[3] = 1;
+        auto checkpoint = parameters, restore = parameters;
+        checkpoint.search[3] = 1;
         restore.search[3] = 2;
-        const std::array passes{command(clear), command(parameters), command(restore)};
-        return run(std::span<const ComputeDispatch>(passes));
+        std::array<ComputeDispatch, 4> passes;
+        size_t count = 0;
+        const bool needsBackup = parameters.search[2] != 0;
+        if (needsBackup) passes[count++] = command(checkpoint);
+        if (targetBindings[0].region.buffer) {
+            passes[count++] = {targetPipeline, targetBindings, std::as_bytes(std::span(targetParameters)),
+                               workgroups(targetParameters[0])};
+        }
+        passes[count++] = command(parameters);
+        if (needsBackup) passes[count++] = command(restore);
+        return run(std::span<const ComputeDispatch>(passes.data(), count));
     }
 };
 
@@ -283,11 +297,65 @@ void addHinges(SoftDefinition& shell) {
 struct Model::Impl {
     Vec3 gravity;
     std::vector<RigidDefinition> rigid;
-    std::vector<SoftDefinition> soft;
-    std::vector<Attachment> attachments;
+    std::vector<SoftRange> soft;
+    detail::SoftTopology topology;
     std::vector<JointDefinition> joints;
+    std::vector<detail::BodyPair> exclusions;
     Index motors = 0;
+
+    DeformableBody appendSoft(const SoftDefinition& body);
+    void validateDeformables() const;
 };
+
+// Build the global rest topology when the body is declared. Both numerical methods
+// consume these same vertex numbers, coefficients, pins and attachment endpoints.
+DeformableBody Model::Impl::appendSoft(const SoftDefinition& body) {
+    const Index material = indexOf(soft.size());
+    const Index first = indexOf(topology.vertices.size());
+    const Index count = indexOf(body.vertices.size());
+    const auto k = body.coefficients;
+    std::array<size_t, 3> counts{};
+    for (const auto& element : body.elements)
+        ++counts[element.kind];
+    const Index strainKind = body.thickness > 0 ? 0 : 1;
+    const SoftRange range{first, count, indexOf(topology.elements[strainKind].size()),
+                          indexOf(counts[strainKind]), body.thickness};
+
+    // Reserve every destination before publishing any part of this body.
+    reserveAppend(soft, 1);
+    reserveAppend(topology.materials, 1);
+    reserveAppend(topology.vertices, count);
+    reserveAppend(topology.faces, body.faces.size());
+    for (size_t kind = 0; kind < counts.size(); ++kind)
+        reserveAppend(topology.elements[kind], counts[kind]);
+
+    soft.push_back(range);
+    topology.materials.push_back({k.x, k.y, k.z});
+    for (size_t i = 0; i < count; ++i)
+        topology.vertices.push_back({asArray(body.vertices[i]), 1 / body.masses[i]});
+    for (const auto& face : body.faces)
+        topology.faces.push_back({{first + face[0], first + face[1], first + face[2]},
+                                  material, body.contact.friction, .5f * body.thickness});
+    for (const auto& element : body.elements) {
+        detail::SoftElement global{element.vertices, {}, element.measure, element.restAngle, material};
+        for (auto& vertex : global.vertices)
+            if (vertex != absent)
+                vertex += first;
+        std::ranges::transform(element.gradients, global.gradients.begin(), asArray);
+        topology.elements[element.kind].push_back(global);
+    }
+    return DeformableBody(material);
+}
+
+void Model::Impl::validateDeformables() const {
+    // Pinning can replace an unrepresentable inverse mass before a model is compiled.
+    for (const auto& vertex : topology.vertices)
+        if (!std::isfinite(vertex.inverseMass))
+            throw std::invalid_argument("deformable mass exceeds float32 range");
+    for (const auto& link : topology.attachments)
+        if (topology.vertices[link.vertex].inverseMass == 0 && rigid[link.rigid].motion != Motion::dynamic)
+            throw std::invalid_argument("an attachment needs at least one dynamic endpoint");
+}
 
 float detail::inverseInertiaBound(const RigidDefinition& body) {
     if (body.motion != Motion::dynamic)
@@ -388,6 +456,39 @@ tensor::Expr elasticEnergyDensity(const tensor::Expr& strain, const tensor::Expr
     return strainEnergy(trace, squareNorm, young, poisson, planeStress);
 }
 
+std::array<uint32_t, 3> Model::appendRigidAssembly(const Model& assembly) {
+    const auto& source = *assembly.impl;
+    if (&assembly == this || !source.soft.empty())
+        throw std::invalid_argument("expected a separate rigid-only assembly");
+    const auto rigidBase = indexOf(impl->rigid.size());
+    const auto jointBase = indexOf(impl->joints.size());
+    const auto motorBase = impl->motors;
+    const auto motors = indexOf(size_t(motorBase) + source.motors);
+
+    reserveAppend(impl->rigid, source.rigid.size());
+    reserveAppend(impl->joints, source.joints.size());
+    reserveAppend(impl->exclusions, source.exclusions.size());
+    // Roll back a failed collider copy before installing joints that refer to it.
+    try {
+        for (const auto& rigid : source.rigid)
+            impl->rigid.push_back(rigid);
+    } catch (...) {
+        impl->rigid.resize(rigidBase);
+        throw;
+    }
+    static_assert(std::is_nothrow_copy_constructible_v<JointDefinition>);
+    for (auto joint : source.joints) {
+        if (joint.parent != absent) joint.parent += rigidBase;
+        joint.child += rigidBase;
+        if (joint.motor != absent) joint.motor += motorBase;
+        impl->joints.push_back(joint);
+    }
+    for (auto [a, b] : source.exclusions)
+        impl->exclusions.push_back({a + rigidBase, b + rigidBase});
+    impl->motors = motors;
+    return {rigidBase, jointBase, motorBase};
+}
+
 RigidBody Model::addRigid(Collider collider, float mass, Pose pose, ContactMaterial contact) {
     checkPositive(mass, "rigid mass");
     Vec3 inertia;
@@ -458,8 +559,16 @@ Joint Model::addJoint(JointType type, std::optional<RigidBody> parent, RigidBody
                           asArray(inverse * direction), asArray(inverse * reference)};
     };
     const auto id = Joint(indexOf(impl->joints.size()));
-    impl->joints.push_back({type, parent ? Index(*parent) : absent, Index(child), frame(a ? a->pose : Pose{}),
-                           frame(b.pose), settings, limits});
+    JointDefinition joint{type, parent ? Index(*parent) : absent, Index(child), frame(a ? a->pose : Pose{}),
+                          frame(b.pose), settings, limits};
+    reserveAppend(impl->joints, 1);
+    if (parent && !settings.collideConnected) {
+        const detail::BodyPair pair{std::min(joint.parent, joint.child), std::max(joint.parent, joint.child)};
+        const auto pos = std::ranges::lower_bound(impl->exclusions, pair);
+        if (pos == impl->exclusions.end() || *pos != pair)
+            impl->exclusions.insert(pos, pair);
+    }
+    impl->joints.push_back(joint);
     return id;
 }
 
@@ -485,9 +594,9 @@ std::vector<Pose> Model::rigidRestPoses() const {
 
 std::vector<Vec3> Model::deformableRestPositions() const {
     std::vector<Vec3> result;
-    for (const auto& body : impl->soft)
-        for (const auto& vertex : body.vertices)
-            result.push_back(asArray(vertex));
+    result.reserve(impl->topology.vertices.size());
+    for (const auto& vertex : impl->topology.vertices)
+        result.push_back(vertex.rest);
     return result;
 }
 
@@ -496,7 +605,7 @@ std::array<tensor::Expr, 4> Model::rigidStep(const tensor::Expr& positions, cons
     float dt, RigidContactSettings contact, const std::optional<tensor::Expr>& frictionScale) const {
     if (!impl->soft.empty())
         throw std::invalid_argument("rigid_step accepts rigid-only models");
-    return detail::step(impl->rigid, impl->joints, impl->motors, impl->gravity, positions, orientations,
+    return detail::step(impl->rigid, impl->joints, impl->exclusions, impl->motors, impl->gravity, positions, orientations,
                         linearVelocity, angularVelocity, actions, dt, contact, frictionScale).rigid;
 }
 
@@ -505,38 +614,9 @@ std::array<tensor::Expr, 6> Model::coupledStep(const std::array<tensor::Expr, 6>
     const std::optional<tensor::Expr>& frictionScale, const std::optional<tensor::Expr>& elasticityScale) const {
     if (impl->rigid.empty() || impl->soft.empty())
         throw std::invalid_argument("coupled_step requires rigid and deformable bodies");
-    detail::SoftStep soft{state[4], state[5], elasticityScale.value_or(tensor::Expr(1.f)), {}, {}, {}, {}};
-    std::vector<Index> offsets;
-    for (const auto& body : impl->soft) {
-        const auto first = indexOf(soft.vertices.size());
-        indexOf(soft.vertices.size() + body.vertices.size());
-        offsets.push_back(first);
-        const auto coeff = elasticity(body.young, body.poisson, body.thickness);
-        for (size_t i = 0; i < body.vertices.size(); ++i) {
-            const float inverseMass = body.masses[i] > 0 ? 1 / body.masses[i] : 0;
-            if (!std::isfinite(inverseMass))
-                throw std::invalid_argument("deformable mass exceeds float32 range");
-            soft.vertices.push_back({asArray(body.vertices[i]), inverseMass});
-        }
-        for (const auto& face : body.faces)
-            soft.faces.push_back({{first + face[0], first + face[1], first + face[2]}, body.contact.friction, .5f * body.thickness});
-        for (const auto& element : body.elements) {
-            auto ids = element.vertices;
-            for (auto& id : ids)
-                if (id != absent) id += first;
-            detail::SoftElement copy{ids, {}, element.measure, element.restAngle, coeff.x, coeff.y, coeff.z};
-            std::ranges::transform(element.gradients, copy.gradients.begin(), asArray);
-            soft.elements[element.kind].push_back(copy);
-        }
-    }
-    for (const auto& attachment : impl->attachments) {
-        const auto vertex = offsets[Index(attachment.body)] + attachment.vertex;
-        const auto rigid = Index(attachment.rigid);
-        if (soft.vertices[vertex].inverseMass == 0 && impl->rigid[rigid].motion != Motion::dynamic)
-            throw std::invalid_argument("an attachment needs at least one dynamic endpoint");
-        soft.attachments.push_back({vertex, rigid, attachment.localPoint});
-    }
-    const auto step = detail::step(impl->rigid, impl->joints, impl->motors, impl->gravity, state[0], state[1],
+    impl->validateDeformables();
+    detail::SoftStep soft{impl->topology, state[4], state[5], elasticityScale.value_or(tensor::Expr(1.f))};
+    const auto step = detail::step(impl->rigid, impl->joints, impl->exclusions, impl->motors, impl->gravity, state[0], state[1],
                                   state[2], state[3], actions, dt, contact, frictionScale, &soft);
     return {step.rigid[0], step.rigid[1], step.rigid[2], step.rigid[3], step.deformable[0], step.deformable[1]};
 }
@@ -549,12 +629,12 @@ DeformableBody Model::addShell(const geom::TriangleMesh& mesh, ElasticMaterial m
                               ContactMaterial contact) {
     checkPositive(material.density, "shell density");
     checkPositive(thickness, "shell thickness");
-    elasticity(material.youngModulus, material.poissonRatio, thickness);
+    const auto coefficients = elasticity(material.youngModulus, material.poissonRatio, thickness);
     checkContact(contact);
     pose = checkedPose(pose);
     if (mesh.numTriangles() == 0 || mesh.numVertices() == 0)
         throw std::invalid_argument("shell requires an indexed triangle mesh");
-    SoftDefinition shell{{}, {}, {}, {}, contact, thickness, material.youngModulus, material.poissonRatio};
+    SoftDefinition shell{{}, {}, {}, {}, contact, thickness, coefficients};
     shell.masses.resize(mesh.numVertices());
     shell.vertices.reserve(mesh.numVertices());
     for (int i = 0; i < mesh.numVertices(); ++i) {
@@ -576,20 +656,18 @@ DeformableBody Model::addShell(const geom::TriangleMesh& mesh, ElasticMaterial m
     for (const float mass : shell.masses)
         checkPositive(mass, "shell vertex mass");
     addHinges(shell);
-    const auto id = DeformableBody(indexOf(impl->soft.size()));
-    impl->soft.push_back(std::move(shell));
-    return id;
+    return impl->appendSoft(shell);
 }
 
 DeformableBody Model::addSolid(std::span<const Vec3> vertices, std::span<const Tetrahedron> tetrahedra,
                                ElasticMaterial material, Pose pose, ContactMaterial contact) {
     checkPositive(material.density, "solid density");
-    elasticity(material.youngModulus, material.poissonRatio, 0);
+    const auto coefficients = elasticity(material.youngModulus, material.poissonRatio, 0);
     checkContact(contact);
     pose = checkedPose(pose);
     if (vertices.empty() || tetrahedra.empty())
         throw std::invalid_argument("solid requires a tetrahedral mesh");
-    SoftDefinition solid{{}, {}, {}, {}, contact, 0, material.youngModulus, material.poissonRatio};
+    SoftDefinition solid{{}, {}, {}, {}, contact, 0, coefficients};
     solid.masses.resize(vertices.size());
     solid.vertices.reserve(vertices.size());
     for (const auto& vertex : vertices) {
@@ -638,32 +716,39 @@ DeformableBody Model::addSolid(std::span<const Vec3> vertices, std::span<const T
             solid.faces.push_back(face.face);
     for (const float mass : solid.masses)
         checkPositive(mass, "solid vertex mass");
-    const auto id = DeformableBody(indexOf(impl->soft.size()));
-    impl->soft.push_back(std::move(solid));
-    return id;
+    return impl->appendSoft(solid);
 }
 
 void Model::pinVertices(DeformableBody body, std::span<const uint32_t> vertices) {
-    auto& soft = impl->soft.at(Index(body));
-    if (std::ranges::any_of(vertices, [&](Index v) { return v >= soft.masses.size(); }))
+    const auto& range = impl->soft.at(Index(body));
+    if (std::ranges::any_of(vertices, [&](Index v) { return v >= range.count; }))
         throw std::out_of_range("pin vertex is out of range");
     for (auto v : vertices)
-        soft.masses[v] = 0;
+        impl->topology.vertices[range.first + v].inverseMass = 0;
 }
 
 void Model::attachVertex(DeformableBody body, uint32_t vertex, RigidBody rigid, Vec3 localPoint) {
-    if (vertex >= impl->soft.at(Index(body)).vertices.size() || Index(rigid) >= impl->rigid.size())
+    attachVertexWithSettings(body, vertex, rigid, localPoint, AttachmentSettings{});
+}
+
+void Model::attachVertexWithSettings(DeformableBody body, uint32_t vertex, RigidBody rigid,
+                                     Vec3 localPoint, AttachmentSettings settings) {
+    const auto& range = impl->soft.at(Index(body));
+    if (vertex >= range.count || Index(rigid) >= impl->rigid.size())
         throw std::out_of_range("attachment endpoint is out of range");
     if (!finite(localPoint))
         throw std::invalid_argument("attachment point must be finite");
-    impl->attachments.push_back({body, vertex, rigid, localPoint});
+    if (!std::isfinite(settings.stiffness) || settings.stiffness < 0 ||
+        !std::isfinite(settings.damping) || settings.damping < 0)
+        throw std::invalid_argument("attachment stiffness and damping must be finite and nonnegative");
+    impl->topology.attachments.push_back({range.first + vertex, Index(rigid), localPoint, settings});
 }
 
 tensor::Expr Model::elasticEnergy(DeformableBody body, const tensor::Expr& positions,
                                   const tensor::Expr& young, const tensor::Expr& poisson) const {
     using namespace tensor;
     const auto& rest = impl->soft.at(Index(body));
-    if (positions.shape() != Shape{indexOf(rest.vertices.size()), 3} || positions.dtype() != DType::float32)
+    if (positions.shape() != Shape{rest.count, 3} || positions.dtype() != DType::float32)
         throw std::invalid_argument("elastic energy expects float32 (vertex_count, 3) positions");
     if (!young.shape().empty() || !poisson.shape().empty())
         throw std::invalid_argument("elastic energy requires scalar material parameters");
@@ -673,10 +758,11 @@ tensor::Expr Model::elasticEnergy(DeformableBody body, const tensor::Expr& posit
     const Index corners = dimensions + 1;
     std::vector<Index> indices;
     std::vector<float> gradients, measures;
-    for (const auto& element : rest.elements) {
-        if (element.kind == 2)
-            continue;
-        indices.insert(indices.end(), element.vertices.begin(), element.vertices.begin() + corners);
+    const auto elements = std::span(impl->topology.elements[planeStress ? 0 : 1])
+                              .subspan(rest.firstStrainElement, rest.strainElementCount);
+    for (const auto& element : elements) {
+        for (Index corner = 0; corner < corners; ++corner)
+            indices.push_back(element.vertices[corner] - rest.first);
         for (Index corner = 0; corner < corners; ++corner)
             for (Index axis = 0; axis < dimensions; ++axis)
                 gradients.push_back(element.gradients[corner][axis]);
@@ -708,10 +794,12 @@ struct World::Impl {
     Device* device;
     Parameters parameters{};
     RepeatedStep solver{};
+    bool cooperativeRigid = false;
     std::unique_ptr<ResourceGroup> collisionStorage;
     std::unique_ptr<tensor::Tensor> positions, poses, jointReadings, contactForces, collisionStats;
     std::vector<SoftRange> soft;
     std::vector<Motion> motions;
+    std::vector<RigidBody> kinematics;
     Index searchNodes = 0;
     Index worstContacts = 0;
     Buffer* state;
@@ -730,46 +818,39 @@ struct World::Impl {
         std::vector<std::vector<Index>> incidence;
         std::vector<float> grid;
         std::unordered_map<const geom::SignedDistanceField*, std::array<Index, 3>> grids;
-        for (const auto& body : model.soft) {
-            const Index first = indexOf(vertices.size() / 2), material = indexOf(soft.size());
-            soft.push_back({first, indexOf(body.vertices.size()), body.thickness, body.young, body.poisson});
-            const auto k = elasticity(body.young, body.poisson, body.thickness);
-            coefficients.push_back(pack(k.x, k.y, k.z, 0));
-            incidence.resize(first + body.vertices.size());
-            for (const auto& element : body.elements) {
-                auto ids = element.vertices;
+        model.validateDeformables();
+        const auto& topology = model.topology;
+        soft = model.soft;
+        for (const auto& coeff : topology.materials)
+            coefficients.push_back(pack(coeff.lambda, coeff.mu, coeff.bending, 0));
+        incidence.resize(topology.vertices.size());
+        for (const auto& vertex : topology.vertices) {
+            vertices.push_back(pack(asGlm(vertex.rest), vertex.inverseMass));
+            vertices.push_back({});
+        }
+        for (Index kind = 0; kind < topology.elements.size(); ++kind) {
+            for (const auto& element : topology.elements[kind]) {
                 const Index id = indexOf(elements.size() / 6);
-                for (auto& v : ids) {
-                    if (v == absent)
-                        continue;
-                    v += first;
-                    incidence[v].push_back(id);
-                }
-                elements.push_back(ids);
+                for (const auto vertex : element.vertices)
+                    if (vertex != absent)
+                        incidence[vertex].push_back(id);
+                elements.push_back(element.vertices);
                 for (const auto& g : element.gradients)
-                    elements.push_back(pack(g));
+                    elements.push_back(pack(asGlm(g)));
                 auto packed = pack(element.measure, element.restAngle, 0, 0);
-                packed[2] = material;
-                packed[3] = element.kind;
+                packed[2] = element.material;
+                packed[3] = kind;
                 elements.push_back(packed);
             }
-            for (const auto& face : body.faces) {
-                if (settings.broadPhase) {
-                    const auto center = (glm::dvec3(body.vertices[face[0]]) + glm::dvec3(body.vertices[face[1]]) +
-                                         glm::dvec3(body.vertices[face[2]])) / 3.0;
-                    faceLeaves.push_back({indexOf(faces.size() / 2), center});
-                }
-                faces.push_back({first + face[0], first + face[1], first + face[2], material});
-                faces.push_back(pack(body.contact.friction, 0.5f * body.thickness, 0, 0));
+        }
+        for (const auto& face : topology.faces) {
+            const auto [a, b, c] = face.vertices;
+            if (settings.broadPhase) {
+                const auto rest = [&](Index v) { return glm::dvec3(asGlm(topology.vertices[v].rest)); };
+                faceLeaves.push_back({indexOf(faces.size() / 2), (rest(a) + rest(b) + rest(c)) / 3.0});
             }
-            for (Index v = 0; v < body.vertices.size(); ++v) {
-                const float mass = body.masses[v];
-                const float inverseMass = mass > 0 ? 1 / mass : 0;
-                if (!std::isfinite(inverseMass))
-                    throw std::invalid_argument("deformable mass exceeds float32 range");
-                vertices.push_back(pack(body.vertices[v], inverseMass));
-                vertices.push_back({});
-            }
+            faces.push_back({a, b, c, face.material});
+            faces.push_back(pack(face.friction, face.margin, 0, 0));
         }
         std::vector<Word> adjacency;
         for (Index v = 0; v < incidence.size(); ++v) {
@@ -777,12 +858,9 @@ struct World::Impl {
             for (Index id : incidence[v])
                 adjacency.push_back({id, 0, 0, 0});
         }
-        for (const auto& attachment : model.attachments) {
-            const auto a = soft.at(Index(attachment.body)).first + attachment.vertex;
-            if (vertices[2 * a][3] == 0 && model.rigid.at(Index(attachment.rigid)).motion != Motion::dynamic)
-                throw std::invalid_argument("an attachment needs at least one dynamic endpoint");
-            attachments.push_back({a, Index(attachment.rigid), 0, 0});
-            attachments.push_back(pack(asGlm(attachment.localPoint)));
+        for (const auto& link : topology.attachments) {
+            attachments.push_back({link.vertex, link.rigid, 0, 0});
+            attachments.push_back(pack(asGlm(link.localPoint)));
         }
         for (const auto& body : model.rigid) {
             const bool moving = body.motion == Motion::dynamic;
@@ -847,6 +925,8 @@ struct World::Impl {
             rigids.push_back(dims);
             rigids.push_back({type, Index(body.motion), sampleOffset, sampleCount});
             rigids.push_back(pack(inertia[0][1], inertia[0][2], inertia[1][2], 0));
+            if (body.motion == Motion::kinematic)
+                kinematics.push_back(RigidBody(id));
             if (type == 2)
                 planes.push_back({id, 0, 0, 0});
             else if (settings.broadPhase)
@@ -868,8 +948,12 @@ struct World::Impl {
                 joints.push_back(pack(asGlm(frame.reference)));
             }
             joints.push_back(pack(k.stiffness, k.damping, k.angularStiffness, k.angularDamping));
-            joints.push_back(pack(limits[0], limits[1], joint.maxEffort, float(k.collideConnected)));
+            joints.push_back(pack(limits[0], limits[1], joint.maxEffort, 0));
         }
+        // Canonically ordered body pairs immediately follow the fixed-size joint records.
+        joints.push_back({indexOf(model.exclusions.size()), 0, 0, 0});
+        for (const auto& [a, b] : model.exclusions)
+            joints.push_back({a, b, 0, 0});
         constexpr uint64_t limit = absent - 1;
         const uint64_t rigidPairs = uint64_t(bodyCount) * (bodyCount ? bodyCount - 1 : 0) / 2;
         const uint64_t softPairs = uint64_t(faceCount) * bodyCount;
@@ -929,11 +1013,25 @@ struct World::Impl {
                            ComputeBinding{jointReadings->view().region(), ComputeAccess::write},
                            ComputeBinding{contactForces->view().region(), ComputeAccess::readWrite},
                            {}, {}, ComputeBinding{collisionStats->view().region(), ComputeAccess::readWrite}};
-        // The unbound-command path reads the per-environment commands from state.
+        // Unused optional inputs still need valid Vulkan descriptor bindings.
         solver.bindings[8] = {BufferRegion{solver.bindings[3].region.buffer, 0, sizeof(Word)}, ComputeAccess::read};
+        if (!kinematics.empty()) {
+            const auto k = indexOf(kinematics.size());
+            solver.targetParameters = {indexOf(uint64_t(batch) * k), k, bodyCount, stride, 3 * vertexCount + 4, 6};
+            solver.targetBindings[2] = {upload(*resources, kinematics), ComputeAccess::read};
+            solver.targetBindings[3] = {poses->view().region(), ComputeAccess::write};
+            solver.targetBindings[4] = {{state, 0, stateBytes}, ComputeAccess::write};
+            solver.targetPipeline = resources->addComputePipeline(
+                Shader(physics_kinematic_comp_spv_data, physics_kinematic_comp_spv_size),
+                solver.targetBindings.size(), sizeof(solver.targetParameters));
+        }
+        // One 32-lane workgroup, with two joint slots per lane. Soft worlds
+        // and batched training retain the original solver and storage layout.
+        cooperativeRigid = batch == 1 && vertexCount == 0 && bodyCount >= 2 && bodyCount <= 32 && jointCount <= 64;
         reserveContacts(capacity);
-        solver.pipeline = resources->addComputePipeline(Shader(physics_comp_spv_data, physics_comp_spv_size),
-                                                        solver.bindings.size(), sizeof(Parameters));
+        const auto shader = cooperativeRigid ? Shader(physics_rigid_comp_spv_data, physics_rigid_comp_spv_size)
+                                             : Shader(physics_comp_spv_data, physics_comp_spv_size);
+        solver.pipeline = resources->addComputePipeline(shader, solver.bindings.size(), sizeof(Parameters));
         device->dispatch(solver.command(parameters));
     }
 
@@ -948,7 +1046,10 @@ struct World::Impl {
         // Check shader indices before calculating byte sizes or replacing any allocation.
         const auto stride = indexOf(searchWords + backup);
         const auto scratchWords = indexOf(2ull + uint64_t(stride) * batch);
-        const auto contactSlots = indexOf(uint64_t(capacity) * batch);
+        // Each rigid lane emits up to eight witnesses per following body into
+        // its own slice, then compacts them in the serial solver's pair order.
+        const auto staging = cooperativeRigid ? uint64_t(samplesPerPair) * bodies * (bodies-1) / 2 : 0;
+        const auto contactSlots = indexOf(uint64_t(capacity) * batch + staging);
         const auto scratchBytes = uint64_t(scratchWords) * sizeof(Index);
         const auto contactBytes = uint64_t(contactSlots) * 7 * sizeof(Word);
         auto* vulkan = dynamic_cast<IVulkanDevice*>(device);
@@ -962,6 +1063,7 @@ struct World::Impl {
         scratch->setData(0, status.begin(), status.end());
         solver.bindings[5] = {{contacts, 0, size_t(contactBytes)}, ComputeAccess::readWrite};
         solver.bindings[9] = {{scratch, 0, size_t(scratchBytes)}, ComputeAccess::readWrite};
+        solver.targetBindings[5] = {{scratch, 0, sizeof(Index)}, ComputeAccess::read};
         parameters.counts[3] = capacity;
         parameters.search[1] = stride;
         parameters.search[2] = backup ? indexOf(searchWords) : 0;
@@ -981,27 +1083,38 @@ struct World::Impl {
         return pc;
     }
 
-    RepeatedStep withCommands(const tensor::TensorView& commands, const DrawContext* frame) const {
-        commands.requireFrame(frame);
-        const auto motors = parameters.joints[2];
-        if (!motors || commands.shape() != tensor::Shape{parameters.batch[0], motors} ||
-            commands.dtype() != DType::float32 || !commands.isPacked())
-            throw std::invalid_argument("motor commands require a packed float32 (batch, motors) tensor");
-        const auto region = commands.region();
-        for (const auto& binding : solver.bindings)
-            if (binding.access != ComputeAccess::read && binding.region.buffer == region.buffer)
-                throw std::invalid_argument("motor commands must not alias writable world storage");
+    RepeatedStep withInputs(Parameters& pc, const StepInputs& inputs, const DrawContext* frame) const {
         auto result = solver;
-        result.bindings[8] = {region, ComputeAccess::read};
+        const auto bind = [&](ComputeBinding& input, const tensor::TensorView& view, const tensor::Shape& shape,
+                              const char* name) {
+            view.requireFrame(frame);
+            if (view.shape() != shape || view.dtype() != DType::float32 || !view.isPacked())
+                throw std::invalid_argument(std::string(name) + " requires a packed float32 tensor matching the world shape");
+            const auto region = view.region();
+            for (const auto& binding : solver.bindings)
+                if (binding.access != ComputeAccess::read && binding.region.buffer == region.buffer)
+                    throw std::invalid_argument(std::string(name) + " must not alias writable world storage");
+            input = {region, ComputeAccess::read};
+        };
+        if (inputs.commands) {
+            if (pc.joints[2] == 0) throw std::invalid_argument("motor commands require a world with motors");
+            bind(result.bindings[8], *inputs.commands, {pc.batch[0], pc.joints[2]}, "motor commands");
+            pc.joints[3] = 1;
+        }
+        if (inputs.kinematicTargets) {
+            if (kinematics.empty()) throw std::invalid_argument("kinematic targets require a world with kinematic bodies");
+            const auto count = indexOf(kinematics.size());
+            bind(result.targetBindings[0], inputs.kinematicTargets->poses, {pc.batch[0], count, 7}, "kinematic poses");
+            bind(result.targetBindings[1], inputs.kinematicTargets->velocities, {pc.batch[0], count, 2, 3}, "kinematic velocities");
+        }
         return result;
     }
 
-    void step(float dt, uint32_t substeps, const std::optional<tensor::TensorView>& commands = std::nullopt) {
+    void step(float dt, uint32_t substeps, const StepInputs& inputs) {
         std::lock_guard lock(submissionMutex);
         for (;;) {
             auto pc = forStep(dt, substeps);
-            pc.joints[3] = bool(commands);
-            const auto dispatch = commands ? withCommands(*commands, nullptr) : solver;
+            const auto dispatch = withInputs(pc, inputs, nullptr);
             dispatch.advance(pc, [&](auto passes) { device->dispatchBatch(passes); });
             if (pc.search[2] == 0) return;
             Index rolledBack = 0;
@@ -1045,6 +1158,121 @@ struct World::Impl {
     }
 };
 
+std::vector<tensor::Expr> StateExpressions::fields() const {
+    std::vector<tensor::Expr> result;
+    if (rigid)
+        result = {rigid->origin, rigid->orientation, rigid->linearVelocity, rigid->angularVelocity};
+    if (deformable) {
+        result.push_back(deformable->position);
+        result.push_back(deformable->velocity);
+    }
+    return result;
+}
+
+StateExpressions Model::stateInputs(uint32_t batch, std::string_view prefix) const {
+    if (!batch) throw std::invalid_argument("state batch size must be positive");
+    const auto field = [prefix](const char* name, tensor::Shape shape) {
+        return tensor::input(std::string(prefix) + name, std::move(shape));
+    };
+    StateExpressions result;
+    if (!impl->rigid.empty()) {
+        const auto bodies = indexOf(impl->rigid.size());
+        const tensor::Shape xyz{bodies, batch, 3};
+        result.rigid = {field("origin", xyz), field("orientation", {bodies, batch, 4}),
+                        field("linear_velocity", xyz), field("angular_velocity", xyz)};
+    }
+    if (!impl->soft.empty()) {
+        const tensor::Shape xyz{indexOf(impl->topology.vertices.size()), batch, 3};
+        result.deformable = {field("deformable_position", xyz), field("deformable_velocity", xyz)};
+    }
+    return result;
+}
+
+StateExpressions Model::initialState(uint32_t batch) const {
+    using namespace tensor;
+    if (!batch) throw std::invalid_argument("state batch size must be positive");
+    // Broadcast a single copy of the rest geometry over the environments.
+    const auto rest = [batch](const auto& rows, auto read) {
+        const auto width = uint32_t(read(rows.front()).size());
+        std::vector<float> values;
+        values.reserve(rows.size() * width);
+        for (const auto& row : rows) {
+            const auto point = read(row);
+            values.insert(values.end(), point.begin(), point.end());
+        }
+        auto field = constant({indexOf(rows.size()), 1, width}, values);
+        return batch == 1 ? field : field + full({1, batch, 1}, 0);
+    };
+    StateExpressions result;
+    const auto poses = rigidRestPoses();
+    if (!poses.empty()) {
+        auto zero = full({indexOf(poses.size()), batch, 3}, 0);
+        result.rigid = {rest(poses, [](const Pose& p) { return p.position; }),
+                        rest(poses, [](const Pose& p) { return p.orientation; }), zero, zero};
+    }
+    const auto vertices = deformableRestPositions();
+    if (!vertices.empty())
+        result.deformable = {rest(vertices, [](const Vec3& p) { return p; }),
+                             full({indexOf(vertices.size()), batch, 3}, 0)};
+    return result;
+}
+
+StateExpressions Model::stepState(const StateExpressions& state, const std::optional<tensor::Expr>& actions,
+    float dt, RigidContactSettings contact, const std::optional<tensor::Expr>& frictionScale,
+    const std::optional<tensor::Expr>& elasticityScale) const {
+    if (!state.rigid) throw std::invalid_argument("functional stepping requires rigid bodies");
+    StateExpressions result;
+    const auto& r = *state.rigid;
+    if (state.deformable) {
+        const auto& d = *state.deformable;
+        auto s = coupledStep({r.origin, r.orientation, r.linearVelocity, r.angularVelocity, d.position, d.velocity},
+                             actions, dt, contact, frictionScale, elasticityScale);
+        result.rigid = {s[0], s[1], s[2], s[3]};
+        result.deformable = {s[4], s[5]};
+    } else {
+        if (elasticityScale) throw std::invalid_argument("elasticity scale requires deformable bodies");
+        auto s = rigidStep(r.origin, r.orientation, r.linearVelocity, r.angularVelocity, actions, dt, contact, frictionScale);
+        result.rigid = {s[0], s[1], s[2], s[3]};
+    }
+    return result;
+}
+
+StateBinding World::bindState(std::string_view prefix) const {
+    using namespace tensor;
+    StateBinding binding;
+    const auto bind = [&](const char* name, TensorView view) {
+        auto expression = input(std::string(prefix) + name, view.shape());
+        binding.inputs.push_back(expression);
+        binding.views.push_back(std::move(view));
+        return transpose(expression, 0, 1);
+    };
+    // All descriptors start at aligned buffer bases. Slice and transpose in the expression
+    // so even the orientation at byte offset 12 can feed a Vulkan tensor program.
+    const auto components = [](const Expr& value, uint32_t first, uint32_t count) {
+        std::vector<Expr> selected;
+        for (uint32_t i = 0; i < count; ++i) selected.push_back(select(value, 2, first + i));
+        return stack(selected);
+    };
+    const auto& pc = impl->parameters;
+    const auto vertices = pc.counts[0], bodies = pc.counts[1];
+    const Shape motionShape{pc.batch[0], 3 * vertices + 6 * bodies, 4};
+    const Shape motionStrides{indexOf(4ull * pc.batch[1]), 4, 1};
+    auto scratch = bind("world_motion", TensorView({impl->state, 0, impl->state->size()}, motionShape, motionStrides));
+    const auto velocities = [&](uint32_t rows, uint32_t start, uint32_t stride) {
+        std::vector<uint32_t> indices(rows);
+        for (uint32_t i = 0; i < rows; ++i) indices[i] = start + i * stride;
+        return components(gather(scratch, constant({rows}, indices)), 0, 3);
+    };
+    if (bodies) {
+        auto poses = bind("world_pose", impl->poses->view());
+        binding.state.rigid = {components(poses, 0, 3), components(poses, 3, 4),
+                               velocities(bodies, 3 * vertices + 4, 6), velocities(bodies, 3 * vertices + 5, 6)};
+    }
+    if (vertices)
+        binding.state.deformable = {bind("world_positions", impl->positions->view()), velocities(vertices, 2, 3)};
+    return binding;
+}
+
 World::World(const Model::Impl& model, ResourceGroup& resources, AVBD settings, uint32_t batchSize, bool cudaShared)
     : impl(std::make_unique<Impl>(model, resources, settings, batchSize, cudaShared)) {}
 World::~World() = default;
@@ -1054,46 +1282,49 @@ std::unique_ptr<World> Model::compile(ResourceGroup& resources, AVBD settings, u
 }
 
 void World::step(float dt, uint32_t substeps) {
-    impl->step(dt, substeps);
+    impl->step(dt, substeps, {});
 }
 
 void World::step(float dt, uint32_t substeps, const tensor::TensorView& commands) {
-    impl->step(dt, substeps, commands);
+    impl->step(dt, substeps, {commands, std::nullopt});
+}
+
+void World::stepWithInputs(float dt, uint32_t substeps, const StepInputs& inputs) {
+    impl->step(dt, substeps, inputs);
 }
 
 std::shared_ptr<ComputeSubmission> World::submit(float dt, uint32_t substeps, const std::optional<tensor::TensorView>& commands) {
+    return submitWithInputs(dt, substeps, StepInputs{commands, std::nullopt});
+}
+
+std::shared_ptr<ComputeSubmission> World::submitWithInputs(float dt, uint32_t substeps, const StepInputs& inputs) {
     std::lock_guard lock(impl->submissionMutex);
     auto pc = impl->forStep(dt, substeps);
-    pc.joints[3] = bool(commands);
-    const auto solver = commands ? impl->withCommands(*commands, nullptr) : impl->solver;
+    const auto solver = impl->withInputs(pc, inputs, nullptr);
     return solver.advance(pc, [&](auto passes) { return impl->device->submitCompute(passes); });
 }
 
 void World::record(DrawContext& frame, float dt, uint32_t substeps) {
-    if (frame.ownerDevice() != impl->device)
-        throw std::invalid_argument("physics frame belongs to another device");
-    if (!frame.isActive())
-        throw std::logic_error("physics recording requires an active frame");
-    std::lock_guard lock(impl->submissionMutex);
-    const auto pc = impl->forStep(dt, substeps);
-    impl->solver.advance(pc, [&](auto passes) {
-        for (const auto& pass : passes) frame.dispatch(pass);
-    });
+    recordWithInputs(frame, dt, substeps, StepInputs{});
 }
 
 void World::record(DrawContext& frame, float dt, uint32_t substeps, const tensor::TensorView& commands) {
+    recordWithInputs(frame, dt, substeps, StepInputs{commands, std::nullopt});
+}
+
+void World::recordWithInputs(DrawContext& frame, float dt, uint32_t substeps, const StepInputs& inputs) {
     if (frame.ownerDevice() != impl->device)
         throw std::invalid_argument("physics frame belongs to another device");
-    if (!frame.isActive())
+    auto* context = dynamic_cast<IDrawContext*>(&frame);
+    if (!context || !context->isRecording())
         throw std::logic_error("physics recording requires an active frame");
     std::lock_guard lock(impl->submissionMutex);
     auto pc = impl->forStep(dt, substeps);
-    pc.joints[3] = 1;
-    const auto solver = impl->withCommands(commands, &frame);
-    solver.advance(pc, [&](auto passes) {
-        for (const auto& pass : passes) frame.dispatch(pass);
-    });
+    const auto solver = impl->withInputs(pc, inputs, &frame);
+    solver.advance(pc, [&](auto passes) { context->dispatchBatch(passes); });
 }
+
+std::span<const RigidBody> World::kinematicBodies() const { return impl->kinematics; }
 
 void World::reset() {
     std::lock_guard lock(impl->submissionMutex);

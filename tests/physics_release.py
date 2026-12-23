@@ -142,6 +142,181 @@ def check_collision_overflow(device):
     print("Collision overflow passed: full batched rollback, recorded rollback and synchronous retry")
 
 
+def check_single_rigid_world(device):
+    model = physics.Model()
+    model.add_static(physics.Plane())
+    bodies = [model.add_rigid(physics.Sphere(.1), mass=.5, position=(0, 0, z))
+              for z in (.095, .28, .465)]
+    hinge = model.add_joint(physics.JointType.HINGE, None, bodies[-1], anchor=(0, 0, .465),
+                            axis=(0, 1, 0))
+    model.add_motor(hinge, max_effort=.3)
+    single = model.compile(device, solver=physics.AVBD(contact_capacity=1))
+    batch = model.compile(device, batch_size=2)
+    single.set_motor_commands([.2])
+    batch.set_motor_commands([.2])
+    initial = world_snapshot(single)
+    single.submit(1 / 240, substeps=2).wait()
+    require(collision_rows(single)[0][3] == 1 and world_snapshot(single) == initial,
+            "single-world contact overflow failed to restore the initial state")
+    for _ in range(12):
+        single.step(1 / 240, substeps=2)
+        batch.step(1 / 240, substeps=2)
+        require(collision_rows(single)[0] == collision_rows(batch)[0], "contact counts differ")
+        for a, b in zip(world_snapshot(single), world_snapshot(batch)):
+            require(all(isclose(x, y, rel_tol=.001, abs_tol=.0002) for x, y in zip(a, b)),
+                    "single rigid world disagrees with batched solve")
+        for body in bodies:
+            require(all(isclose(x, y, rel_tol=.001, abs_tol=.0002) for x, y in
+                        zip(read(single.rigid_velocity(body)), read(batch.rigid_velocity(body)))),
+                    "single rigid body velocity disagrees with batched solve")
+    print("Single rigid world passed: ordered stack contacts, motor, forces and overflow retry")
+
+
+def check_schedule_limits(device):
+    # Change only inert padding around one active contact. Cross the body and joint
+    # limits independently, comparing a single world with the general batch kernel.
+    for body_count, joint_count in ((32, 64), (33, 64), (32, 65)):
+        model = physics.Model()
+        model.add_static(physics.Plane())
+        ball = model.add_rigid(physics.Sphere(.1), mass=1, position=(0, 0, .099))
+        for i in range(2, body_count):
+            model.add_static(physics.Sphere(.1), position=(i, 0, 5))
+        passive = physics.JointSettings(stiffness=0, damping=0, angular_stiffness=0, angular_damping=0)
+        for _ in range(joint_count):
+            model.add_joint(physics.JointType.HINGE, None, ball, anchor=(0, 0, .099), settings=passive)
+        single = model.compile(device)
+        batch = model.compile(device, batch_size=2)
+        single.step(1 / 240, substeps=2)
+        batch.step(1 / 240, substeps=2)
+        for actual, reference in zip(world_snapshot(single), world_snapshot(batch)):
+            require(all(isclose(a, b, rel_tol=.001, abs_tol=.0002) for a, b in zip(actual, reference)),
+                    f"schedule boundary changed physics at {body_count} bodies, {joint_count} joints")
+        require(collision_rows(single)[0] == collision_rows(batch)[0], "schedule boundary changed contact counts")
+    print("Schedule limits passed at 32/33 bodies and 64/65 joints")
+
+
+def check_kinematic_targets(device):
+    model = physics.Model(gravity=(0, 0, 0))
+    floor = model.add_kinematic(physics.Plane(), position=(0, 0, -2))
+    model.add_rigid(physics.Sphere(.1), mass=1, position=(0, 0, .09))
+    tool = model.add_kinematic(physics.Sphere(.1), position=(3, 0, 0))
+    driven = model.add_rigid(physics.Sphere(.1), mass=1, position=(1, 0, .09))
+    passive = physics.JointSettings(stiffness=0, damping=0, angular_stiffness=0, angular_damping=0)
+    hinge = model.add_joint(physics.JointType.HINGE, None, driven, anchor=(1, 0, .09), settings=passive)
+    model.add_motor(hinge, max_effort=1)
+    for batch in (1, 2):
+        world = model.compile(device, batch_size=batch, solver=physics.AVBD(contact_capacity=1))
+        reference = model.compile(device, batch_size=batch)
+        require(world.kinematic_bodies == [floor, tool], "target order must skip dynamic bodies")
+        shape = (batch, 2, 7)
+        source = tensor.Tensor(device, shape, host_visible=True)
+        poses = tensor.Tensor(device, shape, host_visible=True)
+        coords, speeds = [], []
+        for env in range(batch):
+            for body, pos, linear, angular in (
+                (floor, (0, 0, -.25 * env), (.25, 0, 0), (0, 0, 0)),
+                (tool, (3 + env, 2, 0), (0, -.5, 1), (0, 0, .5)),
+            ):
+                coords.extend((*pos, 0, 0, 0, 2))
+                speeds.extend((*linear, *angular))
+                reference.set_kinematic_pose(body, physics.Pose(pos), linear, angular, instance=env)
+        source.view.buffer.set_data(0, pack(f"={len(coords)}f", *coords))
+
+        def velocity_view():
+            velocities = tensor.Tensor(device, (batch, 2, 2, 3), host_visible=True)
+            velocities.view.buffer.set_data(0, pack(f"={len(speeds)}f", *speeds))
+            return velocities.view
+
+        target = physics.KinematicTargets(poses.view, velocity_view())
+        inputs = tensor.input("poses", shape)
+        producer = tensor.compile(device, [inputs], [inputs])
+        initial = world_snapshot(world)
+        with direct.DrawScope(device) as frame:
+            producer.record(frame, [source.view], [poses.view])
+            world.record(frame, 1 / 120, substeps=2, kinematic_targets=target)
+            frame.submit().wait()
+        require(world_snapshot(world) == initial and collision_rows(world)[0][3] == 1,
+                "overflow must restore poses supplied by the GPU")
+        require(read(world.rigid_velocity(tool)) == (0.,) * 7,
+                "overflow must restore prescribed velocities")
+        # Retry through the blocking path, then use the persisted state through submit.
+        world.step(1 / 120, substeps=2, kinematic_targets=target)
+        reference.step(1 / 120, substeps=2)
+        for _ in range(2):
+            require(world_snapshot(world) == world_snapshot(reference),
+                    "GPU targets must match the host setter before the first substep")
+            for env in range(batch):
+                for body in (floor, tool):
+                    require(read(world.rigid_velocity(body, env)) == read(reference.rigid_velocity(body, env)),
+                            "GPU target did not preserve world-space velocities")
+            world.submit(1 / 120).wait()
+            reference.step(1 / 120)
+        # A bad target cannot contaminate other bodies or environments.
+        coords[:7] = [0., 0., -1., 0., 0., 0., 0.]
+        coords[7] = 5.
+        poses.view.buffer.set_data(0, pack(f"={len(coords)}f", *coords))
+        world.submit(1 / 120, kinematic_targets=target).wait()
+        require(read(world.pose(floor))[2] == 0. and read(world.pose(tool))[0] == 5.,
+                "an invalid quaternion must skip only that target")
+        try:
+            world.submit(1 / 120, kinematic_targets=physics.KinematicTargets(target.velocities, poses.view))
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("kinematic inputs accepted swapped tensor shapes")
+        # Even the target pass must be discarded if a later motor binding is
+        # rejected. Submit the same frame after catching the validation error.
+        initial = world_snapshot(reference)
+        buffer = device.allocate_buffer(batch * 4, usage=direct.BufferUsageFlag.VERTICES)
+        invalid_commands = tensor.TensorView(buffer, (batch, 1))
+        with direct.DrawScope(device) as frame:
+            try:
+                reference.record(frame, 1 / 120, commands=invalid_commands, kinematic_targets=target)
+            except ValueError as error:
+                require("storage buffers" in str(error), str(error))
+            else:
+                raise AssertionError("motor input accepted a vertex-only buffer")
+            frame.submit().wait()
+        require(world_snapshot(reference) == initial, "rejected motor input left partial kinematic updates")
+    print("Kinematic targets passed: GPU producers, both schedules, rollback, replay and persistence")
+
+
+def check_state_binding(device):
+    model = physics.Model(gravity=(0, 0, 0))
+    model.add_static(physics.Plane(), position=(0, 0, -2))
+    ball = model.add_rigid(physics.Sphere(.2), mass=1, position=(0, 0, 2))
+    mesh = geom.TriangleMesh([(0, 0, 0), (1, 0, 0), (0, 1, 0)], [(0, 1, 2)])
+    model.add_shell(mesh)
+    batch = 3
+    world = model.compile(device, batch_size=batch)
+    live = world.bind_state(name_prefix="actual/")
+    initial = model.initial_state(batch)
+    inputs = model.state_inputs(batch)
+    require(isinstance(live.state, physics.CoupledState), "missing named coupled state")
+    require([v.shape for v in live.state] == [v.shape for v in inputs], "live/functional state shapes disagree")
+    outputs = [tensor.Tensor(device, field.shape, host_visible=True) for field in inputs]
+    views = [t.view for t in outputs]
+    tensor.compile(device, [], initial).run(device, [], views)
+    expected = [read(view) for view in views]
+    host = physics.initial_values(model, batch)
+    require(all(a == tuple(b.flat) for a, b in zip(expected, host)), "host and symbolic initial states differ")
+    copy = tensor.compile(device, live.inputs, live.state)
+    copy.run(device, live.views, views)
+    require([read(view) for view in views] == expected, "named rest state differs from world reset")
+    world.set_rigid_state(ball, physics.Pose((4, 5, 6), (0, 0, 1, 0)), (1, 2, 3), (7, 8, 9), instance=2)
+    copy.run(device, live.views, views)
+    values = physics.CoupledState(*(read(view) for view in views))
+    require(values.origin[-3:] == (4, 5, 6) and values.orientation[-4:] == (0, 0, 1, 0)
+            and values.linear_velocity[-3:] == (1, 2, 3) and values.angular_velocity[-3:] == (7, 8, 9),
+            "world state binding mixed entities, environments or pose/velocity components")
+    other = model.compile(device, batch_size=batch).bind_state(name_prefix="reference/")
+    delta = live.state.origin - other.state.origin
+    compare = tensor.compile(device, live.inputs + other.inputs, [delta])
+    compare.run(device, live.views + other.views, [views[0]])
+    require(read(views[0])[-3:] == (4, 5, 4), "binding two worlds lost distinct state")
+    print("Named state passed: live GPU binding, functional inputs and initial values")
+
+
 def check_forward(device):
     radius = .14
     lower, upper = -.4, 1.15
@@ -338,13 +513,11 @@ def coupled_rollout(device, cuda, use_sdf):
                             settings=physics.JointSettings(stiffness=0, damping=0, angular_stiffness=0, angular_damping=0))
     model.add_motor(drive, max_effort=.8)
 
-    state = tuple(tensor.input(name, (rows, 2, width)) for name, rows, width in (
-        ("rigid_position", 1, 3), ("orientation", 1, 4), ("rigid_velocity", 1, 3), ("spin", 1, 3),
-        ("deformable_position", len(vertices), 3), ("deformable_velocity", len(vertices), 3)))
+    state = model.state_inputs(batch_size=2)
     command = tensor.input("command", (1, 2))
     elasticity = tensor.input("elasticity", (2,))
     friction = tensor.input("friction", ())
-    following = model.coupled_step(state, command, 1 / 600, elasticity_scale=elasticity, friction_scale=friction,
+    following = model.step_state(state, command, 1 / 600, elasticity_scale=elasticity, friction_scale=friction,
                                    contact=physics.RigidContactSettings(stiffness=3500, damping=15))
     rollout = tensor.compile_rollout(device, state, command, following, parameters=(elasticity, friction),
                                     checkpoint_interval=6, cuda_shared=cuda)
@@ -502,9 +675,13 @@ def main():
         parser.error("--cuda requires torch or tensorflow; use --adapter to select a Vulkan device for forward physics")
     device = direct.Device(graphics=args.case == "forward", validation=True, adapter=args.adapter)
     if args.case == "forward":
+        check_state_binding(device)
         check_forward(device)
         check_collision_search(device)
         check_collision_overflow(device)
+        check_single_rigid_world(device)
+        check_schedule_limits(device)
+        check_kinematic_targets(device)
         return
 
     ordinal = device.cuda_sharing.device_index if args.cuda else None

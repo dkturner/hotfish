@@ -221,12 +221,30 @@ public:
             retainGroup(dependency.lock());
     }
 
+    RecordedCompute prepareCompute(const hotfish::ComputeDispatch& command) {
+        return _prepareCompute(*device, command, descriptorPools,
+                               [this](IResourceOwner& resource) { retain(resource); });
+    }
+
     void dispatch(const hotfish::ComputeDispatch& command) override {
         guardRecordMode();
-        auto compute = _prepareCompute(*device, command, descriptorPools,
-                                       [this](IResourceOwner& resource) { retain(resource); });
+        auto compute = prepareCompute(command);
         endActivePass();
         commands.emplace_back(std::move(compute));
+    }
+
+    void dispatchBatch(std::span<const hotfish::ComputeDispatch> passes) override {
+        if (passes.size() == 1) {
+            dispatch(passes.front());
+            return;
+        }
+        guardRecordMode();
+        std::vector<RecordedCompute> batch;
+        batch.reserve(passes.size());
+        for (const auto& pass : passes) batch.push_back(prepareCompute(pass));
+        endActivePass();
+        commands.reserve(commands.size() + batch.size());
+        for (auto& compute : batch) commands.emplace_back(std::move(compute));
     }
 
     void copyToTensor(hotfish::Image& image, const hotfish::tensor::TensorView& destination) override {

@@ -4,27 +4,33 @@
 
 #extension GL_GOOGLE_include_directive : require
 
-// Each invocation owns an independent world. Blocks within the world are
-// updated in Gauss-Seidel order, with a dual update after each primal sweep.
+// The batch kernel owns one world per lane. The small rigid kernel owns
+// one world per workgroup and exchanges body state between lanes.
+#ifdef COOPERATIVE_RIGID
+#define WORLD_STORAGE coherent
+#else
+#define WORLD_STORAGE
+#endif
 layout(local_size_x = 32) in;
 layout(std430, binding = 0) buffer Positions { float values[]; } positions;
-layout(std430, binding = 1) buffer Poses { float values[]; } poses;
-layout(std430, binding = 2) buffer State { vec4 values[]; } state;
+layout(std430, binding = 1) WORLD_STORAGE buffer Poses { float values[]; } poses;
+layout(std430, binding = 2) WORLD_STORAGE buffer State { vec4 values[]; } state;
 layout(std430, binding = 3) readonly buffer Model { uvec4 words[]; } model;
 layout(std430, binding = 4) readonly buffer Grid { float values[]; } grid;
 
 struct Contact {
     uvec4 a, b; // Soft vertex indices, or rigid body index with the second slot empty.
     vec4 wa, wb; // Barycentric weights, or the local point on a rigid body.
-    vec4 plane; // World normal and gap. A zero normal denotes a point attachment.
+    vec4 plane; // World normal and gap for a collision.
     vec4 multiplier;
-    vec4 properties; // Friction, current stiffness, initial stiffness, unused.
+    vec3 properties; // Friction, current stiffness, initial stiffness.
+    uint kind;
 };
-layout(std430, binding = 5) buffer Contacts { Contact values[]; } contacts;
+layout(std430, binding = 5) WORLD_STORAGE buffer Contacts { Contact values[]; } contacts;
 layout(std430, binding = 6) writeonly buffer JointReadings { vec2 values[]; } jointReadings;
-layout(std430, binding = 7) buffer ContactForces { float values[]; } contactForces;
+layout(std430, binding = 7) WORLD_STORAGE buffer ContactForces { float values[]; } contactForces;
 layout(std430, binding = 8) readonly buffer MotorCommands { float values[]; } motorCommands;
-layout(std430, binding = 9) buffer CollisionScratch { uint words[]; } collisionScratch;
+layout(std430, binding = 9) WORLD_STORAGE buffer CollisionScratch { uint words[]; } collisionScratch;
 layout(std430, binding = 10) buffer CollisionStats { uvec4 values[]; } collisionStats;
 layout(push_constant) uniform Parameters {
     uvec4 counts; // Vertices, rigid bodies, faces, contact capacity.
@@ -166,14 +172,16 @@ JointPose jointPose(uint joint) {
     return JointPose(ids,a,pb,delta,dv,dw,error,coordinate,rate);
 }
 
-void measureJoints() {
+void measureJoint(uint i) {
+    JointPose pose = jointPose(i);
+    state.values[jointState(i)] = vec4(pose.coordinate,pose.rate,0,0);
+    jointReadings.values[env*pc.joints.y+i] = vec2(pose.coordinate,pose.rate);
+}
+
+void measureJoints(uint lane, uint stride) {
     uint first = env * max(1u, pc.joints.y);
-    if (pc.joints.y == 0) jointReadings.values[first] = vec2(0);
-    for (uint i = 0; i < pc.joints.y; ++i) {
-        JointPose pose = jointPose(i);
-        state.values[jointState(i)] = vec4(pose.coordinate,pose.rate,0,0);
-        jointReadings.values[first+i] = vec2(pose.coordinate,pose.rate);
-    }
+    if (pc.joints.y == 0 && lane == 0) jointReadings.values[first] = vec2(0);
+    for (uint i = lane; i < pc.joints.y; i += stride) measureJoint(i);
 }
 
 void addJointWrench(uint body, vec3 point, vec3 force, vec3 torque) {
@@ -183,6 +191,34 @@ void addJointWrench(uint body, vec3 point, vec3 force, vec3 torque) {
     state.values[index+3u].xyz += torque+cross(jointArm(body,point),force);
 }
 
+void jointWrench(uint i, out JointPose joint, out vec3 force, out vec3 torque) {
+    joint = jointPose(i);
+    uint offset = pc.joints.x+9u*i;
+    vec4 k = modelFloat(offset+7u), limits = modelFloat(offset+8u);
+    float error = joint.coordinate-clamp(joint.coordinate,limits.x,limits.y);
+    float damping = error*joint.rate > 0 ? joint.rate : 0;
+    float command = 0;
+    if (joint.ids.w != NONE) {
+        float value = pc.joints.w == 0 ? state.values[motorState(joint.ids.w)].x :
+                                           motorCommands.values[env*pc.joints.z+joint.ids.w];
+        command = limits.z*(isnan(value) || isinf(value) ? 0 : clamp(value,-1,1));
+    }
+    force = k.x*joint.displacement+k.y*joint.relativeSpeed;
+    torque = k.z*joint.angularError+k.w*joint.relativeSpin;
+    if (joint.ids.z == SLIDER) {
+        force += joint.axis*(k.x*(error-joint.coordinate)+k.y*(damping-joint.rate));
+    } else if (joint.ids.z == HINGE) {
+        torque += joint.axis*(k.z*error+k.w*(damping-joint.rate));
+    }
+    // A local implicit spring update uses a bound on endpoint mobility.
+    float linear = jointLinearMobility(joint.ids.x,joint.point)+jointLinearMobility(joint.ids.y,joint.point);
+    float angular = jointAngularMobility(joint.ids.x)+jointAngularMobility(joint.ids.y);
+    force /= 1+h*(k.y+h*k.x)*linear;
+    torque /= 1+h*(k.w+h*k.z)*angular;
+    if (joint.ids.z == SLIDER) force -= command*joint.axis;
+    if (joint.ids.z == HINGE) torque -= command*joint.axis;
+}
+
 void accumulateJoints() {
     if (pc.joints.y == 0) return;
     for (uint body = 0; body < pc.counts.y; ++body) {
@@ -190,42 +226,24 @@ void accumulateJoints() {
         state.values[bodyState(body)+3u] = vec4(0);
     }
     for (uint i = 0; i < pc.joints.y; ++i) {
-        JointPose joint = jointPose(i);
-        uint offset = pc.joints.x+9u*i;
-        vec4 k = modelFloat(offset+7u), limits = modelFloat(offset+8u);
-        float error = joint.coordinate-clamp(joint.coordinate,limits.x,limits.y);
-        float damping = error*joint.rate > 0 ? joint.rate : 0;
-        float command = 0;
-        if (joint.ids.w != NONE) {
-            float value = pc.joints.w == 0 ? state.values[motorState(joint.ids.w)].x :
-                                               motorCommands.values[env*pc.joints.z+joint.ids.w];
-            command = limits.z*(isnan(value) || isinf(value) ? 0 : clamp(value,-1,1));
-        }
-        vec3 force = k.x*joint.displacement+k.y*joint.relativeSpeed;
-        vec3 torque = k.z*joint.angularError+k.w*joint.relativeSpin;
-        if (joint.ids.z == SLIDER) {
-            force += joint.axis*(k.x*(error-joint.coordinate)+k.y*(damping-joint.rate));
-        } else if (joint.ids.z == HINGE) {
-            torque += joint.axis*(k.z*error+k.w*(damping-joint.rate));
-        }
-        // A local implicit spring update uses a bound on endpoint mobility.
-        float linear = jointLinearMobility(joint.ids.x,joint.point)+jointLinearMobility(joint.ids.y,joint.point);
-        float angular = jointAngularMobility(joint.ids.x)+jointAngularMobility(joint.ids.y);
-        force /= 1+h*(k.y+h*k.x)*linear;
-        torque /= 1+h*(k.w+h*k.z)*angular;
-        if (joint.ids.z == SLIDER) force -= command*joint.axis;
-        if (joint.ids.z == HINGE) torque -= command*joint.axis;
+        JointPose joint;
+        vec3 force, torque;
+        jointWrench(i,joint,force,torque);
         addJointWrench(joint.ids.x,joint.point,force,torque);
         addJointWrench(joint.ids.y,joint.point,-force,-torque);
     }
 }
 
 bool jointCollisionsDisabled(uint a, uint b) {
-    for (uint i = 0; i < pc.joints.y; ++i) {
-        uint offset = pc.joints.x+9u*i;
-        uvec2 ends = model.words[offset].xy;
-        if (((ends.x == a && ends.y == b) || (ends.x == b && ends.y == a)) && modelFloat(offset+8u).w == 0)
-            return true;
+    uint header = pc.joints.x + 9u * pc.joints.y;
+    uint lo = 0, hi = model.words[header].x;
+    uvec2 pair = uvec2(min(a,b), max(a,b));
+    while (lo < hi) {
+        uint mid = lo + (hi - lo) / 2u;
+        uvec2 other = model.words[header + 1u + mid].xy;
+        if (other == pair) return true;
+        if (other.x < pair.x || (other.x == pair.x && other.y < pair.y)) lo = mid + 1u;
+        else hi = mid;
     }
     return false;
 }
@@ -246,7 +264,37 @@ void resetWorld() {
         state.values[materialState(i)] = modelFloat(pc.extra.w+i);
     for (uint i = 0; i < pc.joints.z; ++i)
         state.values[motorState(i)] = vec4(0);
-    measureJoints();
+    measureJoints(0u,1u);
+}
+
+void predictRigid(uint i) {
+    uint b = bodyBase(i), s = bodyState(i), motion = model.words[b+7u].y;
+    vec3 p = center(i);
+    vec4 q = orientation(i);
+    vec3 v = state.values[s+4u].xyz, w = state.values[s+5u].xyz;
+    if (motion == KINEMATIC) {
+        state.values[s] = vec4(p - h*v,0);
+        state.values[s+1u] = normalize(product(increment(-h*w), q));
+    } else {
+        state.values[s] = vec4(p,0);
+        state.values[s+1u] = q;
+    }
+    if (motion == DYNAMIC) {
+        mat3 invI = inverseInertia(b);
+        if (pc.joints.y != 0) {
+            v += h * modelFloat(b).w * state.values[s+2u].xyz;
+            w += h * worldMatrix(q,invI) * state.values[s+3u].xyz;
+            state.values[s+5u] = vec4(w,0);
+        }
+        vec3 angularMomentum = worldMatrix(q, inverse(invI)) * w;
+        vec4 midpoint = normalize(product(increment(0.5 * h*w), q));
+        w = worldMatrix(midpoint, invI) * angularMomentum;
+        q = normalize(product(increment(h*w), q));
+        p += h * (v + h * pc.timing.xyz);
+        setCenter(i, p, q);
+    }
+    state.values[s+2u] = vec4(p,0);
+    state.values[s+3u] = q;
 }
 
 void predict() {
@@ -260,35 +308,18 @@ void predict() {
         state.values[s+1u] = vec4(p,0);
         setVertex(i, p);
     }
-    for (uint i = 0; i < pc.counts.y; ++i) {
-        uint b = bodyBase(i), s = bodyState(i), motion = model.words[b+7u].y;
-        vec3 p = center(i);
-        vec4 q = orientation(i);
-        vec3 v = state.values[s+4u].xyz, w = state.values[s+5u].xyz;
-        if (motion == KINEMATIC) {
-            state.values[s] = vec4(p - h*v,0);
-            state.values[s+1u] = normalize(product(increment(-h*w), q));
-        } else {
-            state.values[s] = vec4(p,0);
-            state.values[s+1u] = q;
-        }
-        if (motion == DYNAMIC) {
-            mat3 invI = inverseInertia(b);
-            if (pc.joints.y != 0) {
-                v += h * modelFloat(b).w * state.values[s+2u].xyz;
-                w += h * worldMatrix(q,invI) * state.values[s+3u].xyz;
-                state.values[s+5u] = vec4(w,0);
-            }
-            vec3 angularMomentum = worldMatrix(q, inverse(invI)) * w;
-            vec4 midpoint = normalize(product(increment(0.5 * h*w), q));
-            w = worldMatrix(midpoint, invI) * angularMomentum;
-            q = normalize(product(increment(h*w), q));
-            p += h * (v + h * pc.timing.xyz);
-            setCenter(i, p, q);
-        }
-        state.values[s+2u] = vec4(p,0);
-        state.values[s+3u] = q;
-    }
+    for (uint i = 0; i < pc.counts.y; ++i) predictRigid(i);
+}
+
+void finishRigid(uint i) {
+    uint b = bodyBase(i), s = bodyState(i);
+    if (model.words[b+7u].y != DYNAMIC) return;
+    vec4 q = orientation(i);
+    mat3 invI = inverseInertia(b);
+    vec3 L = worldMatrix(state.values[s+1u], inverse(invI)) * state.values[s+5u].xyz;
+    vec3 dw = rotationDelta(q, state.values[s+3u]) / h;
+    state.values[s+4u] = vec4((center(i)-state.values[s].xyz)/h, 0);
+    state.values[s+5u] = vec4(worldMatrix(q, invI)*L + dw, 0);
 }
 
 void finishStep() {
@@ -296,16 +327,7 @@ void finishStep() {
         uint s = vertexState(i);
         state.values[s+2u] = vec4((vertex(i)-state.values[s].xyz)/h, 0);
     }
-    for (uint i = 0; i < pc.counts.y; ++i) {
-        uint b = bodyBase(i), s = bodyState(i);
-        if (model.words[b+7u].y != DYNAMIC) continue;
-        vec4 q = orientation(i);
-        mat3 invI = inverseInertia(b);
-        vec3 L = worldMatrix(state.values[s+1u], inverse(invI)) * state.values[s+5u].xyz;
-        vec3 dw = rotationDelta(q, state.values[s+3u]) / h;
-        state.values[s+4u] = vec4((center(i)-state.values[s].xyz)/h, 0);
-        state.values[s+5u] = vec4(worldMatrix(q, invI)*L + dw, 0);
-    }
+    for (uint i = 0; i < pc.counts.y; ++i) finishRigid(i);
 }
 
 vec3 localPoint(uint i, vec3 p) { return rotate(conjugate(orientation(i)), p - origin(i)); }
@@ -368,11 +390,13 @@ float inverseMass(uvec4 ids, vec4 weights) {
 
 uvec4 rigidID(uint body) { return uvec4(body, NONE, NONE, 1); }
 
-Contact makeContact(uvec4 a, vec3 wa, uvec4 b, vec3 wb, vec3 normal, float margin, float friction) {
+const uint COLLISION = 0u, POINT_ATTACHMENT = 1u;
+
+Contact makeContact(uint kind, uvec4 a, vec3 wa, uvec4 b, vec3 wb, vec3 normal, float margin, float friction) {
     float mass = inverseMass(a,vec4(wa,0)) + inverseMass(b,vec4(wb,0));
     float stiffness = mass > 0 ? invH2 / mass : 0;
     return Contact(a,b,vec4(wa,0),vec4(wb,0),vec4(normal,margin),vec4(0),
-                   vec4(friction,stiffness,stiffness,0));
+                   vec3(friction,stiffness,stiffness),kind);
 }
 
 void appendContact(Contact c) {
@@ -459,7 +483,7 @@ void softRigid(uint face, uint rigid) {
     vec3 localNormal = normalize(sampleValue.yzw);
     vec3 witness = atTriangle(bary,a,b,c) - sampleValue.x * localNormal;
     vec3 n = rotate(orientation(rigid),localNormal);
-    appendContact(makeContact(uvec4(ids,0),bary,rigidID(rigid),witness,n,margin,
+    appendContact(makeContact(COLLISION,uvec4(ids,0),bary,rigidID(rigid),witness,n,margin,
                               pairFriction(surface.x,shapeFriction(rigid))));
 }
 
@@ -497,7 +521,7 @@ void rigidProbes(uint a, uint b, uint start, inout vec4 witnesses[8]) {
                 vec3 normal = normalize(query.yzw);
                 vec3 n = rotate(orientation(b),normal);
                 vec3 point = origin(a)-radius*n;
-                Contact c = makeContact(rigidID(a),localPoint(a,point),rigidID(b),centerLocal-query.x*normal,
+                Contact c = makeContact(COLLISION,rigidID(a),localPoint(a,point),rigidID(b),centerLocal-query.x*normal,
                                         n,margin,friction);
                 keepRigidContact(c,point-0.5*gap*n,gap,start,witnesses);
             }
@@ -510,7 +534,7 @@ void rigidProbes(uint a, uint b, uint start, inout vec4 witnesses[8]) {
         vec4 query = distanceAt(b,p);
         if (query.x > margin || dot(query.yzw,query.yzw) < 1e-12) continue;
         vec3 normal = normalize(query.yzw), n = rotate(orientation(b),normal);
-        Contact c = makeContact(rigidID(a),local,rigidID(b),p-query.x*normal,n,margin,friction);
+        Contact c = makeContact(COLLISION,rigidID(a),local,rigidID(b),p-query.x*normal,n,margin,friction);
         keepRigidContact(c,point-0.5*query.x*n,query.x,start,witnesses);
     }
 }
@@ -657,7 +681,7 @@ void generateContacts(uvec4 trees) {
     for (uint i = 0; i < pc.extra.z && !overflow; ++i) {
         uint j = pc.extra.y+2u*i;
         uvec4 pair = model.words[j];
-        appendContact(makeContact(uvec4(pair.x,NONE,NONE,0),vec3(1,0,0),
+        appendContact(makeContact(POINT_ATTACHMENT,uvec4(pair.x,NONE,NONE,0),vec3(1,0,0),
             rigidID(pair.y),modelFloat(j+1u).xyz,vec3(0),0,0));
     }
     if (trees.y != 0 && !overflow) refitBounds(trees);
@@ -718,7 +742,7 @@ Linearization evaluateContact(Contact c) {
     vec3 displacement = endpoint(c.a,c.wa,false)-endpoint(c.b,c.wb,false);
     float k = c.properties.y;
     vec3 n = c.plane.xyz;
-    if (dot(n,n) == 0)
+    if (c.kind == POINT_ATTACHMENT)
         return Linearization(c.multiplier.xyz-k*displacement,k*IDENTITY,length(displacement));
     float gap = dot(displacement,n)-c.plane.w;
     float pressure = max(0,dot(c.multiplier.xyz,n)-k*gap);
@@ -861,16 +885,18 @@ void solveRigid(uint index) {
     setCenter(index,p-fraction*(translation-coupling*spin), normalize(product(increment(-fraction*spin),q)));
 }
 
+void updateMultiplier(uint i) {
+    uint j = contactBase+i;
+    Contact c = contacts.values[j];
+    Linearization term = evaluateContact(c);
+    contacts.values[j].multiplier = vec4(term.force,0);
+    // Increase the penalty on unresolved constraints while retaining the dual force estimate.
+    if (term.error > 1e-5)
+        contacts.values[j].properties.y = min(1.5*c.properties.y,64*c.properties.z);
+}
+
 void updateMultipliers() {
-    for (uint i = 0; i < contactCount; ++i) {
-        uint j = contactBase+i;
-        Contact c = contacts.values[j];
-        Linearization term = evaluateContact(c);
-        contacts.values[j].multiplier = vec4(term.force,0);
-        // Increase the penalty on unresolved constraints while retaining the dual force estimate.
-        if (term.error > 1e-5)
-            contacts.values[j].properties.y = min(1.5*c.properties.y,64*c.properties.z);
-    }
+    for (uint i = 0; i < contactCount; ++i) updateMultiplier(i);
 }
 
 uint forceIndex(uint body) { return 3u*(env*max(1u,pc.counts.y)+body); }
@@ -883,11 +909,14 @@ void addContactForce(uvec4 ids, vec3 force) {
     contactForces.values[start+2] += force.z;
 }
 
+vec3 reportedForce(Contact c) {
+    return c.kind == COLLISION ? c.multiplier.xyz / float(pc.steps.y) : vec3(0);
+}
+
 void measureContacts() {
     for (uint i = 0; i < contactCount; ++i) {
         Contact c = contacts.values[contactBase+i];
-        if (dot(c.plane.xyz,c.plane.xyz) == 0) continue;
-        vec3 force = c.multiplier.xyz/float(pc.steps.y);
+        vec3 force = reportedForce(c);
         addContactForce(c.a,force);
         addContactForce(c.b,-force);
     }
@@ -926,20 +955,41 @@ void checkpoint(bool restore) {
     }
 }
 
+#ifdef COOPERATIVE_RIGID
+#include "physics_rigid.glsl"
+#else
+// One independent environment per invocation.
+const uint lanesPerWorld = 1u;
+void exchange() {}
+void schedulePredict(uint lane) { predict(); }
+void scheduleContacts(uint lane, uvec4 trees) { generateContacts(trees); }
+void scheduleBlocks(uint lane) { if (contactCount != 0) indexContacts(); }
+void scheduleIteration(uint lane) {
+    for (uint i = 0; i < pc.counts.x; ++i) solveVertex(i);
+    for (uint i = 0; i < pc.counts.y; ++i) solveRigid(i);
+    updateMultipliers();
+}
+void scheduleFinish(uint lane) { measureContacts(); finishStep(); }
+#endif
+
 void main() {
     uint group = gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x;
-    uint i = group * gl_WorkGroupSize.x + gl_LocalInvocationID.x;
-    if (i >= pc.batch.w) return;
-    if (pc.search.w == 1u) {
-        collisionScratch.words[1] = 0;
-        return;
-    }
-    env = pc.batch.z+i;
+    uint invocation = group * gl_WorkGroupSize.x + gl_LocalInvocationIndex;
+    uint world = invocation / lanesPerWorld, lane = invocation % lanesPerWorld;
+    if (world >= pc.batch.w) return;
+    env = pc.batch.z + world;
     scratchBase = env*pc.batch.y;
     contactBase = env*pc.counts.w;
     boundsBase = 2u+env*pc.search.y;
+    if (pc.search.w == 1u) {
+        if (lane == 0) {
+            if (env == 0) collisionScratch.words[1] = 0;
+            if (collisionScratch.words[0] == 0) checkpoint(false);
+        }
+        return;
+    }
     if (pc.search.w == 2u) {
-        if (collisionScratch.words[1] != 0) {
+        if (lane == 0 && collisionScratch.words[1] != 0) {
             checkpoint(true);
             collisionStats.values[env].w = 1;
             if (env == 0) collisionScratch.words[0] = 1;
@@ -947,18 +997,20 @@ void main() {
         return;
     }
     if (pc.steps.y != 0 && pc.search.z != 0 && collisionScratch.words[0] != 0) return;
-    collisionStats.values[env] = uvec4(0);
-    if (pc.steps.y != 0 && pc.search.z != 0) checkpoint(false);
-    uint forceStart = forceIndex(0);
-    for (uint j = 0; j < 3u*max(1u,pc.counts.y); ++j)
-        contactForces.values[forceStart+j] = 0;
+    if (lane == 0) collisionStats.values[env] = uvec4(0);
+    for (uint i = lane; i < max(1u,pc.counts.y); i += lanesPerWorld) {
+        uint start = forceIndex(i);
+        for (uint j = 0; j < 3; ++j) contactForces.values[start+j] = 0;
+    }
     if (pc.steps.y == 0) {
-        if (pc.batch.z == 0 && pc.batch.w == pc.batch.x) {
-            if (env == 0) collisionScratch.words[0] = 0;
-        } else {
-            collisionStats.values[env].w = collisionScratch.words[0];
+        if (lane == 0) {
+            if (pc.batch.z == 0 && pc.batch.w == pc.batch.x) {
+                if (env == 0) collisionScratch.words[0] = 0;
+            } else {
+                collisionStats.values[env].w = collisionScratch.words[0];
+            }
+            resetWorld();
         }
-        resetWorld();
         return;
     }
     h = pc.timing.w;
@@ -967,22 +1019,19 @@ void main() {
     listBase = boundsBase+6u*trees.y;
     referencesBase = listBase+pc.counts.x+pc.counts.y+1u;
     for (uint substep = 0; substep < pc.steps.y; ++substep) {
-        predict();
-        generateContacts(trees);
-        collisionStats.values[env].xy = max(collisionStats.values[env].xy,uvec2(candidateCount,contactCount));
-        if (overflow) {
-            collisionStats.values[env].z = 1;
-            atomicOr(collisionScratch.words[1],1u);
-            return;
+        schedulePredict(lane);
+        scheduleContacts(lane,trees);
+        if (lane == 0) {
+            collisionStats.values[env].xy = max(collisionStats.values[env].xy,uvec2(candidateCount,contactCount));
+            if (overflow) {
+                collisionStats.values[env].z = 1;
+                atomicOr(collisionScratch.words[1],1u);
+            }
         }
-        if (contactCount != 0) indexContacts();
-        for (uint iteration = 0; iteration < pc.steps.x; ++iteration) {
-            for (uint vertexID = 0; vertexID < pc.counts.x; ++vertexID) solveVertex(vertexID);
-            for (uint body = 0; body < pc.counts.y; ++body) solveRigid(body);
-            updateMultipliers();
-        }
-        measureContacts();
-        finishStep();
+        if (overflow) return;
+        scheduleBlocks(lane);
+        for (uint iteration = 0; iteration < pc.steps.x; ++iteration) scheduleIteration(lane);
+        scheduleFinish(lane);
     }
-    measureJoints();
+    measureJoints(lane,lanesPerWorld);
 }
