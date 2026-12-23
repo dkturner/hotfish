@@ -1090,6 +1090,7 @@ struct Hit {
     Box box, clip;
     float radius;
     CornerShape cornerShape;
+    bool pointerEvents;
     std::vector<float> caretColumns;
     std::vector<CaretRow> rows;
     std::optional<detail::MarkdownOffsets> markdown;
@@ -1120,7 +1121,7 @@ using HoverPath = std::vector<std::uint64_t>;
 
 const Hit* findHit(const std::vector<Hit>& hits, Vec point, auto accepts) {
     auto hit = std::find_if(hits.rbegin(), hits.rend(), [&](const Hit& hit) {
-        return hit.contains(point) && accepts(hit);
+        return hit.pointerEvents && hit.contains(point) && accepts(hit);
     });
     return hit == hits.rend() ? nullptr : &*hit;
 }
@@ -2229,6 +2230,7 @@ private:
     const Transitions& previous;
     VisibilityTransition::Time now;
     bool interactive = true;
+    bool pointerEvents = true;
     const std::vector<StyleRule>* stylesheet;
     State state{};
 
@@ -2266,11 +2268,13 @@ private:
         const Vec offset{x, y};
         const auto parentOpacity = std::exchange(mesh.opacity, mesh.opacity * value->opacity);
         const auto parentInteractive = std::exchange(interactive, interactive && visible);
+        const bool parentPointerEvents = std::exchange(pointerEvents, style.pointerEvents.value_or(true));
         const Box area{box.start + offset, box.end + offset};
         if constexpr (std::same_as<T, Button> || std::same_as<T, Checkbox>)
             paint(node, area, std::move(style), control);
         else
             paint(node, area, std::move(style));
+        pointerEvents = parentPointerEvents;
         interactive = parentInteractive;
         mesh.opacity = parentOpacity;
     }
@@ -2425,7 +2429,7 @@ private:
     std::size_t hit(Box bounds, float radius = 0, std::optional<CornerShape> cornerShape = {}) {
         if (!interactive)
             return noParent;
-        hits.push_back({current->id, state.parent, bounds, state.clip, radius, cornerShape.value_or(CornerShape::round)});
+        hits.push_back({current->id, state.parent, bounds, state.clip, radius, cornerShape.value_or(CornerShape::round), pointerEvents});
         return hits.size() - 1;
     }
 };

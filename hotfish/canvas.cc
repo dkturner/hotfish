@@ -348,6 +348,10 @@ void declaration(Style& style, std::string_view name, std::string_view value,
         if (nextWord(value) != "solid")
             fail(source, "only solid borders are supported");
         style.border = Border{width, color(trim(value), source)};
+    } else if (name == "pointer-events") {
+        if (value == "auto") style.pointerEvents = true;
+        else if (value == "none") style.pointerEvents = false;
+        else fail(source, "pointer-events must be auto or none");
     } else if (name == "text-wrap") {
         if (value == "wrap") style.textWrap = TextWrap::wrap;
         else if (value == "nowrap") style.textWrap = TextWrap::nowrap;

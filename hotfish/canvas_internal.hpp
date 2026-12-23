@@ -50,6 +50,7 @@ inline void overlayStyle(Style& base, const Style& rule) {
     if (rule.fontSize) base.fontSize = rule.fontSize;
     if (rule.letterSpacing) base.letterSpacing = rule.letterSpacing;
     if (!rule.fontFamilies.empty()) base.fontFamilies = rule.fontFamilies;
+    if (rule.pointerEvents) base.pointerEvents = rule.pointerEvents;
     if (rule.textWrap) base.textWrap = rule.textWrap;
     if (rule.verticalAlignment) base.verticalAlignment = rule.verticalAlignment;
     if (rule.textAlign) base.textAlign = rule.textAlign;
@@ -67,6 +68,7 @@ inline Style inheritedStyle(const Style& inherited) {
     result.fontSize = inherited.fontSize;
     result.letterSpacing = inherited.letterSpacing;
     result.fontFamilies = inherited.fontFamilies;
+    result.pointerEvents = inherited.pointerEvents;
     result.textWrap = inherited.textWrap;
     result.textAlign = inherited.textAlign;
     return result;

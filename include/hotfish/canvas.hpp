@@ -105,6 +105,7 @@ struct Style {
     std::optional<CornerShape> cornerShape; ///< Rectangle corner shape. Defaults to round.
     std::optional<TextWrap> textWrap; ///< Inherited soft wrapping mode for text. Defaults to nowrap.
     std::optional<VerticalAlignment> verticalAlignment; ///< Vertical placement of text. Defaults to center.
+    std::optional<bool> pointerEvents; ///< Inherited pointer targeting (auto or none). Defaults to auto.
     bool hasBackground() const { return background || backgroundGradient || radialGradient; }
 
     /// Parse a list of CSS declarations for one element. Use source for diagnostics.
