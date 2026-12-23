@@ -89,7 +89,7 @@ HOTFISH_PUBLIC tensor::Expr elasticEnergyDensity(const tensor::Expr& strain, con
 
 /// Settings for the block descent solve and augmented-Lagrangian constraints.
 struct AVBD {
-    uint32_t iterations = 8;
+    uint32_t iterations = 8; ///< Maximum block sweeps per substep.
     uint32_t contactCapacity = 0; ///< Initial contact slots per environment. Zero sizes from the model.
     bool broadPhase = true; ///< Use bounding-volume hierarchies to cull collision pairs in larger scenes.
 };
@@ -303,6 +303,9 @@ public:
     HOTFISH_PUBLIC const tensor::Tensor& contactForceTensor() const;
     /// Packed uint32 (batch, 4) peak candidate pairs, peak stored contacts, local overflow, and batch rollback.
     HOTFISH_PUBLIC const tensor::Tensor& collisionStatsTensor() const;
+    /// Packed uint32 (batch, 2) prediction-only substeps and total block sweeps in the last step.
+    /// Counters are zero after reset or rollback. The sweep count saturates at UINT32_MAX.
+    HOTFISH_PUBLIC const tensor::Tensor& solverStatsTensor() const;
     /// Current contact slot count per environment.
     HOTFISH_PUBLIC uint32_t contactCapacity() const;
     /// Increase contact storage up to the model's worst case without resetting the world.

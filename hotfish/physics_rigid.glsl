@@ -2,7 +2,7 @@
 const uint lanesPerWorld = 32u;
 shared vec3 jointForce[64], parentTorque[64], childTorque[64];
 shared uint produced[32], candidates[32], groupOf[32], groups;
-shared uint manifoldSize, failed;
+shared uint manifoldSize, failed, lastChangedSweep;
 
 void exchange() {
     groupMemoryBarrier();
@@ -76,16 +76,15 @@ void scheduleContacts(uint lane, uvec4 trees) {
 // Independent bodies share a wave, preserving every Gauss-Seidel dependency.
 void scheduleRigidBodies() {
     groups = 1;
-    if (contactCount != 0) indexContacts();
+    lastChangedSweep = 0;
+    indexContacts();
     for (uint body = 0; body < pc.counts.y; ++body) {
         uint wave = 0;
-        if (contactCount != 0) {
-            uint first = collisionScratch.words[listBase+body], end = collisionScratch.words[listBase+body+1];
-            for (uint i = first; i < end; ++i) {
-                Contact c = contacts.values[collisionScratch.words[referencesBase+i]];
-                uint other = c.a.x == body ? c.b.x : c.a.x;
-                if (other < body && modelFloat(bodyBase(other)).w > 0) wave = max(wave,1u+groupOf[other]);
-            }
+        uvec2 range = blockContacts(body);
+        for (uint i = range.x; i < range.y; ++i) {
+            Contact c = contacts.values[collisionScratch.words[referencesBase+i]];
+            uint other = c.a.x == body ? c.b.x : c.a.x;
+            if (other < body && modelFloat(bodyBase(other)).w > 0) wave = max(wave,1u+groupOf[other]);
         }
         groupOf[body] = wave;
         groups = max(groups,wave+1u);
@@ -112,13 +111,17 @@ void scheduleBlocks(uint lane) {
     exchange();
 }
 
-void scheduleIteration(uint lane) {
+bool scheduleIteration(uint lane, uint iteration) {
+    bool changed = false;
     for (uint wave = 0; wave < groups; ++wave) {
-        if (lane < pc.counts.y && groupOf[lane] == wave) solveRigid(lane);
+        if (lane < pc.counts.y && groupOf[lane] == wave) changed = solveRigid(lane);
         exchange();
     }
-    for (uint i = lane; i < contactCount; i += lanesPerWorld) updateMultiplier(i);
+    for (uint i = lane; i < contactCount; i += lanesPerWorld) changed = updateMultiplier(i) || changed;
+    // Tag this sweep so all lanes decide together, without resetting a flag each iteration.
+    if (changed) atomicExchange(lastChangedSweep,iteration+1u);
     exchange();
+    return lastChangedSweep == iteration+1u;
 }
 
 void scheduleFinish(uint lane) {

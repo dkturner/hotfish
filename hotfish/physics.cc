@@ -163,7 +163,7 @@ static_assert(sizeof(glm::vec4) == 16);
 
 class RepeatedStep {
 public:
-    std::array<ComputeBinding, 11> bindings;
+    std::array<ComputeBinding, 12> bindings;
     ComputePipeline* pipeline;
     std::array<ComputeBinding, 6> targetBindings{};
     std::array<Index, 6> targetParameters{};
@@ -796,7 +796,7 @@ struct World::Impl {
     RepeatedStep solver{};
     bool cooperativeRigid = false;
     std::unique_ptr<ResourceGroup> collisionStorage;
-    std::unique_ptr<tensor::Tensor> positions, poses, jointReadings, contactForces, collisionStats;
+    std::unique_ptr<tensor::Tensor> positions, poses, jointReadings, contactForces, collisionStats, solverStats;
     std::vector<SoftRange> soft;
     std::vector<Motion> motions;
     std::vector<RigidBody> kinematics;
@@ -853,8 +853,11 @@ struct World::Impl {
             faces.push_back(pack(face.friction, face.margin, 0, 0));
         }
         std::vector<Word> adjacency;
+        bool hasMovableElasticVertex = false;
         for (Index v = 0; v < incidence.size(); ++v) {
             vertices[2 * v + 1] = {indexOf(adjacency.size()), indexOf(incidence[v].size()), 0, 0};
+            if (!incidence[v].empty() && topology.vertices[v].inverseMass > 0)
+                hasMovableElasticVertex = true;
             for (Index id : incidence[v])
                 adjacency.push_back({id, 0, 0, 0});
         }
@@ -992,7 +995,8 @@ struct World::Impl {
         append(trees);
         parameters = {{vertexCount, bodyCount, faceCount, 0}, {eo, fo, ro, so},
                       {ao, jo, attachmentCount, mo}, {batch, stride, 0, batch},
-                      {settings.iterations, 0, indexOf(soft.size()), 0}, {model.gravity[0], model.gravity[1], model.gravity[2], 0},
+                      {settings.iterations, 0, indexOf(soft.size()), Index(hasMovableElasticVertex)},
+                      {model.gravity[0], model.gravity[1], model.gravity[2], 0},
                       {rjo, jointCount, model.motors, 0}, {searchTable, 0, 0, 0}};
         const auto flags = Flag::Storage | (cudaShared ? Flag::CudaShared : Flag::Shared);
         positions = std::make_unique<tensor::Tensor>(*resources, tensor::Shape{batch, std::max(1u, vertexCount), 3},
@@ -1002,6 +1006,8 @@ struct World::Impl {
         contactForces = std::make_unique<tensor::Tensor>(*resources, tensor::Shape{batch, std::max(1u, bodyCount), 3}, flags);
         collisionStats = std::make_unique<tensor::Tensor>(*resources, tensor::Shape{batch, 4},
                                                          Flag::Storage | Flag::Shared, DType::uint32);
+        solverStats = std::make_unique<tensor::Tensor>(*resources, tensor::Shape{batch, 2},
+                                                      Flag::Storage | Flag::Shared, DType::uint32);
         const size_t stateBytes = std::size_t(stride) * batch * sizeof(glm::vec4);
         state = resources->allocateBuffer(stateBytes, Flag::Storage | Flag::Shared);
         solver.bindings = {ComputeBinding{positions->view().region(), ComputeAccess::readWrite},
@@ -1012,7 +1018,8 @@ struct World::Impl {
                            {},
                            ComputeBinding{jointReadings->view().region(), ComputeAccess::write},
                            ComputeBinding{contactForces->view().region(), ComputeAccess::readWrite},
-                           {}, {}, ComputeBinding{collisionStats->view().region(), ComputeAccess::readWrite}};
+                           {}, {}, ComputeBinding{collisionStats->view().region(), ComputeAccess::readWrite},
+                           ComputeBinding{solverStats->view().region(), ComputeAccess::write}};
         // Unused optional inputs still need valid Vulkan descriptor bindings.
         solver.bindings[8] = {BufferRegion{solver.bindings[3].region.buffer, 0, sizeof(Word)}, ComputeAccess::read};
         if (!kinematics.empty()) {
@@ -1432,6 +1439,7 @@ const tensor::Tensor& World::poseTensor() const { return *impl->poses; }
 const tensor::Tensor& World::jointTensor() const { return *impl->jointReadings; }
 const tensor::Tensor& World::contactForceTensor() const { return *impl->contactForces; }
 const tensor::Tensor& World::collisionStatsTensor() const { return *impl->collisionStats; }
+const tensor::Tensor& World::solverStatsTensor() const { return *impl->solverStats; }
 uint32_t World::contactCapacity() const {
     std::lock_guard lock(impl->submissionMutex);
     return impl->parameters.counts[3];

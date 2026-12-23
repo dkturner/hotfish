@@ -114,10 +114,30 @@ when compiling and follow the Tensor external-access rules for PyTorch
 and DLPack. Render and step with the graphics device that compiled the
 world. A compute-only device is sufficient for headless simulation.
 
-The solver runs independent environments in parallel. A small, rigid-only
-single world can also distribute independent body updates within a workgroup.
-Both schedules preserve the dependencies of the block sweep. It solves
-discrete rigid–rigid and rigid–deformable contacts and point attachments.
+The world selects the work for each environment on the GPU at every
+substep. It first predicts motion under gravity, joints and motors, then
+detects contacts at the predicted poses. A rigid body in free flight
+accepts that prediction. A body in contact or attached to a deformable
+receives an AVBD correction. Movable deformable vertices with incident
+elastic elements continue to solve for strain in free flight.
+
+For a rigid correction, the solver computes the translation first. If
+that also balances the angular equation, it can use the translation
+directly. Otherwise it solves for coupled translation and rotation.
+Sweeps stop when one whole sweep leaves every updated pose, vertex,
+constraint multiplier and penalty unchanged. `AVBD(iterations=8)` sets
+the maximum number of sweeps per substep.
+
+After a step, each row of `world.solver_stats_tensor` gives the number of
+substeps completed by prediction alone followed by the total number of
+block sweeps. Both counts use `uint32`. A ball that hits the floor on
+the second of four substeps can report one prediction-only substep and
+sweeps for the three in contact. Reset clears the selected rows. A
+rolled-back step reports zero completed work for the entire batch.
+
+Independent environments run in parallel. A small, rigid-only single
+world can also distribute independent body updates within a workgroup.
+Both schedules preserve the dependencies of the block sweep.
 Rigid contact uses analytic fields for primitives and sampled fields
 for complex shapes. Use smaller substeps for fast or thin bodies.
 Each rigid body and deformable vertex visits its own contacts in the solve.

@@ -32,12 +32,13 @@ layout(std430, binding = 7) WORLD_STORAGE buffer ContactForces { float values[];
 layout(std430, binding = 8) readonly buffer MotorCommands { float values[]; } motorCommands;
 layout(std430, binding = 9) WORLD_STORAGE buffer CollisionScratch { uint words[]; } collisionScratch;
 layout(std430, binding = 10) buffer CollisionStats { uvec4 values[]; } collisionStats;
+layout(std430, binding = 11) writeonly buffer SolverStats { uvec2 values[]; } solverStats;
 layout(push_constant) uniform Parameters {
     uvec4 counts; // Vertices, rigid bodies, faces, contact capacity.
     uvec4 offsets; // Elements, faces, rigid definitions, rigid surface samples.
     uvec4 extra; // Element incidence, attachments, attachment count, materials.
     uvec4 batch; // Batch size, scratch stride, first environment, environment count.
-    uvec4 steps; // Iterations, substeps, number of materials, unused.
+    uvec4 steps; // Iteration limit, substeps, number of materials, has movable elastic vertices.
     vec4 timing; // Gravity and substep duration.
     uvec4 joints; // Joint definitions, joint count, motor count, use input tensor.
     uvec4 search; // Topology table, scratch words per world, checkpoint offset, dispatch mode.
@@ -818,29 +819,36 @@ void elasticBlock(uint element, uint index, inout vec3 gradient, inout mat3 hess
                          +(coeff.x+coeff.y)*outerProduct(Fg,Fg));
 }
 
-void solveVertex(uint index) {
+uvec2 blockContacts(uint block) {
+    if (contactCount == 0) return uvec2(0);
+    return uvec2(collisionScratch.words[listBase+block],collisionScratch.words[listBase+block+1u]);
+}
+
+bool solveVertex(uint index) {
     float inverseMassValue = modelFloat(2u*index).w;
-    if (inverseMassValue == 0) return;
+    if (inverseMassValue == 0) return false;
+    uvec4 star = model.words[2u*index+1u];
+    uvec2 range = blockContacts(index);
+    if (star.y == 0 && range.x == range.y) return false;
     vec3 x = vertex(index);
     float inertia = invH2/inverseMassValue;
     vec3 gradient = inertia*(x-state.values[vertexState(index)+1u].xyz);
     mat3 H = inertia*IDENTITY;
-    uvec4 star = model.words[2u*index+1u];
     for (uint j = 0; j < star.y; ++j)
         elasticBlock(model.words[pc.extra.x+star.x+j].x,index,gradient,H);
-    if (contactCount != 0) {
-        uint first = collisionScratch.words[listBase+index], end = collisionScratch.words[listBase+index+1];
-        for (uint i = first; i < end; ++i) {
-            Contact c = contacts.values[contactBase+collisionScratch.words[referencesBase+i]];
-            float weight = weightFor(c.a,c.wa,index)-weightFor(c.b,c.wb,index);
-            if (weight == 0) continue;
-            Linearization term = evaluateContact(c);
-            gradient -= weight*term.force;
-            H += weight*weight*term.hessian;
-        }
+    for (uint i = range.x; i < range.y; ++i) {
+        Contact c = contacts.values[contactBase+collisionScratch.words[referencesBase+i]];
+        float weight = weightFor(c.a,c.wa,index)-weightFor(c.b,c.wb,index);
+        if (weight == 0) continue;
+        Linearization term = evaluateContact(c);
+        gradient -= weight*term.force;
+        H += weight*weight*term.hessian;
     }
     // Inversion at a normalized scale avoids overflow in the determinant.
-    setVertex(index, x - inverse(H / inertia)*(gradient / inertia));
+    vec3 next = x - inverse(H / inertia)*(gradient / inertia);
+    if (all(equal(next,x))) return false;
+    setVertex(index,next);
+    return true;
 }
 
 void rigidContact(uint index, uvec4 ids, vec4 w, float sign, Linearization term,
@@ -855,48 +863,56 @@ void rigidContact(uint index, uvec4 ids, vec4 w, float sign, Linearization term,
     C += transpose(J)*term.hessian*J;
 }
 
-void solveRigid(uint index) {
+bool solveRigid(uint index) {
     uint b = bodyBase(index), s = bodyState(index);
     float invMass = modelFloat(b).w;
-    if (invMass == 0) return;
-    vec3 p = center(index);
+    if (invMass == 0) return false;
+    uvec2 range = blockContacts(pc.counts.x+index);
+    if (range.x == range.y) return false; // Prediction is the unconstrained solution.
+    vec3 oldOrigin = origin(index), localCenter = modelFloat(b+3u).xyz;
     vec4 q = orientation(index);
+    vec3 p = oldOrigin+rotate(q,localCenter);
     float inertia = invH2/invMass;
     mat3 A = inertia*IDENTITY, B = mat3(0);
     mat3 C = invH2*worldMatrix(state.values[s+3u],inverse(inverseInertia(b)));
     vec3 linear = inertia*(p-state.values[s+2u].xyz);
     vec3 angular = C*rotationDelta(q,state.values[s+3u]);
-    if (contactCount != 0) {
-        uint block = pc.counts.x+index;
-        uint first = collisionScratch.words[listBase+block], end = collisionScratch.words[listBase+block+1];
-        for (uint i = first; i < end; ++i) {
-            Contact c = contacts.values[contactBase+collisionScratch.words[referencesBase+i]];
-            Linearization term = evaluateContact(c);
-            rigidContact(index,c.a,c.wa,1,term,linear,angular,A,B,C);
-            rigidContact(index,c.b,c.wb,-1,term,linear,angular,A,B,C);
-        }
+    for (uint i = range.x; i < range.y; ++i) {
+        Contact c = contacts.values[contactBase+collisionScratch.words[referencesBase+i]];
+        Linearization term = evaluateContact(c);
+        rigidContact(index,c.a,c.wa,1,term,linear,angular,A,B,C);
+        rigidContact(index,c.b,c.wb,-1,term,linear,angular,A,B,C);
     }
-    mat3 coupling = inverse(A/inertia)*(B/inertia);
-    vec3 translation = inverse(A/inertia)*(linear/inertia);
-    mat3 schur = C-transpose(B)*coupling;
-    float scale = max(schur[0][0],max(schur[1][1],schur[2][2]));
-    vec3 spin = inverse(schur/scale)*((angular-transpose(B)*translation)/scale);
-    float fraction = 1.0/max(1.0,length(spin)/0.35);
-    setCenter(index,p-fraction*(translation-coupling*spin), normalize(product(increment(-fraction*spin),q)));
+    mat3 inverseA = inverse(A/inertia);
+    vec3 translation = inverseA*(linear/inertia);
+    vec3 angularRhs = angular-transpose(B)*translation;
+    vec3 nextOrigin = oldOrigin-translation;
+    vec4 nextQ = q;
+    // Zero reduced torque makes translation the exact solution of the full block.
+    if (any(notEqual(angularRhs,vec3(0)))) {
+        mat3 coupling = inverseA*(B/inertia);
+        mat3 schur = C-transpose(B)*coupling;
+        float scale = max(schur[0][0],max(schur[1][1],schur[2][2]));
+        vec3 spin = inverse(schur/scale)*(angularRhs/scale);
+        float fraction = 1.0/max(1.0,length(spin)/0.35);
+        nextQ = normalize(product(increment(-fraction*spin),q));
+        nextOrigin = p-fraction*(translation-coupling*spin)-rotate(nextQ,localCenter);
+    }
+    if (all(equal(nextOrigin,oldOrigin)) && all(equal(nextQ,q))) return false;
+    setPose(index,nextOrigin,nextQ);
+    return true;
 }
 
-void updateMultiplier(uint i) {
+bool updateMultiplier(uint i) {
     uint j = contactBase+i;
     Contact c = contacts.values[j];
     Linearization term = evaluateContact(c);
-    contacts.values[j].multiplier = vec4(term.force,0);
     // Increase the penalty on unresolved constraints while retaining the dual force estimate.
-    if (term.error > 1e-5)
-        contacts.values[j].properties.y = min(1.5*c.properties.y,64*c.properties.z);
-}
-
-void updateMultipliers() {
-    for (uint i = 0; i < contactCount; ++i) updateMultiplier(i);
+    float penalty = term.error > 1e-5 ? min(1.5*c.properties.y,64*c.properties.z) : c.properties.y;
+    if (all(equal(term.force,c.multiplier.xyz)) && penalty == c.properties.y) return false;
+    contacts.values[j].multiplier = vec4(term.force,0);
+    contacts.values[j].properties.y = penalty;
+    return true;
 }
 
 uint forceIndex(uint body) { return 3u*(env*max(1u,pc.counts.y)+body); }
@@ -964,10 +980,14 @@ void exchange() {}
 void schedulePredict(uint lane) { predict(); }
 void scheduleContacts(uint lane, uvec4 trees) { generateContacts(trees); }
 void scheduleBlocks(uint lane) { if (contactCount != 0) indexContacts(); }
-void scheduleIteration(uint lane) {
-    for (uint i = 0; i < pc.counts.x; ++i) solveVertex(i);
-    for (uint i = 0; i < pc.counts.y; ++i) solveRigid(i);
-    updateMultipliers();
+bool scheduleIteration(uint lane, uint iteration) {
+    bool changed = false;
+    for (uint i = 0; i < pc.counts.x; ++i) changed = solveVertex(i) || changed;
+    if (contactCount != 0) {
+        for (uint i = 0; i < pc.counts.y; ++i) changed = solveRigid(i) || changed;
+        for (uint i = 0; i < contactCount; ++i) changed = updateMultiplier(i) || changed;
+    }
+    return changed;
 }
 void scheduleFinish(uint lane) { measureContacts(); finishStep(); }
 #endif
@@ -992,6 +1012,7 @@ void main() {
         if (lane == 0 && collisionScratch.words[1] != 0) {
             checkpoint(true);
             collisionStats.values[env].w = 1;
+            solverStats.values[env] = uvec2(0);
             if (env == 0) collisionScratch.words[0] = 1;
         }
         return;
@@ -1010,6 +1031,7 @@ void main() {
                 collisionStats.values[env].w = collisionScratch.words[0];
             }
             resetWorld();
+            solverStats.values[env] = uvec2(0);
         }
         return;
     }
@@ -1018,6 +1040,7 @@ void main() {
     uvec4 trees = model.words[pc.search.x];
     listBase = boundsBase+6u*trees.y;
     referencesBase = listBase+pc.counts.x+pc.counts.y+1u;
+    uvec2 work = uvec2(0);
     for (uint substep = 0; substep < pc.steps.y; ++substep) {
         schedulePredict(lane);
         scheduleContacts(lane,trees);
@@ -1029,9 +1052,17 @@ void main() {
             }
         }
         if (overflow) return;
-        scheduleBlocks(lane);
-        for (uint iteration = 0; iteration < pc.steps.x; ++iteration) scheduleIteration(lane);
+        if (contactCount == 0 && pc.steps.w == 0) {
+            ++work.x;
+        } else {
+            scheduleBlocks(lane);
+            for (uint iteration = 0; iteration < pc.steps.x; ++iteration) {
+                work.y += uint(work.y != NONE);
+                if (!scheduleIteration(lane,iteration)) break;
+            }
+        }
         scheduleFinish(lane);
     }
     measureJoints(lane,lanesPerWorld);
+    if (lane == 0) solverStats.values[env] = work;
 }

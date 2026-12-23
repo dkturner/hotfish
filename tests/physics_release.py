@@ -7,7 +7,7 @@ import argparse
 from contextlib import nullcontext
 from math import hypot, isclose, isfinite
 from pathlib import Path
-from struct import pack, unpack
+from struct import iter_unpack, pack, unpack
 import sys
 
 from hotfish import direct, geom, physics, tensor
@@ -28,6 +28,11 @@ def collision_rows(world):
     data = view.buffer.get_data(view.offset, view.byte_size)
     values = unpack(f"={len(data) // 4}I", data)
     return list(zip(values[::4], values[1::4], values[2::4], values[3::4]))
+
+
+def solver_rows(world):
+    view = world.solver_stats_tensor.view
+    return list(iter_unpack("=2I", view.buffer.get_data(view.offset, view.byte_size)))
 
 
 def world_snapshot(world):
@@ -116,6 +121,7 @@ def check_collision_overflow(device):
     stats = collision_rows(compact)
     require(all(row[2:] == (0, 1) for row in stats[:-1]) and stats[-1][2:] == (1, 1),
             f"overflow in one workgroup did not roll back the full batch: {stats}")
+    require(solver_rows(compact) == [(0, 0)] * batch, "rolled-back substeps were counted as completed")
     require(complete_snapshot(compact) == before, "failed step changed pose, velocity or force observations")
     compact.submit(.02).wait()
     require(complete_snapshot(compact) == before and collision_rows(compact) == stats,
@@ -170,6 +176,63 @@ def check_single_rigid_world(device):
                         zip(read(single.rigid_velocity(body)), read(batch.rigid_velocity(body)))),
                     "single rigid body velocity disagrees with batched solve")
     print("Single rigid world passed: ordered stack contacts, motor, forces and overflow retry")
+
+
+def check_solver_selection(device):
+    model = physics.Model(gravity=(0, 0, 0))
+    model.add_static(physics.Plane())
+    ball = model.add_rigid(physics.Sphere(.1), mass=1, position=(0, 0, 1))
+    box = model.add_rigid(physics.Box((.3, .15, .1)), mass=1, position=(3, 0, 1))
+    cap = 32
+    for batch in (1, 2):
+        world = model.compile(device, solver=physics.AVBD(iterations=cap), batch_size=batch)
+        require(solver_rows(world) == [(0, 0)] * batch, "new world reported solver work before its first step")
+        world.set_rigid_state(ball, physics.Pose((0, 0, .1)))
+        world.step(.01)
+        require(collision_rows(world)[0][1] == 1 and solver_rows(world)[0] == (0, 1),
+                "stationary sphere tangent to the floor failed to converge in one contact sweep")
+        world.set_rigid_state(ball, physics.Pose((0, 0, .22)), linear_velocity=(0, 0, -1))
+        # At h=.08 the first predicted height is .14 and the second is .06, inside the floor.
+        world.step(.16, substeps=2)
+        rows = solver_rows(world)
+        require(rows[0][0] == 1 and 1 < rows[0][1] < cap and collision_rows(world)[0][1] == 1,
+                f"the falling sphere failed to switch solvers on impact: {rows}")
+        require(isclose(read(world.pose(ball))[2], .1, abs_tol=1e-6) and rows[1:] == [(2, 0)] * (batch - 1),
+                f"contact failed to correct the falling sphere or affected the free environment: {rows}")
+        require(read(world.pose(ball))[3:] == (0, 0, 0, 1), "central sphere contact introduced rotation")
+
+        world.set_rigid_state(ball, physics.Pose((0, 0, 1)), linear_velocity=(1, 0, 0))
+        if batch == 2:
+            world.set_rigid_state(ball, physics.Pose((0, 0, .09)), instance=1)
+        world.submit(.01).wait()
+        rows = solver_rows(world)
+        require(rows[0] == (1, 0) and isclose(read(world.pose(ball))[0], .01, abs_tol=1e-6),
+                f"separating the sphere failed to restore free motion: {rows}")
+        if batch == 2:
+            require(rows[1][0] == 0 and 1 <= rows[1][1] <= cap, f"second environment missed its contact: {rows}")
+            world.reset([1])
+            require(solver_rows(world) == [(1, 0), (0, 0)], "partial reset cleared the wrong solver counters")
+
+        # Tilt the box by 30 degrees about Y so the upward reaction acts on a single low edge.
+        world.set_rigid_state(box, physics.Pose((3, 0, .1), (0, .258819045, 0, .965925826)))
+        world.step(.01)
+        require(read(world.rigid_velocity(box))[-2] < -.01, "off-centre ground contact failed to rotate the box")
+
+    soft_model = physics.Model(gravity=(0, 0, 0))
+    mesh = geom.TriangleMesh([(0, 0, 0), (1, 0, 0), (0, 1, 0)], [(0, 1, 2)])
+    shell = soft_model.add_shell(mesh)
+    soft_model.pin_vertices(shell, [0, 1])
+    world = soft_model.compile(device, solver=physics.AVBD(iterations=cap))
+    position = world.positions(shell)
+    rest = read(position)
+    world.step(.01)
+    require(solver_rows(world) == [(0, 1)] and read(position) == rest, "resting shell failed to converge in one sweep")
+    position.buffer.set_data(position.offset, pack("=9f", *rest[:7], 1.25, 0))
+    world.step(.01)
+    free, sweeps = solver_rows(world)[0]
+    require(free == 0 and 1 < sweeps <= cap and 1 <= read(position)[7] < 1.25,
+            f"stretched contact-free shell did not receive elastic corrections: {sweeps} sweeps, {read(position)}")
+    print("Solver selection passed for impact, free motion and stationary and strained elastic elements")
 
 
 def check_schedule_limits(device):
@@ -680,6 +743,7 @@ def main():
         check_collision_search(device)
         check_collision_overflow(device)
         check_single_rigid_world(device)
+        check_solver_selection(device)
         check_schedule_limits(device)
         check_kinematic_targets(device)
         return

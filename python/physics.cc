@@ -213,6 +213,8 @@ void bindPhysics(py::module_& root) {
         .def_property_readonly("joint_tensor", &World::jointTensor, py::return_value_policy::reference_internal)
         .def_property_readonly("contact_force_tensor", &World::contactForceTensor, py::return_value_policy::reference_internal)
         .def_property_readonly("collision_stats_tensor", &World::collisionStatsTensor, py::return_value_policy::reference_internal)
+        .def_property_readonly("solver_stats_tensor", &World::solverStatsTensor, py::return_value_policy::reference_internal,
+                               HF_DOC(hotfish::physics::World::solverStatsTensor))
         .def_property_readonly("contact_capacity", &World::contactCapacity)
         .def("reserve_contacts", &World::reserveContacts, "capacity"_a, py::call_guard<py::gil_scoped_release>())
         .def_property_readonly("batch_size", &World::batchSize);
