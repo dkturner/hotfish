@@ -1707,7 +1707,7 @@ void main() { output_data.values[gl_GlobalInvocationID.x] = data.value; }
         self.assertEqual(outputs[0].shape, ["n"])
         program = tensor.compile(device, [points, weights], outputs)
         w_data = np.array([1, -2, .5], np.float32)
-        for rows in (1, 7, 300):
+        for rows in (1, 1025, 300):
             p_data = np.arange(rows * 3, dtype=np.float32).reshape(rows, 3) / 7
             results = run_program(device, program, [p_data, w_data], [(rows,), (3,)])
             np.testing.assert_allclose(results[0], p_data @ w_data, rtol=1e-5, atol=1e-5)

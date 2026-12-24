@@ -152,6 +152,8 @@ void run(Device& device) {
         std::cout << "stream chain, " << size << " items: " << gpuTime(device, sequence) << " us\n";
     }
     // Hold the input size constant while varying the available output parallelism.
+    const auto dynamicInput = input("runtime", {dim("rows"), dim("width")});
+    const auto dynamicSum = compile(device, std::array{dynamicInput}, std::array{sum(dynamicInput, 1)});
     const auto measureSum = [&](uint32_t width, bool strided) {
         const uint32_t rows = 65536 / width;
         const Shape shape{rows, width};
@@ -160,8 +162,11 @@ void run(Device& device) {
         Tensor values(device, shape), output(device, {rows});
         populate(values);
         const TensorView view(values.view().region(), shape, strided ? Shape{1, rows} : Shape{width, 1});
-        measure(device, "sum " + std::to_string(rows) + " x " + std::to_string(width) +
-                        (strided ? " transposed" : ""), program, std::array<Argument, 1>{view}, output.view());
+        const auto label = "sum " + std::to_string(rows) + " x " + std::to_string(width) + (strided ? " transposed" : "");
+        measure(device, label, program, std::array<Argument, 1>{view}, output.view());
+        Sequence sequence;
+        sequence.append(dynamicSum, std::array<Argument, 1>{view}, std::array{output.view()});
+        std::cout << label << " runtime axes: " << gpuTime(device, sequence) << " us\n";
     };
     for (uint32_t width : {4u, 64u, 512u, 1024u, 65536u}) measureSum(width, false);
     measureSum(1024, true);

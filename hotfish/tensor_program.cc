@@ -1246,7 +1246,8 @@ struct Program::Impl {
         double value;
         uint32_t axis, index;
         size_t scratchSlot = 0;
-        uint32_t partialCount = 0; // Packed partial reductions per output in scratchSlot.
+        uint32_t partialCount = 0; // Static number of packed partials per output in scratchSlot.
+        std::optional<size_t> runtimeReduction;
         std::shared_ptr<const std::vector<uint32_t>> data;
         std::vector<uint32_t> axes;
         std::shared_ptr<const Contraction> contraction;
@@ -1271,6 +1272,8 @@ struct Program::Impl {
         std::set<size_t> fusedConcats;
         std::string source;
         ComputePipeline* pipeline = nullptr;
+        std::optional<size_t> runtimeReduction; // A partial-producing stage expanded at bind time.
+        bool combinesPartials = false;
         Layout domain{{}};
         std::array<uint32_t, 3> groups{};
     };
@@ -1279,8 +1282,9 @@ struct Program::Impl {
         std::vector<ComputeBinding> bindings;
         std::vector<uint32_t> constants;
         std::array<uint32_t, 3> groups;
+        ComputePipeline* pipeline = nullptr;
 
-        ComputeDispatch dispatch(ComputePipeline* pipeline, BufferRegion indirect = {}) const {
+        ComputeDispatch dispatch(BufferRegion indirect = {}) const {
             return {pipeline, bindings, std::as_bytes(std::span(constants)), groups, indirect};
         }
     };
@@ -1295,6 +1299,11 @@ struct Program::Impl {
     std::vector<Scratch> scratch;
     mutable std::mutex scratchMutex;
     std::vector<Stage> stages;
+    std::vector<size_t> runtimeReductions; // Instruction IDs, in execution order.
+
+    // Within a partial pass these words hold its input and output widths.
+    // Consumers read the last output width, or zero for a fused reduction.
+    uint32_t reductionWord(size_t reduction) const { return pushWords + symbols.size() + 2 * reduction; }
 
     uint32_t symbolWord(uint32_t extent) const {
         auto found = std::ranges::find(symbols, extent);
@@ -1315,8 +1324,8 @@ struct Program::Impl {
         auto invocations = bind(inputs, outputs);
         std::vector<ComputeDispatch> commands;
         commands.reserve(invocations.size());
-        for (size_t i = 0; i < invocations.size(); ++i)
-            commands.push_back(invocations[i].dispatch(stages[i].pipeline));
+        for (const auto& invocation : invocations)
+            commands.push_back(invocation.dispatch());
         return submit(commands);
     }
 
@@ -1441,6 +1450,19 @@ struct Program::Impl {
             return axis == 0 ? value : "(" + value + " % " + extent(layout.shape[axis]) + ")";
         }
 
+        // Map logical coordinates to a strided view. Omitting the reduction
+        // axis gives the base of a row, including for transposed inputs.
+        std::string inputOffset(const Input& input, const Layout& domain, const std::string& index,
+                                uint32_t omitted = UINT32_MAX) {
+            std::string offset;
+            for (uint32_t axis = 0; axis < input.layout.shape.size(); ++axis) {
+                if (axis == omitted || input.layout.shape[axis] == 1) continue;
+                if (!offset.empty()) offset += " + ";
+                offset += coordinate(index, domain, axis > omitted ? axis - 1 : axis) + " * " + push(input.pushOffset + axis);
+            }
+            return offset.empty() ? "0u" : offset;
+        }
+
         std::string broadcastIndex(const std::string& index, const Layout& output, const Layout& input) {
             if (input.shape == output.shape)
                 return index;
@@ -1528,24 +1550,36 @@ struct Program::Impl {
 
         // Accumulate an interval of the original axis or of a previous pass's packed partials.
         std::string reduceRange(const Instruction& step, const std::string& row, const std::string& start,
-                                const std::string& end, Scope& scope) {
+                                const std::string& end, Scope& scope, const std::string& partialWidth = {}) {
             const auto num = numOf(step.type);
             std::string initial = zero(step.type);
             if (step.op == Op::max)
                 initial = num == Num::real ? "uintBitsToFloat(0xff800000u)" : num == Num::sint ? "int(0x80000000u)" : "0u";
             else if (step.op == Op::min)
                 initial = num == Num::real ? "uintBitsToFloat(0x7f800000u)" : num == Num::sint ? "0x7fffffff" : "0xffffffffu";
+            const auto& source = at(step.a);
+            const Input* view = partialWidth.empty() && step.runtimeReduction && source.kind == Kind::input
+                ? &program.inputs[source.a] : nullptr;
+            std::string base;
+            if (view) {
+                base = temporary();
+                line(scope, "uint " + base + " = " + inputOffset(*view, step.layout, row, step.axis) + ";");
+            }
             const auto acc = temporary(), k = temporary();
             line(scope, std::string(computeType(step.type)) + " " + acc + " = " + initial + ";");
             line(scope, "for (uint " + k + " = " + start + "; " + k + " < " + end + "; ++" + k + ") {");
             auto inner = scope.nested();
-            const auto item = step.partialCount
-                ? load(step.scratchSlot, scratchType(step.type), "(" + row + " * " + literal(step.partialCount) + " + " + k + ")")
-                : emit(step.a, axisIndex(row, at(step.a).layout, step.axis, k), inner);
+            std::string item;
+            if (!partialWidth.empty())
+                item = load(step.scratchSlot, scratchType(step.type), "(" + row + " * " + partialWidth + " + " + k + ")");
+            else if (view)
+                item = load(view->buffer, view->type, base + " + " + k + " * " + push(view->pushOffset + step.axis));
+            else
+                item = emit(step.a, axisIndex(row, source.layout, step.axis, k), inner);
             if (step.op == Op::max || step.op == Op::min) {
                 const auto op = step.op == Op::max ? Op::maximum : Op::minimum;
                 line(inner, acc + " = " + binaryCode(op, num, acc, item) + ";");
-            } else if (step.op == Op::norm && !step.partialCount) {
+            } else if (step.op == Op::norm && partialWidth.empty()) {
                 line(inner, acc + " += " + item + " * " + item + ";");
             } else {
                 line(inner, acc + " += " + item + ";");
@@ -1584,12 +1618,7 @@ struct Program::Impl {
                 break;
             case Kind::input: {
                 const auto& input = program.inputs[step.a];
-                std::string offset;
-                for (size_t axis = 0; axis < input.layout.shape.size(); ++axis)
-                    if (input.layout.shape[axis] != 1)
-                        offset += (offset.empty() ? "" : " + ") + coordinate(index, input.layout, axis) + " * " +
-                                  push(input.pushOffset + uint32_t(axis));
-                assign(load(input.buffer, step.type, offset.empty() ? "0u" : offset));
+                assign(load(input.buffer, step.type, inputOffset(input, input.layout, index)));
                 break;
             }
             case Kind::unary: {
@@ -1715,7 +1744,22 @@ struct Program::Impl {
             case Kind::reduce: {
                 const auto& source = at(step.a).layout;
                 const auto n = extent(source.shape[step.axis]);
-                result = reduceRange(step, index, "0u", step.partialCount ? literal(step.partialCount) : n, scope);
+                if (step.runtimeReduction) {
+                    const auto parts = push(program.reductionWord(*step.runtimeReduction) + 1);
+                    assign(zero(step.type));
+                    line(scope, "if (" + parts + " != 0u) {");
+                    auto blocked = scope.nested();
+                    const auto partial = reduceRange(step, index, "0u", parts, blocked, parts);
+                    line(blocked, result + " = " + partial + ";");
+                    line(scope, "} else {");
+                    auto fused = scope.nested();
+                    const auto direct = reduceRange(step, index, "0u", n, fused);
+                    line(fused, result + " = " + direct + ";");
+                    line(scope, "}");
+                } else {
+                    const auto parts = step.partialCount ? literal(step.partialCount) : "";
+                    result = reduceRange(step, index, "0u", parts.empty() ? n : parts, scope, parts);
+                }
                 if (step.op == Op::norm)
                     line(scope, result + " = sqrt(" + result + ");");
                 else if (step.op == Op::mean)
@@ -1798,14 +1842,15 @@ struct Program::Impl {
             return result;
         }
 
-        Stage finish(const Layout& domain) {
+        Stage finish(const Layout& domain, const std::string& parts = {}) {
             Stage stage;
             stage.fusedConcats = std::move(fusedConcats);
             stage.domain = domain;
-            const bool simple = !domain.dynamic && groupsFor(domain.size)[1] == 1;
-            if (!domain.dynamic)
+            const bool fixed = !domain.dynamic && parts.empty();
+            const bool simple = fixed && groupsFor(domain.size)[1] == 1;
+            if (fixed)
                 stage.groups = groupsFor(domain.size);
-            const auto total = count(domain);
+            const auto total = count(domain) + (parts.empty() ? "" : " * " + parts);
             std::ostringstream glsl;
             glsl.imbue(std::locale::classic());
             glsl << "#version 450\n";
@@ -2112,14 +2157,52 @@ struct Program::Impl {
         write(step.b, instructions[step.a].layout.shape[step.axis]);
     }
 
-    void planReduction(Instruction& step) {
+    static uint32_t reductionThreshold(uint32_t rows) { return rows <= 256 ? 512u : 4096u; }
+
+    // A single shader reads either original values or packed partials. Only
+    // the final consumer applies mean, norm or narrow-integer conversion.
+    void emitPartialPass(const Instruction& step, ShaderEmitter& emitter, size_t target, const std::string& width,
+                         const std::string& parts, const std::string& block, bool fromPartials) {
+        ShaderEmitter::Scope scope{"    "};
+        emitter.line(scope, "uint row = i / " + parts + ";");
+        emitter.line(scope, "uint start = (i % " + parts + ") * " + block + ";");
+        const auto end = "start + min(" + block + ", " + width + " - start)";
+        const auto value = emitter.reduceRange(step, "row", "start", end, scope, fromPartials ? width : "");
+        const auto out = emitter.buffer(target, scratchType(step.type), ComputeAccess::write);
+        emitter.line(scope, out + "[i] = " + value + ";");
+    }
+
+    void planReduction(size_t id, bool allowRuntime) {
         // The planner may run again after splitting a concat. Each pass must start from the expression.
+        auto& step = instructions[id];
         step.partialCount = 0;
+        step.runtimeReduction.reset();
         auto width = instructions[step.a].layout.shape[step.axis];
-        if (isDynamic(width)) return;
+        if (isDynamic(width)) {
+            if (!allowRuntime) return;
+            const size_t reduction = runtimeReductions.size();
+            runtimeReductions.push_back(id);
+            step.runtimeReduction = reduction;
+            // Reserve two logical slots. Binding allocates only the levels the
+            // actual width needs and alternates their roles for further levels.
+            step.scratchSlot = inputBuffers + outputs.size() + scratch.size();
+            for (int i = 0; i < 2; ++i) scratch.push_back({Layout({}), sizeof(uint32_t)});
+            for (bool combine : {false, true}) {
+                ShaderEmitter emitter(*this);
+                const auto inputWidth = combine ? emitter.push(reductionWord(reduction)) : emitter.extent(width);
+                const auto parts = emitter.push(reductionWord(reduction) + 1);
+                const auto block = "max(64u, 1u + (" + inputWidth + " - 1u) / " + parts + ")";
+                emitPartialPass(step, emitter, step.scratchSlot + size_t(combine), inputWidth, parts, block, combine);
+                auto stage = emitter.finish(step.layout, parts);
+                stage.runtimeReduction = reduction;
+                stage.combinesPartials = combine;
+                stages.push_back(std::move(stage));
+            }
+            return;
+        }
         // Many independent outputs already provide parallel work. Split shorter axes only
         // when output parallelism is limited. Small vector reductions stay fused.
-        const auto threshold = staticElements(step.layout.shape) <= 256 ? 512u : 4096u;
+        const auto threshold = reductionThreshold(staticElements(step.layout.shape));
         if (width < threshold) return;
         uint32_t block = 64;
         if (auto* device = dynamic_cast<IVulkanDevice*>(resources->ownerDevice())) {
@@ -2137,13 +2220,7 @@ struct Program::Impl {
             const Layout partials(std::move(shape));
             const auto slot = addScratch(partials, scratchType(step.type), ComputeAccess::write);
             ShaderEmitter emitter(*this);
-            ShaderEmitter::Scope scope{"    "};
-            emitter.line(scope, "uint row = i / " + literal(parts) + ";");
-            emitter.line(scope, "uint start = (i % " + literal(parts) + ") * " + literal(block) + ";");
-            const auto end = "start + min(" + literal(block) + ", " + literal(width) + " - start)";
-            const auto value = emitter.reduceRange(step, "row", "start", end, scope);
-            const auto out = emitter.buffer(slot, scratchType(step.type), ComputeAccess::write);
-            emitter.line(scope, out + "[i] = " + value + ";");
+            emitPartialPass(step, emitter, slot, literal(width), literal(parts), literal(block), step.partialCount != 0);
             stages.push_back(emitter.finish(partials));
             step.partialCount = parts;
             width = parts;
@@ -2153,7 +2230,7 @@ struct Program::Impl {
 
     using LiteralTable = std::map<size_t, const std::vector<uint32_t>*>;
 
-    void planStages(const std::set<size_t>& splitConcats, LiteralTable& literals) {
+    void planStages(const std::set<size_t>& splitConcats, LiteralTable& literals, bool allowRuntime) {
         const size_t firstScratch = inputBuffers + outputs.size();
         bool outputWritten = false;
         for (size_t id = 0; id < instructions.size(); ++id) {
@@ -2163,7 +2240,7 @@ struct Program::Impl {
                 scratch.push_back({step.layout, sizeof(uint32_t)});
                 literals.emplace(step.scratchSlot, step.data.get());
             } else if (step.kind == Kind::reduce) {
-                planReduction(step);
+                planReduction(id, allowRuntime);
             } else if (step.kind == Kind::scatterSum) {
                 outputWritten = emitScatterStages(step);
             } else if (step.kind == Kind::concat && splitConcats.contains(id)) {
@@ -2189,19 +2266,29 @@ struct Program::Impl {
         // device budget. Each retry exposes smaller subtrees of the balanced join.
         std::set<size_t> splitConcats;
         LiteralTable literals;
+        bool allowRuntime = true;
         for (;;) {
             stages.clear();
             scratch.clear();
+            runtimeReductions.clear();
             literals.clear();
             resources = owner.addResourceGroup();
-            planStages(splitConcats, literals);
+            planStages(splitConcats, literals, allowRuntime);
             const auto previous = splitConcats.size();
             for (auto& stage : stages) {
                 if (!fitsDevice(stage))
                     splitConcats.insert(stage.fusedConcats.begin(), stage.fusedConcats.end());
                 stage.fusedConcats.clear();
             }
-            if (splitConcats.size() == previous) break;
+            if (splitConcats.size() != previous) continue;
+            // The fused and blocked branches together may exceed descriptor or
+            // push-constant limits even though the original program fits.
+            if (!runtimeReductions.empty() && std::ranges::any_of(stages, [&](const Stage& s) { return !fitsDevice(s); })) {
+                splitConcats.clear();
+                allowRuntime = false;
+                continue;
+            }
+            break;
         }
         const size_t firstScratch = inputBuffers + outputs.size();
         for (auto& stage : stages) {
@@ -2245,6 +2332,48 @@ struct Program::Impl {
                 elements(resolve(step.layout.shape, extents));
     }
 
+    // Used while holding scratchMutex. Bound sequences retain the old region
+    // when a later binding grows this slot.
+    BufferRegion scratchRegion(const Scratch& entry, size_t bytes) const {
+        if (!entry.region.buffer || bytes > entry.region.byteSize) {
+            const auto capacity = std::max(bytes, entry.region.byteSize * 2);
+            entry.region = {resources->allocateBuffer(capacity, BufferUsageFlag::Storage), 0, capacity};
+        }
+        return {entry.region.buffer, 0, bytes};
+    }
+
+    struct BoundReduction {
+        uint32_t rows;
+        std::vector<uint32_t> widths; // Partial counts after each dispatched pass.
+    };
+
+    BoundReduction bindReduction(const Instruction& step, const Extents& extents,
+                                 std::vector<BufferRegion>& regions) const {
+        BoundReduction reduction{elements(resolve(step.layout.shape, extents))};
+        auto width = extents.at(instructions[step.a].layout.shape[step.axis]);
+        const auto threshold = reductionThreshold(reduction.rows);
+        uint32_t range = UINT32_MAX;
+        if (auto* device = dynamic_cast<IVulkanDevice*>(resources->ownerDevice()))
+            range = device->vkDeviceProperties()->limits.maxStorageBufferRange;
+        const auto maxParts = uint32_t(range / sizeof(uint32_t) / reduction.rows);
+        while (width >= threshold && maxParts >= 2) {
+            // Bound scratch even when a broadcast exposes more rows than can
+            // fit in a single buffer. All counts and offsets stay within uint32.
+            const auto block = std::max(64u, 1 + (width - 1) / maxParts);
+            width = 1 + (width - 1) / block;
+            reduction.widths.push_back(width);
+        }
+        const auto slot = step.scratchSlot;
+        const auto firstScratch = inputBuffers + outputs.size();
+        for (size_t i = 0; i < reduction.widths.size() && i < 2; ++i)
+            regions[slot + i] = scratchRegion(scratch[slot + i - firstScratch],
+                                              size_t(reduction.rows) * reduction.widths[i] * sizeof(uint32_t));
+        // The fused branch does not read partials but Vulkan still needs a binding.
+        if (reduction.widths.empty())
+            regions[slot] = scratchRegion(scratch[slot - firstScratch], sizeof(uint32_t));
+        return reduction;
+    }
+
     std::vector<Invocation> bind(std::span<const Argument> args, std::span<const TensorView> targets) const {
         if (args.size() != inputs.size() || targets.size() != outputs.size())
             throw std::invalid_argument("tensor program argument count mismatch");
@@ -2283,6 +2412,7 @@ struct Program::Impl {
         requireSymbols(extents);
         for (auto symbol : symbols)
             constants.push_back(extents.at(symbol));
+        std::vector<BoundReduction> reductions;
         {
             std::lock_guard lock(scratchMutex);
             for (const auto& entry : scratch) {
@@ -2291,25 +2421,45 @@ struct Program::Impl {
                     continue;
                 }
                 const auto shape = resolve(entry.layout.shape, extents);
-                const auto bytes = viewBytes(shape, packedStrides(shape), entry.elementBytes);
-                if (!entry.region.buffer || bytes > entry.region.byteSize) {
-                    const auto capacity = std::max(bytes, entry.region.byteSize * 2);
-                    entry.region = {resources->allocateBuffer(capacity, BufferUsageFlag::Storage), 0, capacity};
-                }
-                regions.push_back({entry.region.buffer, 0, bytes});
+                regions.push_back(scratchRegion(entry, viewBytes(shape, packedStrides(shape), entry.elementBytes)));
             }
+            for (auto id : runtimeReductions)
+                reductions.push_back(bindReduction(instructions[id], extents, regions));
         }
 
+        constants.resize(constants.size() + 2 * reductions.size());
         std::vector<Invocation> result;
         result.reserve(stages.size());
-        for (const auto& stage : stages) {
+        const auto append = [&](const Stage& stage, std::array<uint32_t, 3> groups) {
             auto& invocation = result.emplace_back();
+            invocation.pipeline = stage.pipeline;
+            invocation.groups = groups;
             for (const auto& binding : stage.bindings)
                 invocation.bindings.push_back({regions[binding.slot], binding.access});
             for (auto word : stage.pushWords)
                 invocation.constants.push_back(constants[word]);
-            invocation.groups = stage.domain.dynamic ? groupsFor(elements(resolve(stage.domain.shape, extents)))
-                                                     : stage.groups;
+        };
+        for (const auto& stage : stages) {
+            if (!stage.runtimeReduction) {
+                append(stage, stage.domain.dynamic ? groupsFor(elements(resolve(stage.domain.shape, extents))) : stage.groups);
+                continue;
+            }
+            const auto index = *stage.runtimeReduction;
+            const auto& reduction = reductions[index];
+            const auto slot = instructions[runtimeReductions[index]].scratchSlot;
+            const auto word = reductionWord(index);
+            if (reduction.widths.empty()) continue;
+            if (!stage.combinesPartials) {
+                constants[word + 1] = reduction.widths.front();
+                append(stage, groupsFor(reduction.rows * reduction.widths.front()));
+                continue;
+            }
+            for (size_t pass = 1; pass < reduction.widths.size(); ++pass) {
+                constants[word] = reduction.widths[pass - 1];
+                constants[word + 1] = reduction.widths[pass];
+                append(stage, groupsFor(reduction.rows * reduction.widths[pass]));
+                std::swap(regions[slot], regions[slot + 1]);
+            }
         }
         return result;
     }
@@ -2892,8 +3042,8 @@ std::shared_ptr<ComputeSubmission> Program::submit(Device& device, std::span<con
 void Program::record(DrawContext& frame, std::span<const Argument> inputs, std::span<const TensorView> outputs) const {
     requireFrameBindings(inputs, outputs, &frame);
     auto invocations = impl->bind(inputs, outputs);
-    for (size_t i = 0; i < invocations.size(); ++i)
-        frame.dispatch(invocations[i].dispatch(impl->stages[i].pipeline));
+    for (const auto& invocation : invocations)
+        frame.dispatch(invocation.dispatch());
 }
 
 namespace {
@@ -2940,7 +3090,6 @@ struct Sequence::Impl {
 
     struct Dispatch {
         std::shared_ptr<const Program::Impl> program; // Keeps pipelines and scratch storage alive.
-        ComputePipeline* pipeline;
         std::shared_ptr<const Invocation> invocation;
     };
     struct Loop;
@@ -3055,8 +3204,8 @@ struct Sequence::Impl {
                                  {{buffer, 0, buffer->size()}, ComputeAccess::readWrite}},
                     .constants = {layout.latch, first, loop.floating, layout.childBegin, layout.childEnd,
                                   layout.descendantEnd, slotBase, templateBase},
-                    .groups = {1, 1, 1}});
-                return invocation.dispatch(pipeline, testSlot);
+                    .groups = {1, 1, 1}, .pipeline = pipeline});
+                return invocation.dispatch(testSlot);
             };
             const auto firstTest = test(true), laterTest = test(false);
             for (uint32_t pass = 0; pass < loop.iterations; ++pass) {
@@ -3065,7 +3214,7 @@ struct Sequence::Impl {
                 for (uint32_t k = 0; k < loop.body.size(); ++k) {
                     const auto& node = loop.body[k];
                     if (const auto* dispatch = std::get_if<Dispatch>(&node))
-                        dispatches.push_back(dispatch->invocation->dispatch(dispatch->pipeline, slot(layout.childBegin + k)));
+                        dispatches.push_back(dispatch->invocation->dispatch(slot(layout.childBegin + k)));
                     else
                         self(self, *std::get<std::shared_ptr<const Loop>>(node), layout.nested[nested++],
                              layout.childBegin + k);
@@ -3075,7 +3224,7 @@ struct Sequence::Impl {
         size_t next = 0;
         for (const auto& node : nodes) {
             if (const auto* dispatch = std::get_if<Dispatch>(&node))
-                dispatches.push_back(dispatch->invocation->dispatch(dispatch->pipeline));
+                dispatches.push_back(dispatch->invocation->dispatch());
             else
                 emit(emit, *std::get<std::shared_ptr<const Loop>>(node), layouts[next++], std::nullopt);
         }
@@ -3135,12 +3284,12 @@ void Sequence::append(const Program& program, std::span<const Argument> inputs,
         device = group->device;
         impl->require(resource, resources);
     };
-    for (size_t i = 0; i < invocations.size(); ++i) {
-        auto* pipeline = dynamic_cast<IComputePipeline*>(program.impl->stages[i].pipeline);
+    for (const auto& invocation : invocations) {
+        auto* pipeline = dynamic_cast<IComputePipeline*>(invocation.pipeline);
         if (!pipeline)
             throw std::invalid_argument("tensor sequencing requires a Vulkan compute pipeline");
         require(*pipeline);
-        for (const auto& binding : invocations[i].bindings) {
+        for (const auto& binding : invocation.bindings) {
             auto* buffer = dynamic_cast<IBuffer*>(binding.region.buffer);
             if (!buffer || !buffer->usage().has(BufferUsageFlag::Storage))
                 throw std::invalid_argument("tensor sequencing requires Vulkan storage buffers");
@@ -3155,9 +3304,8 @@ void Sequence::append(const Program& program, std::span<const Argument> inputs,
     impl->resources.reserve(impl->resources.size() + resources.size());
     impl->nodes.reserve(impl->nodes.size() + invocations.size());
     impl->resources.insert(impl->resources.end(), resources.begin(), resources.end());
-    for (size_t i = 0; i < invocations.size(); ++i)
-        impl->nodes.push_back(Impl::Dispatch{program.impl, program.impl->stages[i].pipeline,
-                                             std::make_shared<const Program::Impl::Invocation>(std::move(invocations[i]))});
+    for (auto& invocation : invocations)
+        impl->nodes.push_back(Impl::Dispatch{program.impl, std::make_shared<const Program::Impl::Invocation>(std::move(invocation))});
     impl->device = device;
     impl->built = false;
 }

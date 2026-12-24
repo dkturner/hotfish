@@ -167,6 +167,19 @@ The same benchmark sums 65,536 float32 elements along the last axis. Short rows 
 
 These are paired RTX 4090 runs using the timing method above. The 16,384 × 4 and 1,024 × 64 cases still use one dispatch.
 
+For named axes, the program compiles the partial and combine shaders once. Binding the views supplies the axis width and output count. Widths below 512 for up to 256 outputs, or below 4,096 for more outputs, stay fused. Longer axes use 64-element blocks, enlarged if needed to fit the storage-buffer limit. Further passes alternate between two scratch buffers. A recorded frame or sequence retains the bindings selected for its shape.
+
+The benchmark also rebinds one program with two named dimensions to each shape. The table gives median GPU times on an RTX 4090.
+
+| Runtime input shape and layout | Previous (µs) | Updated (µs) |
+|---|---:|---:|
+| 16,384 × 4, packed | 2.03 | 2.01 |
+| 1,024 × 64, packed | 4.68 | 4.62 |
+| 128 × 512, packed | 71.56 | 8.56 |
+| 64 × 1,024, packed | 124.77 | 8.77 |
+| 64 × 1,024, transposed view | 118.48 | 13.33 |
+| 1 × 65,536, packed | 6,700.41 | 13.36 |
+
 ### Sequence replay on the CPU
 
 A bound sequence caches one copy of its dispatch list until an append changes it. Each submission or recorded frame prepares one descriptor set for each distinct pipeline and ordered list of buffer regions in that body. Repetitions share those sets. Each dispatch still applies its own constants, indirect arguments and buffer dependencies in execution order.

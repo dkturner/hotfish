@@ -22,6 +22,28 @@ namespace {
 
 using namespace boost::ut;
 
+// Count the actual dispatches recorded through the public DrawContext interface.
+struct DispatchCounter final : DrawContext {
+    size_t count = 0;
+    void dispatch(const ComputeDispatch&) override { ++count; }
+    int swapchainIndex() const override { return -1; }
+    Size2D framebufferSize() const override { return {}; }
+    std::chrono::high_resolution_clock::time_point timestamp() const override { return {}; }
+    void renderPass(RenderPass*) override {}
+    void pipeline(Pipeline*) override {}
+    void descriptorSet(set_t, DescriptorSet*) override {}
+    void vertexBuffer(binding_t, Buffer*, size_t) override {}
+    void vertexBuffers(binding_t, const BufferRegion*, size_t) override {}
+    void indexBuffer(Buffer*, size_t, DType) override {}
+    void pushConstants(const char*, size_t, size_t) override {}
+    void primitiveTopology(PrimitiveTopology) override {}
+    void drawVertices(uint32_t, uint32_t, uint32_t, uint32_t) override {}
+    void drawIndices(uint32_t) override {}
+    void present() override {}
+    void wait(Semaphore*, uint64_t) override {}
+    void signal(Semaphore*, uint64_t) override {}
+};
+
 template <typename T>
 void upload(const Tensor& tensor, std::span<const T> data) {
     tensor.view().region().buffer->setData(0, reinterpret_cast<const char*>(data.data()), data.size_bytes());
@@ -1040,6 +1062,52 @@ void testDynamic(Device& device) {
         }
     };
 
+    "runtime reduction axes share a compiled program across block boundaries and strided tails"_test = [&] {
+        const auto x = input("x", {3, dim("width"), 2});
+        const std::array outputs{sum(x, 1) + 2.f, mean(x, 1), norm(x, 1), amin(x, 1), amax(x, 1),
+                                 cast(sum(cast(x, DType::uint8), 1), DType::float32)};
+        const auto program = compile(device, std::array{x}, outputs);
+        for (uint32_t width : {1u, 511u, 512u, 1025u, 65537u, 3u}) {
+            Tensor storage(device, {width, 2, 3}, shared);
+            TensorView view(storage.view().region(), {3, width, 2}, {1, 6, 3});
+            std::vector<float> packed(6 * width), transposed(packed.size());
+            for (uint32_t row = 0; row < 3; ++row)
+                for (uint32_t k = 0; k < width; ++k)
+                    for (uint32_t col = 0; col < 2; ++col)
+                        packed[2 * (row * width + k) + col] = transposed[6 * k + 3 * col + row] =
+                            k + 1 == width ? float(8 * row) - 7.f : float(int((k + col) % 5) - 2);
+            upload(storage, std::span<const float>(transposed));
+            const auto cpu = program.evaluate(std::array<HostArgument, 1>{std::span<const float>(packed)});
+            const auto gpu = runFloat(device, program, std::array<Argument, 1>{view}, outputs);
+            for (size_t i = 0; i < outputs.size(); ++i)
+                expect(allNear(gpu[i], cpu[i])) << "width" << width << "output" << i;
+        }
+    };
+
+    "bound sequences retain different reduction depths and scratch regions"_test = [&] {
+        const auto x = input("x", {dim("width")}), y = input("y", {dim("height")});
+        const auto program = compile(device, std::array{x, y}, std::array{sum(x, 0) - sum(full(y.shape(), 1.f), 0)});
+        Tensor one(device, {1}, shared);
+        const std::array value{1.f};
+        upload(one, std::span<const float>(value));
+        const std::array widths{1025u, 1u, 511u, 65537u, 2097153u};
+        const std::array dispatchCounts{2u, 1u, 3u, 6u, 5u};
+        std::vector<Tensor> results;
+        Sequence sequence;
+        for (size_t i = 0; i < widths.size(); ++i) {
+            const auto a = widths[i], b = widths[(i + 1) % widths.size()];
+            const std::array<Argument, 2> inputs{TensorView(one.view().region(), {a}, {0}), TensorView(one.view().region(), {b}, {0})};
+            const std::array outputs{results.emplace_back(device, Shape{}, shared).view()};
+            DispatchCounter frame;
+            program.record(frame, inputs, outputs);
+            expect(frame.count == dispatchCounts[i]) << "widths" << a << b;
+            sequence.append(program, inputs, outputs);
+        }
+        sequence.run(device, 2);
+        for (size_t i = 0; i < widths.size(); ++i)
+            expect(download<float>(results[i])[0] == float(widths[i]) - float(widths[(i + 1) % widths.size()]));
+    };
+
     "blocked reductions resize partials when a named batch changes"_test = [&] {
         constexpr uint32_t width = 1025;
         const auto x = input("x", {dim("rows"), width});
@@ -1124,27 +1192,7 @@ void testControl(Device& device) {
         graph.output((chunk + chunk) * cast(chunk.count, DType::float32), output.view());
         const auto sequence = graph.compile();
 
-        // Count the actual dispatches recorded through the public DrawContext interface.
-        struct DispatchCounter final : DrawContext {
-            size_t count = 0;
-            void dispatch(const ComputeDispatch&) override { ++count; }
-            int swapchainIndex() const override { return -1; }
-            Size2D framebufferSize() const override { return {}; }
-            std::chrono::high_resolution_clock::time_point timestamp() const override { return {}; }
-            void renderPass(RenderPass*) override {}
-            void pipeline(Pipeline*) override {}
-            void descriptorSet(set_t, DescriptorSet*) override {}
-            void vertexBuffer(binding_t, Buffer*, size_t) override {}
-            void vertexBuffers(binding_t, const BufferRegion*, size_t) override {}
-            void indexBuffer(Buffer*, size_t, DType) override {}
-            void pushConstants(const char*, size_t, size_t) override {}
-            void primitiveTopology(PrimitiveTopology) override {}
-            void drawVertices(uint32_t, uint32_t, uint32_t, uint32_t) override {}
-            void drawIndices(uint32_t) override {}
-            void present() override {}
-            void wait(Semaphore*, uint64_t) override {}
-            void signal(Semaphore*, uint64_t) override {}
-        } frame;
+        DispatchCounter frame;
         sequence.record(frame);
         expect(frame.count == 2_u);
         for (float head : {0.f, 2.f, 7.f}) {

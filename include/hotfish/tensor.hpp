@@ -318,11 +318,11 @@ public:
     /// Release this reference to the program state. Sequences retain programs appended to them.
     HOTFISH_PUBLIC ~Program();
 
-    /// Generated GLSL for the first dispatch.
+    /// Generated GLSL for the first compiled stage.
     HOTFISH_PUBLIC const std::string& glsl() const;
-    /// Generated GLSL in dispatch order.
+    /// Generated GLSL in stage order. Runtime reduction widths determine which partial stages execute and repeat.
     HOTFISH_PUBLIC std::vector<std::string> shaders() const;
-    /// Workgroup counts for the first dispatch, or zeros when its size depends on dynamic extents.
+    /// Workgroup counts for the first compiled stage, or zeros when its size depends on dynamic extents.
     HOTFISH_PUBLIC std::array<uint32_t, 3> workgroups() const;
     /// Evaluate float outputs on the CPU with packed inputs for reference.
     HOTFISH_PUBLIC std::vector<std::vector<float>> evaluate(std::span<const HostArgument> inputs) const;

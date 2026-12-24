@@ -33,6 +33,9 @@ Physics
 
 Tensor
 
+- Reductions over named runtime axes choose their GPU passes when inputs are
+  bound. Short sums, means, norms, minima and maxima stay fused. Long axes
+  use parallel blocks and reuse the same shaders when their lengths change.
 - Tensor.concat(parts, axis=0) and tensor.concat join owned tensors or
   differentiable expressions along an existing axis. Negative axes count
   from the end.
