@@ -1366,7 +1366,7 @@ struct Program::Impl {
         std::set<size_t> fusedConcats;
         bool insideConcat = false;
         size_t variableCount = 0;
-        bool usesPow = false, usesBFloat = false;
+        bool usesPow = false, usesBFloat = false, usesFloatAtomicAdd = false;
 
         explicit ShaderEmitter(const Impl& program) : program(program) {}
 
@@ -1816,6 +1816,8 @@ struct Program::Impl {
                 glsl << "#extension GL_EXT_shader_16bit_storage : require\n";
             if (needsStorage(1))
                 glsl << "#extension GL_EXT_shader_8bit_storage : require\n";
+            if (usesFloatAtomicAdd)
+                glsl << "#extension GL_EXT_shader_atomic_float : require\n";
             glsl << "layout(local_size_x = " << workgroupSize << ") in;\n";
             for (const auto& [slot, binding] : bindings) {
                 glsl << "layout(std430, binding = " << stage.bindings.size() << ") ";
@@ -1949,7 +1951,10 @@ struct Program::Impl {
         if (!segments.empty())
             return emitSegmentedScatter(step, segments);
 
-        step.scratchSlot = addScratch(step.layout, storage, ComputeAccess::readWrite);
+        // Packed, full-width results can be cleared and accumulated in place.
+        // Narrow results still convert from a full-width accumulator after the scatter.
+        const bool final = outputs.size() == 1 && &step == &instructions[outputs.front()] && storage == step.type;
+        step.scratchSlot = final ? inputBuffers : addScratch(step.layout, storage, ComputeAccess::readWrite);
         ShaderEmitter clear(*this);
         auto cleared = clear.buffer(step.scratchSlot, DType::uint32, ComputeAccess::write);
         clear.line({"    "}, cleared + "[i] = 0u;");
@@ -1962,10 +1967,12 @@ struct Program::Impl {
         scatter.line(scope, "if (" + row + " >= " + scatter.extent(step.layout.shape.front()) + ") return;");
         auto value = scatter.emit(step.b, "i", scope);
         const auto target = "[" + row + " * " + width + " + i % " + width + "]";
-        if (isFloating(step.type)) {
-            // Use core uint32 atomics on the bit pattern of the float accumulator.
+        auto* device = dynamic_cast<IVulkanDevice*>(resources->ownerDevice());
+        scatter.usesFloatAtomicAdd = isFloating(step.type) && device && device->features.storageBufferFloat32AtomicAdd;
+        if (isFloating(step.type) && !scatter.usesFloatAtomicAdd) {
+            // Cleared bins start at zero. A failed compare-and-swap returns the current bits.
             const auto word = scatter.buffer(step.scratchSlot, DType::uint32, ComputeAccess::readWrite) + target;
-            scatter.line(scope, "uint old = atomicAdd(" + word + ", 0u);");
+            scatter.line(scope, "uint old = 0u;");
             scatter.line(scope, "while (true) {");
             ShaderEmitter::Scope loop{"        "};
             scatter.line(loop, "uint updated = floatBitsToUint(uintBitsToFloat(old) + " + value + ");");
@@ -1978,7 +1985,7 @@ struct Program::Impl {
                                 target + ", " + value + ");");
         }
         stages.push_back(scatter.finish(instructions[step.b].layout));
-        return false;
+        return final;
     }
 
     // The components of an expression made by stack(), in order: a sum of inserts that fill each index of

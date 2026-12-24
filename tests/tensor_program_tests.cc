@@ -1006,6 +1006,40 @@ void testTypes(Device& device) {
 }
 
 void testDynamic(Device& device) {
+    "runtime scatter clears its destination on replay and skips invalid signed indices"_test = [&] {
+        const auto n = dim("sources"), bins = dim("bins");
+        const auto ids = input("destinations", {n}, DType::int32), values = input("values", {n, 2});
+        const auto program = compile(device, std::array{ids, values}, std::array{scatter_sum(ids, values, bins)});
+        expect(program.shaders().size() == 2_u);
+        constexpr uint32_t count = 4096;
+        Tensor indices(device, {count}, shared, DType::int32), data(device, {count, 2}, shared);
+        std::vector<float> pairs(count * 2);
+        for (uint32_t i = 0; i < count; ++i) {
+            pairs[2 * i] = .25f;
+            pairs[2 * i + 1] = -.5f;
+        }
+        upload(data, std::span<const float>(pairs));
+        std::vector<int32_t> destinations(count);
+        for (uint32_t rows : {3u, 7u}) {
+            Tensor output(device, {rows, 2}, shared);
+            Sequence replay;
+            replay.append(program, std::array<Argument, 2>{indices.view(), data.view()}, std::array{output.view()});
+            for (int32_t target : {0, 1}) {
+                for (uint32_t i = 0; i < count; i += 4) {
+                    destinations[i] = -1;
+                    destinations[i + 1] = int32_t(rows);
+                    destinations[i + 2] = destinations[i + 3] = target;
+                }
+                std::vector<float> expected(rows * 2);
+                expected[2 * target] = .25f * (count / 2);
+                expected[2 * target + 1] = -.5f * (count / 2);
+                upload(indices, std::span<const int32_t>(destinations));
+                replay.run(device, 2);
+                expect(download<float>(output) == expected);
+            }
+        }
+    };
+
     "blocked reductions resize partials when a named batch changes"_test = [&] {
         constexpr uint32_t width = 1025;
         const auto x = input("x", {dim("rows"), width});

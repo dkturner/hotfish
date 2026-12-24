@@ -134,14 +134,16 @@ The walking controller has a 32-unit hidden layer. We measured its float32 matri
 | --- | ---: | ---: | ---: |
 | Controller, (24 × 32) @ (32 × 32) | 2.10 | 1 | 0 B |
 | Controller, (4,096 × 32) @ (32 × 32) | 3.89 | 1 | 0 B |
-| Cloth scatter, runtime indices | 17.01 | 3 | 20,172 B |
+| Cloth scatter, runtime indices | 5.12 | 2 | 0 B |
 | Cloth scatter, fixed indices | 2.37 | 1 | 0 B |
-| Cloth forces and scatter, runtime indices | 23.26 | 3 | 20,172 B |
+| Cloth forces and scatter, runtime indices | 6.19 | 2 | 0 B |
 | Cloth forces and scatter, fixed indices | 6.76 | 2 | 232,272 B |
 
 The segmented kernel assigns one invocation to each output component. The compiler groups source indices by destination once and uploads an 80,688-byte read-only table for this mesh. Each column contains the next contribution to each vertex in original input order. Empty slots end the sum. A standalone scatter writes straight to its output. The force benchmark also stores three float32 force components per directed spring so expensive edge calculations run in parallel. When a larger expression consumes the reduction, as in the cloth integrator, its vertex result uses another 20,172 bytes. The table and the reported writable storage exclude user inputs and outputs.
 
-This path applies to literal indices, a fixed destination count, and contributions held in an input, a literal, or a materialized expression. Runtime topology, sparse destination ranges, and long or heavily padded segments use the atomic scatter. On this GPU the scatter was the larger cost, so the controller keeps its existing single-dispatch contraction.
+This path applies to literal indices, a fixed destination count, and contributions held in an input, a literal, or a materialized expression. Runtime topology, sparse destination ranges, and long or heavily padded segments use the atomic scatter.
+
+The atomic path clears and accumulates directly into a sole float32, int32 or uint32 output. Narrow results use a 32-bit accumulator and convert on output. Devices with Vulkan storage-buffer float32 atomic addition use it for floating-point accumulation. Other devices use a compare-and-swap loop. In paired RTX 4090 measurements, runtime cloth scatter fell from 13.04 to 5.12 µs and the force calculation with scatter fell from 14.58 to 6.19 µs. A high-contention case with 16,384 float32 contributions to eight runtime bins fell from 1,155 to 6.18 µs.
 
 To reproduce the measurements, configure with `HOTFISH_BUILD_TESTS=ON` and run:
 
@@ -150,7 +152,7 @@ cmake --build build --target tensor_benchmark
 ./build/tests/tensor_benchmark
 ```
 
-The table reports one NVIDIA GeForce RTX 4090 run. Each value is the median of eleven GPU timestamp intervals following three warm-ups. Each interval covers 64 executions in one submission. The benchmark queues the work before releasing a timeline semaphore, excluding CPU recording and submission time. The reported storage counts tensor buffer payloads, independent of driver allocation granularity.
+The table reports NVIDIA GeForce RTX 4090 measurements. Each value is the median of eleven GPU timestamp intervals following three warm-ups. Each interval covers 64 executions in one submission. The benchmark queues the work before releasing a timeline semaphore, excluding CPU recording and submission time. The reported storage counts tensor buffer payloads, independent of driver allocation granularity.
 
 ### Axis reductions
 

@@ -206,6 +206,17 @@ void run(Device& device) {
             std::array<Argument, 4>{positions.view(), velocities.view(), edgesGpu.view(), props.view()}, out.view());
     measure(device, "cloth forces, fixed topology", segmented,
             std::array<Argument, 3>{positions.view(), velocities.view(), props.view()}, out.view());
+
+    constexpr uint32_t contributions = 16384, bins = 8;
+    const auto ids = input("bins", {contributions}, DType::uint32), values = input("values", {contributions});
+    Tensor indices(device, ids.shape(), {}, ids.dtype()), data(device, values.shape()), totals(device, {bins});
+    std::vector<uint32_t> destinations(contributions);
+    for (uint32_t i = 0; i < contributions; ++i) destinations[i] = i % bins;
+    indices.view().region().buffer->setData(destinations.begin(), destinations.end());
+    populate(data);
+    const auto histogram = compile(device, std::array{ids, values}, std::array{scatter_sum(ids, values, bins)});
+    measure(device, "scatter, 16384 values into 8 runtime bins", histogram,
+            std::array<Argument, 2>{indices.view(), data.view()}, totals.view());
 }
 } // namespace
 

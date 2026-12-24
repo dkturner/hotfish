@@ -159,6 +159,23 @@ static std::vector<VkExtensionProperties> deviceExtensions(VkPhysicalDevice devi
     return extensions;
 }
 
+// Enable only the storage-buffer operation used by floating-point scatter.
+static VkPhysicalDeviceShaderAtomicFloatFeaturesEXT enableFloatAtomicAdd(
+        VkPhysicalDevice device, std::span<const VkExtensionProperties> available, std::vector<const char*>& extensions) {
+    VkPhysicalDeviceShaderAtomicFloatFeaturesEXT enabled{
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_ATOMIC_FLOAT_FEATURES_EXT};
+    if (hasExtension(available, VK_EXT_SHADER_ATOMIC_FLOAT_EXTENSION_NAME)) {
+        auto supported = enabled;
+        VkPhysicalDeviceFeatures2 features{.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &supported};
+        vkGetPhysicalDeviceFeatures2(device, &features);
+        if (supported.shaderBufferFloat32AtomicAdd) {
+            enabled.shaderBufferFloat32AtomicAdd = VK_TRUE;
+            extensions.push_back(VK_EXT_SHADER_ATOMIC_FLOAT_EXTENSION_NAME);
+        }
+    }
+    return enabled;
+}
+
 static VkInstance createInstance(const char* title, bool validation,
                                  std::span<const char* const> extensions = {}) {
     VkApplicationInfo appInfo{};
@@ -330,8 +347,10 @@ static bool createGraphicsDevice(IVulkanDevice& owner, VkPhysicalDevice device,
     if (!available12.timelineSemaphore)
         return false;
 
+    auto atomicFloat = enableFloatAtomicAdd(device, availableExtensions, extensions);
     VkPhysicalDeviceVulkan12Features enabled12{
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,
+        .pNext = atomicFloat.shaderBufferFloat32AtomicAdd ? &atomicFloat : nullptr,
         .storageBuffer8BitAccess = available12.storageBuffer8BitAccess,
         .shaderFloat16 = available12.shaderFloat16,
         .shaderInt8 = available12.shaderInt8,
@@ -437,6 +456,7 @@ static bool createGraphicsDevice(IVulkanDevice& owner, VkPhysicalDevice device,
         .fragmentShaderBarycentric = barycentrics.fragmentShaderBarycentric != VK_FALSE,
         .storageBuffer16BitAccess = enabled16.storageBuffer16BitAccess != VK_FALSE,
         .storageBuffer8BitAccess = enabled12.storageBuffer8BitAccess != VK_FALSE,
+        .storageBufferFloat32AtomicAdd = atomicFloat.shaderBufferFloat32AtomicAdd != VK_FALSE,
         .externalMemory = externalMemoryEnabled,
         .cudaSemaphoreHandles = cudaSemaphoreHandles,
     };
@@ -1290,6 +1310,8 @@ private:
 
         const auto availableExtensions = deviceExtensions(physical);
         std::vector<const char*> extensions;
+        auto atomicFloat = enableFloatAtomicAdd(physical, availableExtensions, extensions);
+        timeline.pNext = atomicFloat.shaderBufferFloat32AtomicAdd ? &atomicFloat : nullptr;
         if (hasExtension(availableExtensions, portabilitySubset))
             extensions.push_back(portabilitySubset);
 #if defined(BUILD_CUDA_SUPPORT) && defined(__linux__)
@@ -1310,6 +1332,7 @@ private:
         guard_config("creating the compute device", vkCreateDevice(physical, &deviceInfo, nullptr, &vkDevice));
         this->features.storageBuffer16BitAccess = enabled16.storageBuffer16BitAccess != VK_FALSE;
         this->features.storageBuffer8BitAccess = enabled8.storageBuffer8BitAccess != VK_FALSE;
+        this->features.storageBufferFloat32AtomicAdd = atomicFloat.shaderBufferFloat32AtomicAdd != VK_FALSE;
         this->features.externalMemory = std::ranges::any_of(extensions, [](const char* name) {
             return std::string_view(name) == VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME;
         });
