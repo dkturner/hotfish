@@ -144,6 +144,31 @@ The grid reserves fully specified positions first, then places children with one
 
 `list-binding` repeats that point once per list item. In this example `wave.samples` comes from the update data, while `x`, `y`, and `enabled` come from each sample. A hidden point contributes no vertex, so the line connects the remaining points in order.
 
+### Bézier handles
+
+Give a point an optional `handle-in` to shape the segment arriving at it, or a `handle-out` to shape the segment leaving it. Both are signed `dx,dy` offsets in virtual units from the resolved anchor. For example, `handle-in="-30,0"` places the control point 30 units to the left of its anchor, including when the anchor is positioned relative to the right edge.
+
+| Handles on a pair of consecutive visible anchors A and B | Segment |
+| --- | --- |
+| Neither A's outgoing nor B's incoming | Straight line from A to B |
+| Only A's outgoing or only B's incoming | Quadratic Bézier through A and B with the supplied control point |
+| Both | Cubic Bézier from A to B, using A's outgoing control first and B's incoming control second |
+
+```xml
+<polyline size="200,100">
+  <point position="10,80" handle-out="30,0"/>
+  <point position="100,30" handle-in="-30,0" handle-out="30,0"/>
+  <point position="160,80"/>
+  <point position="190,80"/>
+</polyline>
+```
+
+This draws a cubic, a quadratic, then a straight segment. The horizontal handles at the second anchor give the joining curves a common tangent. An explicit `0,0` supplies a control at the anchor. Omitting the attribute leaves that handle absent.
+
+Handles accept component bindings such as `handle-out="${dx},0"` and whole-pair bindings such as `handle-in="${incoming}"`. Repeated points read both handles from their own list item. Hiding a point removes its handles along with its anchor. The first visible point's incoming handle and the last visible point's outgoing handle have no segment to shape. A fill closes the contour with a straight edge from the last anchor to the first. To stroke a curved closing segment, repeat the first position as the last point and give the closing segment its handles. Fills require a simple contour.
+
+In Python, supply handles by keyword, for example `line.add_point((x, y), handle_out=(30, 0))`, or set `handle_in` and `handle_out` on the returned point. Assign `None` to remove a handle. In C++, set `Point::handleIn` and `Point::handleOut` to `Coordinates` or clear them with `reset()`.
+
 ## Plot, axes, and series
 
 `<plot>` requires `data="${path}"` bound to an ordered list of records. It draws series in XML order. For example, with `samples` containing records like `{"step": 2, "loss": 0.8}`, both series below use `step` and `loss` from each record.

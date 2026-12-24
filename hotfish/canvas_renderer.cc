@@ -11,6 +11,8 @@
 
 #include <hotfish/color.hpp>
 #include <hotfish/scenegraph.hpp>
+#include <glm/geometric.hpp>
+#include <glm/vec2.hpp>
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
@@ -65,6 +67,29 @@ struct Vec {
 
 float cross(Vec a, Vec b) { return a.x * b.y - a.y * b.x; }
 float dot(Vec a, Vec b) { return a.x * b.x + a.y * b.y; }
+
+// Subdivide in virtual units, testing flatness in framebuffer pixels. The
+// curve lies in the convex hull of its controls; measuring against the finite
+// chord also catches loops and handles that extend beyond either endpoint.
+void appendBezier(std::vector<Vec>& points, glm::dvec2 a, glm::dvec2 b, glm::dvec2 c, glm::dvec2 d,
+                  glm::dvec2 scale, unsigned depth = 0) {
+    const auto chord = (d - a) * scale;
+    const double lengthSquared = glm::dot(chord, chord);
+    const auto nearChord = [&](glm::dvec2 control) {
+        const auto offset = (control - a) * scale;
+        const auto t = lengthSquared > 0 ? std::clamp(glm::dot(offset, chord) / lengthSquared, 0.0, 1.0) : 0.0;
+        const auto delta = offset - t * chord;
+        return glm::dot(delta, delta) <= 0.25 * 0.25;
+    };
+    if (depth == 12 || (nearChord(b) && nearChord(c))) {
+        points.push_back({float(d.x), float(d.y)});
+        return;
+    }
+    const auto ab = (a + b) * 0.5, bc = (b + c) * 0.5, cd = (c + d) * 0.5;
+    const auto abc = (ab + bc) * 0.5, bcd = (bc + cd) * 0.5, middle = (abc + bcd) * 0.5;
+    appendBezier(points, a, ab, abc, middle, scale, depth + 1);
+    appendBezier(points, middle, bcd, cd, d, scale, depth + 1);
+}
 
 struct Box {
     Vec start, end;
@@ -1686,15 +1711,34 @@ private:
         if (!buildMesh)
             return;
         std::vector<Vec> points;
+        std::optional<glm::dvec2> outgoing;
+        const glm::dvec2 scale{transform.scale.x, transform.scale.y};
         for (const auto& child : current->children()) {
             const auto* point = dynamic_cast<const Point*>(&child.node);
             if (!point || !point->position)
                 fail(child.node.source, "a polyline requires points with positions");
-            if (isVisible(*point, child.scope, *stylesheet, "point")) {
-                const auto [x, y] = resolveCoordinates(*point->position, child.scope, point->source);
-                points.push_back({detail::edgePosition(box.start.x, box.end.x, x),
-                                  detail::edgePosition(box.start.y, box.end.y, y)});
+            if (!isVisible(*point, child.scope, *stylesheet, "point")) continue;
+            const auto [x, y] = resolveCoordinates(*point->position, child.scope, point->source);
+            const Vec anchor{detail::edgePosition(box.start.x, box.end.x, x),
+                             detail::edgePosition(box.start.y, box.end.y, y)};
+            const glm::dvec2 end{anchor.x, anchor.y};
+            const auto control = [&](const Coordinates& handle) {
+                const auto offset = resolveCoordinates(handle, child.scope, point->source);
+                return end + glm::dvec2(offset.x, offset.y);
+            };
+            if (points.empty() || (!outgoing && !point->handleIn)) {
+                points.push_back(anchor);
+            } else {
+                const glm::dvec2 start{points.back().x, points.back().y};
+                if (outgoing && point->handleIn) {
+                    appendBezier(points, start, *outgoing, control(*point->handleIn), end, scale);
+                } else {
+                    // Degree-elevate the quadratic so both curves share the same flattening.
+                    const auto q = outgoing ? *outgoing : control(*point->handleIn);
+                    appendBezier(points, start, (start + 2.0 * q) / 3.0, (end + 2.0 * q) / 3.0, end, scale);
+                }
             }
+            outgoing = point->handleOut ? std::optional{control(*point->handleOut)} : std::nullopt;
         }
         points.erase(std::unique(points.begin(), points.end()), points.end());
         auto fill = backgroundPaint(style, box);

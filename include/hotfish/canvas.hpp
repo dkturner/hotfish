@@ -402,7 +402,7 @@ struct Grid final : Container {
     void accept(NodeVisitor& visitor) const override { visitor.visit(*this); }
 };
 
-/// An ordered sequence of straight segments with an optional fill.
+/// An ordered sequence of straight or Bézier segments with an optional fill.
 struct Polyline final : Container {
     /// Dispatch this polyline to the visitor.
     void accept(NodeVisitor& visitor) const override { visitor.visit(*this); }
@@ -410,6 +410,8 @@ struct Polyline final : Container {
 
 /// A polyline vertex, optionally evaluated for each item in a list.
 struct Point final : Node {
+    std::optional<Coordinates> handleIn;  ///< Incoming Bézier control point offset from this anchor in virtual units.
+    std::optional<Coordinates> handleOut; ///< Outgoing Bézier control point offset from this anchor in virtual units.
     /// Dispatch this point to the visitor.
     void accept(NodeVisitor& visitor) const override { visitor.visit(*this); }
 };

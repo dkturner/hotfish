@@ -417,7 +417,9 @@ void bindCanvas(py::module_& root) {
         .def_readwrite("rows", &Grid::rows, HF_DOC(hotfish::canvas::Grid::rows))
         .def_readwrite("gap", &Grid::gap, HF_DOC(hotfish::canvas::Grid::gap));
     py::class_<Polyline, Container> polyline(module, "Polyline", HF_DOC(hotfish::canvas::Polyline));
-    py::class_<Point, Node> point(module, "Point", HF_DOC(hotfish::canvas::Point));
+    py::class_<Point, Node>(module, "Point", HF_DOC(hotfish::canvas::Point))
+        .def_readwrite("handle_in", &Point::handleIn, HF_DOC(hotfish::canvas::Point::handleIn))
+        .def_readwrite("handle_out", &Point::handleOut, HF_DOC(hotfish::canvas::Point::handleOut));
     py::enum_<PlotAxis::Dimension>(module, "PlotDimension")
         .value("X", PlotAxis::Dimension::x).value("Y", PlotAxis::Dimension::y);
     py::enum_<PlotSeries::Kind>(module, "PlotMark")
@@ -650,13 +652,17 @@ void bindCanvas(py::module_& root) {
     }, "Append a pie series with category and weight fields relative to a record.",
        py::arg("fields"), py::kw_only(), py::arg("inner_radius") = 0, py::arg("outer_radius") = 1,
        py::arg("outset") = 0.0f, py::arg("series_binding") = "", py::arg("label") = "", Policy::reference_internal);
-    polyline.def("add_point", [](Polyline& parent, Coordinates position, std::string listBinding) -> Point& {
+    polyline.def("add_point", [](Polyline& parent, Coordinates position, std::string listBinding,
+                                 std::optional<Coordinates> handleIn, std::optional<Coordinates> handleOut) -> Point& {
         auto& child = parent.add<Point>();
         child.position = std::move(position);
         child.listBinding = std::move(listBinding);
+        child.handleIn = std::move(handleIn);
+        child.handleOut = std::move(handleOut);
         return child;
     }, "Append a point, optionally repeated for each item in a bound list.",
-       py::arg("position"), py::arg("list_binding") = "", Policy::reference_internal);
+       py::arg("position"), py::arg("list_binding") = "", py::kw_only(),
+       py::arg("handle_in") = py::none(), py::arg("handle_out") = py::none(), Policy::reference_internal);
 
     py::class_<PythonCanvasRenderer>(module, "CanvasRenderer", HF_DOC(hotfish::canvas::CanvasRenderer))
         .def(py::init<const Canvas&, scene::RenderGraph&, const py::object&, const py::object&>(),

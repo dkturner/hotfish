@@ -741,6 +741,20 @@ class PythonBindings(unittest.TestCase):
         model.event_handler("rename")()
         self.assertEqual(model["label"], "renamed")
 
+    def test_canvas_bezier_handles(self):
+        ui = canvas.Canvas()
+        line = ui.add_polyline()
+        p = line.add_point((1, 2), "samples", handle_in=(-3, 0), handle_out=("dx", 4))
+        self.assertEqual(tuple(p.handle_in), (-3, 0))
+        self.assertEqual(tuple(p.handle_out), ("dx", 4))
+        self.assertIn("samples[].dx", [b.path for b in ui.binding_requirements()])
+        p.handle_in = None
+        self.assertIsNone(p.handle_in)
+        self.assertIsNone(line.add_point((5, 6)).handle_out)
+        for xml in ('<rectangle handle-in="1,2"/>', '<polyline><point position="0,0" handle-out="2"/></polyline>'):
+            with self.assertRaises(RuntimeError):
+                canvas.parse_xml("<canvas>" + xml + "</canvas>")
+
     def test_canvas_list_binding_scopes(self):
         ui = canvas.parse_xml("""<canvas><rectangle list-binding="${people}">
             <input value="${name}"/>
@@ -2843,6 +2857,7 @@ void main() { output_data.values[gl_GlobalInvocationID.x] = data.value; }
             render_text_layout_test(device, holder)
             render_list_binding_test(device, holder)
             render_corner_shape_test(device, holder)
+            render_bezier_test(device, holder)
             render_canvas_image_test(device, holder)
             render_bound_image_sources_test(device, holder)
 
@@ -4086,6 +4101,51 @@ def rigging_render_test(device, holder, render_pass=None):
     assert all(abs(x - y) < 1e-5 for x, y in zip(d, expected_rest)), d
     normals = struct.unpack("=9f", normal_output.view.buffer.get_data())
     assert all(abs(x - y) < 1e-5 for x, y in zip(normals[3:6], [1, 0, 0])), normals
+
+
+def render_bezier_test(device, holder):
+    document = canvas.Canvas("""<canvas vsize="128,64">
+        <polyline>
+          <point position="4,50" handle-out="0,-40"/>
+          <point list-binding="${knots}" visibility="${show}" position="${pos}"
+                 handle-in="${incoming}" handle-out="${dx},-40"/>
+          <point position="84,50"/>
+          <point position="124,60"/>
+        </polyline>
+        <polyline position="88,0" size="40,32">
+          <point position="2,25"/>
+          <point position="-2,25" handle-in="-18,-40"/>
+        </polyline>
+        <polyline>
+          <point position="42,16" handle-out="0,-16"/>
+          <point position="42,16" handle-in="32,-16"/>
+        </polyline>
+        </canvas>""", stylesheet="canvas { background: black; } polyline { color: white; stroke-width: 3px; background: red; }")
+    target = holder.allocate_image(128, 64, format=direct.ImageFormat.RGBA_FLOAT32)
+    pixels = tensor.Tensor(holder, (64, 128, 4), host_visible=True)
+    render_pass = holder.add_render_pass(target)
+    renderer = canvas.CanvasRenderer(document, holder, *(render_pass.add_subpass() for _ in range(3)))
+
+    def draw(items):
+        with direct.DrawScope(device) as frame:
+            renderer.update(frame, {"knots": items})
+            frame.render_pass(render_pass)
+            renderer.draw(frame)
+            tensor.copy_from_image(frame, target, pixels.view)
+        device.wait_idle()
+        rgba = memoryview(pixels.view.buffer.get_data()).cast("f")
+        return lambda x, y: tuple(rgba[4 * (y * 128 + x):4 * (y * 128 + x) + 3])
+
+    knot = dict(pos=[-84, 50], incoming="0,-40", dx=0, show=True)
+    hidden = dict(pos=[60, 3], incoming=[-20, 0], dx=10, show=False)
+    white, red, black = (1, 1, 1), (1, 0, 0), (0, 0, 0)
+    pixel = draw([hidden, knot])
+    assert pixel(24, 20) == white and pixel(24, 25) == red and pixel(24, 16) == black  # Cubic crest.
+    assert pixel(54, 30) == white and pixel(104, 55) == white  # Outgoing quadratic, then line.
+    assert pixel(108, 5) == white and pixel(108, 15) == red and pixel(108, 27) == black  # Incoming quadratic.
+    assert pixel(54, 4) == white and pixel(50, 8) == red  # Coincident anchors with a visible loop.
+    pixel = draw([hidden, dict(knot, show=False)])
+    assert pixel(24, 30) == white and pixel(24, 20) == black  # Remaining anchors reconnect.
 
 
 def render_corner_shape_test(device, holder):

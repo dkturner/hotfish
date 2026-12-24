@@ -1095,7 +1095,7 @@ input:focus { border: 1px solid var(--accent); }
       box-shadow: var(--hf-shadow, none);
       pointer-events: auto;
     }
-    polyline { fill: none; stroke: currentColor; stroke-width: var(--hf-stroke, 1px); stroke-linejoin: round; }
+    polyline, hf-polyline path { fill: none; stroke: currentColor; stroke-width: var(--hf-stroke, 1px); stroke-linejoin: round; }
     hf-line polyline { stroke-width: var(--hf-stroke, 2px); pointer-events: stroke; }
     line { stroke: currentColor; stroke-width: var(--hf-stroke, 1px); }
     .gridline { opacity: .18; }
@@ -1588,17 +1588,35 @@ input:focus { border: 1px solid var(--accent); }
 
   function renderPolyline(xml, node, width, height, {resolve, visibilityRules, bindingUpdates}) {
     function update() {
-      const points = [];
+      const commands = [];
+      let outgoing;
       for (const point of xml.children) {
         const position = point.getAttribute("position");
         if (!position) throw new Error("A <point> requires a position.");
-        if (shown(point, resolve, visibilityRules)) {
-          const [x, y] = numberPair(position, resolve, "point position");
-          points.push([edgePosition(width, x), edgePosition(height, y)]);
-        }
+        if (!shown(point, resolve, visibilityRules)) continue;
+        const [x, y] = numberPair(position, resolve, "point position");
+        const anchor = [edgePosition(width, x), edgePosition(height, y)];
+        const control = name => {
+          if (!point.hasAttribute(name)) return null;
+          const [dx, dy] = numberPair(point.getAttribute(name), resolve, name);
+          return [anchor[0] + dx, anchor[1] + dy];
+        };
+        const incoming = control("handle-in");
+        if (!commands.length) commands.push(`M ${anchor}`);
+        else if (outgoing && incoming) commands.push(`C ${outgoing} ${incoming} ${anchor}`);
+        else if (outgoing || incoming) commands.push(`Q ${outgoing || incoming} ${anchor}`);
+        else commands.push(`L ${anchor}`);
+        outgoing = control("handle-out");
       }
       node.replaceChildren();
-      addPath(node, points, {fill: true, stroke: true});
+      if (commands.length < 2) return;
+      const d = commands.join(" ");
+      const fill = document.createElement("div");
+      fill.className = "fill";
+      fill.style.clipPath = `path("${d} Z")`;
+      const svg = svgElement("svg", {"aria-hidden": "true"});
+      svg.append(svgElement("path", {d}));
+      node.append(fill, svg);
     }
     if ([...xml.children].some(hasBoundPresentation)) bindingUpdates.push(update);
     update();

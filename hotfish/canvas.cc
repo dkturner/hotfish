@@ -944,6 +944,7 @@ private:
                 continue;
             }
             const bool coordinatePair = (!plotChild && key == "position") ||
+                (point && (key == "handle-in" || key == "handle-out")) ||
                 (!point && !plotChild && key == "size") || (scrollPanel && key == "content-size");
             if (coordinatePair && value.find(',') == value.npos && trim(value).starts_with("${")) {
                 node.attributeBindings.emplace(key, value);
@@ -951,6 +952,10 @@ private:
             }
             if (!plotChild && key == "position")
                 node.position = coordinates(value, location);
+            else if (point && key == "handle-in")
+                point->handleIn = coordinates(value, location);
+            else if (point && key == "handle-out")
+                point->handleOut = coordinates(value, location);
             else if (key == "visibility")
                 node.visibility = visibility(value, location);
             else if (!point && !plotChild && key == "size")
@@ -1102,6 +1107,8 @@ public:
     void visit(const Grid& grid) override { node(grid); children(grid); }
     void visit(const Point& point) override {
         node(point);
+        numbers(point.handleIn, point.source);
+        numbers(point.handleOut, point.source);
     }
     void visit(const Plot& plot) override {
         node(plot);
@@ -1256,7 +1263,7 @@ public:
     void visit(const Image& n) override { copy(n, &Image::src, &Image::srcBB, &Image::scale); }
     void visit(const ScrollPanel& n) override { copy(n, &ScrollPanel::contentSize); }
     void visit(const Polyline& n) override { copy(n); }
-    void visit(const Point& n) override { copy(n); }
+    void visit(const Point& n) override { copy(n, &Point::handleIn, &Point::handleOut); }
     void visit(const Text& n) override { copy(n, &Text::content, &Text::spans, &Text::repeats); }
     void visit(const TextInput& n) override { copy(n, &TextInput::valueBinding, &TextInput::placeholder, &TextInput::mode, &TextInput::hideMarks); }
     void visit(const Slider& n) override { copy(n, &Slider::orientation, &Slider::value, &Slider::onChange); }
@@ -1272,7 +1279,8 @@ public:
 
 std::string attributeValue(std::string_view key, std::string_view expression, const PropertyValue& scope,
                            const SourceLocation& source) {
-    const bool coordinates = key == "vsize" || key == "position" || key == "size" || key == "content-size" || key == "src-bb";
+    const bool coordinates = key == "vsize" || key == "position" || key == "size" || key == "content-size" ||
+                             key == "src-bb" || key == "handle-in" || key == "handle-out";
     const bool tracks = key == "columns" || key == "rows" || key == "gap";
     if ((coordinates || tracks) && expression.starts_with("${") && expression.find('}') == expression.size() - 1) {
         return evaluate(scope, bindingPath(expression, source), source, [&](const PropertyValue& value) {
@@ -1303,6 +1311,10 @@ std::unique_ptr<Node> resolveAttributes(const Node& authored, const PropertyValu
         else if (key == "column-span") colSpan = value;
         else if (key == "row-span") rowSpan = value;
         else if (key == "position") node.position = coordinates(value, node.source);
+        else if (key == "handle-in" && dynamic_cast<Point*>(&node))
+            static_cast<Point&>(node).handleIn = coordinates(value, node.source);
+        else if (key == "handle-out" && dynamic_cast<Point*>(&node))
+            static_cast<Point&>(node).handleOut = coordinates(value, node.source);
         else if (key == "size") node.size = coordinates(value, node.source);
         else if (key == "content-size" && dynamic_cast<ScrollPanel*>(&node))
             static_cast<ScrollPanel&>(node).contentSize = coordinates(value, node.source);

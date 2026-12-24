@@ -50,6 +50,9 @@ Tensor
 
 Windowing and Canvas
 
+- Canvas polyline points accept handle-in and handle-out offsets for quadratic
+  and cubic Bézier segments. Both handles support bindings and repeated points.
+  C++ clients that allocate canvas::Point must rebuild for its new layout.
 - Fullscreen windows cover the display without decorations or automatic
   minimization on focus loss. Wayland uses compositor-managed fullscreen.
   C++ callers can enumerate displays and move a window with windowDisplays
