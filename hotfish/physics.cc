@@ -24,6 +24,8 @@ extern uint8_t physics_comp_spv_data[];
 extern unsigned physics_comp_spv_size;
 extern uint8_t physics_rigid_comp_spv_data[];
 extern unsigned physics_rigid_comp_spv_size;
+extern uint8_t physics_busy_comp_spv_data[];
+extern unsigned physics_busy_comp_spv_size;
 extern uint8_t physics_kinematic_comp_spv_data[];
 extern unsigned physics_kinematic_comp_spv_size;
 }
@@ -213,6 +215,34 @@ struct SearchLeaf {
     Index id;
     glm::dvec3 center;
 };
+
+// Membranes, tetrahedra and bending hinges supply every vertex dependency.
+// A soft collision reads a face of one of these elements, and an attachment
+// reads a single vertex. Both see rigid poses held fixed for the vertex sweep.
+void packVertexWaves(std::vector<Word>& vertices, const std::vector<std::vector<Index>>& incidence,
+                     size_t elementCount) {
+    std::vector<Index> nextWave(elementCount);
+    std::vector<std::vector<Index>> waves;
+    for (Index vertex = 0; vertex < incidence.size(); ++vertex) {
+        Index wave = 0;
+        if (std::bit_cast<float>(vertices[2 * vertex][3]) > 0) {
+            for (const auto e : incidence[vertex]) wave = std::max(wave, nextWave[e]);
+            for (const auto e : incidence[vertex]) nextWave[e] = wave + 1;
+        }
+        if (wave == waves.size()) waves.emplace_back();
+        waves[wave].push_back(vertex);
+    }
+    Index end = 0;
+    // The unused lanes of the incidence headers store the packed vertex IDs
+    // in z and the exclusive end of each wave in w.
+    for (size_t wave = 0; wave < waves.size(); ++wave) {
+        for (const auto vertex : waves[wave]) {
+            vertices[2 * end + 1][2] = vertex;
+            ++end;
+        }
+        vertices[2 * wave + 1][3] = end;
+    }
+}
 
 void appendSearchTree(std::vector<Word>& nodes, std::span<SearchLeaf> leaves) {
     if (leaves.empty()) return;
@@ -806,7 +836,8 @@ struct World::Impl {
     Device* device;
     Parameters parameters{};
     RepeatedStep solver{};
-    bool cooperativeRigid = false;
+    enum class Schedule { batched, smallRigid, busy };
+    Schedule schedule = Schedule::batched;
     const bool reportContacts;
     size_t reportOffset = 0;
     std::unique_ptr<ResourceGroup> collisionStorage;
@@ -988,6 +1019,13 @@ struct World::Impl {
         indexOf(std::size_t(jointCount) * batch * 2);
         indexOf(std::size_t(model.motors) * batch);
         indexOf(grid.size());
+        if (batch == 1) {
+            if (vertexCount == 0 && bodyCount >= 2 && bodyCount <= 32 && jointCount <= 64)
+                schedule = Schedule::smallRigid;
+            else if (vertexCount >= 32 || bodyCount >= 32)
+                schedule = Schedule::busy;
+        }
+        if (schedule == Schedule::busy) packVertexWaves(vertices, incidence, elements.size() / 6);
         std::vector<Word> table = std::move(vertices);
         const auto append = [&](const auto& data) {
             const Index offset = indexOf(table.size());
@@ -1004,6 +1042,25 @@ struct World::Impl {
         if (faceLeaves.size() >= 64 && bodyCount != 0) appendSearchTree(trees, faceLeaves);
         searchNodes = indexOf(trees.size());
         const auto planeTable = append(planes);
+        if (schedule == Schedule::busy) {
+            // Keep narrow-phase traversal order. Divide large plane sweeps into
+            // up to 32 contiguous runs; finite sources use their usual BVH query.
+            const auto start = indexOf(table.size());
+            for (Index body = 0; body < bodyCount; ++body) {
+                const Index remaining = bodyCount - body - 1;
+                if (std::holds_alternative<Plane>(model.rigid[body].collider) && remaining > 8) {
+                    const Index width = std::max(8u, 1u + (remaining - 1) / 32u);
+                    for (Index first = body + 1; first < bodyCount;) {
+                        const auto end = first + std::min(width, bodyCount - first);
+                        table.push_back({body, first, end, 0});
+                        first = end;
+                    }
+                } else {
+                    table.push_back({body, 0, 0, 0});
+                }
+            }
+            table.push_back({start, indexOf(table.size() - start), 0, 0});
+        }
         const auto searchTable = indexOf(table.size());
         table.push_back({rigidNodes, searchNodes, planeTable, indexOf(planes.size())});
         append(trees);
@@ -1047,12 +1104,10 @@ struct World::Impl {
                 Shader(physics_kinematic_comp_spv_data, physics_kinematic_comp_spv_size),
                 solver.targetBindings.size(), sizeof(solver.targetParameters));
         }
-        // One 32-lane workgroup, with two joint slots per lane. Soft worlds
-        // and batched training retain the original solver and storage layout.
-        cooperativeRigid = batch == 1 && vertexCount == 0 && bodyCount >= 2 && bodyCount <= 32 && jointCount <= 64;
         reserveContacts(capacity);
-        const auto shader = cooperativeRigid ? Shader(physics_rigid_comp_spv_data, physics_rigid_comp_spv_size)
-                                             : Shader(physics_comp_spv_data, physics_comp_spv_size);
+        const auto shader = schedule == Schedule::smallRigid ? Shader(physics_rigid_comp_spv_data, physics_rigid_comp_spv_size)
+                          : schedule == Schedule::busy ? Shader(physics_busy_comp_spv_data, physics_busy_comp_spv_size)
+                          : Shader(physics_comp_spv_data, physics_comp_spv_size);
         solver.pipeline = resources->addComputePipeline(shader, solver.bindings.size(), sizeof(Parameters));
         device->dispatch(solver.command(parameters));
     }
@@ -1062,7 +1117,8 @@ struct World::Impl {
         const auto capacity = std::min(requested, worstContacts);
         if (capacity <= parameters.counts[3]) return;
         const auto batch = parameters.batch[0], vertices = parameters.counts[0], bodies = parameters.counts[1];
-        const uint64_t searchWords = 6ull * searchNodes + vertices + bodies + 1 + 4ull * capacity;
+        const uint64_t waveWords = schedule == Schedule::busy ? 3ull * bodies + 1 : 0;
+        const uint64_t searchWords = 6ull * searchNodes + vertices + bodies + 1 + 4ull * capacity + waveWords;
         const uint64_t backup = capacity < worstContacts ?
                                 4ull * parameters.batch[1] + 3ull * vertices + 7ull * bodies + 3ull * std::max(1u, bodies) : 0;
         // Check shader indices before calculating byte sizes or replacing any allocation.
@@ -1070,7 +1126,7 @@ struct World::Impl {
         const auto reportStart = indexOf(2ull + uint64_t(stride) * batch);
         // Each rigid lane emits up to eight witnesses per following body into
         // its own slice, then compacts them in the serial solver's pair order.
-        const auto staging = cooperativeRigid ? uint64_t(samplesPerPair) * bodies * (bodies-1) / 2 : 0;
+        const auto staging = schedule == Schedule::smallRigid ? uint64_t(samplesPerPair) * bodies * (bodies-1) / 2 : 0;
         const auto contactSlots = indexOf(uint64_t(capacity) * batch + staging);
         const auto reportWords = reportContacts ? uint64_t(batch) * (1 + 8ull * capacity) : 0;
         const auto scratchBytes = uint64_t(indexOf(reportStart + reportWords)) * sizeof(Index);

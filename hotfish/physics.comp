@@ -4,15 +4,15 @@
 
 #extension GL_GOOGLE_include_directive : require
 
-// The batch kernel owns one world per lane. The small rigid kernel owns
-// one world per workgroup and exchanges body state between lanes.
-#ifdef COOPERATIVE_RIGID
+// Single-world schedules exchange state between lanes in one workgroup.
+#if defined(COOPERATIVE_RIGID) || defined(COOPERATIVE_BUSY)
+#define COOPERATIVE_WORLD
 #define WORLD_STORAGE coherent
 #else
 #define WORLD_STORAGE
 #endif
 layout(local_size_x = 32) in;
-layout(std430, binding = 0) buffer Positions { float values[]; } positions;
+layout(std430, binding = 0) WORLD_STORAGE buffer Positions { float values[]; } positions;
 layout(std430, binding = 1) WORLD_STORAGE buffer Poses { float values[]; } poses;
 layout(std430, binding = 2) WORLD_STORAGE buffer State { vec4 values[]; } state;
 layout(std430, binding = 3) readonly buffer Model { uvec4 words[]; } model;
@@ -58,6 +58,9 @@ uint env, scratchBase, contactBase, contactCount, candidateCount;
 uint boundsBase, listBase, referencesBase;
 bool overflow;
 float h, invH2;
+#ifdef COOPERATIVE_BUSY
+bool countOnly;
+#endif
 
 vec4 modelFloat(uint index) { return uintBitsToFloat(model.words[index]); }
 uint bodyBase(uint i) { return pc.offsets.z + 9u * i; }
@@ -299,18 +302,14 @@ void predictRigid(uint i) {
     state.values[s+3u] = q;
 }
 
-void predict() {
-    accumulateJoints();
-    for (uint i = 0; i < pc.counts.x; ++i) {
-        uint s = vertexState(i);
-        vec3 p = vertex(i);
-        state.values[s] = vec4(p,0);
-        if (modelFloat(2u*i).w > 0)
-            p += h * (state.values[s+2u].xyz + h * pc.timing.xyz);
-        state.values[s+1u] = vec4(p,0);
-        setVertex(i, p);
-    }
-    for (uint i = 0; i < pc.counts.y; ++i) predictRigid(i);
+void predictVertex(uint i) {
+    uint s = vertexState(i);
+    vec3 p = vertex(i);
+    state.values[s] = vec4(p,0);
+    if (modelFloat(2u*i).w > 0)
+        p += h * (state.values[s+2u].xyz + h * pc.timing.xyz);
+    state.values[s+1u] = vec4(p,0);
+    setVertex(i,p);
 }
 
 void finishRigid(uint i) {
@@ -324,12 +323,9 @@ void finishRigid(uint i) {
     state.values[s+5u] = vec4(worldMatrix(q, invI)*L + dw, 0);
 }
 
-void finishStep() {
-    for (uint i = 0; i < pc.counts.x; ++i) {
-        uint s = vertexState(i);
-        state.values[s+2u] = vec4((vertex(i)-state.values[s].xyz)/h, 0);
-    }
-    for (uint i = 0; i < pc.counts.y; ++i) finishRigid(i);
+void finishVertex(uint i) {
+    uint s = vertexState(i);
+    state.values[s+2u] = vec4((vertex(i)-state.values[s].xyz)/h,0);
 }
 
 vec3 localPoint(uint i, vec3 p) { return rotate(conjugate(orientation(i)), p - origin(i)); }
@@ -407,7 +403,11 @@ void appendContact(Contact c) {
         overflow = true;
         return;
     }
-    contacts.values[contactBase + contactCount++] = c;
+    uint slot = contactCount++;
+#ifdef COOPERATIVE_BUSY
+    if (countOnly) return;
+#endif
+    contacts.values[contactBase + slot] = c;
 }
 
 float shapeMargin(uint i) { return modelFloat(bodyBase(i)+4u).w; }
@@ -505,6 +505,9 @@ void keepRigidContact(Contact candidate, vec3 midpoint, float depth, uint start,
         appendContact(candidate);
     } else if (depth < witnesses[least].w) {
         witnesses[least] = vec4(midpoint,depth);
+#ifdef COOPERATIVE_BUSY
+        if (countOnly) return;
+#endif
         contacts.values[contactBase+start+least] = candidate;
     }
 }
@@ -677,7 +680,7 @@ void queryRigids(uint body, uvec4 trees, bool plane) {
     }
 }
 
-void generateContacts(uvec4 trees) {
+void generateAttachments() {
     contactCount = 0;
     candidateCount = 0;
     overflow = false;
@@ -687,6 +690,10 @@ void generateContacts(uvec4 trees) {
         appendContact(makeContact(POINT_ATTACHMENT,uvec4(pair.x,NONE,NONE,0),vec3(1,0,0),
             rigidID(pair.y),modelFloat(j+1u).xyz,vec3(0),0,0));
     }
+}
+
+void generateContacts(uvec4 trees) {
+    generateAttachments();
     if (trees.y != 0 && !overflow) refitBounds(trees);
     for (uint i = 0; i < pc.counts.y && !overflow; ++i) {
         bool plane = model.words[bodyBase(i)+7u].x == PLANE;
@@ -973,13 +980,37 @@ void checkpoint(bool restore) {
     }
 }
 
+#ifdef COOPERATIVE_WORLD
+const uint lanesPerWorld = 32u;
+shared uint lastChangedSweep;
+
+void exchange() {
+    groupMemoryBarrier();
+    barrier();
+}
+
 #ifdef COOPERATIVE_RIGID
 #include "physics_rigid.glsl"
+#else
+#include "physics_busy.glsl"
+#endif
+
+bool scheduleIteration(uint lane, uint iteration) {
+    bool changed = solveBlocks(lane);
+    for (uint i = lane; i < contactCount; i += lanesPerWorld) changed = updateMultiplier(i) || changed;
+    if (changed) atomicExchange(lastChangedSweep,iteration+1u);
+    exchange();
+    return lastChangedSweep == iteration+1u;
+}
 #else
 // One independent environment per invocation.
 const uint lanesPerWorld = 1u;
 void exchange() {}
-void schedulePredict(uint lane) { predict(); }
+void schedulePredict(uint lane) {
+    accumulateJoints();
+    for (uint i = 0; i < pc.counts.x; ++i) predictVertex(i);
+    for (uint i = 0; i < pc.counts.y; ++i) predictRigid(i);
+}
 void scheduleContacts(uint lane, uvec4 trees) { generateContacts(trees); }
 void scheduleBlocks(uint lane) { if (contactCount != 0) indexContacts(); }
 bool scheduleIteration(uint lane, uint iteration) {
@@ -991,7 +1022,11 @@ bool scheduleIteration(uint lane, uint iteration) {
     }
     return changed;
 }
-void scheduleFinish(uint lane) { measureContacts(); finishStep(); }
+void scheduleFinish(uint lane) {
+    measureContacts();
+    for (uint i = 0; i < pc.counts.x; ++i) finishVertex(i);
+    for (uint i = 0; i < pc.counts.y; ++i) finishRigid(i);
+}
 #endif
 
 // After all environments' scratch and checkpoints: one count per environment, then packed rows.

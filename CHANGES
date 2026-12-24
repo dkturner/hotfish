@@ -8,8 +8,9 @@ Physics
 
 - The GPU solver chooses work per environment at each substep. Rigid bodies
   in free flight need only prediction. Contacts and deformable strain trigger
-  block sweeps, which stop at convergence or the AVBD iteration limit. Small
-  rigid-only worlds can update independent bodies in parallel. Read
+  block sweeps, which stop at convergence or the AVBD iteration limit. Single
+  worlds can solve independent rigid bodies and deformable vertices in parallel
+  while preserving the update order between coupled blocks. Read
   world.solver_stats_tensor for prediction-only substeps and sweep counts.
 - world.reserve_max_contacts() reserves the model's worst-case contact capacity
   before recorded or asynchronous steps and lets the solver skip overflow

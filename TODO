@@ -61,7 +61,10 @@
   graph data can be serialized and which GPU resources must be rebuilt on the
   destination device. Round-trip a textured, animated scene and compare a
   rendered frame at a known clip time.
-- **Physics — scale a single busy environment.** Profile the serial solver
-  sweeps on a contact-heavy scene, then parallelize independent constraints.
-  Track penetration and joint drift alongside step time so a speedup preserves
-  the behavior of the existing solver.
+- **Physics — scale a single busy environment (complete).** The cooperative
+  solver schedules independent vertex and rigid blocks within one workgroup.
+  `tests/physics_benchmark.py` times rigid stacks, a pinned shell, and a batch
+  control. The forward physics release checks compare penetration, joint drift,
+  deformation, and contact reports against the batched solver. On an RTX 4090,
+  median step latency fell from 542 to 351 µs for 24 three-sphere stacks and
+  from 17.7 to 5.9 ms for a pinned 16 × 16 shell.

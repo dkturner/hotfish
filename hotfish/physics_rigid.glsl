@@ -1,13 +1,7 @@
 // Cooperative path for a single rigid world with at most 32 bodies and 64 joints.
-const uint lanesPerWorld = 32u;
 shared vec3 jointForce[64], parentTorque[64], childTorque[64];
 shared uint produced[32], candidates[32], groupOf[32], groups;
-shared uint manifoldSize, failed, lastChangedSweep;
-
-void exchange() {
-    groupMemoryBarrier();
-    barrier();
-}
+shared uint manifoldSize, failed;
 
 void schedulePredict(uint lane) {
     for (uint j = lane; j < pc.joints.y; j += 32u) {
@@ -111,17 +105,13 @@ void scheduleBlocks(uint lane) {
     exchange();
 }
 
-bool scheduleIteration(uint lane, uint iteration) {
+bool solveBlocks(uint lane) {
     bool changed = false;
     for (uint wave = 0; wave < groups; ++wave) {
         if (lane < pc.counts.y && groupOf[lane] == wave) changed = solveRigid(lane);
         exchange();
     }
-    for (uint i = lane; i < contactCount; i += lanesPerWorld) changed = updateMultiplier(i) || changed;
-    // Tag this sweep so all lanes decide together, without resetting a flag each iteration.
-    if (changed) atomicExchange(lastChangedSweep,iteration+1u);
-    exchange();
-    return lastChangedSweep == iteration+1u;
+    return changed;
 }
 
 void scheduleFinish(uint lane) {

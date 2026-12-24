@@ -338,6 +338,67 @@ def check_schedule_limits(device):
     print("Schedule limits passed at 32/33 bodies and 64/65 joints")
 
 
+def check_busy_worlds(device):
+    rigid = physics.Model()
+    rigid.add_static(physics.Plane())
+    for level in range(2):
+        for stack in range(24):
+            rigid.add_rigid(physics.Sphere(.1), mass=.5, position=(.5 * stack, 0, .099 + .198 * level))
+
+    mixed = physics.Model()
+    side = 7
+    vertices = [(x * .1, y * .1, .1) for y in range(side) for x in range(side)]
+    faces = [(i, i + 1, i + side + 1) for i in range(side * (side - 1)) if i % side < side - 1]
+    faces += [(a, c, a + side) for a, _, c in faces]
+    patch = mixed.add_shell(geom.TriangleMesh(vertices, faces), thickness=.005)
+    mixed.pin_vertices(patch, [0, side - 1])
+    ball = mixed.add_rigid(physics.Sphere(.1), mass=1, position=(.3, .3, .195))
+    mixed.add_joint(physics.JointType.HINGE, None, ball, anchor=(.3, .3, .195), axis=(0, 1, 0))
+    mixed.attach_vertex(patch, 3 * side + 3, ball, (0, 0, -.095))
+    mixed.add_static(physics.Plane(), position=(0, 0, .098))
+    mixed.add_solid([(1, 0, .095), (1.1, 0, .095), (1, .1, .095), (1, 0, .2)], [(0, 1, 2, 3)])
+
+    def penetration(world):
+        poses = read(world.pose_tensor.view)
+        lower = [poses[7 * i + 2] for i in range(1, 25)]
+        upper = [poses[7 * i + 2] for i in range(25, 49)]
+        return max(max(.1 - lo, .2 - (hi - lo), 0) for lo, hi in zip(lower, upper))
+
+    def drift(world):
+        return hypot(*(x - a for x, a in zip(read(world.pose(ball)), (.3, .3, .195))))
+
+    for model, broad_phase in ((rigid, True), (rigid, False), (mixed, True)):
+        single = model.compile(device, solver=physics.AVBD(contact_capacity=1, broad_phase=broad_phase), contact_report=True)
+        reference = model.compile(device, batch_size=2, solver=physics.AVBD(broad_phase=broad_phase), contact_report=True)
+        initial = world_snapshot(single)
+        single.submit(1 / 240, substeps=2).wait()
+        require(collision_rows(single)[0][3] == 1 and world_snapshot(single) == initial and not single.contact_report(),
+                "busy-world overflow did not roll back")
+        single.reserve_max_contacts()
+        for tick in range(12):
+            if tick == 0:
+                frame = device.draw_context()
+                single.record(frame, 1 / 240, substeps=2)
+                frame.submit().wait()
+            else:
+                single.step(1 / 240, substeps=2)
+            reference.step(1 / 240, substeps=2)
+            require(collision_rows(single)[0] == collision_rows(reference)[0], "busy-world contact counts differ")
+            require(solver_rows(single)[0] == solver_rows(reference)[0], "busy-world sweep counts differ")
+            for a, b in zip(world_snapshot(single), world_snapshot(reference)):
+                require(all(isclose(x, y, rel_tol=.001, abs_tol=.0002) for x, y in zip(a, b)),
+                        "busy-world positions, poses, joint readings or forces differ")
+            error = penetration if model is rigid else drift
+            require(abs(error(single) - error(reference)) < .0002, "stack penetration or hinge drift changed")
+            report, expected = single.contact_report(), reference.contact_report()
+            require(len(report) == len(expected), "busy-world contact reports differ in length")
+            for a, b in zip(report, expected):
+                require((a.body_a, a.body_b) == (b.body_a, b.body_b) and
+                        all(isclose(x, y, abs_tol=.0002) for x, y in zip((*a.point_a, *a.point_b), (*b.point_a, *b.point_b))),
+                        "busy-world contact order or witnesses differ")
+    print("Busy-world rigid stacks, mixed shell/solid contacts, attachments, joint and rollback passed")
+
+
 def check_kinematic_targets(device):
     model = physics.Model(gravity=(0, 0, 0))
     floor = model.add_kinematic(physics.Plane(), position=(0, 0, -2))
@@ -826,6 +887,7 @@ def main():
         check_single_rigid_world(device)
         check_solver_selection(device)
         check_schedule_limits(device)
+        check_busy_worlds(device)
         check_kinematic_targets(device)
         return
 
