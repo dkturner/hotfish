@@ -99,6 +99,20 @@ void run(Device& device) {
             value = std::uniform_real_distribution<float>(-.5f, .5f)(rng);
         tensor.view().region().buffer->setData(data.begin(), data.end());
     };
+    // Hold the input size constant while varying the available output parallelism.
+    const auto measureSum = [&](uint32_t width, bool strided) {
+        const uint32_t rows = 65536 / width;
+        const Shape shape{rows, width};
+        const auto x = input("x", shape);
+        const auto program = compile(device, std::array{x}, std::array{sum(x, 1)});
+        Tensor values(device, shape), output(device, {rows});
+        populate(values);
+        const TensorView view(values.view().region(), shape, strided ? Shape{1, rows} : Shape{width, 1});
+        measure(device, "sum " + std::to_string(rows) + " x " + std::to_string(width) +
+                        (strided ? " transposed" : ""), program, std::array<Argument, 1>{view}, output.view());
+    };
+    for (uint32_t width : {4u, 64u, 512u, 1024u, 65536u}) measureSum(width, false);
+    measureSum(1024, true);
     for (uint32_t rows : {24u, 4096u}) {
         const auto x = input("state", {rows, 32}), weights = input("weights", {32, 32});
         const auto program = compile(device, std::array{x, weights}, std::array{matmul(x, weights)});

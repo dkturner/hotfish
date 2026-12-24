@@ -1245,6 +1245,7 @@ struct Program::Impl {
         double value;
         uint32_t axis, index;
         size_t scratchSlot = 0;
+        uint32_t partialCount = 0; // Packed partial reductions per output in scratchSlot.
         std::shared_ptr<const std::vector<uint32_t>> data;
         std::vector<uint32_t> axes;
         std::shared_ptr<const Contraction> contraction;
@@ -1522,6 +1523,34 @@ struct Program::Impl {
             return value;
         }
 
+        // Accumulate an interval of the original axis or of a previous pass's packed partials.
+        std::string reduceRange(const Instruction& step, const std::string& row, const std::string& start,
+                                const std::string& end, Scope& scope) {
+            const auto num = numOf(step.type);
+            std::string initial = zero(step.type);
+            if (step.op == Op::max)
+                initial = num == Num::real ? "uintBitsToFloat(0xff800000u)" : num == Num::sint ? "int(0x80000000u)" : "0u";
+            else if (step.op == Op::min)
+                initial = num == Num::real ? "uintBitsToFloat(0x7f800000u)" : num == Num::sint ? "0x7fffffff" : "0xffffffffu";
+            const auto acc = temporary(), k = temporary();
+            line(scope, std::string(computeType(step.type)) + " " + acc + " = " + initial + ";");
+            line(scope, "for (uint " + k + " = " + start + "; " + k + " < " + end + "; ++" + k + ") {");
+            auto inner = scope.nested();
+            const auto item = step.partialCount
+                ? load(step.scratchSlot, scratchType(step.type), "(" + row + " * " + literal(step.partialCount) + " + " + k + ")")
+                : emit(step.a, axisIndex(row, at(step.a).layout, step.axis, k), inner);
+            if (step.op == Op::max || step.op == Op::min) {
+                const auto op = step.op == Op::max ? Op::maximum : Op::minimum;
+                line(inner, acc + " = " + binaryCode(op, num, acc, item) + ";");
+            } else if (step.op == Op::norm && !step.partialCount) {
+                line(inner, acc + " += " + item + " * " + item + ";");
+            } else {
+                line(inner, acc + " += " + item + ";");
+            }
+            line(scope, "}");
+            return acc;
+        }
+
         std::string emit(size_t id, const std::string& index, Scope& scope) {
             auto key = std::pair{id, index};
             if (auto found = scope.values.find(key); found != scope.values.end())
@@ -1683,28 +1712,7 @@ struct Program::Impl {
             case Kind::reduce: {
                 const auto& source = at(step.a).layout;
                 const auto n = extent(source.shape[step.axis]);
-                const auto num = numOf(step.type);
-                auto axis = temporary();
-                switch (step.op) {
-                case Op::max:
-                    assign(num == Num::real ? "uintBitsToFloat(0xff800000u)" : num == Num::sint ? "int(0x80000000u)" : "0u");
-                    break;
-                case Op::min:
-                    assign(num == Num::real ? "uintBitsToFloat(0x7f800000u)" : num == Num::sint ? "0x7fffffff" : "0xffffffffu");
-                    break;
-                default:
-                    assign(zero(step.type));
-                }
-                line(scope, "for (uint " + axis + " = 0u; " + axis + " < " + n + "; ++" + axis + ") {");
-                auto inside = scope.nested();
-                auto item = emit(step.a, axisIndex(index, source, step.axis, axis), inside);
-                switch (step.op) {
-                case Op::norm: line(inside, result + " += " + item + " * " + item + ";"); break;
-                case Op::max: line(inside, result + " = " + binaryCode(Op::maximum, num, result, item) + ";"); break;
-                case Op::min: line(inside, result + " = " + binaryCode(Op::minimum, num, result, item) + ";"); break;
-                default: line(inside, result + " += " + item + ";");
-                }
-                line(scope, "}");
+                result = reduceRange(step, index, "0u", step.partialCount ? literal(step.partialCount) : n, scope);
                 if (step.op == Op::norm)
                     line(scope, result + " = sqrt(" + result + ");");
                 else if (step.op == Op::mean)
@@ -2083,6 +2091,45 @@ struct Program::Impl {
         write(step.b, instructions[step.a].layout.shape[step.axis]);
     }
 
+    void planReduction(Instruction& step) {
+        // The planner may run again after splitting a concat. Each pass must start from the expression.
+        step.partialCount = 0;
+        auto width = instructions[step.a].layout.shape[step.axis];
+        if (isDynamic(width)) return;
+        // Many independent outputs already provide parallel work. Split shorter axes only
+        // when output parallelism is limited. Small vector reductions stay fused.
+        const auto threshold = staticElements(step.layout.shape) <= 256 ? 512u : 4096u;
+        if (width < threshold) return;
+        uint32_t block = 64;
+        if (auto* device = dynamic_cast<IVulkanDevice*>(resources->ownerDevice())) {
+            // A broadcast can expose many rows from a small input buffer. Keep the partials
+            // within one storage binding, including every legal binding of a named extent.
+            const auto maxRows = step.layout.dynamic ? UINT32_MAX / width : step.layout.size;
+            const auto maxParts = device->vkDeviceProperties()->limits.maxStorageBufferRange / sizeof(uint32_t) / maxRows;
+            if (maxParts < 2) return;
+            block = std::max(block, uint32_t(1 + (width - 1) / maxParts));
+        }
+        while (width >= threshold) {
+            const auto parts = 1 + (width - 1) / block;
+            auto shape = step.layout.shape;
+            shape.push_back(parts);
+            const Layout partials(std::move(shape));
+            const auto slot = addScratch(partials, scratchType(step.type), ComputeAccess::write);
+            ShaderEmitter emitter(*this);
+            ShaderEmitter::Scope scope{"    "};
+            emitter.line(scope, "uint row = i / " + literal(parts) + ";");
+            emitter.line(scope, "uint start = (i % " + literal(parts) + ") * " + literal(block) + ";");
+            const auto end = "start + min(" + literal(block) + ", " + literal(width) + " - start)";
+            const auto value = emitter.reduceRange(step, "row", "start", end, scope);
+            const auto out = emitter.buffer(slot, scratchType(step.type), ComputeAccess::write);
+            emitter.line(scope, out + "[i] = " + value + ";");
+            stages.push_back(emitter.finish(partials));
+            step.partialCount = parts;
+            width = parts;
+            step.scratchSlot = slot;
+        }
+    }
+
     using LiteralTable = std::map<size_t, const std::vector<uint32_t>*>;
 
     void planStages(const std::set<size_t>& splitConcats, LiteralTable& literals) {
@@ -2094,6 +2141,8 @@ struct Program::Impl {
                 step.scratchSlot = firstScratch + scratch.size();
                 scratch.push_back({step.layout, sizeof(uint32_t)});
                 literals.emplace(step.scratchSlot, step.data.get());
+            } else if (step.kind == Kind::reduce) {
+                planReduction(step);
             } else if (step.kind == Kind::scatterSum) {
                 outputWritten = emitScatterStages(step);
             } else if (step.kind == Kind::concat && splitConcats.contains(id)) {

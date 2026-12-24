@@ -584,6 +584,47 @@ void main() {
 }
 
 void testMath(Device& device) {
+    "blocked reductions handle strided inputs, odd tails and fused consumers"_test = [&] {
+        constexpr uint32_t width = 1025;
+        const Shape shape{2, width, 3};
+        const auto x = input("rows", shape);
+        const std::array outputs{sum(x, 1) + 2.f, mean(x, 1), norm(x, 1), amin(x, 1), amax(x, 1)};
+        const auto program = compile(device, std::array{x}, outputs);
+        Tensor backing(device, {2, width, 6}, shared);
+        TensorView view(backing.view().region(), shape, {width * 6, 6, 2});
+        std::vector<float> packed(2 * width * 3), padded(2 * packed.size(), -1000.f);
+        for (size_t i = 0; i < packed.size(); ++i)
+            padded[2 * i] = packed[i] = float(int(i % 37) - 18) * .125f;
+        padded[2] = packed[1] = std::numeric_limits<float>::quiet_NaN();
+        // Put the extremes in the final, one-element block.
+        padded[2 * (width - 1) * 3] = packed[(width - 1) * 3] = 32.f;
+        padded[2 * (packed.size() - 1)] = packed.back() = -32.f;
+        upload(backing, std::span<const float>(padded));
+        const auto gpu = runFloat(device, program, std::array<Argument, 1>{view}, outputs);
+        const auto cpu = program.evaluate(std::array<HostArgument, 1>{std::span<const float>(packed)});
+        for (size_t i = 0; i < outputs.size(); ++i)
+            expect(allNear(gpu[i], cpu[i])) << "strided reduction" << i;
+    };
+
+    "long reductions combine full-width partials and apply the final operation once"_test = [&] {
+        constexpr uint32_t count = 65537;
+        const auto x = input("values", {count});
+        const auto half = cast(x, DType::float16);
+        // Widen the outputs so the test does not require narrow storage support.
+        const std::array outputs{cast(mean(half, 0), DType::float32), cast(norm(half, 0), DType::float32),
+                                 cast(sum(cast(x, DType::uint8), 0), DType::float32)};
+        const auto program = compile(device, std::array{x}, outputs);
+        expect(program.shaders().size() > 1_u);
+        std::vector<float> data(count, 2000.f);
+        data.back() = 1.f;
+        Tensor values(device, x.shape(), shared);
+        upload(values, std::span<const float>(data));
+        const auto gpu = runFloat(device, program, std::array<Argument, 1>{values.view()}, outputs);
+        expect(near(gpu[0][0], float((65536.0 * 2000 + 1) / count)));
+        expect(near(gpu[1][0], float(std::sqrt(65536.0 * 2000 * 2000 + 1))));
+        expect(gpu[2][0] == 1.f);
+    };
+
     "elementwise math, choices and reductions agree with the CPU reference"_test = [&] {
         const auto x = input("x", {4, 3});
         const std::array<float, 12> data{.5f, -1.25f, 2.f, 3.f, -.75f, .1f, 1.5f, -2.f, 0.f, 4.f, .25f, -3.f};
@@ -965,6 +1006,23 @@ void testTypes(Device& device) {
 }
 
 void testDynamic(Device& device) {
+    "blocked reductions resize partials when a named batch changes"_test = [&] {
+        constexpr uint32_t width = 1025;
+        const auto x = input("x", {dim("rows"), width});
+        const auto program = compile(device, std::array{x}, std::array{sum(x, 1), sum(x, 0)});
+        for (uint32_t rows : {2u, 9u, 1u}) {
+            Tensor values(device, {rows, width}, shared), rowSums(device, {rows}, shared), colSums(device, {width}, shared);
+            std::vector<float> data(rows * width);
+            for (uint32_t row = 0; row < rows; ++row)
+                std::fill_n(data.begin() + row * width, width, float(row + 1));
+            upload(values, std::span<const float>(data));
+            program.run(device, std::array<Argument, 1>{values.view()}, std::array{rowSums.view(), colSums.view()});
+            const auto sums = download<float>(rowSums);
+            for (uint32_t row = 0; row < rows; ++row) expect(sums[row] == float((row + 1) * width));
+            expect(download<float>(colSums) == std::vector<float>(width, float(rows * (rows + 1) / 2)));
+        }
+    };
+
     "dynamic extents bind at run time and grow scratch storage"_test = [&] {
         const auto n = dim("particles"), edges = dim("edges");
         expect(dim("particles") == n && isDynamic(n) && dimName(n) == "particles");

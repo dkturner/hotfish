@@ -23,6 +23,10 @@ comparisons; `sum()`, `mean()`, `amax()`, `amin()`, and `norm()` reductions;
 `reshape()`, `permute()`, and `transpose()`; and `matmul()` and `einsum()`
 contractions.
 
+The compiler can split a reduction along a long, statically known axis into
+parallel blocks. Other axes can have named extents. Floating-point sums,
+means and norms can round differently from a sequential accumulation.
+
 `Tensor.concat(parts, axis=0)` joins along an existing axis. With owned
 tensors on one device it returns a fresh packed tensor, inheriting the
 first input's buffer usage. With expressions it builds a differentiable

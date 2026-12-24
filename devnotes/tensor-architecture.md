@@ -152,6 +152,19 @@ cmake --build build --target tensor_benchmark
 
 The table reports one NVIDIA GeForce RTX 4090 run. Each value is the median of eleven GPU timestamp intervals following three warm-ups. Each interval covers 64 executions in one submission. The benchmark queues the work before releasing a timeline semaphore, excluding CPU recording and submission time. The reported storage counts tensor buffer payloads, independent of driver allocation granularity.
 
+### Axis reductions
+
+The same benchmark sums 65,536 float32 elements along the last axis. Short rows can share a dispatch with their consumers. For a long axis of known width, the compiler can write block partials in parallel and combine them in the consuming stage. Very long axes can use another level of partials. Mean divides by the original width, and norm takes the square root after the final sum.
+
+| Input shape and layout | Previous GPU time (µs) | Blocked GPU time (µs) | Blocked dispatches |
+|---|---:|---:|---:|
+| 128 × 512, packed | 47.76 | 8.47 | 2 |
+| 64 × 1,024, packed | 39.46 | 8.03 | 2 |
+| 64 × 1,024, transposed view | 14.44 | 13.37 | 2 |
+| 1 × 65,536, packed | 766.34 | 12.95 | 3 |
+
+These are paired RTX 4090 runs using the timing method above. The 16,384 × 4 and 1,024 × 64 cases still use one dispatch.
+
 ## 6. Computational Intermediate Representation
 
 Expressions should be translated into a typed, backend-independent intermediate representation.

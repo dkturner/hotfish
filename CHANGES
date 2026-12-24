@@ -1,6 +1,125 @@
 Hotfish changes
 ===============
 
+Unreleased
+----------
+
+Physics
+
+- The GPU solver chooses work per environment at each substep. Rigid bodies
+  in free flight need only prediction. Contacts and deformable strain trigger
+  block sweeps, which stop at convergence or the AVBD iteration limit. Small
+  rigid-only worlds can update independent bodies in parallel. Read
+  world.solver_stats_tensor for prediction-only substeps and sweep counts.
+- world.reserve_max_contacts() reserves the model's worst-case contact capacity
+  before recorded or asynchronous steps and lets the solver skip overflow
+  checkpoints.
+- Compile with contact_report=True to read world.contact_report(instance).
+  Each collision point from the final substep carries both model body handles
+  and the world-space point on each body. Point attachments are excluded.
+- step, submit, and record accept GPU-produced kinematic target poses and
+  velocities alongside motor commands.
+- Added named state inputs, initial states, and step_state for differentiable
+  rollouts. world.bind_state() lets tensor programs consume live simulation
+  state in GPU order. physics.initial_values() supplies NumPy rest-state arrays.
+- import_urdf adds robots to an existing model, with separate name mappings
+  for each import. append_rigid_assembly also composes hand-built models.
+  PoseCamera renders labeled body meshes from a pose tensor for depth and ID
+  observations, including replayed poses.
+- Differentiable point attachments now take their own AttachmentSettings.
+  If a rollout relied on custom collision stiffness and damping for its
+  attachments, pass those values to attach_vertex through settings.
+
+Tensor
+
+- Tensor.concat(parts, axis=0) and tensor.concat join owned tensors or
+  differentiable expressions along an existing axis. Negative axes count
+  from the end.
+- StreamGraph compiles deferred reads and writes on bounded FIFO streams
+  into a reusable GPU sequence. It schedules producers, consumers, and slot
+  reuse. A chunk can carry a GPU-computed count of valid rows.
+- Tensor views imported with from_torch support stream-ordered CUDA access.
+  Wrap PyTorch reads and writes in view.external_access(stream=...) on the
+  consumer or producer stream to order them with Vulkan submissions.
+- Sped up scatter_sum for fixed index sets such as cloth meshes by grouping
+  contributions to each output at compile time.
+
+Windowing and Canvas
+
+- Fullscreen windows cover the display without decorations or automatic
+  minimization on focus loss. Wayland uses compositor-managed fullscreen.
+  C++ callers can enumerate displays and move a window with windowDisplays
+  and moveToDisplay.
+- Interactive resizing coalesces Vulkan swapchain rebuilds. Use the draw
+  context's framebuffer size for the current frame during a resize.
+- FileDropEvent delivers all paths from a desktop drop in order.
+  Window.begin_file_drag starts a desktop copy drag for files or directories.
+  C++ visitors over WindowInputEvent::Data should handle FileDropEvent.
+- Canvas supports CSS pointer-events so overlays can pass pointer input
+  through to controls underneath.
+
+Tools, builds, and documentation
+
+- Building the Python extension with Doxygen refreshes the checked-in
+  docstrings. The distribution workflow can build a branch on demand, and
+  build_wheels.py --skip-repair produces a raw wheel for local testing.
+- Added guides for Vulkan and CUDA interop, PyTorch rendering, GPU cloth,
+  and reinforcement learning visualization.
+
+1.3.2
+-----
+
+Canvas and charts
+
+- Canvas XML attributes accept bindings. list-binding repeats an element
+  and its subtree for each list item, including editable controls and their
+  event handlers.
+- Added pie and donut charts with concentric rings and per-slice offsets.
+- Added two-stop radial gradients, beveled rectangle corners, text wrapping,
+  and vertical text alignment. Images can select a sprite from a bitmap with
+  src-bb, a source rectangle in pixels.
+
+Scene and geometry
+
+- Blender and glTF imports bake saved morph weights by default. Pass
+  morph_mode=pyscene.MorphMode.RETAIN to animate weights or set them per
+  drawable. Skinned meshes apply morphs before skinning.
+- Added support for Blender's Hue/Saturation/Value shader node. Fixed a
+  stack overflow when loading files with baked point caches.
+- Python mesh BVHs can refit to new vertex positions. Rig.deformed_vertices
+  exposes the current frame's deformed vertex buffers for readback and
+  spatial queries.
+- OrbitControl pans along the camera's right and up axes and restores the
+  cursor position after a locked drag. Its C++ implementation is now
+  header-only. Rebuild clients that linked to OrbitControl::target or frame.
+
+Tools, builds, and documentation
+
+- Added worked C++ guides and expanded the tutorial. The cloth collision
+  example can bake signed-distance fields directly from the character mesh.
+- Added a Linux source-test and documentation workflow for pushes and pull
+  requests. Release tags trigger wheel and SDK builds.
+
+1.3.1
+-----
+
+Window input
+
+- KeyEvent and Key replace EditKeyEvent and its editing-key enum (EditKey
+  in Python). Events include the physical key, scancode, modifiers, and
+  press, repeat, or release action. Match KeyAction.PRESS for a shortcut
+  that fires once. Committed Unicode text arrives separately.
+- Fixed fullscreen sizing on displays with content scaling.
+
+Canvas and Blender
+
+- Added bitmap images with best-fit, fill-and-crop, and unscaled placement.
+  XML image paths resolve relative to the document.
+- Added a multiline textarea with plain text or Markdown editing, selection,
+  bold and italic shortcuts, and optional hidden markup. Added a Markdown
+  editor sample.
+- Sped up Blender import by indexing file blocks for pointer lookups.
+
 1.3.0
 -----
 
