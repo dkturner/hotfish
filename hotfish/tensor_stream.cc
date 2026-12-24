@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <map>
 #include <queue>
+#include <ranges>
 #include <set>
 #include <stdexcept>
 
@@ -27,6 +28,17 @@ struct ChunkField {
 struct Operation {
     std::vector<Expr> values;
     std::variant<TensorView, ChunkId> destination;
+};
+
+struct Stage {
+    std::vector<Expr> outputs;
+    std::vector<size_t> inputs;
+    std::optional<Program> program;
+};
+
+struct Schedule {
+    std::vector<size_t> order;
+    std::vector<std::set<size_t>> successors;
 };
 
 struct Stream {
@@ -100,7 +112,7 @@ struct StreamGraph::Impl {
         bufferGroups.insert(group);
     }
 
-    std::vector<size_t> schedule(const std::vector<std::vector<size_t>>& inputs) const {
+    Schedule schedule(const std::vector<Stage>& stages) const {
         std::vector<std::set<size_t>> next(operations.size());
         std::vector<size_t> pending(operations.size());
         auto dependency = [&](size_t before, size_t after) {
@@ -114,7 +126,7 @@ struct StreamGraph::Impl {
         }
         std::map<Buffer*, AccessHistory> external;
         for (size_t i = 0; i < operations.size(); ++i) {
-            for (const auto input : inputs[i]) {
+            for (const auto input : stages[i].inputs) {
                 if (const auto* view = std::get_if<TensorView>(&sources[input])) {
                     const auto region = view->region();
                     external[region.buffer].record(region, i, false, dependency);
@@ -148,7 +160,66 @@ struct StreamGraph::Impl {
         }
         if (order.size() != operations.size())
             throw std::invalid_argument("tensor stream graph has a dependency cycle: check FIFO dependencies and slot capacity");
-        return order;
+        return {std::move(order), std::move(next)};
+    }
+
+    Program compileStage(const Stage& stage) const {
+        std::vector<Expr> used;
+        for (auto input : stage.inputs) used.push_back(declarations[input]);
+        return tensor::compile(device, used, stage.outputs);
+    }
+
+    void fuse(const Schedule& schedule, const StreamInputIndex& index, std::vector<Stage>& stages) const {
+        const auto count = stages.size();
+        const auto shared = count + 1;
+        std::vector<size_t> consumer(count, count), position(count), sink(count);
+        for (size_t pos = 0; pos < count; ++pos) {
+            const auto i = schedule.order[pos];
+            position[i] = pos;
+            sink[i] = i;
+            for (auto input : stages[i].inputs) {
+                if (const auto* field = std::get_if<ChunkField>(&sources[input])) {
+                    auto& reader = consumer[streams[field->chunk.stream].producers[field->chunk.version]];
+                    if (reader == count) reader = i;
+                    else if (reader != i) reader = shared;
+                }
+            }
+        }
+
+        // Move a producer to the final consumer only if all earlier dependent operations
+        // move with it. This includes writes to an input view and reuse of a FIFO slot.
+        std::vector<std::vector<size_t>> members(count);
+        for (auto i : schedule.order | std::views::reverse) {
+            if (consumer[i] >= count) continue;
+            const auto target = sink[consumer[i]];
+            // Keep arbitrarily long FIFO chains from becoming one recursively lowered expression.
+            constexpr size_t maxStagesPerProgram = 128;
+            if (members[target].size() + 1 >= maxStagesPerProgram) continue;
+            if (std::ranges::any_of(schedule.successors[i], [&](size_t after) {
+                    return position[after] < position[target] && sink[after] != target;
+                })) continue;
+            sink[i] = target;
+            members[target].push_back(i);
+        }
+        for (auto i : schedule.order) {
+            if (members[i].empty()) continue;
+            Stage fused;
+            fused.outputs = index.substitute(stages[i].outputs, [&](size_t input) -> std::optional<Expr> {
+                const auto* field = std::get_if<ChunkField>(&sources[input]);
+                if (!field) return {};
+                const auto source = streams[field->chunk.stream].producers[field->chunk.version];
+                if (sink[source] != i) return {};
+                return operations[source].values[field->count ? 1 : 0];
+            });
+            fused.inputs = index.used(fused.outputs);
+            try {
+                fused.program = compileStage(fused);
+            } catch (const TensorStageLimit&) {
+                continue; // Keep this group's original reads, writes and slots.
+            }
+            stages[i] = std::move(fused);
+            for (auto member : members[i]) stages[member].outputs.clear();
+        }
     }
 };
 
@@ -219,18 +290,24 @@ Sequence StreamGraph::compile() const {
         retained.push_back(std::move(group));
     }
     const StreamInputIndex declarations(impl->declarations);
-    std::vector<std::vector<size_t>> inputs;
+    std::vector<Stage> stages;
     for (const auto& operation : impl->operations)
-        inputs.push_back(declarations.used(operation.values));
-    const auto order = impl->schedule(inputs);
+        stages.push_back({operation.values, declarations.used(operation.values)});
+    const auto schedule = impl->schedule(stages);
 
     // Fixed-size consumers read only the payload. Leave the scalar count and its dispatch
     // out of the program unless a graph expression actually references that chunk's count.
     std::vector<bool> needsCount(impl->operations.size());
-    for (const auto& used : inputs)
-        for (const auto input : used)
+    for (auto i : schedule.order | std::views::reverse) {
+        if (stages[i].outputs.size() == 2 && !needsCount[i]) {
+            stages[i].outputs.pop_back();
+            stages[i].inputs = declarations.used(stages[i].outputs);
+        }
+        for (auto input : stages[i].inputs)
             if (const auto* field = std::get_if<ChunkField>(&impl->sources[input]); field && field->count)
                 needsCount[impl->streams[field->chunk.stream].producers[field->chunk.version]] = true;
+    }
+    impl->fuse(schedule, declarations, stages);
 
     Sequence result;
     auto allocate = [&](const Shape& shape, DType dtype) {
@@ -240,36 +317,26 @@ Sequence StreamGraph::compile() const {
         return view;
     };
     struct Slot { TensorView items; std::optional<TensorView> count; };
-    std::vector<std::vector<Slot>> storage(impl->streams.size());
-    for (size_t i = 0; i < storage.size(); ++i) {
-        const auto& stream = impl->streams[i];
-        const auto slots = std::min<size_t>(stream.slots, stream.producers.size());
-        for (size_t j = 0; j < slots; ++j)
-            storage[i].push_back({allocate(stream.layout.shape(), stream.layout.dtype()), std::nullopt});
-        for (size_t version = 0; version < stream.producers.size(); ++version) {
-            auto& count = storage[i][version % slots].count;
-            if (needsCount[stream.producers[version]] && !count) count = allocate({}, DType::uint32);
-        }
-    }
-    auto slot = [&](ChunkId chunk) -> const Slot& {
-        return storage[chunk.stream][chunk.version % storage[chunk.stream].size()];
+    std::map<std::pair<size_t, size_t>, Slot> storage;
+    auto slot = [&](ChunkId chunk) -> Slot& {
+        const auto& stream = impl->streams[chunk.stream];
+        const auto key = std::pair(chunk.stream, chunk.version % stream.slots);
+        auto found = storage.find(key);
+        if (found == storage.end())
+            found = storage.emplace(key, Slot{allocate(stream.layout.shape(), stream.layout.dtype()), {}}).first;
+        return found->second;
     };
 
     // Stage only outputs that alias inputs in this operation. Scratch and its identity copy
     // program are reusable across the whole sequence for each shape and dtype.
     struct Copy { TensorView scratch; Program program; };
     std::map<std::pair<Shape, DType>, Copy> copies;
-    for (auto i : order) {
+    for (auto i : schedule.order) {
+        auto& stage = stages[i];
+        if (stage.outputs.empty()) continue;
         const auto& operation = impl->operations[i];
-        std::span<const Expr> outputs = operation.values;
-        if (outputs.size() == 2 && !needsCount[i]) {
-            outputs = outputs.first(1);
-            inputs[i] = declarations.used(outputs);
-        }
-        std::vector<Expr> used;
         std::vector<Argument> bindings;
-        for (auto input : inputs[i]) {
-            used.push_back(impl->declarations[input]);
+        for (auto input : stage.inputs) {
             const auto& source = impl->sources[input];
             if (const auto* view = std::get_if<TensorView>(&source)) {
                 bindings.emplace_back(*view);
@@ -283,9 +350,12 @@ Sequence StreamGraph::compile() const {
         if (const auto* target = std::get_if<TensorView>(&operation.destination)) {
             targets.push_back(*target);
         } else {
-            const auto& physical = slot(std::get<ChunkId>(operation.destination));
+            auto& physical = slot(std::get<ChunkId>(operation.destination));
             targets.push_back(physical.items);
-            if (needsCount[i]) targets.push_back(*physical.count);
+            if (stage.outputs.size() == 2) {
+                if (!physical.count) physical.count = allocate({}, DType::uint32);
+                targets.push_back(*physical.count);
+            }
         }
         std::vector<std::pair<const Copy*, TensorView>> deferredCopies;
         for (auto& target : targets) {
@@ -301,8 +371,8 @@ Sequence StreamGraph::compile() const {
             deferredCopies.emplace_back(&found->second, target);
             target = found->second.scratch;
         }
-        auto program = tensor::compile(impl->device, used, outputs);
-        result.append(program, bindings, targets);
+        if (!stage.program) stage.program = impl->compileStage(stage);
+        result.append(*stage.program, bindings, targets);
         for (const auto& [copy, target] : deferredCopies)
             result.append(copy->program, std::array<Argument, 1>{copy->scratch}, std::array{target});
     }

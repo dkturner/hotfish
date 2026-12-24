@@ -182,6 +182,14 @@ Run `./build/tests/tensor_benchmark --sequence` to time a two-dispatch sequence 
 
 The RTX 4090 standalone submission times varied between runs. The clearest hardware gain was in frame recording.
 
+### StreamGraph stage fusion
+
+After validating FIFO capacity and scheduling buffer accesses, the compiler can fold a chunk's producer into its only consuming operation. The same operation can read the payload several times and use the clamped count. A fused chunk needs no FIFO buffer. Multiple consumers share a stored chunk, and a producer keeps its original position when moving it would cross a dependent write. If a fused shader exceeds the device's descriptor or push constant limit, its stages use their original buffers.
+
+Float16 and bfloat16 payloads round at the stream write, including when fused. Float32 arithmetic inside a fused shader can use a multiply-add with a single rounding. Use `materialize()` on a producer expression when its float32 result needs a separate storage boundary. The compiler splits long chains into groups of at most 128 stages to bound expression depth.
+
+The GPU timestamp benchmark above includes a chain that adds one, multiplies by two, then subtracts three across two streams. Fusion reduced three dispatches to one. On an RTX 4090, median GPU time fell from 4.97 to 1.76 µs for 256 float32 items and from 6.61 to 2.37 µs for 65,536.
+
 ## 6. Computational Intermediate Representation
 
 Expressions should be translated into a typed, backend-independent intermediate representation.

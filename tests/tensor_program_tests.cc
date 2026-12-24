@@ -1112,6 +1112,50 @@ void testDynamic(Device& device) {
 }
 
 void testControl(Device& device) {
+    "stream chains fuse across independent writes and share a chunk's payload and count"_test = [&] {
+        Tensor source(device, {4}, shared), output(device, {4}, shared), independent(device, {4}, shared);
+        StreamGraph graph(device);
+        auto first = graph.stream({4}), relay = graph.stream({4});
+        const auto x = graph.input(source.view());
+        first.write(x + 1.f, cast(select(x, 0, 0), DType::uint32));
+        graph.output(x * 2.f, independent.view());
+        relay.write(first.read());
+        const auto chunk = relay.read();
+        graph.output((chunk + chunk) * cast(chunk.count, DType::float32), output.view());
+        const auto sequence = graph.compile();
+
+        // Count the actual dispatches recorded through the public DrawContext interface.
+        struct DispatchCounter final : DrawContext {
+            size_t count = 0;
+            void dispatch(const ComputeDispatch&) override { ++count; }
+            int swapchainIndex() const override { return -1; }
+            Size2D framebufferSize() const override { return {}; }
+            std::chrono::high_resolution_clock::time_point timestamp() const override { return {}; }
+            void renderPass(RenderPass*) override {}
+            void pipeline(Pipeline*) override {}
+            void descriptorSet(set_t, DescriptorSet*) override {}
+            void vertexBuffer(binding_t, Buffer*, size_t) override {}
+            void vertexBuffers(binding_t, const BufferRegion*, size_t) override {}
+            void indexBuffer(Buffer*, size_t, DType) override {}
+            void pushConstants(const char*, size_t, size_t) override {}
+            void primitiveTopology(PrimitiveTopology) override {}
+            void drawVertices(uint32_t, uint32_t, uint32_t, uint32_t) override {}
+            void drawIndices(uint32_t) override {}
+            void present() override {}
+            void wait(Semaphore*, uint64_t) override {}
+            void signal(Semaphore*, uint64_t) override {}
+        } frame;
+        sequence.record(frame);
+        expect(frame.count == 2_u);
+        for (float head : {0.f, 2.f, 7.f}) {
+            upload(source, std::span<const float>(std::array{head, 1.f, 2.f, 3.f}));
+            sequence.run(device);
+            const auto scale = 2.f * std::min(head, 4.f);
+            expect(download<float>(output) == std::vector<float>{(head + 1.f) * scale, 2 * scale, 3 * scale, 4 * scale});
+            expect(download<float>(independent) == std::vector<float>{2 * head, 2.f, 4.f, 6.f});
+        }
+    };
+
     "conditional sequence retains its compiled stream body and schedules a later producer"_test = [&] {
         Sequence sequence;
         Tensor gate(device, {1}, shared), result(device, {2}, shared), rows(device, {}, shared, DType::uint32);

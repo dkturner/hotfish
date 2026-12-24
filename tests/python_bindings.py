@@ -1816,6 +1816,59 @@ void main() { output_data.values[gl_GlobalInvocationID.x] = data.value; }
         pending[-1].wait()
         self.assertEqual(struct.unpack("=f", result.view.buffer.get_data()), (78,))
 
+    def test_tensor_stream_snapshot_before_overlapping_write(self):
+        device = self._compute_device()
+        state = tensor.Tensor(device, (128,), host_visible=True)
+        result = tensor.Tensor(device, (128,), host_visible=True)
+        graph = tensor.StreamGraph(device)
+        first = graph.stream((128,), slots=1)
+        relay = graph.stream((128,), slots=1)
+        x = graph.input(state)
+        first.write(x * 2)
+        relay.write(first.read() + 1)
+        # Overwrite just the second half before reading the relayed snapshot.
+        tail = tensor.TensorView(state.view.buffer, (64,), offset=256)
+        graph.output(tensor.full((64,), 10), tail)
+        graph.output(relay.read() + x, result)
+        program = graph.compile()
+        state.view.buffer.set_data(0, struct.pack("=128f", *range(128)))
+        program.run(device)
+        expected = tuple(2 * i + 1 + (i if i < 64 else 10) for i in range(128))
+        self.assertEqual(struct.unpack("=128f", result.view.buffer.get_data()), expected)
+
+    def test_tensor_stream_rounds_narrow_payloads(self):
+        device = self._graphics_compute_device()
+        source = tensor.Tensor(device, (2,), host_visible=True)
+        output = tensor.Tensor(device, (2,), host_visible=True)
+        for dtype, large in ((hotfish.DType.float16, 2048), (hotfish.DType.bfloat16, 256)):
+            with self.subTest(dtype=dtype):
+                graph = tensor.StreamGraph(device)
+                stream = graph.stream((2,), slots=1, dtype=dtype)
+                stream.write(graph.input(source).astype(dtype) + 1)
+                graph.output(stream.read().items.astype(hotfish.DType.float32), output)
+                sequence = graph.compile()
+                source.view.buffer.set_data(0, struct.pack("=2f", large, 1))
+                frame = device.draw_context()
+                sequence.record(frame)
+                frame.submit().wait()
+                self.assertEqual(struct.unpack("=2f", output.view.buffer.get_data()), (large, 2))
+
+    def test_tensor_stream_fusion_respects_device_limits(self):
+        device = self._compute_device()
+        shape = (2,) * 8
+        source = tensor.Tensor(device, shape, host_visible=True)
+        result = tensor.Tensor(device, shape, host_visible=True)
+        graph = tensor.StreamGraph(device)
+        stream = graph.stream(shape, slots=1)
+        stream.write(graph.input(source))
+        # Each distinct declaration needs eight strides in the fused shader's push constants.
+        for _ in range(16):
+            stream.write(stream.read().items + graph.input(source))
+        graph.output(stream.read(), result)
+        source.view.buffer.set_data(0, struct.pack("=256f", *range(256)))
+        graph.compile().run(device)
+        self.assertEqual(struct.unpack("=256f", result.view.buffer.get_data()), tuple(17 * i for i in range(256)))
+
     def test_tensor_stream_validation(self):
         device = self._compute_device()
         graph = tensor.StreamGraph(device)

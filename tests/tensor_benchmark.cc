@@ -22,8 +22,7 @@ void check(VkResult result) {
 
 // Queue both timestamp markers and the entire batch before opening the timeline
 // gate. Host recording, descriptor allocation and submission latency are outside it.
-void measure(Device& device, std::string_view label, const Program& program,
-             std::span<const Argument> inputs, const TensorView& output) {
+double gpuTime(Device& device, const Sequence& sequence) {
     auto& vk = dynamic_cast<IVulkanDevice&>(device);
     uint32_t count = 0;
     vkGetPhysicalDeviceQueueFamilyProperties(vk.vkPhysicalDevice(), &count, nullptr);
@@ -35,8 +34,6 @@ void measure(Device& device, std::string_view label, const Program& program,
     const uint64_t mask = UINT64_MAX >> (64 - bits);
     const auto period = vk.vkDeviceProperties()->limits.timestampPeriod;
 
-    Sequence sequence;
-    sequence.append(program, inputs, std::array{output});
     auto resources = device.addResourceGroup();
     auto* gate = static_cast<ISemaphore*>(resources->createSemaphore());
     VkQueryPool queries{};
@@ -88,7 +85,14 @@ void measure(Device& device, std::string_view label, const Program& program,
             samples.push_back(double((ticks[1] - ticks[0]) & mask) * period / (1000 * repetitions));
     }
     std::ranges::sort(samples);
-    std::cout << label << ": " << samples[samples.size() / 2] << " us, "
+    return samples[samples.size() / 2];
+}
+
+void measure(Device& device, std::string_view label, const Program& program,
+             std::span<const Argument> inputs, const TensorView& output) {
+    Sequence sequence;
+    sequence.append(program, inputs, std::array{output});
+    std::cout << label << ": " << gpuTime(device, sequence) << " us, "
               << "dispatches=" << program.shaders().size() << '\n';
 }
 
@@ -136,6 +140,17 @@ void run(Device& device) {
             value = std::uniform_real_distribution<float>(-.5f, .5f)(rng);
         tensor.view().region().buffer->setData(data.begin(), data.end());
     };
+    for (uint32_t size : {256u, 65536u}) {
+        Tensor source(device, {size}), target(device, {size});
+        populate(source);
+        StreamGraph graph(device);
+        auto first = graph.stream({size}, 1), second = graph.stream({size}, 1);
+        first.write(graph.input(source.view()) + 1.f);
+        second.write(first.read() * 2.f);
+        graph.output(second.read() - 3.f, target.view());
+        auto sequence = graph.compile();
+        std::cout << "stream chain, " << size << " items: " << gpuTime(device, sequence) << " us\n";
+    }
     // Hold the input size constant while varying the available output parallelism.
     const auto measureSum = [&](uint32_t width, bool strided) {
         const uint32_t rows = 65536 / width;

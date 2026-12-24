@@ -1366,7 +1366,7 @@ struct Program::Impl {
         std::set<size_t> fusedConcats;
         bool insideConcat = false;
         size_t variableCount = 0;
-        bool usesPow = false, usesBFloat = false, usesFloatAtomicAdd = false;
+        bool usesPow = false, usesHalfCast = false, usesBFloat = false, usesFloatAtomicAdd = false;
 
         explicit ShaderEmitter(const Impl& program) : program(program) {}
 
@@ -1515,8 +1515,10 @@ struct Program::Impl {
             if (target != Num::real)
                 return std::string(computeType(to)) + "(" + x + ")";
             const auto value = source == Num::real ? x : "float(" + x + ")";
-            if (to == DType::float16)
-                return "unpackHalf2x16(packHalf2x16(vec2(" + value + ", 0.0))).x";
+            if (to == DType::float16) {
+                usesHalfCast = true;
+                return "hf_half(" + value + ")";
+            }
             if (to == DType::bfloat16) {
                 usesBFloat = true;
                 return "uintBitsToFloat(hf_bfloat(" + value + ") << 16u)";
@@ -1842,6 +1844,17 @@ struct Program::Impl {
                         "    if (a >= 0.0 || isnan(a)) return m;\n"
                         "    if (floor(b) != b) return uintBitsToFloat(0x7fc00000u);\n"
                         "    return mod(b, 2.0) == 1.0 ? -m : m;\n"
+                        "}\n";
+            if (usesHalfCast)
+                // Widen the packed bits explicitly. Some drivers eliminate a consecutive
+                // packHalf2x16/unpackHalf2x16 pair, including the required storage rounding.
+                glsl << "float hf_half(float value) {\n"
+                        "    uint bits = packHalf2x16(vec2(value, 0.0));\n"
+                        "    uint sign = (bits & 0x8000u) << 16u;\n"
+                        "    uint exponent = (bits >> 10u) & 31u, mantissa = bits & 1023u;\n"
+                        "    if (exponent == 0u) return uintBitsToFloat(sign | floatBitsToUint(float(mantissa) * 5.9604644775390625e-8));\n"
+                        "    uint biased = exponent == 31u ? 255u : exponent + 112u;\n"
+                        "    return uintBitsToFloat(sign | (biased << 23u) | (mantissa << 13u));\n"
                         "}\n";
             if (usesBFloat)
                 glsl << "uint hf_bfloat(float value) {\n"
@@ -2192,6 +2205,8 @@ struct Program::Impl {
         }
         const size_t firstScratch = inputBuffers + outputs.size();
         for (auto& stage : stages) {
+            if (!fitsDevice(stage))
+                throw TensorStageLimit("tensor stage exceeds the device's storage binding or push constant limit");
             for (const auto& binding : stage.bindings) {
                 if (auto literal = literals.find(binding.slot); literal != literals.end()) {
                     scratch[binding.slot - firstScratch].region = uploadWords(*literal->second);
@@ -2431,6 +2446,38 @@ std::vector<size_t> StreamInputIndex::used(std::span<const Expr> outputs) const 
     };
     for (const auto& value : outputs) visit(visit, of(value));
     return used;
+}
+
+std::vector<Expr> StreamInputIndex::substitute(std::span<const Expr> outputs,
+                                             const std::function<std::optional<Expr>(size_t)>& producer) const {
+    std::unordered_map<const ExprNode*, NodePtr> memo;
+    const auto rewrite = [&](auto&& self, const NodePtr& node) -> NodePtr {
+        if (!node) return {};
+        if (auto found = memo.find(node.get()); found != memo.end()) return found->second;
+        NodePtr result = node;
+        if (auto input = indices.find(node.get()); input != indices.end()) {
+            if (auto value = producer(input->second)) {
+                result = self(self, of(*value));
+                // A FIFO store rounds a narrow float even when its arithmetic ran in float32.
+                if (node->type == DType::float16 || node->type == DType::bfloat16)
+                    result = of(cast(cast(wrap(result), DType::float32), node->type));
+            }
+        } else {
+            auto lhs = self(self, node->lhs), rhs = self(self, node->rhs), third = self(self, node->third);
+            if (lhs != node->lhs || rhs != node->rhs || third != node->third) {
+                auto copy = std::make_shared<ExprNode>(*node);
+                copy->lhs = std::move(lhs);
+                copy->rhs = std::move(rhs);
+                copy->third = std::move(third);
+                result = std::move(copy);
+            }
+        }
+        memo.emplace(node.get(), result);
+        return result;
+    };
+    std::vector<Expr> rewritten;
+    for (const auto& output : outputs) rewritten.push_back(wrap(rewrite(rewrite, of(output))));
+    return rewritten;
 }
 
 namespace {
