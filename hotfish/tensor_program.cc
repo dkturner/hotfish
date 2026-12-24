@@ -18,6 +18,7 @@
 #include <optional>
 #include <set>
 #include <sstream>
+#include <tuple>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -1279,8 +1280,8 @@ struct Program::Impl {
         std::vector<uint32_t> constants;
         std::array<uint32_t, 3> groups;
 
-        ComputeDispatch dispatch(const Stage& stage) const {
-            return {stage.pipeline, bindings, std::as_bytes(std::span(constants)), groups};
+        ComputeDispatch dispatch(ComputePipeline* pipeline, BufferRegion indirect = {}) const {
+            return {pipeline, bindings, std::as_bytes(std::span(constants)), groups, indirect};
         }
     };
 
@@ -1315,7 +1316,7 @@ struct Program::Impl {
         std::vector<ComputeDispatch> commands;
         commands.reserve(invocations.size());
         for (size_t i = 0; i < invocations.size(); ++i)
-            commands.push_back(invocations[i].dispatch(stages[i]));
+            commands.push_back(invocations[i].dispatch(stages[i].pipeline));
         return submit(commands);
     }
 
@@ -2838,7 +2839,7 @@ void Program::record(DrawContext& frame, std::span<const Argument> inputs, std::
     requireFrameBindings(inputs, outputs, &frame);
     auto invocations = impl->bind(inputs, outputs);
     for (size_t i = 0; i < invocations.size(); ++i)
-        frame.dispatch(invocations[i].dispatch(impl->stages[i]));
+        frame.dispatch(invocations[i].dispatch(impl->stages[i].pipeline));
 }
 
 namespace {
@@ -2898,17 +2899,6 @@ struct Sequence::Impl {
         std::vector<std::shared_ptr<Tensor>> ownedTensors;
     };
 
-    struct Command {
-        ComputePipeline* pipeline;
-        std::shared_ptr<const Invocation> invocation;
-        BufferRegion indirect{};
-
-        ComputeDispatch dispatch() const {
-            return {pipeline, invocation->bindings, std::as_bytes(std::span(invocation->constants)),
-                    invocation->groups, indirect};
-        }
-    };
-
     std::vector<Node> nodes;
     std::vector<std::shared_ptr<Tensor>> ownedTensors;
     std::vector<std::weak_ptr<IResourceOwner>> resources;
@@ -2917,7 +2907,9 @@ struct Sequence::Impl {
     // Commands are flattened from the nodes when the sequence first runs after a change.
     mutable std::mutex mutex;
     mutable bool built = false;
-    mutable std::vector<Command> commands;
+    mutable std::vector<Invocation> controlTests;
+    mutable std::vector<ComputeDispatch> dispatches;
+    mutable std::vector<size_t> descriptorSources;
     mutable std::unique_ptr<ResourceGroup> control;
 
     void require(IResourceOwner& resource, std::vector<std::weak_ptr<IResourceOwner>>& added) const {
@@ -2956,7 +2948,8 @@ struct Sequence::Impl {
     void build() const {
         if (built)
             return;
-        commands.clear();
+        dispatches.clear();
+        controlTests.clear();
         control.reset();
         uint32_t latches = 0;
         std::vector<std::array<uint32_t, 3>> templates;
@@ -3000,23 +2993,25 @@ struct Sequence::Impl {
         };
         const auto emit = [&](auto&& self, const Loop& loop, const LoopLayout& layout,
                               std::optional<uint32_t> governor) -> void {
+            const auto testSlot = governor ? slot(*governor) : BufferRegion{};
             const auto test = [&](bool first) {
-                return std::make_shared<const Invocation>(Invocation{
+                // The dispatch borrows the two vectors owned by this invocation.
+                const auto& invocation = controlTests.emplace_back(Invocation{
                     .bindings = {{loop.condition, ComputeAccess::read},
                                  {{buffer, 0, buffer->size()}, ComputeAccess::readWrite}},
                     .constants = {layout.latch, first, loop.floating, layout.childBegin, layout.childEnd,
                                   layout.descendantEnd, slotBase, templateBase},
                     .groups = {1, 1, 1}});
+                return invocation.dispatch(pipeline, testSlot);
             };
             const auto firstTest = test(true), laterTest = test(false);
-            const auto testSlot = governor ? slot(*governor) : BufferRegion{};
             for (uint32_t pass = 0; pass < loop.iterations; ++pass) {
-                commands.push_back({pipeline, pass ? laterTest : firstTest, testSlot});
+                dispatches.push_back(pass ? laterTest : firstTest);
                 size_t nested = 0;
                 for (uint32_t k = 0; k < loop.body.size(); ++k) {
                     const auto& node = loop.body[k];
                     if (const auto* dispatch = std::get_if<Dispatch>(&node))
-                        commands.push_back({dispatch->pipeline, dispatch->invocation, slot(layout.childBegin + k)});
+                        dispatches.push_back(dispatch->invocation->dispatch(dispatch->pipeline, slot(layout.childBegin + k)));
                     else
                         self(self, *std::get<std::shared_ptr<const Loop>>(node), layout.nested[nested++],
                              layout.childBegin + k);
@@ -3026,32 +3021,41 @@ struct Sequence::Impl {
         size_t next = 0;
         for (const auto& node : nodes) {
             if (const auto* dispatch = std::get_if<Dispatch>(&node))
-                commands.push_back({dispatch->pipeline, dispatch->invocation});
+                dispatches.push_back(dispatch->invocation->dispatch(dispatch->pipeline));
             else
                 emit(emit, *std::get<std::shared_ptr<const Loop>>(node), layouts[next++], std::nullopt);
         }
+
+        // Descriptor contents depend only on the pipeline layout and ordered buffer regions.
+        // Constants, indirect arguments and access tracking remain specific to each dispatch.
+        const auto regionKey = [](const ComputeBinding& binding) {
+            const auto& r = binding.region;
+            return std::tuple{reinterpret_cast<std::uintptr_t>(r.buffer), r.byteOffset, r.byteSize};
+        };
+        const auto less = [&](size_t a, size_t b) {
+            const auto& lhs = dispatches[a];
+            const auto& rhs = dispatches[b];
+            if (lhs.pipeline != rhs.pipeline) return std::less<>{}(lhs.pipeline, rhs.pipeline);
+            return std::ranges::lexicographical_compare(lhs.bindings, rhs.bindings, {}, regionKey, regionKey);
+        };
+        std::set<size_t, decltype(less)> first(less);
+        descriptorSources.clear();
+        for (size_t i = 0; i < dispatches.size(); ++i)
+            descriptorSources.push_back(*first.insert(i).first);
+        if (first.size() == dispatches.size()) descriptorSources.clear();
         built = true;
     }
 
     template<class Submit>
-    auto withCommands(Device& target, uint32_t repetitions, Submit submit) const {
+    auto withBatch(Device* target, uint32_t repetitions, Submit submit) const {
         std::lock_guard lock(mutex);
-        std::vector<ComputeDispatch> dispatches;
         if (!repetitions || nodes.empty())
-            return submit(dispatches);
-        if (dynamic_cast<IVulkanDevice*>(&target) != device)
+            return submit(ComputeBatch{});
+        if (target && dynamic_cast<IVulkanDevice*>(target) != device)
             throw std::invalid_argument("tensor sequence belongs to another device");
         auto retained = retain();
         build();
-        if (commands.empty())
-            return submit(dispatches);
-        if (repetitions > dispatches.max_size() / commands.size())
-            throw std::length_error("too many tensor sequence dispatches");
-        dispatches.reserve(repetitions * commands.size());
-        for (uint32_t repeat = 0; repeat < repetitions; ++repeat)
-            for (const auto& command : commands)
-                dispatches.push_back(command.dispatch());
-        return submit(dispatches);
+        return submit(ComputeBatch{dispatches, repetitions, descriptorSources});
     }
 };
 
@@ -3146,25 +3150,31 @@ void Sequence::appendWhile(const TensorView& condition, const Sequence& body, ui
 }
 
 void Sequence::run(Device& device, uint32_t repetitions) const {
-    impl->withCommands(device, repetitions, [&](const auto& commands) {
-        if (!commands.empty())
-            device.dispatchBatch(commands);
+    impl->withBatch(&device, repetitions, [&](ComputeBatch batch) {
+        if (!batch.commands.empty()) {
+            impl->device->submitComputeBatch(batch)->wait();
+            _collectSubmissions(*impl->device);
+        }
     });
 }
 
 std::shared_ptr<ComputeSubmission> Sequence::submit(Device& device, uint32_t repetitions) const {
-    return impl->withCommands(device, repetitions, [&](const auto& commands) { return device.submitCompute(commands); });
+    return impl->withBatch(&device, repetitions, [&](ComputeBatch batch) {
+        return batch.commands.empty() ? device.submitCompute({}) : impl->device->submitComputeBatch(batch);
+    });
 }
 
 void Sequence::record(DrawContext& frame, uint32_t repetitions) const {
-    std::lock_guard lock(impl->mutex);
-    if (!repetitions || impl->nodes.empty())
-        return;
-    auto retained = impl->retain();
-    impl->build();
-    for (uint32_t repeat = 0; repeat < repetitions; ++repeat)
-        for (const auto& command : impl->commands)
-            frame.dispatch(command.dispatch());
+    impl->withBatch(nullptr, repetitions, [&](ComputeBatch batch) {
+        if (batch.commands.empty()) return;
+        if (auto* context = dynamic_cast<IDrawContext*>(&frame)) {
+            context->recordComputeBatch(batch);
+        } else {
+            for (uint32_t repeat = 0; repeat < repetitions; ++repeat)
+                for (const auto& command : batch.commands)
+                    frame.dispatch(command);
+        }
+    });
 }
 
 } // namespace hotfish::tensor

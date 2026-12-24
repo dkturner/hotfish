@@ -97,6 +97,13 @@ class ISwapchain;
 class IDrawContext;
 class PendingSubmission;
 
+struct ComputeBatch {
+    std::span<const hotfish::ComputeDispatch> commands;
+    uint32_t repetitions = 1;
+    // For a bound sequence, the first command with the same pipeline and ordered buffer regions.
+    std::span<const size_t> descriptorSources{};
+};
+
 class HOTFISH_LOCAL TransientDescriptorPools {
     struct Pool {
         Pool(VkDevice device, std::span<const VkDescriptorPoolSize> sizes);
@@ -146,6 +153,7 @@ public:
         VkExternalSemaphoreHandleTypeFlags cudaSemaphoreHandles = 0;
     } features;
     virtual bool supportsCompute() const { return true; }
+    virtual std::shared_ptr<hotfish::ComputeSubmission> submitComputeBatch(ComputeBatch batch) = 0;
     virtual bool supportsGraphics() const { return false; }
     virtual VkFormat preferredDepthFormat() { return VK_FORMAT_UNDEFINED; }
     hotfish::Device* publicDevice() { return dynamic_cast<hotfish::Device*>(this); }
@@ -327,7 +335,8 @@ class HOTFISH_LOCAL IDrawContext : public hotfish::DrawContext,
     virtual void collectCompleted() = 0;
     virtual void retain(IResourceOwner& resource) = 0;
     /// Queue the whole compute batch only after every dispatch has been prepared.
-    virtual void dispatchBatch(std::span<const hotfish::ComputeDispatch> passes) = 0;
+    void dispatchBatch(std::span<const hotfish::ComputeDispatch> passes) { recordComputeBatch({passes}); }
+    virtual void recordComputeBatch(ComputeBatch batch) = 0;
     /// Schedule a draw in the active instance of a subpass, highest priority first.
     /// The caller must retain the resources the callback will bind before scheduling it.
     virtual void deferDraw(hotfish::Subpass& subpass, float priority,
@@ -411,12 +420,21 @@ struct HOTFISH_LOCAL RecordedCompute {
     void record(VkCommandBuffer command, BufferAccessTracker& tracker) const;
 };
 
+struct HOTFISH_LOCAL RecordedComputeBatch {
+    std::vector<RecordedCompute> commands;
+    uint32_t repetitions;
+    void record(VkCommandBuffer command, BufferAccessTracker& tracker) const;
+};
+
 HOTFISH_LOCAL RecordedCompute _prepareCompute(
     IVulkanDevice& device, const hotfish::ComputeDispatch& command,
     TransientDescriptorPools::Batch& descriptors,
+    const std::function<void(IResourceOwner&)>& retain, VkDescriptorSet descriptorsToReuse = VK_NULL_HANDLE);
+HOTFISH_LOCAL RecordedComputeBatch _prepareComputeBatch(
+    IVulkanDevice& device, ComputeBatch batch, TransientDescriptorPools::Batch& descriptors,
     const std::function<void(IResourceOwner&)>& retain);
 HOTFISH_LOCAL std::shared_ptr<hotfish::ComputeSubmission> _submitCompute(
-    IVulkanDevice& device, std::span<const hotfish::ComputeDispatch> commands);
+    IVulkanDevice& device, ComputeBatch batch);
 HOTFISH_LOCAL std::shared_ptr<hotfish::ComputeSubmission> _submitFrame(
     IVulkanDevice& device, const VkSubmitInfo& submission);
 HOTFISH_LOCAL void _collectSubmissions(IVulkanDevice& device);

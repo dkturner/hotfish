@@ -66,7 +66,7 @@ std::unique_ptr<IComputePipeline> _newComputePipeline(
 
 RecordedCompute _prepareCompute(IVulkanDevice& device, const ComputeDispatch& command,
                                 TransientDescriptorPools::Batch& descriptorPools,
-                                const std::function<void(IResourceOwner&)>& retain) {
+                                const std::function<void(IResourceOwner&)>& retain, VkDescriptorSet descriptorsToReuse) {
     auto* pipeline = dynamic_cast<IComputePipeline*>(command.pipeline);
     if (!pipeline || pipeline->device != device.vkDevice)
         throw std::invalid_argument("compute pipeline belongs to another device");
@@ -106,7 +106,8 @@ RecordedCompute _prepareCompute(IVulkanDevice& device, const ComputeDispatch& co
             region.byteOffset % limits.minStorageBufferOffsetAlignment)
             throw std::invalid_argument("invalid compute storage buffer range or alignment");
         retain(*buffer);
-        buffers.push_back({buffer->vkBuffer, region.byteOffset, region.byteSize});
+        if (!descriptorsToReuse)
+            buffers.push_back({buffer->vkBuffer, region.byteOffset, region.byteSize});
         accesses.push_back({
             buffer, region.byteOffset, region.byteSize, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
             access == ComputeAccess::write ? 0u : VkAccessFlags{VK_ACCESS_SHADER_READ_BIT},
@@ -114,19 +115,42 @@ RecordedCompute _prepareCompute(IVulkanDevice& device, const ComputeDispatch& co
         });
     }
 
-    const VkDescriptorPoolSize poolSize{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, pipeline->bindingCount};
-    const auto sizes = std::span(&poolSize, pipeline->bindingCount ? 1u : 0u);
-    const auto set = device.transientDescriptors.allocate(device.vkDevice, descriptorPools, pipeline->descriptors, sizes);
-    std::vector<VkWriteDescriptorSet> writes;
-    for (uint32_t i = 0; i < pipeline->bindingCount; ++i)
-        writes.push_back({
-            .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-            .dstSet = set, .dstBinding = i, .descriptorCount = 1,
-            .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .pBufferInfo = &buffers[i],
-        });
-    vkUpdateDescriptorSets(device.vkDevice, writes.size(), writes.data(), 0, nullptr);
+    auto set = descriptorsToReuse;
+    if (!set) {
+        const VkDescriptorPoolSize poolSize{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, pipeline->bindingCount};
+        const auto sizes = std::span(&poolSize, pipeline->bindingCount ? 1u : 0u);
+        set = device.transientDescriptors.allocate(device.vkDevice, descriptorPools, pipeline->descriptors, sizes);
+        std::vector<VkWriteDescriptorSet> writes;
+        for (uint32_t i = 0; i < pipeline->bindingCount; ++i)
+            writes.push_back({
+                .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+                .dstSet = set, .dstBinding = i, .descriptorCount = 1,
+                .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .pBufferInfo = &buffers[i],
+            });
+        vkUpdateDescriptorSets(device.vkDevice, writes.size(), writes.data(), 0, nullptr);
+    }
     return {pipeline, set, command.groups, {command.pushConstants.begin(), command.pushConstants.end()},
             std::move(accesses), indirect, command.indirect.byteOffset};
+}
+
+RecordedComputeBatch _prepareComputeBatch(IVulkanDevice& device, ComputeBatch batch,
+                                          TransientDescriptorPools::Batch& descriptorPools,
+                                          const std::function<void(IResourceOwner&)>& retain) {
+    RecordedComputeBatch result{{}, batch.repetitions};
+    result.commands.reserve(batch.commands.size());
+    for (size_t i = 0; i < batch.commands.size(); ++i) {
+        VkDescriptorSet reuse = VK_NULL_HANDLE;
+        if (!batch.descriptorSources.empty() && batch.descriptorSources[i] != i)
+            reuse = result.commands.at(batch.descriptorSources[i]).descriptors;
+        result.commands.push_back(_prepareCompute(device, batch.commands[i], descriptorPools, retain, reuse));
+    }
+    return result;
+}
+
+void RecordedComputeBatch::record(VkCommandBuffer command, BufferAccessTracker& tracker) const {
+    for (uint32_t pass = 0; pass < repetitions; ++pass)
+        for (const auto& dispatch : commands)
+            dispatch.record(command, tracker);
 }
 
 void RecordedCompute::record(VkCommandBuffer command, BufferAccessTracker& tracker) const {
@@ -220,10 +244,10 @@ std::shared_ptr<ComputeSubmission> _submitFrame(IVulkanDevice& device, const VkS
     return job;
 }
 
-std::shared_ptr<ComputeSubmission> _submitCompute(IVulkanDevice& device, std::span<const ComputeDispatch> commands) {
+std::shared_ptr<ComputeSubmission> _submitCompute(IVulkanDevice& device, ComputeBatch batch) {
     _collectSubmissions(device);
     auto job = std::make_shared<PendingSubmission>(device);
-    if (commands.empty())
+    if (batch.commands.empty() || !batch.repetitions)
         return job;
     VkCommandBufferAllocateInfo allocation{
         .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, .commandPool = job->pool,
@@ -247,8 +271,12 @@ std::shared_ptr<ComputeSubmission> _submitCompute(IVulkanDevice& device, std::sp
             retainGroup(dependency.lock());
     };
     BufferAccessTracker tracker;
-    for (const auto& command : commands)
-        _prepareCompute(device, command, job->descriptors, retain).record(job->buffer, tracker);
+    if (batch.repetitions == 1 && batch.descriptorSources.empty()) {
+        for (const auto& command : batch.commands)
+            _prepareCompute(device, command, job->descriptors, retain).record(job->buffer, tracker);
+    } else {
+        _prepareComputeBatch(device, batch, job->descriptors, retain).record(job->buffer, tracker);
+    }
     tracker.finishHostReads(job->buffer);
     guard_config("ending compute command buffer", vkEndCommandBuffer(job->buffer));
     VkSubmitInfo submission{

@@ -165,6 +165,21 @@ The same benchmark sums 65,536 float32 elements along the last axis. Short rows 
 
 These are paired RTX 4090 runs using the timing method above. The 16,384 × 4 and 1,024 × 64 cases still use one dispatch.
 
+### Sequence replay on the CPU
+
+A bound sequence caches one copy of its dispatch list until an append changes it. Each submission or recorded frame prepares one descriptor set for each distinct pipeline and ordered list of buffer regions in that body. Repetitions share those sets. Each dispatch still applies its own constants, indirect arguments and buffer dependencies in execution order.
+
+Run `./build/tests/tensor_benchmark --sequence` to time a two-dispatch sequence updating 64 floats. The benchmark reports median host-call times over 31 samples after ten warm-ups. The `record` timer ends before frame submission. The `submit` timer includes Vulkan command recording and queue submission. Both timers exclude waiting for completion.
+
+| Host call, 64 repetitions (128 dispatches) | Previous (µs) | Compact replay (µs) |
+|---|---:|---:|
+| RTX 4090, frame record | 25.6 | 3.2 |
+| RTX 4090, standalone submit | 663 | 602 |
+| llvmpipe, frame record | 230 | 3.4 |
+| llvmpipe, standalone submit | 268 | 39 |
+
+The RTX 4090 standalone submission times varied between runs. The clearest hardware gain was in frame recording.
+
 ## 6. Computational Intermediate Representation
 
 Expressions should be translated into a typed, backend-independent intermediate representation.

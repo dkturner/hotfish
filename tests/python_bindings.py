@@ -1532,6 +1532,29 @@ void main() { output_data.values[gl_GlobalInvocationID.x] = data.value; }
         sequence.submit(device, repetitions=3).wait()
         self.assertEqual(struct.unpack("=2f", state.view.buffer.get_data()), (22, 30))
 
+    def test_tensor_sequence_replay_bindings(self):
+        device = self._graphics_compute_device()
+        state = tensor.Tensor(device, (65,), host_visible=True)
+        a = tensor.TensorView(state.view.buffer, (1,))
+        b = tensor.TensorView(state.view.buffer, (1,), offset=256)
+        state.view.buffer.set_data(0, struct.pack("=f", 0))
+        x = tensor.input("x", (1,))
+        delta = tensor.parameter("delta")
+        update = tensor.compile(device, [x, delta], [x + delta])
+        sequence = tensor.Sequence()
+        for source, value, target in ((a, 1, b), (b, 10, a), (a, 100, b), (b, 1000, a)):
+            sequence.append(update, [source, float(value)], [target])
+
+        frame = device.draw_context()
+        sequence.record(frame, repetitions=2)
+        sequence.append(update, [a, 10000.0], [b])
+        sequence.append(update, [b, 0.0], [a])
+        sequence.submit(device).wait()
+        self.assertEqual(struct.unpack_from("=f", state.view.buffer.get_data()), (11111,))
+        del sequence
+        frame.submit().wait()
+        self.assertEqual(struct.unpack_from("=f", state.view.buffer.get_data()), (13333,))
+
     def _compute_device(self):
         try:
             return direct.Device(validation=True)

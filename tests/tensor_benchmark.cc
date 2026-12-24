@@ -6,6 +6,7 @@
 #include <hotfish/tensor.hpp>
 
 #include <array>
+#include <chrono>
 #include <random>
 #include <string_view>
 
@@ -91,6 +92,42 @@ void measure(Device& device, std::string_view label, const Program& program,
               << "dispatches=" << program.shaders().size() << '\n';
 }
 
+// Time each host call separately from waiting for completion or submitting the recorded frame.
+void measureSequence(Device& device) {
+    const auto x = input("state", {64});
+    const auto delta = parameter("delta");
+    const auto update = compile(device, std::array{x, delta}, std::array{x + delta});
+    Tensor a(device, x.shape()), b(device, x.shape());
+    const std::array<float, 64> initial{};
+    a.view().region().buffer->setData(initial.begin(), initial.end());
+    Sequence sequence;
+    sequence.append(update, std::array<Argument, 2>{a.view(), 1.f}, std::array{b.view()});
+    sequence.append(update, std::array<Argument, 2>{b.view(), -1.f}, std::array{a.view()});
+    for (uint32_t repeats : {1u, 16u, 64u}) {
+        std::vector<double> submitTimes, recordTimes;
+        for (unsigned round = 0; round < 41; ++round) {
+            const auto start = std::chrono::steady_clock::now();
+            auto submission = sequence.submit(device, repeats);
+            const auto end = std::chrono::steady_clock::now();
+            submission->wait();
+            auto* frame = device.drawContext();
+            const auto recordStart = std::chrono::steady_clock::now();
+            sequence.record(*frame, repeats);
+            const auto recordEnd = std::chrono::steady_clock::now();
+            frame->submit()->wait();
+            if (round >= 10) {
+                submitTimes.push_back(std::chrono::duration<double, std::micro>(end - start).count());
+                recordTimes.push_back(std::chrono::duration<double, std::micro>(recordEnd - recordStart).count());
+            }
+        }
+        std::ranges::sort(submitTimes);
+        std::ranges::sort(recordTimes);
+        std::cout << "sequence CPU, repetitions=" << repeats << ", dispatches=" << 2 * repeats
+                  << ", submit=" << submitTimes[submitTimes.size() / 2]
+                  << " us, frame record=" << recordTimes[recordTimes.size() / 2] << " us\n";
+    }
+}
+
 void run(Device& device) {
     std::mt19937 rng(42);
     const auto populate = [&](Tensor& tensor) {
@@ -172,11 +209,14 @@ void run(Device& device) {
 }
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
     try {
-        auto device = Device::create();
+        const bool sequence = argc == 2 && std::string_view(argv[1]) == "--sequence";
+        if (argc != 1 && !sequence) throw std::invalid_argument("usage: tensor_benchmark [--sequence]");
+        auto device = Device::create(false, sequence);
         std::cout << device->adapter().name << '\n';
-        run(*device);
+        if (sequence) measureSequence(*device);
+        else run(*device);
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;

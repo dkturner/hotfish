@@ -233,18 +233,16 @@ public:
         commands.emplace_back(std::move(compute));
     }
 
-    void dispatchBatch(std::span<const hotfish::ComputeDispatch> passes) override {
-        if (passes.size() == 1) {
-            dispatch(passes.front());
+    void recordComputeBatch(ComputeBatch batch) override {
+        if (batch.commands.size() == 1 && batch.repetitions == 1) {
+            dispatch(batch.commands.front());
             return;
         }
         guardRecordMode();
-        std::vector<RecordedCompute> batch;
-        batch.reserve(passes.size());
-        for (const auto& pass : passes) batch.push_back(prepareCompute(pass));
+        auto prepared = _prepareComputeBatch(*device, batch, descriptorPools,
+                                              [this](IResourceOwner& resource) { retain(resource); });
         endActivePass();
-        commands.reserve(commands.size() + batch.size());
-        for (auto& compute : batch) commands.emplace_back(std::move(compute));
+        commands.emplace_back(std::move(prepared));
     }
 
     void copyToTensor(hotfish::Image& image, const hotfish::tensor::TensorView& destination) override {
@@ -600,7 +598,7 @@ private:
     std::map<std::tuple<IDescriptorSet*, IRenderPass*, uint32_t, uint32_t>, VkDescriptorSet> frameDescriptors;
     std::vector<VkCommandBuffer> secondaryBuffers;
     std::vector<RecordedPass> recordedPasses;
-    std::vector<std::variant<size_t, RecordedCompute, RecordedCopy>> commands;
+    std::vector<std::variant<size_t, RecordedCompute, RecordedComputeBatch, RecordedCopy>> commands;
     std::map<IVulkanImage*, IVulkanImage::Layouts> imageStates;
     std::vector<GraphicsBindings> graphicsBindings;
     std::vector<std::function<void(hotfish::DrawContext&)>> passPreparations;
@@ -741,6 +739,10 @@ private:
 
     void write(const RecordedCompute& compute, BufferAccessTracker& tracker) {
         compute.record(renderCmdBuf, tracker);
+    }
+
+    void write(const RecordedComputeBatch& batch, BufferAccessTracker& tracker) {
+        batch.record(renderCmdBuf, tracker);
     }
 
     void write(const RecordedCopy& copy, BufferAccessTracker& tracker) {

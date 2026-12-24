@@ -686,8 +686,12 @@ public:
 
     std::shared_ptr<hotfish::ComputeSubmission> submitCompute(
         std::span<const hotfish::ComputeDispatch> commands) override {
+        return submitComputeBatch({commands});
+    }
+
+    std::shared_ptr<hotfish::ComputeSubmission> submitComputeBatch(ComputeBatch batch) override {
         ensureValidState();
-        return _submitCompute(*this, commands);
+        return _submitCompute(*this, batch);
     }
     virtual hotfish::CudaDevice* cudaDevice() override {
         if (cudaSupport == nullptr) {
@@ -1184,8 +1188,12 @@ public:
 
     std::shared_ptr<hotfish::ComputeSubmission> submitCompute(
         std::span<const hotfish::ComputeDispatch> commands) override {
+        return submitComputeBatch({commands});
+    }
+
+    std::shared_ptr<hotfish::ComputeSubmission> submitComputeBatch(ComputeBatch batch) override {
         ensureValidState();
-        return _submitCompute(*this, commands);
+        return _submitCompute(*this, batch);
     }
 
     void waitIdle() override {
