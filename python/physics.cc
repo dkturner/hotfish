@@ -127,6 +127,11 @@ void bindPhysics(py::module_& root) {
              "positions"_a, "velocities"_a, "actions"_a, "dt"_a);
     py::enum_<RigidBody>(module, "RigidBody", "Model-local rigid body handle.");
     py::enum_<DeformableBody>(module, "DeformableBody", "Model-local deformable body handle.");
+    py::class_<ContactPoint>(module, "ContactPoint", "One contact with a world-space surface point on each body.")
+        .def_readonly("body_a", &ContactPoint::bodyA)
+        .def_readonly("body_b", &ContactPoint::bodyB)
+        .def_readonly("point_a", &ContactPoint::pointA)
+        .def_readonly("point_b", &ContactPoint::pointB);
     py::enum_<Joint>(module, "Joint", "Model-local rigid joint handle.");
     py::enum_<JointType>(module, "JointType")
         .value("FIXED", JointType::fixed).value("HINGE", JointType::hinge).value("SLIDER", JointType::slider);
@@ -212,6 +217,8 @@ void bindPhysics(py::module_& root) {
         .def_property_readonly("pose_tensor", &World::poseTensor, py::return_value_policy::reference_internal)
         .def_property_readonly("joint_tensor", &World::jointTensor, py::return_value_policy::reference_internal)
         .def_property_readonly("contact_force_tensor", &World::contactForceTensor, py::return_value_policy::reference_internal)
+        .def("contact_report", &World::contactReport, HF_DOC(hotfish::physics::World::contactReport),
+             "instance"_a = 0, py::call_guard<py::gil_scoped_release>())
         .def_property_readonly("collision_stats_tensor", &World::collisionStatsTensor, py::return_value_policy::reference_internal)
         .def_property_readonly("solver_stats_tensor", &World::solverStatsTensor, py::return_value_policy::reference_internal,
                                HF_DOC(hotfish::physics::World::solverStatsTensor))
@@ -289,8 +296,12 @@ void bindPhysics(py::module_& root) {
              "body"_a, "vertex"_a, "rigid"_a, "local_point"_a, py::kw_only(), "settings"_a = AttachmentSettings{})
         .def("elastic_energy", &Model::elasticEnergy, "Membrane or solid strain energy at the supplied positions.",
              "body"_a, "positions"_a, "young_modulus"_a, "poisson_ratio"_a)
-        .def("compile", &Model::compile, "resources"_a.none(false), "solver"_a = AVBD{}, "batch_size"_a = 1,
-             "cuda_shared"_a = false, py::keep_alive<0, 2>());
+        .def("compile", [](const Model& model, ResourceGroup& resources, AVBD solver, uint32_t batchSize,
+                           bool cudaShared, bool contactReport) {
+            if (contactReport) return model.compileWithContactReport(resources, solver, batchSize, cudaShared);
+            return model.compile(resources, solver, batchSize, cudaShared);
+        }, "resources"_a.none(false), "solver"_a = AVBD{}, "batch_size"_a = 1,
+             "cuda_shared"_a = false, py::kw_only(), "contact_report"_a = false, py::keep_alive<0, 2>());
 }
 
 } // namespace hotfish::python

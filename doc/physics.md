@@ -50,6 +50,26 @@ initial height. The pose view packs XYZ followed by an XYZW quaternion.
 Read from its byte offset because different bodies occupy different slices
 of the same allocation.
 
+## Read contact points
+
+In Python, enable reporting for a compiled world with `contact_report=True`.
+
+```python
+world = model.compile(device, contact_report=True)
+world.step(1 / 60, substeps=4)
+for contact in world.contact_report(instance=0):
+    print(contact.body_a, contact.point_a, contact.body_b, contact.point_b)
+```
+
+Each row pairs the original model handles with their respective world-space
+XYZ coordinates in metres. A box resting on a floor can produce several rows
+for that pair. The report contains the collision points used by the final
+substep, evaluated on the solved geometry. Point attachments are excluded.
+Reset clears the selected instances, and a rolled-back step clears the batch.
+After asynchronous submission, wait for the submission or frame to finish
+before reading. In C++, use `model.compileWithContactReport(*device)`
+and read `world->contactReport()`.
+
 ## Add constraints or simulate several environments
 
 Declare a hinge or slider with `addJoint` before compiling. Give the joint a

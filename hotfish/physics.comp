@@ -19,7 +19,7 @@ layout(std430, binding = 3) readonly buffer Model { uvec4 words[]; } model;
 layout(std430, binding = 4) readonly buffer Grid { float values[]; } grid;
 
 struct Contact {
-    uvec4 a, b; // Soft vertex indices, or rigid body index with the second slot empty.
+    uvec4 a, b; // Soft triangle indices and owner, or a rigid index with w = NONE.
     vec4 wa, wb; // Barycentric weights, or the local point on a rigid body.
     vec4 plane; // World normal and gap for a collision.
     vec4 multiplier;
@@ -38,7 +38,7 @@ layout(push_constant) uniform Parameters {
     uvec4 offsets; // Elements, faces, rigid definitions, rigid surface samples.
     uvec4 extra; // Element incidence, attachments, attachment count, materials.
     uvec4 batch; // Batch size, scratch stride, first environment, environment count.
-    uvec4 steps; // Iteration limit, substeps, number of materials, has movable elastic vertices.
+    uvec4 steps; // Iteration limit, substeps, number of materials, world flags.
     vec4 timing; // Gravity and substep duration.
     uvec4 joints; // Joint definitions, joint count, motor count, use input tensor.
     uvec4 search; // Topology table, scratch words per world, checkpoint offset, dispatch mode.
@@ -47,6 +47,7 @@ layout(push_constant) uniform Parameters {
 #include "sdf_sampling.glsl"
 
 const uint NONE = 0xffffffffu;
+const uint MOVABLE_ELASTIC = 1u, REPORT_CONTACTS = 2u;
 const uint BOX = 0u, SPHERE = 1u, PLANE = 2u, SDF = 3u;
 const uint DYNAMIC = 0u, STATIC = 1u, KINEMATIC = 2u;
 const uint HINGE = 1u, SLIDER = 2u;
@@ -363,7 +364,7 @@ vec4 distanceAt(uint rigid, vec3 p) {
     return sampleGrid(p, lo, modelFloat(b+5u).w, dims.xyz, dims.w);
 }
 
-bool rigidEndpoint(uvec4 ids) { return ids.w == 1u; }
+bool rigidEndpoint(uvec4 ids) { return ids.w == NONE; }
 
 vec3 endpoint(uvec4 ids, vec4 weights, bool previous) {
     if (rigidEndpoint(ids)) {
@@ -389,7 +390,7 @@ float inverseMass(uvec4 ids, vec4 weights) {
     return mass;
 }
 
-uvec4 rigidID(uint body) { return uvec4(body, NONE, NONE, 1); }
+uvec4 rigidID(uint body) { return uvec4(body, NONE, NONE, NONE); }
 
 const uint COLLISION = 0u, POINT_ATTACHMENT = 1u;
 
@@ -438,7 +439,8 @@ vec3 atTriangle(vec3 bary, vec3 a, vec3 b, vec3 c) { return bary.x*a + bary.y*b 
 
 void softRigid(uint face, uint rigid) {
     candidateCount += uint(candidateCount != NONE);
-    uvec3 ids = model.words[pc.offsets.y + 2u*face].xyz;
+    uvec4 triangle = model.words[pc.offsets.y + 2u*face];
+    uvec3 ids = triangle.xyz;
     vec4 surface = modelFloat(pc.offsets.y + 2u*face + 1u);
     uint rb = bodyBase(rigid), type = model.words[rb+7u].x;
     float margin = surface.y + shapeMargin(rigid);
@@ -484,7 +486,7 @@ void softRigid(uint face, uint rigid) {
     vec3 localNormal = normalize(sampleValue.yzw);
     vec3 witness = atTriangle(bary,a,b,c) - sampleValue.x * localNormal;
     vec3 n = rotate(orientation(rigid),localNormal);
-    appendContact(makeContact(COLLISION,uvec4(ids,0),bary,rigidID(rigid),witness,n,margin,
+    appendContact(makeContact(COLLISION,triangle,bary,rigidID(rigid),witness,n,margin,
                               pairFriction(surface.x,shapeFriction(rigid))));
 }
 
@@ -992,6 +994,29 @@ bool scheduleIteration(uint lane, uint iteration) {
 void scheduleFinish(uint lane) { measureContacts(); finishStep(); }
 #endif
 
+// After all environments' scratch and checkpoints: one count per environment, then packed rows.
+uint reportBase() { return 2u + pc.batch.x*pc.search.y; }
+
+void writeReportEndpoint(uint at, uvec4 ids, vec4 weights) {
+    collisionScratch.words[at] = rigidEndpoint(ids) ? ids.x : pc.counts.y + ids.w;
+    uvec3 p = floatBitsToUint(endpoint(ids,weights,false));
+    for (uint k = 0; k < 3; ++k) collisionScratch.words[at+1u+k] = p[k];
+}
+
+void writeContactReport(uint lane) {
+    // Point attachments precede collisions. Some attachments can be inactive.
+    uint first = 0;
+    while (first < contactCount && first < pc.extra.z && contacts.values[contactBase+first].kind == POINT_ATTACHMENT)
+        ++first;
+    if (lane == 0) collisionScratch.words[reportBase()+env] = contactCount-first;
+    for (uint i = first+lane; i < contactCount; i += lanesPerWorld) {
+        Contact c = contacts.values[contactBase+i];
+        uint at = reportBase() + pc.batch.x + 8u*(contactBase+i-first);
+        writeReportEndpoint(at,c.a,c.wa);
+        writeReportEndpoint(at+4u,c.b,c.wb);
+    }
+}
+
 void main() {
     uint group = gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x;
     uint invocation = group * gl_WorkGroupSize.x + gl_LocalInvocationIndex;
@@ -1013,6 +1038,7 @@ void main() {
             checkpoint(true);
             collisionStats.values[env].w = 1;
             solverStats.values[env] = uvec2(0);
+            if ((pc.steps.w & REPORT_CONTACTS) != 0) collisionScratch.words[reportBase()+env] = 0;
             if (env == 0) collisionScratch.words[0] = 1;
         }
         return;
@@ -1032,6 +1058,7 @@ void main() {
             }
             resetWorld();
             solverStats.values[env] = uvec2(0);
+            if ((pc.steps.w & REPORT_CONTACTS) != 0) collisionScratch.words[reportBase()+env] = 0;
         }
         return;
     }
@@ -1052,7 +1079,7 @@ void main() {
             }
         }
         if (overflow) return;
-        if (contactCount == 0 && pc.steps.w == 0) {
+        if (contactCount == 0 && (pc.steps.w & MOVABLE_ELASTIC) == 0) {
             ++work.x;
         } else {
             scheduleBlocks(lane);
@@ -1064,5 +1091,6 @@ void main() {
         scheduleFinish(lane);
     }
     measureJoints(lane,lanesPerWorld);
+    if ((pc.steps.w & REPORT_CONTACTS) != 0) writeContactReport(lane);
     if (lane == 0) solverStats.values[env] = work;
 }

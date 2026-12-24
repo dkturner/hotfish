@@ -66,6 +66,18 @@ struct SoftRange {
     float thickness;
 };
 
+// Two packed (handle, x, y, z) endpoints, matching the shader's word layout.
+struct ReportEndpoint {
+    Index handle;
+    Vec3 point;
+};
+using ReportRow = std::array<ReportEndpoint, 2>;
+static_assert(sizeof(ReportRow) == 8 * sizeof(Index));
+
+size_t reportRowsOffset(Index batch, Index capacity, Index instance) {
+    return size_t(batch) * sizeof(Index) + size_t(instance) * capacity * sizeof(ReportRow);
+}
+
 glm::vec3 asGlm(Vec3 v) { return {v[0], v[1], v[2]}; }
 Vec3 asArray(glm::vec3 v) { return {v.x, v.y, v.z}; }
 glm::quat asGlm(Quaternion q) { return {q[3], q[0], q[1], q[2]}; }
@@ -795,6 +807,8 @@ struct World::Impl {
     Parameters parameters{};
     RepeatedStep solver{};
     bool cooperativeRigid = false;
+    const bool reportContacts;
+    size_t reportOffset = 0;
     std::unique_ptr<ResourceGroup> collisionStorage;
     std::unique_ptr<tensor::Tensor> positions, poses, jointReadings, contactForces, collisionStats, solverStats;
     std::vector<SoftRange> soft;
@@ -805,8 +819,8 @@ struct World::Impl {
     Buffer* state;
     std::mutex submissionMutex;
 
-    Impl(const Model::Impl& model, ResourceGroup& owner, AVBD settings, Index batch, bool cudaShared)
-        : resources(owner.addResourceGroup()), device(owner.ownerDevice()) {
+    Impl(const Model::Impl& model, ResourceGroup& owner, AVBD settings, Index batch, bool cudaShared, bool contactReport)
+        : resources(owner.addResourceGroup()), device(owner.ownerDevice()), reportContacts(contactReport) {
         if (!device || batch == 0 || settings.iterations == 0)
             throw std::invalid_argument("physics requires a device, a positive batch size and solver iterations");
         if (model.soft.empty() && model.rigid.empty())
@@ -993,9 +1007,10 @@ struct World::Impl {
         const auto searchTable = indexOf(table.size());
         table.push_back({rigidNodes, searchNodes, planeTable, indexOf(planes.size())});
         append(trees);
+        const Index worldFlags = Index(hasMovableElasticVertex) | (Index(reportContacts) << 1);
         parameters = {{vertexCount, bodyCount, faceCount, 0}, {eo, fo, ro, so},
                       {ao, jo, attachmentCount, mo}, {batch, stride, 0, batch},
-                      {settings.iterations, 0, indexOf(soft.size()), Index(hasMovableElasticVertex)},
+                      {settings.iterations, 0, indexOf(soft.size()), worldFlags},
                       {model.gravity[0], model.gravity[1], model.gravity[2], 0},
                       {rjo, jointCount, model.motors, 0}, {searchTable, 0, 0, 0}};
         const auto flags = Flag::Storage | (cudaShared ? Flag::CudaShared : Flag::Shared);
@@ -1052,12 +1067,13 @@ struct World::Impl {
                                 4ull * parameters.batch[1] + 3ull * vertices + 7ull * bodies + 3ull * std::max(1u, bodies) : 0;
         // Check shader indices before calculating byte sizes or replacing any allocation.
         const auto stride = indexOf(searchWords + backup);
-        const auto scratchWords = indexOf(2ull + uint64_t(stride) * batch);
+        const auto reportStart = indexOf(2ull + uint64_t(stride) * batch);
         // Each rigid lane emits up to eight witnesses per following body into
         // its own slice, then compacts them in the serial solver's pair order.
         const auto staging = cooperativeRigid ? uint64_t(samplesPerPair) * bodies * (bodies-1) / 2 : 0;
         const auto contactSlots = indexOf(uint64_t(capacity) * batch + staging);
-        const auto scratchBytes = uint64_t(scratchWords) * sizeof(Index);
+        const auto reportWords = reportContacts ? uint64_t(batch) * (1 + 8ull * capacity) : 0;
+        const auto scratchBytes = uint64_t(indexOf(reportStart + reportWords)) * sizeof(Index);
         const auto contactBytes = uint64_t(contactSlots) * 7 * sizeof(Word);
         auto* vulkan = dynamic_cast<IVulkanDevice*>(device);
         if (vulkan && std::max(scratchBytes, contactBytes) > vulkan->vkDeviceProperties()->limits.maxStorageBufferRange)
@@ -1065,9 +1081,21 @@ struct World::Impl {
 
         auto storage = resources->addResourceGroup();
         auto* contacts = storage->allocateBuffer(contactBytes, Flag::Storage);
-        auto* scratch = storage->allocateBuffer(scratchBytes, Flag::Storage | Flag::Writable);
+        auto* scratch = storage->allocateBuffer(scratchBytes, Flag::Storage | (reportContacts ? Flag::Shared : Flag::Writable));
         const std::array<Index, 2> status{};
         scratch->setData(0, status.begin(), status.end());
+        const auto newReportOffset = size_t(reportStart) * sizeof(Index);
+        if (reportContacts && collisionStorage) {
+            device->waitIdle();
+            for (Index env = 0; env < batch; ++env) {
+                const auto rows = readReportRows(env);
+                const Index count = indexOf(rows.size());
+                scratch->setData(newReportOffset + env * sizeof(Index), &count, &count + 1);
+                if (count)
+                    scratch->setData(newReportOffset + reportRowsOffset(batch, capacity, env), rows.begin(), rows.end());
+            }
+        }
+        reportOffset = newReportOffset;
         solver.bindings[5] = {{contacts, 0, size_t(contactBytes)}, ComputeAccess::readWrite};
         solver.bindings[9] = {{scratch, 0, size_t(scratchBytes)}, ComputeAccess::readWrite};
         solver.targetBindings[5] = {{scratch, 0, sizeof(Index)}, ComputeAccess::read};
@@ -1075,6 +1103,22 @@ struct World::Impl {
         parameters.search[1] = stride;
         parameters.search[2] = backup ? indexOf(searchWords) : 0;
         collisionStorage = std::move(storage);
+    }
+
+    std::vector<ReportRow> readReportRows(Index instance) const {
+        checkInstance(instance);
+        if (!reportContacts)
+            throw std::logic_error("compile the physics model with contact reporting enabled");
+        const auto capacity = parameters.counts[3];
+        auto* buffer = solver.bindings[9].region.buffer;
+        Index count;
+        buffer->getData(reportOffset + instance * sizeof(Index), reinterpret_cast<char*>(&count), sizeof(count));
+        if (count > capacity) throw std::runtime_error("invalid physics contact report count");
+        std::vector<ReportRow> rows(count);
+        if (count)
+            buffer->getData(reportOffset + reportRowsOffset(parameters.batch[0], capacity, instance),
+                            reinterpret_cast<char*>(rows.data()), rows.size() * sizeof(ReportRow));
+        return rows;
     }
 
     Parameters forStep(float dt, uint32_t substeps) const {
@@ -1280,12 +1324,18 @@ StateBinding World::bindState(std::string_view prefix) const {
     return binding;
 }
 
-World::World(const Model::Impl& model, ResourceGroup& resources, AVBD settings, uint32_t batchSize, bool cudaShared)
-    : impl(std::make_unique<Impl>(model, resources, settings, batchSize, cudaShared)) {}
+World::World(const Model::Impl& model, ResourceGroup& resources, AVBD settings, uint32_t batchSize, bool cudaShared,
+             bool contactReport)
+    : impl(std::make_unique<Impl>(model, resources, settings, batchSize, cudaShared, contactReport)) {}
 World::~World() = default;
 
 std::unique_ptr<World> Model::compile(ResourceGroup& resources, AVBD settings, uint32_t batchSize, bool cudaShared) const {
-    return std::unique_ptr<World>(new World(*impl, resources, settings, batchSize, cudaShared));
+    return std::unique_ptr<World>(new World(*impl, resources, settings, batchSize, cudaShared, false));
+}
+
+std::unique_ptr<World> Model::compileWithContactReport(ResourceGroup& resources, AVBD settings, uint32_t batchSize,
+                                                       bool cudaShared) const {
+    return std::unique_ptr<World>(new World(*impl, resources, settings, batchSize, cudaShared, true));
 }
 
 void World::step(float dt, uint32_t substeps) {
@@ -1438,6 +1488,20 @@ const tensor::Tensor& World::positionTensor() const { return *impl->positions; }
 const tensor::Tensor& World::poseTensor() const { return *impl->poses; }
 const tensor::Tensor& World::jointTensor() const { return *impl->jointReadings; }
 const tensor::Tensor& World::contactForceTensor() const { return *impl->contactForces; }
+std::vector<ContactPoint> World::contactReport(uint32_t instance) const {
+    std::lock_guard lock(impl->submissionMutex);
+    const auto rows = impl->readReportRows(instance);
+    const auto rigidCount = impl->parameters.counts[1];
+    const auto body = [rigidCount](Index id) -> std::variant<RigidBody, DeformableBody> {
+        if (id < rigidCount) return RigidBody(id);
+        return DeformableBody(id - rigidCount);
+    };
+    std::vector<ContactPoint> result;
+    result.reserve(rows.size());
+    for (const auto& [a, b] : rows)
+        result.push_back({body(a.handle), body(b.handle), a.point, b.point});
+    return result;
+}
 const tensor::Tensor& World::collisionStatsTensor() const { return *impl->collisionStats; }
 const tensor::Tensor& World::solverStatsTensor() const { return *impl->solverStats; }
 uint32_t World::contactCapacity() const {

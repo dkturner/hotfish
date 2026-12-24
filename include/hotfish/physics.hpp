@@ -13,6 +13,7 @@
 #include <optional>
 #include <span>
 #include <variant>
+#include <vector>
 
 #include <hotfish/geometry.hpp>
 #include <hotfish/tensor.hpp>
@@ -98,6 +99,12 @@ struct AVBD {
 enum class RigidBody : uint32_t {};
 /// Stable index into a model's deformable bodies.
 enum class DeformableBody : uint32_t {};
+
+/// One solver contact, with the world-space surface point on each body in metres.
+struct ContactPoint {
+    std::variant<RigidBody, DeformableBody> bodyA, bodyB;
+    Vec3 pointA, pointB;
+};
 
 /// The degrees of freedom left by a rigid-body joint.
 enum class JointType : uint32_t { fixed, hinge, slider };
@@ -221,6 +228,9 @@ public:
     /// Compile a snapshot of this model for one or more independent environments.
     HOTFISH_PUBLIC std::unique_ptr<World> compile(ResourceGroup& resources, AVBD solver = {},
                                                   uint32_t batchSize = 1, bool cudaShared = false) const;
+    /// Compile a world that records per-instance collision witnesses.
+    HOTFISH_PUBLIC std::unique_ptr<World> compileWithContactReport(ResourceGroup& resources, AVBD solver = {},
+                                                                   uint32_t batchSize = 1, bool cudaShared = false) const;
 
 private:
     friend class World;
@@ -301,6 +311,9 @@ public:
     /// Packed (batch, max(1, rigid bodies), 3) world-space forces in newtons, averaged over the last step.
     /// Includes collision reactions on static and kinematic bodies. Point attachments are excluded.
     HOTFISH_PUBLIC const tensor::Tensor& contactForceTensor() const;
+    /// Read the final substep's collision witnesses for one instance. Requires contact reporting at compile time.
+    /// Wait for submitted or recorded work to finish before reading. Reset and batch rollback clear the report.
+    HOTFISH_PUBLIC std::vector<ContactPoint> contactReport(uint32_t instance = 0) const;
     /// Packed uint32 (batch, 4) peak candidate pairs, peak stored contacts, local overflow, and batch rollback.
     HOTFISH_PUBLIC const tensor::Tensor& collisionStatsTensor() const;
     /// Packed uint32 (batch, 2) prediction-only substeps and total block sweeps in the last step.
@@ -318,7 +331,8 @@ public:
 private:
     friend class Model;
     struct Impl;
-    World(const Model::Impl& model, ResourceGroup& resources, AVBD solver, uint32_t batchSize, bool cudaShared);
+    World(const Model::Impl& model, ResourceGroup& resources, AVBD solver, uint32_t batchSize, bool cudaShared,
+          bool contactReport);
     std::unique_ptr<Impl> impl;
 };
 

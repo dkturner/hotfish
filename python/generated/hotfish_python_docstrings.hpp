@@ -697,6 +697,8 @@ inline constexpr Entry entries[] = {
      "Soft wrapping of text to its element width."},
     {"hotfish::canvas::VerticalAlignment", "",
      "Vertical placement of a text block within its element."},
+    {"hotfish::physics::World::contactReport", "",
+     "Read the final substep's collision witnesses for one instance. Requires contact reporting at compile time. Wait for submitted or recorded work to finish before reading. Reset and batch rollback clear the report."},
     {"hotfish::physics::World::reserveMaxContacts", "",
      "Reserve enough contact slots per environment for every contact the compiled model can generate. Call before submitting or recording steps. Throws if the required storage cannot be allocated."},
     {"hotfish::physics::World::solverStatsTensor", "",

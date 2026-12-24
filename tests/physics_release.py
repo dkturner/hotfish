@@ -108,7 +108,7 @@ def check_collision_overflow(device):
     patch = geom.TriangleMesh([(3, 0, .3), (3.2, 0, .3), (3, .2, .3)], [(0, 1, 2)])
     model.add_shell(patch, thickness=.008)
     batch = 33
-    compact = model.compile(device, solver=physics.AVBD(contact_capacity=1), batch_size=batch)
+    compact = model.compile(device, solver=physics.AVBD(contact_capacity=1), batch_size=batch, contact_report=True)
     reference = model.compile(device, batch_size=batch)
 
     def initialize(world):
@@ -127,6 +127,7 @@ def check_collision_overflow(device):
     require(all(row[2:] == (0, 1) for row in stats[:-1]) and stats[-1][2:] == (1, 1),
             f"overflow in one workgroup did not roll back the full batch: {stats}")
     require(solver_rows(compact) == [(0, 0)] * batch, "rolled-back substeps were counted as completed")
+    require(all(compact.contact_report(i) == [] for i in range(batch)), "rolled-back contacts were published")
     require(complete_snapshot(compact) == before, "failed step changed pose, velocity or force observations")
     compact.submit(.02).wait()
     require(complete_snapshot(compact) == before and collision_rows(compact) == stats,
@@ -135,6 +136,7 @@ def check_collision_overflow(device):
     compact.submit(.06, substeps=3).wait()
     reference.step(.06, substeps=3)
     expected = complete_snapshot(reference)
+    require(len(compact.contact_report(batch - 1)) == 2, "retry failed to publish the two floor contacts")
     require(complete_snapshot(compact) == expected and collision_rows(compact) == collision_rows(reference),
             "explicit retry after growing the buffer disagrees with the reference step")
 
@@ -194,6 +196,66 @@ def check_single_rigid_world(device):
                         zip(read(single.rigid_velocity(body)), read(batch.rigid_velocity(body)))),
                     "single rigid body velocity disagrees with batched solve")
     print("Single rigid world passed: ordered stack contacts, motor, forces and overflow retry")
+
+
+def check_contact_report(device):
+    model = physics.Model(gravity=(0, 0, 0))
+    floor = model.add_kinematic(physics.Plane())
+    box = model.add_rigid(physics.Box((1, .5, .25)), mass=1, position=(2, 3, .125))
+    model.add_rigid(physics.Sphere(.125), mass=1, position=(0, 0, 10))
+    try:
+        model.compile(device).contact_report()
+    except RuntimeError as error:
+        require("contact reporting" in str(error), str(error))
+    else:
+        raise AssertionError("contact reporting was enabled by default")
+
+    for batch in (1, 2):
+        world = model.compile(device, solver=physics.AVBD(contact_capacity=8), batch_size=batch, contact_report=True)
+        require(world.contact_report() == [], "new world published contacts")
+        if batch == 2:
+            world.set_rigid_state(box, physics.Pose((4, 3, .125)), instance=1)
+        world.submit(.01, substeps=2).wait()
+        world.reserve_max_contacts()
+        for i in range(batch):
+            rows = world.contact_report(i)
+            require(len(rows) == 8, "box manifold lost contact points")
+            points = set()
+            for row in rows:
+                require({row.body_a, row.body_b} == {box, floor}, "wrong model handles in box manifold")
+                require(row.point_a == row.point_b, "tangent box and plane witnesses differ")
+                points.add(tuple(row.point_a))
+            x = 2 + 2 * i
+            require(len(points) == 8 and points <= {(x + dx, 3 + dy, 0) for dx in (-.5, 0, .5) for dy in (-.25, 0, .25)},
+                    "reported box contact points differ from its world-space lower face")
+        world.reset([0])
+        require(world.contact_report() == [], "reset left stale contact points")
+        if batch == 2:
+            require(len(world.contact_report(1)) == 8, "reset cleared another instance's report")
+        world.set_rigid_state(box, physics.Pose((2, 3, .0625)), linear_velocity=(0, 0, 1))
+        world.step(.125, substeps=2)
+        require(collision_rows(world)[0][1] == 8 and world.contact_report() == [],
+                "report retained contacts from an earlier substep")
+
+    mixed = physics.Model(gravity=(0, 0, 0))
+    mesh = geom.TriangleMesh([(0, 0, 0), (1, 0, 0), (0, 1, 0)], [(0, 1, 2)])
+    sphere = mixed.add_static(physics.Sphere(.05), position=(.2, .5, -.02))
+    other = mixed.add_shell(mesh, pose=physics.Pose((3, 0, 0)))
+    shell = mixed.add_shell(mesh, thickness=.01)
+    mixed.attach_vertex(other, 0, sphere, (2.8, -.5, .02))
+    world = mixed.compile(device, contact_report=True)
+    with direct.DrawScope(device) as frame:
+        world.record(frame, .01)
+        frame.submit().wait()
+    row, = world.contact_report()
+    require((row.body_a, row.body_b) == (shell, sphere), "triangle contact did not retain its model handles")
+    require(all(isclose(a, b, abs_tol=1e-6) for a, b in zip(row.point_b, (.2, .5, .03))),
+            "rigid surface point is incorrect")
+    vertices = read(world.positions(shell))
+    for axis in range(3):
+        witness = sum(w * vertices[3 * i + axis] for i, w in enumerate((.3, .2, .5)))
+        require(isclose(row.point_a[axis], witness, abs_tol=1e-6), "triangle witness differs from solved geometry")
+    print("Contact reports passed for batched and cooperative rigid worlds and an attached deformable")
 
 
 def check_solver_selection(device):
@@ -760,6 +822,7 @@ def main():
         check_forward(device)
         check_collision_search(device)
         check_collision_overflow(device)
+        check_contact_report(device)
         check_single_rigid_world(device)
         check_solver_selection(device)
         check_schedule_limits(device)
