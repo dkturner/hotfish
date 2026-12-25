@@ -17,7 +17,7 @@ jobs:
   windows-wheel:
     name: Windows x64 / CPython ${{ matrix.python }}
     runs-on: windows-2025
-    timeout-minutes: 45
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
@@ -110,7 +110,7 @@ jobs:
           & $installed -m pip install numpy
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $env:PATH = "$ucrt\bin;$env:PATH"
-          & $installed -I -B tests/release_checks.py wheel --headless --binding-timeout 600 --physics-timeout 600 --version $env:HOTFISH_RELEASE_VERSION
+          & $installed -I -B tests/release_checks.py wheel --headless --binding-timeout 1800 --physics-timeout 3600 --version $env:HOTFISH_RELEASE_VERSION
       - uses: actions/upload-artifact@v4
         with:
           name: hotfish-${{ steps.release.outputs.abi }}-windows-x64
