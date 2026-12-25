@@ -2001,7 +2001,7 @@ void main() { output_data.values[gl_GlobalInvocationID.x] = data.value; }
                 raise
 
     def test_joint_collision_exclusions(self):
-        import numpy as np
+        np = self._numpy()
 
         device = self._graphics_compute_device()
         model = physics.Model(gravity=(0, 0, 0))
@@ -2029,7 +2029,7 @@ void main() { output_data.values[gl_GlobalInvocationID.x] = data.value; }
         np.testing.assert_array_equal(still_blocked, blocked)
 
     def test_attachment_response_and_triangle_witness(self):
-        import numpy as np
+        np = self._numpy()
 
         device = self._graphics_compute_device()
         model = physics.Model(gravity=(0, 0, 0))
