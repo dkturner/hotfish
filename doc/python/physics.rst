@@ -459,7 +459,7 @@ The same world can include rigid obstacles, shells and tetrahedral solids.
 Use small substeps for stiff joints or light links.
 
 Named state and live world bindings
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 `model.state_inputs(batch_size)` declares entity-major tensor inputs with named fields.
 `model.initial_state(batch_size)` produces constant expressions with the same shapes
