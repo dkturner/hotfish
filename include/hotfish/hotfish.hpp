@@ -615,8 +615,8 @@ struct BufferRegion {
 
     /// @brief Empty buffer region
     static const BufferRegion& empty() {
-        static auto nil = BufferRegion {};
-        return nil;
+        static const BufferRegion emptyRegion{};
+        return emptyRegion;
     }
 };
 
