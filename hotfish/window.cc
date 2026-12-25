@@ -7,6 +7,7 @@
 #include "debug.hpp"
 #include "platform_file_drag.hpp"
 #include <cstring>
+#include <fstream>
 
 
 template<typename Base>
@@ -466,11 +467,11 @@ static bool createGraphicsDevice(IVulkanDevice& owner, VkPhysicalDevice device,
 class VulkanWindow : public BaseResourceGroup<IVulkanWindow> {
 public:
     VulkanWindow(const char* title, int desiredWidth, int desiredHeight, hotfish::WindowCreateFlags flags,
-                 std::string_view adapter) :
+                 std::string_view adapter, std::string_view appId) :
         BaseResourceGroup(this), fullscreen((flags & hotfish::fullscreenWindow) != 0) {
         ltrace();
         try {
-            initVulkan(title, desiredWidth, desiredHeight, flags);
+            initVulkan(title, desiredWidth, desiredHeight, flags, appId);
             pickPhysicalDevice(adapter);
             createAllocator();
         } catch (...) {
@@ -824,7 +825,10 @@ private:
     std::uint64_t inputSequence = 0;
 
     void initVulkan(const char* title, int desiredWidth, int desiredHeight,
-                    hotfish::WindowCreateFlags flags) {
+                    hotfish::WindowCreateFlags flags, std::string_view appId) {
+        // GLFW stores this hint in a 256-byte buffer. A truncated ID would select the wrong desktop entry.
+        if (appId.size() > 255 || appId.find('\0') != std::string_view::npos)
+            throw std::invalid_argument("application ID must fit in 255 bytes and contain no null bytes");
         glfwInitVulkanLoader(vkGetInstanceProcAddr);
         if (!glfwInit())
             throw std::runtime_error("failed to initialize GLFW");
@@ -856,6 +860,7 @@ private:
         }
         glfwWindowHint(GLFW_POSITION_X, x);
         glfwWindowHint(GLFW_POSITION_Y, y);
+        glfwWindowHintString(GLFW_WAYLAND_APP_ID, std::string(appId).c_str());
         this->window = glfwCreateWindow(width, height, title, fullscreenMonitor, nullptr);
         if (!this->window)
             throw std::runtime_error("failed to create GLFW window");
@@ -1390,6 +1395,32 @@ CudaSharingInfo Device::cudaSharing() const {
     }
 }
 
+#ifndef __APPLE__
+bool Window::setIcon(const std::optional<std::filesystem::path>& path) {
+    auto* native = dynamic_cast<VulkanWindow&>(*this).glfwWindow();
+    std::optional<ImageReader> image;
+    GLFWimage icon{};
+    if (path) {
+        std::ifstream file(*path, std::ios::binary);
+        if (!file)
+            throw std::runtime_error("failed to open icon file");
+        image.emplace(file);
+        icon = {image->width, image->height,
+                reinterpret_cast<unsigned char*>(const_cast<char*>(image->pixels))};
+    }
+
+    glfwGetError(nullptr);
+    glfwSetWindowIcon(native, path ? 1 : 0, path ? &icon : nullptr);
+    const char* message = nullptr;
+    const int error = glfwGetError(&message);
+    if (error == GLFW_FEATURE_UNAVAILABLE)
+        return false;
+    if (error != GLFW_NO_ERROR)
+        throw std::runtime_error(message);
+    return true;
+}
+#endif
+
 std::vector<WindowDisplay> windowDisplays(Window& window) {
     auto* native = dynamic_cast<VulkanWindow&>(window).glfwWindow();
     auto* current = glfwGetWindowMonitor(native);
@@ -1463,6 +1494,11 @@ std::unique_ptr<Window> Window::create(WindowCreateFlags flags, std::string_view
 
 std::unique_ptr<Window> Window::create(WindowCreateFlags flags, std::string_view title, int width, int height,
                                       std::string_view adapter) {
-    return std::make_unique<VulkanWindow>(std::string(title).c_str(), width, height, flags, adapter);
+    return create(flags, title, width, height, adapter, {});
+}
+
+std::unique_ptr<Window> Window::create(WindowCreateFlags flags, std::string_view title, int width, int height,
+                                      std::string_view adapter, std::string_view appId) {
+    return std::make_unique<VulkanWindow>(std::string(title).c_str(), width, height, flags, adapter, appId);
 }
 }  // namespace hotfish

@@ -1471,6 +1471,10 @@ class Window : public Device {
     virtual void pollEvents() = 0;
     /// Request that the window close.
     virtual void close() = 0;
+    /// Set the window icon (the application Dock icon on macOS) from an image file such as a PNG.
+    /// Call on the main thread. Omit the path to restore the default icon.
+    /// Returns false if runtime icons are unsupported. Throws if the image cannot be loaded.
+    HOTFISH_PUBLIC bool setIcon(const std::optional<std::filesystem::path>& path = std::nullopt);
     /// Wait for outstanding device work to finish.
     void waitIdle() override = 0;
     /// Acquire a drawing context for the next frame.
@@ -1527,6 +1531,11 @@ class Window : public Device {
     /// Create a window on the specified adapter UUID. An empty UUID selects automatically.
     static std::unique_ptr<Window> HOTFISH_PUBLIC create(
         WindowCreateFlags flags, std::string_view title, int width, int height, std::string_view adapter);
+    /// Create a window with an optional adapter UUID and Wayland application ID.
+    /// Use the desktop entry filename without ".desktop" as the ID so the desktop can find the icon.
+    static std::unique_ptr<Window> HOTFISH_PUBLIC create(
+        WindowCreateFlags flags, std::string_view title, int width, int height,
+        std::string_view adapter, std::string_view appId);
 };
 
 /// Acquires a frame and submits it when the scope ends. A window frame also presents its image.

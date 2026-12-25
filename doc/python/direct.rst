@@ -18,6 +18,38 @@ work inside `with direct.DrawScope(window) as frame:`. Leave the scope to
 submit and present the frame. Call `wait_idle()` before releasing resources
 that the GPU may still be using.
 
+Call ``window.set_icon("app.png")`` on the main thread to set the window icon
+on Windows and X11 or the application's Dock icon on macOS. Call
+``window.set_icon()`` to restore the default. Both calls return ``True`` on
+success and ``False`` on the bundled Wayland backend. The C++ equivalents
+are ``window->setIcon("app.png")`` and ``window->setIcon()``.
+
+On Wayland, give each window a stable application ID when creating it so the
+desktop can associate it with the application's launcher and icon.
+
+.. code-block:: python
+
+   window = direct.Window(title="Viewer", app_id="org.example.Viewer")
+
+In C++, pass the ID after the adapter UUID, for example
+``Window::create(defaultWindowStyle, "Viewer", 800, 600, "", "org.example.Viewer")``.
+Ship a matching ``applications/org.example.Viewer.desktop`` under the install
+data directory (by default ``~/.local/share`` for a per-user installation).
+For an application with a ``viewer`` executable on the user's PATH, its entry
+can contain the following.
+
+.. code-block:: ini
+
+   [Desktop Entry]
+   Type=Application
+   Name=Viewer
+   Exec=viewer
+   Icon=org.example.Viewer
+
+Install a 128×128 PNG as ``icons/hicolor/128x128/apps/org.example.Viewer.png``
+under the same data directory. The ``Icon`` key can also hold an absolute path
+to an installed image.
+
 After polling, ``window.input_events()`` returns events in delivery order.
 A ``direct.KeyEvent`` carries the physical key, platform scancode, modifiers,
 and a ``direct.KeyAction`` of ``PRESS``, ``REPEAT``, or ``RELEASE``. For a

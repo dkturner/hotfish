@@ -4644,6 +4644,7 @@ def render():
     try:
         window = direct.Window(flags=direct.WindowCreateFlags.ENABLE_VALIDATION,
                                title="Hotfish Python smoke test", width=320, height=180,
+                               app_id="org.example.HotfishSmokeTest",
                                adapter=os.environ.get("HOTFISH_TEST_ADAPTER", ""))
     except RuntimeError as error:
         if str(error) in {"failed to initialize GLFW", "failed to create GLFW window",
@@ -4653,6 +4654,12 @@ def render():
         raise
 
     assert window.adapter.uuid in {adapter.uuid for adapter in direct.Device.adapters()}
+    icon_supported = window.set_icon(ASSETS.parent / "hotfish" / "checker.png")
+    if sys.platform in {"win32", "darwin"}:
+        assert icon_supported
+    with unittest.TestCase().assertRaises(RuntimeError):
+        window.set_icon(__file__)
+    assert window.set_icon() == icon_supported
     assert not window.begin_file_drag([ASSETS / "dragon.png"])
     try:
         window.begin_file_drag([])

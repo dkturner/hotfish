@@ -6,6 +6,7 @@
 #define GLFW_EXPOSE_NATIVE_COCOA
 #include <GLFW/glfw3.h>
 #include <GLFW/glfw3native.h>
+#include <hotfish/hotfish.hpp>
 #include "platform_file_drag.hpp"
 
 @interface HotfishFileDragSource : NSObject <NSDraggingSource>
@@ -16,6 +17,23 @@
     return NSDragOperationCopy;
 }
 @end
+
+namespace hotfish {
+bool Window::setIcon(const std::optional<std::filesystem::path>& path) {
+    @autoreleasepool {
+        NSImage* icon = nil;
+        if (path) {
+            NSURL* url = [NSURL fileURLWithFileSystemRepresentation:path->c_str()
+                                                        isDirectory:NO relativeToURL:nil];
+            icon = [[NSImage alloc] initWithContentsOfURL:url];
+            if (!icon.isValid)
+                throw std::runtime_error("failed to load icon file");
+        }
+        NSApp.applicationIconImage = icon;
+        return true;
+    }
+}
+}
 
 namespace hotfish::platform {
 namespace {

@@ -438,11 +438,14 @@ void bindDirect(py::module_& root) {
            py::keep_alive<0, 1>());
 
     window
-        .def(py::init(py::overload_cast<WindowCreateFlags, std::string_view, int, int, std::string_view>(&Window::create)),
-             HF_DOC(hotfish::Window::create, "(WindowCreateFlags,std::string_view,int,int,std::string_view)"),
+        .def(py::init(py::overload_cast<WindowCreateFlags, std::string_view, int, int,
+                                       std::string_view, std::string_view>(&Window::create)),
+             HF_DOC(hotfish::Window::create, "(WindowCreateFlags,std::string_view,int,int,std::string_view,std::string_view)"),
              py::arg("flags") = defaultWindowStyle, py::arg("title") = "hotfish python demo",
-             py::arg("width") = 800, py::arg("height") = 600, py::kw_only(), py::arg("adapter") = "")
+             py::arg("width") = 800, py::arg("height") = 600, py::kw_only(),
+             py::arg("adapter") = "", py::arg("app_id") = "")
         .def("close", &Window::close, HF_DOC(hotfish::Window::close))
+        .def("set_icon", &Window::setIcon, py::arg("path") = py::none(), HF_DOC(hotfish::Window::setIcon))
         .def("should_close", &Window::shouldClose, HF_DOC(hotfish::Window::shouldClose))
         .def("poll_events", &Window::pollEvents, HF_DOC(hotfish::Window::pollEvents))
         .def("wait_idle", &Window::waitIdle, HF_DOC(hotfish::Window::waitIdle))
