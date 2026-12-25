@@ -275,7 +275,7 @@ HOTFISH_PUBLIC Shader::Shader(const std::istream& stream) {
 }
 
 HOTFISH_PUBLIC Shader Shader::fromFile(std::string_view filename) {
-    std::ifstream file(filename.data(), std::ios::in);
+    std::ifstream file(filename.data(), std::ios::in | std::ios::binary);
     if (file.rdstate() & std::ios_base::failbit)
         throw std::runtime_error("file not found");
     return Shader(file);
