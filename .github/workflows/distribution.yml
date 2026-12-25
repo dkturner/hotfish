@@ -107,6 +107,7 @@ jobs:
           python -m venv "$RUNNER_TEMP/wheel-env"
           installed="$RUNNER_TEMP/wheel-env/bin/python"
           "$installed" -m pip install --no-index --no-deps "$RUNNER_TEMP"/dist-wheel/*.whl
+          "$installed" -m pip install numpy
           xvfb-run -a "$installed" -I -B tests/release_checks.py wheel --version "$HOTFISH_RELEASE_VERSION"
       - name: Build SDK archive
         if: matrix.python == '3.12'
