@@ -411,6 +411,15 @@ private:
 
 class TensorStream;
 
+/// One scheduled operation for reverse-mode compilation. An empty expression
+/// list identifies a bound sequence whose derivative is supplied by its caller.
+struct StreamStep {
+    Sequence forward;
+    uint32_t repetitions = 1;
+    std::vector<Expr> declarations, expressions;
+    std::vector<TensorView> inputs, outputs;
+};
+
 /// A deferred graph of tensor computations and bounded FIFO streams on one device.
 /// Compile a window of writes, reads and external outputs into a reusable Sequence.
 class StreamGraph {
@@ -433,8 +442,12 @@ public:
     /// Keep externally supplied buffers alive through execution. A capacity or dependency cycle
     /// is reported before submission.
     HOTFISH_PUBLIC Sequence compile() const;
+    /// Split a graph without FIFO streams into ordered steps with live input bindings.
+    /// Keep the graph alive while using the returned views and sequences.
+    HOTFISH_PUBLIC std::vector<StreamStep> linearize() const;
 
 private:
+    Sequence compileImpl(std::vector<StreamStep>* steps) const;
     friend class TensorStream;
     struct Impl;
     std::shared_ptr<Impl> impl;

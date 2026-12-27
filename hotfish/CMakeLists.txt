@@ -43,6 +43,7 @@ set(hotfish_SOURCES
     physics.cc
     physics.comp
     physics_proximity.comp
+    physics_pairs_backward.comp
     physics_vertex.comp
     physics_rods.comp
     physics_surface_sdf.comp
@@ -125,6 +126,12 @@ add_custom_command(OUTPUT ${dat_spv}
     COMMAND ${Vulkan_GLSLC_EXECUTABLE} -DDIVIDE_AND_TRUNCATE ${CMAKE_CURRENT_SOURCE_DIR}/physics_proximity.comp -o ${dat_spv}
     DEPENDS physics_proximity.comp closest_features.glsl planar_dat.glsl displacement.glsl)
 list(APPEND SPV_SHADERS ${dat_spv})
+
+set(rod_backward_spv ${PROJECT_BINARY_DIR}/hotfish/physics_rods_backward.comp.spv)
+add_custom_command(OUTPUT ${rod_backward_spv}
+    COMMAND ${Vulkan_GLSLC_EXECUTABLE} -DROD_BACKWARD ${CMAKE_CURRENT_SOURCE_DIR}/physics_rods.comp -o ${rod_backward_spv}
+    DEPENDS physics_rods.comp quaternion.glsl rod_adjoint.glsl)
+list(APPEND SPV_SHADERS ${rod_backward_spv})
 
 # Compile the cooperative variants separately to keep shared-memory resources
 # and register pressure out of the one-invocation-per-world batch pipeline.

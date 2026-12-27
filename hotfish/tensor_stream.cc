@@ -28,6 +28,7 @@ struct ChunkField {
 struct Operation {
     std::vector<Expr> values;
     std::variant<TensorView, ChunkId, std::shared_ptr<Sequence>> destination;
+    uint32_t repetitions = 1;
 };
 
 struct Stage {
@@ -255,8 +256,8 @@ Expr StreamGraph::snapshot(const Expr& value) {
 void StreamGraph::stage(const Sequence& body, uint32_t repetitions) {
     if (!repetitions) return;
     auto bound = std::make_shared<Sequence>();
-    bound->extend(body, repetitions, impl->device);
-    impl->operations.push_back({{}, std::move(bound)});
+    bound->extend(body, 1, impl->device);
+    impl->operations.push_back({{}, std::move(bound), repetitions});
 }
 
 TensorStream StreamGraph::stream(Shape shape, uint32_t slots, DType dtype) {
@@ -306,7 +307,17 @@ StreamChunk TensorStream::read() {
     return result;
 }
 
-Sequence StreamGraph::compile() const {
+Sequence StreamGraph::compile() const { return compileImpl(nullptr); }
+
+std::vector<StreamStep> StreamGraph::linearize() const {
+    if (!impl->streams.empty())
+        throw std::invalid_argument("stream VJP does not support FIFO streams");
+    std::vector<StreamStep> steps;
+    compileImpl(&steps);
+    return steps;
+}
+
+Sequence StreamGraph::compileImpl(std::vector<StreamStep>* steps) const {
     // TensorViews borrow their buffers. Keep the resources live while resolving and binding them.
     std::vector<std::shared_ptr<ResourceGroupStorage>> retained;
     for (const auto& weak : impl->bufferGroups) {
@@ -355,13 +366,16 @@ Sequence StreamGraph::compile() const {
 
     // Stage only outputs that alias inputs in this operation. Scratch and its identity copy
     // program are reusable across the whole sequence for each shape and dtype.
-    struct Copy { TensorView scratch; Program program; };
+    struct Copy { std::shared_ptr<Tensor> scratch; Program program; };
     std::map<std::pair<Shape, DType>, Copy> copies;
     for (auto i : schedule.order) {
         auto& stage = stages[i];
         const auto& operation = impl->operations[i];
+        auto* step = steps ? &steps->emplace_back() : nullptr;
+        auto& sequence = step ? step->forward : result;
         if (const auto* body = std::get_if<std::shared_ptr<Sequence>>(&operation.destination)) {
-            result.extend(**body, 1, impl->device);
+            if (step) step->repetitions = operation.repetitions;
+            sequence.extend(**body, step ? 1 : operation.repetitions, impl->device);
             continue;
         }
         if (stage.outputs.empty()) continue;
@@ -388,6 +402,14 @@ Sequence StreamGraph::compile() const {
             }
         }
         std::vector<std::pair<const Copy*, TensorView>> deferredCopies;
+        if (step) {
+            step->expressions = stage.outputs;
+            step->outputs = targets;
+            for (auto input : stage.inputs) {
+                step->declarations.push_back(impl->declarations[input]);
+                step->inputs.push_back(std::get<TensorView>(impl->sources[input]));
+            }
+        }
         for (auto& target : targets) {
             const auto alias = [&](const Argument& input) { return overlaps(target.region(), std::get<TensorView>(input).region()); };
             if (!std::ranges::any_of(bindings, alias)) continue;
@@ -395,16 +417,18 @@ Sequence StreamGraph::compile() const {
             auto found = copies.find(key);
             if (found == copies.end()) {
                 const std::array identity{tensor::input("copy", target.shape(), target.dtype())};
-                found = copies.emplace(key, Copy{allocate(target.shape(), target.dtype()),
-                                                 tensor::compile(impl->device, identity, identity)}).first;
+                auto scratch = std::make_shared<Tensor>(impl->device, target.shape(), BufferUsage{}, target.dtype());
+                found = copies.emplace(key, Copy{scratch, tensor::compile(impl->device, identity, identity)}).first;
+                if (!step) result.retainTensor(scratch);
             }
             deferredCopies.emplace_back(&found->second, target);
-            target = found->second.scratch;
+            if (step) sequence.retainTensor(found->second.scratch);
+            target = found->second.scratch->view();
         }
         if (!stage.program) stage.program = impl->compileStage(stage);
-        result.append(*stage.program, bindings, targets);
+        sequence.append(*stage.program, bindings, targets);
         for (const auto& [copy, target] : deferredCopies)
-            result.append(copy->program, std::array<Argument, 1>{copy->scratch}, std::array{target});
+            sequence.append(copy->program, std::array<Argument, 1>{copy->scratch->view()}, std::array{target});
     }
     return result;
 }

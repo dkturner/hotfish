@@ -9,6 +9,7 @@ from itertools import chain
 from operator import index
 
 from .. import uint32
+from ._stream_vjp import DifferentiableStage, compile_vjp, fixed_point_rule
 from .._hotfish import tensor as t
 
 
@@ -54,6 +55,33 @@ class StreamGraph(t.StreamGraph):
     def __init__(self, device):
         super().__init__(device)
         self.device = device
+        self._rules = []
+
+    def stage(self, body, repetitions=1, *, inputs=(), outputs=(), vjp=None, replay=True):
+        """Append a bound sequence. For reverse mode declare every read and write.
+
+        vjp(graph, inputs, outputs, seeds) receives pre-step input views,
+        post-step output views and cotangent views. Return one expression
+        per input, using None for discrete inputs. List in-place state in both
+        inputs and outputs. The callback builds a graph once at compile time.
+        Set replay=False to retain nondeterministic outputs across checkpoints.
+        """
+        repetitions = index(repetitions)
+        if isinstance(body, DifferentiableStage) and vjp is None:
+            inputs, outputs, vjp = body.inputs, body.outputs, body.vjp
+        contract = (None, tuple(inputs), tuple(outputs), vjp, replay)
+        super().stage(body, repetitions)
+        if repetitions:
+            self._rules.append(contract)
+
+    def compile_vjp(self, outputs, wrt, cotangents, gradients, *, checkpoint_interval=None):
+        """Compile one forward evaluation and reverse pass into a reusable Sequence.
+
+        Cotangents seed the final outputs. Gradients receive derivatives with
+        respect to initial values of wrt. Supply separate float32 buffers.
+        Checkpointing replays deterministic blocks of the given operation count.
+        """
+        return compile_vjp(self, outputs, wrt, cotangents, gradients, checkpoint_interval)
 
     def state(self, storage):
         return State(self, storage)
@@ -63,7 +91,29 @@ class StreamGraph(t.StreamGraph):
         """Build the body once. Declare its inputs and state on the yielded graph."""
         body = StreamGraph(self.device)
         yield body
-        self.stage(body.compile(), index(count))
+        count = index(count)
+        super().stage(body.compile(), count)
+        if count:
+            self._rules.append((body, (), (), None, True))
+
+    @contextmanager
+    def fixed_point(self, state, parameters, *, iterations, adjoint_iterations=None):
+        """Iterate a contractive map and implicitly differentiate its equilibrium.
+
+        The body must overwrite only state and declare every other float input
+        in parameters. Use repeat instead for the exact finite-step derivative.
+        """
+        state, parameters = tuple(state), tuple(parameters)
+        count = index(iterations)
+        reverse = count if adjoint_iterations is None else index(adjoint_iterations)
+        if not state or min(count, reverse) < 1:
+            raise ValueError("fixed_point needs state and positive iteration counts")
+        body = StreamGraph(self.device)
+        yield body
+        loop = t.StreamGraph(self.device)
+        loop.stage(body.compile(), count)
+        self.stage(loop.compile(), inputs=(*state, *parameters), outputs=state,
+                   vjp=fixed_point_rule(body, state, reverse))
 
     def colored(self, state, coloring, update):
         """Apply update(live_values, row_ids) to one group at a time.

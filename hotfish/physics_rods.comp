@@ -16,7 +16,7 @@ layout(std430, binding = 3) readonly buffer Rest { vec4 values[]; } rest;
 layout(std430, binding = 4) readonly buffer Measures { float values[]; } measures;
 // Vertex and segment adjacency rows, then the two color schedules.
 layout(std430, binding = 5) readonly buffer Links { uint words[]; } links;
-layout(std430, binding = 6) readonly buffer Targets { float values[]; } targets;
+layout(std430, binding = 8) readonly buffer Material { float stretch; float bend; } material;
 layout(std430, binding = 7) readonly buffer VertexBlocks { float values[]; } blocks;
 
 layout(push_constant) uniform Parameters {
@@ -24,8 +24,6 @@ layout(push_constant) uniform Parameters {
     uint order;
     uint vertices;
     uint orientation;
-    float stretch;
-    float bend;
     float dtSquared;
     uint useBlocks;
     uint refinements;
@@ -39,6 +37,19 @@ vec3 position(uint v) {
 vec3 blockRow(uint i) {
     return vec3(blocks.values[i], blocks.values[i + 1u], blocks.values[i + 2u]);
 }
+
+mat3 contactMatrix(uint first, float diagonal) {
+    vec3 x = blockRow(first + 3u), yz = blockRow(first + 6u);
+    return mat3(1.0) + mat3(x, vec3(x.y, yz.x, yz.y), vec3(x.z, yz.y, yz.z)) / diagonal;
+}
+
+vec3 solve(mat3 h, vec3 rhs) {
+    mat3 adj = mat3(cross(h[1], h[2]), cross(h[2], h[0]), cross(h[0], h[1]));
+    return transpose(adj) * rhs / max(dot(h[0], adj[0]), 1e-6);
+}
+
+#ifndef ROD_BACKWARD
+layout(std430, binding = 6) readonly buffer Targets { float values[]; } targets;
 
 void updatePosition(uint v) {
     uint i = 3u * v;
@@ -54,18 +65,14 @@ void updatePosition(uint v) {
         float len = measures.values[params.vertices + s];
         vec3 offset = rotate(frames.values[s], vec3(0, 0, len));
         vec3 desired = v == ends.x ? position(ends.y) - offset : position(ends.x) + offset;
-        float k = params.dtSquared * params.stretch / len;
+        float k = params.dtSquared * material.stretch / len;
         rhs += k * (desired - p);
         diagonal += k;
     }
     vec3 delta = rhs / diagonal;
     if (params.useBlocks != 0u) {
         uint first = 9u * v;
-        vec3 x = blockRow(first + 3u), yz = blockRow(first + 6u);
-        // Scale out mass before the cofactor solve, including for fine rods.
-        mat3 h = mat3(1.0) + mat3(x, vec3(x.y, yz.x, yz.y), vec3(x.z, yz.y, yz.z)) / diagonal;
-        mat3 adj = mat3(cross(h[1], h[2]), cross(h[2], h[0]), cross(h[0], h[1]));
-        delta = transpose(adj) * ((rhs + blockRow(first)) / diagonal) / max(dot(h[0], adj[0]), 1e-6);
+        delta = solve(contactMatrix(first, diagonal), (rhs + blockRow(first)) / diagonal);
     }
     for (uint axis = 0u; axis < 3u; ++axis)
         positions.values[i + axis] = p[axis] + delta[axis];
@@ -94,10 +101,10 @@ void updateFrame(uint s) {
         vec4 desired = product(frames.values[other], relative);
         float dualLength = 0.5 * (measures.values[row] + measures.values[params.vertices + other]);
         // Quaternions q and -q represent the same frame. Use the closer pole.
-        b += (dot(desired, q) < 0.0 ? -1.0 : 1.0) * (4.0 * params.bend / dualLength) * desired;
+        b += (dot(desired, q) < 0.0 ? -1.0 : 1.0) * (4.0 * material.bend / dualLength) * desired;
     }
     // Equations 15–18 and 22. The common denominator cancels on normalization.
-    vec4 v = vec4(-2.0 * params.stretch * edge, 0);
+    vec4 v = vec4(-2.0 * material.stretch * edge, 0);
     vec4 vbe = product(product(v, b), vec4(0, 0, 1, 0));
     float lambda = length(v) + length(b);
     for (uint k = 0u; k < params.refinements; ++k)
@@ -105,6 +112,10 @@ void updateFrame(uint s) {
     vec4 answer = vbe + lambda * b;
     frames.values[s] = dot(answer, answer) > 1e-30 ? normalize(answer) : alignTangent(q, edge);
 }
+
+#else
+#include "rod_adjoint.glsl"
+#endif
 
 void main() {
     uint index = 64u * (gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x) + gl_LocalInvocationID.x;

@@ -9,8 +9,8 @@ from math import isfinite
 from struct import Struct
 
 from .. import direct, tensor, uint32
-from .._hotfish.physics import _dat_pipeline, _proximity_pipeline, _vertex_pipeline
-from ._blocks import VertexBlock
+from .._hotfish.physics import _dat_pipeline, _pair_adjoint_pipeline, _proximity_pipeline, _vertex_pipeline
+from ._blocks import VertexBlock, bound_displacement, floor_contact, inertia_block, spring_block
 
 
 def _require(t, shape, dtype=direct.DType.float32):
@@ -228,7 +228,7 @@ class SurfaceIndex:
         record(pipeline, bindings, groups=(width, (groups + width - 1) // width, 1), push_constants=constants)
 
     def _query(self, mode, *, updates=None, previous=None, law=(0, 0, 0, 0), output=None, dat=None,
-               vertex_face=True, edge_edge=True):
+               vertex_face=True, edge_edge=True, private_bounds=False):
         vertices, faces, edges = self.surface.counts
         vertex_face = vertex_face and faces > 0
         if not (vertex_face or edge_edge):
@@ -237,6 +237,15 @@ class SurfaceIndex:
         record = result.append_dispatch
         seed = list(self.seed_bounds if mode in (1, 2) else self.seed)
         query = list(self.query_bounds if mode in (1, 2) else self.query)
+        if private_bounds:
+            # This stage exposes only the pair list. Keep the scratch distance
+            # reductions isolated from any published motion bounds.
+            resources = self.surface.resources
+            dist = tensor.Tensor(resources, (vertices,))
+            anchor = tensor.Tensor(resources, (vertices, 3))
+            seed[4] = direct.ComputeBinding(dist.view.buffer, direct.ComputeAccess.WRITE)
+            seed[5] = direct.ComputeBinding(anchor.view.buffer, direct.ComputeAccess.WRITE)
+            query[4] = direct.ComputeBinding(dist.view.buffer, direct.ComputeAccess.READ_WRITE)
         if updates is not None:
             _require(updates, (vertices, 3))
             seed[6] = query[6] = direct.ComputeBinding(updates.view.buffer, direct.ComputeAccess.READ)
@@ -276,8 +285,12 @@ class SurfaceIndex:
             raise ValueError("expected positive time step")
         return self._query(0, previous=previous, law=(dt*dt, coefficient, dt*slip, barrier.stiffness))
 
-    def pairs(self, graph, capacity, *, vertex_face=True, edge_edge=True, ogc=False):
-        """Emit raw pairs within the search radius or OGC-filtered pairs within the force radius."""
+    def pairs(self, graph, capacity, *, vertex_face=True, edge_edge=True, ogc=False, differentiable=False):
+        """Emit raw or OGC-filtered pairs. Check count for overflow.
+
+        Differentiable queries hold discrete supports fixed, differentiate
+        the continuous closest features and leave public motion bounds alone.
+        """
         if not 0 < capacity < 2**28:
             raise ValueError("invalid pair capacity")
         offset = 256 + 256 * ((capacity + 15) // 16)
@@ -286,7 +299,30 @@ class SurfaceIndex:
         result = ContactPairs(tensor.TensorView(buffer, (1,), dtype=uint32),
                               tensor.TensorView(buffer, (capacity, 4), offset=256, dtype=uint32),
                               tensor.TensorView(buffer, (capacity, 2, 4), offset=offset))
-        graph.stage(self._query(4 if ogc else 3, output=result, vertex_face=vertex_face, edge_edge=edge_edge))
+        sequence = self._query(4 if ogc else 3, output=result, vertex_face=vertex_face, edge_edge=edge_edge,
+                               private_bounds=differentiable)
+        if not differentiable:
+            graph.stage(sequence)
+            return result
+
+        def backward(back, inputs, outputs, seeds):
+            resources = self.surface.resources
+            dx = tensor.Tensor(resources, (capacity, 4, 3))
+            read = direct.ComputeAccess.READ
+            bind = direct.ComputeBinding
+            bindings = [bind(inputs[0].buffer, read), bind(outputs[0].buffer, read), bind(seeds[2].buffer, read),
+                        bind(dx.view.buffer, direct.ComputeAccess.WRITE)]
+            groups = (capacity + 63) // 64
+            width = min(groups, 65535)
+            constants = Struct("<3I").pack(capacity, offset // 4, ogc and self.surface.counts[1] > 0)
+            adjoint = tensor.Sequence()
+            adjoint.append_dispatch(_pair_adjoint_pipeline(resources), bindings,
+                                    groups=(width, (groups + width - 1) // width, 1), push_constants=constants)
+            back.stage(adjoint)
+            return [tensor.scatter_sum(back.input(outputs[1]), back.input(dx), self.surface.counts[0])]
+
+        graph.stage(sequence, inputs=[self.state], outputs=[result.count, result.vertices, result.geometry],
+                    vjp=backward, replay=False)
         return result
 
     def truncate(self, candidate, dat=DAT()):
@@ -355,7 +391,59 @@ def spring_sweep(resources, state, previous, inertia, neighbors, material, color
     bind = direct.ComputeBinding
     bindings = [bind(state.view.buffer, direct.ComputeAccess.READ_WRITE),
                 *(bind(t.view.buffer, direct.ComputeAccess.READ) for t in inputs)]
-    sequence = tensor.Sequence()
+    # Replay the same per-color objective in tensor expressions for reverse
+    # mode. The normal forward path retains the fused Vulkan kernel.
+    variables = (state, previous, inertia, neighbors, material, blocks)
+    if limit_motion:
+        variables += (reference, squared_distances)
+
+    def backward(back, before, after, seeds):
+        # Use a private state so that previous and inertia may alias one
+        # another or other constant inputs without doubling their gradients.
+        graph = tensor.StreamGraph(resources)
+        work = tensor.Tensor(resources, (count, 3))
+        back.output(back.input(before[0]), work)
+        old, target, links, springs, packed = map(graph.input, before[1:6])
+        live = graph.state(work)
+
+        def update(points, ids):
+            rows = links[ids]
+            current = points[ids]
+            spring = spring_block(points[rows] - current[:, None], old[rows] - old[ids][:, None], springs[ids], dt)
+            active = 1 - tensor.equal(rows, ids[:, None])
+            force = tensor.sum(active[:, :, None] * spring.force, axis=1)
+            hessian = tensor.sum(active[:, :, None] * spring.hessian, axis=1)
+            block = inertia_block(current, target[ids]) + VertexBlock.unpack(packed[ids]) + VertexBlock(force, hessian)
+            # Separate the assembly and local solve to bound expression size.
+            block = VertexBlock(graph.snapshot(block.force), graph.snapshot(block.hessian))
+            if isfinite(floor):
+                point = floor_contact(block, current, old[ids], floor, floor_friction)
+            else:
+                point = current + block.solve()
+            if limit_motion:
+                anchor = graph.input(before[6])[ids]
+                distance = graph.input(before[7])[ids]
+                point = bound_displacement(anchor, tensor.materialize(point), distance)
+            return point
+
+        graph.colored(live, coloring, update)
+        # Shared bindings represent a single variable in the inner graph.
+        # Pass their sum back once, with zeros for subsequent occurrences.
+        sources = [work.view, *before[1:]]
+        targets = list(dict.fromkeys(v for i, v in enumerate(sources) if i != 3))
+        gradients = {v: tensor.Tensor(resources, v.shape) for v in targets}
+        back.stage(graph.compile_vjp([work], targets, seeds, list(gradients.values())))
+        result = []
+        for i, v in enumerate(sources):
+            if i == 3:
+                result.append(None)
+            elif v in gradients:
+                result.append(back.input(gradients.pop(v)))
+            else:
+                result.append(tensor.full(v.shape, 0))
+        return result
+
+    sequence = tensor.DifferentiableStage(variables, [state], backward)
     offset = 0
     push = Struct("<3I3fI")
     for group in coloring.groups:

@@ -718,6 +718,16 @@ void bindTensor(py::module_& root) {
             self.cast<StreamGraph&>().output(value, tensorViewOf(destination));
             py::detail::keep_alive_impl(self, destination);
         }, HF_DOC(hotfish::tensor::StreamGraph::output), py::arg("value"), py::arg("destination"))
+        .def("_linearize", [](py::object self) {
+            py::list result;
+            for (auto& step : self.cast<StreamGraph&>().linearize()) {
+                auto sequence = py::cast(std::move(step.forward));
+                py::detail::keep_alive_impl(sequence, self);
+                result.append(py::make_tuple(sequence, step.repetitions, step.declarations,
+                                             step.expressions, step.inputs, step.outputs));
+            }
+            return result;
+        })
         .def("compile", &StreamGraph::compile, HF_DOC(hotfish::tensor::StreamGraph::compile), py::keep_alive<0, 1>());
 }
 

@@ -50,6 +50,7 @@ set(FILES_TO_COPY
     physics_coupling.py
     cloth_dat.py
     cosserat_rods.py
+    inverse_rods.py
     robot_camera.py
     robot_camera.urdf
     differentiable_walker.py

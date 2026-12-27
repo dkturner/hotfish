@@ -20,12 +20,16 @@
 #include <unordered_map>
 
 extern "C" {
+extern uint8_t physics_rods_backward_comp_spv_data[];
+extern unsigned physics_rods_backward_comp_spv_size;
 extern uint8_t physics_rods_comp_spv_data[];
 extern unsigned physics_rods_comp_spv_size;
 extern uint8_t physics_dat_comp_spv_data[];
 extern unsigned physics_dat_comp_spv_size;
 extern uint8_t physics_surface_sdf_comp_spv_data[];
 extern unsigned physics_surface_sdf_comp_spv_size;
+extern uint8_t physics_pairs_backward_comp_spv_data[];
+extern unsigned physics_pairs_backward_comp_spv_size;
 extern uint8_t physics_pairs_comp_spv_data[];
 extern unsigned physics_pairs_comp_spv_size;
 extern uint8_t physics_proximity_comp_spv_data[];
@@ -54,12 +58,20 @@ ComputePipeline* proximityPipeline(ResourceGroup& resources, bool emitPairs) {
     return resources.addComputePipeline(Shader(physics_proximity_comp_spv_data, physics_proximity_comp_spv_size), 9, 80);
 }
 
+ComputePipeline* pairAdjointPipeline(ResourceGroup& resources) {
+    return resources.addComputePipeline(Shader(physics_pairs_backward_comp_spv_data,
+                                               physics_pairs_backward_comp_spv_size), 4, 12);
+}
+
 ComputePipeline* datPipeline(ResourceGroup& resources) {
     return resources.addComputePipeline(Shader(physics_dat_comp_spv_data, physics_dat_comp_spv_size), 9, 84);
 }
 
-ComputePipeline* rodPipeline(ResourceGroup& resources) {
-    return resources.addComputePipeline(Shader(physics_rods_comp_spv_data, physics_rods_comp_spv_size), 8, 36);
+ComputePipeline* rodPipeline(ResourceGroup& resources, bool backward) {
+    if (backward)
+        return resources.addComputePipeline(Shader(physics_rods_backward_comp_spv_data,
+                                                   physics_rods_backward_comp_spv_size), 15, 28);
+    return resources.addComputePipeline(Shader(physics_rods_comp_spv_data, physics_rods_comp_spv_size), 9, 28);
 }
 
 ComputePipeline* vertexPipeline(ResourceGroup& resources) {

@@ -153,7 +153,7 @@ earlier colors and updates all of its own rows simultaneously.
 
 `graph.sample_sdf(sampler, points)` takes a `SignedDistanceSampler` and
 float32 points of shape `(N, 3)`. It produces distance and gradient rows
-of shape `(N, 4)`. Sampling and bound compute stages are opaque to autodiff.
+of shape `(N, 4)`. The sampler has no backward rule.
 
 `scatter_min` and `scatter_max` take the same indices, values and row count
 as `scatter_sum`. Empty floating-point bins contain positive or negative
@@ -226,6 +226,99 @@ TensorFlow supports eager execution and process-local `tf.function` execution.
    with tf.GradientTape() as tape:
        result = fn(value)
    gradient = tape.gradient(result, value)
+
+Differentiating a StreamGraph
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Use `compile_vjp` for a sequence of ordered writes and fixed-trip loops. It
+returns a normal `Sequence`. Each execution computes the forward result and
+one reverse pass. The caller supplies four lists of tensors or packed views.
+The cotangents correspond to the final outputs. The gradient destinations
+correspond to the initial values of the inputs named in `wrt`.
+
+.. code-block:: python
+
+   from array import array
+   from hotfish import tensor
+
+   def scalar(value):
+       x = tensor.Tensor(device, (), host_visible=True)
+       x.view.buffer.set_data(0, array("f", [value]))
+       return x
+
+   x, gain = scalar(2), scalar(3)
+   seed, dx, dg = scalar(1), scalar(0), scalar(0)
+   graph = tensor.StreamGraph(device)
+   with graph.repeat(4) as step:
+       step.output(step.input(x) * step.input(gain), x)
+
+   evaluate = graph.compile_vjp([x], [x, gain], [seed], [dx, dg],
+                                checkpoint_interval=2)
+   evaluate.run(device)
+   # x = 162, dx = 81, dg = 216
+
+A seed of one gives the gradient of a scalar output. A vector seed computes
+the gradient of the dot product with that output. Several outputs sum their
+contributions. The reverse pass preserves the final forward state. Reset
+the initial state before evaluating a second time at the same point.
+
+By default, the sequence saves the values it overwrites. With a positive
+`checkpoint_interval`, it saves the inputs needed at block boundaries and
+replays each block during the reverse pass. The interval counts operations
+after expanding loops. Smaller intervals save more boundaries, larger ones
+use more temporary storage during replay. Replay assumes deterministic
+stages unless `replay=False` is specified on the stage.
+
+Custom backward rules
+^^^^^^^^^^^^^^^^^^^^^
+
+A bound compute sequence can supply a vector–Jacobian product (VJP).
+For example, suppose a kernel squares the entries of `x` in place.
+
+.. code-block:: python
+
+   def square_vjp(back, before, after, seeds):
+       return [2 * back.input(before[0]) * back.input(seeds[0])]
+
+   graph.stage(square_sequence, inputs=[x], outputs=[x], vjp=square_vjp)
+
+List all external reads in `inputs` and writes in `outputs`, including
+both for an in-place update. The compiler calls the rule once to build a
+reverse graph. The three tuples contain input views before the operation,
+output views afterwards and incoming cotangent views. A rule may append
+custom GPU dispatches to `back`. Return one tensor expression per input.
+Discrete inputs receive `None` and discrete output seeds are `None`.
+Treat all supplied views as read-only. A reusable kernel can build a
+`tensor.DifferentiableStage(inputs, outputs, vjp)` and append dispatches
+to it just like a `Sequence`.
+
+Stream VJPs support packed float32 state and discrete auxiliary tensors.
+Use separate gradient destinations and seeds that the graph leaves intact.
+Exact aliases share an adjoint. Partial overlaps, FIFO streams, and bound
+sequences without a rule are rejected during gradient compilation.
+`repeat` retains the body's derivative information. Compiling a graph
+separately and inserting the resulting opaque sequence requires a rule.
+
+Implicit gradients
+^^^^^^^^^^^^^^^^^^
+
+For a converged iteration `x = F(x, p)`, `graph.fixed_point` differentiates
+the equilibrium. Declare the state tensors, all other floating-point inputs,
+and the forward and backward iteration counts.
+
+.. code-block:: python
+
+   with graph.fixed_point([x], [p], iterations=32, adjoint_iterations=24) as step:
+       step.output(.5 * step.input(x) + step.input(p), x)
+
+The backward pass evaluates the one-step VJP at the final state and iterates
+:math:`\lambda \leftarrow g + (\partial F/\partial x)^T \lambda`. It returns
+:math:`(\partial F/\partial p)^T \lambda` and zero for the initial guess.
+The forward body must write only the declared state. Use this for a locally
+contractive map with a unique, stable solution. Both iterations must converge
+for accurate equilibrium gradients. The caller selects the counts and checks
+convergence. Use `repeat` for the derivative of a finite number of steps,
+including transient simulations and unconverged solves.
 
 Checkpointed rollouts
 ---------------------

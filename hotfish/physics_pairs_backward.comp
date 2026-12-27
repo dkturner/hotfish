@@ -1,0 +1,78 @@
+#version 450
+// Copyright (c) 2026 David Turner
+// SPDX-License-Identifier: Apache-2.0
+
+// Piecewise derivative of the closest points recorded by contact_pairs.glsl.
+// Hold the pair IDs, active simplex faces and ownership decisions fixed.
+layout(local_size_x = 64) in;
+layout(std430, binding = 0) readonly buffer Positions { float values[]; } positions;
+layout(std430, binding = 1) readonly buffer Pairs { uint words[]; } pairs;
+layout(std430, binding = 2) readonly buffer Seeds { vec4 rows[]; } seeds;
+layout(std430, binding = 3) writeonly buffer Contributions { float values[]; } result;
+layout(push_constant) uniform Parameters {
+    uint capacity;
+    uint geometry;
+    uint mollify;
+} params;
+
+void main() {
+    uint i = 64u * (gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x) + gl_LocalInvocationID.x;
+    if (i >= params.capacity) return;
+    if (i >= pairs.words[0]) {
+        for (uint j = 0u; j < 12u; ++j) result.values[12u*i+j] = 0.0;
+        return;
+    }
+    mat4x3 x;
+    vec4 w, data;
+    for (uint j = 0u; j < 4u; ++j) {
+        uint k = 3u * pairs.words[64u + 4u*i+j];
+        x[j] = vec3(positions.values[k], positions.values[k+1u], positions.values[k+2u]);
+        w[j] = uintBitsToFloat(pairs.words[params.geometry + 8u*i+j]);
+        data[j] = uintBitsToFloat(pairs.words[params.geometry + 8u*i+4u+j]);
+    }
+
+    // Each side has a fixed weight sum. Columns of C move weight between
+    // active vertices on one side. At the minimum D^T delta = 0, D = X C.
+    mat2x4 C = mat2x4(0.0);
+    uint rank = 0u;
+    for (uint j = 1u; j < 4u; ++j) {
+        for (uint k = 0u; k < j; ++k) {
+            if (w[j]*w[k] > 0.0 && rank < 2u) {
+                C[rank][k] = -1.0;
+                C[rank][j] = 1.0;
+                ++rank;
+                break;
+            }
+        }
+    }
+    mat2x3 D = x*C;
+    vec4 seed = seeds.rows[2u*i+1u];
+    vec2 rhs = transpose(C) * (seeds.rows[2u*i] + transpose(x)*seed.xyz);
+    vec2 lambda = vec2(0);
+    if (rank == 1u) {
+        lambda.x = rhs.x / max(dot(D[0],D[0]), 1e-30);
+    } else if (rank == 2u) {
+        vec3 n = cross(D[0],D[1]);
+        lambda = vec2(dot(D[1],D[1])*rhs.x - dot(D[0],D[1])*rhs.y,
+                      dot(D[0],D[0])*rhs.y - dot(D[0],D[1])*rhs.x) / max(dot(n,n), 1e-30);
+    }
+    mat4x3 dx = outerProduct(seed.xyz - D*lambda, w) - outerProduct(data.xyz, C*lambda);
+
+    // The OGC near-parallel attenuation is continuous on interior edge pairs.
+    if (params.mollify != 0u && rank == 2u && w.y > 0.0 && data.w < 1.0) {
+        vec3 a = x[1]-x[0], b = x[3]-x[2], n = cross(a,b);
+        float aa = dot(a,a), bb = dot(b,b), denom = max(aa*bb, 1e-30);
+        float ratio = min(1.0, dot(n,n) / denom / .001);
+        float scale = seed.w * 4.0 * (1.0-ratio) / (.001 * denom);
+        float correction = aa*bb > 1e-30 ? dot(n,n)/denom : 0.0;
+        vec3 da = scale * (cross(b,n) - correction*bb*a);
+        vec3 db = scale * (cross(n,a) - correction*aa*b);
+        dx[0] -= da;
+        dx[1] += da;
+        dx[2] -= db;
+        dx[3] += db;
+    }
+    for (uint j = 0u; j < 4u; ++j)
+        for (uint a = 0u; a < 3u; ++a)
+            result.values[12u*i + 3u*j + a] = dx[j][a];
+}

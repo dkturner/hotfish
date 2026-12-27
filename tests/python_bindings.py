@@ -2355,6 +2355,192 @@ void main() { output_data.values[gl_GlobalInvocationID.x] = data.value; }
         tracker.recalibrate()
         self.assertIsNone(tracker.update(frame))
 
+    def test_stream_vjp(self):
+        device = self._graphics_compute_device()
+        def vector(*values):
+            v = tensor.Tensor(device, (2,), host_visible=True)
+            v.view.buffer.set_data(0, array("f", values))
+            return v
+
+        x, y, gain = vector(1, 2), vector(0, 0), vector(2, 3)
+        dx, dg, seed = vector(0, 0), vector(0, 0), vector(1, 2)
+        graph = tensor.StreamGraph(device)
+        initial = graph.snapshot(graph.input(x))
+        with graph.repeat(3) as step:
+            step.output(step.input(x) * step.input(gain), x)
+        graph.output(graph.input(x) + initial, y)
+
+        def read(v):
+            return struct.unpack("2f", v.view.buffer.get_data())
+
+        for interval in (None, 2):
+            vjp = graph.compile_vjp([y], [x, gain], [seed], [dx, dg], checkpoint_interval=interval)
+            for scale in (1, 2):
+                x.view.buffer.set_data(0, array("f", [scale, 2*scale]))
+                vjp.run(device)
+                self.assertEqual(read(x), (8*scale, 54*scale))
+                self.assertEqual(read(y), (9*scale, 56*scale))
+                self.assertEqual(read(dx), (9, 56))
+                self.assertEqual(read(dg), (12*scale, 108*scale))
+
+        # A supplied VJP can use both versions of an overwritten output.
+        body = tensor.StreamGraph(device)
+        body.output(body.input(x) * body.input(x), x)
+        def square_vjp(back, before, after, seeds):
+            return [back.input(seeds[0]) * (back.input(before[0]) + tensor.sqrt(back.input(after[0])))]
+
+        graph = tensor.StreamGraph(device)
+        graph.stage(body.compile(), 2, inputs=[x], outputs=[x], vjp=square_vjp)
+        x.view.buffer.set_data(0, array("f", [2, 3]))
+        graph.compile_vjp([x], [x], [seed], [dx]).run(device)
+        self.assertEqual(read(x), (16, 81))
+        self.assertEqual(read(dx), (32, 216))
+        graph.stage(body.compile())
+        with self.assertRaisesRegex(ValueError, "no VJP"):
+            graph.compile_vjp([x], [x], [seed], [dx])
+
+    def test_stream_fixed_point_vjp(self):
+        device = self._graphics_compute_device()
+        x, p, seed, dx, dp = [tensor.Tensor(device, (2,), host_visible=True) for _ in range(5)]
+        x.view.buffer.set_data(0, array("f", [1, 2]))
+        p.view.buffer.set_data(0, array("f", [2, 3]))
+        seed.view.buffer.set_data(0, array("f", [1, 2]))
+        graph = tensor.StreamGraph(device)
+        with graph.fixed_point([x], [p], iterations=20, adjoint_iterations=18) as step:
+            step.output(.5 * step.input(x) + step.input(p), x)
+        graph.compile_vjp([x], [x, p], [seed], [dx, dp]).run(device)
+        # x* = 2p, independent of the initial guess.
+        for v, expected in ((x, [4, 6]), (dx, [0, 0]), (dp, [2, 4])):
+            for a, b in zip(struct.unpack("2f", v.view.buffer.get_data()), expected):
+                self.assertAlmostEqual(a, b, delta=2e-5)
+
+    def test_cloth_contact_vjp(self):
+        device = self._graphics_compute_device()
+        for edges in (False, True):
+            if edges:
+                points = [(-1, 0, 0), (1, 0, 0), (0, -1, .04), (0, 1, .04)]
+                rods = physics.Rods(device, points, [(0, 1), (2, 3)])
+                x, contact = rods.positions, rods.index(.08)
+            else:
+                points = [(0, 0, 0), (1, 0, 0), (0, 1, 0), (.3, .25, .04)]
+                x = tensor.Tensor(device, (4, 3))
+                contact = physics.Surface(device, points, [(0, 1, 2)]).index(x, .08)
+            graph = tensor.StreamGraph(device)
+            pairs = contact.pairs(graph, 2, ogc=True, differentiable=True)
+            y, seed = (tensor.Tensor(device, (2, 2, 4), host_visible=True) for _ in range(2))
+            graph.output(graph.input(pairs.geometry), y)
+            weights = [sin(i+3) for i in range(16)]
+            seed.view.buffer.set_data(0, array("f", weights))
+            dx = tensor.Tensor(device, (4, 3), host_visible=True)
+            vjp = graph.compile_vjp([y], [x], [seed], [dx], checkpoint_interval=1)
+            forward = graph.compile()
+            direction = [sin(i+1) for i in range(12)]
+
+            def dot(v, factors):
+                return sum(a*b for a, b in zip(memoryview(v.view.buffer.get_data()).cast("f"), factors))
+
+            def evaluate(h, sequence):
+                values = [a+h*b for a, b in zip(chain.from_iterable(points), direction)]
+                x.view.buffer.set_data(0, array("f", values))
+                sequence.run(device)
+                return dot(y, weights)
+
+            evaluate(0, vjp)
+            difference = (evaluate(.0001, forward) - evaluate(-.0001, forward)) / .0002
+            self.assertAlmostEqual(dot(dx, direction), difference, delta=.001)
+            # Removing the contact must also clear its derivative on replay.
+            x.view.buffer.set_data(0, array("f", [0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 1, 2]))
+            vjp.run(device)
+            self.assertEqual(dx.view.buffer.get_data(), bytes(48))
+
+    def test_cloth_spring_vjp(self):
+        device = self._graphics_compute_device()
+        def make(shape, values, dtype=direct.DType.float32):
+            v = tensor.Tensor(device, shape, host_visible=True, dtype=dtype)
+            v.view.buffer.set_data(0, array("I" if dtype == hotfish.uint32 else "f", values))
+            return v
+
+        previous = make((2, 3), [0, 0, 1, 2, 0, 1])
+        state = make((2, 3), [0]*6)
+        neighbors = make((2, 1), [1, 0], hotfish.uint32)
+        springs = make((2, 1, 3), [1, 100, 0]*2)
+        blocks = make((2, 3, 3), [0]*18)
+        seed = make((2, 3), [1, 0, 0, 1, 0, 0])
+        grad = make((2, 3), [0]*6)
+        material = make((2, 1, 3), [0]*6)
+        graph = tensor.StreamGraph(device)
+        graph.output(graph.input(previous), state)
+        graph.stage(physics.spring_sweep(device, state, previous, previous, neighbors, springs,
+                                         tensor.Coloring([[0], [1]], 2), blocks=blocks, dt=.1))
+        graph.compile_vjp([state], [previous, springs], [seed], [grad, material]).run(device)
+        for v, expected in ((state, (.5, 0, 1, 1.75, 0, 1)), (grad, (.75, 0, 0, 1.25, 0, 0)),
+                            (material, (-.75, .00375, -.0375, .5, -.00125, .0375))):
+            for a, b in zip(struct.unpack("6f", v.view.buffer.get_data()), expected):
+                self.assertAlmostEqual(a, b, places=5)
+
+    def test_rods_vjp(self):
+        from math import prod
+        from random import Random
+
+        device = self._graphics_compute_device()
+        rng = Random(1234)
+        def random_row(v):
+            return [rng.uniform(-1, 1) for _ in range(prod(v.view.shape))]
+
+        def host(v):
+            return tensor.Tensor(device, v.view.shape, host_visible=True)
+
+        def read(v):
+            return memoryview(v.view.buffer.get_data()).cast("f")
+
+        def dot(a, b):
+            return sum(x*y for x, y in zip(a, b))
+
+        for n, refinements in ((5, 3), (2, 0)):
+            rods = physics.Rods(device, [(.6*i, 0, 0) for i in range(n)], pinned=[0],
+                                density=1, fixed_frames=[0] if n > 2 else [])
+            p, q = rods.positions, rods.orientations
+            target = host(p)
+            blocks = tensor.Tensor(device, (n, 3, 3))
+            inputs = [p, q, rods.material, target, rods.rest_orientations, blocks]
+            gradients = list(map(host, inputs))
+            seeds = [host(p), host(q)]
+            for v in seeds:
+                v.view.buffer.set_data(0, array("f", random_row(v)))
+            values = [[.6*(i//3)*(i%3 == 0) + .19*u for i, u in enumerate(random_row(p))],
+                      [.12*u + (0, .707, 0, .707)[i%4] for i, u in enumerate(random_row(q))],
+                      [3, .6], [.6*(i//3)*(i%3 == 0) + .28*u for i, u in enumerate(random_row(p))],
+                      [0, .707, 0, .707]*(n-1),
+                      [.02*u + (.1 if i%9 in (3, 6, 8) else 0) for i, u in enumerate(random_row(blocks))]]
+            graph = tensor.StreamGraph(device)
+            with graph.repeat(3) as step:
+                step.stage(rods.position_sweep(target, .24, blocks=blocks))
+                step.stage(rods.orientation_sweep(refinements=refinements))
+            outputs = [host(p), host(q)]
+            for v, output in zip((p, q), outputs):
+                graph.output(graph.input(v), output)
+            forward = graph.compile()
+            vjp = graph.compile_vjp(outputs, inputs, seeds, gradients, checkpoint_interval=3)
+
+            def evaluate(sequence):
+                for v, data in zip(inputs, values):
+                    v.view.buffer.set_data(0, array("f", data))
+                sequence.run(device)
+                return sum(dot(read(a), read(b)) for a, b in zip(outputs, seeds))
+
+            self.assertAlmostEqual(evaluate(forward), evaluate(vjp), places=5)
+            # Include a single segment with no bend torque to exercise frame transport.
+            for i, v in enumerate(inputs):
+                direction = random_row(v)
+                expected = dot(read(gradients[i]), direction)
+                original = values[i]
+                def shift(h):
+                    values[i] = [a + h*b for a, b in zip(original, direction)]
+                    return evaluate(forward)
+                difference = (shift(.001) - shift(-.001)) / .002
+                values[i] = original
+                self.assertAlmostEqual(expected, difference, delta=.001)
+
     def test_rods_rest_and_stretch(self):
         device = self._graphics_compute_device()
         # Unequal lengths, a junction and an initial half-turn from local +z.
@@ -2373,7 +2559,9 @@ void main() { output_data.values[gl_GlobalInvocationID.x] = data.value; }
             self.assertAlmostEqual(x, expected, places=5)
 
         # One free vertex with mass 2 and dt^2 EA/L = 1.
-        rods = physics.Rods(device, [(0, 0, 0), (0, 0, 2)], pinned=[0], density=2, stretch=8)
+        rods = physics.Rods(device, [(0, 0, 0), (0, 0, 2)], pinned=[0], density=2)
+        rods.stretch, rods.bend = 8, .5
+        self.assertEqual((rods.stretch, rods.bend), (8, .5))
         target = tensor.Tensor(device, (2, 3), host_visible=True)
         target.view.buffer.set_data(0, array("f", [1, 2, 3, 3, 0, 5]))
         graph = tensor.StreamGraph(device)

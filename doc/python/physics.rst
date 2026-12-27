@@ -768,4 +768,43 @@ barrier and friction blocks, sweeps into a separate trial tensor, applies
 disjoint centerlines against crossing. The barrier supplies soft thickness,
 so the rendered tubes can still compress into one another.
 
+Differentiating rod and cloth sweeps
+------------------------------------
+
+Run the cantilever example to fit bending rigidity from a measured tip
+height. It compares the first gradient against a central finite difference
+and then uses the derivative to update the stiffness.
+
+.. code-block:: console
+
+   python samples/inverse_rods.py
+   python samples/inverse_rods.py --implicit
+
+The default differentiates the actual colored sweeps. The implicit version
+runs more iterations and uses a fixed-point adjoint at convergence. See
+:doc:`tensor` for the two gradient conventions and checkpoint storage.
+
+`position_sweep` and `orientation_sweep` register backward kernels on
+`StreamGraph`. They propagate derivatives to positions, material frames,
+rest orientations, inertia targets, supplied contact blocks and the two
+entries of `rods.material` (stretch and bend). Topology, lengths, mass,
+time step, pins and the color order are fixed. The derivative follows
+the selected quaternion pole and tangent transport branch.
+
+`spring_sweep` uses the fused kernel in the forward pass. Its reverse
+rule reconstructs the colored update with differentiable spring, inertia,
+floor, contact and optional motion-bound expressions. To differentiate
+self-contact, use the composed response example above with
+`index.pairs(graph, capacity=4096, ogc=True, differentiable=True)`.
+This query keeps its motion bounds private. It differentiates closest-point
+weights, separation and near-parallel attenuation while holding pair IDs,
+support and ownership fixed. Parallel enumeration order is saved across
+checkpoints. Check `pairs.count` for overflow. Contact transitions and
+changes of closest features can produce discontinuous derivatives.
+
+The fused `index.contacts`, DAT truncation, sampled obstacle projections
+and the stateful AVBD world still provide forward simulation only.
+A graph containing one of these opaque stages cannot compile a VJP.
+The inverse example uses a free cantilever without contact.
+
 .. automodule:: hotfish.physics
