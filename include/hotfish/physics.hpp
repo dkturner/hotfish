@@ -27,7 +27,10 @@ HOTFISH_PUBLIC ComputePipeline* surfaceSdfPipeline(ResourceGroup& resources);
 /// Refittable surface queries with nine bindings and an 80-byte step.
 HOTFISH_PUBLIC ComputePipeline* proximityPipeline(ResourceGroup& resources, bool emitPairs);
 
-/// Colored spring solve with nine bindings and a 24-byte step.
+/// Divide and Truncate surface updates with nine bindings and an 84-byte step.
+HOTFISH_PUBLIC ComputePipeline* datPipeline(ResourceGroup& resources);
+
+/// Colored spring solve with nine bindings and a 28-byte step.
 HOTFISH_PUBLIC ComputePipeline* vertexPipeline(ResourceGroup& resources);
 
 using Vec3 = std::array<float, 3>;

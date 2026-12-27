@@ -109,12 +109,18 @@ foreach(SHADER IN LISTS SHADERS)
         list(APPEND SHADER_EMBEDDED ${SHADER})
     endif()
 endforeach()
-# The same traversal can either accumulate directly or emit features for a tensor expression.
+# Build separate consumers of the same BVH traversal for feature output and motion limits.
 set(pairs_spv ${PROJECT_BINARY_DIR}/hotfish/physics_pairs.comp.spv)
 add_custom_command(OUTPUT ${pairs_spv}
     COMMAND ${Vulkan_GLSLC_EXECUTABLE} -DOUTPUT_PAIRS ${CMAKE_CURRENT_SOURCE_DIR}/physics_proximity.comp -o ${pairs_spv}
     DEPENDS physics_proximity.comp closest_features.glsl contact_pairs.glsl displacement.glsl)
 list(APPEND SPV_SHADERS ${pairs_spv})
+
+set(dat_spv ${PROJECT_BINARY_DIR}/hotfish/physics_dat.comp.spv)
+add_custom_command(OUTPUT ${dat_spv}
+    COMMAND ${Vulkan_GLSLC_EXECUTABLE} -DDIVIDE_AND_TRUNCATE ${CMAKE_CURRENT_SOURCE_DIR}/physics_proximity.comp -o ${dat_spv}
+    DEPENDS physics_proximity.comp closest_features.glsl planar_dat.glsl displacement.glsl)
+list(APPEND SPV_SHADERS ${dat_spv})
 
 # Compile the cooperative variants separately to keep shared-memory resources
 # and register pressure out of the one-invocation-per-world batch pipeline.

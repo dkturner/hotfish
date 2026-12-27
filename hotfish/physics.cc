@@ -20,6 +20,8 @@
 #include <unordered_map>
 
 extern "C" {
+extern uint8_t physics_dat_comp_spv_data[];
+extern unsigned physics_dat_comp_spv_size;
 extern uint8_t physics_surface_sdf_comp_spv_data[];
 extern unsigned physics_surface_sdf_comp_spv_size;
 extern uint8_t physics_pairs_comp_spv_data[];
@@ -50,8 +52,12 @@ ComputePipeline* proximityPipeline(ResourceGroup& resources, bool emitPairs) {
     return resources.addComputePipeline(Shader(physics_proximity_comp_spv_data, physics_proximity_comp_spv_size), 9, 80);
 }
 
+ComputePipeline* datPipeline(ResourceGroup& resources) {
+    return resources.addComputePipeline(Shader(physics_dat_comp_spv_data, physics_dat_comp_spv_size), 9, 84);
+}
+
 ComputePipeline* vertexPipeline(ResourceGroup& resources) {
-    return resources.addComputePipeline(Shader(physics_vertex_comp_spv_data, physics_vertex_comp_spv_size), 9, 24);
+    return resources.addComputePipeline(Shader(physics_vertex_comp_spv_data, physics_vertex_comp_spv_size), 9, 28);
 }
 namespace {
 

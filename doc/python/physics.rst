@@ -604,8 +604,9 @@ This stage refreshes exact closest features using refitted bounding volume
 trees and cached candidates. A list that overflows falls back to traversal.
 The stage writes a force and six symmetric Hessian entries per vertex, scaled
 by `dt**2`. It also saves the reference positions and minimum squared
-distances, capped at the squared search radius. Pairs up to 2.5 times the
-force radius constrain motion, even when they contribute no force.
+distances, capped at the squared search radius. By default, pairs up to
+2.5 times the force radius constrain motion, even when they contribute no
+force. Set `query_radius` on `surface.index()` to change this range.
 
 For a custom law, use the same traversal to emit closest features. The
 following expressions reproduce the built-in response for a sufficiently
@@ -659,5 +660,60 @@ the prepared candidate count and settings. Rebuild that stage when these
 change, or use `record(frame, step, dt)` for dynamic poses. Apply
 `index.bounds(candidate)` and then `index.commit(candidate)` to limit the
 external correction against the latest surface.
+
+Divide and Truncate
+-------------------
+
+For a cloth simulation with a walking character, run the Python sample
+from the repository root with Hotfish on your Python path.
+
+.. code-block:: console
+
+   python samples/cloth_dat.py
+   python samples/cloth_dat.py --mode isotropic
+   python samples/cloth_dat.py --stage fold
+   python samples/cloth_dat.py --headless --frames 40
+
+The headless run first compares sliding a point along a triangle with both
+limiters. The visual sample uses the same OGC forces in both modes. Moving
+signed distance fields supply the character's collision response.
+
+`SurfaceIndex.truncate` implements the triangle-surface part of
+`Divide and Truncate <https://arxiv.org/abs/2604.15513>`_ (Chen et al.,
+SIGGRAPH 2026). Supply an initially intersection-free surface and a separate
+packed float32 tensor of proposed absolute positions. Both tensors have
+shape `(N, 3)`. This stage checks the straight trajectories from the current
+positions to the proposals and writes the limited result back to the state.
+
+.. code-block:: python
+
+   index = physics.Surface(device, rest, faces).index(
+       positions, radius=0.01, query_radius=0.08)
+   candidate = tensor.Tensor(device, positions.view.shape)
+   graph = tensor.StreamGraph(device)
+   graph.output(graph.input(positions) + dt * graph.input(velocities), candidate)
+   graph.stage(index.truncate(candidate, physics.DAT("planar", relaxation=0.9)))
+   advance = graph.compile()
+
+Planar DAT constructs a separating plane for every nearby vertex–face and
+edge–edge pair, including pairs outside the force radius. The two sides
+share the gap in proportion to their maximum approach speeds. Each vertex
+takes the smallest allowed fraction of its proposed step across all planes.
+Sliding parallel to a plane and moving away are unrestricted by that plane.
+If a diagonal step would cross it, the entire trajectory is shortened.
+
+Isotropic DAT limits motion in all directions using the nearest distance.
+Both modes also cap travel at half the query radius times the relaxation
+factor, with a small numerical margin. This protects against pairs outside
+the search. Increase the query radius for larger proposed steps at the
+cost of checking more pairs. The relaxation factor must lie between zero
+and one, exclusive.
+
+For a colored solve, copy the current state to a trial tensor, run
+`spring_sweep` on the trial without `reference` or `squared_distances`, then
+apply `index.truncate(trial, dat)` after all colors. Apply it again to
+the SDF proposal before publishing positions and velocities. The limiter
+covers linear surface motion. Curved rigid trajectories and tetrahedral
+inversion constraints are outside this implementation.
 
 .. automodule:: hotfish.physics

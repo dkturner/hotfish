@@ -48,6 +48,7 @@ set(FILES_TO_COPY
     markdown_editor.py
     csg_editor.py
     physics_coupling.py
+    cloth_dat.py
     robot_camera.py
     robot_camera.urdf
     differentiable_walker.py
@@ -73,4 +74,10 @@ set(FILES_TO_COPY
 
 foreach(FN ${FILES_TO_COPY})
     configure_file(${CMAKE_CURRENT_SOURCE_DIR}/${FN} ${CMAKE_CURRENT_BINARY_DIR}/${FN} COPYONLY)
+endforeach()
+
+# The DAT demo shares the cloth tutorial's mesh, renderer and walk cycle.
+foreach(module IN ITEMS cloth cloth_walk cloth_collision cloth_ogc)
+    configure_file(${PROJECT_SOURCE_DIR}/doc/tutorial/examples/${module}.py
+                   ${CMAKE_CURRENT_BINARY_DIR}/${module}.py COPYONLY)
 endforeach()

@@ -9,7 +9,7 @@ from math import isfinite
 from struct import Struct
 
 from .. import direct, tensor, uint32
-from .._hotfish.physics import _proximity_pipeline, _vertex_pipeline
+from .._hotfish.physics import _dat_pipeline, _proximity_pipeline, _vertex_pipeline
 from ._blocks import VertexBlock
 
 
@@ -81,8 +81,25 @@ class Surface:
         self.topology.view.buffer.set_data(0, data)
         self.resources = resources
 
-    def index(self, state, radius, *, cache_capacity=64, floor=-float("inf")):
-        return SurfaceIndex(self, state, radius, cache_capacity, floor)
+    def index(self, state, radius, *, cache_capacity=64, floor=-float("inf"), query_radius=None):
+        return SurfaceIndex(self, state, radius, cache_capacity, floor, query_radius)
+
+
+@dataclass(frozen=True)
+class DAT:
+    """Divide and Truncate for linear vertex motion on an initially disjoint surface.
+
+    Planar mode divides each gap according to approach speeds. Isotropic mode
+    uses a ball around each vertex. Relaxation leaves a safety margin in both.
+    """
+    mode: str = "planar"
+    relaxation: float = 0.9
+
+    def __post_init__(self):
+        if self.mode not in ("planar", "isotropic"):
+            raise ValueError("DAT mode must be planar or isotropic")
+        if not 0 < self.relaxation < 1:
+            raise ValueError("DAT relaxation must lie strictly between zero and one")
 
 
 @dataclass(frozen=True)
@@ -129,12 +146,14 @@ class SurfaceIndex:
     """Refittable face and edge trees and motion-validated candidate lists for one state.
 
     Each query writes reference and squared_distances for the current positions.
-    The bound uses a 2.5-radius search even when contact forces are disabled.
+    The search defaults to 2.5 times the force radius, even with forces disabled.
     """
     SEED, REFIT, QUERY, COMMIT, CHECK = range(5)
+    PLANAR, ISOTROPIC = 5, 6
     PUSH = Struct("<7I7f6I")
+    RELAXATION = Struct("<f")
 
-    def __init__(self, surface, state, radius, cache_capacity, floor):
+    def __init__(self, surface, state, radius, cache_capacity, floor, query_radius=None):
         if not isfinite(radius) or radius <= 0 or cache_capacity < 0:
             raise ValueError("expected positive radius and nonnegative cache capacity")
         resources = surface.resources
@@ -142,6 +161,9 @@ class SurfaceIndex:
         self.state = state
         self.floor = floor
         self.radius = radius
+        self.query_radius = 2.5 * radius if query_radius is None else query_radius
+        if not isfinite(self.query_radius) or self.query_radius < radius:
+            raise ValueError("query radius must be finite and at least the contact radius")
         vertex_count, face_count, edge_count = surface.counts
         _require(state, (vertex_count, 3))
         self.leaves = tuple(1 << (count - 1).bit_length() for count in (face_count, edge_count))
@@ -150,9 +172,10 @@ class SurfaceIndex:
         while max(level) > 64:
             level = tuple(count // 64 if count > 64 else 0 for count in level)
             self.refit_levels.append(level)
-        self.params = (*surface.counts, *self.leaves, *surface.offsets, radius, 2.5 * radius)
+        self.params = (*surface.counts, *self.leaves, *surface.offsets, radius, self.query_radius)
         self.pipeline = _proximity_pipeline(resources, False)
         self.pair_pipeline = None
+        self.dat_pipeline = None
 
         usage = direct.BufferUsageFlag.STORAGE | direct.BufferUsageFlag.WRITABLE
         self.hierarchy = resources.allocate_buffer(2 * sum(self.leaves) * 32, usage)
@@ -189,7 +212,7 @@ class SurfaceIndex:
         self.cache_write = bind(self.cache, read_write)
 
     def _dispatch(self, record, bindings, mode, first_count, second_count=0, *, bounds_mode=0, capacity=0,
-                 law=(0, 0, 0, 0), pairs=0):
+                 law=(0, 0, 0, 0), pairs=0, dat=None):
         constants = self.PUSH.pack(*self.params, *law, self.floor, mode, first_count, second_count,
                                    capacity, bounds_mode, pairs)
         groups = (first_count + 63) // 64 + (second_count + 63) // 64
@@ -198,10 +221,13 @@ class SurfaceIndex:
         width = min(groups, 65535)
         if pairs and self.pair_pipeline is None:
             self.pair_pipeline = _proximity_pipeline(self.surface.resources, True)
-        record(self.pair_pipeline if pairs else self.pipeline, bindings, groups=(width, (groups + width - 1) // width, 1),
-               push_constants=constants)
+        pipeline = self.pair_pipeline if pairs else self.pipeline
+        if dat is not None:
+            pipeline = self.dat_pipeline
+            constants += self.RELAXATION.pack(dat.relaxation)
+        record(pipeline, bindings, groups=(width, (groups + width - 1) // width, 1), push_constants=constants)
 
-    def _query(self, mode, *, updates=None, previous=None, law=(0, 0, 0, 0), output=None,
+    def _query(self, mode, *, updates=None, previous=None, law=(0, 0, 0, 0), output=None, dat=None,
                vertex_face=True, edge_edge=True):
         vertices, _, edges = self.surface.counts
         if not (vertex_face or edge_edge):
@@ -220,18 +246,26 @@ class SurfaceIndex:
         if output is not None:
             pairs = output.capacity
             seed[3] = query[3] = direct.ComputeBinding(output.count.buffer, direct.ComputeAccess.READ_WRITE)
+        if dat is not None:
+            if self.dat_pipeline is None:
+                self.dat_pipeline = _dat_pipeline(self.surface.resources)
+                self._fractions = tensor.Tensor(self.surface.resources, (vertices,))
+            fractions = self._fractions.view.buffer
+            seed[3] = direct.ComputeBinding(fractions, direct.ComputeAccess.WRITE)
+            query[3] = direct.ComputeBinding(fractions, direct.ComputeAccess.READ_WRITE)
         # A partial query cannot populate a cache for both feature types.
         capacity = self.capacity if mode != 2 and vertex_face and edge_edge else 0
         if capacity:
             check = [seed[0], *([self.unused] * 7), self.cache_write]
             self._dispatch(record, check, self.CHECK, 1, capacity=capacity)
         cache = self.cache_write if capacity else self.unused
-        self._dispatch(record, [*seed, cache], self.SEED, *self.leaves, bounds_mode=mode, capacity=capacity, pairs=pairs)
+        self._dispatch(record, [*seed, cache], self.SEED, *self.leaves, bounds_mode=mode,
+                       capacity=capacity, pairs=pairs, dat=dat)
         for level in self.refit_levels:
             self._dispatch(record, [*self.refit, self.cache_read if capacity else self.unused],
                           self.REFIT, *level, capacity=capacity)
         self._dispatch(record, [*query, cache], self.QUERY, vertices if vertex_face else 0, edges if edge_edge else 0,
-                      bounds_mode=mode, capacity=capacity, law=law, pairs=pairs)
+                       bounds_mode=mode, capacity=capacity, law=law, pairs=pairs, dat=dat)
         return result
 
     def contacts(self, previous, dt, barrier, friction=None):
@@ -254,6 +288,24 @@ class SurfaceIndex:
         graph.stage(self._query(4 if ogc else 3, output=result, vertex_face=vertex_face, edge_edge=edge_edge))
         return result
 
+    def truncate(self, candidate, dat=DAT()):
+        """Query the current state and commit a limited proposal as one replayable stage.
+
+        Candidate contains absolute positions in a separate tensor. All incident
+        vertex-face and edge-edge constraints see the same undeformed reference
+        and proposal. This leaves the lagged force blocks intact.
+        """
+        if candidate is self.state or candidate is self.reference:
+            raise ValueError("DAT needs a separate candidate tensor")
+        mode = self.PLANAR if dat.mode == "planar" else self.ISOTROPIC
+        result = self._query(mode, updates=candidate, dat=dat)
+        bindings = list(self.commit_bindings)
+        bindings[3] = direct.ComputeBinding(self._fractions.view.buffer, direct.ComputeAccess.READ)
+        updates = direct.ComputeBinding(candidate.view.buffer, direct.ComputeAccess.READ)
+        self._dispatch(result.append_dispatch, [*bindings, updates, self.unused, self.unused],
+                       self.COMMIT, self.surface.counts[0], bounds_mode=mode, dat=dat)
+        return result
+
     def bounds(self, updates=None):
         """Compute displacement limits, optionally only for pairs affected by updates."""
         return self._query(1 if updates is None else 2, updates=updates)
@@ -270,20 +322,30 @@ class SurfaceIndex:
 
 
 def spring_sweep(resources, state, previous, inertia, neighbors, material, coloring, *,
-                 blocks, reference, squared_distances, dt, floor=-float("inf"), floor_friction=0):
+                 blocks, dt, reference=None, squared_distances=None, floor=-float("inf"), floor_friction=0):
     """Fuse inertia, padded directed springs, a lagged block and a frictional floor.
 
     Every non-self neighbor must belong to a different color. Each color
     writes in place, with a storage dependency before the next color.
+    Omit both reference and squared_distances to generate a trial solution
+    for a subsequent SurfaceIndex.truncate stage.
     """
     count = coloring.size
     degree = neighbors.view.shape[1]
-    for points in (state, previous, inertia, reference):
+    for points in (state, previous, inertia):
         _require(points, (count, 3))
     _require(neighbors, (count, degree), uint32)
     _require(material, (count, degree, 3))
     _require(blocks, (count, 3, 3))
-    _require(squared_distances, (count,))
+    if (reference is None) != (squared_distances is None):
+        raise ValueError("supply reference and squared_distances together")
+    limit_motion = reference is not None
+    if limit_motion:
+        _require(reference, (count, 3))
+        _require(squared_distances, (count,))
+    else:
+        # Descriptors must be bound even when the shader skips the limiter.
+        reference = squared_distances = previous
     if not isfinite(dt) or dt <= 0 or not isfinite(floor_friction) or floor_friction < 0:
         raise ValueError("expected positive dt and nonnegative floor friction")
     pipeline = _vertex_pipeline(resources)
@@ -294,10 +356,10 @@ def spring_sweep(resources, state, previous, inertia, neighbors, material, color
                 *(bind(t.view.buffer, direct.ComputeAccess.READ) for t in inputs)]
     sequence = tensor.Sequence()
     offset = 0
-    push = Struct("<3I3f")
+    push = Struct("<3I3fI")
     for group in coloring.groups:
         size = len(group)
-        constants = push.pack(size, degree, offset, dt, floor_friction, floor)
+        constants = push.pack(size, degree, offset, dt, floor_friction, floor, limit_motion)
         sequence.append_dispatch(pipeline, bindings, groups=((size + 63) // 64, 1, 1), push_constants=constants)
         offset += size
     return sequence

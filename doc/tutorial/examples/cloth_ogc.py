@@ -66,7 +66,7 @@ def spring_data(cells):
 
 class Cloth:
     def __init__(self, resources, rest, positions, velocities, faces, cells, *, character=False,
-                 self_friction=SELF_FRICTION, floor_friction=FLOOR_FRICTION):
+                 self_friction=SELF_FRICTION, floor_friction=FLOOR_FRICTION, dat=None):
         count, face_count = len(positions), len(faces)
         self.count = count
         # Use the original character sample's pose rate to reduce obstacle
@@ -92,10 +92,14 @@ class Cloth:
         neighbors = upload(resources, (count, degree), (link[0] for links in springs for link in links), "I")
         material = upload(resources, (count, degree, 3),
                           (value for links in springs for _, *properties in links for value in properties))
+        # The inline limiter can update in place. DAT needs the proposed motion
+        # of both primitives, so finish all colors in scratch before truncation.
+        trial = self.state if dat is None else tensor.Tensor(resources, shape)
         sweep = physics.spring_sweep(
-            resources, self.state, self.positions, self.inertia, neighbors, material, tensor.Coloring(colors, count),
-            blocks=self.contact.blocks, reference=self.contact.reference,
-            squared_distances=self.contact.squared_distances, dt=dt,
+            resources, trial, self.positions, self.inertia, neighbors, material, tensor.Coloring(colors, count),
+            blocks=self.contact.blocks, dt=dt,
+            reference=self.contact.reference if dat is None else None,
+            squared_distances=self.contact.squared_distances if dat is None else None,
             floor=DEFAULT_CLEARANCE, floor_friction=floor_friction)
 
         graph = tensor.StreamGraph(resources)
@@ -106,7 +110,11 @@ class Cloth:
         graph.output(x, self.state)
         with graph.repeat(self.iterations) as iteration:
             iteration.stage(self.contact.contacts(self.positions, dt, barrier, friction))
+            if dat is not None:
+                iteration.output(iteration.input(self.state), trial)
             iteration.stage(sweep)
+            if dat is not None:
+                iteration.stage(self.contact.truncate(trial, dat))
         self.solve = graph.compile()
 
         # Only the moving-obstacle pass needs a copy of the old positions.
@@ -117,8 +125,11 @@ class Cloth:
 
         # An external obstacle correction is also a cloth displacement.
         graph = tensor.StreamGraph(resources)
-        graph.stage(self.contact.bounds(self.obstacle_positions))
-        graph.stage(self.contact.commit(self.obstacle_positions))
+        if dat is None:
+            graph.stage(self.contact.bounds(self.obstacle_positions))
+            graph.stage(self.contact.commit(self.obstacle_positions))
+        else:
+            graph.stage(self.contact.truncate(self.obstacle_positions, dat))
         x, v = graph.state(self.positions), graph.state(self.velocities)
         result = graph.input(self.state)
         projected = graph.input(self.obstacle_positions)
@@ -193,7 +204,7 @@ def make_fold(rest):
 
 def create_scene(window, stage, character_path, fields_path, cells, *, voxel_size=DEFAULT_VOXEL_SIZE,
                  clearance=DEFAULT_CLEARANCE, show_colliders=False, self_friction=SELF_FRICTION,
-                 floor_friction=FLOOR_FRICTION):
+                 floor_friction=FLOOR_FRICTION, dat=None):
     scene = pyscene.Scene()
     rest, uv, faces = make_grid(cells)
     positions, velocities = (make_fold(rest) if stage == "fold"
@@ -215,7 +226,7 @@ def create_scene(window, stage, character_path, fields_path, cells, *, voxel_siz
     cloth = None
     if stage != "mesh":
         cloth = Cloth(window, rest, positions, velocities, faces, cells, character=character_path is not None,
-                      self_friction=self_friction, floor_friction=floor_friction)
+                      self_friction=self_friction, floor_friction=floor_friction, dat=dat)
     builder, background_id, cloth_id, obstacle_id = build_drawables(
         scene, background, fabric_node, obstacle_node, cloth, mesh)
     graph = builder.create(window)
@@ -270,10 +281,15 @@ def main():
     fields_path = collider_path(parser, args)
 
     window = direct.Window(title="Hotfish · Cloth OGC", width=1200, height=750)
-    cloth, background, fabric, obstacle, walk, orbit, preview = create_scene(
+    scene = create_scene(
         window, args.stage, args.character, fields_path, args.cells, voxel_size=args.voxel_size,
         clearance=args.clearance, show_colliders=args.show_colliders, self_friction=args.self_friction,
         floor_friction=args.floor_friction)
+    animate(window, scene, args.stage, args.frames)
+
+
+def animate(window, scene, stage, frames):
+    cloth, background, fabric, obstacle, walk, orbit, preview = scene
     dt = cloth.dt if cloth is not None else DT
     sample_pose = walk.fixed_step_sampler(dt) if walk is not None else lambda tick: sphere_pose(tick * dt)
     max_substeps = cloth.max_substeps if cloth is not None else 0
@@ -283,14 +299,14 @@ def main():
     ticks = 0
     shown = 0
     try:
-        while not window.should_close() and (args.frames is None or shown < args.frames):
+        while not window.should_close() and (frames is None or shown < frames):
             window.poll_events()
             orbit.update()
             if preview is not None:
                 preview.update()
             with direct.DrawScope(window) as frame:
                 now = perf_counter()
-                elapsed = 1 / 60 if args.frames is not None else now - last
+                elapsed = 1 / 60 if frames is not None else now - last
                 last = now
                 remainder = min(remainder + elapsed, max_substeps * dt)
                 steps = min(int(remainder / dt), max_substeps)
@@ -298,7 +314,7 @@ def main():
 
                 if steps and cloth is not None:
                     poses = [sample_pose(ticks + step) for step in range(steps + 1)]
-                    cloth.record(frame, poses, floor_only=args.stage in ("fall", "fold"))
+                    cloth.record(frame, poses, floor_only=stage in ("fall", "fold"))
                     ticks += steps
 
                 if walk is not None:

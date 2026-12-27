@@ -22,6 +22,7 @@ layout(push_constant) uniform Parameters {
     float dt;
     float floorFriction;
     float floorClearance;
+    uint limitMotion;
 } params;
 
 vec3 position(uint first) {
@@ -92,9 +93,11 @@ void main() {
         float tangent = stiffness * max(0.0, 1.0 - rest / safeDistance);
         hessian += mat3(tangent) + (stiffness + damping - tangent) * outerProduct(normal, normal);
     }
-    vec3 anchor = vec3(reference.values[first], reference.values[first + 1u], reference.values[first + 2u]);
-    vec3 point = boundedPosition(anchor, solveBlock(current, old, force, hessian),
-                                 uintBitsToFloat(distances.squared[vertex]), params.floorClearance);
+    vec3 point = solveBlock(current, old, force, hessian);
+    if (params.limitMotion != 0u) {
+        vec3 anchor = vec3(reference.values[first], reference.values[first + 1u], reference.values[first + 2u]);
+        point = boundedPosition(anchor, point, uintBitsToFloat(distances.squared[vertex]), params.floorClearance);
+    }
     for (uint axis = 0u; axis < 3u; ++axis)
         positions.values[first + axis] = point[axis];
 }

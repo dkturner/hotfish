@@ -2355,6 +2355,93 @@ void main() { output_data.values[gl_GlobalInvocationID.x] = data.value; }
         tracker.recalibrate()
         self.assertIsNone(tracker.update(frame))
 
+    def test_cloth_dat_vertex_face(self):
+        device = self._graphics_compute_device()
+        start = array("f", [0, 0, 0, 1, 0, 0, 0, 1, 0, .25, .25, .01])
+        state, proposal = (tensor.Tensor(device, (4, 3), host_visible=True) for _ in range(2))
+        surface = physics.Surface(device, [start[i:i+3] for i in range(0, 12, 3)], [(0, 1, 2)])
+        # Every contact in this test lies outside the force radius.
+        index = surface.index(state, .005, query_radius=.1)
+        graph = tensor.StreamGraph(device)
+        graph.stage(index.truncate(proposal))
+        planar = graph.compile()
+        isotropic = index.truncate(proposal, physics.DAT("isotropic"))
+
+        def project(stage, dx, dz, face_dz=0):
+            goal = start[:]
+            for k in (2, 5, 8):
+                goal[k] += face_dz
+            goal[9] += dx
+            goal[11] += dz
+            state.view.buffer.set_data(0, start)
+            proposal.view.buffer.set_data(0, goal)
+            stage.run(device)
+            return struct.unpack("12f", state.view.buffer.get_data())
+
+        gap = .01 - 2e-6
+        self.assertAlmostEqual(project(isotropic, .02, 0)[9], .25 + .45 * gap)
+        self.assertAlmostEqual(project(planar, .02, 0)[9], .27)
+        self.assertAlmostEqual(project(planar, 0, .02)[11], .03)
+        # A diagonal step stops on its own trajectory. No projection onto the plane.
+        result = project(planar, .02, -.02)
+        self.assertAlmostEqual(result[9], .25 + .9 * gap)
+        self.assertAlmostEqual(result[11], .01 - .9 * gap)
+        # The face approaches three times as fast, so it gets three quarters of the gap.
+        result = project(planar, 0, -.01, .03)
+        for k in (2, 5, 8):
+            self.assertAlmostEqual(result[k], .75 * .9 * gap)
+        self.assertAlmostEqual(result[11], .01 - .25 * .9 * gap)
+        # The cap protects against primitives outside the BVH query.
+        self.assertAlmostEqual(project(planar, .2, 0)[9], .25 + .45 * (.1 - 2e-6))
+        with self.assertRaises(ValueError):
+            index.truncate(state)
+        with self.assertRaises(ValueError):
+            surface.index(state, .01, query_radius=.005)
+        for bad in (0, 1, float("nan")):
+            with self.assertRaises(ValueError):
+                physics.DAT(relaxation=bad)
+
+    def test_cloth_dat_edge_edge(self):
+        device = self._graphics_compute_device()
+        # Two perpendicular edges with a closest point in the interior of both.
+        # All vertices are outside the opposite face's query radius.
+        points = [(-1, 0, 0), (1, 0, 0), (0, 0, -1), (0, -1, .02), (0, 1, .02), (0, 0, 1)]
+        state, proposal = (tensor.Tensor(device, (6, 3), host_visible=True) for _ in range(2))
+        surface = physics.Surface(device, points, [(0, 1, 2), (3, 4, 5)])
+        index = surface.index(state, .01, query_radius=.2, cache_capacity=0)
+        state.view.buffer.set_data(0, array("f", chain.from_iterable(points)))
+        dz = (.03, .001, 0, -.01, 0, 0)
+        proposal.view.buffer.set_data(0, array("f", (v for (x, y, z), d in zip(points, dz) for v in (x, y, z + d))))
+        index.truncate(proposal, physics.DAT(relaxation=.8)).run(device)
+        heights = memoryview(state.view.buffer.get_data()).cast("f")[2::3]
+        gap = .02 - 2e-6
+        expected = (.8 * .75 * gap, .001, -1, .02 - .8 * .25 * gap, .02, 1)
+        for z, target in zip(heights, expected):
+            self.assertAlmostEqual(z, target)
+
+    def test_cloth_dat_overflow_and_floor(self):
+        device = self._graphics_compute_device()
+        points = [(x, y, z) for z in (.20, .22) for x, y in ((0, 0), (1, 0), (0, 1))]
+        points.append((.2, .3, .24))
+        surface = physics.Surface(device, points, [(0, 1, 2), (3, 4, 5)])
+        state, proposal = (tensor.Tensor(device, (7, 3), host_visible=True) for _ in range(2))
+        index = surface.index(state, .05, cache_capacity=1, floor=.19)
+        stage = index.truncate(proposal)
+        goal = points[:-1] + [(.2, .3, .18)]
+        proposal.view.buffer.set_data(0, array("f", chain.from_iterable(goal)))
+        # The nearer plane must win on both cache build and overflow traversal.
+        for _ in range(2):
+            state.view.buffer.set_data(0, array("f", chain.from_iterable(points)))
+            stage.run(device)
+            xyz = memoryview(state.view.buffer.get_data()).cast("f")
+            self.assertAlmostEqual(xyz[-1], .24 - .9 * (.02 - 2e-6))
+        points[-1] = (2, 2, .20)
+        state.view.buffer.set_data(0, array("f", chain.from_iterable(points)))
+        goal[-1] = (2, 2, .16)
+        proposal.view.buffer.set_data(0, array("f", chain.from_iterable(goal)))
+        stage.run(device)
+        self.assertAlmostEqual(memoryview(state.view.buffer.get_data()).cast("f")[-1], .19)
+
     def test_cloth_ogc_composed_response(self):
         device = self._graphics_compute_device()
         points = [(0, 0, 0), (1, 0, 0), (0, 1, 0), (.3, .2, .012), (.4, .2, .05)]
