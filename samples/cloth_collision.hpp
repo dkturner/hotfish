@@ -24,11 +24,16 @@ struct CollisionFields {
     static CollisionFields load(const char* filename, const hotfish::scene::Rig& rig);
 };
 
+struct ContactSettings {
+    float clearance = .009f, floor = .009f, friction = .4f;
+};
+
 class ClothCollision {
 public:
-    ClothCollision(hotfish::ResourceGroup& resources, const CollisionFields& fields,
+    ClothCollision(hotfish::Device& resources, const CollisionFields& fields,
                    uint32_t vertexCount, uint32_t maxSubsteps,
-                   std::span<const std::array<uint32_t, 3>> faces = {});
+                   std::span<const std::array<uint32_t, 3>> faces = {},
+                   std::span<const std::array<uint32_t, 2>> segments = {}, ContactSettings settings = {});
     ClothCollision(const ClothCollision&) = delete;
     ClothCollision& operator=(const ClothCollision&) = delete;
 
@@ -56,7 +61,8 @@ private:
     std::vector<glm::mat4> colliderPoses;
     std::vector<uint32_t> candidateIds;
     uint32_t vertexCount;
-    bool hasFaces;
+    bool hasLinks;
+    ContactSettings settings;
 };
 
 void testMovingCollision(hotfish::Window& window);

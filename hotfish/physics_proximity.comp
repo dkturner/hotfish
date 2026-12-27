@@ -202,6 +202,10 @@ bool inEdgeBlock(uint id, vec3 delta) {
     return true;
 }
 
+bool bareSegment(uint id) {
+    return params.triangleCount == 0u || topology.values[params.edgeData + 5u * id + 4u] == missing;
+}
+
 bool ownsEndpoint(uint id, uint vertex, uvec2 other) {
     // The first disjoint incident edge owns a vertex–edge contact.
     for (uint i = vertexLinks(vertex) + 1u; i < vertexLinks(vertex + 1u); ++i) {
@@ -282,9 +286,10 @@ float edgeEdge(uint first, uint second, uvec2 e, vec3 a, vec3 b) {
 #else
     if (!considerContact(ids, vec4(1.0 - st.x, st.x, st.y - 1.0, -st.y), delta, squared))
         return squared;
-    // A segment graph has no facets to supply endpoint contacts. Treat
-    // each disjoint pair as two capsules, including parallel segments.
-    if (params.triangleCount == 0u) {
+    // A pair of bare segments has no facets to supply endpoint contacts.
+    // Keep capsule behavior even in a tree that also contains triangles.
+    bool firstBare = bareSegment(first), secondBare = bareSegment(second);
+    if (firstBare && secondBare) {
         addContact(ids, vec4(1.0 - st.x, st.x, st.y - 1.0, -st.y), delta, squared, 1.0);
         return squared;
     }
@@ -296,6 +301,10 @@ float edgeEdge(uint first, uint second, uvec2 e, vec3 a, vec3 b) {
         float ratio = min(1.0, measure / 0.001);
         mollifier = ratio * (2.0 - ratio);
     } else if (eInterior || fInterior) {
+        // A segment endpoint against a mesh edge is already tested by
+        // vertexFacet. Only the opposite direction needs an edge query.
+        if (eInterior ? secondBare : firstBare)
+            return squared;
         uint vertex = eInterior ? f[uint(st.y)] : e[uint(st.x)];
         if (eInterior) {
             if (!ownsEndpoint(second, vertex, e) || !inVertexBlock(vertex, delta))

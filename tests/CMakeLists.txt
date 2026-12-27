@@ -97,3 +97,12 @@ if(TARGET cloth)
         TIMEOUT 30
         FAIL_REGULAR_EXPRESSION "Validation Error|VUID|SYNC-HAZARD")
 endif()
+
+if(TARGET cloth_belt)
+    # Run past release and check that the unpinned rope still touches the poncho.
+    add_test(NAME cloth_belt_walk COMMAND cloth_belt --headless --frames 90)
+    set_tests_properties(cloth_belt_walk PROPERTIES
+        SKIP_RETURN_CODE 77
+        TIMEOUT 180
+        FAIL_REGULAR_EXPRESSION "Validation Error|VUID|SYNC-HAZARD|free .* 0 cloth")
+endif()

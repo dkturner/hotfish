@@ -110,8 +110,9 @@ def headless(frames):
     print(f"{frames} frames · grip span {xyz[0]-xyz[-3]:.3f} m · maximum axial strain {strain:.2%}")
 
 
-def tube(device, rods, sides):
+def tube(device, rods, sides, radius=RADIUS):
     """Sweep a ring along the rod using the two transverse material directors."""
+    segments = len(rods.edges)
     graph = tensor.StreamGraph(device)
     q = graph.input(rods.orientations)
     x, y, z, w = (q[:, i] for i in range(4))
@@ -120,18 +121,18 @@ def tube(device, rods, sides):
 
     def average(axis):
         a = tensor.materialize(axis)
-        return tensor.materialize(tensor.concat([a[0, None, :], a]) + tensor.concat([a, a[SEGMENTS - 1, None, :]]))
+        return tensor.materialize(tensor.concat([a[0, None, :], a]) + tensor.concat([a, a[segments - 1, None, :]]))
 
     angles = [2*pi*j/sides for j in range(sides + 1)]
     radial = (average(u)[:, None, :] * constant(graph, [cos(a) for a in angles])[None, :, None]
               + average(v)[:, None, :] * constant(graph, [sin(a) for a in angles])[None, :, None])
     radial = tensor.materialize(radial.reshape(-1, 3))
     normal = radial / tensor.maximum(tensor.norm(radial, axis=1)[:, None], 1e-8)
-    shape = ((SEGMENTS + 1)*(sides + 1), 3)
+    shape = ((segments + 1)*(sides + 1), 3)
     positions, normals = (tensor.Tensor(device, shape) for _ in range(2))
     graph.output(normal, normals)
-    rings = graph.input(normals).reshape(SEGMENTS + 1, sides + 1, 3)
-    graph.output((graph.input(rods.positions)[:, None, :] + RADIUS * rings).reshape(-1, 3), positions)
+    rings = graph.input(normals).reshape(segments + 1, sides + 1, 3)
+    graph.output((graph.input(rods.positions)[:, None, :] + radius * rings).reshape(-1, 3), positions)
     return positions, normals, graph.compile()
 
 
@@ -152,24 +153,30 @@ def braid(scene):
     return scene.add_texture(scene.add_resource(f"P6\n{width} {height}\n255\n".encode() + pixels))
 
 
-def create_scene(device, rods):
-    scene = pyscene.Scene()
-    sides = 16
-    positions, normals, update = tube(device, rods, sides)
-    uv = [(j/sides, i/SEGMENTS) for i in range(SEGMENTS + 1) for j in range(sides + 1)]
+def rope_mesh(scene, device, rods, radius=RADIUS, sides=16):
+    """Build a textured tube and return its dynamic position and normal buffers."""
+    segments = len(rods.edges)
+    positions, normals, update = tube(device, rods, sides, radius)
+    uv = [(j/sides, i/segments) for i in range(segments + 1) for j in range(sides + 1)]
     faces = []
-    for i in range(SEGMENTS):
+    for i in range(segments):
         for j in range(sides):
             a = i*(sides+1) + j
             b = a + sides + 1
             faces.extend([(a, a+1, b), (b, a+1, b+1)])
-    end = SEGMENTS*(sides+1)
+    end = segments*(sides+1)
     for j in range(1, sides-1):
         faces.extend([(0, j+1, j), (end, end+j, end+j+1)])
     mesh = scene.add_triangle_mesh([(0, 0, 0)] * len(uv), faces, normals=[(0, 0, 1)] * len(uv), texcoords=uv)
     material = scene.add_material("pbr").set_param("metallicFactor", 0.).set_param("roughnessFactor", .62)
     material.set_param("baseColorFactor", (1, 1, 1, 1))
     material.bind_texture("baseColorTexture", braid(scene))
+    return mesh, material, positions, normals, update
+
+
+def create_scene(device, rods):
+    scene = pyscene.Scene()
+    mesh, material, positions, normals, update = rope_mesh(scene, device, rods)
     background = scene.add_parallel()
     background.add(scene.add_horizon(scene.add_material("skybox").set_param("groundZ", -3.0)))
     background.add(scene.add_light("Key", color=(1., .95, .85), intensity=3.5, direction=(.35, .45, -.82)))

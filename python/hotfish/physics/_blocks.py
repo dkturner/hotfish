@@ -95,13 +95,15 @@ class NormalBarrier:
 
     def response(self, delta, radius):
         """Return the unscaled relative block, normal and compressive load."""
-        distance = t.norm(delta, axis=1)
-        normal = delta / t.maximum(distance[:, None], 1e-20)
+        # Reused by both the normal and friction responses. Keep the
+        # reverse pass from expanding these expressions per Hessian entry.
+        distance = t.materialize(t.norm(delta, axis=1))
+        normal = t.materialize(delta / t.maximum(distance[:, None], 1e-20))
         d = t.maximum(distance, 2e-6)
         tau = radius / 2
         k = self.stiffness * tau * tau
         active = (distance > 0) * (distance < radius)
-        load = active * t.where(d < tau, k / d, self.stiffness * (radius - d))
+        load = t.materialize(active * t.where(d < tau, k / d, self.stiffness * (radius - d)))
         curvature = active * t.where(d < tau, k / (d*d), self.stiffness)
         return VertexBlock(load[:, None] * normal, curvature[:, None] * _outer(normal)), normal, load
 
@@ -117,9 +119,9 @@ class Coulomb:
             raise ValueError("expected nonnegative friction and positive regularization speed")
 
     def response(self, relative, normal, load, dt):
-        slip = relative - t.sum(relative * normal, axis=1)[:, None] * normal
-        inverse = 1 / t.sqrt(t.sum(slip * slip, axis=1) + (dt * self.speed)**2)
-        direction = inverse[:, None] * slip
+        slip = t.materialize(relative - t.sum(relative * normal, axis=1)[:, None] * normal)
+        inverse = t.materialize(1 / t.sqrt(t.sum(slip * slip, axis=1) + (dt * self.speed)**2))
+        direction = t.materialize(inverse[:, None] * slip)
         limit = self.coefficient * load
         tangent = _isotropic(t.full(load.shape, 1)) - _outer(normal) - _outer(direction)
         return VertexBlock(-limit[:, None] * direction, (limit * inverse)[:, None] * tangent)

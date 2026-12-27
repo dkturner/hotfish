@@ -32,13 +32,19 @@ class DistanceField:
         return center, extent
 
 
-def surface_links(vertex_count, faces):
+def surface_links(vertex_count, faces, segments=()):
     neighbors = [set() for _ in range(vertex_count)]
     for a, b, c in faces:
         if min(a, b, c) < 0 or max(a, b, c) >= vertex_count:
             raise ValueError("invalid surface index")
         for vertex, first, second in ((a, b, c), (b, c, a), (c, a, b)):
             neighbors[vertex].update(((first, first), (second, second), tuple(sorted((first, second)))))
+
+    for a, b in segments:
+        if a == b or min(a, b) < 0 or max(a, b) >= vertex_count:
+            raise ValueError("invalid surface segment")
+        neighbors[a].add((b, b))
+        neighbors[b].add((a, a))
 
     # Header entries are offsets into the same array. Repeated indices mark edges.
     packed = array("I", [0]) * (vertex_count + 1)
@@ -123,7 +129,7 @@ class SurfaceProjection:
     """Project points and samples of their incident edges and triangles against moving SDFs."""
 
     def __init__(self, collection, faces, positions, velocities, predicted, *,
-                 clearance, floor=-float("inf"), friction=0.4):
+                 clearance, floor=-float("inf"), friction=0.4, segments=()):
         window = collection.window
         self.collection = collection
         self.fields = collection.fields
@@ -136,7 +142,7 @@ class SurfaceProjection:
         self.groups = ((self.vertex_count + 63) // 64, 1, 1)
         self.pipeline = _surface_sdf_pipeline(window)
         usage = direct.BufferUsageFlag.STORAGE | direct.BufferUsageFlag.WRITABLE
-        data = surface_links(self.vertex_count, faces)
+        data = surface_links(self.vertex_count, faces, segments)
         links = window.allocate_buffer(memoryview(data).nbytes, usage)
         links.set_data(0, data)
         scratch = window.allocate_buffer(positions.byte_size, usage)

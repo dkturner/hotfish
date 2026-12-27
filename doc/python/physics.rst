@@ -768,6 +768,44 @@ barrier and friction blocks, sweeps into a separate trial tensor, applies
 disjoint centerlines against crossing. The barrier supplies soft thickness,
 so the rendered tubes can still compress into one another.
 
+Contact between cloth and rods
+------------------------------
+
+The poncho sample starts with the character's head through a cut neckline
+and a loose reef knot already threaded around the waist. An invisible grip
+holds the belt for 0.32 seconds while the cloth settles, then pulls the
+tips apart. At 1.10 seconds all grips release and the character starts
+walking. The rope has no pins. Use the headless run to measure the tip
+separation, mean belt height and cloth–rope contact count at each stage.
+
+.. code-block:: console
+
+   python samples/cloth_belt.py
+   python samples/cloth_belt.py --headless --frames 150
+
+Combine the vertices of both objects in one position tensor. Offset the
+rod indices by the number of cloth vertices. The same index handles
+cloth self-contact, strand self-contact and contact between them.
+
+.. code-block:: python
+
+   offset = len(cloth_points)
+   segments = [(offset+a, offset+b) for a, b in rods.edges]
+   surface = physics.Surface(device, cloth_points + rope_points, faces, segments=segments)
+   index = surface.index(current, radius=.0165, query_radius=.046)
+   graph.stage(index.contacts(previous, dt, physics.NormalBarrier(1800),
+                              physics.Coulomb(.98, .006)))
+
+The two solvers read their respective rows of `index.blocks`. The contact
+forces are equal and opposite. The blocks include the squared time step.
+Divide the cloth rows by vertex mass for `spring_sweep` and pass the rod
+rows directly to `position_sweep`. Concatenate the trial positions and
+apply `index.truncate(trial)` once to the combined motion. The contact
+radius is shared by all pairs. Passing the same `segments` to
+`SurfaceProjection` includes samples along the rope in the character's
+distance field queries. The character follows the prescribed animation
+and receives no reaction.
+
 Differentiating rod and cloth sweeps
 ------------------------------------
 
@@ -801,6 +839,11 @@ weights, separation and near-parallel attenuation while holding pair IDs,
 support and ownership fixed. Parallel enumeration order is saved across
 checkpoints. Check `pairs.count` for overflow. Contact transitions and
 changes of closest features can produce discontinuous derivatives.
+
+For a barrier with optional friction, `index.contact_blocks(graph, previous,
+dt, barrier, friction, capacity=4096)` builds this differentiable response
+for the whole surface and writes `index.blocks`. It returns the pairs for
+overflow checking. This also works for mixed cloth and rod contact.
 
 The fused `index.contacts`, DAT truncation, sampled obstacle projections
 and the stateful AVBD world still provide forward simulation only.

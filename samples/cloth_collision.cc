@@ -20,8 +20,6 @@ namespace {
 using namespace hotfish;
 using namespace hotfish::geom;
 
-constexpr float clearance = 0.009f;
-
 struct CollisionStep {
     glm::vec4 boundsMin, boundsMax;
     uint32_t step, candidates, vertices;
@@ -66,7 +64,8 @@ BoundingVolumeHierarchy<uint32_t> makeTree(const std::vector<BoundingBox>& bound
 
 // Each vertex links to the other two corners of its incident faces and to each
 // incident edge. A repeated index marks the edge case in the collision shader.
-std::vector<uint32_t> makeSurfaceLinks(size_t vertices, std::span<const std::array<uint32_t, 3>> faces) {
+std::vector<uint32_t> makeSurfaceLinks(size_t vertices, std::span<const std::array<uint32_t, 3>> faces,
+                                       std::span<const std::array<uint32_t, 2>> segments) {
     std::vector<std::vector<std::array<uint32_t, 2>>> neighbors(vertices);
     for (const auto& face : faces) {
         for (size_t i = 0; i < face.size(); ++i) {
@@ -78,6 +77,10 @@ std::vector<uint32_t> makeSurfaceLinks(size_t vertices, std::span<const std::arr
         }
     }
 
+    for (auto [a, b] : segments) {
+        neighbors.at(a).push_back({b, b});
+        neighbors.at(b).push_back({a, a});
+    }
     std::vector<uint32_t> packed(vertices + 1);
     for (size_t vertex = 0; vertex < vertices; ++vertex) {
         auto& links = neighbors[vertex];
@@ -91,7 +94,7 @@ std::vector<uint32_t> makeSurfaceLinks(size_t vertices, std::span<const std::arr
     return packed;
 }
 
-BoundingBox gridBounds(const CollisionFields::Grid& grid, const glm::mat4& transform) {
+BoundingBox gridBounds(const CollisionFields::Grid& grid, const glm::mat4& transform, float clearance) {
     const glm::vec3 lower = glm::vec3(grid.originAndInverseSpacing) - clearance;
     const glm::vec3 upper = glm::vec3(grid.originAndInverseSpacing) + clearance
         + glm::vec3(glm::uvec3(grid.sizeAndOffset) - 1u) / grid.originAndInverseSpacing.w;
@@ -161,25 +164,26 @@ CollisionFields CollisionFields::load(const char* filename, const scene::Rig& ri
     return result;
 }
 
-ClothCollision::ClothCollision(ResourceGroup& resources, const CollisionFields& fields,
+ClothCollision::ClothCollision(Device& resources, const CollisionFields& fields,
                                uint32_t vertexCount, uint32_t maxSubsteps,
-                               std::span<const std::array<uint32_t, 3>> faces)
+                               std::span<const std::array<uint32_t, 3>> faces,
+                               std::span<const std::array<uint32_t, 2>> segments, ContactSettings settings)
     : grids(fields.grids), joints(fields.joints),
       sweptBounds([&] {
           std::vector<BoundingBox> result;
           const auto identity = glm::mat4(1);
           for (const auto& grid : grids)
-              result.push_back(gridBounds(grid, identity));
+              result.push_back(gridBounds(grid, identity, settings.clearance));
           return result;
       }()), tree(makeTree(sweptBounds)),
       gridBuffer(allocate(resources, grids.size() * sizeof(CollisionFields::Grid))),
       distanceBuffer(allocate(resources, fields.distances.size() * sizeof(float))),
       pipeline(physics::surfaceSdfPipeline(resources)),
-      frames(resources.window()->frameSlotCount()), vertexCount(vertexCount),
-      hasFaces(!faces.empty()) {
+      frames(resources.frameSlotCount()), vertexCount(vertexCount),
+      hasLinks(!faces.empty() || !segments.empty()), settings(settings) {
     upload(gridBuffer, grids);
     upload(distanceBuffer, fields.distances);
-    const auto links = makeSurfaceLinks(vertexCount, faces);
+    const auto links = makeSurfaceLinks(vertexCount, faces, segments);
     surfaceLinks = allocate(resources, links.size() * sizeof(uint32_t));
     surfacePositions = allocate(resources, vertexCount * 3 * sizeof(float));
     upload(surfaceLinks, links);
@@ -209,7 +213,7 @@ void ClothCollision::prepare(size_t frameSlot, std::span<const glm::mat4> poses,
         const auto jointsAtStep = poses.subspan(step * jointCount, jointCount);
         for (size_t i = 0; i < grids.size(); ++i) {
             const auto& pose = jointsAtStep[joints[i]];
-            sweptBounds[i] |= gridBounds(grids[i], pose);
+            sweptBounds[i] |= gridBounds(grids[i], pose, settings.clearance);
             colliderPoses.push_back(pose);
         }
     }
@@ -238,10 +242,11 @@ void ClothCollision::record(DrawContext& draw, uint32_t substep, float dt, Buffe
     const auto& bounds = frame.clothBounds;
     CollisionStep params{{bounds.min.x, bounds.min.y, bounds.min.z, 0},
                          {bounds.max.x, bounds.max.y, bounds.max.z, 0},
-                         substep, frame.candidateCount, vertexCount, dt, 0, clearance, clearance, 0.4f};
+                         substep, frame.candidateCount, vertexCount, dt, 0,
+                         settings.clearance, settings.floor, settings.friction};
     draw.dispatch({pipeline, bindings, std::as_bytes(std::span(&params, 1)), {(vertexCount + 63) / 64, 1, 1}});
     // Jacobi passes read a stable snapshot of neighboring vertices.
-    const uint32_t passes = hasFaces ? 3 : 1;
+    const uint32_t passes = hasLinks ? 3 : 1;
     for (uint32_t pass = 1; pass <= passes; ++pass) {
         params.surfacePass = pass;
         bindings[8].access = pass % 2 ? Access::read : Access::write;
@@ -251,6 +256,7 @@ void ClothCollision::record(DrawContext& draw, uint32_t substep, float dt, Buffe
 }
 
 void testMovingCollision(Window& window) {
+    constexpr float clearance = ContactSettings{}.clearance;
     CollisionFields fields;
     fields.grids.push_back({glm::vec4(-0.1f, -0.1f, -0.1f, 10.0f), glm::uvec4(3, 3, 3, 0)});
     fields.joints.push_back(0);

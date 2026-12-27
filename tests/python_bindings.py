@@ -2414,6 +2414,108 @@ void main() { output_data.values[gl_GlobalInvocationID.x] = data.value; }
             for a, b in zip(struct.unpack("2f", v.view.buffer.get_data()), expected):
                 self.assertAlmostEqual(a, b, delta=2e-5)
 
+    def test_cloth_rod_contact(self):
+        device = self._graphics_compute_device()
+        # Both endpoints miss the triangle. Only the segment interior can
+        # transfer load to the two oblique edges of the cloth.
+        points = [(-1, -1, 0), (1, -1, 0), (0, 1, 0), (-2, 0, .03), (2, 0, .03)]
+        surface = physics.Surface(device, points, [(0, 1, 2)], segments=[(3, 4)])
+        x, previous, dx = (tensor.Tensor(device, (5, 3), host_visible=True) for _ in range(3))
+        # A tangential displacement equal to the friction regularization length.
+        old = array("f", chain.from_iterable(points))
+        old[9] -= .01
+        old[12] -= .01
+        previous.view.buffer.set_data(0, old)
+        contact = surface.index(x, .04)
+        barrier = physics.NormalBarrier(100)
+        friction = physics.Coulomb(.5, 1.)
+        graph = tensor.StreamGraph(device)
+        pairs = contact.contact_blocks(graph, previous, .01, barrier, friction, capacity=8)
+        count = tensor.Tensor(device, (1,), host_visible=True, dtype=hotfish.uint32)
+        graph.output(graph.input(pairs.count), count)
+        load, seed = (tensor.Tensor(device, (), host_visible=True) for _ in range(2))
+        seed.view.buffer.set_data(0, array("f", [1]))
+        blocks = graph.input(contact.blocks)
+        graph.output(blocks[3, 0, 2] + blocks[4, 0, 2] - blocks[3, 0, 0] - blocks[4, 0, 0], load)
+        forward = graph.compile()
+        adjoint = graph.compile_vjp([load], [x], [seed], [dx], checkpoint_interval=1)
+
+        def evaluate(program, dz):
+            data = array("f", chain.from_iterable(points))
+            data[11] += dz
+            data[14] += dz
+            x.view.buffer.set_data(0, data)
+            program.run(device)
+            return struct.unpack("f", load.view.buffer.get_data())[0]
+
+        difference = (evaluate(forward, .0002) - evaluate(forward, -.0002)) / .0004
+        self.assertAlmostEqual(evaluate(adjoint, 0), .0002 * (1 + .5 / 2**.5))
+        self.assertEqual(struct.unpack("I", count.view.buffer.get_data()), (2,))
+        derivative = struct.unpack("15f", dx.view.buffer.get_data())[2::3]
+        self.assertAlmostEqual(sum(derivative[3:]), difference, places=5)
+        self.assertAlmostEqual(sum(derivative), 0)
+
+        graph = tensor.StreamGraph(device)
+        graph.stage(contact.contacts(previous, .01, barrier, friction))
+        result = tensor.Tensor(device, (5, 3, 3), host_visible=True)
+        graph.output(graph.input(contact.blocks), result)
+        graph.compile().run(device)
+        packed = struct.unpack("45f", result.view.buffer.get_data())
+        self.assertAlmostEqual(sum(packed[0:27:9]), .0001 / 2**.5)
+        self.assertAlmostEqual(sum(packed[27::9]), -.0001 / 2**.5)
+        forces = packed[2::9]
+        self.assertAlmostEqual(sum(forces[:3]), -.0002)
+        self.assertAlmostEqual(sum(forces[3:]), .0002)
+
+        # The joint motion bound also applies to proposals from either solver.
+        proposal = array("f", chain.from_iterable(points))
+        proposal[11] = proposal[14] = -.02
+        previous.view.buffer.set_data(0, proposal)
+        contact.truncate(previous).run(device)
+        for height in struct.unpack("15f", x.view.buffer.get_data())[11::3]:
+            self.assertAlmostEqual(height, .03 - .9*(.03-2e-6))
+
+    def test_cloth_rod_features(self):
+        device = self._graphics_compute_device()
+        faces = [(0, 1, 2)]
+        rest = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]
+        for segments in ([(1, 0)], [(3, 0)], [(1, 1)]):
+            with self.assertRaises(ValueError):
+                physics.Surface(device, rest, faces, segments=segments)
+        for extra, segments in (
+            # The free end is owned by the vertex-face query, even at the hem.
+            ([(.4, -.01, .01), (.4, -.6, .01)], [(3, 4)]),
+            # Two parallel free ends must still repel in the mixed tree.
+            ([(2, 0, 0), (3, 0, 0), (3, 0, .02), (4, 0, .02)], [(3, 4), (5, 6)]),
+        ):
+            points = rest + extra
+            surface = physics.Surface(device, points, faces, segments=segments)
+            state = tensor.Tensor(device, (len(points), 3))
+            state.view.buffer.set_data(0, array("f", chain.from_iterable(points)))
+            graph = tensor.StreamGraph(device)
+            pairs = surface.index(state, .03).pairs(graph, 4, ogc=True)
+            count = tensor.Tensor(device, (1,), host_visible=True, dtype=hotfish.uint32)
+            graph.output(graph.input(pairs.count), count)
+            graph.compile().run(device)
+            self.assertEqual(struct.unpack("I", count.view.buffer.get_data()), (1,))
+
+    def test_rod_surface_projection(self):
+        device = self._graphics_compute_device()
+        # Only the midpoint is inside the field, so endpoints alone miss it.
+        grid = geom.SignedDistanceField((-.01, -.01, -.01), (3, 3, 3), .01,
+                                        array("f", [z*.01 for z in (-1, 0, 1) for _ in range(9)]))
+        fields = physics.SDFCollection(device, [physics.DistanceField(0, grid)], 1)
+        old, velocity, predicted = (tensor.Tensor(device, (2, 3), host_visible=True) for _ in range(3))
+        for v in (old, predicted):
+            v.view.buffer.set_data(0, array("f", [-.1, 0, 0, .1, 0, 0]))
+        projection = physics.SurfaceProjection(fields, [], old.view, velocity.view, predicted.view,
+                                                segments=[(0, 1)], clearance=.005)
+        fields.prepare(0, [[linalg.Mat4f.identity()]] * 2)
+        projection.stage(0, 1, .01).run(device)
+        for height in struct.unpack("6f", old.view.buffer.get_data())[2::3]:
+            self.assertGreater(height, .004)
+            self.assertLessEqual(height, .005)
+
     def test_cloth_contact_vjp(self):
         device = self._graphics_compute_device()
         for edges in (False, True):

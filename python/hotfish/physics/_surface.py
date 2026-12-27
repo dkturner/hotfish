@@ -24,7 +24,7 @@ def _morton_order(positions, primitive):
                for axis, value in enumerate(coordinates) for bit in range(10))
 
 
-def _topology(rest, faces):
+def _topology(rest, faces, segments):
     lower = [min(row) for row in zip(*rest)]
     scale = 512 / max(1e-12, max(max(row) - lo for row, lo in zip(zip(*rest), lower)))
     points = [tuple((x - lo) * scale for x, lo in zip(point, lower)) for point in rest]
@@ -43,6 +43,13 @@ def _topology(rest, faces):
             vertex_owner[a] = min(vertex_owner[a], face_id)
         face_edges.append(sides)
 
+    # Bare segments have neither opposite corners nor an owner facet.
+    # Keep their incident links so feature ownership works across bodies.
+    for a, b in segments:
+        key = min(a, b), max(a, b)
+        if a == b or not (0 <= a < len(rest) and 0 <= b < len(rest)) or key in opposites:
+            raise ValueError("expected distinct, in-range segments outside the triangle edges")
+        opposites[key] = []
     edges = sorted(opposites, key=lambda edge: _morton_order(points, edge))
     edge_ids = {edge: i for i, edge in enumerate(edges)}
     links = [[] for _ in rest]
@@ -53,7 +60,8 @@ def _topology(rest, faces):
     for i, edge in enumerate(edges):
         a, b = edge
         across = opposites[edge]
-        topology.extend((a, b, across[0], across[1] if len(across) == 2 else 0xFFFFFFFF, edge_owner[edge]))
+        topology.extend((a, b, across[0] if across else 0xFFFFFFFF,
+                         across[1] if len(across) == 2 else 0xFFFFFFFF, edge_owner.get(edge, 0xFFFFFFFF)))
         links[a].append(i)
         links[b].append(i)
     vertex_offset = len(topology)
@@ -66,15 +74,20 @@ def _topology(rest, faces):
 
 
 class Surface:
-    """Static triangle connectivity and rest-space BVH ordering, shared across queries."""
+    """Triangle meshes and optional rod segments in one contact index.
 
-    def __init__(self, resources, rest, faces):
+    Faces and segments address the same vertex array. Concatenate each
+    body's positions in order and offset its indices by its starting row.
+    A segment needs no incident triangles. All parts can also self-contact.
+    """
+
+    def __init__(self, resources, rest, faces, *, segments=()):
         faces = [tuple(face) for face in faces]
         if not len(rest) or not faces or any(len(p) != 3 or not all(map(isfinite, p)) for p in rest):
             raise ValueError("expected finite 3D rest points and a nonempty triangle mesh")
         if any(len(f) != 3 or len(set(f)) != 3 or min(f) < 0 or max(f) >= len(rest) for f in faces):
             raise ValueError("invalid triangle indices")
-        data, edge_offset, vertex_offset, edges = _topology(rest, faces)
+        data, edge_offset, vertex_offset, edges = _topology(rest, faces, segments)
         self.counts = len(rest), len(faces), edges
         self.offsets = edge_offset, vertex_offset
         self.topology = tensor.Tensor(resources, (len(data),), dtype=uint32)
@@ -284,6 +297,27 @@ class SurfaceIndex:
         if not isfinite(dt) or dt <= 0:
             raise ValueError("expected positive time step")
         return self._query(0, previous=previous, law=(dt*dt, coefficient, dt*slip, barrier.stiffness))
+
+    def contact_blocks(self, graph, previous, dt, barrier, friction=None, *, capacity):
+        """Build differentiable contact blocks and return the active pairs.
+
+        Check the pair count against capacity. Blocks include dt squared.
+        Divide by vertex mass for solvers that use unit inertia. Use contacts
+        for a fused forward query that also updates the motion bounds.
+        """
+        if not isfinite(dt) or dt <= 0:
+            raise ValueError("expected positive time step")
+        n = self.surface.counts[0]
+        _require(previous, (n, 3))
+        pairs = self.pairs(graph, capacity, ogc=True, differentiable=True)
+        features = pairs.read(graph)
+        response, normal, load = barrier.response(features.delta, self.radius)
+        if friction is not None:
+            relative = features.relative(graph.input(self.state) - graph.input(previous))
+            response += friction.response(relative, normal, load, dt)
+        blocks = features.accumulate(response, n)
+        graph.output(blocks.packed() * (dt * dt), self.blocks)
+        return pairs
 
     def pairs(self, graph, capacity, *, vertex_face=True, edge_edge=True, ogc=False, differentiable=False):
         """Emit raw or OGC-filtered pairs. Check count for overflow.

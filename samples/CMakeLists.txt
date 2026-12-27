@@ -23,8 +23,11 @@ target_link_libraries(cubemap_mirror PRIVATE hotfish glm::glm)
 add_executable(rigging rigging.cc)
 target_link_libraries(rigging PRIVATE hotfish glm::glm)
 
-add_executable(cloth cloth.cc cloth_collision.cc)
+add_executable(cloth cloth.cc cloth_collision.cc cloth_walk.cc)
 target_link_libraries(cloth PRIVATE hotfish glm::glm)
+
+add_executable(cloth_belt cloth_belt.cc cloth_solvers.cc cloth_collision.cc cloth_walk.cc)
+target_link_libraries(cloth_belt PRIVATE hotfish glm::glm)
 
 add_executable(rigidbody rigidbody.cc)
 target_link_libraries(rigidbody PRIVATE hotfish)
@@ -49,6 +52,7 @@ set(FILES_TO_COPY
     csg_editor.py
     physics_coupling.py
     cloth_dat.py
+    cloth_belt.py
     cosserat_rods.py
     inverse_rods.py
     robot_camera.py
