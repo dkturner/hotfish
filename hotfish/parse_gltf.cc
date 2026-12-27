@@ -15,13 +15,46 @@
 #include <algorithm>
 #include <cstring>
 #include <map>
+#include <memory_resource>
 #include <numeric>
 #include <unordered_map>
+#include <utility>
 
-using json = nlohmann::json;
 using namespace hotfish;
 using namespace hotfish::scene;
 using namespace hotfish::shader;
+
+namespace {
+
+// basic_json default-constructs its allocator both when creating and when destroying
+// a value. Keep the pool active for the document's whole lifetime, including nested
+// loads from a resource resolver.
+thread_local std::pmr::memory_resource* jsonResource = nullptr;
+
+struct JsonPool {
+    // Pool small JSON nodes. Let larger array buffers go straight to the upstream allocator.
+    std::pmr::unsynchronized_pool_resource pool{std::pmr::pool_options{.largest_required_pool_block = 256}};
+    std::pmr::memory_resource* previous = std::exchange(jsonResource, &pool);
+    ~JsonPool() { jsonResource = previous; }
+};
+
+template <class T>
+struct JsonAllocator {
+    using value_type = T;
+    std::pmr::memory_resource* resource = jsonResource;
+
+    JsonAllocator() = default;
+    template <class U>
+    JsonAllocator(const JsonAllocator<U>& other) noexcept : resource(other.resource) {}
+
+    T* allocate(size_t n) { return std::pmr::polymorphic_allocator<T>(resource).allocate(n); }
+    void deallocate(T* p, size_t n) noexcept { std::pmr::polymorphic_allocator<T>(resource).deallocate(p, n); }
+
+    template <class U>
+    bool operator==(const JsonAllocator<U>& other) const noexcept { return resource == other.resource; }
+};
+
+using json = nlohmann::basic_json<std::map, std::vector, std::string, bool, int64_t, uint64_t, double, JsonAllocator>;
 
 inline static std::string toLower(const std::string& str) {
     std::string r;
@@ -85,11 +118,12 @@ class Reader {
         readSkins();
         readAnimations();
         readNodes();
-        for (auto it : document["scenes"]) {
+        for (const auto& it : document["scenes"]) {
             auto node = scene->add<Container>();
             node->name = it.contains("name") ? std::string(it["name"]) : std::string();
-            for (auto ci : it["nodes"]) {
-                node->add(nodes[ci]);
+            if (it.contains("nodes")) {
+                for (size_t ci : it["nodes"])
+                    node->add(nodes.at(ci));
             }
             publishAnimations(*node);
             return node;
@@ -98,10 +132,10 @@ class Reader {
     }
 
     void readBuffers() {
-        for (auto buf : document["buffers"]) {
+        for (const auto& buf : document["buffers"]) {
             if (!buf.contains("uri"))
                 continue; // GLB first buffer is pre-defined
-            std::string uri = buf["uri"];
+            const auto& uri = buf.at("uri").get_ref<const std::string&>();
             if (uri.compare(0, 5, "data:") == 0) {
                 auto content = decode_data_uri(uri);
                 auto res = scene->resources.add(content.begin(), content.end());
@@ -118,10 +152,9 @@ class Reader {
     void readImages() {
         if (!document.contains("images"))
             return;
-        auto dump = document["images"].dump();
-        for (auto img : document["images"]) {
+        for (const auto& img : document["images"]) {
             if (img.contains("uri")) {
-                std::string uri = img["uri"];
+                const auto& uri = img.at("uri").get_ref<const std::string&>();
                 if (uri.compare(0, 5, "data:") == 0) {
                     auto content = decode_data_uri(uri);
                     auto res = scene->resources.add(content.begin(), content.end());
@@ -134,10 +167,10 @@ class Reader {
                 }
             } else if (img.contains("bufferView")) {
                 int i = img["bufferView"];
-                auto bv = document["bufferViews"][i];
-                int bufidx = bv["buffer"];
-                int byteofs = bv["byteOffset"];
-                int bytelen = bv["byteLength"];
+                const auto& bv = document.at("bufferViews").at(i);
+                int bufidx = bv.at("buffer");
+                int byteofs = bv.at("byteOffset");
+                int bytelen = bv.at("byteLength");
                 if (byteofs == 0)
                     images.push_back(buffers[bufidx]);
                 else
@@ -149,7 +182,7 @@ class Reader {
     }
 
     void readTextures() {
-        for (auto t : document["textures"]) {
+        for (const auto& t : document["textures"]) {
             if (t.contains("source")) {
                 auto res = images[t["source"]];
                 auto node = scene->add<Texture>(res);
@@ -159,10 +192,11 @@ class Reader {
     }
 
     void readMaterials() {
-        for (auto m : document["materials"]) {
+        const json defaults;
+        for (const auto& m : document["materials"]) {
             auto node = scene->add<Material>(getOpaqueTechnique());
             // pbrMetallicRoughness
-            auto p = m["pbrMetallicRoughness"];
+            const auto& p = m.contains("pbrMetallicRoughness") ? m["pbrMetallicRoughness"] : defaults;
             if (p.contains("baseColorFactor"))
                 node->setParam<RGBA>("baseColorFactor", readRGBA(p["baseColorFactor"]));
             else
@@ -172,14 +206,16 @@ class Reader {
             if (p.contains("roughnessFactor"))
                 node->setParam<float>("roughnessFactor", p["roughnessFactor"]);
             if (p.contains("baseColorTexture")) {
-                if (p["baseColorTexture"].contains("texCoord"))
-                    node->setParam<int>("baseColorTextureUV", p["baseColorTexture"]["texCoord"]);
-                node->bindTexture("baseColorTexture", textures[p["baseColorTexture"]["index"]]);
+                const auto& texture = p["baseColorTexture"];
+                if (texture.contains("texCoord"))
+                    node->setParam<int>("baseColorTextureUV", texture["texCoord"]);
+                node->bindTexture("baseColorTexture", textures.at(texture.at("index").get<size_t>()));
             }
             if (p.contains("metallicRoughnessTexture")) {
-                if (p["metallicRoughnessTexture"].contains("texCoord"))
-                    node->setParam<int>("metallicRoughnessTextureUV", p["metallicRoughnessTexture"]["texCoord"]);
-                node->bindTexture("metallicRoughnessTexture", textures[p["metallicRoughnessTexture"]["index"]]);
+                const auto& texture = p["metallicRoughnessTexture"];
+                if (texture.contains("texCoord"))
+                    node->setParam<int>("metallicRoughnessTextureUV", texture["texCoord"]);
+                node->bindTexture("metallicRoughnessTexture", textures.at(texture.at("index").get<size_t>()));
             }
 #if false
             // normal texture and emissive factor
@@ -595,7 +631,7 @@ class Reader {
             }
         }
         size_t nodeIndex = 0;
-        for (auto n : document["nodes"]) {
+        for (const auto& n : document["nodes"]) {
             bool hasMesh = n.contains("mesh");
             bool hasCamera = n.contains("camera");
             bool hasSkin = n.contains("skin");
@@ -686,7 +722,7 @@ class Reader {
             ++nodeIndex;
         }
         auto it = nodes.begin();
-        for (auto n : document["nodes"]) {
+        for (const auto& n : document["nodes"]) {
             if (n.contains("children") && n["children"].size() > 0) {
                 SceneNode* sn = *it;
                 auto cc = dynamic_cast<ContainerBase*>(sn);
@@ -695,8 +731,8 @@ class Reader {
                     children = dynamic_cast<Parallel*>(cc);
                 else
                     children = cc->child<Parallel>("children");
-                for (auto idx : n["children"])
-                    children->add(nodes[idx]);
+                for (size_t idx : n["children"])
+                    children->add(nodes.at(idx));
             }
             ++it;
         }
@@ -705,9 +741,9 @@ class Reader {
     void readVertexAttributes() {
         bool pos = false, norm = false, tan = false;
         int n_uv = 0, n_color = 0;
-        for (auto mesh : document["meshes"]) {
-            for (auto prim : mesh["primitives"]) {
-                for (auto& a : prim["attributes"].items()) {
+        for (const auto& mesh : document["meshes"]) {
+            for (const auto& prim : mesh.at("primitives")) {
+                for (const auto& a : prim.at("attributes").items()) {
                     if (a.key() == "POSITION") pos = true;
                     else if (a.key() == "NORMAL") norm = true;
                     else if (a.key() == "TANGENT") tan = true;
@@ -728,7 +764,8 @@ class Reader {
     void readMeshes() {
         for (const auto& mesh : document["meshes"]) {
             const auto& primitives = mesh.at("primitives");
-            const auto count = primitives.at(0).value("targets", json::array()).size();
+            const auto& first = primitives.at(0);
+            const auto count = first.contains("targets") ? first["targets"].size() : 0;
             MorphWeights morph;
             morph.weights = mesh.value("weights", std::vector<float>(count));
             morph.names.resize(count);
@@ -737,7 +774,7 @@ class Reader {
             if (morph.weights.size() != count || morph.names.size() != count)
                 throw std::runtime_error("glTF mesh weights or names differ from target count");
             for (const auto& prim : primitives)
-                if (prim.value("targets", json::array()).size() != count)
+                if ((prim.contains("targets") ? prim["targets"].size() : 0) != count)
                     throw std::runtime_error("glTF primitives have different morph target counts");
             meshes.push_back(readMesh(mesh, morph.weights));
             meshMorphs.push_back(std::move(morph));
@@ -853,15 +890,15 @@ class Reader {
         if (data.contains("mode"))
             topology = modeToTopology(data["mode"]);
         if (data.contains("indices")) {
-            auto acc = document["accessors"][(int)data["indices"]];
-            auto bv = document["bufferViews"][(int)acc["bufferView"]];
-            auto dt = componentTypeToDType(acc["componentType"]);
+            const auto& acc = document.at("accessors").at(data.at("indices").get<size_t>());
+            const auto& bv = document.at("bufferViews").at(acc.at("bufferView").get<size_t>());
+            auto dt = componentTypeToDType(acc.at("componentType"));
             indexData = {
                 .dtype = dt,
-                .resource = buffers[bv["buffer"]],
+                .resource = buffers.at(bv.at("buffer").get<size_t>()),
                 .byteOffset = 0,
                 .stride = hotfish::dtype_size(dt),
-                .count = acc["count"]
+                .count = acc.at("count")
             };
             if (bv.contains("byteOffset"))
                 indexData.byteOffset += (int)bv["byteOffset"];
@@ -1016,6 +1053,7 @@ class Reader {
     }
 
     Scene* scene;
+    JsonPool jsonPool;
     json document;
     resource_resolver_t resolver;
     std::vector<resource_t> buffers;
@@ -1040,6 +1078,8 @@ class Reader {
     VertexParameters vertexAttrs;
     Technique* opaqueTechnique = nullptr;
 };
+
+} // namespace
 
 namespace hotfish {
 

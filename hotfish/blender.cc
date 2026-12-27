@@ -12,6 +12,7 @@
 #include <zstd.h>
 #include <array>
 #include <charconv>
+#include <cstddef>
 #include <cstring>
 #include <algorithm>
 #include <cmath>
@@ -19,6 +20,7 @@
 #include <functional>
 #include <limits>
 #include <list>
+#include <memory_resource>
 #include <numbers>
 #include <numeric>
 #include <optional>
@@ -45,7 +47,7 @@ struct BlenderField { // because BlenderMember was just too much
     const char* name;
     const BlenderType* type;
     const char* decl;
-    std::vector<int> shape;
+    std::pmr::vector<int> shape;
     int indirection;
     int totalSize;
 };
@@ -54,7 +56,7 @@ struct BlenderType {
     const char* name;
     int size;
     int primitiveType;
-    std::vector<BlenderField> fields;
+    std::pmr::vector<BlenderField> fields;
 };
 
 template<typename TList>
@@ -713,7 +715,6 @@ struct Block {
     uint32_t type;
     uint32_t count;
     TypedPtr decoded;
-    std::vector<char> data;
 };
 
 class BlenderFile {
@@ -802,7 +803,7 @@ class BlenderFile {
     }
 
    private:
-    using blkit = std::list<Block>::iterator;
+    using blkit = std::pmr::list<Block>::iterator;
     struct AddressEntry {
         blkit first;
         bool duplicated = false;
@@ -810,9 +811,12 @@ class BlenderFile {
     bool endianSwap;
     bool ptr32bit;
     bool largeBlocks;
-    std::list<Block> blocks;
-    std::unordered_map<uint64_t, AddressEntry> blocksByAddress;
-    std::list<TypedPtr> virtualBlocks;
+    // The file owns the slabs for as long as decoded pointers can refer to their contents.
+    std::pmr::monotonic_buffer_resource arena;
+    std::pmr::list<Block> blocks{&arena};
+    std::pmr::unordered_map<uint64_t, AddressEntry> blocksByAddress{&arena};
+    std::pmr::list<TypedPtr> virtualBlocks{&arena};
+    std::vector<std::vector<char>> largePayloads;
     std::vector<blkit> idBlocks;
     blkit sdnaBlock;
     blkit globBlock;
@@ -836,11 +840,10 @@ class BlenderFile {
             decodeBlock(it, field);
         }
     }
-    std::vector<std::string> names;
-    std::vector<std::string> typeNames;
+    std::pmr::vector<std::pmr::string> names{&arena};
+    std::pmr::vector<std::pmr::string> typeNames{&arena};
     std::vector<int> structTypes;
-    std::list<std::string> memberNames;
-    std::map<const char*, BlenderType> types;
+    std::pmr::map<const char*, BlenderType> types{&arena};
     std::unique_ptr<std::ofstream> descr;
 
     template<typename T>
@@ -862,11 +865,32 @@ class BlenderFile {
     size_t pointerSize() const { return ptr32bit ? 4 : 8; }
     friend class BlenderArray;
 
+    char* readPayload(BlendInput& input, size_t size) {
+        if (size == 0) return nullptr;
+        constexpr size_t chunkSize = 64 * 1024;
+        if (size <= chunkSize) {
+            // Decoding reads and writes typed values in place.
+            auto* data = static_cast<char*>(arena.allocate(size, alignof(std::max_align_t)));
+            input.read({data, size}, "Truncated Blender block data");
+            return data;
+        }
+        // Grow large buffers only as bytes arrive, even if a truncated stream declares a huge block.
+        auto& data = largePayloads.emplace_back();
+        while (data.size() < size) {
+            const auto offset = data.size();
+            const auto length = std::min(size - offset, std::max(chunkSize, offset));
+            // Cap the final growth at the declared size.
+            data.reserve(offset + length);
+            data.resize(offset + length);
+            input.read(std::span(data).subspan(offset), "Truncated Blender block data");
+        }
+        return data.data();
+    }
+
     void readBlocks(BlendInput& input) {
         globBlock = blocks.end();
         sdnaBlock = blocks.end();
         std::array<char, 32> header;
-        std::array<char, 65536> chunk;
         const size_t headerSize = largeBlocks ? 32 : (ptr32bit ? 20 : 24);
         while (true) {
             input.read(std::span(header).first(headerSize), "Truncated Blender block header or missing end block");
@@ -903,15 +927,7 @@ class BlenderFile {
                 globBlock = it;
             if (blk.code[2] == 0 && blk.code[3] == 0)
                 idBlocks.push_back(it);
-            while (blk.data.size() < blk.size) {
-                auto length = std::min(chunk.size(), blk.size - blk.data.size());
-                input.read(std::span(chunk).first(length), "Truncated Blender block data");
-                blk.data.insert(blk.data.end(), chunk.data(), chunk.data() + length);
-            }
-            blk.decoded.type = nullptr;
-            blk.decoded.arraySize = blk.count;
-            blk.decoded.data = blk.data.data();
-            blk.decoded.byteSize = blk.size;
+            blk.decoded = {nullptr, static_cast<int>(blk.count), readPayload(input, blk.size), blk.size};
             if (blk.address != 0) {
                 auto [entry, inserted] = blocksByAddress.try_emplace(blk.address, it);
                 if (!inserted) entry->second.duplicated = true;
@@ -919,7 +935,7 @@ class BlenderFile {
         }
     }
 
-    const char* parseDecl(const std::string& decl, BlenderField* field) {
+    const char* parseDecl(const std::pmr::string& decl, BlenderField* field) {
         if (decl.empty()) throw std::runtime_error("Empty Blender field declaration");
         if (decl.back() == ')') {
             field->indirection = 1;
@@ -942,9 +958,12 @@ class BlenderFile {
             field->shape.insert(field->shape.begin(), dimension);
             end = open;
         }
-        if (first != 0 || end != decl.size())
-            return memberNames.emplace_back(decl.substr(first, end - first)).data();
-        return decl.data();
+        if (end == decl.size()) return decl.data() + first;
+        const auto length = end - first;
+        auto* name = static_cast<char*>(arena.allocate(length + 1, alignof(char)));
+        std::memcpy(name, decl.data() + first, length);
+        name[length] = '\0';
+        return name;
     }
 
     int fieldSize(const BlenderField& field) const {
@@ -961,7 +980,7 @@ class BlenderFile {
     }
 
     void readTypes() {
-        const auto bytes = std::span<const char>(sdnaBlock->data);
+        const auto bytes = std::span<const char>(sdnaBlock->decoded.data, sdnaBlock->size);
         size_t offset = 0;
         auto take = [&](size_t count) {
             if (count > bytes.size() - offset)
@@ -975,7 +994,7 @@ class BlenderFile {
                 throw std::runtime_error("Unexpected section in Blender SDNA record");
         };
         auto align = [&] { take((4 - offset % 4) % 4); };
-        auto readNames = [&](std::vector<std::string>& output) {
+        auto readNames = [&](std::pmr::vector<std::pmr::string>& output) {
             auto count = fetch<uint32_t>(take(4));
             if (count > bytes.size() - offset)
                 throw std::runtime_error("Invalid string count in Blender SDNA record");
@@ -1003,7 +1022,8 @@ class BlenderFile {
                 .name = name.data(),
                 .size = fetch<uint16_t>(take(2)),
                 .primitiveType = primitive == primitiveTypenames.end() ? bdVoid :
-                    static_cast<int>(primitive - primitiveTypenames.begin())
+                    static_cast<int>(primitive - primitiveTypenames.begin()),
+                .fields = std::pmr::vector<BlenderField>(&arena)
             });
         }
         align();
@@ -1027,7 +1047,7 @@ class BlenderFile {
                 if (fieldTypeIdx >= typeNames.size() || fieldNameIdx >= names.size())
                     throw std::runtime_error("Invalid field index in Blender SDNA record");
                 const auto& decl = names[fieldNameIdx];
-                BlenderField field{};
+                BlenderField field{.shape = std::pmr::vector<int>(&arena)};
                 field.decl = decl.data();
                 field.type = &types.at(typeNames[fieldTypeIdx].data());
                 field.name = parseDecl(decl, &field);
@@ -1052,22 +1072,22 @@ class BlenderFile {
                 const int count = blk.size / pointerSize();
                 blk.decoded.type = refField->type;
                 blk.decoded.arraySize = count;
-                char* data = blk.data.data();
+                char* data = blk.decoded.data;
                 decodeObjectPtrs(data, nullptr, count);
-                return BlenderObject(this, refField->type, blk.data.data(), count, blk.size);
+                return BlenderObject(this, refField->type, blk.decoded.data, count, blk.size);
             }
             // infer type from referring field
             if (refField->type->primitiveType > 0) {
                 if (endianSwap) {
                     if (refField->type->size == 8)
-                        swapEndianArray<uint64_t>(blk.data.data(), blk.size);
+                        swapEndianArray<uint64_t>(blk.decoded.data, blk.size);
                     else if (refField->type->size == 4)
-                        swapEndianArray<uint32_t>(blk.data.data(), blk.size);
+                        swapEndianArray<uint32_t>(blk.decoded.data, blk.size);
                     else if (refField->type->size == 2)
-                        swapEndianArray<uint16_t>(blk.data.data(), blk.size);
+                        swapEndianArray<uint16_t>(blk.decoded.data, blk.size);
                 }
                 blk.decoded.type = refField->type;
-                return BlenderObject(this, refField->type, blk.data.data(), blk.count, blk.size);
+                return BlenderObject(this, refField->type, blk.decoded.data, blk.count, blk.size);
             }
             // For a field such as PTCacheMem::data[8], the dimensions count pointer
             // slots in the owner. Each slot refers independently to its target block.
@@ -1082,7 +1102,7 @@ class BlenderFile {
                                      std::to_string(type->size) + ")");
         if (blk.decoded.type == nullptr) {
             blk.decoded.type = type;
-            char* data = blk.data.data();
+            char* data = blk.decoded.data;
             if (descr) *descr << "<content type='" << type->name << "' address='" << std::hex << blk.address << std::dec << "'>";
             for (int instanceNumber = 0; instanceNumber < blk.count; ++ instanceNumber) {
                 for (int i = 0; i < type->fields.size(); ++i) {
@@ -1108,7 +1128,7 @@ class BlenderFile {
             }
             if (descr) *descr << "</content>" << std::endl;
         }
-        return BlenderObject(this, type, blk.data.data(), blk.count, blk.size);
+        return BlenderObject(this, type, blk.decoded.data, blk.count, blk.size);
     }
 
     void decodeObjectInline(Block* block, char*& data, const BlenderField* structField) {
@@ -1166,7 +1186,7 @@ class BlenderFile {
             return &virtualBlocks.emplace_back(TypedPtr{
                 .type = refField->type,
                 .arraySize = product(refField->shape),
-                .data = it->data.data() + offset,
+                .data = it->decoded.data + offset,
                 .byteSize = static_cast<size_t>(it->size - offset)
             });
         }

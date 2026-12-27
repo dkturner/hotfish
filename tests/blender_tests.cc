@@ -398,14 +398,16 @@ int main() {
                 expect(std::string_view(error.what()).find(message) != std::string_view::npos) << error.what();
             }
         };
-        auto block = [](std::string code, int size) {
+        auto block = [](std::string code, uint32_t size) {
             code.resize(24, '\0');
-            code[4] = static_cast<char>(size);
+            for (int i = 0; i < 4; ++i)
+                code[4 + i] = static_cast<char>(size >> (8 * i));
             return code;
         };
         const std::string header = "BLENDER-v405";
         check("BLENDER17-01v", "Truncated Blender file header");
         check(header + block("DATA", 64), "Truncated Blender block data");
+        check(header + block("DATA", 0x7fffffff) + std::string(65536, '\0'), "Truncated Blender block data");
         check(header + block("GLOB", 0) + block("DNA1", 4) + "SDNA" + block("ENDB", 0),
               "Truncated Blender SDNA record");
 
@@ -737,6 +739,26 @@ int main() {
             }
             expect(worstUv < 1e-4f) << name << "UV error" << worstUv;
         }
+    };
+
+    "gltf_nested_import_in_resource_resolver"_test = [] {
+        Scene scene;
+        std::istringstream outer(R"({
+            "asset":{"version":"2.0"}, "scenes":[{"name":"outer","nodes":[0]}], "nodes":[{}],
+            "buffers":[{"uri":"buffer.bin","byteLength":4}]
+        })");
+        SceneNode* innerRoot = nullptr;
+        auto* root = scene.loadglTF(outer, [&](std::string_view, ResourceResolveMode) {
+            std::istringstream inner(R"({"asset":{"version":"2.0"},"scenes":[{"name":"inner"}]})");
+            innerRoot = scene.loadglTF(inner);
+            std::istringstream malformed(R"({"nodes":[{"name":"unfinished"})");
+            expect(throws([&] { scene.loadglTF(malformed); }));
+            return std::make_unique<std::istringstream>("data");
+        });
+        expect(root && root->name == "outer");
+        expect(innerRoot && innerRoot->name == "inner");
+        const auto buffer = scene.resources[0];
+        expect(std::string_view(buffer.data, buffer.size) == "data");
     };
 
     "gltf_animation_poses_match_blender"_test = [] {
