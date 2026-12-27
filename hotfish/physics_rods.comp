@@ -1,0 +1,118 @@
+#version 450
+// Copyright (c) 2026 David Turner
+// SPDX-License-Identifier: Apache-2.0
+
+// Hsu et al., Stable Cosserat Rods (SIGGRAPH 2025), algorithm 2.
+// One dispatch updates a color of either vertices or material frames.
+#extension GL_GOOGLE_include_directive : require
+#include "quaternion.glsl"
+
+layout(local_size_x = 64) in;
+layout(std430, binding = 0) buffer Positions { float values[]; } positions;
+layout(std430, binding = 1) buffer Orientations { vec4 values[]; } frames;
+layout(std430, binding = 2) readonly buffer Segments { uvec2 ends[]; } segments;
+layout(std430, binding = 3) readonly buffer Rest { vec4 values[]; } rest;
+// Lumped vertex masses followed by segment lengths.
+layout(std430, binding = 4) readonly buffer Measures { float values[]; } measures;
+// Vertex and segment adjacency rows, then the two color schedules.
+layout(std430, binding = 5) readonly buffer Links { uint words[]; } links;
+layout(std430, binding = 6) readonly buffer Targets { float values[]; } targets;
+layout(std430, binding = 7) readonly buffer VertexBlocks { float values[]; } blocks;
+
+layout(push_constant) uniform Parameters {
+    uint count;
+    uint order;
+    uint vertices;
+    uint orientation;
+    float stretch;
+    float bend;
+    float dtSquared;
+    uint useBlocks;
+    uint refinements;
+} params;
+
+vec3 position(uint v) {
+    uint i = 3u * v;
+    return vec3(positions.values[i], positions.values[i + 1u], positions.values[i + 2u]);
+}
+
+vec3 blockRow(uint i) {
+    return vec3(blocks.values[i], blocks.values[i + 1u], blocks.values[i + 2u]);
+}
+
+void updatePosition(uint v) {
+    uint i = 3u * v;
+    vec3 p = position(v);
+    vec3 goal = vec3(targets.values[i], targets.values[i + 1u], targets.values[i + 2u]);
+    float diagonal = measures.values[v];
+    vec3 rhs = diagonal * (goal - p);
+    // With orientations held fixed, each incident segment contributes a
+    // scalar multiple of the identity to the Hessian (eqs. 28 and 29).
+    for (uint j = links.words[v]; j < links.words[v + 1u]; ++j) {
+        uint s = links.words[j];
+        uvec2 ends = segments.ends[s];
+        float len = measures.values[params.vertices + s];
+        vec3 offset = rotate(frames.values[s], vec3(0, 0, len));
+        vec3 desired = v == ends.x ? position(ends.y) - offset : position(ends.x) + offset;
+        float k = params.dtSquared * params.stretch / len;
+        rhs += k * (desired - p);
+        diagonal += k;
+    }
+    vec3 delta = rhs / diagonal;
+    if (params.useBlocks != 0u) {
+        uint first = 9u * v;
+        vec3 x = blockRow(first + 3u), yz = blockRow(first + 6u);
+        // Scale out mass before the cofactor solve, including for fine rods.
+        mat3 h = mat3(1.0) + mat3(x, vec3(x.y, yz.x, yz.y), vec3(x.z, yz.y, yz.z)) / diagonal;
+        mat3 adj = mat3(cross(h[1], h[2]), cross(h[2], h[0]), cross(h[0], h[1]));
+        delta = transpose(adj) * ((rhs + blockRow(first)) / diagonal) / max(dot(h[0], adj[0]), 1e-6);
+    }
+    for (uint axis = 0u; axis < 3u; ++axis)
+        positions.values[i + axis] = p[axis] + delta[axis];
+}
+
+// With no bending torque the twist is undetermined. Transport the old
+// frame by the shortest rotation which makes its third director tangent.
+vec4 alignTangent(vec4 q, vec3 edge) {
+    if (dot(edge, edge) == 0.0)
+        return q;
+    vec3 a = rotate(q, vec3(0, 0, 1)), b = normalize(edge);
+    vec4 turn = vec4(cross(a, b), 1.0 + clamp(dot(a, b), -1.0, 1.0));
+    if (dot(turn, turn) < 1e-12)
+        return product(q, vec4(1, 0, 0, 0));
+    return normalize(product(turn, q));
+}
+
+void updateFrame(uint s) {
+    uvec2 ends = segments.ends[s];
+    vec3 edge = position(ends.y) - position(ends.x);
+    uint row = params.vertices + s;
+    vec4 q = frames.values[s], b = vec4(0);
+    for (uint j = links.words[row]; j < links.words[row + 1u]; ++j) {
+        uint other = links.words[j];
+        vec4 relative = product(conjugate(rest.values[other]), rest.values[s]);
+        vec4 desired = product(frames.values[other], relative);
+        float dualLength = 0.5 * (measures.values[row] + measures.values[params.vertices + other]);
+        // Quaternions q and -q represent the same frame. Use the closer pole.
+        b += (dot(desired, q) < 0.0 ? -1.0 : 1.0) * (4.0 * params.bend / dualLength) * desired;
+    }
+    // Equations 15–18 and 22. The common denominator cancels on normalization.
+    vec4 v = vec4(-2.0 * params.stretch * edge, 0);
+    vec4 vbe = product(product(v, b), vec4(0, 0, 1, 0));
+    float lambda = length(v) + length(b);
+    for (uint k = 0u; k < params.refinements; ++k)
+        lambda = sqrt(length(vbe + lambda * b) + dot(v, v));
+    vec4 answer = vbe + lambda * b;
+    frames.values[s] = dot(answer, answer) > 1e-30 ? normalize(answer) : alignTangent(q, edge);
+}
+
+void main() {
+    uint index = 64u * (gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x) + gl_LocalInvocationID.x;
+    if (index >= params.count)
+        return;
+    uint id = links.words[params.order + index];
+    if (params.orientation != 0u)
+        updateFrame(id);
+    else
+        updatePosition(id);
+}

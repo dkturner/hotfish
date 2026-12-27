@@ -7,6 +7,7 @@ from .._hotfish.physics import *
 from ._blocks import (Coulomb, NormalBarrier, VertexBlock, bound_displacement, floor_contact,
                       inertia_block, local_block, spring_block)
 from ._surface import DAT, ContactPairs, Features, Surface, SurfaceIndex, spring_sweep
+from ._rods import Rods
 from ._obstacles import DistanceField, SDFCollection, SurfaceProjection
 from ._camera import PoseCamera, RobotCamera
 from ._mesh import BodyMesh

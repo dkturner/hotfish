@@ -44,6 +44,7 @@ set(hotfish_SOURCES
     physics.comp
     physics_proximity.comp
     physics_vertex.comp
+    physics_rods.comp
     physics_surface_sdf.comp
     physics_kinematic.comp
     planar_physics.cc
@@ -86,6 +87,9 @@ foreach(SHADER IN LISTS SHADERS)
     if(FILENAME IN_LIST hotfish_SOURCES)
         message("Will embed SPIRV for ${FILENAME}")
         set(shader_dependencies ${SHADER})
+        if(FILENAME STREQUAL "physics.comp" OR FILENAME STREQUAL "physics_rods.comp")
+            list(APPEND shader_dependencies quaternion.glsl)
+        endif()
         if(FILENAME STREQUAL "physics_vertex.comp" OR FILENAME STREQUAL "physics_proximity.comp")
             list(APPEND shader_dependencies "${CMAKE_CURRENT_SOURCE_DIR}/displacement.glsl")
         endif()
@@ -129,7 +133,7 @@ foreach(schedule IN ITEMS rigid busy)
     set(schedule_spv ${PROJECT_BINARY_DIR}/hotfish/physics_${schedule}.comp.spv)
     add_custom_command(OUTPUT ${schedule_spv}
         COMMAND ${Vulkan_GLSLC_EXECUTABLE} -DCOOPERATIVE_${schedule_define} ${CMAKE_CURRENT_SOURCE_DIR}/physics.comp -o ${schedule_spv}
-        DEPENDS physics.comp physics_${schedule}.glsl sdf_sampling.glsl)
+        DEPENDS physics.comp physics_${schedule}.glsl sdf_sampling.glsl quaternion.glsl)
     list(APPEND SPV_SHADERS ${schedule_spv})
 endforeach()
 add_custom_target(spv_shaders ALL DEPENDS ${SPV_SHADERS})

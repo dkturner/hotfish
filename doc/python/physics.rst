@@ -716,4 +716,56 @@ the SDF proposal before publishing positions and velocities. The limiter
 covers linear surface motion. Curved rigid trajectories and tetrahedral
 inversion constraints are outside this implementation.
 
+Cosserat rods
+--------------
+
+Run `python samples/cosserat_rods.py` to pull an overhand knot tight.
+The tracer on the rope turns with its material frames. Drag to orbit, or
+use `--headless --frames 120` to report the final grip span and peak
+axial strain across the segments.
+
+`physics.Rods` implements the alternating GPU sweeps from
+`Stable Cosserat Rods <https://graphics.cs.utah.edu/research/projects/stable-cosserat-rods/>`_
+(Hsu et al., SIGGRAPH 2025). Positions are an `(N, 3)` float32 tensor.
+Each directed segment has one unit quaternion in `orientations`, stored
+as `(x, y, z, w)`. Its local z axis follows the segment at rest. A
+position sweep solves for stretch and shear. An orientation sweep solves
+for bending and twist with quasi-static frames and no angular inertia.
+Set `refinements` on the orientation sweep for additional iterations of
+the scalar multiplier solve.
+
+.. code-block:: python
+
+   from hotfish import physics, tensor
+
+   dt = 1 / 120
+   rest = [(i * .08, 0, 0) for i in range(21)]
+   rods = physics.Rods(device, rest, density=.1, stretch=140, bend=.012,
+                       pinned=[0], fixed_frames=[0])
+   target = tensor.Tensor(device, (len(rest), 3))
+   graph = tensor.StreamGraph(device)
+   # For a dynamic step, add dt * velocity and dt**2 * acceleration here.
+   graph.output(graph.input(rods.positions), target)
+   with graph.repeat(5) as step:
+       step.stage(rods.position_sweep(target, dt))
+       step.stage(rods.orientation_sweep())
+   solve = graph.compile()
+
+Density is linear mass in kg/m. Stretch is the shared axial and shear
+rigidity in N. Bend is the shared bending and torsional rigidity in N m².
+Consecutive points form a strand by default. Pass `edges` as vertex pairs
+for loops, branches or several strands. Each junction couples every pair
+of incident frames. Pinned vertices and fixed frames keep the values
+supplied by the caller. Use `set_pose(points)` to start from a deformed
+shape while retaining the original rest lengths and relative rotations.
+
+For contact, `rods.index(radius)` searches pairs of segments that share
+no vertex, including contacts at free ends. The radius is the centerline
+separation where repulsion starts. Choose it below the segment spacing
+to avoid repelling nearby parts of a straight strand. The sample evaluates
+barrier and friction blocks, sweeps into a separate trial tensor, applies
+`index.truncate(trial)` and then updates the frames. DAT protects initially
+disjoint centerlines against crossing. The barrier supplies soft thickness,
+so the rendered tubes can still compress into one another.
+
 .. automodule:: hotfish.physics

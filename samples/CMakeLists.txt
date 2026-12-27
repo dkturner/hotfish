@@ -49,6 +49,7 @@ set(FILES_TO_COPY
     csg_editor.py
     physics_coupling.py
     cloth_dat.py
+    cosserat_rods.py
     robot_camera.py
     robot_camera.urdf
     differentiable_walker.py

@@ -50,6 +50,7 @@ void bindPhysics(py::module_& root) {
     using namespace pybind11::literals;
     auto module = root.def_submodule("physics", "Coupled rigid and deformable simulation.");
     module.def("_dat_pipeline", &datPipeline, py::return_value_policy::reference_internal);
+    module.def("_rod_pipeline", &rodPipeline, py::return_value_policy::reference_internal);
     module.def("_vertex_pipeline", &vertexPipeline, py::return_value_policy::reference_internal);
     module.def("_proximity_pipeline", &proximityPipeline, py::return_value_policy::reference_internal);
     module.def("_surface_sdf_pipeline", &surfaceSdfPipeline, py::return_value_policy::reference_internal);

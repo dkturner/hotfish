@@ -166,7 +166,7 @@ class SurfaceIndex:
             raise ValueError("query radius must be finite and at least the contact radius")
         vertex_count, face_count, edge_count = surface.counts
         _require(state, (vertex_count, 3))
-        self.leaves = tuple(1 << (count - 1).bit_length() for count in (face_count, edge_count))
+        self.leaves = tuple(1 << (count - 1).bit_length() if count else 0 for count in (face_count, edge_count))
         self.refit_levels = []
         level = self.leaves
         while max(level) > 64:
@@ -229,7 +229,8 @@ class SurfaceIndex:
 
     def _query(self, mode, *, updates=None, previous=None, law=(0, 0, 0, 0), output=None, dat=None,
                vertex_face=True, edge_edge=True):
-        vertices, _, edges = self.surface.counts
+        vertices, faces, edges = self.surface.counts
+        vertex_face = vertex_face and faces > 0
         if not (vertex_face or edge_edge):
             raise ValueError("select at least one pair type")
         result = tensor.Sequence()
@@ -254,7 +255,7 @@ class SurfaceIndex:
             seed[3] = direct.ComputeBinding(fractions, direct.ComputeAccess.WRITE)
             query[3] = direct.ComputeBinding(fractions, direct.ComputeAccess.READ_WRITE)
         # A partial query cannot populate a cache for both feature types.
-        capacity = self.capacity if mode != 2 and vertex_face and edge_edge else 0
+        capacity = self.capacity if mode != 2 and (vertex_face or not faces) and edge_edge else 0
         if capacity:
             check = [seed[0], *([self.unused] * 7), self.cache_write]
             self._dispatch(record, check, self.CHECK, 1, capacity=capacity)

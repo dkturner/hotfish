@@ -81,7 +81,7 @@ uvec3 triangle(uint id) {
 }
 
 uvec2 edge(uint id) {
-    uint i = params.edgeData + 5u * id;
+    uint i = params.edgeData + (params.triangleCount == 0u ? 2u : 5u) * id;
     return uvec2(topology.values[i], topology.values[i + 1u]);
 }
 
@@ -282,6 +282,12 @@ float edgeEdge(uint first, uint second, uvec2 e, vec3 a, vec3 b) {
 #else
     if (!considerContact(ids, vec4(1.0 - st.x, st.x, st.y - 1.0, -st.y), delta, squared))
         return squared;
+    // A segment graph has no facets to supply endpoint contacts. Treat
+    // each disjoint pair as two capsules, including parallel segments.
+    if (params.triangleCount == 0u) {
+        addContact(ids, vec4(1.0 - st.x, st.x, st.y - 1.0, -st.y), delta, squared, 1.0);
+        return squared;
+    }
     bool eInterior = st.x > 0.0 && st.x < 1.0;
     bool fInterior = st.y > 0.0 && st.y < 1.0;
     float mollifier = 1.0;

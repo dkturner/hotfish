@@ -2355,6 +2355,104 @@ void main() { output_data.values[gl_GlobalInvocationID.x] = data.value; }
         tracker.recalibrate()
         self.assertIsNone(tracker.update(frame))
 
+    def test_rods_rest_and_stretch(self):
+        device = self._graphics_compute_device()
+        # Unequal lengths, a junction and an initial half-turn from local +z.
+        rest = [(0, 0, 0), (0, 0, -2), (1, 0, -2), (0, 1, -1)]
+        rods = physics.Rods(device, rest, [(0, 1), (1, 2), (1, 3)])
+        graph = tensor.StreamGraph(device)
+        target = tensor.Tensor(device, (4, 3))
+        graph.output(graph.input(rods.positions), target)
+        with graph.repeat(3) as step:
+            step.stage(rods.orientation_sweep(refinements=2))
+            step.stage(rods.position_sweep(target, .1))
+        result = tensor.Tensor(device, (4, 3), host_visible=True)
+        graph.output(graph.input(rods.positions), result)
+        graph.compile().run(device)
+        for x, expected in zip(struct.unpack("12f", result.view.buffer.get_data()), chain.from_iterable(rest)):
+            self.assertAlmostEqual(x, expected, places=5)
+
+        # One free vertex with mass 2 and dt^2 EA/L = 1.
+        rods = physics.Rods(device, [(0, 0, 0), (0, 0, 2)], pinned=[0], density=2, stretch=8)
+        target = tensor.Tensor(device, (2, 3), host_visible=True)
+        target.view.buffer.set_data(0, array("f", [1, 2, 3, 3, 0, 5]))
+        graph = tensor.StreamGraph(device)
+        graph.stage(rods.position_sweep(target, .5))
+        graph.output(graph.input(rods.positions), target)
+        graph.compile().run(device)
+        self.assertEqual(struct.unpack("6f", target.view.buffer.get_data()), (0, 0, 0, 2, 0, 4))
+        # No adjacent frames constrain twist. Reversing the segment should
+        # still give a finite half-turn about the original material x axis.
+        rods.positions.view.buffer.set_data(0, array("f", [0, 0, 0, 0, 0, -2]))
+        graph = tensor.StreamGraph(device)
+        graph.stage(rods.orientation_sweep())
+        frame = tensor.Tensor(device, (1, 4), host_visible=True)
+        graph.output(graph.input(rods.orientations), frame)
+        graph.compile().run(device)
+        self.assertEqual(struct.unpack("4f", frame.view.buffer.get_data()), (1, 0, 0, 0))
+        with self.assertRaises(ValueError):
+            physics.Rods(device, [(0, 0, 0)] * 2)
+        with self.assertRaises(ValueError):
+            physics.Rods(device, rest, [(0, 1), (1, 0), (2, 3)])
+
+    def test_rods_twist_and_bend(self):
+        device = self._graphics_compute_device()
+        rods = physics.Rods(device, [(0, 0, 0), (0, 0, 1), (0, 0, 2)],
+                            fixed_frames=[0], stretch=2, bend=1)
+        graph = tensor.StreamGraph(device)
+        graph.stage(rods.orientation_sweep(refinements=8))
+        result = tensor.Tensor(device, (2, 4), host_visible=True)
+        graph.output(graph.input(rods.orientations), result)
+        solve = graph.compile()
+        # A pure twist is transmitted exactly, including across opposite poles.
+        twist = (0, 0, sin(.4), cos(.4))
+        rods.orientations.view.buffer.set_data(0, array("f", [*twist, 0, 0, 0, -1]))
+        solve.run(device)
+        for x, expected in zip(struct.unpack("8f", result.view.buffer.get_data()), (*twist, *(-v for v in twist))):
+            self.assertAlmostEqual(x, expected, places=6)
+        # A right-angle bend balances shear against the clamped rest director.
+        rods.positions.view.buffer.set_data(0, array("f", [0, 0, 0, 0, 0, 1, 1, 0, 1]))
+        rods.orientations.view.buffer.set_data(0, array("f", [0, 0, 0, 1] * 2))
+        solve.run(device)
+        x, y, z, w = struct.unpack("8f", result.view.buffer.get_data())[4:]
+        self.assertAlmostEqual(hypot(x, y, z, w), 1, places=6)
+        self.assertEqual((x, z), (0, 0))
+        self.assertTrue(0 < y < w)
+        self.assertAlmostEqual(w*w - y*y, y, places=4)
+
+    def test_rods_contact(self):
+        device = self._graphics_compute_device()
+        # Disjoint parallel segments meet at their free ends. The third
+        # segment shares an endpoint and must not repel its neighbor.
+        points = [(-1, 0, 0), (0, 0, 0), (0, 0, .02), (1, 0, .02), (2, 0, .02)]
+        rods = physics.Rods(device, points, [(0, 1), (2, 3), (3, 4)])
+        contact = rods.index(.04)
+        trial = tensor.Tensor(device, (5, 3), host_visible=True)
+        graph = tensor.StreamGraph(device)
+        pairs = contact.pairs(graph, 3, ogc=True)
+        count = tensor.Tensor(device, (1,), dtype=hotfish.uint32, host_visible=True)
+        graph.output(graph.input(pairs.count), count)
+        graph.output(graph.input(rods.positions), trial)
+        graph.stage(contact.contacts(rods.positions, .01, physics.NormalBarrier(100)))
+        graph.stage(rods.position_sweep(rods.positions, .01, blocks=contact.blocks, trial=trial))
+        graph.stage(contact.truncate(trial))
+        graph.output(graph.input(rods.positions), trial)
+        graph.compile().run(device)
+        self.assertEqual(struct.unpack("I", count.view.buffer.get_data()), (1,))
+        heights = struct.unpack("15f", trial.view.buffer.get_data())[2::3]
+        self.assertLess(heights[1], 0)
+        self.assertGreater(heights[2], .02)
+        self.assertAlmostEqual(heights[1] + heights[2], .02)
+
+        # A crossing proposal for two interior points is shortened by DAT.
+        rods.set_pose([(-1, 0, 0), (1, 0, 0), (0, -1, .02), (0, 1, .02), (0, 2, .02)])
+        trial.view.buffer.set_data(0, array("f", [-1, 0, .04, 1, 0, .04, 0, -1, .02, 0, 1, .02, 0, 2, .02]))
+        graph = tensor.StreamGraph(device)
+        graph.stage(contact.truncate(trial, physics.DAT(relaxation=.8)))
+        graph.output(graph.input(rods.positions), trial)
+        graph.compile().run(device)
+        self.assertAlmostEqual(struct.unpack("15f", trial.view.buffer.get_data())[2], .8 * (.02 - 2e-6))
+
     def test_cloth_dat_vertex_face(self):
         device = self._graphics_compute_device()
         start = array("f", [0, 0, 0, 1, 0, 0, 0, 1, 0, .25, .25, .01])

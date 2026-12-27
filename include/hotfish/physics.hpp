@@ -30,6 +30,9 @@ HOTFISH_PUBLIC ComputePipeline* proximityPipeline(ResourceGroup& resources, bool
 /// Divide and Truncate surface updates with nine bindings and an 84-byte step.
 HOTFISH_PUBLIC ComputePipeline* datPipeline(ResourceGroup& resources);
 
+/// Colored Cosserat position and material frame sweeps.
+HOTFISH_PUBLIC ComputePipeline* rodPipeline(ResourceGroup& resources);
+
 /// Colored spring solve with nine bindings and a 28-byte step.
 HOTFISH_PUBLIC ComputePipeline* vertexPipeline(ResourceGroup& resources);
 
