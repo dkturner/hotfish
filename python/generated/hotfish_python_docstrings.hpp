@@ -1015,6 +1015,8 @@ inline constexpr Entry entries[] = {
      "An ordered list of tensor programs bound to persistent buffers and scalar values."},
     {"hotfish::tensor::Sequence::append", "",
      "Append a program with fixed inputs and outputs. The program stays alive with the sequence. The caller owns the bound buffers. A stage's outputs may not overlap its own bindings."},
+    {"hotfish::tensor::Sequence::appendDispatch", "",
+     "Append a fixed direct compute dispatch. Copies the bindings and constants. The caller owns the pipeline and buffers until recording or submission."},
     {"hotfish::tensor::Sequence::appendIf", "",
      "Append a copy of body that runs only when the first element of condition is nonzero. The condition is read on the GPU when the step is reached, so earlier steps may write it. It must be a float32, int32 or uint32 view whose offset meets storageBufferAlignment()."},
     {"hotfish::tensor::Sequence::appendWhile", "",

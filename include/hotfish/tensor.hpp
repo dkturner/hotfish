@@ -372,6 +372,10 @@ public:
     /// The caller owns the bound buffers. A stage's outputs may not overlap its own bindings.
     HOTFISH_PUBLIC void append(const Program& program, std::span<const Argument> inputs,
                                std::span<const TensorView> outputs);
+    /// Append a fixed direct compute dispatch. Copies the bindings and constants.
+    /// The caller owns the pipeline and buffers until recording or submission.
+    HOTFISH_PUBLIC void appendDispatch(ComputePipeline& pipeline, std::span<const ComputeBinding> bindings,
+                                       std::array<uint32_t, 3> groups, std::span<const std::byte> constants = {});
     /// Append a copy of body that runs only when the first element of condition is nonzero.
     /// The condition is read on the GPU when the step is reached, so earlier steps may write it.
     /// It must be a float32, int32 or uint32 view whose offset meets storageBufferAlignment().

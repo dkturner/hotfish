@@ -121,13 +121,15 @@ def compile_ogc_shader(*, color_sweep=False):
 
 
 class SelfContact:
-    SEED, REFIT, QUERY, COMMIT = range(4)
-    PUSH = Struct("<7I5f4I")
+    SEED, REFIT, QUERY, COMMIT, CHECK = range(5)
+    PUSH = Struct("<7I5f5I")
 
     def __init__(self, resources, rest, faces, state, radius, *, dt=DT,
-                 previous=None, friction=SELF_FRICTION):
+                 previous=None, friction=SELF_FRICTION, cache_capacity=64):
         if not isfinite(friction) or friction < 0:
             raise ValueError("self-friction must be finite and nonnegative")
+        if cache_capacity < 0:
+            raise ValueError("candidate capacity must be nonnegative")
         vertex_count, face_count = len(rest), len(faces)
         data, edge_offset, vertex_offset, edge_count = contact_topology(rest, faces)
         self.leaves = tuple(1 << (count - 1).bit_length() for count in (face_count, edge_count))
@@ -138,14 +140,19 @@ class SelfContact:
             self.refit_levels.append(level)
         self.params = (vertex_count, face_count, edge_count, *self.leaves, edge_offset, vertex_offset,
                        radius, 2.5 * radius, dt * dt, friction, dt * SLIP_SPEED)
-        self.pipeline = resources.add_compute_pipeline(compile_ogc_shader(), binding_count=8,
+        self.pipeline = resources.add_compute_pipeline(compile_ogc_shader(), binding_count=9,
                                                        push_constant_bytes=self.PUSH.size)
 
         usage = direct.BufferUsageFlag.STORAGE | direct.BufferUsageFlag.WRITABLE
         self.hierarchy = resources.allocate_buffer(2 * sum(self.leaves) * 32, usage)
         self.distances = resources.allocate_buffer(4 * vertex_count, usage)
         self.topology = upload(resources, (len(data),), data, "I")
-        self.blocks = tensor.Tensor(resources, (vertex_count, 4, 3))
+        # Bound the optional cache independently of the mesh size. Oversized meshes use the BVH.
+        words = 2 + 3 * vertex_count + (vertex_count + edge_count) * (1 + cache_capacity)
+        self.capacity = cache_capacity if words * 4 <= 32 * 1024**2 else 0
+        self.cache = resources.allocate_buffer(4 * words if self.capacity else 8, usage)
+        self.cache.set_data(0, array("I", [0, 0]))
+        self.blocks = tensor.Tensor(resources, (vertex_count, 3, 3))
         self.reference = tensor.Tensor(resources, (vertex_count, 3))
         read, write, read_write = direct.ComputeAccess.READ, direct.ComputeAccess.WRITE, direct.ComputeAccess.READ_WRITE
         bind = direct.ComputeBinding
@@ -168,16 +175,21 @@ class SelfContact:
         self.commit_bindings = [bind(state, write), unused, unused, unused,
                                 bind(self.distances, read), bind(reference, read)]
 
-    def dispatch(self, frame, bindings, mode, first_count, second_count=0, *, bounds_mode=0):
-        constants = self.PUSH.pack(*self.params, mode, first_count, second_count, bounds_mode)
+        self.cache_read = bind(self.cache, read)
+        self.cache_write = bind(self.cache, read_write)
+        self.full = tensor.Sequence()
+        self.append_detection(self.full.append_dispatch)
+
+    def dispatch(self, record, bindings, mode, first_count, second_count=0, *, bounds_mode=0, capacity=0):
+        constants = self.PUSH.pack(*self.params, mode, first_count, second_count, capacity, bounds_mode)
         groups = (first_count + 63) // 64 + (second_count + 63) // 64
         if mode == self.SEED:
             groups += (self.params[0] + 63) // 64
         width = min(groups, 65535)
-        frame.dispatch(self.pipeline, bindings, groups=(width, (groups + width - 1) // width, 1),
-                       push_constants=constants)
+        record(self.pipeline, bindings, groups=(width, (groups + width - 1) // width, 1),
+               push_constants=constants)
 
-    def detect(self, frame, *, bounds_only=False, updates=None):
+    def append_detection(self, record, *, bounds_only=False, updates=None):
         vertices, _, edges = self.params[:3]
         mode = int(bounds_only)
         seed = self.seed_bounds if bounds_only else self.seed
@@ -187,18 +199,33 @@ class SelfContact:
             candidates = direct.ComputeBinding(updates.view.buffer, direct.ComputeAccess.READ)
             seed = [*self.seed_bounds[:6], candidates, self.unused]
             query = [*self.query_bounds[:6], candidates, self.unused]
-        self.dispatch(frame, seed, self.SEED, *self.leaves, bounds_mode=mode)
+        capacity = self.capacity if mode == 0 else 0
+        if capacity:
+            check = [seed[0], *([self.unused] * 7), self.cache_write]
+            self.dispatch(record, check, self.CHECK, 1, capacity=capacity)
+        cache = self.cache_write if capacity else self.unused
+        self.dispatch(record, [*seed, cache], self.SEED, *self.leaves, bounds_mode=mode, capacity=capacity)
         for level in self.refit_levels:
-            self.dispatch(frame, self.refit, self.REFIT, *level)
-        self.dispatch(frame, query, self.QUERY, vertices, edges, bounds_mode=mode)
+            self.dispatch(record, [*self.refit, self.cache_read if capacity else self.unused],
+                          self.REFIT, *level, capacity=capacity)
+        self.dispatch(record, [*query, cache], self.QUERY, vertices, edges, bounds_mode=mode, capacity=capacity)
+
+    def detect(self, frame, *, bounds_only=False, updates=None):
+        if bounds_only or updates is not None:
+            self.append_detection(frame.dispatch, bounds_only=bounds_only, updates=updates)
+        else:
+            self.full.record(frame)
+
+    def append_commit(self, record, candidate, count):
+        updates = direct.ComputeBinding(candidate.view.buffer, direct.ComputeAccess.READ)
+        self.dispatch(record, [*self.commit_bindings, updates, self.unused, self.unused], self.COMMIT, count)
 
     def commit(self, frame, candidate, count):
-        updates = direct.ComputeBinding(candidate.view.buffer, direct.ComputeAccess.READ)
-        self.dispatch(frame, [*self.commit_bindings, updates, self.unused], self.COMMIT, count)
+        self.append_commit(frame.dispatch, candidate, count)
 
 
 class ColorSweep:
-    PUSH = Struct("<2I2f")
+    PUSH = Struct("<3I2f")
 
     def __init__(self, resources, state, previous, inertia, neighbors, material, contact, colors, *, dt, floor_friction):
         self.pipeline = resources.add_compute_pipeline(compile_ogc_shader(color_sweep=True), binding_count=9,
@@ -206,19 +233,26 @@ class ColorSweep:
         read, read_write = direct.ComputeAccess.READ, direct.ComputeAccess.READ_WRITE
         bind = direct.ComputeBinding
         inputs = (previous, inertia, neighbors, material, contact.blocks, contact.reference)
-        common = [bind(state.view.buffer, read_write), *(bind(t.view.buffer, read) for t in inputs),
-                  bind(contact.distances, read)]
+        count = sum(map(len, colors))
+        indices = upload(resources, (count,), chain.from_iterable(colors), "I")
+        self.bindings = [bind(state.view.buffer, read_write), *(bind(t.view.buffer, read) for t in inputs),
+                         bind(contact.distances, read), bind(indices.view.buffer, read)]
         degree = neighbors.view.shape[1]
         self.passes = []
+        offset = 0
         for group in colors:
             count = len(group)
-            indices = upload(resources, (count,), group, "I")
-            bindings = [*common, bind(indices.view.buffer, read)]
-            self.passes.append((bindings, (count + 63) // 64, self.PUSH.pack(count, degree, dt, floor_friction)))
+            self.passes.append(((count + 63) // 64, self.PUSH.pack(count, degree, offset, dt, floor_friction)))
+            offset += count
+        self.sequence = tensor.Sequence()
+        self.append(self.sequence)
+
+    def append(self, sequence):
+        for groups, constants in self.passes:
+            sequence.append_dispatch(self.pipeline, self.bindings, groups=(groups, 1, 1), push_constants=constants)
 
     def record(self, frame):
-        for bindings, groups, constants in self.passes:
-            frame.dispatch(self.pipeline, bindings, groups=(groups, 1, 1), push_constants=constants)
+        self.sequence.record(frame)
 
 
 class Cloth:
@@ -249,6 +283,13 @@ class Cloth:
                           (value for links in springs for _, *properties in links for value in properties))
         self.sweep = ColorSweep(resources, self.state, self.positions, self.inertia, neighbors, material, self.contact,
                                 colors, dt=dt, floor_friction=floor_friction)
+
+        self.solve = tensor.Sequence()
+        self.contact.append_detection(self.solve.append_dispatch)
+        self.sweep.append(self.solve)
+        self.project = tensor.Sequence()
+        self.contact.append_detection(self.project.append_dispatch, updates=self.obstacle_positions)
+        self.contact.append_commit(self.project.append_dispatch, self.obstacle_positions, count)
 
         x = tensor.input("position", shape)
         v = tensor.input("velocity", shape)
@@ -314,12 +355,8 @@ class Cloth:
             self.collision.prepare(frame.frame_slot(), poses)
         for step in range(1, len(poses)):
             self.initialize.record(frame)
-            for _ in range(self.iterations):
-                # Refresh the OGC contact blocks and conservative reference at
-                # every sweep. Within the sweep, spring blocks are Gauss–Seidel
-                # by color and contact force/Hessian blocks are lagged.
-                self.contact.detect(frame)
-                self.sweep.record(frame)
+            # Every iteration re-evaluates exact distances and contact blocks before the five colors.
+            self.solve.record(frame, self.iterations)
 
             if floor_only:
                 # The VBD blocks already handle floor contact. Only an external
@@ -330,8 +367,7 @@ class Cloth:
             # An external obstacle correction is also a cloth displacement.
             # Bound it against the latest sheet so it cannot bypass self-contact.
             self.collision.record(frame, step, self.dt)
-            self.contact.detect(frame, updates=self.obstacle_positions)
-            self.contact.commit(frame, self.obstacle_positions, self.count)
+            self.project.record(frame)
             self.finish.record(frame)
         self.shade.record(frame)
 

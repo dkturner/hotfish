@@ -2295,7 +2295,7 @@ void main() { output_data.values[gl_GlobalInvocationID.x] = data.value; }
                 state = upload(device, shape, chain.from_iterable(points))
                 candidate = upload(device, shape, (v for x, y, z in points for v in (x, y, z + 0.2)))
                 contact = SelfContact(device, points, faces, state, radius=radius)
-                blocks = tensor.input("blocks", (count, 4, 3))
+                blocks = tensor.input("blocks", (count, 3, 3))
                 position = tensor.input("position", shape)
                 read = tensor.compile(device, [blocks, position], [blocks[:, 0], position])
                 forces = tensor.Tensor(device, shape, host_visible=True)
@@ -2637,6 +2637,49 @@ void main() { output_data.values[gl_GlobalInvocationID.x] = data.value; }
                         self.assertGreater(height, points[moved][2])
                         self.assertLess(height, points[moved][2] + .01)
 
+    def test_cloth_ogc_candidate_reuse_and_overflow(self):
+        examples = ASSETS.resolve().parent / "doc" / "tutorial" / "examples"
+        with patch.object(sys, "path", [str(examples), *sys.path]):
+            from cloth_ogc import SelfContact, upload
+
+        device = self._graphics_compute_device()
+        # The isolated vertex can approach either triangle. A one-entry list overflows.
+        points = [(x, y, z) for z in (.20, .26) for x, y in ((0, 0), (1, 0), (0, 1))]
+        points.append((.2, .3, .2305))
+        faces = [(0, 1, 2), (3, 4, 5)]
+        n = len(points)
+        state = upload(device, (n, 3), chain.from_iterable(points))
+        header = tensor.input("header", (2,), dtype=hotfish.uint32)
+        blocks = tensor.input("blocks", (n, 3, 3))
+        distances = tensor.input("distances", (n,))
+        copy = tensor.compile(device, [blocks, distances, header], [blocks, distances, header])
+        outputs = [tensor.Tensor(device, x.shape, dtype=x.dtype, host_visible=True)
+                   for x in (blocks, distances, header)]
+
+        def detect(contact):
+            frame = device.draw_context()
+            contact.detect(frame)
+            inputs = [contact.blocks.view, tensor.TensorView(contact.distances, (n,)),
+                      tensor.TensorView(contact.cache, (2,), dtype=hotfish.uint32)]
+            copy.record(frame, inputs, [out.view for out in outputs])
+            frame.submit().wait()
+            return [list(memoryview(out.view.buffer.get_data()).cast(fmt))
+                    for out, fmt in zip(outputs, ("f", "f", "I"))]
+
+        direct_contact, cached, overflowing = [
+            SelfContact(device, points, faces, state, .03, cache_capacity=capacity) for capacity in (0, 32, 1)]
+        # Cross the force radius within the cache budget, then leave it and rebuild.
+        for z, rebuilt in ((.2305, True), (.229, False), (.35, True), (.229, True)):
+            points[-1] = (.2, .3, z)
+            state.view.buffer.set_data(0, array("f", chain.from_iterable(points)))
+            wanted, bounds, _ = detect(direct_contact)
+            for contact, reuse_state in ((cached, 2), (overflowing, 3)):
+                actual, actual_bounds, status = detect(contact)
+                self.assertEqual(status[0], 1 if rebuilt else reuse_state)
+                self.assertEqual(actual_bounds, bounds)
+                for a, b in zip(actual, wanted):
+                    self.assertAlmostEqual(a, b, delta=1e-5 * max(1, abs(b)))
+
     def test_cloth_ogc_self_friction(self):
         examples = ASSETS.resolve().parent / "doc" / "tutorial" / "examples"
         with patch.object(sys, "path", [str(examples), *sys.path]):
@@ -2653,7 +2696,7 @@ void main() { output_data.values[gl_GlobalInvocationID.x] = data.value; }
                 count = len(points)
                 state = upload(device, (count, 3), chain.from_iterable(points))
                 previous = tensor.Tensor(device, (count, 3), host_visible=True)
-                blocks = tensor.input("blocks", (count, 4, 3))
+                blocks = tensor.input("blocks", (count, 3, 3))
                 read = tensor.compile(device, [blocks], [blocks])
                 result = tensor.Tensor(device, blocks.shape, host_visible=True)
                 contacts = [
@@ -2674,17 +2717,17 @@ void main() { output_data.values[gl_GlobalInvocationID.x] = data.value; }
                 frictionless = solve(contacts[0], slip)
                 rough = solve(contacts[1], slip)
                 translating = solve(contacts[1], [0.01] * count)
-                extra_force = sum(rough[i * 12] - frictionless[i * 12] for i in range(3, count))
-                normal = sum(frictionless[i * 12 + 2] for i in range(3, count))
+                extra_force = sum(rough[i * 9] - frictionless[i * 9] for i in range(3, count))
+                normal = sum(frictionless[i * 9 + 2] for i in range(3, count))
                 self.assertGreater(normal, 0)
                 self.assertGreaterEqual(extra_force, -SELF_FRICTION * normal - 1e-6)
                 self.assertLess(extra_force, -0.9 * SELF_FRICTION * normal)
-                self.assertAlmostEqual(sum(rough[::12]), 0, places=6)
-                for a, b in zip(frictionless[2::12], rough[2::12]):
+                self.assertAlmostEqual(sum(rough[::9]), 0, places=6)
+                for a, b in zip(frictionless[2::9], rough[2::9]):
                     self.assertAlmostEqual(a, b, places=6)
-                for a, b in zip(frictionless[::12], translating[::12]):
+                for a, b in zip(frictionless[::9], translating[::9]):
                     self.assertAlmostEqual(a, b, places=5)
-                self.assertGreater(sum(rough[7::12]), sum(frictionless[7::12]))
+                self.assertGreater(sum(rough[6::9]), sum(frictionless[6::9]))
 
     def test_cloth_ogc_color_sweep(self):
         examples = ASSETS.resolve().parent / "doc" / "tutorial" / "examples"
@@ -2706,7 +2749,7 @@ void main() { output_data.values[gl_GlobalInvocationID.x] = data.value; }
         previous = upload(device, (2, 3), initial)
         neighbors = upload(device, (2, 1), [1, 0], "I")
         springs = upload(device, (2, 1, 3), [1, 100, 0] * 2)
-        blocks = upload(device, (2, 4, 3), [0] * 24)
+        blocks = upload(device, (2, 3, 3), [0] * 18)
         distance = upload(device, (2,), [16, 16])
         contact = SimpleNamespace(blocks=blocks, reference=previous, distances=distance.view.buffer)
         sweep = ColorSweep(device, state, previous, previous, neighbors, springs, contact, [[0], [1]],
@@ -2736,7 +2779,7 @@ void main() { output_data.values[gl_GlobalInvocationID.x] = data.value; }
         neighbors = upload(device, (3, 1), [0, 1, 2], "I")
         springs = upload(device, (3, 1, 3), [0] * 9)
         # A stiffer horizontal block makes the trial force differ from the trial displacement.
-        blocks = upload(device, (3, 4, 3), [0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0] * 3)
+        blocks = upload(device, (3, 3, 3), [0, 0, 0, 1, 0, 0, 0, 0, 0] * 3)
         distance = upload(device, (3,), [1] * 3)
         contact = SimpleNamespace(blocks=blocks, reference=previous, distances=distance.view.buffer)
         result = tensor.Tensor(device, (3, 3), host_visible=True)

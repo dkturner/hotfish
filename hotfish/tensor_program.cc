@@ -3122,6 +3122,46 @@ struct Sequence::Impl {
             added.push_back(std::move(owner));
     }
 
+    void appendInvocations(std::shared_ptr<const Program::Impl> program, std::vector<Invocation> invocations) {
+        std::lock_guard lock(mutex);
+        auto* target = device;
+        std::vector<std::weak_ptr<IResourceOwner>> added;
+        auto addResource = [&](IResourceOwner& resource) {
+            auto group = resource.activeGroup();
+            if (target && group->device != target)
+                throw std::invalid_argument("tensor sequence programs and buffers must use the same device");
+            target = group->device;
+            require(resource, added);
+        };
+        for (const auto& invocation : invocations) {
+            auto* pipeline = dynamic_cast<IComputePipeline*>(invocation.pipeline);
+            if (!pipeline)
+                throw std::invalid_argument("tensor sequencing requires a Vulkan compute pipeline");
+            addResource(*pipeline);
+            for (const auto& binding : invocation.bindings) {
+                auto* buffer = dynamic_cast<IBuffer*>(binding.region.buffer);
+                if (!buffer || !buffer->usage().has(BufferUsageFlag::Storage))
+                    throw std::invalid_argument("tensor sequencing requires Vulkan storage buffers");
+                addResource(*buffer);
+                const auto& limits = target->vkDeviceProperties()->limits;
+                if (binding.region.byteOffset % limits.minStorageBufferOffsetAlignment ||
+                    binding.region.byteSize > limits.maxStorageBufferRange)
+                    throw std::invalid_argument("invalid tensor sequence storage buffer range or alignment");
+            }
+        }
+        std::vector<Dispatch> stages;
+        stages.reserve(invocations.size());
+        for (auto& invocation : invocations)
+            stages.push_back({program, std::make_shared<const Invocation>(std::move(invocation))});
+        resources.reserve(resources.size() + added.size());
+        nodes.reserve(nodes.size() + stages.size());
+        resources.insert(resources.end(), added.begin(), added.end());
+        for (auto& stage : stages)
+            nodes.emplace_back(std::move(stage));
+        device = target;
+        built = false;
+    }
+
     void useDevice(IVulkanDevice* other) {
         if (device && other && device != other)
             throw std::invalid_argument("tensor sequence programs and buffers must use the same device");
@@ -3275,39 +3315,22 @@ void Sequence::append(const Program& program, std::span<const Argument> inputs,
                       std::span<const TensorView> outputs) {
     requireFrameBindings(inputs, outputs);
     auto invocations = program.impl->bind(inputs, outputs);
-    auto* device = impl->device;
-    std::vector<std::weak_ptr<IResourceOwner>> resources;
-    auto require = [&](IResourceOwner& resource) {
-        auto group = resource.activeGroup();
-        if (device && group->device != device)
-            throw std::invalid_argument("tensor sequence programs and buffers must use the same device");
-        device = group->device;
-        impl->require(resource, resources);
-    };
-    for (const auto& invocation : invocations) {
-        auto* pipeline = dynamic_cast<IComputePipeline*>(invocation.pipeline);
-        if (!pipeline)
-            throw std::invalid_argument("tensor sequencing requires a Vulkan compute pipeline");
-        require(*pipeline);
-        for (const auto& binding : invocation.bindings) {
-            auto* buffer = dynamic_cast<IBuffer*>(binding.region.buffer);
-            if (!buffer || !buffer->usage().has(BufferUsageFlag::Storage))
-                throw std::invalid_argument("tensor sequencing requires Vulkan storage buffers");
-            require(*buffer);
-            const auto& limits = device->vkDeviceProperties()->limits;
-            if (binding.region.byteOffset % limits.minStorageBufferOffsetAlignment ||
-                binding.region.byteSize > limits.maxStorageBufferRange)
-                throw std::invalid_argument("invalid tensor sequence storage buffer range or alignment");
-        }
-    }
-    std::lock_guard lock(impl->mutex);
-    impl->resources.reserve(impl->resources.size() + resources.size());
-    impl->nodes.reserve(impl->nodes.size() + invocations.size());
-    impl->resources.insert(impl->resources.end(), resources.begin(), resources.end());
-    for (auto& invocation : invocations)
-        impl->nodes.push_back(Impl::Dispatch{program.impl, std::make_shared<const Program::Impl::Invocation>(std::move(invocation))});
-    impl->device = device;
-    impl->built = false;
+    impl->appendInvocations(program.impl, std::move(invocations));
+}
+
+void Sequence::appendDispatch(ComputePipeline& pipeline, std::span<const ComputeBinding> bindings,
+                              std::array<uint32_t, 3> groups, std::span<const std::byte> constants) {
+    if (constants.size() % sizeof(uint32_t))
+        throw std::invalid_argument("compute push constants must be word aligned");
+    std::vector<Impl::Invocation> invocations(1);
+    auto& invocation = invocations.front();
+    invocation.pipeline = &pipeline;
+    invocation.groups = groups;
+    invocation.bindings.assign(bindings.begin(), bindings.end());
+    invocation.constants.resize(constants.size() / sizeof(uint32_t));
+    if (!constants.empty())
+        std::memcpy(invocation.constants.data(), constants.data(), constants.size());
+    impl->appendInvocations(nullptr, std::move(invocations));
 }
 
 void Sequence::appendIf(const TensorView& condition, const Sequence& body) {

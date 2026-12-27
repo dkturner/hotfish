@@ -656,6 +656,15 @@ void bindTensor(py::module_& root) {
             py::detail::keep_alive_impl(self, outputSnapshot);
         }, HF_DOC(hotfish::tensor::Sequence::append), py::arg("program"), py::arg("inputs"), py::arg("outputs"),
            py::keep_alive<1, 2>())
+        .def("append_dispatch", [](py::object self, ComputePipeline& pipeline, py::sequence bindings,
+                                   std::array<uint32_t, 3> groups, py::bytes pushConstants) {
+            const auto snapshot = py::tuple(bindings);
+            std::string bytes = pushConstants;
+            self.cast<Sequence&>().appendDispatch(pipeline, snapshot.cast<std::vector<ComputeBinding>>(), groups,
+                                                  std::as_bytes(std::span(bytes)));
+            py::detail::keep_alive_impl(self, snapshot);
+        }, HF_DOC(hotfish::tensor::Sequence::appendDispatch), py::arg("pipeline"), py::arg("bindings"),
+           py::arg("groups"), py::arg("push_constants") = py::bytes(), py::keep_alive<1, 2>())
         .def("append_if", [](py::object self, const TensorView& condition, py::object body) {
             self.cast<Sequence&>().appendIf(condition, body.cast<const Sequence&>());
             py::detail::keep_alive_impl(self, body);

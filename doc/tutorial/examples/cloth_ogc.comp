@@ -32,6 +32,7 @@ layout(std430, binding = 8) readonly buffer Color { uint vertices[]; } color;
 layout(push_constant) uniform Parameters {
     uint count;
     uint degree;
+    uint colorOffset;
     float dt;
     float floorFriction;
 } params;
@@ -73,14 +74,16 @@ void main() {
     uint id = gl_GlobalInvocationID.x;
     if (id >= params.count)
         return;
-    uint vertex = color.vertices[id];
+    uint vertex = color.vertices[params.colorOffset + id];
     uint first = 3u * vertex;
     vec3 current = position(first);
     vec3 old = oldPosition(first);
-    uint contact = 12u * vertex;
+    uint contact = 9u * vertex;
     vec3 target = vec3(targets.values[first], targets.values[first + 1u], targets.values[first + 2u]);
     vec3 force = target - current + contactRow(contact);
-    mat3 hessian = mat3(1.0) + mat3(contactRow(contact + 3u), contactRow(contact + 6u), contactRow(contact + 9u));
+    // Upper triangle in row order: xx, xy, xz, yy, yz, zz.
+    vec3 x = contactRow(contact + 3u), yz = contactRow(contact + 6u);
+    mat3 hessian = mat3(1.0) + mat3(x, vec3(x.y, yz.x, yz.y), vec3(x.z, yz.y, yz.z));
     // All spring neighbors are in other colors, so this dispatch can update
     // positions in place after using the lagged contact blocks for this sweep.
     for (uint slot = 0u; slot < params.degree; ++slot) {
@@ -120,6 +123,8 @@ layout(std430, binding = 5) buffer Reference { float values[]; } reference;
 layout(std430, binding = 6) readonly buffer Updates { float values[]; } updates;
 layout(std430, binding = 7) readonly buffer PreviousPositions { float values[]; } previousPositions;
 
+// Header (state, overflow), build positions, then one count and capacity IDs per query.
+layout(std430, binding = 8) buffer Candidates { uint words[]; } cache;
 layout(push_constant) uniform Parameters {
     uint vertexCount;
     uint triangleCount;
@@ -136,11 +141,16 @@ layout(push_constant) uniform Parameters {
     uint pass;
     uint firstCount;  // Face nodes for a refit, vertices for a query or commit.
     uint secondCount; // Edge nodes for a refit, edges for a query.
+    uint capacity;   // Zero selects a full traversal without using the cache.
     uint boundsMode;  // Contact and bounds, all bounds, or bounds for moved vertices.
 } params;
 
 const uint missing = 0xffffffffu;
-const uint SEED = 0u, REFIT = 1u, QUERY = 2u, COMMIT = 3u;
+const uint SEED = 0u, REFIT = 1u, QUERY = 2u, COMMIT = 3u, CHECK = 4u;
+const uint UNBUILT = 0u, BUILD = 1u, REUSE = 2u, REFIT_OVERFLOW = 3u;
+
+float motionBudget() { return 0.125 * params.radius; }
+bool needTree() { return params.capacity == 0u || cache.words[0] != REUSE; }
 
 uint groupsFor(uint count) { return (count + 63u) / 64u; }
 
@@ -249,8 +259,8 @@ bool overlaps(Box a, Box b) {
            all(lessThanEqual(b.lower.xyz, a.upper.xyz));
 }
 
-Box expanded(Box bounds) {
-    vec4 margin = vec4(vec3(params.queryRadius + distanceMargin), 0);
+Box expanded(Box bounds, float radius) {
+    vec4 margin = vec4(vec3(radius), 0);
     return Box(bounds.lower - margin, bounds.upper + margin);
 }
 
@@ -418,12 +428,13 @@ void addContact(uvec4 ids, vec4 weights, vec3 delta, float squared, float mollif
         float w = weights[i];
         if (w == 0.0)
             continue;
-        uint first = 12u * ids[i];
+        uint first = 9u * ids[i];
         for (uint axis = 0u; axis < 3u; ++axis)
             atomicAddFloat(first + axis, scale * w * contactForce[axis]);
+        uint entry = first + 3u;
         for (uint row = 0u; row < 3u; ++row) {
-            for (uint col = 0u; col < 3u; ++col)
-                atomicAddFloat(first + 3u + 3u * row + col, scale * w * w * contactHessian[col][row]);
+            for (uint col = row; col < 3u; ++col)
+                atomicAddFloat(entry++, scale * w * w * contactHessian[col][row]);
         }
     }
 }
@@ -437,10 +448,10 @@ void limitDistance(uvec4 vertices, float squared) {
         atomicMin(distances.squared[vertices[i]], bits);
 }
 
-void vertexFacet(uint vertex, uint face, vec3 p) {
+float vertexFacet(uint vertex, uint face, vec3 p) {
     uvec3 t = triangle(face);
     if (any(equal(t, uvec3(vertex))))
-        return;
+        return 1e30;
     vec3 a = position(t.x), b = position(t.y), c = position(t.z);
     uint support;
     vec3 weights = triangleWeights(p, a, b, c, support);
@@ -450,25 +461,26 @@ void vertexFacet(uint vertex, uint face, vec3 p) {
     limitDistance(ids, squared);
 
     if (params.boundsMode != 0u || squared >= params.radius * params.radius)
-        return;
+        return squared;
     // Each lower-dimensional support has a single owner facet. A query vertex
     // in that facet cannot be in the corresponding vertex or edge block.
     if (support < 3u) {
         uint v = t[support];
         if (topology.values[vertexLinks(v)] != face || !inVertexBlock(v, delta))
-            return;
+            return squared;
     } else if (support > 3u) {
         uint e = topology.values[6u * face + support - 1u];
         if (topology.values[params.edgeData + 5u * e + 4u] != face || !inEdgeBlock(e, delta))
-            return;
+            return squared;
     }
     addContact(ids, vec4(1, -weights), delta, squared, 1.0);
+    return squared;
 }
 
-void edgeEdge(uint first, uint second, uvec2 e, vec3 a, vec3 b) {
+float edgeEdge(uint first, uint second, uvec2 e, vec3 a, vec3 b) {
     uvec2 f = edge(second);
     if (contains(f, e.x) || contains(f, e.y))
-        return;
+        return 1e30;
     vec3 c = position(f.x), d = position(f.y);
     float measure;
     vec2 st = edgeParameters(a, b, c, d, measure);
@@ -478,7 +490,7 @@ void edgeEdge(uint first, uint second, uvec2 e, vec3 a, vec3 b) {
     limitDistance(ids, squared);
 
     if (params.boundsMode != 0u || squared >= params.radius * params.radius)
-        return;
+        return squared;
     bool eInterior = st.x > 0.0 && st.x < 1.0;
     bool fInterior = st.y > 0.0 && st.y < 1.0;
     float mollifier = 1.0;
@@ -490,21 +502,42 @@ void edgeEdge(uint first, uint second, uvec2 e, vec3 a, vec3 b) {
         uint vertex = eInterior ? f[uint(st.y)] : e[uint(st.x)];
         if (eInterior) {
             if (!ownsEndpoint(second, vertex, e) || !inVertexBlock(vertex, delta))
-                return;
+                return squared;
         } else if (!ownsEndpoint(first, vertex, f) || !inVertexBlock(vertex, -delta)) {
-            return;
+            return squared;
         }
     } else {
         // Vertex–vertex contact is already supplied by the facet queries.
-        return;
+        return squared;
     }
     addContact(ids, vec4(1.0 - st.x, st.x, st.y - 1.0, -st.y), delta, squared, mollifier);
+    return squared;
 }
 
 void findContacts(uint id, bool edges) {
     uvec2 e = edges ? edge(id) : uvec2(id);
     vec3 a = position(e.x), b = edges ? position(e.y) : a;
-    Box query = expanded(box(a, b));
+    uint slot = edges ? params.vertexCount + id : id;
+    uint countBase = 2u + 3u * params.vertexCount;
+    uint stride = params.vertexCount + params.edgeCount;
+    uint list = countBase + stride + slot;
+    bool building = params.capacity != 0u && cache.words[0] == BUILD;
+    if (params.capacity != 0u && !building) {
+        uint count = cache.words[countBase + slot];
+        if (count <= params.capacity) {
+            for (uint i = 0u; i < count; ++i) {
+                uint candidate = cache.words[list + i * stride];
+                if (edges) edgeEdge(id, candidate, e, a, b);
+                else vertexFacet(id, candidate, a);
+            }
+            return;
+        }
+        // This query overflowed. Its tree has been refitted to the current positions.
+    }
+    uint found = 0u;
+    float radius = params.queryRadius + distanceMargin + (building ? 2.0 * motionBudget() : 0.0);
+    Box primitive = box(a, b);
+    Box query = expanded(primitive, radius);
     uint tree = edges ? 2u * params.triangleLeaves : 0u;
     uint leaves = edges ? params.edgeLeaves : params.triangleLeaves;
     uint count = edges ? params.edgeCount : params.triangleCount;
@@ -521,14 +554,47 @@ void findContacts(uint id, bool edges) {
                 continue;
             }
             uint candidate = node - leaves;
-            if (candidate < count) {
-                if (!edges)
-                    vertexFacet(id, candidate, a);
-                else
-                    edgeEdge(id, candidate, e, a, b);
+            vec3 gap = max(vec3(0), max(primitive.lower.xyz - bounds.upper.xyz,
+                                        bounds.lower.xyz - primitive.upper.xyz));
+            if (candidate < count && dot(gap, gap) <= radius * radius) {
+                float squared;
+                if (edges) squared = edgeEdge(id, candidate, e, a, b);
+                else squared = vertexFacet(id, candidate, a);
+                if (building && squared <= radius * radius) {
+                    if (found < params.capacity) cache.words[list + found * stride] = candidate;
+                    ++found;
+                }
             }
         }
         node = nextNode(node);
+    }
+    if (building) {
+        cache.words[countBase + slot] = found;
+        if (found > params.capacity) atomicOr(cache.words[1], 1u);
+    }
+}
+
+// A pair can close by at most twice the greatest vertex motion since the build.
+// A single workgroup decides before any reference positions or lists are overwritten.
+shared uint invalid;
+void checkCache() {
+    uint lane = gl_LocalInvocationIndex;
+    if (lane == 0u) invalid = uint(cache.words[0] == UNBUILT);
+    barrier();
+    if (cache.words[0] != UNBUILT) {
+        for (uint v = lane; v < params.vertexCount; v += gl_WorkGroupSize.x) {
+            uint i = 2u + 3u * v;
+            vec3 anchor = uintBitsToFloat(uvec3(cache.words[i], cache.words[i + 1u], cache.words[i + 2u]));
+            if (lengthSquared(position(v) - anchor) > motionBudget() * motionBudget()) {
+                atomicOr(invalid, 1u);
+                break;
+            }
+        }
+    }
+    barrier();
+    if (lane == 0u) {
+        cache.words[0] = invalid != 0u ? BUILD : (cache.words[1] != 0u ? REFIT_OVERFLOW : REUSE);
+        if (invalid != 0u) cache.words[1] = 0u;
     }
 }
 
@@ -536,9 +602,13 @@ void resetContact(uint vertex) {
     distances.squared[vertex] = floatBitsToUint(params.queryRadius * params.queryRadius);
     for (uint i = 0u; i < 3u; ++i)
         reference.values[3u * vertex + i] = positions.values[3u * vertex + i];
+    if (params.capacity != 0u && cache.words[0] == BUILD) {
+        for (uint i = 0u; i < 3u; ++i)
+            cache.words[2u + 3u * vertex + i] = floatBitsToUint(positions.values[3u * vertex + i]);
+    }
     if (params.boundsMode == 0u) {
-        for (uint i = 0u; i < 12u; ++i)
-            blocks.values[12u * vertex + i] = 0u;
+        for (uint i = 0u; i < 9u; ++i)
+            blocks.values[9u * vertex + i] = 0u;
     }
 }
 
@@ -546,20 +616,23 @@ void main() {
     uint group = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
     uint id = 64u * group + gl_LocalInvocationID.x;
     uint vertexGroups = groupsFor(params.vertexCount);
-    if (params.pass == SEED) {
+    if (params.pass == CHECK) {
+        checkCache();
+    } else if (params.pass == SEED) {
         if (group < vertexGroups) {
             if (id < params.vertexCount) resetContact(id);
-        } else {
+        } else if (needTree()) {
             refit(group - vertexGroups);
         }
     } else if (params.pass == REFIT) {
-        refit(group);
+        if (needTree()) refit(group);
     } else if (params.pass == QUERY) {
+        vertexGroups = groupsFor(params.firstCount);
         if (group < vertexGroups) {
-            if (id < params.vertexCount) findContacts(id, false);
+            if (id < params.firstCount) findContacts(id, false);
         } else {
             uint edgeId = id - 64u * vertexGroups;
-            if (edgeId < params.edgeCount) findContacts(edgeId, true);
+            if (edgeId < params.secondCount) findContacts(edgeId, true);
         }
     } else if (params.pass == COMMIT && id < params.firstCount) {
         uint first = 3u * id;
