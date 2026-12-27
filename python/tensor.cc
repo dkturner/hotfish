@@ -605,9 +605,14 @@ void bindTensor(py::module_& root) {
     reduction("amax", &amax, HF_DOC(hotfish::tensor::amax));
     reduction("amin", &amin, HF_DOC(hotfish::tensor::amin));
     reduction("norm", &norm, HF_DOC(hotfish::tensor::norm));
-    module.def("scatter_sum", [](const Expr& indices, const Expr& values, const py::object& size) {
-        return scatter_sum(indices, values, toShape(py::make_tuple(size)).front());
-    }, HF_DOC(hotfish::tensor::scatter_sum), py::arg("indices"), py::arg("values"), py::arg("size"));
+    auto scatter = [&](const char* name, auto operation, const char* doc) {
+        module.def(name, [operation](const Expr& indices, const Expr& values, const py::object& size) {
+            return operation(indices, values, toShape(py::make_tuple(size)).front());
+        }, doc, py::arg("indices"), py::arg("values"), py::arg("size"));
+    };
+    scatter("scatter_sum", &scatter_sum, HF_DOC(hotfish::tensor::scatter_sum));
+    scatter("scatter_min", &scatter_min, HF_DOC(hotfish::tensor::scatter_min));
+    scatter("scatter_max", &scatter_max, HF_DOC(hotfish::tensor::scatter_max));
     module.def("vjp", [](const std::vector<Expr>& outputs, const std::vector<Expr>& wrt,
                          const std::vector<Expr>& cotangents) { return vjp(outputs, wrt, cotangents); },
                HF_DOC(hotfish::tensor::vjp), py::arg("outputs"), py::arg("wrt"), py::arg("cotangents"));
@@ -656,6 +661,11 @@ void bindTensor(py::module_& root) {
             py::detail::keep_alive_impl(self, outputSnapshot);
         }, HF_DOC(hotfish::tensor::Sequence::append), py::arg("program"), py::arg("inputs"), py::arg("outputs"),
            py::keep_alive<1, 2>())
+        .def("append_sdf", [](Sequence& self, const SignedDistanceSampler& sampler, const TensorView& points,
+                              const TensorView& samples) {
+            sampler.append(self, points, samples);
+        }, py::arg("sampler"), py::arg("points"), py::arg("samples"), py::keep_alive<1, 2>(),
+           py::keep_alive<1, 3>(), py::keep_alive<1, 4>())
         .def("append_dispatch", [](py::object self, ComputePipeline& pipeline, py::sequence bindings,
                                    std::array<uint32_t, 3> groups, py::bytes pushConstants) {
             const auto snapshot = py::tuple(bindings);
@@ -696,6 +706,9 @@ void bindTensor(py::module_& root) {
     py::class_<StreamGraph>(module, "StreamGraph", HF_DOC(hotfish::tensor::StreamGraph))
         .def(py::init<Device&>(), py::arg("device"), py::keep_alive<1, 2>())
         .def("input", &streamGraphInput, HF_DOC(hotfish::tensor::StreamGraph::input), py::arg("source"))
+        .def("snapshot", &StreamGraph::snapshot, HF_DOC(hotfish::tensor::StreamGraph::snapshot), py::arg("value"))
+        .def("stage", &StreamGraph::stage, HF_DOC(hotfish::tensor::StreamGraph::stage), py::arg("body"),
+             py::arg("repetitions") = 1, py::keep_alive<1, 2>())
         .def("stream", [](py::object self, Shape shape, uint32_t slots, DType dtype) {
             auto stream = self.cast<StreamGraph&>().stream(std::move(shape), slots, dtype);
             return PythonTensorStream{std::move(stream), std::move(self)};

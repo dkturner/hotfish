@@ -49,6 +49,9 @@ void bindPhysics(py::module_& root) {
     using namespace physics;
     using namespace pybind11::literals;
     auto module = root.def_submodule("physics", "Coupled rigid and deformable simulation.");
+    module.def("_vertex_pipeline", &vertexPipeline, py::return_value_policy::reference_internal);
+    module.def("_proximity_pipeline", &proximityPipeline, py::return_value_policy::reference_internal);
+    module.def("_surface_sdf_pipeline", &surfaceSdfPipeline, py::return_value_policy::reference_internal);
     const auto namedTuple = py::module_::import("collections").attr("namedtuple");
     const auto declare = [&](const char* name, const char* fields) {
         auto cls = namedTuple(name, fields, "module"_a = "hotfish.physics");

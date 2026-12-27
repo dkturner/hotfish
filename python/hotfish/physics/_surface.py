@@ -1,0 +1,303 @@
+# Copyright (c) 2026 David Turner
+# SPDX-License-Identifier: Apache-2.0
+
+"""Triangle surface proximity, cached OGC contact and colored vertex updates."""
+
+from array import array
+from dataclasses import dataclass
+from math import isfinite
+from struct import Struct
+
+from .. import direct, tensor, uint32
+from .._hotfish.physics import _proximity_pipeline, _vertex_pipeline
+from ._blocks import VertexBlock
+
+
+def _require(t, shape, dtype=direct.DType.float32):
+    if tuple(t.view.shape) != shape or t.view.dtype != dtype:
+        raise ValueError(f"expected a {dtype} tensor with shape {shape}")
+
+
+def _morton_order(positions, primitive):
+    coordinates = [int(sum(positions[v][axis] for v in primitive) / len(primitive)) for axis in range(3)]
+    return sum((value >> bit & 1) << (3 * bit + axis)
+               for axis, value in enumerate(coordinates) for bit in range(10))
+
+
+def _topology(rest, faces):
+    lower = [min(row) for row in zip(*rest)]
+    scale = 512 / max(1e-12, max(max(row) - lo for row, lo in zip(zip(*rest), lower)))
+    points = [tuple((x - lo) * scale for x, lo in zip(point, lower)) for point in rest]
+    faces = sorted(faces, key=lambda face: _morton_order(points, face))
+    opposites = {}
+    edge_owner = {}
+    vertex_owner = [0xFFFFFFFF] * len(rest)
+    face_edges = []
+    for face_id, face in enumerate(faces):
+        sides = []
+        for a, b, c in (face, face[1:] + face[:1], face[2:] + face[:2]):
+            key = (min(a, b), max(a, b))
+            sides.append(key)
+            opposites.setdefault(key, []).append(c)
+            edge_owner.setdefault(key, face_id)
+            vertex_owner[a] = min(vertex_owner[a], face_id)
+        face_edges.append(sides)
+
+    edges = sorted(opposites, key=lambda edge: _morton_order(points, edge))
+    edge_ids = {edge: i for i, edge in enumerate(edges)}
+    links = [[] for _ in rest]
+    topology = array("I")
+    for face, sides in zip(faces, face_edges):
+        topology.extend((*face, *(edge_ids[side] for side in sides)))
+    edge_offset = len(topology)
+    for i, edge in enumerate(edges):
+        a, b = edge
+        across = opposites[edge]
+        topology.extend((a, b, across[0], across[1] if len(across) == 2 else 0xFFFFFFFF, edge_owner[edge]))
+        links[a].append(i)
+        links[b].append(i)
+    vertex_offset = len(topology)
+    topology.extend([0] * (len(rest) + 1))
+    for vertex, (owner, incident) in enumerate(zip(vertex_owner, links)):
+        topology[vertex_offset + vertex] = len(topology)
+        topology.extend((owner, *incident))
+    topology[vertex_offset + len(rest)] = len(topology)
+    return topology, edge_offset, vertex_offset, len(edges)
+
+
+class Surface:
+    """Static triangle connectivity and rest-space BVH ordering, shared across queries."""
+
+    def __init__(self, resources, rest, faces):
+        faces = [tuple(face) for face in faces]
+        if not len(rest) or not faces or any(len(p) != 3 or not all(map(isfinite, p)) for p in rest):
+            raise ValueError("expected finite 3D rest points and a nonempty triangle mesh")
+        if any(len(f) != 3 or len(set(f)) != 3 or min(f) < 0 or max(f) >= len(rest) for f in faces):
+            raise ValueError("invalid triangle indices")
+        data, edge_offset, vertex_offset, edges = _topology(rest, faces)
+        self.counts = len(rest), len(faces), edges
+        self.offsets = edge_offset, vertex_offset
+        self.topology = tensor.Tensor(resources, (len(data),), dtype=uint32)
+        self.topology.view.buffer.set_data(0, data)
+        self.resources = resources
+
+    def index(self, state, radius, *, cache_capacity=64, floor=-float("inf")):
+        return SurfaceIndex(self, state, radius, cache_capacity, floor)
+
+
+@dataclass(frozen=True)
+class ContactPairs:
+    """Fixed storage for exact closest features. Count includes overflow.
+
+    Unused rows are zero. Check count <= capacity before relying on a full
+    enumeration. The fused solver and distance bounds always visit all pairs.
+    """
+    count: tensor.TensorView
+    vertices: tensor.TensorView
+    geometry: tensor.TensorView
+
+    @property
+    def capacity(self):
+        return self.vertices.shape[0]
+
+    def read(self, graph):
+        ids = graph.input(self.vertices)
+        data = graph.input(self.geometry)
+        return Features(ids, data[:, 0], tensor.stack([data[:, 1, i] for i in range(3)]), data[:, 1, 3])
+
+
+@dataclass(frozen=True)
+class Features:
+    """Four vertex indices and signed weights, closest-point difference and OGC weight."""
+    vertices: tensor.Expr
+    weights: tensor.Expr
+    delta: tensor.Expr
+    mollifier: tensor.Expr
+
+    def relative(self, displacement):
+        return tensor.sum(self.weights[:, :, None] * displacement[self.vertices], axis=1)
+
+    def accumulate(self, response, size):
+        """Map a relative force and Hessian to the four participants."""
+        w = self.weights[:, :, None]
+        scale = self.mollifier[:, None, None]
+        return VertexBlock(scale * w * response.force[:, None],
+                           scale * w * w * response.hessian[:, None]).scatter(self.vertices, size)
+
+
+class SurfaceIndex:
+    """Refittable face and edge trees and motion-validated candidate lists for one state.
+
+    Each query writes reference and squared_distances for the current positions.
+    The bound uses a 2.5-radius search even when contact forces are disabled.
+    """
+    SEED, REFIT, QUERY, COMMIT, CHECK = range(5)
+    PUSH = Struct("<7I7f6I")
+
+    def __init__(self, surface, state, radius, cache_capacity, floor):
+        if not isfinite(radius) or radius <= 0 or cache_capacity < 0:
+            raise ValueError("expected positive radius and nonnegative cache capacity")
+        resources = surface.resources
+        self.surface = surface
+        self.state = state
+        self.floor = floor
+        self.radius = radius
+        vertex_count, face_count, edge_count = surface.counts
+        _require(state, (vertex_count, 3))
+        self.leaves = tuple(1 << (count - 1).bit_length() for count in (face_count, edge_count))
+        self.refit_levels = []
+        level = self.leaves
+        while max(level) > 64:
+            level = tuple(count // 64 if count > 64 else 0 for count in level)
+            self.refit_levels.append(level)
+        self.params = (*surface.counts, *self.leaves, *surface.offsets, radius, 2.5 * radius)
+        self.pipeline = _proximity_pipeline(resources, False)
+        self.pair_pipeline = None
+
+        usage = direct.BufferUsageFlag.STORAGE | direct.BufferUsageFlag.WRITABLE
+        self.hierarchy = resources.allocate_buffer(2 * sum(self.leaves) * 32, usage)
+        self.squared_distances = tensor.Tensor(resources, (vertex_count,))
+        distances = self.squared_distances.view.buffer
+        # Bound the optional cache independently of the mesh size. Oversized meshes use the BVH.
+        words = 2 + 3 * vertex_count + (vertex_count + edge_count) * (1 + cache_capacity)
+        self.capacity = cache_capacity if words * 4 <= 32 * 1024**2 else 0
+        self.cache = resources.allocate_buffer(4 * words if self.capacity else 8, usage)
+        self.cache.set_data(0, array("I", [0, 0]))
+        self.blocks = tensor.Tensor(resources, (vertex_count, 3, 3))
+        self.reference = tensor.Tensor(resources, (vertex_count, 3))
+        read, write, read_write = direct.ComputeAccess.READ, direct.ComputeAccess.WRITE, direct.ComputeAccess.READ_WRITE
+        bind = direct.ComputeBinding
+        topology = surface.topology.view.buffer
+        state, reference, blocks = state.view.buffer, self.reference.view.buffer, self.blocks.view.buffer
+        unused = bind(topology, read)
+        self.unused = unused
+        self.seed = [bind(state, read), bind(topology, read), bind(self.hierarchy, write), bind(blocks, write),
+                     bind(distances, write), bind(reference, write), unused, unused]
+        self.seed_bounds = [*self.seed]
+        self.seed_bounds[3] = unused
+        self.refit = [unused, unused, bind(self.hierarchy, read_write), unused,
+                      unused, unused, unused, unused]
+        self.query = [bind(state, read), unused, bind(self.hierarchy, read), bind(blocks, read_write),
+                      bind(distances, read_write), unused, unused, unused]
+        self.query_bounds = [*self.query]
+        self.query_bounds[3] = unused
+        self.query_bounds[7] = unused
+        self.commit_bindings = [bind(state, write), unused, unused, unused,
+                                bind(distances, read), bind(reference, read)]
+
+        self.cache_read = bind(self.cache, read)
+        self.cache_write = bind(self.cache, read_write)
+
+    def _dispatch(self, record, bindings, mode, first_count, second_count=0, *, bounds_mode=0, capacity=0,
+                 law=(0, 0, 0, 0), pairs=0):
+        constants = self.PUSH.pack(*self.params, *law, self.floor, mode, first_count, second_count,
+                                   capacity, bounds_mode, pairs)
+        groups = (first_count + 63) // 64 + (second_count + 63) // 64
+        if mode == self.SEED:
+            groups += (self.params[0] + 63) // 64
+        width = min(groups, 65535)
+        if pairs and self.pair_pipeline is None:
+            self.pair_pipeline = _proximity_pipeline(self.surface.resources, True)
+        record(self.pair_pipeline if pairs else self.pipeline, bindings, groups=(width, (groups + width - 1) // width, 1),
+               push_constants=constants)
+
+    def _query(self, mode, *, updates=None, previous=None, law=(0, 0, 0, 0), output=None,
+               vertex_face=True, edge_edge=True):
+        vertices, _, edges = self.surface.counts
+        if not (vertex_face or edge_edge):
+            raise ValueError("select at least one pair type")
+        result = tensor.Sequence()
+        record = result.append_dispatch
+        seed = list(self.seed_bounds if mode in (1, 2) else self.seed)
+        query = list(self.query_bounds if mode in (1, 2) else self.query)
+        if updates is not None:
+            _require(updates, (vertices, 3))
+            seed[6] = query[6] = direct.ComputeBinding(updates.view.buffer, direct.ComputeAccess.READ)
+        if previous is not None:
+            _require(previous, (vertices, 3))
+            query[7] = direct.ComputeBinding(previous.view.buffer, direct.ComputeAccess.READ)
+        pairs = 0
+        if output is not None:
+            pairs = output.capacity
+            seed[3] = query[3] = direct.ComputeBinding(output.count.buffer, direct.ComputeAccess.READ_WRITE)
+        # A partial query cannot populate a cache for both feature types.
+        capacity = self.capacity if mode != 2 and vertex_face and edge_edge else 0
+        if capacity:
+            check = [seed[0], *([self.unused] * 7), self.cache_write]
+            self._dispatch(record, check, self.CHECK, 1, capacity=capacity)
+        cache = self.cache_write if capacity else self.unused
+        self._dispatch(record, [*seed, cache], self.SEED, *self.leaves, bounds_mode=mode, capacity=capacity, pairs=pairs)
+        for level in self.refit_levels:
+            self._dispatch(record, [*self.refit, self.cache_read if capacity else self.unused],
+                          self.REFIT, *level, capacity=capacity)
+        self._dispatch(record, [*query, cache], self.QUERY, vertices if vertex_face else 0, edges if edge_edge else 0,
+                      bounds_mode=mode, capacity=capacity, law=law, pairs=pairs)
+        return result
+
+    def contacts(self, previous, dt, barrier, friction=None):
+        """Fuse OGC filtering, response, scattering and full distance bounds."""
+        coefficient, slip = (friction.coefficient, friction.speed) if friction else (0, 0)
+        if not isfinite(dt) or dt <= 0:
+            raise ValueError("expected positive time step")
+        return self._query(0, previous=previous, law=(dt*dt, coefficient, dt*slip, barrier.stiffness))
+
+    def pairs(self, graph, capacity, *, vertex_face=True, edge_edge=True, ogc=False):
+        """Emit raw pairs within the search radius or OGC-filtered pairs within the force radius."""
+        if not 0 < capacity < 2**28:
+            raise ValueError("invalid pair capacity")
+        offset = 256 + 256 * ((capacity + 15) // 16)
+        usage = direct.BufferUsageFlag.STORAGE | direct.BufferUsageFlag.WRITABLE
+        buffer = self.surface.resources.allocate_buffer(offset + capacity * 32, usage)
+        result = ContactPairs(tensor.TensorView(buffer, (1,), dtype=uint32),
+                              tensor.TensorView(buffer, (capacity, 4), offset=256, dtype=uint32),
+                              tensor.TensorView(buffer, (capacity, 2, 4), offset=offset))
+        graph.stage(self._query(4 if ogc else 3, output=result, vertex_face=vertex_face, edge_edge=edge_edge))
+        return result
+
+    def bounds(self, updates=None):
+        """Compute displacement limits, optionally only for pairs affected by updates."""
+        return self._query(1 if updates is None else 2, updates=updates)
+
+    def commit(self, candidate):
+        """Clamp a proposed position to the last query's displacement bound and floor."""
+        count = self.surface.counts[0]
+        _require(candidate, (count, 3))
+        result = tensor.Sequence()
+        updates = direct.ComputeBinding(candidate.view.buffer, direct.ComputeAccess.READ)
+        self._dispatch(result.append_dispatch, [*self.commit_bindings, updates, self.unused, self.unused],
+                      self.COMMIT, count)
+        return result
+
+
+def spring_sweep(resources, state, previous, inertia, neighbors, material, coloring, *,
+                 blocks, reference, squared_distances, dt, floor=-float("inf"), floor_friction=0):
+    """Fuse inertia, padded directed springs, a lagged block and a frictional floor.
+
+    Every non-self neighbor must belong to a different color. Each color
+    writes in place, with a storage dependency before the next color.
+    """
+    count = coloring.size
+    degree = neighbors.view.shape[1]
+    for points in (state, previous, inertia, reference):
+        _require(points, (count, 3))
+    _require(neighbors, (count, degree), uint32)
+    _require(material, (count, degree, 3))
+    _require(blocks, (count, 3, 3))
+    _require(squared_distances, (count,))
+    if not isfinite(dt) or dt <= 0 or not isfinite(floor_friction) or floor_friction < 0:
+        raise ValueError("expected positive dt and nonnegative floor friction")
+    pipeline = _vertex_pipeline(resources)
+    indices = coloring.packed_indices(resources)
+    inputs = (previous, inertia, neighbors, material, blocks, reference, squared_distances, indices)
+    bind = direct.ComputeBinding
+    bindings = [bind(state.view.buffer, direct.ComputeAccess.READ_WRITE),
+                *(bind(t.view.buffer, direct.ComputeAccess.READ) for t in inputs)]
+    sequence = tensor.Sequence()
+    offset = 0
+    push = Struct("<3I3f")
+    for group in coloring.groups:
+        size = len(group)
+        constants = push.pack(size, degree, offset, dt, floor_friction, floor)
+        sequence.append_dispatch(pipeline, bindings, groups=((size + 63) // 64, 1, 1), push_constants=constants)
+        offset += size
+    return sequence

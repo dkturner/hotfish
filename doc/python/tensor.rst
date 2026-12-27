@@ -120,6 +120,46 @@ current contents of its external inputs. Writes to overlapping external
 buffers retain their ordering relative to other uses. The GPU handles the
 buffer dependencies once the window has been submitted.
 
+State and ordered stages
+------------------------
+
+`graph.state(storage)` binds a persistent tensor. Its `value` reads the buffer
+when the consuming operation runs. Capture a value with `snapshot()` to keep
+it across writes. An update that reads its own destination uses temporary
+storage. For example, this graph advances positions and measures displacement.
+
+.. code-block:: python
+
+   graph = tensor.StreamGraph(device)
+   x = graph.state(positions)
+   start = x.snapshot()
+   with graph.repeat(3) as step:
+       current = step.state(positions)
+       current.update(current.value + 0.01 * step.input(velocities))
+   displacement = tensor.Tensor(device, positions.view.shape)
+   graph.output(x.value - start, displacement)
+   graph.compile().run(device)
+
+The loop builds its body once. Bind inputs on the body graph. A bound
+`Sequence` can also be inserted with `graph.stage(sequence, repetitions=3)`.
+The graph takes a copy of the commands. Earlier operations finish before
+the stage and later operations see its writes. FIFO capacity must permit
+that ordering. Keep frame-local buffers out of replayable stages.
+
+`graph.colored(state, coloring, update)` calls `update(values, row_ids)` at
+construction for each disjoint group of a `tensor.Coloring(groups, size)`.
+Return replacement rows in group order. A group reads the results from
+earlier colors and updates all of its own rows simultaneously.
+
+`graph.sample_sdf(sampler, points)` takes a `SignedDistanceSampler` and
+float32 points of shape `(N, 3)`. It produces distance and gradient rows
+of shape `(N, 4)`. Sampling and bound compute stages are opaque to autodiff.
+
+`scatter_min` and `scatter_max` take the same indices, values and row count
+as `scatter_sum`. Empty floating-point bins contain positive or negative
+infinity respectively. Integer bins use the corresponding type limits.
+The reverse pass divides a tied extremum's cotangent equally among winners.
+
 Conditional and iterative sequences
 -----------------------------------
 

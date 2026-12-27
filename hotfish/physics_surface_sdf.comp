@@ -2,6 +2,8 @@
 // Copyright (c) 2026 David Turner
 // SPDX-License-Identifier: Apache-2.0
 
+#extension GL_GOOGLE_include_directive : require
+
 layout(local_size_x = 64) in;
 
 struct Grid {
@@ -13,7 +15,7 @@ layout(std430, binding = 0) readonly buffer Predicted { float values[]; } predic
 layout(std430, binding = 1) buffer Positions { float values[]; } positions;
 layout(std430, binding = 2) buffer Velocities { float values[]; } velocities;
 layout(std430, binding = 3) readonly buffer Grids { Grid values[]; } grids;
-layout(std430, binding = 4) readonly buffer Distances { float values[]; } distances;
+layout(std430, binding = 4) readonly buffer Distances { float values[]; } grid;
 layout(std430, binding = 5) readonly buffer Poses { mat4 values[]; } poses;
 layout(std430, binding = 6) readonly buffer Candidates { uint ids[]; } candidates;
 layout(std430, binding = 7) readonly buffer SurfaceLinks { uint values[]; } links;
@@ -28,41 +30,26 @@ layout(push_constant) uniform Step {
     float dt;
     uint surfacePass;
     float clearance;
+    float floorClearance;
+    float friction;
 } params;
 
-const float floorClearance = 0.009;
-const float friction = 0.4;
+#include "sdf_sampling.glsl"
 
-bool sampleGrid(Grid grid, vec3 localPoint, out float distance, out vec3 gradient) {
-    vec3 p = (localPoint - grid.originAndInverseSpacing.xyz) * grid.originAndInverseSpacing.w;
-    uvec3 size = grid.sizeAndOffset.xyz;
+bool sampleField(Grid field, vec3 point, out float distance, out vec3 gradient) {
+    vec3 origin = field.originAndInverseSpacing.xyz;
+    float inverseSpacing = field.originAndInverseSpacing.w;
+    vec3 p = (point - origin) * inverseSpacing;
+    uvec3 size = field.sizeAndOffset.xyz;
     if (any(lessThan(p, vec3(0))) || any(greaterThan(p, vec3(size - 1u))))
         return false;
-    uvec3 cell = min(uvec3(p), size - 2u);
-    vec3 f = p - vec3(cell);
-    uint row = size.x;
-    uint layer = size.x * size.y;
-    uint first = grid.sizeAndOffset.w + cell.x + cell.y * row + cell.z * layer;
-    float a = distances.values[first];
-    float b = distances.values[first + 1];
-    float c = distances.values[first + row];
-    float d = distances.values[first + row + 1];
-    float e = distances.values[first + layer];
-    float h = distances.values[first + layer + 1];
-    float i = distances.values[first + layer + row];
-    float j = distances.values[first + layer + row + 1];
-
-    float lower = mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
-    float upper = mix(mix(e, h, f.x), mix(i, j, f.x), f.y);
-    distance = mix(lower, upper, f.z);
-    gradient = grid.originAndInverseSpacing.w * vec3(
-        mix(mix(b - a, d - c, f.y), mix(h - e, j - i, f.y), f.z),
-        mix(mix(c - a, d - b, f.x), mix(i - e, j - h, f.x), f.z),
-        upper - lower);
+    vec4 result = sampleGrid(point, origin, 1.0 / inverseSpacing, size, field.sizeAndOffset.w);
+    distance = result.x;
+    gradient = result.yzw;
     return true;
 }
 
-bool inClothBounds(vec3 point) {
+bool inQueryBounds(vec3 point) {
     return all(greaterThanEqual(point, params.boundsMin.xyz)) && all(lessThanEqual(point, params.boundsMax.xyz));
 }
 
@@ -74,7 +61,7 @@ struct Contact {
 
 Contact findContact(vec3 point, uint oldPoses, uint currentPoses, uint fieldCount) {
     // Outlying vertices still test all fields when outside the CPU query bounds.
-    bool culled = inClothBounds(point);
+    bool culled = inQueryBounds(point);
     uint count = culled ? params.candidateCount : fieldCount;
     float deepest = 1e-4;
     Contact contact = Contact(vec3(0), vec3(0), vec3(0));
@@ -86,7 +73,7 @@ Contact findContact(vec3 point, uint oldPoses, uint currentPoses, uint fieldCoun
         vec3 localPoint = transpose(rotation) * (point - pose[3].xyz);
         float distance;
         vec3 gradient;
-        if (!sampleGrid(grids.values[id], localPoint, distance, gradient))
+        if (!sampleField(grids.values[id], localPoint, distance, gradient))
             continue;
         float depth = params.clearance - distance;
         if (depth <= deepest)
@@ -113,7 +100,7 @@ void applyContact(inout vec3 point, inout vec3 velocity, Contact contact, float 
     // Limit the tangential impulse by the supporting normal impulse so the
     // cloth can rest against the character or slide as the pose changes.
     velocity += normalImpulse * contact.normal
-              - min(1.0, friction * normalImpulse / max(length(tangent), 1e-6)) * tangent;
+              - min(1.0, params.friction * normalImpulse / max(length(tangent), 1e-6)) * tangent;
 }
 
 vec3 surfacePoint(uint vertex) {
@@ -181,9 +168,8 @@ void main() {
         }
     }
 
-    // Keep the cloth clear of the rendered ground plane at z = 0.
-    if (point.z < floorClearance) {
-        point.z = floorClearance;
+    if (point.z < params.floorClearance) {
+        point.z = params.floorClearance;
         velocity.z = max(0.0, velocity.z);
     }
     for (uint axis = 0; axis < 3; ++axis) {

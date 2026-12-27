@@ -20,6 +20,14 @@
 #include <unordered_map>
 
 extern "C" {
+extern uint8_t physics_surface_sdf_comp_spv_data[];
+extern unsigned physics_surface_sdf_comp_spv_size;
+extern uint8_t physics_pairs_comp_spv_data[];
+extern unsigned physics_pairs_comp_spv_size;
+extern uint8_t physics_proximity_comp_spv_data[];
+extern unsigned physics_proximity_comp_spv_size;
+extern uint8_t physics_vertex_comp_spv_data[];
+extern unsigned physics_vertex_comp_spv_size;
 extern uint8_t physics_comp_spv_data[];
 extern unsigned physics_comp_spv_size;
 extern uint8_t physics_rigid_comp_spv_data[];
@@ -31,6 +39,20 @@ extern unsigned physics_kinematic_comp_spv_size;
 }
 
 namespace hotfish::physics {
+
+ComputePipeline* surfaceSdfPipeline(ResourceGroup& resources) {
+    return resources.addComputePipeline(Shader(physics_surface_sdf_comp_spv_data, physics_surface_sdf_comp_spv_size), 9, 64);
+}
+
+ComputePipeline* proximityPipeline(ResourceGroup& resources, bool emitPairs) {
+    if (emitPairs)
+        return resources.addComputePipeline(Shader(physics_pairs_comp_spv_data, physics_pairs_comp_spv_size), 9, 80);
+    return resources.addComputePipeline(Shader(physics_proximity_comp_spv_data, physics_proximity_comp_spv_size), 9, 80);
+}
+
+ComputePipeline* vertexPipeline(ResourceGroup& resources) {
+    return resources.addComputePipeline(Shader(physics_vertex_comp_spv_data, physics_vertex_comp_spv_size), 9, 24);
+}
 namespace {
 
 using Flag = BufferUsageFlag;

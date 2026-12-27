@@ -1,41 +1,23 @@
 # Copyright (c) 2026 David Turner
 # SPDX-License-Identifier: Apache-2.0
 
-"""Host setup for the collision shader shared with the C++ cloth sample."""
+"""Collider assets and contact settings for the cloth examples."""
 
 from array import array
 from bisect import bisect_left, bisect_right
-from dataclasses import dataclass
 from math import isfinite, prod
 from pathlib import Path
 from struct import Struct
 from sys import byteorder
 
-from hotfish import direct, geom, linalg, pyscene
+from hotfish import direct, geom, linalg, physics, pyscene
+from hotfish.physics import DistanceField
 
-GRID = Struct("<4f4I")
-STEP = Struct("<8fIIIfIf")
-CLOTH_BOUNDS = (-1.12, -1.12, -0.02, 0, 1.12, 1.12, 2.15, 0)
+CLOTH_BOUNDS = ((-1.12, -1.12, -0.02), (1.12, 1.12, 2.15))
 DEFAULT_CLEARANCE = 0.009
 MAX_CLEARANCE = 0.03
 CLEARANCE_STEP = 0.003
 DEFAULT_VOXEL_SIZE = 0.012
-
-
-@dataclass
-class DistanceField:
-    joint: int
-    grid: geom.SignedDistanceField
-
-    @classmethod
-    def from_mesh(cls, joint, mesh, voxel_size):
-        grid = geom.SignedDistanceField.from_mesh(mesh, voxel_size, padding=MAX_CLEARANCE)
-        return cls(joint, grid)
-
-    def bounds(self):
-        extent = tuple(0.5 * (n - 1) * self.grid.voxel_size for n in self.grid.size)
-        center = tuple(x + e for x, e in zip(self.grid.origin, extent))
-        return center, extent
 
 
 def read_fields(path, rig):
@@ -210,116 +192,9 @@ class ColliderPreview:
             drawable.draw(frame, tuple(tuple(column) for column in pose[joint]))
 
 
-def surface_links(vertex_count, faces):
-    neighbors = [set() for _ in range(vertex_count)]
-    for a, b, c in faces:
-        for vertex, first, second in ((a, b, c), (b, c, a), (c, a, b)):
-            neighbors[vertex].update(((first, first), (second, second), tuple(sorted((first, second)))))
-
-    # Header entries are offsets into the same array. Repeated indices mark edges.
-    packed = array("I", [0]) * (vertex_count + 1)
-    for vertex, links in enumerate(neighbors):
-        packed[vertex] = len(packed)
-        for pair in sorted(links):
-            packed.extend(pair)
-    packed[vertex_count] = len(packed)
-    return packed
-
-
-def overlaps_cloth(matrix, bounds):
-    center, extent = bounds
-    for row in range(3):
-        middle = matrix[12 + row] + sum(matrix[4 * col + row] * center[col] for col in range(3))
-        radius = sum(abs(matrix[4 * col + row]) * extent[col] for col in range(3))
-        if middle + radius < CLOTH_BOUNDS[row] or middle - radius > CLOTH_BOUNDS[4 + row]:
-            return False
-    return True
-
-
-def shader_source():
-    here = Path(__file__).resolve()
-    bundled = here.with_name("cloth_collision.comp")
-    if bundled.is_file():
-        return bundled.read_text(encoding="utf-8")
-    for directory in here.parents:
-        source = directory / "samples" / bundled.name
-        if source.is_file():
-            return source.read_text(encoding="utf-8")
-    raise FileNotFoundError(f"Extract {bundled.name} beside {here.name} from the cloth sample ZIP")
-
-
-class Collision:
+class Collision(physics.SurfaceProjection):
     def __init__(self, window, fields, faces, positions, velocities, predicted, max_substeps,
                  clearance=DEFAULT_CLEARANCE):
-        self.fields = fields
-        self.clearance = clearance
-        self.bounds = [field.bounds() for field in fields]
-        self.vertex_count = positions.shape[0]
-        self.groups = ((self.vertex_count + 63) // 64, 1, 1)
-
-        metadata = bytearray()
-        distances = bytearray()
-        for field in fields:
-            grid = field.grid
-            metadata.extend(GRID.pack(*grid.origin, 1 / grid.voxel_size, *grid.size, len(distances) // 4))
-            distances.extend(memoryview(grid).cast("B"))
-
-        usage = direct.BufferUsageFlag.STORAGE | direct.BufferUsageFlag.WRITABLE
-
-        def upload(data):
-            buffer = window.allocate_buffer(memoryview(data).nbytes, usage)
-            buffer.set_data(0, data)
-            return buffer
-
-        shader = direct.Shader.compile(shader_source(), direct.ShaderType.COMPUTE)
-        self.pipeline = window.add_compute_pipeline(shader, binding_count=9, push_constant_bytes=STEP.size)
-        # Vulkan requires nonempty bindings. Four bytes hold zero complete grid records in the floor-only stage.
-        grids, samples = upload(metadata or bytes(4)), upload(distances or bytes(4))
-        links = upload(surface_links(self.vertex_count, faces))
-        scratch = window.allocate_buffer(positions.byte_size, usage)
-        per_frame = direct.BufferUsageFlag.STORAGE | direct.BufferUsageFlag.SHARED
-        self.poses = [
-            window.allocate_buffer(max(4, 64 * len(fields) * (max_substeps + 1)), per_frame)
-            for _ in range(window.frame_slot_count())
-        ]
-        self.candidates = [
-            window.allocate_buffer(max(4, 4 * len(fields)), per_frame)
-            for _ in self.poses
-        ]
-
-        bind = direct.ComputeBinding
-        read, write, read_write = direct.ComputeAccess.READ, direct.ComputeAccess.WRITE, direct.ComputeAccess.READ_WRITE
-        self.bindings = []
-        for poses, candidates in zip(self.poses, self.candidates):
-            common = [bind(grids, read), bind(samples, read), bind(poses, read),
-                      bind(candidates, read), bind(links, read)]
-            self.bindings.append([
-                [bind(predicted.buffer, read), bind(positions.buffer, position_access),
-                 bind(velocities.buffer, read_write), *common, bind(scratch, scratch_access)]
-                for position_access, scratch_access in ((read_write, write), (write, read), (read, write))
-            ])
-
-    def prepare(self, slot, world_poses, *, floor_only=False):
-        # The shader needs the old pose and the pose at the end of every tick.
-        packed = bytearray()
-        candidates = set()
-        for joints in world_poses:
-            for index, field in enumerate(self.fields):
-                matrix = bytes(joints[field.joint])
-                packed.extend(matrix)
-                if not floor_only and overlaps_cloth(memoryview(matrix).cast("f"), self.bounds[index]):
-                    candidates.add(index)
-        if packed:
-            self.poses[slot].set_data(0, packed)
-        if candidates:
-            self.candidates[slot].set_data(0, array("I", sorted(candidates)))
-        self.candidate_count = len(candidates)
-        # With the floor-only stage, every point uses the empty candidate list.
-        self.query_bounds = (-float("inf"),) * 4 + (float("inf"),) * 4 if floor_only else CLOTH_BOUNDS
-
-    def record(self, frame, step, dt):
-        initial, odd, even = self.bindings[frame.frame_slot()]
-        for surface_pass, bindings in enumerate((initial, odd, even, odd)):
-            constants = STEP.pack(*self.query_bounds, step, self.candidate_count, self.vertex_count, dt,
-                                  surface_pass, self.clearance)
-            frame.dispatch(self.pipeline, bindings, groups=self.groups, push_constants=constants)
+        obstacles = physics.SDFCollection(window, fields, max_substeps, region=CLOTH_BOUNDS)
+        super().__init__(obstacles, faces, positions, velocities, predicted,
+                         clearance=clearance, floor=DEFAULT_CLEARANCE, friction=0.4)

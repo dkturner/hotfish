@@ -27,7 +27,7 @@ struct ChunkField {
 
 struct Operation {
     std::vector<Expr> values;
-    std::variant<TensorView, ChunkId> destination;
+    std::variant<TensorView, ChunkId, std::shared_ptr<Sequence>> destination;
 };
 
 struct Stage {
@@ -97,6 +97,7 @@ struct StreamGraph::Impl {
     std::vector<Expr> declarations;
     std::vector<std::variant<TensorView, ChunkField>> sources;
     std::vector<Operation> operations;
+    std::vector<std::shared_ptr<Tensor>> snapshots;
     std::set<std::weak_ptr<ResourceGroupStorage>, std::owner_less<>> bufferGroups;
 
     explicit Impl(Device& device) : device(device) {}
@@ -123,6 +124,16 @@ struct StreamGraph::Impl {
                 throw std::invalid_argument("tensor stream needs matching reads and writes in each graph execution");
             for (size_t i = 1; i < stream.producers.size(); ++i)
                 dependency(stream.producers[i - 1], stream.producers[i]);
+        }
+        // A bound stage may modify persistent storage or private scratch. Order the
+        // operations in each interval against its two endpoints, including FIFO users.
+        std::optional<size_t> boundary;
+        for (size_t i = 0; i < operations.size(); ++i) {
+            if (boundary) dependency(*boundary, i);
+            if (std::holds_alternative<std::shared_ptr<Sequence>>(operations[i].destination)) {
+                for (size_t j = boundary ? *boundary + 1 : 0; j < i; ++j) dependency(j, i);
+                boundary = i;
+            }
         }
         std::map<Buffer*, AccessHistory> external;
         for (size_t i = 0; i < operations.size(); ++i) {
@@ -234,6 +245,20 @@ Expr StreamGraph::input(const TensorView& view) {
     return declaration;
 }
 
+Expr StreamGraph::snapshot(const Expr& value) {
+    auto storage = std::make_shared<Tensor>(impl->device, value.shape(), BufferUsage{}, value.dtype());
+    impl->snapshots.push_back(storage);
+    output(value, storage->view());
+    return input(storage->view());
+}
+
+void StreamGraph::stage(const Sequence& body, uint32_t repetitions) {
+    if (!repetitions) return;
+    auto bound = std::make_shared<Sequence>();
+    bound->extend(body, repetitions, impl->device);
+    impl->operations.push_back({{}, std::move(bound)});
+}
+
 TensorStream StreamGraph::stream(Shape shape, uint32_t slots, DType dtype) {
     if (!slots || shape.empty() || std::ranges::any_of(shape, isDynamic))
         throw std::invalid_argument("tensor stream needs positive slot capacity and a fixed non-scalar chunk shape");
@@ -310,6 +335,7 @@ Sequence StreamGraph::compile() const {
     impl->fuse(schedule, declarations, stages);
 
     Sequence result;
+    for (const auto& snapshot : impl->snapshots) result.retainTensor(snapshot);
     auto allocate = [&](const Shape& shape, DType dtype) {
         auto tensor = std::make_shared<Tensor>(impl->device, shape, BufferUsage{}, dtype);
         auto view = tensor->view();
@@ -333,8 +359,12 @@ Sequence StreamGraph::compile() const {
     std::map<std::pair<Shape, DType>, Copy> copies;
     for (auto i : schedule.order) {
         auto& stage = stages[i];
-        if (stage.outputs.empty()) continue;
         const auto& operation = impl->operations[i];
+        if (const auto* body = std::get_if<std::shared_ptr<Sequence>>(&operation.destination)) {
+            result.extend(**body, 1, impl->device);
+            continue;
+        }
+        if (stage.outputs.empty()) continue;
         std::vector<Argument> bindings;
         for (auto input : stage.inputs) {
             const auto& source = impl->sources[input];

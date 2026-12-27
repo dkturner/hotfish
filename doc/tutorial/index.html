@@ -717,7 +717,7 @@ if __name__ == &quot;__main__&quot;:
 
   <section class="lesson-section" id="cloth-runs">
     <h2>1. Compare the two runs</h2>
-    <p>Use the files from <a href="#cloth">the grid lesson</a> or extract the <a href="hotfish-cloth.zip" download>cloth examples (ZIP)</a>. You'll need a Hotfish build that includes <code>geom.SignedDistanceField.from_mesh()</code>. Run both commands from the extracted folder, closing the first window before starting the second.</p>
+    <p>Use the files from <a href="#cloth">the grid lesson</a> or extract the <a href="hotfish-cloth.zip" download>cloth examples (ZIP)</a>. You'll need a Hotfish build that includes <code>physics.SurfaceProjection</code>. Run both commands from the extracted folder, closing the first window before starting the second.</p>
     <div class="code-block">
       <div class="code-bar"><span>Terminal</span><div class="code-actions"><button type="button" data-copy="cloth-fall-run" hidden>Copy</button></div></div>
       <pre tabindex="0"><code id="cloth-fall-run" class="language-bash">python cloth.py --stage fall</code></pre>
@@ -738,7 +738,7 @@ if __name__ == &quot;__main__&quot;:
 
   <section class="lesson-section">
     <h2>2. Set up the simulation</h2>
-    <p>Follow along in the finished files or assemble your own in a separate folder. <code>cloth.py</code> runs the simulation and draws the scene. <code>cloth_collision.py</code> prepares the data for <code>cloth_collision.comp</code>, the shader that handles contact. You'll only need <code>cloth_walk.py</code> for the character.</p>
+    <p>Follow along in the finished files or assemble your own in a separate folder. <code>cloth.py</code> runs the simulation and draws the scene. <code>cloth_collision.py</code> prepares the obstacle poses and configures <code>physics.SurfaceProjection</code>. You'll only need <code>cloth_walk.py</code> for the character.</p>
     <p>Start <code>cloth.py</code> with the imports and constants below. If you're assembling the files, wait until step 7 to run the script.</p>
     <div class="code-block">
       <div class="code-bar"><span>cloth.py</span><div class="code-actions"><button type="button" data-copy="cloth-imports" hidden>Copy</button></div></div>
@@ -783,29 +783,25 @@ if __name__ == &quot;__main__&quot;:
     <p>The prediction can put a vertex inside the sphere. To find out how far it has crossed the surface, the shader samples a <strong>signed distance field</strong>. The distance is positive outside, zero on the surface and negative inside.</p>
     <p>Hotfish samples the sphere's mesh once to build a 3D grid of distances in the sphere's own coordinates. As the sphere moves, the shader transforms each query point into those coordinates. The grid itself stays the same.</p>
     <p>The first pass pushes vertices out of the obstacle and adjusts their velocities for friction. A triangle can still cut through the sphere even when all three corners are outside. Three more passes check points along the edges and inside the faces. The floor test keeps the cloth at least <code>0.009</code> units above Z = 0.</p>
-    <p class="placement">If you're building along, copy <a href="examples/cloth_collision.py" download>cloth_collision.py</a> and the <a href="https://raw.githubusercontent.com/dkturner/hotfish/main/samples/cloth_collision.comp">shared shader</a> into your folder beside <code>cloth.py</code>. Save the shader as <code>cloth_collision.comp</code>. You can also assemble the Python module below.</p>
+    <p class="placement">If you're building along, copy <a href="examples/cloth_collision.py" download>cloth_collision.py</a> into your folder beside <code>cloth.py</code>. You can also assemble the Python module below.</p>
     <details class="lesson-note">
       <summary>Inside cloth_collision.py</summary>
-      <p>Start with the <code>DistanceField</code> wrapper and the optional reader for saved fields. <code>voxel_size</code> sets the sample spacing. Padding by <code>MAX_CLEARANCE</code> leaves room outside the mesh for contact and for the wireframe preview.</p>
+      <p>Start with the <code>DistanceField</code> import and the optional reader for saved fields. <code>voxel_size</code> sets the sample spacing. Padding by <code>MAX_CLEARANCE</code> leaves room outside the mesh for contact and for the wireframe preview.</p>
       <div class="code-block">
         <div class="code-bar"><span>cloth_collision.py</span><div class="code-actions"><button type="button" data-copy="cloth-field-helpers" hidden>Copy</button></div></div>
-        <pre tabindex="0"><code id="cloth-field-helpers" class="language-python" data-source="examples/cloth_collision.py" data-start="&quot;&quot;&quot;Host setup for the collision shader shared with the C++ cloth sample.&quot;&quot;&quot;" data-end="return fields">Loading example code...</code></pre>
+        <pre tabindex="0"><code id="cloth-field-helpers" class="language-python" data-source="examples/cloth_collision.py" data-start="&quot;&quot;&quot;Collider assets and contact settings for the cloth examples.&quot;&quot;&quot;" data-end="return fields">Loading example code...</code></pre>
       </div>
-      <p>Append the command-line options, preview and geometry helpers. <code>surface_links()</code> records the neighboring vertices and faces that the later contact passes need.</p>
+      <p>Append the command-line options and collider preview.</p>
       <div class="code-block">
         <div class="code-bar"><span>cloth_collision.py</span><div class="code-actions"><button type="button" data-copy="cloth-collision-helpers" hidden>Copy</button></div></div>
-        <pre tabindex="0"><code id="cloth-collision-helpers" class="language-python" data-source="examples/cloth_collision.py" data-start="def add_collider_options(parser):" data-end="raise FileNotFoundError(f&quot;Extract {bundled.name} beside {here.name} from the cloth sample ZIP&quot;)">Loading example code...</code></pre>
+        <pre tabindex="0"><code id="cloth-collision-helpers" class="language-python" data-source="examples/cloth_collision.py" data-start="def add_collider_options(parser):" data-end="drawable.draw(frame, tuple(tuple(column) for column in pose[joint]))">Loading example code...</code></pre>
       </div>
-      <p>The <code>Collision</code> constructor compiles the shader and allocates the buffers. Before each frame, <code>prepare()</code> uploads the obstacle poses for all the steps in that frame and identifies which fields could touch the cloth.</p>
+      <p>The <code>Collision</code> constructor collects the grids and sets the floor height and friction. Hotfish supplies the GPU passes and scratch buffers. Before each frame, <code>prepare()</code> uploads the obstacle poses for all the steps in that frame and identifies which fields could touch the cloth.</p>
       <div class="code-block">
         <div class="code-bar"><span>cloth_collision.py</span><div class="code-actions"><button type="button" data-copy="cloth-collision-setup" hidden>Copy</button></div></div>
-        <pre tabindex="0"><code id="cloth-collision-setup" class="language-python" data-source="examples/cloth_collision.py" data-start="class Collision:" data-end="self.query_bounds = (-float(&quot;inf&quot;),) * 4 + (float(&quot;inf&quot;),) * 4 if floor_only else CLOTH_BOUNDS">Loading example code...</code></pre>
+        <pre tabindex="0"><code id="cloth-collision-setup" class="language-python" data-source="examples/cloth_collision.py" data-start="class Collision(physics.SurfaceProjection):" data-end="clearance=clearance, floor=DEFAULT_CLEARANCE, friction=0.4)">Loading example code...</code></pre>
       </div>
-      <p>Add <code>record()</code> after <code>prepare()</code> in <code>Collision</code>. The passes alternate between two position buffers so every vertex in a pass reads the same version of its neighbors. The large arrays stay in storage buffers. The small values that change between dispatches, such as the step and pass numbers, travel as Vulkan push constants.</p>
-      <div class="code-block">
-        <div class="code-bar"><span>cloth_collision.py · inside Collision · indent 4 spaces</span><div class="code-actions"><button type="button" data-copy="cloth-collision-dispatch" hidden>Copy</button></div></div>
-        <pre tabindex="0"><code id="cloth-collision-dispatch" class="language-python" data-source="examples/cloth_collision.py" data-start="def record(self, frame, step, dt):" data-end="frame.dispatch(self.pipeline, bindings, groups=self.groups, push_constants=constants)">Loading example code...</code></pre>
-      </div>
+      <p>Call <code>record()</code> once per step. The projection passes alternate between two position buffers so every vertex in a pass reads the same version of its neighbors.</p>
     </details>
   </section>
 
@@ -930,7 +926,7 @@ if __name__ == &quot;__main__&quot;:
     <p>Add <code>--frames 120</code> to the character command for two seconds of simulated time. Each frame now advances the simulation by exactly <code>1/60</code> second, regardless of how long it takes to draw.</p>
     <p>Try a different grid spacing with <code>--voxel-size</code> and compare the collider outlines at the same point in the walk. Smaller voxels sample the surface more finely. To reuse the original sample's precomputed fields, pass <code>--fields path/to/basic-male-collision.sdf</code> instead.</p>
     <p>The turning teapot needed one new matrix per frame. The cloth needs new coordinates and normals for 1,681 vertices. In both cases, you describe the scene once in Python. Each frame, you record just the work needed to update and draw it.</p>
-    <p class="checkpoint"><strong>Try self-contact.</strong> Run <code>python cloth_ogc.py --stage fold</code> from the <a href="hotfish-cloth.zip" download>cloth examples</a> or the <a href="hotfish-tutorial.zip" download>full tutorial ZIP</a>. This Offset Geometric Contact example shows what happens when the obstacle is another part of the same sheet.</p>
+    <p class="checkpoint"><strong>Try self-contact.</strong> Run <code>python cloth_ogc.py --stage fold</code> from the <a href="hotfish-cloth.zip" download>cloth examples</a> or the <a href="hotfish-tutorial.zip" download>full tutorial ZIP</a>. This Offset Geometric Contact example shows what happens when the obstacle is another part of the same sheet. In <code>Cloth.__init__</code>, look for <code>graph.repeat</code>. Each iteration refreshes contact forces and displacement limits before sweeping the five vertex colors. Change <code>SELF_FRICTION</code> or <code>FLOOR_FRICTION</code> to compare sliding between folds with sliding on the ground.</p>
   </section>
 
   <footer class="chapter-footer lesson-nav">

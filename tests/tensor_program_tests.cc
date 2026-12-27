@@ -858,6 +858,7 @@ void testTypes(Device& device) {
             i * 3.f + 1.f, i / 2.f, -i, abs(i), cast(cast(i, DType::float32) * 1.5f, DType::int32),
             where(i, u, u * 2.f), cast(u, DType::int32), scatter_sum(u, i, 4), full({2}, -7, DType::int32),
             i / tensor::constant({5}, std::array<int32_t, 5>{0, -1, 2, 3, -2}),
+            scatter_min(u, i, 4), scatter_max(u, i, 4), scatter_min(u, u, 4), scatter_max(u, u, 4),
         };
         const auto program = compile(device, std::array{i, u}, outputs);
         const std::array<int32_t, 5> is{-7, 0, 5, -2147483647 - 1, 9};
@@ -876,6 +877,10 @@ void testTypes(Device& device) {
         expect(ints(7) == std::vector<int32_t>{-2147483647 - 1, -7, 0, 5});
         expect(ints(8) == std::vector<int32_t>{-7, -7});
         expect(ints(9) == std::vector<int32_t>{0, 0, 2, -715827882, -4});
+        expect(ints(10) == std::vector<int32_t>{INT32_MIN, -7, INT32_MAX, 0});
+        expect(ints(11) == std::vector<int32_t>{INT32_MIN, -7, INT32_MIN, 5});
+        expect(uints(12) == std::vector<uint32_t>{0, 1, UINT32_MAX, 3});
+        expect(uints(13) == std::vector<uint32_t>{0, 1, 0, 3});
 
         Tensor it(device, {5}, shared, DType::int32), ut(device, {5}, shared, DType::uint32);
         upload(it, std::span<const int32_t>(is));

@@ -1444,6 +1444,13 @@ void main() { output_data.values[gl_GlobalInvocationID.x] = 4.0 + gl_GlobalInvoc
         sampler.record(frame, query.view, recorded.view)
         frame.submit().wait()
         self.assertEqual(values, list(memoryview(recorded.view.buffer.get_data()).cast("f")))
+        graph = tensor.StreamGraph(device)
+        graph.output(graph.sample_sdf(sampler, graph.input(query) + 0), recorded)
+        sequence = graph.compile()
+        del graph, sampler
+        recorded.view.buffer.set_data(0, array("f", [0] * len(values)))
+        sequence.run(device)
+        self.assertEqual(values, list(memoryview(recorded.view.buffer.get_data()).cast("f")))
         for actual, target in zip(values, chain.from_iterable(expected)):
             self.assertAlmostEqual(actual, target, places=6)
 
@@ -1758,6 +1765,82 @@ void main() { output_data.values[gl_GlobalInvocationID.x] = data.value; }
             state.view.buffer.set_data(0, struct.pack("=2f", value, 0))
             once.run(device, repetitions=2)
             self.assertEqual(struct.unpack("=2f", state.view.buffer.get_data()), expected)
+
+    def test_tensor_stream_ordered_state(self):
+        device = self._graphics_compute_device()
+        values = tensor.Tensor(device, (2, 3), host_visible=True)
+        values.view.buffer.set_data(0, array("f", range(6)))
+        graph = tensor.StreamGraph(device)
+        state = graph.state(values)
+        initial = state.snapshot()
+        with graph.repeat(2) as body:
+            current = body.state(values)
+            current.update(current.value + 1)
+        with self.assertRaises(ValueError):
+            tensor.Coloring([[0], [0]], 2)
+        graph.colored(state, tensor.Coloring([[0], [1]], 2),
+                      lambda x, ids: x[ids] + tensor.sum(x, axis=0))
+        state.update(state.value - initial)
+        sequence = graph.compile()
+        del graph, state, initial, body, current
+        sequence.run(device)
+        self.assertEqual(struct.unpack("6f", values.view.buffer.get_data()), (9, 11, 13, 16, 20, 24))
+
+    def test_tensor_scatter_extrema(self):
+        device = self._graphics_compute_device()
+        ids = tensor.Tensor(device, (5,), dtype=hotfish.int32, host_visible=True)
+        data = tensor.Tensor(device, (5,), host_visible=True)
+        ids.view.buffer.set_data(0, array("i", [0, 0, 0, 2, -1]))
+        data.view.buffer.set_data(0, array("f", [-2, -2, 3, -4, 20]))
+        graph = tensor.StreamGraph(device)
+        i, x = graph.input(ids), graph.input(data)
+        for op, empty, value, gradient in (
+                (tensor.scatter_min, float("inf"), -2, (.5, .5, 0, 1, 0)),
+                (tensor.scatter_max, -float("inf"), 3, (0, 0, 1, 1, 0))):
+            y = op(i, x, 3)
+            adjoint, = tensor.vjp([y], [x], [tensor.full((3,), 1)])
+            rows = tensor.Tensor(device, (3,), host_visible=True)
+            grad = tensor.Tensor(device, (5,), host_visible=True)
+            graph.output(y, rows)
+            graph.output(adjoint, grad)
+            graph.compile().run(device)
+            self.assertEqual(struct.unpack("3f", rows.view.buffer.get_data()), (value, empty, -4))
+            self.assertEqual(struct.unpack("5f", grad.view.buffer.get_data()), gradient)
+
+    def test_vertex_block_energy_and_solve(self):
+        device = self._graphics_compute_device()
+        state = tensor.Tensor(device, (2, 3), host_visible=True)
+        state.view.buffer.set_data(0, array("f", [1, 2, 3, -2, 3, 1]))
+        graph = tensor.StreamGraph(device)
+        x = graph.input(state)
+        # Include mixed second derivatives so an incorrect packing order changes the step.
+        energy = tensor.sum(x*x, axis=1) + x[:, 0]*x[:, 2]
+        local = physics.local_block(energy, x)
+        combined = physics.VertexBlock.unpack(tensor.materialize(local.packed()))
+        block = combined + physics.inertia_block(x, tensor.full((2, 3), 0))
+        matrix = tensor.Tensor(device, (2, 6), host_visible=True)
+        result = tensor.Tensor(device, (2, 3), host_visible=True)
+        graph.output(block.hessian, matrix)
+        graph.output(block.solve(), result)
+        graph.compile().run(device)
+        self.assertEqual(struct.unpack("12f", matrix.view.buffer.get_data()), (3, 0, 1, 3, 0, 3) * 2)
+        self.assertEqual(struct.unpack("6f", result.view.buffer.get_data()), (-1, -2, -3, 2, -3, -1))
+
+    def test_vertex_block_spring_energy(self):
+        device = self._graphics_compute_device()
+        state = tensor.Tensor(device, (2, 3), host_visible=True)
+        state.view.buffer.set_data(0, array("f", [1, 2, 3, -2, 3, 1]))
+        graph = tensor.StreamGraph(device)
+        x = graph.input(state)
+        extension = tensor.norm(x, axis=1) - 1
+        derived = physics.local_block(0.5 * extension * extension, x)
+        material = tensor.stack([tensor.full((2,), value) for value in (1, 100, 0)])
+        analytic = physics.spring_block(-x, -x, material, .1)
+        diff = tensor.Tensor(device, (2, 3, 3), host_visible=True)
+        graph.output(derived.packed() - analytic.packed(), diff)
+        graph.compile().run(device)
+        for value in struct.unpack("18f", diff.view.buffer.get_data()):
+            self.assertAlmostEqual(value, 0, places=5)
 
     def test_tensor_stream_fifo(self):
         device = self._graphics_compute_device()
@@ -2272,10 +2355,40 @@ void main() { output_data.values[gl_GlobalInvocationID.x] = data.value; }
         tracker.recalibrate()
         self.assertIsNone(tracker.update(frame))
 
+    def test_cloth_ogc_composed_response(self):
+        device = self._graphics_compute_device()
+        points = [(0, 0, 0), (1, 0, 0), (0, 1, 0), (.3, .2, .012), (.4, .2, .05)]
+        size = len(points)
+        shape = (size, 3)
+        state, previous = (tensor.Tensor(device, shape, host_visible=True) for _ in range(2))
+        state.view.buffer.set_data(0, array("f", chain.from_iterable(points)))
+        points[3] = (.29, .2, .012)
+        previous.view.buffer.set_data(0, array("f", chain.from_iterable(points)))
+        index = physics.Surface(device, points, [(0, 1, 2)]).index(state, .03)
+        graph = tensor.StreamGraph(device)
+        raw = index.pairs(graph, 1, edge_edge=False)
+        filtered = index.pairs(graph, 3, ogc=True)
+        features = filtered.read(graph)
+        barrier, friction, dt = physics.NormalBarrier(20000), physics.Coulomb(.65, .02), 1 / 180
+        response, normal, load = barrier.response(features.delta, index.radius)
+        relative = features.relative(graph.input(state) - graph.input(previous))
+        response += friction.response(relative, normal, load, dt)
+        composed = features.accumulate(response, size).packed() * (dt * dt)
+        graph.stage(index.contacts(previous, dt, barrier, friction))
+        diff = tensor.Tensor(device, (size, 3, 3), host_visible=True)
+        graph.output(composed - graph.input(index.blocks), diff)
+        counts = tensor.Tensor(device, (2,), dtype=hotfish.uint32, host_visible=True)
+        graph.output(tensor.concat([graph.input(raw.count), graph.input(filtered.count)], 0), counts)
+        graph.compile().run(device)
+        # The raw enumeration reports overflow. Only the nearer pair applies a force.
+        self.assertEqual(struct.unpack("2I", counts.view.buffer.get_data()), (2, 1))
+        for value in memoryview(diff.view.buffer.get_data()).cast("f"):
+            self.assertAlmostEqual(value, 0, places=5)
+
     def test_cloth_ogc_contact(self):
         examples = ASSETS.resolve().parent / "doc" / "tutorial" / "examples"
         with patch.object(sys, "path", [str(examples), *sys.path]):
-            from cloth_ogc import SelfContact, upload
+            from cloth_ogc import upload
 
         device = self._graphics_compute_device()
         cases = (
@@ -2294,15 +2407,15 @@ void main() { output_data.values[gl_GlobalInvocationID.x] = data.value; }
                 shape = (count, 3)
                 state = upload(device, shape, chain.from_iterable(points))
                 candidate = upload(device, shape, (v for x, y, z in points for v in (x, y, z + 0.2)))
-                contact = SelfContact(device, points, faces, state, radius=radius)
+                contact = physics.Surface(device, points, faces).index(state, radius=radius)
                 blocks = tensor.input("blocks", (count, 3, 3))
                 position = tensor.input("position", shape)
                 read = tensor.compile(device, [blocks, position], [blocks[:, 0], position])
                 forces = tensor.Tensor(device, shape, host_visible=True)
                 result = tensor.Tensor(device, shape, host_visible=True)
                 frame = device.draw_context()
-                contact.detect(frame)
-                contact.commit(frame, candidate, count)
+                contact.contacts(state, 1/180, physics.NormalBarrier(20000)).record(frame)
+                contact.commit(candidate).record(frame)
                 read.record(frame, [contact.blocks.view, state.view], [forces.view, result.view])
                 frame.submit().wait()
 
@@ -2594,7 +2707,7 @@ void main() { output_data.values[gl_GlobalInvocationID.x] = data.value; }
     def test_cloth_ogc_projection_bounds(self):
         examples = ASSETS.resolve().parent / "doc" / "tutorial" / "examples"
         with patch.object(sys, "path", [str(examples), *sys.path]):
-            from cloth_ogc import SelfContact, upload
+            from cloth_ogc import upload
 
         device = self._graphics_compute_device()
         cases = (
@@ -2615,13 +2728,13 @@ void main() { output_data.values[gl_GlobalInvocationID.x] = data.value; }
             result = tensor.Tensor(device, shape, host_visible=True)
             positions = tensor.input("positions", shape)
             copy = tensor.compile(device, [positions], [positions])
-            contact = SelfContact(device, points, faces, state, radius=.03)
+            contact = physics.Surface(device, points, faces).index(state, radius=.03)
 
             def project(candidate, selective):
                 frame = device.draw_context()
                 copy.record(frame, [original.view], [state.view])
-                contact.detect(frame, bounds_only=True, updates=candidate if selective else None)
-                contact.commit(frame, candidate, len(points))
+                contact.bounds(candidate if selective else None).record(frame)
+                contact.commit(candidate).record(frame)
                 copy.record(frame, [state.view], [result.view])
                 frame.submit().wait()
                 return result.view.buffer.get_data()
@@ -2640,7 +2753,7 @@ void main() { output_data.values[gl_GlobalInvocationID.x] = data.value; }
     def test_cloth_ogc_candidate_reuse_and_overflow(self):
         examples = ASSETS.resolve().parent / "doc" / "tutorial" / "examples"
         with patch.object(sys, "path", [str(examples), *sys.path]):
-            from cloth_ogc import SelfContact, upload
+            from cloth_ogc import upload
 
         device = self._graphics_compute_device()
         # The isolated vertex can approach either triangle. A one-entry list overflows.
@@ -2658,8 +2771,8 @@ void main() { output_data.values[gl_GlobalInvocationID.x] = data.value; }
 
         def detect(contact):
             frame = device.draw_context()
-            contact.detect(frame)
-            inputs = [contact.blocks.view, tensor.TensorView(contact.distances, (n,)),
+            contact.contacts(state, 1/180, physics.NormalBarrier(20000)).record(frame)
+            inputs = [contact.blocks.view, contact.squared_distances.view,
                       tensor.TensorView(contact.cache, (2,), dtype=hotfish.uint32)]
             copy.record(frame, inputs, [out.view for out in outputs])
             frame.submit().wait()
@@ -2667,7 +2780,7 @@ void main() { output_data.values[gl_GlobalInvocationID.x] = data.value; }
                     for out, fmt in zip(outputs, ("f", "f", "I"))]
 
         direct_contact, cached, overflowing = [
-            SelfContact(device, points, faces, state, .03, cache_capacity=capacity) for capacity in (0, 32, 1)]
+            physics.Surface(device, points, faces).index(state, .03, cache_capacity=capacity) for capacity in (0, 32, 1)]
         # Cross the force radius within the cache budget, then leave it and rebuild.
         for z, rebuilt in ((.2305, True), (.229, False), (.35, True), (.229, True)):
             points[-1] = (.2, .3, z)
@@ -2683,7 +2796,7 @@ void main() { output_data.values[gl_GlobalInvocationID.x] = data.value; }
     def test_cloth_ogc_self_friction(self):
         examples = ASSETS.resolve().parent / "doc" / "tutorial" / "examples"
         with patch.object(sys, "path", [str(examples), *sys.path]):
-            from cloth_ogc import SELF_FRICTION, SelfContact, upload
+            from cloth_ogc import SELF_FRICTION, upload
 
         device = self._graphics_compute_device()
         cases = (
@@ -2699,16 +2812,16 @@ void main() { output_data.values[gl_GlobalInvocationID.x] = data.value; }
                 blocks = tensor.input("blocks", (count, 3, 3))
                 read = tensor.compile(device, [blocks], [blocks])
                 result = tensor.Tensor(device, blocks.shape, host_visible=True)
-                contacts = [
-                    SelfContact(device, points, faces, state, 0.03, previous=previous, friction=coefficient)
-                    for coefficient in (0.0, SELF_FRICTION)
-                ]
+                contact = physics.Surface(device, points, faces).index(state, .03)
+                contacts = [contact.contacts(previous, 1/180, physics.NormalBarrier(20000),
+                                             physics.Coulomb(coefficient, .02))
+                            for coefficient in (0.0, SELF_FRICTION)]
 
-                def solve(contact, offsets):
+                def solve(stage, offsets):
                     samples = array("f", (value for (x, y, z), dx in zip(points, offsets) for value in (x - dx, y, z)))
                     previous.view.buffer.set_data(0, samples)
                     frame = device.draw_context()
-                    contact.detect(frame)
+                    stage.record(frame)
                     read.record(frame, [contact.blocks.view], [result.view])
                     frame.submit().wait()
                     return list(memoryview(result.view.buffer.get_data()).cast("f"))
@@ -2732,7 +2845,7 @@ void main() { output_data.values[gl_GlobalInvocationID.x] = data.value; }
     def test_cloth_ogc_color_sweep(self):
         examples = ASSETS.resolve().parent / "doc" / "tutorial" / "examples"
         with patch.object(sys, "path", [str(examples), *sys.path]):
-            from cloth_ogc import ColorSweep, spring_data, upload
+            from cloth_ogc import spring_data, upload
 
         for cells in (2, 11, 40):
             springs, _, colors = spring_data(cells)
@@ -2751,9 +2864,9 @@ void main() { output_data.values[gl_GlobalInvocationID.x] = data.value; }
         springs = upload(device, (2, 1, 3), [1, 100, 0] * 2)
         blocks = upload(device, (2, 3, 3), [0] * 18)
         distance = upload(device, (2,), [16, 16])
-        contact = SimpleNamespace(blocks=blocks, reference=previous, distances=distance.view.buffer)
-        sweep = ColorSweep(device, state, previous, previous, neighbors, springs, contact, [[0], [1]],
-                           dt=0.1, floor_friction=0.8)
+        sweep = physics.spring_sweep(device, state, previous, previous, neighbors, springs,
+                                     tensor.Coloring([[0], [1]], 2), blocks=blocks, reference=previous,
+                                     squared_distances=distance, dt=0.1, floor_friction=0.8)
         host = tensor.Tensor(device, (2, 3), host_visible=True)
         points = tensor.input("points", (2, 3))
         download = tensor.compile(device, [points], [points])
@@ -2767,7 +2880,7 @@ void main() { output_data.values[gl_GlobalInvocationID.x] = data.value; }
     def test_cloth_ogc_floor_stiction(self):
         examples = ASSETS.resolve().parent / "doc" / "tutorial" / "examples"
         with patch.object(sys, "path", [str(examples), *sys.path]):
-            from cloth_ogc import DT, ColorSweep, upload
+            from cloth_ogc import DT, upload
 
         device = self._graphics_compute_device()
         height = 0.009
@@ -2781,20 +2894,29 @@ void main() { output_data.values[gl_GlobalInvocationID.x] = data.value; }
         # A stiffer horizontal block makes the trial force differ from the trial displacement.
         blocks = upload(device, (3, 3, 3), [0, 0, 0, 1, 0, 0, 0, 0, 0] * 3)
         distance = upload(device, (3,), [1] * 3)
-        contact = SimpleNamespace(blocks=blocks, reference=previous, distances=distance.view.buffer)
         result = tensor.Tensor(device, (3, 3), host_visible=True)
         positions = tensor.input("positions", (3, 3))
         download = tensor.compile(device, [positions], [positions])
         for coefficient, expected_x in ((0.0, (0.0025, 0.010, 0.0025)), (0.8, (0, 0.006, 0.0025))):
             with self.subTest(coefficient=coefficient):
                 state = upload(device, (3, 3), initial)
-                sweep = ColorSweep(device, state, previous, target, neighbors, springs, contact, [[0, 1, 2]],
-                                   dt=DT, floor_friction=coefficient)
+                sweep = physics.spring_sweep(device, state, previous, target, neighbors, springs,
+                                             tensor.Coloring([[0, 1, 2]], 3), blocks=blocks, reference=previous,
+                                             squared_distances=distance, floor=height, dt=DT, floor_friction=coefficient)
                 frame = device.draw_context()
                 sweep.record(frame)
                 download.record(frame, [state.view], [result.view])
                 frame.submit().wait()
                 actual = struct.unpack("=9f", result.view.buffer.get_data())
+                graph = tensor.StreamGraph(device)
+                old = graph.input(previous)
+                block = physics.inertia_block(old, graph.input(target))
+                block += physics.VertexBlock.unpack(graph.input(blocks))
+                constrained = physics.floor_contact(block, old, old, height, coefficient)
+                graph.output(physics.bound_displacement(old, constrained, graph.input(distance)), result)
+                graph.compile().run(device)
+                for fused, composed in zip(actual, struct.unpack("=9f", result.view.buffer.get_data())):
+                    self.assertAlmostEqual(fused, composed, places=6)
                 for index, expected in enumerate(expected_x):
                     self.assertAlmostEqual(actual[index * 3], expected, places=6)
                     self.assertAlmostEqual(actual[index * 3 + 1], 0, places=6)

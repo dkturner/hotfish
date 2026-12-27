@@ -1,0 +1,100 @@
+#version 450
+// Copyright (c) 2026 David Turner
+// SPDX-License-Identifier: Apache-2.0
+
+#extension GL_GOOGLE_include_directive : require
+#include "displacement.glsl"
+
+layout(std430, binding = 0) buffer Positions { float values[]; } positions;
+layout(std430, binding = 1) readonly buffer Previous { float values[]; } previous;
+layout(std430, binding = 2) readonly buffer Targets { float values[]; } targets;
+layout(std430, binding = 3) readonly buffer Neighbors { uint values[]; } neighbors;
+layout(std430, binding = 4) readonly buffer Springs { float values[]; } springs;
+layout(std430, binding = 5) readonly buffer ContactBlocks { float values[]; } blocks;
+layout(std430, binding = 6) readonly buffer Reference { float values[]; } reference;
+layout(std430, binding = 7) readonly buffer Distances { uint squared[]; } distances;
+layout(std430, binding = 8) readonly buffer Color { uint vertices[]; } color;
+
+layout(push_constant) uniform Parameters {
+    uint count;
+    uint degree;
+    uint colorOffset;
+    float dt;
+    float floorFriction;
+    float floorClearance;
+} params;
+
+vec3 position(uint first) {
+    return vec3(positions.values[first], positions.values[first + 1u], positions.values[first + 2u]);
+}
+
+vec3 oldPosition(uint first) {
+    return vec3(previous.values[first], previous.values[first + 1u], previous.values[first + 2u]);
+}
+
+vec3 contactRow(uint first) {
+    return vec3(blocks.values[first], blocks.values[first + 1u], blocks.values[first + 2u]);
+}
+
+vec3 solveBlock(vec3 current, vec3 old, vec3 rhs, mat3 h) {
+    mat3 cofactors = mat3(cross(h[1], h[2]), cross(h[2], h[0]), cross(h[0], h[1]));
+    vec3 candidate = current + (transpose(cofactors) * rhs) / max(dot(h[0], cofactors[0]), 1e-6);
+    if (candidate.z >= params.floorClearance)
+        return candidate;
+
+    // Re-solve the in-plane block with z fixed at the floor.
+    mat2 tangent = mat2(h[0].xy, h[1].xy);
+    vec2 coupling = h[2].xy;
+    vec2 response = vec2(tangent[1].y * coupling.x - tangent[1].x * coupling.y,
+                         tangent[0].x * coupling.y - tangent[0].y * coupling.x)
+                    / max(determinant(tangent), 1e-6);
+    float lift = params.floorClearance - candidate.z;
+    float load = lift * max(0.0, h[2].z - dot(coupling, response));
+    vec2 slip = candidate.xy - lift * response - old.xy;
+    float force = length(tangent * slip);
+    // Hold the prior tangential position below the Coulomb limit.
+    float slide = max(0.0, force - params.floorFriction * load) / max(force, 1e-20);
+    return vec3(old.xy + slip * slide, params.floorClearance);
+}
+
+void main() {
+    uint id = gl_GlobalInvocationID.x;
+    if (id >= params.count)
+        return;
+    uint vertex = color.vertices[params.colorOffset + id];
+    uint first = 3u * vertex;
+    vec3 current = position(first);
+    vec3 old = oldPosition(first);
+    uint contact = 9u * vertex;
+    vec3 target = vec3(targets.values[first], targets.values[first + 1u], targets.values[first + 2u]);
+    vec3 force = target - current + contactRow(contact);
+    // Upper triangle in row order: xx, xy, xz, yy, yz, zz.
+    vec3 x = contactRow(contact + 3u), yz = contactRow(contact + 6u);
+    mat3 hessian = mat3(1.0) + mat3(x, vec3(x.y, yz.x, yz.y), vec3(x.z, yz.y, yz.z));
+    // All spring neighbors are in other colors, so this dispatch can update
+    // positions in place after using the lagged contact blocks for this sweep.
+    for (uint slot = 0u; slot < params.degree; ++slot) {
+        uint link = vertex * params.degree + slot;
+        uint neighbor = neighbors.values[link];
+        if (neighbor == vertex)
+            continue; // Padding on the edge of the sheet.
+        vec3 separation = position(3u * neighbor) - current;
+        float distance = length(separation);
+        float safeDistance = max(distance, 1e-6);
+        vec3 normal = separation / safeDistance;
+        vec3 oldSeparation = oldPosition(3u * neighbor) - old;
+        float extension = dot(separation - oldSeparation, normal);
+        float rest = springs.values[3u * link];
+        float stiffness = (params.dt * params.dt) * springs.values[3u * link + 1u];
+        float damping = params.dt * springs.values[3u * link + 2u];
+        force += (stiffness * (distance - rest) + damping * extension) * normal;
+        // Keep positive curvature under compression, as in the VBD blocks.
+        float tangent = stiffness * max(0.0, 1.0 - rest / safeDistance);
+        hessian += mat3(tangent) + (stiffness + damping - tangent) * outerProduct(normal, normal);
+    }
+    vec3 anchor = vec3(reference.values[first], reference.values[first + 1u], reference.values[first + 2u]);
+    vec3 point = boundedPosition(anchor, solveBlock(current, old, force, hessian),
+                                 uintBitsToFloat(distances.squared[vertex]), params.floorClearance);
+    for (uint axis = 0u; axis < 3u; ++axis)
+        positions.values[first + axis] = point[axis];
+}

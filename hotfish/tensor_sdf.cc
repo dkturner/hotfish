@@ -57,8 +57,12 @@ struct SignedDistanceSampler::Impl {
         const uint32_t groupsX = std::min(total, 65535u);
         const std::array bindings{ComputeBinding{grid, ComputeAccess::read}, ComputeBinding{p, ComputeAccess::read},
                                   ComputeBinding{s, ComputeAccess::write}};
-        target.dispatch({pipeline, bindings, std::as_bytes(std::span(&constants, 1)),
-                         {groupsX, (total - 1) / groupsX + 1, 1}});
+        const std::array<uint32_t, 3> groups{groupsX, (total - 1) / groupsX + 1, 1};
+        const auto bytes = std::as_bytes(std::span(&constants, 1));
+        if constexpr (std::is_same_v<Target, Sequence>)
+            target.appendDispatch(*pipeline, bindings, groups, bytes);
+        else
+            target.dispatch({pipeline, bindings, bytes, groups});
     }
 };
 
@@ -69,6 +73,10 @@ SignedDistanceSampler::~SignedDistanceSampler() = default;
 
 void SignedDistanceSampler::run(Device& device, const TensorView& points, const TensorView& samples) const {
     impl->dispatch(device, points, samples);
+}
+
+void SignedDistanceSampler::append(Sequence& sequence, const TensorView& points, const TensorView& samples) const {
+    impl->dispatch(sequence, points, samples);
 }
 
 void SignedDistanceSampler::record(DrawContext& frame, const TensorView& points, const TensorView& samples) const {

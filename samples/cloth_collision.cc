@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "cloth_collision.hpp"
+#include <hotfish/physics.hpp>
 
 #include <hotfish/scenegraph.hpp>
 
@@ -12,11 +13,6 @@
 #include <fstream>
 #include <numeric>
 #include <utility>
-
-extern "C" {
-extern uint8_t cloth_collision_comp_spv_data[];
-extern unsigned cloth_collision_comp_spv_size;
-}
 
 namespace cloth_demo {
 namespace {
@@ -31,9 +27,9 @@ struct CollisionStep {
     uint32_t step, candidates, vertices;
     float dt;
     uint32_t surfacePass;
-    float clearance;
+    float clearance, floorClearance, friction;
 };
-static_assert(sizeof(CollisionStep) == 56 && sizeof(CollisionFields::Grid) == 32);
+static_assert(sizeof(CollisionStep) == 64 && sizeof(CollisionFields::Grid) == 32);
 
 void readBytes(std::istream& input, char* destination, size_t size) {
     if (!input.read(destination, size))
@@ -178,8 +174,7 @@ ClothCollision::ClothCollision(ResourceGroup& resources, const CollisionFields& 
       }()), tree(makeTree(sweptBounds)),
       gridBuffer(allocate(resources, grids.size() * sizeof(CollisionFields::Grid))),
       distanceBuffer(allocate(resources, fields.distances.size() * sizeof(float))),
-      pipeline(resources.addComputePipeline(Shader(cloth_collision_comp_spv_data, cloth_collision_comp_spv_size),
-                                            9, sizeof(CollisionStep))),
+      pipeline(physics::surfaceSdfPipeline(resources)),
       frames(resources.window()->frameSlotCount()), vertexCount(vertexCount),
       hasFaces(!faces.empty()) {
     upload(gridBuffer, grids);
@@ -243,7 +238,7 @@ void ClothCollision::record(DrawContext& draw, uint32_t substep, float dt, Buffe
     const auto& bounds = frame.clothBounds;
     CollisionStep params{{bounds.min.x, bounds.min.y, bounds.min.z, 0},
                          {bounds.max.x, bounds.max.y, bounds.max.z, 0},
-                         substep, frame.candidateCount, vertexCount, dt, 0, 0.009f};
+                         substep, frame.candidateCount, vertexCount, dt, 0, clearance, clearance, 0.4f};
     draw.dispatch({pipeline, bindings, std::as_bytes(std::span(&params, 1)), {(vertexCount + 63) / 64, 1, 1}});
     // Jacobi passes read a stable snapshot of neighboring vertices.
     const uint32_t passes = hasFaces ? 3 : 1;

@@ -16,15 +16,14 @@ NOTICES = [ROOT / filename for filename in ("LICENSE", "NOTICE", "THIRD_PARTY_LI
 INTRO = ("teapot.py", "teapot.obj", "canvas_panel.py", "panel.xml", "panel.css",
          "scene_gallery.py", "scene_independent.py", "tensor_scale.py", "tensor_teapot.py", "torch_teapot.py")
 CLOTH = [EXAMPLES / name for name in ("cloth.py", "cloth_collision.py", "cloth_walk.py")]
-CLOTH.append(ROOT / "samples" / "cloth_collision.comp")
-CLOTH_TUTORIAL = [*CLOTH, EXAMPLES / "cloth_ogc.py", EXAMPLES / "cloth_ogc.comp"]
+CLOTH_TUTORIAL = [*CLOTH, EXAMPLES / "cloth_ogc.py"]
 SHOWCASE = ("showcase.py", "showcase.xml", "showcase.css", "showcase_rig.py")
 WALK_FILES = ("demo.py", "train.py", "view.py", "walker.py", "hud.xml", "hud.css", "README.md")
 FIELD_FILES = ("neural_field.py", "panel.xml", "panel.css", "field.vert", "field.frag", "README.md")
 
 CLOTH_HELP = """Hotfish Python cloth sample
 
-Use a Hotfish build that includes geom.SignedDistanceField.from_mesh.
+Use a Hotfish build that includes physics.Surface and physics.SurfaceProjection.
 Run these commands from the extracted folder:
 
     python cloth.py --stage mesh
@@ -48,7 +47,7 @@ the surfaces and Up/Down adjust collision clearance.
 
 SHOWCASE_HELP = """Hotfish Python testing showcase
 
-Use a Hotfish build that includes Scene.add_triangle_mesh. Run from this folder:
+Use a Hotfish build that includes Scene.add_triangle_mesh and physics.SurfaceProjection. Run from this folder:
 
     python showcase.py
     python showcase.py --headless

@@ -302,7 +302,7 @@ struct Contraction {
 
 struct ExprNode {
     enum class Kind { input, parameter, constant, literal, unary, binary, choose, cast, gather, select, insert,
-                      unsqueeze, reshape, permute, concat, slice, reduce, contract, scatterSum, gridIndex, extent, materialize };
+                      unsqueeze, reshape, permute, concat, slice, reduce, contract, scatter, gridIndex, extent, materialize };
 
     Kind kind;
     Shape shape;
@@ -738,7 +738,7 @@ Expr amax(const Expr& values, uint32_t axis) { return reduce(Op::max, values, ax
 Expr amin(const Expr& values, uint32_t axis) { return reduce(Op::min, values, axis); }
 Expr norm(const Expr& values, uint32_t axis) { return reduce(Op::norm, values, axis); }
 
-Expr scatter_sum(const Expr& indices, const Expr& values, uint32_t size) {
+static Expr scatterReduce(const Expr& indices, const Expr& values, uint32_t size, Op op) {
     requireIndices(indices.dtype());
     tensorElementBytes(values.dtype());
     if (indices.shape().size() > values.shape().size() ||
@@ -749,8 +749,20 @@ Expr scatter_sum(const Expr& indices, const Expr& values, uint32_t size) {
     staticElements(shape);
     auto contributions = adopt(of(values), DType::float32);
     const auto type = contributions->type;
-    return make({.kind = Kind::scatterSum, .shape = std::move(shape), .type = type,
-                 .lhs = of(indices), .rhs = std::move(contributions)});
+    return make({.kind = Kind::scatter, .shape = std::move(shape), .type = type,
+                 .op = op, .lhs = of(indices), .rhs = std::move(contributions)});
+}
+
+Expr scatter_sum(const Expr& indices, const Expr& values, uint32_t size) {
+    return scatterReduce(indices, values, size, Op::add);
+}
+
+Expr scatter_min(const Expr& indices, const Expr& values, uint32_t size) {
+    return scatterReduce(indices, values, size, Op::minimum);
+}
+
+Expr scatter_max(const Expr& indices, const Expr& values, uint32_t size) {
+    return scatterReduce(indices, values, size, Op::maximum);
 }
 
 Expr matmul(const Expr& lhs, const Expr& rhs) {
@@ -1050,9 +1062,16 @@ std::vector<Expr> vjp(std::span<const Expr> outputs, std::span<const Expr> wrt,
         case Kind::gather:
             add(node->lhs, scatter_sum(b, g, a.shape().front()));
             break;
-        case Kind::scatterSum:
-            add(node->rhs, gather(g, a));
+        case Kind::scatter: {
+            auto gradient = gather(g, a);
+            if (node->op != Op::add) {
+                const auto mask = equal(b, gather(y, a));
+                const auto ties = gather(scatter_sum(a, mask, y.shape().front()), a);
+                gradient = gradient * mask / maximum(ties, 1.f);
+            }
+            add(node->rhs, gradient);
             break;
+        }
         case Kind::select:
             add(node->lhs, make({.kind = Kind::insert, .shape = a.shape(), .type = g.dtype(),
                                  .axis = node->axis, .index = node->index, .lhs = of(g)}));
@@ -1144,6 +1163,15 @@ enum class Num { real, sint, uint };
 
 Num numOf(DType type) {
     return isFloating(type) ? Num::real : type == DType::int32 ? Num::sint : Num::uint;
+}
+
+uint32_t scatterIdentity(Op op, DType type) {
+    if (op == Op::add) return 0;
+    const bool lowest = op == Op::maximum;
+    if (isFloating(type)) return lowest ? 0xff800000u : 0x7f800000u;
+    if (type == DType::int32) return lowest ? 0x80000000u : 0x7fffffffu;
+    if (lowest) return 0;
+    return type == DType::uint8 ? 255u : UINT32_MAX;
 }
 
 // GLSL type of a value held in registers. Narrow values use 32-bit operations.
@@ -1833,7 +1861,7 @@ struct Program::Impl {
                 line(scope, "}");
                 break;
             }
-            case Kind::scatterSum:
+            case Kind::scatter:
             case Kind::materialize:
                 assign(wrapByte(step.type, load(step.scratchSlot, scratchType(step.type), index)));
                 break;
@@ -2004,7 +2032,7 @@ struct Program::Impl {
         // Stored values make each iteration a load. An unmaterialized expression
         // keeps the existing parallel evaluation over source elements.
         const bool stored = values == Kind::input || values == Kind::materialize || values == Kind::literal;
-        const auto segments = stored ? scatterSegments(instructions[step.a], step.layout.shape.front())
+        const auto segments = stored && step.op == Op::add ? scatterSegments(instructions[step.a], step.layout.shape.front())
                                      : std::vector<uint32_t>{};
         if (!segments.empty())
             return emitSegmentedScatter(step, segments);
@@ -2015,7 +2043,7 @@ struct Program::Impl {
         step.scratchSlot = final ? inputBuffers : addScratch(step.layout, storage, ComputeAccess::readWrite);
         ShaderEmitter clear(*this);
         auto cleared = clear.buffer(step.scratchSlot, DType::uint32, ComputeAccess::write);
-        clear.line({"    "}, cleared + "[i] = 0u;");
+        clear.line({"    "}, cleared + "[i] = " + literal(scatterIdentity(step.op, step.type)) + ";");
         stages.push_back(clear.finish(step.layout));
 
         ShaderEmitter scatter(*this);
@@ -2026,20 +2054,24 @@ struct Program::Impl {
         auto value = scatter.emit(step.b, "i", scope);
         const auto target = "[" + row + " * " + width + " + i % " + width + "]";
         auto* device = dynamic_cast<IVulkanDevice*>(resources->ownerDevice());
-        scatter.usesFloatAtomicAdd = isFloating(step.type) && device && device->features.storageBufferFloat32AtomicAdd;
+        scatter.usesFloatAtomicAdd = step.op == Op::add && isFloating(step.type) && device &&
+                                     device->features.storageBufferFloat32AtomicAdd;
         if (isFloating(step.type) && !scatter.usesFloatAtomicAdd) {
-            // Cleared bins start at zero. A failed compare-and-swap returns the current bits.
+            // A failed compare-and-swap returns the current bits.
             const auto word = scatter.buffer(step.scratchSlot, DType::uint32, ComputeAccess::readWrite) + target;
-            scatter.line(scope, "uint old = 0u;");
+            scatter.line(scope, "uint old = " + literal(scatterIdentity(step.op, step.type)) + ";");
             scatter.line(scope, "while (true) {");
             ShaderEmitter::Scope loop{"        "};
-            scatter.line(loop, "uint updated = floatBitsToUint(uintBitsToFloat(old) + " + value + ");");
+            const auto update = scatter.binaryCode(step.op, Num::real, "uintBitsToFloat(old)", value);
+            scatter.line(loop, "uint updated = floatBitsToUint(" + update + ");");
             scatter.line(loop, "uint previous = atomicCompSwap(" + word + ", old, updated);");
             scatter.line(loop, "if (previous == old) break;");
             scatter.line(loop, "old = previous;");
             scatter.line(scope, "}");
         } else {
-            scatter.line(scope, "atomicAdd(" + scatter.buffer(step.scratchSlot, storage, ComputeAccess::readWrite) +
+            const std::string atomic = step.op == Op::add ? "atomicAdd" :
+                                       step.op == Op::minimum ? "atomicMin" : "atomicMax";
+            scatter.line(scope, atomic + "(" + scatter.buffer(step.scratchSlot, storage, ComputeAccess::readWrite) +
                                 target + ", " + value + ");");
         }
         stages.push_back(scatter.finish(instructions[step.b].layout));
@@ -2241,7 +2273,7 @@ struct Program::Impl {
                 literals.emplace(step.scratchSlot, step.data.get());
             } else if (step.kind == Kind::reduce) {
                 planReduction(id, allowRuntime);
-            } else if (step.kind == Kind::scatterSum) {
+            } else if (step.kind == Kind::scatter) {
                 outputWritten = emitScatterStages(step);
             } else if (step.kind == Kind::concat && splitConcats.contains(id)) {
                 emitSplitConcat(step);
@@ -2980,7 +3012,8 @@ std::vector<HostResult> Program::evaluateTyped(std::span<const HostArgument> arg
             }
             break;
         }
-        case Kind::scatterSum: {
+        case Kind::scatter: {
+            std::ranges::fill(out, scatterIdentity(step.op, step.type));
             const auto num = numOf(step.type);
             const auto mask = step.type == DType::uint8 ? 255u : ~0u;
             const auto width = layout.strides.front();
@@ -2988,7 +3021,7 @@ std::vector<HostResult> Program::evaluateTyped(std::span<const HostArgument> arg
                 auto row = values[step.a][i / width];
                 if (row < layout.shape.front()) {
                     auto& accumulator = out[row * width + i % width];
-                    accumulator = binaryWord(Op::add, num, accumulator, values[step.b][i]) & mask;
+                    accumulator = binaryWord(step.op, num, accumulator, values[step.b][i]) & mask;
                 }
             }
             break;
@@ -3331,6 +3364,25 @@ void Sequence::appendDispatch(ComputePipeline& pipeline, std::span<const Compute
     if (!constants.empty())
         std::memcpy(invocation.constants.data(), constants.data(), constants.size());
     impl->appendInvocations(nullptr, std::move(invocations));
+}
+
+void Sequence::extend(const Sequence& body, uint32_t repetitions, Device& device) {
+    if (!repetitions) return;
+    // StreamGraph always builds a distinct destination sequence.
+    std::scoped_lock lock(impl->mutex, body.impl->mutex);
+    if (body.impl->nodes.empty()) return;
+    if (body.impl->device != dynamic_cast<IVulkanDevice*>(&device))
+        throw std::invalid_argument("stream graph stage belongs to another device");
+    impl->useDevice(body.impl->device);
+    const auto& nodes = body.impl->nodes;
+    if (repetitions > (impl->nodes.max_size() - impl->nodes.size()) / nodes.size())
+        throw std::length_error("too many stream graph stages");
+    impl->nodes.reserve(impl->nodes.size() + nodes.size() * repetitions);
+    for (uint32_t i = 0; i < repetitions; ++i)
+        impl->nodes.insert(impl->nodes.end(), nodes.begin(), nodes.end());
+    impl->ownedTensors.insert(impl->ownedTensors.end(), body.impl->ownedTensors.begin(), body.impl->ownedTensors.end());
+    impl->resources.insert(impl->resources.end(), body.impl->resources.begin(), body.impl->resources.end());
+    impl->built = false;
 }
 
 void Sequence::appendIf(const TensorView& condition, const Sequence& body) {

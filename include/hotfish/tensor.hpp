@@ -133,6 +133,8 @@ HOTFISH_PUBLIC std::optional<CudaAllocation> findCudaAllocation(const void* poin
 /// Keep the CUDA allocation mapped for external access. The Vulkan import remains valid after freeCudaMemory().
 HOTFISH_PUBLIC BufferRegion importCudaBuffer(ResourceGroup& resources, const void* pointer);
 
+class Sequence;
+
 /// Sample a signed distance grid directly from Vulkan tensor buffers.
 class SignedDistanceSampler {
 public:
@@ -142,6 +144,8 @@ public:
     /// Sample packed float32 (N, 3) points into packed (N, 4) distance and gradient rows, synchronously.
     /// Coordinates clamp to the grid. Nonfinite points produce NaNs.
     HOTFISH_PUBLIC void run(Device& device, const TensorView& points, const TensorView& samples) const;
+    /// Append a sampling dispatch with fixed buffers. The sampler must outlive the sequence.
+    HOTFISH_PUBLIC void append(Sequence& sequence, const TensorView& points, const TensorView& samples) const;
     /// Record sampling in the current frame, before consuming the output.
     HOTFISH_PUBLIC void record(DrawContext& frame, const TensorView& points, const TensorView& samples) const;
 
@@ -277,6 +281,11 @@ HOTFISH_PUBLIC Expr norm(const Expr& values, uint32_t axis);
 /// Vulkan may sum floating-point contributions in any order.
 HOTFISH_PUBLIC Expr scatter_sum(const Expr& indices, const Expr& values, uint32_t size);
 
+/// Scatter the minimum into each row. Empty rows use positive infinity or the largest integer.
+HOTFISH_PUBLIC Expr scatter_min(const Expr& indices, const Expr& values, uint32_t size);
+/// Scatter the maximum into each row. Empty rows use negative infinity or the smallest integer.
+HOTFISH_PUBLIC Expr scatter_max(const Expr& indices, const Expr& values, uint32_t size);
+
 /// Matrix product with NumPy semantics: vectors gain and then lose a unit axis, and leading
 /// batch axes broadcast. Each result element is a serial loop over the contracted axis.
 HOTFISH_PUBLIC Expr matmul(const Expr& lhs, const Expr& rhs);
@@ -394,6 +403,7 @@ public:
 
 private:
     friend class StreamGraph;
+    void extend(const Sequence& body, uint32_t repetitions, Device& device);
     void retainTensor(std::shared_ptr<Tensor> tensor);
     struct Impl;
     std::unique_ptr<Impl> impl;
@@ -409,6 +419,11 @@ public:
     HOTFISH_PUBLIC explicit StreamGraph(Device& device);
     /// Bind a persistent tensor view as an expression. Its data is read when a consuming stage executes.
     HOTFISH_PUBLIC Expr input(const TensorView& view);
+    /// Capture an expression in graph-owned storage before subsequent state updates.
+    HOTFISH_PUBLIC Expr snapshot(const Expr& value);
+    /// Insert an ordered sequence of bound operations. The graph takes a snapshot of the
+    /// body and runs it repetitions times between the preceding and following operations.
+    HOTFISH_PUBLIC void stage(const Sequence& body, uint32_t repetitions = 1);
     /// Create a FIFO with up to slots chunks in flight. Shape describes one fixed-capacity chunk.
     /// Its first extent is the maximum number of valid rows.
     HOTFISH_PUBLIC TensorStream stream(Shape shape, uint32_t slots = 2, DType dtype = DType::float32);

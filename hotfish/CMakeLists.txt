@@ -42,6 +42,9 @@ set(hotfish_SOURCES
     tensor_sdf.comp
     physics.cc
     physics.comp
+    physics_proximity.comp
+    physics_vertex.comp
+    physics_surface_sdf.comp
     physics_kinematic.comp
     planar_physics.cc
     articulated.cc
@@ -83,7 +86,14 @@ foreach(SHADER IN LISTS SHADERS)
     if(FILENAME IN_LIST hotfish_SOURCES)
         message("Will embed SPIRV for ${FILENAME}")
         set(shader_dependencies ${SHADER})
-        if(FILENAME STREQUAL "physics.comp" OR FILENAME STREQUAL "tensor_sdf.comp")
+        if(FILENAME STREQUAL "physics_vertex.comp" OR FILENAME STREQUAL "physics_proximity.comp")
+            list(APPEND shader_dependencies "${CMAKE_CURRENT_SOURCE_DIR}/displacement.glsl")
+        endif()
+        if(FILENAME STREQUAL "physics_proximity.comp")
+            list(APPEND shader_dependencies closest_features.glsl contact_blocks.glsl)
+        endif()
+        if(FILENAME STREQUAL "physics.comp" OR FILENAME STREQUAL "tensor_sdf.comp"
+           OR FILENAME STREQUAL "physics_surface_sdf.comp")
             list(APPEND shader_dependencies "${CMAKE_CURRENT_SOURCE_DIR}/sdf_sampling.glsl")
         endif()
         if(FILENAME STREQUAL "view.frag" OR FILENAME STREQUAL "view_msaa.frag")
@@ -99,6 +109,13 @@ foreach(SHADER IN LISTS SHADERS)
         list(APPEND SHADER_EMBEDDED ${SHADER})
     endif()
 endforeach()
+# The same traversal can either accumulate directly or emit features for a tensor expression.
+set(pairs_spv ${PROJECT_BINARY_DIR}/hotfish/physics_pairs.comp.spv)
+add_custom_command(OUTPUT ${pairs_spv}
+    COMMAND ${Vulkan_GLSLC_EXECUTABLE} -DOUTPUT_PAIRS ${CMAKE_CURRENT_SOURCE_DIR}/physics_proximity.comp -o ${pairs_spv}
+    DEPENDS physics_proximity.comp closest_features.glsl contact_pairs.glsl displacement.glsl)
+list(APPEND SPV_SHADERS ${pairs_spv})
+
 # Compile the cooperative variants separately to keep shared-memory resources
 # and register pressure out of the one-invocation-per-world batch pipeline.
 foreach(schedule IN ITEMS rigid busy)

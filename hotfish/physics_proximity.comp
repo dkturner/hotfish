@@ -2,117 +2,9 @@
 // Copyright (c) 2026 David Turner
 // SPDX-License-Identifier: Apache-2.0
 
-// Offset Geometric Contact (Chen et al. 2025), sections 3.2–3.7 and algorithms 1–2.
-layout(local_size_x = 64) in;
+#extension GL_GOOGLE_include_directive : require
+#include "displacement.glsl"
 
-const float distanceMargin = 2e-6;
-const float boundFraction = 0.45;
-const float floorClearance = 0.009; // Match the shared obstacle shader.
-
-vec3 boundedPosition(vec3 anchor, vec3 candidate, float squaredDistance) {
-    // The segment between the anchor and candidate stays above the floor.
-    candidate.z = max(candidate.z, floorClearance);
-    vec3 step = candidate - anchor;
-    // Equation 21: b_v is strictly below half the minimum primitive distance.
-    float bound = boundFraction * max(0.0, sqrt(squaredDistance) - distanceMargin);
-    return anchor + step * min(1.0, bound / max(length(step), 1e-20));
-}
-
-#ifdef VBD_COLOR_SWEEP
-layout(std430, binding = 0) buffer Positions { float values[]; } positions;
-layout(std430, binding = 1) readonly buffer Previous { float values[]; } previous;
-layout(std430, binding = 2) readonly buffer Targets { float values[]; } targets;
-layout(std430, binding = 3) readonly buffer Neighbors { uint values[]; } neighbors;
-layout(std430, binding = 4) readonly buffer Springs { float values[]; } springs;
-layout(std430, binding = 5) readonly buffer ContactBlocks { float values[]; } blocks;
-layout(std430, binding = 6) readonly buffer Reference { float values[]; } reference;
-layout(std430, binding = 7) readonly buffer Distances { uint squared[]; } distances;
-layout(std430, binding = 8) readonly buffer Color { uint vertices[]; } color;
-
-layout(push_constant) uniform Parameters {
-    uint count;
-    uint degree;
-    uint colorOffset;
-    float dt;
-    float floorFriction;
-} params;
-
-vec3 position(uint first) {
-    return vec3(positions.values[first], positions.values[first + 1u], positions.values[first + 2u]);
-}
-
-vec3 oldPosition(uint first) {
-    return vec3(previous.values[first], previous.values[first + 1u], previous.values[first + 2u]);
-}
-
-vec3 contactRow(uint first) {
-    return vec3(blocks.values[first], blocks.values[first + 1u], blocks.values[first + 2u]);
-}
-
-vec3 solveBlock(vec3 current, vec3 old, vec3 rhs, mat3 h) {
-    mat3 cofactors = mat3(cross(h[1], h[2]), cross(h[2], h[0]), cross(h[0], h[1]));
-    vec3 candidate = current + (transpose(cofactors) * rhs) / max(dot(h[0], cofactors[0]), 1e-6);
-    if (candidate.z >= floorClearance)
-        return candidate;
-
-    // Re-solve the in-plane block with z fixed at the floor.
-    mat2 tangent = mat2(h[0].xy, h[1].xy);
-    vec2 coupling = h[2].xy;
-    vec2 response = vec2(tangent[1].y * coupling.x - tangent[1].x * coupling.y,
-                         tangent[0].x * coupling.y - tangent[0].y * coupling.x)
-                    / max(determinant(tangent), 1e-6);
-    float lift = floorClearance - candidate.z;
-    float load = lift * max(0.0, h[2].z - dot(coupling, response));
-    vec2 slip = candidate.xy - lift * response - old.xy;
-    float force = length(tangent * slip);
-    // Hold the prior tangential position below the Coulomb limit.
-    float slide = max(0.0, force - params.floorFriction * load) / max(force, 1e-20);
-    return vec3(old.xy + slip * slide, floorClearance);
-}
-
-void main() {
-    uint id = gl_GlobalInvocationID.x;
-    if (id >= params.count)
-        return;
-    uint vertex = color.vertices[params.colorOffset + id];
-    uint first = 3u * vertex;
-    vec3 current = position(first);
-    vec3 old = oldPosition(first);
-    uint contact = 9u * vertex;
-    vec3 target = vec3(targets.values[first], targets.values[first + 1u], targets.values[first + 2u]);
-    vec3 force = target - current + contactRow(contact);
-    // Upper triangle in row order: xx, xy, xz, yy, yz, zz.
-    vec3 x = contactRow(contact + 3u), yz = contactRow(contact + 6u);
-    mat3 hessian = mat3(1.0) + mat3(x, vec3(x.y, yz.x, yz.y), vec3(x.z, yz.y, yz.z));
-    // All spring neighbors are in other colors, so this dispatch can update
-    // positions in place after using the lagged contact blocks for this sweep.
-    for (uint slot = 0u; slot < params.degree; ++slot) {
-        uint link = vertex * params.degree + slot;
-        uint neighbor = neighbors.values[link];
-        if (neighbor == vertex)
-            continue; // Padding on the edge of the sheet.
-        vec3 separation = position(3u * neighbor) - current;
-        float distance = length(separation);
-        float safeDistance = max(distance, 1e-6);
-        vec3 normal = separation / safeDistance;
-        vec3 oldSeparation = oldPosition(3u * neighbor) - old;
-        float extension = dot(separation - oldSeparation, normal);
-        float rest = springs.values[3u * link];
-        float stiffness = (params.dt * params.dt) * springs.values[3u * link + 1u];
-        float damping = params.dt * springs.values[3u * link + 2u];
-        force += (stiffness * (distance - rest) + damping * extension) * normal;
-        // Keep positive curvature under compression, as in the VBD blocks.
-        float tangent = stiffness * max(0.0, 1.0 - rest / safeDistance);
-        hessian += mat3(tangent) + (stiffness + damping - tangent) * outerProduct(normal, normal);
-    }
-    vec3 anchor = vec3(reference.values[first], reference.values[first + 1u], reference.values[first + 2u]);
-    vec3 point = boundedPosition(anchor, solveBlock(current, old, force, hessian),
-                                 uintBitsToFloat(distances.squared[vertex]));
-    for (uint axis = 0u; axis < 3u; ++axis)
-        positions.values[first + axis] = point[axis];
-}
-
-#else
 struct Box { vec4 lower; vec4 upper; };
 layout(std430, binding = 0) buffer Positions { float values[]; } positions;
 layout(std430, binding = 1) readonly buffer Topology { uint values[]; } topology;
@@ -138,11 +30,14 @@ layout(push_constant) uniform Parameters {
     float dtSquared;
     float friction;
     float slipRegularization;
+    float stiffness;
+    float floorClearance;
     uint pass;
     uint firstCount;  // Face nodes for a refit, vertices for a query or commit.
     uint secondCount; // Edge nodes for a refit, edges for a query.
     uint capacity;   // Zero selects a full traversal without using the cache.
-    uint boundsMode;  // Contact and bounds, all bounds, or bounds for moved vertices.
+    uint boundsMode;  // Accumulate, all bounds, moved bounds, raw pairs, or OGC pairs.
+    uint pairCapacity;
 } params;
 
 const uint missing = 0xffffffffu;
@@ -166,7 +61,7 @@ vec3 candidatePosition(uint vertex) {
 
 bool moved(uint vertex, vec3 current) {
     vec3 candidate = candidatePosition(vertex);
-    candidate.z = max(candidate.z, floorClearance);
+    candidate.z = max(candidate.z, params.floorClearance);
     return any(notEqual(candidate, current));
 }
 
@@ -272,75 +167,7 @@ uint nextNode(uint node) {
     return sibling == 1u ? 0u : sibling;
 }
 
-float lengthSquared(vec3 v) {
-    return dot(v, v);
-}
-
-float segmentParameter(vec3 p, vec3 a, vec3 b) {
-    vec3 axis = b - a;
-    float squared = lengthSquared(axis);
-    return squared > 0.0 ? clamp(dot(p - a, axis) / squared, 0.0, 1.0) : 0.0;
-}
-
-vec3 triangleWeights(vec3 p, vec3 a, vec3 b, vec3 c, out uint support) {
-    vec3 ab = b - a, ac = c - a, ap = p - a;
-    vec3 normal = cross(ab, ac);
-    float squared = lengthSquared(normal);
-    if (squared > 0.0) {
-        float v = dot(cross(ap, ac), normal) / squared;
-        float w = dot(cross(ab, ap), normal) / squared;
-        if (min(min(v, w), 1.0 - v - w) > 0.0) {
-            support = 3u; // The facet interior.
-            return vec3(1.0 - v - w, v, w);
-        }
-    }
-
-    vec3 corners[3] = vec3[3](a, b, c);
-    float best = 1e30;
-    vec3 weights = vec3(1, 0, 0);
-    support = 0u;
-    for (uint side = 0u; side < 3u; ++side) {
-        uint next = (side + 1u) % 3u;
-        float t = segmentParameter(p, corners[side], corners[next]);
-        float distance = lengthSquared(p - mix(corners[side], corners[next], t));
-        if (distance < best) {
-            best = distance;
-            weights = vec3(0);
-            weights[side] = 1.0 - t;
-            weights[next] = t;
-            // 0–2 select a vertex, 4–6 an edge.
-            support = t <= 0.0 ? side : (t >= 1.0 ? next : 4u + side);
-        }
-    }
-    return weights;
-}
-
-vec2 edgeParameters(vec3 a, vec3 b, vec3 c, vec3 d, out float measure) {
-    vec3 u = b - a, v = d - c, normal = cross(u, v);
-    float squared = lengthSquared(normal);
-    measure = squared / max(lengthSquared(u) * lengthSquared(v), 1e-30);
-    if (squared > 0.0) {
-        vec2 st = vec2(dot(cross(c - a, v), normal), dot(cross(c - a, u), normal)) / squared;
-        if (all(greaterThanEqual(st, vec2(0))) && all(lessThanEqual(st, vec2(1))))
-            return st;
-    }
-
-    vec2 candidates[4] = vec2[4](vec2(0, segmentParameter(a, c, d)),
-                                vec2(1, segmentParameter(b, c, d)),
-                                vec2(segmentParameter(c, a, b), 0),
-                                vec2(segmentParameter(d, a, b), 1));
-    float best = 1e30;
-    vec2 weights = vec2(0);
-    for (uint i = 0u; i < 4u; ++i) {
-        vec2 st = candidates[i];
-        float distance = lengthSquared(mix(a, b, st.x) - mix(c, d, st.y));
-        if (distance < best) {
-            best = distance;
-            weights = st;
-        }
-    }
-    return weights;
-}
+#include "closest_features.glsl"
 
 bool inVertexBlock(uint vertex, vec3 delta) {
     vec3 p = position(vertex);
@@ -380,64 +207,11 @@ bool ownsEndpoint(uint id, uint vertex, uvec2 other) {
     return false;
 }
 
-void atomicAddFloat(uint index, float value) {
-    if (value == 0.0)
-        return;
-    uint previous = atomicAdd(blocks.values[index], 0u);
-    for (;;) {
-        uint expected = previous;
-        uint sum = floatBitsToUint(uintBitsToFloat(expected) + value);
-        previous = atomicCompSwap(blocks.values[index], expected, sum);
-        if (previous == expected)
-            return;
-    }
-}
-
-void addContact(uvec4 ids, vec4 weights, vec3 delta, float squared, float mollifier) {
-    // Matching the first and second derivatives at tau = radius/2 gives
-    // k' = k * tau * (radius - tau) for the logarithmic branch.
-    const float stiffness = 20000.0;
-    float distance = sqrt(squared);
-    if (distance == 0.0)
-        return; // The displacement bound is zero for this pair.
-    float tau = 0.5 * params.radius;
-    float d = max(distance, distanceMargin);
-    float logStiffness = stiffness * tau * (params.radius - tau);
-    float force = d < tau ? logStiffness / d : stiffness * (params.radius - d);
-    float hessian = d < tau ? logStiffness / (d * d) : stiffness;
-    float scale = mollifier * params.dtSquared;
-    vec3 n = delta / distance;
-    mat3 normalProjector = outerProduct(n, n);
-    vec3 contactForce = force * n;
-    mat3 contactHessian = hessian * normalProjector;
-    if (params.friction > 0.0) {
-        // Freeze the closest-point weights, normal and normal load for this sweep.
-        // Smooth Coulomb friction opposes relative tangential motion since the last time step.
-        vec3 relative = vec3(0.0);
-        for (uint i = 0u; i < 4u; ++i)
-            if (weights[i] != 0.0)
-                relative += weights[i] * displacement(ids[i]);
-        vec3 slip = relative - dot(relative, n) * n;
-        float inverseLength = inversesqrt(dot(slip, slip) + params.slipRegularization * params.slipRegularization);
-        vec3 direction = slip * inverseLength;
-        float limit = params.friction * force;
-        contactForce -= limit * direction;
-        contactHessian += limit * inverseLength * (mat3(1.0) - normalProjector - outerProduct(direction, direction));
-    }
-    for (uint i = 0u; i < 4u; ++i) {
-        float w = weights[i];
-        if (w == 0.0)
-            continue;
-        uint first = 9u * ids[i];
-        for (uint axis = 0u; axis < 3u; ++axis)
-            atomicAddFloat(first + axis, scale * w * contactForce[axis]);
-        uint entry = first + 3u;
-        for (uint row = 0u; row < 3u; ++row) {
-            for (uint col = row; col < 3u; ++col)
-                atomicAddFloat(entry++, scale * w * w * contactHessian[col][row]);
-        }
-    }
-}
+#ifdef OUTPUT_PAIRS
+#include "contact_pairs.glsl"
+#else
+#include "contact_blocks.glsl"
+#endif
 
 void limitDistance(uvec4 vertices, float squared) {
     // Distances always constrain motion, including pairs outside the force blocks.
@@ -460,7 +234,7 @@ float vertexFacet(uint vertex, uint face, vec3 p) {
     uvec4 ids = uvec4(vertex, t);
     limitDistance(ids, squared);
 
-    if (params.boundsMode != 0u || squared >= params.radius * params.radius)
+    if (!considerContact(ids, vec4(1, -weights), delta, squared))
         return squared;
     // Each lower-dimensional support has a single owner facet. A query vertex
     // in that facet cannot be in the corresponding vertex or edge block.
@@ -489,7 +263,7 @@ float edgeEdge(uint first, uint second, uvec2 e, vec3 a, vec3 b) {
     uvec4 ids = uvec4(e, f);
     limitDistance(ids, squared);
 
-    if (params.boundsMode != 0u || squared >= params.radius * params.radius)
+    if (!considerContact(ids, vec4(1.0 - st.x, st.x, st.y - 1.0, -st.y), delta, squared))
         return squared;
     bool eInterior = st.x > 0.0 && st.x < 1.0;
     bool fInterior = st.y > 0.0 && st.y < 1.0;
@@ -606,10 +380,7 @@ void resetContact(uint vertex) {
         for (uint i = 0u; i < 3u; ++i)
             cache.words[2u + 3u * vertex + i] = floatBitsToUint(positions.values[3u * vertex + i]);
     }
-    if (params.boundsMode == 0u) {
-        for (uint i = 0u; i < 9u; ++i)
-            blocks.values[9u * vertex + i] = 0u;
-    }
+    resetOutput(vertex);
 }
 
 void main() {
@@ -638,9 +409,8 @@ void main() {
         uint first = 3u * id;
         vec3 anchor = vec3(reference.values[first], reference.values[first + 1u], reference.values[first + 2u]);
         vec3 candidate = candidatePosition(id);
-        vec3 point = boundedPosition(anchor, candidate, uintBitsToFloat(distances.squared[id]));
+        vec3 point = boundedPosition(anchor, candidate, uintBitsToFloat(distances.squared[id]), params.floorClearance);
         for (uint i = 0u; i < 3u; ++i)
             positions.values[first + i] = point[i];
     }
 }
-#endif

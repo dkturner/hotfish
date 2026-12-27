@@ -582,4 +582,82 @@ contact while all four differentiable samples are outside the sphere.
 The forward AVBD world and the differentiable step have separate contact
 and integration algorithms. Gradients describe the semi-implicit rollout.
 
+Surface contact and vertex block descent
+----------------------------------------
+
+The cloth OGC tutorial composes moving fields, self-contact and a colored
+spring solve on a `tensor.StreamGraph`. Construct a surface from rest points
+and triangle indices, then bind a spatial index to a packed float32 tensor
+of current positions. Start from an intersection-free surface.
+
+.. code-block:: python
+
+   surface = physics.Surface(device, rest, faces)
+   index = surface.index(positions, radius=0.03)
+   barrier = physics.NormalBarrier(20000)
+   friction = physics.Coulomb(0.65, speed=0.02)
+   graph = tensor.StreamGraph(device)
+   graph.stage(index.contacts(previous, dt, barrier, friction))
+   blocks = physics.VertexBlock.unpack(graph.input(index.blocks))
+
+This stage refreshes exact closest features using refitted bounding volume
+trees and cached candidates. A list that overflows falls back to traversal.
+The stage writes a force and six symmetric Hessian entries per vertex, scaled
+by `dt**2`. It also saves the reference positions and minimum squared
+distances, capped at the squared search radius. Pairs up to 2.5 times the
+force radius constrain motion, even when they contribute no force.
+
+For a custom law, use the same traversal to emit closest features. The
+following expressions reproduce the built-in response for a sufficiently
+large pair buffer.
+
+.. code-block:: python
+
+   pairs = index.pairs(graph, capacity=4096, ogc=True)
+   features = pairs.read(graph)
+   normal_block, normal, load = barrier.response(features.delta, index.radius)
+   motion = graph.input(positions) - graph.input(previous)
+   tangential = friction.response(features.relative(motion), normal, load, dt)
+   blocks = features.accumulate(normal_block + tangential, len(rest))
+   graph.output(blocks.packed() * (dt * dt), index.blocks)
+
+Each row holds four vertex IDs, signed interpolation weights, a closest-point
+difference and a weight for near-parallel edges. Unused rows are zero.
+`pairs.count` includes overflow. Check it against `pairs.capacity` before
+relying on the enumeration. The fused `contacts` stage has no output cap.
+Omit `ogc=True` to include raw closest features within the search radius.
+Set `edge_edge=False` or `vertex_face=False` to select one feature type.
+
+Add blocks with `+` and solve for the displacement with `block.solve()`.
+The upper triangle is ordered xx, xy, xz, yy, yz, zz. For a custom potential,
+`local_block(energy, position)` differentiates a vector of independent
+per-row energies twice. Each energy must depend only on its own row of the
+`(N, 3)` input. Differentiate before scattering to shared vertices.
+
+.. code-block:: python
+
+   x = graph.input(positions)
+   offset = x - graph.input(target)
+   energy = 0.5 * tensor.sum(offset * offset, axis=1)
+   inertia = physics.local_block(energy, x)
+   total = inertia + physics.VertexBlock.unpack(graph.input(index.blocks))
+   trial = physics.floor_contact(total, x, graph.input(previous), height=0.009, friction=0.8)
+   limited = physics.bound_displacement(graph.input(index.reference), trial,
+                                        graph.input(index.squared_distances))
+   graph.output(limited, positions)
+
+For directed springs, `spring_block` clamps negative tangential curvature
+under compression. `spring_sweep` fuses this response, unit inertia, lagged
+blocks, floor friction and displacement limits in one dispatch per color.
+Pad the neighbor table with self indices. Connected vertices must have
+different colors so that each color can safely write in place.
+
+For external obstacles, `SDFCollection` uploads local grids and prepares
+the rigid poses for a frame slot. `SurfaceProjection` projects vertices,
+edge samples and triangle centroids. Its `stage(slot, step, dt)` captures
+the prepared candidate count and settings. Rebuild that stage when these
+change, or use `record(frame, step, dt)` for dynamic poses. Apply
+`index.bounds(candidate)` and then `index.commit(candidate)` to limit the
+external correction against the latest surface.
+
 .. automodule:: hotfish.physics

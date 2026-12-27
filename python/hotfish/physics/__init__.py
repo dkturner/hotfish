@@ -4,6 +4,10 @@
 """Coupled rigid and deformable simulation."""
 
 from .._hotfish.physics import *
+from ._blocks import (Coulomb, NormalBarrier, VertexBlock, bound_displacement, floor_contact,
+                      inertia_block, local_block, spring_block)
+from ._surface import ContactPairs, Features, Surface, SurfaceIndex, spring_sweep
+from ._obstacles import DistanceField, SDFCollection, SurfaceProjection
 from ._camera import PoseCamera, RobotCamera
 from ._mesh import BodyMesh
 from ._urdf import URDFRobot, import_urdf, load_urdf

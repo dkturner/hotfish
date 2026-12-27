@@ -21,6 +21,15 @@
 /// Rigid and deformable body simulation. See [Drop a sphere onto a plane](physics.md).
 namespace hotfish::physics {
 
+/// Moving field projection with nine bindings and a 64-byte step.
+HOTFISH_PUBLIC ComputePipeline* surfaceSdfPipeline(ResourceGroup& resources);
+
+/// Refittable surface queries with nine bindings and an 80-byte step.
+HOTFISH_PUBLIC ComputePipeline* proximityPipeline(ResourceGroup& resources, bool emitPairs);
+
+/// Colored spring solve with nine bindings and a 24-byte step.
+HOTFISH_PUBLIC ComputePipeline* vertexPipeline(ResourceGroup& resources);
+
 using Vec3 = std::array<float, 3>;
 using Quaternion = std::array<float, 4>;
 using Tetrahedron = std::array<uint32_t, 4>;
