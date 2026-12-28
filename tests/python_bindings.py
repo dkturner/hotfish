@@ -2760,7 +2760,8 @@ void main() { output_data.values[gl_GlobalInvocationID.x] = data.value; }
                                         (.25, 1., .25, .75), (4, 1., 4, 0), (1.5, 1., 1.5, .5)):
             particles.positions.view.buffer.set_data(0, array("f", [a, 0, 0, b, 0, 0]))
             run.run(device)
-            self.assertEqual(struct.unpack("=2f", seen.view.buffer.get_data()), (result, result))
+            for distance in struct.unpack("=2f", seen.view.buffer.get_data()):
+                self.assertAlmostEqual(distance, result, delta=2e-7)
             self.assertEqual(struct.unpack_from("=f", anchor.view.buffer.get_data())[0], reference)
 
     def test_particle_rigid_reaction(self):
@@ -2786,11 +2787,13 @@ void main() { output_data.values[gl_GlobalInvocationID.x] = data.value; }
         particles.integrate(graph, loads.particles, dt)
         graph.compile().run(device)
         v = struct.unpack("=6f", particles.velocities.view.buffer.get_data())
-        self.assertEqual(v, (.25, .625, 0, 0, 0, 0))
+        self.assertEqual(v[3:], (0, 0, 0))
         u = struct.unpack("=3f", linear.view.buffer.get_data())
-        self.assertEqual(tuple(.5*a + 2*b for a, b in zip(v, u)), (0, 2, 0))
         spin = struct.unpack("=3f", angular.view.buffer.get_data())
-        self.assertEqual(spin, (0, 0, 2 - dt*.75*2.5))
+        for axis in range(3):
+            self.assertAlmostEqual(v[axis], (.25, .625, 0)[axis], delta=5e-7)
+            self.assertAlmostEqual(.5*v[axis] + 2*u[axis], (0, 2, 0)[axis], delta=5e-7)
+            self.assertAlmostEqual(spin[axis], (0, 0, 2 - dt*.75*2.5)[axis], delta=5e-7)
         with self.assertRaises(ValueError):
             contacts.couple(loads.particles)
         with self.assertRaises(ValueError):

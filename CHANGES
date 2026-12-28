@@ -89,6 +89,8 @@ Builds and compatibility
 
 - Rebuild C++ clients against the 1.4 SDK. Public layouts have changed,
   including AdapterInfo, AVBD, StepInputs, ContactPoint and SDFCollider.
+- On MoltenVK, large single worlds use the batched solver because Metal
+  can reject the larger cooperative shader.
 - X11 file drag loads the system libxcb at runtime to avoid bundling a
   second copy in Linux wheels. Fixed macOS builds with Objective-C++.
 

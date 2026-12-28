@@ -1136,8 +1136,20 @@ struct World::Impl {
         if (batch == 1) {
             if (vertexCount == 0 && bodyCount >= 2 && bodyCount <= 32 && jointCount <= 64)
                 schedule = Schedule::smallRigid;
-            else if (vertexCount >= 32 || bodyCount >= 32)
-                schedule = Schedule::busy;
+            else if (vertexCount >= 32 || bodyCount >= 32) {
+                // Metal rejects the large cooperative kernel on MoltenVK.
+                // The general batch kernel also handles a single environment.
+                VkPhysicalDeviceDriverProperties driver{.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
+                if (auto* vk = dynamic_cast<IVulkanDevice*>(device)) {
+                    VkPhysicalDeviceProperties2 properties{
+                        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2,
+                        .pNext = &driver,
+                    };
+                    vkGetPhysicalDeviceProperties2(vk->vkPhysicalDevice(), &properties);
+                }
+                if (driver.driverID != VK_DRIVER_ID_MOLTENVK)
+                    schedule = Schedule::busy;
+            }
         }
         if (schedule == Schedule::busy) packVertexWaves(vertices, incidence, elements.size() / 6);
         std::vector<Word> table = std::move(vertices);
