@@ -10,7 +10,7 @@ from operator import index
 from struct import Struct
 
 from .. import direct, tensor, uint32
-from .._hotfish.physics import _particle_pipeline
+from .._hotfish.physics import RigidState, _particle_pipeline
 
 
 def _points(rows):
@@ -65,6 +65,97 @@ class Particles:
         # Both expressions must see the same pre-update positions.
         graph.output(v, self.velocities)
         graph.output(x, self.positions)
+
+
+def _particle_response(model, state, x, v, force, dt, mass, radius, loads, friction, restitution, sweep_steps, graph=None):
+    if not isfinite(mass) or mass <= 0 or not isfinite(dt) or dt <= 0:
+        raise ValueError("expected positive finite mass and time step")
+    if loads is not None:
+        force = force + loads.particles
+    proposed = v + (dt / mass) * force
+    if graph is not None:
+        # Both projections and the wrench reduction consume this velocity.
+        proposed = graph.snapshot(proposed)
+    response = model.resolve_particles(state, x + dt * proposed, proposed, dt, mass=mass, radius=radius,
+                                       friction=friction, restitution=restitution, sweep_steps=sweep_steps)
+    forces, torques = response.forces, response.torques
+    if loads is not None:
+        forces, torques = forces + loads.forces, torques + loads.torques
+    return response.positions, response.velocities, forces, torques
+
+
+def particle_step(model, state, x, v, force, dt, *, mass, radius=0., loads=None, actions=None,
+                  friction=0., restitution=0., sweep_steps=1, **rigid_options):
+    """Functional two-way update. force excludes the particle side of loads."""
+    x, v, forces, torques = _particle_response(model, state, x, v, force, dt, mass, radius, loads,
+                                               friction, restitution, sweep_steps)
+    following = model.step_state(state, actions, dt, forces=forces, torques=torques, **rigid_options)
+    return x, v, following
+
+
+class ParticleCoupling:
+    """One packed particle set and a rigid model on a shared StreamGraph."""
+
+    def __init__(self, particles, model, *, solver=None, host_visible=False):
+        poses = model.rigid_rest_poses
+        if not poses or model.deformable_rest_positions:
+            raise ValueError("particle coupling requires a nonempty rigid-only model")
+        self.particles, self.model = particles, model
+        self.world = model.compile(particles.resources, solver) if solver is not None else None
+        if self.world is not None:
+            self.rigid = None
+            return
+        self.rigid = tensor.Tensor(particles.resources, (len(poses), 1, 13), host_visible=host_visible)
+        self._rest = array("f")
+        for pose in poses:
+            self._rest.extend((*pose.position, *pose.orientation, 0, 0, 0, 0, 0, 0))
+        self.rigid.view.buffer.set_data(0, self._rest)
+
+    def reset(self):
+        self.particles.reset()
+        if self.world is not None:
+            self.world.reset()
+        else:
+            self.rigid.view.buffer.set_data(0, self._rest)
+
+    def state(self, graph):
+        """Live pose and velocity expressions in model order."""
+        if self.world is not None:
+            return self.world.graph_state(graph)
+        packed = graph.input(self.rigid)
+
+        def field(start, size):
+            return tensor.stack([packed[:, :, i] for i in range(start, start + size)])
+
+        return RigidState(field(0, 3), field(3, 4), field(7, 3), field(10, 3))
+
+    def contacts(self, graph, threshold=0.):
+        return self.model.particle_contacts(self.state(graph), graph.input(self.particles.positions),
+                                            threshold, radius=self.particles.radius)
+
+    def step(self, graph, force, dt, *, loads=None, friction=0., restitution=0., sweep_steps=1, **options):
+        """Record both sides from one state before committing any writes."""
+        particles = self.particles
+        state = self.state(graph)
+        x, v, forces, torques = _particle_response(
+            self.model, state, graph.input(particles.positions), graph.input(particles.velocities),
+            force, dt, particles.mass, particles.radius, loads, friction, restitution, sweep_steps, graph)
+        # Compile the two outputs together to share the contact queries.
+        corrected = graph.snapshot(tensor.stack([x, v]))
+        x, v = corrected[:, :, 0], corrected[:, :, 1]
+        if self.world is None:
+            following = self.model.step_state(state, options.pop("actions", None), dt,
+                                             forces=forces, torques=torques, **options)
+            graph.output(graph.snapshot(tensor.concat(following, axis=2)), self.rigid)
+        else:
+            packed = tensor.concat([forces, torques], axis=2).transpose(0, 1)
+            boundary = tensor.Tensor(particles.resources, packed.shape)
+            graph.output(packed, boundary)
+            sequence = tensor.Sequence()
+            self.world.append_step(sequence, dt, loads=boundary.view, **options)
+            graph.stage(sequence)
+        graph.output(v, particles.velocities)
+        graph.output(x, particles.positions)
 
 
 @dataclass(frozen=True)

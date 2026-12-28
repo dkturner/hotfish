@@ -2823,6 +2823,159 @@ void main() { output_data.values[gl_GlobalInvocationID.x] = data.value; }
             for a, b in zip(actual, values):
                 self.assertAlmostEqual(a, b, places=5)
 
+    def test_particle_coupling(self):
+        device = self._compute_device()
+        model = physics.Model(gravity=(0, 0, 0))
+        model.add_rigid(physics.Sphere(.5), mass=1)
+        particles = physics.Particles(device, [(0, 0, .605)], mass=1, radius=.1,
+                                      velocities=[(0, 0, -1)], host_visible=True)
+        system = physics.ParticleCoupling(particles, model, host_visible=True)
+        graph = tensor.StreamGraph(device)
+        contacts = system.contacts(graph, .01)
+        loads = contacts.couple(10 * contacts.normal)
+        system.step(graph, tensor.Expr(0.), .01, loads=loads)
+        program = graph.compile()
+        for _ in range(2):
+            program.run(device)
+            x, v = [struct.unpack("=3f", t.view.buffer.get_data()) for t in (particles.positions, particles.velocities)]
+            rigid = struct.unpack("=13f", system.rigid.view.buffer.get_data())
+            self.assertAlmostEqual(x[2], .6, places=6)
+            self.assertAlmostEqual(v[2], -.45, places=6)
+            self.assertAlmostEqual(v[2] + rigid[9], -1., places=6)
+            self.assertAlmostEqual(rigid[2], .01*rigid[9], places=6)
+            system.reset()
+
+        # Run the same loads through the ordered forward World and read
+        # back live state after the opaque dispatch in the same graph.
+        particles.reset()
+        coupled = physics.ParticleCoupling(particles, model, solver=physics.AVBD())
+        graph = tensor.StreamGraph(device)
+        contacts = coupled.contacts(graph, .01)
+        coupled.step(graph, tensor.Expr(0.), .01, loads=contacts.couple(10 * contacts.normal))
+        speed = tensor.Tensor(device, (1,1,3), host_visible=True)
+        graph.output(coupled.state(graph).linear_velocity, speed)
+        seq = graph.compile()
+        for _ in range(2):
+            seq.run(device)
+            self.assertAlmostEqual(struct.unpack("=3f", speed.view.buffer.get_data())[2], -.55, places=5)
+            self.assertAlmostEqual(struct.unpack("=3f", particles.velocities.view.buffer.get_data())[2], -.45, places=5)
+            coupled.reset()
+
+    def test_world_graph_loads(self):
+        device = self._compute_device()
+        model = physics.Model(gravity=(0,0,0))
+        model.add_rigid(physics.Sphere(.5), mass_properties=physics.MassProperties(2, (1,1,1)))
+        world = model.compile(device, batch_size=2)
+        loads = tensor.Tensor(device, (2,1,6))
+        loads.view.buffer.set_data(0, array("f", [2,0,0, 0,1,0, -2,0,0, 0,-1,0]))
+        seq = tensor.Sequence()
+        world.append_step(seq, .01, loads=loads.view)
+        graph = tensor.StreamGraph(device)
+        graph.stage(seq)
+        state = world.graph_state(graph)
+        out = tensor.Tensor(device, (1,2,6), host_visible=True)
+        graph.output(tensor.concat([state.linear_velocity, state.angular_velocity], axis=2), out)
+        graph.compile().run(device)
+        for got, expected in zip(struct.unpack("=12f", out.view.buffer.get_data()),
+                                 (.01,0,0, 0,.01,0, -.01,0,0, 0,-.01,0)):
+            self.assertAlmostEqual(got, expected, places=5)
+        with self.assertRaises(ValueError):
+            world.step(.01, loads=out.view)
+
+    def test_particle_step_gradient(self):
+        device = self._compute_device()
+        model = physics.Model(gravity=(0, 0, 0))
+        model.add_rigid(physics.Sphere(.5), mass=1)
+        particles = physics.Particles(device, [(0, 0, .605)], mass=1, radius=.1,
+                                      velocities=[(0, 0, -1)], host_visible=True)
+        graph = tensor.StreamGraph(device)
+        _, _, state = physics.particle_step(model, model.initial_state(), graph.input(particles.positions),
+                                            graph.input(particles.velocities), tensor.Expr(0.), .01, mass=1, radius=.1)
+        out = tensor.Tensor(device, (1,1,3), host_visible=True)
+        graph.output(state.linear_velocity, out)
+        seed = tensor.Tensor(device, out.view.shape)
+        seed.view.buffer.set_data(0, array("f", [0,0,1]))
+        gradient = tensor.Tensor(device, (1,3), host_visible=True)
+        graph.compile_vjp([out], [particles.velocities], [seed], [gradient]).run(device)
+        self.assertAlmostEqual(struct.unpack("=3f", gradient.view.buffer.get_data())[2], .5, places=5)
+
+    def test_particle_boundary_response(self):
+        device = self._compute_device()
+        graph = tensor.StreamGraph(device)
+        model = physics.Model()
+        model.add_kinematic(physics.Plane())
+        def data(values):
+            t = tensor.Tensor(device, (1, 2, 3))
+            t.view.buffer.set_data(0, array("f", values))
+            return graph.input(t)
+        state = model.initial_state(2)._replace(linear_velocity=data([0,0,1, 0,0,0]))
+        x, v = data([0,0,.105, 0,0,.105]), data([2,0,-1, 2,0,-1])
+        hit = model.resolve_particles(state, x, v, .01, mass=1, radius=.1, friction=.25, restitution=.5)
+        out = tensor.Tensor(device, (1, 2, 6), host_visible=True)
+        graph.output(tensor.concat([hit.positions, hit.velocities], axis=2), out)
+        graph.compile().run(device)
+        for a, b in zip(struct.unpack("=12f", out.view.buffer.get_data()),
+                        (0,0,.11, 1.25,0,2, 0,0,.105, 2,0,-1)):
+            self.assertAlmostEqual(a, b, places=6)
+        for options in (dict(friction=-1), dict(restitution=1.5), dict(sweep_steps=0)):
+            with self.assertRaises(ValueError):
+                model.resolve_particles(state, x, v, .01, mass=1, **options)
+
+        # A particle crosses the entire slab in a single integration step.
+        model = physics.Model()
+        model.add_static(physics.Box((2, 2, .04)))
+        particles = physics.Particles(device, [(0,0,.3)], mass=1, radius=.1,
+                                      velocities=[(0,0,-60)], host_visible=True)
+        coupling = physics.ParticleCoupling(particles, model)
+        graph = tensor.StreamGraph(device)
+        coupling.step(graph, tensor.Expr(0.), .01, sweep_steps=4)
+        graph.compile().run(device)
+        self.assertAlmostEqual(struct.unpack("=3f", particles.positions.view.buffer.get_data())[2], .12, places=6)
+        self.assertEqual(struct.unpack("=3f", particles.velocities.view.buffer.get_data())[2], 0)
+
+    def test_rigid_sweep(self):
+        device = self._compute_device()
+        grid = geom.SignedDistanceField.from_mesh(geom.PolygonMesh.cuboid(1, 1, .04), .02, padding=.1)
+        for collider in (physics.SDFCollider(grid), physics.Box((1, 1, .04))):
+            model = physics.Model(gravity=(0,0,0))
+            model.add_static(collider)
+            body = model.add_rigid(physics.Sphere(.05), mass=1)
+            # Force the tree broad phase. Neither endpoint overlaps the wall.
+            for i in range(15):
+                model.add_static(physics.Sphere(.1), position=(3+i,0,0))
+            world = model.compile(device, physics.AVBD(continuous=True), contact_report=True)
+            world.set_rigid_state(body, physics.Pose((0,0,.4)), (0,0,-80))
+            world.step(.01)
+            self.assertEqual(len(world.contact_report()), 1)
+            pose = world.pose(body)
+            x, y, z = struct.unpack("=3f", pose.buffer.get_data(pose.offset, 12))
+            self.assertAlmostEqual(z, .07, places=4)
+            self.assertLess(hypot(x,y), 1e-5)
+
+    def test_rigid_contact_history(self):
+        device = self._compute_device()
+        model = physics.Model()
+        model.add_static(physics.Plane())
+        body = model.add_rigid(physics.Sphere(.5), mass=1, position=(0,0,.5))
+        for batch in (1, 2):
+            errors = []
+            for warm in (False, True):
+                world = model.compile(device, physics.AVBD(iterations=1, warm_start=warm), batch_size=batch)
+                def height():
+                    view = world.pose(body)
+                    return struct.unpack("=3f", view.buffer.get_data(view.offset, 12))[2]
+                world.step(.01)
+                initial = height()
+                world.step(.01)
+                errors.append(abs(height()-.5))
+                world.reset()
+                world.step(.01)
+                self.assertEqual(height(), initial)
+                world.set_rigid_state(body, physics.Pose((0,0,.5)))
+                world.step(.01)
+                self.assertEqual(height(), initial)
+            self.assertLess(errors[1], errors[0])
+
     def test_sdf_surface_sampling(self):
         # A hollow shell has two surfaces, and a separate solid in its cavity
         # contributes a third. No outer support direction reaches either inside one.
@@ -2873,6 +3026,10 @@ void main() { output_data.values[gl_GlobalInvocationID.x] = data.value; }
             world.step(.001)
             contacts = world.contact_report()
             self.assertGreater(len(contacts), 0)
+            reference = model.compile(device, physics.AVBD(broad_phase=False), contact_report=True)
+            reference.step(.001)
+            self.assertEqual([(c.point_a, c.point_b) for c in contacts],
+                             [(c.point_a, c.point_b) for c in reference.contact_report()])
             for c in contacts:
                 self.assertEqual({c.body_a, c.body_b}, {cup, plate})
                 x, y, z = c.point_a if c.body_a == cup else c.point_b

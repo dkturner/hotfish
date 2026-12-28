@@ -90,6 +90,9 @@ using Word = std::array<uint32_t, 4>;
 using Index = uint32_t;
 constexpr Index absent = std::numeric_limits<Index>::max();
 constexpr Index samplesPerPair = 8;
+// Matches the flags and history layout in physics.comp.
+constexpr Index probeTree = 4, continuous = 8, warmStart = 16, externalLoads = 32;
+constexpr Index historyWords = 1 + 4 * samplesPerPair;
 
 using detail::JointDefinition;
 using detail::JointFrame;
@@ -229,7 +232,7 @@ static_assert(sizeof(glm::vec4) == 16);
 
 class RepeatedStep {
 public:
-    std::array<ComputeBinding, 12> bindings;
+    std::array<ComputeBinding, 13> bindings;
     ComputePipeline* pipeline;
     std::array<ComputeBinding, 6> targetBindings{};
     std::array<Index, 6> targetParameters{};
@@ -294,6 +297,50 @@ void packVertexWaves(std::vector<Word>& vertices, const std::vector<std::vector<
         }
         vertices[2 * wave + 1][3] = end;
     }
+}
+
+// Each trilinear partial is a convex combination of parallel edge slopes.
+float gradientBound(const geom::SignedDistanceField& field) {
+    const auto [nx, ny, nz] = field.size();
+    const auto v = field.values();
+    glm::dvec3 slope(0);
+    for (Index z = 0; z < nz; ++z)
+        for (Index y = 0; y < ny; ++y)
+            for (Index x = 0; x < nx; ++x) {
+                const Index i = x + nx * (y + ny * z);
+                const auto difference = [&](Index stride) { return std::abs(double(v[i]) - v[i-stride]); };
+                if (x) slope.x = std::max(slope.x, difference(1));
+                if (y) slope.y = std::max(slope.y, difference(nx));
+                if (z) slope.z = std::max(slope.z, difference(nx*ny));
+            }
+    return std::max(1.f, float(glm::length(slope) / field.voxelSize()));
+}
+
+// Stackless, body-local tree. Each header stores a bounding box, the
+// subtree's word count and a leaf count. Leaves hold contiguous probes.
+void appendProbeTree(std::vector<Word>& words, std::span<Vec3> points) {
+    const auto start = indexOf(words.size());
+    auto lo = asGlm(points.front()), hi = lo;
+    for (const auto& p : points) {
+        lo = glm::min(lo, asGlm(p));
+        hi = glm::max(hi, asGlm(p));
+    }
+    words.push_back(pack(lo));
+    words.push_back(pack(hi));
+    if (points.size() <= 16) {
+        words[start+1][3] = indexOf(points.size());
+        for (const auto& p : points) words.push_back(pack(asGlm(p)));
+    } else {
+        const auto d = hi - lo;
+        const int axis = d.x >= d.y && d.x >= d.z ? 0 : (d.y >= d.z ? 1 : 2);
+        const auto middle = points.size() / 2;
+        std::nth_element(points.begin(), points.begin() + middle, points.end(), [axis](const auto& a, const auto& b) {
+            return a[axis] == b[axis] ? a < b : a[axis] < b[axis];
+        });
+        appendProbeTree(words, points.first(middle));
+        appendProbeTree(words, points.subspan(middle));
+    }
+    words[start][3] = indexOf(words.size() - start);
 }
 
 void appendSearchTree(std::vector<Word>& nodes, std::span<SearchLeaf> leaves) {
@@ -678,6 +725,14 @@ std::vector<Vec3> Model::deformableRestPositions() const {
     return result;
 }
 
+ParticleResponse Model::resolveParticles(const StateExpressions& state, const tensor::Expr& positions,
+    const tensor::Expr& velocities, float dt, float mass, float radius, float friction,
+    float restitution, uint32_t sweepSteps) const {
+    if (!state.rigid) throw std::invalid_argument("particle contacts require rigid bodies");
+    return detail::resolveParticles(impl->rigid, *state.rigid, positions, velocities, dt, mass,
+                                    radius, friction, restitution, sweepSteps);
+}
+
 ParticleContacts Model::particleContacts(const StateExpressions& state, const tensor::Expr& positions,
     float threshold, float radius) const {
     if (!state.rigid) throw std::invalid_argument("particle contacts require rigid bodies");
@@ -906,7 +961,11 @@ struct World::Impl {
         std::vector<Word> planes;
         std::vector<std::vector<Index>> incidence;
         std::vector<float> grid;
-        std::unordered_map<const geom::SignedDistanceField*, std::array<Index, 3>> grids;
+        struct PackedGrid {
+            Index offset, probes, words;
+            float gradient;
+        };
+        std::unordered_map<const geom::SignedDistanceField*, PackedGrid> grids;
         model.validateDeformables();
         const auto& topology = model.topology;
         soft = model.soft;
@@ -966,7 +1025,7 @@ struct World::Impl {
             rigids.push_back(pack(asGlm(body.mass.center), body.contact.friction));
             const Index firstSample = indexOf(samples.size());
             glm::vec3 lo(0), hi(0);
-            float margin = 0, spacing = 0;
+            float margin = 0, spacing = 0, bound = 1;
             Word dims{};
             Index type = 0, sampleOffset = firstSample, sampleCount = 0;
             if (const auto* box = std::get_if<Box>(&body.collider)) {
@@ -998,17 +1057,22 @@ struct World::Impl {
                 const auto origin = field.origin();
                 lo = {origin.x, origin.y, origin.z};
                 hi = lo + spacing * glm::vec3(nx - 1, ny - 1, nz - 1);
-                auto [it, fresh] = grids.try_emplace(&field, std::array{indexOf(grid.size()), firstSample, 0u});
+                auto [it, fresh] = grids.try_emplace(&field, PackedGrid{indexOf(grid.size()), firstSample, 0u, 1.f});
                 if (fresh) {
                     const auto values = field.values();
                     grid.insert(grid.end(), values.begin(), values.end());
-                    for (const auto& sample : sdf.surfaceSamples())
-                        samples.push_back(pack(asGlm(sample.point)));
-                    it->second[2] = indexOf(samples.size() - firstSample);
+                    std::vector<Vec3> probes;
+                    probes.reserve(sdf.surfaceSamples().size());
+                    for (const auto& sample : sdf.surfaceSamples()) probes.push_back(sample.point);
+                    if (!probes.empty()) appendProbeTree(samples, probes);
+                    it->second.words = indexOf(samples.size() - firstSample);
+                    if (settings.continuous || settings.broadPhase)
+                        it->second.gradient = gradientBound(field);
                 }
-                dims = {nx, ny, nz, it->second[0]};
-                sampleOffset = it->second[1];
-                sampleCount = it->second[2];
+                dims = {nx, ny, nz, it->second.offset};
+                sampleOffset = it->second.probes;
+                sampleCount = it->second.words;
+                bound = it->second.gradient;
             }
             if (type != 3)
                 sampleCount = indexOf(samples.size() - firstSample);
@@ -1016,7 +1080,7 @@ struct World::Impl {
             rigids.push_back(pack(hi, spacing));
             rigids.push_back(dims);
             rigids.push_back({type, Index(body.motion), sampleOffset, sampleCount});
-            rigids.push_back(pack(inertia[0][1], inertia[0][2], inertia[1][2], 0));
+            rigids.push_back(pack(inertia[0][1], inertia[0][2], inertia[1][2], bound));
             if (body.motion == Motion::kinematic)
                 kinematics.push_back(RigidBody(id));
             if (type == 2)
@@ -1055,8 +1119,11 @@ struct World::Impl {
         const auto estimate = std::max<uint64_t>(512, 16ull * bodyCount + 4ull * faceCount + attachmentCount);
         const auto requested = settings.contactCapacity ? uint64_t(settings.contactCapacity) : estimate;
         const auto capacity = Index(std::min(requested, uint64_t(worstContacts)));
+        // Per-body hash heads followed by a bounded pool of eight four-word
+        // contacts per body. State checkpointing includes the entire cache.
+        const uint64_t history = settings.warmStart ? uint64_t(historyWords) * bodyCount : 0;
         const auto stride = indexOf(std::max<std::size_t>(1, 3ull * vertexCount + 6ull * bodyCount +
-                                                         soft.size() + jointCount + model.motors));
+                                                         soft.size() + jointCount + model.motors + history));
         indexOf(std::size_t(stride) * batch);
         indexOf(std::size_t(vertexCount) * batch * 3);
         indexOf(std::size_t(bodyCount) * batch * 7);
@@ -1108,7 +1175,9 @@ struct World::Impl {
         const auto searchTable = indexOf(table.size());
         table.push_back({rigidNodes, searchNodes, planeTable, indexOf(planes.size())});
         append(trees);
-        const Index worldFlags = Index(hasMovableElasticVertex) | (Index(reportContacts) << 1);
+        const Index worldFlags = Index(hasMovableElasticVertex) | (Index(reportContacts) << 1) |
+                                 (settings.broadPhase ? probeTree : 0) | (settings.continuous ? continuous : 0) |
+                                 (settings.warmStart ? warmStart : 0);
         parameters = {{vertexCount, bodyCount, faceCount, 0}, {eo, fo, ro, so},
                       {ao, jo, attachmentCount, mo}, {batch, stride, 0, batch},
                       {settings.iterations, 0, indexOf(soft.size()), worldFlags},
@@ -1138,6 +1207,7 @@ struct World::Impl {
                            ComputeBinding{solverStats->view().region(), ComputeAccess::write}};
         // Unused optional inputs still need valid Vulkan descriptor bindings.
         solver.bindings[8] = {BufferRegion{solver.bindings[3].region.buffer, 0, sizeof(Word)}, ComputeAccess::read};
+        solver.bindings[12] = solver.bindings[8];
         if (!kinematics.empty()) {
             const auto k = indexOf(kinematics.size());
             solver.targetParameters = {indexOf(uint64_t(batch) * k), k, bodyCount, stride, 3 * vertexCount + 4, 6};
@@ -1251,6 +1321,11 @@ struct World::Impl {
             if (pc.joints[2] == 0) throw std::invalid_argument("motor commands require a world with motors");
             bind(result.bindings[8], *inputs.commands, {pc.batch[0], pc.joints[2]}, "motor commands");
             pc.joints[3] = 1;
+        }
+        if (inputs.loads) {
+            if (!pc.counts[1]) throw std::invalid_argument("external loads require rigid bodies");
+            bind(result.bindings[12], *inputs.loads, {pc.batch[0], pc.counts[1], 6}, "rigid loads");
+            pc.steps[3] |= externalLoads;
         }
         if (inputs.kinematicTargets) {
             if (kinematics.empty()) throw std::invalid_argument("kinematic targets require a world with kinematic bodies");
@@ -1390,9 +1465,18 @@ StateExpressions Model::stepState(const StateExpressions& state, const std::opti
 }
 
 StateBinding World::bindState(std::string_view prefix) const {
+    return bindStateImpl(prefix, nullptr);
+}
+
+StateExpressions World::graphState(tensor::StreamGraph& graph) const {
+    return bindStateImpl({}, &graph).state;
+}
+
+StateBinding World::bindStateImpl(std::string_view prefix, tensor::StreamGraph* graph) const {
     using namespace tensor;
     StateBinding binding;
     const auto bind = [&](const char* name, TensorView view) {
+        if (graph) return transpose(graph->input(view), 0, 1);
         auto expression = input(std::string(prefix) + name, view.shape());
         binding.inputs.push_back(expression);
         binding.views.push_back(std::move(view));
@@ -1437,6 +1521,22 @@ std::unique_ptr<World> Model::compile(ResourceGroup& resources, AVBD settings, u
 std::unique_ptr<World> Model::compileWithContactReport(ResourceGroup& resources, AVBD settings, uint32_t batchSize,
                                                        bool cudaShared) const {
     return std::unique_ptr<World>(new World(*impl, resources, settings, batchSize, cudaShared, true));
+}
+
+void World::appendStep(tensor::Sequence& sequence, float dt, uint32_t substeps, const StepInputs& inputs) {
+    std::lock_guard lock(impl->submissionMutex);
+    auto pc = impl->forStep(dt, substeps);
+    // Sequences capture raw buffer bindings. They cannot participate in the
+    // synchronous overflow retry or keep stale pointers after a resize.
+    if (pc.search[2]) {
+        impl->reserveContacts(impl->worstContacts);
+        pc = impl->forStep(dt, substeps);
+    }
+    const auto solver = impl->withInputs(pc, inputs, nullptr);
+    solver.advance(pc, [&](auto passes) {
+        for (const auto& pass : passes)
+            sequence.appendDispatch(*pass.pipeline, pass.bindings, pass.groups, pass.pushConstants);
+    });
 }
 
 void World::step(float dt, uint32_t substeps) {
@@ -1532,6 +1632,12 @@ void World::setRigidState(RigidBody body, Pose pose, Vec3 linear, Vec3 angular, 
     impl->device->waitIdle();
     region.buffer->setData(region.byteOffset, values.begin(), values.end());
     impl->state->setData(offset, velocities.begin(), velocities.end());
+    if (impl->parameters.steps[3] & warmStart) {
+        const auto bodies = impl->parameters.counts[1];
+        const auto first = (size_t(instance) + 1) * impl->parameters.batch[1] - size_t(historyWords) * bodies;
+        const std::vector<Word> empty(bodies);
+        impl->state->setData(first * sizeof(Word), empty.begin(), empty.end());
+    }
 }
 
 void World::setKinematicPose(RigidBody body, Pose pose, Vec3 linear, Vec3 angular, uint32_t instance) {

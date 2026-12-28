@@ -66,14 +66,22 @@ def interaction(pair, rho, velocity):
     return scale[:, :, None] * (pressure_force - drag)
 
 
-def bowl_contact(x, v):
-    # Slip along the wall, removing only the outward component on impact.
-    radius = 1 - .5*SPACING
-    distance = tensor.norm(x, axis=1)
-    normal = x / tensor.maximum(distance[:, None], 1e-8)
-    outward = tensor.maximum(tensor.sum(v * normal, axis=1), 0)
-    hit = distance[:, None] > radius
-    return tensor.where(hit, radius * normal, x), tensor.where(hit, v - outward[:, None] * normal, v)
+def glass_field():
+    """Open shell with the same inner radius, thickness and rim as the shader."""
+    from hotfish import geom
+
+    h = (OUTER - 1) / 2
+    extent = math.ceil((OUTER + H) / h) + 1
+    top = math.ceil((RIM + H) / h) + 1
+    axis = [i*h for i in range(-extent, extent+1)]
+    layers = axis[:extent+top+1]
+    values = array("f")
+    for z in layers:
+        for y in axis:
+            for x in axis:
+                r = math.hypot(x, y, z)
+                values.append(max(1-r, r-OUTER, z-RIM))
+    return geom.SignedDistanceField((axis[0],)*3, (len(axis), len(axis), len(layers)), h, values)
 
 
 def boundary_force(contact, rho, velocity):
@@ -82,11 +90,7 @@ def boundary_force(contact, rho, velocity):
     weight = (1 - t*t)**4
     gradient = (315 / (256*H)) * weight
     relative = velocity - contact.velocity
-    approach = tensor.maximum(0, -tensor.sum(relative * contact.normal, axis=2))
-    # Add a damped penalty for impacts where the pressure support is incomplete.
-    depth = tensor.maximum(0, -contact.gap)
-    impact = 16000 * depth + 180 * approach * tensor.minimum(1, depth / (.25*SPACING))
-    normal = 2 * pressure(rho) * gradient + impact
+    normal = 2 * pressure(rho) * gradient
     drag = (4*VISCOSITY / (H*H)) * weight
     return MASS * (normal[:, :, None] * contact.normal - drag[:, :, None] * relative)
 
@@ -95,7 +99,7 @@ DUCK_SCALE = 6
 
 
 class Duck:
-    def __init__(self, device):
+    def __init__(self, model):
         from hotfish import geom, pyscene
 
         scene = pyscene.Scene()
@@ -108,26 +112,7 @@ class Duck:
         props = physics.MassProperties.from_mesh(mesh, mass)
         cx, cy, cz = props.center
         props = physics.MassProperties(mass, props.inertia, (cx, cy, .5*cz), props.inertia_products)
-        self.model = physics.Model()
-        self.model.add_rigid(physics.SDFCollider(self.field), mass_properties=props, position=(0, 0, .36))
-        self.storage = tensor.Tensor(device, (1, 1, 13), host_visible=True)
-        self.reset()
-
-    def reset(self):
-        pose = self.model.rigid_rest_poses[0]
-        self.storage.view.buffer.set_data(0, array("f", [*pose.position, *pose.orientation] + [0]*6))
-
-    def state(self, graph):
-        packed = graph.input(self.storage)
-
-        def field(start, size):
-            return tensor.stack([packed[:, :, i] for i in range(start, start + size)])
-
-        return physics.RigidState(field(0, 3), field(3, 4), field(7, 3), field(10, 3))
-
-    def advance(self, graph, state, loads):
-        following = self.model.step_state(state, None, DT, forces=loads.forces, torques=loads.torques)
-        graph.output(tensor.concat(following, axis=2), self.storage)
+        self.body = model.add_rigid(physics.SDFCollider(self.field), mass_properties=props, position=(0, 0, .36))
 
 
 class Pool:
@@ -148,29 +133,25 @@ class Pool:
         # The index excludes self. Add W(0) explicitly and compensate at the glass.
         weights = neighbours.sum(poly6)
         rho = 315*MASS/(64*math.pi*H**3) * (1 + graph.input(weights))
-        x = graph.input(fluid.positions)
-        rho = rho + wall_density(1 - tensor.norm(x, axis=1))
-        self.duck = Duck(device) if duck else None
-        if self.duck:
-            state = self.duck.state(graph)
-            contact = self.duck.model.particle_contacts(state, x, H - fluid.radius, radius=fluid.radius)
-            rho = rho + tensor.sum(contact.active * wall_density(contact.distance), axis=0)
+        model = physics.Model()
+        # The renderer reads the first packed pose.
+        self.duck = Duck(model) if duck else None
+        self.glass = glass_field()
+        model.add_static(physics.SDFCollider(self.glass, sample_spacing=SPACING))
+        solver = physics.AVBD(continuous=True, warm_start=True)
+        self.system = physics.ParticleCoupling(fluid, model, solver=solver)
+        contact = self.system.contacts(graph, H - fluid.radius)
+        rho = rho + tensor.sum(contact.active * wall_density(contact.distance), axis=0)
         graph.output(rho, self.density)
         forces = neighbours.sum(interaction, self.density, fluid.velocities)
         gravity = tensor.stack([tensor.Expr(0.), tensor.Expr(0.), tensor.Expr(-9.81)])
         force = graph.input(forces) + MASS * gravity
-        if self.duck:
-            loads = contact.couple(boundary_force(contact, graph.input(self.density), graph.input(fluid.velocities)))
-            # Save the particle side before writing the new rigid pose.
-            force = force + graph.snapshot(loads.particles)
-            self.duck.advance(graph, state, loads)
-        fluid.integrate(graph, force, DT, project=bowl_contact)
+        loads = contact.couple(boundary_force(contact, graph.input(self.density), graph.input(fluid.velocities)))
+        self.system.step(graph, force, DT, loads=loads)
         self.step = graph.compile()
 
     def reset(self):
-        self.fluid.reset()
-        if self.duck:
-            self.duck.reset()
+        self.system.reset()
         self.density.view.buffer.set_data(0, array("f", [1]) * self.count)
 
 
@@ -189,10 +170,10 @@ CAMERA = struct.Struct("=5f")
 class DuckRays:
     """Build the Blender hierarchy once in the rigid body's local frame."""
 
-    def __init__(self, device, duck):
+    def __init__(self, device, duck, state):
         from hotfish import linalg, pyscene
 
-        self.pose = duck.storage
+        self.pose = state
         field = duck.field
         self.distance = tensor.Tensor(device, tuple(reversed(field.size)))
         self.distance.view.buffer.set_data(0, memoryview(field).cast("B"))
@@ -624,7 +605,7 @@ def camera_shader(field, flux, pixels=None, duck=None):
 
 class Bowl:
     def __init__(self, device, pool):
-        self.duck = DuckRays(device, pool.duck) if pool.duck else None
+        self.duck = DuckRays(device, pool.duck, pool.system.world.pose_tensor) if pool.duck else None
         self.yaw, self.pitch = (.96, .63) if self.duck else (.21, .465)
         self.diffraction = True
         total = tensor.Tensor(device, (GRID, GRID, GRID), dtype=int32)
@@ -671,16 +652,20 @@ def headless(args):
     elapsed = perf_counter() - start
     positions, velocities = (list(struct.iter_unpack("=3f", t.view.buffer.get_data()))
                              for t in (pool.fluid.positions, pool.fluid.velocities))
-    radius = 1 - .5 * SPACING
-    if not all(math.hypot(*x) <= radius + 1e-5 and all(map(math.isfinite, v))
-               for x, v in zip(positions, velocities)):
-        raise RuntimeError("non-finite state or particle outside bowl")
+    if not all(all(map(math.isfinite, (*x, *v))) for x, v in zip(positions, velocities)):
+        raise RuntimeError("non-finite particle state")
+    # Test against the actual glass so splashes can pass over the open rim.
+    if any(pool.glass.sample(x)[0] < pool.fluid.radius - .001 for x in positions):
+        raise RuntimeError("particle intersects the glass")
     center = tuple(sum(row[i] for row in positions) / pool.count for i in range(3))
     speed = max(math.hypot(*v) for v in velocities)
     print(f"{pool.count} particles, {frames * SUBSTEPS} steps, {1000*elapsed/frames:.2f} ms/frame")
     print(f"Centre of mass {center[0]:+.4f} {center[1]:+.4f} {center[2]:+.4f}, peak speed {speed:.4f}")
     if pool.duck:
-        state = struct.unpack("=13f", pool.duck.storage.view.buffer.get_data())
+        world = pool.system.world
+        velocity = world.rigid_velocity(pool.duck.body)
+        state = (struct.unpack_from("=7f", world.pose_tensor.view.buffer.get_data()) +
+                 struct.unpack("=3f4x3f", velocity.buffer.get_data(velocity.offset, 28)))
         if not all(map(math.isfinite, state)):
             raise RuntimeError("non-finite duck state")
         print(f"Duck origin {state[0]:+.4f} {state[1]:+.4f} {state[2]:+.4f}, vertical speed {state[9]:+.4f}")

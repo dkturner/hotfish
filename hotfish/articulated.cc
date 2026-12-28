@@ -80,6 +80,15 @@ Basis basis(const Expr& q) {
             materialize(xyz(2.f * (xz + wy), 2.f * (yz - wx), 1.f - 2.f * (xx + yy)))};
 }
 
+Expr advanceOrientation(const Expr& orientations, const Expr& spin, float dt) {
+    const auto imaginary = materialize(xyz(component(orientations, 0), component(orientations, 1), component(orientations, 2)));
+    const auto real = component(orientations, 3);
+    const auto derivative = materialize(expand(real) * spin + cross(spin, imaginary));
+    const auto dq = stack(std::array{component(derivative, 0), component(derivative, 1), component(derivative, 2), 0.f - dot(spin, imaginary)});
+    const auto updated = materialize(orientations + (.5f * dt) * dq);
+    return materialize(updated / expand(maximum(1e-8f, norm(updated, 2))));
+}
+
 Expr clip(const Expr& value, const Expr& lo, const Expr& hi) {
     return 0.f - maximum(0.f - hi, 0.f - maximum(lo, value));
 }
@@ -655,6 +664,70 @@ ParticleContacts particleContacts(std::span<const RigidDefinition> bodies, const
     return {concat(distances), concat(gaps), concat(masks), concat(normals), concat(points), concat(velocities), concat(arms)};
 }
 
+// Sweep in particle time order. Each split uses the same rigid velocities,
+// advancing the boundary transform and accumulating the equal opposite impulse.
+ParticleResponse resolveParticles(std::span<const RigidDefinition> bodies, const StateExpressions::Rigid& state,
+    const Expr& positions, const Expr& velocities, float dt, float mass, float radius,
+    float friction, float restitution, uint32_t sweepSteps) {
+    const auto& [origin, orientation, linear, angular] = state;
+    checkRigidState(bodies.size(), origin, orientation, linear, angular);
+    if (!(mass > 0 && dt > 0 && friction >= 0 && restitution >= 0 && restitution <= 1) ||
+        !std::isfinite(mass / dt) || !std::isfinite(dt) || !std::isfinite(friction) || !sweepSteps)
+        throw std::invalid_argument("expected positive finite mass, dt and sweep steps, nonnegative friction and restitution in [0,1]");
+    const auto& shape = positions.shape();
+    const auto batch = origin.shape()[1];
+    const bool packed = shape.size() == 2;
+    if (!(packed ? batch == 1 && shape[1] == 3 : shape.size() == 3 && shape[1] == batch && shape[2] == 3) ||
+        positions.dtype() != DType::float32 || velocities.dtype() != DType::float32 || velocities.shape() != shape)
+        throw std::invalid_argument("particle positions and velocities must match (particles, [batch,] 3)");
+    auto x = packed ? unsqueeze(positions, 1) : positions;
+    auto v = packed ? unsqueeze(velocities, 1) : velocities;
+    if (sweepSteps > 1) x = materialize(x - dt * v);
+    std::vector<Expr> forces(bodies.size(), Expr(0.f)), torques(forces);
+    for (uint32_t step = 0; step < sweepSteps; ++step) {
+        const float t = dt * (float(step + 1) / sweepSteps);
+        if (sweepSteps > 1) x = materialize(x + (dt / sweepSteps) * v);
+        for (uint32_t i = 0; i < bodies.size(); ++i) {
+            const auto& body = bodies[i];
+            const auto one = bodies.subspan(i, 1);
+            const auto row = [i](const Expr& e) { return unsqueeze(select(e, 0, i), 0); };
+            auto p = row(origin), q = row(orientation);
+            const auto speed = row(linear), spin = row(angular);
+            if (body.motion != Motion::stationary) {
+                const auto offset = constant({1, 1, 3}, body.mass.center);
+                const auto center = p + basis(q).transform(offset) + t * speed;
+                q = advanceOrientation(q, spin, t);
+                p = center - basis(q).transform(offset);
+            }
+            const auto hit = particleContacts(one, {p, q, speed, spin}, x, 0, radius);
+            const auto active = select(hit.active, 0, 0);
+            const auto n = select(hit.normal, 0, 0), arm = select(hit.arm, 0, 0);
+            const auto relative = materialize(v - select(hit.velocity, 0, 0));
+            const auto speedN = dot(relative, n);
+            auto impulse = active * (1.f + restitution) * maximum(0.f, 0.f - speedN);
+            if (body.motion == Motion::dynamic) {
+                // Share the response between simultaneous impacts. The sum
+                // bounds the largest eigenvalue of the rigid inverse mass
+                // projected onto the active contact normals.
+                const auto axis = basis(q).inverseTransform(cross(arm, n));
+                const auto inverse = 1.f / body.mass.mass + dot(axis, inertiaBasis(one, true).transform(axis));
+                impulse = impulse / (1.f + mass * sum(active * less(speedN, 0.f) * inverse, 0));
+            }
+            auto dv = expand(impulse) * n;
+            if (friction > 0) {
+                const auto slip = materialize(relative - expand(speedN) * n);
+                dv = dv - expand(minimum(1.f, friction * impulse / maximum(1e-8f, norm(slip, 2)))) * slip;
+            }
+            dv = materialize(dv);
+            x = materialize(x - expand(active * select(hit.gap, 0, 0)) * n);
+            v = materialize(v + dv);
+            forces[i] = forces[i] - (mass / dt) * unsqueeze(sum(dv, 0), 0);
+            torques[i] = torques[i] - (mass / dt) * unsqueeze(sum(cross(arm, dv), 0), 0);
+        }
+    }
+    return {packed ? select(x, 1, 0) : x, packed ? select(v, 1, 0) : v, concat(forces), concat(torques)};
+}
+
 StepResult step(std::span<const RigidDefinition> bodies, std::span<const JointDefinition> joints,
     std::span<const BodyPair> exclusions, uint32_t motors, Vec3 gravity, const Expr& positions, const Expr& orientations, const Expr& linearVelocity,
     const Expr& angularVelocity, const std::optional<Expr>& actions, float dt, RigidContactSettings contact,
@@ -729,13 +802,7 @@ StepResult step(std::span<const RigidDefinition> bodies, std::span<const JointDe
     const auto localTorque = rotation.inverseTransform(torque) - cross(localSpin, momentum);
     const auto nextAngular = materialize(angularVelocity + dt * dynamic * rotation.transform(inertiaBasis(bodies, true).transform(localTorque)));
 
-    const auto imaginary = materialize(xyz(component(orientations, 0), component(orientations, 1), component(orientations, 2)));
-    const auto real = component(orientations, 3);
-    const auto spin = materialize(dynamic * nextAngular);
-    const auto derivative = materialize(expand(real) * spin + cross(spin, imaginary));
-    const auto dq = stack(std::array{component(derivative, 0), component(derivative, 1), component(derivative, 2), 0.f - dot(spin, imaginary)});
-    const auto updated = materialize(orientations + (.5f * dt) * dq);
-    const auto nextRotation = materialize(updated / expand(maximum(1e-8f, norm(updated, 2))));
+    const auto nextRotation = advanceOrientation(orientations, materialize(dynamic * nextAngular), dt);
     const auto nextOrigin = positions + dynamic * (dt * nextLinear + rotation.transform(localCenters) -
                                                    basis(nextRotation).transform(localCenters));
     return {{nextOrigin, orientations + dynamic * (nextRotation - orientations), nextLinear, nextAngular}, nextSoft};

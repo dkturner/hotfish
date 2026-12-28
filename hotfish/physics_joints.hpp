@@ -62,6 +62,9 @@ struct StepResult {
     std::array<tensor::Expr, 2> deformable;
 };
 
+ParticleResponse resolveParticles(std::span<const RigidDefinition> bodies, const StateExpressions::Rigid& state,
+    const tensor::Expr& positions, const tensor::Expr& velocities, float dt, float mass, float radius,
+    float friction, float restitution, uint32_t sweepSteps);
 ParticleContacts particleContacts(std::span<const RigidDefinition> bodies, const StateExpressions::Rigid& state,
     const tensor::Expr& positions, float threshold, float radius);
 

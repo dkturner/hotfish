@@ -68,6 +68,7 @@ void bindPhysics(py::module_& root) {
         declare("CoupledState", "origin orientation linear_velocity angular_velocity deformable_position deformable_velocity"),
         declare("StateBinding", "state inputs views")
     };
+    const auto response = declare("ParticleResponse", "positions velocities forces torques");
     const auto loads = declare("ParticleLoads", "particles forces torques");
     py::class_<ParticleContacts>(module, "ParticleContacts", "One row of particle queries per rigid body.")
         .def_readonly("distance", &ParticleContacts::distance)
@@ -131,8 +132,11 @@ void bindPhysics(py::module_& root) {
                "St. Venant–Kirchhoff energy density from packed Green strain.",
                "strain"_a, "young_modulus"_a, "poisson_ratio"_a, "plane_stress"_a = false);
     py::class_<AVBD>(module, "AVBD", "Augmented vertex block descent solver settings.")
-        .def(py::init<uint32_t, uint32_t, bool>(), "iterations"_a = AVBD{}.iterations, py::kw_only(),
-             "contact_capacity"_a = AVBD{}.contactCapacity, "broad_phase"_a = AVBD{}.broadPhase)
+        .def(py::init<uint32_t, uint32_t, bool, bool, bool>(), "iterations"_a = AVBD{}.iterations, py::kw_only(),
+             "contact_capacity"_a = AVBD{}.contactCapacity, "broad_phase"_a = AVBD{}.broadPhase,
+             "continuous"_a = false, "warm_start"_a = false)
+        .def_readonly("continuous", &AVBD::continuous)
+        .def_readonly("warm_start", &AVBD::warmStart)
         .def_readonly("iterations", &AVBD::iterations)
         .def_readonly("contact_capacity", &AVBD::contactCapacity)
         .def_readonly("broad_phase", &AVBD::broadPhase);
@@ -197,19 +201,35 @@ void bindPhysics(py::module_& root) {
 
     py::class_<World>(module, "World", "Batched Vulkan physics state and solver.")
         .def("step", [](World& world, float dt, uint32_t substeps, const std::optional<tensor::TensorView>& commands,
-                        const std::optional<KinematicTargets>& targets) {
-            world.stepWithInputs(dt, substeps, StepInputs{commands, targets});
-        }, "dt"_a, "substeps"_a = 1, "commands"_a = py::none(), py::kw_only(), "kinematic_targets"_a = py::none(),
+                        const std::optional<KinematicTargets>& targets, const std::optional<tensor::TensorView>& loads) {
+            world.stepWithInputs(dt, substeps, StepInputs{commands, targets, loads});
+        }, "dt"_a, "substeps"_a = 1, "commands"_a = py::none(), py::kw_only(),
+           "kinematic_targets"_a = py::none(), "loads"_a = py::none(),
            py::call_guard<py::gil_scoped_release>())
         .def("submit", [](World& world, float dt, uint32_t substeps, const std::optional<tensor::TensorView>& commands,
-                          const std::optional<KinematicTargets>& targets) {
-            return world.submitWithInputs(dt, substeps, StepInputs{commands, targets});
-        }, "dt"_a, "substeps"_a = 1, "commands"_a = py::none(), py::kw_only(), "kinematic_targets"_a = py::none(),
+                          const std::optional<KinematicTargets>& targets, const std::optional<tensor::TensorView>& loads) {
+            return world.submitWithInputs(dt, substeps, StepInputs{commands, targets, loads});
+        }, "dt"_a, "substeps"_a = 1, "commands"_a = py::none(), py::kw_only(),
+           "kinematic_targets"_a = py::none(), "loads"_a = py::none(),
            py::keep_alive<0, 1>(), py::call_guard<py::gil_scoped_release>())
         .def("record", [](World& world, PythonDrawContext& frame, float dt, uint32_t substeps,
-                          const std::optional<tensor::TensorView>& commands, const std::optional<KinematicTargets>& targets) {
-            world.recordWithInputs(frame.get(), dt, substeps, StepInputs{commands, targets});
-        }, "frame"_a, "dt"_a, "substeps"_a = 1, "commands"_a = py::none(), py::kw_only(), "kinematic_targets"_a = py::none())
+                          const std::optional<tensor::TensorView>& commands, const std::optional<KinematicTargets>& targets,
+                          const std::optional<tensor::TensorView>& loads) {
+            world.recordWithInputs(frame.get(), dt, substeps, StepInputs{commands, targets, loads});
+        }, "frame"_a, "dt"_a, "substeps"_a = 1, "commands"_a = py::none(), py::kw_only(),
+           "kinematic_targets"_a = py::none(), "loads"_a = py::none())
+        .def("graph_state", [states](const World& world, tensor::StreamGraph& graph) {
+            return states.pack(world.graphState(graph));
+        }, "Bind the live world in a stream graph.", "graph"_a, py::keep_alive<2, 1>())
+        .def("append_step", [](World& world, tensor::Sequence& sequence, float dt, uint32_t substeps,
+                               const std::optional<tensor::TensorView>& commands,
+                               const std::optional<KinematicTargets>& targets,
+                               const std::optional<tensor::TensorView>& loads) {
+            world.appendStep(sequence, dt, substeps, StepInputs{commands, targets, loads});
+        }, "Append a forward step, reserving maximum contact capacity.",
+           "sequence"_a, "dt"_a, "substeps"_a = 1, py::kw_only(), "commands"_a = py::none(),
+           "kinematic_targets"_a = py::none(), "loads"_a = py::none(),
+           py::keep_alive<2, 1>(), py::keep_alive<2, 5>(), py::keep_alive<2, 6>(), py::keep_alive<2, 7>())
         .def_property_readonly("kinematic_bodies", [](const World& world) {
             const auto bodies = world.kinematicBodies();
             return std::vector<RigidBody>(bodies.begin(), bodies.end());
@@ -289,6 +309,14 @@ void bindPhysics(py::module_& root) {
         .def("initial_state", [states](const Model& model, uint32_t batch) {
             return states.pack(model.initialState(batch));
         }, "Named constant expressions for rest positions, orientations and zero velocities.", "batch_size"_a = 1)
+        .def("resolve_particles", [response](const Model& model, const std::vector<tensor::Expr>& state,
+                                     const tensor::Expr& x, const tensor::Expr& v, float dt, float mass,
+                                     float radius, float friction, float restitution, uint32_t steps) {
+            const auto r = model.resolveParticles(unpackState(state), x, v, dt, mass, radius, friction, restitution, steps);
+            return response(r.positions, r.velocities, r.forces, r.torques);
+        }, "Project proposed particle states and return rigid reaction forces and torques.",
+           "state"_a, "positions"_a, "velocities"_a, "dt"_a, py::kw_only(), "mass"_a,
+           "radius"_a = 0.f, "friction"_a = 0.f, "restitution"_a = 0.f, "sweep_steps"_a = 1)
         .def("particle_contacts", [](const Model& model, const std::vector<tensor::Expr>& state,
                                      const tensor::Expr& positions, float threshold, float radius) {
             return model.particleContacts(unpackState(state), positions, threshold, radius);

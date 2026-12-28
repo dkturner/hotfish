@@ -110,9 +110,46 @@ surface probes sample the field directly and do not use this setting.
 
 Choose a voxel size that resolves the geometry and a probe spacing small
 enough to hit the narrowest expected contact patch. Finer sampling cannot
-recover features missing from the grid. These are discrete contacts.
+recover features missing from the grid. The default contacts are discrete.
 Use substeps to keep movement, including rotation at the surface, small
 relative to the thinnest wall.
+
+The forward world builds one body-local bounding volume hierarchy over
+each collider's probes. It skips entire subtrees outside the other
+collider's bounds. For a grid target it also bounds the change in the
+interpolated distance using the maximum grid slopes. This can reject
+probes inside a hollow object, far from its walls. The functional solver
+keeps the full fixed set for differentiation.
+
+Swept rigid contacts and warm starting
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+.. code-block:: python
+
+   solver = physics.AVBD(continuous=True, warm_start=True)
+   world = model.compile(device, solver=solver)
+
+Both options default to false. With `continuous=True`, the broad phase
+includes motion during each substep. The narrow phase sweeps a sphere's
+centre with its radius, or each box or SDF probe, against the other
+collider. It advances along the segment in the target's local frame and
+keeps the first impact manifold. The block solver enforces these contacts
+at the predicted pose. It does not split the rigid timestep at impact.
+
+The sweep approximates rotating paths by chords. It uses up to 96
+advances per segment and falls back to an endpoint test if convergence
+fails. Use positive SDF padding larger than the incoming sphere radius
+plus the pair margin. Narrow features between probes, grazing contacts
+and fast rotation can still require smaller substeps. Deformable contacts
+and functional rigid steps use discrete tests.
+
+With `warm_start=True`, the solver matches rigid witnesses by body pair,
+local anchors and normal alignment. A match seeds the new contact with
+a damped, bounded estimate of the previous normal and friction forces.
+The cache holds up to eight records per body pooled across each environment.
+Unmatched contacts start cold. Reset and explicit pose edits invalidate
+the affected environment's history. Rollback restores the cache with the
+rest of the state.
 
 Kinematic targets
 ~~~~~~~~~~~~~~~~~
@@ -190,7 +227,7 @@ For larger scenes, the GPU refits bounding-volume hierarchies to predicted
 body poses and deformed surface triangles each substep. Bounds include
 the collision margins. Infinite planes use a separate half-space query.
 Small scenes use a direct pair scan. `AVBD(broad_phase=False)` selects the
-direct scan for comparison. Both paths use the same narrow-phase tests.
+direct scan for comparison, disabling both pair and probe culling.
 
 Contact storage and overflow
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -753,12 +790,82 @@ within a fixed active set. Threshold crossings, feature changes and SDF
 cell boundaries can change the derivative. Use the active mask explicitly
 for other sums such as the boundary contribution to SPH density.
 
+Particle response and coupled stepping
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+`ParticleCoupling` advances a packed particle set and one rigid model in
+the same graph. Supply the particle force in newtons, including any
+particle gravity. A custom interaction can contribute both particle
+forces and opposite rigid loads through `contacts.couple()`.
+
+.. code-block:: python
+
+   model = physics.Model()
+   model.add_static(physics.Plane())
+   model.add_rigid(physics.Sphere(.1), mass=.1, position=(0, 0, .25))
+   points = physics.Particles(device, [(0, 0, .37)], mass=.001, radius=.01)
+   system = physics.ParticleCoupling(points, model, solver=physics.AVBD(
+       continuous=True, warm_start=True))
+   graph = tensor.StreamGraph(device)
+   hits = system.contacts(graph, threshold=.02)
+   repulsion = 2 * tensor.maximum(0, .02 - hits.gap)
+   loads = hits.couple(repulsion[:, :, None] * hits.normal)
+   gravity = tensor.stack([tensor.Expr(0.), tensor.Expr(0.), tensor.Expr(-9.81)])
+   system.step(graph, points.mass * gravity, 1/480, loads=loads, friction=.2)
+   sequence = graph.compile()
+   sequence.run(device, 8)
+
+The step adds `loads.particles` once, integrates velocity, projects the
+proposed positions and resolves approaching velocity relative to each
+moving surface. The impulse includes normal restitution in [0, 1] and
+Coulomb friction. Both coefficients default to zero. Simultaneous impacts
+on a dynamic body share a conservative estimate of its inverse mass and
+rotational response. Position correction alone adds no impulse. The
+rigid solver receives the opposite impulses as average forces and torques
+alongside the custom loads. The graph captures the particle results
+before updating the rigid state. `system.reset()` restores both sides.
+
+For thin obstacles set `sweep_steps` to a positive integer. This divides
+particle drift into that many collision checks, in body order, using
+constant rigid velocities. It unrolls the checks into the tensor program.
+The default is one endpoint check. Choose a step short enough to resolve
+the wall at the highest relative speed. The rigid `continuous` flag only
+controls rigid pairs.
+
+With a supplied AVBD solver, `system.world` holds the live forward state.
+Omit `solver` for differentiable penalty contacts and packed rigid storage
+in `system.rigid`. Use `system.state(graph)` to read either layout as a
+`RigidState`. For functional rollouts, `physics.particle_step(model, state,
+x, v, force, dt, mass=..., radius=...)` returns corrected positions,
+velocities and the following model state. It accepts batched inputs.
+`model.resolve_particles(state, proposed_x, proposed_v, dt, mass=...)`
+exposes the projection separately and returns positions, velocities,
+forces and torques. The proposed position is the end of a semi-implicit
+drift. Gradients are local to the selected contacts and friction regime.
+
+Forward worlds in tensor graphs
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+`world.graph_state(graph)` binds live state. Use `graph.snapshot()` to
+retain old values across a step. Build a `tensor.Sequence()`, call
+`world.append_step(sequence, dt, loads=loads.view)`, then insert it with
+`graph.stage(sequence)`. This forward stage reserves maximum contact
+capacity so the captured buffers stay valid and the rigid step cannot
+roll back independently of the particle writes. Keep the world and inputs
+alive through execution. Use the functional path for reverse mode.
+
+`loads` is also an optional keyword on `step`, `submit` and `record`.
+Supply packed float32 `(batch, bodies, 6)` rows containing world-space XYZ
+force and torque about the centre of mass. The loads apply for every
+substep of that call. Static and prescribed bodies ignore them.
+
 Run `python samples/sph_bowl.py --duck` to watch the moving boundary
 interact with SPH. The sample bakes the closed body mesh from `duck.blend`
-into a local SDF. Pressure, viscous drag and damped impacts act on both
-the water and the toy. All the decorative meshes follow the same rigid
-pose for rendering. Direct contact between the toy and the glass is
-still omitted. To capture a frame without a window, run
+into a local SDF. Pressure, viscous drag and collision impulses
+act on both the water and the toy. One static open-shell SDF supplies
+water proximity queries, particle collision response and direct rigid
+contact with the duck. All decorative meshes follow the same pose.
+To capture a frame without a window, run
 `python samples/sph_bowl.py --duck --headless --frames 120 --output duck.ppm`.
 Omit `--output` to time just the solver.
 

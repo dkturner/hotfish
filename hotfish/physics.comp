@@ -33,6 +33,7 @@ layout(std430, binding = 8) readonly buffer MotorCommands { float values[]; } mo
 layout(std430, binding = 9) WORLD_STORAGE buffer CollisionScratch { uint words[]; } collisionScratch;
 layout(std430, binding = 10) buffer CollisionStats { uvec4 values[]; } collisionStats;
 layout(std430, binding = 11) writeonly buffer SolverStats { uvec2 values[]; } solverStats;
+layout(std430, binding = 12) readonly buffer RigidLoads { float values[]; } rigidLoads;
 layout(push_constant) uniform Parameters {
     uvec4 counts; // Vertices, rigid bodies, faces, contact capacity.
     uvec4 offsets; // Elements, faces, rigid definitions, rigid surface samples.
@@ -48,6 +49,7 @@ layout(push_constant) uniform Parameters {
 
 const uint NONE = 0xffffffffu;
 const uint MOVABLE_ELASTIC = 1u, REPORT_CONTACTS = 2u;
+const uint PROBE_TREE = 4u, CONTINUOUS = 8u, WARM_START = 16u, EXTERNAL_LOADS = 32u;
 const uint BOX = 0u, SPHERE = 1u, PLANE = 2u, SDF = 3u;
 const uint DYNAMIC = 0u, STATIC = 1u, KINEMATIC = 2u;
 const uint HINGE = 1u, SLIDER = 2u;
@@ -282,6 +284,14 @@ void predictRigid(uint i) {
         if (pc.joints.y != 0) {
             v += h * modelFloat(b).w * state.values[s+2u].xyz;
             w += h * worldMatrix(q,invI) * state.values[s+3u].xyz;
+            state.values[s+5u] = vec4(w,0);
+        }
+        if ((pc.steps.w & EXTERNAL_LOADS) != 0) {
+            uint j = 6u*(env*pc.counts.y+i);
+            vec3 force = vec3(rigidLoads.values[j],rigidLoads.values[j+1u],rigidLoads.values[j+2u]);
+            vec3 torque = vec3(rigidLoads.values[j+3u],rigidLoads.values[j+4u],rigidLoads.values[j+5u]);
+            v += h * modelFloat(b).w * force;
+            w += h * worldMatrix(q,invI) * torque;
             state.values[s+5u] = vec4(w,0);
         }
         vec3 angularMomentum = worldMatrix(q, inverse(invI)) * w;
@@ -528,37 +538,139 @@ void keepRigidContact(Contact candidate, vec3 midpoint, float depth, uint start,
     }
 }
 
-void rigidProbes(uint a, uint b, uint start, inout vec4 witnesses[8]) {
+// Transform a material point into the target frame at either end of the substep.
+vec3 previousLocal(uint a, vec3 local, uint b) {
+    uint s = bodyState(b);
+    vec3 previous = endpoint(rigidID(a),vec4(local,0),true);
+    return modelFloat(bodyBase(b)+3u).xyz + rotate(conjugate(state.values[s+1u]),previous-state.values[s].xyz);
+}
+
+// Cull a sphere enclosing an entire probe subtree. Linear interpolation
+// between the two local endpoints stays inside this swept bound.
+bool probeOverlap(uint a, uint b, vec3 lo, vec3 hi, float margin) {
+    vec3 local = (lo+hi)*0.5;
+    vec3 p = localPoint(b,worldPoint(a,local));
+    vec3 q = (pc.steps.w & CONTINUOUS) != 0 ? previousLocal(a,local,b) : p;
+    float r = length(hi-lo)*0.5 + margin + 2e-6*(1+length(p)+length(q)+length(local));
+    uint base = bodyBase(b);
+    if (model.words[base+7u].x == PLANE) return min(p.z,q.z) <= r;
+    vec3 lower = modelFloat(base+4u).xyz, upper = modelFloat(base+5u).xyz;
+    if (any(lessThan(max(p,q)+r,lower)) || any(greaterThan(min(p,q)-r,upper))) return false;
+    if (model.words[base+7u].x == SDF) {
+        // Inside a hollow shape, grid bounds alone rarely reject a node.
+        // Clamp the midpoint into the grid (a nonexpansive projection)
+        // and bound the distance change over the swept subtree.
+        vec3 mid = clamp(0.5*(p+q),lower,upper);
+        float reach = r + 0.5*length(p-q);
+        return distanceAt(b,mid).x <= reach*modelFloat(base+8u).w;
+    }
+    return true;
+}
+
+// Conservative advancement of a point or sphere along a target-local
+// segment. Clip to the padded grid first so both endpoints can be outside.
+bool sweepRigid(uint b, vec3 from, vec3 to, float radius, out vec3 witness, out vec3 normal, out float time) {
+    uint base = bodyBase(b), type = model.words[base+7u].x;
+    vec3 delta = to-from;
+    float travel = length(delta);
+    if (travel < 1e-7 || type == PLANE) return false;
+    vec3 lo = modelFloat(base+4u).xyz, hi = modelFloat(base+5u).xyz;
+    float inflate = type == SDF ? 0 : radius;
+    float entry = 0, exitTime = 1;
+    for (int axis = 0; axis < 3; ++axis) {
+        if (abs(delta[axis]) < 1e-12) {
+            if (from[axis] < lo[axis]-inflate || from[axis] > hi[axis]+inflate) return false;
+        } else {
+            float t0 = (lo[axis]-inflate-from[axis])/delta[axis];
+            float t1 = (hi[axis]+inflate-from[axis])/delta[axis];
+            entry = max(entry,min(t0,t1));
+            exitTime = min(exitTime,max(t0,t1));
+        }
+    }
+    if (entry > exitTime) return false;
+    float bound = travel * modelFloat(base+8u).w;
+    for (int i = 0; i < 96 && entry <= exitTime; ++i) {
+        vec3 p = clamp(from + entry*delta,lo-inflate,hi+inflate);
+        vec4 sampleValue = distanceAt(b,p);
+        float gap = sampleValue.x-radius;
+        if (gap <= 1e-6) {
+            if (dot(delta,sampleValue.yzw) >= 0 || dot(sampleValue.yzw,sampleValue.yzw) < 1e-12)
+                return false;
+            normal = normalize(sampleValue.yzw);
+            witness = p - sampleValue.x*normal;
+            time = entry;
+            return true;
+        }
+        entry += gap/bound;
+    }
+    return false;
+}
+
+void rigidProbes(uint a, uint b, uint start, inout vec4 witnesses[8], inout float firstImpact) {
     uvec4 shape = model.words[bodyBase(a)+7u];
     if (shape.x == PLANE) return;
     bool spread = shape.x == SDF || model.words[bodyBase(b)+7u].x == SDF;
     float margin = max(shapeMargin(a),shapeMargin(b));
     float friction = pairFriction(shapeFriction(a),shapeFriction(b));
-    if (shape.x == SPHERE) {
-        vec3 centerLocal = localPoint(b,origin(a));
-        vec4 query = distanceAt(b,centerLocal);
-        float radius = modelFloat(bodyBase(a)+5u).x;
-        if (query.x < noDistance*0.5 && dot(query.yzw,query.yzw) > 1e-12) {
-            float gap = query.x-radius;
-            if (gap <= margin) {
-                vec3 normal = normalize(query.yzw);
-                vec3 n = rotate(orientation(b),normal);
-                vec3 point = origin(a)-radius*n;
-                Contact c = makeContact(COLLISION,rigidID(a),localPoint(a,point),rigidID(b),centerLocal-query.x*normal,
-                                        n,margin,friction);
-                keepRigidContact(c,point-0.5*gap*n,gap,start,witnesses,spread);
+    bool centerProbe = shape.x == SPHERE;
+    uint i = pc.offsets.w+shape.z, end = i+shape.w, leafEnd = i;
+    while (centerProbe || i < end) {
+        if (shape.x == SDF && i == leafEnd) {
+            uvec4 header = model.words[i];
+            if ((pc.steps.w & PROBE_TREE) != 0 &&
+                !probeOverlap(a,b,uintBitsToFloat(header.xyz),modelFloat(i+1u).xyz,margin)) {
+                i += header.w;
+                leafEnd = i;
+                continue;
             }
-            return;
+            leafEnd = i+2u+model.words[i+1u].w;
+            i += 2u;
+            if (i == leafEnd) continue;
         }
-    }
-    for (uint i = 0; i < shape.w; ++i) {
-        vec3 local = modelFloat(pc.offsets.w+shape.z+i).xyz, point = worldPoint(a,local);
-        vec3 p = localPoint(b,point);
-        vec4 query = distanceAt(b,p);
-        if (query.x > margin || dot(query.yzw,query.yzw) < 1e-12) continue;
-        vec3 normal = normalize(query.yzw), n = rotate(orientation(b),normal);
-        Contact c = makeContact(COLLISION,rigidID(a),local,rigidID(b),p-query.x*normal,n,margin,friction);
-        keepRigidContact(c,point-0.5*query.x*n,query.x,start,witnesses,spread);
+        vec3 local = vec3(0);
+        float radius = 0;
+        if (centerProbe) radius = modelFloat(bodyBase(a)+5u).x;
+        else local = modelFloat(i++).xyz;
+        vec3 point = worldPoint(a,local), p = localPoint(b,point);
+        vec3 target, normal;
+        bool swept = false;
+        float time = 1;
+        if ((pc.steps.w & CONTINUOUS) != 0) {
+            swept = sweepRigid(b,previousLocal(a,local,b),p,radius+margin,target,normal,time);
+            if (!swept) time = 1;
+        }
+        if (!swept) {
+            vec4 query = distanceAt(b,p);
+            if (query.x >= noDistance*0.5 || dot(query.yzw,query.yzw) < 1e-12) {
+                centerProbe = false;
+                continue;
+            }
+            if (query.x-radius > margin) {
+                if (centerProbe) return;
+                continue;
+            }
+            normal = normalize(query.yzw);
+            target = p-query.x*normal;
+        }
+        // Later crossings (including the far side of a thin shell) must
+        // never displace or oppose the first impact manifold.
+        if (time > firstImpact + 1e-5) {
+            if (centerProbe) return;
+            continue;
+        }
+        if (time < firstImpact - 1e-5) {
+            firstImpact = time;
+            contactCount = start;
+        }
+        vec3 n = rotate(orientation(b),normal);
+        if (centerProbe) {
+            point -= radius*n;
+            local = localPoint(a,point);
+        }
+        float gap = dot(p-target,normal)-radius;
+        Contact c = makeContact(COLLISION,rigidID(a),local,rigidID(b),target,n,margin,friction);
+        keepRigidContact(c,point-0.5*gap*n,gap,start,witnesses,spread);
+        if (centerProbe) return;
     }
 }
 
@@ -568,9 +680,15 @@ void rigidPair(uint a, uint b) {
     candidateCount += uint(candidateCount != NONE);
     uint start = contactCount;
     vec4 witnesses[8];
-    rigidProbes(a,b,start,witnesses);
-    if (model.words[bodyBase(a)+7u].x != SPHERE || model.words[bodyBase(b)+7u].x != SPHERE)
-        rigidProbes(b,a,start,witnesses);
+    float firstImpact = 1;
+    // A swept sphere gives a single radius-aware witness. Prefer it to
+    // many nearly coincident hits from individual probes on the other body.
+    bool swap = (pc.steps.w & CONTINUOUS) != 0 && model.words[bodyBase(b)+7u].x == SPHERE;
+    uint source = swap ? b : a, target = swap ? a : b;
+    rigidProbes(source,target,start,witnesses,firstImpact);
+    if (model.words[bodyBase(source)+7u].x == SPHERE &&
+        (firstImpact < 1 || model.words[bodyBase(target)+7u].x == SPHERE)) return;
+    rigidProbes(target,source,start,witnesses,firstImpact);
 }
 
 struct Bounds { vec3 lo, hi; };
@@ -595,6 +713,11 @@ Bounds rigidBounds(uint body) {
     vec3 size = model.words[b+7u].x == SPHERE ? halfSize : abs(rotate(q,vec3(halfSize.x,0,0))) +
                 abs(rotate(q,vec3(0,halfSize.y,0))) + abs(rotate(q,vec3(0,0,halfSize.z)));
     float error = (16.0 * 1.1920929e-7) * max(maxMagnitude(origin(body)),max(maxMagnitude(lo),maxMagnitude(hi)));
+    if ((pc.steps.w & CONTINUOUS) != 0) {
+        vec3 previous = endpoint(rigidID(body),vec4(0.5*(lo+hi),0),true);
+        float r = length(halfSize) + error;
+        return padded(min(center,previous)-r,max(center,previous)+r);
+    }
     return padded(center-size-vec3(error),center+size+vec3(error));
 }
 
@@ -964,6 +1087,73 @@ void measureContacts() {
     }
 }
 
+// Contact history is part of the environment state, including checkpoints.
+// One hash head per body and up to eight records per body, shared by all
+// pairs. Cache exhaustion loses warm starts only, never actual constraints.
+uint historyBase() { return motorState(pc.joints.z); }
+void clearHistory() {
+    for (uint i = 0; i < pc.counts.y; ++i) state.values[historyBase()+i] = vec4(0);
+}
+
+uint historyHead(uint a, uint b) {
+    return historyBase() + ((a*73856093u) ^ (b*19349663u)) % pc.counts.y;
+}
+
+void saveHistory() {
+    clearHistory();
+    uint next = historyBase()+pc.counts.y;
+    for (uint i = 0; i < contactCount && next+3u < scratchBase+pc.batch.y; ++i) {
+        Contact c = contacts.values[contactBase+i];
+        if (c.kind != COLLISION || !rigidEndpoint(c.a) || !rigidEndpoint(c.b)) continue;
+        if (dot(c.multiplier.xyz,c.plane.xyz) <= 0) continue;
+        bool flip = c.a.x > c.b.x;
+        uint a = min(c.a.x,c.b.x), b = max(c.a.x,c.b.x), head = historyHead(a,b);
+        float sign = flip ? -1 : 1;
+        state.values[next] = vec4(flip ? c.wb.xyz : c.wa.xyz,uintBitsToFloat(a));
+        state.values[next+1u] = vec4(flip ? c.wa.xyz : c.wb.xyz,uintBitsToFloat(b));
+        state.values[next+2u] = vec4(sign*c.plane.xyz,state.values[head].x);
+        state.values[next+3u] = vec4(sign*c.multiplier.xyz,1);
+        state.values[head].x = uintBitsToFloat(next);
+        next += 4u;
+    }
+}
+
+float anchorScale(uint i) {
+    uint base = bodyBase(i);
+    if (model.words[base+7u].x == PLANE) return noDistance;
+    return length(modelFloat(base+5u).xyz-modelFloat(base+4u).xyz);
+}
+
+void warmContacts() {
+    for (uint i = 0; i < contactCount; ++i) {
+        Contact c = contacts.values[contactBase+i];
+        if (c.kind != COLLISION || !rigidEndpoint(c.a) || !rigidEndpoint(c.b)) continue;
+        bool flip = c.a.x > c.b.x;
+        uint a = min(c.a.x,c.b.x), b = max(c.a.x,c.b.x);
+        float sign = flip ? -1 : 1;
+        float radius = 0.01*min(anchorScale(a),anchorScale(b)) + 1e-6;
+        float best = radius*radius;
+        uint match = NONE;
+        for (uint j = floatBitsToUint(state.values[historyHead(a,b)].x); j != 0;
+             j = floatBitsToUint(state.values[j+2u].w)) {
+            if (state.values[j+3u].w == 0 || floatBitsToUint(state.values[j].w) != a ||
+                floatBitsToUint(state.values[j+1u].w) != b ||
+                dot(state.values[j+2u].xyz,sign*c.plane.xyz) < 0.95) continue;
+            vec3 da = state.values[j].xyz - (flip ? c.wb.xyz : c.wa.xyz);
+            vec3 db = state.values[j+1u].xyz - (flip ? c.wa.xyz : c.wb.xyz);
+            float error = dot(da,da)+dot(db,db);
+            if (error < best) { best = error; match = j+3u; }
+        }
+        if (match == NONE) continue;
+        state.values[match].w = 0; // One-to-one, even on a densely sampled face.
+        vec3 force = sign*state.values[match].xyz;
+        vec3 delta = endpoint(c.a,c.wa,false)-endpoint(c.b,c.wb,false);
+        float limit = c.properties.z*max(0,c.plane.w-dot(delta,c.plane.xyz));
+        float scale = min(0.85,limit/max(1e-12,dot(force,c.plane.xyz)));
+        contacts.values[contactBase+i].multiplier = vec4(scale*force,0);
+    }
+}
+
 void checkpoint(bool restore) {
     uint at = boundsBase+pc.search.z;
     for (uint i = 0; i < pc.batch.y; ++i) {
@@ -1109,6 +1299,7 @@ void main() {
                 collisionStats.values[env].w = collisionScratch.words[0];
             }
             resetWorld();
+            if ((pc.steps.w & WARM_START) != 0) clearHistory();
             solverStats.values[env] = uvec2(0);
             if ((pc.steps.w & REPORT_CONTACTS) != 0) collisionScratch.words[reportBase()+env] = 0;
         }
@@ -1134,6 +1325,10 @@ void main() {
         if (contactCount == 0 && (pc.steps.w & MOVABLE_ELASTIC) == 0) {
             ++work.x;
         } else {
+            if ((pc.steps.w & WARM_START) != 0) {
+                if (lane == 0) warmContacts();
+                exchange();
+            }
             scheduleBlocks(lane);
             for (uint iteration = 0; iteration < pc.steps.x; ++iteration) {
                 work.y += uint(work.y != NONE);
@@ -1141,6 +1336,10 @@ void main() {
             }
         }
         scheduleFinish(lane);
+        if ((pc.steps.w & WARM_START) != 0) {
+            if (lane == 0) saveHistory();
+            exchange();
+        }
     }
     measureJoints(lane,lanesPerWorld);
     if ((pc.steps.w & REPORT_CONTACTS) != 0) writeContactReport(lane);

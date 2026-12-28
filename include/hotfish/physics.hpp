@@ -124,7 +124,9 @@ HOTFISH_PUBLIC tensor::Expr elasticEnergyDensity(const tensor::Expr& strain, con
 struct AVBD {
     uint32_t iterations = 8; ///< Maximum block sweeps per substep.
     uint32_t contactCapacity = 0; ///< Initial contact slots per environment. Zero sizes from the model.
-    bool broadPhase = true; ///< Use bounding-volume hierarchies to cull collision pairs in larger scenes.
+    bool broadPhase = true; ///< Cull collision pairs and SDF probe subtrees.
+    bool continuous = false; ///< Sweep rigid probes over the substep.
+    bool warmStart = false; ///< Reuse matched rigid contact multipliers.
 };
 
 /// Stable index into a model's rigid bodies.
@@ -184,6 +186,11 @@ struct ParticleLoads {
     tensor::Expr particles, forces, torques;
 };
 
+/// Corrected particle state and opposite loads on each rigid body.
+struct ParticleResponse {
+    tensor::Expr positions, velocities, forces, torques;
+};
+
 /// Dense (bodies, particles[, batch]) proximity queries. Vector fields have a trailing XYZ axis.
 struct ParticleContacts {
     tensor::Expr distance, gap, active, normal, point, velocity, arm;
@@ -233,6 +240,10 @@ public:
     HOTFISH_PUBLIC StateExpressions stateInputs(uint32_t batchSize = 1, std::string_view namePrefix = {}) const;
     /// Build constant expressions for rest poses, rest vertices and zero velocities.
     HOTFISH_PUBLIC StateExpressions initialState(uint32_t batchSize = 1) const;
+    /// Resolve proposed particle positions and velocities in the moving boundary frame.
+    HOTFISH_PUBLIC ParticleResponse resolveParticles(const StateExpressions& state, const tensor::Expr& positions,
+        const tensor::Expr& velocities, float dt, float mass, float radius = 0, float friction = 0,
+        float restitution = 0, uint32_t sweepSteps = 1) const;
     /// Query world-space particle centres against each rigid shape. Threshold is measured from the
     /// particle surface, including any SDF margin. Unbatched particles require a single environment.
     HOTFISH_PUBLIC ParticleContacts particleContacts(const StateExpressions& state, const tensor::Expr& positions,
@@ -305,6 +316,8 @@ struct KinematicTargets {
 struct StepInputs {
     std::optional<tensor::TensorView> commands;
     std::optional<KinematicTargets> kinematicTargets;
+    /// Packed (batch, bodies, 6) world force and torque about the centre of mass.
+    std::optional<tensor::TensorView> loads = {};
 };
 
 /// GPU state and solver for a compiled physics model.
@@ -357,6 +370,12 @@ public:
     HOTFISH_PUBLIC const tensor::Tensor& positionTensor() const;
     /// Bind live state in functional layout without a host read. Reuse the binding after each step.
     HOTFISH_PUBLIC StateBinding bindState(std::string_view namePrefix = {}) const;
+    /// Read the live buffers directly in an ordered tensor graph.
+    HOTFISH_PUBLIC StateExpressions graphState(tensor::StreamGraph& graph) const;
+    /// Append a forward solver step with stable buffer bindings. Reserves maximum
+    /// contact capacity. Keep this world and all inputs alive while using the sequence.
+    HOTFISH_PUBLIC void appendStep(tensor::Sequence& sequence, float dt, uint32_t substeps = 1,
+                                   const StepInputs& inputs = {});
     /// Storage for all rigid poses, with a leading batch dimension.
     HOTFISH_PUBLIC const tensor::Tensor& poseTensor() const;
     /// Packed (batch, max(1, joints), 2) coordinates and rates after the last step.
@@ -384,6 +403,7 @@ public:
 private:
     friend class Model;
     struct Impl;
+    StateBinding bindStateImpl(std::string_view prefix, tensor::StreamGraph* graph) const;
     World(const Model::Impl& model, ResourceGroup& resources, AVBD solver, uint32_t batchSize, bool cudaShared,
           bool contactReport);
     std::unique_ptr<Impl> impl;
