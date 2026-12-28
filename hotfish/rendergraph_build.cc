@@ -392,6 +392,13 @@ struct RenderGraphBuilder::impl {
                 throw std::invalid_argument("ray scene belongs to another device");
             dsb->addData(&buffer, buffer.size(), 0);
         }
+        for (const auto& binding : teq.configuration.storage) {
+            auto buffer = binding.buffer.lock();
+            if (!buffer) throw std::logic_error("shader storage has been released");
+            if (dynamic_cast<IBuffer&>(*buffer).activeGroup()->device != device)
+                throw std::invalid_argument("shader storage belongs to another device");
+            dsb->addData(buffer.get(), buffer->size(), 0);
+        }
         config.descriptorSet = dsb->create();
         for (auto& vi : teq.vertexInputs) {
             auto dt = dtype(vi.type);

@@ -827,10 +827,52 @@ public:
     }
     std::shared_ptr<RayScene> rayScene;
 
-    void visit(RayQuery* node) override {
-        if (rayScene && rayScene != node->scene)
+    std::vector<ShaderBlock::Storage> storage;
+    std::string helpers;
+
+    void useScene(const std::shared_ptr<RayScene>& scene) {
+        if (rayScene && rayScene != scene)
             throw std::invalid_argument("all inline queries in a shader must use the same ray scene");
-        rayScene = node->scene;
+        rayScene = scene;
+    }
+
+    void visit(ShaderBlock* node) override {
+        if (node->scene) useScene(node->scene);
+        auto body = node->body, functions = node->helpers;
+        auto substitute = [&](const std::string& token, const std::string& name) {
+            for (auto* code : {&body, &functions}) {
+                size_t at = 0;
+                while ((at = code->find(token, at)) != std::string::npos) {
+                    code->replace(at, token.size(), name);
+                    at += name.size();
+                }
+            }
+        };
+        substitute("@block@", "hf_" + symtab.at(node->outputs().at(0)) + "_");
+        for (size_t i = 0; i < node->buffers.size(); ++i) {
+            const auto& binding = node->buffers[i];
+            auto it = std::ranges::find_if(storage, [&](const auto& s) {
+                return !s.buffer.owner_before(binding.buffer) && !binding.buffer.owner_before(s.buffer)
+                    && s.type == binding.type;
+            });
+            auto slot = it - storage.begin();
+            if (it == storage.end()) storage.push_back(binding);
+            substitute("@storage" + std::to_string(i) + "@", "hfStorage" + std::to_string(slot));
+        }
+        helpers += functions;
+        for (auto* out : node->outputs())
+            str << out->glType() << " " << symtab.at(out) << ";\n";
+        str << "{\n";
+        for (auto* in : node->inputs())
+            str << in->glType() << " " << in->name() << " = " << input(*in) << ";\n";
+        str << body;
+        for (auto* out : node->outputs())
+            str << symtab.at(out) << " = " << out->name() << ";\n";
+        str << "}\n";
+    }
+
+    void visit(RayQuery* node) override {
+        useScene(node->scene);
         if (node->segment) {
             str << declare(&node->hit) << " = hfVisible(" << input(node->origin) << ", "
                 << input(node->direction) << ", " << input(node->tMin) << ", " << unsigned(node->mask) << "u);\n";
@@ -915,7 +957,14 @@ std::string structLayout(std::string_view layout, std::string_view prefix, const
     return s.str();
 }
 
+void ShaderBlock::bind(Buffer& buffer, std::string type) {
+    auto& resource = dynamic_cast<IBuffer&>(buffer);
+    resource.activeGroup();
+    buffers.push_back({std::dynamic_pointer_cast<Buffer>(resource.shared_from_this()), std::move(type)});
+}
+
 struct ShaderStageDefImpl {
+    std::string helpers;
     std::string main;
     std::vector<AbstractShaderNode*> nodes;
     std::vector<VertexInput> vertexInputs;
@@ -1021,7 +1070,7 @@ HOTFISH_PUBLIC ShaderDef::ShaderDef(ShaderDef&& x) noexcept
       parameters(std::move(x.parameters)),
       defaultValues(std::move(x.defaultValues)),
       pushConstants(std::move(x.pushConstants)),
-      textures(std::move(x.textures)), rayScene(std::move(x.rayScene)),
+      textures(std::move(x.textures)), rayScene(std::move(x.rayScene)), storage(std::move(x.storage)),
       blended(x.blended), alphaTested(x.alphaTested), deferredPbr(x.deferredPbr) {
     for (auto& s : stages) s.shaderDef = this;
 }
@@ -1035,6 +1084,7 @@ HOTFISH_PUBLIC ShaderDef& ShaderDef::operator=(ShaderDef&& x) noexcept {
         defaultValues = std::move(x.defaultValues);
         textures = std::move(x.textures);
         rayScene = std::move(x.rayScene);
+        storage = std::move(x.storage);
         blended = x.blended;
         alphaTested = x.alphaTested;
         deferredPbr = x.deferredPbr;
@@ -1150,6 +1200,8 @@ struct DefBuilder {
         fragment->impl->usesProcedural = fcg.usesProcedural;
         fragment->impl->usesHsv = fcg.usesHsv;
         def.rayScene = fcg.rayScene;
+        def.storage = std::move(fcg.storage);
+        fragment->impl->helpers = std::move(fcg.helpers);
         vertexMain << "}" << std::endl;
         fragmentMain << "}" << std::endl;
         vertex->impl->main = vertexMain.str();
@@ -1510,6 +1562,15 @@ inline std::vector<std::string> generateGLSL(const ExecutableShaderStage* stage)
             if (shaderDef->rayScene->native())
                 pre.replace(0, pre.find('\n'), "#version 460 core");
             pre.insert(pre.find('\n') + 1, shaderDef->rayScene->glsl(1, 1));
+        }
+        if (shaderDef) {
+            for (size_t i = 0; i < shaderDef->storage.size(); ++i) {
+                auto slot = i + (shaderDef->rayScene ? 2 : 1);
+                defs += "layout(std430, set=1, binding=" + std::to_string(slot)
+                    + ") readonly buffer HfInput" + std::to_string(i) + " { "
+                    + shaderDef->storage[i].type + " hfStorage" + std::to_string(i) + "[]; };\n";
+            }
+            defs += stage->def.impl->helpers;
         }
         defs += stageIO(stage->def.inputs, {});
     }

@@ -360,6 +360,108 @@ trace a second ray from `hit.position` with direction
 `g.reflect(ray.direction, hit.normal)`. See `samples/ray_query.py` for a
 complete example with a reflected view and shadows.
 
+Tensor fields and structured control flow
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+`ShaderGraph.field(tensor, bounds)` reads a float32 tensor directly from its
+GPU buffer. Use shape `(z, y, x)` for a scalar or `(z, y, x, channels)` for
+one to four channels. The two corners of `bounds` and the sample positions
+are in x, y, z order. The corners identify the centers of the first and
+last voxels. Sampling clamps to the bounds, interpolates eight neighbors
+and respects the offsets and strides of a `TensorView`. A four-channel
+field can store a density gradient in `xyz` and density in `w`.
+
+A material can integrate a column of density along a camera ray. Here
+`density` is a scalar field covering the unit cube centered at the origin
+and the shaded mesh gives the starting surface.
+
+.. code-block:: python
+
+   g = pyscene.ShaderGraph()
+   field = g.field(density, ((-.5, -.5, -.5), (.5, .5, .5)))
+   direction = g.camera_ray()
+   ds = 1 / 128
+
+   def advance(state):
+       p, mass = state
+       return p + ds * direction, mass + ds * field.sample(p)
+
+   def inside(state):
+       p = g.abs(state[0])
+       return g.max(g.max(p.x, p.y), p.z) <= .5
+
+   _, mass = g.iterate((g.world_position(), 0.), advance, inside, max_iterations=224)
+   transmission = g.exp(-mass)
+   g.fragment(g.rgba(transmission, transmission, transmission))
+
+`iterate(initial, body, condition=None, *, max_iterations)` emits a GPU
+loop. Python calls each callback once to construct the subgraph. The GPU
+tests the condition before each iteration and stops at the limit even if
+the condition stays true. The state can be a single value or a tuple.
+Return the same types from the body. All state updates take effect together.
+
+Use `g.branch(test, yes, no)` with two zero-argument callbacks to run only
+the selected branch. Use `g.select(test, a, b)` when both inputs are safe
+to evaluate. Shader conditions use comparisons, `&`, `|` and `~`.
+Return local values from a branch or loop to use them outside its scope.
+`g.subgraph(body)` passes a `ShaderKernel` to the callback and returns
+its scalar float or vector results to the surrounding material graph.
+
+`refract(direction, normal, eta)` takes a unit incident direction, a unit
+normal facing the incident medium and the ratio of incident to transmitted
+indices of refraction. It returns zero for total internal reflection.
+`fresnel(cos_theta, ior_from, ior_to)` uses Schlick's approximation.
+Use `reflect()` for the reflected direction. Inline ray queries work inside
+these subgraphs, including on the software traversal path.
+
+Compute and full-screen shaders
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+`ShaderGraph.compute(domain, local_size=64)` creates a standalone
+`ShaderKernel`. Give the invocation count and workgroup size in x, y, z
+order. Omitted dimensions default to one. The compiler rounds up the
+workgroup counts and skips excess threads. `x`, `y` and `z` are signed
+integer invocation indices. This example makes a histogram of densities.
+
+.. code-block:: python
+
+   import hotfish
+   from hotfish import pyscene, tensor
+
+   bins = tensor.Tensor(device, (64,), dtype=hotfish.uint32, host_visible=True)
+   sequence = tensor.Sequence()
+   clear = pyscene.ShaderGraph.compute(64)
+   clear.storage(bins, "write")[clear.x] = 0
+   clear.compile(device).append(sequence)
+
+   g = pyscene.ShaderGraph.compute(particle_count)
+   rho = g.storage(particle_density)
+   histogram = g.storage(bins, "update")
+   i = g.int(g.clamp(63 * rho[g.x], 0, 63))
+   histogram.atomic_add(i, 1)
+   g.compile(device).append(sequence)
+   sequence.run(device)
+
+`storage()` uses flat, zero-based indices into a contiguous float32, int32
+or uint32 tensor or view. Use `"read"` (default), `"write"` or `"update"`
+for read/write access. Keep indices inside the view. Integer additions
+with `atomic_add()` require update access. Use `with g.when(test):` to
+guard writes, and `g.for_range(first, stop, body)` for an integer loop
+with an exclusive upper bound.
+
+`ShaderGraph.fullscreen()` exposes `pixel` at fragment centers. Set
+`fragment()` to a four-component color and call `compile(window)`, or
+`compile(device, render_pass)` for an offscreen target. Use `draw(frame)`
+on the result. A compute program can instead `run(device)` or
+`append(sequence)`. Both entry points accept packed bytes as the second
+argument of these calls for push constants. Declare the floats in order
+with `g.uniform(width)`, with width between one and four.
+
+See `samples/sph_bowl.py` for particle splatting, field reconstruction
+and a shared optical transport loop used for caustics, interactive rendering
+and headless image capture. The sample compiles each pass once and records
+the compute sequence after the particle simulation in the same frame.
+
 Procedural math and coordinates
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 

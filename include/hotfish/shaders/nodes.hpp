@@ -158,6 +158,7 @@ class HorizonPlane;
 class CameraPosition;
 class CameraRay;
 class RayQuery;
+class ShaderBlock;
 class FragmentColor;
 class Skybox;
 class BarycentricCoordinate;
@@ -233,6 +234,8 @@ public:
     virtual void visit(CameraPosition* node) = 0;
     /// @brief Visit the camera ray generator
     virtual void visit(CameraRay* node) = 0;
+    /// Visit a structured fragment subgraph.
+    virtual void visit(ShaderBlock*) { throw std::logic_error("shader visitor does not support subgraphs"); }
     /// @brief Visit an inline closest-hit or visibility query.
     virtual void visit(RayQuery*) { throw std::logic_error("shader visitor does not support ray queries"); }
     /// @brief Visit a gl_FragColor node

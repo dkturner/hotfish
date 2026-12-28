@@ -1920,6 +1920,7 @@ private:
                   const shader::PipelineConfiguration& config) {
         this->configuration = config;
         this->configuration.rayScene = def.rayScene;
+        this->configuration.storage = def.storage;
         this->vertexInputs = def.vertexInputs;
         this->defaultParameterValues = def.defaultValues;
         this->m_blended = def.blended;

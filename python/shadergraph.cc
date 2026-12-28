@@ -538,6 +538,9 @@ void bindShaderGraph(py::module_& module, py::class_<Scene>& scene) {
         .value("VIEW", VectorSpace::View);
     auto value = py::class_<Value>(module, "ShaderValue", "A typed output from a shader node.");
     value.def_property_readonly("type", &Value::type)
+        .def("__neg__", [](py::object self) {
+            return binary(self.cast<const Value&>().owner, BinaryOperator::multiply, self, py::float_(-1.));
+        }, py::is_operator())
         .def("__getitem__", [](const Value& value, int index) {
             const auto count = value.type() == "float" ? 0 : int(value.type().back() - '0');
             if (index < 0) index += count;
@@ -545,6 +548,19 @@ void bindShaderGraph(py::module_& module, py::class_<Scene>& scene) {
                 throw py::index_error("shader component index is out of range");
             return split(value.owner, value)[index];
         });
+    for (size_t i = 0; i < 4; ++i) {
+        value.def_property_readonly(std::string(1, "xyzw"[i]).c_str(), [i](const Value& v) {
+            if (v.type() == "float" || i >= size_t(v.type().back() - '0'))
+                throw py::attribute_error("shader component out of range");
+            return split(v.owner, v)[i];
+        });
+    }
+    value.def_property_readonly("xyz", [](const Value& v) {
+        if (v.type() == "vec3") return v;
+        if (v.type() != "vec4") throw py::attribute_error("expected a vec3 or vec4");
+        auto parts = split(v.owner, v);
+        return compose<Vec3f>(v.owner, {parts[0].pin, parts[1].pin, parts[2].pin});
+    });
     py::class_<ShaderRay>(module, "ShaderRay")
         .def_readonly("origin", &ShaderRay::origin)
         .def_readonly("direction", &ShaderRay::direction);
@@ -572,8 +588,11 @@ void bindShaderGraph(py::module_& module, py::class_<Scene>& scene) {
              {BinaryOperator::min, "", "", "min"},
              {BinaryOperator::max, "", "", "max"}}) {
         if (*method) {
-            value.def(method, [op](py::object self, py::object other) {
-                return binary(self.cast<const Value&>().owner, op, self, other);
+            value.def(method, [op](py::object self, py::object other) -> py::object {
+                // A structured expression must emit the operation in its local scope.
+                if (py::hasattr(py::type::of(other), "_shader_local"))
+                    return py::reinterpret_borrow<py::object>(Py_NotImplemented);
+                return py::cast(binary(self.cast<const Value&>().owner, op, self, other));
             }, py::is_operator());
             value.def(reverse, [op](py::object self, py::object other) {
                 return binary(self.cast<const Value&>().owner, op, other, self);
@@ -601,6 +620,30 @@ void bindShaderGraph(py::module_& module, py::class_<Scene>& scene) {
     }
 
     graph.def(py::init<>())
+        .def("_block", [](PythonShaderGraph& g, const std::vector<Value>& args, const std::vector<std::string>& types,
+                           const std::string& body, const std::string& helpers,
+                           const std::vector<std::pair<Buffer*, std::string>>& buffers,
+                           const std::shared_ptr<RayScene>& rays) {
+            if (types.empty()) throw py::value_error("a fragment subgraph needs an output");
+            for (const auto& arg : args)
+                if (arg.owner != g.data) throw py::value_error("shader values belong to different graphs");
+            auto* node = g.data->graph.add<ShaderBlock>(body, helpers);
+            node->scene = rays;
+            for (const auto& arg : args) {
+                numericType(arg.type(), [&]<typename T> { node->argument<T>(); });
+                g.data->graph.link(arg.pin, node->inputs().back());
+            }
+            for (const auto& [buffer, type] : buffers) {
+                if (!buffer) throw py::value_error("expected a shader buffer");
+                node->bind(*buffer, type);
+            }
+            std::vector<Value> outputs;
+            for (const auto& type : types) {
+                numericType(type, [&]<typename T> { node->result<T>(); });
+                outputs.push_back({g.data, node->outputs().back()});
+            }
+            return outputs;
+        })
         .def("constant", &PythonShaderGraph::constant, "value"_a)
         .def("param", &PythonShaderGraph::param, "name"_a, "default"_a,
              "Declare a material parameter. Its type is inferred from its default value.")

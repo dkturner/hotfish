@@ -3,3 +3,4 @@
 
 from .._hotfish.pyscene import *
 from ._webcam import Webcam
+from ._shader import ShaderGraph, ShaderKernel

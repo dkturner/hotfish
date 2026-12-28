@@ -1576,6 +1576,67 @@ void main() { output_data.values[gl_GlobalInvocationID.x] = data.value; }
         frame.submit().wait()
         self.assertEqual(struct.unpack_from("=f", state.view.buffer.get_data()), (13333,))
 
+    def test_structured_shader(self):
+        device = self._compute_device()
+        # Offset, padded rows and non-unit channel stride. Channel zero is
+        # x + 2*y + 4*z, channel one is ten times as large.
+        buffer = device.allocate_buffer(256, shared=True)
+        values = array("f", [-99.] * 64)
+        for i in range(8):
+            at = 1 + 20*(i//4) + 9*((i//2) % 2) + 4*(i % 2)
+            values[at], values[at+2] = i, 10*i
+        buffer.set_data(0, values)
+        view = tensor.TensorView(buffer, (2, 2, 2, 2), (20, 9, 4, 2), offset=4)
+        out = tensor.Tensor(device, (3, 6), host_visible=True)
+        count = tensor.Tensor(device, (1,), dtype=hotfish.uint32, host_visible=True)
+        count.view.buffer.set_data(0, struct.pack("=I", 0))
+        g = pyscene.ShaderGraph.compute(3, local_size=8)
+        field = g.field(view, ((-1, -2, 0), (1, 2, 8)))
+        sample = field.sample(g.vec3(3*g.float(g.x)-3, 0, 4))
+        result = g.storage(out, "write")
+        counter = g.storage(count, "update")
+        limit = g.uniform()
+
+        def advance(state):
+            a, b, n = state
+            counter.atomic_add(0, 1)
+            delta = g.iterate(0., lambda v: v+.5, max_iterations=2)
+            return b, a, n+delta
+
+        a, b, n = g.iterate((sample.x, sample.y, 0.), advance, lambda state: state[2] < limit, max_iterations=5)
+        i = g.x * 6
+        result[i], result[i+1], result[i+2] = a, b, n
+        result[i+3] = g.fresnel(1., 1., 1.5)
+        result[i+4] = g.refract((0, 0, -1), (0, 0, 1), 1/1.5).z
+        result[i+5] = g.branch(g.x == 1, lambda: g.length(g.refract((1, 0, 0), (0, 0, 1), 1.5)),
+                               lambda: g.exp(g.sin(0.) + g.cos(0.) - g.sqrt(1.)))
+        self.assertEqual(g.glsl().count("for ("), 2)
+        sequence = tensor.Sequence()
+        g.compile(device).append(sequence, struct.pack("=f", 3))
+        sequence.run(device)
+        self.assertEqual(struct.unpack("=I", count.view.buffer.get_data()), (9,))
+        for j, row in enumerate(struct.iter_unpack("=6f", out.view.buffer.get_data())):
+            x = 3 + .5*j
+            for actual, expected in zip(row, (10*x, x, 3, .04, -1, int(j != 1))):
+                self.assertAlmostEqual(actual, expected)
+
+    def test_shader_scopes(self):
+        g = pyscene.ShaderGraph.compute(1)
+        with g.when(g.x == 0):
+            private = g.float(g.x)
+        with self.assertRaisesRegex(ValueError, "closed scope"):
+            g.exp(private)
+        with self.assertRaisesRegex(ValueError, "another graph"):
+            g.sin(pyscene.ShaderGraph.compute(1).float(1))
+        with self.assertRaisesRegex(TypeError, "loop state"):
+            g.iterate((0., 1.), lambda state: state[0], max_iterations=2)
+        with self.assertRaisesRegex(TypeError, "expected float"):
+            g.iterate(0., lambda _: g.vec2(0, 0), max_iterations=2)
+        with self.assertRaisesRegex(ValueError, "iteration"):
+            g.iterate(1., lambda x: x, max_iterations=-1)
+        with self.assertRaisesRegex(TypeError, "shader condition"):
+            bool(g.x == 1)
+
     def test_ray_query(self):
         device = self._compute_device()
 
@@ -1603,6 +1664,14 @@ void main() { output_data.values[gl_GlobalInvocationID.x] = data.value; }
             rays.add_instance(plane, material=13, mask=4)
             rays.add_instance(direct.RayGeometry.sphere((0, 0, 0), .7), mask=8)
             rays.build()
+            # The first sample crosses the sphere, the second hits the plane.
+            shader = pyscene.ShaderGraph.compute(2)
+            result = tensor.Tensor(device, (2,), host_visible=True)
+            ray = shader.ray((0, 0, 5), (0, 0, -1))
+            hit = shader.trace(rays, ray, t_min=3.5*shader.float(shader.x))
+            shader.storage(result, "write")[shader.x] = shader.select(hit.hit, hit.material, -1.)
+            shader.compile(device).run(device)
+            self.assertEqual(struct.unpack("=2f", result.view.buffer.get_data()), (7, 13))
             with self.assertRaisesRegex(RuntimeError, "before building"):
                 rays.add_instance(sphere)
             transform[0].x = 0
@@ -3726,6 +3795,7 @@ void main() { output_data.values[gl_GlobalInvocationID.x] = data.value; }
             scene_changes_test(device, holder)
             shader_graph_render_test(device, holder)
             ray_query_render_test(device, holder)
+            structured_shader_render_test(device, holder)
             translucent_render_test(device, holder)
             view_transform_test(device, holder)
             color_format_test(device, holder)
@@ -4219,6 +4289,55 @@ def scene_changes_test(device, holder):
             drawable.draw(frame)
     root.remove(stray)
     assert render() == recolored
+
+
+def structured_shader_render_test(device, holder):
+    check = unittest.TestCase()
+    rays = device.ray_scene(software=True)
+    rays.add_instance(direct.RayGeometry.sphere((0, 0, 0), 1))
+    rays.build()
+    field = tensor.Tensor(holder, (2, 2, 2, 4))
+    field.view.buffer.set_data(0, array("f", range(32)))
+    bounds = ((-1, -1, -1), (1, 1, 1))
+    scene = pyscene.Scene()
+    shader = pyscene.ShaderGraph()
+    volume = shader.field(field, bounds)
+    center = shader.constant((0, 0, 0))
+    gain = -shader.param("gain", -1.)
+
+    def march(state):
+        p, mass = state
+        hit = shader.trace(rays, shader.ray(p, (0, 0, 1)))
+        return p, mass + gain * volume.sample(p).w * hit.distance
+
+    _, mass = shader.iterate((center, 0.), march, max_iterations=2)
+    sample = volume.sample(center)
+    shader.fragment(shader.rgba(mass, sample.xyz.y, shader.sqrt(sample.w-1), shader.visible(rays, center, (0, 0, 2))))
+    program = shader.compile()
+    check.assertEqual(program.glsl(direct.ShaderType.FRAGMENT).count("readonly buffer HfInput"), 1)
+    material = scene.add_technique(program).create_material()
+    mesh = scene.add_triangle_mesh([(-1, -1, 0), (1, -1, 0), (0, 1, 0)], [(0, 1, 2)])
+    image = holder.allocate_image(9, 9, format=direct.ImageFormat.RGBA_FLOAT32)
+    graph, draw = scene.create_drawables(holder, [scene.add_apply().set(material).then(mesh)],
+                                         holder.add_render_pass(image))
+    graph.camera((0, 0, 5), (0, 0, 0), (0, 1, 0))
+    dst = tensor.Tensor(holder, (9, 9, 4), host_visible=True)
+
+    def render(drawable):
+        with direct.DrawScope(device) as frame:
+            drawable.draw(frame)
+            tensor.copy_from_image(frame, image, dst.view)
+            frame.submit().wait()
+        return struct.unpack_from("=4f", dst.view.buffer.get_data(), 40*16)
+
+    check.assertEqual(render(draw), (34, 15, 4, 0))
+    field.view.buffer.set_data(0, array("f", [10.] * 32))
+    check.assertEqual(render(draw), (20, 10, 3, 0))
+
+    g = pyscene.ShaderGraph.fullscreen()
+    color = g.field(field, bounds).sample((0, 0, 0))
+    g.fragment(g.vec4(g.pixel, color.w, g.trace(rays, g.ray((0, 0, 0), (1, 0, 0))).distance))
+    check.assertEqual(render(g.compile(holder, holder.add_render_pass(image))), (4.5, 4.5, 10, 1))
 
 
 def ray_query_render_test(device, holder):

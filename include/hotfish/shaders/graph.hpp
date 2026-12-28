@@ -9,10 +9,47 @@
 
 #include <list>
 #include <unordered_map>
+#include <variant>
 #include <hotfish/hotfish.hpp>
 #include <hotfish/shaders/nodes.hpp>
 
 namespace hotfish::shader {
+
+/// A typed, structured fragment subgraph. Inputs and outputs cross the block
+/// boundary by value. Loop variables and branch temporaries stay local.
+class ShaderBlock : public AbstractShaderNode {
+    template<class T> friend class NodeFactory;
+    template<template<class> class Pin>
+    using Pins = std::list<std::variant<Pin<float>, Pin<Vec2f>, Pin<Vec3f>, Pin<Vec4f>>>;
+    Pins<Input> arguments;
+    Pins<Output> results;
+    ShaderBlock(AbstractNodeContainer* graph, const ShaderBlock& src)
+        : AbstractShaderNode(graph, src.name()), arguments(src.arguments), results(src.results),
+          body(src.body), helpers(src.helpers), buffers(src.buffers), scene(src.scene) {}
+    ShaderBlock(AbstractNodeContainer* graph, std::string body, std::string helpers)
+        : AbstractShaderNode(graph, "Subgraph"), body(std::move(body)), helpers(std::move(helpers)) {}
+public:
+    struct Storage {
+        std::weak_ptr<Buffer> buffer;
+        std::string type;
+    };
+    std::string body, helpers;
+    std::vector<Storage> buffers;
+    std::shared_ptr<RayScene> scene;
+
+    template<class T> void argument() {
+        arguments.emplace_back(std::in_place_type<Input<T>>, "arg" + std::to_string(arguments.size()), T{});
+    }
+    template<class T> void result() {
+        results.emplace_back(std::in_place_type<Output<T>>, "out" + std::to_string(results.size()));
+    }
+    HOTFISH_PUBLIC void bind(Buffer& buffer, std::string type);
+    AbstractShaderNode* copy(AbstractNodeContainer* target) const override {
+        return target->add(std::unique_ptr<ShaderBlock>(new ShaderBlock(target, *this)));
+    }
+    NodeStageValidity stageValidity() const override { return NodeStageValidity::FRAGMENT; }
+    void receive(AbstractShaderNodeVisitor* visitor) override { visitor->visit(this); }
+};
 
 /// @brief Represents a vertex input to a shader graph
 ///
@@ -222,6 +259,8 @@ struct PipelineConfiguration {
     std::vector<std::string> textureSlots;
     /// Optional inline ray queries use the material set's second binding.
     std::shared_ptr<RayScene> rayScene;
+    /// Read-only storage buffers captured by structured subgraphs.
+    std::vector<ShaderBlock::Storage> storage;
 
     /// @brief Get the built-in configuration compatible with render graph
     ///
@@ -344,6 +383,8 @@ public:
     std::vector<std::string> textures;
     /// Scene referenced by inline ray queries, if any.
     std::shared_ptr<RayScene> rayScene;
+    /// Read-only storage buffers captured by structured subgraphs.
+    std::vector<ShaderBlock::Storage> storage;
     /// @brief Whether a fragment output blends over what is behind it (`FragmentColor::Coverage::Blended`)
     bool blended = false;
     bool alphaTested = false;
