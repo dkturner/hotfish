@@ -16,6 +16,12 @@ diagonal. Conversion still requires planar faces for polygons with more
 than four corners or with holes. Call `validate_solid()` before using a
 converted surface as a closed volume.
 
+When the Blender material output connects directly to a Principled BSDF,
+unlinked Base Color and Roughness inputs are available as
+`material.param("baseColor")` (linear RGB) and `material.param("roughness")`
+(a float). Each material keeps its own values even when it shares a
+technique. Linked sockets still evaluate their shader graphs.
+
 `add_apply()` associates a transform or material with the node it draws.
 `create_drawables()` produces a render graph and one drawable for each input
 node. To supply GPU-computed positions or normals, pass a packed `TensorView`
@@ -355,8 +361,13 @@ scene on the rendering device.
 
 `trace()` normalizes the direction. Its distance bounds, hit position and
 geometric normal use world space. The result exposes `hit`, `distance`,
-`position`, `normal`, `front_facing`, `barycentric`, `instance`, `primitive`
-and `material` as shader values. Triangle barycentrics follow vertex order.
+`position`, `normal`, `shading_normal`, `front_facing`, `barycentric`,
+`instance`, `primitive` and `material` as shader values. Triangle barycentrics
+follow vertex order. Use `normal` for ray offsets and `shading_normal` for
+lighting. The latter interpolates the mesh's `normal` vertex attribute
+and applies the inverse transpose of the instance transform. It falls
+back to the geometric normal for meshes without normals and procedural
+primitives.
 Flags are floats (0 or 1). A miss gives zero vectors and flags, IDs of -1
 and a distance of `t_max`.
 
@@ -468,6 +479,10 @@ See `samples/sph_bowl.py` for particle splatting, field reconstruction
 and a shared optical transport loop used for caustics, interactive rendering
 and headless image capture. The sample compiles each pass once and records
 the compute sequence after the particle simulation in the same frame.
+With `--duck` the sample builds a ray scene in body coordinates once.
+Both the camera and caustic passes read the current orientation and
+origin from the physics tensor and transform each ray segment into
+that frame. The GPU can move the duck without rebuilding the ray scene.
 
 Procedural math and coordinates
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

@@ -1672,6 +1672,37 @@ void main() { output_data.values[gl_GlobalInvocationID.x] = data.value; }
         with self.assertRaisesRegex(TypeError, "shader condition"):
             bool(g.x == 1)
 
+    def test_ray_shading_normal(self):
+        device = self._compute_device()
+        for software in (False, True):
+            scene = device.ray_scene(software=software)
+            mesh = geom.TriangleMesh([(0, 0, 0), (1, 0, 0), (0, 1, 0)], [(0, 1, 2)])
+            geometry = device.ray_geometry(mesh)
+            transform = linalg.Mat4f.identity()
+            transform[0].x = 2
+            scene.add_instance(geometry, transform)
+            scene.build()
+            g = pyscene.ShaderGraph.compute(1)
+            hit = g.trace(scene, g.ray((.5, .25, 1), (0, 0, -1)))
+            result = tensor.Tensor(device, (6,), host_visible=True)
+            out = g.storage(result, "write")
+            for i in range(3):
+                out[i] = hit.normal[i]
+                out[i+3] = hit.shading_normal[i]
+            trace = g.compile(device)
+            trace.run(device)
+            self.assertEqual(struct.unpack("=6f", result.view.buffer.get_data()), (0, 0, 1, 0, 0, 1))
+
+            # Interpolate at (.5, .25, .25) and apply inverse transpose scale.
+            mesh.vertex_attributes.set("normal", geom.AttributeType.VEC3, [(0, 0, 1), (1, 0, 0), (0, 1, 0)])
+            geometry.update(mesh)
+            scene.build()
+            trace.run(device)
+            values = struct.unpack("=6f", result.view.buffer.get_data())
+            self.assertEqual(values[:3], (0, 0, 1))
+            for value, component in zip(values[3:], (1, 2, 4)):
+                self.assertAlmostEqual(value, component / 21**.5, places=5)
+
     def test_ray_query(self):
         device = self._compute_device()
 
@@ -2731,6 +2762,104 @@ void main() { output_data.values[gl_GlobalInvocationID.x] = data.value; }
             run.run(device)
             self.assertEqual(struct.unpack("=2f", seen.view.buffer.get_data()), (result, result))
             self.assertEqual(struct.unpack_from("=f", anchor.view.buffer.get_data())[0], reference)
+
+    def test_particle_rigid_reaction(self):
+        device = self._compute_device()
+        model = physics.Model(gravity=(0, 0, 0))
+        props = physics.MassProperties(2, (1, 1, 1), center=(.25, 0, 0))
+        model.add_rigid(physics.Sphere(1), mass_properties=props)
+        particles = physics.Particles(device, [(1.25, 0, 0), (0, 2, 0)], mass=.5, radius=.125, host_visible=True)
+        graph = tensor.StreamGraph(device)
+        motion = tensor.Tensor(device, (2, 1, 1, 3))
+        motion.view.buffer.set_data(0, array("f", [0, 1, 0, 0, 0, 2]))
+        state = model.initial_state()._replace(linear_velocity=graph.input(motion)[0],
+                                               angular_velocity=graph.input(motion)[1])
+        contacts = model.particle_contacts(state, graph.input(particles.positions), .125, radius=particles.radius)
+        # The first particle lies exactly on the threshold. The rotating point
+        # at x=1 moves at 1 + 2*(1-.25) = 2.5. The other particle is out of range.
+        loads = contacts.couple(contacts.normal + contacts.velocity - graph.input(particles.velocities))
+        dt = .125
+        following = model.rigid_step(*state, None, dt, forces=loads.forces, torques=loads.torques)
+        linear, angular = (tensor.Tensor(device, (1, 1, 3), host_visible=True) for _ in range(2))
+        graph.output(following[2], linear)
+        graph.output(following[3], angular)
+        particles.integrate(graph, loads.particles, dt)
+        graph.compile().run(device)
+        v = struct.unpack("=6f", particles.velocities.view.buffer.get_data())
+        self.assertEqual(v, (.25, .625, 0, 0, 0, 0))
+        u = struct.unpack("=3f", linear.view.buffer.get_data())
+        self.assertEqual(tuple(.5*a + 2*b for a, b in zip(v, u)), (0, 2, 0))
+        spin = struct.unpack("=3f", angular.view.buffer.get_data())
+        self.assertEqual(spin, (0, 0, 2 - dt*.75*2.5))
+        with self.assertRaises(ValueError):
+            contacts.couple(loads.particles)
+        with self.assertRaises(ValueError):
+            model.step_state(state, None, dt, forces=loads.particles)
+        with self.assertRaises(ValueError):
+            model.particle_contacts(state, graph.input(particles.positions), -1)
+
+    def test_particle_rigid_batches(self):
+        device = self._compute_device()
+        model = physics.Model()
+        model.add_static(physics.Plane())
+        turn = physics.Pose((0, 0, 1), (0, 0, sin(pi/4), cos(pi/4)))
+        model.add_kinematic(physics.Box((2, 1, 1)), pose=turn)
+        graph = tensor.StreamGraph(device)
+        x = tensor.Tensor(device, (1, 2, 3))
+        x.view.buffer.set_data(0, array("f", [0, 0, -.25, 0, 1.125, 1]))
+        state = model.initial_state(2)
+        contacts = model.particle_contacts(state, graph.input(x), .25)
+        loads = contacts.couple(contacts.normal)
+        result = model.step_state(state, None, .01, forces=loads.forces, torques=loads.torques)
+        outputs = [loads.particles, loads.forces, loads.torques, result.linear_velocity, result.angular_velocity]
+        buffers = [tensor.Tensor(device, e.shape, host_visible=True) for e in outputs]
+        for e, dest in zip(outputs, buffers):
+            graph.output(e, dest)
+        graph.compile().run(device)
+        expected = [[0, 0, 1, 0, 1, 0], [0, 0, -1, 0, 0, 0, 0, 0, 0, 0, -1, 0]] + [[0]*12]*3
+        for dest, values in zip(buffers, expected):
+            actual = memoryview(dest.view.buffer.get_data()).cast("f")
+            self.assertEqual(len(actual), len(values))
+            for a, b in zip(actual, values):
+                self.assertAlmostEqual(a, b, places=5)
+
+    def test_particle_sdf_gradient(self):
+        device = self._compute_device()
+        field = geom.SignedDistanceField.from_mesh(geom.PolygonMesh.cuboid(), .125, padding=.25)
+        model = physics.Model(gravity=(0, 0, 0))
+        model.add_rigid(physics.SDFCollider(field, margin=.025),
+                        mass_properties=physics.MassProperties(1, (1, 1, 1)))
+        graph = tensor.StreamGraph(device)
+        points = tensor.Tensor(device, (2, 3))
+        origin = tensor.Tensor(device, (1, 1, 3))
+        origin.view.buffer.set_data(0, array("f", [0, 0, 0]))
+        state = model.initial_state()._replace(origin=graph.input(origin))
+        # The second point is outside the grid, even though the clipped
+        # interpolant is within the query threshold.
+        query = model.particle_contacts(state, graph.input(points), .5, radius=.05)
+        loads = query.couple((.5 - query.gap)[:, :, None] * query.normal)
+        result = model.step_state(state, None, .1, forces=loads.forces, torques=loads.torques)
+        spin = tensor.Tensor(device, (1, 1, 3), host_visible=True)
+        graph.output(result.angular_velocity, spin)
+        seed = tensor.Tensor(device, spin.view.shape)
+        seed.view.buffer.set_data(0, array("f", [0, 0, 1]))
+        dx, dp = (tensor.Tensor(device, t.view.shape, host_visible=True) for t in (points, origin))
+        forward = graph.compile()
+        backward = graph.compile_vjp([spin], [points, origin], [seed], [dx, dp])
+
+        def evaluate(program, x=.6, y=.2):
+            points.view.buffer.set_data(0, array("f", [x, y, .04, 1.5, .2, .04]))
+            program.run(device)
+            return struct.unpack("=3f", spin.view.buffer.get_data())[2]
+
+        self.assertAlmostEqual(evaluate(backward), .1*.2*(.5 - (.1 - .025 - .05)), places=6)
+        d = struct.unpack("=6f", dx.view.buffer.get_data())
+        h = .001
+        self.assertAlmostEqual(d[0], (evaluate(forward, x=.6+h) - evaluate(forward, x=.6-h))/(2*h), places=5)
+        self.assertAlmostEqual(d[1], (evaluate(forward, y=.2+h) - evaluate(forward, y=.2-h))/(2*h), places=5)
+        self.assertEqual(d[3:], (0, 0, 0))
+        for a, b in zip(d, struct.unpack("=3f", dp.view.buffer.get_data())):
+            self.assertAlmostEqual(a, -b, places=6)
 
     def test_particle_integration(self):
         device = self._graphics_compute_device()

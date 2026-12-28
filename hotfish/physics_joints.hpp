@@ -62,10 +62,14 @@ struct StepResult {
     std::array<tensor::Expr, 2> deformable;
 };
 
+ParticleContacts particleContacts(std::span<const RigidDefinition> bodies, const StateExpressions::Rigid& state,
+    const tensor::Expr& positions, float threshold, float radius);
+
 StepResult step(std::span<const RigidDefinition> bodies, std::span<const JointDefinition> joints,
     std::span<const BodyPair> exclusions, uint32_t motors, Vec3 gravity, const tensor::Expr& positions, const tensor::Expr& orientations,
     const tensor::Expr& linearVelocity, const tensor::Expr& angularVelocity, const std::optional<tensor::Expr>& actions,
-    float dt, RigidContactSettings contact, const std::optional<tensor::Expr>& frictionScale, const SoftStep* soft = nullptr);
+    float dt, RigidContactSettings contact, const std::optional<tensor::Expr>& frictionScale, const std::optional<tensor::Expr>& forces,
+    const std::optional<tensor::Expr>& torques, const SoftStep* soft = nullptr);
 
 tensor::Expr jointCoordinates(size_t bodyCount, std::span<const JointDefinition> joints,
                               const tensor::Expr& positions, const tensor::Expr& orientations);

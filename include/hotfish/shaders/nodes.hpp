@@ -1755,7 +1755,8 @@ class RayQuery : public AbstractShaderNode {
     RayQuery(AbstractNodeContainer* graph, const RayQuery& other)
         : AbstractShaderNode(graph, other.name()), scene(other.scene), segment(other.segment), mask(other.mask),
           origin(other.origin), direction(other.direction), tMin(other.tMin), tMax(other.tMax),
-          position(other.position), normal(other.normal), barycentric(other.barycentric), distance(other.distance),
+          position(other.position), normal(other.normal), shadingNormal(other.shadingNormal),
+          barycentric(other.barycentric), distance(other.distance),
           material(other.material), instance(other.instance), primitive(other.primitive), frontFacing(other.frontFacing),
           hit(other.hit) {}
 public:
@@ -1764,7 +1765,7 @@ public:
     uint8_t mask;
     Input<Vec3f> origin{"origin", Vec3f(0)}, direction{"direction", Vec3f(0,0,1)};
     Input<float> tMin{"tMin", .0001f}, tMax{"tMax", 1e30f};
-    Output<Vec3f> position{"position"}, normal{"normal"}, barycentric{"barycentric"};
+    Output<Vec3f> position{"position"}, normal{"normal"}, shadingNormal{"shadingNormal"}, barycentric{"barycentric"};
     Output<float> distance{"distance"}, material{"material"}, instance{"instance"}, primitive{"primitive"},
                   frontFacing{"frontFacing"}, hit{"hit"};
     AbstractShaderNode* copy(AbstractNodeContainer* target) const override {

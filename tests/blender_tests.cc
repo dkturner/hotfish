@@ -136,14 +136,21 @@ int main() {
             if (!result) throw std::runtime_error("Blender material is missing for " + std::string(name));
             return result;
         };
-        const auto* red = material("Red")->technique();
-        const auto* blue = material("Blue")->technique();
-        expect(red != blue);
-        expect(containsConstant(red->shader(ShaderType::fragment), 0.75f));
-        expect(containsConstant(blue->shader(ShaderType::fragment), 0.875f));
+        // Unlinked Principled inputs belong to the material. Red and Blue
+        // can share a pipeline while keeping distinct, editable colours.
+        auto* red = material("Red");
+        auto* blue = material("Blue");
+        expect(red->technique() == blue->technique());
+        expect(red->param<RGB>("baseColor").r == .75f);
+        expect(blue->param<RGB>("baseColor").b == .875f);
+        expect(red->param<float>("roughness") == .5f);
+        red->setParam("roughness", .25f);
+        expect(blue->param<float>("roughness") == .5f);
 
         // A single Color output feeds two fragment sockets and the vertex height.
         const auto* textured = material("TextureDisplacement");
+        expect(!std::get<0>(textured->technique()->configuration.parameters.find("baseColor")));
+        expect(!std::get<0>(textured->technique()->configuration.parameters.find("roughness")));
         auto* texture = textured->texture("tex_1");
         expect(texture && texture == textured->texture("tex_2"));
         expect(texture && !texture->usesSRGB());

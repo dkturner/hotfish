@@ -49,7 +49,7 @@ Expr vectors(std::span<const Item> items, Read read) {
     return constant({count(items.size()), 1, 3}, data);
 }
 
-Expr component(const Expr& v, uint32_t i) { return select(v, 2, i); }
+Expr component(const Expr& v, uint32_t i) { return select(v, uint32_t(v.shape().size() - 1), i); }
 Expr expand(const Expr& x) { return unsqueeze(x, 2); }
 Expr xyz(const Expr& x, const Expr& y, const Expr& z) { return stack(std::array{x, y, z}); }
 Expr dot(const Expr& a, const Expr& b) { return sum(a * b, 2); }
@@ -321,15 +321,17 @@ Distance fieldDistance(const Expr& point, const Basis& frame, const geom::Signed
     return {blend(bottom, top, w), frame.transform(gradient / expand(maximum(1e-8f, length))), valid};
 }
 
+Distance sphereDistance(const Expr& point, const Expr& radius) {
+    const auto length = norm(point, 2);
+    const auto active = expand(less(1e-8f, length));
+    const auto up = constant({3}, Vec3{0, 0, 1});
+    return {length - radius, active * point / expand(maximum(1e-8f, length)) + (1.f - active) * up};
+}
+
 Distance probeDistance(Surface surface, const Expr& point, const Expr& rotations, const Expr& b,
                        std::span<const ContactProbe> probes, const geom::SignedDistanceField* field) {
-    if (surface == Surface::sphere) {
-        const auto length = norm(point, 2);
-        const auto active = expand(less(1e-8f, length));
-        const auto up = constant({3}, Vec3{0, 0, 1});
-        return {length - scalars(probes, [](const auto& p) { return p.targetRadius; }),
-                active * point / expand(maximum(1e-8f, length)) + (1.f - active) * up};
-    }
+    if (surface == Surface::sphere)
+        return sphereDistance(point, scalars(probes, [](const auto& p) { return p.targetRadius; }));
     const auto rotation = basis(gather(rotations, b));
     if (surface == Surface::plane)
         return {dot(point, rotation.z), rotation.z};
@@ -536,6 +538,14 @@ void checkState(size_t bodies, const Expr& p, const Expr& q) {
         throw std::invalid_argument("rigid origins and XYZW rotations require float32 shapes (bodies, batch, 3) and (bodies, batch, 4)");
 }
 
+void checkRigidState(size_t bodies, const Expr& positions, const Expr& orientations,
+                     const Expr& linearVelocity, const Expr& angularVelocity) {
+    checkState(bodies, positions, orientations);
+    for (const auto* v : {&linearVelocity, &angularVelocity})
+        if (v->shape() != positions.shape() || v->dtype() != DType::float32)
+            throw std::invalid_argument("rigid velocities must match the float32 origin tensor shape");
+}
+
 glm::dmat3 inertia(const RigidDefinition& body) {
     if (body.motion != Motion::dynamic) return glm::dmat3(1);
     const auto [x, y, z] = body.mass.inertia;
@@ -575,14 +585,68 @@ std::vector<Vec3> surfaceSamples(const geom::SignedDistanceField& field) {
     return samples;
 }
 
+ParticleContacts particleContacts(std::span<const RigidDefinition> bodies, const StateExpressions::Rigid& state,
+    const Expr& positions, float threshold, float radius) {
+    const auto& [origin, orientation, linear, angular] = state;
+    checkRigidState(bodies.size(), origin, orientation, linear, angular);
+    if (!(threshold >= 0 && radius >= 0 && std::isfinite(threshold) && std::isfinite(radius)))
+        throw std::invalid_argument("particle threshold and radius must be finite and nonnegative");
+    const auto& shape = positions.shape();
+    const auto batch = origin.shape()[1];
+    const bool packed = shape.size() == 2;
+    const bool validShape = packed ? batch == 1 && shape[1] == 3
+                                   : shape.size() == 3 && shape[1] == batch && shape[2] == 3;
+    if (positions.dtype() != DType::float32 || !validShape)
+        throw std::invalid_argument("expected float32 particle positions (particles, batch, 3) or (particles, 3) for batch one");
+    const auto x = packed ? unsqueeze(positions, 1) : positions;
+
+    // Keep the body transforms small. Only the surface queries expand over the particle axis.
+    std::vector<Expr> distances, gaps, masks, normals, points, velocities, arms;
+    const auto append = [packed](std::vector<Expr>& rows, const Expr& value) {
+        rows.push_back(unsqueeze(packed ? select(value, 1, 0) : value, 0));
+    };
+    for (uint32_t i = 0; i < bodies.size(); ++i) {
+        const auto& body = bodies[i];
+        const auto row = [i](const Expr& e) { return unsqueeze(select(e, 0, i), 0); };
+        const auto frame = basis(row(orientation));
+        const auto delta = materialize(x - row(origin));
+        const auto* field = std::get_if<SDFCollider>(&body.collider);
+        const auto query = [&]() -> Distance {
+            if (field) return fieldDistance(delta, frame, field->field());
+            if (const auto* sphere = std::get_if<Sphere>(&body.collider))
+                return sphereDistance(delta, sphere->radius);
+            if (const auto* box = std::get_if<Box>(&body.collider))
+                return boxDistance(delta, .5f * constant({3}, box->size), frame);
+            return {dot(delta, frame.z), frame.z + full(x.shape(), 0)};
+        }();
+        const auto distance = materialize(query.value);
+        const auto normal = materialize(query.normal);
+        const auto gap = distance - (radius + (field ? field->margin() : 0.f));
+        const auto point = materialize(x - expand(distance) * normal);
+        const auto center = row(origin) + frame.transform(constant({1, 1, 3}, body.mass.center));
+        const auto arm = materialize(point - center);
+        const auto velocity = body.motion == Motion::stationary ? full(x.shape(), 0)
+            : row(linear) + cross(row(angular), arm);
+        append(distances, distance);
+        append(gaps, gap);
+        append(masks, query.inside * (1.f - less(threshold, gap)));
+        append(normals, normal);
+        append(points, point);
+        append(velocities, velocity);
+        append(arms, arm);
+    }
+    return {concat(distances), concat(gaps), concat(masks), concat(normals), concat(points), concat(velocities), concat(arms)};
+}
+
 StepResult step(std::span<const RigidDefinition> bodies, std::span<const JointDefinition> joints,
     std::span<const BodyPair> exclusions, uint32_t motors, Vec3 gravity, const Expr& positions, const Expr& orientations, const Expr& linearVelocity,
     const Expr& angularVelocity, const std::optional<Expr>& actions, float dt, RigidContactSettings contact,
-    const std::optional<Expr>& frictionScale, const SoftStep* soft) {
-    checkState(bodies.size(), positions, orientations);
-    for (const auto* v : {&linearVelocity, &angularVelocity})
-        if (v->shape() != positions.shape() || v->dtype() != DType::float32)
-            throw std::invalid_argument("rigid velocities must match the float32 origin tensor shape");
+    const std::optional<Expr>& frictionScale, const std::optional<Expr>& forces,
+    const std::optional<Expr>& torques, const SoftStep* soft) {
+    checkRigidState(bodies.size(), positions, orientations, linearVelocity, angularVelocity);
+    for (const auto* load : {&forces, &torques})
+        if (*load && ((*load)->shape() != positions.shape() || (*load)->dtype() != DType::float32))
+            throw std::invalid_argument("rigid forces and torques must match the float32 origin tensor shape");
     const auto batch = positions.shape()[1];
     if (bool(actions) != (motors != 0) ||
         (actions && (actions->shape() != Shape{motors, batch} || actions->dtype() != DType::float32)))
@@ -615,7 +679,7 @@ StepResult step(std::span<const RigidDefinition> bodies, std::span<const JointDe
     const auto inverseMass = scalars(bodies, [](const auto& body) {
         return body.motion == Motion::dynamic ? 1.f / body.mass.mass : 0.f;
     });
-    Wrenches wrenches;
+    Wrenches wrenches{forces.value_or(Expr(0.f)), torques.value_or(Expr(0.f))};
     if (!joints.empty())
         addJointWrenches(wrenches, joints, positions, orientations, velocity, actions,
                           inverseMass, scalars(bodies, inverseInertiaBound), dt);
@@ -669,3 +733,19 @@ Expr jointCoordinates(size_t bodyCount, std::span<const JointDefinition> joints,
 }
 
 } // namespace hotfish::physics::detail
+
+namespace hotfish::physics {
+
+ParticleLoads ParticleContacts::couple(const tensor::Expr& force) const {
+    using namespace tensor;
+    if (force.shape() != normal.shape() || force.dtype() != DType::float32)
+        throw std::invalid_argument("expected a float32 particle force per contact matching the normal shape");
+    const auto applied = materialize(where(unsqueeze(active, uint32_t(active.shape().size())), force, 0.f));
+    const auto reaction = [&](const Expr& value) {
+        auto reduced = 0.f - sum(value, 1);
+        return active.shape().size() == 2 ? unsqueeze(reduced, 1) : reduced;
+    };
+    return {sum(applied, 0), reaction(applied), reaction(detail::cross(arm, applied))};
+}
+
+} // namespace hotfish::physics

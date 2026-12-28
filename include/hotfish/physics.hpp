@@ -168,6 +168,19 @@ struct StateExpressions {
     HOTFISH_PUBLIC std::vector<tensor::Expr> fields() const;
 };
 
+/// Forces on particles and the opposite world-space force and torque about each rigid centre of mass.
+struct ParticleLoads {
+    tensor::Expr particles, forces, torques;
+};
+
+/// Dense (bodies, particles[, batch]) proximity queries. Vector fields have a trailing XYZ axis.
+struct ParticleContacts {
+    tensor::Expr distance, gap, active, normal, point, velocity, arm;
+
+    /// Mask a force on each particle from each body and reduce both sides of the interaction.
+    HOTFISH_PUBLIC ParticleLoads couple(const tensor::Expr& force) const;
+};
+
 /// Expressions over a live world's buffers. Compile with inputs and bind views in the same order.
 /// Use the views as program inputs only. The world must outlive their use.
 struct StateBinding {
@@ -209,23 +222,31 @@ public:
     HOTFISH_PUBLIC StateExpressions stateInputs(uint32_t batchSize = 1, std::string_view namePrefix = {}) const;
     /// Build constant expressions for rest poses, rest vertices and zero velocities.
     HOTFISH_PUBLIC StateExpressions initialState(uint32_t batchSize = 1) const;
+    /// Query world-space particle centres against each rigid shape. Threshold is measured from the
+    /// particle surface, including any SDF margin. Unbatched particles require a single environment.
+    HOTFISH_PUBLIC ParticleContacts particleContacts(const StateExpressions& state, const tensor::Expr& positions,
+        float threshold = 0, float radius = 0) const;
+    /// External forces and torques use (bodies, batch, 3), in world axes about the centre of mass.
     /// Build one functional rigid or coupled step using named fields.
     HOTFISH_PUBLIC StateExpressions stepState(const StateExpressions& state,
         const std::optional<tensor::Expr>& actions, float dt, RigidContactSettings contact = {},
-        const std::optional<tensor::Expr>& frictionScale = {}, const std::optional<tensor::Expr>& elasticityScale = {}) const;
+        const std::optional<tensor::Expr>& frictionScale = {}, const std::optional<tensor::Expr>& elasticityScale = {},
+        const std::optional<tensor::Expr>& forces = {}, const std::optional<tensor::Expr>& torques = {}) const;
 
     /// Semi-implicit rigid step with differentiable joint forces and rigid contact.
     /// Origins, XYZW rotations, centre velocities, and angular velocities each use (bodies, batch, components).
     HOTFISH_PUBLIC std::array<tensor::Expr, 4> rigidStep(const tensor::Expr& positions, const tensor::Expr& orientations,
         const tensor::Expr& linearVelocity, const tensor::Expr& angularVelocity, const std::optional<tensor::Expr>& actions,
-        float dt, RigidContactSettings contact = {}, const std::optional<tensor::Expr>& frictionScale = std::nullopt) const;
+        float dt, RigidContactSettings contact = {}, const std::optional<tensor::Expr>& frictionScale = std::nullopt,
+        const std::optional<tensor::Expr>& forces = {}, const std::optional<tensor::Expr>& torques = {}) const;
     /// Semi-implicit step for rigid bodies and elastic shells or solids with two-way penalty contact.
     /// State contains the four rigid tensors of rigidStep, then float32 (vertices, batch, 3) positions and velocities.
     /// Each optional scale is a float32 scalar or a float32 (batch,) tensor.
     HOTFISH_PUBLIC std::array<tensor::Expr, 6> coupledStep(const std::array<tensor::Expr, 6>& state,
         const std::optional<tensor::Expr>& actions, float dt, RigidContactSettings contact = {},
         const std::optional<tensor::Expr>& frictionScale = std::nullopt,
-        const std::optional<tensor::Expr>& elasticityScale = std::nullopt) const;
+        const std::optional<tensor::Expr>& elasticityScale = std::nullopt,
+        const std::optional<tensor::Expr>& forces = {}, const std::optional<tensor::Expr>& torques = {}) const;
     /// Observe the joint angles and linear slides as a (joints, batch) tensor expression.
     HOTFISH_PUBLIC tensor::Expr jointCoordinates(const tensor::Expr& positions, const tensor::Expr& orientations) const;
 

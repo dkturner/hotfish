@@ -25,6 +25,20 @@ void checkPoint(Vec3f p) {
         throw std::invalid_argument("ray geometry requires finite coordinates");
 }
 
+// Octahedral unit normals fit in the spare word of each triangle vertex.
+// Signed 16-bit components never use -32768, leaving a sentinel for flat shading.
+constexpr uint32_t noNormal = 0x80008000u;
+
+uint32_t packNormal(Vec3f n) {
+    const auto scale = std::abs(n.x) + std::abs(n.y) + std::abs(n.z);
+    if (!(scale > 0) || !std::isfinite(scale)) return noNormal;
+    n = n / scale;
+    const auto encode = [](float x) { return uint16_t(std::lround(32767.f * x)); };
+    const float x = n.z < 0 ? std::copysign(1.f - std::abs(n.y), n.x) : n.x;
+    const float y = n.z < 0 ? std::copysign(1.f - std::abs(n.x), n.y) : n.y;
+    return encode(x) | (uint32_t(encode(y)) << 16);
+}
+
 Mat3f inverseLinear(const Mat4f& m) {
     for (int i = 0; i < 4; ++i) checkPoint(xyz(m[i]));
     Mat3f inv;
@@ -243,6 +257,9 @@ void RayGeometry::update(const geom::TriangleMesh& mesh) {
         throw std::invalid_argument("expected a nonempty mesh with unchanged triangle count and 24-bit triangle IDs");
     std::vector<Vec3f> next;
     next.reserve(3 * mesh.numTriangles());
+    const auto* normals = mesh.vertices.data<Vec3f>("normal");
+    std::vector<uint32_t> packed;
+    if (normals) packed.reserve(3 * mesh.numTriangles());
     for (int i = 0; i < mesh.numTriangles(); ++i)
         for (int k = 0; k < 3; ++k) {
             auto j = mesh.indices()[i][k];
@@ -250,8 +267,10 @@ void RayGeometry::update(const geom::TriangleMesh& mesh) {
             auto p = mesh.positions()[j];
             checkPoint(p);
             next.push_back(p);
+            if (normals) packed.push_back(packNormal(normals[j]));
         }
     vertices.swap(next);
+    packedNormals.swap(packed);
     ++revision;
 }
 
@@ -365,7 +384,7 @@ void RayScene::build() {
         for (size_t k = 0; k < shape.vertices.size(); ++k) {
             auto p = shape.vertices[k];
             mesh.bounds.include(p);
-            data.push_back(pack(p));
+            data.push_back(pack(p, shape.packedNormals.empty() ? noNormal : shape.packedNormals[k]));
             if (!primitives.empty()) primitives[k/3].include(p);
         }
         if (!api) {

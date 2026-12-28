@@ -11,7 +11,7 @@ namespace geom { struct TriangleMesh; }
 /// Object-space triangles or a bounded procedural primitive. Shared by instances.
 class RayGeometry {
 public:
-    /// Copy positions and triangle indices from a mesh.
+    /// Copy triangle positions and optional vertex normals from a mesh.
     HOTFISH_PUBLIC explicit RayGeometry(const geom::TriangleMesh& mesh);
     /// Replace mesh vertex data and indices, preserving the triangle count.
     HOTFISH_PUBLIC void update(const geom::TriangleMesh& mesh);
@@ -29,6 +29,7 @@ private:
     RayGeometry& operator=(const RayGeometry&) = delete;
     uint64_t revision = 0;
     std::vector<linalg::Vec3f> vertices;
+    std::vector<uint32_t> packedNormals;
     std::string intersection;
 };
 

@@ -2467,6 +2467,8 @@ struct MaterialReader {
     // Compile separate image samples for surface shading and vertex displacement.
     std::array<std::unordered_map<const Node*, Pins>, 2> outputs;
     std::vector<TextureBinding> texBindings;
+    std::optional<h::RGB> baseColor;
+    std::optional<float> roughness;
     // The world matrix of an object that texture coordinates refer to.
     std::function<glm::mat4(const BlenderObject&)> objectWorld;
     bool vertexStage = false;
@@ -2587,6 +2589,22 @@ struct MaterialReader {
         auto* color = sg.add<f::FragmentColor>();
         addSource(node, "Surface", &color->color);
         readCoverage(*color, material);
+        // Keep constant Principled surface inputs accessible to other passes,
+        // including ray shading. Linked inputs retain their shader subgraphs.
+        if (auto* source = color->color.source()) {
+            if (auto* pbr = dynamic_cast<f::PhysicallyBasedMaterial*>(source->node())) {
+                if (!pbr->baseColor.source()) {
+                    baseColor = pbr->baseColor.defaultValue();
+                    config.parameters.add<h::RGB>("baseColor");
+                    pbr->baseColor = sg.param<h::RGB>("baseColor");
+                }
+                if (!pbr->roughness.source()) {
+                    roughness = pbr->roughness.defaultValue();
+                    config.parameters.add<float>("roughness");
+                    pbr->roughness = sg.param<float>("roughness");
+                }
+            }
+        }
         const auto displacement = node.inputLinks.find("Displacement");
         if (displacement == node.inputLinks.end()) return;
         auto& upstream = *displacement->second.node;
@@ -3109,6 +3127,8 @@ struct MaterialReader {
         try {
             auto* technique = teqCache.get(sg, vertexParams, config);
             auto* result = technique->createMaterial();
+            if (baseColor) result->setParam("baseColor", *baseColor);
+            if (roughness) result->setParam("roughness", *roughness);
             for (const auto& binding : texBindings)
                 result->bindTexture(binding.slotName, binding.texture);
             return result;

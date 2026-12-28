@@ -51,6 +51,8 @@ set(FILES_TO_COPY
     markdown_editor.py
     csg_editor.py
     physics_coupling.py
+    sph_bowl.py
+    duck.blend
     cloth_dat.py
     cloth_belt.py
     cosserat_rods.py

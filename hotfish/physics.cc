@@ -694,24 +694,32 @@ std::vector<Vec3> Model::deformableRestPositions() const {
     return result;
 }
 
+ParticleContacts Model::particleContacts(const StateExpressions& state, const tensor::Expr& positions,
+    float threshold, float radius) const {
+    if (!state.rigid) throw std::invalid_argument("particle contacts require rigid bodies");
+    return detail::particleContacts(impl->rigid, *state.rigid, positions, threshold, radius);
+}
+
 std::array<tensor::Expr, 4> Model::rigidStep(const tensor::Expr& positions, const tensor::Expr& orientations,
     const tensor::Expr& linearVelocity, const tensor::Expr& angularVelocity, const std::optional<tensor::Expr>& actions,
-    float dt, RigidContactSettings contact, const std::optional<tensor::Expr>& frictionScale) const {
+    float dt, RigidContactSettings contact, const std::optional<tensor::Expr>& frictionScale,
+    const std::optional<tensor::Expr>& forces, const std::optional<tensor::Expr>& torques) const {
     if (!impl->soft.empty())
         throw std::invalid_argument("rigid_step accepts rigid-only models");
     return detail::step(impl->rigid, impl->joints, impl->exclusions, impl->motors, impl->gravity, positions, orientations,
-                        linearVelocity, angularVelocity, actions, dt, contact, frictionScale).rigid;
+                        linearVelocity, angularVelocity, actions, dt, contact, frictionScale, forces, torques).rigid;
 }
 
 std::array<tensor::Expr, 6> Model::coupledStep(const std::array<tensor::Expr, 6>& state,
     const std::optional<tensor::Expr>& actions, float dt, RigidContactSettings contact,
-    const std::optional<tensor::Expr>& frictionScale, const std::optional<tensor::Expr>& elasticityScale) const {
+    const std::optional<tensor::Expr>& frictionScale, const std::optional<tensor::Expr>& elasticityScale,
+    const std::optional<tensor::Expr>& forces, const std::optional<tensor::Expr>& torques) const {
     if (impl->rigid.empty() || impl->soft.empty())
         throw std::invalid_argument("coupled_step requires rigid and deformable bodies");
     impl->validateDeformables();
     detail::SoftStep soft{impl->topology, state[4], state[5], elasticityScale.value_or(tensor::Expr(1.f))};
     const auto step = detail::step(impl->rigid, impl->joints, impl->exclusions, impl->motors, impl->gravity, state[0], state[1],
-                                  state[2], state[3], actions, dt, contact, frictionScale, &soft);
+                                  state[2], state[3], actions, dt, contact, frictionScale, forces, torques, &soft);
     return {step.rigid[0], step.rigid[1], step.rigid[2], step.rigid[3], step.deformable[0], step.deformable[1]};
 }
 
@@ -1378,19 +1386,20 @@ StateExpressions Model::initialState(uint32_t batch) const {
 
 StateExpressions Model::stepState(const StateExpressions& state, const std::optional<tensor::Expr>& actions,
     float dt, RigidContactSettings contact, const std::optional<tensor::Expr>& frictionScale,
-    const std::optional<tensor::Expr>& elasticityScale) const {
+    const std::optional<tensor::Expr>& elasticityScale,
+    const std::optional<tensor::Expr>& forces, const std::optional<tensor::Expr>& torques) const {
     if (!state.rigid) throw std::invalid_argument("functional stepping requires rigid bodies");
     StateExpressions result;
     const auto& r = *state.rigid;
     if (state.deformable) {
         const auto& d = *state.deformable;
         auto s = coupledStep({r.origin, r.orientation, r.linearVelocity, r.angularVelocity, d.position, d.velocity},
-                             actions, dt, contact, frictionScale, elasticityScale);
+                             actions, dt, contact, frictionScale, elasticityScale, forces, torques);
         result.rigid = {s[0], s[1], s[2], s[3]};
         result.deformable = {s[4], s[5]};
     } else {
         if (elasticityScale) throw std::invalid_argument("elasticity scale requires deformable bodies");
-        auto s = rigidStep(r.origin, r.orientation, r.linearVelocity, r.angularVelocity, actions, dt, contact, frictionScale);
+        auto s = rigidStep(r.origin, r.orientation, r.linearVelocity, r.angularVelocity, actions, dt, contact, frictionScale, forces, torques);
         result.rigid = {s[0], s[1], s[2], s[3]};
     }
     return result;

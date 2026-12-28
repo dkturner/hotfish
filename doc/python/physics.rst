@@ -501,6 +501,12 @@ are origins, orientations, linear velocities and angular velocities, in
 that order. Motor commands are `(motors, batch)` or `None` for a passive
 model. `joint_coordinates()` returns a `(joints, batch)` observation.
 
+`rigid_step`, `coupled_step` and `step_state` accept optional `forces` and
+`torques` keyword expressions. Each is a float32 `(bodies, batch, 3)`
+tensor in world axes. Torques are about the centre of mass. The solver
+adds these loads to the joint and contact contributions before integrating
+dynamic bodies. Static and kinematic bodies ignore applied loads.
+
 The functional step computes contact forces from signed gaps using a
 smoothed penalty and a regularized Coulomb friction law. A scalar or
 per-environment `friction_scale` expression lets the gradient reach the
@@ -644,6 +650,72 @@ one and check that `overflow` is zero before relying on completeness.
 
 Compile once and use the resulting sequence with `run`, `submit` or `record`.
 Wait for pending work before calling `points.reset()`.
+
+Coupling particles to rigid bodies
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+`Model.particle_contacts(state, positions, threshold=0, radius=0)` queries
+each particle against every rigid collider in model order. Use a rigid or
+coupled functional state and float32 world positions of shape
+`(particles, batch, 3)`. For a single environment, `(particles, 3)` also
+works with the packed storage of `Particles`.
+
+The scalar fields of `ParticleContacts` have shape
+`(bodies, particles, batch)`. Packed inputs omit the batch axis.
+Vector fields have a final XYZ axis. All vectors are in world coordinates.
+
+* `distance` is the signed distance from the particle centre to the surface,
+  negative inside. `gap` subtracts the particle radius and any SDF margin.
+* `active` is one where the gap is at most the threshold and the query
+  is valid. SDF samples outside the grid or with a vanishing gradient are
+  inactive. Pad the grid by at least the radius plus margin and threshold.
+* `normal` points out of the rigid body. `point` is the particle centre
+  projected along this normal to the surface. For a sampled field this is
+  a local approximation.
+* `arm` runs from the body's centre of mass to `point`. `velocity` is
+  the body's linear velocity plus angular velocity crossed with this arm.
+  Static bodies have zero surface velocity.
+
+For example, a short-range damped repulsion against a free sphere can
+be written as a tensor program.
+
+.. code-block:: python
+
+   model = physics.Model(gravity=(0, 0, 0))
+   model.add_rigid(physics.Sphere(.2), mass=1)
+   state = model.state_inputs()
+   x = tensor.input("particles", (32, 3))
+   v = tensor.input("velocity", (32, 3))
+   dt, mass = 1/480, .01
+   contact = model.particle_contacts(state, x, threshold=.01, radius=.025)
+   speed = tensor.sum((v - contact.velocity) * contact.normal, axis=2)
+   push = 100 * tensor.maximum(.01 - contact.gap, 0) + tensor.maximum(-speed, 0)
+   loads = contact.couple(push[:, :, None] * contact.normal)
+   next_v = v + (dt / mass) * loads.particles
+   next_x = x + dt * next_v
+   next_state = model.step_state(state, None, dt, forces=loads.forces, torques=loads.torques)
+
+Supply `couple` with the force **on the particle** in each pair, matching
+`normal` in shape. It masks inactive pairs and sums over bodies to produce
+`loads.particles`. It sums the opposite forces and their moments at
+`point` over particles for the rigid step. Each environment is independent.
+When updating persistent buffers with a `StreamGraph`, use `graph.snapshot`
+to preserve the particle force before writing the next rigid state.
+
+The query is dense and intended for a small number of rigid boundaries.
+Gradients flow through the contact geometry, force law and reductions
+within a fixed active set. Threshold crossings, feature changes and SDF
+cell boundaries can change the derivative. Use the active mask explicitly
+for other sums such as the boundary contribution to SPH density.
+
+Run `python samples/sph_bowl.py --duck` to watch the moving boundary
+interact with SPH. The sample bakes the closed body mesh from `duck.blend`
+into a local SDF. Pressure, viscous drag and damped impacts act on both
+the water and the toy. All the decorative meshes follow the same rigid
+pose for rendering. Direct contact between the toy and the glass is
+still omitted. To capture a frame without a window, run
+`python samples/sph_bowl.py --duck --headless --frames 120 --output duck.ppm`.
+Omit `--output` to time just the solver.
 
 Differentiating particle interactions
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

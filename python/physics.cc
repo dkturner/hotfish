@@ -68,6 +68,19 @@ void bindPhysics(py::module_& root) {
         declare("CoupledState", "origin orientation linear_velocity angular_velocity deformable_position deformable_velocity"),
         declare("StateBinding", "state inputs views")
     };
+    const auto loads = declare("ParticleLoads", "particles forces torques");
+    py::class_<ParticleContacts>(module, "ParticleContacts", "One row of particle queries per rigid body.")
+        .def_readonly("distance", &ParticleContacts::distance)
+        .def_readonly("gap", &ParticleContacts::gap)
+        .def_readonly("active", &ParticleContacts::active)
+        .def_readonly("normal", &ParticleContacts::normal)
+        .def_readonly("point", &ParticleContacts::point)
+        .def_readonly("velocity", &ParticleContacts::velocity)
+        .def_readonly("arm", &ParticleContacts::arm)
+        .def("couple", [loads](const ParticleContacts& contacts, const tensor::Expr& force) {
+            const auto result = contacts.couple(force);
+            return loads(result.particles, result.forces, result.torques);
+        }, "Reduce active forces on particles and opposite loads on rigid bodies.", "force"_a);
     py::class_<Pose>(module, "Pose", "Body-frame origin and XYZW orientation.")
         .def(py::init<Vec3, Quaternion>(), "position"_a = Vec3{}, "orientation"_a = Quaternion{0, 0, 0, 1})
         .def_readwrite("position", &Pose::position)
@@ -266,25 +279,35 @@ void bindPhysics(py::module_& root) {
         .def("initial_state", [states](const Model& model, uint32_t batch) {
             return states.pack(model.initialState(batch));
         }, "Named constant expressions for rest positions, orientations and zero velocities.", "batch_size"_a = 1)
+        .def("particle_contacts", [](const Model& model, const std::vector<tensor::Expr>& state,
+                                     const tensor::Expr& positions, float threshold, float radius) {
+            return model.particleContacts(unpackState(state), positions, threshold, radius);
+        }, "Query particle centres against each rigid collider in model order.",
+           "state"_a, "positions"_a, "threshold"_a = 0.f, py::kw_only(), "radius"_a = 0.f)
         .def("step_state", [states](const Model& model, const std::vector<tensor::Expr>& fields,
                                    const std::optional<tensor::Expr>& actions, float dt, RigidContactSettings contact,
-                                   const std::optional<tensor::Expr>& friction, const std::optional<tensor::Expr>& elasticity) {
-            return states.pack(model.stepState(unpackState(fields), actions, dt, contact, friction, elasticity));
+                                   const std::optional<tensor::Expr>& friction, const std::optional<tensor::Expr>& elasticity,
+                                   const std::optional<tensor::Expr>& forces, const std::optional<tensor::Expr>& torques) {
+            return states.pack(model.stepState(unpackState(fields), actions, dt, contact, friction, elasticity, forces, torques));
         }, "Build a functional step returning named fields.", "state"_a, "actions"_a, "dt"_a, py::kw_only(),
-           "contact"_a = RigidContactSettings{}, "friction_scale"_a = py::none(), "elasticity_scale"_a = py::none())
+           "contact"_a = RigidContactSettings{}, "friction_scale"_a = py::none(), "elasticity_scale"_a = py::none(),
+           "forces"_a = py::none(), "torques"_a = py::none())
         .def("rigid_step", &Model::rigidStep, "Build differentiable rigid state expressions for one timestep.",
              "positions"_a, "orientations"_a, "linear_velocity"_a, "angular_velocity"_a, "actions"_a, "dt"_a,
-             py::kw_only(), "contact"_a = RigidContactSettings{}, "friction_scale"_a = py::none())
+             py::kw_only(), "contact"_a = RigidContactSettings{}, "friction_scale"_a = py::none(),
+             "forces"_a = py::none(), "torques"_a = py::none())
         .def("coupled_step", [](const Model& model, const std::vector<tensor::Expr>& state,
                                const std::optional<tensor::Expr>& actions, float dt, RigidContactSettings contact,
-                               const std::optional<tensor::Expr>& frictionScale, const std::optional<tensor::Expr>& elasticityScale) {
+                               const std::optional<tensor::Expr>& frictionScale, const std::optional<tensor::Expr>& elasticityScale,
+                               const std::optional<tensor::Expr>& forces, const std::optional<tensor::Expr>& torques) {
             if (state.size() != 6) throw py::value_error("coupled_step requires six state expressions");
             py::gil_scoped_release release;
             return model.coupledStep({state[0], state[1], state[2], state[3], state[4], state[5]}, actions, dt,
-                                     contact, frictionScale, elasticityScale);
+                                     contact, frictionScale, elasticityScale, forces, torques);
         }, "Build differentiable rigid and deformable state expressions for one timestep.",
              "state"_a, "actions"_a, "dt"_a, py::kw_only(), "contact"_a = RigidContactSettings{},
-             "friction_scale"_a = py::none(), "elasticity_scale"_a = py::none())
+             "friction_scale"_a = py::none(), "elasticity_scale"_a = py::none(),
+             "forces"_a = py::none(), "torques"_a = py::none())
         .def("joint_coordinates", &Model::jointCoordinates, "positions"_a, "orientations"_a)
         .def("add_kinematic", [](Model& model, Collider collider, const std::optional<Pose>& pose,
                                 const std::optional<Vec3>& position, ContactMaterial contact) {

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 struct HfHit {
-    vec3 position, normal, barycentric;
+    vec3 position, normal, shadingNormal, barycentric;
     float distance, material, instance, primitive, frontFacing, hit;
 };
 
@@ -87,8 +87,15 @@ float hfTriangle(uint base, vec3 o, vec3 d, out vec2 uv) {
 }
 #endif
 
+vec3 hfVertexNormal(uint bits) {
+    vec2 xy = unpackSnorm2x16(bits);
+    vec3 n = vec3(xy, 1. - abs(xy.x) - abs(xy.y));
+    n.xy -= clamp(-n.z, 0., 1.) * mix(vec2(-1.), vec2(1.), greaterThanEqual(xy,vec2(0.)));
+    return normalize(n);
+}
+
 HfHit hfQuery(vec3 origin, vec3 direction, float lo, float hi, uint mask, bool anyHit) {
-    HfHit result = HfHit(vec3(0.),vec3(0.),vec3(0.),hi,-1.,-1.,-1.,0.,0.);
+    HfHit result = HfHit(vec3(0.),vec3(0.),vec3(0.),vec3(0.),hi,-1.,-1.,-1.,0.,0.);
     float len = length(direction);
     if (!(len > 0. && hi > lo && lo >= 0.) || isinf(len) || isinf(hi) ||
         any(isnan(origin)) || any(isinf(origin))) return result;
@@ -175,9 +182,17 @@ HfHit hfQuery(vec3 origin, vec3 direction, float lo, float hi, uint mask, bool a
         localNormal = cross(uintBitsToFloat(hfData[first+1].xyz)-a, uintBitsToFloat(hfData[first+2].xyz)-a);
         if (hfData[base+4].z != 0) localNormal = -localNormal;
         result.barycentric = vec3(1.-uv.x-uv.y,uv);
+        uvec3 packedNormals = uvec3(hfData[first].w, hfData[first+1].w, hfData[first+2].w);
+        if (all(notEqual(packedNormals, uvec3(0x80008000u)))) {
+            vec3 n = mat3(hfVertexNormal(packedNormals.x), hfVertexNormal(packedNormals.y),
+                          hfVertexNormal(packedNormals.z)) * result.barycentric;
+            if (dot(n,n) > 1e-12) result.shadingNormal = normalize(normals * n);
+        }
     }
     result.position = origin + best*direction;
     result.normal = normalize(normals * localNormal);
+    if (dot(result.shadingNormal,result.shadingNormal) == 0.) result.shadingNormal = result.normal;
+    if (dot(result.shadingNormal,result.normal) < 0.) result.shadingNormal = -result.shadingNormal;
     result.distance = best;
     result.material = float(shape.z);
     result.instance = float(instance);

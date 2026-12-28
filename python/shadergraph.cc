@@ -572,6 +572,7 @@ void bindShaderGraph(py::module_& module, py::class_<Scene>& scene) {
     field("distance", &RayQuery::distance);
     field("position", &RayQuery::position);
     field("normal", &RayQuery::normal);
+    field("shading_normal", &RayQuery::shadingNormal);
     field("barycentric", &RayQuery::barycentric);
     field("front_facing", &RayQuery::frontFacing);
     field("instance", &RayQuery::instance);

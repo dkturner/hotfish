@@ -337,6 +337,7 @@ class ShaderKernel:
                             self._read(ray.direction, "vec3"), self._read(t_min, "float"),
                             self._read(t_max, "float"), self._use_scene(scene, mask))
         fields = {name: self._ref("vec3", f"{result.name}.{name}") for name in ("position", "normal", "barycentric")}
+        fields["shading_normal"] = self._ref("vec3", f"{result.name}.shadingNormal")
         for name in ("distance", "instance", "material", "primitive", "hit"):
             fields[name] = self._ref("float", f"{result.name}.{name}")
         return SimpleNamespace(**fields, front_facing=self._ref("float", f"{result.name}.frontFacing"))
