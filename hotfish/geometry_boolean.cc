@@ -264,6 +264,12 @@ TriangulationMap triangulateSurface(const PolygonMesh& mesh) {
             result.polyIndices.push_back(face);
             continue;
         }
+        if (lastLoop == firstLoop + 1 && outerEnd == first + 4) {
+            if (!detail::triangulateQuad(mesh, face, result))
+                throw detail::FaceGeometryError(SolidIssueCode::degenerate_face, face,
+                                                "quad has no consistently oriented triangulation");
+            continue;
+        }
 
         // The triangulation must retain every boundary corner, including
         // collinear ones shared with another face of the solid.

@@ -339,6 +339,36 @@ int main() {
         expect(sharpCount == 2_i);
     };
 
+    "warped_quad_keeps_its_surface"_test = [] {
+        // A saddle with equal-length diagonals. Changing the diagonal here
+        // changes the height at the centre by the full height of the face.
+        for (float scale : {1.f, 1e-5f}) {
+            PolygonMesh mesh({{0, 0, 0}, {1, 0, .25f}, {1, 1, 0}, {0, 1, .25f}}, {{0, 1, 2, 3}});
+            for (int i = 0; i < mesh.numVertices(); ++i) mesh.positions()[i] *= scale;
+            for (const auto& surface : {mesh, mesh.edit().flipOrientation().finish()}) {
+                const auto triangles = surface.toTriangleMesh();
+                expect(triangles.numTriangles() == 2_i);
+                const Vec3f origin{.75f * scale, .25f * scale, scale}, down{0, 0, -1};
+                const auto poly = surface.poly(0).intersect(origin, down);
+                const auto tree = triangles.boundingVolumeHierarchy();
+                const auto tri = tree.intersect(origin, down);
+                expect((poly.has_value() && tri.has_value()) >> fatal);
+                expect(std::abs(*poly / scale - .875f) < 1e-6f);
+                expect(std::abs(tri->second - *poly) < scale * 1e-6f);
+            }
+        }
+    };
+
+    "quad_diagonal_must_be_interior"_test = [] {
+        // The shorter diagonal lies outside this concave face.
+        const PolygonMesh concave({{0, 0, .1f}, {4, 0, 0}, {1, .25f, 0}, {4, 1, 0}}, {{0, 1, 2, 3}});
+        const auto map = concave.triangulate();
+        expect(map.triangles == std::vector<Vec3i>{{0, 1, 2}, {0, 2, 3}});
+        expect(!concave.poly(0).intersect({3, .5f, 1}, {0, 0, -1}));
+        const PolygonMesh crossed({{0, 0, 0}, {1, 1, 0}, {1, 0, 0}, {0, 1, 0}}, {{0, 1, 2, 3}});
+        expect(throws<std::invalid_argument>([&] { (void)crossed.toTriangleMesh(); }));
+    };
+
     "small_faces_triangulate_fully"_test = [] {
         // A quad and a concave L, at scales down to a tenth of a millimeter in meters.
         for (const float scale : {1.0f, 1e-2f, 1e-4f}) {

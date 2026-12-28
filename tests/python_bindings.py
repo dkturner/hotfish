@@ -273,6 +273,24 @@ class PythonBindings(unittest.TestCase):
         frame.submit().wait()
         return list(struct.iter_unpack("=3f", out.view.buffer.get_data()))
 
+    def test_blender_subdivision_triangle_conversion(self):
+        scene = pyscene.Scene()
+        scene.load_blender(ASSETS.resolve().parent / "tests/assets/blender/subdivision.blend")
+        meshes = [node for node in scene.all if isinstance(node, pyscene.Mesh)]
+        self.assertTrue(meshes)
+        for node in meshes:
+            # The same diagonal must be used by Blender rendering and geometry
+            # conversion, even when normal or UV seams split render vertices.
+            mesh = node.geometry().to_triangle_mesh()
+            self.assertEqual(3 * mesh.num_triangles, node.index_count)
+            self.assertEqual(node.index_type(), hotfish.uint32)
+            rendered = struct.unpack(f"={node.index_count}I", node.get_index_stream().read())
+            indices = list(chain.from_iterable(mesh.triangles))
+            for name, width, values in (("position", 3, mesh.positions),
+                                        ("texcoord", 2, mesh.vertex_attributes["texcoord"])):
+                stream = list(struct.iter_unpack(f"={width}f", node.get_vertex_stream(name).read()))
+                self.assertEqual([tuple(values[i]) for i in indices], [stream[i] for i in rendered])
+
     def test_blender_morph_modes(self):
         path = ASSETS.resolve().parent / "tests/assets/blender/morphs.blend"
         baked, retained = pyscene.Scene(), pyscene.Scene()
@@ -565,6 +583,23 @@ class PythonBindings(unittest.TestCase):
         result = (small.edit() & small.to_triangle_mesh()).finish()
         self.assertEqual(result.num_polygons, 12)
         self.assertEqual(len(result.triangulate().triangles), result.num_polygons)
+
+    def test_warped_quad_solid(self):
+        mesh = geom.PolygonMesh.cuboid()
+        points = mesh.positions
+        points[6][2] += .2
+        mesh.positions = points
+        mesh.polygon_attributes.set("material_id", geom.AttributeType.INT, range(mesh.num_polygons))
+        triangles = mesh.to_triangle_mesh()
+        self.assertTrue(mesh.validate_solid())
+        self.assertTrue(triangles.validate_solid())
+        self.assertEqual(len(set(triangles.topology_vertices)), 8)
+        self.assertEqual(triangles.triangle_attributes["material_id"], mesh.triangulate().polygon_indices)
+        self.assertAlmostEqual(mesh.signed_volume(), 1 + .2/6)
+        self.assertAlmostEqual(triangles.signed_volume(), mesh.signed_volume())
+        self.assertAlmostEqual(mesh.edit().flip_orientation().finish().signed_volume(), -mesh.signed_volume())
+        field = geom.SignedDistanceField.from_mesh(mesh, .125)
+        self.assertLess(field.sample((0, 0, 0))[0], 0)
 
     def test_geometry_affine_transforms_and_orientation(self):
         mesh = geom.PolygonMesh.cuboid()

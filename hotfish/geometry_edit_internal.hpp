@@ -15,7 +15,10 @@ struct FaceGeometryError : std::invalid_argument {
         : std::invalid_argument(message), code(code), face(face) {}
 };
 
-// Unlike render triangulation, these triangles retain every boundary corner.
+// Append the same two corner triangles for rendering and solid geometry.
+bool triangulateQuad(const PolygonMesh& mesh, int face, TriangulationMap& result);
+
+// Solid geometry must retain every boundary corner, even on collinear edges.
 TriangulationMap triangulateSolidSurface(const PolygonMesh& mesh);
 
 struct TopologyAnalysis {

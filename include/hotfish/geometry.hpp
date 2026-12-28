@@ -920,6 +920,31 @@ struct SolidValidation {
     [[nodiscard]] bool valid() const noexcept { return issues.empty(); }
 };
 
+namespace detail {
+
+inline std::optional<float> intersectTriangle(const Vec3f& a, const Vec3f& b, const Vec3f& c,
+                                              const Vec3f& origin, const Vec3f& dir, float tmax) noexcept {
+    // Möller–Trumbore
+    Vec3f e1 = b - a;
+    Vec3f e2 = c - a;
+    Vec3f p = cross(dir, e2);
+    float det = dot(e1, p);
+    // Test the angle, since the determinant scales with the triangle area.
+    if (double(det) * det <= 1e-16 * dot(e1, e1) * dot(p, p)) return std::nullopt;
+    float invDet = 1.0f / det;
+    Vec3f t = origin - a;
+    float u = dot(t, p) * invDet;
+    if (u < 0.0f || u > 1.0f) return std::nullopt;
+    Vec3f q = cross(t, e1);
+    float v = dot(dir, q) * invDet;
+    if (v < 0.0f || u + v > 1.0f) return std::nullopt;
+    float tHit = dot(e2, q) * invDet;
+    if (tHit < 1e-12f || tHit > tmax) return std::nullopt;
+    return tHit;
+}
+
+} // namespace detail
+
 /// @brief A proxy class for a triangle in a @ref TriangleMesh
 class Triangle {
     friend class TriangleMesh;
@@ -952,22 +977,7 @@ public:
 
     /// @brief Intersect a ray with this triangle
     std::optional<float> intersect(const Vec3f& origin, const Vec3f& dir, float tmax = 1e12f) const {
-        // Möller–Trumbore
-        Vec3f e1 = v1() - v0();
-        Vec3f e2 = v2() - v0();
-        Vec3f p = cross(dir, e2);
-        float det = dot(e1, p);
-        if (std::abs(det) < 1e-8f) return std::nullopt;  // parallel
-        float invDet = 1.0f / det;
-        Vec3f t = origin - v0();
-        float u = dot(t, p) * invDet;
-        if (u < 0.0f || u > 1.0f) return std::nullopt;
-        Vec3f q = cross(t, e1);
-        float v = dot(dir, q) * invDet;
-        if (v < 0.0f || u + v > 1.0f) return std::nullopt;
-        float tHit = dot(e2, q) * invDet;
-        if (tHit < 1e-12f || tHit > tmax) return std::nullopt;
-        return tHit;
+        return detail::intersectTriangle(v0(), v1(), v2(), origin, dir, tmax);
     }
 };
 
@@ -1439,6 +1449,8 @@ struct PolygonMesh : PolygonMeshData {
     static HOTFISH_PUBLIC PolygonMesh fromLoops(
         std::span<const Vec3f> positions, std::span<const std::vector<std::vector<int>>> faces);
     /// Triangulate with normals, UVs, material IDs, and a topology map across render seams.
+    /// Simple quads may be nonplanar. Rendering and solid queries share their
+    /// shorter valid diagonal. Larger polygons and faces with holes must be planar.
     HOTFISH_PUBLIC TriangleMesh toTriangleMesh() const;
     /// Start an owning edit that produces a PolygonMesh.
     MeshEdit<PolygonMesh> edit() const;

@@ -6,6 +6,7 @@
 #define HOTFISH_SAUCE
 #include <hotfish/hotfish.hpp>
 #include <hotfish/geometry.hpp>
+#include "geometry_edit_internal.hpp"
 
 namespace hotfish::geom {
 
@@ -190,6 +191,45 @@ static inline bool segments_strictly_intersect(const Vec2f& a, const Vec2f& b,
 }
 
 // ------------------ triangulation ------------------------------------------------
+
+using QuadTriangles = std::array<Vec3i, 2>;
+
+static std::optional<QuadTriangles> splitQuad(const PolygonMesh& mesh, int face) noexcept {
+    const int loop = mesh.p2l_ofs[face], first = mesh.l2c_ofs[loop];
+    if (mesh.p2l_ofs[face + 1] != loop + 1 || mesh.l2c_ofs[loop + 1] - first != 4)
+        return std::nullopt;
+
+    const auto* vertices = mesh.c2v() + first;
+    auto point = [&](int i) {
+        const auto& p = mesh.positions()[vertices[i]];
+        return linalg::Vec3<double>{p.x, p.y, p.z};
+    };
+    const auto a = point(0), b = point(1), c = point(2), d = point(3);
+    // The cross product of the diagonals is the area normal. Test the
+    // winding in its projection, but keep the actual 3D corners of both
+    // triangles. A concave quad has only one interior diagonal.
+    const auto ac = c - a, bd = d - b;
+    const auto normal = cross(ac, bd);
+    const bool splitAC = dot(normal, cross(b - a, ac)) > 0 && dot(normal, cross(ac, d - a)) > 0;
+    const bool splitBD = dot(normal, cross(a - d, b - d)) > 0 && dot(normal, cross(c - b, bd)) > 0;
+    if (!splitAC && !splitBD) return std::nullopt;
+
+    // Prefer the shorter diagonal. Break ties by vertex identity so that
+    // reversing the winding of a twisted face preserves its surface.
+    const auto keyAC = std::pair{dot(ac, ac), std::min(vertices[0], vertices[2])};
+    const auto keyBD = std::pair{dot(bd, bd), std::min(vertices[1], vertices[3])};
+    if (splitAC && (!splitBD || keyAC < keyBD))
+        return QuadTriangles{{{first, first + 1, first + 2}, {first, first + 2, first + 3}}};
+    return QuadTriangles{{{first + 3, first, first + 1}, {first + 1, first + 2, first + 3}}};
+}
+
+bool detail::triangulateQuad(const PolygonMesh& mesh, int face, TriangulationMap& result) {
+    const auto split = splitQuad(mesh, face);
+    if (!split) return false;
+    result.triangles.insert(result.triangles.end(), split->begin(), split->end());
+    result.polyIndices.insert(result.polyIndices.end(), 2, face);
+    return true;
+}
 
 inline void prune_collinear(std::vector<int>& loop, const std::vector<Vec2f>& P, float eps = 1e-7) {
     if (loop.size() <= 3) return;
@@ -516,11 +556,12 @@ inline std::vector<std::vector<int>> gatherFaceRings(const PolygonMesh* mesh, in
 HOTFISH_PUBLIC TriangulationMap PolygonMesh::triangulate(bool force_ccw) const {
     auto pos = positions();
     auto c2v = this->c2v();
-    std::vector<Vec3i> indices;
-    std::vector<int> polyIndices;
+    TriangulationMap result;
+    auto& [indices, polyIndices] = result;
     indices.reserve(numPolygons() * 6);
     polyIndices.reserve(numPolygons() * 6);
     for (int p = 0; p < numPolygons(); ++p) {
+        if (detail::triangulateQuad(*this, p, result)) continue;
         // 1) collect rings
         auto rings = gatherFaceRings(this, p);
         if (rings.empty() || rings[0].size() < 3) continue;
@@ -623,7 +664,7 @@ HOTFISH_PUBLIC TriangulationMap PolygonMesh::triangulate(bool force_ccw) const {
             polyIndices.push_back(p);
         }
     }
-    return { indices, polyIndices };
+    return result;
 }
 
 // -------------------------- normal calculation --------------------------------------
@@ -712,6 +753,15 @@ BoundingVolumeHierarchy<Polygon> PolygonMesh::boundingVolumeHierarchy() const {
 std::optional<float> Polygon::intersect(const Vec3f& origin, const Vec3f& dir, float tmax) const noexcept {
     auto pos = m->positions();
     auto c2v = m->c2v();
+    if (const auto split = splitQuad(*m, p)) {
+        std::optional<float> nearest;
+        for (auto [a, b, c] : *split) {
+            if (auto t = detail::intersectTriangle(pos[c2v[a]], pos[c2v[b]], pos[c2v[c]],
+                                                   origin, dir, nearest.value_or(tmax)))
+                nearest = t;
+        }
+        return nearest;
+    }
     auto rings = gatherFaceRings(m, p);
     if (rings.empty() || rings[0].size() < 3) return std::nullopt;
 

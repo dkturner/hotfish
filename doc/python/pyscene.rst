@@ -9,6 +9,13 @@ Python data, use `Scene.add_triangle_mesh()` with an XYZ position per vertex
 and a triple of zero-based vertex indices per triangle. Supply normals for
 lighting and UV coordinates when the material uses a texture.
 
+For an imported Blender polygon mesh, `mesh.geometry().to_triangle_mesh()`
+retains the original 3D corners of nonplanar quads. Rendering, CPU ray
+picking and solid operations use the same split along the shorter valid
+diagonal. Conversion still requires planar faces for polygons with more
+than four corners or with holes. Call `validate_solid()` before using a
+converted surface as a closed volume.
+
 `add_apply()` associates a transform or material with the node it draws.
 `create_drawables()` produces a render graph and one drawable for each input
 node. To supply GPU-computed positions or normals, pass a packed `TensorView`
