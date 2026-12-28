@@ -2468,6 +2468,72 @@ void main() { output_data.values[gl_GlobalInvocationID.x] = data.value; }
         self.assertEqual(list(memoryview(counts.view.buffer.get_data()).cast("f")),
                          [2, 3] + [2]*4093 + [1, 2])
 
+        # Differentiate the squared distances in the first row. Both
+        # the first tile and the partial tile contribute to particle zero.
+        graph = tensor.StreamGraph(device)
+        pairs = particles.index(2.1, cache_capacity=1).query(graph)
+        distances = pairs.sum(lambda pair: pair.squared_distance)
+        seed = tensor.Tensor(device, (len(points),), host_visible=True)
+        seed.view.buffer.set_data(0, array("f", [1.] + [0.]*(len(points)-1)))
+        dx = tensor.Tensor(device, (len(points), 3), host_visible=True)
+        graph.compile_vjp([distances], [particles.positions], [seed], [dx]).run(device)
+        expected = [0.] * (3*len(points))
+        expected[0], expected[3], expected[-3] = -4.5, 4., .5
+        self.assertEqual(list(memoryview(dx.view.buffer.get_data()).cast("f")), expected)
+
+    def test_particle_vjp(self):
+        device = self._compute_device()
+        initial = [(0, 0, 0), (.45, .04, 0), (1.7, 0, 0), (4, 0, 0)]
+        points = physics.Particles(device, initial, mass=1, host_visible=True)
+        x, v = points.positions, points.velocities
+        gain = tensor.Tensor(device, (), host_visible=True)
+        inputs = [x, v, gain]
+        gradients = [tensor.Tensor(device, t.view.shape, host_visible=True) for t in inputs]
+        seed = tensor.Tensor(device, x.view.shape, host_visible=True)
+        weights = [sin(i+1) for i in range(12)]
+        seed.view.buffer.set_data(0, array("f", weights))
+
+        def response(pair, rho, velocity, k, drag):
+            # Repeated inputs must accumulate both derivatives. The isolated
+            # particle has only padding, where an unguarded gather gives 0/0.
+            scale = k / (rho[pair.i] * rho[pair.j])
+            return scale[:, :, None] * pair.delta - drag * pair.relative(velocity)
+
+        def dot(t, factors):
+            return sum(a*b for a, b in zip(memoryview(t.view.buffer.get_data()).cast("f"), factors))
+
+        def evaluate(sequence, state, target=None, direction=None, h=0.):
+            for t, data in zip(inputs, state):
+                if t is target:
+                    data = [a + h*b for a, b in zip(data, direction)]
+                t.view.buffer.set_data(0, array("f", data))
+            sequence.run(device)
+            return dot(v, weights)
+
+        # The third point moves into range during the rollout, triggering
+        # overflow only in the narrow cache. Reuse the compiled reverse pass
+        # with a second trajectory that stays entirely on the cached path.
+        for capacity, interval in [(3, None), (1, None), (1, 3)]:
+            index = points.index(1., query_radius=1.12, cache_capacity=capacity)
+            graph = tensor.StreamGraph(device)
+            with graph.repeat(3) as step:
+                pairs = index.query(step)
+                density = pairs.sum(lambda pair: (1 - pair.squared_distance)**2)
+                rho = tensor.Tensor(device, (4,))
+                step.output(1 + step.input(density), rho)
+                force = pairs.sum(response, rho, v, gain, gain)
+                points.integrate(step, step.input(force), .125)
+            forward = graph.compile()
+            reverse = graph.compile_vjp([v], inputs, [seed], gradients, checkpoint_interval=interval)
+            for speed in (-3.5, 0.):
+                state = [list(chain.from_iterable(initial)), [0.]*6 + [speed] + [0.]*5, [.3]]
+                self.assertAlmostEqual(evaluate(reverse, state), evaluate(forward, state), delta=1e-5)
+                for target, gradient, data in zip(inputs, gradients, state):
+                    direction = [cos(i+1) for i in range(len(data))]
+                    plus = evaluate(forward, state, target, direction, .001)
+                    minus = evaluate(forward, state, target, direction, -.001)
+                    self.assertAlmostEqual(dot(gradient, direction), (plus - minus) / .002, delta=5e-4)
+
     def test_particle_cache_motion(self):
         device = self._compute_device()
         particles = physics.Particles(device, [(0, 0, 0), (1.125, 0, 0)], mass=1)

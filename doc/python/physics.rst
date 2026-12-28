@@ -643,8 +643,38 @@ and a scalar uint32 expression. Use only entries where `pairs.active` is
 one and check that `overflow` is zero before relying on completeness.
 
 Compile once and use the resulting sequence with `run`, `submit` or `record`.
-Wait for pending work before calling `points.reset()`. The index and overflow
-stages currently support forward simulation only.
+Wait for pending work before calling `points.reset()`.
+
+Differentiating particle interactions
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Use `graph.compile_vjp` to differentiate a particle step through the pair
+laws, the integrator and a tensor-based projection. For the example above,
+the following computes how the first particle's final x coordinate depends
+on both particles' initial positions and velocities.
+
+.. code-block:: python
+
+   from array import array
+
+   x, v = points.positions, points.velocities
+   seed, dx, dv = (tensor.Tensor(device, (2, 3), host_visible=True) for _ in range(3))
+   seed.view.buffer.set_data(0, array("f", [1, 0, 0, 0, 0, 0]))
+   evaluate = graph.compile_vjp([x], [x, v], [seed], [dx, dv])
+   points.reset()
+   evaluate.run(device)
+
+For a rollout, build the query, reductions and integration inside
+`with graph.repeat(steps) as step:` using `step` as the graph. Pass trainable
+float32 tensors such as a viscosity coefficient to `nearby.sum` as additional
+inputs and include them in `wrt`. Python constants remain fixed.
+
+Gradients are piecewise. Each reverse step uses the neighbour order,
+row lengths and overflow decision from its forward query, even with
+checkpointing. These saved lists take space proportional to the number
+of queries times the cache size. An overflowing query differentiates
+the exact all-pairs sum. Selection at the cutoff is discrete. Keep pair
+laws finite at zero distance, including on masked entries.
 
 Surface contact and vertex block descent
 ----------------------------------------

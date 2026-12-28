@@ -147,7 +147,14 @@ class ParticleIndex:
 
     def query(self, graph):
         """Refresh the index in GPU order and return reductions for this state."""
-        graph.stage(self._query)
+        # Membership and enumeration order are discrete. Retain the exact
+        # cache across checkpoint replay, including queries that reused it.
+        def backward(back, inputs, outputs, seeds):
+            return [tensor.full(inputs[0].shape, 0.)]
+
+        graph.stage(self._query, inputs=[self.positions],
+                    outputs=[self.candidates, self._lengths, self._flags, self.reference],
+                    vjp=backward, replay=False)
         return ParticleQuery(graph, self)
 
 
@@ -158,9 +165,8 @@ class ParticleQuery:
         self.graph = graph
         self.collider = collider
 
-    def _pairs(self, graph, j=None):
-        collider = self.collider
-        x = graph.input(collider.positions)
+    def _pairs(self, x, j=None, *, raw=False):
+        graph, collider = self.graph, self.collider
         i = graph.input(collider._rows)[:, None]
         if j is None:
             # The index excludes self during enumeration.
@@ -168,6 +174,10 @@ class ParticleQuery:
             valid = j < collider.count
         else:
             valid = (j < collider.count) * (1 - tensor.equal(i, j))
+        if not raw:
+            # Reverse mode also evaluates padded slots. Keep their gathers
+            # in bounds so, e.g., 1 / rho[j] cannot poison a zero cotangent.
+            j = tensor.minimum(j, collider.count - 1)
         delta = x[:, None, :] - x[j]
         d2 = tensor.sum(delta * delta, axis=2)
         active = valid * (d2 < collider.radius**2)
@@ -179,60 +189,91 @@ class ParticleQuery:
         Use active to mask unused entries. If overflow is nonzero the list
         is incomplete. The sum method handles this case automatically.
         """
-        pairs = self._pairs(self.graph)
+        pairs = self._pairs(self.graph.input(self.collider.positions), raw=True)
         return pairs, self.graph.input(self.collider._flags)[0]
 
-    def _sum(self, graph, term, inputs, j=None):
-        pairs = self._pairs(graph, j)
-        value = term(pairs, *(graph.input(t) for t in inputs))
+    def _sum(self, term, args, j=None):
+        pairs = self._pairs(args[0], j)
+        value = term(pairs, *args[1:])
         if not isinstance(value, tensor.Expr):
             value = tensor.Expr(value)
         mask = pairs.active.reshape(*pairs.active.shape, *([1] * (len(value.shape) - 2)))
         values = tensor.where(mask, value, 0.)
         if j is None:
-            return tensor.sum(values, axis=1, lengths=graph.input(self.collider._lengths))
+            return tensor.sum(values, axis=1, lengths=self.graph.input(self.collider._lengths))
         return tensor.sum(values, axis=1)
 
     def sum(self, term, *inputs):
-        """Sum `term(pairs, *inputs)` over other particles inside the radius.
+        """Sum ``term(pairs, *inputs)`` over other particles inside the radius.
 
         The callable builds an expression over two leading axes (particle,
         neighbour) followed by any value axes. Additional tensor buffers are
-        bound in both the cached and overflow programs. Return a result tensor.
+        bound in both the cached and overflow programs. Reverse mode holds
+        the neighbour selection fixed and differentiates the law with respect
+        to positions and float32 inputs. Return a result tensor.
         """
         graph, collider = self.graph, self.collider
-        result = self._sum(graph, term, inputs)
+        args = (collider.positions, *inputs)
+        result = self._sum(term, [graph.input(t) for t in args])
         output = tensor.Tensor(graph.device, result.shape, dtype=result.dtype)
         graph.output(result, output)
-        n = collider.count
-        if collider.capacity < n-1:
-            fallback = tensor.Sequence()
-            fallback.append_if(collider._flags.view, self._overflow(term, inputs, output))
-            graph.stage(fallback)
+        if collider.capacity < collider.count - 1:
+            scan = _PairScan(graph.device, collider, term)
+            graph.stage(scan.conditional(args, [output]), inputs=[output, collider._flags, *args],
+                        outputs=[output], vjp=scan.backward)
         return output
 
-    def _overflow(self, term, inputs, output):
-        # Every indirect dispatch has a cost even when its group count is
-        # zero. Fuse the entire scan into one reduction for small systems.
-        full = tensor.StreamGraph(self.graph.device)
+
+class _PairScan:
+    """Exact all-pairs fallback. Both passes use the saved GPU overflow flag."""
+
+    def __init__(self, device, collider, term):
+        self.device, self.collider, self.term = device, collider, term
+
+    def backward(self, back, inputs, outputs, seeds):
+        # An overflow replaces the cached sum. Only the selected branch
+        # receives the cotangent. The stream combines aliased input slots.
+        _, flags, *args = inputs
+        seed, = seeds
+        if seed is None:  # A discrete reduction cuts the gradient.
+            return [tensor.full(v.shape, 0.) if v.dtype == direct.DType.float32 else None for v in inputs]
+        grads = [tensor.Tensor(self.device, v.shape) if v.dtype == direct.DType.float32 else None for v in args]
+        back.stage(self.conditional(args, [g for g in grads if g is not None], seed))
+        overflow = back.input(flags)[0]
+        cached = tensor.where(overflow, 0., back.input(seed))
+        scanned = [tensor.where(overflow, back.input(g), 0.) if g is not None else None for g in grads]
+        return [cached, None, *scanned]
+
+    def conditional(self, inputs, outputs, seed=None):
+        def write(graph, j, accumulate):
+            args = [graph.input(t) for t in inputs]
+            values = [ParticleQuery(graph, self.collider)._sum(self.term, args, j)]
+            if seed is not None:
+                # Differentiate one tile at a time. Each partial sum sees
+                # the same seed, so no tape of previous tiles is needed.
+                wrt = [a for a in args if a.dtype == direct.DType.float32]
+                values = tensor.vjp(values, wrt, [graph.input(seed)])
+            for value, output in zip(values, outputs, strict=True):
+                graph.output(graph.input(output) + value if accumulate else value, output)
+
+        # Even inactive indirect dispatches have a cost. Fuse the entire
+        # scan into one reduction for small systems.
+        full = tensor.StreamGraph(self.device)
         n = self.collider.count
         if n <= 4096:
-            j = full.input(self.collider._rows)[None, :]
-            full.output(self._sum(full, term, inputs, j), output)
-            return full.compile()
-
-        # Keep the logical pair domain bounded for larger systems. Retain
-        # the original 1024-column tiles for very large particle counts.
-        width = max(1024, 4096**2 // n)
-        columns = tensor.Tensor(full.device, (width,), dtype=uint32)
-        columns.view.buffer.set_data(0, array("I", range(width)))
-        offset = tensor.Tensor(full.device, (1,), dtype=uint32)
-        full.output(tensor.full((1,), 0, uint32), offset)
-        full.output(tensor.full(output.view.shape, 0, output.view.dtype), output)
-        with full.repeat((n + width - 1)//width) as tile:
-            start = tile.input(offset)
-            j = (tile.input(columns) + start)[None, :]
-            partial = self._sum(tile, term, inputs, j)
-            tile.output(tile.input(output) + partial, output)
-            tile.output(start + width, offset)
-        return full.compile()
+            write(full, full.input(self.collider._rows)[None, :], False)
+        else:
+            width = max(1024, 4096**2 // n)
+            columns = tensor.Tensor(self.device, (width,), dtype=uint32)
+            columns.view.buffer.set_data(0, array("I", range(width)))
+            offset = tensor.Tensor(self.device, (1,), dtype=uint32)
+            full.output(tensor.full((1,), 0, uint32), offset)
+            for output in outputs:
+                full.output(tensor.full(output.view.shape, 0, output.view.dtype), output)
+            with full.repeat((n + width - 1)//width) as tile:
+                start = tile.input(offset)
+                write(tile, (tile.input(columns) + start)[None, :], True)
+                tile.output(start + width, offset)
+        sequence = tensor.Sequence()
+        sequence.append_if(self.collider._flags.view, full.compile())
+        return sequence
