@@ -74,7 +74,6 @@ StepResult step(std::span<const RigidDefinition> bodies, std::span<const JointDe
 tensor::Expr jointCoordinates(size_t bodyCount, std::span<const JointDefinition> joints,
                               const tensor::Expr& positions, const tensor::Expr& orientations);
 
-std::vector<Vec3> surfaceSamples(const geom::SignedDistanceField& field);
 float inverseInertiaBound(const RigidDefinition& body);
 
 } // namespace hotfish::physics::detail

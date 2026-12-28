@@ -68,15 +68,26 @@ struct Plane {};
 /// Body-local signed distance grid shared between collider instances.
 class SDFCollider {
 public:
-    HOTFISH_PUBLIC SDFCollider(const geom::SignedDistanceField& field, float margin = 0);
+    struct SurfaceSample {
+        Vec3 point;
+        float weight; ///< Relative area represented by this point.
+    };
+    /// Sample the zero surface for rigid contact. The default spacing is one voxel.
+    HOTFISH_PUBLIC SDFCollider(const geom::SignedDistanceField& field, float margin = 0,
+                              std::optional<float> sampleSpacing = {});
     float margin() const { return clearance; }
+    float sampleSpacing() const { return spacing; }
+    /// Body-local probes built on first use and shared by copies of the collider.
+    HOTFISH_PUBLIC std::span<const SurfaceSample> surfaceSamples() const;
     const geom::SignedDistanceField& field() const { return *grid; }
 
 private:
     friend class Model;
     friend class World;
     std::shared_ptr<const geom::SignedDistanceField> grid;
-    float clearance;
+    struct SampleCache;
+    std::shared_ptr<SampleCache> cache;
+    float clearance, spacing;
 };
 
 using Collider = std::variant<Box, Sphere, Plane, SDFCollider>;

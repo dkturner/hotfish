@@ -94,8 +94,18 @@ void bindPhysics(py::module_& root) {
     py::class_<Plane>(module, "Plane", "Half space below the local XY plane.")
         .def(py::init<>());
     py::class_<SDFCollider>(module, "SDFCollider", "A reusable signed distance grid in collider-local coordinates.")
-        .def(py::init<const geom::SignedDistanceField&, float>(), "field"_a, "margin"_a = 0.f)
-        .def_property_readonly("margin", &SDFCollider::margin);
+        .def(py::init<const geom::SignedDistanceField&, float, std::optional<float>>(),
+             "field"_a, "margin"_a = 0.f, py::kw_only(), "sample_spacing"_a = py::none())
+        .def_property_readonly("margin", &SDFCollider::margin)
+        .def_property_readonly("sample_spacing", &SDFCollider::sampleSpacing)
+        .def_property_readonly("sample_count", [](const SDFCollider& collider) {
+            return collider.surfaceSamples().size();
+        })
+        .def("surface_samples", [](const SDFCollider& collider) {
+            std::vector<Vec3> points;
+            for (const auto& sample : collider.surfaceSamples()) points.push_back(sample.point);
+            return points;
+        }, "Return the rigid contact probes in collider-local coordinates.");
     py::class_<MassProperties>(module, "MassProperties", "Mass, local centre of mass, and symmetric inertia.")
         .def(py::init<float, Vec3, Vec3, Vec3>(), "mass"_a, "inertia"_a, "center"_a = Vec3{},
              "inertia_products"_a = Vec3{})

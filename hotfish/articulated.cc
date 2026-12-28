@@ -7,7 +7,7 @@
 #include <glm/glm.hpp>
 #include <algorithm>
 #include <cmath>
-#include <unordered_map>
+#include <numbers>
 
 namespace hotfish::physics::detail {
 namespace {
@@ -179,6 +179,7 @@ struct ContactProbe {
     Vec3 point, halfSize;
     float radius, targetRadius, friction, weight, margin;
     bool localPoint = true;
+    uint32_t patch = noBody;
 };
 
 struct GridProbes {
@@ -188,14 +189,15 @@ struct GridProbes {
 
 struct Probes {
     std::array<std::vector<ContactProbe>, 3> primitive;
+    std::array<std::vector<ContactProbe>, 3> sampled;
     std::vector<GridProbes> grids;
+    uint32_t patches = 0;
 };
 
 Probes contactProbes(std::span<const RigidDefinition> bodies, std::span<const BodyPair> exclusions) {
     Probes result;
-    std::unordered_map<const geom::SignedDistanceField*, std::vector<Vec3>> samples;
     const auto n = count(bodies.size());
-    const auto add = [&](uint32_t a, uint32_t b, Surface surface) {
+    const auto add = [&](uint32_t a, uint32_t b, Surface surface, uint32_t patch = noBody) {
         const auto& src = bodies[a];
         const auto& dst = bodies[b];
         const auto* targetBox = std::get_if<Box>(&dst.collider);
@@ -207,8 +209,9 @@ Probes contactProbes(std::span<const RigidDefinition> bodies, std::span<const Bo
         ContactProbe probe{a, b, {}, half, 0, targetSphere ? targetSphere->radius : 0.f,
                            std::sqrt(src.contact.friction) * std::sqrt(dst.contact.friction), 1.f,
                            std::max(sourceField ? sourceField->margin() : 0.f, targetField ? targetField->margin() : 0.f)};
+        probe.patch = patch;
         auto& probes = [&]() -> std::vector<ContactProbe>& {
-            if (!targetField) return result.primitive[unsigned(surface)];
+            if (!targetField) return (sourceField ? result.sampled : result.primitive)[unsigned(surface)];
             const auto* grid = &targetField->field();
             const auto it = std::ranges::find(result.grids, grid, &GridProbes::field);
             if (it != result.grids.end()) return it->points;
@@ -220,7 +223,7 @@ Probes contactProbes(std::span<const RigidDefinition> bodies, std::span<const Bo
                 probe.radius = sphere->radius;
                 probes.push_back(probe);
             } else {
-                probe.weight = .25f;
+                probe.weight = 4 * std::numbers::pi_v<float> * sphere->radius * sphere->radius / 26;
                 for (int x : {-1, 0, 1})
                     for (int y : {-1, 0, 1})
                         for (int z : {-1, 0, 1}) {
@@ -234,6 +237,10 @@ Probes contactProbes(std::span<const RigidDefinition> bodies, std::span<const Bo
             const auto size = box->size;
             const bool plane = surface == Surface::plane;
             probe.weight = plane ? .25f : .125f;
+            if (targetField) {
+                const auto [x, y, z] = size;
+                probe.weight = 2 * (x*y + y*z + z*x) / 26;
+            }
             for (int x : {-1, 0, 1})
                 for (int y : {-1, 0, 1})
                     for (int z : {-1, 0, 1}) {
@@ -242,12 +249,9 @@ Probes contactProbes(std::span<const RigidDefinition> bodies, std::span<const Bo
                         probes.push_back(probe);
                     }
         } else if (sourceField) {
-            const auto* grid = &sourceField->field();
-            auto [it, fresh] = samples.try_emplace(grid);
-            if (fresh) it->second = surfaceSamples(*grid);
-            probe.weight = .25f;
-            for (const auto& point : it->second) {
-                probe.point = point;
+            for (const auto& sample : sourceField->surfaceSamples()) {
+                probe.point = sample.point;
+                probe.weight = sample.weight;
                 probes.push_back(probe);
             }
         }
@@ -260,12 +264,23 @@ Probes contactProbes(std::span<const RigidDefinition> bodies, std::span<const Bo
                 continue;
             const auto& a = bodies[i].collider;
             const auto& b = bodies[j].collider;
-            if (std::holds_alternative<Plane>(a)) add(j, i, Surface::plane);
-            else if (std::holds_alternative<Plane>(b)) add(i, j, Surface::plane);
-            else if (std::holds_alternative<SDFCollider>(a) || std::holds_alternative<SDFCollider>(b)) {
-                if (std::holds_alternative<SDFCollider>(a)) add(j, i, Surface::sdf);
-                if (std::holds_alternative<SDFCollider>(b)) add(i, j, Surface::sdf);
+            if (std::holds_alternative<SDFCollider>(a) || std::holds_alternative<SDFCollider>(b)) {
+                // Sample both directions. An SDF feature can touch the middle
+                // of an analytic face without touching any of its probes.
+                const auto patch = result.patches++;
+                const auto against = [&](uint32_t source, uint32_t target) {
+                    if (std::holds_alternative<Plane>(bodies[source].collider)) return;
+                    const auto& shape = bodies[target].collider;
+                    const auto surface = std::holds_alternative<SDFCollider>(shape) ? Surface::sdf :
+                        std::holds_alternative<Plane>(shape) ? Surface::plane :
+                        std::holds_alternative<Box>(shape) ? Surface::box : Surface::sphere;
+                    add(source, target, surface, patch);
+                };
+                against(i, j);
+                against(j, i);
             }
+            else if (std::holds_alternative<Plane>(a)) add(j, i, Surface::plane);
+            else if (std::holds_alternative<Plane>(b)) add(i, j, Surface::plane);
             else if (std::holds_alternative<Sphere>(a) && std::holds_alternative<Sphere>(b)) add(i, j, Surface::sphere);
             else {
                 if (std::holds_alternative<Box>(b)) add(i, j, Surface::box);
@@ -357,6 +372,9 @@ void addContacts(Wrenches& result, std::span<const RigidDefinition> bodies, std:
                  const Expr& positions, const Expr& rotations, const Velocities& velocity,
                  RigidContactSettings contact, const Expr& frictionScale) {
     const auto groups = contactProbes(bodies, exclusions);
+    struct Response { Expr a, b, point, force, patch, area; };
+    std::vector<Response> responses;
+    Expr totals(0.f);
     const auto solve = [&](Surface surface, std::span<const ContactProbe> probes, const geom::SignedDistanceField* field = nullptr) {
         if (probes.empty()) return;
         const auto a = indices(probes, [](const auto& p) { return p.source; });
@@ -374,13 +392,31 @@ void addContacts(Wrenches& result, std::span<const RigidDefinition> bodies, std:
         const auto margin = scalars(probes, [](const auto& p) { return p.margin; });
         const auto weight = query.inside * scalars(probes, [](const auto& p) { return p.weight; });
         const auto friction = scalars(probes, [](const auto& p) { return p.friction; }) * maximum(0.f, frictionScale);
-        const auto force = contactForce(gap, normal, relative, margin, weight, friction, contact);
-        result.addPair(a, b, point, velocity.centers, force, Expr(0.f), count(bodies.size()));
+        if (probes.front().patch == noBody) {
+            const auto force = contactForce(gap, normal, relative, margin, weight, friction, contact);
+            result.addPair(a, b, point, velocity.centers, force, Expr(0.f), count(bodies.size()));
+            return;
+        }
+        // Normalize the active contact area per SDF pair and environment.
+        // Ramp in new samples smoothly to avoid jumps when a patch grows.
+        const auto patch = indices(probes, [](const auto& p) { return p.patch; });
+        const auto depth = maximum(0.f, margin - gap) / contact.normalSmoothing;
+        const auto area = materialize(weight * depth * depth);
+        totals = totals + scatter_sum(patch, area, groups.patches);
+        const auto force = contactForce(gap, normal, relative, margin, Expr(1.f), friction, contact);
+        responses.push_back({a, b, point, force, patch, area});
     };
     for (unsigned i = 0; i < groups.primitive.size(); ++i)
         solve(Surface(i), groups.primitive[i]);
+    for (unsigned i = 0; i < groups.sampled.size(); ++i)
+        solve(Surface(i), groups.sampled[i]);
     for (const auto& grid : groups.grids)
         solve(Surface::sdf, grid.points, grid.field);
+    for (const auto& r : responses) {
+        const auto area = gather(totals, r.patch);
+        const auto weight = r.area / where(less(0.f, area), area, 1.f);
+        result.addPair(r.a, r.b, r.point, velocity.centers, expand(weight) * r.force, Expr(0.f), count(bodies.size()));
+    }
 }
 
 void softReaction(Wrenches& rigid, const Expr& ids, const Expr& point, const Expr& force,
@@ -565,25 +601,6 @@ Basis inertiaBasis(std::span<const RigidDefinition> bodies, bool inverse) {
 }
 
 } // namespace
-
-std::vector<Vec3> surfaceSamples(const geom::SignedDistanceField& field) {
-    const auto mesh = field.toMesh(0);
-    if (mesh.numVertices() == 0) return {};
-    const auto* begin = mesh.positions();
-    const auto* end = begin + mesh.numVertices();
-    std::vector<Vec3> samples;
-    for (int x : {-1, 0, 1})
-        for (int y : {-1, 0, 1})
-            for (int z : {-1, 0, 1}) {
-                if (!x && !y && !z) continue;
-                const auto project = [=](auto p) { return p.x * x + p.y * y + p.z * z; };
-                const auto* p = std::max_element(begin, end, [&](auto a, auto b) { return project(a) < project(b); });
-                const Vec3 point{p->x, p->y, p->z};
-                if (std::ranges::find(samples, point) == samples.end())
-                    samples.push_back(point);
-            }
-    return samples;
-}
 
 ParticleContacts particleContacts(std::span<const RigidDefinition> bodies, const StateExpressions::Rigid& state,
     const Expr& positions, float threshold, float radius) {

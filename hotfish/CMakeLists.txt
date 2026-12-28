@@ -42,6 +42,7 @@ set(hotfish_SOURCES
     tensor_sdf.cc
     tensor_sdf.comp
     physics.cc
+    physics_sdf.cc
     physics.comp
     physics_proximity.comp
     physics_particles.comp

@@ -73,7 +73,52 @@ integral, or pass explicit `MassProperties`. For a fixed obstacle use
 the pose and world-space velocities with `set_kinematic_pose()`.
 The same field grid follows the body's pose.
 
-Animation and controller programs can supply these updates in GPU order.
+Rigid contact sampling
+~~~~~~~~~~~~~~~~~~~~~~
+
+Both the forward world and the differentiable solver sample the SDF's
+zero surface in local coordinates. By default, every grid edge with one
+negative and one nonnegative endpoint contributes a point. This covers
+recesses, inner walls and separate components. The collider builds the
+points on first use and shares them across its instances.
+
+.. code-block:: python
+
+   # Refine contact sampling without baking another distance grid.
+   collider = physics.SDFCollider(field, margin=.002,
+                                  sample_spacing=field.voxel_size / 2)
+   print(collider.sample_count)
+   points = collider.surface_samples()  # Local XYZ positions for inspection
+
+`sample_spacing` is a positive length in the grid's units. For a smaller
+spacing, each voxel face is subdivided into an integer number of equal
+intervals along each axis. Intersections use the same trilinear field as
+the solver. Halving the spacing typically quadruples the number of probes.
+A collider can store up to 33,554,432 probes.
+
+For a spacing larger than a voxel, nearby crossings are grouped into
+spatial bins, keeping the two crossing directions on each axis separate.
+Each bin retains a point on the surface. Coarsening can miss small features.
+
+A rigid pair tests both surfaces where available. The forward solver
+retains at most eight contact points per pair, favouring deeper contacts
+among nearby candidates. The tensor solver keeps fixed probe locations
+and averages their forces and moments per pair using estimated surface
+area and squared penetration depth. This keeps a broad flat contact's
+stiffness independent of the probe count. Particle queries and deformable
+surface probes sample the field directly and do not use this setting.
+
+Choose a voxel size that resolves the geometry and a probe spacing small
+enough to hit the narrowest expected contact patch. Finer sampling cannot
+recover features missing from the grid. These are discrete contacts.
+Use substeps to keep movement, including rotation at the surface, small
+relative to the thinnest wall.
+
+Kinematic targets
+~~~~~~~~~~~~~~~~~
+
+Animation and controller programs can supply kinematic poses and velocities
+in GPU order.
 Use packed float32 pose and velocity views. For `K = len(world.kinematic_bodies)`,
 their shapes are `(batch, K, 7)` and `(batch, K, 2, 3)`. Body rows follow
 `world.kinematic_bodies` in declaration order. Each pose is XYZ followed
@@ -512,11 +557,11 @@ smoothed penalty and a regularized Coulomb friction law. A scalar or
 per-environment `friction_scale` expression lets the gradient reach the
 friction coefficient. Sphere contacts against spheres, boxes and planes use
 analytic distances. Boxes and signed-distance fields also use fixed surface
-probes. SDF contact differentiates the trilinear interpolant and its normal
-inside each voxel. Grazing probes, feature changes and hinge angle wrapping
-can affect finite-difference comparisons. This rigid rollout is suited to
-small systems with short substeps. Prescribe stationary and kinematic poses
-as inputs.
+probes as described in `Rigid contact sampling`_. SDF contact differentiates
+the trilinear interpolant and its normal inside each voxel. Grazing probes,
+feature changes and hinge angle wrapping can affect finite-difference
+comparisons. This rigid rollout is suited to small systems with short
+substeps. Prescribe stationary and kinematic poses as inputs.
 
 .. code-block:: python
 

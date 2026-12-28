@@ -485,7 +485,7 @@ void softRigid(uint face, uint rigid) {
 
 // Keep up to eight spatially distinct witnesses from the two shape queries.
 void keepRigidContact(Contact candidate, vec3 midpoint, float depth, uint start,
-                      inout vec4 witnesses[8]) {
+                      inout vec4 witnesses[8], bool spread) {
     if (candidate.properties.y <= 0) return;
     uint remaining = contactCount-start;
     uint least = 0;
@@ -496,7 +496,30 @@ void keepRigidContact(Contact candidate, vec3 midpoint, float depth, uint start,
     if (remaining < 8u) {
         witnesses[remaining] = vec4(midpoint,depth);
         appendContact(candidate);
-    } else if (depth < witnesses[least].w) {
+    } else {
+        if (spread) {
+            // With dense SDF probes the deepest eight points can all be
+            // neighbours. Drop the shallower member of the closest pair
+            // among the eight retained contacts and the new candidate.
+            float closest = noDistance;
+            for (uint i = 0; i < 8u; ++i) {
+                vec3 d = witnesses[i].xyz - midpoint;
+                if (dot(d,d) < closest) {
+                    closest = dot(d,d);
+                    least = depth < witnesses[i].w ? i : 8u;
+                }
+            }
+            for (uint i = 1; i < 8u; ++i) {
+                for (uint j = 0; j < i; ++j) {
+                    vec3 d = witnesses[i].xyz - witnesses[j].xyz;
+                    if (dot(d,d) < closest) {
+                        closest = dot(d,d);
+                        least = witnesses[i].w < witnesses[j].w ? j : i;
+                    }
+                }
+            }
+            if (least == 8u) return;
+        } else if (depth >= witnesses[least].w) return;
         witnesses[least] = vec4(midpoint,depth);
 #ifdef COOPERATIVE_BUSY
         if (countOnly) return;
@@ -508,6 +531,7 @@ void keepRigidContact(Contact candidate, vec3 midpoint, float depth, uint start,
 void rigidProbes(uint a, uint b, uint start, inout vec4 witnesses[8]) {
     uvec4 shape = model.words[bodyBase(a)+7u];
     if (shape.x == PLANE) return;
+    bool spread = shape.x == SDF || model.words[bodyBase(b)+7u].x == SDF;
     float margin = max(shapeMargin(a),shapeMargin(b));
     float friction = pairFriction(shapeFriction(a),shapeFriction(b));
     if (shape.x == SPHERE) {
@@ -522,7 +546,7 @@ void rigidProbes(uint a, uint b, uint start, inout vec4 witnesses[8]) {
                 vec3 point = origin(a)-radius*n;
                 Contact c = makeContact(COLLISION,rigidID(a),localPoint(a,point),rigidID(b),centerLocal-query.x*normal,
                                         n,margin,friction);
-                keepRigidContact(c,point-0.5*gap*n,gap,start,witnesses);
+                keepRigidContact(c,point-0.5*gap*n,gap,start,witnesses,spread);
             }
             return;
         }
@@ -534,7 +558,7 @@ void rigidProbes(uint a, uint b, uint start, inout vec4 witnesses[8]) {
         if (query.x > margin || dot(query.yzw,query.yzw) < 1e-12) continue;
         vec3 normal = normalize(query.yzw), n = rotate(orientation(b),normal);
         Contact c = makeContact(COLLISION,rigidID(a),local,rigidID(b),p-query.x*normal,n,margin,friction);
-        keepRigidContact(c,point-0.5*query.x*n,query.x,start,witnesses);
+        keepRigidContact(c,point-0.5*query.x*n,query.x,start,witnesses,spread);
     }
 }
 

@@ -2823,6 +2823,100 @@ void main() { output_data.values[gl_GlobalInvocationID.x] = data.value; }
             for a, b in zip(actual, values):
                 self.assertAlmostEqual(a, b, places=5)
 
+    def test_sdf_surface_sampling(self):
+        # A hollow shell has two surfaces, and a separate solid in its cavity
+        # contributes a third. No outer support direction reaches either inside one.
+        axis = [i/16 for i in range(-12, 13)]
+        def distance(x, y, z):
+            r = hypot(x, y, z)
+            return min(r - .11, max(.43 - r, r - .57))
+
+        field = geom.SignedDistanceField((-.75,)*3, (25,)*3, 1/16, array("f", (
+            distance(x, y, z) for z in axis for y in axis for x in axis)))
+        counts = []
+        for spacing in (1/8, None, 1/32):
+            collider = physics.SDFCollider(field, sample_spacing=spacing)
+            points = collider.surface_samples()
+            self.assertEqual(collider.sample_spacing, spacing or field.voxel_size)
+            self.assertEqual(len(points), collider.sample_count)
+            counts.append(len(points))
+            self.assertLess(max(abs(field.sample(p)[0]) for p in points), 1e-6)
+            for radius in (.11, .43, .57):
+                self.assertTrue(any(abs(hypot(*p) - radius) < .01 for p in points))
+        self.assertLess(counts[0], counts[1])
+        self.assertGreater(counts[1], 26)
+        self.assertLess(counts[1], counts[2])
+        for bad in (0, -.1, 1e-12, float("nan"), float("inf")):
+            with self.assertRaises(ValueError):
+                physics.SDFCollider(field, sample_spacing=bad)
+
+    def test_sdf_recessed_contact(self):
+        # A post inside a cup hits the middle of a plate. The cup's bounds
+        # and all the plate's corners, edge centres and face centres miss.
+        def distance(x, y, z):
+            cup = max(abs(x)-.625, abs(y)-.625, abs(z)-.375, min(.5-abs(x), .5-abs(y), .25+z))
+            post = max(abs(x-.125)-.075, abs(y-.125)-.075, z-.125, -.30-z)
+            return min(cup, post)
+
+        axis = [i/16 for i in range(-12, 13)]
+        field = geom.SignedDistanceField((-.75,)*3, (25,)*3, 1/16, array("f", (
+            distance(x, y, z) for z in axis for y in axis for x in axis)))
+        device = self._compute_device()
+        mesh = geom.PolygonMesh.cuboid(.75, .75, .125)
+        mass = physics.MassProperties.from_mesh(mesh, 1.)
+        grid = geom.SignedDistanceField.from_mesh(mesh, 1/16, padding=.125)
+        for collider in (physics.Box((.75, .75, .125)), physics.SDFCollider(grid)):
+            model = physics.Model(gravity=(0, 0, 0))
+            cup = model.add_static(physics.SDFCollider(field))
+            plate = model.add_rigid(collider, mass_properties=mass, position=(0, 0, .175))
+            world = model.compile(device, contact_report=True)
+            world.step(.001)
+            contacts = world.contact_report()
+            self.assertGreater(len(contacts), 0)
+            for c in contacts:
+                self.assertEqual({c.body_a, c.body_b}, {cup, plate})
+                x, y, z = c.point_a if c.body_a == cup else c.point_b
+                self.assertLessEqual(max(abs(x-.125), abs(y-.125)), .076)
+                self.assertGreater(z, .11)
+
+            graph = tensor.StreamGraph(device)
+            state = model.step_state(model.initial_state(), None, .001)
+            out = tensor.Tensor(device, (2, 1, 3), host_visible=True)
+            graph.output(state.linear_velocity, out)
+            graph.compile().run(device)
+            self.assertGreater(struct.unpack("=6f", out.view.buffer.get_data())[5], .05)
+
+    def test_sdf_contact_resolution(self):
+        device = self._compute_device()
+        box = geom.PolygonMesh.cuboid()
+        field = geom.SignedDistanceField.from_mesh(box, .125, padding=.125)
+        mass = physics.MassProperties.from_mesh(box, 1.)
+        graph = tensor.StreamGraph(device)
+        results = []
+        for spacing in (.25, .125, .0625):
+            model = physics.Model(gravity=(0, 0, 0))
+            floor = model.add_static(physics.Plane())
+            model.add_rigid(physics.SDFCollider(field, sample_spacing=spacing),
+                            mass_properties=mass, position=(0, 0, .49))
+            state = model.step_state(model.initial_state(), None, .001)
+            results.append(state.linear_velocity[1, 0, 2])
+        # A flat contact should retain its stiffness under refinement.
+        out = tensor.Tensor(device, (3,), host_visible=True)
+        graph.output(tensor.stack(results), out)
+        graph.compile().run(device)
+        for speed in struct.unpack("=3f", out.view.buffer.get_data()):
+            self.assertAlmostEqual(speed, .001 * 6000 * .01**2 / .011, places=5)
+
+        # The forward solver reduces a densely sampled face to a small,
+        # distributed manifold, even when all penetration depths tie.
+        world = model.compile(device, contact_report=True)
+        world.step(.001)
+        contacts = world.contact_report()
+        self.assertEqual(len(contacts), 8)
+        points = [c.point_a if c.body_a == floor else c.point_b for c in contacts]
+        for axis in (0, 1):
+            self.assertGreater(max(p[axis] for p in points) - min(p[axis] for p in points), .5)
+
     def test_particle_sdf_gradient(self):
         device = self._compute_device()
         field = geom.SignedDistanceField.from_mesh(geom.PolygonMesh.cuboid(), .125, padding=.25)

@@ -499,22 +499,6 @@ MassProperties MassProperties::fromMesh(const geom::PolygonMesh& mesh, float mas
     return fromMesh(mesh.toTriangleMesh(), mass);
 }
 
-SDFCollider::SDFCollider(const geom::SignedDistanceField& field, float margin)
-    : grid(std::make_shared<geom::SignedDistanceField>(field)), clearance(margin) {
-    if (!(margin >= 0) || !std::isfinite(margin))
-        throw std::invalid_argument("SDF margin must be nonnegative and finite");
-    const auto [nx, ny, nz] = field.size();
-    const auto values = field.values();
-    for (Index z = 0; z < nz; ++z)
-        for (Index y = 0; y < ny; ++y)
-            for (Index x = 0; x < nx; ++x)
-                if ((x == 0 || y == 0 || z == 0 || x == nx - 1 || y == ny - 1 || z == nz - 1) &&
-                    values[(std::size_t(z) * ny + y) * nx + x] <= margin)
-                    throw std::invalid_argument("SDF contact margin must fit inside the positive grid boundary");
-    if (std::ranges::none_of(values, [](float d) { return d < 0; }))
-        throw std::invalid_argument("SDF collider must contain an interior");
-}
-
 Model::Model(Vec3 gravity) : impl(std::make_unique<Impl>()) {
     if (!finite(gravity))
         throw std::invalid_argument("gravity must be finite");
@@ -1018,8 +1002,8 @@ struct World::Impl {
                 if (fresh) {
                     const auto values = field.values();
                     grid.insert(grid.end(), values.begin(), values.end());
-                    for (const auto& point : detail::surfaceSamples(field))
-                        samples.push_back(pack(asGlm(point)));
+                    for (const auto& sample : sdf.surfaceSamples())
+                        samples.push_back(pack(asGlm(sample.point)));
                     it->second[2] = indexOf(samples.size() - firstSample);
                 }
                 dims = {nx, ny, nz, it->second[0]};
