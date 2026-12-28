@@ -220,6 +220,8 @@ struct PipelineConfiguration {
     StructureLayout pushConstants;
     /// @brief Texture slots for the pipeline
     std::vector<std::string> textureSlots;
+    /// Optional inline ray queries use the material set's second binding.
+    std::shared_ptr<RayScene> rayScene;
 
     /// @brief Get the built-in configuration compatible with render graph
     ///
@@ -340,6 +342,8 @@ public:
     std::vector<NameDef> pushConstants;
     /// @brief Texture slots
     std::vector<std::string> textures;
+    /// Scene referenced by inline ray queries, if any.
+    std::shared_ptr<RayScene> rayScene;
     /// @brief Whether a fragment output blends over what is behind it (`FragmentColor::Coverage::Blended`)
     bool blended = false;
     bool alphaTested = false;

@@ -323,6 +323,43 @@ with `direct.ShaderType.VERTEX` or `direct.ShaderType.FRAGMENT` to inspect or
 reuse a stage. `program.dot_graph()` returns Graphviz DOT. The
 `barycentric()` node requires fragment shader barycentrics on the device.
 
+Ray tracing in fragment shaders
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Use a built ray scene from :doc:`direct` for closest-hit and visibility
+queries. The ray scene is explicit, so the rasterized geometry and the
+objects seen by rays can differ. All queries in one graph share a ray
+scene on the rendering device.
+
+.. code-block:: python
+
+   rays = device.ray_scene()
+   rays.add_instance(direct.RayGeometry.sphere((0, 0, 0), 1), material=3)
+   rays.build()
+
+   g = pyscene.ShaderGraph()
+   ray = g.ray(g.camera_position(), g.camera_ray())
+   hit = g.trace(rays, ray, t_min=.001, t_max=100.)
+   light = g.constant((2, -3, 4))
+   visible = g.visible(rays, hit.position, light)
+   diffuse = g.max(0, g.dot(hit.normal, g.normalize(light - hit.position)))
+   value = hit.hit * (.15 + .85 * visible * diffuse)
+   g.fragment(g.rgba(value, value, value))
+
+`trace()` normalizes the direction. Its distance bounds, hit position and
+geometric normal use world space. The result exposes `hit`, `distance`,
+`position`, `normal`, `front_facing`, `barycentric`, `instance`, `primitive`
+and `material` as shader values. Triangle barycentrics follow vertex order.
+Flags are floats (0 or 1). A miss gives zero vectors and flags, IDs of -1
+and a distance of `t_max`.
+
+`visible()` returns 1 for an unobstructed segment. It skips `epsilon` at
+both ends, defaulting to 0.0001 world units. Both methods accept an 8-bit
+`mask` and include instances with any matching bit. For a reflection,
+trace a second ray from `hit.position` with direction
+`g.reflect(ray.direction, hit.normal)`. See `samples/ray_query.py` for a
+complete example with a reflected view and shadows.
+
 Procedural math and coordinates
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 

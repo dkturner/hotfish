@@ -11,9 +11,10 @@
 AllocationManager::AllocationManager(VkInstance instance, VkDevice device,
                                      VkPhysicalDevice physicalDevice,
                                      VkQueue graphicsQueue,
-                                     VkCommandPool commandPool) {
+                                     VkCommandPool commandPool, bool deviceAddress) {
     ltrace();
     VmaAllocatorCreateInfo createInfo{
+        .flags = deviceAddress ? VMA_ALLOCATOR_CREATE_BUFFER_DEVICE_ADDRESS_BIT : VmaAllocatorCreateFlags{},
         .physicalDevice = physicalDevice,
         .device = device,
         .instance = instance,

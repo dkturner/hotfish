@@ -1415,6 +1415,7 @@ struct AdapterInfo {
     std::string uuid; ///< Device UUID in lowercase, hyphenated form.
     uint32_t vendorId; ///< Vulkan vendor ID.
     uint32_t deviceId; ///< Vulkan device ID.
+    bool rayQuery = false; ///< Supports Vulkan inline ray queries and acceleration structures.
 };
 
 /// CUDA tensor sharing capability for a device's Vulkan adapter.

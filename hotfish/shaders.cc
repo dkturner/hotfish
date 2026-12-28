@@ -16,6 +16,7 @@
 #include "common.hpp"
 #include "debug.hpp"
 #include <hotfish/shadergraph.hpp>
+#include <hotfish/ray.hpp>
 #include <glslang/Public/ShaderLang.h>
 #include <glslang/SPIRV/GlslangToSpv.h>
 
@@ -824,6 +825,25 @@ public:
     void visit(CameraPosition* node) override {
         str << declare(&node->position) << " = xCameraPosition;" << std::endl;
     }
+    std::shared_ptr<RayScene> rayScene;
+
+    void visit(RayQuery* node) override {
+        if (rayScene && rayScene != node->scene)
+            throw std::invalid_argument("all inline queries in a shader must use the same ray scene");
+        rayScene = node->scene;
+        if (node->segment) {
+            str << declare(&node->hit) << " = hfVisible(" << input(node->origin) << ", "
+                << input(node->direction) << ", " << input(node->tMin) << ", " << unsigned(node->mask) << "u);\n";
+            return;
+        }
+        const auto result = "ray_" + symtab.at(&node->hit);
+        str << "HfHit " << result << " = hfTrace(" << input(node->origin) << ", " << input(node->direction)
+            << ", " << input(node->tMin) << ", " << input(node->tMax) << ", " << unsigned(node->mask) << "u);\n";
+        for (auto* output : node->outputs())
+            if (output->isConnected())
+                str << declare(output) << " = " << result << "." << output->name() << ";\n";
+    }
+
     void visit(CameraRay* node) override {
         str << declare(&node->ray) << " = normalize(xVertexPosition - xCameraPosition);" << std::endl;
     }
@@ -1001,7 +1021,7 @@ HOTFISH_PUBLIC ShaderDef::ShaderDef(ShaderDef&& x) noexcept
       parameters(std::move(x.parameters)),
       defaultValues(std::move(x.defaultValues)),
       pushConstants(std::move(x.pushConstants)),
-      textures(std::move(x.textures)),
+      textures(std::move(x.textures)), rayScene(std::move(x.rayScene)),
       blended(x.blended), alphaTested(x.alphaTested), deferredPbr(x.deferredPbr) {
     for (auto& s : stages) s.shaderDef = this;
 }
@@ -1014,6 +1034,7 @@ HOTFISH_PUBLIC ShaderDef& ShaderDef::operator=(ShaderDef&& x) noexcept {
         pushConstants = std::move(x.pushConstants);
         defaultValues = std::move(x.defaultValues);
         textures = std::move(x.textures);
+        rayScene = std::move(x.rayScene);
         blended = x.blended;
         alphaTested = x.alphaTested;
         deferredPbr = x.deferredPbr;
@@ -1128,6 +1149,7 @@ struct DefBuilder {
         fragment->impl->extensions = std::vector<std::string>(fcg.requirements.begin(), fcg.requirements.end());
         fragment->impl->usesProcedural = fcg.usesProcedural;
         fragment->impl->usesHsv = fcg.usesHsv;
+        def.rayScene = fcg.rayScene;
         vertexMain << "}" << std::endl;
         fragmentMain << "}" << std::endl;
         vertex->impl->main = vertexMain.str();
@@ -1484,6 +1506,11 @@ inline std::vector<std::string> generateGLSL(const ExecutableShaderStage* stage)
         defs = stageIO(vinputs, stage->def.outputs);
     } else {
         pre = FragmentPreamble;
+        if (shaderDef && shaderDef->rayScene) {
+            if (shaderDef->rayScene->native())
+                pre.replace(0, pre.find('\n'), "#version 460 core");
+            pre.insert(pre.find('\n') + 1, shaderDef->rayScene->glsl(1, 1));
+        }
         defs += stageIO(stage->def.inputs, {});
     }
     if (stage->def.impl->usesHsv) {

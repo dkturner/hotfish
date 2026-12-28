@@ -6,6 +6,7 @@
 #include <limits>
 #include "rendergraph_build.hpp"
 #include <hotfish/tensor.hpp>
+#include <hotfish/ray.hpp>
 #include "debug.hpp"
 
 extern "C" uint8_t  default_frag_spv_data[];
@@ -385,6 +386,12 @@ struct RenderGraphBuilder::impl {
         config.materialsBuffer = g->rg->allocateBuffer(std::max(size_t(16), materialsBytes));
         config.materialsBuffer->setData(0, ma.data(), ma.byteSize());
         config.materialsBinding = dsb->addData(config.materialsBuffer, config.materialsBuffer->size(), 0);
+        if (const auto& rays = teq.configuration.rayScene) {
+            auto& buffer = dynamic_cast<IBuffer&>(rays->buffer());
+            if (buffer.activeGroup()->device != device)
+                throw std::invalid_argument("ray scene belongs to another device");
+            dsb->addData(&buffer, buffer.size(), 0);
+        }
         config.descriptorSet = dsb->create();
         for (auto& vi : teq.vertexInputs) {
             auto dt = dtype(vi.type);

@@ -1576,6 +1576,80 @@ void main() { output_data.values[gl_GlobalInvocationID.x] = data.value; }
         frame.submit().wait()
         self.assertEqual(struct.unpack_from("=f", state.view.buffer.get_data()), (13333,))
 
+    def test_ray_query(self):
+        device = self._compute_device()
+
+        def mesh(z):
+            return geom.TriangleMesh([(5, 0, z), (6, 0, z), (5, 1, z),
+                                      (-1, -1, z), (1, -1, z), (0, 1, z)], [(0, 1, 2), (3, 4, 5)])
+
+        for software in (False, True):
+            rays = device.ray_scene(software=software)
+            self.assertEqual(rays.native, device.adapter.ray_query and not software)
+            with self.assertRaisesRegex(RuntimeError, "build"):
+                rays.glsl()
+            triangles = device.ray_geometry(mesh(-2))
+            sphere = direct.RayGeometry.sphere((0, 0, 0), 1)
+            transform = linalg.Mat4f.identity()
+            transform[2].z = 2
+            rays.add_instance(sphere, transform, material=7, mask=1)
+            rays.add_instance(triangles, material=9, mask=2)
+            transform[3].x = 4
+            rays.add_instance(sphere, transform, material=11, mask=1)
+            plane = direct.RayGeometry.procedural((-1, -1, .9), (1, 1, 1.1), """
+                normal = vec3(0, 0, 1);
+                return d.z == 0. ? -1. : (1. - o.z) / d.z;
+            """)
+            rays.add_instance(plane, material=13, mask=4)
+            rays.add_instance(direct.RayGeometry.sphere((0, 0, 0), .7), mask=8)
+            rays.build()
+            with self.assertRaisesRegex(RuntimeError, "before building"):
+                rays.add_instance(sphere)
+            transform[0].x = 0
+            with self.assertRaises(ValueError):
+                rays.set_transform(0, transform)
+            with self.assertRaises(ValueError):
+                triangles.update(geom.TriangleMesh([(0, 0, 0), (1, 0, 0), (0, 1, 0)], [(0, 1, 2)]))
+
+            source = "#version 460\n" + rays.glsl() + """
+                layout(local_size_x = 1) in;
+                layout(std430, binding = 1) writeonly buffer Results { vec4 results[]; };
+                void main() {
+                    vec3 eye = vec3(0, 0, 5), d = vec3(0, 0, -2);
+                    HfHit a = hfTrace(eye, d, .001, 20., 255u);
+                    HfHit b = hfTrace(eye, d, .001, 20., 2u);
+                    HfHit c = hfTrace(vec3(0), d, .001, 20., 1u);
+                    HfHit e = hfTrace(eye + vec3(4, 0, 0), d, .001, 20., 255u);
+                    results[0] = vec4(a.distance, a.material, a.position.z, a.frontFacing);
+                    results[1] = vec4(b.distance, b.material, b.instance, b.primitive);
+                    results[2] = vec4(b.barycentric, b.normal.z);
+                    results[3] = vec4(c.distance, c.normal.z, c.frontFacing, e.material);
+                    results[4] = vec4(hfTrace(eye, d, 3.5, 20., 255u).material,
+                                      hfTrace(eye, d, .001, 2., 255u).hit,
+                                      hfVisible(eye, vec3(0), .001, 2u),
+                                      hfVisible(eye, vec3(0), .001, 4u));
+                    // A non-binary radius with both intersections exactly on the bounding box.
+                    results[5] = vec4(hfTrace(vec3(0,0,6), d, .001, 20., 8u).distance,
+                                      hfTrace(vec3(0,0,6), d, 6., 20., 8u).distance,
+                                      hfTrace(eye, vec3(0), .001, 20., 255u).hit,
+                                      hfVisible(eye, eye, .001, 255u));
+                }
+            """
+            pipeline = device.add_compute_pipeline(direct.Shader.compile(source, direct.ShaderType.COMPUTE), 2)
+            out = device.allocate_buffer(96, shared=True)
+            bindings = [direct.ComputeBinding(rays.buffer, direct.ComputeAccess.READ),
+                        direct.ComputeBinding(out, direct.ComputeAccess.WRITE)]
+            for z in (-2, -3):
+                if z == -3:
+                    triangles.update(mesh(z))
+                    rays.build()
+                device.dispatch(pipeline, bindings, (1, 1, 1))
+                result = struct.unpack("=24f", out.get_data())
+                expected = (3, 7, 2, 1, 5 - z, 9, 1, 1, .25, .25, .5, 1, 2, -1, 0, 11,
+                            13, 0, 1, 0, 5.3, 6.7, 0, 1)
+                for actual, reference in zip(result, expected):
+                    self.assertAlmostEqual(actual, reference, places=5, msg=str(result))
+
     def _compute_device(self):
         try:
             return direct.Device(validation=True)
@@ -3651,6 +3725,7 @@ void main() { output_data.values[gl_GlobalInvocationID.x] = data.value; }
             shadow_modes_test(device, holder)
             scene_changes_test(device, holder)
             shader_graph_render_test(device, holder)
+            ray_query_render_test(device, holder)
             translucent_render_test(device, holder)
             view_transform_test(device, holder)
             color_format_test(device, holder)
@@ -4144,6 +4219,46 @@ def scene_changes_test(device, holder):
             drawable.draw(frame)
     root.remove(stray)
     assert render() == recolored
+
+
+def ray_query_render_test(device, holder):
+    check = unittest.TestCase()
+    for software in (False, True):
+        rays = holder.ray_scene(software=software)
+        sphere = rays.add_instance(direct.RayGeometry.sphere((0, 0, 0), 1), material=2)
+        rays.add_instance(direct.RayGeometry.box((-2, -2, 6), (2, 2, 7)), material=3)
+        rays.build()
+        shader = pyscene.ShaderGraph()
+        ray = shader.ray(shader.camera_position(), shader.camera_ray())
+        hit = shader.trace(rays, ray)
+        bounce = shader.trace(rays, shader.ray(hit.position, shader.reflect(ray.direction, hit.normal)))
+        clear = shader.visible(rays, ray.origin, (0, 0, -2))
+        shader.fragment(shader.rgba(hit.material, bounce.material, clear, shader.param("alpha", .75)))
+        program = shader.compile()
+        check.assertEqual("GL_EXT_ray_query" in program.glsl(direct.ShaderType.FRAGMENT), rays.native)
+        scene = pyscene.Scene()
+        material = scene.add_technique(program).create_material()
+        mesh = scene.add_triangle_mesh([(-1, -1, 0), (1, -1, 0), (0, 1, 0)], [(0, 1, 2)])
+        node = scene.add_apply().set(material).then(mesh)
+        image = holder.allocate_image(9, 9, format=direct.ImageFormat.RGBA_FLOAT32)
+        graph, drawable = scene.create_drawables(holder, [node], holder.add_render_pass(image))
+        graph.camera((0, 0, 5), (0, 0, 0), (0, 1, 0))
+        pixels = tensor.Tensor(holder, (9, 9, 4), host_visible=True)
+
+        def center():
+            with direct.DrawScope(device) as frame:
+                drawable.draw(frame)
+                tensor.copy_from_image(frame, image, pixels.view)
+                submission = frame.submit()
+            submission.wait()
+            return struct.unpack_from("=4f", pixels.view.buffer.get_data(), 40 * 16)
+
+        check.assertEqual(center(), (2, 3, 0, .75))
+        move = linalg.Mat4f.identity()
+        move[3].x = 4
+        rays.set_transform(sphere, move)
+        rays.build()
+        check.assertEqual(center(), (-1, -1, 1, .75))
 
 
 def shader_graph_render_test(device, holder):

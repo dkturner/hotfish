@@ -142,6 +142,7 @@ public:
     std::vector<std::shared_ptr<PendingSubmission>> pendingSubmissions;
     TransientDescriptorPools transientDescriptors;
     struct {
+        bool rayQuery = false;
         bool samplerAnisotropy = false;
         bool nullDescriptor = false;
         bool runtimeDescriptorArray = false;
@@ -476,11 +477,13 @@ public:
     VmaAllocator allocator;
     AllocationManager(VkInstance instance, VkDevice device,
                       VkPhysicalDevice physicalDevice, VkQueue graphicsQueue,
-                      VkCommandPool commandPool);
+                      VkCommandPool commandPool, bool deviceAddress);
     ~AllocationManager();
     void stageData(IBuffer& target, size_t offset, const void* source, size_t size);
     size_t stageData(IBuffer& target, size_t offset, hotfish::DataStream* stream, size_t maxSize);
     void stageImage(VkImage target, const ImageData* source);
+    VkCommandBuffer beginOnceCommands();
+    void endOnceCommands(VkCommandBuffer commandBuffer);
 private:
     VkDevice device;
     VkQueue graphicsQueue;
@@ -490,8 +493,6 @@ private:
     void* transferData;
     size_t transferBufferSize;
 
-    VkCommandBuffer beginOnceCommands();
-    void endOnceCommands(VkCommandBuffer commandBuffer);
     void ensureStagingCapacity(size_t size);
     void copyStagedData(IBuffer& target, size_t offset, size_t size);
     void transitionImageLayout(VkImage image, uint32_t mipLevels, uint32_t arrayLayers, VkImageLayout oldLayout, VkImageLayout newLayout);

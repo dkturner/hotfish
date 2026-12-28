@@ -12,6 +12,8 @@
 #include <vector>
 #include <hotfish/dynstruct.hpp>
 
+namespace hotfish { class RayScene; }
+
 namespace hotfish::shader {
 
 //---------------------------------------- Enumerations -------------------------------------------
@@ -155,6 +157,7 @@ class VertexPosition;
 class HorizonPlane;
 class CameraPosition;
 class CameraRay;
+class RayQuery;
 class FragmentColor;
 class Skybox;
 class BarycentricCoordinate;
@@ -230,6 +233,8 @@ public:
     virtual void visit(CameraPosition* node) = 0;
     /// @brief Visit the camera ray generator
     virtual void visit(CameraRay* node) = 0;
+    /// @brief Visit an inline closest-hit or visibility query.
+    virtual void visit(RayQuery*) { throw std::logic_error("shader visitor does not support ray queries"); }
     /// @brief Visit a gl_FragColor node
     virtual void visit(FragmentColor* node) = 0;
     /// @brief Visit a binding node
@@ -1738,6 +1743,34 @@ public:
     };
 };
 
+/// A closest hit, or a visibility test from origin to a target point.
+class RayQuery : public AbstractShaderNode {
+    template<typename T> friend class NodeFactory;
+    RayQuery(AbstractNodeContainer* graph, std::shared_ptr<RayScene> scene, bool segment, uint8_t mask)
+        : AbstractShaderNode(graph, segment ? "Visibility" : "Ray Query"),
+          scene(std::move(scene)), segment(segment), mask(mask) {}
+    RayQuery(AbstractNodeContainer* graph, const RayQuery& other)
+        : AbstractShaderNode(graph, other.name()), scene(other.scene), segment(other.segment), mask(other.mask),
+          origin(other.origin), direction(other.direction), tMin(other.tMin), tMax(other.tMax),
+          position(other.position), normal(other.normal), barycentric(other.barycentric), distance(other.distance),
+          material(other.material), instance(other.instance), primitive(other.primitive), frontFacing(other.frontFacing),
+          hit(other.hit) {}
+public:
+    std::shared_ptr<RayScene> scene;
+    bool segment;
+    uint8_t mask;
+    Input<Vec3f> origin{"origin", Vec3f(0)}, direction{"direction", Vec3f(0,0,1)};
+    Input<float> tMin{"tMin", .0001f}, tMax{"tMax", 1e30f};
+    Output<Vec3f> position{"position"}, normal{"normal"}, barycentric{"barycentric"};
+    Output<float> distance{"distance"}, material{"material"}, instance{"instance"}, primitive{"primitive"},
+                  frontFacing{"frontFacing"}, hit{"hit"};
+    AbstractShaderNode* copy(AbstractNodeContainer* target) const override {
+        return target->add(std::unique_ptr<RayQuery>(new RayQuery(target, *this)));
+    }
+    NodeStageValidity stageValidity() const override { return NodeStageValidity::FRAGMENT; }
+    void receive(AbstractShaderNodeVisitor* visitor) override { visitor->visit(this); }
+};
+
 /// @brief Terminal node representing color output from the fragment shader
 class FragmentColor : public FragmentOutput {
     template<typename T> friend class NodeFactory;
@@ -1993,6 +2026,12 @@ public:
     template <typename T>
     inline OutputRef<T> pin(Output<T>& p) {
         return &p;
+    }
+
+    /// Add an inline ray query. For visibility, direction is the target and hit is the visible fraction (0 or 1).
+    RayQuery* rayQuery(std::shared_ptr<RayScene> scene, bool segment = false, uint8_t mask = 255) {
+        if (!scene) throw std::invalid_argument("expected a ray scene");
+        return add<RayQuery>(std::move(scene), segment, mask);
     }
 
     /// @brief Render a fragment

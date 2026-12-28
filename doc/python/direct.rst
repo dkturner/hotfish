@@ -110,4 +110,46 @@ pass this render pass to `create_drawables()` as `render_pass`. The
 
 .. _Canvas lesson: ../tutorial/#canvas
 
+Inline ray queries
+------------------
+
+Create a ray scene with `device.ray_scene()` or `resources.ray_scene()`.
+Hotfish uses Vulkan acceleration structures and inline queries when the
+adapter and queue support them. Otherwise the shader traverses a two-level
+bounding volume hierarchy (BVH) on the GPU. `device.adapter.ray_query`
+reports adapter support and `rays.native` reports the selected backend.
+Pass `software=True` to force the BVH shader on any adapter.
+
+.. code-block:: python
+
+   rays = device.ray_scene()
+   shape = device.ray_geometry(mesh)  # geom.TriangleMesh
+   instance = rays.add_instance(shape, material=12, mask=1)
+   rays.add_instance(direct.RayGeometry.sphere((0, 0, 1), .5), material=3)
+   rays.build()
+
+Each instance has an invertible, affine local-to-world transform (identity by
+default), a 24-bit material ID and an 8-bit visibility mask (default 255).
+Instances can share geometry. Add all instances before the first build.
+Use `rays.set_transform(instance, matrix)` to move an instance or
+`shape.update(mesh)` to replace triangles with the same triangle count.
+Call `rays.build()` outside a frame after edits. This is synchronous and
+preserves existing shader bindings. Moving instances reuses the geometry
+trees. Create a new scene to change instance counts or primitive counts.
+
+`RayGeometry.box(lower, upper)` creates a solid box. For a custom surface
+use `RayGeometry.procedural(lower, upper, intersection)`. The last argument
+is a GLSL function body that returns the nearest distance in the interval
+`[tMin, tMax]` or `-1.` for a miss. On a hit, assign an outward object-space
+`vec3 normal`. The local ray is `o + t*d`. Keep `d` unnormalized to preserve
+world-space distances. The local bounds `lower` and `upper` must enclose the
+surface. Both backends use this same function.
+
+ShaderGraph binds the scene automatically. For a custom compute shader,
+insert `rays.glsl(set=0, binding=0)` after the GLSL 460 version directive
+and bind `rays.buffer` as read-only storage at that location on the same
+device. Call `hfTrace(origin, direction, tMin, tMax, mask)` for an `HfHit`
+or `hfVisible(origin, target, epsilon, mask)` for a float. Use a GLSL
+`uint` mask. The fields match ShaderGraph with `frontFacing` in GLSL.
+
 .. automodule:: hotfish.direct

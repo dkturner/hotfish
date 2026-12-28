@@ -3,6 +3,8 @@
 
 #define HOTFISH_SAUCE
 #include "bindings.hpp"
+#include <hotfish/ray.hpp>
+#include <hotfish/geometry.hpp>
 #include "pyobjectreader.hpp"
 #include "pystreambuf.hpp"
 
@@ -404,7 +406,37 @@ void bindDirect(py::module_& root) {
         .def_readonly("name", &AdapterInfo::name)
         .def_readonly("uuid", &AdapterInfo::uuid)
         .def_readonly("vendor_id", &AdapterInfo::vendorId)
-        .def_readonly("device_id", &AdapterInfo::deviceId);
+        .def_readonly("device_id", &AdapterInfo::deviceId)
+        .def_readonly("ray_query", &AdapterInfo::rayQuery);
+
+    using XYZ = std::array<float, 3>;
+    auto point = [](XYZ p) { return linalg::Vec3f(p[0], p[1], p[2]); };
+    py::class_<RayGeometry, std::shared_ptr<RayGeometry>>(module, "RayGeometry")
+        .def(py::init<const geom::TriangleMesh&>(), py::arg("mesh"))
+        .def("update", &RayGeometry::update, py::arg("mesh"))
+        .def_static("sphere", [point](XYZ center, float radius) {
+            return RayGeometry::sphere(point(center), radius);
+        }, py::arg("center"), py::arg("radius"))
+        .def_static("box", [point](XYZ lo, XYZ hi) { return RayGeometry::box(point(lo), point(hi)); },
+                    py::arg("lower"), py::arg("upper"))
+        .def_static("procedural", [point](XYZ lo, XYZ hi, std::string body) {
+            return RayGeometry::procedural(point(lo), point(hi), std::move(body));
+        }, py::arg("lower"), py::arg("upper"), py::arg("intersection"));
+    py::class_<RayScene, std::shared_ptr<RayScene>>(module, "RayScene")
+        .def("add_instance", &RayScene::addInstance, py::arg("geometry"),
+             py::arg("transform") = linalg::Mat4f::I(), py::arg("material") = 0, py::arg("mask") = 255)
+        .def("set_transform", &RayScene::setTransform, py::arg("instance"), py::arg("transform"))
+        .def("build", &RayScene::build)
+        .def_property_readonly("native", &RayScene::native)
+        .def_property_readonly("buffer", &RayScene::buffer, Policy::reference_internal)
+        .def("glsl", &RayScene::glsl, py::arg("set") = 0, py::arg("binding") = 0);
+    group
+        .def("ray_geometry", [](ResourceGroup&, const geom::TriangleMesh& mesh) {
+            return std::make_shared<RayGeometry>(mesh);
+        }, py::arg("mesh"))
+        .def("ray_scene", [](ResourceGroup& group, bool software) {
+            return std::make_shared<RayScene>(group, software);
+        }, py::kw_only(), py::arg("software") = false, py::keep_alive<0, 1>());
 
     py::class_<CudaSharingInfo>(module, "CudaSharingInfo", HF_DOC(hotfish::CudaSharingInfo))
         .def_readonly("device_index", &CudaSharingInfo::deviceIndex)

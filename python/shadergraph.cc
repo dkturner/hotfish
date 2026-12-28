@@ -5,6 +5,7 @@
 #include "bindings.hpp"
 
 #include <hotfish/scenegraph.hpp>
+#include <hotfish/ray.hpp>
 #include <pybind11/stl.h>
 
 #include <algorithm>
@@ -184,6 +185,15 @@ Value intrinsic(const std::shared_ptr<GraphData>& graph, Intrinsic operation,
         return Value{graph, &node->result};
     });
 }
+
+struct ShaderRay {
+    Value origin, direction;
+};
+
+struct ShaderHit {
+    std::shared_ptr<GraphData> owner;
+    RayQuery* query;
+};
 
 void checkName(std::string_view name) {
     const auto letter = [](char c) { return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_'; };
@@ -535,6 +545,23 @@ void bindShaderGraph(py::module_& module, py::class_<Scene>& scene) {
                 throw py::index_error("shader component index is out of range");
             return split(value.owner, value)[index];
         });
+    py::class_<ShaderRay>(module, "ShaderRay")
+        .def_readonly("origin", &ShaderRay::origin)
+        .def_readonly("direction", &ShaderRay::direction);
+    auto hit = py::class_<ShaderHit>(module, "ShaderHit");
+    auto field = [&hit](const char* name, auto member) {
+        hit.def_property_readonly(name, [member](const ShaderHit& h) { return Value{h.owner, &(h.query->*member)}; });
+    };
+    field("hit", &RayQuery::hit);
+    field("distance", &RayQuery::distance);
+    field("position", &RayQuery::position);
+    field("normal", &RayQuery::normal);
+    field("barycentric", &RayQuery::barycentric);
+    field("front_facing", &RayQuery::frontFacing);
+    field("instance", &RayQuery::instance);
+    field("primitive", &RayQuery::primitive);
+    field("material", &RayQuery::material);
+
     auto graph = py::class_<PythonShaderGraph>(module, "ShaderGraph", HF_DOC(hotfish::shader::ShaderGraph));
     for (auto [op, method, reverse, name] : {
              std::tuple{BinaryOperator::add, "__add__", "__radd__", "add"},
@@ -599,6 +626,38 @@ void bindShaderGraph(py::module_& module, py::class_<Scene>& scene) {
         .def("cross", [](PythonShaderGraph& g, py::handle a, py::handle b) {
             return intrinsic(g.data, Intrinsic::cross, std::array{a, b});
         }, "a"_a, "b"_a)
+        .def("ray", [](PythonShaderGraph& g, py::handle origin, py::handle direction) {
+            auto vector = [&](py::handle input) {
+                auto arg = read<Vec3f>(g.data, input);
+                if (auto* pin = std::get_if<AbstractOutput*>(&arg))
+                    return Value{g.data, *pin};
+                return g.constant(input);
+            };
+            return ShaderRay{vector(origin), vector(direction)};
+        }, "origin"_a, "direction"_a, "Construct a world-space ray.")
+        .def("trace", [](PythonShaderGraph& g, const std::shared_ptr<RayScene>& scene, const ShaderRay& ray,
+                         py::handle tMin, py::handle tMax, uint8_t mask) {
+            if (ray.origin.owner != g.data) throw py::value_error("ray belongs to another shader graph");
+            const auto lo = read<float>(g.data, tMin), hi = read<float>(g.data, tMax);
+            auto* node = g.data->graph.rayQuery(scene, false, mask);
+            g.data->graph.link(ray.origin.pin, &node->origin);
+            g.data->graph.link(ray.direction.pin, &node->direction);
+            assign(*g.data, node->tMin, lo);
+            assign(*g.data, node->tMax, hi);
+            return ShaderHit{g.data, node};
+        }, "scene"_a, "ray"_a, "t_min"_a = .0001f, "t_max"_a = 1e30f, "mask"_a = 255,
+           "Trace the nearest hit with world-space distance bounds.")
+        .def("visible", [](PythonShaderGraph& g, const std::shared_ptr<RayScene>& scene, py::handle origin,
+                           py::handle target, py::handle epsilon, uint8_t mask) {
+            const auto a = read<Vec3f>(g.data, origin), b = read<Vec3f>(g.data, target);
+            const auto bias = read<float>(g.data, epsilon);
+            auto* node = g.data->graph.rayQuery(scene, true, mask);
+            assign(*g.data, node->origin, a);
+            assign(*g.data, node->direction, b);
+            assign(*g.data, node->tMin, bias);
+            return Value{g.data, &node->hit};
+        }, "scene"_a, "origin"_a, "target"_a, "epsilon"_a = .0001f, "mask"_a = 255,
+           "One for an unobstructed segment, zero for an occluded one.")
         .def("reflect", [](PythonShaderGraph& g, py::handle incident, py::handle normal) {
             return intrinsic(g.data, Intrinsic::reflect, std::array{incident, normal});
         }, "incident"_a, "normal"_a, "Reflect an incident vector about a unit normal.")

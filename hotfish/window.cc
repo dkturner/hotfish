@@ -238,6 +238,47 @@ static VkInstance createInstance(const char* title, bool validation,
     return instance;
 }
 
+// Ray queries are independent of the dedicated ray tracing pipeline.
+// This object owns the feature chain through vkCreateDevice.
+struct RayFeatures {
+    VkPhysicalDeviceRayQueryFeaturesKHR query{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR};
+    VkPhysicalDeviceAccelerationStructureFeaturesKHR acceleration{
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR};
+    VkPhysicalDeviceBufferDeviceAddressFeatures address{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BUFFER_DEVICE_ADDRESS_FEATURES};
+    static constexpr const char* required[] = {VK_KHR_RAY_QUERY_EXTENSION_NAME,
+        VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME, VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME};
+
+    bool supported(VkPhysicalDevice device, std::span<const VkExtensionProperties> extensions) {
+        for (auto name : required)
+            if (!hasExtension(extensions, name)) return false;
+        VkFormatProperties format;
+        vkGetPhysicalDeviceFormatProperties(device, VK_FORMAT_R32G32B32_SFLOAT, &format);
+        if (!(format.bufferFeatures & VK_FORMAT_FEATURE_ACCELERATION_STRUCTURE_VERTEX_BUFFER_BIT_KHR))
+            return false;
+        address.pNext = &acceleration;
+        acceleration.pNext = &query;
+        VkPhysicalDeviceFeatures2 features{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &address};
+        vkGetPhysicalDeviceFeatures2(device, &features);
+        return address.bufferDeviceAddress && acceleration.accelerationStructure && query.rayQuery;
+    }
+
+    bool enable(VkPhysicalDevice device, std::span<const VkExtensionProperties> available,
+                std::vector<const char*>& extensions, void*& next, VkBool32* coreAddress = nullptr) {
+        if (!supported(device, available)) return false;
+        for (auto name : required) extensions.push_back(name);
+        query.pNext = next;
+        acceleration = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR, &query, VK_TRUE};
+        if (coreAddress) {
+            *coreAddress = VK_TRUE;
+            next = &acceleration;
+        } else {
+            address = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BUFFER_DEVICE_ADDRESS_FEATURES, &acceleration, VK_TRUE};
+            next = &address;
+        }
+        return true;
+    }
+};
+
 struct PhysicalAdapter {
     VkPhysicalDevice device;
     VkPhysicalDeviceProperties properties;
@@ -253,7 +294,8 @@ struct PhysicalAdapter {
             identifier.push_back(hex[uuid[i] >> 4]);
             identifier.push_back(hex[uuid[i] & 0x0f]);
         }
-        return {properties.deviceName, std::move(identifier), properties.vendorID, properties.deviceID};
+        return {properties.deviceName, std::move(identifier), properties.vendorID, properties.deviceID,
+                RayFeatures{}.supported(device, deviceExtensions(device))};
     }
 };
 
@@ -359,6 +401,9 @@ static bool createGraphicsDevice(IVulkanDevice& owner, VkPhysicalDevice device,
         .runtimeDescriptorArray = available12.runtimeDescriptorArray,
         .timelineSemaphore = VK_TRUE,
     };
+    RayFeatures rays;
+    const bool rayQuery = rays.enable(device, availableExtensions, extensions, enabled12.pNext,
+                                      &enabled12.bufferDeviceAddress);
     if (robustness.nullDescriptor) {
         extensions.push_back(VK_EXT_ROBUSTNESS_2_EXTENSION_NAME);
         robustness.robustBufferAccess2 = VK_FALSE;
@@ -450,6 +495,7 @@ static bool createGraphicsDevice(IVulkanDevice& owner, VkPhysicalDevice device,
     guard_config("creating graphics device", result);
     owner.vkDevice = logical;
     owner.features = {
+        .rayQuery = rayQuery,
         .samplerAnisotropy = enabled.features.samplerAnisotropy != VK_FALSE,
         .nullDescriptor = robustness.nullDescriptor != VK_FALSE,
         .runtimeDescriptorArray = enabled12.runtimeDescriptorArray != VK_FALSE,
@@ -1069,7 +1115,7 @@ private:
 
     void createAllocator() {
         allocator = std::unique_ptr<AllocationManager>(new AllocationManager(
-            vulkan, vkDevice, physicalDevice, graphicsQueue, gfxCmdPool));
+            vulkan, vkDevice, physicalDevice, graphicsQueue, gfxCmdPool, features.rayQuery));
     }
 
     static void scrollCallback(GLFWwindow* window, double xoffset, double yoffset) {
@@ -1274,7 +1320,7 @@ private:
             .queueFamilyIndex = index,
         };
         guard_config("creating the headless command pool", vkCreateCommandPool(vkDevice, &poolInfo, nullptr, &pool));
-        allocator = std::make_unique<AllocationManager>(instance, vkDevice, physical, queue, pool);
+        allocator = std::make_unique<AllocationManager>(instance, vkDevice, physical, queue, pool, features.rayQuery);
         if (graphics) {
             constexpr uint32_t frameSlots = 2;
             frames.reserve(frameSlots);
@@ -1317,6 +1363,8 @@ private:
         std::vector<const char*> extensions;
         auto atomicFloat = enableFloatAtomicAdd(physical, availableExtensions, extensions);
         timeline.pNext = atomicFloat.shaderBufferFloat32AtomicAdd ? &atomicFloat : nullptr;
+        RayFeatures rays;
+        this->features.rayQuery = rays.enable(physical, availableExtensions, extensions, timeline.pNext);
         if (hasExtension(availableExtensions, portabilitySubset))
             extensions.push_back(portabilitySubset);
 #if defined(BUILD_CUDA_SUPPORT) && defined(__linux__)

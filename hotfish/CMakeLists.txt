@@ -15,6 +15,7 @@ set_source_files_properties(canvas.cc PROPERTIES
 set(hotfish_SOURCES
     util.cc 
     shaders.cc
+    ray.cc
     techniques.cc
     geometry.cc
     geometry_boolean.cc
@@ -158,6 +159,7 @@ endforeach()
 FileEmbedAdd(${CMAKE_CURRENT_SOURCE_DIR}/default.frag)
 FileEmbedAdd(${CMAKE_CURRENT_SOURCE_DIR}/hsv.glsl)
 FileEmbedAdd(${CMAKE_CURRENT_SOURCE_DIR}/shaders.procedural.glsl)
+FileEmbedAdd(${CMAKE_CURRENT_SOURCE_DIR}/shaders.ray.glsl)
 FileEmbedAdd(${CMAKE_CURRENT_SOURCE_DIR}/checker.png spv_shaders)
 FileEmbedAdd(${CMAKE_CURRENT_SOURCE_DIR}/fonts/OpenSans-Regular.png)
 FileEmbedAdd(${CMAKE_CURRENT_SOURCE_DIR}/fonts/OpenSans-Regular.json)
