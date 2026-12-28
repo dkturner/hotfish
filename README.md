@@ -22,7 +22,7 @@ If pip has no matching distribution, install a matching Hotfish wheel from the G
 
 On GNOME Wayland, install the GTK plugin for libdecor to use the desktop theme for window borders and title bars. On Ubuntu, run `sudo apt install libdecor-0-plugin-1-gtk` and relaunch the application. This applies to Python and C++ applications. Fullscreen windows have no frame.
 
-Extract the [tutorial samples](https://dkturner.github.io/hotfish/tutorial/hotfish-tutorial.zip) and run `python teapot.py` from that folder. In a source checkout, run the equivalent command from the repository root.
+Browse the [Python sample gallery](https://dkturner.github.io/hotfish/#samples) for screenshots and ready-to-run ZIPs. Extract the [tutorial samples](https://dkturner.github.io/hotfish/tutorial/hotfish-tutorial.zip) and run `python teapot.py` from that folder. In a source checkout, run the equivalent command from the repository root.
 
 ```sh
 python doc/tutorial/examples/teapot.py

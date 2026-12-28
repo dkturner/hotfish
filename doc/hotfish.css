@@ -230,10 +230,67 @@ pre {
 .doc-card :is(h2, h3) { color: var(--hotfish-ink); }
 .doc-card p { color: var(--hotfish-muted); }
 
-#showcase { border-block-start: 1px solid var(--hotfish-line); }
-.sample-intro, .sample-commands { max-inline-size: 72ch; }
-.sample-commands { padding-inline-start: 1.3rem; }
-.sample-commands li + li { margin-block-start: .45rem; }
+#samples { border-block-start: 1px solid var(--hotfish-line); }
+.sample-intro { max-inline-size: 78ch; }
+
+.sample-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 26rem), 1fr));
+    gap: 2.75rem 2rem;
+    margin-block-start: 2rem;
+}
+
+.sample {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    min-inline-size: 0;
+    scroll-margin-top: 1rem;
+}
+
+.sample-preview {
+    display: block;
+    width: 100%;
+    border-radius: var(--hotfish-radius);
+    margin-block-end: 1.2rem;
+    background: var(--hotfish-depth);
+}
+
+.sample-preview:hover { outline: 2px solid var(--hotfish-water); }
+
+.sample-preview img {
+    display: block;
+    width: 100%;
+    aspect-ratio: 8 / 5;
+    object-fit: cover;
+    border-radius: inherit;
+}
+
+#cloth-belt img { object-position: 50% 20%; }
+#inverse-rods img { object-fit: contain; }
+.sample p { color: var(--hotfish-muted); }
+.sample > code {
+    align-self: stretch;
+    margin-block-start: auto;
+    padding: .65rem .9rem;
+    border-radius: .5rem;
+    background: var(--hotfish-depth);
+    overflow-wrap: anywhere;
+    font-size: .94rem;
+    user-select: all;
+}
+
+.sample-download {
+    padding-block: .75rem;
+    font-weight: 700;
+}
+
+.sample-download::before { content: "↓ "; }
+.sample-download span {
+    color: var(--hotfish-muted);
+    font-size: .9rem;
+    font-weight: 400;
+}
 
 a.doc-card:hover :is(h2, h3),
 a.doc-card:focus-visible :is(h2, h3) {

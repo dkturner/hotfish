@@ -21,7 +21,7 @@
             <nav class="site-nav" aria-label="Main navigation">
                 <a href="#documentation">Documentation</a>
                 <a href="#guides">Topic guides</a>
-                <a href="#showcase">Sample</a>
+                <a href="#samples">Samples</a>
                 <a href="https://github.com/dkturner/hotfish">GitHub</a>
             </nav>
         </div>
@@ -35,7 +35,7 @@
                 <p>Build interactive 3D applications around machine learning models, numerical simulations and GPU computations. Share GPU memory directly with PyTorch and render results in real time. All in one Python or C++ package.</p>
                 <div class="hero-actions">
                     <a class="button" href="./tutorial/">Start the Python tutorial</a>
-                    <a class="button button--secondary" href="#showcase">Run the showcase</a>
+                    <a class="button button--secondary" href="#samples">Download Python samples</a>
                 </div>
             </div>
         </section>
@@ -53,7 +53,7 @@
                 </a>
                 <a class="doc-card" href="./python/">
                     <h3>Python API reference</h3>
-                    <p>Explore the rendering, scene, Canvas, and tensor bindings.</p>
+                    <p>Explore the rendering, scene, Canvas, tensor, and physics bindings.</p>
                 </a>
                 <a class="doc-card" href="./cpp/">
                     <h3>C++ API reference</h3>
@@ -73,16 +73,101 @@
                 <li><a href="./guides/dlpack-gpu-visualization.html">Sharing GPU tensors with DLPack</a></li>
             </ul>
         </section>
-        <section class="section container" id="showcase" aria-labelledby="showcase-title">
-            <h2 id="showcase-title">Python testing showcase</h2>
-            <p class="sample-intro">Run the main Python APIs together in one sample. The window shows a simulated cloth, a skinned glTF pennant, a texture drawn by a separate GPU pass, and a Canvas panel with pause and text input. The sample checks Vulkan compute and can also verify a DLPack handoff to PyTorch or TensorFlow.</p>
-            <a class="button" href="./tutorial/hotfish-showcase.zip" download>Download the showcase (.zip)</a>
-            <p>Install a Hotfish wheel from this release or newer. Extract the archive, open a terminal in that folder, and run <code>python showcase.py</code>.</p>
-            <ul class="sample-commands">
-                <li><code>python showcase.py --headless</code> runs the numerical checks without opening a window.</li>
-                <li><code>python showcase.py --frames 120</code> renders a repeatable run, checks the cloth output, and exits.</li>
-                <li>Add <code>--interop torch</code> or <code>--interop tensorflow</code> to test an installed framework. The optional <code>--cuda</code> flag requires a CUDA-enabled Hotfish build on Linux.</li>
-            </ul>
+        <section class="section container" id="samples" aria-labelledby="samples-title">
+            <h2 id="samples-title">Download Python samples</h2>
+            <p class="sample-intro">Install Hotfish 1.4 or later with a Vulkan 1.3 driver. Extract a ZIP, open a terminal in the extracted folder and run the command below its screenshot. Select a screenshot to see it at full size.</p>
+            <div class="sample-grid">
+                <article class="sample" id="sph-bowl">
+                    <a class="sample-preview" href="./tutorial/assets/sph-bowl.webp">
+                        <img src="./tutorial/assets/sph-bowl.webp" alt="A yellow rubber duck floating among ripples in a transparent bowl" width="800" height="540" loading="lazy">
+                    </a>
+                    <h3>Water in a glass bowl</h3>
+                    <p>Drop a duck into a pool of water. The particles push back on the duck, and the ripples bend light onto the tiles below. Press R to replay the splash.</p>
+                    <code>python sph_bowl.py --duck</code>
+                    <a class="sample-download" href="./tutorial/hotfish-sph-bowl.zip" download>Bowl and duck ZIP <span>(5.6 MiB)</span></a>
+                </article>
+                <article class="sample" id="ray-query">
+                    <a class="sample-preview" href="./tutorial/assets/ray-query.webp">
+                        <img src="./tutorial/assets/ray-query.webp" alt="Three glossy spheres reflecting the checkered floor and each other" width="960" height="540" loading="lazy">
+                    </a>
+                    <h3>Ray queries</h3>
+                    <p>Trace reflections and shadows with ShaderGraph. Add <code>--software</code> to try the GPU fallback even on a device with Vulkan ray queries.</p>
+                    <code>python ray_query.py</code>
+                    <a class="sample-download" href="./tutorial/hotfish-ray-query.zip" download>Ray queries ZIP <span>(9 KiB)</span></a>
+                </article>
+                <article class="sample" id="cloth-belt">
+                    <a class="sample-preview" href="./tutorial/assets/cloth-belt.webp">
+                        <img src="./tutorial/assets/cloth-belt.webp" alt="A walking character wearing a blue poncho tied with an orange rope" width="960" height="816" loading="lazy">
+                    </a>
+                    <h3>Poncho and rope belt</h3>
+                    <p>Watch the ends of a reef knot tighten around a poncho. The rope and cloth share a contact solver as the character starts walking.</p>
+                    <code>python cloth_belt.py</code>
+                    <a class="sample-download" href="./tutorial/hotfish-cloth-belt.zip" download>Cloth and belt ZIP <span>(26.5 MiB)</span></a>
+                </article>
+                <article class="sample" id="cloth-dat">
+                    <a class="sample-preview" href="./tutorial/assets/cloth-dat.webp">
+                        <img src="./tutorial/assets/cloth-dat.webp" alt="Two layers of a blue sheet folding together over a stone floor" width="960" height="600" loading="lazy">
+                    </a>
+                    <h3>Folding cloth</h3>
+                    <p>See how Divide and Truncate keeps a sheet from passing through itself. Omit <code>--stage fold</code> to drape it over the walking character instead.</p>
+                    <code>python cloth_dat.py --stage fold</code>
+                    <a class="sample-download" href="./tutorial/hotfish-cloth-belt.zip" download>Cloth and belt ZIP <span>(26.5 MiB)</span></a>
+                </article>
+                <article class="sample" id="cosserat-rods">
+                    <a class="sample-preview" href="./tutorial/assets/cosserat-rods.webp">
+                        <img src="./tutorial/assets/cosserat-rods.webp" alt="A striped orange rope forming a loose overhand knot" width="960" height="600" loading="lazy">
+                    </a>
+                    <h3>Tightening a knot</h3>
+                    <p>Pull an overhand knot tight and orbit the camera to follow the crossings. Cosserat rods model how the rope stretches, bends and twists.</p>
+                    <code>python cosserat_rods.py</code>
+                    <a class="sample-download" href="./tutorial/hotfish-rods.zip" download>Rod examples ZIP <span>(13 KiB)</span></a>
+                </article>
+                <article class="sample" id="inverse-rods">
+                    <a class="sample-preview" href="./tutorial/assets/inverse-rods.webp">
+                        <img src="./tutorial/assets/inverse-rods.webp" alt="Terminal output showing the stiffness estimate converging to 0.03 newton square metres" width="928" height="512" loading="lazy">
+                    </a>
+                    <h3>Measuring bending stiffness</h3>
+                    <p>Infer a cantilever’s stiffness from its tip deflection. The program compares its gradient with a finite difference and prints the error at each iteration.</p>
+                    <code>python inverse_rods.py --implicit</code>
+                    <a class="sample-download" href="./tutorial/hotfish-rods.zip" download>Rod examples ZIP <span>(13 KiB)</span></a>
+                </article>
+                <article class="sample" id="teapot">
+                    <a class="sample-preview" href="./tutorial/assets/teapot.webp">
+                        <img src="./tutorial/assets/teapot.webp" alt="The tutorial teapot rendered in a Hotfish window" width="960" height="600" loading="lazy">
+                    </a>
+                    <h3>Python tutorial</h3>
+                    <p>Start with a rotating teapot, then follow the <a href="./tutorial/">Python tutorial</a> to add a Canvas panel, build a scene and animate geometry with tensors.</p>
+                    <code>python teapot.py</code>
+                    <a class="sample-download" href="./tutorial/hotfish-tutorial.zip" download>Tutorial ZIP <span>(64 KiB)</span></a>
+                </article>
+                <article class="sample" id="cloth">
+                    <a class="sample-preview" href="./tutorial/assets/cloth.webp">
+                        <img src="./tutorial/assets/cloth.webp" alt="A light blue sheet settling into folds over a sphere" width="960" height="600" loading="lazy">
+                    </a>
+                    <h3>Cloth over a sphere</h3>
+                    <p>Drop a grid of springs onto a moving sphere. The <a href="./tutorial/#cloth">cloth tutorial</a> walks through the mesh, forces and signed distance field used for contact.</p>
+                    <code>python cloth.py</code>
+                    <a class="sample-download" href="./tutorial/hotfish-cloth.zip" download>Cloth tutorial ZIP <span>(22 KiB)</span></a>
+                </article>
+                <article class="sample" id="showcase">
+                    <a class="sample-preview" href="./tutorial/assets/showcase.webp">
+                        <img src="./tutorial/assets/showcase.webp" alt="A pause panel, simulated cloth, skinned pennant and striped texture" width="960" height="614" loading="lazy">
+                    </a>
+                    <h3>Python testing showcase</h3>
+                    <p>Try cloth simulation, skinning, offscreen rendering and Canvas together. Use <code>--headless</code> for numerical checks or <code>--frames 120</code> for a repeatable render test.</p>
+                    <code>python showcase.py</code>
+                    <a class="sample-download" href="./tutorial/hotfish-showcase.zip" download>Showcase ZIP <span>(23 KiB)</span></a>
+                </article>
+                <article class="sample" id="neural-field">
+                    <a class="sample-preview" href="./tutorial/assets/neural-field.webp">
+                        <img src="./tutorial/assets/neural-field.webp" alt="Predicted and residual slices above a plot of validation loss" width="960" height="600" loading="lazy">
+                    </a>
+                    <h3>Neural field workshop</h3>
+                    <p>Train a neural field and compare its predicted values with the target as the loss falls. Requires Linux, an NVIDIA GPU, CUDA-enabled Hotfish and PyTorch.</p>
+                    <code>python neural_field.py</code>
+                    <a class="sample-download" href="./tutorial/hotfish-neural-field.zip" download>Neural field ZIP <span>(18 KiB)</span></a>
+                </article>
+            </div>
         </section>
     </main>
 

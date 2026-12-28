@@ -66,8 +66,11 @@ Add --cuda on Linux with a CUDA-enabled build of Hotfish and a matching GPU.
 def package_archive(filename, sources, help_text, *, check, extra_sources=()):
     paths = {path.name: path for path in (*sources, *NOTICES)}
     paths.update(extra_sources)
-    # The packaged sources are text. Keep their line endings independent of Git's checkout settings.
-    entries = {name: path.read_bytes().replace(b"\r\n", b"\n") for name, path in paths.items()}
+    # Normalize text checkouts without corrupting Blender models or distance grids.
+    entries = {}
+    for name, path in paths.items():
+        data = path.read_bytes()
+        entries[name] = data if path.suffix in {".blend", ".sdf"} else data.replace(b"\r\n", b"\n")
     entries["README.txt"] = help_text.encode("utf-8")
     target = TUTORIAL / filename
     if check:
@@ -112,7 +115,33 @@ def main():
                     extra_sources=((f"learn_to_walk/{name}", walk / name) for name in WALK_FILES))
     package_archive("hotfish-showcase.zip", [*(EXAMPLES / name for name in SHOWCASE), *CLOTH], SHOWCASE_HELP,
                     check=check)
-    field = ROOT / "samples" / "neural_field"
+    samples = ROOT / "samples"
+    for name, files, instructions in (
+        ("sph-bowl", ("sph_bowl.py", "duck.blend"),
+         "Run python sph_bowl.py --duck to drop a rubber duck into the bowl.\n"
+         "Drag to orbit, Space to pause, R to reset and D to toggle diffraction.\n"
+         "For a still image use python sph_bowl.py --duck --headless --frames 52 --output bowl.ppm."),
+        ("ray-query", ("ray_query.py",),
+         "Run python ray_query.py to trace reflections and shadows.\n"
+         "Add --software to force GPU traversal or --output scene.ppm for a still image."),
+        ("rods", ("cosserat_rods.py", "inverse_rods.py"),
+         "Run python cosserat_rods.py to tighten an overhand knot. Drag to orbit.\n"
+         "Run python inverse_rods.py --implicit to fit a cantilever's bending stiffness.\n"
+         "Omit --implicit to differentiate a fixed number of solver sweeps."),
+        ("cloth-belt", ("cloth_belt.py", "cloth_dat.py", "cosserat_rods.py",
+                        "basic-male-cc.blend", "basic-male-collision.sdf"),
+         "Run python cloth_belt.py to tie a rope belt around a walking character.\n"
+         "Run python cloth_dat.py to drape a sheet over the character, or add --stage fold\n"
+         "to see the sheet fold onto itself. Compare --mode planar and --mode isotropic."),
+    ):
+        sources = [samples / file for file in files]
+        if name == "cloth-belt":
+            sources.extend(CLOTH_TUTORIAL)
+        package_archive(f"hotfish-{name}.zip", sources,
+                        "Install Hotfish 1.4 or later and run from the extracted folder.\n\n"
+                        + instructions + "\n", check=check)
+
+    field = samples / "neural_field"
     package_archive("hotfish-neural-field.zip", [field / name for name in FIELD_FILES],
                     "Run python neural_field.py. See README.md for GPU requirements and controls.\n", check=check)
 

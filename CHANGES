@@ -1,8 +1,8 @@
 Hotfish changes
 ===============
 
-V1.4.0 (unreleased)
--------------------
+V1.4.0
+----------
 
 Physics
 
@@ -76,6 +76,8 @@ Geometry and import
 
 Samples
 
+- The documentation portal includes screenshots, launch commands and
+  downloadable Python examples with their required sample assets.
 - samples/sph_bowl.py simulates water in an open glass bowl and uses
   ShaderGraph for refraction and caustics. Run with --duck to drop a
   Blender model into the water. The water and duck share one glass
