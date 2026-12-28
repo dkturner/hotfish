@@ -1,6 +1,92 @@
 Hotfish changes
 ===============
 
+V1.4.0 (unreleased)
+-------------------
+
+Physics
+
+- physics.Particles integrates point particles on the GPU. Tensor programs
+  can reuse a spatial index for several neighbour sums, such as density,
+  pressure and viscosity. If the neighbour cache overflows, sums fall back
+  to an exact all-pairs calculation, including in the reverse pass.
+- ParticleCoupling advances particles and rigid bodies in one StreamGraph.
+  Moving boundaries support friction and restitution, and receive the
+  opposite forces and torques. Use physics.particle_step for differentiable
+  rollouts or supply an AVBD solver for a forward Vulkan world.
+- World accepts GPU force and torque inputs alongside motor commands and
+  kinematic targets. Use world.graph_state(graph) to read live state and
+  world.append_step(sequence, dt) to advance it in GPU order.
+- SDFCollider now samples the whole zero surface, including cavities and
+  separate components. The default spacing is one voxel. Adjust
+  sample_spacing to trade contact detail for cost. The forward solver
+  culls groups of probes using a bounding volume hierarchy. Differentiable
+  contact forces account for sample area and penetration depth.
+- AVBD(continuous=True) sweeps rigid probes and spheres against other
+  colliders to catch fast impacts. The solver enforces the first contact
+  at the end of the substep. Use smaller substeps for accurate impact
+  velocities. AVBD(warm_start=True) reuses forces from matching contacts
+  across substeps. Both options default to off. Particle collision checks
+  have a separate sweep_steps setting.
+- Cloth simulations can compose GPU surface queries, contact forces,
+  friction, moving SDF obstacles and vertex block descent. Divide and
+  Truncate (DAT) limits motion near self-contact. The planar mode lets
+  cloth slide along a contact plane.
+- physics.Rods simulates Cosserat strands with stretch, shear, bending
+  and twist. Cloth and rods can share a contact index for self-contact
+  and two-way interaction. Rod and spring sweeps and the composed contact
+  response support differentiation for a fixed set of contact pairs.
+
+Tensor
+
+- StreamGraph supports persistent state, snapshots, ordered compute stages,
+  fixed-count loops and updates by color group. A Sequence can include
+  compute dispatches and signed distance field sampling.
+- StreamGraph.compile_vjp differentiates ordered writes and loops, with
+  optional checkpointing and custom backward rules for compute stages.
+  Use fixed_point for implicit gradients of a converged iteration.
+- tensor.sum accepts per-row lengths to skip padding. scatter_min and
+  scatter_max split gradients equally between tied extrema.
+
+Ray queries and ShaderGraph
+
+- RayScene supports instanced triangle meshes, spheres, boxes and custom
+  procedural surfaces. Closest-hit and visibility queries use Vulkan
+  inline ray queries when available and fall back to GPU traversal of a
+  two-level bounding volume hierarchy. Pass software=True to ray_scene()
+  to force the fallback. Inspect rays.native to see which path is active.
+- ShaderGraph can build compute and full-screen shaders, read and write
+  tensor storage, and sample 3D tensor fields with trilinear interpolation.
+  Branches, bounded loops and reusable subgraphs support ray traversal,
+  reflection, refraction and Fresnel shading.
+
+Geometry and import
+
+- Rendering, CPU ray picking and solid operations now split nonplanar
+  quads along the same shorter valid diagonal, preserving the 3D corners.
+  Fixed ray picking on small triangles.
+- Blender materials expose unlinked Principled BSDF base color and
+  roughness values per material. Blender and glTF imports pool temporary
+  allocations.
+
+Samples
+
+- samples/sph_bowl.py simulates water in an open glass bowl and uses
+  ShaderGraph for refraction and caustics. Run with --duck to drop a
+  Blender model into the water. The water and duck share one glass
+  collider. samples/ray_query.py demonstrates reflections and shadows.
+- Added cloth_dat.py and cosserat_rods.py. The inverse_rods.py sample
+  infers bending rigidity from a cantilever's deflection. The cloth_belt
+  sample, available in C++ and Python, tightens a knotted rope around a
+  poncho on a walking character.
+
+Builds and compatibility
+
+- Rebuild C++ clients against the 1.4 SDK. Public layouts have changed,
+  including AdapterInfo, AVBD, StepInputs and SDFCollider.
+- X11 file drag loads the system libxcb at runtime to avoid bundling a
+  second copy in Linux wheels. Fixed macOS builds with Objective-C++.
+
 V1.3.3
 ----------
 
