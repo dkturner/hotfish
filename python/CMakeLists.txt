@@ -77,7 +77,7 @@ set(python_package "${CMAKE_CURRENT_BINARY_DIR}/hotfish")
 foreach(module IN ITEMS __init__.py direct/__init__.py pyscene/__init__.py pyscene/_webcam.py
                         canvas/__init__.py tensor/__init__.py tensor/_autodiff.py tensor/_memory.py tensor/_rollout.py tensor/_transfer.py tensor/_graph.py tensor/_stream_vjp.py
                         linalg/__init__.py geom/__init__.py
-                        physics/__init__.py physics/_urdf.py physics/_camera.py physics/_mesh.py physics/_blocks.py physics/_surface.py physics/_rods.py physics/_obstacles.py)
+                        physics/__init__.py physics/_urdf.py physics/_camera.py physics/_mesh.py physics/_blocks.py physics/_surface.py physics/_particles.py physics/_rods.py physics/_obstacles.py)
     configure_file("hotfish/${module}" "${python_package}/${module}" COPYONLY)
 endforeach()
 add_custom_command(TARGET _hotfish POST_BUILD

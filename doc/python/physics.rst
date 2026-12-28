@@ -582,6 +582,67 @@ contact while all four differentiable samples are outside the sphere.
 The forward AVBD world and the differentiable step have separate contact
 and integration algorithms. Gradients describe the semi-implicit rollout.
 
+Point particles and neighbourhoods
+-----------------------------------
+
+`physics.Particles` owns packed float32 position and velocity tensors of
+shape `(N, 3)`. Like the rod solver, it composes operations on a
+`tensor.StreamGraph`. The graph below applies a repulsive force between
+nearby points and advances them with semi-implicit Euler.
+
+.. code-block:: python
+
+   from hotfish import direct, physics, tensor
+
+   device = direct.Device()
+   points = physics.Particles(device, [(0, 0, 0), (.08, 0, 0)], mass=.1)
+   index = points.index(radius=.1, query_radius=.12)
+
+   def repulsion(pair):
+       return 20 * (.1 - pair.distance)[:, :, None] * pair.delta
+
+   graph = tensor.StreamGraph(device)
+   nearby = index.query(graph)
+   force = nearby.sum(repulsion)
+   points.integrate(graph, graph.input(force), dt=1/480)
+   step = graph.compile()
+   step.run(device, 8)
+
+Each query builds directed pairs. For an interaction between i and j, the
+law returns the contribution to i. Reversing the pair gives the contribution
+to j. The two leading axes of a pair expression enumerate particles and
+neighbour slots. Use `pair.delta` for x[i] - x[j], `pair.distance` for its
+length and `pair.relative(v)` for v[i] - v[j]. Self pairs are excluded.
+Distinct particles can coincide, so guard divisions by distance.
+
+`nearby.sum(law, *inputs)` gives a tensor with one row per particle.
+The law builds a tensor expression from the pairs and the supplied tensor
+buffers. Keep it side-effect free as the compiler can build it for different
+tile widths. Use the same query for multiple sums before moving the particles.
+For example, `samples/sph_bowl.py` computes a density sum, adds the self
+contribution and wall correction, then supplies the resulting tensor and
+particle velocities to a pressure and viscosity sum. Gravity and the bowl
+projection are also tensor expressions. The projection callback accepts
+proposed positions and velocities and returns the corrected pair.
+
+The interaction radius is a strict cutoff on current centre distances.
+The optional `query_radius` includes extra candidates. The GPU rebuilds the
+spatial hash when any point moves at least half the difference between the
+radii from its reference position. Equal radii rebuild on every query.
+`physics.ParticleIndex(device, positions, radius)` can also index an existing
+packed float32 position tensor independently of particle state.
+
+The default cache holds 64 neighbours per point. If any row overflows,
+`sum` recomputes the result on the GPU by scanning all pairs in tiles.
+This costs quadratic work. Increase `cache_capacity` for crowded systems.
+For raw access, `pairs, overflow = nearby.read()` returns the cached records
+and a scalar uint32 expression. Use only entries where `pairs.active` is
+one and check that `overflow` is zero before relying on completeness.
+
+Compile once and use the resulting sequence with `run`, `submit` or `record`.
+Wait for pending work before calling `points.reset()`. The index and overflow
+stages currently support forward simulation only.
+
 Surface contact and vertex block descent
 ----------------------------------------
 

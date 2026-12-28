@@ -24,6 +24,9 @@ namespace hotfish::physics {
 /// Moving field projection with nine bindings and a 64-byte step.
 HOTFISH_PUBLIC ComputePipeline* surfaceSdfPipeline(ResourceGroup& resources);
 
+/// Build and cache point neighbourhoods for tensor interaction laws.
+HOTFISH_PUBLIC ComputePipeline* particlePipeline(ResourceGroup& resources);
+
 /// Refittable surface queries with nine bindings and an 80-byte step.
 HOTFISH_PUBLIC ComputePipeline* proximityPipeline(ResourceGroup& resources, bool emitPairs);
 

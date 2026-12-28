@@ -43,6 +43,7 @@ set(hotfish_SOURCES
     physics.cc
     physics.comp
     physics_proximity.comp
+    physics_particles.comp
     physics_pairs_backward.comp
     physics_vertex.comp
     physics_rods.comp

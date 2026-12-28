@@ -1,0 +1,82 @@
+// Copyright (c) 2026 David Turner
+// SPDX-License-Identifier: Apache-2.0
+
+#version 450
+
+// A motion-validated, directed point neighbourhood. Each cell has a linked
+// list. Hash collisions cost extra visits but cannot drop or duplicate pairs.
+layout(local_size_x = 64) in;
+layout(push_constant) uniform Query {
+    uint mode, count, capacity;
+    float radius, queryRadius;
+};
+layout(std430, binding=0) readonly buffer Positions { float x[]; };
+layout(std430, binding=1) buffer Reference { float anchor[]; };
+layout(std430, binding=2) buffer Cells { uint heads[]; };
+layout(std430, binding=3) buffer Links { uint links[]; };
+layout(std430, binding=4) buffer Candidates { uint ids[]; };
+layout(std430, binding=5) buffer Flags { uint overflow, rebuild; };
+
+const uint RESET = 0, CHECK = 1, CLEAR = 2, INSERT = 3;
+
+vec3 point(uint i) {
+    return vec3(x[3*i], x[3*i+1], x[3*i+2]);
+}
+
+ivec3 cell(vec3 p) {
+    // Clamping extreme coordinates only coalesces cells. Distances are
+    // always tested in the original coordinate system.
+    return ivec3(clamp(floor(p/queryRadius), vec3(-1e9), vec3(1e9)));
+}
+
+uint bucket(ivec3 c) {
+    uvec3 v = uvec3(c) * uvec3(73856093u, 19349663u, 83492791u);
+    return (v.x ^ v.y ^ v.z) % heads.length();
+}
+
+void main() {
+    uint i = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * 64;
+    if (mode == RESET) {
+        if (i == 0) rebuild = uint(queryRadius == radius);
+        return;
+    }
+    if (mode == CHECK) {
+        if (i >= count) return;
+        vec3 delta = point(i) - vec3(anchor[3*i], anchor[3*i+1], anchor[3*i+2]);
+        float skin = queryRadius - radius;
+        if (!(4.*dot(delta,delta) < skin*skin)) atomicOr(rebuild, 1u);
+        return;
+    }
+    if (rebuild == 0) return;
+    if (mode == CLEAR) {
+        if (i == 0) overflow = 0;
+        if (i < heads.length()) heads[i] = count;
+        return;
+    }
+    if (i >= count) return;
+    vec3 p = point(i);
+    ivec3 home = cell(p);
+    if (mode == INSERT) {
+        anchor[3*i] = p.x;
+        anchor[3*i+1] = p.y;
+        anchor[3*i+2] = p.z;
+        links[i] = atomicExchange(heads[bucket(home)], i);
+        return;
+    }
+
+    uint used = 0;
+    for (int k = 0; k < 27; ++k) {
+        ivec3 c = home + ivec3(k%3, k/3%3, k/9) - 1;
+        for (uint j = heads[bucket(c)]; j != count; j = links[j]) {
+            if (i == j) continue;
+            vec3 q = point(j);
+            if (cell(q) != c || dot(p-q,p-q) > queryRadius*queryRadius) continue;
+            if (used == capacity) {
+                atomicOr(overflow, 1u);
+                return;
+            }
+            ids[i*capacity + used++] = j;
+        }
+    }
+    while (used < capacity) ids[i*capacity + used++] = count;
+}

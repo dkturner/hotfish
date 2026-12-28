@@ -254,6 +254,12 @@ The cloth examples call `geom.SignedDistanceField.from_mesh()` at startup on the
 
 In `cloth_ogc.py`, use `--stage fold` to see cloth-on-cloth friction and floor stiction. Adjust cloth-on-cloth friction with `--self-friction` (default `0.65`) and floor grip with `--floor-friction` (default `0.8`). A coefficient of `0` disables friction for that contact.
 
+## Smoothed particle hydrodynamics
+
+Run [the glass bowl sample](samples/sph_bowl.py) with `PYTHONPATH=build/python python samples/sph_bowl.py`. Drag to orbit, press Space to pause, R to reset or D to toggle diffraction. Use `--headless --frames 52 --output bowl.ppm` to capture the splash without a window.
+
+The [particle neighbourhood API](doc/python/physics.rst#point-particles-and-neighbourhoods) lets tensor programs share a GPU point index. The bowl uses one neighbour sum for density and a second for pressure and viscosity. The ray tracer reads the resulting tensors directly.
+
 ## Release checks
 
 Every push and pull request runs the Linux source tests with software Vulkan and builds the documentation. Both use the same CMake build and Python bindings. The workflow checks the generated docstrings and sample archives, builds the C++ and Python references, and publishes the site after a successful run on `main`. [Linux source tests and documentation](.github/workflows/tests.yml)

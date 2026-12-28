@@ -32,6 +32,8 @@ extern uint8_t physics_pairs_backward_comp_spv_data[];
 extern unsigned physics_pairs_backward_comp_spv_size;
 extern uint8_t physics_pairs_comp_spv_data[];
 extern unsigned physics_pairs_comp_spv_size;
+extern uint8_t physics_particles_comp_spv_data[];
+extern unsigned physics_particles_comp_spv_size;
 extern uint8_t physics_proximity_comp_spv_data[];
 extern unsigned physics_proximity_comp_spv_size;
 extern uint8_t physics_vertex_comp_spv_data[];
@@ -50,6 +52,10 @@ namespace hotfish::physics {
 
 ComputePipeline* surfaceSdfPipeline(ResourceGroup& resources) {
     return resources.addComputePipeline(Shader(physics_surface_sdf_comp_spv_data, physics_surface_sdf_comp_spv_size), 9, 64);
+}
+
+ComputePipeline* particlePipeline(ResourceGroup& resources) {
+    return resources.addComputePipeline(Shader(physics_particles_comp_spv_data, physics_particles_comp_spv_size), 6, 20);
 }
 
 ComputePipeline* proximityPipeline(ResourceGroup& resources, bool emitPairs) {

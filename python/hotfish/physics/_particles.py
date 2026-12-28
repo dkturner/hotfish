@@ -1,0 +1,212 @@
+# Copyright (c) 2026 David Turner
+# SPDX-License-Identifier: Apache-2.0
+
+"""Point particles and tensor reductions over moving neighbourhoods."""
+
+from array import array
+from dataclasses import dataclass
+from math import isfinite
+from operator import index
+from struct import Struct
+
+from .. import direct, tensor, uint32
+from .._hotfish.physics import _particle_pipeline
+
+
+def _points(rows):
+    data = array("f")
+    for row in rows:
+        if len(row) != 3:
+            raise ValueError("expected 3D points")
+        data.extend(row)
+    if not data or not all(map(isfinite, data)):
+        raise ValueError("expected nonempty finite 3D points")
+    return data
+
+
+class Particles:
+    """A group of equal-mass particles with independent packed (N, 3) state."""
+
+    def __init__(self, resources, positions, *, mass, velocities=None, radius=0., host_visible=False):
+        if not isfinite(mass) or mass <= 0 or not isfinite(radius) or radius < 0:
+            raise ValueError("expected positive mass and nonnegative radius")
+        self.resources = resources
+        self.mass, self.radius = mass, radius
+        self._rest = _points(positions)
+        self.count = len(self._rest) // 3
+        self._velocity = _points(velocities) if velocities is not None else array("f", [0]) * len(self._rest)
+        if len(self._velocity) != len(self._rest):
+            raise ValueError("expected one initial velocity per particle")
+        self.positions, self.velocities = (
+            tensor.Tensor(resources, (self.count, 3), host_visible=host_visible) for _ in range(2))
+        self.reset()
+
+    def reset(self):
+        """Restore initial positions and velocities after outstanding work completes."""
+        self.positions.view.buffer.set_data(0, self._rest)
+        self.velocities.view.buffer.set_data(0, self._velocity)
+
+    def index(self, radius, *, query_radius=None, cache_capacity=64):
+        """Index neighbours by centre distance, independently of particle radius."""
+        return ParticleIndex(self.resources, self.positions, radius, query_radius=query_radius,
+                             cache_capacity=cache_capacity)
+
+    def integrate(self, graph, force, dt, *, project=None):
+        """Semi-implicit Euler. An optional project(x, v) corrects the proposed state."""
+        if not isfinite(dt) or dt <= 0:
+            raise ValueError("expected positive finite time step")
+        v = graph.input(self.velocities) + (dt / self.mass) * force
+        if tuple(v.shape) != (self.count, 3):
+            raise ValueError("force must broadcast to the particle velocity shape")
+        v = graph.snapshot(v)
+        x = graph.input(self.positions) + dt * v
+        if project is not None:
+            x, v = project(x, v)
+        # Both expressions must see the same pre-update positions.
+        graph.output(v, self.velocities)
+        graph.output(x, self.positions)
+
+
+@dataclass(frozen=True)
+class ParticlePairs:
+    """Directed pairs in rows. Both orders occur, so sum only the response on i.
+
+    The first two axes are particle and neighbour. The i and j index
+    expressions broadcast over them. Only entries with active = 1 contribute.
+    """
+
+    i: tensor.Expr
+    j: tensor.Expr
+    delta: tensor.Expr
+    squared_distance: tensor.Expr
+    active: tensor.Expr
+
+    @property
+    def distance(self):
+        return tensor.sqrt(self.squared_distance)
+
+    def relative(self, values):
+        """Return value[i] - value[j] for each directed pair."""
+        return values[self.i] - values[self.j]
+
+
+class ParticleIndex:
+    """Reusable point collider on packed float32 (N, 3) positions.
+
+    Call query once before any reductions on a state. Candidate lists include
+    the query radius. Each reduction filters them at the current positions.
+    """
+
+    _push = Struct("=3I2f")
+
+    def __init__(self, resources, positions, radius, *, query_radius=None, cache_capacity=64):
+        shape = tuple(positions.view.shape)
+        if len(shape) != 2 or shape[1] != 3 or positions.view.dtype != direct.DType.float32:
+            raise ValueError("expected float32 (N, 3) particle positions")
+        n = shape[0]
+        query_radius = radius if query_radius is None else query_radius
+        if not isfinite(radius) or radius <= 0 or not isfinite(query_radius) or query_radius < radius:
+            raise ValueError("expected a positive radius and a finite query radius at least as large")
+        cache_capacity = index(cache_capacity)
+        if cache_capacity < 1:
+            raise ValueError("expected positive cache capacity")
+        self.positions = positions
+        self.radius, self.query_radius = radius, query_radius
+        self.capacity = min(cache_capacity, max(1, n-1))
+        self.count = n
+        self.reference = tensor.Tensor(resources, shape)
+        if query_radius > radius:
+            # Force the first motion check to rebuild, even at the origin.
+            self.reference.view.buffer.set_data(0, array("f", [float("inf")]) * (3*n))
+        self.candidates = tensor.Tensor(resources, (n, self.capacity), dtype=uint32)
+        self._flags = tensor.Tensor(resources, (2,), dtype=uint32)
+        self._rows = tensor.Tensor(resources, (n,), dtype=uint32)
+        self._rows.view.buffer.set_data(0, array("I", range(n)))
+        heads = tensor.Tensor(resources, (2*n,), dtype=uint32)
+        links = tensor.Tensor(resources, (n,), dtype=uint32)
+        access = direct.ComputeAccess
+        buffers = (positions, self.reference, heads, links, self.candidates, self._flags)
+        bindings = [direct.ComputeBinding(t.view.buffer, access.READ if i == 0 else access.READ_WRITE)
+                    for i, t in enumerate(buffers)]
+        pipeline = _particle_pipeline(resources)
+        self._query = tensor.Sequence()
+        # Reset the motion flag, check the skin, clear, insert, enumerate.
+        for mode, size in enumerate((1, n if query_radius > radius else 0, 2*n, n, n)):
+            if not size:
+                continue
+            groups = (size + 63) // 64
+            width = min(groups, 65535)
+            self._query.append_dispatch(pipeline, bindings, (width, (groups + width - 1)//width, 1),
+                                        self._push.pack(mode, n, self.capacity, radius, query_radius))
+
+    def query(self, graph):
+        """Refresh the index in GPU order and return reductions for this state."""
+        graph.stage(self._query)
+        return ParticleQuery(graph, self)
+
+
+class ParticleQuery:
+    """Reductions sharing a single index query. Keep positions fixed between sums."""
+
+    def __init__(self, graph, collider):
+        self.graph = graph
+        self.collider = collider
+
+    def _pairs(self, graph, j):
+        collider = self.collider
+        x = graph.input(collider.positions)
+        i = graph.input(collider._rows)[:, None]
+        delta = x[:, None, :] - x[j]
+        d2 = tensor.sum(delta * delta, axis=2)
+        active = (j < collider.count) * (1 - tensor.equal(i, j)) * (d2 < collider.radius**2)
+        return ParticlePairs(i, j, delta, d2, active)
+
+    def read(self):
+        """Return cached pairs and a scalar overflow expression.
+
+        Use active to mask unused entries. If overflow is nonzero the list
+        is incomplete. The sum method handles this case automatically.
+        """
+        pairs = self._pairs(self.graph, self.graph.input(self.collider.candidates))
+        return pairs, self.graph.input(self.collider._flags)[0]
+
+    def _sum(self, graph, pairs, term, inputs):
+        value = term(pairs, *(graph.input(t) for t in inputs))
+        if not isinstance(value, tensor.Expr):
+            value = tensor.Expr(value)
+        mask = pairs.active.reshape(*pairs.active.shape, *([1] * (len(value.shape) - 2)))
+        return tensor.sum(tensor.where(mask, value, 0.), axis=1)
+
+    def sum(self, term, *inputs):
+        """Sum `term(pairs, *inputs)` over other particles inside the radius.
+
+        The callable builds an expression over two leading axes (particle,
+        neighbour) followed by any value axes. Additional tensor buffers are
+        bound in both the cached and overflow programs. Return a result tensor.
+        """
+        graph, collider = self.graph, self.collider
+        pairs = self._pairs(graph, graph.input(collider.candidates))
+        result = self._sum(graph, pairs, term, inputs)
+        output = tensor.Tensor(graph.device, result.shape, dtype=result.dtype)
+        graph.output(result, output)
+        n = collider.count
+        if collider.capacity < n-1:
+            # On overflow recompute exactly in bounded tiles. No host read,
+            # discarded neighbours or allocation proportional to N squared.
+            full = tensor.StreamGraph(graph.device)
+            width = min(n, 1024)
+            columns = tensor.Tensor(graph.device, (width,), dtype=uint32)
+            columns.view.buffer.set_data(0, array("I", range(width)))
+            offset = tensor.Tensor(graph.device, (1,), dtype=uint32)
+            full.output(tensor.full((1,), 0, uint32), offset)
+            full.output(tensor.full(result.shape, 0, result.dtype), output)
+            with full.repeat((n + width - 1)//width) as tile:
+                start = tile.input(offset)
+                j = (tile.input(columns) + start)[None, :]
+                partial = self._sum(tile, self._pairs(tile, j), term, inputs)
+                tile.output(tile.input(output) + partial, output)
+                tile.output(start + width, offset)
+            fallback = tensor.Sequence()
+            fallback.append_if(collider._flags.view, full.compile())
+            graph.stage(fallback)
+        return output

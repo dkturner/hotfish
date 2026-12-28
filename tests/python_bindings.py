@@ -2414,6 +2414,108 @@ void main() { output_data.values[gl_GlobalInvocationID.x] = data.value; }
             for a, b in zip(struct.unpack("2f", v.view.buffer.get_data()), expected):
                 self.assertAlmostEqual(a, b, delta=2e-5)
 
+    def test_particle_neighbours(self):
+        device = self._compute_device()
+        # Coincident points are distinct particles. Include negative cells,
+        # exact cutoff distances and isolated points in the same query.
+        points = [(-1., 0, 0), (0., 0, 0), (0., 0, 0), (.75, .25, 0),
+                  (1., 0, 0), (0., -.5, .25), (4., 3., -1.)]
+        n = len(points)
+        for capacity in (1, n):
+            particles = physics.Particles(device, points, mass=1)
+            collider = particles.index(1., query_radius=1.5, cache_capacity=capacity)
+            graph = tensor.StreamGraph(device)
+            query = collider.query(graph)
+            pairs, overflow = query.read()
+            status = tensor.Tensor(device, (), dtype=hotfish.uint32, host_visible=True)
+            cached = tensor.Tensor(device, (n,), host_visible=True)
+            graph.output(overflow, status)
+            graph.output(tensor.sum(pairs.active, axis=1), cached)
+            # A second reduction gathers the first one's result at both ends.
+            degree = query.sum(lambda pair: 1.)
+            response = query.sum(lambda pair, d: pair.delta * (d[pair.i] + d[pair.j])[:, :, None], degree)
+            counts = tensor.Tensor(device, (n,), host_visible=True)
+            vectors = tensor.Tensor(device, (n, 3), host_visible=True)
+            graph.output(graph.input(degree), counts)
+            graph.output(graph.input(response), vectors)
+            run = graph.compile()
+            for state in (points, [(3*i, 0, 0) for i in range(n)], points):
+                particles.positions.view.buffer.set_data(0, array("f", chain.from_iterable(state)))
+                run.run(device)
+                neighbours = [[j for j, y in enumerate(state) if i != j and hypot(*(a-b for a, b in zip(x, y))) < 1]
+                              for i, x in enumerate(state)]
+                degrees = [len(row) for row in neighbours]
+                truncated = struct.unpack("=I", status.view.buffer.get_data())[0]
+                self.assertEqual(truncated, max(degrees) > capacity)
+                if not truncated:
+                    self.assertEqual(list(memoryview(cached.view.buffer.get_data()).cast("f")), degrees)
+                expected = [sum((state[i][k] - state[j][k]) * (degrees[i] + degrees[j]) for j in row)
+                            for i, row in enumerate(neighbours) for k in range(3)]
+                self.assertEqual(list(memoryview(counts.view.buffer.get_data()).cast("f")), degrees)
+                self.assertEqual(list(memoryview(vectors.view.buffer.get_data()).cast("f")), expected)
+
+    def test_particle_overflow_tiles(self):
+        # The final point falls in a partial tile and interacts with the
+        # first two points. It must count exactly once in either direction.
+        device = self._compute_device()
+        points = [(2*i, 0, 0) for i in range(1024)] + [(.25, 0, 0)]
+        particles = physics.Particles(device, points, mass=1)
+        graph = tensor.StreamGraph(device)
+        neighbours = particles.index(2.1, cache_capacity=1).query(graph)
+        counts = tensor.Tensor(device, (len(points),), host_visible=True)
+        graph.output(graph.input(neighbours.sum(lambda pair: 1.)), counts)
+        graph.compile().run(device, 2)
+        self.assertEqual(list(memoryview(counts.view.buffer.get_data()).cast("f")),
+                         [2, 3] + [2]*1021 + [1, 2])
+
+    def test_particle_cache_motion(self):
+        device = self._compute_device()
+        particles = physics.Particles(device, [(0, 0, 0), (1.125, 0, 0)], mass=1)
+        collider = particles.index(1., query_radius=1.5)
+        graph = tensor.StreamGraph(device)
+        distances = collider.query(graph).sum(lambda pair: pair.distance)
+        seen = tensor.Tensor(device, (2,), host_visible=True)
+        anchor = tensor.Tensor(device, (2, 3), host_visible=True)
+        graph.output(graph.input(distances), seen)
+        graph.output(graph.input(collider.reference), anchor)
+        run = graph.compile()
+        # Both points can move. Reuse candidates while rechecking exact
+        # distances, rebuild at half the spare radius and after a large jump.
+        for a, b, reference, result in ((0, 1.125, 0, 0), (.125, 1., 0, .875),
+                                        (.25, 1., .25, .75), (4, 1., 4, 0), (1.5, 1., 1.5, .5)):
+            particles.positions.view.buffer.set_data(0, array("f", [a, 0, 0, b, 0, 0]))
+            run.run(device)
+            self.assertEqual(struct.unpack("=2f", seen.view.buffer.get_data()), (result, result))
+            self.assertEqual(struct.unpack_from("=f", anchor.view.buffer.get_data())[0], reference)
+
+    def test_particle_integration(self):
+        device = self._graphics_compute_device()
+        particles = physics.Particles(device, [(0, 0, 0), (1, 0, 0)], mass=2,
+                                      velocities=[(0, 0, 1), (0, 0, -1)], host_visible=True)
+        graph = tensor.StreamGraph(device)
+        forces = particles.index(2).query(graph).sum(lambda pair: -pair.delta)
+        particles.integrate(graph, graph.input(forces), .5)
+        step = graph.compile()
+        frame = device.draw_context()
+        step.record(frame)
+        frame.submit().wait()
+
+        def state():
+            return [struct.unpack("=6f", t.view.buffer.get_data()) for t in (particles.positions, particles.velocities)]
+
+        expected = [(.125, 0, .5, .875, 0, -.5), (.25, 0, 1, -.25, 0, -1)]
+        self.assertEqual(state(), expected)
+        particles.reset()
+        self.assertEqual(state(), [(0, 0, 0, 1, 0, 0), (0, 0, 1, 0, 0, -1)])
+        step.submit(device).wait()
+        self.assertEqual(state(), expected)
+        with self.assertRaises(ValueError):
+            particles.index(1, query_radius=.5)
+        with self.assertRaises(ValueError):
+            particles.integrate(graph, graph.input(forces), 0)
+        with self.assertRaises(ValueError):
+            physics.Particles(device, [(0, 0, 0)], mass=0)
+
     def test_cloth_rod_contact(self):
         device = self._graphics_compute_device()
         # Both endpoints miss the triangle. Only the segment interior can
