@@ -128,8 +128,11 @@ struct ReportEndpoint {
     Index handle;
     Vec3 point;
 };
-using ReportRow = std::array<ReportEndpoint, 2>;
-static_assert(sizeof(ReportRow) == 8 * sizeof(Index));
+struct ReportRow {
+    ReportEndpoint a, b;
+    float impactFraction;
+};
+static_assert(sizeof(ReportRow) == 9 * sizeof(Index));
 
 size_t reportRowsOffset(Index batch, Index capacity, Index instance) {
     return size_t(batch) * sizeof(Index) + size_t(instance) * capacity * sizeof(ReportRow);
@@ -1242,7 +1245,7 @@ struct World::Impl {
         // its own slice, then compacts them in the serial solver's pair order.
         const auto staging = schedule == Schedule::smallRigid ? uint64_t(samplesPerPair) * bodies * (bodies-1) / 2 : 0;
         const auto contactSlots = indexOf(uint64_t(capacity) * batch + staging);
-        const auto reportWords = reportContacts ? uint64_t(batch) * (1 + 8ull * capacity) : 0;
+        const auto reportWords = reportContacts ? uint64_t(batch) * (1 + 9ull * capacity) : 0;
         const auto scratchBytes = uint64_t(indexOf(reportStart + reportWords)) * sizeof(Index);
         const auto contactBytes = uint64_t(contactSlots) * 7 * sizeof(Word);
         auto* vulkan = dynamic_cast<IVulkanDevice*>(device);
@@ -1336,16 +1339,20 @@ struct World::Impl {
         return result;
     }
 
-    void step(float dt, uint32_t substeps, const StepInputs& inputs) {
+    bool rolledBack() const {
+        Index flag = 0;
+        collisionStats->view().region().buffer->getData(3 * sizeof(Index), reinterpret_cast<char*>(&flag), sizeof(flag));
+        return flag != 0;
+    }
+
+    bool step(float dt, uint32_t substeps, const StepInputs& inputs, bool retryOnly = false) {
         std::lock_guard lock(submissionMutex);
+        if (retryOnly && !rolledBack()) return false;
         for (;;) {
             auto pc = forStep(dt, substeps);
             const auto dispatch = withInputs(pc, inputs, nullptr);
             dispatch.advance(pc, [&](auto passes) { device->dispatchBatch(passes); });
-            if (pc.search[2] == 0) return;
-            Index rolledBack = 0;
-            collisionStats->view().region().buffer->getData(3 * sizeof(Index), reinterpret_cast<char*>(&rolledBack), sizeof(Index));
-            if (!rolledBack) return;
+            if (pc.search[2] == 0 || !rolledBack()) return true;
             reserveContacts(Index(std::min<uint64_t>(worstContacts, 2ull * pc.counts[3])));
         }
     }
@@ -1705,10 +1712,28 @@ std::vector<ContactPoint> World::contactReport(uint32_t instance) const {
     };
     std::vector<ContactPoint> result;
     result.reserve(rows.size());
-    for (const auto& [a, b] : rows)
-        result.push_back({body(a.handle), body(b.handle), a.point, b.point});
+    for (const auto& [a, b, fraction] : rows)
+        result.push_back({body(a.handle), body(b.handle), a.point, b.point,
+                          fraction < 0 ? std::nullopt : std::optional(fraction)});
     return result;
 }
+CollisionStatus World::collisionStatus() const {
+    std::lock_guard lock(impl->submissionMutex);
+    std::vector<Word> rows(batchSize());
+    const auto region = impl->collisionStats->view().region();
+    region.buffer->getData(region.byteOffset, reinterpret_cast<char*>(rows.data()), rows.size() * sizeof(Word));
+    CollisionStatus status;
+    for (Index i = 0; i < rows.size(); ++i) {
+        if (rows[i][2]) status.overflowingInstances.push_back(i);
+        if (rows[i][3]) status.rolledBack = true;
+    }
+    return status;
+}
+
+bool World::retryOverflow(float dt, uint32_t substeps, const StepInputs& inputs) {
+    return impl->step(dt, substeps, inputs, true);
+}
+
 const tensor::Tensor& World::collisionStatsTensor() const { return *impl->collisionStats; }
 const tensor::Tensor& World::solverStatsTensor() const { return *impl->solverStats; }
 uint32_t World::contactCapacity() const {

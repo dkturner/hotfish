@@ -165,7 +165,11 @@ void bindPhysics(py::module_& root) {
         .def_readonly("body_a", &ContactPoint::bodyA)
         .def_readonly("body_b", &ContactPoint::bodyB)
         .def_readonly("point_a", &ContactPoint::pointA)
-        .def_readonly("point_b", &ContactPoint::pointB);
+        .def_readonly("point_b", &ContactPoint::pointB)
+        .def_readonly("impact_fraction", &ContactPoint::impactFraction);
+    py::class_<CollisionStatus>(module, "CollisionStatus")
+        .def_readonly("rolled_back", &CollisionStatus::rolledBack)
+        .def_readonly("overflowing_instances", &CollisionStatus::overflowingInstances);
     py::enum_<Joint>(module, "Joint", "Model-local rigid joint handle.");
     py::enum_<JointType>(module, "JointType")
         .value("FIXED", JointType::fixed).value("HINGE", JointType::hinge).value("SLIDER", JointType::slider);
@@ -206,6 +210,14 @@ void bindPhysics(py::module_& root) {
         }, "dt"_a, "substeps"_a = 1, "commands"_a = py::none(), py::kw_only(),
            "kinematic_targets"_a = py::none(), "loads"_a = py::none(),
            py::call_guard<py::gil_scoped_release>())
+        .def("collision_status", &World::collisionStatus, "Read the last completed batch's rollback and overflow flags.")
+        .def("retry_overflow", [](World& world, float dt, uint32_t substeps,
+                                  const std::optional<tensor::TensorView>& commands,
+                                  const std::optional<KinematicTargets>& targets, const std::optional<tensor::TensorView>& loads) {
+            return world.retryOverflow(dt, substeps, StepInputs{commands, targets, loads});
+        }, "Retry a rolled-back step with its original inputs. Return false without advancing otherwise.",
+           "dt"_a, "substeps"_a = 1, "commands"_a = py::none(), py::kw_only(),
+           "kinematic_targets"_a = py::none(), "loads"_a = py::none(), py::call_guard<py::gil_scoped_release>())
         .def("submit", [](World& world, float dt, uint32_t substeps, const std::optional<tensor::TensorView>& commands,
                           const std::optional<KinematicTargets>& targets, const std::optional<tensor::TensorView>& loads) {
             return world.submitWithInputs(dt, substeps, StepInputs{commands, targets, loads});

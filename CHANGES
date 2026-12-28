@@ -24,10 +24,15 @@ Physics
   contact forces account for sample area and penetration depth.
 - AVBD(continuous=True) sweeps rigid probes and spheres against other
   colliders to catch fast impacts. The solver enforces the first contact
-  at the end of the substep. Use smaller substeps for accurate impact
-  velocities. AVBD(warm_start=True) reuses forces from matching contacts
+  at the end of the substep and removes residual closing velocity with
+  equal and opposite impulses. ContactPoint.impact_fraction reports when
+  a swept contact occurred in the final substep.
+  AVBD(warm_start=True) reuses forces from matching contacts
   across substeps. Both options default to off. Particle collision checks
   have a separate sweep_steps setting.
+- After submitted or recorded work completes, world.collision_status()
+  identifies overflowing environments. Call world.retry_overflow() with
+  the original step arguments to recover a rolled-back batch once.
 - Cloth simulations can compose GPU surface queries, contact forces,
   friction, moving SDF obstacles and vertex block descent. Divide and
   Truncate (DAT) limits motion near self-contact. The planar mode lets
@@ -83,7 +88,7 @@ Samples
 Builds and compatibility
 
 - Rebuild C++ clients against the 1.4 SDK. Public layouts have changed,
-  including AdapterInfo, AVBD, StepInputs and SDFCollider.
+  including AdapterInfo, AVBD, StepInputs, ContactPoint and SDFCollider.
 - X11 file drag loads the system libxcb at runtime to avoid bundling a
   second copy in Linux wheels. Fixed macOS builds with Objective-C++.
 

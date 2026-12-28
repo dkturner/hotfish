@@ -573,7 +573,14 @@ bool sweepRigid(uint b, vec3 from, vec3 to, float radius, out vec3 witness, out 
     uint base = bodyBase(b), type = model.words[base+7u].x;
     vec3 delta = to-from;
     float travel = length(delta);
-    if (travel < 1e-7 || type == PLANE) return false;
+    if (travel < 1e-7) return false;
+    if (type == PLANE) {
+        if (delta.z >= 0 || to.z > radius) return false;
+        time = max(0,(radius-from.z)/delta.z);
+        witness = vec3(to.xy,0);
+        normal = vec3(0,0,1);
+        return true;
+    }
     vec3 lo = modelFloat(base+4u).xyz, hi = modelFloat(base+5u).xyz;
     float inflate = type == SDF ? 0 : radius;
     float entry = 0, exitTime = 1;
@@ -669,6 +676,7 @@ void rigidProbes(uint a, uint b, uint start, inout vec4 witnesses[8], inout floa
         }
         float gap = dot(p-target,normal)-radius;
         Contact c = makeContact(COLLISION,rigidID(a),local,rigidID(b),target,n,margin,friction);
+        c.wa.w = swept ? time : -1;
         keepRigidContact(c,point-0.5*gap*n,gap,start,witnesses,spread);
         if (centerProbe) return;
     }
@@ -1078,6 +1086,60 @@ vec3 reportedForce(Contact c) {
     return c.kind == COLLISION ? c.multiplier.xyz / float(pc.steps.y) : vec3(0);
 }
 
+// The pose solve gives a substep-average velocity. At a swept impact,
+// project the remaining closing velocity at the contact point. Use equal
+// and opposite impulses, including spin and Coulomb friction. This runs
+// after force reporting and history capture, so multiplier can hold the
+// extra accumulated impulse without polluting the next warm start.
+void applyImpact(uint i, vec3 arm, mat3 invI, vec3 impulse) {
+    uint s = bodyState(i);
+    float inverseMass = modelFloat(bodyBase(i)).w;
+    if (inverseMass == 0) return;
+    state.values[s+4u].xyz += inverseMass*impulse;
+    state.values[s+5u].xyz += invI*cross(arm,impulse);
+}
+
+void finishImpacts() {
+    for (uint sweep = 0; sweep < pc.steps.x; ++sweep) {
+        bool changed = false;
+        for (uint i = 0; i < contactCount; ++i) {
+            Contact c = contacts.values[contactBase+i];
+            if (c.kind != COLLISION || !rigidEndpoint(c.a) || !rigidEndpoint(c.b) || c.wa.w < 0) continue;
+            uint a = c.a.x, b = c.b.x;
+            vec3 p = 0.5*(worldPoint(a,c.wa.xyz)+worldPoint(b,c.wb.xyz));
+            vec3 ra = p-center(a), rb = p-center(b), n = c.plane.xyz;
+            mat3 ia = worldMatrix(orientation(a),inverseInertia(bodyBase(a)));
+            mat3 ib = worldMatrix(orientation(b),inverseInertia(bodyBase(b)));
+            mat3 A = crossMatrix(ra), B = crossMatrix(rb);
+            mat3 mobility = (modelFloat(bodyBase(a)).w+modelFloat(bodyBase(b)).w)*IDENTITY
+                          - A*ia*A - B*ib*B;
+            vec3 v = jointVelocity(a,p)-jointVelocity(b,p);
+            vec3 old = sweep == 0 ? vec3(0) : c.multiplier.xyz;
+            float pressure = max(0,dot(old,n)-dot(v,n)/max(1e-20,dot(n,mobility*n)));
+            vec3 tangent = old-dot(old,n)*n;
+            vec3 slip = v + (pressure-dot(old,n))*(mobility*n);
+            slip -= dot(slip,n)*n;
+            float speed = length(slip);
+            if (speed > 1e-7) {
+                vec3 direction = slip/speed;
+                tangent -= slip/max(1e-20,dot(direction,mobility*direction));
+            }
+            tangent *= min(1,c.properties.x*pressure/max(1e-20,length(tangent)));
+            vec3 impulse = pressure*n+tangent;
+            contacts.values[contactBase+i].multiplier = vec4(impulse,0);
+            vec3 delta = impulse-old;
+            if (all(equal(delta,vec3(0)))) continue;
+            applyImpact(a,ra,ia,delta);
+            applyImpact(b,rb,ib,-delta);
+            vec3 force = delta/(h*float(pc.steps.y));
+            addContactForce(c.a,force);
+            addContactForce(c.b,-force);
+            changed = true;
+        }
+        if (!changed) break;
+    }
+}
+
 void measureContacts() {
     for (uint i = 0; i < contactCount; ++i) {
         Contact c = contacts.values[contactBase+i];
@@ -1253,9 +1315,10 @@ void writeContactReport(uint lane) {
     if (lane == 0) collisionScratch.words[reportBase()+env] = contactCount-first;
     for (uint i = first+lane; i < contactCount; i += lanesPerWorld) {
         Contact c = contacts.values[contactBase+i];
-        uint at = reportBase() + pc.batch.x + 8u*(contactBase+i-first);
+        uint at = reportBase() + pc.batch.x + 9u*(contactBase+i-first);
         writeReportEndpoint(at,c.a,c.wa);
         writeReportEndpoint(at+4u,c.b,c.wb);
+        collisionScratch.words[at+8u] = floatBitsToUint(rigidEndpoint(c.a) && rigidEndpoint(c.b) ? c.wa.w : -1);
     }
 }
 
@@ -1338,6 +1401,10 @@ void main() {
         scheduleFinish(lane);
         if ((pc.steps.w & WARM_START) != 0) {
             if (lane == 0) saveHistory();
+            exchange();
+        }
+        if ((pc.steps.w & CONTINUOUS) != 0 && contactCount != 0) {
+            if (lane == 0) finishImpacts();
             exchange();
         }
     }

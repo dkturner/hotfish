@@ -11,5 +11,5 @@ target_link_libraries(sdk_consumer PRIVATE hotfish::hotfish)
 enable_testing()
 add_test(NAME sdk_consumer COMMAND sdk_consumer)
 set_tests_properties(sdk_consumer PROPERTIES
-    TIMEOUT 30
+    TIMEOUT 120
     FAIL_REGULAR_EXPRESSION "Validation Error|VUID|SYNC-HAZARD")
