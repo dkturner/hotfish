@@ -63,6 +63,8 @@ def main():
             break
         # A bounded Newton step in log space keeps stiffness positive.
         bend *= exp(max(-.6, min(.6, (observed-z) / (bend*dz))))
+    if not isclose(bend, .03, rel_tol=.01):
+        raise ArithmeticError("failed to recover the known bending stiffness")
 
 
 if __name__ == "__main__":

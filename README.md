@@ -256,7 +256,7 @@ In `cloth_ogc.py`, use `--stage fold` to see cloth-on-cloth friction and floor s
 
 ## Smoothed particle hydrodynamics
 
-Run [the glass bowl sample](samples/sph_bowl.py) with `PYTHONPATH=build/python python samples/sph_bowl.py`. Drag to orbit, press Space to pause, R to reset or D to toggle diffraction. Use `--headless --frames 52 --output bowl.ppm` to capture the splash without a window.
+Run [the glass bowl sample](samples/sph_bowl.py) with `PYTHONPATH=build/python python samples/sph_bowl.py`. Drag to orbit, press Space to pause, R to reset or D to toggle diffraction. Add `--duck` to drop the [rubber duck](samples/duck.blend) into the water and exercise two-way particle forces and swept rigid contacts. See [choosing a solver](doc/python/physics.rst#choosing-a-solver) for the differences between AVBD and differentiable rollouts. Use `--headless --frames 52 --output bowl.ppm` to capture the splash without a window.
 
 The [particle neighbourhood API](doc/python/physics.rst#point-particles-and-neighbourhoods) lets tensor programs share a GPU point index. The bowl uses one neighbour sum for density and a second for pressure and viscosity. The ray tracer reads the resulting tensors directly.
 
@@ -266,7 +266,7 @@ Every push and pull request runs the Linux source tests with software Vulkan and
 
 Pushing a Git tag such as `v1.3.2` or publishing a GitHub Release for a `v*` tag starts the distribution workflow. Pushing the tag and later publishing the release can start two builds. To build a branch manually, open **Actions → Build and test release wheels and SDK → Run workflow** and select the branch. Branch builds use the CMake package version. Tagged builds also verify that the tag matches that version before starting the Linux, macOS, and Windows jobs.
 
-The workflow installs the repaired Linux wheels into clean environments and runs headless and windowed tests, including render-to-tensor and the downloaded showcase. It also builds a separate C++ consumer against the packaged SDK and checks the result of a Vulkan tensor dispatch.
+The workflow installs the repaired Linux wheels into clean environments and runs headless and windowed tests, including render-to-tensor and the downloaded showcase. It also builds a separate C++ consumer against the packaged SDK and checks a Vulkan tensor dispatch, a software ray scene and a recorded physics step.
 
 To repeat the checks on Linux, use an existing CMake build with tests and samples enabled, an installed wheel in a clean virtual environment, and Vulkan validation layers. Install `packaging` in the Python environment used for the version command. `--tag` can verify an intended release tag before pushing it.
 
@@ -326,7 +326,7 @@ VK_DRIVER_FILES="$radeon_vulkan" \
   path/to/venv/bin/python -I -B tests/release_checks.py wheel --version "$version"
 ```
 
-Use a virtual environment with the candidate wheel installed. The release check runs the headless and windowed binding tests, the 120-frame showcase from the downloadable ZIP, and the forward physics checks.
+Use a virtual environment with the candidate wheel installed. The release check runs the headless and windowed binding tests, the 120-frame showcase from the downloadable ZIP, and the forward physics checks. Even with `--headless`, it simulates the duck in the SPH bowl, recovers a known rod stiffness and checks a software ray-query image.
 
 ## GPU selection
 

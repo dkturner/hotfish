@@ -655,7 +655,14 @@ ParticleContacts particleContacts(std::span<const RigidDefinition> bodies, const
             : row(linear) + cross(row(angular), arm);
         append(distances, distance);
         append(gaps, gap);
-        append(masks, query.inside * (1.f - less(threshold, gap)));
+        // Keep the sphere cutoff inclusive even when the GPU approximates
+        // sqrt. Rounding a length up by one ulp can drop the entire reaction.
+        if (const auto* sphere = std::get_if<Sphere>(&body.collider)) {
+            const float reach = sphere->radius + radius + threshold;
+            append(masks, 1.f - less(reach * reach, dot(delta, delta)));
+        } else {
+            append(masks, query.inside * (1.f - less(threshold, gap)));
+        }
         append(normals, normal);
         append(points, point);
         append(velocities, velocity);

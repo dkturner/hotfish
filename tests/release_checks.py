@@ -139,6 +139,17 @@ def check_wheel(expected_version, cuda, adapter, *, headless=False, binding_time
         # The binding runner checks required skips directly from unittest's results.
         check_python("headless Python bindings", bindings, samples, "--release", cwd=work, reject_skips=False,
                      timeout=binding_timeout)
+        env = headless_validation_env()
+        check_python("SPH duck and bowl", samples / "sph_bowl.py", "--headless", "--duck", "--validation",
+                     "--frames", 1, cwd=work, env=env, timeout=physics_timeout)
+        check_python("implicit rod identification", samples / "inverse_rods.py", "--implicit",
+                     cwd=work, env=env, timeout=physics_timeout)
+        image = work / "ray.ppm"
+        check_python("software ray queries", samples / "ray_query.py", "--software", "--output", image,
+                     cwd=work, env=env, timeout=physics_timeout)
+        magic, size, depth, rgb = image.read_bytes().split(b"\n", 3)
+        if (magic, size, depth) != (b"P6", b"960 540", b"255") or len(rgb) != 960 * 540 * 3 or rgb == rgb[:3] * (960 * 540):
+            raise RuntimeError("Invalid or uniform ray query render")
         if not headless:
             check_python("windowed Python bindings", bindings, samples, "--vulkan", cwd=work)
             with ZipFile(ROOT / "doc" / "tutorial" / "hotfish-showcase.zip") as archive:
@@ -161,9 +172,9 @@ def main():
     wheel = commands.add_parser("wheel", help="Test an installed wheel in the active Python environment")
     wheel.add_argument("--version", required=True, help="Expected version from the version command")
     wheel.add_argument("--headless", action="store_true", help="Run the binding and physics checks without a window")
-    wheel.add_argument("--binding-timeout", type=int, default=DEFAULT_CHECK_TIMEOUT,
+    wheel.add_argument("--binding-timeout", type=int, default=1200,
                        help="Time limit in seconds for the headless Python binding suite")
-    wheel.add_argument("--physics-timeout", type=int, default=DEFAULT_CHECK_TIMEOUT,
+    wheel.add_argument("--physics-timeout", type=int, default=600,
                        help="Time limit in seconds for the forward physics check")
     wheel.add_argument("--cuda", action="store_true", help="Also run the PyTorch CUDA and neural field checks")
     wheel.add_argument("--adapter", default="", help="Vulkan adapter UUID for the physics and CUDA checks")

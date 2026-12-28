@@ -124,6 +124,9 @@ def check_collision_overflow(device):
     before = complete_snapshot(compact)
     compact.submit(.06, substeps=3).wait()
     stats = collision_rows(compact)
+    status = compact.collision_status()
+    require(status.rolled_back and status.overflowing_instances == [batch - 1],
+            "overflow status should distinguish the failed environment from the batch rollback")
     require(all(row[2:] == (0, 1) for row in stats[:-1]) and stats[-1][2:] == (1, 1),
             f"overflow in one workgroup did not roll back the full batch: {stats}")
     require(solver_rows(compact) == [(0, 0)] * batch, "rolled-back substeps were counted as completed")
@@ -132,8 +135,10 @@ def check_collision_overflow(device):
     compact.submit(.02).wait()
     require(complete_snapshot(compact) == before and collision_rows(compact) == stats,
             "a queued step advanced or hid the failed batch before the storage was grown")
-    compact.reserve_contacts(4)
-    compact.submit(.06, substeps=3).wait()
+    require(compact.retry_overflow(.06, substeps=3), "submitted overflow did not retry")
+    require(not compact.retry_overflow(.06, substeps=3), "successful retry advanced twice")
+    status = compact.collision_status()
+    require(not status.rolled_back and not status.overflowing_instances, "retry left stale overflow flags")
     reference.step(.06, substeps=3)
     expected = complete_snapshot(reference)
     require(len(compact.contact_report(batch - 1)) == 2, "retry failed to publish the two floor contacts")
@@ -162,7 +167,9 @@ def check_collision_overflow(device):
         frame.submit().wait()
     require(complete_snapshot(automatic) == before_recording and collision_rows(automatic)[0][3] == 1,
             "recorded solve exposed a partially advanced world after overflow")
-    automatic.step(.06, substeps=3)
+    require(automatic.collision_status().overflowing_instances == [batch - 1],
+            "recorded overflow lost the failing environment")
+    require(automatic.retry_overflow(.06, substeps=3), "recorded overflow did not retry")
     require(automatic.contact_capacity >= 2 and complete_snapshot(automatic) == expected,
             "blocking solve failed to grow contact storage and replay the step")
     print("Collision overflow passed: full batched rollback, recorded rollback and synchronous retry")

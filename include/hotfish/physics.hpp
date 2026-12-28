@@ -138,6 +138,14 @@ enum class DeformableBody : uint32_t {};
 struct ContactPoint {
     std::variant<RigidBody, DeformableBody> bodyA, bodyB;
     Vec3 pointA, pointB;
+    /// Fraction of the last substep at first impact for swept rigid contacts.
+    std::optional<float> impactFraction;
+};
+
+/// Snapshot of the last completed batch, including any contact overflow.
+struct CollisionStatus {
+    bool rolledBack = false;
+    std::vector<uint32_t> overflowingInstances;
 };
 
 /// The degrees of freedom left by a rigid-body joint.
@@ -388,6 +396,11 @@ public:
     HOTFISH_PUBLIC std::vector<ContactPoint> contactReport(uint32_t instance = 0) const;
     /// Packed uint32 (batch, 4) peak candidate pairs, peak stored contacts, local overflow, and batch rollback.
     HOTFISH_PUBLIC const tensor::Tensor& collisionStatsTensor() const;
+    /// Read after waiting for submitted or recorded work to finish.
+    HOTFISH_PUBLIC CollisionStatus collisionStatus() const;
+    /// Retry a rolled-back step synchronously with the original inputs. Returns
+    /// false without advancing if there was no rollback. Wait for completion first.
+    HOTFISH_PUBLIC bool retryOverflow(float dt, uint32_t substeps = 1, const StepInputs& inputs = {});
     /// Packed uint32 (batch, 2) prediction-only substeps and total block sweeps in the last step.
     /// Counters are zero after reset or rollback. The sweep count saturates at UINT32_MAX.
     HOTFISH_PUBLIC const tensor::Tensor& solverStatsTensor() const;

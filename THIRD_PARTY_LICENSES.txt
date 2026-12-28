@@ -50,6 +50,8 @@ https://github.com/PrismJS/prism/blob/v1.30.0/LICENSE
 doc/diagrams/surface-geometry.svg contains embedded third-party code.
 See the notices preserved in the SVG.
 
+samples/duck.blend was created by ChatGPT for the Hotfish sample.
+
 The repository does not establish the provenance or redistribution terms
 for every sample model and image. In particular, the checkout has no
 separate license file for teapot.obj, basic-male-cc.blend,

@@ -2760,7 +2760,8 @@ void main() { output_data.values[gl_GlobalInvocationID.x] = data.value; }
                                         (.25, 1., .25, .75), (4, 1., 4, 0), (1.5, 1., 1.5, .5)):
             particles.positions.view.buffer.set_data(0, array("f", [a, 0, 0, b, 0, 0]))
             run.run(device)
-            self.assertEqual(struct.unpack("=2f", seen.view.buffer.get_data()), (result, result))
+            for distance in struct.unpack("=2f", seen.view.buffer.get_data()):
+                self.assertAlmostEqual(distance, result, delta=2e-7)
             self.assertEqual(struct.unpack_from("=f", anchor.view.buffer.get_data())[0], reference)
 
     def test_particle_rigid_reaction(self):
@@ -2786,11 +2787,13 @@ void main() { output_data.values[gl_GlobalInvocationID.x] = data.value; }
         particles.integrate(graph, loads.particles, dt)
         graph.compile().run(device)
         v = struct.unpack("=6f", particles.velocities.view.buffer.get_data())
-        self.assertEqual(v, (.25, .625, 0, 0, 0, 0))
+        self.assertEqual(v[3:], (0, 0, 0))
         u = struct.unpack("=3f", linear.view.buffer.get_data())
-        self.assertEqual(tuple(.5*a + 2*b for a, b in zip(v, u)), (0, 2, 0))
         spin = struct.unpack("=3f", angular.view.buffer.get_data())
-        self.assertEqual(spin, (0, 0, 2 - dt*.75*2.5))
+        for axis in range(3):
+            self.assertAlmostEqual(v[axis], (.25, .625, 0)[axis], delta=5e-7)
+            self.assertAlmostEqual(.5*v[axis] + 2*u[axis], (0, 2, 0)[axis], delta=5e-7)
+            self.assertAlmostEqual(spin[axis], (0, 0, 2 - dt*.75*2.5)[axis], delta=5e-7)
         with self.assertRaises(ValueError):
             contacts.couple(loads.particles)
         with self.assertRaises(ValueError):
@@ -2946,11 +2949,44 @@ void main() { output_data.values[gl_GlobalInvocationID.x] = data.value; }
             world = model.compile(device, physics.AVBD(continuous=True), contact_report=True)
             world.set_rigid_state(body, physics.Pose((0,0,.4)), (0,0,-80))
             world.step(.01)
-            self.assertEqual(len(world.contact_report()), 1)
+            hit, = world.contact_report()
+            self.assertAlmostEqual(hit.impact_fraction, (.4 - .07) / .8, places=5)
             pose = world.pose(body)
             x, y, z = struct.unpack("=3f", pose.buffer.get_data(pose.offset, 12))
             self.assertAlmostEqual(z, .07, places=4)
             self.assertLess(hypot(x,y), 1e-5)
+            velocity = world.rigid_velocity(body)
+            speed = struct.unpack("=3f", velocity.buffer.get_data(velocity.offset, 12))[2]
+            self.assertAlmostEqual(speed, 0, delta=1e-4)
+            force = struct.unpack_from("=6f", world.contact_force_tensor.view.buffer.get_data())
+            self.assertAlmostEqual(force[5] * .01, 80, delta=.01)
+            self.assertAlmostEqual(force[2], -force[5], delta=.01)
+            world.set_rigid_state(body, physics.Pose((0,0,.4)), (0,0,-80))
+            world.step(.01, substeps=128)
+            self.assertAlmostEqual(struct.unpack("=3f", pose.buffer.get_data(pose.offset, 12))[2], z, delta=1e-5)
+            self.assertAlmostEqual(struct.unpack("=3f", velocity.buffer.get_data(velocity.offset, 12))[2],
+                                   speed, delta=.001)
+
+    def test_swept_momentum(self):
+        device = self._compute_device()
+        model = physics.Model(gravity=(0,0,0))
+        a = model.add_rigid(physics.Sphere(.1), mass=1)
+        b = model.add_rigid(physics.Sphere(.1), mass=3)
+        world = model.compile(device, physics.AVBD(continuous=True), batch_size=2, contact_report=True)
+        for instance, direction in enumerate((1, -1)):
+            world.set_rigid_state(a, physics.Pose((-.4 * direction,0,0)), (80 * direction,0,0), instance=instance)
+            world.set_rigid_state(b, physics.Pose((0,0,0)), instance=instance)
+        world.step(.01)
+        for instance, direction in enumerate((1, -1)):
+            hit, = world.contact_report(instance)
+            self.assertAlmostEqual(hit.impact_fraction, .25, places=5)
+            speeds = []
+            for body in (a, b):
+                v = world.rigid_velocity(body, instance)
+                speeds.append(struct.unpack("=f", v.buffer.get_data(v.offset, 4))[0])
+            self.assertAlmostEqual(*speeds, delta=.001)
+            # Allow 1% momentum error from the eight alternating pose sweeps.
+            self.assertAlmostEqual(speeds[0] + 3 * speeds[1], 80 * direction, delta=.8)
 
     def test_rigid_contact_history(self):
         device = self._compute_device()

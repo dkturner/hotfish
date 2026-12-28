@@ -25,13 +25,11 @@
    selection, and the next keystroke still belong to that record. Deleting the
    focused row should leave a predictable focus target.
 
-5. **Physics - make asynchronous contact overflow easy to recover from.**
-   Blocking steps already grow contact storage and retry. For submitted or
-   frame-recorded steps, wrap the existing collision statistics tensor in a
-   status query that names the overflowing environments and reports whether the
-   batch rolled back. Show how to reserve and retry once. Compare the recovered
-   state and observations with a run that had enough
-   storage from the start, so a failed step cannot silently cost a training tick.
+5. **Physics - asynchronous contact overflow recovery (complete).**
+   After a submission or recorded frame finishes, `collision_status()`
+   identifies the overflowing environments. `retry_overflow()` recovers a
+   failed batch once. `tests/physics_release.py` compares the replayed state
+   and observations with a preallocated world.
 
 ## Next
 
@@ -50,10 +48,11 @@
    the Markdown editor. Copying and pasting a cluster should preserve its UTF-8
    text.
 
-9. **Physics - continuous collision detection for fast bodies.** Start with
-   a sphere crossing a thin box within one substep. Resolve the first impact
-   and compare the contact time and rebound with a finely substepped run.
-   Use that case to measure the extra cost before extending shape coverage.
+9. **Physics - continuous collision detection for fast rigid bodies (complete).**
+   Sweeps report the first impact and correct closing velocity. The binding
+   tests compare a thin box and SDF against 128 substeps and check two-body
+   momentum. [Benchmarks](devnotes/physics-1.4.md) cover cost and output storage.
+   Deformable sweeps and curved rotational trajectories remain open.
 
 10. **B-spline FEM - high-fidelity animated garments.**
 

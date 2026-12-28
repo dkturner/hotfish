@@ -4,6 +4,26 @@
 Physics
 =======
 
+Choosing a solver
+-----------------
+
+* For interactive simulation, compile a model into a stateful `World`.
+  The AVBD solver supports stiff constraints, contact history, swept rigid
+  contacts and batched feedback. Use `ParticleCoupling(..., solver=physics.AVBD())`
+  to step that world alongside a fluid, as in `samples/sph_bowl.py --duck`.
+* For gradients through time, pass state explicitly to `model.step_state`
+  or `physics.particle_step`. These tensor functions use a semi-implicit
+  update and discrete rigid contact. Tune the timestep for the stiffness
+  of the force law. Contact derivatives apply within a fixed active set.
+  Recording an AVBD step in a graph does not make that step differentiable.
+* For cloth or rods, compose sweeps and surface queries in a
+  `tensor.StreamGraph`. Differentiate a fixed number of iterations with
+  `compile_vjp`, or use `fixed_point` for a converged solve. Compare both
+  modes with `samples/inverse_rods.py` and its `--implicit` option.
+
+Building a world
+----------------
+
 A `physics.Model` declares rigid bodies, deformable rest meshes and
 attachments. `compile()` builds a snapshot on a Vulkan device. The
 resulting `World` owns the simulation state for each environment.
@@ -134,7 +154,13 @@ includes motion during each substep. The narrow phase sweeps a sphere's
 centre with its radius, or each box or SDF probe, against the other
 collider. It advances along the segment in the target's local frame and
 keeps the first impact manifold. The block solver enforces these contacts
-at the predicted pose. It does not split the rigid timestep at impact.
+at the predicted pose. It then removes residual closing velocity with
+normal and friction impulses, including the angular response. These
+impulses contribute to `contact_force_tensor`. The response is inelastic
+and does not split the substep at impact. With `contact_report=True`,
+`hit.impact_fraction` gives the first crossing on the predicted segment
+from 0 to 1 for swept rigid contacts in the last substep. Other contacts
+report `None`.
 
 The sweep approximates rotating paths by chords. It uses up to 96
 advances per segment and falls back to an endpoint test if convergence
@@ -246,8 +272,25 @@ simulation state. Subsequent steps can skip the contact-overflow checkpoint.
 The call raises an exception if the required buffers exceed device limits or
 available memory.
 
-For `submit()` or `record()`, read `world.collision_stats_tensor` after
-the work completes. Its packed uint32 rows in environment order are
+For `submit()`, wait for the submission before inspecting the result.
+After `record()`, submit the enclosing frame and wait for its completion.
+
+.. code-block:: python
+
+   world.submit(dt, substeps=4, commands=commands).wait()
+   status = world.collision_status()
+   if status.rolled_back:
+       print("Contact capacity exceeded in", status.overflowing_instances)
+       world.retry_overflow(dt, substeps=4, commands=commands)
+
+`retry_overflow` blocks, grows storage as needed and returns true after
+replaying the failed step. It returns false without advancing if there
+is no rollback. Reuse the same timestep, substep count and inputs,
+including any kinematic targets and loads. Keep the input buffers
+unchanged until recovery completes. Only the failed physics step is
+replayed. Resubmit any later steps or dependent rendering separately.
+
+For GPU access, read `world.collision_stats_tensor`. Its packed uint32 rows in environment order are
 `(peak_candidate_pairs, peak_stored_contacts, overflow, rolled_back)`.
 The first two columns are the largest per-substep counts during the step.
 `overflow` identifies environments that exhausted storage, and
