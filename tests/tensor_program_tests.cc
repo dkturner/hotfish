@@ -606,6 +606,34 @@ void main() {
 }
 
 void testMath(Device& device) {
+    "bounded sums skip padding and propagate gradients only through the valid prefix"_test = [&] {
+        const auto lengths = tensor::constant({3}, std::array<uint32_t, 3>{0, 2, UINT32_MAX});
+        for (uint32_t width : {4u, 1025u}) {
+            const auto x = input("x", {3, width, 3});
+            const auto y = sum_valid(x, 1, lengths);
+            const auto forward = compile(device, std::array{x}, std::array{y});
+            Tensor data(device, x.shape(), shared);
+            std::vector<float> packed(9 * width, 1.f), expected(9 * width, 0.f);
+            for (size_t i = 0; i < packed.size(); ++i) {
+                if ((i >= 3 * width && i < 3 * width + 6) || i >= 6 * width)
+                    expected[i] = 1.f;
+                else
+                    packed[i] = std::numeric_limits<float>::quiet_NaN();
+            }
+            upload(data, std::span<const float>(packed));
+            const std::array<Argument, 1> args{data.view()};
+            const auto gpu = runFloat(device, forward, args, std::array{y});
+            const auto cpu = forward.evaluate(std::array<HostArgument, 1>{std::span<const float>(packed)});
+            expect(allNear(gpu[0], cpu[0]));
+            expect(allNear(gpu[0], std::array<float, 9>{0, 0, 0, 2, 2, 2, float(width), float(width), float(width)}));
+            const auto g = grad(total(y), x);
+            const auto backward = compile(device, std::array{x}, std::array{g});
+            expect(allNear(runFloat(device, backward, args, std::array{g})[0], expected));
+            expect(throws<std::invalid_argument>([&] { sum_valid(x, 0, lengths); }));
+            expect(throws<std::invalid_argument>([&] { sum_valid(x, 1, cast(lengths, DType::float32)); }));
+        }
+    };
+
     "blocked reductions handle strided inputs, odd tails and fused consumers"_test = [&] {
         constexpr uint32_t width = 1025;
         const Shape shape{2, width, 3};

@@ -289,7 +289,7 @@ size_t storageBufferAlignment(Device& device) {
 enum class Op : uint8_t {
     add, subtract, multiply, divide, maximum, minimum, power, atan2, less, equal,
     negate, sqrt, floor, exp, log, sin, cos, tanh, abs,
-    sum, mean, norm, max, min,
+    sum, sumValid, mean, norm, max, min,
 };
 
 // Einstein summation over labelled axes. Labels index the extents. Summed labels are those
@@ -733,6 +733,15 @@ Expr transpose(const Expr& values, uint32_t first, uint32_t second) {
 }
 
 Expr sum(const Expr& values, uint32_t axis) { return reduce(Op::sum, values, axis); }
+Expr sum_valid(const Expr& values, uint32_t axis, const Expr& lengths) {
+    const auto& input = values.shape();
+    auto shape = removeAxis(input, axis);
+    if (isDynamic(input[axis]) || lengths.dtype() != DType::uint32 ||
+        lengths.shape() != Shape(input.begin(), input.begin() + axis))
+        throw std::invalid_argument("bounded sum needs a static axis and one uint32 length per leading index");
+    return make({.kind = Kind::reduce, .shape = std::move(shape), .type = values.dtype(),
+                 .op = Op::sumValid, .axis = axis, .lhs = of(values), .rhs = of(lengths)});
+}
 Expr mean(const Expr& values, uint32_t axis) { return reduce(Op::mean, values, axis); }
 Expr amax(const Expr& values, uint32_t axis) { return reduce(Op::max, values, axis); }
 Expr amin(const Expr& values, uint32_t axis) { return reduce(Op::min, values, axis); }
@@ -1090,6 +1099,16 @@ std::vector<Expr> vjp(std::span<const Expr> outputs, std::span<const Expr> wrt,
             const auto spread = [&](const Expr& value) { return unsqueeze(value, node->axis) + fill(a.shape(), 0); };
             switch (node->op) {
             case Op::sum: add(node->lhs, spread(g)); break;
+            case Op::sumValid: {
+                std::vector<uint32_t> indices(a.shape()[node->axis]);
+                std::iota(indices.begin(), indices.end(), 0u);
+                auto valid = less(constant({uint32_t(indices.size())}, std::span<const uint32_t>(indices)),
+                                  unsqueeze(b, node->axis));
+                while (valid.shape().size() < a.shape().size())
+                    valid = unsqueeze(valid, valid.shape().size());
+                add(node->lhs, where(valid, spread(g), 0.f));
+                break;
+            }
             case Op::mean: add(node->lhs, spread(g / extentOf(a.shape()[node->axis]))); break;
             case Op::norm: {
                 const auto safe = y + (1.f - less(0.f, y));
@@ -1401,7 +1420,7 @@ struct Program::Impl {
         std::map<size_t, Stage::Binding> bindings;
         std::set<uint32_t> words;
         std::set<size_t> fusedConcats;
-        bool insideConcat = false;
+        bool insideConcat = false, unrolling = false;
         size_t variableCount = 0;
         bool usesPow = false, usesHalfCast = false, usesBFloat = false, usesFloatAtomicAdd = false;
 
@@ -1471,11 +1490,30 @@ struct Program::Impl {
 
         std::string count(const Layout& layout) { return product(layout.shape, 0, layout.shape.size()); }
 
+        // Preserve the two coordinates of a flattened row/column index.
+        // Splitting it again should recover the original expressions, so that
+        // broadcasts and gathers share values across vector components.
+        using IndexPair = std::pair<std::string, std::string>;
+        std::map<IndexPair, IndexPair> packed;
+
+        std::string pack(const std::string& row, const std::string& width, const std::string& col) {
+            if (width == "1u") return row;
+            auto index = "(" + row + " * " + width + " + " + col + ")";
+            packed[{index, width}] = {row, col};
+            return index;
+        }
+
+        IndexPair split(const std::string& index, const std::string& width) {
+            if (width == "1u") return {index, "0u"};
+            if (auto it = packed.find({index, width}); it != packed.end()) return it->second;
+            return {"(" + index + " / " + width + ")", "(" + index + " % " + width + ")"};
+        }
+
         // The index is always an element of the layout, so the outer axis needs no modulus.
         std::string coordinate(const std::string& index, const Layout& layout, size_t axis) {
             auto step = stride(layout, axis);
-            auto value = step == "1u" ? index : "(" + index + " / " + step + ")";
-            return axis == 0 ? value : "(" + value + " % " + extent(layout.shape[axis]) + ")";
+            auto value = split(index, step).first;
+            return axis == 0 ? value : split(value, extent(layout.shape[axis])).second;
         }
 
         // Map logical coordinates to a strided view. Omitting the reduction
@@ -1495,17 +1533,20 @@ struct Program::Impl {
             if (input.shape == output.shape)
                 return index;
             const auto shift = output.shape.size() - input.shape.size();
+            // Peel off trailing axes, then repack only non-broadcast ones.
+            auto remaining = index;
+            std::vector<std::string> coordinates(input.shape.size());
+            for (size_t axis = input.shape.size(); axis-- > 0;) {
+                auto [row, column] = split(remaining, extent(output.shape[axis + shift]));
+                coordinates[axis] = axis + shift == 0 ? remaining : column;
+                remaining = row;
+            }
             std::string result;
             for (size_t axis = 0; axis < input.shape.size(); ++axis) {
-                if (input.shape[axis] == 1)
-                    continue;
-                auto term = coordinate(index, output, axis + shift);
-                auto step = stride(input, axis);
-                if (step != "1u")
-                    term += " * " + step;
-                result += (result.empty() ? "" : " + ") + term;
+                if (input.shape[axis] == 1) continue;
+                result = result.empty() ? coordinates[axis] : pack(result, extent(input.shape[axis]), coordinates[axis]);
             }
-            return result.empty() ? "0u" : "(" + result + ")";
+            return result.empty() ? "0u" : result;
         }
 
         // Introduce an axis at a fixed index, keeping the coordinates on the other axes.
@@ -1513,7 +1554,7 @@ struct Program::Impl {
             const auto step = stride(input, axis);
             const auto band = product(input.shape, axis, input.shape.size());
             if (step == "1u")
-                return "(" + index + " * " + band + " + " + fixed + ")";
+                return pack(index, band, fixed);
             return "(" + index + " / " + step + " * " + band + " + " + fixed + " * " + step +
                    " + " + index + " % " + step + ")";
         }
@@ -1595,7 +1636,12 @@ struct Program::Impl {
             }
             const auto acc = temporary(), k = temporary();
             line(scope, std::string(computeType(step.type)) + " " + acc + " = " + initial + ";");
-            line(scope, "for (uint " + k + " = " + start + "; " + k + " < " + end + "; ++" + k + ") {");
+            auto limit = end;
+            if (step.op == Op::sumValid && partialWidth.empty()) {
+                auto leading = split(row, stride(source.layout, step.axis)).first;
+                limit = "min(" + end + ", " + emit(step.b, leading, scope) + ")";
+            }
+            line(scope, "for (uint " + k + " = " + start + "; " + k + " < " + limit + "; ++" + k + ") {");
             auto inner = scope.nested();
             std::string item;
             if (!partialWidth.empty())
@@ -1614,6 +1660,31 @@ struct Program::Impl {
             }
             line(scope, "}");
             return acc;
+        }
+
+        // Reduce short vectors in one traversal. Scalar work broadcast across
+        // the last axis (weights, masks, etc.) is shared by all components.
+        void emitVectorSum(const Instruction& step, const std::string& buffer, Scope& scope) {
+            const auto& source = at(step.a);
+            const auto width = source.layout.shape.back();
+            const auto n = extent(source.layout.shape[1]);
+            std::vector<std::string> sums;
+            for (uint32_t c = 0; c < width; ++c) {
+                sums.push_back(temporary());
+                line(scope, "float " + sums.back() + " = 0.0;");
+            }
+            auto k = temporary();
+            auto limit = step.op == Op::sumValid ? "min(" + n + ", " + emit(step.b, "i", scope) + ")" : n;
+            line(scope, "for (uint " + k + " = 0u; " + k + " < " + limit + "; ++" + k + ") {");
+            auto inner = scope.nested();
+            auto base = pack("i", n, k);
+            for (uint32_t c = 0; c < width; ++c) {
+                auto value = emit(step.a, pack(base, literal(width), literal(c)), inner);
+                line(inner, sums[c] + " += " + value + ";");
+            }
+            line(scope, "}");
+            for (uint32_t c = 0; c < width; ++c)
+                line(scope, buffer + "[i * " + literal(width) + " + " + literal(c) + "] = " + sums[c] + ";");
         }
 
         std::string emit(size_t id, const std::string& index, Scope& scope) {
@@ -1760,11 +1831,12 @@ struct Program::Impl {
             case Kind::gather: {
                 const auto& source = at(step.a).layout;
                 const auto width = stride(source, 0);
-                const auto row = "uint(" + emit(step.b, "(" + index + " / " + width + ")", scope) + ")";
+                const auto [indices, component] = split(index, width);
+                const auto row = "uint(" + emit(step.b, indices, scope) + ")";
                 assign(zero(step.type));
                 line(scope, "if (" + row + " < " + extent(source.shape.front()) + ") {");
                 auto inside = scope.nested();
-                auto value = emit(step.a, "(" + row + " * " + width + " + " + index + " % " + width + ")", inside);
+                auto value = emit(step.a, pack(row, width, component), inside);
                 line(inside, result + " = " + value + ";");
                 line(scope, "}");
                 break;
@@ -1772,7 +1844,18 @@ struct Program::Impl {
             case Kind::reduce: {
                 const auto& source = at(step.a).layout;
                 const auto n = extent(source.shape[step.axis]);
-                if (step.runtimeReduction) {
+                // Expose the components of short dot products to the surrounding
+                // expression. Avoid multiplying code size for nested sums.
+                if (step.op == Op::sum && step.axis + 1 == source.shape.size() && source.shape.back() <= 4 &&
+                    !unrolling && !step.partialCount && !step.runtimeReduction) {
+                    unrolling = true;
+                    assign(zero(step.type));
+                    for (uint32_t c = 0; c < source.shape.back(); ++c) {
+                        auto value = emit(step.a, pack(index, n, literal(c)), scope);
+                        line(scope, result + " += " + value + ";");
+                    }
+                    unrolling = false;
+                } else if (step.runtimeReduction) {
                     const auto parts = push(program.reductionWord(*step.runtimeReduction) + 1);
                     assign(zero(step.type));
                     line(scope, "if (" + parts + " != 0u) {");
@@ -1792,7 +1875,7 @@ struct Program::Impl {
                     line(scope, result + " = sqrt(" + result + ");");
                 else if (step.op == Op::mean)
                     line(scope, result + " /= float(" + n + ");");
-                else if (step.type == DType::uint8 && step.op == Op::sum)
+                else if (step.type == DType::uint8 && (step.op == Op::sum || step.op == Op::sumValid))
                     line(scope, result + " &= 255u;");
                 break;
             }
@@ -2118,6 +2201,20 @@ struct Program::Impl {
     }
 
     void emitOutputStages() {
+        if (outputs.size() == 1) {
+            const auto& step = instructions[outputs.front()];
+            if (step.kind == Kind::reduce && (step.op == Op::sum || step.op == Op::sumValid) && step.axis == 1 &&
+                step.type == DType::float32 && !step.partialCount && !step.runtimeReduction &&
+                step.layout.shape.size() == 2 && step.layout.shape.back() >= 2 && step.layout.shape.back() <= 4) {
+                ShaderEmitter emitter(*this);
+                ShaderEmitter::Scope scope{"    "};
+                auto buffer = emitter.buffer(inputBuffers, step.type, ComputeAccess::write);
+                emitter.emitVectorSum(step, buffer, scope);
+                stages.push_back(emitter.finish(Layout({step.layout.shape.front()})));
+                return;
+            }
+        }
+
         // Outputs with equal domains share a dispatch and the values emitted in its main block. An output
         // made by stack() is written a row at a time, so that its components share the work they have in
         // common: its domain is the shape of one component.
@@ -2950,7 +3047,9 @@ std::vector<HostResult> Program::evaluateTyped(std::span<const HostArgument> arg
                 default:
                     accumulator = 0;
                 }
-                for (uint32_t k = 0; k < n; ++k) {
+                const auto limit = step.op == Op::sumValid
+                    ? std::min(n, values[step.b][i / source.strides[step.axis]]) : n;
+                for (uint32_t k = 0; k < limit; ++k) {
                     const auto item = values[step.a][axisIndex(i, source, step.axis, k)];
                     switch (step.op) {
                     case Op::max: accumulator = binaryWord(Op::maximum, num, accumulator, item); break;

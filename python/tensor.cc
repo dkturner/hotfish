@@ -601,6 +601,9 @@ void bindTensor(py::module_& root) {
                    doc, py::arg("values"), py::arg("axis"));
     };
     reduction("sum", &sum, HF_DOC(hotfish::tensor::sum));
+    module.def("sum", [](const Expr& values, int64_t axis, const Expr& lengths) {
+        return sum_valid(values, axisOf(values, axis), lengths);
+    }, HF_DOC(hotfish::tensor::sum_valid), py::arg("values"), py::arg("axis"), py::kw_only(), py::arg("lengths"));
     reduction("mean", &mean, HF_DOC(hotfish::tensor::mean));
     reduction("amax", &amax, HF_DOC(hotfish::tensor::amax));
     reduction("amin", &amin, HF_DOC(hotfish::tensor::amin));

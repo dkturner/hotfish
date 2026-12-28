@@ -55,7 +55,7 @@ ComputePipeline* surfaceSdfPipeline(ResourceGroup& resources) {
 }
 
 ComputePipeline* particlePipeline(ResourceGroup& resources) {
-    return resources.addComputePipeline(Shader(physics_particles_comp_spv_data, physics_particles_comp_spv_size), 6, 20);
+    return resources.addComputePipeline(Shader(physics_particles_comp_spv_data, physics_particles_comp_spv_size), 7, 20);
 }
 
 ComputePipeline* proximityPipeline(ResourceGroup& resources, bool emitPairs) {

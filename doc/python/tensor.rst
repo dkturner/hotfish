@@ -27,6 +27,13 @@ The compiler can split a reduction along a long, statically known axis into
 parallel blocks. Other axes can have named extents. Floating-point sums,
 means and norms can round differently from a sequential accumulation.
 
+For padded rows, `tensor.sum(values, axis=1, lengths=counts)` sums only
+the first `counts[i]` entries of each row. With values of shape
+`(N, K, 3)`, supply uint32 counts of shape `(N,)` to get an `(N, 3)`
+result. Empty rows give zero, counts above `K` use the whole row, and
+padding receives zero gradient. In general the reduction axis must have
+a static size and the lengths must match all axes preceding it.
+
 `Tensor.concat(parts, axis=0)` joins along an existing axis. With owned
 tensors on one device it returns a fresh packed tensor, inheriting the
 first input's buffer usage. With expressions it builds a differentiable

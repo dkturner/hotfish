@@ -2458,7 +2458,7 @@ void main() { output_data.values[gl_GlobalInvocationID.x] = data.value; }
         # The final point falls in a partial tile and interacts with the
         # first two points. It must count exactly once in either direction.
         device = self._compute_device()
-        points = [(2*i, 0, 0) for i in range(1024)] + [(.25, 0, 0)]
+        points = [(2*i, 0, 0) for i in range(4096)] + [(.25, 0, 0)]
         particles = physics.Particles(device, points, mass=1)
         graph = tensor.StreamGraph(device)
         neighbours = particles.index(2.1, cache_capacity=1).query(graph)
@@ -2466,7 +2466,7 @@ void main() { output_data.values[gl_GlobalInvocationID.x] = data.value; }
         graph.output(graph.input(neighbours.sum(lambda pair: 1.)), counts)
         graph.compile().run(device, 2)
         self.assertEqual(list(memoryview(counts.view.buffer.get_data()).cast("f")),
-                         [2, 3] + [2]*1021 + [1, 2])
+                         [2, 3] + [2]*4093 + [1, 2])
 
     def test_particle_cache_motion(self):
         device = self._compute_device()

@@ -632,9 +632,12 @@ radii from its reference position. Equal radii rebuild on every query.
 `physics.ParticleIndex(device, positions, radius)` can also index an existing
 packed float32 position tensor independently of particle state.
 
-The default cache holds 64 neighbours per point. If any row overflows,
-`sum` recomputes the result on the GPU by scanning all pairs in tiles.
-This costs quadratic work. Increase `cache_capacity` for crowded systems.
+The default cache holds 64 neighbours per point. The collider records the
+length of each row so `sum` skips unused slots. If any row overflows,
+`sum` recomputes the result on the GPU by scanning all pairs, using tiles
+for large systems. This costs quadratic work. Size `cache_capacity` for
+the peak number of neighbours within `query_radius`, including those
+outside the interaction radius.
 For raw access, `pairs, overflow = nearby.read()` returns the cached records
 and a scalar uint32 expression. Use only entries where `pairs.active` is
 one and check that `overflow` is zero before relying on completeness.

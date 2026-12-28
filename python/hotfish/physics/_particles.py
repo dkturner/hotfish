@@ -119,19 +119,25 @@ class ParticleIndex:
             # Force the first motion check to rebuild, even at the origin.
             self.reference.view.buffer.set_data(0, array("f", [float("inf")]) * (3*n))
         self.candidates = tensor.Tensor(resources, (n, self.capacity), dtype=uint32)
+        self._lengths = tensor.Tensor(resources, (n,), dtype=uint32)
         self._flags = tensor.Tensor(resources, (2,), dtype=uint32)
         self._rows = tensor.Tensor(resources, (n,), dtype=uint32)
         self._rows.view.buffer.set_data(0, array("I", range(n)))
-        heads = tensor.Tensor(resources, (2*n,), dtype=uint32)
+        # Power-of-two grid with at least four buckets along each axis.
+        side = 4
+        while side**3 < n:
+            side *= 2
+        buckets = side**3
+        heads = tensor.Tensor(resources, (buckets,), dtype=uint32)
         links = tensor.Tensor(resources, (n,), dtype=uint32)
         access = direct.ComputeAccess
-        buffers = (positions, self.reference, heads, links, self.candidates, self._flags)
+        buffers = (positions, self.reference, heads, links, self.candidates, self._flags, self._lengths)
         bindings = [direct.ComputeBinding(t.view.buffer, access.READ if i == 0 else access.READ_WRITE)
                     for i, t in enumerate(buffers)]
         pipeline = _particle_pipeline(resources)
         self._query = tensor.Sequence()
         # Reset the motion flag, check the skin, clear, insert, enumerate.
-        for mode, size in enumerate((1, n if query_radius > radius else 0, 2*n, n, n)):
+        for mode, size in enumerate((1, n if query_radius > radius else 0, buckets, n, n)):
             if not size:
                 continue
             groups = (size + 63) // 64
@@ -152,13 +158,19 @@ class ParticleQuery:
         self.graph = graph
         self.collider = collider
 
-    def _pairs(self, graph, j):
+    def _pairs(self, graph, j=None):
         collider = self.collider
         x = graph.input(collider.positions)
         i = graph.input(collider._rows)[:, None]
+        if j is None:
+            # The index excludes self during enumeration.
+            j = graph.input(collider.candidates)
+            valid = j < collider.count
+        else:
+            valid = (j < collider.count) * (1 - tensor.equal(i, j))
         delta = x[:, None, :] - x[j]
         d2 = tensor.sum(delta * delta, axis=2)
-        active = (j < collider.count) * (1 - tensor.equal(i, j)) * (d2 < collider.radius**2)
+        active = valid * (d2 < collider.radius**2)
         return ParticlePairs(i, j, delta, d2, active)
 
     def read(self):
@@ -167,15 +179,19 @@ class ParticleQuery:
         Use active to mask unused entries. If overflow is nonzero the list
         is incomplete. The sum method handles this case automatically.
         """
-        pairs = self._pairs(self.graph, self.graph.input(self.collider.candidates))
+        pairs = self._pairs(self.graph)
         return pairs, self.graph.input(self.collider._flags)[0]
 
-    def _sum(self, graph, pairs, term, inputs):
+    def _sum(self, graph, term, inputs, j=None):
+        pairs = self._pairs(graph, j)
         value = term(pairs, *(graph.input(t) for t in inputs))
         if not isinstance(value, tensor.Expr):
             value = tensor.Expr(value)
         mask = pairs.active.reshape(*pairs.active.shape, *([1] * (len(value.shape) - 2)))
-        return tensor.sum(tensor.where(mask, value, 0.), axis=1)
+        values = tensor.where(mask, value, 0.)
+        if j is None:
+            return tensor.sum(values, axis=1, lengths=graph.input(self.collider._lengths))
+        return tensor.sum(values, axis=1)
 
     def sum(self, term, *inputs):
         """Sum `term(pairs, *inputs)` over other particles inside the radius.
@@ -185,28 +201,38 @@ class ParticleQuery:
         bound in both the cached and overflow programs. Return a result tensor.
         """
         graph, collider = self.graph, self.collider
-        pairs = self._pairs(graph, graph.input(collider.candidates))
-        result = self._sum(graph, pairs, term, inputs)
+        result = self._sum(graph, term, inputs)
         output = tensor.Tensor(graph.device, result.shape, dtype=result.dtype)
         graph.output(result, output)
         n = collider.count
         if collider.capacity < n-1:
-            # On overflow recompute exactly in bounded tiles. No host read,
-            # discarded neighbours or allocation proportional to N squared.
-            full = tensor.StreamGraph(graph.device)
-            width = min(n, 1024)
-            columns = tensor.Tensor(graph.device, (width,), dtype=uint32)
-            columns.view.buffer.set_data(0, array("I", range(width)))
-            offset = tensor.Tensor(graph.device, (1,), dtype=uint32)
-            full.output(tensor.full((1,), 0, uint32), offset)
-            full.output(tensor.full(result.shape, 0, result.dtype), output)
-            with full.repeat((n + width - 1)//width) as tile:
-                start = tile.input(offset)
-                j = (tile.input(columns) + start)[None, :]
-                partial = self._sum(tile, self._pairs(tile, j), term, inputs)
-                tile.output(tile.input(output) + partial, output)
-                tile.output(start + width, offset)
             fallback = tensor.Sequence()
-            fallback.append_if(collider._flags.view, full.compile())
+            fallback.append_if(collider._flags.view, self._overflow(term, inputs, output))
             graph.stage(fallback)
         return output
+
+    def _overflow(self, term, inputs, output):
+        # Every indirect dispatch has a cost even when its group count is
+        # zero. Fuse the entire scan into one reduction for small systems.
+        full = tensor.StreamGraph(self.graph.device)
+        n = self.collider.count
+        if n <= 4096:
+            j = full.input(self.collider._rows)[None, :]
+            full.output(self._sum(full, term, inputs, j), output)
+            return full.compile()
+
+        # Keep the logical pair domain bounded for larger systems. Retain
+        # the original 1024-column tiles for very large particle counts.
+        width = max(1024, 4096**2 // n)
+        columns = tensor.Tensor(full.device, (width,), dtype=uint32)
+        columns.view.buffer.set_data(0, array("I", range(width)))
+        offset = tensor.Tensor(full.device, (1,), dtype=uint32)
+        full.output(tensor.full((1,), 0, uint32), offset)
+        full.output(tensor.full(output.view.shape, 0, output.view.dtype), output)
+        with full.repeat((n + width - 1)//width) as tile:
+            start = tile.input(offset)
+            j = (tile.input(columns) + start)[None, :]
+            partial = self._sum(tile, term, inputs, j)
+            tile.output(tile.input(output) + partial, output)
+            tile.output(start + width, offset)
+        return full.compile()

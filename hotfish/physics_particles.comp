@@ -16,6 +16,7 @@ layout(std430, binding=2) buffer Cells { uint heads[]; };
 layout(std430, binding=3) buffer Links { uint links[]; };
 layout(std430, binding=4) buffer Candidates { uint ids[]; };
 layout(std430, binding=5) buffer Flags { uint overflow, rebuild; };
+layout(std430, binding=6) writeonly buffer Lengths { uint lengths[]; };
 
 const uint RESET = 0, CHECK = 1, CLEAR = 2, INSERT = 3;
 
@@ -30,8 +31,11 @@ ivec3 cell(vec3 p) {
 }
 
 uint bucket(ivec3 c) {
-    uvec3 v = uvec3(c) * uvec3(73856093u, 19349663u, 83492791u);
-    return (v.x ^ v.y ^ v.z) % heads.length();
+    // Wrap each axis independently. The 27 buckets visited by a point
+    // are distinct, so a distance test alone rejects all distant aliases.
+    uint bits = uint(findMSB(heads.length())) / 3u;
+    uvec3 v = uvec3(c) & ((1u << bits) - 1u);
+    return v.x | (v.y << bits) | (v.z << (2u*bits));
 }
 
 void main() {
@@ -70,13 +74,15 @@ void main() {
         for (uint j = heads[bucket(c)]; j != count; j = links[j]) {
             if (i == j) continue;
             vec3 q = point(j);
-            if (cell(q) != c || dot(p-q,p-q) > queryRadius*queryRadius) continue;
+            if (dot(p-q,p-q) > queryRadius*queryRadius) continue;
             if (used == capacity) {
+                lengths[i] = used;
                 atomicOr(overflow, 1u);
                 return;
             }
             ids[i*capacity + used++] = j;
         }
     }
+    lengths[i] = used;
     while (used < capacity) ids[i*capacity + used++] = count;
 }

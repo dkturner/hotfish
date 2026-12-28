@@ -1119,6 +1119,8 @@ inline constexpr Entry entries[] = {
      "Stack expressions of one shape and dtype along a new trailing axis."},
     {"hotfish::tensor::sum", "",
      "Sum along an axis and remove that axis. Integer sums wrap."},
+    {"hotfish::tensor::sum_valid", "",
+     "Sum the first lengths entries along a static axis, clamping to its size. The uint32 lengths have the shape of the axes preceding the reduction."},
     {"hotfish::tensor::transpose", "",
      "Swap two axes."},
     {"hotfish::tensor::unsqueeze", "",

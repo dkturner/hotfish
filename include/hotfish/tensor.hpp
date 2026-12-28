@@ -268,6 +268,9 @@ HOTFISH_PUBLIC Expr materialize(const Expr& values);
 
 /// Sum along an axis and remove that axis. Integer sums wrap.
 HOTFISH_PUBLIC Expr sum(const Expr& values, uint32_t axis);
+/// Sum the first lengths entries along a static axis, clamping to its size.
+/// The uint32 lengths have the shape of the axes preceding the reduction.
+HOTFISH_PUBLIC Expr sum_valid(const Expr& values, uint32_t axis, const Expr& lengths);
 /// Average floating-point values along an axis and remove that axis.
 HOTFISH_PUBLIC Expr mean(const Expr& values, uint32_t axis);
 /// Take the largest element along an axis and remove that axis. Ties share the derivative equally.
