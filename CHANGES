@@ -1,32 +1,58 @@
 Hotfish changes
 ===============
 
-In development for 1.4.1
-------------------------
+V1.4.1
+----------
 
-- Toss a deformable cube into a glass box in samples/jelly_cube.py.
-  Set initial vertex velocities and bind a smooth render mesh to a
-  tetrahedral solid with stable Neo-Hookean elasticity.
+Upgrading from 1.4.0
+
+- Transform.rotate(x, y, z, angle) now takes an axis and an angle in
+  radians. Existing four-argument calls still run but interpret the
+  arguments differently. For quaternions, use rotate_quaternion(x, y, z, w)
+  in Python or rotateQuaternion(x, y, z, w) in C++. Python also accepts
+  rotate(axis, angle). A zero angle or zero axis leaves the transform unchanged.
+- Rebuild C++ clients against the 1.4.1 headers and library. Public layouts
+  have changed, including ElasticMaterial, AVBD and ParticleContacts.
+
+Physics
+
+- Tetrahedral solids support stable Neo-Hookean elasticity, strain-rate
+  damping and inversion limiting. Set initial vertex velocities with
+  world.set_vertex_velocities() and bind a smooth render surface to the
+  simulation mesh with TetrahedralMesh.bind_surface().
+- AVBD supports contact between deformable bodies, self-contact and
+  vertex sweeps across multiple workgroups. Continuous collision detection
+  subdivides rotating rigid and vertex paths and reports the earliest
+  swept contact for each probe.
+- ParticleRigidQuery builds compact GPU contact rows with a dense fallback
+  for forces, torques and fixed-contact gradients. Sequence.writable_bytes
+  reports the storage held by writable dispatch buffers.
+
+Rendering and scene loading
+
 - Workers can populate separate child resource groups while frames render.
   Staged uploads use independent command pools, automatic GPU dependencies
   and a second queue where available. Batch transfers with uploadBatch()
-  in C++ or upload_batch() in Python. RenderGraphBuilder.prepare() moves
-  asset preparation off the render thread. Try samples/background_loading.py.
-- Python wheels include generated type stubs for editor completion and
-  type checking. Scene.add_transform accepts a linalg.Mat4f directly.
-- Transform.rotate(x, y, z, angle) now takes an axis and an angle in radians.
-  This breaks existing quaternion calls. Use rotate_quaternion in Python or
-  rotateQuaternion in C++ for those calls. Python also accepts rotate(axis, angle).
-- ParticleRigidQuery builds compact GPU contact rows with a dense fallback
-  for forces, torques and fixed-contact gradients. Try sph_bowl.py --balls 16.
-- Continuous collision detection subdivides rotating rigid and vertex
-  paths and reports the earliest swept contact for each probe.
-- Canvas supports record-key on repeated nodes. Window exposes resize,
-  minimize and restore requests and suppresses releases after cancellation.
+  in C++ or upload_batch() in Python.
+- Call RenderGraphBuilder.prepare() on a worker, then create the render
+  graph on the render thread with the same resource group.
 - glTF camera nodes expose their projection settings and animated view.
   Sampled byte textures support area-filtered mipmaps in linear light.
-- Rebuild C++ clients against the matching headers and library. Several
-  public types have new fields.
+- Canvas supports record-key on repeated nodes. Window exposes resize,
+  minimize and restore requests and suppresses releases after cancellation.
+
+Python and samples
+
+- Wheels include generated type stubs and py.typed for editor completion
+  and type checking. Scene.add_transform accepts a linalg.Mat4f directly.
+  Material.param() and set_param() document common PBR parameters.
+- samples/jelly_cube.py tosses a spinning soft solid into a glass box.
+  Run with --check --frames 30 to verify compression and both impacts.
+- samples/background_loading.py streams textured models while rendering.
+  Use --headless to measure frame times, upload throughput and staging
+  memory. Release checks run both new samples from their downloadable ZIPs.
+- Run samples/sph_bowl.py --balls 16 for floating balls. Add --density 2
+  to double the number of water particles per unit volume.
 
 V1.4.0
 ----------
