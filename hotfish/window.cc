@@ -1159,13 +1159,15 @@ private:
         if (button != GLFW_MOUSE_BUTTON_LEFT)
             return;
         auto* self = static_cast<VulkanWindow*>(glfwGetWindowUserPointer(window));
-        self->primaryGesture = action == GLFW_PRESS;
+        const bool wasPressed = std::exchange(self->primaryGesture, action == GLFW_PRESS);
         if (self->primaryGesture) {
             self->dragTookPointer = false;
             self->fileDrag->press();
         } else {
             self->fileDrag->release();
-            if (std::exchange(self->dragTookPointer, false)) return;
+            // GLFW can synthesize a release after focus loss. A cancelled
+            // gesture, including a native file drag, has already ended.
+            if (std::exchange(self->dragTookPointer, false) || !wasPressed) return;
         }
         using Type = hotfish::PointerEvent::Type;
         self->queueInput(hotfish::PointerEvent{
@@ -1442,6 +1444,21 @@ CudaSharingInfo Device::cudaSharing() const {
         return {std::nullopt, error.what()};
     }
 }
+
+static GLFWwindow* liveWindow(Window& window) {
+    auto& native = dynamic_cast<VulkanWindow&>(window);
+    native.ensureValidState();
+    return native.glfwWindow();
+}
+
+void Window::resize(int width, int height) {
+    if (width <= 0 || height <= 0)
+        throw std::invalid_argument("expected positive window dimensions");
+    glfwSetWindowSize(liveWindow(*this), width, height);
+}
+
+void Window::minimize() { glfwIconifyWindow(liveWindow(*this)); }
+void Window::restore() { glfwRestoreWindow(liveWindow(*this)); }
 
 #ifndef __APPLE__
 bool Window::setIcon(const std::optional<std::filesystem::path>& path) {

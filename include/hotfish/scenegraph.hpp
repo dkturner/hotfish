@@ -471,10 +471,28 @@ private:
     struct Data;
     explicit AnimationClip(std::shared_ptr<const Data> data) : data(std::move(data)) {}
     const std::shared_ptr<const Data> data;
+    friend struct ImportedCamera;
     friend struct AnimationImport;
     friend class AnimationLibrary;
     friend class AnimationPlayer;
     friend class RenderGraph;
+};
+
+class Transform;
+
+/// Projection parameters in glTF units. An absent far plane gives infinite perspective.
+struct CameraProjection {
+    bool orthographic = false;
+    float znear = .1f;
+    std::optional<float> zfar, aspectRatio;
+    float yfov = 0, xmag = 0, ymag = 0;
+};
+
+/// A glTF camera attached to a node. Sample its ancestor transforms without changing the scene.
+struct ImportedCamera : CameraProjection {
+    std::string name;
+    std::vector<const Transform*> path;
+    HOTFISH_PUBLIC linalg::Mat4f view(const AnimationClip* clip = nullptr, double time = 0) const;
 };
 
 /// Clips imported into a scene, in load order.
@@ -571,6 +589,8 @@ public:
         return helpers::cons<Mat4>(proj);
     }
 
+    /// Select an imported lens or restore the default projection with nullptr.
+    HOTFISH_PUBLIC void setProjection(const CameraProjection* lens);
     /// Update the projection for the frame before drawing or using the coordinate helpers.
     /// The optional offset shifts the projected image in normalized device coordinates.
     HOTFISH_PUBLIC void prepareProjection(DrawContext& frame, std::array<float, 2> offset = {});
@@ -727,6 +747,8 @@ class SceneNode {
 public:
     /// @brief The name of this node
     std::string name;
+    /// Optional imported camera. Scene loading leaves the renderer's camera unchanged.
+    std::unique_ptr<ImportedCamera> camera;
     /// @brief A user-defined collection of properties on the node
     std::map<std::string, std::string> properties;
     /// @brief Back-pointer to the scene that owns this node

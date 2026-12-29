@@ -142,6 +142,8 @@ def check_wheel(expected_version, cuda, adapter, *, headless=False, binding_time
         env = headless_validation_env()
         check_python("SPH duck and bowl", samples / "sph_bowl.py", "--headless", "--duck", "--validation",
                      "--frames", 1, cwd=work, env=env, timeout=physics_timeout)
+        check_python("SPH floating balls", samples / "sph_bowl.py", "--headless", "--balls", 16, "--validation",
+                     "--density", 2, "--frames", 1, cwd=work, env=env, timeout=physics_timeout)
         check_python("implicit rod identification", samples / "inverse_rods.py", "--implicit",
                      cwd=work, env=env, timeout=physics_timeout)
         image = work / "ray.ppm"

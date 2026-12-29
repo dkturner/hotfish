@@ -29,6 +29,7 @@ The root also accepts `class`, `visibility`, `active-group`, and `active-key`. T
 | Attribute | Applies to | Values and effect |
 | --- | --- | --- |
 | `list-binding` | Every element except `<canvas>` | Repeats the element and its descendants once per item in the bound list. |
+| `record-key` | A repeated node | Item-relative binding for a unique, stable key, such as `record-key="${id}"`. |
 | `class` | Every element except `<span>` | Whitespace-separated CSS class names. A binding can supply zero or more names, as in `class="panel ${ui.state}"`. |
 | `visibility` | Every element except `<span>` | `visible` or `true` (default), `hidden` or `false`, or a Boolean binding. Hiding a container hides its subtree and removes it from input handling. CSS can override XML visibility. |
 | `active-group`, `active-key` | Every element except `<span>` | Supply both together. `active-group="${ui.tab}"` reads the selection as text. `active-key="logs"` adds the CSS class `active` to this element when its nonempty key matches the selection. |
@@ -72,7 +73,9 @@ An image can read its source directly from the list item.
 
 With `{"people": [{"portrait": "img/ada.png"}, {"portrait": "img/lin.png"}]}`, Canvas loads each portrait relative to the XML file. An image inside a repeated rectangle inherits the same item scope.
 
-An `<input value="${name}"/>` inside the rectangle edits that person's name. Each copy has independent focus, scroll position, and control state, identified by the element and list index. C++ custom writers and named handler lookups receive concrete paths such as `people[1].name` and `people[1].select`. You can also supply the handler on the item. Binding requirements describe all copies with paths such as `people[].name`. In Python use `element.list_binding = "people"` to set a node's repeat path programmatically.
+An `<input value="${name}"/>` inside the rectangle edits that person's name. Each copy has independent focus, scroll position, and control state. By default the element and list index identify each copy. Add `record-key="${id}"` to the element with `list-binding` to keep the selection, focus and edits with a record across insertions and reordering. Keys must be unique as text among siblings in that list. Removing the focused record clears focus. In Python set `element.record_key = "id"`, or use `node.recordKey = "id"` in C++.
+
+The current indices still determine the paths used for edits. C++ custom writers and named handler lookups receive concrete paths such as `people[1].name` and `people[1].select`. You can also supply the handler on the item. Binding requirements describe all copies with paths such as `people[].name`. In Python use `element.list_binding = "people"` to set a node's repeat path programmatically.
 
 ## Rectangle, image, and text
 

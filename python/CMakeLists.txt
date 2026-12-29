@@ -101,6 +101,20 @@ if(HOTFISH_BUILD_TESTS AND BUILD_TESTING)
         ${Python3_EXECUTABLE} -X faulthandler "${PROJECT_SOURCE_DIR}/tests/soft_bodies.py")
     set_tests_properties(soft_body_tests PROPERTIES SKIP_RETURN_CODE 77
         FAIL_REGULAR_EXPRESSION "Validation Error|VUID|SYNC-HAZARD")
+    # Native selection and drag tests need an isolated display for synthetic input.
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND GLFW_BUILD_X11)
+        find_program(HOTFISH_XVFB_RUN xvfb-run)
+        find_program(HOTFISH_XVFB Xvfb)
+        find_program(HOTFISH_XAUTH xauth)
+        find_program(HOTFISH_XWININFO xwininfo)
+        find_library(HOTFISH_XTST NAMES Xtst libXtst.so.6)
+        if(HOTFISH_XVFB_RUN AND HOTFISH_XVFB AND HOTFISH_XAUTH AND HOTFISH_XWININFO AND HOTFISH_XTST)
+            add_test(NAME window_input_tests COMMAND ${CMAKE_COMMAND} -E env "PYTHONPATH=${CMAKE_CURRENT_BINARY_DIR}"
+                ${Python3_EXECUTABLE} "${PROJECT_SOURCE_DIR}/tests/window_input.py" --xvfb)
+            set_tests_properties(window_input_tests PROPERTIES TIMEOUT 45
+                FAIL_REGULAR_EXPRESSION "Validation Error|VUID|SYNC-HAZARD")
+        endif()
+    endif()
     add_test(NAME python_binding_tests COMMAND ${python_binding_test})
     add_test(NAME python_binding_vulkan_tests COMMAND ${python_binding_test} --vulkan)
     set_tests_properties(python_binding_tests PROPERTIES

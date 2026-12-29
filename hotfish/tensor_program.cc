@@ -3439,6 +3439,23 @@ Sequence::~Sequence() = default;
 Sequence::Sequence(Sequence&&) noexcept = default;
 Sequence& Sequence::operator=(Sequence&&) noexcept = default;
 
+size_t Sequence::writableBytes() const {
+    std::lock_guard lock(impl->mutex);
+    std::unordered_set<Buffer*> buffers;
+    size_t bytes = 0;
+    auto visit = [&](auto&& self, const std::vector<Impl::Node>& nodes) -> void {
+        for (const auto& node : nodes) {
+            if (const auto* dispatch = std::get_if<Impl::Dispatch>(&node)) {
+                for (const auto& binding : dispatch->invocation->bindings)
+                    if (binding.access != ComputeAccess::read && buffers.insert(binding.region.buffer).second)
+                        bytes += binding.region.buffer->size();
+            } else self(self, std::get<std::shared_ptr<const Impl::Loop>>(node)->body);
+        }
+    };
+    visit(visit, impl->nodes);
+    return bytes;
+}
+
 void Sequence::retainTensor(std::shared_ptr<Tensor> tensor) {
     impl->ownedTensors.emplace_back(std::move(tensor));
 }

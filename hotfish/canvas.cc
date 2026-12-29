@@ -965,6 +965,8 @@ private:
                     node.classes.emplace_back(word);
             else if (!point && !plotChild && key == "onclick")
                 node.onClick = bindingPath(value, location);
+            else if (key == "record-key")
+                node.recordKey = bindingPath(value, location);
             else if (key == "list-binding")
                 node.listBinding = bindingPath(value, location);
             else if (input && key == "value")
@@ -1215,6 +1217,9 @@ private:
         if (!child.listBinding.empty()) {
             add(child.listBinding, BindingType::list, child.source);
             scopePrefix += child.listBinding + "[].";
+            if (!child.recordKey.empty()) add(child.recordKey, BindingType::text, child.source);
+        } else if (!child.recordKey.empty()) {
+            fail(child.source, "record-key requires list-binding");
         }
         visit();
         scopePrefix.resize(length);
@@ -1253,6 +1258,7 @@ public:
         node->activeGroup = source.activeGroup;
         node->activeKey = source.activeKey;
         node->listBinding = source.listBinding;
+        node->recordKey = source.recordKey;
         node->gridColumn = source.gridColumn;
         node->gridRow = source.gridRow;
         result = std::move(node);

@@ -1,6 +1,20 @@
 Hotfish changes
 ===============
 
+In development for 1.4.1
+------------------------
+
+- ParticleRigidQuery builds compact GPU contact rows with a dense fallback
+  for forces, torques and fixed-contact gradients. Try sph_bowl.py --balls 16.
+- Continuous collision detection subdivides rotating rigid and vertex
+  paths and reports the earliest swept contact for each probe.
+- Canvas supports record-key on repeated nodes. Window exposes resize,
+  minimize and restore requests and suppresses releases after cancellation.
+- glTF camera nodes expose their projection settings and animated view.
+  Sampled byte textures support area-filtered mipmaps in linear light.
+- Rebuild C++ clients against the matching headers and library. Several
+  public types have new fields.
+
 V1.4.0
 ----------
 

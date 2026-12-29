@@ -6,7 +6,8 @@
 Drag to orbit, Space to pause, R to release the tilted pool again, D to
 toggle diffraction. Run --headless --frames 30 --output bowl.ppm to capture
 the same shader without a window, or omit --output to time just the solver.
-Add --duck in either mode to drop the rubber duck into the water.
+Add --duck for the rubber duck, or --balls 16 for floating balls.
+Use --density 2 for twice as many water particles per unit volume.
 """
 
 import argparse
@@ -22,21 +23,12 @@ from hotfish.pyscene import ShaderGraph
 
 
 # Unit inner radius, z up. Density is relative to the rest density of water.
-SPACING = .075
+BASE_SPACING = .075
 VISCOSITY = .018
-SUBSTEPS = 8
-H = 2 * SPACING
-DT = 1 / (60 * SUBSTEPS)
-MASS = SPACING**3
-GRID = 65
-SPLAT_RADIUS = 1.35*H
 LIGHT_RAYS = 384  # Per side of the incident beam
 LIGHT_MAP = 256
-
-
-def poly6(pair):
-    w = 1 - pair.squared_distance / (H*H)
-    return w*w*w
+BALL_RADIUS = .085
+DUCK_SCALE = 6
 
 
 def half_space(t):
@@ -45,25 +37,62 @@ def half_space(t):
     return .5 - (315/256) * t * (1 + u*(-4/3 + u*(6/5 + u*(-4/7 + u/9))))
 
 
-def wall_density(distance):
-    return half_space(tensor.minimum(1, tensor.maximum(0, distance / H)))
-
-
 def pressure(r):
     # Linear equation of state, sound speed 12. Clamp tensile pressure in air.
     return 144 * tensor.maximum(r - 1, 0) / (r*r)
 
 
-def interaction(pair, rho, velocity):
-    a, b = rho[pair.i], rho[pair.j]
-    distance = pair.distance
-    direction = pair.delta / tensor.maximum(distance, 1e-8)[:, :, None]
-    s = 1 - distance / H
-    # Spiky pressure gradient and viscosity Laplacian share one traversal.
-    pressure_force = ((pressure(a) + pressure(b))*s)[:, :, None] * direction
-    drag = (VISCOSITY / (H*a*b))[:, :, None] * pair.relative(velocity)
-    scale = tensor.where(distance > 1e-5*H, (45*MASS**2 / (math.pi*H**4))*s, 0.)
-    return scale[:, :, None] * (pressure_force - drag)
+class Water:
+    """SPH kernels and sampling parameters for one pool."""
+
+    def __init__(self, density=1.):
+        if not 1 <= density <= 8:
+            raise ValueError("expected a particle density multiplier from 1 to 8")
+        # Density counts samples per unit volume. Keep the same rest density,
+        # kernel support in particle spacings and maximum travel per substep.
+        scale = density**(1/3)
+        self.spacing = BASE_SPACING / scale
+        self.mass = self.spacing**3
+        self.h = 2*self.spacing
+        self.substeps = math.ceil(8*scale)
+        self.dt = 1 / (60*self.substeps)
+        self.grid = 2*math.ceil(32*scale) + 1
+        self.splat_radius = 1.35*self.h
+
+    def positions(self):
+        n = int(1 / self.spacing)
+        coordinates = [i*self.spacing for i in range(-n, n+1)]
+        limit = (1 - .5*self.spacing)**2
+        return [(x, y, z) for z in coordinates for y in coordinates for x in coordinates
+                if z < .44*x - .15 and x*x + y*y + z*z < limit]
+
+    def poly6(self, pair):
+        w = 1 - pair.squared_distance / (self.h*self.h)
+        return w*w*w
+
+    def wall_density(self, distance):
+        return half_space(tensor.minimum(1, tensor.maximum(0, distance / self.h)))
+
+    def interaction(self, pair, rho, velocity):
+        a, b = rho[pair.i], rho[pair.j]
+        distance = pair.distance
+        direction = pair.delta / tensor.maximum(distance, 1e-8)[:, :, None]
+        s = 1 - distance / self.h
+        # Spiky pressure gradient and viscosity Laplacian share one traversal.
+        pressure_force = ((pressure(a) + pressure(b))*s)[:, :, None] * direction
+        drag = (VISCOSITY / (self.h*a*b))[:, :, None] * pair.relative(velocity)
+        scale = tensor.where(distance > 1e-5*self.h, (45*self.mass**2 / (math.pi*self.h**4))*s, 0.)
+        return scale[:, :, None] * (pressure_force - drag)
+
+    def boundary_force(self, contact, rho, velocity):
+        # Differentiate the half-space density integral along the outward normal.
+        t = tensor.minimum(1, tensor.maximum(0, contact.distance / self.h))
+        weight = (1 - t*t)**4
+        gradient = (315 / (256*self.h)) * weight
+        relative = velocity - contact.velocity
+        normal = 2 * pressure(rho) * gradient
+        drag = (4*VISCOSITY / (self.h*self.h)) * weight
+        return self.mass * (normal[:, :, None] * contact.normal - drag[:, :, None] * relative)
 
 
 def glass_field():
@@ -71,8 +100,10 @@ def glass_field():
     from hotfish import geom
 
     h = (OUTER - 1) / 2
-    extent = math.ceil((OUTER + H) / h) + 1
-    top = math.ceil((RIM + H) / h) + 1
+    # Pad the fixed collider for the widest water kernel.
+    padding = 2*BASE_SPACING
+    extent = math.ceil((OUTER + padding) / h) + 1
+    top = math.ceil((RIM + padding) / h) + 1
     axis = [i*h for i in range(-extent, extent+1)]
     layers = axis[:extent+top+1]
     values = array("f")
@@ -84,20 +115,6 @@ def glass_field():
     return geom.SignedDistanceField((axis[0],)*3, (len(axis), len(axis), len(layers)), h, values)
 
 
-def boundary_force(contact, rho, velocity):
-    # Differentiate the half-space density integral along the outward normal.
-    t = tensor.minimum(1, tensor.maximum(0, contact.distance / H))
-    weight = (1 - t*t)**4
-    gradient = (315 / (256*H)) * weight
-    relative = velocity - contact.velocity
-    normal = 2 * pressure(rho) * gradient
-    drag = (4*VISCOSITY / (H*H)) * weight
-    return MASS * (normal[:, :, None] * contact.normal - drag[:, :, None] * relative)
-
-
-DUCK_SCALE = 6
-
-
 class Duck:
     def __init__(self, model):
         from hotfish import geom, pyscene
@@ -106,7 +123,7 @@ class Duck:
         self.root = scene.load_blender(Path(__file__).with_name("duck.blend"))
         body = self.root.find("Duck  |  Body")
         mesh = body.actions[0].geometry().edit().scale((DUCK_SCALE,)*3).finish().to_triangle_mesh()
-        self.field = geom.SignedDistanceField.from_mesh(mesh, SPACING/3, padding=H)
+        self.field = geom.SignedDistanceField.from_mesh(mesh, BASE_SPACING/3, padding=2*BASE_SPACING)
         # Approximate the hollow toy with a light shell and a weighted base.
         mass = .36 * mesh.signed_volume()
         props = physics.MassProperties.from_mesh(mesh, mass)
@@ -115,13 +132,83 @@ class Duck:
         self.body = model.add_rigid(physics.SDFCollider(self.field), mass_properties=props, position=(0, 0, .36))
 
 
+def project_balls(graph, fluid, state, boundary, mass, dt):
+    """Resolve spheres in model order, sharing each impulse across simultaneous hits."""
+    # A single workgroup can reduce all impacts on a ball without leaving
+    # the shader. The next ball sees the corrected positions and velocities.
+    shader = direct.Shader.compile("""#version 450
+layout(local_size_x=128) in;
+layout(push_constant) uniform Step {
+    uint ball, count;
+    float dt, reach, massRatio, forceScale;
+};
+layout(std430,binding=0) readonly buffer State { float state[]; };
+layout(std430,binding=1) buffer Positions { float x[]; };
+layout(std430,binding=2) buffer Velocities { float v[]; };
+layout(std430,binding=3) buffer Loads { float load[]; };
+shared vec4 impacts[gl_WorkGroupSize.x];
+
+// A centred sphere has no normal reaction torque. Spin contributes
+// only to tangential drag, already included in the boundary loads.
+bool contact(uint i, vec3 center, vec3 speed, out vec3 normal, out float approach) {
+    vec3 d = vec3(x[i],x[i+1],x[i+2]) - center;
+    float r2 = dot(d,d);
+    if (r2 > reach*reach) return false;
+    normal = r2 > 1e-16 ? d*inversesqrt(r2) : vec3(0,0,1);
+    approach = max(0, dot(speed - vec3(v[i],v[i+1],v[i+2]), normal));
+    return true;
+}
+
+void main() {
+    uint lane = gl_LocalInvocationID.x;
+    uint s = 13*ball;
+    vec3 speed = vec3(state[s+7],state[s+8],state[s+9]);
+    vec3 center = vec3(state[s],state[s+1],state[s+2]) + dt*speed;
+    vec3 n;
+    float approach;
+    vec4 total = vec4(0);
+    for (uint i = 3*lane; i < 3*count; i += 3*gl_WorkGroupSize.x) {
+        if (contact(i,center,speed,n,approach) && approach > 0)
+            total += vec4(approach*n,1);
+    }
+    impacts[lane] = total;
+    barrier();
+    for (uint stride = gl_WorkGroupSize.x/2; stride > 0; stride >>= 1) {
+        if (lane < stride) impacts[lane] += impacts[lane + stride];
+        barrier();
+    }
+    float scale = 1/(1 + massRatio*impacts[0].w);
+    if (lane < 3) load[6*ball+lane] -= forceScale*scale*impacts[0][lane];
+    // Each lane owns the same particles on both passes. Recheck the
+    // distance to avoid storing an impulse for every particle-ball pair.
+    for (uint i = 3*lane; i < 3*count; i += 3*gl_WorkGroupSize.x) {
+        if (!contact(i,center,speed,n,approach)) continue;
+        vec3 dv = scale*approach*n;
+        vec3 p = center + reach*n;
+        for (uint j = 0; j < 3; ++j) {
+            x[i+j] = p[j];
+            v[i+j] += dv[j];
+        }
+    }
+}
+""", direct.ShaderType.COMPUTE)
+    push = struct.Struct("=2I4f")
+    pipeline = graph.device.add_compute_pipeline(shader, binding_count=4, push_constant_bytes=push.size)
+    access = direct.ComputeAccess
+    bindings = [direct.ComputeBinding(state.view.buffer, access.READ)]
+    bindings.extend(direct.ComputeBinding(t.view.buffer, access.READ_WRITE)
+                    for t in (fluid.positions, fluid.velocities, boundary))
+    sequence = tensor.Sequence()
+    for i in range(state.view.shape[0]):
+        data = push.pack(i, fluid.count, dt, BALL_RADIUS+fluid.radius, fluid.mass/mass, fluid.mass/dt)
+        sequence.append_dispatch(pipeline, bindings, (1, 1, 1), data)
+    return sequence
+
+
 class Pool:
-    def __init__(self, device, *, duck=False):
-        n = int(1 / SPACING)
-        coordinates = [i * SPACING for i in range(-n, n+1)]
-        initial = [(x, y, z) for z in coordinates for y in coordinates for x in coordinates
-                   if z < .44*x - .15 and x*x + y*y + z*z < (1 - .5*SPACING)**2]
-        self.fluid = physics.Particles(device, initial, mass=MASS, radius=.5*SPACING,
+    def __init__(self, device, *, duck=False, balls=0, density=1.):
+        water = self.water = Water(density)
+        self.fluid = physics.Particles(device, water.positions(), mass=water.mass, radius=.5*water.spacing,
                                        host_visible=device.window() is None)
         fluid = self.fluid
         self.count = fluid.count
@@ -129,25 +216,71 @@ class Pool:
         self.density.view.buffer.set_data(0, array("f", [1]) * self.count)
 
         graph = tensor.StreamGraph(device)
-        neighbours = fluid.index(H, query_radius=1.15*H, cache_capacity=72).query(graph)
+        neighbours = fluid.index(water.h, query_radius=1.15*water.h, cache_capacity=72).query(graph)
         # The index excludes self. Add W(0) explicitly and compensate at the glass.
-        weights = neighbours.sum(poly6)
-        rho = 315*MASS/(64*math.pi*H**3) * (1 + graph.input(weights))
+        weights = neighbours.sum(water.poly6)
+        rho = 315*water.mass/(64*math.pi*water.h**3) * (1 + graph.input(weights))
         model = physics.Model()
-        # The renderer reads the first packed pose.
+        # The renderer reads the toy poses from the start of the buffer.
         self.duck = Duck(model) if duck else None
         self.glass = glass_field()
-        model.add_static(physics.SDFCollider(self.glass, sample_spacing=SPACING))
+        glass = physics.SDFCollider(self.glass, sample_spacing=BASE_SPACING)
+        self.balls = balls
+        if balls:
+            # Keep the enclosing glass dense. Its bounds include every particle.
+            enclosure, toys = physics.Model(), physics.Model()
+            enclosure.add_static(glass)
+            mass = .36 * (4/3)*math.pi*BALL_RADIUS**3
+            for i in range(balls):
+                angle = i*math.pi*(3-math.sqrt(5))
+                r = .76*math.sqrt((i+.5)/balls)
+                center = (r*math.cos(angle), r*math.sin(angle), .35)
+                for group in (model, toys):
+                    group.add_rigid(physics.Sphere(BALL_RADIUS), mass=mass, position=center)
+        # AVBD assigns each body its pairs with later bodies. Putting the
+        # glass last spreads the expensive bowl tests across the ball lanes.
+        model.add_static(glass)
         solver = physics.AVBD(continuous=True, warm_start=True)
         self.system = physics.ParticleCoupling(fluid, model, solver=solver)
-        contact = self.system.contacts(graph, H - fluid.radius)
-        rho = rho + tensor.sum(contact.active * wall_density(contact.distance), axis=0)
+        if balls:
+            contact = enclosure.particle_contacts(enclosure.initial_state(), graph.input(fluid.positions),
+                                                  water.h - fluid.radius, radius=fluid.radius)
+            rows = tensor.Tensor(device, (balls,), dtype=uint32)
+            rows.view.buffer.set_data(0, array("I", range(balls)))
+            state = physics.RigidState(*(field[graph.input(rows)] for field in self.system.state(graph)))
+            # Size the sparse rows by the number of particles within kernel reach.
+            capacity = math.ceil(192*((BALL_RADIUS/water.spacing + 2)/(BALL_RADIUS/BASE_SPACING + 2))**3)
+            self.query = physics.ParticleRigidQuery(graph, fluid, toys, state, water.h - fluid.radius,
+                                                   capacity=capacity, dt=water.dt)
+            rho = rho + self.query.sum(lambda hit: water.wall_density(hit.distance))
+        else:
+            contact = self.system.contacts(graph, water.h - fluid.radius)
+        rho = rho + tensor.sum(contact.active * water.wall_density(contact.distance), axis=0)
         graph.output(rho, self.density)
-        forces = neighbours.sum(interaction, self.density, fluid.velocities)
+        forces = neighbours.sum(water.interaction, self.density, fluid.velocities)
         gravity = tensor.stack([tensor.Expr(0.), tensor.Expr(0.), tensor.Expr(-9.81)])
-        force = graph.input(forces) + MASS * gravity
-        loads = contact.couple(boundary_force(contact, graph.input(self.density), graph.input(fluid.velocities)))
-        self.system.step(graph, force, DT, loads=loads)
+        force = graph.input(forces) + water.mass * gravity
+        loads = contact.couple(water.boundary_force(contact, graph.input(self.density), graph.input(fluid.velocities)))
+        if balls:
+            extra = self.query.couple(water.boundary_force, self.density, fluid.velocities)
+            # The static glass needs no reaction. Keep its last load row zero.
+            wrench = tensor.concat([extra.forces, extra.torques], axis=2)
+            packed = tensor.concat([wrench, tensor.full((1, 1, 6), 0.)], axis=0).transpose(0, 1)
+            boundary = tensor.Tensor(device, packed.shape)
+            graph.output(packed, boundary)
+            total = force + (loads.particles + extra.particles)
+            v = graph.snapshot(graph.input(fluid.velocities) + (water.dt/water.mass)*total)
+            x = graph.input(fluid.positions) + water.dt*v
+            glass_hit = enclosure.resolve_particles(enclosure.initial_state(), x, v, water.dt,
+                                                     mass=water.mass, radius=fluid.radius)
+            corrected = graph.snapshot(tensor.stack([glass_hit.positions, glass_hit.velocities]))
+            graph.output(corrected[:, :, 0], fluid.positions)
+            graph.output(corrected[:, :, 1], fluid.velocities)
+            sequence = project_balls(graph, fluid, self.query.state, boundary, mass, water.dt)
+            self.system.world.append_step(sequence, water.dt, loads=boundary.view)
+            graph.stage(sequence)
+        else:
+            self.system.step(graph, force, water.dt, loads=loads)
         self.step = graph.compile()
 
     def reset(self):
@@ -156,7 +289,6 @@ class Pool:
 
 
 # Grid storage is z, y, x with the channels of each sample adjacent.
-VOXEL = 2 / (GRID-1)
 SCALE = 65536.
 OUTER = 1.048
 RIM = .27
@@ -170,10 +302,12 @@ CAMERA = struct.Struct("=5f")
 class DuckRays:
     """Build the Blender hierarchy once in the rigid body's local frame."""
 
-    def __init__(self, device, duck, state):
+    def __init__(self, device, pool):
         from hotfish import linalg, pyscene
 
-        self.pose = state
+        self.pose = pool.system.world.pose_tensor
+        self.water = pool.water
+        duck = pool.duck
         field = duck.field
         self.distance = tensor.Tensor(device, tuple(reversed(field.size)))
         self.distance.view.buffer.set_data(0, memoryview(field).cast("B"))
@@ -263,22 +397,25 @@ def clear(target):
 
 def splat(pool, total):
     """Deposit particle mass using fixed point additions, including isolated drops."""
+    water = pool.water
+    grid = total.view.shape[0]
+    voxel = 2 / (grid-1)
     g = ShaderGraph.compute(pool.count)
     x = g.storage(pool.fluid.positions)
     rho = g.storage(pool.density)
     volume = g.storage(total, "update")
     i = 3*g.x
-    p = (g.vec3(x[i], x[i+1], x[i+2]) + 1) / VOXEL
-    r = g.mix(SPACING, SPLAT_RADIUS, g.smoothstep(.35, .6, rho[g.x]))
-    lo = g.max(g.ceil(p - r/VOXEL), 0)
-    hi = g.min(p + r/VOXEL, GRID-1)
-    coeff = SCALE*MASS*315 / (64*math.pi*r*r*r)
+    p = (g.vec3(x[i], x[i+1], x[i+2]) + 1) / voxel
+    r = g.mix(water.spacing, water.splat_radius, g.smoothstep(.35, .6, rho[g.x]))
+    lo = g.max(g.ceil(p - r/voxel), 0)
+    hi = g.min(p + r/voxel, grid-1)
+    coeff = SCALE*water.mass*315 / (64*math.pi*r*r*r)
 
     def deposit(x, y, z):
-        d = (g.vec3(g.float(x), g.float(y), g.float(z)) - p) * (VOXEL/r)
+        d = (g.vec3(g.float(x), g.float(y), g.float(z)) - p) * (voxel/r)
         w = 1 - g.dot(d, d)
         with g.when(w > 0):
-            volume.atomic_add(x + GRID*(y + GRID*z), g.int(g.round(coeff*w*w*w)))
+            volume.atomic_add(x + grid*(y + grid*z), g.int(g.round(coeff*w*w*w)))
 
     def row(y, z):
         g.for_range(g.int(lo.x), g.int(hi.x)+1, lambda x: deposit(x, y, z))
@@ -292,33 +429,37 @@ def splat(pool, total):
 
 def extend_to_duck(total, duck):
     """Correct the missing kernel support so the waterline reaches the hull."""
-    g = ShaderGraph.compute((GRID, GRID, GRID), (4, 4, 4))
+    grid = total.view.shape[0]
+    voxel = 2 / (grid-1)
+    g = ShaderGraph.compute((grid, grid, grid), (4, 4, 4))
     volume = g.storage(total, "update")
     toy = DuckSurface(g, duck)
     field = g.field(duck.distance, duck.bounds)
-    p = VOXEL*g.vec3(g.float(g.x), g.float(g.y), g.float(g.z)) - 1
-    i = g.x + GRID*(g.y + GRID*g.z)
+    p = voxel*g.vec3(g.float(g.x), g.float(g.y), g.float(g.z)) - 1
+    i = g.x + grid*(g.y + grid*g.z)
     with g.when(volume[i] > 0):
         distance = field.sample(toy.rotate(p - toy.origin, True))
         # Limit the extrapolation inside the solid, where support tends to zero.
-        support = 1 - half_space(g.clamp(distance/SPLAT_RADIUS, -.4, 1.))
+        support = 1 - half_space(g.clamp(distance/duck.water.splat_radius, -.4, 1.))
         volume[i] = g.int(g.round(g.float(volume[i])/support))
     return g
 
 
 def gradient(total, field):
-    g = ShaderGraph.compute((GRID, GRID, GRID), (4, 4, 4))
+    grid = total.view.shape[0]
+    voxel = 2 / (grid-1)
+    g = ShaderGraph.compute((grid, grid, grid), (4, 4, 4))
     volume, output = g.storage(total), g.storage(field, "write")
-    i = g.x + GRID*(g.y + GRID*g.z)
+    i = g.x + grid*(g.y + grid*g.z)
 
     def density(j):
         return g.float(volume[j]) / SCALE
 
     for axis, coord in enumerate((g.x, g.y, g.z)):
-        stride = GRID**axis
+        stride = grid**axis
         lo = g.select(coord > 0, i-stride, i)
-        hi = g.select(coord < GRID-1, i+stride, i)
-        output[4*i+axis] = (density(hi) - density(lo)) / (2*VOXEL)
+        hi = g.select(coord < grid-1, i+stride, i)
+        output[4*i+axis] = (density(hi) - density(lo)) / (2*voxel)
     output[4*i+3] = density(i)
     return g
 
@@ -378,16 +519,22 @@ def water(rho):
     return 1.333 + .04*(rho-1)
 
 
-def transport(g, field, p, d, right, flux=None, diffraction=None, duck=None):
+def transport(g, field, p, d, right, flux=None, diffraction=None, duck=None, balls=None):
     """Follow the same glass, air and graded water interfaces for both passes."""
+    intervals = field.view.shape[0]-1
+    voxel = 2 / intervals
     volume = g.field(field, bounds=((-1, -1, -1), (1, 1, 1)))
 
     toy = DuckSurface(g, duck) if duck else None
     black = g.constant((0., 0., 0.))
+    if balls:
+        poses, count = balls
+        centers = g.storage(poses)
 
     def lookup(point):
-        # Continue the fluid to the wall where the kernel loses support.
-        return volume.sample(point * g.min(1, .94/g.max(.001, g.length(point))))
+        # Continue the fluid across the last two voxels near the glass.
+        limit = 1 - .06*64/intervals
+        return volume.sample(point * g.min(1, limit/g.max(.001, g.length(point))))
 
     def interface(p, d, n, before, after, color, weight, reflect_toy=False):
         n = g.select(g.dot(n, d) > 0, -n, n)
@@ -439,7 +586,7 @@ def transport(g, field, p, d, right, flux=None, diffraction=None, duck=None):
             a = lookup(p)
             wet = a.w >= SURFACE
             wall = g.sqrt(along*along + 1-radius2) - along
-            step = g.min(VOXEL, wall)
+            step = g.min(voxel, wall)
             end = lookup(p + step*d)
             crossing = wet != (end.w >= SURFACE)
 
@@ -463,7 +610,7 @@ def transport(g, field, p, d, right, flux=None, diffraction=None, duck=None):
                     def shade():
                         # Sample just off the vinyl to account for the missing
                         # particle support at the boundary. Water screens the fill light.
-                        outside = p + hit.distance*d + SPACING*toy.rotate(hit.normal)
+                        outside = p + hit.distance*d + duck.water.spacing*toy.rotate(hit.normal)
                         cover = g.smoothstep(.2, .8, lookup(outside).w)
                         light = g.mix((1., 1., 1.), (.32, .58, .74), cover)
                         return light*toy.shade(hit, d) + cover*(.007, .032, .044)
@@ -472,14 +619,42 @@ def transport(g, field, p, d, right, flux=None, diffraction=None, duck=None):
                     return g.select(hit.hit, hit.distance, -1.), rgb
 
                 offset = p - toy.center
-                distance, radiance = g.branch(g.dot(offset, offset) < (duck.radius + VOXEL)**2,
+                distance, radiance = g.branch(g.dot(offset, offset) < (duck.radius + voxel)**2,
                                               probe, lambda: (-1., black))
                 ds = g.select(distance >= 0, distance, ds)
+            if balls:
+                # Shade only the nearest hit on this segment.
+                def offset(i):
+                    j = 7*i
+                    return p - g.vec3(centers[j], centers[j+1], centers[j+2])
+
+                def probe_ball(state):
+                    i, nearest, hit = state
+                    delta = offset(i)
+                    along = g.dot(delta, d)
+                    disc = along*along + BALL_RADIUS**2 - g.dot(delta, delta)
+                    t = -along - g.sqrt(g.max(0., disc))
+                    take = (disc > 0) & (t > 0) & (t < nearest)
+                    return i+1, g.select(take, t, nearest), g.select(take, i, hit)
+
+                _, nearest, hit = g.iterate((g.int(0), ds, g.int(-1)), probe_ball, max_iterations=count)
+                radiance = black
+                if flux is not None:
+                    def shade_ball():
+                        n = (offset(hit) + nearest*d)/BALL_RADIUS
+                        base = .5 + .46*g.cos(g.vec3(0., 2.1, 4.2) + 2.4*g.float(hit+1))
+                        shade = .24 + .72*g.max(0., g.dot(n, g.normalize((-.44, .18, 1.))))
+                        shine = g.pow(g.max(0., g.reflect(d, n).z), 24.)
+                        return base*shade + .7*shine
+
+                    radiance = g.branch(hit >= 0, shade_ball, lambda: black)
+                distance = g.select(hit >= 0, nearest, -1.)
+                ds = nearest
             mass = column + g.select(wet, ds*.5*(a.w + g.select(crossing, SURFACE, end.w)), 0.)
             phase = curvature
             if diffraction is not None:
                 def bend():
-                    offset = VOXEL*right
+                    offset = voxel*right
                     return curvature + ds*(.5*(lookup(p+offset).w + lookup(p-offset).w) - a.w)
                 phase = g.branch(wet & (diffraction > 0), bend, lambda: curvature)
             q = p + ds*d
@@ -506,7 +681,7 @@ def transport(g, field, p, d, right, flux=None, diffraction=None, duck=None):
             def propagate():
                 return g.branch(crossing, surface, lambda: g.branch(ds == wall, boundary, graded))
 
-            if toy:
+            if toy or balls:
                 def opaque():
                     rgb = color + weight * through_water(g, radiance, mass)
                     return q, d, rgb, 0.
@@ -527,7 +702,8 @@ def transport(g, field, p, d, right, flux=None, diffraction=None, duck=None):
             lambda: interface(q, d, g.normalize(q), 1., GLASS, black, 1.),
             lambda: (d, black, 1.))
         return g.iterate((q + EPS*ray, ray, color, weight, 0., 0.), advance,
-                         lambda state: (state[3] > 0) & (g.dot(state[0], state[0]) < OUTER**2), max_iterations=180)
+                         lambda state: (state[3] > 0) & (g.dot(state[0], state[0]) < OUTER**2),
+                         max_iterations=math.ceil(180*intervals/64))
 
     return g.branch(disc > 0, enter, lambda: (p, d, black, 1., 0., 0.))
 
@@ -536,7 +712,7 @@ def through_water(g, light, column):
     return light*g.exp(-column*(.23, .055, .035)) + column*(.001, .04, .06)
 
 
-def caustics(field, flux, duck=None):
+def caustics(field, flux, duck=None, balls=None):
     """Splat transmitted beam energy into the worktop's light map."""
     g = ShaderGraph.compute((LIGHT_RAYS, LIGHT_RAYS), (8, 8))
     output = g.storage(flux, "update")
@@ -547,7 +723,7 @@ def caustics(field, flux, duck=None):
         u = g.normalize(g.cross(d, (0, 1, 0)))
         v = g.cross(d, u)
         p = 2*OUTER*((uv.x-.5)*u + (uv.y-.5)*v - d)
-        p, d, _, energy, column, _ = transport(g, field, p, d, u, duck=duck)
+        p, d, _, energy, column, _ = transport(g, field, p, d, u, duck=duck, balls=balls)
         with g.when((d.z < -.001) & (g.dot(p, p) >= OUTER**2)):
             at = texel(receiver(p, d))
             with g.when(on_map(at)):
@@ -562,7 +738,7 @@ def caustics(field, flux, duck=None):
     return g
 
 
-def camera_shader(field, flux, pixels=None, duck=None):
+def camera_shader(field, flux, pixels=None, duck=None, balls=None):
     """Share the camera graph between a full-screen draw and headless capture."""
     if pixels is None:
         g = ShaderGraph.fullscreen()
@@ -579,16 +755,17 @@ def camera_shader(field, flux, pixels=None, duck=None):
     uv = (pixel - .5*size) / g.min(size.y, size.x*.74)
     d = g.normalize(view + .53*(uv.x*right - uv.y*g.cross(right, view)))
     light = g.storage(flux)
-    p, d, color, weight, column, curvature = transport(g, field, p, d, right, light, diffraction, duck)
+    p, d, color, weight, column, curvature = transport(g, field, p, d, right, light, diffraction, duck, balls)
     background = studio(g, light, p, d)
 
     def diffract():
+        voxel = 2 / (field.view.shape[0]-1)
         # Thin phase screen with equal power sent to orders +1 and -1.
         wavelengths = (.00065, .00055, .00045)
         power = (2/9)*(1-g.cos(2*math.pi*.04*curvature/wavelengths))
         channels = []
         for i, wavelength in enumerate(wavelengths):
-            delta = right * wavelength/(3*VOXEL)
+            delta = right * wavelength/(3*voxel)
             sides = studio(g, light, p, g.normalize(d+delta))[i] + studio(g, light, p, g.normalize(d-delta))[i]
             channels.append(background[i] + power[i]*(sides-2*background[i]))
         return g.vec3(*channels)
@@ -605,17 +782,19 @@ def camera_shader(field, flux, pixels=None, duck=None):
 
 class Bowl:
     def __init__(self, device, pool):
-        self.duck = DuckRays(device, pool.duck, pool.system.world.pose_tensor) if pool.duck else None
-        self.yaw, self.pitch = (.96, .63) if self.duck else (.21, .465)
+        self.duck = DuckRays(device, pool) if pool.duck else None
+        self.balls = (pool.system.world.pose_tensor, pool.balls) if pool.balls else None
+        self.yaw, self.pitch = (.96, .63) if self.duck or self.balls else (.21, .465)
         self.diffraction = True
-        total = tensor.Tensor(device, (GRID, GRID, GRID), dtype=int32)
-        self.field = tensor.Tensor(device, (GRID, GRID, GRID, 4))
+        shape = (pool.water.grid,)*3
+        total = tensor.Tensor(device, shape, dtype=int32)
+        self.field = tensor.Tensor(device, (*shape, 4))
         self.flux = tensor.Tensor(device, (LIGHT_MAP, LIGHT_MAP), dtype=uint32)
         self.volume = tensor.Sequence()
         passes = [clear(total), splat(pool, total)]
         if self.duck:
             passes.append(extend_to_duck(total, self.duck))
-        passes.extend([gradient(total, self.field), clear(self.flux), caustics(self.field, self.flux, self.duck)])
+        passes.extend([gradient(total, self.field), clear(self.flux), caustics(self.field, self.flux, self.duck, self.balls)])
         for graph in passes:
             graph.compile(device).append(self.volume)
 
@@ -625,7 +804,7 @@ class Bowl:
     def capture(self, device, path):
         width, height = 800, 540
         pixels = tensor.Tensor(device, (height, width), host_visible=True, dtype=uint32)
-        trace = camera_shader(self.field, self.flux, pixels, self.duck).compile(device)
+        trace = camera_shader(self.field, self.flux, pixels, self.duck, self.balls).compile(device)
         self.volume.run(device)
         trace.run(device, self.camera(width, height))
         rgba = pixels.view.buffer.get_data()
@@ -635,7 +814,7 @@ class Bowl:
         path.write_bytes(f"P6\n{width} {height}\n255\n".encode() + rgb)
 
     def attach(self, window):
-        self.pipeline = camera_shader(self.field, self.flux, duck=self.duck).compile(window)
+        self.pipeline = camera_shader(self.field, self.flux, duck=self.duck, balls=self.balls).compile(window)
 
     def draw(self, frame):
         size = frame.framebuffer_size()
@@ -644,11 +823,11 @@ class Bowl:
 
 def headless(args):
     device = direct.Device(validation=args.validation)
-    pool = Pool(device, duck=args.duck)
+    pool = Pool(device, duck=args.duck, balls=args.balls, density=args.density)
     frames = args.frames or 60
     start = perf_counter()
     for _ in range(frames):
-        pool.step.run(device, SUBSTEPS)
+        pool.step.run(device, pool.water.substeps)
     elapsed = perf_counter() - start
     positions, velocities = (list(struct.iter_unpack("=3f", t.view.buffer.get_data()))
                              for t in (pool.fluid.positions, pool.fluid.velocities))
@@ -659,8 +838,13 @@ def headless(args):
         raise RuntimeError("particle intersects the glass")
     center = tuple(sum(row[i] for row in positions) / pool.count for i in range(3))
     speed = max(math.hypot(*v) for v in velocities)
-    print(f"{pool.count} particles, {frames * SUBSTEPS} steps, {1000*elapsed/frames:.2f} ms/frame")
+    print(f"{pool.count} particles, {frames * pool.water.substeps} steps, {1000*elapsed/frames:.2f} ms/frame")
     print(f"Centre of mass {center[0]:+.4f} {center[1]:+.4f} {center[2]:+.4f}, peak speed {speed:.4f}")
+    if pool.balls:
+        poses = list(struct.iter_unpack("=7f", pool.system.world.pose_tensor.view.buffer.get_data()))[:pool.balls]
+        if len(poses) != pool.balls or not all(map(math.isfinite, (v for pose in poses for v in pose))):
+            raise RuntimeError("invalid ball state")
+        print(f"{pool.balls} balls, lowest centre {min(p[2] for p in poses):+.4f}")
     if pool.duck:
         world = pool.system.world
         velocity = world.rigid_velocity(pool.duck.body)
@@ -677,11 +861,12 @@ def interactive(args):
     flags = direct.WindowCreateFlags
     window = direct.Window(title="Hotfish | Smoothed Particle Hydrodynamics", width=1080, height=720,
                            flags=flags.ENABLE_VALIDATION if args.validation else flags.DEFAULT)
-    pool = Pool(window, duck=args.duck)
+    pool = Pool(window, duck=args.duck, balls=args.balls, density=args.density)
     bowl = Bowl(window, pool)
     bowl.attach(window)
     paused, drag = False, None
     shown, remainder = 0, 0.
+    substeps = pool.water.substeps
     last = perf_counter()
     try:
         while not window.should_close() and (args.frames is None or shown < args.frames):
@@ -712,7 +897,7 @@ def interactive(args):
             now = perf_counter()
             elapsed = 1/60 if args.frames else now - last
             last = now
-            remainder = min(2*SUBSTEPS, remainder + elapsed * 60 * SUBSTEPS)
+            remainder = min(2*substeps, remainder + elapsed * 60 * substeps)
             steps = int(remainder)
             remainder -= steps
             with direct.DrawScope(window) as frame:
@@ -729,12 +914,20 @@ def interactive(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--duck", action="store_true", help="Drop the duck into the water")
+    toys = parser.add_mutually_exclusive_group()
+    toys.add_argument("--balls", type=int, default=0, help="Drop 1 to 32 floating balls into the bowl")
+    toys.add_argument("--duck", action="store_true", help="Drop the duck into the water")
+    parser.add_argument("--density", "--particle-density", type=float, default=1., metavar="FACTOR",
+                        help="Multiply water particles per unit volume by 1 to 8 (default 1)")
     parser.add_argument("--headless", action="store_true", help="Check the solver without a window")
     parser.add_argument("--frames", type=int, help="Run a fixed number of frames at 60 Hz (headless default 60)")
     parser.add_argument("--output", type=Path, help="Save the last headless frame as a binary PPM")
     parser.add_argument("--validation", action="store_true", help="Enable Vulkan validation")
     args = parser.parse_args()
+    if not 1 <= args.density <= 8:
+        parser.error("expected a particle density multiplier from 1 to 8")
+    if not 0 <= args.balls <= 32:
+        parser.error("expected 0 to 32 balls")
     if args.frames is not None and args.frames < 1:
         parser.error("expected a positive frame count")
     if args.output and not args.headless:

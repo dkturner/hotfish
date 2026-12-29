@@ -380,6 +380,10 @@ public:
     /// Replace the stored stages and bindings with those moved from another sequence.
     HOTFISH_PUBLIC Sequence& operator=(Sequence&&) noexcept;
 
+    /// Bytes in distinct writable storage buffers retained by bound dispatches,
+    /// including outputs and conditional branches. Excludes driver and command storage.
+    HOTFISH_PUBLIC size_t writableBytes() const;
+
     /// Append a program with fixed inputs and outputs. The program stays alive with the sequence.
     /// The caller owns the bound buffers. A stage's outputs may not overlap its own bindings.
     HOTFISH_PUBLIC void append(const Program& program, std::span<const Argument> inputs,

@@ -302,7 +302,12 @@ void predictRigid(uint i) {
         p += h * (v + h * pc.timing.xyz);
         setCenter(i, p, q);
     }
-    state.values[s+2u] = vec4(p,0);
+    // Keep the full angular increment, including turns lost by endpoint
+    // quaternions. Use the spare lanes of the two centres and velocity.
+    vec3 turn = motion == STATIC ? vec3(0) : h*w;
+    state.values[s].w = turn.x;
+    state.values[s+2u] = vec4(p,turn.y);
+    state.values[s+4u].w = turn.z;
     state.values[s+3u] = q;
 }
 
@@ -450,6 +455,45 @@ vec3 atTriangle(vec3 bary, vec3 a, vec3 b, vec3 c) { return bary.x*a + bary.y*b 
 
 bool sweepRigid(uint b, vec3 from, vec3 to, float radius, out vec3 witness, out vec3 normal, out float time);
 
+vec3 angularStep(uint i) {
+    uint s = bodyState(i);
+    return vec3(state.values[s].w, state.values[s+2u].w, state.values[s+4u].w);
+}
+
+// Target-local path Rb(t)^T (d(t) + Ra(t) r), where d is the linear
+// centre separation. A deformable vertex has zero source arm and spin.
+// Bound the second derivative by the product rule, then use M/(8 n^2)
+// for linear interpolation on each of n equal time intervals.
+bool sweepMotion(uint b, vec3 from, vec3 to, vec3 arm, vec3 turn, float radius,
+                 out vec3 witness, out vec3 normal, out float time) {
+    vec3 spin = angularStep(b);
+    float alpha = length(turn), beta = length(spin);
+    if (beta == 0 && (alpha == 0 || dot(arm,arm) == 0))
+        return sweepRigid(b,from,to,radius,witness,normal,time);
+    vec3 offset = modelFloat(bodyBase(b)+3u).xyz;
+    vec4 q0 = state.values[bodyState(b)+1u];
+    vec3 d0 = rotate(q0,from-offset)-arm;
+    vec3 d1 = rotate(orientation(b),to-offset)-rotate(increment(turn),arm);
+    float bound = beta*beta*max(length(d0),length(d1)) + 2*beta*length(d1-d0)
+                + (alpha+beta)*(alpha+beta)*length(arm);
+    const float tolerance = .0001;
+    int count = int(clamp(ceil(sqrt(bound/(8*tolerance))),1,256));
+    vec3 start = from;
+    for (int k = 1; k <= count; ++k) {
+        float t = float(k)/count;
+        vec4 q = product(increment(t*spin),q0);
+        vec3 relative = mix(d0,d1,t)+rotate(increment(t*turn),arm);
+        vec3 end = k == count ? to : offset + rotate(conjugate(q),relative);
+        float fraction;
+        if (sweepRigid(b,start,end,radius,witness,normal,fraction)) {
+            time = (float(k-1)+fraction)/count;
+            return true;
+        }
+        start = end;
+    }
+    return false;
+}
+
 void softRigid(uint face, uint rigid) {
     candidateCount += uint(candidateCount != NONE);
     uvec4 triangle = model.words[pc.offsets.y + 2u*face];
@@ -468,7 +512,7 @@ void softRigid(uint face, uint rigid) {
             from = modelFloat(rb+3u).xyz+rotate(conjugate(state.values[s+1u]),from);
             vec3 to = localPoint(rigid,vertex(ids[j])), target, normal;
             float t;
-            if (!sweepRigid(rigid,from,to,margin,target,normal,t)) {
+            if (!sweepMotion(rigid,from,to,vec3(0),vec3(0),margin,target,normal,t)) {
                 if (type != PLANE || to.z > margin) continue;
                 t = -1;
                 target = vec3(to.xy,0);
@@ -579,14 +623,21 @@ vec3 previousLocal(uint a, vec3 local, uint b) {
     return modelFloat(bodyBase(b)+3u).xyz + rotate(conjugate(state.values[s+1u]),previous-state.values[s].xyz);
 }
 
-// Cull a sphere enclosing an entire probe subtree. Linear interpolation
-// between the two local endpoints stays inside this swept bound.
+// Cull a sphere enclosing an entire probe subtree.
 bool probeOverlap(uint a, uint b, vec3 lo, vec3 hi, float margin) {
     vec3 local = (lo+hi)*0.5;
     vec3 p = localPoint(b,worldPoint(a,local));
     vec3 q = (pc.steps.w & CONTINUOUS) != 0 ? previousLocal(a,local,b) : p;
     float r = length(hi-lo)*0.5 + margin + 2e-6*(1+length(p)+length(q)+length(local));
     uint base = bodyBase(b);
+    if ((pc.steps.w & CONTINUOUS) != 0) {
+        // Replacing each rotation by its endpoint values in a linear blend
+        // costs at most 2t(1-t) * angle * arm, first in world space then
+        // in the target frame. This also covers multiple complete turns.
+        vec3 cb = modelFloat(base+3u).xyz;
+        r += .5*length(angularStep(a))*length(local-modelFloat(bodyBase(a)+3u).xyz)
+           + .5*length(angularStep(b))*max(length(p-cb),length(q-cb));
+    }
     if (model.words[base+7u].x == PLANE) return min(p.z,q.z) <= r;
     vec3 lower = modelFloat(base+4u).xyz, upper = modelFloat(base+5u).xyz;
     if (any(lessThan(max(p,q)+r,lower)) || any(greaterThan(min(p,q)-r,upper))) return false;
@@ -677,7 +728,8 @@ void rigidProbes(uint a, uint b, uint start, inout vec4 witnesses[8], inout floa
         bool swept = false;
         float time = 1;
         if ((pc.steps.w & CONTINUOUS) != 0) {
-            swept = sweepRigid(b,previousLocal(a,local,b),p,radius+margin,target,normal,time);
+            vec3 arm = rotate(state.values[bodyState(a)+1u],local-modelFloat(bodyBase(a)+3u).xyz);
+            swept = sweepMotion(b,previousLocal(a,local,b),p,arm,angularStep(a),radius+margin,target,normal,time);
             if (!swept) time = 1;
         }
         if (!swept) {
@@ -756,8 +808,10 @@ Bounds rigidBounds(uint body) {
                 abs(rotate(q,vec3(0,halfSize.y,0))) + abs(rotate(q,vec3(0,0,halfSize.z)));
     float error = (16.0 * 1.1920929e-7) * max(maxMagnitude(origin(body)),max(maxMagnitude(lo),maxMagnitude(hi)));
     if ((pc.steps.w & CONTINUOUS) != 0) {
-        vec3 previous = endpoint(rigidID(body),vec4(0.5*(lo+hi),0),true);
-        float r = length(halfSize) + error;
+        // Bound the swept shape about its linearly translating mass centre.
+        vec3 previous = state.values[bodyState(body)].xyz;
+        center = state.values[bodyState(body)+2u].xyz;
+        float r = length(halfSize + abs(0.5*(lo+hi)-modelFloat(b+3u).xyz)) + error;
         return padded(min(center,previous)-r,max(center,previous)+r);
     }
     return padded(center-size-vec3(error),center+size+vec3(error));
@@ -827,7 +881,7 @@ void refitBounds(uvec4 trees) {
 }
 
 void queryFaces(uint body, uvec4 trees, bool plane) {
-    if (trees.x == trees.y) {
+    if (trees.x == trees.y || (plane && (pc.steps.w & CONTINUOUS) != 0)) {
         for (uint f = 0; f < pc.counts.z && !overflow; ++f)
             softRigid(f,body);
         return;

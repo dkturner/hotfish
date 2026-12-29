@@ -474,7 +474,20 @@ void bindScene(py::module_& root) {
            "subpasses. Pass a Subpass to draw the entire scene into it.",
            py::arg("resource_group").none(false), py::arg("nodes"), py::arg("render_pass") = py::none());
 
+    py::class_<ImportedCamera>(module, "ImportedCamera")
+        .def_readonly("name", &ImportedCamera::name)
+        .def_readonly("orthographic", &ImportedCamera::orthographic)
+        .def_readonly("znear", &ImportedCamera::znear)
+        .def_readonly("zfar", &ImportedCamera::zfar)
+        .def_readonly("yfov", &ImportedCamera::yfov)
+        .def_readonly("aspect_ratio", &ImportedCamera::aspectRatio)
+        .def_readonly("xmag", &ImportedCamera::xmag)
+        .def_readonly("ymag", &ImportedCamera::ymag)
+        .def("view", [](const ImportedCamera& camera, const AnimationClip* clip, double time) {
+            return copyMatrix(camera.view(clip, time));
+        }, py::arg("clip") = nullptr, py::arg("time") = 0.);
     node
+        .def_property_readonly("camera", [](SceneNode& n) { return n.camera.get(); }, Policy::reference_internal)
         .def_readwrite("name", &SceneNode::name, HF_DOC(hotfish::scene::SceneNode::name))
         .def_readwrite("properties", &SceneNode::properties, HF_DOC(hotfish::scene::SceneNode::properties))
         .def_property_readonly("scene", [](SceneNode& node) { return node.scene; },
@@ -685,6 +698,9 @@ void bindScene(py::module_& root) {
              py::arg("drawable"), py::arg("index") = 0, Policy::reference_internal)
         .def("rig_count", &RenderGraph::rigCount, HF_DOC(hotfish::scene::RenderGraph::rigCount),
              py::arg("drawable"))
+        .def("set_projection", [](RenderGraph& graph, const ImportedCamera* camera) {
+            graph.setProjection(camera);
+        }, py::arg("camera") = nullptr)
         .def("camera", [](RenderGraph& graph, const Matrix& matrix) { graph.camera(matrix); },
              py::arg("view"), "Set a view matrix as four columns of four floats.")
         .def("camera", [](RenderGraph& graph, const Vec3& position, const Vec3& target,

@@ -119,6 +119,8 @@ def main():
     for name, files, instructions in (
         ("sph-bowl", ("sph_bowl.py", "duck.blend"),
          "Run python sph_bowl.py --duck to drop a rubber duck into the bowl.\n"
+         "With the 1.4.1 changes, use --balls 16 instead of --duck for floating balls.\n"
+         "Add --density 2 to double the number of water particles per unit volume (range 1 to 8).\n"
          "Drag to orbit, Space to pause, R to reset and D to toggle diffraction.\n"
          "For a still image use python sph_bowl.py --duck --headless --frames 52 --output bowl.ppm."),
         ("ray-query", ("ray_query.py",),

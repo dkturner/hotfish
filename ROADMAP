@@ -6,15 +6,15 @@ more of these systems without writing a new solver for each combination.
 
 | Release | Main goal | Demonstration |
 | --- | --- | --- |
-| 1.5 | Scale contact queries and improve collision reliability | Many floating objects in the glass bowl |
-| 1.6 | Build material models from reusable tensor operations | A fitted garment on a walking character |
+| 1.4.1 | Scale contact queries and improve collision reliability | Many floating objects in the glass bowl |
+| 1.5 | Build material models from reusable tensor operations | A fitted garment on a walking character |
 | 2.0 | Couple different materials and solvers through a stable public API | A character walking through snow |
 
 These are proposed targets. The demonstrations exercise public APIs and
 serve as regression cases. [TODO](TODO) tracks individual tasks and
 [CHANGES](CHANGES) records what shipped.
 
-## 1.5 — Contact and scene reliability
+## 1.4.1 — Contact and scene reliability
 
 Start with the [particle benchmark](tests/particle_benchmark.py). In
 [1.4 measurements](devnotes/physics-1.4.md), increasing the number of
@@ -41,7 +41,10 @@ from 0.71 to 2.82 ms, even with just one nearby body per particle.
   their projection settings. Allow a caller-supplied camera. Generate
   mipmaps for odd-sized and sRGB textures.
 
-### How to verify 1.5
+### How to verify 1.4.1
+
+See the [Linux measurements and verification notes](devnotes/physics-1.4.1.md)
+for the current results, remaining platform checks and sample download.
 
 Extend [the bowl](samples/sph_bowl.py) to vary the number of floating
 bodies. Compare dense and sparse forces, torques and fixed-contact
@@ -53,9 +56,9 @@ one-duck scene retains the faster path.
 Verify window behaviour on Wayland, X11, Windows and macOS. Use an
 animated camera fixture to check imported and overridden views.
 
-## 1.6 — Garments and material models
+## 1.5 — Garments and material models
 
-Use the contact work from 1.5 to support higher-order surfaces. Keep
+Use the contact work from 1.4.1 to support higher-order surfaces. Keep
 material energies in the physics layer and put general differentiation,
 assembly and reduction operations in [tensor](devnotes/tensor-architecture.md).
 
@@ -77,7 +80,7 @@ assembly and reduction operations in [tensor](devnotes/tensor-architecture.md).
   on the garment. Make Canvas selection, deletion and cursor movement
   respect Unicode grapheme clusters.
 
-### How to verify 1.6
+### How to verify 1.5
 
 Build on [the belted poncho](samples/cloth_belt.py). Compare seam drift,
 penetration, frame time and memory across mesh resolutions. Increase

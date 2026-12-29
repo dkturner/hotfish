@@ -189,13 +189,23 @@ BufferRegion FrameAnimation::acquireWriteBuffer(DrawContext* frame) {
 void RenderResources::updateProjection(DrawContext& frame, std::array<float, 2> offset) {
     const auto size = frame.renderTargetSize(*outputPass.renderPass);
     if (size.width > 0 && size.height > 0 && (size != lastTargetSize || offset != projectionOffset)) {
-        uniforms.proj =
-            OpenGLToVulkan *
-            glm::perspective(glm::radians(45.0f),
-                             size.width / (float)size.height, 0.1f,
-                             1000.0f);
-        uniforms.proj[2][0] -= offset[0];
-        uniforms.proj[2][1] -= offset[1];
+        const float aspect = float(size.width) / size.height;
+        glm::mat4 projection;
+        if (!lens)
+            projection = glm::perspective(glm::radians(45.f), aspect, .1f, 1000.f);
+        else if (lens->orthographic)
+            projection = glm::orthoRH_ZO(-lens->xmag, lens->xmag, -lens->ymag, lens->ymag, lens->znear, *lens->zfar);
+        else if (lens->zfar)
+            projection = glm::perspectiveRH_ZO(lens->yfov, lens->aspectRatio.value_or(aspect), lens->znear, *lens->zfar);
+        else {
+            projection = glm::infinitePerspective(lens->yfov, lens->aspectRatio.value_or(aspect), lens->znear);
+            projection[3][2] = -lens->znear; // Vulkan depth [0,1].
+        }
+        uniforms.proj = OpenGLToVulkan * projection;
+        for (int i = 0; i < 4; ++i) {
+            uniforms.proj[i][0] += offset[0] * uniforms.proj[i][3];
+            uniforms.proj[i][1] += offset[1] * uniforms.proj[i][3];
+        }
         uniforms.projInv = glm::inverse(uniforms.proj);
         lastTargetSize = size;
         projectionOffset = offset;
@@ -751,6 +761,19 @@ void RenderGraph::setViewSettings(const ViewSettings& settings) {
     current = settings;
 }
 
+void RenderGraph::setProjection(const CameraProjection* lens) {
+    if (lens) {
+        auto positive = [](float x) { return std::isfinite(x) && x > 0; };
+        if ((lens->zfar && !positive(*lens->zfar - lens->znear)) ||
+            (lens->orthographic ? (!lens->zfar || lens->znear < 0 || !positive(lens->xmag) || !positive(lens->ymag))
+                                : (!positive(lens->znear) || !positive(lens->yfov) || lens->yfov >= 3.14159265f ||
+                                   !positive(lens->aspectRatio.value_or(1.f)))))
+            throw std::invalid_argument("invalid camera projection");
+    }
+    pImpl->resources->lens = lens ? std::optional(*lens) : std::nullopt;
+    pImpl->resources->lastTargetSize = {};
+}
+
 void RenderGraph::prepareProjection(DrawContext& frame, std::array<float, 2> offset) {
     if (frame.ownerDevice() != ownerDevice())
         throw std::invalid_argument("draw context belongs to another device");
@@ -774,7 +797,7 @@ HOTFISH_PUBLIC void RenderGraph::worldRay(WindowCoordinate coord,
     glm::vec4 pixel_w = pImpl->resources->uniforms.viewInv *
                         (pImpl->resources->uniforms.projInv * ndc);
     pixel_w /= pixel_w.w;
-    glm::vec4 ndc_far = glm::vec4(ndc.x, ndc.y, 1, 1);
+    glm::vec4 ndc_far = glm::vec4(ndc.x, ndc.y, .5f, 1);
     glm::vec4 far_w = pImpl->resources->uniforms.viewInv *
                       (pImpl->resources->uniforms.projInv * ndc_far);
     far_w /= far_w.w;

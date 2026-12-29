@@ -653,6 +653,7 @@ void bindTensor(py::module_& root) {
         }, HF_DOC(hotfish::tensor::Program::record), py::arg("frame"), py::arg("inputs"), py::arg("outputs"));
 
     py::class_<Sequence>(module, "Sequence", HF_DOC(hotfish::tensor::Sequence))
+        .def_property_readonly("writable_bytes", &Sequence::writableBytes)
         .def(py::init<>())
         .def("append", [](py::object self, const Program& program, const py::sequence& inputs,
                           const py::sequence& outputs) {

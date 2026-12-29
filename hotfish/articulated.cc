@@ -641,7 +641,7 @@ Basis inertiaBasis(std::span<const RigidDefinition> bodies, bool inverse) {
 } // namespace
 
 ParticleContacts particleContacts(std::span<const RigidDefinition> bodies, const StateExpressions::Rigid& state,
-    const Expr& positions, float threshold, float radius) {
+    const Expr& positions, float threshold, float radius, const Expr* indices) {
     const auto& [origin, orientation, linear, angular] = state;
     checkRigidState(bodies.size(), origin, orientation, linear, angular);
     if (!(threshold >= 0 && radius >= 0 && std::isfinite(threshold) && std::isfinite(radius)))
@@ -653,7 +653,29 @@ ParticleContacts particleContacts(std::span<const RigidDefinition> bodies, const
                                    : shape.size() == 3 && shape[1] == batch && shape[2] == 3;
     if (positions.dtype() != DType::float32 || !validShape)
         throw std::invalid_argument("expected float32 particle positions (particles, batch, 3) or (particles, 3) for batch one");
-    const auto x = packed ? unsqueeze(positions, 1) : positions;
+    // A homogeneous sphere batch shares one expression per field, including
+    // the dense overflow branch. Avoid a dispatch per body and per field.
+    if (packed && bodies.size() > 1 && std::ranges::all_of(bodies, [](const auto& body) {
+            return std::holds_alternative<Sphere>(body.collider);
+        })) {
+        const auto radii = scalars(bodies, [](const auto& b) { return std::get<Sphere>(b.collider).radius; });
+        const auto x = indices ? gather(positions, *indices) : unsqueeze(positions, 0);
+        const auto delta = materialize(x - origin);
+        const auto query = sphereDistance(delta, radii);
+        const auto distance = materialize(query.value), normal = materialize(query.normal);
+        const auto point = materialize(x - expand(distance) * normal);
+        auto center = origin;
+        if (std::ranges::any_of(bodies, [](const auto& b) { return b.mass.center != Vec3{}; }))
+            center = origin + basis(orientation).transform(vectors(bodies, [](const auto& b) { return b.mass.center; }));
+        const auto arm = materialize(point - center);
+        const auto moving = scalars(bodies, [](const auto& b) { return b.motion != Motion::stationary; });
+        const auto velocity = expand(moving) * (linear + cross(angular, arm));
+        const auto reach = radii + radius + threshold;
+        auto mask = 1.f - less(reach*reach, dot(delta,delta));
+        if (indices) mask = mask * less(*indices, full(indices->shape(), shape.front(), DType::uint32));
+        return {distance, distance - radius, mask, normal, point, velocity, arm};
+    }
+    const auto particles = packed ? unsqueeze(positions, 1) : positions;
 
     // Keep the body transforms small. Only the surface queries expand over the particle axis.
     std::vector<Expr> distances, gaps, masks, normals, points, velocities, arms;
@@ -664,6 +686,7 @@ ParticleContacts particleContacts(std::span<const RigidDefinition> bodies, const
         const auto& body = bodies[i];
         const auto row = [i](const Expr& e) { return unsqueeze(select(e, 0, i), 0); };
         const auto frame = basis(row(orientation));
+        const auto x = indices ? gather(particles, select(*indices, 0, i)) : particles;
         const auto delta = materialize(x - row(origin));
         const auto* field = std::get_if<SDFCollider>(&body.collider);
         const auto query = [&]() -> Distance {
@@ -697,7 +720,9 @@ ParticleContacts particleContacts(std::span<const RigidDefinition> bodies, const
         append(velocities, velocity);
         append(arms, arm);
     }
-    return {concat(distances), concat(gaps), concat(masks), concat(normals), concat(points), concat(velocities), concat(arms)};
+    auto mask = concat(masks);
+    if (indices) mask = mask * less(*indices, full(indices->shape(), shape.front(), DType::uint32));
+    return {concat(distances), concat(gaps), mask, concat(normals), concat(points), concat(velocities), concat(arms)};
 }
 
 // Sweep in particle time order. Each split uses the same rigid velocities,
@@ -865,7 +890,8 @@ ParticleLoads ParticleContacts::couple(const tensor::Expr& force) const {
         auto reduced = 0.f - sum(value, 1);
         return active.shape().size() == 2 ? unsqueeze(reduced, 1) : reduced;
     };
-    return {sum(applied, 0), reaction(applied), reaction(detail::cross(arm, applied))};
+    auto particles = particleIndices ? scatter_sum(*particleIndices, applied, particleCount) : sum(applied, 0);
+    return {particles, reaction(applied), reaction(detail::cross(arm, applied))};
 }
 
 } // namespace hotfish::physics

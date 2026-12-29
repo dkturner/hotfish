@@ -14,6 +14,7 @@
 #include <hotfish/hotfish.hpp>
 
 #include "ut.hpp"
+#include "../hotfish/mipmap.hpp"
 
 namespace {
 
@@ -178,6 +179,17 @@ void testSingleChannelImageUpload(hotfish::Device& device) {
 int main() {
     using namespace boost::ut;
 
+    "odd_mipmap_footprints_and_linear_light"_test = [] {
+        std::array<uint8_t, 15> pixels{};
+        for (int i = 2; i < 15; i += 5) pixels[i] = 255;
+        uint8_t half[2], last;
+        hotfish::detail::downsample(pixels.data(), half, 5, 3, 1, false);
+        hotfish::detail::downsample(half, &last, 2, 1, 1, false);
+        expect(half[0] == 51 && half[1] == 51 && last == 51);
+        uint8_t bw[] = {0,0,0,0,255,255,255,255}, grey[4];
+        hotfish::detail::downsample(bw, grey, 2, 1, 4, true);
+        expect(grey[0] == 188 && grey[1] == 188 && grey[2] == 188 && grey[3] == 128);
+    };
     "image_format_sizes"_test = testImageFormatSizes;
     "cuda_queue_ranges"_test = testCudaQueueRanges;
 
@@ -189,5 +201,10 @@ int main() {
         return 77;
     }
     "semaphore_range_waits"_test = [&] { testSemaphoreRangeWaits(*device); };
+    "generated_mip_chain"_test = [&] {
+        std::array<char, 5*3*4> pixels{};
+        auto image = device->loadImage({hotfish::ImageFormat::RGBA32_sRGB, 5, 3, 1, 1, 0, false}, pixels.data());
+        expect(image->mipLevels() == 3u);
+    };
     "single_channel_image_upload"_test = [&] { testSingleChannelImageUpload(*device); };
 }

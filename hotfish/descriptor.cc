@@ -537,6 +537,7 @@ private:
             .maxAnisotropy = device->features.samplerAnisotropy ?
                 device->vkDeviceProperties()->limits.maxSamplerAnisotropy : 1.0f,
             .compareOp = VK_COMPARE_OP_ALWAYS,
+            .maxLod = float(image.levelCount() - 1),
             .borderColor = VK_BORDER_COLOR_INT_OPAQUE_BLACK,
         };
         bindings.textures.push_back({binding, viewInfo, samplerInfo});

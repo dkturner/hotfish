@@ -123,6 +123,22 @@ struct SampledRig {
 
 } // namespace
 
+linalg::Mat4f ImportedCamera::view(const AnimationClip* clip, double time) const {
+    if (!std::isfinite(time)) throw std::invalid_argument("non-finite camera time");
+    AnimationSamples samples;
+    if (clip)
+        for (const auto& track : clip->data->tracks)
+            if (std::ranges::find(path, track.target) != path.end())
+                samples.emplace(track.target, track.sample(time));
+    // Node transforms are Z-up. The camera's optical axes are still glTF -Z and +Y.
+    const auto world = samplePath(path, samples);
+    const glm::vec3 eye(world[3]), forward(world[1]), up(world[2]);
+    if (!(glm::length(glm::cross(forward, up)) > 0))
+        throw std::invalid_argument("singular camera transform");
+    const auto view = glm::lookAt(eye, eye + forward, up);
+    return helpers::cons<linalg::Mat4f>(view);
+}
+
 struct AnimationPlayer::Impl {
     struct Target {
         DrawableImpl* drawable;

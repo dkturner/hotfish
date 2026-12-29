@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include <array>
+#include <chrono>
+#include <thread>
 #include <iostream>
 #include <memory>
 #include <stdexcept>
@@ -114,5 +116,33 @@ int main() {
     }
     "resource_group_retirement"_test = [&] {
         testGroupRetirement(*window);
+    };
+    "resize_restore_close_in_flight"_test = [&] {
+        using namespace std::chrono_literals;
+        auto draw = [&] {
+            window->pollEvents();
+            hotfish::DrawScope frame(window.get());
+            return frame->framebufferSize();
+        };
+        auto original = draw();
+        for (int width : {240, 336, 384}) {
+            window->resize(width, 208);
+            draw();
+        }
+        window->minimize();
+        for (int i = 0; i < 10; ++i) {
+            window->pollEvents();
+            std::this_thread::sleep_for(10ms);
+        }
+        window->restore();
+        const auto deadline = std::chrono::steady_clock::now() + 3s;
+        hotfish::Size2D size{};
+        do {
+            size = draw();
+        } while (size == original && std::chrono::steady_clock::now() < deadline);
+        expect(size != original && size.width > 0 && size.height > 0);
+        expect(throws<std::invalid_argument>([&] { window->resize(0, 1); }));
+        window->close();
+        expect(window->shouldClose());
     };
 }

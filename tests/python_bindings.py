@@ -791,7 +791,7 @@ class PythonBindings(unittest.TestCase):
                 canvas.parse_xml("<canvas>" + xml + "</canvas>")
 
     def test_canvas_list_binding_scopes(self):
-        ui = canvas.parse_xml("""<canvas><rectangle list-binding="${people}">
+        ui = canvas.parse_xml("""<canvas><rectangle list-binding="${people}" record-key="${id}">
             <input value="${name}"/>
             <text><span color="red" list-binding="${teams}">${name}</span></text>
             <plot data="${scores}">
@@ -801,10 +801,11 @@ class PythonBindings(unittest.TestCase):
             </plot>
         </rectangle><text>${name}</text></canvas>""")
         self.assertEqual(ui.children[0].list_binding, "people")
+        self.assertEqual(ui.children[0].record_key, "id")
         ui.children[0].list_binding = "staff"
         requirements = {item.path: item.writable for item in ui.binding_requirements()}
         self.assertEqual(set(requirements), {
-            "staff", "staff[].name", "staff[].teams", "staff[].teams[].name", "staff[].scores",
+            "staff", "staff[].id", "staff[].name", "staff[].teams", "staff[].teams[].name", "staff[].scores",
             "staff[].axes", "staff[].axes[].position", "staff[].axes[].format",
             "staff[].scores[].x", "staff[].scores[].y", "staff[].bars", "staff[].bars[].amount",
             "staff[].bars[].category", "staff[].bars[].name", "name",
@@ -2764,6 +2765,52 @@ void main() { output_data.values[gl_GlobalInvocationID.x] = data.value; }
                 self.assertAlmostEqual(distance, result, delta=2e-7)
             self.assertEqual(struct.unpack_from("=f", anchor.view.buffer.get_data())[0], reference)
 
+    def test_sparse_particle_loads(self):
+        device = self._compute_device()
+        model = physics.Model()
+        model.add_rigid(physics.Sphere(.2), mass=1)
+        model.add_rigid(physics.Box((.4,)*3), mass=2, position=(1,0,0))
+        points = physics.Particles(device, [(0,.2,0), (1,.2,.02), (0,.204,.02), (2,0,0)],
+                                   velocities=[(.1,.2,.3)]*3 + [(-10,0,0)], radius=.01, mass=.01)
+        def evaluate(capacity):
+            graph = tensor.StreamGraph(device)
+            centers = tensor.Tensor(device, (2,1,3))
+            centers.view.buffer.set_data(0, array("f", [0,0,0,1,0,0]))
+            state = model.initial_state()._replace(origin=graph.input(centers))
+
+            def law(h, speed):
+                return (100*tensor.maximum(.01-h.gap, 0))[:, :, None]*h.normal - speed
+
+            if capacity:
+                query = physics.ParticleRigidQuery(graph, points, model, state, .01, capacity=capacity, dt=.1)
+                ids, hit, overflow = query.read()
+                self.assertEqual(tuple(ids.shape), (2, capacity))
+                loads = query.couple(law, points.velocities)
+                stats = tensor.Tensor(device, (2,), dtype=hotfish.uint32, host_visible=True)
+                graph.output(graph.input(query.counts), stats)
+            else:
+                hit = model.particle_contacts(state, graph.input(points.positions), .01, radius=.01)
+                loads = hit.couple(law(hit, graph.input(points.velocities)))
+            outputs, seeds = [], []
+            for field in loads:
+                dest, seed = (tensor.Tensor(device, field.shape, host_visible=True) for _ in range(2))
+                seed.view.buffer.set_data(0, array("f", (sin(i+1) for i in range(seed.view.byte_size//4))))
+                graph.output(field, dest)
+                outputs.append(dest)
+                seeds.append(seed)
+            inputs = [points.positions, points.velocities, centers]
+            grads = [tensor.Tensor(device, t.view.shape, host_visible=True) for t in inputs]
+            graph.compile_vjp(outputs, inputs, seeds, grads, checkpoint_interval=2).run(device)
+            if capacity:
+                # Includes the last particle's swept crossing, inactive at t=0.
+                self.assertEqual(struct.unpack("=2I", stats.view.buffer.get_data()), (2,2))
+            return [x for t in outputs + grads for x in memoryview(t.view.buffer.get_data()).cast("f")]
+
+        dense = evaluate(None)
+        for capacity in (3, 1):  # Padded cache and forced overflow.
+            for a, b in zip(evaluate(capacity), dense, strict=True):
+                self.assertAlmostEqual(a, b, delta=2e-5)
+
     def test_particle_rigid_reaction(self):
         device = self._compute_device()
         model = physics.Model(gravity=(0, 0, 0))
@@ -2863,6 +2910,60 @@ void main() { output_data.values[gl_GlobalInvocationID.x] = data.value; }
             self.assertAlmostEqual(struct.unpack("=3f", speed.view.buffer.get_data())[2], -.55, places=5)
             self.assertAlmostEqual(struct.unpack("=3f", particles.velocities.view.buffer.get_data())[2], -.45, places=5)
             coupled.reset()
+
+    def test_bowl_particle_density(self):
+        with patch.object(sys, "path", [str(ASSETS), *sys.path]):
+            from sph_bowl import Water
+
+        base = Water()
+        self.assertEqual((len(base.positions()), base.substeps, base.grid), (3461, 8, 65))
+        for factor in (1.5, 2, 8):
+            water = Water(factor)
+            self.assertAlmostEqual(water.mass*factor, base.mass)
+            self.assertAlmostEqual(water.h/water.spacing, 2.)
+            self.assertAlmostEqual(water.substeps*water.dt, 1/60)
+            self.assertLessEqual(water.dt/water.spacing, base.dt/base.spacing)
+            self.assertGreater(water.grid, base.grid)
+            # Smaller particles fit a little closer to the glass.
+            self.assertAlmostEqual(len(water.positions())/(3461*factor), 1., delta=.08)
+        for invalid in (0, -1, 9, float("nan"), float("inf")):
+            with self.assertRaises(ValueError):
+                Water(invalid)
+
+    def test_bowl_projection_matches_particle_solver(self):
+        with patch.object(sys, "path", [str(ASSETS), *sys.path]):
+            import sph_bowl as bowl
+
+        device = self._compute_device()
+        water = bowl.Water()
+        mass = 2*water.mass
+        model = physics.Model()
+        for x in (0., .22):
+            model.add_rigid(physics.Sphere(bowl.BALL_RADIUS), mass=mass, position=(x, 0, 0))
+        # Two simultaneous impacts, one separating contact and one particle
+        # pushed into the second ball by the first. Exercise a second lane pass.
+        points = [(0., .10, 0.), (0., -.10, 0.), (.10, 0., 0.)] + [(0., 0., 1.)]*125 + [(0., 0., .10)]
+        velocities = [(0., -1., 0.), (0., -2., 0.), (-1., 0., 0.)] + [(0., 0., 0.)]*125 + [(0., 0., -2.)]
+        fluid = physics.Particles(device, points, mass=water.mass, radius=.5*water.spacing,
+                                  velocities=velocities, host_visible=True)
+        system = physics.ParticleCoupling(fluid, model)
+        system.rigid.view.buffer.set_data(7*4, array("f", [.25, 0, 0, 0, 0, 1]))
+        graph = tensor.StreamGraph(device)
+        response = model.resolve_particles(system.state(graph), graph.input(fluid.positions),
+                                           graph.input(fluid.velocities), water.dt, mass=fluid.mass, radius=fluid.radius)
+        loads = tensor.Tensor(device, (1, 2, 6), host_visible=True)
+        loads.view.buffer.set_data(0, array("f", [1])*12)
+        reference = tensor.concat([response.forces, response.torques], axis=2) + 1.
+        outputs = (response.positions, response.velocities, reference)
+        expected = [tensor.Tensor(device, e.shape, host_visible=True) for e in outputs]
+        for expr, dest in zip(outputs, expected):
+            graph.output(expr, dest)
+        graph.stage(bowl.project_balls(graph, fluid, system.rigid, loads, mass, water.dt))
+        graph.compile().run(device)
+        for actual, target in zip((fluid.positions, fluid.velocities, loads), expected):
+            got, want = [memoryview(t.view.buffer.get_data()).cast("f") for t in (actual, target)]
+            for a, b in zip(got, want, strict=True):
+                self.assertAlmostEqual(a, b, places=5)
 
     def test_world_graph_loads(self):
         device = self._compute_device()
@@ -3669,6 +3770,40 @@ void main() { output_data.values[gl_GlobalInvocationID.x] = data.value; }
                     self.assertAlmostEqual(heights[vertex] - points[vertex][2],
                                            0.45 * (separation - 2e-6), places=6)
 
+    def test_odd_srgb_mips(self):
+        device = self._graphics_compute_device()
+        holder = device.add_resource_group()
+        # A single white column at the right edge of an odd-sized black image.
+        data = b"P6\n5 3\n255\n" + (bytes(12) + bytes([255])*3)*3
+        texture = holder.load_image(data)
+        self.assertEqual(texture.mip_levels, 3)
+        output = holder.allocate_image(3, 1, format=direct.ImageFormat.RGBA_FLOAT32)
+        pixels = tensor.Tensor(device, (1, 3, 4), host_visible=True)
+        descriptors = holder.add_descriptor_set()
+        descriptors.add_texture(texture)
+        textures = descriptors.create()
+        shader = """#version 450
+layout(set=0, binding=0) uniform sampler2D image;
+layout(location=0) out vec4 result;
+void main() {
+    int x = int(gl_FragCoord.x);
+    result = x < 2 ? texelFetch(image, ivec2(x,0), 1) : textureLod(image, vec2(.5), 2.);
+}
+"""
+        vertex = direct.Shader.compile(FULLSCREEN_VERTEX, direct.ShaderType.VERTEX)
+        pipeline = fullscreen_pipeline(holder, holder.add_render_pass(output).add_subpass(), vertex, shader, textures)
+        with direct.DrawScope(device) as frame:
+            frame.pipeline(pipeline)
+            frame.descriptor_set(0, textures)
+            frame.draw_vertices(3)
+            tensor.copy_from_image(frame, output, pixels.view)
+        device.wait_idle()
+        colors = struct.iter_unpack("=4f", pixels.view.buffer.get_data())
+        for rgba, expected in zip(colors, (0., .4, .2), strict=True):
+            for channel in rgba[:3]:
+                self.assertAlmostEqual(channel, expected, delta=.006)
+            self.assertEqual(rgba[3], 1.)
+
     def test_gltf_animation_poses(self):
         # Keys in glTF's Y-up basis come back in hotfish's Z-up basis: (x, y, z) -> (x, -z, y),
         # scale (x, y, z) -> (x, z, y), and rotations about +Y become rotations about +Z.
@@ -3754,7 +3889,12 @@ void main() { output_data.values[gl_GlobalInvocationID.x] = data.value; }
             another = scene.load_gltf(path)
 
             # Use the same geometry and animation data in an ordinary unskinned asset.
-            document["scenes"] = [dict(nodes=[2])]
+            document["scenes"] = [dict(nodes=[2, 4, 6])]
+            document["cameras"] = [dict(type="perspective", perspective=dict(yfov=.8, znear=.1)),
+                                   dict(type="orthographic", orthographic=dict(xmag=2, ymag=2, znear=0, zfar=20))]
+            document["nodes"].extend([dict(children=[5]), dict(name="Lens", translation=[.5,.4,4], camera=0),
+                                      dict(name="Plan", camera=1)])
+            document["animations"][1]["channels"].append(dict(sampler=0, target=dict(node=4, path="translation")))
             document["nodes"][2].pop("skin")
             document.pop("skins")
             document["animations"] = document["animations"][1:]
@@ -3857,7 +3997,14 @@ void main() { output_data.values[gl_GlobalInvocationID.x] = data.value; }
         material = unskinned.add_technique(shader).create_material()
         painted = unskinned.add_apply().set(material).then(mesh_node)
         mesh_graph, drawable = unskinned.create_drawables(holder, [painted], holder.add_render_pass(image))
-        mesh_graph.camera((1, -4, 0.4), (1, 0, 0.4), (0, 0, 1))
+        lens = mesh_node.find("Lens").camera
+        plan = mesh_node.find("Plan").camera
+        self.assertTrue(plan.orthographic)
+        self.assertEqual((plan.xmag, plan.ymag, plan.zfar), (2, 2, 20))
+        self.assertIsNone(lens.zfar)
+        self.assertAlmostEqual(lens.yfov, .8)
+        motion = unskinned.animations.find("Mesh")
+        close(lens.view(motion, .5)[3], [-1, -.4, -4, 1])
         with self.assertRaisesRegex(ValueError, "another scene"):
             mesh_graph.bind_animation(clip)
         mesh_player = mesh_graph.bind_animation(unskinned.animations.find("Mesh"))
@@ -3876,6 +4023,14 @@ void main() { output_data.values[gl_GlobalInvocationID.x] = data.value; }
             self.assertTrue(columns)
             return sum(columns) / len(columns)
 
+        for camera in (lens, plan):
+            mesh_graph.set_projection(camera)
+            mesh_graph.camera(lens.view(motion, 0))
+            start = visible_center(0)
+            mesh_graph.camera(lens.view(motion, 1))
+            self.assertAlmostEqual(visible_center(1), start)
+        mesh_graph.set_projection()
+        mesh_graph.camera((1, -4, 0.4), (1, 0, 0.4), (0, 0, 1))
         self.assertLess(visible_center(-1) + 3, visible_center(1))
 
     def test_blender_animation_clips(self):

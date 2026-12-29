@@ -25,6 +25,7 @@ namespace hotfish::physics {
 HOTFISH_PUBLIC ComputePipeline* surfaceSdfPipeline(ResourceGroup& resources);
 
 /// Build and cache point neighbourhoods for tensor interaction laws.
+HOTFISH_PUBLIC ComputePipeline* candidatePipeline(ResourceGroup& resources);
 HOTFISH_PUBLIC ComputePipeline* particlePipeline(ResourceGroup& resources);
 
 /// Refittable surface queries with nine bindings and an 80-byte step.
@@ -207,9 +208,12 @@ struct ParticleResponse {
     tensor::Expr positions, velocities, forces, torques;
 };
 
-/// Dense (bodies, particles[, batch]) proximity queries. Vector fields have a trailing XYZ axis.
+/// Body-major proximity queries. Compact rows map slots back to particles via particleIndices.
+/// Vector fields have a trailing XYZ axis.
 struct ParticleContacts {
     tensor::Expr distance, gap, active, normal, point, velocity, arm;
+    std::optional<tensor::Expr> particleIndices;
+    uint32_t particleCount = 0;
 
     /// Mask a force on each particle from each body and reduce both sides of the interaction.
     HOTFISH_PUBLIC ParticleLoads couple(const tensor::Expr& force) const;
@@ -264,6 +268,11 @@ public:
     /// particle surface, including any SDF margin. Unbatched particles require a single environment.
     HOTFISH_PUBLIC ParticleContacts particleContacts(const StateExpressions& state, const tensor::Expr& positions,
         float threshold = 0, float radius = 0) const;
+    /// Bounding sphere (local mass centre, radius) for each rigid collider. Planes have negative radius.
+    HOTFISH_PUBLIC std::vector<std::array<float, 4>> particleBounds() const;
+    /// Evaluate a packed particle list per body. Entries past the particle count are padding.
+    HOTFISH_PUBLIC ParticleContacts indexedParticleContacts(const StateExpressions& state, const tensor::Expr& positions,
+        const tensor::Expr& indices, float threshold = 0, float radius = 0) const;
     /// External forces and torques use (bodies, batch, 3), in world axes about the centre of mass.
     /// Build one functional rigid or coupled step using named fields.
     HOTFISH_PUBLIC StateExpressions stepState(const StateExpressions& state,

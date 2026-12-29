@@ -448,6 +448,7 @@ void bindCanvas(py::module_& root) {
         .def_readwrite("position", &Node::position, HF_DOC(hotfish::canvas::Node::position))
         .def_readwrite("size", &Node::size, HF_DOC(hotfish::canvas::Node::size))
         .def_readwrite("attribute_bindings", &Node::attributeBindings, HF_DOC(hotfish::canvas::Node::attributeBindings))
+        .def_readwrite("record_key", &Node::recordKey)
         .def_readwrite("list_binding", &Node::listBinding, HF_DOC(hotfish::canvas::Node::listBinding))
         .def_readwrite("classes", &Node::classes, HF_DOC(hotfish::canvas::Node::classes))
         .def_readwrite("style", &Node::style, HF_DOC(hotfish::canvas::Node::style))

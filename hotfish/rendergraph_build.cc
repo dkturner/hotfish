@@ -631,7 +631,7 @@ struct RenderGraphBuilder::impl {
             } else {
                 const ImageReader decoded(img.data, img.size);
                 const ImageDescriptor info{ImageFormat::RGBA32, uint32_t(decoded.width), uint32_t(decoded.height),
-                                           1, 1, 1, false};
+                                           1, 1, 0, false};
                 g->images.push_back(g->rg->loadImage(info, decoded.pixels));
             }
         }

@@ -217,6 +217,7 @@ public:
     /// XML value templates for attributes resolved separately for each instance.
     std::map<std::string, std::string, std::less<>> attributeBindings;
     std::filesystem::path assetDirectory; ///< Base directory for bound XML asset paths.
+    std::string recordKey; ///< Optional item-relative path to a unique, stable key within the list.
     std::string listBinding; ///< Repeat this subtree for each item at this binding path (except the root).
     std::vector<std::string> classes;   ///< Stylesheet classes, with optional `${path}` text bindings.
     Style style;                        ///< Inline style for the element.

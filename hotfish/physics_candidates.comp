@@ -1,0 +1,50 @@
+#version 450
+// Copyright (c) 2026 David Turner
+// SPDX-License-Identifier: Apache-2.0
+#extension GL_GOOGLE_include_directive : require
+#include "quaternion.glsl"
+
+layout(local_size_x=64) in;
+layout(push_constant) uniform Query {
+    uint reset, count, bodies, capacity;
+    float padding, dt;
+};
+layout(std430,binding=0) readonly buffer Points { float x[]; };
+layout(std430,binding=1) readonly buffer Velocities { float v[]; };
+layout(std430,binding=2) readonly buffer State { float state[]; };
+layout(std430,binding=3) readonly buffer Bounds { vec4 shape[]; };
+layout(std430,binding=4) buffer Candidates { uint ids[]; };
+layout(std430,binding=5) buffer Lengths { uint lengths[]; };
+layout(std430,binding=6) buffer Flags { uint overflow; };
+
+void main() {
+    uint i = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y*gl_NumWorkGroups.x*64;
+    if (reset != 0) {
+        if (i == 0) overflow = 0;
+        if (i < bodies) lengths[i] = 0;
+        if (i < bodies*capacity) ids[i] = count;
+        return;
+    }
+    if (i >= count) return;
+    vec3 p = vec3(x[3*i],x[3*i+1],x[3*i+2]);
+    vec3 velocity = vec3(v[3*i],v[3*i+1],v[3*i+2]);
+    for (uint b = 0; b < bodies; ++b) {
+        uint s = 13*b;
+        vec4 q = vec4(state[s+3],state[s+4],state[s+5],state[s+6]);
+        vec3 center = vec3(state[s],state[s+1],state[s+2])+rotate(q,shape[b].xyz);
+        vec3 relative = p-center;
+        // The sphere about the mass centre contains every rotated pose.
+        vec3 closest = relative;
+        float r = shape[b].w+padding+2e-6*(1+length(center)+length(p));
+        if (dt > 0) {
+            vec3 travel = dt*(velocity-vec3(state[s+7],state[s+8],state[s+9]));
+            float t = clamp(-dot(relative,travel)/max(dot(travel,travel),1e-30),0,1);
+            closest += t*travel;
+            r += 2e-6*length(travel);
+        }
+        if (shape[b].w >= 0 && dot(closest,closest) > r*r) continue;
+        uint offset = atomicAdd(lengths[b],1);
+        if (offset < capacity) ids[b*capacity+offset] = i;
+        else atomicOr(overflow,1);
+    }
+}

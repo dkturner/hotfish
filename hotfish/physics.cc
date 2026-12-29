@@ -34,6 +34,8 @@ extern uint8_t physics_pairs_backward_comp_spv_data[];
 extern unsigned physics_pairs_backward_comp_spv_size;
 extern uint8_t physics_pairs_comp_spv_data[];
 extern unsigned physics_pairs_comp_spv_size;
+extern uint8_t physics_candidates_comp_spv_data[];
+extern unsigned physics_candidates_comp_spv_size;
 extern uint8_t physics_particles_comp_spv_data[];
 extern unsigned physics_particles_comp_spv_size;
 extern uint8_t physics_proximity_comp_spv_data[];
@@ -54,6 +56,10 @@ namespace hotfish::physics {
 
 ComputePipeline* surfaceSdfPipeline(ResourceGroup& resources) {
     return resources.addComputePipeline(Shader(physics_surface_sdf_comp_spv_data, physics_surface_sdf_comp_spv_size), 9, 64);
+}
+
+ComputePipeline* candidatePipeline(ResourceGroup& resources) {
+    return resources.addComputePipeline(Shader(physics_candidates_comp_spv_data, physics_candidates_comp_spv_size), 7, 24);
 }
 
 ComputePipeline* particlePipeline(ResourceGroup& resources) {
@@ -799,6 +805,39 @@ ParticleContacts Model::particleContacts(const StateExpressions& state, const te
     float threshold, float radius) const {
     if (!state.rigid) throw std::invalid_argument("particle contacts require rigid bodies");
     return detail::particleContacts(impl->rigid, *state.rigid, positions, threshold, radius);
+}
+
+std::vector<std::array<float, 4>> Model::particleBounds() const {
+    std::vector<std::array<float, 4>> result;
+    for (const auto& body : impl->rigid) {
+        const auto center = asGlm(body.mass.center);
+        float radius = -1;
+        if (auto sphere = std::get_if<Sphere>(&body.collider))
+            radius = sphere->radius + glm::length(center);
+        if (auto box = std::get_if<Box>(&body.collider))
+            radius = glm::length(.5f * asGlm(box->size) + glm::abs(center));
+        if (auto sdf = std::get_if<SDFCollider>(&body.collider)) {
+            const auto& field = sdf->field();
+            const auto p = field.origin();
+            const auto [nx, ny, nz] = field.size();
+            const auto lo = glm::vec3(p.x,p.y,p.z) - center;
+            const auto hi = lo + field.voxelSize()*glm::vec3(nx-1,ny-1,nz-1);
+            radius = glm::length(glm::max(glm::abs(lo),glm::abs(hi))) + sdf->margin();
+        }
+        result.push_back({center.x,center.y,center.z,radius});
+    }
+    return result;
+}
+
+ParticleContacts Model::indexedParticleContacts(const StateExpressions& state, const tensor::Expr& positions,
+    const tensor::Expr& indices, float threshold, float radius) const {
+    if (!state.rigid || positions.shape().size() != 2 || indices.shape().size() != 2 ||
+        indices.shape()[0] != impl->rigid.size() || indices.dtype() != DType::uint32)
+        throw std::invalid_argument("expected packed positions and uint32 (bodies, capacity) indices");
+    auto contacts = detail::particleContacts(impl->rigid, *state.rigid, positions, threshold, radius, &indices);
+    contacts.particleIndices = indices;
+    contacts.particleCount = positions.shape().front();
+    return contacts;
 }
 
 std::array<tensor::Expr, 4> Model::rigidStep(const tensor::Expr& positions, const tensor::Expr& orientations,

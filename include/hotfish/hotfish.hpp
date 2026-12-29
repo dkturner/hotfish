@@ -194,7 +194,7 @@ struct ImageDescriptor {
     uint32_t height;        ///< @brief Height
     uint32_t depth;         ///< @brief Depth
     uint32_t arrayLayers;   ///< @brief Number of array layers
-    uint32_t mipLevels;     ///< @brief Number of mip levels
+    uint32_t mipLevels;     ///< Number of levels generated from the base image. Zero requests the full chain for byte textures.
     bool cubemap;           ///< @brief `true` if the image is a cubemap
 };
 
@@ -671,11 +671,13 @@ public:
 /// Handle to an image accessible to the GPU.
 class Image : public Resource {
 public:
+    uint32_t mipLevels() const { return mipLevelCount; } ///< Number of sampled mip levels.
     int width() const { return imgWidth; }        ///< Get the width in pixels
     int height() const { return imgHeight; }      ///< Get the height in pixels
     int depth() const { return imgDepth; }        ///< Get the depth in pixels
 
 protected:
+    uint32_t mipLevelCount = 1;
     int imgWidth;    ///< image width
     int imgHeight;   ///< image height
     int imgDepth;    ///< image depth
@@ -1485,6 +1487,12 @@ class Window : public Device {
     virtual int maxMultisampleLevel() = 0;
     /// Get the number of images in the presentation swapchain.
     virtual int swapchainSize() = 0;
+    /// Request a new window content size in screen coordinates on the main thread.
+    HOTFISH_PUBLIC void resize(int width, int height);
+    /// Request minimization. The window manager may ignore this request.
+    HOTFISH_PUBLIC void minimize();
+    /// Restore an iconified window where supported by the window manager.
+    HOTFISH_PUBLIC void restore();
     /// Get the dimensions of the window content area.
     virtual Size2D windowSize() = 0;
     /// Get the CUDA interop interface associated with this window.

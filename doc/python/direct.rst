@@ -18,6 +18,18 @@ work inside `with direct.DrawScope(window) as frame:`. Leave the scope to
 submit and present the frame. Call `wait_idle()` before releasing resources
 that the GPU may still be using.
 
+Request a new content size with ``window.resize(width, height)``.
+``window.minimize()`` and ``window.restore()`` send requests to the window
+manager. On Wayland the compositor controls restoration. Read the current
+drawing extent from ``frame.framebuffer_size()`` during resizing.
+
+Decoded sampled images get a full mip chain on upload. Read its size
+with ``image.mip_levels``. Downsampling weights partial pixels at odd edges,
+averages sRGB components in linear light and keeps alpha linear. Render
+targets use one level. For C++ raw R8, RGBA32 and BGRA32 uploads, including
+their sRGB variants, set ``ImageDescriptor::mipLevels`` to zero for a full
+chain or specify a positive level count. Supply only the base pixels.
+
 Call ``window.set_icon("app.png")`` on the main thread to set the window icon
 on Windows and X11 or the application's Dock icon on macOS. Call
 ``window.set_icon()`` to restore the default. Both calls return ``True`` on

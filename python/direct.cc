@@ -487,6 +487,9 @@ void bindDirect(py::module_& root) {
         .def("max_multisample_level", &Window::maxMultisampleLevel, HF_DOC(hotfish::Window::maxMultisampleLevel))
         .def("swapchain_size", &Window::swapchainSize, HF_DOC(hotfish::Window::swapchainSize))
         .def("frame_slot_count", &Window::frameSlotCount, HF_DOC(hotfish::Window::frameSlotCount))
+        .def("resize", &Window::resize, py::arg("width"), py::arg("height"))
+        .def("minimize", &Window::minimize)
+        .def("restore", &Window::restore)
         .def("window_size", &Window::windowSize, HF_DOC(hotfish::Window::windowSize))
         .def_property_readonly("size", &Window::windowSize, HF_DOC(hotfish::Window::windowSize))
         .def("mouse_position", &Window::mousePosition, HF_DOC(hotfish::Window::mousePosition))
@@ -648,7 +651,8 @@ void bindDirect(py::module_& root) {
             set.setOffset(&frame.get(), binding, offset);
         },
              HF_DOC(hotfish::DescriptorSet::setOffset), py::arg("drawing_context"), py::arg("binding"), py::arg("offset"));
-    image.def_property_readonly("width", &Image::width, HF_DOC(hotfish::Image::width))
+    image.def_property_readonly("mip_levels", &Image::mipLevels)
+        .def_property_readonly("width", &Image::width, HF_DOC(hotfish::Image::width))
         .def_property_readonly("height", &Image::height, HF_DOC(hotfish::Image::height))
         .def_property_readonly("depth", &Image::depth, HF_DOC(hotfish::Image::depth));
     buffer

@@ -279,9 +279,12 @@ and does not split the substep at impact. With `contact_report=True`,
 from 0 to 1 for swept contacts in the last substep. Other contacts
 report `None`.
 
-The sweep approximates rotating paths by chords. It uses up to 96
-advances per segment and falls back to an endpoint test if convergence
-fails. Use positive SDF padding larger than the incoming sphere radius
+The sweep follows the predicted angular displacement, including full turns,
+for both rigid probes and moving deformable vertices. It splits the path
+in the target frame into up to 256 chords per substep. The subdivision
+targets a maximum chord error of 0.1 mm. The error bound grows when the
+cap is reached. Each chord uses up to 96 conservative advances. The solver
+also tests the final pose when no crossing is found. Use positive SDF padding larger than the incoming sphere radius
 plus the pair margin. Narrow features between probes, grazing contacts
 and fast rotation can still require smaller substeps. Functional steps use discrete tests. See
 `Deformable contact`_ for swept surface queries.
@@ -950,6 +953,43 @@ within a fixed active set. Threshold crossings, feature changes and SDF
 cell boundaries can change the derivative. Use the active mask explicitly
 for other sums such as the boundary contribution to SPH density.
 
+Sparse particle loads
+~~~~~~~~~~~~~~~~~~~~~
+
+For a packed particle set and one rigid environment, use
+``physics.ParticleRigidQuery`` to test swept bounding spheres on the GPU.
+The sphere around each mass centre encloses every orientation. The
+relative segment uses the current particle and rigid linear velocities
+over ``dt`` seconds. Planes always qualify. The threshold expands the
+candidate search and the current-pose active mask. A future crossing
+alone does not apply a force.
+
+.. code-block:: python
+
+   query = physics.ParticleRigidQuery(graph, particles, model, state,
+                                      threshold=.01, capacity=256, dt=1/480)
+   def pressure(hit):
+       strength = 100 * tensor.maximum(.01 - hit.gap, 0)
+       return strength[:, :, None] * hit.normal
+
+   loads = query.couple(pressure)
+   ids, hit, overflow = query.read()
+
+Each row of ``ids`` holds up to ``capacity`` particle indices for one body
+in model order. Padding uses the particle count and has zero activity.
+``query.counts`` stores the full row counts. The seven geometry fields
+have the same meanings as in dense queries. The raw rows can be incomplete
+on overflow. Both ``query.couple(law, *fields)`` and
+``query.sum(law, *fields)`` automatically rerun dense reductions on overflow.
+The latter returns one scalar per particle. Additional float32 particle
+tensors are gathered for the law. For direct output, pass three distinct
+destination tensors to ``couple`` as ``out=(particles_out, forces, torques)``.
+
+Keep the input state fixed while recording these reductions. Reverse mode
+retains the forward indices and overflow decision through checkpoint replay.
+It differentiates geometry and the force law at fixed membership. The dense
+fallback reserves temporary storage even when inactive.
+
 Particle response and coupled stepping
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
@@ -1027,7 +1067,21 @@ water proximity queries, particle collision response and direct rigid
 contact with the duck. All decorative meshes follow the same pose.
 To capture a frame without a window, run
 `python samples/sph_bowl.py --duck --headless --frames 120 --output duck.ppm`.
-Omit `--output` to time just the solver.
+Omit `--output` to time just the solver. Use ``--balls 16`` instead of
+``--duck`` to drop 16 floating spheres. The ball count ranges from 1 to 32.
+The sample uses sparse pressure and density queries for the balls and dense
+queries for the enclosing glass and duck. After projecting particles against
+the glass, one GPU workgroup per ball resolves impacts in order and adds the
+opposite impulse to the ball's load. This shortcut assumes centred spheres
+and frictionless impacts. The water still applies viscous drag and torque.
+
+Use ``--density`` to multiply the number of particles per unit volume in
+any bowl mode. For example, ``python samples/sph_bowl.py --balls 16 --density 2``
+starts with 7,124 water particles. The default of 1 starts with 3,461.
+The factor can be fractional and ranges from 1 to 8. At 8, particle spacing
+halves along each axis. Each particle carries one eighth of the original mass,
+so the water keeps its rest density. Higher settings also use a finer rendering
+grid and more physics steps per frame.
 
 Differentiating particle interactions
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

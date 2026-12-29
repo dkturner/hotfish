@@ -238,6 +238,52 @@ class SoftBodies(unittest.TestCase):
         world.step(.01)
         self.assertTrue(any(abs(h.impact_fraction-.47) < 1e-4 for h in world.contact_report()))
 
+    def test_rotating_wall(self):
+        # A full turn has identical endpoint poses. Both spheres meet the
+        # moving slab simultaneously, well before the end of the step.
+        from math import pi
+        model = physics.Model(gravity=(0,0,0))
+        blade = model.add_kinematic(physics.Box((1,.004,.2)))
+        for z in (-.04, .04):
+            model.add_rigid(physics.Sphere(.015), mass=1, position=(0,.3,z))
+
+        def first(steps):
+            world = model.compile(device, physics.AVBD(continuous=True), contact_report=True)
+            for i in range(steps):
+                angle = pi*(i+1)/steps
+                world.set_kinematic_pose(blade, physics.Pose((0,0,0), (0,0,sin(angle),cos(angle))),
+                                         angular_velocity=(0,0,200*pi))
+                world.step(.01/steps)
+                impacts = [h.impact_fraction for h in world.contact_report() if h.impact_fraction is not None]
+                if impacts:
+                    self.assertEqual(len(impacts), 2)
+                    self.assertAlmostEqual(*impacts, places=5)
+                    return (i+impacts[0])/steps
+            self.fail("missed rotating slab")
+
+        self.assertAlmostEqual(first(1), first(128), delta=.0001)
+
+    def test_moving_vertices_against_thin_wall(self):
+        model = physics.Model(gravity=(0,0,0))
+        model.add_static(physics.Box((1,1,.002)))
+        body = model.add_shell(geom.TriangleMesh([(-.01,-.01,.05),(.01,-.01,.05),(0,.01,.05)], [(0,1,2)]))
+        world = model.compile(device, physics.AVBD(continuous=True), contact_report=True)
+
+        def first(steps):
+            world.reset()
+            world.set_vertex_velocities(body, [(1,0,-10)]*3)
+            for i in range(steps):
+                world.step(.01/steps)
+                hits = world.contact_report()
+                if hits:
+                    self.assertEqual(len(hits), 3)
+                    self.assertGreater(min(p[2] for p in read(world.positions(body))), 0)
+                    return [(i+hit.impact_fraction)/steps for hit in hits]
+            self.fail("missed moving vertices")
+
+        for coarse, fine in zip(first(1), first(128), strict=True):
+            self.assertAlmostEqual(coarse, fine, places=4)
+
     def test_thin_rigid(self):
         model = physics.Model(gravity=(0,0,-1000))
         model.add_static(physics.Box((1,1,.002)))

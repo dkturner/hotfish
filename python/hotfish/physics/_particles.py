@@ -368,3 +368,130 @@ class _PairScan:
         sequence = tensor.Sequence()
         sequence.append_if(self.collider._flags.view, full.compile())
         return sequence
+
+
+class ParticleRigidQuery:
+    """Swept candidates and exact force reductions for one packed particle set.
+
+    The query stores one row per rigid body. Positions, velocities and the
+    rigid state must remain unchanged until all its reductions are recorded.
+    Sweeps expand the broad phase only. Geometry is at the current pose.
+    """
+
+    def __init__(self, graph, particles, model, state, threshold=0., *, capacity, dt=0.):
+        from .._hotfish.physics import _candidate_pipeline
+        bounds = model.particle_bounds()
+        n, b = particles.count, len(bounds)
+        if not b or index(capacity) < 1 or not isfinite(dt) or dt < 0 or not isfinite(threshold) or threshold < 0:
+            raise ValueError("expected rigid bodies, positive capacity and finite nonnegative threshold and dt")
+        self.graph, self.model, self.positions = graph, model, particles.positions
+        self.count, self.capacity = n, min(n, index(capacity))
+        if b*self.capacity > 0xffffffff:
+            raise ValueError("candidate table exceeds 32-bit indexing")
+        self.threshold, self.radius = threshold, particles.radius
+        device = graph.device
+        self.state = tensor.Tensor(device, (b, 1, 13))
+        graph.output(tensor.concat(state, axis=2), self.state)
+        self.bounds = tensor.Tensor(device, (b, 4))
+        self.bounds.view.buffer.set_data(0, array("f", (x for row in bounds for x in row)))
+        self.indices = tensor.Tensor(device, (b, self.capacity), dtype=uint32)
+        self.counts = tensor.Tensor(device, (b,), dtype=uint32)
+        self.overflow = tensor.Tensor(device, (1,), dtype=uint32)
+        inputs = (particles.positions, particles.velocities, self.state, self.bounds)
+        outputs = (self.indices, self.counts, self.overflow)
+        access = direct.ComputeAccess
+        bindings = [direct.ComputeBinding(t.view.buffer, access.READ) for t in inputs]
+        bindings.extend(direct.ComputeBinding(t.view.buffer, access.READ_WRITE) for t in outputs)
+        sequence = tensor.Sequence()
+        pipeline = _candidate_pipeline(device)
+        for reset, length in ((1, b*self.capacity), (0, n)):
+            groups = (length+63)//64
+            width = min(65535, groups)
+            sequence.append_dispatch(pipeline, bindings, (width, (groups+width-1)//width, 1),
+                                     Struct("=4I2f").pack(reset, n, b, self.capacity, threshold+self.radius, dt))
+        # Candidate order is discrete and can change across GPU executions.
+        # Keep these exact indices and the overflow decision on the tape.
+        def backward(back, args, results, seeds):
+            return [tensor.full(t.shape, 0.) for t in args]
+
+        graph.stage(sequence, inputs=inputs, outputs=outputs, vjp=backward, replay=False)
+
+    def _contacts(self, packed, positions, ids):
+        def field(start, size):
+            return tensor.stack([packed[:, :, i] for i in range(start, start+size)])
+        state = RigidState(field(0, 3), field(3, 4), field(7, 3), field(10, 3))
+        if ids is None:
+            return self.model.particle_contacts(state, positions, self.threshold, radius=self.radius)
+        return self.model.indexed_particle_contacts(state, positions, ids, self.threshold, radius=self.radius)
+
+    def read(self):
+        """Return particle indices, geometry and overflow. Row number is the body index.
+
+        Padding has index count and active=0. Only the reductions below handle
+        overflow automatically.
+        """
+        ids = self.graph.input(self.indices)
+        hit = self._contacts(self.graph.input(self.state), self.graph.input(self.positions), ids)
+        return ids, hit, self.graph.input(self.overflow)[0]
+
+    def couple(self, law, *fields, out=None):
+        """Apply law(contact, *particle_fields) and return exact ParticleLoads expressions."""
+        from .._hotfish.physics import ParticleLoads
+        return ParticleLoads(*self._reduce(law, fields, True, out))
+
+    def sum(self, law, *fields):
+        """Sum active scalar pair values per particle, with dense overflow recovery."""
+        return self._reduce(law, fields, False)[0]
+
+    def _reduce(self, law, fields, loads, out=None):
+        graph = self.graph
+        args = (self.state, self.positions, *fields)
+        for field in fields:
+            if not field.view.shape or field.view.shape[0] != self.count or field.view.dtype != direct.DType.float32:
+                raise ValueError("expected float32 particle fields")
+
+        def evaluate(inputs, ids=None):
+            state, positions, *values = inputs
+            hit = self._contacts(state, positions, ids)
+            gathered = [v[None, :] if ids is None else v[tensor.minimum(ids, self.count-1)] for v in values]
+            value = law(hit, *gathered)
+            if loads:
+                return list(hit.couple(value))
+            masked = tensor.where(hit.active, value, 0.)
+            return [tensor.sum(masked, axis=0) if ids is None else tensor.scatter_sum(ids, masked, self.count)]
+
+        reduced = evaluate([graph.input(t) for t in args], graph.input(self.indices))
+        if self.capacity == self.count and out is None:
+            return reduced
+        outputs = out if out is not None else [tensor.Tensor(graph.device, e.shape) for e in reduced]
+        for e, t in zip(reduced, outputs, strict=True):
+            graph.output(e, t)
+        if self.capacity == self.count:
+            return [graph.input(t) for t in outputs]
+
+        def conditional(inputs, targets, flag, seeds=None):
+            full = tensor.StreamGraph(graph.device)
+            variables = [full.input(t) for t in inputs]
+            values = evaluate(variables)
+            if seeds is not None:
+                weights = [full.input(seed) if seed is not None else tensor.full(v.shape, 0.)
+                           for seed, v in zip(seeds, values)]
+                values = tensor.vjp(values, variables, weights)
+            for value, target in zip(values, targets, strict=True):
+                full.output(value, target)
+            sequence = tensor.Sequence()
+            sequence.append_if(flag, full.compile())
+            return sequence
+
+        def backward(back, inputs, results, seeds):
+            flag, *data = inputs[len(outputs):]
+            grads = [tensor.Tensor(graph.device, t.shape) for t in data]
+            back.stage(conditional(data, grads, flag, seeds))
+            overflow = back.input(flag)[0]
+            cached = [tensor.where(overflow, 0., back.input(seed)) if seed is not None else tensor.full(t.shape, 0.)
+                      for seed, t in zip(seeds, results)]
+            return [*cached, None, *(tensor.where(overflow, back.input(t), 0.) for t in grads)]
+
+        graph.stage(conditional(args, outputs, self.overflow.view), inputs=(*outputs, self.overflow, *args),
+                    outputs=outputs, vjp=backward)
+        return [graph.input(t) for t in outputs]

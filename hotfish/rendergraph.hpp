@@ -329,6 +329,7 @@ struct RenderResources : std::enable_shared_from_this<RenderResources> {
     std::vector<BufferGroup> bufgroups;
     std::vector<BufferRegion> externalBuffers;
     Uniforms uniforms;
+    std::optional<CameraProjection> lens;
     Size2D lastTargetSize;
     std::array<float, 2> projectionOffset{};
     std::vector<LightInstance> lights;

@@ -282,7 +282,7 @@ class Reader {
     }
 
     void readSkins() {
-        if (!document.contains("skins") || document["skins"].empty())
+        if (!document.contains("nodes"))
             return;
         const auto& sourceNodes = document.at("nodes");
         parents.assign(sourceNodes.size(), -1);
@@ -642,8 +642,9 @@ class Reader {
             std::vector<SceneNode*> actions;
             std::string name;
             if (n.contains("name")) name = n["name"];
-            if (hasCamera)
-                throw std::runtime_error("camera not implemented");
+            // A separate action scope keeps the camera on its own named node,
+            // even if the mesh is shared or the node has no other actions.
+            if (hasCamera) actions.push_back(scene->add<Parallel>());
             if (auto* transform = nodeTransforms[nodeIndex])
                 states.push_back(transform);
             if (hasSkin && !hasMesh)
@@ -718,6 +719,25 @@ class Reader {
                     n->name = name;
                     nodes.push_back(n);
                 }
+            }
+            if (hasCamera) {
+                const auto& source = document.at("cameras").at(n.at("camera").get<size_t>());
+                auto camera = std::make_unique<ImportedCamera>();
+                camera->path = animationPath(nodeIndex);
+                camera->name = source.value("name", name);
+                const auto kind = source.at("type").get<std::string>();
+                const auto& lens = source.at(kind);
+                camera->znear = lens.at("znear");
+                if (lens.contains("zfar")) camera->zfar = lens.at("zfar").get<float>();
+                if (kind == "orthographic") {
+                    camera->orthographic = true;
+                    camera->xmag = lens.at("xmag");
+                    camera->ymag = lens.at("ymag");
+                } else if (kind == "perspective") {
+                    camera->yfov = lens.at("yfov");
+                    if (lens.contains("aspectRatio")) camera->aspectRatio = lens.at("aspectRatio").get<float>();
+                } else throw std::runtime_error("unknown glTF camera projection");
+                nodes.back()->camera = std::move(camera);
             }
             ++nodeIndex;
         }

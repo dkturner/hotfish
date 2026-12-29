@@ -9,6 +9,24 @@ Python data, use `Scene.add_triangle_mesh()` with an XYZ position per vertex
 and a triple of zero-based vertex indices per triangle. Supply normals for
 lighting and UV coordinates when the material uses a texture.
 
+A glTF camera stays on its named node, including when its parent is
+animated. Loading a scene leaves your renderer's view unchanged. To select
+the imported view and projection, use the same clip and time as the model.
+
+.. code-block:: python
+
+   camera = root.find("Lens").camera
+   graph.set_projection(camera)
+   graph.camera(camera.view(clip, time=.5))
+
+Omit the arguments to ``camera.view()`` for the rest pose. Perspective
+cameras expose ``yfov`` in radians and optional ``aspect_ratio``. An absent
+aspect uses the render target. Orthographic cameras expose ``xmag`` and
+``ymag`` as half extents. Both expose ``znear``, ``zfar`` and ``orthographic``.
+A missing perspective far plane means infinity. To override the view,
+call ``graph.camera(eye, target, up)``. Call ``graph.set_projection()``
+to restore the default lens.
+
 For an imported Blender polygon mesh, `mesh.geometry().to_triangle_mesh()`
 retains the original 3D corners of nonplanar quads. Rendering, CPU ray
 picking and solid operations use the same split along the shorter valid

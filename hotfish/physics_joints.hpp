@@ -66,7 +66,7 @@ ParticleResponse resolveParticles(std::span<const RigidDefinition> bodies, const
     const tensor::Expr& positions, const tensor::Expr& velocities, float dt, float mass, float radius,
     float friction, float restitution, uint32_t sweepSteps);
 ParticleContacts particleContacts(std::span<const RigidDefinition> bodies, const StateExpressions::Rigid& state,
-    const tensor::Expr& positions, float threshold, float radius);
+    const tensor::Expr& positions, float threshold, float radius, const tensor::Expr* indices = nullptr);
 
 StepResult step(std::span<const RigidDefinition> bodies, std::span<const JointDefinition> joints,
     std::span<const BodyPair> exclusions, uint32_t motors, Vec3 gravity, const tensor::Expr& positions, const tensor::Expr& orientations,

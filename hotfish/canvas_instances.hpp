@@ -59,7 +59,7 @@ public:
     const Canvas& canvas() const { return static_cast<const Canvas&>(root->node); }
 
 private:
-    using IdentityMap = std::map<std::pair<std::uint64_t, std::string>, std::uint64_t>;
+    using IdentityMap = std::map<std::tuple<std::uint64_t, std::uint64_t, std::string>, std::uint64_t>;
     IdentityMap identities;
     std::uint64_t nextId = UINT64_MAX;
     bool hasBindings = false;
@@ -91,24 +91,30 @@ private:
 
     void appendChildren(NodeInstance& instance, const Container& container, IdentityMap& live) {
         for (const auto& child : container.children) {
-            auto append = [&](const PropertyValue& scope, std::string prefix) {
+            auto append = [&](const PropertyValue& scope, std::string prefix, std::string record = {}) {
                 auto id = child->id();
                 if (!prefix.empty()) {
-                    auto key = std::pair{id, prefix};
+                    // Paths for writes use today's indices. Identity follows the parent and record.
+                    auto key = std::tuple{instance.id, id, std::move(record)};
                     auto found = identities.find(key);
                     id = found == identities.end() ? nextId-- : found->second;
-                    live.emplace(std::move(key), id);
+                    if (!live.emplace(std::move(key), id).second) fail(child->source, "duplicate record-key");
                 }
                 instance.items.push_back(makeInstance(*child, scope, std::move(prefix), id, &instance));
             };
             if (child->listBinding.empty()) {
+                if (!child->recordKey.empty()) fail(child->source, "record-key requires list-binding");
                 append(instance.scope, instance.prefix);
             } else {
                 hasBindings = true;
                 const auto path = instance.prefix + child->listBinding;
                 std::size_t index = 0;
-                for (const auto& item : listItems(instance.scope, child->listBinding, child->source))
-                    append(item, path + "[" + std::to_string(index++) + "].");
+                for (const auto& item : listItems(instance.scope, child->listBinding, child->source)) {
+                    const auto position = std::to_string(index++);
+                    auto key = child->recordKey.empty() ? position :
+                        evaluate(item, child->recordKey, child->source, [](const auto& value) { return toString(value); });
+                    append(item, path + "[" + position + "].", std::move(key));
+                }
             }
         }
     }

@@ -52,6 +52,7 @@ void bindPhysics(py::module_& root) {
     module.def("_dat_pipeline", &datPipeline, py::return_value_policy::reference_internal);
     module.def("_rod_pipeline", &rodPipeline, py::return_value_policy::reference_internal, "resources"_a, "backward"_a = false);
     module.def("_vertex_pipeline", &vertexPipeline, py::return_value_policy::reference_internal);
+    module.def("_candidate_pipeline", &candidatePipeline, py::return_value_policy::reference_internal);
     module.def("_particle_pipeline", &particlePipeline, py::return_value_policy::reference_internal);
     module.def("_proximity_pipeline", &proximityPipeline, py::return_value_policy::reference_internal);
     module.def("_pair_adjoint_pipeline", &pairAdjointPipeline, py::return_value_policy::reference_internal);
@@ -78,6 +79,7 @@ void bindPhysics(py::module_& root) {
         .def_readonly("point", &ParticleContacts::point)
         .def_readonly("velocity", &ParticleContacts::velocity)
         .def_readonly("arm", &ParticleContacts::arm)
+        .def_readonly("particle_indices", &ParticleContacts::particleIndices)
         .def("couple", [loads](const ParticleContacts& contacts, const tensor::Expr& force) {
             const auto result = contacts.couple(force);
             return loads(result.particles, result.forces, result.torques);
@@ -342,6 +344,11 @@ void bindPhysics(py::module_& root) {
         }, "Project proposed particle states and return rigid reaction forces and torques.",
            "state"_a, "positions"_a, "velocities"_a, "dt"_a, py::kw_only(), "mass"_a,
            "radius"_a = 0.f, "friction"_a = 0.f, "restitution"_a = 0.f, "sweep_steps"_a = 1)
+        .def("particle_bounds", &Model::particleBounds)
+        .def("indexed_particle_contacts", [](const Model& model, const std::vector<tensor::Expr>& state,
+                  const tensor::Expr& positions, const tensor::Expr& indices, float threshold, float radius) {
+            return model.indexedParticleContacts(unpackState(state), positions, indices, threshold, radius);
+        }, "state"_a, "positions"_a, "indices"_a, "threshold"_a = 0.f, py::kw_only(), "radius"_a = 0.f)
         .def("particle_contacts", [](const Model& model, const std::vector<tensor::Expr>& state,
                                      const tensor::Expr& positions, float threshold, float radius) {
             return model.particleContacts(unpackState(state), positions, threshold, radius);
