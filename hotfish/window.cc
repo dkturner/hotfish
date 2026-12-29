@@ -70,18 +70,18 @@ public:
     hotfish::Image* loadImage(std::istream& stream) override {
         ensureValidState();
         ImageReader image(stream);
-        return own(std::unique_ptr<IVulkanImage>(_newImage(device, this, &image)));
+        return _newImage(device, this, &image);
     }
 
     hotfish::Image* loadImage(const char* data, size_t size) override {
         ensureValidState();
         ImageReader image(data, size);
-        return own(std::unique_ptr<IVulkanImage>(_newImage(device, this, &image)));
+        return _newImage(device, this, &image);
     }
 
     hotfish::Image* loadImage(const hotfish::ImageDescriptor& descriptor, const char* data) override {
         ensureValidState();
-        return own(std::unique_ptr<IVulkanImage>(_newImage(device, this, &descriptor, data)));
+        return _newImage(device, this, &descriptor, data);
     }
 
     hotfish::Semaphore* createSemaphore(uint64_t initialValue) override {
@@ -474,11 +474,18 @@ static bool createGraphicsDevice(IVulkanDevice& owner, VkPhysicalDevice device,
         },
     };
 
-    const float priority = 1;
+    uint32_t familyCount = 0;
+    vkGetPhysicalDeviceQueueFamilyProperties(device, &familyCount, nullptr);
+    std::vector<VkQueueFamilyProperties> properties(familyCount);
+    vkGetPhysicalDeviceQueueFamilyProperties(device, &familyCount, properties.data());
+    const bool extraQueue = properties[queueFamilies.front()].queueCount > 1;
+    const float priorities[] = {1.0f, 0.5f};
     std::vector<VkDeviceQueueCreateInfo> queueInfos;
     for (auto family : queueFamilies)
         queueInfos.push_back({.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
-                              .queueFamilyIndex = family, .queueCount = 1, .pQueuePriorities = &priority});
+                              .queueFamilyIndex = family,
+                              .queueCount = extraQueue && family == queueFamilies.front() ? 2u : 1u,
+                              .pQueuePriorities = priorities});
     const VkDeviceCreateInfo createInfo{
         .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
         .pNext = &enabled,
@@ -494,6 +501,8 @@ static bool createGraphicsDevice(IVulkanDevice& owner, VkPhysicalDevice device,
         return false;
     guard_config("creating graphics device", result);
     owner.vkDevice = logical;
+    if (extraQueue)
+        vkGetDeviceQueue(logical, queueFamilies.front(), 1, &owner.uploadQueue);
     owner.features = {
         .rayQuery = rayQuery,
         .samplerAnisotropy = enabled.features.samplerAnisotropy != VK_FALSE,
@@ -532,7 +541,7 @@ public:
     {
         ltrace();
         if (!disposed()) {
-            vkDeviceWaitIdle(vkDevice);
+            waitDeviceIdle();
             static_cast<IResourceOwner*>(this)->dispose();
         }
         for (auto dc : dcPool) delete dc;
@@ -562,7 +571,7 @@ public:
     void close() override {
         if (disposed())
             return;
-        vkDeviceWaitIdle(vkDevice);
+        waitDeviceIdle();
         static_cast<IResourceOwner*>(this)->dispose();
     }
 
@@ -736,7 +745,7 @@ public:
 
     virtual void waitIdle() override {
         ensureValidState();
-        guard_config("waiting for the window device", vkDeviceWaitIdle(vkDevice));
+        guard_config("waiting for the window device", waitDeviceIdle());
         for (auto dc : dcPool)
             dc->collectCompleted();
         _retireSubmissions(*this);
@@ -794,7 +803,7 @@ public:
         });
     }
 
-    AllocationManager* allocMgr() override {
+    AllocationManager* allocMgr() const override {
         return allocator.get();
     }
 
@@ -1102,7 +1111,7 @@ private:
             glfwGetFramebufferSize(window, &width, &height);
         }
         swapchainSupport = querySwapchainSupport(physicalDevice);
-        guard_config("waiting for the device before recreating the swapchain", vkDeviceWaitIdle(vkDevice));
+        guard_config("waiting for the device before recreating the swapchain", waitDeviceIdle());
         for (auto dc : dcPool)
             dc->collectCompleted();
         auto* oldSwapchain = currentSwapchain.get();
@@ -1115,7 +1124,7 @@ private:
 
     void createAllocator() {
         allocator = std::unique_ptr<AllocationManager>(new AllocationManager(
-            vulkan, vkDevice, physicalDevice, graphicsQueue, gfxCmdPool, features.rayQuery));
+            vulkan, *this));
     }
 
     static void scrollCallback(GLFWwindow* window, double xoffset, double yoffset) {
@@ -1220,12 +1229,12 @@ public:
     }
 
     ~HeadlessDevice() override {
-        vkDeviceWaitIdle(vkDevice);
+        waitDeviceIdle();
         IResourceOwner::dispose();
     }
 
     const hotfish::ResourceGroup* parent() const override { return nullptr; }
-    AllocationManager* allocMgr() override { return allocator.get(); }
+    AllocationManager* allocMgr() const override { return allocator.get(); }
     VkPhysicalDeviceProperties* vkDeviceProperties() override { return &properties; }
     VkQueue vkGraphicsQueue() override { return queue; }
     VkCommandPool vkCommandPool() override { return pool; }
@@ -1271,7 +1280,7 @@ public:
 
     void waitIdle() override {
         ensureValidState();
-        guard_config("waiting for the headless device", vkDeviceWaitIdle(vkDevice));
+        guard_config("waiting for the headless device", waitDeviceIdle());
         for (const auto& frame : frames)
             frame->collectCompleted();
         _retireSubmissions(*this);
@@ -1309,7 +1318,7 @@ private:
             depthFormat = chooseDepthFormat(physical);
             if (depthFormat == VK_FORMAT_UNDEFINED || !createGraphicsDevice(*this, physical, std::span(&index, 1), false))
                 return false;
-        } else if (!createComputeDevice(physical, index)) {
+        } else if (!createComputeDevice(physical, index, family->queueCount > 1)) {
             return false;
         }
         physicalDevice = physical;
@@ -1322,7 +1331,7 @@ private:
             .queueFamilyIndex = index,
         };
         guard_config("creating the headless command pool", vkCreateCommandPool(vkDevice, &poolInfo, nullptr, &pool));
-        allocator = std::make_unique<AllocationManager>(instance, vkDevice, physical, queue, pool, features.rayQuery);
+        allocator = std::make_unique<AllocationManager>(instance, *this);
         if (graphics) {
             constexpr uint32_t frameSlots = 2;
             frames.reserve(frameSlots);
@@ -1335,7 +1344,7 @@ private:
         return true;
     }
 
-    bool createComputeDevice(VkPhysicalDevice physical, uint32_t index) {
+    bool createComputeDevice(VkPhysicalDevice physical, uint32_t index, bool extraQueue) {
         VkPhysicalDeviceTimelineSemaphoreFeatures timeline{
             .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES,
         };
@@ -1374,10 +1383,10 @@ private:
             if (hasExtension(availableExtensions, name))
                 extensions.push_back(name);
 #endif
-        const float priority = 1;
+        const float priorities[] = {1.0f, 0.5f};
         VkDeviceQueueCreateInfo queueInfo{
             .sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
-            .queueFamilyIndex = index, .queueCount = 1, .pQueuePriorities = &priority,
+            .queueFamilyIndex = index, .queueCount = extraQueue ? 2u : 1u, .pQueuePriorities = priorities,
         };
         VkDeviceCreateInfo deviceInfo{
             .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, .pNext = &enabled16,
@@ -1385,6 +1394,8 @@ private:
             .enabledExtensionCount = static_cast<uint32_t>(extensions.size()), .ppEnabledExtensionNames = extensions.data(),
         };
         guard_config("creating the compute device", vkCreateDevice(physical, &deviceInfo, nullptr, &vkDevice));
+        if (extraQueue)
+            vkGetDeviceQueue(vkDevice, index, 1, &uploadQueue);
         this->features.storageBuffer16BitAccess = enabled16.storageBuffer16BitAccess != VK_FALSE;
         this->features.storageBuffer8BitAccess = enabled8.storageBuffer8BitAccess != VK_FALSE;
         this->features.storageBufferFloat32AtomicAdd = atomicFloat.shaderBufferFloat32AtomicAdd != VK_FALSE;

@@ -89,6 +89,7 @@ private:
 };
 
 Image* loadImageFile(ResourceGroup& group, const std::filesystem::path& path) {
+    py::gil_scoped_release release;
     std::ifstream file(path, std::ios::binary);
     if (!file)
         throw std::runtime_error("cannot open image: " + path.string());
@@ -305,7 +306,7 @@ void bindDirect(py::module_& root) {
         .def(py::init<const std::vector<uint32_t>&>(),
              HF_DOC(hotfish::Shader::Shader, "(const std::vector<uint32_t>&)"), py::arg("words"))
         .def_static("compile", &Shader::compile,
-             HF_DOC(hotfish::Shader::compile), py::arg("source"), py::arg("type"))
+             HF_DOC(hotfish::Shader::compile), py::arg("source"), py::arg("type"), py::call_guard<py::gil_scoped_release>())
         .def_static("from_file", [](const std::filesystem::path& path) {
             return Shader::fromFile(path.string());
         }, HF_DOC(hotfish::Shader::fromFile))
@@ -317,6 +318,19 @@ void bindDirect(py::module_& root) {
         }, "Read up to size bytes, or the rest of the stream when size is omitted.", py::arg("size") = py::none());
 
     using Policy = py::return_value_policy;
+    py::class_<UploadBatch>(module, "UploadBatch", HF_DOC(hotfish::UploadBatch))
+        .def("submit", &UploadBatch::submit, HF_DOC(hotfish::UploadBatch::submit),
+             py::call_guard<py::gil_scoped_release>())
+        .def("cancel", &UploadBatch::cancel, HF_DOC(hotfish::UploadBatch::cancel))
+        .def("__enter__", [](UploadBatch& batch) -> UploadBatch& { return batch; }, Policy::reference_internal)
+        .def("__exit__", [](UploadBatch& batch, py::object type, py::object, py::object) {
+            if (type.is_none()) {
+                py::gil_scoped_release release;
+                batch.submit();
+            } else {
+                batch.cancel();
+            }
+        });
     py::class_<ResourceGroup> group(module, "ResourceGroup", HF_DOC(hotfish::ResourceGroup));
     py::class_<Device, ResourceGroup> device(module, "Device", HF_DOC(hotfish::Device));
     py::class_<Window, Device> window(module, "Window", HF_DOC(hotfish::Window));
@@ -351,9 +365,11 @@ void bindDirect(py::module_& root) {
          HF_DOC(hotfish::DrawContext));
 
     group
+        .def("upload_batch", &ResourceGroup::uploadBatch, HF_DOC(hotfish::ResourceGroup::uploadBatch),
+             py::keep_alive<0, 1>())
         .def("add_compute_pipeline", &ResourceGroup::addComputePipeline,
              HF_DOC(hotfish::ResourceGroup::addComputePipeline), py::arg("shader"), py::arg("binding_count"),
-             py::arg("push_constant_bytes") = 0, Policy::reference_internal)
+             py::arg("push_constant_bytes") = 0, Policy::reference_internal, py::call_guard<py::gil_scoped_release>())
         .def("add_resource_group", &ResourceGroup::addResourceGroup,
              HF_DOC(hotfish::ResourceGroup::addResourceGroup), py::keep_alive<0, 1>())
         .def("add_pipeline", &ResourceGroup::addPipeline,
@@ -372,13 +388,15 @@ void bindDirect(py::module_& root) {
              Policy::reference_internal, py::keep_alive<0, 2>())
         .def("allocate_image", &ResourceGroup::allocateImage, HF_DOC(hotfish::ResourceGroup::allocateImage),
              py::arg("width"), py::arg("height"), py::arg("format") = ImageFormat::RGBA32,
-             py::arg("cubemap") = false, Policy::reference_internal)
+             py::arg("cubemap") = false, Policy::reference_internal, py::call_guard<py::gil_scoped_release>())
         .def("allocate_buffer", [](ResourceGroup& group, std::size_t size, BufferUsageFlag usage) {
+            py::gil_scoped_release release;
             return group.allocateBuffer(size, usage);
         },
              HF_DOC(hotfish::ResourceGroup::allocateBuffer), py::arg("size"), py::arg("usage"), Policy::reference_internal)
         .def("allocate_buffer", [](ResourceGroup& group, std::size_t size, bool shared) {
             auto usage = BufferUsage{};
+            py::gil_scoped_release release;
             return group.allocateBuffer(size, shared ? usage | BufferUsageFlag::Shared : usage);
         },
              HF_DOC(hotfish::ResourceGroup::allocateBuffer), py::arg("size"), py::arg("shared") = false, Policy::reference_internal)
@@ -394,6 +412,7 @@ void bindDirect(py::module_& root) {
                 return loadImageFile(group, source.cast<std::filesystem::path>());
             auto input = py::hasattr(source, "read") ? source.attr("read")() : source;
             auto bytes = objectBytes(input);
+            py::gil_scoped_release release;
             return group.loadImage(bytes.data(), bytes.size());
         }, "Decode a path, a byte buffer, or a binary file-like object and upload the image.", py::arg("source"), Policy::reference_internal)
         .def("create_semaphore", &ResourceGroup::createSemaphore, HF_DOC(hotfish::ResourceGroup::createSemaphore),
@@ -438,6 +457,12 @@ void bindDirect(py::module_& root) {
             return std::make_shared<RayScene>(group, software);
         }, py::kw_only(), py::arg("software") = false, py::keep_alive<0, 1>());
 
+    py::class_<UploadStats>(module, "UploadStats", HF_DOC(hotfish::UploadStats))
+        .def_readonly("submissions", &UploadStats::submissions)
+        .def_readonly("bytes", &UploadStats::bytes)
+        .def_readonly("staging_bytes", &UploadStats::stagingBytes)
+        .def_readonly("separate_queue", &UploadStats::separateQueue);
+
     py::class_<CudaSharingInfo>(module, "CudaSharingInfo", HF_DOC(hotfish::CudaSharingInfo))
         .def_readonly("device_index", &CudaSharingInfo::deviceIndex)
         .def_readonly("unavailable_reason", &CudaSharingInfo::unavailableReason);
@@ -447,6 +472,7 @@ void bindDirect(py::module_& root) {
              HF_DOC(hotfish::Device::create, "(bool,bool,std::string_view)"),
              py::arg("validation") = false, py::kw_only(), py::arg("graphics") = false, py::arg("adapter") = "")
         .def_static("adapters", &Device::adapters, HF_DOC(hotfish::Device::adapters))
+        .def_property_readonly("upload_stats", &Device::uploadStats, HF_DOC(hotfish::Device::uploadStats))
         .def_property_readonly("adapter", &Device::adapter, HF_DOC(hotfish::Device::adapter))
         .def_property_readonly("cuda_sharing", &Device::cudaSharing, HF_DOC(hotfish::Device::cudaSharing))
         .def("draw_context", [](py::object self) {
@@ -668,11 +694,13 @@ void bindDirect(py::module_& root) {
         .def("set_data", [](Buffer& buffer, std::size_t offset, DataStream& stream) {
             auto length = stream.bytesRemaining();
             checkBufferRange(buffer, offset, length);
+            py::gil_scoped_release release;
             return length ? buffer.setData(offset, &stream) : 0;
         }, HF_DOC(hotfish::Buffer::setData, "(size_t,DataStream*)"), py::arg("offset"), py::arg("data"))
         .def("set_data", [](Buffer& buffer, std::size_t offset, py::object input) {
             auto data = objectBytes(input);
             checkBufferRange(buffer, offset, data.size());
+            py::gil_scoped_release release;
             if (!data.empty())
                 buffer.setData(offset, data.data(), data.size());
         }, HF_DOC(hotfish::Buffer::setData, "(size_t,const char*,size_t)"), py::arg("offset"), py::arg("data"));

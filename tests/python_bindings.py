@@ -4,6 +4,7 @@
 """Exercise the public Python package using built-in and packaged sample assets."""
 
 from array import array
+from concurrent.futures import ThreadPoolExecutor
 import base64
 import gc
 import io
@@ -3843,12 +3844,107 @@ void main() { output_data.values[gl_GlobalInvocationID.x] = data.value; }
                     self.assertAlmostEqual(heights[vertex] - points[vertex][2],
                                            0.45 * (separation - 2e-6), places=6)
 
+    def test_background_loading(self):
+        device = self._graphics_compute_device()
+        path = ASSETS / "dragon.png"
+        data = path.read_bytes()
+
+        def load(index):
+            group = device.add_resource_group()
+            image = group.load_image((path, data, io.BytesIO(data))[index % 3])
+            vertices = group.allocate_buffer(128)
+            vertices.set_data(0, bytes([index]) * 128)
+            scene = pyscene.Scene()
+            scene.load_wavefront_obj(ASSETS / "teapot.obj")
+            return group, image, vertices, scene
+
+        with ThreadPoolExecutor(max_workers=4) as workers:
+            tasks = [workers.submit(load, i) for i in range(6)]
+            for _ in range(5):
+                device.draw_context().submit().wait()
+            assets = [task.result() for task in tasks]
+            failed = workers.submit(device.add_resource_group().load_image, b"invalid")
+            with self.assertRaises(RuntimeError):
+                failed.result()
+        for group, image, vertices, scene in assets:
+            self.assertIsNotNone(group.parent)
+            self.assertEqual(image.width, assets[0][1].width)
+            self.assertGreater(image.mip_levels, 1)
+            self.assertEqual(vertices.size, 128)
+
+    def test_prepare_render_graph(self):
+        device = self._graphics_compute_device()
+
+        def build(background):
+            group = device.add_resource_group()
+            scene = pyscene.Scene()
+            mesh = scene.add_triangle_mesh([(-1, -1, 0), (1, -1, 0), (0, 1, 0)], [(0, 1, 2)],
+                                           normals=[(0, 0, 1)] * 3, texcoords=[(0, 0), (1, 0), (.5, 1)])
+            texture = scene.add_texture(scene.add_resource(b"P6\n1 1\n255\n\xff\x40\x20"))
+            paint = scene.add_material("pbr").set_param("baseColorFactor", (1, 1, 1, 1))
+            paint.bind_texture("baseColorTexture", texture)
+            builder = scene.add_renderer()
+            drawable = builder.add_drawable(scene.add_apply().set(paint).then(mesh))
+            if background:
+                builder.prepare(group)
+            return group, builder, drawable
+
+        def render(assets):
+            group, builder, drawable = assets
+            image = group.allocate_image(32, 32, format=direct.ImageFormat.RGBA_FLOAT32)
+            graph = builder.create(group, group.add_render_pass(image))
+            graph.camera((0, 0, 3), (0, 0, 0), (0, 1, 0))
+            pixels = tensor.Tensor(group, (32, 32, 4), host_visible=True)
+            with direct.DrawScope(device) as frame:
+                graph.drawable(drawable).draw(frame)
+                tensor.copy_from_image(frame, image, pixels.view)
+                submission = frame.submit()
+            submission.wait()
+            return pixels.view.buffer.get_data()
+
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            pending = [workers.submit(build, True) for _ in range(2)]
+            reference = render(build(False))
+            center = (16 * 32 + 16) * 16
+            self.assertNotEqual(reference[center:center + 16], reference[:16])
+            for task in pending:
+                group, builder, drawable = task.result()
+                with self.assertRaisesRegex(RuntimeError, "already prepared"):
+                    builder.prepare(group)
+                with self.assertRaisesRegex(RuntimeError, "same resource group"):
+                    builder.create(device)
+                self.assertEqual(render((group, builder, drawable)), reference)
+
+    def test_upload_batch(self):
+        device = self._graphics_compute_device()
+        group = device.add_resource_group()
+        data = b"P6\n1 1\n255\n" + bytes((255, 0, 0))
+        with self.assertRaisesRegex(RuntimeError, "already has"):
+            with group.upload_batch():
+                group.load_image(data)
+                group.upload_batch()
+        before = device.upload_stats.submissions
+        with group.upload_batch():
+            group.allocate_buffer(5 * 1024 * 1024).set_data(0, bytes(5 * 1024 * 1024))
+            group.load_image(data)
+        self.assertEqual(device.upload_stats.submissions - before, 2)
+        device.wait_idle()
+
     def test_odd_srgb_mips(self):
         device = self._graphics_compute_device()
         holder = device.add_resource_group()
         # A single white column at the right edge of an odd-sized black image.
         data = b"P6\n5 3\n255\n" + (bytes(12) + bytes([255])*3)*3
-        texture = holder.load_image(data)
+        # Sample through a descriptor owned by a different group. The image
+        # starts at a nonzero staging offset and is submitted by a worker.
+        def load():
+            group = holder.add_resource_group()
+            with group.upload_batch():
+                group.allocate_buffer(4).set_data(0, b"test")
+                return group, group.load_image(data)
+
+        with ThreadPoolExecutor(max_workers=1) as workers:
+            assets, texture = workers.submit(load).result()
         self.assertEqual(texture.mip_levels, 3)
         output = holder.allocate_image(3, 1, format=direct.ImageFormat.RGBA_FLOAT32)
         pixels = tensor.Tensor(device, (1, 3, 4), host_visible=True)
@@ -3978,6 +4074,9 @@ void main() {
         builder = scene.add_renderer()
         identifier = builder.add_drawable(node)
         second = builder.add_drawable(node)
+        # Stage the mesh off-thread. Initial rig dispatches run during create.
+        with ThreadPoolExecutor(max_workers=1) as workers:
+            workers.submit(builder.prepare, holder).result()
         graph = builder.create(holder, holder.add_render_pass(holder.allocate_image(16, 16)))
         rig = graph.rig(identifier)
 

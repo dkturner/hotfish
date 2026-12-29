@@ -272,10 +272,29 @@ struct RenderGraphBuilder::impl {
 
     impl(Scene* scene) : build(scene) {}
 
+    struct PendingPipeline {
+        std::unique_ptr<PipelineBuilder> builder;
+        bool deferred;
+    };
+    struct Prepared {
+        std::unique_ptr<RenderGraph::impl> graph;
+        std::vector<PendingPipeline> pipelines;
+        std::vector<BufferRegionRef> buffers;
+        uint64_t revision;
+        ShadowMode mode;
+    };
+    std::unique_ptr<Prepared> prepared;
+    bool streamsConsumed = false;
+
+    void requireConfigurable() const {
+        if (streamsConsumed)
+            throw std::logic_error("render graph builder already prepared or consumed");
+    }
+
     /// Every solid technique draws into one subpass: draws within a subpass follow their recorded order,
     /// so techniques need no dependencies between them. Blended techniques draw into a translucent
     /// subpass after it, so that they composite over every solid draw, whatever order drawables draw in.
-    void buildTechniques(RenderResources* g, RenderPass* attachToPass, Subpass* targetSubpass,
+    void buildTechniques(RenderResources* g, Prepared& state, RenderPass* attachToPass, Subpass* targetSubpass,
                          Subpass* translucentSubpass) {
         auto* pass = attachToPass ? attachToPass :
             g->rg->addRenderPass(g->shadowMode == ShadowMode::deferred ? MSAA_NONE : MSAA_4X);
@@ -299,9 +318,22 @@ struct RenderGraphBuilder::impl {
         }
         if (g->view.settings.transform != ViewSettings::Transform::none)
             buildView(g, *pass);
-        hf_dbg("rendergraph", "Generating {0} technique pipelines", build.techniqueOrder.size());
-        for (auto* technique : build.techniqueOrder)
-            g->techniques.push_back(technique ? buildTechnique(g, *technique) : buildDefaultTechnique(g));
+        if (state.pipelines.empty())
+            prepareTechniques(g, state);
+        for (size_t i = 0; i < state.pipelines.size(); ++i) {
+            auto& config = g->techniques[i];
+            auto& pipeline = state.pipelines[i];
+            auto* subpass = pipeline.deferred ? g->outputPass.gbuffer : g->outputPass.subpass;
+            config.pipeline = pipeline.builder->attach(config.blended ? g->outputPass.translucent : subpass);
+        }
+    }
+
+    void prepareTechniques(RenderResources* g, Prepared& state) {
+        for (auto* technique : build.techniqueOrder) {
+            auto& pending = state.pipelines.emplace_back();
+            g->techniques.push_back(technique ? buildTechnique(g, *technique, pending)
+                                             : buildDefaultTechnique(g, pending));
+        }
         g->techniqueSlots = build.techniqueSlots;
         g->materials = build.materialSlots;
     }
@@ -368,13 +400,13 @@ struct RenderGraphBuilder::impl {
         hf_dbg("rendergraph", "View subpass {0}, {1} samples", output.view->index(), g->view.samples);
     }
 
-    TechniqueConfig buildTechnique(RenderResources* g, Technique& teq) {
+    TechniqueConfig buildTechnique(RenderResources* g, Technique& teq, PendingPipeline& pending) {
         TechniqueConfig config{.technique = &teq};
         auto* device = dynamic_cast<IVulkanDevice*>(g->rg->ownerDevice());
         auto pb = g->rg->addPipeline();
         auto vertex = device ? _fallbackSceneShader(teq, *device, g->images.size(), ShaderType::vertex)
                              : std::nullopt;
-        const bool deferred = g->outputPass.gbuffer && _supportsDeferredLighting(teq);
+        const bool deferred = g->shadowMode == ShadowMode::deferred && _supportsDeferredLighting(teq);
         auto fragment = device ? _fallbackSceneShader(teq, *device, g->images.size(), ShaderType::fragment,
                                                        {.gbuffer = deferred, .shadowBase = g->shadowBase})
                                : std::nullopt;
@@ -418,21 +450,20 @@ struct RenderGraphBuilder::impl {
                            BlendOp::add, BlendFactor::one, BlendFactor::oneMinusSourceAlpha);
             pb->depthWrite(false);
         }
-        auto* subpass = deferred ? g->outputPass.gbuffer : g->outputPass.subpass;
-        config.pipeline = pb->attach(config.blended ? g->outputPass.translucent : subpass);
+        pending = {std::move(pb), deferred};
         hf_dbg("rendergraph", "Technique pipeline: {0} material instances, {1} vertex bindings{2}",
                ma.size(), teq.vertexInputs.size(), config.blended ? ", blended" : "");
         return config;
     }
 
-    TechniqueConfig buildDefaultTechnique(RenderResources* g) {
+    TechniqueConfig buildDefaultTechnique(RenderResources* g, PendingPipeline& pending) {
         hf_dbg("rendergraph", "Generating default technique");
         TechniqueConfig config{.technique = nullptr};
         auto pb = g->rg->addPipeline();
         pb->vertexShader(Shader(default_vert_spv_data, default_vert_spv_size));
         auto* device = dynamic_cast<IVulkanDevice*>(g->rg->ownerDevice());
         // The built-in technique has its own environment lighting when there are no scene lights.
-        const bool deferred = g->outputPass.gbuffer && !g->lights.empty();
+        const bool deferred = g->shadowMode == ShadowMode::deferred && !g->lights.empty();
         if (device && (deferred || g->shadowBase || !device->features.runtimeDescriptorArray ||
                        !device->features.sampledImageArrayDynamicIndexing)) {
             std::string_view source(reinterpret_cast<const char*>(default_frag_data), default_frag_size);
@@ -459,7 +490,7 @@ struct RenderGraphBuilder::impl {
             pb->addDescriptorSet(g->shadowMatrixSets.front());
         pb->addPushConstants<DefaultPushConstants>();
         pb->backfaceCull(false);
-        config.pipeline = pb->attach(deferred ? g->outputPass.gbuffer : g->outputPass.subpass);
+        pending = {std::move(pb), deferred};
         return config;
     }
 
@@ -598,24 +629,23 @@ struct RenderGraphBuilder::impl {
         }
     }
 
-    std::unique_ptr<RenderGraph> createRenderGraph(
-        ResourceGroup* parentResourceGroup, std::shared_ptr<const SceneRevision> revision, ShadowMode mode,
-        RenderPass* renderPass, Subpass* targetSubpass = nullptr, Subpass* translucentSubpass = nullptr) {
-        auto rgImpl = std::make_unique<RenderGraph::impl>(parentResourceGroup);
-        auto g = rgImpl->resources.get();
-        auto* device = dynamic_cast<IVulkanDevice*>(parentResourceGroup->ownerDevice());
-        if (mode == ShadowMode::deferred || (mode == ShadowMode::automatic && build.lights.size() >= 10)) {
-            const bool compatible = device && !targetSubpass &&
-                (!renderPass || (renderPass->sampleCount() == 1 && renderPass->subpassCount() == 0)) &&
-                supportsGbuffer(*device);
-            if (mode == ShadowMode::deferred && !compatible)
-                throw std::invalid_argument("deferred lighting requires G-buffer support and a fresh single-sampled render pass");
-            mode = compatible ? ShadowMode::deferred : ShadowMode::perLight;
-        } else if (mode == ShadowMode::automatic) {
-            mode = ShadowMode::perLight;
-        }
-        if (mode != ShadowMode::deferred && mode != ShadowMode::perLight && mode != ShadowMode::none)
-            throw std::invalid_argument("unknown shadow mode");
+    void prepareGeometry(RenderResources* g, Prepared& state) {
+        streamsConsumed = true;
+        state.buffers = buildBuffers(g);
+        buildMeshes(g, state.buffers);
+        buildDrawables(g);
+        buildAnimations(g, state.buffers);
+    }
+
+    std::unique_ptr<Prepared> prepareGraph(ResourceGroup* parentResourceGroup,
+            std::shared_ptr<const SceneRevision> revision, ShadowMode mode, bool background) {
+        requireConfigurable();
+        auto state = std::make_unique<Prepared>();
+        state->revision = revision->value;
+        state->mode = mode;
+        state->graph = std::make_unique<RenderGraph::impl>(parentResourceGroup);
+        auto* g = state->graph->resources.get();
+        auto batch = g->rg->uploadBatch();
         g->shadowMode = mode;
         g->sceneRevision = std::move(revision);
         g->images.push_back(
@@ -635,22 +665,57 @@ struct RenderGraphBuilder::impl {
                 g->images.push_back(g->rg->loadImage(info, decoded.pixels));
             }
         }
-        if (const auto* pass = dynamic_cast<IRenderPass*>(renderPass);
-            pass && pass->targetImage() && std::ranges::find(g->images, pass->targetImage()) != g->images.end())
-            throw std::invalid_argument("a scene texture samples the target that the render graph draws into");
         g->lights = build.lights;
         if (mode != ShadowMode::none)
             buildShadowMaps(g);
         buildBaseDescriptorSet(g);
-        buildTechniques(g, renderPass, targetSubpass, translucentSubpass);
-        auto bufs = buildBuffers(g);
-        buildMeshes(g, bufs);
+        // Automatic lighting for large scenes depends on the eventual output pass.
+        if (mode != ShadowMode::automatic || build.lights.size() < 10)
+            prepareTechniques(g, *state);
+        if (background)
+            prepareGeometry(g, *state);
+        batch.submit();
+        return state;
+    }
+
+    std::unique_ptr<RenderGraph> createRenderGraph(
+        ResourceGroup* parentResourceGroup, std::shared_ptr<const SceneRevision> revision, ShadowMode mode,
+        RenderPass* renderPass, Subpass* targetSubpass = nullptr, Subpass* translucentSubpass = nullptr) {
+        if (prepared && (prepared->graph->resources->rg->parent() != parentResourceGroup ||
+                         prepared->revision != revision->value || prepared->mode != mode))
+            throw std::logic_error("prepared graph requires the same resource group, scene revision and shadow mode");
+        auto* device = dynamic_cast<IVulkanDevice*>(parentResourceGroup->ownerDevice());
+        if (mode == ShadowMode::deferred || (mode == ShadowMode::automatic && build.lights.size() >= 10)) {
+            const bool compatible = device && !targetSubpass &&
+                (!renderPass || (renderPass->sampleCount() == 1 && renderPass->subpassCount() == 0)) &&
+                supportsGbuffer(*device);
+            if (mode == ShadowMode::deferred && !compatible)
+                throw std::invalid_argument("deferred lighting requires G-buffer support and a fresh single-sampled render pass");
+            mode = compatible ? ShadowMode::deferred : ShadowMode::perLight;
+        } else if (mode == ShadowMode::automatic) {
+            mode = ShadowMode::perLight;
+        }
+        if (mode != ShadowMode::deferred && mode != ShadowMode::perLight && mode != ShadowMode::none)
+            throw std::invalid_argument("unknown shadow mode");
+        auto state = prepared ? std::move(prepared)
+                              : prepareGraph(parentResourceGroup, std::move(revision), mode, false);
+        auto* g = state->graph->resources.get();
+        g->shadowMode = mode;
+        if (const auto* pass = dynamic_cast<IRenderPass*>(renderPass);
+            pass && pass->targetImage() && std::ranges::find(g->images, pass->targetImage()) != g->images.end())
+            throw std::invalid_argument("a scene texture samples the target that the render graph draws into");
+        auto batch = g->rg->uploadBatch();
+        buildTechniques(g, *state, renderPass, targetSubpass, translucentSubpass);
+        // Keep the synchronous builder reusable after invalid pass arguments.
+        if (!streamsConsumed)
+            prepareGeometry(g, *state);
+        batch.submit();
+        // Rig construction dispatches compute on the rendering context.
         MeshRestBuffers restBuffers;
         for (const auto& rig : build.rigs)
-            g->rigStore.push_back(createRig(*g, rig, bufs, restBuffers));
-        buildDrawables(g);
-        buildAnimations(g, bufs);
-        return std::unique_ptr<RenderGraph>(new RenderGraph(std::move(rgImpl)));
+            g->rigStore.push_back(createRig(*g, rig, state->buffers, restBuffers));
+        state->graph->t0 = Clock::now();
+        return std::unique_ptr<RenderGraph>(new RenderGraph(std::move(state->graph)));
     }
 };
 
@@ -660,7 +725,14 @@ HOTFISH_PUBLIC RenderGraphBuilder::RenderGraphBuilder(Scene* scene)
 
 HOTFISH_PUBLIC RenderGraphBuilder::~RenderGraphBuilder() {}
 
+HOTFISH_PUBLIC void RenderGraphBuilder::prepare(ResourceGroup* group) {
+    if (!group)
+        throw std::invalid_argument("preparation requires a resource group");
+    pImpl->prepared = pImpl->prepareGraph(group, pImpl->build.scene->m_revision, shadowMode, true);
+}
+
 HOTFISH_PUBLIC drawable_id RenderGraphBuilder::addDrawable(SceneNode* node) {
+    pImpl->requireConfigurable();
     auto& build = pImpl->build;
     if (!node)
         throw std::invalid_argument("a drawable requires a scene node");
@@ -685,6 +757,7 @@ static const RenderGraphBuildData::VertexAttrBufIndices& vertexBufferIndices(
 }
 
 HOTFISH_PUBLIC animation_id RenderGraphBuilder::animateVertexAttribute(Mesh* mesh, std::string_view attribute, bool async) {
+    pImpl->requireConfigurable();
     const auto& indices = vertexBufferIndices(pImpl->build, mesh);
     auto found = std::find_if(indices.rbegin(), indices.rend(),
         [attribute](const auto& candidate) { return candidate.name == attribute; });
@@ -703,6 +776,7 @@ HOTFISH_PUBLIC animation_id RenderGraphBuilder::animateVertexAttribute(Mesh* mes
 }
 
 void RenderGraphBuilder::bindVertexBuffer(Mesh* mesh, std::string_view attribute, BufferRegion region) {
+    pImpl->requireConfigurable();
     auto& build = pImpl->build;
     if (!region.buffer || region.byteOffset > region.buffer->size() ||
         !region.byteSize || region.byteSize > region.buffer->size() - region.byteOffset)

@@ -33,6 +33,7 @@ set(hotfish_SOURCES
     renderpass.cc 
     drawcontext.cc 
     buffer.cc
+    upload.cc
     buffer_access.cc
     descriptor.cc
     image.cc

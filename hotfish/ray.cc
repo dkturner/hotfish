@@ -1,7 +1,7 @@
 // Copyright (c) 2026 David Turner
 // SPDX-License-Identifier: Apache-2.0
 #define HOTFISH_SAUCE
-#include "common.hpp"
+#include "upload.hpp"
 #include <hotfish/ray.hpp>
 #include <hotfish/geometry.hpp>
 #include <bit>
@@ -194,14 +194,14 @@ struct Acceleration {
         info.dstAccelerationStructure = handle;
         VkAccelerationStructureBuildRangeInfoKHR range{.primitiveCount = count};
         const auto* ranges = &range;
-        auto command = gpu.allocMgr()->beginOnceCommands();
-        api.build(command, 1, &info, &ranges);
-        VkMemoryBarrier barrier{.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
-            .srcAccessMask = VK_ACCESS_ACCELERATION_STRUCTURE_WRITE_BIT_KHR,
-            .dstAccessMask = VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR};
-        vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,
-                             VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &barrier, 0, nullptr, 0, nullptr);
-        gpu.allocMgr()->endOnceCommands(command);
+        gpu.allocMgr()->uploads->immediate([&](VkCommandBuffer command) {
+            api.build(command, 1, &info, &ranges);
+            VkMemoryBarrier barrier{.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+                .srcAccessMask = VK_ACCESS_ACCELERATION_STRUCTURE_WRITE_BIT_KHR,
+                .dstAccessMask = VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR};
+            vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,
+                                 VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &barrier, 0, nullptr, 0, nullptr);
+        });
         VkAccelerationStructureDeviceAddressInfoKHR query{
             .sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_DEVICE_ADDRESS_INFO_KHR, .accelerationStructure = handle};
         return api.address(gpu.vkDevice, &query);

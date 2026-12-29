@@ -17,7 +17,7 @@
 #include <stb_image.h>
 
 #if !defined(NDEBUG) && defined(HOTFISH_TRACE)
-static int hf__trace_indent = 0;
+static thread_local int hf__trace_indent = 0;
 
 FunctionTracer::FunctionTracer(const char* name, const char* id) {
     m_name = name;
@@ -37,7 +37,7 @@ void ldebug(const char* message) {
     std::cout << message << std::endl;
 }
 
-static std::map<void*, std::string> hf__trace_ids;
+static thread_local std::map<void*, std::string> hf__trace_ids;
 
 const char* hf__trace_getid(void* obj) {
     auto it = hf__trace_ids.find(obj);
@@ -74,6 +74,7 @@ void IResourceOwner::dispose()  {
 void IResourceOwner::attach(IResourceOwner* child) {
     if (this->isDisposed)
         throw std::runtime_error("cannot attach to a disposed resource owner");
+    std::lock_guard lock(childrenMutex);
     auto [it, inserted] = children.insert(child);
     try {
         child->parents.insert(this);
@@ -85,6 +86,7 @@ void IResourceOwner::attach(IResourceOwner* child) {
 }
 
 void IResourceOwner::detach(IResourceOwner* child) {
+    std::lock_guard lock(childrenMutex);
     if (!child->isDisposed) child->parents.erase(this);
     if (!this->isDisposed)
         this->children.erase(child);
@@ -118,6 +120,7 @@ void IResourceGroup::closeResources() {
     if (!closing)
         return;
     closing->closed = true;
+    closing->batch.reset();
     for (const auto& resource : closing->resources)
         resource->retire();
 }

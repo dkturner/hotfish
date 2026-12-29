@@ -122,6 +122,50 @@ pass this render pass to `create_drawables()` as `render_pass`. The
 
 .. _Canvas lesson: ../tutorial/#canvas
 
+Background loading
+------------------
+
+Workers can call `add_resource_group()` on the same device or parent. Give
+each worker exclusive access to its child group while it loads. Hand the
+finished group and its resources back together through a future.
+
+.. code-block:: python
+
+   from concurrent.futures import ThreadPoolExecutor
+
+   def load(device, path, vertices):
+       group = device.add_resource_group()
+       with group.upload_batch():
+           texture = group.load_image(path)
+           buffer = group.allocate_buffer(len(vertices))
+           buffer.set_data(0, vertices)
+       return group, texture, buffer
+
+   workers = ThreadPoolExecutor(max_workers=2)
+   pending = workers.submit(load, device, "diffuse.png", vertex_bytes)
+
+In the render loop, check `pending.done()` before calling `pending.result()`.
+A successful result can be drawn immediately. Hotfish orders the GPU reads
+after the transfers. An exception is re-raised by `result()`. Join workers
+with `workers.shutdown(wait=True)` before closing the window or releasing
+the device or parent group.
+
+Batching is optional. A batch covers staged writes to one group. Full pages
+submit automatically, and normal context exit submits the rest. An exception
+discards the unfinished page. Earlier submissions and direct writes to
+host-visible buffers remain in effect. Discard incomplete assets after
+cancellation. Finish the batch before drawing or dispatching with that group.
+
+The bindings release the GIL for native file loads, decoding and transfers.
+Python file-like callbacks run with the GIL held. Keep frame submission,
+presentation, changes to live render passes, and external buffer handoffs
+on the render thread. Synchronize any changes to shared resources yourself.
+
+`device.upload_stats` reports cumulative staged bytes and submissions,
+current staging capacity in bytes and whether the device has a separate
+upload queue. Run `samples/background_loading.py --headless` for a finite
+streaming benchmark or omit `--headless` to orbit the models in a window.
+
 Inline ray queries
 ------------------
 

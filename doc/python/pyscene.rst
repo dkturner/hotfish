@@ -82,6 +82,34 @@ moves the result one unit along X.
                 .translate(x=1, y=0, z=0))
    scene["root"] = scene.add_apply().set(transform).then(box)
 
+For background loading, configure a builder on a worker and call
+`prepare(group)` once. This stages textures and geometry and prepares
+descriptors and shaders that are independent of the presentation pass.
+
+.. code-block:: python
+
+   def load_model(device, filename):
+       group = device.add_resource_group()
+       scene = pyscene.Scene()
+       root = scene.load_gltf(filename)
+       builder = scene.add_renderer()
+       model = builder.add_drawable(root)
+       builder.prepare(group)
+       return group, builder, model
+
+On the render thread, retrieve the result from the completed future.
+Keep the same group, scene and shadow settings through `create()`.
+
+.. code-block:: python
+
+   group, builder, model = pending.result()
+   graph = builder.create(group, render_pass)
+   drawable = graph.drawable(model)
+
+The render thread attaches the pipelines, resolves pass-dependent lighting
+and initializes any rig compute work. Calling `create()` directly performs
+both phases. The builder consumes its mesh streams during preparation.
+
 `create_drawables()` produces a render graph and one drawable for each input
 node. To supply GPU-computed positions or normals, pass a packed `TensorView`
 to `bind_vertex_buffer()` before `create()`. Use one row per vertex with the

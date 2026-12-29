@@ -686,6 +686,11 @@ public:
     RenderGraphBuilder(RenderGraphBuilder&& that) noexcept = default;
     /// @brief Move assignment
     RenderGraphBuilder& operator =(RenderGraphBuilder&& that) noexcept = default;
+    /// Prepare textures, geometry and independent pipeline state on a loading thread.
+    /// Call once after configuring this builder, then hand it to the render thread
+    /// and call create with the same resource group. Keep the scene and group
+    /// alive and unchanged between these calls. Calling create directly is still supported.
+    HOTFISH_PUBLIC void prepare(ResourceGroup* resourceGroup);
     /// @brief Create a render graph attached to a specific resource group and (optionally) render pass
     ///
     /// The graph adds a scene subpass, preceded by a G-buffer subpass in deferred mode. Blended

@@ -92,6 +92,8 @@ struct HOTFISH_LOCAL DisposalGuard {
 
 class IVulkanWindow;
 class AllocationManager;
+class UploadManager;
+class UploadRecording;
 class ResourceGroupStorage;
 class ISwapchain;
 class IDrawContext;
@@ -139,6 +141,13 @@ class HOTFISH_LOCAL IVulkanDevice {
 public:
     virtual ~IVulkanDevice() = default;
     VkDevice vkDevice = VK_NULL_HANDLE;
+    // Queue operations (including presentation and device idle) require external synchronization.
+    std::mutex queueMutex;
+    VkQueue uploadQueue = VK_NULL_HANDLE;
+    VkResult waitDeviceIdle() {
+        std::lock_guard lock(queueMutex);
+        return vkDeviceWaitIdle(vkDevice);
+    }
     std::vector<std::shared_ptr<PendingSubmission>> pendingSubmissions;
     TransientDescriptorPools transientDescriptors;
     struct {
@@ -164,7 +173,7 @@ public:
     virtual VkPhysicalDevice vkPhysicalDevice() const = 0;
     virtual uint32_t vkGraphicsQueueFamily() const = 0;
     virtual void requireNoActiveFrame() const {}
-    virtual AllocationManager* allocMgr() = 0;
+    virtual AllocationManager* allocMgr() const = 0;
     virtual VkPhysicalDeviceProperties* vkDeviceProperties() = 0;
 };
 
@@ -203,6 +212,9 @@ private:
     friend class IResourceGroup;
     bool isDisposed;
     std::set<IResourceOwner*> parents;
+    // Sibling groups may be created and destroyed concurrently. The parent
+    // must outlive these operations, as for every borrowed resource handle.
+    std::mutex childrenMutex;
     std::set<IResourceOwner*> children;
     std::weak_ptr<ResourceGroupStorage> group;
     std::vector<std::weak_ptr<ResourceGroupStorage>> resourceGroups;
@@ -215,6 +227,9 @@ public:
 
     IVulkanDevice* const device;
     bool closed = false;
+    std::shared_ptr<UploadRecording> batch;
+    uint64_t uploadValue = 0;
+    bool graphicsUse = false;
     std::vector<std::shared_ptr<IResourceOwner>> resources;
 };
 
@@ -227,6 +242,11 @@ class HOTFISH_LOCAL IResourceGroup {
     virtual ~IResourceGroup() = default;
 
     void closeResources();
+    std::shared_ptr<ResourceGroupStorage> groupStorage() const {
+        if (!storage || storage->closed)
+            throw std::logic_error("resource group has been closed");
+        return storage;
+    }
 
     template<typename T>
     T* own(std::unique_ptr<T> object) {
@@ -446,6 +466,11 @@ class HOTFISH_LOCAL IVulkanImage : public hotfish::Image, public IResourceOwner 
    public:
     VkImage vkImage;
     bool renderTarget = false;
+    bool uploadCancelled = false;
+    void validateAccess() const override {
+        if (uploadCancelled)
+            throw std::logic_error("image upload was cancelled");
+    }
     // Only allocated render targets take part in pass synchronization (one mip, up to six faces).
     using Layouts = std::array<VkImageLayout, 6>;
     Layouts submittedLayouts{};
@@ -475,27 +500,9 @@ struct HOTFISH_LOCAL SwapchainSupportDetails {
 class HOTFISH_LOCAL AllocationManager {
 public:
     VmaAllocator allocator;
-    AllocationManager(VkInstance instance, VkDevice device,
-                      VkPhysicalDevice physicalDevice, VkQueue graphicsQueue,
-                      VkCommandPool commandPool, bool deviceAddress);
+    AllocationManager(VkInstance instance, IVulkanDevice& device);
     ~AllocationManager();
-    void stageData(IBuffer& target, size_t offset, const void* source, size_t size);
-    size_t stageData(IBuffer& target, size_t offset, hotfish::DataStream* stream, size_t maxSize);
-    void stageImage(VkImage target, const ImageData* source);
-    VkCommandBuffer beginOnceCommands();
-    void endOnceCommands(VkCommandBuffer commandBuffer);
-private:
-    VkDevice device;
-    VkQueue graphicsQueue;
-    VkCommandPool commandPool;
-    VkBuffer transferBuffer;
-    VmaAllocation transferAllocation;
-    void* transferData;
-    size_t transferBufferSize;
-
-    void ensureStagingCapacity(size_t size);
-    void copyStagedData(IBuffer& target, size_t offset, size_t size);
-    void transitionImageLayout(VkImage image, uint32_t mipLevels, uint32_t arrayLayers, VkImageLayout oldLayout, VkImageLayout newLayout);
+    std::unique_ptr<UploadManager> uploads;
 };
 
 class HOTFISH_LOCAL IVulkanWindow : public hotfish::Window, public IVulkanDevice {

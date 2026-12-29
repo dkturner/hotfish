@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #define HOTFISH_SAUCE
-#include "common.hpp"
+#include "upload.hpp"
 #include <shared_mutex>
 
 using namespace hotfish;
@@ -214,6 +214,7 @@ private:
 };
 
 void _collectSubmissions(IVulkanDevice& device) {
+    device.allocMgr()->uploads->collect();
     std::erase_if(device.pendingSubmissions, [&device](const auto& job) {
         if (!job->ready())
             return false;
@@ -223,6 +224,8 @@ void _collectSubmissions(IVulkanDevice& device) {
 }
 
 void _retireSubmissions(IVulkanDevice& device) noexcept {
+    if (auto* allocator = device.allocMgr())
+        allocator->uploads->collect();
     for (const auto& job : device.pendingSubmissions)
         job->retire(&device.transientDescriptors);
     device.pendingSubmissions.clear();
@@ -233,6 +236,7 @@ static void enqueue(IVulkanDevice& device, const VkSubmitInfo& submission,
     const VkFenceCreateInfo fenceInfo{.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
     guard_config("creating a submission fence", vkCreateFence(device.vkDevice, &fenceInfo, nullptr, &job->fence));
     device.pendingSubmissions.reserve(device.pendingSubmissions.size() + 1);
+    std::lock_guard lock(device.queueMutex);
     guard_config("submitting GPU work", vkQueueSubmit(device.vkGraphicsQueue(), 1, &submission, job->fence));
     device.pendingSubmissions.push_back(job);
 }
@@ -279,8 +283,16 @@ std::shared_ptr<ComputeSubmission> _submitCompute(IVulkanDevice& device, Compute
     }
     tracker.finishHostReads(job->buffer);
     guard_config("ending compute command buffer", vkEndCommandBuffer(job->buffer));
+    const auto value = UploadManager::dependency(job->groups);
+    const VkPipelineStageFlags stage = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+    const VkTimelineSemaphoreSubmitInfo timeline{
+        .sType = VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO,
+        .waitSemaphoreValueCount = 1, .pWaitSemaphoreValues = &value,
+    };
     VkSubmitInfo submission{
-        .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &job->buffer,
+        .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .pNext = value ? &timeline : nullptr,
+        .waitSemaphoreCount = value ? 1u : 0u, .pWaitSemaphores = &device.allocMgr()->uploads->timeline,
+        .pWaitDstStageMask = &stage, .commandBufferCount = 1, .pCommandBuffers = &job->buffer,
     };
     enqueue(device, submission, job);
     tracker.publish();

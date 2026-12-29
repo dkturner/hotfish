@@ -49,6 +49,7 @@ Texture* imageTexture(Scene& scene, Image& image) {
 }
 
 Texture* textureFromFile(Scene& scene, const std::filesystem::path& path) {
+    py::gil_scoped_release release;
     auto stream = openSceneFile(path);
     auto resource = scene.resources.add(std::istreambuf_iterator<char>(stream), {});
     return scene.add<Texture>(resource);
@@ -298,17 +299,20 @@ void bindScene(py::module_& root) {
                       [](Scene& scene, const ViewSettings& settings) { scene.viewSettings = settings; },
                       HF_DOC(hotfish::scene::Scene::viewSettings))
         .def("load_wavefront_obj", [](Scene& scene, const std::filesystem::path& path) {
+            py::gil_scoped_release release;
             auto stream = openSceneFile(path);
             return scene.loadWavefrontObj(stream);
         },
              HF_DOC(hotfish::scene::Scene::loadWavefrontObj, "(std::string_view)"), py::arg("filename"), Policy::reference_internal)
         .def("load_gltf", [](Scene& scene, const std::filesystem::path& path, MorphMode mode) {
+            py::gil_scoped_release release;
             return loadScene(scene, path, mode, py::overload_cast<std::istream&, resource_resolver_t, MorphMode>(&Scene::loadglTF));
         }, py::arg("filename"), py::kw_only(), py::arg("morph_mode") = MorphMode::bake, Policy::reference_internal,
            "Bake the saved morph weights into geometry, or retain targets and their weight animations.")
         .def_property_readonly("animations", [](Scene& scene) -> const AnimationLibrary& { return scene.animations; },
                                HF_DOC(hotfish::scene::Scene::animations), Policy::reference_internal)
         .def("load_blender", [](Scene& scene, const std::filesystem::path& path, MorphMode mode) {
+            py::gil_scoped_release release;
             return loadScene(scene, path, mode, py::overload_cast<std::istream&, resource_resolver_t, MorphMode>(&Scene::loadBlender));
         }, py::arg("filename"), py::kw_only(), py::arg("morph_mode") = MorphMode::bake, Policy::reference_internal,
            "Bake the saved morph weights into geometry, or retain targets and their weight animations.")
@@ -700,6 +704,8 @@ This example creates a blue plastic material.
 
     builder
         .def_readwrite("shadow_mode", &RenderGraphBuilder::shadowMode, HF_DOC(hotfish::scene::RenderGraphBuilder::shadowMode))
+        .def("prepare", &RenderGraphBuilder::prepare, HF_DOC(hotfish::scene::RenderGraphBuilder::prepare),
+             py::arg("resources").none(false), py::keep_alive<1, 2>(), py::call_guard<py::gil_scoped_release>())
         .def("add_drawable", &RenderGraphBuilder::addDrawable,
              HF_DOC(hotfish::scene::RenderGraphBuilder::addDrawable), py::arg("node").none(false), py::keep_alive<1, 2>())
         .def("bind_vertex_buffer", [](RenderGraphBuilder& builder, Mesh& mesh, std::string_view attribute,

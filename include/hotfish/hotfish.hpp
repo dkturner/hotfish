@@ -949,7 +949,31 @@ class PipelineBuilder {
     }
 };
 
+/// A recording scope for one group's staged transfers. Submit before GPU use.
+/// Destruction cancels any unsubmitted transfers. Already submitted pages
+/// and writes to host-visible buffers are unaffected.
+class UploadBatch {
+public:
+    HOTFISH_PUBLIC ~UploadBatch();
+    HOTFISH_PUBLIC UploadBatch(UploadBatch&&) noexcept;
+    /// Submit remaining transfers without waiting for the GPU.
+    HOTFISH_PUBLIC void submit();
+    /// Discard the unfinished page. Discard incomplete assets after cancellation.
+    HOTFISH_PUBLIC void cancel() noexcept;
+
+private:
+    friend class ResourceGroup;
+    struct Impl;
+    explicit UploadBatch(std::unique_ptr<Impl> impl);
+    std::unique_ptr<Impl> impl;
+};
+
 /// @brief Scope for GPU resources. Handles returned by a group are borrowed.
+///
+/// Workers may create and populate separate child groups concurrently.
+/// Use one writer per group and hand off completed groups through a synchronized
+/// channel such as a future. Keep ancestors and the device alive until workers
+/// finish. Frame submission and window operations stay on the rendering thread.
 ///
 /// Destroying the group closes it to new draws. Frames already using its
 /// resources retain them until the GPU work completes.
@@ -968,6 +992,9 @@ class ResourceGroup {
     virtual const ResourceGroup* parent() const = 0;
     /// Create a resource group nested under this one.
     virtual std::unique_ptr<ResourceGroup> addResourceGroup() = 0;
+    /// Batch staged image and buffer uploads on this group. Only one batch
+    /// may be open per group. Full staging pages submit automatically.
+    HOTFISH_PUBLIC UploadBatch uploadBatch();
     /// Create a builder for a graphics pipeline owned by this group.
     virtual std::unique_ptr<PipelineBuilder> addPipeline() = 0;
     /// Create a compute pipeline with consecutive storage-buffer bindings.
@@ -1426,6 +1453,14 @@ struct CudaSharingInfo {
     std::string unavailableReason; ///< Why CUDA sharing is unavailable, or an empty string.
 };
 
+/// Snapshot of staged device uploads since device creation.
+struct UploadStats {
+    uint64_t submissions; ///< Number of submitted transfer batches.
+    uint64_t bytes; ///< Submitted staging bytes, including alignment padding.
+    uint64_t stagingBytes; ///< Currently allocated staging buffer capacity.
+    bool separateQueue; ///< Whether initial uploads can use a second queue.
+};
+
 /// A GPU device and root resource group.
 class Device : public ResourceGroup {
 public:
@@ -1437,6 +1472,8 @@ public:
     static HOTFISH_PUBLIC std::unique_ptr<Device> create(bool validation, bool graphics, std::string_view adapter);
     /// List physical Vulkan devices visible to the process. Display support depends on the window surface.
     static HOTFISH_PUBLIC std::vector<AdapterInfo> adapters();
+    /// Inspect upload activity without waiting for the GPU.
+    HOTFISH_PUBLIC UploadStats uploadStats() const;
     /// Get the physical Vulkan adapter selected for this device.
     HOTFISH_PUBLIC AdapterInfo adapter() const;
     /// Check whether the adapter and runtime support CUDA sharing for Hotfish tensors.

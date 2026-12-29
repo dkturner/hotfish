@@ -13,6 +13,7 @@ set(test_LIST
     linalg
     tensor_program
     resource_lifetime
+    uploads
     canvas
     kinematics
 )
@@ -79,7 +80,7 @@ set_tests_properties(kinematics_vulkan_tests PROPERTIES
     TIMEOUT 30
     FAIL_REGULAR_EXPRESSION "Validation Error|VUID|SYNC-HAZARD")
 
-set_tests_properties(direct_tests PROPERTIES
+set_tests_properties(direct_tests uploads_tests PROPERTIES
     SKIP_RETURN_CODE 77
     TIMEOUT 30
     FAIL_REGULAR_EXPRESSION "Validation Error|VUID|SYNC-HAZARD")

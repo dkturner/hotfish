@@ -70,3 +70,54 @@ producer draw before a later pass samples the image. A graphics-capable headless
 device can do the same work with `Device::create(false, true)`. To consume the
 pixels in a [tensor program](tensor.md), use an `RGBA_FLOAT32` 2D image and
 record `copyToTensor` into a packed float32 view shaped `{height, width, 4}`.
+
+## Load a resource group on a worker
+
+A worker may create a child of a live device or group and populate it while
+the render thread uses other groups. Give each group one writer and pass it
+between threads using a synchronized handoff. For example, include
+`<future>` and launch this job before entering the frame loop.
+
+```cpp
+struct Assets {
+    std::unique_ptr<hotfish::ResourceGroup> group;
+    hotfish::Image* albedo;
+    hotfish::Image* normal;
+};
+
+auto loading = std::async(std::launch::async, [&window] {
+    auto group = window->addResourceGroup();
+    auto batch = group->uploadBatch();
+    auto* albedo = group->loadImageFromFile("albedo.png");
+    auto* normal = group->loadImageFromFile("normal.png");
+    batch.submit();
+    return Assets{std::move(group), albedo, normal};
+});
+```
+
+Check `loading.wait_for(std::chrono::seconds(0))` for
+`std::future_status::ready` before calling `loading.get()` once. Keep the
+returned group alive while using its handles. Join workers before destroying
+the parent group, closing a window or releasing a device. Keep frame and
+compute submissions, presentation, CUDA interop and changes to live passes
+on the render thread. Concurrent updates of the same resource require
+application synchronization.
+
+Individual uploads submit automatically. The optional batch combines
+staged writes in one group. Call `submit()` before using those resources.
+Dropping a batch cancels the unfinished page. Pages submitted when full
+and direct host-visible writes remain in effect. Discard incomplete assets
+after cancellation. Hotfish retains submitted destinations and staging
+pages through GPU completion, even if the group is released meanwhile.
+
+For a scene, call `RenderGraphBuilder::prepare(group.get())` after adding
+drawables on the worker. Pass the configured builder, its scene and the group
+back to the renderer. Call `create(group.get(), pass)` there with unchanged
+scene and shadow settings. Pass-dependent pipeline attachment and rig
+initialization run during creation.
+
+Use `device.uploadStats()` to inspect submitted bytes, submission count and
+staging capacity without waiting. Initial loads use a second queue in the
+same family when one is available. GPU submissions automatically wait for
+the latest upload needed by their retained groups. Later writes to groups
+already in use follow their prior accesses on the primary queue.

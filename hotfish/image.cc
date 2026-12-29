@@ -2,14 +2,13 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #define HOTFISH_SAUCE
-#include "common.hpp"
+#include "upload.hpp"
 #include <cstring>
 #include <bit>
 #include "mipmap.hpp"
 
-void AllocationManager::transitionImageLayout(VkImage image, uint32_t mipLevels, uint32_t arrayLayers,
+static void transitionImageLayout(VkCommandBuffer commandBuffer, VkImage image, uint32_t mipLevels, uint32_t arrayLayers,
                                               VkImageLayout oldLayout, VkImageLayout newLayout) {
-    auto commandBuffer = beginOnceCommands();
     VkImageMemoryBarrier barrier{};
     barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
     barrier.oldLayout = oldLayout;
@@ -45,10 +44,10 @@ void AllocationManager::transitionImageLayout(VkImage image, uint32_t mipLevels,
 
     vkCmdPipelineBarrier(commandBuffer, sourceStage, destinationStage, 0, 0,
                          nullptr, 0, nullptr, 1, &barrier);
-    endOnceCommands(commandBuffer);
 }
 
-void AllocationManager::stageImage(VkImage target, const ImageData* image) {
+void UploadManager::image(IVulkanImage& target, const ImageData& source) {
+    const auto* image = &source;
     const auto layers = uint32_t(image->arrayLayers), channels = uint32_t(image->bytesPerPixel);
     const bool srgb = image->format == VK_FORMAT_R8G8B8A8_SRGB || image->format == VK_FORMAT_B8G8R8A8_SRGB ||
                       image->format == VK_FORMAT_R8_SRGB;
@@ -62,8 +61,11 @@ void AllocationManager::stageImage(VkImage target, const ImageData* image) {
                               std::max(1u, uint32_t(image->height) >> i), 1};
         size = region.bufferOffset + size_t(region.imageExtent.width)*region.imageExtent.height*channels*layers;
     }
-    ensureStagingCapacity(size);
-    auto* data = reinterpret_cast<uint8_t*>(transferData);
+    auto group = target.activeGroup();
+    UploadRecording single(*group);
+    auto& recording = group->batch ? *group->batch : single;
+    auto& page = recording.reserve(target, size);
+    auto* data = reinterpret_cast<uint8_t*>(page.mapped + page.used);
     std::memcpy(data, image->pixels, size_t(image->width)*image->height*channels*layers);
     for (size_t i = 1; i < regions.size(); ++i) {
         const auto src = regions[i-1].imageExtent, dst = regions[i].imageExtent;
@@ -73,16 +75,18 @@ void AllocationManager::stageImage(VkImage target, const ImageData* image) {
                                         src.width, src.height, channels, srgb);
     }
 
-    transitionImageLayout(target, image->mipLevels, image->arrayLayers,
+    transitionImageLayout(page.commands, target.vkImage, image->mipLevels, image->arrayLayers,
                           VK_IMAGE_LAYOUT_UNDEFINED,
                           VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-    auto commandBuffer = beginOnceCommands();
-    vkCmdCopyBufferToImage(commandBuffer, transferBuffer, target,
+    for (auto& region : regions)
+        region.bufferOffset += page.used;
+    vkCmdCopyBufferToImage(page.commands, page.staging, target.vkImage,
                            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, uint32_t(regions.size()), regions.data());
-    endOnceCommands(commandBuffer);
-    transitionImageLayout(target, image->mipLevels, image->arrayLayers,
+    transitionImageLayout(page.commands, target.vkImage, image->mipLevels, image->arrayLayers,
                           VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                           VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    page.used += size;
+    single.submit();
 }
 
 static VkImageUsageFlags renderTargetUsage(VkFormat format, bool cubemap) {
@@ -101,7 +105,7 @@ static void checkImageUploadFormat(IVulkanDevice* device, const VkImageCreateInf
 
 class VulkanImage : public IVulkanImage {
    public:
-    VulkanImage(IVulkanDevice* window, const hotfish::ImageDescriptor* desc, const char* data, bool target = false) {
+    VulkanImage(IVulkanDevice* window, const hotfish::ImageDescriptor* desc, bool target = false) {
         ltrace();
         this->window = window;
         this->allocMgr = window->allocMgr();
@@ -139,8 +143,9 @@ class VulkanImage : public IVulkanImage {
         allocInfo.usage = VMA_MEMORY_USAGE_AUTO;
         if (vmaCreateImage(allocMgr->allocator, &imageInfo, &allocInfo, &vkImage, &vmaAllocation, nullptr) < 0)
             throw std::runtime_error("failed to allocate image memory");
-        if (target)
-            return;
+    }
+
+    void upload(const hotfish::ImageDescriptor* desc, const char* data) {
         ImageData image {
             static_cast<int>(desc->width),
             static_cast<int>(desc->height),
@@ -150,7 +155,7 @@ class VulkanImage : public IVulkanImage {
             this->vkFormat,
             data
         };
-        allocMgr->stageImage(vkImage, &image);
+        allocMgr->uploads->image(*this, image);
     }
 
     virtual ~VulkanImage() {
@@ -184,13 +189,21 @@ IVulkanImage* _newImage(IVulkanDevice* window, IResourceGroup* resourceGroup,
                         const ImageData* image) {
     const hotfish::ImageDescriptor desc{hotfish::ImageFormat::RGBA32_sRGB, uint32_t(image->width),
                                         uint32_t(image->height), 1, 1, 0, false};
-    return new VulkanImage(window, &desc, image->pixels);
+    return _newImage(window, resourceGroup, &desc, image->pixels);
 }
 
 IVulkanImage* _newImage(IVulkanDevice* window, IResourceGroup* resourceGroup, const hotfish::ImageDescriptor* descriptor, const char* data) {
     if (!data)
         throw std::invalid_argument("image upload requires source data");
-    return new VulkanImage(window, descriptor, data);
+    auto* result = resourceGroup->own(std::make_unique<VulkanImage>(window, descriptor));
+    try {
+        result->upload(descriptor, data);
+    } catch (...) {
+        // The handle has not escaped to the caller. Undo the ownership entry.
+        resourceGroup->groupStorage()->resources.pop_back();
+        throw;
+    }
+    return result;
 }
 
 IVulkanImage* _allocateImage(IVulkanDevice* device, uint32_t width, uint32_t height,
@@ -212,5 +225,5 @@ IVulkanImage* _allocateImage(IVulkanDevice* device, uint32_t width, uint32_t hei
         width > deviceLimits.maxViewportDimensions[0] || height > deviceLimits.maxViewportDimensions[1])
         throw std::invalid_argument("unsupported render target format or size");
     const hotfish::ImageDescriptor description{format, width, height, 1, layers, 1, cubemap};
-    return new VulkanImage(device, &description, nullptr, true);
+    return new VulkanImage(device, &description, true);
 }

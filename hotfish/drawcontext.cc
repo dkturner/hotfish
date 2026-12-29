@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #define HOTFISH_SAUCE
-#include "common.hpp"
+#include "upload.hpp"
 #include <hotfish/tensor.hpp>
 #include <map>
 #include <tuple>
@@ -154,6 +154,11 @@ public:
         guard_config("ending command buffer (vkEndCommandBuffer)",
             vkEndCommandBuffer(renderCmdBuf));
 
+        if (auto value = UploadManager::dependency(groups)) {
+            waitSemaphores.push_back(device->allocMgr()->uploads->timeline);
+            waitValues.push_back(value);
+            waitStages.push_back(VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
+        }
         VkTimelineSemaphoreSubmitInfo timelineInfo{
             .sType = VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO,
             .pNext = nullptr,
@@ -190,7 +195,11 @@ public:
             .pSwapchains = swapchains,
             .pImageIndices = &imageIndex,
         };
-        auto result = vkQueuePresentKHR(window->vkPresentQueue(), &presentInfo);
+        VkResult result;
+        {
+            std::lock_guard lock(device->queueMutex);
+            result = vkQueuePresentKHR(window->vkPresentQueue(), &presentInfo);
+        }
         if (result == VK_SUCCESS || result == VK_SUBOPTIMAL_KHR)
             renderSwapchain->markPresented(imageIndex);
         if (result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_SUBOPTIMAL_KHR)
@@ -520,6 +529,7 @@ public:
                 .pWaitSemaphores = &imageAvailableSemaphore,
                 .pWaitDstStageMask = &stage,
             };
+            std::lock_guard lock(device->queueMutex);
             if (vkQueueSubmit(device->vkGraphicsQueue(), 1, &consumeAcquire, VK_NULL_HANDLE) == VK_SUCCESS)
                 vkQueueWaitIdle(device->vkGraphicsQueue());
         }
@@ -758,6 +768,8 @@ private:
     }
 
     void retainGroup(std::shared_ptr<ResourceGroupStorage> group) {
+        if (group && group->batch)
+            throw std::logic_error("submit the upload batch before drawing");
         if (!group || group->closed)
             throw std::logic_error("resource group has been closed");
         if (group->device != device)

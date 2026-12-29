@@ -13,6 +13,14 @@ assert_type(float32, DType)
 assert_type(direct.Size2D(640, 480).width, int)
 assert_type(canvas.Canvas().add_text("Hotfish"), canvas.Text)
 
+
+def load(group: direct.ResourceGroup, contents: bytes) -> direct.Image:
+    with group.upload_batch() as batch:
+        assert_type(batch, direct.UploadBatch)
+        image = group.load_image(contents)
+    return image
+
+
 scene = pyscene.Scene()
 box = geom.PolygonMesh.cuboid(x=2., y=3., z=1.)
 assert_type(box, geom.PolygonMesh)
@@ -41,6 +49,8 @@ assert_type(tensor.input("x", (2, 3)) * 2., tensor.Expr)
 
 
 def compile_program(device: direct.Device, x: tensor.Expr) -> None:
+    assert_type(device.upload_stats, direct.UploadStats)
+    assert_type(scene.add_renderer().prepare(device), None)
     assert_type(tensor.compile(device, [x], [x + x]), tensor.Program)
     assert_type(tensor.StreamGraph(device), tensor.StreamGraph)
     assert_type(pyscene.ShaderGraph().compile(), pyscene.ShaderProgram)

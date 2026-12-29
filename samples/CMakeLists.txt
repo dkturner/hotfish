@@ -48,6 +48,7 @@ set(FILES_TO_COPY
     basic-male-cc.blend
     basic-male-collision.sdf
     hello_triangle.py
+    background_loading.py
     markdown_editor.py
     csg_editor.py
     physics_coupling.py
