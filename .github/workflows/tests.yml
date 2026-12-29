@@ -32,7 +32,7 @@ jobs:
       - name: Install build, test, and documentation dependencies
         run: |
           bash .github/install-build-deps.sh doxygen graphviz mesa-vulkan-drivers vulkan-validationlayers xvfb xauth
-          python -m pip install numpy 'sphinx>=8,<10'
+          python -m pip install numpy 'sphinx>=8,<10' 'pybind11-stubgen==3.1.0' 'typing-extensions>=4.6'
       - name: Build Hotfish, tests, and C++ documentation
         run: |
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \

@@ -1,0 +1,40 @@
+# Copyright (c) 2026 David Turner
+# SPDX-License-Identifier: Apache-2.0
+
+"""Static checks for a consumer of the installed Hotfish wheel."""
+
+# pyright: strict, reportUnnecessaryTypeIgnoreComment=error
+
+from typing_extensions import assert_type
+
+from hotfish import DType, canvas, direct, float32, geom, linalg, physics, pyscene, tensor
+
+assert_type(float32, DType)
+assert_type(direct.Size2D(640, 480).width, int)
+assert_type(canvas.Canvas().add_text("Hotfish"), canvas.Text)
+
+scene = pyscene.Scene()
+box = geom.PolygonMesh.cuboid(x=2., y=3., z=1.)
+assert_type(box, geom.PolygonMesh)
+geom.PolygonMesh.cuboid(x="wide")  # pyright: ignore[reportArgumentType]
+mesh = scene.add_mesh(box)
+assert_type(mesh, pyscene.Mesh)
+assert_type(scene.add_mesh(box.to_triangle_mesh()), pyscene.Mesh)
+
+matrix = linalg.translation(linalg.Vec3f(2., 3., 4.))
+assert_type(matrix, linalg.Mat4f)
+transform = scene.add_transform(matrix, name="offset")
+assert_type(transform, pyscene.Transform)
+assert_type(scene.add_transform(transform.matrix), pyscene.Transform)
+scene["root"] = scene.add_apply().set(transform).then(mesh)
+
+body = physics.Model().add_rigid(physics.Box((2., 3., 1.)), mass=1.)
+assert_type(body, physics.RigidBody)
+assert_type(physics.RigidState(1, 2, 3, 4), physics.RigidState)
+assert_type(tensor.input("x", (2, 3)) * 2., tensor.Expr)
+
+
+def compile_program(device: direct.Device, x: tensor.Expr) -> None:
+    assert_type(tensor.compile(device, [x], [x + x]), tensor.Program)
+    assert_type(tensor.StreamGraph(device), tensor.StreamGraph)
+    assert_type(pyscene.ShaderGraph().compile(), pyscene.ShaderProgram)

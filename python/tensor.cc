@@ -620,6 +620,7 @@ void bindTensor(py::module_& root) {
                          const std::vector<Expr>& cotangents) { return vjp(outputs, wrt, cotangents); },
                HF_DOC(hotfish::tensor::vjp), py::arg("outputs"), py::arg("wrt"), py::arg("cotangents"));
     module.def("grad", &grad, HF_DOC(hotfish::tensor::grad), py::arg("loss"), py::arg("wrt"));
+    py::class_<Program> programClass(module, "Program", HF_DOC(hotfish::tensor::Program));
     module.def("compile", [](ResourceGroup& resources, const std::vector<Expr>& inputs,
                               const std::vector<Expr>& outputs) {
         return tensor::compile(resources, inputs, outputs);
@@ -634,7 +635,7 @@ void bindTensor(py::module_& root) {
                           const TensorView& samples) { sampler.record(frame.get(), points, samples); },
              py::arg("frame"), py::arg("points"), py::arg("samples"));
 
-    py::class_<Program>(module, "Program", HF_DOC(hotfish::tensor::Program))
+    programClass
         .def_property_readonly("glsl", &Program::glsl, HF_DOC(hotfish::tensor::Program::glsl))
         .def_property_readonly("shaders", &Program::shaders, HF_DOC(hotfish::tensor::Program::shaders))
         .def_property_readonly("workgroups", &Program::workgroups, HF_DOC(hotfish::tensor::Program::workgroups))

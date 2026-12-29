@@ -579,6 +579,7 @@ void bindShaderGraph(py::module_& module, py::class_<Scene>& scene) {
     field("primitive", &RayQuery::primitive);
     field("material", &RayQuery::material);
 
+    py::class_<Program> programClass(module, "ShaderProgram", "A compiled shader graph and its material layout.");
     auto graph = py::class_<PythonShaderGraph>(module, "ShaderGraph", HF_DOC(hotfish::shader::ShaderGraph));
     for (auto [op, method, reverse, name] : {
              std::tuple{BinaryOperator::add, "__add__", "__radd__", "add"},
@@ -813,7 +814,7 @@ void bindShaderGraph(py::module_& module, py::class_<Scene>& scene) {
         }, "no_perspective"_a = false)
         .def("compile", &PythonShaderGraph::compile, "Compile the graph to a reusable shader program.");
 
-    py::class_<Program>(module, "ShaderProgram", "A compiled shader graph and its material layout.")
+    programClass
         .def("glsl", [](const Program& p, ShaderType stage) { return p.stage(stage).glsl(); }, "stage"_a)
         .def("spirv", [](const Program& p, ShaderType stage) { return p.stage(stage).spirv(); }, "stage"_a)
         .def("shader", [](const Program& p, ShaderType stage) { return Shader(p.stage(stage)); }, "stage"_a)

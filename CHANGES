@@ -4,6 +4,8 @@ Hotfish changes
 In development for 1.4.1
 ------------------------
 
+- Python wheels include generated type stubs for editor completion and
+  type checking. Scene.add_transform accepts a linalg.Mat4f directly.
 - ParticleRigidQuery builds compact GPU contact rows with a dense fallback
   for forces, torques and fixed-contact gradients. Try sph_bowl.py --balls 16.
 - Continuous collision detection subdivides rotating rigid and vertex

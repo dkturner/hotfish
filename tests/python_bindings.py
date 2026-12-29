@@ -85,6 +85,18 @@ class PythonBindings(unittest.TestCase):
                                    struct.unpack("=16f", bytes(linalg.Mat4f.identity()))):
             self.assertAlmostEqual(value, expected, places=4)
 
+    def test_scene_transform_matrix(self):
+        scene = pyscene.Scene()
+        matrix = linalg.translation(linalg.Vec3f(2, 3, 4))
+        node = scene.add_transform(matrix, name="offset")
+        columns = [list(column) for column in matrix]
+        self.assertEqual(node.name, "offset")
+        self.assertEqual(node.matrix, columns)
+        matrix[3].x = 9
+        self.assertEqual(node.matrix[3], [2, 3, 4, 1])
+        self.assertEqual(scene.add_transform(matrix=columns).matrix, columns)
+        self.assertEqual(scene.add_transform().matrix, scene.add_transform(linalg.Mat4f.identity()).matrix)
+
     def test_docstrings(self):
         self.assertIn("Vulkan presentation surface", direct.Window.__doc__)
         cursor_doc = direct.Window.cursor_mode.__doc__

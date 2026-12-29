@@ -16,9 +16,19 @@ if _sys.platform == "darwin":
             _os.environ["VK_ADD_DRIVER_FILES"] = _os.pathsep.join(filter(None, [*_drivers, str(_icd)]))
 
 from ._hotfish import (
-    DType,
-    float8, float16, bfloat16, float32, float64,
-    int8, int16, int32, int64,
-    uint8, uint16, uint32, uint64,
+    DType as DType,
+    float8 as float8,
+    float16 as float16,
+    bfloat16 as bfloat16,
+    float32 as float32,
+    float64 as float64,
+    int8 as int8,
+    int16 as int16,
+    int32 as int32,
+    int64 as int64,
+    uint8 as uint8,
+    uint16 as uint16,
+    uint32 as uint32,
+    uint64 as uint64,
 )
 from . import canvas, direct, geom, linalg, physics, pyscene, tensor

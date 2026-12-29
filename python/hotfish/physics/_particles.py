@@ -435,7 +435,7 @@ class ParticleRigidQuery:
         return ids, hit, self.graph.input(self.overflow)[0]
 
     def couple(self, law, *fields, out=None):
-        """Apply law(contact, *particle_fields) and return exact ParticleLoads expressions."""
+        """Apply ``law(contact, *particle_fields)`` and return exact ParticleLoads expressions."""
         from .._hotfish.physics import ParticleLoads
         return ParticleLoads(*self._reduce(law, fields, True, out))
 

@@ -362,6 +362,9 @@ void bindGeometry(py::module_& root) {
         .def_property_readonly("corners", [](const py::object& self) {
             return topologyRange(self, self.cast<const Vertex&>().corners());
         });
+    py::class_<Edge> edgeClass(module, "Edge");
+    py::class_<Loop> loopClass(module, "Loop");
+    py::class_<Polygon> polygonClass(module, "Polygon");
     py::class_<Corner>(module, "Corner")
         .def_property_readonly("index", &Corner::index)
         .def("vertex", &Corner::vertex, py::keep_alive<0, 1>())
@@ -374,7 +377,7 @@ void bindGeometry(py::module_& root) {
             auto other = corner.opp();
             return other.isValid() ? std::optional(other) : std::nullopt;
         }, py::keep_alive<0, 1>());
-    py::class_<Edge>(module, "Edge")
+    edgeClass
         .def_property_readonly("index", &Edge::index)
         .def("first_corner", &Edge::firstCorner, py::keep_alive<0, 1>())
         .def("second_corner", [](const Edge& edge) -> std::optional<Corner> {
@@ -383,14 +386,14 @@ void bindGeometry(py::module_& root) {
         }, py::keep_alive<0, 1>())
         .def_property_readonly("is_outer_boundary", &Edge::isOuterBoundary)
         .def_property_readonly("is_inner_boundary", &Edge::isInnerBoundary);
-    py::class_<Loop>(module, "Loop")
+    loopClass
         .def_property_readonly("index", &Loop::index)
         .def_property_readonly("is_interior", &Loop::isInterior)
         .def_property_readonly("corners", [](const py::object& self) {
             return topologyRange(self, self.cast<const Loop&>().corners());
         })
         .def("polygon", &Loop::polygon, py::keep_alive<0, 1>());
-    py::class_<Polygon>(module, "Polygon")
+    polygonClass
         .def_property_readonly("index", &Polygon::index)
         .def_property_readonly("loops", [](const py::object& self) {
             return topologyRange(self, self.cast<const Polygon&>().loops());

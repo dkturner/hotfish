@@ -92,6 +92,32 @@ add_custom_target(stage_hotfish_python_library
     VERBATIM)
 add_dependencies(_hotfish stage_hotfish_python_library)
 
+# Wheel builds install stubgen in the isolated build environment. Also stage
+# the stubs for local CMake users who have installed the build dependency.
+execute_process(COMMAND "${Python3_EXECUTABLE}" -c "import pybind11_stubgen"
+    RESULT_VARIABLE stubgen_status ERROR_QUIET)
+if(SKBUILD OR stubgen_status EQUAL 0)
+    set(stub_script "${CMAKE_CURRENT_SOURCE_DIR}/generate_stubs.py")
+    if(MINGW)
+        get_filename_component(stub_dll_directory "${CMAKE_CXX_COMPILER}" DIRECTORY)
+    endif()
+    set(stub_files)
+    foreach(module IN ITEMS __init__ canvas direct geom linalg physics pyscene tensor)
+        list(APPEND stub_files "${python_package}/_hotfish/${module}.pyi")
+    endforeach()
+    set_property(TARGET _hotfish APPEND PROPERTY LINK_DEPENDS "${stub_script}")
+    add_custom_command(TARGET _hotfish POST_BUILD
+        COMMAND Python3::Interpreter -B "${stub_script}" "${CMAKE_CURRENT_BINARY_DIR}" ${stub_dll_directory}
+        COMMAND ${CMAKE_COMMAND} -E touch "${python_package}/py.typed"
+        BYPRODUCTS ${stub_files} "${python_package}/py.typed"
+        COMMENT "Generating Python typing stubs from the staged Hotfish extension"
+        VERBATIM)
+    install(FILES ${stub_files} DESTINATION hotfish/_hotfish COMPONENT python)
+    install(FILES "${python_package}/py.typed" DESTINATION hotfish COMPONENT python)
+else()
+    message(STATUS "Python stubs disabled (install pybind11-stubgen to enable them)")
+endif()
+
 if(HOTFISH_BUILD_TESTS AND BUILD_TESTING)
     set(python_binding_test
         ${CMAKE_COMMAND} -E env "PYTHONPATH=${CMAKE_CURRENT_BINARY_DIR}"

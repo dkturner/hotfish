@@ -206,6 +206,11 @@ void bindDirect(py::module_& root) {
         .value("PRESS", PointerEvent::Type::press)
         .value("RELEASE", PointerEvent::Type::release)
         .value("CANCEL", PointerEvent::Type::cancel).value("MOVE", PointerEvent::Type::move);
+    py::class_<WindowCoordinate>(module, "WindowCoordinate", HF_DOC(hotfish::WindowCoordinate))
+        .def(py::init<double, double>(), py::arg("x") = 0, py::arg("y") = 0)
+        .def_readwrite("x", &WindowCoordinate::x, HF_DOC(hotfish::WindowCoordinate::x))
+        .def_readwrite("y", &WindowCoordinate::y, HF_DOC(hotfish::WindowCoordinate::y))
+        .def(py::self == py::self).def(py::self != py::self);
     py::class_<PointerEvent>(module, "PointerEvent", HF_DOC(hotfish::PointerEvent))
         .def_readonly("type", &PointerEvent::type, HF_DOC(hotfish::PointerEvent::type))
         .def_readonly("position", &PointerEvent::position, HF_DOC(hotfish::PointerEvent::position));
@@ -284,11 +289,6 @@ void bindDirect(py::module_& root) {
         .def_readwrite("width", &Size2D::width, HF_DOC(hotfish::Size2D::width))
         .def_readwrite("height", &Size2D::height, HF_DOC(hotfish::Size2D::height))
         .def(py::self == py::self).def(py::self != py::self);
-    py::class_<WindowCoordinate>(module, "WindowCoordinate", HF_DOC(hotfish::WindowCoordinate))
-        .def(py::init<double, double>(), py::arg("x") = 0, py::arg("y") = 0)
-        .def_readwrite("x", &WindowCoordinate::x, HF_DOC(hotfish::WindowCoordinate::x))
-        .def_readwrite("y", &WindowCoordinate::y, HF_DOC(hotfish::WindowCoordinate::y))
-        .def(py::self == py::self).def(py::self != py::self);
     py::class_<VertexLayout>(module, "VertexLayout", HF_DOC(hotfish::VertexLayout))
         .def(py::init<int, std::size_t, std::size_t, DType>(),
              py::arg("location") = 0, py::arg("byte_offset") = 0,
@@ -324,6 +324,7 @@ void bindDirect(py::module_& root) {
     py::enum_<ComputeAccess>(module, "ComputeAccess", HF_DOC(hotfish::ComputeAccess))
         .value("READ", ComputeAccess::read).value("WRITE", ComputeAccess::write)
         .value("READ_WRITE", ComputeAccess::readWrite);
+    borrowed_class<Buffer> buffer(module, "Buffer", HF_DOC(hotfish::Buffer));
     py::class_<ComputeBinding>(module, "ComputeBinding", HF_DOC(hotfish::ComputeBinding))
         .def(py::init([](Buffer& buffer, ComputeAccess access, std::size_t offset, std::optional<std::size_t> size) {
             checkBufferRange(buffer, offset, 0);
@@ -341,7 +342,6 @@ void bindDirect(py::module_& root) {
     borrowed_class<RenderPass> renderPass(module, "RenderPass", HF_DOC(hotfish::RenderPass));
     borrowed_class<Subpass> subpass(module, "Subpass", HF_DOC(hotfish::Subpass));
     borrowed_class<DescriptorSet> descriptor(module, "DescriptorSet", HF_DOC(hotfish::DescriptorSet));
-    borrowed_class<Buffer> buffer(module, "Buffer", HF_DOC(hotfish::Buffer));
     borrowed_class<Image> image(module, "Image", HF_DOC(hotfish::Image));
     borrowed_class<Semaphore> semaphore(module, "Semaphore", HF_DOC(hotfish::Semaphore));
     py::class_<PipelineBuilder> pipelineBuilder(module, "PipelineBuilder", HF_DOC(hotfish::PipelineBuilder));

@@ -41,6 +41,19 @@ unlinked Base Color and Roughness inputs are available as
 technique. Linked sockets still evaluate their shader graphs.
 
 `add_apply()` associates a transform or material with the node it draws.
+`Scene.add_transform()` accepts a `linalg.Mat4f` or four columns of four
+numbers. It copies the matrix. Omitting the matrix gives the identity.
+
+.. code-block:: python
+
+   from hotfish import geom, linalg, pyscene
+
+   scene = pyscene.Scene()
+   box = scene.add_mesh(geom.PolygonMesh.cuboid(2, 3, 1))
+   offset = linalg.translation(linalg.Vec3f(0, 0, 0.5))
+   transform = scene.add_transform(offset, name="offset")
+   scene["root"] = scene.add_apply().set(transform).then(box)
+
 `create_drawables()` produces a render graph and one drawable for each input
 node. To supply GPU-computed positions or normals, pass a packed `TensorView`
 to `bind_vertex_buffer()` before `create()`. Use one row per vertex with the

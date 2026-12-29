@@ -402,6 +402,10 @@ void bindScene(py::module_& root) {
         .def("add_apply", [](Scene& scene, std::string_view name) {
             return scene.add<Apply>(name);
         }, "Add a node that applies state to a set of child nodes.", py::arg("name") = "", Policy::reference_internal)
+        .def("add_transform", [](Scene& scene, const linalg::Mat4f& matrix, std::string name) {
+            return named(scene.add<Transform>(), std::move(name))->set(matrix);
+        }, "Add a transform node by copying a column-major Mat4f.", py::arg("matrix"), py::arg("name") = "",
+           Policy::reference_internal)
         .def("add_transform", [](Scene& scene, const std::optional<Matrix>& matrix, std::string name) {
             auto* transform = named(scene.add<Transform>(), std::move(name));
             if (matrix)

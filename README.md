@@ -153,6 +153,8 @@ The UCRT64 wheel includes the Hotfish DLL and Vulkan loader. Running Hotfish req
 
 Building the `_hotfish` target stages an importable package in the build directory's `python` subdirectory. Source builds require Python 3.10 or newer.
 
+Wheels include generated type stubs for the native bindings and a `py.typed` marker. Select the environment where you installed the wheel in your editor for completion and signature help. To generate the same stubs for a local CMake build, install `pybind11-stubgen==3.1.0` and `typing-extensions>=4.6` in the build interpreter before configuring CMake. Building `_hotfish` generates the stubs from the linked extension in `build/python/hotfish/_hotfish/`.
+
 Build a local wheel with `python -m build --wheel`. The distribution workflow builds a Linux C++ SDK archive and uploads individually tested wheel artifacts for every platform and CPython version. It repairs `manylinux_2_39_x86_64` wheels with auditwheel and macOS arm64 wheels with delocate. The macOS wheels include MoltenVK and its driver manifest. The Windows wheels run the headless release checks with Mesa lavapipe. [Distribution workflow](https://github.com/dkturner/hotfish/blob/main/.github/workflows/distribution.yml)
 
 On Linux x86-64, run `python build_wheels.py <conda-env>` to build a wheel for a Conda environment and repair it for `manylinux_2_39_x86_64` before saving it to `wheelhouse/`. The script uses `auditwheel` and `patchelf` from `PATH` when available and installs them in a temporary virtual environment otherwise.
@@ -267,7 +269,7 @@ Every push and pull request runs the Linux source tests with software Vulkan and
 
 Pushing a Git tag such as `v1.3.2` or publishing a GitHub Release for a `v*` tag starts the distribution workflow. Pushing the tag and later publishing the release can start two builds. To build a branch manually, open **Actions → Build and test release wheels and SDK → Run workflow** and select the branch. Branch builds use the CMake package version. Tagged builds also verify that the tag matches that version before starting the Linux, macOS, and Windows jobs.
 
-The workflow installs the repaired Linux wheels into clean environments and runs headless and windowed tests, including render-to-tensor and the downloaded showcase. It also builds a separate C++ consumer against the packaged SDK and checks a Vulkan tensor dispatch, a software ray scene and a recorded physics step.
+Each platform checks the installed wheel's stub exports against the native modules and runs Pyright on the stubs and a small client using the public API. The Linux workflow also runs headless and windowed tests, including render-to-tensor and the downloaded showcase. It builds a separate C++ consumer against the packaged SDK and checks a Vulkan tensor dispatch, a software ray scene and a recorded physics step.
 
 To repeat the checks on Linux, use an existing CMake build with tests and samples enabled, an installed wheel in a clean virtual environment, and Vulkan validation layers. Install `packaging` in the Python environment used for the version command. `--tag` can verify an intended release tag before pushing it.
 
@@ -276,6 +278,7 @@ python doc/package_examples.py --check
 version=$(python tests/release_checks.py version)
 export VK_LAYER_ENABLES=VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT
 xvfb-run -a python tests/release_checks.py ctest build
+path/to/venv/bin/python -m pip install -r tests/requirements-wheel.txt
 xvfb-run -a path/to/venv/bin/python -I -B tests/release_checks.py wheel --version "$version"
 ```
 

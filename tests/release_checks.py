@@ -4,6 +4,7 @@
 """Run the release gates used by the distribution workflow."""
 
 import argparse
+import ast
 from importlib.metadata import distribution
 import locale
 import os
@@ -12,6 +13,7 @@ import re
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+from types import ModuleType
 import xml.etree.ElementTree as ET
 from zipfile import ZipFile
 
@@ -115,6 +117,34 @@ def check_installed_wheel(expected_version):
     if installed.version != expected_version:
         raise RuntimeError(f"Expected Hotfish {expected_version}, installed {installed.version}")
     print(f"Checking installed Hotfish {installed.version} at {module}")
+    return installed_package
+
+
+def check_typing(package, work):
+    from hotfish import _hotfish
+
+    if not (package / "py.typed").is_file():
+        raise RuntimeError("Wheel is missing hotfish/py.typed")
+    modules = {"__init__": _hotfish}
+    modules.update((name, value) for name, value in vars(_hotfish).items() if isinstance(value, ModuleType))
+    stubs = []
+    for name, module in modules.items():
+        stub = package / "_hotfish" / f"{name}.pyi"
+        stubs.append(stub)
+        tree = ast.parse(stub.read_text(encoding="utf-8"), filename=str(stub))
+        exported = next((ast.literal_eval(node.value) for node in tree.body
+                         if isinstance(node, ast.AnnAssign) and node.target.id == "__all__"), [])
+        public = {key for key in vars(module) if not key.startswith("_")}
+        if set(exported) != public:
+            raise RuntimeError(f"Exports in {stub} disagree with the extension: {sorted(public ^ set(exported))}")
+
+    # Run as an external consumer, away from the source tree and build products.
+    consumer = work / "typing_api.py"
+    consumer.write_bytes((ROOT / "tests" / consumer.name).read_bytes())
+    env = os.environ.copy()
+    env.pop("PYTHONPATH", None)
+    check_python("installed stubs and public Python API", "-m", "pyright", "--pythonpath", sys.executable,
+                 "--warnings", consumer, *stubs, cwd=work, env=env)
 
 
 def check_physics(case, cuda, adapter, *, isolated, timeout=DEFAULT_CHECK_TIMEOUT):
@@ -131,11 +161,12 @@ def check_physics(case, cuda, adapter, *, isolated, timeout=DEFAULT_CHECK_TIMEOU
 
 def check_wheel(expected_version, cuda, adapter, *, headless=False, binding_timeout=DEFAULT_CHECK_TIMEOUT,
                 physics_timeout=DEFAULT_CHECK_TIMEOUT):
-    check_installed_wheel(expected_version)
+    package = check_installed_wheel(expected_version)
     bindings = ROOT / "tests" / "python_bindings.py"
     samples = ROOT / "samples"
     with TemporaryDirectory(prefix="hotfish-wheel-check-") as directory:
         work = Path(directory)
+        check_typing(package, work)
         # The binding runner checks required skips directly from unittest's results.
         check_python("headless Python bindings", bindings, samples, "--release", cwd=work, reject_skips=False,
                      timeout=binding_timeout)

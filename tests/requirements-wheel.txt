@@ -1,0 +1,3 @@
+# Installed only in the release verification environment.
+numpy
+pyright[nodejs]==1.1.414

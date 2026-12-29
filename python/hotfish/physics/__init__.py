@@ -4,16 +4,43 @@
 """Coupled rigid and deformable simulation."""
 
 from .._hotfish.physics import *
-from ._blocks import (Coulomb, NormalBarrier, VertexBlock, bound_displacement, floor_contact,
-                      inertia_block, local_block, spring_block)
-from ._surface import DAT, ContactPairs, Features, Surface, SurfaceIndex, spring_sweep
-from ._particles import Particles, ParticleIndex, ParticlePairs, ParticleQuery, ParticleRigidQuery, ParticleCoupling, particle_step
-from ._rods import Rods
-from ._obstacles import DistanceField, SDFCollection, SurfaceProjection
-from ._camera import PoseCamera, RobotCamera
-from ._mesh import BodyMesh
-from ._solid import TetrahedralMesh
-from ._urdf import URDFRobot, import_urdf, load_urdf
+from ._blocks import (
+    Coulomb as Coulomb,
+    NormalBarrier as NormalBarrier,
+    VertexBlock as VertexBlock,
+    bound_displacement as bound_displacement,
+    floor_contact as floor_contact,
+    inertia_block as inertia_block,
+    local_block as local_block,
+    spring_block as spring_block,
+)
+from ._surface import (
+    DAT as DAT,
+    ContactPairs as ContactPairs,
+    Features as Features,
+    Surface as Surface,
+    SurfaceIndex as SurfaceIndex,
+    spring_sweep as spring_sweep,
+)
+from ._particles import (
+    Particles as Particles,
+    ParticleIndex as ParticleIndex,
+    ParticlePairs as ParticlePairs,
+    ParticleQuery as ParticleQuery,
+    ParticleRigidQuery as ParticleRigidQuery,
+    ParticleCoupling as ParticleCoupling,
+    particle_step as particle_step,
+)
+from ._rods import Rods as Rods
+from ._obstacles import (
+    DistanceField as DistanceField,
+    SDFCollection as SDFCollection,
+    SurfaceProjection as SurfaceProjection,
+)
+from ._camera import PoseCamera as PoseCamera, RobotCamera as RobotCamera
+from ._mesh import BodyMesh as BodyMesh
+from ._solid import TetrahedralMesh as TetrahedralMesh
+from ._urdf import URDFRobot as URDFRobot, import_urdf as import_urdf, load_urdf as load_urdf
 
 
 def initial_values(model, batch_size=1):
