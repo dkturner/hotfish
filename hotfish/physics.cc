@@ -12,10 +12,12 @@
 #include <algorithm>
 #include <bit>
 #include <cmath>
+#include <deque>
 #include <limits>
 #include <map>
 #include <mutex>
 #include <numbers>
+#include <set>
 #include <type_traits>
 #include <unordered_map>
 
@@ -92,6 +94,7 @@ constexpr Index absent = std::numeric_limits<Index>::max();
 constexpr Index samplesPerPair = 8;
 // Matches the flags and history layout in physics.comp.
 constexpr Index probeTree = 4, continuous = 8, warmStart = 16, externalLoads = 32;
+constexpr Index softPairsFlag = 64, selfContactFlag = 128, solidFlag = 256;
 constexpr Index historyWords = 1 + 4 * samplesPerPair;
 
 using detail::JointDefinition;
@@ -115,12 +118,15 @@ struct SoftDefinition {
     ContactMaterial contact;
     float thickness;
     glm::vec4 coefficients;
+    ElasticLaw law = ElasticLaw::StVK;
 };
 
 struct SoftRange {
     Index first, count;
     Index firstStrainElement, strainElementCount;
     float thickness;
+    ElasticLaw law;
+    float damping;
 };
 
 // Two packed (handle, x, y, z) endpoints, matching the shader's word layout.
@@ -240,6 +246,7 @@ public:
     std::array<ComputeBinding, 6> targetBindings{};
     std::array<Index, 6> targetParameters{};
     ComputePipeline* targetPipeline = nullptr;
+    std::vector<Index> colorEnds;
 
     static std::array<uint32_t, 3> workgroups(uint32_t invocations) {
         const auto groups = (invocations - 1) / 32 + 1;
@@ -255,17 +262,45 @@ public:
         auto checkpoint = parameters, restore = parameters;
         checkpoint.search[3] = 1;
         restore.search[3] = 2;
-        std::array<ComputeDispatch, 4> passes;
-        size_t count = 0;
         const bool needsBackup = parameters.search[2] != 0;
-        if (needsBackup) passes[count++] = command(checkpoint);
-        if (targetBindings[0].region.buffer) {
-            passes[count++] = {targetPipeline, targetBindings, std::as_bytes(std::span(targetParameters)),
-                               workgroups(targetParameters[0])};
+        const auto prepare = [&](auto append) {
+            if (needsBackup) append(command(checkpoint));
+            if (targetBindings[0].region.buffer)
+                append(ComputeDispatch{targetPipeline, targetBindings, std::as_bytes(std::span(targetParameters)),
+                                       workgroups(targetParameters[0])});
+        };
+        if (colorEnds.empty()) {
+            std::array<ComputeDispatch, 4> passes;
+            size_t count = 0;
+            prepare([&](ComputeDispatch pass) { passes[count++] = pass; });
+            passes[count++] = command(parameters);
+            if (needsBackup) passes[count++] = command(restore);
+            return run(std::span<const ComputeDispatch>(passes.data(), count));
         }
-        passes[count++] = command(parameters);
-        if (needsBackup) passes[count++] = command(restore);
-        return run(std::span<const ComputeDispatch>(passes.data(), count));
+        std::vector<ComputeDispatch> passes;
+        std::deque<Parameters> constants; // Stable addresses until the batch is recorded.
+        prepare([&](ComputeDispatch pass) { passes.push_back(pass); });
+        // Ordered dispatches supply the device-wide barrier between colors.
+        const auto emit = [&](Index mode, Index start, Index count = 1) {
+            auto& pc = constants.emplace_back(parameters);
+            pc.search[3] = mode;
+            pc.batch[2] = start;
+            pc.batch[3] = count;
+            passes.push_back(command(pc));
+        };
+        for (Index step = 0; step < parameters.steps[1]; ++step) {
+            emit(3, step); // Prediction, contact generation and indexing.
+            for (Index iteration = 0; iteration < parameters.steps[0]; ++iteration) {
+                Index first = 0;
+                for (const auto end : colorEnds) {
+                    emit(4, first, end-first);
+                    first = end;
+                }
+                emit(iteration+1 == parameters.steps[0] ? 6 : 5, step);
+            }
+        }
+        if (needsBackup) passes.push_back(command(restore));
+        return run(std::span<const ComputeDispatch>(passes));
     }
 };
 
@@ -273,6 +308,30 @@ struct SearchLeaf {
     Index id;
     glm::dvec3 center;
 };
+
+// Greedy coloring for the multi-dispatch solver. Unlike ordered waves,
+// colors can reorder adjacent vertices to keep the dispatch count small.
+std::vector<Index> packVertexColors(std::vector<Word>& vertices, const std::vector<Word>& elements,
+                                    const std::vector<std::vector<Index>>& incidence) {
+    std::vector<Index> colors(incidence.size(), absent), used(incidence.size(), absent), ends;
+    std::vector<std::vector<Index>> groups;
+    for (Index v = 0; v < incidence.size(); ++v) {
+        for (auto e : incidence[v])
+            for (auto other : elements[6*e])
+                if (other < v) used[colors[other]] = v;
+        Index color = 0;
+        while (used[color] == v) ++color;
+        colors[v] = color;
+        if (color == groups.size()) groups.emplace_back();
+        groups[color].push_back(v);
+    }
+    Index end = 0;
+    for (const auto& group : groups) {
+        for (auto v : group) vertices[2*end++ + 1][2] = v;
+        ends.push_back(end);
+    }
+    return ends;
+}
 
 // Membranes, tetrahedra and bending hinges supply every vertex dependency.
 // A soft collision reads a face of one of these elements, and an attachment
@@ -463,7 +522,7 @@ DeformableBody Model::Impl::appendSoft(const SoftDefinition& body) {
         ++counts[element.kind];
     const Index strainKind = body.thickness > 0 ? 0 : 1;
     const SoftRange range{first, count, indexOf(topology.elements[strainKind].size()),
-                          indexOf(counts[strainKind]), body.thickness};
+                          indexOf(counts[strainKind]), body.thickness, body.law, k.w};
 
     // Reserve every destination before publishing any part of this body.
     reserveAppend(soft, 1);
@@ -474,7 +533,7 @@ DeformableBody Model::Impl::appendSoft(const SoftDefinition& body) {
         reserveAppend(topology.elements[kind], counts[kind]);
 
     soft.push_back(range);
-    topology.materials.push_back({k.x, k.y, k.z});
+    topology.materials.push_back({k.x, k.y, k.z, k.w, body.law});
     for (size_t i = 0; i < count; ++i)
         topology.vertices.push_back({asArray(body.vertices[i]), 1 / body.masses[i]});
     for (const auto& face : body.faces)
@@ -773,6 +832,8 @@ DeformableBody Model::addShell(const geom::TriangleMesh& mesh, ElasticMaterial m
                               ContactMaterial contact) {
     checkPositive(material.density, "shell density");
     checkPositive(thickness, "shell thickness");
+    if (material.law != ElasticLaw::StVK || material.damping != 0)
+        throw std::invalid_argument("Neo-Hookean elasticity and material damping require a solid");
     const auto coefficients = elasticity(material.youngModulus, material.poissonRatio, thickness);
     checkContact(contact);
     pose = checkedPose(pose);
@@ -812,6 +873,10 @@ DeformableBody Model::addSolid(std::span<const Vec3> vertices, std::span<const T
     if (vertices.empty() || tetrahedra.empty())
         throw std::invalid_argument("solid requires a tetrahedral mesh");
     SoftDefinition solid{{}, {}, {}, {}, contact, 0, coefficients};
+    if (!std::isfinite(material.damping) || material.damping < 0)
+        throw std::invalid_argument("solid damping must be finite and nonnegative");
+    solid.law = material.law;
+    solid.coefficients.w = material.damping;
     solid.masses.resize(vertices.size());
     solid.vertices.reserve(vertices.size());
     for (const auto& vertex : vertices) {
@@ -930,6 +995,18 @@ tensor::Expr Model::elasticEnergy(DeformableBody body, const tensor::Expr& posit
         }
         columns.push_back(column);
     }
+    if (rest.law == ElasticLaw::StableNeoHookean) {
+        const auto component = [&](Index col, Index row) { return select(columns[col], 1, row); };
+        Expr J(0.f);
+        for (Index i = 0; i < 3; ++i) {
+            const Index j = (i+1)%3, k = (i+2)%3;
+            J = J + component(0,i)*(component(1,j)*component(2,k)-component(1,k)*component(2,j));
+        }
+        const auto mu = young / (2.f * (1.f + poisson));
+        const auto bulk = mu / (1.f - 2.f * poisson); // lambda + mu
+        const auto delta = J - 1.f;
+        return sum(constant({count}, measures) * (mu*(trace-delta) + .5f*bulk*delta*delta), 0);
+    }
     return sum(constant({count}, measures) * strainEnergy(trace, squareNorm, young, poisson, planeStress), 0);
 }
 
@@ -945,6 +1022,7 @@ struct World::Impl {
     std::unique_ptr<ResourceGroup> collisionStorage;
     std::unique_ptr<tensor::Tensor> positions, poses, jointReadings, contactForces, collisionStats, solverStats;
     std::vector<SoftRange> soft;
+    std::vector<bool> pinned;
     std::vector<Motion> motions;
     std::vector<RigidBody> kinematics;
     Index searchNodes = 0;
@@ -956,6 +1034,9 @@ struct World::Impl {
         : resources(owner.addResourceGroup()), device(owner.ownerDevice()), reportContacts(contactReport) {
         if (!device || batch == 0 || settings.iterations == 0)
             throw std::invalid_argument("physics requires a device, a positive batch size and solver iterations");
+        if (settings.softContactDistance < 0 || !std::isfinite(settings.softContactDistance) ||
+            (settings.selfContact && settings.softContactDistance == 0))
+            throw std::invalid_argument("soft contact requires a finite distance, positive for self-contact");
         if (model.soft.empty() && model.rigid.empty())
             throw std::invalid_argument("physics model is empty");
 
@@ -972,10 +1053,14 @@ struct World::Impl {
         model.validateDeformables();
         const auto& topology = model.topology;
         soft = model.soft;
-        for (const auto& coeff : topology.materials)
-            coefficients.push_back(pack(coeff.lambda, coeff.mu, coeff.bending, 0));
+        for (const auto& coeff : topology.materials) {
+            // Solids have no bending term. A negative entry selects Neo-Hookean stress.
+            const float bend = coeff.law == ElasticLaw::StableNeoHookean ? -1.f : coeff.bending;
+            coefficients.push_back(pack(coeff.lambda, coeff.mu, bend, coeff.damping));
+        }
         incidence.resize(topology.vertices.size());
         for (const auto& vertex : topology.vertices) {
+            pinned.push_back(vertex.inverseMass == 0);
             vertices.push_back(pack(asGlm(vertex.rest), vertex.inverseMass));
             vertices.push_back({});
         }
@@ -988,12 +1073,20 @@ struct World::Impl {
                 elements.push_back(element.vertices);
                 for (const auto& g : element.gradients)
                     elements.push_back(pack(asGlm(g)));
+                if (kind == 1) {
+                    // Prediction recovery only needs to rewind the affected solid.
+                    const auto& body = soft[element.material];
+                    elements[6*id+1][3] = body.first;
+                    elements[6*id+2][3] = body.first+body.count;
+                }
                 auto packed = pack(element.measure, element.restAngle, 0, 0);
                 packed[2] = element.material;
                 packed[3] = kind;
                 elements.push_back(packed);
             }
         }
+        std::vector<bool> seenVertex(topology.vertices.size());
+        std::set<std::pair<Index, Index>> seenEdge;
         for (const auto& face : topology.faces) {
             const auto [a, b, c] = face.vertices;
             if (settings.broadPhase) {
@@ -1001,7 +1094,15 @@ struct World::Impl {
                 faceLeaves.push_back({indexOf(faces.size() / 2), (rest(a) + rest(b) + rest(c)) / 3.0});
             }
             faces.push_back({a, b, c, face.material});
-            faces.push_back(pack(face.friction, face.margin, 0, 0));
+            // A unique face owns each vertex and edge for swept and pair queries.
+            auto surface = pack(face.friction, face.margin, settings.softContactDistance, 0);
+            for (Index j = 0; j < 3; ++j) {
+                const auto v = face.vertices[j], w = face.vertices[(j+1)%3];
+                if (!seenVertex[v]) surface[3] |= 1u << j;
+                seenVertex[v] = true;
+                if (settings.softContactDistance > 0 && seenEdge.insert(std::minmax(v, w)).second) surface[3] |= 8u << j;
+            }
+            faces.push_back(surface);
         }
         std::vector<Word> adjacency;
         bool hasMovableElasticVertex = false;
@@ -1115,8 +1216,10 @@ struct World::Impl {
             joints.push_back({a, b, 0, 0});
         constexpr uint64_t limit = absent - 1;
         const uint64_t rigidPairs = uint64_t(bodyCount) * (bodyCount ? bodyCount - 1 : 0) / 2;
-        const uint64_t softPairs = uint64_t(faceCount) * bodyCount;
-        worstContacts = Index(std::clamp(samplesPerPair * std::min(limit, rigidPairs) + std::min(limit, softPairs) +
+        const uint64_t softPairs = uint64_t(faceCount) * bodyCount * (settings.continuous ? 4 : 1);
+        const uint64_t surfacePairs = settings.softContactDistance > 0 ?
+            15ull * std::min(limit, uint64_t(faceCount) * (faceCount ? faceCount-1 : 0) / 2) : 0;
+        worstContacts = Index(std::clamp(samplesPerPair * std::min(limit, rigidPairs) + std::min(limit, softPairs) + surfacePairs +
                                          attachmentCount, uint64_t(1), limit));
         // Worlds with a small worst case can use one dispatch without a rollback checkpoint.
         const auto estimate = std::max<uint64_t>(512, 16ull * bodyCount + 4ull * faceCount + attachmentCount);
@@ -1133,10 +1236,14 @@ struct World::Impl {
         indexOf(std::size_t(jointCount) * batch * 2);
         indexOf(std::size_t(model.motors) * batch);
         indexOf(grid.size());
-        if (batch == 1) {
+        if (settings.multiWorkgroup) {
+            if (batch != 1 || vertexCount == 0)
+                throw std::invalid_argument("multi-workgroup AVBD requires one world with deformable vertices");
+            solver.colorEnds = packVertexColors(vertices, elements, incidence);
+        } else if (batch == 1) {
             if (vertexCount == 0 && bodyCount >= 2 && bodyCount <= 32 && jointCount <= 64)
                 schedule = Schedule::smallRigid;
-            else if (vertexCount >= 32 || bodyCount >= 32) {
+            else if ((vertexCount >= 32 || bodyCount >= 32) && settings.softContactDistance == 0) {
                 // Metal rejects the large cooperative kernel on MoltenVK.
                 // The general batch kernel also handles a single environment.
                 VkPhysicalDeviceDriverProperties driver{.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
@@ -1165,7 +1272,7 @@ struct World::Impl {
         // Direct scans cost less for tiny scenes. Plane pairs are handled outside the finite rigid tree.
         if (rigidLeaves.size() >= 16) appendSearchTree(trees, rigidLeaves);
         const auto rigidNodes = indexOf(trees.size());
-        if (faceLeaves.size() >= 64 && bodyCount != 0) appendSearchTree(trees, faceLeaves);
+        if (faceLeaves.size() >= 64 && (bodyCount || settings.softContactDistance > 0)) appendSearchTree(trees, faceLeaves);
         searchNodes = indexOf(trees.size());
         const auto planeTable = append(planes);
         if (schedule == Schedule::busy) {
@@ -1192,7 +1299,8 @@ struct World::Impl {
         append(trees);
         const Index worldFlags = Index(hasMovableElasticVertex) | (Index(reportContacts) << 1) |
                                  (settings.broadPhase ? probeTree : 0) | (settings.continuous ? continuous : 0) |
-                                 (settings.warmStart ? warmStart : 0);
+                                 (settings.warmStart ? warmStart : 0) | (settings.softContactDistance > 0 ? softPairsFlag : 0) |
+                                 (settings.selfContact ? selfContactFlag : 0) | (!topology.elements[1].empty() ? solidFlag : 0);
         parameters = {{vertexCount, bodyCount, faceCount, 0}, {eo, fo, ro, so},
                       {ao, jo, attachmentCount, mo}, {batch, stride, 0, batch},
                       {settings.iterations, 0, indexOf(soft.size()), worldFlags},
@@ -1246,7 +1354,7 @@ struct World::Impl {
         const auto capacity = std::min(requested, worstContacts);
         if (capacity <= parameters.counts[3]) return;
         const auto batch = parameters.batch[0], vertices = parameters.counts[0], bodies = parameters.counts[1];
-        const uint64_t waveWords = schedule == Schedule::busy ? 3ull * bodies + 1 : 0;
+        const uint64_t waveWords = schedule == Schedule::busy ? 3ull * bodies + 1 : (solver.colorEnds.empty() ? 0 : 5);
         const uint64_t searchWords = 6ull * searchNodes + vertices + bodies + 1 + 4ull * capacity + waveWords;
         const uint64_t backup = capacity < worstContacts ?
                                 4ull * parameters.batch[1] + 3ull * vertices + 7ull * bodies + 3ull * std::max(1u, bodies) : 0;
@@ -1665,10 +1773,31 @@ void World::setKinematicPose(RigidBody body, Pose pose, Vec3 linear, Vec3 angula
     setRigidState(body, pose, linear, angular, instance);
 }
 
+void World::setVertexVelocities(DeformableBody body, std::span<const Vec3> velocities, uint32_t instance) {
+    impl->checkInstance(instance);
+    const auto& range = impl->soft.at(Index(body));
+    if (velocities.size() != range.count)
+        throw std::invalid_argument("one velocity is required per deformable vertex");
+    // Prediction overwrites the two scratch rows preceding each velocity.
+    std::vector<Word> rows(3ull * range.count);
+    for (size_t i = 0; i < range.count; ++i) {
+        if (!finite(velocities[i]))
+            throw std::invalid_argument("vertex velocities must be finite");
+        if (!impl->pinned[range.first + i])
+            rows[3 * i + 2] = pack(asGlm(velocities[i]));
+    }
+    const auto offset = std::size_t(instance) * impl->parameters.batch[1] + 3ull * range.first;
+    std::lock_guard lock(impl->submissionMutex);
+    impl->device->waitIdle();
+    impl->state->setData(offset * sizeof(Word), rows.begin(), rows.end());
+}
+
 void World::setElasticity(DeformableBody body, float young, float poisson, uint32_t instance) {
     impl->checkInstance(instance);
     const auto& range = impl->soft.at(Index(body));
-    const auto k = elasticity(young, poisson, range.thickness);
+    auto k = elasticity(young, poisson, range.thickness);
+    if (range.law == ElasticLaw::StableNeoHookean) k.z = -1;
+    k.w = range.damping;
     const auto stride = impl->parameters.batch[1];
     const auto offset = std::size_t(instance) * stride + 3ull * impl->parameters.counts[0] +
                         6ull * impl->parameters.counts[1] + Index(body);

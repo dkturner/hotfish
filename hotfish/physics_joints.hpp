@@ -41,7 +41,7 @@ struct SoftElement {
     uint32_t material;
 };
 struct SoftAttachment { uint32_t vertex, rigid; Vec3 localPoint; AttachmentSettings response; };
-struct ElasticCoefficients { float lambda, mu, bending; };
+struct ElasticCoefficients { float lambda, mu, bending, damping; ElasticLaw law; };
 using BodyPair = std::array<uint32_t, 2>;
 
 struct SoftTopology {

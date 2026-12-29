@@ -79,6 +79,26 @@ motor. Inspect `jointState` after stepping to read the coordinate and rate.
 For a deformable surface, supply an indexed rest mesh to `addShell`, pin
 vertices on the model, and read the updated vertices through `world->positions`.
 
+For a solid, pass rest vertices and tetrahedron indices to `addSolid`.
+This example uses a soft, damped material and swept contact against the
+plane declared above. Recompile after adding the solid.
+
+```cpp
+std::array<Vec3, 4> rest{{{1,0,.05f}, {1.1f,0,.05f}, {1,.1f,.05f}, {1,0,.15f}}};
+std::array<Tetrahedron, 1> cells{{{0,1,2,3}}};
+auto jelly = model.addSolid(rest, cells, ElasticMaterial{
+    .youngModulus = 2000, .poissonRatio = .42f,
+    .law = ElasticLaw::StableNeoHookean, .damping = .002f});
+auto solids = model.compile(*device, AVBD{.continuous = true, .softContactDistance = .001f});
+solids->step(1.f / 60, 8);
+auto vertices = solids->positions(jelly);
+```
+
+A positive `softContactDistance` enables deformable pair contact.
+Set `selfContact` to include nonincident features on the same body.
+For a large single world, `multiWorkgroup` distributes independent
+vertex updates across workgroups.
+
 To simulate several independent copies of the setup, supply a batch size to
 `compile` and an instance index to `pose` or `setMotorCommands`. GPU-generated
 commands can go directly into `step` or `record` as a packed float32 view

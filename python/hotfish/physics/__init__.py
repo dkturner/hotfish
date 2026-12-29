@@ -12,6 +12,7 @@ from ._rods import Rods
 from ._obstacles import DistanceField, SDFCollection, SurfaceProjection
 from ._camera import PoseCamera, RobotCamera
 from ._mesh import BodyMesh
+from ._solid import TetrahedralMesh
 from ._urdf import URDFRobot, import_urdf, load_urdf
 
 

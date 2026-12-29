@@ -499,7 +499,7 @@ Expr softContact(Wrenches& rigid, std::span<const RigidDefinition> bodies, const
 }
 
 Expr strainForces(std::span<const SoftElement> elements, std::span<const ElasticCoefficients> materials,
-                  uint32_t dimensions, const Expr& positions) {
+                  uint32_t dimensions, const Expr& positions, const Expr& velocities) {
     if (elements.empty()) return Expr(0.f);
     const auto corners = dimensions + 1;
     const auto vertex = [&](uint32_t i) { return indices(elements, [i](const auto& e) { return e.vertices[i]; }); };
@@ -531,6 +531,35 @@ Expr strainForces(std::span<const SoftElement> elements, std::span<const Elastic
         for (uint32_t i = 0; i < dimensions; ++i)
             stress[j] = stress[j] + columns[i] * expand(twoMu * strain[i][j]);
         stress[j] = materialize(stress[j]);
+    }
+    const auto any = [&](auto test) {
+        return std::ranges::any_of(elements, [&](const auto& e) { return test(materials[e.material]); });
+    };
+    const auto neo = [](const auto& m) { return m.law == ElasticLaw::StableNeoHookean; };
+    if (dimensions == 3 && any(neo)) {
+        const auto mask = expand(scalars(elements, [&](const auto& e) { return neo(materials[e.material]); }));
+        const auto bulk = scalars(elements, [&](const auto& e) {
+            const auto& m = materials[e.material];
+            return m.lambda + m.mu;
+        });
+        const auto cofactor = [&](uint32_t j) { return cross(columns[(j+1)%3], columns[(j+2)%3]); };
+        const auto J = dot(columns[0], cofactor(0));
+        const auto pressure = materialize(expand(bulk * (J - 1.f) - .5f * twoMu));
+        for (uint32_t j = 0; j < 3; ++j) {
+            const auto P = columns[j] * expand(.5f * twoMu) + pressure * cofactor(j);
+            stress[j] = materialize(where(mask, P, stress[j]));
+        }
+    }
+    if (dimensions == 3 && any([](const auto& m) { return m.damping > 0; })) {
+        const auto viscosity = expand(twoMu * scalars(elements, [&](const auto& e) { return materials[e.material].damping; }));
+        std::array<Expr, 3> rate{0.f, 0.f, 0.f};
+        for (uint32_t j = 0; j < 3; ++j)
+            for (uint32_t i = 1; i < corners; ++i)
+                rate[j] = materialize(rate[j] + (gather(velocities, vertex(i))-gather(velocities, vertex(0))) * gradient(i,j));
+        for (uint32_t j = 0; j < 3; ++j)
+            for (uint32_t i = 0; i < 3; ++i)
+                stress[j] = stress[j] + viscosity * columns[i] *
+                            expand(.5f * (dot(columns[i], rate[j]) + dot(columns[j], rate[i])));
     }
     Expr result(0.f);
     for (uint32_t i = 0; i < corners; ++i) {
@@ -791,8 +820,8 @@ StepResult step(std::span<const RigidDefinition> bodies, std::span<const JointDe
         const auto rest = vectors(vertices, [](const auto& v) { return v.rest; });
         const auto xyz = materialize(free * soft->positions + (1.f - free) * rest);
         const auto speed = materialize(free * soft->velocities);
-        const auto elastic = strainForces(topology.elements[0], topology.materials, 2, xyz) +
-                             strainForces(topology.elements[1], topology.materials, 3, xyz) +
+        const auto elastic = strainForces(topology.elements[0], topology.materials, 2, xyz, speed) +
+                             strainForces(topology.elements[1], topology.materials, 3, xyz, speed) +
                              bendingForces(topology.elements[2], topology.materials, xyz);
         const auto loads = softContact(wrenches, bodies, topology, positions, orientations, velocity, xyz, speed, contact, friction);
         const auto stiffness = unsqueeze(maximum(0.f, soft->elasticityScale), uint32_t(soft->elasticityScale.shape().size()));

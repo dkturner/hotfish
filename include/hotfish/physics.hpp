@@ -108,11 +108,16 @@ struct ContactMaterial {
     float friction = 0.5f;
 };
 
+/// Solid strain energy. Shells use plane stress St. Venant–Kirchhoff.
+enum class ElasticLaw { StVK, StableNeoHookean };
+
 /// Isotropic elastic material for shells and solids.
 struct ElasticMaterial {
     float density = 1000;
     float youngModulus = 500000;
     float poissonRatio = 0.3f;
+    ElasticLaw law = ElasticLaw::StVK;
+    float damping = 0; ///< Solid Kelvin–Voigt shear relaxation time in seconds.
 };
 
 /// St. Venant–Kirchhoff strain energy density as a differentiable tensor expression.
@@ -125,8 +130,11 @@ struct AVBD {
     uint32_t iterations = 8; ///< Maximum block sweeps per substep.
     uint32_t contactCapacity = 0; ///< Initial contact slots per environment. Zero sizes from the model.
     bool broadPhase = true; ///< Cull collision pairs and SDF probe subtrees.
-    bool continuous = false; ///< Sweep rigid probes over the substep.
+    bool continuous = false; ///< Sweep rigid probes and deformable features over the substep.
     bool warmStart = false; ///< Reuse matched rigid contact multipliers.
+    float softContactDistance = 0; ///< Positive separation enables deformable pair contact (metres).
+    bool selfContact = false; ///< Include nonincident features of the same body.
+    bool multiWorkgroup = false; ///< Dispatch vertex colors across workgroups for a single world.
 };
 
 /// Stable index into a model's rigid bodies.
@@ -138,7 +146,7 @@ enum class DeformableBody : uint32_t {};
 struct ContactPoint {
     std::variant<RigidBody, DeformableBody> bodyA, bodyB;
     Vec3 pointA, pointB;
-    /// Fraction of the last substep at first impact for swept rigid contacts.
+    /// Fraction of the last substep at first impact for swept contacts.
     std::optional<float> impactFraction;
 };
 
@@ -361,6 +369,9 @@ public:
     /// Prescribe a kinematic pose and world-space velocities for subsequent contacts.
     HOTFISH_PUBLIC void setKinematicPose(RigidBody body, Pose pose, Vec3 linearVelocity = {},
                                         Vec3 angularVelocity = {}, uint32_t instance = 0);
+    /// Set one world-space velocity per deformable vertex in m/s. Pinned vertices stay fixed.
+    HOTFISH_PUBLIC void setVertexVelocities(DeformableBody body, std::span<const Vec3> velocities,
+                                            uint32_t instance = 0);
     /// Update elastic coefficients without changing the rest mesh or mass.
     HOTFISH_PUBLIC void setElasticity(DeformableBody body, float youngModulus, float poissonRatio,
                                       uint32_t instance = 0);

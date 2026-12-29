@@ -1,0 +1,149 @@
+# Hotfish roadmap
+
+Hotfish 1.4 put particles, rigid bodies, cloth, rods and ray queries in
+the same GPU applications. The next step is to let applications combine
+more of these systems without writing a new solver for each combination.
+
+| Release | Main goal | Demonstration |
+| --- | --- | --- |
+| 1.5 | Scale contact queries and improve collision reliability | Many floating objects in the glass bowl |
+| 1.6 | Build material models from reusable tensor operations | A fitted garment on a walking character |
+| 2.0 | Couple different materials and solvers through a stable public API | A character walking through snow |
+
+These are proposed targets. The demonstrations exercise public APIs and
+serve as regression cases. [TODO](TODO) tracks individual tasks and
+[CHANGES](CHANGES) records what shipped.
+
+## 1.5 — Contact and scene reliability
+
+Start with the [particle benchmark](tests/particle_benchmark.py). In
+[1.4 measurements](devnotes/physics-1.4.md), increasing the number of
+bodies from 1 to 16 raised the cost of computing loads for 4,096 particles
+from 0.71 to 2.82 ms, even with just one nearby body per particle.
+
+### Release targets
+
+- **Sparse particle–rigid queries.** Find candidate bodies using swept
+  bounds and a configurable distance threshold. Expose compact pair
+  indices and contact geometry to tensor programs. Reduce forces and
+  torques by particle and body. Keep dense queries for small scenes and
+  as an exact fallback on overflow. Reuse the forward pairs in the
+  reverse pass.
+- **Continuous contact.** Bound the error of straight-line sweeps for
+  rotating rigid bodies. Extend swept tests to moving vertices against
+  rigid colliders. Report the first impact and test thin surfaces, fast
+  rotation and simultaneous contacts against finely substepped runs.
+- **Window and editor reliability.** Exercise resize, minimize, restore,
+  close and cancelled file drags with work in flight. Give repeated
+  Canvas controls stable record keys so edits survive insertion and
+  reordering.
+- **Scene import and textures.** Preserve glTF camera nodes and expose
+  their projection settings. Allow a caller-supplied camera. Generate
+  mipmaps for odd-sized and sRGB textures.
+
+### How to verify 1.5
+
+Extend [the bowl](samples/sph_bowl.py) to vary the number of floating
+bodies. Compare dense and sparse forces, torques and fixed-contact
+gradients, including forced overflow. Measure latency, candidate counts,
+output storage and peak temporary storage separately. The sparse path
+should beat dense queries in the 16-body benchmark while the original
+one-duck scene retains the faster path.
+
+Verify window behaviour on Wayland, X11, Windows and macOS. Use an
+animated camera fixture to check imported and overridden views.
+
+## 1.6 — Garments and material models
+
+Use the contact work from 1.5 to support higher-order surfaces. Keep
+material energies in the physics layer and put general differentiation,
+assembly and reduction operations in [tensor](devnotes/tensor-architecture.md).
+
+### Release targets
+
+- **Local energy derivatives.** Generate gradients and small Hessian
+  blocks for element energies. Assemble shared contributions with
+  segmented reductions. Validate the operators on existing spring and
+  rod models before using them for new materials.
+- **B-spline finite elements.** Represent garment panels with control
+  points, seams and attachments. Model stretch, shear and bending.
+  Transfer contact forces from the sampled surface to control points
+  and evaluate a finer render mesh directly on the GPU.
+- **Deformable contact.** Extend continuous tests to vertex–triangle
+  and edge–edge pairs. Reuse surface queries for folds, sliding and
+  contact between cloth, ropes and animated obstacles.
+- **Rendering and editing.** Preserve UV set selection and tangent
+  handedness across Blender and glTF imports. Test mirrored normal maps
+  on the garment. Make Canvas selection, deletion and cursor movement
+  respect Unicode grapheme clusters.
+
+### How to verify 1.6
+
+Build on [the belted poncho](samples/cloth_belt.py). Compare seam drift,
+penetration, frame time and memory across mesh resolutions. Increase
+render resolution without changing the simulated motion. Recover a known
+material parameter from a measured deflection, following
+[inverse rods](samples/inverse_rods.py), and check derivatives against
+finite differences away from contact transitions.
+
+### Prototype for 2.0
+
+Exercise the same reductions on an active grid with particle-to-grid
+and grid-to-particle transfers. Use the moving least squares material
+point method (MLS-MPM) to push sand with a prescribed excavator bucket.
+Compare mass and momentum with a small dense-grid reference. Use these
+results to choose the sparse storage layout before making it public.
+The sand prototype can proceed independently of the garment release.
+
+## 2.0 — Coupled simulation and a stable API
+
+Use the garment and sand examples to decide which interfaces can serve
+multiple solvers. Reserve incompatible changes for this release and
+provide a migration path for existing C++ and Python applications.
+
+### Release targets
+
+- **Separate models from solvers.** Describe degrees of freedom,
+  materials, constraints, loads and boundary conditions once. Let
+  solvers declare which model features they support. Validate combinations
+  at compile time and identify the unsupported feature in diagnostics.
+- **Two-way material coupling.** Promote the validated sparse grid and
+  MLS-MPM operators. Support sand and snow with distinct material laws.
+  Exchange impulses with moving rigid boundaries, including angular
+  reaction. Give the participating solvers explicit rules for substeps,
+  synchronization and recovery when shared storage overflows.
+- **Explicit differentiation support.** Document the derivatives
+  available for each solver and coupling. Keep functional rollouts and
+  converged implicit solves available. Reject unsupported reverse passes
+  before execution. Differentiating the complete stateful AVBD solver
+  remains a research task until gradient accuracy and memory costs are
+  established.
+- **Portable scenes.** Serialize scene and render graph descriptions,
+  recreate device resources on load and select native or fallback ray
+  queries on the destination device. Specify format versioning and the
+  compatibility policy for the SDK and Python bindings.
+
+### How to verify 2.0
+
+First let a loaded excavator bucket react to the sand it moves. Then
+drive a character through snow and measure both the footprints and the
+loads returned to the feet. Check mass conservation, momentum exchange
+and replay after a forced overflow. Keep simulation state on the GPU
+through rendering and sensor capture.
+
+Port the bowl, garment and [robot camera](samples/robot_camera.py) from
+1.x using the published migration guide. Reload an animated scene on a
+second device and compare its image and depth observations at a known
+time. Publish any remaining differences between solver backends.
+
+## Checks for every release
+
+- Run the [release checks](tests/release_checks.py) against installed
+  wheels and build the [C++ consumer](tests/sdk_consumer) against the
+  packaged SDK. Exercise Linux, Windows and macOS, including software
+  Vulkan and hardware-specific paths where available.
+- Publish reproducible performance comparisons with device, workload,
+  solver settings and memory accounting. Keep the 1.4 reference cases
+  available so regressions are visible across releases.
+- Ship each demonstration with a headless check, a screenshot, a runnable
+  download and a short explanation of its assumptions and limitations.

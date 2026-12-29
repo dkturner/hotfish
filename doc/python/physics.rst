@@ -8,8 +8,8 @@ Choosing a solver
 -----------------
 
 * For interactive simulation, compile a model into a stateful `World`.
-  The AVBD solver supports stiff constraints, contact history, swept rigid
-  contacts and batched feedback. Use `ParticleCoupling(..., solver=physics.AVBD())`
+  The AVBD solver supports stiff constraints, contact history, swept rigid and
+  deformable contacts and batched feedback. Use `ParticleCoupling(..., solver=physics.AVBD())`
   to step that world alongside a fluid, as in `samples/sph_bowl.py --duck`.
 * For gradients through time, pass state explicitly to `model.step_state`
   or `physics.particle_step`. These tensor functions use a semi-implicit
@@ -66,6 +66,123 @@ uses tetrahedral elastic elements and extracts their boundary faces for contact.
 world positions. `attach_vertex(soft, index, rigid, local_point)` makes
 a two-way point attachment. Contact friction is the geometric mean of
 the materials' coefficients.
+
+Use ``world.set_vertex_velocities(body, velocities, instance=0)`` to set
+one world-space velocity in m/s per deformable vertex, in mesh order.
+Pinned vertices stay fixed. Calling ``world.reset()`` clears the velocities.
+
+Soft solids
+-----------
+
+Run ``python samples/jelly_cube.py`` to toss a tilted 10 cm cube across
+an open glass box measuring 28 × 25 × 18 cm inside. The cube spins as it
+travels at about 1.5 m/s toward the glass. Adjust ``VELOCITY`` and ``SPIN``
+in the sample to change the toss. The jelly has a Young's modulus of
+6500 Pa and a damping time of 0.001 s.
+
+The window runs at quarter speed. Drag to orbit, press Space to pause
+or R to repeat the toss. For a numerical check, run
+``python samples/jelly_cube.py --headless --frames 60``. Each headless
+frame advances 16 substeps at 960 Hz.
+
+The following example drops a softer cube straight onto a plane.
+
+.. code-block:: python
+
+   from hotfish import direct, physics
+
+   device = direct.Device()
+   model = physics.Model()
+   model.add_static(physics.Plane())
+   mesh = physics.TetrahedralMesh.box((.1, .1, .1), cells=(2, 2, 2),
+                                      origin=(-.05, -.05, .05))
+   material = physics.ElasticMaterial(law=physics.ElasticLaw.STABLE_NEO_HOOKEAN,
+                                      young_modulus=2000, poisson_ratio=.42, damping=.002)
+   jelly = mesh.add_to(model, material=material)
+   world = model.compile(device, physics.AVBD(continuous=True))
+   world.step(1/60, substeps=8)
+
+The default law is ``ElasticLaw.STVK``. The stable Neo-Hookean law for
+solids uses the signed volume ratio J and the deformation gradient F.
+Its energy per rest volume is
+``mu/2 * (sum(F**2) - 3) - mu * (J - 1) + (lambda + mu)/2 * (J - 1)**2``.
+Young's modulus and Poisson's ratio set the small-strain Lamé coefficients.
+Larger Poisson's ratios resist volume change. Values close to 0.5 require
+more iterations and can make linear tetrahedra artificially stiff.
+The optional solid damping time in seconds scales a Kelvin–Voigt
+response to changes in Green strain. Zero disables damping.
+
+For both laws AVBD checks the predicted deformation over the substep,
+restarting affected solids from the previous positions when the volume
+bound fails. During each vertex update the signed determinant is affine
+in that vertex. AVBD limits the displacement to keep J above 0.02.
+This assumes a valid starting mesh. The limiter prevents a change of
+orientation but cannot restore the shape of a collapsed St. Venant–Kirchhoff
+element. Use stable Neo-Hookean elasticity for large strains. ``mesh.volume_ratios(points)`` yields
+the signed ratios for a CPU snapshot. The functional ``coupled_step``
+supports both laws and strain-rate damping. It uses discrete rigid
+contacts and has no AVBD inversion limiter or deformable pair constraints.
+
+Rest meshes and rendering
+~~~~~~~~~~~~~~~~~~~~~~~~~
+
+``TetrahedralMesh(vertices, tetrahedra)`` accepts imported arrays.
+It normalizes winding, checks shared faces and rejects degenerate or
+poorly shaped elements. ``min_quality`` defaults to 0.0001. The mean
+ratio is one for a regular tetrahedron and approaches zero for slivers.
+``mesh.improve_quality()`` returns a new mesh with the same boundary.
+It moves interior points only when the worst incident quality improves.
+These local checks cannot detect all overlaps between unrelated cells.
+
+``TetrahedralMesh.from_mesh(surface, cell_size)`` builds a grid proxy
+for a closed triangle surface. The grid includes interior and boundary
+cells, each subdivided into six tetrahedra. Its stair-stepped boundary
+can add mass, fill narrow gaps and round out small cavities. Decrease
+``cell_size`` to resolve finer features. Supply a conforming tetrahedral
+mesh directly when the exact boundary matters.
+
+.. code-block:: python
+
+   # surface and mesh share a local rest frame. Bind once before drawing.
+   xyz, normals, update = mesh.bind_surface(device, world.positions(jelly), surface)
+   builder.bind_vertex_buffer(draw_mesh, "position", xyz.view)
+   builder.bind_vertex_buffer(draw_mesh, "normal", normals.view)
+   # Inside a draw frame, before drawing the surface
+   world.record(frame, 1/60, substeps=8)
+   update.record(frame)
+
+Each render vertex must lie inside the volume. The binding searches
+the rest tetrahedra once. GPU tensor operations interpolate positions
+with four barycentric weights and recompute area-weighted vertex normals.
+The sample uses a rounded surface with a separate resolution.
+
+Deformable contact
+~~~~~~~~~~~~~~~~~~
+
+Set ``AVBD(soft_contact_distance=.001, self_contact=True, continuous=True)``
+for a one-millimetre separation between deformable surfaces, plus half
+the thickness of each shell. Zero distance disables pair queries by
+default. Self-contact requires a positive distance. Nonincident
+vertex–triangle and edge–edge features participate. Start with separated
+surfaces and choose a distance smaller than local mesh features.
+The contact report identifies both bodies, which can be the same handle.
+
+With ``continuous=True``, AVBD sweeps vertices against rigid shapes
+and advances deformable feature pairs along the predicted linear motion.
+It uses the swept witnesses in the substep solve and removes remaining
+closing velocity by impulses. Finite iteration counts, grazing paths
+and contact created during a solver correction can still cause penetration.
+Use smaller substeps for fast or highly compressed objects. For many
+faces the theoretical maximum contact count is quadratic. Prefer the
+default capacity with blocking retry over reserving the maximum.
+
+For a single world with many vertices, try ``AVBD(multi_workgroup=True)``
+or the sample's ``--multi-workgroup`` option. Each color of the rest mesh
+runs as a separate dispatch. Vertices coupled by active deformable
+pair constraints run serially after the colors to avoid concurrent
+writes. Contact generation and rigid updates also remain serial in this
+mode. The order differs from the default solver. Measure the effect
+on your workload because dispatch overhead can dominate small meshes.
 
 SDF colliders
 -------------
@@ -159,15 +276,15 @@ normal and friction impulses, including the angular response. These
 impulses contribute to `contact_force_tensor`. The response is inelastic
 and does not split the substep at impact. With `contact_report=True`,
 `hit.impact_fraction` gives the first crossing on the predicted segment
-from 0 to 1 for swept rigid contacts in the last substep. Other contacts
+from 0 to 1 for swept contacts in the last substep. Other contacts
 report `None`.
 
 The sweep approximates rotating paths by chords. It uses up to 96
 advances per segment and falls back to an endpoint test if convergence
 fails. Use positive SDF padding larger than the incoming sphere radius
 plus the pair margin. Narrow features between probes, grazing contacts
-and fast rotation can still require smaller substeps. Deformable contacts
-and functional rigid steps use discrete tests.
+and fast rotation can still require smaller substeps. Functional steps use discrete tests. See
+`Deformable contact`_ for swept surface queries.
 
 With `warm_start=True`, the solver matches rigid witnesses by body pair,
 local anchors and normal alignment. A match seeds the new contact with
@@ -486,7 +603,7 @@ Differentiate elastic energy
 `Model.elastic_energy(body, positions, young_modulus, poisson_ratio)` builds
 a scalar expression from a deformable body's rest mesh and the supplied
 world-space positions. The energy includes shell membrane strain or
-tetrahedral solid strain, with shell thickness or solid volume applied to
+the selected solid energy, with shell thickness or solid volume applied to
 each element. It is the elastic strain term of the solver. Use it to obtain
 energy gradients with respect to positions and the two elastic material
 parameters. The stateful `World.step()` and `record()` calls provide forward
@@ -505,7 +622,7 @@ simulation.
 
 The same energy expression works with the PyTorch and TensorFlow adapters
 described in :doc:`tensor`. `elastic_energy_density()` evaluates the local
-strain term in joules per cubic metre from packed Green strain. Use
+St. Venant–Kirchhoff term in joules per cubic metre from packed Green strain. Use
 `(xx, yy, xy)` for plane stress or `(xx, yy, zz, xy, xz, yz)` for a solid.
 
 Differentiable planar mechanisms

@@ -707,6 +707,8 @@ inline constexpr Entry entries[] = {
      "Read the final substep's collision witnesses for one instance. Requires contact reporting at compile time. Wait for submitted or recorded work to finish before reading. Reset and batch rollback clear the report."},
     {"hotfish::physics::World::reserveMaxContacts", "",
      "Reserve enough contact slots per environment for every contact the compiled model can generate. Call before submitting or recording steps. Throws if the required storage cannot be allocated."},
+    {"hotfish::physics::World::setVertexVelocities", "",
+     "Set one world-space velocity per deformable vertex in m/s. Pinned vertices stay fixed."},
     {"hotfish::physics::World::solverStatsTensor", "",
      "Packed uint32 (batch, 2) prediction-only substeps and total block sweeps in the last step. Counters are zero after reset or rollback. The sweep count saturates at UINT32_MAX."},
     {"hotfish::scene::Animation", "",

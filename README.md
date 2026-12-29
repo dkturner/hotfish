@@ -44,6 +44,7 @@ PYTHONPATH=build/python python doc/tutorial/examples/teapot.py
 ## Documentation and examples
 
 - [Feature status](FEATURES.md) lists implemented capabilities, experimental samples, and work still open.
+- [Roadmap](ROADMAP) outlines the proposed features, demonstrations and release checks for 1.5, 1.6 and 2.0.
 - [Python tutorial](https://dkturner.github.io/hotfish/tutorial/) starts with a rotating teapot, then introduces a Canvas interface, scene graphs, GPU calculations, and optional PyTorch integration. Run `python -m http.server 8000 --directory doc` from the checkout to preview live code snippets at `http://localhost:8000/tutorial/`.
 - [Advanced cloth tutorial](https://dkturner.github.io/hotfish/tutorial/#cloth) builds a mass–spring sheet, adds GPU collision, and reproduces the walking Blender character from the C++ sample. The download includes `cloth.py` and the Offset Geometric Contact example. Run `python cloth_ogc.py --stage fold` to see cloth self-contact with a procedural scene. [Cloth downloads](https://dkturner.github.io/hotfish/tutorial/hotfish-cloth.zip)
 - [Python testing showcase](https://dkturner.github.io/hotfish/tutorial/hotfish-showcase.zip) exercises the rendering, Canvas, scene, linear algebra, and tensor bindings together. Run `python showcase.py --frames 120` for a repeatable windowed check or `python showcase.py --headless` for the numerical checks. Add `--interop torch` or `--interop tensorflow` to check DLPack sharing.

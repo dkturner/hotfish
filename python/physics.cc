@@ -121,10 +121,15 @@ void bindPhysics(py::module_& root) {
     py::class_<ContactMaterial>(module, "ContactMaterial")
         .def(py::init<float>(), "friction"_a = ContactMaterial{}.friction)
         .def_readonly("friction", &ContactMaterial::friction);
+    py::enum_<ElasticLaw>(module, "ElasticLaw")
+        .value("STVK", ElasticLaw::StVK)
+        .value("STABLE_NEO_HOOKEAN", ElasticLaw::StableNeoHookean);
     py::class_<ElasticMaterial>(module, "ElasticMaterial", "Isotropic elastic material for shells and solids.")
-        .def(py::init<float, float, float>(), py::kw_only(),
+        .def(py::init<float, float, float, ElasticLaw, float>(), py::kw_only(),
              "density"_a = ElasticMaterial{}.density, "young_modulus"_a = ElasticMaterial{}.youngModulus,
-             "poisson_ratio"_a = ElasticMaterial{}.poissonRatio)
+             "poisson_ratio"_a = ElasticMaterial{}.poissonRatio, "law"_a = ElasticLaw::StVK, "damping"_a = 0.f)
+        .def_readonly("law", &ElasticMaterial::law)
+        .def_readonly("damping", &ElasticMaterial::damping)
         .def_readonly("density", &ElasticMaterial::density)
         .def_readonly("young_modulus", &ElasticMaterial::youngModulus)
         .def_readonly("poisson_ratio", &ElasticMaterial::poissonRatio);
@@ -132,9 +137,13 @@ void bindPhysics(py::module_& root) {
                "St. Venant–Kirchhoff energy density from packed Green strain.",
                "strain"_a, "young_modulus"_a, "poisson_ratio"_a, "plane_stress"_a = false);
     py::class_<AVBD>(module, "AVBD", "Augmented vertex block descent solver settings.")
-        .def(py::init<uint32_t, uint32_t, bool, bool, bool>(), "iterations"_a = AVBD{}.iterations, py::kw_only(),
+        .def(py::init<uint32_t, uint32_t, bool, bool, bool, float, bool, bool>(), "iterations"_a = AVBD{}.iterations, py::kw_only(),
              "contact_capacity"_a = AVBD{}.contactCapacity, "broad_phase"_a = AVBD{}.broadPhase,
-             "continuous"_a = false, "warm_start"_a = false)
+             "continuous"_a = false, "warm_start"_a = false, "soft_contact_distance"_a = 0.f,
+             "self_contact"_a = false, "multi_workgroup"_a = false)
+        .def_readonly("soft_contact_distance", &AVBD::softContactDistance)
+        .def_readonly("self_contact", &AVBD::selfContact)
+        .def_readonly("multi_workgroup", &AVBD::multiWorkgroup)
         .def_readonly("continuous", &AVBD::continuous)
         .def_readonly("warm_start", &AVBD::warmStart)
         .def_readonly("iterations", &AVBD::iterations)
@@ -257,6 +266,10 @@ void bindPhysics(py::module_& root) {
              "linear_velocity"_a = Vec3{}, "angular_velocity"_a = Vec3{}, "instance"_a = 0)
         .def("set_rigid_state", &World::setRigidState, "body"_a, "pose"_a,
              "linear_velocity"_a = Vec3{}, "angular_velocity"_a = Vec3{}, "instance"_a = 0)
+        .def("set_vertex_velocities", [](World& world, DeformableBody body,
+                                         const std::vector<Vec3>& velocities, uint32_t instance) {
+            world.setVertexVelocities(body, velocities, instance);
+        }, HF_DOC(hotfish::physics::World::setVertexVelocities), "body"_a, "velocities"_a, "instance"_a = 0)
         .def("set_elasticity", &World::setElasticity, "body"_a, "young_modulus"_a, "poisson_ratio"_a, "instance"_a = 0)
         .def("set_motor_commands", [](World& world, const std::vector<float>& commands, uint32_t instance) {
             world.setMotorCommands(commands, instance);

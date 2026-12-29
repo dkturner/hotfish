@@ -52,7 +52,7 @@
    Sweeps report the first impact and correct closing velocity. The binding
    tests compare a thin box and SDF against 128 substeps and check two-body
    momentum. [Benchmarks](devnotes/physics-1.4.md) cover cost and output storage.
-   Deformable sweeps and curved rotational trajectories remain open.
+   Deformable vertices and surface pairs support linear sweeps. Curved rotational trajectories remain open.
 
 10. **B-spline FEM - high-fidelity animated garments.**
 
