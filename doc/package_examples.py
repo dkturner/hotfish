@@ -5,6 +5,7 @@
 
 import argparse
 from collections import Counter
+from html.parser import HTMLParser
 from pathlib import Path
 from zipfile import BadZipFile, ZIP_DEFLATED, ZipFile, ZipInfo
 
@@ -66,11 +67,11 @@ Add --cuda on Linux with a CUDA-enabled build of Hotfish and a matching GPU.
 def package_archive(filename, sources, help_text, *, check, extra_sources=()):
     paths = {path.name: path for path in (*sources, *NOTICES)}
     paths.update(extra_sources)
-    # Normalize text checkouts without corrupting Blender models or distance grids.
+    # Normalize text checkouts without changing binary assets.
     entries = {}
     for name, path in paths.items():
         data = path.read_bytes()
-        entries[name] = data if path.suffix in {".blend", ".sdf"} else data.replace(b"\r\n", b"\n")
+        entries[name] = data if path.suffix in {".blend", ".sdf", ".png"} else data.replace(b"\r\n", b"\n")
     entries["README.txt"] = help_text.encode("utf-8")
     target = TUTORIAL / filename
     if check:
@@ -103,9 +104,51 @@ def verify_archive(target, entries):
         raise ValueError(f"{path} is out of date.\n{details}\n{refresh}")
 
 
+class SampleGallery(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.linked = False
+        self.in_gallery = False
+        self.downloads = set()
+
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        if tag == "section" and attrs.get("id") == "samples":
+            self.in_gallery = True
+        if not self.in_gallery:
+            if tag == "a" and attrs.get("href") == "#samples":
+                self.linked = True
+            return
+        if tag not in ("a", "img"):
+            return
+        url = attrs.get("href" if tag == "a" else "src", "")
+        if tag == "img" or url.endswith((".zip", ".webp")):
+            asset = TUTORIAL.parent / url
+            if not asset.is_file():
+                raise ValueError(f"Missing sample asset linked from doc/index.html: {url}")
+            if tag == "a" and "download" in attrs:
+                self.downloads.add(asset)
+
+    def handle_endtag(self, tag):
+        if tag == "section":
+            self.in_gallery = False
+
+
+def check_homepage():
+    gallery = SampleGallery()
+    gallery.feed((TUTORIAL.parent / "index.html").read_text(encoding="utf-8"))
+    gallery.close()
+    if not gallery.linked:
+        raise ValueError("Missing homepage link to #samples in doc/index.html")
+    missing = sorted(path.name for path in TUTORIAL.glob("hotfish-*.zip") if path not in gallery.downloads)
+    if missing:
+        raise ValueError(f"Missing downloads in the homepage gallery: {', '.join(missing)}")
+    print("Verified homepage sample links")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--check", action="store_true", help="Verify archive contents without repacking")
+    parser.add_argument("--check", action="store_true", help="Verify archive contents and homepage links without repacking")
     check = parser.parse_args().check
     package_archive("hotfish-cloth.zip", CLOTH_TUTORIAL, CLOTH_HELP, check=check)
     walk = ROOT / "samples" / "learn_to_walk"
@@ -116,6 +159,19 @@ def main():
     package_archive("hotfish-showcase.zip", [*(EXAMPLES / name for name in SHOWCASE), *CLOTH], SHOWCASE_HELP,
                     check=check)
     samples = ROOT / "samples"
+    package_archive("hotfish-jelly-cube.zip", [samples / "jelly_cube.py"],
+                    "Use Hotfish 1.4.1 or later. Run python jelly_cube.py from this folder.\n"
+                    "Drag to orbit, press Space to pause or R to repeat the toss.\n"
+                    "Try --young 3500 for a softer cube or --cells 3 for a finer mesh.\n"
+                    "Run python jelly_cube.py --check --frames 30 to test both impacts without a window.\n",
+                    check=check)
+    package_archive("hotfish-background-loading.zip", [samples / "background_loading.py", samples / "dragon.png"],
+                    "Use Hotfish 1.4.1 or later. Keep dragon.png beside background_loading.py.\n"
+                    "Run python background_loading.py and drag to orbit the rotating models.\n"
+                    "Run python background_loading.py --headless --workers 4 --loads 24 to measure\n"
+                    "frame times and staging memory while four workers prepare 24 models.\n"
+                    "Add --require-separate-queue to test a device with a second Vulkan queue.\n",
+                    check=check)
     for name, files, instructions in (
         ("sph-bowl", ("sph_bowl.py", "duck.blend"),
          "Run python sph_bowl.py --duck to drop a rubber duck into the bowl.\n"
@@ -146,6 +202,9 @@ def main():
     field = samples / "neural_field"
     package_archive("hotfish-neural-field.zip", [field / name for name in FIELD_FILES],
                     "Run python neural_field.py. See README.md for GPU requirements and controls.\n", check=check)
+
+    if check:
+        check_homepage()
 
 
 if __name__ == "__main__":

@@ -44,7 +44,7 @@ from 0.71 to 2.82 ms, even with just one nearby body per particle.
 ### How to verify 1.4.1
 
 See the [Linux measurements and verification notes](devnotes/physics-1.4.1.md)
-for the current results, remaining platform checks and sample download.
+for the current results, remaining platform checks and sample downloads.
 
 Extend [the bowl](samples/sph_bowl.py) to vary the number of floating
 bodies. Compare dense and sparse forces, torques and fixed-contact

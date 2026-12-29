@@ -159,6 +159,22 @@ def check_physics(case, cuda, adapter, *, isolated, timeout=DEFAULT_CHECK_TIMEOU
                      cwd=work, env=env, isolated=isolated, timeout=timeout)
 
 
+def check_samples(adapter, *, isolated, require_separate_queue=False, timeout=DEFAULT_CHECK_TIMEOUT):
+    """Run each new download with only its packaged assets and the selected Hotfish build."""
+    env = headless_validation_env()
+    queue_args = ["--require-separate-queue"] if require_separate_queue else []
+    with TemporaryDirectory(prefix="hotfish-samples-") as directory:
+        for name, args in (
+            ("background_loading", ["--headless", "--workers", 4, "--loads", 24, *queue_args]),
+            ("jelly_cube", ["--check", "--frames", 30]),
+        ):
+            work = Path(directory) / name
+            with ZipFile(ROOT / "doc" / "tutorial" / f"hotfish-{name.replace('_', '-')}.zip") as archive:
+                archive.extractall(work)
+            check_python(f"downloadable {name}", work / f"{name}.py", *args, "--adapter", adapter,
+                         cwd=work, env=env, isolated=isolated, timeout=timeout)
+
+
 def check_wheel(expected_version, cuda, adapter, *, headless=False, binding_timeout=DEFAULT_CHECK_TIMEOUT,
                 physics_timeout=DEFAULT_CHECK_TIMEOUT):
     package = check_installed_wheel(expected_version)
@@ -190,6 +206,7 @@ def check_wheel(expected_version, cuda, adapter, *, headless=False, binding_time
             showcase = work / "showcase" / "showcase.py"
             check_python("downloadable showcase", showcase, "--frames", "120", "--validation", cwd=showcase.parent)
 
+    check_samples(adapter, isolated=True, timeout=physics_timeout)
     check_physics("forward", False, adapter, isolated=True, timeout=physics_timeout)
     if cuda:
         check_cuda(adapter, isolated=True)
@@ -202,6 +219,10 @@ def main():
     version.add_argument("--tag")
     ctest = commands.add_parser("ctest", help="Run a configured CTest suite and reject skipped tests")
     ctest.add_argument("build_dir", type=Path)
+    samples = commands.add_parser("samples", help="Test the background loading and jelly cube downloads headlessly")
+    samples.add_argument("--adapter", default="", help="Vulkan adapter UUID")
+    samples.add_argument("--require-separate-queue", action="store_true",
+                         help="Require a second Vulkan queue for background uploads")
     wheel = commands.add_parser("wheel", help="Test an installed wheel in the active Python environment")
     wheel.add_argument("--version", required=True, help="Expected version from the version command")
     wheel.add_argument("--headless", action="store_true", help="Run the binding and physics checks without a window")
@@ -210,7 +231,7 @@ def main():
     wheel.add_argument("--physics-timeout", type=int, default=600,
                        help="Time limit in seconds for the forward physics check")
     wheel.add_argument("--cuda", action="store_true", help="Also run the PyTorch CUDA and neural field checks")
-    wheel.add_argument("--adapter", default="", help="Vulkan adapter UUID for the physics and CUDA checks")
+    wheel.add_argument("--adapter", default="", help="Vulkan adapter UUID for sample, physics and CUDA checks")
     cuda = commands.add_parser("cuda", help="Run the headless CUDA release tests against the active Hotfish build")
     cuda.add_argument("--adapter", default="", help="Vulkan adapter UUID for the CUDA checks")
     physics = commands.add_parser("physics", help="Run the headless articulated physics release tests")
@@ -226,6 +247,9 @@ def main():
             check_version(args.tag)
         elif args.command == "ctest":
             check_ctest(args.build_dir)
+        elif args.command == "samples":
+            check_samples(args.adapter, isolated=sys.flags.ignore_environment,
+                          require_separate_queue=args.require_separate_queue)
         elif args.command == "cuda":
             check_cuda(args.adapter, isolated=False)
         elif args.command == "physics":

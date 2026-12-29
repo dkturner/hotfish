@@ -21,7 +21,7 @@
             <nav class="site-nav" aria-label="Main navigation">
                 <a href="#documentation">Documentation</a>
                 <a href="#guides">Topic guides</a>
-                <a href="#samples">Samples</a>
+                <a href="#samples">Download samples</a>
                 <a href="https://github.com/dkturner/hotfish">GitHub</a>
             </nav>
         </div>
@@ -75,14 +75,32 @@
         </section>
         <section class="section container" id="samples" aria-labelledby="samples-title">
             <h2 id="samples-title">Download Python samples</h2>
-            <p class="sample-intro">Install Hotfish 1.4 or later with a Vulkan 1.3 driver. Extract a ZIP, open a terminal in the extracted folder and run the command below its screenshot. Select a screenshot to see it at full size.</p>
+            <p class="sample-intro">Use a Vulkan 1.3 driver and Hotfish 1.4 or later. Samples that require 1.4.1 are marked below. Extract a ZIP, open a terminal in the extracted folder and run the command below its screenshot. Select a screenshot to see it at full size.</p>
             <div class="sample-grid">
+                <article class="sample" id="jelly-cube">
+                    <a class="sample-preview" href="./tutorial/assets/jelly-cube.webp">
+                        <img src="./tutorial/assets/jelly-cube.webp" alt="A green jelly cube bouncing off the floor of a glass box" width="960" height="640" loading="lazy">
+                    </a>
+                    <h3>Jelly cube</h3>
+                    <p>Watch a spinning cube squash against the glass and spring back in slow motion. Press Space to pause or R to repeat the toss. Try <code>--young 3500</code> for softer jelly. Requires Hotfish 1.4.1 or later.</p>
+                    <code>python jelly_cube.py</code>
+                    <a class="sample-download" href="./tutorial/hotfish-jelly-cube.zip" download>Jelly cube ZIP <span>(12 KiB)</span></a>
+                </article>
+                <article class="sample" id="background-loading">
+                    <a class="sample-preview" href="./tutorial/assets/background-loading.webp">
+                        <img src="./tutorial/assets/background-loading.webp" alt="A blue ring wrapped in a red dragon pattern" width="960" height="640" loading="lazy">
+                    </a>
+                    <h3>Background loading</h3>
+                    <p>Drag to orbit a rotating ring while worker threads prepare the next textured model. Add <code>--headless</code> to measure frame times and staging memory without a window. Requires Hotfish 1.4.1 or later.</p>
+                    <code>python background_loading.py</code>
+                    <a class="sample-download" href="./tutorial/hotfish-background-loading.zip" download>Background loading ZIP <span>(751 KiB)</span></a>
+                </article>
                 <article class="sample" id="sph-bowl">
                     <a class="sample-preview" href="./tutorial/assets/sph-bowl.webp">
                         <img src="./tutorial/assets/sph-bowl.webp" alt="A yellow rubber duck floating among ripples in a transparent bowl" width="800" height="540" loading="lazy">
                     </a>
                     <h3>Water in a glass bowl</h3>
-                    <p>Drop a duck into a pool of water. The particles push back on the duck, and the ripples bend light onto the tiles below. Press R to replay the splash. With the 1.4.1 changes, try <a href="./tutorial/assets/sph-balls.webp">floating balls</a> using <code>--balls 16</code> in place of <code>--duck</code>.</p>
+                    <p>Drop a duck into a pool of water. The particles push back on the duck, and the ripples bend light onto the tiles below. Press R to replay the splash. With the 1.4.1 changes, try <a href="./tutorial/assets/sph-balls.webp">floating balls</a> using <code>--balls 16</code> in place of <code>--duck</code>. Add <code>--density 2</code> to double the particle count per unit volume.</p>
                     <code>python sph_bowl.py --duck</code>
                     <a class="sample-download" href="./tutorial/hotfish-sph-bowl.zip" download>Bowl and duck ZIP <span>(5.6 MiB)</span></a>
                 </article>

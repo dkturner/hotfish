@@ -49,6 +49,7 @@ set(FILES_TO_COPY
     basic-male-collision.sdf
     hello_triangle.py
     background_loading.py
+    jelly_cube.py
     markdown_editor.py
     csg_editor.py
     physics_coupling.py

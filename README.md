@@ -48,6 +48,8 @@ PYTHONPATH=build/python python doc/tutorial/examples/teapot.py
 - [Python tutorial](https://dkturner.github.io/hotfish/tutorial/) starts with a rotating teapot, then introduces a Canvas interface, scene graphs, GPU calculations, and optional PyTorch integration. Run `python -m http.server 8000 --directory doc` from the checkout to preview live code snippets at `http://localhost:8000/tutorial/`.
 - [Advanced cloth tutorial](https://dkturner.github.io/hotfish/tutorial/#cloth) builds a mass–spring sheet, adds GPU collision, and reproduces the walking Blender character from the C++ sample. The download includes `cloth.py` and the Offset Geometric Contact example. Run `python cloth_ogc.py --stage fold` to see cloth self-contact with a procedural scene. [Cloth downloads](https://dkturner.github.io/hotfish/tutorial/hotfish-cloth.zip)
 - [Python testing showcase](https://dkturner.github.io/hotfish/tutorial/hotfish-showcase.zip) exercises the rendering, Canvas, scene, linear algebra, and tensor bindings together. Run `python showcase.py --frames 120` for a repeatable windowed check or `python showcase.py --headless` for the numerical checks. Add `--interop torch` or `--interop tensorflow` to check DLPack sharing.
+- [Jelly cube](https://dkturner.github.io/hotfish/#jelly-cube) tosses a spinning soft solid into a glass box. Run `python jelly_cube.py` from the extracted ZIP. Press Space to pause and R to replay the toss.
+- [Background loading](https://dkturner.github.io/hotfish/#background-loading) streams textured models while rendering. Run `python background_loading.py --headless --workers 4 --loads 24` to measure frame times and staging memory. Both samples require Hotfish 1.4.1 or later.
 - [Neural field showcase](samples/neural_field/README.md) trains a 3D scalar field live with CUDA PyTorch and displays its predictions and errors from shared GPU tensors. Adjust training settings and compare loss across runs in Canvas.
 - [Canvas CSS reference][canvas-css] lists the available selectors, properties, and transitions.
 - The C++ API reference is generated from the public headers. With Doxygen installed and `HOTFISH_BUILD_DOC=ON`, run `cmake --build build --target hotfish-doc` and open `build/doc/html/index.html`. The Python bindings expose docstrings through `help()`.
@@ -280,6 +282,12 @@ export VK_LAYER_ENABLES=VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_
 xvfb-run -a python tests/release_checks.py ctest build
 path/to/venv/bin/python -m pip install -r tests/requirements-wheel.txt
 xvfb-run -a path/to/venv/bin/python -I -B tests/release_checks.py wheel --version "$version"
+```
+
+CTest and the wheel checks run the jelly cube and background loading demos from their ZIPs. To test those downloads alone against a source build, run the command below. Add `--require-separate-queue` to verify uploads use a second Vulkan queue on hardware that supports it. Use `--adapter UUID` to select a device.
+
+```sh
+PYTHONPATH="$PWD/build/python" python tests/release_checks.py samples
 ```
 
 On a machine with a matching NVIDIA Vulkan and CUDA device, install CUDA-enabled PyTorch and run the hardware checks below. They test the headless PyTorch-to-Vulkan-to-PyTorch render path and the neural-field sample. The same checks run with `wheel --cuda` for an installed wheel.

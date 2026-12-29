@@ -52,6 +52,8 @@ def attach(prepared, headless):
 
 
 def run(device, args):
+    if args.require_separate_queue and not device.upload_stats.separate_queue:
+        raise RuntimeError("This adapter uses a shared upload queue")
     graph, drawable, turn, orbit = attach(prepare(device, 0), args.headless)
     with direct.DrawScope(device) as frame:
         drawable.draw(frame)
@@ -59,6 +61,7 @@ def run(device, args):
     initial = device.upload_stats
     print("Upload queue", "separate" if initial.separate_queue else "shared")
     samples = []
+    completed = 0
     peak = initial.staging_bytes
     start = previous = last_turn = perf_counter()
     with ThreadPoolExecutor(max_workers=args.workers) as pool:
@@ -73,6 +76,7 @@ def run(device, args):
             if ready:
                 pending.remove(ready)
                 graph, drawable, turn, orbit = attach(ready.result(), args.headless)
+                completed += 1
                 index = next(jobs, None)
                 if index is not None:
                     pending.append(pool.submit(prepare, device, index))
@@ -90,17 +94,26 @@ def run(device, args):
                 peak = max(peak, stats.staging_bytes)
                 if not pending:
                     elapsed = end - start
+                    submissions = stats.submissions - initial.submissions
+                    if args.headless and (completed != args.loads or submissions < completed or stats.bytes <= initial.bytes):
+                        raise RuntimeError(f"Expected uploads for {args.loads} models, got {completed} models "
+                                           f"and {submissions} submissions")
                     rate = (stats.bytes - initial.bytes) / (1024**2 * elapsed)
-                    p99 = sorted(samples)[ceil(.99 * len(samples)) - 1]
-                    print(f"{args.loads} models, {stats.submissions - initial.submissions} upload submissions, "
+                    ordered = sorted(samples)
+                    timings = ", ".join(f"p{p} {ordered[ceil(p * len(ordered) / 100) - 1]:.2f} ms"
+                                        for p in (50, 95, 99))
+                    print(f"{completed} models, {submissions} upload submissions, "
                           f"{rate:.1f} MiB/s submitted, {peak / 1024**2:.1f} MiB max sampled staging, "
-                          f"{len(samples)} frames, p99 {p99:.2f} ms")
+                          f"{len(samples)} frames, {timings}")
             previous = end
     device.wait_idle()
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--adapter", default="", help="Vulkan adapter UUID")
+    parser.add_argument("--require-separate-queue", action="store_true",
+                        help="Fail if uploads share the rendering queue")
     parser.add_argument("--workers", type=int, default=3)
     parser.add_argument("--loads", type=int, default=24)
     parser.add_argument("--headless", action="store_true", help="Render offscreen and exit after all loads")
@@ -109,9 +122,9 @@ if __name__ == "__main__":
     if min(args.workers, args.loads) < 1:
         parser.error("--workers and --loads must be positive")
     if args.headless:
-        run(direct.Device(graphics=True, validation=True), args)
+        run(direct.Device(graphics=True, validation=True, adapter=args.adapter), args)
     else:
-        window = direct.Window(title="Hotfish · Background loading", width=960, height=640)
+        window = direct.Window(title="Hotfish · Background loading", width=960, height=640, adapter=args.adapter)
         try:
             run(window, args)
         finally:

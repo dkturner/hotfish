@@ -78,6 +78,39 @@ with `resolve_particles`. In the rigid model the glass comes last so each
 ball's lane handles its own glass collision. The renderer shades only the
 nearest sphere on each ray segment.
 
+## Jelly cube and background loading
+
+The release checks extract the [jelly cube](../doc/tutorial/hotfish-jelly-cube.zip)
+and [background loading](../doc/tutorial/hotfish-background-loading.zip)
+ZIPs into separate folders. Run them with the wheel installed. The second
+command requires a second queue in the graphics queue family.
+
+```sh
+VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json python -I tests/release_checks.py samples
+VK_DRIVER_FILES=/usr/share/vulkan/icd.d/nvidia_icd.json python -I tests/release_checks.py samples --require-separate-queue
+```
+
+The jelly test follows 48 tetrahedra through the first half second of the
+toss. At each of 30 frame boundaries it checks finite positions and positive
+volume ratios. The closest approach to each of the floor and the nearest
+wall must be within 3 mm of contact, including any penetration. At least one
+element must compress by 5%. Both drivers recorded a minimum volume ratio of
+0.391, 0.261 mm of wall penetration and no measured floor penetration.
+
+The loading test uses four workers to prepare 24 textured models and draws
+at 320 × 240. Both drivers submitted 72 uploads. These are single Linux
+CPython 3.14 wheel runs with Vulkan synchronization validation enabled.
+
+| Device | Upload queue | Frames | p50 ms | p95 ms | p99 ms | Submitted MiB/s | Max sampled staging MiB |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Mesa lavapipe | Shared | 76 | 1.79 | 81.72 | 82.14 | 72.3 | 29.3 |
+| GeForce RTX 4090 | Separate | 6,865 | 0.50 | 0.73 | 1.06 | 36.5 | 29.3 |
+
+Frame intervals include Python scheduling, attaching models and submitting
+draws. Staging capacity is sampled once per frame and can miss short peaks.
+The two devices differ in more than their queue configuration. The test
+checks completion and upload counters without imposing a timing threshold.
+
 ## Swept contacts
 
 For a source probe with initial world arm r, write its target-local path

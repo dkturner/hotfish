@@ -83,14 +83,16 @@ def simulation(device, cells=2, young=6500., damping=.001, multi=False):
     return mesh, world, body
 
 
-def headless(device, mesh, world, body, frames):
+def headless(device, mesh, world, body, frames, check=False):
     view = world.positions(body)
     lowest, shortest, minimum_j = 1., float("inf"), 1.
-    wall_depth = 0.
+    wall_depth = -float("inf")
     start = perf_counter()
     for frame in range(frames):
         world.step(1/60, substeps=SUBSTEPS)
         points = list(iter_unpack("=fff", view.buffer.get_data(view.offset, view.byte_size)))
+        if not all(isfinite(value) for point in points for value in point):
+            raise ArithmeticError(f"non-finite position at frame {frame}")
         z = [p[2] for p in points]
         for x, y, height in points:
             if height <= HEIGHT:
@@ -105,7 +107,13 @@ def headless(device, mesh, world, body, frames):
     print(f"{len(mesh.tetrahedra)} tetrahedra, {frames} frames, {elapsed*1000/frames:.2f} ms/frame including readback")
     print(f"Minimum height {100*shortest:.2f} cm, final height {100*(max(z)-min(z)):.2f} cm, "
           f"minimum volume ratio {minimum_j:.3f}")
-    print(f"Floor penetration {1000*max(0., -lowest):.3f} mm, wall penetration {1000*wall_depth:.3f} mm")
+    print(f"Floor penetration {1000*max(0., -lowest):.3f} mm, wall penetration {1000*max(0., wall_depth):.3f} mm")
+    if check:
+        # Allow a few millimetres for solver and device variation during contact.
+        if abs(lowest) > .003 or abs(wall_depth) > .003:
+            raise ArithmeticError(f"Expected floor and wall contact, got z={lowest:g}, wall depth={wall_depth:g}")
+        if minimum_j >= .95:
+            raise ArithmeticError("Expected the jelly to compress on impact")
 
 
 def glass_box(scene):
@@ -241,6 +249,8 @@ def display(window, mesh, world, body, frames):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--headless", action="store_true")
+    parser.add_argument("--check", action="store_true", help="Validate the default toss headlessly, including both impacts")
+    parser.add_argument("--adapter", default="", help="Vulkan adapter UUID")
     parser.add_argument("--frames", type=int)
     parser.add_argument("--cells", type=int, default=2, help="Simulation cells per axis")
     parser.add_argument("--young", type=float, default=6500., help="Young's modulus in Pa")
@@ -249,11 +259,14 @@ def main():
     args = parser.parse_args()
     if args.cells < 1 or (args.frames is not None and args.frames < 1):
         parser.error("expected positive cell and frame counts")
-    device = direct.Device() if args.headless else direct.Window(title="Hotfish · Jelly cube", width=1100, height=760)
+    if args.headless or args.check:
+        device = direct.Device(validation=args.check, adapter=args.adapter)
+    else:
+        device = direct.Window(title="Hotfish · Jelly cube", width=1100, height=760, adapter=args.adapter)
     try:
         scene = simulation(device, args.cells, args.young, args.damping, args.multi_workgroup)
-        if args.headless:
-            headless(device, *scene, args.frames or 60)
+        if args.headless or args.check:
+            headless(device, *scene, args.frames or 60, args.check)
         else:
             display(device, *scene, args.frames)
     finally:

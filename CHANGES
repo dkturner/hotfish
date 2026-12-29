@@ -4,6 +4,9 @@ Hotfish changes
 In development for 1.4.1
 ------------------------
 
+- Toss a deformable cube into a glass box in samples/jelly_cube.py.
+  Set initial vertex velocities and bind a smooth render mesh to a
+  tetrahedral solid with stable Neo-Hookean elasticity.
 - Workers can populate separate child resource groups while frames render.
   Staged uploads use independent command pools, automatic GPU dependencies
   and a second queue where available. Batch transfers with uploadBatch()

@@ -74,16 +74,25 @@ Pinned vertices stay fixed. Calling ``world.reset()`` clears the velocities.
 Soft solids
 -----------
 
-Run ``python samples/jelly_cube.py`` to toss a tilted 10 cm cube across
-an open glass box measuring 28 × 25 × 18 cm inside. The cube spins as it
+Extract the `jelly cube ZIP`_ and run ``python jelly_cube.py`` with Hotfish
+1.4.1 or later. The sample tosses a tilted 10 cm cube across an open
+glass box measuring 28 × 25 × 18 cm inside. The cube spins as it
 travels at about 1.5 m/s toward the glass. Adjust ``VELOCITY`` and ``SPIN``
 in the sample to change the toss. The jelly has a Young's modulus of
 6500 Pa and a damping time of 0.001 s.
 
 The window runs at quarter speed. Drag to orbit, press Space to pause
-or R to repeat the toss. For a numerical check, run
-``python samples/jelly_cube.py --headless --frames 60``. Each headless
-frame advances 16 substeps at 960 Hz.
+or R to repeat the toss. Try ``--young 3500`` for a softer cube. Increasing
+``--cells`` refines the tetrahedral simulation mesh while the smooth render
+surface stays the same.
+
+Run ``python jelly_cube.py --check --frames 30`` to verify that the default
+toss reaches the wall and floor and compresses without inverting any
+tetrahedra. For experiments with other settings, use ``--headless`` to
+report deformation and penetration without requiring both impacts. Each
+headless frame advances 16 substeps at 960 Hz.
+
+.. _jelly cube ZIP: ../tutorial/hotfish-jelly-cube.zip
 
 The following example drops a softer cube straight onto a plane.
 

@@ -163,8 +163,28 @@ on the render thread. Synchronize any changes to shared resources yourself.
 
 `device.upload_stats` reports cumulative staged bytes and submissions,
 current staging capacity in bytes and whether the device has a separate
-upload queue. Run `samples/background_loading.py --headless` for a finite
-streaming benchmark or omit `--headless` to orbit the models in a window.
+upload queue.
+
+Extract the `background loading ZIP`_ and run `python background_loading.py`
+with Hotfish 1.4.1 or later. Keep `dragon.png` beside the script. Drag to
+orbit the ring while each worker builds a mesh and calls `builder.prepare(group)`.
+The render thread attaches at most one completed model per frame.
+
+To compare worker counts, run these commands in the extracted folder.
+
+.. code-block:: shell
+
+   python background_loading.py --headless --workers 1 --loads 24
+   python background_loading.py --headless --workers 4 --loads 24
+
+The benchmark excludes the initial model. It reports submitted MiB/s,
+the largest staging capacity sampled at a frame boundary and the 50th,
+95th and 99th percentiles of wall-clock frame intervals during loading.
+These include CPU work and waits. A shared queue is supported. Add
+`--require-separate-queue` to fail if uploads share the rendering queue.
+Use `--adapter UUID` to select another device.
+
+.. _background loading ZIP: ../tutorial/hotfish-background-loading.zip
 
 Inline ray queries
 ------------------

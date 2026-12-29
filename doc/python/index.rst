@@ -6,7 +6,7 @@ Hotfish Python API
 
 Start with the `Python tutorial`_ to see a window, a model, and a frame loop
 working together. This reference describes the methods you can use to extend
-those examples.
+those examples. Browse the `sample downloads`_ for screenshots and runnable ZIPs.
 
 * Use `direct` to open a window or a compute device and work with GPU buffers,
   shaders, and render passes.
@@ -30,6 +30,7 @@ those examples.
 `Hotfish homepage`_ | `Advanced cloth`_ | `Testing showcase`_ | `C++ reference`_
 
 .. _Hotfish homepage: ../
+.. _sample downloads: ../#samples
 .. _Python tutorial: ../tutorial/
 .. _Advanced cloth: ../tutorial/#cloth
 .. _Testing showcase: ../#showcase
