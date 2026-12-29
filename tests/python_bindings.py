@@ -9,7 +9,7 @@ import gc
 import io
 from itertools import chain
 import json
-from math import cos, hypot, isfinite, pi, sin, tan
+from math import atan2, cos, hypot, isfinite, pi, sin, tan
 import os
 from pathlib import Path
 import struct
@@ -97,6 +97,62 @@ class PythonBindings(unittest.TestCase):
         self.assertEqual(scene.add_transform(matrix=columns).matrix, columns)
         self.assertEqual(scene.add_transform().matrix, scene.add_transform(linalg.Mat4f.identity()).matrix)
 
+    def test_transform_operations(self):
+        scene = pyscene.Scene()
+        node = scene.add_transform()
+        self.assertIs(node.translate(x=1, y=2, z=3).scale(x=2, y=3, z=4).scale(s=0.5), node)
+        self.assertEqual(node.matrix[3], [1, 3, 6, 1])
+
+        # A quarter turn about Z rotates the existing offset from (1, 3, 6) to (-3, 1, 6).
+        self.assertIs(node.rotate(x=0, y=0, z=1, angle=pi / 2), node)
+        node.translate(x=1, y=0, z=0)
+        for actual, expected in zip(node.matrix[3], [-2, 1, 6, 1]):
+            self.assertAlmostEqual(actual, expected, places=5)
+
+    def test_transform_axis_angle(self):
+        scene = pyscene.Scene()
+        node = scene.add_transform().translate(1, 2, 3)
+        original = node.matrix
+        self.assertIs(node.rotate(0, 0, 1, 0), node)
+        self.assertEqual(node.matrix, original)
+        node.rotate((0, 0, 0), pi)
+        self.assertEqual(node.matrix, original)
+
+        # Tiny increments must accumulate without flipping the axes.
+        for _ in range(10):
+            node.rotate(0, 0, 1, 1e-8)
+        self.assertAlmostEqual(node.matrix[0][1], 1e-7, delta=1e-12)
+
+        for magnitude in (1e-24, 2, 1e24):
+            with self.subTest(magnitude=magnitude):
+                node = scene.add_transform()
+                self.assertIs(node.rotate(axis=(0, 0, magnitude), angle=-pi / 2), node)
+                self.assertAlmostEqual(node.matrix[0][1], -1, places=6)
+                self.assertAlmostEqual(node.matrix[1][0], 1, places=6)
+
+    def test_transform_quaternion_half_turns(self):
+        scene = pyscene.Scene()
+        node = scene.add_transform().translate(1, 2, 3)
+        original = node.matrix
+        node.rotate_quaternion(0, 0, 0, 0)
+        self.assertEqual(node.matrix, original)
+        node.rotate_quaternion(0, 0, 1, 0)
+        self.assertEqual(node.matrix[3], [-1, -2, 3, 1])
+        node.rotate_quaternion(0, 0, 1, 0)
+        self.assertEqual(node.matrix, original)
+
+        # A quaternion's magnitude must not affect the rotation or introduce scale.
+        for magnitude in (1, 1e-24, 1e24):
+            with self.subTest(magnitude=magnitude):
+                node = scene.add_transform()
+                for _ in range(100):
+                    node.rotate_quaternion(0, 0, magnitude, 0.01 * magnitude)
+                angle = 100 * 2 * atan2(1, 0.01)
+                x, y, z, _ = node.matrix[0]
+                self.assertAlmostEqual(hypot(x, y, z), 1, delta=2e-5)
+                self.assertAlmostEqual(x, cos(angle), delta=2e-5)
+                self.assertAlmostEqual(y, sin(angle), delta=2e-5)
+
     def test_docstrings(self):
         self.assertIn("Vulkan presentation surface", direct.Window.__doc__)
         cursor_doc = direct.Window.cursor_mode.__doc__
@@ -104,6 +160,11 @@ class PythonBindings(unittest.TestCase):
         self.assertIn("Set the cursor mode and return the previous mode.", cursor_doc)
         self.assertIn("from a file", pyscene.Scene.load_wavefront_obj.__doc__)
         self.assertIn("pbr | Physically-based rendering", pyscene.Scene.builtin_technique.__doc__)
+        self.assertIn("radians", pyscene.Transform.rotate.__doc__)
+        self.assertIn("quaternion", pyscene.Transform.rotate_quaternion.__doc__)
+        for method in (pyscene.Material.param, pyscene.Material.set_param):
+            for name in ("baseColorFactor", "metallicFactor", "roughnessFactor"):
+                self.assertIn(name, method.__doc__)
         self.assertIn("Opacity of the whole overlay", canvas.Canvas.opacity.__doc__)
         self.assertIn("Register or replace a font family", canvas.Canvas.add_font.__doc__)
         self.assertIn("the entire canvas fits", canvas.Scale.__doc__)
@@ -4671,7 +4732,7 @@ def scene_lighting_test(device, holder):
         spot = scene.add_light("Spot", type=pyscene.LightType.SPOT, color=(0, 0, 1), intensity=0,
                                direction=(1, 0, 0), inner_angle=.2, outer_angle=.5)
         panel = scene.add_light("Panel", type=pyscene.LightType.AREA, color=(0, 1, 0), intensity=0)
-        turn = scene.add_transform().rotate(0, .5 ** .5, 0, .5 ** .5)
+        turn = scene.add_transform().rotate(0, 1, 0, pi / 2)
         swivel = scene.add_apply().set(turn).then(bulb).then(spot)
         above = scene.add_apply().set(scene.add_transform().translate(0, 0, 2)).then(swivel).then(panel)
         image = holder.allocate_image(33, 33, format=direct.ImageFormat.RGBA_FLOAT32)

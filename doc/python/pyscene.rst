@@ -54,6 +54,34 @@ numbers. It copies the matrix. Omitting the matrix gives the identity.
    transform = scene.add_transform(offset, name="offset")
    scene["root"] = scene.add_apply().set(transform).then(box)
 
+`scale()`, `rotate()`, and `translate()` modify the same transform and apply
+to points in call order. Use `scale(s)` for uniform scaling or `scale(x, y, z)`
+for separate factors along the parent axes. Call `translate()` last to keep
+the offset independent of the rotation and scale.
+
+`rotate(x, y, z, angle)` and `rotate(axis, angle)` take an axis and an
+angle in radians. The axis is normalized automatically. Positive angles
+follow the right-hand rule. For example, `rotate((0, 0, 1), pi / 2)`
+turns the positive X axis toward positive Y.
+
+.. versionchanged:: 1.4.1
+   If you previously passed a quaternion to `rotate()`, change the call
+   to `rotate_quaternion(x, y, z, w)`. Four positional arguments to
+   `rotate()` now describe an axis and an angle.
+
+This example doubles the width, rotates 90 degrees about the Z axis, then
+moves the result one unit along X.
+
+.. code-block:: python
+
+   from math import pi
+
+   transform = (scene.add_transform()
+                .scale(x=2, y=1, z=1)
+                .rotate(x=0, y=0, z=1, angle=pi / 2)
+                .translate(x=1, y=0, z=0))
+   scene["root"] = scene.add_apply().set(transform).then(box)
+
 `create_drawables()` produces a render graph and one drawable for each input
 node. To supply GPU-computed positions or normals, pass a packed `TensorView`
 to `bind_vertex_buffer()` before `create()`. Use one row per vertex with the

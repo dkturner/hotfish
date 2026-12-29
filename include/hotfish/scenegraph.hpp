@@ -1687,14 +1687,31 @@ public:
         return this;
     }
 
-    /// @brief Rotate about an axis with angle `w`.
-    Transform* rotate(float x, float y, float z, float w) {
-        auto R = linalg::rotationFromQuaternion(x, y, z, w);
-        multiply(R);
-        return this;
+    /// @brief Rotate by `angle` radians about the axis `(x, y, z)` through the parent origin.
+    ///
+    /// Positive angles follow the right-hand rule. The axis is normalized automatically.
+    /// A zero angle or zero axis leaves the transform unchanged.
+    /// Each call also rotates any existing translation. Returns this transform for chaining.
+    Transform* rotate(float x, float y, float z, float angle) {
+        return multiply(linalg::rotationFromAxisAngle(x, y, z, angle));
     }
 
-    /// @brief Translate by `(x, y, z)`.
+    /// @brief Rotate about the parent origin using a quaternion `(x, y, z, w)`.
+    ///
+    /// For an angle in radians, multiply the unit rotation axis by
+    /// `sin(angle / 2)` to get `(x, y, z)`. The scalar component is `w = cos(angle / 2)`.
+    /// `(0, 0, 0, 1)` is the identity. With a nonzero axis, `w = 0` gives a half-turn.
+    /// The all-zero quaternion is treated as the identity.
+    ///
+    /// Each call also rotates any existing translation. Returns this transform for chaining.
+    Transform* rotateQuaternion(float x, float y, float z, float w) {
+        return multiply(linalg::rotationFromQuaternion(x, y, z, w));
+    }
+
+    /// @brief Add the offset `(x, y, z)` along the parent axes.
+    ///
+    /// Earlier rotations and scales leave this offset unchanged.
+    /// Returns this transform for chaining.
     Transform* translate(float x, float y, float z) {
         for (int j = 0; j < 4; ++ j) {
             m_matrix[j][0] += m_matrix[j][3] * x;
@@ -1705,7 +1722,10 @@ public:
         return this;
     }
 
-    /// @brief Scale by `(x, y, z)`.
+    /// @brief Scale along the parent axes by factors `(x, y, z)`.
+    ///
+    /// Each factor also scales the corresponding component of any existing
+    /// translation. Returns this transform for chaining.
     Transform* scale(float x, float y, float z) {
         for (int j = 0; j < 4; ++j) {
             m_matrix[j][0] *= x;
@@ -1716,7 +1736,10 @@ public:
         return this;
     }
 
-    /// @brief Scale all coordinates by `s`.
+    /// @brief Scale uniformly about the parent origin by a factor of `s`.
+    ///
+    /// This also multiplies any existing translation by `s`.
+    /// Returns this transform for chaining.
     inline Transform* scale(float s) { return scale(s, s, s); }
 
 protected:

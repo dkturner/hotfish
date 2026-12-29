@@ -545,13 +545,20 @@ void bindScene(py::module_& root) {
         .def_property("matrix", [](const Transform& value) { return copyMatrix(value.matrix); },
                      [](Transform& transform, const Matrix& matrix) { transform.set(matrix); },
                      "Matrix as four columns of four floats.")
-        .def("rotate", &Transform::rotate, HF_DOC(hotfish::scene::Transform::rotate), Policy::reference_internal)
-        .def("translate", &Transform::translate,
-             HF_DOC(hotfish::scene::Transform::translate), Policy::reference_internal)
+        .def("rotate", &Transform::rotate, HF_DOC(hotfish::scene::Transform::rotate),
+             py::arg("x"), py::arg("y"), py::arg("z"), py::arg("angle"), Policy::reference_internal)
+        .def("rotate", [](Transform& transform, const Vec3& axis, float angle) {
+            return transform.rotate(axis[0], axis[1], axis[2], angle);
+        }, HF_DOC(hotfish::scene::Transform::rotate), py::arg("axis"), py::arg("angle"), Policy::reference_internal)
+        .def("rotate_quaternion", &Transform::rotateQuaternion, HF_DOC(hotfish::scene::Transform::rotateQuaternion),
+             py::arg("x"), py::arg("y"), py::arg("z"), py::arg("w"), Policy::reference_internal)
+        .def("translate", &Transform::translate, HF_DOC(hotfish::scene::Transform::translate),
+             py::arg("x"), py::arg("y"), py::arg("z"), Policy::reference_internal)
         .def("scale", py::overload_cast<float>(&Transform::scale),
-             HF_DOC(hotfish::scene::Transform::scale, "(float)"), Policy::reference_internal)
+             HF_DOC(hotfish::scene::Transform::scale, "(float)"), py::arg("s"), Policy::reference_internal)
         .def("scale", py::overload_cast<float, float, float>(&Transform::scale),
-             HF_DOC(hotfish::scene::Transform::scale, "(float, float, float)"), Policy::reference_internal);
+             HF_DOC(hotfish::scene::Transform::scale, "(float, float, float)"),
+             py::arg("x"), py::arg("y"), py::arg("z"), Policy::reference_internal);
     texture
         .def("image_resource", &Texture::imageResource, HF_DOC(hotfish::scene::Texture::imageResource))
         .def_property("image", &Texture::image, [](Texture& texture, Image* image) {
@@ -593,6 +600,43 @@ void bindScene(py::module_& root) {
         .def_property_readonly("texture_slots", [](const Technique& technique) {
             return technique.configuration.textureSlots;
         }, "Names of the technique's texture slots, which its materials bind textures to.");
+    const std::string pbrFactors = R"doc(
+The built-in ``"pbr"`` technique uses three factors, all initially zero
+on a new material. Use values from 0 to 1.
+
+* ``baseColorFactor`` is a linear RGBA color. Use ``(1, 1, 1, 1)`` for
+  white or to preserve the colors of a base texture. This technique
+  ignores alpha and renders opaque surfaces.
+* ``metallicFactor`` is a float. Use 0 for nonmetals such as plastic
+  or wood and 1 for bare metal.
+* ``roughnessFactor`` is a float. It ranges from 0 for sharp reflections
+  to 1 for broad, soft highlights.
+
+The factors multiply the RGB of ``baseColorTexture`` and the blue (metallic)
+and green (roughness) channels of ``metallicRoughnessTexture``.
+)doc";
+    const auto paramDoc = "Get a named shader parameter before texture sampling. An unknown name raises KeyError.\n"
+        + pbrFactors + R"doc(
+``baseColorFactor`` returns a list of four floats in RGBA order.
+Use ``texture()`` to inspect a bound texture.
+
+.. code-block:: python
+
+    r, g, b, a = material.param("baseColorFactor")
+    metallic = material.param("metallicFactor")
+    roughness = material.param("roughnessFactor")
+)doc";
+    const auto setParamDoc = "Set a named shader parameter and return this material for chaining.\n"
+        + pbrFactors + R"doc(
+Pass RGBA as a four-float tuple. Use ``bind_texture()`` for texture slots.
+This example creates a blue plastic material.
+
+.. code-block:: python
+
+    material = scene.add_material("pbr")
+    material.set_param("baseColorFactor", (0.05, 0.2, 0.8, 1.0))
+    material.set_param("metallicFactor", 0.0).set_param("roughnessFactor", 0.35)
+)doc";
     material
         .def("technique", &Material::technique,
              HF_DOC(hotfish::scene::Material::technique), Policy::reference_internal)
@@ -600,14 +644,14 @@ void bindScene(py::module_& root) {
              HF_DOC(hotfish::scene::Material::setTechnique), Policy::reference_internal)
         .def("param", [](Material& material, std::string_view name) {
             return withParameter(material, name, [](const auto& value) { return py::cast(value); });
-        }, "Get the value of a named shader parameter.", py::arg("name"))
+        }, paramDoc.c_str(), py::arg("name"))
         .def("set_param", [](Material& material, std::string_view name, py::object value) -> Material& {
             withParameter(material, name, [&](auto& parameter) -> py::object {
                 parameter = value.cast<std::remove_cvref_t<decltype(parameter)>>();
                 return py::none();
             });
             return material;
-        }, "Set a named shader parameter and return this material.", py::arg("name"), py::arg("value"), Policy::reference_internal)
+        }, setParamDoc.c_str(), py::arg("name"), py::arg("value"), Policy::reference_internal)
         .def("texture", &Material::texture, HF_DOC(hotfish::scene::Material::texture), Policy::reference_internal)
         .def("bind_texture", [](Material& material, std::string_view slot, Texture* texture) {
             if (texture)

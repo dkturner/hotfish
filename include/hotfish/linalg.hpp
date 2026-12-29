@@ -8,6 +8,7 @@
 #define INC_HOTFISH_LINALG_HPP
 
 #include <cmath>
+#include <limits>
 #include <hotfish/platform.hpp>
 
 namespace hotfish {
@@ -774,21 +775,24 @@ HOTFISH_CUDASHAREDFN inline Matrix affineInverse(const Matrix& M) {
 }
 
 /// @brief Build a 4x4 rotation matrix from a quaternion `(x, y, z, w)`
+/// Nonzero quaternions are normalized. The all-zero quaternion gives the identity.
 /// @tparam Matrix matrix type to construct
 template <typename Matrix>
 HOTFISH_CUDASHAREDFN inline Matrix rotationFromQuaternion(float x, float y, float z, float w) {
-    // Epsilon here seems large, but the difference between the errors
-    // in the "normalized" vector and the original error would be less
-    // than float32 precision below this threshold.
-    constexpr float eps = 1 / 4096.0f;
-    float xx = x * x, yy = y * y, zz = z * z, ww = w * w;
-    float n2 = xx + yy + zz + ww;
-    if (std::abs(n2 - 1) > eps) {
-        float n = std::sqrt(n2);
-        xx /= n2, yy /= n2, zz /= n2, ww /= n2;
-        x /= n, y /= n, z /= n, w /= n;
+    float n2 = x * x + y * y + z * z + w * w;
+    if (n2 < std::numeric_limits<float>::min() || !std::isfinite(n2)) {
+        // Rescale if squaring the components underflowed or overflowed.
+        const float peak = std::fmax(std::fmax(std::abs(x), std::abs(y)), std::fmax(std::abs(z), std::abs(w)));
+        if (peak == 0) {
+            w = 1;
+        } else {
+            x /= peak, y /= peak, z /= peak, w /= peak;
+        }
+        n2 = x * x + y * y + z * z + w * w;
     }
-    const float s = 2;
+    // Normalize the quadratic terms even for nearly unit inputs to avoid accumulating scale.
+    const float s = 2 / n2;
+    const float xx = x * x, yy = y * y, zz = z * z;
     return Matrix(1 - s * (yy + zz), s * (x * y + z * w), s * (x * z - y * w), 0,
                 s * (x * y - z * w), 1 - s * (xx + zz), s * (y * z + x * w), 0,
                 s * (x * z + y * w), s * (y * z - x * w), 1 - s * (xx + yy), 0,
@@ -817,10 +821,14 @@ HOTFISH_CUDASHAREDFN inline Mat4f rotationFromQuaternion(float x, float y, float
 
 /// @brief Build a 4x4 rotation matrix from an axis and an angle in radians
 HOTFISH_CUDASHAREDFN inline Mat4f rotationFromAxisAngle(float x, float y, float z, float rads) {
-    if (std::abs(rads) < 1e-7)
+    if (rads == 0)
+        return Mat4f::I();
+    // Scale before normalizing so very small or large axes give the same rotation.
+    const float peak = std::fmax(std::abs(x), std::fmax(std::abs(y), std::abs(z)));
+    if (peak == 0)
         return Mat4f::I();
     auto st2 = std::sin(rads / 2);
-    auto axis = Vec3f(x, y, z).normalized();
+    auto axis = Vec3f(x / peak, y / peak, z / peak).normalized();
     return rotationFromQuaternion(st2 * axis.x, st2 * axis.y, st2 * axis.z, std::cos(rads / 2));
 }
 
