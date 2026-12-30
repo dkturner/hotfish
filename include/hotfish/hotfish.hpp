@@ -439,6 +439,12 @@ enum class PrimitiveTopology : uint32_t {
     PATCH_LIST = 10                       ///< List of patches
 };
 
+/// How often a binding advances through its records.
+enum class VertexInputRate {
+    vertex,   ///< Fetch one record per vertex.
+    instance  ///< Fetch one record per instance, starting at firstInstance.
+};
+
 /// @brief The layout of a vertex attribute defined in a shader and bound to a buffer
 ///
 /// This structure defines the location of a single vertex attribute: there may
@@ -459,7 +465,7 @@ enum class BufferUsageFlag : uint32_t {
     Storage = 0x00020,   ///< Storage buffer (SSBO)
     Indices = 0x00040,   ///< Index buffer
     Vertices = 0x00080,  ///< Vertex buffer
-    Indirect = 0x00100,  ///< Indirect dispatch arguments
+    Indirect = 0x00100,  ///< Indirect draw or dispatch arguments and GPU draw counts
     Writable = 0x10000,  ///< Buffer can be written to multiple times
     Shared = 0x20000,    ///< Buffer is in shared memory
     CudaShared = 0x40000, ///< Allocate dedicated Vulkan memory that CUDA can import.
@@ -622,6 +628,23 @@ struct BufferRegion {
         static const BufferRegion emptyRegion{};
         return emptyRegion;
     }
+};
+
+/// Packed arguments for one non-indexed indirect draw.
+struct DrawIndirectCommand {
+    uint32_t vertexCount;
+    uint32_t instanceCount;
+    uint32_t firstVertex;
+    uint32_t firstInstance;
+};
+
+/// Packed arguments for one indexed indirect draw. Only vertexOffset is signed.
+struct DrawIndexedIndirectCommand {
+    uint32_t indexCount;
+    uint32_t instanceCount;
+    uint32_t firstIndex;
+    int32_t vertexOffset;
+    uint32_t firstInstance;
 };
 
 /// Storage access performed by a compute shader through a binding.
@@ -898,10 +921,13 @@ class PipelineBuilder {
     /// Set the compiled vertex shader.
     virtual void vertexShader(const Shader& shader) = 0;
     /// Add a vertex binding with an explicit byte stride and attribute layouts.
+    /// Choose the instance rate to advance all attributes once per instance.
     virtual binding_t addVertexBinding(int stride, int numAttributes,
-                                       const VertexLayout* attributes) = 0;
+                                       const VertexLayout* attributes,
+                                       VertexInputRate rate = VertexInputRate::vertex) = 0;
     /// Add a tightly packed binding for consecutive attributes of the same data type.
-    inline binding_t addVertexBinding(int loc, DType dtype, int numAttributes, const std::size_t* elementCounts) {
+    inline binding_t addVertexBinding(int loc, DType dtype, int numAttributes, const std::size_t* elementCounts,
+                                      VertexInputRate rate = VertexInputRate::vertex) {
         std::vector<VertexLayout> attrs(numAttributes);
         int ofs = 0;
         for (int i = 0; i < numAttributes; ++ i) {
@@ -912,18 +938,20 @@ class PipelineBuilder {
             ofs += elementCounts[i] * dtype_size(dtype);
             ++loc;
         }
-        return addVertexBinding(ofs, numAttributes, attrs.data());
+        return addVertexBinding(ofs, numAttributes, attrs.data(), rate);
     }
     /// Add a vertex binding with a byte stride and a list of attribute layouts.
     inline binding_t addVertexBinding(
-        int stride, std::initializer_list<VertexLayout> attributes) {
+        int stride, std::initializer_list<VertexLayout> attributes,
+        VertexInputRate rate = VertexInputRate::vertex) {
         return addVertexBinding(stride, std::size(attributes),
-                                std::data(attributes));
+                                std::data(attributes), rate);
     }
     /// Add a packed binding with consecutive shader locations and the given element counts.
     inline binding_t addVertexBinding(int loc, DType dtype,
-                                      std::initializer_list<std::size_t> sizes) {
-        return addVertexBinding(loc, dtype, sizes.size(), sizes.begin());
+                                      std::initializer_list<std::size_t> sizes,
+                                      VertexInputRate rate = VertexInputRate::vertex) {
+        return addVertexBinding(loc, dtype, sizes.size(), sizes.begin(), rate);
     }
     /// Set the compiled fragment shader.
     virtual void fragmentShader(const Shader& shader) = 0;
@@ -1128,8 +1156,20 @@ public:
     virtual void primitiveTopology(PrimitiveTopology topology) = 0;
     /// Draw vertices from the currently bound vertex buffers.
     virtual void drawVertices(uint32_t vertexCount, uint32_t instanceCount = 1, uint32_t firstVertex = 0, uint32_t firstInstance = 0) = 0;
-    /// Draw primitives using the currently bound index buffer.
-    virtual void drawIndices(uint32_t indexCount) = 0;
+    /// Draw instances using the bound index buffer. firstIndex counts elements from the binding offset.
+    /// Add vertexOffset to each fetched index and start instance-rate inputs at firstInstance.
+    virtual void drawIndices(uint32_t indexCount, uint32_t instanceCount = 1, uint32_t firstIndex = 0,
+                             int32_t vertexOffset = 0, uint32_t firstInstance = 0) = 0;
+    /// Draw from four uint32 words per record (vertexCount, instanceCount, firstVertex, firstInstance).
+    /// Offsets and stride are in bytes, aligned to four. Both buffers require Indirect usage.
+    /// With a GPU uint32 count buffer, drawCount is the maximum. Check AdapterInfo for support.
+    virtual void drawVerticesIndirect(BufferRegion arguments, uint32_t drawCount = 1,
+                                      uint32_t stride = sizeof(DrawIndirectCommand), BufferRegion countBuffer = {}) = 0;
+    /// Draw from five 32-bit words (indexCount, instanceCount, firstIndex, signed vertexOffset, firstInstance).
+    /// Offsets and stride are in bytes, aligned to four. Both buffers require Indirect usage.
+    /// With a GPU uint32 count buffer, drawCount is the maximum. Check AdapterInfo for support.
+    virtual void drawIndicesIndirect(BufferRegion arguments, uint32_t drawCount = 1,
+                                     uint32_t stride = sizeof(DrawIndexedIndirectCommand), BufferRegion countBuffer = {}) = 0;
     /// Submit the recorded commands. Window frames also present their image.
     virtual void present() = 0;
     /// Make this frame wait for the semaphore to reach the given timeline value.
@@ -1477,6 +1517,9 @@ struct AdapterInfo {
     uint32_t vendorId; ///< Vulkan vendor ID.
     uint32_t deviceId; ///< Vulkan device ID.
     bool rayQuery = false; ///< Supports Vulkan inline ray queries and acceleration structures.
+    uint32_t maxDrawIndirectCount = 1; ///< Maximum records per indirect call, one without multi-draw support.
+    bool drawIndirectFirstInstance = false; ///< Indirect records may specify a nonzero firstInstance.
+    bool drawIndirectCount = false; ///< The GPU may supply the draw count in a buffer.
 };
 
 /// CUDA tensor sharing capability for a device's Vulkan adapter.

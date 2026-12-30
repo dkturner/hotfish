@@ -298,8 +298,14 @@ struct PhysicalAdapter {
             identifier.push_back(hex[uuid[i] >> 4]);
             identifier.push_back(hex[uuid[i] & 0x0f]);
         }
+        VkPhysicalDeviceVulkan12Features v12{.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
+        VkPhysicalDeviceFeatures2 caps{.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
+                                       .pNext = properties.apiVersion >= VK_API_VERSION_1_2 ? &v12 : nullptr};
+        vkGetPhysicalDeviceFeatures2(device, &caps);
         return {properties.deviceName, std::move(identifier), properties.vendorID, properties.deviceID,
-                RayFeatures{}.supported(device, deviceExtensions(device))};
+                RayFeatures{}.supported(device, deviceExtensions(device)),
+                caps.features.multiDrawIndirect ? properties.limits.maxDrawIndirectCount : 1u,
+                caps.features.drawIndirectFirstInstance != VK_FALSE, v12.drawIndirectCount != VK_FALSE};
     }
 };
 
@@ -398,6 +404,7 @@ static bool createGraphicsDevice(IVulkanDevice& owner, VkPhysicalDevice device,
     VkPhysicalDeviceVulkan12Features enabled12{
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,
         .pNext = atomicFloat.shaderBufferFloat32AtomicAdd ? &atomicFloat : nullptr,
+        .drawIndirectCount = available12.drawIndirectCount,
         .storageBuffer8BitAccess = available12.storageBuffer8BitAccess,
         .shaderFloat16 = available12.shaderFloat16,
         .shaderInt8 = available12.shaderInt8,
@@ -472,6 +479,8 @@ static bool createGraphicsDevice(IVulkanDevice& owner, VkPhysicalDevice device,
         .pNext = &enabled16,
         .features = {
             .robustBufferAccess = available.features.robustBufferAccess,
+            .multiDrawIndirect = available.features.multiDrawIndirect,
+            .drawIndirectFirstInstance = available.features.drawIndirectFirstInstance,
             .samplerAnisotropy = available.features.samplerAnisotropy,
             .shaderSampledImageArrayDynamicIndexing = available.features.shaderSampledImageArrayDynamicIndexing,
             .shaderInt16 = available.features.shaderInt16,
@@ -509,6 +518,8 @@ static bool createGraphicsDevice(IVulkanDevice& owner, VkPhysicalDevice device,
         vkGetDeviceQueue(logical, queueFamilies.front(), 1, &owner.uploadQueue);
     owner.features = {
         .rayQuery = rayQuery,
+        .multiDrawIndirect = enabled.features.multiDrawIndirect != VK_FALSE,
+        .drawIndirectCount = enabled12.drawIndirectCount != VK_FALSE,
         .samplerAnisotropy = enabled.features.samplerAnisotropy != VK_FALSE,
         .nullDescriptor = robustness.nullDescriptor != VK_FALSE,
         .runtimeDescriptorArray = enabled12.runtimeDescriptorArray != VK_FALSE,

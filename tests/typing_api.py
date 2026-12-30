@@ -42,6 +42,19 @@ def configure_hdr(scene: pyscene.Scene, graph: pyscene.RenderGraph, group: direc
     assert_type(group.add_render_pass(image, direct.MultisampleLevel.X4), direct.RenderPass)
 
 
+def indirect_draws(adapter: direct.AdapterInfo, builder: direct.PipelineBuilder,
+                   frame: direct.DrawContext, commands: direct.Buffer, count: direct.Buffer) -> None:
+    assert_type(adapter.max_draw_indirect_count, int)
+    assert_type(adapter.draw_indirect_first_instance, bool)
+    assert_type(adapter.draw_indirect_count, bool)
+    assert_type(direct.BufferUsageFlag.STORAGE | direct.BufferUsageFlag.INDIRECT, direct.BufferUsageFlag)
+    assert_type(builder.add_vertex_binding(1, float32, [3], rate=direct.VertexInputRate.INSTANCE), int)
+    assert_type(builder.add_vertex_binding(4, [direct.VertexLayout()], direct.VertexInputRate.INSTANCE), int)
+    assert_type(frame.draw_indices(3, instance_count=4, first_index=1, vertex_offset=-1, first_instance=2), None)
+    assert_type(frame.draw_vertices_indirect(commands, offset=4), None)
+    assert_type(frame.draw_indices_indirect(commands, 2, stride=24, count_buffer=count, count_offset=4), None)
+
+
 def read_profile(frame: direct.DrawContext) -> None:
     assert_type(frame.enable_profiling(), bool)
     profile = frame.submit().profile()

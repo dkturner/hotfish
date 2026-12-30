@@ -234,12 +234,15 @@ class VulkanPipelineBuilder : public IVulkanPipelineBuilder {
 
     hotfish::binding_t addVertexBinding(
         int stride, int numAttributes,
-        const hotfish::VertexLayout* attributes) override {
+        const hotfish::VertexLayout* attributes, hotfish::VertexInputRate rate) override {
+        if (numAttributes <= 0 || !attributes || stride < 0)
+            throw std::invalid_argument("expected vertex attributes and a nonnegative byte stride");
         int bindingNumber = std::size(definition().vertexBindings);
         VkVertexInputBindingDescription binding {};
         binding.binding = bindingNumber;
         binding.stride = stride;
-        binding.inputRate = VK_VERTEX_INPUT_RATE_VERTEX;
+        binding.inputRate = rate == hotfish::VertexInputRate::instance
+            ? VK_VERTEX_INPUT_RATE_INSTANCE : VK_VERTEX_INPUT_RATE_VERTEX;
         definition().vertexBindings.push_back(binding);
         for (int i = 0; i < numAttributes; ++i) {
             VkVertexInputAttributeDescription attr {};

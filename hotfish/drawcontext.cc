@@ -500,9 +500,13 @@ public:
             throw std::runtime_error("floating point indices are not supported");
         if ((int(dtype) & 0x0f) > 2)
             throw std::runtime_error("64-bit indices are not supported");
-        if (offset > vb->size())
-            throw std::out_of_range("index buffer offset exceeds its storage");
         const auto width = int(dtype) & 0x0f;
+        if (!vb->usage().has(hotfish::BufferUsageFlag::Indices))
+            throw std::invalid_argument("buffer was not allocated for index input");
+        if (offset % (size_t{1} << width))
+            throw std::invalid_argument("index buffer offset must be aligned to its element size");
+        if (offset >= vb->size())
+            throw std::out_of_range("index buffer offset exceeds its storage");
         auto indexType = indexTypes[width];
         vkCmdBindIndexBuffer(subpassBuffer(), vb->vkBuffer, offset, indexType);
         graphicsBindings.at(currentSubpass).index = {vb, offset, size_t{1} << width};
@@ -518,17 +522,30 @@ public:
         vkCmdDraw(subpassBuffer(), vertexCount, instanceCount, firstVertex, firstInstance);
     }
 
-    void drawIndices(uint32_t indexCount) override {
+    void drawIndices(uint32_t indexCount, uint32_t instanceCount, uint32_t firstIndex,
+                     int32_t vertexOffset, uint32_t firstInstance) override {
         guardRecordMode();
-        if (!currentPipeline)
-            throw std::logic_error("bind a pipeline before drawing");
-        const auto& index = graphicsBindings.at(currentSubpass).index;
-        if (!index.buffer || indexCount > (index.buffer->size() - index.offset) / index.elementSize)
+        auto read = indexRead();
+        const auto width = graphicsBindings.at(currentSubpass).index.elementSize;
+        const auto capacity = read.size / width;
+        if (firstIndex > capacity || indexCount > capacity - firstIndex)
             throw std::out_of_range("indexed draw exceeds the bound index buffer");
+        if (!indexCount || !instanceCount) return;
+        read.offset += firstIndex * width;
+        read.size = indexCount * width;
         trackGraphicsReads();
-        recordedPasses.back().reads.push_back({index.buffer, index.offset, indexCount * index.elementSize,
-                                             VK_PIPELINE_STAGE_VERTEX_INPUT_BIT, VK_ACCESS_INDEX_READ_BIT});
-        vkCmdDrawIndexed(subpassBuffer(), indexCount, 1, 0, 0, 0);
+        recordedPasses.back().reads.push_back(read);
+        vkCmdDrawIndexed(subpassBuffer(), indexCount, instanceCount, firstIndex, vertexOffset, firstInstance);
+    }
+
+    void drawVerticesIndirect(hotfish::BufferRegion arguments, uint32_t drawCount, uint32_t stride,
+                              hotfish::BufferRegion countBuffer) override {
+        drawIndirect(false, arguments, drawCount, stride, countBuffer);
+    }
+
+    void drawIndicesIndirect(hotfish::BufferRegion arguments, uint32_t drawCount, uint32_t stride,
+                             hotfish::BufferRegion countBuffer) override {
+        drawIndirect(true, arguments, drawCount, stride, countBuffer);
     }
 
     void wait(hotfish::Semaphore* semaphore, uint64_t value) override {
@@ -649,6 +666,63 @@ private:
 
     inline VkCommandBuffer subpassBuffer() {
         return getSubpassBuffer(currentSubpass);
+    }
+
+    BufferAccess indexRead() const {
+        if (!currentPipeline)
+            throw std::logic_error("bind a pipeline before drawing");
+        const auto& index = graphicsBindings.at(currentSubpass).index;
+        if (!index.buffer)
+            throw std::logic_error("bind an index buffer before an indexed draw");
+        return {index.buffer, index.offset, index.buffer->size() - index.offset,
+                VK_PIPELINE_STAGE_VERTEX_INPUT_BIT, VK_ACCESS_INDEX_READ_BIT};
+    }
+
+    BufferAccess indirectRead(hotfish::BufferRegion region, uint64_t bytes) {
+        auto* buffer = dynamic_cast<IBuffer*>(region.buffer);
+        if (!buffer || !buffer->usage().has(hotfish::BufferUsageFlag::Indirect))
+            throw std::invalid_argument("indirect draw arguments and counts require Indirect buffer usage");
+        if (region.byteOffset % 4 || region.byteOffset > buffer->size() ||
+            region.byteSize > buffer->size() - region.byteOffset || bytes > region.byteSize)
+            throw std::invalid_argument("invalid indirect draw buffer range or alignment");
+        retain(*buffer);
+        return {buffer, region.byteOffset, size_t(bytes), VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT,
+                VK_ACCESS_INDIRECT_COMMAND_READ_BIT};
+    }
+
+    void drawIndirect(bool indexed, hotfish::BufferRegion arguments, uint32_t drawCount, uint32_t stride,
+                      hotfish::BufferRegion countBuffer) {
+        static_assert(sizeof(hotfish::DrawIndirectCommand) == sizeof(VkDrawIndirectCommand));
+        static_assert(sizeof(hotfish::DrawIndexedIndirectCommand) == sizeof(VkDrawIndexedIndirectCommand));
+        guardRecordMode();
+        if (!currentPipeline)
+            throw std::logic_error("bind a pipeline before drawing");
+        if (!drawCount) return;
+        const auto limit = device->features.multiDrawIndirect ? device->vkDeviceProperties()->limits.maxDrawIndirectCount : 1u;
+        if (drawCount > limit)
+            throw std::invalid_argument("draw count exceeds this adapter's indirect draw limit");
+        if (countBuffer.buffer && !device->features.drawIndirectCount)
+            throw std::runtime_error("GPU indirect draw counts are unsupported on this adapter");
+        const auto record = indexed ? sizeof(VkDrawIndexedIndirectCommand) : sizeof(VkDrawIndirectCommand);
+        if (stride % 4 || stride < record)
+            throw std::invalid_argument("indirect draw stride must fit a complete record and be a multiple of four");
+        const auto args = indirectRead(arguments, uint64_t(drawCount - 1) * stride + record);
+        const auto count = countBuffer.buffer ? indirectRead(countBuffer, sizeof(uint32_t)) : BufferAccess{};
+        // The GPU chooses the index range, so synchronize the whole bound suffix.
+        const auto indices = indexed ? indexRead() : BufferAccess{};
+        trackGraphicsReads();
+        auto& reads = recordedPasses.back().reads;
+        reads.push_back(args);
+        if (indexed) reads.push_back(indices);
+        if (count.buffer) {
+            reads.push_back(count);
+            auto draw = indexed ? vkCmdDrawIndexedIndirectCount : vkCmdDrawIndirectCount;
+            draw(subpassBuffer(), args.buffer->vkBuffer, args.offset, count.buffer->vkBuffer, count.offset,
+                 drawCount, stride);
+        } else {
+            auto draw = indexed ? vkCmdDrawIndexedIndirect : vkCmdDrawIndirect;
+            draw(subpassBuffer(), args.buffer->vkBuffer, args.offset, drawCount, stride);
+        }
     }
 
     void trackGraphicsReads() {

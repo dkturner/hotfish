@@ -101,6 +101,20 @@ void checkBufferRange(const Buffer& buffer, std::size_t offset, std::size_t size
         throw py::value_error("data exceeds the buffer range");
 }
 
+template<auto Draw>
+void drawIndirect(PythonDrawContext& frame, Buffer& arguments, uint32_t drawCount, size_t offset,
+                  uint32_t stride, Buffer* countBuffer, size_t countOffset) {
+    checkBufferRange(arguments, offset, 0);
+    BufferRegion count{};
+    if (countBuffer) {
+        checkBufferRange(*countBuffer, countOffset, sizeof(uint32_t));
+        count = {countBuffer, countOffset, sizeof(uint32_t)};
+    } else if (countOffset) {
+        throw py::value_error("count_offset requires a count_buffer");
+    }
+    (frame.get().*Draw)({&arguments, offset, arguments.size() - offset}, drawCount, stride, count);
+}
+
 std::string readBytes(DataStream& stream, std::optional<std::size_t> size) {
     const auto length = std::min(stream.bytesRemaining(), size.value_or(stream.bytesRemaining()));
     std::string data(length, '\0');
@@ -151,10 +165,14 @@ void bindDirect(py::module_& root) {
         .value("TEXEL", BufferUsageFlag::Texel).value("UNIFORM", BufferUsageFlag::Uniform)
         .value("STORAGE", BufferUsageFlag::Storage).value("INDICES", BufferUsageFlag::Indices)
         .value("VERTICES", BufferUsageFlag::Vertices).value("WRITABLE", BufferUsageFlag::Writable)
+        .value("INDIRECT", BufferUsageFlag::Indirect, HF_DOC(hotfish::BufferUsageFlag::Indirect))
         .value("SHARED", BufferUsageFlag::Shared)
         .value("CUDA_SHARED", BufferUsageFlag::CudaShared, HF_DOC(hotfish::BufferUsageFlag::CudaShared))
         .def(py::self | py::self)
         .def(py::self & py::self);
+    py::enum_<VertexInputRate>(module, "VertexInputRate", HF_DOC(hotfish::VertexInputRate))
+        .value("VERTEX", VertexInputRate::vertex, HF_DOC(hotfish::VertexInputRate::vertex))
+        .value("INSTANCE", VertexInputRate::instance, HF_DOC(hotfish::VertexInputRate::instance));
     py::enum_<PrimitiveTopology>(module, "PrimitiveTopology", HF_DOC(hotfish::PrimitiveTopology))
         .value("POINT_LIST", PrimitiveTopology::POINT_LIST)
         .value("LINE_LIST", PrimitiveTopology::LINE_LIST)
@@ -439,7 +457,10 @@ void bindDirect(py::module_& root) {
         .def_readonly("uuid", &AdapterInfo::uuid)
         .def_readonly("vendor_id", &AdapterInfo::vendorId)
         .def_readonly("device_id", &AdapterInfo::deviceId)
-        .def_readonly("ray_query", &AdapterInfo::rayQuery);
+        .def_readonly("ray_query", &AdapterInfo::rayQuery)
+        .def_readonly("max_draw_indirect_count", &AdapterInfo::maxDrawIndirectCount, HF_DOC(hotfish::AdapterInfo::maxDrawIndirectCount))
+        .def_readonly("draw_indirect_first_instance", &AdapterInfo::drawIndirectFirstInstance, HF_DOC(hotfish::AdapterInfo::drawIndirectFirstInstance))
+        .def_readonly("draw_indirect_count", &AdapterInfo::drawIndirectCount, HF_DOC(hotfish::AdapterInfo::drawIndirectCount));
 
     using XYZ = std::array<float, 3>;
     auto point = [](XYZ p) { return linalg::Vec3f(p[0], p[1], p[2]); };
@@ -600,15 +621,18 @@ void bindDirect(py::module_& root) {
         .def("fragment_shader", py::overload_cast<const Shader&>(&PipelineBuilder::fragmentShader),
              HF_DOC(hotfish::PipelineBuilder::fragmentShader, "(const Shader&)"))
         .def("topology", &PipelineBuilder::topology, HF_DOC(hotfish::PipelineBuilder::topology))
-        .def("add_vertex_binding", [](PipelineBuilder& builder, int stride, const std::vector<VertexLayout>& attributes) {
-            return builder.addVertexBinding(stride, attributes.size(), attributes.data());
+        .def("add_vertex_binding", [](PipelineBuilder& builder, int stride,
+                                     const std::vector<VertexLayout>& attributes, VertexInputRate rate) {
+            return builder.addVertexBinding(stride, attributes.size(), attributes.data(), rate);
         },
-             HF_DOC(hotfish::PipelineBuilder::addVertexBinding, "(int,int,const VertexLayout*)"), py::arg("stride"), py::arg("attributes"))
+             HF_DOC(hotfish::PipelineBuilder::addVertexBinding, "(int,int,const VertexLayout*,VertexInputRate)"),
+             py::arg("stride"), py::arg("attributes"), py::arg("rate") = VertexInputRate::vertex)
         .def("add_vertex_binding", [](PipelineBuilder& builder, int loc, DType type,
-                                     const std::vector<std::size_t>& sizes) {
-            return builder.addVertexBinding(loc, type, sizes.size(), sizes.data());
+                                     const std::vector<std::size_t>& sizes, VertexInputRate rate) {
+            return builder.addVertexBinding(loc, type, sizes.size(), sizes.data(), rate);
         },
-             HF_DOC(hotfish::PipelineBuilder::addVertexBinding, "(int,DType,int,const std::size_t*)"), py::arg("location"), py::arg("dtype"), py::arg("sizes"))
+             HF_DOC(hotfish::PipelineBuilder::addVertexBinding, "(int,DType,int,const std::size_t*,VertexInputRate)"),
+             py::arg("location"), py::arg("dtype"), py::arg("sizes"), py::arg("rate") = VertexInputRate::vertex)
         .def("add_descriptor_set", &PipelineBuilder::addDescriptorSet,
              HF_DOC(hotfish::PipelineBuilder::addDescriptorSet), py::arg("descriptor_set").none(false))
         .def("add_push_constants", [](PipelineBuilder& builder, std::size_t size) {
@@ -783,8 +807,19 @@ void bindDirect(py::module_& root) {
             frame.get().drawVertices(count, instances, first, firstInstance);
         }, HF_DOC(hotfish::DrawContext::drawVertices), py::arg("vertex_count"), py::arg("instance_count") = 1,
            py::arg("first_vertex") = 0, py::arg("first_instance") = 0)
-        .def("draw_indices", [](PythonDrawContext& frame, uint32_t count) { frame.get().drawIndices(count); },
-             HF_DOC(hotfish::DrawContext::drawIndices))
+        .def("draw_indices", [](PythonDrawContext& frame, uint32_t count, uint32_t instances,
+                               uint32_t first, int32_t vertexOffset, uint32_t firstInstance) {
+            frame.get().drawIndices(count, instances, first, vertexOffset, firstInstance);
+        }, HF_DOC(hotfish::DrawContext::drawIndices), py::arg("index_count"), py::arg("instance_count") = 1,
+           py::arg("first_index") = 0, py::arg("vertex_offset") = 0, py::arg("first_instance") = 0)
+        .def("draw_vertices_indirect", &drawIndirect<&DrawContext::drawVerticesIndirect>,
+             HF_DOC(hotfish::DrawContext::drawVerticesIndirect), py::arg("arguments"), py::arg("draw_count") = 1,
+             py::kw_only(), py::arg("offset") = 0, py::arg("stride") = sizeof(DrawIndirectCommand),
+             py::arg("count_buffer") = nullptr, py::arg("count_offset") = 0)
+        .def("draw_indices_indirect", &drawIndirect<&DrawContext::drawIndicesIndirect>,
+             HF_DOC(hotfish::DrawContext::drawIndicesIndirect), py::arg("arguments"), py::arg("draw_count") = 1,
+             py::kw_only(), py::arg("offset") = 0, py::arg("stride") = sizeof(DrawIndexedIndirectCommand),
+             py::arg("count_buffer") = nullptr, py::arg("count_offset") = 0)
         .def("framebuffer_size", [](const PythonDrawContext& frame) { return frame.get().framebufferSize(); },
              HF_DOC(hotfish::DrawContext::framebufferSize))
         .def("render_target_size", [](const PythonDrawContext& frame, const RenderPass& pass) {

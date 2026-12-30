@@ -184,9 +184,12 @@ validation results and hardware, and identify paths still awaiting tests.
   moves a skinned caster and tensor-driven cloth beyond their rest bounds
   without reading back vertices. Both lighting paths passed Vulkan validation
   on Linux with Mesa llvmpipe and an RTX 4090. Windows and macOS remain open.
-- [ ] **Direct draws.** Add indexed instancing, instance-rate inputs,
-  indirect draws and supported GPU draw counts. Track compute writes to
-  arguments and instance data. Exercise zero and multiple instances.
+- [x] **Direct draws.** Added indexed instancing, instance-rate bindings,
+  indexed and non-indexed indirect draws and optional GPU counts. Track
+  compute writes to records, counts, indices and instance data. The
+  [pixel comparison](samples/indirect_draws.py) passed Vulkan validation
+  with zero, one and three instances on Linux with Mesa llvmpipe and an
+  RTX 4090. Windows and macOS verification remains open.
 - [ ] **Sensor outputs.** Expose linear colour, metric depth, normals and
   integer IDs from the same frame. Specify spaces, background, layout,
   batching and lifetime. Verify known geometry and masks in a same-frame

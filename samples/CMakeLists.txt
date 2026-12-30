@@ -63,6 +63,7 @@ set(FILES_TO_COPY
     cosserat_rods.py
     inverse_rods.py
     robot_camera.py
+    indirect_draws.py
     render_profile.py
     gltf_materials.py
     shadows.py

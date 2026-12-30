@@ -38,7 +38,9 @@ struct DispatchCounter final : DrawContext {
     void pushConstants(const char*, size_t, size_t) override {}
     void primitiveTopology(PrimitiveTopology) override {}
     void drawVertices(uint32_t, uint32_t, uint32_t, uint32_t) override {}
-    void drawIndices(uint32_t) override {}
+    void drawIndices(uint32_t, uint32_t, uint32_t, int32_t, uint32_t) override {}
+    void drawVerticesIndirect(BufferRegion, uint32_t, uint32_t, BufferRegion) override {}
+    void drawIndicesIndirect(BufferRegion, uint32_t, uint32_t, BufferRegion) override {}
     void present() override {}
     void wait(Semaphore*, uint64_t) override {}
     void signal(Semaphore*, uint64_t) override {}

@@ -153,6 +153,8 @@ public:
     TransientDescriptorPools transientDescriptors;
     struct {
         bool rayQuery = false;
+        bool multiDrawIndirect = false;
+        bool drawIndirectCount = false;
         bool samplerAnisotropy = false;
         bool nullDescriptor = false;
         bool runtimeDescriptorArray = false;

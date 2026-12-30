@@ -129,6 +129,91 @@ The C++ equivalent is ``group.addRenderPass(image, hotfish::MSAA_4X)``.
 
 .. _Canvas lesson: ../tutorial/#canvas
 
+Instancing and indirect draws
+-----------------------------
+
+Use a separate binding for attributes that change once per instance.
+Here the shader reads a position at location 0, then a translation and
+colour at locations 1 and 2. All attributes in a binding share its rate.
+
+.. code-block:: python
+
+   from hotfish import direct, float32
+
+   builder.add_vertex_binding(0, float32, [3])
+   builder.add_vertex_binding(1, float32, [3, 4], rate=direct.VertexInputRate.INSTANCE)
+   pipeline = builder.attach(subpass)
+
+   with direct.DrawScope(device) as frame:
+       frame.pipeline(pipeline)
+       frame.vertex_buffer(0, vertices)
+       frame.vertex_buffer(1, instances)
+       frame.index_buffer(indices)
+       frame.draw_indices(36, instance_count=8, first_index=0,
+                          vertex_offset=0, first_instance=2)
+
+This draws eight copies starting with instance record 2. The index buffer
+binding offset is in bytes. ``first_index`` counts index elements from that
+offset. The signed ``vertex_offset`` is added to each index before fetching
+a vertex. The C++ equivalents are ``VertexInputRate::instance`` and
+``frame->drawIndices(36, 8, 0, 0, 2)``.
+
+A compute shader can supply the draw arguments. Allocate the command
+buffer with ``INDIRECT`` usage and add ``STORAGE`` for compute access.
+The simplest path uses one command and lets the shader write its
+instance count, including zero.
+
+.. code-block:: python
+
+   usage = direct.BufferUsageFlag
+   arguments = group.allocate_buffer(20, usage.STORAGE | usage.INDIRECT | usage.WRITABLE)
+   output = direct.ComputeBinding(arguments, direct.ComputeAccess.WRITE)
+   with direct.DrawScope(device) as frame:
+       frame.dispatch(generate, [output])
+       frame.pipeline(pipeline)
+       frame.vertex_buffer(0, vertices)
+       frame.vertex_buffer(1, instances)
+       frame.index_buffer(indices)
+       frame.draw_indices_indirect(arguments)
+
+Use these packed layouts. Every field occupies one unsigned 32-bit word
+except the signed ``vertex_offset``.
+
+* ``draw_vertices_indirect`` takes 16 bytes per record in the order
+  ``vertex_count, instance_count, first_vertex, first_instance``.
+* ``draw_indices_indirect`` takes 20 bytes per record in the order
+  ``index_count, instance_count, first_index, vertex_offset, first_instance``.
+
+In C++, use ``DrawIndirectCommand`` or ``DrawIndexedIndirectCommand`` and pass
+a ``BufferRegion`` to ``drawVerticesIndirect`` or ``drawIndicesIndirect``.
+The frame tracks compute writes to command, count, index and instance
+buffers and inserts the required barriers. It keeps those resources alive
+through submission. The producer must keep generated indices and instance
+ranges within the bound buffers.
+
+For multiple commands, ``draw_count`` specifies the number of records.
+When ``device.adapter.draw_indirect_count`` is true, you can also supply a
+``count_buffer`` with ``INDIRECT`` usage. The GPU reads one uint32 at
+``count_offset`` and executes at most ``draw_count`` records. Reserve space
+for that maximum. Both offsets and the record stride are byte counts
+aligned to four. The stride defaults to the packed size.
+
+.. code-block:: python
+
+   frame.draw_indices_indirect(commands, draw_count=capacity, offset=4, stride=24,
+                               count_buffer=counts, count_offset=0)
+
+Keep counts within ``device.adapter.max_draw_indirect_count``. A limit of
+one still allows many instances in one draw. If
+``device.adapter.draw_indirect_first_instance`` is false, write zero to
+``first_instance`` and use the instance binding's byte offset to select
+the first record. Without GPU count support, use a fixed number of commands
+and write an instance count of zero for unused records.
+
+Run ``python samples/indirect_draws.py --validation`` to compare zero, one
+and three instances with a direct indexed draw. The sample reads back
+only the rendered pixels.
+
 Profiling a frame
 -----------------
 

@@ -65,12 +65,55 @@ void testGroupRetirement(hotfish::Window& window) {
         builder->addDisposalCallback([destroyed](auto*) { ++destroyed->pipelines; });
         auto* pipeline = builder->attach(subpass);
 
+        // Keep command and count storage independent of the bound graphics resources.
+        auto commands = window.addResourceGroup();
+        auto counts = window.addResourceGroup();
+        const auto usage = hotfish::BufferUsageFlag::Indirect | hotfish::BufferUsageFlag::Writable;
+        constexpr std::array args{hotfish::DrawIndirectCommand{3, 2, 0, 0}};
+        auto* arguments = commands->allocateBuffer(sizeof(args), usage);
+        arguments->setData(args.begin(), args.end());
+        constexpr std::array count{1u};
+        auto* counter = counts->allocateBuffer(sizeof(count), usage);
+        counter->setData(count.begin(), count.end());
+
         hotfish::DrawScope frame(&window);
         frame->setUniform(descriptorSet, uniform, color);
         frame->pipeline(pipeline);
         frame->descriptorSet(0, descriptorSet);
         frame->vertexBuffer(verticesBuffer);
         frame->drawVertices(3);
+        const hotfish::BufferRegion region{arguments, 0, sizeof(args)};
+        expect(throws<std::invalid_argument>([&] {
+            frame->drawVerticesIndirect({arguments, 0, sizeof(args)-1});
+        }));
+        expect(throws<std::invalid_argument>([&] {
+            frame->drawVerticesIndirect({arguments, 0, sizeof(args)+1});
+        }));
+        expect(throws<std::invalid_argument>([&] {
+            frame->drawVerticesIndirect({verticesBuffer, 0, sizeof(vertices)});
+        }));
+        expect(throws<std::invalid_argument>([&] {
+            frame->drawVerticesIndirect(region, UINT32_MAX, UINT32_MAX-3);
+        }));
+        expect(throws<std::invalid_argument>([&] { frame->drawVerticesIndirect(region, 1, 12); }));
+        expect(throws<std::invalid_argument>([&] { frame->drawVerticesIndirect(region, 1, 17); }));
+        expect(throws<std::invalid_argument>([&] { frame->drawVerticesIndirect({arguments, 2, 14}); }));
+        expect(throws<std::logic_error>([&] { frame->drawIndices(3); }));
+        expect(throws<std::invalid_argument>([&] { frame->indexBuffer(arguments, 0, hotfish::DType::uint32); }));
+        frame->drawVerticesIndirect(region, 0);
+        if (window.adapter().drawIndirectCount && iteration == 1) {
+            expect(throws<std::invalid_argument>([&] {
+                frame->drawVerticesIndirect(region, 1, sizeof(args), {counter, 0, 3});
+            }));
+            expect(throws<std::invalid_argument>([&] {
+                frame->drawVerticesIndirect(region, 1, sizeof(args), {verticesBuffer, 0, 4});
+            }));
+            frame->drawVerticesIndirect(region, 1, sizeof(args), {counter, 0, sizeof(count)});
+        } else {
+            frame->drawVerticesIndirect(region);
+        }
+        commands.reset();
+        counts.reset();
 
         // The group closes before submission, while the frame still needs its
         // pipeline and its child group's descriptor set and vertex buffer.
