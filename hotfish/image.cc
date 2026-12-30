@@ -110,7 +110,7 @@ static void checkImageUploadFormat(IVulkanDevice* device, const VkImageCreateInf
 
 class VulkanImage : public IVulkanImage {
    public:
-    VulkanImage(IVulkanDevice* window, const hotfish::ImageDescriptor* desc, bool target = false) {
+    VulkanImage(IVulkanDevice* window, const hotfish::ImageDescriptor* desc, bool target = false, bool storage = false) {
         ltrace();
         this->window = window;
         this->allocMgr = window->allocMgr();
@@ -132,7 +132,7 @@ class VulkanImage : public IVulkanImage {
             (!desc->suppliedMips && mipLevelCount > 1 && desc->format != RGBA32 && desc->format != RGBA32_sRGB &&
              desc->format != BGRA32 && desc->format != BGRA32_sRGB && desc->format != R8 && desc->format != R8_sRGB))
             throw std::invalid_argument("invalid texture size or unsupported mipmap format");
-        if (target) submittedLayouts.resize(size_t(desc->arrayLayers) * mipLevelCount, VK_IMAGE_LAYOUT_UNDEFINED);
+        if (target) submittedLayouts.resize(size_t(desc->arrayLayers) * mipLevelCount);
         imageInfo.mipLevels = mipLevelCount;
         imageInfo.arrayLayers = this->arrayLayerCount = desc->arrayLayers;
         imageInfo.format = this->vkFormat = static_cast<VkFormat>(desc->format);
@@ -140,6 +140,7 @@ class VulkanImage : public IVulkanImage {
         imageInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;  // VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
         imageInfo.usage = target ? renderTargetUsage(vkFormat, desc->cubemap)
                                  : VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+        if (storage) imageInfo.usage |= VK_IMAGE_USAGE_STORAGE_BIT;
         imageInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
         imageInfo.samples = VK_SAMPLE_COUNT_1_BIT;
         imageInfo.flags = desc->cubemap ? VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT : 0;
@@ -179,6 +180,7 @@ class VulkanImage : public IVulkanImage {
 protected:
     void dispose(bool disposing) override {
         ltrace();
+        if (storageView) vkDestroyImageView(window->vkDevice, storageView, nullptr);
         vmaDestroyImage(allocMgr->allocator, vkImage, vmaAllocation);
     }
 
@@ -213,11 +215,18 @@ IVulkanImage* _newImage(IVulkanDevice* window, IResourceGroup* resourceGroup, co
 }
 
 IVulkanImage* _allocateImage(IVulkanDevice* device, uint32_t width, uint32_t height,
-                             hotfish::ImageFormat format, bool cubemap) {
+                             hotfish::ImageFormat format, bool cubemap, bool storage) {
     if (!width || !height || (cubemap && width != height))
         throw std::invalid_argument("render target dimensions must be positive and cubemap faces must be square");
     VkImageFormatProperties limits{};
-    const auto usage = renderTargetUsage(static_cast<VkFormat>(format), cubemap);
+    auto usage = renderTargetUsage(static_cast<VkFormat>(format), cubemap);
+    if (storage) {
+        using enum hotfish::ImageFormat;
+        if (cubemap || (format != RGBA32 && format != RGBA_Float16 && format != RGBA_Float32 &&
+                        format != R32_Float && format != R32_SInt))
+            throw std::invalid_argument("storage images require a supported linear 2D color format");
+        usage |= VK_IMAGE_USAGE_STORAGE_BIT;
+    }
     const auto flags = cubemap ? VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT : 0;
     const uint32_t layers = cubemap ? 6 : 1;
     const auto& deviceLimits = device->vkDeviceProperties()->limits;
@@ -234,5 +243,14 @@ IVulkanImage* _allocateImage(IVulkanDevice* device, uint32_t width, uint32_t hei
         width > deviceLimits.maxViewportDimensions[0] || height > deviceLimits.maxViewportDimensions[1])
         throw std::invalid_argument("unsupported render target format or size");
     const hotfish::ImageDescriptor description{format, width, height, 1, layers, 1, cubemap};
-    return new VulkanImage(device, &description, true);
+    auto image = std::make_unique<VulkanImage>(device, &description, true, storage);
+    if (storage) {
+        VkImageViewCreateInfo info{
+            .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, .image = image->vkImage,
+            .viewType = VK_IMAGE_VIEW_TYPE_2D, .format = image->format(),
+            .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1},
+        };
+        guard_config("creating storage image view", vkCreateImageView(device->vkDevice, &info, nullptr, &image->storageView));
+    }
+    return image.release();
 }

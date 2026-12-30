@@ -509,13 +509,15 @@ path on graphs that would otherwise draw straight to their target.
   reprojects previous colour using the camera and depth, rejects depth
   mismatches and clips colour to the current neighbourhood. The resolve
   outputs opaque alpha. For generated scene shaders, a motion pass
-  redraws opaque meshes whose model transforms changed, including
-  animated transforms and the transform passed to ``drawable.draw``.
-  When drawing one drawable multiple times, keep the instances in the
-  same order across frames. Translucent geometry and deformation from
-  skinning, morphs or changing vertices have no automatic velocity for
-  that component of their motion. Use explicit motion vectors for those
-  cases. Call ``graph.reset_history()`` after a cut, teleport or other sudden change.
+  accounts for animated model transforms, transforms passed to
+  ``drawable.draw`` and vertex motion from skinning and retained morphs.
+  Record rig and morph updates before drawing. The GPU saves the deformed
+  positions once per drawn primitive after all instances read the previous
+  positions. When drawing one drawable multiple times, keep the instances
+  in the same order across frames. Supply explicit motion vectors through
+  :ref:`custom-postprocessing` for translucent geometry, external vertex
+  streams or custom shader displacement. Call ``graph.reset_history()``
+  after a cut, teleport or other sudden change.
   Resizing and changing environment settings reset history automatically.
 * ``threshold`` selects the linear luminance above which highlights
   contribute to both optical effects. ``bloom`` scales their blurred glow.
@@ -600,8 +602,32 @@ so sample it before the next view draws. Keep the target alive with
 its graph and tensor views. For CPU readback, pass ``host_visible=True``
 and wait for the submission before reading the buffer.
 
-Scene graphs use a single-sample forward pass with the generated material
-shaders. Opaque and alpha-tested surfaces participate. Blended surfaces,
+Sensors default to one sample per pixel. Request MSAA on the target
+independently of the scene's postprocessing settings.
+
+.. code-block:: python
+
+   target = pyscene.SensorTarget(group, 640, 480, multisample_level=direct.MultisampleLevel.X4,
+                                 storage=True)
+   print(target.sample_count)
+
+The sample count can fall back to a lower supported value for the selected
+attachments. With MSAA, ``record`` resolves all channels before copying.
+
+* Colour averages the linear RGBA samples, including zero-valued background.
+* Depth, normal and integer ID all come from the sample with the smallest
+  hardware depth. The lowest sample index wins ties. This preserves exact
+  labels and keeps normals on the same surface as the depth measurement.
+  A partly covered pixel can have a valid label and fractional colour coverage.
+* Selection uses the raster depth buffer even when the requested channels
+  omit linear depth. Direct pipelines must write hardware depth with near
+  objects closer to zero. Keep depth testing and depth writes enabled.
+
+Enable ``storage=True`` to use the resolved images with compute shaders.
+A dispatch after ``record`` can update the image without changing the
+tensor slice already copied. Consume the image before the next view.
+
+Scene graphs use a forward pass with the generated material shaders. Opaque and alpha-tested surfaces participate. Blended surfaces,
 sky, horizons, display transforms and postprocessing are excluded. A
 drawable supplies one ID for all of its meshes. Use separate drawables for
 parts that need distinct labels. Normals come from rasterised geometry
@@ -616,7 +642,7 @@ above declare ``layout(location=0) out float depth;`` and
 in the spaces listed above. Use an integer sampler for the ID image.
 
 The `camera sensors ZIP`_ includes a same-frame GPU tensor program.
-Run ``python sensors.py --output sensors.ppm`` to check two distances
+Run ``python sensors.py --samples 4 --output sensors.ppm`` to check two distances
 and save a four-panel preview. Existing ``physics.PoseCamera`` and
 ``RobotCamera`` retain their packed observations.
 

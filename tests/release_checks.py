@@ -195,8 +195,11 @@ def check_wheel(expected_version, cuda, adapter, *, headless=False, binding_time
         check_python("GPU visibility", ROOT / "tests" / "visibility.py", cwd=work, env=env, timeout=binding_timeout)
         check_python("indirect visibility draws", samples / "visibility.py", "--validation", cwd=work, env=env,
                      timeout=binding_timeout)
+        check_python("storage images", samples / "image_operations.py", cwd=work, env=env, timeout=binding_timeout)
+        check_python("temporal deformation", ROOT / "tests" / "postprocessing.py", cwd=work, env=env, timeout=binding_timeout)
         check_python("sensor attachments", ROOT / "tests" / "sensors.py", cwd=work, env=env, timeout=binding_timeout)
-        check_python("sensor tensor program", samples / "sensors.py", "--validation", cwd=work, env=env, timeout=binding_timeout)
+        check_python("sensor tensor program", samples / "sensors.py", "--validation", "--samples", 4,
+                     cwd=work, env=env, timeout=binding_timeout)
         check_python("MP4 recording", ROOT / "tests" / "video.py", cwd=work, env=env, timeout=binding_timeout)
         check_python("SPH duck and bowl", samples / "sph_bowl.py", "--headless", "--duck", "--validation",
                      "--frames", 1, cwd=work, env=env, timeout=physics_timeout)

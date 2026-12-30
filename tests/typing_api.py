@@ -49,9 +49,18 @@ def configure_hdr(scene: pyscene.Scene, graph: pyscene.RenderGraph, group: direc
     assert_type(group.add_render_pass(image, direct.MultisampleLevel.X4), direct.RenderPass)
 
 
+def image_pass(group: direct.ResourceGroup, frame: direct.DrawContext, shader: direct.Shader) -> None:
+    image = group.allocate_image(80, 60, direct.ImageFormat.R32_FLOAT, storage=True)
+    pipeline = group.add_compute_pipeline(shader, 1, storage_image_count=1)
+    binding = direct.ComputeBinding(image, direct.ComputeAccess.READ_WRITE)
+    assert_type(frame.dispatch(pipeline, [binding]), None)
+
+
 def sensor_outputs(group: direct.ResourceGroup, frame: direct.DrawContext, draw: pyscene.Drawable) -> None:
     channel = pyscene.SensorChannel
-    target = pyscene.SensorTarget(group, 80, 60, batch=2, channels=[channel.DEPTH, channel.OBJECT_ID])
+    target = pyscene.SensorTarget(group, 80, 60, batch=2, channels=[channel.DEPTH, channel.OBJECT_ID],
+                                  multisample_level=direct.MultisampleLevel.X4, storage=True)
+    assert_type(target.sample_count, int)
     assert_type(target.subpass, direct.Subpass)
     assert_type(target.image(channel.DEPTH), direct.Image)
     assert_type(target.tensor(channel.OBJECT_ID), tensor.Tensor)

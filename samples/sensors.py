@@ -11,8 +11,9 @@ from pathlib import Path
 from hotfish import direct, geom, pyscene, tensor
 
 
-def measure(device):
-    target = pyscene.SensorTarget(device, 81, 61, batch=2)
+def measure(device, level):
+    target = pyscene.SensorTarget(device, 81, 61, batch=2, multisample_level=level)
+    print(f"Sensor raster samples per pixel: {target.sample_count}")
     scene = pyscene.Scene()
     cube = scene.add_mesh(geom.PolygonMesh.cuboid(.4, .4, .4).to_triangle_mesh())
     paint = pyscene.ShaderGraph()
@@ -47,10 +48,10 @@ def measure(device):
         print(f"Camera {index} measured {center:.3f} m to the cube")
 
 
-def preview(device, path):
+def preview(device, path, level):
     """Show colour, near-to-far depth, world normals and object IDs in reading order."""
     width, height = 480, 320
-    target = pyscene.SensorTarget(device, width, height, host_visible=True)
+    target = pyscene.SensorTarget(device, width, height, host_visible=True, multisample_level=level)
     scene = pyscene.Scene()
     nodes = []
     for position, size, rgb, smooth in [
@@ -100,6 +101,7 @@ def preview(device, path):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--validation", action="store_true")
+    parser.add_argument("--samples", type=int, choices=(1, 2, 4, 8), default=1, help="Requested MSAA sample count")
     parser.add_argument("--output", type=Path, help="Write a four-panel PPM preview")
     args = parser.parse_args()
     try:
@@ -108,6 +110,8 @@ if __name__ == "__main__":
         if str(error) == "no Vulkan graphics and compute device found":
             raise SystemExit(77)
         raise
-    measure(device)
+    level = {1: direct.MultisampleLevel.NONE, 2: direct.MultisampleLevel.X2,
+             4: direct.MultisampleLevel.X4, 8: direct.MultisampleLevel.X8}[args.samples]
+    measure(device, level)
     if args.output:
-        preview(device, args.output)
+        preview(device, args.output, level)

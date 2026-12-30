@@ -113,6 +113,28 @@ slice. Draw before reusing the culler for another view. For diagnostics,
 enable `hostVisible` at construction and wait for submission before reading
 the uint32 count at byte offset four in `arguments()`.
 
+## Use storage images in compute shaders
+
+On a graphics device, pass `storage = true` as the final argument of
+`allocateImage` for a linear 2D colour image. Include every binding in
+the pipeline count, with buffers first and storage images last. For a
+compute shader with one `r32f` image at binding zero, use the following
+setup with a graphics device named `device` and compiled `shader`.
+
+```cpp
+using namespace hotfish;
+auto* image = device.allocateImage(320, 240, ImageFormat::R32_Float, false, true);
+auto* kernel = device.addComputePipeline(shader, 1, 0, 1);
+const std::array bindings{ComputeBinding::storageImage(*image, ComputeAccess::write)};
+DrawScope frame(&device);
+frame->dispatch({kernel, bindings, {}, {40, 30, 1}});
+```
+
+Here each group covers 8 × 8 pixels. Declare `ComputeAccess::read`,
+`write` or `readWrite` to match each shader binding. Passes can render
+to an image, run compute, sample the result and copy it to a tensor in
+the same frame. Direct tracks dependencies across submissions too.
+
 ## Capture a sensor view
 
 Include `<hotfish/scenegraph.hpp>` and `<hotfish/tensor.hpp>`. Attach a
@@ -142,7 +164,12 @@ frame.submit()->wait();
 Direct shaders write the requested channels at consecutive locations in
 the supplied order. For this example, output the positive camera-axis
 depth as a float at location zero and the positive object ID as an int
-at location one. The pass clears background to zero and uses one sample.
+at location one. The pass clears background to zero. To request multisampling,
+pass `MSAA_4X` after the buffer usage argument and check `target.sampleCount()`.
+The default is one sample. The resolve averages linear colour and takes
+depth, normals and IDs together from the nearest hardware depth sample.
+Equal depths select the lowest sample index. Pass `true` after the sample
+level to allow compute access to the resolved images.
 Call `record(frame, index)` once per view. Packed tensors retain each batch
 slice until overwritten. The images are reused for the next view.
 Keep the target alive while using any of these resources.

@@ -20,6 +20,25 @@ static VkSampleCountFlagBits getMultisampleBits(int multisampleLevel) {
     }
 }
 
+// Resolved targets are single-sampled. All transient color and depth
+// attachments must support the same raster sample count, including ID images.
+VkSampleCountFlags _offscreenSampleCounts(IVulkanDevice& device, std::span<const VkFormat> colors) {
+    const auto& limits = device.vkDeviceProperties()->limits;
+    auto counts = limits.framebufferColorSampleCounts & limits.framebufferDepthSampleCounts;
+    auto restrictSamples = [&](VkFormat format, VkImageUsageFlags attachment) {
+        VkImageFormatProperties properties{};
+        const auto usage = attachment | VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT;
+        if (vkGetPhysicalDeviceImageFormatProperties(device.vkPhysicalDevice(), format, VK_IMAGE_TYPE_2D,
+                VK_IMAGE_TILING_OPTIMAL, usage, 0, &properties) == VK_SUCCESS)
+            counts &= properties.sampleCounts;
+        else
+            counts = VK_SAMPLE_COUNT_1_BIT;
+    };
+    for (auto format : colors) restrictSamples(format, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
+    restrictSamples(device.preferredDepthFormat(), VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT);
+    return counts;
+}
+
 uint32_t ISubpass::colorAttachmentCount() const {
     auto* target = internalRenderPass->targetImage();
     if (target && target->format() == VK_FORMAT_D32_SFLOAT) return 0;
@@ -98,20 +117,8 @@ class HOTFISH_LOCAL VulkanRenderPass : public IRenderPass {
         auto counts = limits.framebufferColorSampleCounts & limits.framebufferDepthSampleCounts;
         if (target && target->format() == VK_FORMAT_D32_SFLOAT && this->multisampleLevel)
             throw std::invalid_argument("sampled depth passes require one sample");
-        if (target && this->multisampleLevel) {
-            // The resolved image remains single sampled. Only the private attachments need MSAA.
-            auto restrictSamples = [&](VkFormat format, VkImageUsageFlags attachment) {
-                VkImageFormatProperties properties{};
-                const auto usage = attachment | VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT;
-                if (vkGetPhysicalDeviceImageFormatProperties(device->vkPhysicalDevice(), format, VK_IMAGE_TYPE_2D,
-                        VK_IMAGE_TILING_OPTIMAL, usage, 0, &properties) == VK_SUCCESS)
-                    counts &= properties.sampleCounts;
-                else
-                    counts = VK_SAMPLE_COUNT_1_BIT;
-            };
-            restrictSamples(target->format(), VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
-            restrictSamples(device->preferredDepthFormat(), VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT);
-        }
+        if (target && this->multisampleLevel)
+            counts = _offscreenSampleCounts(*device, std::array{target->format()});
         while (this->multisampleLevel > 0 && !(counts & getMultisampleBits(this->multisampleLevel)))
             --this->multisampleLevel;
         this->renderPass = VK_NULL_HANDLE;
@@ -270,6 +277,7 @@ private:
                 const auto count = swapchain ? swapchain->size() : layers * owner->device->publicDevice()->frameSlotCount();
                 framebuffers.resize(count);
                 views.resize(count);
+                const auto firstExtra = owner->attachments.size() - owner->extraTargets.size();
                 for (uint32_t i = 0; i < count; ++i) {
                     auto& attachments = views[i];
                     for (size_t j = 0; j < owner->attachments.size(); ++j) {
@@ -279,8 +287,8 @@ private:
                             view = swapchain->vkImageView(i);
                         else if (!swapchain && j == owner->targetAttachment)
                             view = createTargetView(*owner->target, i % layers);
-                        else if (j >= 2 && !owner->extraTargets.empty())
-                            view = createTargetView(*owner->extraTargets.at(j - 2), 0);
+                        else if (j >= firstExtra)
+                            view = createTargetView(*owner->extraTargets.at(j - firstExtra), 0);
                         else
                             view = createTransientImage(attachment);
                         attachments.push_back(view);
@@ -549,7 +557,7 @@ private:
                 const auto index = static_cast<uint32_t>(attachments.size());
                 attachments.push_back({
                     .format = extraFormat,
-                    .samples = msaaSamples,
+                    .samples = colorAttachment->samples,
                     .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
                     .storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
                     .stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE,
@@ -557,7 +565,7 @@ private:
                     .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
                     .finalLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                 });
-                if (!extraTargets.empty()) {
+                if (!extraTargets.empty() && !sp.outputShaderAttachments) {
                     auto& output = attachments.back();
                     output.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
                     output.initialLayout = output.finalLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
@@ -651,7 +659,8 @@ private:
                 depthAttachment->storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
                 colorAttachment = &attachments.emplace_back(VkAttachmentDescription{
                     .format = colorFormats[++colorGroup],
-                    .samples = msaaSamples,
+                    // Sensor outputs use a shader resolve for every channel, including integer IDs.
+                    .samples = sensorChannels.empty() ? msaaSamples : VK_SAMPLE_COUNT_1_BIT,
                     .loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE,
                     .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
                     .stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE,

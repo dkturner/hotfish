@@ -16,20 +16,26 @@ void IComputePipeline::dispose(bool) {
 }
 
 std::unique_ptr<IComputePipeline> _newComputePipeline(
-    IVulkanDevice& device, const Shader& shader, uint32_t bindingCount, uint32_t pushConstantBytes) {
+    IVulkanDevice& device, const Shader& shader, uint32_t bindingCount, uint32_t pushConstantBytes,
+    uint32_t storageImageCount) {
     if (!device.supportsCompute())
         throw feature_not_available("the device queue does not support compute", VK_ERROR_FEATURE_NOT_PRESENT);
     const auto& limits = device.vkDeviceProperties()->limits;
-    if (bindingCount > std::min(limits.maxDescriptorSetStorageBuffers, limits.maxPerStageDescriptorStorageBuffers))
+    if (storageImageCount > bindingCount || bindingCount > limits.maxPerStageResources ||
+        storageImageCount > std::min(limits.maxDescriptorSetStorageImages, limits.maxPerStageDescriptorStorageImages) ||
+        bindingCount - storageImageCount > std::min(limits.maxDescriptorSetStorageBuffers, limits.maxPerStageDescriptorStorageBuffers))
         throw std::invalid_argument("too many compute storage bindings for this device");
     if (pushConstantBytes % 4 || pushConstantBytes > limits.maxPushConstantsSize)
         throw std::invalid_argument("invalid compute push constant size");
     auto result = std::make_unique<IComputePipeline>(device.vkDevice);
     result->bindingCount = bindingCount;
+    result->storageImageCount = storageImageCount;
     result->pushConstantBytes = pushConstantBytes;
     std::vector<VkDescriptorSetLayoutBinding> bindings(bindingCount);
     for (uint32_t i = 0; i < bindingCount; ++i)
-        bindings[i] = {i, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
+        bindings[i] = {i, i < bindingCount - storageImageCount ? VK_DESCRIPTOR_TYPE_STORAGE_BUFFER
+                                                              : VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
+                       1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
     VkDescriptorSetLayoutCreateInfo descriptorInfo{
         .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
         .bindingCount = bindingCount, .pBindings = bindings.data(),
@@ -96,7 +102,28 @@ RecordedCompute _prepareCompute(IVulkanDevice& device, const ComputeDispatch& co
         accesses.push_back({buffer, region.byteOffset, argumentBytes, VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT,
                             VK_ACCESS_INDIRECT_COMMAND_READ_BIT});
     }
-    for (const auto& [region, access] : command.bindings) {
+    const uint32_t bufferCount = pipeline->bindingCount - pipeline->storageImageCount;
+    std::vector<std::pair<IVulkanImage*, VkAccessFlags>> images;
+    std::vector<VkDescriptorImageInfo> views;
+    for (uint32_t slot = 0; slot < pipeline->bindingCount; ++slot) {
+        const auto& [region, access, image] = command.bindings[slot];
+        if (slot >= bufferCount) {
+            auto* storage = dynamic_cast<IVulkanImage*>(image);
+            if (!storage || !storage->storageView || region.buffer || region.byteOffset || region.byteSize)
+                throw std::invalid_argument("compute binding requires a storage-enabled 2D image");
+            retain(*storage);
+            const VkAccessFlags flags = (access == ComputeAccess::write ? 0u : VkAccessFlags{VK_ACCESS_SHADER_READ_BIT}) |
+                                        (access == ComputeAccess::read ? 0u : VkAccessFlags{VK_ACCESS_SHADER_WRITE_BIT});
+            auto previous = std::ranges::find_if(images, [storage](auto entry) { return entry.first == storage; });
+            if (previous == images.end())
+                images.emplace_back(storage, flags);
+            else
+                previous->second |= flags;
+            if (!descriptorsToReuse)
+                views.push_back({VK_NULL_HANDLE, storage->storageView, VK_IMAGE_LAYOUT_GENERAL});
+            continue;
+        }
+        if (image) throw std::invalid_argument("expected a storage buffer at this binding");
         auto* buffer = dynamic_cast<IBuffer*>(region.buffer);
         if (!buffer || !buffer->usage().has(BufferUsageFlag::Storage))
             throw std::invalid_argument("compute bindings require storage buffers");
@@ -117,20 +144,29 @@ RecordedCompute _prepareCompute(IVulkanDevice& device, const ComputeDispatch& co
 
     auto set = descriptorsToReuse;
     if (!set) {
-        const VkDescriptorPoolSize poolSize{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, pipeline->bindingCount};
-        const auto sizes = std::span(&poolSize, pipeline->bindingCount ? 1u : 0u);
+        std::array<VkDescriptorPoolSize, 2> poolSizes{};
+        size_t count = 0;
+        if (bufferCount) poolSizes[count++] = {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, bufferCount};
+        if (!images.empty()) poolSizes[count++] = {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, pipeline->storageImageCount};
+        const auto sizes = std::span(poolSizes.data(), count);
         set = device.transientDescriptors.allocate(device.vkDevice, descriptorPools, pipeline->descriptors, sizes);
         std::vector<VkWriteDescriptorSet> writes;
-        for (uint32_t i = 0; i < pipeline->bindingCount; ++i)
+        for (uint32_t i = 0; i < bufferCount; ++i)
             writes.push_back({
                 .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
                 .dstSet = set, .dstBinding = i, .descriptorCount = 1,
                 .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .pBufferInfo = &buffers[i],
             });
+        for (uint32_t i = 0; i < views.size(); ++i)
+            writes.push_back({
+                .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+                .dstSet = set, .dstBinding = bufferCount + i, .descriptorCount = 1,
+                .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, .pImageInfo = &views[i],
+            });
         vkUpdateDescriptorSets(device.vkDevice, writes.size(), writes.data(), 0, nullptr);
     }
     return {pipeline, set, command.groups, {command.pushConstants.begin(), command.pushConstants.end()},
-            std::move(accesses), indirect, command.indirect.byteOffset};
+            std::move(accesses), indirect, command.indirect.byteOffset, std::move(images)};
 }
 
 RecordedComputeBatch _prepareComputeBatch(IVulkanDevice& device, ComputeBatch batch,
@@ -147,14 +183,16 @@ RecordedComputeBatch _prepareComputeBatch(IVulkanDevice& device, ComputeBatch ba
     return result;
 }
 
-void RecordedComputeBatch::record(VkCommandBuffer command, BufferAccessTracker& tracker) const {
+void RecordedComputeBatch::record(VkCommandBuffer command, ResourceAccessTracker& tracker) const {
     for (uint32_t pass = 0; pass < repetitions; ++pass)
         for (const auto& dispatch : commands)
             dispatch.record(command, tracker);
 }
 
-void RecordedCompute::record(VkCommandBuffer command, BufferAccessTracker& tracker) const {
+void RecordedCompute::record(VkCommandBuffer command, ResourceAccessTracker& tracker) const {
     tracker.record(command, accesses);
+    for (const auto& [image, flags] : images)
+        tracker.transitionImage(command, *image, 0, VK_IMAGE_LAYOUT_GENERAL, 0, flags);
     vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline->pipeline);
     vkCmdBindDescriptorSets(command, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline->layout, 0, 1, &descriptors, 0, nullptr);
     if (!pushConstants.empty())
@@ -342,7 +380,7 @@ std::shared_ptr<ComputeSubmission> _submitCompute(IVulkanDevice& device, Compute
         for (const auto& dependency : resource.dependencyGroups())
             retainGroup(dependency.lock());
     };
-    BufferAccessTracker tracker;
+    ResourceAccessTracker tracker;
     if (batch.repetitions == 1 && batch.descriptorSources.empty()) {
         for (const auto& command : batch.commands)
             _prepareCompute(device, command, job->descriptors, retain).record(job->buffer, tracker);

@@ -200,7 +200,7 @@ validation results and hardware, and identify paths still awaiting tests.
   Mesa llvmpipe and an RTX 4090. Windows and macOS verification remains open.
 - [x] **Sensor outputs.** Scene and Direct pipelines write selected linear
   colour, camera-axis depth, geometric world normals and int32 drawable IDs
-  into a shared single-sample target. The [two-camera sample](samples/sensors.py)
+  into a shared target with optional multisampling. The [two-camera sample](samples/sensors.py)
   processes all four tensors in one frame. [Pixel checks](tests/sensors.py)
   match PoseCamera depth and masks on Linux with Vulkan validation on Mesa
   llvmpipe, GeForce RTX 4090 and Intel UHD Graphics 770. Windows and macOS
@@ -218,9 +218,13 @@ validation results and hardware, and identify paths still awaiting tests.
   isolated lighting terms in forward and deferred rendering. Linux Vulkan
   validation passed on Mesa llvmpipe, GeForce RTX 4090 and Intel UHD 770.
   Windows and macOS verification remains open.
-- [ ] **Image operations.** Extend dependency tracking to storage images.
-  Track vertex deformation for skinning and morphs. Define multisample
-  resolve rules for depth, normals and integer IDs.
+- [x] **Image operations.** [Storage images](samples/image_operations.py)
+  participate in graphics, compute and transfer dependencies. [Temporal
+  motion tests](tests/postprocessing.py) compare skinning and morphs with
+  an equivalent model transform. [Sensor tests](tests/sensors.py) verify 4× colour averaging
+  and nearest-sample depth, normals and integer IDs, including ties.
+  Linux Vulkan validation passed on Mesa llvmpipe, GeForce RTX 4090 and
+  Intel UHD 770. Windows and macOS verification remains open.
 - [ ] **Additional material models.** Evaluate sheen and anisotropy on
   fabric, then clearcoat and transmission on reference materials.
 

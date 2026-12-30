@@ -366,6 +366,7 @@ struct RenderResources : std::enable_shared_from_this<RenderResources> {
     RenderPass* destination = nullptr;
     Subpass* motionPass = nullptr;
     void buildPost();
+    void prepareDeformedMotion();
     void trackMotion(const DrawableImpl& drawable, const glm::mat4& root);
     void drawMotion(DrawContext& frame, const DrawItem& item, const glm::mat4& previousFromWorld);
     void beginPost(IDrawContext& frame);

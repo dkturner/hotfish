@@ -4,6 +4,8 @@
 #include "rendergraph.hpp"
 
 extern "C" {
+extern uint8_t deformed_motion_vert_spv_data[], motion_frag_spv_data[], remember_positions_comp_spv_data[];
+extern unsigned deformed_motion_vert_spv_size, motion_frag_spv_size, remember_positions_comp_spv_size;
 extern uint8_t canvas_composite_vert_spv_data[], post_frag_spv_data[], highlights_frag_spv_data[], temporal_frag_spv_data[];
 extern unsigned canvas_composite_vert_spv_size, post_frag_spv_size, highlights_frag_spv_size, temporal_frag_spv_size;
 }
@@ -350,8 +352,12 @@ struct RenderResources::PostPass {
     Models previous, current;
     struct Moving {
         DrawItem item;
-        glm::mat4 previousFromWorld;
+        glm::mat4 previousFromPoint;
     };
+    Pipeline* deformedMotion = nullptr;
+    ComputePipeline* remember = nullptr;
+    std::unordered_map<int32_t, Buffer*> positions;
+    std::set<int32_t> drawnMeshes;
     std::vector<Moving> moving;
 
     void resize(RenderResources& scene, Size2D size) {
@@ -369,18 +375,45 @@ struct RenderResources::PostPass {
     }
 };
 
+void RenderResources::prepareDeformedMotion() {
+    // History belongs to the last submitted view, independent of which frame
+    // slot the rig writes next. All instances of one primitive share a snapshot.
+    for (const auto& [key, index] : meshSlots) {
+        const auto& mesh = meshes[index];
+        if (key.rig < 0 || mesh.positionBinding < 0) continue;
+        auto bytes = region(mesh.vertexBuffers[mesh.positionBinding], 0).byteSize;
+        using F = BufferUsageFlag;
+        post->positions[index] = rg->allocateBuffer(bytes, F::Storage | F::Vertices | F::Writable);
+    }
+    if (post->positions.empty()) return;
+    auto builder = rg->addPipeline();
+    builder->vertexShader(Shader(deformed_motion_vert_spv_data, deformed_motion_vert_spv_size));
+    builder->fragmentShader(Shader(motion_frag_spv_data, motion_frag_spv_size));
+    builder->addVertexBinding(0, DType::float32, {3});
+    builder->addVertexBinding(1, DType::float32, {3});
+    builder->addDescriptorSet(baseDescriptorSet);
+    builder->addPushConstants<std::array<glm::mat4, 2>>();
+    builder->backfaceCull(false);
+    post->deformedMotion = builder->attach(motionPass);
+    post->remember = rg->addComputePipeline(Shader(remember_positions_comp_spv_data, remember_positions_comp_spv_size), 2);
+    static_cast<IComputePipeline&>(*post->remember).profileLabel = "vertex history";
+}
+
 void RenderResources::trackMotion(const DrawableImpl& drawable, const glm::mat4& root) {
     auto& items = post->current[&drawable];
     auto previous = post->previous.find(&drawable);
     for (const auto& item : drawable.items) {
         if (item.mesh == DrawItem::horizon || !techniques[item.technique].motion) continue;
+        const bool deformed = post->positions.contains(item.mesh);
+        if (deformed) post->drawnMeshes.insert(item.mesh);
         auto& placed = items.emplace_back(item);
         placed.model = root * item.model;
         if (previous == post->previous.end() || previous->second.size() < items.size()) continue;
         const auto& prior = previous->second[items.size()-1];
         if (placed.mesh != prior.mesh || placed.technique != prior.technique ||
-            placed.materialIndex != prior.materialIndex || placed.model == prior.model) continue;
-        const auto transform = post->chain->history->previous * prior.model * glm::inverse(placed.model);
+            placed.materialIndex != prior.materialIndex || (!deformed && placed.model == prior.model)) continue;
+        auto transform = post->chain->history->previous * prior.model;
+        if (!deformed) transform *= glm::inverse(placed.model);
         if (finiteMatrix(transform)) post->moving.push_back({placed, transform});
     }
 }
@@ -438,6 +471,7 @@ void RenderResources::beginPost(IDrawContext& frame) {
     if (post->resolve) {
         post->current.clear();
         post->moving.clear();
+        post->drawnMeshes.clear();
         frame.pipeline(post->resolve);
         frame.descriptorSet(0, post->resolveInputs);
         frame.drawVertices(3);
@@ -448,8 +482,34 @@ void RenderResources::beginPost(IDrawContext& frame) {
         auto& state = *self->post;
         auto history = state.chain->history;
         if (history) {
-            for (const auto& draw : state.moving)
-                self->drawMotion(dc, draw.item, draw.previousFromWorld);
+            const auto slot = dc.frameSlot();
+            for (const auto& draw : state.moving) {
+                const auto id = draw.item.mesh;
+                const auto old = state.positions.find(id);
+                if (old == state.positions.end()) {
+                    self->drawMotion(dc, draw.item, draw.previousFromPoint);
+                    continue;
+                }
+                const auto& mesh = self->meshes[id];
+                dc.pipeline(state.deformedMotion);
+                dc.descriptorSet(0, self->baseDescriptorSet);
+                dc.primitiveTopology(mesh.topology);
+                dc.vertexBuffer(self->region(mesh.vertexBuffers[mesh.positionBinding], slot));
+                dc.vertexBuffer(1, old->second);
+                dc.indexBuffer(self->region(mesh.indexBuffer, slot), mesh.indexDType);
+                dc.pushConstants(std::array{draw.item.model, draw.previousFromPoint});
+                dc.drawIndices(mesh.indexCount);
+            }
+            // Snapshot only after all instances have read their previous vertices.
+            for (auto id : state.drawnMeshes) {
+                const auto& mesh = self->meshes[id];
+                const auto positions = self->region(mesh.vertexBuffers[mesh.positionBinding], slot);
+                const std::array bindings{
+                    ComputeBinding{positions, ComputeAccess::read},
+                    ComputeBinding{{state.positions.at(id), 0, positions.byteSize}, ComputeAccess::write}};
+                const auto groups = std::min(65535u, uint32_t((positions.byteSize/sizeof(float)+127)/128));
+                dc.dispatch({state.remember, bindings, {}, {groups, 1, 1}});
+            }
             context.onSubmitted([post = self->post, history, generation = history->generation] {
                 if (generation == history->generation && post->chain->history == history)
                     post->previous.swap(post->current);

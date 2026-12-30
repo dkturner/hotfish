@@ -30,9 +30,9 @@ public:
     }
 
     hotfish::ComputePipeline* addComputePipeline(const hotfish::Shader& shader,
-            uint32_t bindingCount, uint32_t pushConstantBytes) override {
+            uint32_t bindingCount, uint32_t pushConstantBytes, uint32_t storageImageCount) override {
         ensureValidState();
-        return own(_newComputePipeline(*device, shader, bindingCount, pushConstantBytes));
+        return own(_newComputePipeline(*device, shader, bindingCount, pushConstantBytes, storageImageCount));
     }
 
     std::unique_ptr<hotfish::DescriptorSetBuilder> addDescriptorSet() override {
@@ -66,9 +66,10 @@ public:
         return own(std::unique_ptr<IBuffer>(_newBuffer(device, this, size, usage)));
     }
 
-    hotfish::Image* allocateImage(uint32_t width, uint32_t height, hotfish::ImageFormat format, bool cubemap) override {
+    hotfish::Image* allocateImage(uint32_t width, uint32_t height, hotfish::ImageFormat format,
+                                 bool cubemap, bool storage) override {
         ensureValidState();
-        return own(std::unique_ptr<IVulkanImage>(_allocateImage(requireGraphics(), width, height, format, cubemap)));
+        return own(std::unique_ptr<IVulkanImage>(_allocateImage(requireGraphics(), width, height, format, cubemap, storage)));
     }
 
     hotfish::Image* loadImage(std::istream& stream) override {

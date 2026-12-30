@@ -849,6 +849,7 @@ void main() {
         MeshRestBuffers restBuffers;
         for (const auto& rig : build.rigs)
             g->rigStore.push_back(createRig(*g, rig, state->buffers, restBuffers));
+        if (g->motionPass && !build.rigs.empty()) g->prepareDeformedMotion();
         state->graph->t0 = Clock::now();
         return std::unique_ptr<RenderGraph>(new RenderGraph(std::move(state->graph)));
     }

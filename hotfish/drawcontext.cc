@@ -152,7 +152,7 @@ public:
             queries->begin(renderCmdBuf, intervals);
         }
         // Resolve dependencies in submission order, including work submitted while this frame was open.
-        BufferAccessTracker tracker;
+        ResourceAccessTracker tracker;
         for (const auto& command : commands)
             std::visit([&](const auto& operation) { write(operation, tracker); }, command);
         tracker.finishHostReads(renderCmdBuf);
@@ -203,8 +203,6 @@ public:
         tracker.publish();
         for (auto& commit : submittedCallbacks) commit();
         submittedCallbacks.clear();
-        for (const auto& [image, layouts] : imageStates)
-            image->submittedLayouts = layouts;
         imageAcquired = false;
         if (!renderSwapchain)
             return submission;
@@ -278,11 +276,32 @@ public:
         commands.emplace_back(std::move(prepared));
     }
 
+    bool hasImageSource(IVulkanImage* source) {
+        if (std::ranges::any_of(recordedPasses, [source](const auto& pass) { return pass.pass->writes(source); }))
+            return true;
+        if (!source || !source->storageView) return false;
+        if (source->submittedLayouts.front().written) {
+            retain(*source);
+            return true;
+        }
+        auto writes = [source](const RecordedCompute& dispatch) {
+            return std::ranges::any_of(dispatch.images, [source](auto binding) {
+                return binding.first == source && (binding.second & VK_ACCESS_SHADER_WRITE_BIT);
+            });
+        };
+        for (const auto& command : commands) {
+            if (auto* compute = std::get_if<RecordedCompute>(&command); compute && writes(*compute)) return true;
+            if (auto* batch = std::get_if<RecordedComputeBatch>(&command);
+                batch && batch->repetitions && std::ranges::any_of(batch->commands, writes)) return true;
+        }
+        return false;
+    }
+
     void copyVideo(hotfish::Image* image, hotfish::Buffer& target, VkExtent2D size) override {
         guardRecordMode();
         finishEffects();
         auto* source = dynamic_cast<IVulkanImage*>(image);
-        if (!std::ranges::any_of(recordedPasses, [source](const auto& pass) { return pass.pass->writes(source); }))
+        if (!hasImageSource(source))
             throw std::invalid_argument("render the source in this frame before capturing video");
         auto& buffer = dynamic_cast<IBuffer&>(target);
         retain(buffer);
@@ -299,7 +318,7 @@ public:
              source->format() != VK_FORMAT_R32_SINT))
             throw std::invalid_argument("render-to-tensor requires a 2D RGBA_FLOAT32, R32_FLOAT or R32_SINT render target");
         finishEffects();
-        if (!std::ranges::any_of(recordedPasses, [source](const auto& pass) { return pass.pass->writes(source); }))
+        if (!hasImageSource(source))
             throw std::invalid_argument("render the source image in this frame before copying it to a tensor");
 
         destination.requireFrame(this);
@@ -682,7 +701,6 @@ private:
     std::unique_ptr<FrameQueries> queries;
     std::vector<RecordedPass> recordedPasses;
     std::vector<std::variant<size_t, RecordedCompute, RecordedComputeBatch, RecordedCopy>> commands;
-    std::map<IVulkanImage*, IVulkanImage::Layouts> imageStates;
     std::function<void(hotfish::DrawContext&)> passFinish;
     std::vector<std::function<void()>> submittedCallbacks;
     std::vector<GraphicsBindings> graphicsBindings;
@@ -821,64 +839,18 @@ private:
         }
     }
 
-    struct ImageAccess {
-        VkPipelineStageFlags stage;
-        VkAccessFlags flags;
-    };
-
-    static ImageAccess imageAccess(VkImageLayout layout) {
-        switch (layout) {
-            case VK_IMAGE_LAYOUT_UNDEFINED:
-                return {VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, 0};
-            case VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL:
-                return {VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
-                        VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT};
-            case VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL:
-                return {VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-                        VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT};
-            case VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL:
-                return {VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT};
-            case VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL:
-                return {VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT};
-            default:
-                throw std::logic_error("unexpected render target layout");
-        }
-    }
-
-    void transitionImage(IVulkanImage& image, uint32_t layer, VkImageLayout next, uint32_t mip = 0) {
-        auto& layouts = imageStates.try_emplace(&image, image.submittedLayouts).first->second;
-        auto& prior = layouts[layer * image.levelCount() + mip];
-        if (prior == next && next != VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL &&
-            next != VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL)
-            return;
-        const auto source = imageAccess(prior);
-        const auto destination = imageAccess(next);
-        const VkImageMemoryBarrier barrier{
-            .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
-            .srcAccessMask = source.flags, .dstAccessMask = destination.flags,
-            .oldLayout = prior, .newLayout = next,
-            .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-            .image = image.vkImage,
-            .subresourceRange = {image.format() == VK_FORMAT_D32_SFLOAT ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT,
-                                 mip, 1, layer, 1},
-        };
-        vkCmdPipelineBarrier(renderCmdBuf, source.stage, destination.stage,
-            0, 0, nullptr, 0, nullptr, 1, &barrier);
-        prior = next;
-    }
-
-    void write(size_t passIndex, BufferAccessTracker& tracker) {
+    void write(size_t passIndex, ResourceAccessTracker& tracker) {
         const auto& pass = recordedPasses[passIndex];
         tracker.record(renderCmdBuf, pass.reads);
         for (auto* image : pass.sampledImages)
             for (uint32_t layer = 0; layer < image->layerCount(); ++layer)
                 for (uint32_t mip = 0; mip < image->levelCount(); ++mip)
-                    transitionImage(*image, layer, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, mip);
+                    tracker.transitionImage(renderCmdBuf, *image, layer, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, mip);
         if (pass.target)
-            transitionImage(*pass.target, pass.layer, pass.target->format() == VK_FORMAT_D32_SFLOAT
+            tracker.transitionImage(renderCmdBuf, *pass.target, pass.layer, pass.target->format() == VK_FORMAT_D32_SFLOAT
                 ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL : VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
         for (auto* target : pass.pass->extraTargets)
-            transitionImage(*target, 0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+            tracker.transitionImage(renderCmdBuf, *target, 0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
         const auto& clear = pass.pass->attachmentClearValues();
         const VkRenderPassBeginInfo begin{
             .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
@@ -909,17 +881,17 @@ private:
         queries->mark(command, label.empty() ? std::string_view("render") : std::string_view(label));
     }
 
-    void write(const RecordedCompute& compute, BufferAccessTracker& tracker) {
+    void write(const RecordedCompute& compute, ResourceAccessTracker& tracker) {
         compute.record(renderCmdBuf, tracker);
         if (queries) queries->mark(renderCmdBuf, compute.pipeline->profileLabel);
     }
 
-    void write(const RecordedComputeBatch& batch, BufferAccessTracker& tracker) {
+    void write(const RecordedComputeBatch& batch, ResourceAccessTracker& tracker) {
         batch.record(renderCmdBuf, tracker);
         if (queries) queries->mark(renderCmdBuf, "compute batch");
     }
 
-    void write(const RecordedCopy& copy, BufferAccessTracker& tracker) {
+    void write(const RecordedCopy& copy, ResourceAccessTracker& tracker) {
         const auto image = copy.source ? copy.source->vkImage : renderSwapchain->vkImage(imageIndex);
         VkImageMemoryBarrier barrier{
             .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
@@ -933,7 +905,7 @@ private:
             .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1},
         };
         if (copy.source)
-            transitionImage(*copy.source, 0, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+            tracker.transitionImage(renderCmdBuf, *copy.source, 0, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
         else
             vkCmdPipelineBarrier(renderCmdBuf, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
                                  VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1, &barrier);
@@ -979,7 +951,6 @@ private:
         device->transientDescriptors.recycle(descriptorPools);
         recordedPasses.clear();
         commands.clear();
-        imageStates.clear();
         graphicsBindings.clear();
         passPreparations.clear();
         passFinish = {};

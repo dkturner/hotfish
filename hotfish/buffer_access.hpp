@@ -4,6 +4,13 @@
 #pragma once
 
 class IBuffer;
+class IVulkanImage;
+
+struct ImageState {
+    VkImageLayout layout = VK_IMAGE_LAYOUT_UNDEFINED;
+    VkAccessFlags storageAccess = 0;
+    bool written = false;
+};
 
 struct BufferAccess {
     IBuffer* buffer;
@@ -28,12 +35,15 @@ struct BufferAccessState {
 // Each entry describes the bytes from its offset to the next entry or the buffer end.
 using BufferAccessRanges = std::map<size_t, BufferAccessState>;
 
-class HOTFISH_LOCAL BufferAccessTracker {
+class HOTFISH_LOCAL ResourceAccessTracker {
 public:
     void record(VkCommandBuffer command, std::span<const BufferAccess> accesses);
+    void transitionImage(VkCommandBuffer command, IVulkanImage& image, uint32_t layer, VkImageLayout next,
+                         uint32_t mip = 0, VkAccessFlags storageAccess = 0);
     void finishHostReads(VkCommandBuffer command);
     void publish() noexcept;
 
 private:
     std::map<IBuffer*, BufferAccessRanges> buffers;
+    std::map<IVulkanImage*, std::vector<ImageState>> images;
 };

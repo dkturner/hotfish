@@ -66,7 +66,8 @@ struct DeferredCreation {
             std::size(vertexAttributes);
         vertexInputInfo.pVertexAttributeDescriptions = vertexAttributes.data();
 
-        multisampling.rasterizationSamples = renderPass->multisampleBits();
+        multisampling.rasterizationSamples = !renderPass->sensorChannels.empty() && subpass->readDepth
+            ? VK_SAMPLE_COUNT_1_BIT : renderPass->multisampleBits();
 
         VkPipelineLayout pipelineLayout;
         std::vector<VkDescriptorSetLayout> layouts;

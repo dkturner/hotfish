@@ -250,14 +250,16 @@ void bindScene(py::module_& root) {
         .value("OBJECT_ID", SensorChannel::objectId);
     py::class_<SensorTarget>(module, "SensorTarget", HF_DOC(hotfish::scene::SensorTarget))
         .def(py::init([](ResourceGroup& group, uint32_t width, uint32_t height, uint32_t batch,
-                         std::optional<std::vector<SensorChannel>> channels, bool hostVisible) {
+                         std::optional<std::vector<SensorChannel>> channels, bool hostVisible, MultisampleLevel level, bool storage) {
             if (!channels)
                 channels = std::vector{SensorChannel::color, SensorChannel::depth,
                                        SensorChannel::normals, SensorChannel::objectId};
             return std::make_unique<SensorTarget>(group, width, height, batch, std::move(*channels),
-                hostVisible ? BufferUsageFlag::Shared : BufferUsageFlag::Writable);
+                hostVisible ? BufferUsageFlag::Shared : BufferUsageFlag::Writable, level, storage);
         }), py::arg("group"), py::arg("width"), py::arg("height"), py::kw_only(), py::arg("batch") = 1,
-             py::arg("channels") = py::none(), py::arg("host_visible") = false, py::keep_alive<1, 2>())
+             py::arg("channels") = py::none(), py::arg("host_visible") = false,
+             py::arg("multisample_level") = MSAA_NONE, py::arg("storage") = false, py::keep_alive<1, 2>())
+        .def_property_readonly("sample_count", &SensorTarget::sampleCount, HF_DOC(hotfish::scene::SensorTarget::sampleCount))
         .def_property_readonly("subpass", &SensorTarget::subpass, Policy::reference_internal,
                                HF_DOC(hotfish::scene::SensorTarget::subpass))
         .def_property_readonly("channels", &SensorTarget::channels, HF_DOC(hotfish::scene::SensorTarget::channels))

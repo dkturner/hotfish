@@ -27,7 +27,7 @@ struct HOTFISH_LOCAL UploadContext {
     bool leased = false;
     bool pending = false;
     bool external = false;
-    BufferAccessTracker tracker;
+    ResourceAccessTracker tracker;
     std::vector<std::shared_ptr<IResourceOwner>> targets;
 };
 

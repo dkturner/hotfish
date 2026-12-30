@@ -133,6 +133,73 @@ For several outputs from one fragment shader, attach the pipeline to a
 :ref:`sensor target <sensor-outputs>`. It can expose colour, depth, normals
 and integer labels as both sampled images and batched GPU tensors.
 
+Storage images in compute shaders
+---------------------------------
+
+Allocate a two-dimensional image with ``storage=True`` on a graphics-capable
+device. You can render to it, use ``imageLoad`` and ``imageStore`` in compute
+shaders, then sample the result or copy it to a tensor. Hotfish tracks the
+layout and access for each image across passes and submissions.
+
+For example, this kernel doubles the values in a rendered single-channel
+image. The dispatch covers the exact image extent with one thread per group.
+
+.. code-block:: python
+
+   from hotfish import direct
+
+   image = group.allocate_image(width, height, direct.ImageFormat.R32_FLOAT,
+                                 storage=True)
+   shader = direct.Shader.compile("""#version 450
+       layout(local_size_x=1) in;
+       layout(r32f, binding=0) uniform image2D values;
+       void main() {
+           ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+           imageStore(values, p, 2.0 * imageLoad(values, p));
+       }
+   """, direct.ShaderType.COMPUTE)
+   kernel = group.add_compute_pipeline(shader, 1, storage_image_count=1)
+   binding = direct.ComputeBinding(image, direct.ComputeAccess.READ_WRITE)
+   source = group.add_render_pass(image)
+   source.add_subpass().clear_color((1, 0, 0, 0))
+   with direct.DrawScope(device) as frame:
+       frame.render_pass(source)
+       frame.dispatch(kernel, [binding], groups=(width, height, 1))
+
+``binding_count`` includes buffers and images. In set zero, list the
+buffers first and use the final ``storage_image_count`` bindings for images.
+Match the shader layout to the image format.
+
+.. list-table::
+   :header-rows: 1
+
+   * - ImageFormat
+     - GLSL storage declaration
+   * - ``RGBA32``
+     - ``rgba8`` with ``image2D``
+   * - ``RGBA_FLOAT16``
+     - ``rgba16f`` with ``image2D``
+   * - ``RGBA_FLOAT32``
+     - ``rgba32f`` with ``image2D``
+   * - ``R32_FLOAT``
+     - ``r32f`` with ``image2D``
+   * - ``R32_SINT``
+     - ``r32i`` with ``iimage2D``
+
+The device must support the format for storage, rendering and sampling.
+Declare ``READ``, ``WRITE`` or ``READ_WRITE`` according to the actual
+shader accesses. Use separate source and destination images for filters
+that read neighbouring pixels. Synchronization between dispatches cannot
+order invocations within one dispatch.
+
+``tensor.copy_from_image`` accepts a storage image written earlier in
+the frame or in a previous submission, in the three 32-bit component
+formats above. Download the `image operations ZIP`_ and run
+``python image_operations.py`` for a complete example with two images,
+a gain buffer and a second compute submission.
+
+.. _image operations ZIP: ../tutorial/hotfish-sensors.zip
+
 Postprocessing Direct images
 ----------------------------
 

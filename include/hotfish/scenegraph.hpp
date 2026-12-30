@@ -461,18 +461,23 @@ enum class SensorChannel {
     objectId  ///< Positive drawable label, int32 (batch, height, width).
 };
 
-/// Single-sample offscreen target shared by Direct pipelines and scene render graphs.
+/// Offscreen target shared by Direct pipelines and scene render graphs.
+/// MSAA averages linear color. Depth, normals and ID come from the nearest
+/// hardware depth sample, breaking ties by sample index.
 /// Fragment locations follow the requested channel order. Background pixels are zero.
 /// Scene draws capture opaque and masked surfaces before any display effects.
 /// Keep the target alive while using its subpass, images or tensors.
 class SensorTarget {
 public:
-    /// Allocate only the requested attachments and a persistent output tensor for each.
+    /// Allocate the requested attachments and a persistent output tensor for each.
+    /// Enable storage to bind the resolved images to compute shaders.
     HOTFISH_PUBLIC SensorTarget(ResourceGroup& group, uint32_t width, uint32_t height, uint32_t batch = 1,
         std::vector<SensorChannel> channels = {SensorChannel::color, SensorChannel::depth,
                                               SensorChannel::normals, SensorChannel::objectId},
-        BufferUsage usage = {});
+        BufferUsage usage = {}, MultisampleLevel level = MSAA_NONE, bool storage = false);
     HOTFISH_PUBLIC ~SensorTarget();
+    /// Actual raster sample count after device and attachment format limits.
+    HOTFISH_PUBLIC int sampleCount() const;
     /// Attach a Direct pipeline or create a scene render graph on this subpass.
     HOTFISH_PUBLIC Subpass& subpass() const;
     /// Attachment order, starting at fragment location zero.

@@ -287,7 +287,7 @@ class HOTFISH_LOCAL IRenderPass : public hotfish::RenderPass,
     virtual void removePipeline(IVulkanPipeline* pipeline) = 0;
     virtual VkRenderPass vkRenderPass() = 0;
     virtual IVulkanImage* targetImage() const = 0;
-    // Single-subpass sensor passes persist the additional colour attachments.
+    // Sensor passes persist additional colour attachments after any MSAA resolve.
     std::vector<hotfish::scene::SensorChannel> sensorChannels;
     std::vector<IVulkanImage*> extraTargets;
     bool writes(IVulkanImage* image) const {
@@ -456,6 +456,7 @@ public:
     VkPipelineLayout layout = VK_NULL_HANDLE;
     VkPipeline pipeline = VK_NULL_HANDLE;
     uint32_t bindingCount = 0;
+    uint32_t storageImageCount = 0;
     uint32_t pushConstantBytes = 0;
     std::string_view profileLabel = "compute";
 
@@ -465,7 +466,7 @@ protected:
 
 HOTFISH_LOCAL std::unique_ptr<IComputePipeline> _newComputePipeline(
     IVulkanDevice& device, const hotfish::Shader& shader, uint32_t bindingCount,
-    uint32_t pushConstantBytes);
+    uint32_t pushConstantBytes, uint32_t storageImageCount);
 struct HOTFISH_LOCAL RecordedCompute {
     IComputePipeline* pipeline;
     VkDescriptorSet descriptors;
@@ -474,14 +475,15 @@ struct HOTFISH_LOCAL RecordedCompute {
     std::vector<BufferAccess> accesses;
     VkBuffer indirect = VK_NULL_HANDLE;
     VkDeviceSize indirectOffset = 0;
+    std::vector<std::pair<IVulkanImage*, VkAccessFlags>> images;
 
-    void record(VkCommandBuffer command, BufferAccessTracker& tracker) const;
+    void record(VkCommandBuffer command, ResourceAccessTracker& tracker) const;
 };
 
 struct HOTFISH_LOCAL RecordedComputeBatch {
     std::vector<RecordedCompute> commands;
     uint32_t repetitions;
-    void record(VkCommandBuffer command, BufferAccessTracker& tracker) const;
+    void record(VkCommandBuffer command, ResourceAccessTracker& tracker) const;
 };
 
 HOTFISH_LOCAL RecordedCompute _prepareCompute(
@@ -528,8 +530,8 @@ class HOTFISH_LOCAL IVulkanImage : public hotfish::Image, public IResourceOwner 
             throw std::logic_error("image upload was cancelled");
     }
     // Layer-major subresources. Uploaded, immutable images stay shader-readable.
-    using Layouts = std::vector<VkImageLayout>;
-    Layouts submittedLayouts{};
+    VkImageView storageView = VK_NULL_HANDLE;
+    std::vector<ImageState> submittedLayouts;
     virtual VkFormat format() = 0;
     virtual VkImageViewType viewType() = 0;
     virtual uint32_t levelCount() = 0;
@@ -615,6 +617,7 @@ HOTFISH_LOCAL IVulkanDescriptorSetBuilder* _newDescriptorSetBuilder(
 HOTFISH_LOCAL ISwapchain* _newSwapchain(IVulkanWindow* window, int width,
                                         int height,
                                         ISwapchain* retiredSwapchain);
+HOTFISH_LOCAL VkSampleCountFlags _offscreenSampleCounts(IVulkanDevice& device, std::span<const VkFormat> colors);
 HOTFISH_LOCAL IRenderPass* _newRenderPass(IVulkanDevice* device, int multisampleLevel, IVulkanImage* target = nullptr);
 HOTFISH_LOCAL IDrawContext* _newDrawContext(IVulkanDevice* device,
                                             VkCommandPool gfxCmdPool);
@@ -629,7 +632,7 @@ HOTFISH_LOCAL IVulkanImage* _newImage(IVulkanDevice* device,
                                       const hotfish::ImageDescriptor* descriptor,
                                       const char* data);
 HOTFISH_LOCAL IVulkanImage* _allocateImage(IVulkanDevice* device, uint32_t width, uint32_t height,
-                                           hotfish::ImageFormat format, bool cubemap);
+                                           hotfish::ImageFormat format, bool cubemap, bool storage);
 HOTFISH_LOCAL ISemaphore* _newSemaphore(IVulkanDevice* device,
                                         IResourceGroup* resourceGroup,
                                         uint64_t initialValue);

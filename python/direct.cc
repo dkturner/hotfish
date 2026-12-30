@@ -364,7 +364,9 @@ void bindDirect(py::module_& root) {
         .value("READ", ComputeAccess::read).value("WRITE", ComputeAccess::write)
         .value("READ_WRITE", ComputeAccess::readWrite);
     borrowed_class<Buffer> buffer(module, "Buffer", HF_DOC(hotfish::Buffer));
+    borrowed_class<Image> image(module, "Image", HF_DOC(hotfish::Image));
     py::class_<ComputeBinding>(module, "ComputeBinding", HF_DOC(hotfish::ComputeBinding))
+        .def(py::init(&ComputeBinding::storageImage), py::arg("image"), py::arg("access"), py::keep_alive<1, 2>())
         .def(py::init([](Buffer& buffer, ComputeAccess access, std::size_t offset, std::optional<std::size_t> size) {
             checkBufferRange(buffer, offset, 0);
             auto bytes = size.value_or(buffer.size() - offset);
@@ -390,7 +392,6 @@ void bindDirect(py::module_& root) {
     borrowed_class<RenderPass> renderPass(module, "RenderPass", HF_DOC(hotfish::RenderPass));
     borrowed_class<Subpass> subpass(module, "Subpass", HF_DOC(hotfish::Subpass));
     borrowed_class<DescriptorSet> descriptor(module, "DescriptorSet", HF_DOC(hotfish::DescriptorSet));
-    borrowed_class<Image> image(module, "Image", HF_DOC(hotfish::Image));
     borrowed_class<Semaphore> semaphore(module, "Semaphore", HF_DOC(hotfish::Semaphore));
     py::class_<PipelineBuilder> pipelineBuilder(module, "PipelineBuilder", HF_DOC(hotfish::PipelineBuilder));
     py::class_<DescriptorSetBuilder> descriptorBuilder(module, "DescriptorSetBuilder",
@@ -433,7 +434,8 @@ void bindDirect(py::module_& root) {
              py::keep_alive<0, 1>())
         .def("add_compute_pipeline", &ResourceGroup::addComputePipeline,
              HF_DOC(hotfish::ResourceGroup::addComputePipeline), py::arg("shader"), py::arg("binding_count"),
-             py::arg("push_constant_bytes") = 0, Policy::reference_internal, py::call_guard<py::gil_scoped_release>())
+             py::arg("push_constant_bytes") = 0, py::kw_only(), py::arg("storage_image_count") = 0,
+             Policy::reference_internal, py::call_guard<py::gil_scoped_release>())
         .def("add_resource_group", &ResourceGroup::addResourceGroup,
              HF_DOC(hotfish::ResourceGroup::addResourceGroup), py::keep_alive<0, 1>())
         .def("add_pipeline", &ResourceGroup::addPipeline,
@@ -456,7 +458,8 @@ void bindDirect(py::module_& root) {
              Policy::reference_internal, py::keep_alive<0, 2>())
         .def("allocate_image", &ResourceGroup::allocateImage, HF_DOC(hotfish::ResourceGroup::allocateImage),
              py::arg("width"), py::arg("height"), py::arg("format") = ImageFormat::RGBA32,
-             py::arg("cubemap") = false, Policy::reference_internal, py::call_guard<py::gil_scoped_release>())
+             py::arg("cubemap") = false, py::kw_only(), py::arg("storage") = false,
+             Policy::reference_internal, py::call_guard<py::gil_scoped_release>())
         .def("allocate_buffer", [](ResourceGroup& group, std::size_t size, BufferUsageFlag usage) {
             py::gil_scoped_release release;
             return group.allocateBuffer(size, usage);

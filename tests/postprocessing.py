@@ -4,6 +4,7 @@
 """Headless Vulkan checks for HDR import, antialiasing and optical effects."""
 
 from array import array
+import json
 import math
 from pathlib import Path
 from struct import pack
@@ -276,6 +277,90 @@ def check_motion(device):
 
 
 
+def moving_triangle(scene, mode):
+    """Stretch and translate a triangle with skin weights, morph deltas or a model matrix."""
+    data, views, accessors = bytearray(), [], []
+
+    def stream(values, width, fmt="f"):
+        block = pack("<" + fmt*len(values), *values)
+        views.append(dict(buffer=0, byteOffset=len(data), byteLength=len(block)))
+        accessors.append(dict(bufferView=len(views)-1, componentType=5126 if fmt == "f" else 5123,
+                              count=len(values)//width, type="SCALAR" if width == 1 else f"VEC{width}"))
+        data.extend(block)
+        return len(views)-1
+
+    attributes = dict(POSITION=stream([-1, 0, .5, -.25, 0, .5, -.75, 0, -.5], 3),
+                      NORMAL=stream([0, 1, 0]*3, 3))
+    accessors[0].update(min=[-1, 0, -.5], max=[-.25, 0, .5])
+    primitive = dict(attributes=attributes, material=0)
+    model = dict(asset=dict(version="2.0"), scene=0, scenes=[dict(nodes=[0])], nodes=[dict(mesh=0)],
+                 materials=[dict(emissiveFactor=[1, 1, 1], doubleSided=True)],
+                 meshes=[dict(primitives=[primitive])], bufferViews=views, accessors=accessors)
+    # Each vertex moves by (1 + position.x / 2) times the animation parameter.
+    weights = [.5, .875, .625]
+    if mode == "skin":
+        attributes["JOINTS_0"] = stream([0, 1, 0, 0]*3, 4, "H")
+        attributes["WEIGHTS_0"] = stream([v for w in weights for v in (w, 1-w, 0, 0)], 4)
+        model["nodes"][0]["skin"] = 0
+        model["nodes"].extend([dict(name="slide"), dict(name="fixed")])
+        model["scenes"][0]["nodes"].extend([1, 2])
+        model["skins"] = [dict(joints=[1, 2])]
+    elif mode == "morph":
+        primitive["targets"] = [dict(POSITION=stream([v for w in weights for v in (w, 0, 0)], 3))]
+        accessors[-1].update(min=[min(weights), 0, 0], max=[max(weights), 0, 0])
+        model["meshes"][0]["weights"] = [0]
+    primitive["indices"] = stream([0, 1, 2], 1, "H")
+    model["buffers"] = [dict(uri="points.bin", byteLength=len(data))]
+    with tempfile.TemporaryDirectory() as folder:
+        path = Path(folder) / "triangle.gltf"
+        (path.parent / "points.bin").write_bytes(data)
+        path.write_text(json.dumps(model))
+        return scene.load_gltf(path, morph_mode=pyscene.MorphMode.RETAIN)
+
+
+def check_deformed_motion(device):
+    def sequence(mode):
+        scene = pyscene.Scene()
+        scene.post_processing = pyscene.PostProcessing(temporal_aa=True)
+        node = moving_triangle(scene, mode)
+        target = Target(device, scene, [node, scene.add_light(intensity=0)])
+        graph = target.graph
+
+        def render(x):
+            shift = x if mode == "model" else 0
+            # First move vertices alone, then combine root motion with deformation.
+            root = .125 if 0 < x < 1 else 0
+            transform = linalg.translation(linalg.Vec3f(shift + root, 0, 0))
+            transform[0].x = 1 + shift*.5
+            with direct.DrawScope(device) as frame:
+                if mode == "skin":
+                    rig = graph.rig(0)
+                    pose = rig.joint_pose("slide")
+                    pose.translation = (x, 0, 0)
+                    rig.set_joint_pose("slide", pose)
+                    rig.record(frame)
+                elif mode == "morph":
+                    morph = graph.morph(0)
+                    morph.weights = [x]
+                    morph.record(frame)
+                target.draws[0].draw(frame, transform)
+                tensor.copy_from_image(frame, target.image, target.pixels.view)
+                frame.submit().wait()
+            return array("f", target.pixels.view.buffer.get_data())[::4]
+
+        frames = [render(x) for x in (0, 1, .5, .25, .875)]
+        graph.reset_history()
+        assert render(0) == frames[0]
+        return frames
+
+    reference = sequence("model")
+    assert any(.7 < c < .99 for c in reference[1])
+    for mode in ("skin", "morph"):
+        for expected, actual in zip(reference, sequence(mode)):
+            error = max(abs(a-b) for a, b in zip(expected, actual))
+            assert error < .002, (mode, error)
+
+
 def check_blender(device):
     # Opaque and translucent subpasses share colour before the depth resolve.
     for mode in (pyscene.ShadowMode.PER_LIGHT, pyscene.ShadowMode.DEFERRED):
@@ -297,6 +382,7 @@ def check(device):
     check_blender(device)
     check_camera_transition(device)
     check_motion(device)
+    check_deformed_motion(device)
     with tempfile.TemporaryDirectory() as folder:
         # Constant linear RGB (4, 1, 0.5), stored as Radiance RGBE.
         path = Path(folder) / "probe.hdr"

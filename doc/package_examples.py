@@ -174,9 +174,10 @@ def main():
                     "Use a Hotfish build with direct.InstanceCuller. Run python visibility.py --output columns.ppm\n"
                     "to save the partial view. Add --validation to check the count and original indices too.\n",
                     check=check)
-    package_archive("hotfish-sensors.zip", [samples / "sensors.py"],
-                    "Use a Hotfish build with pyscene.SensorTarget. Run python sensors.py to test two cameras.\n"
-                    "Add --output sensors.ppm for a preview of colour, depth, world normals and object IDs.\n",
+    package_archive("hotfish-sensors.zip", [samples / "sensors.py", samples / "image_operations.py"],
+                    "Use a Hotfish build with storage images and multisampled sensors.\n"
+                    "Run python sensors.py --samples 4 --output sensors.ppm to test two cameras and save a preview.\n"
+                    "Run python image_operations.py for the render, compute, sampling and tensor checks.\n",
                     check=check)
     package_archive("hotfish-jelly-cube.zip", [samples / "jelly_cube.py"],
                     "Use Hotfish 1.4.1 or later. Run python jelly_cube.py from this folder.\n"

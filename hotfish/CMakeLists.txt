@@ -85,6 +85,8 @@ set(hotfish_SOURCES
     postprocessing.cc
     sensor.cc
     motion.frag
+    deformed_motion.vert
+    remember_positions.comp
     rendergraph_build.cc
     scene_animation.cc
     rigging.cc

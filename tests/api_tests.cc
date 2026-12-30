@@ -148,15 +148,29 @@ void simulation(Device& device) {
           "camera layout");
 
     using scene::SensorChannel;
-    scene::SensorTarget target(device, 7, 3, 2, {SensorChannel::depth, SensorChannel::objectId}, BufferUsageFlag::Shared);
+    scene::SensorTarget target(device, 7, 3, 2, {SensorChannel::depth, SensorChannel::objectId},
+                               BufferUsageFlag::Shared, MSAA_4X, true);
+    check(target.sampleCount() >= 1 && target.sampleCount() <= 4, "sensor sample count");
     auto& depth = target.tensor(SensorChannel::depth);
     check(depth.view().shape() == Shape{2, 3, 7} &&
           target.tensor(SensorChannel::objectId).view().dtype() == DType::int32, "sensor tensor layout");
+    auto shader = Shader::compile(R"(#version 450
+        layout(local_size_x=1) in;
+        layout(r32f,binding=0) uniform image2D depth;
+        void main() { imageStore(depth, ivec2(0), vec4(imageLoad(depth, ivec2(0)).r + 2)); }
+    )", ShaderType::compute);
+    auto* kernel = device.addComputePipeline(shader, 1, 0, 1);
+    auto& image = target.image(SensorChannel::depth);
+    const std::array bindings{ComputeBinding::storageImage(image, ComputeAccess::readWrite)};
+    Tensor result(device, {3, 7}, BufferUsageFlag::Shared);
     DrawScope frame(&device);
     target.begin(*frame);
     target.record(*frame, 1);
+    frame->dispatch({kernel, bindings});
+    frame->copyToTensor(image, result.view());
     frame.submit()->wait();
     check(get(depth, 21) == 0, "empty sensor view must be clear");
+    check(get(result) == 2, "storage image update after sensor resolve");
 }
 
 void visibility(Device& device) {

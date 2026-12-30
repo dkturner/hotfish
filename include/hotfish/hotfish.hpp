@@ -659,15 +659,20 @@ enum class ComputeAccess {
     readWrite  ///< The shader both reads and writes the bound range.
 };
 
-/// A storage buffer range bound to a compute pipeline. Declare all shader reads and writes.
+class Image;
+
+/// A storage buffer range or whole storage image. Declare all shader reads and writes.
 struct ComputeBinding {
     /// Exact byte range visible to the shader at this binding.
     BufferRegion region;
     /// Access needed by the shader for dependency tracking.
     ComputeAccess access;
+    /// Set only for storage image bindings. The buffer region must then be empty.
+    Image* image = nullptr;
+    static ComputeBinding storageImage(Image& image, ComputeAccess access) { return {{}, access, &image}; }
 };
 
-/// A compute shader pipeline with storage buffers in descriptor set zero.
+/// A compute shader pipeline with storage buffers followed by storage images in descriptor set zero.
 class ComputePipeline : public Resource {
 protected:
     virtual ~ComputePipeline() = default;
@@ -677,7 +682,7 @@ protected:
 struct ComputeDispatch {
     /// Compute pipeline to bind for this dispatch.
     ComputePipeline* pipeline;
-    /// Storage buffer bindings in consecutive binding order.
+    /// Storage bindings in consecutive binding order.
     std::span<const ComputeBinding> bindings;
     /// Bytes supplied to the pipeline's push constant range.
     std::span<const std::byte> pushConstants = {};
@@ -1052,9 +1057,10 @@ class ResourceGroup {
     HOTFISH_PUBLIC UploadBatch uploadBatch();
     /// Create a builder for a graphics pipeline owned by this group.
     virtual std::unique_ptr<PipelineBuilder> addPipeline() = 0;
-    /// Create a compute pipeline with consecutive storage-buffer bindings.
+    /// Create a compute pipeline with bindingCount consecutive storage bindings in set zero.
+    /// The last storageImageCount bindings are storage images, the others are storage buffers.
     virtual ComputePipeline* addComputePipeline(const Shader& shader, uint32_t bindingCount,
-                                                uint32_t pushConstantBytes = 0) {
+                                                uint32_t pushConstantBytes = 0, uint32_t storageImageCount = 0) {
         throw std::logic_error("compute is unavailable on this resource group");
     }
     /// Create a builder for a descriptor set owned by this group.
@@ -1072,9 +1078,10 @@ class ResourceGroup {
     }
     /// Allocate a GPU buffer of the given byte size.
     virtual Buffer* allocateBuffer(size_t size, BufferUsage usage = BufferUsage::Default) = 0;
-    /// Allocate a fixed-size color texture for rendering and sampling. Cubemap faces must be square.
+    /// Allocate a fixed-size texture for rendering and sampling. Cubemap faces must be square.
+    /// Enable storage for compute image loads and stores on supported 2D color formats.
     virtual Image* allocateImage(uint32_t width, uint32_t height, ImageFormat format = ImageFormat::RGBA32,
-                                 bool cubemap = false) {
+                                 bool cubemap = false, bool storage = false) {
         throw std::logic_error("image allocation is unavailable on this resource group");
     }
     /// Decode an image from a stream and upload it to the GPU.
@@ -1197,7 +1204,8 @@ public:
     /// Slot for CPU-writable per-frame data. The image index names the presentation target.
     virtual int frameSlot() const { return swapchainIndex(); }
 
-    /// Copy a target rendered this frame into a packed GPU tensor, ending the active pass.
+    /// Copy a target rendered this frame or a previously written storage image into a packed
+    /// GPU tensor, ending the active pass.
     /// RGBA_Float32 uses (H,W,4). R32_Float and R32_SInt use (H,W) float32 and int32 respectively.
     /// The destination byte offset must be a multiple of the source pixel size.
     /// Rows are in framebuffer order, starting at the top. Further compute or render passes may follow the copy.
