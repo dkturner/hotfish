@@ -4,6 +4,17 @@ Hotfish third-party licenses and attributions
 The Apache-2.0 license for Hotfish applies to the original Hotfish material.
 Third-party components retain their respective copyright and license notices.
 
+Vendored video dependencies
+---------------------------
+
+minih264 — CC0 1.0 Universal. See extern/minih264/LICENSE.
+https://github.com/lieff/minih264/tree/5d2b0058143ae225a7eb9664bba1f7324ab4a098
+The local header guards null chroma prediction neighbours and accounts for
+frame rate in level selection. It also signals timing and BT.709 colour.
+
+minimp4 — CC0 1.0 Universal. See extern/minimp4/LICENSE.
+https://github.com/lieff/minimp4/tree/8396b5b8128284fe1c6068a2028e3e42005aa03b
+
 Source dependencies included as submodules
 -----------------------------------------
 

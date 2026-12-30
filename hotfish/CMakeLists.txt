@@ -12,6 +12,10 @@ find_package(EXPAT MODULE REQUIRED)
 set_source_files_properties(canvas.cc urdf.cc PROPERTIES
     COMPILE_DEFINITIONS "HOTFISH_EXPAT_HEADER=\"${EXPAT_INCLUDE_DIR}/expat.h\"")
 
+if(NOT MSVC)
+    set_source_files_properties(video_codecs.c video_mp4.c PROPERTIES COMPILE_OPTIONS "-O3;-fvisibility=hidden")
+endif()
+
 set(hotfish_SOURCES
     util.cc 
     shaders.cc
@@ -26,6 +30,11 @@ set(hotfish_SOURCES
     geometry_validation.cc
     base64.cc
     window.cc
+    video.cc
+    video_vulkan.cc
+    video_codecs.c
+    video_mp4.c
+    video.comp
     cuda.cc 
     cuda_buffer.cc
     pipeline.cc 
@@ -303,6 +312,9 @@ configure_file("${PROJECT_SOURCE_DIR}/extern/glfw3/LICENSE.md" "${hotfish_notice
 configure_file("${PROJECT_SOURCE_DIR}/extern/glm/copying.txt" "${hotfish_notice_dir}/GLM-LICENSE.txt" COPYONLY)
 configure_file("${PROJECT_SOURCE_DIR}/extern/VulkanMemoryAllocator/LICENSE.txt"
     "${hotfish_notice_dir}/VulkanMemoryAllocator-LICENSE.txt" COPYONLY)
+foreach(codec IN ITEMS minih264 minimp4)
+    configure_file("${PROJECT_SOURCE_DIR}/extern/${codec}/LICENSE" "${hotfish_notice_dir}/${codec}-LICENSE.txt" COPYONLY)
+endforeach()
 configure_file("${PROJECT_SOURCE_DIR}/extern/stb/LICENSE" "${hotfish_notice_dir}/stb-LICENSE.txt" COPYONLY)
 configure_file("${PROJECT_SOURCE_DIR}/extern/dlpack/LICENSE" "${hotfish_notice_dir}/DLPack-LICENSE.txt" COPYONLY)
 configure_file("${zstd_SOURCE_DIR}/LICENSE" "${hotfish_notice_dir}/Zstandard-LICENSE.txt" COPYONLY)

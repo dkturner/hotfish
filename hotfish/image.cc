@@ -93,7 +93,9 @@ static VkImageUsageFlags renderTargetUsage(VkFormat format, bool cubemap) {
     if (format == VK_FORMAT_D32_SFLOAT)
         return VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
     auto usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
-    if (format == VK_FORMAT_R32G32B32A32_SFLOAT && !cubemap)
+    if (!cubemap && (format == VK_FORMAT_R32G32B32A32_SFLOAT ||
+        format == VK_FORMAT_R8G8B8A8_UNORM || format == VK_FORMAT_R8G8B8A8_SRGB ||
+        format == VK_FORMAT_B8G8R8A8_UNORM || format == VK_FORMAT_B8G8R8A8_SRGB))
         usage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
     return usage;
 }

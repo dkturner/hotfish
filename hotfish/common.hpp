@@ -138,9 +138,17 @@ private:
     Batch available;
 };
 
+class WindowCapture;
+constexpr auto videoSource = hotfish::BufferUsageFlag(0x80000);
 class HOTFISH_LOCAL IVulkanDevice {
 public:
     virtual ~IVulkanDevice() = default;
+    VkInstance videoInstance = VK_NULL_HANDLE;
+    uint32_t videoFamily = VK_QUEUE_FAMILY_IGNORED;
+    VkQueue videoQueue = VK_NULL_HANDLE;
+    std::weak_ptr<WindowCapture> windowCapture;
+    std::vector<std::weak_ptr<WindowCapture>> recorders;
+    void closeRecorders() noexcept;
     VkDevice vkDevice = VK_NULL_HANDLE;
     // Queue operations (including presentation and device idle) require external synchronization.
     std::mutex queueMutex;
@@ -338,6 +346,7 @@ class HOTFISH_LOCAL ISubpass : public hotfish::Subpass {
 class HOTFISH_LOCAL ISwapchain : public IResourceOwner {
 public:
     int id;
+    bool transferable = false;
     virtual VkFormat vkImageFormat() const = 0;
     virtual const VkExtent2D& vkExtent() const = 0;
     virtual size_t size() const = 0;
@@ -349,6 +358,13 @@ public:
     virtual void markPresented(int imageIndex) = 0;
 };
 
+class HOTFISH_LOCAL WindowCapture {
+public:
+    virtual void captureWindow(IDrawContext&, ISwapchain&) = 0;
+    virtual void close() = 0;
+    virtual ~WindowCapture() = default;
+};
+
 class HOTFISH_LOCAL IDrawContext : public hotfish::DrawContext,
                                public IResourceOwner {
    public:
@@ -358,6 +374,7 @@ class HOTFISH_LOCAL IDrawContext : public hotfish::DrawContext,
     IVulkanPipeline* currentPipeline = nullptr;
     virtual bool beginRecording(std::shared_ptr<ISwapchain> swapchain) = 0;
     virtual bool isRecording() const = 0;
+    virtual void copyVideo(hotfish::Image* image, hotfish::Buffer& target, VkExtent2D size) = 0;
     virtual ISwapchain* swapchain() const = 0;
     virtual uint32_t framebufferIndex() const = 0;
     virtual void collectCompleted() = 0;

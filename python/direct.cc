@@ -457,6 +457,7 @@ void bindDirect(py::module_& root) {
         .def_readonly("uuid", &AdapterInfo::uuid)
         .def_readonly("vendor_id", &AdapterInfo::vendorId)
         .def_readonly("device_id", &AdapterInfo::deviceId)
+        .def_readonly("video_encode_h264", &AdapterInfo::videoEncodeH264, HF_DOC(hotfish::AdapterInfo::videoEncodeH264))
         .def_readonly("ray_query", &AdapterInfo::rayQuery)
         .def_readonly("max_draw_indirect_count", &AdapterInfo::maxDrawIndirectCount, HF_DOC(hotfish::AdapterInfo::maxDrawIndirectCount))
         .def_readonly("draw_indirect_first_instance", &AdapterInfo::drawIndirectFirstInstance, HF_DOC(hotfish::AdapterInfo::drawIndirectFirstInstance))
@@ -529,7 +530,40 @@ void bindDirect(py::module_& root) {
            py::arg("groups") = std::array<uint32_t, 3>{1, 1, 1}, py::arg("push_constants") = py::bytes(),
            py::keep_alive<0, 1>());
 
+    py::enum_<VideoEncoder>(module, "VideoEncoder", HF_DOC(hotfish::VideoEncoder))
+        .value("AUTO", VideoEncoder::automatic)
+        .value("VULKAN", VideoEncoder::vulkan)
+        .value("SOFTWARE", VideoEncoder::software);
+    py::enum_<VideoTiming>(module, "VideoTiming", HF_DOC(hotfish::VideoTiming))
+        .value("FIXED", VideoTiming::fixed)
+        .value("REALTIME", VideoTiming::realtime);
+    py::class_<VideoRecorder>(module, "VideoRecorder", HF_DOC(hotfish::VideoRecorder))
+        .def(py::init([](Device& device, const std::filesystem::path& path, uint32_t fps, uint32_t bitrate,
+                         VideoEncoder encoder, VideoTiming timing) {
+            return std::make_unique<VideoRecorder>(device, path, VideoSettings{fps, bitrate, encoder, timing});
+        }), py::arg("device"), py::arg("path"), py::kw_only(), py::arg("fps") = 60,
+            py::arg("bitrate") = 12000000, py::arg("encoder") = VideoEncoder::automatic,
+            py::arg("timing") = VideoTiming::fixed, py::keep_alive<1, 2>())
+        .def("__enter__", [](VideoRecorder& self) -> VideoRecorder& { return self; }, py::return_value_policy::reference_internal)
+        .def("__exit__", [](VideoRecorder& self, py::object, py::object, py::object) {
+            py::gil_scoped_release release;
+            self.close();
+        })
+        .def("close", &VideoRecorder::close, HF_DOC(hotfish::VideoRecorder::close), py::call_guard<py::gil_scoped_release>())
+        .def("capture", [](VideoRecorder& self, PythonDrawContext& frame, Image& image) {
+            self.capture(frame.get(), image);
+        }, py::arg("frame"), py::arg("image"), HF_DOC(hotfish::VideoRecorder::capture))
+        .def_property_readonly("encoder", &VideoRecorder::encoder, HF_DOC(hotfish::VideoRecorder::encoder))
+        .def_property_readonly("fallback_reason", &VideoRecorder::fallbackReason, HF_DOC(hotfish::VideoRecorder::fallbackReason))
+        .def_property_readonly("frame_count", &VideoRecorder::frameCount, HF_DOC(hotfish::VideoRecorder::frameCount));
+
     window
+        .def("record_video", [](Window& self, const std::filesystem::path& path, uint32_t fps, uint32_t bitrate,
+                                VideoEncoder encoder, VideoTiming timing) {
+            return self.recordVideo(path, {fps, bitrate, encoder, timing});
+        }, py::arg("path"), py::kw_only(), py::arg("fps") = 60, py::arg("bitrate") = 12000000,
+           py::arg("encoder") = VideoEncoder::automatic, py::arg("timing") = VideoTiming::fixed,
+           py::keep_alive<0, 1>(), HF_DOC(hotfish::Window::recordVideo))
         .def(py::init(py::overload_cast<WindowCreateFlags, std::string_view, int, int,
                                        std::string_view, std::string_view>(&Window::create)),
              HF_DOC(hotfish::Window::create, "(WindowCreateFlags,std::string_view,int,int,std::string_view,std::string_view)"),

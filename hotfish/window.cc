@@ -283,6 +283,33 @@ struct RayFeatures {
     }
 };
 
+static uint32_t videoFamilyFor(VkPhysicalDevice device, std::span<const VkExtensionProperties> extensions) {
+#if defined(VK_KHR_video_encode_h264)
+    if (hasExtension(extensions, VK_KHR_VIDEO_QUEUE_EXTENSION_NAME) &&
+        hasExtension(extensions, VK_KHR_VIDEO_ENCODE_QUEUE_EXTENSION_NAME) &&
+        hasExtension(extensions, VK_KHR_VIDEO_ENCODE_H264_EXTENSION_NAME)) {
+        uint32_t count = 0;
+        vkGetPhysicalDeviceQueueFamilyProperties2(device, &count, nullptr);
+        std::vector<VkQueueFamilyVideoPropertiesKHR> video(count, {VK_STRUCTURE_TYPE_QUEUE_FAMILY_VIDEO_PROPERTIES_KHR});
+        std::vector<VkQueueFamilyQueryResultStatusPropertiesKHR> status(count,
+            {VK_STRUCTURE_TYPE_QUEUE_FAMILY_QUERY_RESULT_STATUS_PROPERTIES_KHR});
+        for (uint32_t i = 0; i < count; ++i) video[i].pNext = &status[i];
+        std::vector<VkQueueFamilyProperties2> families(count);
+        for (uint32_t i = 0; i < count; ++i)
+            families[i] = {VK_STRUCTURE_TYPE_QUEUE_FAMILY_PROPERTIES_2, &video[i]};
+        vkGetPhysicalDeviceQueueFamilyProperties2(device, &count, families.data());
+        for (uint32_t i = 0; i < count; ++i) {
+            auto flags = families[i].queueFamilyProperties.queueFlags;
+            if (status[i].queryResultStatusSupport && (flags & VK_QUEUE_VIDEO_ENCODE_BIT_KHR) &&
+                (flags & (VK_QUEUE_TRANSFER_BIT | VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT)) &&
+                (video[i].videoCodecOperations & VK_VIDEO_CODEC_OPERATION_ENCODE_H264_BIT_KHR))
+                return i;
+        }
+    }
+#endif
+    return VK_QUEUE_FAMILY_IGNORED;
+}
+
 struct PhysicalAdapter {
     VkPhysicalDevice device;
     VkPhysicalDeviceProperties properties;
@@ -302,10 +329,12 @@ struct PhysicalAdapter {
         VkPhysicalDeviceFeatures2 caps{.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
                                        .pNext = properties.apiVersion >= VK_API_VERSION_1_2 ? &v12 : nullptr};
         vkGetPhysicalDeviceFeatures2(device, &caps);
+        auto extensions = deviceExtensions(device);
         return {properties.deviceName, std::move(identifier), properties.vendorID, properties.deviceID,
-                RayFeatures{}.supported(device, deviceExtensions(device)),
+                RayFeatures{}.supported(device, extensions),
                 caps.features.multiDrawIndirect ? properties.limits.maxDrawIndirectCount : 1u,
-                caps.features.drawIndirectFirstInstance != VK_FALSE, v12.drawIndirectCount != VK_FALSE};
+                caps.features.drawIndirectFirstInstance != VK_FALSE,
+                v12.drawIndirectCount != VK_FALSE, videoFamilyFor(device, extensions) != VK_QUEUE_FAMILY_IGNORED};
     }
 };
 
@@ -359,7 +388,7 @@ static VkFormat chooseDepthFormat(VkPhysicalDevice device) {
     return VK_FORMAT_UNDEFINED;
 }
 
-static bool createGraphicsDevice(IVulkanDevice& owner, VkPhysicalDevice device,
+static bool createGraphicsDevice(IVulkanDevice& owner, VkInstance instance, VkPhysicalDevice device,
                                  std::span<const uint32_t> queueFamilies, bool presentation) {
     const auto availableExtensions = deviceExtensions(device);
     if (presentation && !hasExtension(availableExtensions, VK_KHR_SWAPCHAIN_EXTENSION_NAME))
@@ -392,9 +421,10 @@ static bool createGraphicsDevice(IVulkanDevice& owner, VkPhysicalDevice device,
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_16BIT_STORAGE_FEATURES,
         .pNext = &available12,
     };
+    VkPhysicalDeviceSynchronization2Features sync{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES, &available16};
     VkPhysicalDeviceFeatures2 available{
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
-        .pNext = &available16,
+        .pNext = &sync,
     };
     vkGetPhysicalDeviceFeatures2(device, &available);
     if (!available12.timelineSemaphore)
@@ -499,21 +529,48 @@ static bool createGraphicsDevice(IVulkanDevice& owner, VkPhysicalDevice device,
                               .queueFamilyIndex = family,
                               .queueCount = extraQueue && family == queueFamilies.front() ? 2u : 1u,
                               .pQueuePriorities = priorities});
-    const VkDeviceCreateInfo createInfo{
+    uint32_t video = sync.synchronization2 ? videoFamilyFor(device, availableExtensions) : VK_QUEUE_FAMILY_IGNORED;
+    const auto baseExtensions = extensions.size();
+    const auto baseQueues = queueInfos.size();
+    auto chain = enabled;
+#if defined(VK_KHR_video_encode_h264)
+    if (video != VK_QUEUE_FAMILY_IGNORED) {
+        extensions.insert(extensions.end(), {VK_KHR_VIDEO_QUEUE_EXTENSION_NAME,
+            VK_KHR_VIDEO_ENCODE_QUEUE_EXTENSION_NAME, VK_KHR_VIDEO_ENCODE_H264_EXTENSION_NAME});
+        if (std::find(queueFamilies.begin(), queueFamilies.end(), video) == queueFamilies.end())
+            queueInfos.push_back({.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
+                .queueFamilyIndex = video, .queueCount = 1, .pQueuePriorities = priorities});
+        sync.pNext = &enabled16;
+        chain.pNext = &sync;
+    }
+#endif
+    VkDeviceCreateInfo createInfo{
         .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
-        .pNext = &enabled,
+        .pNext = &chain,
         .queueCreateInfoCount = static_cast<uint32_t>(queueInfos.size()),
         .pQueueCreateInfos = queueInfos.data(),
         .enabledExtensionCount = static_cast<uint32_t>(extensions.size()),
         .ppEnabledExtensionNames = extensions.data(),
     };
     VkDevice logical;
-    const auto result = vkCreateDevice(device, &createInfo, nullptr, &logical);
+    auto result = vkCreateDevice(device, &createInfo, nullptr, &logical);
+    if (result != VK_SUCCESS && video != VK_QUEUE_FAMILY_IGNORED) {
+        // Optional video features must never prevent normal rendering.
+        createInfo.pNext = &enabled;
+        createInfo.enabledExtensionCount = uint32_t(baseExtensions);
+        createInfo.queueCreateInfoCount = uint32_t(baseQueues);
+        video = VK_QUEUE_FAMILY_IGNORED;
+        result = vkCreateDevice(device, &createInfo, nullptr, &logical);
+    }
     if (result == VK_ERROR_FEATURE_NOT_PRESENT || result == VK_ERROR_EXTENSION_NOT_PRESENT ||
         result == VK_ERROR_INITIALIZATION_FAILED)
         return false;
     guard_config("creating graphics device", result);
     owner.vkDevice = logical;
+    owner.videoFamily = video;
+    owner.videoInstance = instance;
+    if (video != VK_QUEUE_FAMILY_IGNORED)
+        vkGetDeviceQueue(logical, video, 0, &owner.videoQueue);
     if (extraQueue)
         vkGetDeviceQueue(logical, queueFamilies.front(), 1, &owner.uploadQueue);
     owner.features = {
@@ -556,6 +613,7 @@ public:
     {
         ltrace();
         if (!disposed()) {
+            closeRecorders();
             waitDeviceIdle();
             static_cast<IResourceOwner*>(this)->dispose();
         }
@@ -586,6 +644,7 @@ public:
     void close() override {
         if (disposed())
             return;
+        closeRecorders();
         waitDeviceIdle();
         static_cast<IResourceOwner*>(this)->dispose();
     }
@@ -1022,7 +1081,7 @@ private:
             return false;
         const std::array families{indices.graphicsFamily.value(), indices.presentFamily.value()};
         const auto count = indices.graphicsFamily == indices.presentFamily ? 1 : 2;
-        if (!createGraphicsDevice(*this, device, std::span(families).first(count), true))
+        if (!createGraphicsDevice(*this, vulkan, device, std::span(families).first(count), true))
             return false;
         physicalDevice = device;
         deviceProperties = properties;
@@ -1244,6 +1303,7 @@ public:
     }
 
     ~HeadlessDevice() override {
+        closeRecorders();
         waitDeviceIdle();
         IResourceOwner::dispose();
     }
@@ -1331,7 +1391,7 @@ private:
         const auto index = static_cast<uint32_t>(family - queues.begin());
         if (graphics) {
             depthFormat = chooseDepthFormat(physical);
-            if (depthFormat == VK_FORMAT_UNDEFINED || !createGraphicsDevice(*this, physical, std::span(&index, 1), false))
+            if (depthFormat == VK_FORMAT_UNDEFINED || !createGraphicsDevice(*this, instance, physical, std::span(&index, 1), false))
                 return false;
         } else if (!createComputeDevice(physical, index, family->queueCount > 1)) {
             return false;

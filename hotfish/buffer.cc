@@ -97,6 +97,15 @@ public:
         bufferInfo.size = size;
         bufferInfo.usage = _vkBufferUsage(usage);
         bufferInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+        const uint32_t families[] = {device->vkGraphicsQueueFamily(), device->videoFamily};
+        if (usage.has(videoSource)) {
+            bufferInfo.usage |= VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+            if (families[0] != families[1]) {
+                bufferInfo.sharingMode = VK_SHARING_MODE_CONCURRENT;
+                bufferInfo.queueFamilyIndexCount = 2;
+                bufferInfo.pQueueFamilyIndices = families;
+            }
+        }
         if (usage.has(hotfish::BufferUsageFlag::CudaShared)) {
             if (usage.shared())
                 throw std::invalid_argument("select either host-shared or CUDA-shared memory");

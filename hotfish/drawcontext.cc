@@ -136,6 +136,15 @@ public:
         guardRecordMode();
         if (queries) queries->submitStart = std::chrono::steady_clock::now();
         endActivePass();
+        const bool drewToWindow = std::ranges::any_of(recordedPasses, [](const auto& pass) { return !pass.target; });
+        // A recording failure must still release the acquired presentation image.
+        std::exception_ptr videoError;
+        if (renderSwapchain && drewToWindow) {
+            if (auto capture = device->windowCapture.lock()) {
+                try { capture->captureWindow(*this, *renderSwapchain); }
+                catch (...) { videoError = std::current_exception(); }
+            }
+        }
         if (queries) {
             // Shadow preparations may have inserted and reordered passes.
             size_t intervals = commands.size() - recordedPasses.size();
@@ -147,7 +156,6 @@ public:
         for (const auto& command : commands)
             std::visit([&](const auto& operation) { write(operation, tracker); }, command);
         tracker.finishHostReads(renderCmdBuf);
-        const bool drewToWindow = std::ranges::any_of(recordedPasses, [](const auto& pass) { return !pass.target; });
         if (renderSwapchain && !drewToWindow && !acquiredPresentedImage) {
             // Frames that only render offscreen still have an acquired image to present.
             VkImageMemoryBarrier barrier{
@@ -221,6 +229,7 @@ public:
             window->invalidateSwapchain(result);
         else
             guard_config("presenting a swapchain image", result);
+        if (videoError) std::rethrow_exception(videoError);
         return submission;
     }
 
@@ -267,6 +276,19 @@ public:
                                               [this](IResourceOwner& resource) { retain(resource); });
         endActivePass();
         commands.emplace_back(std::move(prepared));
+    }
+
+    void copyVideo(hotfish::Image* image, hotfish::Buffer& target, VkExtent2D size) override {
+        guardRecordMode();
+        finishEffects();
+        auto* source = dynamic_cast<IVulkanImage*>(image);
+        if (!std::ranges::any_of(recordedPasses, [source](const auto& pass) { return pass.target == source; }))
+            throw std::invalid_argument("render the source in this frame before capturing video");
+        auto& buffer = dynamic_cast<IBuffer&>(target);
+        retain(buffer);
+        endActivePass();
+        commands.emplace_back(RecordedCopy{source, {size.width, size.height, 1},
+            {&buffer, 0, target.size(), VK_PIPELINE_STAGE_TRANSFER_BIT, 0, VK_ACCESS_TRANSFER_WRITE_BIT}});
     }
 
     void copyToTensor(hotfish::Image& image, const hotfish::tensor::TensorView& destination) override {
@@ -890,15 +912,38 @@ private:
     }
 
     void write(const RecordedCopy& copy, BufferAccessTracker& tracker) {
-        transitionImage(*copy.source, 0, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+        const auto image = copy.source ? copy.source->vkImage : renderSwapchain->vkImage(imageIndex);
+        VkImageMemoryBarrier barrier{
+            .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+            .srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+            .dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT,
+            .oldLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+            .newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+            .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .image = image,
+            .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1},
+        };
+        if (copy.source)
+            transitionImage(*copy.source, 0, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+        else
+            vkCmdPipelineBarrier(renderCmdBuf, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                                 VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1, &barrier);
         tracker.record(renderCmdBuf, std::span(&copy.destination, 1));
         const VkBufferImageCopy region{
             .bufferOffset = copy.destination.offset,
             .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
             .imageExtent = copy.extent,
         };
-        vkCmdCopyImageToBuffer(renderCmdBuf, copy.source->vkImage, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+        vkCmdCopyImageToBuffer(renderCmdBuf, image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                                copy.destination.buffer->vkBuffer, 1, &region);
+        if (!copy.source) {
+            std::swap(barrier.oldLayout, barrier.newLayout);
+            barrier.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+            barrier.dstAccessMask = 0;
+            vkCmdPipelineBarrier(renderCmdBuf, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                 VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, 0, nullptr, 0, nullptr, 1, &barrier);
+        }
         if (queries) queries->mark(renderCmdBuf, "image copy");
     }
 

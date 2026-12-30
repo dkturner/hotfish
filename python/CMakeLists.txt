@@ -144,6 +144,8 @@ if(HOTFISH_BUILD_TESTS AND BUILD_TESTING)
     set_tests_properties(spline_tests PROPERTIES ENVIRONMENT_MODIFICATION "PYTHONPATH=path_list_prepend:${CMAKE_CURRENT_BINARY_DIR}")
     set_tests_properties(soft_body_tests spline_tests PROPERTIES SKIP_RETURN_CODE 77
         FAIL_REGULAR_EXPRESSION "Validation Error|VUID|SYNC-HAZARD")
+    add_test(NAME video_tests COMMAND ${CMAKE_COMMAND} -E env "PYTHONPATH=${CMAKE_CURRENT_BINARY_DIR}"
+        ${Python3_EXECUTABLE} -X faulthandler "${PROJECT_SOURCE_DIR}/tests/video.py")
     add_test(NAME indirect_draw_tests COMMAND ${CMAKE_COMMAND} -E env "PYTHONPATH=${CMAKE_CURRENT_BINARY_DIR}"
         ${Python3_EXECUTABLE} -X faulthandler "${PROJECT_SOURCE_DIR}/samples/indirect_draws.py" --validation)
     add_test(NAME render_profile_tests COMMAND ${CMAKE_COMMAND} -E env "PYTHONPATH=${CMAKE_CURRENT_BINARY_DIR}"
@@ -157,7 +159,7 @@ if(HOTFISH_BUILD_TESTS AND BUILD_TESTING)
         ${Python3_EXECUTABLE} -X faulthandler "${PROJECT_SOURCE_DIR}/samples/hdr_environment.py" --check --validation)
     add_test(NAME postprocessing_tests COMMAND ${CMAKE_COMMAND} -E env "PYTHONPATH=${CMAKE_CURRENT_BINARY_DIR}"
         ${Python3_EXECUTABLE} -X faulthandler "${PROJECT_SOURCE_DIR}/tests/postprocessing.py")
-    set_tests_properties(indirect_draw_tests render_profile_tests gltf_material_tests shadow_tests hdr_environment_tests postprocessing_tests
+    set_tests_properties(video_tests indirect_draw_tests render_profile_tests gltf_material_tests shadow_tests hdr_environment_tests postprocessing_tests
         PROPERTIES SKIP_RETURN_CODE 77
         FAIL_REGULAR_EXPRESSION "Validation Error|VUID|SYNC-HAZARD")
     add_test(NAME sample_download_tests COMMAND ${CMAKE_COMMAND} -E env "PYTHONPATH=${CMAKE_CURRENT_BINARY_DIR}"
@@ -169,6 +171,12 @@ if(HOTFISH_BUILD_TESTS AND BUILD_TESTING)
         find_program(HOTFISH_XAUTH xauth)
         find_program(HOTFISH_XWININFO xwininfo)
         find_library(HOTFISH_XTST NAMES Xtst libXtst.so.6)
+        if(HOTFISH_XVFB_RUN AND HOTFISH_XVFB AND HOTFISH_XAUTH)
+            add_test(NAME window_video_tests COMMAND ${CMAKE_COMMAND} -E env "PYTHONPATH=${CMAKE_CURRENT_BINARY_DIR}"
+                ${HOTFISH_XVFB_RUN} -a ${Python3_EXECUTABLE} -X faulthandler "${PROJECT_SOURCE_DIR}/tests/video.py" --window)
+            set_tests_properties(window_video_tests PROPERTIES TIMEOUT 45
+                FAIL_REGULAR_EXPRESSION "Validation Error|VUID|SYNC-HAZARD")
+        endif()
         if(HOTFISH_XVFB_RUN AND HOTFISH_XVFB AND HOTFISH_XAUTH AND HOTFISH_XWININFO AND HOTFISH_XTST)
             add_test(NAME window_input_tests COMMAND ${CMAKE_COMMAND} -E env "PYTHONPATH=${CMAKE_CURRENT_BINARY_DIR}"
                 ${Python3_EXECUTABLE} "${PROJECT_SOURCE_DIR}/tests/window_input.py" --xvfb)

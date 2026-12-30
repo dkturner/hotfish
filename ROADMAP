@@ -190,6 +190,10 @@ validation results and hardware, and identify paths still awaiting tests.
   [pixel comparison](samples/indirect_draws.py) passed Vulkan validation
   with zero, one and three instances on Linux with Mesa llvmpipe and an
   RTX 4090. Windows and macOS verification remains open.
+- [x] **MP4 recording.** Capture window and offscreen frames with Vulkan
+  Video H.264 or the bundled minih264 fallback. The [recording tests](tests/video.py)
+  cover frame timing, resizing and backend selection. Linux checks passed on
+  Mesa llvmpipe and an RTX 4090. Windows and macOS verification remains open.
 - [ ] **Sensor outputs.** Expose linear colour, metric depth, normals and
   integer IDs from the same frame. Specify spaces, background, layout,
   batching and lifetime. Verify known geometry and masks in a same-frame

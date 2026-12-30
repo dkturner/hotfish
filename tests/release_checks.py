@@ -116,6 +116,9 @@ def check_installed_wheel(expected_version):
         raise RuntimeError(f"Expected Hotfish from the installed wheel in {sys.prefix}, loaded {module}")
     if installed.version != expected_version:
         raise RuntimeError(f"Expected Hotfish {expected_version}, installed {installed.version}")
+    for codec in ("minih264", "minimp4"):
+        if not (installed_package / "licenses" / f"{codec}-LICENSE.txt").is_file():
+            raise RuntimeError(f"Missing {codec} license from installed wheel")
     print(f"Checking installed Hotfish {installed.version} at {module}")
     return installed_package
 
@@ -188,6 +191,7 @@ def check_wheel(expected_version, cuda, adapter, *, headless=False, binding_time
         check_python("headless Python bindings", bindings, samples, "--release", cwd=work, reject_skips=False,
                      timeout=binding_timeout)
         env = headless_validation_env()
+        check_python("MP4 recording", ROOT / "tests" / "video.py", cwd=work, env=env, timeout=binding_timeout)
         check_python("SPH duck and bowl", samples / "sph_bowl.py", "--headless", "--duck", "--validation",
                      "--frames", 1, cwd=work, env=env, timeout=physics_timeout)
         check_python("SPH floating balls", samples / "sph_bowl.py", "--headless", "--balls", 16, "--validation",

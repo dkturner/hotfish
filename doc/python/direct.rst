@@ -129,6 +129,70 @@ The C++ equivalent is ``group.addRenderPass(image, hotfish::MSAA_4X)``.
 
 .. _Canvas lesson: ../tutorial/#canvas
 
+Recording video
+---------------
+
+Wrap the part of the window loop you want to save. Hotfish records the
+final colour image after rendering and postprocessing, before presentation.
+The MP4 contains H.264 video without audio. Both encoders run in process.
+
+.. code-block:: python
+
+   from hotfish import direct
+
+   with window.record_video("simulation.mp4", fps=60, bitrate=12_000_000) as video:
+       while not window.should_close():
+           window.poll_events()
+           with direct.DrawScope(window) as frame:
+               draw_scene(frame)  # Your usual rendering commands.
+   print(video.encoder, video.frame_count)
+
+For offscreen rendering, create a graphics device and capture an image
+rendered in the current frame. Call ``capture`` once per frame after drawing
+to the target and before submitting. Here ``draw_scene`` uses the supplied
+render pass.
+
+.. code-block:: python
+
+   device = direct.Device(graphics=True)
+   image = device.allocate_image(1920, 1080, format=direct.ImageFormat.RGBA_FLOAT32)
+   target = device.add_render_pass(image)
+   with direct.VideoRecorder(device, "animation.mp4", fps=30) as video:
+       for step in range(120):
+           with direct.DrawScope(device) as frame:
+               draw_scene(frame, target, step)
+               video.capture(frame, image)
+
+In C++, use ``window.recordVideo(path, settings)`` or construct
+``hotfish::VideoRecorder recorder(device, path, settings)`` with a
+``hotfish::VideoSettings`` value. Keep the device alive through
+``recorder.close()``. Closing flushes pending frames and writes the MP4
+index. Close explicitly in C++ to receive encoding and file errors.
+Python context managers close automatically.
+
+* ``encoder=direct.VideoEncoder.AUTO`` tries Vulkan Video H.264 Main
+  first and uses the bundled minih264 encoder if the queue, profile,
+  size or session setup is unavailable. Check ``video.encoder`` and
+  ``video.fallback_reason`` after the first capture. The adapter flag
+  ``video_encode_h264`` only describes queue support. Select ``VULKAN``
+  to require hardware or ``SOFTWARE`` to force CPU encoding. Encoding
+  errors after recording starts are reported without switching streams.
+* ``timing=direct.VideoTiming.FIXED`` preserves each submitted frame.
+  At 30 fps the 120 frames above play for four seconds, regardless of
+  rendering speed. If three frames are pending the producer waits.
+  ``REALTIME`` samples the clock, skips early frames or a full queue
+  and holds the last accepted frame until the next one.
+* ``fps`` is an integer from 1 to 120. ``bitrate`` is a target in bits
+  per second from 100,000 to 50,000,000. Defaults are 60 and 12,000,000.
+  The first capture opens the file and sets its dimensions, rounded up to
+  even pixels. Later frames scale to that size. Sources are limited to
+  4096 pixels per axis, device buffer limits and H.264 level 5.2 throughput.
+* RGBA8 and BGRA8 targets supply display values. Linear RGBA float32
+  targets are clamped to the SDR range and converted to BT.709. Alpha is
+  discarded. Conversion to limited-range 4:2:0 runs on the GPU in both
+  modes. Window capture requires a transfer-capable presentation surface.
+  Use an offscreen target on other surfaces.
+
 Instancing and indirect draws
 -----------------------------
 

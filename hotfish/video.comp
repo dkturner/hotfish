@@ -1,0 +1,59 @@
+// Copyright (c) 2026 David Turner
+// SPDX-License-Identifier: Apache-2.0
+
+#version 450
+
+// One invocation writes an 8x2 tile, so all stores are whole aligned words.
+layout(local_size_x=8, local_size_y=8) in;
+layout(binding=0, std430) readonly buffer Source { uint rgb[]; };
+layout(binding=1, std430) writeonly buffer Destination { uint yuv[]; };
+layout(push_constant) uniform Parameters {
+    uvec2 source, visible, padded;
+    uint format, nv12;
+};
+
+vec3 pixel(uvec2 p) {
+    p = min(p, visible - 1);
+    p = ((2 * p + 1) * source) / (2 * visible);
+    uint i = p.y * source.x + p.x;
+    if (format == 2) {
+        vec3 c = clamp(uintBitsToFloat(uvec3(rgb[4*i], rgb[4*i+1], rgb[4*i+2])), 0.0, 1.0);
+        return mix(1.099 * pow(c, vec3(0.45)) - 0.099, 4.5*c, lessThan(c, vec3(0.018)));
+    }
+    vec3 c = unpackUnorm4x8(rgb[i]).rgb;
+    return format == 1 ? c.bgr : c;
+}
+
+const vec3 weights = vec3(0.2126, 0.7152, 0.0722);
+
+void main() {
+    uvec2 origin = gl_GlobalInvocationID.xy * uvec2(8, 2);
+    if (any(greaterThanEqual(origin, padded))) return;
+    vec4 u, v;
+    for (uint block = 0; block < 2; ++block) {
+        vec4 luma[2];
+        for (uint pair = 0; pair < 2; ++pair) {
+            vec3 sum = vec3(0);
+            for (uint y = 0; y < 2; ++y)
+                for (uint x = 0; x < 2; ++x) {
+                    vec3 c = pixel(origin + uvec2(4*block + 2*pair + x, y));
+                    sum += c;
+                    luma[y][2*pair+x] = (16.0 + 219.0*dot(c, weights)) / 255.0;
+                }
+            vec3 average = sum * 0.25;
+            float l = dot(average, weights);
+            u[2*block+pair] = (128.0 + 112.0*(average.b-l)/(1.0-weights.b)) / 255.0;
+            v[2*block+pair] = (128.0 + 112.0*(average.r-l)/(1.0-weights.r)) / 255.0;
+        }
+        for (uint y = 0; y < 2; ++y)
+            yuv[((origin.y+y)*padded.x + origin.x)/4 + block] = packUnorm4x8(luma[y]);
+    }
+    uint plane = padded.x*padded.y/4, offset = (origin.y/2*padded.x + origin.x)/8;
+    if (nv12 != 0) {
+        yuv[plane+2*offset] = packUnorm4x8(vec4(u.x, v.x, u.y, v.y));
+        yuv[plane+2*offset+1] = packUnorm4x8(vec4(u.z, v.z, u.w, v.w));
+    } else {
+        yuv[plane+offset] = packUnorm4x8(u);
+        yuv[plane+plane/4+offset] = packUnorm4x8(v);
+    }
+}

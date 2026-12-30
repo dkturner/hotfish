@@ -1520,6 +1520,7 @@ struct AdapterInfo {
     uint32_t maxDrawIndirectCount = 1; ///< Maximum records per indirect call, one without multi-draw support.
     bool drawIndirectFirstInstance = false; ///< Indirect records may specify a nonzero firstInstance.
     bool drawIndirectCount = false; ///< The GPU may supply the draw count in a buffer.
+    bool videoEncodeH264 = false; ///< Advertises a Vulkan H.264 encode queue. Profile and extent are checked at capture.
 };
 
 /// CUDA tensor sharing capability for a device's Vulkan adapter.
@@ -1576,10 +1577,50 @@ public:
     }
 };
 
+/// H.264 backend. Automatic tries Vulkan Video first, then software.
+enum class VideoEncoder { automatic, vulkan, software };
+
+/// Fixed records every captured frame. Realtime samples by elapsed time and holds frames when busy.
+enum class VideoTiming { fixed, realtime };
+
+struct VideoSettings {
+    uint32_t fps = 60; ///< Integer frame rate from 1 to 120.
+    uint32_t bitrate = 12000000; ///< Target bits per second.
+    VideoEncoder encoder = VideoEncoder::automatic;
+    VideoTiming timing = VideoTiming::fixed;
+};
+
+/// In-process H.264 MP4 writer. The graphics device must outlive the recorder.
+/// The first captured frame determines the output size. Subsequent frames are scaled to fit.
+class VideoRecorder {
+public:
+    HOTFISH_PUBLIC VideoRecorder(Device& device, const std::filesystem::path& path, VideoSettings settings = {});
+    HOTFISH_PUBLIC ~VideoRecorder();
+    VideoRecorder(const VideoRecorder&) = delete;
+    VideoRecorder& operator=(const VideoRecorder&) = delete;
+    /// Capture a rendered 2D color target before submitting its frame.
+    HOTFISH_PUBLIC void capture(DrawContext& frame, Image& image);
+    /// Drain submitted frames, finalize the MP4 and report any encoder or write failure.
+    HOTFISH_PUBLIC void close();
+    /// Selected backend, or the requested preference before the first capture.
+    HOTFISH_PUBLIC VideoEncoder encoder() const;
+    /// Reason automatic selection used software, if any.
+    HOTFISH_PUBLIC std::string fallbackReason() const;
+    /// Number of frames accepted for encoding after submission.
+    HOTFISH_PUBLIC uint64_t frameCount() const;
+private:
+    friend class Window;
+    struct Impl;
+    std::shared_ptr<Impl> impl;
+};
+
 /// A window with a Vulkan presentation surface, input state and GPU resources.
 class Window : public Device {
    public:
     virtual ~Window() = default;
+    /// Capture presented color frames until the returned recorder is closed or destroyed.
+    HOTFISH_PUBLIC std::unique_ptr<VideoRecorder> recordVideo(const std::filesystem::path& path,
+                                                             VideoSettings settings = {});
     /// Check whether closing the window has been requested.
     virtual bool shouldClose() = 0;
     /// Process pending window and input events.

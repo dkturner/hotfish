@@ -5,6 +5,7 @@
 
 # pyright: strict, reportUnnecessaryTypeIgnoreComment=error
 
+from pathlib import Path
 from typing_extensions import assert_type
 
 from hotfish import DType, canvas, direct, float32, geom, linalg, physics, pyscene, tensor
@@ -53,6 +54,16 @@ def indirect_draws(adapter: direct.AdapterInfo, builder: direct.PipelineBuilder,
     assert_type(frame.draw_indices(3, instance_count=4, first_index=1, vertex_offset=-1, first_instance=2), None)
     assert_type(frame.draw_vertices_indirect(commands, offset=4), None)
     assert_type(frame.draw_indices_indirect(commands, 2, stride=24, count_buffer=count, count_offset=4), None)
+
+
+def record_video(window: direct.Window, device: direct.Device, frame: direct.DrawContext, image: direct.Image) -> None:
+    assert_type(device.adapter.video_encode_h264, bool)
+    with window.record_video(Path("window.mp4"), timing=direct.VideoTiming.REALTIME) as video:
+        assert_type(video.encoder, direct.VideoEncoder)
+        assert_type(video.fallback_reason, str)
+        assert_type(video.frame_count, int)
+    with direct.VideoRecorder(device, Path("offscreen.mp4"), encoder=direct.VideoEncoder.SOFTWARE) as writer:
+        assert_type(writer.capture(frame, image), None)
 
 
 def read_profile(frame: direct.DrawContext) -> None:

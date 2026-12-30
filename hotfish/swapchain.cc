@@ -109,7 +109,9 @@ private:
         createSwapchainInfo.imageExtent = extent;
         createSwapchainInfo.imageArrayLayers = 1;
         createSwapchainInfo.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
-            (swapChainSupport.capabilities.supportedUsageFlags & VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT);
+            (swapChainSupport.capabilities.supportedUsageFlags & (VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT |
+                                                                 VK_IMAGE_USAGE_TRANSFER_SRC_BIT));
+        transferable = createSwapchainInfo.imageUsage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
         const auto& queueIndices = window->vkQueueIndices();
         const uint32_t queueFamilyIndices[] = {queueIndices.graphicsFamily.value(), queueIndices.presentFamily.value()};
         if (queueIndices.graphicsFamily != queueIndices.presentFamily) {

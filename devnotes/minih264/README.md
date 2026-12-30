@@ -1,14 +1,34 @@
 # Evaluating minih264 for Hotfish recording
 
-**Promising as a CPU fallback. Hold off shipping the upstream header unchanged.**
-Encoding a moving 1080p scene took 3.38 ms per frame with four threads on
-an i9-12900. The two issues to resolve first are undefined pointer arithmetic
-in chroma prediction and inaccurate H.264 level signalling for 60 fps.
+**Evaluation of the unmodified upstream header.** Hotfish now ships
+[the pinned local copy](../../extern/minih264/minih264e.h) with the chroma
+and timing fixes described below. See the
+[recording API](../../doc/python/direct.rst) and [tests](../../tests/video.py).
 
-The experiment builds independently of Hotfish. It adds no dependency to
-the library, wheels or normal build. The encoder runs in process, writes an
-Annex B H.264 elementary stream and needs no external application. A recorder
-would still need frame capture, colour conversion, timing and an MP4 muxer.
+Encoding a moving 1080p scene took 3.38 ms per frame with four threads on
+an i9-12900. The evaluation found undefined pointer arithmetic in chroma
+prediction and inaccurate H.264 level signalling for 60 fps.
+
+The standalone benchmark builds independently of Hotfish and its wheels.
+It writes an Annex B H.264 elementary stream in process. The production
+recorder adds frame capture, colour conversion, timing and MP4 muxing.
+
+## Vendored sources
+
+Both headers live under `extern/`. The build uses the local files offline.
+The hashes below cover the original upstream bytes before whitespace
+normalization and Hotfish patches.
+
+| Source | SHA-256 |
+|---|---|
+| [minih264e.h](https://github.com/lieff/minih264/blob/5d2b0058143ae225a7eb9664bba1f7324ab4a098/minih264e.h) | `2e1741fd7eebd067d44410d089f7616f7283766fe79304d202a6ee94a4f7d365` |
+| [minimp4.h](https://github.com/lieff/minimp4/blob/8396b5b8128284fe1c6068a2028e3e42005aa03b/minimp4.h) | `9f20cf823a3b4f772e08ddc7ec8407315c44387e4924bd8f02e9bc6e6bea463f` |
+
+Keep the null-neighbour guards in the scalar, NEON and SSE2 predictors.
+The private creation parameters add frame rate, fixed timing and target
+bitrate. The SPS writer checks macroblocks per second, dimensions and
+bitrate through level 5.2 and writes timing and limited-range BT.709 VUI.
+The MP4 muxer uses the encoder's own SPS and PPS for its AVC configuration.
 
 ## Measurements
 

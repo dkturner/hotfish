@@ -18,6 +18,8 @@ def signature(line):
     # The STL caster accepts Python sequences and returns concrete lists.
     args, arrow, result = line.partition(" -> ")
     args = args.replace("list[", "typing.Sequence[")
+    # The filesystem caster accepts plain strings and text path objects.
+    args = re.sub(r"\bos\.PathLike\b(?!\[)", "str | os.PathLike[str]", args)
     args = re.sub(r"shape: typing.Sequence(?=[,)])", "shape: typing.Sequence[int | str]", args)
     args = re.sub(r": (?!typing.Any)([\w.]+) = None\b", r": \1 | None = None", args)
     args = re.sub(r"(def __(?:eq|ne)__\(self, arg0: )\w+\)", r"\1object)", args)
