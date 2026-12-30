@@ -1,7 +1,7 @@
 # Copyright (c) 2026 David Turner
 # SPDX-License-Identifier: Apache-2.0
 
-"""Drape a poncho, pull the two ends of a reef knot and release the belt.
+"""Drape a B-spline poncho, pull the two ends of a reef knot and release the belt.
 
 Drag to orbit. The cloth and the Cosserat rope share a single contact
 index. The character follows the walk cycle once the belt is tied.
@@ -12,10 +12,10 @@ from itertools import chain
 from math import cos, dist, isfinite, pi, sin
 from time import perf_counter
 
-from hotfish import direct, physics, pyscene, tensor
+from hotfish import direct, geom, physics, pyscene, tensor
 
 from cloth_dat import CHARACTER, FIELDS, Walk, read_fields
-from cloth import make_background, make_face_normals, make_vertex_normals
+from cloth import make_background
 from cloth_ogc import upload
 from cosserat_rods import rope_mesh
 
@@ -29,62 +29,66 @@ HOLD, RELEASE = .32, 1.10
 
 
 def garment():
-    """A single open-sided sheet with an actual cutout around the neck."""
-    points, uv, faces, grid = [], [], [], {}
-    width, length = 16, 50
-    for j in range(length + 1):
-        row = min(j, length-j)
-        for i in range(width + 1):
-            if abs(i-8) < 3 and abs(j-25) < 2:
-                continue
-            u = (i-8) / 8
-            if row < 18:
-                z = .76 + .04*row
-                # Wrap the panels around the waist while leaving the arms free.
-                wrap = min(1., max(0., (1.48-z)/.20))
-                flare = max(0., (1.18-z)/.42)
-                x = (1-wrap)*.30*u + wrap*(.224+.11*flare)*sin(1.28*u)
-                depth = (1-wrap)*.213 + wrap*(.180+.14*flare)*cos(1.28*u)
-                y = -depth if j < length//2 else depth
-            else:
-                angle = (j-18)*pi/14
-                x, y, z = .30*u, -.213*cos(angle), 1.48+.208*sin(angle)
-            grid[i, j] = len(points)
-            points.append((CENTER[0]+x, CENTER[1]+y, z))
-            uv.append((i/width, j/length))
-            corners = [(i-1, j-1), (i, j-1), (i, j), (i-1, j)]
-            if all(v in grid for v in corners):
-                a, b, c, d = (grid[v] for v in corners)
-                faces.extend(((a, b, c), (a, c, d)))
+    """Two quadratic panels sharing controls along the shoulders, with a free neckline."""
+    points, faces, panels, ids = [], [], [], []
+    width, length = 16, 23
+    flat = geom.BSplineSurface.rectangle(1, 1, spans=(width-1, length-1), degree=2)
+    for back in (False, True):
+        start = len(ids)
+        for j in range(length+1):
+            row = length-j if back else j
+            for i in range(width+1):
+                u = 2*i/width-1
+                if row < 18:
+                    z = .76 + .04*row
+                    wrap = min(1., (1.48-z)/.20)
+                    flare = max(0., (1.18-z)/.42)
+                    x = (1-wrap)*.30*u + wrap*(.224+.11*flare)*sin(1.28*u)
+                    depth = (1-wrap)*.205 + wrap*(.180+.14*flare)*cos(1.28*u)
+                else:
+                    # Shorten the arc towards each sleeve and stop short of the neck.
+                    neck = max(0., 1-(u/.5)**2)
+                    angle = (row-18)/(length-18)*(pi/2-.66*neck)
+                    x = .30*u
+                    depth = (.205-.040*abs(u))*cos(angle)
+                    z = 1.48+(.263-.120*abs(u))*sin(angle)
+                if back and j == 0 and abs(u) >= .5:
+                    ids.append(ids[start-width-1+i])
+                else:
+                    ids.append(len(points))
+                    points.append((CENTER[0]+x, CENTER[1]+(depth if back else -depth), z))
+                if i and j:
+                    a, b, c, d = ids[-width-3], ids[-width-2], ids[-1], ids[-2]
+                    faces.extend(((a, b, c), (a, c, d)))
+        panels.append(geom.BSplineSurface([points[k] for k in ids[start:]],
+                                          flat.knots_u, flat.knots_v, flat.degree))
+    return points, faces, panels, ids
 
-    # Derive all links from surviving cells. No diagonal or bending spring
-    # can bridge the hole. Preserve lengths along the folded sheet.
-    links = [[] for _ in points]
-    colors = [[] for _ in range(5)]
-    for (i, j), a in grid.items():
-        colors[(i+2*j) % 5].append(a)
-        for di, dj, k, damping in ((1, 0, 80000, 65), (0, 1, 80000, 65),
-                                   (1, 1, 32000, 30), (1, -1, 32000, 30),
-                                   (2, 0, 2400, 4), (0, 2, 2400, 4),
-                                   (0, 4, 16000, 40), (4, 0, 16000, 40),
-                                   (0, 8, 9000, 22)):
-            b = grid.get((i+di, j+dj))
-            if b is None:
-                continue
-            if di and dj and ((i+di, j) not in grid or (i, j+dj) not in grid):
-                continue
-            if max(di, dj) > 1 and any((i+min(di, step), j+min(dj, step)) not in grid
-                                      for step in range(1, max(di, dj))):
-                continue
-            if abs(i-8) <= 4 and abs(j-25) <= 4:
-                k *= 3
-            rest = dist(points[a], points[b])
-            links[a].append((b, rest, k, damping))
-            links[b].append((a, rest, k, damping))
-    degree = max(map(len, links))
-    for i, row in enumerate(links):
-        row.extend([(i, 0., 0., 0.)]*(degree-len(row)))
-    return points, uv, faces, links, tensor.Coloring(colors, len(points))
+
+def sample_panels(device, panels, controls):
+    """Sample positions and analytic normals independently of the contact grid."""
+    w, h = 45, 72
+    samples = [(i/w, j/h) for j in range(h+1) for i in range(w+1)]
+    basis = panels[0].basis(samples)
+    uv, faces = [], []
+    for side in range(2):
+        for i, (u, v) in enumerate(samples):
+            a = len(uv)
+            uv.append((u, (side+v)/2))
+            if i % (w+1) < w and v < 1:
+                faces.extend(((a, a+1, a+w+2), (a, a+w+2, a+w+1)))
+    positions, normals = (tensor.Tensor(device, (len(uv), 3)) for _ in range(2))
+    graph = tensor.StreamGraph(device)
+    x = graph.input(controls)
+
+    def sample(op):
+        return tensor.materialize(tensor.concat([op.apply(x[side]) for side in range(2)]))
+
+    du, dv = sample(basis.du), sample(basis.dv)
+    n = tensor.stack([du[:, i]*dv[:, j]-du[:, j]*dv[:, i] for i, j in ((1, 2), (2, 0), (0, 1))])
+    graph.output(sample(basis), positions)
+    graph.output(n / tensor.maximum(tensor.norm(n, axis=1), 1e-8)[:, None], normals)
+    return uv, faces, positions, normals, graph.compile()
 
 
 def belt():
@@ -132,12 +136,12 @@ def belt():
 
 class Outfit:
     def __init__(self, device):
-        cloth, self.uv, self.faces, links, colors = garment()
+        cloth, self.faces, panels, mapping = garment()
         rope, tight, waist = belt()
         self.waist = waist
         points = cloth + rope
         nc, nr, n = len(cloth), len(rope), len(points)
-        self.initial, self.nc = points, nc
+        self.nc = nc
         shape = (n, 3)
         self.segments = [(i, i+1) for i in range(nc, n-1)]
         start = upload(device, shape, chain.from_iterable(points))
@@ -152,18 +156,34 @@ class Outfit:
         self.index = index
         self.rods = physics.Rods(device, tight, stretch=85., bend=.00015, density=.035)
         self.rods.set_pose(rope)
-        self.cloth = tensor.Tensor(device, (nc, 3))
+        self.controls = tensor.Tensor(device, (2, len(mapping)//2, 3))
+        panel_ids = upload(device, (len(mapping),), mapping, "I")
         cloth_ids = upload(device, (nc,), range(nc), "I")
         rope_ids = upload(device, (nr,), range(nc, n), "I")
-        degree = len(links[0])
-        neighbors = upload(device, (nc, degree), (v for row in links for v, *_ in row), "I")
-        material = upload(device, (nc, degree, 3), (u for row in links for _, *m in row for u in m))
-        targets = [tensor.Tensor(device, (size, 3)) for size in (nc, nr)]
-        blocks = [tensor.Tensor(device, (size, 3, 3)) for size in (nc, nr)]
-        self.previous = tensor.Tensor(device, (nc, 3))
-        cloth_step = physics.spring_sweep(device, self.cloth, self.previous, targets[0],
-                                          neighbors, material, colors, blocks=blocks[0], dt=DT)
-        rope_step = self.rods.position_sweep(targets[1], DT, blocks=blocks[1])
+        model = physics.Model()
+        material = physics.FabricMaterial(area_density=.32, warp_stiffness=600, weft_stiffness=850,
+                                          shear_stiffness=105, bending_stiffness=.00045, damping=.003)
+        # A soft attachment on the shoulder line keeps the collar centred.
+        # Fade it to zero at the sleeves and leave the neckline loose.
+        anchors, weights = [], []
+        for side, panel in enumerate(panels):
+            body = model.add_shell(panel, material)
+            model.pin_edge(body, "v_min" if side else "v_max", stiffness=18., damping=.012)
+            w = panel.shape[0]
+            for x, y, z in (panel.control_points[:w] if side else panel.control_points[-w:]):
+                u = abs(x-CENTER[0])/.30
+                anchors.append((x, y, z-.047))
+                weights.append(.55*max(0., 1-abs(u-.5)/.5))
+        rest = upload(device, (len(anchors), 3), chain.from_iterable(anchors))
+        pins = upload(device, (len(weights),), weights)
+        multiplicity = [0.]*nc
+        for i in mapping:
+            multiplicity[i] += 1
+        counts = upload(device, (nc, 1), multiplicity)
+        target = tensor.Tensor(device, (nc, 3))
+        rope_target = tensor.Tensor(device, (nr, 3))
+        rope_blocks = tensor.Tensor(device, (nr, 3, 3))
+        rope_step = self.rods.position_sweep(rope_target, DT, blocks=rope_blocks)
         rotate = self.rods.orientation_sweep()
         basis = upload(device, (3, 3), [1, 0, 0, 0, 1, 0, 0, 0, 1])
         controls = [(0., 0., 0.)]*nc + [(.025, .025, .08) if w else (0., 0., 0.) for w in waist]
@@ -176,11 +196,21 @@ class Outfit:
 
         graph = tensor.StreamGraph(device)
         x, v = graph.input(self.positions), graph.input(self.velocity)
-        goal = x + DT*(.985*v - 9.81*DT*graph.input(basis)[2])
+        # Match the hip translation interpolated between the four walk keys.
+        cycles = tensor.maximum(0., graph.input(self.clock)+DT-RELEASE)/Walk.PERIOD
+        phase = 4*(cycles-tensor.floor(cycles))
+        stride = abs(phase-2)-1
+        shift = CENTER[0]*(stride-1)*graph.input(basis)[0] + .035*(1-abs(stride))*graph.input(basis)[2]
+        targets = graph.input(rest) + shift
+        # Average the two shell predictions at each shared shoulder control.
+        ids = graph.input(panel_ids)
+        state = (x[ids][:, None, :], .955*v[ids][:, None, :])
+        predicted = model.fabric_step(state, DT, weights=graph.input(pins), targets=targets).deformable_position[:, 0, :]
+        graph.output(tensor.scatter_sum(ids, predicted, nc)/graph.input(counts), target)
+        rows = graph.input(rope_ids)
+        goal = x[rows] + DT*(.985*v[rows] - 9.81*DT*graph.input(basis)[2])
         graph.output(x, current)
-        graph.output(x[graph.input(cloth_ids)], self.previous)
-        graph.output(goal[graph.input(cloth_ids)], targets[0])
-        graph.output(goal[graph.input(rope_ids)], targets[1])
+        graph.output(goal, rope_target)
         graph.output(graph.input(self.clock)+DT, self.clock)
 
         def hold(g, proposed):
@@ -193,20 +223,23 @@ class Outfit:
             handle = g.input(start) + (u*u*(3-2*u))*g.input(pull)
             return proposed + mask*(handle-proposed)
 
-        graph.output(hold(graph, goal), trial)
+        graph.output(hold(graph, tensor.concat([graph.input(target), goal])), trial)
         graph.stage(index.truncate(trial))
         with graph.repeat(3) as step:
             step.stage(index.contacts(self.positions, DT, physics.NormalBarrier(1800), physics.Coulomb(.98, .006)))
-            # The spring sweep assumes unit mass. The rod sweep already
-            # accounts for each vertex's share of the segment masses.
-            for ids, state, contact, scale in ((cloth_ids, self.cloth, blocks[0], 1/CLOTH_MASS),
-                                               (rope_ids, self.rods.positions, blocks[1], 1.)):
-                rows = step.input(ids)
-                step.output(step.input(current)[rows], state)
-                step.output(step.input(index.blocks)[rows]*scale, contact)
-            step.stage(cloth_step)
+            # Solve the shared contact blocks against the elastic prediction.
+            rows = step.input(cloth_ids)
+            p = step.input(current)[rows]
+            inertia = physics.inertia_block(p, step.input(target))
+            contact = physics.VertexBlock.unpack(step.input(index.blocks)[rows]/CLOTH_MASS)
+            # Relax the simultaneous contact updates and limit each to 1.5 mm.
+            delta = (inertia+contact).solve()
+            response = p + .5*delta/tensor.maximum(1., tensor.norm(delta, axis=1)/.003)[:, None]
+            rows = step.input(rope_ids)
+            step.output(step.input(current)[rows], self.rods.positions)
+            step.output(step.input(index.blocks)[rows], rope_blocks)
             step.stage(rope_step)
-            joined = tensor.concat([step.input(self.cloth), step.input(self.rods.positions)])
+            joined = tensor.concat([response, step.input(self.rods.positions)])
             step.output(hold(step, joined), trial)
             step.stage(index.truncate(trial))
             step.output(step.input(current)[step.input(rope_ids)], self.rods.positions)
@@ -224,27 +257,23 @@ class Outfit:
         delta = graph.input(projected) - before
         reached = 1 - tensor.norm(after-graph.input(projected), axis=1) / tensor.maximum(tensor.norm(delta, axis=1), 1e-7)
         velocity = (before-old)/DT
-        graph.output(velocity + tensor.maximum(0., reached)[:, None]*(graph.input(self.velocity)-velocity), self.velocity)
+        corrected = velocity + tensor.maximum(0., reached)[:, None]*(graph.input(self.velocity)-velocity)
+        # Limit the speed fed back into the fabric after abrupt contact corrections.
+        cloth_v = corrected[graph.input(cloth_ids)]
+        cloth_v = cloth_v / tensor.maximum(1., tensor.norm(cloth_v, axis=1)/2.)[:, None]
+        graph.output(tensor.concat([cloth_v, corrected[graph.input(rope_ids)]]), self.velocity)
         graph.output(after, self.positions)
-        graph.output(after[graph.input(cloth_ids)], self.cloth)
+        graph.output(after[graph.input(panel_ids)].reshape(2, -1, 3), self.controls)
         graph.output(after[graph.input(rope_ids)], self.rods.positions)
         self.finish = graph.compile()
 
-        count = len(self.faces)
-        self.normals = tensor.Tensor(device, (nc, 3))
-        triangles = upload(device, (count, 3), chain.from_iterable(self.faces), "I")
-        incidence = upload(device, (3*count, 2), (i for j, f in enumerate(self.faces) for v in f for i in (v, j)), "I")
-        vectors = tensor.Tensor(device, (count, 3))
-        self.shade = tensor.Sequence()
-        self.shade.append(make_face_normals(device, nc, count), [self.cloth.view, triangles.view, basis.view],
-                          [vectors.view])
-        self.shade.append(make_vertex_normals(device, nc, count), [vectors.view, incidence.view], [self.normals.view])
+        self.uv, self.triangles, self.cloth, self.normals, self.shade = sample_panels(device, panels, self.controls)
 
     def attach(self, device, fields):
         collection = physics.SDFCollection(device, fields, MAX_STEPS, region=((-1., -1., .2), (1., 1., 2.)))
         self.body = physics.SurfaceProjection(collection, self.faces, self.projected.view,
                                               self.velocity.view, self.current.view, segments=self.segments,
-                                              clearance=.014, friction=.65, floor=.01)
+                                              clearance=.016, friction=.65, floor=.01)
 
     def advance(self, frame, sample, tick, steps):
         self.body.prepare(frame.frame_slot(), [sample(max(0, tick+i-round(RELEASE/DT))) for i in range(steps+1)])
@@ -260,7 +289,7 @@ def fabric(scene):
     for y in range(800):
         for x in range(256):
             u, v = min(x, 255-x), min(y, 799-y)
-            neck = max(80-u, 368-v)
+            neck = max(51-u, 399-v)
             color = (20, 96, 124)
             if u < 4 or 6 <= u < 8 or v < 6 or 12 <= v < 15 or 33 <= v < 36 or 0 <= neck < 6:
                 color = (242, 204, 129)
@@ -282,8 +311,8 @@ def scene_graph(device, outfit, target=None):
     builder = scene.add_renderer()
     background = builder.add_drawable(make_background(scene))
     person = builder.add_drawable(scene.load_blender(CHARACTER))
-    mesh = scene.add_triangle_mesh(outfit.initial[:outfit.nc], outfit.faces, texcoords=outfit.uv,
-                                   normals=[(0, 0, 1)]*outfit.nc)
+    mesh = scene.add_triangle_mesh([(0, 0, 0)]*len(outfit.uv), outfit.triangles, texcoords=outfit.uv,
+                                   normals=[(0, 0, 1)]*len(outfit.uv))
     cloth = builder.add_drawable(scene.add_apply("Poncho").set(fabric(scene)).then(mesh))
     builder.bind_vertex_buffer(mesh, "position", outfit.cloth.view)
     builder.bind_vertex_buffer(mesh, "normal", outfit.normals.view)

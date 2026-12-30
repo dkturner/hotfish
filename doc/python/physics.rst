@@ -1506,9 +1506,20 @@ separation, mean belt height and cloth–rope contact count at each stage.
    python samples/cloth_belt.py
    python samples/cloth_belt.py --headless --frames 150
 
-Combine the vertices of both objects in one position tensor. Offset the
-rod indices by the number of cloth vertices. The same index handles
-cloth self-contact, strand self-contact and contact between them.
+Two quadratic B-spline panels share control points along the shoulders.
+Their inner edges form the neck opening. Weighted pins follow the walk,
+with the strongest attachment at the sides of the collar and a gradual
+falloff towards the sleeves. The hem hangs freely.
+
+The sample gathers the controls for each panel, calls `Model.fabric_step`
+and averages the two predictions at shared controls. It uses the
+triangulated control grid for contact. For rendering, it evaluates the
+spline basis on a finer grid and computes normals from the two surface
+derivatives. Changing the render resolution leaves the simulation unchanged.
+
+Combine the distinct controls and rope vertices in one position tensor.
+Offset the rod indices by the number of distinct controls. The same index
+handles cloth self-contact, strand self-contact and contact between them.
 
 .. code-block:: python
 
@@ -1521,8 +1532,10 @@ cloth self-contact, strand self-contact and contact between them.
 
 The two solvers read their respective rows of `index.blocks`. The contact
 forces are equal and opposite. The blocks include the squared time step.
-Divide the cloth rows by vertex mass for `spring_sweep` and pass the rod
-rows directly to `position_sweep`. Concatenate the trial positions and
+Divide the cloth rows by the effective contact mass and unpack them with
+`VertexBlock.unpack`. Add an `inertia_block` targeting the spline prediction
+and solve for a correction. Pass the rod rows directly to `position_sweep`.
+Concatenate the trial positions and
 apply `index.truncate(trial)` once to the combined motion. The contact
 radius is shared by all pairs. Passing the same `segments` to
 `SurfaceProjection` includes samples along the rope in the character's

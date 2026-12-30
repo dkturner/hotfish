@@ -1,17 +1,15 @@
 // Copyright (c) 2026 David Turner
 // SPDX-License-Identifier: Apache-2.0
 
-// A poncho and a pre-threaded reef knot. Hold, cinch, then release the
+// A B-spline poncho and a pre-threaded reef knot. Hold, cinch, then release the
 // entire strand as the walk begins. Run with --headless for measurements.
-#include "cloth_collision.hpp"
-#include "cloth_solvers.hpp"
-#include "cloth_walk.hpp"
-
 #include <algorithm>
 #include <charconv>
 #include <chrono>
 #include <cmath>
 #include <filesystem>
+#include <hotfish/physics.hpp>
+#include <hotfish/vertex.hpp>
 #include <iomanip>
 #include <iostream>
 #include <numbers>
@@ -19,6 +17,10 @@
 #include <optional>
 #include <stdexcept>
 #include <string_view>
+
+#include "cloth_collision.hpp"
+#include "cloth_solvers.hpp"
+#include "cloth_walk.hpp"
 
 namespace {
 using namespace hotfish;
@@ -36,10 +38,10 @@ constexpr glm::dvec3 center(.028, -.044, 0);
 
 struct Pattern {
     std::vector<glm::vec3> points, ropeRest;
-    std::vector<glm::vec2> uv;
+    std::vector<BSplineSurface> panels;
+    std::vector<uint32_t> mapping;
     std::vector<Face> faces;
     std::vector<cloth_demo::Edge> segments;
-    SpringMesh cloth;
     std::vector<bool> waist;
 
     Pattern() {
@@ -48,74 +50,47 @@ struct Pattern {
     }
 
     void garment() {
-        // Fold the panels over the shoulders, wrapping them in towards the waist.
-        constexpr int width = 16, length = 50;
-        int grid[width + 1][length + 1];
-        for (auto& column : grid)
-            std::ranges::fill(column, -1);
-        for (int j = 0; j <= length; ++j) {
-            const int row = std::min(j, length - j);
-            for (int i = 0; i <= width; ++i) {
-                if (std::abs(i - 8) < 3 && std::abs(j - 25) < 2)
-                    continue;
-                double u = (i - 8) / 8., x, y, z;
-                if (row < 18) {
-                    z = .76 + .04 * row;
-                    double wrap = std::clamp((1.48 - z) / .20, 0., 1.);
-                    double flare = std::max(0., (1.18 - z) / .42);
-                    x = (1 - wrap) * .30 * u + wrap * (.224 + .11 * flare) * std::sin(1.28 * u);
-                    double depth = (1 - wrap) * .213 + wrap * (.180 + .14 * flare) * std::cos(1.28 * u);
-                    y = j < length / 2 ? -depth : depth;
-                } else {
-                    double angle = (j - 18) * pi / 14;
-                    x = .30 * u;
-                    y = -.213 * std::cos(angle);
-                    z = 1.48 + .208 * std::sin(angle);
-                }
-                grid[i][j] = points.size();
-                points.emplace_back(center + glm::dvec3(x, y, z));
-                uv.emplace_back(float(i) / width, float(j) / length);
-                if (i && j && grid[i - 1][j - 1] >= 0 && grid[i][j - 1] >= 0 && grid[i - 1][j] >= 0) {
-                    uint32_t a = grid[i - 1][j - 1], b = grid[i][j - 1], c = grid[i][j], d = grid[i - 1][j];
-                    faces.push_back({a, b, c});
-                    faces.push_back({a, c, d});
-                }
-            }
-        }
-        cloth.links.resize(points.size());
-        cloth.colors.resize(5);
-        struct Link {
-            int dx, dy;
-            float k, damping;
-        };
-        constexpr Link links[] = {{1, 0, 80000, 65},  {0, 1, 80000, 65}, {1, 1, 32000, 30},
-                                  {1, -1, 32000, 30}, {2, 0, 2400, 4},   {0, 2, 2400, 4},
-                                  {0, 4, 16000, 40},  {4, 0, 16000, 40}, {0, 8, 9000, 22}};
-        for (int j = 0; j <= length; ++j) {
-            for (int i = 0; i <= width; ++i) {
-                if (grid[i][j] < 0)
-                    continue;
-                uint32_t a = grid[i][j];
-                cloth.colors[(i + 2 * j) % 5].push_back(a);
-                for (auto [dx, dy, k, damping] : links) {
-                    if (i + dx > width || j + dy < 0 || j + dy > length || grid[i + dx][j + dy] < 0)
-                        continue;
-                    // Neither shear nor long-range springs may bridge the cutout.
-                    if (dx && dy && (grid[i + dx][j] < 0 || grid[i][j + dy] < 0))
-                        continue;
-                    bool cut = false;
-                    for (int step = 1; step < std::max(dx, dy); ++step)
-                        cut |= grid[i + std::min(step, dx)][j + std::min(step, dy)] < 0;
-                    if (cut)
-                        continue;
-                    if (std::abs(i - 8) <= 4 && std::abs(j - 25) <= 4)
-                        k *= 3;
-                    uint32_t b = grid[i + dx][j + dy];
-                    float distance = glm::distance(points[a], points[b]);
-                    cloth.links[a].push_back({b, distance, k, damping});
-                    cloth.links[b].push_back({a, distance, k, damping});
+        // Share controls across the shoulders. The two neckline edges stay free.
+        constexpr uint32_t width = 16, length = 23;
+        auto flat = BSplineSurface::rectangle(1, 1, {width - 1, length - 1}, {2, 2});
+        for (bool back : {false, true}) {
+            auto start = mapping.size();
+            std::vector<BSplineSurface::Point> panel;
+            for (uint32_t j = 0; j <= length; ++j) {
+                auto row = back ? length - j : j;
+                for (uint32_t i = 0; i <= width; ++i) {
+                    double u = 2. * i / width - 1, x, depth, z;
+                    if (row < 18) {
+                        z = .76 + .04 * row;
+                        double wrap = std::min(1., (1.48 - z) / .20);
+                        double flare = std::max(0., (1.18 - z) / .42);
+                        x = (1 - wrap) * .30 * u + wrap * (.224 + .11 * flare) * std::sin(1.28 * u);
+                        depth = (1 - wrap) * .205 + wrap * (.180 + .14 * flare) * std::cos(1.28 * u);
+                    } else {
+                        // Shorten the arc towards each sleeve and stop short of the neck.
+                        double neck = std::max(0., 1 - 4 * u * u);
+                        double angle = (row - 18.) / (length - 18) * (pi / 2 - .66 * neck);
+                        x = .30 * u;
+                        depth = (.205 - .040 * std::abs(u)) * std::cos(angle);
+                        z = 1.48 + (.263 - .120 * std::abs(u)) * std::sin(angle);
+                    }
+                    auto k = mapping.size();
+                    if (back && j == 0 && std::abs(u) >= .5) {
+                        mapping.push_back(mapping[start - width - 1 + i]);
+                    } else {
+                        mapping.push_back(points.size());
+                        points.emplace_back(center + glm::dvec3(x, back ? depth : -depth, z));
+                    }
+                    auto p = points[mapping.back()];
+                    panel.push_back({p.x, p.y, p.z});
+                    if (i && j) {
+                        auto a = mapping[k - width - 2], b = mapping[k - width - 1], c = mapping[k], d = mapping[k - 1];
+                        faces.push_back({a, b, c});
+                        faces.push_back({a, c, d});
+                    }
                 }
             }
+            panels.emplace_back(std::move(panel), flat.knotsU(), flat.knotsV(), flat.degree());
         }
     }
 
@@ -174,7 +149,7 @@ struct Outfit {
     Sequence solve, finish;
 
     Outfit(Device& device, const Pattern& p)
-        : nc(p.uv.size()),
+        : nc(p.points.size() - p.ropeRest.size()),
           nr(p.ropeRest.size()),
           n(nc + nr),
           index(device, p.points, p.faces, p.segments, {.0165f, .046f, 1800, .98f, .006f}),
@@ -182,7 +157,7 @@ struct Outfit {
           positions(storage(device, {n, 3})),
           velocity(storage(device, {n, 3})),
           projected(storage(device, {n, 3})),
-          cloth(storage(device, {nc, 3})) {
+          cloth(storage(device, {2, uint32_t(p.mapping.size() / 2), 3})) {
         const auto start = storage(device, {n, 3}), trial = storage(device, {n, 3});
         const auto grip = storage(device, {n, 3}), pull = storage(device, {n, 3});
         const auto strand = storage(device, {n, 1}), clock = storage(device, {1});
@@ -215,32 +190,62 @@ struct Outfit {
             return proposed + weight * (handle - proposed);
         };
 
-        const auto previous = storage(device, {nc, 3}), target = storage(device, {nc, 3});
-        const auto blocks = storage(device, {nc, 3, 3});
+        physics::Model model;
+        physics::FabricMaterial material{.32f, 600, 850, 105, .00045f, .003f};
+        std::vector<float> anchors, weights, counts(nc);
+        for (auto i : p.mapping) ++counts[i];
+        // A soft attachment along each shoulder fades towards the sleeves and neck.
+        for (uint32_t side = 0; side < 2; ++side) {
+            auto& panel = p.panels[side];
+            auto body = model.addShell(panel, material);
+            model.pinEdge(body, side ? physics::PanelEdge::vMin : physics::PanelEdge::vMax, {1, 18, .012f});
+            auto w = panel.shape()[0];
+            auto points = std::span(panel.controlPoints());
+            for (auto [x, y, z] : side ? points.first(w) : points.last(w)) {
+                float u = std::abs(x - center.x) / .30;
+                anchors.insert(anchors.end(), {x, y, z - .047f});
+                weights.push_back(.55f * std::max(0.f, 1 - std::abs(u - .5f) / .5f));
+            }
+        }
+        auto target = storage(device, {nc, 3});
         auto clothIds = rows(0, nc), ropeIds = rows(nc, nr);
+        auto panelIds = constant({uint32_t(p.mapping.size())}, p.mapping);
         StreamGraph graph(device);
         auto x = graph.input(positions), v = graph.input(velocity);
-        auto goal = x + dt * (.985f * v - (9.81 * dt) * constant({3}, std::array{0.f, 0.f, 1.f}));
+        // Match the hip translation interpolated between the four walk keys.
+        auto up = constant({3}, std::array{0.f, 0.f, 1.f});
+        auto right = constant({3}, std::array{1.f, 0.f, 0.f});
+        auto cycles = maximum(0, graph.input(clock) + dt - release) / 1.05f;
+        auto stride = abs(4 * (cycles - floor(cycles)) - 2) - 1;
+        auto shift = center.x * (stride - 1) * right + .035f * (1 - abs(stride)) * up;
+        physics::FabricInputs pins;
+        auto count = uint32_t(weights.size());
+        pins.weights = constant({count}, weights);
+        pins.targets = constant({count, 3}, anchors) + shift;
+        // Average the two shell predictions at each shared shoulder control.
+        auto predicted = model.fabricStep({unsqueeze(x[panelIds], 1), .955f * unsqueeze(v[panelIds], 1)}, dt, 1, pins);
+        graph.output(scatter_sum(panelIds, select(predicted.position, 1, 0), nc) / constant({nc, 1}, counts), target);
+        auto goal = x[ropeIds] + dt * (.985f * v[ropeIds] - (9.81 * dt) * up);
         graph.output(x, index.state);
-        graph.output(x[clothIds], previous);
-        graph.output(goal[clothIds], target);
-        graph.output(goal[ropeIds], rope.goal);
+        graph.output(goal, rope.goal);
         graph.output(graph.input(clock) + dt, clock);
-        graph.output(hands(graph, goal), trial);
+        graph.output(hands(graph, concat(std::array{graph.input(target), goal})), trial);
         graph.stage(index.truncate(trial));
 
-        // Both solvers receive the reaction from the same OGC contact query.
-        // Only the spring sweep assumes unit mass.
+        // Solve the shared contact blocks against the elastic prediction.
         StreamGraph step(device);
         step.stage(index.contacts(positions, dt));
         auto current = step.input(index.state), contact = step.input(index.blocks);
-        step.output(current[clothIds], cloth);
-        step.output(contact[clothIds] * (1 / mass), blocks);
+        auto position = current[clothIds];
+        auto inertia = physics::inertiaBlock(position, step.input(target));
+        auto block = physics::VertexBlock::unpack(contact[clothIds] / mass);
+        // Relax the simultaneous contact updates and limit each to 1.5 mm.
+        auto delta = (inertia + block).solve();
+        auto response = position + .5f * delta / unsqueeze(maximum(1, norm(delta, 1) / .003f), 1);
         step.output(current[ropeIds], rope.positions);
         step.output(contact[ropeIds], rope.blocks);
-        step.stage(p.cloth.sweep(device, dt, cloth, previous, target, blocks));
         step.stage(rope.positionSweep);
-        auto joined = concat(std::array{step.input(cloth), step.input(rope.positions)});
+        auto joined = concat(std::array{response, step.input(rope.positions)});
         step.output(hands(step, joined), trial);
         step.stage(index.truncate(trial));
         step.output(current[ropeIds], rope.positions);
@@ -256,9 +261,13 @@ struct Outfit {
         auto before = end.input(index.reference), after = end.input(index.state), body = end.input(projected);
         auto reached = 1 - norm(after - body, 1) / maximum(norm(body - before, 1), 1e-7f);
         auto speed = (before - end.input(positions)) / dt;
-        end.output(speed + unsqueeze(maximum(0, reached), 1) * (end.input(velocity) - speed), velocity);
+        auto corrected = speed + unsqueeze(maximum(0, reached), 1) * (end.input(velocity) - speed);
+        // Limit the speed fed back into the fabric after abrupt contact corrections.
+        auto clothVelocity = corrected[clothIds];
+        clothVelocity = clothVelocity / unsqueeze(maximum(1, norm(clothVelocity, 1) / 2), 1);
+        end.output(concat(std::array{clothVelocity, corrected[ropeIds]}), velocity);
         end.output(after, positions);
-        end.output(after[clothIds], cloth);
+        end.output(reshape(after[panelIds], cloth.shape()), cloth);
         end.output(after[ropeIds], rope.positions);
         finish = end.compile();
     }
@@ -299,7 +308,7 @@ struct Outfit {
 using Color = std::array<int, 3>;
 
 Color fabric(int x, int y) {
-    int u = std::min(x, 255 - x), v = std::min(y, 799 - y), neck = std::max(80 - u, 368 - v);
+    int u = std::min(x, 255 - x), v = std::min(y, 799 - y), neck = std::max(51 - u, 399 - v);
     constexpr Color gold{242, 204, 129}, navy{12, 47, 67};
     Color rgb{20, 96, 124};
     if (u < 4 || (u >= 6 && u < 8) || v < 6 || (v >= 12 && v < 15) || (v >= 33 && v < 36) || (neck >= 0 && neck < 6)) {
@@ -368,27 +377,39 @@ drawable_id drawable(Scene& scene, RenderGraphBuilder& builder, const char* name
 
 Expr unit(Expr v) { return v / unsqueeze(maximum(norm(v, 1), 1e-8f), 1); }
 
-// Compute flat normals, then average the incident faces at each vertex.
-Expr clothNormals(Expr cloth, const Pattern& pattern) {
-    std::vector<uint32_t> a, b, c, vertices, faces;
-    for (uint32_t i = 0; i < pattern.faces.size(); ++i) {
-        auto f = pattern.faces[i];
-        a.push_back(f[0]);
-        b.push_back(f[1]);
-        c.push_back(f[2]);
-        for (auto v : f) {
-            vertices.push_back(v);
-            faces.push_back(i);
+// Evaluate both panels on a finer grid than the one used for contact.
+drawable_id poncho(Device& device, Scene& scene, RenderGraphBuilder& builder, StreamGraph& graph,
+                   const BSplineSurface& panel, Expr controls) {
+    constexpr uint32_t w = 45, h = 72;
+    std::vector<std::array<float, 2>> samples;
+    std::vector<glm::vec2> uv;
+    std::vector<Face> faces;
+    for (uint32_t side = 0; side < 2; ++side) {
+        for (uint32_t j = 0; j <= h; ++j) {
+            for (uint32_t i = 0; i <= w; ++i) {
+                float u = float(i) / w, v = float(j) / h;
+                if (!side) samples.push_back({u, v});
+                uint32_t a = uv.size();
+                uv.emplace_back(u, (side + v) / 2);
+                if (i < w && j < h) {
+                    faces.push_back({a, a + 1, a + w + 2});
+                    faces.push_back({a, a + w + 2, a + w + 1});
+                }
+            }
         }
     }
-    auto ids = [](const auto& values) { return constant({uint32_t(values.size())}, values); };
-    auto u = materialize(cloth[ids(b)] - cloth[ids(a)]);
-    auto v = materialize(cloth[ids(c)] - cloth[ids(a)]);
+    auto positions = storage(device, {uint32_t(uv.size()), 3}), normals = storage(device, positions.shape());
+    auto basis = panel.basis(samples);
+    auto sample = [&](const SparseBasis& op) {
+        return materialize(concat(std::array{op.apply(select(controls, 0, 0)), op.apply(select(controls, 0, 1))}));
+    };
+    auto u = sample(basis.du), v = sample(basis.dv);
     auto component = [&](int i, int j) {
         return select(u, 1, i) * select(v, 1, j) - select(u, 1, j) * select(v, 1, i);
     };
-    auto flat = materialize(unit(stack(std::array{component(1, 2), component(2, 0), component(0, 1)})));
-    return unit(scatter_sum(ids(vertices), flat[ids(faces)], cloth.shape()[0]));
+    graph.output(sample(basis), positions);
+    graph.output(unit(stack(std::array{component(1, 2), component(2, 0), component(0, 1)})), normals);
+    return drawable(scene, builder, "Poncho", textile(scene, 256, 800, fabric, .85f), uv, faces, positions, normals);
 }
 
 // Sweep a tube using the transverse directors of the simulated material frames.
@@ -428,10 +449,7 @@ struct Display {
         background = builder.addDrawable(sky);
 
         StreamGraph graph(device);
-        auto normal = storage(device, {outfit.nc, 3});
-        graph.output(clothNormals(graph.input(outfit.cloth), pattern), normal);
-        cloth = drawable(scene, builder, "Poncho", textile(scene, 256, 800, fabric, .85f), pattern.uv, pattern.faces,
-                         outfit.cloth, normal);
+        cloth = poncho(device, scene, builder, graph, pattern.panels.front(), graph.input(outfit.cloth));
 
         std::vector<glm::vec2> uv;
         std::vector<Face> faces;
@@ -513,7 +531,7 @@ void run(Device& device, Window* window, const Options& options) {
     auto& rig = *rigs.front();
     Walk walk(device, rig);
     auto fields = CollisionFields::load((options.assets / "basic-male-collision.sdf").string().c_str(), rig);
-    ClothCollision collision(device, fields, outfit.n, maxSteps, pattern.faces, pattern.segments, {.014f, .01f, .65f});
+    ClothCollision collision(device, fields, outfit.n, maxSteps, pattern.faces, pattern.segments, {.016f, .01f, .65f});
     BoundingBox bounds;
     bounds |= Vec3f(-1, -1, .2f);
     bounds |= Vec3f(1, 1, 2);

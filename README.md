@@ -772,7 +772,7 @@ The `cloth` sample drops a mass–spring sheet onto a walking, skinned Blender c
 
 Build with `cmake --build build --target cloth`, then run `./cloth` from `build/samples` so it can find both `basic-male-cc.blend` and `basic-male-collision.sdf`. The [Python lesson](https://dkturner.github.io/hotfish/tutorial/#cloth) walks through the same simulation.
 
-The C++ `cloth_belt` sample and [its Python counterpart](samples/cloth_belt.py) drape a poncho over the same character. A temporary grip holds a loose reef knot for 0.32 seconds, pulls the tips apart, then releases the entire rope at 1.10 seconds as the walk begins. The cloth and Cosserat strand exchange forces through one contact index. Drag with the middle mouse button to orbit.
+The C++ `cloth_belt` sample and [its Python counterpart](samples/cloth_belt.py) drape a poncho over the same character. Two quadratic B-spline panels share shoulder controls, with soft pins that follow the walk and taper towards the sleeves. A temporary grip holds a loose reef knot for 0.32 seconds, pulls the tips apart, then releases the entire rope at 1.10 seconds as the walk begins. The cloth and Cosserat strand exchange forces through one contact index. Drag with the middle mouse button to orbit.
 
 ```sh
 cmake --build build --target cloth_belt

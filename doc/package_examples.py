@@ -199,16 +199,16 @@ def main():
          "Omit --implicit to differentiate a fixed number of solver sweeps."),
         ("cloth-belt", ("cloth_belt.py", "cloth_dat.py", "cosserat_rods.py",
                         "basic-male-cc.blend", "basic-male-collision.sdf"),
-         "Run python cloth_belt.py to tie a rope belt around a walking character.\n"
+         "Run python cloth_belt.py to cinch a rope belt around a B-spline poncho. Drag to orbit.\n"
          "Run python cloth_dat.py to drape a sheet over the character, or add --stage fold\n"
          "to see the sheet fold onto itself. Compare --mode planar and --mode isotropic."),
     ):
         sources = [samples / file for file in files]
+        setup = "Install Hotfish 1.4 or later and run from the extracted folder."
         if name == "cloth-belt":
             sources.extend(CLOTH_TUTORIAL)
-        package_archive(f"hotfish-{name}.zip", sources,
-                        "Install Hotfish 1.4 or later and run from the extracted folder.\n\n"
-                        + instructions + "\n", check=check)
+            setup = "Use a Hotfish build with physics.Model.fabric_step and run from the extracted folder."
+        package_archive(f"hotfish-{name}.zip", sources, setup + "\n\n" + instructions + "\n", check=check)
 
     field = samples / "neural_field"
     package_archive("hotfish-neural-field.zip", [field / name for name in FIELD_FILES],
