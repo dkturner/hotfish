@@ -200,8 +200,10 @@ void bindScene(py::module_& root) {
         .def_readonly("rotation", &EnvironmentSettings::rotation, HF_DOC(hotfish::scene::EnvironmentSettings::rotation))
         .def_readonly("background", &EnvironmentSettings::background, HF_DOC(hotfish::scene::EnvironmentSettings::background));
     py::class_<PostProcessing>(module, "PostProcessing", HF_DOC(hotfish::scene::PostProcessing))
-        .def(py::init<int, bool, float, float, float>(), py::kw_only(), py::arg("samples") = 0,
-             py::arg("temporal_aa") = false, py::arg("bloom") = 0.f, py::arg("lens_flare") = 0.f, py::arg("threshold") = 1.f)
+        .def(py::init<int, bool, float, float, float, bool>(), py::kw_only(), py::arg("samples") = 0,
+             py::arg("temporal_aa") = false, py::arg("bloom") = 0.f, py::arg("lens_flare") = 0.f,
+             py::arg("threshold") = 1.f, py::arg("dynamic_optics") = false)
+        .def_readonly("dynamic_optics", &PostProcessing::dynamicOptics, HF_DOC(hotfish::scene::PostProcessing::dynamicOptics))
         .def_readonly("samples", &PostProcessing::samples, HF_DOC(hotfish::scene::PostProcessing::samples))
         .def_readonly("temporal_aa", &PostProcessing::temporalAA, HF_DOC(hotfish::scene::PostProcessing::temporalAA))
         .def_readonly("bloom", &PostProcessing::bloom, HF_DOC(hotfish::scene::PostProcessing::bloom))
@@ -234,6 +236,27 @@ void bindScene(py::module_& root) {
                    ", exposure=" + py::repr(py::cast(settings.exposure)).cast<std::string>() +
                    ", gamma=" + py::repr(py::cast(settings.gamma)).cast<std::string>() + ")";
         });
+    py::class_<PostProcessor>(module, "PostProcessor", HF_DOC(hotfish::scene::PostProcessor))
+        .def(py::init([](ResourceGroup& group, Subpass& output, Image& color, Image* depth,
+                         Image* motion, std::optional<ViewSettings> view) {
+            return std::make_unique<PostProcessor>(group, output, color, depth, motion, view.value_or(ViewSettings{}));
+        }),
+             py::arg("group"), py::arg("output"), py::arg("color"), py::arg("depth") = nullptr,
+             py::arg("motion") = nullptr, py::arg("view_settings") = py::none(),
+             py::keep_alive<1, 2>(), py::keep_alive<1, 3>(), py::keep_alive<1, 4>(),
+             py::keep_alive<1, 5>(), py::keep_alive<1, 6>(),
+             HF_DOC(hotfish::scene::PostProcessor::PostProcessor, "(ResourceGroup&,Subpass&,Image&,Image*,Image*,ViewSettings)"))
+        .def("draw", [](PostProcessor& post, PythonDrawContext& frame, std::optional<linalg::Mat4f> current,
+                        std::optional<linalg::Mat4f> previous, std::array<float, 2> jitter) {
+            post.draw(frame.get(), current.value_or(linalg::Mat4f::I()), previous, jitter);
+        }, py::arg("frame"), py::arg("current") = py::none(), py::arg("previous") = py::none(),
+           py::arg("jitter") = std::array<float, 2>{}, HF_DOC(hotfish::scene::PostProcessor::draw))
+        .def("jitter", &PostProcessor::jitter, HF_DOC(hotfish::scene::PostProcessor::jitter))
+        .def("reset_history", &PostProcessor::resetHistory, HF_DOC(hotfish::scene::PostProcessor::resetHistory))
+        .def_property_readonly("post_processing", &PostProcessor::postProcessing)
+        .def("set_optics", &PostProcessor::setOptics, py::kw_only(), py::arg("bloom") = py::none(),
+             py::arg("lens_flare") = py::none(), py::arg("threshold") = py::none(),
+             HF_DOC(hotfish::scene::PostProcessor::setOptics));
     py::class_<RenderGraphBuilder> builder(module, "RenderGraphBuilder", HF_DOC(hotfish::scene::RenderGraphBuilder));
     py::class_<RenderGraph> graph(module, "RenderGraph", HF_DOC(hotfish::scene::RenderGraph));
     py::class_<OrbitControl>(module, "OrbitControl", "Orbit a render graph camera with the middle mouse button. Scroll to zoom.")
@@ -829,6 +852,10 @@ This example creates a blue plastic material.
         .def_property("environment_settings", &RenderGraph::environmentSettings, &RenderGraph::setEnvironmentSettings,
                       HF_DOC(hotfish::scene::RenderGraph::setEnvironmentSettings))
         .def_property_readonly("sample_count", &RenderGraph::sampleCount, HF_DOC(hotfish::scene::RenderGraph::sampleCount))
+        .def_property_readonly("post_processing", &RenderGraph::postProcessing)
+        .def("set_optics", &RenderGraph::setOptics, py::kw_only(), py::arg("bloom") = py::none(),
+             py::arg("lens_flare") = py::none(), py::arg("threshold") = py::none(),
+             HF_DOC(hotfish::scene::RenderGraph::setOptics))
         .def("reset_history", &RenderGraph::resetHistory, HF_DOC(hotfish::scene::RenderGraph::resetHistory))
         .def_property("view_settings", [](const RenderGraph& graph) { return graph.viewSettings(); },
                       &RenderGraph::setViewSettings, HF_DOC(hotfish::scene::RenderGraph::viewSettings));

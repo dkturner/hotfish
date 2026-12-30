@@ -156,6 +156,7 @@ void bindDirect(py::module_& root) {
         .value("RGBA32", ImageFormat::RGBA32).value("RGBA32_SRGB", ImageFormat::RGBA32_sRGB)
         .value("BGRA32", ImageFormat::BGRA32).value("BGRA32_SRGB", ImageFormat::BGRA32_sRGB)
         .value("RGBA_FLOAT16", ImageFormat::RGBA_Float16).value("RGBA_FLOAT32", ImageFormat::RGBA_Float32)
+        .value("D32_FLOAT", ImageFormat::D32_Float)
         .value("R8", ImageFormat::R8).value("R8_SRGB", ImageFormat::R8_sRGB);
     py::enum_<CubeFace>(module, "CubeFace", HF_DOC(hotfish::CubeFace))
         .value("POSITIVE_X", CubeFace::positiveX).value("NEGATIVE_X", CubeFace::negativeX)

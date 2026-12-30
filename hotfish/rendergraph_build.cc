@@ -9,6 +9,8 @@
 #include <hotfish/ray.hpp>
 #include "debug.hpp"
 
+extern "C" uint8_t motion_frag_spv_data[];
+extern "C" unsigned motion_frag_spv_size;
 extern "C" uint8_t  checker_png_data[];
 extern "C" unsigned checker_png_size;
 extern "C" uint8_t  canvas_composite_vert_spv_data[];
@@ -269,6 +271,7 @@ struct RenderGraphBuilder::impl {
     struct PendingPipeline {
         std::unique_ptr<PipelineBuilder> builder;
         bool deferred;
+        std::unique_ptr<PipelineBuilder> motion;
     };
     struct Prepared {
         std::unique_ptr<RenderGraph::impl> graph;
@@ -299,7 +302,7 @@ struct RenderGraphBuilder::impl {
         const int samples = effects.samples ? effects.samples :
             attachToPass ? attachToPass->sampleCount() : deferred ? 1 : 4;
         const auto level = MultisampleLevel(std::countr_zero(unsigned(samples)));
-        const bool usePost = effects.temporalAA || optical ||
+        const bool usePost = effects.temporalAA || effects.dynamicOptics || optical ||
             (attachToPass && effects.samples && samples != attachToPass->sampleCount());
         auto* pass = attachToPass ? attachToPass : g->rg->addRenderPass(usePost ? MSAA_NONE : level);
         if (usePost) {
@@ -367,6 +370,8 @@ void main() {
             auto& pipeline = state.pipelines[i];
             auto* subpass = pipeline.deferred ? g->outputPass.gbuffer : g->outputPass.subpass;
             config.pipeline = pipeline.builder->attach(config.blended ? g->outputPass.translucent : subpass);
+            if (g->motionPass && pipeline.motion)
+                config.motion = pipeline.motion->attach(g->motionPass);
         }
     }
 
@@ -516,7 +521,18 @@ void main() {
                            BlendOp::add, BlendFactor::one, BlendFactor::oneMinusSourceAlpha);
             pb->depthWrite(false);
         }
-        pending = {std::move(pb), deferred};
+        pending = {std::move(pb), deferred, {}};
+        if (build.scene->postProcessing.temporalAA && !config.blended && _exportsWorldPosition(teq)) {
+            // Reuse this technique's vertex processing, including GPU-driven attributes.
+            auto& motion = pending.motion = g->rg->addPipeline();
+            motion->vertexShader(vertex ? *vertex : teq.shader(ShaderType::vertex));
+            motion->fragmentShader(Shader(motion_frag_spv_data, motion_frag_spv_size));
+            bindAttributes(*motion);
+            motion->addDescriptorSet(g->baseDescriptorSet);
+            motion->addDescriptorSet(config.descriptorSet);
+            motion->addPushConstants<BuiltinPushConstants>();
+            motion->backfaceCull(false);
+        }
         hf_dbg("rendergraph", "Technique pipeline: {0} material instances, {1} vertex bindings{2}",
                ma.size(), teq.vertexInputs.size(), config.blended ? ", blended" : "");
         return config;

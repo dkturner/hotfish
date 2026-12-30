@@ -138,6 +138,7 @@ using StreamPtr = std::unique_ptr<DataStream>;
 /// subpass, and blended ones into the translucent subpass.
 struct TechniqueConfig {
     Pipeline* pipeline;
+    Pipeline* motion = nullptr;
     DescriptorSet* descriptorSet;
     binding_t materialsBinding;    // always set 1 binding 0
     Buffer* materialsBuffer;
@@ -338,7 +339,10 @@ struct RenderResources : std::enable_shared_from_this<RenderResources> {
     struct PostPass;
     std::shared_ptr<PostPass> post;
     RenderPass* destination = nullptr;
+    Subpass* motionPass = nullptr;
     void buildPost();
+    void trackMotion(const DrawableImpl& drawable, const glm::mat4& root);
+    void drawMotion(DrawContext& frame, const DrawItem& item, const glm::mat4& previousFromWorld);
     void beginPost(IDrawContext& frame);
     Uniforms jitteredCamera() const;
     void resetHistory();
@@ -390,7 +394,8 @@ struct RenderResources : std::enable_shared_from_this<RenderResources> {
 
 private:
     struct DrawState;
-    void drawItem(DrawContext* dc, DrawState& state, const DrawItem& item, const glm::mat4& model);
+    void drawItem(DrawContext* dc, DrawState& state, const DrawItem& item, const glm::mat4& model,
+                  const glm::mat4* previousFromWorld = nullptr);
     void deferDraw(IDrawContext& dc, float depth, DrawItem item);
     void beginShadows(IDrawContext& frame);
     void recordShadows(DrawContext& frame, const ShadowBatch& batch);

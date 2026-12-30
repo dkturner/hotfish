@@ -25,6 +25,8 @@ public:
         return deferredPbr && !blended() && unchanged(ShaderType::fragment);
     }
 
+    bool exportsWorldPosition() const { return unchanged(ShaderType::vertex); }
+
     bool alphaTests() const { return alphaTested; }
 
     std::optional<Shader> fallbackShader(const IVulkanDevice& device, size_t textureCount, ShaderType stage,
@@ -259,6 +261,11 @@ std::optional<hotfish::Shader> _fallbackSceneShader(
 bool _supportsDeferredLighting(const Technique& technique) {
     const auto* generated = dynamic_cast<const hotfish::scene::GeneratedTechnique*>(&technique);
     return generated && generated->supportsDeferredLighting();
+}
+
+bool _exportsWorldPosition(const Technique& technique) {
+    const auto* generated = dynamic_cast<const hotfish::scene::GeneratedTechnique*>(&technique);
+    return generated && generated->exportsWorldPosition();
 }
 
 bool _alphaTests(const Technique& technique) {

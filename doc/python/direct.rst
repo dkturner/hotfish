@@ -129,6 +129,13 @@ The C++ equivalent is ``group.addRenderPass(image, hotfish::MSAA_4X)``.
 
 .. _Canvas lesson: ../tutorial/#canvas
 
+Postprocessing Direct images
+----------------------------
+
+Use :ref:`custom-postprocessing` to apply temporal AA, bloom, lens flare
+and a view transform to resolved scene-linear images from custom passes.
+The processor writes into a destination subpass of your choice.
+
 Recording video
 ---------------
 

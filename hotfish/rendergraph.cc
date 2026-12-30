@@ -651,19 +651,26 @@ struct RenderResources::DrawState {
     std::optional<int32_t> boundMesh;
 };
 
-void RenderResources::drawItem(DrawContext* dc, DrawState& state, const DrawItem& item, const glm::mat4& model) {
+void RenderResources::drawMotion(DrawContext& frame, const DrawItem& item, const glm::mat4& previousFromWorld) {
+    DrawState state;
+    drawItem(&frame, state, item, item.model, &previousFromWorld);
+}
+
+void RenderResources::drawItem(DrawContext* dc, DrawState& state, const DrawItem& item, const glm::mat4& model,
+                               const glm::mat4* previousFromWorld) {
     const auto bufset = dc->frameSlot();
     if (state.technique != item.technique) {
         const auto& config = techniques[item.technique];
-        dc->pipeline(config.pipeline);
+        dc->pipeline(previousFromWorld ? config.motion : config.pipeline);
         dc->descriptorSet(0, baseDescriptorSet);
         dc->descriptorSet(1, config.descriptorSet);
-        if (shadowMatrices) dc->descriptorSet(2, shadowMatrices);
+        if (!previousFromWorld && shadowMatrices) dc->descriptorSet(2, shadowMatrices);
         state.technique = item.technique;
         state.topology.reset();  // binding a pipeline restores its own topology
         state.boundMesh.reset();
     }
     state.constants.model = model;
+    if (previousFromWorld) state.constants.modelInv = *previousFromWorld;
     state.constants.materialIndex = item.materialIndex;
     dc->pushConstants(state.constants);
     if (item.mesh == DrawItem::horizon) {
@@ -712,6 +719,7 @@ void RenderResources::deferDraw(IDrawContext& context, float depth, DrawItem ite
 
 void RenderResources::draw(DrawContext* dc, const DrawableImpl& drawable, const glm::mat4& root) {
     DrawState state;
+    if (motionPass) trackMotion(drawable, root);
     auto* context = dynamic_cast<IDrawContext*>(dc);
     const auto batch = shadowBatch.lock();
     std::vector<std::pair<float, DrawItem>> immediate;

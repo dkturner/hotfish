@@ -581,16 +581,23 @@ private:
             prevSubpass = sp.subpassIndex;
             int firstInputIdx = references.size();
             for (auto& dep : sp.dependencies) {
-                dependencies.emplace_back(VkSubpassDependency {
-                    .srcSubpass = dep.sourcePass->subpassIndex,
-                    .dstSubpass = dep.destPass->subpassIndex,
-                    .srcStageMask = dep.sourceStage,
-                    .dstStageMask = dep.destStage,
-                    .srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
-                    .dstAccessMask = VK_ACCESS_INPUT_ATTACHMENT_READ_BIT,
-                    .dependencyFlags = VK_DEPENDENCY_BY_REGION_BIT,
-                });
                 const auto& source = descriptions.at(dep.sourcePass->subpassIndex);
+                // Consecutive subpasses can write the same colour image. The
+                // transition to input layout must also wait for earlier writes
+                // (including the clear), even when the last subpass draws nothing.
+                for (uint32_t writer = dep.sourcePass->subpassIndex;; --writer) {
+                    dependencies.push_back({
+                        .srcSubpass = writer,
+                        .dstSubpass = dep.destPass->subpassIndex,
+                        .srcStageMask = dep.sourceStage,
+                        .dstStageMask = dep.destStage,
+                        .srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                        .dstAccessMask = VK_ACCESS_INPUT_ATTACHMENT_READ_BIT,
+                        .dependencyFlags = VK_DEPENDENCY_BY_REGION_BIT,
+                    });
+                    if (!writer || descriptions[writer-1].pColorAttachments[0].attachment !=
+                                   source.pColorAttachments[0].attachment) break;
+                }
                 for (uint32_t slot = 0; slot < source.colorAttachmentCount; ++slot) {
                     const auto refNum = source.pColorAttachments[slot].attachment;
                     dep.destPass->inputAttachmentRefs.push_back(refNum);

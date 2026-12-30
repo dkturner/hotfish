@@ -432,9 +432,10 @@ effect on the next draw without rebaking.
 Antialiasing and optical effects
 --------------------------------
 
-Set ``scene.post_processing`` before building the graph. These options
-apply to a window or a fresh 2D render pass. To change them, rebuild
-the graph. All effects are optional.
+Set ``scene.post_processing`` before building the graph. The graph can
+target a window or a fresh 2D render pass. MSAA and temporal AA determine
+the pass structure. You can animate bloom, flare and threshold between
+frames on the same graph.
 
 .. code-block:: python
 
@@ -443,6 +444,15 @@ the graph. All effects are optional.
        threshold=1.0)
    graph, model = scene.create_drawables(window, [root])
    print(graph.sample_count)
+   graph.set_optics(bloom=0.25, threshold=1.5)
+   print(graph.post_processing.lens_flare)  # Still 0.045
+
+``set_optics`` changes only the supplied values. They must be finite
+and nonnegative. With both strengths at zero the renderer skips highlight
+extraction and blur. It retains the filters for subsequent use. To start
+with all effects off and enable them later, use
+``pyscene.PostProcessing(dynamic_optics=True)``. This reserves the HDR
+path on graphs that would otherwise draw straight to their target.
 
 * ``samples=0`` inherits the pass setting. The default forward window
   pass requests four samples. Use 1 to disable MSAA or a power of two
@@ -451,9 +461,14 @@ the graph. All effects are optional.
 * ``temporal_aa`` jitters the projection on a 16-frame cycle. Hotfish
   reprojects previous colour using the camera and depth, rejects depth
   mismatches and clips colour to the current neighbourhood. The resolve
-  outputs opaque alpha. Independent object motion has no velocity
-  vectors yet, so fast-moving objects can leave trails. Call
-  ``graph.reset_history()`` after a cut, teleport or other sudden change.
+  outputs opaque alpha. For generated scene shaders, a motion pass
+  redraws opaque meshes whose model transforms changed, including
+  animated transforms and the transform passed to ``drawable.draw``.
+  When drawing one drawable multiple times, keep the instances in the
+  same order across frames. Translucent geometry and deformation from
+  skinning, morphs or changing vertices have no automatic velocity for
+  that component of their motion. Use explicit motion vectors for those
+  cases. Call ``graph.reset_history()`` after a cut, teleport or other sudden change.
   Resizing and changing environment settings reset history automatically.
 * ``threshold`` selects the linear luminance above which highlights
   contribute to both optical effects. ``bloom`` scales their blurred glow.
@@ -470,6 +485,65 @@ The C++ equivalents are ``Scene::environment``, ``Scene::environmentSettings``,
 ``Scene::postProcessing`` and ``RenderGraph::resetHistory()``. Run
 ``python samples/hdr_environment.py --check --validation`` for a headless
 forward and deferred comparison before tone mapping.
+
+.. _custom-postprocessing:
+
+Postprocessing custom shaders
+-----------------------------
+
+``pyscene.PostProcessor`` runs the same filters on Direct images, including
+images produced by custom shaders. Create it once with a destination
+subpass. It can share the destination pass with other subpasses such
+as a canvas overlay. Keep all inputs separate from the destination.
+
+.. code-block:: python
+
+   from hotfish import direct, pyscene
+
+   group = device.add_resource_group()
+   hdr = group.allocate_image(width, height, direct.ImageFormat.RGBA_FLOAT16)
+   depth = group.allocate_image(width, height, direct.ImageFormat.D32_FLOAT)
+   velocity = group.allocate_image(width, height, direct.ImageFormat.RGBA_FLOAT16)
+   post = pyscene.PostProcessor(
+       group, destination.add_subpass(), hdr, depth, velocity,
+       view_settings=pyscene.ViewSettings(pyscene.ViewTransform.AGX))
+   post.set_optics(bloom=0.1, lens_flare=0.03, threshold=1.2)
+
+   # In the render loop, use the same jitter for all three inputs.
+   jitter = post.jitter()
+   with direct.DrawScope(device) as frame:
+       draw_inputs(frame, hdr, depth, velocity, jitter)
+       post.draw(frame, current=clip_from_world, previous=previous_clip_from_world,
+                 jitter=jitter)
+
+``draw_inputs`` stands for your own draw calls. Use single-sample or resolved
+2D images with the same dimensions as the destination. Supply scene-linear
+RGBA float16 or float32 colour. The optional depth input enables temporal
+AA. Use a D32 depth pass or the red channel of an RGBA float image.
+Depth must be the Vulkan window depth in [0, 1] produced by the matching
+projection. Resolve colour and depth before invoking the processor.
+
+Pass unjittered world-to-clip matrices as ``linalg.Mat4f`` values.
+Omitting ``previous`` uses the last submitted camera. Jitter is the
+projected displacement in pixels, positive right and down. To apply
+the recommended jitter in a vertex shader, add
+``2.0 * jitter / extent * gl_Position.w`` to ``gl_Position.xy``.
+Pass zero jitter if the input was rendered without a projection offset.
+
+Motion is optional. Without it the camera and depth determine the history
+lookup. With it, write **previous UV minus current UV** into RG of an
+RGBA float image for every pixel. Use normalized, top-left-origin UVs
+including camera motion and excluding projection jitter. A surface
+moving right by eight pixels has horizontal motion ``-8 / width``.
+The camera transform still supplies the expected previous depth for
+visibility checks. Use the two matrices corresponding to the supplied depth.
+
+Draw once per submitted temporal frame. Call ``post.reset_history()``
+before taking the next jitter sample after a cut. If the target size
+changes, recreate the inputs and the processor. The C++ equivalent is
+``hotfish::scene::PostProcessor`` in ``<hotfish/scenegraph.hpp>``, with
+``draw``, ``jitter``, ``setOptics`` and ``resetHistory``. Both the processor and
+``RenderGraph`` expose their current settings through ``postProcessing()``.
 
 View transforms
 ---------------

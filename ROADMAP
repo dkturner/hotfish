@@ -177,7 +177,11 @@ validation results and hardware, and identify paths still awaiting tests.
   bloom and screen-space lens flare before the view transform. The
   [pixel tests](tests/postprocessing.py) and HDR studio passed Vulkan validation
   on Linux with Mesa llvmpipe and an RTX 4090. Windows and macOS remain open.
-  Camera reprojection does not include independent object motion.
+- [x] **Reusable postprocessing.** Direct shaders and imported scenes share
+  temporal AA, adjustable bloom, flare and threshold. Custom passes can
+  provide motion vectors. Generated scene shaders track rigid motion of
+  opaque objects. The [pixel tests](tests/postprocessing.py) cover motion,
+  reprojection, active destination passes and history reset on Mesa and NVIDIA.
 - [x] **Shadows.** Directional and spot lights use sampled D32 maps with
   configurable resolution, bias and PCF. Static and explicit bounds also
   drive spot caster culling. The [moving cutout test](samples/shadows.py)
@@ -204,7 +208,7 @@ validation results and hardware, and identify paths still awaiting tests.
   as the camera moves. Evaluate screen-space occlusion separately and
   apply it only to indirect diffuse lighting.
 - [ ] **Image operations.** Extend dependency tracking to storage images.
-  Add per-object motion vectors for temporal AA and define multisample
+  Track vertex deformation for skinning and morphs. Define multisample
   resolve rules for depth, normals and integer IDs.
 - [ ] **Additional material models.** Evaluate sheen and anisotropy on
   fabric, then clearcoat and transmission on reference materials.

@@ -23,6 +23,7 @@ std::optional<hotfish::Shader> _fallbackSceneShader(
     SceneShaderOptions = {});
 bool _supportsDeferredLighting(const Technique&);
 bool _alphaTests(const Technique&);
+bool _exportsWorldPosition(const Technique&);
 Technique* _addImportedTechnique(Scene& scene, const shader::ShaderDef& definition,
                                  const shader::PipelineConfiguration& configuration);
 

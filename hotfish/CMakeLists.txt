@@ -80,6 +80,7 @@ set(hotfish_SOURCES
     rendergraph.cc
     environment.cc
     postprocessing.cc
+    motion.frag
     rendergraph_build.cc
     scene_animation.cc
     rigging.cc

@@ -6,9 +6,10 @@
 from array import array
 import math
 from pathlib import Path
+from struct import pack
 import tempfile
 
-from hotfish import direct, pyscene, tensor
+from hotfish import direct, linalg, pyscene, tensor
 
 SIZE = 96
 
@@ -23,10 +24,10 @@ class Target:
         self.graph, *self.draws = scene.create_drawables(group, nodes, render_pass)
         self.graph.camera((0, 0, 4), (0, 0, 0), (0, 1, 0))
 
-    def capture(self):
+    def capture(self, transform=None):
         with direct.DrawScope(self.device) as frame:
             for draw in self.draws:
-                draw.draw(frame)
+                draw.draw(frame, transform)
             tensor.copy_from_image(frame, self.image, self.pixels.view)
             frame.submit().wait()
         result = array('f', self.pixels.view.buffer.get_data(0, SIZE*SIZE*16))
@@ -49,7 +50,168 @@ def panel(device, *, level=direct.MultisampleLevel.NONE, view=False, deferred=Fa
     return Target(device, scene, [scene.add_apply().set(paint).then(mesh)], level=level)
 
 
+def custom_passes(device):
+    """Render stripes with a custom shader, depth pass, and optional velocity pass."""
+    group = device.add_resource_group()
+    color = group.allocate_image(SIZE, SIZE, direct.ImageFormat.RGBA_FLOAT16)
+    depth = group.allocate_image(SIZE, SIZE, direct.ImageFormat.D32_FLOAT)
+    motion = group.allocate_image(SIZE, SIZE, direct.ImageFormat.RGBA_FLOAT32)
+    output = group.allocate_image(SIZE, SIZE, direct.ImageFormat.RGBA_FLOAT32)
+    pixels = tensor.Tensor(group, (SIZE, SIZE, 4), host_visible=True)
+
+    def pipeline(image, body):
+        builder = group.add_pipeline()
+        builder.vertex_shader("""#version 450
+            void main() {
+                gl_Position = vec4(gl_VertexIndex == 1 ? 3 : -1, gl_VertexIndex == 2 ? 3 : -1, .5, 1);
+            }""")
+        builder.fragment_shader("""#version 450
+            layout(push_constant) uniform Values {float value;};
+        """ + body)
+        builder.add_push_constants(4)
+        builder.backface_cull(False)
+        return builder.attach(group.add_render_pass(image).add_subpass())
+
+    paint = pipeline(color, """
+        layout(location=0) out vec4 result;
+        void main() {
+            result = vec4(vec3(4 * mod(floor(gl_FragCoord.x) + value, 2)), 1);
+        }""")
+    distance = pipeline(depth, "void main() { gl_FragDepth = value; }")
+    velocity = pipeline(motion, """
+        layout(location=0) out vec4 result;
+        void main() { result = vec4(value, 0, 0, 0); }""")
+
+    def processor(vectors):
+        return pyscene.PostProcessor(group, group.add_render_pass(output).add_subpass(),
+                                     color, depth, motion if vectors else None)
+
+    def capture(post, phase, z=.5, active=None, **camera):
+        with direct.DrawScope(device) as frame:
+            for shader, value in ((paint, phase), (distance, z), (velocity, -1/SIZE)):
+                frame.pipeline(shader)
+                frame.push_constants(pack("=f", value))
+                frame.draw_vertices(3)
+            if active is not None:
+                frame.render_pass(active)
+            post.draw(frame, **camera)
+            tensor.copy_from_image(frame, output, pixels.view)
+            frame.submit().wait()
+        data = array('f', pixels.view.buffer.get_data(0, SIZE*SIZE*16))
+        return data[4*(SIZE//2 * SIZE + SIZE//2)]
+
+    identity = linalg.Mat4f.identity()
+    post = processor(False)
+    first_jitter = post.jitter()
+    assert capture(post, 0) == 0
+    assert post.jitter() != first_jitter
+    assert math.isclose(capture(post, 1), 2, abs_tol=.01)
+    post.reset_history()
+    assert post.jitter() == first_jitter
+    singular = linalg.Mat4f.identity()
+    singular[0].x = 0
+    for invalid_camera in (dict(current=singular), dict(jitter=(math.nan, 0))):
+        try:
+            capture(post, 0, **invalid_camera)
+        except ValueError:
+            assert post.jitter() == first_jitter
+        else:
+            raise AssertionError("accepted invalid reprojection inputs")
+    assert capture(post, 0) == 0
+    assert capture(post, 1, z=.25) == 4  # Different depth rejects history.
+
+    # Reproject to the stripe immediately on the left. Then do the same
+    # with independently supplied motion while leaving the camera still.
+    previous = linalg.translation(linalg.Vec3f(-2/SIZE, 0, 0))
+    post.reset_history()
+    capture(post, 0)
+    assert math.isclose(capture(post, 1, current=identity, previous=previous), 4, abs_tol=.01)
+    post.reset_history()
+    capture(post, 0, current=previous)
+    assert math.isclose(capture(post, 1, current=identity), 4, abs_tol=.01)
+    # Scaling around the image centre changes which depth sample is
+    # reconstructed. A half-pixel jitter places the test point at the centre.
+    scale = linalg.Mat4f.identity()
+    scale[0].x = 2
+    post.reset_history()
+    capture(post, 0)
+    assert math.isclose(capture(post, 1, previous=scale, jitter=(.5, 0)), 2, abs_tol=.01)
+    moving = processor(True)
+    capture(moving, 0)
+    assert math.isclose(capture(moving, 1), 4, abs_tol=.01)
+    moving.set_optics(bloom=.5, threshold=1)
+    assert capture(moving, 0) > .1
+    moving.set_optics(threshold=10)
+    assert math.isclose(capture(moving, 1), 4, abs_tol=.01)
+    assert moving.post_processing.bloom == .5
+
+    # The composite can be a later subpass of an already selected destination.
+    destination = group.add_render_pass(output)
+    destination.add_subpass().clear_color((0, 0, 0, 1))
+    later = pyscene.PostProcessor(group, destination.add_subpass(), color, depth, motion)
+    later.set_optics(bloom=.25)
+    assert capture(later, 0, active=destination) > .1
+    assert capture(later, 1, active=destination) > 4
+
+    # Reuse the optics path without requiring temporal inputs.
+    plain = pyscene.PostProcessor(group, group.add_render_pass(output).add_subpass(), color)
+    assert plain.jitter() == [0, 0]
+    assert capture(plain, 0) == 0
+    plain.set_optics(lens_flare=.3)
+    assert capture(plain, 0) > 0
+    plain.set_optics(lens_flare=0)
+    assert capture(plain, 0) == 0
+
+    try:
+        pyscene.PostProcessor(group, group.add_render_pass(color).add_subpass(), color)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("accepted colour feedback on the same image")
+
+    for invalid in (dict(depth=group.allocate_image(8, 8, direct.ImageFormat.D32_FLOAT)),
+                    dict(depth=group.allocate_image(SIZE, SIZE)), dict(motion=motion)):
+        try:
+            pyscene.PostProcessor(group, group.add_render_pass(output).add_subpass(), color, **invalid)
+        except ValueError:
+            continue
+        raise AssertionError("invalid postprocessing attachments")
+
+
+def check_motion(device):
+    # Displace the triangle by many pixels. Its new edges should retain
+    # bright samples from its previous position instead of blending with black.
+    for kwargs in (dict(), dict(deferred=True), dict(samples=4)):
+        target = panel(device, temporal_aa=True, **kwargs)
+        target.capture()
+        transform = ((1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (1, 0, 0, 1))
+        moved = target.capture(transform)
+        assert any(6 < x < 8 for x in moved), ("missing object reprojection", kwargs)
+        assert not any(moved[y*SIZE+x] for y in range(SIZE) for x in range(35))
+        target.graph.reset_history()
+        assert target.capture(transform) == panel(device, temporal_aa=True, **kwargs).capture(transform)
+
+
+
+def check_blender(device):
+    # Opaque and translucent subpasses share colour before the depth resolve.
+    for mode in (pyscene.ShadowMode.PER_LIGHT, pyscene.ShadowMode.DEFERRED):
+        scene = pyscene.Scene()
+        model = scene.load_blender(Path(__file__).parent / "assets/blender/translucent.blend")
+        scene.post_processing = pyscene.PostProcessing(temporal_aa=True)
+        scene.shadow_mode = mode
+        light = scene.add_light(direction=(0, 0, -1))
+        target = Target(device, scene, [model, light])
+        first = target.capture()
+        target.graph.set_optics(bloom=.1, lens_flare=.2, threshold=.1)
+        moved = target.capture(((1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (.35, 0, 0, 1)))
+        assert max(first) > 0 and max(moved) > 0 and first != moved
+
+
 def check(device):
+    custom_passes(device)
+    check_blender(device)
+    check_motion(device)
     with tempfile.TemporaryDirectory() as folder:
         # Constant linear RGB (4, 1, 0.5), stored as Radiance RGBE.
         path = Path(folder) / "probe.hdr"
@@ -75,6 +237,20 @@ def check(device):
             raise AssertionError("multisampled edges were not resolved")
     bloom = panel(device, bloom=.4).capture()
     flare = panel(device, lens_flare=.3).capture()
+    runtime = panel(device, dynamic_optics=True)
+    assert runtime.capture() == plain
+    runtime.graph.set_optics(bloom=.4)
+    assert runtime.capture() == bloom
+    runtime.graph.set_optics(bloom=0, lens_flare=.3)
+    assert runtime.capture() == flare
+    runtime.graph.set_optics(threshold=10)
+    assert runtime.capture() == plain
+    try:
+        runtime.graph.set_optics(threshold=0, bloom=math.nan)
+    except ValueError:
+        assert runtime.graph.post_processing.threshold == 10
+    else:
+        raise AssertionError("invalid runtime bloom")
     dark = panel(device, bloom=1, lens_flare=1, threshold=10).capture()
     if dark != plain:
         raise AssertionError("threshold leaked light")

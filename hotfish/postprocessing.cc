@@ -9,9 +9,16 @@ extern unsigned canvas_composite_vert_spv_size, post_frag_spv_size, highlights_f
 }
 
 namespace {
+static_assert(offsetof(Uniforms, inverseExtent) == 272); // motion.frag
+
+enum class Motion : int { camera, vectors, scene };
+
 struct Temporal {
     glm::mat4 previousFromCurrent;
+    glm::vec2 jitter;
     float weight;
+    int packedDepth;
+    Motion motionMode;
 };
 
 struct Filter {
@@ -83,17 +90,54 @@ float halton(unsigned i, unsigned base) {
     }
     return value - .5f;
 }
-} // namespace
 
-struct RenderResources::PostPass {
-    Pipeline* composite = nullptr;
-    Pipeline* resolve = nullptr;
-    DescriptorSet* resolveInputs = nullptr;
+PostProcessing optics(PostProcessing settings, std::optional<float> bloom, std::optional<float> flare,
+                      std::optional<float> threshold) {
+    settings.bloom = bloom.value_or(settings.bloom);
+    settings.lensFlare = flare.value_or(settings.lensFlare);
+    settings.threshold = threshold.value_or(settings.threshold);
+    for (float value : {settings.bloom, settings.lensFlare, settings.threshold})
+        if (!std::isfinite(value) || value < 0)
+            throw std::invalid_argument("optical strengths and threshold must be finite and nonnegative");
+    return settings;
+}
+
+bool finiteMatrix(const glm::mat4& matrix) {
+    for (int i = 0; i < 4; ++i)
+        for (int j = 0; j < 4; ++j)
+            if (!std::isfinite(matrix[i][j])) return false;
+    return true;
+}
+
+struct History {
+    uint32_t next = 0;
+    uint64_t age = 0, generation = 0;
+    glm::mat4 previous{1};
+    std::weak_ptr<int> pending;
+
+    void reset() {
+        age = 0;
+        ++generation;
+    }
+
+    glm::vec2 jitter() const {
+        const unsigned index = 1 + age % 16;
+        return {halton(index, 2), halton(index, 3)};
+    }
+};
+
+// Direct and scene rendering differ only in how they produce resolved inputs.
+// Both run this same sequence of full-screen passes.
+struct PostChain {
     std::unique_ptr<ResourceGroup> storage;
-    Size2D extent{};
+    Pipeline* composite;
+    Size2D extent;
+    bool packedDepth;
+    std::shared_ptr<History> history;
     struct Frame {
+        Image* source = nullptr;
         Pipeline* temporal = nullptr;
-        DescriptorSet* history = nullptr;
+        DescriptorSet* inputs = nullptr;
         DescriptorSet* highlights = nullptr;
         DescriptorSet* composite = nullptr;
     } frames[2];
@@ -103,77 +147,250 @@ struct RenderResources::PostPass {
     DescriptorSet* unblurred = nullptr;
     DescriptorSet* intermediate = nullptr;
     glm::vec2 step{};
-    unsigned next = 0;
-    unsigned age = 0;
-    uint64_t generation = 0;
-    glm::mat4 previous{1};
 
-    void resize(RenderResources& scene, Size2D size) {
-        auto group = scene.rg->addResourceGroup();
-        auto image = [&](Size2D s) {
-            return group->allocateImage(s.width, s.height, ImageFormat::RGBA_Float16);
-        };
-        auto* color = image(size);
-        Image* sources[2] = {color, color};
-        if (resolve) {
-            for (auto& source : sources) source = image(size);
+    PostChain(std::unique_ptr<ResourceGroup> group, Pipeline* output, Image& color, Image* depth,
+              Image* motion, bool packed)
+        : storage(std::move(group)), composite(output), extent{color.width(), color.height()}, packedDepth(packed) {
+        for (auto& frame : frames)
+            frame.source = depth ? storage->allocateImage(extent.width, extent.height, ImageFormat::RGBA_Float16) : &color;
+        if (depth) {
+            history = std::make_shared<History>();
             for (int i = 0; i < 2; ++i) {
                 auto& frame = frames[i];
-                frame.history = textures(*group, color, sources[1-i]);
-                frame.temporal = fullscreen(*group, targetPass(*group, sources[i], "temporal AA"), frame.history,
+                auto inputs = storage->addDescriptorSet();
+                inputs->addTexture(&color);
+                inputs->addTexture(frames[1-i].source);
+                inputs->addTexture(depth);
+                inputs->addTexture(motion ? motion : &color);
+                frame.inputs = inputs->create();
+                frame.temporal = fullscreen(*storage, targetPass(*storage, frame.source, "temporal AA"), frame.inputs,
                     Shader(temporal_frag_spv_data, temporal_frag_spv_size), sizeof(Temporal));
             }
         }
-        Image* glow = nullptr;
-        if (scene.effects.bloom > 0 || scene.effects.lensFlare > 0) {
-            Size2D low{(size.width+3)/4, (size.height+3)/4};
-            step = {1.f/low.width, 1.f/low.height};
-            auto* bright = image(low);
-            auto* temp = image(low);
-            glow = image(low);
-            auto filter = [&](Image* output, DescriptorSet* inputs, const char* name) {
-                return fullscreen(*group, targetPass(*group, output, name), inputs,
-                    Shader(highlights_frag_spv_data, highlights_frag_spv_size), sizeof(Filter));
-            };
-            for (int i=0; i<2; ++i) frames[i].highlights = textures(*group, sources[i]);
-            extract = filter(bright, frames[0].highlights, "highlights");
-            unblurred = textures(*group, bright);
-            horizontal = filter(temp, unblurred, "bloom horizontal");
-            intermediate = textures(*group, temp);
-            vertical = filter(glow, intermediate, "bloom vertical");
-        }
-        for (int i=0; i<2; ++i)
-            frames[i].composite = textures(*group, sources[i], glow ? glow : sources[i]);
-
-        dynamic_cast<IRenderPass&>(*scene.outputPass.renderPass).retarget(dynamic_cast<IVulkanImage&>(*color));
-        storage = std::move(group);
-        extent = size;
-        ++generation;
-        next = age = 0;
+        for (auto& frame : frames)
+            frame.composite = textures(*storage, frame.source, frame.source);
     }
 
-    void finish(DrawContext& dc, const PostProcessing& effects, Composite settings, Temporal temporal) {
-        auto& frame = frames[next];
-        auto draw = [&](Pipeline* pass, DescriptorSet* inputs, const auto& constants) {
-            dc.pipeline(pass);
-            dc.descriptorSet(0, inputs);
-            dc.pushConstants(constants);
-            dc.drawVertices(3);
+    // Allocate the quarter-resolution targets only on first use. Once made,
+    // they survive a zero strength so animation never rebuilds pipelines.
+    void prepareGlow() {
+        Size2D low{(extent.width+3)/4, (extent.height+3)/4};
+        step = {1.f/low.width, 1.f/low.height};
+        auto allocate = [&] { return storage->allocateImage(low.width, low.height, ImageFormat::RGBA_Float16); };
+        auto* bright = allocate();
+        auto* temp = allocate();
+        auto* glow = allocate();
+        auto filter = [&](Image* output, DescriptorSet* inputs, const char* name) {
+            return fullscreen(*storage, targetPass(*storage, output, name), inputs,
+                Shader(highlights_frag_spv_data, highlights_frag_spv_size), sizeof(Filter));
         };
-        if (resolve) draw(frame.temporal, frame.history, temporal);
-        if (extract) {
-            draw(extract, frame.highlights, Filter{step, {}, effects.threshold});
-            draw(horizontal, unblurred, Filter{step, {step.x, 0}, -1});
-            draw(vertical, intermediate, Filter{step, {0, step.y}, -1});
+        for (auto& frame : frames) {
+            frame.highlights = textures(*storage, frame.source);
+            frame.composite = textures(*storage, frame.source, glow);
         }
-        draw(composite, frame.composite, settings);
+        unblurred = textures(*storage, bright);
+        horizontal = filter(temp, unblurred, "bloom horizontal");
+        intermediate = textures(*storage, temp);
+        vertical = filter(glow, intermediate, "bloom vertical");
+        extract = filter(bright, frames[0].highlights, "highlights");
+    }
+
+    void draw(IDrawContext& dc, PostProcessing effects, ViewSettings view, const glm::mat4& current,
+              const glm::mat4& previous, glm::vec2 jitter, Motion motionMode) {
+        auto& frame = frames[history ? history->next : 0];
+        const bool active = dc.currentPass == static_cast<IVulkanPipeline*>(composite)->internalRenderPass;
+        auto render = [&](Pipeline* pass, DescriptorSet* inputs, auto constants) {
+            auto record = [pass, inputs, constants](DrawContext& context) {
+                context.pipeline(pass);
+                context.descriptorSet(0, inputs);
+                context.pushConstants(constants);
+                context.drawVertices(3);
+            };
+            if (active && pass != composite) {
+                // Preserve subpasses already recorded for the destination.
+                // As with shadow preparation, retain before deferring the draw.
+                dc.retain(static_cast<IVulkanPipeline&>(*pass));
+                dc.retain(static_cast<IDescriptorSet&>(*inputs));
+                dc.beforePass(record);
+            } else {
+                record(dc);
+            }
+        };
+        bool glow = effects.bloom > 0 || effects.lensFlare > 0;
+        if (glow && !extract) prepareGlow();
+        if (history) {
+            if (!history->pending.expired())
+                throw std::logic_error("submit the previous temporal frame before drawing again");
+            const auto inverse = glm::inverse(current);
+            if (!finiteMatrix(inverse) || !finiteMatrix(current) || !finiteMatrix(previous) ||
+                !std::isfinite(jitter.x) || !std::isfinite(jitter.y))
+                throw std::invalid_argument("expected finite camera matrices and jitter and an invertible current camera");
+            const auto age = history->age;
+            Temporal temporal{previous * inverse, jitter, std::min(.9f, float(age) / (age+1)), packedDepth, motionMode};
+            render(frame.temporal, frame.inputs, temporal);
+            auto token = std::make_shared<int>();
+            history->pending = token;
+            dc.onSubmitted([state = history, current, generation = history->generation, token] {
+                state->pending.reset();
+                if (generation != state->generation) return;
+                state->previous = current;
+                ++state->age;
+                state->next ^= 1;
+            });
+        }
+        if (glow) {
+            render(extract, frame.highlights, Filter{step, {}, effects.threshold});
+            render(horizontal, unblurred, Filter{step, {step.x, 0}, -1});
+            render(vertical, intermediate, Filter{step, {0, step.y}, -1});
+        }
+        Composite settings{{int(view.transform), std::exp2(view.exposure), 1.f/view.gamma, 1},
+                           effects.bloom, effects.lensFlare, int(bool(history))};
+        render(composite, frame.composite, settings);
     }
 };
+
+Pipeline* compositePipeline(ResourceGroup& group, Subpass& output, Image& placeholder) {
+    // Compatible descriptor layout across history slots and window resizes.
+    return fullscreen(group, &output, textures(group, &placeholder, &placeholder),
+                      Shader(post_frag_spv_data, post_frag_spv_size), sizeof(Composite));
+}
+} // namespace
+
+struct PostProcessor::Impl {
+    std::unique_ptr<ResourceGroup> resources;
+    RenderPass* destination;
+    PostProcessing effects;
+    ViewSettings view;
+    bool motion;
+    std::unique_ptr<PostChain> chain;
+};
+
+PostProcessor::PostProcessor(ResourceGroup& group, Subpass& output, Image& color, Image* depth,
+                             Image* motion, ViewSettings view) : impl(std::make_unique<Impl>()) {
+    _checkViewSettings(view);
+    if (motion && !depth) throw std::invalid_argument("motion vectors require temporal depth");
+    auto& destination = dynamic_cast<IRenderPass&>(*output.renderPass());
+    auto* device = dynamic_cast<IVulkanDevice*>(group.ownerDevice());
+    if (destination.activeGroup()->device != device)
+        throw std::invalid_argument("postprocessing output belongs to another device");
+    auto* target = destination.targetImage();
+    if (target && (target->layerCount() != 1 || target->format() == VK_FORMAT_D32_SFLOAT ||
+                   target->width() != color.width() || target->height() != color.height()))
+        throw std::invalid_argument("expected a matching 2D colour destination");
+    auto validate = [&](Image& image, bool allowDepth) {
+        auto& input = dynamic_cast<IVulkanImage&>(image);
+        const auto format = input.format();
+        if (&input == target || input.activeGroup()->device != device || input.viewType() != VK_IMAGE_VIEW_TYPE_2D ||
+            image.width() != color.width() || image.height() != color.height() ||
+            (format != VK_FORMAT_R16G16B16A16_SFLOAT && format != VK_FORMAT_R32G32B32A32_SFLOAT &&
+             !(allowDepth && format == VK_FORMAT_D32_SFLOAT)))
+            throw std::invalid_argument("postprocessing requires distinct output and matching 2D floating-point inputs");
+    };
+    validate(color, false);
+    if (depth) validate(*depth, true);
+    if (motion) validate(*motion, false);
+    impl->resources = group.addResourceGroup();
+    impl->destination = &destination;
+    impl->effects.temporalAA = depth != nullptr;
+    impl->effects.dynamicOptics = true;
+    impl->view = view;
+    impl->motion = motion != nullptr;
+    auto* pipeline = compositePipeline(*impl->resources, output, color);
+    impl->chain = std::make_unique<PostChain>(impl->resources->addResourceGroup(), pipeline, color, depth, motion, false);
+}
+
+PostProcessor::~PostProcessor() = default;
+
+std::array<float, 2> PostProcessor::jitter() const {
+    auto& state = impl->chain->history;
+    auto value = state ? state->jitter() : glm::vec2(0);
+    return {value.x, value.y};
+}
+
+void PostProcessor::resetHistory() {
+    if (auto& state = impl->chain->history) state->reset();
+}
+
+PostProcessing PostProcessor::postProcessing() const { return impl->effects; }
+
+void PostProcessor::setOptics(std::optional<float> bloom, std::optional<float> flare, std::optional<float> threshold) {
+    impl->effects = optics(impl->effects, bloom, flare, threshold);
+}
+
+void PostProcessor::draw(DrawContext& frame, const Mat4f& current, std::optional<Mat4f> previous,
+                         std::array<float, 2> jitter) {
+    auto& dc = dynamic_cast<IDrawContext&>(frame);
+    auto& chain = *impl->chain;
+    if (dc.renderTargetSize(*impl->destination) != chain.extent)
+        throw std::invalid_argument("postprocessing output size changed, recreate the inputs and processor");
+    auto camera = glm::make_mat4(&current[0].x);
+    auto prior = previous ? glm::make_mat4(&(*previous)[0].x) : chain.history ? chain.history->previous : camera;
+    chain.draw(dc, impl->effects, impl->view, camera, prior, {jitter[0], jitter[1]}, impl->motion ? Motion::vectors : Motion::camera);
+}
+
+PostProcessing RenderGraph::postProcessing() const { return pImpl->resources->effects; }
+
+void RenderGraph::setOptics(std::optional<float> bloom, std::optional<float> flare, std::optional<float> threshold) {
+    auto& resources = *pImpl->resources;
+    auto next = optics(resources.effects, bloom, flare, threshold);
+    if (!resources.post && (next.bloom || next.lensFlare))
+        throw std::logic_error("enable dynamic optics when building a graph without postprocessing");
+    resources.effects = next;
+}
+
+struct RenderResources::PostPass {
+    Pipeline* composite = nullptr;
+    Pipeline* resolve = nullptr;
+    DescriptorSet* resolveInputs = nullptr;
+    std::unique_ptr<PostChain> chain;
+
+    // Keep separate instance sequences for each drawable. Reordering distinct
+    // drawables must not associate their transforms with one another.
+    using Models = std::unordered_map<const DrawableImpl*, std::vector<DrawItem>>;
+    Models previous, current;
+    struct Moving {
+        DrawItem item;
+        glm::mat4 previousFromWorld;
+    };
+    std::vector<Moving> moving;
+
+    void resize(RenderResources& scene, Size2D size) {
+        auto group = scene.rg->addResourceGroup();
+        auto allocate = [&] { return group->allocateImage(size.width, size.height, ImageFormat::RGBA_Float16); };
+        auto* color = allocate();
+        auto* motion = resolve ? allocate() : nullptr;
+        auto replacement = std::make_unique<PostChain>(std::move(group), composite, *color,
+                                                       resolve ? color : nullptr, motion, true);
+        dynamic_cast<IRenderPass&>(*scene.outputPass.renderPass).retarget(dynamic_cast<IVulkanImage&>(*color));
+        if (motion)
+            dynamic_cast<IRenderPass&>(*scene.motionPass->renderPass()).retarget(dynamic_cast<IVulkanImage&>(*motion));
+        chain = std::move(replacement);
+        previous.clear();
+    }
+};
+
+void RenderResources::trackMotion(const DrawableImpl& drawable, const glm::mat4& root) {
+    auto& items = post->current[&drawable];
+    auto previous = post->previous.find(&drawable);
+    for (const auto& item : drawable.items) {
+        if (item.mesh == DrawItem::horizon || !techniques[item.technique].motion) continue;
+        auto& placed = items.emplace_back(item);
+        placed.model = root * item.model;
+        if (previous == post->previous.end() || previous->second.size() < items.size()) continue;
+        const auto& prior = previous->second[items.size()-1];
+        if (placed.mesh != prior.mesh || placed.technique != prior.technique ||
+            placed.materialIndex != prior.materialIndex || placed.model == prior.model) continue;
+        const auto transform = post->chain->history->previous * prior.model * glm::inverse(placed.model);
+        if (finiteMatrix(transform)) post->moving.push_back({placed, transform});
+    }
+}
 
 void RenderResources::buildPost() {
     post = std::make_shared<PostPass>();
     auto* pass = outputPass.renderPass;
     if (effects.temporalAA) {
+        motionPass = targetPass(*rg, rg->allocateImage(1, 1, ImageFormat::RGBA_Float16), "object motion");
+        motionPass->clearColor({0, 0, 0, 0});
         auto* source = outputPass.translucent ? outputPass.translucent : outputPass.subpass;
         auto* resolve = pass->addSubpass();
         resolve->profileLabel = "temporal inputs";
@@ -188,23 +405,22 @@ void RenderResources::buildPost() {
     outputPass.view = destination->addSubpass();
     // A compatible descriptor layout lets us resize without modifying the destination pass.
     auto* placeholder = dynamic_cast<IRenderPass&>(*pass).targetImage();
-    post->composite = fullscreen(*rg, outputPass.view, textures(*rg, placeholder, placeholder),
-                                Shader(post_frag_spv_data, post_frag_spv_size), sizeof(Composite));
+    post->composite = compositePipeline(*rg, *outputPass.view, *placeholder);
 }
 
 void RenderResources::resetHistory() {
-    if (post) {
-        ++post->generation;
-        post->age = 0;
+    if (post && post->chain && post->chain->history) {
+        post->chain->history->reset();
+        post->previous.clear();
     }
 }
 
 Uniforms RenderResources::jitteredCamera() const {
     // Keep picking, user offsets and camera reprojection on the unjittered grid.
     auto camera = uniforms;
-    const unsigned index = 1 + post->age % 16;
-    const float x = 2*halton(index,2)/lastTargetSize.width;
-    const float y = 2*halton(index,3)/lastTargetSize.height;
+    const auto jitter = post->chain->history->jitter();
+    const float x = 2*jitter.x/lastTargetSize.width;
+    const float y = 2*jitter.y/lastTargetSize.height;
     for (int i=0; i<4; ++i) {
         camera.proj[i][0] += x * camera.proj[i][3];
         camera.proj[i][1] += y * camera.proj[i][3];
@@ -216,29 +432,30 @@ Uniforms RenderResources::jitteredCamera() const {
 void RenderResources::beginPost(IDrawContext& frame) {
     if (frame.currentPass == outputPass.renderPass) return;
     const auto size = frame.renderTargetSize(*destination);
-    if (size != post->extent) post->resize(*this, size);
+    if (!post->chain || size != post->chain->extent) post->resize(*this, size);
     frame.renderPass(outputPass.renderPass);
     updateProjection(frame, projectionOffset);
-    Temporal temporal{glm::mat4(1), 0};
     if (post->resolve) {
-        const auto current = uniforms.proj * uniforms.view;
-        if (post->age) {
-            temporal.previousFromCurrent = post->previous * glm::inverse(current);
-            temporal.weight = std::min(.9f, float(post->age) / (post->age+1));
-        }
-        frame.onSubmitted([state = post, current, generation = post->generation] {
-            if (generation != state->generation) return;
-            state->previous = current;
-            ++state->age;
-            state->next ^= 1;
-        });
+        post->current.clear();
+        post->moving.clear();
         frame.pipeline(post->resolve);
         frame.descriptorSet(0, post->resolveInputs);
         frame.drawVertices(3);
     }
-    Composite settings{{int(view.settings.transform), std::exp2(view.settings.exposure),
-                        1.f/view.settings.gamma, 1}, effects.bloom, effects.lensFlare, int(effects.temporalAA)};
-    frame.afterPass([self = shared_from_this(), settings, temporal](DrawContext& dc) {
-        self->post->finish(dc, self->effects, settings, temporal);
+    frame.afterPass([self = shared_from_this(), current = uniforms.proj * uniforms.view,
+                     settings = effects, view = view.settings](DrawContext& dc) {
+        auto& context = dynamic_cast<IDrawContext&>(dc);
+        auto& state = *self->post;
+        auto history = state.chain->history;
+        if (history) {
+            for (const auto& draw : state.moving)
+                self->drawMotion(dc, draw.item, draw.previousFromWorld);
+            context.onSubmitted([post = self->post, history, generation = history->generation] {
+                if (generation == history->generation && post->chain->history == history)
+                    post->previous.swap(post->current);
+            });
+        }
+        state.chain->draw(context, settings, view, current, history ? history->previous : current,
+                          history ? history->jitter() : glm::vec2(0), state.moving.empty() ? Motion::camera : Motion::scene);
     });
 }

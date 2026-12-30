@@ -38,9 +38,19 @@ def configure_hdr(scene: pyscene.Scene, graph: pyscene.RenderGraph, group: direc
     scene.environment_settings = pyscene.EnvironmentSettings(rotation=.4, background=False)
     scene.post_processing = pyscene.PostProcessing(samples=4, temporal_aa=True, bloom=.2, lens_flare=.1)
     assert_type(graph.sample_count, int)
+    assert_type(graph.set_optics(bloom=0.1, lens_flare=0.2), None)
+    assert_type(graph.post_processing.threshold, float)
     graph.environment_settings = scene.environment_settings
     assert_type(graph.reset_history(), None)
     assert_type(group.add_render_pass(image, direct.MultisampleLevel.X4), direct.RenderPass)
+
+
+def custom_post(group: direct.ResourceGroup, output: direct.Subpass, color: direct.Image, depth: direct.Image,
+                motion: direct.Image, frame: direct.DrawContext, camera: linalg.Mat4f) -> None:
+    post = pyscene.PostProcessor(group, output, color, depth, motion, view_settings=pyscene.ViewSettings())
+    assert_type(post.set_optics(bloom=.1, threshold=2), None)
+    assert_type(post.draw(frame, current=camera, previous=camera, jitter=post.jitter()), None)
+    assert_type(post.reset_history(), None)
 
 
 def indirect_draws(adapter: direct.AdapterInfo, builder: direct.PipelineBuilder,

@@ -420,6 +420,7 @@ struct PostProcessing {
     float bloom = 0;         ///< Strength of the glow around highlights.
     float lensFlare = 0;     ///< Strength of screen-space lens ghosts and halo.
     float threshold = 1;     ///< Linear luminance threshold for both optical effects.
+    bool dynamicOptics = false; ///< Prepare the HDR path even if both strengths start at zero.
 };
 
 /// How a render graph turns the light it draws into display colors, as Blender's color management does.
@@ -448,6 +449,37 @@ struct ViewSettings {
 
     /// Compare all fields.
     bool operator==(const ViewSettings&) const = default;
+};
+
+/// Reusable scene-linear postprocessing for Direct render passes. Bind resolved, equally sized
+/// 2D inputs. Supplying depth enables temporal AA. The output subpass must have the same extent.
+/// Keep the group, attachments and destination alive for the lifetime of the processor.
+class PostProcessor {
+public:
+    /// Colour is RGBA float16/32. Depth is Vulkan [0,1] in D32 or the red channel of a float image.
+    /// Motion is optional signed previous UV minus current UV in RG, including camera motion, excluding jitter.
+    HOTFISH_PUBLIC PostProcessor(ResourceGroup& group, Subpass& output, Image& color, Image* depth = nullptr,
+                                 Image* motion = nullptr, ViewSettings view = {});
+    HOTFISH_PUBLIC ~PostProcessor();
+    PostProcessor(const PostProcessor&) = delete;
+    PostProcessor& operator=(const PostProcessor&) = delete;
+    /// Draw once per submitted frame after rendering the inputs. Matrices map world positions to
+    /// unjittered Vulkan clip space. Omit previous to use the last submitted camera.
+    /// Jitter is the current projected displacement in pixels, positive right and down.
+    HOTFISH_PUBLIC void draw(DrawContext& frame, const linalg::Mat4f& current = linalg::Mat4f::I(),
+                             std::optional<linalg::Mat4f> previous = {}, std::array<float, 2> jitter = {});
+    /// Recommended subpixel projection displacement for the next draw, in pixels.
+    HOTFISH_PUBLIC std::array<float, 2> jitter() const;
+    /// Discard history and restart the jitter sequence after a camera cut or discontinuity.
+    HOTFISH_PUBLIC void resetHistory();
+    /// Read the current effect settings.
+    HOTFISH_PUBLIC PostProcessing postProcessing() const;
+    /// Change any subset of the optical controls without resetting history.
+    HOTFISH_PUBLIC void setOptics(std::optional<float> bloom = {}, std::optional<float> lensFlare = {},
+                                  std::optional<float> threshold = {});
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl;
 };
 
 /// How an importer handles mesh shape keys.
@@ -698,6 +730,11 @@ public:
     HOTFISH_PUBLIC EnvironmentSettings environmentSettings() const;
     /// Change the environment without rebaking its maps.
     HOTFISH_PUBLIC void setEnvironmentSettings(EnvironmentSettings settings);
+    /// Read the current postprocessing settings.
+    HOTFISH_PUBLIC PostProcessing postProcessing() const;
+    /// Adjust optical effects between frames. Enable dynamicOptics when starting without postprocessing.
+    HOTFISH_PUBLIC void setOptics(std::optional<float> bloom = {}, std::optional<float> lensFlare = {},
+                                  std::optional<float> threshold = {});
     /// Forget accumulated temporal samples after a cut or discontinuous scene change.
     HOTFISH_PUBLIC void resetHistory();
     /// Actual number of scene samples per pixel, after device limits.
