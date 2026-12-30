@@ -288,6 +288,18 @@ struct BufferGroup {
     // TODO: TimedBuffer carousels
 };
 
+using Clock = std::chrono::high_resolution_clock;
+using Time = std::chrono::time_point<Clock>;
+
+struct CameraTransition {
+    Time start;
+    float seconds;
+    glm::vec3 fromPosition, toPosition;
+    glm::quat fromRotation, toRotation;
+    glm::mat4 targetView;
+    float progress = 0;
+};
+
 struct RenderResources : std::enable_shared_from_this<RenderResources> {
     ShadowSettings shadowSettings;
     struct CasterPush {
@@ -361,6 +373,7 @@ struct RenderResources : std::enable_shared_from_this<RenderResources> {
     std::vector<BufferGroup> bufgroups;
     std::vector<BufferRegion> externalBuffers;
     Uniforms uniforms;
+    std::optional<CameraTransition> cameraTransition;
     std::optional<CameraProjection> lens;
     Size2D lastTargetSize;
     std::array<float, 2> projectionOffset{};
@@ -375,6 +388,8 @@ struct RenderResources : std::enable_shared_from_this<RenderResources> {
     ~RenderResources();
     void createBufferGroup(int grp, int n, const std::vector<size_t>& offsets);
     void initBufferGroup(int grp, const std::vector<StreamPtr>& streams);
+    void setView(const glm::mat4& view);
+    void updateCamera(Time timestamp);
     void updateProjection(DrawContext& frame, std::array<float, 2> offset);
     void updateLights(DrawContext& frame);
     /// Record the view subpass, once in each instance of the render pass.
@@ -417,9 +432,6 @@ private:
     Device* device;
     std::vector<BufferRegion> slots;
 };
-
-using Clock = std::chrono::high_resolution_clock;
-using Time = std::chrono::time_point<Clock>;
 
 struct RenderGraph::impl {
     std::shared_ptr<RenderResources> resources;

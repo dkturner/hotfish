@@ -186,7 +186,34 @@ BufferRegion FrameAnimation::acquireWriteBuffer(DrawContext* frame) {
     return region(*frame);
 }
 
+void RenderResources::setView(const glm::mat4& view) {
+    uniforms.view = view;
+    uniforms.viewInv = glm::inverse(view);
+    cameraTransition.reset();
+}
+
+void RenderResources::updateCamera(Time timestamp) {
+    auto& transition = *cameraTransition;
+    const float t = std::chrono::duration<float>(timestamp - transition.start).count() / transition.seconds;
+    // Multiple drawables can share a frame, which may also predate the request.
+    if (t <= transition.progress)
+        return;
+    if (t >= 1) {
+        setView(transition.targetView);
+        return;
+    }
+
+    transition.progress = t;
+    const auto eye = glm::mix(transition.fromPosition, transition.toPosition, t);
+    const auto rotation = glm::normalize(glm::slerp(transition.fromRotation, transition.toRotation, t));
+    uniforms.view = glm::translate(glm::mat4_cast(rotation), -eye);
+    uniforms.viewInv = glm::mat4_cast(glm::conjugate(rotation));
+    uniforms.viewInv[3] = glm::vec4(eye, 1.f);
+}
+
 void RenderResources::updateProjection(DrawContext& frame, std::array<float, 2> offset) {
+    if (cameraTransition)
+        updateCamera(frame.timestamp());
     const auto size = frame.renderTargetSize(destination ? *destination : *outputPass.renderPass);
     if (size.width > 0 && size.height > 0 && (size != lastTargetSize || offset != projectionOffset)) {
         const float aspect = float(size.width) / size.height;
@@ -933,20 +960,30 @@ HOTFISH_PUBLIC float RenderGraph::elapsedSeconds(DrawContext* dc) {
 HOTFISH_PUBLIC void RenderGraph::slerpCamera(float cpos[3], float fp[3],
                                              float up[3],
                                              float transitionTime) {
-    // TODO: slerp
-    pImpl->resources->uniforms.view = glm::lookAt(
-        glm::vec3(cpos[0], cpos[1], cpos[2]), glm::vec3(fp[0], fp[1], fp[2]),
-        glm::vec3(up[0], up[1], up[2]));
-    pImpl->resources->uniforms.viewInv =
-        glm::inverse(pImpl->resources->uniforms.view);
+    if (!std::isfinite(transitionTime))
+        throw std::invalid_argument("camera transition duration must be finite");
+    auto& resources = *pImpl->resources;
+    const auto eye = glm::make_vec3(cpos);
+    const auto view = glm::lookAt(eye, glm::make_vec3(fp), glm::make_vec3(up));
+    if (transitionTime <= 0) {
+        resources.setView(view);
+        return;
+    }
+
+    // Retarget from the last frame's pose, including a transition already in progress.
+    resources.cameraTransition = CameraTransition{
+        .start = Clock::now(),
+        .seconds = transitionTime,
+        .fromPosition = glm::vec3(resources.uniforms.viewInv[3]),
+        .toPosition = eye,
+        .fromRotation = glm::normalize(glm::quat_cast(resources.uniforms.view)),
+        .toRotation = glm::normalize(glm::quat_cast(view)),
+        .targetView = view,
+    };
 }
 
 HOTFISH_PUBLIC void RenderGraph::setCamera(float m[4][4]) {
-    pImpl->resources->uniforms.view = glm::mat4(
-        m[0][0], m[0][1], m[0][2], m[0][3], m[1][0], m[1][1], m[1][2], m[1][3],
-        m[2][0], m[2][1], m[2][2], m[2][3], m[3][0], m[3][1], m[3][2], m[3][3]);
-    pImpl->resources->uniforms.viewInv =
-        glm::inverse(pImpl->resources->uniforms.view);
+    pImpl->resources->setView(glm::make_mat4(&m[0][0]));
 }
 
 HOTFISH_PUBLIC void RenderGraph::PVptrs(float*& view, float*& viewInv,

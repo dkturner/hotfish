@@ -8,6 +8,7 @@ import math
 from pathlib import Path
 from struct import pack
 import tempfile
+import time
 
 from hotfish import direct, linalg, pyscene, tensor
 
@@ -178,6 +179,53 @@ def custom_passes(device):
         raise AssertionError("invalid postprocessing attachments")
 
 
+def check_camera_transition(device):
+    target = panel(device, temporal_aa=True)
+    graph = target.graph
+    start = graph.view()
+    destination = ((2, 1, 4), (1, 1, 5), (0, 1, 0))
+    with direct.DrawScope(device) as frame:
+        graph.camera(*destination, transition_seconds=1)
+        graph.prepare_projection(frame)
+        assert graph.view() == start
+
+    # Infer the actual frame fraction from vertical travel. The view must rotate
+    # -135 degrees about Y over the full flight, even across the quaternion sign change.
+    time.sleep(.02)
+    with direct.DrawScope(device) as frame:
+        graph.prepare_projection(frame)
+        pose = graph.view()
+        t = -pose[3][1]
+        assert 0 < t < 1
+        angle = -3 * math.pi / 4 * t
+        c, s = math.cos(angle), math.sin(angle)
+        expected = ((c, 0, -s, 0), (0, 1, 0, 0), (s, 0, c, 0),
+                    (-2*t*c - 4*s, -t, 2*t*s - 4*c, 1))
+        for column, reference in zip(pose, expected):
+            assert math.dist(column, reference) < 1e-5, (pose, expected)
+        _, ray = graph.world_ray(direct.WindowCoordinate(SIZE/2, SIZE/2))
+        assert math.dist(ray, (s, 0, -c)) < 1e-5
+        target.draws[0].draw(frame)
+        assert graph.view() == pose
+
+    graph.camera((0, 0, 4), (0, 0, 0), (0, 1, 0), transition_seconds=1e-6)
+    assert graph.view() == pose
+    time.sleep(.001)
+    target.capture()
+    assert graph.view() == start
+
+    graph.camera(*destination, transition_seconds=1)
+    graph.camera(start)
+    target.capture()
+    assert graph.view() == start
+    graph.camera(*destination, transition_seconds=1)
+    graph.camera(*destination)
+    end = graph.view()
+    assert end != start
+    target.capture()
+    assert graph.view() == end
+
+
 def check_motion(device):
     # Displace the triangle by many pixels. Its new edges should retain
     # bright samples from its previous position instead of blending with black.
@@ -211,6 +259,7 @@ def check_blender(device):
 def check(device):
     custom_passes(device)
     check_blender(device)
+    check_camera_transition(device)
     check_motion(device)
     with tempfile.TemporaryDirectory() as folder:
         # Constant linear RGB (4, 1, 0.5), stored as Radiance RGBE.

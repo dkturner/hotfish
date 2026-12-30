@@ -671,7 +671,9 @@ public:
     /// @param cameraPosition The camera's world position
     /// @param focalPoint The focal point to look at
     /// @param upVector The camera's up vector
-    /// @param transitionSeconds Number of seconds over which to perform the camera transition
+    /// @param transitionSeconds With a positive duration, move from the current pose in a
+    /// straight line and rotate along the shortest arc. Drawing or preparing the projection
+    /// advances the pose using the frame timestamp. A nonpositive duration sets it immediately.
     template <typename Vec3>
     void camera(const Vec3& cameraPosition, const Vec3& focalPoint, const Vec3& upVector, float transitionSeconds = 0) {
         float cpos[3] { cameraPosition[0], cameraPosition[1], cameraPosition[2] };
