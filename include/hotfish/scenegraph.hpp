@@ -561,6 +561,11 @@ struct ShadowSettings {
     float depthBias = .00025f;  ///< Constant bias in normalized depth units.
     float slopeBias = 1.5f;     ///< Additional bias in texels per unit of surface slope.
     uint32_t filterRadius = 1;  ///< Radius in texels of the square PCF kernel, from 0 (hard) to 4.
+    uint32_t cascadeCount = 1;  ///< One scene-wide map or two to four camera-fitted maps per directional light.
+    float cascadeDistance = 50; ///< Maximum camera depth for cascaded shadows in world units.
+    float cascadeLambda = .65f; ///< Split distribution from uniform (0) to logarithmic (1).
+    float ssaoStrength = 0;     ///< Screen-space occlusion of indirect diffuse light. Zero disables the depth pass.
+    float ssaoRadius = .5f;     ///< Screen-space occlusion sampling radius in world units.
 };
 
 /// Strategy for lighting and sampling shadows in a render graph.
@@ -763,7 +768,8 @@ public:
     HOTFISH_PUBLIC ShadowMode shadowMode() const;
     /// Settings used by this graph's shadow samplers.
     HOTFISH_PUBLIC ShadowSettings shadowSettings() const;
-    /// Adjust bias and filtering between frames. Changing resolution needs a new graph.
+    /// Adjust bias, filtering, cascade splits and occlusion between frames. Rebuild to change
+    /// map resolution or cascade count, or to enable SSAO if no depth pass was allocated.
     HOTFISH_PUBLIC void setShadowSettings(ShadowSettings settings);
     /// Change the view settings from the next frame drawn. A graph created without a view transform
     /// has no view subpass, and one created with a view transform keeps it, so neither can change

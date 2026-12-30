@@ -40,7 +40,7 @@ struct Light
     uint  shadowIndex;    // index into shadow maps array, or ~0u if none
     uint  cookieIndex;    // index into cookie textures, or ~0u if none
     float radius2;        // POINT/SPOT/AREA: squared radius of the emitting surface
-    uint  _pad1;          // pad to 16B
+    uint  cascadeCount;
 };
 
 #ifdef HOTFISH_SENSOR_COLOR
@@ -79,6 +79,10 @@ layout(set = 0, binding = 0) uniform UniformBufferObject {
     float slopeBias;
     int filterRadius;
     float shadowSize;
+    float ssaoStrength;
+    float ssaoRadius;
+    vec4 cascadeEnds;
+    vec4 cascadeBlendStarts;
 } ubo;
 
 #ifdef HOTFISH_ENVIRONMENT
@@ -457,7 +461,7 @@ Light makeDefaultLight()
     L.shadowIndex  = ~0u;
     L.cookieIndex  = 0u;
     L.radius2      = 0.0;
-    L._pad1        = 0u;
+    L.cascadeCount = 0u;
 
     return L;
 }
@@ -560,6 +564,12 @@ vec4 pbr(vec3 P, vec3 N, vec3 V, vec3 baseColor, float metalness, float roughnes
     N = normalize(N);
 
     vec3 C = vec3(0.0);
+#ifdef HOTFISH_CAMERA_DEPTH
+#ifndef HOTFISH_ENVIRONMENT
+    if (lights.length() == 0)
+#endif
+        occlusion *= screenVisibility(P, N);
+#endif
 #ifdef HOTFISH_ENVIRONMENT
     C += imageLighting(N, V, baseColor, metalness, roughness, ior, occlusion);
 #else

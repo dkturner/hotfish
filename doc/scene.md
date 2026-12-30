@@ -46,6 +46,35 @@ matrix to `draw` places this instance for one draw. To place a second model
 independently, pass both root nodes to `createDrawables`, unpack the second
 drawable, and draw it in the same frame with its own transform.
 
+## Configure shadows and ambient occlusion
+
+For a sunlit scene with an HDR environment, configure @ref hotfish::scene::ShadowSettings
+before creating the graph. For example, replace the `createDrawables` call
+above with this setup.
+
+```cpp
+scene.shadowSettings = {.resolution = 1024, .cascadeCount = 3, .cascadeDistance = 100,
+                        .ssaoStrength = 1, .ssaoRadius = 2};
+auto* sun = scene.add<Light>(LightParameters{.direction = {1, -1, -2}, .castsShadows = true});
+auto [graph, teapot, sunlight] = scene.createDrawables(window.get(), model, sun);
+```
+
+A directional light uses a single scene-wide depth map by default. Choose
+two to four cascades to give nearby objects finer shadow detail. The maps
+follow the camera in whole texel steps, overlap at transitions and fade out
+at `cascadeDistance` in world units. A spotlight always uses one map.
+
+Positive `ssaoStrength` allocates a separate camera depth pass. Screen-space
+ambient occlusion samples visible neighbours within `ssaoRadius` world units
+and scales indirect diffuse light from the environment or the built-in
+fallback. With explicit lights and no environment, only direct light and
+emission remain, so SSAO has no visible effect.
+
+Between frames, copy `graph->shadowSettings()`, change the desired fields
+and call `graph->setShadowSettings(settings)`. You can disable an allocated
+SSAO pass by setting its strength to zero. Rebuild the graph to allocate
+the pass, resize maps or change the number of cascades.
+
 ## Change the scene after compilation
 
 Keep the scene alive to edit its hierarchy. A drawable rebuilds its draw list

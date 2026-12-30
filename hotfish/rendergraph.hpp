@@ -38,8 +38,13 @@ struct Uniforms {
     float slopeBias = 0;
     int32_t filterRadius = 0;
     float shadowSize = 0;
+    float ssaoStrength = 0;
+    float ssaoRadius = 0;
+    glm::vec4 cascadeEnds{};
+    glm::vec4 cascadeBlendStarts{};
     bool operator==(const Uniforms&) const = default;
 };
+static_assert(offsetof(Uniforms, cascadeEnds) == 304 && sizeof(Uniforms) == 336);
 
 /**
  * Light structure. LAYOUT MATTERS. Currently hard-coded in shaders.preamble.frag
@@ -67,7 +72,7 @@ struct alignas(16) LightData {
     std::uint32_t shadowIndex;  // index into shadow maps array, or ~0u if none
     std::uint32_t cookieIndex;  // index into cookie textures, or ~0u if none
     float radius2;              // POINT/SPOT/AREA: squared radius of the emitting surface
-    std::uint32_t _pad1;        // pad to 16B
+    std::uint32_t cascadeCount;
 };
 static_assert(sizeof(LightData) == 80 && offsetof(LightData, intensity) == 12 &&
               offsetof(LightData, pv) == 16 && offsetof(LightData, dv) == 32 &&
@@ -321,14 +326,19 @@ struct RenderResources : std::enable_shared_from_this<RenderResources> {
         float range;
         uint32_t index;
         uint32_t dynamic;
+        glm::vec4 cascade; // snapped light-space centre, radius and unused padding
     };
+    static_assert(sizeof(FitPush) == 128);
     struct ShadowMap {
-        size_t light;
+        std::optional<size_t> light; // Empty for the camera depth pass.
+        uint32_t cascade;
         Subpass* subpass;
         Pipeline* pipeline;
     };
     struct ShadowBatch {
         std::vector<DrawItem> draws;
+        std::array<glm::vec4, 4> cascadeSpheres{};
+        std::optional<glm::mat4> cameraProjection;
     };
     std::unique_ptr<ResourceGroup> rg;
     RenderPassConfig outputPass;
@@ -337,6 +347,8 @@ struct RenderResources : std::enable_shared_from_this<RenderResources> {
     DescriptorSet* gbufferInputs = nullptr;
     std::optional<size_t> shadowBase;
     std::vector<ShadowMap> shadowMaps;
+    std::optional<size_t> cameraDepth;
+    void updateCascades(ShadowBatch& batch);
     DescriptorSet* shadowMatrices = nullptr;
     DescriptorSet* casterInputs = nullptr;
     Buffer* shadowBounds = nullptr;
@@ -391,7 +403,7 @@ struct RenderResources : std::enable_shared_from_this<RenderResources> {
     std::vector<std::optional<std::chrono::high_resolution_clock::time_point>> lightFrameTimes;
     binding_t uniformBinding;   // set 0 binding 0
     binding_t lightsBinding;    // set 0 binding 1
-    DescriptorSet* baseDescriptorSet;
+    DescriptorSet* baseDescriptorSet = nullptr;
 
     RenderResources(ResourceGroup* prg);
     ~RenderResources();

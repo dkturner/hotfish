@@ -26,6 +26,10 @@ def configure_shadows(scene: pyscene.Scene, graph: pyscene.RenderGraph, mesh: py
     graph.shadow_settings = scene.shadow_settings
     assert_type(graph.shadow_settings.resolution, int)
     assert_type(graph.shadow_settings.slope_bias, float)
+    quality = pyscene.ShadowSettings(cascade_count=3, cascade_distance=40, cascade_lambda=.7,
+                                     ssao_strength=1, ssao_radius=.4)
+    assert_type(quality.cascade_count, int)
+    assert_type(quality.ssao_strength, float)
     builder = scene.add_renderer()
     builder.add_drawable(mesh)
     assert_type(builder.set_mesh_bounds(mesh, (-1, -1, -1), (1, 1, 1)), None)

@@ -277,9 +277,13 @@ void RenderResources::updateLights(DrawContext& frame) {
         return;
     std::ranges::transform(lights, packedLights.begin(), &LightInstance::pack);
     for (size_t i = 0; i < shadowMaps.size(); ++i) {
-        const auto light = shadowMaps[i].light;
-        if (lights[light].data->castsShadows && packedLights[light].intensity > 0)
-            packedLights[light].shadowIndex = uint32_t(*shadowBase + i);
+        const auto& map = shadowMaps[i];
+        if (!map.light) continue;
+        auto& light = packedLights[*map.light];
+        if (!lights[*map.light].data->castsShadows || light.intensity <= 0) continue;
+        if (map.cascade == 0) light.shadowIndex = uint32_t(*shadowBase + i);
+        if ((light.type_flags & 3u) == uint32_t(LightType::directional))
+            light.cascadeCount = map.cascade + 1;
     }
     frame.setPerFrameData(baseDescriptorSet, lightsBinding, reinterpret_cast<const char*>(packedLights.data()),
                           packedLights.size() * sizeof(LightData));
@@ -290,13 +294,63 @@ void RenderResources::setShadowSettings(ShadowSettings settings) {
     if (!settings.resolution || !std::isfinite(settings.depthBias) || settings.depthBias < 0 ||
         !std::isfinite(settings.slopeBias) || settings.slopeBias < 0 || settings.filterRadius > 4)
         throw std::invalid_argument("expected positive shadow resolution, finite nonnegative bias and PCF radius 0 to 4");
-    if (shadowBase && settings.resolution != shadowSettings.resolution)
-        throw std::logic_error("changing shadow resolution requires a new render graph");
+    if (!settings.cascadeCount || settings.cascadeCount > 4 ||
+        !std::isfinite(settings.cascadeDistance) || settings.cascadeDistance <= 0 ||
+        !(settings.cascadeLambda >= 0 && settings.cascadeLambda <= 1))
+        throw std::invalid_argument("expected 1 to 4 cascades, positive finite distance and split lambda in [0,1]");
+    if (!std::isfinite(settings.ssaoStrength) || settings.ssaoStrength < 0 ||
+        !std::isfinite(settings.ssaoRadius) || settings.ssaoRadius <= 0)
+        throw std::invalid_argument("expected finite nonnegative SSAO strength and positive finite radius");
+    if (shadowBase && (settings.resolution != shadowSettings.resolution ||
+                       settings.cascadeCount != shadowSettings.cascadeCount))
+        throw std::logic_error("changing shadow resolution or cascade count requires a new render graph");
+    if (baseDescriptorSet && settings.ssaoStrength > 0 && !cameraDepth)
+        throw std::logic_error("enabling SSAO requires a render graph built with a camera depth pass");
     shadowSettings = settings;
     uniforms.depthBias = settings.depthBias;
     uniforms.slopeBias = settings.slopeBias;
     uniforms.filterRadius = int(settings.filterRadius);
     uniforms.shadowSize = float(settings.resolution);
+    uniforms.ssaoStrength = settings.ssaoStrength;
+    uniforms.ssaoRadius = settings.ssaoRadius;
+}
+
+void RenderResources::updateCascades(ShadowBatch& batch) {
+    const auto count = shadowSettings.cascadeCount;
+    if (count == 1) return;
+    const float nearPlane = lens ? lens->znear : .1f;
+    const float farPlane = std::min(shadowSettings.cascadeDistance,
+                               lens ? lens->zfar.value_or(shadowSettings.cascadeDistance) : 1000.f);
+    uniforms.cascadeEnds = uniforms.cascadeBlendStarts = glm::vec4(0);
+    if (farPlane <= nearPlane) return;
+
+    // Work in unjittered camera space. A bounding sphere gives each slice
+    // a constant texel size under both camera rotation and translation.
+    auto corner = [&](float x, float y, float depth) {
+        const auto& p = uniforms.proj;
+        const auto clip = p * glm::vec4(0, 0, -depth, 1);
+        return glm::vec3((x*clip.w - clip.x)/p[0][0], (y*clip.w - clip.y)/p[1][1], -depth);
+    };
+    float start = nearPlane;
+    for (uint32_t i = 0; i < count; ++i) {
+        const float t = float(i+1)/count;
+        const float linear = std::lerp(nearPlane, farPlane, t);
+        const float logarithmic = nearPlane > 0 ? nearPlane * std::pow(farPlane/nearPlane, t) : linear;
+        const float end = i+1 == count ? farPlane : std::lerp(linear, logarithmic, shadowSettings.cascadeLambda);
+        const float previous = i ? uniforms.cascadeEnds[i-1] : nearPlane;
+        uniforms.cascadeEnds[i] = end;
+        uniforms.cascadeBlendStarts[i] = std::lerp(previous, end, .9f);
+        const auto center = corner(0, 0, (start+end)*.5f);
+        float radius = 0;
+        for (float depth : {start, end})
+            for (float x : {-1.f, 1.f})
+                for (float y : {-1.f, 1.f})
+                    radius = std::max(radius, glm::distance(center, corner(x, y, depth)));
+        // Reserve a border for texel snapping and the widest supported PCF kernel.
+        radius /= std::max(.5f, 1.f - 10.f/uniforms.shadowSize);
+        batch.cascadeSpheres[i] = glm::vec4(glm::vec3(uniforms.viewInv * glm::vec4(center, 1)), radius);
+        start = uniforms.cascadeBlendStarts[i];
+    }
 }
 
 void RenderResources::beginShadows(IDrawContext& frame) {
@@ -304,6 +358,11 @@ void RenderResources::beginShadows(IDrawContext& frame) {
         frame.renderPass(outputPass.renderPass);
     if (!shadowBatch.expired()) return;
     auto batch = std::make_shared<ShadowBatch>();
+    updateCascades(*batch);
+    if (shadowSettings.ssaoStrength > 0) {
+        const auto camera = effects.temporalAA ? jitteredCamera() : uniforms;
+        batch->cameraProjection = camera.proj * camera.view;
+    }
     frame.retain(static_cast<IDescriptorSet&>(*shadowMatrices));
     if (casterInputs) {
         frame.retain(static_cast<IDescriptorSet&>(*casterInputs));
@@ -348,9 +407,10 @@ BufferRegion whole(Buffer* buffer) { return {buffer, 0, buffer->size()}; }
 } // namespace
 
 void RenderResources::recordShadows(DrawContext& frame, const ShadowBatch& batch) {
-    if (std::ranges::none_of(shadowMaps, [&](const ShadowMap& map) {
-            return packedLights[map.light].shadowIndex != ~0u;
-        })) return;
+    const bool shadows = std::ranges::any_of(shadowMaps, [&](const ShadowMap& map) {
+        return map.light && packedLights[*map.light].shadowIndex != ~0u;
+    });
+    if (!shadows && !batch.cameraProjection) return;
     const auto slot = frame.frameSlot();
     const auto infinity = std::numeric_limits<float>::infinity();
     Bounds world{glm::vec3(infinity), glm::vec3(-infinity)};
@@ -363,7 +423,7 @@ void RenderResources::recordShadows(DrawContext& frame, const ShadowBatch& batch
         frame.dispatch({reduceBounds, bindings, std::as_bytes(std::span(&push, 1)),
                         {std::clamp((push.count+127)/128, 1u, 1024u), 1, 1}});
     };
-    for (size_t index = 0; index < batch.draws.size(); ++index) {
+    for (size_t index = 0; shadows && index < batch.draws.size(); ++index) {
         const auto& item = batch.draws[index];
         const auto& mesh = meshes[item.mesh];
         if (mesh.dynamicBounds) {
@@ -392,16 +452,32 @@ void RenderResources::recordShadows(DrawContext& frame, const ShadowBatch& batch
                               ComputeBinding{whole(shadowTransforms), ComputeAccess::write}};
     for (uint32_t i = 0; i < shadowMaps.size(); ++i) {
         const auto& map = shadowMaps[i];
-        const auto& light = packedLights[map.light];
-        if (light.shadowIndex == ~0u) continue;
-        const bool spot = (light.type_flags & 3u) == uint32_t(LightType::spot);
-        const auto direction = spot ? light.dv : light.pv;
-        const auto up = std::abs(direction.z) < .9f ? glm::vec3(0,0,1) : glm::vec3(0,1,0);
-        auto view = glm::lookAtRH(glm::vec3(0), direction, up);
-        if (spot) view = glm::translate(view, -light.pv);
-        const FitPush fit{view, glm::vec4(world[0],0), glm::vec4(world[1],0),
-                          spot ? std::tan(std::clamp(std::acos(light.cosOuter), .0001f, 1.565f)) : 0.f,
-                          light.range, i, uint32_t(dynamic)};
+        FitPush fit{glm::mat4(1), glm::vec4(world[0],0), glm::vec4(world[1],0),
+                    0, 0, i, uint32_t(dynamic), {}};
+        if (!map.light) {
+            if (!batch.cameraProjection) continue;
+            fit.view = *batch.cameraProjection;
+            fit.cone = -1;
+        } else {
+            const auto& light = packedLights[*map.light];
+            if (light.shadowIndex == ~0u) continue;
+            const bool spot = (light.type_flags & 3u) == uint32_t(LightType::spot);
+            if (spot && map.cascade) continue;
+            const auto direction = spot ? light.dv : light.pv;
+            const auto up = std::abs(direction.z) < .9f ? glm::vec3(0,0,1) : glm::vec3(0,1,0);
+            fit.view = glm::lookAtRH(glm::vec3(0), direction, up);
+            if (spot) {
+                fit.view = glm::translate(fit.view, -light.pv);
+                fit.cone = std::tan(std::clamp(std::acos(light.cosOuter), .0001f, 1.565f));
+                fit.range = light.range;
+            } else if (light.cascadeCount > 1) {
+                const auto sphere = batch.cascadeSpheres[map.cascade];
+                if (sphere.w <= 0) continue;
+                const auto center = glm::vec2(fit.view * glm::vec4(glm::vec3(sphere), 1));
+                const float texel = 2*sphere.w / uniforms.shadowSize;
+                fit.cascade = glm::vec4(glm::round(center/texel)*texel, sphere.w, 0);
+            }
+        }
         frame.dispatch({fitShadow, bindings, std::as_bytes(std::span(&fit, 1))});
         frame.pipeline(map.pipeline);
         frame.descriptorSet(0, shadowMatrices);
@@ -414,7 +490,16 @@ void RenderResources::recordShadows(DrawContext& frame, const ShadowBatch& batch
                 (mesh.topology != PrimitiveTopology::TRIANGLE_LIST &&
                  mesh.topology != PrimitiveTopology::TRIANGLE_STRIP && mesh.topology != PrimitiveTopology::TRIANGLE_FAN))
                 continue;
-            if (spot && boxes[index] && outsideSpot(*boxes[index], fit)) continue;
+            if (boxes[index]) {
+                if (fit.cone > 0 && outsideSpot(*boxes[index], fit)) continue;
+                if (fit.cascade.z > 0) {
+                    const auto box = transformBounds(*boxes[index], fit.view);
+                    const auto center = glm::vec2(fit.cascade);
+                    const auto radius = fit.cascade.z;
+                    if (glm::any(glm::greaterThan(glm::vec2(box[0]), center + radius)) ||
+                        glm::any(glm::lessThan(glm::vec2(box[1]), center - radius))) continue;
+                }
+            }
             const bool masked = !technique.maskedCasters.empty();
             auto* pipeline = masked ? technique.maskedCasters[i] : map.pipeline;
             if (pipeline != active) {
@@ -465,10 +550,10 @@ void RenderResources::startDraw(DrawContext* dc) {
     uniforms.inverseExtent = {1.f/lastTargetSize.width, 1.f/lastTargetSize.height};
     uniforms.rotation = environmentSettings.rotation;
     uniforms.intensity = environmentSettings.intensity;
-    if (!sensorChannels.empty())
-        selectSensorView(*dc);
     if (shadowBase)
         beginShadows(dynamic_cast<IDrawContext&>(*dc));
+    if (!sensorChannels.empty())
+        selectSensorView(*dc);
     dc->setUniform(baseDescriptorSet, uniformBinding, effects.temporalAA ? jitteredCamera() : uniforms);
     updateLights(*dc);
     if (sky || deferredLighting) {

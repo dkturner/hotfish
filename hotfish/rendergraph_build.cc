@@ -87,6 +87,8 @@ Shader _compileSceneShader(std::string_view source, const IVulkanDevice& device,
         text += "#define HOTFISH_GBUFFER\n";
     if (options.shadowBase)
         text += "#define HOTFISH_SHADOW_BASE " + std::to_string(*options.shadowBase) + "\n";
+    if (options.cameraDepth)
+        text += "#define HOTFISH_CAMERA_DEPTH " + std::to_string(*options.cameraDepth) + "\n";
     if (descriptorFallback)
         text += "#define HOTFISH_TEXTURE_COUNT " + std::to_string(textureCount) + "\n";
     if (!device.features.sampledImageArrayDynamicIndexing) {
@@ -101,14 +103,16 @@ Shader _compileSceneShader(std::string_view source, const IVulkanDevice& device,
                 text += "texture(samplers[" + index + "], uv); ";
         }
         text += "default: return vec4(1.0); }\n";
-        if (options.shadowBase) {
-            text += "#define HOTFISH_STATIC_SHADOW_ACCESS switch (index) { ";
-            for (size_t i = *options.shadowBase; i < textureCount; ++i) {
-                const auto index = std::to_string(i);
-                text += "case " + index + ": return texelFetch(samplers[" + index + "], pixel, 0).r; ";
-            }
-            text += "default: return 1.0; }\n";
+    }
+    // Adjacent fragments can select different cascades. Constant sampler indices
+    // work even without Vulkan's non-uniform descriptor indexing feature.
+    if (options.shadowBase) {
+        text += "#define HOTFISH_STATIC_SHADOW_ACCESS switch (index) { ";
+        for (size_t i = *options.shadowBase; i < textureCount; ++i) {
+            const auto index = std::to_string(i);
+            text += "case " + index + ": return texelFetch(samplers[" + index + "], pixel, 0).r; ";
         }
+        text += "default: return 1.0; }\n";
     }
     text += source.substr(preamble);
     if (options.shadowBase) {
@@ -422,7 +426,8 @@ void main() {
         pb->vertexShader(Shader(canvas_composite_vert_spv_data, canvas_composite_vert_spv_size));
         auto& device = dynamic_cast<IVulkanDevice&>(*g->rg->ownerDevice());
         pb->fragmentShader(_compileSceneShader(glsl, device, g->images.size(), ShaderType::fragment,
-                                               {.shadowBase = g->shadowBase, .environment = bool(g->environment[0])}));
+                                               {.shadowBase = g->shadowBase, .cameraDepth = g->cameraDepth,
+                                                .environment = bool(g->environment[0])}));
         pb->addDescriptorSet(g->baseDescriptorSet);
         pb->addDescriptorSet(g->gbufferInputs);
         if (g->shadowBase)
@@ -473,6 +478,7 @@ void main() {
         const bool deferred = g->shadowMode == ShadowMode::deferred && _supportsDeferredLighting(teq);
         auto fragment = device ? _fallbackSceneShader(teq, *device, g->images.size(), ShaderType::fragment,
                                                        {.gbuffer = deferred, .shadowBase = g->shadowBase,
+                                                        .cameraDepth = teq.blended() ? std::nullopt : g->cameraDepth,
                                                         .environment = bool(g->environment[0]), .sensors = g->sensorChannels})
                                : std::nullopt;
         if (!g->sensorChannels.empty() && (!fragment || !_exportsWorldPosition(teq)))
@@ -595,7 +601,21 @@ void main() {
     }
 
     void buildShadowMaps(RenderResources* g) {
-        const size_t count = std::ranges::count_if(g->lights, [](const LightInstance& l) { return l.data->castsShadows; });
+        const auto& settings = g->shadowSettings;
+        if (g->shadowMode != ShadowMode::none) {
+            for (size_t i = 0; i < g->lights.size(); ++i) {
+                const auto& light = *g->lights[i].data;
+                if (!light.castsShadows) continue;
+                const auto layers = light.type == LightType::directional ? settings.cascadeCount : 1u;
+                for (uint32_t layer = 0; layer < layers; ++layer)
+                    g->shadowMaps.push_back({i, layer, nullptr, nullptr});
+            }
+        }
+        if (settings.ssaoStrength > 0) {
+            g->cameraDepth = g->images.size() + g->shadowMaps.size();
+            g->shadowMaps.push_back({std::nullopt, 0, nullptr, nullptr});
+        }
+        const size_t count = g->shadowMaps.size();
         if (!count) return;
         g->shadowBase = g->images.size();
         auto& group = *g->rg;
@@ -619,11 +639,11 @@ void main() {
             g->casterInputs = inputs->create();
         }
         const auto size = g->shadowSettings.resolution;
-        for (size_t i = 0; i < g->lights.size(); ++i) {
-            if (!g->lights[i].data->castsShadows) continue;
+        for (auto& map : g->shadowMaps) {
             auto* image = group.allocateImage(size, size, ImageFormat::D32_Float);
             auto* subpass = group.addRenderPass(image)->addSubpass();
-            subpass->profileLabel = "shadow " + std::to_string(i);
+            subpass->profileLabel = map.light ? "shadow " + std::to_string(*map.light) : "SSAO depth";
+            if (map.cascade) subpass->profileLabel += " cascade " + std::to_string(map.cascade + 1);
             auto pb = group.addPipeline();
             pb->vertexShader(Shader(shadow_vert_spv_data, shadow_vert_spv_size));
             pb->fragmentShader(Shader(shadow_frag_spv_data, shadow_frag_spv_size));
@@ -632,7 +652,8 @@ void main() {
             pb->addPushConstants<RenderResources::CasterPush>();
             pb->backfaceCull(false);
             g->images.push_back(image);
-            g->shadowMaps.push_back({i, subpass, pb->attach(subpass)});
+            map.subpass = subpass;
+            map.pipeline = pb->attach(subpass);
         }
     }
 
@@ -667,7 +688,7 @@ void main() {
                 mesh.center = (it->second[0] + it->second[1]) * .5f;
                 continue;
             }
-            if (!g->shadowBase || mesh.positionBinding < 0) continue;
+            if (g->shadowMaps.empty() || !g->shadowMaps.front().light || mesh.positionBinding < 0) continue;
             const auto ref = mesh.vertexBuffers[mesh.positionBinding];
             mesh.dynamicBounds = ref.bufgrp == BufferRegionRef::external ||
                                  g->bufgroups[ref.bufgrp].model != BufferUpdateModel::Static;
@@ -761,8 +782,7 @@ void main() {
             g->uniforms.maxLod = float(g->environment[1]->mipLevels() - 1);
         }
         g->lights = build.lights;
-        if (mode != ShadowMode::none)
-            buildShadowMaps(g);
+        buildShadowMaps(g);
         buildBaseDescriptorSet(g);
         // Synchronous builds select shaders once the output layout is known.
         // Background preparation can precompile the usual display shaders.

@@ -172,13 +172,20 @@ void bindScene(py::module_& root) {
         .value("RETAIN", MorphMode::retain);
     borrowed_class<Morph> morph(module, "Morph", "Morph targets of a mesh instance in a compiled drawable.");
     py::class_<ShadowSettings>(module, "ShadowSettings", HF_DOC(hotfish::scene::ShadowSettings))
-        .def(py::init<uint32_t, float, float, uint32_t>(), py::kw_only(),
+        .def(py::init<uint32_t, float, float, uint32_t, uint32_t, float, float, float, float>(), py::kw_only(),
              py::arg("resolution") = 512, py::arg("depth_bias") = .00025f,
-             py::arg("slope_bias") = 1.5f, py::arg("filter_radius") = 1)
+             py::arg("slope_bias") = 1.5f, py::arg("filter_radius") = 1,
+             py::arg("cascade_count") = 1, py::arg("cascade_distance") = 50.f, py::arg("cascade_lambda") = .65f,
+             py::arg("ssao_strength") = 0.f, py::arg("ssao_radius") = .5f)
         .def_readonly("resolution", &ShadowSettings::resolution, HF_DOC(hotfish::scene::ShadowSettings::resolution))
         .def_readonly("depth_bias", &ShadowSettings::depthBias, HF_DOC(hotfish::scene::ShadowSettings::depthBias))
         .def_readonly("slope_bias", &ShadowSettings::slopeBias, HF_DOC(hotfish::scene::ShadowSettings::slopeBias))
-        .def_readonly("filter_radius", &ShadowSettings::filterRadius, HF_DOC(hotfish::scene::ShadowSettings::filterRadius));
+        .def_readonly("filter_radius", &ShadowSettings::filterRadius, HF_DOC(hotfish::scene::ShadowSettings::filterRadius))
+        .def_readonly("cascade_count", &ShadowSettings::cascadeCount, HF_DOC(hotfish::scene::ShadowSettings::cascadeCount))
+        .def_readonly("cascade_distance", &ShadowSettings::cascadeDistance, HF_DOC(hotfish::scene::ShadowSettings::cascadeDistance))
+        .def_readonly("cascade_lambda", &ShadowSettings::cascadeLambda, HF_DOC(hotfish::scene::ShadowSettings::cascadeLambda))
+        .def_readonly("ssao_strength", &ShadowSettings::ssaoStrength, HF_DOC(hotfish::scene::ShadowSettings::ssaoStrength))
+        .def_readonly("ssao_radius", &ShadowSettings::ssaoRadius, HF_DOC(hotfish::scene::ShadowSettings::ssaoRadius));
     py::enum_<ShadowMode>(module, "ShadowMode")
         .value("AUTO", ShadowMode::automatic)
         .value("PER_LIGHT", ShadowMode::perLight)

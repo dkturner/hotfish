@@ -13,6 +13,7 @@ layout(push_constant) uniform Fit {
     float range;
     uint index;
     uint hasDynamic;
+    vec4 cascade;
 } pc;
 
 float decode(uint key) {
@@ -20,6 +21,11 @@ float decode(uint key) {
 }
 
 void main() {
+    if (pc.cone < 0) {
+        // The camera depth prepass uses the exact raster projection.
+        clipFromWorld[pc.index] = pc.view;
+        return;
+    }
     vec3 lo = pc.minimum.xyz, hi = pc.maximum.xyz;
     if (pc.hasDynamic != 0)
         for (int axis=0; axis<3; ++axis) {
@@ -38,6 +44,12 @@ void main() {
     // Right-handed camera, Vulkan Y and [0,1] depth. Both passes use this exact matrix.
     mat4 p = mat4(1);
     if (pc.cone == 0) {
+        // Stabilize XY independently of animated caster bounds. Keep the
+        // full scene depth range so off-camera casters still reach the slice.
+        if (pc.cascade.z > 0) {
+            center.xy = pc.cascade.xy;
+            radius.xy = pc.cascade.zz;
+        }
         p[0][0] = 1/radius.x;
         p[1][1] = -1/radius.y;
         p[2][2] = -.5/radius.z;

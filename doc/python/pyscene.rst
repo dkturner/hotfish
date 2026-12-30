@@ -341,7 +341,7 @@ Deferred lighting uses a single-sampled pass. Pass a fresh single-sampled
 subpass layouts, multisampled passes, and devices without G-buffer support.
 
 Enable shadow maps on directional or spot lights before building the graph.
-Each light with `casts_shadows=True` gets one sampled 32-bit depth map.
+By default, each light with `casts_shadows=True` gets one sampled 32-bit depth map.
 Opaque triangle meshes cast solid shadows. Generated alpha-tested materials
 evaluate their cutout in the depth pass, including glTF base colour textures,
 vertex alpha and the material cutoff. Blended surfaces do not cast shadows.
@@ -368,7 +368,7 @@ Increase it if wider filters cause speckling on sloped surfaces. Excessive
 bias can separate the shadow from its caster. Both biases must be finite
 and nonnegative.
 
-The graph fits directional maps to the submitted geometry. Spotlights also
+The graph fits a single directional map to the submitted geometry. Spotlights also
 use their cone and range. Static meshes use cached bounds. For skinning,
 animated positions and tensor streams, the GPU computes bounds from the
 current vertices after deformation and before the shadow passes. Record
@@ -378,11 +378,58 @@ If you know the full motion range, call
 `builder.set_mesh_bounds(mesh, minimum, maximum)` after adding the drawable.
 Supply two local-space XYZ corners enclosing all poses. This skips the GPU
 reduction for that mesh and lets the renderer reject casters outside a
-spotlight. External position buffers without storage usage require this
-box when shadow maps are enabled. Automatic fitting sees the vertex buffer
-before any custom vertex shader displacement.
+spotlight or directional cascade. External position buffers without storage
+usage require this box when shadow maps are enabled. Automatic fitting sees
+the vertex buffer before any custom vertex shader displacement.
 
-Run ``python samples/shadows.py --validation`` for a headless comparison
+Directional cascades and ambient occlusion
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+For a large outdoor scene, distribute shadow detail across camera depth.
+This setup allocates three maps per directional light that casts shadows,
+one per shadow-casting spotlight and one camera depth image for screen-space
+ambient occlusion (SSAO).
+
+.. code-block:: python
+
+   quality = dict(resolution=1024, cascade_count=3, cascade_distance=40,
+                  cascade_lambda=.65, ssao_radius=.4)
+   scene.shadow_settings = pyscene.ShadowSettings(**quality, ssao_strength=1)
+   sun = scene.add_light(direction=(1, -1, -2), casts_shadows=True)
+   graph, model, *_ = scene.create_drawables(window, [root, sun])
+
+   # Disable the camera depth pass while retaining the cascades.
+   graph.shadow_settings = pyscene.ShadowSettings(**quality, ssao_strength=0)
+
+Set `cascade_count` to 2, 3 or 4 for camera-relative maps. Each slice uses
+a fixed scale for a given lens and snaps to whole light-space texels as the
+camera moves. The renderer blends shadows over the final 10% of each slice.
+The last slice fades to full light at `cascade_distance` (default 50 world
+units along the view axis) or the camera far plane, whichever comes first.
+Choose a distance that covers the receivers that matter in your shot.
+`cascade_lambda` interpolates between equal spacing at 0 and logarithmic
+spacing at 1. Larger values put more detail near the camera. A near plane
+at zero uses equal spacing. The default count of 1 ignores both parameters.
+
+SSAO samples a separate camera depth image at the configured map resolution.
+`ssao_radius` sets the neighbourhood in world units (default 0.5). Start
+near the size of the local details you want to shade. `ssao_strength`
+defaults to zero. At positive strength the effect multiplies material
+occlusion on the indirect diffuse term of opaque and cutout PBR surfaces.
+Environment reflections, direct lights and emission are unchanged. For
+scenes with explicit lights, use an HDR environment to supply indirect
+diffuse light. Scenes without lights or an environment use the built-in
+diffuse fallback. SSAO can only see the nearest surface at each on-screen
+sample and misses hidden and offscreen occluders.
+
+You can adjust distance, split distribution, radius and strength between
+frames. Set a positive strength at graph construction to allocate the
+camera depth pass, then toggle it independently of shadow maps, even in
+`ShadowMode.NONE`. Changing resolution or cascade count requires a new graph.
+
+Run ``python tests/shadow_quality.py`` from the source tree to check moving
+cameras, cascade transitions, batched views and the lighting terms affected
+by SSAO. Run ``python samples/shadows.py --validation`` for a headless comparison
 of a skinned cutout and a moving tensor-driven sheet in both lighting modes.
 Run ``python samples/spline_cloth.py`` for the interactive curtain, or add
 ``--skirt`` to see a garment casting a shadow as it moves.

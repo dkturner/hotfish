@@ -191,6 +191,7 @@ def check_wheel(expected_version, cuda, adapter, *, headless=False, binding_time
         check_python("headless Python bindings", bindings, samples, "--release", cwd=work, reject_skips=False,
                      timeout=binding_timeout)
         env = headless_validation_env()
+        check_python("cascades and SSAO", ROOT / "tests" / "shadow_quality.py", cwd=work, env=env, timeout=binding_timeout)
         check_python("GPU visibility", ROOT / "tests" / "visibility.py", cwd=work, env=env, timeout=binding_timeout)
         check_python("indirect visibility draws", samples / "visibility.py", "--validation", cwd=work, env=env,
                      timeout=binding_timeout)

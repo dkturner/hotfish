@@ -13,6 +13,7 @@
 struct SceneShaderOptions {
     bool gbuffer = false;
     std::optional<size_t> shadowBase;
+    std::optional<size_t> cameraDepth;
     bool environment = false;
     bool caster = false;
     std::span<const SensorChannel> sensors{};
