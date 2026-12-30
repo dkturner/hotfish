@@ -87,18 +87,25 @@ void facePair(uint i, uint j) {
 void queryDeformables(uvec4 trees) {
     for (uint f = 0; f < pc.counts.z && !overflow; ++f) {
         Bounds query = faceBounds(f);
-        if (trees.x == trees.y) {
-            for (uint j = f+1u; j < pc.counts.z && !overflow; ++j)
-                if (overlaps(query,faceBounds(j))) facePair(f,j);
-            continue;
-        }
-        for (uint i = trees.x; i < trees.y && !overflow;) {
-            uvec4 node = searchNode(i);
-            if (!overlaps(query,readBounds(i))) i = node.z;
-            else {
-                if (node.x != NONE && node.x > f) facePair(f,node.x);
-                ++i;
+        bool scan = trees.x == trees.y;
+        uint end = scan ? pc.counts.z : trees.y;
+        for (uint i = scan ? f+1u : trees.x; i < end && !overflow;) {
+            uint other = i;
+            if (scan) {
+                if (!overlaps(query,faceBounds(i))) {
+                    ++i;
+                    continue;
+                }
+            } else {
+                uvec4 node = searchNode(i);
+                if (!overlaps(query,readBounds(i))) {
+                    i = node.z;
+                    continue;
+                }
+                other = node.x;
             }
+            if (other != NONE && other > f) facePair(f,other);
+            ++i;
         }
     }
 }

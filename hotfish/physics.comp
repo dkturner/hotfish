@@ -468,22 +468,29 @@ bool sweepMotion(uint b, vec3 from, vec3 to, vec3 arm, vec3 turn, float radius,
                  out vec3 witness, out vec3 normal, out float time) {
     vec3 spin = angularStep(b);
     float alpha = length(turn), beta = length(spin);
-    if (beta == 0 && (alpha == 0 || dot(arm,arm) == 0))
-        return sweepRigid(b,from,to,radius,witness,normal,time);
-    vec3 offset = modelFloat(bodyBase(b)+3u).xyz;
-    vec4 q0 = state.values[bodyState(b)+1u];
-    vec3 d0 = rotate(q0,from-offset)-arm;
-    vec3 d1 = rotate(orientation(b),to-offset)-rotate(increment(turn),arm);
-    float bound = beta*beta*max(length(d0),length(d1)) + 2*beta*length(d1-d0)
-                + (alpha+beta)*(alpha+beta)*length(arm);
-    const float tolerance = .0001;
-    int count = int(clamp(ceil(sqrt(bound/(8*tolerance))),1,256));
+    // Linear motion uses the same segment test as a subdivided arc.
+    int count = 1;
+    vec3 offset, d0, d1;
+    vec4 q0;
+    if (beta != 0 || (alpha != 0 && dot(arm,arm) != 0)) {
+        offset = modelFloat(bodyBase(b)+3u).xyz;
+        q0 = state.values[bodyState(b)+1u];
+        d0 = rotate(q0,from-offset)-arm;
+        d1 = rotate(orientation(b),to-offset)-rotate(increment(turn),arm);
+        float bound = beta*beta*max(length(d0),length(d1)) + 2*beta*length(d1-d0)
+                    + (alpha+beta)*(alpha+beta)*length(arm);
+        const float tolerance = .0001;
+        count = int(clamp(ceil(sqrt(bound/(8*tolerance))),1,256));
+    }
     vec3 start = from;
     for (int k = 1; k <= count; ++k) {
-        float t = float(k)/count;
-        vec4 q = product(increment(t*spin),q0);
-        vec3 relative = mix(d0,d1,t)+rotate(increment(t*turn),arm);
-        vec3 end = k == count ? to : offset + rotate(conjugate(q),relative);
+        vec3 end = to;
+        if (k < count) {
+            float t = float(k)/count;
+            vec4 q = product(increment(t*spin),q0);
+            vec3 relative = mix(d0,d1,t)+rotate(increment(t*turn),arm);
+            end = offset + rotate(conjugate(q),relative);
+        }
         float fraction;
         if (sweepRigid(b,start,end,radius,witness,normal,fraction)) {
             time = (float(k-1)+fraction)/count;
@@ -778,11 +785,13 @@ void rigidPair(uint a, uint b) {
     // A swept sphere gives a single radius-aware witness. Prefer it to
     // many nearly coincident hits from individual probes on the other body.
     bool swap = (pc.steps.w & CONTINUOUS) != 0 && model.words[bodyBase(b)+7u].x == SPHERE;
-    uint source = swap ? b : a, target = swap ? a : b;
-    rigidProbes(source,target,start,witnesses,firstImpact);
-    if (model.words[bodyBase(source)+7u].x == SPHERE &&
-        (firstImpact < 1 || model.words[bodyBase(target)+7u].x == SPHERE)) return;
-    rigidProbes(target,source,start,witnesses,firstImpact);
+    for (uint side = 0; side < 2u; ++side) {
+        bool reverse = swap != (side == 1u);
+        uint source = reverse ? b : a, target = reverse ? a : b;
+        rigidProbes(source,target,start,witnesses,firstImpact);
+        if (model.words[bodyBase(source)+7u].x == SPHERE &&
+            (firstImpact < 1 || model.words[bodyBase(target)+7u].x == SPHERE)) break;
+    }
 }
 
 struct Bounds { vec3 lo, hi; };
@@ -880,48 +889,58 @@ void refitBounds(uvec4 trees) {
     }
 }
 
+// Keep one narrow-phase call site per traversal. Metal inlines the full
+// contact solver at each call, including both directions of a swept pair.
 void queryFaces(uint body, uvec4 trees, bool plane) {
-    if (trees.x == trees.y || (plane && (pc.steps.w & CONTINUOUS) != 0)) {
-        for (uint f = 0; f < pc.counts.z && !overflow; ++f)
-            softRigid(f,body);
-        return;
+    bool scan = trees.x == trees.y || (plane && (pc.steps.w & CONTINUOUS) != 0);
+    Bounds query;
+    vec3 point, normal;
+    float margin;
+    if (!scan) {
+        query = rigidBounds(body);
+        point = origin(body);
+        normal = rotate(orientation(body),vec3(0,0,1));
+        margin = shapeMargin(body);
     }
-    Bounds query = rigidBounds(body);
-    vec3 point = origin(body), normal = rotate(orientation(body),vec3(0,0,1));
-    float margin = shapeMargin(body);
-    for (uint i = trees.x; i < trees.y && !overflow;) {
-        uvec4 node = searchNode(i);
-        Bounds b = readBounds(i);
-        // An infinite plane culls using the corner furthest in its negative normal direction.
-        bool hit = plane ? overlapsPlane(b,point,normal,margin) : overlaps(b,query);
-        if (!hit) {
-            i = node.z;
-        } else {
-            if (node.x != NONE) softRigid(node.x,body);
-            ++i;
+    uint end = scan ? pc.counts.z : trees.y;
+    for (uint i = scan ? 0u : trees.x; i < end && !overflow;) {
+        uint face = i;
+        if (!scan) {
+            uvec4 node = searchNode(i);
+            Bounds b = readBounds(i);
+            if (!(plane ? overlapsPlane(b,point,normal,margin) : overlaps(b,query))) {
+                i = node.z;
+                continue;
+            }
+            face = node.x;
         }
+        if (face != NONE) softRigid(face,body);
+        ++i;
     }
 }
 
 void queryRigids(uint body, uvec4 trees, bool plane) {
-    if (trees.x == 0 || plane) {
-        for (uint other = body+1; other < pc.counts.y && !overflow; ++other)
-            rigidPair(body,other);
-        return;
-    }
-    Bounds query = rigidBounds(body);
-    for (uint i = 0; i < trees.x && !overflow;) {
-        uvec4 node = searchNode(i);
-        if (node.w <= body || !overlaps(query,readBounds(i))) {
-            i = node.z;
+    bool scan = trees.x == 0 || plane;
+    Bounds query;
+    if (!scan) query = rigidBounds(body);
+    // Visit the finite tree first, then the planes in their original order.
+    uint end = scan ? pc.counts.y : trees.x + trees.w;
+    for (uint i = scan ? body+1u : 0u; i < end && !overflow;) {
+        uint other;
+        if (scan) {
+            other = i;
+        } else if (i < trees.x) {
+            uvec4 node = searchNode(i);
+            if (node.w <= body || !overlaps(query,readBounds(i))) {
+                i = node.z;
+                continue;
+            }
+            other = node.x;
         } else {
-            if (node.x != NONE) rigidPair(body,node.x);
-            ++i;
+            other = model.words[trees.z+(i-trees.x)].x;
         }
-    }
-    for (uint i = 0; i < trees.w && !overflow; ++i) {
-        uint other = model.words[trees.z+i].x;
-        if (other > body) rigidPair(body,other);
+        if (other != NONE && other > body) rigidPair(body,other);
+        ++i;
     }
 }
 
