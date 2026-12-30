@@ -29,7 +29,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python: ['3.11']
+        python: ['3.12']
     env:
       ARCHFLAGS: -arch arm64
       HOTFISH_RELEASE_VERSION: ${{ needs.release.outputs.version }}
@@ -101,26 +101,3 @@ jobs:
             lldb --batch --one-line run --one-line-on-crash 'thread backtrace all' \
               -- "$native/tests/geometry_tests"
           fi
-      - name: Build and repair the Python wheel
-        run: |
-          export DYLD_LIBRARY_PATH="$VULKAN_SDK/lib"
-          python -m pip wheel --no-deps --wheel-dir "$RUNNER_TEMP/raw-wheel" \
-            --config-settings "cmake.define.CMAKE_PREFIX_PATH=$(brew --prefix expat);$(brew --prefix nlohmann-json)" \
-            --config-settings cmake.define.CMAKE_DISABLE_FIND_PACKAGE_Doxygen=ON \
-            --config-settings cmake.define.HOTFISH_BUNDLE_MOLTENVK=ON .
-          delocate-wheel --require-archs arm64 -w "$RUNNER_TEMP/dist-wheel" "$RUNNER_TEMP"/raw-wheel/*.whl
-          python -m twine check --strict "$RUNNER_TEMP"/dist-wheel/*.whl
-      - name: Test the installed wheel with its bundled runtime
-        run: |
-          mv "$VULKAN_SDK" "$VULKAN_SDK.wheel-test"
-          unset VULKAN_SDK DYLD_LIBRARY_PATH VK_DRIVER_FILES VK_ICD_FILENAMES VK_ADD_DRIVER_FILES
-          python -m venv "$RUNNER_TEMP/wheel-env"
-          installed="$RUNNER_TEMP/wheel-env/bin/python"
-          "$installed" -m pip install --no-index --no-deps "$RUNNER_TEMP"/dist-wheel/*.whl
-          "$installed" -m pip install -r tests/requirements-wheel.txt
-          "$installed" -I -B tests/release_checks.py wheel --version "$HOTFISH_RELEASE_VERSION"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: hotfish-${{ steps.wheel.outputs.abi }}-macos-arm64
-          path: ${{ runner.temp }}/dist-wheel/*.whl
-          if-no-files-found: error

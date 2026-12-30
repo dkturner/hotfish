@@ -3142,6 +3142,25 @@ void main() { output_data.values[gl_GlobalInvocationID.x] = data.value; }
             self.assertAlmostEqual(struct.unpack("=3f", velocity.buffer.get_data(velocity.offset, 12))[2],
                                    speed, delta=.001)
 
+    def test_rigid_tree_and_plane_contacts(self):
+        device = self._compute_device()
+        model = physics.Model(gravity=(0, 0, 0))
+        a = model.add_rigid(physics.Sphere(.5), mass=1, position=(0, 0, .49))
+        floor = model.add_static(physics.Plane())
+        b = model.add_rigid(physics.Sphere(.5), mass=1, position=(.99, 0, .49))
+        # Sixteen finite bodies enable the tree. The plane sits between the
+        # two spheres in body order, so both directions of the scan matter.
+        for i in range(14):
+            model.add_static(physics.Sphere(.5), position=(3 + 2*i, 0, 2))
+        for batch in (1, 2):
+            for broad in (True, False):
+                with self.subTest(batch=batch, broad_phase=broad):
+                    world = model.compile(device, physics.AVBD(broad_phase=broad),
+                                          batch_size=batch, contact_report=True)
+                    world.step(.001)
+                    pairs = [{c.body_a, c.body_b} for c in world.contact_report()]
+                    self.assertCountEqual(pairs, [{a, b}, {a, floor}, {b, floor}])
+
     def test_swept_momentum(self):
         device = self._compute_device()
         model = physics.Model(gravity=(0,0,0))
