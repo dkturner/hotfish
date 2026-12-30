@@ -24,6 +24,8 @@ public:
     SurfaceIndex(hotfish::ResourceGroup& resources, std::span<const glm::vec3> points, std::vector<Face> faces,
                  std::span<const Edge> segments, ContactLaw law);
     hotfish::tensor::Sequence contacts(const hotfish::tensor::TensorView& previous, float dt) const;
+    hotfish::tensor::Sequence bounds() const;
+    hotfish::tensor::TensorView squaredDistances() const { return {distances, {params.vertices}}; }
     hotfish::tensor::Sequence truncate(const hotfish::tensor::TensorView& trial) const;
     uint32_t mixedContacts(hotfish::Device& device, uint32_t split) const;
 

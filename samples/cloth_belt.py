@@ -30,7 +30,7 @@ HOLD, RELEASE = .32, 1.10
 
 def garment():
     """Two quadratic panels sharing controls along the shoulders, with a free neckline."""
-    points, faces, panels, ids = [], [], [], []
+    points, panels, ids = [], [], []
     width, length = 16, 23
     flat = geom.BSplineSurface.rectangle(1, 1, spans=(width-1, length-1), degree=2)
     for back in (False, True):
@@ -57,15 +57,89 @@ def garment():
                 else:
                     ids.append(len(points))
                     points.append((CENTER[0]+x, CENTER[1]+(depth if back else -depth), z))
-                if i and j:
-                    a, b, c, d = ids[-width-3], ids[-width-2], ids[-1], ids[-2]
-                    faces.extend(((a, b, c), (a, c, d)))
         panels.append(geom.BSplineSurface([points[k] for k in ids[start:]],
                                           flat.knots_u, flat.knots_v, flat.degree))
-    return points, faces, panels, ids
+    return points, panels, ids
 
 
-def sample_panels(device, panels, controls):
+class ContactGrid:
+    """Map shared controls to collision samples and return loads by the transpose."""
+
+    def __init__(self, device, panels, mapping, resolution=(25, 33)):
+        w, h = resolution
+        self.points, self.faces, self.bases = [], [], []
+        grid = []
+        for side, panel in enumerate(panels):
+            samples = []
+            for j in range(h+1):
+                for i in range(w+1):
+                    uv = (i/w, j/h)
+                    point = panel.evaluate(*uv)
+                    # The clamped shoulder edges coincide only outside the neck.
+                    front = h*(w+1)+i
+                    if side and j == 0 and dist(point, self.points[front]) < 1e-6:
+                        grid.append(front)
+                    else:
+                        grid.append(len(self.points))
+                        self.points.append(point)
+                        samples.append(uv)
+                    if i and j:
+                        a, b, c, d = grid[-w-3], grid[-w-2], grid[-1], grid[-2]
+                        self.faces.extend(((a, b, c), (a, c, d)))
+            self.bases.append(panel.basis(samples))
+
+        # Lump the rest area of each triangle onto its three vertices. Density
+        # cancels in the mass-weighted transfer of displacements and impulses.
+        areas = [0.]*len(self.points)
+        for face in self.faces:
+            a, b, c = (self.points[i] for i in face)
+            u = [x-y for x, y in zip(b, a)]
+            v = [x-y for x, y in zip(c, a)]
+            share = sum((u[i]*v[j]-u[j]*v[i])**2 for i, j in ((1, 2), (2, 0), (0, 1)))**.5/6
+            for i in face:
+                areas[i] += share
+        self.mapping = upload(device, (len(mapping),), mapping, "I")
+        self.count = max(mapping)+1
+        split = self.bases[0].count
+        self.rows = [upload(device, (len(r),), r, "I") for r in (range(split), range(split, len(areas)))]
+        self.areas = upload(device, (len(areas), 1), areas)
+        # Collect the nonzero support of each sample for local motion bounds.
+        controls, samples = [], []
+        control_areas = [0.]*self.count
+        offset = 0
+        for side, b in enumerate(self.bases):
+            for j, (i, weight) in enumerate(zip(b.indices, b.weights)):
+                if weight > 0:
+                    control = mapping[side*b.size+i]
+                    sample = offset+j//b.width
+                    controls.append(control)
+                    samples.append(sample)
+                    control_areas[control] += weight*areas[sample]
+            offset += b.count
+        if min(control_areas) <= 0:
+            raise ValueError("contact grid must cover every control")
+        self.control_areas = upload(device, (self.count, 1), control_areas)
+        self.controls = upload(device, (len(controls),), controls, "I")
+        self.samples = upload(device, (len(samples),), samples, "I")
+
+    def bounds(self, g, dist2):
+        # Nonnegative basis weights sum to one. Bounding each contributing
+        # control by the sample's radius therefore also bounds that sample.
+        return tensor.scatter_min(g.input(self.controls), dist2[g.input(self.samples)], self.count)
+
+    def sample(self, g, controls):
+        panels = controls[g.input(self.mapping)].reshape(2, -1, 3)
+        return tensor.concat([b.apply(panels[i]) for i, b in enumerate(self.bases)])
+
+    def transpose(self, g, values):
+        rows = [b.transpose_apply(values[g.input(r)]) for b, r in zip(self.bases, self.rows)]
+        return tensor.scatter_sum(g.input(self.mapping), tensor.concat(rows), self.count)
+
+    def correction(self, g, change):
+        return self.transpose(g, change*g.input(self.areas))/g.input(self.control_areas)
+
+
+def sample_panels(device, panels, controls, mapping):
     """Sample positions and analytic normals independently of the contact grid."""
     w, h = 45, 72
     samples = [(i/w, j/h) for j in range(h+1) for i in range(w+1)]
@@ -79,7 +153,7 @@ def sample_panels(device, panels, controls):
                 faces.extend(((a, a+1, a+w+2), (a, a+w+2, a+w+1)))
     positions, normals = (tensor.Tensor(device, (len(uv), 3)) for _ in range(2))
     graph = tensor.StreamGraph(device)
-    x = graph.input(controls)
+    x = graph.input(controls)[graph.input(mapping)].reshape(2, -1, 3)
 
     def sample(op):
         return tensor.materialize(tensor.concat([op.apply(x[side]) for side in range(2)]))
@@ -136,18 +210,21 @@ def belt():
 
 class Outfit:
     def __init__(self, device):
-        cloth, self.faces, panels, mapping = garment()
+        cloth, panels, mapping = garment()
+        grid = ContactGrid(device, panels, mapping)
+        self.faces = grid.faces
+        k = len(cloth)
         rope, tight, waist = belt()
         self.waist = waist
-        points = cloth + rope
-        nc, nr, n = len(cloth), len(rope), len(points)
+        points = grid.points + rope
+        nc, nr, n = len(grid.points), len(rope), len(points)
         self.nc = nc
         shape = (n, 3)
         self.segments = [(i, i+1) for i in range(nc, n-1)]
-        start = upload(device, shape, chain.from_iterable(points))
+        start = upload(device, (nr, 3), chain.from_iterable(rope))
         self.positions = upload(device, shape, chain.from_iterable(points))
         self.velocity = upload(device, shape, [0.]*(3*n))
-        current, trial, projected = (tensor.Tensor(device, shape) for _ in range(3))
+        current, projected = (tensor.Tensor(device, shape) for _ in range(2))
         self.projected = projected
         self.current = current
         self.clock = upload(device, (1,), [0.])
@@ -156,15 +233,17 @@ class Outfit:
         self.index = index
         self.rods = physics.Rods(device, tight, stretch=85., bend=.00015, density=.035)
         self.rods.set_pose(rope)
-        self.controls = tensor.Tensor(device, (2, len(mapping)//2, 3))
-        panel_ids = upload(device, (len(mapping),), mapping, "I")
+        panel_ids = grid.mapping
+        self.control_x = upload(device, (k, 3), chain.from_iterable(cloth))
+        control_v = upload(device, (k, 3), [0.]*(3*k))
+        accepted = tensor.Tensor(device, (k, 3))
         cloth_ids = upload(device, (nc,), range(nc), "I")
         rope_ids = upload(device, (nr,), range(nc, n), "I")
         model = physics.Model()
         material = physics.FabricMaterial(area_density=.32, warp_stiffness=600, weft_stiffness=850,
                                           shear_stiffness=105, bending_stiffness=.00045, damping=.003)
         # A soft attachment on the shoulder line keeps the collar centred.
-        # Fade it to zero at the sleeves and leave the neckline loose.
+        # Keep a light hold at the sleeve tips so the seam cannot roll behind the arm.
         anchors, weights = [], []
         for side, panel in enumerate(panels):
             body = model.add_shell(panel, material)
@@ -173,26 +252,25 @@ class Outfit:
             for x, y, z in (panel.control_points[:w] if side else panel.control_points[-w:]):
                 u = abs(x-CENTER[0])/.30
                 anchors.append((x, y, z-.047))
-                weights.append(.55*max(0., 1-abs(u-.5)/.5))
+                weights.append(.55*max(.18*u, 1-abs(u-.5)/.5))
         rest = upload(device, (len(anchors), 3), chain.from_iterable(anchors))
         pins = upload(device, (len(weights),), weights)
-        multiplicity = [0.]*nc
+        multiplicity = [0.]*k
         for i in mapping:
             multiplicity[i] += 1
-        counts = upload(device, (nc, 1), multiplicity)
-        target = tensor.Tensor(device, (nc, 3))
+        counts = upload(device, (k, 1), multiplicity)
+        target = tensor.Tensor(device, (k, 3))
         rope_target = tensor.Tensor(device, (nr, 3))
         rope_blocks = tensor.Tensor(device, (nr, 3, 3))
         rope_step = self.rods.position_sweep(rope_target, DT, blocks=rope_blocks)
         rotate = self.rods.orientation_sweep()
         basis = upload(device, (3, 3), [1, 0, 0, 0, 1, 0, 0, 0, 1])
-        controls = [(0., 0., 0.)]*nc + [(.025, .025, .08) if w else (0., 0., 0.) for w in waist]
-        controls[nc] = controls[-1] = (.35, .35, .35)
-        grip = upload(device, shape, chain.from_iterable(controls))
-        strand = upload(device, (n, 1), [0.]*nc + [1.]*nr)
-        offsets = [(0., 0., 0.)]*nc + [tuple(y-x for x, y in zip(a, b)) for a, b in zip(rope, tight)]
-        offsets[nc], offsets[-1] = (-.100, .055, .227), (.120, .066, .27)
-        pull = upload(device, shape, chain.from_iterable(offsets))
+        controls = [(.025, .025, .08) if w else (0., 0., 0.) for w in waist]
+        controls[0] = controls[-1] = (.35, .35, .35)
+        grip = upload(device, (nr, 3), chain.from_iterable(controls))
+        offsets = [tuple(y-x for x, y in zip(a, b)) for a, b in zip(rope, tight)]
+        offsets[0], offsets[-1] = (-.100, .055, .227), (.120, .066, .27)
+        pull = upload(device, (nr, 3), chain.from_iterable(offsets))
 
         graph = tensor.StreamGraph(device)
         x, v = graph.input(self.positions), graph.input(self.velocity)
@@ -204,11 +282,13 @@ class Outfit:
         targets = graph.input(rest) + shift
         # Average the two shell predictions at each shared shoulder control.
         ids = graph.input(panel_ids)
-        state = (x[ids][:, None, :], .955*v[ids][:, None, :])
+        old = graph.input(self.control_x)
+        state = (old[ids][:, None, :], .955*graph.input(control_v)[ids][:, None, :])
         predicted = model.fabric_step(state, DT, weights=graph.input(pins), targets=targets).deformable_position[:, 0, :]
-        graph.output(tensor.scatter_sum(ids, predicted, nc)/graph.input(counts), target)
+        graph.output(tensor.scatter_sum(ids, predicted, k)/graph.input(counts), target)
         rows = graph.input(rope_ids)
         goal = x[rows] + DT*(.985*v[rows] - 9.81*DT*graph.input(basis)[2])
+        graph.output(old, accepted)
         graph.output(x, current)
         graph.output(goal, rope_target)
         graph.output(graph.input(self.clock)+DT, self.clock)
@@ -219,19 +299,28 @@ class Outfit:
             time = g.input(self.clock)
             u = tensor.maximum(0., tensor.minimum(1., (time-HOLD)/(RELEASE-HOLD)))
             support = tensor.maximum(0., 1.-3*u)
-            mask = (time < RELEASE)*tensor.maximum(support*g.input(strand), g.input(grip))
+            mask = (time < RELEASE)*tensor.maximum(support, g.input(grip))
             handle = g.input(start) + (u*u*(3-2*u))*g.input(pull)
             return proposed + mask*(handle-proposed)
 
-        graph.output(hold(graph, tensor.concat([graph.input(target), goal])), trial)
-        graph.stage(index.truncate(trial))
+        def move(g, candidate, strand_goal):
+            dist2 = g.input(index.squared_distances)
+            q = g.input(accepted)
+            g.output(physics.bound_displacement(q, candidate, grid.bounds(g, dist2)), accepted)
+            rows = g.input(rope_ids)
+            strand = physics.bound_displacement(g.input(current)[rows], strand_goal, dist2[rows])
+            g.output(tensor.concat([grid.sample(g, q), strand]), current)
+
+        graph.stage(index.bounds())
+        move(graph, graph.input(target), hold(graph, graph.input(rope_target)))
         with graph.repeat(3) as step:
             step.stage(index.contacts(self.positions, DT, physics.NormalBarrier(1800), physics.Coulomb(.98, .006)))
             # Solve the shared contact blocks against the elastic prediction.
-            rows = step.input(cloth_ids)
-            p = step.input(current)[rows]
+            p = step.input(accepted)
             inertia = physics.inertia_block(p, step.input(target))
-            contact = physics.VertexBlock.unpack(step.input(index.blocks)[rows]/CLOTH_MASS)
+            # Lump the contact Hessian by row sums, using the same basis as the force.
+            blocks = grid.transpose(step, step.input(index.blocks)[step.input(cloth_ids)])
+            contact = physics.VertexBlock.unpack(blocks/CLOTH_MASS)
             # Relax the simultaneous contact updates and limit each to 1.5 mm.
             delta = (inertia+contact).solve()
             response = p + .5*delta/tensor.maximum(1., tensor.norm(delta, axis=1)/.003)[:, None]
@@ -239,35 +328,44 @@ class Outfit:
             step.output(step.input(current)[rows], self.rods.positions)
             step.output(step.input(index.blocks)[rows], rope_blocks)
             step.stage(rope_step)
-            joined = tensor.concat([response, step.input(self.rods.positions)])
-            step.output(hold(step, joined), trial)
-            step.stage(index.truncate(trial))
+            move(step, response, hold(step, step.input(self.rods.positions)))
             step.output(step.input(current)[step.input(rope_ids)], self.rods.positions)
             step.stage(rotate)
         graph.output(x, projected)
         self.solve = graph.compile()
 
-        # Apply the moving character correction through the same combined DAT
-        # limiter, preserving the accepted part of the friction impulse.
+        # Return only the character's correction and friction impulse to the
+        # controls. Transferring absolute positions would smooth out the folds.
         graph = tensor.StreamGraph(device)
-        graph.stage(index.truncate(projected))
-        old = graph.input(self.positions)
-        before = graph.input(index.reference)
-        after = graph.input(current)
-        delta = graph.input(projected) - before
-        reached = 1 - tensor.norm(after-graph.input(projected), axis=1) / tensor.maximum(tensor.norm(delta, axis=1), 1e-7)
-        velocity = (before-old)/DT
-        corrected = velocity + tensor.maximum(0., reached)[:, None]*(graph.input(self.velocity)-velocity)
+        graph.stage(index.bounds())
+        rows, rope_rows = graph.input(cloth_ids), graph.input(rope_ids)
+        body, before = graph.input(projected), graph.input(index.reference)
+        speed = (before-graph.input(self.positions))/DT
+        impulse = graph.input(self.velocity)-speed
+        q = graph.input(accepted)
+        old_q = graph.snapshot(q)
+        change = graph.snapshot(grid.correction(graph, (body-before)[rows]))
+        move(graph, old_q+change, body[rope_rows])
+
+        def reached(actual, requested):
+            error = tensor.norm(actual-requested, axis=1)
+            return tensor.maximum(0., 1-error/tensor.maximum(tensor.norm(requested, axis=1), 1e-7))[:, None]
+
+        cloth_v = (old_q-graph.input(self.control_x))/DT
+        cloth_v = cloth_v + reached(q-old_q, change)*grid.correction(graph, impulse[rows])
         # Limit the speed fed back into the fabric after abrupt contact corrections.
-        cloth_v = corrected[graph.input(cloth_ids)]
         cloth_v = cloth_v / tensor.maximum(1., tensor.norm(cloth_v, axis=1)/2.)[:, None]
-        graph.output(tensor.concat([cloth_v, corrected[graph.input(rope_ids)]]), self.velocity)
-        graph.output(after, self.positions)
-        graph.output(after[graph.input(panel_ids)].reshape(2, -1, 3), self.controls)
-        graph.output(after[graph.input(rope_ids)], self.rods.positions)
+        graph.output(cloth_v, control_v)
+        rope_fraction = reached((graph.input(current)-before)[rope_rows], (body-before)[rope_rows])
+        rope_v = speed[rope_rows] + rope_fraction*impulse[rope_rows]
+        graph.output(tensor.concat([grid.sample(graph, graph.input(control_v)), rope_v]), self.velocity)
+        graph.output(q, self.control_x)
+        graph.output(graph.input(current), self.positions)
+        graph.output(graph.input(current)[rope_rows], self.rods.positions)
         self.finish = graph.compile()
 
-        self.uv, self.triangles, self.cloth, self.normals, self.shade = sample_panels(device, panels, self.controls)
+        self.uv, self.triangles, self.cloth, self.normals, self.shade = sample_panels(
+            device, panels, self.control_x, panel_ids)
 
     def attach(self, device, fields):
         collection = physics.SDFCollection(device, fields, MAX_STEPS, region=((-1., -1., .2), (1., 1., 2.)))

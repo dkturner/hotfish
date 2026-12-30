@@ -325,6 +325,47 @@ class Splines(unittest.TestCase):
         actual, = evaluate([], [step.deformable_position], [])
         np.testing.assert_allclose(actual, expected, atol=1e-5)
 
+    def test_poncho_contact(self):
+        from unittest.mock import patch
+        samples = str(Path(__file__).resolve().parents[1] / "samples")
+        with patch.object(sys, "path", [samples, *sys.path]):
+            from cloth_belt import ContactGrid, garment
+
+        rest, panels, mapping = garment()
+        grid = ContactGrid(device, panels, mapping)
+        # Six samples per shoulder are shared. The neck remains open.
+        n = len(grid.points)
+        self.assertEqual(n, 2*26*34-12)
+        self.assertEqual(len(grid.faces), 4*25*33)
+        self.assertEqual(set(np.ravel(grid.faces)), set(range(n)))
+
+        # A load on the welded edge must reach both panels through the same
+        # controls. A motion limit there must leave distant controls free.
+        edge = 33*26+2
+        forces = np.zeros((n, 3), np.float32)
+        forces[edge] = (1., -2., .3)
+        forces[-32] = (.5, .25, 1.)
+        dist2 = np.ones(n, np.float32)
+        dist2[edge] = 0.
+        shift = np.broadcast_to([.2, -.5, .3], (n, 3))
+        x, f, d, delta = map(upload, (rest, forces, dist2, shift))
+        graph = tensor.StreamGraph(device)
+        outputs = [grid.sample(graph, graph.input(x)), grid.transpose(graph, graph.input(f)),
+                   grid.bounds(graph, graph.input(d)), grid.correction(graph, graph.input(delta))]
+        buffers = [tensor.Tensor(device, expr.shape, host_visible=True) for expr in outputs]
+        for expr, buf in zip(outputs, buffers):
+            graph.output(expr, buf)
+        graph.compile().run(device)
+        points, loads, limits, correction = [read(buf.view) for buf in buffers]
+        np.testing.assert_allclose(points, grid.points, atol=1e-6)
+        np.testing.assert_allclose(loads.sum(0), forces.sum(0), atol=1e-6)
+        self.assertAlmostEqual(float(np.vdot(points, forces)), float(np.vdot(rest, loads)), delta=1e-5)
+        np.testing.assert_allclose(correction, np.broadcast_to(shift[0], correction.shape), atol=1e-6)
+        shared = set(mapping[:len(mapping)//2]) & set(mapping[len(mapping)//2:])
+        limited = set(np.flatnonzero(limits == 0))
+        self.assertTrue(limited and limited <= shared)
+        self.assertEqual(limited, set(np.flatnonzero(loads[:, 1] < 0)))
+
     def test_contact(self):
         m = physics.Model()
         m.add_static(physics.Plane(), position=(0, 0, -.01))

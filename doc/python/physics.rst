@@ -1511,36 +1511,45 @@ Their inner edges form the neck opening. Weighted pins follow the walk,
 with the strongest attachment at the sides of the collar and a gradual
 falloff towards the sleeves. The hem hangs freely.
 
-The sample gathers the controls for each panel, calls `Model.fabric_step`
-and averages the two predictions at shared controls. It uses the
-triangulated control grid for contact. For rendering, it evaluates the
-spline basis on a finer grid and computes normals from the two surface
-derivatives. Changing the render resolution leaves the simulation unchanged.
+The sample calls `Model.fabric_step` and averages the two predictions at
+shared controls. For contact it evaluates each spline on a grid of 25 by
+33 intervals and triangulates the resulting points. Both panels use the
+same collision vertices along the stitched portions of the shoulders.
+A separate, finer sampling of the same controls supplies render positions
+and analytic normals. Changing render resolution leaves contact unchanged.
 
-Combine the distinct controls and rope vertices in one position tensor.
-Offset the rod indices by the number of distinct controls. The same index
+Combine the collision samples and rope vertices in one position tensor.
+Offset the rod indices by the number of distinct samples. The same index
 handles cloth self-contact, strand self-contact and contact between them.
 
 .. code-block:: python
 
-   offset = len(cloth_points)
+   offset = len(grid.points)
    segments = [(offset+a, offset+b) for a, b in rods.edges]
-   surface = physics.Surface(device, cloth_points + rope_points, faces, segments=segments)
+   surface = physics.Surface(device, grid.points + rope_points, grid.faces, segments=segments)
    index = surface.index(current, radius=.0165, query_radius=.046)
    graph.stage(index.contacts(previous, dt, physics.NormalBarrier(1800),
                               physics.Coulomb(.98, .006)))
 
-The two solvers read their respective rows of `index.blocks`. The contact
-forces are equal and opposite. The blocks include the squared time step.
-Divide the cloth rows by the effective contact mass and unpack them with
-`VertexBlock.unpack`. Add an `inertia_block` targeting the spline prediction
-and solve for a correction. Pass the rod rows directly to `position_sweep`.
-Concatenate the trial positions and
-apply `index.truncate(trial)` once to the combined motion. The contact
-radius is shared by all pairs. Passing the same `segments` to
-`SurfaceProjection` includes samples along the rope in the character's
-distance field queries. The character follows the prescribed animation
-and receives no reaction.
+The cloth rows of `index.blocks` contain forces and local stiffness blocks
+scaled by the squared time step. The transpose of the spline basis returns
+sample forces to the controls. The same weights distribute stiffness by
+summing the rows of the coupled matrix into diagonal blocks. Divide by
+the effective contact mass, unpack with `VertexBlock.unpack` and add an
+`inertia_block` targeting the spline prediction. The rod solver consumes
+its own rows directly in `position_sweep`.
+
+The sample uses isotropic motion bounds. Each control takes the tightest
+bound of all samples it influences. Since the spline weights are nonnegative
+and sum to one, the updated samples stay within their own bounds. The
+sample recomputes collision positions after every control update.
+
+`SurfaceProjection` queries the moving character at the cloth triangles
+and rope segments. Transfer the cloth displacement and velocity change
+back with the transpose basis, weighting by the rest area at each sample
+and dividing by the accumulated area at each control. Transferring just
+these changes preserves folds in regions without contact. The character
+follows the prescribed animation and receives no reaction.
 
 Differentiating rod and cloth sweeps
 ------------------------------------

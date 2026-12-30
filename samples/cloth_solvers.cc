@@ -214,6 +214,12 @@ tensor::Sequence SurfaceIndex::contacts(const tensor::TensorView& previous, floa
     return query(*proximity, p, blocks.region(), previous.region());
 }
 
+tensor::Sequence SurfaceIndex::bounds() const {
+    auto p = params;
+    p.mode = 1;  // All motion bounds, without contact forces.
+    return query(*proximity, p, blocks.region(), topology);
+}
+
 tensor::Sequence SurfaceIndex::truncate(const tensor::TensorView& trial) const {
     auto p = params;
     p.mode = 5;  // Planar Divide and Truncate
