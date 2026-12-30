@@ -41,6 +41,11 @@ can set `Subpass::profileLabel`. Markers time intervals on one queue.
 Overlapping stages, waits and barriers affect attribution. The last marker
 precedes host-read barriers and presentation.
 
+With active shadow maps, `shadow bounds` labels the initialization and each
+reduction over dynamic vertex positions. Static meshes and meshes with
+explicit bounds skip those reductions. Each active light has a `shadow fit`
+dispatch followed by its numbered depth pass, such as `shadow 0`.
+
 Reading a completed profile or retiring the submission saves the results
 and releases the pool. Tick differences use the queue family's valid-bit
 mask and the physical device's timestamp period. Each interval must be

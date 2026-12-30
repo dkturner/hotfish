@@ -430,6 +430,7 @@ public:
     VkPipeline pipeline = VK_NULL_HANDLE;
     uint32_t bindingCount = 0;
     uint32_t pushConstantBytes = 0;
+    std::string_view profileLabel = "compute";
 
 protected:
     void dispose(bool disposing) override;

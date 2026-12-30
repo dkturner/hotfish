@@ -14,6 +14,7 @@ struct SceneShaderOptions {
     bool gbuffer = false;
     std::optional<size_t> shadowBase;
     bool environment = false;
+    bool caster = false;
 };
 hotfish::Shader _compileSceneShader(std::string_view source, const IVulkanDevice& device,
                                    size_t textureCount, hotfish::ShaderType stage, SceneShaderOptions = {});
@@ -90,6 +91,7 @@ struct RenderGraphBuildData {
     std::unordered_map<const Material*, std::pair<MaterialSlot, const Technique*>> materialSlots;
     std::vector<MeshBuffers<build_buffer_id>> meshes;
     std::unordered_map<MeshKey, int32_t, MeshKeyHash> meshSlots;
+    std::unordered_map<const Mesh*, std::array<glm::vec3, 2>> meshBoundsOverrides;
     std::vector<ImageDataRef> images;
     std::unordered_map<Technique*, DynamicGLSLStructArray> mas;
     std::vector<Buffer> buffers;

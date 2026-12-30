@@ -178,9 +178,12 @@ validation results and hardware, and identify paths still awaiting tests.
   [pixel tests](tests/postprocessing.py) and HDR studio passed Vulkan validation
   on Linux with Mesa llvmpipe and an RTX 4090. Windows and macOS remain open.
   Camera reprojection does not include independent object motion.
-- [ ] **Shadows.** Add configurable sampled depth maps, bias and filtering,
-  masked casters and conservative bounds shared with culling. Move skinned
-  and tensor-driven cloth outside its rest bounds without CPU readback.
+- [x] **Shadows.** Directional and spot lights use sampled D32 maps with
+  configurable resolution, bias and PCF. Static and explicit bounds also
+  drive spot caster culling. The [moving cutout test](samples/shadows.py)
+  moves a skinned caster and tensor-driven cloth beyond their rest bounds
+  without reading back vertices. Both lighting paths passed Vulkan validation
+  on Linux with Mesa llvmpipe and an RTX 4090. Windows and macOS remain open.
 - [ ] **Direct draws.** Add indexed instancing, instance-rate inputs,
   indirect draws and supported GPU draw counts. Track compute writes to
   arguments and instance data. Exercise zero and multiple instances.

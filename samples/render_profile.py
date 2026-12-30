@@ -74,7 +74,7 @@ class Fixture:
     def check(self, deferred):
         report = self.submit().profile()
         if report.gpu_milliseconds is not None:
-            expected = ["compute", "shadow 0"]
+            expected = ["compute", "shadow bounds", "shadow bounds", "shadow fit", "shadow 0"]
             expected += ["gbuffer", "deferred lighting"] if deferred else ["forward"]
             expected += ["transparency", "image copy"]
             labels = [part.label for part in report.passes]

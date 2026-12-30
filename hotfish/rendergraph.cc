@@ -222,7 +222,7 @@ void RenderResources::updateLights(DrawContext& frame) {
     std::ranges::transform(lights, packedLights.begin(), &LightInstance::pack);
     for (size_t i = 0; i < shadowMaps.size(); ++i) {
         const auto light = shadowMaps[i].light;
-        if (lights[light].data->castsShadows)
+        if (lights[light].data->castsShadows && packedLights[light].intensity > 0)
             packedLights[light].shadowIndex = uint32_t(*shadowBase + i);
     }
     frame.setPerFrameData(baseDescriptorSet, lightsBinding, reinterpret_cast<const char*>(packedLights.data()),
@@ -230,29 +230,34 @@ void RenderResources::updateLights(DrawContext& frame) {
     recorded = timestamp;
 }
 
-DescriptorSet* RenderResources::createShadowMatrices() {
-    auto descriptors = rg->addDescriptorSet();
-    descriptors->addPerFrameData(shadowMaps.size() * sizeof(glm::mat4),
-                                BufferUsageFlag::Storage | BufferUsageFlag::Shared);
-    return descriptors->create();
+void RenderResources::setShadowSettings(ShadowSettings settings) {
+    if (!settings.resolution || !std::isfinite(settings.depthBias) || settings.depthBias < 0 ||
+        !std::isfinite(settings.slopeBias) || settings.slopeBias < 0 || settings.filterRadius > 4)
+        throw std::invalid_argument("expected positive shadow resolution, finite nonnegative bias and PCF radius 0 to 4");
+    if (shadowBase && settings.resolution != shadowSettings.resolution)
+        throw std::logic_error("changing shadow resolution requires a new render graph");
+    shadowSettings = settings;
+    uniforms.depthBias = settings.depthBias;
+    uniforms.slopeBias = settings.slopeBias;
+    uniforms.filterRadius = int(settings.filterRadius);
+    uniforms.shadowSize = float(settings.resolution);
 }
 
 void RenderResources::beginShadows(IDrawContext& frame) {
     if (frame.currentPass != outputPass.renderPass)
         frame.renderPass(outputPass.renderPass);
-    if (!shadowBatch.expired())
-        return;
-    if (shadowFrame != frame.timestamp()) {
-        shadowFrame = frame.timestamp();
-        shadowPassCount = 0;
-    }
-    if (shadowPassCount == shadowMatrixSets.size())
-        shadowMatrixSets.push_back(createShadowMatrices());
+    if (!shadowBatch.expired()) return;
     auto batch = std::make_shared<ShadowBatch>();
-    batch->matrices = shadowMatrixSets[shadowPassCount++];
-    frame.retain(static_cast<IDescriptorSet&>(*batch->matrices));
+    frame.retain(static_cast<IDescriptorSet&>(*shadowMatrices));
+    if (casterInputs) {
+        frame.retain(static_cast<IDescriptorSet&>(*casterInputs));
+        frame.setUniform(casterInputs, 0, uniforms);
+    }
     for (const auto& map : shadowMaps)
         frame.retain(static_cast<IVulkanPipeline&>(*map.pipeline));
+    for (const auto& technique : techniques)
+        for (auto* pipeline : technique.maskedCasters)
+            frame.retain(static_cast<IVulkanPipeline&>(*pipeline));
     shadowBatch = batch;
     frame.beforePass([resources = shared_from_this(), batch = std::move(batch)](DrawContext& frame) {
         resources->recordShadows(frame, *batch);
@@ -261,75 +266,123 @@ void RenderResources::beginShadows(IDrawContext& frame) {
 
 namespace {
 
-std::array<glm::vec3, 8> boundsCorners(const std::array<glm::vec3, 2>& bounds) {
-    std::array<glm::vec3, 8> corners;
-    for (unsigned i = 0; i < corners.size(); ++i)
-        corners[i] = {bounds[i & 1][0], bounds[(i >> 1) & 1][1], bounds[(i >> 2) & 1][2]};
-    return corners;
+using Bounds = std::array<glm::vec3, 2>;
+
+// Conservative under nonuniform scale, reflection and shear. The same box
+// drives both the map fit and rejection of casters outside a spotlight.
+Bounds transformBounds(const Bounds& local, const glm::mat4& model) {
+    const auto center = glm::vec3(model * glm::vec4(.5f*(local[0]+local[1]), 1));
+    const auto extent = .5f*(local[1]-local[0]);
+    const glm::vec3 radius = glm::abs(glm::vec3(model[0]))*extent.x +
+                             glm::abs(glm::vec3(model[1]))*extent.y +
+                             glm::abs(glm::vec3(model[2]))*extent.z;
+    return {center-radius, center+radius};
 }
 
-glm::mat4 shadowProjection(const LightData& light, const std::array<glm::vec3, 2>& world) {
-    const bool directional = (light.type_flags & 3u) == uint32_t(LightType::directional);
-    const glm::vec3 direction = directional ? light.pv : light.dv;
-    const glm::vec3 up = std::abs(direction.z) < 0.9f ? glm::vec3(0, 0, 1) : glm::vec3(0, 1, 0);
-    const auto center = (world[0] + world[1]) * 0.5f;
-    const auto span = std::max(0.1f, glm::length(world[1] - world[0]));
-    const glm::vec3 eye = directional ? center - direction * span : light.pv;
-    const auto view = glm::lookAtRH(eye, eye + direction, up);
-    glm::vec3 low(std::numeric_limits<float>::infinity()), high(-std::numeric_limits<float>::infinity());
-    for (const auto& corner : boundsCorners(world)) {
-        const auto point = glm::vec3(view * glm::vec4(corner, 1));
-        low = glm::min(low, point);
-        high = glm::max(high, point);
-    }
-    const auto pad = glm::max((high - low) * 0.05f, glm::vec3(0.01f));
-    if (directional)
-        return glm::orthoRH_ZO(low.x - pad.x, high.x + pad.x, low.y - pad.y, high.y + pad.y,
-                               -high.z - pad.z, -low.z + pad.z) * view;
-    const float farPlane = std::max(0.02f, -low.z + pad.z);
-    const float cutoff = light.range > 0 ? std::max(0.02f, std::min(light.range, farPlane)) : farPlane;
-    return glm::perspectiveRH_ZO(std::min(3.13f, 2.0f * std::acos(light.cosOuter)),
-                                  1.0f, 0.01f, cutoff) * view;
+bool outsideSpot(const Bounds& world, const RenderResources::FitPush& fit) {
+    const auto box = transformBounds(world, fit.view);
+    const float farthest = -box[0].z;
+    const float halfWidth = farthest*fit.cone;
+    return farthest < .01f || (fit.range > 0 && -box[1].z > fit.range) ||
+           box[0].x > halfWidth || box[1].x < -halfWidth || box[0].y > halfWidth || box[1].y < -halfWidth;
 }
+
+BufferRegion whole(Buffer* buffer) { return {buffer, 0, buffer->size()}; }
 
 } // namespace
 
 void RenderResources::recordShadows(DrawContext& frame, const ShadowBatch& batch) {
+    if (std::ranges::none_of(shadowMaps, [&](const ShadowMap& map) {
+            return packedLights[map.light].shadowIndex != ~0u;
+        })) return;
+    const auto slot = frame.frameSlot();
     const auto infinity = std::numeric_limits<float>::infinity();
-    std::array world{glm::vec3(infinity), glm::vec3(-infinity)};
-    for (const auto& item : batch.draws) {
-        const auto& bounds = meshes[item.mesh].bounds;
-        if (!bounds)
-            continue;
-        for (const auto& corner : boundsCorners(*bounds)) {
-            const auto point = glm::vec3(item.model * glm::vec4(corner, 1));
-            world[0] = glm::min(world[0], point);
-            world[1] = glm::max(world[1], point);
+    Bounds world{glm::vec3(infinity), glm::vec3(-infinity)};
+    std::vector<std::optional<Bounds>> boxes(batch.draws.size());
+    bool dynamic = false;
+    auto reduce = [&](BufferRegion vertices, const BoundsPush& push) {
+        const std::array bindings{
+            ComputeBinding{vertices, ComputeAccess::read},
+            ComputeBinding{whole(shadowBounds), push.count ? ComputeAccess::readWrite : ComputeAccess::write}};
+        frame.dispatch({reduceBounds, bindings, std::as_bytes(std::span(&push, 1)),
+                        {std::clamp((push.count+127)/128, 1u, 1024u), 1, 1}});
+    };
+    for (size_t index = 0; index < batch.draws.size(); ++index) {
+        const auto& item = batch.draws[index];
+        const auto& mesh = meshes[item.mesh];
+        if (mesh.dynamicBounds) {
+            if (!dynamic) {
+                // Zero vertices initializes the ordered min/max accumulator.
+                reduce(whole(shadowTransforms), {});
+                dynamic = true;
+            }
+            auto vertices = region(mesh.vertexBuffers[mesh.positionBinding], slot);
+            const auto& limits = dynamic_cast<IVulkanDevice&>(*frame.ownerDevice()).vkDeviceProperties()->limits;
+            const auto offset = vertices.byteOffset % limits.minStorageBufferOffsetAlignment;
+            BoundsPush push{item.model, uint32_t(offset/sizeof(float)), uint32_t(vertices.byteSize/(3*sizeof(float)))};
+            vertices.byteOffset -= offset;
+            vertices.byteSize += offset;
+            reduce(vertices, push);
+        } else if (mesh.bounds) {
+            const auto& box = boxes[index].emplace(transformBounds(*mesh.bounds, item.model));
+            world[0] = glm::min(world[0], box[0]);
+            world[1] = glm::max(world[1], box[1]);
         }
     }
-    std::vector<glm::mat4> matrices(shadowMaps.size(), glm::mat4(0));
-    for (size_t i = 0; i < shadowMaps.size(); ++i) {
+
+    // Buffer dependencies order skinning/tensor writes, the reduction and
+    // projection, and finally both the depth and material draws.
+    const std::array bindings{ComputeBinding{whole(shadowBounds), ComputeAccess::read},
+                              ComputeBinding{whole(shadowTransforms), ComputeAccess::write}};
+    for (uint32_t i = 0; i < shadowMaps.size(); ++i) {
         const auto& map = shadowMaps[i];
-        frame.pipeline(map.pipeline);
         const auto& light = packedLights[map.light];
-        if (world[0].x > world[1].x || light.shadowIndex == ~0u || light.intensity <= 0)
-            continue;
-        matrices[i] = shadowProjection(light, world);
-        for (const auto& item : batch.draws) {
+        if (light.shadowIndex == ~0u) continue;
+        const bool spot = (light.type_flags & 3u) == uint32_t(LightType::spot);
+        const auto direction = spot ? light.dv : light.pv;
+        const auto up = std::abs(direction.z) < .9f ? glm::vec3(0,0,1) : glm::vec3(0,1,0);
+        auto view = glm::lookAtRH(glm::vec3(0), direction, up);
+        if (spot) view = glm::translate(view, -light.pv);
+        const FitPush fit{view, glm::vec4(world[0],0), glm::vec4(world[1],0),
+                          spot ? std::tan(std::clamp(std::acos(light.cosOuter), .0001f, 1.565f)) : 0.f,
+                          light.range, i, uint32_t(dynamic)};
+        frame.dispatch({fitShadow, bindings, std::as_bytes(std::span(&fit, 1))});
+        frame.pipeline(map.pipeline);
+        frame.descriptorSet(0, shadowMatrices);
+        auto* active = map.pipeline;
+        for (size_t index = 0; index < batch.draws.size(); ++index) {
+            const auto& item = batch.draws[index];
             const auto& mesh = meshes[item.mesh];
-            if (!techniques[item.technique].castsShadows || mesh.positionBinding < 0 ||
+            const auto& technique = techniques[item.technique];
+            if (!technique.castsShadows || mesh.positionBinding < 0 ||
                 (mesh.topology != PrimitiveTopology::TRIANGLE_LIST &&
                  mesh.topology != PrimitiveTopology::TRIANGLE_STRIP && mesh.topology != PrimitiveTopology::TRIANGLE_FAN))
                 continue;
+            if (spot && boxes[index] && outsideSpot(*boxes[index], fit)) continue;
+            const bool masked = !technique.maskedCasters.empty();
+            auto* pipeline = masked ? technique.maskedCasters[i] : map.pipeline;
+            if (pipeline != active) {
+                frame.pipeline(pipeline);
+                frame.descriptorSet(0, masked ? casterInputs : shadowMatrices);
+                if (masked) {
+                    frame.descriptorSet(1, technique.descriptorSet);
+                    frame.descriptorSet(2, shadowMatrices);
+                }
+                active = pipeline;
+            }
             frame.primitiveTopology(mesh.topology);
-            frame.vertexBuffer(region(mesh.vertexBuffers[mesh.positionBinding], frame.frameSlot()));
-            frame.indexBuffer(region(mesh.indexBuffer, frame.frameSlot()), mesh.indexDType);
-            frame.pushConstants(matrices[i] * item.model);
+            if (masked) {
+                vertexRegions.clear();
+                for (const auto& ref : mesh.vertexBuffers) vertexRegions.push_back(region(ref, slot));
+                frame.vertexBuffers(0, vertexRegions.data(), vertexRegions.size());
+            } else {
+                frame.vertexBuffer(region(mesh.vertexBuffers[mesh.positionBinding], slot));
+            }
+            frame.indexBuffer(region(mesh.indexBuffer, slot), mesh.indexDType);
+            frame.pushConstants(CasterPush{item.model, i, item.materialIndex});
             frame.drawIndices(mesh.indexCount);
         }
     }
-    frame.setPerFrameData(batch.matrices, 0, reinterpret_cast<const char*>(matrices.data()),
-                         matrices.size() * sizeof(glm::mat4));
 }
 
 void RenderResources::drawView(DrawContext& frame) {
@@ -353,11 +406,11 @@ void RenderResources::drawView(DrawContext& frame) {
 void RenderResources::startDraw(DrawContext* dc) {
     if (post) beginPost(dynamic_cast<IDrawContext&>(*dc));
     else updateProjection(*dc, projectionOffset);
-    if (shadowBase)
-        beginShadows(dynamic_cast<IDrawContext&>(*dc));
     uniforms.inverseExtent = {1.f/lastTargetSize.width, 1.f/lastTargetSize.height};
     uniforms.rotation = environmentSettings.rotation;
     uniforms.intensity = environmentSettings.intensity;
+    if (shadowBase)
+        beginShadows(dynamic_cast<IDrawContext&>(*dc));
     dc->setUniform(baseDescriptorSet, uniformBinding, effects.temporalAA ? jitteredCamera() : uniforms);
     updateLights(*dc);
     if (sky || deferredLighting) {
@@ -372,8 +425,7 @@ void RenderResources::startDraw(DrawContext* dc) {
                 dc->pipeline(deferredLighting);
                 dc->descriptorSet(0, baseDescriptorSet);
                 dc->descriptorSet(1, gbufferInputs);
-                if (auto batch = shadowBatch.lock())
-                    dc->descriptorSet(2, batch->matrices);
+                if (shadowMatrices) dc->descriptorSet(2, shadowMatrices);
                 dc->drawVertices(3);
             }
         }
@@ -606,8 +658,7 @@ void RenderResources::drawItem(DrawContext* dc, DrawState& state, const DrawItem
         dc->pipeline(config.pipeline);
         dc->descriptorSet(0, baseDescriptorSet);
         dc->descriptorSet(1, config.descriptorSet);
-        if (auto batch = shadowBatch.lock())
-            dc->descriptorSet(2, batch->matrices);
+        if (shadowMatrices) dc->descriptorSet(2, shadowMatrices);
         state.technique = item.technique;
         state.topology.reset();  // binding a pipeline restores its own topology
         state.boundMesh.reset();
@@ -762,6 +813,13 @@ const ViewSettings& RenderGraph::viewSettings() const {
 
 ShadowMode RenderGraph::shadowMode() const {
     return pImpl->resources->shadowMode;
+}
+
+ShadowSettings RenderGraph::shadowSettings() const { return pImpl->resources->shadowSettings; }
+
+void RenderGraph::setShadowSettings(ShadowSettings settings) {
+    pImpl->resources->setShadowSettings(settings);
+    resetHistory();
 }
 
 void checkEnvironment(EnvironmentSettings settings) {

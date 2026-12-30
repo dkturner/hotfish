@@ -252,7 +252,7 @@ base colour texture. The same image can supply colour and linear data.
 
 ``OPAQUE`` ignores alpha. ``MASK`` keeps fragments whose alpha is greater
 than or equal to ``alphaCutoff`` (default 0.5). ``BLEND`` uses the
-translucent pass. The shadow pass does not yet reproduce cutout patterns.
+translucent pass. The shadow pass applies the same cutoff to masked casters.
 Single-sided materials discard back faces. A ``doubleSided`` material
 reverses the shading normal on back faces, accounting for reflected
 node transforms.
@@ -341,16 +341,54 @@ Deferred lighting uses a single-sampled pass. Pass a fresh single-sampled
 subpass layouts, multisampled passes, and devices without G-buffer support.
 
 Enable shadow maps on directional or spot lights before building the graph.
-Opaque triangle meshes submitted to the scene pass cast shadows, using the
-same model transforms and vertex buffers as their visible draws. The graph fits
-directional maps to the submitted mesh bounds and records the maps ahead of the
-scene pass. Use `casts_shadows` to disable a light's allocated map between
-frames. Rebuild the graph to allocate a map for a new shadow-casting light.
+Each light with `casts_shadows=True` gets one sampled 32-bit depth map.
+Opaque triangle meshes cast solid shadows. Generated alpha-tested materials
+evaluate their cutout in the depth pass, including glTF base colour textures,
+vertex alpha and the material cutoff. Blended surfaces do not cast shadows.
+You can toggle `casts_shadows` between frames on a light with an allocated
+map. Rebuild the graph to allocate additional maps or change their resolution.
 
 .. code-block:: python
 
    scene.shadow_mode = pyscene.ShadowMode.AUTO
+   scene.shadow_settings = pyscene.ShadowSettings(
+       resolution=1024, depth_bias=.00025, slope_bias=3, filter_radius=2)
    sun = scene.add_light("Sun", direction=(1, -1, -2), casts_shadows=True)
+   graph, model, *_ = scene.create_drawables(window, [root, sun])
+
+   # Switch to hard shadows between frames.
+   graph.shadow_settings = pyscene.ShadowSettings(resolution=1024, filter_radius=0)
+
+The default resolution is 512 × 512. A filter radius of 0 compares one texel.
+The default radius of 1 averages a 3 × 3 square of depth comparisons
+(percentage-closer filtering). The maximum radius of 4 uses 81 comparisons.
+`depth_bias` defaults to 0.00025 in normalized depth. `slope_bias` defaults
+to 1.5 and scales with surface slope and the reciprocal of the resolution.
+Increase it if wider filters cause speckling on sloped surfaces. Excessive
+bias can separate the shadow from its caster. Both biases must be finite
+and nonnegative.
+
+The graph fits directional maps to the submitted geometry. Spotlights also
+use their cone and range. Static meshes use cached bounds. For skinning,
+animated positions and tensor streams, the GPU computes bounds from the
+current vertices after deformation and before the shadow passes. Record
+the deformation before drawing. No vertex readback is required.
+
+If you know the full motion range, call
+`builder.set_mesh_bounds(mesh, minimum, maximum)` after adding the drawable.
+Supply two local-space XYZ corners enclosing all poses. This skips the GPU
+reduction for that mesh and lets the renderer reject casters outside a
+spotlight. External position buffers without storage usage require this
+box when shadow maps are enabled. Automatic fitting sees the vertex buffer
+before any custom vertex shader displacement.
+
+Run ``python samples/shadows.py --validation`` for a headless comparison
+of a skinned cutout and a moving tensor-driven sheet in both lighting modes.
+Run ``python samples/spline_cloth.py`` for the interactive curtain, or add
+``--skirt`` to see a garment casting a shadow as it moves.
+
+.. image:: cloth-shadow.png
+   :alt: Pleated curtain casting a shadow with a rippled edge on a grey floor.
 
 HDR environments
 ----------------

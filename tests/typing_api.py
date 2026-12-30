@@ -19,6 +19,17 @@ def inspect_mesh(mesh: pyscene.Mesh, texture: pyscene.Texture) -> None:
     assert_type(texture.uses_srgb, bool)
 
 
+def configure_shadows(scene: pyscene.Scene, graph: pyscene.RenderGraph, mesh: pyscene.Mesh) -> None:
+    scene.shadow_settings = pyscene.ShadowSettings(resolution=1024, filter_radius=2,
+                                                  depth_bias=.0002, slope_bias=3.)
+    graph.shadow_settings = scene.shadow_settings
+    assert_type(graph.shadow_settings.resolution, int)
+    assert_type(graph.shadow_settings.slope_bias, float)
+    builder = scene.add_renderer()
+    builder.add_drawable(mesh)
+    assert_type(builder.set_mesh_bounds(mesh, (-1, -1, -1), (1, 1, 1)), None)
+
+
 def configure_hdr(scene: pyscene.Scene, graph: pyscene.RenderGraph, group: direct.ResourceGroup,
                   image: direct.Image) -> None:
     assert_type(scene.environment, pyscene.Environment | None)

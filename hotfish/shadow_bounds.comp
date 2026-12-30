@@ -1,0 +1,50 @@
+#version 450
+// Copyright (c) 2026 David Turner
+// SPDX-License-Identifier: Apache-2.0
+
+// Positions are packed triples, including tensor slices and rig outputs.
+layout(local_size_x=128) in;
+layout(std430, binding=0) readonly buffer Positions { float xyz[]; };
+layout(std430, binding=1) buffer Bounds { uint low[3]; uint high[3]; };
+layout(push_constant) uniform Region { mat4 model; uint offset; uint count; } pc;
+shared vec3 mins[128], maxs[128];
+
+// Monotone integer keys allow core Vulkan atomics on signed float ranges.
+uint ordered(float x) {
+    uint bits = floatBitsToUint(x);
+    return (bits >> 31) != 0 ? ~bits : bits ^ 0x80000000u;
+}
+
+void main() {
+    uint lane = gl_LocalInvocationID.x;
+    if (pc.count == 0) {
+        if (lane < 3) {
+            low[lane] = ordered(uintBitsToFloat(0x7f800000u));
+            high[lane] = ordered(uintBitsToFloat(0xff800000u));
+        }
+        return;
+    }
+    vec3 lo = vec3(uintBitsToFloat(0x7f800000u)), hi = -lo;
+    for (uint i=gl_GlobalInvocationID.x; i<pc.count; i+=gl_NumWorkGroups.x*128) {
+        uint k = pc.offset+3*i;
+        vec3 p = (pc.model*vec4(xyz[k], xyz[k+1], xyz[k+2], 1)).xyz;
+        if (!any(isnan(p)) && !any(isinf(p))) {
+            lo = min(lo,p);
+            hi = max(hi,p);
+        }
+    }
+    mins[lane] = lo;
+    maxs[lane] = hi;
+    for (uint stride=64; stride>0; stride>>=1) {
+        barrier();
+        if (lane < stride) {
+            mins[lane] = min(mins[lane], mins[lane+stride]);
+            maxs[lane] = max(maxs[lane], maxs[lane+stride]);
+        }
+    }
+    if (lane == 0)
+        for (int axis=0; axis<3; ++axis) {
+            atomicMin(low[axis], ordered(mins[0][axis]));
+            atomicMax(high[axis], ordered(maxs[0][axis]));
+        }
+}

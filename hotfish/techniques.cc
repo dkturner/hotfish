@@ -30,10 +30,10 @@ public:
     std::optional<Shader> fallbackShader(const IVulkanDevice& device, size_t textureCount, ShaderType stage,
                                          SceneShaderOptions options) const {
         const bool vertex = stage == ShaderType::vertex;
-        if (vertex && vertexSource.find("#define HOTFISH_VERTEX_TEXTURES\n") == std::string::npos)
+        if (vertex && !options.caster && vertexSource.find("#define HOTFISH_VERTEX_TEXTURES\n") == std::string::npos)
             return std::nullopt;
         const bool solid = !vertex && !device.features.fragmentShaderBarycentric && !solidSource.empty();
-        if (!options.gbuffer && !options.shadowBase && !options.environment && !solid && device.features.runtimeDescriptorArray &&
+        if (!options.gbuffer && !options.shadowBase && !options.environment && !options.caster && !solid && device.features.runtimeDescriptorArray &&
             device.features.sampledImageArrayDynamicIndexing)
             return std::nullopt;
         if (!unchanged(stage))

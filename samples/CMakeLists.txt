@@ -65,6 +65,7 @@ set(FILES_TO_COPY
     robot_camera.py
     render_profile.py
     gltf_materials.py
+    shadows.py
     hdr_environment.py
     robot_camera.urdf
     differentiable_walker.py

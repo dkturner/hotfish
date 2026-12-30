@@ -79,10 +79,15 @@ def textile(scene, skirt):
 
 def make_scene(window, surfaces, skirt, target=None):
     scene = pyscene.Scene()
+    scene.shadow_settings = pyscene.ShadowSettings(resolution=1024, filter_radius=2, slope_bias=3)
     builder = scene.add_renderer()
     background = scene.add_parallel()
-    background.add(scene.add_horizon(scene.add_material("skybox").set_param("groundZ", 0.)))
-    background.add(scene.add_light("Key", direction=(.7, .6, -.4), intensity=3.5))
+    background.add(scene.add_horizon(scene.add_material("skybox").set_param("groundZ", -.02)))
+    floor = scene.add_triangle_mesh([(-2, -2, 0), (2, -2, 0), (2, 2, 0), (-2, 2, 0)],
+                                    [(0, 1, 2), (0, 2, 3)], normals=[(0, 0, 1)]*4)
+    matte = scene.add_material("pbr").set_param("baseColorFactor", (.24, .26, .3, 1.))
+    background.add(scene.add_apply().set(matte).then(floor))
+    background.add(scene.add_light("Key", direction=(.55, .6, -.8), intensity=3.5, casts_shadows=True))
     background.add(scene.add_light("Rim", direction=(-.6, -.5, -.4), intensity=3., color=(.7,.85,1.)))
     objects = [builder.add_drawable(background)]
     material = textile(scene, skirt)

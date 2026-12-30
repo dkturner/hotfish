@@ -43,7 +43,11 @@ struct Light
     uint  _pad1;          // pad to 16B
 };
 
+#ifdef HOTFISH_CASTER
+vec4 outColor;
+#else
 layout(location = 0) out vec4 outColor;
+#endif
 #ifdef HOTFISH_GBUFFER
 layout(location = 1) out vec4 gbufferNormal;
 layout(location = 2) out vec4 gbufferPosition;
@@ -60,6 +64,10 @@ layout(set = 0, binding = 0) uniform UniformBufferObject {
     float rotation;
     float maxLod;
     vec2 inverseExtent;
+    float depthBias;
+    float slopeBias;
+    int filterRadius;
+    float shadowSize;
 } ubo;
 
 #ifdef HOTFISH_ENVIRONMENT
@@ -526,7 +534,9 @@ vec3 pbrLightBRDF(
 vec4 pbr(vec3 P, vec3 N, vec3 V, vec3 baseColor, float metalness, float roughness, float ior, float alpha,
          vec3 emission, float occlusion)
 {
-#ifdef HOTFISH_GBUFFER
+#ifdef HOTFISH_CASTER
+    return vec4(0, 0, 0, alpha);
+#elif defined(HOTFISH_GBUFFER)
     gbufferNormal = vec4(normalize(N), roughness);
     // Store two half floats in the existing 32-bit channel. The high half
     // stays in [1,2], keeping a cleared position.w == 0 as the background.

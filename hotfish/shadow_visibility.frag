@@ -23,14 +23,15 @@ float shadowVisibility(Light source, vec3 position, float normalLight) {
         return 1.0;
     // Neighboring PCF taps can be closer than the receiver on a surface tilted toward the light.
     float slope = sqrt(max(0.0, 1.0 - normalLight * normalLight)) / max(normalLight, 0.15);
-    float bias = 0.00025 + 1.5 * slope / HOTFISH_SHADOW_SIZE;
-    ivec2 texel = ivec2(uv * HOTFISH_SHADOW_SIZE);
+    float bias = ubo.depthBias + ubo.slopeBias * slope / ubo.shadowSize;
+    ivec2 texel = ivec2(uv * ubo.shadowSize);
     float visibility = 0.0;
-    for (int y = -1; y <= 1; ++y)
-        for (int x = -1; x <= 1; ++x) {
-            ivec2 pixel = clamp(texel + ivec2(x, y), ivec2(0), ivec2(int(HOTFISH_SHADOW_SIZE) - 1));
+    int r = ubo.filterRadius;
+    for (int y = -r; y <= r; ++y)
+        for (int x = -r; x <= r; ++x) {
+            ivec2 pixel = clamp(texel + ivec2(x, y), ivec2(0), ivec2(int(ubo.shadowSize) - 1));
             float depth = shadowDepth(int(source.shadowIndex), pixel);
             visibility += ndc.z - bias <= depth ? 1.0 : 0.0;
         }
-    return visibility / 9.0;
+    return visibility / float((2*r+1)*(2*r+1));
 }

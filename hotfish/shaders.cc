@@ -821,7 +821,9 @@ public:
     void visit(VertexPosition* node) override {
         str << "const vec4 posWS = pc.model * " << input(node->position) << ";" << std::endl;
         str << "xVertexPosition = posWS.xyz;" << std::endl;
-        str << "gl_Position = _cam.proj * _cam.view * posWS;" << std::endl;
+        str << "#ifdef HOTFISH_CASTER\n"
+               "gl_Position = clipFromWorld[pc.light] * posWS;\n"
+               "#else\ngl_Position = _cam.proj * _cam.view * posWS;\n#endif\n";
         str << "xCameraPosition = _cam.viewInv[3].xyz;" << std::endl;
     }
     void visit(HorizonPlane* node) override {
@@ -1617,6 +1619,10 @@ inline std::vector<std::string> generateGLSL(const ExecutableShaderStage* stage)
     }
     std::string pcs = structLayout("layout(push_constant) uniform PER_OBJECT",
                                    "", stage->pipeline.pushConstants, "pc");
+    pcs = "#ifdef HOTFISH_CASTER\n"
+          "layout(push_constant) uniform Caster { mat4 model; uint light; int materialIndex; } pc;\n"
+          "layout(std430, set=2, binding=0) readonly buffer ShadowMatrices { mat4 clipFromWorld[]; };\n"
+          "#else\n" + pcs + "\n#endif\n";
     if (stage->def.impl->extensions.size() > 0) {
         int verEnd = pre.find('\n');
         std::stringstream exts;

@@ -482,6 +482,14 @@ public:
     virtual BufferRegion deformedVertices(DrawContext& frame, uint32_t primitive, std::string_view attribute) const = 0;
 };
 
+/// Shadow map quality for directional and spot lights. Bias is subtracted from receiver depth.
+struct ShadowSettings {
+    uint32_t resolution = 512;  ///< Width and height of each map in pixels.
+    float depthBias = .00025f;  ///< Constant bias in normalized depth units.
+    float slopeBias = 1.5f;     ///< Additional bias in texels per unit of surface slope.
+    uint32_t filterRadius = 1;  ///< Radius in texels of the square PCF kernel, from 0 (hard) to 4.
+};
+
 /// Strategy for lighting and sampling shadows in a render graph.
 enum class ShadowMode {
     automatic, ///< Choose deferred lighting for ten or more scene lights on a compatible pass.
@@ -678,6 +686,10 @@ public:
     HOTFISH_PUBLIC const ViewSettings& viewSettings() const;
     /// The lighting strategy selected when this graph was built.
     HOTFISH_PUBLIC ShadowMode shadowMode() const;
+    /// Settings used by this graph's shadow samplers.
+    HOTFISH_PUBLIC ShadowSettings shadowSettings() const;
+    /// Adjust bias and filtering between frames. Changing resolution needs a new graph.
+    HOTFISH_PUBLIC void setShadowSettings(ShadowSettings settings);
     /// Change the view settings from the next frame drawn. A graph created without a view transform
     /// has no view subpass, and one created with a view transform keeps it, so neither can change
     /// between ViewSettings::Transform::none and another transform.
@@ -764,6 +776,11 @@ public:
     /// @param async If `true`, the animation will be asynchronous with rendering
     /// @return An `animation_id` which can later be used to drive the animation on the render graph
     HOTFISH_PUBLIC animation_id animateVertexAttribute(Mesh* mesh, std::string_view attribute, bool async = false);
+
+    /// Specify a conservative local-space box for fitting shadow maps and culling shadow casters.
+    /// Call after adding the drawable. The box must enclose every pose and displacement.
+    /// By default, animated and storage-backed positions are reduced on the GPU each frame.
+    HOTFISH_PUBLIC void setMeshBounds(Mesh* mesh, std::array<float, 3> minimum, std::array<float, 3> maximum);
 
     /// Read an already registered mesh attribute from a caller-owned GPU buffer.
     /// The region needs vertex-buffer usage and the attribute's packed layout.
@@ -1149,6 +1166,8 @@ public:
     EnvironmentSettings environmentSettings;
     /// Multisampling and postprocessing options for new graphs.
     PostProcessing postProcessing;
+    /// Shadow map settings copied into new graphs.
+    ShadowSettings shadowSettings;
     /// Lighting strategy for render graphs created from this scene.
     ShadowMode shadowMode = ShadowMode::automatic;
     /// @brief Scene root nodes (collection of scene graphs).

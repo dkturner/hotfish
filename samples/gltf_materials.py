@@ -30,7 +30,8 @@ def texture(pixels):
     return {"uri": uri("image/png", data)}
 
 
-def import_panel(scene, material, images=(), tangent=None, mirror=False, reverse=False, normals=True, tint=None, reflected=False):
+def import_panel(scene, material, images=(), tangent=None, mirror=False, reverse=False, normals=True, tint=None,
+                 reflected=False, skinned=False):
     # The two strips meet at x = 0. The right strip can have mirrored UVs.
     data = bytearray()
     views, accessors = [], []
@@ -61,6 +62,9 @@ def import_panel(scene, material, images=(), tangent=None, mirror=False, reverse
     if tint is not None:
         attrs["COLOR_0"] = stream(list(tint)*8, len(tint), True)
         accessors[-1]["normalized"] = True
+    if skinned:
+        attrs["JOINTS_0"] = stream([0, 0, 0, 0]*8, 4, True)
+        attrs["WEIGHTS_0"] = stream([1, 0, 0, 0]*8, 4)
     attrs["TEXCOORD_0"] = stream(uv, 2)
     # Normalized integers exercise the conversion to the shader's float UV input.
     attrs["TEXCOORD_1"] = stream([49151, 32768]*8, 2, True)
@@ -74,6 +78,11 @@ def import_panel(scene, material, images=(), tangent=None, mirror=False, reverse
         "bufferViews": views, "accessors": accessors,
         "buffers": [{"uri": uri("application/octet-stream", data), "byteLength": len(data)}],
     }
+    if skinned:
+        document["nodes"][0]["skin"] = 0
+        document["nodes"].append({"name": "rail"})
+        document["scenes"][0]["nodes"].append(1)
+        document["skins"] = [{"joints": [1]}]
     if reflected:
         document["nodes"][0]["scale"] = [-1, 1, 1]
     if material is None:

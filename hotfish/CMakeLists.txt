@@ -90,6 +90,8 @@ set(hotfish_SOURCES
     temporal.frag
     highlights.frag
     post.frag
+    shadow_bounds.comp
+    shadow_fit.comp
     shadow.vert
     shadow.frag
     interpass.vert

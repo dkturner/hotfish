@@ -518,22 +518,23 @@ private:
     }
 
     void addTextureViewAndSampler(IVulkanImage& image, hotfish::binding_t binding) {
+        const bool depth = image.format() == VK_FORMAT_D32_SFLOAT;
         VkImageViewCreateInfo viewInfo{
             .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
             .image = image.vkImage,
             .viewType = image.viewType(),
             .format = image.format(),
-            .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, image.levelCount(), 0, image.layerCount()},
+            .subresourceRange = {depth ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT, 0, image.levelCount(), 0, image.layerCount()},
         };
         VkSamplerCreateInfo samplerInfo{
             .sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
-            .magFilter = VK_FILTER_LINEAR,
-            .minFilter = VK_FILTER_LINEAR,
-            .mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR,
+            .magFilter = depth ? VK_FILTER_NEAREST : VK_FILTER_LINEAR,
+            .minFilter = depth ? VK_FILTER_NEAREST : VK_FILTER_LINEAR,
+            .mipmapMode = depth ? VK_SAMPLER_MIPMAP_MODE_NEAREST : VK_SAMPLER_MIPMAP_MODE_LINEAR,
             .addressModeU = VK_SAMPLER_ADDRESS_MODE_REPEAT,
             .addressModeV = VK_SAMPLER_ADDRESS_MODE_REPEAT,
             .addressModeW = VK_SAMPLER_ADDRESS_MODE_REPEAT,
-            .anisotropyEnable = device->features.samplerAnisotropy,
+            .anisotropyEnable = !depth && device->features.samplerAnisotropy,
             .maxAnisotropy = device->features.samplerAnisotropy ?
                 device->vkDeviceProperties()->limits.maxSamplerAnisotropy : 1.0f,
             .compareOp = VK_COMPARE_OP_ALWAYS,

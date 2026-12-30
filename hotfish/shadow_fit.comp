@@ -1,0 +1,59 @@
+#version 450
+// Copyright (c) 2026 David Turner
+// SPDX-License-Identifier: Apache-2.0
+
+layout(local_size_x=1) in;
+layout(std430, binding=0) readonly buffer Bounds { uint low[3]; uint high[3]; };
+layout(std430, binding=1) writeonly buffer Matrices { mat4 clipFromWorld[]; };
+layout(push_constant) uniform Fit {
+    mat4 view;
+    vec4 minimum;
+    vec4 maximum;
+    float cone;
+    float range;
+    uint index;
+    uint hasDynamic;
+} pc;
+
+float decode(uint key) {
+    return uintBitsToFloat((key >> 31) != 0 ? key ^ 0x80000000u : ~key);
+}
+
+void main() {
+    vec3 lo = pc.minimum.xyz, hi = pc.maximum.xyz;
+    if (pc.hasDynamic != 0)
+        for (int axis=0; axis<3; ++axis) {
+            lo[axis] = min(lo[axis], decode(low[axis]));
+            hi[axis] = max(hi[axis], decode(high[axis]));
+        }
+    if (any(greaterThan(lo, hi))) {
+        clipFromWorld[pc.index] = mat4(0);
+        return;
+    }
+    vec3 center = (pc.view * vec4(.5*(hi+lo), 1)).xyz;
+    vec3 extent = .5*(hi-lo);
+    vec3 radius = abs(pc.view[0].xyz)*extent.x + abs(pc.view[1].xyz)*extent.y + abs(pc.view[2].xyz)*extent.z;
+    radius += max(.1*radius, vec3(.01));
+
+    // Right-handed camera, Vulkan Y and [0,1] depth. Both passes use this exact matrix.
+    mat4 p = mat4(1);
+    if (pc.cone == 0) {
+        p[0][0] = 1/radius.x;
+        p[1][1] = -1/radius.y;
+        p[2][2] = -.5/radius.z;
+        p[3].xyz = vec3(0,0,.5) - mat3(p)*center;
+    } else {
+        float f = radius.z-center.z;
+        if (pc.range > 0) f = min(f,pc.range);
+        f = max(f,.02);
+        // Keep perspective depth precision when the nearest surface is far from the light.
+        float n = clamp(-center.z-radius.z, .01, f-.01);
+        p[0][0] = 1/pc.cone;
+        p[1][1] = -p[0][0];
+        p[2][2] = f/(n-f);
+        p[2][3] = -1;
+        p[3][2] = n*p[2][2];
+        p[3][3] = 0;
+    }
+    clipFromWorld[pc.index] = p * pc.view;
+}

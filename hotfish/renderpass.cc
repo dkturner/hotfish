@@ -20,6 +20,8 @@ static VkSampleCountFlagBits getMultisampleBits(int multisampleLevel) {
 }
 
 uint32_t ISubpass::colorAttachmentCount() const {
+    auto* target = internalRenderPass->targetImage();
+    if (target && target->format() == VK_FORMAT_D32_SFLOAT) return 0;
     return 1 + extraColorFormats.size();
 }
 
@@ -91,6 +93,8 @@ class HOTFISH_LOCAL VulkanRenderPass : public IRenderPass {
             std::clamp(multisampleLevel, 0, 6);
         const auto& limits = device->vkDeviceProperties()->limits;
         auto counts = limits.framebufferColorSampleCounts & limits.framebufferDepthSampleCounts;
+        if (target && target->format() == VK_FORMAT_D32_SFLOAT && this->multisampleLevel)
+            throw std::invalid_argument("sampled depth passes require one sample");
         if (target && this->multisampleLevel) {
             // The resolved image remains single sampled. Only the private attachments need MSAA.
             auto restrictSamples = [&](VkFormat format, VkImageUsageFlags attachment) {
@@ -316,7 +320,8 @@ private:
                 .image = owner->target->vkImage,
                 .viewType = VK_IMAGE_VIEW_TYPE_2D,
                 .format = owner->target->format(),
-                .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, layer, 1},
+                .subresourceRange = {owner->target->format() == VK_FORMAT_D32_SFLOAT ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT,
+                                     0, 1, layer, 1},
             };
             guard_config("creating a render target view",
                 vkCreateImageView(owner->device->vkDevice, &info, nullptr, &view));
@@ -421,10 +426,40 @@ private:
         return formats;
     }
 
+    void createDepthPass() {
+        if (subpasses.size() != 1 || subpasses.front().requestedFormat || subpasses.front().colorClear)
+            throw std::logic_error("a sampled depth pass requires one depth-only subpass");
+        targetAttachment = 0;
+        clearValues = {{.depthStencil = {1, 0}}};
+        attachmentUsage = {VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT};
+        attachments = {{
+            .format = VK_FORMAT_D32_SFLOAT,
+            .samples = VK_SAMPLE_COUNT_1_BIT,
+            .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
+            .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
+            .stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE,
+            .stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
+            .initialLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+            .finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+        }};
+        const VkAttachmentReference depth{0, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL};
+        const VkSubpassDescription stage{
+            .pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS,
+            .pDepthStencilAttachment = &depth,
+        };
+        const VkRenderPassCreateInfo info{
+            .sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO,
+            .attachmentCount = 1, .pAttachments = attachments.data(),
+            .subpassCount = 1, .pSubpasses = &stage,
+        };
+        guard_config("creating sampled depth pass", vkCreateRenderPass(device->vkDevice, &info, nullptr, &renderPass));
+    }
+
     void createRenderPass(VkFormat format) {
         ltrace();
         if (subpasses.empty())
             throw std::logic_error("a render pass requires at least one subpass");
+        if (format == VK_FORMAT_D32_SFLOAT) return createDepthPass();
         attachments.clear();
         attachmentUsage.clear();
         clearValues = {{.color = {{0, 0, 0, 1}}}, {.depthStencil = {1, 0}}};

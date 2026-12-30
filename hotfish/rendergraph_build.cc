@@ -23,6 +23,10 @@ extern "C" uint8_t deferred_lighting_frag_data[];
 extern "C" unsigned deferred_lighting_frag_size;
 extern "C" uint8_t shadow_visibility_frag_data[];
 extern "C" unsigned shadow_visibility_frag_size;
+extern "C" uint8_t shadow_bounds_comp_spv_data[];
+extern "C" unsigned shadow_bounds_comp_spv_size;
+extern "C" uint8_t shadow_fit_comp_spv_data[];
+extern "C" unsigned shadow_fit_comp_spv_size;
 extern "C" uint8_t shadow_vert_spv_data[];
 extern "C" unsigned shadow_vert_spv_size;
 extern "C" uint8_t shadow_frag_spv_data[];
@@ -55,18 +59,17 @@ Shader _compileSceneShader(std::string_view source, const IVulkanDevice& device,
                           ShaderType stage, SceneShaderOptions options) {
     const bool descriptorFallback = !device.features.runtimeDescriptorArray ||
                                     !device.features.sampledImageArrayDynamicIndexing;
-    if (!descriptorFallback && !options.gbuffer && !options.shadowBase && !options.environment)
+    if (!descriptorFallback && !options.gbuffer && !options.shadowBase && !options.environment && !options.caster)
         return Shader::compile(source, stage);
 
     auto preamble = source.find('\n') + 1;
     std::string text(source.substr(0, preamble));
+    if (options.caster) text += "#define HOTFISH_CASTER\n";
     if (options.environment) text += "#define HOTFISH_ENVIRONMENT\n";
     if (options.gbuffer)
         text += "#define HOTFISH_GBUFFER\n";
-    if (options.shadowBase) {
+    if (options.shadowBase)
         text += "#define HOTFISH_SHADOW_BASE " + std::to_string(*options.shadowBase) + "\n";
-        text += "#define HOTFISH_SHADOW_SIZE " + std::to_string(RenderResources::shadowMapSize) + ".0\n";
-    }
     if (descriptorFallback)
         text += "#define HOTFISH_TEXTURE_COUNT " + std::to_string(textureCount) + "\n";
     if (!device.features.sampledImageArrayDynamicIndexing) {
@@ -401,7 +404,7 @@ void main() {
         pb->addDescriptorSet(g->baseDescriptorSet);
         pb->addDescriptorSet(g->gbufferInputs);
         if (g->shadowBase)
-            pb->addDescriptorSet(g->shadowMatrixSets.front());
+            pb->addDescriptorSet(g->shadowMatrices);
         pb->depthTest(false);
         pb->backfaceCull(false);
         g->deferredLighting = pb->attach(output.subpass);
@@ -470,19 +473,43 @@ void main() {
             dsb->addData(buffer.get(), buffer->size(), 0);
         }
         config.descriptorSet = dsb->create();
-        for (auto& vi : teq.vertexInputs) {
-            const auto dt = dtype({vi.type.baseType, {}});
-            for (int i = 0; i < bindingCount(vi); ++i)
-                pb->addVertexBinding(vi.location + i, dt.type, {dt.nelems});
-        }
+        auto bindAttributes = [&](PipelineBuilder& builder) {
+            for (const auto& vi : teq.vertexInputs) {
+                const auto dt = dtype({vi.type.baseType, {}});
+                for (int i = 0; i < bindingCount(vi); ++i)
+                    builder.addVertexBinding(vi.location + i, dt.type, {dt.nelems});
+            }
+        };
+        bindAttributes(*pb);
         pb->addDescriptorSet(g->baseDescriptorSet);
         pb->addDescriptorSet(config.descriptorSet);
         if (g->shadowBase)
-            pb->addDescriptorSet(g->shadowMatrixSets.front());
+            pb->addDescriptorSet(g->shadowMatrices);
         pb->addPushConstants<BuiltinPushConstants>();
         pb->backfaceCull(false);
         config.blended = teq.blended();
-        config.castsShadows = !config.blended && !_alphaTests(teq);
+        config.castsShadows = !config.blended;
+        if (config.castsShadows && g->shadowBase && _alphaTests(teq)) {
+            // Run the same material graph, including selected UVs, vertex alpha and cutoff.
+            // The caster texture set excludes the maps currently being written.
+            auto vs = _fallbackSceneShader(teq, *device, *g->shadowBase, ShaderType::vertex, {.caster = true});
+            auto fs = _fallbackSceneShader(teq, *device, *g->shadowBase, ShaderType::fragment, {.caster = true});
+            config.castsShadows = vs && fs;
+            if (config.castsShadows) {
+                for (const auto& map : g->shadowMaps) {
+                    auto caster = g->rg->addPipeline();
+                    caster->vertexShader(*vs);
+                    caster->fragmentShader(*fs);
+                    bindAttributes(*caster);
+                    caster->addDescriptorSet(g->casterInputs);
+                    caster->addDescriptorSet(config.descriptorSet);
+                    caster->addDescriptorSet(g->shadowMatrices);
+                    caster->addPushConstants<RenderResources::CasterPush>();
+                    caster->backfaceCull(false);
+                    config.maskedCasters.push_back(caster->attach(map.subpass));
+                }
+            }
+        }
         if (config.blended) {
             // Straight alpha over what is behind, keeping the target's alpha a coverage value too.
             pb->colorBlend(BlendOp::add, BlendFactor::sourceAlpha, BlendFactor::oneMinusSourceAlpha,
@@ -531,28 +558,45 @@ void main() {
     }
 
     void buildShadowMaps(RenderResources* g) {
+        const size_t count = std::ranges::count_if(g->lights, [](const LightInstance& l) { return l.data->castsShadows; });
+        if (!count) return;
+        g->shadowBase = g->images.size();
+        auto& group = *g->rg;
+        const auto storage = BufferUsageFlag::Storage | BufferUsageFlag::Writable;
+        g->shadowTransforms = group.allocateBuffer(count * sizeof(glm::mat4), storage);
+        g->shadowBounds = group.allocateBuffer(6 * sizeof(uint32_t), storage);
+        auto matrices = group.addDescriptorSet();
+        matrices->addData(g->shadowTransforms, g->shadowTransforms->size(), 0);
+        g->shadowMatrices = matrices->create();
+        g->reduceBounds = group.addComputePipeline(Shader(shadow_bounds_comp_spv_data, shadow_bounds_comp_spv_size),
+                                                   2, sizeof(RenderResources::BoundsPush));
+        g->fitShadow = group.addComputePipeline(Shader(shadow_fit_comp_spv_data, shadow_fit_comp_spv_size),
+                                                2, sizeof(RenderResources::FitPush));
+        static_cast<IComputePipeline&>(*g->reduceBounds).profileLabel = "shadow bounds";
+        static_cast<IComputePipeline&>(*g->fitShadow).profileLabel = "shadow fit";
+        if (std::ranges::any_of(build.techniqueOrder, [](auto* t) { return t && _alphaTests(*t); })) {
+            auto inputs = group.addDescriptorSet();
+            inputs->addUniform<Uniforms>();
+            inputs->addPerFrameData(0, BufferUsageFlag::Storage | BufferUsageFlag::Shared);
+            inputs->addTextureArray(g->images);
+            g->casterInputs = inputs->create();
+        }
+        const auto size = g->shadowSettings.resolution;
         for (size_t i = 0; i < g->lights.size(); ++i) {
-            if (!g->lights[i].data->castsShadows)
-                continue;
-            auto* image = g->rg->allocateImage(RenderResources::shadowMapSize, RenderResources::shadowMapSize,
-                                               ImageFormat::RGBA_Float32);
-            auto* pass = g->rg->addRenderPass(image);
-            auto* subpass = pass->addSubpass();
+            if (!g->lights[i].data->castsShadows) continue;
+            auto* image = group.allocateImage(size, size, ImageFormat::D32_Float);
+            auto* subpass = group.addRenderPass(image)->addSubpass();
             subpass->profileLabel = "shadow " + std::to_string(i);
-            subpass->clearColor({1, 1, 1, 1});
-            auto pb = g->rg->addPipeline();
+            auto pb = group.addPipeline();
             pb->vertexShader(Shader(shadow_vert_spv_data, shadow_vert_spv_size));
             pb->fragmentShader(Shader(shadow_frag_spv_data, shadow_frag_spv_size));
             pb->addVertexBinding(0, DType::float32, {3});
-            pb->addPushConstants<glm::mat4>();
+            pb->addDescriptorSet(g->shadowMatrices);
+            pb->addPushConstants<RenderResources::CasterPush>();
             pb->backfaceCull(false);
-            if (!g->shadowBase)
-                g->shadowBase = g->images.size();
             g->images.push_back(image);
-            g->shadowMaps.push_back({i, pb->attach(subpass)});
+            g->shadowMaps.push_back({i, subpass, pb->attach(subpass)});
         }
-        if (g->shadowBase)
-            g->shadowMatrixSets.push_back(g->createShadowMatrices());
     }
 
     void buildBaseDescriptorSet(RenderResources* g) {
@@ -585,15 +629,26 @@ void main() {
             if (out.bounds)
                 out.center = ((*out.bounds)[0] + (*out.bounds)[1]) * 0.5f;
         }
-        if (g->shadowBase) {
-            std::unordered_map<const Mesh*, std::optional<std::array<glm::vec3, 2>>> bounds;
-            for (const auto& [key, index] : build.meshSlots) {
-                auto& mesh = g->meshes[index];
-                if (mesh.positionBinding < 0 || mesh.bounds)
-                    continue;
+        std::unordered_map<const Mesh*, std::optional<std::array<glm::vec3, 2>>> bounds;
+        for (const auto& [key, index] : build.meshSlots) {
+            auto& mesh = g->meshes[index];
+            if (auto it = build.meshBoundsOverrides.find(key.mesh); it != build.meshBoundsOverrides.end()) {
+                mesh.bounds = it->second;
+                mesh.center = (it->second[0] + it->second[1]) * .5f;
+                continue;
+            }
+            if (!g->shadowBase || mesh.positionBinding < 0) continue;
+            const auto ref = mesh.vertexBuffers[mesh.positionBinding];
+            mesh.dynamicBounds = ref.bufgrp == BufferRegionRef::external ||
+                                 g->bufgroups[ref.bufgrp].model != BufferUpdateModel::Static;
+            if (mesh.dynamicBounds) {
+                const auto& vertices = g->region(ref, 0);
+                auto* buffer = dynamic_cast<IBuffer*>(vertices.buffer);
+                if (!buffer || !buffer->usage().has(BufferUsageFlag::Storage) || vertices.byteOffset % sizeof(float))
+                    throw std::invalid_argument("shadow bounds need storage-readable float positions or setMeshBounds");
+            } else if (!mesh.bounds) {
                 auto [it, inserted] = bounds.try_emplace(key.mesh);
-                if (inserted)
-                    it->second = meshBounds(*key.mesh);
+                if (inserted) it->second = meshBounds(*key.mesh);
                 mesh.bounds = it->second;
             }
         }
@@ -651,6 +706,7 @@ void main() {
         auto* g = state->graph->resources.get();
         auto batch = g->rg->uploadBatch();
         g->shadowMode = mode;
+        g->setShadowSettings(build.scene->shadowSettings);
         g->sceneRevision = std::move(revision);
         g->images.push_back(
             g->rg->loadImage((char*)checker_png_data, checker_png_size));
@@ -784,8 +840,19 @@ HOTFISH_PUBLIC animation_id RenderGraphBuilder::animateVertexAttribute(Mesh* mes
     auto id = pImpl->build.nextanimid++;
     pImpl->build.bufanims.emplace_back(id, bufidx, async);
     auto model = async ? BufferUpdateModel::Async : BufferUpdateModel::FrameSync;
-    pImpl->build.buffers[bufidx].group = pImpl->build.getBufGroup(model, BufferUsageFlag::Vertices);
+    auto usage = BufferUsageFlag::Vertices;
+    if (attribute == "position") usage = usage | BufferUsageFlag::Storage;
+    pImpl->build.buffers[bufidx].group = pImpl->build.getBufGroup(model, usage);
     return id;
+}
+
+void RenderGraphBuilder::setMeshBounds(Mesh* mesh, std::array<float, 3> minimum, std::array<float, 3> maximum) {
+    pImpl->requireConfigurable();
+    vertexBufferIndices(pImpl->build, mesh);
+    for (int i = 0; i < 3; ++i)
+        if (!std::isfinite(minimum[i]) || !std::isfinite(maximum[i]) || minimum[i] > maximum[i])
+            throw std::invalid_argument("mesh bounds must have finite, ordered corners");
+    pImpl->build.meshBoundsOverrides[mesh] = {glm::make_vec3(minimum.data()), glm::make_vec3(maximum.data())};
 }
 
 void RenderGraphBuilder::bindVertexBuffer(Mesh* mesh, std::string_view attribute, BufferRegion region) {

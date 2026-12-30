@@ -171,6 +171,14 @@ void bindScene(py::module_& root) {
         .value("BAKE", MorphMode::bake)
         .value("RETAIN", MorphMode::retain);
     borrowed_class<Morph> morph(module, "Morph", "Morph targets of a mesh instance in a compiled drawable.");
+    py::class_<ShadowSettings>(module, "ShadowSettings", HF_DOC(hotfish::scene::ShadowSettings))
+        .def(py::init<uint32_t, float, float, uint32_t>(), py::kw_only(),
+             py::arg("resolution") = 512, py::arg("depth_bias") = .00025f,
+             py::arg("slope_bias") = 1.5f, py::arg("filter_radius") = 1)
+        .def_readonly("resolution", &ShadowSettings::resolution, HF_DOC(hotfish::scene::ShadowSettings::resolution))
+        .def_readonly("depth_bias", &ShadowSettings::depthBias, HF_DOC(hotfish::scene::ShadowSettings::depthBias))
+        .def_readonly("slope_bias", &ShadowSettings::slopeBias, HF_DOC(hotfish::scene::ShadowSettings::slopeBias))
+        .def_readonly("filter_radius", &ShadowSettings::filterRadius, HF_DOC(hotfish::scene::ShadowSettings::filterRadius));
     py::enum_<ShadowMode>(module, "ShadowMode")
         .value("AUTO", ShadowMode::automatic)
         .value("PER_LIGHT", ShadowMode::perLight)
@@ -316,6 +324,7 @@ void bindScene(py::module_& root) {
 
     scene
         .def(py::init<>())
+        .def_readwrite("shadow_settings", &Scene::shadowSettings, HF_DOC(hotfish::scene::Scene::shadowSettings))
         .def_readwrite("shadow_mode", &Scene::shadowMode, HF_DOC(hotfish::scene::Scene::shadowMode))
         .def_property("environment", [](const Scene& scene) -> std::optional<std::shared_ptr<Environment>> {
             if (scene.environment) return scene.environment;
@@ -743,6 +752,8 @@ This example creates a blue plastic material.
              py::arg("resources").none(false), py::keep_alive<1, 2>(), py::call_guard<py::gil_scoped_release>())
         .def("add_drawable", &RenderGraphBuilder::addDrawable,
              HF_DOC(hotfish::scene::RenderGraphBuilder::addDrawable), py::arg("node").none(false), py::keep_alive<1, 2>())
+        .def("set_mesh_bounds", &RenderGraphBuilder::setMeshBounds, HF_DOC(hotfish::scene::RenderGraphBuilder::setMeshBounds),
+             py::arg("mesh").none(false), py::arg("minimum"), py::arg("maximum"))
         .def("bind_vertex_buffer", [](RenderGraphBuilder& builder, Mesh& mesh, std::string_view attribute,
                                     Buffer& buffer, std::size_t offset, std::optional<std::size_t> size) {
             if (offset > buffer.size())
@@ -812,6 +823,8 @@ This example creates a blue plastic material.
         .def("elapsed_seconds", [](RenderGraph& graph, PythonDrawContext& frame) {
             return graph.elapsedSeconds(&frame.get());
         }, HF_DOC(hotfish::scene::RenderGraph::elapsedSeconds), py::arg("frame"))
+        .def_property("shadow_settings", &RenderGraph::shadowSettings, &RenderGraph::setShadowSettings,
+                      HF_DOC(hotfish::scene::RenderGraph::setShadowSettings))
         .def_property_readonly("shadow_mode", &RenderGraph::shadowMode, HF_DOC(hotfish::scene::RenderGraph::shadowMode))
         .def_property("environment_settings", &RenderGraph::environmentSettings, &RenderGraph::setEnvironmentSettings,
                       HF_DOC(hotfish::scene::RenderGraph::setEnvironmentSettings))

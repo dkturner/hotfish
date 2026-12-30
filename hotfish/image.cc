@@ -90,6 +90,8 @@ void UploadManager::image(IVulkanImage& target, const ImageData& source) {
 }
 
 static VkImageUsageFlags renderTargetUsage(VkFormat format, bool cubemap) {
+    if (format == VK_FORMAT_D32_SFLOAT)
+        return VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
     auto usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
     if (format == VK_FORMAT_R32G32B32A32_SFLOAT && !cubemap)
         usage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
@@ -218,7 +220,9 @@ IVulkanImage* _allocateImage(IVulkanDevice* device, uint32_t width, uint32_t hei
     const auto& deviceLimits = device->vkDeviceProperties()->limits;
     VkFormatProperties properties{};
     vkGetPhysicalDeviceFormatProperties(device->vkPhysicalDevice(), static_cast<VkFormat>(format), &properties);
-    if (!(properties.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT) ||
+    const bool depth = format == hotfish::ImageFormat::D32_Float;
+    const auto sampling = depth ? VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT : VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
+    if (!(properties.optimalTilingFeatures & sampling) || (depth && cubemap) ||
         vkGetPhysicalDeviceImageFormatProperties(device->vkPhysicalDevice(), static_cast<VkFormat>(format),
             VK_IMAGE_TYPE_2D, VK_IMAGE_TILING_OPTIMAL, usage, flags, &limits) != VK_SUCCESS ||
         width > limits.maxExtent.width || height > limits.maxExtent.height || layers > limits.maxArrayLayers ||

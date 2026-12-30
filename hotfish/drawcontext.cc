@@ -728,6 +728,9 @@ private:
         switch (layout) {
             case VK_IMAGE_LAYOUT_UNDEFINED:
                 return {VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, 0};
+            case VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL:
+                return {VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
+                        VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT};
             case VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL:
                 return {VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
                         VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT};
@@ -743,7 +746,8 @@ private:
     void transitionImage(IVulkanImage& image, uint32_t layer, VkImageLayout next, uint32_t mip = 0) {
         auto& layouts = imageStates.try_emplace(&image, image.submittedLayouts).first->second;
         auto& prior = layouts[layer * image.levelCount() + mip];
-        if (prior == next && next != VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL)
+        if (prior == next && next != VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL &&
+            next != VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL)
             return;
         const auto source = imageAccess(prior);
         const auto destination = imageAccess(next);
@@ -753,7 +757,8 @@ private:
             .oldLayout = prior, .newLayout = next,
             .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
             .image = image.vkImage,
-            .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, mip, 1, layer, 1},
+            .subresourceRange = {image.format() == VK_FORMAT_D32_SFLOAT ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT,
+                                 mip, 1, layer, 1},
         };
         vkCmdPipelineBarrier(renderCmdBuf, source.stage, destination.stage,
             0, 0, nullptr, 0, nullptr, 1, &barrier);
@@ -768,7 +773,8 @@ private:
                 for (uint32_t mip = 0; mip < image->levelCount(); ++mip)
                     transitionImage(*image, layer, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, mip);
         if (pass.target)
-            transitionImage(*pass.target, pass.layer, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+            transitionImage(*pass.target, pass.layer, pass.target->format() == VK_FORMAT_D32_SFLOAT
+                ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL : VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
         const auto& clear = pass.pass->attachmentClearValues();
         const VkRenderPassBeginInfo begin{
             .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
@@ -801,7 +807,7 @@ private:
 
     void write(const RecordedCompute& compute, BufferAccessTracker& tracker) {
         compute.record(renderCmdBuf, tracker);
-        if (queries) queries->mark(renderCmdBuf, "compute");
+        if (queries) queries->mark(renderCmdBuf, compute.pipeline->profileLabel);
     }
 
     void write(const RecordedComputeBatch& batch, BufferAccessTracker& tracker) {
