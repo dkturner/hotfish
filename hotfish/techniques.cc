@@ -97,34 +97,68 @@ static Technique* guardBuild(Scene* s, const ShaderGraph& g, const VertexParamet
     }
 }
 
-Technique* makePbr(Scene* scene, const VertexParameters& vertexParams) {
+Technique* makePbr(Scene* scene, const VertexParameters& vertexParams, const GltfSurface* gltf) {
     auto pipeline = PipelineConfiguration::builtIn();
-    pipeline.parameters.add<RGBA>("baseColorFactor");
-    pipeline.parameters.add<float>("metallicFactor");
-    pipeline.parameters.add<float>("roughnessFactor");
-    pipeline.parameters.add<int>("baseColorTexture");
-    pipeline.parameters.add<int>("metallicRoughnessTexture");
-    pipeline.textureSlots.push_back("baseColorTexture");
-    pipeline.textureSlots.push_back("metallicRoughnessTexture");
+    auto& params = pipeline.parameters;
+    params.add<RGBA>("baseColorFactor");
+    params.add<float>("metallicFactor");
+    params.add<float>("roughnessFactor");
     const auto uv = std::ranges::find(vertexParams, "texcoord", &VertexParameter::name);
     const bool indexed = uv != vertexParams.end() && !uv->type.arrayDims.empty();
-    if (indexed) {
-        pipeline.parameters.add<int>("baseColorTextureUV");
-        pipeline.parameters.add<int>("metallicRoughnessTextureUV");
-    }
     ShaderGraph g;
-    auto sample = [&](std::string_view slot) {
-        if (uv == vertexParams.end()) return g.tex(slot, g.makeVec2(0, 0));
-        if (!indexed) return g.tex(slot, "texcoord");
-        auto index = binding(std::string(slot) + "UV");
-        return g.tex(slot, g.lookup<Vec2f>(binding("texcoord"), index));
+    auto texture = [&](std::string_view slot) {
+        const auto name = std::string(slot);
+        params.add<int>(name);
+        pipeline.textureSlots.push_back(name);
+        if (uv == vertexParams.end()) return g.makeVec2(0, 0);
+        if (!indexed) return g.vertexAttr<Vec2f>("texcoord");
+        params.add<int>(name + "UV");
+        return g.lookup<Vec2f>(binding("texcoord"), binding(name + "UV"));
     };
-    auto mrTex = g.split(sample("metallicRoughnessTexture"));
-    g.frag(g.pbr(
-        sample("baseColorTexture") * g.param<RGBA>("baseColorFactor"),
-        g.pin(mrTex->b) * g.param<float>("metallicFactor"),
-        g.pin(mrTex->g) * g.param<float>("roughnessFactor"), 1.4f, 1.0f,
-        binding("normal")));
+    auto sample = [&](std::string_view slot) { return g.tex(slot, texture(slot)); };
+    auto has = [&](std::string_view name) {
+        return std::ranges::find(vertexParams, name, &VertexParameter::name) != vertexParams.end();
+    };
+    auto base = sample("baseColorTexture") * g.param<RGBA>("baseColorFactor");
+    if (gltf && has("color"))
+        base = base * g.lookup<RGBA>(binding("color"), 0);
+    auto mr = g.split(sample("metallicRoughnessTexture"));
+    auto* surface = g.add<PhysicallyBasedMaterial>();
+    surface->baseColor = g.toRGB(base);
+    surface->metallic = g.pin(mr->b) * g.param<float>("metallicFactor");
+    surface->roughness = g.pin(mr->g) * g.param<float>("roughnessFactor");
+    surface->IOR = 1.4f;
+    auto* output = g.add<FragmentColor>();
+    output->color = &surface->color;
+    if (gltf) {
+        using Facing = PhysicallyBasedMaterial::Facing;
+        surface->facing = gltf->doubleSided ? Facing::TwoSided : Facing::FrontOnly;
+        if (!has("normal")) surface->normal = InputBinding{};
+        params.add<RGB>("emissiveFactor");
+        params.add<float>("occlusionStrength");
+        surface->emission = g.mul(g.toRGB(sample("emissiveTexture")), g.param<RGB>("emissiveFactor"));
+        auto visibility = g.pin(g.split(sample("occlusionTexture"))->r);
+        surface->occlusion = g.k(1) + g.param<float>("occlusionStrength") * (visibility - g.k(1));
+        if (gltf->normalMap) {
+            auto coordinates = texture("normalTexture");
+            auto* map = g.add<NormalMap>();
+            map->rgb = g.toRGB(g.tex("normalTexture", coordinates));
+            map->uv = coordinates;
+            map->tangent = InputBinding{};
+            if (!has("normal")) map->normal = InputBinding{};
+            if (has("tangent")) map->signedTangent = binding("tangent");
+            params.add<float>("normalScale");
+            map->strength = g.param<float>("normalScale");
+            surface->normal = &map->mappedNormal;
+        }
+        output->coverage = gltf->coverage;
+        if (gltf->coverage != FragmentColor::Coverage::Solid)
+            surface->alpha = &g.split(base)->a;
+        if (gltf->coverage == FragmentColor::Coverage::Clip) {
+            params.add<float>("alphaCutoff");
+            output->maskCutoff = g.param<float>("alphaCutoff");
+        }
+    }
     return guardBuild(scene, g, vertexParams, pipeline);
 }
 

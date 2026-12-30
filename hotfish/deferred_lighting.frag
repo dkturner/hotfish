@@ -13,6 +13,7 @@ void main() {
     vec4 normal = subpassLoad(materialNormal);
     vec4 emission = subpassLoad(materialEmission);
     vec3 V = normalize(ubo.viewInv[3].xyz - position.xyz);
-    outColor = pbr(position.xyz, normal.xyz, V, color.rgb, position.w - 1.0, normal.w,
-                   emission.w, color.a, emission.rgb);
+    vec2 surface = unpackHalf2x16(floatBitsToUint(position.w));
+    outColor = pbr(position.xyz, normal.xyz, V, color.rgb, surface.y - 1.0, normal.w,
+                   emission.w, color.a, emission.rgb, surface.x);
 }

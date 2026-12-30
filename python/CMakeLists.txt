@@ -147,7 +147,9 @@ if(HOTFISH_BUILD_TESTS AND BUILD_TESTING)
     add_test(NAME render_profile_tests COMMAND ${CMAKE_COMMAND} -E env "PYTHONPATH=${CMAKE_CURRENT_BINARY_DIR}"
         ${Python3_EXECUTABLE} -X faulthandler "${PROJECT_SOURCE_DIR}/samples/render_profile.py"
         --validation --frames 3 --size 128)
-    set_tests_properties(render_profile_tests PROPERTIES SKIP_RETURN_CODE 77
+    add_test(NAME gltf_material_tests COMMAND ${CMAKE_COMMAND} -E env "PYTHONPATH=${CMAKE_CURRENT_BINARY_DIR}"
+        ${Python3_EXECUTABLE} -X faulthandler "${PROJECT_SOURCE_DIR}/samples/gltf_materials.py" --validation)
+    set_tests_properties(render_profile_tests gltf_material_tests PROPERTIES SKIP_RETURN_CODE 77
         FAIL_REGULAR_EXPRESSION "Validation Error|VUID|SYNC-HAZARD")
     add_test(NAME sample_download_tests COMMAND ${CMAKE_COMMAND} -E env "PYTHONPATH=${CMAKE_CURRENT_BINARY_DIR}"
         ${Python3_EXECUTABLE} "${PROJECT_SOURCE_DIR}/tests/release_checks.py" samples)

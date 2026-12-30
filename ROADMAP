@@ -159,10 +159,13 @@ validation results and hardware, and identify paths still awaiting tests.
   before the view transform with documented tolerances. See the
   [headless example](samples/render_profile.py) and [validation results,
   timings and remaining platform checks](devnotes/frame-profiling.md).
-- [ ] **glTF materials.** Extend the shared PBR technique. Check
+- [x] **glTF materials.** Extend the shared PBR technique. Check
   factor defaults, texture colour spaces, normal, occlusion and emission
   maps, UV sets, tangent signs, alpha coverage and two-sided lighting.
-  Compare mirrored UVs and cutouts against a matched reference.
+  The [reference scenes](samples/gltf_materials.py) cover mirrored UVs,
+  vertex colours, cutouts and reflected transforms in forward and deferred
+  passes. They passed Vulkan validation on Linux with Mesa llvmpipe and
+  an RTX 4090. Windows and macOS verification remains open.
 - [ ] **HDR environments.** Track image accesses and layouts by mip and
   layer as needed. Cache diffuse irradiance, GGX-prefiltered cubemaps and
   the BRDF lookup. Vary rotation, intensity and background visibility on

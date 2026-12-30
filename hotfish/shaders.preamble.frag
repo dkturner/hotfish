@@ -496,11 +496,14 @@ vec3 pbrLightBRDF(
 // alpha: final opacity
 // emission: light the surface emits, in linear RGB
 vec4 pbr(vec3 P, vec3 N, vec3 V, vec3 baseColor, float metalness, float roughness, float ior, float alpha,
-         vec3 emission)
+         vec3 emission, float occlusion)
 {
 #ifdef HOTFISH_GBUFFER
     gbufferNormal = vec4(normalize(N), roughness);
-    gbufferPosition = vec4(P, 1.0 + metalness);
+    // Store two half floats in the existing 32-bit channel. The high half
+    // stays in [1,2], keeping a cleared position.w == 0 as the background.
+    uint surface = packHalf2x16(vec2(occlusion, 1.0 + metalness));
+    gbufferPosition = vec4(P, uintBitsToFloat(surface));
     gbufferEmission = vec4(emission, ior);
     return vec4(baseColor, alpha);
 #else
@@ -512,7 +515,7 @@ vec4 pbr(vec3 P, vec3 N, vec3 V, vec3 baseColor, float metalness, float roughnes
         // A scene without lights gets a built-in sun and sky. A scene with lights gets only its own.
         Light L = makeDefaultLight();
         C += pbrLightBRDF(L, P, N, V, baseColor, metalness, roughness, ior);
-        C += diffuseFallback(N.z);
+        C += occlusion * diffuseFallback(N.z);
     } else {
         for (int i = 0; i < lights.length(); ++i) {
             C += pbrLightBRDF(lights[i], P, N, V, baseColor, metalness, roughness, ior);
@@ -523,6 +526,36 @@ vec4 pbr(vec3 P, vec3 N, vec3 V, vec3 baseColor, float metalness, float roughnes
     // Light brighter than 1 survives in a float target, for a view transform to map.
     return vec4(max(C, 0.0), alpha);
 #endif
+}
+
+vec3 geometricNormal(vec3 P, mat3 model) {
+    vec3 n = normalize(cross(dFdy(P), dFdx(P)));
+    return (gl_FrontFacing == (determinant(model) < 0.0)) ? -n : n;
+}
+
+// An authored tangent carries the UV orientation in w. Otherwise use
+// derivatives of the UV set selected by this particular normal texture.
+vec3 tangentSpaceNormal(vec3 P, vec3 normal, vec4 tangent, mat3 model, vec2 uv, vec3 rgb, float scale) {
+    vec3 N = normalize(normal);
+    vec3 T;
+    float signB;
+    if (tangent.w != 0.0) {
+        T = model * tangent.xyz;
+        signB = sign(tangent.w) * sign(determinant(model));
+    } else {
+        vec3 px = dFdx(P), py = dFdy(P);
+        vec2 ux = dFdx(uv), uy = dFdy(uv);
+        float det = ux.x * uy.y - uy.x * ux.y;
+        if (abs(det) < 1e-20) return N;
+        T = (px * uy.y - py * ux.y) / det;
+        vec3 B = (py * ux.x - px * uy.x) / det;
+        signB = sign(dot(cross(N, T), B));
+    }
+    T -= dot(N, T) * N;
+    if (dot(T, T) < 1e-20 || signB == 0.0) return N;
+    T = normalize(T);
+    vec3 direction = (rgb * 2.0 - 1.0) * vec3(scale, scale, 1.0);
+    return normalize(mat3(T, signB * cross(N, T), N) * direction);
 }
 
 vec3 normalMap(vec3 rgb, vec3 N, vec3 T, float strength) {

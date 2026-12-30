@@ -14,6 +14,11 @@ assert_type(direct.Size2D(640, 480).width, int)
 assert_type(canvas.Canvas().add_text("Hotfish"), canvas.Text)
 
 
+def inspect_mesh(mesh: pyscene.Mesh, texture: pyscene.Texture) -> None:
+    assert_type(mesh.fallback_material, pyscene.Material | None)
+    assert_type(texture.uses_srgb, bool)
+
+
 def read_profile(frame: direct.DrawContext) -> None:
     assert_type(frame.enable_profiling(), bool)
     profile = frame.submit().profile()

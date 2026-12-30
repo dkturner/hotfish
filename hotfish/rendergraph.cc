@@ -452,8 +452,11 @@ public:
     }
 
     void visit(Mesh* mesh, FlattenState& state) {
-        const auto slot = state.material ? *state.material : resolver.defaultMaterial();
-        const auto index = resolver.mesh(mesh, state.technique, state.rig);
+        FlattenState local(state);
+        if (!local.material && mesh->fallbackMaterial())
+            enter(mesh->fallbackMaterial(), local);
+        const auto slot = local.material ? *local.material : resolver.defaultMaterial();
+        const auto index = resolver.mesh(mesh, local.technique, local.rig);
         list.items.push_back({state.model, slot.technique, slot.index, index});
     }
 

@@ -2215,6 +2215,8 @@ struct IndexData {
 /// an arbitrary set of vertex data can also be included.
 class Mesh : public SceneNode {
 public:
+    /// Material used only when no material is active in the enclosing scene graph.
+    Material* fallbackMaterial() const noexcept { return m_fallback; }
     /// Target deltas in rendered vertex order, relative to the base vertex streams.
     const std::vector<MorphTarget>& morphTargets() const { return targets; }
     /// Original polygon geometry, if this scene mesh was built from polygons.
@@ -2282,12 +2284,14 @@ protected:
     /// @param vertexData The vertex data
     /// @param indexData The index data
     /// @param morphs Optional deltas in vertex stream order
+    /// @param fallback Optional material for a mesh drawn without an enclosing material
     Mesh(Scene* scene, PrimitiveTopology topology,
-         std::vector<VertexData>&& vertexData, IndexData&& indexData, std::vector<MorphTarget> morphs = {})
+         std::vector<VertexData>&& vertexData, IndexData&& indexData, std::vector<MorphTarget> morphs = {},
+         Material* fallback = nullptr)
         : SceneNode(scene),
           m_topology(topology),
           m_vertexData(std::move(vertexData)),
-          m_indexData(std::move(indexData)), targets(std::move(morphs)) {}
+          m_indexData(std::move(indexData)), targets(std::move(morphs)), m_fallback(fallback) {}
 
     /// @brief Construct with a polygon mesh
     /// @param scene The scene that owns the mesh
@@ -2318,6 +2322,7 @@ private:
     std::unique_ptr<geom::TriangleMesh> trimesh;
     std::unique_ptr<geom::PolygonMesh> polymesh;
     std::vector<MorphTarget> targets;
+    Material* m_fallback = nullptr;
     geom::VertexSplitMap p2tmap;
     std::vector<int> r2c;
     std::function<void()> copyattrs;

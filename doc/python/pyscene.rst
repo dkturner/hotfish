@@ -217,10 +217,55 @@ Blender's normals calculated on the final shape. The glTF loader supports
 position, normal and tangent XYZ deltas, sparse accessors, and step, linear
 and cubic-spline weight tracks.
 
+glTF materials
+--------------
+
+`Scene.load_gltf()` imports metallic-roughness materials. The default
+``baseColorFactor`` is white with full opacity. Both ``metallicFactor``
+and ``roughnessFactor`` default to 1. A primitive that omits its material
+uses these defaults through `Mesh.fallback_material`. Applying a material
+to an enclosing node overrides that fallback.
+
+Use `Material.texture()` to inspect an imported texture and
+`Texture.uses_srgb` to check how the renderer reads it. Each texture
+selects its own UV set, starting at zero. For example,
+``material.param("baseColorTextureUV")`` gives the UV set for a bound
+base colour texture. The same image can supply colour and linear data.
+
+* ``baseColorTexture`` supplies sRGB colour and linear alpha. Its decoded
+  values multiply the base colour factor and the linear ``COLOR_0`` vertex
+  colours. RGB vertices have an implicit alpha of 1.
+* ``metallicRoughnessTexture`` supplies linear roughness in green and
+  metalness in blue. Each multiplies its corresponding factor.
+* ``normalTexture`` supplies a linear tangent-space normal. ``normalScale``
+  scales X and Y before normalization. Export tangents to preserve the
+  handedness of mirrored UV islands. When tangents are missing, the
+  renderer estimates them from screen-space position and UV derivatives.
+  This can differ from the tangent frame used to bake the texture.
+* ``occlusionTexture`` uses linear red. ``occlusionStrength`` blends from
+  full visibility at 0 to the sampled value at 1. Like the ``occlusion``
+  input to `ShaderGraph.pbr()`, this affects indirect diffuse lighting
+  only. Currently that contribution comes from the built-in sky in scenes
+  without explicit lights.
+* ``emissiveTexture`` supplies sRGB colour. The renderer multiplies the
+  decoded colour by ``emissiveFactor``, which defaults to black.
+
+``OPAQUE`` ignores alpha. ``MASK`` keeps fragments whose alpha is greater
+than or equal to ``alphaCutoff`` (default 0.5). ``BLEND`` uses the
+translucent pass. The shadow pass does not yet reproduce cutout patterns.
+Single-sided materials discard back faces. A ``doubleSided`` material
+reverses the shading normal on back faces, accounting for reflected
+node transforms.
+
+Run ``python samples/gltf_materials.py --validation`` to compare imported
+panels with matching ShaderGraph surfaces in forward and deferred modes.
+The sample checks four interior pixels per case in linear floating-point
+RGBA before the view transform. The absolute tolerance is 0.003 per channel.
+
 Scene lights
 ------------
 
-Meshes without a material use the built-in ``pbr`` shader with a white
+Meshes without a material or an imported fallback use the built-in ``pbr`` shader with a white
 base colour, metallic factor 0 and roughness 0.5. To match the same
 appearance with an explicit material, set all three factors. Built-in
 PBR, glTF and ShaderGraph PBR materials use the same lighting equations

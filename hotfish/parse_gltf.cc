@@ -109,10 +109,7 @@ class Reader {
 
     SceneNode* buildGraph() {
         readBuffers();
-        readVertexAttributes();
         readImages();
-        readTextures();
-        readMaterials();
         readMeshes();
         readSkins();
         readAnimations();
@@ -165,86 +162,91 @@ class Reader {
                     images.push_back(res);
                 }
             } else if (img.contains("bufferView")) {
-                int i = img["bufferView"];
-                const auto& bv = document.at("bufferViews").at(i);
-                int bufidx = bv.at("buffer");
-                int byteofs = bv.at("byteOffset");
-                int bytelen = bv.at("byteLength");
-                if (byteofs == 0)
-                    images.push_back(buffers[bufidx]);
-                else
-                    images.push_back(scene->resources.addView(buffers[bufidx], byteofs, bytelen));
+                const auto& bv = document.at("bufferViews").at(img.at("bufferView").get<size_t>());
+                auto buffer = buffers.at(bv.at("buffer").get<size_t>());
+                images.push_back(scene->resources.addView(buffer, bv.value("byteOffset", size_t{}),
+                                                           bv.at("byteLength").get<size_t>()));
             } else {
                 throw std::logic_error("unrecognized image node: " + img.dump());
             }
         }
     }
 
-    void readTextures() {
-        for (const auto& t : document["textures"]) {
-            if (t.contains("source")) {
-                auto res = images[t["source"]];
-                auto node = scene->add<Texture>(res);
-                textures.push_back(node);
-            }
-        }
+    Texture* texture(const json& info, bool srgb) {
+        // A single glTF source can be used for both colour and linear data.
+        const auto& entry = document.at("textures").at(info.at("index").get<size_t>());
+        const auto source = entry.at("source").get<size_t>();
+        auto& node = textures[{source, srgb}];
+        if (!node) node = scene->add<Texture>(images.at(source), srgb);
+        return node;
     }
 
-    void readMaterials() {
-        const json defaults;
-        for (const auto& m : document["materials"]) {
-            auto node = scene->add<Material>(getOpaqueTechnique());
-            // pbrMetallicRoughness
-            const auto& p = m.contains("pbrMetallicRoughness") ? m["pbrMetallicRoughness"] : defaults;
-            if (p.contains("baseColorFactor"))
-                node->setParam<RGBA>("baseColorFactor", readRGBA(p["baseColorFactor"]));
-            else
-                node->setParam<RGBA>("baseColorFactor", RGBA(1));
-            if (p.contains("metallicFactor"))
-                node->setParam<float>("metallicFactor", p["metallicFactor"]);
-            if (p.contains("roughnessFactor"))
-                node->setParam<float>("roughnessFactor", p["roughnessFactor"]);
-            if (p.contains("baseColorTexture")) {
-                const auto& texture = p["baseColorTexture"];
-                if (texture.contains("texCoord"))
-                    node->setParam<int>("baseColorTextureUV", texture["texCoord"]);
-                node->bindTexture("baseColorTexture", textures.at(texture.at("index").get<size_t>()));
-            }
-            if (p.contains("metallicRoughnessTexture")) {
-                const auto& texture = p["metallicRoughnessTexture"];
-                if (texture.contains("texCoord"))
-                    node->setParam<int>("metallicRoughnessTextureUV", texture["texCoord"]);
-                node->bindTexture("metallicRoughnessTexture", textures.at(texture.at("index").get<size_t>()));
-            }
-#if false
-            // normal texture and emissive factor
-            if (m.contains("normalTexture")) {
-                if (m["normalTexture"].contains("texCoord"))
-                    pbr.normalTextureUV = m["normalTexture"]["texCoord"];
-                pbr.normalTexture = TextureName::normal;
-                node->setTexture("normal", textures[m["normalTexture"]["index"]]);
-            }
-            if (m.contains("emissiveFactor"))
-                pbr.emissive = readRGB(m["emissiveFactor"]);
+    Material* readMaterial(const json& primitive) {
+        const auto& attrs = primitive.at("attributes");
+        const auto index = primitive.value("material", -1);
+        const auto empty = json::object();
+        const auto& m = index < 0 ? empty : document.at("materials").at(size_t(index));
+        const auto& p = m.contains("pbrMetallicRoughness") ? m.at("pbrMetallicRoughness") : empty;
+        const auto mode = m.value("alphaMode", "OPAQUE");
+        using Coverage = FragmentColor::Coverage;
+        GltfSurface options{Coverage::Solid, m.value("doubleSided", false), m.contains("normalTexture")};
+        if (mode == "BLEND") options.coverage = Coverage::Blended;
+        else if (mode == "MASK") options.coverage = Coverage::Clip;
+        else if (mode != "OPAQUE") throw std::runtime_error("unknown glTF alphaMode");
 
-            node->set(pbr);
-
-            // KHR_materials_transmission
-            if (m.contains("KHR_materials_transmission")) {
-                p = m["KHR_materials_transmission"];
-                TransmissiveMaterial tr {};
-                tr.transmission = p["transmissionFactor"];
-                if (p.contains("transmissionTexture")) {
-                    if (p["transmissionTexture"].contains("texCoord"))
-                        tr.transmissionTextureUV = p["transmissionTexture"]["texCoord"];
-                    tr.transmissionTexture = TextureName::transmission;
-                    node->setTexture("transmission", textures[p["transmissionTexture"]["index"]]);
-                }
-                node->set(tr);
-            }
-#endif
-            materials.push_back(node);
+        int uvCount = 0;
+        while (attrs.contains("TEXCOORD_" + std::to_string(uvCount))) ++uvCount;
+        const bool normal = attrs.contains("NORMAL"), tangent = attrs.contains("TANGENT");
+        const bool color = attrs.contains("COLOR_0");
+        // Primitives sharing a material need different inputs when a tangent
+        // or UV stream is absent. Share compiled techniques across imports.
+        const auto key = "teq:GLTF:" + mode + ":" + std::to_string(uvCount) +
+            (normal ? ":N" : "") + (tangent ? ":T" : "") + (options.normalMap ? ":map" : "") +
+            (options.doubleSided ? ":both" : "") + (color ? ":C" : "");
+        auto& node = materials[{index, key}];
+        if (node) return node;
+        struct CachedPbr : SceneMetadata {
+            Technique* technique;
+            explicit CachedPbr(Technique* t) : technique(t) {}
+        };
+        auto* cached = scene->getMetadata<CachedPbr>(key);
+        if (!cached) {
+            VertexParameters inputs{VertexParameter::position()};
+            if (normal) inputs.emplace_back(VertexParameter::normal());
+            if (tangent) inputs.emplace_back(glType<Vec4f>(), "tangent");
+            if (color) inputs.emplace_back(glArray<RGBA>(1), "color");
+            if (uvCount) inputs.emplace_back(glArray<Vec2f>(uvCount), "texcoord");
+            auto technique = makePbr(scene, inputs, &options);
+            scene->setMetadata(key, std::make_unique<CachedPbr>(technique));
+            cached = scene->getMetadata<CachedPbr>(key);
         }
+        node = scene->add<Material>(cached->technique);
+        node->name = m.value("name", "");
+        node->setParam<RGBA>("baseColorFactor", p.contains("baseColorFactor") ? readRGBA(p.at("baseColorFactor")) : RGBA(1));
+        node->setParam<float>("metallicFactor", p.value("metallicFactor", 1.f));
+        node->setParam<float>("roughnessFactor", p.value("roughnessFactor", 1.f));
+        node->setParam<RGB>("emissiveFactor", m.contains("emissiveFactor") ? readRGB(m.at("emissiveFactor")) : RGB(0, 0, 0));
+        node->setParam<float>("occlusionStrength", m.contains("occlusionTexture") ?
+            m.at("occlusionTexture").value("strength", 1.f) : 1.f);
+        if (options.normalMap)
+            node->setParam<float>("normalScale", m.at("normalTexture").value("scale", 1.f));
+        if (options.coverage == Coverage::Clip)
+            node->setParam<float>("alphaCutoff", m.value("alphaCutoff", .5f));
+        auto bind = [&](const json& owner, const std::string& slot, bool srgb) {
+            if (!owner.contains(slot)) return;
+            const auto& info = owner.at(slot);
+            const int uv = info.value("texCoord", 0);
+            if (uv < 0 || uv >= uvCount)
+                throw std::runtime_error("missing glTF texture coordinates for " + slot);
+            node->setParam<int>(slot + "UV", uv);
+            node->bindTexture(slot, texture(info, srgb));
+        };
+        bind(p, "baseColorTexture", true);
+        bind(p, "metallicRoughnessTexture", false);
+        bind(m, "normalTexture", false);
+        bind(m, "occlusionTexture", false);
+        bind(m, "emissiveTexture", true);
+        return node;
     }
 
     RGBA readRGBA(const json& node) {
@@ -404,7 +406,7 @@ class Reader {
                 case 5121: value = read(uint8_t{}) / 255.0f; break;
                 case 5122: value = std::max(read(int16_t{}) / 32767.0f, -1.0f); break;
                 case 5123: value = read(uint16_t{}) / 65535.0f; break;
-                default: throw std::runtime_error("glTF animation data has an unsupported component type");
+                default: throw std::runtime_error("glTF accessor has an unsupported component type");
             }
         }
         return values;
@@ -757,29 +759,6 @@ class Reader {
         }
     }
 
-    void readVertexAttributes() {
-        bool pos = false, norm = false, tan = false;
-        int n_color = 0;
-        for (const auto& mesh : document["meshes"]) {
-            for (const auto& prim : mesh.at("primitives")) {
-                for (const auto& a : prim.at("attributes").items()) {
-                    if (a.key() == "POSITION") pos = true;
-                    else if (a.key() == "NORMAL") norm = true;
-                    else if (a.key() == "TANGENT") tan = true;
-                    else if (a.key().starts_with("TEXCOORD"))
-                        uvCount = std::max(uvCount, std::stoi(a.key().substr(9)) + 1);
-                    else if (a.key().starts_with("COLOR"))
-                        n_color = std::max(n_color, std::stoi(a.key().substr(6)) + 1);
-                }
-            }
-        }
-        if (pos) vertexAttrs.emplace_back(VertexParameter::position());
-        if (norm) vertexAttrs.emplace_back(VertexParameter::normal());
-        if (tan) vertexAttrs.emplace_back(VertexParameter::tangent());
-        if (uvCount > 0) vertexAttrs.emplace_back(glArray<Vec2f>(uvCount), "texcoord");
-        if (n_color > 0) vertexAttrs.emplace_back(glArray<Vec4f>(n_color), "color");
-    }
-
     void readMeshes() {
         for (const auto& mesh : document["meshes"]) {
             const auto& primitives = mesh.at("primitives");
@@ -883,7 +862,24 @@ class Reader {
             vd.count = acc.at("count");
             vd.stride = dtype_size(vd.type);
             vd.byteOffset = 0;
-            if (const auto found = directions.find(name); found != directions.end()) {
+            if (name.starts_with("TEXCOORD_") || name == "COLOR_0") {
+                const bool color = name == "COLOR_0";
+                const size_t width = color ? vd.type.nelems : 2;
+                if (color && width != 3 && width != 4)
+                    throw std::runtime_error("glTF COLOR_0 must contain RGB or RGBA");
+                auto values = readFloats(accessor, width);
+                if (values.size() != count * width)
+                    throw std::runtime_error("glTF " + name + " count differs from position count");
+                if (width == 3) {
+                    std::vector<float> rgba(count * 4, 1.f);
+                    for (size_t i = 0; i < count; ++i)
+                        std::copy_n(values.data() + 3*i, 3, rgba.data() + 4*i);
+                    values = std::move(rgba);
+                }
+                vd.type = {DType::float32, color ? 4u : 2u};
+                vd.stride = dtype_size(vd.type);
+                vd.resource = scene->resources.add(values.begin(), values.end());
+            } else if (const auto found = directions.find(name); found != directions.end()) {
                 vd.resource = found->second;
             } else if (acc.contains("sparse") || !acc.contains("bufferView")) {
                 const auto bytes = denseAccessor(acc);
@@ -923,16 +919,18 @@ class Reader {
                 indexData.byteOffset += (int)bv["byteOffset"];
             if (acc.contains("byteOffset"))
                 indexData.byteOffset += (int)acc["byteOffset"];
-        } else if (!weights.empty()) {
+        } else {
             // The renderer consumes indexed primitives. A non-indexed glTF uses consecutive vertices.
             std::vector<uint32_t> indices(count);
             std::iota(indices.begin(), indices.end(), 0u);
             indexData = {DType::uint32, scene->resources.add(indices.begin(), indices.end()), 0, sizeof(uint32_t), count};
         }
-        SceneNode* result = scene->add<Mesh>(topology, std::move(vertexData), std::move(indexData), std::move(targets));
-        if (data.contains("material"))
-            result = scene->add<Apply>()->set(materials[data["material"]])->then(result);
-        return result;
+        auto* material = readMaterial(data);
+        const bool assigned = data.contains("material");
+        auto* mesh = scene->add<Mesh>(topology, std::move(vertexData), std::move(indexData),
+                                      std::move(targets), assigned ? nullptr : material);
+        if (assigned) return scene->add<Apply>()->set(material)->then(mesh);
+        return mesh;
     }
 
     DType componentTypeToDType(int componentType) {
@@ -1002,30 +1000,14 @@ class Reader {
         }
     }
 
-    Technique* getOpaqueTechnique() {
-        if (opaqueTechnique) return opaqueTechnique;
-        const auto key = "teq:GLTF_opaque:" + std::to_string(uvCount);
-        struct CachedPbr : SceneMetadata {
-            Technique* technique;
-            explicit CachedPbr(Technique* t) : technique(t) {}
-        };
-        if (auto cached = scene->getMetadata<CachedPbr>(key))
-            opaqueTechnique = cached->technique;
-        else {
-            opaqueTechnique = makePbr(scene, vertexAttrs);
-            scene->setMetadata(key, std::make_unique<CachedPbr>(opaqueTechnique));
-        }
-        return opaqueTechnique;
-    }
-
     Scene* scene;
     JsonPool jsonPool;
     json document;
     resource_resolver_t resolver;
     std::vector<resource_t> buffers;
     std::vector<resource_t> images;
-    std::vector<Texture*> textures;
-    std::vector<Material*> materials;
+    std::map<std::pair<size_t, bool>, Texture*> textures;
+    std::map<std::pair<int, std::string>, Material*> materials;
     std::vector<SceneNode*> meshes;
     std::vector<SceneNode*> nodes;
     std::vector<Transform*> nodeTransforms;
@@ -1040,9 +1022,6 @@ class Reader {
     std::map<int, Apply*> nodeMorphs;
     MorphMode morphMode;
     bool flipCoordinates;
-    int uvCount = 0;
-    VertexParameters vertexAttrs;
-    Technique* opaqueTechnique = nullptr;
 };
 
 } // namespace

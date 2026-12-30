@@ -564,6 +564,7 @@ void bindScene(py::module_& root) {
              HF_DOC(hotfish::scene::Transform::scale, "(float, float, float)"),
              py::arg("x"), py::arg("y"), py::arg("z"), Policy::reference_internal);
     texture
+        .def_property_readonly("uses_srgb", &Texture::usesSRGB, HF_DOC(hotfish::scene::Texture::usesSRGB))
         .def("image_resource", &Texture::imageResource, HF_DOC(hotfish::scene::Texture::imageResource))
         .def_property("image", &Texture::image, [](Texture& texture, Image* image) {
             texture.setImage(image);
@@ -575,6 +576,10 @@ void bindScene(py::module_& root) {
         .def_readonly("normals", &MorphTarget::normals)
         .def_readonly("tangents", &MorphTarget::tangents);
     mesh
+        .def_property_readonly("fallback_material", [](const Mesh& mesh) -> std::optional<Material*> {
+            if (auto* material = mesh.fallbackMaterial()) return material;
+            return std::nullopt;
+        }, Policy::reference_internal, HF_DOC(hotfish::scene::Mesh::fallbackMaterial))
         .def_property_readonly("morph_targets", &Mesh::morphTargets, Policy::reference_internal)
         .def("geometry", [](const Mesh& node) -> py::object {
             if (const auto* source = node.polygonGeometry())

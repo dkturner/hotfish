@@ -908,6 +908,8 @@ class NormalMap : public AbstractShaderNode {
           rgb(other.rgb),
           normal(other.normal),
           tangent(other.tangent),
+          signedTangent(other.signedTangent),
+          uv(other.uv),
           strength(other.strength) {}
 public:
     /// @brief RGB channel input
@@ -916,6 +918,10 @@ public:
     Input<Vec3f> normal = {"normal", binding("normal")};
     /// @brief Input tangent
     Input<Vec3f> tangent = {"tangent", binding("tangent")};
+    /// Optional object-space tangent and handedness for tangent-space normal textures.
+    Input<Vec4f> signedTangent = {"signed tangent", Vec4f{}};
+    /// With a UV source, scale the decoded XY components and derive missing tangents from UV gradients.
+    Input<Vec2f> uv = {"uv", Vec2f{}};
     /// @brief Strength of the applied map
     Input<float> strength = {"strength", 1.0f};
     /// @brief Output normal
@@ -985,6 +991,8 @@ class PhysicallyBasedMaterial : public AbstractShaderNode {
           alpha(other.alpha),
           normal(other.normal),
           emission(other.emission),
+          occlusion(other.occlusion),
+          facing(other.facing),
           color(other.color) {}
 
 public:
@@ -1002,6 +1010,11 @@ public:
     Input<Vec3f> normal = { "normal", binding("normal") };
     /// @brief Light the surface emits, added to the reflected light
     Input<RGB> emission = { "emission", RGB(0, 0, 0) };
+    /// Ambient visibility applied to indirect diffuse lighting.
+    Input<float> occlusion = {"occlusion", 1.f};
+    /// Keep the input normal, discard back faces, or reverse the back-face shading normal.
+    enum class Facing { AsSupplied, FrontOnly, TwoSided };
+    Facing facing = Facing::AsSupplied;
     /// @brief Output color
     Output<RGBA> color = { "color" };
 
@@ -1781,7 +1794,7 @@ class FragmentColor : public FragmentOutput {
     FragmentColor(AbstractNodeContainer* graph) : FragmentOutput(graph, "Fragment Color") {}
     FragmentColor(AbstractNodeContainer* graph, const FragmentColor& other)
         : FragmentOutput(graph, other.name()), color(other.color),
-          coverage(other.coverage), alphaCutoff(other.alphaCutoff) {}
+          coverage(other.coverage), alphaCutoff(other.alphaCutoff), maskCutoff(other.maskCutoff) {}
 
 public:
     /// @brief Fragment color
@@ -1796,6 +1809,8 @@ public:
     Coverage coverage = Coverage::Solid;
     /// @brief Minimum alpha for a fragment when using clipped coverage.
     float alphaCutoff = 0.5f;
+    /// A connected mask threshold accepts equality, as required by glTF MASK.
+    Input<float> maskCutoff = {"mask cutoff", .5f};
 
     AbstractShaderNode* copy(AbstractNodeContainer* target) const override {
         return target->add(std::unique_ptr<FragmentColor>(
@@ -2068,11 +2083,12 @@ public:
     /// @param ior Index of refraction
     /// @param a Alpha channel
     /// @param n Surface normal
+    /// @param occlusion Indirect diffuse visibility
     /// @return An rgba color
     template <typename BC = Missing, typename M = Missing, typename R = Missing,
-              typename IOR = Missing, typename A = Missing, typename N = Missing>
+              typename IOR = Missing, typename A = Missing, typename N = Missing, typename AO = Missing>
     inline OutputRef<RGBA> pbr(BC bc = BC(), M m = M(), R r = R(),
-                               IOR ior = IOR(), A a = A(), N n = N()) {
+                               IOR ior = IOR(), A a = A(), N n = N(), AO occlusion = AO()) {
         auto node = add<PhysicallyBasedMaterial>();
         if constexpr (!is_missing(bc)) {
             if constexpr (std::is_same_v<BC, RGB>)
@@ -2085,6 +2101,7 @@ public:
         attach(node->IOR, ior);
         attach(node->alpha, a);
         attach(node->normal, n);
+        attach(node->occlusion, occlusion);
         return &node->color;
     }
 

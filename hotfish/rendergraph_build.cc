@@ -28,6 +28,14 @@ extern "C" unsigned shadow_vert_spv_size;
 extern "C" uint8_t shadow_frag_spv_data[];
 extern "C" unsigned shadow_frag_spv_size;
 
+// Each element of a GLSL vertex input array occupies its own location.
+// Mesh streams such as texcoord[0] and texcoord[1] stay independent.
+static int bindingCount(const shader::VertexInput& input) {
+    int count = 1;
+    for (auto dim : input.type.arrayDims) count *= dim;
+    return count;
+}
+
 static bool supportsGbuffer(IVulkanDevice& device) {
     const auto& limits = device.vkDeviceProperties()->limits;
     if (limits.maxColorAttachments < 4 || limits.maxPerStageDescriptorInputAttachments < 4)
@@ -159,7 +167,7 @@ struct BuildResolver final : public DrawResolver {
         const auto& vins = resolveTechnique(technique).vertexInputs;
         const bool strictInputs = technique && technique->requiresVertexInputs();
         int maxLoc = -1;
-        for (auto& vi : vins) maxLoc = std::max(maxLoc, vi.location);
+        for (auto& vi : vins) maxLoc = std::max(maxLoc, vi.location + bindingCount(vi) - 1);
         std::vector<build_buffer_id> vertexBuffers;
         auto& namedBuffers = build.vabufs[mesh];
         auto* skinned = rig < 0 ? nullptr : &build.rigs[rig].primitives.emplace_back(
@@ -187,38 +195,32 @@ struct BuildResolver final : public DrawResolver {
                 hf_dbg("rendergraph", "\033[91mVertex data '{0}' not supported by technique\033[0m", vb.name);
                 continue;
             }
-            int arrayDim = 1;
-            for (auto d : vi->type.arrayDims) arrayDim *= d;
-            if (arrayOffset >= arrayDim) {
-                hf_dbg("rendergraph", "\033[91mVertex '{0}' exceeds input array dimension {1}\033[0m", vb.name, arrayDim);
+            if (arrayOffset >= bindingCount(*vi)) {
+                hf_dbg("rendergraph", "\033[91mVertex '{0}' exceeds input array dimension {1}\033[0m", vb.name, bindingCount(*vi));
                 continue;
             }
             ++boundCount;
-            auto dt = dtype(vi->type);
+            const auto location = vi->location + arrayOffset;
+            auto dt = dtype({vi->type.baseType, {}});
             if (name == "position" && vb.type.type == DType::float32 && vb.type.nelems == 3)
                 positionBinding = vi->location;
             if (strictInputs && (vb.type.type != dt.type || vb.type.nelems != dt.nelems))
                 throw std::invalid_argument("mesh vertex attribute has the wrong type for this technique: " + name);
-            if (arrayDim > 1) {
-                // single buffer but we have to interlace the data from multiple
-                // vertex data entries
-                throw std::logic_error("vertex attribute data interlacing not implemented");
+            auto attribute = std::ranges::find(attributes, name);
+            if (skinned && attribute != attributes.end()) {
+                auto output = build.addSkinBuffer(mesh->getVertexStream(vb.name));
+                skinned->outputs[attribute - attributes.begin()] = output;
+                vertexBuffers[location] = output;
             } else {
-                auto attribute = std::ranges::find(attributes, name);
-                if (skinned && attribute != attributes.end()) {
-                    auto output = build.addSkinBuffer(mesh->getVertexStream(vb.name));
-                    skinned->outputs[attribute - attributes.begin()] = output;
-                    vertexBuffers[vi->location] = output;
-                } else {
-                    vertexBuffers[vi->location] = build.addBuffer(BufferUsageFlag::Vertices, mesh->getVertexStream(vb.name));
-                }
-                namedBuffers.push_back({vb.name, vertexBuffers[vi->location], vb.type, dt});
+                vertexBuffers[location] = build.addBuffer(BufferUsageFlag::Vertices, mesh->getVertexStream(vb.name));
             }
+            namedBuffers.push_back({vb.name, vertexBuffers[location], vb.type, dt});
         }
         if (strictInputs) {
             for (const auto& input : vins)
-                if (vertexBuffers[input.location] == missing)
-                    throw std::invalid_argument("mesh is missing required vertex attribute: " + input.name);
+                for (int i = 0; i < bindingCount(input); ++i)
+                    if (vertexBuffers[input.location + i] == missing)
+                        throw std::invalid_argument("mesh is missing required vertex attribute: " + input.name);
         }
         if (boundCount < vins.size())
             hf_dbg("rendergraph", "\033[91mVertex data matched {0}/{1} vertex inputs\033[0m", boundCount, vins.size());
@@ -427,8 +429,9 @@ struct RenderGraphBuilder::impl {
         }
         config.descriptorSet = dsb->create();
         for (auto& vi : teq.vertexInputs) {
-            auto dt = dtype(vi.type);
-            pb->addVertexBinding(vi.location, dt.type, {dt.nelems});
+            const auto dt = dtype({vi.type.baseType, {}});
+            for (int i = 0; i < bindingCount(vi); ++i)
+                pb->addVertexBinding(vi.location + i, dt.type, {dt.nelems});
         }
         pb->addDescriptorSet(g->baseDescriptorSet);
         pb->addDescriptorSet(config.descriptorSet);

@@ -329,9 +329,10 @@ public:
     }
 
     Value pbr(py::handle color, py::handle metallic, py::handle roughness, py::handle ior,
-              py::handle alpha, py::handle normal, py::handle emission) {
+              py::handle alpha, py::handle normal, py::handle emission, py::handle occlusion) {
         const auto bc = rgbArg(data, color);
         const auto e = rgbArg(data, emission);
+        const auto ao = read<float>(data, occlusion);
         const auto m = read<float>(data, metallic);
         const auto r = read<float>(data, roughness);
         const auto i = read<float>(data, ior);
@@ -345,6 +346,7 @@ public:
         assign(*data, node->alpha, a);
         assign(*data, node->normal, n);
         assign(*data, node->emission, e);
+        assign(*data, node->occlusion, ao);
         return {data, &node->color};
     }
 
@@ -702,8 +704,8 @@ void bindShaderGraph(py::module_& module, py::class_<Scene>& scene) {
              "Sample a named material texture using the given UVs or the texcoord attribute.")
         .def("pbr", &PythonShaderGraph::pbr, "base_color"_a = std::array<float, 3>{.5f, .5f, .5f},
              "metallic"_a = .05f, "roughness"_a = .5f, "ior"_a = 1.5f, "alpha"_a = 1.f, "normal"_a = py::none(),
-             "emission"_a = std::array<float, 3>{0, 0, 0},
-             "Shade a surface using the scene lights and metallic-roughness PBR, adding any emitted light.")
+             "emission"_a = std::array<float, 3>{0, 0, 0}, "occlusion"_a = 1.f,
+             "Shade with metallic-roughness PBR. Occlusion scales indirect diffuse light only. Emission is additive.")
         .def("noise", &PythonShaderGraph::noise, "vector"_a = py::none(), "scale"_a = 5.f, "detail"_a = 2.f,
              "roughness"_a = .5f, "lacunarity"_a = 2.f, "distortion"_a = 0.f, "normalize"_a = true,
              "Sample fractal Perlin noise as Blender's Noise Texture does in 3D fBM mode. Returns the noise "

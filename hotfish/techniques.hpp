@@ -9,7 +9,12 @@
 namespace hotfish::scene {
 
 /// PBR for a single UV stream, indexed glTF UV streams, or a mesh without UVs.
-Technique* makePbr(Scene* scene, const shader::VertexParameters& vertexParams);
+struct GltfSurface {
+    shader::FragmentColor::Coverage coverage;
+    bool doubleSided;
+    bool normalMap;
+};
+Technique* makePbr(Scene* scene, const shader::VertexParameters& vertexParams, const GltfSurface* gltf = nullptr);
 const Technique& resolveTechnique(const Technique* technique);
 
 }  // namespace hotfish::scene

@@ -535,6 +535,14 @@ public:
             << std::endl;
     }
     void visit(NormalMap* node) override {
+        if (node->uv.source()) {
+            str << declare(&node->mappedNormal) << " = tangentSpaceNormal(xVertexPosition, ";
+            if (node->normal.source()) str << input(node->normal);
+            else str << "geometricNormal(xVertexPosition, mat3(pc.model))";
+            str << ", " << input(node->signedTangent) << ", mat3(pc.model), "
+                << input(node->uv) << ", " << input(node->rgb) << ", " << input(node->strength) << ");\n";
+            return;
+        }
         str << declare(&node->mappedNormal) << " = normalMap("
             << input(node->rgb) << ", " << input(node->normal) << ", "
             << input(node->tangent) << ", " << input(node->strength) << ");"
@@ -548,17 +556,25 @@ public:
     }
     void visit(PhysicallyBasedMaterial* node) override {
         if (!node->color.isConnected()) return;
+        using Facing = PhysicallyBasedMaterial::Facing;
+        const std::string back = "(gl_FrontFacing == (determinant(mat3(pc.model)) < 0.0))";
+        if (node->facing == Facing::FrontOnly)
+            str << "if " << back << " discard;\n";
         str << declare(&node->color)
-            << " = pbr(" 
-            << "xVertexPosition"
-            << "," << input(node->normal) 
-            << "," << "V"
+            << " = pbr(xVertexPosition,"
+            << (node->facing == Facing::TwoSided ? "(" + back + " ? -1.0 : 1.0) * " : "");
+        if (node->facing != Facing::AsSupplied && !node->normal.source())
+            str << "geometricNormal(xVertexPosition, mat3(pc.model))";
+        else
+            str << input(node->normal);
+        str << "," << "V"
             << "," << input(node->baseColor)
             << "," << input(node->metallic) 
             << "," << input(node->roughness)
             << "," << input(node->IOR) 
             << "," << input(node->alpha) 
             << "," << input(node->emission)
+            << "," << input(node->occlusion)
             << ");" << std::endl;
     }
     void visit(StageTransitionNode* node, const GLSLType& glType) override {
@@ -897,8 +913,11 @@ public:
     void visit(FragmentColor* node) override {
         str << "outColor = " << input(node->color) << ";" << std::endl;
         if (node->coverage == FragmentColor::Coverage::Clip) {
-            str << "if (outColor.a <= " << floatRepr(node->alphaCutoff) << ") discard;\n"
-                << "outColor.a = 1.0;\n";
+            if (node->maskCutoff.source())
+                str << "if (outColor.a < " << input(node->maskCutoff) << ") discard;\n";
+            else
+                str << "if (outColor.a <= " << floatRepr(node->alphaCutoff) << ") discard;\n";
+            str << "outColor.a = 1.0;\n";
         } else if (node->coverage == FragmentColor::Coverage::Dithered) {
             str << "if (outColor.a <= alphaDitherThreshold(gl_FragCoord.xy)) discard;\n"
                 << "outColor.a = 1.0;\n";
@@ -922,14 +941,24 @@ public:
     }
 };
 
+static int attributeLocations(const GLSLType& type) {
+    int count = 1;
+    for (auto n : type.arrayDims) count *= n;
+    return count;
+}
+
 std::string stageIO(const std::vector<NameDef>& ins, const std::vector<NameDef>& outs) {
     std::stringstream s;
-    for (int i = 0; i < ins.size(); ++i)
-        s << "layout(location = " << i << ") in " << ins[i].type
-          << " " << ins[i].name << ";" << std::endl;
-    for (int i = 0; i < outs.size(); ++ i)
-        s << "layout(location = " << i << ") out " << outs[i].type
-          << " " << outs[i].name << ";" << std::endl;
+    auto emit = [&](const auto& fields, const char* qualifier) {
+        int location = 0;
+        for (const auto& field : fields) {
+            s << "layout(location = " << location << ") " << qualifier << " " << field.type
+              << " " << field.name << ";\n";
+            location += attributeLocations(field.type);
+        }
+    };
+    emit(ins, "in");
+    emit(outs, "out");
     return s.str();
 }
 
@@ -1164,7 +1193,7 @@ struct DefBuilder {
         for (auto [n, t] : this->vertexAttributes) {
             vertex->impl->vertexInputs.emplace_back(t.type, repr("v", n), loc);
             def.vertexInputs.emplace_back(t.type, n, loc);
-            ++loc;
+            loc += attributeLocations(t.type);
         }
         add_missing_outputs();
         upcast_inputs();
