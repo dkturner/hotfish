@@ -486,6 +486,95 @@ The C++ equivalents are ``Scene::environment``, ``Scene::environmentSettings``,
 ``python samples/hdr_environment.py --check --validation`` for a headless
 forward and deferred comparison before tone mapping.
 
+.. _sensor-outputs:
+
+Sensor outputs
+--------------
+
+A ``pyscene.SensorTarget`` captures several measurements of the same visible
+surface in one pass. Pass its ``subpass`` to a scene renderer or attach a
+Direct pipeline. Choose the channels when creating the target. The default
+order is shown below. All channels use zero for background and row zero
+is at the top. B is the batch size, H the height and W the width.
+
+.. list-table::
+   :header-rows: 1
+
+   * - SensorChannel
+     - GLSL output
+     - Tensor
+     - Meaning
+   * - COLOR
+     - vec4
+     - float32 (B,H,W,4)
+     - Scene-linear RGBA, including HDR values
+   * - DEPTH
+     - float
+     - float32 (B,H,W)
+     - Negative view-space Z in scene units, metres for metre-scale models
+   * - NORMALS
+     - vec4
+     - float32 (B,H,W,4)
+     - Camera-facing world-space geometric unit normal and validity (1)
+   * - OBJECT_ID
+     - int
+     - int32 (B,H,W)
+     - Positive drawable label, defaulting to drawable index plus one
+
+For example, use a single graph to measure a model from two positions.
+This example requests only depth and labels.
+
+.. code-block:: python
+
+   from hotfish import direct, pyscene
+
+   channel = pyscene.SensorChannel
+   target = pyscene.SensorTarget(device, 320, 240, batch=2,
+                                 channels=[channel.DEPTH, channel.OBJECT_ID])
+   graph, draw = scene.create_drawables(device, [model], target.subpass)
+   draw.object_id = 17
+   depth = target.tensor(channel.DEPTH).view
+   labels = target.tensor(channel.OBJECT_ID).view
+   with direct.DrawScope(device) as frame:
+       for i, eye in enumerate([(0, -3, 1), (3, 0, 1)]):
+           graph.camera(eye, (0, 0, 0))
+           target.begin(frame)
+           draw.draw(frame)
+           target.record(frame, i)
+       # Record a tensor program here with depth and labels as inputs.
+
+Each ``begin`` starts a cleared view. A draw can also start the pass
+automatically. Use ``begin`` explicitly for an empty view. Call ``record``
+before switching passes. It ends the pass and copies the enabled
+attachments on the GPU to the selected batch slice. Only read slices
+you have recorded. A slice is reused when you write to its index again.
+``target.image(channel)`` is the shared attachment for the latest view,
+so sample it before the next view draws. Keep the target alive with
+its graph and tensor views. For CPU readback, pass ``host_visible=True``
+and wait for the submission before reading the buffer.
+
+Scene graphs use a single-sample forward pass with the generated material
+shaders. Opaque and alpha-tested surfaces participate. Blended surfaces,
+sky, horizons, display transforms and postprocessing are excluded. A
+drawable supplies one ID for all of its meshes. Use separate drawables for
+parts that need distinct labels. Normals come from rasterised geometry
+after vertex deformation and exclude shading details such as normal maps.
+Depth is the distance along the optical axis. A point outside the centre
+of the image can have a longer distance along its viewing ray.
+
+For Direct, write every requested output in ``target.channels`` order at
+consecutive locations starting at zero. Disable blending. For the subset
+above declare ``layout(location=0) out float depth;`` and
+``layout(location=1) out int label;``. Your shader supplies the values
+in the spaces listed above. Use an integer sampler for the ID image.
+
+The `camera sensors ZIP`_ includes a same-frame GPU tensor program.
+Run ``python sensors.py --output sensors.ppm`` to check two distances
+and save a four-panel preview. Existing ``physics.PoseCamera`` and
+``RobotCamera`` retain their packed observations.
+
+.. _camera sensors ZIP: ../tutorial/hotfish-sensors.zip
+
 .. _custom-postprocessing:
 
 Postprocessing custom shaders

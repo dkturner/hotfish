@@ -1217,6 +1217,21 @@ struct DefBuilder {
             << "void main() {" << std::endl
             << "const vec3 V = normalize(xCameraPosition - xVertexPosition);"
             << std::endl;
+        // Compute derivatives before a material can discard individual fragments.
+        fragmentMain << R"(
+#ifdef HOTFISH_SENSOR_DEPTH
+    sensorDepth = -(ubo.view * vec4(xVertexPosition, 1.0)).z;
+#endif
+#ifdef HOTFISH_SENSOR_NORMALS
+    // Framebuffer Y increases downward. Both windings give a normal toward the camera.
+    vec3 hfNormal = cross(dFdy(xVertexPosition), dFdx(xVertexPosition));
+    float hfLength = length(hfNormal);
+    sensorNormal = hfLength > 0.0 ? vec4(hfNormal / hfLength, 1.0) : vec4(0.0);
+#endif
+#ifdef HOTFISH_SENSOR_ID
+    sensorId = pc.objectId;
+#endif
+)";
         auto vertexSymbols = generate_symbols(vertex->impl->nodes, vertexMain);
         auto fragmentSymbols = generate_symbols(fragment->impl->nodes, fragmentMain);
         CodeGen vcg(vertexMain, vertex->impl->nodes, transitions, vertexSymbols, "_cam");
@@ -1622,6 +1637,8 @@ inline std::vector<std::string> generateGLSL(const ExecutableShaderStage* stage)
     pcs = "#ifdef HOTFISH_CASTER\n"
           "layout(push_constant) uniform Caster { mat4 model; uint light; int materialIndex; } pc;\n"
           "layout(std430, set=2, binding=0) readonly buffer ShadowMatrices { mat4 clipFromWorld[]; };\n"
+          "#elif defined(HOTFISH_SENSOR_ID)\n"
+          "layout(push_constant) uniform Sensor { mat4 model; mat4 modelInv; int materialIndex; int objectId; } pc;\n"
           "#else\n" + pcs + "\n#endif\n";
     if (stage->def.impl->extensions.size() > 0) {
         int verEnd = pre.find('\n');

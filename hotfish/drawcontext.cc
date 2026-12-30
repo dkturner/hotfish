@@ -282,7 +282,7 @@ public:
         guardRecordMode();
         finishEffects();
         auto* source = dynamic_cast<IVulkanImage*>(image);
-        if (!std::ranges::any_of(recordedPasses, [source](const auto& pass) { return pass.target == source; }))
+        if (!std::ranges::any_of(recordedPasses, [source](const auto& pass) { return pass.pass->writes(source); }))
             throw std::invalid_argument("render the source in this frame before capturing video");
         auto& buffer = dynamic_cast<IBuffer&>(target);
         retain(buffer);
@@ -295,22 +295,28 @@ public:
         guardRecordMode();
         auto* source = dynamic_cast<IVulkanImage*>(&image);
         if (!source || !source->renderTarget || source->viewType() != VK_IMAGE_VIEW_TYPE_2D ||
-            source->format() != VK_FORMAT_R32G32B32A32_SFLOAT)
-            throw std::invalid_argument("render-to-tensor requires a 2D RGBA_FLOAT32 render target");
+            (source->format() != VK_FORMAT_R32G32B32A32_SFLOAT && source->format() != VK_FORMAT_R32_SFLOAT &&
+             source->format() != VK_FORMAT_R32_SINT))
+            throw std::invalid_argument("render-to-tensor requires a 2D RGBA_FLOAT32, R32_FLOAT or R32_SINT render target");
         finishEffects();
-        if (!std::ranges::any_of(recordedPasses, [source](const auto& pass) { return pass.target == source; }))
+        if (!std::ranges::any_of(recordedPasses, [source](const auto& pass) { return pass.pass->writes(source); }))
             throw std::invalid_argument("render the source image in this frame before copying it to a tensor");
 
         destination.requireFrame(this);
         const auto width = static_cast<uint32_t>(source->width());
         const auto height = static_cast<uint32_t>(source->height());
-        if (destination.dtype() != hotfish::DType::float32 || !destination.isPacked() ||
-            destination.shape() != hotfish::tensor::Shape{height, width, 4})
-            throw std::invalid_argument("render-to-tensor requires a packed float32 view of shape (height, width, 4)");
+        const bool rgba = source->format() == VK_FORMAT_R32G32B32A32_SFLOAT;
+        const auto type = source->format() == VK_FORMAT_R32_SINT ? hotfish::DType::int32 : hotfish::DType::float32;
+        hotfish::tensor::Shape shape{height, width};
+        if (rgba) shape.push_back(4);
+        if (destination.dtype() != type || !destination.isPacked() || destination.shape() != shape)
+            throw std::invalid_argument(rgba ? "render-to-tensor requires a packed float32 view of shape (height, width, 4)"
+                                             : "render-to-tensor requires a packed (height, width) view matching the image dtype");
         const auto region = destination.region();
         auto* buffer = dynamic_cast<IBuffer*>(region.buffer);
-        if (!buffer || !buffer->usage().writable() || region.byteOffset % 16)
-            throw std::invalid_argument("render-to-tensor requires a writable buffer with a 16-byte-aligned offset");
+        if (!buffer || !buffer->usage().writable() || region.byteOffset % (rgba ? 16 : 4))
+            throw std::invalid_argument(rgba ? "render-to-tensor requires a writable buffer with a 16-byte-aligned offset"
+                                             : "render-to-tensor requires a writable buffer with a 4-byte-aligned offset");
         retain(*buffer);
 
         endActivePass();
@@ -756,7 +762,7 @@ private:
             if (index >= currentPipeline->descriptorSetCount())
                 break;
             for (auto* image : binding.set->sampledTargets()) {
-                if (image == pass.target)
+                if (pass.pass->writes(image))
                     throw std::logic_error("a pass cannot sample its own render target");
                 pass.sampledImages.insert(image);
             }
@@ -871,6 +877,8 @@ private:
         if (pass.target)
             transitionImage(*pass.target, pass.layer, pass.target->format() == VK_FORMAT_D32_SFLOAT
                 ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL : VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+        for (auto* target : pass.pass->extraTargets)
+            transitionImage(*target, 0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
         const auto& clear = pass.pass->attachmentClearValues();
         const VkRenderPassBeginInfo begin{
             .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,

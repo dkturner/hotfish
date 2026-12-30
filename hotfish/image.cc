@@ -93,7 +93,8 @@ static VkImageUsageFlags renderTargetUsage(VkFormat format, bool cubemap) {
     if (format == VK_FORMAT_D32_SFLOAT)
         return VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
     auto usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
-    if (!cubemap && (format == VK_FORMAT_R32G32B32A32_SFLOAT ||
+    if (!cubemap && (format == VK_FORMAT_R32_SFLOAT || format == VK_FORMAT_R32_SINT ||
+        format == VK_FORMAT_R32G32B32A32_SFLOAT ||
         format == VK_FORMAT_R8G8B8A8_UNORM || format == VK_FORMAT_R8G8B8A8_SRGB ||
         format == VK_FORMAT_B8G8R8A8_UNORM || format == VK_FORMAT_B8G8R8A8_SRGB))
         usage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
@@ -223,7 +224,8 @@ IVulkanImage* _allocateImage(IVulkanDevice* device, uint32_t width, uint32_t hei
     VkFormatProperties properties{};
     vkGetPhysicalDeviceFormatProperties(device->vkPhysicalDevice(), static_cast<VkFormat>(format), &properties);
     const bool depth = format == hotfish::ImageFormat::D32_Float;
-    const auto sampling = depth ? VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT : VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
+    const bool nearest = depth || format == hotfish::ImageFormat::R32_SInt || format == hotfish::ImageFormat::R32_Float;
+    const auto sampling = nearest ? VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT : VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
     if (!(properties.optimalTilingFeatures & sampling) || (depth && cubemap) ||
         vkGetPhysicalDeviceImageFormatProperties(device->vkPhysicalDevice(), static_cast<VkFormat>(format),
             VK_IMAGE_TYPE_2D, VK_IMAGE_TILING_OPTIMAL, usage, flags, &limits) != VK_SUCCESS ||

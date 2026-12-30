@@ -61,11 +61,26 @@ Shader _compileSceneShader(std::string_view source, const IVulkanDevice& device,
                           ShaderType stage, SceneShaderOptions options) {
     const bool descriptorFallback = !device.features.runtimeDescriptorArray ||
                                     !device.features.sampledImageArrayDynamicIndexing;
-    if (!descriptorFallback && !options.gbuffer && !options.shadowBase && !options.environment && !options.caster)
+    if (options.sensors.empty() && !descriptorFallback && !options.gbuffer && !options.shadowBase &&
+        !options.environment && !options.caster)
         return Shader::compile(source, stage);
 
     auto preamble = source.find('\n') + 1;
     std::string text(source.substr(0, preamble));
+    if (!options.sensors.empty()) {
+        text += "#define HOTFISH_SENSOR\n";
+        size_t location = 0;
+        for (auto channel : options.sensors) {
+            text += "#define HOTFISH_SENSOR_";
+            switch (channel) {
+                case SensorChannel::color: text += "COLOR"; break;
+                case SensorChannel::depth: text += "DEPTH"; break;
+                case SensorChannel::normals: text += "NORMALS"; break;
+                case SensorChannel::objectId: text += "ID"; break;
+            }
+            text += " " + std::to_string(location++) + "\n";
+        }
+    }
     if (options.caster) text += "#define HOTFISH_CASTER\n";
     if (options.environment) text += "#define HOTFISH_ENVIRONMENT\n";
     if (options.gbuffer)
@@ -293,7 +308,8 @@ struct RenderGraphBuilder::impl {
     /// subpass after it, so that they composite over every solid draw, whatever order drawables draw in.
     void buildTechniques(RenderResources* g, Prepared& state, RenderPass* attachToPass, Subpass* targetSubpass,
                          Subpass* translucentSubpass) {
-        g->effects = build.scene->postProcessing;
+        const bool sensor = !g->sensorChannels.empty();
+        g->effects = sensor ? PostProcessing{} : build.scene->postProcessing;
         g->environmentSettings = build.scene->environmentSettings;
         checkEnvironment(g->environmentSettings);
         const auto& effects = g->effects;
@@ -315,7 +331,7 @@ struct RenderGraphBuilder::impl {
             pass = g->rg->addRenderPass(placeholder, level);
         }
         g->outputPass.renderPass = pass;
-        g->view.settings = build.scene->viewSettings;
+        g->view.settings = sensor ? ViewSettings{} : build.scene->viewSettings;
         _checkViewSettings(g->view.settings);
         if (build.techniqueOrder.empty() && !g->environment[0])
             return;
@@ -323,7 +339,7 @@ struct RenderGraphBuilder::impl {
             buildDeferredLighting(g, *pass);
         else
             g->outputPass.subpass = targetSubpass ? targetSubpass : pass->addSubpass();
-        if (std::ranges::any_of(build.techniqueOrder, [](const Technique* t) { return t && t->blended(); })) {
+        if (!sensor && std::ranges::any_of(build.techniqueOrder, [](const Technique* t) { return t && t->blended(); })) {
             if (translucentSubpass)
                 g->outputPass.translucent = translucentSubpass;
             else if (pass->getSubpass(pass->subpassCount() - 1) == g->outputPass.subpass)
@@ -332,7 +348,7 @@ struct RenderGraphBuilder::impl {
                 throw std::logic_error("blended materials draw in a subpass after the scene subpass: give the "
                                        "render graph the last subpass of its pass, or a translucent subpass too");
         }
-        if (g->environment[0]) {
+        if (!sensor && g->environment[0]) {
             auto pb = g->rg->addPipeline();
             pb->vertexShader(Shader(canvas_composite_vert_spv_data, canvas_composite_vert_spv_size));
             std::string source(reinterpret_cast<const char*>(shaders_preamble_frag_data), shaders_preamble_frag_size);
@@ -368,6 +384,7 @@ void main() {
         for (size_t i = 0; i < state.pipelines.size(); ++i) {
             auto& config = g->techniques[i];
             auto& pipeline = state.pipelines[i];
+            if (sensor && config.blended) continue;
             auto* subpass = pipeline.deferred ? g->outputPass.gbuffer : g->outputPass.subpass;
             config.pipeline = pipeline.builder->attach(config.blended ? g->outputPass.translucent : subpass);
             if (g->motionPass && pipeline.motion)
@@ -455,8 +472,11 @@ void main() {
                              : std::nullopt;
         const bool deferred = g->shadowMode == ShadowMode::deferred && _supportsDeferredLighting(teq);
         auto fragment = device ? _fallbackSceneShader(teq, *device, g->images.size(), ShaderType::fragment,
-                                                       {.gbuffer = deferred, .shadowBase = g->shadowBase, .environment = bool(g->environment[0])})
+                                                       {.gbuffer = deferred, .shadowBase = g->shadowBase,
+                                                        .environment = bool(g->environment[0]), .sensors = g->sensorChannels})
                                : std::nullopt;
+        if (!g->sensorChannels.empty() && (!fragment || !_exportsWorldPosition(teq)))
+            throw std::invalid_argument("sensor scene draws require generated scene shaders");
         pb->vertexShader(vertex ? *vertex : teq.shader(ShaderType::vertex));
         pb->fragmentShader(fragment ? *fragment : teq.shader(ShaderType::fragment));
         auto dsb = g->rg->addDescriptorSet();
@@ -522,7 +542,8 @@ void main() {
             pb->depthWrite(false);
         }
         pending = {std::move(pb), deferred, {}};
-        if (build.scene->postProcessing.temporalAA && !config.blended && _exportsWorldPosition(teq)) {
+        if (g->sensorChannels.empty() && build.scene->postProcessing.temporalAA &&
+            !config.blended && _exportsWorldPosition(teq)) {
             // Reuse this technique's vertex processing, including GPU-driven attributes.
             auto& motion = pending.motion = g->rg->addPipeline();
             motion->vertexShader(vertex ? *vertex : teq.shader(ShaderType::vertex));
@@ -616,17 +637,10 @@ void main() {
     }
 
     void buildBaseDescriptorSet(RenderResources* g) {
-        auto dsb = g->rg->addDescriptorSet();
-        g->uniformBinding = dsb->addUniform<Uniforms>();
         g->packedLights.resize(g->lights.size());
         if (!g->lights.empty())
             g->lightFrameTimes.resize(g->rg->ownerDevice()->frameSlotCount());
-        g->lightsBinding = dsb->addPerFrameData(g->lights.size() * sizeof(LightData),
-                                               BufferUsageFlag::Storage | BufferUsageFlag::Shared);
-        dsb->addTextureArray(g->images);
-        if (g->environment[0])
-            for (auto* map : g->environment) dsb->addTexture(map);
-        g->baseDescriptorSet = dsb->create();
+        g->baseDescriptorSet = g->createBaseDescriptorSet();
     }
 
     void buildMeshes(RenderResources* g, const std::vector<BufferRegionRef>& bufs) {
@@ -676,6 +690,7 @@ void main() {
             const auto& source = build.drawables[id];
             auto drawable = std::make_unique<DrawableImpl>();
             drawable->rr = g;
+            drawable->objectId = int32_t(id + 1);
             drawable->root = source.root;
             drawable->items = source.list.items;
             drawable->dependencies = source.list.dependencies;
@@ -749,8 +764,9 @@ void main() {
         if (mode != ShadowMode::none)
             buildShadowMaps(g);
         buildBaseDescriptorSet(g);
-        // Automatic lighting for large scenes depends on the eventual output pass.
-        if (mode != ShadowMode::automatic || build.lights.size() < 10)
+        // Synchronous builds select shaders once the output layout is known.
+        // Background preparation can precompile the usual display shaders.
+        if (background && (mode != ShadowMode::automatic || build.lights.size() < 10))
             prepareTechniques(g, *state);
         if (background)
             prepareGeometry(g, *state);
@@ -765,6 +781,12 @@ void main() {
                          prepared->revision != revision->value || prepared->mode != mode))
             throw std::logic_error("prepared graph requires the same resource group, scene revision and shadow mode");
         auto* device = dynamic_cast<IVulkanDevice*>(parentResourceGroup->ownerDevice());
+        auto* pass = dynamic_cast<IRenderPass*>(renderPass);
+        const bool sensor = pass && !pass->sensorChannels.empty();
+        if (sensor) {
+            targetSubpass = pass->getSubpass(0);
+            if (mode != ShadowMode::none) mode = ShadowMode::perLight;
+        }
         const auto& effects = build.scene->postProcessing;
         auto intensity = [](float x) { return std::isfinite(x) && x >= 0; };
         if ((effects.samples && (!std::has_single_bit(unsigned(effects.samples)) || effects.samples > 64)) ||
@@ -786,8 +808,16 @@ void main() {
                               : prepareGraph(parentResourceGroup, std::move(revision), mode, false);
         auto* g = state->graph->resources.get();
         g->shadowMode = mode;
-        if (const auto* pass = dynamic_cast<IRenderPass*>(renderPass);
-            pass && pass->targetImage() && std::ranges::find(g->images, pass->targetImage()) != g->images.end())
+        if (sensor) {
+            g->sensorChannels = pass->sensorChannels;
+            // A background preparation did not yet know the attachment layout.
+            state->pipelines.clear();
+            g->techniques.clear();
+        }
+        if (pass && std::ranges::any_of(g->images, [pass](Image* image) {
+                auto* target = dynamic_cast<IVulkanImage*>(image);
+                return target && pass->writes(target);
+            }))
             throw std::invalid_argument("a scene texture samples the target that the render graph draws into");
         auto batch = g->rg->uploadBatch();
         buildTechniques(g, *state, renderPass, targetSubpass, translucentSubpass);

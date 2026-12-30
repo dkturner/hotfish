@@ -3,6 +3,7 @@
 
 #include <hotfish/particles.hpp>
 #include <hotfish/robot.hpp>
+#include <hotfish/scenegraph.hpp>
 #include <hotfish/rollout.hpp>
 #include <hotfish/shader_kernel.hpp>
 #include <hotfish/surface.hpp>
@@ -145,6 +146,17 @@ void simulation(Device& device) {
     PoseCamera camera(device, poses.view(), imported.meshes, 8, 8);
     check(camera.labels().at("root") == 1 && camera.observations().view().shape() == Shape{1, 8, 8, 4},
           "camera layout");
+
+    using scene::SensorChannel;
+    scene::SensorTarget target(device, 7, 3, 2, {SensorChannel::depth, SensorChannel::objectId}, BufferUsageFlag::Shared);
+    auto& depth = target.tensor(SensorChannel::depth);
+    check(depth.view().shape() == Shape{2, 3, 7} &&
+          target.tensor(SensorChannel::objectId).view().dtype() == DType::int32, "sensor tensor layout");
+    DrawScope frame(&device);
+    target.begin(*frame);
+    target.record(*frame, 1);
+    frame.submit()->wait();
+    check(get(depth, 21) == 0, "empty sensor view must be clear");
 }
 
 void kernel(Device& device) {

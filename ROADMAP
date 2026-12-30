@@ -198,10 +198,13 @@ validation results and hardware, and identify paths still awaiting tests.
   Video H.264 or the bundled minih264 fallback. The [recording tests](tests/video.py)
   cover frame timing, resizing and backend selection. Linux checks passed on
   Mesa llvmpipe and an RTX 4090. Windows and macOS verification remains open.
-- [ ] **Sensor outputs.** Expose linear colour, metric depth, normals and
-  integer IDs from the same frame. Specify spaces, background, layout,
-  batching and lifetime. Verify known geometry and masks in a same-frame
-  tensor program. Reuse robot camera tests.
+- [x] **Sensor outputs.** Scene and Direct pipelines write selected linear
+  colour, camera-axis depth, geometric world normals and int32 drawable IDs
+  into a shared single-sample target. The [two-camera sample](samples/sensors.py)
+  processes all four tensors in one frame. [Pixel checks](tests/sensors.py)
+  match PoseCamera depth and masks on Linux with Vulkan validation on Mesa
+  llvmpipe, GeForce RTX 4090 and Intel UHD Graphics 770. Windows and macOS
+  checks remain open.
 - [ ] **GPU visibility.** Compact visible instances and keep counts on
   the GPU. Compare empty, partial and full visibility against CPU culling.
 - [ ] **Shadow and occlusion quality.** Test stable directional cascades

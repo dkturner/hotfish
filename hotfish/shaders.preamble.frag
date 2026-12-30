@@ -43,10 +43,21 @@ struct Light
     uint  _pad1;          // pad to 16B
 };
 
-#ifdef HOTFISH_CASTER
+#ifdef HOTFISH_SENSOR_COLOR
+layout(location = HOTFISH_SENSOR_COLOR) out vec4 outColor;
+#elif defined(HOTFISH_CASTER) || defined(HOTFISH_SENSOR)
 vec4 outColor;
 #else
 layout(location = 0) out vec4 outColor;
+#endif
+#ifdef HOTFISH_SENSOR_DEPTH
+layout(location = HOTFISH_SENSOR_DEPTH) out float sensorDepth;
+#endif
+#ifdef HOTFISH_SENSOR_NORMALS
+layout(location = HOTFISH_SENSOR_NORMALS) out vec4 sensorNormal;
+#endif
+#ifdef HOTFISH_SENSOR_ID
+layout(location = HOTFISH_SENSOR_ID) out int sensorId;
 #endif
 #ifdef HOTFISH_GBUFFER
 layout(location = 1) out vec4 gbufferNormal;

@@ -27,7 +27,7 @@
 
 namespace hotfish {
 namespace canvas { class CanvasRenderer; }
-namespace tensor { class TensorView; }
+namespace tensor { class TensorView; class Tensor; }
 /// Scene assets and their drawable instances. See [rendering a model](scene.md) and [posing a rig](rigs.md).
 namespace scene {
 
@@ -164,6 +164,8 @@ typedef int animation_id;
 class Drawable {
 public:
     virtual ~Drawable() = default;
+    /// Positive segmentation label for sensor draws. Defaults to the drawable index plus one.
+    int32_t objectId = 1;
     /// @brief Draw to a drawing context, applying an affine transform first
     virtual void draw(DrawContext* context, const float transform[16]) = 0;
     /// @brief Draw to a drawing context, applying an affine transform first
@@ -449,6 +451,45 @@ struct ViewSettings {
 
     /// Compare all fields.
     bool operator==(const ViewSettings&) const = default;
+};
+
+/// A sensor attachment and its corresponding packed tensor, indexed from the top left.
+enum class SensorChannel {
+    color,    ///< Scene-linear RGBA float32, shape (batch, height, width, 4).
+    depth,    ///< Positive camera-axis distance in scene units, float32 (batch, height, width).
+    normals,  ///< Camera-facing geometric world normal XYZ and validity, float32 (batch, height, width, 4).
+    objectId  ///< Positive drawable label, int32 (batch, height, width).
+};
+
+/// Single-sample offscreen target shared by Direct pipelines and scene render graphs.
+/// Fragment locations follow the requested channel order. Background pixels are zero.
+/// Scene draws capture opaque and masked surfaces before any display effects.
+/// Keep the target alive while using its subpass, images or tensors.
+class SensorTarget {
+public:
+    /// Allocate only the requested attachments and a persistent output tensor for each.
+    HOTFISH_PUBLIC SensorTarget(ResourceGroup& group, uint32_t width, uint32_t height, uint32_t batch = 1,
+        std::vector<SensorChannel> channels = {SensorChannel::color, SensorChannel::depth,
+                                              SensorChannel::normals, SensorChannel::objectId},
+        BufferUsage usage = {});
+    HOTFISH_PUBLIC ~SensorTarget();
+    /// Attach a Direct pipeline or create a scene render graph on this subpass.
+    HOTFISH_PUBLIC Subpass& subpass() const;
+    /// Attachment order, starting at fragment location zero.
+    HOTFISH_PUBLIC const std::vector<SensorChannel>& channels() const;
+    /// The attachment for the most recently drawn view, reused for every view.
+    HOTFISH_PUBLIC Image& image(SensorChannel channel) const;
+    /// Packed batch storage. A slice remains valid until the next recording to that index.
+    HOTFISH_PUBLIC tensor::Tensor& tensor(SensorChannel channel) const;
+    /// Begin a cleared view, including when there are no draws.
+    HOTFISH_PUBLIC void begin(DrawContext& frame);
+    /// End this target's active pass and copy all channels into one batch slice.
+    /// Subsequent tensor operations in this frame can read the slice without a host wait.
+    HOTFISH_PUBLIC void record(DrawContext& frame, uint32_t index = 0);
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl;
 };
 
 /// Reusable scene-linear postprocessing for Direct render passes. Bind resolved, equally sized

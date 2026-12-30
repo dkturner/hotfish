@@ -385,7 +385,11 @@ Sharing GPU data
 Use `copy_from_image(frame, image, destination)` to copy a 2D `RGBA_FLOAT32`
 target rendered earlier in the same graphics frame into a packed float32
 `TensorView` of shape `(height, width, 4)`. Pixels are in RGBA order and rows
-start at the top. The copy ends the active render pass and keeps the pixels
+start at the top. Single-channel ``R32_FLOAT`` and ``R32_SINT`` targets use
+packed ``(height, width)`` views with float32 and int32 elements respectively.
+Align the destination offset to the pixel size in bytes. See
+:ref:`sensor-outputs` for recording several channels and viewpoints.
+The copy ends the active render pass and keeps the pixels
 on the GPU. A tensor program can consume the result later in the same frame.
 
 Use `external_access()` when a DLPack consumer needs access to a shared

@@ -323,6 +323,10 @@ class VulkanPipelineBuilder : public IVulkanPipelineBuilder {
         auto vsubpass = dynamic_cast<ISubpass*>(subpass);
         if (!vsubpass || vsubpass->internalRenderPass->activeGroup()->device != device)
             throw std::logic_error("pipeline requires a subpass from the same device");
+        auto* pass = vsubpass->internalRenderPass;
+        if (definition().colorBlendAttachment.blendEnable &&
+            (!pass->sensorChannels.empty() || (pass->targetImage() && pass->targetImage()->format() == VK_FORMAT_R32_SINT)))
+            throw std::invalid_argument("sensor and integer attachments require unblended outputs");
         auto pipeline = build(vsubpass);
         vsubpass->internalRenderPass->addPipeline(pipeline);
         return pipeline;

@@ -277,6 +277,8 @@ class IVulkanPipeline;
 class ISubpass;
 class IVulkanImage;
 
+namespace hotfish::scene { enum class SensorChannel; }
+
 class HOTFISH_LOCAL IRenderPass : public hotfish::RenderPass,
                               public IResourceOwner {
    public:
@@ -285,6 +287,12 @@ class HOTFISH_LOCAL IRenderPass : public hotfish::RenderPass,
     virtual void removePipeline(IVulkanPipeline* pipeline) = 0;
     virtual VkRenderPass vkRenderPass() = 0;
     virtual IVulkanImage* targetImage() const = 0;
+    // Single-subpass sensor passes persist the additional colour attachments.
+    std::vector<hotfish::scene::SensorChannel> sensorChannels;
+    std::vector<IVulkanImage*> extraTargets;
+    bool writes(IVulkanImage* image) const {
+        return image == targetImage() || std::ranges::find(extraTargets, image) != extraTargets.end();
+    }
     /// Replace a private offscreen target after a swapchain resize.
     virtual void retarget(IVulkanImage& image) = 0;
     virtual VkFramebuffer vkFramebuffer(ISwapchain* swapchain, int framebufferIndex) = 0;

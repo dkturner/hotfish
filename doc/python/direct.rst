@@ -129,6 +129,10 @@ The C++ equivalent is ``group.addRenderPass(image, hotfish::MSAA_4X)``.
 
 .. _Canvas lesson: ../tutorial/#canvas
 
+For several outputs from one fragment shader, attach the pipeline to a
+:ref:`sensor target <sensor-outputs>`. It can expose colour, depth, normals
+and integer labels as both sampled images and batched GPU tensors.
+
 Postprocessing Direct images
 ----------------------------
 

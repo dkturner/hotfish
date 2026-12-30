@@ -170,6 +170,10 @@ def main():
                     check=check)
     samples = ROOT / "samples"
     package_splines(check)
+    package_archive("hotfish-sensors.zip", [samples / "sensors.py"],
+                    "Use a Hotfish build with pyscene.SensorTarget. Run python sensors.py to test two cameras.\n"
+                    "Add --output sensors.ppm for a preview of colour, depth, world normals and object IDs.\n",
+                    check=check)
     package_archive("hotfish-jelly-cube.zip", [samples / "jelly_cube.py"],
                     "Use Hotfish 1.4.1 or later. Run python jelly_cube.py from this folder.\n"
                     "Drag to orbit, press Space to pause or R to repeat the toss.\n"

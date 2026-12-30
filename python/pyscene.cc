@@ -236,6 +236,33 @@ void bindScene(py::module_& root) {
                    ", exposure=" + py::repr(py::cast(settings.exposure)).cast<std::string>() +
                    ", gamma=" + py::repr(py::cast(settings.gamma)).cast<std::string>() + ")";
         });
+    py::enum_<SensorChannel>(module, "SensorChannel", HF_DOC(hotfish::scene::SensorChannel))
+        .value("COLOR", SensorChannel::color)
+        .value("DEPTH", SensorChannel::depth)
+        .value("NORMALS", SensorChannel::normals)
+        .value("OBJECT_ID", SensorChannel::objectId);
+    py::class_<SensorTarget>(module, "SensorTarget", HF_DOC(hotfish::scene::SensorTarget))
+        .def(py::init([](ResourceGroup& group, uint32_t width, uint32_t height, uint32_t batch,
+                         std::optional<std::vector<SensorChannel>> channels, bool hostVisible) {
+            if (!channels)
+                channels = std::vector{SensorChannel::color, SensorChannel::depth,
+                                       SensorChannel::normals, SensorChannel::objectId};
+            return std::make_unique<SensorTarget>(group, width, height, batch, std::move(*channels),
+                hostVisible ? BufferUsageFlag::Shared : BufferUsageFlag::Writable);
+        }), py::arg("group"), py::arg("width"), py::arg("height"), py::kw_only(), py::arg("batch") = 1,
+             py::arg("channels") = py::none(), py::arg("host_visible") = false, py::keep_alive<1, 2>())
+        .def_property_readonly("subpass", &SensorTarget::subpass, Policy::reference_internal,
+                               HF_DOC(hotfish::scene::SensorTarget::subpass))
+        .def_property_readonly("channels", &SensorTarget::channels, HF_DOC(hotfish::scene::SensorTarget::channels))
+        .def("image", &SensorTarget::image, py::arg("channel"), Policy::reference_internal,
+             HF_DOC(hotfish::scene::SensorTarget::image))
+        .def("tensor", &SensorTarget::tensor, py::arg("channel"), Policy::reference_internal,
+             HF_DOC(hotfish::scene::SensorTarget::tensor))
+        .def("begin", [](SensorTarget& target, PythonDrawContext& frame) { target.begin(frame.get()); },
+             py::arg("frame"), HF_DOC(hotfish::scene::SensorTarget::begin))
+        .def("record", [](SensorTarget& target, PythonDrawContext& frame, uint32_t index) {
+            target.record(frame.get(), index);
+        }, py::arg("frame"), py::arg("index") = 0, HF_DOC(hotfish::scene::SensorTarget::record));
     py::class_<PostProcessor>(module, "PostProcessor", HF_DOC(hotfish::scene::PostProcessor))
         .def(py::init([](ResourceGroup& group, Subpass& output, Image& color, Image* depth,
                          Image* motion, std::optional<ViewSettings> view) {
@@ -859,6 +886,7 @@ This example creates a blue plastic material.
         .def("reset_history", &RenderGraph::resetHistory, HF_DOC(hotfish::scene::RenderGraph::resetHistory))
         .def_property("view_settings", [](const RenderGraph& graph) { return graph.viewSettings(); },
                       &RenderGraph::setViewSettings, HF_DOC(hotfish::scene::RenderGraph::viewSettings));
+    drawable.def_readwrite("object_id", &Drawable::objectId, HF_DOC(hotfish::scene::Drawable::objectId));
     drawable.def("draw", [](Drawable& drawable, PythonDrawContext& frame, const std::optional<Matrix>& transform) {
         if (!transform) {
             drawable.draw(&frame.get());

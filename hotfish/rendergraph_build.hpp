@@ -15,6 +15,7 @@ struct SceneShaderOptions {
     std::optional<size_t> shadowBase;
     bool environment = false;
     bool caster = false;
+    std::span<const SensorChannel> sensors{};
 };
 hotfish::Shader _compileSceneShader(std::string_view source, const IVulkanDevice& device,
                                    size_t textureCount, hotfish::ShaderType stage, SceneShaderOptions = {});

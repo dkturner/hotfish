@@ -71,6 +71,43 @@ device can do the same work with `Device::create(false, true)`. To consume the
 pixels in a [tensor program](tensor.md), use an `RGBA_FLOAT32` 2D image and
 record `copyToTensor` into a packed float32 view shaped `{height, width, 4}`.
 
+Single-channel `R32_Float` and `R32_SInt` targets use packed float32 and
+int32 views shaped `{height, width}`. Align the buffer offset to a whole pixel.
+
+## Capture a sensor view
+
+Include `<hotfish/scenegraph.hpp>` and `<hotfish/tensor.hpp>`. Attach a
+Direct pipeline or a scene renderer to @ref hotfish::scene::SensorTarget.
+For example, with a scene node named `model` and a graphics device named
+`device`, the following captures one view using the graph's default camera.
+
+```cpp
+using namespace hotfish;
+using scene::SensorChannel;
+scene::SensorTarget target(device, 320, 240, 1,
+                           {SensorChannel::depth, SensorChannel::objectId});
+auto builder = scene.addRenderer();
+auto id = builder->addDrawable(model);
+auto graph = builder->create(&device, target.subpass());
+auto* draw = graph->drawable(id);
+draw->objectId = 17;
+DrawScope frame(&device);
+target.begin(*frame);
+draw->draw(frame);
+target.record(*frame);
+const auto& depth = target.tensor(SensorChannel::depth).view();
+// Record tensor operations using depth before submitting the frame.
+frame.submit()->wait();
+```
+
+Direct shaders write the requested channels at consecutive locations in
+the supplied order. For this example, output the positive camera-axis
+depth as a float at location zero and the positive object ID as an int
+at location one. The pass clears background to zero and uses one sample.
+Call `record(frame, index)` once per view. Packed tensors retain each batch
+slice until overwritten. The images are reused for the next view.
+Keep the target alive while using any of these resources.
+
 ## Load a resource group on a worker
 
 A worker may create a child of a live device or group and populate it while

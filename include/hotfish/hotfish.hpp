@@ -150,6 +150,8 @@ enum class ImageFormat {
     RGBA32_sRGB = 43,    ///< @brief Big-endian RGBA (first byte is the R channel), sRGB nonlinear encoding
     RGBA_Float16 = 97,   ///< @brief RGBA order, each component is a 16-bit float
     RGBA_Float32 = 109,  ///< @brief RGBA order, each component is a 32-bit float
+    R32_Float = 100,     ///< Single 32-bit float
+    R32_SInt = 99,       ///< Single signed 32-bit integer
     D32_Float = 126,     ///< @brief Single 32-bit float, suitable for depth buffers
     R8 = 9,              ///< @brief Single 8-bit unsigned and normalized
     R8_sRGB = 15,        ///< @brief Single 8-bit, sRGB nonlinear encoding (e.g. for monochrome images)
@@ -173,6 +175,8 @@ inline unsigned imageFormatBytesPerPixel(ImageFormat format) {
         case ImageFormat::BGRA32_sRGB:
         case ImageFormat::RGBA32:
         case ImageFormat::RGBA32_sRGB:
+        case ImageFormat::R32_Float:
+        case ImageFormat::R32_SInt:
         case ImageFormat::D32_Float:
         case ImageFormat::E5BGR9:
             return 4;
@@ -1192,8 +1196,9 @@ public:
     /// Slot for CPU-writable per-frame data. The image index names the presentation target.
     virtual int frameSlot() const { return swapchainIndex(); }
 
-    /// End the active render pass and copy a 2D RGBA_Float32 image rendered in this frame into a tensor on the GPU.
-    /// The destination is a packed float32 view of shape (height, width, 4), with a 16-byte-aligned offset.
+    /// Copy a target rendered this frame into a packed GPU tensor, ending the active pass.
+    /// RGBA_Float32 uses (H,W,4). R32_Float and R32_SInt use (H,W) float32 and int32 respectively.
+    /// The destination byte offset must be a multiple of the source pixel size.
     /// Rows are in framebuffer order, starting at the top. Further compute or render passes may follow the copy.
     virtual void copyToTensor(Image& image, const tensor::TensorView& destination) {
         throw std::logic_error("render-to-tensor is unavailable on this drawing context");

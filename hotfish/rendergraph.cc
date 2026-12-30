@@ -239,6 +239,35 @@ void RenderResources::updateProjection(DrawContext& frame, std::array<float, 2> 
     }
 }
 
+DescriptorSet* RenderResources::createBaseDescriptorSet() {
+    auto builder = rg->addDescriptorSet();
+    uniformBinding = builder->addUniform<Uniforms>();
+    lightsBinding = builder->addPerFrameData(lights.size() * sizeof(LightData),
+                                              BufferUsageFlag::Storage | BufferUsageFlag::Shared);
+    builder->addTextureArray(images);
+    if (environment[0])
+        for (auto* map : environment) builder->addTexture(map);
+    return builder->create();
+}
+
+void RenderResources::selectSensorView(DrawContext& frame) {
+    // Uniform writes are per frame slot. Preserve earlier camera values until the
+    // GPU has consumed every view of this batch, reusing the sets on later frames.
+    if (sensorTime != frame.timestamp()) {
+        sensorTime = frame.timestamp();
+        usedViews = 0;
+    }
+    if (usedViews && sensorViews[usedViews - 1].camera == uniforms)
+        return;
+    if (usedViews == sensorViews.size())
+        sensorViews.push_back({usedViews ? createBaseDescriptorSet() : baseDescriptorSet, {}});
+    auto& view = sensorViews[usedViews++];
+    view.camera = uniforms;
+    baseDescriptorSet = view.descriptors;
+    if (!lights.empty())
+        lightFrameTimes.at(frame.frameSlot()).reset();
+}
+
 void RenderResources::updateLights(DrawContext& frame) {
     if (lights.empty())
         return;
@@ -436,6 +465,8 @@ void RenderResources::startDraw(DrawContext* dc) {
     uniforms.inverseExtent = {1.f/lastTargetSize.width, 1.f/lastTargetSize.height};
     uniforms.rotation = environmentSettings.rotation;
     uniforms.intensity = environmentSettings.intensity;
+    if (!sensorChannels.empty())
+        selectSensorView(*dc);
     if (shadowBase)
         beginShadows(dynamic_cast<IDrawContext&>(*dc));
     dc->setUniform(baseDescriptorSet, uniformBinding, effects.temporalAA ? jitteredCamera() : uniforms);
@@ -746,11 +777,18 @@ void RenderResources::deferDraw(IDrawContext& context, float depth, DrawItem ite
 
 void RenderResources::draw(DrawContext* dc, const DrawableImpl& drawable, const glm::mat4& root) {
     DrawState state;
+    if (!sensorChannels.empty()) {
+        if (drawable.objectId <= 0)
+            throw std::invalid_argument("sensor object IDs must be positive");
+        state.constants.objectId = drawable.objectId;
+    }
     if (motionPass) trackMotion(drawable, root);
     auto* context = dynamic_cast<IDrawContext*>(dc);
     const auto batch = shadowBatch.lock();
     std::vector<std::pair<float, DrawItem>> immediate;
     for (const auto& item : drawable.items) {
+        if (!sensorChannels.empty() && (item.mesh == DrawItem::horizon || techniques[item.technique].blended))
+            continue;
         const auto model = root * item.model;
         const DrawItem placed{model, item.technique, item.materialIndex, item.mesh};
         if (batch && item.mesh != DrawItem::horizon)

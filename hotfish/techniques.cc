@@ -35,8 +35,8 @@ public:
         if (vertex && !options.caster && vertexSource.find("#define HOTFISH_VERTEX_TEXTURES\n") == std::string::npos)
             return std::nullopt;
         const bool solid = !vertex && !device.features.fragmentShaderBarycentric && !solidSource.empty();
-        if (!options.gbuffer && !options.shadowBase && !options.environment && !options.caster && !solid && device.features.runtimeDescriptorArray &&
-            device.features.sampledImageArrayDynamicIndexing)
+        if (options.sensors.empty() && !options.gbuffer && !options.shadowBase && !options.environment &&
+            !options.caster && !solid && device.features.runtimeDescriptorArray && device.features.sampledImageArrayDynamicIndexing)
             return std::nullopt;
         if (!unchanged(stage))
             return std::nullopt;

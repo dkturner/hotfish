@@ -191,6 +191,8 @@ def check_wheel(expected_version, cuda, adapter, *, headless=False, binding_time
         check_python("headless Python bindings", bindings, samples, "--release", cwd=work, reject_skips=False,
                      timeout=binding_timeout)
         env = headless_validation_env()
+        check_python("sensor attachments", ROOT / "tests" / "sensors.py", cwd=work, env=env, timeout=binding_timeout)
+        check_python("sensor tensor program", samples / "sensors.py", "--validation", cwd=work, env=env, timeout=binding_timeout)
         check_python("MP4 recording", ROOT / "tests" / "video.py", cwd=work, env=env, timeout=binding_timeout)
         check_python("SPH duck and bowl", samples / "sph_bowl.py", "--headless", "--duck", "--validation",
                      "--frames", 1, cwd=work, env=env, timeout=physics_timeout)

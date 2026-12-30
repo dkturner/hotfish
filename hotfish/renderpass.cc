@@ -3,6 +3,7 @@
 
 #define HOTFISH_SAUCE
 #include "common.hpp"
+#include <cmath>
 #include <optional>
 #include <map>
 
@@ -53,6 +54,8 @@ class HOTFISH_LOCAL VulkanSubpass : public ISubpass {
     void clearColor(const std::array<float, 4>& color) override {
         if (renderPass()->finalized())
             throw std::logic_error("cannot change the clear color of a finalized render pass");
+        if (!internalRenderPass->sensorChannels.empty() && color != std::array<float, 4>{})
+            throw std::invalid_argument("sensor background must be zero");
         colorClear = color;
     }
 
@@ -118,6 +121,8 @@ class HOTFISH_LOCAL VulkanRenderPass : public IRenderPass {
 
     hotfish::Subpass* addSubpass() override {
         activeGroup();
+        if (!sensorChannels.empty())
+            throw std::logic_error("sensor targets have a single subpass");
         if (finalized())
             throw std::logic_error("cannot add a subpass to a finalized render pass");
         int index = subpasses.size();
@@ -273,7 +278,9 @@ private:
                         if (swapchain && attachment.finalLayout == VK_IMAGE_LAYOUT_PRESENT_SRC_KHR)
                             view = swapchain->vkImageView(i);
                         else if (!swapchain && j == owner->targetAttachment)
-                            view = createTargetView(i % layers);
+                            view = createTargetView(*owner->target, i % layers);
+                        else if (j >= 2 && !owner->extraTargets.empty())
+                            view = createTargetView(*owner->extraTargets.at(j - 2), 0);
                         else
                             view = createTransientImage(attachment);
                         attachments.push_back(view);
@@ -313,14 +320,14 @@ private:
         }
 
        private:
-        VkImageView createTargetView(uint32_t layer) {
+        VkImageView createTargetView(IVulkanImage& target, uint32_t layer) {
             auto& view = images.emplace_back().view;
             VkImageViewCreateInfo info{
                 .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
-                .image = owner->target->vkImage,
+                .image = target.vkImage,
                 .viewType = VK_IMAGE_VIEW_TYPE_2D,
-                .format = owner->target->format(),
-                .subresourceRange = {owner->target->format() == VK_FORMAT_D32_SFLOAT ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT,
+                .format = target.format(),
+                .subresourceRange = {target.format() == VK_FORMAT_D32_SFLOAT ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT,
                                      0, 1, layer, 1},
             };
             guard_config("creating a render target view",
@@ -524,7 +531,14 @@ private:
                 colorAttachment->loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
                 if (caIdx >= clearValues.size())
                     clearValues.resize(caIdx + 1);
-                std::copy(sp.colorClear->begin(), sp.colorClear->end(), clearValues[caIdx].color.float32);
+                if (colorAttachment->format == VK_FORMAT_R32_SINT) {
+                    const double value = sp.colorClear->front();
+                    if (!(value >= INT32_MIN && value <= INT32_MAX && value == std::trunc(value)))
+                        throw std::invalid_argument("R32_SInt clear value must be a signed integer");
+                    clearValues[caIdx].color.int32[0] = static_cast<int32_t>(value);
+                } else {
+                    std::copy(sp.colorClear->begin(), sp.colorClear->end(), clearValues[caIdx].color.float32);
+                }
             }
             firstUseOfColor = sp.outputShaderAttachments;
             auto caRef = &references.emplace_back(VkAttachmentReference {
@@ -543,6 +557,11 @@ private:
                     .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
                     .finalLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                 });
+                if (!extraTargets.empty()) {
+                    auto& output = attachments.back();
+                    output.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+                    output.initialLayout = output.finalLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+                }
                 attachmentUsage.push_back(VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
                 clearValues.resize(index + 1);
                 references.push_back({index, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL});

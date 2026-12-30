@@ -45,6 +45,17 @@ def configure_hdr(scene: pyscene.Scene, graph: pyscene.RenderGraph, group: direc
     assert_type(group.add_render_pass(image, direct.MultisampleLevel.X4), direct.RenderPass)
 
 
+def sensor_outputs(group: direct.ResourceGroup, frame: direct.DrawContext, draw: pyscene.Drawable) -> None:
+    channel = pyscene.SensorChannel
+    target = pyscene.SensorTarget(group, 80, 60, batch=2, channels=[channel.DEPTH, channel.OBJECT_ID])
+    assert_type(target.subpass, direct.Subpass)
+    assert_type(target.image(channel.DEPTH), direct.Image)
+    assert_type(target.tensor(channel.OBJECT_ID), tensor.Tensor)
+    draw.object_id = 7
+    assert_type(target.begin(frame), None)
+    assert_type(target.record(frame, 1), None)
+
+
 def custom_post(group: direct.ResourceGroup, output: direct.Subpass, color: direct.Image, depth: direct.Image,
                 motion: direct.Image, frame: direct.DrawContext, camera: linalg.Mat4f) -> None:
     post = pyscene.PostProcessor(group, output, color, depth, motion, view_settings=pyscene.ViewSettings())

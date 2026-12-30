@@ -38,6 +38,7 @@ struct Uniforms {
     float slopeBias = 0;
     int32_t filterRadius = 0;
     float shadowSize = 0;
+    bool operator==(const Uniforms&) const = default;
 };
 
 /**
@@ -92,7 +93,7 @@ struct BuiltinPushConstants {
     glm::mat4 model;
     glm::mat4 modelInv;
     int materialIndex;
-    float time = 0;
+    int32_t objectId = 0;
 };
 
 template <typename Item, typename Comparator>
@@ -372,6 +373,14 @@ struct RenderResources : std::enable_shared_from_this<RenderResources> {
     std::vector<Image*> images;
     std::vector<BufferGroup> bufgroups;
     std::vector<BufferRegion> externalBuffers;
+    std::vector<SensorChannel> sensorChannels;
+    struct SensorView {
+        DescriptorSet* descriptors;
+        Uniforms camera;
+    };
+    std::vector<SensorView> sensorViews;
+    Time sensorTime{};
+    size_t usedViews = 0;
     Uniforms uniforms;
     std::optional<CameraTransition> cameraTransition;
     std::optional<CameraProjection> lens;
@@ -391,6 +400,8 @@ struct RenderResources : std::enable_shared_from_this<RenderResources> {
     void setView(const glm::mat4& view);
     void updateCamera(Time timestamp);
     void updateProjection(DrawContext& frame, std::array<float, 2> offset);
+    DescriptorSet* createBaseDescriptorSet();
+    void selectSensorView(DrawContext& frame);
     void updateLights(DrawContext& frame);
     /// Record the view subpass, once in each instance of the render pass.
     void drawView(DrawContext& frame);
