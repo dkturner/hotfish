@@ -8,6 +8,7 @@
 #include <vector>
 #include "debug.hpp"
 #include "rendergraph.hpp"
+#include "techniques.hpp"
 
 struct SceneShaderOptions {
     bool gbuffer = false;
@@ -138,25 +139,24 @@ struct RenderGraphBuildData {
         return textureIndex(tex);
     }
 
+    static DynamicGLSLStruct defaultMaterialParameters() {
+        auto params = resolveTechnique(nullptr).configuration.parameters.createStruct();
+        params.member<RGBA>("baseColorFactor") = RGBA(1, 1, 1, 1);
+        params.member<float>("roughnessFactor") = 0.5f;
+        params.member<float>("metallicFactor") = 0.f;
+        params.member<int>("baseColorTexture") = -1;
+        params.member<int>("metallicRoughnessTexture") = -1;
+        return params;
+    }
+
     DynamicGLSLStructArray& materialArray(Technique* technique) {
-        auto it = mas.find(technique);
-        if (it != mas.end()) return it->second;
-        techniqueSlot(technique);
-        if (technique) {
-            auto [it2, win] = mas.emplace(technique, technique->configuration.parameters);
-            return it2->second;
-        } else {
-            // default technique
-            auto layout = defaultTechniqueParameters();
-            auto [it2, win] = mas.emplace(nullptr, layout);
-            auto defaults = layout.createStruct();
-            defaults.member<RGBA>("baseColorFactor") = RGBA(1, 1, 1, 1);
-            defaults.member<float>("roughnessFactor") = 0.5f;
-            defaults.member<int>("baseColorTexture") = -1;
-            defaults.member<int>("metallicRoughnessTexture") = -1;
-            it2->second.append(defaults);
-            return it2->second;
+        auto [it, inserted] = mas.try_emplace(technique, resolveTechnique(technique).configuration.parameters);
+        if (inserted) {
+            techniqueSlot(technique);
+            if (!technique)
+                it->second.append(defaultMaterialParameters());  // Row zero for draws without a material.
         }
+        return it->second;
     }
 
     int materialIndex(Material* mat) {
@@ -166,8 +166,11 @@ struct RenderGraphBuildData {
         auto& ma = materialArray(teq);
         int idx = ma.size();
         matIndices[mat] = idx;
-        DynamicGLSLStruct mp = mat->params();
-        if (teq) {
+        DynamicGLSLStruct mp = teq ? mat->params() : defaultMaterialParameters();
+        if (!teq) {
+            // A legacy material can supply a partial parameter layout in any order.
+            mp.copyFrom(mat->params());
+        } else {
             auto& teqSlots = teq->configuration.textureSlots;
             for (int i = 0; i < teqSlots.size(); ++ i) {
                 auto tex = mat->texture(teqSlots[i]);
@@ -178,10 +181,7 @@ struct RenderGraphBuildData {
                 }
             }
         }
-        if (teq == nullptr)
-            ma.appendMatch(mp);
-        else
-            ma.append(mp);
+        ma.append(mp);
         return idx;
     }
 

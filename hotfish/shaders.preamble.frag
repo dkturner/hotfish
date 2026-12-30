@@ -520,15 +520,6 @@ vec4 pbr(vec3 P, vec3 N, vec3 V, vec3 baseColor, float metalness, float roughnes
     }
 
     C += emission;
-    // float f0d = pow((ior - 1.0) / (ior + 1.0), 2.0);
-    // vec3  F0  = mix(vec3(f0d), baseColor, metalness);
-    // C += diffuseAnalytic(N, baseColor, metalness);
-    // C += specularAnalytic(P, N, V, F0, roughness);
-
-    // You can add IBL here (diffuse irradiance + specular prefilter + BRDF LUT)
-    // C += iblDiffuse(N)  * (baseColor * (1.0 - metalness));
-    // C += iblSpecular(...) based on roughness & F0
-
     // Light brighter than 1 survives in a float target, for a view transform to map.
     return vec4(max(C, 0.0), alpha);
 #endif

@@ -220,6 +220,21 @@ and cubic-spline weight tracks.
 Scene lights
 ------------
 
+Meshes without a material use the built-in ``pbr`` shader with a white
+base colour, metallic factor 0 and roughness 0.5. To match the same
+appearance with an explicit material, set all three factors. Built-in
+PBR, glTF and ShaderGraph PBR materials use the same lighting equations
+in the forward and deferred passes. The built-in technique uses an
+index of refraction of 1.4. Pass ``ior=1.4`` to ``ShaderGraph.pbr()``
+to match it.
+
+.. code-block:: python
+
+   white = (scene.add_material("pbr")
+            .set_param("baseColorFactor", (1, 1, 1, 1))
+            .set_param("metallicFactor", 0.0)
+            .set_param("roughnessFactor", 0.5))
+
 `Scene.add_light()` creates a directional, point, spot, or area light. Pass
 the light as a scene root or place it under a node included in the render
 graph. Every collected light illuminates the graph's PBR surfaces. A graph with

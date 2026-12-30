@@ -9,12 +9,6 @@
 #include <hotfish/ray.hpp>
 #include "debug.hpp"
 
-extern "C" uint8_t  default_frag_spv_data[];
-extern "C" unsigned default_frag_spv_size;
-extern "C" uint8_t  default_frag_data[];
-extern "C" unsigned default_frag_size;
-extern "C" uint8_t  default_vert_spv_data[];
-extern "C" unsigned default_vert_spv_size;
 extern "C" uint8_t  checker_png_data[];
 extern "C" unsigned checker_png_size;
 extern "C" uint8_t  canvas_composite_vert_spv_data[];
@@ -33,12 +27,6 @@ extern "C" uint8_t shadow_vert_spv_data[];
 extern "C" unsigned shadow_vert_spv_size;
 extern "C" uint8_t shadow_frag_spv_data[];
 extern "C" unsigned shadow_frag_spv_size;
-
-static std::vector<hotfish::shader::VertexInput> defaultVertexInputs = {
-    {glType<Vec3f>(), "position", 0},
-    {glType<Vec3f>(), "normal",   1},
-    {glType<Vec2f>(), "texcoord", 2},
-};
 
 static bool supportsGbuffer(IVulkanDevice& device) {
     const auto& limits = device.vkDeviceProperties()->limits;
@@ -168,7 +156,7 @@ struct BuildResolver final : public DrawResolver {
         if (const auto found = build.meshSlots.find(key); found != build.meshSlots.end())
             return found->second;
         hf_dbg("rendergraph", "Constructing render data for mesh '{0}'", mesh->name);
-        auto& vins = technique ? technique->vertexInputs : defaultVertexInputs;
+        const auto& vins = resolveTechnique(technique).vertexInputs;
         const bool strictInputs = technique && technique->requiresVertexInputs();
         int maxLoc = -1;
         for (auto& vi : vins) maxLoc = std::max(maxLoc, vi.location);
@@ -331,8 +319,7 @@ struct RenderGraphBuilder::impl {
     void prepareTechniques(RenderResources* g, Prepared& state) {
         for (auto* technique : build.techniqueOrder) {
             auto& pending = state.pipelines.emplace_back();
-            g->techniques.push_back(technique ? buildTechnique(g, *technique, pending)
-                                             : buildDefaultTechnique(g, pending));
+            g->techniques.push_back(buildTechnique(g, resolveTechnique(technique), build.mas.at(technique), pending));
         }
         g->techniqueSlots = build.techniqueSlots;
         g->materials = build.materialSlots;
@@ -400,8 +387,9 @@ struct RenderGraphBuilder::impl {
         hf_dbg("rendergraph", "View subpass {0}, {1} samples", output.view->index(), g->view.samples);
     }
 
-    TechniqueConfig buildTechnique(RenderResources* g, Technique& teq, PendingPipeline& pending) {
-        TechniqueConfig config{.technique = &teq};
+    TechniqueConfig buildTechnique(RenderResources* g, const Technique& teq, const DynamicGLSLStructArray& ma,
+                                   PendingPipeline& pending) {
+        TechniqueConfig config{};
         auto* device = dynamic_cast<IVulkanDevice*>(g->rg->ownerDevice());
         auto pb = g->rg->addPipeline();
         auto vertex = device ? _fallbackSceneShader(teq, *device, g->images.size(), ShaderType::vertex)
@@ -413,7 +401,6 @@ struct RenderGraphBuilder::impl {
         pb->vertexShader(vertex ? *vertex : teq.shader(ShaderType::vertex));
         pb->fragmentShader(fragment ? *fragment : teq.shader(ShaderType::fragment));
         auto dsb = g->rg->addDescriptorSet();
-        const auto& ma = build.mas[&teq];
         size_t materialsBytes = ma.byteSize();
         config.materialsBuffer = g->rg->allocateBuffer(std::max(size_t(16), materialsBytes));
         config.materialsBuffer->setData(0, ma.data(), ma.byteSize());
@@ -440,7 +427,7 @@ struct RenderGraphBuilder::impl {
         pb->addDescriptorSet(config.descriptorSet);
         if (g->shadowBase)
             pb->addDescriptorSet(g->shadowMatrixSets.front());
-        pb->addPushConstants<DefaultPushConstants>();
+        pb->addPushConstants<BuiltinPushConstants>();
         pb->backfaceCull(false);
         config.blended = teq.blended();
         config.castsShadows = !config.blended && !_alphaTests(teq);
@@ -453,44 +440,6 @@ struct RenderGraphBuilder::impl {
         pending = {std::move(pb), deferred};
         hf_dbg("rendergraph", "Technique pipeline: {0} material instances, {1} vertex bindings{2}",
                ma.size(), teq.vertexInputs.size(), config.blended ? ", blended" : "");
-        return config;
-    }
-
-    TechniqueConfig buildDefaultTechnique(RenderResources* g, PendingPipeline& pending) {
-        hf_dbg("rendergraph", "Generating default technique");
-        TechniqueConfig config{.technique = nullptr};
-        auto pb = g->rg->addPipeline();
-        pb->vertexShader(Shader(default_vert_spv_data, default_vert_spv_size));
-        auto* device = dynamic_cast<IVulkanDevice*>(g->rg->ownerDevice());
-        // The built-in technique has its own environment lighting when there are no scene lights.
-        const bool deferred = g->shadowMode == ShadowMode::deferred && !g->lights.empty();
-        if (device && (deferred || g->shadowBase || !device->features.runtimeDescriptorArray ||
-                       !device->features.sampledImageArrayDynamicIndexing)) {
-            std::string_view source(reinterpret_cast<const char*>(default_frag_data), default_frag_size);
-            pb->fragmentShader(_compileSceneShader(source, *device, g->images.size(), ShaderType::fragment,
-                                                   {.gbuffer = deferred, .shadowBase = g->shadowBase}));
-        } else {
-            pb->fragmentShader(Shader(default_frag_spv_data, default_frag_spv_size));
-        }
-
-        for (auto& vi : defaultVertexInputs) {
-            auto dt = dtype(vi.type);
-            pb->addVertexBinding(vi.location, dt.type, {dt.nelems});
-        }
-        pb->addDescriptorSet(g->baseDescriptorSet);
-        auto dsb = g->rg->addDescriptorSet();
-        const auto& ma = build.mas[nullptr];
-        size_t materialsBytes = ma.byteSize();
-        config.materialsBuffer = g->rg->allocateBuffer(materialsBytes);
-        config.materialsBuffer->setData(0, ma.data(), ma.byteSize());
-        config.materialsBinding = dsb->addData(config.materialsBuffer, ma.byteSize(), 0);
-        config.descriptorSet = dsb->create();
-        pb->addDescriptorSet(config.descriptorSet);
-        if (g->shadowBase)
-            pb->addDescriptorSet(g->shadowMatrixSets.front());
-        pb->addPushConstants<DefaultPushConstants>();
-        pb->backfaceCull(false);
-        pending = {std::move(pb), deferred};
         return config;
     }
 

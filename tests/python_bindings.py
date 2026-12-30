@@ -4588,6 +4588,7 @@ void main() {
                 holder.add_render_pass()
             render_to_tensor_test(device, holder)
             scene_lighting_test(device, holder)
+            default_pbr_test(device, holder)
             shadow_modes_test(device, holder)
             scene_changes_test(device, holder)
             shader_graph_render_test(device, holder)
@@ -4914,6 +4915,89 @@ def scene_lighting_test(device, holder):
         assert pixel() == center
         spot.direction = (0, 1, 0)
         assert pixel() == ambient
+
+
+def gltf_white_triangle(scene, with_uv):
+    # Same triangle as the hand-built mesh below, in glTF's Y-up coordinates.
+    vertices = struct.pack("<24f", -2, 0, 2, 0, 1, 0, 0, 0,
+                           2, 0, 2, 0, 1, 0, 1, 0, 0, 0, -2, 0, 1, 0, .5, 1)
+    binary = vertices + struct.pack("<3H", 0, 1, 2)
+    attributes = {"POSITION": 0, "NORMAL": 1}
+    if with_uv:
+        attributes["TEXCOORD_0"] = 2
+    data = {
+        "asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0]}], "nodes": [{"mesh": 0}],
+        "meshes": [{"primitives": [{"attributes": attributes, "indices": 3, "material": 0}]}],
+        "materials": [{"pbrMetallicRoughness": {"metallicFactor": 0, "roughnessFactor": .5}}],
+        "buffers": [{"uri": "vertices.bin", "byteLength": len(binary)}],
+        "bufferViews": [{"buffer": 0, "byteLength": len(vertices), "byteStride": 32},
+                        {"buffer": 0, "byteOffset": len(vertices), "byteLength": 6}],
+        "accessors": [
+            {"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3",
+             "min": [-2, 0, -2], "max": [2, 0, 2]},
+            {"bufferView": 0, "byteOffset": 12, "componentType": 5126, "count": 3, "type": "VEC3"},
+            {"bufferView": 0, "byteOffset": 24, "componentType": 5126, "count": 3, "type": "VEC2"},
+            {"bufferView": 1, "componentType": 5123, "count": 3, "type": "SCALAR"},
+        ],
+    }
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory)
+        (path / "vertices.bin").write_bytes(binary)
+        (path / "white.gltf").write_text(json.dumps(data), encoding="utf-8")
+        return scene.load_gltf(path / "white.gltf")
+
+
+def default_pbr_test(device, holder):
+    # Use the same mesh and camera so the linear output can be compared pixel for pixel.
+    scene = pyscene.Scene()
+    mesh = scene.add_triangle_mesh([(-2, -2, 0), (2, -2, 0), (0, 2, 0)], [(0, 1, 2)],
+                                   normals=[(0, 0, 1)] * 3, texcoords=[(0, 0), (1, 0), (.5, 1)])
+    pbr = (scene.add_material("pbr").set_param("baseColorFactor", (1, 1, 1, 1))
+           .set_param("roughnessFactor", .5).set_param("metallicFactor", 0))
+    shader = pyscene.ShaderGraph()
+    shader.fragment(shader.pbr((1, 1, 1), metallic=0, roughness=.5, ior=1.4))
+    custom = scene.add_technique(shader).create_material()
+    models = [mesh, scene.add_apply().set(pbr).then(mesh), scene.add_apply().set(custom).then(mesh),
+              gltf_white_triangle(scene, False), gltf_white_triangle(scene, True)]
+    blocker = scene.add_triangle_mesh([(-1.2, -1.2, 1), (-.5, -1.2, 1), (-.5, -.5, 1), (-1.2, -.5, 1)],
+                                      [(0, 1, 2), (0, 2, 3)], normals=[(0, 0, 1)] * 4)
+    sun = scene.add_light(direction=(1, 0, -1), color=(1, 0, 0), casts_shadows=True)
+    pixels = tensor.Tensor(holder, (17, 17, 4), host_visible=True)
+    for lights in ([], [blocker, sun]):
+        reference = None
+        for mode in (pyscene.ShadowMode.PER_LIGHT, pyscene.ShadowMode.DEFERRED):
+            scene.shadow_mode = mode
+            image = holder.allocate_image(17, 17, format=direct.ImageFormat.RGBA_FLOAT32)
+            graph, *draws = scene.create_drawables(holder, models + lights, holder.add_render_pass(image))
+            assert graph.shadow_mode == mode
+            graph.camera((0, 0, 5), (0, 0, 0), (0, 1, 0))
+
+            def capture(draw):
+                with direct.DrawScope(device) as frame:
+                    draw.draw(frame)
+                    if lights:
+                        draws[len(models)].draw(frame)
+                    tensor.copy_from_image(frame, image, pixels.view)
+                    frame.submit().wait()
+                return array("f", pixels.view.buffer.get_data())
+
+            for i, draw in enumerate(draws[:len(models)]):
+                rgba = capture(draw)
+                center = (8 * 17 + 8) * 4
+                r, g, b, a = rgba[center:center + 4]
+                assert r > .1 and a == 1 and ((g == b == 0) if lights else min(g, b) > .1)
+                if reference is None:
+                    reference = rgba
+                # Deferred shading packs roughness and IOR into half-float attachments.
+                tolerance = .002 if mode == pyscene.ShadowMode.DEFERRED else 1e-5
+                error = max(abs(x-y) for x, y in zip(rgba, reference))
+                assert error < tolerance, (mode, i, error)
+            if lights:
+                # Confirm there was a visible shadow on the imported receiver.
+                sun.casts_shadows = False
+                unshadowed = capture(draws[len(models)-1])
+                sun.casts_shadows = True
+                assert max(lit - dark for lit, dark in zip(unshadowed, rgba)) > .1
 
 
 def shadow_modes_test(device, holder):

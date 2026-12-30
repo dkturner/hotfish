@@ -87,12 +87,6 @@ set(hotfish_SOURCES
     view_msaa.frag
     shadow.vert
     shadow.frag
-    default.vert
-    default.frag
-    horizon.vert
-    horizon.frag
-    transparent.vert
-    transparent.frag
     interpass.vert
     interpass.frag
     parse_obj.cc 
@@ -175,7 +169,6 @@ endforeach()
 foreach(TXT IN LISTS SHADER_EMBEDDED)
     FileEmbedAdd(${TXT})
 endforeach()
-FileEmbedAdd(${CMAKE_CURRENT_SOURCE_DIR}/default.frag)
 FileEmbedAdd(${CMAKE_CURRENT_SOURCE_DIR}/element_schedule.glsl)
 FileEmbedAdd(${CMAKE_CURRENT_SOURCE_DIR}/quaternion.glsl)
 FileEmbedAdd(${CMAKE_CURRENT_SOURCE_DIR}/hsv.glsl)

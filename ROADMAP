@@ -139,6 +139,58 @@ Port the bowl, garment and [robot camera](samples/robot_camera.py) from
 second device and compare its image and depth observations at a known
 time. Publish any remaining differences between solver backends.
 
+## Vulkan rendering and Direct worklist
+
+Keep these changes independently reviewable. Start with the C++ APIs and
+mirror them in Python. For each item, update the relevant example, docs
+and feature status. Add a deterministic headless check, record Vulkan
+validation results and hardware, and identify paths still awaiting tests.
+
+- [x] **Shared lighting.** Use the generated PBR technique for unassigned
+  meshes. Compare linear colour from implicit, explicit and ShaderGraph
+  materials in forward and deferred passes, with and without scene lights.
+  The [headless comparison](tests/python_bindings.py) also checks glTF
+  with and without UVs and a shadow on an imported surface. It passed
+  with Vulkan validation on Linux using Mesa llvmpipe and an RTX 4090.
+  Windows and macOS verification remains open.
+- [ ] **Measurement and regression scenes.** Add GPU timestamp queries
+  per pass and report CPU submission time separately. Keep small fixtures
+  for lighting, textures, transparency, deformation and shadows. Compare
+  before the view transform with documented tolerances.
+- [ ] **glTF materials.** Extend the shared PBR technique. Check
+  factor defaults, texture colour spaces, normal, occlusion and emission
+  maps, UV sets, tangent signs, alpha coverage and two-sided lighting.
+  Compare mirrored UVs and cutouts against a matched reference.
+- [ ] **HDR environments.** Track image accesses and layouts by mip and
+  layer as needed. Cache diffuse irradiance, GGX-prefiltered cubemaps and
+  the BRDF lookup. Vary rotation, intensity and background visibility on
+  a metal and dielectric roughness sweep with fixed exposure. Preserve
+  fallback lighting when no environment is set.
+- [ ] **Shadows.** Add configurable sampled depth maps, bias and filtering,
+  masked casters and conservative bounds shared with culling. Move skinned
+  and tensor-driven cloth outside its rest bounds without CPU readback.
+- [ ] **Direct draws.** Add indexed instancing, instance-rate inputs,
+  indirect draws and supported GPU draw counts. Track compute writes to
+  arguments and instance data. Exercise zero and multiple instances.
+- [ ] **Sensor outputs.** Expose linear colour, metric depth, normals and
+  integer IDs from the same frame. Specify spaces, background, layout,
+  batching and lifetime. Verify known geometry and masks in a same-frame
+  tensor program. Reuse robot camera tests.
+- [ ] **GPU visibility.** Compact visible instances and keep counts on
+  the GPU. Compare empty, partial and full visibility against CPU culling.
+- [ ] **Shadow and occlusion quality.** Test stable directional cascades
+  as the camera moves. Evaluate screen-space occlusion separately and
+  apply it only to indirect diffuse lighting.
+- [ ] **Image operations.** Extend dependency tracking to storage images.
+  Add motion vectors and offscreen MSAA with per-output resolve rules.
+- [ ] **Additional material models.** Evaluate sheen and anisotropy on
+  fabric, then clearcoat and transmission on reference materials.
+
+Prototype differentiable rasterisation separately after sensor outputs.
+Compare vertex and camera gradients to finite differences away from
+visibility changes and document silhouette behaviour. Defer temporal
+and cinematic effects until core performance is measured.
+
 ## Checks for every release
 
 - Run the [release checks](tests/release_checks.py) against installed

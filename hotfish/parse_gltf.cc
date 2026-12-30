@@ -5,8 +5,7 @@
 #define GLM_ENABLE_EXPERIMENTAL
 #include "common.hpp"
 #include "scene_animation.hpp"
-#include <hotfish/scenegraph.hpp>
-#include <hotfish/shadergraph.hpp>
+#include "techniques.hpp"
 #include <nlohmann/json.hpp>
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/quaternion.hpp>
@@ -760,7 +759,7 @@ class Reader {
 
     void readVertexAttributes() {
         bool pos = false, norm = false, tan = false;
-        int n_uv = 0, n_color = 0;
+        int n_color = 0;
         for (const auto& mesh : document["meshes"]) {
             for (const auto& prim : mesh.at("primitives")) {
                 for (const auto& a : prim.at("attributes").items()) {
@@ -768,7 +767,7 @@ class Reader {
                     else if (a.key() == "NORMAL") norm = true;
                     else if (a.key() == "TANGENT") tan = true;
                     else if (a.key().starts_with("TEXCOORD"))
-                        n_uv = std::max(n_uv, std::stoi(a.key().substr(9)) + 1);
+                        uvCount = std::max(uvCount, std::stoi(a.key().substr(9)) + 1);
                     else if (a.key().starts_with("COLOR"))
                         n_color = std::max(n_color, std::stoi(a.key().substr(6)) + 1);
                 }
@@ -777,7 +776,7 @@ class Reader {
         if (pos) vertexAttrs.emplace_back(VertexParameter::position());
         if (norm) vertexAttrs.emplace_back(VertexParameter::normal());
         if (tan) vertexAttrs.emplace_back(VertexParameter::tangent());
-        if (n_uv > 0) vertexAttrs.emplace_back(glArray<Vec2f>(n_uv), "texcoord");
+        if (uvCount > 0) vertexAttrs.emplace_back(glArray<Vec2f>(uvCount), "texcoord");
         if (n_color > 0) vertexAttrs.emplace_back(glArray<Vec4f>(n_color), "color");
     }
 
@@ -1003,71 +1002,18 @@ class Reader {
         }
     }
 
-    bool haveVertexAttr(std::string_view name) {
-        for (auto& va : vertexAttrs)
-            if (va.name == name) return true;
-        return false;
-    }
-
-    class TeqMeta : public SceneMetadata {
-    public:
-        Technique* technique;
-        TeqMeta(Technique* t): technique(t) {}
-    };
-
     Technique* getOpaqueTechnique() {
-        if (opaqueTechnique == nullptr) {
-            pipeline.parameters.add<RGBA>("baseColorFactor");
-            pipeline.parameters.add<float>("metallicFactor");
-            pipeline.parameters.add<float>("roughnessFactor");
-            pipeline.parameters.add<int>("baseColorTexture");
-            pipeline.parameters.add<int>("metallicRoughnessTexture");
-            pipeline.parameters.add<int>("baseColorTextureUV");
-            pipeline.parameters.add<int>("metallicRoughnessTextureUV");
-            pipeline.textureSlots.push_back("baseColorTexture");
-            pipeline.textureSlots.push_back("metallicRoughnessTexture");
-            std::string metaname = "teq:GLTF_opaque";
-            bool texcoords = haveVertexAttr("texcoord");
-            if (!texcoords) metaname += "_nouv";
-            auto cur = scene->getMetadata<TeqMeta>(metaname);
-            if (cur) return cur->technique;
-            auto g = ShaderGraph();
-            auto mrUv = texcoords ? 
-                  g.lookup<Vec2f>(binding("texcoord"), binding("metallicRoughnessTextureUV"))
-                : g.makeVec2(0, 0);
-            auto mrTex = g.split(g.tex("metallicRoughnessTexture", mrUv));
-            auto texUv = texcoords ?
-                  g.lookup<Vec2f>(binding("texcoord"), binding("baseColorTextureUV"))
-                : g.makeVec2(0, 0);
-            g.frag(g.pbr(
-                g.tex("baseColorTexture", texUv) * g.param<RGBA>("baseColorFactor"),
-                g.pin(mrTex->b) * g.param<float>("metallicFactor"),
-                g.pin(mrTex->g) * g.param<float>("roughnessFactor"),
-                1.4f, 1.0f,
-                binding("normal")
-            ));
-            
-            auto def = g.compile(vertexAttrs);
-            // auto tq = scene->add<Technique>(def, pipeline);
-            auto tq = scene->add<Technique>();
-            tq->configuration = pipeline;
-            tq->vertexInputs = def.vertexInputs;
-            for (auto& stg : def.stages) {
-                auto bound = stg.bind(pipeline);
-                try {
-                    tq->setShader(ShaderType(stg.type), bound);
-                } catch(const hotfish::ShaderCompileError& err) {
-                    std::cerr << "Shader compile error in stage " << stg.type << ":" << std::endl;
-                    std::cerr << err.what() << std::endl;
-                    std::cerr << std::setfill('-') << std::setw(80) << '-' << std::endl;
-                    std::cout << bound.glsl() << std::endl;
-                    std::cerr << std::setfill('-') << std::setw(80) << '-' << std::endl;
-                    std::cerr << def.dotGraph() << std::endl;
-                    std::terminate();
-                }
-            }
-            opaqueTechnique = tq;
-            scene->setMetadata(metaname, std::make_unique<TeqMeta>(tq));
+        if (opaqueTechnique) return opaqueTechnique;
+        const auto key = "teq:GLTF_opaque:" + std::to_string(uvCount);
+        struct CachedPbr : SceneMetadata {
+            Technique* technique;
+            explicit CachedPbr(Technique* t) : technique(t) {}
+        };
+        if (auto cached = scene->getMetadata<CachedPbr>(key))
+            opaqueTechnique = cached->technique;
+        else {
+            opaqueTechnique = makePbr(scene, vertexAttrs);
+            scene->setMetadata(key, std::make_unique<CachedPbr>(opaqueTechnique));
         }
         return opaqueTechnique;
     }
@@ -1094,7 +1040,7 @@ class Reader {
     std::map<int, Apply*> nodeMorphs;
     MorphMode morphMode;
     bool flipCoordinates;
-    PipelineConfiguration pipeline = PipelineConfiguration::builtIn();
+    int uvCount = 0;
     VertexParameters vertexAttrs;
     Technique* opaqueTechnique = nullptr;
 };

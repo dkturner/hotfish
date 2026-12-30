@@ -1,8 +1,7 @@
 // Copyright (c) 2026 David Turner
 // SPDX-License-Identifier: Apache-2.0
 
-#include <hotfish/scenegraph.hpp>
-#include <hotfish/shadergraph.hpp>
+#include "techniques.hpp"
 #include "rendergraph_build.hpp"
 #include <cstring>
 
@@ -98,7 +97,7 @@ static Technique* guardBuild(Scene* s, const ShaderGraph& g, const VertexParamet
     }
 }
 
-static Technique* makePbr(Scene* scene) {
+Technique* makePbr(Scene* scene, const VertexParameters& vertexParams) {
     auto pipeline = PipelineConfiguration::builtIn();
     pipeline.parameters.add<RGBA>("baseColorFactor");
     pipeline.parameters.add<float>("metallicFactor");
@@ -107,14 +106,22 @@ static Technique* makePbr(Scene* scene) {
     pipeline.parameters.add<int>("metallicRoughnessTexture");
     pipeline.textureSlots.push_back("baseColorTexture");
     pipeline.textureSlots.push_back("metallicRoughnessTexture");
-    auto vertexParams = VertexParameters();
-    vertexParams.emplace_back(glType<Vec3f>(), "position");
-    vertexParams.emplace_back(glType<Vec3f>(), "normal");
-    vertexParams.emplace_back(glType<Vec2f>(), "texcoord");
-    auto g = ShaderGraph();
-    auto mrTex = g.split(g.tex("metallicRoughnessTexture", "texcoord"));
+    const auto uv = std::ranges::find(vertexParams, "texcoord", &VertexParameter::name);
+    const bool indexed = uv != vertexParams.end() && !uv->type.arrayDims.empty();
+    if (indexed) {
+        pipeline.parameters.add<int>("baseColorTextureUV");
+        pipeline.parameters.add<int>("metallicRoughnessTextureUV");
+    }
+    ShaderGraph g;
+    auto sample = [&](std::string_view slot) {
+        if (uv == vertexParams.end()) return g.tex(slot, g.makeVec2(0, 0));
+        if (!indexed) return g.tex(slot, "texcoord");
+        auto index = binding(std::string(slot) + "UV");
+        return g.tex(slot, g.lookup<Vec2f>(binding("texcoord"), index));
+    };
+    auto mrTex = g.split(sample("metallicRoughnessTexture"));
     g.frag(g.pbr(
-        g.tex("baseColorTexture", "texcoord") * g.param<RGBA>("baseColorFactor"),
+        sample("baseColorTexture") * g.param<RGBA>("baseColorFactor"),
         g.pin(mrTex->b) * g.param<float>("metallicFactor"),
         g.pin(mrTex->g) * g.param<float>("roughnessFactor"), 1.4f, 1.0f,
         binding("normal")));
@@ -162,7 +169,9 @@ static Technique* makeWireframe(Scene* scene) {
 }
 
 static Technique* buildTechnique(Scene* scene, std::string_view name) {
-    if (name == "pbr") return makePbr(scene);
+    if (name == "pbr")
+        return makePbr(scene, {{glType<Vec3f>(), "position"}, {glType<Vec3f>(), "normal"},
+                               {glType<Vec2f>(), "texcoord"}});
     if (name == "skybox") return makeSkybox(scene);
     if (name == "wireframe") return makeWireframe(scene);
     throw std::out_of_range(std::string("unknown technique ") + std::string(name));
@@ -187,6 +196,15 @@ Technique* Scene::addTechnique(const ShaderDef& definition, const PipelineConfig
     auto* technique = add<GeneratedTechnique>(definition, configuration);
     technique->strictVertexInputs = true;
     return technique;
+}
+
+const Technique& resolveTechnique(const Technique* technique) {
+    if (technique) return *technique;
+    // Keep the implicit technique independent of edits to a scene's public
+    // "pbr" node. Compile it once without mutating scenes during graph builds.
+    static Scene defaults;
+    static const Technique* const pbr = defaults.builtinTechnique("pbr");
+    return *pbr;
 }
 
 }  // namespace hotfish::scene

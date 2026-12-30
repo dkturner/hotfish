@@ -79,26 +79,13 @@ struct LightInstance {
 
 } // namespace hotfish::scene
 
+// Matches shader::PipelineConfiguration::builtIn().
 struct BuiltinPushConstants {
     glm::mat4 model;
     glm::mat4 modelInv;
     int materialIndex;
+    float time = 0;
 };
-
-struct DefaultPushConstants : BuiltinPushConstants {
-    int textureIndex;
-    int jointTableIndex;
-};
-
-inline StructureLayout defaultTechniqueParameters() {
-    auto layout = StructureLayout();
-    layout.add(glType<RGBA>(), "baseColorFactor");
-    layout.add(glType<float>(), "roughnessFactor");
-    layout.add(glType<float>(), "metallicFactor");
-    layout.add(glType<int>(), "baseColorTexture");
-    layout.add(glType<int>(), "metallicRoughnessTexture");
-    return layout;
-}
 
 template <typename Item, typename Comparator>
 inline int indexOf(const std::vector<Item>& vec, const Comparator& value) {
@@ -142,7 +129,6 @@ using StreamPtr = std::unique_ptr<DataStream>;
 /// A graphics pipeline for one technique, and its materials. Solid techniques draw into the scene
 /// subpass, and blended ones into the translucent subpass.
 struct TechniqueConfig {
-    Technique* technique;  // nullptr for the default technique
     Pipeline* pipeline;
     DescriptorSet* descriptorSet;
     binding_t materialsBinding;    // always set 1 binding 0
