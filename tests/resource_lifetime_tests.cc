@@ -86,12 +86,24 @@ void testGroupRetirement(hotfish::Window& window) {
         auto submitted = std::move(frame);
         expect(throws<std::logic_error>([&] { (void)*frame; }))
             << "a moved-from scope exposed a drawing context" << fatal;
-        submitted.present();
+        std::shared_ptr<hotfish::ComputeSubmission> completion;
+        bool gpu = false;
+        if (iteration == 0) {
+            submitted.present();
+        } else {
+            gpu = submitted->enableProfiling();
+            completion = submitted.submit();
+        }
         expect(throws<std::logic_error>([&] { (void)*submitted; }))
             << "a presented scope exposed a drawing context" << fatal;
         expect(eq(destroyed->pipelines, iteration) && eq(destroyed->descriptors, iteration))
             << "submitting the frame destroyed a resource before its fence was collected" << fatal;
         window.waitIdle();
+        if (completion) {
+            auto profile = completion->profile().value();
+            expect(profile.gpuMilliseconds.has_value() == gpu);
+            if (gpu) expect(profile.passes.at(0).label == "render");
+        }
         expect(eq(destroyed->pipelines, iteration + 1) && eq(destroyed->descriptors, iteration + 1))
             << "the completed frame did not release the group" << fatal;
     }

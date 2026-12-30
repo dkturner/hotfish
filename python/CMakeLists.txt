@@ -144,6 +144,11 @@ if(HOTFISH_BUILD_TESTS AND BUILD_TESTING)
     set_tests_properties(spline_tests PROPERTIES ENVIRONMENT_MODIFICATION "PYTHONPATH=path_list_prepend:${CMAKE_CURRENT_BINARY_DIR}")
     set_tests_properties(soft_body_tests spline_tests PROPERTIES SKIP_RETURN_CODE 77
         FAIL_REGULAR_EXPRESSION "Validation Error|VUID|SYNC-HAZARD")
+    add_test(NAME render_profile_tests COMMAND ${CMAKE_COMMAND} -E env "PYTHONPATH=${CMAKE_CURRENT_BINARY_DIR}"
+        ${Python3_EXECUTABLE} -X faulthandler "${PROJECT_SOURCE_DIR}/samples/render_profile.py"
+        --validation --frames 3 --size 128)
+    set_tests_properties(render_profile_tests PROPERTIES SKIP_RETURN_CODE 77
+        FAIL_REGULAR_EXPRESSION "Validation Error|VUID|SYNC-HAZARD")
     add_test(NAME sample_download_tests COMMAND ${CMAKE_COMMAND} -E env "PYTHONPATH=${CMAKE_CURRENT_BINARY_DIR}"
         ${Python3_EXECUTABLE} "${PROJECT_SOURCE_DIR}/tests/release_checks.py" samples)
     # Native selection and drag tests need an isolated display for synthetic input.

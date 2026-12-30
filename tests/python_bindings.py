@@ -1680,10 +1680,14 @@ void main() { output_data.values[gl_GlobalInvocationID.x] = data.value; }
         sequence.record(frame, repetitions=2)
         sequence.append(update, [a, 10000.0], [b])
         sequence.append(update, [b, 0.0], [a])
-        sequence.submit(device).wait()
+        standalone = sequence.submit(device)
+        self.assertIsNone(standalone.profile())
+        standalone.wait()
         self.assertEqual(struct.unpack_from("=f", state.view.buffer.get_data()), (11111,))
         del sequence
-        frame.submit().wait()
+        gpu = frame.enable_profiling()
+        report = frame.submit().profile()
+        self.assertEqual([p.label for p in report.passes], ["compute batch"] if gpu else [])
         self.assertEqual(struct.unpack_from("=f", state.view.buffer.get_data()), (13333,))
 
     def test_structured_shader(self):
@@ -5551,6 +5555,14 @@ def view_transform_test(device, holder):
     # Exposure scales light in stops before the transform; gamma applies to the encoded result.
     graph, drawable, render_pass = graph_of((.18, .18, .18), pyscene.ViewSettings(T.AGX, exposure=2))
     assert render_pass.subpass_count() == 2
+    with direct.DrawScope(device) as frame:
+        drawable.draw(frame)
+        gpu = frame.enable_profiling()
+        submission = frame.submit()
+    report = submission.profile()
+    assert submission.ready() and (report.gpu_milliseconds is not None) == gpu
+    if gpu:
+        assert [entry.label for entry in report.passes] == ["forward", "view transform"]
     brighter = draw(drawable)
     assert all(abs(a - b) < 1e-5 for a, b in zip(brighter, render((.72, .72, .72), pyscene.ViewSettings(T.AGX))))
     graph.view_settings = pyscene.ViewSettings(T.STANDARD, gamma=2)

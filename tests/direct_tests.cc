@@ -200,6 +200,38 @@ int main() {
         std::cout << "Skipping the Vulkan direct tests because " << error.what() << '\n';
         return 77;
     }
+    "frame_profiles_survive_retirement"_test = [&] {
+        auto* target = device->allocateImage(16, 16, hotfish::ImageFormat::RGBA_Float32);
+        auto* pass = device->addRenderPass(target);
+        auto* clear = pass->addSubpass();
+        clear->clearColor({0.f, 0.f, 1.f, 1.f});
+        clear->profileLabel = "clear";
+        hotfish::DrawScope frame(device.get());
+        frame->renderPass(pass);
+        const bool gpu = frame->enableProfiling();
+        auto first = frame.submit();
+        first->wait();
+        // Reuse frame slots and collect the completed submission before reading its profile.
+        for (int i = 0; i < 4; ++i) {
+            hotfish::DrawScope next(device.get());
+            next->renderPass(pass);
+            auto plain = next.submit();
+            expect(!plain->profile().has_value());
+        }
+        auto profile = first->profile().value();
+        expect(profile.cpuSubmitMilliseconds >= 0);
+        expect(profile.gpuMilliseconds.has_value() == gpu);
+        expect(profile.passes.size() == size_t(gpu));
+        if (gpu) {
+            expect(profile.passes.at(0).label == "clear");
+            expect(profile.passes[0].gpuMilliseconds == *profile.gpuMilliseconds);
+            expect(first->profile()->gpuMilliseconds == profile.gpuMilliseconds);
+        }
+        hotfish::DrawScope empty(device.get());
+        empty->enableProfiling();
+        auto zero = empty.submit()->profile().value();
+        expect(zero.passes.empty() && zero.gpuMilliseconds.value_or(0) == 0);
+    };
     "semaphore_range_waits"_test = [&] { testSemaphoreRangeWaits(*device); };
     "generated_mip_chain"_test = [&] {
         std::array<char, 5*3*4> pixels{};

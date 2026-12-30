@@ -166,6 +166,55 @@ void RecordedCompute::record(VkCommandBuffer command, BufferAccessTracker& track
         vkCmdDispatch(command, groups[0], groups[1], groups[2]);
 }
 
+FrameQueries::FrameQueries(IVulkanDevice& owner) : device(owner.vkDevice) {
+    uint32_t count = 0;
+    vkGetPhysicalDeviceQueueFamilyProperties(owner.vkPhysicalDevice(), &count, nullptr);
+    std::vector<VkQueueFamilyProperties> families(count);
+    vkGetPhysicalDeviceQueueFamilyProperties(owner.vkPhysicalDevice(), &count, families.data());
+    bits = families.at(owner.vkGraphicsQueueFamily()).timestampValidBits;
+    millisecondsPerTick = owner.vkDeviceProperties()->limits.timestampPeriod * 1e-6;
+}
+
+FrameQueries::~FrameQueries() {
+    if (pool) vkDestroyQueryPool(device, pool, nullptr);
+}
+
+void FrameQueries::begin(VkCommandBuffer command, size_t intervals) {
+    if (!bits) return;
+    profile.gpuMilliseconds = 0;
+    if (!intervals) return;
+    if (intervals >= UINT32_MAX) throw std::length_error("too many GPU profiling intervals");
+    ticks.resize(intervals + 1);
+    profile.passes.reserve(intervals);
+    const VkQueryPoolCreateInfo info{.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO,
+        .queryType = VK_QUERY_TYPE_TIMESTAMP, .queryCount = uint32_t(ticks.size())};
+    guard_config("creating frame timestamp queries", vkCreateQueryPool(device, &info, nullptr, &pool));
+    vkCmdResetQueryPool(command, pool, 0, info.queryCount);
+    vkCmdWriteTimestamp(command, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, pool, 0);
+}
+
+void FrameQueries::mark(VkCommandBuffer command, std::string_view label) {
+    if (!pool) return;
+    profile.passes.push_back({std::string(label), 0});
+    vkCmdWriteTimestamp(command, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, pool, uint32_t(profile.passes.size()));
+}
+
+// Called only after completion, under the submission lock. No allocations or
+// driver waits during retirement, even when nobody ever reads the profile.
+void FrameQueries::collect() noexcept {
+    if (!pool) return;
+    result = vkGetQueryPoolResults(device, pool, 0, uint32_t(ticks.size()), ticks.size() * sizeof(uint64_t),
+                                   ticks.data(), sizeof(uint64_t), VK_QUERY_RESULT_64_BIT);
+    vkDestroyQueryPool(device, std::exchange(pool, VK_NULL_HANDLE), nullptr);
+    if (result != VK_SUCCESS) return;
+    const uint64_t mask = UINT64_MAX >> (64 - bits);
+    for (size_t i = 0; i < profile.passes.size(); ++i) {
+        const double ms = ((ticks[i + 1] - ticks[i]) & mask) * millisecondsPerTick;
+        profile.passes[i].gpuMilliseconds = ms;
+        *profile.gpuMilliseconds += ms;
+    }
+}
+
 class PendingSubmission final : public ComputeSubmission {
 public:
     explicit PendingSubmission(IVulkanDevice& device) : device(device.vkDevice), pool(device.vkCommandPool()) {}
@@ -188,8 +237,18 @@ public:
             guard_config("waiting for submitted GPU work", vkWaitForFences(device, 1, &fence, VK_TRUE, UINT64_MAX));
     }
 
+    std::optional<FrameProfile> profile() override {
+        if (!queries) return std::nullopt;
+        wait();
+        std::lock_guard lock(mutex);
+        queries->collect();
+        guard_config("reading frame timestamps", queries->result);
+        return queries->profile;
+    }
+
     void retire(TransientDescriptorPools* poolCache = nullptr) noexcept {
         std::lock_guard lock(mutex);
+        if (queries && submitted) queries->collect();
         if (fence)
             vkDestroyFence(device, std::exchange(fence, VK_NULL_HANDLE), nullptr);
         if (buffer)
@@ -202,6 +261,8 @@ public:
         groups.clear();
     }
 
+    std::unique_ptr<FrameQueries> queries;
+    bool submitted = false;
     VkDevice device;
     VkCommandPool pool;
     VkCommandBuffer buffer = VK_NULL_HANDLE;
@@ -238,12 +299,19 @@ static void enqueue(IVulkanDevice& device, const VkSubmitInfo& submission,
     device.pendingSubmissions.reserve(device.pendingSubmissions.size() + 1);
     std::lock_guard lock(device.queueMutex);
     guard_config("submitting GPU work", vkQueueSubmit(device.vkGraphicsQueue(), 1, &submission, job->fence));
+    job->submitted = true;
+    if (job->queries) {
+        const auto elapsed = std::chrono::steady_clock::now() - job->queries->submitStart;
+        job->queries->profile.cpuSubmitMilliseconds = std::chrono::duration<double, std::milli>(elapsed).count();
+    }
     device.pendingSubmissions.push_back(job);
 }
 
-std::shared_ptr<ComputeSubmission> _submitFrame(IVulkanDevice& device, const VkSubmitInfo& submission) {
+std::shared_ptr<ComputeSubmission> _submitFrame(IVulkanDevice& device, const VkSubmitInfo& submission,
+                                                 std::unique_ptr<FrameQueries> queries) {
     _collectSubmissions(device);
     auto job = std::make_shared<PendingSubmission>(device);
+    job->queries = std::move(queries);
     enqueue(device, submission, job);
     return job;
 }

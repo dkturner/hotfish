@@ -347,8 +347,17 @@ void bindDirect(py::module_& root) {
             return ComputeBinding{{&buffer, offset, bytes}, access};
         }), py::arg("buffer"), py::arg("access"), py::arg("offset") = 0,
             py::arg("size") = py::none(), py::keep_alive<1, 2>());
+    py::class_<PassTiming>(module, "PassTiming", HF_DOC(hotfish::PassTiming))
+        .def_readonly("label", &PassTiming::label)
+        .def_readonly("gpu_milliseconds", &PassTiming::gpuMilliseconds);
+    py::class_<FrameProfile>(module, "FrameProfile", HF_DOC(hotfish::FrameProfile))
+        .def_readonly("cpu_submit_milliseconds", &FrameProfile::cpuSubmitMilliseconds)
+        .def_readonly("gpu_milliseconds", &FrameProfile::gpuMilliseconds)
+        .def_readonly("passes", &FrameProfile::passes);
     py::class_<ComputeSubmission, std::shared_ptr<ComputeSubmission>>(
         module, "ComputeSubmission", HF_DOC(hotfish::ComputeSubmission))
+        .def("profile", &ComputeSubmission::profile, HF_DOC(hotfish::ComputeSubmission::profile),
+             py::call_guard<py::gil_scoped_release>())
         .def("ready", &ComputeSubmission::ready, HF_DOC(hotfish::ComputeSubmission::ready))
         .def("wait", &ComputeSubmission::wait, HF_DOC(hotfish::ComputeSubmission::wait),
              py::call_guard<py::gil_scoped_release>());
@@ -551,6 +560,7 @@ void bindDirect(py::module_& root) {
         .def("finalized", &RenderPass::finalized, HF_DOC(hotfish::RenderPass::finalized))
         .def("finalize", &RenderPass::finalize, HF_DOC(hotfish::RenderPass::finalize));
     subpass
+        .def_readwrite("profile_label", &Subpass::profileLabel, "Name of this subpass in frame timings.")
         .def("render_pass", &Subpass::renderPass, HF_DOC(hotfish::Subpass::renderPass), Policy::reference)
         .def("index", &Subpass::index, HF_DOC(hotfish::Subpass::index))
         .def("clear_color", &Subpass::clearColor, HF_DOC(hotfish::Subpass::clearColor), py::arg("color"))
@@ -713,6 +723,8 @@ void bindDirect(py::module_& root) {
         }, HF_DOC(hotfish::Semaphore::wait, "(uint64_t)"));
 
     frame
+        .def("enable_profiling", [](PythonDrawContext& frame) { return frame.get().enableProfiling(); },
+             HF_DOC(hotfish::DrawContext::enableProfiling))
         .def("dispatch", [](PythonDrawContext& frame, ComputePipeline& pipeline,
                              const std::vector<ComputeBinding>& bindings,
                              std::array<uint32_t, 3> groups, py::object constants) {

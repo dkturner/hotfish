@@ -306,6 +306,13 @@ struct RenderGraphBuilder::impl {
         }
         if (g->view.settings.transform != ViewSettings::Transform::none)
             buildView(g, *pass);
+        const auto& output = g->outputPass;
+        if (output.gbuffer) output.gbuffer->profileLabel = "gbuffer";
+        if (output.subpass->profileLabel.empty())
+            output.subpass->profileLabel = output.gbuffer ? "deferred lighting" : "forward";
+        if (output.translucent && output.translucent->profileLabel.empty())
+            output.translucent->profileLabel = "transparency";
+        if (output.view) output.view->profileLabel = "view transform";
         if (state.pipelines.empty())
             prepareTechniques(g, state);
         for (size_t i = 0; i < state.pipelines.size(); ++i) {
@@ -486,6 +493,7 @@ struct RenderGraphBuilder::impl {
                                                ImageFormat::RGBA_Float32);
             auto* pass = g->rg->addRenderPass(image);
             auto* subpass = pass->addSubpass();
+            subpass->profileLabel = "shadow " + std::to_string(i);
             subpass->clearColor({1, 1, 1, 1});
             auto pb = g->rg->addPipeline();
             pb->vertexShader(Shader(shadow_vert_spv_data, shadow_vert_spv_size));

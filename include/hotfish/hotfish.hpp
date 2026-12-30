@@ -214,6 +214,9 @@ enum SubpassDependencyInput {
 /// One stage of a render pass, with optional dependencies on earlier stages.
 class Subpass : public Resource {
    public:
+    /// Optional name in a frame profile. Unnamed subpasses use "render".
+    std::string profileLabel;
+
     /// Selects the consuming shader stage when declaring a subpass dependency.
     struct DepBuilder {
         /// Subpass that waits for an earlier subpass.
@@ -657,6 +660,22 @@ struct ComputeDispatch {
     BufferRegion indirect = {};
 };
 
+/// One GPU interval in execution order. Durations include dependencies at pass boundaries.
+struct PassTiming {
+    std::string label;       ///< Subpass name, compute, compute batch or image copy.
+    double gpuMilliseconds;  ///< Time between consecutive GPU markers in milliseconds.
+};
+
+/// Timings for one profiled frame. CPU and GPU intervals can overlap.
+struct FrameProfile {
+    /// Wall time from entering submit through queue submission, excluding presentation and fence waiting.
+    double cpuSubmitMilliseconds = 0;
+    /// GPU frame duration in milliseconds. Absent when the queue lacks timestamps.
+    std::optional<double> gpuMilliseconds;
+    /// Render subpasses, compute dispatches or batches, and image copies in execution order.
+    std::vector<PassTiming> passes;
+};
+
 /// Completion of an asynchronous GPU submission.
 class ComputeSubmission {
 public:
@@ -665,6 +684,8 @@ public:
     virtual bool ready() const = 0;
     /// Wait for the submitted GPU work before accessing its results on the host.
     virtual void wait() = 0;
+    /// Wait for this profiled frame and return its timings. Unprofiled submissions return no value immediately.
+    virtual std::optional<FrameProfile> profile() { return std::nullopt; }
 };
 
 /// @brief Handle for an image on the device
@@ -1131,6 +1152,11 @@ public:
     virtual void copyToTensor(Image& image, const tensor::TensorView& destination) {
         throw std::logic_error("render-to-tensor is unavailable on this drawing context");
     }
+    /// Profile the entire current frame, including commands already recorded. Returns true if GPU
+    /// timestamps are available. Otherwise the Vulkan backend reports CPU submission time alone.
+    /// Call submit() and read ComputeSubmission::profile() to retrieve the timings.
+    virtual bool enableProfiling() { return false; }
+
     /// Submit the frame and return a GPU completion handle. Window frames also present their image.
     virtual std::shared_ptr<ComputeSubmission> submit() {
         throw std::logic_error("frame submission is unavailable on this drawing context");

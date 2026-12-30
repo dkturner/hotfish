@@ -63,6 +63,7 @@ set(FILES_TO_COPY
     cosserat_rods.py
     inverse_rods.py
     robot_camera.py
+    render_profile.py
     robot_camera.urdf
     differentiable_walker.py
     articulated_wheel.py

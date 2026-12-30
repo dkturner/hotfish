@@ -122,6 +122,54 @@ pass this render pass to `create_drawables()` as `render_pass`. The
 
 .. _Canvas lesson: ../tutorial/#canvas
 
+Profiling a frame
+-----------------
+
+Call ``enable_profiling()`` once on a frame to time all of its work,
+including commands recorded before the call. Submit explicitly to keep
+the completion handle. The same calls work on a window or a headless
+graphics device.
+
+.. code-block:: python
+
+   with direct.DrawScope(device) as frame:
+       frame.enable_profiling()
+       drawable.draw(frame)
+       submission = frame.submit()
+
+   report = submission.profile()
+   print("CPU submit (ms)", report.cpu_submit_milliseconds)
+   if report.gpu_milliseconds is not None:
+       print("GPU frame (ms)", report.gpu_milliseconds)
+       for part in report.passes:
+           print(part.label, part.gpu_milliseconds)
+
+``profile()`` waits for this submission and returns a snapshot. In an
+interactive loop keep a queue of submissions and call ``ready()`` before
+reading an older profile to avoid waiting on the current frame. Results
+survive frame slot reuse. Unprofiled submissions return ``None`` immediately.
+If the graphics queue lacks timestamps, ``enable_profiling()`` returns
+``False`` and the report still gives CPU time with an empty pass list.
+
+CPU submission time starts inside ``submit()`` and ends when the graphics
+queue accepts the work. It includes final command recording and excludes
+earlier application calls, presentation and the wait for results. GPU time
+runs from the first marker through the last recorded operation. CPU and
+GPU work can overlap. Do not add their durations.
+
+The list follows GPU execution order, including shadow passes inserted
+before scene rendering, each render subpass, individual compute dispatches,
+compute batches and copies to tensors. Set ``subpass.profile_label`` to
+name a custom subpass. Each GPU duration is the interval between consecutive
+timestamps. Dependencies, render target transitions and pipeline overlap can
+affect the intervals. Profiling adds query and recording overhead. Leave it
+disabled on frames you do not need to measure.
+
+Run ``python samples/render_profile.py --frames 100 --size 512`` for a
+headless comparison. Add ``--draw-only`` to omit the image copy during
+measurement, or ``--validation`` to check the recording under Vulkan
+validation. Both modes check linear pixels before timing.
+
 Background loading
 ------------------
 

@@ -457,8 +457,28 @@ HOTFISH_LOCAL RecordedComputeBatch _prepareComputeBatch(
     const std::function<void(IResourceOwner&)>& retain);
 HOTFISH_LOCAL std::shared_ptr<hotfish::ComputeSubmission> _submitCompute(
     IVulkanDevice& device, ComputeBatch batch);
+// One query pool per profiled submission. Copy the timings before retiring the fence
+// so a completion handle can outlive its frame slot and even the device.
+struct HOTFISH_LOCAL FrameQueries {
+    explicit FrameQueries(IVulkanDevice& device);
+    ~FrameQueries();
+    FrameQueries(const FrameQueries&) = delete;
+    void begin(VkCommandBuffer command, size_t intervals);
+    void mark(VkCommandBuffer command, std::string_view label);
+    void collect() noexcept;
+
+    VkDevice device;
+    VkQueryPool pool = VK_NULL_HANDLE;
+    uint32_t bits;
+    double millisecondsPerTick;
+    std::chrono::steady_clock::time_point submitStart;
+    hotfish::FrameProfile profile;
+    std::vector<uint64_t> ticks;
+    VkResult result = VK_SUCCESS;
+};
+
 HOTFISH_LOCAL std::shared_ptr<hotfish::ComputeSubmission> _submitFrame(
-    IVulkanDevice& device, const VkSubmitInfo& submission);
+    IVulkanDevice& device, const VkSubmitInfo& submission, std::unique_ptr<FrameQueries> queries = {});
 HOTFISH_LOCAL void _collectSubmissions(IVulkanDevice& device);
 HOTFISH_LOCAL void _retireSubmissions(IVulkanDevice& device) noexcept;
 

@@ -14,6 +14,18 @@ assert_type(direct.Size2D(640, 480).width, int)
 assert_type(canvas.Canvas().add_text("Hotfish"), canvas.Text)
 
 
+def read_profile(frame: direct.DrawContext) -> None:
+    assert_type(frame.enable_profiling(), bool)
+    profile = frame.submit().profile()
+    assert_type(profile, direct.FrameProfile | None)
+    if profile is not None:
+        assert_type(profile.cpu_submit_milliseconds, float)
+        assert_type(profile.gpu_milliseconds, float | None)
+        for timing in profile.passes:
+            assert_type(timing.label, str)
+            assert_type(timing.gpu_milliseconds, float)
+
+
 def load(group: direct.ResourceGroup, contents: bytes) -> direct.Image:
     with group.upload_batch() as batch:
         assert_type(batch, direct.UploadBatch)

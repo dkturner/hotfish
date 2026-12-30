@@ -153,10 +153,12 @@ validation results and hardware, and identify paths still awaiting tests.
   with and without UVs and a shadow on an imported surface. It passed
   with Vulkan validation on Linux using Mesa llvmpipe and an RTX 4090.
   Windows and macOS verification remains open.
-- [ ] **Measurement and regression scenes.** Add GPU timestamp queries
+- [x] **Measurement and regression scenes.** Add GPU timestamp queries
   per pass and report CPU submission time separately. Keep small fixtures
   for lighting, textures, transparency, deformation and shadows. Compare
-  before the view transform with documented tolerances.
+  before the view transform with documented tolerances. See the
+  [headless example](samples/render_profile.py) and [validation results,
+  timings and remaining platform checks](devnotes/frame-profiling.md).
 - [ ] **glTF materials.** Extend the shared PBR technique. Check
   factor defaults, texture colour spaces, normal, occlusion and emission
   maps, UV sets, tangent signs, alpha coverage and two-sided lighting.

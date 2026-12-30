@@ -123,12 +123,25 @@ public:
         return true;
     }
 
+    bool enableProfiling() override {
+        guardRecordMode();
+        if (!queries) queries = std::make_unique<FrameQueries>(*device);
+        return queries->bits != 0;
+    }
+
     void present() override { submit(); }
 
     std::shared_ptr<hotfish::ComputeSubmission> submit() override {
         ftrace();
         guardRecordMode();
+        if (queries) queries->submitStart = std::chrono::steady_clock::now();
         endActivePass();
+        if (queries) {
+            // Shadow preparations may have inserted and reordered passes.
+            size_t intervals = commands.size() - recordedPasses.size();
+            for (const auto& pass : recordedPasses) intervals += pass.buffers.size();
+            queries->begin(renderCmdBuf, intervals);
+        }
         // Resolve dependencies in submission order, including work submitted while this frame was open.
         BufferAccessTracker tracker;
         for (const auto& command : commands)
@@ -178,7 +191,7 @@ public:
             .signalSemaphoreCount = (uint32_t)signalSemaphores.size(),
             .pSignalSemaphores = signalSemaphores.data(),
         };
-        submission = _submitFrame(*device, submitInfo);
+        submission = _submitFrame(*device, submitInfo, std::move(queries));
         tracker.publish();
         for (const auto& [image, layouts] : imageStates)
             image->submittedLayouts = layouts;
@@ -607,6 +620,7 @@ private:
     TransientDescriptorPools::Batch descriptorPools;
     std::map<std::tuple<IDescriptorSet*, IRenderPass*, uint32_t, uint32_t>, VkDescriptorSet> frameDescriptors;
     std::vector<VkCommandBuffer> secondaryBuffers;
+    std::unique_ptr<FrameQueries> queries;
     std::vector<RecordedPass> recordedPasses;
     std::vector<std::variant<size_t, RecordedCompute, RecordedComputeBatch, RecordedCopy>> commands;
     std::map<IVulkanImage*, IVulkanImage::Layouts> imageStates;
@@ -743,16 +757,31 @@ private:
                 vkCmdNextSubpass(renderCmdBuf, VK_SUBPASS_CONTENTS_SECONDARY_COMMAND_BUFFERS);
             if (pass.buffers[i] != VK_NULL_HANDLE)
                 vkCmdExecuteCommands(renderCmdBuf, 1, &pass.buffers[i]);
+            if (queries && queries->pool && i + 1 < pass.buffers.size()) {
+                // Inline commands are forbidden inside a secondary-only subpass.
+                auto marker = beginSecondary(*pass.pass, i);
+                markSubpass(marker, pass, i);
+                guard_config("ending a subpass timestamp", vkEndCommandBuffer(marker));
+                vkCmdExecuteCommands(renderCmdBuf, 1, &marker);
+            }
         }
         vkCmdEndRenderPass(renderCmdBuf);
+        if (queries && queries->pool) markSubpass(renderCmdBuf, pass, pass.buffers.size() - 1);
+    }
+
+    void markSubpass(VkCommandBuffer command, const RecordedPass& pass, size_t index) {
+        const auto& label = pass.pass->getSubpass(index)->profileLabel;
+        queries->mark(command, label.empty() ? std::string_view("render") : std::string_view(label));
     }
 
     void write(const RecordedCompute& compute, BufferAccessTracker& tracker) {
         compute.record(renderCmdBuf, tracker);
+        if (queries) queries->mark(renderCmdBuf, "compute");
     }
 
     void write(const RecordedComputeBatch& batch, BufferAccessTracker& tracker) {
         batch.record(renderCmdBuf, tracker);
+        if (queries) queries->mark(renderCmdBuf, "compute batch");
     }
 
     void write(const RecordedCopy& copy, BufferAccessTracker& tracker) {
@@ -765,6 +794,7 @@ private:
         };
         vkCmdCopyImageToBuffer(renderCmdBuf, copy.source->vkImage, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                                copy.destination.buffer->vkBuffer, 1, &region);
+        if (queries) queries->mark(renderCmdBuf, "image copy");
     }
 
     void retainGroup(std::shared_ptr<ResourceGroupStorage> group) {
@@ -781,6 +811,7 @@ private:
     void releaseFrame() {
         int completedGeneration = submission && renderSwapchain && acquiredPresentedImage ? renderSwapchain->id : 0;
         submission.reset();
+        queries.reset();
         imageAcquired = false;
         recording = false;
         currentPass = nullptr;
@@ -804,8 +835,12 @@ private:
         if (!currentPass)
             throw std::logic_error("select a render pass before recording graphics commands");
         auto& buffer = recordedPasses.back().buffers.at(subpassIndex);
-        if (buffer != VK_NULL_HANDLE)
-            return buffer;
+        if (buffer == VK_NULL_HANDLE)
+            buffer = beginSecondary(*currentPass, subpassIndex);
+        return buffer;
+    }
+
+    VkCommandBuffer beginSecondary(IRenderPass& pass, uint32_t subpassIndex) {
         if (secondaryUsed == secondaryBuffers.size()) {
             VkCommandBufferAllocateInfo allocInfo {
                 .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
@@ -825,8 +860,8 @@ private:
         {
             auto inheritance = VkCommandBufferInheritanceInfo{
                 .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_INHERITANCE_INFO,
-                .renderPass = currentPass->vkRenderPass(),
-                .subpass = (uint32_t)subpassIndex,
+                .renderPass = pass.vkRenderPass(),
+                .subpass = subpassIndex,
                 .framebuffer = VK_NULL_HANDLE,  // TODO: should be able to fill
                                                 // this, improve performance
             };
@@ -839,8 +874,7 @@ private:
             guard_config("starting a subpass command buffer", vkBeginCommandBuffer(next, &beginInfo));
         }
         ++secondaryUsed;
-        buffer = next;
-        return buffer;
+        return next;
     }
 
     inline void guardRecordMode() {
