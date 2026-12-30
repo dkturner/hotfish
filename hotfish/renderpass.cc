@@ -90,7 +90,21 @@ class HOTFISH_LOCAL VulkanRenderPass : public IRenderPass {
         this->multisampleLevel =
             std::clamp(multisampleLevel, 0, 6);
         const auto& limits = device->vkDeviceProperties()->limits;
-        const auto counts = limits.framebufferColorSampleCounts & limits.framebufferDepthSampleCounts;
+        auto counts = limits.framebufferColorSampleCounts & limits.framebufferDepthSampleCounts;
+        if (target && this->multisampleLevel) {
+            // The resolved image remains single sampled. Only the private attachments need MSAA.
+            auto restrictSamples = [&](VkFormat format, VkImageUsageFlags attachment) {
+                VkImageFormatProperties properties{};
+                const auto usage = attachment | VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT;
+                if (vkGetPhysicalDeviceImageFormatProperties(device->vkPhysicalDevice(), format, VK_IMAGE_TYPE_2D,
+                        VK_IMAGE_TILING_OPTIMAL, usage, 0, &properties) == VK_SUCCESS)
+                    counts &= properties.sampleCounts;
+                else
+                    counts = VK_SAMPLE_COUNT_1_BIT;
+            };
+            restrictSamples(target->format(), VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
+            restrictSamples(device->preferredDepthFormat(), VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT);
+        }
         while (this->multisampleLevel > 0 && !(counts & getMultisampleBits(this->multisampleLevel)))
             --this->multisampleLevel;
         this->renderPass = VK_NULL_HANDLE;
@@ -162,6 +176,14 @@ class HOTFISH_LOCAL VulkanRenderPass : public IRenderPass {
     VkRenderPass vkRenderPass() override { return renderPass; }
     IVulkanDevice* ownerVulkanDevice() const { return device; }
     IVulkanImage* targetImage() const override { return target; }
+
+    void retarget(IVulkanImage& image) override {
+        if (!target || target->format() != image.format() || target->layerCount() != image.layerCount())
+            throw std::logic_error("incompatible intermediate render target");
+        framebuffers.reset();
+        resizedTarget = image.shared_from_this();
+        target = &image;
+    }
 
     VkFramebuffer vkFramebuffer(ISwapchain* swapchain, int imageIndex) override {
         return framebufferArray(swapchain).framebuffers.at(imageIndex);
@@ -363,7 +385,8 @@ private:
     std::vector<VkClearValue> clearValues;
     std::map<int, std::vector<int>> subpassInputAttachments;
     VkFormat imageFormat = VK_FORMAT_UNDEFINED;
-    IVulkanImage* const target;
+    IVulkanImage* target;
+    std::shared_ptr<IResourceOwner> resizedTarget;
     uint32_t targetAttachment = 0;
     bool requireSelfInput = false;
     int multisampleLevel;
@@ -418,7 +441,7 @@ private:
         // first pass to count deps and refs so that we can pre-allocated the arrays
         for (auto& sp : this->subpasses) {
             attCount += sp.extraColorFormats.size();
-            refCount += sp.extraColorFormats.size();
+            refCount += sp.extraColorFormats.size() + int(sp.readDepth);
             for (auto& dep : sp.dependencies) {
                 ++depCount;
                 refCount += dep.sourcePass->colorAttachmentCount();
@@ -540,6 +563,21 @@ private:
                     subpassInputAttachments[sp.subpassIndex].push_back(refNum);
                 }
             }
+            if (sp.readDepth) {
+                // A final resolve can read depth as well as colour. No depth testing in this subpass.
+                descr.pDepthStencilAttachment = nullptr;
+                references.push_back({daIdx, VK_IMAGE_LAYOUT_GENERAL});
+                subpassInputAttachments[sp.subpassIndex].push_back(daIdx);
+                for (uint32_t i = 0; i < sp.subpassIndex; ++i)
+                    dependencies.push_back({
+                        .srcSubpass = i, .dstSubpass = sp.subpassIndex,
+                        .srcStageMask = VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
+                        .dstStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                        .srcAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+                        .dstAccessMask = VK_ACCESS_INPUT_ATTACHMENT_READ_BIT,
+                        .dependencyFlags = VK_DEPENDENCY_BY_REGION_BIT,
+                    });
+            }
             int inputCount = references.size() - firstInputIdx;
             if (inputCount > 0) {
                 descr.pInputAttachments = &references[firstInputIdx];
@@ -594,6 +632,9 @@ private:
                 .finalLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR
             });
             descriptions.back().pResolveAttachments = raRef;
+            attachmentUsage.push_back(VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
+            caIdx = raRef->attachment;
+            colorAttachment = resolveAttachment;
         }
         if (target) {
             targetAttachment = caIdx;
@@ -616,7 +657,7 @@ private:
             const auto& sp = descriptions[i];
             for (uint32_t slot = 0; slot < sp.colorAttachmentCount; ++slot)
                 use(sp.pColorAttachments[slot].attachment);
-            use(sp.pDepthStencilAttachment->attachment);
+            if (sp.pDepthStencilAttachment) use(sp.pDepthStencilAttachment->attachment);
             for (unsigned input = 0; input < sp.inputAttachmentCount; ++input)
                 use(sp.pInputAttachments[input].attachment);
         }

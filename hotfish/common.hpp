@@ -71,6 +71,7 @@ public:
     int arrayLayers;
     VkFormat format;
     const char* pixels;
+    bool suppliedMips = false;
 };
 
 class HOTFISH_LOCAL ImageReader : public ImageData {
@@ -274,6 +275,8 @@ class HOTFISH_LOCAL IRenderPass : public hotfish::RenderPass,
     virtual void removePipeline(IVulkanPipeline* pipeline) = 0;
     virtual VkRenderPass vkRenderPass() = 0;
     virtual IVulkanImage* targetImage() const = 0;
+    /// Replace a private offscreen target after a swapchain resize.
+    virtual void retarget(IVulkanImage& image) = 0;
     virtual VkFramebuffer vkFramebuffer(ISwapchain* swapchain, int framebufferIndex) = 0;
     virtual VkImageView inputAttachmentView(
         ISwapchain* swapchain, int subpassIndex, hotfish::PipelineAttachmentType type,
@@ -325,6 +328,7 @@ class HOTFISH_LOCAL ISubpass : public hotfish::Subpass {
     uint32_t subpassIndex;
     IRenderPass* internalRenderPass;
     bool outputShaderAttachments;
+    bool readDepth = false;
     std::vector<VkFormat> extraColorFormats;
     uint32_t colorAttachmentCount() const;
 };
@@ -365,6 +369,10 @@ class HOTFISH_LOCAL IDrawContext : public hotfish::DrawContext,
                            std::function<void(hotfish::DrawContext&)> draw) = 0;
     /// Record work in front of the active render pass after its draw list has been collected.
     virtual void beforePass(std::function<void(hotfish::DrawContext&)> prepare) = 0;
+    /// Append dependent passes after the active render pass, before other work.
+    virtual void afterPass(std::function<void(hotfish::DrawContext&)> finish) = 0;
+    /// Publish temporal state only after the frame has been submitted.
+    virtual void onSubmitted(std::function<void()> commit) = 0;
     /// Whether the render pass being recorded already has commands for this subpass.
     virtual bool subpassRecorded(hotfish::Subpass& subpass) = 0;
     virtual VkDescriptorSet attachmentDescriptors(
@@ -491,8 +499,8 @@ class HOTFISH_LOCAL IVulkanImage : public hotfish::Image, public IResourceOwner 
         if (uploadCancelled)
             throw std::logic_error("image upload was cancelled");
     }
-    // Only allocated render targets take part in pass synchronization (one mip, up to six faces).
-    using Layouts = std::array<VkImageLayout, 6>;
+    // Layer-major subresources. Uploaded, immutable images stay shader-readable.
+    using Layouts = std::vector<VkImageLayout>;
     Layouts submittedLayouts{};
     virtual VkFormat format() = 0;
     virtual VkImageViewType viewType() = 0;

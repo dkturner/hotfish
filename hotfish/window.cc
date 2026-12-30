@@ -50,11 +50,15 @@ public:
     }
 
     hotfish::RenderPass* addRenderPass(hotfish::Image* target) override {
+        return addRenderPass(target, hotfish::MSAA_NONE);
+    }
+
+    hotfish::RenderPass* addRenderPass(hotfish::Image* target, hotfish::MultisampleLevel level) override {
         ensureValidState();
         auto* image = dynamic_cast<IVulkanImage*>(target);
         if (!image || !image->renderTarget || image->activeGroup()->device != device)
             throw std::invalid_argument("render pass requires an allocated target image from this device");
-        return own(std::unique_ptr<IRenderPass>(_newRenderPass(requireGraphics(), 0, image)));
+        return own(std::unique_ptr<IRenderPass>(_newRenderPass(requireGraphics(), level, image)));
     }
 
     hotfish::Buffer* allocateBuffer(size_t size, hotfish::BufferUsage usage) override {

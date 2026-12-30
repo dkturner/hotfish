@@ -66,8 +66,8 @@ void UploadManager::image(IVulkanImage& target, const ImageData& source) {
     auto& recording = group->batch ? *group->batch : single;
     auto& page = recording.reserve(target, size);
     auto* data = reinterpret_cast<uint8_t*>(page.mapped + page.used);
-    std::memcpy(data, image->pixels, size_t(image->width)*image->height*channels*layers);
-    for (size_t i = 1; i < regions.size(); ++i) {
+    std::memcpy(data, image->pixels, image->suppliedMips ? size : size_t(image->width)*image->height*channels*layers);
+    for (size_t i = 1; !image->suppliedMips && i < regions.size(); ++i) {
         const auto src = regions[i-1].imageExtent, dst = regions[i].imageExtent;
         for (size_t layer = 0; layer < layers; ++layer)
             hotfish::detail::downsample(data + regions[i-1].bufferOffset + layer*src.width*src.height*channels,
@@ -124,9 +124,10 @@ class VulkanImage : public IVulkanImage {
         mipLevelCount = desc->mipLevels ? desc->mipLevels : full;
         using enum hotfish::ImageFormat;
         if (!desc->width || !desc->height || !desc->arrayLayers || desc->depth != 1 || mipLevelCount > full ||
-            (mipLevelCount > 1 && desc->format != RGBA32 && desc->format != RGBA32_sRGB &&
+            (!desc->suppliedMips && mipLevelCount > 1 && desc->format != RGBA32 && desc->format != RGBA32_sRGB &&
              desc->format != BGRA32 && desc->format != BGRA32_sRGB && desc->format != R8 && desc->format != R8_sRGB))
             throw std::invalid_argument("invalid texture size or unsupported mipmap format");
+        if (target) submittedLayouts.resize(size_t(desc->arrayLayers) * mipLevelCount, VK_IMAGE_LAYOUT_UNDEFINED);
         imageInfo.mipLevels = mipLevelCount;
         imageInfo.arrayLayers = this->arrayLayerCount = desc->arrayLayers;
         imageInfo.format = this->vkFormat = static_cast<VkFormat>(desc->format);
@@ -153,7 +154,7 @@ class VulkanImage : public IVulkanImage {
             static_cast<int>(mipLevelCount),
             static_cast<int>(desc->arrayLayers),
             this->vkFormat,
-            data
+            data, desc->suppliedMips
         };
         allocMgr->uploads->image(*this, image);
     }

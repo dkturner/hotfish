@@ -187,7 +187,7 @@ BufferRegion FrameAnimation::acquireWriteBuffer(DrawContext* frame) {
 }
 
 void RenderResources::updateProjection(DrawContext& frame, std::array<float, 2> offset) {
-    const auto size = frame.renderTargetSize(*outputPass.renderPass);
+    const auto size = frame.renderTargetSize(destination ? *destination : *outputPass.renderPass);
     if (size.width > 0 && size.height > 0 && (size != lastTargetSize || offset != projectionOffset)) {
         const float aspect = float(size.width) / size.height;
         glm::mat4 projection;
@@ -351,20 +351,31 @@ void RenderResources::drawView(DrawContext& frame) {
 }
 
 void RenderResources::startDraw(DrawContext* dc) {
+    if (post) beginPost(dynamic_cast<IDrawContext&>(*dc));
+    else updateProjection(*dc, projectionOffset);
     if (shadowBase)
         beginShadows(dynamic_cast<IDrawContext&>(*dc));
-    updateProjection(*dc, projectionOffset);
-    dc->setUniform(baseDescriptorSet, uniformBinding, uniforms);
+    uniforms.inverseExtent = {1.f/lastTargetSize.width, 1.f/lastTargetSize.height};
+    uniforms.rotation = environmentSettings.rotation;
+    uniforms.intensity = environmentSettings.intensity;
+    dc->setUniform(baseDescriptorSet, uniformBinding, effects.temporalAA ? jitteredCamera() : uniforms);
     updateLights(*dc);
-    if (deferredLighting) {
+    if (sky || deferredLighting) {
         auto& context = dynamic_cast<IDrawContext&>(*dc);
         if (!context.subpassRecorded(*outputPass.subpass)) {
-            dc->pipeline(deferredLighting);
-            dc->descriptorSet(0, baseDescriptorSet);
-            dc->descriptorSet(1, gbufferInputs);
-            if (auto batch = shadowBatch.lock())
-                dc->descriptorSet(2, batch->matrices);
-            dc->drawVertices(3);
+            if (sky && environmentSettings.background) {
+                dc->pipeline(sky);
+                dc->descriptorSet(0, baseDescriptorSet);
+                dc->drawVertices(3);
+            }
+            if (deferredLighting) {
+                dc->pipeline(deferredLighting);
+                dc->descriptorSet(0, baseDescriptorSet);
+                dc->descriptorSet(1, gbufferInputs);
+                if (auto batch = shadowBatch.lock())
+                    dc->descriptorSet(2, batch->matrices);
+                dc->drawVertices(3);
+            }
         }
     }
     drawView(*dc);
@@ -683,7 +694,7 @@ void RenderResources::draw(DrawContext* dc, const DrawableImpl& drawable, const 
 
 void DrawableImpl::draw(DrawContext* dc, const float transform[16]) {
     rr->sync(*this);
-    if (items.empty())
+    if (items.empty() && !rr->sky)
         return;
     lastDraw = dc->timestamp();
     rr->startDraw(dc);
@@ -752,6 +763,23 @@ const ViewSettings& RenderGraph::viewSettings() const {
 ShadowMode RenderGraph::shadowMode() const {
     return pImpl->resources->shadowMode;
 }
+
+void checkEnvironment(EnvironmentSettings settings) {
+    if (!std::isfinite(settings.rotation) || !std::isfinite(settings.intensity) || settings.intensity < 0)
+        throw std::invalid_argument("expected finite rotation and nonnegative finite environment intensity");
+}
+
+EnvironmentSettings RenderGraph::environmentSettings() const { return pImpl->resources->environmentSettings; }
+
+void RenderGraph::setEnvironmentSettings(EnvironmentSettings settings) {
+    checkEnvironment(settings);
+    pImpl->resources->environmentSettings = settings;
+    resetHistory();
+}
+
+void RenderGraph::resetHistory() { pImpl->resources->resetHistory(); }
+
+int RenderGraph::sampleCount() const { return pImpl->resources->outputPass.renderPass->sampleCount(); }
 
 void RenderGraph::setViewSettings(const ViewSettings& settings) {
     _checkViewSettings(settings);

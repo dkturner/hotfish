@@ -19,6 +19,18 @@ def inspect_mesh(mesh: pyscene.Mesh, texture: pyscene.Texture) -> None:
     assert_type(texture.uses_srgb, bool)
 
 
+def configure_hdr(scene: pyscene.Scene, graph: pyscene.RenderGraph, group: direct.ResourceGroup,
+                  image: direct.Image) -> None:
+    assert_type(scene.environment, pyscene.Environment | None)
+    scene.environment = pyscene.Environment.from_rgb(1, 1, [2, 1, .5])
+    scene.environment_settings = pyscene.EnvironmentSettings(rotation=.4, background=False)
+    scene.post_processing = pyscene.PostProcessing(samples=4, temporal_aa=True, bloom=.2, lens_flare=.1)
+    assert_type(graph.sample_count, int)
+    graph.environment_settings = scene.environment_settings
+    assert_type(graph.reset_history(), None)
+    assert_type(group.add_render_pass(image, direct.MultisampleLevel.X4), direct.RenderPass)
+
+
 def read_profile(frame: direct.DrawContext) -> None:
     assert_type(frame.enable_profiling(), bool)
     profile = frame.submit().profile()

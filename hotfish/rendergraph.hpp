@@ -29,7 +29,11 @@ struct Uniforms {
     glm::mat4 proj;
     glm::mat4 viewInv;
     glm::mat4 projInv;
-    float time;
+    float time = 0;
+    float intensity = 0;
+    float rotation = 0;
+    float maxLod = 0;
+    glm::vec2 inverseExtent{};
 };
 
 /**
@@ -153,8 +157,7 @@ struct ViewPass {
     int samples = 1;
 };
 
-/// Throw std::invalid_argument unless the settings name a transform, with a finite exposure and a
-/// positive, finite gamma.
+void checkEnvironment(EnvironmentSettings settings);
 void _checkViewSettings(const ViewSettings& settings);
 
 struct ViewPushConstants {
@@ -300,6 +303,17 @@ struct RenderResources : std::enable_shared_from_this<RenderResources> {
     size_t shadowPassCount = 0;
     std::weak_ptr<ShadowBatch> shadowBatch;
     ViewPass view;
+    EnvironmentSettings environmentSettings;
+    std::array<Image*, 3> environment{};
+    Pipeline* sky = nullptr;
+    PostProcessing effects;
+    struct PostPass;
+    std::shared_ptr<PostPass> post;
+    RenderPass* destination = nullptr;
+    void buildPost();
+    void beginPost(IDrawContext& frame);
+    Uniforms jitteredCamera() const;
+    void resetHistory();
     std::vector<TechniqueConfig> techniques;
     std::unordered_map<const Technique*, uint32_t> techniqueSlots;  // nullptr is the default technique
     std::unordered_map<const Material*, std::pair<MaterialSlot, const Technique*>> materials;

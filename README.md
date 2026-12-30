@@ -54,6 +54,7 @@ PYTHONPATH=build/python python doc/tutorial/examples/teapot.py
 - [Canvas CSS reference][canvas-css] lists the available selectors, properties, and transitions.
 - The C++ API reference is generated from the public headers. With Doxygen installed and `HOTFISH_BUILD_DOC=ON`, run `cmake --build build --target hotfish-doc` and open `build/doc/html/index.html`. The Python bindings expose docstrings through `help()`.
 - [Learning to walk](https://github.com/dkturner/hotfish/blob/main/samples/learn_to_walk/README.md) is an experimental Python sample included in the tutorial ZIP. It visualizes a learned policy while training runs in the background.
+- [HDR studio](samples/hdr_environment.py) shows metals and dielectrics at five roughness levels with HDR lighting, MSAA, temporal AA, bloom and lens flare. Run `python samples/hdr_environment.py` or supply a Radiance `.hdr` file.
 - [Robot camera](samples/robot_camera.py) simulates a URDF arm and captures batched depth and link masks into a tensor. Run `python samples/robot_camera.py --follow` to steer the arm by waving at your webcam. Use `--preview` to display a new capture or `--view observations.npz` to open a saved one. Webcam modes use OpenCV.
 
 After changing a downloadable sample, run `python doc/package_examples.py` to refresh the ZIP files from the source.
@@ -389,7 +390,7 @@ A render graph draws every technique in one subpass. Each drawable keeps a list 
 
 ## Rendering to textures
 
-`ResourceGroup.allocate_image(width, height)` creates a fixed-size color texture for rendering and sampling. Pass it to `add_render_pass(target=image)`. For a cubemap, allocate a square image with `cubemap=True` and select a `CubeFace` on each `frame.render_pass(pass, face)` call. Image-backed passes use one sample and one mip level.
+`ResourceGroup.allocate_image(width, height)` creates a fixed-size color texture for rendering and sampling. Pass it to `add_render_pass(target=image)`. For a cubemap, allocate a square image with `cubemap=True` and select a `CubeFace` on each `frame.render_pass(pass, face)` call. Image-backed passes default to one sample. Use `add_render_pass(image, direct.MultisampleLevel.X4)` for 4× MSAA with automatic colour resolve. The target has one mip level.
 
 Record the producing passes before the consuming draws. Bind the image with `DescriptorSetBuilder.add_texture()` and use `sampler2D` or `samplerCube` in the consuming fragment shader. Direct inserts barriers and layout transitions, including when a later frame redraws the same image. Render each cubemap face before sampling its contents. Sampling the pass's own color target is rejected.
 

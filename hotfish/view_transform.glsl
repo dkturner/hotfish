@@ -10,6 +10,11 @@ layout(push_constant) uniform View {
     float exposure;      // scale for scene light: 2 to the power of the exposure in stops
     float inverseGamma;  // power for sRGB-encoded display values
     int samples;         // per pixel, for a multisampled pass
+#ifdef HOTFISH_OPTICS
+    float bloom;
+    float flare;
+    int temporal;
+#endif
 } view;
 
 const int standardTransform = 1;

@@ -395,6 +395,10 @@ void bindDirect(py::module_& root) {
         .def("add_render_pass", py::overload_cast<Image*>(&ResourceGroup::addRenderPass),
              HF_DOC(hotfish::ResourceGroup::addRenderPass, "(Image*)"), py::arg("target").none(false),
              Policy::reference_internal, py::keep_alive<0, 2>())
+        .def("add_render_pass", py::overload_cast<Image*, MultisampleLevel>(&ResourceGroup::addRenderPass),
+             HF_DOC(hotfish::ResourceGroup::addRenderPass, "(Image*,MultisampleLevel)"),
+             py::arg("target").none(false), py::arg("multisample_level"),
+             Policy::reference_internal, py::keep_alive<0, 2>())
         .def("allocate_image", &ResourceGroup::allocateImage, HF_DOC(hotfish::ResourceGroup::allocateImage),
              py::arg("width"), py::arg("height"), py::arg("format") = ImageFormat::RGBA32,
              py::arg("cubemap") = false, Policy::reference_internal, py::call_guard<py::gil_scoped_release>())

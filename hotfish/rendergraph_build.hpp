@@ -13,6 +13,7 @@
 struct SceneShaderOptions {
     bool gbuffer = false;
     std::optional<size_t> shadowBase;
+    bool environment = false;
 };
 hotfish::Shader _compileSceneShader(std::string_view source, const IVulkanDevice& device,
                                    size_t textureCount, hotfish::ShaderType stage, SceneShaderOptions = {});

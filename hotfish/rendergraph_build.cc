@@ -55,11 +55,12 @@ Shader _compileSceneShader(std::string_view source, const IVulkanDevice& device,
                           ShaderType stage, SceneShaderOptions options) {
     const bool descriptorFallback = !device.features.runtimeDescriptorArray ||
                                     !device.features.sampledImageArrayDynamicIndexing;
-    if (!descriptorFallback && !options.gbuffer && !options.shadowBase)
+    if (!descriptorFallback && !options.gbuffer && !options.shadowBase && !options.environment)
         return Shader::compile(source, stage);
 
     auto preamble = source.find('\n') + 1;
     std::string text(source.substr(0, preamble));
+    if (options.environment) text += "#define HOTFISH_ENVIRONMENT\n";
     if (options.gbuffer)
         text += "#define HOTFISH_GBUFFER\n";
     if (options.shadowBase) {
@@ -286,12 +287,31 @@ struct RenderGraphBuilder::impl {
     /// subpass after it, so that they composite over every solid draw, whatever order drawables draw in.
     void buildTechniques(RenderResources* g, Prepared& state, RenderPass* attachToPass, Subpass* targetSubpass,
                          Subpass* translucentSubpass) {
-        auto* pass = attachToPass ? attachToPass :
-            g->rg->addRenderPass(g->shadowMode == ShadowMode::deferred ? MSAA_NONE : MSAA_4X);
+        g->effects = build.scene->postProcessing;
+        g->environmentSettings = build.scene->environmentSettings;
+        checkEnvironment(g->environmentSettings);
+        const auto& effects = g->effects;
+        const bool optical = effects.bloom > 0 || effects.lensFlare > 0;
+        const bool deferred = g->shadowMode == ShadowMode::deferred;
+        const int samples = effects.samples ? effects.samples :
+            attachToPass ? attachToPass->sampleCount() : deferred ? 1 : 4;
+        const auto level = MultisampleLevel(std::countr_zero(unsigned(samples)));
+        const bool usePost = effects.temporalAA || optical ||
+            (attachToPass && effects.samples && samples != attachToPass->sampleCount());
+        auto* pass = attachToPass ? attachToPass : g->rg->addRenderPass(usePost ? MSAA_NONE : level);
+        if (usePost) {
+            auto* target = dynamic_cast<IRenderPass&>(*pass).targetImage();
+            if (targetSubpass || translucentSubpass || pass->subpassCount() || (target && target->layerCount() != 1))
+                throw std::invalid_argument("postprocessing requires a fresh window or 2D image pass");
+            g->destination = pass;
+            // The final extent is available when a window frame is acquired.
+            auto* placeholder = g->rg->allocateImage(1, 1, ImageFormat::RGBA_Float16);
+            pass = g->rg->addRenderPass(placeholder, level);
+        }
         g->outputPass.renderPass = pass;
         g->view.settings = build.scene->viewSettings;
         _checkViewSettings(g->view.settings);
-        if (build.techniqueOrder.empty())
+        if (build.techniqueOrder.empty() && !g->environment[0])
             return;
         if (g->shadowMode == ShadowMode::deferred)
             buildDeferredLighting(g, *pass);
@@ -306,7 +326,29 @@ struct RenderGraphBuilder::impl {
                 throw std::logic_error("blended materials draw in a subpass after the scene subpass: give the "
                                        "render graph the last subpass of its pass, or a translucent subpass too");
         }
-        if (g->view.settings.transform != ViewSettings::Transform::none)
+        if (g->environment[0]) {
+            auto pb = g->rg->addPipeline();
+            pb->vertexShader(Shader(canvas_composite_vert_spv_data, canvas_composite_vert_spv_size));
+            std::string source(reinterpret_cast<const char*>(shaders_preamble_frag_data), shaders_preamble_frag_size);
+            source += R"(
+void main() {
+    vec2 xy = 2.0*gl_FragCoord.xy*ubo.inverseExtent - 1.0;
+    vec4 p = ubo.projInv * vec4(xy, 1, 1);
+    vec3 ray = ubo.proj[3][3] == 0.0 ? p.xyz : vec3(0,0,-1);
+    vec3 d = environmentDirection(mat3(ubo.viewInv)*ray);
+    outColor = vec4(textureLod(prefiltered, d, 0.0).rgb * ubo.intensity, 1);
+})";
+            auto& device = dynamic_cast<IVulkanDevice&>(*g->rg->ownerDevice());
+            pb->fragmentShader(_compileSceneShader(source, device, g->images.size(), ShaderType::fragment,
+                                                   {.environment = true}));
+            pb->addDescriptorSet(g->baseDescriptorSet);
+            pb->depthTest(false);
+            pb->backfaceCull(false);
+            g->sky = pb->attach(g->outputPass.subpass);
+        }
+        if (usePost)
+            g->buildPost();
+        else if (g->view.settings.transform != ViewSettings::Transform::none)
             buildView(g, *pass);
         const auto& output = g->outputPass;
         if (output.gbuffer) output.gbuffer->profileLabel = "gbuffer";
@@ -314,7 +356,7 @@ struct RenderGraphBuilder::impl {
             output.subpass->profileLabel = output.gbuffer ? "deferred lighting" : "forward";
         if (output.translucent && output.translucent->profileLabel.empty())
             output.translucent->profileLabel = "transparency";
-        if (output.view) output.view->profileLabel = "view transform";
+        if (output.view) output.view->profileLabel = usePost ? "postprocessing" : "view transform";
         if (state.pipelines.empty())
             prepareTechniques(g, state);
         for (size_t i = 0; i < state.pipelines.size(); ++i) {
@@ -355,7 +397,7 @@ struct RenderGraphBuilder::impl {
         pb->vertexShader(Shader(canvas_composite_vert_spv_data, canvas_composite_vert_spv_size));
         auto& device = dynamic_cast<IVulkanDevice&>(*g->rg->ownerDevice());
         pb->fragmentShader(_compileSceneShader(glsl, device, g->images.size(), ShaderType::fragment,
-                                               {.shadowBase = g->shadowBase}));
+                                               {.shadowBase = g->shadowBase, .environment = bool(g->environment[0])}));
         pb->addDescriptorSet(g->baseDescriptorSet);
         pb->addDescriptorSet(g->gbufferInputs);
         if (g->shadowBase)
@@ -405,7 +447,7 @@ struct RenderGraphBuilder::impl {
                              : std::nullopt;
         const bool deferred = g->shadowMode == ShadowMode::deferred && _supportsDeferredLighting(teq);
         auto fragment = device ? _fallbackSceneShader(teq, *device, g->images.size(), ShaderType::fragment,
-                                                       {.gbuffer = deferred, .shadowBase = g->shadowBase})
+                                                       {.gbuffer = deferred, .shadowBase = g->shadowBase, .environment = bool(g->environment[0])})
                                : std::nullopt;
         pb->vertexShader(vertex ? *vertex : teq.shader(ShaderType::vertex));
         pb->fragmentShader(fragment ? *fragment : teq.shader(ShaderType::fragment));
@@ -522,6 +564,8 @@ struct RenderGraphBuilder::impl {
         g->lightsBinding = dsb->addPerFrameData(g->lights.size() * sizeof(LightData),
                                                BufferUsageFlag::Storage | BufferUsageFlag::Shared);
         dsb->addTextureArray(g->images);
+        if (g->environment[0])
+            for (auto* map : g->environment) dsb->addTexture(map);
         g->baseDescriptorSet = dsb->create();
     }
 
@@ -625,6 +669,10 @@ struct RenderGraphBuilder::impl {
                 g->images.push_back(g->rg->loadImage(info, decoded.pixels));
             }
         }
+        if (build.scene->environment) {
+            g->environment = build.scene->environment->upload(*g->rg);
+            g->uniforms.maxLod = float(g->environment[1]->mipLevels() - 1);
+        }
         g->lights = build.lights;
         if (mode != ShadowMode::none)
             buildShadowMaps(g);
@@ -645,8 +693,13 @@ struct RenderGraphBuilder::impl {
                          prepared->revision != revision->value || prepared->mode != mode))
             throw std::logic_error("prepared graph requires the same resource group, scene revision and shadow mode");
         auto* device = dynamic_cast<IVulkanDevice*>(parentResourceGroup->ownerDevice());
+        const auto& effects = build.scene->postProcessing;
+        auto intensity = [](float x) { return std::isfinite(x) && x >= 0; };
+        if ((effects.samples && (!std::has_single_bit(unsigned(effects.samples)) || effects.samples > 64)) ||
+            effects.samples < 0 || !intensity(effects.bloom) || !intensity(effects.lensFlare) || !intensity(effects.threshold))
+            throw std::invalid_argument("expected 0 or power-of-two samples up to 64 and finite, nonnegative effect settings");
         if (mode == ShadowMode::deferred || (mode == ShadowMode::automatic && build.lights.size() >= 10)) {
-            const bool compatible = device && !targetSubpass &&
+            const bool compatible = device && !targetSubpass && effects.samples <= 1 &&
                 (!renderPass || (renderPass->sampleCount() == 1 && renderPass->subpassCount() == 0)) &&
                 supportsGbuffer(*device);
             if (mode == ShadowMode::deferred && !compatible)

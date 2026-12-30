@@ -196,6 +196,7 @@ struct ImageDescriptor {
     uint32_t arrayLayers;   ///< @brief Number of array layers
     uint32_t mipLevels;     ///< Number of levels generated from the base image. Zero requests the full chain for byte textures.
     bool cubemap;           ///< @brief `true` if the image is a cubemap
+    bool suppliedMips = false; ///< Supply all levels, largest first, with consecutive layers and 4-byte level alignment.
 };
 
 class RenderPass;
@@ -1030,6 +1031,11 @@ class ResourceGroup {
     /// Create a single-sample render pass that stores color in an allocated image.
     virtual RenderPass* addRenderPass(Image* target) {
         throw std::logic_error("image render targets are unavailable on this resource group");
+    }
+    /// Render with MSAA and resolve into a single-sample target image.
+    virtual RenderPass* addRenderPass(Image* target, MultisampleLevel level) {
+        if (level == MSAA_NONE) return addRenderPass(target);
+        throw std::logic_error("multisampled image targets are unavailable on this resource group");
     }
     /// Allocate a GPU buffer of the given byte size.
     virtual Buffer* allocateBuffer(size_t size, BufferUsage usage = BufferUsage::Default) = 0;

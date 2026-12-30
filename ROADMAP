@@ -166,11 +166,18 @@ validation results and hardware, and identify paths still awaiting tests.
   vertex colours, cutouts and reflected transforms in forward and deferred
   passes. They passed Vulkan validation on Linux with Mesa llvmpipe and
   an RTX 4090. Windows and macOS verification remains open.
-- [ ] **HDR environments.** Track image accesses and layouts by mip and
+- [x] **HDR environments.** Track image accesses and layouts by mip and
   layer as needed. Cache diffuse irradiance, GGX-prefiltered cubemaps and
   the BRDF lookup. Vary rotation, intensity and background visibility on
   a metal and dielectric roughness sweep with fixed exposure. Preserve
-  fallback lighting when no environment is set.
+  fallback lighting when no environment is set. The [HDR studio](samples/hdr_environment.py)
+  compares forward and deferred rendering in linear colour.
+- [x] **Antialiasing and optics.** Resolve offscreen colour MSAA, accumulate
+  jittered samples with camera reprojection and depth rejection, and apply
+  bloom and screen-space lens flare before the view transform. The
+  [pixel tests](tests/postprocessing.py) and HDR studio passed Vulkan validation
+  on Linux with Mesa llvmpipe and an RTX 4090. Windows and macOS remain open.
+  Camera reprojection does not include independent object motion.
 - [ ] **Shadows.** Add configurable sampled depth maps, bias and filtering,
   masked casters and conservative bounds shared with culling. Move skinned
   and tensor-driven cloth outside its rest bounds without CPU readback.
@@ -187,14 +194,14 @@ validation results and hardware, and identify paths still awaiting tests.
   as the camera moves. Evaluate screen-space occlusion separately and
   apply it only to indirect diffuse lighting.
 - [ ] **Image operations.** Extend dependency tracking to storage images.
-  Add motion vectors and offscreen MSAA with per-output resolve rules.
+  Add per-object motion vectors for temporal AA and define multisample
+  resolve rules for depth, normals and integer IDs.
 - [ ] **Additional material models.** Evaluate sheen and anisotropy on
   fabric, then clearcoat and transmission on reference materials.
 
 Prototype differentiable rasterisation separately after sensor outputs.
 Compare vertex and camera gradients to finite differences away from
-visibility changes and document silhouette behaviour. Defer temporal
-and cinematic effects until core performance is measured.
+visibility changes and document silhouette behaviour.
 
 ## Checks for every release
 

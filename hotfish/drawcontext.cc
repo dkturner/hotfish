@@ -193,6 +193,8 @@ public:
         };
         submission = _submitFrame(*device, submitInfo, std::move(queries));
         tracker.publish();
+        for (auto& commit : submittedCallbacks) commit();
+        submittedCallbacks.clear();
         for (const auto& [image, layouts] : imageStates)
             image->submittedLayouts = layouts;
         imageAcquired = false;
@@ -273,6 +275,7 @@ public:
         if (!source || !source->renderTarget || source->viewType() != VK_IMAGE_VIEW_TYPE_2D ||
             source->format() != VK_FORMAT_R32G32B32A32_SFLOAT)
             throw std::invalid_argument("render-to-tensor requires a 2D RGBA_FLOAT32 render target");
+        finishEffects();
         if (!std::ranges::any_of(recordedPasses, [source](const auto& pass) { return pass.target == source; }))
             throw std::invalid_argument("render the source image in this frame before copying it to a tensor");
 
@@ -337,6 +340,8 @@ public:
         const auto index = target ? slotIndex * target->layerCount() + layer : imageIndex;
         if (this->currentPass == pass && framebufferIndex() == index)
             return;
+        finishEffects();
+        if (currentPass == pass && framebufferIndex() == index) return;
         pass->ensureFinalized(swapchain());
         auto framebuffer = pass->vkFramebuffer(swapchain(), index);
         const VkExtent2D passExtent = target ? VkExtent2D{static_cast<uint32_t>(target->width()),
@@ -363,6 +368,15 @@ public:
         if (currentPass != subpass.renderPass())
             renderPass(subpass.renderPass());
         graphicsBindings.at(subpass.index()).deferredDraws.push_back({priority, std::move(draw)});
+    }
+
+    void afterPass(std::function<void(hotfish::DrawContext&)> finish) override {
+        if (!currentPass || passFinish) throw std::logic_error("expected one final composite per scene pass");
+        passFinish = std::move(finish);
+    }
+
+    void onSubmitted(std::function<void()> commit) override {
+        submittedCallbacks.push_back(std::move(commit));
     }
 
     void beforePass(std::function<void(hotfish::DrawContext&)> prepare) override {
@@ -624,6 +638,8 @@ private:
     std::vector<RecordedPass> recordedPasses;
     std::vector<std::variant<size_t, RecordedCompute, RecordedComputeBatch, RecordedCopy>> commands;
     std::map<IVulkanImage*, IVulkanImage::Layouts> imageStates;
+    std::function<void(hotfish::DrawContext&)> passFinish;
+    std::vector<std::function<void()>> submittedCallbacks;
     std::vector<GraphicsBindings> graphicsBindings;
     std::vector<std::function<void(hotfish::DrawContext&)>> passPreparations;
     size_t secondaryUsed = 0;
@@ -672,7 +688,15 @@ private:
             draw.draw(*this);
     }
 
+    void finishEffects() {
+        if (auto finish = std::exchange(passFinish, {})) {
+            endActivePass();
+            finish(*this);
+        }
+    }
+
     void endActivePass() {
+        finishEffects();
         if (currentPass) {
             for (auto& bindings : graphicsBindings)
                 flushDeferredDraws(bindings);
@@ -708,7 +732,7 @@ private:
                 return {VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
                         VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT};
             case VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL:
-                return {VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT};
+                return {VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT};
             case VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL:
                 return {VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT};
             default:
@@ -716,9 +740,9 @@ private:
         }
     }
 
-    void transitionImage(IVulkanImage& image, uint32_t layer, VkImageLayout next) {
+    void transitionImage(IVulkanImage& image, uint32_t layer, VkImageLayout next, uint32_t mip = 0) {
         auto& layouts = imageStates.try_emplace(&image, image.submittedLayouts).first->second;
-        auto& prior = layouts[layer];
+        auto& prior = layouts[layer * image.levelCount() + mip];
         if (prior == next && next != VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL)
             return;
         const auto source = imageAccess(prior);
@@ -729,7 +753,7 @@ private:
             .oldLayout = prior, .newLayout = next,
             .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
             .image = image.vkImage,
-            .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, layer, 1},
+            .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, mip, 1, layer, 1},
         };
         vkCmdPipelineBarrier(renderCmdBuf, source.stage, destination.stage,
             0, 0, nullptr, 0, nullptr, 1, &barrier);
@@ -741,7 +765,8 @@ private:
         tracker.record(renderCmdBuf, pass.reads);
         for (auto* image : pass.sampledImages)
             for (uint32_t layer = 0; layer < image->layerCount(); ++layer)
-                transitionImage(*image, layer, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+                for (uint32_t mip = 0; mip < image->levelCount(); ++mip)
+                    transitionImage(*image, layer, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, mip);
         if (pass.target)
             transitionImage(*pass.target, pass.layer, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
         const auto& clear = pass.pass->attachmentClearValues();
@@ -824,6 +849,8 @@ private:
         imageStates.clear();
         graphicsBindings.clear();
         passPreparations.clear();
+        passFinish = {};
+        submittedCallbacks.clear();
         auto finishedGroups = std::move(groups);
         renderSwapchain.reset();
         if (completedGeneration)

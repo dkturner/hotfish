@@ -245,8 +245,8 @@ base colour texture. The same image can supply colour and linear data.
 * ``occlusionTexture`` uses linear red. ``occlusionStrength`` blends from
   full visibility at 0 to the sampled value at 1. Like the ``occlusion``
   input to `ShaderGraph.pbr()`, this affects indirect diffuse lighting
-  only. Currently that contribution comes from the built-in sky in scenes
-  without explicit lights.
+  only. This includes diffuse light from the environment or the built-in
+  sky when using fallback lighting.
 * ``emissiveTexture`` supplies sRGB colour. The renderer multiplies the
   decoded colour by ``emissiveFactor``, which defaults to black.
 
@@ -282,9 +282,10 @@ to match it.
 
 `Scene.add_light()` creates a directional, point, spot, or area light. Pass
 the light as a scene root or place it under a node included in the render
-graph. Every collected light illuminates the graph's PBR surfaces. A graph with
-no light nodes uses a built-in sun and sky light. A graph with light nodes is lit
-by them alone, so PBR surfaces that no light reaches are black.
+graph. Every collected light illuminates the graph's PBR surfaces.
+An HDR environment contributes indirect light alongside these lights.
+When both the environment and scene lights are absent, a built-in sun
+and sky light illuminate the scene.
 
 .. code-block:: python
 
@@ -351,6 +352,87 @@ frames. Rebuild the graph to allocate a map for a new shadow-casting light.
    scene.shadow_mode = pyscene.ShadowMode.AUTO
    sun = scene.add_light("Sun", direction=(1, -1, -2), casts_shadows=True)
 
+HDR environments
+----------------
+
+Run ``python samples/hdr_environment.py`` for a studio with roughness
+increasing from left to right. The top row is metallic and the lower row
+is dielectric. Supply an equirectangular Radiance ``.hdr`` file as the
+first argument to change the lighting.
+
+.. image:: hdr-studio.png
+   :alt: Five gold and five blue spheres reflecting warm and cool studio lights at increasing roughness.
+
+.. code-block:: python
+
+   from pathlib import Path
+   from hotfish import pyscene
+
+   scene.environment = pyscene.Environment(Path("studio.hdr"), resolution=128)
+   scene.environment_settings = pyscene.EnvironmentSettings(intensity=1.2)
+   scene.view_settings = pyscene.ViewSettings(pyscene.ViewTransform.AGX)
+   graph, model = scene.create_drawables(window, [root])
+
+   # Rotate the illumination by a quarter turn and hide the sky.
+   graph.environment_settings = pyscene.EnvironmentSettings(
+       rotation=1.5707963, intensity=1.2, background=False)
+
+For procedural skies, ``Environment.from_rgb(width, height, rgb)`` accepts
+a flat sequence of interleaved linear RGB floats. Values can exceed 1.
+The top row points towards +Z and the centre faces +X. Rotation is in
+radians about +Z. Intensity scales the sky, diffuse irradiance and
+reflections. Hiding the sky preserves lighting.
+
+The CPU filters the panorama when you construct the environment. The
+resolution is the edge length of the sharpest cubemap face, a power of
+two from 8 to 512. Reuse the environment across scenes to share the
+baked diffuse and GGX cubemaps. Each graph uploads the maps and a
+precomputed BRDF lookup. Assign a new environment or ``None`` on the
+scene before building a new graph. Changing the graph's controls takes
+effect on the next draw without rebaking.
+
+Antialiasing and optical effects
+--------------------------------
+
+Set ``scene.post_processing`` before building the graph. These options
+apply to a window or a fresh 2D render pass. To change them, rebuild
+the graph. All effects are optional.
+
+.. code-block:: python
+
+   scene.post_processing = pyscene.PostProcessing(
+       samples=4, temporal_aa=True, bloom=0.14, lens_flare=0.045,
+       threshold=1.0)
+   graph, model = scene.create_drawables(window, [root])
+   print(graph.sample_count)
+
+* ``samples=0`` inherits the pass setting. The default forward window
+  pass requests four samples. Use 1 to disable MSAA or a power of two
+  up to 64. Hotfish selects a supported count at or below the request.
+  Deferred lighting requires one sample and can use temporal AA.
+* ``temporal_aa`` jitters the projection on a 16-frame cycle. Hotfish
+  reprojects previous colour using the camera and depth, rejects depth
+  mismatches and clips colour to the current neighbourhood. The resolve
+  outputs opaque alpha. Independent object motion has no velocity
+  vectors yet, so fast-moving objects can leave trails. Call
+  ``graph.reset_history()`` after a cut, teleport or other sudden change.
+  Resizing and changing environment settings reset history automatically.
+* ``threshold`` selects the linear luminance above which highlights
+  contribute to both optical effects. ``bloom`` scales their blurred glow.
+  ``lens_flare`` scales screen-space ghosts and a halo around the optical
+  centre. Each strength defaults to zero.
+
+With temporal AA or optical effects enabled, Hotfish resolves MSAA in
+linear HDR, accumulates temporal samples, adds the glow and flare, then
+applies the view transform. Canvas overlays are composited last. With
+the default ``ViewTransform.NONE``, float targets keep HDR values. Use
+``AGX`` or ``KHRONOS_PBR_NEUTRAL`` to compress highlights for display.
+
+The C++ equivalents are ``Scene::environment``, ``Scene::environmentSettings``,
+``Scene::postProcessing`` and ``RenderGraph::resetHistory()``. Run
+``python samples/hdr_environment.py --check --validation`` for a headless
+forward and deferred comparison before tone mapping.
+
 View transforms
 ---------------
 
@@ -378,8 +460,8 @@ place: assign a new one, or a copy from `replace()`.
 
 With a transform, the graph draws its scene into a 16-bit float attachment,
 so translucent surfaces blend light brighter than 1. A view subpass after the
-scene subpasses then maps it to the target, transforming each sample of a
-multisampled pass before averaging. A graph created with a `Subpass` needs it
+scene subpasses then maps it to the target. Without a separate
+postprocessing pass it transforms each MSAA sample before averaging. A graph created with a `Subpass` needs it
 to end its pass, as for translucent surfaces. Because the transform decides
 whether the graph has a view subpass, a graph cannot change between `NONE` and
 another transform. Everything the graph draws passes through the transform,

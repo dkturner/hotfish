@@ -56,7 +56,35 @@ layout(set = 0, binding = 0) uniform UniformBufferObject {
     mat4 viewInv;
     mat4 projInv;
     float time;
+    float intensity;
+    float rotation;
+    float maxLod;
+    vec2 inverseExtent;
 } ubo;
+
+#ifdef HOTFISH_ENVIRONMENT
+layout(set = 0, binding = 3) uniform samplerCube irradiance;
+layout(set = 0, binding = 4) uniform samplerCube prefiltered;
+layout(set = 0, binding = 5) uniform sampler2D brdfLookup;
+
+vec3 environmentDirection(vec3 d) {
+    float s = sin(ubo.rotation), c = cos(ubo.rotation);
+    return vec3(c*d.x+s*d.y, c*d.y-s*d.x, d.z);
+}
+
+vec3 imageLighting(vec3 N, vec3 V, vec3 base, float metal, float rough, float ior, float visibility) {
+    float nv = clamp(dot(N,V), 0.0, 1.0);
+    float f = (ior-1.0)/(ior+1.0);
+    vec3 f0 = mix(vec3(f*f), base, metal);
+    vec3 kd = (1.0-f0) * (1.0-metal);
+    vec3 diffuse = textureLod(irradiance, environmentDirection(N), 0.0).rgb * base * kd * visibility;
+    vec3 R = environmentDirection(reflect(-V,N));
+    vec3 spec = textureLod(prefiltered, R, rough*ubo.maxLod).rgb;
+    vec2 halfTexel = 0.5 / vec2(textureSize(brdfLookup, 0));
+    vec2 brdf = textureLod(brdfLookup, clamp(vec2(nv,rough), halfTexel, 1.0-halfTexel), 0.0).rg;
+    return ubo.intensity * (diffuse + spec * (f0*brdf.x+brdf.y));
+}
+#endif
 
 layout(std430, set = 0, binding = 1) readonly buffer LightBuffer {
     Light lights[];
@@ -511,16 +539,17 @@ vec4 pbr(vec3 P, vec3 N, vec3 V, vec3 baseColor, float metalness, float roughnes
     N = normalize(N);
 
     vec3 C = vec3(0.0);
+#ifdef HOTFISH_ENVIRONMENT
+    C += imageLighting(N, V, baseColor, metalness, roughness, ior, occlusion);
+#else
     if (lights.length() == 0) {
-        // A scene without lights gets a built-in sun and sky. A scene with lights gets only its own.
         Light L = makeDefaultLight();
         C += pbrLightBRDF(L, P, N, V, baseColor, metalness, roughness, ior);
         C += occlusion * diffuseFallback(N.z);
-    } else {
-        for (int i = 0; i < lights.length(); ++i) {
-            C += pbrLightBRDF(lights[i], P, N, V, baseColor, metalness, roughness, ior);
-        }
     }
+#endif
+    for (int i = 0; i < lights.length(); ++i)
+        C += pbrLightBRDF(lights[i], P, N, V, baseColor, metalness, roughness, ior);
 
     C += emission;
     // Light brighter than 1 survives in a float target, for a view transform to map.

@@ -177,6 +177,28 @@ void bindScene(py::module_& root) {
         .value("DEFERRED", ShadowMode::deferred)
         .value("NONE", ShadowMode::none);
     borrowed_class<Light, SceneNode> light(module, "Light", HF_DOC(hotfish::scene::Light));
+    py::class_<Environment, std::shared_ptr<Environment>>(module, "Environment", HF_DOC(hotfish::scene::Environment))
+        .def(py::init<const std::filesystem::path&, unsigned>(), py::arg("path"), py::arg("resolution") = 128,
+             py::call_guard<py::gil_scoped_release>(), "Bake an equirectangular Radiance HDR file.")
+        .def_static("from_rgb", [](unsigned w, unsigned h, const std::vector<float>& pixels, unsigned size) {
+            py::gil_scoped_release release;
+            return std::make_shared<Environment>(w, h, pixels, size);
+        }, py::arg("width"), py::arg("height"), py::arg("rgb"), py::arg("resolution") = 128,
+           "Bake a flat sequence of linear RGB values, top row at +Z and centre facing +X.");
+    py::class_<EnvironmentSettings>(module, "EnvironmentSettings", HF_DOC(hotfish::scene::EnvironmentSettings))
+        .def(py::init<float, float, bool>(), py::arg("intensity") = 1.f, py::arg("rotation") = 0.f,
+             py::arg("background") = true)
+        .def_readonly("intensity", &EnvironmentSettings::intensity, HF_DOC(hotfish::scene::EnvironmentSettings::intensity))
+        .def_readonly("rotation", &EnvironmentSettings::rotation, HF_DOC(hotfish::scene::EnvironmentSettings::rotation))
+        .def_readonly("background", &EnvironmentSettings::background, HF_DOC(hotfish::scene::EnvironmentSettings::background));
+    py::class_<PostProcessing>(module, "PostProcessing", HF_DOC(hotfish::scene::PostProcessing))
+        .def(py::init<int, bool, float, float, float>(), py::kw_only(), py::arg("samples") = 0,
+             py::arg("temporal_aa") = false, py::arg("bloom") = 0.f, py::arg("lens_flare") = 0.f, py::arg("threshold") = 1.f)
+        .def_readonly("samples", &PostProcessing::samples, HF_DOC(hotfish::scene::PostProcessing::samples))
+        .def_readonly("temporal_aa", &PostProcessing::temporalAA, HF_DOC(hotfish::scene::PostProcessing::temporalAA))
+        .def_readonly("bloom", &PostProcessing::bloom, HF_DOC(hotfish::scene::PostProcessing::bloom))
+        .def_readonly("lens_flare", &PostProcessing::lensFlare, HF_DOC(hotfish::scene::PostProcessing::lensFlare))
+        .def_readonly("threshold", &PostProcessing::threshold, HF_DOC(hotfish::scene::PostProcessing::threshold));
     py::enum_<ViewSettings::Transform>(module, "ViewTransform", HF_DOC(hotfish::scene::ViewSettings::Transform))
         .value("NONE", ViewSettings::Transform::none, HF_DOC(hotfish::scene::ViewSettings::Transform::none))
         .value("STANDARD", ViewSettings::Transform::standard,
@@ -295,6 +317,14 @@ void bindScene(py::module_& root) {
     scene
         .def(py::init<>())
         .def_readwrite("shadow_mode", &Scene::shadowMode, HF_DOC(hotfish::scene::Scene::shadowMode))
+        .def_property("environment", [](const Scene& scene) -> std::optional<std::shared_ptr<Environment>> {
+            if (scene.environment) return scene.environment;
+            return std::nullopt;
+        }, [](Scene& scene, std::optional<std::shared_ptr<Environment>> env) {
+            scene.environment = env.value_or(nullptr);
+        }, HF_DOC(hotfish::scene::Scene::environment))
+        .def_readwrite("environment_settings", &Scene::environmentSettings, HF_DOC(hotfish::scene::Scene::environmentSettings))
+        .def_readwrite("post_processing", &Scene::postProcessing, HF_DOC(hotfish::scene::Scene::postProcessing))
         .def_property("view_settings", [](const Scene& scene) { return scene.viewSettings; },
                       [](Scene& scene, const ViewSettings& settings) { scene.viewSettings = settings; },
                       HF_DOC(hotfish::scene::Scene::viewSettings))
@@ -783,6 +813,10 @@ This example creates a blue plastic material.
             return graph.elapsedSeconds(&frame.get());
         }, HF_DOC(hotfish::scene::RenderGraph::elapsedSeconds), py::arg("frame"))
         .def_property_readonly("shadow_mode", &RenderGraph::shadowMode, HF_DOC(hotfish::scene::RenderGraph::shadowMode))
+        .def_property("environment_settings", &RenderGraph::environmentSettings, &RenderGraph::setEnvironmentSettings,
+                      HF_DOC(hotfish::scene::RenderGraph::setEnvironmentSettings))
+        .def_property_readonly("sample_count", &RenderGraph::sampleCount, HF_DOC(hotfish::scene::RenderGraph::sampleCount))
+        .def("reset_history", &RenderGraph::resetHistory, HF_DOC(hotfish::scene::RenderGraph::resetHistory))
         .def_property("view_settings", [](const RenderGraph& graph) { return graph.viewSettings(); },
                       &RenderGraph::setViewSettings, HF_DOC(hotfish::scene::RenderGraph::viewSettings));
     drawable.def("draw", [](Drawable& drawable, PythonDrawContext& frame, const std::optional<Matrix>& transform) {

@@ -15,6 +15,7 @@
 #include <limits>
 #include <memory>
 #include <numbers>
+#include <span>
 #include <optional>
 #include <type_traits>
 #include <typeindex>
@@ -391,6 +392,36 @@ public:
     virtual void record(DrawContext& frame, const tensor::TensorView& pose);
 };
 
+/// A reusable linear HDR panorama, baked once into diffuse and GGX-filtered cubemaps.
+class Environment {
+public:
+    /// Decode a Radiance HDR equirectangular file. Face size must be a power of two in [8, 512].
+    HOTFISH_PUBLIC explicit Environment(const std::filesystem::path& path, unsigned resolution = 128);
+    /// Bake interleaved linear RGB, top row at +Z, image centre facing +X.
+    HOTFISH_PUBLIC Environment(unsigned width, unsigned height, std::span<const float> rgb, unsigned resolution = 128);
+    /// Upload diffuse, prefiltered specular and split-sum BRDF textures to a resource group.
+    HOTFISH_PUBLIC std::array<Image*, 3> upload(ResourceGroup& group) const;
+private:
+    struct Data;
+    std::shared_ptr<const Data> data;
+};
+
+/// Controls shared by the environment lighting and visible sky.
+struct EnvironmentSettings {
+    float intensity = 1;     ///< Nonnegative linear radiance multiplier.
+    float rotation = 0;      ///< Rotation about +Z, in radians.
+    bool background = true;  ///< Draw the environment behind the scene.
+};
+
+/// Graph construction options. Effects run in scene-linear space before the view transform.
+struct PostProcessing {
+    int samples = 0;         ///< MSAA samples, 0 inherits the pass default, 1 disables MSAA.
+    bool temporalAA = false; ///< Accumulate jittered samples over successive frames.
+    float bloom = 0;         ///< Strength of the glow around highlights.
+    float lensFlare = 0;     ///< Strength of screen-space lens ghosts and halo.
+    float threshold = 1;     ///< Linear luminance threshold for both optical effects.
+};
+
 /// How a render graph turns the light it draws into display colors, as Blender's color management does.
 ///
 /// With a view transform, the graph draws its scene into a 16-bit float attachment, so light can be
@@ -651,6 +682,14 @@ public:
     /// has no view subpass, and one created with a view transform keeps it, so neither can change
     /// between ViewSettings::Transform::none and another transform.
     HOTFISH_PUBLIC void setViewSettings(const ViewSettings& settings);
+    /// Current environment controls.
+    HOTFISH_PUBLIC EnvironmentSettings environmentSettings() const;
+    /// Change the environment without rebaking its maps.
+    HOTFISH_PUBLIC void setEnvironmentSettings(EnvironmentSettings settings);
+    /// Forget accumulated temporal samples after a cut or discontinuous scene change.
+    HOTFISH_PUBLIC void resetHistory();
+    /// Actual number of scene samples per pixel, after device limits.
+    HOTFISH_PUBLIC int sampleCount() const;
 
 private:
     friend class RenderGraphBuilder;
@@ -1104,6 +1143,12 @@ public:
     /// The view settings that render graphs created from the scene start with. loadBlender sets them
     /// from the file's color management.
     ViewSettings viewSettings;
+    /// Image-based lighting source. An empty pointer retains the built-in fallback lighting.
+    std::shared_ptr<Environment> environment;
+    /// Initial lighting and sky controls.
+    EnvironmentSettings environmentSettings;
+    /// Multisampling and postprocessing options for new graphs.
+    PostProcessing postProcessing;
     /// Lighting strategy for render graphs created from this scene.
     ShadowMode shadowMode = ShadowMode::automatic;
     /// @brief Scene root nodes (collection of scene graphs).

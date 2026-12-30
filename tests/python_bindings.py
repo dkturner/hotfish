@@ -6682,8 +6682,12 @@ def render():
             ui.draw(frame)
     window.wait_idle()
 
+    # The final composite must precede Canvas, even when the scene pass also
+    # has a shadow preparation and the temporal resolve reads deferred depth.
     scene = pyscene.Scene()
     scene.view_settings = pyscene.ViewSettings(pyscene.ViewTransform.AGX)
+    scene.environment = pyscene.Environment.from_rgb(2, 1, [2, 1, .5]*2, resolution=8)
+    scene.post_processing = pyscene.PostProcessing(temporal_aa=True, bloom=.12, lens_flare=.05)
     shader = pyscene.ShaderGraph()
     shader.fragment(shader.pbr((.6, .3, .2)))
     mesh = scene.add_triangle_mesh([(-2, -2, 0), (2, -2, 0), (0, 2, 0)], [(0, 1, 2)],

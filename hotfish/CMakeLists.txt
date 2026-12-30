@@ -69,6 +69,8 @@ set(hotfish_SOURCES
     planar_physics.cc
     articulated.cc
     rendergraph.cc
+    environment.cc
+    postprocessing.cc
     rendergraph_build.cc
     scene_animation.cc
     rigging.cc
@@ -85,6 +87,9 @@ set(hotfish_SOURCES
     canvas_composite_msaa.frag
     view.frag
     view_msaa.frag
+    temporal.frag
+    highlights.frag
+    post.frag
     shadow.vert
     shadow.frag
     interpass.vert
@@ -116,7 +121,7 @@ foreach(SHADER IN LISTS SHADERS)
            OR FILENAME STREQUAL "physics_surface_sdf.comp")
             list(APPEND shader_dependencies "${CMAKE_CURRENT_SOURCE_DIR}/sdf_sampling.glsl")
         endif()
-        if(FILENAME STREQUAL "view.frag" OR FILENAME STREQUAL "view_msaa.frag")
+        if(FILENAME STREQUAL "post.frag" OR FILENAME STREQUAL "view.frag" OR FILENAME STREQUAL "view_msaa.frag")
             list(APPEND shader_dependencies "${CMAKE_CURRENT_SOURCE_DIR}/view_transform.glsl" "${CMAKE_CURRENT_SOURCE_DIR}/hsv.glsl")
         endif()
         add_custom_command(OUTPUT ${PROJECT_BINARY_DIR}/hotfish/${FILENAME}.spv

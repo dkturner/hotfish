@@ -120,6 +120,13 @@ the result. For offscreen rendering, pass an image from `allocate_image()` to
 pass this render pass to `create_drawables()` as `render_pass`. The
 `Canvas lesson`_ walks through a pass with three stages.
 
+For offscreen MSAA, use
+``group.add_render_pass(image, direct.MultisampleLevel.X4)``. The pass
+resolves colour into the single-sample image so subsequent shaders and
+tensor copies can read it normally. Check ``render_pass.sample_count()``
+for the actual count, which depends on device and format support.
+The C++ equivalent is ``group.addRenderPass(image, hotfish::MSAA_4X)``.
+
 .. _Canvas lesson: ../tutorial/#canvas
 
 Profiling a frame
