@@ -179,6 +179,41 @@ def custom_passes(device):
         raise AssertionError("invalid postprocessing attachments")
 
 
+def check_flare_edges(device):
+    # Uniform highlights isolate the edge of the reflected image from scene detail.
+    group = device.add_resource_group()
+    color = group.allocate_image(SIZE, SIZE, direct.ImageFormat.RGBA_FLOAT16)
+    source = group.add_render_pass(color)
+    source.add_subpass().clear_color((4, 4, 4, 1))
+    output = group.allocate_image(SIZE, SIZE, direct.ImageFormat.RGBA_FLOAT32)
+    pixels = tensor.Tensor(group, (SIZE, SIZE, 4), host_visible=True)
+    post = pyscene.PostProcessor(group, group.add_render_pass(output).add_subpass(), color)
+
+    def capture(**settings):
+        post.set_optics(threshold=1, **settings)
+        with direct.DrawScope(device) as frame:
+            frame.render_pass(source)
+            post.draw(frame)
+            tensor.copy_from_image(frame, output, pixels.view)
+            frame.submit().wait()
+        return array('f', pixels.view.buffer.get_data())[::4]
+
+    flare = capture(lens_flare=1)
+    mid = SIZE // 2
+    # The 1.3x reflection crosses its source boundary about 11 pixels in.
+    # The other reflections and halo are constant along these short profiles.
+    for line in (flare[mid*SIZE:(mid+1)*SIZE], flare[mid::SIZE]):
+        for profile in (line, line[::-1]):
+            outside, inside = profile[10], profile[16]
+            assert inside > outside + 1
+            assert outside < profile[12] < profile[13] < inside, profile[9:17]
+            assert max(abs(b-a) for a, b in zip(profile[9:16], profile[10:17])) < .5*(inside-outside)
+
+    # Ordinary bloom should still reach the very edge of the viewport.
+    bloom = capture(lens_flare=0, bloom=1)
+    assert min(bloom) > 6.9 and max(bloom) - min(bloom) < .01
+
+
 def check_camera_transition(device):
     target = panel(device, temporal_aa=True)
     graph = target.graph
@@ -258,6 +293,7 @@ def check_blender(device):
 
 def check(device):
     custom_passes(device)
+    check_flare_edges(device)
     check_blender(device)
     check_camera_transition(device)
     check_motion(device)
